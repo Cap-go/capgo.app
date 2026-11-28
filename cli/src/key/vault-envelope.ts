@@ -187,6 +187,31 @@ function rsaPrivateKeyDer(privateKeyPem: string): Uint8Array {
   return der.subarray(key.start, key.end)
 }
 
+function derUnsigned(bytes: Uint8Array): bigint {
+  if (bytes[0] & 0x80)
+    throw new OtaKeyVaultError('Invalid RSA private key: negative integer')
+  let value = 0n
+  for (const byte of bytes)
+    value = (value << 8n) | BigInt(byte)
+  return value
+}
+
+/**
+ * Checks that the private fields really form the key: n = p*q, e*d = 1 mod (p-1) and (q-1),
+ * the CRT exponents and coefficient match. A key with zeroed or forged fields cannot sign.
+ */
+function assertRsaPrivateParameters(n: bigint, e: bigint, [d, p, q, dP, dQ, qInv]: [bigint, bigint, bigint, bigint, bigint, bigint]) {
+  const fail = (): never => {
+    throw new OtaKeyVaultError('Invalid RSA private key: inconsistent private parameters')
+  }
+  if (e < 3n || e % 2n === 0n || d <= 1n || p <= 1n || q <= 1n || p * q !== n)
+    fail()
+  if (dP !== d % (p - 1n) || dQ !== d % (q - 1n) || (e * dP) % (p - 1n) !== 1n || (e * dQ) % (q - 1n) !== 1n)
+    fail()
+  if ((qInv * q) % p !== 1n)
+    fail()
+}
+
 /** PKCS#1 RSAPublicKey DER (SEQUENCE { modulus, publicExponent }) derived from a private key PEM. */
 export function rsaPublicKeyDerFromPrivateKey(privateKeyPem: string): Uint8Array {
   const der = rsaPrivateKeyDer(privateKeyPem)
@@ -201,15 +226,22 @@ export function rsaPublicKeyDerFromPrivateKey(privateKeyPem: string): Uint8Array
   // RSAPrivateKey has 9 INTEGERs (version, n, e, d, p, q, dP, dQ, qInv) and nothing else
   // for two-prime keys: a public-only structure cannot sign and must not be stored.
   let field: Tlv = exponent
+  const privateFields: bigint[] = []
   for (let i = 0; i < 6; i++) {
     if (field.end >= seq.end)
       throw new OtaKeyVaultError('Invalid RSA private key: missing private fields')
     field = readTlv(der, field.end)
     if (field.tag !== 0x02 || field.end - field.start < 1)
       throw new OtaKeyVaultError('Invalid RSA private key: missing private fields')
+    privateFields.push(derUnsigned(der.subarray(field.start, field.end)))
   }
   if (field.end !== seq.end || der[version.start] !== 0)
     throw new OtaKeyVaultError('Invalid RSA private key: only two-prime PKCS#1 keys are supported')
+  assertRsaPrivateParameters(
+    derUnsigned(der.subarray(modulus.start, modulus.end)),
+    derUnsigned(der.subarray(exponent.start, exponent.end)),
+    privateFields as [bigint, bigint, bigint, bigint, bigint, bigint],
+  )
   if (modulus.end - modulus.start < 256)
     throw new OtaKeyVaultError('The RSA key must be at least 2048 bits')
   return tlv(0x30, concat(der.subarray(version.end, modulus.end), der.subarray(modulus.end, exponent.end)))

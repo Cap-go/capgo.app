@@ -99,16 +99,27 @@ function readDer(bytes: Uint8Array, offset: number): { tag: number, start: numbe
   let start = offset + 2
   if (length & 0x80) {
     const count = length & 0x7F
-    if (count === 0 || count > 2 || start + count > bytes.length)
+    if (count === 0 || count > 2 || start + count > bytes.length || bytes[start] === 0)
       invalid('public_key is not a valid RSA public key')
     length = 0
     for (let i = 0; i < count; i++)
       length = length * 256 + bytes[start + i]
     start += count
+    // DER: the long form is only for lengths >= 128, with no leading zero byte.
+    if (length < 0x80)
+      invalid('public_key is not canonical DER')
   }
   if (start + length > bytes.length)
     invalid('public_key is not a valid RSA public key')
   return { tag, start, end: start + length }
+}
+
+/** DER INTEGER: non-empty, positive (sign bit clear) and minimal (no redundant leading zero). */
+function assertCanonicalPositiveInteger(der: Uint8Array, field: { start: number, end: number }, name: string) {
+  if (field.end <= field.start || der[field.start] & 0x80)
+    invalid(`public_key ${name} must be a positive integer`)
+  if (der[field.start] === 0 && (field.end - field.start === 1 || !(der[field.start + 1] & 0x80)))
+    invalid(`public_key ${name} is not canonical DER`)
 }
 
 /** PKCS#1 RSAPublicKey: SEQUENCE { INTEGER modulus (>= 2048 bits, positive), INTEGER exponent (odd, > 1) }. */
@@ -120,11 +131,11 @@ function assertRsaPublicKeyDer(der: Uint8Array) {
   const exponent = readDer(der, modulus.end)
   if (modulus.tag !== 0x02 || exponent.tag !== 0x02 || exponent.end !== seq.end)
     invalid('public_key is not a valid RSA public key')
+  assertCanonicalPositiveInteger(der, modulus, 'modulus')
+  assertCanonicalPositiveInteger(der, exponent, 'exponent')
   let first = modulus.start
   if (der[first] === 0x00)
     first++
-  if (first === modulus.start && der[first] & 0x80)
-    invalid('public_key modulus must be positive')
   let bits = (modulus.end - first) * 8
   for (let top = der[first]; top !== undefined && !(top & 0x80) && bits > 0; top <<= 1)
     bits--

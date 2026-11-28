@@ -37,6 +37,19 @@ describe('OTA key vault backend validation', () => {
     // Right length, not an RSA key: a SEQUENCE header followed by zero bytes.
     const fake = Buffer.concat([Buffer.from([0x30, 0x81, 0xC7]), Buffer.alloc(199)]).toString('base64')
     await expect(publicKeyFingerprint(`-----BEGIN RSA PUBLIC KEY-----\n${fake}\n-----END RSA PUBLIC KEY-----`)).rejects.toThrow()
+    // Negative exponent (02 01 FF is -1) and non-canonical DER are refused.
+    const der = Buffer.from(publicKeyPem.replace(/-----[^-]+-----|\s/g, ''), 'base64')
+    const pem = (bytes: Buffer) => `-----BEGIN RSA PUBLIC KEY-----\n${bytes.toString('base64')}\n-----END RSA PUBLIC KEY-----`
+    const negative = Buffer.from(der)
+    negative[negative.length - 1] = 0xFF
+    negative[negative.length - 2] = 0xFF
+    negative[negative.length - 3] = 0xFF
+    await expect(publicKeyFingerprint(pem(negative))).rejects.toThrow(/exponent/)
+    const modulusStart = 4 + 4 // SEQUENCE 30 82 LL LL, INTEGER 02 82 LL LL
+    const padded = Buffer.concat([der.subarray(0, modulusStart), Buffer.from([0x00]), der.subarray(modulusStart)])
+    padded.writeUInt16BE(der.readUInt16BE(2) + 1, 2)
+    padded.writeUInt16BE(der.readUInt16BE(6) + 1, 6)
+    await expect(publicKeyFingerprint(pem(padded))).rejects.toThrow(/canonical/)
     // A well-formed RSAPublicKey with a 1024-bit modulus is refused (built by hand: no weak key generated).
     const modulus = Buffer.concat([Buffer.from([0xC3]), Buffer.alloc(127, 0x5A)])
     const body = Buffer.concat([Buffer.from([0x02, 0x81, 0x81, 0x00]), modulus, Buffer.from([0x02, 0x03, 0x01, 0x00, 0x01])])

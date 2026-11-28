@@ -56,6 +56,19 @@ const pubDer = Buffer.from(publicKey.replace(/-----[^-]+-----|\s/g, ''), 'base64
 const publicOnly = Buffer.concat([Buffer.from([0x30, 0x82, (pubDer.length - 1) >> 8, (pubDer.length - 1) & 0xFF, 0x02, 0x01, 0x00]), pubDer.subarray(4)])
 await assert.rejects(vault.sealOtaPrivateKey({ appId, privateKeyPem: `-----BEGIN RSA PRIVATE KEY-----\n${publicOnly.toString('base64')}\n-----END RSA PRIVATE KEY-----`, secret }), /missing private fields/)
 
+// Every private field present but zeroed: structurally complete, unusable. Refuse it.
+{
+  const der = Buffer.from(privateKey.replace(/-----[^-]+-----|\s/g, ''), 'base64')
+  const readLen = (o) => { const l = der[o + 1]; if (!(l & 0x80)) return [o + 2, l]; const c = l & 0x7F; let v = 0; for (let i = 0; i < c; i++) v = v * 256 + der[o + 2 + i]; return [o + 2 + c, v] }
+  let [pos] = readLen(0)
+  const ints = []
+  for (let i = 0; i < 9; i++) { const [start, len] = readLen(pos); ints.push(der.subarray(pos, start + len)); pos = start + len }
+  const zero = Buffer.from([0x02, 0x01, 0x00])
+  const body = Buffer.concat([...ints.slice(0, 3), zero, zero, zero, zero, zero, zero])
+  const zeroed = Buffer.concat([Buffer.from([0x30, 0x82, body.length >> 8, body.length & 0xFF]), body])
+  await assert.rejects(vault.sealOtaPrivateKey({ appId, privateKeyPem: `-----BEGIN RSA PRIVATE KEY-----\n${zeroed.toString('base64')}\n-----END RSA PRIVATE KEY-----`, secret }), /inconsistent private parameters/)
+}
+
 // pull never writes through a symlink, even a dangling one, and writes owner-only.
 const { writePrivateKeyFile } = await import('../src/key/vault.ts')
 const { mkdtempSync, symlinkSync, existsSync, statSync, readFileSync } = await import('node:fs')
