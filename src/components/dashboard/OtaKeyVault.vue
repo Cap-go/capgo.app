@@ -16,7 +16,8 @@ const props = defineProps<{ appId: string }>()
 const { t } = useI18n()
 const dialogStore = useDialogV2Store()
 const status = ref<VaultStatus | null>(null)
-// Bumped on every save or delete so a read that started earlier cannot overwrite the result.
+// Bumped on every read start, save and delete: only the latest operation may set the status,
+// so neither an earlier read nor a read overtaken by a write can overwrite a newer result.
 let statusVersion = 0
 const busy = ref(false)
 const feedback = ref('')
@@ -26,7 +27,7 @@ const secretSaved = ref(false)
 const path = `app/${encodeURIComponent(props.appId)}/ota-key-vault`
 
 async function loadStatus() {
-  const version = statusVersion
+  const version = ++statusVersion
   const { data, error } = await invokeCapgoApi<VaultStatus>(`${path}?include_envelope=false`, { method: 'GET' })
   if (!error && version === statusVersion)
     status.value = data
@@ -39,7 +40,6 @@ function setStatus(value: VaultStatus | null) {
 
 /** After a failed write, reload the real state; a changed revision means another client changed the key. */
 async function refreshAfterFailure(sentRevision: number | undefined, fallback: string) {
-  statusVersion++
   await loadStatus()
   feedback.value = (status.value?.revision ?? 0) !== (sentRevision ?? 0) ? 'ota-key-vault-conflict' : fallback
 }
