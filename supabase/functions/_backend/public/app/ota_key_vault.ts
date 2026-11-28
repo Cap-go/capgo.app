@@ -174,6 +174,23 @@ async function withAdminPg<T>(c: VaultContext, run: (pg: Awaited<ReturnType<type
   }
 }
 
+/** Write-path query: maps a missing app (FK violation) to 404 and any other failure to 503. */
+async function writePg<T>(c: VaultContext, appId: string, run: (pg: Awaited<ReturnType<typeof getPgClient>>) => Promise<T>): Promise<T> {
+  const pg = await getPgClient(c)
+  try {
+    return await run(pg)
+  }
+  catch (error) {
+    if ((error as { code?: string })?.code === '23503')
+      quickError(404, 'app_not_found', 'App not found', { app_id: appId }, undefined, { alert: false })
+    cloudlogErr({ requestId: c.get('requestId'), message: 'OTA key vault write failed', app_id: appId, error })
+    quickError(503, 'database_unavailable', 'Cannot reach the OTA key vault')
+  }
+  finally {
+    closeClient(c, pg)
+  }
+}
+
 async function loadRow(c: VaultContext, appId: string): Promise<VaultRow | null> {
   const rows = await withAdminPg(c, pg => queryJson<VaultRow>(
     pg,
@@ -250,38 +267,57 @@ export async function putOtaKeyVault(c: VaultContext, rawAppId: string | undefin
   const expectedRevision = parseExpectedRevision(body.expected_revision)
   const publicKey = `${(body.public_key as string).trim()}\n`
 
-  const appRows = await withAdminPg(c, pg => queryJson<{ owner_org: string }>(pg, 'SELECT owner_org FROM public.apps WHERE app_id = $1', [appId]))
-  const ownerOrg = appRows[0]?.owner_org
-  if (!ownerOrg)
-    quickError(404, 'app_not_found', 'App not found', { app_id: appId }, undefined, { alert: false })
-
-  const existing = await loadRow(c, appId)
-  const conflict = (): never => quickError(409, 'ota_key_vault_conflict', existing
-    ? `A key is already stored (revision ${existing.revision}). To replace it, resend with expected_revision ${existing.revision}.`
-    : 'The stored key changed meanwhile; read it again and retry.', { app_id: appId, revision: existing?.revision ?? 0 }, undefined, { alert: false })
-  if (existing && expectedRevision !== existing.revision)
-    conflict()
-  if (!existing && expectedRevision !== undefined && expectedRevision !== 0)
-    conflict()
-
+  // Every check below runs inside the write itself: reads go through the Hyperdrive cache and
+  // could report a stale revision (or a stale "no row"), so they are never authoritative here.
+  const expected = expectedRevision ?? 0
   const params = [appId, JSON.stringify(envelope), publicKey, fingerprint, auth.userId]
-  const rows = await withAdminPg(c, pg => existing
-    ? queryJson<VaultRow>(pg, `UPDATE public.app_ota_key_vault SET
-        envelope = $2::jsonb, public_key = $3, public_key_sha256 = $4,
-        updated_by = $5, updated_at = now(), revision = revision + 1
-      WHERE app_id = $1 AND revision = $6
-      RETURNING app_id, envelope, public_key, public_key_sha256, revision, created_at, updated_at`, [...params, existing.revision])
-    : queryJson<VaultRow>(pg, `INSERT INTO public.app_ota_key_vault
-        (app_id, envelope, public_key, public_key_sha256, created_by, updated_by)
-      VALUES ($1, $2::jsonb, $3, $4, $5, $5)
-      ON CONFLICT (app_id) DO NOTHING
-      RETURNING app_id, envelope, public_key, public_key_sha256, revision, created_at, updated_at`, params))
-  const row = rows[0]
-  if (!row)
-    conflict()
+  type WriteRow = { row: VaultRow & Record<string, unknown>, owner_org: string | null, inserted?: boolean, old_public_key_sha256?: string }
+  const result = await writePg(c, appId, async (pg) => {
+    if (expected === 0) {
+      // A conflicting upsert is a no-op update that returns the real stored row.
+      return (await pg.query<WriteRow>(`INSERT INTO public.app_ota_key_vault
+          (app_id, envelope, public_key, public_key_sha256, created_by, updated_by)
+        VALUES ($1, $2::jsonb, $3, $4, $5, $5)
+        ON CONFLICT (app_id) DO UPDATE SET app_id = EXCLUDED.app_id
+        RETURNING to_json(app_ota_key_vault.*) AS row, (xmax = 0) AS inserted,
+          (SELECT owner_org FROM public.apps WHERE app_id = $1) AS owner_org`, params)).rows[0] ?? null
+    }
+    const updated = (await pg.query<WriteRow>(`WITH old AS (
+          SELECT public_key_sha256, revision FROM public.app_ota_key_vault
+          WHERE app_id = $1 AND revision = $6 FOR UPDATE
+        )
+        UPDATE public.app_ota_key_vault v SET
+          envelope = $2::jsonb, public_key = $3, public_key_sha256 = $4,
+          updated_by = $5, updated_at = now(), revision = v.revision + 1
+        FROM old WHERE v.app_id = $1 AND v.revision = old.revision
+        RETURNING to_json(v.*) AS row, old.public_key_sha256 AS old_public_key_sha256,
+          (SELECT owner_org FROM public.apps WHERE app_id = $1) AS owner_org`, [...params, expected])).rows[0]
+    if (updated)
+      return updated
+    // Conflict: read the real revision on the write path too.
+    const current = (await pg.query<{ revision: number }>(
+      'UPDATE public.app_ota_key_vault SET revision = revision WHERE app_id = $1 RETURNING revision',
+      [appId],
+    )).rows[0]
+    return { conflictRevision: current?.revision ?? 0 }
+  })
+
+  const conflict: (revision: number) => never = revision => quickError(409, 'ota_key_vault_conflict', revision
+    ? `A key is already stored (revision ${revision}). To replace it, resend with expected_revision ${revision}.`
+    : 'No key is stored for this app anymore; resend with expected_revision 0.', { app_id: appId, revision }, undefined, { alert: false })
+  if (!result)
+    conflict(0)
+  if ('conflictRevision' in result)
+    conflict(result.conflictRevision)
+  if (result.inserted === false)
+    conflict(result.row.revision)
+  const row = result.row
+  const ownerOrg = result.owner_org
+  const oldRow = result.old_public_key_sha256 ? { public_key_sha256: result.old_public_key_sha256, revision: expected } : null
 
   cloudlog({ requestId: c.get('requestId'), message: 'OTA key vault stored', app_id: appId, revision: row.revision })
-  await writeAuditLog(c, auth, { orgId: ownerOrg, appId, operation: existing ? 'UPDATE' : 'INSERT', oldRow: existing, newRow: row })
+  if (ownerOrg)
+    await writeAuditLog(c, auth, { orgId: ownerOrg, appId, operation: oldRow ? 'UPDATE' : 'INSERT', oldRow, newRow: row })
   return c.json(statusBody(row, appId, false))
 }
 
