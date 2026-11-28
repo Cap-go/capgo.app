@@ -49,6 +49,9 @@ async function loadStatus() {
     feedback.value = 'ota-key-vault-load-failed'
     return
   }
+  // A successful current read clears only its own earlier load error, not other feedback.
+  if (feedback.value === 'ota-key-vault-load-failed')
+    feedback.value = ''
   if (!isStale(data))
     status.value = data
 }
