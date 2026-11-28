@@ -39,7 +39,7 @@ describe('OTA key vault backend validation', () => {
     await expect(publicKeyFingerprint(`-----BEGIN RSA PUBLIC KEY-----\n${fake}\n-----END RSA PUBLIC KEY-----`)).rejects.toThrow()
     // Negative exponent (02 01 FF is -1) and non-canonical DER are refused.
     const der = Buffer.from(publicKeyPem.replace(/-----[^-]+-----|\s/g, ''), 'base64')
-    const pem = (bytes: Buffer) => `-----BEGIN RSA PUBLIC KEY-----\n${bytes.toString('base64')}\n-----END RSA PUBLIC KEY-----`
+    const pem = (bytes: Uint8Array) => `-----BEGIN RSA PUBLIC KEY-----\n${btoa(String.fromCharCode(...bytes))}\n-----END RSA PUBLIC KEY-----`
     const negative = Buffer.from(der)
     negative[negative.length - 1] = 0xFF
     negative[negative.length - 2] = 0xFF
