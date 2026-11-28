@@ -91,6 +91,50 @@ export function parseEnvelope(value: unknown): OtaKeyVaultEnvelope {
   }
 }
 
+function readDer(bytes: Uint8Array, offset: number): { tag: number, start: number, end: number } {
+  if (offset + 2 > bytes.length)
+    invalid('public_key is not a valid RSA public key')
+  const tag = bytes[offset]
+  let length = bytes[offset + 1]
+  let start = offset + 2
+  if (length & 0x80) {
+    const count = length & 0x7F
+    if (count === 0 || count > 2 || start + count > bytes.length)
+      invalid('public_key is not a valid RSA public key')
+    length = 0
+    for (let i = 0; i < count; i++)
+      length = length * 256 + bytes[start + i]
+    start += count
+  }
+  if (start + length > bytes.length)
+    invalid('public_key is not a valid RSA public key')
+  return { tag, start, end: start + length }
+}
+
+/** PKCS#1 RSAPublicKey: SEQUENCE { INTEGER modulus (>= 2048 bits, positive), INTEGER exponent (odd, > 1) }. */
+function assertRsaPublicKeyDer(der: Uint8Array) {
+  const seq = readDer(der, 0)
+  if (seq.tag !== 0x30 || seq.end !== der.length)
+    invalid('public_key is not a valid RSA public key')
+  const modulus = readDer(der, seq.start)
+  const exponent = readDer(der, modulus.end)
+  if (modulus.tag !== 0x02 || exponent.tag !== 0x02 || exponent.end !== seq.end)
+    invalid('public_key is not a valid RSA public key')
+  let first = modulus.start
+  if (der[first] === 0x00)
+    first++
+  if (first === modulus.start && der[first] & 0x80)
+    invalid('public_key modulus must be positive')
+  let bits = (modulus.end - first) * 8
+  for (let top = der[first]; top !== undefined && !(top & 0x80) && bits > 0; top <<= 1)
+    bits--
+  if (bits < 2048)
+    invalid('public_key must be an RSA key of at least 2048 bits')
+  const e = der.subarray(exponent.start, exponent.end)
+  if (e.length === 0 || e.length > 8 || !(e[e.length - 1] & 1) || (e.length === 1 && e[0] <= 1))
+    invalid('public_key exponent is invalid')
+}
+
 /** SHA-256 hex of the PKCS#1 DER inside an `RSA PUBLIC KEY` PEM (same as the clients). */
 export async function publicKeyFingerprint(publicKey: unknown): Promise<string> {
   if (typeof publicKey !== 'string' || publicKey.length > 8192)
@@ -105,8 +149,7 @@ export async function publicKeyFingerprint(publicKey: unknown): Promise<string> 
   catch {
     invalid('public_key must be an RSA PUBLIC KEY PEM')
   }
-  if (der.length < 200 || der[0] !== 0x30)
-    invalid('public_key must be an RSA key of at least 2048 bits')
+  assertRsaPublicKeyDer(der)
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', der))
   return Array.from(digest, b => b.toString(16).padStart(2, '0')).join('')
 }
@@ -284,11 +327,11 @@ export async function putOtaKeyVault(c: VaultContext, rawAppId: string | undefin
     }
     const updated = (await pg.query<WriteRow>(`WITH old AS (
           SELECT public_key_sha256, revision FROM public.app_ota_key_vault
-          WHERE app_id = $1 AND revision = $6 FOR UPDATE
+          WHERE app_id = $1 AND revision = $6::bigint FOR UPDATE
         )
         UPDATE public.app_ota_key_vault v SET
           envelope = $2::jsonb, public_key = $3, public_key_sha256 = $4,
-          updated_by = $5, updated_at = now(), revision = v.revision + 1
+          updated_by = $5, updated_at = now(), revision = nextval('public.app_ota_key_vault_revision_seq')
         FROM old WHERE v.app_id = $1 AND v.revision = old.revision
         RETURNING to_json(v.*) AS row, old.public_key_sha256 AS old_public_key_sha256,
           (SELECT owner_org FROM public.apps WHERE app_id = $1) AS owner_org`, [...params, expected])).rows[0]
@@ -299,7 +342,7 @@ export async function putOtaKeyVault(c: VaultContext, rawAppId: string | undefin
       'UPDATE public.app_ota_key_vault SET revision = revision WHERE app_id = $1 RETURNING revision',
       [appId],
     )).rows[0]
-    return { conflictRevision: current?.revision ?? 0 }
+    return { conflictRevision: Number(current?.revision ?? 0) }
   })
 
   const conflict: (revision: number) => never = revision => quickError(409, 'ota_key_vault_conflict', revision
@@ -329,7 +372,7 @@ export async function deleteOtaKeyVault(c: VaultContext, rawAppId: string | unde
   const rows = await withAdminPg(c, pg => queryJson<Pick<VaultRow, 'public_key_sha256' | 'revision'> & { owner_org: string }>(
     pg,
     `DELETE FROM public.app_ota_key_vault v USING public.apps a
-    WHERE v.app_id = $1 AND a.app_id = v.app_id AND ($2::int IS NULL OR v.revision = $2)
+    WHERE v.app_id = $1 AND a.app_id = v.app_id AND ($2::bigint IS NULL OR v.revision = $2)
     RETURNING a.owner_org, v.public_key_sha256, v.revision`,
     [appId, expectedRevision ?? null],
   ))

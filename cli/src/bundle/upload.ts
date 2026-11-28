@@ -1418,6 +1418,8 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
     // Decrypted in memory only; the key file never touches the disk.
     options.keyDataV2 = await loadPrivateKeyFromVault(appid, { apikey, apiHost: options.apiHost, vaultSecretFile: options.vaultSecretFile })
     options.keyVault = false
+    // Encryption is now on: rerun the checks that depend on it (for example --force-crc32-checksum).
+    checkValidOptions(options)
   }
 
   if (normalizeAutoBumpInput(options.autoBump) && options.bundle)

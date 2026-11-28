@@ -165,8 +165,12 @@ async function zipBundleCore(appId: string, options: BundleZipOptions, silent: b
   })
 
   // The only network call of an upload pack: fetch the encrypted key, decrypt it in memory.
-  if (options.keyVault && uploadOptions && resolvedAppId)
+  if (options.keyVault && uploadOptions && resolvedAppId) {
     uploadOptions.keyDataV2 = await loadPrivateKeyFromVault(resolvedAppId, { apikey: options.apikey, apiHost: options.apiHost, vaultSecretFile: options.vaultSecretFile })
+    uploadOptions.keyVault = false
+    // Encryption is now on: rerun the checks that depend on it (for example --force-crc32-checksum).
+    checkValidOptions(uploadOptions)
+  }
 
   const uuid = randomUUID().split('-')[0]
   const packVersion = getBundleVersion('', options.packageJson)

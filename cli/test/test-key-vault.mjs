@@ -51,6 +51,25 @@ await rejects({ ...sealed.envelope, version: 2 }, {}, /unsupported format/)
 
 await assert.rejects(vault.sealOtaPrivateKey({ appId, privateKeyPem: privateKey, secret: 'short' }), /at least 16/)
 await assert.rejects(vault.sealOtaPrivateKey({ appId, privateKeyPem: publicKey, secret }), /Expected a PEM/)
+// A "private key" holding only version, modulus and exponent cannot sign: refuse it.
+const pubDer = Buffer.from(publicKey.replace(/-----[^-]+-----|\s/g, ''), 'base64')
+const publicOnly = Buffer.concat([Buffer.from([0x30, 0x82, (pubDer.length - 1) >> 8, (pubDer.length - 1) & 0xFF, 0x02, 0x01, 0x00]), pubDer.subarray(4)])
+await assert.rejects(vault.sealOtaPrivateKey({ appId, privateKeyPem: `-----BEGIN RSA PRIVATE KEY-----\n${publicOnly.toString('base64')}\n-----END RSA PRIVATE KEY-----`, secret }), /missing private fields/)
+
+// pull never writes through a symlink, even a dangling one, and writes owner-only.
+const { writePrivateKeyFile } = await import('../src/key/vault.ts')
+const { mkdtempSync, symlinkSync, existsSync, statSync, readFileSync } = await import('node:fs')
+const { tmpdir } = await import('node:os')
+const { join } = await import('node:path')
+const dir = mkdtempSync(join(tmpdir(), 'capgo-vault-'))
+symlinkSync(join(dir, 'public', 'ota.pem'), join(dir, 'link.pem'))
+assert.throws(() => writePrivateKeyFile(join(dir, 'link.pem'), opened, true), /symbolic link/)
+assert.equal(existsSync(join(dir, 'public', 'ota.pem')), false)
+writePrivateKeyFile(join(dir, 'key.pem'), opened, false)
+assert.equal(readFileSync(join(dir, 'key.pem'), 'utf8'), opened)
+if (process.platform !== 'win32')
+  assert.equal(statSync(join(dir, 'key.pem')).mode & 0o777, 0o600)
+assert.throws(() => writePrivateKeyFile(join(dir, 'key.pem'), privateKey.replace('A', 'B'), false), /different key/)
 
 assert.throws(() => assertKeyVaultOptions({ keyV2: '.capgo_key_v2' }), /cannot be combined/)
 assert.throws(() => assertKeyVaultOptions({ key: false }), /--no-key/)

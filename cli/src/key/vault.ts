@@ -7,7 +7,8 @@
  * envelope plus the vault secret can decrypt it in memory and sign uploads, so CI, agents and
  * MCP clients do not need the key file on disk.
  */
-import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import process, { stdin } from 'node:process'
 import { confirm, isCancel, log, password } from '@clack/prompts'
 import { buildCliRequestHeaders } from '../analytics/cli-headers'
@@ -198,15 +199,40 @@ export async function pushKeyVault(appIdArg: string | undefined, options: KeyVau
   return result
 }
 
+/**
+ * Writes the key owner-only without following links: an existing symlink (even dangling) is
+ * refused, and the file is created exclusively next to the target, then renamed over it.
+ */
+export function writePrivateKeyFile(out: string, privateKey: string, force: boolean) {
+  let existing: ReturnType<typeof lstatSync> | undefined
+  try {
+    existing = lstatSync(out)
+  }
+  catch {
+    existing = undefined
+  }
+  if (existing?.isSymbolicLink())
+    throw new CliUserError(`${out} is a symbolic link; refusing to write the private key through it`)
+  if (existing && !existing.isFile())
+    throw new CliUserError(`${out} is not a regular file`)
+  if (existing && readFileSync(out, 'utf8').trim() !== privateKey.trim() && !force)
+    throw new CliUserError(`${out} already exists with a different key. Pass --force to overwrite it`)
+  const temp = join(dirname(out), `.${basename(out)}.${process.pid}.${Date.now()}.tmp`)
+  try {
+    writeFileSync(temp, privateKey, { mode: 0o600, flag: 'wx' })
+    renameSync(temp, out)
+  }
+  finally {
+    rmSync(temp, { force: true })
+  }
+}
+
 export async function pullKeyVault(appIdArg: string | undefined, options: KeyVaultPullOptions) {
   const appId = await resolveAppId(appIdArg)
   const out = options.out || baseKeyV2
   const secret = requireSecret(await readVaultSecret(options))
   const privateKey = await loadPrivateKeyFromVault(appId, options, secret)
-  if (existsSync(out) && readFileSync(out, 'utf8').trim() !== privateKey.trim() && !options.force)
-    throw new CliUserError(`${out} already exists with a different key. Pass --force to overwrite it`)
-  writeFileSync(out, privateKey, { mode: 0o600 })
-  chmodSync(out, 0o600)
+  writePrivateKeyFile(out, privateKey, options.force === true)
   log.success(`Decrypted the OTA private key for ${appId} into ${out} (mode 600). Do not commit it.`)
   return { path: out }
 }

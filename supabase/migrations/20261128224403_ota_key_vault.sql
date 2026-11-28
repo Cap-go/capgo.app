@@ -15,12 +15,19 @@
 -- There is deliberately no owner_org column: the row follows its app (FK on app_id),
 -- so an app transfer keeps it and deleting the former organization cannot remove it.
 
+-- Revisions are drawn from one sequence, so they are never reused: a client holding the
+-- revision of a key that was deleted and stored again cannot overwrite the new key.
+CREATE SEQUENCE "public"."app_ota_key_vault_revision_seq" AS bigint;
+ALTER SEQUENCE "public"."app_ota_key_vault_revision_seq" OWNER TO "postgres";
+REVOKE ALL ON SEQUENCE "public"."app_ota_key_vault_revision_seq" FROM PUBLIC, "anon", "authenticated";
+GRANT USAGE, SELECT ON SEQUENCE "public"."app_ota_key_vault_revision_seq" TO "service_role";
+
 CREATE TABLE "public"."app_ota_key_vault" (
   "app_id" character varying NOT NULL,
   "envelope" jsonb NOT NULL,
   "public_key" text NOT NULL,
   "public_key_sha256" text NOT NULL,
-  "revision" integer NOT NULL DEFAULT 1,
+  "revision" bigint NOT NULL DEFAULT nextval('"public"."app_ota_key_vault_revision_seq"'),
   "created_by" uuid,
   "updated_by" uuid,
   "created_at" timestamp with time zone NOT NULL DEFAULT now(),
@@ -37,6 +44,8 @@ ALTER TABLE "public"."app_ota_key_vault" OWNER TO "postgres";
 COMMENT ON TABLE "public"."app_ota_key_vault" IS 'Optional customer-encrypted OTA private key per app. Capgo cannot decrypt envelope; the vault secret never reaches Capgo. Service role only.';
 COMMENT ON COLUMN "public"."app_ota_key_vault"."envelope" IS 'Client-side AES-256-GCM envelope (PBKDF2-SHA256 key from the customer vault secret), AAD bound to app_id and public_key_sha256.';
 COMMENT ON COLUMN "public"."app_ota_key_vault"."public_key_sha256" IS 'SHA-256 of the PKCS#1 DER public key paired with the encrypted private key.';
+
+ALTER SEQUENCE "public"."app_ota_key_vault_revision_seq" OWNED BY "public"."app_ota_key_vault"."revision";
 
 CREATE INDEX "app_ota_key_vault_created_by_idx" ON "public"."app_ota_key_vault" ("created_by") WHERE "created_by" IS NOT NULL;
 CREATE INDEX "app_ota_key_vault_updated_by_idx" ON "public"."app_ota_key_vault" ("updated_by") WHERE "updated_by" IS NOT NULL;

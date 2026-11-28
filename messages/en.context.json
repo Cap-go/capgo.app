@@ -1,5 +1,6 @@
 {
   "ota-key-vault": "Heading of the optional vault that stores the live update private key encrypted on the customer's side.",
+  "ota-key-vault-conflict": "Shown when another client changed the stored key since this page loaded.",
   "ota-key-vault-confirm-saved": "Validation message when the user has not confirmed saving the generated secret.",
   "ota-key-vault-delete-description": "Warning inside the delete confirmation dialog.",
   "ota-key-vault-delete-failed": "Error after deleting the stored key fails.",

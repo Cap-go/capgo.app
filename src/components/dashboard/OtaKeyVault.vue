@@ -16,6 +16,8 @@ const props = defineProps<{ appId: string }>()
 const { t } = useI18n()
 const dialogStore = useDialogV2Store()
 const status = ref<VaultStatus | null>(null)
+// Bumped on every save or delete so a read that started earlier cannot overwrite the result.
+let statusVersion = 0
 const busy = ref(false)
 const feedback = ref('')
 const secret = ref('')
@@ -24,11 +26,22 @@ const secretSaved = ref(false)
 const path = `app/${encodeURIComponent(props.appId)}/ota-key-vault`
 
 async function loadStatus() {
-  if (status.value)
-    return
+  const version = statusVersion
   const { data, error } = await invokeCapgoApi<VaultStatus>(`${path}?include_envelope=false`, { method: 'GET' })
-  if (!error)
+  if (!error && version === statusVersion)
     status.value = data
+}
+
+function setStatus(value: VaultStatus | null) {
+  statusVersion++
+  status.value = value
+}
+
+/** After a failed write, reload the real state; a changed revision means another client changed the key. */
+async function refreshAfterFailure(sentRevision: number | undefined, fallback: string) {
+  statusVersion++
+  await loadStatus()
+  feedback.value = (status.value?.revision ?? 0) !== (sentRevision ?? 0) ? 'ota-key-vault-conflict' : fallback
 }
 
 function onToggle(event: Event) {
@@ -57,24 +70,25 @@ async function save(event: SubmitEvent) {
     return
   }
   busy.value = true
+  const sentRevision = status.value?.revision
   try {
     // Encrypted here, in the browser: only the ciphertext and the public key are sent.
     const sealed = await sealOtaPrivateKey({ appId: props.appId, privateKeyPem: await file.text(), secret: secret.value })
     const { data, error } = await invokeCapgoApi<VaultStatus>(path, {
       method: 'PUT',
       retries: 0,
-      body: { envelope: sealed.envelope, public_key: sealed.publicKeyPem, expected_revision: status.value?.revision ?? 0 },
+      body: { envelope: sealed.envelope, public_key: sealed.publicKeyPem, expected_revision: sentRevision ?? 0 },
     })
     if (error)
       throw error
-    status.value = data
+    setStatus(data)
     form.reset()
     secret.value = ''
     generated.value = false
     feedback.value = 'ota-key-vault-saved'
   }
   catch {
-    feedback.value = 'ota-key-vault-save-failed'
+    await refreshAfterFailure(sentRevision, 'ota-key-vault-save-failed')
   }
   finally {
     busy.value = false
@@ -91,10 +105,14 @@ async function remove() {
         text: t('button-delete'),
         role: 'danger',
         handler: async () => {
-          const { error } = await invokeCapgoApi(`${path}?expected_revision=${status.value?.revision ?? ''}`, { method: 'DELETE', retries: 0 })
-          feedback.value = error ? 'ota-key-vault-delete-failed' : 'ota-key-vault-deleted'
-          if (!error)
-            status.value = { configured: false }
+          const sentRevision = status.value?.revision
+          const { error } = await invokeCapgoApi(`${path}?expected_revision=${sentRevision ?? ''}`, { method: 'DELETE', retries: 0 })
+          if (error) {
+            await refreshAfterFailure(sentRevision, 'ota-key-vault-delete-failed')
+            return
+          }
+          setStatus({ configured: false })
+          feedback.value = 'ota-key-vault-deleted'
         },
       },
     ],

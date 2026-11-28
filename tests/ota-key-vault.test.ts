@@ -76,12 +76,14 @@ describe('/app/:id/ota-key-vault customer-encrypted OTA private key', () => {
 
     response = await put(headers(adminKey), body)
     expect(response.status).toBe(200)
-    expect(await response.json()).toMatchObject({ configured: true, revision: 1, public_key_sha256: sealed.publicKeySha256 })
+    const created = await response.json() as { revision: number }
+    expect(created).toMatchObject({ configured: true, public_key_sha256: sealed.publicKeySha256 })
+    expect(created.revision).toBeGreaterThan(0)
 
     // No silent overwrite: a write must name the revision it replaces.
     response = await put(headers(adminKey), { envelope: other.envelope, public_key: other.publicKeyPem })
     expect(response.status).toBe(409)
-    expect(await response.json()).toHaveProperty('error', 'ota_key_vault_conflict')
+    expect(await response.json()).toMatchObject({ error: 'ota_key_vault_conflict', moreInfo: { revision: created.revision } })
 
     // Capgo holds ciphertext only: neither the row nor the audit trail contains the key.
     const supabase = getSupabaseClient() as any
@@ -108,9 +110,13 @@ describe('/app/:id/ota-key-vault customer-encrypted OTA private key', () => {
     expect(await (await get(headers(developerKey), '?include_envelope=false')).json()).not.toHaveProperty('envelope')
 
     // Rotation with the current revision.
-    response = await put(headers(adminKey), { envelope: other.envelope, public_key: other.publicKeyPem, expected_revision: 1 })
+    response = await put(headers(adminKey), { envelope: other.envelope, public_key: other.publicKeyPem, expected_revision: created.revision })
     expect(response.status).toBe(200)
-    expect(await response.json()).toMatchObject({ revision: 2, public_key_sha256: other.publicKeySha256 })
+    const rotated = await response.json() as { revision: number }
+    expect(rotated).toMatchObject({ public_key_sha256: other.publicKeySha256 })
+    expect(rotated.revision).toBeGreaterThan(created.revision)
+    // A stale revision is refused.
+    expect((await put(headers(adminKey), { ...body, expected_revision: created.revision })).status).toBe(409)
 
     // Another app's vault is out of reach for this app-scoped key.
     response = await fetch(`${BASE_URL}/app/${encodeURIComponent(`${appId}.other`)}/ota-key-vault`, { headers: headers(adminKey) })
@@ -131,7 +137,13 @@ describe('/app/:id/ota-key-vault customer-encrypted OTA private key', () => {
     const owner = await getAuthHeadersForCredentials('test2@capgo.app', USER_PASSWORD)
     const response = await put(owner, body)
     expect(response.status).toBe(200)
-    expect(await response.json()).toMatchObject({ configured: true, revision: 1 })
+    const stored = await response.json() as { revision: number }
+    expect(stored).toMatchObject({ configured: true })
+    expect((await fetch(path, { method: 'DELETE', headers: owner })).status).toBe(200)
+    // Recreating the key never reuses a revision, so the old one cannot overwrite it.
+    const recreated = await (await put(owner, body)).json() as { revision: number }
+    expect(recreated.revision).toBeGreaterThan(stored.revision)
+    expect((await put(owner, { ...body, expected_revision: stored.revision })).status).toBe(409)
     expect((await fetch(path, { method: 'DELETE', headers: owner })).status).toBe(200)
   })
 })

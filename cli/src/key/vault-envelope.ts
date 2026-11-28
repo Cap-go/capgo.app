@@ -198,6 +198,18 @@ export function rsaPublicKeyDerFromPrivateKey(privateKeyPem: string): Uint8Array
   const exponent = readTlv(der, modulus.end)
   if (version.tag !== 0x02 || modulus.tag !== 0x02 || exponent.tag !== 0x02)
     throw new OtaKeyVaultError('Invalid RSA private key')
+  // RSAPrivateKey has 9 INTEGERs (version, n, e, d, p, q, dP, dQ, qInv) and nothing else
+  // for two-prime keys: a public-only structure cannot sign and must not be stored.
+  let field: Tlv = exponent
+  for (let i = 0; i < 6; i++) {
+    if (field.end >= seq.end)
+      throw new OtaKeyVaultError('Invalid RSA private key: missing private fields')
+    field = readTlv(der, field.end)
+    if (field.tag !== 0x02 || field.end - field.start < 1)
+      throw new OtaKeyVaultError('Invalid RSA private key: missing private fields')
+  }
+  if (field.end !== seq.end || der[version.start] !== 0)
+    throw new OtaKeyVaultError('Invalid RSA private key: only two-prime PKCS#1 keys are supported')
   if (modulus.end - modulus.start < 256)
     throw new OtaKeyVaultError('The RSA key must be at least 2048 bits')
   return tlv(0x30, concat(der.subarray(version.end, modulus.end), der.subarray(modulus.end, exponent.end)))
