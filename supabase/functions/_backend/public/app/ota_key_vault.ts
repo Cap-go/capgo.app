@@ -348,23 +348,28 @@ export async function putOtaKeyVault(c: VaultContext, rawAppId: string | undefin
           (SELECT owner_org FROM public.apps WHERE app_id = $1) AS owner_org`, [...params, expected])).rows[0]
     if (updated)
       return updated
-    // Conflict: read the real revision on the write path too.
-    const current = (await pg.query<{ revision: number }>(
-      'UPDATE public.app_ota_key_vault SET revision = revision WHERE app_id = $1 RETURNING revision',
+    // Conflict: read the current key on the write path too (never from the read cache).
+    const current = (await pg.query<{ row: VaultRow }>(
+      'UPDATE public.app_ota_key_vault SET revision = revision WHERE app_id = $1 RETURNING to_json(app_ota_key_vault.*) AS row',
       [appId],
     )).rows[0]
-    return { conflictRevision: Number(current?.revision ?? 0) }
+    return { conflict: current?.row ?? null }
   })
 
-  const conflict: (revision: number) => never = revision => quickError(409, 'ota_key_vault_conflict', revision
-    ? `A key is already stored (revision ${revision}). To replace it, resend with expected_revision ${revision}.`
-    : 'No key is stored for this app anymore; resend with expected_revision 0.', { app_id: appId, revision }, undefined, { alert: false })
+  // The 409 carries the authoritative current key metadata, so clients show the key they must review.
+  const conflict: (current: VaultRow | null) => never = current => quickError(409, 'ota_key_vault_conflict', current
+    ? `A key is already stored (revision ${current.revision}). To replace it, resend with expected_revision ${current.revision}.`
+    : 'No key is stored for this app anymore; resend with expected_revision 0.', {
+    app_id: appId,
+    revision: current ? Number(current.revision) : 0,
+    current: current ? statusBody(current, appId, false) : { app_id: appId, configured: false },
+  }, undefined, { alert: false })
   if (!result)
-    conflict(0)
-  if ('conflictRevision' in result)
-    conflict(result.conflictRevision)
+    conflict(null)
+  if ('conflict' in result)
+    conflict(result.conflict)
   if (result.inserted === false)
-    conflict(result.row.revision)
+    conflict(result.row)
   const row = result.row
   const ownerOrg = result.owner_org
   const oldRow = result.old_public_key_sha256 ? { public_key_sha256: result.old_public_key_sha256, revision: expected } : null

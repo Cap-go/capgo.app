@@ -64,21 +64,28 @@ function setStatus(value: VaultStatus) {
   status.value = value
 }
 
-/** The 409 body carries the real revision from the write path; prefer it over a possibly cached read. */
-async function conflictRevision(error: unknown): Promise<number | undefined> {
+/**
+ * The 409 body carries the current key (revision, fingerprint, date) read on the write path, so the
+ * card shows exactly the key the user is asked to review, never a cached or mixed state.
+ */
+async function conflictStatus(error: unknown): Promise<VaultStatus | undefined> {
   if (!(error instanceof FunctionsHttpError) || !(error.context instanceof Response))
     return undefined
-  const body = await error.context.clone().json().catch(() => null) as { error?: string, moreInfo?: { revision?: number } } | null
-  return body?.error === 'ota_key_vault_conflict' ? Number(body.moreInfo?.revision ?? 0) : undefined
+  const body = await error.context.clone().json().catch(() => null) as { error?: string, moreInfo?: { current?: VaultStatus } } | null
+  const current = body?.error === 'ota_key_vault_conflict' ? body.moreInfo?.current : undefined
+  return current && typeof current.configured === 'boolean' ? current : undefined
 }
 
 /** After a failed write, reload the real state; a changed revision means another client changed the key. */
 async function refreshAfterFailure(error: unknown, sentRevision: number | undefined, fallback: string) {
-  const revision = await conflictRevision(error)
-  if (revision !== undefined) {
-    setStatus(revision > 0 ? { ...status.value, configured: true, revision } : { configured: false })
+  const current = await conflictStatus(error)
+  if (current) {
+    if (current.configured)
+      knownDeleted = false
+    else
+      knownRevision = Math.max(knownRevision, sentRevision ?? 0)
+    setStatus(current)
     feedback.value = 'ota-key-vault-conflict'
-    void loadStatus()
     return
   }
   await loadStatus()

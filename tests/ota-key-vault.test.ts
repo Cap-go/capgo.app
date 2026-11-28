@@ -83,7 +83,7 @@ describe('/app/:id/ota-key-vault customer-encrypted OTA private key', () => {
     // No silent overwrite: a write must name the revision it replaces.
     response = await put(headers(adminKey), { envelope: other.envelope, public_key: other.publicKeyPem })
     expect(response.status).toBe(409)
-    expect(await response.json()).toMatchObject({ error: 'ota_key_vault_conflict', moreInfo: { revision: created.revision } })
+    expect(await response.json()).toMatchObject({ error: 'ota_key_vault_conflict', moreInfo: { revision: created.revision, current: { configured: true, revision: created.revision, public_key_sha256: sealed.publicKeySha256 } } })
 
     // Capgo holds ciphertext only: neither the row nor the audit trail contains the key.
     const supabase = getSupabaseClient() as any
