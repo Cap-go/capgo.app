@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { invokeCapgoApi } from '~/services/capgoApi'
+import { FunctionsHttpError } from '~/services/consoleClient'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { generateVaultSecret, OTA_KEY_VAULT_SECRET_ENV, sealOtaPrivateKey } from '../../../cli/src/key/vault-envelope'
 
@@ -26,22 +27,60 @@ const generated = ref(false)
 const secretSaved = ref(false)
 const path = `app/${encodeURIComponent(props.appId)}/ota-key-vault`
 
+// Lowest revision a status read may report, learned from writes and conflicts. Status reads can be
+// served from a cache, so a read older than what this page already knows is ignored.
+let knownRevision = 0
+let knownDeleted = false
+
+function isStale(value: VaultStatus | null) {
+  if (!value)
+    return true
+  if (value.configured)
+    return (value.revision ?? 0) < knownRevision || (knownDeleted && (value.revision ?? 0) <= knownRevision)
+  return knownRevision > 0 && !knownDeleted
+}
+
 async function loadStatus() {
   const version = ++statusVersion
   const { data, error } = await invokeCapgoApi<VaultStatus>(`${path}?include_envelope=false`, { method: 'GET' })
-  if (!error && version === statusVersion)
+  if (version !== statusVersion)
+    return
+  if (error) {
+    feedback.value = 'ota-key-vault-load-failed'
+    return
+  }
+  if (!isStale(data))
     status.value = data
 }
 
-function setStatus(value: VaultStatus | null) {
+function setStatus(value: VaultStatus) {
   statusVersion++
+  knownDeleted = !value.configured
+  if (value.configured)
+    knownRevision = Math.max(knownRevision, value.revision ?? 0)
   status.value = value
 }
 
+/** The 409 body carries the real revision from the write path; prefer it over a possibly cached read. */
+async function conflictRevision(error: unknown): Promise<number | undefined> {
+  if (!(error instanceof FunctionsHttpError) || !(error.context instanceof Response))
+    return undefined
+  const body = await error.context.clone().json().catch(() => null) as { error?: string, moreInfo?: { revision?: number } } | null
+  return body?.error === 'ota_key_vault_conflict' ? Number(body.moreInfo?.revision ?? 0) : undefined
+}
+
 /** After a failed write, reload the real state; a changed revision means another client changed the key. */
-async function refreshAfterFailure(sentRevision: number | undefined, fallback: string) {
+async function refreshAfterFailure(error: unknown, sentRevision: number | undefined, fallback: string) {
+  const revision = await conflictRevision(error)
+  if (revision !== undefined) {
+    setStatus(revision > 0 ? { ...status.value, configured: true, revision } : { configured: false })
+    feedback.value = 'ota-key-vault-conflict'
+    void loadStatus()
+    return
+  }
   await loadStatus()
-  feedback.value = (status.value?.revision ?? 0) !== (sentRevision ?? 0) ? 'ota-key-vault-conflict' : fallback
+  if (feedback.value !== 'ota-key-vault-load-failed')
+    feedback.value = (status.value?.revision ?? 0) !== (sentRevision ?? 0) ? 'ota-key-vault-conflict' : fallback
 }
 
 function onToggle(event: Event) {
@@ -81,14 +120,15 @@ async function save(event: SubmitEvent) {
     })
     if (error)
       throw error
-    setStatus(data)
+    if (data)
+      setStatus(data)
     form.reset()
     secret.value = ''
     generated.value = false
     feedback.value = 'ota-key-vault-saved'
   }
-  catch {
-    await refreshAfterFailure(sentRevision, 'ota-key-vault-save-failed')
+  catch (error) {
+    await refreshAfterFailure(error, sentRevision, 'ota-key-vault-save-failed')
   }
   finally {
     busy.value = false
@@ -108,9 +148,11 @@ async function remove() {
           const sentRevision = status.value?.revision
           const { error } = await invokeCapgoApi(`${path}?expected_revision=${sentRevision ?? ''}`, { method: 'DELETE', retries: 0 })
           if (error) {
-            await refreshAfterFailure(sentRevision, 'ota-key-vault-delete-failed')
+            await refreshAfterFailure(error, sentRevision, 'ota-key-vault-delete-failed')
             return
           }
+          if (sentRevision)
+            knownRevision = Math.max(knownRevision, sentRevision)
           setStatus({ configured: false })
           feedback.value = 'ota-key-vault-deleted'
         },

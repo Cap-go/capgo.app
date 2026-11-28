@@ -21,6 +21,7 @@
   "ota-key-vault-replace": "Replace stored key",
   "ota-key-vault-file-required": "Choose a private key file.",
   "ota-key-vault-conflict": "The stored key was changed elsewhere. Review the current key, then save or delete again.",
+  "ota-key-vault-load-failed": "Could not load the key vault status. Close and reopen this section to retry.",
   "ota-key-vault-confirm-saved": "Confirm that you saved the generated secret first.",
   "ota-key-vault-saved": "Encrypted key stored.",
   "ota-key-vault-save-failed": "Could not encrypt or store the key. Check that the file is an RSA private key and that you have app admin rights.",
