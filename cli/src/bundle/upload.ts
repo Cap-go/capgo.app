@@ -45,6 +45,7 @@ import { ManifestUploadAbandonError, resolveManifestUploadAbandonScope } from '.
 import { formatUploadChannels, getChannelsToAssignByChecksum, parseUploadChannels } from './upload-channels'
 import { buildNativePackagesPayload, prepareBundleArtifact, resolveDeltaEncryptionSettings } from './upload-artifact'
 import { loadUploadProjectConfig } from './upload-config'
+import { assertKeyVaultOptions, loadPrivateKeyFromVault } from '../key/vault'
 
 type CapgoClientType = Awaited<ReturnType<typeof createCapgoClient>>
 type pmType = ReturnType<typeof getPMAndCommand>
@@ -1411,6 +1412,13 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
   const { appid, path } = await getAppIdAndPath(preAppid, options, extConfig.config, interactive)
   if (options.verbose)
     log.info(`[Verbose] App ID: ${appid}, Build path: ${path}`)
+
+  if (options.keyVault) {
+    assertKeyVaultOptions(options)
+    // Decrypted in memory only; the key file never touches the disk.
+    options.keyDataV2 = await loadPrivateKeyFromVault(appid, { apikey, apiHost: options.apiHost, vaultSecretFile: options.vaultSecretFile })
+    options.keyVault = false
+  }
 
   if (normalizeAutoBumpInput(options.autoBump) && options.bundle)
     uploadFail('Cannot use --bundle (-b) and --auto-bump together. Omit --bundle to auto-increment from the latest remote version.')

@@ -46,6 +46,7 @@ export const mcpUploadBundleInputSchema = z.object({
   autoSetBundle: z.boolean().optional(),
   autoBump: z.enum(['major', 'minor', 'patch', 'metadata', 'ai']).optional().describe('Semver part to bump from latest remote version (default minor when set via CLI without value); ai classifies via Capgo Workers AI'),
   encrypt: z.boolean().optional(),
+  useKeyVault: z.boolean().optional().describe('[Beta] Sign with the OTA private key stored in the Capgo key vault. It is decrypted in memory with the CAPGO_KEY_VAULT_SECRET environment variable of this MCP server; Capgo never sees the secret.'),
   acceptIncompatible: z.boolean().optional().describe('Accept native-package incompatibility as handled (still checks and warns, continues, skips the crash-warning email)'),
   delta: z.boolean().optional().describe('Also upload the per-file manifest for delta (differential) updates'),
   deltaOnly: z.boolean().optional().describe('Upload only the delta manifest files, without the full zip'),

@@ -7,6 +7,7 @@ import BuildChartControls from '~/components/dashboard/BuildChartControls.vue'
 import BuildSigningCredentials from '~/components/dashboard/BuildSigningCredentials.vue'
 import BuildStatsCard from '~/components/dashboard/BuildStatsCard.vue'
 import BuildTimeCard from '~/components/dashboard/BuildTimeCard.vue'
+import OtaKeyVault from '~/components/dashboard/OtaKeyVault.vue'
 import SimulatorSessionCard from '~/components/dashboard/SimulatorSessionCard.vue'
 import { useConsole } from '~/services/console'
 import { useDisplayStore } from '~/stores/display'
@@ -73,6 +74,7 @@ watchEffect(async () => {
       <div class="mt-0">
         <div class="w-full h-full px-0 pt-6 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-8 lg:px-8 max-w-9xl max-h-fit">
           <BuildSigningCredentials v-if="app && id" :key="`credentials-${id}`" :app-id="id" />
+          <OtaKeyVault v-if="app && id" :key="`ota-key-vault-${id}`" :app-id="id" />
           <SectionIntro v-if="!showingBuildSteps" section="builds">
             <template v-if="!showingBuildSteps" #actions>
               <BuildChartControls

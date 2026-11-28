@@ -39,6 +39,7 @@ import { writeDeltaPack } from './delta-pack'
 import { runWithUploadReporter } from './reporter'
 import { checkValidOptions } from './upload'
 import { buildNativePackagesPayload, prepareBundleArtifact } from './upload-artifact'
+import { assertKeyVaultOptions, loadPrivateKeyFromVault } from '../key/vault'
 
 export type { ZipResult } from '../schemas/bundle'
 
@@ -142,6 +143,11 @@ async function zipBundleCore(appId: string, options: BundleZipOptions, silent: b
   const uploadOptions = forUpload ? toUploadOptions(options) : undefined
   if (uploadOptions)
     checkValidOptions(uploadOptions)
+  if (options.keyVault) {
+    if (!uploadOptions)
+      throw new CliUserError('--key-vault requires --for-upload')
+    assertKeyVaultOptions(uploadOptions)
+  }
 
   // The upload packer is documented as fully offline: skip the npm "new CLI version" check.
   if (shouldShowPrompts && !forUpload)
@@ -156,6 +162,10 @@ async function zipBundleCore(appId: string, options: BundleZipOptions, silent: b
     interactive,
     json,
   })
+
+  // The only network call of an upload pack: fetch the encrypted key, decrypt it in memory.
+  if (options.keyVault && uploadOptions && resolvedAppId)
+    uploadOptions.keyDataV2 = await loadPrivateKeyFromVault(resolvedAppId, { apikey: options.apikey, apiHost: options.apiHost, vaultSecretFile: options.vaultSecretFile })
 
   const uuid = randomUUID().split('-')[0]
   const packVersion = getBundleVersion('', options.packageJson)

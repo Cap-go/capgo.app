@@ -313,6 +313,17 @@ const payloads = {
   },
   capgo_get_build_upload_url: signed,
   capgo_start_build: { job_id: signed.job_id, status: 'running' },
+  capgo_get_ota_key_vault: {
+    app_id: appId,
+    configured: true,
+    revision: 1,
+    public_key: '-----BEGIN RSA PUBLIC KEY-----\nMIIBCgKCAQEA\n-----END RSA PUBLIC KEY-----\n',
+    public_key_sha256: 'a'.repeat(64),
+    kdf_iterations: 600000,
+    created_at: stamp,
+    updated_at: stamp,
+    envelope_access: false,
+  },
   capgo_get_build_credentials: {
     app_id: appId,
     platforms: [

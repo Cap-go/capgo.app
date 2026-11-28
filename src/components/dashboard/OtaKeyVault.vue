@@ -1,0 +1,152 @@
+<script setup lang="ts">
+import { ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { invokeCapgoApi } from '~/services/capgoApi'
+import { useDialogV2Store } from '~/stores/dialogv2'
+import { generateVaultSecret, OTA_KEY_VAULT_SECRET_ENV, sealOtaPrivateKey } from '../../../cli/src/key/vault-envelope'
+
+interface VaultStatus {
+  configured: boolean
+  revision?: number
+  public_key_sha256?: string
+  updated_at?: string
+}
+
+const props = defineProps<{ appId: string }>()
+const { t } = useI18n()
+const dialogStore = useDialogV2Store()
+const status = ref<VaultStatus | null>(null)
+const busy = ref(false)
+const feedback = ref('')
+const secret = ref('')
+const generated = ref(false)
+const secretSaved = ref(false)
+const path = `app/${encodeURIComponent(props.appId)}/ota-key-vault`
+
+async function loadStatus() {
+  if (status.value)
+    return
+  const { data, error } = await invokeCapgoApi<VaultStatus>(`${path}?include_envelope=false`, { method: 'GET' })
+  if (!error)
+    status.value = data
+}
+
+function onToggle(event: Event) {
+  if ((event.currentTarget as HTMLDetailsElement).open)
+    void loadStatus()
+}
+
+function generate() {
+  secret.value = generateVaultSecret()
+  generated.value = true
+  secretSaved.value = false
+}
+
+async function save(event: SubmitEvent) {
+  if (busy.value)
+    return
+  const form = event.currentTarget as HTMLFormElement
+  const file = new FormData(form).get('privateKey')
+  feedback.value = ''
+  if (!(file instanceof File) || !file.size || file.size > 64 * 1024) {
+    feedback.value = 'ota-key-vault-file-required'
+    return
+  }
+  if (generated.value && !secretSaved.value) {
+    feedback.value = 'ota-key-vault-confirm-saved'
+    return
+  }
+  busy.value = true
+  try {
+    // Encrypted here, in the browser: only the ciphertext and the public key are sent.
+    const sealed = await sealOtaPrivateKey({ appId: props.appId, privateKeyPem: await file.text(), secret: secret.value })
+    const { data, error } = await invokeCapgoApi<VaultStatus>(path, {
+      method: 'PUT',
+      retries: 0,
+      body: { envelope: sealed.envelope, public_key: sealed.publicKeyPem, expected_revision: status.value?.revision ?? 0 },
+    })
+    if (error)
+      throw error
+    status.value = data
+    form.reset()
+    secret.value = ''
+    generated.value = false
+    feedback.value = 'ota-key-vault-saved'
+  }
+  catch {
+    feedback.value = 'ota-key-vault-save-failed'
+  }
+  finally {
+    busy.value = false
+  }
+}
+
+async function remove() {
+  dialogStore.openDialog({
+    title: t('ota-key-vault-delete-title'),
+    description: t('ota-key-vault-delete-description'),
+    buttons: [
+      { text: t('button-cancel'), role: 'cancel' },
+      {
+        text: t('button-delete'),
+        role: 'danger',
+        handler: async () => {
+          const { error } = await invokeCapgoApi(`${path}?expected_revision=${status.value?.revision ?? ''}`, { method: 'DELETE', retries: 0 })
+          feedback.value = error ? 'ota-key-vault-delete-failed' : 'ota-key-vault-deleted'
+          if (!error)
+            status.value = { configured: false }
+        },
+      },
+    ],
+  })
+}
+</script>
+
+<template>
+  <details class="mb-6 rounded-lg border border-gray-200 p-4 dark:border-gray-700" data-test="ota-key-vault" @toggle="onToggle">
+    <summary class="cursor-pointer font-medium">
+      {{ t('ota-key-vault') }}
+      <span class="px-2 py-0.5 text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>
+    </summary>
+    <p class="mt-3 text-sm text-gray-600 dark:text-gray-300">
+      {{ t('ota-key-vault-description') }}
+    </p>
+    <p v-if="status?.configured" class="mt-3 text-sm break-all">
+      {{ t('ota-key-vault-stored', { revision: status.revision }) }}
+      <code>{{ status.public_key_sha256 }}</code>
+    </p>
+    <form autocomplete="off" @submit.prevent="save">
+      <fieldset :disabled="busy" class="grid gap-3 py-4">
+        <label class="grid gap-1">
+          {{ t('ota-key-vault-private-key') }}
+          <input name="privateKey" type="file" class="d-file-input d-file-input-bordered">
+        </label>
+        <label class="grid gap-1">
+          {{ t('ota-key-vault-secret') }}
+          <span class="flex gap-2">
+            <input v-model="secret" :type="generated ? 'text' : 'password'" :readonly="generated" required minlength="16" class="d-input d-input-bordered grow font-mono" autocomplete="new-password">
+            <button type="button" class="d-btn" @click="generate">{{ t('ota-key-vault-generate') }}</button>
+          </span>
+        </label>
+        <label v-if="generated" class="flex items-center gap-2 text-sm">
+          <input v-model="secretSaved" type="checkbox" class="d-checkbox">
+          {{ t('ota-key-vault-secret-saved', { env: OTA_KEY_VAULT_SECRET_ENV }) }}
+        </label>
+        <span class="flex gap-2">
+          <button type="submit" class="d-btn d-btn-primary">
+            {{ status?.configured ? t('ota-key-vault-replace') : t('save') }}
+          </button>
+          <button v-if="status?.configured" type="button" class="d-btn d-btn-outline d-btn-error" @click="remove">
+            {{ t('button-delete') }}
+          </button>
+        </span>
+      </fieldset>
+    </form>
+    <output v-if="feedback">
+      {{ t(feedback) }}
+    </output>
+    <p class="text-xs text-gray-500 dark:text-gray-400">
+      {{ t('ota-key-vault-usage', { env: OTA_KEY_VAULT_SECRET_ENV }) }}
+    </p>
+  </details>
+</template>

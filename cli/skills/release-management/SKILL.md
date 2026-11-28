@@ -297,6 +297,20 @@ Use this skill for OTA update workflows in Capgo Cloud.
 
 - Example: `npx @capgo/cli@latest key delete_old`
 
+### `key vault push|pull|status|delete [appId]` (beta, optional)
+
+- Example: `npx @capgo/cli@latest key vault push com.example.app --generate-secret`
+- Example: `CAPGO_KEY_VAULT_SECRET=... npx @capgo/cli@latest bundle upload com.example.app --key-vault --channel production`
+- Notes:
+  - Stores the OTA private key end-to-end encrypted: it is encrypted locally with a vault secret (AES-256-GCM, PBKDF2-SHA256 600k) that never reaches Capgo. Capgo keeps only ciphertext and cannot decrypt it.
+  - Any machine with an API key and the vault secret can sign: `bundle upload --key-vault`, `bundle zip --for-upload --key-vault --json` (hosted MCP flow), or the local MCP `capgo_upload_bundle` with `useKeyVault`. The key is decrypted in memory and checked against `CapacitorUpdater.publicKey`.
+  - The vault secret comes from `CAPGO_KEY_VAULT_SECRET`, `--vault-secret-file`, or a hidden prompt. Never ask the user to paste it or the private key into chat. Capgo cannot recover a lost secret: the user must keep it in a password manager or CI secret store.
+  - `push` needs app.update_settings and refuses to overwrite without `--replace`; reading the envelope needs app.upload_bundle.
+- Key options:
+  - `--key <path>`, `--generate-secret`, `--vault-secret-file <path>`, `--replace`, `--force` (push)
+  - `--out <path>`, `--force` (pull)
+  - `--yes` (delete)
+
 ## AI release recommendations
 
 - `npx @capgo/cli@latest bundle recommend [appId] --since <ref> --changelog` suggests a next version using local Git summaries plus Capgo metadata. Requires an active paid subscription and upload permission.

@@ -1,11 +1,11 @@
 # Customer key custody for native builds and live updates
 
-**Status:** Proposed architecture. A maker should be able to set up signing once, ask an assistant to build or publish, and see which app, artifact and destination they are authorizing. There are two distinct promises.
+**Status:** Native credential upload from the console and the OTA key vault are available in beta. Isolated native signing, KMS envelopes and multi-recipient OTA enrollment remain proposed. A maker should be able to set up signing once, ask an assistant to build or publish, and see which app, artifact and destination they are authorizing. There are two distinct promises.
 
 | Customer material | Who can use plaintext? | What the assistant receives |
 | --- | --- | --- |
 | Apple distribution identity, Android keystore and associated passwords or store credentials | Proposed isolated mode: credential intake and the authorized signing or publishing workload. Legacy mode: project-controlled Gradle and Xcode phases can also read credentials. | Setup link, credential status and build ID |
-| Private key paired with the public key embedded in CapacitorUpdater | Customer-controlled software on an enrolled device or runner | Approval request, artifact digest and release status |
+| Private key paired with the public key embedded in CapacitorUpdater | Only customer machines holding the vault secret (CLI, SDK, local MCP, CI, the console page) | Vault status and the encrypted envelope, never the secret |
 
 ## Native builds
 
@@ -18,23 +18,23 @@ Today the [credential service](../supabase/functions/_backend/public/build/crede
 
 ## OTA private keys
 
-**Trust boundary.** Capgo stores an encrypted copy and coordinates operations. A normal API key is presented to Capgo, so deriving an unlock key from that bearer would let Capgo derive it too. A password reset, organization administrator action or hosted MCP call must never create a decryption recipient. The guarantee covers the hosted control plane, database, backups and build workers. It depends on the integrity of customer-controlled client software. A web page whose JavaScript Capgo can replace on each visit cannot independently enforce this boundary.
+**Implemented (beta, optional): customer-encrypted key vault.** Nothing changes for apps that do not opt in.
 
-**Shell-free enrollment.** Ship an independently verifiable, version-pinned signing client with a file picker and OS-protected local storage. A maker opens it from the setup page, signs in, imports the existing private key or generates a new one, and verifies its public fingerprint against the project's trusted native configuration. Enrollment is optional. For an enrolled release, the publisher must require an encrypted artifact with a session key and customer-authenticated checksum. The installed updater must independently reject a missing session key, a missing or invalid checksum, and any plaintext fallback using the verification policy and public key shipped in its native binary. Qualify each supported updater version against these cases before offering this mode. Legacy plaintext releases carry no customer-authenticated publication guarantee.
+- **Encryption happens on the customer side.** [`vault-envelope.ts`](../cli/src/key/vault-envelope.ts) encrypts the `.capgo_key_v2` PEM with AES-256-GCM under a key derived by PBKDF2-SHA256 (600,000 iterations minimum, random salt) from a *vault secret*: a generated 256-bit `capgo-vault-…` value or a passphrase of at least 16 characters. The AAD binds the format version, app ID, public-key fingerprint, KDF parameters and IV. After decryption the client re-derives the public key and checks it against the bound fingerprint, and the CLI also checks it against `CapacitorUpdater.publicKey`.
+- **Capgo stores ciphertext only.** [`app_ota_key_vault`](../supabase/migrations/20261128224403_ota_key_vault.sql) is service-role only. [`/app/:id/ota-key-vault`](../supabase/functions/_backend/public/app/ota_key_vault.ts) validates the envelope shape, rebuilds it without unknown fields, and checks that the submitted RSA public key hashes to the bound fingerprint. Writes need `app.update_settings` (and verified MFA for console sessions that enrolled it) and a matching `expected_revision`. The envelope is returned only to callers with `app.upload_bundle`. Audit rows hold the fingerprint and revision, never ciphertext. The vault secret never reaches Capgo, so a database dump plus every server-held secret cannot open the key.
+- **Reuse everywhere with an API key and the secret.** The secret comes from `CAPGO_KEY_VAULT_SECRET`, `--vault-secret-file` or a hidden prompt, never from a Capgo API.
 
-The client generates a random 256-bit data key per private-key version and encrypts the private key locally with AES-256-GCM and a fresh 96-bit nonce. Use a reviewed HPKE implementation to wrap the data key for each enrolled recipient. Bind org, immutable app ID, purpose, format version, key fingerprint and key revision to both layers using canonical encoding. Store the encrypted envelope, recipient wraps and public metadata in an app-scoped record with compare-and-swap revisions. Each new recipient proves possession and an existing trusted client verifies its fingerprint out of band before creating a wrap. Authenticate the recipient manifest with a customer-held enrollment signing key pinned during setup. Clients retain their highest accepted revision and verify the trusted project fingerprint on restoration. Never enroll a key solely because the API listed it.
-
-**Recovery.** During setup offer a separate randomly generated offline recovery recipient. Export its private recovery kit directly to the maker and verify a restore before showing backup as complete. Include the enrollment authority recovery material and trusted fingerprints in that kit. A second enrolled device or the kit can authorize replacement devices. Losing every recipient and the kit means losing access. A replacement OTA key then requires shipping a native release with its public key. Removing a recipient prevents future service access. Previously copied envelopes and keys remain usable, so suspected compromise requires actual OTA key replacement and a native rollout.
-
-## Reusing the key
-
-| Entry point | Proposed experience |
+| Entry point | Usage |
 | --- | --- |
-| Hosted MCP | Create a pending operation and open the signing client via a short-lived link. The link identifies the request. The client authenticates independently, displays the app, artifact digest, channel and action, and obtains approval. |
-| Local MCP or CLI | Send the artifact and requested operation over authenticated local IPC to a separate, customer-approved signer. OS permissions reserve the recipient identity and signer memory for that process. The signer validates the digest, obtains approval, and returns only the encrypted artifact and release metadata. |
-| Customer API integration or CI | Pair the runner once. Provision an app-scoped API token and a separate recipient identity in the customer's secret store. An SDK profile references the API token and the isolated runner signer. Only the signer can access the recipient identity. Bind unattended approval to allowed app, channel and trusted artifact source. |
+| CLI | `key vault push --generate-secret`, `key vault status`, `key vault pull`, `key vault delete` |
+| CLI upload and CI | `bundle upload --key-vault` decrypts the key in memory and signs as with `--key-data-v2` |
+| Hosted MCP | `capgo_get_ota_key_vault` shows the status. The client runs `bundle zip --for-upload --key-vault --json` locally, then `capgo_prepare_bundle_upload` |
+| Local MCP and SDK | `capgo_upload_bundle` with `useKeyVault`, `uploadBundle({ useKeyVault: true })`, `zipBundle({ forUpload: true, keyVault: true })` |
+| Console | The Builds page encrypts the key in the browser and sends only the envelope and public key |
 
-For each release the signer verifies the intended artifact against a customer-trusted digest or build provenance, fetches the envelope, opens it locally, and runs the existing [bundle encryption and checksum flow](../cli/src/bundle/encrypt.ts). Upload only the normal updater-compatible outputs. Bind the approval to a nonce, expiry, key version, input digest and destination. Recheck authorization at publication, atomically consume the approval, and return the prior result on a retry with identical inputs. Expired, changed or replayed requests cannot publish another artifact. If every customer signer is offline, show a pending approval until expiry. Never fall back to server-side OTA decryption.
+**Trust boundary.** The CLI, the SDK and the MCP server are versioned code running on the customer's machine. The console page runs JavaScript served by Capgo, so a compromised Capgo deployment could capture a key typed into it. The page says so and recommends `key vault push` for the strongest guarantee. Losing the vault secret means the stored copy is unrecoverable. The customer's own key backup still works, and rotating the secret means pushing again with `--replace`. Removing the row does not revoke copies that were already decrypted. A suspected compromise still requires a new OTA key and a native release.
+
+**Next steps, not in this beta.** Multiple customer-held recipients with HPKE wraps, an enrollment-signed recipient manifest, a recovery kit, per-release approval in a separately distributed signer client, and unattended runner pairing bound to app, channel and artifact source.
 
 ## Delivery and acceptance
 

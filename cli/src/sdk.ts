@@ -563,6 +563,8 @@ export class CapgoSDK {
         json: options.json,
         keyV2: options.keyV2,
         keyDataV2: options.keyDataV2,
+        keyVault: options.keyVault,
+        vaultSecretFile: options.vaultSecretFile,
         key: options.key,
         packageJson: options.packageJson,
         nodeModules: options.nodeModules,
@@ -637,6 +639,8 @@ export class CapgoSDK {
           external: parsed.external,
           key: parsed.encrypt !== false, // default true unless explicitly false
           keyV2: parsed.encryptionKey,
+          keyVault: parsed.useKeyVault,
+          vaultSecretFile: parsed.vaultSecretFile,
           timeout: parsed.timeout,
           tus: parsed.useTus,
           comment: parsed.comment,
