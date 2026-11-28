@@ -37,8 +37,10 @@ describe('OTA key vault backend validation', () => {
     // Right length, not an RSA key: a SEQUENCE header followed by zero bytes.
     const fake = Buffer.concat([Buffer.from([0x30, 0x81, 0xC7]), Buffer.alloc(199)]).toString('base64')
     await expect(publicKeyFingerprint(`-----BEGIN RSA PUBLIC KEY-----\n${fake}\n-----END RSA PUBLIC KEY-----`)).rejects.toThrow()
-    // A 1024-bit key is refused.
-    const small = generateKeyPairSync('rsa', { modulusLength: 1024 }).publicKey.export({ type: 'pkcs1', format: 'pem' }) as string
-    await expect(publicKeyFingerprint(small)).rejects.toThrow(/2048/)
+    // A well-formed RSAPublicKey with a 1024-bit modulus is refused (built by hand: no weak key generated).
+    const modulus = Buffer.concat([Buffer.from([0xC3]), Buffer.alloc(127, 0x5A)])
+    const body = Buffer.concat([Buffer.from([0x02, 0x81, 0x81, 0x00]), modulus, Buffer.from([0x02, 0x03, 0x01, 0x00, 0x01])])
+    const small = Buffer.concat([Buffer.from([0x30, 0x81, body.length]), body]).toString('base64')
+    await expect(publicKeyFingerprint(`-----BEGIN RSA PUBLIC KEY-----\n${small}\n-----END RSA PUBLIC KEY-----`)).rejects.toThrow(/2048/)
   })
 })
