@@ -123,6 +123,7 @@ function toUploadOptions(options: BundleZipOptions): OptionsUpload {
     // Bare `--key-v2` means the default key file, like `bundle upload --key-v2 .capgo_key_v2`.
     keyV2: options.keyV2 === true ? baseKeyV2 : (options.keyV2 || undefined),
     keyDataV2: options.keyDataV2,
+    keyVault: options.keyVault,
     key: options.key,
     forceCrc32Checksum: options.forceCrc32Checksum,
     packageJson: options.packageJson,

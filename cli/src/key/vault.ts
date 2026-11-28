@@ -12,7 +12,7 @@ import process, { stdin } from 'node:process'
 import { confirm, isCancel, log, password } from '@clack/prompts'
 import { buildCliRequestHeaders } from '../analytics/cli-headers'
 import { CliUserError } from '../shared/cli-user-error'
-import { baseKeyV2, createCapgoClient, findSavedKey, formatError, getConfig } from '../utils'
+import { baseKeyV2, createCapgoClient, findSavedKey, formatError, getAppId, getConfig } from '../utils'
 import {
   assertVaultSecret,
   generateVaultSecret,
@@ -81,16 +81,19 @@ async function vaultApi<T>(options: KeyVaultBaseOptions, method: 'GET' | 'PUT' |
 }
 
 async function resolveAppId(appIdArg: string | undefined): Promise<string> {
-  if (appIdArg)
-    return appIdArg
-  try {
-    const appId = (await getConfig(true))?.config?.appId
-    if (appId)
-      return appId
+  let config: Awaited<ReturnType<typeof getConfig>>['config'] | undefined
+  if (!appIdArg) {
+    try {
+      config = (await getConfig(true))?.config
+    }
+    catch {
+      // Not in a Capacitor project.
+    }
   }
-  catch {
-    // Not in a Capacitor project.
-  }
+  // Same precedence as bundle upload: CapacitorUpdater.appId overrides the native appId.
+  const appId = getAppId(appIdArg, config)
+  if (appId)
+    return appId
   throw new CliUserError('App ID is required: pass it as an argument or run from a Capacitor project')
 }
 

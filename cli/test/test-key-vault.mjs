@@ -57,4 +57,8 @@ assert.throws(() => assertKeyVaultOptions({ key: false }), /--no-key/)
 assert.throws(() => assertKeyVaultOptions({ external: 'https://example.com' }), /external/)
 assertKeyVaultOptions({})
 
+// --key-vault enables encryption, so it must be rejected with --force-crc32-checksum like --key-data-v2.
+const { checkValidOptions } = await import('../src/bundle/upload.ts')
+assert.throws(() => checkValidOptions({ apikey: 'x', keyVault: true, forceCrc32Checksum: true }), /force-crc32-checksum/)
+
 console.log('✅ key vault envelope tests passed')

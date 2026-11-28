@@ -37,7 +37,6 @@ interface OtaKeyVaultEnvelope {
 
 interface VaultRow {
   app_id: string
-  owner_org: string
   envelope: OtaKeyVaultEnvelope
   public_key: string
   public_key_sha256: string
@@ -178,7 +177,7 @@ async function withAdminPg<T>(c: VaultContext, run: (pg: Awaited<ReturnType<type
 async function loadRow(c: VaultContext, appId: string): Promise<VaultRow | null> {
   const rows = await withAdminPg(c, pg => queryJson<VaultRow>(
     pg,
-    `SELECT app_id, owner_org, envelope, public_key, public_key_sha256, revision, created_at, updated_at
+    `SELECT app_id, envelope, public_key, public_key_sha256, revision, created_at, updated_at
     FROM public.app_ota_key_vault WHERE app_id = $1`,
     [appId],
   ))
@@ -265,18 +264,18 @@ export async function putOtaKeyVault(c: VaultContext, rawAppId: string | undefin
   if (!existing && expectedRevision !== undefined && expectedRevision !== 0)
     conflict()
 
-  const params = [appId, ownerOrg, JSON.stringify(envelope), publicKey, fingerprint, auth.userId]
+  const params = [appId, JSON.stringify(envelope), publicKey, fingerprint, auth.userId]
   const rows = await withAdminPg(c, pg => existing
     ? queryJson<VaultRow>(pg, `UPDATE public.app_ota_key_vault SET
-        owner_org = $2, envelope = $3::jsonb, public_key = $4, public_key_sha256 = $5,
-        updated_by = $6, updated_at = now(), revision = revision + 1
-      WHERE app_id = $1 AND revision = $7
-      RETURNING app_id, owner_org, envelope, public_key, public_key_sha256, revision, created_at, updated_at`, [...params, existing.revision])
+        envelope = $2::jsonb, public_key = $3, public_key_sha256 = $4,
+        updated_by = $5, updated_at = now(), revision = revision + 1
+      WHERE app_id = $1 AND revision = $6
+      RETURNING app_id, envelope, public_key, public_key_sha256, revision, created_at, updated_at`, [...params, existing.revision])
     : queryJson<VaultRow>(pg, `INSERT INTO public.app_ota_key_vault
-        (app_id, owner_org, envelope, public_key, public_key_sha256, created_by, updated_by)
-      VALUES ($1, $2, $3::jsonb, $4, $5, $6, $6)
+        (app_id, envelope, public_key, public_key_sha256, created_by, updated_by)
+      VALUES ($1, $2::jsonb, $3, $4, $5, $5)
       ON CONFLICT (app_id) DO NOTHING
-      RETURNING app_id, owner_org, envelope, public_key, public_key_sha256, revision, created_at, updated_at`, params))
+      RETURNING app_id, envelope, public_key, public_key_sha256, revision, created_at, updated_at`, params))
   const row = rows[0]
   if (!row)
     conflict()
@@ -291,10 +290,11 @@ export async function deleteOtaKeyVault(c: VaultContext, rawAppId: string | unde
   const auth = await requireWriter(c, appId)
   const query = c.req.query('expected_revision')
   const expectedRevision = query === undefined ? undefined : parseExpectedRevision(Number(query))
-  const rows = await withAdminPg(c, pg => queryJson<Pick<VaultRow, 'owner_org' | 'public_key_sha256' | 'revision'>>(
+  const rows = await withAdminPg(c, pg => queryJson<Pick<VaultRow, 'public_key_sha256' | 'revision'> & { owner_org: string }>(
     pg,
-    `DELETE FROM public.app_ota_key_vault WHERE app_id = $1 AND ($2::int IS NULL OR revision = $2)
-    RETURNING owner_org, public_key_sha256, revision`,
+    `DELETE FROM public.app_ota_key_vault v USING public.apps a
+    WHERE v.app_id = $1 AND a.app_id = v.app_id AND ($2::int IS NULL OR v.revision = $2)
+    RETURNING a.owner_org, v.public_key_sha256, v.revision`,
     [appId, expectedRevision ?? null],
   ))
   const deleted = rows[0]

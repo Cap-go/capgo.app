@@ -2197,7 +2197,7 @@ export function checkValidOptions(options: OptionsUpload) {
   const noKey = options.key === false
   const hasUploadRollout = options.rollout != null || options.rolloutPercentageBps != null || options.rolloutAdvance === true
   const forceCrc32 = options.forceCrc32Checksum === true
-  const hasEncryptionKey = (options.keyV2 || options.keyDataV2 || existsSync(baseKeyV2))
+  const hasEncryptionKey = (options.keyV2 || options.keyDataV2 || options.keyVault || existsSync(baseKeyV2))
 
   if (options.ivSessionKey && !options.external) {
     uploadFail('You need to provide an external url if you want to use the --iv-session-key option')
