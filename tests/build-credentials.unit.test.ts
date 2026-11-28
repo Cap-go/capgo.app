@@ -58,7 +58,10 @@ describe('build credentials crypto', () => {
   it.concurrent('round-trips and binds the ciphertext to app_id + platform', async () => {
     const sealed = await sealBuildCredentials({ secret: SECRET, appId: 'com.test.app', platform: 'ios', credentials: completeIos })
     expect(sealed.ciphertext).toMatch(/^v1:/)
-    expect(sealed.ciphertext).not.toContain('cert')
+    // Plaintext JSON would contain quoted keys; base64url ciphertext never contains a quote.
+    // (A short value such as 'cert' can appear by chance in random base64url output.)
+    expect(sealed.ciphertext).not.toContain('"BUILD_CERTIFICATE_BASE64"')
+    expect(sealed.ciphertext).toMatch(/^v1:[\w-]+:[\w-]+$/)
     expect(sealed.keyVersion).toBe(await buildCredentialsKeyVersion(SECRET))
 
     const opened = await openBuildCredentials({ keyring: { current: SECRET }, appId: 'com.test.app', platform: 'ios', ...sealed })
