@@ -235,8 +235,9 @@ zone analytics and compares it with `daily_bandwidth`:
   `orgs/<org>/apps/<app_id>/`. Summed per UTC day, one aliased sub-query per
   app (40 per request). Apps come from `daily_bandwidth` and
   `daily_mau` in the window, deleted apps included; zone reads of other apps
-  are reported as `unattributed`. App IDs with `_` (a LIKE wildcard) that also
-  match another known app are left out.
+  are reported as `unattributed`. The app ID is matched exactly: `_` and `%` are
+  escaped in the `LIKE` pattern (`\_`, which the GraphQL filter honours), so
+  `com.example.a_b` never takes the reads of `com.example.aXb`.
 - Not recoverable, so never applied: reads the dataset cannot attribute or
   check the way the replay does. That covers base64 TUS upload IDs and
   percent-encoded app IDs in the path (the replay decodes them, a `LIKE`

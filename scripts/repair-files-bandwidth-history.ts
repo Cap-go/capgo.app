@@ -71,26 +71,19 @@ export function isQueryableAppId(appId: string) {
   return /^[\w.-]{1,255}$/.test(appId)
 }
 
-/** `_` is a LIKE wildcard: an app whose pattern also matches another known app cannot be attributed alone. */
-export function findAmbiguousAppIds(appIds: string[]) {
-  const ambiguous = new Set<string>()
-  for (const appId of appIds) {
-    if (!appId.includes('_'))
-      continue
-    const pattern = new RegExp(`^${appId.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&').replace(/_/g, '.')}$`)
-    for (const other of appIds) {
-      if (other !== appId && pattern.test(other)) {
-        ambiguous.add(appId)
-        ambiguous.add(other)
-      }
-    }
-  }
-  return ambiguous
+/**
+ * An app ID as a literal inside a LIKE pattern: `_` and `%` are wildcards,
+ * so each is escaped with `\` (the GraphQL `_like` filter honours it: checked
+ * against prod, `\_` matches only a literal underscore). Without it
+ * `com.example.a_b` would also match `com.example.aXb`.
+ */
+export function escapeLike(value: string) {
+  return value.replace(/[\\%_]/g, '\\$&')
 }
 
 /** Paths of one app under each read prefix the replay counts (FILES_BANDWIDTH_READ_PREFIXES). */
 export function appPathPatterns(appId: string) {
-  return FILES_BANDWIDTH_READ_PREFIXES.map(prefix => `${prefix}orgs/%/apps/${appId}/%`)
+  return FILES_BANDWIDTH_READ_PREFIXES.map(prefix => `${prefix}orgs/%/apps/${escapeLike(appId)}/%`)
 }
 
 export interface ZoneLimits {
@@ -143,7 +136,8 @@ export function queryWindows(from: string, to: string, maxDays = MAX_QUERY_DAYS)
  */
 export function billableReadFilter(pathPatterns: string[]) {
   const hosts = FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES.map(suffix => `{ clientRequestHTTPHost_notlike: "%${suffix}" }`).join(', ')
-  const paths = pathPatterns.map(pattern => `{ clientRequestPath_like: "${pattern}" }`).join(', ')
+  // JSON string escaping is valid GraphQL string escaping: keeps the LIKE escapes' backslashes.
+  const paths = pathPatterns.map(pattern => `{ clientRequestPath_like: ${JSON.stringify(pattern)} }`).join(', ')
   return `requestSource: "eyeball", edgeResponseStatus_in: [200, 206], clientRequestQuery_like: "%device_id=_%", AND: [${hosts}], OR: [${paths}]`
 }
 
@@ -264,7 +258,7 @@ export function summarize(rows: RepairRow[], zoneTotals: Map<string, DaySum>, he
     reconstructed: sum(row => row.reconstructed),
     base: sum(row => row.base),
     missing,
-    /** Zone-wide reads the per-app queries did not attribute (unknown or ambiguous apps). */
+    /** Zone-wide reads the per-app queries did not attribute (apps outside the candidates, unparseable paths). */
     unattributed: Math.max(0, zoneReconstructed - sum(row => row.reconstructed)),
     /** Largest per-app totals to add, without app IDs (public reports). */
     topMissing: [...byApp.values()].sort((a, b) => b - a).slice(0, 10),
@@ -426,13 +420,13 @@ async function main() {
   try {
     console.log(`${apply ? 'Apply' : 'Dry run'}: ${from} to ${to} (exclusive). Unrecoverable: ${AFFECTED_FROM} to ${oldest} (zone analytics retention).`)
     const known = onlyApp ? [onlyApp] : await readCandidateApps(db, from, to)
-    const ambiguous = findAmbiguousAppIds(known)
-    const apps = known.filter(appId => isQueryableAppId(appId) && !ambiguous.has(appId))
+    // Patterns match each app ID exactly (escapeLike), so --app-id cannot pull in another app's reads.
+    const apps = known.filter(isQueryableAppId)
     const recorded = await readDays(db, 'daily_bandwidth', from, to)
     const adjusted = await readDays(db, 'daily_bandwidth_adjustment', from, to)
     // Never hold the transaction open through the analytics queries.
     await db.query('ROLLBACK')
-    console.log(`${apps.length} apps to query (${ambiguous.size} ambiguous and ${known.length - apps.length - ambiguous.size} unsafe app IDs left out)`)
+    console.log(`${apps.length} apps to query (${known.length - apps.length} unsafe app IDs left out)`)
 
     const reads = new Map<string, Map<string, DaySum>>()
     const zoneTotals = new Map<string, DaySum>()

@@ -8,7 +8,7 @@ import {
   buildZoneSettingsQuery,
   buildZoneDaysQuery,
   DEFAULT_HEADER_BYTES,
-  findAmbiguousAppIds,
+  escapeLike,
   isBudgetDepleted,
   isQueryableAppId,
   parseAppDaysResponse,
@@ -64,9 +64,19 @@ describe('repair-files-bandwidth-history queries', () => {
     expect(() => buildAppDaysQuery(ZONE, ['com.%'], { from: 'a', to: 'b' })).toThrow('Unsafe app id')
   })
 
-  it('flags apps a `_` wildcard pattern cannot tell apart', () => {
-    expect(findAmbiguousAppIds(['com.a_b', 'com.aXb', 'com.c_d', 'com.other'])).toEqual(new Set(['com.a_b', 'com.aXb']))
-    expect(findAmbiguousAppIds(['com.a.b', 'com.aXb']).size).toBe(0)
+  it('matches an app ID with `_` exactly, never the app that differs only there', () => {
+    expect(escapeLike('com.example.a_b')).toBe('com.example.a\\_b')
+    expect(escapeLike('50%\\x')).toBe('50\\%\\\\x')
+    const [pattern] = appPathPatterns('com.example.a_b')
+    expect(pattern).toBe('/files/read/attachments/orgs/%/apps/com.example.a\\_b/%')
+    // SQL LIKE semantics with `\` as the escape: the same rule the GraphQL filter applies.
+    const like = (value: string, likePattern: string) => new RegExp(`^${likePattern.replace(/\\([\\%_])|([%_])|([.*+?^${}()|[\]\\/-])/g, (_m, escaped, wildcard, special) => escaped ? `\\${escaped}` : wildcard === '%' ? '.*' : wildcard === '_' ? '.' : `\\${special}`)}$`).test(value)
+    expect(like('/files/read/attachments/orgs/o/apps/com.example.a_b/x.zip', pattern!)).toBe(true)
+    expect(like('/files/read/attachments/orgs/o/apps/com.example.aXb/x.zip', pattern!)).toBe(false)
+    // In the query the backslash survives GraphQL string escaping.
+    const query = buildAppDaysQuery(ZONE, ['com.example.a_b', 'com.example.aXb'], { from: 'a', to: 'b' })
+    expect(query).toContain('clientRequestPath_like: "/files/read/attachments/orgs/%/apps/com.example.a\\\\_b/%"')
+    expect(query).toContain('clientRequestPath_like: "/files/read/attachments/orgs/%/apps/com.example.aXb/%"')
   })
 
   it('splits the window under the 32-day query limit', () => {
