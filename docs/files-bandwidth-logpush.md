@@ -90,15 +90,18 @@ would count cache misses twice, so:
 
 Rollback, in this order, so no download is counted by both paths:
 
-1. Pause the Logpush job (`enabled: false`). From here on, no new file reaches
-   the replay. Downloads until step 2 is live are not counted at all, which is
-   the safe side.
+1. Pause the `capgo-files-bandwidth` Logpush job (`enabled: false`) on **both**
+   zones, `capgo.app` and `usecapgo.com`. From here on, no new file reaches the
+   replay. Downloads until step 2 is live are not counted at all, which is the
+   safe side.
 2. Set `FILES_BANDWIDTH_SOURCE` back to `request` and deploy the files worker.
-3. Leave the consumers attached until `capgo-files-bandwidth` and
-   `capgo-files-bandwidth-replay` are empty: their backlog only holds
+3. Leave the consumers attached until the `capgo-files-bandwidth-files` and
+   `capgo-files-bandwidth-replay` queues are empty: their backlog only holds
    downloads from before step 1, which request accounting never counted.
 
-Never detach the consumers while the job is still pushing: the queues keep
+Never detach the consumers while either job is still pushing: the queues keep
 messages for days, and replaying them after a rollback would count those
-downloads a second time. To re-enable, purge both queues first if they hold
-anything older than the pause.
+downloads a second time.
+
+To re-enable after a rollback, purge both queues and wait until they are empty
+before running the cutover again, whatever the age of what they hold.
