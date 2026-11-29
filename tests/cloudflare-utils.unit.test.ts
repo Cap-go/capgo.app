@@ -368,7 +368,7 @@ describe('readBandwidthUsageCF', () => {
       for (const track of [trackBandwidthUsageCF, trackPluginBandwidthUsageCF]) {
         const writeDataPoint = vi.fn()
         track({ env: { BANDWIDTH_USAGE: { writeDataPoint } } } as unknown as Context, 'device-1', 'com.example.app', 42)
-        expect(writeDataPoint).toHaveBeenCalledWith({ blobs: ['device-1'], doubles: [42, Date.UTC(2026, 5, 15, 10, 20, 30) / 1000], indexes: ['com.example.app'] })
+        expect(writeDataPoint).toHaveBeenCalledWith({ blobs: ['device-1', 'request'], doubles: [42, Date.UTC(2026, 5, 15, 10, 20, 30) / 1000], indexes: ['com.example.app'] })
       }
     }
     finally {

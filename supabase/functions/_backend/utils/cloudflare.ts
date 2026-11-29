@@ -186,9 +186,9 @@ export function trackBandwidthUsageCF(c: Context, device_id: string, app_id: str
   if (!c.env.BANDWIDTH_USAGE)
     return Promise.resolve()
 
-  // double2: event time in unix seconds, which readBandwidthUsageCF groups on (the Logpush replay writes the download's hour).
+  // double2: event time in unix seconds, which readBandwidthUsageCF groups on (the Logpush replay writes the download's minute); blob2 names the writer, so a cutover overlap can be found and corrected.
   c.env.BANDWIDTH_USAGE.writeDataPoint({
-    blobs: [device_id],
+    blobs: [device_id, 'request'],
     doubles: [file_size, Math.floor(Date.now() / 1000)],
     indexes: [app_id],
   })

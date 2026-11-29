@@ -101,9 +101,23 @@ the handler.
 4. Pick an instant at least an hour ahead, for example
    `2026-12-01T00:00:00Z`. Set `FILES_BANDWIDTH_LOGPUSH_FROM` to it in the
    `vars` of `env.prod_eu` in `cloudflare_workers/plugin/wrangler.jsonc` and of
-   `env.prod` in `cloudflare_workers/files/wrangler.jsonc`, in one PR, and
-   deploy both workers before the instant. A worker deployed after it only
-   misses (never doubles) the downloads between the instant and its deploy.
+   `env.prod` in `cloudflare_workers/files/wrangler.jsonc`, in one PR. Deploy
+   the **files worker first** and confirm it is live, then the plugin worker,
+   both before the instant. The order matters:
+   - A plugin worker deployed late only misses the downloads between the
+     instant and its deploy (the files worker already stopped counting them).
+   - A files worker still without the setting after the instant keeps counting
+     every read its handler serves, and the replay counts the same reads: those
+     cache misses would be counted twice. Never deploy the plugin worker with
+     the instant until the files worker carrying it is live.
+   - If the files worker cannot be deployed before the instant, do not deploy
+     the plugin worker: pick a new instant and start step 4 again.
+   - If a double count happened anyway, its window is known: from the instant
+     to the files worker deploy. Analytics Engine points cannot be deleted, so
+     correct the totals instead. Sum the handler's points for that window
+     (`blob2 = 'request'`; the replay's carry `blob2 = 'logpush'`) per app, subtract them from the affected
+     apps' daily bandwidth before the billing run uses those days, and record
+     the adjustment.
 5. After a day, compare `sum(double1 * _sample_interval)` of `bandwidth_usage`
    with the zone's `EdgeResponseBodyBytes` for the file paths (GraphQL
    `httpRequestsAdaptiveGroups`): they should match within a few percent.
@@ -116,4 +130,12 @@ never counted twice. Then pause the `capgo-files-bandwidth` Logpush job
 drain on their own: chunks already summed are still written (the handler never
 counted those downloads), and files read after the instant moved count nothing.
 
-To re-enable, set a new instant ahead of now on both workers, as in step 4.
+To re-enable:
+
+1. Purge both queues (`capgo-files-bandwidth-files`,
+   `capgo-files-bandwidth-replay`) and wait until they are empty.
+2. Re-enable the `capgo-files-bandwidth` Logpush job (`enabled: true`) on both
+   zones, `capgo.app` and `usecapgo.com`, and confirm delivery: new
+   `files bandwidth file queued` lines in the plugin worker logs.
+3. Set a new instant ahead of now and deploy as in step 4, files worker
+   first.

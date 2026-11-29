@@ -526,7 +526,7 @@ export async function replayFilesBandwidthChunk(env: FilesBandwidthEnv, message:
     // One bad point must not discard the rest of an already claimed chunk.
     try {
       // double2: event time, so readers bill the day of the download, not of the replay.
-      dataset.writeDataPoint({ blobs: [deviceId], doubles: [bytes, hour], indexes: [appId] })
+      dataset.writeDataPoint({ blobs: [deviceId, 'logpush'], doubles: [bytes, hour], indexes: [appId] })
       written++
     }
     catch {

@@ -178,7 +178,7 @@ describe('files bandwidth replay idempotency', () => {
     expect(await replayFilesBandwidthChunk(env as any, message!)).toEqual({ written: 1, rejected: 0, invalid: 0, duplicate: false })
     expect(await replayFilesBandwidthChunk(env as any, message!)).toEqual({ written: 0, duplicate: true })
     expect(env.BANDWIDTH_USAGE.writeDataPoint).toHaveBeenCalledOnce()
-    expect(env.BANDWIDTH_USAGE.writeDataPoint).toHaveBeenCalledWith({ blobs: [DEVICE], doubles: [1024, EVENT_HOUR], indexes: ['com.demo.app'] })
+    expect(env.BANDWIDTH_USAGE.writeDataPoint).toHaveBeenCalledWith({ blobs: [DEVICE, 'logpush'], doubles: [1024, EVENT_HOUR], indexes: ['com.demo.app'] })
     expect([...env.FILES_BANDWIDTH_LOGS.objects.keys()]).toEqual([`${FILES_BANDWIDTH_DONE_PREFIX}${message!.filesBandwidth.claim}`])
   })
 
@@ -335,9 +335,10 @@ describe('files bandwidth replay idempotency', () => {
     const bucket = memoryBucket()
     const env = { FILES_BANDWIDTH_LOGS: bucket, BANDWIDTH_USAGE: dataset() }
     const [message] = await buildFilesBandwidthMessages('f.log.gz', [logLine()])
-    for (const value of ['other|1|token', 'm|1|token', 'pending|m|1', ''])
+    for (const value of ['other|1|token', 'm|1|token', 'pending|m|1', '']) {
       bucket.objects.set(`${FILES_BANDWIDTH_DONE_PREFIX}${message!.filesBandwidth.claim}`, value)
-    expect(await replayFilesBandwidthChunk(env as any, message!, { id: 'm', attempt: 2 })).toEqual({ written: 0, duplicate: true })
+      expect(await replayFilesBandwidthChunk(env as any, message!, { id: 'm', attempt: 2 }), `claim ${JSON.stringify(value)}`).toEqual({ written: 0, duplicate: true })
+    }
     expect(env.BANDWIDTH_USAGE.writeDataPoint).not.toHaveBeenCalled()
   })
 
@@ -392,7 +393,7 @@ describe('files bandwidth event time', () => {
     const env = { FILES_BANDWIDTH_LOGS: memoryBucket(), BANDWIDTH_USAGE: dataset() }
     const [message] = await buildFilesBandwidthMessages('f.log.gz', [logLine({ EdgeStartTimestamp: (EVENT_HOUR + 45) * 1e9 })])
     await replayFilesBandwidthChunk(env as any, message!)
-    expect(env.BANDWIDTH_USAGE.writeDataPoint).toHaveBeenCalledWith({ blobs: [DEVICE], doubles: [1000, EVENT_HOUR], indexes: ['com.demo.app'] })
+    expect(env.BANDWIDTH_USAGE.writeDataPoint).toHaveBeenCalledWith({ blobs: [DEVICE, 'logpush'], doubles: [1000, EVENT_HOUR], indexes: ['com.demo.app'] })
     // An entry without an event hour (an old message shape) is never written.
     const legacy = { filesBandwidth: { ...message!.filesBandwidth, claim: 'a'.repeat(64), entries: [['com.demo.app', DEVICE, 1000]] } }
     expect(await replayFilesBandwidthChunk(env as any, legacy as any)).toMatchObject({ written: 0, invalid: 1 })
