@@ -92,7 +92,10 @@ Supabase functions and self-hosted installs leave it unset and keep counting in
 the handler.
 
 1. `bun run files-bandwidth:setup --resources-only`.
-2. Merge and deploy the plugin worker (EU) carrying the new bindings.
+2. Merge, then deploy the plugin worker (EU) carrying the new bindings and the
+   files worker from this release, still without the instant. From then on
+   every handler point is tagged `blob2 = 'request'`, so a later overlap can
+   be told apart from the replay's `'logpush'` points.
 3. `bun run files-bandwidth:setup`, then once more with
    `ZONE_NAME=usecapgo.com`. The job pushes and the replay reads the files,
    but counts nothing yet. Check the plugin worker logs for
@@ -115,7 +118,8 @@ the handler.
    - If a double count happened anyway, its window is known: from the instant
      to the files worker deploy. Analytics Engine points cannot be deleted, so
      correct the totals instead. Sum the handler's points for that window
-     (`blob2 = 'request'`; the replay's carry `blob2 = 'logpush'`) per app, subtract them from the affected
+     (any `blob2` other than `'logpush'`: this PR's handler writes `'request'`,
+     and builds before it wrote no `blob2`) per app, subtract them from the affected
      apps' daily bandwidth before the billing run uses those days, and record
      the adjustment.
 5. After a day, compare `sum(double1 * _sample_interval)` of `bandwidth_usage`
@@ -132,8 +136,12 @@ counted those downloads), and files read after the instant moved count nothing.
 
 To re-enable:
 
-1. Purge both queues (`capgo-files-bandwidth-files`,
-   `capgo-files-bandwidth-replay`) and wait until they are empty.
+1. Wait until `capgo-files-bandwidth-files`, `capgo-files-bandwidth-replay`
+   and `capgo-files-bandwidth-dlq` are empty. Do not purge them: replay
+   chunks still queued are downloads from before the rollback that only the
+   replay counts (their log files may already be deleted), and files read
+   after the rollback count nothing because the instant is in the future.
+   Redrive any dead-lettered messages to their queue and let them finish.
 2. Re-enable the `capgo-files-bandwidth` Logpush job (`enabled: true`) on both
    zones, `capgo.app` and `usecapgo.com`, and confirm delivery: new
    `files bandwidth file queued` lines in the plugin worker logs.
