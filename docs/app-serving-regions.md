@@ -208,15 +208,27 @@ subrequest, and no receipt is signed per request.
   Every claim takes a new generation, so a reclaimed job (the claim reports
   `attempts > 1`) purges conservatively: a lost earlier attempt may have
   replaced the policy without committing its ACK.
+  The obligation survives archival: a fifth attempt can write, lose its ACK
+  and be archived by `serving_policy_sync_tick()`. `repair_serving_policy_sync`
+  re-creates the job with `purge_required`, and the claim also reports
+  `purge_required` for any job of an app that still has an archived failure,
+  so the re-created first attempt purges too.
   The two-argument ACK is kept for old workers during deployment.
 - **Workers.** `enforceServingPolicy` reads a Cache API copy
   (`/.serving-policy-v1?app_id=<app>`, tagged with the app's main tag,
   `s-maxage=86400`) and reads `sr1:<app>` from R2 only when the data center
   has no copy yet. The refill runs in `waitUntil`: after its put fully lands
-  it re-reads the R2 document and deletes the copy if the generation changed
-  (a publication writes R2 before its ACK queues the purge, so an unchanged
-  re-read means any later purge runs after the put). The 24-hour TTL is only
-  a backstop for a lost purge. A
+  it re-reads the R2 document (a publication writes R2 before its ACK queues
+  the purge, so an unchanged re-read means any later purge runs after the
+  put). When the generation changed, it overwrites the copy with the newer
+  document it just read and validates that put the same way (two rounds at
+  most). A failed overwrite, a failed re-read or a copy that keeps being
+  overtaken is deleted, with two retries; a delete that still fails is
+  logged. The 24-hour TTL is only a backstop for a lost purge. A request
+  served from the copy between its put and the re-read sees the policy that
+  was current when it was read from R2: the same staleness as any request
+  already in flight when a publication lands, which this design accepts
+  instead of a per-request read. A
   missing document reads as the legacy all-regions/Route default and is cached
   the same way: restrictive policies are always published, and their
   publication purges that copy. The ingress region is the Worker's own trusted
@@ -300,6 +312,21 @@ no deployment, provider mutation or automatic production activation.
    old snippet answers, publication purges reaching every snippet/custom-domain
    zone, and representative load. These are prerequisites, not verified claims
    from local unit tests.
+   **Purge gate (`purge_zones`).** Cached enforcement is only as strict as its
+   purges, so before activation verify on the deployed stack that one app-tag
+   purge (`capgo-updates-<app>`) evicts the cached policy copies
+   (`/.serving-policy-v1`) and the snippet policy entries on every host:
+   - files hosts in the `usecapgo.com` zone: `api.usecapgo.com`,
+     `api.preprod.usecapgo.com`, `api.dev.usecapgo.com`;
+   - the `capgo.app` plugin, files and API hosts of prod, preprod and dev
+     (`plugin*.capgo.app`, `api*.capgo.app`, and every regional plugin host);
+   - any other snippet or custom-domain zone in service.
+   Also check that a `CF_CACHE_PURGE_ZONE_IDS` override, if set, lists every one
+   of those zones (it replaces the derived zone list), and that the purge
+   token (`CF_CACHE_PURGE_TOKEN`, else `CF_ANALYTICS_TOKEN`) has Cache
+   Purge access to the `usecapgo.com` zone as well as `capgo.app`.
+   `activate_serving_policy_publication` refuses activation unless the
+   verification JSON acknowledges `"purge_zones": true`.
 3. Set CAPGO_SERVING_REGIONS_READER_EPOCH in private.settings to a new immutable
    deployment identifier. Export only that name/value row, never secrets. Run
    bun scripts/prepare-serving-region-rollout.ts /absolute/reader-epoch.json.
@@ -319,7 +346,7 @@ no deployment, provider mutation or automatic production activation.
    The function requires completed baseline pagination, empty pending/failed
    queues, matching private.settings reader epoch, and true acknowledgements
    for all nine region names plus snippet, deno, warm_cache, colo_attestation,
-   load and keys. It sets CAPGO_SERVING_REGIONS_ACTIVE_EPOCH. Ordinary publisher
+   load, keys and purge_zones (step 2). It sets CAPGO_SERVING_REGIONS_ACTIVE_EPOCH. Ordinary publisher
    credentials cannot call this activation function. The publisher also checks
    the same epoch against its compiled reader artifact and R2 readiness before
    publishing any restrictive document. No single request or canary can enable

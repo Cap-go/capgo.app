@@ -693,6 +693,40 @@ describe('policy publication iteration reservations', () => {
     }
   })
 
+  it.each([
+    [{ attempts: 1, purge_required: false }, false],
+    [{ attempts: 1, purge_required: true }, true],
+    [{ attempts: 2, purge_required: false }, true],
+    [{}, false],
+  ])('settles an unchanged publication of claim %j with purge %s', async (claimFields, purge) => {
+    const storage = publicationProviders()
+    const appId = 'com.example.policy-repaired'
+    // An archived fifth attempt already wrote this exact document before losing its ACK.
+    storage.objects.set('sr1:' + appId, { etag: 'fixture-written', body: JSON.stringify({ f: 1, app_id: appId, generation: '5', policy: { regions: ['EU', 'NA', 'SA', 'OC', 'AS_INDIA', 'AS_JAPAN', 'HK', 'AF', 'ME'], mode: 'route' } }) })
+    const acknowledgements: unknown[][] = []
+    let claimed = false
+    provider.execute.mockImplementation(async (_client: Connection, query: SQL) => {
+      const statement = dialect.sqlToQuery(query)
+      if (statement.sql.includes('public.claim_serving_policy_sync_source(')) {
+        if (claimed)
+          return { rows: [] }
+        claimed = true
+        return { rows: [{ token: 'fixture-policy-repaired', generation: '9', app_id: appId, active_epoch: null, ...claimFields }] }
+      }
+      if (statement.sql.includes('SELECT serving_regions, serving_region_mode FROM public.apps'))
+        return { rows: [{ serving_regions: ['NA'], serving_region_mode: 'block' }] }
+      if (statement.sql.includes('public.ack_serving_policy_sync(')) {
+        acknowledgements.push(statement.params)
+        return { rows: [] }
+      }
+      throw new Error(`unexpected policy query: ${statement.sql}`)
+    })
+    await inContext(async (c) => {
+      await drainServingPolicies(c, await getPgClient(c), storage.pointers, { remaining: 100 }, Date.now() + 10_000, { claims: 0, apps: 0, failed: 0 })
+    })
+    expect(acknowledgements).toEqual([['fixture-policy-repaired', true, purge]])
+  })
+
   it('bounds claims for deleted policy rows that use no provider operations', async () => {
     const storage = publicationProviders()
     const budget = { remaining: 22 }

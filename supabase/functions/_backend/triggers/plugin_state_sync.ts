@@ -104,6 +104,8 @@ interface ClaimedServingPolicy {
   required_commit_at: string
   /** This claim's attempt (absent from claims before 20261128235618). */
   attempts?: number
+  /** A repaired or re-created job of an archived failure that may have written without purging. */
+  purge_required?: boolean
 }
 
 interface SyncStatus {
@@ -1300,8 +1302,9 @@ async function publishClaimedServingPolicy(c: SyncContext, claim: ClaimedServing
   const changed = await publish(claim.app_id, policy.regions, policy.mode, claim.active_epoch)
   // Each claim takes a new generation. A reclaimed job cannot tell whether a
   // lost earlier attempt (written, ACK not committed) already replaced the
-  // policy it now sees as unchanged, so it keeps that attempt's purge.
-  return changed || (claim.attempts ?? 1) > 1
+  // policy it now sees as unchanged, so it keeps that attempt's purge. An
+  // archived (then repaired or re-created) job carries it as purge_required.
+  return changed || (claim.attempts ?? 1) > 1 || claim.purge_required === true
 }
 
 export async function drainServingPolicies(c: SyncContext, pg: Pg, pointers: PointerStore, budget: PublicationBudget, deadline: number, result: PluginStateDrainResult) {

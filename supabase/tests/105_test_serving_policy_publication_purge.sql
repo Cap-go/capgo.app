@@ -1,5 +1,5 @@
 BEGIN;
-SELECT plan(13);
+SELECT plan(19);
 SELECT pg_catalog.set_config('capgo.plugin_state_wake_sent', 'on', true);
 DELETE FROM private.settings WHERE name IN ('CAPGO_SERVING_REGIONS_READER_EPOCH','CAPGO_SERVING_REGIONS_ACTIVE_EPOCH');
 DELETE FROM public.serving_policy_sync_pending;
@@ -59,8 +59,34 @@ SELECT is((SELECT attempts FROM public.claim_serving_policy_sync_source()),1,'a 
 UPDATE public.serving_policy_sync_pending SET leased_until=now()-interval '1 second';
 SELECT is((SELECT attempts FROM public.claim_serving_policy_sync_source()),2,'a reclaim after a lost lease reports attempt 2');
 
+DELETE FROM public.serving_policy_sync_pending;
+DELETE FROM public.serving_policy_sync_failed;
+DELETE FROM public.updates_cache_purge_pending;
+-- Empty queue: this only captures the claim's row type.
+CREATE TEMP TABLE source_claim AS SELECT * FROM public.claim_serving_policy_sync_source() WHERE false;
+INSERT INTO public.serving_policy_sync_pending(app_id) VALUES('com.demo.app');
+SELECT is((SELECT purge_required FROM public.claim_serving_policy_sync_source()),false,'a fresh job owes no purge');
+
+-- Regression: a fifth attempt writes, loses its ACK, is archived, then repaired.
+DELETE FROM public.serving_policy_sync_pending;
+INSERT INTO public.serving_policy_sync_pending(app_id, attempts, token, leased_until)
+VALUES('com.demo.app', 5, pg_catalog.gen_random_uuid(), now()-interval '1 second');
+SELECT public.serving_policy_sync_tick();
+SELECT is((SELECT count(*)::int FROM public.serving_policy_sync_failed WHERE app_id='com.demo.app'),1,'the expired fifth lease is archived');
+-- A job re-created by an app change while the archive is unrepaired owes it too.
+INSERT INTO public.serving_policy_sync_pending(app_id) VALUES('com.demo.app');
+SELECT is((SELECT purge_required FROM public.claim_serving_policy_sync_source()),true,'a new job of an archived app owes the purge');
+DELETE FROM public.serving_policy_sync_pending;
+SELECT is(public.repair_serving_policy_sync(1),1,'repair re-creates the job');
+INSERT INTO source_claim SELECT * FROM public.claim_serving_policy_sync_source();
+SELECT ok((SELECT attempts = 1 AND purge_required FROM source_claim),'the repaired first claim still owes the archived purge');
+-- The worker settles with changed = attempts > 1 OR purge_required.
+SELECT public.ack_serving_policy_sync((SELECT token FROM source_claim), true, (SELECT attempts > 1 OR purge_required FROM source_claim));
+SELECT is((SELECT count(*)::int FROM public.updates_cache_purge_pending WHERE app_id='com.demo.app' AND scope='app' AND initial),1,'the repaired publication purges');
+
 SELECT ok(has_function_privilege('service_role','public.ack_serving_policy_sync(uuid,boolean,boolean)','EXECUTE'),'the publisher can settle with purge');
 SELECT ok(NOT has_function_privilege('anon','public.ack_serving_policy_sync(uuid,boolean,boolean)','EXECUTE')
   AND NOT has_function_privilege('authenticated','public.ack_serving_policy_sync(uuid,boolean,boolean)','EXECUTE'),'clients cannot settle policy work');
+SELECT ok(pg_catalog.pg_get_functiondef('public.activate_serving_policy_publication(text,jsonb)'::regprocedure) LIKE '%"purge_zones":true%','activation requires the purge-zone attestation');
 SELECT * FROM finish();
 ROLLBACK;

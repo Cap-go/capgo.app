@@ -107,26 +107,58 @@ function parseCachedPolicy(value: unknown): ServingPolicy | null {
   }
 }
 
+/** Overwrite rounds before a refill that keeps being overtaken gives up and deletes. */
+const POLICY_REFILL_ROUNDS = 2
+/** Retries after a failed delete of an overtaken copy. */
+const POLICY_DELETE_RETRIES = 2
+
+async function deleteOvertakenCopy(c: Context, helper: CacheHelper, request: Request, appId: string) {
+  for (let attempt = 0; attempt <= POLICY_DELETE_RETRIES; attempt++) {
+    if (await helper.delete(request))
+      return
+  }
+  cloudlogErr({ requestId: c.get('requestId'), message: 'serving policy overtaken copy could not be removed', app_id: appId })
+}
+
 /**
  * Stores the copy, then closes the race with a publication purge in the
  * write path: a publication writes R2 before its ACK queues the purge, so
  * once the put has fully landed, a re-read that still sees the generation we
  * filled from means any purge for a newer one runs after our put and evicts
- * it. A re-read that sees another generation (or fails) deletes our copy.
- * The long TTL stays a backstop only.
+ * it. When the re-read shows another generation, we already hold the newer
+ * document: overwrite the copy with it (and validate that put the same way).
+ * If an overwrite fails, the re-read fails, or the copy keeps being
+ * overtaken, delete it (with retries). The long TTL stays a backstop only.
+ *
+ * A request served from the copy between the put and the re-read sees a
+ * policy that was current when it was read from R2: the same staleness as any
+ * request already in flight when a publication lands. Cached enforcement has
+ * no per-request linearization point, by design.
  */
-async function refillPolicyCopy(helper: CacheHelper, request: Request, bucket: R2Bucket, appId: string, policy: ServingPolicy, generation: string | null) {
-  if (!await helper.putJson(request, { v: policy }, SERVING_POLICY_CACHE_TTL_SECONDS, { tags: [updatesAppCacheTag(appId)] }))
+async function refillPolicyCopy(c: Context, helper: CacheHelper, request: Request, bucket: R2Bucket, appId: string, policy: ServingPolicy, generation: string | null) {
+  const tags = [updatesAppCacheTag(appId)]
+  if (!await helper.putJson(request, { v: policy }, SERVING_POLICY_CACHE_TTL_SECONDS, { tags }))
     return
-  let current: string | null | undefined
-  try {
-    current = (await readPolicyObject(bucket, appId))?.generation ?? null
+  let filled = generation
+  for (let round = 0; ; round++) {
+    let current: ServingPolicyDocument | null
+    try {
+      current = await readPolicyObject(bucket, appId)
+    }
+    catch {
+      await deleteOvertakenCopy(c, helper, request, appId)
+      return
+    }
+    const currentGeneration = current?.generation ?? null
+    if (currentGeneration === filled)
+      return
+    const newer = current?.policy ?? parseServingPolicy(undefined, undefined)
+    if (round >= POLICY_REFILL_ROUNDS || !await helper.putJson(request, { v: newer }, SERVING_POLICY_CACHE_TTL_SECONDS, { tags })) {
+      await deleteOvertakenCopy(c, helper, request, appId)
+      return
+    }
+    filled = currentGeneration
   }
-  catch {
-    current = undefined
-  }
-  if (current !== generation)
-    await helper.delete(request)
 }
 
 /**
@@ -151,7 +183,7 @@ export async function cachedServingPolicy(c: Context, appId: string): Promise<Se
   const policy = doc?.policy ?? parseServingPolicy(undefined, undefined)
   if (helper.available) {
     try {
-      await backgroundTask(c, refillPolicyCopy(helper, request, bucket, appId, policy, doc?.generation ?? null))
+      await backgroundTask(c, refillPolicyCopy(c, helper, request, bucket, appId, policy, doc?.generation ?? null))
     }
     catch (error) {
       // Best effort: the next request in this data center reads R2 again.

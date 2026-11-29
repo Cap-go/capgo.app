@@ -252,7 +252,7 @@ describe('serving policy', () => {
     expect(dataAccess).toHaveBeenCalledTimes(2)
   })
 
-  it('drops a refill that a publication overtook, so a late put cannot outlive the purge', async () => {
+  it('overwrites a refill that a publication overtook with the newer policy', async () => {
     const cache = memoryCache()
     vi.stubGlobal('caches', { default: cache })
     let doc = document()
@@ -265,9 +265,62 @@ describe('serving policy', () => {
     const { ctx, settle } = executionContext()
     expect((await app.fetch(request(), env, ctx)).status).toBe(200)
     await settle()
-    expect(get).toHaveBeenCalledTimes(2)
-    expect(cache.store.size).toBe(0)
+    // Read, re-read (newer: overwrite), re-read of the overwrite (unchanged: keep).
+    expect(get).toHaveBeenCalledTimes(3)
+    const [stored] = [...cache.store.values()]
+    expect(await stored.clone().json()).toEqual({ v: { regions: ['NA'], mode: 'block' } })
     expect((await app.fetch(request(), env, ctx)).status).toBe(403)
+    expect(get).toHaveBeenCalledTimes(3)
+  })
+
+  it('serves the refilled copy before its validation and the newer policy after it', async () => {
+    const cache = memoryCache()
+    vi.stubGlobal('caches', { default: cache })
+    let doc = document()
+    const { app, env, get } = harness(() => doc)
+    const release = Promise.withResolvers<void>()
+    const read = get.getMockImplementation()!
+    // Hold the validation re-read: the publication lands meanwhile.
+    get.mockImplementationOnce(read).mockImplementationOnce(async () => {
+      await release.promise
+      return read()
+    })
+    const { ctx, settle } = executionContext()
+    expect((await app.fetch(request(), env, ctx)).status).toBe(200)
+    doc = document(['NA'], 'block', '2')
+    // Between put and re-read: the policy that was current when read from R2.
+    expect((await app.fetch(request(), env, ctx)).status).toBe(200)
+    release.resolve()
+    await settle()
+    expect((await app.fetch(request(), env, ctx)).status).toBe(403)
+  })
+
+  it.each([
+    ['the overwrite put fails', { putFails: true, rereadFails: false, deleteFailures: 2 }, 0],
+    ['the re-read fails', { putFails: false, rereadFails: true, deleteFailures: 1 }, 0],
+    ['every delete fails', { putFails: true, rereadFails: false, deleteFailures: 3 }, 1],
+  ])('deletes an overtaken copy with retries when %s', async (_, { putFails, rereadFails, deleteFailures }, remaining) => {
+    const cache = memoryCache()
+    vi.stubGlobal('caches', { default: cache })
+    let doc = document()
+    const { app, env, get } = harness(() => doc)
+    cache.put.mockImplementationOnce(async (key: RequestInfo | URL, response: Response) => {
+      cache.store.set(keyOf(key), response.clone())
+      doc = document(['NA'], 'block', '2')
+    })
+    if (putFails)
+      cache.put.mockImplementationOnce(async () => { throw new Error('Synthetic cache put failure') })
+    if (rereadFails) {
+      const read = get.getMockImplementation()!
+      get.mockImplementationOnce(read).mockImplementationOnce(async () => { throw new Error('Synthetic R2 failure') })
+    }
+    for (let index = 0; index < deleteFailures; index++)
+      cache.delete.mockImplementationOnce(async () => { throw new Error('Synthetic cache delete failure') })
+    const { ctx, settle } = executionContext()
+    expect((await app.fetch(request(), env, ctx)).status).toBe(200)
+    await settle()
+    expect(cache.delete).toHaveBeenCalledTimes(Math.min(deleteFailures + 1, 3))
+    expect(cache.store.size).toBe(remaining)
   })
 
   it('keeps a refill whose re-read still sees the generation it was filled from', async () => {

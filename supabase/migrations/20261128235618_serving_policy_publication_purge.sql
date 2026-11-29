@@ -53,14 +53,39 @@ GRANT EXECUTE ON FUNCTION public.ack_serving_policy_sync(uuid, boolean, boolean)
 -- The claim also reports which attempt it is. Every claim takes a new
 -- generation, so a retry cannot tell from R2 alone whether a lost earlier
 -- attempt (written, ACK not committed) changed the policy: a reclaimed job
--- (attempts > 1) purges conservatively. Adding an output column changes the
--- return type, so the function is recreated; old workers keep reading the
--- same leading columns.
+-- (attempts > 1) purges conservatively.
+--
+-- That obligation must also survive archival: a fifth attempt can write the
+-- policy, lose its ACK and be archived by serving_policy_sync_tick(). A job
+-- re-created for that app starts again at attempt 1, so it carries
+-- purge_required instead: repair_serving_policy_sync() sets it, and the claim
+-- reports it for any job of an app that still has an archived failure.
+--
+-- Adding output columns changes the return type, so the claim function is
+-- recreated; old workers keep reading the same leading columns. The column
+-- add is the only table change.
+ALTER TABLE public.serving_policy_sync_pending ADD COLUMN purge_required boolean NOT NULL DEFAULT false;
+
+CREATE OR REPLACE FUNCTION public.repair_serving_policy_sync(p_limit integer DEFAULT 25) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE v_count integer;
+BEGIN
+  WITH picked AS (SELECT id FROM public.serving_policy_sync_failed ORDER BY id
+    LIMIT GREATEST(1, LEAST(p_limit, 200)) FOR UPDATE SKIP LOCKED),
+  removed AS (DELETE FROM public.serving_policy_sync_failed f USING picked p WHERE f.id = p.id RETURNING f.app_id)
+  -- An archived job may have written its policy without its purge.
+  INSERT INTO public.serving_policy_sync_pending(app_id, purge_required) SELECT app_id, true FROM removed;
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  IF v_count > 0 THEN PERFORM public.wake_plugin_state_sync(); END IF;
+  RETURN v_count;
+END;
+$$;
+
 DROP FUNCTION public.claim_serving_policy_sync_source();
 CREATE FUNCTION public.claim_serving_policy_sync_source()
-RETURNS TABLE(token uuid, generation text, app_id text, active_epoch text, required_commit_at text, attempts integer)
+RETURNS TABLE(token uuid, generation text, app_id text, active_epoch text, required_commit_at text, attempts integer, purge_required boolean)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
-DECLARE v_required timestamptz; v_id bigint; v_app text; v_attempts integer; v_token uuid := pg_catalog.gen_random_uuid();
+DECLARE v_required timestamptz; v_id bigint; v_app text; v_attempts integer; v_purge boolean; v_token uuid := pg_catalog.gen_random_uuid();
 BEGIN
   IF NOT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtext('serving_policy_sync_claim')) THEN RETURN; END IF;
   SELECT p.id, p.app_id INTO v_id, v_app FROM public.serving_policy_sync_pending p
@@ -73,12 +98,40 @@ BEGIN
   UPDATE public.serving_policy_sync_pending p SET token = v_token,
     leased_until = pg_catalog.clock_timestamp() + interval '1 minute', attempts = p.attempts + 1,
     source_commit_at = COALESCE(p.source_commit_at, public.reserve_plugin_state_source_barrier()) WHERE p.id = v_id
-    RETURNING p.source_commit_at, p.attempts INTO v_required, v_attempts;
+    RETURNING p.source_commit_at, p.attempts, p.purge_required INTO v_required, v_attempts, v_purge;
+  -- Indexed (serving_policy_sync_failed_app): an unrepaired archive of this app.
+  v_purge := v_purge OR EXISTS (SELECT 1 FROM public.serving_policy_sync_failed f WHERE f.app_id = v_app);
   RETURN QUERY SELECT v_token, pg_catalog.nextval('public.plugin_state_sync_generation'::pg_catalog.regclass)::text,
-    v_app, public.serving_policy_active_epoch(), v_required::text, v_attempts;
+    v_app, public.serving_policy_active_epoch(), v_required::text, v_attempts, v_purge;
 END;
 $$;
 
 ALTER FUNCTION public.claim_serving_policy_sync_source() OWNER TO postgres;
 REVOKE ALL ON FUNCTION public.claim_serving_policy_sync_source() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.claim_serving_policy_sync_source() TO service_role;
+
+-- Cached enforcement is only as strict as its purges. Activation now also
+-- requires the operator to attest "purge_zones": an app-tag purge was seen
+-- evicting cached policies on every plugin and files host (capgo.app and
+-- usecapgo.com zones, prod/preprod/dev), with any CF_CACHE_PURGE_ZONE_IDS
+-- override and the purge token's zone access checked.
+CREATE OR REPLACE FUNCTION public.activate_serving_policy_publication(p_epoch text, p_verified jsonb) RETURNS void
+LANGUAGE plpgsql SET search_path = '' AS $$
+BEGIN
+  -- Keep preparation claims outside the activation check-to-commit interval.
+  IF NOT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtext('serving_policy_sync_claim')) THEN
+    RAISE EXCEPTION 'Serving policy activation prerequisites incomplete';
+  END IF;
+  IF p_epoch !~ '^[a-zA-Z0-9_-]{8,80}$'
+    OR p_epoch IS DISTINCT FROM (SELECT value FROM private.settings WHERE name = 'CAPGO_SERVING_REGIONS_READER_EPOCH')
+    OR NOT COALESCE(p_verified @> '{"EU":true,"NA":true,"SA":true,"OC":true,"AS_INDIA":true,"AS_JAPAN":true,"HK":true,"AF":true,"ME":true,"snippet":true,"deno":true,"warm_cache":true,"colo_attestation":true,"load":true,"keys":true,"purge_zones":true}', false)
+    OR NOT EXISTS (SELECT 1 FROM public.serving_policy_sync_progress WHERE id AND epoch = '' AND done_at IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM public.serving_policy_sync_pending)
+    OR EXISTS (SELECT 1 FROM public.serving_policy_sync_failed) THEN
+    RAISE EXCEPTION 'Serving policy activation prerequisites incomplete';
+  END IF;
+  INSERT INTO private.settings(name, value) VALUES ('CAPGO_SERVING_REGIONS_ACTIVE_EPOCH', p_epoch)
+  ON CONFLICT(name) DO UPDATE SET value = EXCLUDED.value, updated_at = pg_catalog.now();
+END;
+$$;
+REVOKE ALL ON FUNCTION public.activate_serving_policy_publication(text, jsonb) FROM PUBLIC, anon, authenticated, service_role;
