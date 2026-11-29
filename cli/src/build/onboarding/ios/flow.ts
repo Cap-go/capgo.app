@@ -6,8 +6,7 @@
 //
 // BATCH 0 (scaffolding) widens the transient surface (IosStepCtx) and the
 // injected-deps surface (IosEffectDeps) to the FULL driver-held shape the
-// per-step logic will need — see docs/superpowers/audits/2026-06-03-ios-
-// transition-graph.md "Ephemeral inventory". The actual per-step view-models,
+// per-step logic will need. The actual per-step view-models,
 // input mutations and async effects are still stubs, to be filled in by the
 // later batches:
 //   - iosViewForStep   → real per-step view-models      (BATCH 2/4/6 …)
