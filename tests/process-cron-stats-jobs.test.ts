@@ -9,6 +9,8 @@ import {
   resetAppData,
   resetAppDataStats,
   STRIPE_CUSTOMER_ID_CRON_QUEUE,
+  TEST_EMAIL,
+  USER_ID,
 } from './test-utils.ts'
 
 const processCronAppId = `com.cron.queue.${randomUUID().slice(0, 8)}`
@@ -178,26 +180,27 @@ describe('cron_stat_app queue resilience', () => {
     }
   })
 
-  it('refreshes an idle paying org once its billing cycle rolled over since the last plan calculation', async () => {
-    const appId = `com.cron.rollover.${randomUUID().slice(0, 8)}`
-    await executeSQL(`INSERT INTO public.apps (app_id, icon_url, owner_org, name) VALUES ($1, '', $2, $1)`, [appId, ORG_ID_CRON_QUEUE])
-    const [saved] = await executeSQL(
-      `SELECT si.status::text AS status, si.subscription_anchor_start::text AS anchor_start, s.plan_calculated_at::text AS plan_calculated_at
-        FROM public.orgs o
-        JOIN public.stripe_info si ON si.customer_id = o.customer_id
-        LEFT JOIN public.org_stats_refresh_state s ON s.org_id = o.id
-        WHERE o.id = $1`,
-      [ORG_ID_CRON_QUEUE],
+  it('refreshes an idle yearly-plan org once its monthly usage cycle rolled over since the last plan calculation', async () => {
+    // Dedicated org: other SQL tests rewrite plan_calculated_at on the shared cron org.
+    const orgId = randomUUID()
+    const customerId = `cus_rollover_${orgId.slice(0, 8)}`
+    const appId = `com.cron.rollover.${orgId.slice(0, 8)}`
+    await executeSQL(
+      `INSERT INTO public.stripe_info (customer_id, status, product_id, subscription_id, subscription_anchor_start, subscription_anchor_end, is_good_plan)
+        VALUES ($1, 'succeeded', 'prod_LQIregjtNduh4q', $2, now() - INTERVAL '100 days', now() + INTERVAL '265 days', true)`,
+      [customerId, `sub_rollover_${orgId.slice(0, 8)}`],
     )
+    await executeSQL(
+      `INSERT INTO public.orgs (id, name, management_email, created_by, customer_id) VALUES ($1::uuid, $2, $3, $4::uuid, $5)`,
+      [orgId, `Rollover Org ${orgId}`, TEST_EMAIL, USER_ID, customerId],
+    )
+    await executeSQL(`INSERT INTO public.apps (app_id, icon_url, owner_org, name) VALUES ($1, '', $2, $1)`, [appId, orgId])
     try {
+      // Inside the yearly Stripe period but before the current monthly usage cycle.
       await executeSQL(
-        `UPDATE public.stripe_info SET status = 'succeeded', subscription_anchor_start = now() - INTERVAL '2 days' WHERE customer_id = $1`,
-        [STRIPE_CUSTOMER_ID_CRON_QUEUE],
-      )
-      await executeSQL(
-        `INSERT INTO public.org_stats_refresh_state (org_id, plan_calculated_at) VALUES ($1, now() - INTERVAL '10 days')
+        `INSERT INTO public.org_stats_refresh_state (org_id, plan_calculated_at) VALUES ($1, now() - INTERVAL '40 days')
           ON CONFLICT (org_id) DO UPDATE SET plan_calculated_at = EXCLUDED.plan_calculated_at`,
-        [ORG_ID_CRON_QUEUE],
+        [orgId],
       )
       await executeSQL(`SELECT public.process_cron_stats_jobs()`)
       expect(await getCronStatAppMessages(appId)).toHaveLength(1)
@@ -205,7 +208,7 @@ describe('cron_stat_app queue resilience', () => {
       // Plan already calculated in the current cycle: an idle app stays quiet.
       await clearCronStatAppMessages(appId)
       await executeSQL(`DELETE FROM public.app_stats_refresh_state WHERE app_id = $1`, [appId])
-      await executeSQL(`UPDATE public.org_stats_refresh_state SET plan_calculated_at = now() WHERE org_id = $1`, [ORG_ID_CRON_QUEUE])
+      await executeSQL(`UPDATE public.org_stats_refresh_state SET plan_calculated_at = now() WHERE org_id = $1`, [orgId])
       await executeSQL(`SELECT public.process_cron_stats_jobs()`)
       expect(await getCronStatAppMessages(appId)).toHaveLength(0)
     }
@@ -213,14 +216,9 @@ describe('cron_stat_app queue resilience', () => {
       await clearCronStatAppMessages(appId)
       await executeSQL(`DELETE FROM public.app_stats_refresh_state WHERE app_id = $1`, [appId])
       await executeSQL(`DELETE FROM public.apps WHERE app_id = $1`, [appId])
-      await executeSQL(
-        `UPDATE public.stripe_info SET status = $2::public.stripe_status, subscription_anchor_start = $3::timestamptz WHERE customer_id = $1`,
-        [STRIPE_CUSTOMER_ID_CRON_QUEUE, saved?.status ?? null, saved?.anchor_start ?? null],
-      )
-      await executeSQL(
-        `UPDATE public.org_stats_refresh_state SET plan_calculated_at = $2::timestamptz WHERE org_id = $1`,
-        [ORG_ID_CRON_QUEUE, saved?.plan_calculated_at ?? null],
-      )
+      await executeSQL(`DELETE FROM public.org_stats_refresh_state WHERE org_id = $1`, [orgId])
+      await executeSQL(`DELETE FROM public.orgs WHERE id = $1::uuid`, [orgId])
+      await executeSQL(`DELETE FROM public.stripe_info WHERE customer_id = $1`, [customerId])
     }
   })
 

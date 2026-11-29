@@ -1,6 +1,6 @@
 -- Build-only apps never refreshed their stats, so their org's plan status
 -- (is_above_plan, plan_usage, is_good_plan) stayed frozen. Also refresh paying
--- orgs once after a billing-cycle rollover.
+-- orgs once after a usage-cycle rollover.
 CREATE OR REPLACE FUNCTION public.process_cron_stats_jobs()
 RETURNS void
 LANGUAGE plpgsql
@@ -59,13 +59,20 @@ BEGIN
       AND (s.stats_updated_at IS NULL
         OR s.stats_updated_at < pg_catalog.timezone('UTC', pg_catalog.now()) - INTERVAL '20 hours')
       AND (
-        -- The billing cycle rolled over since the plan was last calculated:
+        -- The usage cycle rolled over since the plan was last calculated:
         -- refresh once so an idle org does not keep last cycle's overage flags.
+        -- Use the computed monthly cycle (yearly plans and credit-only orgs
+        -- roll monthly), not the raw Stripe anchor.
         EXISTS (
           SELECT 1
           FROM public.org_stats_refresh_state org_state
+          CROSS JOIN LATERAL public.billing_cycle_for_anchor(
+            si.subscription_anchor_start,
+            si.subscription_anchor_end,
+            pg_catalog.now()
+          ) AS cycle
           WHERE org_state.org_id = a.owner_org
-            AND org_state.plan_calculated_at < si.subscription_anchor_start
+            AND org_state.plan_calculated_at < cycle.cycle_start
         )
         OR EXISTS (
           SELECT 1
