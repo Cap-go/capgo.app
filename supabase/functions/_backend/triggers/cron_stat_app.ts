@@ -3,7 +3,7 @@ import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
 import { Hono } from 'hono/tiny'
 import { middlewareAPISecret, parseBody, simpleError, useCors } from '../utils/hono.ts'
-import { upsertDailyBandwidth } from '../utils/daily_bandwidth.ts'
+import { bandwidthLookbackRange, lookbackRows, upsertDailyBandwidth } from '../utils/daily_bandwidth.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { isTransientDatabaseError } from '../utils/pg_errors.ts'
@@ -896,10 +896,16 @@ async function saveAppStats(c: Context, pg: PgClient, body: DataToGet, appId: st
   // refreshed separately from version_meta.
   // Every app is still queried on its own: a query covering several apps is
   // read at a coarser Analytics Engine sample rate, which changes the counts.
-  let [mau, bandwidth, versionUsage] = await Promise.all([
+  // A full refresh also re-reads the few days before the cycle: replayed
+  // Logpush bandwidth lands on its download day, possibly after the cycle
+  // turned (BANDWIDTH_LOOKBACK_DAYS). One more bandwidth query per app; the
+  // frequent todayOnly refreshes skip it.
+  const lookback = body.todayOnly ? null : bandwidthLookbackRange(startDate)
+  let [mau, bandwidth, versionUsage, lookbackBandwidth] = await Promise.all([
     readStatsMau(c, appId, startDate, endDate),
     readStatsBandwidth(c, appId, startDate, endDate),
     readStatsVersion(c, appId, startDate, endDate),
+    lookback ? readStatsBandwidth(c, appId, lookback.start, lookback.end) : Promise.resolve([]),
   ])
 
   if (body.todayOnly) {
@@ -984,7 +990,8 @@ async function saveAppStats(c: Context, pg: PgClient, body: DataToGet, appId: st
     }),
     runSupabaseResultWithRetry(c, 'upsert_daily_bandwidth', async () => {
       // Adds the historical repair (daily_bandwidth_adjustment) back on every refresh.
-      await upsertDailyBandwidth(pg, bandwidth)
+      // Lookback rows are whole days before the cycle: the cycle's rows and totals stay as they were.
+      await upsertDailyBandwidth(pg, [...(lookback ? lookbackRows(lookbackBandwidth, lookback) : []), ...bandwidth])
       return { data: null, error: null }
     }),
     runSupabaseResultWithRetry(c, 'upsert_daily_version', async () => {

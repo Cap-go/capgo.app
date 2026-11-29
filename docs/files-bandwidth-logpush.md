@@ -52,6 +52,18 @@ file read (/files/read/attachments/..., /private/files/read/attachments/...)
   own write time there. `readBandwidthUsageCF` filters and groups on
   `double2`, and on `timestamp` for older points without it, so a replay that
   crosses midnight or a billing cycle bills the day of the download.
+- Late replays across a cycle boundary: `cron_stat_app` only reads the
+  current billing cycle, so a download from the last days of the previous
+  cycle replayed after the cycle turned would never reach `daily_bandwidth`.
+  A full (not `todayOnly`) refresh therefore also reads the
+  `BANDWIDTH_LOOKBACK_DAYS` = 3 whole UTC days before the cycle's first day
+  (`utils/daily_bandwidth.ts`) and upserts them with the same
+  `(app_id, date)` upsert. Three days cover Logpush retrying a batch for up
+  to a day, the queue retries and resumes, and a DLQ redrive. Each row is the
+  whole day's total, so rewriting it is idempotent and never adds to the
+  cycle: the cycle's first day and later stay with the cycle read, and the
+  current cycle's totals do not change. Bytes arriving later than that stay
+  in Analytics Engine only.
 - Bounded: a Logpush file holds at most 50k lines; a replay invocation writes
   at most 200 data points (Analytics Engine allows 250). No database access,
   nothing on the device request path.

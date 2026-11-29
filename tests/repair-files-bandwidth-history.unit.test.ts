@@ -22,7 +22,7 @@ import {
   zoneRange,
 } from '../scripts/repair-files-bandwidth-history.ts'
 import { FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES, FILES_BANDWIDTH_READ_PREFIXES } from '../supabase/functions/_backend/plugin_runtime/utils/filesBandwidthReplay.ts'
-import { DAILY_BANDWIDTH_UPSERT_SQL, upsertDailyBandwidth } from '../supabase/functions/_backend/utils/daily_bandwidth.ts'
+import { BANDWIDTH_LOOKBACK_DAYS, bandwidthLookbackRange, DAILY_BANDWIDTH_UPSERT_SQL, lookbackRows, upsertDailyBandwidth } from '../supabase/functions/_backend/utils/daily_bandwidth.ts'
 
 const ZONE = '7fe39404d772c5a0b4444f5a0475a586'
 const group = (date: string, count: number, edgeResponseBytes: number) => ({ count, sum: { edgeResponseBytes }, dimensions: { date } })
@@ -170,5 +170,34 @@ describe('cron_stat_app daily_bandwidth upsert', () => {
     expect(DAILY_BANDWIDTH_UPSERT_SQL).toContain('LEFT JOIN public.daily_bandwidth_adjustment AS a')
     await upsertDailyBandwidth({ query } as any, [])
     expect(query).toHaveBeenCalledOnce()
+  })
+})
+
+describe('cron_stat_app bandwidth lookback', () => {
+  it('re-reads the whole days before the cycle, never the cycle itself', () => {
+    expect(BANDWIDTH_LOOKBACK_DAYS).toBe(3)
+    // A cycle anchored mid-day: its first day stays with the cycle read.
+    const range = bandwidthLookbackRange('2026-12-01T14:30:00+00:00')!
+    expect(range).toEqual({ start: '2026-11-28T00:00:00.000Z', end: '2026-12-01T00:00:00.000Z', endDay: '2026-12-01' })
+    expect(bandwidthLookbackRange('not a date')).toBeNull()
+  })
+
+  it('keeps only lookback days, so one upsert never writes a day twice', () => {
+    const range = bandwidthLookbackRange('2026-12-01T00:00:00Z')!
+    const rows = [
+      { app_id: 'a', date: '2026-11-28', bandwidth: 1 },
+      { app_id: 'a', date: '2026-11-30', bandwidth: 2 },
+      { app_id: 'a', date: '2026-12-01', bandwidth: 3 },
+    ]
+    expect(lookbackRows(rows, range)).toEqual(rows.slice(0, 2))
+  })
+
+  it('upserts lookback rows idempotently by (app_id, date), with the cycle rows', async () => {
+    const query = vi.fn()
+    const rows = [{ app_id: 'a', date: '2026-11-30', bandwidth: 5 }, { app_id: 'a', date: '2026-12-01', bandwidth: 7 }]
+    await upsertDailyBandwidth({ query } as any, rows)
+    await upsertDailyBandwidth({ query } as any, rows)
+    expect(query.mock.calls[0]).toEqual(query.mock.calls[1])
+    expect(DAILY_BANDWIDTH_UPSERT_SQL).toContain('ON CONFLICT ("app_id", "date") DO UPDATE SET "bandwidth" = EXCLUDED."bandwidth"')
   })
 })
