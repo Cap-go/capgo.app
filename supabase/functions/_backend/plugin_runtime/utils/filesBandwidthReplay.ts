@@ -1,7 +1,7 @@
 import type { AnalyticsEngineDataset, MessageBatch, Queue, R2Bucket } from '@cloudflare/workers-types'
 import { decodeTusUploadStorageKey, parseAppScopedAttachmentPath } from './attachmentPath.ts'
-import { parseFilesBandwidthCutover, replayCountsFileBandwidth } from './filesBandwidthCutover.ts'
-import { cloudlog } from './logging.ts'
+import { FILES_BANDWIDTH_READ_PREFIXES, parseFilesBandwidthCutover, replayCountsFileBandwidth } from './filesBandwidthCutover.ts'
+import { cloudlog, cloudlogErr } from './logging.ts'
 import { getR2NotificationObjectKey } from './snippetEdgeReplay.ts'
 
 /**
@@ -30,7 +30,7 @@ import { getR2NotificationObjectKey } from './snippetEdgeReplay.ts'
  * midnight or a billing cycle still bills the right day.
  *
  * Delivery is at least once and the writes are AT MOST ONCE per chunk:
- * - a chunk writes only after it creates `<DONE_PREFIX><sha256 of its RayIDs>`
+ * - a chunk writes only after it creates `<DONE_PREFIX><sha256 of its request keys>`
  *   in R2 with a create-only put whose value is a token unique to this
  *   delivery attempt. A repeated message (queue retry, duplicate
  *   notification, resumed file) and a Logpush file pushed twice give the same
@@ -50,8 +50,8 @@ import { getR2NotificationObjectKey } from './snippetEdgeReplay.ts'
  */
 export const FILES_BANDWIDTH_FILES_QUEUE = 'capgo-files-bandwidth-files'
 export const FILES_BANDWIDTH_REPLAY_QUEUE = 'capgo-files-bandwidth-replay'
-/** Logpush paths counted: the files worker routes that serve attachment bytes. */
-export const FILES_BANDWIDTH_READ_PREFIXES = ['/files/read/attachments/', '/private/files/read/attachments/'] as const
+/** Logpush paths counted (filesBandwidthCutover.ts): the files worker read routes. */
+export { FILES_BANDWIDTH_READ_PREFIXES }
 /** Hosts of non-production files workers on the same zone: their usage is not billed. */
 export const FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES = ['.preprod.capgo.app', '.dev.capgo.app', '.preprod.usecapgo.com', '.dev.usecapgo.com'] as const
 /** Objects this pipeline writes next to the Logpush files: never read as logs. */
@@ -83,8 +83,19 @@ export interface FilesBandwidthLine {
   deviceId: string
   bytes: number
   rayId: string
+  /**
+   * Identity of the request: RayID with the exact EdgeStartTimestamp, host and
+   * path. A RayID alone can be shared by distinct requests; a row Logpush
+   * delivers twice has all four equal.
+   */
+  requestKey: string
   /** EdgeStartTimestamp in unix ms. */
   eventMs: number
+}
+
+/** filesBandwidthLine.requestKey of a log row. */
+export function logRowRequestKey(rayId: string, edgeStart: unknown, host: string, path: string) {
+  return [rayId, String(edgeStart), host.toLowerCase(), path].join('|')
 }
 
 export interface FilesBandwidthParseOptions {
@@ -104,7 +115,7 @@ export interface FilesBandwidthReadStats {
   ignored: number
   /** Reads without a device_id (console downloads, CLI checks): never billed per device. */
   noDevice: number
-  /** Same RayID twice in one file. */
+  /** Same request (RayID, edge start, host and path) twice in one file. */
   duplicates: number
   /** Before the cutover: the files worker handler counted them. */
   beforeCutover: number
@@ -227,7 +238,8 @@ export function parseFilesBandwidthLine(line: string, stats?: FilesBandwidthRead
   // Each download is counted by one writer only: before the cutover, the files worker handler.
   if (!replayCountsFileBandwidth(options.cutoverMs, eventMs, options.untilMs ?? null))
     return countOutcome(stats, 'beforeCutover')
-  return { appId: scope.app_id, deviceId, bytes: Math.floor(bytes), rayId, eventMs }
+  const requestKey = logRowRequestKey(rayId, row.EdgeStartTimestamp, stringField(row, 'ClientRequestHost'), path)
+  return { appId: scope.app_id, deviceId, bytes: Math.floor(bytes), rayId, requestKey, eventMs }
 }
 
 export async function* readLogpushLines(stream: ReadableStream<Uint8Array>, gzip: boolean): AsyncGenerator<string> {
@@ -252,8 +264,8 @@ export type FilesBandwidthEntry = [string, string, number, number]
 
 export interface FilesBandwidthAggregate {
   entry: FilesBandwidthEntry
-  /** Requests summed in the entry: the chunk claim is made of them. */
-  rayIds: string[]
+  /** Request keys summed in the entry: the chunk claim is made of them. */
+  requestKeys: string[]
 }
 
 function compareAggregates(a: FilesBandwidthAggregate, b: FilesBandwidthAggregate) {
@@ -266,7 +278,7 @@ function compareAggregates(a: FilesBandwidthAggregate, b: FilesBandwidthAggregat
   return hourA - hourB
 }
 
-/** Sums bytes per (app_id, device_id, UTC minute), dropping repeated RayIDs. Sorted, so a file always yields the same chunks. */
+/** Sums bytes per (app_id, device_id, UTC minute), dropping repeated requests (requestKey). Sorted, so a file always yields the same chunks. */
 export async function aggregateFilesBandwidth(lines: Iterable<string> | AsyncIterable<string>, stats: FilesBandwidthReadStats = emptyFilesBandwidthReadStats(), options: FilesBandwidthParseOptions = { cutoverMs: null }) {
   const totals = new Map<string, FilesBandwidthAggregate>()
   const seen = new Set<string>()
@@ -274,11 +286,11 @@ export async function aggregateFilesBandwidth(lines: Iterable<string> | AsyncIte
     const read = parseFilesBandwidthLine(line, stats, options)
     if (!read)
       continue
-    if (seen.has(read.rayId)) {
+    if (seen.has(read.requestKey)) {
       stats.duplicates++
       continue
     }
-    seen.add(read.rayId)
+    seen.add(read.requestKey)
     stats.counted++
     stats.bytes += read.bytes
     const hour = eventMinuteSeconds(read.eventMs)
@@ -286,10 +298,10 @@ export async function aggregateFilesBandwidth(lines: Iterable<string> | AsyncIte
     const aggregate = totals.get(key)
     if (aggregate) {
       aggregate.entry[2] += read.bytes
-      aggregate.rayIds.push(read.rayId)
+      aggregate.requestKeys.push(read.requestKey)
     }
     else {
-      totals.set(key, { entry: [read.appId, read.deviceId, read.bytes, hour], rayIds: [read.rayId] })
+      totals.set(key, { entry: [read.appId, read.deviceId, read.bytes, hour], requestKeys: [read.requestKey] })
     }
   }
   return [...totals.values()].sort(compareAggregates)
@@ -318,7 +330,7 @@ export function chunkFilesBandwidth(aggregates: FilesBandwidthAggregate[]) {
 }
 
 /**
- * SHA-256 of the RayIDs a chunk sums. The same requests always give the same
+ * SHA-256 of the request keys a chunk sums. The same requests always give the same
  * claim: a repeated message, and a Logpush file pushed twice (Logpush is at
  * least once, and a second push has a new object key), write nothing again.
  */
@@ -329,8 +341,8 @@ function compareAscii(a: string, b: string) {
 }
 
 export async function filesBandwidthChunkClaim(chunk: FilesBandwidthAggregate[]) {
-  const rayIds = chunk.flatMap(aggregate => aggregate.rayIds).sort(compareAscii).join('\n')
-  const digest = await crypto.subtle.digest('SHA-256', utf8.encode(rayIds))
+  const keys = chunk.flatMap(aggregate => aggregate.requestKeys).sort(compareAscii).join('\n')
+  const digest = await crypto.subtle.digest('SHA-256', utf8.encode(keys))
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
@@ -526,6 +538,8 @@ export async function replayFilesBandwidthChunk(env: FilesBandwidthEnv, message:
     return { written: 0, duplicate: true }
   let written = 0
   let rejected = 0
+  // Entries that will never be written (invalid or rejected): logged by the caller to reconcile.
+  const lostEntries: unknown[] = entries.filter(entry => !validEntries.includes(entry as FilesBandwidthEntry))
   for (const entry of validEntries) {
     const [appId, deviceId, bytes, hour] = entry
     // One bad point must not discard the rest of an already claimed chunk.
@@ -536,9 +550,10 @@ export async function replayFilesBandwidthChunk(env: FilesBandwidthEnv, message:
     }
     catch {
       rejected++
+      lostEntries.push(entry)
     }
   }
-  return { written, rejected, invalid: entries.length - validEntries.length, duplicate: false }
+  return { written, rejected, invalid: entries.length - validEntries.length, lostEntries, duplicate: false }
 }
 
 export function isFilesBandwidthQueue(queue: string) {
@@ -551,6 +566,13 @@ export async function handleFilesBandwidthMessage(env: FilesBandwidthEnv, reques
     const result = await replayFilesBandwidthChunk(env, body, { id: requestId, attempt })
     if (result.duplicate)
       cloudlog({ requestId, message: 'files bandwidth chunk already written', file: body.filesBandwidth.file, chunk: body.filesBandwidth.chunk })
+    // The claim is taken, so a retry could not recover these points (at most
+    // once): log them, with what identifies the chunk and its bytes, before the
+    // ack so an operator can reconcile from the Logpush file. A log rather than a
+    // metric: it only happens on malformed entries or an Analytics Engine
+    // rejection, and the entries are needed to reconcile, not a counter.
+    else if ((result.rejected ?? 0) > 0 || (result.invalid ?? 0) > 0)
+      cloudlogErr({ requestId, message: 'files bandwidth points not written', file: body.filesBandwidth.file, chunk: body.filesBandwidth.chunk, claim: body.filesBandwidth.claim, written: result.written, rejected: result.rejected, invalid: result.invalid, entries: result.lostEntries })
     return
   }
   if (isFilesBandwidthFileResumeMessage(body)) {

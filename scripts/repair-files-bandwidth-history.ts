@@ -20,11 +20,14 @@
  *   FILES_BANDWIDTH_REPAIR_CONFIRM=<confirmation printed by the dry run> \
  *     bun scripts/repair-files-bandwidth-history.ts --apply [same options]
  *
- * Apply only ever raises a day: it stores the missing bytes in
- * daily_bandwidth_adjustment (cron_stat_app adds them to its Analytics Engine
- * totals on every refresh) and sets daily_bandwidth to recorded + missing, in
- * one transaction. It is idempotent: the recorded base excludes earlier
- * adjustments.
+ * Apply only ever raises a day. It stores the reconstructed total of the day
+ * as a floor in daily_bandwidth_adjustment.repaired_bandwidth and raises
+ * daily_bandwidth to it, in one transaction holding the advisory lock
+ * cron_stat_app's write shares. cron_stat_app then writes
+ * GREATEST(Analytics Engine total, floor) on every refresh, so the stored
+ * value stays right whatever Analytics Engine returns later (late points,
+ * sampling, the 3-day lookback): the repair is never added on top. Reapplying
+ * keeps the larger floor (GREATEST), so repeated applies converge.
  *
  * Env: MAIN_SUPABASE_DB_URL (or DATABASE_URL); CLOUDFLARE_API_TOKEN with
  * Analytics Read on both zones, else the wrangler OAuth token
@@ -39,6 +42,7 @@ import process from 'node:process'
 import { DEFAULT_ENV_FILE, getArgValue, loadEnv, parsePositiveInteger } from './admin_stripe_backfill_utils.ts'
 import { parseFilesBandwidthCutover } from '../supabase/functions/_backend/plugin_runtime/utils/filesBandwidthCutover.ts'
 import { FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES, FILES_BANDWIDTH_READ_PREFIXES } from '../supabase/functions/_backend/plugin_runtime/utils/filesBandwidthReplay.ts'
+import { DAILY_BANDWIDTH_REPAIR_LOCK } from '../supabase/functions/_backend/utils/daily_bandwidth.ts'
 import { connectScriptDb, getDatabaseUrl } from './script_db.ts'
 
 export const ZONES = [
@@ -147,12 +151,26 @@ export function queryWindows(from: string, to: string, maxDays = MAX_QUERY_DAYS)
  * (no worker subrequest), 200/206, a non-empty device_id in the query, and no
  * preprod/dev host (isExcludedHost). The path comes from `pathPatterns`.
  */
+/**
+ * deviceIdOfRequestUri as far as LIKE can express it: a parameter named
+ * exactly `device_id` (right after the `?` zone analytics keep, or after an
+ * `&`) with a non-empty value. `notdevice_id=` and `device_id=&...` are
+ * excluded. Left over, never applied because the replay would refuse them
+ * but LIKE cannot tell: a whitespace-only or longer-than-128-character value,
+ * and a request whose first `device_id` is empty while a later one is not.
+ */
+export const DEVICE_ID_QUERY_FILTER = [
+  '{ OR: [{ clientRequestQuery_like: "?device_id=_%" }, { clientRequestQuery_like: "%&device_id=_%" }] }',
+  '{ clientRequestQuery_notlike: "?device_id=&%" }',
+  '{ clientRequestQuery_notlike: "%&device_id=&%" }',
+]
+
 export function billableReadFilter(pathPatterns: string[], withDeviceFilter = true) {
   const hosts = FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES.map(suffix => `{ clientRequestHTTPHost_notlike: "%${suffix}" }`).join(', ')
   // JSON string escaping is valid GraphQL string escaping: keeps the LIKE escapes' backslashes.
   const paths = pathPatterns.map(pattern => `{ clientRequestPath_like: ${JSON.stringify(pattern)} }`).join(', ')
-  const device = withDeviceFilter ? ', clientRequestQuery_like: "%device_id=_%"' : ''
-  return `requestSource: "eyeball", edgeResponseStatus_in: [200, 206]${device}, AND: [${hosts}], OR: [${paths}]`
+  const device = withDeviceFilter ? `, ${DEVICE_ID_QUERY_FILTER.join(', ')}` : ''
+  return `requestSource: "eyeball", edgeResponseStatus_in: [200, 206], AND: [${hosts}${device}], OR: [${paths}]`
 }
 
 /** One request: per-day sums of each app's attachment reads, one alias per app. */
@@ -227,17 +245,15 @@ export interface RepairRow {
   requests: number
   edge_bytes: number
   reconstructed: number
-  /** daily_bandwidth today. */
+  /** daily_bandwidth today (already at least `floor`). */
   recorded: number
-  /** Bytes an earlier apply already added (daily_bandwidth_adjustment). */
-  adjusted: number
-  /** What Capgo counted itself: recorded - adjusted. */
-  base: number
-  /** Bytes to add so the day reaches the reconstruction; never negative. */
+  /** Repaired total an earlier apply stored (daily_bandwidth_adjustment.repaired_bandwidth). */
+  floor: number
+  /** Bytes the day lacks to reach the reconstruction; never negative. */
   missing: number
 }
 
-/** Rows of every app and day with reads, idempotent over earlier applies. */
+/** Rows of every app and day with reads. After an apply a day is at its reconstruction, so a rerun finds nothing missing. */
 export function buildRepairRows(
   reads: Map<string, Map<string, DaySum>>,
   recorded: Map<string, number>,
@@ -248,11 +264,11 @@ export function buildRepairRows(
   for (const [appId, days] of reads) {
     for (const [date, day] of days) {
       const key = `${appId}|${date}`
-      const recordedBytes = recorded.get(key) ?? 0
-      const adjustedBytes = adjusted.get(key) ?? 0
-      const base = Math.max(0, recordedBytes - adjustedBytes)
+      const floor = adjusted.get(key) ?? 0
+      // cron_stat_app keeps a repaired day at its floor or above.
+      const recordedBytes = Math.max(recorded.get(key) ?? 0, floor)
       const reconstructed = reconstructedBytes(day, headerBytes)
-      rows.push({ app_id: appId, date, requests: day.count, edge_bytes: day.edgeBytes, reconstructed, recorded: recordedBytes, adjusted: adjustedBytes, base, missing: Math.max(0, reconstructed - base) })
+      rows.push({ app_id: appId, date, requests: day.count, edge_bytes: day.edgeBytes, reconstructed, recorded: recordedBytes, floor, missing: Math.max(0, reconstructed - recordedBytes) })
     }
   }
   return rows.sort((a, b) => a.date.localeCompare(b.date) || a.app_id.localeCompare(b.app_id))
@@ -275,7 +291,7 @@ export function summarize(rows: RepairRow[], zoneTotals: Map<string, DaySum>, he
     rowsToRaise: rows.filter(row => row.missing > 0).length,
     requests: sum(row => row.requests),
     reconstructed: sum(row => row.reconstructed),
-    base: sum(row => row.base),
+    recorded: sum(row => row.recorded),
     missing,
     /** Zone-wide reads the per-app queries did not attribute (apps outside the candidates, unparseable paths). */
     unattributed: Math.max(0, zoneReconstructed - sum(row => row.reconstructed)),
@@ -286,8 +302,8 @@ export function summarize(rows: RepairRow[], zoneTotals: Map<string, DaySum>, he
 }
 
 export function toCsv(rows: RepairRow[]) {
-  const header = 'app_id,date,requests,edge_bytes,reconstructed,recorded,adjusted,base,missing'
-  return `${[header, ...rows.map(row => [row.app_id, row.date, row.requests, row.edge_bytes, row.reconstructed, row.recorded, row.adjusted, row.base, row.missing].join(','))].join('\n')}\n`
+  const header = 'app_id,date,requests,edge_bytes,reconstructed,recorded,floor,missing'
+  return `${[header, ...rows.map(row => [row.app_id, row.date, row.requests, row.edge_bytes, row.reconstructed, row.recorded, row.floor, row.missing].join(','))].join('\n')}\n`
 }
 
 /** Last whole day to repair (exclusive end): yesterday's end, and never the day of the Logpush cutover or later. */
@@ -396,8 +412,9 @@ async function readDays(db: pg.Client, table: 'daily_bandwidth' | 'daily_bandwid
     if (!rows[0]?.exists)
       return { values, exists: false }
   }
+  const column = table === 'daily_bandwidth' ? 'bandwidth' : 'repaired_bandwidth'
   const { rows } = await db.query<{ app_id: string, date: string, bandwidth: number }>(
-    `SELECT app_id, date::text AS date, bandwidth FROM public.${table} WHERE date >= $1::date AND date < $2::date`,
+    `SELECT app_id, date::text AS date, ${column} AS bandwidth FROM public.${table} WHERE date >= $1::date AND date < $2::date`,
     [from, to],
   )
   for (const row of rows)
@@ -410,19 +427,24 @@ async function applyRepair(client: pg.Client, rows: RepairRow[]) {
   try {
     await client.query('BEGIN')
     await client.query(`SET LOCAL statement_timeout = '60s'`)
+    // cron_stat_app's write takes this lock shared: no refresh can overwrite a repaired day
+    // with a value computed before this commit (see the migration).
+    await client.query('SELECT pg_catalog.pg_advisory_xact_lock($1)', [DAILY_BANDWIDTH_REPAIR_LOCK])
     for (let index = 0; index < changes.length; index += 1000) {
-      const batch = JSON.stringify(changes.slice(index, index + 1000).map(row => ({ app_id: row.app_id, date: row.date, missing: row.missing, total: row.base + row.missing })))
-      // The adjustment is the whole missing amount (base excludes earlier applies): replace it.
+      const batch = JSON.stringify(changes.slice(index, index + 1000).map(row => ({ app_id: row.app_id, date: row.date, total: row.reconstructed })))
+      // The floor only rises: a lower reconstruction (other --header-bytes) keeps the earlier one.
       await client.query(
-        `INSERT INTO public.daily_bandwidth_adjustment (app_id, date, bandwidth, source)
-         SELECT r.app_id, r.date, r.missing, $2 FROM pg_catalog.jsonb_to_recordset($1::jsonb) AS r(app_id varchar, date date, missing bigint, total bigint)
-         ON CONFLICT (app_id, date) DO UPDATE SET bandwidth = EXCLUDED.bandwidth, source = EXCLUDED.source, created_at = now()`,
+        `INSERT INTO public.daily_bandwidth_adjustment (app_id, date, repaired_bandwidth, source)
+         SELECT r.app_id, r.date, r.total, $2 FROM pg_catalog.jsonb_to_recordset($1::jsonb) AS r(app_id varchar, date date, total bigint)
+         ON CONFLICT (app_id, date) DO UPDATE SET repaired_bandwidth = GREATEST(public.daily_bandwidth_adjustment.repaired_bandwidth, EXCLUDED.repaired_bandwidth), source = EXCLUDED.source, created_at = now()`,
         [batch, SOURCE],
       )
-      // Never lowers a day: GREATEST keeps a newer, higher cron_stat_app total.
+      // Same rule as cron_stat_app: the larger of what the day holds and its floor.
       await client.query(
         `INSERT INTO public.daily_bandwidth (app_id, date, bandwidth)
-         SELECT r.app_id, r.date, r.total FROM pg_catalog.jsonb_to_recordset($1::jsonb) AS r(app_id varchar, date date, missing bigint, total bigint)
+         SELECT r.app_id, r.date, a.repaired_bandwidth
+         FROM pg_catalog.jsonb_to_recordset($1::jsonb) AS r(app_id varchar, date date, total bigint)
+         JOIN public.daily_bandwidth_adjustment AS a ON a.app_id = r.app_id AND a.date = r.date
          ON CONFLICT (app_id, date) DO UPDATE SET bandwidth = GREATEST(public.daily_bandwidth.bandwidth, EXCLUDED.bandwidth)`,
         [batch],
       )

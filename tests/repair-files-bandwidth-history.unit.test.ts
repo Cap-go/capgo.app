@@ -25,7 +25,8 @@ import {
 } from '../scripts/repair-files-bandwidth-history.ts'
 import { parseAppScopedAttachmentPath } from '../supabase/functions/_backend/plugin_runtime/utils/attachmentPath.ts'
 import { FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES, FILES_BANDWIDTH_READ_PREFIXES } from '../supabase/functions/_backend/plugin_runtime/utils/filesBandwidthReplay.ts'
-import { BANDWIDTH_LOOKBACK_DAYS, bandwidthLookbackRange, DAILY_BANDWIDTH_UPSERT_SQL, lookbackRows, upsertDailyBandwidth } from '../supabase/functions/_backend/utils/daily_bandwidth.ts'
+import { readFileSync } from 'node:fs'
+import { BANDWIDTH_LOOKBACK_DAYS, bandwidthLookbackRange, DAILY_BANDWIDTH_REPAIR_LOCK, DAILY_BANDWIDTH_UPSERT_SQL, lookbackRows, upsertDailyBandwidth } from '../supabase/functions/_backend/utils/daily_bandwidth.ts'
 
 const ZONE = '7fe39404d772c5a0b4444f5a0475a586'
 const ORG = '046a36ac-e03c-4590-9257-bd6c9dba9ee8'
@@ -73,7 +74,9 @@ describe('repair-files-bandwidth-history queries', () => {
     expect(filter).toContain('requestSource: "eyeball"')
     expect(filter).toContain('edgeResponseStatus_in: [200, 206]')
     // No device_id, no billing.
-    expect(filter).toContain('clientRequestQuery_like: "%device_id=_%"')
+    expect(filter).toContain('{ OR: [{ clientRequestQuery_like: "?device_id=_%" }, { clientRequestQuery_like: "%&device_id=_%" }] }')
+    expect(filter).toContain('{ clientRequestQuery_notlike: "?device_id=&%" }')
+    expect(filter).toContain('{ clientRequestQuery_notlike: "%&device_id=&%" }')
     // The hosts isExcludedHost drops.
     for (const suffix of FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES)
       expect(filter).toContain(`{ clientRequestHTTPHost_notlike: "%${suffix}" }`)
@@ -172,36 +175,48 @@ describe('repair-files-bandwidth-history rows', () => {
   it('adds only what is missing, never lowers a day', () => {
     const rows = buildRepairRows(reads, new Map([['com.a.app|2026-11-01', 10_000], ['com.a.app|2026-11-02', 5_000]]), new Map())
     expect(rows).toEqual([
-      { app_id: 'com.a.app', date: '2026-11-01', requests: 10, edge_bytes: 1_015_000, reconstructed: 1_000_000, recorded: 10_000, adjusted: 0, base: 10_000, missing: 990_000 },
-      { app_id: 'com.a.app', date: '2026-11-02', requests: 1, edge_bytes: 2_500, reconstructed: 1_000, recorded: 5_000, adjusted: 0, base: 5_000, missing: 0 },
+      { app_id: 'com.a.app', date: '2026-11-01', requests: 10, edge_bytes: 1_015_000, reconstructed: 1_000_000, recorded: 10_000, floor: 0, missing: 990_000 },
+      { app_id: 'com.a.app', date: '2026-11-02', requests: 1, edge_bytes: 2_500, reconstructed: 1_000, recorded: 5_000, floor: 0, missing: 0 },
     ])
   })
 
-  it('is idempotent: a second run after apply finds the same missing bytes', () => {
+  it('is idempotent and converges: after an apply nothing is missing, even with a lower reconstruction', () => {
     const first = buildRepairRows(reads, new Map([['com.a.app|2026-11-01', 10_000]]), new Map())
     const applied = first[0]!
-    // After apply: daily_bandwidth = base + missing, adjustment = missing.
-    const second = buildRepairRows(reads, new Map([['com.a.app|2026-11-01', applied.base + applied.missing]]), new Map([['com.a.app|2026-11-01', applied.missing]]))
-    expect(second[0]).toMatchObject({ base: 10_000, missing: 990_000, adjusted: 990_000 })
+    // After apply: floor = reconstructed, daily_bandwidth = GREATEST(recorded, floor).
+    const floor = new Map([['com.a.app|2026-11-01', applied.reconstructed]])
+    const second = buildRepairRows(reads, new Map([['com.a.app|2026-11-01', applied.reconstructed]]), floor)
+    expect(second[0]).toMatchObject({ recorded: 1_000_000, floor: 1_000_000, missing: 0 })
+    // A refresh that rewrote the day from a lower Analytics Engine total still reads at the floor.
+    expect(buildRepairRows(reads, new Map([['com.a.app|2026-11-01', 12_000]]), floor)[0]).toMatchObject({ recorded: 1_000_000, missing: 0 })
+    // A lower reconstruction (bigger header allowance) adds nothing and never lowers the floor.
+    expect(buildRepairRows(reads, new Map([['com.a.app|2026-11-01', 1_000_000]]), floor, 5_000)[0]).toMatchObject({ reconstructed: 965_000, missing: 0 })
   })
 
   it('summarizes without app IDs and derives the apply confirmation from the report', () => {
     const rows = buildRepairRows(reads, new Map([['com.a.app|2026-11-01', 10_000]]), new Map())
     const summary = summarize(rows, new Map([['2026-11-01', { count: 12, edgeBytes: 1_200_000 }], ['2026-11-02', { count: 1, edgeBytes: 2_500 }]]))
-    expect(summary).toMatchObject({ days: 2, apps: 1, appsToRaise: 1, rowsToRaise: 2, missing: 990_000 + 1_000, base: 10_000, topMissing: [991_000], confirmation: 'apply-2-991000' })
+    expect(summary).toMatchObject({ days: 2, apps: 1, appsToRaise: 1, rowsToRaise: 2, missing: 990_000 + 1_000, recorded: 10_000, topMissing: [991_000], confirmation: 'apply-2-991000' })
     expect(summary.unattributed).toBe(1_200_000 - 12 * DEFAULT_HEADER_BYTES + 1_000 - 1_001_000)
     expect(JSON.stringify(summary)).not.toContain('com.a.app')
-    expect(toCsv(rows).split('\n')[0]).toBe('app_id,date,requests,edge_bytes,reconstructed,recorded,adjusted,base,missing')
+    expect(toCsv(rows).split('\n')[0]).toBe('app_id,date,requests,edge_bytes,reconstructed,recorded,floor,missing')
   })
 })
 
 describe('cron_stat_app daily_bandwidth upsert', () => {
-  it('adds the repair adjustment back instead of overwriting it', async () => {
+  it('keeps the repair as a floor through the locked upsert function', async () => {
     const query = vi.fn()
     await upsertDailyBandwidth({ query } as any, [{ app_id: 'com.a.app', date: '2026-11-01', bandwidth: 10 }])
     expect(query).toHaveBeenCalledWith(DAILY_BANDWIDTH_UPSERT_SQL, [JSON.stringify([{ app_id: 'com.a.app', date: '2026-11-01', bandwidth: 10 }])])
-    expect(DAILY_BANDWIDTH_UPSERT_SQL).toContain('r."bandwidth" + COALESCE(a."bandwidth", 0)')
-    expect(DAILY_BANDWIDTH_UPSERT_SQL).toContain('LEFT JOIN public.daily_bandwidth_adjustment AS a')
+    expect(DAILY_BANDWIDTH_UPSERT_SQL).toBe('SELECT public.upsert_daily_bandwidth($1::jsonb)')
+    const migration = readFileSync(new URL('../supabase/migrations/20261129191006_daily_bandwidth_adjustment.sql', import.meta.url), 'utf8')
+    const fn = migration.slice(migration.indexOf('CREATE OR REPLACE FUNCTION public.upsert_daily_bandwidth'))
+    // Lock first (waits for a running repair), then a floor, never a sum.
+    expect(fn.indexOf(`pg_advisory_xact_lock_shared(${DAILY_BANDWIDTH_REPAIR_LOCK})`)).toBeGreaterThan(0)
+    expect(fn.indexOf('pg_advisory_xact_lock_shared')).toBeLessThan(fn.indexOf('INSERT INTO public.daily_bandwidth'))
+    expect(fn).toContain('GREATEST(r.bandwidth, COALESCE(a.repaired_bandwidth, 0))')
+    expect(fn).toContain('VOLATILE')
+    expect(fn).toContain("SET search_path = ''")
     await upsertDailyBandwidth({ query } as any, [])
     expect(query).toHaveBeenCalledOnce()
   })
@@ -232,7 +247,8 @@ describe('cron_stat_app bandwidth lookback', () => {
     await upsertDailyBandwidth({ query } as any, rows)
     await upsertDailyBandwidth({ query } as any, rows)
     expect(query.mock.calls[0]).toEqual(query.mock.calls[1])
-    expect(DAILY_BANDWIDTH_UPSERT_SQL).toContain('ON CONFLICT ("app_id", "date") DO UPDATE SET "bandwidth" = EXCLUDED."bandwidth"')
+    const migration = readFileSync(new URL('../supabase/migrations/20261129191006_daily_bandwidth_adjustment.sql', import.meta.url), 'utf8')
+    expect(migration).toContain('ON CONFLICT (app_id, date) DO UPDATE SET bandwidth = EXCLUDED.bandwidth')
   })
 })
 

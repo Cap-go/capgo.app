@@ -16,6 +16,17 @@
  * counted twice.
  */
 export const FILES_BANDWIDTH_LOGPUSH_FROM = 'FILES_BANDWIDTH_LOGPUSH_FROM'
+
+/**
+ * The only paths the Logpush job ships and the replay counts. Every other
+ * route that serves bytes (a GET on /files/upload/attachments/...) never
+ * reaches the replay, so the handler keeps counting it whatever the cutover.
+ */
+export const FILES_BANDWIDTH_READ_PREFIXES = ['/files/read/attachments/', '/private/files/read/attachments/'] as const
+
+export function isLogpushCountedPath(path: string) {
+  return FILES_BANDWIDTH_READ_PREFIXES.some(prefix => path.startsWith(prefix))
+}
 /**
  * Rollback instant: from here on the handler counts again and the replay
  * ignores newer lines, while lines from the [FROM, UNTIL) window still count

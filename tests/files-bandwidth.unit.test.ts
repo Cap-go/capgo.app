@@ -93,6 +93,8 @@ describe('files bandwidth tracking', () => {
 
   afterEach(() => {
     vi.unstubAllEnvs()
+    // Also when an assertion failed mid-test: the next test must not inherit a fake clock.
+    vi.useRealTimers()
   })
 
   it('calculates full object bytes when Cloudflare returns an empty range shape', async () => {
@@ -172,7 +174,7 @@ describe('files bandwidth tracking', () => {
 
   it('counts in the request only before the shared cutover instant', async () => {
     const { countsFileBandwidthInRequest } = await import('../supabase/functions/_backend/files/files.ts')
-    const context = { env: {} } as any
+    const context = { env: {}, req: { path: '/files/read/attachments/orgs/o/apps/a/x.zip' } } as any
     const cutoverMs = Date.UTC(2026, 11, 1)
     expect(countsFileBandwidthInRequest(context, cutoverMs)).toBe(true)
     vi.stubEnv('FILES_BANDWIDTH_LOGPUSH_FROM', '2026-12-01T00:00:00Z')
@@ -193,30 +195,43 @@ describe('files bandwidth tracking', () => {
     expect(countsFileBandwidthInRequest(context, cutoverMs)).toBe(true)
   })
 
+  it('keeps counting routes the Logpush job never ships, whatever the cutover', async () => {
+    const { countsFileBandwidthInRequest } = await import('../supabase/functions/_backend/files/files.ts')
+    const cutoverMs = Date.UTC(2026, 11, 1)
+    vi.stubEnv('FILES_BANDWIDTH_LOGPUSH_FROM', new Date(cutoverMs).toISOString())
+    const at = (path: string) => countsFileBandwidthInRequest({ env: {}, req: { path } } as any, cutoverMs + 1)
+    expect(at('/files/upload/attachments/orgs/o/apps/a/bundle.zip')).toBe(true)
+    expect(at('/private/files/upload/attachments/orgs/o/apps/a/bundle.zip')).toBe(true)
+    expect(at('/files/read/attachments/orgs/o/apps/a/bundle.zip')).toBe(false)
+    expect(at('/private/files/read/attachments/orgs/o/apps/a/bundle.zip')).toBe(false)
+  })
+
   it('judges the cutover on when the read started, not when its bytes were sent', async () => {
     const { countsFileBandwidthInRequest, markReadStart } = await import('../supabase/functions/_backend/files/files.ts')
     const cutoverMs = Date.UTC(2026, 11, 1)
     const untilMs = cutoverMs + 3_600_000
     vi.stubEnv('FILES_BANDWIDTH_LOGPUSH_FROM', new Date(cutoverMs).toISOString())
     vi.stubEnv('FILES_BANDWIDTH_LOGPUSH_UNTIL', new Date(untilMs).toISOString())
-    const context = { env: {}, req: { raw: new Request('https://example.com/files/read/x') } } as any
+    const readPath = '/files/read/attachments/orgs/o/apps/a/x.zip'
+    const context = { env: {}, req: { path: readPath, raw: new Request('https://example.com/files/read/x') } } as any
     // The read starts 1 ms before UNTIL (the replay counts it by its edge start)...
     vi.useFakeTimers({ now: untilMs - 1 })
     await markReadStart(context, async () => {})
-    // ...and its bytes finish 5 minutes later, far past UNTIL + grace: still not the handler's.
-    vi.setSystemTime(untilMs + 5 * 60_000)
+    // ...and its bytes finish 15 minutes later, past UNTIL + grace, when Date.now() alone would say
+    // the handler counts it: the saved start keeps it the replay's.
+    vi.setSystemTime(untilMs + 15 * 60_000)
+    expect(countsFileBandwidthInRequest(context, Date.now())).toBe(true)
     expect(countsFileBandwidthInRequest(context)).toBe(false)
     // A read whose worker start lags its edge start by 5 minutes (far beyond any dispatch delay) is still inside the grace.
     vi.setSystemTime(untilMs + 5 * 60_000)
-    const lagged = { env: {}, req: { raw: new Request('https://example.com/files/read/z') } } as any
+    const lagged = { env: {}, req: { path: readPath, raw: new Request('https://example.com/files/read/z') } } as any
     await markReadStart(lagged, async () => {})
     expect(countsFileBandwidthInRequest(lagged)).toBe(false)
     // A read that starts after the grace is the handler's.
     vi.setSystemTime(untilMs + 10 * 60_000)
-    const later = { env: {}, req: { raw: new Request('https://example.com/files/read/y') } } as any
+    const later = { env: {}, req: { path: readPath, raw: new Request('https://example.com/files/read/y') } } as any
     await markReadStart(later, async () => {})
     expect(countsFileBandwidthInRequest(later)).toBe(true)
-    vi.useRealTimers()
   })
 
   it('keeps range response headers finite when suffix is present but empty', async () => {

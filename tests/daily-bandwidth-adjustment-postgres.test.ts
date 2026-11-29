@@ -15,18 +15,20 @@ describe('daily_bandwidth_adjustment', () => {
     }
     try {
       await client.query('BEGIN')
-      await client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, date, bandwidth, source) VALUES ($1, '2026-11-01', 900, 'test')`, [appId])
+      await client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, date, repaired_bandwidth, source) VALUES ($1, '2026-11-01', 900, 'test')`, [appId])
 
-      // Analytics Engine total + adjustment; a day without one is written as is.
+      // The larger of the Analytics Engine total and the repaired floor; a day without one is written as is.
       await upsertDailyBandwidth(client, [{ app_id: appId, date: '2026-11-01', bandwidth: 100 }, { app_id: appId, date: '2026-11-02', bandwidth: 50 }])
-      expect(await bandwidthOf('2026-11-01')).toBe(1000)
+      expect(await bandwidthOf('2026-11-01')).toBe(900)
       expect(await bandwidthOf('2026-11-02')).toBe(50)
 
-      // A later refresh replaces the Analytics Engine part only.
+      // A later refresh never adds to the floor, and a higher Analytics Engine total wins.
       await upsertDailyBandwidth(client, [{ app_id: appId, date: '2026-11-01', bandwidth: 120 }])
-      expect(await bandwidthOf('2026-11-01')).toBe(1020)
+      expect(await bandwidthOf('2026-11-01')).toBe(900)
+      await upsertDailyBandwidth(client, [{ app_id: appId, date: '2026-11-01', bandwidth: 1200 }])
+      expect(await bandwidthOf('2026-11-01')).toBe(1200)
 
-      await expect(client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, date, bandwidth, source) VALUES ($1, '2026-11-03', -1, 'test')`, [appId])).rejects.toThrow(/check/i)
+      await expect(client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, date, repaired_bandwidth, source) VALUES ($1, '2026-11-03', -1, 'test')`, [appId])).rejects.toThrow(/check/i)
     }
     finally {
       await client.query('ROLLBACK')
@@ -38,12 +40,13 @@ describe('daily_bandwidth_adjustment', () => {
     const client = await (await getPostgresClient()).connect()
     try {
       await client.query('BEGIN')
-      const { rows } = await client.query<{ anon: boolean, authenticated: boolean, service: boolean, rls: boolean }>(`
+      const { rows } = await client.query<{ anon: boolean, authenticated: boolean, service: boolean, anon_fn: boolean, rls: boolean }>(`
         SELECT has_table_privilege('anon', 'public.daily_bandwidth_adjustment', 'SELECT') AS anon,
                has_table_privilege('authenticated', 'public.daily_bandwidth_adjustment', 'SELECT') AS authenticated,
                has_table_privilege('service_role', 'public.daily_bandwidth_adjustment', 'INSERT') AS service,
+               has_function_privilege('anon', 'public.upsert_daily_bandwidth(jsonb)', 'EXECUTE') AS anon_fn,
                (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.daily_bandwidth_adjustment'::regclass) AS rls`)
-      expect(rows[0]).toEqual({ anon: false, authenticated: false, service: true, rls: true })
+      expect(rows[0]).toEqual({ anon: false, authenticated: false, service: true, anon_fn: false, rls: true })
     }
     finally {
       await client.query('ROLLBACK')

@@ -16,6 +16,7 @@ import {
   FILES_BANDWIDTH_READ_PREFIXES,
   FILES_BANDWIDTH_REPLAY_QUEUE,
   handleFilesBandwidthMessage,
+  logRowRequestKey,
   MAX_ENTRIES_PER_CHUNK,
   parseFilesBandwidthLine as parseAtCutover,
   replayFilesBandwidthChunk,
@@ -94,7 +95,7 @@ function dataset() {
 
 describe('files bandwidth Logpush line parser', () => {
   it('reads app_id from the path and device_id from the query', () => {
-    expect(parseFilesBandwidthLine(logLine())).toEqual({ appId: 'com.demo.app', deviceId: DEVICE, bytes: 1000, rayId: 'ray-1', eventMs: EVENT_HOUR * 1000 })
+    expect(parseFilesBandwidthLine(logLine())).toEqual({ appId: 'com.demo.app', deviceId: DEVICE, bytes: 1000, rayId: 'ray-1', requestKey: `ray-1|1764115200000000000|plugin.eu.capgo.app|/files/read/attachments/orgs/${ORG}/apps/com.demo.app/delta/abc_main.js`, eventMs: EVENT_HOUR * 1000 })
     expect(parseFilesBandwidthLine(logLine({ ClientRequestPath: `/private/files/read/attachments/orgs/${ORG}/apps/com.demo.app/1.0.0.zip`, EdgeResponseStatus: 206 })))
       .toMatchObject({ appId: 'com.demo.app', bytes: 1000 })
     // Percent-encoded app id segment, as the files handler decodes it.
@@ -142,6 +143,20 @@ describe('files bandwidth Logpush line parser', () => {
 })
 
 describe('files bandwidth aggregation', () => {
+  it('keeps distinct requests that share a RayID, drops a row delivered twice', async () => {
+    const stats = emptyFilesBandwidthReadStats()
+    const aggregates = await aggregateFilesBandwidth([
+      logLine({ RayID: 'same', EdgeResponseBodyBytes: 100 }),
+      // Same RayID, another request: different edge start and path.
+      logLine({ RayID: 'same', EdgeResponseBodyBytes: 200, EdgeStartTimestamp: (EVENT_HOUR + 1) * 1e9, ClientRequestPath: `/files/read/attachments/orgs/${ORG}/apps/com.demo.app/delta/other.js` }),
+      // The first row again (Logpush delivered it twice).
+      logLine({ RayID: 'same', EdgeResponseBodyBytes: 100 }),
+    ], stats)
+    expect(aggregates.reduce((total, aggregate) => total + aggregate.entry[2], 0)).toBe(300)
+    expect(stats).toMatchObject({ counted: 2, duplicates: 1 })
+    expect(logRowRequestKey('r', 1, 'Plugin.Capgo.App', '/p')).toBe('r|1|plugin.capgo.app|/p')
+  })
+
   it('sums bytes per (app_id, device_id) and drops repeated RayIDs', async () => {
     const stats = emptyFilesBandwidthReadStats()
     const aggregates = await aggregateFilesBandwidth([
@@ -175,7 +190,7 @@ describe('files bandwidth replay idempotency', () => {
   it('writes a chunk once, whatever the number of deliveries', async () => {
     const env = { ...CUTOVER_ENV, FILES_BANDWIDTH_LOGS: memoryBucket(), BANDWIDTH_USAGE: dataset() }
     const [message] = await buildFilesBandwidthMessages('f.log.gz', [logLine({ RayID: 'r1' }), logLine({ RayID: 'r2', EdgeResponseBodyBytes: 24 })])
-    expect(await replayFilesBandwidthChunk(env as any, message!)).toEqual({ written: 1, rejected: 0, invalid: 0, duplicate: false })
+    expect(await replayFilesBandwidthChunk(env as any, message!)).toEqual({ written: 1, rejected: 0, invalid: 0, lostEntries: [], duplicate: false })
     expect(await replayFilesBandwidthChunk(env as any, message!)).toEqual({ written: 0, duplicate: true })
     expect(env.BANDWIDTH_USAGE.writeDataPoint).toHaveBeenCalledOnce()
     expect(env.BANDWIDTH_USAGE.writeDataPoint).toHaveBeenCalledWith({ blobs: [DEVICE, 'logpush'], doubles: [1024, EVENT_HOUR], indexes: ['com.demo.app'] })
@@ -199,7 +214,7 @@ describe('files bandwidth replay idempotency', () => {
     const [message] = await buildFilesBandwidthMessages('f.log.gz', [logLine()])
     await expect(replayFilesBandwidthChunk(env as any, message!)).rejects.toThrow('R2 down')
     expect(env.BANDWIDTH_USAGE.writeDataPoint).not.toHaveBeenCalled()
-    expect(await replayFilesBandwidthChunk(env as any, message!)).toEqual({ written: 1, rejected: 0, invalid: 0, duplicate: false })
+    expect(await replayFilesBandwidthChunk(env as any, message!)).toEqual({ written: 1, rejected: 0, invalid: 0, lostEntries: [], duplicate: false })
   })
 
   it('counts a log object once: repeated notification, retried file, and the same file pushed twice', async () => {
@@ -272,8 +287,28 @@ describe('files bandwidth replay idempotency', () => {
     })
     const env = { ...CUTOVER_ENV, FILES_BANDWIDTH_LOGS: memoryBucket(), BANDWIDTH_USAGE: ds }
     const message = { filesBandwidth: { file: 'f', chunk: 0, claim: 'c1', entries: [[longApp, DEVICE, 10, EVENT_HOUR], ['com.a.app', DEVICE, 10, EVENT_HOUR], ['com.b.app', DEVICE, 20, EVENT_HOUR]] } }
-    expect(await replayFilesBandwidthChunk(env as any, message as any)).toEqual({ written: 1, rejected: 1, invalid: 1, duplicate: false })
+    expect(await replayFilesBandwidthChunk(env as any, message as any)).toEqual({ written: 1, rejected: 1, invalid: 1, lostEntries: [[longApp, DEVICE, 10, EVENT_HOUR], ['com.a.app', DEVICE, 10, EVENT_HOUR]], duplicate: false })
     expect(ds.writeDataPoint).toHaveBeenCalledTimes(2)
+  })
+
+  it('logs the points it could not write, with the chunk identity, before the ack', async () => {
+    const ds = dataset()
+    ds.writeDataPoint.mockImplementationOnce(() => {
+      throw new Error('rejected')
+    })
+    const env = { ...CUTOVER_ENV, FILES_BANDWIDTH_LOGS: memoryBucket(), BANDWIDTH_USAGE: ds }
+    const [message] = await buildFilesBandwidthMessages('f.log.gz', [logLine({ RayID: 'r1' }), logLine({ RayID: 'r2', ClientRequestURI: '/f?device_id=other' })])
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const logs = vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    const messages = [{ id: 'm0', body: message, ack: vi.fn(), retry: vi.fn() }]
+    await pluginWorker.queue({ queue: FILES_BANDWIDTH_REPLAY_QUEUE, messages } as any, env as any, {} as any)
+    const logged = [...errors.mock.calls, ...logs.mock.calls].map(call => JSON.stringify(call)).join('\n')
+    expect(logged).toContain('files bandwidth points not written')
+    expect(logged).toContain(message!.filesBandwidth.claim)
+    expect(messages[0]!.ack).toHaveBeenCalledOnce()
+    expect(messages[0]!.retry).not.toHaveBeenCalled()
+    errors.mockRestore()
+    logs.mockRestore()
   })
 
   /** A create-only put that commits, then loses its response. */
