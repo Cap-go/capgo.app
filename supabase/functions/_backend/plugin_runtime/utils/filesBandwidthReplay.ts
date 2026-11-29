@@ -55,6 +55,16 @@ const MAX_BYTES_PER_SEND = 240_000
 /** Bounds what a query string can put in a queue message and a data point. */
 const MAX_ID_LENGTH = 128
 const RESUME_DELAY_SECONDS = 60
+/** AGENTS.md queue ceiling: after this many failed resumes the file goes to the queue's own retries and DLQ. */
+const MAX_RESUME_ATTEMPTS = 5
+/** Analytics Engine index limit (bytes, UTF-8). */
+const MAX_INDEX_BYTES = 96
+const indexEncoder = new TextEncoder()
+
+/** An app ID Analytics Engine can index; a longer one would make writeDataPoint throw. */
+export function isIndexableAppId(appId: string) {
+  return indexEncoder.encode(appId).length <= MAX_INDEX_BYTES
+}
 
 export interface FilesBandwidthLine {
   appId: string
@@ -169,7 +179,7 @@ export function parseFilesBandwidthLine(line: string, stats?: FilesBandwidthRead
   if (!fileId || !isBillableRead(row, bytes))
     return countOutcome(stats, 'ignored')
   const scope = parseAppScopedAttachmentPath(decodeFileId(fileId))
-  if (scope?.kind !== 'scoped' || scope.app_id.length > MAX_ID_LENGTH)
+  if (scope?.kind !== 'scoped' || scope.app_id.length > MAX_ID_LENGTH || !isIndexableAppId(scope.app_id))
     return countOutcome(stats, 'ignored')
   const deviceId = deviceIdOfRequestUri(uri)
   if (!deviceId)
@@ -309,6 +319,8 @@ export async function buildFilesBandwidthMessages(file: string, lines: Iterable<
 export interface FilesBandwidthFileResumeMessage {
   filesBandwidthFile: string
   fromGroup: number
+  /** Failed resumes so far; missing on the first one. */
+  attempt?: number
 }
 
 export function isFilesBandwidthFileResumeMessage(body: unknown): body is FilesBandwidthFileResumeMessage {
@@ -370,7 +382,7 @@ async function readProgress(bucket: R2Bucket, logKey: string) {
  * Logpush file -> chunk messages. The file is deleted once every chunk is
  * queued, so a repeated R2 notification then finds nothing.
  */
-export async function enqueueFilesBandwidthFile(env: FilesBandwidthEnv, key: string, fromGroup = 0) {
+export async function enqueueFilesBandwidthFile(env: FilesBandwidthEnv, key: string, fromGroup = 0, attempt = 0) {
   const bucket = env.FILES_BANDWIDTH_LOGS
   const queue = env.FILES_BANDWIDTH_REPLAY
   if (!bucket || !queue)
@@ -390,7 +402,10 @@ export async function enqueueFilesBandwidthFile(env: FilesBandwidthEnv, key: str
       await bucket.put(progressKey(key), JSON.stringify({ groupsSent: index + 1 }))
     }
     catch (error) {
-      const resume: FilesBandwidthFileResumeMessage = { filesBandwidthFile: key, fromGroup: index }
+      // Bounded: past the budget, throw so the queue's own max_retries and DLQ take over.
+      if (attempt + 1 >= MAX_RESUME_ATTEMPTS)
+        throw error
+      const resume: FilesBandwidthFileResumeMessage = { filesBandwidthFile: key, fromGroup: index, attempt: attempt + 1 }
       await queue.send(resume, { delaySeconds: RESUME_DELAY_SECONDS })
       return { ...stats, chunks: messages.length, resumeFromGroup: index, error: String(error) }
     }
@@ -413,6 +428,13 @@ export async function replayFilesBandwidthChunk(env: FilesBandwidthEnv, message:
   const dataset = env.BANDWIDTH_USAGE
   if (!bucket || !dataset)
     throw new Error('Files bandwidth bindings are missing')
+  // Validate before the claim, so nothing that can be rejected runs after it.
+  const entries = message.filesBandwidth.entries.slice(0, MAX_ENTRIES_PER_CHUNK)
+  const validEntries = entries.filter((entry): entry is [string, string, number] => {
+    const [appId, deviceId, bytes] = entry
+    return typeof appId === 'string' && isIndexableAppId(appId) && typeof deviceId === 'string'
+      && typeof bytes === 'number' && Number.isFinite(bytes) && bytes > 0
+  })
   const claim = `${FILES_BANDWIDTH_DONE_PREFIX}${message.filesBandwidth.claim}`
   // The head is cheaper than a refused put, and covers a runtime without conditional puts.
   if (await bucket.head(claim))
@@ -421,14 +443,19 @@ export async function replayFilesBandwidthChunk(env: FilesBandwidthEnv, message:
   if (!claimed)
     return { written: 0, duplicate: true }
   let written = 0
-  for (const entry of message.filesBandwidth.entries.slice(0, MAX_ENTRIES_PER_CHUNK)) {
+  let rejected = 0
+  for (const entry of validEntries) {
     const [appId, deviceId, bytes] = entry
-    if (typeof appId !== 'string' || typeof deviceId !== 'string' || typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0)
-      continue
-    dataset.writeDataPoint({ blobs: [deviceId], doubles: [bytes], indexes: [appId] })
-    written++
+    // One bad point must not discard the rest of an already claimed chunk.
+    try {
+      dataset.writeDataPoint({ blobs: [deviceId], doubles: [bytes], indexes: [appId] })
+      written++
+    }
+    catch {
+      rejected++
+    }
   }
-  return { written, duplicate: false }
+  return { written, rejected, invalid: entries.length - validEntries.length, duplicate: false }
 }
 
 export function isFilesBandwidthQueue(queue: string) {
@@ -444,7 +471,7 @@ export async function handleFilesBandwidthMessage(env: FilesBandwidthEnv, reques
     return
   }
   if (isFilesBandwidthFileResumeMessage(body)) {
-    const result = await enqueueFilesBandwidthFile(env, body.filesBandwidthFile, body.fromGroup)
+    const result = await enqueueFilesBandwidthFile(env, body.filesBandwidthFile, body.fromGroup, Number.isInteger(body.attempt) ? body.attempt! : 0)
     cloudlog({ requestId, message: 'files bandwidth file resumed', key: body.filesBandwidthFile, fromGroup: body.fromGroup, ...result })
     return
   }

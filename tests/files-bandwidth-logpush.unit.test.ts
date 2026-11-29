@@ -159,7 +159,7 @@ describe('files bandwidth replay idempotency', () => {
   it('writes a chunk once, whatever the number of deliveries', async () => {
     const env = { FILES_BANDWIDTH_LOGS: memoryBucket(), BANDWIDTH_USAGE: dataset() }
     const [message] = await buildFilesBandwidthMessages('f.log.gz', [logLine({ RayID: 'r1' }), logLine({ RayID: 'r2', EdgeResponseBodyBytes: 24 })])
-    expect(await replayFilesBandwidthChunk(env as any, message!)).toEqual({ written: 1, duplicate: false })
+    expect(await replayFilesBandwidthChunk(env as any, message!)).toEqual({ written: 1, rejected: 0, invalid: 0, duplicate: false })
     expect(await replayFilesBandwidthChunk(env as any, message!)).toEqual({ written: 0, duplicate: true })
     expect(env.BANDWIDTH_USAGE.writeDataPoint).toHaveBeenCalledOnce()
     expect(env.BANDWIDTH_USAGE.writeDataPoint).toHaveBeenCalledWith({ blobs: [DEVICE], doubles: [1024], indexes: ['com.demo.app'] })
@@ -183,7 +183,7 @@ describe('files bandwidth replay idempotency', () => {
     const [message] = await buildFilesBandwidthMessages('f.log.gz', [logLine()])
     await expect(replayFilesBandwidthChunk(env as any, message!)).rejects.toThrow('R2 down')
     expect(env.BANDWIDTH_USAGE.writeDataPoint).not.toHaveBeenCalled()
-    expect(await replayFilesBandwidthChunk(env as any, message!)).toEqual({ written: 1, duplicate: false })
+    expect(await replayFilesBandwidthChunk(env as any, message!)).toEqual({ written: 1, rejected: 0, invalid: 0, duplicate: false })
   })
 
   it('counts a log object once: repeated notification, retried file, and the same file pushed twice', async () => {
@@ -218,7 +218,7 @@ describe('files bandwidth replay idempotency', () => {
     expect(first).toMatchObject({ chunks: 103, resumeFromGroup: 1 })
     expect(bucket.objects.has('big.log')).toBe(true)
     const resume = queue.sent.at(-1)
-    expect(resume).toEqual({ filesBandwidthFile: 'big.log', fromGroup: 1 })
+    expect(resume).toEqual({ filesBandwidthFile: 'big.log', fromGroup: 1, attempt: 1 })
     const firstGroup = queue.sent.length - 1
     expect(firstGroup).toBeGreaterThan(0)
     expect(firstGroup).toBeLessThan(103)
@@ -229,6 +229,35 @@ describe('files bandwidth replay idempotency', () => {
     expect(queue.sent).toHaveLength(103 - firstGroup)
     expect(bucket.objects.has('big.log')).toBe(false)
     expect([...bucket.objects.keys()]).toEqual([])
+  })
+
+  it('stops rescheduling after the resume budget and lets the queue retry it', async () => {
+    const content = Array.from({ length: 20_500 }, (_, index) => logLine({ RayID: `r${index}`, ClientRequestURI: `/f?device_id=d${index}` })).join('\n')
+    const bucket = memoryBucket({ 'big.log': content })
+    const queue = memoryQueue()
+    queue.sendBatch.mockRejectedValue(new Error('queue down'))
+    const env = { FILES_BANDWIDTH_LOGS: bucket, FILES_BANDWIDTH_REPLAY: queue }
+    let message: unknown = { action: 'PutObject', object: { key: 'big.log' } }
+    for (let attempt = 1; attempt < 5; attempt++) {
+      await handleFilesBandwidthMessage(env as any, `m${attempt}`, message)
+      message = queue.sent.at(-1)
+      expect(message).toEqual({ filesBandwidthFile: 'big.log', fromGroup: 0, attempt })
+    }
+    await expect(handleFilesBandwidthMessage(env as any, 'm5', message)).rejects.toThrow('queue down')
+    expect(queue.send).toHaveBeenCalledTimes(4)
+  })
+
+  it('validates Analytics Engine indexes before the claim and isolates rejected points', async () => {
+    const longApp = `com.${'a'.repeat(100)}`
+    expect(parseFilesBandwidthLine(logLine({ ClientRequestPath: `/files/read/attachments/orgs/${ORG}/apps/${longApp}/delta/abc_main.js` }))).toBeNull()
+    const ds = dataset()
+    ds.writeDataPoint.mockImplementationOnce(() => {
+      throw new Error('rejected')
+    })
+    const env = { FILES_BANDWIDTH_LOGS: memoryBucket(), BANDWIDTH_USAGE: ds }
+    const message = { filesBandwidth: { file: 'f', chunk: 0, claim: 'c1', entries: [[longApp, DEVICE, 10], ['com.a.app', DEVICE, 10], ['com.b.app', DEVICE, 20]] } }
+    expect(await replayFilesBandwidthChunk(env as any, message as any)).toEqual({ written: 1, rejected: 1, invalid: 1, duplicate: false })
+    expect(ds.writeDataPoint).toHaveBeenCalledTimes(2)
   })
 
   it('never reads its own claims and progress objects as logs', async () => {
