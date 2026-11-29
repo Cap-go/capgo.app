@@ -257,14 +257,18 @@ subrequest, and no receipt is signed per request.
   from the edge, only reaches workers of allowed regions and never uses the
   unfiltered original-origin fallback. An app with no stored policy keeps
   today's behavior exactly (all regions, Route): the worker still enforces.
-  A stored policy is only replaced by a strictly newer generation, so a
-  delayed answer that still carries the old policy cannot overwrite a newer
-  one. When the publication purge has left nothing stored, a stale answer
-  could still be learned; workers stop sending the old policy within seconds
-  (their copies are purged and validated against R2), so such a write falls
-  inside the purge's +3s/+10s/+60s/+180s re-purges, which evict it. Checking
-  each learned policy with an extra worker request would cost a subrequest of
-  the five-subrequest budget on every learn, so the ladder closes it instead.
+  A request only stores a policy whose generation is newer than the one it
+  read, but that check and the write are not atomic: two requests that both
+  read an empty entry (for example right after a publication purge) can store
+  in either order, so an older policy can land last. Workers stop sending the
+  old policy within seconds (their copies are purged and validated against
+  R2), and the purge's +3s/+10s/+60s/+180s re-purges evict most such writes,
+  but this is a mitigation, not a guarantee: a stale write that lands after
+  the last re-purge stays until the next purge or the 24-hour TTL. This is an
+  accepted residual risk. A compare-and-set would cost a subrequest of the
+  five-subrequest budget on every learn, the per-request cost this design
+  removes. Before activation, the purge gate (rollout step 2) must show that
+  an app-tag purge actually evicts entries on every deployed host and zone.
   Restricted apps never get learned answers (as before), so the policy entry
   overwrites nothing. In enforcing builds, cached on-prem and plan-upgrade
   answers at the same key also carry the app's main tag, so a publication

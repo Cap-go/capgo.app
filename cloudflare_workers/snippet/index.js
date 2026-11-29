@@ -33,11 +33,13 @@ const MAX_SUBREQUESTS = 5
 // its own cached policy on trusted request.cf.colo) still decides.
 //
 // Each stored policy keeps its publication generation (X-Serving-Policy-
-// Generation) and is never replaced by an older one. A stale answer that
-// lands after the publication purge, when nothing is stored, is evicted by
-// the purge's +3s/+10s/+60s/+180s re-purges: workers stop answering with the
-// old policy within seconds (their copies are purged and validated against
-// R2), so such a write happens inside that ladder.
+// Generation). A request only stores a policy newer than the one it read, but
+// the check and the write are not atomic: concurrent requests that read an
+// empty entry can store in either order. The purge's +3s/+10s/+60s/+180s
+// re-purges mitigate that (workers stop sending the old policy within seconds
+// once their copies are purged and validated against R2); they do not
+// guarantee eviction. A stale write landing after the last re-purge stays
+// until the next purge or the 24h TTL: an accepted risk (storeServingPolicy).
 const SERVING_REGIONS_HEADER = 'X-Serving-Regions'
 const SERVING_POLICY_GENERATION_HEADER = 'X-Serving-Policy-Generation'
 const GENERATION_RE = /^(?:0|[1-9]\d{0,18})$/
