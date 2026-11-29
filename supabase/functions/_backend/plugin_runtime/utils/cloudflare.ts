@@ -676,7 +676,8 @@ export async function rawAnalyticsQuery(c: Context, query: string) {
  * replay writes points long after the download, so grouping on `timestamp`
  * would bill a replay that crosses midnight on the wrong day.
  */
-export const BANDWIDTH_EVENT_TIME_SQL = 'toDateTime(if(double2 > 0, double2, toUnixTimestamp(timestamp)))'
+// Both IF() branches must share a type in Analytics Engine (Double vs Integer is rejected): checked against the production SQL API.
+export const BANDWIDTH_EVENT_TIME_SQL = 'toDateTime(if(double2 > 0, toUInt32(double2), toUInt32(toUnixTimestamp(timestamp))))'
 
 export function buildReadBandwidthUsageQuery(app_id: string, period_start: string, period_end: string) {
   return `SELECT

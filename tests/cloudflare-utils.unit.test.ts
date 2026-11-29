@@ -351,7 +351,7 @@ describe('countDevicesCF default channel', () => {
 describe('readBandwidthUsageCF', () => {
   it('filters and groups on the event time (double2), falling back to the write time', () => {
     const query = buildReadBandwidthUsageQuery('com.example.app', '2026-06-01', '2026-07-01')
-    expect(BANDWIDTH_EVENT_TIME_SQL).toBe('toDateTime(if(double2 > 0, double2, toUnixTimestamp(timestamp)))')
+    expect(BANDWIDTH_EVENT_TIME_SQL).toBe('toDateTime(if(double2 > 0, toUInt32(double2), toUInt32(toUnixTimestamp(timestamp))))')
     expect(query).toContain(`formatDateTime(toStartOfInterval(${BANDWIDTH_EVENT_TIME_SQL}, INTERVAL '1' DAY), '%Y-%m-%d') AS date`)
     expect(query).toContain(`${BANDWIDTH_EVENT_TIME_SQL} >= toDateTime('${formatDateCF('2026-06-01')}')`)
     expect(query).toContain(`AND ${BANDWIDTH_EVENT_TIME_SQL} < toDateTime('${formatDateCF('2026-07-01')}')`)
