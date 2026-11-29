@@ -1,5 +1,5 @@
 BEGIN;
-SELECT plan(19);
+SELECT plan(20);
 SELECT pg_catalog.set_config('capgo.plugin_state_wake_sent', 'on', true);
 DELETE FROM private.settings WHERE name IN ('CAPGO_SERVING_REGIONS_READER_EPOCH','CAPGO_SERVING_REGIONS_ACTIVE_EPOCH');
 DELETE FROM public.serving_policy_sync_pending;
