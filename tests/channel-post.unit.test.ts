@@ -278,6 +278,24 @@ describe('public channel post', () => {
     expect(updateOrCreateChannel).toHaveBeenCalledTimes(2)
   })
 
+  it('names app.update_settings when a key that can only create channels asks for a public one', async () => {
+    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    // Write/Developer keys hold app.create_channel but not app.update_settings.
+    checkPermission.mockImplementation(async (_c: unknown, permission: string) => permission !== 'app.update_settings')
+
+    const denied = await post(context(), { app_id: 'com.test.default-denied', channel: 'prod', public: true }, apiKey()).catch((error: Error) => error)
+
+    expect(denied).toBeInstanceOf(Error)
+    expect((denied as Error).message).toContain('app.update_settings')
+    expect((denied as Error & { cause?: unknown }).cause).toMatchObject({
+      error: 'cannot_access_app',
+      app_id: 'com.test.default-denied',
+      required_permission: 'app.update_settings',
+    })
+    expect(checkPermission).toHaveBeenCalledWith(expect.anything(), 'app.create_channel', { appId: 'com.test.default-denied' })
+    expect(updateOrCreateChannel).not.toHaveBeenCalled()
+  })
+
   it('defaults legacy public mobile channel writes to electron false', async () => {
     const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
     const c = context()
