@@ -135,3 +135,26 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION public.activate_serving_policy_publication(text, jsonb) FROM PUBLIC, anon, authenticated, service_role;
+
+-- Old publisher builds settle with the two-argument ACK, which never purges.
+-- That is harmless during preparation (no cached enforcement is live), but
+-- once a serving policy epoch is active a successful settle without its
+-- purge could leave cached copies of a replaced policy. After activation it
+-- refuses to settle: the lease expires and a current build reclaims the job
+-- (attempts > 1, so that publication purges). Releasing a failure is still
+-- allowed. Drain old publisher builds before activation (rollout step 4).
+CREATE OR REPLACE FUNCTION public.ack_serving_policy_sync(p_token uuid, p_ok boolean) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+  IF p_ok THEN
+    IF EXISTS (SELECT 1 FROM private.settings WHERE name = 'CAPGO_SERVING_REGIONS_ACTIVE_EPOCH') THEN
+      RAISE EXCEPTION 'Serving policy publications must settle with their purge (ack_serving_policy_sync(uuid, boolean, boolean))';
+    END IF;
+    DELETE FROM public.serving_policy_sync_pending WHERE token = p_token AND leased_until > pg_catalog.clock_timestamp();
+  ELSE
+    UPDATE public.serving_policy_sync_pending SET token = NULL, leased_until = NULL,
+      due_at = pg_catalog.clock_timestamp() + interval '10 seconds'
+    WHERE token = p_token AND leased_until > pg_catalog.clock_timestamp();
+  END IF;
+END;
+$$;

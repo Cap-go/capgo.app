@@ -213,7 +213,8 @@ subrequest, and no receipt is signed per request.
   re-creates the job with `purge_required`, and the claim also reports
   `purge_required` for any job of an app that still has an archived failure,
   so the re-created first attempt purges too.
-  The two-argument ACK is kept for old workers during deployment.
+  The two-argument ACK is kept for old workers during deployment; once an
+  activation epoch is set it refuses to settle a publication.
 - **Workers.** `enforceServingPolicy` reads a Cache API copy
   (`/.serving-policy-v1?app_id=<app>`, tagged with the app's main tag,
   `s-maxage=86400`) and reads `sr1:<app>` from R2 only when the data center
@@ -246,7 +247,8 @@ subrequest, and no receipt is signed per request.
   `X-Serving-Regions`, including their 403s. A store outage answers 503 with
   `X-Serving-Policy: unavailable`.
 - **Snippet.** The snippet stores a restricted app's allowed regions, learned
-  from the worker answer's `X-Serving-Regions`, as the content of the app's
+  from the worker answer's `X-Serving-Regions` together with its publication
+  generation (`X-Serving-Policy-Generation`), as the content of the app's
   existing edge entry (`edge-v4`, same key as its learned answers, tagged with
   the app's main tag, `max-age=86400`, bound to the reader epoch). It reads
   that entry anyway, so enforcement adds zero subrequests. When the stored
@@ -255,6 +257,14 @@ subrequest, and no receipt is signed per request.
   from the edge, only reaches workers of allowed regions and never uses the
   unfiltered original-origin fallback. An app with no stored policy keeps
   today's behavior exactly (all regions, Route): the worker still enforces.
+  A stored policy is only replaced by a strictly newer generation, so a
+  delayed answer that still carries the old policy cannot overwrite a newer
+  one. When the publication purge has left nothing stored, a stale answer
+  could still be learned; workers stop sending the old policy within seconds
+  (their copies are purged and validated against R2), so such a write falls
+  inside the purge's +3s/+10s/+60s/+180s re-purges, which evict it. Checking
+  each learned policy with an extra worker request would cost a subrequest of
+  the five-subrequest budget on every learn, so the ladder closes it instead.
   Restricted apps never get learned answers (as before), so the policy entry
   overwrites nothing. In enforcing builds, cached on-prem and plan-upgrade
   answers at the same key also carry the app's main tag, so a publication
@@ -347,7 +357,12 @@ no deployment, provider mutation or automatic production activation.
    the legacy all/Route default (restrictive policies are always published).
    The DB policy and cache gates all use the same request policy.
 4. Verify every deployed ingress has the enforcing build, correct bindings and
-   key, and initialized policies. Write {"f":1,"epoch":"<reader epoch>"} to
+   key, and initialized policies. Drain old publisher builds too: every
+   `plugin_state_sync` drain must run a build that settles with the
+   three-argument `ack_serving_policy_sync(token, ok, changed)`. After
+   activation the old two-argument ACK refuses to settle a publication (its
+   lease expires and a current build reclaims the job with its purge), so a
+   leftover old publisher only delays policy publication. Write {"f":1,"epoch":"<reader epoch>"} to
    sr1:ready only after the staging and deployed-ingress checks. As postgres,
    invoke activate_serving_policy_publication(epoch, verification_json).
    The activation check and epoch write hold the same transaction lock as policy claims through commit.

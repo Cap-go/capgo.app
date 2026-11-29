@@ -22,6 +22,12 @@ export interface ServingPolicyDocument { f: 1, app_id: string, generation: strin
  * requests from a deselected region are denied at the edge.
  */
 export const SERVING_REGIONS_HEADER = 'X-Serving-Regions'
+/**
+ * The publication generation of the policy in X-Serving-Regions ('0' for the
+ * unpublished legacy default). The snippet never replaces a stored policy
+ * with an older generation.
+ */
+export const SERVING_POLICY_GENERATION_HEADER = 'X-Serving-Policy-Generation'
 /** A policy-store outage, not an unhealthy worker: the snippet must not open its circuit. */
 export const SERVING_POLICY_UNAVAILABLE_HEADER = 'X-Serving-Policy'
 
@@ -97,12 +103,16 @@ export async function readServingPolicy(c: Context, appId: string): Promise<Serv
   return doc
 }
 
-function parseCachedPolicy(value: unknown): ServingPolicy | null {
+/** An enforced policy and the publication generation it came from (null: no document). */
+export interface EnforcedServingPolicy { policy: ServingPolicy, generation: string | null }
+
+function parseCachedPolicy(value: unknown): EnforcedServingPolicy | null {
   if (!value || typeof value !== 'object' || !('v' in value) || !value.v || typeof value.v !== 'object'
-    || !('regions' in value.v) || !('mode' in value.v))
+    || !('regions' in value.v) || !('mode' in value.v)
+    || !('g' in value) || (value.g !== null && (typeof value.g !== 'string' || !/^[1-9]\d{0,18}$/.test(value.g))))
     return null
   try {
-    return parseServingPolicy(value.v.regions, value.v.mode)
+    return { policy: parseServingPolicy(value.v.regions, value.v.mode), generation: value.g }
   }
   catch {
     return null
@@ -141,7 +151,7 @@ async function deleteOvertakenCopy(c: Context, helper: CacheHelper, request: Req
  */
 async function refillPolicyCopy(c: Context, helper: CacheHelper, request: Request, bucket: R2Bucket, appId: string, policy: ServingPolicy, generation: string | null) {
   const tags = [updatesAppCacheTag(appId)]
-  if (!await helper.putJson(request, { v: policy }, SERVING_POLICY_CACHE_TTL_SECONDS, { tags }))
+  if (!await helper.putJson(request, { v: policy, g: generation }, SERVING_POLICY_CACHE_TTL_SECONDS, { tags }))
     return
   let filled = generation
   for (let round = 0; ; round++) {
@@ -157,7 +167,7 @@ async function refillPolicyCopy(c: Context, helper: CacheHelper, request: Reques
     if (currentGeneration === filled)
       return
     const newer = current?.policy ?? parseServingPolicy(undefined, undefined)
-    if (round >= POLICY_REFILL_ROUNDS || !await helper.putJson(request, { v: newer }, SERVING_POLICY_CACHE_TTL_SECONDS, { tags })) {
+    if (round >= POLICY_REFILL_ROUNDS || !await helper.putJson(request, { v: newer, g: currentGeneration }, SERVING_POLICY_CACHE_TTL_SECONDS, { tags })) {
       await deleteOvertakenCopy(c, helper, request, appId)
       return
     }
@@ -174,11 +184,13 @@ async function refillPolicyCopy(c: Context, helper: CacheHelper, request: Reques
  * all-regions/Route default: restrictive policies are always published, and
  * their publication purges any cached default.
  */
-export async function cachedServingPolicy(c: Context, appId: string): Promise<ServingPolicy> {
+export async function cachedServingPolicy(c: Context, appId: string): Promise<EnforcedServingPolicy> {
   const bucket: R2Bucket | undefined = c.env?.PLUGIN_STATE_POINTERS
   // Deno has neither the binding nor a purge-tagged cache: it asks the gateway.
-  if (!bucket)
-    return (await readServingPolicy(c, appId)).policy
+  if (!bucket) {
+    const doc = await readServingPolicy(c, appId)
+    return { policy: doc.policy, generation: doc.generation }
+  }
   const helper = new CacheHelper(c)
   const request = helper.buildRequest(POLICY_CACHE_PATH, { app_id: appId })
   const cached = parseCachedPolicy(await helper.matchJson<unknown>(request, { timeoutMs: POLICY_CACHE_MATCH_TIMEOUT_MS }))
@@ -186,23 +198,26 @@ export async function cachedServingPolicy(c: Context, appId: string): Promise<Se
     return cached
   const doc = await readPolicyObject(bucket, appId)
   const policy = doc?.policy ?? parseServingPolicy(undefined, undefined)
+  const generation = doc?.generation ?? null
   if (helper.available) {
     try {
-      await backgroundTask(c, refillPolicyCopy(c, helper, request, bucket, appId, policy, doc?.generation ?? null))
+      await backgroundTask(c, refillPolicyCopy(c, helper, request, bucket, appId, policy, generation))
     }
     catch (error) {
       // Best effort: the next request in this data center reads R2 again.
       cloudlogErr({ requestId: c.get('requestId'), message: 'serving policy cache refill failed', app_id: appId, error: serializeError(error) })
     }
   }
-  return policy
+  return { policy, generation }
 }
 
 /** Throws 403 unless this request's own trusted ingress is allowed. Client headers have no authority. */
-export function assertServingIngress(c: Context, policy: ServingPolicy) {
+export function assertServingIngress(c: Context, policy: ServingPolicy, generation?: string | null) {
   if (!isRestrictedServingPolicy(policy))
     return
   c.header(SERVING_REGIONS_HEADER, policy.regions.join(','))
+  if (generation !== undefined)
+    c.header(SERVING_POLICY_GENERATION_HEADER, generation ?? '0')
   const ingress = trustedIngressRegion(c.req.raw.cf?.colo)
   // Unknown ingress cannot be attested: deny instead of guessing.
   if (!ingress || !policy.regions.includes(ingress))
@@ -222,14 +237,15 @@ export async function enforceServingPolicy(c: Context, appId: string) {
     return
   }
   let policy: ServingPolicy
+  let generation: string | null
   try {
-    policy = await cachedServingPolicy(c, appId)
+    ({ policy, generation } = await cachedServingPolicy(c, appId))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'serving policy unavailable', app_id: appId, error: serializeError(error) })
     c.header(SERVING_POLICY_UNAVAILABLE_HEADER, 'unavailable')
     throw quickError(503, 'serving_policy_unavailable', 'Regional serving policy temporarily unavailable', {}, undefined, { alert: false })
   }
-  assertServingIngress(c, policy)
+  assertServingIngress(c, policy, generation)
   admitServingRequest(c, { appId, policy })
 }

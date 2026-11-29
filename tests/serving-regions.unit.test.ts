@@ -268,7 +268,7 @@ describe('serving policy', () => {
     // Read, re-read (newer: overwrite), re-read of the overwrite (unchanged: keep).
     expect(get).toHaveBeenCalledTimes(3)
     const [stored] = [...cache.store.values()]
-    expect(await stored.clone().json()).toEqual({ v: { regions: ['NA'], mode: 'block' } })
+    expect(await stored.clone().json()).toEqual({ v: { regions: ['NA'], mode: 'block' }, g: '2' })
     expect((await app.fetch(request(), env, ctx)).status).toBe(403)
     expect(get).toHaveBeenCalledTimes(3)
   })
@@ -477,8 +477,8 @@ describe('snippet serving policy from its edge entries', () => {
     Object.defineProperty(req, 'cf', { value: { colo } })
     return req
   }
-  function storedPolicy(regions: string[], epoch: string | null = rollout.epoch) {
-    return Response.json({ sp: { e: epoch, r: regions } }, { headers: { 'X-Edge-Kind': 'answers', 'Cache-Tag': updatesAppCacheTag(appId) } })
+  function storedPolicy(regions: string[], epoch: string | null = rollout.epoch, generation = '1') {
+    return Response.json({ sp: { e: epoch, r: regions, g: generation } }, { headers: { 'X-Edge-Kind': 'answers', 'Cache-Tag': updatesAppCacheTag(appId) } })
   }
   function subrequests(cache: ReturnType<typeof memoryCache>, fetcher: ReturnType<typeof vi.fn>) {
     return fetcher.mock.calls.length + cache.match.mock.calls.length + cache.put.mock.calls.length + cache.delete.mock.calls.length
@@ -510,7 +510,7 @@ describe('snippet serving policy from its edge entries', () => {
     expect(first.status).toBe(403)
     expect(fetcher).toHaveBeenCalledTimes(1)
     const stored = cache.store.get(edgeKey)
-    expect(await stored?.clone().json()).toEqual({ sp: { e: rollout.epoch, r: ['NA'] } })
+    expect(await stored?.clone().json()).toEqual({ sp: { e: rollout.epoch, r: ['NA'], g: '1' } })
     expect(stored?.headers.get('Cache-Tag')).toBe(updatesAppCacheTag(appId))
     expect(stored?.headers.get('Cache-Control')).toBe('public, max-age=86400')
 
@@ -560,6 +560,51 @@ describe('snippet serving policy from its edge entries', () => {
       expect(tags).toContain(ownTag + appId)
       expect(tags.includes(updatesAppCacheTag(appId))).toBe(epoch !== null)
     }
+  })
+
+  function restrictedAnswer(regions: string[], generation?: string) {
+    return Response.json({ error: 'serving_region_blocked' }, { status: 403, headers: { 'X-Serving-Regions': regions.join(','), ...(generation ? { 'X-Serving-Policy-Generation': generation } : {}) } })
+  }
+
+  it('never replaces a stored policy with a delayed answer from an older publication', async () => {
+    const cache = memoryCache()
+    // Allowed NA device: the newer generation 5 (NA only) is stored.
+    cache.store.set(edgeKey, storedPolicy(['NA'], rollout.epoch, '5'))
+    vi.stubGlobal('caches', { default: cache })
+    // A worker answer still reflecting generation 4 (EU only) arrives late.
+    vi.stubGlobal('fetch', vi.fn(async () => restrictedAnswer(['EU'], '4')))
+    await snippet.fetch(snippetRequest('https://plugin.capgo.app/updates', 'EWR'))
+    expect(await cache.store.get(edgeKey)?.clone().json()).toEqual({ sp: { e: rollout.epoch, r: ['NA'], g: '5' } })
+    expect(cache.put).not.toHaveBeenCalled()
+    // NA stays allowed at the edge (it reaches the worker), EU stays denied.
+    expect((await snippet.fetch(snippetRequest('https://plugin.capgo.app/updates', 'CDG'))).status).toBe(403)
+  })
+
+  it('replaces a stored policy with a strictly newer publication', async () => {
+    const cache = memoryCache()
+    cache.store.set(edgeKey, storedPolicy(['NA'], rollout.epoch, '5'))
+    vi.stubGlobal('caches', { default: cache })
+    vi.stubGlobal('fetch', vi.fn(async () => restrictedAnswer(['NA', 'EU'], '12')))
+    await snippet.fetch(snippetRequest('https://plugin.capgo.app/updates', 'EWR'))
+    expect(await cache.store.get(edgeKey)?.clone().json()).toEqual({ sp: { e: rollout.epoch, r: ['NA', 'EU'], g: '12' } })
+  })
+
+  it.each([undefined, 'not-a-generation'])('learns nothing from a restricted answer without a valid generation (%s)', async (generation) => {
+    const cache = memoryCache()
+    vi.stubGlobal('caches', { default: cache })
+    vi.stubGlobal('fetch', vi.fn(async () => restrictedAnswer(['NA'], generation)))
+    expect((await snippet.fetch(snippetRequest('https://plugin.capgo.app/updates', 'CDG'))).status).toBe(403)
+    expect(cache.store.has(edgeKey)).toBe(false)
+  })
+
+  it('ignores a stored policy without a generation', async () => {
+    const cache = memoryCache()
+    cache.store.set(edgeKey, Response.json({ sp: { e: rollout.epoch, r: ['NA'] } }, { headers: { 'X-Edge-Kind': 'answers' } }))
+    vi.stubGlobal('caches', { default: cache })
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({ status: 'ok' }))
+    vi.stubGlobal('fetch', fetcher)
+    expect((await snippet.fetch(snippetRequest('https://plugin.capgo.app/updates', 'CDG'))).status).toBe(200)
+    expect(fetcher).toHaveBeenCalledOnce()
   })
 
   it('denies an unattested ingress of a stored restricted app', async () => {

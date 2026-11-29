@@ -31,7 +31,16 @@ const MAX_SUBREQUESTS = 5
 // entry they read anyway: zero added subrequests. Without a stored policy the
 // app is treated as unrestricted here, and the worker (which enforces from
 // its own cached policy on trusted request.cf.colo) still decides.
+//
+// Each stored policy keeps its publication generation (X-Serving-Policy-
+// Generation) and is never replaced by an older one. A stale answer that
+// lands after the publication purge, when nothing is stored, is evicted by
+// the purge's +3s/+10s/+60s/+180s re-purges: workers stop answering with the
+// old policy within seconds (their copies are purged and validated against
+// R2), so such a write happens inside that ladder.
 const SERVING_REGIONS_HEADER = 'X-Serving-Regions'
+const SERVING_POLICY_GENERATION_HEADER = 'X-Serving-Policy-Generation'
+const GENERATION_RE = /^(?:0|[1-9]\d{0,18})$/
 const SERVING_POLICY_UNAVAILABLE_HEADER = 'X-Serving-Policy'
 /** Only a backstop: a policy publication purges the entry. */
 const SERVING_POLICY_TTL_SECONDS = 86400
@@ -371,28 +380,30 @@ function parseServingRegionsHeader(value) {
   }
 }
 
-/** A stored restricted policy (`sp`), or null: no stored policy reads as unrestricted. */
-function storedServingRegions(document) {
-  if (!servingRegionReaderEpoch || !isPlainObject(document) || !isPlainObject(document.sp) || document.sp.e !== servingRegionReaderEpoch)
+/** A stored restricted policy (`sp`: regions and generation), or null: no stored policy reads as unrestricted. */
+function storedServingPolicy(document) {
+  if (!servingRegionReaderEpoch || !isPlainObject(document) || !isPlainObject(document.sp) || document.sp.e !== servingRegionReaderEpoch
+    || typeof document.sp.g !== 'string' || !GENERATION_RE.test(document.sp.g))
     return null
   try {
-    return parseServingRegions(document.sp.r)
+    return { regions: parseServingRegions(document.sp.r), generation: document.sp.g }
   }
   catch {
     return null
   }
 }
 
-function sameRegions(left, right) {
-  return !!left && !!right && left.length === right.length && left.every(region => right.includes(region))
+/** Only a strictly newer publication replaces what is stored. */
+function isNewerGeneration(generation, stored) {
+  return !stored || BigInt(generation) > BigInt(stored.generation)
 }
 
 /**
  * Stores the restricted policy as the entry's only content (one subrequest).
  * Restricted apps never get fills, so nothing learned is overwritten.
  */
-async function storeServingPolicy(budget, edgeKey, appId, regions) {
-  const response = new Response(JSON.stringify({ sp: { e: servingRegionReaderEpoch, r: regions } }), {
+async function storeServingPolicy(budget, edgeKey, appId, regions, generation) {
+  const response = new Response(JSON.stringify({ sp: { e: servingRegionReaderEpoch, r: regions, g: generation } }), {
     headers: {
       'Content-Type': 'application/json',
       'Cache-Control': `public, max-age=${SERVING_POLICY_TTL_SECONDS}`,
@@ -939,6 +950,7 @@ export default {
     let body
     // Regions a stored restricted policy allows (enforcing builds), else null.
     let servingRegions = null
+    let storedPolicy = null
     const forwardedHeaders = new Headers(request.headers)
     // Plain headers never carry ingress authority; workers use request.cf.colo.
     forwardedHeaders.delete('x-capgo-serving-ingress')
@@ -953,7 +965,8 @@ export default {
       if (edgeKey) {
         // null: the lookup failed, which must not read as nothing learned.
         const entry = await readEdgeCache(budget, edgeKey)
-        servingRegions = storedServingRegions(entry.document)
+        storedPolicy = storedServingPolicy(entry.document)
+        servingRegions = storedPolicy?.regions ?? null
         if (servingRegions) {
           // Restricted app: deny a deselected or unattested ingress here, and
           // never answer it from the edge (the worker answers allowed ones).
@@ -1103,8 +1116,10 @@ export default {
         // Learn a restricted app's policy once per entry, so this data center
         // denies its deselected devices without a worker request.
         const learnedRegions = servingRegionReaderEpoch && appId ? parseServingRegionsHeader(response.headers.get(SERVING_REGIONS_HEADER)) : null
-        if (learnedRegions && response.status < 500 && edgeKey && !sameRegions(learnedRegions, servingRegions) && canSpend(budget, 1, hintReserve))
-          await storeServingPolicy(budget, edgeKey, appId, learnedRegions)
+        const learnedGeneration = response.headers.get(SERVING_POLICY_GENERATION_HEADER)
+        if (learnedRegions && GENERATION_RE.test(learnedGeneration ?? '') && response.status < 500 && edgeKey
+          && isNewerGeneration(learnedGeneration, storedPolicy) && canSpend(budget, 1, hintReserve))
+          await storeServingPolicy(budget, edgeKey, appId, learnedRegions, learnedGeneration)
 
         // Check for server errors (5xx) - infrastructure problem
         if (response.status >= 500) {

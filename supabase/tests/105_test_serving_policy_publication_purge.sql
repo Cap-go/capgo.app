@@ -1,5 +1,5 @@
 BEGIN;
-SELECT plan(20);
+SELECT plan(23);
 SELECT pg_catalog.set_config('capgo.plugin_state_wake_sent', 'on', true);
 DELETE FROM private.settings WHERE name IN ('CAPGO_SERVING_REGIONS_READER_EPOCH','CAPGO_SERVING_REGIONS_ACTIVE_EPOCH');
 DELETE FROM public.serving_policy_sync_pending;
@@ -88,5 +88,22 @@ SELECT ok(has_function_privilege('service_role','public.ack_serving_policy_sync(
 SELECT ok(NOT has_function_privilege('anon','public.ack_serving_policy_sync(uuid,boolean,boolean)','EXECUTE')
   AND NOT has_function_privilege('authenticated','public.ack_serving_policy_sync(uuid,boolean,boolean)','EXECUTE'),'clients cannot settle policy work');
 SELECT ok(pg_catalog.pg_get_functiondef('public.activate_serving_policy_publication(text,jsonb)'::regprocedure) LIKE '%"purge_zones":true%','activation requires the purge-zone attestation');
+-- Old builds' two-argument ACK settles only before activation.
+DELETE FROM public.serving_policy_sync_pending;
+DELETE FROM public.serving_policy_sync_failed;
+DELETE FROM policy_claim;
+INSERT INTO public.serving_policy_sync_pending(app_id) VALUES('com.demo.app');
+INSERT INTO policy_claim SELECT * FROM public.claim_serving_policy_sync();
+SELECT public.ack_serving_policy_sync((SELECT token FROM policy_claim), true);
+SELECT is((SELECT count(*)::int FROM public.serving_policy_sync_pending),0,'before activation the legacy ACK still settles for old builds');
+INSERT INTO private.settings(name,value) VALUES
+  ('CAPGO_SERVING_REGIONS_READER_EPOCH','purge-gate-epoch'),
+  ('CAPGO_SERVING_REGIONS_ACTIVE_EPOCH','purge-gate-epoch')
+ON CONFLICT(name) DO UPDATE SET value=EXCLUDED.value;
+DELETE FROM policy_claim;
+INSERT INTO public.serving_policy_sync_pending(app_id) VALUES('com.demo.app');
+INSERT INTO policy_claim SELECT * FROM public.claim_serving_policy_sync();
+SELECT throws_ok(format('SELECT public.ack_serving_policy_sync(%L::uuid, true)', (SELECT token FROM policy_claim)),'P0001',NULL,'after activation the legacy ACK refuses to settle without its purge');
+SELECT is((SELECT count(*)::int FROM public.serving_policy_sync_pending WHERE token IS NOT NULL),1,'the refused job stays leased for a current build to reclaim');
 SELECT * FROM finish();
 ROLLBACK;

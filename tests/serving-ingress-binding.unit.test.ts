@@ -62,6 +62,8 @@ describe('serving ingress attestation', () => {
     const denied = await app.fetch(request('/', undefined), env)
     expect(denied.status).toBe(403)
     expect(denied.headers.get('X-Serving-Regions')).toBe('NA')
+    // The publication generation travels with it, so the snippet never stores an older policy.
+    expect(denied.headers.get('X-Serving-Policy-Generation')).toBe('1')
     expect(dataAccess).not.toHaveBeenCalled()
   })
 
