@@ -90,6 +90,8 @@ export interface FilesBandwidthLine {
 export interface FilesBandwidthParseOptions {
   /** Shared cutover (filesBandwidthCutover.ts); null: no line counts. */
   cutoverMs: number | null
+  /** Rollback instant (FILES_BANDWIDTH_LOGPUSH_UNTIL); lines at or after it are the handler's. */
+  untilMs?: number | null
 }
 
 export interface FilesBandwidthReadStats {
@@ -223,7 +225,7 @@ export function parseFilesBandwidthLine(line: string, stats?: FilesBandwidthRead
   if (!deviceId)
     return countOutcome(stats, 'noDevice')
   // Each download is counted by one writer only: before the cutover, the files worker handler.
-  if (!replayCountsFileBandwidth(options.cutoverMs, eventMs))
+  if (!replayCountsFileBandwidth(options.cutoverMs, eventMs, options.untilMs ?? null))
     return countOutcome(stats, 'beforeCutover')
   return { appId: scope.app_id, deviceId, bytes: Math.floor(bytes), rayId, eventMs }
 }
@@ -397,6 +399,8 @@ export interface FilesBandwidthEnv {
   BANDWIDTH_USAGE?: AnalyticsEngineDataset
   /** Shared cutover instant (filesBandwidthCutover.ts); unset: the replay counts nothing. */
   FILES_BANDWIDTH_LOGPUSH_FROM?: string
+  /** Rollback instant (filesBandwidthCutover.ts): newer lines are left to the handler. */
+  FILES_BANDWIDTH_LOGPUSH_UNTIL?: string
 }
 
 /** False for the objects this pipeline writes itself (claims, progress). */
@@ -442,7 +446,8 @@ export async function enqueueFilesBandwidthFile(env: FilesBandwidthEnv, key: str
   if (!object)
     return { missing: true }
   const stats = emptyFilesBandwidthReadStats()
-  const messages = await buildFilesBandwidthMessages(key, readLogpushLines(object.body as unknown as ReadableStream<Uint8Array>, key.endsWith('.gz')), stats, { cutoverMs })
+  const untilMs = parseFilesBandwidthCutover(env.FILES_BANDWIDTH_LOGPUSH_UNTIL)
+  const messages = await buildFilesBandwidthMessages(key, readLogpushLines(object.body as unknown as ReadableStream<Uint8Array>, key.endsWith('.gz')), stats, { cutoverMs, untilMs })
   const groups = groupFilesBandwidthMessages(messages)
   const startGroup = Math.max(fromGroup, await readProgress(bucket, key))
   for (let index = startGroup; index < groups.length; index++) {

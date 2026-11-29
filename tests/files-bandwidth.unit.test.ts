@@ -178,7 +178,14 @@ describe('files bandwidth tracking', () => {
     vi.stubEnv('FILES_BANDWIDTH_LOGPUSH_FROM', '2026-12-01T00:00:00Z')
     expect(countsFileBandwidthInRequest(context, cutoverMs - 1)).toBe(true)
     expect(countsFileBandwidthInRequest(context, cutoverMs)).toBe(false)
-    // Far-future instant: the rollback, the handler counts again.
+    // Rollback: UNTIL set, FROM kept. The handler counts again one minute after UNTIL.
+    const untilMs = cutoverMs + 3_600_000
+    vi.stubEnv('FILES_BANDWIDTH_LOGPUSH_UNTIL', new Date(untilMs).toISOString())
+    expect(countsFileBandwidthInRequest(context, untilMs)).toBe(false)
+    expect(countsFileBandwidthInRequest(context, untilMs + 59_999)).toBe(false)
+    expect(countsFileBandwidthInRequest(context, untilMs + 60_000)).toBe(true)
+    vi.stubEnv('FILES_BANDWIDTH_LOGPUSH_UNTIL', '')
+    // A FROM still ahead: the handler counts.
     vi.stubEnv('FILES_BANDWIDTH_LOGPUSH_FROM', '2100-01-01T00:00:00Z')
     expect(countsFileBandwidthInRequest(context, cutoverMs)).toBe(true)
     // Invalid: same as unset.

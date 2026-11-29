@@ -126,24 +126,26 @@ the handler.
    with the zone's `EdgeResponseBodyBytes` for the file paths (GraphQL
    `httpRequestsAdaptiveGroups`): they should match within a few percent.
 
-Rollback: set `FILES_BANDWIDTH_LOGPUSH_FROM` to the same far-future instant
-(for example `2100-01-01T00:00:00Z`) on both workers, or remove it from both,
-plugin worker first: until the files worker is deployed, downloads are missed,
-never counted twice. Then pause the `capgo-files-bandwidth` Logpush job
-(`enabled: false`) on both zones, `capgo.app` and `usecapgo.com`. The queues can
-drain on their own: chunks already summed are still written (the handler never
-counted those downloads), and files read after the instant moved count nothing.
+Rollback: never move or remove `FILES_BANDWIDTH_LOGPUSH_FROM`. Log files
+still queued or delivered late hold downloads that only the replay counts, and
+a moved or missing FROM would drop them. Instead:
 
-To re-enable:
+1. Pick a rollback instant a little ahead of now and set
+   `FILES_BANDWIDTH_LOGPUSH_UNTIL` to it on both workers, keeping FROM, then
+   deploy both before it (order does not matter here). The replay keeps
+   counting every line with an edge start in `[FROM, UNTIL)`, however late
+   Logpush delivers it, and ignores newer ones. The handler counts again from
+   one minute after UNTIL (`FILES_BANDWIDTH_UNTIL_GRACE_MS`): a read that
+   started just before UNTIL belongs to the replay, so that minute can only be
+   missed, never counted twice.
+2. Leave the Logpush job on both zones (`capgo.app` and `usecapgo.com`)
+   running for at least a day after UNTIL so late files for the window arrive,
+   then pause it (`enabled: false`). Keep the consumers attached until
+   `capgo-files-bandwidth-files`, `capgo-files-bandwidth-replay` and
+   `capgo-files-bandwidth-dlq` are empty, redriving dead-lettered messages.
+   Never purge them.
 
-1. Wait until `capgo-files-bandwidth-files`, `capgo-files-bandwidth-replay`
-   and `capgo-files-bandwidth-dlq` are empty. Do not purge them: replay
-   chunks still queued are downloads from before the rollback that only the
-   replay counts (their log files may already be deleted), and files read
-   after the rollback count nothing because the instant is in the future.
-   Redrive any dead-lettered messages to their queue and let them finish.
-2. Re-enable the `capgo-files-bandwidth` Logpush job (`enabled: true`) on both
-   zones, `capgo.app` and `usecapgo.com`, and confirm delivery: new
-   `files bandwidth file queued` lines in the plugin worker logs.
-3. Set a new instant ahead of now and deploy as in step 4, files worker
-   first.
+To re-enable: re-enable the job on both zones and confirm delivery
+(`files bandwidth file queued` in the plugin worker logs), then set a new FROM
+ahead of now and remove UNTIL, on both workers, deploying the files worker
+first as in step 4. A new FROM must be after the old UNTIL plus one minute.

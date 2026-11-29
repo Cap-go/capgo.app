@@ -437,6 +437,30 @@ describe('files bandwidth cutover', () => {
     }
   })
 
+  it('rolls back with UNTIL: never double counts at the end boundary', async () => {
+    const { requestCountsFileBandwidth, FILES_BANDWIDTH_UNTIL_GRACE_MS } = await import('../supabase/functions/_backend/plugin_runtime/utils/filesBandwidthCutover.ts')
+    const untilMs = cutoverMs + 3_600_000
+    for (const offsetMs of [-60_000, -1, 0, 1, 30_000, 60_000, 120_000]) {
+      const edgeStartMs = untilMs + offsetMs
+      for (const handlerLagMs of [0, 5, 30_000]) {
+        const byRequest = requestCountsFileBandwidth(cutoverMs, edgeStartMs + handlerLagMs, untilMs)
+        const byReplay = parseAtCutover(logLine({ EdgeStartTimestamp: edgeStartMs * 1e6 }), undefined, { cutoverMs, untilMs }) !== null
+        expect(byRequest && byReplay).toBe(false)
+      }
+    }
+    // Well after the grace, the handler counts again and the replay does not.
+    const later = untilMs + FILES_BANDWIDTH_UNTIL_GRACE_MS + 1
+    expect(requestCountsFileBandwidth(cutoverMs, later, untilMs)).toBe(true)
+    expect(parseAtCutover(logLine({ EdgeStartTimestamp: later * 1e6 }), undefined, { cutoverMs, untilMs })).toBeNull()
+  })
+
+  it('still counts a late-delivered pre-rollback line after UNTIL is set', async () => {
+    const bucket = memoryBucket({ 'late.log': logLine({ EdgeStartTimestamp: (cutoverMs + 1000) * 1e6 }) })
+    const queue = memoryQueue()
+    const env = { FILES_BANDWIDTH_LOGS: bucket, FILES_BANDWIDTH_REPLAY: queue, FILES_BANDWIDTH_LOGPUSH_FROM: String(cutoverMs / 1000), FILES_BANDWIDTH_LOGPUSH_UNTIL: String((cutoverMs + 3_600_000) / 1000) }
+    expect(await enqueueFilesBandwidthFile(env as any, 'late.log')).toMatchObject({ counted: 1, chunks: 1 })
+  })
+
   it('parses ISO with a time zone or unix seconds, and nothing else', async () => {
     const { parseFilesBandwidthCutover, requestCountsFileBandwidth } = await import('../supabase/functions/_backend/plugin_runtime/utils/filesBandwidthCutover.ts')
     expect(parseFilesBandwidthCutover('2026-12-01T00:00:00Z')).toBe(Date.UTC(2026, 11, 1))

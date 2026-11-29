@@ -16,6 +16,13 @@
  * counted twice.
  */
 export const FILES_BANDWIDTH_LOGPUSH_FROM = 'FILES_BANDWIDTH_LOGPUSH_FROM'
+/**
+ * Rollback instant: from here on the handler counts again and the replay
+ * ignores newer lines, while lines from the [FROM, UNTIL) window still count
+ * however late Logpush delivers them. Never roll back by moving or removing
+ * FROM: queued files would then drop downloads only the replay counted.
+ */
+export const FILES_BANDWIDTH_LOGPUSH_UNTIL = 'FILES_BANDWIDTH_LOGPUSH_UNTIL'
 
 /** Unix ms of the cutover, or null when unset or invalid. */
 export function parseFilesBandwidthCutover(value: string | null | undefined): number | null {
@@ -33,12 +40,20 @@ export function parseFilesBandwidthCutover(value: string | null | undefined): nu
   return Number.isFinite(ms) ? ms : null
 }
 
+/**
+ * After UNTIL the handler waits this long before counting again. The replay
+ * judges a line by its edge start, which precedes the handler's clock, so a
+ * read that started just before UNTIL is the replay's; the handler skipping
+ * it too keeps the boundary miss-only, like FROM.
+ */
+export const FILES_BANDWIDTH_UNTIL_GRACE_MS = 60_000
+
 /** The handler counts a read served at `nowMs`. */
-export function requestCountsFileBandwidth(cutoverMs: number | null, nowMs: number) {
-  return cutoverMs === null || nowMs < cutoverMs
+export function requestCountsFileBandwidth(cutoverMs: number | null, nowMs: number, untilMs: number | null = null) {
+  return cutoverMs === null || nowMs < cutoverMs || (untilMs !== null && nowMs >= untilMs + FILES_BANDWIDTH_UNTIL_GRACE_MS)
 }
 
 /** The replay counts a log line whose edge start is `eventMs`. */
-export function replayCountsFileBandwidth(cutoverMs: number | null, eventMs: number) {
-  return cutoverMs !== null && eventMs >= cutoverMs
+export function replayCountsFileBandwidth(cutoverMs: number | null, eventMs: number, untilMs: number | null = null) {
+  return cutoverMs !== null && eventMs >= cutoverMs && (untilMs === null || eventMs < untilMs)
 }

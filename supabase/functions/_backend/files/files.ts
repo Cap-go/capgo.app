@@ -21,7 +21,7 @@ import { getAppPlanStatePg, getUserIdFromApikey, withFreshPgRetry } from '../uti
 import { isIPRateLimited, recordFailedAuth } from '../utils/rate_limit.ts'
 import { buildRateLimitInfo, onPremiseAppResponse } from '../utils/rateLimitInfo.ts'
 import { checkPermissionPgFreshRetry } from '../utils/rbac.ts'
-import { FILES_BANDWIDTH_LOGPUSH_FROM, parseFilesBandwidthCutover, requestCountsFileBandwidth } from '../plugin_runtime/utils/filesBandwidthCutover.ts'
+import { FILES_BANDWIDTH_LOGPUSH_FROM, FILES_BANDWIDTH_LOGPUSH_UNTIL, parseFilesBandwidthCutover, requestCountsFileBandwidth } from '../plugin_runtime/utils/filesBandwidthCutover.ts'
 import { createStatsBandwidth } from '../utils/stats.ts'
 import { backgroundTask, getEnv } from '../utils/utils.ts'
 import { buildFileReadCacheRequest, deletionEvidenceAllowsRestore, getFileReadCache, isAttachmentVersionDeleted } from './file_read_cache.ts'
@@ -379,7 +379,7 @@ function getAppIdFromAttachmentPath(r2Path: string | null | undefined): string |
  * answers the rest before it runs). See docs/files-bandwidth-logpush.md.
  */
 export function countsFileBandwidthInRequest(c: Context, nowMs = Date.now()) {
-  return requestCountsFileBandwidth(parseFilesBandwidthCutover(getEnv(c, FILES_BANDWIDTH_LOGPUSH_FROM)), nowMs)
+  return requestCountsFileBandwidth(parseFilesBandwidthCutover(getEnv(c, FILES_BANDWIDTH_LOGPUSH_FROM)), nowMs, parseFilesBandwidthCutover(getEnv(c, FILES_BANDWIDTH_LOGPUSH_UNTIL)))
 }
 
 async function saveBandwidthUsage(c: Context, fileSize: number | null | undefined) {
