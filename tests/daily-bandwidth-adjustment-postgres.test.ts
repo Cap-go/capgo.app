@@ -7,14 +7,17 @@ import { getPostgresClient, POSTGRES_URL } from './test-utils.ts'
 
 afterAll(async () => (await getPostgresClient()).end())
 
-// Seeded org and user (supabase/seed.sql); the test app is created inside a rolled-back transaction.
-const ORG_ID = '046a36ac-e03c-4590-9257-bd6c9dba9ee8'
+// Only the seeded user is reused (read only). Every test creates its own organization and app
+// inside a transaction it rolls back, so the shared demo org's caches are never written.
 const USER_ID = '6aa76066-55ef-4238-ade6-0b32334a4097'
+const ORG_INSERT = 'INSERT INTO public.orgs (id, created_by, name, management_email) VALUES ($1, $2, $3, $4)'
 // A day no seed data uses, so org totals hold only this test's rows.
 const DAY = '2001-01-01'
 
-async function createApp(client: PoolClient | pg.Client, appId: string) {
-  await client.query(`INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id) VALUES ($1, $2, '', 'Bandwidth repair', $3)`, [ORG_ID, appId, USER_ID])
+/** A dedicated organization and app for one test. */
+async function createOrgAndApp(client: PoolClient | pg.Client, orgId: string, appId: string) {
+  await client.query(ORG_INSERT, [orgId, USER_ID, 'Bandwidth repair test', 'test@capgo.app'])
+  await client.query(`INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id) VALUES ($1, $2, '', 'Bandwidth repair', $3)`, [orgId, appId, USER_ID])
 }
 
 async function bandwidthOf(client: PoolClient | pg.Client, appId: string, date: string) {
@@ -23,24 +26,25 @@ async function bandwidthOf(client: PoolClient | pg.Client, appId: string, date: 
 }
 
 /** What the charts and /statistics read (get_app_metrics builds this cache). */
-async function displayedBandwidth(client: PoolClient | pg.Client, appId: string) {
-  const { rows } = await client.query<{ response: { app_id: string, date: string, bandwidth: number }[] }>('SELECT (public.seed_get_app_metrics_caches($1::uuid, $2::date, $2::date)).response AS response', [ORG_ID, DAY])
+async function displayedBandwidth(client: PoolClient | pg.Client, orgId: string, appId: string) {
+  const { rows } = await client.query<{ response: { app_id: string, date: string, bandwidth: number }[] }>('SELECT (public.seed_get_app_metrics_caches($1::uuid, $2::date, $2::date)).response AS response', [orgId, DAY])
   return rows[0]!.response.find(row => row.app_id === appId)?.bandwidth
 }
 
 /** What billing and limits read (get_total_metrics, plan usage, overage). */
-async function billedBandwidth(client: PoolClient | pg.Client) {
-  const { rows } = await client.query<{ bandwidth: string }>('SELECT (public.calculate_org_metrics_cache_entry($1::uuid, $2::date, $2::date)).bandwidth AS bandwidth', [ORG_ID, DAY])
+async function billedBandwidth(client: PoolClient | pg.Client, orgId: string) {
+  const { rows } = await client.query<{ bandwidth: string }>('SELECT (public.calculate_org_metrics_cache_entry($1::uuid, $2::date, $2::date)).bandwidth AS bandwidth', [orgId, DAY])
   return Number(rows[0]!.bandwidth)
 }
 
 describe('daily_bandwidth_adjustment (display only)', () => {
   it('shows the repair in dashboards and never in billing', async () => {
     const client = await (await getPostgresClient()).connect()
+    const orgId = randomUUID()
     const appId = `com.test.bandwidth.repair.${randomUUID()}`
     try {
       await client.query('BEGIN')
-      await createApp(client, appId)
+      await createOrgAndApp(client, orgId, appId)
       await upsertDailyBandwidth(client, [{ app_id: appId, date: DAY, bandwidth: 100 }])
       await client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, date, repaired_bandwidth, source) VALUES ($1, $2, 900, 'test')`, [appId, DAY])
 
@@ -49,14 +53,14 @@ describe('daily_bandwidth_adjustment (display only)', () => {
       expect(await bandwidthOf(client, appId, DAY)).toBe(120)
 
       // Display: the larger of the counted day and its repaired total.
-      expect(await displayedBandwidth(client, appId)).toBe(900)
+      expect(await displayedBandwidth(client, orgId, appId)).toBe(900)
       // Billing: daily_bandwidth only.
-      expect(await billedBandwidth(client)).toBe(120)
+      expect(await billedBandwidth(client, orgId)).toBe(120)
 
       // A counted day above the repair shows as counted.
       await upsertDailyBandwidth(client, [{ app_id: appId, date: DAY, bandwidth: 1200 }])
-      expect(await displayedBandwidth(client, appId)).toBe(1200)
-      expect(await billedBandwidth(client)).toBe(1200)
+      expect(await displayedBandwidth(client, orgId, appId)).toBe(1200)
+      expect(await billedBandwidth(client, orgId)).toBe(1200)
 
       await expect(client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, date, repaired_bandwidth, source) VALUES ($1, '2001-01-02', -1, 'test')`, [appId])).rejects.toThrow(/check/i)
     }
@@ -68,14 +72,15 @@ describe('daily_bandwidth_adjustment (display only)', () => {
 
   it('shows a repaired day that has no counted row, still unbilled', async () => {
     const client = await (await getPostgresClient()).connect()
+    const orgId = randomUUID()
     const appId = `com.test.bandwidth.repair.${randomUUID()}`
     try {
       await client.query('BEGIN')
-      await createApp(client, appId)
+      await createOrgAndApp(client, orgId, appId)
       await client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, date, repaired_bandwidth, source) VALUES ($1, $2, 700, 'test')`, [appId, DAY])
       expect(await bandwidthOf(client, appId, DAY)).toBeNull()
-      expect(await displayedBandwidth(client, appId)).toBe(700)
-      expect(await billedBandwidth(client)).toBe(0)
+      expect(await displayedBandwidth(client, orgId, appId)).toBe(700)
+      expect(await billedBandwidth(client, orgId)).toBe(0)
     }
     finally {
       await client.query('ROLLBACK')
@@ -85,6 +90,7 @@ describe('daily_bandwidth_adjustment (display only)', () => {
 
   it('purges the repair of a deleted app with its daily_bandwidth rows', async () => {
     const client = await (await getPostgresClient()).connect()
+    const orgId = randomUUID()
     const appId = `com.test.bandwidth.repair.deleted.${randomUUID()}`
     const count = async (table: string) => {
       const { rows } = await client.query<{ n: string }>(`SELECT count(*) AS n FROM public.${table} WHERE app_id = $1`, [appId])
@@ -93,7 +99,8 @@ describe('daily_bandwidth_adjustment (display only)', () => {
     try {
       await client.query('BEGIN')
       // An app deleted 40 days ago: past the 35-day billing retention (docs/billing-usage-retention.md).
-      await client.query(`INSERT INTO public.deleted_apps (app_id, owner_org, deleted_at) VALUES ($1, $2, now() - interval '40 days')`, [appId, ORG_ID])
+      await client.query(ORG_INSERT, [orgId, USER_ID, 'Bandwidth repair test', 'test@capgo.app'])
+      await client.query(`INSERT INTO public.deleted_apps (app_id, owner_org, deleted_at) VALUES ($1, $2, now() - interval '40 days')`, [appId, orgId])
       await upsertDailyBandwidth(client, [{ app_id: appId, date: DAY, bandwidth: 100 }])
       await client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, date, repaired_bandwidth, source) VALUES ($1, $2, 900, 'test')`, [appId, DAY])
       expect(await count('daily_bandwidth_adjustment')).toBe(1)
@@ -110,10 +117,12 @@ describe('daily_bandwidth_adjustment (display only)', () => {
 
   it('keeps the repair while a deleted app is still retained', async () => {
     const client = await (await getPostgresClient()).connect()
+    const orgId = randomUUID()
     const appId = `com.test.bandwidth.repair.recent.${randomUUID()}`
     try {
       await client.query('BEGIN')
-      await client.query(`INSERT INTO public.deleted_apps (app_id, owner_org, deleted_at) VALUES ($1, $2, now() - interval '1 day')`, [appId, ORG_ID])
+      await client.query(ORG_INSERT, [orgId, USER_ID, 'Bandwidth repair test', 'test@capgo.app'])
+      await client.query(`INSERT INTO public.deleted_apps (app_id, owner_org, deleted_at) VALUES ($1, $2, now() - interval '1 day')`, [appId, orgId])
       await client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, date, repaired_bandwidth, source) VALUES ($1, $2, 900, 'test')`, [appId, DAY])
       await client.query('SELECT public.delete_old_deleted_apps()')
       const { rows } = await client.query('SELECT 1 FROM public.daily_bandwidth_adjustment WHERE app_id = $1', [appId])
@@ -151,6 +160,7 @@ describe('daily_bandwidth_adjustment concurrency', () => {
     const cron = new pg.Client({ connectionString: POSTGRES_URL })
     await repair.connect()
     await cron.connect()
+    const orgId = randomUUID()
     const appId = `com.test.bandwidth.repair.lock.${randomUUID()}`
     try {
       // The repair (applyRepair) writes daily_bandwidth_adjustment only, in an open transaction.
@@ -164,11 +174,11 @@ describe('daily_bandwidth_adjustment concurrency', () => {
 
       await repair.query('COMMIT')
       expect(await bandwidthOf(cron, appId, DAY)).toBe(100)
-      // Read both sides with the app owned by the seeded org, in a transaction rolled back after.
+      // Read both sides with the app owned by a test org, in a transaction rolled back after.
       await cron.query('BEGIN')
-      await createApp(cron, appId)
-      expect(await displayedBandwidth(cron, appId)).toBe(900)
-      expect(await billedBandwidth(cron)).toBe(100)
+      await createOrgAndApp(cron, orgId, appId)
+      expect(await displayedBandwidth(cron, orgId, appId)).toBe(900)
+      expect(await billedBandwidth(cron, orgId)).toBe(100)
       await cron.query('ROLLBACK')
     }
     finally {
