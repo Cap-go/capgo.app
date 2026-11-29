@@ -32,9 +32,9 @@ test('credits display the billing currency and block purchases when pricing is u
   await expect(page.locator('[data-test="credits-top-up-submit"]')).toBeEnabled()
   if (process.env.CAPGO_PR_SCREENSHOTS) {
     await page.emulateMedia({ colorScheme: 'dark' })
-    await page.screenshot({ animations: 'disabled', path: 'docs/pr-screenshots/billing-currency/credits-eur.png' })
+    await page.screenshot({ animations: 'disabled', path: '.context/pr-screenshots/billing-currency/credits-eur.png' })
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.screenshot({ animations: 'disabled', path: 'docs/pr-screenshots/billing-currency/credits-mobile.png' })
+    await page.screenshot({ animations: 'disabled', path: '.context/pr-screenshots/billing-currency/credits-mobile.png' })
   }
   unavailable = true
   await page.reload()
@@ -62,7 +62,7 @@ test('offers USD after the yearly currency limit and requires reviewing prices b
   await expect(alert).toContainText('Switch to USD')
   if (process.env.CAPGO_PR_SCREENSHOTS) {
     await page.emulateMedia({ colorScheme: 'dark' })
-    await page.screenshot({ animations: 'disabled', path: 'docs/pr-screenshots/billing-currency/checkout-limit.png' })
+    await page.screenshot({ animations: 'disabled', path: '.context/pr-screenshots/billing-currency/checkout-limit.png' })
   }
   await alert.getByRole('button', { name: 'Show prices in USD' }).click()
   await expect(page.locator('[data-test="plans-currency-select"]')).toHaveValue('usd')
@@ -84,7 +84,7 @@ test('changes currency immediately without a subscription', async ({ page }) => 
   await expect(dialog).toContainText('No payment is taken now')
   await expect(dialog.getByRole('button', { name: 'Save currency' })).toBeEnabled()
   if (process.env.CAPGO_PR_SCREENSHOTS)
-    await page.screenshot({ animations: 'disabled', path: 'docs/pr-screenshots/billing-currency/change-currency.png' })
+    await page.screenshot({ animations: 'disabled', path: '.context/pr-screenshots/billing-currency/change-currency.png' })
   await dialog.getByRole('button', { name: 'Save currency' }).click()
   await expect(dialog).not.toBeVisible()
   await expect(page.locator('[data-test="billing-currency"]')).toContainText('USD')
@@ -107,7 +107,7 @@ test('confirms the automatic currency replacement and renewal price', async ({ p
   await dialog.getByRole('checkbox').check()
   await expect(submit).toBeEnabled()
   if (process.env.CAPGO_PR_SCREENSHOTS)
-    await page.screenshot({ animations: 'disabled', path: 'docs/pr-screenshots/billing-currency/change-subscription-currency.png' })
+    await page.screenshot({ animations: 'disabled', path: '.context/pr-screenshots/billing-currency/change-subscription-currency.png' })
   await submit.click()
   await expect(dialog).not.toBeVisible()
   await expect(page.locator('[data-test="billing-currency-pending"]')).toContainText('USD')
@@ -116,7 +116,7 @@ test('confirms the automatic currency replacement and renewal price', async ({ p
   await expect(page.locator('[data-test="billing-subscription"]')).toContainText('Automatically renews in USD')
   await expect(page.locator('[data-test="billing-currency-pending"]')).toContainText('No restart is needed')
   if (process.env.CAPGO_PR_SCREENSHOTS)
-    await page.screenshot({ animations: 'disabled', path: 'docs/pr-screenshots/billing-currency/pending-currency.png' })
+    await page.screenshot({ animations: 'disabled', path: '.context/pr-screenshots/billing-currency/pending-currency.png' })
 })
 
 test('retains the current currency and offers a retry after a failed change', async ({ page }) => {
@@ -137,7 +137,7 @@ for (const scenario of ['trial', 'Solo']) {
     const note = page.getByRole('dialog').locator('[data-test="billing-currency-regional-note"]')
     await expect(note).toContainText('credit card issued in the same eligible country as your billing address')
     if (process.env.CAPGO_PR_SCREENSHOTS && scenario === 'trial')
-      await page.screenshot({ animations: 'disabled', path: 'docs/pr-screenshots/billing-currency/currency-trial-discount.png' })
+      await page.screenshot({ animations: 'disabled', path: '.context/pr-screenshots/billing-currency/currency-trial-discount.png' })
   })
 }
 

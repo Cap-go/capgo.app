@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
 const forbidden = [
+  'docs/pr-screenshots',
   'pr-assets',
   'docs/pr-assets',
   'docs/screenshots',
@@ -15,12 +16,12 @@ const forbidden = [
 ]
 
 describe('pr screenshot directory', () => {
-  it('keeps committed screenshots in docs/pr-screenshots only', () => {
+  it('keeps pull-request screenshots out of this repository', () => {
     for (const dir of forbidden)
       expect(existsSync(dir), dir).toBe(false)
-    expect(existsSync('docs/pr-screenshots')).toBe(true)
     const agents = readFileSync('AGENTS.md', 'utf8')
-    expect(agents).toContain('docs/pr-screenshots/<feature-slug>/<file>')
-    expect(agents).toContain('https://raw.githubusercontent.com/Cap-go/capgo.app/<commit-sha>/docs/pr-screenshots/<feature-slug>/<file>')
+    expect(agents).toContain('capgo.app/<pr-number>/<file>')
+    expect(agents).toContain('bun scripts/upload-pr-screenshots.ts <pr-number>')
+    expect(agents).toContain('https://raw.githubusercontent.com/Cap-go/pr-screenshots/<commit-sha>/capgo.app/<pr-number>/<file>')
   })
 })
