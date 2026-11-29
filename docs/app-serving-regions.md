@@ -46,7 +46,8 @@ The files Worker's uncached ingress verifies the grant with local Web Crypto
 before its managed `CachedFiles` entrypoint, deletion markers, inner Cache
 API, R2 or storage fallback, and compares only its own trusted
 `request.cf.colo` with the signed regions. A verified signature is remembered
-per isolate. There is no policy read, no subrequest and no extra latency per
+per isolate and per signing key (a rotated key never inherits old
+verifications). There is no policy read, no subrequest and no extra latency per
 file: a 5k-file delta needs zero policy reads. `sg` is excluded from the byte
 cache keys, like `device_id`. A request without a valid grant (missing,
 malformed, expired, another app, another key, CLI existence checks, URLs
@@ -204,11 +205,18 @@ subrequest, and no receipt is signed per request.
   publication is evicted too. Publications that do not change the enforced
   policy (identical policy, or the legacy default for a missing document)
   purge nothing; the 5,500-app baseline bootstrap therefore purges nothing.
+  Every claim takes a new generation, so a reclaimed job (the claim reports
+  `attempts > 1`) purges conservatively: a lost earlier attempt may have
+  replaced the policy without committing its ACK.
   The two-argument ACK is kept for old workers during deployment.
 - **Workers.** `enforceServingPolicy` reads a Cache API copy
   (`/.serving-policy-v1?app_id=<app>`, tagged with the app's main tag,
   `s-maxage=86400`) and reads `sr1:<app>` from R2 only when the data center
-  has no copy yet. The 24-hour TTL is only a backstop for a lost purge. A
+  has no copy yet. The refill runs in `waitUntil`: after its put fully lands
+  it re-reads the R2 document and deletes the copy if the generation changed
+  (a publication writes R2 before its ACK queues the purge, so an unchanged
+  re-read means any later purge runs after the put). The 24-hour TTL is only
+  a backstop for a lost purge. A
   missing document reads as the legacy all-regions/Route default and is cached
   the same way: restrictive policies are always published, and their
   publication purges that copy. The ingress region is the Worker's own trusted
@@ -229,7 +237,9 @@ subrequest, and no receipt is signed per request.
   unfiltered original-origin fallback. An app with no stored policy keeps
   today's behavior exactly (all regions, Route): the worker still enforces.
   Restricted apps never get learned answers (as before), so the policy entry
-  overwrites nothing. A worker 503 carrying `X-Serving-Policy: unavailable` is
+  overwrites nothing. In enforcing builds, cached on-prem and plan-upgrade
+  answers at the same key also carry the app's main tag, so a publication
+  evicts them before a deselected region could be served one. A worker 503 carrying `X-Serving-Policy: unavailable` is
   returned as is and does not open the circuit for that worker. Until a data
   center has learned a restricted policy, its synthetic `/stats` answers
   (`{"status":"ok"}`) deliver nothing, and their Logpush replay is enforced

@@ -202,8 +202,8 @@ describe('serving policy', () => {
     expect((await app.fetch(req(), env, ctx)).status).toBe(403)
     await settle()
     expect((await app.fetch(req(), env, ctx)).status).toBe(403)
-    // One store read per data center; every lookup was the policy copy.
-    expect(get).toHaveBeenCalledTimes(1)
+    // One refill per data center (its read plus the post-put re-read); every lookup was the policy copy.
+    expect(get).toHaveBeenCalledTimes(2)
     expect(cache.match.mock.calls.map(([key]) => keyOf(key)).every(url => url.includes('/.serving-policy-v1'))).toBe(true)
   })
 
@@ -223,7 +223,8 @@ describe('serving policy', () => {
     await settle()
     for (let index = 0; index < 5; index++)
       expect((await app.fetch(request('/', index % 2 ? 'EWR' : 'CDG'), env, ctx)).status).toBe(index % 2 ? 200 : 403)
-    expect(get).toHaveBeenCalledTimes(1)
+    // The refill's read and its post-put re-read; no read per request.
+    expect(get).toHaveBeenCalledTimes(2)
     expect(dataAccess).toHaveBeenCalledTimes(3)
     const [[key, stored]] = [...cache.store.entries()]
     expect(key).toBe(`https://plugin.eu.capgo.app/.serving-policy-v1?app_id=${appId}`)
@@ -244,11 +245,39 @@ describe('serving policy', () => {
     doc = document(['NA'], 'block', '2')
     // Until the purge lands this data center keeps its copy: no per-request read.
     expect((await app.fetch(request(), env, ctx)).status).toBe(200)
-    expect(get).toHaveBeenCalledTimes(1)
+    expect(get).toHaveBeenCalledTimes(2)
     cache.purgeTag(updatesAppCacheTag(appId))
     expect((await app.fetch(request(), env, ctx)).status).toBe(403)
-    expect(get).toHaveBeenCalledTimes(2)
+    expect(get).toHaveBeenCalledTimes(4)
     expect(dataAccess).toHaveBeenCalledTimes(2)
+  })
+
+  it('drops a refill that a publication overtook, so a late put cannot outlive the purge', async () => {
+    const cache = memoryCache()
+    vi.stubGlobal('caches', { default: cache })
+    let doc = document()
+    const { app, env, get } = harness(() => doc)
+    // The publication commits (and its purge already ran) while the put is in flight.
+    cache.put.mockImplementationOnce(async (key: RequestInfo | URL, response: Response) => {
+      cache.store.set(keyOf(key), response.clone())
+      doc = document(['NA'], 'block', '2')
+    })
+    const { ctx, settle } = executionContext()
+    expect((await app.fetch(request(), env, ctx)).status).toBe(200)
+    await settle()
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(cache.store.size).toBe(0)
+    expect((await app.fetch(request(), env, ctx)).status).toBe(403)
+  })
+
+  it('keeps a refill whose re-read still sees the generation it was filled from', async () => {
+    const cache = memoryCache()
+    vi.stubGlobal('caches', { default: cache })
+    const { app, env } = harness(() => document(['NA'], 'block', '7'))
+    const { ctx, settle } = executionContext()
+    await app.fetch(request('/', 'EWR'), env, ctx)
+    await settle()
+    expect(cache.store.size).toBe(1)
   })
 
   it('reads a missing document as the legacy all-regions default and caches it', async () => {
@@ -260,7 +289,7 @@ describe('serving policy', () => {
     expect((await app.fetch(request('/', 'CDG'), env, ctx)).status).toBe(200)
     await settle()
     expect((await app.fetch(request('/', 'SYD'), env, ctx)).status).toBe(200)
-    expect(get).toHaveBeenCalledTimes(1)
+    expect(get).toHaveBeenCalledTimes(2)
     expect(dataAccess).toHaveBeenCalledTimes(2)
   })
 
@@ -381,6 +410,8 @@ describe('serving policy', () => {
     // A retry that finds its own generation cannot know whether the lost attempt changed the policy: purge.
     expect(await publish('3', ['EU'], 'block')).toBe(true)
     expect(await publish('2', ['EU'], 'block')).toBe(false)
+    // Neither conflicting EU call replaced the stored generation-3 document.
+    expect(JSON.parse(providers.objects.get('sr1:' + appId)!.body)).toMatchObject({ generation: '3', policy: { regions: ['NA'], mode: 'block' } })
     expect(await publish('4', [...SERVING_REGIONS], 'route')).toBe(true)
   })
 })
@@ -460,6 +491,22 @@ describe('snippet serving policy from its edge entries', () => {
     expect((await snippet.fetch(snippetRequest(url, 'CDG', body))).status).toBe(403)
     expect(fetcher).not.toHaveBeenCalled()
     expect(cache.match).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['on-prem', { error: 'on_premise_app' }, 'app-onprem-v2:'],
+    ['plan-upgrade', { error: 'need_plan_upgrade' }, 'app-plan-v2:'],
+  ])('lets a policy publication evict a cached %s answer at the policy edge key', async (_, answer, ownTag) => {
+    for (const epoch of [null, 'staging-test-epoch']) {
+      rollout.epoch = epoch
+      const cache = memoryCache()
+      vi.stubGlobal('caches', { default: cache })
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json(answer, { status: 429, headers: { 'Cache-Control': 'max-age=600' } })))
+      expect((await snippet.fetch(snippetRequest('https://plugin.capgo.app/updates', 'CDG'))).status).toBe(429)
+      const tags = (cache.store.get(edgeKey)?.headers.get('Cache-Tag') ?? '').split(',')
+      expect(tags).toContain(ownTag + appId)
+      expect(tags.includes(updatesAppCacheTag(appId))).toBe(epoch !== null)
+    }
   })
 
   it('denies an unattested ingress of a stored restricted app', async () => {

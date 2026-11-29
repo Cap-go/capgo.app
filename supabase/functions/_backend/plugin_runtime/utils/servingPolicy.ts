@@ -34,7 +34,6 @@ export const SERVING_POLICY_UNAVAILABLE_HEADER = 'X-Serving-Policy'
 export const SERVING_POLICY_CACHE_TTL_SECONDS = 86400
 const POLICY_CACHE_PATH = '/.serving-policy-v1'
 const POLICY_CACHE_MATCH_TIMEOUT_MS = 20
-const POLICY_CACHE_PUT_TIMEOUT_MS = 200
 const POLICY_STORE_TIMEOUT_MS = 100
 
 export function parseServingPolicyDocument(value: unknown, appId: string): ServingPolicyDocument {
@@ -109,6 +108,28 @@ function parseCachedPolicy(value: unknown): ServingPolicy | null {
 }
 
 /**
+ * Stores the copy, then closes the race with a publication purge in the
+ * write path: a publication writes R2 before its ACK queues the purge, so
+ * once the put has fully landed, a re-read that still sees the generation we
+ * filled from means any purge for a newer one runs after our put and evicts
+ * it. A re-read that sees another generation (or fails) deletes our copy.
+ * The long TTL stays a backstop only.
+ */
+async function refillPolicyCopy(helper: CacheHelper, request: Request, bucket: R2Bucket, appId: string, policy: ServingPolicy, generation: string | null) {
+  if (!await helper.putJson(request, { v: policy }, SERVING_POLICY_CACHE_TTL_SECONDS, { tags: [updatesAppCacheTag(appId)] }))
+    return
+  let current: string | null | undefined
+  try {
+    current = (await readPolicyObject(bucket, appId))?.generation ?? null
+  }
+  catch {
+    current = undefined
+  }
+  if (current !== generation)
+    await helper.delete(request)
+}
+
+/**
  * The enforcement read: one local Cache API lookup, R2 only when this data
  * center has no copy yet. No policy publication can be missed for longer
  * than its purge takes (the R2 read and the refill both happen within the
@@ -126,13 +147,11 @@ export async function cachedServingPolicy(c: Context, appId: string): Promise<Se
   const cached = parseCachedPolicy(await helper.matchJson<unknown>(request, { timeoutMs: POLICY_CACHE_MATCH_TIMEOUT_MS }))
   if (cached)
     return cached
-  const policy = (await readPolicyObject(bucket, appId))?.policy ?? parseServingPolicy(undefined, undefined)
+  const doc = await readPolicyObject(bucket, appId)
+  const policy = doc?.policy ?? parseServingPolicy(undefined, undefined)
   if (helper.available) {
     try {
-      await backgroundTask(c, helper.putJson(request, { v: policy }, SERVING_POLICY_CACHE_TTL_SECONDS, {
-        tags: [updatesAppCacheTag(appId)],
-        timeoutMs: POLICY_CACHE_PUT_TIMEOUT_MS,
-      }))
+      await backgroundTask(c, refillPolicyCopy(helper, request, bucket, appId, policy, doc?.generation ?? null))
     }
     catch (error) {
       // Best effort: the next request in this data center reads R2 again.

@@ -102,6 +102,8 @@ interface ClaimedServingPolicy {
   app_id: string
   active_epoch: string | null
   required_commit_at: string
+  /** This claim's attempt (absent from claims before 20261128235618). */
+  attempts?: number
 }
 
 interface SyncStatus {
@@ -1295,7 +1297,11 @@ async function publishClaimedServingPolicy(c: SyncContext, claim: ClaimedServing
   // Initialize a legacy baseline during preparation. Activation starts a
   // separate bounded pass over requested settings; UI remains pending.
   const policy = claim.active_epoch ? parseServingPolicy(row.serving_regions, row.serving_region_mode) : parseServingPolicy(undefined, undefined)
-  return publish(claim.app_id, policy.regions, policy.mode, claim.active_epoch)
+  const changed = await publish(claim.app_id, policy.regions, policy.mode, claim.active_epoch)
+  // Each claim takes a new generation. A reclaimed job cannot tell whether a
+  // lost earlier attempt (written, ACK not committed) already replaced the
+  // policy it now sees as unchanged, so it keeps that attempt's purge.
+  return changed || (claim.attempts ?? 1) > 1
 }
 
 export async function drainServingPolicies(c: SyncContext, pg: Pg, pointers: PointerStore, budget: PublicationBudget, deadline: number, result: PluginStateDrainResult) {

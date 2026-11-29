@@ -493,7 +493,8 @@ describe('policy-only publication with payload sync disabled', () => {
         if (!available)
           return { rows: [] }
         available = false
-        return { rows: [{ token: 'fixture-policy-lease', generation: String(++claims), app_id: appId, active_epoch: null }] }
+        claims++
+        return { rows: [{ token: 'fixture-policy-lease', generation: String(claims), app_id: appId, active_epoch: null, attempts: claims }] }
       }
       if (statement.sql.includes('SELECT serving_regions, serving_region_mode FROM public.apps'))
         return { rows: [{ serving_regions: ['NA'], serving_region_mode: 'block' }] }
@@ -512,8 +513,10 @@ describe('policy-only publication with payload sync disabled', () => {
     expect(await (await app.request('/', { method: 'POST' }, env)).json()).toEqual({ claims: 1, apps: 0, failed: 1 })
     available = true // periodic tick recovers the durable job after its cooldown
     expect(await (await app.request('/', { method: 'POST' }, env)).json()).toEqual({ claims: 1, apps: 1, failed: 0 })
-    // The legacy baseline equals what readers assume for a missing document: no purge.
-    expect(acknowledgements).toEqual([['fixture-policy-lease', false, false], ['fixture-policy-lease', true, false]])
+    // The legacy baseline equals what readers assume for a missing document,
+    // but the reclaimed job (attempt 2, new generation) keeps the purge a lost
+    // first attempt may have owed.
+    expect(acknowledgements).toEqual([['fixture-policy-lease', false, false], ['fixture-policy-lease', true, true]])
     expect(storage.namespace.get).not.toHaveBeenCalled()
     expect(storage.namespace.put).not.toHaveBeenCalled()
     expect(storage.namespace.list).not.toHaveBeenCalled()

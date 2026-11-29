@@ -446,7 +446,10 @@ function pluginStateAppCacheTag(appId) {
  * a publication purges only the plugin-state tag.
  */
 function cacheTagFor(tag, appId, responseHeaders) {
-  return responseHeaders?.get('X-Plugin-State-Shared') === '1' ? `${tag},${pluginStateAppCacheTag(appId)}` : tag
+  const tags = responseHeaders?.get('X-Plugin-State-Shared') === '1' ? `${tag},${pluginStateAppCacheTag(appId)}` : tag
+  // On-prem / plan answers sit at the policy's edge key and are served before
+  // any region check: a policy publication (app main tag) must evict them too.
+  return servingRegionReaderEpoch ? `${tags},${updatesAppCacheTag(appId)}` : tags
 }
 
 /**

@@ -117,6 +117,16 @@ describe('granted bundle delivery', () => {
     expect(f.fetch).not.toHaveBeenCalled()
   })
 
+  it('stops accepting a verified grant after the signing key rotates', async () => {
+    const f = fixture()
+    f.deselectEurope()
+    const grant = await grantFor(['EU'])
+    expect((await files.fetch(request('files.capgo.app', { colo: 'CDG', grant }), f.env, f.ctx)).status).toBe(200)
+    const rotated = { ...f.env, SERVING_REGION_SIGNING_KEY: 'rotated-serving-grant-secret-32-characters' }
+    expect((await files.fetch(request('files.capgo.app', { colo: 'CDG', grant }), rotated, f.ctx)).status).toBe(403)
+    expect(f.get).toHaveBeenCalledOnce()
+  })
+
   it('never splits the byte caches by grant', () => {
     expect(FILE_READ_TRACKING_QUERY_PARAMS).toContain(SERVING_GRANT_QUERY_PARAM)
   })

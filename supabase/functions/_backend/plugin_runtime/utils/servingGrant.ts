@@ -25,7 +25,8 @@ const GRANT_RE = /^(\d{1,4})\.(\d{1,12})\.([\w-]{22})$/
 const VERIFIED_MAX_ENTRIES = 4096
 
 const keys = new Map<string, Promise<CryptoKey>>()
-const verified = new Map<string, true>()
+/** Verified grants per signing key: a rotated key never inherits the old key's verifications. */
+const verified = new WeakMap<CryptoKey, Set<string>>()
 
 function signingSecret(c: Context): string | undefined {
   const value: unknown = c.env?.SERVING_REGION_SIGNING_KEY ?? getEnv(c, 'SERVING_REGION_SIGNING_KEY')
@@ -45,8 +46,8 @@ function base64Url(bytes: Uint8Array) {
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
-async function signature(secret: string, appId: string, mask: number, expires: number) {
-  const mac = await crypto.subtle.sign('HMAC', await signingKey(secret), new TextEncoder().encode(`sg1\n${appId}\n${mask}\n${expires}`))
+async function signature(key: CryptoKey, appId: string, mask: number, expires: number) {
+  const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`sg1\n${appId}\n${mask}\n${expires}`))
   // 128 bits of HMAC-SHA256 keep 5k manifest URLs short.
   return base64Url(new Uint8Array(mac, 0, 16))
 }
@@ -89,7 +90,7 @@ export async function issueServingGrant(c: Context, appId: string, policy: Servi
     return null
   const mask = servingGrantMask(policy)
   const expires = Math.ceil((now / 1000 + SERVING_GRANT_LIFETIME_SECONDS) / SERVING_GRANT_STEP_SECONDS) * SERVING_GRANT_STEP_SECONDS
-  return `${mask}.${expires}.${await signature(secret, appId, mask, expires)}`
+  return `${mask}.${expires}.${await signature(await signingKey(secret), appId, mask, expires)}`
 }
 
 /**
@@ -110,13 +111,19 @@ export async function verifyServingGrant(c: Context, appId: string, grant: strin
   const nowSeconds = now / 1000
   if (!policy || expires < nowSeconds || expires > nowSeconds + SERVING_GRANT_LIFETIME_SECONDS + SERVING_GRANT_STEP_SECONDS)
     return null
+  const key = await signingKey(secret)
+  let known = verified.get(key)
+  if (!known) {
+    known = new Set()
+    verified.set(key, known)
+  }
   const memo = `${appId}\n${grant}`
-  if (!verified.has(memo)) {
-    if (!timingSafeEqual(match[3], await signature(secret, appId, mask, expires)))
+  if (!known.has(memo)) {
+    if (!timingSafeEqual(match[3], await signature(key, appId, mask, expires)))
       return null
-    if (verified.size >= VERIFIED_MAX_ENTRIES)
-      verified.clear()
-    verified.set(memo, true)
+    if (known.size >= VERIFIED_MAX_ENTRIES)
+      known.clear()
+    known.add(memo)
   }
   return policy
 }

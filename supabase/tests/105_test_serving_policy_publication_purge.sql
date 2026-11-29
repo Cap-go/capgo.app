@@ -1,5 +1,5 @@
 BEGIN;
-SELECT plan(11);
+SELECT plan(13);
 SELECT pg_catalog.set_config('capgo.plugin_state_wake_sent', 'on', true);
 DELETE FROM private.settings WHERE name IN ('CAPGO_SERVING_REGIONS_READER_EPOCH','CAPGO_SERVING_REGIONS_ACTIVE_EPOCH');
 DELETE FROM public.serving_policy_sync_pending;
@@ -51,6 +51,13 @@ INSERT INTO policy_claim SELECT * FROM public.claim_serving_policy_sync();
 SELECT public.ack_serving_policy_sync((SELECT token FROM policy_claim), false, true);
 SELECT ok((SELECT token IS NULL AND due_at > now() FROM public.serving_policy_sync_pending),'failed publication releases with cooldown');
 SELECT is((SELECT count(*)::int FROM public.updates_cache_purge_pending),0,'failed publication queues no purge');
+
+-- The source claim reports its attempt, so a reclaimed job purges conservatively.
+DELETE FROM public.serving_policy_sync_pending;
+INSERT INTO public.serving_policy_sync_pending(app_id) VALUES('com.demo.app');
+SELECT is((SELECT attempts FROM public.claim_serving_policy_sync_source()),1,'a first source claim reports attempt 1');
+UPDATE public.serving_policy_sync_pending SET leased_until=now()-interval '1 second';
+SELECT is((SELECT attempts FROM public.claim_serving_policy_sync_source()),2,'a reclaim after a lost lease reports attempt 2');
 
 SELECT ok(has_function_privilege('service_role','public.ack_serving_policy_sync(uuid,boolean,boolean)','EXECUTE'),'the publisher can settle with purge');
 SELECT ok(NOT has_function_privilege('anon','public.ack_serving_policy_sync(uuid,boolean,boolean)','EXECUTE')

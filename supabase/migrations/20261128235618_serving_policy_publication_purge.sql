@@ -49,3 +49,36 @@ $$;
 ALTER FUNCTION public.ack_serving_policy_sync(uuid, boolean, boolean) OWNER TO postgres;
 REVOKE ALL ON FUNCTION public.ack_serving_policy_sync(uuid, boolean, boolean) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.ack_serving_policy_sync(uuid, boolean, boolean) TO service_role;
+
+-- The claim also reports which attempt it is. Every claim takes a new
+-- generation, so a retry cannot tell from R2 alone whether a lost earlier
+-- attempt (written, ACK not committed) changed the policy: a reclaimed job
+-- (attempts > 1) purges conservatively. Adding an output column changes the
+-- return type, so the function is recreated; old workers keep reading the
+-- same leading columns.
+DROP FUNCTION public.claim_serving_policy_sync_source();
+CREATE FUNCTION public.claim_serving_policy_sync_source()
+RETURNS TABLE(token uuid, generation text, app_id text, active_epoch text, required_commit_at text, attempts integer)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE v_required timestamptz; v_id bigint; v_app text; v_attempts integer; v_token uuid := pg_catalog.gen_random_uuid();
+BEGIN
+  IF NOT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtext('serving_policy_sync_claim')) THEN RETURN; END IF;
+  SELECT p.id, p.app_id INTO v_id, v_app FROM public.serving_policy_sync_pending p
+  WHERE p.attempts < 5 AND p.due_at <= pg_catalog.clock_timestamp()
+    AND (p.token IS NULL OR p.leased_until <= pg_catalog.clock_timestamp())
+    AND NOT EXISTS (SELECT 1 FROM public.serving_policy_sync_pending busy
+      WHERE busy.app_id = p.app_id AND busy.token IS NOT NULL AND busy.leased_until > pg_catalog.clock_timestamp())
+  ORDER BY p.due_at, p.id LIMIT 1 FOR UPDATE SKIP LOCKED;
+  IF v_id IS NULL THEN RETURN; END IF;
+  UPDATE public.serving_policy_sync_pending p SET token = v_token,
+    leased_until = pg_catalog.clock_timestamp() + interval '1 minute', attempts = p.attempts + 1,
+    source_commit_at = COALESCE(p.source_commit_at, public.reserve_plugin_state_source_barrier()) WHERE p.id = v_id
+    RETURNING p.source_commit_at, p.attempts INTO v_required, v_attempts;
+  RETURN QUERY SELECT v_token, pg_catalog.nextval('public.plugin_state_sync_generation'::pg_catalog.regclass)::text,
+    v_app, public.serving_policy_active_epoch(), v_required::text, v_attempts;
+END;
+$$;
+
+ALTER FUNCTION public.claim_serving_policy_sync_source() OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.claim_serving_policy_sync_source() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.claim_serving_policy_sync_source() TO service_role;
