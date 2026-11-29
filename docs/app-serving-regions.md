@@ -362,7 +362,13 @@ no deployment, provider mutation or automatic production activation.
    three-argument `ack_serving_policy_sync(token, ok, changed)`. After
    activation the old two-argument ACK refuses to settle a publication (its
    lease expires and a current build reclaims the job with its purge), so a
-   leftover old publisher only delays policy publication. Write {"f":1,"epoch":"<reader epoch>"} to
+   leftover old publisher only delays policy publication. Exception: if the
+   refused ACK was the job's fifth attempt, the tick archives the job instead
+   of reclaiming it. Recover it with `repair_serving_policy_sync()`, which
+   re-creates the job with `purge_required`, so its next settle purges even
+   though R2 already holds the policy. Until that repair runs, cached copies
+   of the previous policy can stay up to the 24-hour TTL; check for archived
+   policy jobs after draining old publishers. Write {"f":1,"epoch":"<reader epoch>"} to
    sr1:ready only after the staging and deployed-ingress checks. As postgres,
    invoke activate_serving_policy_publication(epoch, verification_json).
    The activation check and epoch write hold the same transaction lock as policy claims through commit.
