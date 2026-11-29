@@ -378,7 +378,9 @@ describe('serving policy', () => {
     expect(await publish('1', [...SERVING_REGIONS], 'route', null)).toBe(false)
     expect(await publish('2', ['NA'], 'block')).toBe(true)
     expect(await publish('3', ['NA'], 'block')).toBe(false)
-    expect(await publish('3', ['EU'], 'block')).toBe(false)
+    // A retry that finds its own generation cannot know whether the lost attempt changed the policy: purge.
+    expect(await publish('3', ['EU'], 'block')).toBe(true)
+    expect(await publish('2', ['EU'], 'block')).toBe(false)
     expect(await publish('4', [...SERVING_REGIONS], 'route')).toBe(true)
   })
 })

@@ -25,7 +25,7 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { Hono } from 'hono/tiny'
-import { PLUGIN_ROUTE_HOSTS, PLUGIN_ROUTE_ZONE_NAMES } from '../plugin_runtime/utils/pluginRouteHosts.generated.ts'
+import { FILES_ROUTE_ZONE_NAMES, PLUGIN_ROUTE_HOSTS, PLUGIN_ROUTE_ZONE_NAMES } from '../plugin_runtime/utils/pluginRouteHosts.generated.ts'
 import { updatesCacheTagForScope } from '../plugin_runtime/utils/updatesCacheTag.ts'
 import { BRES, middlewareAPISecret, quickError } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
@@ -55,11 +55,12 @@ let zoneListCache: { token: string, zoneIds: string[], expiresAt: number } | nul
 
 /**
  * True when a Cloudflare zone can hold plugin cache entries: it is named by a
- * plugin route, or one of the plugin worker's hostnames sits in it.
+ * plugin route, one of the plugin worker's hostnames sits in it, or the files
+ * worker is routed on it (it caches serving policies under the same tags).
  */
-export function isPluginZone(zoneName: string, hosts: readonly string[] = PLUGIN_ROUTE_HOSTS, zoneNames: readonly string[] = PLUGIN_ROUTE_ZONE_NAMES) {
+export function isPluginZone(zoneName: string, hosts: readonly string[] = PLUGIN_ROUTE_HOSTS, zoneNames: readonly string[] = PLUGIN_ROUTE_ZONE_NAMES, filesZoneNames: readonly string[] = FILES_ROUTE_ZONE_NAMES) {
   const name = zoneName.toLowerCase()
-  return zoneNames.includes(name) || hosts.some(host => host === name || host.endsWith(`.${name}`))
+  return zoneNames.includes(name) || filesZoneNames.includes(name) || hosts.some(host => host === name || host.endsWith(`.${name}`))
 }
 
 /** Pages through the account zones the token can read and keeps the plugin's zones. */
