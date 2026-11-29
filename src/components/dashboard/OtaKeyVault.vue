@@ -172,6 +172,8 @@ async function save(event: SubmitEvent) {
 }
 
 async function remove() {
+  // Delete exactly the key the user saw when confirming, never one that replaced it meanwhile.
+  const confirmedRevision = status.value?.revision
   dialogStore.openDialog({
     title: t('ota-key-vault-delete-title'),
     description: t('ota-key-vault-delete-description'),
@@ -181,7 +183,7 @@ async function remove() {
         text: t('button-delete'),
         role: 'danger',
         handler: async () => {
-          const sentRevision = status.value?.revision
+          const sentRevision = confirmedRevision
           const { error } = await invokeCapgoApi(`${path}?expected_revision=${sentRevision ?? ''}`, { method: 'DELETE', retries: 0 })
           if (error) {
             await refreshAfterFailure(error, sentRevision, 'ota-key-vault-delete-failed')
