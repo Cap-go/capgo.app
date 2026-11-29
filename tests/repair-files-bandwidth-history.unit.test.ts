@@ -74,9 +74,10 @@ describe('repair-files-bandwidth-history queries', () => {
     expect(filter).toContain('requestSource: "eyeball"')
     expect(filter).toContain('edgeResponseStatus_in: [200, 206]')
     // No device_id, no billing.
-    expect(filter).toContain('{ OR: [{ clientRequestQuery_like: "?device_id=_%" }, { clientRequestQuery_like: "%&device_id=_%" }] }')
-    expect(filter).toContain('{ clientRequestQuery_notlike: "?device_id=&%" }')
-    expect(filter).toContain('{ clientRequestQuery_notlike: "%&device_id=&%" }')
+    // device\_id is escaped in the GraphQL text (\\_), so `?deviceXid=d` cannot match.
+    expect(filter).toContain(String.raw`{ OR: [{ clientRequestQuery_like: "?device\\_id=_%" }, { clientRequestQuery_like: "%&device\\_id=_%" }] }`)
+    expect(filter).toContain(String.raw`{ clientRequestQuery_notlike: "?device\\_id=&%" }`)
+    expect(filter).not.toContain('"?device_id=')
     // The hosts isExcludedHost drops.
     for (const suffix of FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES)
       expect(filter).toContain(`{ clientRequestHTTPHost_notlike: "%${suffix}" }`)

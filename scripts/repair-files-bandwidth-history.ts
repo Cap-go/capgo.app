@@ -159,10 +159,15 @@ export function queryWindows(from: string, to: string, maxDays = MAX_QUERY_DAYS)
  * but LIKE cannot tell: a whitespace-only or longer-than-128-character value,
  * and a request whose first `device_id` is empty while a later one is not.
  */
+// The parameter name is escaped (escapeLike): its `_` would otherwise match any
+// character, so `?deviceXid=d` would pass. The `_` after `=` stays a wildcard
+// (one value character required).
+const DEVICE_PARAM = escapeLike('device_id=')
+const likeLiteral = (pattern: string) => JSON.stringify(pattern)
 export const DEVICE_ID_QUERY_FILTER = [
-  '{ OR: [{ clientRequestQuery_like: "?device_id=_%" }, { clientRequestQuery_like: "%&device_id=_%" }] }',
-  '{ clientRequestQuery_notlike: "?device_id=&%" }',
-  '{ clientRequestQuery_notlike: "%&device_id=&%" }',
+  `{ OR: [{ clientRequestQuery_like: ${likeLiteral(`?${DEVICE_PARAM}_%`)} }, { clientRequestQuery_like: ${likeLiteral(`%&${DEVICE_PARAM}_%`)} }] }`,
+  `{ clientRequestQuery_notlike: ${likeLiteral(`?${DEVICE_PARAM}&%`)} }`,
+  `{ clientRequestQuery_notlike: ${likeLiteral(`%&${DEVICE_PARAM}&%`)} }`,
 ]
 
 export function billableReadFilter(pathPatterns: string[], withDeviceFilter = true) {
