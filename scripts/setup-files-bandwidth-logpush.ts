@@ -21,8 +21,8 @@
  *   2. without the flag after that deploy: the same (skipped) plus the queue
  *      consumers and the Logpush job
  * Every step is skipped when it already exists; an existing Logpush job is
- * updated when its settings differ. It does not change the files worker: the
- * cutover (FILES_BANDWIDTH_SOURCE=logpush) is a separate deploy, see the doc.
+ * updated when its settings differ. Nothing is counted from the logs until
+ * FILES_BANDWIDTH_LOGPUSH_FROM is set on both workers: see the doc's cutover.
  *
  * Env (unset values come from internal/cloudflare/.env.prod, or ENV_FILE):
  *   CLOUDFLARE_API_TOKEN   Logs Edit + Zone Read + Account API Tokens Edit (Logpush R2 key),

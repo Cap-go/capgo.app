@@ -36,10 +36,21 @@ file read (/files/read/attachments/..., /private/files/read/attachments/...)
   from the `ClientRequestURI` query. Reads without a `device_id` are not
   billed, as before. Hosts under `.preprod.capgo.app` and `.dev.capgo.app` are
   ignored.
-- Idempotent: each chunk claims `.files-bandwidth-done/<sha256 of its RayIDs>`
-  in the bucket with a create-only put before it writes. A queue retry, a
-  duplicate notification or a Logpush file pushed twice writes nothing the
-  second time. Claims expire with the bucket lifecycle (7 days).
+- At most once per chunk: each chunk creates
+  `.files-bandwidth-done/<sha256 of its RayIDs>` with a create-only put whose
+  value is a token unique to the delivery attempt, before it writes. Any claim
+  that already exists, whoever wrote it, means duplicate: a queue retry, a
+  duplicate notification or a Logpush file pushed twice writes nothing. R2 and
+  Analytics Engine cannot be written atomically, so when the put response is
+  lost and the immediate re-read does not show our token, the message is
+  retried, finds the claim and writes nothing: that chunk is lost, never
+  counted twice. Claims expire with the bucket lifecycle (7 days).
+- Event time: Analytics Engine stamps a point when it is written, and the
+  replay runs minutes to days after the download. Each point carries the UTC
+  hour of its downloads in `double2` (unix seconds); the handler writes its
+  own write time there. `readBandwidthUsageCF` filters and groups on
+  `double2`, and on `timestamp` for older points without it, so a replay that
+  crosses midnight or a billing cycle bills the day of the download.
 - Bounded: a Logpush file holds at most 50k lines; a replay invocation writes
   at most 200 data points (Analytics Engine allows 250). No database access,
   nothing on the device request path.
@@ -64,44 +75,44 @@ ZONE_NAME=usecapgo.com bun run files-bandwidth:setup   # api.usecapgo.com/files 
 
 ## Cutover
 
-`FILES_BANDWIDTH_SOURCE` on the files worker decides who counts:
+One instant, `FILES_BANDWIDTH_LOGPUSH_FROM` (ISO 8601 with a time zone, or
+unix seconds), set to the same value on both workers, decides who counts each
+download (`plugin_runtime/utils/filesBandwidthCutover.ts`):
 
-| Value     | Files handler                                                        | Logpush replay      |
-| --------- | -------------------------------------------------------------------- | ------------------- |
-| `request` | counts the reads it serves (cache misses only)                       | must not be running |
-| `logpush` | writes nothing                                                       | counts every read   |
-| unset     | `logpush` on Cloudflare Workers, `request` on Supabase / self-hosted |                     |
+| | Files worker handler | Logpush replay (plugin worker) |
+| --- | --- | --- |
+| download before the instant | counts it (cache misses only) | ignores it |
+| download at or after it | ignores it | counts it (`EdgeStartTimestamp`) |
+| unset or invalid | counts everything | counts nothing, leaves the files to the lifecycle |
 
-Every deployed files env pins `request` until the cutover. Both sources at once
-would count cache misses twice, so:
+The edge start of a request always precedes the handler's clock, so a download
+in the milliseconds around the instant can be missed but never counted twice.
+Supabase functions and self-hosted installs leave it unset and keep counting in
+the handler.
 
 1. `bun run files-bandwidth:setup --resources-only`.
 2. Merge and deploy the plugin worker (EU) carrying the new bindings.
 3. `bun run files-bandwidth:setup`, then once more with
-   `ZONE_NAME=usecapgo.com`. Counting starts here. Check the plugin worker
-   logs for `files bandwidth file queued` and that `capgo-files-bandwidth-dlq`
-   stays empty.
-4. Right after, set `FILES_BANDWIDTH_SOURCE` to `logpush` in the `prod` env of
-   `cloudflare_workers/files/wrangler.jsonc` and deploy the files worker. Until
-   it is live, cache misses are counted twice (about 0.7% of reads).
-5. Compare `sum(double1 * _sample_interval)` of `bandwidth_usage` per day with
-   the zone's `EdgeResponseBodyBytes` for the file paths (GraphQL
+   `ZONE_NAME=usecapgo.com`. The job pushes and the replay reads the files,
+   but counts nothing yet. Check the plugin worker logs for
+   `files bandwidth file queued` with `beforeCutover` lines once step 4 is
+   live, and that `capgo-files-bandwidth-dlq` stays empty.
+4. Pick an instant at least an hour ahead, for example
+   `2026-12-01T00:00:00Z`. Set `FILES_BANDWIDTH_LOGPUSH_FROM` to it in the
+   `vars` of `env.prod_eu` in `cloudflare_workers/plugin/wrangler.jsonc` and of
+   `env.prod` in `cloudflare_workers/files/wrangler.jsonc`, in one PR, and
+   deploy both workers before the instant. A worker deployed after it only
+   misses (never doubles) the downloads between the instant and its deploy.
+5. After a day, compare `sum(double1 * _sample_interval)` of `bandwidth_usage`
+   with the zone's `EdgeResponseBodyBytes` for the file paths (GraphQL
    `httpRequestsAdaptiveGroups`): they should match within a few percent.
 
-Rollback, in this order, so no download is counted by both paths:
+Rollback: set `FILES_BANDWIDTH_LOGPUSH_FROM` to the same far-future instant
+(for example `2100-01-01T00:00:00Z`) on both workers, or remove it from both,
+plugin worker first: until the files worker is deployed, downloads are missed,
+never counted twice. Then pause the `capgo-files-bandwidth` Logpush job
+(`enabled: false`) on both zones, `capgo.app` and `usecapgo.com`. The queues can
+drain on their own: chunks already summed are still written (the handler never
+counted those downloads), and files read after the instant moved count nothing.
 
-1. Pause the `capgo-files-bandwidth` Logpush job (`enabled: false`) on **both**
-   zones, `capgo.app` and `usecapgo.com`. From here on, no new file reaches the
-   replay. Downloads until step 2 is live are not counted at all, which is the
-   safe side.
-2. Set `FILES_BANDWIDTH_SOURCE` back to `request` and deploy the files worker.
-3. Leave the consumers attached until the `capgo-files-bandwidth-files` and
-   `capgo-files-bandwidth-replay` queues are empty: their backlog only holds
-   downloads from before step 1, which request accounting never counted.
-
-Never detach the consumers while either job is still pushing: the queues keep
-messages for days, and replaying them after a rollback would count those
-downloads a second time.
-
-To re-enable after a rollback, purge both queues and wait until they are empty
-before running the cutover again, whatever the age of what they hold.
+To re-enable, set a new instant ahead of now on both workers, as in step 4.

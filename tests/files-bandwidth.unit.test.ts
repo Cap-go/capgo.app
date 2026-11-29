@@ -76,8 +76,9 @@ describe('files bandwidth tracking', () => {
     vi.resetModules()
     vi.clearAllMocks()
     queryMock.mockResolvedValue({ rows: [] })
-    // getEnv reads process.env under Node (hono's env() sees no Workers runtime).
-    vi.stubEnv('FILES_BANDWIDTH_SOURCE', 'request')
+    // No cutover: the handler counts every read it serves. getEnv reads
+    // process.env under Node (hono's env() sees no Workers runtime).
+    vi.stubEnv('FILES_BANDWIDTH_LOGPUSH_FROM', '')
     globalThis.caches = {
       default: {
         match: async (request: Request) => {
@@ -151,10 +152,10 @@ describe('files bandwidth tracking', () => {
   })
 
   it.each([
-    ['logpush', 'logpush'],
-    ['unset on Cloudflare Workers', ''],
-  ])('leaves bandwidth to Logpush when the source is %s', async (_label, source) => {
-    vi.stubEnv('FILES_BANDWIDTH_SOURCE', source)
+    ['unix seconds', '1700000000'],
+    ['ISO', '2023-11-14T22:13:20Z'],
+  ])('leaves bandwidth to Logpush after a cutover in %s', async (_label, cutover) => {
+    vi.stubEnv('FILES_BANDWIDTH_LOGPUSH_FROM', cutover)
     retryGetMock.mockResolvedValue(createR2Object(3_478_395, { suffix: undefined } as unknown as R2Range))
     const appGlobal = await createFilesApp('/files')
 
@@ -169,17 +170,20 @@ describe('files bandwidth tracking', () => {
     expect(createStatsBandwidthMock).not.toHaveBeenCalled()
   })
 
-  it('counts in the request only when told to, on Cloudflare Workers', async () => {
+  it('counts in the request only before the shared cutover instant', async () => {
     const { countsFileBandwidthInRequest } = await import('../supabase/functions/_backend/files/files.ts')
     const context = { env: {} } as any
-    expect(countsFileBandwidthInRequest(context)).toBe(true)
-    vi.stubEnv('FILES_BANDWIDTH_SOURCE', ' LOGPUSH ')
-    expect(countsFileBandwidthInRequest(context)).toBe(false)
-    // getRuntimeKey is mocked to workerd in this file.
-    vi.stubEnv('FILES_BANDWIDTH_SOURCE', '')
-    expect(countsFileBandwidthInRequest(context)).toBe(false)
-    vi.stubEnv('FILES_BANDWIDTH_SOURCE', 'typo')
-    expect(countsFileBandwidthInRequest(context)).toBe(false)
+    const cutoverMs = Date.UTC(2026, 11, 1)
+    expect(countsFileBandwidthInRequest(context, cutoverMs)).toBe(true)
+    vi.stubEnv('FILES_BANDWIDTH_LOGPUSH_FROM', '2026-12-01T00:00:00Z')
+    expect(countsFileBandwidthInRequest(context, cutoverMs - 1)).toBe(true)
+    expect(countsFileBandwidthInRequest(context, cutoverMs)).toBe(false)
+    // Far-future instant: the rollback, the handler counts again.
+    vi.stubEnv('FILES_BANDWIDTH_LOGPUSH_FROM', '2100-01-01T00:00:00Z')
+    expect(countsFileBandwidthInRequest(context, cutoverMs)).toBe(true)
+    // Invalid: same as unset.
+    vi.stubEnv('FILES_BANDWIDTH_LOGPUSH_FROM', 'logpush')
+    expect(countsFileBandwidthInRequest(context, cutoverMs)).toBe(true)
   })
 
   it('keeps range response headers finite when suffix is present but empty', async () => {

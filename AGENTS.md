@@ -431,10 +431,11 @@ or edge cache. Still return deleted when the DB row is deleted or a deleted mark
 ### File download bandwidth (Logpush)
 
 The Workers cache answers ~99% of `/files/read` requests before the files handler runs, so
-the handler cannot count download bandwidth. With `FILES_BANDWIDTH_SOURCE=logpush` the zone's
-Logpush job counts it instead (`plugin_runtime/utils/filesBandwidthReplay.ts`, replayed by the EU
-plugin worker queues). Never count it in both places at once. Setup and cutover:
-[docs/files-bandwidth-logpush.md](docs/files-bandwidth-logpush.md).
+the handler cannot count download bandwidth. The zone's Logpush job counts it instead
+(`plugin_runtime/utils/filesBandwidthReplay.ts`, replayed by the EU plugin worker queues), split
+from the handler by one instant, `FILES_BANDWIDTH_LOGPUSH_FROM`, set to the same value on both
+workers: the handler counts before it, the replay at or after it. Never count a download in both
+places. Setup and cutover: [docs/files-bandwidth-logpush.md](docs/files-bandwidth-logpush.md).
 
 ### Key Frontend Directories
 

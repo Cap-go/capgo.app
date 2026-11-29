@@ -45,10 +45,7 @@
         "CachedFiles": { "type": "worker", "cache": { "enabled": true } }
       },
       "vars": {
-        "ENV_NAME": "capgo_files-prod",
-        // Count download bandwidth in the handler until the Logpush job runs
-        // (docs/files-bandwidth-logpush.md), then switch to "logpush".
-        "FILES_BANDWIDTH_SOURCE": "request"
+        "ENV_NAME": "capgo_files-prod"
       },
       "observability": {
         "issues": { "enabled": true },
@@ -197,8 +194,7 @@
     "preprod": {
       "name": "capgo_files-preprod",
       "vars": {
-        "ENV_NAME": "capgo_files-preprod",
-        "FILES_BANDWIDTH_SOURCE": "request"
+        "ENV_NAME": "capgo_files-preprod"
       },
       "observability": {
         "issues": { "enabled": true },
@@ -262,8 +258,7 @@
     "alpha": {
       "name": "capgo_files-alpha",
       "vars": {
-        "ENV_NAME": "capgo_files-alpha",
-        "FILES_BANDWIDTH_SOURCE": "request"
+        "ENV_NAME": "capgo_files-alpha"
       },
       // Same replicas as the alpha plugin worker: deletion lookups of apps
       // with region deselections read them, never the primary.
@@ -354,7 +349,7 @@
       }
     },
     "local": {
-      "vars": { "ENV_NAME": "capgo_files-local", "FILES_BANDWIDTH_SOURCE": "request" },
+      "vars": { "ENV_NAME": "capgo_files-local" },
       "name": "capgo_files-local",
       "durable_objects": {
         "bindings": [

@@ -4,10 +4,11 @@ import pluginWorker from '../cloudflare_workers/plugin/index.ts'
 import { parseJsonc, WRANGLER_PATH } from '../scripts/generate-plugin-route-hosts.ts'
 import { consumerAddArgs, FIELD_NAMES, logpushJobBody, logpushJobNeedsUpdate, wranglerSetupSteps } from '../scripts/setup-files-bandwidth-logpush.ts'
 import {
-  aggregateFilesBandwidth,
-  buildFilesBandwidthMessages,
+  aggregateFilesBandwidth as aggregateAtCutover,
+  buildFilesBandwidthMessages as buildAtCutover,
   chunkFilesBandwidth,
   deviceIdOfRequestUri,
+  edgeStartMs,
   emptyFilesBandwidthReadStats,
   enqueueFilesBandwidthFile,
   FILES_BANDWIDTH_DONE_PREFIX,
@@ -16,12 +17,27 @@ import {
   FILES_BANDWIDTH_REPLAY_QUEUE,
   handleFilesBandwidthMessage,
   MAX_ENTRIES_PER_CHUNK,
-  parseFilesBandwidthLine,
+  parseFilesBandwidthLine as parseAtCutover,
   replayFilesBandwidthChunk,
 } from '../supabase/functions/_backend/plugin_runtime/utils/filesBandwidthReplay.ts'
 
 const ORG = '046a36ac-e03c-4590-9257-bd6c9dba9ee8'
 const DEVICE = '6f0a1b2c-3d4e-4f50-8a6b-7c8d9e0f1a2b'
+/** 2025-11-26T00:00:00Z, the EdgeStartTimestamp of logLine. */
+const EVENT_HOUR = 1764115200
+/** A cutover before every test line: the replay counts them all. */
+const ALL = { cutoverMs: 1 }
+const CUTOVER_ENV = { FILES_BANDWIDTH_LOGPUSH_FROM: '1' }
+
+function parseFilesBandwidthLine(line: string, stats?: Parameters<typeof parseAtCutover>[1]) {
+  return parseAtCutover(line, stats, ALL)
+}
+function aggregateFilesBandwidth(lines: string[], stats?: Parameters<typeof aggregateAtCutover>[1]) {
+  return aggregateAtCutover(lines, stats, ALL)
+}
+function buildFilesBandwidthMessages(file: string, lines: string[]) {
+  return buildAtCutover(file, lines, undefined, ALL)
+}
 
 function logLine(overrides: Record<string, unknown> = {}) {
   const path = overrides.ClientRequestPath ?? `/files/read/attachments/orgs/${ORG}/apps/com.demo.app/delta/abc_main.js`
@@ -78,7 +94,7 @@ function dataset() {
 
 describe('files bandwidth Logpush line parser', () => {
   it('reads app_id from the path and device_id from the query', () => {
-    expect(parseFilesBandwidthLine(logLine())).toEqual({ appId: 'com.demo.app', deviceId: DEVICE, bytes: 1000, rayId: 'ray-1' })
+    expect(parseFilesBandwidthLine(logLine())).toEqual({ appId: 'com.demo.app', deviceId: DEVICE, bytes: 1000, rayId: 'ray-1', eventMs: EVENT_HOUR * 1000 })
     expect(parseFilesBandwidthLine(logLine({ ClientRequestPath: `/private/files/read/attachments/orgs/${ORG}/apps/com.demo.app/1.0.0.zip`, EdgeResponseStatus: 206 })))
       .toMatchObject({ appId: 'com.demo.app', bytes: 1000 })
     // Percent-encoded app id segment, as the files handler decodes it.
@@ -136,9 +152,9 @@ describe('files bandwidth aggregation', () => {
       logLine({ RayID: 'r4', EdgeResponseBodyBytes: 7, ClientRequestPath: `/files/read/attachments/orgs/${ORG}/apps/com.another.app/a.js` }),
     ], stats)
     expect(aggregates.map(aggregate => aggregate.entry)).toEqual([
-      ['com.another.app', DEVICE, 7],
-      ['com.demo.app', DEVICE, 300],
-      ['com.demo.app', 'other', 50],
+      ['com.another.app', DEVICE, 7, EVENT_HOUR],
+      ['com.demo.app', DEVICE, 300, EVENT_HOUR],
+      ['com.demo.app', 'other', 50, EVENT_HOUR],
     ])
     expect(stats).toMatchObject({ lines: 5, counted: 4, duplicates: 1, bytes: 357 })
   })
@@ -157,18 +173,18 @@ describe('files bandwidth aggregation', () => {
 
 describe('files bandwidth replay idempotency', () => {
   it('writes a chunk once, whatever the number of deliveries', async () => {
-    const env = { FILES_BANDWIDTH_LOGS: memoryBucket(), BANDWIDTH_USAGE: dataset() }
+    const env = { ...CUTOVER_ENV, FILES_BANDWIDTH_LOGS: memoryBucket(), BANDWIDTH_USAGE: dataset() }
     const [message] = await buildFilesBandwidthMessages('f.log.gz', [logLine({ RayID: 'r1' }), logLine({ RayID: 'r2', EdgeResponseBodyBytes: 24 })])
     expect(await replayFilesBandwidthChunk(env as any, message!)).toEqual({ written: 1, rejected: 0, invalid: 0, duplicate: false })
     expect(await replayFilesBandwidthChunk(env as any, message!)).toEqual({ written: 0, duplicate: true })
     expect(env.BANDWIDTH_USAGE.writeDataPoint).toHaveBeenCalledOnce()
-    expect(env.BANDWIDTH_USAGE.writeDataPoint).toHaveBeenCalledWith({ blobs: [DEVICE], doubles: [1024], indexes: ['com.demo.app'] })
+    expect(env.BANDWIDTH_USAGE.writeDataPoint).toHaveBeenCalledWith({ blobs: [DEVICE], doubles: [1024, EVENT_HOUR], indexes: ['com.demo.app'] })
     expect([...env.FILES_BANDWIDTH_LOGS.objects.keys()]).toEqual([`${FILES_BANDWIDTH_DONE_PREFIX}${message!.filesBandwidth.claim}`])
   })
 
   it('writes nothing when a concurrent delivery claimed the chunk first', async () => {
     const bucket = memoryBucket()
-    const env = { FILES_BANDWIDTH_LOGS: bucket, BANDWIDTH_USAGE: dataset() }
+    const env = { ...CUTOVER_ENV, FILES_BANDWIDTH_LOGS: bucket, BANDWIDTH_USAGE: dataset() }
     const [message] = await buildFilesBandwidthMessages('f.log.gz', [logLine()])
     // Both deliveries find no claim; only one create-only put succeeds.
     bucket.get.mockResolvedValueOnce(null).mockResolvedValueOnce(null)
@@ -179,7 +195,7 @@ describe('files bandwidth replay idempotency', () => {
   it('retries (throws) without writing when the claim cannot be stored', async () => {
     const bucket = memoryBucket()
     bucket.put.mockRejectedValueOnce(new Error('R2 down'))
-    const env = { FILES_BANDWIDTH_LOGS: bucket, BANDWIDTH_USAGE: dataset() }
+    const env = { ...CUTOVER_ENV, FILES_BANDWIDTH_LOGS: bucket, BANDWIDTH_USAGE: dataset() }
     const [message] = await buildFilesBandwidthMessages('f.log.gz', [logLine()])
     await expect(replayFilesBandwidthChunk(env as any, message!)).rejects.toThrow('R2 down')
     expect(env.BANDWIDTH_USAGE.writeDataPoint).not.toHaveBeenCalled()
@@ -190,7 +206,7 @@ describe('files bandwidth replay idempotency', () => {
     const content = Array.from({ length: 300 }, (_, index) => logLine({ RayID: `r${index}`, ClientRequestURI: `/f?device_id=d${index}` })).join('\n')
     const bucket = memoryBucket({ '20261127/a.log': content, '20261127/a-again.log': content })
     const queue = memoryQueue()
-    const env = { FILES_BANDWIDTH_LOGS: bucket, FILES_BANDWIDTH_REPLAY: queue, BANDWIDTH_USAGE: dataset() }
+    const env = { ...CUTOVER_ENV, FILES_BANDWIDTH_LOGS: bucket, FILES_BANDWIDTH_REPLAY: queue, BANDWIDTH_USAGE: dataset() }
 
     const notification = (key: string) => ({ action: 'PutObject', object: { key } })
     await handleFilesBandwidthMessage(env as any, 'm1', notification('20261127/a.log'))
@@ -212,7 +228,7 @@ describe('files bandwidth replay idempotency', () => {
     queue.sendBatch.mockImplementationOnce(async (messages: { body: unknown }[]) => {
       queue.sent.push(...messages.map(message => message.body))
     }).mockRejectedValueOnce(new Error('queue down'))
-    const env = { FILES_BANDWIDTH_LOGS: bucket, FILES_BANDWIDTH_REPLAY: queue }
+    const env = { ...CUTOVER_ENV, FILES_BANDWIDTH_LOGS: bucket, FILES_BANDWIDTH_REPLAY: queue }
 
     const first = await enqueueFilesBandwidthFile(env as any, 'big.log')
     expect(first).toMatchObject({ chunks: 103, resumeFromGroup: 1 })
@@ -236,7 +252,7 @@ describe('files bandwidth replay idempotency', () => {
     const bucket = memoryBucket({ 'big.log': content })
     const queue = memoryQueue()
     queue.sendBatch.mockRejectedValue(new Error('queue down'))
-    const env = { FILES_BANDWIDTH_LOGS: bucket, FILES_BANDWIDTH_REPLAY: queue }
+    const env = { ...CUTOVER_ENV, FILES_BANDWIDTH_LOGS: bucket, FILES_BANDWIDTH_REPLAY: queue }
     let message: unknown = { action: 'PutObject', object: { key: 'big.log' } }
     for (let attempt = 1; attempt < 5; attempt++) {
       await handleFilesBandwidthMessage(env as any, `m${attempt}`, message)
@@ -254,51 +270,75 @@ describe('files bandwidth replay idempotency', () => {
     ds.writeDataPoint.mockImplementationOnce(() => {
       throw new Error('rejected')
     })
-    const env = { FILES_BANDWIDTH_LOGS: memoryBucket(), BANDWIDTH_USAGE: ds }
-    const message = { filesBandwidth: { file: 'f', chunk: 0, claim: 'c1', entries: [[longApp, DEVICE, 10], ['com.a.app', DEVICE, 10], ['com.b.app', DEVICE, 20]] } }
+    const env = { ...CUTOVER_ENV, FILES_BANDWIDTH_LOGS: memoryBucket(), BANDWIDTH_USAGE: ds }
+    const message = { filesBandwidth: { file: 'f', chunk: 0, claim: 'c1', entries: [[longApp, DEVICE, 10, EVENT_HOUR], ['com.a.app', DEVICE, 10, EVENT_HOUR], ['com.b.app', DEVICE, 20, EVENT_HOUR]] } }
     expect(await replayFilesBandwidthChunk(env as any, message as any)).toEqual({ written: 1, rejected: 1, invalid: 1, duplicate: false })
     expect(ds.writeDataPoint).toHaveBeenCalledTimes(2)
   })
 
-  it('writes the points once when a claim put commits but its response is lost', async () => {
-    const bucket = memoryBucket()
+  /** A create-only put that commits, then loses its response. */
+  function lostPutResponse(bucket: ReturnType<typeof memoryBucket>) {
     const realPut = bucket.put.getMockImplementation()!
     bucket.put.mockImplementationOnce(async (key: string, value: string, options?: { onlyIf?: Headers }) => {
       await realPut(key, value, options)
       throw new Error('connection reset')
     })
-    // The re-read after the lost response fails too, so this attempt is retried.
-    bucket.get.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('R2 down'))
+  }
+
+  it('loses the chunk, never doubles it, when the put response and the re-read both fail', async () => {
+    const bucket = memoryBucket()
+    lostPutResponse(bucket)
+    bucket.get.mockRejectedValueOnce(new Error('R2 down'))
     const env = { FILES_BANDWIDTH_LOGS: bucket, BANDWIDTH_USAGE: dataset() }
     const [message] = await buildFilesBandwidthMessages('f.log.gz', [logLine()])
     await expect(replayFilesBandwidthChunk(env as any, message!, { id: 'm', attempt: 1 })).rejects.toThrow('connection reset')
-    expect(env.BANDWIDTH_USAGE.writeDataPoint).not.toHaveBeenCalled()
-    // The retry finds its own unfinished claim and writes the points.
-    expect(await replayFilesBandwidthChunk(env as any, message!, { id: 'm', attempt: 2 })).toMatchObject({ written: 1, duplicate: false })
-    // Once done, nothing writes again.
+    // The retry finds the claim the lost put committed: at most once.
+    expect(await replayFilesBandwidthChunk(env as any, message!, { id: 'm', attempt: 2 })).toEqual({ written: 0, duplicate: true })
     expect(await replayFilesBandwidthChunk(env as any, message!, { id: 'm', attempt: 3 })).toEqual({ written: 0, duplicate: true })
+    expect(env.BANDWIDTH_USAGE.writeDataPoint).not.toHaveBeenCalled()
+  })
+
+  it('writes nothing when a message is redelivered after its points were written', async () => {
+    const env = { FILES_BANDWIDTH_LOGS: memoryBucket(), BANDWIDTH_USAGE: dataset() }
+    const [message] = await buildFilesBandwidthMessages('f.log.gz', [logLine()])
+    expect(await replayFilesBandwidthChunk(env as any, message!, { id: 'm', attempt: 1 })).toMatchObject({ written: 1, duplicate: false })
+    // Same message id, next attempt (the ack was lost): its own earlier claim is a duplicate too.
+    expect(await replayFilesBandwidthChunk(env as any, message!, { id: 'm', attempt: 2 })).toEqual({ written: 0, duplicate: true })
     expect(env.BANDWIDTH_USAGE.writeDataPoint).toHaveBeenCalledOnce()
   })
 
-  it('owns a claim whose put response was lost when the re-read shows its token', async () => {
+  it('owns a claim whose put response was lost when the re-read shows its token, once', async () => {
     const bucket = memoryBucket()
-    const realPut = bucket.put.getMockImplementation()!
-    bucket.put.mockImplementationOnce(async (key: string, value: string, options?: { onlyIf?: Headers }) => {
-      await realPut(key, value, options)
-      throw new Error('connection reset')
-    })
+    lostPutResponse(bucket)
     const env = { FILES_BANDWIDTH_LOGS: bucket, BANDWIDTH_USAGE: dataset() }
     const [message] = await buildFilesBandwidthMessages('f.log.gz', [logLine()])
     expect(await replayFilesBandwidthChunk(env as any, message!, { id: 'm', attempt: 1 })).toMatchObject({ written: 1, duplicate: false })
+    expect(await replayFilesBandwidthChunk(env as any, message!, { id: 'm', attempt: 2 })).toEqual({ written: 0, duplicate: true })
     expect(env.BANDWIDTH_USAGE.writeDataPoint).toHaveBeenCalledOnce()
   })
 
-  it('does not let another message finish a pending claim', async () => {
+  it('treats a claim held by another delivery as a duplicate after a lost put response', async () => {
+    const bucket = memoryBucket()
+    const [message] = await buildFilesBandwidthMessages('f.log.gz', [logLine()])
+    const claim = `${FILES_BANDWIDTH_DONE_PREFIX}${message!.filesBandwidth.claim}`
+    // Another delivery creates the claim between our head and our put; our put response is lost.
+    bucket.put.mockImplementationOnce(async () => {
+      bucket.objects.set(claim, 'other|1|token')
+      throw new Error('connection reset')
+    })
+    const env = { FILES_BANDWIDTH_LOGS: bucket, BANDWIDTH_USAGE: dataset() }
+    expect(await replayFilesBandwidthChunk(env as any, message!, { id: 'm', attempt: 1 })).toEqual({ written: 0, duplicate: true })
+    expect(env.BANDWIDTH_USAGE.writeDataPoint).not.toHaveBeenCalled()
+  })
+
+  it('never writes for an existing claim of another message or attempt', async () => {
     const bucket = memoryBucket()
     const env = { FILES_BANDWIDTH_LOGS: bucket, BANDWIDTH_USAGE: dataset() }
     const [message] = await buildFilesBandwidthMessages('f.log.gz', [logLine()])
-    bucket.objects.set(`${FILES_BANDWIDTH_DONE_PREFIX}${message!.filesBandwidth.claim}`, 'pending|other|1')
+    for (const value of ['other|1|token', 'm|1|token', 'pending|m|1', ''])
+      bucket.objects.set(`${FILES_BANDWIDTH_DONE_PREFIX}${message!.filesBandwidth.claim}`, value)
     expect(await replayFilesBandwidthChunk(env as any, message!, { id: 'm', attempt: 2 })).toEqual({ written: 0, duplicate: true })
+    expect(env.BANDWIDTH_USAGE.writeDataPoint).not.toHaveBeenCalled()
   })
 
   it('reads base64 TUS upload IDs like the files worker', () => {
@@ -309,9 +349,91 @@ describe('files bandwidth replay idempotency', () => {
 
   it('never reads its own claims and progress objects as logs', async () => {
     const bucket = memoryBucket({ [`${FILES_BANDWIDTH_DONE_PREFIX}abc`]: '' })
-    const env = { FILES_BANDWIDTH_LOGS: bucket, FILES_BANDWIDTH_REPLAY: memoryQueue() }
+    const env = { ...CUTOVER_ENV, FILES_BANDWIDTH_LOGS: bucket, FILES_BANDWIDTH_REPLAY: memoryQueue() }
     expect(await enqueueFilesBandwidthFile(env as any, `${FILES_BANDWIDTH_DONE_PREFIX}abc`)).toEqual({ skipped: true })
     expect(bucket.objects.has(`${FILES_BANDWIDTH_DONE_PREFIX}abc`)).toBe(true)
+  })
+})
+
+describe('files bandwidth event time', () => {
+  it('reads EdgeStartTimestamp in unixnano, as a number or a string', () => {
+    expect(edgeStartMs(1764115200123e6)).toBe(1764115200123)
+    expect(edgeStartMs('1764115200123456789')).toBe(1764115200123)
+    expect(edgeStartMs(undefined)).toBeNull()
+    expect(edgeStartMs('soon')).toBeNull()
+    expect(parseFilesBandwidthLine(logLine({ EdgeStartTimestamp: undefined }))).toBeNull()
+  })
+
+  it('sums per UTC hour, so a file spanning midnight keeps each day apart', async () => {
+    const beforeMidnight = (EVENT_HOUR - 1) * 1e9
+    const afterMidnight = (EVENT_HOUR + 1) * 1e9
+    const aggregates = await aggregateFilesBandwidth([
+      logLine({ RayID: 'r1', EdgeStartTimestamp: beforeMidnight, EdgeResponseBodyBytes: 10 }),
+      logLine({ RayID: 'r2', EdgeStartTimestamp: afterMidnight, EdgeResponseBodyBytes: 20 }),
+      logLine({ RayID: 'r3', EdgeStartTimestamp: afterMidnight + 60e9, EdgeResponseBodyBytes: 30 }),
+    ])
+    expect(aggregates.map(aggregate => aggregate.entry)).toEqual([
+      ['com.demo.app', DEVICE, 10, EVENT_HOUR - 3600],
+      ['com.demo.app', DEVICE, 50, EVENT_HOUR],
+    ])
+  })
+
+  it('writes the event hour, not the replay time, as double2', async () => {
+    const env = { FILES_BANDWIDTH_LOGS: memoryBucket(), BANDWIDTH_USAGE: dataset() }
+    const [message] = await buildFilesBandwidthMessages('f.log.gz', [logLine({ EdgeStartTimestamp: (EVENT_HOUR + 1800) * 1e9 })])
+    await replayFilesBandwidthChunk(env as any, message!)
+    expect(env.BANDWIDTH_USAGE.writeDataPoint).toHaveBeenCalledWith({ blobs: [DEVICE], doubles: [1000, EVENT_HOUR], indexes: ['com.demo.app'] })
+    // An entry without an event hour (an old message shape) is never written.
+    const legacy = { filesBandwidth: { ...message!.filesBandwidth, claim: 'a'.repeat(64), entries: [['com.demo.app', DEVICE, 1000]] } }
+    expect(await replayFilesBandwidthChunk(env as any, legacy as any)).toMatchObject({ written: 0, invalid: 1 })
+  })
+})
+
+describe('files bandwidth cutover', () => {
+  const cutoverMs = (EVENT_HOUR + 600) * 1000
+
+  it('counts only the lines at or after the cutover, and nothing without one', () => {
+    const stats = emptyFilesBandwidthReadStats()
+    expect(parseAtCutover(logLine({ EdgeStartTimestamp: (EVENT_HOUR + 599) * 1e9 }), stats, { cutoverMs })).toBeNull()
+    expect(parseAtCutover(logLine({ EdgeStartTimestamp: (EVENT_HOUR + 600) * 1e9 }), stats, { cutoverMs })).toMatchObject({ bytes: 1000 })
+    expect(parseAtCutover(logLine(), stats, { cutoverMs: null })).toBeNull()
+    expect(stats.beforeCutover).toBe(2)
+  })
+
+  it('leaves the files alone without a cutover on the plugin worker', async () => {
+    const bucket = memoryBucket({ 'a.log': logLine() })
+    const queue = memoryQueue()
+    expect(await enqueueFilesBandwidthFile({ FILES_BANDWIDTH_LOGS: bucket, FILES_BANDWIDTH_REPLAY: queue } as any, 'a.log')).toEqual({ disabled: true })
+    expect(bucket.get).not.toHaveBeenCalled()
+    expect(queue.sent).toHaveLength(0)
+  })
+
+  it('puts every download in exactly one source', async () => {
+    const { parseFilesBandwidthCutover, requestCountsFileBandwidth } = await import('../supabase/functions/_backend/plugin_runtime/utils/filesBandwidthCutover.ts')
+    const instant = parseFilesBandwidthCutover(String(cutoverMs / 1000))
+    expect(instant).toBe(cutoverMs)
+    expect(parseFilesBandwidthCutover(new Date(cutoverMs).toISOString())).toBe(cutoverMs)
+    // The handler's clock is never before the request's edge start.
+    for (const offsetMs of [-60_000, -1, 0, 1, 60_000]) {
+      const edgeStartMs = cutoverMs + offsetMs
+      for (const handlerLagMs of [0, 5]) {
+        const byRequest = requestCountsFileBandwidth(instant, edgeStartMs + handlerLagMs)
+        const byReplay = parseAtCutover(logLine({ EdgeStartTimestamp: edgeStartMs * 1e6 }), undefined, { cutoverMs: instant }) !== null
+        expect(byRequest && byReplay).toBe(false)
+        if (handlerLagMs === 0)
+          expect(byRequest || byReplay).toBe(true)
+      }
+    }
+  })
+
+  it('parses ISO with a time zone or unix seconds, and nothing else', async () => {
+    const { parseFilesBandwidthCutover, requestCountsFileBandwidth } = await import('../supabase/functions/_backend/plugin_runtime/utils/filesBandwidthCutover.ts')
+    expect(parseFilesBandwidthCutover('2026-12-01T00:00:00Z')).toBe(Date.UTC(2026, 11, 1))
+    expect(parseFilesBandwidthCutover('2026-12-01T01:00:00+01:00')).toBe(Date.UTC(2026, 11, 1))
+    expect(parseFilesBandwidthCutover(' 1764547200 ')).toBe(1764547200_000)
+    for (const value of ['', undefined, null, '2026-12-01', '2026-12-01T00:00:00', 'tomorrow', '0', '-5'])
+      expect(parseFilesBandwidthCutover(value as string)).toBeNull()
+    expect(requestCountsFileBandwidth(null, Date.now())).toBe(true)
   })
 })
 
@@ -319,7 +441,7 @@ describe('plugin worker files bandwidth queues', () => {
   it('handles them in the queue invocation, without the placed relay', async () => {
     const fetch = vi.fn()
     const bucket = memoryBucket()
-    const env = { PLACED_SELF: { fetch }, API_SECRET: 's', FILES_BANDWIDTH_LOGS: bucket, FILES_BANDWIDTH_REPLAY: memoryQueue(), BANDWIDTH_USAGE: dataset() }
+    const env = { PLACED_SELF: { fetch }, API_SECRET: 's', ...CUTOVER_ENV, FILES_BANDWIDTH_LOGS: bucket, FILES_BANDWIDTH_REPLAY: memoryQueue(), BANDWIDTH_USAGE: dataset() }
     const [chunk] = await buildFilesBandwidthMessages('f.log.gz', [logLine()])
     const messages = [{ id: 'm0', body: chunk, ack: vi.fn(), retry: vi.fn() }]
     vi.spyOn(console, 'log').mockImplementation(() => undefined)

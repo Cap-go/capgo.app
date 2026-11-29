@@ -21,6 +21,7 @@ import { getAppPlanStatePg, getUserIdFromApikey, withFreshPgRetry } from '../uti
 import { isIPRateLimited, recordFailedAuth } from '../utils/rate_limit.ts'
 import { buildRateLimitInfo, onPremiseAppResponse } from '../utils/rateLimitInfo.ts'
 import { checkPermissionPgFreshRetry } from '../utils/rbac.ts'
+import { FILES_BANDWIDTH_LOGPUSH_FROM, parseFilesBandwidthCutover, requestCountsFileBandwidth } from '../plugin_runtime/utils/filesBandwidthCutover.ts'
 import { createStatsBandwidth } from '../utils/stats.ts'
 import { backgroundTask, getEnv } from '../utils/utils.ts'
 import { buildFileReadCacheRequest, deletionEvidenceAllowsRestore, getFileReadCache, isAttachmentVersionDeleted } from './file_read_cache.ts'
@@ -371,23 +372,14 @@ function getAppIdFromAttachmentPath(r2Path: string | null | undefined): string |
 }
 
 /**
- * Who counts file download bandwidth, from FILES_BANDWIDTH_SOURCE:
- * - `logpush`: the zone's Logpush job (plugin_runtime/utils/filesBandwidthReplay.ts),
- *   so this handler writes nothing. It sees about 0.7% of reads: the Workers
- *   cache answers the rest before it runs.
- * - `request`: this handler, on the reads it serves (the previous behavior).
- * Unset: `logpush` on Cloudflare Workers, `request` elsewhere (Supabase
- * functions and self-hosted installs have no Logpush). The deployed files
- * worker envs pin `request` until the Logpush job runs; see
- * docs/files-bandwidth-logpush.md for the cutover.
+ * This handler counts a read only before the shared Logpush cutover instant
+ * (FILES_BANDWIDTH_LOGPUSH_FROM, plugin_runtime/utils/filesBandwidthCutover.ts);
+ * from then on the zone's Logpush job counts it. Unset: this handler counts
+ * every read it serves (about 0.7% of them on Cloudflare: the Workers cache
+ * answers the rest before it runs). See docs/files-bandwidth-logpush.md.
  */
-export function countsFileBandwidthInRequest(c: Context) {
-  const source = getEnv(c, 'FILES_BANDWIDTH_SOURCE').trim().toLowerCase()
-  if (source === 'request')
-    return true
-  if (source === 'logpush')
-    return false
-  return getRuntimeKey() !== 'workerd'
+export function countsFileBandwidthInRequest(c: Context, nowMs = Date.now()) {
+  return requestCountsFileBandwidth(parseFilesBandwidthCutover(getEnv(c, FILES_BANDWIDTH_LOGPUSH_FROM)), nowMs)
 }
 
 async function saveBandwidthUsage(c: Context, fileSize: number | null | undefined) {
