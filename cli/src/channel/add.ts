@@ -83,18 +83,26 @@ export async function addChannelInternal(channelId: string, appId: string, optio
   // INSERT RLS remain authoritative, so a key without app.create_channel is denied.
   const preflight = await checkAppExistsAndHasPermissionOrgErr(client, options.apikey, appId, 'app.create_channel', silent)
 
-  // --default creates a public channel, which the backend only allows with
-  // app.update_settings (Write/Developer keys hold app.create_channel without it).
-  // Check it up front so the key owner gets the missing permission, not a bare
-  // cannot_access_app after the request.
+  // --default creates or flips a channel to public, which the backend only
+  // allows with app.update_settings (Write/Developer keys hold
+  // app.create_channel without it). Check it up front when the channel is
+  // missing or still private so the key owner gets the missing permission,
+  // not a bare cannot_access_app. POST /channel is an upsert and skips that
+  // guard when the channel is already public, so match that boundary. If
+  // this key cannot read the channel, skip the preflight and let the
+  // backend name the permission.
   if (options.default) {
-    try {
-      await checkAppExistsAndHasPermissionOrgErr(client, options.apikey, appId, 'app.update_settings', silent, true)
-    }
-    catch (error) {
-      if (!silent && error instanceof CliUserError)
-        log.warn('--default makes the channel public for every device, so it needs app.update_settings. Use an admin or all-access key, or create the channel without --default.')
-      throw error
+    const existing = await findChannel(client, appId, channelId)
+    const alreadyPublic = !existing.error && existing.data?.public === true
+    if (!existing.error && !alreadyPublic) {
+      try {
+        await checkAppExistsAndHasPermissionOrgErr(client, options.apikey, appId, 'app.update_settings', silent, true)
+      }
+      catch (error) {
+        if (!silent && error instanceof CliUserError)
+          log.warn('--default makes the channel public for every device, so it needs app.update_settings. Use an admin or all-access key, or create the channel without --default.')
+        throw error
+      }
     }
   }
 

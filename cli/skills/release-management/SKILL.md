@@ -201,7 +201,7 @@ Use this skill for OTA update workflows in Capgo Cloud.
 - Key options:
   - `-d, --default`
   - `--self-assign`
-- `--default` makes the channel public for every device. It requires `app.update_settings`, which comes with an admin or all-access key. A Write or Developer key can create a private channel but not a default one. If the key lacks that permission, use an admin key or omit `--default`. Creating a channel still requires `app.create_channel`.
+- `--default` makes the channel public for every device. Creating a new default channel, or flipping a private one to public, requires `app.update_settings`, which comes with an admin or all-access key. A Write or Developer key can create a private channel, or rerun `channel add --default` on a channel that is already public, but cannot make a new default. If the key lacks that permission, use an admin key or omit `--default`. Creating a channel still requires `app.create_channel`.
 
 ### `channel list [appId]`
 
