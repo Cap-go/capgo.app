@@ -11,6 +11,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import process from 'node:process'
 import { Client } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
@@ -48,10 +49,24 @@ const second = makeApp('second-app', 'com.example.second')
 
 const bundlePath = join(process.cwd(), 'dist', 'index.js')
 
+// capgo_doctor compares installed versions with npm `latest`, including this
+// workspace's own @capgo/cli. Between a release commit and its approved npm
+// publish they differ, and doctor fails as "not up to date". This test is about
+// project resolution, so registry lookups return "not found" (no comparison).
+const registryStub = join(tmp, 'no-npm-registry.mjs')
+writeFileSync(registryStub, `const realFetch = globalThis.fetch
+globalThis.fetch = (input, init) => {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+  if (url.startsWith('https://registry.npmjs.org/'))
+    return Promise.resolve(new Response('{}', { status: 404 }))
+  return realFetch(input, init)
+}
+`)
+
 async function withServer(fn) {
   const transport = new StdioClientTransport({
     command: 'node',
-    args: [bundlePath, 'mcp'],
+    args: ['--import', pathToFileURL(registryStub).href, bundlePath, 'mcp'],
     cwd: spawnDir,
     env: { ...process.env, CAPGO_DISABLE_TELEMETRY: '1' },
     stderr: 'pipe',
