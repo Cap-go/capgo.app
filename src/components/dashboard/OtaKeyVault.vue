@@ -60,6 +60,14 @@ async function loadStatus() {
     status.value = data
 }
 
+/** Keep the newer key already shown: drop in-flight reads and remember its revision. */
+function keepShownStatus(shown: VaultStatus) {
+  statusVersion++
+  knownAt = Date.now()
+  knownDeleted = false
+  knownRevision = Math.max(knownRevision, shown.revision ?? 0)
+}
+
 function setStatus(value: VaultStatus) {
   statusVersion++
   knownAt = Date.now()
@@ -88,6 +96,7 @@ async function refreshAfterFailure(error: unknown, sentRevision: number | undefi
   const shown = status.value
   const shownIsNewer = shown?.configured && (shown.revision ?? 0) > (current?.configured ? (current.revision ?? 0) : (sentRevision ?? 0))
   if (current && shownIsNewer) {
+    keepShownStatus(shown)
     feedback.value = 'ota-key-vault-conflict'
     return
   }
@@ -145,7 +154,9 @@ async function save(event: SubmitEvent) {
     // A read may already show a newer key stored by another client: keep it.
     const shown = status.value
     const shownIsNewer = shown?.configured && data?.configured && (shown.revision ?? 0) > (data.revision ?? 0)
-    if (data && !shownIsNewer)
+    if (shownIsNewer)
+      keepShownStatus(shown)
+    else if (data)
       setStatus(data)
     form.reset()
     secret.value = ''
@@ -176,10 +187,16 @@ async function remove() {
             await refreshAfterFailure(error, sentRevision, 'ota-key-vault-delete-failed')
             return
           }
+          feedback.value = 'ota-key-vault-deleted'
+          // Another client may already have stored a newer key that a read is showing: keep it.
+          const shown = status.value
+          if (shown?.configured && (shown.revision ?? 0) > (sentRevision ?? 0)) {
+            keepShownStatus(shown)
+            return
+          }
           if (sentRevision)
             knownRevision = Math.max(knownRevision, sentRevision)
           setStatus({ configured: false })
-          feedback.value = 'ota-key-vault-deleted'
         },
       },
     ],
