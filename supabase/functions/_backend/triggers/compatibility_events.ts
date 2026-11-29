@@ -10,8 +10,6 @@ import { compareNativePackages, summarizeBundleCompatibility } from '../utils/bu
  * rows the handler should upsert / resolve. All I/O (loading `native_packages`,
  * upserting, auto-resolving) stays in `on_channel_update.ts` so this module is
  * trivially unit-testable.
- *
- * Source of truth: docs/superpowers/specs/2026-06-03-compatibility-events-design.md
  */
 
 type ChannelRow = Database['public']['Tables']['channels']['Row']

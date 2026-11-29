@@ -1487,7 +1487,6 @@ When changing either workflow or the helpers below, preserve this contract:
 - Failed production deployments recover with GitHub **Re-run all jobs**, not
   **Re-run failed jobs**. Full reruns re-resolve the newest stable or alpha Capgo
   tag through `scripts/resolve-deploy-tag.ts` and deploy that immutable target.
-- Design reference: `docs/superpowers/specs/2026-09-09-reliable-release-retries-design.md`
 
 ## Frontend security operations
 
