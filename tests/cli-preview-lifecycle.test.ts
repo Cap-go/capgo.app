@@ -241,7 +241,7 @@ describe('cli app preview lifecycle', () => {
     await expect(addChannelInternal(DEFAULT_CHANNEL_NAME, APPNAME, {
       ...cliOptions,
       default: true,
-    }, true)).rejects.toThrow('Cannot create channel')
+    }, true)).rejects.toThrow('app.update_settings')
 
     const publicChannelResponse = await fetch(`${BASE_URL}/channel`, {
       method: 'POST',
@@ -256,7 +256,7 @@ describe('cli app preview lifecycle', () => {
       }),
     })
     expect(publicChannelResponse.status).toBe(400)
-    await expect(publicChannelResponse.json()).resolves.toMatchObject({ error: 'cannot_access_app' })
+    await expect(publicChannelResponse.json()).resolves.toMatchObject({ error: 'cannot_access_app', required_permission: 'app.update_settings' })
 
     const blockedPublicChannels = await executeSQL(
       `SELECT COUNT(*)::integer AS count
