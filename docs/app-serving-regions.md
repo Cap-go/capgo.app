@@ -224,7 +224,12 @@ subrequest, and no receipt is signed per request.
   document it just read and validates that put the same way (two rounds at
   most). A failed overwrite, a failed re-read or a copy that keeps being
   overtaken is deleted, with two retries; a delete that still fails is
-  logged. The 24-hour TTL is only a backstop for a lost purge. A request
+  logged. The 24-hour TTL is the backstop for two failures: a lost purge,
+  and a stale refill that lands after the final purge when its re-read or
+  overwrite and all three deletes in that data center fail. That second case
+  is an accepted risk (it needs Cache API writes failing repeatedly in one
+  data center right after a publication); the logged error is the signal to
+  purge the app again by hand. A request
   served from the copy between its put and the re-read sees the policy that
   was current when it was read from R2: the same staleness as any request
   already in flight when a publication lands, which this design accepts
@@ -267,7 +272,9 @@ subrequest, and no receipt is signed per request.
 
 There is no per-request linearization point any more. A tightening takes
 effect in a data center once its purge lands (normally seconds, bounded by the
-re-purge ladder, and by the 24-hour backstop only if every purge is lost).
+re-purge ladder, and by the 24-hour backstop only if every purge is lost, or
+if a stale refill landed after the last purge and every overwrite and delete
+of it failed; see above).
 Requests admitted before that may complete; this does not revoke an in-flight
 request or a previously issued direct storage URL. No new Worker-to-Worker
 data forwarder is introduced. Legacy server-side channel storage that
@@ -321,12 +328,12 @@ no deployment, provider mutation or automatic production activation.
    - the `capgo.app` plugin, files and API hosts of prod, preprod and dev
      (`plugin*.capgo.app`, `api*.capgo.app`, and every regional plugin host);
    - any other snippet or custom-domain zone in service.
-   Also check that a `CF_CACHE_PURGE_ZONE_IDS` override, if set, lists every one
-   of those zones (it replaces the derived zone list), and that the purge
-   token (`CF_CACHE_PURGE_TOKEN`, else `CF_ANALYTICS_TOKEN`) has Cache
-   Purge access to the `usecapgo.com` zone as well as `capgo.app`.
-   `activate_serving_policy_publication` refuses activation unless the
-   verification JSON acknowledges `"purge_zones": true`.
+     Also check that a `CF_CACHE_PURGE_ZONE_IDS` override, if set, lists every one
+     of those zones (it replaces the derived zone list), and that the purge
+     token (`CF_CACHE_PURGE_TOKEN`, else `CF_ANALYTICS_TOKEN`) has Cache
+     Purge access to the `usecapgo.com` zone as well as `capgo.app`.
+     `activate_serving_policy_publication` refuses activation unless the
+     verification JSON acknowledges `"purge_zones": true`.
 3. Set CAPGO_SERVING_REGIONS_READER_EPOCH in private.settings to a new immutable
    deployment identifier. Export only that name/value row, never secrets. Run
    bun scripts/prepare-serving-region-rollout.ts /absolute/reader-epoch.json.
@@ -370,13 +377,13 @@ variable. No propagation deadline is promised during provider failure.
 
 Once activated, a steady-state request costs:
 
-| Path | Before (per-request design) | Now |
-| --- | --- | --- |
-| Snippet, any app | +1 billed Worker request (`/serving_policy` on plugin.eu) and an EU round trip, uncacheable 15s receipt | 0 extra subrequests: the policy rides in the edge entry the snippet already reads |
-| Snippet, deselected device of a restricted app | policy request, then 403 | 403 from the edge entry, no Worker request |
-| Plugin Worker | 1 R2 read (100 ms bound) per request | 1 local Cache API lookup; R2 only on a data-center miss after a purge |
-| File download (each file) | 1 R2 read per file; a 5k-file delta needs at least 5k reads | 0 reads: local HMAC verification, memoized per isolate |
-| `/updates` with a delta | n/a | 1 HMAC per answer |
+| Path                                           | Before (per-request design)                                                                             | Now                                                                               |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Snippet, any app                               | +1 billed Worker request (`/serving_policy` on plugin.eu) and an EU round trip, uncacheable 15s receipt | 0 extra subrequests: the policy rides in the edge entry the snippet already reads |
+| Snippet, deselected device of a restricted app | policy request, then 403                                                                                | 403 from the edge entry, no Worker request                                        |
+| Plugin Worker                                  | 1 R2 read (100 ms bound) per request                                                                    | 1 local Cache API lookup; R2 only on a data-center miss after a purge             |
+| File download (each file)                      | 1 R2 read per file; a 5k-file delta needs at least 5k reads                                             | 0 reads: local HMAC verification, memoized per isolate                            |
+| `/updates` with a delta                        | n/a                                                                                                     | 1 HMAC per answer                                                                 |
 
 The snippet's policy entry costs one Cache API write per edge key and data
 center after a purge, and only for restricted apps. Publications purge only
