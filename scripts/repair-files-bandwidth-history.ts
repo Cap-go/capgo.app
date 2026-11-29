@@ -556,22 +556,44 @@ async function readDays(db: pg.Client, table: 'daily_bandwidth' | 'daily_bandwid
   return { values, exists: true }
 }
 
+/**
+ * One apply batch, inside the caller's transaction. It first locks the owner
+ * rows of the batch's apps (FOR SHARE), so a concurrent delete_old_deleted_apps
+ * waits for the commit and then purges these rows too. It then inserts only
+ * the rows whose app still has an owner in public.apps or public.deleted_apps,
+ * in one INSERT ... SELECT. A row for an app purged before the apply is skipped
+ * and reported, never left behind unpurgeable.
+ */
+export async function applyRepairBatch(client: Pick<pg.Client, 'query'>, changes: Pick<RepairRow, 'app_id' | 'date' | 'reconstructed'>[]) {
+  const appIds = [...new Set(changes.map(row => row.app_id))]
+  await client.query('SELECT 1 FROM public.apps WHERE app_id = ANY($1::varchar[]) FOR SHARE', [appIds])
+  await client.query('SELECT 1 FROM public.deleted_apps WHERE app_id = ANY($1::varchar[]) FOR SHARE', [appIds])
+  const batch = JSON.stringify(changes.map(row => ({ app_id: row.app_id, date: row.date, total: row.reconstructed })))
+  // Display only: daily_bandwidth (billing) is never written. A lower reconstruction keeps the earlier value.
+  const { rows: written } = await client.query<{ app_id: string, date: string }>(
+    `INSERT INTO public.daily_bandwidth_adjustment (app_id, owner_org, date, repaired_bandwidth, source)
+     SELECT r.app_id, owners.owner_org, r.date, r.total, $2 FROM pg_catalog.jsonb_to_recordset($1::jsonb) AS r(app_id varchar, date date, total bigint)
+     JOIN (${CURRENT_OWNERS_SQL}) AS owners ON owners.app_id = r.app_id
+     ON CONFLICT (app_id, owner_org, date) DO UPDATE SET repaired_bandwidth = GREATEST(public.daily_bandwidth_adjustment.repaired_bandwidth, EXCLUDED.repaired_bandwidth), source = EXCLUDED.source, created_at = now()
+     RETURNING app_id, date::text AS date`,
+    [batch, SOURCE],
+  )
+  const done = new Set(written.map(row => `${row.app_id}|${row.date}`))
+  const skipped = changes.filter(row => !done.has(`${row.app_id}|${row.date}`)).map(row => ({ app_id: row.app_id, date: row.date }))
+  return { written: written.length, skipped }
+}
+
 async function applyRepair(client: pg.Client, rows: RepairRow[]) {
   const changes = rowsToWrite(rows)
+  let written = 0
+  const skipped: { app_id: string, date: string }[] = []
   try {
     await client.query('BEGIN')
     await client.query(`SET LOCAL statement_timeout = '60s'`)
     for (let index = 0; index < changes.length; index += 1000) {
-      const batch = JSON.stringify(changes.slice(index, index + 1000).map(row => ({ app_id: row.app_id, date: row.date, total: row.reconstructed })))
-      // Display only: daily_bandwidth (billing) is never written. A lower reconstruction keeps the earlier value.
-      // Stored for the app's owner at apply time; an app with no owner row at all is skipped.
-      await client.query(
-        `INSERT INTO public.daily_bandwidth_adjustment (app_id, owner_org, date, repaired_bandwidth, source)
-         SELECT r.app_id, owners.owner_org, r.date, r.total, $2 FROM pg_catalog.jsonb_to_recordset($1::jsonb) AS r(app_id varchar, date date, total bigint)
-         JOIN (${CURRENT_OWNERS_SQL}) AS owners ON owners.app_id = r.app_id
-         ON CONFLICT (app_id, owner_org, date) DO UPDATE SET repaired_bandwidth = GREATEST(public.daily_bandwidth_adjustment.repaired_bandwidth, EXCLUDED.repaired_bandwidth), source = EXCLUDED.source, created_at = now()`,
-        [batch, SOURCE],
-      )
+      const result = await applyRepairBatch(client, changes.slice(index, index + 1000))
+      written += result.written
+      skipped.push(...result.skipped)
     }
     // Charts read a per-org cache built without the repair: drop it for the orgs of these apps.
     await client.query(
@@ -586,7 +608,12 @@ async function applyRepair(client: pg.Client, rows: RepairRow[]) {
     await client.query('ROLLBACK').catch(() => undefined)
     throw error
   }
-  return changes.length
+  if (skipped.length > 0) {
+    // App IDs stay in the local report only; the console shows counts.
+    await writeFile(`${OUTPUT_DIR}/files_bandwidth_repair_skipped.json`, `${JSON.stringify(skipped, null, 2)}\n`)
+    console.log(`Skipped ${skipped.length} app days of ${new Set(skipped.map(row => row.app_id)).size} apps with no owner left (purged): ${OUTPUT_DIR}/files_bandwidth_repair_skipped.json`)
+  }
+  return written
 }
 
 async function main() {
@@ -610,6 +637,12 @@ async function main() {
   await db.query(`SET LOCAL lock_timeout = '1s'`)
   try {
     console.log(`${apply ? 'Apply' : 'Dry run'}: ${from} to ${to} (exclusive). Unrecoverable: ${AFFECTED_FROM} to ${oldest} (zone analytics retention).`)
+    if (onlyApp) {
+      // --app-id must name an app the repair can store rows for: live, or still in deleted_apps.
+      const { rows: owner } = await db.query(`SELECT 1 FROM (${CURRENT_OWNERS_SQL}) AS owners WHERE owners.app_id = $1`, [onlyApp])
+      if (owner.length === 0)
+        throw new Error('--app-id names no app in public.apps or public.deleted_apps')
+    }
     const known = onlyApp ? [onlyApp] : await readCandidateApps(db, from, to)
     // Patterns match each app ID exactly (escapeLike), so --app-id cannot pull in another app's reads.
     const apps = known.filter(isQueryableAppId)

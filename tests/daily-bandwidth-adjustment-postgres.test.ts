@@ -2,6 +2,7 @@ import type { PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
 import { afterAll, describe, expect, it } from 'vitest'
+import { applyRepairBatch } from '../scripts/repair-files-bandwidth-history.ts'
 import { upsertDailyBandwidth } from '../supabase/functions/_backend/utils/daily_bandwidth.ts'
 import { getPostgresClient, POSTGRES_URL } from './test-utils.ts'
 
@@ -102,12 +103,38 @@ describe('daily_bandwidth_adjustment (display only)', () => {
 
       // A deletes the app; within the 35-day retention org B recreates the same app_id.
       await client.query('DELETE FROM public.apps WHERE app_id = $1', [appId])
-      await client.query(`INSERT INTO public.deleted_apps (app_id, owner_org, deleted_at) SELECT $1, $2, now() WHERE NOT EXISTS (SELECT 1 FROM public.deleted_apps WHERE app_id = $1 AND owner_org = $2)`, [appId, orgA])
+      await client.query(`INSERT INTO public.deleted_apps (app_id, owner_org, deleted_at) SELECT $1::varchar, $2::uuid, now() WHERE NOT EXISTS (SELECT 1 FROM public.deleted_apps WHERE app_id = $1::varchar AND owner_org = $2::uuid)`, [appId, orgA])
       await createOrgAndApp(client, orgB, appId)
 
       // B's dashboard never shows A's repair; A still sees its own history of the deleted app.
       expect(await displayedBandwidth(client, orgB, appId)).toBe(0)
       expect(await displayedBandwidth(client, orgA, appId)).toBe(900)
+    }
+    finally {
+      await client.query('ROLLBACK')
+      client.release()
+    }
+  })
+
+  it('apply stores rows only for apps that still have an owner, and reports the rest', async () => {
+    const client = await (await getPostgresClient()).connect()
+    const orgId = randomUUID()
+    const appId = `com.test.bandwidth.repair.apply.${randomUUID()}`
+    const ghostId = `com.test.bandwidth.repair.ghost.${randomUUID()}`
+    try {
+      await client.query('BEGIN')
+      await createOrgAndApp(client, orgId, appId)
+      const result = await applyRepairBatch(client, [
+        { app_id: appId, date: DAY, reconstructed: 900 },
+        // Purged before the apply: no apps or deleted_apps row.
+        { app_id: ghostId, date: DAY, reconstructed: 500 },
+      ])
+      expect(result).toEqual({ written: 1, skipped: [{ app_id: ghostId, date: DAY }] })
+      const { rows } = await client.query<{ app_id: string, owner_org: string }>('SELECT app_id, owner_org FROM public.daily_bandwidth_adjustment WHERE app_id = ANY($1::varchar[])', [[appId, ghostId]])
+      expect(rows).toEqual([{ app_id: appId, owner_org: orgId }])
+      // Reapplying a lower value keeps the larger one.
+      await applyRepairBatch(client, [{ app_id: appId, date: DAY, reconstructed: 100 }])
+      expect(await displayedBandwidth(client, orgId, appId)).toBe(900)
     }
     finally {
       await client.query('ROLLBACK')
