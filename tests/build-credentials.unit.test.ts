@@ -381,3 +381,14 @@ describe('sensitive URL helpers', () => {
       expect(isSecretBodyRoute(url)).toBe(false)
   })
 })
+
+describe('merge with an explicit empty value', () => {
+  it('clears the stored certificate password when a passwordless certificate replaces it', () => {
+    // The console sends P12_PASSWORD: '' with a new certificate whose password field is empty.
+    const stored = { BUILD_CERTIFICATE_BASE64: 'b2xk', P12_PASSWORD: 'old-password' }
+    const incoming = parseCredentialRecord({ BUILD_CERTIFICATE_BASE64: 'bmV3', P12_PASSWORD: '' })
+    const merged = normalizeCredentialValues('ios', { ...stored, ...incoming })
+    expect(merged.BUILD_CERTIFICATE_BASE64).toBe('bmV3')
+    expect(merged).not.toHaveProperty('P12_PASSWORD')
+  })
+})

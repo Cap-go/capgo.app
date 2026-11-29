@@ -55,6 +55,10 @@ async function save(event: SubmitEvent) {
       else if (typeof value === 'string' && value)
         credentials[key] = value
     }))
+    // A new certificate replaces its password too: an empty field means "no password", and the
+    // explicit empty value clears a password stored for the previous certificate (merge mode).
+    if (credentials.BUILD_CERTIFICATE_BASE64 && !credentials.P12_PASSWORD)
+      credentials.P12_PASSWORD = ''
     if (credentials.profile || credentials.profileName || credentials.profileBundleId) {
       const bundleId = credentials.profileBundleId?.trim()
       if (!credentials.profile || !credentials.profileName || !bundleId)
@@ -104,6 +108,7 @@ async function save(event: SubmitEvent) {
           {{ t(label) }}
           <input v-if="type.startsWith('.')" :name="key" type="file" :accept="type" class="d-file-input d-file-input-bordered">
           <input v-else :name="key" :type="type" class="d-input d-input-bordered">
+          <span v-if="key === 'P12_PASSWORD'" class="text-xs text-gray-500 dark:text-gray-400">{{ t('signing-certificate-password-hint') }}</span>
         </label>
         <button type="submit" class="d-btn d-btn-primary justify-self-start">
           {{ t('save') }}

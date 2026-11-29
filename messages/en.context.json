@@ -23,6 +23,7 @@
   "signing-apple-upload-key": "File picker for the Apple private key. Preserve .p8.",
   "signing-certificate": "File picker for an Apple distribution certificate. Preserve .p12.",
   "signing-certificate-password": "Password that unlocks the imported Apple certificate.",
+  "signing-certificate-password-hint": "Hint under the certificate password field: an empty field means the uploaded certificate has no password.",
   "signing-credentials": "Heading for the form that stores native app signing credentials.",
   "signing-key-alias": "Alias identifying a signing key inside an Android keystore.",
   "signing-key-password": "Password for the individual Android signing key.",

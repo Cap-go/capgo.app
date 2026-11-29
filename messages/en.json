@@ -3,6 +3,7 @@
   "signing-apple-issuer-id": "App Store Connect issuer ID",
   "signing-apple-upload-key": "App Store Connect private key (.p8)",
   "signing-play-account": "Google Play service account (.json)",
+  "signing-certificate-password-hint": "Leave empty if the new certificate has no password.",
   "signing-credentials": "Build signing credentials",
   "signing-certificate": "Distribution certificate (.p12)",
   "signing-certificate-password": "Certificate password",
