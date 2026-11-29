@@ -5,6 +5,8 @@ import { normalizeLegacyEncodedManifestFileName } from './manifest_encoding.ts'
 import { quickError } from './hono.ts'
 import { getEnv } from './utils.ts'
 import { servingRegionReaderEpoch } from './servingRegionRollout.js'
+import { issueServingGrant, SERVING_GRANT_QUERY_PARAM } from './servingGrant.ts'
+import { requestServingAdmission } from './servingPolicyAdmission.ts'
 import { s3 } from './s3.ts'
 
 const EXPIRATION_SECONDS = 604800
@@ -65,12 +67,39 @@ function enforcingDownloadBase(c: Context): URL {
   }
 }
 
-function gatedDownloadUrl(c: Context, key: string, query: Record<string, string>, base = enforcingDownloadBase(c)) {
+function gatedDownloadUrl(c: Context, key: string, query: Record<string, string>, grant: string | null, base = enforcingDownloadBase(c)) {
   const url = new URL(base.href)
   url.pathname += key.split('/').map(encodeURIComponent).join('/')
   for (const [name, value] of Object.entries(query))
     url.searchParams.set(name, value)
+  if (grant)
+    url.searchParams.set(SERVING_GRANT_QUERY_PARAM, grant)
   return url.href
+}
+
+const grants = new WeakMap<Request, Promise<string | null>>()
+
+/**
+ * One grant per request: the policy this request was admitted with, signed
+ * for its app, so the files ingress needs no policy read per file. null when
+ * the request was not admitted (no policy to sign) or no key is configured;
+ * the files ingress then checks its cached policy instead.
+ */
+export function servingDownloadGrant(c: Context): Promise<string | null> {
+  if (!servingRegionReaderEpoch)
+    return Promise.resolve(null)
+  let grant = grants.get(c.req.raw)
+  if (!grant) {
+    const admission = requestServingAdmission(c)
+    grant = admission
+      ? issueServingGrant(c, admission.appId, admission.policy).catch((error: unknown) => {
+          cloudlogErr({ requestId: c.get('requestId'), message: 'serving grant unavailable', error })
+          return null
+        })
+      : Promise.resolve(null)
+    grants.set(c.req.raw, grant)
+  }
+  return grant
 }
 
 export interface ManifestEntry {
@@ -89,8 +118,10 @@ export async function getBundleUrl(
   if (!r2_path)
     return null
 
-  if (servingRegionReaderEpoch)
-    return gatedDownloadUrl(c, r2_path, { key: checksum, device_id: deviceId })
+  if (servingRegionReaderEpoch) {
+    const base = enforcingDownloadBase(c)
+    return gatedDownloadUrl(c, r2_path, { key: checksum, device_id: deviceId }, await servingDownloadGrant(c), base)
+  }
 
   if (getRuntimeKey() !== 'workerd') {
     try {
@@ -111,7 +142,8 @@ export async function getBundleUrl(
   return downloadUrl
 }
 
-export function getManifestUrl(c: Context, versionId: number, manifest: { file_name?: string | null, file_hash?: string | null, s3_path?: string | null }[] | null, deviceId: string): ManifestEntry[] {
+/** `grant`: servingDownloadGrant(c), resolved by the caller (enforcing builds). */
+export function getManifestUrl(c: Context, versionId: number, manifest: { file_name?: string | null, file_hash?: string | null, s3_path?: string | null }[] | null, deviceId: string, grant: string | null = null): ManifestEntry[] {
   if (!manifest) {
     return []
   }
@@ -132,7 +164,7 @@ export function getManifestUrl(c: Context, versionId: number, manifest: { file_n
         file_name: normalizeLegacyEncodedManifestFileName(entry.file_name, entry.s3_path),
         file_hash: entry.file_hash,
         download_url: gatedBase
-          ? gatedDownloadUrl(c, entry.s3_path, { key: String(signKey), device_id: deviceId }, gatedBase)
+          ? gatedDownloadUrl(c, entry.s3_path, { key: String(signKey), device_id: deviceId }, grant, gatedBase)
           : `${url.protocol}//${url.host}/${finalPath}/${entry.s3_path}?key=${signKey}&device_id=${deviceId}`,
       }
     }).filter(entry => entry !== null) as ManifestEntry[]

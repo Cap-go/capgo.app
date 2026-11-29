@@ -512,7 +512,8 @@ describe('policy-only publication with payload sync disabled', () => {
     expect(await (await app.request('/', { method: 'POST' }, env)).json()).toEqual({ claims: 1, apps: 0, failed: 1 })
     available = true // periodic tick recovers the durable job after its cooldown
     expect(await (await app.request('/', { method: 'POST' }, env)).json()).toEqual({ claims: 1, apps: 1, failed: 0 })
-    expect(acknowledgements).toEqual([['fixture-policy-lease', false], ['fixture-policy-lease', true]])
+    // The legacy baseline equals what readers assume for a missing document: no purge.
+    expect(acknowledgements).toEqual([['fixture-policy-lease', false, false], ['fixture-policy-lease', true, false]])
     expect(storage.namespace.get).not.toHaveBeenCalled()
     expect(storage.namespace.put).not.toHaveBeenCalled()
     expect(storage.namespace.list).not.toHaveBeenCalled()
@@ -681,7 +682,8 @@ describe('policy publication iteration reservations', () => {
     }
     else {
       expect(result).toEqual({ claims: 1, apps: 1, failed: 0 })
-      expect(acknowledgements).toEqual([['fixture-policy-reservation', true]])
+      // A first restrictive document changes the enforced policy: its caches are purged.
+      expect(acknowledgements).toEqual([['fixture-policy-reservation', true, true]])
       expect(storage.pointers.get).toHaveBeenCalledTimes(6)
       expect(storage.pointers.put).toHaveBeenCalledTimes(5)
       expect(budget.remaining).toBe(0)

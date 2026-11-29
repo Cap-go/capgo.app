@@ -2,7 +2,7 @@ import type { Context } from 'hono'
 import { getRuntimeKey } from 'hono/adapter'
 import { cloudlogErr, serializeError } from './logging.ts'
 
-import { servingCachePartition } from './servingPolicy.ts'
+import { servingCachePartition } from './servingPolicyAdmission.ts'
 
 const CACHE_METHOD = 'GET'
 

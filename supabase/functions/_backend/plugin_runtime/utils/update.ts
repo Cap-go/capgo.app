@@ -16,7 +16,7 @@ import {
 import { getRuntimeKey } from 'hono/adapter'
 import { getAppStatus, setAppStatus } from './appStatus.ts'
 import { mauPlatformForCollection, mauVersionBuildForCollection, parseDeviceDataCollection } from './deviceDataCollection.ts'
-import { getBundleUrl, getManifestUrl } from './downloadUrl.ts'
+import { getBundleUrl, getManifestUrl, servingDownloadGrant } from './downloadUrl.ts'
 import { BRES, simpleError200 } from './hono.ts'
 import { cloudlog } from './logging.ts'
 import { sendNotifOrgCached } from './notifications.ts'
@@ -31,6 +31,7 @@ import { pluginStateQueriesFor } from './pluginStateRegistry.ts'
 import { getClientIP } from './rate_limit.ts'
 import { onPremiseAppResponse } from './rateLimitInfo.ts'
 import { hasServingRegionExclusions } from './servingRegions.ts'
+import { servingRegionReaderEpoch } from './servingRegionRollout.js'
 import { s3 } from './s3.ts'
 import { getSnippetEdgeAnswerBps, getSnippetEdgeReplay, setSnippetUpdatesFill } from './snippetEdgeAnswer.ts'
 import { shouldQueuePluginNotifications } from './supabase_write_guard.ts'
@@ -945,8 +946,11 @@ export async function updateWithPG(
       await sendStatsAndDevice(c, device, [{ action: 'missingBundle', versionName: version.name }])
       return updateError200(c, 'no_bundle', 'Cannot get bundle')
     }
-    if (serveDelta)
-      manifest = getManifestUrl(c, version.id, manifestEntries, device_id)
+    if (serveDelta) {
+      // Enforcing builds sign the already-checked policy once for every file URL.
+      const grant = servingRegionReaderEpoch ? await servingDownloadGrant(c) : null
+      manifest = getManifestUrl(c, version.id, manifestEntries, device_id, grant)
+    }
   }
   const endBundleUrl = performance.now()
   const bundleUrlMs = Math.round(endBundleUrl - startBundleUrl)

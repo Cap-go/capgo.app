@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import plugin from '../cloudflare_workers/plugin/index.ts'
 import { enforceServingPolicy } from '../supabase/functions/_backend/plugin_runtime/utils/servingPolicy.ts'
 
@@ -7,22 +7,10 @@ const rollout = vi.hoisted((): { epoch: string | null } => ({ epoch: 'staging-te
 vi.mock('../supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js', () => ({ get servingRegionReaderEpoch() { return rollout.epoch } }))
 
 const appId = 'com.example.ingress-binding'
-const secret = 'local-ingress-binding-test-secret-32-characters'
-const sharedAddress = '2a06:98c0:3600::103'
-const sharedAddresses = [
-  sharedAddress,
-  '2A06:98C0:3600::103',
-  '2a06:98c0:3600::0103',
-  '2a06:98c0:3600:0::103',
-  '2a06:98c0:3600:0000:0000:0000:0000:0103',
-]
 
-function request(path: string, colo: string, ip: string, receipt?: string) {
-  const headers = new Headers({ 'cf-connecting-ip': ip })
-  if (receipt)
-    headers.set('x-capgo-serving-ingress', receipt)
-  const req = new Request('https://plugin.eu.capgo.app' + path, { headers })
-  Object.defineProperty(req, 'cf', { value: { colo } })
+function request(path: string, colo: string | undefined, headers: Record<string, string> = {}) {
+  const req = new Request('https://plugin.eu.capgo.app' + path, { headers: { 'cf-connecting-ip': '192.0.2.7', ...headers } })
+  Object.defineProperty(req, 'cf', { value: colo ? { colo } : {} })
   return req
 }
 
@@ -35,62 +23,52 @@ function harness() {
     dataAccess()
     return c.json({ status: 'ok' })
   })
-  const env = {
-    ENV_NAME: 'capgo_plugin-eu-prod',
-    SERVING_REGION_SIGNING_KEY: secret,
-    PLUGIN_STATE_POINTERS: { get },
-  }
+  const env = { ENV_NAME: 'capgo_plugin-eu-prod', PLUGIN_STATE_POINTERS: { get } }
   return { app, env, get, dataAccess }
-}
-
-async function signedReceipt(ip: string) {
-  const payload = JSON.stringify({ appId, region: 'NA', ip, expires: Date.now() + 1000 })
-  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
-  const bytes = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload))
-  const signature = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('')
-  return `${encodeURIComponent(payload)}.${signature}`
 }
 
 beforeEach(() => { rollout.epoch = 'staging-test-epoch' })
 afterEach(() => { vi.restoreAllMocks() })
 
-describe('serving ingress receipt bindings', () => {
-  it.each(sharedAddresses)('does not issue a receipt for nonunique address %s', async (ip) => {
+describe('serving ingress attestation', () => {
+  it('answers the status gateway with the published document and no receipt', async () => {
     const { env } = harness()
-    const response = await plugin.fetch(request('/serving_policy/' + appId, 'IAD', ip), env)
-    expect(response.status).toBe(503)
-    expect(await response.json()).toMatchObject({ error: 'serving_policy_unavailable' })
+    const response = await plugin.fetch(request('/serving_policy/' + appId, 'IAD'), env)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    const body = await response.json()
+    expect(body).toEqual({ f: 1, app_id: appId, generation: '1', policy: { regions: ['NA'], mode: 'block' }, active: true, epoch: 'staging-test-epoch' })
   })
 
-  it.each(sharedAddresses)('rejects an already signed nonunique binding %s before app data', async (ip) => {
+  it.each<Record<string, string>>([
+    { 'x-capgo-serving-ingress': 'forged-receipt' },
+    { 'X-Region': 'NA' },
+    { 'cf-ipcountry': 'US' },
+  ])('gives client header %j no ingress authority', async (headers) => {
     const { app, env, dataAccess } = harness()
-    const receipt = await signedReceipt(ip)
-    const response = await app.fetch(request('/', 'CDG', ip, receipt), env)
-    expect(response.status).toBe(503)
+    expect((await app.fetch(request('/', 'CDG', headers), env)).status).toBe(403)
     expect(dataAccess).not.toHaveBeenCalled()
   })
 
-  it.each(['192.0.2.7', '2001:db8::7'])('keeps unique address %s receipts valid across regional routing', async (ip) => {
+  it('binds every request to its own trusted request.cf.colo', async () => {
     const { app, env, dataAccess } = harness()
-    const issued = await plugin.fetch(request('/serving_policy/' + appId, 'IAD', ip), env)
-    expect(issued.status).toBe(200)
-    const body: unknown = await issued.json()
-    assert(body && typeof body === 'object' && 'receipt' in body && typeof body.receipt === 'string')
-    expect((await app.fetch(request('/', 'CDG', ip, body.receipt), env)).status).toBe(200)
+    expect((await app.fetch(request('/', 'CDG'), env)).status).toBe(403)
+    expect((await app.fetch(request('/', 'IAD'), env)).status).toBe(200)
     expect(dataAccess).toHaveBeenCalledOnce()
   })
 
-  it('keeps direct requests without receipts bound to their own ingress', async () => {
+  it('denies an unattested ingress of a restricted app before app data', async () => {
     const { app, env, dataAccess } = harness()
-    expect((await app.fetch(request('/', 'CDG', sharedAddress), env)).status).toBe(403)
-    expect((await app.fetch(request('/', 'IAD', sharedAddress), env)).status).toBe(200)
-    expect(dataAccess).toHaveBeenCalledOnce()
+    const denied = await app.fetch(request('/', undefined), env)
+    expect(denied.status).toBe(403)
+    expect(denied.headers.get('X-Serving-Regions')).toBe('NA')
+    expect(dataAccess).not.toHaveBeenCalled()
   })
 
-  it('keeps the disabled gateway free of policy reads and receipt requirements', async () => {
+  it('keeps the disabled gateway free of policy reads', async () => {
     rollout.epoch = null
     const { env, get } = harness()
-    const response = await plugin.fetch(request('/serving_policy/' + appId, 'IAD', sharedAddress), env)
+    const response = await plugin.fetch(request('/serving_policy/' + appId, 'IAD'), env)
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ app_id: appId, active: false, phase: 'disabled' })
     expect(get).not.toHaveBeenCalled()

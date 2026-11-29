@@ -1,5 +1,5 @@
 import { isRestrictedServingPolicy } from './servingRegions.ts'
-import { requestServingPolicy } from './servingPolicy.ts'
+import { requestServingPolicy } from './servingPolicyAdmission.ts'
 import { quickError } from './hono.ts'
 import type { SQL } from 'drizzle-orm'
 import type { Context } from 'hono'

@@ -1,4 +1,4 @@
-import { servingCachePartition } from './servingPolicy.ts'
+import { servingCachePartition } from './servingPolicyAdmission.ts'
 import type { KVNamespace } from '@cloudflare/workers-types'
 import type { Context } from 'hono'
 import type { PluginStateAppDoc, PluginStateDeviceDoc, PluginStateManifestDoc, PluginStateManifestFallbackDoc, PluginStateVersionDoc } from './pluginStateFormat.ts'

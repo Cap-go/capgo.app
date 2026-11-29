@@ -343,22 +343,34 @@ async function validateServingPolicyActivation(pointers: PointerStore, policy: S
     throw new Error('Serving policy activation requires all ingress gates to be ready')
 }
 
-/** Strong policy CAS is independent of the KV payload writer and its bindings. */
+/** Readers treat a missing document as the legacy all-regions/Route default. */
+function sameServingPolicy(left: ServingPolicy, right: ServingPolicy) {
+  return left.mode === right.mode && left.regions.length === right.regions.length
+    && left.regions.every(region => right.regions.includes(region))
+}
+
+/**
+ * Strong policy CAS is independent of the KV payload writer and its bindings.
+ * Resolves true when the policy readers enforce changed, so the caller
+ * purges the cached copies (ack_serving_policy_sync p_changed).
+ */
 export function createServingPolicyPublisher(pointers: PointerStore, generation: string, budget: PublicationBudget) {
   const reserve = () => reserveProviderOperation(budget)
-  return async (appId: string, regions: unknown, mode: unknown, activeEpoch: string | null = null) => {
+  return async (appId: string, regions: unknown, mode: unknown, activeEpoch: string | null = null): Promise<boolean> => {
     const policy = parseServingPolicy(regions, mode)
     await validateServingPolicyActivation(pointers, policy, activeEpoch, budget)
     const key = servingPolicyKey(appId)
     for (let attempt = 0; attempt < MAX_PUBLICATION_ATTEMPTS; attempt++) {
       reserve()
       const previous = await pointers.get(key)
+      let enforced = parseServingPolicy(undefined, undefined)
       if (previous) {
         const current = parseServingPolicyDocument(await previous.json(), appId)
         if (BigInt(current.generation) >= BigInt(generation))
-          return
+          return false
         if (!activeEpoch && isRestrictedServingPolicy(current.policy))
           throw new Error('Preparation cannot replace an active restrictive policy')
+        enforced = current.policy
       }
       reserve()
       const written = await pointers.put(key, JSON.stringify({ f: 1, app_id: appId, generation, policy }), {
@@ -366,7 +378,7 @@ export function createServingPolicyPublisher(pointers: PointerStore, generation:
         httpMetadata: { contentType: 'application/json' },
       })
       if (written)
-        return
+        return !sameServingPolicy(enforced, policy)
     }
     throw new Error('Serving policy publication contention exceeded 5 attempts')
   }
@@ -1267,16 +1279,17 @@ export async function drainPluginStateSync(c: SyncContext, options: { budgetMs?:
   return result
 }
 
-async function publishClaimedServingPolicy(c: SyncContext, claim: ClaimedServingPolicy, pointers: PointerStore, budget: PublicationBudget, deadline: number) {
+/** True when the enforced policy changed and its cached copies must be purged. */
+async function publishClaimedServingPolicy(c: SyncContext, claim: ClaimedServingPolicy, pointers: PointerStore, budget: PublicationBudget, deadline: number): Promise<boolean> {
   const source = createPluginStateSourceReader(c, deadline, claim.required_commit_at)
   const [row] = await sourceRows<{ serving_regions: unknown, serving_region_mode: unknown }>(source, sql`SELECT serving_regions, serving_region_mode FROM public.apps WHERE app_id = ${claim.app_id}`)
   if (!row)
-    return
+    return false
   const publish = createServingPolicyPublisher(pointers, claim.generation, budget)
   // Initialize a legacy baseline during preparation. Activation starts a
   // separate bounded pass over requested settings; UI remains pending.
   const policy = claim.active_epoch ? parseServingPolicy(row.serving_regions, row.serving_region_mode) : parseServingPolicy(undefined, undefined)
-  await publish(claim.app_id, policy.regions, policy.mode, claim.active_epoch)
+  return publish(claim.app_id, policy.regions, policy.mode, claim.active_epoch)
 }
 
 export async function drainServingPolicies(c: SyncContext, pg: Pg, pointers: PointerStore, budget: PublicationBudget, deadline: number, result: PluginStateDrainResult) {
@@ -1289,9 +1302,10 @@ export async function drainServingPolicies(c: SyncContext, pg: Pg, pointers: Poi
       break
     result.claims++
     let ok = false
+    let changed = false
     let deferred = false
     try {
-      await publishClaimedServingPolicy(c, claim, pointers, budget, deadline)
+      changed = await publishClaimedServingPolicy(c, claim, pointers, budget, deadline)
       ok = true
       result.apps++
     }
@@ -1304,7 +1318,9 @@ export async function drainServingPolicies(c: SyncContext, pg: Pg, pointers: Poi
     if (deferred)
       await mutate(pg, db => db.execute(sql`SELECT public.defer_serving_policy_sync(${claim.token}::uuid)`))
     else
-      await mutate(pg, db => db.execute(sql`SELECT public.ack_serving_policy_sync(${claim.token}::uuid, ${ok})`))
+      // A changed policy queues its edge purge (with re-purges) in the same
+      // transaction that settles the job: cached copies cannot outlive it.
+      await mutate(pg, db => db.execute(sql`SELECT public.ack_serving_policy_sync(${claim.token}::uuid, ${ok}, ${changed})`))
     if (!ok)
       break
   }
