@@ -47,7 +47,8 @@ file read (/files/read/attachments/..., /private/files/read/attachments/...)
   counted twice. Claims expire with the bucket lifecycle (7 days).
 - Event time: Analytics Engine stamps a point when it is written, and the
   replay runs minutes to days after the download. Each point carries the UTC
-  hour of its downloads in `double2` (unix seconds); the handler writes its
+  minute of its downloads in `double2` (unix seconds), so a billing cycle that
+  starts at any second misplaces at most one minute of one device's reads; the handler writes its
   own write time there. `readBandwidthUsageCF` filters and groups on
   `double2`, and on `timestamp` for older points without it, so a replay that
   crosses midnight or a billing cycle bills the day of the download.
@@ -79,11 +80,11 @@ One instant, `FILES_BANDWIDTH_LOGPUSH_FROM` (ISO 8601 with a time zone, or
 unix seconds), set to the same value on both workers, decides who counts each
 download (`plugin_runtime/utils/filesBandwidthCutover.ts`):
 
-| | Files worker handler | Logpush replay (plugin worker) |
-| --- | --- | --- |
-| download before the instant | counts it (cache misses only) | ignores it |
-| download at or after it | ignores it | counts it (`EdgeStartTimestamp`) |
-| unset or invalid | counts everything | counts nothing, leaves the files to the lifecycle |
+|                             | Files worker handler          | Logpush replay (plugin worker)                    |
+| --------------------------- | ----------------------------- | ------------------------------------------------- |
+| download before the instant | counts it (cache misses only) | ignores it                                        |
+| download at or after it     | ignores it                    | counts it (`EdgeStartTimestamp`)                  |
+| unset or invalid            | counts everything             | counts nothing, leaves the files to the lifecycle |
 
 The edge start of a request always precedes the handler's clock, so a download
 in the milliseconds around the instant can be missed but never counted twice.

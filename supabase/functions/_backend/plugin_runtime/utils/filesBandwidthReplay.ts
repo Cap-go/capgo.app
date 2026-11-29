@@ -16,7 +16,7 @@ import { getR2NotificationObjectKey } from './snippetEdgeReplay.ts'
  *
  *   zone Logpush (http_requests, file read paths, 200/206) -> R2
  *     -> R2 object-create notification -> capgo-files-bandwidth-files
- *     -> plugin worker (prod_eu) sums bytes per (app_id, device_id, UTC hour
+ *     -> plugin worker (prod_eu) sums bytes per (app_id, device_id, UTC minute
  *        of the request) and splits them into chunks -> capgo-files-bandwidth-replay
  *     -> plugin worker writes each chunk to BANDWIDTH_USAGE (one invocation each)
  *
@@ -25,7 +25,7 @@ import { getR2NotificationObjectKey } from './snippetEdgeReplay.ts'
  * counts only before it (filesBandwidthCutover.ts). Unset: nothing counts here.
  *
  * Event time: Analytics Engine stamps a point when it is written, so each
- * point also carries the UTC hour of its requests in double2, and the
+ * point also carries the UTC minute of its requests in double2, and the
  * bandwidth readers group on it (readBandwidthUsageCF). A replay that crosses
  * midnight or a billing cycle still bills the right day.
  *
@@ -183,11 +183,17 @@ export function edgeStartMs(value: unknown) {
   return Number.isFinite(ns) && ns > 0 ? Math.floor(ns) : null
 }
 
-const HOUR_SECONDS = 3600
+/**
+ * Bucket width of the event time. One minute keeps an update's many file
+ * reads in one point per device, while a billing cycle that starts at any
+ * second (Stripe anchors keep their time) misplaces at most that minute of
+ * one device's reads; an hour could misplace 59 minutes.
+ */
+const EVENT_BUCKET_SECONDS = 60
 
-/** Unix seconds of the start of the UTC hour of `eventMs`. */
-export function eventHourSeconds(eventMs: number) {
-  return Math.floor(eventMs / 1000 / HOUR_SECONDS) * HOUR_SECONDS
+/** Unix seconds of the start of the UTC minute of `eventMs`. */
+export function eventMinuteSeconds(eventMs: number) {
+  return Math.floor(eventMs / 1000 / EVENT_BUCKET_SECONDS) * EVENT_BUCKET_SECONDS
 }
 
 export function parseFilesBandwidthLine(line: string, stats?: FilesBandwidthReadStats, options: FilesBandwidthParseOptions = { cutoverMs: null }): FilesBandwidthLine | null {
@@ -239,7 +245,7 @@ export async function* readLogpushLines(stream: ReadableStream<Uint8Array>, gzip
     yield buffered
 }
 
-/** [app_id, device_id, bytes, UTC hour of the requests in unix seconds]: one Analytics Engine data point. */
+/** [app_id, device_id, bytes, UTC minute of the requests in unix seconds]: one Analytics Engine data point. */
 export type FilesBandwidthEntry = [string, string, number, number]
 
 export interface FilesBandwidthAggregate {
@@ -258,7 +264,7 @@ function compareAggregates(a: FilesBandwidthAggregate, b: FilesBandwidthAggregat
   return hourA - hourB
 }
 
-/** Sums bytes per (app_id, device_id, UTC hour), dropping repeated RayIDs. Sorted, so a file always yields the same chunks. */
+/** Sums bytes per (app_id, device_id, UTC minute), dropping repeated RayIDs. Sorted, so a file always yields the same chunks. */
 export async function aggregateFilesBandwidth(lines: Iterable<string> | AsyncIterable<string>, stats: FilesBandwidthReadStats = emptyFilesBandwidthReadStats(), options: FilesBandwidthParseOptions = { cutoverMs: null }) {
   const totals = new Map<string, FilesBandwidthAggregate>()
   const seen = new Set<string>()
@@ -273,7 +279,7 @@ export async function aggregateFilesBandwidth(lines: Iterable<string> | AsyncIte
     seen.add(read.rayId)
     stats.counted++
     stats.bytes += read.bytes
-    const hour = eventHourSeconds(read.eventMs)
+    const hour = eventMinuteSeconds(read.eventMs)
     const key = `${read.appId}\n${read.deviceId}\n${hour}`
     const aggregate = totals.get(key)
     if (aggregate) {

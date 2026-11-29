@@ -364,23 +364,33 @@ describe('files bandwidth event time', () => {
     expect(parseFilesBandwidthLine(logLine({ EdgeStartTimestamp: undefined }))).toBeNull()
   })
 
-  it('sums per UTC hour, so a file spanning midnight keeps each day apart', async () => {
+  it('sums per UTC minute, so a file spanning midnight keeps each day apart', async () => {
     const beforeMidnight = (EVENT_HOUR - 1) * 1e9
     const afterMidnight = (EVENT_HOUR + 1) * 1e9
     const aggregates = await aggregateFilesBandwidth([
       logLine({ RayID: 'r1', EdgeStartTimestamp: beforeMidnight, EdgeResponseBodyBytes: 10 }),
       logLine({ RayID: 'r2', EdgeStartTimestamp: afterMidnight, EdgeResponseBodyBytes: 20 }),
-      logLine({ RayID: 'r3', EdgeStartTimestamp: afterMidnight + 60e9, EdgeResponseBodyBytes: 30 }),
+      logLine({ RayID: 'r3', EdgeStartTimestamp: afterMidnight + 30e9, EdgeResponseBodyBytes: 30 }),
     ])
     expect(aggregates.map(aggregate => aggregate.entry)).toEqual([
-      ['com.demo.app', DEVICE, 10, EVENT_HOUR - 3600],
+      ['com.demo.app', DEVICE, 10, EVENT_HOUR - 60],
       ['com.demo.app', DEVICE, 50, EVENT_HOUR],
     ])
   })
 
-  it('writes the event hour, not the replay time, as double2', async () => {
+  it('keeps reads after a mid-hour billing anchor in the new cycle', async () => {
+    const anchor = EVENT_HOUR + 30 * 60
+    const messages = await buildFilesBandwidthMessages('f.log.gz', [
+      logLine({ RayID: 'before', EdgeStartTimestamp: (anchor - 61) * 1e9 }),
+      logLine({ RayID: 'after', EdgeStartTimestamp: (anchor + 15 * 60) * 1e9 }),
+    ])
+    const times = messages.flatMap(message => message.filesBandwidth.entries.map(entry => entry[3]))
+    expect(times.sort()).toEqual([anchor - 120, anchor + 15 * 60])
+  })
+
+  it('writes the event minute, not the replay time, as double2', async () => {
     const env = { FILES_BANDWIDTH_LOGS: memoryBucket(), BANDWIDTH_USAGE: dataset() }
-    const [message] = await buildFilesBandwidthMessages('f.log.gz', [logLine({ EdgeStartTimestamp: (EVENT_HOUR + 1800) * 1e9 })])
+    const [message] = await buildFilesBandwidthMessages('f.log.gz', [logLine({ EdgeStartTimestamp: (EVENT_HOUR + 45) * 1e9 })])
     await replayFilesBandwidthChunk(env as any, message!)
     expect(env.BANDWIDTH_USAGE.writeDataPoint).toHaveBeenCalledWith({ blobs: [DEVICE], doubles: [1000, EVENT_HOUR], indexes: ['com.demo.app'] })
     // An entry without an event hour (an old message shape) is never written.
