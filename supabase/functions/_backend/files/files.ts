@@ -378,8 +378,26 @@ function getAppIdFromAttachmentPath(r2Path: string | null | undefined): string |
  * every read it serves (about 0.7% of them on Cloudflare: the Workers cache
  * answers the rest before it runs). See docs/files-bandwidth-logpush.md.
  */
-export function countsFileBandwidthInRequest(c: Context, nowMs = Date.now()) {
+export function countsFileBandwidthInRequest(c: Context, nowMs = readStartMs(c)) {
   return requestCountsFileBandwidth(parseFilesBandwidthCutover(getEnv(c, FILES_BANDWIDTH_LOGPUSH_FROM)), nowMs, parseFilesBandwidthCutover(getEnv(c, FILES_BANDWIDTH_LOGPUSH_UNTIL)))
+}
+
+/**
+ * When this read started in the worker, before any R2 or cache work: the
+ * cutover is judged on it, not on when the bytes were sent, so a slow
+ * transfer cannot push a read past UNTIL + grace after the replay already
+ * counted it by its edge start.
+ */
+const readStarts = new WeakMap<Request, number>()
+
+export function markReadStart(c: Context, next: () => Promise<void>) {
+  if (!readStarts.has(c.req.raw))
+    readStarts.set(c.req.raw, Date.now())
+  return next()
+}
+
+function readStartMs(c: Context) {
+  return readStarts.get(c.req.raw) ?? Date.now()
 }
 
 async function saveBandwidthUsage(c: Context, fileSize: number | null | undefined) {
@@ -1370,6 +1388,7 @@ app.options(`/upload/${ATTACHMENT_PREFIX}/:id{.+}`, optionsHandler)
 // Combined GET/HEAD handler for TUS uploads - Hono tiny routes HEAD to GET
 app.get(
   `/upload/${ATTACHMENT_PREFIX}/:id{.+}`,
+  markReadStart,
   authenticateAttachmentUpload,
   setKeyFromIdParam,
   authorizeAttachmentUpload,
@@ -1391,7 +1410,7 @@ app.get(
     return getHandler(c)
   },
 )
-app.get(`/read/${ATTACHMENT_PREFIX}/:id{.+}`, setKeyFromIdParam, fileDeliveryPolicy, getHandler)
+app.get(`/read/${ATTACHMENT_PREFIX}/:id{.+}`, markReadStart, setKeyFromIdParam, fileDeliveryPolicy, getHandler)
 app.patch(`/upload/${ATTACHMENT_PREFIX}/:id{.+}`, authenticateAttachmentUpload, setKeyFromIdParam, authorizeAttachmentUpload, (c) => {
   if (getRuntimeKey() !== 'workerd') {
     return supabaseTusPatchHandler(c)

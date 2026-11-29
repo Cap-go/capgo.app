@@ -193,6 +193,26 @@ describe('files bandwidth tracking', () => {
     expect(countsFileBandwidthInRequest(context, cutoverMs)).toBe(true)
   })
 
+  it('judges the cutover on when the read started, not when its bytes were sent', async () => {
+    const { countsFileBandwidthInRequest, markReadStart } = await import('../supabase/functions/_backend/files/files.ts')
+    const cutoverMs = Date.UTC(2026, 11, 1)
+    const untilMs = cutoverMs + 3_600_000
+    vi.stubEnv('FILES_BANDWIDTH_LOGPUSH_FROM', new Date(cutoverMs).toISOString())
+    vi.stubEnv('FILES_BANDWIDTH_LOGPUSH_UNTIL', new Date(untilMs).toISOString())
+    const context = { env: {}, req: { raw: new Request('https://example.com/files/read/x') } } as any
+    // The read starts 1 ms before UNTIL (the replay counts it by its edge start)...
+    vi.useFakeTimers({ now: untilMs - 1 })
+    await markReadStart(context, async () => {})
+    // ...and its bytes finish 5 minutes later, far past UNTIL + grace: still not the handler's.
+    vi.setSystemTime(untilMs + 5 * 60_000)
+    expect(countsFileBandwidthInRequest(context)).toBe(false)
+    // A read that starts after the grace is the handler's.
+    const later = { env: {}, req: { raw: new Request('https://example.com/files/read/y') } } as any
+    await markReadStart(later, async () => {})
+    expect(countsFileBandwidthInRequest(later)).toBe(true)
+    vi.useRealTimers()
+  })
+
   it('keeps range response headers finite when suffix is present but empty', async () => {
     retryGetMock.mockResolvedValue(createR2Object(3_478_395, { offset: 0, length: 100, suffix: undefined } as unknown as R2Range))
     const appGlobal = await createFilesApp('/files')
