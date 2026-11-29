@@ -9,6 +9,8 @@ import {
   resetAppData,
   resetAppDataStats,
   STRIPE_CUSTOMER_ID_CRON_QUEUE,
+  TEST_EMAIL,
+  USER_ID,
 } from './test-utils.ts'
 
 const processCronAppId = `com.cron.queue.${randomUUID().slice(0, 8)}`
@@ -152,6 +154,72 @@ describe('cron_stat_app queue resilience', () => {
       payload: { appId, orgId: ORG_ID_CRON_QUEUE, todayOnly: false },
     })
     await clearCronStatAppMessages(appId)
+  })
+
+  it('queues a build-only app (no bundle, no devices) that used native builds', async () => {
+    const appId = `com.cron.buildonly.${randomUUID().slice(0, 8)}`
+    await executeSQL(`INSERT INTO public.apps (app_id, icon_url, owner_org, name) VALUES ($1, '', $2, $1)`, [appId, ORG_ID_CRON_QUEUE])
+    try {
+      await executeSQL(`SELECT public.process_cron_stats_jobs()`)
+      expect(await getCronStatAppMessages(appId)).toHaveLength(0)
+
+      await executeSQL(
+        `INSERT INTO public.daily_build_time (app_id, date, build_time_unit, build_count) VALUES ($1, (now() - INTERVAL '3 days')::date, 600, 1)`,
+        [appId],
+      )
+      await executeSQL(`SELECT public.process_cron_stats_jobs()`)
+      const queued = await getCronStatAppMessages(appId)
+      expect(queued).toHaveLength(1)
+      expect(queued[0]?.message?.payload).toEqual({ appId, orgId: ORG_ID_CRON_QUEUE, todayOnly: false })
+    }
+    finally {
+      await clearCronStatAppMessages(appId)
+      await executeSQL(`DELETE FROM public.app_stats_refresh_state WHERE app_id = $1`, [appId])
+      await executeSQL(`DELETE FROM public.daily_build_time WHERE app_id = $1`, [appId])
+      await executeSQL(`DELETE FROM public.apps WHERE app_id = $1`, [appId])
+    }
+  })
+
+  it('refreshes an idle yearly-plan org once its monthly usage cycle rolled over since the last plan calculation', async () => {
+    // Dedicated org: other SQL tests rewrite plan_calculated_at on the shared cron org.
+    const orgId = randomUUID()
+    const customerId = `cus_rollover_${orgId.slice(0, 8)}`
+    const appId = `com.cron.rollover.${orgId.slice(0, 8)}`
+    await executeSQL(
+      `INSERT INTO public.stripe_info (customer_id, status, product_id, subscription_id, subscription_anchor_start, subscription_anchor_end, is_good_plan)
+        VALUES ($1, 'succeeded', 'prod_LQIregjtNduh4q', $2, now() - INTERVAL '100 days', now() + INTERVAL '265 days', true)`,
+      [customerId, `sub_rollover_${orgId.slice(0, 8)}`],
+    )
+    await executeSQL(
+      `INSERT INTO public.orgs (id, name, management_email, created_by, customer_id) VALUES ($1::uuid, $2, $3, $4::uuid, $5)`,
+      [orgId, `Rollover Org ${orgId}`, TEST_EMAIL, USER_ID, customerId],
+    )
+    await executeSQL(`INSERT INTO public.apps (app_id, icon_url, owner_org, name) VALUES ($1, '', $2, $1)`, [appId, orgId])
+    try {
+      // Inside the yearly Stripe period but before the current monthly usage cycle.
+      await executeSQL(
+        `INSERT INTO public.org_stats_refresh_state (org_id, plan_calculated_at) VALUES ($1, now() - INTERVAL '40 days')
+          ON CONFLICT (org_id) DO UPDATE SET plan_calculated_at = EXCLUDED.plan_calculated_at`,
+        [orgId],
+      )
+      await executeSQL(`SELECT public.process_cron_stats_jobs()`)
+      expect(await getCronStatAppMessages(appId)).toHaveLength(1)
+
+      // Plan already calculated in the current cycle: an idle app stays quiet.
+      await clearCronStatAppMessages(appId)
+      await executeSQL(`DELETE FROM public.app_stats_refresh_state WHERE app_id = $1`, [appId])
+      await executeSQL(`UPDATE public.org_stats_refresh_state SET plan_calculated_at = now() WHERE org_id = $1`, [orgId])
+      await executeSQL(`SELECT public.process_cron_stats_jobs()`)
+      expect(await getCronStatAppMessages(appId)).toHaveLength(0)
+    }
+    finally {
+      await clearCronStatAppMessages(appId)
+      await executeSQL(`DELETE FROM public.app_stats_refresh_state WHERE app_id = $1`, [appId])
+      await executeSQL(`DELETE FROM public.apps WHERE app_id = $1`, [appId])
+      await executeSQL(`DELETE FROM public.org_stats_refresh_state WHERE org_id = $1`, [orgId])
+      await executeSQL(`DELETE FROM public.orgs WHERE id = $1::uuid`, [orgId])
+      await executeSQL(`DELETE FROM public.stripe_info WHERE customer_id = $1`, [customerId])
+    }
   })
 
   it('drains cron_stat_app within the Analytics Engine API budget', async () => {

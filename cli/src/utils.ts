@@ -1868,16 +1868,7 @@ export async function uploadTUS(apikey: string, data: Buffer, orgId: string, app
         spinner.message(`Uploaded ${percentage}%`)
       },
       // Callback for once the upload is completed
-      async onSuccess() {
-        await sendEvent(apikey, {
-          channel: 'app',
-          event: 'App TUS done',
-          org_id: orgId,
-          tracking_version: 2,
-          tags: {
-            'app-id': appId,
-          },
-        }).catch()
+      onSuccess() {
         resolve(true)
       },
     })
