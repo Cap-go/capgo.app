@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { embedMarkdown, parseUploadArgs, screenshotPath, screenshotUrl } from '../scripts/upload-pr-screenshots.ts'
+import { embedMarkdown, findExistingUploads, parseUploadArgs, screenshotPath, screenshotUrl } from '../scripts/upload-pr-screenshots.ts'
 
 describe('upload-pr-screenshots', () => {
   it('stores files in the folder named after the pull request', () => {
@@ -25,5 +25,10 @@ describe('upload-pr-screenshots', () => {
     expect(() => parseUploadArgs(['42'])).toThrow('at least one file')
     expect(() => parseUploadArgs(['42', 'notes.zip'])).toThrow('Unsupported file type')
     expect(() => parseUploadArgs(['42', 'a/x.png', 'b/x.png'])).toThrow('Two files are named x.png')
+  })
+
+  it('reports files that would overwrite an existing upload', () => {
+    expect(findExistingUploads(['after.png', 'before.png'], ['.context/pr-screenshots/after.png', 'new.png'])).toEqual(['after.png'])
+    expect(findExistingUploads([], ['a.png'])).toEqual([])
   })
 })

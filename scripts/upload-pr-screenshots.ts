@@ -70,7 +70,30 @@ function gh<T>(method: string, endpoint: string, body?: unknown): T {
   return JSON.parse(result.stdout) as T
 }
 
+export function findExistingUploads(existingNames: string[], files: string[]): string[] {
+  const existing = new Set(existingNames)
+  return files.map(file => basename(file)).filter(name => existing.has(name))
+}
+
+// Names already stored in capgo.app/<pr>/ at `ref`; an empty list when the folder does not exist yet.
+function existingNames(pr: number, ref: string): string[] {
+  const result = spawnSync('gh', ['api', `repos/${SCREENSHOT_REPO}/contents/${SCREENSHOT_FOLDER}/${pr}?ref=${ref}`], { encoding: 'utf8' })
+  if (result.status !== 0) {
+    if (/HTTP 404|Not Found/.test(`${result.stderr}${result.stdout}`))
+      return []
+    throw new Error(`Could not list ${SCREENSHOT_FOLDER}/${pr}: ${result.stderr || result.stdout}`)
+  }
+  return (JSON.parse(result.stdout) as Array<{ name: string }>).map(entry => entry.name)
+}
+
+function assertNoOverwrite(pr: number, ref: string, files: string[]) {
+  const conflicts = findExistingUploads(existingNames(pr, ref), files)
+  if (conflicts.length > 0)
+    throw new Error(`${conflicts.join(', ')} already exist in ${SCREENSHOT_FOLDER}/${pr}/. Pull requests may embed them, so upload the new version under a new file name.`)
+}
+
 function upload({ pr, files }: UploadArgs): string {
+  assertNoOverwrite(pr, BRANCH, files)
   const tree = files.map((file) => {
     const size = statSync(file).size
     if (size > MAX_FILE_BYTES)
@@ -81,6 +104,7 @@ function upload({ pr, files }: UploadArgs): string {
 
   for (let attempt = 1; ; attempt++) {
     const head = gh<{ object: { sha: string } }>('GET', `git/ref/heads/${BRANCH}`).object.sha
+    assertNoOverwrite(pr, head, files)
     const baseTree = gh<{ tree: { sha: string } }>('GET', `git/commits/${head}`).tree.sha
     const newTree = gh<{ sha: string }>('POST', 'git/trees', { base_tree: baseTree, tree })
     const commit = gh<{ sha: string }>('POST', 'git/commits', {
