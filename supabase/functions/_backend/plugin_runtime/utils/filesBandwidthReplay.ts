@@ -118,50 +118,62 @@ function isExcludedHost(host: string) {
  * job already filters paths and statuses; the checks are repeated so a job
  * with a wider filter cannot bill other traffic.
  */
+type ParseOutcome = 'invalid' | 'ignored' | 'noDevice'
+
+function countOutcome(stats: FilesBandwidthReadStats | undefined, outcome: ParseOutcome) {
+  if (stats)
+    stats[outcome]++
+  return null
+}
+
+function stringField(row: Record<string, unknown>, name: string): string {
+  const value = row[name]
+  return typeof value === 'string' ? value : ''
+}
+
+function parseLogRow(line: string): Record<string, unknown> | null {
+  try {
+    return JSON.parse(line) as Record<string, unknown>
+  }
+  catch {
+    return null
+  }
+}
+
+/** Only successful eyeball reads count; a worker's fetch to the zone is logged again as a subrequest. */
+function isBillableRead(row: Record<string, unknown>, bytes: number) {
+  const status = Number(row.EdgeResponseStatus)
+  return (status === 200 || status === 206) && bytes > 0 && row.WorkerSubrequest !== true && !isExcludedHost(stringField(row, 'ClientRequestHost'))
+}
+
+/**
+ * One Logpush http_requests line (NDJSON) -> billed download, or null. The
+ * job already filters paths and statuses; the checks are repeated so a job
+ * with a wider filter cannot bill other traffic.
+ */
 export function parseFilesBandwidthLine(line: string, stats?: FilesBandwidthReadStats): FilesBandwidthLine | null {
   if (!line.trim())
     return null
   if (stats)
     stats.lines++
-  let row: Record<string, unknown>
-  try {
-    row = JSON.parse(line) as Record<string, unknown>
-  }
-  catch {
-    if (stats)
-      stats.invalid++
-    return null
-  }
-  const path = typeof row.ClientRequestPath === 'string' ? row.ClientRequestPath : null
-  const uri = typeof row.ClientRequestURI === 'string' ? row.ClientRequestURI : null
-  const host = typeof row.ClientRequestHost === 'string' ? row.ClientRequestHost : ''
-  const rayId = typeof row.RayID === 'string' ? row.RayID : ''
-  const status = Number(row.EdgeResponseStatus)
+  const row = parseLogRow(line)
+  if (!row)
+    return countOutcome(stats, 'invalid')
+  const path = stringField(row, 'ClientRequestPath')
+  const uri = stringField(row, 'ClientRequestURI')
+  const rayId = stringField(row, 'RayID')
   const bytes = Number(row.EdgeResponseBodyBytes)
-  if (!path || !uri || !rayId || !Number.isFinite(bytes)) {
-    if (stats)
-      stats.invalid++
-    return null
-  }
+  if (!path || !uri || !rayId || !Number.isFinite(bytes))
+    return countOutcome(stats, 'invalid')
   const fileId = readPathFileId(path)
-  // A worker's fetch to the zone is logged again as a subrequest: count the eyeball request only.
-  if (!fileId || (status !== 200 && status !== 206) || bytes <= 0 || row.WorkerSubrequest === true || isExcludedHost(host)) {
-    if (stats)
-      stats.ignored++
-    return null
-  }
+  if (!fileId || !isBillableRead(row, bytes))
+    return countOutcome(stats, 'ignored')
   const scope = parseAppScopedAttachmentPath(decodeFileId(fileId))
-  if (scope?.kind !== 'scoped' || scope.app_id.length > MAX_ID_LENGTH) {
-    if (stats)
-      stats.ignored++
-    return null
-  }
+  if (scope?.kind !== 'scoped' || scope.app_id.length > MAX_ID_LENGTH)
+    return countOutcome(stats, 'ignored')
   const deviceId = deviceIdOfRequestUri(uri)
-  if (!deviceId) {
-    if (stats)
-      stats.noDevice++
-    return null
-  }
+  if (!deviceId)
+    return countOutcome(stats, 'noDevice')
   return { appId: scope.app_id, deviceId, bytes: Math.floor(bytes), rayId }
 }
 
@@ -256,8 +268,14 @@ export function chunkFilesBandwidth(aggregates: FilesBandwidthAggregate[]) {
  * claim: a repeated message, and a Logpush file pushed twice (Logpush is at
  * least once, and a second push has a new object key), write nothing again.
  */
+function compareAscii(a: string, b: string) {
+  if (a === b)
+    return 0
+  return a < b ? -1 : 1
+}
+
 export async function filesBandwidthChunkClaim(chunk: FilesBandwidthAggregate[]) {
-  const rayIds = chunk.flatMap(aggregate => aggregate.rayIds).sort().join('\n')
+  const rayIds = chunk.flatMap(aggregate => aggregate.rayIds).sort(compareAscii).join('\n')
   const digest = await crypto.subtle.digest('SHA-256', utf8.encode(rayIds))
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('')
 }
@@ -438,9 +456,11 @@ export async function handleFilesBandwidthMessage(env: FilesBandwidthEnv, reques
 }
 
 export async function handleFilesBandwidthBatch(batch: MessageBatch<unknown>, env: FilesBandwidthEnv) {
+  // Sequential on purpose: each chunk message writes up to 200 Analytics Engine
+  // points and one invocation allows 250, so messages must not run in parallel.
   for (const message of batch.messages) {
     try {
-      await handleFilesBandwidthMessage(env, message.id, message.body)
+      await handleFilesBandwidthMessage(env, message.id, message.body) // NOSONAR: sequential by design, see above
       message.ack()
     }
     catch (error) {
