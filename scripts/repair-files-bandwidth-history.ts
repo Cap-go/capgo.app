@@ -174,7 +174,7 @@ export function queryWindows(from: string, to: string, maxDays = MAX_QUERY_DAYS)
  * exactly `device_id` (right after the `?` zone analytics keep, or after an
  * `&`) with a non-empty value. `notdevice_id=` and `device_id=&...` are
  * excluded. Residual differences from the replay, documented in "Historical
- * repair" with their measured size (0 requests over 30 days): a whitespace-only
+ * repair" with their measured size (0 requests over the 89-day window): a whitespace-only
  * or longer-than-128-character value is counted here but refused by the
  * replay, and `?device_id=x&device_id=&...` is excluded here although the
  * replay takes the first value.

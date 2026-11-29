@@ -146,7 +146,11 @@ the handler.
      prefixes** (`FILES_BANDWIDTH_READ_PREFIXES`), for edge starts at or after
      FROM. The dataset has no body bytes: `edgeResponseBytes` includes the
      headers, so subtract the repair script's allowance (1,500 bytes per
-     response, `count * 1500`).
+     response, `count * 1500`). Its `device_id` filter is an approximation
+     of the replay's rule (see the residual differences under "Historical
+     repair"): it can take in whitespace-only or over-128-character values the
+     replay rejects, so the two populations are close but not an exact match
+     (0 such requests over 2026-09-01 to 2026-11-28).
      With the subtraction they should match within a few percent **when
      response bodies are large compared with headers**, as bundle zips are.
      Headers measured ~1,460 bytes, so the allowance leaves about 40 bytes of
@@ -170,8 +174,10 @@ a moved or missing FROM would drop them. Instead:
    misses. Those were about 0.7% of file **reads** (by request count) on
    2026-11-26, not 0.7% of bandwidth: misses are mostly large zips, so by
    **bytes** the handler recorded about 27% of file download bandwidth (73%
-   missing) over 2026-09-01 to 2026-11-28, per the historical dry run. A
-   rollback goes back to that undercount.
+   missing) over 2026-09-01 to 2026-11-28, per the historical dry run. That
+   73% is a historical estimate for those months, not a forecast: after a
+   rollback the uncounted share depends on the cache hit ratio and the mix
+   of download sizes at the time.
    It judges a read by when it started in the worker, not when its bytes were
    sent, and a worker start follows the edge start by the dispatch delay only
    (milliseconds), so a read that started at the edge before UNTIL is the
@@ -288,7 +294,7 @@ zone analytics and compares it with `daily_bandwidth`:
   differs from the replay's `deviceIdOfRequestUri` (the first `device_id`,
   trimmed, 1 to 128 characters). The owner should read these before
   approving an apply. Measured on `capgo.app` file reads (GET 200/206) over
-  2026-10-30 to 2026-11-28, 1.40 billion requests:
+  the whole repair window, 2026-09-01 to 2026-11-28, 3.59 billion requests:
   - Counted by the repair, refused by the replay: a whitespace-only value
     (`+`, `%20` or `%09` right after `device_id=`): **0 requests**; a value
     longer than 128 characters: **0 requests** (at least 129 characters
@@ -359,9 +365,11 @@ notices and invoices, so it needs the owner's approval of the dry-run report:
      apply waits for the commit and reads the committed floor. Refreshes
      share the lock and never wait on each other.
 
-Dry run of 2026-11-29 (aggregates only, the repo is public): 89 days
-(2026-09-01 to 2026-11-28) recoverable; 2,233 apps with billable reads, 2,154
-of them to raise, over 45,641 app days. Reconstructed 448.6 TB against 122.3
-TB recorded, so 328.0 TB (73%) was never counted; the largest single app
-accounts for 81.2 TB of it. Unattributed reads: 20 GB (under 0.01%).
-`usecapgo.com` had no file reads in its 31 days.
+Dry run of 2026-11-29, with the read and upload routes, GET only
+(aggregates only, the repo is public): 89 days (2026-09-01 to 2026-11-28)
+recoverable; 2,232 apps with billable reads, 2,154 of them to raise.
+Reconstructed 448.7 TB against 122.3 TB recorded, so 328.0 TB (73%) was
+never counted; the largest single app accounts for 81.2 TB of it. An apply
+would write 51,260 app days: 45,613 raised and 5,647 whose floor is only
+stored. Unattributed reads: 0. `usecapgo.com` had no file reads in its 31
+days.
