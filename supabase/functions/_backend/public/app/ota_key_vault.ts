@@ -384,7 +384,7 @@ export async function deleteOtaKeyVault(c: VaultContext, rawAppId: string | unde
   const appId = parseAppId(rawAppId)
   const auth = await requireWriter(c, appId)
   const query = c.req.query('expected_revision')
-  const expectedRevision = query === undefined ? undefined : parseExpectedRevision(Number(query))
+  const expectedRevision = query === undefined || query === '' ? undefined : parseExpectedRevision(Number(query))
   const rows = await withAdminPg(c, pg => queryJson<Pick<VaultRow, 'public_key_sha256' | 'revision'> & { owner_org: string }>(
     pg,
     `DELETE FROM public.app_ota_key_vault v USING public.apps a
@@ -393,8 +393,22 @@ export async function deleteOtaKeyVault(c: VaultContext, rawAppId: string | unde
     [appId, expectedRevision ?? null],
   ))
   const deleted = rows[0]
+  if (!deleted && expectedRevision !== undefined) {
+    // Revision mismatch: report the current key, read on the write path (never the read cache).
+    const current = (await writePg(c, appId, pg => pg.query<{ row: VaultRow }>(
+      'UPDATE public.app_ota_key_vault SET revision = revision WHERE app_id = $1 RETURNING to_json(app_ota_key_vault.*) AS row',
+      [appId],
+    ))).rows[0]?.row
+    if (current) {
+      quickError(409, 'ota_key_vault_conflict', `The stored key changed (now revision ${current.revision}). Review it, then delete again with expected_revision ${current.revision}.`, {
+        app_id: appId,
+        revision: Number(current.revision),
+        current: statusBody(current, appId, false),
+      }, undefined, { alert: false })
+    }
+  }
   if (!deleted)
-    quickError(404, 'ota_key_vault_not_found', 'No OTA key is stored for this app (or it changed meanwhile)', { app_id: appId }, undefined, { alert: false })
+    quickError(404, 'ota_key_vault_not_found', 'No OTA key is stored for this app', { app_id: appId }, undefined, { alert: false })
   cloudlog({ requestId: c.get('requestId'), message: 'OTA key vault deleted', app_id: appId })
   await writeAuditLog(c, auth, { orgId: deleted.owner_org, appId, operation: 'DELETE', oldRow: deleted, newRow: null })
   return c.json({ status: 'ok', app_id: appId, deleted: true })

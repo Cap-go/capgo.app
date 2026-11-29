@@ -122,6 +122,11 @@ describe('/app/:id/ota-key-vault customer-encrypted OTA private key', () => {
     response = await fetch(`${BASE_URL}/app/${encodeURIComponent(`${appId}.other`)}/ota-key-vault`, { headers: headers(adminKey) })
     expect(response.ok).toBe(false)
 
+    // A stale revision gets a 409 with the current key, not a silent delete.
+    response = await fetch(`${path}?expected_revision=${created.revision}`, { method: 'DELETE', headers: headers(adminKey) })
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ error: 'ota_key_vault_conflict', moreInfo: { current: { configured: true, revision: rotated.revision } } })
+
     response = await fetch(path, { method: 'DELETE', headers: headers(developerKey) })
     expect(response.status).toBe(403)
     response = await fetch(path, { method: 'DELETE', headers: headers(adminKey) })
