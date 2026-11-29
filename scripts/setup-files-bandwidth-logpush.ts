@@ -38,6 +38,7 @@
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import process from 'node:process'
+import { FILES_BANDWIDTH_READ_PREFIXES } from '../supabase/functions/_backend/plugin_runtime/utils/filesBandwidthCutover.ts'
 import { parseJsonc, WRANGLER_PATH } from './generate-plugin-route-hosts.ts'
 import { r2CredentialsOfToken, readEnvFile, resolveSetupEnv } from './setup-snippet-edge-stats.ts'
 
@@ -54,8 +55,11 @@ const R2_BUCKET_ITEM_WRITE = '2efd5506f9c8494dacb1fa10a3e7d5b6'
  * or Logpush re-push).
  */
 const RETENTION_DAYS = 7
-/** Same as FILES_BANDWIDTH_READ_PREFIXES (filesBandwidthReplay.ts). */
-export const READ_PATH_PREFIXES = ['/files/read/attachments/', '/private/files/read/attachments/']
+/**
+ * The shared list (filesBandwidthCutover.ts): the job filter, the replay and
+ * the files handler's cutover gate cannot drift apart.
+ */
+export const READ_PATH_PREFIXES = FILES_BANDWIDTH_READ_PREFIXES
 export const FIELD_NAMES = [
   'ClientRequestHost',
   'ClientRequestPath',

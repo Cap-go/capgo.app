@@ -134,14 +134,26 @@ the handler.
      and builds before it wrote no `blob2`) per app, subtract them from the affected
      apps' daily bandwidth before the billing run uses those days, and record
      the adjustment.
-5. After a day, compare `sum(double1 * _sample_interval)` of `bandwidth_usage`
-   with the zone's `edgeResponseBytes` for the file paths (GraphQL
-   `httpRequestsAdaptiveGroups`, with the repair script's filters). That
-   dataset has no body bytes: `edgeResponseBytes` includes the response
-   headers, so subtract the same allowance as the repair script (1,500 bytes
-   per response, `count * 1500`) before comparing. With it they should match
-   within a few percent; without it the zone side is a few percent higher,
-   more for small delta files.
+5. After a day, compare the replay's own points with the same traffic on the
+   zone side. Analytics Engine points carry no path, so the comparison picks
+   the population by writer instead:
+   - Analytics Engine: `sum(double1 * _sample_interval)` of `bandwidth_usage`
+     `WHERE blob2 = 'logpush'`, by event day (`double2`). This leaves out the
+     handler's points (`blob2 = 'request'`: upload-route GETs, Supabase and
+     self-hosted reads), which Logpush never ships.
+   - Zone: `edgeResponseBytes` of `httpRequestsAdaptiveGroups` with the repair
+     script's billable filters (`billableReadFilter`) and **only the read
+     prefixes** (`FILES_BANDWIDTH_READ_PREFIXES`), for edge starts at or after
+     FROM. The dataset has no body bytes: `edgeResponseBytes` includes the
+     headers, so subtract the repair script's allowance (1,500 bytes per
+     response, `count * 1500`).
+     With the subtraction they should match within a few percent **when
+     response bodies are large compared with headers**, as bundle zips are.
+     Headers measured ~1,460 bytes, so the allowance leaves about 40 bytes of
+     error per response: about 4% on a 1,000-byte delta file and 40% on a
+     100-byte one. A day dominated by small delta files can differ by more than
+     a few percent without any counting fault. Without the subtraction the zone
+     side is higher still.
 
 Rollback: never move or remove `FILES_BANDWIDTH_LOGPUSH_FROM`. Log files
 still queued or delivered late hold downloads that only the replay counts, and
@@ -154,7 +166,12 @@ a moved or missing FROM would drop them. Instead:
    Logpush delivers it, and ignores newer ones. The handler counts again, for
    cache misses only, for reads that start ten minutes after UNTIL
    (`FILES_BANDWIDTH_UNTIL_GRACE_MS`). Cache hits stay uncounted after UNTIL,
-   as before this pipeline: a rollback goes back to the ~0.7% undercount.
+   as before this pipeline: a rollback goes back to counting only cache
+   misses. Those were about 0.7% of file **reads** (by request count) on
+   2026-11-26, not 0.7% of bandwidth: misses are mostly large zips, so by
+   **bytes** the handler recorded about 27% of file download bandwidth (73%
+   missing) over 2026-09-01 to 2026-11-28, per the historical dry run. A
+   rollback goes back to that undercount.
    It judges a read by when it started in the worker, not when its bytes were
    sent, and a worker start follows the edge start by the dispatch delay only
    (milliseconds), so a read that started at the edge before UNTIL is the
@@ -243,8 +260,16 @@ zone analytics and compares it with `daily_bandwidth`:
   eyeball requests, status 200 or 206, a parameter named exactly
   `device_id` (after `?` or `&`) with a non-empty value,
   hosts outside `FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES` (preprod and dev),
-  and paths under `FILES_BANDWIDTH_READ_PREFIXES` followed by
-  `orgs/<org>/apps/<app_id>/`. Summed per UTC day, one aliased sub-query per
+  GET only (a HEAD has no body), and paths under `REPAIR_PATH_PREFIXES`
+  followed by `orgs/<org>/apps/<app_id>/`. Those are the replay's read
+  prefixes **and the upload route** (`/files/upload/attachments/`,
+  `/private/files/upload/attachments/`), which also serves a GET that the
+  handler counts at all times. The floor is the whole day the handler would
+  have billed: with read bytes only, `GREATEST` would drop upload-route
+  bytes Analytics Engine already holds. Analytics Engine points carry no
+  path, so "recorded upload bytes" cannot be added back separately; the zone
+  sees those GETs with the same predicates, so they are reconstructed
+  instead (on 2026-11-27 there were none). Summed per UTC day, one aliased sub-query per
   app (40 per request). Apps come from `daily_bandwidth` and
   `daily_mau` in the window, deleted apps included; zone reads of other apps
   are reported as `unattributed`. The app ID is matched exactly: `_` and `%` are
@@ -259,20 +284,32 @@ zone analytics and compares it with `daily_bandwidth`:
   percent-encoded app IDs in the path (the replay decodes them, a `LIKE`
   cannot). Unattributed bytes are only reported (`unattributed`), never
   added to an app.
-- What `LIKE` cannot exclude, and is therefore counted although the replay
-  would refuse it: a `device_id` that is whitespace only or longer than 128
-  characters, a request whose first `device_id` is empty while a later one
-  is not, and host case differences (the replay lowercases hosts; zone
-  analytics hosts are lowercase in practice). The plugin always sends a
-  UUID, so these need a hand-made URL; parameters that only end in
-  `device_id` (`notdevice_id=`) and empty values are excluded
-  (`DEVICE_ID_QUERY_FILTER`).
+- Where the repair's `device_id` filter (`DEVICE_ID_QUERY_FILTER`) still
+  differs from the replay's `deviceIdOfRequestUri` (the first `device_id`,
+  trimmed, 1 to 128 characters). The owner should read these before
+  approving an apply. Measured on `capgo.app` file reads (GET 200/206) over
+  2026-10-30 to 2026-11-28, 1.40 billion requests:
+  - Counted by the repair, refused by the replay: a whitespace-only value
+    (`+`, `%20` or `%09` right after `device_id=`): **0 requests**; a value
+    longer than 128 characters: **0 requests** (at least 129 characters
+    after `device_id=`, an upper bound).
+  - Excluded by the repair, accepted by the replay: a non-empty first value
+    followed by an empty one (`?device_id=x&device_id=&a=1`, caught by the
+    second `notlike`): **0 requests**.
+  - Same result on both sides: an empty first value followed by a non-empty
+    one (`?device_id=&device_id=x`) is excluded by the first `notlike`, and
+    the replay refuses it too (it reads the first, empty, value).
+  - Host case: the replay lowercases hosts, the `notlike` host filter does
+    not; zone analytics hosts are lowercase in practice.
+    Parameters that only end in `device_id` (`notdevice_id=`) and empty values
+    are excluded on both sides. The plugin always sends a UUID, so the
+    remaining cases need a hand-made URL.
 - Bytes: the dataset has no body bytes, only `edgeResponseBytes` (headers
   included). The script takes 1,500 bytes per response off (measured ~1,460 on
   delta reads), so the estimate stays on the low side. Zone analytics are
   adaptively sampled: totals are estimates.
 - Output: `tmp/files_bandwidth_repair.{json,csv}` (per app and day:
-  requests, edge bytes, reconstructed, recorded, adjusted, base, missing) and
+  requests, edge bytes, reconstructed, recorded, floor, missing) and
   a summary without app IDs. The dry run only reads, in a `BEGIN READ ONLY`
   transaction.
 - Window end: today (exclusive), and never the Logpush cutover day or later
@@ -289,8 +326,10 @@ notices and invoices, so it needs the owner's approval of the dry-run report:
    repair written only to `daily_bandwidth` would be overwritten; the script
    refuses to apply while the table is missing.
 2. Run the dry run and have the owner approve the summary.
-3. Apply with the confirmation the dry run printed (it encodes the row count
-   and the byte total, so a changed report needs a new approval):
+3. Apply with the confirmation the dry run printed. It encodes the exact
+   write set, the rows written (`rowsToWrite`: days raised plus
+   `floorOnlyRows`) and the bytes added, so a changed report needs a new
+   approval:
 
    ```sh
    FILES_BANDWIDTH_REPAIR_CONFIRM=apply-<rows>-<bytes> \
@@ -305,9 +344,13 @@ notices and invoices, so it needs the owner's approval of the dry-run report:
    after the dry run (late points, sampling, the event-time grouping, the
    lookback days): the repair is never added on top of bytes Analytics
    Engine already counted, and a day never drops below it.
+   - The floor is stored for every day whose reconstruction is above its
+     stored floor, also a day that already holds more (nothing missing):
+     otherwise a later, lower Analytics Engine total could take it below the
+     reconstruction. Those `floorOnlyRows` change no `daily_bandwidth` value.
    - Reapplying keeps the larger floor (`GREATEST`), so repeated applies
      converge, also with a lower reconstruction (another `--header-bytes`);
-     after an apply a rerun finds nothing missing.
+     after an apply a rerun finds nothing to write.
    - Concurrency: the apply transaction holds an exclusive advisory lock
      (`DAILY_BANDWIDTH_REPAIR_LOCK`). `public.upsert_daily_bandwidth`, the
      cron write, is one autocommit statement at READ COMMITTED that takes

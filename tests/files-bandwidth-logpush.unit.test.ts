@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import pluginWorker from '../cloudflare_workers/plugin/index.ts'
 import { parseJsonc, WRANGLER_PATH } from '../scripts/generate-plugin-route-hosts.ts'
-import { consumerAddArgs, FIELD_NAMES, logpushJobBody, logpushJobNeedsUpdate, wranglerSetupSteps } from '../scripts/setup-files-bandwidth-logpush.ts'
+import { consumerAddArgs, FIELD_NAMES, logpushJobBody, logpushJobNeedsUpdate, READ_PATH_PREFIXES, wranglerSetupSteps } from '../scripts/setup-files-bandwidth-logpush.ts'
 import {
   aggregateFilesBandwidth as aggregateAtCutover,
   buildFilesBandwidthMessages as buildAtCutover,
@@ -16,6 +16,7 @@ import {
   FILES_BANDWIDTH_READ_PREFIXES,
   FILES_BANDWIDTH_REPLAY_QUEUE,
   handleFilesBandwidthMessage,
+  edgeStartToken,
   logRowRequestKey,
   MAX_ENTRIES_PER_CHUNK,
   parseFilesBandwidthLine as parseAtCutover,
@@ -143,6 +144,22 @@ describe('files bandwidth Logpush line parser', () => {
 })
 
 describe('files bandwidth aggregation', () => {
+  it('keeps the exact EdgeStartTimestamp digits in the request identity (above 2^53)', async () => {
+    // Two requests 1 ns apart: JSON.parse rounds both to the same number.
+    const line = (ns: string) => logLine({ RayID: 'same' }).replace('"EdgeStartTimestamp":1764115200000000000', `"EdgeStartTimestamp":${ns}`)
+    expect(JSON.parse(line('1764115200000000001')).EdgeStartTimestamp).toBe(JSON.parse(line('1764115200000000002')).EdgeStartTimestamp)
+    expect(edgeStartToken(line('1764115200000000001'), 0)).toBe('1764115200000000001')
+    const stats = emptyFilesBandwidthReadStats()
+    await aggregateFilesBandwidth([line('1764115200000000001'), line('1764115200000000002'), line('1764115200000000002')], stats)
+    expect(stats).toMatchObject({ counted: 2, duplicates: 1 })
+    // The case from the review: ...000 and ...001, same RayID, host and path, both kept.
+    expect(JSON.parse(line('1764115200000000000')).EdgeStartTimestamp).toBe(JSON.parse(line('1764115200000000001')).EdgeStartTimestamp)
+    const lowDigits = emptyFilesBandwidthReadStats()
+    const aggregates = await aggregateFilesBandwidth([line('1764115200000000000'), line('1764115200000000001')], lowDigits)
+    expect(lowDigits).toMatchObject({ counted: 2, duplicates: 0 })
+    expect(aggregates.reduce((total, aggregate) => total + aggregate.entry[2], 0)).toBe(2000)
+  })
+
   it('keeps distinct requests that share a RayID, drops a row delivered twice', async () => {
     const stats = emptyFilesBandwidthReadStats()
     const aggregates = await aggregateFilesBandwidth([
@@ -543,6 +560,8 @@ describe('files-bandwidth:setup', () => {
     expect(job.output_options.field_names).toEqual(FIELD_NAMES)
     const [paths, statuses, subrequest] = JSON.parse(job.filter).where.and
     expect(paths.or.map((condition: { operator: string, value: string }) => [condition.operator, condition.value])).toEqual(FILES_BANDWIDTH_READ_PREFIXES.map(prefix => ['startsWith', prefix]))
+    // One shared list: the job filter cannot drift from the replay and the cutover gate.
+    expect(READ_PATH_PREFIXES).toBe(FILES_BANDWIDTH_READ_PREFIXES)
     expect(statuses.or.map((condition: { value: number }) => condition.value)).toEqual([200, 206])
     expect(subrequest).toEqual({ key: 'WorkerSubrequest', operator: 'eq', value: false })
   })

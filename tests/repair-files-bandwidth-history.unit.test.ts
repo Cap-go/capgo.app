@@ -18,12 +18,15 @@ import {
   parseZoneSettingsResponse,
   queryWindows,
   reconstructedBytes,
+  REPAIR_PATH_PREFIXES,
   repairEnd,
+  rowsToWrite,
   summarize,
   toCsv,
   zoneRange,
 } from '../scripts/repair-files-bandwidth-history.ts'
 import { parseAppScopedAttachmentPath } from '../supabase/functions/_backend/plugin_runtime/utils/attachmentPath.ts'
+import { isLogpushCountedPath } from '../supabase/functions/_backend/plugin_runtime/utils/filesBandwidthCutover.ts'
 import { FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES, FILES_BANDWIDTH_READ_PREFIXES } from '../supabase/functions/_backend/plugin_runtime/utils/filesBandwidthReplay.ts'
 import { readFileSync } from 'node:fs'
 import { BANDWIDTH_LOOKBACK_DAYS, bandwidthLookbackRange, DAILY_BANDWIDTH_REPAIR_LOCK, DAILY_BANDWIDTH_UPSERT_SQL, lookbackRows, upsertDailyBandwidth } from '../supabase/functions/_backend/utils/daily_bandwidth.ts'
@@ -52,14 +55,19 @@ function appDaysResponse(perApp: ReturnType<typeof group>[][]) {
 }
 
 describe('repair-files-bandwidth-history queries', () => {
-  it('filters each app on its attachment paths, eyeball 200/206 only', () => {
+  it('filters each app on its attachment paths, eyeball GET 200/206 only', () => {
     const query = buildAppDaysQuery(ZONE, ['com.a.app', 'com.b.app'], { from: '2026-11-01T00:00:00.000Z', to: '2026-11-02T00:00:00.000Z' })
     expect(query).toContain(`zoneTag: "${ZONE}"`)
     expect(query).toContain(`a0: httpRequestsAdaptiveGroups(limit: 100, filter: { datetime_geq: "2026-11-01T00:00:00.000Z", datetime_lt: "2026-11-02T00:00:00.000Z", ${billableReadFilter(appPathPatterns('com.a.app'))} }`)
     expect(query).toContain('a1: httpRequestsAdaptiveGroups')
-    expect(query.match(/requestSource: "eyeball", edgeResponseStatus_in: \[200, 206\]/g)).toHaveLength(2)
-    expect(appPathPatterns('com.a.app')).toEqual([`/files/read/attachments/orgs/${ORG_ID_LIKE}/apps/com.a.app/%`, `/private/files/read/attachments/orgs/${ORG_ID_LIKE}/apps/com.a.app/%`])
-    expect(buildZoneDaysQuery(ZONE, { from: 'a', to: 'b' })).toContain('OR: [{ clientRequestPath_like: "/files/read/attachments/%" }, { clientRequestPath_like: "/private/files/read/attachments/%" }]')
+    expect(query.match(/requestSource: "eyeball", clientRequestHTTPMethodName: "GET", edgeResponseStatus_in: \[200, 206\]/g)).toHaveLength(2)
+    expect(appPathPatterns('com.a.app')).toEqual([
+      `/files/read/attachments/orgs/${ORG_ID_LIKE}/apps/com.a.app/%`,
+      `/private/files/read/attachments/orgs/${ORG_ID_LIKE}/apps/com.a.app/%`,
+      `/files/upload/attachments/orgs/${ORG_ID_LIKE}/apps/com.a.app/%`,
+      `/private/files/upload/attachments/orgs/${ORG_ID_LIKE}/apps/com.a.app/%`,
+    ])
+    expect(buildZoneDaysQuery(ZONE, { from: 'a', to: 'b' })).toContain('OR: [{ clientRequestPath_like: "/files/read/attachments/%" }, { clientRequestPath_like: "/private/files/read/attachments/%" }, { clientRequestPath_like: "/files/upload/attachments/%" }, { clientRequestPath_like: "/private/files/upload/attachments/%" }]')
   })
 
   it('detects a zone that cannot filter on device_id, and reads it without the predicate', () => {
@@ -72,6 +80,8 @@ describe('repair-files-bandwidth-history queries', () => {
   it('keeps only the reads the replay bills (parseFilesBandwidthLine)', () => {
     const filter = billableReadFilter(['/p/%'])
     expect(filter).toContain('requestSource: "eyeball"')
+    // A HEAD has no body; the replay skips it.
+    expect(filter).toContain('clientRequestHTTPMethodName: "GET"')
     expect(filter).toContain('edgeResponseStatus_in: [200, 206]')
     // No device_id, no billing.
     // device\_id is escaped in the GraphQL text (\\_), so `?deviceXid=d` cannot match.
@@ -82,8 +92,12 @@ describe('repair-files-bandwidth-history queries', () => {
     for (const suffix of FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES)
       expect(filter).toContain(`{ clientRequestHTTPHost_notlike: "%${suffix}" }`)
     expect(filter).toContain('OR: [{ clientRequestPath_like: "/p/%" }]')
-    // Every read prefix the replay counts, and only those.
-    expect(appPathPatterns('x').map(pattern => pattern.slice(0, pattern.indexOf('orgs/')))).toEqual([...FILES_BANDWIDTH_READ_PREFIXES])
+    // Every read prefix the replay counts, plus the upload route the handler always counts.
+    expect(appPathPatterns('x').map(pattern => pattern.slice(0, pattern.indexOf('orgs/')))).toEqual([...REPAIR_PATH_PREFIXES])
+    expect(REPAIR_PATH_PREFIXES.slice(0, FILES_BANDWIDTH_READ_PREFIXES.length)).toEqual([...FILES_BANDWIDTH_READ_PREFIXES])
+    // Exactly the routes the handler counts outside the Logpush job.
+    for (const prefix of REPAIR_PATH_PREFIXES.slice(FILES_BANDWIDTH_READ_PREFIXES.length))
+      expect(isLogpushCountedPath(`${prefix}orgs/o/apps/a/x.zip`)).toBe(false)
   })
 
   it('refuses app IDs that could break out of the query or widen the LIKE', () => {
@@ -192,6 +206,18 @@ describe('repair-files-bandwidth-history rows', () => {
     expect(buildRepairRows(reads, new Map([['com.a.app|2026-11-01', 12_000]]), floor)[0]).toMatchObject({ recorded: 1_000_000, missing: 0 })
     // A lower reconstruction (bigger header allowance) adds nothing and never lowers the floor.
     expect(buildRepairRows(reads, new Map([['com.a.app|2026-11-01', 1_000_000]]), floor, 5_000)[0]).toMatchObject({ reconstructed: 965_000, missing: 0 })
+  })
+
+  it('stores the floor of a day it does not raise, and counts it in the write set', () => {
+    // recorded 1,200,000 > reconstructed 1,000,000 > floor 900,000: nothing missing, the floor still rises.
+    const rows = buildRepairRows(reads, new Map([['com.a.app|2026-11-01', 1_200_000]]), new Map([['com.a.app|2026-11-01', 900_000]]))
+    expect(rows[0]).toMatchObject({ reconstructed: 1_000_000, floor: 900_000, missing: 0 })
+    expect(rowsToWrite(rows).map(row => row.date)).toEqual(['2026-11-01', '2026-11-02'])
+    const summary = summarize(rows, new Map())
+    expect(summary).toMatchObject({ rowsToRaise: 1, floorOnlyRows: 1, rowsToWrite: 2, confirmation: 'apply-2-1000' })
+    // After that apply the floor equals the reconstruction: nothing left to write.
+    const after = buildRepairRows(reads, new Map([['com.a.app|2026-11-01', 1_200_000], ['com.a.app|2026-11-02', 1_000]]), new Map([['com.a.app|2026-11-01', 1_000_000], ['com.a.app|2026-11-02', 1_000]]))
+    expect(rowsToWrite(after)).toEqual([])
   })
 
   it('summarizes without app IDs and derives the apply confirmation from the report', () => {

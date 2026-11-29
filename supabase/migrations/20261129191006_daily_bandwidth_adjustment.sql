@@ -12,7 +12,8 @@
 CREATE TABLE IF NOT EXISTS public.daily_bandwidth_adjustment (
     app_id character varying(255) NOT NULL,
     date date NOT NULL,
-    -- Reconstructed full total of the day, in bytes (handler-counted bytes included).
+    -- Reconstructed full total of the day, in bytes: every billable GET the zone saw on the
+    -- read and upload routes (REPAIR_PATH_PREFIXES), so it covers the bytes the handler counted too.
     repaired_bandwidth bigint NOT NULL CHECK (repaired_bandwidth >= 0),
     -- Where the bytes come from, for audits (e.g. 'zone-http-analytics').
     source text NOT NULL,

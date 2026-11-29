@@ -170,6 +170,18 @@ function stringField(row: Record<string, unknown>, name: string): string {
   return typeof value === 'string' ? value : ''
 }
 
+const EDGE_START_TOKEN = /"EdgeStartTimestamp"\s*:\s*"?(\d+)/
+
+/**
+ * The exact digits of EdgeStartTimestamp in the raw line. unixnano values
+ * (~1.76e18) are above 2^53: JSON.parse rounds them to the nearest 256 ns, so
+ * the parsed number cannot tell close requests apart. The request identity
+ * takes the text; eventMs keeps the number (minute buckets need no more).
+ */
+export function edgeStartToken(line: string, parsed: unknown) {
+  return EDGE_START_TOKEN.exec(line)?.[1] ?? String(parsed)
+}
+
 function parseLogRow(line: string): Record<string, unknown> | null {
   try {
     return JSON.parse(line) as Record<string, unknown>
@@ -238,7 +250,7 @@ export function parseFilesBandwidthLine(line: string, stats?: FilesBandwidthRead
   // Each download is counted by one writer only: before the cutover, the files worker handler.
   if (!replayCountsFileBandwidth(options.cutoverMs, eventMs, options.untilMs ?? null))
     return countOutcome(stats, 'beforeCutover')
-  const requestKey = logRowRequestKey(rayId, row.EdgeStartTimestamp, stringField(row, 'ClientRequestHost'), path)
+  const requestKey = logRowRequestKey(rayId, edgeStartToken(line, row.EdgeStartTimestamp), stringField(row, 'ClientRequestHost'), path)
   return { appId: scope.app_id, deviceId, bytes: Math.floor(bytes), rayId, requestKey, eventMs }
 }
 

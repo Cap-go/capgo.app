@@ -69,6 +69,14 @@ export const DEFAULT_HEADER_BYTES = 1500
 const MAX_RETRIES = 12
 const OUTPUT_DIR = './tmp'
 const SOURCE = 'zone-http-analytics'
+/** Printed with every report: what an apply writes and what a later refresh does with it. */
+export const FLOOR_RULE = [
+  'Apply rule: each written day stores reconstructed as its floor (daily_bandwidth_adjustment.repaired_bandwidth),',
+  'keeping a larger earlier floor, and raises daily_bandwidth to it; no day is lowered.',
+  'Every later cron_stat_app refresh writes GREATEST(Analytics Engine total, floor): the floor is a total, never added on top,',
+  'so late points, sampling, event-time grouping and the 3-day lookback cannot change what the repair adds.',
+  'rowsToWrite = days raised (rowsToRaise) + days whose floor is only stored (floorOnlyRows); missing = bytes added.',
+].join('\n')
 const DAY_MS = 86_400_000
 
 /** App IDs safe inside a GraphQL string and a LIKE pattern (`%` would match anything). */
@@ -98,9 +106,19 @@ export function escapeLike(value: string) {
  */
 export const ORG_ID_LIKE = '_'.repeat(36)
 
-/** Paths of one app under each read prefix the replay counts (FILES_BANDWIDTH_READ_PREFIXES). */
+/**
+ * Every route whose bytes the files handler bills: the read prefixes the
+ * replay counts, and the upload route, which also serves a GET and which the
+ * handler keeps counting after the cutover (it is outside the Logpush job).
+ * The repaired floor is the whole day the handler would have billed, so it
+ * must hold both: a floor of read bytes only would let GREATEST drop the
+ * upload-route bytes Analytics Engine already holds.
+ */
+export const REPAIR_PATH_PREFIXES = [...FILES_BANDWIDTH_READ_PREFIXES, '/files/upload/attachments/', '/private/files/upload/attachments/'] as const
+
+/** Paths of one app under each billed route (REPAIR_PATH_PREFIXES). */
 export function appPathPatterns(appId: string) {
-  return FILES_BANDWIDTH_READ_PREFIXES.map(prefix => `${prefix}orgs/${ORG_ID_LIKE}/apps/${escapeLike(appId)}/%`)
+  return REPAIR_PATH_PREFIXES.map(prefix => `${prefix}orgs/${ORG_ID_LIKE}/apps/${escapeLike(appId)}/%`)
 }
 
 export interface ZoneLimits {
@@ -155,9 +173,11 @@ export function queryWindows(from: string, to: string, maxDays = MAX_QUERY_DAYS)
  * deviceIdOfRequestUri as far as LIKE can express it: a parameter named
  * exactly `device_id` (right after the `?` zone analytics keep, or after an
  * `&`) with a non-empty value. `notdevice_id=` and `device_id=&...` are
- * excluded. Left over, never applied because the replay would refuse them
- * but LIKE cannot tell: a whitespace-only or longer-than-128-character value,
- * and a request whose first `device_id` is empty while a later one is not.
+ * excluded. Residual differences from the replay, documented in "Historical
+ * repair" with their measured size (0 requests over 30 days): a whitespace-only
+ * or longer-than-128-character value is counted here but refused by the
+ * replay, and `?device_id=x&device_id=&...` is excluded here although the
+ * replay takes the first value.
  */
 // The parameter name is escaped (escapeLike): its `_` would otherwise match any
 // character, so `?deviceXid=d` would pass. The `_` after `=` stays a wildcard
@@ -175,7 +195,9 @@ export function billableReadFilter(pathPatterns: string[], withDeviceFilter = tr
   // JSON string escaping is valid GraphQL string escaping: keeps the LIKE escapes' backslashes.
   const paths = pathPatterns.map(pattern => `{ clientRequestPath_like: ${JSON.stringify(pattern)} }`).join(', ')
   const device = withDeviceFilter ? `, ${DEVICE_ID_QUERY_FILTER.join(', ')}` : ''
-  return `requestSource: "eyeball", edgeResponseStatus_in: [200, 206], AND: [${hosts}${device}], OR: [${paths}]`
+  // GET only: a HEAD has no body (the replay skips zero body bytes), and its header-only
+  // edge bytes, below the per-response allowance, would pull the day's estimate down.
+  return `requestSource: "eyeball", clientRequestHTTPMethodName: "GET", edgeResponseStatus_in: [200, 206], AND: [${hosts}${device}], OR: [${paths}]`
 }
 
 /** One request: per-day sums of each app's attachment reads, one alias per app. */
@@ -190,7 +212,7 @@ export function buildAppDaysQuery(zoneTag: string, appIds: string[], window: { f
 
 /** Per-day sums of every attachment read of the zone: the coverage check. */
 export function buildZoneDaysQuery(zoneTag: string, window: { from: string, to: string }, withDeviceFilter = true) {
-  return `{ viewer { zones(filter: { zoneTag: "${zoneTag}" }) { all: httpRequestsAdaptiveGroups(limit: 100, filter: { datetime_geq: "${window.from}", datetime_lt: "${window.to}", ${billableReadFilter(FILES_BANDWIDTH_READ_PREFIXES.map(prefix => `${prefix}%`), withDeviceFilter)} }) { count sum { edgeResponseBytes } dimensions { date } } } } }`
+  return `{ viewer { zones(filter: { zoneTag: "${zoneTag}" }) { all: httpRequestsAdaptiveGroups(limit: 100, filter: { datetime_geq: "${window.from}", datetime_lt: "${window.to}", ${billableReadFilter(REPAIR_PATH_PREFIXES.map(prefix => `${prefix}%`), withDeviceFilter)} }) { count sum { edgeResponseBytes } dimensions { date } } } } }`
 }
 
 /** The zone's plan cannot filter on the query string (usecapgo.com): device_id cannot be checked there. */
@@ -279,6 +301,16 @@ export function buildRepairRows(
   return rows.sort((a, b) => a.date.localeCompare(b.date) || a.app_id.localeCompare(b.app_id))
 }
 
+/**
+ * Rows an apply writes: every day whose reconstruction is above its stored
+ * floor, also when the day already holds more (missing = 0). Its floor is
+ * then still stored, so a later lower Analytics Engine total cannot take the
+ * day below the reconstruction.
+ */
+export function rowsToWrite(rows: RepairRow[]) {
+  return rows.filter(row => row.reconstructed > row.floor)
+}
+
 export function summarize(rows: RepairRow[], zoneTotals: Map<string, DaySum>, headerBytes = DEFAULT_HEADER_BYTES) {
   const days = [...new Set(rows.map(row => row.date))].sort()
   const byApp = new Map<string, number>()
@@ -294,6 +326,9 @@ export function summarize(rows: RepairRow[], zoneTotals: Map<string, DaySum>, he
     apps: byApp.size,
     appsToRaise: [...byApp.values()].filter(bytes => bytes > 0).length,
     rowsToRaise: rows.filter(row => row.missing > 0).length,
+    /** Days whose floor is stored or raised without raising the day itself. */
+    floorOnlyRows: rows.filter(row => row.missing === 0 && row.reconstructed > row.floor).length,
+    rowsToWrite: rowsToWrite(rows).length,
     requests: sum(row => row.requests),
     reconstructed: sum(row => row.reconstructed),
     recorded: sum(row => row.recorded),
@@ -302,7 +337,8 @@ export function summarize(rows: RepairRow[], zoneTotals: Map<string, DaySum>, he
     unattributed: Math.max(0, zoneReconstructed - sum(row => row.reconstructed)),
     /** Largest per-app totals to add, without app IDs (public reports). */
     topMissing: [...byApp.values()].sort((a, b) => b - a).slice(0, 10),
-    confirmation: `apply-${rows.filter(row => row.missing > 0).length}-${missing}`,
+    // The exact write set: rows written (raised or floor only) and bytes added.
+    confirmation: `apply-${rowsToWrite(rows).length}-${missing}`,
   }
 }
 
@@ -428,7 +464,7 @@ async function readDays(db: pg.Client, table: 'daily_bandwidth' | 'daily_bandwid
 }
 
 async function applyRepair(client: pg.Client, rows: RepairRow[]) {
-  const changes = rows.filter(row => row.missing > 0)
+  const changes = rowsToWrite(rows)
   try {
     await client.query('BEGIN')
     await client.query(`SET LOCAL statement_timeout = '60s'`)
@@ -546,6 +582,7 @@ async function main() {
     await writeFile(`${OUTPUT_DIR}/files_bandwidth_repair.json`, `${JSON.stringify({ from, to, headerBytes, coverage, summary, rows }, null, 2)}\n`)
     await writeFile(`${OUTPUT_DIR}/files_bandwidth_repair.csv`, toCsv(rows))
     console.log(JSON.stringify({ coverage, summary }, null, 2))
+    console.log(FLOOR_RULE)
     console.log(`Report: ${OUTPUT_DIR}/files_bandwidth_repair.{json,csv}`)
 
     if (!apply)
