@@ -177,3 +177,69 @@ ALTER FUNCTION public.seed_get_app_metrics_caches(uuid, date, date) OWNER TO pos
 
 -- Cached app metrics were built without the repair: rebuild on next read.
 DELETE FROM public.app_metrics_cache;
+
+-- Retention: daily_bandwidth_adjustment rows are purged with the
+-- daily_bandwidth rows they repair. delete_old_deleted_apps is the only purge
+-- of daily_bandwidth (app delete keeps usage rows through deleted_apps for
+-- 35 days, docs/billing-usage-retention.md; demo apps go the same way). Same
+-- body as 20261117152120 plus the adjustment delete.
+CREATE OR REPLACE FUNCTION public.delete_old_deleted_apps()
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_purged_app_ids character varying[];
+BEGIN
+  WITH purged AS (
+    DELETE FROM public.deleted_apps
+    WHERE deleted_at < now() - interval '35 days'
+    RETURNING app_id
+  )
+  SELECT COALESCE(array_agg(DISTINCT purged.app_id), '{}')
+  INTO v_purged_app_ids
+  FROM purged;
+
+  IF cardinality(v_purged_app_ids) = 0 THEN
+    RETURN;
+  END IF;
+
+  DELETE FROM public.daily_build_time dbt
+  WHERE dbt.app_id = ANY (v_purged_app_ids)
+    AND NOT EXISTS (SELECT 1 FROM public.apps a WHERE a.app_id = dbt.app_id)
+    AND NOT EXISTS (SELECT 1 FROM public.deleted_apps da WHERE da.app_id = dbt.app_id);
+
+  DELETE FROM public.daily_mau dm
+  WHERE dm.app_id = ANY (v_purged_app_ids)
+    AND NOT EXISTS (SELECT 1 FROM public.apps a WHERE a.app_id = dm.app_id)
+    AND NOT EXISTS (SELECT 1 FROM public.deleted_apps da WHERE da.app_id = dm.app_id);
+
+  DELETE FROM public.daily_bandwidth db
+  WHERE db.app_id = ANY (v_purged_app_ids)
+    AND NOT EXISTS (SELECT 1 FROM public.apps a WHERE a.app_id = db.app_id)
+    AND NOT EXISTS (SELECT 1 FROM public.deleted_apps da WHERE da.app_id = db.app_id);
+
+  -- Display-only repaired totals go with the counted bandwidth they repair.
+  DELETE FROM public.daily_bandwidth_adjustment dba
+  WHERE dba.app_id = ANY (v_purged_app_ids)
+    AND NOT EXISTS (SELECT 1 FROM public.apps a WHERE a.app_id = dba.app_id)
+    AND NOT EXISTS (SELECT 1 FROM public.deleted_apps da WHERE da.app_id = dba.app_id);
+
+  DELETE FROM public.daily_storage_hourly dsh
+  WHERE dsh.app_id = ANY (v_purged_app_ids)
+    AND NOT EXISTS (SELECT 1 FROM public.apps a WHERE a.app_id = dsh.app_id)
+    AND NOT EXISTS (SELECT 1 FROM public.deleted_apps da WHERE da.app_id = dsh.app_id);
+
+  DELETE FROM public.daily_storage_hourly_refreshes refresh
+  WHERE refresh.app_id = ANY (v_purged_app_ids)
+    AND NOT EXISTS (SELECT 1 FROM public.apps a WHERE a.app_id = refresh.app_id)
+    AND NOT EXISTS (SELECT 1 FROM public.deleted_apps da WHERE da.app_id = refresh.app_id);
+END;
+$$;
+
+COMMENT ON FUNCTION public.delete_old_deleted_apps() IS
+'Purges deleted_apps rows older than 35 days and the daily_build_time, '
+'daily_mau, daily_bandwidth, daily_bandwidth_adjustment and daily_storage_hourly rows of those app_ids '
+'when the app_id is not live and not retained by another deleted_apps row. '
+'Until then the usage stays billable through calculate_org_metrics_cache_entry.';

@@ -83,6 +83,48 @@ describe('daily_bandwidth_adjustment (display only)', () => {
     }
   })
 
+  it('purges the repair of a deleted app with its daily_bandwidth rows', async () => {
+    const client = await (await getPostgresClient()).connect()
+    const appId = `com.test.bandwidth.repair.deleted.${randomUUID()}`
+    const count = async (table: string) => {
+      const { rows } = await client.query<{ n: string }>(`SELECT count(*) AS n FROM public.${table} WHERE app_id = $1`, [appId])
+      return Number(rows[0]!.n)
+    }
+    try {
+      await client.query('BEGIN')
+      // An app deleted 40 days ago: past the 35-day billing retention (docs/billing-usage-retention.md).
+      await client.query(`INSERT INTO public.deleted_apps (app_id, owner_org, deleted_at) VALUES ($1, $2, now() - interval '40 days')`, [appId, ORG_ID])
+      await upsertDailyBandwidth(client, [{ app_id: appId, date: DAY, bandwidth: 100 }])
+      await client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, date, repaired_bandwidth, source) VALUES ($1, $2, 900, 'test')`, [appId, DAY])
+      expect(await count('daily_bandwidth_adjustment')).toBe(1)
+
+      await client.query('SELECT public.delete_old_deleted_apps()')
+      expect(await count('daily_bandwidth')).toBe(0)
+      expect(await count('daily_bandwidth_adjustment')).toBe(0)
+    }
+    finally {
+      await client.query('ROLLBACK')
+      client.release()
+    }
+  })
+
+  it('keeps the repair while a deleted app is still retained', async () => {
+    const client = await (await getPostgresClient()).connect()
+    const appId = `com.test.bandwidth.repair.recent.${randomUUID()}`
+    try {
+      await client.query('BEGIN')
+      await client.query(`INSERT INTO public.deleted_apps (app_id, owner_org, deleted_at) VALUES ($1, $2, now() - interval '1 day')`, [appId, ORG_ID])
+      await client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, date, repaired_bandwidth, source) VALUES ($1, $2, 900, 'test')`, [appId, DAY])
+      await client.query('SELECT public.delete_old_deleted_apps()')
+      const { rows } = await client.query('SELECT 1 FROM public.daily_bandwidth_adjustment WHERE app_id = $1', [appId])
+      expect(rows).toHaveLength(1)
+    }
+    finally {
+      await client.query('ROLLBACK')
+      client.release()
+    }
+  })
+
   it('is closed to client roles', async () => {
     const client = await (await getPostgresClient()).connect()
     try {

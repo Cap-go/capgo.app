@@ -26,6 +26,8 @@ import {
   rowsToWrite,
   summarize,
   toCsv,
+  TRIM_WHITESPACE,
+  whitespaceQueryForms,
   zoneRange,
 } from '../scripts/repair-files-bandwidth-history.ts'
 import { parseAppScopedAttachmentPath } from '../supabase/functions/_backend/plugin_runtime/utils/attachmentPath.ts'
@@ -236,6 +238,25 @@ describe('repair-files-bandwidth-history rows', () => {
     expect(totals).toEqual({ whitespace: { count: 3, edgeBytes: 11 }, over128: { count: 0, edgeBytes: 0 }, laterEmpty: { count: 1, edgeBytes: 5 } })
   })
 
+  it('derives the whitespace residuals from the replay trim rule', () => {
+    // Exactly the characters String.prototype.trim removes (what deviceIdOfRequestUri applies).
+    const trimmed: string[] = []
+    for (let code = 0; code <= 0xFFFF; code++) {
+      const char = String.fromCharCode(code)
+      if (char.trim() === '')
+        trimmed.push(char)
+    }
+    expect([...TRIM_WHITESPACE].sort()).toEqual(trimmed.sort())
+    const forms = whitespaceQueryForms()
+    for (const form of ['+', '%20', '%09', '%0A', '%0a', '%0D', '%0B', '%0C', '%C2%A0', '%c2%a0', '%E2%80%A8', '\n'])
+      expect(forms).toContain(form)
+    // Each form decodes back to a value the replay trims to empty.
+    for (const form of forms.filter(value => value.startsWith('%') || value === '+'))
+      expect(new URLSearchParams(`device_id=${form}`).get('device_id')!.trim()).toBe('')
+    // In the query, `%` of an encoding is a literal, not a LIKE wildcard.
+    expect(buildResidualsQuery(ZONE, { from: 'a', to: 'b' })).toContain('device\\\\_id=\\\\%0A%')
+  })
+
   it('binds the confirmation to the exact write set, not only its totals', () => {
     const twoApps = new Map([
       ['com.a.app', new Map([['2026-11-01', { count: 0, edgeBytes: 600 }]])],
@@ -284,8 +305,12 @@ describe('cron_stat_app daily_bandwidth upsert (billing)', () => {
 
   it('reads the repair on the display path only', () => {
     const migration = readFileSync(new URL('../supabase/migrations/20261129191006_daily_bandwidth_adjustment.sql', import.meta.url), 'utf8')
-    // The only function the migration redefines is the app metrics behind the charts.
-    expect([...migration.matchAll(/CREATE OR REPLACE FUNCTION (public\.[a-z_]+)/g)].map(match => match[1])).toEqual(['public.seed_get_app_metrics_caches'])
+    // The migration redefines the app metrics behind the charts and the deleted-app purge, nothing on the billing side.
+    expect([...migration.matchAll(/CREATE OR REPLACE FUNCTION (public\.[a-z_]+)/g)].map(match => match[1])).toEqual(['public.seed_get_app_metrics_caches', 'public.delete_old_deleted_apps'])
+    // Retention: purged with the daily_bandwidth rows it repairs.
+    const purge = migration.slice(migration.indexOf('CREATE OR REPLACE FUNCTION public.delete_old_deleted_apps'))
+    expect(purge).toContain('DELETE FROM public.daily_bandwidth db')
+    expect(purge).toContain('DELETE FROM public.daily_bandwidth_adjustment dba')
     expect(migration).toContain('GREATEST(COALESCE(cb.bandwidth, 0), COALESCE(rb.repaired_bandwidth, 0))')
     expect(migration).not.toMatch(/advisory/i)
     expect(migration).not.toMatch(/INSERT INTO public\.daily_bandwidth\b(?!_)/)

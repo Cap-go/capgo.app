@@ -211,6 +211,39 @@ export function buildAppDaysQuery(zoneTag: string, appIds: string[], window: { f
 
 /** Per-day sums of every attachment read of the zone: the coverage check. */
 /**
+ * Every character the replay's `.trim()` removes (deviceIdOfRequestUri):
+ * ECMAScript WhiteSpace and LineTerminator. A device_id made only of these is
+ * empty to the replay.
+ */
+export const TRIM_WHITESPACE = [
+  '\t', '\n', '\v', '\f', '\r', ' ', '\u00A0', '\u1680',
+  '\u2000', '\u2001', '\u2002', '\u2003', '\u2004', '\u2005', '\u2006', '\u2007', '\u2008', '\u2009', '\u200A',
+  '\u2028', '\u2029', '\u202F', '\u205F', '\u3000', '\uFEFF',
+] as const
+
+/**
+ * How a TRIM_WHITESPACE character can start a device_id value in the raw
+ * query zone analytics keep: `+` (form-encoded space), its percent-encoded
+ * UTF-8 bytes in upper and lower hex, and the raw character.
+ */
+export function whitespaceQueryForms(chars: readonly string[] = TRIM_WHITESPACE) {
+  const forms = new Set<string>()
+  for (const char of chars) {
+    if (char === ' ')
+      forms.add('+')
+    const encoded = encodeURIComponent(char) === char
+      ? `%${char.charCodeAt(0).toString(16).padStart(2, '0').toUpperCase()}`
+      : encodeURIComponent(char)
+    forms.add(encoded.toUpperCase())
+    forms.add(encoded.replace(/%[0-9A-F]{2}/g, byte => byte.toLowerCase()))
+    forms.add(char)
+  }
+  return [...forms]
+}
+
+const WHITESPACE_QUERY_FORMS = whitespaceQueryForms()
+
+/**
  * The device_id cases where the repair and the replay disagree, counted on
  * every run (reported as `unverifiable`, never fixed up): the repair counts
  * a whitespace-only value and one longer than 128 characters (an upper
@@ -218,7 +251,7 @@ export function buildAppDaysQuery(zoneTag: string, appIds: string[], window: { f
  * excludes `?device_id=x&device_id=&...`, which the replay accepts.
  */
 export const DEVICE_ID_RESIDUALS: Record<string, string> = {
-  whitespace: `{ OR: [${['+', '\\%20', '\\%09'].flatMap(space => [`{ clientRequestQuery_like: ${likeLiteral(`?${DEVICE_PARAM}${space}%`)} }`, `{ clientRequestQuery_like: ${likeLiteral(`%&${DEVICE_PARAM}${space}%`)} }`]).join(', ')}] }`,
+  whitespace: `{ OR: [${WHITESPACE_QUERY_FORMS.flatMap(space => [`{ clientRequestQuery_like: ${likeLiteral(`?${DEVICE_PARAM}${escapeLike(space)}%`)} }`, `{ clientRequestQuery_like: ${likeLiteral(`%&${DEVICE_PARAM}${escapeLike(space)}%`)} }`]).join(', ')}] }`,
   over128: `{ OR: [{ clientRequestQuery_like: ${likeLiteral(`?${DEVICE_PARAM}${'_'.repeat(129)}%`)} }, { clientRequestQuery_like: ${likeLiteral(`%&${DEVICE_PARAM}${'_'.repeat(129)}%`)} }] }`,
   laterEmpty: `{ clientRequestQuery_like: ${likeLiteral(`%${DEVICE_PARAM}_%&${DEVICE_PARAM}&%`)} }`,
 }
@@ -598,11 +631,12 @@ async function main() {
           zoneTotals.set(date, { count: total.count + day.count, edgeBytes: total.edgeBytes + day.edgeBytes })
         }
         coverage[zone.name]!.requests += windowRequests
+        // Unverifiable device_id cases of this exact run, totals only. Always run: a window the
+        // device_id filter matches nothing in can still hold reads it excluded (laterEmpty).
+        coverage[zone.name]!.deviceIdResiduals = parseResidualsResponse(await graphql(token, buildResidualsQuery(zone.tag, window)), coverage[zone.name]!.deviceIdResiduals)
         // No file reads on the zone in this window: nothing to attribute.
         if (windowRequests === 0)
           continue
-        // Unverifiable device_id cases of this exact run, totals only.
-        coverage[zone.name]!.deviceIdResiduals = parseResidualsResponse(await graphql(token, buildResidualsQuery(zone.tag, window)), coverage[zone.name]!.deviceIdResiduals)
         for (let index = 0; index < apps.length; index += APPS_PER_REQUEST) {
           const batch = apps.slice(index, index + APPS_PER_REQUEST)
           parseAppDaysResponse(await graphql(token, buildAppDaysQuery(zone.tag, batch, window)), batch, reads)

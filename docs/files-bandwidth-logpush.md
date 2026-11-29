@@ -242,7 +242,13 @@ what Analytics Engine / Logpush counted.
 | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
 | `calculate_org_metrics_cache_entry` (and `seed_org_metrics_cache`) -> `get_total_metrics`, `get_plan_usage_percent_detailed`, `get_plan_usage_and_fit` | billing and limits: plan checks and `*_exceeded` flags (`cron_stat_org`), overage and credits (`apply_usage_overage`), usage emails (`cron_email`), Stripe sync, the Usage settings page, the admin dashboard's plan figures | ignored                                         |
 | `seed_get_app_metrics_caches` -> `get_app_metrics` (and `get_global_metrics`)                                                                          | display: console charts (`/statistics`, dashboard Usage), statistics API                                                                                                                                                     | `GREATEST(daily_bandwidth, repaired_bandwidth)` |
-| `delete_old_deleted_apps`, app delete, demo reset                                                                                                      | maintenance                                                                                                                                                                                                                  | n/a                                             |
+| `delete_old_deleted_apps`, app delete, demo reset                                                                                                      | maintenance                                                                                                                                                                                                                  | purged with `daily_bandwidth`                   |
+
+Retention: `daily_bandwidth_adjustment` rows are purged wherever
+`daily_bandwidth` rows are. `delete_old_deleted_apps` is the only purge of
+`daily_bandwidth`: app delete and demo reset keep usage rows through
+`deleted_apps` for 35 days (`docs/billing-usage-retention.md`), then that
+function removes both tables' rows for the purged app IDs.
 
 The admin dashboard (Cap-go/capgo_admin_dashboard) does not read
 `daily_bandwidth`: its bandwidth trend reads Analytics Engine
@@ -380,7 +386,10 @@ what customers see in their dashboards:
   could only leave a dashboard day under-repaired, never touch billing.
 - Each report also prints, for that exact run, the `device_id` cases the
   filter cannot match to the replay (`coverage.<zone>.deviceIdResiduals`:
-  `whitespace`, `over128`, `laterEmpty`, totals only).
+  `whitespace`, `over128`, `laterEmpty`, totals only), on every window,
+  also one where the `device_id` filter matched nothing. `whitespace` covers
+  every character the replay's `trim()` removes (`TRIM_WHITESPACE`), as `+`,
+  percent-encoded UTF-8 (upper and lower hex) or raw.
 
 Dry run of 2026-11-29, with the read and upload routes, GET only
 (aggregates only, the repo is public): 89 days (2026-09-01 to 2026-11-28)
