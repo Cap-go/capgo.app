@@ -156,7 +156,10 @@ because a new FROM would filter a late old file against the new window and
 then delete it:
 
 1. Keep the job paused (step 2 of the rollback paused it at least a day after
-   UNTIL, so no old-window file can still arrive).
+   UNTIL). The wait does not prove that every old-window file arrived: a
+   batch can still be retried, delivered late or dropped. Only the checks
+   below can show the old window is complete, and when they cannot, keep the
+   old window.
 2. Check both jobs' delivery health on `capgo.app` and `usecapgo.com`:
    - `GET /zones/<zone>/logpush/jobs/<id>`: `last_complete` must be later
      than UNTIL and `last_error` must be empty or older than UNTIL. These two
@@ -193,10 +196,12 @@ enabled on the files worker) to the Logpush cutover. In that period
 misses.
 
 Recoverable window: the last 89 whole days. The authoritative record is the
-zone HTTP analytics (GraphQL `httpRequestsAdaptiveGroups` on `capgo.app` and
-`usecapgo.com`), which keeps 90 days (`settings.notOlderThan` = 7,776,000 s)
-and answers at most 32 days per query. Days from 2026-07-07 to 90 days before
-the run cannot be rebuilt from it. No other kept record holds them:
+zone HTTP analytics (GraphQL `httpRequestsAdaptiveGroups`). On `capgo.app` it
+keeps 90 days (`settings.notOlderThan` = 7,776,000 s) and answers at most 32
+days per query; on `usecapgo.com` (`api.usecapgo.com/files`) only 31 days, 30
+per query. The script reads each zone's settings and clips to them. Days from
+2026-07-07 to 90 days before the run cannot be rebuilt from it (and
+`usecapgo.com` days older than 31 days). No other kept record holds them:
 
 - The `capgo-snippet-edge-stats` Logpush job only ships `/updates` and
   `/stats` lines, never `/files`.
@@ -211,12 +216,24 @@ the run cannot be rebuilt from it. No other kept record holds them:
 `scripts/repair-files-bandwidth-history.ts` rebuilds each app's day from the
 zone analytics and compares it with `daily_bandwidth`:
 
-- Reads: eyeball requests, status 200 or 206, path
-  `%/read/attachments/orgs/%/apps/<app_id>/%`, summed per UTC day, one aliased
-  sub-query per app (40 per request). Apps come from `daily_bandwidth` and
+- Reads: only what the replay would bill (`parseFilesBandwidthLine`):
+  eyeball requests, status 200 or 206, a non-empty `device_id` in the query,
+  hosts outside `FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES` (preprod and dev),
+  and paths under `FILES_BANDWIDTH_READ_PREFIXES` followed by
+  `orgs/<org>/apps/<app_id>/`. Summed per UTC day, one aliased sub-query per
+  app (40 per request). Apps come from `daily_bandwidth` and
   `daily_mau` in the window, deleted apps included; zone reads of other apps
   are reported as `unattributed`. App IDs with `_` (a LIKE wildcard) that also
   match another known app are left out.
+- Not recoverable, so never applied: reads the dataset cannot attribute or
+  check the way the replay does. That covers base64 TUS upload IDs and
+  percent-encoded app IDs in the path (the replay decodes them, a `LIKE`
+  cannot), `device_id` values the replay refuses (whitespace only, longer
+  than 128 characters) and a query parameter whose name only ends in
+  `device_id` (the `%device_id=_%` filter cannot tell them apart; both are
+  negligible), and host case differences (the replay lowercases hosts; zone
+  analytics hosts are lowercase in practice). Unattributed bytes are only
+  reported (`unattributed`), never added to an app.
 - Bytes: the dataset has no body bytes, only `edgeResponseBytes` (headers
   included). The script takes 1,500 bytes per response off (measured ~1,460 on
   delta reads), so the estimate stays on the low side. Zone analytics are

@@ -36,6 +36,8 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import process from 'node:process'
 import { DEFAULT_ENV_FILE, getArgValue, loadEnv, parsePositiveInteger } from './admin_stripe_backfill_utils.ts'
+import { parseFilesBandwidthCutover } from '../supabase/functions/_backend/plugin_runtime/utils/filesBandwidthCutover.ts'
+import { FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES, FILES_BANDWIDTH_READ_PREFIXES } from '../supabase/functions/_backend/plugin_runtime/utils/filesBandwidthReplay.ts'
 import { connectScriptDb, getDatabaseUrl } from './script_db.ts'
 
 export const ZONES = [
@@ -44,9 +46,12 @@ export const ZONES = [
 ] as const
 /** The files worker started serving Workers cache hits (PR #2624). */
 export const AFFECTED_FROM = '2026-07-07'
-/** Zone httpRequestsAdaptiveGroups retention (settings.notOlderThan = 7776000 s), minus the partial oldest day. */
+/**
+ * Longest retention of the zones (capgo.app settings.notOlderThan = 7776000 s,
+ * 90 days), minus the partial oldest day. Each zone is clipped to its own
+ * settings (usecapgo.com: 31 days, 30 per query) by zoneLimits.
+ */
 export const MAX_DAYS = 89
-/** settings.maxDuration = 2764800 s (32 days) per query. */
 const MAX_QUERY_DAYS = 32
 /** Aliased sub-queries per GraphQL request: 100 exceeds the node quota, 50 passes. */
 export const APPS_PER_REQUEST = 40
@@ -83,8 +88,41 @@ export function findAmbiguousAppIds(appIds: string[]) {
   return ambiguous
 }
 
-export function appPathPattern(appId: string) {
-  return `%/read/attachments/orgs/%/apps/${appId}/%`
+/** Paths of one app under each read prefix the replay counts (FILES_BANDWIDTH_READ_PREFIXES). */
+export function appPathPatterns(appId: string) {
+  return FILES_BANDWIDTH_READ_PREFIXES.map(prefix => `${prefix}orgs/%/apps/${appId}/%`)
+}
+
+export interface ZoneLimits {
+  /** settings.httpRequestsAdaptiveGroups.maxDuration, seconds. */
+  maxDuration: number
+  /** settings.httpRequestsAdaptiveGroups.notOlderThan, seconds. */
+  notOlderThan: number
+}
+
+export function buildZoneSettingsQuery(zoneTag: string) {
+  return `{ viewer { zones(filter: { zoneTag: "${zoneTag}" }) { settings { httpRequestsAdaptiveGroups { maxDuration notOlderThan } } } } }`
+}
+
+export function parseZoneSettingsResponse(json: GraphqlResponse): ZoneLimits {
+  const settings = (zoneGroups(json) as unknown as { settings?: { httpRequestsAdaptiveGroups?: ZoneLimits } }).settings?.httpRequestsAdaptiveGroups
+  if (!settings?.maxDuration || !settings.notOlderThan)
+    throw new Error('GraphQL: no httpRequestsAdaptiveGroups settings for the zone')
+  return settings
+}
+
+/**
+ * The zone's part of [from, to): whole UTC days it still keeps (a day must
+ * start after now - notOlderThan), and its query window length in days.
+ */
+export function zoneRange(from: string, to: string, limits: ZoneLimits, nowMs = Date.now()) {
+  const oldestMs = Math.ceil((nowMs - limits.notOlderThan * 1000) / DAY_MS) * DAY_MS
+  const oldest = new Date(oldestMs).toISOString().slice(0, 10)
+  return {
+    from: oldest > from ? oldest : from,
+    to,
+    windowDays: Math.max(1, Math.min(MAX_QUERY_DAYS, Math.floor(limits.maxDuration / 86_400))),
+  }
 }
 
 /** Whole UTC days [from, to) split into query windows of at most MAX_QUERY_DAYS. */
@@ -98,21 +136,30 @@ export function queryWindows(from: string, to: string, maxDays = MAX_QUERY_DAYS)
   return windows
 }
 
-const FILTER_TAIL = 'requestSource: "eyeball", edgeResponseStatus_in: [200, 206]'
+/**
+ * The predicates of parseFilesBandwidthLine the dataset can express: eyeball
+ * (no worker subrequest), 200/206, a non-empty device_id in the query, and no
+ * preprod/dev host (isExcludedHost). The path comes from `pathPatterns`.
+ */
+export function billableReadFilter(pathPatterns: string[]) {
+  const hosts = FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES.map(suffix => `{ clientRequestHTTPHost_notlike: "%${suffix}" }`).join(', ')
+  const paths = pathPatterns.map(pattern => `{ clientRequestPath_like: "${pattern}" }`).join(', ')
+  return `requestSource: "eyeball", edgeResponseStatus_in: [200, 206], clientRequestQuery_like: "%device_id=_%", AND: [${hosts}], OR: [${paths}]`
+}
 
 /** One request: per-day sums of each app's attachment reads, one alias per app. */
 export function buildAppDaysQuery(zoneTag: string, appIds: string[], window: { from: string, to: string }) {
   const parts = appIds.map((appId, index) => {
     if (!isQueryableAppId(appId))
       throw new Error(`Unsafe app id at ${index}`)
-    return `a${index}: httpRequestsAdaptiveGroups(limit: 100, filter: { datetime_geq: "${window.from}", datetime_lt: "${window.to}", clientRequestPath_like: "${appPathPattern(appId)}", ${FILTER_TAIL} }) { count sum { edgeResponseBytes } dimensions { date } }`
+    return `a${index}: httpRequestsAdaptiveGroups(limit: 100, filter: { datetime_geq: "${window.from}", datetime_lt: "${window.to}", ${billableReadFilter(appPathPatterns(appId))} }) { count sum { edgeResponseBytes } dimensions { date } }`
   })
   return `{ viewer { zones(filter: { zoneTag: "${zoneTag}" }) { ${parts.join(' ')} } } }`
 }
 
 /** Per-day sums of every attachment read of the zone: the coverage check. */
 export function buildZoneDaysQuery(zoneTag: string, window: { from: string, to: string }) {
-  return `{ viewer { zones(filter: { zoneTag: "${zoneTag}" }) { all: httpRequestsAdaptiveGroups(limit: 100, filter: { datetime_geq: "${window.from}", datetime_lt: "${window.to}", clientRequestPath_like: "%/read/attachments/orgs/%", ${FILTER_TAIL} }) { count sum { edgeResponseBytes } dimensions { date } } } } }`
+  return `{ viewer { zones(filter: { zoneTag: "${zoneTag}" }) { all: httpRequestsAdaptiveGroups(limit: 100, filter: { datetime_geq: "${window.from}", datetime_lt: "${window.to}", ${billableReadFilter(FILES_BANDWIDTH_READ_PREFIXES.map(prefix => `${prefix}%`))} }) { count sum { edgeResponseBytes } dimensions { date } } } } }`
 }
 
 export interface DaySum { count: number, edgeBytes: number }
@@ -234,8 +281,9 @@ export function toCsv(rows: RepairRow[]) {
 export function repairEnd(today: string, logpushFrom: string | null) {
   if (!logpushFrom)
     return today
-  const fromMs = Date.parse(logpushFrom)
-  if (!Number.isFinite(fromMs))
+  // Same parser as the workers: ISO with a time zone, or unix seconds.
+  const fromMs = parseFilesBandwidthCutover(logpushFrom)
+  if (fromMs === null)
     throw new Error('Invalid --logpush-from')
   // The cutover day mixes handler and replay counts: stop before it.
   const fromDay = new Date(fromMs).toISOString().slice(0, 10)
@@ -388,9 +436,22 @@ async function main() {
 
     const reads = new Map<string, Map<string, DaySum>>()
     const zoneTotals = new Map<string, DaySum>()
+    const coverage: Record<string, { from: string, to: string, requests: number }> = {}
     for (const zone of ZONES) {
-      for (const window of queryWindows(from, to)) {
-        parseZoneDaysResponse(await graphql(token, buildZoneDaysQuery(zone.tag, window)), zoneTotals)
+      const range = zoneRange(from, to, parseZoneSettingsResponse(await graphql(token, buildZoneSettingsQuery(zone.tag))))
+      coverage[zone.name] = { from: range.from, to: range.to, requests: 0 }
+      for (const window of queryWindows(range.from, range.to, range.windowDays)) {
+        const windowTotals = parseZoneDaysResponse(await graphql(token, buildZoneDaysQuery(zone.tag, window)))
+        let windowRequests = 0
+        for (const [date, day] of windowTotals) {
+          windowRequests += day.count
+          const total = zoneTotals.get(date) ?? { count: 0, edgeBytes: 0 }
+          zoneTotals.set(date, { count: total.count + day.count, edgeBytes: total.edgeBytes + day.edgeBytes })
+        }
+        coverage[zone.name]!.requests += windowRequests
+        // No file reads on the zone in this window: nothing to attribute.
+        if (windowRequests === 0)
+          continue
         for (let index = 0; index < apps.length; index += APPS_PER_REQUEST) {
           const batch = apps.slice(index, index + APPS_PER_REQUEST)
           parseAppDaysResponse(await graphql(token, buildAppDaysQuery(zone.tag, batch, window)), batch, reads)
@@ -407,9 +468,9 @@ async function main() {
     const rows = buildRepairRows(reads, recorded.values, adjusted.values, headerBytes)
     const summary = summarize(rows, zoneTotals, headerBytes)
     await mkdir(OUTPUT_DIR, { recursive: true })
-    await writeFile(`${OUTPUT_DIR}/files_bandwidth_repair.json`, `${JSON.stringify({ from, to, headerBytes, summary, rows }, null, 2)}\n`)
+    await writeFile(`${OUTPUT_DIR}/files_bandwidth_repair.json`, `${JSON.stringify({ from, to, headerBytes, coverage, summary, rows }, null, 2)}\n`)
     await writeFile(`${OUTPUT_DIR}/files_bandwidth_repair.csv`, toCsv(rows))
-    console.log(JSON.stringify(summary, null, 2))
+    console.log(JSON.stringify({ coverage, summary }, null, 2))
     console.log(`Report: ${OUTPUT_DIR}/files_bandwidth_repair.{json,csv}`)
 
     if (!apply)

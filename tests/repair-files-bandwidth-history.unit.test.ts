@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   AFFECTED_FROM,
-  appPathPattern,
+  appPathPatterns,
+  billableReadFilter,
   buildAppDaysQuery,
   buildRepairRows,
+  buildZoneSettingsQuery,
   buildZoneDaysQuery,
   DEFAULT_HEADER_BYTES,
   findAmbiguousAppIds,
@@ -11,12 +13,15 @@ import {
   isQueryableAppId,
   parseAppDaysResponse,
   parseZoneDaysResponse,
+  parseZoneSettingsResponse,
   queryWindows,
   reconstructedBytes,
   repairEnd,
   summarize,
   toCsv,
+  zoneRange,
 } from '../scripts/repair-files-bandwidth-history.ts'
+import { FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES, FILES_BANDWIDTH_READ_PREFIXES } from '../supabase/functions/_backend/plugin_runtime/utils/filesBandwidthReplay.ts'
 import { DAILY_BANDWIDTH_UPSERT_SQL, upsertDailyBandwidth } from '../supabase/functions/_backend/utils/daily_bandwidth.ts'
 
 const ZONE = '7fe39404d772c5a0b4444f5a0475a586'
@@ -31,11 +36,25 @@ describe('repair-files-bandwidth-history queries', () => {
   it('filters each app on its attachment paths, eyeball 200/206 only', () => {
     const query = buildAppDaysQuery(ZONE, ['com.a.app', 'com.b.app'], { from: '2026-11-01T00:00:00.000Z', to: '2026-11-02T00:00:00.000Z' })
     expect(query).toContain(`zoneTag: "${ZONE}"`)
-    expect(query).toContain(`a0: httpRequestsAdaptiveGroups(limit: 100, filter: { datetime_geq: "2026-11-01T00:00:00.000Z", datetime_lt: "2026-11-02T00:00:00.000Z", clientRequestPath_like: "${appPathPattern('com.a.app')}"`)
+    expect(query).toContain(`a0: httpRequestsAdaptiveGroups(limit: 100, filter: { datetime_geq: "2026-11-01T00:00:00.000Z", datetime_lt: "2026-11-02T00:00:00.000Z", ${billableReadFilter(appPathPatterns('com.a.app'))} }`)
     expect(query).toContain('a1: httpRequestsAdaptiveGroups')
     expect(query.match(/requestSource: "eyeball", edgeResponseStatus_in: \[200, 206\]/g)).toHaveLength(2)
-    expect(appPathPattern('com.a.app')).toBe('%/read/attachments/orgs/%/apps/com.a.app/%')
-    expect(buildZoneDaysQuery(ZONE, { from: 'a', to: 'b' })).toContain('clientRequestPath_like: "%/read/attachments/orgs/%"')
+    expect(appPathPatterns('com.a.app')).toEqual(['/files/read/attachments/orgs/%/apps/com.a.app/%', '/private/files/read/attachments/orgs/%/apps/com.a.app/%'])
+    expect(buildZoneDaysQuery(ZONE, { from: 'a', to: 'b' })).toContain('OR: [{ clientRequestPath_like: "/files/read/attachments/%" }, { clientRequestPath_like: "/private/files/read/attachments/%" }]')
+  })
+
+  it('keeps only the reads the replay bills (parseFilesBandwidthLine)', () => {
+    const filter = billableReadFilter(['/p/%'])
+    expect(filter).toContain('requestSource: "eyeball"')
+    expect(filter).toContain('edgeResponseStatus_in: [200, 206]')
+    // No device_id, no billing.
+    expect(filter).toContain('clientRequestQuery_like: "%device_id=_%"')
+    // The hosts isExcludedHost drops.
+    for (const suffix of FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES)
+      expect(filter).toContain(`{ clientRequestHTTPHost_notlike: "%${suffix}" }`)
+    expect(filter).toContain('OR: [{ clientRequestPath_like: "/p/%" }]')
+    // Every read prefix the replay counts, and only those.
+    expect(appPathPatterns('x').map(pattern => pattern.slice(0, pattern.indexOf('orgs/')))).toEqual([...FILES_BANDWIDTH_READ_PREFIXES])
   })
 
   it('refuses app IDs that could break out of the query or widen the LIKE', () => {
@@ -59,11 +78,26 @@ describe('repair-files-bandwidth-history queries', () => {
     expect(queryWindows('2026-11-29', '2026-11-29')).toEqual([])
   })
 
+  it('clips each zone to its own retention and query length', () => {
+    const now = Date.parse('2026-11-29T02:30:00Z')
+    // capgo.app: 90 days, 32 per query.
+    expect(zoneRange('2026-09-01', '2026-11-29', { maxDuration: 2_764_800, notOlderThan: 7_776_000 }, now)).toEqual({ from: '2026-09-01', to: '2026-11-29', windowDays: 32 })
+    // usecapgo.com: 31 days, 30 per query.
+    expect(zoneRange('2026-09-01', '2026-11-29', { maxDuration: 2_592_000, notOlderThan: 2_678_400 }, now)).toEqual({ from: '2026-10-30', to: '2026-11-29', windowDays: 30 })
+    expect(parseZoneSettingsResponse({ data: { viewer: { zones: [{ settings: { httpRequestsAdaptiveGroups: { maxDuration: 1, notOlderThan: 2 } } } as any] } }, errors: null })).toEqual({ maxDuration: 1, notOlderThan: 2 })
+    expect(() => parseZoneSettingsResponse({ data: { viewer: { zones: [{}] } }, errors: null })).toThrow('settings')
+    expect(buildZoneSettingsQuery(ZONE)).toContain('httpRequestsAdaptiveGroups { maxDuration notOlderThan }')
+  })
+
   it('never repairs the cutover day or later', () => {
     expect(repairEnd('2026-11-29', null)).toBe('2026-11-29')
     expect(repairEnd('2026-12-20', '2026-12-01T06:00:00Z')).toBe('2026-12-01')
     expect(repairEnd('2026-11-29', '2027-01-01T00:00:00Z')).toBe('2026-11-29')
     expect(() => repairEnd('2026-11-29', 'soon')).toThrow('Invalid')
+    // Unix seconds, like FILES_BANDWIDTH_LOGPUSH_FROM on the workers.
+    expect(repairEnd('2026-12-20', String(Date.UTC(2026, 11, 1, 6) / 1000))).toBe('2026-12-01')
+    // A local time would shift with the machine: refused like the workers do.
+    expect(() => repairEnd('2026-12-20', '2026-12-01T06:00:00')).toThrow('Invalid')
     expect(AFFECTED_FROM).toBe('2026-07-07')
   })
 })
