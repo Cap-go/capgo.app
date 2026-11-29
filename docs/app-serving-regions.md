@@ -228,8 +228,10 @@ subrequest, and no receipt is signed per request.
   and a stale refill that lands after the final purge when its re-read or
   overwrite and all three deletes in that data center fail. That second case
   is an accepted risk (it needs Cache API writes failing repeatedly in one
-  data center right after a publication); the logged error is the signal to
-  purge the app again by hand. A request
+  data center right after a publication). Recovery: the worker logs
+  `manual_purge_required` with the `app_id`; purge that app's main cache tag
+  (`capgo-updates-<app_id>`) by tag on every serving zone (`capgo.app` and
+  `usecapgo.com`), for example through `updates_cache_purge`'s app scope. A request
   served from the copy between its put and the re-read sees the policy that
   was current when it was read from R2: the same staleness as any request
   already in flight when a publication lands, which this design accepts

@@ -28,8 +28,10 @@ export const SERVING_POLICY_UNAVAILABLE_HEADER = 'X-Serving-Policy'
 /**
  * Policies change almost never. The enforcement copy lives in the Cache API
  * under the app's main purge tag; a policy publication purges that tag (with
- * the usual +3s/+10s/+60s/+180s re-purges), so this TTL is only a backstop
- * for a lost purge.
+ * the usual +3s/+10s/+60s/+180s re-purges), so this TTL is a backstop for
+ * two failures: a lost purge, and an overtaken refill whose overwrite and
+ * deletes all fail in one data center (logged below; recover by purging the
+ * app's tag again by hand). Both are accepted risks of the cached design.
  */
 export const SERVING_POLICY_CACHE_TTL_SECONDS = 86400
 const POLICY_CACHE_PATH = '/.serving-policy-v1'
@@ -117,7 +119,9 @@ async function deleteOvertakenCopy(c: Context, helper: CacheHelper, request: Req
     if (await helper.delete(request))
       return
   }
-  cloudlogErr({ requestId: c.get('requestId'), message: 'serving policy overtaken copy could not be removed', app_id: appId })
+  // Accepted risk: the stale copy can serve until the 24h TTL. Recovery is a
+  // manual purge of the app's main cache tag (docs/app-serving-regions.md).
+  cloudlogErr({ requestId: c.get('requestId'), message: 'serving policy overtaken copy could not be removed; purge the app cache tag again by hand', app_id: appId, action: 'manual_purge_required' })
 }
 
 /**
@@ -163,9 +167,10 @@ async function refillPolicyCopy(c: Context, helper: CacheHelper, request: Reques
 
 /**
  * The enforcement read: one local Cache API lookup, R2 only when this data
- * center has no copy yet. No policy publication can be missed for longer
- * than its purge takes (the R2 read and the refill both happen within the
- * re-purge ladder). An app without a published document reads as the legacy
+ * center has no copy yet. A policy publication is normally missed only for as
+ * long as its purge takes (the R2 read and the refill both happen within the
+ * re-purge ladder); the 24h TTL bounds the two accepted failures described
+ * at SERVING_POLICY_CACHE_TTL_SECONDS. An app without a published document reads as the legacy
  * all-regions/Route default: restrictive policies are always published, and
  * their publication purges any cached default.
  */
