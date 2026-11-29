@@ -759,6 +759,18 @@ export interface UploadTelemetry {
   deltaUploadSeconds?: number
 }
 
+/**
+ * Encryption reported on `App Uploaded`. External bundles skip local preparation,
+ * so an IV session key is the only sign that the caller encrypted them.
+ */
+export function uploadedEncryption(options: Pick<OptionsUpload, 'external' | 'ivSessionKey' | 'oldEncryption'>, preparedEncryption: UploadTelemetry['encryption']): UploadTelemetry['encryption'] {
+  if (!options.external)
+    return preparedEncryption
+  if (!options.ivSessionKey)
+    return 'none'
+  return options.oldEncryption ? 'v1' : 'v2'
+}
+
 /** Event properties (not person properties) describing how a bundle was uploaded. */
 export function appUploadedTelemetryTags(telemetry: UploadTelemetry): Record<string, string | number | boolean> {
   const delta = telemetry.deltaFiles !== undefined
@@ -2083,7 +2095,7 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
     nonPersonTags: appUploadedTelemetryTags({
       ...uploadTelemetry,
       ...(options.external ? { uploadMethod: 'external' } : {}),
-      encryption: encryptionMethod,
+      encryption: uploadedEncryption(options, encryptionMethod),
     }),
   }, options.verbose)
 

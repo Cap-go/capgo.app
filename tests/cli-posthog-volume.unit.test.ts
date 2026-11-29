@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-const { appUploadedTelemetryTags } = await import('../cli/src/bundle/upload.ts')
+const { appUploadedTelemetryTags, uploadedEncryption } = await import('../cli/src/bundle/upload.ts')
 const { isPostHogSkippedEvent } = await import('../supabase/functions/_backend/utils/posthog_event_filter.ts')
 
 describe('cli posthog volume guardrails', () => {
@@ -22,6 +22,13 @@ describe('cli posthog volume guardrails', () => {
       delta_brotli_files: 3,
       delta_upload_seconds: 4.5,
     })
+  })
+
+  it.concurrent('classifies external bundle encryption from the supplied IV session key', () => {
+    expect(uploadedEncryption({}, 'v2')).toBe('v2')
+    expect(uploadedEncryption({ external: 'https://cdn.example.com/b.zip' }, 'none')).toBe('none')
+    expect(uploadedEncryption({ external: 'https://cdn.example.com/b.zip', ivSessionKey: 'iv:key' }, 'none')).toBe('v2')
+    expect(uploadedEncryption({ external: 'https://cdn.example.com/b.zip', ivSessionKey: 'iv:key', oldEncryption: true }, 'none')).toBe('v1')
   })
 
   it.concurrent('drops redundant CLI events from PostHog for every CLI version', () => {
