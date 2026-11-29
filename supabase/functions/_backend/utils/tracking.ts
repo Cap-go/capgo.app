@@ -6,6 +6,7 @@ import { cloudlogErr, serializeError } from './logging.ts'
 import { sendNotifToOrgMembers, sendNotifToOrgMembersOnceWithResult } from './org_email_notifications.ts'
 import { closeClient, getDrizzleClient, getPgClient } from './pg.ts'
 import { deliverPosthogEvent, trackPosthogEvent } from './posthog.ts'
+import { isPostHogSkippedEvent } from './posthog_event_filter.ts'
 import { backgroundTask } from './utils.ts'
 
 export interface TrackOptions {
@@ -125,7 +126,7 @@ function getTrackingTimestamp(timestamp?: number | Date) {
 
 /** Captures analytics and requires confirmed delivery when lifecycle retries depend on it. */
 async function executeTracking(c: Context, payload: SendEventToTrackingPayload, options: SendEventToTrackingOptions) {
-  if (options.posthog === false)
+  if (options.posthog === false || isPostHogSkippedEvent(payload.event))
     return
 
   const posthogPayload: PostHogCapturePayload = {

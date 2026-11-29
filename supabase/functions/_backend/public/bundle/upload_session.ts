@@ -705,9 +705,6 @@ export async function prepareBundleUpload(c: UploadContext, rawBody: unknown, ap
     r2_path: bundlePath,
   }, apikey)
 
-  if (encrypted)
-    cliStyleEvent(c, orgId, body.app_id, 'app', 'App encryption v2')
-
   const claims: UploadSessionClaims = {
     v: 1,
     apikey_id: apikey.id,
@@ -1486,7 +1483,19 @@ export async function completeBundleUpload(c: UploadContext, rawBody: unknown, a
 
   await recordCicdDeploy(c, { appId: claims.app_id, product: 'ota', apikeyRbacId: apikey.rbac_id })
 
-  cliStyleEvent(c, claims.owner_org, claims.app_id, 'app', 'App Uploaded', { bundle: claims.version })
+  // Same event properties as CLI uploads, so upload method, encryption and delta
+  // adoption read from one event (the per-step events are not sent to PostHog).
+  emitEvent(c, {
+    channel: 'app',
+    event: 'App Uploaded',
+    org_id: claims.owner_org,
+    tags: { 'app-id': claims.app_id, 'bundle': claims.version },
+    nonPersonTags: {
+      encryption: claims.encrypted ? 'v2' : 'none',
+      upload_method: 'upload_session',
+      delta: claims.delta !== 'none',
+    },
+  } as TrackEventBody)
   cliStyleEvent(c, claims.owner_org, claims.app_id, 'app', 'Bundle Uploaded', { bundle: claims.version }, true)
   for (const channel of sessionChannels) {
     if (channel.compatibility !== 'incompatible')

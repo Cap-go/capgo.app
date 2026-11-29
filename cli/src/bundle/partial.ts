@@ -16,7 +16,7 @@ import { encryptChecksum, encryptChecksumV3, encryptSource } from '../api/crypto
 import { CliUserError } from '../shared/cli-user-error'
 import { isTransientNetworkError } from '../shared/network-error'
 import { defaultCpuConcurrency, runWorkerPool } from '../shared/worker-pool'
-import { appAddHintMessage, BROTLI_MIN_UPDATER_VERSION_V5, BROTLI_MIN_UPDATER_VERSION_V6, BROTLI_MIN_UPDATER_VERSION_V7, deltaManifestTooLargeMessage, findProjectRoot, formatVerboseError, generateManifest, getContentType, getInstalledVersion, isAppNotFoundError, isDeprecatedPluginVersion, MAX_MANIFEST_ENTRIES, sendEvent, TUS_UPLOAD_RETRY_DELAYS } from '../utils'
+import { appAddHintMessage, BROTLI_MIN_UPDATER_VERSION_V5, BROTLI_MIN_UPDATER_VERSION_V6, BROTLI_MIN_UPDATER_VERSION_V7, deltaManifestTooLargeMessage, findProjectRoot, formatVerboseError, generateManifest, getContentType, getInstalledVersion, isAppNotFoundError, isDeprecatedPluginVersion, MAX_MANIFEST_ENTRIES, TUS_UPLOAD_RETRY_DELAYS } from '../utils'
 import type { ManifestUploadRequestEntry, ResolvedManifestUpload, ResolvedManifestUploadEntry } from './manifest-upload'
 import type { ManifestPayloadCache } from './manifest-payload-cache'
 import { getUploadReporter } from './reporter'
@@ -251,30 +251,6 @@ export async function generateDeltaManifest(
   return manifest
 }
 
-export async function prepareBundlePartialFiles(
-  path: string,
-  apikey: string,
-  orgId: string,
-  appid: string,
-  encryptionMethod: 'none' | 'v2' | 'v1',
-  finalKeyData: string,
-  supportsHexChecksum: boolean = false,
-) {
-  const manifest = await generateDeltaManifest(path, encryptionMethod, finalKeyData, supportsHexChecksum)
-
-  await sendEvent(apikey, {
-    channel: 'partial-update',
-    event: 'Generate manifest',
-    org_id: orgId,
-    tracking_version: 2,
-    tags: {
-      'app-id': appid,
-    },
-  })
-
-  return manifest
-}
-
 function convertToUnixPath(windowsPath: string): string {
   if (osPlatform() !== 'win32') {
     return windowsPath
@@ -432,6 +408,8 @@ export async function uploadPartial(
   manifestUpload: ResolvedManifestUpload,
   /** Bytes prepared by `prepareManifestUploadEntries`; entries missing from it are prepared again. */
   payloadCache?: ManifestPayloadCache,
+  /** Filled with delta upload details that `App Uploaded` reports. */
+  telemetry?: { deltaFiles?: number, deltaBrotliFiles?: number, deltaUploadSeconds?: number },
 ): Promise<any[] | null> {
   const spinner = getUploadReporter().spinner()
   spinner.start('Preparing delta update with TUS protocol')
@@ -613,25 +591,11 @@ export async function uploadPartial(
       log.info(`${brFilesCount} of ${totalFiles} files were compressed with brotli and use .br extension`)
     }
 
-    await sendEvent(apikey, {
-      channel: 'app',
-      event: `App Partial TUS done${brFilesCount > 0 ? ' with .br extension' : ''}`,
-      org_id: orgId,
-      tracking_version: 2,
-      tags: {
-        'app-id': appId,
-      },
-    })
-    await sendEvent(apikey, {
-      channel: 'performance',
-      event: 'Partial upload performance',
-      org_id: orgId,
-      tracking_version: 2,
-      tags: {
-        'app-id': appId,
-        'time': uploadTime,
-      },
-    })
+    if (telemetry) {
+      telemetry.deltaFiles = totalFiles
+      telemetry.deltaBrotliFiles = brFilesCount
+      telemetry.deltaUploadSeconds = Number(uploadTime)
+    }
     return results
   }
   catch (error) {
