@@ -256,7 +256,7 @@ describe('cli app preview lifecycle', () => {
       }),
     })
     expect(publicChannelResponse.status).toBe(400)
-    await expect(publicChannelResponse.json()).resolves.toMatchObject({ error: 'cannot_access_app', required_permission: 'app.update_settings' })
+    await expect(publicChannelResponse.json()).resolves.toMatchObject({ error: 'cannot_access_app', message: expect.stringContaining('app.update_settings') })
 
     const blockedPublicChannels = await executeSQL(
       `SELECT COUNT(*)::integer AS count
