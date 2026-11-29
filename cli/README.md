@@ -1287,7 +1287,8 @@ npx @capgo/cli@latest key vault push
 Encrypt .capgo_key_v2 (or --key) locally and store the ciphertext in the Capgo key vault. Needs app settings permission (app.update_settings).
 Examples:
   npx @capgo/cli@latest key vault push --generate-secret
-  CAPGO_KEY_VAULT_SECRET=... npx @capgo/cli@latest key vault push com.example.app --replace
+  npx @capgo/cli@latest key vault push com.example.app --replace --vault-secret-file ./vault-secret.txt
+Without --vault-secret-file or CAPGO_KEY_VAULT_SECRET set by your secret store or CI, the secret is asked in a hidden prompt. Never type it inline on the command line: shells save it in their history.
 
 **Options:**
 

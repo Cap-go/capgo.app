@@ -861,7 +861,9 @@ keyVault
 
 Examples:
   npx @capgo/cli@latest key vault push --generate-secret
-  CAPGO_KEY_VAULT_SECRET=... npx @capgo/cli@latest key vault push com.example.app --replace`)
+  npx @capgo/cli@latest key vault push com.example.app --replace --vault-secret-file ./vault-secret.txt
+
+Without --vault-secret-file or CAPGO_KEY_VAULT_SECRET set by your secret store or CI, the secret is asked in a hidden prompt. Never type it inline on the command line: shells save it in their history.`)
   .action(pushKeyVaultCommand)
   .option('--key <key>', `Private key path (default .capgo_key_v2)`)
   .option('--generate-secret', `Generate a new 256-bit vault secret and print it once`)

@@ -142,7 +142,10 @@ async function save(event: SubmitEvent) {
     })
     if (error)
       throw error
-    if (data)
+    // A read may already show a newer key stored by another client: keep it.
+    const shown = status.value
+    const shownIsNewer = shown?.configured && data?.configured && (shown.revision ?? 0) > (data.revision ?? 0)
+    if (data && !shownIsNewer)
       setStatus(data)
     form.reset()
     secret.value = ''

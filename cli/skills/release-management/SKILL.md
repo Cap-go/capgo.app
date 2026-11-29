@@ -301,7 +301,9 @@ Use this skill for OTA update workflows in Capgo Cloud.
 ### `key vault push|pull|status|delete [appId]` (beta, optional)
 
 - Example: `npx @capgo/cli@latest key vault push com.example.app --generate-secret`
-- Example: `CAPGO_KEY_VAULT_SECRET=... npx @capgo/cli@latest bundle upload com.example.app --key-vault --channel production`
+- Example (CI, with `CAPGO_KEY_VAULT_SECRET` injected from the CI secret store): `npx @capgo/cli@latest bundle upload com.example.app --key-vault --channel production`
+- Example (local): `npx @capgo/cli@latest key vault pull com.example.app` asks for the secret in a hidden prompt.
+- Never put the secret inline on a command line (`CAPGO_KEY_VAULT_SECRET=value npx ...`): shells save it in their history.
 - Notes:
   - Stores the OTA private key end-to-end encrypted: it is encrypted locally with a vault secret (AES-256-GCM, PBKDF2-SHA256 600k) that never reaches Capgo. Capgo keeps only ciphertext and cannot decrypt it.
   - Any machine with an API key and the vault secret can sign: `bundle upload --key-vault`, `bundle zip --for-upload --key-vault --json` (hosted MCP flow), or the local MCP `capgo_upload_bundle` with `useKeyVault`. The key is decrypted in memory and checked against `CapacitorUpdater.publicKey`.

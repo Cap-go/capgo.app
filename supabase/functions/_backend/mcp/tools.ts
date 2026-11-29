@@ -1403,7 +1403,7 @@ const buildTools: McpTool[] = [
     title: 'OTA key vault status',
     description: '[Beta] Show whether an end-to-end encrypted OTA private key is stored for an app, with its revision and public key fingerprint. '
       + 'Capgo stores only ciphertext and cannot decrypt it; the hosted server never receives the vault secret. '
-      + 'To sign a bundle with it, run locally: CAPGO_KEY_VAULT_SECRET=<secret> npx @capgo/cli@latest bundle zip <appId> --for-upload --key-vault --json, then capgo_prepare_bundle_upload. '
+      + 'To sign a bundle with it, run locally with CAPGO_KEY_VAULT_SECRET already set from the user secret store (never typed inline): npx @capgo/cli@latest bundle zip <appId> --for-upload --key-vault --json, then capgo_prepare_bundle_upload. '
       + 'Never ask the user to paste the vault secret or private key into chat or MCP arguments. Store a key with npx @capgo/cli@latest key vault push or the console Builds page.',
     input: { appId: appId.describe('App whose OTA key vault status to inspect; use app_id from capgo_list_apps.') },
     annotations: READ,
