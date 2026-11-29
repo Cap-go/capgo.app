@@ -989,7 +989,7 @@ async function saveAppStats(c: Context, pg: PgClient, body: DataToGet, appId: st
       return { data: null, error: null }
     }),
     runSupabaseResultWithRetry(c, 'upsert_daily_bandwidth', async () => {
-      // Adds the historical repair (daily_bandwidth_adjustment) back on every refresh.
+      // What Analytics Engine counted, nothing else: the historical repair is display only (daily_bandwidth_adjustment).
       // Lookback rows are whole days before the cycle: the cycle's rows and totals stay as they were.
       await upsertDailyBandwidth(pg, [...(lookback ? lookbackRows(lookbackBandwidth, lookback) : []), ...bandwidth])
       return { data: null, error: null }

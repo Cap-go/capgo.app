@@ -16,18 +16,17 @@
  *   bun scripts/repair-files-bandwidth-history.ts [--days=89] [--until=YYYY-MM-DD]
  *     [--logpush-from=<ISO>] [--app-id=<id>] [--header-bytes=1500] [--env-file=...]
  *
- * Apply (raises billed usage: needs the owner's approval):
+ * Apply (DISPLAY ONLY, owner decision: dashboards and usage trends, never
+ * billing; still needs the owner's approval of the report):
  *   FILES_BANDWIDTH_REPAIR_CONFIRM=<confirmation printed by the dry run> \
  *     bun scripts/repair-files-bandwidth-history.ts --apply [same options]
  *
- * Apply only ever raises a day. It stores the reconstructed total of the day
- * as a floor in daily_bandwidth_adjustment.repaired_bandwidth and raises
- * daily_bandwidth to it, in one transaction holding the advisory lock
- * cron_stat_app's write shares. cron_stat_app then writes
- * GREATEST(Analytics Engine total, floor) on every refresh, so the stored
- * value stays right whatever Analytics Engine returns later (late points,
- * sampling, the 3-day lookback): the repair is never added on top. Reapplying
- * keeps the larger floor (GREATEST), so repeated applies converge.
+ * Apply writes daily_bandwidth_adjustment only, never daily_bandwidth: each
+ * written day stores its reconstructed total (keeping a larger earlier one,
+ * so repeated applies converge). Charts and the statistics API show
+ * GREATEST(daily_bandwidth, repaired_bandwidth) through
+ * seed_get_app_metrics_caches; every billing and limit reader keeps reading
+ * daily_bandwidth, which stays what Analytics Engine counted.
  *
  * Env: MAIN_SUPABASE_DB_URL (or DATABASE_URL); CLOUDFLARE_API_TOKEN with
  * Analytics Read on both zones, else the wrangler OAuth token
@@ -35,6 +34,7 @@
  */
 import type pg from 'pg'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -42,7 +42,6 @@ import process from 'node:process'
 import { DEFAULT_ENV_FILE, getArgValue, loadEnv, parsePositiveInteger } from './admin_stripe_backfill_utils.ts'
 import { parseFilesBandwidthCutover } from '../supabase/functions/_backend/plugin_runtime/utils/filesBandwidthCutover.ts'
 import { FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES, FILES_BANDWIDTH_READ_PREFIXES } from '../supabase/functions/_backend/plugin_runtime/utils/filesBandwidthReplay.ts'
-import { DAILY_BANDWIDTH_REPAIR_LOCK } from '../supabase/functions/_backend/utils/daily_bandwidth.ts'
 import { connectScriptDb, getDatabaseUrl } from './script_db.ts'
 
 export const ZONES = [
@@ -69,13 +68,13 @@ export const DEFAULT_HEADER_BYTES = 1500
 const MAX_RETRIES = 12
 const OUTPUT_DIR = './tmp'
 const SOURCE = 'zone-http-analytics'
-/** Printed with every report: what an apply writes and what a later refresh does with it. */
+/** Printed with every report: what an apply writes and who reads it. */
 export const FLOOR_RULE = [
-  'Apply rule: each written day stores reconstructed as its floor (daily_bandwidth_adjustment.repaired_bandwidth),',
-  'keeping a larger earlier floor, and raises daily_bandwidth to it; no day is lowered.',
-  'Every later cron_stat_app refresh writes GREATEST(Analytics Engine total, floor): the floor is a total, never added on top,',
-  'so late points, sampling, event-time grouping and the 3-day lookback cannot change what the repair adds.',
-  'rowsToWrite = days raised (rowsToRaise) + days whose floor is only stored (floorOnlyRows); missing = bytes added.',
+  'Apply rule (display only, never billed): each written day stores reconstructed in daily_bandwidth_adjustment.repaired_bandwidth,',
+  'keeping a larger earlier value. daily_bandwidth (billing, limits, overage, credits, emails) is never written.',
+  'Dashboards and the statistics API show GREATEST(daily_bandwidth, repaired_bandwidth) (seed_get_app_metrics_caches).',
+  'rowsToWrite = days shown higher (rowsToRaise) + days whose repaired total is only stored (floorOnlyRows);',
+  'missing = bytes the dashboards gain. The confirmation hashes the exact (app_id, date, repaired_bandwidth) write set.',
 ].join('\n')
 const DAY_MS = 86_400_000
 
@@ -211,6 +210,39 @@ export function buildAppDaysQuery(zoneTag: string, appIds: string[], window: { f
 }
 
 /** Per-day sums of every attachment read of the zone: the coverage check. */
+/**
+ * The device_id cases where the repair and the replay disagree, counted on
+ * every run (reported as `unverifiable`, never fixed up): the repair counts
+ * a whitespace-only value and one longer than 128 characters (an upper
+ * bound: 129 characters after `device_id=`), which the replay refuses; it
+ * excludes `?device_id=x&device_id=&...`, which the replay accepts.
+ */
+export const DEVICE_ID_RESIDUALS: Record<string, string> = {
+  whitespace: `{ OR: [${['+', '\\%20', '\\%09'].flatMap(space => [`{ clientRequestQuery_like: ${likeLiteral(`?${DEVICE_PARAM}${space}%`)} }`, `{ clientRequestQuery_like: ${likeLiteral(`%&${DEVICE_PARAM}${space}%`)} }`]).join(', ')}] }`,
+  over128: `{ OR: [{ clientRequestQuery_like: ${likeLiteral(`?${DEVICE_PARAM}${'_'.repeat(129)}%`)} }, { clientRequestQuery_like: ${likeLiteral(`%&${DEVICE_PARAM}${'_'.repeat(129)}%`)} }] }`,
+  laterEmpty: `{ clientRequestQuery_like: ${likeLiteral(`%${DEVICE_PARAM}_%&${DEVICE_PARAM}&%`)} }`,
+}
+
+/** One request: the zone's DEVICE_ID_RESIDUALS totals over a window, on the billable routes. */
+export function buildResidualsQuery(zoneTag: string, window: { from: string, to: string }) {
+  const parts = Object.entries(DEVICE_ID_RESIDUALS).map(([name, filter]) => `${name}: httpRequestsAdaptiveGroups(limit: 1, filter: { datetime_geq: "${window.from}", datetime_lt: "${window.to}", ${billableReadFilter(REPAIR_PATH_PREFIXES.map(prefix => `${prefix}%`), false).replace('AND: [', `AND: [${filter}, `)} }) { count sum { edgeResponseBytes } }`)
+  return `{ viewer { zones(filter: { zoneTag: "${zoneTag}" }) { ${parts.join(' ')} } } }`
+}
+
+/** Response of buildResidualsQuery -> totals per case, added into `into`. */
+export function parseResidualsResponse(json: GraphqlResponse, into: Record<string, DaySum> = {}) {
+  const zone = zoneGroups(json)
+  for (const name of Object.keys(DEVICE_ID_RESIDUALS)) {
+    const total = into[name] ?? { count: 0, edgeBytes: 0 }
+    for (const group of zone[name] ?? []) {
+      total.count += group.count
+      total.edgeBytes += group.sum.edgeResponseBytes
+    }
+    into[name] = total
+  }
+  return into
+}
+
 export function buildZoneDaysQuery(zoneTag: string, window: { from: string, to: string }, withDeviceFilter = true) {
   return `{ viewer { zones(filter: { zoneTag: "${zoneTag}" }) { all: httpRequestsAdaptiveGroups(limit: 100, filter: { datetime_geq: "${window.from}", datetime_lt: "${window.to}", ${billableReadFilter(REPAIR_PATH_PREFIXES.map(prefix => `${prefix}%`), withDeviceFilter)} }) { count sum { edgeResponseBytes } dimensions { date } } } } }`
 }
@@ -337,9 +369,20 @@ export function summarize(rows: RepairRow[], zoneTotals: Map<string, DaySum>, he
     unattributed: Math.max(0, zoneReconstructed - sum(row => row.reconstructed)),
     /** Largest per-app totals to add, without app IDs (public reports). */
     topMissing: [...byApp.values()].sort((a, b) => b - a).slice(0, 10),
-    // The exact write set: rows written (raised or floor only) and bytes added.
-    confirmation: `apply-${rowsToWrite(rows).length}-${missing}`,
+    confirmation: applyConfirmation(rows),
   }
+}
+
+/**
+ * Binds the approval to the exact write set: the row count and the first 12
+ * hex characters of SHA-256 over every written (app_id, date, value), sorted.
+ * A different allocation with the same totals gives another token.
+ */
+export function applyConfirmation(rows: RepairRow[]) {
+  const writes = rowsToWrite(rows)
+    .map(row => `${row.app_id}\t${row.date}\t${row.reconstructed}`)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  return `apply-${writes.length}-${createHash('sha256').update(writes.join('\n')).digest('hex').slice(0, 12)}`
 }
 
 export function toCsv(rows: RepairRow[]) {
@@ -468,28 +511,23 @@ async function applyRepair(client: pg.Client, rows: RepairRow[]) {
   try {
     await client.query('BEGIN')
     await client.query(`SET LOCAL statement_timeout = '60s'`)
-    // cron_stat_app's write takes this lock shared: no refresh can overwrite a repaired day
-    // with a value computed before this commit (see the migration).
-    await client.query('SELECT pg_catalog.pg_advisory_xact_lock($1)', [DAILY_BANDWIDTH_REPAIR_LOCK])
     for (let index = 0; index < changes.length; index += 1000) {
       const batch = JSON.stringify(changes.slice(index, index + 1000).map(row => ({ app_id: row.app_id, date: row.date, total: row.reconstructed })))
-      // The floor only rises: a lower reconstruction (other --header-bytes) keeps the earlier one.
+      // Display only: daily_bandwidth (billing) is never written. A lower reconstruction keeps the earlier value.
       await client.query(
         `INSERT INTO public.daily_bandwidth_adjustment (app_id, date, repaired_bandwidth, source)
          SELECT r.app_id, r.date, r.total, $2 FROM pg_catalog.jsonb_to_recordset($1::jsonb) AS r(app_id varchar, date date, total bigint)
          ON CONFLICT (app_id, date) DO UPDATE SET repaired_bandwidth = GREATEST(public.daily_bandwidth_adjustment.repaired_bandwidth, EXCLUDED.repaired_bandwidth), source = EXCLUDED.source, created_at = now()`,
         [batch, SOURCE],
       )
-      // Same rule as cron_stat_app: the larger of what the day holds and its floor.
-      await client.query(
-        `INSERT INTO public.daily_bandwidth (app_id, date, bandwidth)
-         SELECT r.app_id, r.date, a.repaired_bandwidth
-         FROM pg_catalog.jsonb_to_recordset($1::jsonb) AS r(app_id varchar, date date, total bigint)
-         JOIN public.daily_bandwidth_adjustment AS a ON a.app_id = r.app_id AND a.date = r.date
-         ON CONFLICT (app_id, date) DO UPDATE SET bandwidth = GREATEST(public.daily_bandwidth.bandwidth, EXCLUDED.bandwidth)`,
-        [batch],
-      )
     }
+    // Charts read a per-org cache built without the repair: drop it for the orgs of these apps.
+    await client.query(
+      `DELETE FROM public.app_metrics_cache WHERE org_id IN (
+         SELECT owner_org FROM public.apps WHERE app_id = ANY($1::varchar[])
+         UNION SELECT owner_org FROM public.deleted_apps WHERE app_id = ANY($1::varchar[]))`,
+      [[...new Set(changes.map(row => row.app_id))]],
+    )
     await client.query('COMMIT')
   }
   catch (error) {
@@ -535,7 +573,7 @@ async function main() {
      * Per zone: the days read, its billable reads, and, on a zone that cannot
      * filter on device_id, the file reads that therefore stay unrecoverable.
      */
-    const coverage: Record<string, { from: string, to: string, requests: number, unverifiableRequests?: number, unverifiableEdgeBytes?: number }> = {}
+    const coverage: Record<string, { from: string, to: string, requests: number, unverifiableRequests?: number, unverifiableEdgeBytes?: number, deviceIdResiduals?: Record<string, DaySum> }> = {}
     for (const zone of ZONES) {
       const range = zoneRange(from, to, parseZoneSettingsResponse(await graphql(token, buildZoneSettingsQuery(zone.tag))))
       coverage[zone.name] = { from: range.from, to: range.to, requests: 0 }
@@ -563,6 +601,8 @@ async function main() {
         // No file reads on the zone in this window: nothing to attribute.
         if (windowRequests === 0)
           continue
+        // Unverifiable device_id cases of this exact run, totals only.
+        coverage[zone.name]!.deviceIdResiduals = parseResidualsResponse(await graphql(token, buildResidualsQuery(zone.tag, window)), coverage[zone.name]!.deviceIdResiduals)
         for (let index = 0; index < apps.length; index += APPS_PER_REQUEST) {
           const batch = apps.slice(index, index + APPS_PER_REQUEST)
           parseAppDaysResponse(await graphql(token, buildAppDaysQuery(zone.tag, batch, window)), batch, reads)
@@ -588,7 +628,7 @@ async function main() {
     if (!apply)
       return
     if (!adjusted.exists)
-      throw new Error('daily_bandwidth_adjustment does not exist: deploy the migration first (cron_stat_app would overwrite the repair)')
+      throw new Error('daily_bandwidth_adjustment does not exist: deploy the migration first (the display path reads it)')
     if (process.env.FILES_BANDWIDTH_REPAIR_CONFIRM !== summary.confirmation)
       throw new Error(`Refusing to apply: set FILES_BANDWIDTH_REPAIR_CONFIRM=${summary.confirmation} after the owner approved this report`)
     console.log(`Applied ${await applyRepair(db, rows)} app days`)

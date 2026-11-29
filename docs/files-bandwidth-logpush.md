@@ -232,6 +232,23 @@ then delete it:
 
 ## Historical repair
 
+**Dashboard only, not billed (owner decision, 2026-11-29).** The repaired
+history shows in dashboards, usage trends and the statistics API. It never
+feeds plan-limit checks, usage notices, overage, credits or any billing
+calculation, for past or current cycles: `daily_bandwidth` keeps exactly
+what Analytics Engine / Logpush counted.
+
+| Reader of `daily_bandwidth`                                                                                                                            | Side                                                                                                                                                                                                                         | Repair                                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `calculate_org_metrics_cache_entry` (and `seed_org_metrics_cache`) -> `get_total_metrics`, `get_plan_usage_percent_detailed`, `get_plan_usage_and_fit` | billing and limits: plan checks and `*_exceeded` flags (`cron_stat_org`), overage and credits (`apply_usage_overage`), usage emails (`cron_email`), Stripe sync, the Usage settings page, the admin dashboard's plan figures | ignored                                         |
+| `seed_get_app_metrics_caches` -> `get_app_metrics` (and `get_global_metrics`)                                                                          | display: console charts (`/statistics`, dashboard Usage), statistics API                                                                                                                                                     | `GREATEST(daily_bandwidth, repaired_bandwidth)` |
+| `delete_old_deleted_apps`, app delete, demo reset                                                                                                      | maintenance                                                                                                                                                                                                                  | n/a                                             |
+
+The admin dashboard (Cap-go/capgo_admin_dashboard) does not read
+`daily_bandwidth`: its bandwidth trend reads Analytics Engine
+`bandwidth_usage` directly and its plan figures come from
+`get_total_metrics` / `get_plan_usage_percent_detailed`. It shows no repair.
+
 Affected period: from 2026-07-07 (commit 34133f01cf, PR #2624, Workers Cache
 enabled on the files worker) to the Logpush cutover. In that period
 `daily_bandwidth` holds only what the files handler counted, the Workers cache
@@ -270,9 +287,9 @@ zone analytics and compares it with `daily_bandwidth`:
   followed by `orgs/<org>/apps/<app_id>/`. Those are the replay's read
   prefixes **and the upload route** (`/files/upload/attachments/`,
   `/private/files/upload/attachments/`), which also serves a GET that the
-  handler counts at all times. The floor is the whole day the handler would
-  have billed: with read bytes only, `GREATEST` would drop upload-route
-  bytes Analytics Engine already holds. Analytics Engine points carry no
+  handler counts at all times. The repaired total is the whole day the
+  handler would have counted: with read bytes only, the displayed
+  `GREATEST` would hide upload-route bytes Analytics Engine already holds. Analytics Engine points carry no
   path, so "recorded upload bytes" cannot be added back separately; the zone
   sees those GETs with the same predicates, so they are reconstructed
   instead (on 2026-11-27 there were none). Summed per UTC day, one aliased sub-query per
@@ -322,54 +339,55 @@ zone analytics and compares it with `daily_bandwidth`:
   (`--logpush-from` or `FILES_BANDWIDTH_LOGPUSH_FROM`): from the cutover the
   replay counts every read.
 
-Apply raises customers' historical usage, which can change plan limits, usage
-notices and invoices, so it needs the owner's approval of the dry-run report:
+Apply writes **only** `daily_bandwidth_adjustment`, never `daily_bandwidth`.
+It still needs the owner's approval of the dry-run report, since it changes
+what customers see in their dashboards:
 
-1. Deploy the migration `daily_bandwidth_adjustment` and the `cron_stat_app`
-   that writes through `public.upsert_daily_bandwidth` (`utils/daily_bandwidth.ts`).
-   `cron_stat_app` rewrites the current billing cycle's `daily_bandwidth`
-   (and the 3-day lookback) from Analytics Engine on every refresh, so a
-   repair written only to `daily_bandwidth` would be overwritten; the script
+1. Deploy the migration `daily_bandwidth_adjustment`: the table and the new
+   `seed_get_app_metrics_caches`, the one reader that shows it. The script
    refuses to apply while the table is missing.
 2. Run the dry run and have the owner approve the summary.
-3. Apply with the confirmation the dry run printed. It encodes the exact
-   write set, the rows written (`rowsToWrite`: days raised plus
-   `floorOnlyRows`) and the bytes added, so a changed report needs a new
-   approval:
+3. Apply with the confirmation the dry run printed. It binds the exact write
+   set, `apply-<rows>-<hash>`: the row count and the first 12 hex characters
+   of SHA-256 over every written `(app_id, date, repaired_bandwidth)`, sorted.
+   Another per-app or per-day allocation with the same totals gives another
+   token, so a changed report needs a new approval:
 
    ```sh
-   FILES_BANDWIDTH_REPAIR_CONFIRM=apply-<rows>-<bytes> \
+   FILES_BANDWIDTH_REPAIR_CONFIRM=apply-<rows>-<hash> \
      bun scripts/repair-files-bandwidth-history.ts --apply --env-file=internal/cloudflare/.env.prod
    ```
 
-   In one transaction it stores each day's reconstructed total as a floor in
-   `daily_bandwidth_adjustment.repaired_bandwidth` and raises
-   `daily_bandwidth` to it (never lower). The floor is a total, not a delta:
-   every `cron_stat_app` refresh writes the larger of the Analytics Engine
-   total and the floor (`GREATEST`). So the stored value stays right whatever Analytics Engine returns
-   after the dry run (late points, sampling, the event-time grouping, the
-   lookback days): the repair is never added on top of bytes Analytics
-   Engine already counted, and a day never drops below it.
-   - The floor is stored for every day whose reconstruction is above its
-     stored floor, also a day that already holds more (nothing missing):
-     otherwise a later, lower Analytics Engine total could take it below the
-     reconstruction. Those `floorOnlyRows` change no `daily_bandwidth` value.
-   - Reapplying keeps the larger floor (`GREATEST`), so repeated applies
+   In one transaction it stores each written day's reconstructed total in
+   `daily_bandwidth_adjustment.repaired_bandwidth` and drops the chart
+   cache (`app_metrics_cache`) of the apps' orgs. Dashboards then show the
+   larger of the counted day and the repaired total; billing reads are
+   unchanged.
+   - A repaired total is stored for every day whose reconstruction is above
+     the stored one, also a day that already shows more (`floorOnlyRows`),
+     so a later, lower counted value cannot drop the dashboard below it.
+   - Reapplying keeps the larger value (`GREATEST`), so repeated applies
      converge, also with a lower reconstruction (another `--header-bytes`);
      after an apply a rerun finds nothing to write.
-   - Concurrency: the apply transaction holds an exclusive advisory lock
-     (`DAILY_BANDWIDTH_REPAIR_LOCK`). `public.upsert_daily_bandwidth`, the
-     cron write, is one autocommit statement at READ COMMITTED that takes
-     the same lock shared first; being a VOLATILE plpgsql function, its
-     INSERT then runs on a new snapshot, so a refresh that started during an
-     apply waits for the commit and reads the committed floor. Refreshes
-     share the lock and never wait on each other.
+   - No locks: `cron_stat_app` writes `daily_bandwidth` with a plain upsert
+     and never reads the repair, and the display read takes the larger of
+     the two at read time, so a refresh and an apply cannot overwrite or
+     wait on each other.
+
+- Upload-route GETs with a base64 TUS upload ID instead of an `orgs/...`
+  path cannot be attributed by the `LIKE` patterns. Measured over the whole
+  window: **0** upload-route GETs at all (0 with a non-`orgs/` id). A miss
+  could only leave a dashboard day under-repaired, never touch billing.
+- Each report also prints, for that exact run, the `device_id` cases the
+  filter cannot match to the replay (`coverage.<zone>.deviceIdResiduals`:
+  `whitespace`, `over128`, `laterEmpty`, totals only).
 
 Dry run of 2026-11-29, with the read and upload routes, GET only
 (aggregates only, the repo is public): 89 days (2026-09-01 to 2026-11-28)
-recoverable; 2,232 apps with billable reads, 2,154 of them to raise.
+recoverable; 2,232 apps with billable reads, 2,154 of them shown higher.
 Reconstructed 448.7 TB against 122.3 TB recorded, so 328.0 TB (73%) was
-never counted; the largest single app accounts for 81.2 TB of it. An apply
-would write 51,260 app days: 45,613 raised and 5,647 whose floor is only
-stored. Unattributed reads: 0. `usecapgo.com` had no file reads in its 31
+never counted; the largest single app accounts for 81.2 TB of it. These
+totals are display only: no invoice, limit or credit changes. An apply
+would write 51,260 app days to `daily_bandwidth_adjustment`: 45,613 shown
+higher and 5,647 whose repaired total is only stored. Unattributed reads: 0. `usecapgo.com` had no file reads in its 31
 days.

@@ -1,35 +1,81 @@
+import type { PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
-import { afterAll, describe, expect, it } from 'vitest'
 import pg from 'pg'
-import { DAILY_BANDWIDTH_REPAIR_LOCK, upsertDailyBandwidth } from '../supabase/functions/_backend/utils/daily_bandwidth.ts'
+import { afterAll, describe, expect, it } from 'vitest'
+import { upsertDailyBandwidth } from '../supabase/functions/_backend/utils/daily_bandwidth.ts'
 import { getPostgresClient, POSTGRES_URL } from './test-utils.ts'
 
 afterAll(async () => (await getPostgresClient()).end())
 
-describe('daily_bandwidth_adjustment', () => {
-  it('keeps the historical repair through cron_stat_app refreshes', async () => {
+// Seeded org and user (supabase/seed.sql); the test app is created inside a rolled-back transaction.
+const ORG_ID = '046a36ac-e03c-4590-9257-bd6c9dba9ee8'
+const USER_ID = '6aa76066-55ef-4238-ade6-0b32334a4097'
+// A day no seed data uses, so org totals hold only this test's rows.
+const DAY = '2001-01-01'
+
+async function createApp(client: PoolClient | pg.Client, appId: string) {
+  await client.query(`INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id) VALUES ($1, $2, '', 'Bandwidth repair', $3)`, [ORG_ID, appId, USER_ID])
+}
+
+async function bandwidthOf(client: PoolClient | pg.Client, appId: string, date: string) {
+  const { rows } = await client.query<{ bandwidth: string }>('SELECT bandwidth FROM public.daily_bandwidth WHERE app_id = $1 AND date = $2', [appId, date])
+  return rows[0] ? Number(rows[0].bandwidth) : null
+}
+
+/** What the charts and /statistics read (get_app_metrics builds this cache). */
+async function displayedBandwidth(client: PoolClient | pg.Client, appId: string) {
+  const { rows } = await client.query<{ response: { app_id: string, date: string, bandwidth: number }[] }>('SELECT (public.seed_get_app_metrics_caches($1::uuid, $2::date, $2::date)).response AS response', [ORG_ID, DAY])
+  return rows[0]!.response.find(row => row.app_id === appId)?.bandwidth
+}
+
+/** What billing and limits read (get_total_metrics, plan usage, overage). */
+async function billedBandwidth(client: PoolClient | pg.Client) {
+  const { rows } = await client.query<{ bandwidth: string }>('SELECT (public.calculate_org_metrics_cache_entry($1::uuid, $2::date, $2::date)).bandwidth AS bandwidth', [ORG_ID, DAY])
+  return Number(rows[0]!.bandwidth)
+}
+
+describe('daily_bandwidth_adjustment (display only)', () => {
+  it('shows the repair in dashboards and never in billing', async () => {
     const client = await (await getPostgresClient()).connect()
     const appId = `com.test.bandwidth.repair.${randomUUID()}`
-    const bandwidthOf = async (date: string) => {
-      const { rows } = await client.query<{ bandwidth: string }>('SELECT bandwidth FROM public.daily_bandwidth WHERE app_id = $1 AND date = $2', [appId, date])
-      return rows[0] ? Number(rows[0].bandwidth) : null
-    }
     try {
       await client.query('BEGIN')
-      await client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, date, repaired_bandwidth, source) VALUES ($1, '2026-11-01', 900, 'test')`, [appId])
+      await createApp(client, appId)
+      await upsertDailyBandwidth(client, [{ app_id: appId, date: DAY, bandwidth: 100 }])
+      await client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, date, repaired_bandwidth, source) VALUES ($1, $2, 900, 'test')`, [appId, DAY])
 
-      // The larger of the Analytics Engine total and the repaired floor; a day without one is written as is.
-      await upsertDailyBandwidth(client, [{ app_id: appId, date: '2026-11-01', bandwidth: 100 }, { app_id: appId, date: '2026-11-02', bandwidth: 50 }])
-      expect(await bandwidthOf('2026-11-01')).toBe(900)
-      expect(await bandwidthOf('2026-11-02')).toBe(50)
+      // The cron write keeps exactly what Analytics Engine counted, with a repair present.
+      await upsertDailyBandwidth(client, [{ app_id: appId, date: DAY, bandwidth: 120 }])
+      expect(await bandwidthOf(client, appId, DAY)).toBe(120)
 
-      // A later refresh never adds to the floor, and a higher Analytics Engine total wins.
-      await upsertDailyBandwidth(client, [{ app_id: appId, date: '2026-11-01', bandwidth: 120 }])
-      expect(await bandwidthOf('2026-11-01')).toBe(900)
-      await upsertDailyBandwidth(client, [{ app_id: appId, date: '2026-11-01', bandwidth: 1200 }])
-      expect(await bandwidthOf('2026-11-01')).toBe(1200)
+      // Display: the larger of the counted day and its repaired total.
+      expect(await displayedBandwidth(client, appId)).toBe(900)
+      // Billing: daily_bandwidth only.
+      expect(await billedBandwidth(client)).toBe(120)
 
-      await expect(client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, date, repaired_bandwidth, source) VALUES ($1, '2026-11-03', -1, 'test')`, [appId])).rejects.toThrow(/check/i)
+      // A counted day above the repair shows as counted.
+      await upsertDailyBandwidth(client, [{ app_id: appId, date: DAY, bandwidth: 1200 }])
+      expect(await displayedBandwidth(client, appId)).toBe(1200)
+      expect(await billedBandwidth(client)).toBe(1200)
+
+      await expect(client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, date, repaired_bandwidth, source) VALUES ($1, '2001-01-02', -1, 'test')`, [appId])).rejects.toThrow(/check/i)
+    }
+    finally {
+      await client.query('ROLLBACK')
+      client.release()
+    }
+  })
+
+  it('shows a repaired day that has no counted row, still unbilled', async () => {
+    const client = await (await getPostgresClient()).connect()
+    const appId = `com.test.bandwidth.repair.${randomUUID()}`
+    try {
+      await client.query('BEGIN')
+      await createApp(client, appId)
+      await client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, date, repaired_bandwidth, source) VALUES ($1, $2, 700, 'test')`, [appId, DAY])
+      expect(await bandwidthOf(client, appId, DAY)).toBeNull()
+      expect(await displayedBandwidth(client, appId)).toBe(700)
+      expect(await billedBandwidth(client)).toBe(0)
     }
     finally {
       await client.query('ROLLBACK')
@@ -41,13 +87,12 @@ describe('daily_bandwidth_adjustment', () => {
     const client = await (await getPostgresClient()).connect()
     try {
       await client.query('BEGIN')
-      const { rows } = await client.query<{ anon: boolean, authenticated: boolean, service: boolean, anon_fn: boolean, rls: boolean }>(`
+      const { rows } = await client.query<{ anon: boolean, authenticated: boolean, service: boolean, rls: boolean }>(`
         SELECT has_table_privilege('anon', 'public.daily_bandwidth_adjustment', 'SELECT') AS anon,
                has_table_privilege('authenticated', 'public.daily_bandwidth_adjustment', 'SELECT') AS authenticated,
                has_table_privilege('service_role', 'public.daily_bandwidth_adjustment', 'INSERT') AS service,
-               has_function_privilege('anon', 'public.upsert_daily_bandwidth(jsonb)', 'EXECUTE') AS anon_fn,
                (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.daily_bandwidth_adjustment'::regclass) AS rls`)
-      expect(rows[0]).toEqual({ anon: false, authenticated: false, service: true, anon_fn: false, rls: true })
+      expect(rows[0]).toEqual({ anon: false, authenticated: false, service: true, rls: true })
     }
     finally {
       await client.query('ROLLBACK')
@@ -57,7 +102,7 @@ describe('daily_bandwidth_adjustment', () => {
 })
 
 describe('daily_bandwidth_adjustment concurrency', () => {
-  it('a cron refresh started during a repair waits for it and keeps the committed floor', async () => {
+  it('a cron refresh during an open repair neither waits nor sees it, and billing never does', async () => {
     // Loads the local stack's URL into POSTGRES_URL.
     await getPostgresClient()
     const repair = new pg.Client({ connectionString: POSTGRES_URL })
@@ -66,27 +111,27 @@ describe('daily_bandwidth_adjustment concurrency', () => {
     await cron.connect()
     const appId = `com.test.bandwidth.repair.lock.${randomUUID()}`
     try {
-      // The repair (scripts/repair-files-bandwidth-history.ts applyRepair): exclusive lock, then floor + raised day.
+      // The repair (applyRepair) writes daily_bandwidth_adjustment only, in an open transaction.
       await repair.query('BEGIN')
-      await repair.query('SELECT pg_catalog.pg_advisory_xact_lock($1)', [DAILY_BANDWIDTH_REPAIR_LOCK])
-      await repair.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, date, repaired_bandwidth, source) VALUES ($1, '2026-11-01', 900, 'test')`, [appId])
-      await repair.query(`INSERT INTO public.daily_bandwidth (app_id, date, bandwidth) VALUES ($1, '2026-11-01', 900)`, [appId])
+      await repair.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, date, repaired_bandwidth, source) VALUES ($1, $2, 900, 'test')`, [appId, DAY])
 
-      // The cron refresh starts while the repair is open, with a lower Analytics Engine total.
-      let settled = false
-      const refresh = upsertDailyBandwidth(cron, [{ app_id: appId, date: '2026-11-01', bandwidth: 100 }]).finally(() => {
-        settled = true
-      })
-      await new Promise(resolve => setTimeout(resolve, 300))
-      expect(settled).toBe(false)
+      // The cron write takes no lock the repair holds: it finishes while the repair is open.
+      const started = Date.now()
+      await upsertDailyBandwidth(cron, [{ app_id: appId, date: DAY, bandwidth: 100 }])
+      expect(Date.now() - started).toBeLessThan(5_000)
 
       await repair.query('COMMIT')
-      await refresh
-      const { rows } = await cron.query<{ bandwidth: string }>('SELECT bandwidth FROM public.daily_bandwidth WHERE app_id = $1 AND date = $2', [appId, '2026-11-01'])
-      expect(Number(rows[0]?.bandwidth)).toBe(900)
+      expect(await bandwidthOf(cron, appId, DAY)).toBe(100)
+      // Read both sides with the app owned by the seeded org, in a transaction rolled back after.
+      await cron.query('BEGIN')
+      await createApp(cron, appId)
+      expect(await displayedBandwidth(cron, appId)).toBe(900)
+      expect(await billedBandwidth(cron)).toBe(100)
+      await cron.query('ROLLBACK')
     }
     finally {
       await repair.query('ROLLBACK').catch(() => undefined)
+      await cron.query('ROLLBACK').catch(() => undefined)
       await cron.query('DELETE FROM public.daily_bandwidth WHERE app_id = $1', [appId])
       await cron.query('DELETE FROM public.daily_bandwidth_adjustment WHERE app_id = $1', [appId])
       await repair.end()
