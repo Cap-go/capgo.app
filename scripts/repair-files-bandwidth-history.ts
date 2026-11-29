@@ -94,16 +94,30 @@ export function escapeLike(value: string) {
 }
 
 /**
- * The org segment as exactly 36 single-character wildcards: `owner_org` is a
- * uuid, so its text is always 36 characters. A `%` there would cross `/` and
- * let a file of one app named `assets/apps/<other app>/main.js` match the
- * other app's pattern. With a fixed-length segment and the pattern anchored
- * at the read prefix, the app ID can only match the 4th path segment after
- * the prefix, which is where parseAppScopedAttachmentPath (the replay's
- * parser) reads it: `orgs/<org>/apps/<app_id>/...`. Paths with a non-uuid
- * org segment are left unattributed.
+ * A repaired app is an (owner_org, app_id) pair, written `<owner_org>/<app_id>`.
+ * The storage path already names the org (`orgs/<owner_org>/apps/<app_id>/`),
+ * so each pair's pattern carries the exact org: reads of one org are counted
+ * for that org only, also when another org deleted or recreated the same
+ * app_id. A fixed org segment also anchors the app ID to the segment
+ * parseAppScopedAttachmentPath reads, so a file named
+ * `assets/apps/<other app>/main.js` never matches another app.
  */
-export const ORG_ID_LIKE = '_'.repeat(36)
+export function ownedAppKey(ownerOrg: string, appId: string) {
+  return `${ownerOrg}/${appId}`
+}
+
+export function splitOwnedApp(key: string) {
+  const slash = key.indexOf('/')
+  return { ownerOrg: key.slice(0, slash), appId: key.slice(slash + 1) }
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** An owned-app key safe for the query: a uuid org and a queryable app ID. */
+export function isQueryableOwnedApp(key: string) {
+  const { ownerOrg, appId } = splitOwnedApp(key)
+  return UUID_RE.test(ownerOrg) && isQueryableAppId(appId)
+}
 
 /**
  * Every route whose bytes the files handler bills: the read prefixes the
@@ -115,9 +129,9 @@ export const ORG_ID_LIKE = '_'.repeat(36)
  */
 export const REPAIR_PATH_PREFIXES = [...FILES_BANDWIDTH_READ_PREFIXES, '/files/upload/attachments/', '/private/files/upload/attachments/'] as const
 
-/** Paths of one app under each billed route (REPAIR_PATH_PREFIXES). */
-export function appPathPatterns(appId: string) {
-  return REPAIR_PATH_PREFIXES.map(prefix => `${prefix}orgs/${ORG_ID_LIKE}/apps/${escapeLike(appId)}/%`)
+/** Paths of one org's app under each billed route (REPAIR_PATH_PREFIXES). */
+export function appPathPatterns(ownerOrg: string, appId: string) {
+  return REPAIR_PATH_PREFIXES.map(prefix => `${prefix}orgs/${escapeLike(ownerOrg.toLowerCase())}/apps/${escapeLike(appId)}/%`)
 }
 
 export interface ZoneLimits {
@@ -199,12 +213,13 @@ export function billableReadFilter(pathPatterns: string[], withDeviceFilter = tr
   return `requestSource: "eyeball", clientRequestHTTPMethodName: "GET", edgeResponseStatus_in: [200, 206], AND: [${hosts}${device}], OR: [${paths}]`
 }
 
-/** One request: per-day sums of each app's attachment reads, one alias per app. */
-export function buildAppDaysQuery(zoneTag: string, appIds: string[], window: { from: string, to: string }) {
-  const parts = appIds.map((appId, index) => {
-    if (!isQueryableAppId(appId))
+/** One request: per-day sums of each owned app's attachment reads, one alias per (owner_org, app_id). */
+export function buildAppDaysQuery(zoneTag: string, ownedApps: string[], window: { from: string, to: string }) {
+  const parts = ownedApps.map((key, index) => {
+    if (!isQueryableOwnedApp(key))
       throw new Error(`Unsafe app id at ${index}`)
-    return `a${index}: httpRequestsAdaptiveGroups(limit: 100, filter: { datetime_geq: "${window.from}", datetime_lt: "${window.to}", ${billableReadFilter(appPathPatterns(appId))} }) { count sum { edgeResponseBytes } dimensions { date } }`
+    const { ownerOrg, appId } = splitOwnedApp(key)
+    return `a${index}: httpRequestsAdaptiveGroups(limit: 100, filter: { datetime_geq: "${window.from}", datetime_lt: "${window.to}", ${billableReadFilter(appPathPatterns(ownerOrg, appId))} }) { count sum { edgeResponseBytes } dimensions { date } }`
   })
   return `{ viewer { zones(filter: { zoneTag: "${zoneTag}" }) { ${parts.join(' ')} } } }`
 }
@@ -224,8 +239,21 @@ export const TRIM_WHITESPACE = [
 /**
  * How a TRIM_WHITESPACE character can start a device_id value in the raw
  * query zone analytics keep: `+` (form-encoded space), its percent-encoded
- * UTF-8 bytes in upper and lower hex, and the raw character.
+ * UTF-8 bytes in every hex case combination, and the raw character.
  */
+/** Every upper/lower combination of the hex letters A-F in a percent-encoded string. */
+export function hexCaseVariants(encoded: string) {
+  let variants = ['']
+  for (let index = 0; index < encoded.length; index++) {
+    const char = encoded[index]!
+    const inEscape = (encoded[index - 1] === '%' || encoded[index - 2] === '%') && /[A-F]/i.test(char)
+    variants = inEscape
+      ? variants.flatMap(prefix => [prefix + char.toUpperCase(), prefix + char.toLowerCase()])
+      : variants.map(prefix => prefix + char)
+  }
+  return variants
+}
+
 export function whitespaceQueryForms(chars: readonly string[] = TRIM_WHITESPACE) {
   const forms = new Set<string>()
   for (const char of chars) {
@@ -234,8 +262,10 @@ export function whitespaceQueryForms(chars: readonly string[] = TRIM_WHITESPACE)
     const encoded = encodeURIComponent(char) === char
       ? `%${char.charCodeAt(0).toString(16).padStart(2, '0').toUpperCase()}`
       : encodeURIComponent(char)
-    forms.add(encoded.toUpperCase())
-    forms.add(encoded.replace(/%[0-9A-F]{2}/g, byte => byte.toLowerCase()))
+    // The zone LIKE is case-sensitive (checked live: `/FILES/READ/...` matches nothing), and a
+    // client may mix hex cases (`%c2%A0`): every case combination of the hex letters.
+    for (const form of hexCaseVariants(encoded.toUpperCase()))
+      forms.add(form)
     forms.add(char)
   }
   return [...forms]
@@ -305,7 +335,7 @@ function addDay(target: Map<string, DaySum>, group: Group) {
   target.set(group.dimensions.date, day)
 }
 
-/** Response of buildAppDaysQuery -> app -> day -> sums, added into `into`. */
+/** Response of buildAppDaysQuery -> owned app (`<owner_org>/<app_id>`) -> day -> sums, added into `into`. */
 export function parseAppDaysResponse(json: GraphqlResponse, appIds: string[], into = new Map<string, Map<string, DaySum>>()) {
   const zone = zoneGroups(json)
   appIds.forEach((appId, index) => {
@@ -333,11 +363,13 @@ export function reconstructedBytes(day: DaySum, headerBytes = DEFAULT_HEADER_BYT
 
 export interface RepairRow {
   app_id: string
+  /** The org whose paths these reads were on, and which the repair is stored for. */
+  owner_org: string
   date: string
   requests: number
   edge_bytes: number
   reconstructed: number
-  /** daily_bandwidth today (already at least `floor`). */
+  /** What the org's dashboard shows today: GREATEST(daily_bandwidth, floor). */
   recorded: number
   /** Repaired total an earlier apply stored (daily_bandwidth_adjustment.repaired_bandwidth). */
   floor: number
@@ -345,7 +377,12 @@ export interface RepairRow {
   missing: number
 }
 
-/** Rows of every app and day with reads. After an apply a day is at its reconstruction, so a rerun finds nothing missing. */
+/**
+ * Rows of every owned app and day with reads. `recorded` is keyed
+ * `<app_id>|<date>` (daily_bandwidth is per app), `adjusted` and `reads` by
+ * owned app (`<owner_org>/<app_id>`). After an apply a day is at its
+ * reconstruction, so a rerun finds nothing missing.
+ */
 export function buildRepairRows(
   reads: Map<string, Map<string, DaySum>>,
   recorded: Map<string, number>,
@@ -353,17 +390,17 @@ export function buildRepairRows(
   headerBytes = DEFAULT_HEADER_BYTES,
 ) {
   const rows: RepairRow[] = []
-  for (const [appId, days] of reads) {
+  for (const [owned, days] of reads) {
+    const { ownerOrg, appId } = splitOwnedApp(owned)
     for (const [date, day] of days) {
-      const key = `${appId}|${date}`
-      const floor = adjusted.get(key) ?? 0
-      // cron_stat_app keeps a repaired day at its floor or above.
-      const recordedBytes = Math.max(recorded.get(key) ?? 0, floor)
+      const floor = adjusted.get(`${owned}|${date}`) ?? 0
+      // The display read shows a repaired day at its floor or above.
+      const recordedBytes = Math.max(recorded.get(`${appId}|${date}`) ?? 0, floor)
       const reconstructed = reconstructedBytes(day, headerBytes)
-      rows.push({ app_id: appId, date, requests: day.count, edge_bytes: day.edgeBytes, reconstructed, recorded: recordedBytes, floor, missing: Math.max(0, reconstructed - recordedBytes) })
+      rows.push({ app_id: appId, owner_org: ownerOrg, date, requests: day.count, edge_bytes: day.edgeBytes, reconstructed, recorded: recordedBytes, floor, missing: Math.max(0, reconstructed - recordedBytes) })
     }
   }
-  return rows.sort((a, b) => a.date.localeCompare(b.date) || a.app_id.localeCompare(b.app_id))
+  return rows.sort((a, b) => a.date.localeCompare(b.date) || a.app_id.localeCompare(b.app_id) || a.owner_org.localeCompare(b.owner_org))
 }
 
 /**
@@ -380,7 +417,7 @@ export function summarize(rows: RepairRow[], zoneTotals: Map<string, DaySum>, he
   const days = [...new Set(rows.map(row => row.date))].sort()
   const byApp = new Map<string, number>()
   for (const row of rows)
-    byApp.set(row.app_id, (byApp.get(row.app_id) ?? 0) + row.missing)
+    byApp.set(ownedAppKey(row.owner_org, row.app_id), (byApp.get(ownedAppKey(row.owner_org, row.app_id)) ?? 0) + row.missing)
   const sum = (pick: (row: RepairRow) => number) => rows.reduce((total, row) => total + pick(row), 0)
   const zoneReconstructed = [...zoneTotals.values()].reduce((total, day) => total + reconstructedBytes(day, headerBytes), 0)
   const missing = sum(row => row.missing)
@@ -408,19 +445,20 @@ export function summarize(rows: RepairRow[], zoneTotals: Map<string, DaySum>, he
 
 /**
  * Binds the approval to the exact write set: the row count and the first 12
- * hex characters of SHA-256 over every written (app_id, date, value), sorted.
+ * hex characters of SHA-256 over every written (owner_org, app_id, date,
+ * value), sorted.
  * A different allocation with the same totals gives another token.
  */
 export function applyConfirmation(rows: RepairRow[]) {
   const writes = rowsToWrite(rows)
-    .map(row => `${row.app_id}\t${row.date}\t${row.reconstructed}`)
+    .map(row => `${row.owner_org}\t${row.app_id}\t${row.date}\t${row.reconstructed}`)
     .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
   return `apply-${writes.length}-${createHash('sha256').update(writes.join('\n')).digest('hex').slice(0, 12)}`
 }
 
 export function toCsv(rows: RepairRow[]) {
-  const header = 'app_id,date,requests,edge_bytes,reconstructed,recorded,floor,missing'
-  return `${[header, ...rows.map(row => [row.app_id, row.date, row.requests, row.edge_bytes, row.reconstructed, row.recorded, row.floor, row.missing].join(','))].join('\n')}\n`
+  const header = 'owner_org,app_id,date,requests,edge_bytes,reconstructed,recorded,floor,missing'
+  return `${[header, ...rows.map(row => [row.owner_org, row.app_id, row.date, row.requests, row.edge_bytes, row.reconstructed, row.recorded, row.floor, row.missing].join(','))].join('\n')}\n`
 }
 
 /** Last whole day to repair (exclusive end): yesterday's end, and never the day of the Logpush cutover or later. */
@@ -509,30 +547,29 @@ async function graphql(token: string, query: string): Promise<GraphqlResponse> {
   }
 }
 
-/**
- * Every app with usage (MAU or bandwidth) in the window, deleted ones included.
- * Reads of other apps show up as `unattributed` in the summary.
- */
-async function readCandidateApps(db: pg.Client, from: string, to: string) {
-  const { rows } = await db.query<{ app_id: string }>(
-    `SELECT app_id FROM public.daily_bandwidth WHERE date >= $1::date AND date < $2::date
-     UNION SELECT app_id FROM public.daily_mau WHERE date >= $1::date AND date < $2::date`,
-    [from, to],
-  )
-  return rows.map(row => row.app_id)
-}
+/** Every (app_id, owner_org) pair the repair may store rows for: live apps and deleted_apps rows. */
+export const OWNER_PAIRS_SQL = `SELECT apps.app_id, apps.owner_org FROM public.apps
+  UNION SELECT deleted_apps.app_id, deleted_apps.owner_org FROM public.deleted_apps`
 
 /**
- * The org each app belongs to at apply time: its owner when live, else the
- * owner of its latest deleted_apps row. The repair is stored for that org only.
+ * Every org that owned an app with usage (MAU or bandwidth) in the window, as
+ * owned-app keys: the live owner and every deleted_apps owner of the app_id,
+ * so reads of an app deleted and recreated by another org stay with the org
+ * whose paths they were on. Reads of other apps and orgs show up as
+ * `unattributed` in the summary.
  */
-export const CURRENT_OWNERS_SQL = `SELECT DISTINCT ON (owners.app_id) owners.app_id, owners.owner_org
-  FROM (
-    SELECT apps.app_id, apps.owner_org, 0 AS rank, now() AS at FROM public.apps
-    UNION ALL
-    SELECT deleted_apps.app_id, deleted_apps.owner_org, 1 AS rank, deleted_apps.deleted_at AS at FROM public.deleted_apps
-  ) AS owners
-  ORDER BY owners.app_id, owners.rank, owners.at DESC NULLS LAST`
+async function readCandidateOwnedApps(db: pg.Client, from: string, to: string, onlyApp: string | null) {
+  const { rows } = await db.query<{ app_id: string, owner_org: string }>(
+    `SELECT DISTINCT owners.app_id, owners.owner_org::text AS owner_org
+     FROM (${OWNER_PAIRS_SQL}) AS owners
+     WHERE ($3::varchar IS NOT NULL AND owners.app_id = $3::varchar)
+        OR ($3::varchar IS NULL AND owners.app_id IN (
+          SELECT app_id FROM public.daily_bandwidth WHERE date >= $1::date AND date < $2::date
+          UNION SELECT app_id FROM public.daily_mau WHERE date >= $1::date AND date < $2::date))`,
+    [from, to, onlyApp],
+  )
+  return rows.map(row => ownedAppKey(row.owner_org, row.app_id))
+}
 
 async function readDays(db: pg.Client, table: 'daily_bandwidth' | 'daily_bandwidth_adjustment', from: string, to: string) {
   const values = new Map<string, number>()
@@ -541,52 +578,54 @@ async function readDays(db: pg.Client, table: 'daily_bandwidth' | 'daily_bandwid
     if (!rows[0]?.exists)
       return { values, exists: false }
   }
-  // The repair of the app's current owner only: another owner's row is not what it would see.
-  const { rows } = await db.query<{ app_id: string, date: string, bandwidth: number }>(
+  // daily_bandwidth is per app; a repair row belongs to one org (`<owner_org>/<app_id>|<date>`).
+  const { rows } = await db.query<{ key: string, date: string, bandwidth: number }>(
     table === 'daily_bandwidth'
-      ? `SELECT app_id, date::text AS date, bandwidth FROM public.daily_bandwidth WHERE date >= $1::date AND date < $2::date`
-      : `SELECT dba.app_id, dba.date::text AS date, dba.repaired_bandwidth AS bandwidth
+      ? `SELECT app_id AS key, date::text AS date, bandwidth FROM public.daily_bandwidth WHERE date >= $1::date AND date < $2::date`
+      : `SELECT dba.owner_org::text || '/' || dba.app_id AS key, dba.date::text AS date, dba.repaired_bandwidth AS bandwidth
          FROM public.daily_bandwidth_adjustment dba
-         JOIN (${CURRENT_OWNERS_SQL}) AS owners ON owners.app_id = dba.app_id AND owners.owner_org = dba.owner_org
          WHERE dba.date >= $1::date AND dba.date < $2::date`,
     [from, to],
   )
   for (const row of rows)
-    values.set(`${row.app_id}|${row.date}`, Number(row.bandwidth))
+    values.set(`${row.key}|${row.date}`, Number(row.bandwidth))
   return { values, exists: true }
 }
 
 /**
  * One apply batch, inside the caller's transaction. It first locks the owner
  * rows of the batch's apps (FOR SHARE), so a concurrent delete_old_deleted_apps
- * waits for the commit and then purges these rows too. It then inserts only
- * the rows whose app still has an owner in public.apps or public.deleted_apps,
- * in one INSERT ... SELECT. A row for an app purged before the apply is skipped
- * and reported, never left behind unpurgeable.
+ * waits for the commit and then purges these rows too. It then inserts each
+ * row under the org whose paths its reads were on, and only when that
+ * (app_id, owner_org) pair still exists in public.apps or public.deleted_apps,
+ * in one INSERT ... SELECT. A row whose pair is gone (purged before the apply)
+ * is skipped and reported, never left behind unpurgeable.
  */
-export async function applyRepairBatch(client: Pick<pg.Client, 'query'>, changes: Pick<RepairRow, 'app_id' | 'date' | 'reconstructed'>[]) {
+export async function applyRepairBatch(client: Pick<pg.Client, 'query'>, changes: Pick<RepairRow, 'app_id' | 'owner_org' | 'date' | 'reconstructed'>[]) {
   const appIds = [...new Set(changes.map(row => row.app_id))]
   await client.query('SELECT 1 FROM public.apps WHERE app_id = ANY($1::varchar[]) FOR SHARE', [appIds])
   await client.query('SELECT 1 FROM public.deleted_apps WHERE app_id = ANY($1::varchar[]) FOR SHARE', [appIds])
-  const batch = JSON.stringify(changes.map(row => ({ app_id: row.app_id, date: row.date, total: row.reconstructed })))
+  const batch = JSON.stringify(changes.map(row => ({ app_id: row.app_id, owner_org: row.owner_org, date: row.date, total: row.reconstructed })))
   // Display only: daily_bandwidth (billing) is never written. A lower reconstruction keeps the earlier value.
-  const { rows: written } = await client.query<{ app_id: string, date: string }>(
+  const { rows: written } = await client.query<{ app_id: string, owner_org: string, date: string }>(
     `INSERT INTO public.daily_bandwidth_adjustment (app_id, owner_org, date, repaired_bandwidth, source)
-     SELECT r.app_id, owners.owner_org, r.date, r.total, $2 FROM pg_catalog.jsonb_to_recordset($1::jsonb) AS r(app_id varchar, date date, total bigint)
-     JOIN (${CURRENT_OWNERS_SQL}) AS owners ON owners.app_id = r.app_id
+     SELECT r.app_id, r.owner_org, r.date, r.total, $2 FROM pg_catalog.jsonb_to_recordset($1::jsonb) AS r(app_id varchar, owner_org uuid, date date, total bigint)
+     WHERE EXISTS (SELECT 1 FROM (${OWNER_PAIRS_SQL}) AS owners WHERE owners.app_id = r.app_id AND owners.owner_org = r.owner_org)
      ON CONFLICT (app_id, owner_org, date) DO UPDATE SET repaired_bandwidth = GREATEST(public.daily_bandwidth_adjustment.repaired_bandwidth, EXCLUDED.repaired_bandwidth), source = EXCLUDED.source, created_at = now()
-     RETURNING app_id, date::text AS date`,
+     RETURNING app_id, owner_org::text AS owner_org, date::text AS date`,
     [batch, SOURCE],
   )
-  const done = new Set(written.map(row => `${row.app_id}|${row.date}`))
-  const skipped = changes.filter(row => !done.has(`${row.app_id}|${row.date}`)).map(row => ({ app_id: row.app_id, date: row.date }))
+  const done = new Set(written.map(row => `${row.owner_org}/${row.app_id}|${row.date}`))
+  const skipped = changes
+    .filter(row => !done.has(`${row.owner_org.toLowerCase()}/${row.app_id}|${row.date}`))
+    .map(row => ({ app_id: row.app_id, owner_org: row.owner_org, date: row.date }))
   return { written: written.length, skipped }
 }
 
 async function applyRepair(client: pg.Client, rows: RepairRow[]) {
   const changes = rowsToWrite(rows)
   let written = 0
-  const skipped: { app_id: string, date: string }[] = []
+  const skipped: { app_id: string, owner_org: string, date: string }[] = []
   try {
     await client.query('BEGIN')
     await client.query(`SET LOCAL statement_timeout = '60s'`)
@@ -637,20 +676,17 @@ async function main() {
   await db.query(`SET LOCAL lock_timeout = '1s'`)
   try {
     console.log(`${apply ? 'Apply' : 'Dry run'}: ${from} to ${to} (exclusive). Unrecoverable: ${AFFECTED_FROM} to ${oldest} (zone analytics retention).`)
-    if (onlyApp) {
-      // --app-id must name an app the repair can store rows for: live, or still in deleted_apps.
-      const { rows: owner } = await db.query(`SELECT 1 FROM (${CURRENT_OWNERS_SQL}) AS owners WHERE owners.app_id = $1`, [onlyApp])
-      if (owner.length === 0)
-        throw new Error('--app-id names no app in public.apps or public.deleted_apps')
-    }
-    const known = onlyApp ? [onlyApp] : await readCandidateApps(db, from, to)
-    // Patterns match each app ID exactly (escapeLike), so --app-id cannot pull in another app's reads.
-    const apps = known.filter(isQueryableAppId)
+    const known = await readCandidateOwnedApps(db, from, to, onlyApp)
+    // --app-id must name an app the repair can store rows for: live, or still in deleted_apps.
+    if (onlyApp && known.length === 0)
+      throw new Error('--app-id names no app in public.apps or public.deleted_apps')
+    // Patterns match each (owner_org, app_id) exactly, so --app-id cannot pull in another app's or org's reads.
+    const apps = known.filter(isQueryableOwnedApp)
     const recorded = await readDays(db, 'daily_bandwidth', from, to)
     const adjusted = await readDays(db, 'daily_bandwidth_adjustment', from, to)
     // Never hold the transaction open through the analytics queries.
     await db.query('ROLLBACK')
-    console.log(`${apps.length} apps to query (${known.length - apps.length} unsafe app IDs left out)`)
+    console.log(`${apps.length} (org, app) pairs to query (${known.length - apps.length} unsafe app IDs left out)`)
 
     const reads = new Map<string, Map<string, DaySum>>()
     const zoneTotals = new Map<string, DaySum>()

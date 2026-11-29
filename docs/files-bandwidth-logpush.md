@@ -244,12 +244,14 @@ what Analytics Engine / Logpush counted.
 | `seed_get_app_metrics_caches` -> `get_app_metrics` (and `get_global_metrics`)                                                                          | display: console charts (`/statistics`, dashboard Usage), statistics API                                                                                                                                                     | `GREATEST(daily_bandwidth, repaired_bandwidth)` |
 | `delete_old_deleted_apps`, app delete, demo reset                                                                                                      | maintenance                                                                                                                                                                                                                  | purged with `daily_bandwidth`                   |
 
-Owner scope: each repaired row carries the org that owned the app at apply
-time (`owner_org`, part of the key), and the display read filters on it like
-`daily_storage_hourly`. An app_id deleted and then recreated by another org,
-also inside the 35-day retention, never shows the former owner's repair; the
-former owner keeps seeing it on its deleted app. A later transfer leaves the
-repair with the owner it was applied for.
+Owner scope: the storage path names the org (`orgs/<owner_org>/apps/<app_id>/`),
+so the repair is reconstructed per (owner_org, app_id) pair with the exact
+org in each pattern, and each row is stored under that org (`owner_org`,
+part of the key) only if the pair still exists in `apps` or `deleted_apps`.
+The display read filters on it like `daily_storage_hourly`. An app_id
+deleted and recreated by another org, before or after the apply, keeps each
+org's reads with that org: the new owner never sees the former owner's
+repair, and the former owner keeps its own on its deleted app.
 
 Retention: `daily_bandwidth_adjustment` rows are purged wherever
 `daily_bandwidth` rows are. `delete_old_deleted_apps` is the only purge of
@@ -305,16 +307,16 @@ zone analytics and compares it with `daily_bandwidth`:
   `GREATEST` would hide upload-route bytes Analytics Engine already holds. Analytics Engine points carry no
   path, so "recorded upload bytes" cannot be added back separately; the zone
   sees those GETs with the same predicates, so they are reconstructed
-  instead (on 2026-11-27 there were none). Summed per UTC day, one aliased sub-query per
-  app (40 per request). Apps come from `daily_bandwidth` and
-  `daily_mau` in the window, deleted apps included; zone reads of other apps
-  are reported as `unattributed`. The app ID is matched exactly: `_` and `%` are
-  escaped in the `LIKE` pattern (`\_`, which the GraphQL filter honours), so
-  `com.example.a_b` never takes the reads of `com.example.aXb`. The org
-  segment is 36 single-character wildcards (`owner_org` is a uuid), not `%`,
-  so the app ID can only match where `parseAppScopedAttachmentPath` reads it:
-  a file of one app named `assets/apps/<other app>/main.js` is never counted
-  for the other app. Paths with a non-uuid org segment stay unattributed.
+  instead (on 2026-11-27 there were none). Summed per UTC day, one aliased
+  sub-query per (owner*org, app_id) pair (40 per request). Pairs come from
+  every live and deleted owner (`apps`, `deleted_apps`) of the app IDs with
+  usage in `daily_bandwidth` or `daily_mau` in the window; zone reads of
+  other apps or orgs are reported as `unattributed`. The app ID is matched exactly: `*`and`%`are
+escaped in the`LIKE` pattern (`\_`, which the GraphQL filter honours), so
+`com.example.a_b`never takes the reads of`com.example.aXb`. The org
+segment is the pair's exact `owner_org`, not a wildcard, so the app ID
+only matches where `parseAppScopedAttachmentPath`reads it (a file named`assets/apps/<other app>/main.js` is never counted for the other app), and
+  one org's paths never count for another org.
 - Not recoverable, so never applied: reads the dataset cannot attribute or
   check the way the replay does. That covers base64 TUS upload IDs and
   percent-encoded app IDs in the path (the replay decodes them, a `LIKE`
@@ -345,7 +347,7 @@ zone analytics and compares it with `daily_bandwidth`:
   delta reads), so the estimate stays on the low side. Zone analytics are
   adaptively sampled: totals are estimates.
 - Output: `tmp/files_bandwidth_repair.{json,csv}` (per app and day:
-  requests, edge bytes, reconstructed, recorded, floor, missing) and
+  owner_org, requests, edge bytes, reconstructed, recorded, floor, missing) and
   a summary without app IDs. The dry run only reads, in a `BEGIN READ ONLY`
   transaction.
 - Window end: today (exclusive), and never the Logpush cutover day or later
@@ -396,7 +398,8 @@ what customers see in their dashboards:
   `whitespace`, `over128`, `laterEmpty`, totals only), on every window,
   also one where the `device_id` filter matched nothing. `whitespace` covers
   every character the replay's `trim()` removes (`TRIM_WHITESPACE`), as `+`,
-  percent-encoded UTF-8 (upper and lower hex) or raw.
+  percent-encoded UTF-8 in every hex case combination (the zone `LIKE` is
+  case-sensitive, checked live) or raw.
 
 Dry run of 2026-11-29, with the read and upload routes, GET only
 (aggregates only, the repo is public): 89 days (2026-09-01 to 2026-11-28)

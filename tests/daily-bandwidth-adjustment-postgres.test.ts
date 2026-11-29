@@ -17,7 +17,7 @@ const DAY = '2001-01-01'
 
 /** A dedicated organization and app for one test. */
 async function createOrgAndApp(client: PoolClient | pg.Client, orgId: string, appId: string) {
-  await client.query(ORG_INSERT, [orgId, USER_ID, 'Bandwidth repair test', 'test@capgo.app'])
+  await client.query(ORG_INSERT, [orgId, USER_ID, `Bandwidth repair test ${orgId}`, 'test@capgo.app'])
   await client.query(`INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id) VALUES ($1, $2, '', 'Bandwidth repair', $3)`, [orgId, appId, USER_ID])
 }
 
@@ -125,16 +125,45 @@ describe('daily_bandwidth_adjustment (display only)', () => {
       await client.query('BEGIN')
       await createOrgAndApp(client, orgId, appId)
       const result = await applyRepairBatch(client, [
-        { app_id: appId, date: DAY, reconstructed: 900 },
+        { app_id: appId, owner_org: orgId, date: DAY, reconstructed: 900 },
         // Purged before the apply: no apps or deleted_apps row.
-        { app_id: ghostId, date: DAY, reconstructed: 500 },
+        { app_id: ghostId, owner_org: orgId, date: DAY, reconstructed: 500 },
       ])
-      expect(result).toEqual({ written: 1, skipped: [{ app_id: ghostId, date: DAY }] })
+      expect(result).toEqual({ written: 1, skipped: [{ app_id: ghostId, owner_org: orgId, date: DAY }] })
       const { rows } = await client.query<{ app_id: string, owner_org: string }>('SELECT app_id, owner_org FROM public.daily_bandwidth_adjustment WHERE app_id = ANY($1::varchar[])', [[appId, ghostId]])
       expect(rows).toEqual([{ app_id: appId, owner_org: orgId }])
       // Reapplying a lower value keeps the larger one.
-      await applyRepairBatch(client, [{ app_id: appId, date: DAY, reconstructed: 100 }])
+      await applyRepairBatch(client, [{ app_id: appId, owner_org: orgId, date: DAY, reconstructed: 100 }])
       expect(await displayedBandwidth(client, orgId, appId)).toBe(900)
+    }
+    finally {
+      await client.query('ROLLBACK')
+      client.release()
+    }
+  })
+
+  it('apply after a recreation writes each org\'s repair under that org only', async () => {
+    const client = await (await getPostgresClient()).connect()
+    const orgA = randomUUID()
+    const orgB = randomUUID()
+    const appId = `com.test.bandwidth.repair.reapplied.${randomUUID()}`
+    try {
+      await client.query('BEGIN')
+      await createOrgAndApp(client, orgA, appId)
+      await client.query('DELETE FROM public.apps WHERE app_id = $1::varchar', [appId])
+      await client.query(`INSERT INTO public.deleted_apps (app_id, owner_org, deleted_at) SELECT $1::varchar, $2::uuid, now() WHERE NOT EXISTS (SELECT 1 FROM public.deleted_apps WHERE app_id = $1::varchar AND owner_org = $2::uuid)`, [appId, orgA])
+      await createOrgAndApp(client, orgB, appId)
+      // A's reads (on orgs/A paths) and B's (on orgs/B paths), applied after B recreated the app_id.
+      const result = await applyRepairBatch(client, [
+        { app_id: appId, owner_org: orgA, date: DAY, reconstructed: 700 },
+        { app_id: appId, owner_org: orgB, date: DAY, reconstructed: 300 },
+      ])
+      expect(result).toEqual({ written: 2, skipped: [] })
+      expect(await displayedBandwidth(client, orgA, appId)).toBe(700)
+      expect(await displayedBandwidth(client, orgB, appId)).toBe(300)
+      // An org that never owned the app_id gets nothing.
+      const stranger = randomUUID()
+      expect(await applyRepairBatch(client, [{ app_id: appId, owner_org: stranger, date: DAY, reconstructed: 999 }])).toEqual({ written: 0, skipped: [{ app_id: appId, owner_org: stranger, date: DAY }] })
     }
     finally {
       await client.query('ROLLBACK')
@@ -153,7 +182,7 @@ describe('daily_bandwidth_adjustment (display only)', () => {
     try {
       await client.query('BEGIN')
       // An app deleted 40 days ago: past the 35-day billing retention (docs/billing-usage-retention.md).
-      await client.query(ORG_INSERT, [orgId, USER_ID, 'Bandwidth repair test', 'test@capgo.app'])
+      await client.query(ORG_INSERT, [orgId, USER_ID, `Bandwidth repair test ${orgId}`, 'test@capgo.app'])
       await client.query(`INSERT INTO public.deleted_apps (app_id, owner_org, deleted_at) VALUES ($1, $2, now() - interval '40 days')`, [appId, orgId])
       await upsertDailyBandwidth(client, [{ app_id: appId, date: DAY, bandwidth: 100 }])
       await client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, owner_org, date, repaired_bandwidth, source) VALUES ($1, $3, $2, 900, 'test')`, [appId, DAY, orgId])
@@ -175,7 +204,7 @@ describe('daily_bandwidth_adjustment (display only)', () => {
     const appId = `com.test.bandwidth.repair.recent.${randomUUID()}`
     try {
       await client.query('BEGIN')
-      await client.query(ORG_INSERT, [orgId, USER_ID, 'Bandwidth repair test', 'test@capgo.app'])
+      await client.query(ORG_INSERT, [orgId, USER_ID, `Bandwidth repair test ${orgId}`, 'test@capgo.app'])
       await client.query(`INSERT INTO public.deleted_apps (app_id, owner_org, deleted_at) VALUES ($1, $2, now() - interval '1 day')`, [appId, orgId])
       await client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, owner_org, date, repaired_bandwidth, source) VALUES ($1, $3, $2, 900, 'test')`, [appId, DAY, orgId])
       await client.query('SELECT public.delete_old_deleted_apps()')
