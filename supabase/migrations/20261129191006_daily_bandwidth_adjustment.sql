@@ -15,6 +15,10 @@
 -- Internal: no client access.
 CREATE TABLE IF NOT EXISTS public.daily_bandwidth_adjustment (
     app_id character varying(255) NOT NULL,
+    -- The org that owned the app when the repair was applied. The display read
+    -- filters on it (like daily_storage_hourly), so an app_id deleted and then
+    -- recreated by another org never shows the former owner's repair.
+    owner_org uuid NOT NULL,
     date date NOT NULL,
     -- Reconstructed full total of the day, in bytes: every billable GET the zone saw on the
     -- read and upload routes (REPAIR_PATH_PREFIXES). Shown as GREATEST(daily_bandwidth, this).
@@ -22,7 +26,7 @@ CREATE TABLE IF NOT EXISTS public.daily_bandwidth_adjustment (
     -- Where the bytes come from, for audits (e.g. 'zone-http-analytics').
     source text NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (app_id, date)
+    PRIMARY KEY (app_id, owner_org, date)
 );
 
 ALTER TABLE public.daily_bandwidth_adjustment OWNER TO postgres;
@@ -93,9 +97,11 @@ BEGIN
           AND db.date BETWEEN p_start_date AND p_end_date
     ),
     repaired_bandwidth AS (
+        -- Owner-scoped: only the repair this org's apps were given.
         SELECT dba.app_id, dba.date, dba.repaired_bandwidth
         FROM public.daily_bandwidth_adjustment dba
-        WHERE dba.app_id IN (SELECT all_apps.app_id FROM all_apps)
+        WHERE dba.owner_org = p_org_id
+          AND dba.app_id IN (SELECT all_apps.app_id FROM all_apps)
           AND dba.date BETWEEN p_start_date AND p_end_date
     ),
     bandwidth AS (

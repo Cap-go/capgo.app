@@ -46,7 +46,7 @@ describe('daily_bandwidth_adjustment (display only)', () => {
       await client.query('BEGIN')
       await createOrgAndApp(client, orgId, appId)
       await upsertDailyBandwidth(client, [{ app_id: appId, date: DAY, bandwidth: 100 }])
-      await client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, date, repaired_bandwidth, source) VALUES ($1, $2, 900, 'test')`, [appId, DAY])
+      await client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, owner_org, date, repaired_bandwidth, source) VALUES ($1, $3, $2, 900, 'test')`, [appId, DAY, orgId])
 
       // The cron write keeps exactly what Analytics Engine counted, with a repair present.
       await upsertDailyBandwidth(client, [{ app_id: appId, date: DAY, bandwidth: 120 }])
@@ -62,7 +62,7 @@ describe('daily_bandwidth_adjustment (display only)', () => {
       expect(await displayedBandwidth(client, orgId, appId)).toBe(1200)
       expect(await billedBandwidth(client, orgId)).toBe(1200)
 
-      await expect(client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, date, repaired_bandwidth, source) VALUES ($1, '2001-01-02', -1, 'test')`, [appId])).rejects.toThrow(/check/i)
+      await expect(client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, owner_org, date, repaired_bandwidth, source) VALUES ($1, $2, '2001-01-02', -1, 'test')`, [appId, orgId])).rejects.toThrow(/check/i)
     }
     finally {
       await client.query('ROLLBACK')
@@ -77,10 +77,37 @@ describe('daily_bandwidth_adjustment (display only)', () => {
     try {
       await client.query('BEGIN')
       await createOrgAndApp(client, orgId, appId)
-      await client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, date, repaired_bandwidth, source) VALUES ($1, $2, 700, 'test')`, [appId, DAY])
+      await client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, owner_org, date, repaired_bandwidth, source) VALUES ($1, $3, $2, 700, 'test')`, [appId, DAY, orgId])
       expect(await bandwidthOf(client, appId, DAY)).toBeNull()
       expect(await displayedBandwidth(client, orgId, appId)).toBe(700)
       expect(await billedBandwidth(client, orgId)).toBe(0)
+    }
+    finally {
+      await client.query('ROLLBACK')
+      client.release()
+    }
+  })
+
+  it('never shows a former owner\'s repair to an org that recreates the app_id', async () => {
+    const client = await (await getPostgresClient()).connect()
+    const orgA = randomUUID()
+    const orgB = randomUUID()
+    const appId = `com.test.bandwidth.repair.recreated.${randomUUID()}`
+    try {
+      await client.query('BEGIN')
+      // Org A owns the app and gets a repaired day.
+      await createOrgAndApp(client, orgA, appId)
+      await client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, owner_org, date, repaired_bandwidth, source) VALUES ($1, $2, $3, 900, 'test')`, [appId, orgA, DAY])
+      expect(await displayedBandwidth(client, orgA, appId)).toBe(900)
+
+      // A deletes the app; within the 35-day retention org B recreates the same app_id.
+      await client.query('DELETE FROM public.apps WHERE app_id = $1', [appId])
+      await client.query(`INSERT INTO public.deleted_apps (app_id, owner_org, deleted_at) SELECT $1, $2, now() WHERE NOT EXISTS (SELECT 1 FROM public.deleted_apps WHERE app_id = $1 AND owner_org = $2)`, [appId, orgA])
+      await createOrgAndApp(client, orgB, appId)
+
+      // B's dashboard never shows A's repair; A still sees its own history of the deleted app.
+      expect(await displayedBandwidth(client, orgB, appId)).toBe(0)
+      expect(await displayedBandwidth(client, orgA, appId)).toBe(900)
     }
     finally {
       await client.query('ROLLBACK')
@@ -102,7 +129,7 @@ describe('daily_bandwidth_adjustment (display only)', () => {
       await client.query(ORG_INSERT, [orgId, USER_ID, 'Bandwidth repair test', 'test@capgo.app'])
       await client.query(`INSERT INTO public.deleted_apps (app_id, owner_org, deleted_at) VALUES ($1, $2, now() - interval '40 days')`, [appId, orgId])
       await upsertDailyBandwidth(client, [{ app_id: appId, date: DAY, bandwidth: 100 }])
-      await client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, date, repaired_bandwidth, source) VALUES ($1, $2, 900, 'test')`, [appId, DAY])
+      await client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, owner_org, date, repaired_bandwidth, source) VALUES ($1, $3, $2, 900, 'test')`, [appId, DAY, orgId])
       expect(await count('daily_bandwidth_adjustment')).toBe(1)
 
       await client.query('SELECT public.delete_old_deleted_apps()')
@@ -123,7 +150,7 @@ describe('daily_bandwidth_adjustment (display only)', () => {
       await client.query('BEGIN')
       await client.query(ORG_INSERT, [orgId, USER_ID, 'Bandwidth repair test', 'test@capgo.app'])
       await client.query(`INSERT INTO public.deleted_apps (app_id, owner_org, deleted_at) VALUES ($1, $2, now() - interval '1 day')`, [appId, orgId])
-      await client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, date, repaired_bandwidth, source) VALUES ($1, $2, 900, 'test')`, [appId, DAY])
+      await client.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, owner_org, date, repaired_bandwidth, source) VALUES ($1, $3, $2, 900, 'test')`, [appId, DAY, orgId])
       await client.query('SELECT public.delete_old_deleted_apps()')
       const { rows } = await client.query('SELECT 1 FROM public.daily_bandwidth_adjustment WHERE app_id = $1', [appId])
       expect(rows).toHaveLength(1)
@@ -165,7 +192,7 @@ describe('daily_bandwidth_adjustment concurrency', () => {
     try {
       // The repair (applyRepair) writes daily_bandwidth_adjustment only, in an open transaction.
       await repair.query('BEGIN')
-      await repair.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, date, repaired_bandwidth, source) VALUES ($1, $2, 900, 'test')`, [appId, DAY])
+      await repair.query(`INSERT INTO public.daily_bandwidth_adjustment (app_id, owner_org, date, repaired_bandwidth, source) VALUES ($1, $3, $2, 900, 'test')`, [appId, DAY, orgId])
 
       // The cron write takes no lock the repair holds: it finishes while the repair is open.
       const started = Date.now()

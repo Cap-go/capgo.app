@@ -522,6 +522,18 @@ async function readCandidateApps(db: pg.Client, from: string, to: string) {
   return rows.map(row => row.app_id)
 }
 
+/**
+ * The org each app belongs to at apply time: its owner when live, else the
+ * owner of its latest deleted_apps row. The repair is stored for that org only.
+ */
+export const CURRENT_OWNERS_SQL = `SELECT DISTINCT ON (owners.app_id) owners.app_id, owners.owner_org
+  FROM (
+    SELECT apps.app_id, apps.owner_org, 0 AS rank, now() AS at FROM public.apps
+    UNION ALL
+    SELECT deleted_apps.app_id, deleted_apps.owner_org, 1 AS rank, deleted_apps.deleted_at AS at FROM public.deleted_apps
+  ) AS owners
+  ORDER BY owners.app_id, owners.rank, owners.at DESC NULLS LAST`
+
 async function readDays(db: pg.Client, table: 'daily_bandwidth' | 'daily_bandwidth_adjustment', from: string, to: string) {
   const values = new Map<string, number>()
   if (table === 'daily_bandwidth_adjustment') {
@@ -529,9 +541,14 @@ async function readDays(db: pg.Client, table: 'daily_bandwidth' | 'daily_bandwid
     if (!rows[0]?.exists)
       return { values, exists: false }
   }
-  const column = table === 'daily_bandwidth' ? 'bandwidth' : 'repaired_bandwidth'
+  // The repair of the app's current owner only: another owner's row is not what it would see.
   const { rows } = await db.query<{ app_id: string, date: string, bandwidth: number }>(
-    `SELECT app_id, date::text AS date, ${column} AS bandwidth FROM public.${table} WHERE date >= $1::date AND date < $2::date`,
+    table === 'daily_bandwidth'
+      ? `SELECT app_id, date::text AS date, bandwidth FROM public.daily_bandwidth WHERE date >= $1::date AND date < $2::date`
+      : `SELECT dba.app_id, dba.date::text AS date, dba.repaired_bandwidth AS bandwidth
+         FROM public.daily_bandwidth_adjustment dba
+         JOIN (${CURRENT_OWNERS_SQL}) AS owners ON owners.app_id = dba.app_id AND owners.owner_org = dba.owner_org
+         WHERE dba.date >= $1::date AND dba.date < $2::date`,
     [from, to],
   )
   for (const row of rows)
@@ -547,10 +564,12 @@ async function applyRepair(client: pg.Client, rows: RepairRow[]) {
     for (let index = 0; index < changes.length; index += 1000) {
       const batch = JSON.stringify(changes.slice(index, index + 1000).map(row => ({ app_id: row.app_id, date: row.date, total: row.reconstructed })))
       // Display only: daily_bandwidth (billing) is never written. A lower reconstruction keeps the earlier value.
+      // Stored for the app's owner at apply time; an app with no owner row at all is skipped.
       await client.query(
-        `INSERT INTO public.daily_bandwidth_adjustment (app_id, date, repaired_bandwidth, source)
-         SELECT r.app_id, r.date, r.total, $2 FROM pg_catalog.jsonb_to_recordset($1::jsonb) AS r(app_id varchar, date date, total bigint)
-         ON CONFLICT (app_id, date) DO UPDATE SET repaired_bandwidth = GREATEST(public.daily_bandwidth_adjustment.repaired_bandwidth, EXCLUDED.repaired_bandwidth), source = EXCLUDED.source, created_at = now()`,
+        `INSERT INTO public.daily_bandwidth_adjustment (app_id, owner_org, date, repaired_bandwidth, source)
+         SELECT r.app_id, owners.owner_org, r.date, r.total, $2 FROM pg_catalog.jsonb_to_recordset($1::jsonb) AS r(app_id varchar, date date, total bigint)
+         JOIN (${CURRENT_OWNERS_SQL}) AS owners ON owners.app_id = r.app_id
+         ON CONFLICT (app_id, owner_org, date) DO UPDATE SET repaired_bandwidth = GREATEST(public.daily_bandwidth_adjustment.repaired_bandwidth, EXCLUDED.repaired_bandwidth), source = EXCLUDED.source, created_at = now()`,
         [batch, SOURCE],
       )
     }

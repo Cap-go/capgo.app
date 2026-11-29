@@ -312,6 +312,9 @@ describe('cron_stat_app daily_bandwidth upsert (billing)', () => {
     expect(purge).toContain('DELETE FROM public.daily_bandwidth db')
     expect(purge).toContain('DELETE FROM public.daily_bandwidth_adjustment dba')
     expect(migration).toContain('GREATEST(COALESCE(cb.bandwidth, 0), COALESCE(rb.repaired_bandwidth, 0))')
+    // Owner-scoped: a recreated app_id never shows a former owner's repair.
+    expect(migration).toContain('PRIMARY KEY (app_id, owner_org, date)')
+    expect(migration).toContain('WHERE dba.owner_org = p_org_id')
     expect(migration).not.toMatch(/advisory/i)
     expect(migration).not.toMatch(/INSERT INTO public\.daily_bandwidth\b(?!_)/)
     // Billing readers stay on daily_bandwidth alone: none of them may read the repair.

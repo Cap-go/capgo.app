@@ -244,6 +244,13 @@ what Analytics Engine / Logpush counted.
 | `seed_get_app_metrics_caches` -> `get_app_metrics` (and `get_global_metrics`)                                                                          | display: console charts (`/statistics`, dashboard Usage), statistics API                                                                                                                                                     | `GREATEST(daily_bandwidth, repaired_bandwidth)` |
 | `delete_old_deleted_apps`, app delete, demo reset                                                                                                      | maintenance                                                                                                                                                                                                                  | purged with `daily_bandwidth`                   |
 
+Owner scope: each repaired row carries the org that owned the app at apply
+time (`owner_org`, part of the key), and the display read filters on it like
+`daily_storage_hourly`. An app_id deleted and then recreated by another org,
+also inside the 35-day retention, never shows the former owner's repair; the
+former owner keeps seeing it on its deleted app. A later transfer leaves the
+repair with the owner it was applied for.
+
 Retention: `daily_bandwidth_adjustment` rows are purged wherever
 `daily_bandwidth` rows are. `delete_old_deleted_apps` is the only purge of
 `daily_bandwidth`: app delete and demo reset keep usage rows through
