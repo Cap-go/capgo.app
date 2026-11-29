@@ -31,13 +31,17 @@ const path = `app/${encodeURIComponent(props.appId)}/ota-key-vault`
 // served from a cache, so a read older than what this page already knows is ignored.
 let knownRevision = 0
 let knownDeleted = false
+let knownAt = 0
+// Longer than the read cache TTL: after this, an absence report is trusted again, so a deletion
+// made elsewhere shows up on the next open instead of being hidden forever.
+const CACHED_ABSENCE_WINDOW_MS = 2 * 60 * 1000
 
 function isStale(value: VaultStatus | null) {
   if (!value)
     return true
   if (value.configured)
     return (value.revision ?? 0) < knownRevision || (knownDeleted && (value.revision ?? 0) <= knownRevision)
-  return knownRevision > 0 && !knownDeleted
+  return knownRevision > 0 && !knownDeleted && Date.now() - knownAt < CACHED_ABSENCE_WINDOW_MS
 }
 
 async function loadStatus() {
@@ -58,6 +62,7 @@ async function loadStatus() {
 
 function setStatus(value: VaultStatus) {
   statusVersion++
+  knownAt = Date.now()
   knownDeleted = !value.configured
   if (value.configured)
     knownRevision = Math.max(knownRevision, value.revision ?? 0)
@@ -79,6 +84,13 @@ async function conflictStatus(error: unknown): Promise<VaultStatus | undefined> 
 /** After a failed write, reload the real state; a changed revision means another client changed the key. */
 async function refreshAfterFailure(error: unknown, sentRevision: number | undefined, fallback: string) {
   const current = await conflictStatus(error)
+  // A conflict body can arrive after a read already showed a newer key: keep the newer one.
+  const shown = status.value
+  const shownIsNewer = shown?.configured && (shown.revision ?? 0) > (current?.configured ? (current.revision ?? 0) : (sentRevision ?? 0))
+  if (current && shownIsNewer) {
+    feedback.value = 'ota-key-vault-conflict'
+    return
+  }
   if (current) {
     if (current.configured)
       knownDeleted = false
