@@ -410,7 +410,7 @@ async function upsertChannel(
   // stays channel-scoped, matching the UPDATE trigger boundary.
   const isPublicizing = body.public === true && existingChannel?.public !== true
   if (isPublicizing && !(await checkPermission(c, 'app.update_settings', { appId: body.app_id }))) {
-    throw simpleError('cannot_access_app', 'You can\'t access this app', { app_id: body.app_id, channel: body.channel })
+    throw simpleError('cannot_access_app', 'Making a channel public (the default channel) requires the app.update_settings permission on this app', { app_id: body.app_id, channel: body.channel, required_permission: 'app.update_settings' })
   }
   const org = await queryJsonOne<{ owner_org: string }>(pg, 'SELECT owner_org FROM public.apps WHERE app_id = $1', [body.app_id]).catch(() => null)
   if (!org) {

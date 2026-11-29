@@ -83,6 +83,21 @@ export async function addChannelInternal(channelId: string, appId: string, optio
   // INSERT RLS remain authoritative, so a key without app.create_channel is denied.
   const preflight = await checkAppExistsAndHasPermissionOrgErr(client, options.apikey, appId, 'app.create_channel', silent)
 
+  // --default creates a public channel, which the backend only allows with
+  // app.update_settings (Write/Developer keys hold app.create_channel without it).
+  // Check it up front so the key owner gets the missing permission, not a bare
+  // cannot_access_app after the request.
+  if (options.default) {
+    try {
+      await checkAppExistsAndHasPermissionOrgErr(client, options.apikey, appId, 'app.update_settings', silent, true)
+    }
+    catch (error) {
+      if (!silent && error instanceof CliUserError)
+        log.warn('--default makes the channel public for every device, so it needs app.update_settings. Use an admin or all-access key, or create the channel without --default.')
+      throw error
+    }
+  }
+
   if (!silent)
     log.info(`Creating channel ${appId}#${channelId} to Capgo`)
 
