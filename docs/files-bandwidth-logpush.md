@@ -66,11 +66,11 @@ ZONE_NAME=usecapgo.com bun run files-bandwidth:setup   # api.usecapgo.com/files 
 
 `FILES_BANDWIDTH_SOURCE` on the files worker decides who counts:
 
-| Value | Files handler | Logpush replay |
-| --- | --- | --- |
-| `request` | counts the reads it serves (cache misses only) | must not be running |
-| `logpush` | writes nothing | counts every read |
-| unset | `logpush` on Cloudflare Workers, `request` on Supabase / self-hosted | |
+| Value     | Files handler                                                        | Logpush replay      |
+| --------- | -------------------------------------------------------------------- | ------------------- |
+| `request` | counts the reads it serves (cache misses only)                       | must not be running |
+| `logpush` | writes nothing                                                       | counts every read   |
+| unset     | `logpush` on Cloudflare Workers, `request` on Supabase / self-hosted |                     |
 
 Every deployed files env pins `request` until the cutover. Both sources at once
 would count cache misses twice, so:
@@ -88,6 +88,17 @@ would count cache misses twice, so:
    the zone's `EdgeResponseBodyBytes` for the file paths (GraphQL
    `httpRequestsAdaptiveGroups`): they should match within a few percent.
 
-Rollback: set `FILES_BANDWIDTH_SOURCE` back to `request`, deploy the files
-worker, then pause the Logpush job (`enabled: false`) or detach the queue
-consumers.
+Rollback, in this order, so no download is counted by both paths:
+
+1. Pause the Logpush job (`enabled: false`). From here on, no new file reaches
+   the replay. Downloads until step 2 is live are not counted at all, which is
+   the safe side.
+2. Set `FILES_BANDWIDTH_SOURCE` back to `request` and deploy the files worker.
+3. Leave the consumers attached until `capgo-files-bandwidth` and
+   `capgo-files-bandwidth-replay` are empty: their backlog only holds
+   downloads from before step 1, which request accounting never counted.
+
+Never detach the consumers while the job is still pushing: the queues keep
+messages for days, and replaying them after a rollback would count those
+downloads a second time. To re-enable, purge both queues first if they hold
+anything older than the pause.

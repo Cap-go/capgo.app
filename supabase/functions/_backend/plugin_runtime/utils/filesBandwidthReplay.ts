@@ -1,5 +1,5 @@
 import type { AnalyticsEngineDataset, MessageBatch, Queue, R2Bucket } from '@cloudflare/workers-types'
-import { parseAppScopedAttachmentPath } from './attachmentPath.ts'
+import { decodeTusUploadStorageKey, parseAppScopedAttachmentPath } from './attachmentPath.ts'
 import { cloudlog } from './logging.ts'
 import { getR2NotificationObjectKey } from './snippetEdgeReplay.ts'
 
@@ -178,7 +178,9 @@ export function parseFilesBandwidthLine(line: string, stats?: FilesBandwidthRead
   const fileId = readPathFileId(path)
   if (!fileId || !isBillableRead(row, bytes))
     return countOutcome(stats, 'ignored')
-  const scope = parseAppScopedAttachmentPath(decodeFileId(fileId))
+  // The read route also serves base64 TUS upload IDs; decode them like the files worker does.
+  const decodedFileId = decodeFileId(fileId)
+  const scope = parseAppScopedAttachmentPath(decodeTusUploadStorageKey(decodedFileId) ?? decodedFileId)
   if (scope?.kind !== 'scoped' || scope.app_id.length > MAX_ID_LENGTH || !isIndexableAppId(scope.app_id))
     return countOutcome(stats, 'ignored')
   const deviceId = deviceIdOfRequestUri(uri)
@@ -417,13 +419,52 @@ export async function enqueueFilesBandwidthFile(env: FilesBandwidthEnv, key: str
 
 const CREATE_ONLY = { onlyIf: new Headers({ 'if-none-match': '*' }) }
 
+/** Which queue delivery holds a claim: a later attempt of the same message may finish it. */
+export interface FilesBandwidthDelivery { id: string, attempt: number }
+
+const CLAIM_DONE = 'done'
+
+function pendingClaim(delivery: FilesBandwidthDelivery) {
+  return `pending|${delivery.id}|${delivery.attempt}`
+}
+
 /**
- * Writes one chunk at most once: the R2 claim comes first, so a repeated
- * message writes nothing. A failure before the claim throws (the message is
- * retried); nothing that can fail runs between the claim and the in-memory
- * data point writes.
+ * True when the stored claim was taken by an earlier attempt of this same
+ * message that never marked it done: its put committed but the response was
+ * lost, so its points were never written.
  */
-export async function replayFilesBandwidthChunk(env: FilesBandwidthEnv, message: FilesBandwidthChunkMessage) {
+function isUnfinishedEarlierClaim(value: string, delivery: FilesBandwidthDelivery) {
+  const [state, id, attempt] = value.split('|')
+  return state === 'pending' && id === delivery.id && !!delivery.id && Number(attempt) < delivery.attempt
+}
+
+/** 'owned': this delivery writes the points. 'duplicate': another one did or does. */
+async function claimChunk(bucket: R2Bucket, claim: string, delivery: FilesBandwidthDelivery): Promise<'owned' | 'duplicate'> {
+  const existing = await bucket.get(claim)
+  if (existing)
+    return isUnfinishedEarlierClaim(await existing.text(), delivery) ? 'owned' : 'duplicate'
+  const token = pendingClaim(delivery)
+  try {
+    return await bucket.put(claim, token, CREATE_ONLY as Parameters<R2Bucket['put']>[2]) ? 'owned' : 'duplicate'
+  }
+  catch (error) {
+    // A conditional put can commit after its response is lost: read who holds the claim.
+    const stored = await bucket.get(claim).catch(() => null)
+    if (stored && await stored.text() === token)
+      return 'owned'
+    throw error
+  }
+}
+
+/**
+ * Writes one chunk at most once. The R2 claim comes first, so a repeated
+ * message writes nothing. A claim stays pending until its points are written,
+ * so a retry after a claim put whose outcome was lost still writes them.
+ * Nothing that can fail runs between owning the claim and the in-memory data
+ * point writes; marking the claim done is best effort (a failure is still
+ * acknowledged, so it cannot cause a second write).
+ */
+export async function replayFilesBandwidthChunk(env: FilesBandwidthEnv, message: FilesBandwidthChunkMessage, delivery: FilesBandwidthDelivery = { id: '', attempt: 1 }) {
   const bucket = env.FILES_BANDWIDTH_LOGS
   const dataset = env.BANDWIDTH_USAGE
   if (!bucket || !dataset)
@@ -436,11 +477,7 @@ export async function replayFilesBandwidthChunk(env: FilesBandwidthEnv, message:
       && typeof bytes === 'number' && Number.isFinite(bytes) && bytes > 0
   })
   const claim = `${FILES_BANDWIDTH_DONE_PREFIX}${message.filesBandwidth.claim}`
-  // The head is cheaper than a refused put, and covers a runtime without conditional puts.
-  if (await bucket.head(claim))
-    return { written: 0, duplicate: true }
-  const claimed = await bucket.put(claim, '', CREATE_ONLY as Parameters<R2Bucket['put']>[2])
-  if (!claimed)
+  if (await claimChunk(bucket, claim, delivery) === 'duplicate')
     return { written: 0, duplicate: true }
   let written = 0
   let rejected = 0
@@ -455,6 +492,7 @@ export async function replayFilesBandwidthChunk(env: FilesBandwidthEnv, message:
       rejected++
     }
   }
+  await bucket.put(claim, CLAIM_DONE).catch(() => undefined)
   return { written, rejected, invalid: entries.length - validEntries.length, duplicate: false }
 }
 
@@ -463,9 +501,9 @@ export function isFilesBandwidthQueue(queue: string) {
 }
 
 /** One message of either queue. Throws only when the message must be retried. */
-export async function handleFilesBandwidthMessage(env: FilesBandwidthEnv, requestId: string, body: unknown) {
+export async function handleFilesBandwidthMessage(env: FilesBandwidthEnv, requestId: string, body: unknown, attempt = 1) {
   if (isFilesBandwidthChunkMessage(body)) {
-    const result = await replayFilesBandwidthChunk(env, body)
+    const result = await replayFilesBandwidthChunk(env, body, { id: requestId, attempt })
     if (result.duplicate)
       cloudlog({ requestId, message: 'files bandwidth chunk already written', file: body.filesBandwidth.file, chunk: body.filesBandwidth.chunk })
     return
@@ -487,7 +525,7 @@ export async function handleFilesBandwidthBatch(batch: MessageBatch<unknown>, en
   // points and one invocation allows 250, so messages must not run in parallel.
   for (const message of batch.messages) {
     try {
-      await handleFilesBandwidthMessage(env, message.id, message.body) // NOSONAR: sequential by design, see above
+      await handleFilesBandwidthMessage(env, message.id, message.body, message.attempts) // NOSONAR: sequential by design, see above
       message.ack()
     }
     catch (error) {

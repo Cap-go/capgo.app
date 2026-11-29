@@ -170,9 +170,9 @@ describe('files bandwidth replay idempotency', () => {
     const bucket = memoryBucket()
     const env = { FILES_BANDWIDTH_LOGS: bucket, BANDWIDTH_USAGE: dataset() }
     const [message] = await buildFilesBandwidthMessages('f.log.gz', [logLine()])
-    // Both deliveries pass the head check; only one create-only put succeeds.
-    bucket.head.mockResolvedValue(null)
-    await Promise.all([replayFilesBandwidthChunk(env as any, message!), replayFilesBandwidthChunk(env as any, message!)])
+    // Both deliveries find no claim; only one create-only put succeeds.
+    bucket.get.mockResolvedValueOnce(null).mockResolvedValueOnce(null)
+    await Promise.all([replayFilesBandwidthChunk(env as any, message!, { id: 'a', attempt: 1 }), replayFilesBandwidthChunk(env as any, message!, { id: 'b', attempt: 1 })])
     expect(env.BANDWIDTH_USAGE.writeDataPoint).toHaveBeenCalledOnce()
   })
 
@@ -260,6 +260,53 @@ describe('files bandwidth replay idempotency', () => {
     expect(ds.writeDataPoint).toHaveBeenCalledTimes(2)
   })
 
+  it('writes the points once when a claim put commits but its response is lost', async () => {
+    const bucket = memoryBucket()
+    const realPut = bucket.put.getMockImplementation()!
+    bucket.put.mockImplementationOnce(async (key: string, value: string, options?: { onlyIf?: Headers }) => {
+      await realPut(key, value, options)
+      throw new Error('connection reset')
+    })
+    // The re-read after the lost response fails too, so this attempt is retried.
+    bucket.get.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('R2 down'))
+    const env = { FILES_BANDWIDTH_LOGS: bucket, BANDWIDTH_USAGE: dataset() }
+    const [message] = await buildFilesBandwidthMessages('f.log.gz', [logLine()])
+    await expect(replayFilesBandwidthChunk(env as any, message!, { id: 'm', attempt: 1 })).rejects.toThrow('connection reset')
+    expect(env.BANDWIDTH_USAGE.writeDataPoint).not.toHaveBeenCalled()
+    // The retry finds its own unfinished claim and writes the points.
+    expect(await replayFilesBandwidthChunk(env as any, message!, { id: 'm', attempt: 2 })).toMatchObject({ written: 1, duplicate: false })
+    // Once done, nothing writes again.
+    expect(await replayFilesBandwidthChunk(env as any, message!, { id: 'm', attempt: 3 })).toEqual({ written: 0, duplicate: true })
+    expect(env.BANDWIDTH_USAGE.writeDataPoint).toHaveBeenCalledOnce()
+  })
+
+  it('owns a claim whose put response was lost when the re-read shows its token', async () => {
+    const bucket = memoryBucket()
+    const realPut = bucket.put.getMockImplementation()!
+    bucket.put.mockImplementationOnce(async (key: string, value: string, options?: { onlyIf?: Headers }) => {
+      await realPut(key, value, options)
+      throw new Error('connection reset')
+    })
+    const env = { FILES_BANDWIDTH_LOGS: bucket, BANDWIDTH_USAGE: dataset() }
+    const [message] = await buildFilesBandwidthMessages('f.log.gz', [logLine()])
+    expect(await replayFilesBandwidthChunk(env as any, message!, { id: 'm', attempt: 1 })).toMatchObject({ written: 1, duplicate: false })
+    expect(env.BANDWIDTH_USAGE.writeDataPoint).toHaveBeenCalledOnce()
+  })
+
+  it('does not let another message finish a pending claim', async () => {
+    const bucket = memoryBucket()
+    const env = { FILES_BANDWIDTH_LOGS: bucket, BANDWIDTH_USAGE: dataset() }
+    const [message] = await buildFilesBandwidthMessages('f.log.gz', [logLine()])
+    bucket.objects.set(`${FILES_BANDWIDTH_DONE_PREFIX}${message!.filesBandwidth.claim}`, 'pending|other|1')
+    expect(await replayFilesBandwidthChunk(env as any, message!, { id: 'm', attempt: 2 })).toEqual({ written: 0, duplicate: true })
+  })
+
+  it('reads base64 TUS upload IDs like the files worker', () => {
+    const tusId = btoa(`capgo/orgs/${ORG}/apps/com.demo.app/delta/abc_main.js/upload-id`)
+    const path = `/files/read/attachments/${tusId}`
+    expect(parseFilesBandwidthLine(logLine({ ClientRequestPath: path, ClientRequestURI: `${path}?device_id=${DEVICE}` }))).toMatchObject({ appId: 'com.demo.app', deviceId: DEVICE })
+  })
+
   it('never reads its own claims and progress objects as logs', async () => {
     const bucket = memoryBucket({ [`${FILES_BANDWIDTH_DONE_PREFIX}abc`]: '' })
     const env = { FILES_BANDWIDTH_LOGS: bucket, FILES_BANDWIDTH_REPLAY: memoryQueue() }
@@ -313,6 +360,9 @@ describe('files-bandwidth:setup', () => {
     expect(logpushJobNeedsUpdate({ id: 1, ...current })).toBe(false)
     expect(logpushJobNeedsUpdate({ id: 1, ...current, filter: null })).toBe(true)
     expect(logpushJobNeedsUpdate({ id: 1, ...current, output_options: { ...current.output_options, field_names: ['RayID'] } })).toBe(true)
+    // A sampled job would undercount; an omitted rate means unsampled.
+    expect(logpushJobNeedsUpdate({ id: 1, ...current, output_options: { ...current.output_options, sample_rate: 0.1 } })).toBe(true)
+    expect(logpushJobNeedsUpdate({ id: 1, ...current, output_options: { ...current.output_options, sample_rate: undefined } })).toBe(false)
   })
 
   it('notifies only for Logpush files and keeps claims past queue retries', () => {

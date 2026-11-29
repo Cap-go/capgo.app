@@ -83,6 +83,8 @@ export function logpushJobBody(destination: string) {
       output_type: 'ndjson',
       timestamp_format: 'unixnano',
       field_names: FIELD_NAMES,
+      // Every request: a sampled job would undercount the bytes the replay sums.
+      sample_rate: 1,
     },
     // Successful eyeball reads of file bytes; the consumer checks it all again.
     filter: JSON.stringify({
@@ -105,7 +107,7 @@ interface LogpushJob {
   max_upload_interval_seconds?: number
   max_upload_bytes?: number
   max_upload_records?: number
-  output_options?: { output_type?: string, timestamp_format?: string, field_names?: string[] } | null
+  output_options?: { output_type?: string, timestamp_format?: string, field_names?: string[], sample_rate?: number } | null
 }
 
 /** True when the job lacks a setting of logpushJobBody (destination aside: the API hides its secrets). */
@@ -120,6 +122,8 @@ export function logpushJobNeedsUpdate(job: LogpushJob) {
     || job.output_options?.output_type !== wanted.output_options.output_type
     || job.output_options?.timestamp_format !== wanted.output_options.timestamp_format
     || wanted.output_options.field_names.some(field => !fields.includes(field))
+    // The API may omit the rate of an unsampled job.
+    || (job.output_options?.sample_rate ?? 1) !== wanted.output_options.sample_rate
 }
 
 const CONSUMER_ENV = 'prod_eu'
