@@ -366,7 +366,13 @@ export function createServingPolicyPublisher(pointers: PointerStore, generation:
       let enforced = parseServingPolicy(undefined, undefined)
       if (previous) {
         const current = parseServingPolicyDocument(await previous.json(), appId)
-        if (BigInt(current.generation) >= BigInt(generation))
+        // Our own generation is already stored: an earlier attempt of this job
+        // wrote it but may not have committed its ACK, so whether it changed
+        // the policy is unknown. Purge conservatively; it is one rare purge.
+        if (BigInt(current.generation) === BigInt(generation))
+          return true
+        // A newer generation owns the purge of its own change.
+        if (BigInt(current.generation) > BigInt(generation))
           return false
         if (!activeEpoch && isRestrictedServingPolicy(current.policy))
           throw new Error('Preparation cannot replace an active restrictive policy')
