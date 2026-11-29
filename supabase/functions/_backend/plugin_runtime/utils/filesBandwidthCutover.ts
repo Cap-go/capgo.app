@@ -50,6 +50,12 @@ export function parseFilesBandwidthCutover(value: string | null | undefined): nu
  * before UNTIL is the replay's alone and the boundary stays miss-only. The
  * cost is one rollback's ten minutes of uncounted handler reads (~0.7% of
  * downloads, the rest are cache hits).
+ *
+ * ASSUMPTION, not an enforced bound: "never counted twice" holds only while
+ * the edge-to-worker dispatch delay stays below these ten minutes. Nothing
+ * here measures or enforces it; a read whose Worker started more than ten
+ * minutes after its edge start, across UNTIL, would be counted by both the
+ * replay and the handler. It is an operational assumption about Cloudflare.
  */
 export const FILES_BANDWIDTH_UNTIL_GRACE_MS = 10 * 60_000
 

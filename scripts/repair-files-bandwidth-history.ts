@@ -1,0 +1,433 @@
+#!/usr/bin/env bun
+/**
+ * Historical repair of file download bandwidth (docs/files-bandwidth-logpush.md,
+ * "Historical repair").
+ *
+ * Since the files worker served reads from the Workers cache (commit 34133f01cf,
+ * PR #2624, 2026-07-07), cache hits (~99% of reads) skipped createStatsBandwidth,
+ * so daily_bandwidth holds only the cache misses. This script rebuilds each app's
+ * daily file download bytes from the zone HTTP analytics (GraphQL
+ * httpRequestsAdaptiveGroups, eyeball 200/206 reads of the attachment paths, on
+ * capgo.app and usecapgo.com), compares them with daily_bandwidth, and reports
+ * the difference. Zone analytics keep 90 days (`notOlderThan`), so older days
+ * cannot be rebuilt here.
+ *
+ * Dry run (default, read only): writes ./tmp/files_bandwidth_repair.{json,csv}.
+ *   bun scripts/repair-files-bandwidth-history.ts [--days=89] [--until=YYYY-MM-DD]
+ *     [--logpush-from=<ISO>] [--app-id=<id>] [--header-bytes=1500] [--env-file=...]
+ *
+ * Apply (raises billed usage: needs the owner's approval):
+ *   FILES_BANDWIDTH_REPAIR_CONFIRM=<confirmation printed by the dry run> \
+ *     bun scripts/repair-files-bandwidth-history.ts --apply [same options]
+ *
+ * Apply only ever raises a day: it stores the missing bytes in
+ * daily_bandwidth_adjustment (cron_stat_app adds them to its Analytics Engine
+ * totals on every refresh) and sets daily_bandwidth to recorded + missing, in
+ * one transaction. It is idempotent: the recorded base excludes earlier
+ * adjustments.
+ *
+ * Env: MAIN_SUPABASE_DB_URL (or DATABASE_URL); CLOUDFLARE_API_TOKEN with
+ * Analytics Read on both zones, else the wrangler OAuth token
+ * (`bunx wrangler whoami` refreshes it).
+ */
+import type pg from 'pg'
+import { existsSync, readFileSync } from 'node:fs'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import process from 'node:process'
+import { DEFAULT_ENV_FILE, getArgValue, loadEnv, parsePositiveInteger } from './admin_stripe_backfill_utils.ts'
+import { connectScriptDb, getDatabaseUrl } from './script_db.ts'
+
+export const ZONES = [
+  { name: 'capgo.app', tag: '7fe39404d772c5a0b4444f5a0475a586' },
+  { name: 'usecapgo.com', tag: 'df17bdd2be16ca09f5232058ce5790ce' },
+] as const
+/** The files worker started serving Workers cache hits (PR #2624). */
+export const AFFECTED_FROM = '2026-07-07'
+/** Zone httpRequestsAdaptiveGroups retention (settings.notOlderThan = 7776000 s), minus the partial oldest day. */
+export const MAX_DAYS = 89
+/** settings.maxDuration = 2764800 s (32 days) per query. */
+const MAX_QUERY_DAYS = 32
+/** Aliased sub-queries per GraphQL request: 100 exceeds the node quota, 50 passes. */
+export const APPS_PER_REQUEST = 40
+/**
+ * edgeResponseBytes counts the response headers too (no body bytes in this
+ * dataset). Measured ~1,460 bytes on delta reads; 1,500 per request keeps the
+ * estimate on the low side, never billing headers.
+ */
+export const DEFAULT_HEADER_BYTES = 1500
+const MAX_RETRIES = 12
+const OUTPUT_DIR = './tmp'
+const SOURCE = 'zone-http-analytics'
+const DAY_MS = 86_400_000
+
+/** App IDs safe inside a GraphQL string and a LIKE pattern (`%` would match anything). */
+export function isQueryableAppId(appId: string) {
+  return /^[\w.-]{1,255}$/.test(appId)
+}
+
+/** `_` is a LIKE wildcard: an app whose pattern also matches another known app cannot be attributed alone. */
+export function findAmbiguousAppIds(appIds: string[]) {
+  const ambiguous = new Set<string>()
+  for (const appId of appIds) {
+    if (!appId.includes('_'))
+      continue
+    const pattern = new RegExp(`^${appId.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&').replace(/_/g, '.')}$`)
+    for (const other of appIds) {
+      if (other !== appId && pattern.test(other)) {
+        ambiguous.add(appId)
+        ambiguous.add(other)
+      }
+    }
+  }
+  return ambiguous
+}
+
+export function appPathPattern(appId: string) {
+  return `%/read/attachments/orgs/%/apps/${appId}/%`
+}
+
+/** Whole UTC days [from, to) split into query windows of at most MAX_QUERY_DAYS. */
+export function queryWindows(from: string, to: string, maxDays = MAX_QUERY_DAYS) {
+  const windows: { from: string, to: string }[] = []
+  for (let start = Date.parse(`${from}T00:00:00Z`); start < Date.parse(`${to}T00:00:00Z`);) {
+    const end = Math.min(start + maxDays * DAY_MS, Date.parse(`${to}T00:00:00Z`))
+    windows.push({ from: new Date(start).toISOString(), to: new Date(end).toISOString() })
+    start = end
+  }
+  return windows
+}
+
+const FILTER_TAIL = 'requestSource: "eyeball", edgeResponseStatus_in: [200, 206]'
+
+/** One request: per-day sums of each app's attachment reads, one alias per app. */
+export function buildAppDaysQuery(zoneTag: string, appIds: string[], window: { from: string, to: string }) {
+  const parts = appIds.map((appId, index) => {
+    if (!isQueryableAppId(appId))
+      throw new Error(`Unsafe app id at ${index}`)
+    return `a${index}: httpRequestsAdaptiveGroups(limit: 100, filter: { datetime_geq: "${window.from}", datetime_lt: "${window.to}", clientRequestPath_like: "${appPathPattern(appId)}", ${FILTER_TAIL} }) { count sum { edgeResponseBytes } dimensions { date } }`
+  })
+  return `{ viewer { zones(filter: { zoneTag: "${zoneTag}" }) { ${parts.join(' ')} } } }`
+}
+
+/** Per-day sums of every attachment read of the zone: the coverage check. */
+export function buildZoneDaysQuery(zoneTag: string, window: { from: string, to: string }) {
+  return `{ viewer { zones(filter: { zoneTag: "${zoneTag}" }) { all: httpRequestsAdaptiveGroups(limit: 100, filter: { datetime_geq: "${window.from}", datetime_lt: "${window.to}", clientRequestPath_like: "%/read/attachments/orgs/%", ${FILTER_TAIL} }) { count sum { edgeResponseBytes } dimensions { date } } } } }`
+}
+
+export interface DaySum { count: number, edgeBytes: number }
+interface Group { count: number, sum: { edgeResponseBytes: number }, dimensions: { date: string } }
+interface GraphqlResponse { data?: { viewer?: { zones?: Record<string, Group[]>[] } } | null, errors?: { message: string }[] | null }
+
+function zoneGroups(json: GraphqlResponse) {
+  if (json.errors?.length)
+    throw new Error(`GraphQL: ${json.errors.map(error => error.message).join('; ')}`)
+  const zone = json.data?.viewer?.zones?.[0]
+  if (!zone)
+    throw new Error('GraphQL: no zone in the response (token lacks Analytics Read on it?)')
+  return zone
+}
+
+function addDay(target: Map<string, DaySum>, group: Group) {
+  const day = target.get(group.dimensions.date) ?? { count: 0, edgeBytes: 0 }
+  day.count += group.count
+  day.edgeBytes += group.sum.edgeResponseBytes
+  target.set(group.dimensions.date, day)
+}
+
+/** Response of buildAppDaysQuery -> app -> day -> sums, added into `into`. */
+export function parseAppDaysResponse(json: GraphqlResponse, appIds: string[], into = new Map<string, Map<string, DaySum>>()) {
+  const zone = zoneGroups(json)
+  appIds.forEach((appId, index) => {
+    const groups = zone[`a${index}`]
+    if (!Array.isArray(groups))
+      throw new Error(`GraphQL: missing alias a${index}`)
+    const days = into.get(appId) ?? new Map<string, DaySum>()
+    for (const group of groups)
+      addDay(days, group)
+    into.set(appId, days)
+  })
+  return into
+}
+
+export function parseZoneDaysResponse(json: GraphqlResponse, into = new Map<string, DaySum>()) {
+  for (const group of zoneGroups(json).all ?? [])
+    addDay(into, group)
+  return into
+}
+
+/** Body bytes estimate: edge bytes minus a header allowance per response, never below zero. */
+export function reconstructedBytes(day: DaySum, headerBytes = DEFAULT_HEADER_BYTES) {
+  return Math.max(0, Math.round(day.edgeBytes - day.count * headerBytes))
+}
+
+export interface RepairRow {
+  app_id: string
+  date: string
+  requests: number
+  edge_bytes: number
+  reconstructed: number
+  /** daily_bandwidth today. */
+  recorded: number
+  /** Bytes an earlier apply already added (daily_bandwidth_adjustment). */
+  adjusted: number
+  /** What Capgo counted itself: recorded - adjusted. */
+  base: number
+  /** Bytes to add so the day reaches the reconstruction; never negative. */
+  missing: number
+}
+
+/** Rows of every app and day with reads, idempotent over earlier applies. */
+export function buildRepairRows(
+  reads: Map<string, Map<string, DaySum>>,
+  recorded: Map<string, number>,
+  adjusted: Map<string, number>,
+  headerBytes = DEFAULT_HEADER_BYTES,
+) {
+  const rows: RepairRow[] = []
+  for (const [appId, days] of reads) {
+    for (const [date, day] of days) {
+      const key = `${appId}|${date}`
+      const recordedBytes = recorded.get(key) ?? 0
+      const adjustedBytes = adjusted.get(key) ?? 0
+      const base = Math.max(0, recordedBytes - adjustedBytes)
+      const reconstructed = reconstructedBytes(day, headerBytes)
+      rows.push({ app_id: appId, date, requests: day.count, edge_bytes: day.edgeBytes, reconstructed, recorded: recordedBytes, adjusted: adjustedBytes, base, missing: Math.max(0, reconstructed - base) })
+    }
+  }
+  return rows.sort((a, b) => a.date.localeCompare(b.date) || a.app_id.localeCompare(b.app_id))
+}
+
+export function summarize(rows: RepairRow[], zoneTotals: Map<string, DaySum>, headerBytes = DEFAULT_HEADER_BYTES) {
+  const days = [...new Set(rows.map(row => row.date))].sort()
+  const byApp = new Map<string, number>()
+  for (const row of rows)
+    byApp.set(row.app_id, (byApp.get(row.app_id) ?? 0) + row.missing)
+  const sum = (pick: (row: RepairRow) => number) => rows.reduce((total, row) => total + pick(row), 0)
+  const zoneReconstructed = [...zoneTotals.values()].reduce((total, day) => total + reconstructedBytes(day, headerBytes), 0)
+  const missing = sum(row => row.missing)
+  return {
+    days: days.length,
+    firstDay: days[0] ?? null,
+    lastDay: days.at(-1) ?? null,
+    apps: byApp.size,
+    appsToRaise: [...byApp.values()].filter(bytes => bytes > 0).length,
+    rowsToRaise: rows.filter(row => row.missing > 0).length,
+    requests: sum(row => row.requests),
+    reconstructed: sum(row => row.reconstructed),
+    base: sum(row => row.base),
+    missing,
+    /** Zone-wide reads the per-app queries did not attribute (unknown or ambiguous apps). */
+    unattributed: Math.max(0, zoneReconstructed - sum(row => row.reconstructed)),
+    /** Largest per-app totals to add, without app IDs (public reports). */
+    topMissing: [...byApp.values()].sort((a, b) => b - a).slice(0, 10),
+    confirmation: `apply-${rows.filter(row => row.missing > 0).length}-${missing}`,
+  }
+}
+
+export function toCsv(rows: RepairRow[]) {
+  const header = 'app_id,date,requests,edge_bytes,reconstructed,recorded,adjusted,base,missing'
+  return `${[header, ...rows.map(row => [row.app_id, row.date, row.requests, row.edge_bytes, row.reconstructed, row.recorded, row.adjusted, row.base, row.missing].join(','))].join('\n')}\n`
+}
+
+/** Last whole day to repair (exclusive end): yesterday's end, and never the day of the Logpush cutover or later. */
+export function repairEnd(today: string, logpushFrom: string | null) {
+  if (!logpushFrom)
+    return today
+  const fromMs = Date.parse(logpushFrom)
+  if (!Number.isFinite(fromMs))
+    throw new Error('Invalid --logpush-from')
+  // The cutover day mixes handler and replay counts: stop before it.
+  const fromDay = new Date(fromMs).toISOString().slice(0, 10)
+  return fromDay < today ? fromDay : today
+}
+
+function cloudflareToken(env: Record<string, string | undefined>) {
+  const token = env.CLOUDFLARE_API_TOKEN?.trim()
+  if (token)
+    return token
+  const config = `${homedir()}/Library/Preferences/.wrangler/config/default.toml`
+  const fallback = `${homedir()}/.config/.wrangler/config/default.toml`
+  const path = [config, fallback].find(existsSync)
+  const match = path ? /^oauth_token\s*=\s*"([^"]+)"/m.exec(readFileSync(path, 'utf8')) : null
+  if (!match)
+    throw new Error('Missing CLOUDFLARE_API_TOKEN (or run `bunx wrangler login`)')
+  return match[1]!
+}
+
+/** The GraphQL budget refills every 5 minutes; a depleted one says so in an error. */
+export function isBudgetDepleted(json: GraphqlResponse | null, status: number) {
+  return status === 429 || Boolean(json?.errors?.some(error => /budget depleted|rate limit/i.test(error.message)))
+}
+
+const BUDGET_WAIT_MS = 5 * 60_000 + 10_000
+const CACHE_FILE = `${OUTPUT_DIR}/files_bandwidth_repair_cache.json`
+/** Answers already fetched (by query), so a run stopped by the budget resumes where it was. */
+let responseCache: Record<string, GraphqlResponse> = {}
+
+async function loadResponseCache() {
+  if (existsSync(CACHE_FILE))
+    responseCache = JSON.parse(readFileSync(CACHE_FILE, 'utf8')) as Record<string, GraphqlResponse>
+}
+
+async function graphql(token: string, query: string): Promise<GraphqlResponse> {
+  const cached = responseCache[query]
+  if (cached)
+    return cached
+  for (let attempt = 0; ; attempt++) {
+    const response = await fetch('https://api.cloudflare.com/client/v4/graphql', {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query }),
+    })
+    const json = await response.json().catch(() => null) as GraphqlResponse | null
+    if (isBudgetDepleted(json, response.status) && attempt < MAX_RETRIES) {
+      process.stdout.write(' (GraphQL budget depleted, waiting 5 minutes)')
+      await new Promise(resolve => setTimeout(resolve, BUDGET_WAIT_MS))
+      continue
+    }
+    if (!response.ok || !json)
+      throw new Error(`GraphQL HTTP ${response.status}`)
+    if (!json.errors?.length) {
+      responseCache[query] = json
+      await writeFile(CACHE_FILE, JSON.stringify(responseCache))
+    }
+    return json
+  }
+}
+
+/**
+ * Every app with usage (MAU or bandwidth) in the window, deleted ones included.
+ * Reads of other apps show up as `unattributed` in the summary.
+ */
+async function readCandidateApps(db: pg.Client, from: string, to: string) {
+  const { rows } = await db.query<{ app_id: string }>(
+    `SELECT app_id FROM public.daily_bandwidth WHERE date >= $1::date AND date < $2::date
+     UNION SELECT app_id FROM public.daily_mau WHERE date >= $1::date AND date < $2::date`,
+    [from, to],
+  )
+  return rows.map(row => row.app_id)
+}
+
+async function readDays(db: pg.Client, table: 'daily_bandwidth' | 'daily_bandwidth_adjustment', from: string, to: string) {
+  const values = new Map<string, number>()
+  if (table === 'daily_bandwidth_adjustment') {
+    const { rows } = await db.query<{ exists: boolean }>(`SELECT to_regclass('public.daily_bandwidth_adjustment') IS NOT NULL AS exists`)
+    if (!rows[0]?.exists)
+      return { values, exists: false }
+  }
+  const { rows } = await db.query<{ app_id: string, date: string, bandwidth: number }>(
+    `SELECT app_id, date::text AS date, bandwidth FROM public.${table} WHERE date >= $1::date AND date < $2::date`,
+    [from, to],
+  )
+  for (const row of rows)
+    values.set(`${row.app_id}|${row.date}`, Number(row.bandwidth))
+  return { values, exists: true }
+}
+
+async function applyRepair(client: pg.Client, rows: RepairRow[]) {
+  const changes = rows.filter(row => row.missing > 0)
+  try {
+    await client.query('BEGIN')
+    await client.query(`SET LOCAL statement_timeout = '60s'`)
+    for (let index = 0; index < changes.length; index += 1000) {
+      const batch = JSON.stringify(changes.slice(index, index + 1000).map(row => ({ app_id: row.app_id, date: row.date, missing: row.missing, total: row.base + row.missing })))
+      // The adjustment is the whole missing amount (base excludes earlier applies): replace it.
+      await client.query(
+        `INSERT INTO public.daily_bandwidth_adjustment (app_id, date, bandwidth, source)
+         SELECT r.app_id, r.date, r.missing, $2 FROM pg_catalog.jsonb_to_recordset($1::jsonb) AS r(app_id varchar, date date, missing bigint, total bigint)
+         ON CONFLICT (app_id, date) DO UPDATE SET bandwidth = EXCLUDED.bandwidth, source = EXCLUDED.source, created_at = now()`,
+        [batch, SOURCE],
+      )
+      // Never lowers a day: GREATEST keeps a newer, higher cron_stat_app total.
+      await client.query(
+        `INSERT INTO public.daily_bandwidth (app_id, date, bandwidth)
+         SELECT r.app_id, r.date, r.total FROM pg_catalog.jsonb_to_recordset($1::jsonb) AS r(app_id varchar, date date, missing bigint, total bigint)
+         ON CONFLICT (app_id, date) DO UPDATE SET bandwidth = GREATEST(public.daily_bandwidth.bandwidth, EXCLUDED.bandwidth)`,
+        [batch],
+      )
+    }
+    await client.query('COMMIT')
+  }
+  catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined)
+    throw error
+  }
+  return changes.length
+}
+
+async function main() {
+  const args = process.argv.slice(2)
+  const apply = args.includes('--apply')
+  const env = { ...await loadEnv(getArgValue(args, '--env-file') ?? DEFAULT_ENV_FILE), ...process.env }
+  const days = Math.min(parsePositiveInteger(getArgValue(args, '--days'), '--days', MAX_DAYS), MAX_DAYS)
+  const headerBytes = parsePositiveInteger(getArgValue(args, '--header-bytes'), '--header-bytes', DEFAULT_HEADER_BYTES)
+  const today = getArgValue(args, '--until') ?? new Date().toISOString().slice(0, 10)
+  const to = repairEnd(today, getArgValue(args, '--logpush-from') ?? env.FILES_BANDWIDTH_LOGPUSH_FROM ?? null)
+  const oldest = new Date(Date.parse(`${today}T00:00:00Z`) - days * DAY_MS).toISOString().slice(0, 10)
+  const from = oldest > AFFECTED_FROM ? oldest : AFFECTED_FROM
+  const onlyApp = getArgValue(args, '--app-id')
+  const token = cloudflareToken(env)
+  await mkdir(OUTPUT_DIR, { recursive: true })
+  await loadResponseCache()
+  const db = await connectScriptDb(getDatabaseUrl(env))
+  // Reads run in one read-only transaction (a dry run can never write); apply commits separately.
+  await db.query(`BEGIN READ ONLY`)
+  await db.query(`SET LOCAL statement_timeout = '20s'`)
+  await db.query(`SET LOCAL lock_timeout = '1s'`)
+  try {
+    console.log(`${apply ? 'Apply' : 'Dry run'}: ${from} to ${to} (exclusive). Unrecoverable: ${AFFECTED_FROM} to ${oldest} (zone analytics retention).`)
+    const known = onlyApp ? [onlyApp] : await readCandidateApps(db, from, to)
+    const ambiguous = findAmbiguousAppIds(known)
+    const apps = known.filter(appId => isQueryableAppId(appId) && !ambiguous.has(appId))
+    const recorded = await readDays(db, 'daily_bandwidth', from, to)
+    const adjusted = await readDays(db, 'daily_bandwidth_adjustment', from, to)
+    // Never hold the transaction open through the analytics queries.
+    await db.query('ROLLBACK')
+    console.log(`${apps.length} apps to query (${ambiguous.size} ambiguous and ${known.length - apps.length - ambiguous.size} unsafe app IDs left out)`)
+
+    const reads = new Map<string, Map<string, DaySum>>()
+    const zoneTotals = new Map<string, DaySum>()
+    for (const zone of ZONES) {
+      for (const window of queryWindows(from, to)) {
+        parseZoneDaysResponse(await graphql(token, buildZoneDaysQuery(zone.tag, window)), zoneTotals)
+        for (let index = 0; index < apps.length; index += APPS_PER_REQUEST) {
+          const batch = apps.slice(index, index + APPS_PER_REQUEST)
+          parseAppDaysResponse(await graphql(token, buildAppDaysQuery(zone.tag, batch, window)), batch, reads)
+          process.stdout.write(`\r${zone.name} ${window.from.slice(0, 10)}: ${Math.min(index + APPS_PER_REQUEST, apps.length)}/${apps.length} apps`)
+        }
+        process.stdout.write('\n')
+      }
+    }
+    for (const [appId, appDays] of reads) {
+      if (appDays.size === 0)
+        reads.delete(appId)
+    }
+
+    const rows = buildRepairRows(reads, recorded.values, adjusted.values, headerBytes)
+    const summary = summarize(rows, zoneTotals, headerBytes)
+    await mkdir(OUTPUT_DIR, { recursive: true })
+    await writeFile(`${OUTPUT_DIR}/files_bandwidth_repair.json`, `${JSON.stringify({ from, to, headerBytes, summary, rows }, null, 2)}\n`)
+    await writeFile(`${OUTPUT_DIR}/files_bandwidth_repair.csv`, toCsv(rows))
+    console.log(JSON.stringify(summary, null, 2))
+    console.log(`Report: ${OUTPUT_DIR}/files_bandwidth_repair.{json,csv}`)
+
+    if (!apply)
+      return
+    if (!adjusted.exists)
+      throw new Error('daily_bandwidth_adjustment does not exist: deploy the migration first (cron_stat_app would overwrite the repair)')
+    if (process.env.FILES_BANDWIDTH_REPAIR_CONFIRM !== summary.confirmation)
+      throw new Error(`Refusing to apply: set FILES_BANDWIDTH_REPAIR_CONFIRM=${summary.confirmation} after the owner approved this report`)
+    console.log(`Applied ${await applyRepair(db, rows)} app days`)
+  }
+  finally {
+    await db.end()
+  }
+}
+
+if (import.meta.main) {
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : error)
+    process.exit(1)
+  })
+}

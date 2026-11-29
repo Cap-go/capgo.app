@@ -140,6 +140,10 @@ a moved or missing FROM would drop them. Instead:
    sent, and a worker start follows the edge start by the dispatch delay only
    (milliseconds), so a read that started at the edge before UNTIL is the
    replay's alone; those ten minutes can only be missed, never counted twice.
+   **Assumption, not an enforced bound:** "never counted twice" holds only
+   while the edge-to-worker dispatch delay stays below ten minutes. Nothing
+   in the code measures or enforces it; a read dispatched more than ten
+   minutes after its edge start, across UNTIL, would be counted by both.
 2. Leave the Logpush job on both zones (`capgo.app` and `usecapgo.com`)
    running for at least a day after UNTIL so late files for the window arrive,
    then pause it (`enabled: false`). Keep the consumers attached until
@@ -153,12 +157,24 @@ then delete it:
 
 1. Keep the job paused (step 2 of the rollback paused it at least a day after
    UNTIL, so no old-window file can still arrive).
-2. Check both jobs' delivery health (`GET
-/zones/<zone>/logpush/jobs/<id>` on `capgo.app` and `usecapgo.com`):
-   `last_complete` must be later than UNTIL and `last_error` must be empty or
-   older than UNTIL. Logpush retries failed batches and can drop one it cannot
-   deliver; an error after UNTIL means an old-window batch may be missing, so
-   keep the old window (do not replace FROM) until it is understood.
+2. Check both jobs' delivery health on `capgo.app` and `usecapgo.com`:
+   - `GET /zones/<zone>/logpush/jobs/<id>`: `last_complete` must be later
+     than UNTIL and `last_error` must be empty or older than UNTIL. These two
+     fields are not enough on their own: `last_error` is cleared by the next
+     successful upload, and `last_complete` only dates the latest success, not
+     that every earlier batch arrived.
+   - The Logpush health history (dashboard **Logpush > Health**, or the
+     `logpushHealthAdaptiveGroups` GraphQL dataset;
+     <https://developers.cloudflare.com/logs/logpush/logpush-health/>) over
+     the whole old window, from FROM to a day after UNTIL: **no failed
+     uploads and no dropped log lines** (a failed batch is dropped for good,
+     for example `1201 FlushMaxLag`). Retries are fine only if every retried
+     batch later succeeded. The history keeps 30 days: run this check before
+     it ages out, and for an older window treat completeness as unknown.
+   - If completeness is uncertain for any reason (a failure, a drop, a gap in
+     the history, a window older than the history), keep the old window:
+     never replace FROM. Leave the replay on the old `[FROM, UNTIL)` window
+     and keep counting in the handler.
 3. Check that the `capgo-files-bandwidth-logs` bucket holds no `.log.gz`
    object (only `.files-bandwidth-progress/` and `.files-bandwidth-done/` keys may remain), and that the files,
    replay and DLQ queues are empty. A remaining log object means an old file
@@ -168,3 +184,69 @@ then delete it:
    both zones and confirm delivery (`files bandwidth file queued` in the
    plugin worker logs). The new FROM must be after the old UNTIL plus ten
    minutes.
+
+## Historical repair
+
+Affected period: from 2026-07-07 (commit 34133f01cf, PR #2624, Workers Cache
+enabled on the files worker) to the Logpush cutover. In that period
+`daily_bandwidth` holds only what the files handler counted, the Workers cache
+misses.
+
+Recoverable window: the last 89 whole days. The authoritative record is the
+zone HTTP analytics (GraphQL `httpRequestsAdaptiveGroups` on `capgo.app` and
+`usecapgo.com`), which keeps 90 days (`settings.notOlderThan` = 7,776,000 s)
+and answers at most 32 days per query. Days from 2026-07-07 to 90 days before
+the run cannot be rebuilt from it. No other kept record holds them:
+
+- The `capgo-snippet-edge-stats` Logpush job only ships `/updates` and
+  `/stats` lines, never `/files`.
+- Analytics Engine `bandwidth_usage` only has what the handler wrote, and
+  keeps 90 days too.
+- The zone also has a disabled Cloudflare-managed `http_requests` Logpush job
+  (`cloudflare-managed-c8907124`, all fields including
+  `EdgeResponseBodyBytes`). If it ever ran in that period and its destination
+  kept the files, they would be an exact source for the older days; that is
+  for the account owner to check.
+
+`scripts/repair-files-bandwidth-history.ts` rebuilds each app's day from the
+zone analytics and compares it with `daily_bandwidth`:
+
+- Reads: eyeball requests, status 200 or 206, path
+  `%/read/attachments/orgs/%/apps/<app_id>/%`, summed per UTC day, one aliased
+  sub-query per app (40 per request). Apps come from `daily_bandwidth` and
+  `daily_mau` in the window, deleted apps included; zone reads of other apps
+  are reported as `unattributed`. App IDs with `_` (a LIKE wildcard) that also
+  match another known app are left out.
+- Bytes: the dataset has no body bytes, only `edgeResponseBytes` (headers
+  included). The script takes 1,500 bytes per response off (measured ~1,460 on
+  delta reads), so the estimate stays on the low side. Zone analytics are
+  adaptively sampled: totals are estimates.
+- Output: `tmp/files_bandwidth_repair.{json,csv}` (per app and day:
+  requests, edge bytes, reconstructed, recorded, adjusted, base, missing) and
+  a summary without app IDs. The dry run only reads, in a `BEGIN READ ONLY`
+  transaction.
+- Window end: today (exclusive), and never the Logpush cutover day or later
+  (`--logpush-from` or `FILES_BANDWIDTH_LOGPUSH_FROM`): from the cutover the
+  replay counts every read.
+
+Apply raises customers' historical usage, which can change plan limits, usage
+notices and invoices, so it needs the owner's approval of the dry-run report:
+
+1. Deploy the migration `daily_bandwidth_adjustment` and the `cron_stat_app`
+   that adds it back (`utils/daily_bandwidth.ts`). `cron_stat_app` rewrites
+   the current billing cycle's `daily_bandwidth` from Analytics Engine on
+   every refresh, so a repair written only to `daily_bandwidth` would be
+   overwritten; the script refuses to apply while the table is missing.
+2. Run the dry run and have the owner approve the summary.
+3. Apply with the confirmation the dry run printed (it encodes the row count
+   and the byte total, so a changed report needs a new approval):
+
+   ```sh
+   FILES_BANDWIDTH_REPAIR_CONFIRM=apply-<rows>-<bytes> \
+     bun scripts/repair-files-bandwidth-history.ts --apply --env-file=internal/cloudflare/.env.prod
+   ```
+
+   In one transaction it stores the missing bytes per app and day in
+   `daily_bandwidth_adjustment` and raises `daily_bandwidth` to recorded +
+   missing (never lower). It is idempotent: the recorded base excludes earlier
+   adjustments, so a second run changes nothing.

@@ -3,6 +3,7 @@ import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
 import { Hono } from 'hono/tiny'
 import { middlewareAPISecret, parseBody, simpleError, useCors } from '../utils/hono.ts'
+import { upsertDailyBandwidth } from '../utils/daily_bandwidth.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { isTransientDatabaseError } from '../utils/pg_errors.ts'
@@ -982,7 +983,8 @@ async function saveAppStats(c: Context, pg: PgClient, body: DataToGet, appId: st
       return { data: null, error: null }
     }),
     runSupabaseResultWithRetry(c, 'upsert_daily_bandwidth', async () => {
-      await upsertRows(pg, 'daily_bandwidth', { app_id: 'varchar', date: 'date', bandwidth: 'bigint' }, ['app_id', 'date'], bandwidth)
+      // Adds the historical repair (daily_bandwidth_adjustment) back on every refresh.
+      await upsertDailyBandwidth(pg, bandwidth)
       return { data: null, error: null }
     }),
     runSupabaseResultWithRetry(c, 'upsert_daily_version', async () => {
