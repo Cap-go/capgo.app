@@ -13,6 +13,11 @@ describe('upload-pr-screenshots', () => {
     expect(embedMarkdown('demo.mp4', url)).toBe(`[demo.mp4](${url})`)
   })
 
+  it('encodes file names that are not URL-safe', () => {
+    expect(screenshotUrl('abc123', 'capgo.app/42/before #1?.png'))
+      .toBe('https://raw.githubusercontent.com/Cap-go/pr-screenshots/abc123/capgo.app/42/before%20%231%3F.png')
+  })
+
   it('validates arguments', () => {
     expect(parseUploadArgs(['42', 'a.png', 'dir/b.webp'])).toEqual({ pr: 42, files: ['a.png', 'dir/b.webp'] })
     expect(() => parseUploadArgs([])).toThrow('Usage')

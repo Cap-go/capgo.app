@@ -49,7 +49,9 @@ export function screenshotPath(pr: number, file: string): string {
 }
 
 export function screenshotUrl(commitSha: string, path: string): string {
-  return `https://raw.githubusercontent.com/${SCREENSHOT_REPO}/${commitSha}/${path}`
+  // Encode each segment so names with spaces, `#` or `?` still resolve.
+  const encodedPath = path.split('/').map(segment => encodeURIComponent(segment)).join('/')
+  return `https://raw.githubusercontent.com/${SCREENSHOT_REPO}/${commitSha}/${encodedPath}`
 }
 
 export function embedMarkdown(file: string, url: string): string {
