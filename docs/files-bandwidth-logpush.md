@@ -135,11 +135,11 @@ a moved or missing FROM would drop them. Instead:
    deploy both before it (order does not matter here). The replay keeps
    counting every line with an edge start in `[FROM, UNTIL)`, however late
    Logpush delivers it, and ignores newer ones. The handler counts again for
-   reads that start one minute after UNTIL (`FILES_BANDWIDTH_UNTIL_GRACE_MS`).
+   reads that start ten minutes after UNTIL (`FILES_BANDWIDTH_UNTIL_GRACE_MS`).
    It judges a read by when it started in the worker, not when its bytes were
-   sent, and a worker start follows the edge start by far less than a minute,
-   so a read that started before UNTIL is the replay's alone; that minute can
-   only be missed, never counted twice.
+   sent, and a worker start follows the edge start by the dispatch delay only
+   (milliseconds), so a read that started at the edge before UNTIL is the
+   replay's alone; those ten minutes can only be missed, never counted twice.
 2. Leave the Logpush job on both zones (`capgo.app` and `usecapgo.com`)
    running for at least a day after UNTIL so late files for the window arrive,
    then pause it (`enabled: false`). Keep the consumers attached until
@@ -153,12 +153,18 @@ then delete it:
 
 1. Keep the job paused (step 2 of the rollback paused it at least a day after
    UNTIL, so no old-window file can still arrive).
-2. Check that the `capgo-files-bandwidth-logs` bucket holds no `.log.gz`
+2. Check both jobs' delivery health (`GET
+/zones/<zone>/logpush/jobs/<id>` on `capgo.app` and `usecapgo.com`):
+   `last_complete` must be later than UNTIL and `last_error` must be empty or
+   older than UNTIL. Logpush retries failed batches and can drop one it cannot
+   deliver; an error after UNTIL means an old-window batch may be missing, so
+   keep the old window (do not replace FROM) until it is understood.
+3. Check that the `capgo-files-bandwidth-logs` bucket holds no `.log.gz`
    object (only `.files-bandwidth-progress/` and `.files-bandwidth-done/` keys may remain), and that the files,
    replay and DLQ queues are empty. A remaining log object means an old file
    was never replayed: let it finish (or redrive it) before going on.
-3. Only then set a new FROM ahead of now and remove UNTIL, on both workers,
+4. Only then set a new FROM ahead of now and remove UNTIL, on both workers,
    deploying the files worker first as in step 4; then re-enable the job on
    both zones and confirm delivery (`files bandwidth file queued` in the
-   plugin worker logs). The new FROM must be after the old UNTIL plus one
-   minute.
+   plugin worker logs). The new FROM must be after the old UNTIL plus ten
+   minutes.

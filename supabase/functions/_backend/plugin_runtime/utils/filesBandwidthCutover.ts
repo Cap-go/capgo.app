@@ -42,11 +42,16 @@ export function parseFilesBandwidthCutover(value: string | null | undefined): nu
 
 /**
  * After UNTIL the handler waits this long before counting again. The replay
- * judges a line by its edge start, which precedes the handler's clock, so a
- * read that started just before UNTIL is the replay's; the handler skipping
- * it too keeps the boundary miss-only, like FROM.
+ * judges a line by its edge start; the handler judges a read by when it
+ * started in the worker (files.ts markReadStart), which follows the edge
+ * start by the dispatch delay only (milliseconds; an eyeball request that
+ * waits minutes before its Worker runs is beyond Cloudflare's own request
+ * timeouts). Ten minutes is far past that, so a read that started at the edge
+ * before UNTIL is the replay's alone and the boundary stays miss-only. The
+ * cost is one rollback's ten minutes of uncounted handler reads (~0.7% of
+ * downloads, the rest are cache hits).
  */
-export const FILES_BANDWIDTH_UNTIL_GRACE_MS = 60_000
+export const FILES_BANDWIDTH_UNTIL_GRACE_MS = 10 * 60_000
 
 /** The handler counts a read served at `nowMs`. */
 export function requestCountsFileBandwidth(cutoverMs: number | null, nowMs: number, untilMs: number | null = null) {

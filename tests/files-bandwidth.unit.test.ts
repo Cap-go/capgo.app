@@ -182,8 +182,8 @@ describe('files bandwidth tracking', () => {
     const untilMs = cutoverMs + 3_600_000
     vi.stubEnv('FILES_BANDWIDTH_LOGPUSH_UNTIL', new Date(untilMs).toISOString())
     expect(countsFileBandwidthInRequest(context, untilMs)).toBe(false)
-    expect(countsFileBandwidthInRequest(context, untilMs + 59_999)).toBe(false)
-    expect(countsFileBandwidthInRequest(context, untilMs + 60_000)).toBe(true)
+    expect(countsFileBandwidthInRequest(context, untilMs + 10 * 60_000 - 1)).toBe(false)
+    expect(countsFileBandwidthInRequest(context, untilMs + 10 * 60_000)).toBe(true)
     vi.stubEnv('FILES_BANDWIDTH_LOGPUSH_UNTIL', '')
     // A FROM still ahead: the handler counts.
     vi.stubEnv('FILES_BANDWIDTH_LOGPUSH_FROM', '2100-01-01T00:00:00Z')
@@ -206,7 +206,13 @@ describe('files bandwidth tracking', () => {
     // ...and its bytes finish 5 minutes later, far past UNTIL + grace: still not the handler's.
     vi.setSystemTime(untilMs + 5 * 60_000)
     expect(countsFileBandwidthInRequest(context)).toBe(false)
+    // A read whose worker start lags its edge start by 5 minutes (far beyond any dispatch delay) is still inside the grace.
+    vi.setSystemTime(untilMs + 5 * 60_000)
+    const lagged = { env: {}, req: { raw: new Request('https://example.com/files/read/z') } } as any
+    await markReadStart(lagged, async () => {})
+    expect(countsFileBandwidthInRequest(lagged)).toBe(false)
     // A read that starts after the grace is the handler's.
+    vi.setSystemTime(untilMs + 10 * 60_000)
     const later = { env: {}, req: { raw: new Request('https://example.com/files/read/y') } } as any
     await markReadStart(later, async () => {})
     expect(countsFileBandwidthInRequest(later)).toBe(true)
