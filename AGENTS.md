@@ -428,6 +428,14 @@ Capgo relies on two layered caches for plugin endpoints (`/updates`, `/stats`, `
 (treat as not deleted) so transient DB blips do not 404 live bundles that still exist in R2
 or edge cache. Still return deleted when the DB row is deleted or a deleted marker is set.
 
+### File download bandwidth (Logpush)
+
+The Workers cache answers ~99% of `/files/read` requests before the files handler runs, so
+the handler cannot count download bandwidth. With `FILES_BANDWIDTH_SOURCE=logpush` the zone's
+Logpush job counts it instead (`plugin_runtime/utils/filesBandwidthReplay.ts`, replayed by the EU
+plugin worker queues). Never count it in both places at once. Setup and cutover:
+[docs/files-bandwidth-logpush.md](docs/files-bandwidth-logpush.md).
+
 ### Key Frontend Directories
 
 - **`src/components/`** - Reusable Vue components

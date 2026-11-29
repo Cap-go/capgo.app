@@ -1,0 +1,451 @@
+import type { AnalyticsEngineDataset, MessageBatch, Queue, R2Bucket } from '@cloudflare/workers-types'
+import { parseAppScopedAttachmentPath } from './attachmentPath.ts'
+import { cloudlog } from './logging.ts'
+import { getR2NotificationObjectKey } from './snippetEdgeReplay.ts'
+
+/**
+ * Bandwidth of bundle and manifest file downloads, counted from the zone's
+ * HTTP request logs instead of the files worker request path.
+ *
+ * The files worker serves almost every read from the Workers cache (99.3% of
+ * reads on 2026-11-26), so a count in its handler misses nearly all of them.
+ * Counting from logs also keeps working once files are served without any
+ * worker (R2 custom domain + CDN cache): it only needs the host, path,
+ * `device_id` query, status and body bytes of each eyeball request.
+ *
+ *   zone Logpush (http_requests, file read paths, 200/206) -> R2
+ *     -> R2 object-create notification -> capgo-files-bandwidth-files
+ *     -> plugin worker (prod_eu) sums bytes per (app_id, device_id)
+ *        and splits them into chunks -> capgo-files-bandwidth-replay
+ *     -> plugin worker writes each chunk to BANDWIDTH_USAGE (one invocation each)
+ *
+ * Setup: scripts/setup-files-bandwidth-logpush.ts. Cutover: the files worker
+ * stops counting in its handler when FILES_BANDWIDTH_SOURCE is `logpush`
+ * (files/files.ts).
+ *
+ * Delivery is at least once and the writes are idempotent:
+ * - a chunk writes only after it claims `<DONE_PREFIX><sha256 of its RayIDs>`
+ *   in R2 with a create-only put. A repeated message (queue retry, duplicate
+ *   notification, resumed file) and a Logpush file pushed twice give the same
+ *   claim, and write nothing the second time
+ * - chunking is deterministic (sorted sums), so a file always yields the same
+ *   chunks
+ * - a file is deleted once all its chunks are queued; a failed send resumes
+ *   from the failed group, and progress in R2 keeps a retried files message
+ *   from sending earlier groups again
+ * The consumers need no database, so they run in the queue invocation (no
+ * PLACED_SELF relay).
+ */
+export const FILES_BANDWIDTH_FILES_QUEUE = 'capgo-files-bandwidth-files'
+export const FILES_BANDWIDTH_REPLAY_QUEUE = 'capgo-files-bandwidth-replay'
+/** Logpush paths counted: the files worker routes that serve attachment bytes. */
+export const FILES_BANDWIDTH_READ_PREFIXES = ['/files/read/attachments/', '/private/files/read/attachments/'] as const
+/** Hosts of non-production files workers on the same zone: their usage is not billed. */
+export const FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES = ['.preprod.capgo.app', '.dev.capgo.app', '.preprod.usecapgo.com', '.dev.usecapgo.com'] as const
+/** Objects this pipeline writes next to the Logpush files: never read as logs. */
+export const FILES_BANDWIDTH_PROGRESS_PREFIX = '.files-bandwidth-progress/'
+export const FILES_BANDWIDTH_DONE_PREFIX = '.files-bandwidth-done/'
+/** Per replay message: Analytics Engine allows 250 data points per invocation. */
+export const MAX_ENTRIES_PER_CHUNK = 200
+/** Queue messages are limited to 128 KB (UTF-8 bytes of the serialized body). */
+const MAX_BYTES_PER_CHUNK = 100_000
+/** sendBatch: at most 100 messages and 256 KB per call. */
+const MAX_MESSAGES_PER_SEND = 100
+const MAX_BYTES_PER_SEND = 240_000
+/** Bounds what a query string can put in a queue message and a data point. */
+const MAX_ID_LENGTH = 128
+const RESUME_DELAY_SECONDS = 60
+
+export interface FilesBandwidthLine {
+  appId: string
+  deviceId: string
+  bytes: number
+  rayId: string
+}
+
+export interface FilesBandwidthReadStats {
+  lines: number
+  counted: number
+  bytes: number
+  /** Lines that are not JSON or lack a field: their bytes are lost. */
+  invalid: number
+  /** Status, path, host or subrequest outside what is billed. */
+  ignored: number
+  /** Reads without a device_id (console downloads, CLI checks): never billed per device. */
+  noDevice: number
+  /** Same RayID twice in one file. */
+  duplicates: number
+}
+
+export function emptyFilesBandwidthReadStats(): FilesBandwidthReadStats {
+  return { lines: 0, counted: 0, bytes: 0, invalid: 0, ignored: 0, noDevice: 0, duplicates: 0 }
+}
+
+function readPathFileId(path: string) {
+  for (const prefix of FILES_BANDWIDTH_READ_PREFIXES) {
+    if (path.startsWith(prefix))
+      return path.slice(prefix.length)
+  }
+  return null
+}
+
+function decodeFileId(fileId: string) {
+  try {
+    return decodeURIComponent(fileId)
+  }
+  catch {
+    return fileId
+  }
+}
+
+/** `device_id` of a request URI (path and query, as Logpush writes ClientRequestURI). */
+export function deviceIdOfRequestUri(uri: string) {
+  const query = uri.indexOf('?')
+  if (query === -1)
+    return null
+  const hash = uri.indexOf('#', query)
+  const value = new URLSearchParams(uri.slice(query + 1, hash === -1 ? undefined : hash)).get('device_id')?.trim()
+  return value && value.length <= MAX_ID_LENGTH ? value : null
+}
+
+function isExcludedHost(host: string) {
+  const lower = host.toLowerCase()
+  return FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES.some(suffix => lower.endsWith(suffix))
+}
+
+/**
+ * One Logpush http_requests line (NDJSON) -> billed download, or null. The
+ * job already filters paths and statuses; the checks are repeated so a job
+ * with a wider filter cannot bill other traffic.
+ */
+export function parseFilesBandwidthLine(line: string, stats?: FilesBandwidthReadStats): FilesBandwidthLine | null {
+  if (!line.trim())
+    return null
+  if (stats)
+    stats.lines++
+  let row: Record<string, unknown>
+  try {
+    row = JSON.parse(line) as Record<string, unknown>
+  }
+  catch {
+    if (stats)
+      stats.invalid++
+    return null
+  }
+  const path = typeof row.ClientRequestPath === 'string' ? row.ClientRequestPath : null
+  const uri = typeof row.ClientRequestURI === 'string' ? row.ClientRequestURI : null
+  const host = typeof row.ClientRequestHost === 'string' ? row.ClientRequestHost : ''
+  const rayId = typeof row.RayID === 'string' ? row.RayID : ''
+  const status = Number(row.EdgeResponseStatus)
+  const bytes = Number(row.EdgeResponseBodyBytes)
+  if (!path || !uri || !rayId || !Number.isFinite(bytes)) {
+    if (stats)
+      stats.invalid++
+    return null
+  }
+  const fileId = readPathFileId(path)
+  // A worker's fetch to the zone is logged again as a subrequest: count the eyeball request only.
+  if (!fileId || (status !== 200 && status !== 206) || bytes <= 0 || row.WorkerSubrequest === true || isExcludedHost(host)) {
+    if (stats)
+      stats.ignored++
+    return null
+  }
+  const scope = parseAppScopedAttachmentPath(decodeFileId(fileId))
+  if (scope?.kind !== 'scoped' || scope.app_id.length > MAX_ID_LENGTH) {
+    if (stats)
+      stats.ignored++
+    return null
+  }
+  const deviceId = deviceIdOfRequestUri(uri)
+  if (!deviceId) {
+    if (stats)
+      stats.noDevice++
+    return null
+  }
+  return { appId: scope.app_id, deviceId, bytes: Math.floor(bytes), rayId }
+}
+
+export async function* readLogpushLines(stream: ReadableStream<Uint8Array>, gzip: boolean): AsyncGenerator<string> {
+  const bytes = gzip ? stream.pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>) : stream
+  const text = bytes.pipeThrough(new TextDecoderStream() as unknown as TransformStream<Uint8Array, string>)
+  let buffered = ''
+  for await (const part of text as unknown as AsyncIterable<string>) {
+    buffered += part
+    let newline = buffered.indexOf('\n')
+    while (newline !== -1) {
+      yield buffered.slice(0, newline)
+      buffered = buffered.slice(newline + 1)
+      newline = buffered.indexOf('\n')
+    }
+  }
+  if (buffered)
+    yield buffered
+}
+
+/** [app_id, device_id, bytes]: one Analytics Engine data point. */
+export type FilesBandwidthEntry = [string, string, number]
+
+export interface FilesBandwidthAggregate {
+  entry: FilesBandwidthEntry
+  /** Requests summed in the entry: the chunk claim is made of them. */
+  rayIds: string[]
+}
+
+function compareAggregates(a: FilesBandwidthAggregate, b: FilesBandwidthAggregate) {
+  const [appA, deviceA] = a.entry
+  const [appB, deviceB] = b.entry
+  if (appA !== appB)
+    return appA < appB ? -1 : 1
+  if (deviceA !== deviceB)
+    return deviceA < deviceB ? -1 : 1
+  return 0
+}
+
+/** Sums bytes per (app_id, device_id), dropping repeated RayIDs. Sorted, so a file always yields the same chunks. */
+export async function aggregateFilesBandwidth(lines: Iterable<string> | AsyncIterable<string>, stats: FilesBandwidthReadStats = emptyFilesBandwidthReadStats()) {
+  const totals = new Map<string, FilesBandwidthAggregate>()
+  const seen = new Set<string>()
+  for await (const line of lines) {
+    const read = parseFilesBandwidthLine(line, stats)
+    if (!read)
+      continue
+    if (seen.has(read.rayId)) {
+      stats.duplicates++
+      continue
+    }
+    seen.add(read.rayId)
+    stats.counted++
+    stats.bytes += read.bytes
+    const key = `${read.appId}\n${read.deviceId}`
+    const aggregate = totals.get(key)
+    if (aggregate) {
+      aggregate.entry[2] += read.bytes
+      aggregate.rayIds.push(read.rayId)
+    }
+    else {
+      totals.set(key, { entry: [read.appId, read.deviceId, read.bytes], rayIds: [read.rayId] })
+    }
+  }
+  return [...totals.values()].sort(compareAggregates)
+}
+
+const utf8 = new TextEncoder()
+
+/** Groups sums into replay messages under the Analytics Engine and queue message limits. */
+export function chunkFilesBandwidth(aggregates: FilesBandwidthAggregate[]) {
+  const chunks: FilesBandwidthAggregate[][] = []
+  let current: FilesBandwidthAggregate[] = []
+  let bytes = 0
+  for (const aggregate of aggregates) {
+    const size = utf8.encode(JSON.stringify(aggregate.entry)).byteLength + 1
+    if (current.length > 0 && (current.length >= MAX_ENTRIES_PER_CHUNK || bytes + size > MAX_BYTES_PER_CHUNK)) {
+      chunks.push(current)
+      current = []
+      bytes = 0
+    }
+    current.push(aggregate)
+    bytes += size
+  }
+  if (current.length > 0)
+    chunks.push(current)
+  return chunks
+}
+
+/**
+ * SHA-256 of the RayIDs a chunk sums. The same requests always give the same
+ * claim: a repeated message, and a Logpush file pushed twice (Logpush is at
+ * least once, and a second push has a new object key), write nothing again.
+ */
+export async function filesBandwidthChunkClaim(chunk: FilesBandwidthAggregate[]) {
+  const rayIds = chunk.flatMap(aggregate => aggregate.rayIds).sort().join('\n')
+  const digest = await crypto.subtle.digest('SHA-256', utf8.encode(rayIds))
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+export interface FilesBandwidthChunkMessage {
+  filesBandwidth: {
+    /** Logpush object key (for logs). */
+    file: string
+    /** Index of the chunk in the file (for logs). */
+    chunk: number
+    /** filesBandwidthChunkClaim: the idempotency key. */
+    claim: string
+    entries: FilesBandwidthEntry[]
+  }
+}
+
+export function isFilesBandwidthChunkMessage(body: unknown): body is FilesBandwidthChunkMessage {
+  const chunk = body && typeof body === 'object' ? (body as FilesBandwidthChunkMessage).filesBandwidth : null
+  return Boolean(chunk && typeof chunk.file === 'string' && /^[0-9a-f]{64}$/.test(String(chunk.claim)) && Array.isArray(chunk.entries))
+}
+
+/** Chunk messages of one Logpush file's lines. */
+export async function buildFilesBandwidthMessages(file: string, lines: Iterable<string> | AsyncIterable<string>, stats: FilesBandwidthReadStats = emptyFilesBandwidthReadStats()) {
+  const chunks = chunkFilesBandwidth(await aggregateFilesBandwidth(lines, stats))
+  return Promise.all(chunks.map(async (chunk, index): Promise<FilesBandwidthChunkMessage> => ({
+    filesBandwidth: { file, chunk: index, claim: await filesBandwidthChunkClaim(chunk), entries: chunk.map(aggregate => aggregate.entry) },
+  })))
+}
+
+/** Rest of a Logpush file whose sendBatch failed part way: resume from `fromGroup`. */
+export interface FilesBandwidthFileResumeMessage {
+  filesBandwidthFile: string
+  fromGroup: number
+}
+
+export function isFilesBandwidthFileResumeMessage(body: unknown): body is FilesBandwidthFileResumeMessage {
+  return Boolean(body && typeof body === 'object'
+    && typeof (body as FilesBandwidthFileResumeMessage).filesBandwidthFile === 'string'
+    && Number.isInteger((body as FilesBandwidthFileResumeMessage).fromGroup))
+}
+
+/** Splits chunk messages into sendBatch calls (100 messages, 256 KB). */
+export function groupFilesBandwidthMessages(messages: FilesBandwidthChunkMessage[]) {
+  const groups: FilesBandwidthChunkMessage[][] = []
+  let current: FilesBandwidthChunkMessage[] = []
+  let bytes = 0
+  for (const message of messages) {
+    const size = utf8.encode(JSON.stringify(message)).byteLength
+    if (current.length > 0 && (current.length >= MAX_MESSAGES_PER_SEND || bytes + size > MAX_BYTES_PER_SEND)) {
+      groups.push(current)
+      current = []
+      bytes = 0
+    }
+    current.push(message)
+    bytes += size
+  }
+  if (current.length > 0)
+    groups.push(current)
+  return groups
+}
+
+export interface FilesBandwidthEnv {
+  FILES_BANDWIDTH_LOGS?: R2Bucket
+  FILES_BANDWIDTH_REPLAY?: Queue
+  BANDWIDTH_USAGE?: AnalyticsEngineDataset
+}
+
+/** False for the objects this pipeline writes itself (claims, progress). */
+export function isFilesBandwidthLogKey(key: string) {
+  return !key.startsWith(FILES_BANDWIDTH_PROGRESS_PREFIX) && !key.startsWith(FILES_BANDWIDTH_DONE_PREFIX)
+}
+
+/** Ends in .json: the bucket notification only fires for Logpush's .log.gz files. */
+function progressKey(logKey: string) {
+  return `${FILES_BANDWIDTH_PROGRESS_PREFIX}${logKey}.json`
+}
+
+async function readProgress(bucket: R2Bucket, logKey: string) {
+  const object = await bucket.get(progressKey(logKey))
+  if (!object)
+    return 0
+  try {
+    const parsed = JSON.parse(await object.text()) as { groupsSent?: number }
+    return typeof parsed.groupsSent === 'number' && parsed.groupsSent > 0 ? parsed.groupsSent : 0
+  }
+  catch {
+    return 0
+  }
+}
+
+/**
+ * Logpush file -> chunk messages. The file is deleted once every chunk is
+ * queued, so a repeated R2 notification then finds nothing.
+ */
+export async function enqueueFilesBandwidthFile(env: FilesBandwidthEnv, key: string, fromGroup = 0) {
+  const bucket = env.FILES_BANDWIDTH_LOGS
+  const queue = env.FILES_BANDWIDTH_REPLAY
+  if (!bucket || !queue)
+    throw new Error('Files bandwidth bindings are missing')
+  if (!isFilesBandwidthLogKey(key))
+    return { skipped: true }
+  const object = await bucket.get(key)
+  if (!object)
+    return { missing: true }
+  const stats = emptyFilesBandwidthReadStats()
+  const messages = await buildFilesBandwidthMessages(key, readLogpushLines(object.body as unknown as ReadableStream<Uint8Array>, key.endsWith('.gz')), stats)
+  const groups = groupFilesBandwidthMessages(messages)
+  const startGroup = Math.max(fromGroup, await readProgress(bucket, key))
+  for (let index = startGroup; index < groups.length; index++) {
+    try {
+      await queue.sendBatch(groups[index]!.map(body => ({ body })))
+      await bucket.put(progressKey(key), JSON.stringify({ groupsSent: index + 1 }))
+    }
+    catch (error) {
+      const resume: FilesBandwidthFileResumeMessage = { filesBandwidthFile: key, fromGroup: index }
+      await queue.send(resume, { delaySeconds: RESUME_DELAY_SECONDS })
+      return { ...stats, chunks: messages.length, resumeFromGroup: index, error: String(error) }
+    }
+  }
+  await bucket.delete(progressKey(key)).catch(() => undefined)
+  await bucket.delete(key).catch(() => undefined)
+  return { ...stats, chunks: messages.length }
+}
+
+const CREATE_ONLY = { onlyIf: new Headers({ 'if-none-match': '*' }) }
+
+/**
+ * Writes one chunk at most once: the R2 claim comes first, so a repeated
+ * message writes nothing. A failure before the claim throws (the message is
+ * retried); nothing that can fail runs between the claim and the in-memory
+ * data point writes.
+ */
+export async function replayFilesBandwidthChunk(env: FilesBandwidthEnv, message: FilesBandwidthChunkMessage) {
+  const bucket = env.FILES_BANDWIDTH_LOGS
+  const dataset = env.BANDWIDTH_USAGE
+  if (!bucket || !dataset)
+    throw new Error('Files bandwidth bindings are missing')
+  const claim = `${FILES_BANDWIDTH_DONE_PREFIX}${message.filesBandwidth.claim}`
+  // The head is cheaper than a refused put, and covers a runtime without conditional puts.
+  if (await bucket.head(claim))
+    return { written: 0, duplicate: true }
+  const claimed = await bucket.put(claim, '', CREATE_ONLY as Parameters<R2Bucket['put']>[2])
+  if (!claimed)
+    return { written: 0, duplicate: true }
+  let written = 0
+  for (const entry of message.filesBandwidth.entries.slice(0, MAX_ENTRIES_PER_CHUNK)) {
+    const [appId, deviceId, bytes] = entry
+    if (typeof appId !== 'string' || typeof deviceId !== 'string' || typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0)
+      continue
+    dataset.writeDataPoint({ blobs: [deviceId], doubles: [bytes], indexes: [appId] })
+    written++
+  }
+  return { written, duplicate: false }
+}
+
+export function isFilesBandwidthQueue(queue: string) {
+  return queue === FILES_BANDWIDTH_FILES_QUEUE || queue === FILES_BANDWIDTH_REPLAY_QUEUE
+}
+
+/** One message of either queue. Throws only when the message must be retried. */
+export async function handleFilesBandwidthMessage(env: FilesBandwidthEnv, requestId: string, body: unknown) {
+  if (isFilesBandwidthChunkMessage(body)) {
+    const result = await replayFilesBandwidthChunk(env, body)
+    if (result.duplicate)
+      cloudlog({ requestId, message: 'files bandwidth chunk already written', file: body.filesBandwidth.file, chunk: body.filesBandwidth.chunk })
+    return
+  }
+  if (isFilesBandwidthFileResumeMessage(body)) {
+    const result = await enqueueFilesBandwidthFile(env, body.filesBandwidthFile, body.fromGroup)
+    cloudlog({ requestId, message: 'files bandwidth file resumed', key: body.filesBandwidthFile, fromGroup: body.fromGroup, ...result })
+    return
+  }
+  const key = getR2NotificationObjectKey(body)
+  if (key) {
+    const result = await enqueueFilesBandwidthFile(env, key)
+    cloudlog({ requestId, message: 'missing' in result ? 'files bandwidth file already replayed or expired' : 'files bandwidth file queued', key, ...result })
+  }
+}
+
+export async function handleFilesBandwidthBatch(batch: MessageBatch<unknown>, env: FilesBandwidthEnv) {
+  for (const message of batch.messages) {
+    try {
+      await handleFilesBandwidthMessage(env, message.id, message.body)
+      message.ack()
+    }
+    catch (error) {
+      cloudlog({ requestId: message.id, message: 'files bandwidth queue error', queue: batch.queue, error })
+      message.retry()
+    }
+  }
+}

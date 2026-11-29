@@ -370,7 +370,29 @@ function getAppIdFromAttachmentPath(r2Path: string | null | undefined): string |
   return pathParts[appsIndex + 1]
 }
 
+/**
+ * Who counts file download bandwidth, from FILES_BANDWIDTH_SOURCE:
+ * - `logpush`: the zone's Logpush job (plugin_runtime/utils/filesBandwidthReplay.ts),
+ *   so this handler writes nothing. It sees about 0.7% of reads: the Workers
+ *   cache answers the rest before it runs.
+ * - `request`: this handler, on the reads it serves (the previous behavior).
+ * Unset: `logpush` on Cloudflare Workers, `request` elsewhere (Supabase
+ * functions and self-hosted installs have no Logpush). The deployed files
+ * worker envs pin `request` until the Logpush job runs; see
+ * docs/files-bandwidth-logpush.md for the cutover.
+ */
+export function countsFileBandwidthInRequest(c: Context) {
+  const source = getEnv(c, 'FILES_BANDWIDTH_SOURCE').trim().toLowerCase()
+  if (source === 'request')
+    return true
+  if (source === 'logpush')
+    return false
+  return getRuntimeKey() !== 'workerd'
+}
+
 async function saveBandwidthUsage(c: Context, fileSize: number | null | undefined) {
+  if (!countsFileBandwidthInRequest(c))
+    return
   cloudlog({ requestId: c.get('requestId'), message: 'saveBandwidthUsage', fileSize })
   if (!isPositiveFiniteNumber(fileSize))
     return Promise.resolve()

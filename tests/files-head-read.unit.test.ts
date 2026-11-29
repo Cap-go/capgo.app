@@ -523,6 +523,8 @@ describe('files attachment HEAD reads on workerd/R2', () => {
   })
 
   it('still returns body bytes for GET on R2 miss', async () => {
+    // Bandwidth is only counted in the handler with the request source (files.ts).
+    vi.stubEnv('FILES_BANDWIDTH_SOURCE', 'request')
     retryHeadMock.mockResolvedValue(createR2HeadObject(12))
     retryGetMock.mockResolvedValue(createR2Object(12))
     const appGlobal = await createFilesApp()

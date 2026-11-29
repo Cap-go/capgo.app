@@ -136,6 +136,12 @@
           "binding": "SNIPPET_EDGE_STATS_LOGS",
           "bucket_name": "capgo-snippet-edge-stats"
         },
+        // File download bandwidth from Logpush (filesBandwidthReplay.ts).
+        // Create it first: bun run files-bandwidth:setup
+        {
+          "binding": "FILES_BANDWIDTH_LOGS",
+          "bucket_name": "capgo-files-bandwidth-logs"
+        },
         {
           "binding": "PLUGIN_STATE_POINTERS",
           "bucket_name": "capgo-plugin-state-pointers-prod-20261114-recovery"
@@ -146,6 +152,10 @@
           {
             "binding": "SNIPPET_EDGE_STATS_REPLAY",
             "queue": "capgo-snippet-edge-stats-replay"
+          },
+          {
+            "binding": "FILES_BANDWIDTH_REPLAY",
+            "queue": "capgo-files-bandwidth-replay"
           }
         ],
         // queue() relays every message through a service binding, and one
@@ -165,6 +175,22 @@
             "max_batch_timeout": 1,
             "max_retries": 2,
             "dead_letter_queue": "capgo-snippet-edge-stats-dlq"
+          },
+          {
+            // Logpush files (<= 10k lines each): aggregated in the queue invocation, no relay.
+            "queue": "capgo-files-bandwidth-files",
+            "max_batch_size": 5,
+            "max_batch_timeout": 5,
+            "max_retries": 3,
+            "dead_letter_queue": "capgo-files-bandwidth-dlq"
+          },
+          {
+            // One chunk (<= 200 data points) per invocation: Analytics Engine takes 250.
+            "queue": "capgo-files-bandwidth-replay",
+            "max_batch_size": 1,
+            "max_batch_timeout": 1,
+            "max_retries": 3,
+            "dead_letter_queue": "capgo-files-bandwidth-dlq"
           }
         ]
       },
