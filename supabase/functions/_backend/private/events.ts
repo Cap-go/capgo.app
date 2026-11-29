@@ -21,6 +21,7 @@ import { APP_ONBOARDING_READY_EVENT, buildAppOnboardingReadyBentoEvent } from '.
 import { buildAiInstructionsCopiedBentoEvent } from '../utils/onboarding_copy_tracking.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { authPrincipal, queryJson, withRlsTransaction } from '../utils/pg_rls.ts'
+import { isPostHogSkippedEvent } from '../utils/posthog_event_filter.ts'
 import { enqueuePostHog, PostHogQueueError, snapshotProperties } from '../utils/posthog_queue.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { broadcastCLIEvent } from '../utils/realtime_broadcast.ts'
@@ -705,10 +706,12 @@ async function acceptTrackEventWithDb(c: Context<MiddlewareKeyVariables>, db: Ca
   }
 
   const apikeyId = c.get('apikey')?.id
-  await enqueueTrackingSnapshot(c, addAuthenticatedApiKeyIdToTrackingPayload({
-    ...trackedBody,
-    groups: verifiedOrgId ? { organization: verifiedOrgId } : undefined,
-  }, apikeyId))
+  if (!isPostHogSkippedEvent(trackedBody.event)) {
+    await enqueueTrackingSnapshot(c, addAuthenticatedApiKeyIdToTrackingPayload({
+      ...trackedBody,
+      groups: verifiedOrgId ? { organization: verifiedOrgId } : undefined,
+    }, apikeyId))
+  }
 
   // Resolve the org from the verified org id (v2) or the legacy user_id-as-org
   // value (v1 only). Under tracking v2, trackedBody.user_id is the authenticated
