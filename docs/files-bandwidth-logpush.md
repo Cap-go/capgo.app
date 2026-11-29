@@ -211,7 +211,11 @@ Recoverable window: the last 89 whole days. The authoritative record is the
 zone HTTP analytics (GraphQL `httpRequestsAdaptiveGroups`). On `capgo.app` it
 keeps 90 days (`settings.notOlderThan` = 7,776,000 s) and answers at most 32
 days per query; on `usecapgo.com` (`api.usecapgo.com/files`) only 31 days, 30
-per query. The script reads each zone's settings and clips to them. Days from
+per query, and its plan cannot filter on the query string, so `device_id`
+cannot be checked there: the script reports that zone's file reads as
+`unverifiableRequests` / `unverifiableEdgeBytes` and never applies them (the
+dry run of 2026-11-29 found none). The script reads each zone's settings and
+clips to them. Days from
 2026-07-07 to 90 days before the run cannot be rebuilt from it (and
 `usecapgo.com` days older than 31 days). No other kept record holds them:
 
@@ -284,3 +288,10 @@ notices and invoices, so it needs the owner's approval of the dry-run report:
    `daily_bandwidth_adjustment` and raises `daily_bandwidth` to recorded +
    missing (never lower). It is idempotent: the recorded base excludes earlier
    adjustments, so a second run changes nothing.
+
+Dry run of 2026-11-29 (aggregates only, the repo is public): 89 days
+(2026-09-01 to 2026-11-28) recoverable; 2,233 apps with billable reads, 2,154
+of them to raise, over 45,641 app days. Reconstructed 448.6 TB against 122.3
+TB recorded, so 328.0 TB (73%) was never counted; the largest single app
+accounts for 81.2 TB of it. Unattributed reads: 20 GB (under 0.01%).
+`usecapgo.com` had no file reads in its 31 days.

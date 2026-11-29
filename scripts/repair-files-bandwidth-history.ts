@@ -31,6 +31,7 @@
  * (`bunx wrangler whoami` refreshes it).
  */
 import type pg from 'pg'
+import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -146,11 +147,12 @@ export function queryWindows(from: string, to: string, maxDays = MAX_QUERY_DAYS)
  * (no worker subrequest), 200/206, a non-empty device_id in the query, and no
  * preprod/dev host (isExcludedHost). The path comes from `pathPatterns`.
  */
-export function billableReadFilter(pathPatterns: string[]) {
+export function billableReadFilter(pathPatterns: string[], withDeviceFilter = true) {
   const hosts = FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES.map(suffix => `{ clientRequestHTTPHost_notlike: "%${suffix}" }`).join(', ')
   // JSON string escaping is valid GraphQL string escaping: keeps the LIKE escapes' backslashes.
   const paths = pathPatterns.map(pattern => `{ clientRequestPath_like: ${JSON.stringify(pattern)} }`).join(', ')
-  return `requestSource: "eyeball", edgeResponseStatus_in: [200, 206], clientRequestQuery_like: "%device_id=_%", AND: [${hosts}], OR: [${paths}]`
+  const device = withDeviceFilter ? ', clientRequestQuery_like: "%device_id=_%"' : ''
+  return `requestSource: "eyeball", edgeResponseStatus_in: [200, 206]${device}, AND: [${hosts}], OR: [${paths}]`
 }
 
 /** One request: per-day sums of each app's attachment reads, one alias per app. */
@@ -164,8 +166,13 @@ export function buildAppDaysQuery(zoneTag: string, appIds: string[], window: { f
 }
 
 /** Per-day sums of every attachment read of the zone: the coverage check. */
-export function buildZoneDaysQuery(zoneTag: string, window: { from: string, to: string }) {
-  return `{ viewer { zones(filter: { zoneTag: "${zoneTag}" }) { all: httpRequestsAdaptiveGroups(limit: 100, filter: { datetime_geq: "${window.from}", datetime_lt: "${window.to}", ${billableReadFilter(FILES_BANDWIDTH_READ_PREFIXES.map(prefix => `${prefix}%`))} }) { count sum { edgeResponseBytes } dimensions { date } } } } }`
+export function buildZoneDaysQuery(zoneTag: string, window: { from: string, to: string }, withDeviceFilter = true) {
+  return `{ viewer { zones(filter: { zoneTag: "${zoneTag}" }) { all: httpRequestsAdaptiveGroups(limit: 100, filter: { datetime_geq: "${window.from}", datetime_lt: "${window.to}", ${billableReadFilter(FILES_BANDWIDTH_READ_PREFIXES.map(prefix => `${prefix}%`), withDeviceFilter)} }) { count sum { edgeResponseBytes } dimensions { date } } } } }`
+}
+
+/** The zone's plan cannot filter on the query string (usecapgo.com): device_id cannot be checked there. */
+export function lacksQueryFilter(json: GraphqlResponse) {
+  return Boolean(json.errors?.some(error => /access to the field 'clientrequestquery'/i.test(error.message)))
 }
 
 export interface DaySum { count: number, edgeBytes: number }
@@ -296,10 +303,21 @@ export function repairEnd(today: string, logpushFrom: string | null) {
   return fromDay < today ? fromDay : today
 }
 
+/** The wrangler OAuth token lasts about an hour: a 401 refreshes it once (`wrangler whoami`). */
+let refreshOAuthToken: (() => string) | null = null
+
 function cloudflareToken(env: Record<string, string | undefined>) {
   const token = env.CLOUDFLARE_API_TOKEN?.trim()
   if (token)
     return token
+  refreshOAuthToken = () => {
+    spawnSync('bunx', ['wrangler', 'whoami'], { stdio: 'ignore' })
+    return readOAuthToken()
+  }
+  return readOAuthToken()
+}
+
+function readOAuthToken() {
   const config = `${homedir()}/Library/Preferences/.wrangler/config/default.toml`
   const fallback = `${homedir()}/.config/.wrangler/config/default.toml`
   const path = [config, fallback].find(existsSync)
@@ -324,20 +342,28 @@ async function loadResponseCache() {
     responseCache = JSON.parse(readFileSync(CACHE_FILE, 'utf8')) as Record<string, GraphqlResponse>
 }
 
+let currentToken = ''
+
 async function graphql(token: string, query: string): Promise<GraphqlResponse> {
+  if (!currentToken)
+    currentToken = token
   const cached = responseCache[query]
   if (cached)
     return cached
   for (let attempt = 0; ; attempt++) {
     const response = await fetch('https://api.cloudflare.com/client/v4/graphql', {
       method: 'POST',
-      headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+      headers: { 'Authorization': `Bearer ${currentToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ query }),
     })
     const json = await response.json().catch(() => null) as GraphqlResponse | null
     if (isBudgetDepleted(json, response.status) && attempt < MAX_RETRIES) {
       process.stdout.write(' (GraphQL budget depleted, waiting 5 minutes)')
       await new Promise(resolve => setTimeout(resolve, BUDGET_WAIT_MS))
+      continue
+    }
+    if (response.status === 401 && refreshOAuthToken && attempt < MAX_RETRIES) {
+      currentToken = refreshOAuthToken()
       continue
     }
     if (!response.ok || !json)
@@ -442,12 +468,28 @@ async function main() {
 
     const reads = new Map<string, Map<string, DaySum>>()
     const zoneTotals = new Map<string, DaySum>()
-    const coverage: Record<string, { from: string, to: string, requests: number }> = {}
+    /**
+     * Per zone: the days read, its billable reads, and, on a zone that cannot
+     * filter on device_id, the file reads that therefore stay unrecoverable.
+     */
+    const coverage: Record<string, { from: string, to: string, requests: number, unverifiableRequests?: number, unverifiableEdgeBytes?: number }> = {}
     for (const zone of ZONES) {
       const range = zoneRange(from, to, parseZoneSettingsResponse(await graphql(token, buildZoneSettingsQuery(zone.tag))))
       coverage[zone.name] = { from: range.from, to: range.to, requests: 0 }
       for (const window of queryWindows(range.from, range.to, range.windowDays)) {
-        const windowTotals = parseZoneDaysResponse(await graphql(token, buildZoneDaysQuery(zone.tag, window)))
+        const answer = await graphql(token, buildZoneDaysQuery(zone.tag, window))
+        if (lacksQueryFilter(answer)) {
+          // Without the device_id predicate the reads cannot be matched to what the replay bills:
+          // report them, never attribute or apply them.
+          const unverifiable = parseZoneDaysResponse(await graphql(token, buildZoneDaysQuery(zone.tag, window, false)))
+          const entry = coverage[zone.name]!
+          for (const day of unverifiable.values()) {
+            entry.unverifiableRequests = (entry.unverifiableRequests ?? 0) + day.count
+            entry.unverifiableEdgeBytes = (entry.unverifiableEdgeBytes ?? 0) + day.edgeBytes
+          }
+          continue
+        }
+        const windowTotals = parseZoneDaysResponse(answer)
         let windowRequests = 0
         for (const [date, day] of windowTotals) {
           windowRequests += day.count

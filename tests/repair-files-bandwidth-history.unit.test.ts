@@ -12,6 +12,7 @@ import {
   ORG_ID_LIKE,
   isBudgetDepleted,
   isQueryableAppId,
+  lacksQueryFilter,
   parseAppDaysResponse,
   parseZoneDaysResponse,
   parseZoneSettingsResponse,
@@ -58,6 +59,13 @@ describe('repair-files-bandwidth-history queries', () => {
     expect(query.match(/requestSource: "eyeball", edgeResponseStatus_in: \[200, 206\]/g)).toHaveLength(2)
     expect(appPathPatterns('com.a.app')).toEqual([`/files/read/attachments/orgs/${ORG_ID_LIKE}/apps/com.a.app/%`, `/private/files/read/attachments/orgs/${ORG_ID_LIKE}/apps/com.a.app/%`])
     expect(buildZoneDaysQuery(ZONE, { from: 'a', to: 'b' })).toContain('OR: [{ clientRequestPath_like: "/files/read/attachments/%" }, { clientRequestPath_like: "/private/files/read/attachments/%" }]')
+  })
+
+  it('detects a zone that cannot filter on device_id, and reads it without the predicate', () => {
+    expect(lacksQueryFilter({ data: null, errors: [{ message: 'zone \'x\' does not have access to the field \'clientrequestquery\' from the path' }] })).toBe(true)
+    expect(lacksQueryFilter({ data: null, errors: [{ message: 'quota' }] })).toBe(false)
+    expect(buildZoneDaysQuery(ZONE, { from: 'a', to: 'b' }, false)).not.toContain('clientRequestQuery_like')
+    expect(buildZoneDaysQuery(ZONE, { from: 'a', to: 'b' })).toContain('clientRequestQuery_like')
   })
 
   it('keeps only the reads the replay bills (parseFilesBandwidthLine)', () => {
