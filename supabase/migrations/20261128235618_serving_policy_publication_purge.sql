@@ -141,8 +141,11 @@ REVOKE ALL ON FUNCTION public.activate_serving_policy_publication(text, jsonb) F
 -- once a serving policy epoch is active a successful settle without its
 -- purge could leave cached copies of a replaced policy. After activation it
 -- refuses to settle: the lease expires and a current build reclaims the job
--- (attempts > 1, so that publication purges). Releasing a failure is still
--- allowed. Drain old publisher builds before activation (rollout step 4).
+-- (attempts > 1, so that publication purges). Exception: when the refused
+-- ACK was the fifth attempt, the tick archives the job instead; it then needs
+-- repair_serving_policy_sync(), which re-creates it with purge_required.
+-- Releasing a failure is still allowed. Drain old publisher builds before
+-- activation (rollout step 4) and check for archived policy jobs after.
 CREATE OR REPLACE FUNCTION public.ack_serving_policy_sync(p_token uuid, p_ok boolean) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 BEGIN

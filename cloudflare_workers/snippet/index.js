@@ -401,6 +401,12 @@ function isNewerGeneration(generation, stored) {
 /**
  * Stores the restricted policy as the entry's only content (one subrequest).
  * Restricted apps never get fills, so nothing learned is overwritten.
+ * The write is not ordered against concurrent writers: two requests that both
+ * read an empty entry can store in either order. The publication's re-purge
+ * ladder (+3s/+10s/+60s/+180s) is the mitigation, not a proven bound: a stale
+ * write that lands after the last re-purge (for example a worker still
+ * serving a stale copy whose cleanup failed) stays until the next purge or
+ * the 24h TTL. A compare-and-set would cost a subrequest per learn.
  */
 async function storeServingPolicy(budget, edgeKey, appId, regions, generation) {
   const response = new Response(JSON.stringify({ sp: { e: servingRegionReaderEpoch, r: regions, g: generation } }), {
