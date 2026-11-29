@@ -578,6 +578,9 @@ async function enqueueTrackingSnapshot(
   payload: SendEventToTrackingPayload & { setPersonProperties?: boolean },
   primaryIdentity?: AcceptedEventIdentity,
 ) {
+  // Accepted but never sent to PostHog; the caller still runs every other side effect.
+  if (isPostHogSkippedEvent(payload.event))
+    return
   try {
     await enqueuePostHog(c.env?.POSTHOG_QUEUE, {
       version: 1,
@@ -706,12 +709,10 @@ async function acceptTrackEventWithDb(c: Context<MiddlewareKeyVariables>, db: Ca
   }
 
   const apikeyId = c.get('apikey')?.id
-  if (!isPostHogSkippedEvent(trackedBody.event)) {
-    await enqueueTrackingSnapshot(c, addAuthenticatedApiKeyIdToTrackingPayload({
-      ...trackedBody,
-      groups: verifiedOrgId ? { organization: verifiedOrgId } : undefined,
-    }, apikeyId))
-  }
+  await enqueueTrackingSnapshot(c, addAuthenticatedApiKeyIdToTrackingPayload({
+    ...trackedBody,
+    groups: verifiedOrgId ? { organization: verifiedOrgId } : undefined,
+  }, apikeyId))
 
   // Resolve the org from the verified org id (v2) or the legacy user_id-as-org
   // value (v1 only). Under tracking v2, trackedBody.user_id is the authenticated
