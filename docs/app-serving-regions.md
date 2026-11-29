@@ -287,10 +287,11 @@ subrequest, and no receipt is signed per request.
   replica binding.
 
 There is no per-request linearization point any more. A tightening takes
-effect in a data center once its purge lands (normally seconds, bounded by the
-re-purge ladder, and by the 24-hour backstop only if every purge is lost, or
-if a stale refill landed after the last purge and every overwrite and delete
-of it failed; see above).
+effect in a data center once its purge lands (normally seconds, mitigated by
+the re-purge ladder). The 24-hour TTL is the backstop for three accepted
+cases (see above): every purge is lost; a stale worker refill lands after the
+last purge and every overwrite and delete of it fails; or a delayed snippet
+policy write lands after the last re-purge even though the purges succeeded.
 Requests admitted before that may complete; this does not revoke an in-flight
 request or a previously issued direct storage URL. No new Worker-to-Worker
 data forwarder is introduced. Legacy server-side channel storage that
