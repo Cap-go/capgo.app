@@ -9,6 +9,7 @@ import {
   buildZoneDaysQuery,
   DEFAULT_HEADER_BYTES,
   escapeLike,
+  ORG_ID_LIKE,
   isBudgetDepleted,
   isQueryableAppId,
   parseAppDaysResponse,
@@ -21,10 +22,26 @@ import {
   toCsv,
   zoneRange,
 } from '../scripts/repair-files-bandwidth-history.ts'
+import { parseAppScopedAttachmentPath } from '../supabase/functions/_backend/plugin_runtime/utils/attachmentPath.ts'
 import { FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES, FILES_BANDWIDTH_READ_PREFIXES } from '../supabase/functions/_backend/plugin_runtime/utils/filesBandwidthReplay.ts'
 import { BANDWIDTH_LOOKBACK_DAYS, bandwidthLookbackRange, DAILY_BANDWIDTH_UPSERT_SQL, lookbackRows, upsertDailyBandwidth } from '../supabase/functions/_backend/utils/daily_bandwidth.ts'
 
 const ZONE = '7fe39404d772c5a0b4444f5a0475a586'
+const ORG = '046a36ac-e03c-4590-9257-bd6c9dba9ee8'
+
+/** SQL LIKE with `\\` as the escape character: the rule the GraphQL `_like` filter applies. */
+function sqlLike(value: string, likePattern: string) {
+  let source = ''
+  for (let index = 0; index < likePattern.length; index++) {
+    const char = likePattern[index]!
+    if (char === '\\') {
+      source += likePattern[++index]!.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&')
+      continue
+    }
+    source += char === '%' ? '[\\s\\S]*' : char === '_' ? '[\\s\\S]' : char.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&')
+  }
+  return new RegExp(`^${source}$`).test(value)
+}
 const group = (date: string, count: number, edgeResponseBytes: number) => ({ count, sum: { edgeResponseBytes }, dimensions: { date } })
 
 /** A mocked GraphQL answer for buildAppDaysQuery: one alias per app. */
@@ -39,7 +56,7 @@ describe('repair-files-bandwidth-history queries', () => {
     expect(query).toContain(`a0: httpRequestsAdaptiveGroups(limit: 100, filter: { datetime_geq: "2026-11-01T00:00:00.000Z", datetime_lt: "2026-11-02T00:00:00.000Z", ${billableReadFilter(appPathPatterns('com.a.app'))} }`)
     expect(query).toContain('a1: httpRequestsAdaptiveGroups')
     expect(query.match(/requestSource: "eyeball", edgeResponseStatus_in: \[200, 206\]/g)).toHaveLength(2)
-    expect(appPathPatterns('com.a.app')).toEqual(['/files/read/attachments/orgs/%/apps/com.a.app/%', '/private/files/read/attachments/orgs/%/apps/com.a.app/%'])
+    expect(appPathPatterns('com.a.app')).toEqual([`/files/read/attachments/orgs/${ORG_ID_LIKE}/apps/com.a.app/%`, `/private/files/read/attachments/orgs/${ORG_ID_LIKE}/apps/com.a.app/%`])
     expect(buildZoneDaysQuery(ZONE, { from: 'a', to: 'b' })).toContain('OR: [{ clientRequestPath_like: "/files/read/attachments/%" }, { clientRequestPath_like: "/private/files/read/attachments/%" }]')
   })
 
@@ -68,15 +85,14 @@ describe('repair-files-bandwidth-history queries', () => {
     expect(escapeLike('com.example.a_b')).toBe('com.example.a\\_b')
     expect(escapeLike('50%\\x')).toBe('50\\%\\\\x')
     const [pattern] = appPathPatterns('com.example.a_b')
-    expect(pattern).toBe('/files/read/attachments/orgs/%/apps/com.example.a\\_b/%')
-    // SQL LIKE semantics with `\` as the escape: the same rule the GraphQL filter applies.
-    const like = (value: string, likePattern: string) => new RegExp(`^${likePattern.replace(/\\([\\%_])|([%_])|([.*+?^${}()|[\]\\/-])/g, (_m, escaped, wildcard, special) => escaped ? `\\${escaped}` : wildcard === '%' ? '.*' : wildcard === '_' ? '.' : `\\${special}`)}$`).test(value)
-    expect(like('/files/read/attachments/orgs/o/apps/com.example.a_b/x.zip', pattern!)).toBe(true)
-    expect(like('/files/read/attachments/orgs/o/apps/com.example.aXb/x.zip', pattern!)).toBe(false)
+    expect(pattern).toBe(`/files/read/attachments/orgs/${ORG_ID_LIKE}/apps/com.example.a\\_b/%`)
+    const like = sqlLike
+    expect(like(`/files/read/attachments/orgs/${ORG}/apps/com.example.a_b/x.zip`, pattern!)).toBe(true)
+    expect(like(`/files/read/attachments/orgs/${ORG}/apps/com.example.aXb/x.zip`, pattern!)).toBe(false)
     // In the query the backslash survives GraphQL string escaping.
     const query = buildAppDaysQuery(ZONE, ['com.example.a_b', 'com.example.aXb'], { from: 'a', to: 'b' })
-    expect(query).toContain('clientRequestPath_like: "/files/read/attachments/orgs/%/apps/com.example.a\\\\_b/%"')
-    expect(query).toContain('clientRequestPath_like: "/files/read/attachments/orgs/%/apps/com.example.aXb/%"')
+    expect(query).toContain(`clientRequestPath_like: "/files/read/attachments/orgs/${ORG_ID_LIKE}/apps/com.example.a\\\\_b/%"`)
+    expect(query).toContain(`clientRequestPath_like: "/files/read/attachments/orgs/${ORG_ID_LIKE}/apps/com.example.aXb/%"`)
   })
 
   it('splits the window under the 32-day query limit', () => {
@@ -209,5 +225,30 @@ describe('cron_stat_app bandwidth lookback', () => {
     await upsertDailyBandwidth({ query } as any, rows)
     expect(query.mock.calls[0]).toEqual(query.mock.calls[1])
     expect(DAILY_BANDWIDTH_UPSERT_SQL).toContain('ON CONFLICT ("app_id", "date") DO UPDATE SET "bandwidth" = EXCLUDED."bandwidth"')
+  })
+})
+
+describe('repair-files-bandwidth-history attribution', () => {
+  it('never attributes a nested file name to another app (parseAppScopedAttachmentPath decides)', () => {
+    const prefix = '/files/read/attachments/'
+    const paths = [
+      `${prefix}orgs/${ORG}/apps/com.example.first/delta/abc_assets/apps/com.example.second/main.js`,
+      `${prefix}orgs/${ORG}/apps/com.example.first/assets/apps/com.example.second/main.js`,
+      `${prefix}orgs/${ORG}/apps/com.example.second/delta/abc_main.js`,
+      `${prefix}orgs/${ORG}/apps/com.example.second/1.0.0.zip`,
+      `${prefix}orgs/not-a-uuid/apps/com.example.second/1.0.0.zip`,
+    ]
+    for (const appId of ['com.example.first', 'com.example.second']) {
+      const [pattern] = appPathPatterns(appId)
+      for (const path of paths) {
+        const scope = parseAppScopedAttachmentPath(path.slice(prefix.length))
+        // The LIKE match agrees with the replay's parser for every path a uuid org can produce.
+        const parsedOwner = scope?.kind === 'scoped' && scope.owner_org.length === 36 ? scope.app_id : null
+        expect(sqlLike(path, pattern!), `${appId} vs ${path}`).toBe(parsedOwner === appId)
+      }
+    }
+    // The nested case of the finding, spelled out.
+    expect(sqlLike(paths[1]!, appPathPatterns('com.example.second')[0]!)).toBe(false)
+    expect(sqlLike(paths[1]!, appPathPatterns('com.example.first')[0]!)).toBe(true)
   })
 })

@@ -81,9 +81,21 @@ export function escapeLike(value: string) {
   return value.replace(/[\\%_]/g, '\\$&')
 }
 
+/**
+ * The org segment as exactly 36 single-character wildcards: `owner_org` is a
+ * uuid, so its text is always 36 characters. A `%` there would cross `/` and
+ * let a file of one app named `assets/apps/<other app>/main.js` match the
+ * other app's pattern. With a fixed-length segment and the pattern anchored
+ * at the read prefix, the app ID can only match the 4th path segment after
+ * the prefix, which is where parseAppScopedAttachmentPath (the replay's
+ * parser) reads it: `orgs/<org>/apps/<app_id>/...`. Paths with a non-uuid
+ * org segment are left unattributed.
+ */
+export const ORG_ID_LIKE = '_'.repeat(36)
+
 /** Paths of one app under each read prefix the replay counts (FILES_BANDWIDTH_READ_PREFIXES). */
 export function appPathPatterns(appId: string) {
-  return FILES_BANDWIDTH_READ_PREFIXES.map(prefix => `${prefix}orgs/%/apps/${escapeLike(appId)}/%`)
+  return FILES_BANDWIDTH_READ_PREFIXES.map(prefix => `${prefix}orgs/${ORG_ID_LIKE}/apps/${escapeLike(appId)}/%`)
 }
 
 export interface ZoneLimits {
