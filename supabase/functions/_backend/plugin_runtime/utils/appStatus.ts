@@ -3,9 +3,8 @@ import type { DeviceDataCollection } from './deviceDataCollection.ts'
 import { CacheHelper } from './cache.ts'
 import { isPluginStateServed } from './pluginStateSwitch.ts'
 import { DEFAULT_DEVICE_DATA_COLLECTION, parseDeviceDataCollection } from './deviceDataCollection.ts'
-import { missingAppReadSource } from './pg.ts'
+import { missingAppReadFromFreshReplica } from './pg.ts'
 import { getOnPremiseRetryAfterSeconds } from './rateLimitInfo.ts'
-import { edgeCacheTtlForReplicaLag, isReadReplicaSource } from './replicaFreshness.ts'
 import { updatesCacheTags } from './updatesEdgeCache.ts'
 import { backgroundTask, isStripeConfigured } from './utils.ts'
 
@@ -109,11 +108,7 @@ export function setAppStatus(
 async function appStatusTtlSeconds(c: Context, appId: string, status: AppStatus, tags: string[] | undefined) {
   if (status !== 'onprem' || !tags?.length)
     return APP_STATUS_CACHE_TTL_SECONDS
-  const source = missingAppReadSource(c, appId)
-  if (!source || !isReadReplicaSource(source))
-    return APP_STATUS_CACHE_TTL_SECONDS
-  const retryAfter = getOnPremiseRetryAfterSeconds(c)
-  return await edgeCacheTtlForReplicaLag(c, retryAfter, source) < retryAfter ? APP_STATUS_CACHE_TTL_SECONDS : retryAfter
+  return await missingAppReadFromFreshReplica(c, appId) ? getOnPremiseRetryAfterSeconds(c) : APP_STATUS_CACHE_TTL_SECONDS
 }
 
 export async function deleteAppStatus(c: Context, appId: string) {

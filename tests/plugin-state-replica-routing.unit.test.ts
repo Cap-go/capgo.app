@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { getAppStatus, setAppStatus } from '../supabase/functions/_backend/plugin_runtime/utils/appStatus.ts'
-import { getDatabaseURL, getReadReplicaBinding, missingAppReadSource, queryAppOwnerPostgres, recordMissingAppRead } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
+import { getDatabaseURL, getPgClient, getReadReplicaBinding, missingAppReadSource, queryAppOwnerPostgres, recordMissingAppRead } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
 import { markPluginStateCohort, readsUseEUReplica } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
 import { resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../supabase/functions/_backend/plugin_runtime/utils/replicaFreshness.ts'
 
@@ -154,6 +154,31 @@ describe('unknown app status cache', () => {
     const found = readFrom('HYPERDRIVE_CAPGO_READ_AF')
     await queryAppOwnerPostgres(found, 'com.known.app', drizzleAnswering([{ owner_org: 'org-1', plan_valid: true, orgs: { id: 'org-1' } }]), ['mau'])
     expect(missingAppReadSource(found, 'com.known.app')).toBeNull()
+  })
+
+  it('judges the replica of the client that ran the owner query, as measured at that moment', async () => {
+    const cache = stubCaches()
+    purgeable()
+    vi.stubEnv('SB_REGION', 'af-south-1')
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    // The request label still names AF; the owner query ran on an EU client.
+    const c = readFrom('HYPERDRIVE_CAPGO_READ_AF')
+    const vars = new Map<string, unknown>()
+    const clientContext = { ...afContext({ HYPERDRIVE_CAPGO_READ_EU: { connectionString: 'postgresql://u:p@eu.invalid/db' } }), get: (key: string) => vars.get(key), set: (key: string, value: unknown) => vars.set(key, value) }
+    const euClient = await getPgClient(clientContext, true)
+    try {
+      setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_EU', { status: 'lagging', max_lag_seconds: 900 })
+      const missing: any = { $client: euClient, select: () => missing, from: () => missing, where: () => missing, leftJoin: () => missing, limit: () => missing, then: (resolve: (rows: unknown[]) => unknown) => Promise.resolve(resolve([])) }
+      await queryAppOwnerPostgres(c, 'com.new.app', missing, ['mau'])
+      expect(missingAppReadSource(c, 'com.new.app')).toBe('HYPERDRIVE_CAPGO_READ_EU')
+      // A lag figure cleared after the read does not vouch for the answer read while behind.
+      resetReplicationLagMemory()
+      await setAppStatus(c, 'com.new.app', 'onprem', true)
+      expect(cacheControlOfLastPut(cache).control).toBe('public, s-maxage=60')
+    }
+    finally {
+      await (euClient as any).end()
+    }
   })
 
   it('keeps the short TTL for an answer from a read cache', async () => {

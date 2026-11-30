@@ -25,7 +25,7 @@ import { activeChannelVersionJoin, getAlias, getAppOwnerSelect, getOwnerOrgAlias
 import { withOptionalManifestSelect } from './queryHelpers.ts'
 import { resolveRolloutDecision } from './rollout.ts'
 import type { ReplicationLagStatus, ReplicationStatus } from './replicaFreshness.ts'
-import { getFreshReplicationLagMemoryEntry, getReplicationLagCacheKey, isReplicaTooFarBehind, REPLICA_LAG_QUERY, replicationLagSecondsFromQueryRow, REPLICATION_LAG_CACHE_TTL_SECONDS, replicationLagCacheRequest, setReplicationLagMemoryEntry } from './replicaFreshness.ts'
+import { edgeCacheTtlForReplicaLag, getFreshReplicationLagMemoryEntry, getReplicationLagCacheKey, isReadReplicaSource, isReplicaTooFarBehind, REPLICA_LAG_QUERY, replicationLagSecondsFromQueryRow, REPLICATION_LAG_CACHE_TTL_SECONDS, replicationLagCacheRequest, setReplicationLagMemoryEntry } from './replicaFreshness.ts'
 import { shouldSkipDirectHyperdriveFallback } from './supabase_write_guard.ts'
 import { getCachedChannelLookup, updatesCacheTags } from './updatesEdgeCache.ts'
 import type { VersionManifestRow } from './version_manifest_sql.ts'
@@ -1534,30 +1534,50 @@ export async function queryAppOwnerPostgres(
     .then(data => data[0])
 
   if (!appOwner)
-    recordMissingAppRead(c, appId)
+    recordMissingAppRead(c, appId, (drizzleClient as { $client?: object }).$client)
   return finishAppOwnerRow(c, appId, appOwner)
 }
 
-const missingAppReads = new WeakMap<object, Map<string, string>>()
+interface MissingAppRead {
+  source: string
+  /** Whether that replica was measured behind when the answer was read. */
+  behind: Promise<boolean>
+}
+
+const missingAppReads = new WeakMap<object, Map<string, MissingAppRead>>()
+/** Any TTL above the unverified-replica cap: edgeCacheTtlForReplicaLag lowers it only for a replica measured behind. */
+const MISSING_APP_LAG_PROBE_TTL_SECONDS = 3600
 
 /**
  * This request read "no such app" from the database itself (the plan
  * expression uses CURRENT_DATE, so Hyperdrive never answers it from its
- * query cache). Remembers the source it read, which decides how long that
- * answer may be kept (appStatus.ts); an answer from a read cache has none.
+ * query cache). Remembers the replica of the client that ran the query (a
+ * request can open clients on different replicas) and whether it was
+ * measured behind at that moment; both decide how long that answer may be
+ * kept (appStatus.ts). An answer from a read cache records nothing.
  */
-export function recordMissingAppRead(c: Context, appId: string) {
+export function recordMissingAppRead(c: Context, appId: string, client?: object) {
+  const source = client ? getClientReplicationLagCacheKey(c, client as PluginPgClient) : getReplicationLagCacheKey(c)
+  const behind = isReadReplicaSource(source)
+    ? edgeCacheTtlForReplicaLag(c, MISSING_APP_LAG_PROBE_TTL_SECONDS, source).then(ttl => ttl < MISSING_APP_LAG_PROBE_TTL_SECONDS, () => true)
+    : Promise.resolve(true)
   let reads = missingAppReads.get(c.req.raw)
   if (!reads) {
     reads = new Map()
     missingAppReads.set(c.req.raw, reads)
   }
-  reads.set(appId, getReplicationLagCacheKey(c))
+  reads.set(appId, { source, behind })
 }
 
 /** Source this request read "no such app" from (recordMissingAppRead), or null. */
 export function missingAppReadSource(c: Context, appId: string) {
-  return missingAppReads.get(c.req.raw)?.get(appId) ?? null
+  return missingAppReads.get(c.req.raw)?.get(appId)?.source ?? null
+}
+
+/** True when this request read "no such app" from a read replica not measured behind at that moment. */
+export async function missingAppReadFromFreshReplica(c: Context, appId: string) {
+  const read = missingAppReads.get(c.req.raw)?.get(appId)
+  return read ? !(await read.behind) : false
 }
 
 /** A missing owner org keeps the cloud classification from the apps row. */
