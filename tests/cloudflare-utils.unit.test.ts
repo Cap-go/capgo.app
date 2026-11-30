@@ -1,7 +1,8 @@
 import type { Context } from 'hono'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { buildReadDevicesCFQuery as buildPluginReadDevicesCFQuery } from '../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts'
-import { buildDeviceIdsByInstallSourcesQuery, buildReadDevicesCFQuery, countDevicesCF, countInstallSourcesCF, formatDateCF, readBandwidthUsageCF, readDeviceUsageCF, readDevicesCF, readStatsVersionCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
+import { buildReadBandwidthUsageQuery as buildPluginReadBandwidthUsageQuery, buildReadDevicesCFQuery as buildPluginReadDevicesCFQuery, trackBandwidthUsageCF as trackPluginBandwidthUsageCF } from '../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts'
+import { lintAnalyticsEngineSql } from '../supabase/functions/_backend/utils/analyticsEngineSqlLint.ts'
+import { BANDWIDTH_EVENT_TIME_SQL, buildDeviceIdsByInstallSourcesQuery, buildReadBandwidthUsageQuery, buildReadDevicesCFQuery, countDevicesCF, countInstallSourcesCF, formatDateCF, readBandwidthUsageCF, readDeviceUsageCF, readDevicesCF, readStatsVersionCF, trackBandwidthUsageCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
 import { readDevicesSB, readStatsVersionSB } from '../supabase/functions/_backend/utils/supabase.ts'
 
 const pgMocks = vi.hoisted(() => ({
@@ -348,6 +349,33 @@ describe('countDevicesCF default channel', () => {
 })
 
 describe('readBandwidthUsageCF', () => {
+  it('filters and groups on the event time (double2), falling back to the write time', () => {
+    const query = buildReadBandwidthUsageQuery('com.example.app', '2026-06-01', '2026-07-01')
+    expect(BANDWIDTH_EVENT_TIME_SQL).toBe('toDateTime(if(double2 > 0, toUInt32(double2), toUInt32(toUnixTimestamp(timestamp))))')
+    expect(query).toContain(`formatDateTime(toStartOfInterval(${BANDWIDTH_EVENT_TIME_SQL}, INTERVAL '1' DAY), '%Y-%m-%d') AS date`)
+    expect(query).toContain(`${BANDWIDTH_EVENT_TIME_SQL} >= toDateTime('${formatDateCF('2026-06-01')}')`)
+    expect(query).toContain(`AND ${BANDWIDTH_EVENT_TIME_SQL} < toDateTime('${formatDateCF('2026-07-01')}')`)
+    expect(query).not.toMatch(/WHERE\s+timestamp/)
+    expect(lintAnalyticsEngineSql(query)).toEqual([])
+    // The plugin runtime copy builds the same query.
+    expect(buildPluginReadBandwidthUsageQuery('com.example.app', '2026-06-01', '2026-07-01')).toBe(query)
+  })
+
+  it('stamps request-path points with their write time as double2', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-06-15T10:20:30Z'))
+    try {
+      for (const track of [trackBandwidthUsageCF, trackPluginBandwidthUsageCF]) {
+        const writeDataPoint = vi.fn()
+        track({ env: { BANDWIDTH_USAGE: { writeDataPoint } } } as unknown as Context, 'device-1', 'com.example.app', 42)
+        expect(writeDataPoint).toHaveBeenCalledWith({ blobs: ['device-1', 'request'], doubles: [42, Date.UTC(2026, 5, 15, 10, 20, 30) / 1000], indexes: ['com.example.app'] })
+      }
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('throws strict bandwidth read failures instead of returning empty usage', async () => {
     const fetchMock = vi.fn(async () => {
       throw new Error('analytics unavailable')

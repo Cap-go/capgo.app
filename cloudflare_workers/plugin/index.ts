@@ -1,6 +1,7 @@
 import { readServingPolicy, signServingIngress } from '../../supabase/functions/_backend/plugin_runtime/utils/servingPolicy.ts'
 import type { ExecutionContext, MessageBatch } from '@cloudflare/workers-types'
 import { timingSafeEqual } from 'hono/utils/buffer'
+import type { FilesBandwidthEnv } from '../../supabase/functions/_backend/plugin_runtime/utils/filesBandwidthReplay.ts'
 import type { SnippetEdgeStatsEnv } from '../../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 import { app as channel_self } from '../../supabase/functions/_backend/plugin_runtime/plugins/channel_self.ts'
 import { app as stats } from '../../supabase/functions/_backend/plugin_runtime/plugins/stats.ts'
@@ -9,6 +10,7 @@ import { app as cache_purge_local } from '../../supabase/functions/_backend/plug
 import { app as latency } from '../../supabase/functions/_backend/plugin_runtime/private/latency.ts'
 import { app as plugin_state_prewarm } from '../../supabase/functions/_backend/plugin_runtime/private/plugin_state_prewarm.ts'
 import { app as ok } from '../../supabase/functions/_backend/plugin_runtime/public/ok.ts'
+import { handleFilesBandwidthBatch, isFilesBandwidthQueue } from '../../supabase/functions/_backend/plugin_runtime/utils/filesBandwidthReplay.ts'
 import { BRES, createAllCatch, createHono, quickError, useCors } from '../../supabase/functions/_backend/plugin_runtime/utils/hono.ts'
 import { cloudlog } from '../../supabase/functions/_backend/plugin_runtime/utils/logging.ts'
 import { startPluginStateReadMetrics } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts'
@@ -141,7 +143,13 @@ createAllCatch(app, functionName)
  * in the placed fetch handler instead; without it (local), in process. Batches
  * stay small: one invocation may call at most 32 workers through bindings.
  */
-async function queue(batch: MessageBatch<unknown>, env: SnippetEdgeStatsEnv, ctx: ExecutionContext) {
+async function queue(batch: MessageBatch<unknown>, env: SnippetEdgeStatsEnv & FilesBandwidthEnv, ctx: ExecutionContext) {
+  // File download bandwidth from Logpush (filesBandwidthReplay.ts): Analytics
+  // Engine writes only, no replica read, so it runs here without the relay.
+  if (isFilesBandwidthQueue(batch.queue)) {
+    await handleFilesBandwidthBatch(batch, env)
+    return
+  }
   for (const message of batch.messages) {
     try {
       if (env.PLACED_SELF)

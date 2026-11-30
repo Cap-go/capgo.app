@@ -332,20 +332,22 @@ backfill code, design for this scale:
 
 **Retries must never exceed 5 for any queue or queue-backed delivery path.**
 
-| Layer | Cap | Source of truth |
-| --- | --- | --- |
-| pgmq consumer `read_ct` | **5** | `MAX_QUEUE_READS` in `queue_consumer.ts` |
-| Discord / skip-archive budget | **5** | `getQueueMaxReads()` → always `MAX_QUEUE_READS` |
-| `/queue_health` stuck threshold | **5** | `STUCK_READ_CT_THRESHOLD` |
-| `cleanup_queue_messages` poison delete | **`read_ct > 5`** | SQL cleanup cron |
-| Webhook delivery attempts | **5** | `WEBHOOK_MAX_ATTEMPTS` + `webhook_deliveries.max_attempts` default |
+| Layer                                  | Cap               | Source of truth                                                    |
+| -------------------------------------- | ----------------- | ------------------------------------------------------------------ |
+| pgmq consumer `read_ct`                | **5**             | `MAX_QUEUE_READS` in `queue_consumer.ts`                           |
+| Discord / skip-archive budget          | **5**             | `getQueueMaxReads()` → always `MAX_QUEUE_READS`                    |
+| `/queue_health` stuck threshold        | **5**             | `STUCK_READ_CT_THRESHOLD`                                          |
+| `cleanup_queue_messages` poison delete | **`read_ct > 5`** | SQL cleanup cron                                                   |
+| Webhook delivery attempts              | **5**             | `WEBHOOK_MAX_ATTEMPTS` + `webhook_deliveries.max_attempts` default |
 
 Do **not**:
+
 - Add `VERSION_QUEUE_MAX_READS` (or any other per-queue) above 5
 - Lengthen webhook retry ladders past a few hours / past 5 attempts
 - Treat incomplete multi-pass work as “just raise retries”
 
 Do:
+
 - Size `cron_tasks.batch_size` / intervals so visible backlog drains
 - Re-enqueue unfinished work via sweepers (e.g. deleted-manifest cleanup)
 - Keep `/queue_health` green: no visible `read_ct=0` stale msgs, no `read_ct > 5`
@@ -427,6 +429,17 @@ Capgo relies on two layered caches for plugin endpoints (`/updates`, `/stats`, `
 `.zip` reads on `/files/read`. It must **fail open** on Postgres/Hyperdrive lookup errors
 (treat as not deleted) so transient DB blips do not 404 live bundles that still exist in R2
 or edge cache. Still return deleted when the DB row is deleted or a deleted marker is set.
+
+### File download bandwidth (Logpush)
+
+The Workers cache answers ~99% of `/files/read` requests before the files handler runs, so
+the handler cannot count download bandwidth. The zone's Logpush job counts it instead
+(`plugin_runtime/utils/filesBandwidthReplay.ts`, replayed by the EU plugin worker queues), split
+from the handler by one instant, `FILES_BANDWIDTH_LOGPUSH_FROM`, set to the same value on both
+workers: the handler counts before it, the replay at or after it. Roll back with
+`FILES_BANDWIDTH_LOGPUSH_UNTIL`, never by moving or removing FROM (queued files would drop
+downloads only the replay counted). Never count a download in both places. Setup, cutover and
+rollback: [docs/files-bandwidth-logpush.md](docs/files-bandwidth-logpush.md).
 
 ### Key Frontend Directories
 
@@ -991,18 +1004,28 @@ do not wait for the scanner to catch it later.
 Every form control must have **one** of these associations before shipping:
 
 1. **Visible label + `for`/`id`** — when label text is shown next to the field:
+
    ```vue
-   <label for="field-id" class="label">...</label>
+   <label for="field-id" class="label">
+   ...
+   </label>
+
    <input id="field-id" ...>
    ```
+
 2. **Wrapping `<label>`** — for radios, checkboxes, and toggle rows where the
    label already wraps the control.
 3. **`sr-only` label + matching `id`** — for search/icon-only fields that only
    show a placeholder:
+
    ```vue
-   <label for="search-id" class="sr-only">{{ t('search') }}</label>
+   <label for="search-id" class="sr-only">
+   {{ t('search') }}
+   </label>
+
    <input id="search-id" :aria-label="t('search')" ...>
    ```
+
 4. **`aria-label`** — acceptable alongside (1) or (3); required when the only
    cue is placeholder text.
 
@@ -1011,7 +1034,6 @@ expose accessible names by default. Follow `SearchInput.vue` and `RoleSelect.vue
 
 Also applies to dialog/Teleport content, admin filters, and hidden utility inputs
 (e.g. file pickers): they still need `aria-label` or an associated label.
-
 
 ## Console Data Access
 
@@ -1529,7 +1551,7 @@ repeated here.
   `bun serve:local` points at the default ports, which will not match the
   worktree's Supabase instance.
 - **Backend edge functions:** `bun run supabase:functions:serve` (or `bun
-  backend` to start Supabase + serve). They are served under the worktree API
+backend` to start Supabase + serve). They are served under the worktree API
   URL at `/functions/v1/<name>`; `/functions/v1/ok` returns `{"status":"ok"}`.
 - **Tests need Supabase running and must be wrapped with the worktree env.** The
   `test:*` scripts already wrap with `bun run supabase:with-env --`; for ad-hoc
