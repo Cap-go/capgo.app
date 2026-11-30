@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { getAppStatus, setAppStatus } from '../supabase/functions/_backend/plugin_runtime/utils/appStatus.ts'
-import { getDatabaseURL, getReadReplicaBinding } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
+import { getDatabaseURL, getReadReplicaBinding, missingAppReadSource, queryAppOwnerPostgres, recordMissingAppRead } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
 import { markPluginStateCohort, readsUseEUReplica } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
 import { resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../supabase/functions/_backend/plugin_runtime/utils/replicaFreshness.ts'
 
@@ -87,6 +87,14 @@ describe('plugin state requests read the EU replica', () => {
     expect(getDatabaseURL(afContext({ PLUGIN_STATE: undefined }), true)).toBe('postgresql://af')
   })
 
+  it('keeps reading EU once the regional binding is removed from a region at on', () => {
+    vi.stubEnv('SB_REGION', 'af-south-1')
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    const c = afContext({ HYPERDRIVE_CAPGO_READ_AF: undefined })
+    expect(getDatabaseURL(c, true)).toBe('postgresql://eu')
+    expect(getReadReplicaBinding(c)).toBe('HYPERDRIVE_CAPGO_READ_EU')
+  })
+
   it('leaves the EU region on its own replica', () => {
     vi.stubEnv('SB_REGION', 'eu-west-3')
     vi.stubEnv('PLUGIN_STATE_KV', 'on')
@@ -96,6 +104,7 @@ describe('plugin state requests read the EU replica', () => {
 
 describe('unknown app status cache', () => {
   afterEach(() => {
+    resetReplicationLagMemory()
     vi.unstubAllEnvs()
     vi.unstubAllGlobals()
   })
@@ -105,11 +114,21 @@ describe('unknown app status cache', () => {
     return { control: response?.headers.get('Cache-Control'), tag: response?.headers.get('Cache-Tag') }
   }
 
-  it('keeps an unknown app for the on-prem retry window when an apps INSERT can purge it', async () => {
-    const cache = stubCaches()
+  /** A request that read the database from `source` (set by getDatabaseURL in production). */
+  function readFrom(source: string) {
+    return { ...afContext(), get: (key: string) => key === 'databaseSource' ? source : undefined }
+  }
+
+  function purgeable() {
     vi.stubEnv('UPDATES_EDGE_CACHE', 'on')
     vi.stubEnv('CF_CACHE_PURGE_TOKEN', 'token')
-    const c = afContext()
+  }
+
+  it('keeps an unknown app for the on-prem retry window when this request read it from a fresh replica', async () => {
+    const cache = stubCaches()
+    purgeable()
+    const c = readFrom('HYPERDRIVE_CAPGO_READ_AF')
+    recordMissingAppRead(c, 'com.unknown.app')
     await setAppStatus(c, 'com.unknown.app', 'onprem', true)
     expect(cacheControlOfLastPut(cache)).toEqual({ control: 'public, s-maxage=3600', tag: expect.stringContaining('com.unknown.app') })
     expect((await getAppStatus(c, 'com.unknown.app')).status).toBe('onprem')
@@ -121,36 +140,52 @@ describe('unknown app status cache', () => {
     expect(cacheControlOfLastPut(cache).control).toBe('public, s-maxage=60')
   })
 
-  it('keeps the short TTL when the answer came from a replica measured behind', async () => {
+  it('records a missing app read by the owner query, not a found one', async () => {
+    /** Drizzle select chain answering `rows`. */
+    const drizzleAnswering = (rows: unknown[]) => {
+      const chain: any = { select: () => chain, from: () => chain, where: () => chain, leftJoin: () => chain, limit: () => chain, then: (resolve: (rows: unknown[]) => unknown) => Promise.resolve(resolve(rows)) }
+      return chain
+    }
+    const c = readFrom('HYPERDRIVE_CAPGO_READ_AF')
+    expect(await queryAppOwnerPostgres(c, 'com.unknown.app', drizzleAnswering([]), ['mau'])).toBeNull()
+    expect(missingAppReadSource(c, 'com.unknown.app')).toBe('HYPERDRIVE_CAPGO_READ_AF')
+    expect(missingAppReadSource(readFrom('HYPERDRIVE_CAPGO_READ_AF'), 'com.unknown.app')).toBeNull()
+
+    const found = readFrom('HYPERDRIVE_CAPGO_READ_AF')
+    await queryAppOwnerPostgres(found, 'com.known.app', drizzleAnswering([{ owner_org: 'org-1', plan_valid: true, orgs: { id: 'org-1' } }]), ['mau'])
+    expect(missingAppReadSource(found, 'com.known.app')).toBeNull()
+  })
+
+  it('keeps the short TTL for an answer from a read cache', async () => {
     const cache = stubCaches()
-    vi.stubEnv('UPDATES_EDGE_CACHE', 'on')
-    vi.stubEnv('CF_CACHE_PURGE_TOKEN', 'token')
-    vi.stubEnv('SB_REGION', 'af-south-1')
-    try {
-      // No database read in this request: the home replica (AF) vouches for the answer.
-      setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_AF', { status: 'lagging', max_lag_seconds: 900 })
-      await setAppStatus(afContext(), 'com.new.app', 'onprem', true)
-      expect(cacheControlOfLastPut(cache).control).toBe('public, s-maxage=60')
+    purgeable()
+    // No database read of this app in the request: the cached answer does not say which replica produced it.
+    await setAppStatus(readFrom('HYPERDRIVE_CAPGO_READ_AF'), 'com.unknown.app', 'onprem', true)
+    expect(cacheControlOfLastPut(cache).control).toBe('public, s-maxage=60')
 
-      // The replica this request read is the one that counts.
-      setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_AF', { status: 'ok', max_lag_seconds: 1 })
-      setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_EU', { status: 'lagging', max_lag_seconds: 900 })
-      const readEU = { ...afContext(), get: (key: string) => key === 'databaseSource' ? 'HYPERDRIVE_CAPGO_READ_EU' : undefined }
-      await setAppStatus(readEU, 'com.new.app', 'onprem', true)
-      expect(cacheControlOfLastPut(cache).control).toBe('public, s-maxage=60')
+    // A read of another app does not vouch for this one.
+    const c = readFrom('HYPERDRIVE_CAPGO_READ_AF')
+    recordMissingAppRead(c, 'com.other.app')
+    await setAppStatus(c, 'com.unknown.app', 'onprem', true)
+    expect(cacheControlOfLastPut(cache).control).toBe('public, s-maxage=60')
+  })
 
-      await setAppStatus(afContext(), 'com.new.app', 'onprem', true)
-      expect(cacheControlOfLastPut(cache).control).toBe('public, s-maxage=3600')
-    }
-    finally {
-      resetReplicationLagMemory()
-    }
+  it('keeps the short TTL when the replica it read is measured behind', async () => {
+    const cache = stubCaches()
+    purgeable()
+    setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_EU', { status: 'lagging', max_lag_seconds: 900 })
+    const c = readFrom('HYPERDRIVE_CAPGO_READ_EU')
+    recordMissingAppRead(c, 'com.new.app')
+    await setAppStatus(c, 'com.new.app', 'onprem', true)
+    expect(cacheControlOfLastPut(cache).control).toBe('public, s-maxage=60')
   })
 
   it('keeps the short TTL when nothing could purge the entry', async () => {
     const cache = stubCaches()
     vi.stubEnv('UPDATES_EDGE_CACHE', 'off')
-    await setAppStatus(afContext(), 'com.unknown.app', 'onprem', true)
+    const c = readFrom('HYPERDRIVE_CAPGO_READ_AF')
+    recordMissingAppRead(c, 'com.unknown.app')
+    await setAppStatus(c, 'com.unknown.app', 'onprem', true)
     expect(cacheControlOfLastPut(cache)).toEqual({ control: 'public, s-maxage=60', tag: null })
   })
 })

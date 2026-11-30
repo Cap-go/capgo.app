@@ -162,7 +162,8 @@ worker at `on`, and for the devices inside the share of a partial rollout
 (`readsUseEUReplica` in `pluginStateSwitch.ts`). The database cohort of a
 partial rollout keeps the regional replica, so its latency stays the
 comparison baseline. Once a region is `on`, its plugin worker no longer reads
-its regional replica, which can then be retired; the regional `/latency`
+its regional replica, which can then be retired (the worker keeps reading EU
+after its regional Hyperdrive binding is removed); the regional `/latency`
 probe and replica-lag checks follow the EU replica too. Restricted serving
 policies still choose among their allowed regions. Cached answers are labeled
 with the replica they came from, so their TTL follows the EU replica's lag.
@@ -174,7 +175,8 @@ region goes `on`, check its cold and fallback share: after warm-up it was about
 Apps Capgo does not know (`onprem`) have no KV document, so every request of
 theirs misses KV. Their status stays cached for the on-prem retry window (1 h,
 the time their 429 is already cached publicly) when the entry carries its app
-tag, which an `apps` INSERT purges. Without that, each data center reread the
+tag, which an `apps` INSERT purges, and the request read "no such app" from a
+replica not measured behind (an answer from a read cache keeps 60 s). Without that, each data center reread the
 replica every minute per unknown app, and most `/stats` misses came from them.
 
 Do not infer worldwide latency or release visibility from local workerd.

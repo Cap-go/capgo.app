@@ -403,10 +403,10 @@ function findRegionalReadReplicaRoute(c: Context, dbRegion: string | undefined) 
  * fallbacks leave the regional replica alone; otherwise the region's own.
  */
 function findHomeReadReplicaRoute(c: Context, dbRegion: string | undefined) {
-  const route = findRegionalReadReplicaRoute(c, dbRegion)
-  if (route && route !== EU_READ_REPLICA_ROUTE && c.env[EU_READ_REPLICA_ROUTE.binding] && readsUseEUReplica(c))
+  // Before the regional lookup: a region at `on` keeps working once its own binding is removed.
+  if (c.env[EU_READ_REPLICA_ROUTE.binding] && readsUseEUReplica(c))
     return EU_READ_REPLICA_ROUTE
-  return route
+  return findRegionalReadReplicaRoute(c, dbRegion)
 }
 
 /**
@@ -1533,7 +1533,31 @@ export async function queryAppOwnerPostgres(
     .limit(1)
     .then(data => data[0])
 
+  if (!appOwner)
+    recordMissingAppRead(c, appId)
   return finishAppOwnerRow(c, appId, appOwner)
+}
+
+const missingAppReads = new WeakMap<object, Map<string, string>>()
+
+/**
+ * This request read "no such app" from the database itself (the plan
+ * expression uses CURRENT_DATE, so Hyperdrive never answers it from its
+ * query cache). Remembers the source it read, which decides how long that
+ * answer may be kept (appStatus.ts); an answer from a read cache has none.
+ */
+export function recordMissingAppRead(c: Context, appId: string) {
+  let reads = missingAppReads.get(c.req.raw)
+  if (!reads) {
+    reads = new Map()
+    missingAppReads.set(c.req.raw, reads)
+  }
+  reads.set(appId, getReplicationLagCacheKey(c))
+}
+
+/** Source this request read "no such app" from (recordMissingAppRead), or null. */
+export function missingAppReadSource(c: Context, appId: string) {
+  return missingAppReads.get(c.req.raw)?.get(appId) ?? null
 }
 
 /** A missing owner org keeps the cloud classification from the apps row. */
