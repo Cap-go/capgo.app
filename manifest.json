@@ -9,7 +9,12 @@
         "runId": "46457549078",
         "attempt": 1
       },
-      "pending": null
+      "pending": {
+        "tag": "capgo-22.82.3",
+        "sha": "68b493de9f17508c65b8915af844e6a60825443c",
+        "runId": "46463398325",
+        "attempt": 1
+      }
     },
     "api": {
       "success": {
@@ -18,7 +23,12 @@
         "runId": "46457549078",
         "attempt": 1
       },
-      "pending": null
+      "pending": {
+        "tag": "capgo-22.82.3",
+        "sha": "68b493de9f17508c65b8915af844e6a60825443c",
+        "runId": "46463398325",
+        "attempt": 1
+      }
     },
     "files": {
       "success": {
@@ -27,7 +37,12 @@
         "runId": "46457549078",
         "attempt": 1
       },
-      "pending": null
+      "pending": {
+        "tag": "capgo-22.82.3",
+        "sha": "68b493de9f17508c65b8915af844e6a60825443c",
+        "runId": "46463398325",
+        "attempt": 1
+      }
     },
     "translation": {
       "success": {
@@ -36,7 +51,12 @@
         "runId": "46433082770",
         "attempt": 1
       },
-      "pending": null
+      "pending": {
+        "tag": "capgo-22.82.3",
+        "sha": "68b493de9f17508c65b8915af844e6a60825443c",
+        "runId": "46463398325",
+        "attempt": 1
+      }
     },
     "plugins_eu": {
       "success": {
