@@ -118,7 +118,7 @@ Code: `supabase/functions/_backend/mcp/` (transport, protocol, tools and OAuth) 
 
 ### Signing credentials
 
-The hosted MCP does not upload signing credentials. The user stores them from their project with `npx @capgo/cli@latest build credentials push` (`--mode merge` keeps keys already stored on Capgo). `capgo_get_build_credentials` reports which platforms are configured, never the secrets, and `capgo_delete_build_credentials` removes them after confirmation. Keep signing secrets out of chat and MCP arguments.
+The hosted MCP does not upload signing credentials. The user stores them from their project with `npx @capgo/cli@latest build credentials push <appId> --platform <ios|android>`. The default `--mode replace` removes stored keys absent from the local set; use `--mode merge` to keep them when pushing only some keys. `capgo_get_build_credentials` reports which platforms are configured, never the secrets, and `capgo_delete_build_credentials` removes them after confirmation. Keep signing secrets out of chat and MCP arguments.
 
 ## ChatGPT / Codex plugin
 
