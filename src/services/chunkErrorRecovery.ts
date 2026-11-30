@@ -1,0 +1,139 @@
+// Recovery for lazy chunks that fail to load (stale chunks after a deploy, or a
+// chunk URL the browser has cached broken). One automatic reload per cooldown
+// window; a repeat failure inside the window tells the user how to recover
+// instead of dropping the navigation without a word.
+
+export const CHUNK_RELOAD_TIMESTAMP_KEY = 'capgo_chunk_reload_timestamp'
+export const CHUNK_RELOAD_TOAST_KEY = 'capgo_chunk_reload_toast'
+export const CHUNK_FAILED_TOAST_KEY = 'capgo_chunk_failed_toast'
+export const CHUNK_RELOAD_COOLDOWN_MS = 30_000
+
+type ChunkRecoveryStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+
+export interface ChunkErrorRecoveryDeps {
+  storage: () => ChunkRecoveryStorage
+  now: () => number
+  /** Full page load of the route the user asked for. */
+  assign: (path: string) => void
+  /** Reload of the URL the browser is on. */
+  reload: () => void
+  isDocumentNavigationPending: () => boolean
+  /** False until the app is mounted: a toast cannot render before that. */
+  isAppMounted: () => boolean
+  /** Shown when a chunk fails again right after the automatic reload. */
+  notifyRepeatedFailure: (message: string) => void
+  /**
+   * The page being loaded cannot render (its own route chunk fails). Go back to
+   * a page that loaded, where the stored failure toast is shown after mount.
+   */
+  leaveBrokenPage: () => void
+  warn?: (...args: unknown[]) => void
+}
+
+export interface ChunkErrorRecovery {
+  /** Remember the route being navigated to, so a chunk error can land there. */
+  setPendingNavigationTarget: (path: string | undefined) => void
+  handleChunkError: (message: string, targetPath?: string) => void
+  hasReloadToastPending: () => boolean
+  clearReloadToastPending: () => void
+  /** True once after a page was left because its chunk kept failing; clears the flag. */
+  consumeFailedToastPending: () => boolean
+}
+
+export function createChunkErrorRecovery(deps: ChunkErrorRecoveryDeps): ChunkErrorRecovery {
+  const warn = deps.warn ?? ((...args: unknown[]) => console.warn(...args))
+  let pendingNavigationTarget: string | undefined
+  // One navigation per page lifetime: the error that started it is often
+  // reported again (preload event, then router.onError) while the page unloads.
+  let navigationStarted = false
+
+  function read(key: string): string | null {
+    try {
+      return deps.storage().getItem(key)
+    }
+    catch {
+      return null
+    }
+  }
+
+  function write(key: string, value: string) {
+    try {
+      deps.storage().setItem(key, value)
+    }
+    catch {
+      // Ignore storage access failures and still let the reload happen.
+    }
+  }
+
+  function lastReloadAt(): number | null {
+    const stored = read(CHUNK_RELOAD_TIMESTAMP_KEY)
+    if (!stored)
+      return null
+    const timestamp = Number.parseInt(stored, 10)
+    return Number.isFinite(timestamp) ? timestamp : null
+  }
+
+  function remove(key: string) {
+    try {
+      deps.storage().removeItem(key)
+    }
+    catch {
+      // Ignore storage access failures during cleanup.
+    }
+  }
+
+  // The failed toast flag holds the time the broken page was left, so a flag
+  // left behind (the user went elsewhere) does not surface much later.
+  function failedToastPending(): boolean {
+    const stored = Number.parseInt(read(CHUNK_FAILED_TOAST_KEY) ?? '', 10)
+    return Number.isFinite(stored) && deps.now() - stored < CHUNK_RELOAD_COOLDOWN_MS
+  }
+
+  function handleChunkError(message: string, targetPath?: string) {
+    if (navigationStarted || deps.isDocumentNavigationPending())
+      return
+
+    const target = targetPath || pendingNavigationTarget
+    const previousReload = lastReloadAt()
+    if (previousReload && deps.now() - previousReload < CHUNK_RELOAD_COOLDOWN_MS) {
+      warn('Chunk load error detected again after a recent reload, skipping automatic reload.', message)
+      if (deps.isAppMounted()) {
+        deps.notifyRepeatedFailure(message)
+        return
+      }
+      // Already sent back once in this window: stay rather than loop between pages.
+      if (failedToastPending())
+        return
+      write(CHUNK_FAILED_TOAST_KEY, String(deps.now()))
+      remove(CHUNK_RELOAD_TOAST_KEY)
+      navigationStarted = true
+      deps.leaveBrokenPage()
+      return
+    }
+
+    warn('Chunk load error detected, reloading page...', message)
+    navigationStarted = true
+    write(CHUNK_RELOAD_TIMESTAMP_KEY, String(deps.now()))
+    write(CHUNK_RELOAD_TOAST_KEY, 'true')
+    // A bare reload restores the URL the browser is still on, the page the user
+    // is leaving, and silently throws the navigation away.
+    if (target)
+      deps.assign(target)
+    else
+      deps.reload()
+  }
+
+  return {
+    setPendingNavigationTarget(path) {
+      pendingNavigationTarget = path || undefined
+    },
+    handleChunkError,
+    hasReloadToastPending: () => read(CHUNK_RELOAD_TOAST_KEY) === 'true',
+    clearReloadToastPending: () => remove(CHUNK_RELOAD_TOAST_KEY),
+    consumeFailedToastPending() {
+      const pending = failedToastPending()
+      remove(CHUNK_FAILED_TOAST_KEY)
+      return pending
+    },
+  }
+}

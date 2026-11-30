@@ -1,0 +1,148 @@
+import { describe, expect, it, vi } from 'vitest'
+import {
+  CHUNK_FAILED_TOAST_KEY,
+  CHUNK_RELOAD_COOLDOWN_MS,
+  CHUNK_RELOAD_TIMESTAMP_KEY,
+  CHUNK_RELOAD_TOAST_KEY,
+  createChunkErrorRecovery,
+} from '../src/services/chunkErrorRecovery'
+
+const CHUNK_ERROR = 'Failed to fetch dynamically imported module: https://console.capgo.app/assets/settings-BrJDYl1d.js'
+
+function memoryStorage(initial: Record<string, string> = {}) {
+  const values = new Map(Object.entries(initial))
+  return {
+    values,
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value) },
+    removeItem: (key: string) => { values.delete(key) },
+  }
+}
+
+function setup({ now = 1_000_000, mounted = true, storage = memoryStorage() } = {}) {
+  const deps = {
+    storage: () => storage,
+    now: () => now,
+    assign: vi.fn(),
+    reload: vi.fn(),
+    isDocumentNavigationPending: () => false,
+    isAppMounted: () => mounted,
+    notifyRepeatedFailure: vi.fn(),
+    leaveBrokenPage: vi.fn(),
+    warn: vi.fn(),
+  }
+  return { deps, storage, recovery: createChunkErrorRecovery(deps) }
+}
+
+describe('chunk error recovery', () => {
+  it('reloads into the route being navigated to when the preload error carries no target', () => {
+    const { deps, recovery, storage } = setup()
+    recovery.setPendingNavigationTarget('/settings/account')
+
+    // vite:preloadError only knows the failing chunk, not the route.
+    recovery.handleChunkError(CHUNK_ERROR)
+
+    expect(deps.assign).toHaveBeenCalledWith('/settings/account')
+    expect(deps.reload).not.toHaveBeenCalled()
+    expect(storage.values.get(CHUNK_RELOAD_TIMESTAMP_KEY)).toBe('1000000')
+    expect(storage.values.get(CHUNK_RELOAD_TOAST_KEY)).toBe('true')
+  })
+
+  it('prefers the explicit router target and reloads in place when no navigation is pending', () => {
+    const first = setup()
+    first.recovery.setPendingNavigationTarget('/settings/account')
+    first.recovery.handleChunkError(CHUNK_ERROR, '/settings/organization')
+    expect(first.deps.assign).toHaveBeenCalledWith('/settings/organization')
+
+    const second = setup()
+    second.recovery.setPendingNavigationTarget('/settings/account')
+    second.recovery.setPendingNavigationTarget(undefined)
+    second.recovery.handleChunkError(CHUNK_ERROR)
+    expect(second.deps.assign).not.toHaveBeenCalled()
+    expect(second.deps.reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('starts one navigation per page even when the same failure is reported twice', () => {
+    const { deps, recovery } = setup()
+    recovery.setPendingNavigationTarget('/settings/account')
+
+    recovery.handleChunkError(CHUNK_ERROR)
+    recovery.handleChunkError(CHUNK_ERROR, '/settings/account')
+
+    expect(deps.assign).toHaveBeenCalledTimes(1)
+    expect(deps.notifyRepeatedFailure).not.toHaveBeenCalled()
+  })
+
+  it('tells the user to clear cached files when the chunk fails again inside the cooldown', () => {
+    const now = 2_000_000
+    const storage = memoryStorage({ [CHUNK_RELOAD_TIMESTAMP_KEY]: String(now - 5_000) })
+    const { deps, recovery } = setup({ now, storage })
+    recovery.setPendingNavigationTarget('/settings/account')
+
+    recovery.handleChunkError(CHUNK_ERROR)
+
+    expect(deps.notifyRepeatedFailure).toHaveBeenCalledWith(CHUNK_ERROR)
+    expect(deps.assign).not.toHaveBeenCalled()
+    expect(deps.reload).not.toHaveBeenCalled()
+  })
+
+  it('reloads again once the cooldown has passed', () => {
+    const now = 2_000_000
+    const storage = memoryStorage({ [CHUNK_RELOAD_TIMESTAMP_KEY]: String(now - CHUNK_RELOAD_COOLDOWN_MS - 1) })
+    const { deps, recovery } = setup({ now, storage })
+    recovery.setPendingNavigationTarget('/settings/account')
+
+    recovery.handleChunkError(CHUNK_ERROR)
+
+    expect(deps.assign).toHaveBeenCalledWith('/settings/account')
+    expect(deps.notifyRepeatedFailure).not.toHaveBeenCalled()
+  })
+
+  it('leaves a page that cannot render and shows the toast once on the next mounted page', () => {
+    const now = 3_000_000
+    const storage = memoryStorage({ [CHUNK_RELOAD_TIMESTAMP_KEY]: String(now - 2_000), [CHUNK_RELOAD_TOAST_KEY]: 'true' })
+    const broken = setup({ now, mounted: false, storage })
+
+    broken.recovery.handleChunkError(CHUNK_ERROR, '/settings/account')
+
+    expect(broken.deps.leaveBrokenPage).toHaveBeenCalledTimes(1)
+    expect(broken.deps.notifyRepeatedFailure).not.toHaveBeenCalled()
+    expect(storage.values.has(CHUNK_RELOAD_TOAST_KEY)).toBe(false)
+
+    const next = setup({ now: now + 1_000, storage })
+    expect(next.recovery.consumeFailedToastPending()).toBe(true)
+    expect(next.recovery.consumeFailedToastPending()).toBe(false)
+  })
+
+  it('does not bounce between pages when the page it went back to is broken too', () => {
+    const now = 4_000_000
+    const storage = memoryStorage({ [CHUNK_RELOAD_TIMESTAMP_KEY]: String(now - 2_000), [CHUNK_FAILED_TOAST_KEY]: String(now - 1_000) })
+    const { deps, recovery } = setup({ now, mounted: false, storage })
+
+    recovery.handleChunkError(CHUNK_ERROR)
+
+    expect(deps.leaveBrokenPage).not.toHaveBeenCalled()
+    expect(deps.assign).not.toHaveBeenCalled()
+    expect(deps.reload).not.toHaveBeenCalled()
+  })
+
+  it('ignores a stale failed toast flag left from an earlier session', () => {
+    const now = 5_000_000
+    const storage = memoryStorage({ [CHUNK_FAILED_TOAST_KEY]: String(now - CHUNK_RELOAD_COOLDOWN_MS - 1) })
+    const { recovery } = setup({ now, storage })
+
+    expect(recovery.consumeFailedToastPending()).toBe(false)
+    expect(storage.values.has(CHUNK_FAILED_TOAST_KEY)).toBe(false)
+  })
+
+  it('does nothing while a document navigation is already under way', () => {
+    const { deps, recovery } = setup()
+    const pending = createChunkErrorRecovery({ ...deps, isDocumentNavigationPending: () => true })
+    recovery.setPendingNavigationTarget('/settings/account')
+
+    pending.handleChunkError(CHUNK_ERROR, '/settings/account')
+
+    expect(deps.assign).not.toHaveBeenCalled()
+    expect(deps.reload).not.toHaveBeenCalled()
+  })
+})
