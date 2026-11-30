@@ -5,6 +5,7 @@ import { version as nodeVersion } from 'node:process'
 import { platform, version } from 'node:os'
 import { findInstallCommand, findPackageManagerRunner, findPackageManagerType } from '@capgo/find-package-manager'
 import { confirm, isCancel, log, select, spinner } from '@clack/prompts'
+import { canParse, lessThan, parse } from '@std/semver'
 import pack from '../../package.json'
 import type { IosSimulatorCompatibility } from '../run/ios-compatibility'
 import { trackEvent } from '../analytics/track'
@@ -186,10 +187,23 @@ export function listOutdatedDependencies(
   for (const name of Object.keys(installed)) {
     const have = installed[name]
     const want = latest[name]
-    if (have && want && have !== want)
+    if (have && want && isOlderThanLatest(have, want))
       outdated.push({ name, installed: have, latest: want })
   }
   return outdated
+}
+
+/**
+ * Only a version behind the registry's latest is outdated. A newer one (a
+ * release built before npm approves its staged publish, a prerelease, a local
+ * build) is not. Unparseable versions keep the plain inequality check.
+ */
+function isOlderThanLatest(installed: string, latest: string): boolean {
+  if (installed === latest)
+    return false
+  if (!canParse(installed) || !canParse(latest))
+    return true
+  return lessThan(parse(installed), parse(latest))
 }
 
 export function partitionOutdatedDependencies(outdated: OutdatedDependency[]): {

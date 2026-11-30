@@ -71,6 +71,16 @@ assert.equal(computeDoctorAnalyticsTags(
   { '@capgo/cli': '1.0.0', '@capgo/capacitor-updater': '6.2.0' },
 ).is_outdated, false)
 
+// a version newer than the registry's latest (staged publish not approved yet) is NOT outdated
+assert.deepEqual(listOutdatedDependencies({ '@capgo/cli': '8.114.6' }, { '@capgo/cli': '8.114.5' }), [])
+assert.deepEqual(listOutdatedDependencies({ '@capgo/cli': '8.114.4' }, { '@capgo/cli': '8.114.5' }), [
+  { name: '@capgo/cli', installed: '8.114.4', latest: '8.114.5' },
+])
+// unparseable versions keep the inequality check
+assert.deepEqual(listOutdatedDependencies({ x: 'workspace:*' }, { x: '1.0.0' }), [
+  { name: 'x', installed: 'workspace:*', latest: '1.0.0' },
+])
+
 // mixed outdated vs up-to-date counts
 const mixed = listOutdatedDependencies(
   {
