@@ -127,6 +127,7 @@ describe('unknown app status cache', () => {
   it('keeps an unknown app for the on-prem retry window when this request read it from a fresh replica', async () => {
     const cache = stubCaches()
     purgeable()
+    setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_AF', { status: 'ok', max_lag_seconds: 1 })
     const c = readFrom('HYPERDRIVE_CAPGO_READ_AF')
     recordMissingAppRead(c, 'com.unknown.app')
     await setAppStatus(c, 'com.unknown.app', 'onprem', true)
@@ -181,6 +182,24 @@ describe('unknown app status cache', () => {
     }
   })
 
+  it('keeps the short TTL without a current lag figure in this isolate at the read', async () => {
+    const cache = stubCaches()
+    purgeable()
+    // No figure: fail closed, even if the data center cache holds one (not consulted at the read).
+    const noFigure = readFrom('HYPERDRIVE_CAPGO_READ_AF')
+    recordMissingAppRead(noFigure, 'com.new.app')
+    setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_AF', { status: 'ok', max_lag_seconds: 1 })
+    await setAppStatus(noFigure, 'com.new.app', 'onprem', true)
+    expect(cacheControlOfLastPut(cache).control).toBe('public, s-maxage=60')
+
+    // A failed probe (unknown) does not vouch for the answer either.
+    setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_AF', { status: 'unknown', max_lag_seconds: null })
+    const unknown = readFrom('HYPERDRIVE_CAPGO_READ_AF')
+    recordMissingAppRead(unknown, 'com.new.app')
+    await setAppStatus(unknown, 'com.new.app', 'onprem', true)
+    expect(cacheControlOfLastPut(cache).control).toBe('public, s-maxage=60')
+  })
+
   it('keeps the short TTL for an answer from a read cache', async () => {
     const cache = stubCaches()
     purgeable()
@@ -189,6 +208,7 @@ describe('unknown app status cache', () => {
     expect(cacheControlOfLastPut(cache).control).toBe('public, s-maxage=60')
 
     // A read of another app does not vouch for this one.
+    setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_AF', { status: 'ok', max_lag_seconds: 1 })
     const c = readFrom('HYPERDRIVE_CAPGO_READ_AF')
     recordMissingAppRead(c, 'com.other.app')
     await setAppStatus(c, 'com.unknown.app', 'onprem', true)
@@ -208,6 +228,7 @@ describe('unknown app status cache', () => {
   it('keeps the short TTL when nothing could purge the entry', async () => {
     const cache = stubCaches()
     vi.stubEnv('UPDATES_EDGE_CACHE', 'off')
+    setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_AF', { status: 'ok', max_lag_seconds: 1 })
     const c = readFrom('HYPERDRIVE_CAPGO_READ_AF')
     recordMissingAppRead(c, 'com.unknown.app')
     await setAppStatus(c, 'com.unknown.app', 'onprem', true)

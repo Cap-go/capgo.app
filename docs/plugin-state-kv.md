@@ -176,7 +176,8 @@ Apps Capgo does not know (`onprem`) have no KV document, so every request of
 theirs misses KV. Their status stays cached for the on-prem retry window (1 h,
 the time their 429 is already cached publicly) when the entry carries its app
 tag, which an `apps` INSERT purges, and the request read "no such app" from a
-replica not measured behind (an answer from a read cache keeps 60 s). Without that, each data center reread the
+replica the worker measured current at that read (an answer from a read cache,
+or without a current lag figure, keeps 60 s). Without that, each data center reread the
 replica every minute per unknown app, and most `/stats` misses came from them.
 
 Do not infer worldwide latency or release visibility from local workerd.

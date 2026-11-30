@@ -89,7 +89,7 @@ export function setAppStatus(
       device_data_collection: parseDeviceDataCollection(deviceDataCollection),
     }
     const tags = updatesCacheTags(c, appId)
-    await cacheEntry.helper.putJson(cacheEntry.request, payload, await appStatusTtlSeconds(c, appId, status, tags), { tags })
+    await cacheEntry.helper.putJson(cacheEntry.request, payload, appStatusTtlSeconds(c, appId, status, tags), { tags })
   })())
 }
 
@@ -98,17 +98,18 @@ export function setAppStatus(
  * retry window: its 429 is already cached publicly that long, and an apps
  * INSERT purges the entry through its app tag. Its devices (/stats batches
  * answer 200, so they reach the worker) then stop reading the replica every
- * minute. Only when this request read "no such app" from a replica that is
- * not measured behind: the INSERT's purges stop once replicas should have
- * caught up, so a lagging replica could still miss the new app after the
- * last purge, and an answer from a read cache does not say which replica
- * produced it. Otherwise, or without the tag (edge cache off, nothing would
- * evict the entry), it keeps the short TTL.
+ * minute. Only when this request read "no such app" from a replica this
+ * isolate measured current at that read: the INSERT's purges stop once
+ * replicas should have caught up, so a lagging replica could still miss the
+ * new app after the last purge, and an answer from a read cache does not say
+ * which replica produced it. Otherwise (no or unknown lag figure included),
+ * or without the tag (edge cache off, nothing would evict the entry), it
+ * keeps the short TTL.
  */
-async function appStatusTtlSeconds(c: Context, appId: string, status: AppStatus, tags: string[] | undefined) {
+function appStatusTtlSeconds(c: Context, appId: string, status: AppStatus, tags: string[] | undefined) {
   if (status !== 'onprem' || !tags?.length)
     return APP_STATUS_CACHE_TTL_SECONDS
-  return await missingAppReadFromFreshReplica(c, appId) ? getOnPremiseRetryAfterSeconds(c) : APP_STATUS_CACHE_TTL_SECONDS
+  return missingAppReadFromFreshReplica(c, appId) ? getOnPremiseRetryAfterSeconds(c) : APP_STATUS_CACHE_TTL_SECONDS
 }
 
 export async function deleteAppStatus(c: Context, appId: string) {
