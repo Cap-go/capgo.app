@@ -102,13 +102,8 @@ function subrequests(cache: Cache, fetchMock: ReturnType<typeof vi.fn>) {
 }
 
 function installFetch(workerFetch: (...args: any[]) => unknown) {
-  vi.stubGlobal('fetch', async (input: Request | string, ...args: unknown[]) => {
-    if (input instanceof Request && new URL(input.url).pathname.startsWith('/serving_policy/')) {
-      const appId = decodeURIComponent(new URL(input.url).pathname.split('/').at(-1)!)
-      return Response.json({ f: 1, app_id: appId, generation: '1', policy: { regions: ['EU', 'NA', 'SA', 'OC', 'AS_INDIA', 'AS_JAPAN', 'HK', 'AF', 'ME'], mode: 'route' }, receipt: 'local-test-receipt' })
-    }
-    return workerFetch(input, ...args)
-  })
+  // The snippet makes no serving policy request: every fetch is a worker attempt.
+  vi.stubGlobal('fetch', async (input: Request | string, ...args: unknown[]) => workerFetch(input, ...args))
 }
 
 /** A device id whose KV cohort bucket (share 5000) matches. */

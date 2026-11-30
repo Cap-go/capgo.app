@@ -493,7 +493,8 @@ describe('policy-only publication with payload sync disabled', () => {
         if (!available)
           return { rows: [] }
         available = false
-        return { rows: [{ token: 'fixture-policy-lease', generation: String(++claims), app_id: appId, active_epoch: null }] }
+        claims++
+        return { rows: [{ token: 'fixture-policy-lease', generation: String(claims), app_id: appId, active_epoch: null, attempts: claims }] }
       }
       if (statement.sql.includes('SELECT serving_regions, serving_region_mode FROM public.apps'))
         return { rows: [{ serving_regions: ['NA'], serving_region_mode: 'block' }] }
@@ -512,7 +513,10 @@ describe('policy-only publication with payload sync disabled', () => {
     expect(await (await app.request('/', { method: 'POST' }, env)).json()).toEqual({ claims: 1, apps: 0, failed: 1 })
     available = true // periodic tick recovers the durable job after its cooldown
     expect(await (await app.request('/', { method: 'POST' }, env)).json()).toEqual({ claims: 1, apps: 1, failed: 0 })
-    expect(acknowledgements).toEqual([['fixture-policy-lease', false], ['fixture-policy-lease', true]])
+    // The legacy baseline equals what readers assume for a missing document,
+    // but the reclaimed job (attempt 2, new generation) keeps the purge a lost
+    // first attempt may have owed.
+    expect(acknowledgements).toEqual([['fixture-policy-lease', false, false], ['fixture-policy-lease', true, true]])
     expect(storage.namespace.get).not.toHaveBeenCalled()
     expect(storage.namespace.put).not.toHaveBeenCalled()
     expect(storage.namespace.list).not.toHaveBeenCalled()
@@ -681,11 +685,46 @@ describe('policy publication iteration reservations', () => {
     }
     else {
       expect(result).toEqual({ claims: 1, apps: 1, failed: 0 })
-      expect(acknowledgements).toEqual([['fixture-policy-reservation', true]])
+      // A first restrictive document changes the enforced policy: its caches are purged.
+      expect(acknowledgements).toEqual([['fixture-policy-reservation', true, true]])
       expect(storage.pointers.get).toHaveBeenCalledTimes(6)
       expect(storage.pointers.put).toHaveBeenCalledTimes(5)
       expect(budget.remaining).toBe(0)
     }
+  })
+
+  it.each([
+    [{ attempts: 1, purge_required: false }, false],
+    [{ attempts: 1, purge_required: true }, true],
+    [{ attempts: 2, purge_required: false }, true],
+    [{}, false],
+  ])('settles an unchanged publication of claim %j with purge %s', async (claimFields, purge) => {
+    const storage = publicationProviders()
+    const appId = 'com.example.policy-repaired'
+    // An archived fifth attempt already wrote this exact document before losing its ACK.
+    storage.objects.set('sr1:' + appId, { etag: 'fixture-written', body: JSON.stringify({ f: 1, app_id: appId, generation: '5', policy: { regions: ['EU', 'NA', 'SA', 'OC', 'AS_INDIA', 'AS_JAPAN', 'HK', 'AF', 'ME'], mode: 'route' } }) })
+    const acknowledgements: unknown[][] = []
+    let claimed = false
+    provider.execute.mockImplementation(async (_client: Connection, query: SQL) => {
+      const statement = dialect.sqlToQuery(query)
+      if (statement.sql.includes('public.claim_serving_policy_sync_source(')) {
+        if (claimed)
+          return { rows: [] }
+        claimed = true
+        return { rows: [{ token: 'fixture-policy-repaired', generation: '9', app_id: appId, active_epoch: null, ...claimFields }] }
+      }
+      if (statement.sql.includes('SELECT serving_regions, serving_region_mode FROM public.apps'))
+        return { rows: [{ serving_regions: ['NA'], serving_region_mode: 'block' }] }
+      if (statement.sql.includes('public.ack_serving_policy_sync(')) {
+        acknowledgements.push(statement.params)
+        return { rows: [] }
+      }
+      throw new Error(`unexpected policy query: ${statement.sql}`)
+    })
+    await inContext(async (c) => {
+      await drainServingPolicies(c, await getPgClient(c), storage.pointers, { remaining: 100 }, Date.now() + 10_000, { claims: 0, apps: 0, failed: 0 })
+    })
+    expect(acknowledgements).toEqual([['fixture-policy-repaired', true, purge]])
   })
 
   it('bounds claims for deleted policy rows that use no provider operations', async () => {

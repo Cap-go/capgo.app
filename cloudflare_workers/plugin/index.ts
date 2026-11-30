@@ -1,4 +1,4 @@
-import { readServingPolicy, signServingIngress } from '../../supabase/functions/_backend/plugin_runtime/utils/servingPolicy.ts'
+import { readServingPolicy } from '../../supabase/functions/_backend/plugin_runtime/utils/servingPolicy.ts'
 import type { ExecutionContext, MessageBatch } from '@cloudflare/workers-types'
 import { timingSafeEqual } from 'hono/utils/buffer'
 import type { FilesBandwidthEnv } from '../../supabase/functions/_backend/plugin_runtime/utils/filesBandwidthReplay.ts'
@@ -79,15 +79,16 @@ app.use('*', async (c, next) => {
   })
 })
 
-// Public control metadata only; no app payload/replica/cache access.
+// Public control metadata only; no app payload/replica/cache access. The
+// console status check and the Deno runtime read the published document here;
+// plugin requests never call it (they enforce from their cached copy).
 app.get('/serving_policy/:appId', async (c) => {
   c.header('Cache-Control', 'no-store')
   if (!servingRegionReaderEpoch)
     return c.json({ app_id: c.req.param('appId'), active: false, phase: 'disabled' })
   try {
     const doc = await readServingPolicy(c, c.req.param('appId'))
-    const receipt = c.req.raw.cf?.colo ? await signServingIngress(c, doc.app_id) : undefined
-    return c.json({ ...doc, receipt, active: true, epoch: servingRegionReaderEpoch })
+    return c.json({ ...doc, active: true, epoch: servingRegionReaderEpoch })
   }
   catch {
     return quickError(503, 'serving_policy_unavailable', 'Regional serving policy temporarily unavailable')
