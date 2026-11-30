@@ -150,20 +150,37 @@ describe('chunk error recovery', () => {
 describe('chunk error recovery across navigations and page restores', () => {
   it('keeps the newer target when an older cancelled navigation settles later', () => {
     const { deps, recovery } = setup()
-    recovery.setPendingNavigationTarget('/settings/account')
-    recovery.setPendingNavigationTarget('/settings/organization')
+    const older = { fullPath: '/settings/account' }
+    const newer = { fullPath: '/settings/organization' }
+    recovery.setPendingNavigationTarget(older.fullPath, older)
+    recovery.setPendingNavigationTarget(newer.fullPath, newer)
 
-    // The cancelled /settings/account navigation settles after the newer one started.
-    recovery.clearPendingNavigationTarget('/settings/account')
+    // The cancelled older navigation settles after the newer one started.
+    recovery.clearPendingNavigationTarget(older)
     recovery.handleChunkError(CHUNK_ERROR)
 
     expect(deps.assign).toHaveBeenCalledWith('/settings/organization')
   })
 
+  it('keeps the newer target when both navigations go to the same path', () => {
+    const { deps, recovery } = setup()
+    const older = { fullPath: '/settings/account' }
+    const newer = { fullPath: '/settings/account' }
+    recovery.setPendingNavigationTarget(older.fullPath, older)
+    recovery.setPendingNavigationTarget(newer.fullPath, newer)
+
+    recovery.clearPendingNavigationTarget(older)
+    recovery.handleChunkError(CHUNK_ERROR)
+
+    expect(deps.assign).toHaveBeenCalledWith('/settings/account')
+    expect(deps.reload).not.toHaveBeenCalled()
+  })
+
   it('clears the target once its own navigation settles', () => {
     const { deps, recovery } = setup()
-    recovery.setPendingNavigationTarget('/settings/account')
-    recovery.clearPendingNavigationTarget('/settings/account')
+    const navigation = { fullPath: '/settings/account' }
+    recovery.setPendingNavigationTarget(navigation.fullPath, navigation)
+    recovery.clearPendingNavigationTarget(navigation)
 
     recovery.handleChunkError(CHUNK_ERROR)
 
@@ -195,5 +212,16 @@ describe('chunk error recovery across navigations and page restores', () => {
     recovery.resetAfterPageRestore()
     recovery.handleChunkError(CHUNK_ERROR)
     expect(deps.notifyRepeatedFailure).toHaveBeenCalledWith(CHUNK_ERROR)
+  })
+
+  it('drops the target of the navigation left behind when the page is restored', () => {
+    const { deps, recovery } = setup()
+    recovery.setPendingNavigationTarget('/settings/account', { fullPath: '/settings/account' })
+
+    recovery.resetAfterPageRestore()
+    recovery.handleChunkError(CHUNK_ERROR)
+
+    expect(deps.assign).not.toHaveBeenCalled()
+    expect(deps.reload).toHaveBeenCalledTimes(1)
   })
 })

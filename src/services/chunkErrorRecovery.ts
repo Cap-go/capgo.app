@@ -31,10 +31,13 @@ export interface ChunkErrorRecoveryDeps {
 }
 
 export interface ChunkErrorRecovery {
-  /** Remember the route being navigated to, so a chunk error can land there. */
-  setPendingNavigationTarget: (path: string | undefined) => void
+  /**
+   * Remember the route being navigated to, so a chunk error can land there.
+   * `owner` identifies the navigation (the router passes its `to` object).
+   */
+  setPendingNavigationTarget: (path: string | undefined, owner?: object) => void
   /** Forget the target once its navigation settled, unless a newer navigation replaced it. */
-  clearPendingNavigationTarget: (path: string) => void
+  clearPendingNavigationTarget: (owner: object) => void
   /**
    * The browser restored this document from the back/forward cache: the
    * navigation it started earlier is gone, so recovery may run again.
@@ -50,6 +53,8 @@ export interface ChunkErrorRecovery {
 export function createChunkErrorRecovery(deps: ChunkErrorRecoveryDeps): ChunkErrorRecovery {
   const warn = deps.warn ?? ((...args: unknown[]) => console.warn(...args))
   let pendingNavigationTarget: string | undefined
+  // Compared by identity: two navigations to the same path are still distinct.
+  let pendingNavigationOwner: object | undefined
   // One navigation per page lifetime: the error that started it is often
   // reported again (preload event, then router.onError) while the page unloads.
   let navigationStarted = false
@@ -131,15 +136,21 @@ export function createChunkErrorRecovery(deps: ChunkErrorRecoveryDeps): ChunkErr
   }
 
   return {
-    setPendingNavigationTarget(path) {
+    setPendingNavigationTarget(path, owner) {
       pendingNavigationTarget = path || undefined
+      pendingNavigationOwner = pendingNavigationTarget ? owner : undefined
     },
-    clearPendingNavigationTarget(path) {
-      if (pendingNavigationTarget === path)
-        pendingNavigationTarget = undefined
+    clearPendingNavigationTarget(owner) {
+      if (pendingNavigationOwner !== owner)
+        return
+      pendingNavigationTarget = undefined
+      pendingNavigationOwner = undefined
     },
     resetAfterPageRestore() {
       navigationStarted = false
+      // The navigation that recorded it was left behind with the page.
+      pendingNavigationTarget = undefined
+      pendingNavigationOwner = undefined
     },
     handleChunkError,
     hasReloadToastPending: () => read(CHUNK_RELOAD_TOAST_KEY) === 'true',

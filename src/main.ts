@@ -256,10 +256,10 @@ router.onError((error, to) => {
     handleChunkError(message, to?.fullPath)
 })
 
-// A cancelled navigation can settle after a newer one recorded its target; only
-// clear the target this navigation set.
+// A cancelled navigation can settle after a newer one recorded its target, even
+// one to the same path; only clear the target this navigation (same `to`) set.
 router.afterEach((to) => {
-  chunkErrorRecovery.clearPendingNavigationTarget(to.fullPath)
+  chunkErrorRecovery.clearPendingNavigationTarget(to)
 })
 
 // vue-router only fetches lazy route chunks after every beforeEach guard resolved, and the auth
@@ -268,7 +268,7 @@ router.afterEach((to) => {
 router.beforeEach((to) => {
   // A chunk error raised while this navigation loads its route reloads into it,
   // not back into the page the user is leaving.
-  chunkErrorRecovery.setPendingNavigationTarget(to.fullPath)
+  chunkErrorRecovery.setPendingNavigationTarget(to.fullPath, to)
   prefetchSsoEnforcement(to.path)
   for (const record of to.matched) {
     for (const component of Object.values(record.components ?? {})) {
