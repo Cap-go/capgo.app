@@ -812,7 +812,7 @@ function runOptions(input: PlanInput, platforms: readonly Platform[], appId: str
       title: 'Capgo cloud iOS simulator',
       platforms: ['ios'],
       available: 'yes',
-      requirements: ['A successful Capgo iOS build of this app (signing credentials saved with npx @capgo/cli@latest build init and stored on Capgo with npx @capgo/cli@latest build credentials push <appId> --platform ios).'],
+      requirements: [`A successful Capgo iOS build of this app (signing credentials saved with npx @capgo/cli@latest build init and stored on Capgo with npx @capgo/cli@latest build credentials push ${appId} --platform ios).`],
       steps: [
         'capgo_start_simulator with platform ios and build_job_id of the successful build; check install_error in the result.',
         `capgo_simulator_command open with bundle_id ${appId}, then screenshot after every tap to decide the next action.`,
