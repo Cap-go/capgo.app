@@ -20,6 +20,7 @@ import { getClaimsFromJWT, middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { authPrincipal, queryJson, servicePrincipal, withRlsTransaction } from '../utils/pg_rls.ts'
+import { refreshPlanStatusAfterCreditGrant } from '../utils/plans.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { createOneTimeCheckout, getBillingAccountForCustomer, getCreditCheckoutDetails, getOneTimePriceId, getStripe, isStripeEmulatorEnabled, planProductIdOrFilter, resolvePlanCreditProductId } from '../utils/stripe.ts'
 import { getEnv } from '../utils/utils.ts'
@@ -739,6 +740,9 @@ async function completeTopUp(c: AppContext, db: CallerDb, body: CompleteTopUpReq
 
     throw simpleError('top_up_failed', 'Failed to top up credits', { rpcError: rpcErrorInfo }, rpcError)
   }
+
+  // Unblock the org now: the checkout return page should not wait for the stats cron.
+  await refreshPlanStatusAfterCreditGrant(c, body.orgId)
 
   return c.json({ grant })
 }

@@ -445,12 +445,13 @@ export async function saveAutoTopUpSettings(
   return await getAutoTopUpSettings(c, orgId)
 }
 
-export async function maybeAutoTopUpCredits(c: Context, orgId: string): Promise<void> {
+/** Returns true when credits were granted, so the caller can re-apply them to the overage. */
+export async function maybeAutoTopUpCredits(c: Context, orgId: string): Promise<boolean> {
   const org = await adminMaybeSingle<{ customer_id: string | null }>(c, 'SELECT customer_id FROM public.orgs WHERE id = $1 LIMIT 2', [orgId])
     .catch(() => null)
 
   if (!org?.customer_id)
-    return
+    return false
 
   // DB-only lookups here; the Stripe price lookup waits until the claim succeeds.
   let billingAccount: BillingAccount
@@ -458,12 +459,12 @@ export async function maybeAutoTopUpCredits(c: Context, orgId: string): Promise<
   try {
     billingAccount = await getBillingAccountForCustomer(c, org.customer_id)
     if (!isStripeConfiguredForAccount(c, billingAccount))
-      return
+      return false
     productId = await getCreditProductIdForCustomer(c, org.customer_id, billingAccount)
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'credit_auto_top_up_product_lookup_failed', orgId, error })
-    return
+    return false
   }
 
   let claim: { claimed: boolean | null, auto_top_up_threshold: number | null, customer_id: string | null } | null
@@ -472,27 +473,28 @@ export async function maybeAutoTopUpCredits(c: Context, orgId: string): Promise<
   }
   catch (claimError) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'credit_auto_top_up_claim_failed', orgId, error: claimError })
-    return
+    return false
   }
 
   if (!claim?.claimed || !claim.customer_id)
-    return
+    return false
 
   const quantity = Math.floor(Number(claim.auto_top_up_threshold ?? 0))
   if (quantity < MIN_AUTO_TOP_UP_THRESHOLD)
-    return
+    return false
 
   const priceId = await getOneTimePriceId(c, productId, billingAccount)
   if (!priceId) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'credit_auto_top_up_missing_price', orgId, productId })
-    return
+    return false
   }
 
   const paymentIntentId = await chargeOffSessionCredits(c, orgId, claim.customer_id, quantity, billingAccount, productId, priceId)
   if (!paymentIntentId)
-    return
+    return false
 
   await grantCreditsFromAutoTopUpPayment(c, orgId, quantity, paymentIntentId)
+  return true
 }
 
 export async function handleAutoTopUpPaymentIntent(c: Context, event: Stripe.Event, orgId: string): Promise<boolean> {
