@@ -48,10 +48,10 @@ simulate every inbox provider or guarantee inbox placement.
 
 ### Before
 
-![Previous desktop report](https://raw.githubusercontent.com/Cap-go/capgo.app/123a61eee50f0b66acd40eda7dcfad7e3a97c109/docs/pr-screenshots/deploy-report-24h-before-desktop.png)
+![Previous desktop report](https://raw.githubusercontent.com/Cap-go/pr-screenshots/5f7b16cbb01f7a8087ba14cbebb98474c2003444/capgo.app/4132/deploy-report-24h-before-desktop.png)
 
 ### After
 
-![Failure context on desktop](https://raw.githubusercontent.com/Cap-go/capgo.app/123a61eee50f0b66acd40eda7dcfad7e3a97c109/docs/pr-screenshots/deploy-report-24h-desktop.png)
+![Failure context on desktop](https://raw.githubusercontent.com/Cap-go/pr-screenshots/5f7b16cbb01f7a8087ba14cbebb98474c2003444/capgo.app/4132/deploy-report-24h-desktop.png)
 
-![Failure context on mobile](https://raw.githubusercontent.com/Cap-go/capgo.app/123a61eee50f0b66acd40eda7dcfad7e3a97c109/docs/pr-screenshots/deploy-report-24h-mobile.png)
+![Failure context on mobile](https://raw.githubusercontent.com/Cap-go/pr-screenshots/5f7b16cbb01f7a8087ba14cbebb98474c2003444/capgo.app/4132/deploy-report-24h-mobile.png)

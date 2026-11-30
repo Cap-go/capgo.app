@@ -83,10 +83,10 @@ produced by the same renderer as the billing download.
 
 | Before: Stripe | After: Capgo |
 | --- | --- |
-| ![Stripe invoice with fictional data](https://raw.githubusercontent.com/Cap-go/capgo.app/123a61eee50f0b66acd40eda7dcfad7e3a97c109/docs/pr-screenshots/owned-invoices/before.png) | ![Capgo invoice with fictional data](https://raw.githubusercontent.com/Cap-go/capgo.app/123a61eee50f0b66acd40eda7dcfad7e3a97c109/docs/pr-screenshots/owned-invoices/after.png) |
+| ![Stripe invoice with fictional data](https://raw.githubusercontent.com/Cap-go/pr-screenshots/5f7b16cbb01f7a8087ba14cbebb98474c2003444/capgo.app/4161/owned-invoices/before.png) | ![Capgo invoice with fictional data](https://raw.githubusercontent.com/Cap-go/pr-screenshots/5f7b16cbb01f7a8087ba14cbebb98474c2003444/capgo.app/4161/owned-invoices/after.png) |
 
-[Before PDF](https://raw.githubusercontent.com/Cap-go/capgo.app/123a61eee50f0b66acd40eda7dcfad7e3a97c109/docs/pr-screenshots/owned-invoices/before.pdf) ·
-[After PDF](https://raw.githubusercontent.com/Cap-go/capgo.app/123a61eee50f0b66acd40eda7dcfad7e3a97c109/docs/pr-screenshots/owned-invoices/after.pdf)
+[Before PDF](https://raw.githubusercontent.com/Cap-go/pr-screenshots/5f7b16cbb01f7a8087ba14cbebb98474c2003444/capgo.app/4161/owned-invoices/before.pdf) ·
+[After PDF](https://raw.githubusercontent.com/Cap-go/pr-screenshots/5f7b16cbb01f7a8087ba14cbebb98474c2003444/capgo.app/4161/owned-invoices/after.pdf)
 
 Regenerate the after PDF with `bun scripts/generate-invoice-example.ts`.
 

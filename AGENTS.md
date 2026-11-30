@@ -121,9 +121,9 @@ CLI identity path (`get_user_id(text)` with a valid API key must keep working).
 - `bun test:cloudflare:backend` - Run backend tests against Cloudflare Workers
 - `bun test:cloudflare:updates` - Run update tests against Cloudflare Workers
 - `./scripts/start-cloudflare-workers.sh` - Start local Cloudflare Workers for
-  testing. With `LOCAL_QUEUE_DISPATCHER=true` (what `bun backend` sets) it also
-  runs `scripts/local-queue-dispatcher.ts`: queue wakeups go to the outbox and
-  the local `QueueDispatcher` instead of pg_net, and stopping it puts pg_net back
+  testing. It also runs `scripts/local-queue-dispatcher.ts` (skip it with
+  `LOCAL_QUEUE_DISPATCHER=false`), which starts the local `QueueDispatcher`:
+  without it nothing drains the queue wakeup outbox
 
 Note: Prefer Tinbase (`bun test:db` / `tests/tinbase-db-tests.txt`) for
 data/auth-only coverage so Docker/Cloudflare shards stay small and can
@@ -289,28 +289,23 @@ backfill code, design for this scale:
   do not burn queue reads as a fake progress budget. `/queue_health` treats
   `read_ct > 5` as unhealthy (`stuck_high_read_ct`); `cleanup_queue_messages`
   deletes those poison rows.
-- **Queue wakeups (pg_net vs Durable Object):** pgmq stays the queue
-  everywhere. `process_function_queue` and `wake_updates_cache_purge` send
-  their HTTP wakeups through `public.http_dispatch_post`: by default (self-host,
-  quiesced CI jobs) that is `net.http_post`. Targets listed in
-  `public.http_dispatch_targets` (a queue name, or `*`) go to the unlogged
-  `public.http_dispatch_outbox` instead, which the `QueueDispatcher` Durable
-  Object (`cloudflare_workers/api/queue_dispatcher.ts`) claims every second via
-  `POST /triggers/http_dispatch/claim` and sends. Prod routes `*` (pg_net was
-  dropped in `20261125134644_drop_pg_net` and restored for self-hosters in
-  `20261130151526_restore_pg_net`; removing it again is a breaking change for
-  self-hosted Supabase-only installs, so it needs a major version). Locally
-  `bun backend` does the same through `scripts/local-queue-dispatcher.ts`
-  (it sets `db_url` to the host Supabase URL while it runs). Roll a target
-  back by deleting its row; while `*` is routed, delete `*` and list the
-  targets that should stay on the outbox instead. The dispatcher only sends to origins in
+- **Queue wakeups (Durable Object, no pg_net):** pgmq stays the queue
+  everywhere. `process_function_queue`, `wake_updates_cache_purge` and the
+  other wakers call `public.http_dispatch_post`, which writes to the unlogged
+  `public.http_dispatch_outbox`. The `QueueDispatcher` Durable Object
+  (`cloudflare_workers/api/queue_dispatcher.ts`) claims it every second via
+  `POST /triggers/http_dispatch/claim` and sends the calls, so every install
+  (prod, self-host, local, CI) needs the API worker. The pg_net extension was
+  dropped in `20261125134644_drop_pg_net`; do not add it back. Locally and in
+  CI, `scripts/start-cloudflare-workers.sh` starts the dispatcher and points
+  `db_url` at the host Supabase URL. The dispatcher only sends to origins in
   `SUPABASE_URL` / `HTTP_DISPATCH_ALLOWED_ORIGINS`.
 - Do not assume a `202` HTTP response means queue work finished. If the handler
   uses background work, prove the work can finish inside the runtime limits and
   that successful queue messages are deleted before visibility timeout expires.
 - For high-volume internal queue dispatch, avoid routing through unstable or
   low-timeout paths. Use the production Cloudflare path when that is the runtime
-  intended to handle the traffic, and make database `pg_net` timeouts match the
+  intended to handle the traffic, and make the outbox `timeout_ms` match the
   real batch duration.
 - For data repair scripts, use indexed pagination over the owning table's key
   path, keep DB writes batched, make work resumable, and write failed records to
@@ -337,22 +332,20 @@ backfill code, design for this scale:
 
 **Retries must never exceed 5 for any queue or queue-backed delivery path.**
 
-| Layer                                  | Cap               | Source of truth                                                    |
-| -------------------------------------- | ----------------- | ------------------------------------------------------------------ |
-| pgmq consumer `read_ct`                | **5**             | `MAX_QUEUE_READS` in `queue_consumer.ts`                           |
-| Discord / skip-archive budget          | **5**             | `getQueueMaxReads()` → always `MAX_QUEUE_READS`                    |
-| `/queue_health` stuck threshold        | **5**             | `STUCK_READ_CT_THRESHOLD`                                          |
-| `cleanup_queue_messages` poison delete | **`read_ct > 5`** | SQL cleanup cron                                                   |
-| Webhook delivery attempts              | **5**             | `WEBHOOK_MAX_ATTEMPTS` + `webhook_deliveries.max_attempts` default |
+| Layer | Cap | Source of truth |
+| --- | --- | --- |
+| pgmq consumer `read_ct` | **5** | `MAX_QUEUE_READS` in `queue_consumer.ts` |
+| Discord / skip-archive budget | **5** | `getQueueMaxReads()` → always `MAX_QUEUE_READS` |
+| `/queue_health` stuck threshold | **5** | `STUCK_READ_CT_THRESHOLD` |
+| `cleanup_queue_messages` poison delete | **`read_ct > 5`** | SQL cleanup cron |
+| Webhook delivery attempts | **5** | `WEBHOOK_MAX_ATTEMPTS` + `webhook_deliveries.max_attempts` default |
 
 Do **not**:
-
 - Add `VERSION_QUEUE_MAX_READS` (or any other per-queue) above 5
 - Lengthen webhook retry ladders past a few hours / past 5 attempts
 - Treat incomplete multi-pass work as “just raise retries”
 
 Do:
-
 - Size `cron_tasks.batch_size` / intervals so visible backlog drains
 - Re-enqueue unfinished work via sweepers (e.g. deleted-manifest cleanup)
 - Keep `/queue_health` green: no visible `read_ct=0` stale msgs, no `read_ct > 5`
@@ -434,17 +427,6 @@ Capgo relies on two layered caches for plugin endpoints (`/updates`, `/stats`, `
 `.zip` reads on `/files/read`. It must **fail open** on Postgres/Hyperdrive lookup errors
 (treat as not deleted) so transient DB blips do not 404 live bundles that still exist in R2
 or edge cache. Still return deleted when the DB row is deleted or a deleted marker is set.
-
-### File download bandwidth (Logpush)
-
-The Workers cache answers ~99% of `/files/read` requests before the files handler runs, so
-the handler cannot count download bandwidth. The zone's Logpush job counts it instead
-(`plugin_runtime/utils/filesBandwidthReplay.ts`, replayed by the EU plugin worker queues), split
-from the handler by one instant, `FILES_BANDWIDTH_LOGPUSH_FROM`, set to the same value on both
-workers: the handler counts before it, the replay at or after it. Roll back with
-`FILES_BANDWIDTH_LOGPUSH_UNTIL`, never by moving or removing FROM (queued files would drop
-downloads only the replay counted). Never count a download in both places. Setup, cutover and
-rollback: [docs/files-bandwidth-logpush.md](docs/files-bandwidth-logpush.md).
 
 ### Key Frontend Directories
 
@@ -1009,28 +991,18 @@ do not wait for the scanner to catch it later.
 Every form control must have **one** of these associations before shipping:
 
 1. **Visible label + `for`/`id`** — when label text is shown next to the field:
-
    ```vue
-   <label for="field-id" class="label">
-   ...
-   </label>
-
+   <label for="field-id" class="label">...</label>
    <input id="field-id" ...>
    ```
-
 2. **Wrapping `<label>`** — for radios, checkboxes, and toggle rows where the
    label already wraps the control.
 3. **`sr-only` label + matching `id`** — for search/icon-only fields that only
    show a placeholder:
-
    ```vue
-   <label for="search-id" class="sr-only">
-   {{ t('search') }}
-   </label>
-
+   <label for="search-id" class="sr-only">{{ t('search') }}</label>
    <input id="search-id" :aria-label="t('search')" ...>
    ```
-
 4. **`aria-label`** — acceptable alongside (1) or (3); required when the only
    cue is placeholder text.
 
@@ -1039,6 +1011,7 @@ expose accessible names by default. Follow `SearchInput.vue` and `RoleSelect.vue
 
 Also applies to dialog/Teleport content, admin filters, and hidden utility inputs
 (e.g. file pickers): they still need `aria-label` or an associated label.
+
 
 ## Console Data Access
 
@@ -1119,25 +1092,39 @@ it returns is serialized twice. Keep each one bounded and cheap:
 
 ### PR screenshot files (HARD RULE)
 
-Commit every pull-request screenshot and demo video in this directory only:
+Never commit pull-request screenshots or demo videos to this repository. Store
+them in [Cap-go/pr-screenshots](https://github.com/Cap-go/pr-screenshots), in the
+folder named after the pull request that shows them:
 
-`docs/pr-screenshots/<feature-slug>/<file>`
+`capgo.app/<pr-number>/<file>`
 
-Example file: `docs/pr-screenshots/billing-currency/checkout-limit.png`
+Example file: `capgo.app/4213/cancel-founder-after.png` belongs to
+[#4213](https://github.com/Cap-go/capgo.app/pull/4213). The folder name is how
+you find the pull request that uses a file.
 
-In the pull request description, embed that file with the commit SHA that added it:
+1. Open the pull request first (a draft is fine) so it has a number.
+2. Capture files locally in `.context/pr-screenshots/` (gitignored). The
+   Playwright screenshot specs write there when `CAPGO_PR_SCREENSHOTS=1`.
+3. Upload them in one commit:
 
-`https://raw.githubusercontent.com/Cap-go/capgo.app/<commit-sha>/docs/pr-screenshots/<feature-slug>/<file>`
+   ```sh
+   bun scripts/upload-pr-screenshots.ts <pr-number> .context/pr-screenshots/before.png .context/pr-screenshots/after.png
+   ```
+
+4. Paste the Markdown the script prints into the pull request description. It
+   embeds each file by the upload commit SHA:
+
+   `https://raw.githubusercontent.com/Cap-go/pr-screenshots/<commit-sha>/capgo.app/<pr-number>/<file>`
 
 Use the commit SHA, not `main`. A SHA link keeps loading after later moves.
+Cap-go/pr-screenshots is public: use fictional data only, and never delete or
+overwrite a file a pull request embeds. Files that used to live in
+`docs/pr-screenshots/` are listed with their pull requests in
+[`capgo.app/INDEX.md`](https://github.com/Cap-go/pr-screenshots/blob/main/capgo.app/INDEX.md).
 
-Then remove the files from the branch before merge (`git rm -r docs/pr-screenshots/<feature-slug>`, commit, push).
-Screenshots must never reach `main`: every merged file stays in every clone forever.
-The SHA link keeps working after the merge, because GitHub keeps every pull request commit.
-The `Repository weight` check fails while the PR still adds files there, or adds a media file over 1 MiB outside `fastlane/`.
+Do not create a screenshot directory in this repository. These paths are forbidden:
 
-Do not create another screenshot directory. These paths are forbidden:
-
+- `docs/pr-screenshots/`
 - `pr-assets/`
 - `docs/pr-assets/`
 - `docs/screenshots/`
@@ -1149,7 +1136,15 @@ Do not create another screenshot directory. These paths are forbidden:
 - `assets/pr-previews/`
 - `artifacts/pr/`
 
-App Store captures stay in `fastlane/screenshots/`. Local visual-diff captures stay in `.context/visual-diff/` and are not committed.
+App Store and Google Play images live in [Cap-go/capgo-store-assets](https://github.com/Cap-go/capgo-store-assets),
+linked as the git submodule `fastlane/store-assets` (not downloaded by a normal clone).
+Fetch it with `git submodule update --init --depth 1 fastlane/store-assets`, commit
+image changes in that repository, then commit the new submodule pointer here.
+Local visual-diff captures stay in `.context/visual-diff/` and are not committed.
+
+The `Repository weight` check fails when a pull request adds a file under a forbidden
+screenshot path above, or a media or archive file over 1 MiB anywhere. Every file
+merged into `main` stays in every clone forever.
 
 ### Visual diff for UI changes
 
@@ -1298,7 +1293,7 @@ A severe bug, a regression, or angry users while production is still up is not t
 
 #### 2. Mark **Ready for review** when the change is complete
 
-The PR description has the required sections below (with `(AI generated)` where applicable). UX/UI changes include a screenshot in the pull request description. Commit the file at `docs/pr-screenshots/<feature-slug>/<file>`, embed `https://raw.githubusercontent.com/Cap-go/capgo.app/<commit-sha>/docs/pr-screenshots/<feature-slug>/<file>`, then remove the file from the branch before merge. Without that image, the review fails with `missing screenshot for review` (see visual-diff rules).
+The PR description has the required sections below (with `(AI generated)` where applicable). UX/UI changes include a screenshot in the pull request description. Upload the file with `bun scripts/upload-pr-screenshots.ts <pr-number> <file>` and embed the printed `https://raw.githubusercontent.com/Cap-go/pr-screenshots/<commit-sha>/capgo.app/<pr-number>/<file>` URL (see PR screenshot files). Without that image, the review fails with `missing screenshot for review` (see visual-diff rules).
 
 For deployed code, mark Ready only after every CI/CD check is green.
 
@@ -1561,7 +1556,7 @@ repeated here.
   `bun serve:local` points at the default ports, which will not match the
   worktree's Supabase instance.
 - **Backend edge functions:** `bun run supabase:functions:serve` (or `bun
-backend` to start Supabase + serve). They are served under the worktree API
+  backend` to start Supabase + serve). They are served under the worktree API
   URL at `/functions/v1/<name>`; `/functions/v1/ok` returns `{"status":"ok"}`.
 - **Tests need Supabase running and must be wrapped with the worktree env.** The
   `test:*` scripts already wrap with `bun run supabase:with-env --`; for ad-hoc
