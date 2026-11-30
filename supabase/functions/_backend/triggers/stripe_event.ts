@@ -37,7 +37,7 @@ import { syncBillingProfile } from '../utils/stripe_billing_profile_sync.ts'
 import { buildTransferInvoiceFooter, getStripeCustomerEmailFromEvent, getTransferInvoiceFooterUpdate, isTransferInvoice, normalizeBillingEmail, shouldStampTransferInvoiceFooter, TRANSFER_INVOICE_FOOTER, TRANSFER_INVOICE_FOOTER_MAX_LENGTH } from '../utils/stripe_event.ts'
 import type { TrialPlanFirstInvoiceState } from '../utils/stripe_trial_plan.ts'
 import { cancelTrialPlanScheduleForSubscription, isTrialPlanFirstInvoiceUnpaid, isTrialPlanSubscription, settleTrialPlanFirstInvoice } from '../utils/stripe_trial_plan.ts'
-import { checkPlanStatusOnly } from '../utils/plans.ts'
+import { checkPlanStatusOnly, refreshPlanStatusAfterCreditGrant } from '../utils/plans.ts'
 import { customerToSegmentOrg } from '../utils/supabase.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
 import { trackUsChargeRefunded, trackUsChargeSucceeded } from '../utils/us_revenue_tracking.ts'
@@ -1356,6 +1356,7 @@ async function handleCheckoutSessionCompleted(
     sessionId,
     grantId: grant?.grant_id ?? null,
   })
+  await refreshPlanStatusAfterCreditGrant(c, org.id)
 
   return c.json(BRES)
 }
@@ -2054,7 +2055,8 @@ async function handlePaymentIntentStripeEvent(
   stripeEvent: Stripe.Event,
   org: Org,
 ) {
-  await handleAutoTopUpPaymentIntent(c, stripeEvent, org.id)
+  if (await handleAutoTopUpPaymentIntent(c, stripeEvent, org.id))
+    await refreshPlanStatusAfterCreditGrant(c, org.id)
   return c.json(BRES)
 }
 
@@ -2163,8 +2165,10 @@ async function handleInvoiceStripeEvent(
   stripeData: StripeData,
   customer: StripeInfoRow,
 ) {
-  if (await handleAutoTopUpInvoicePaid(c, stripeEvent, org.id))
+  if (await handleAutoTopUpInvoicePaid(c, stripeEvent, org.id)) {
+    await refreshPlanStatusAfterCreditGrant(c, org.id)
     return c.json(BRES)
+  }
   await recoverOpenAIFirstPaymentFromInvoice(c, org, stripeEvent, customer)
   if (stripeEvent.type === 'invoice.paid' || stripeEvent.type === 'invoice.payment_succeeded') {
     const response = await invoicePaid(c, org, stripeEvent, stripeData, customer)
