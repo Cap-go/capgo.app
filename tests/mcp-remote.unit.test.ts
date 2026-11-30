@@ -187,12 +187,8 @@ describe('hosted MCP protocol', () => {
       openWorldHint: false,
       idempotentHint: true,
     })
-    expect(byName.get('capgo_prepare_build_credentials_upload')?.annotations).toMatchObject({
-      readOnlyHint: false,
-      destructiveHint: true,
-      openWorldHint: false,
-      idempotentHint: false,
-    })
+    // Credential uploads stay in the CLI until agents get a remote shell.
+    expect(byName.has('capgo_prepare_build_credentials_upload')).toBe(false)
   })
 
   it.concurrent('polls build status in-process without HTTP persist', async () => {
