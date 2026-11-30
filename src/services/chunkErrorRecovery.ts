@@ -33,6 +33,13 @@ export interface ChunkErrorRecoveryDeps {
 export interface ChunkErrorRecovery {
   /** Remember the route being navigated to, so a chunk error can land there. */
   setPendingNavigationTarget: (path: string | undefined) => void
+  /** Forget the target once its navigation settled, unless a newer navigation replaced it. */
+  clearPendingNavigationTarget: (path: string) => void
+  /**
+   * The browser restored this document from the back/forward cache: the
+   * navigation it started earlier is gone, so recovery may run again.
+   */
+  resetAfterPageRestore: () => void
   handleChunkError: (message: string, targetPath?: string) => void
   hasReloadToastPending: () => boolean
   clearReloadToastPending: () => void
@@ -126,6 +133,13 @@ export function createChunkErrorRecovery(deps: ChunkErrorRecoveryDeps): ChunkErr
   return {
     setPendingNavigationTarget(path) {
       pendingNavigationTarget = path || undefined
+    },
+    clearPendingNavigationTarget(path) {
+      if (pendingNavigationTarget === path)
+        pendingNavigationTarget = undefined
+    },
+    resetAfterPageRestore() {
+      navigationStarted = false
     },
     handleChunkError,
     hasReloadToastPending: () => read(CHUNK_RELOAD_TOAST_KEY) === 'true',

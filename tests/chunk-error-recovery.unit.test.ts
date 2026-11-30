@@ -146,3 +146,54 @@ describe('chunk error recovery', () => {
     expect(deps.reload).not.toHaveBeenCalled()
   })
 })
+
+describe('chunk error recovery across navigations and page restores', () => {
+  it('keeps the newer target when an older cancelled navigation settles later', () => {
+    const { deps, recovery } = setup()
+    recovery.setPendingNavigationTarget('/settings/account')
+    recovery.setPendingNavigationTarget('/settings/organization')
+
+    // The cancelled /settings/account navigation settles after the newer one started.
+    recovery.clearPendingNavigationTarget('/settings/account')
+    recovery.handleChunkError(CHUNK_ERROR)
+
+    expect(deps.assign).toHaveBeenCalledWith('/settings/organization')
+  })
+
+  it('clears the target once its own navigation settles', () => {
+    const { deps, recovery } = setup()
+    recovery.setPendingNavigationTarget('/settings/account')
+    recovery.clearPendingNavigationTarget('/settings/account')
+
+    recovery.handleChunkError(CHUNK_ERROR)
+
+    expect(deps.assign).not.toHaveBeenCalled()
+    expect(deps.reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('recovers again after the page is restored from the back/forward cache', () => {
+    let now = 6_000_000
+    const storage = memoryStorage()
+    const deps = {
+      storage: () => storage,
+      now: () => now,
+      assign: vi.fn(),
+      reload: vi.fn(),
+      isDocumentNavigationPending: () => false,
+      isAppMounted: () => true,
+      notifyRepeatedFailure: vi.fn(),
+      leaveBrokenPage: vi.fn(),
+      warn: vi.fn(),
+    }
+    const recovery = createChunkErrorRecovery(deps)
+    recovery.setPendingNavigationTarget('/settings/account')
+    recovery.handleChunkError(CHUNK_ERROR)
+    expect(deps.assign).toHaveBeenCalledTimes(1)
+
+    // Restored from bfcache inside the cooldown: the repeat failure must reach the user.
+    now += 5_000
+    recovery.resetAfterPageRestore()
+    recovery.handleChunkError(CHUNK_ERROR)
+    expect(deps.notifyRepeatedFailure).toHaveBeenCalledWith(CHUNK_ERROR)
+  })
+})

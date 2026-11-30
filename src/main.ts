@@ -57,6 +57,19 @@ const chunkErrorRecovery = createChunkErrorRecovery({
 })
 const { handleChunkError } = chunkErrorRecovery
 
+// history.back() from a broken page can restore the previous page from the
+// back/forward cache: no new mount, and the heap still holds the latch set when
+// that page started its own recovery navigation.
+window.addEventListener('pageshow', (event) => {
+  if (!event.persisted)
+    return
+  chunkErrorRecovery.resetAfterPageRestore()
+  if (appMounted && chunkErrorRecovery.consumeFailedToastPending()) {
+    chunkErrorRecovery.clearReloadToastPending()
+    void showChunkLoadFailedToast()
+  }
+})
+
 window.addEventListener('error', (event) => {
   if (isStaleAssetErrorMessage(event.message)) {
     event.preventDefault()
@@ -243,8 +256,10 @@ router.onError((error, to) => {
     handleChunkError(message, to?.fullPath)
 })
 
-router.afterEach(() => {
-  chunkErrorRecovery.setPendingNavigationTarget(undefined)
+// A cancelled navigation can settle after a newer one recorded its target; only
+// clear the target this navigation set.
+router.afterEach((to) => {
+  chunkErrorRecovery.clearPendingNavigationTarget(to.fullPath)
 })
 
 // vue-router only fetches lazy route chunks after every beforeEach guard resolved, and the auth
