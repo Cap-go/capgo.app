@@ -8,7 +8,7 @@ import { routes } from 'vue-router/auto-routes'
 import { isGuestRoutePath } from '~/constants/guestRoutes'
 import { i18n } from '~/modules/i18n'
 import { prefetchSsoEnforcement } from '~/modules/sso-enforcement'
-import { createChunkErrorRecovery } from '~/services/chunkErrorRecovery'
+import { createChunkErrorRecovery, showToastSafely } from '~/services/chunkErrorRecovery'
 import { getLocalConfig } from '~/services/console'
 import { installDeepLinkHandler } from '~/services/deepLinks'
 import { isDocumentNavigationPending, replaceDocument } from '~/services/documentNavigation'
@@ -31,9 +31,12 @@ let appMounted = false
 
 // The automatic reload already ran and the chunk still fails, so the browser
 // most likely holds a broken cached copy. Tell the user how to get out.
-async function showChunkLoadFailedToast() {
-  const { toast } = await import('vue-sonner')
-  toast.error(i18n.global.t('chunk-load-failed-clear-cache'), { id: 'chunk-load-failed', duration: 15_000 })
+// Never rejects, so a broken vue-sonner chunk cannot feed back into recovery.
+function showChunkLoadFailedToast() {
+  return showToastSafely(async () => {
+    const { toast } = await import('vue-sonner')
+    toast.error(i18n.global.t('chunk-load-failed-clear-cache'), { id: 'chunk-load-failed', duration: 15_000 })
+  })
 }
 
 const chunkErrorRecovery = createChunkErrorRecovery({
@@ -347,8 +350,10 @@ void Promise.all([router.isReady(), moduleSetup]).then(async () => {
     // Show toast if we just reloaded due to chunk error
     if (key) {
       chunkErrorRecovery.clearReloadToastPending()
-      const { toast } = await import('vue-sonner')
-      toast.info('App updated! Page was refreshed to load the latest version.')
+      await showToastSafely(async () => {
+        const { toast } = await import('vue-sonner')
+        toast.info('App updated! Page was refreshed to load the latest version.')
+      })
     }
   }, 500)
 })

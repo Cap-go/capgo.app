@@ -172,3 +172,18 @@ export function createChunkErrorRecovery(deps: ChunkErrorRecoveryDeps): ChunkErr
     },
   }
 }
+
+/**
+ * Runs a toast that loads its own chunk (vue-sonner) and never rejects. When the
+ * toast chunk itself is broken, a rejection would reach `unhandledrejection`,
+ * count as another chunk error inside the cooldown and ask for the same toast
+ * again, forever. A failed toast is only logged.
+ */
+export async function showToastSafely(show: () => Promise<void>, warn: (...args: unknown[]) => void = console.warn): Promise<void> {
+  try {
+    await show()
+  }
+  catch (error) {
+    warn('Could not show the chunk load toast', error)
+  }
+}

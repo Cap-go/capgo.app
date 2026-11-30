@@ -5,6 +5,7 @@ import {
   CHUNK_RELOAD_TIMESTAMP_KEY,
   CHUNK_RELOAD_TOAST_KEY,
   createChunkErrorRecovery,
+  showToastSafely,
 } from '../src/services/chunkErrorRecovery'
 
 const CHUNK_ERROR = 'Failed to fetch dynamically imported module: https://console.capgo.app/assets/settings-BrJDYl1d.js'
@@ -256,5 +257,46 @@ describe('chunk error recovery without site storage', () => {
     expect(deps.assign).not.toHaveBeenCalled()
     expect(deps.reload).not.toHaveBeenCalled()
     expect(deps.notifyRepeatedFailure).not.toHaveBeenCalled()
+  })
+})
+
+describe('chunk load toast with a broken toast chunk', () => {
+  it('resolves and only warns when the toast chunk fails to load', async () => {
+    const warn = vi.fn()
+
+    await expect(showToastSafely(() => Promise.reject(new Error(CHUNK_ERROR)), warn)).resolves.toBeUndefined()
+
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not feed a failed toast import back into recovery', async () => {
+    const storage = memoryStorage({ [CHUNK_RELOAD_TIMESTAMP_KEY]: String(1_000_000 - 1_000) })
+    const loadToast = vi.fn(() => Promise.reject(new Error(CHUNK_ERROR)))
+    const warn = vi.fn()
+    let recovery: ReturnType<typeof createChunkErrorRecovery>
+    // Stands in for the window unhandledrejection listener in main.ts, which
+    // sends any chunk error rejection back into handleChunkError.
+    const notifyRepeatedFailure = vi.fn(() => {
+      showToastSafely(loadToast, warn).catch(error => recovery.handleChunkError(String(error)))
+    })
+    recovery = createChunkErrorRecovery({
+      storage: () => storage,
+      now: () => 1_000_000,
+      assign: vi.fn(),
+      reload: vi.fn(),
+      isDocumentNavigationPending: () => false,
+      isAppMounted: () => true,
+      notifyRepeatedFailure,
+      leaveBrokenPage: vi.fn(),
+      warn: vi.fn(),
+    })
+
+    recovery.handleChunkError(CHUNK_ERROR)
+    for (let i = 0; i < 5; i++)
+      await Promise.resolve()
+
+    expect(notifyRepeatedFailure).toHaveBeenCalledTimes(1)
+    expect(loadToast).toHaveBeenCalledTimes(1)
+    expect(warn).toHaveBeenCalledTimes(1)
   })
 })
