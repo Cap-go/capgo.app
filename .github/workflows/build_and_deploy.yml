@@ -513,6 +513,34 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
+  # Applies private.settings SUPABASE_HOSTED_GOTRUE_NEW_SIGNUPS_ENABLED to the hosted Supabase
+  # Auth (default 'skip': read-only report). Production only. Never blocks a deploy: the script
+  # always exits 0, the job may fail, and no job needs it.
+  sync_hosted_auth_signups:
+    needs: [changes, supabase_deploy]
+    if: ${{ always() && needs.changes.result == 'success' && needs.changes.outputs.is_alpha != 'true' && (needs.supabase_deploy.result == 'success' || needs.supabase_deploy.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 3
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.changes.outputs.deploy_sha }}
+          fetch-depth: 1
+      - name: Setup bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Install dependencies
+        run: bun install
+      - name: Sync hosted Auth sign-ups
+        run: bun scripts/hosted-auth-signups.ts
+        env:
+          DATABASE_URL_PROD: ${{ secrets.DATABASE_URL_PROD }}
+          SUPABASE_TOKEN: ${{ secrets.SUPABASE_TOKEN }}
+          SUPABASE_PROJECT_ID_PROD: ${{ secrets.SUPABASE_PROJECT_ID_PROD }}
+
   # Self-hosted GoTrue (auth migration). Production only, and no route yet: nothing reaches it
   # until the API binds it. Secrets are pushed by hand (deploy:cloudflare_env:gotrue:prod).
   deploy_gotrue_worker:
