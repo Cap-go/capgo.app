@@ -121,6 +121,32 @@ describe('unknown app status cache', () => {
     expect(cacheControlOfLastPut(cache).control).toBe('public, s-maxage=60')
   })
 
+  it('keeps the short TTL when the answer came from a replica measured behind', async () => {
+    const cache = stubCaches()
+    vi.stubEnv('UPDATES_EDGE_CACHE', 'on')
+    vi.stubEnv('CF_CACHE_PURGE_TOKEN', 'token')
+    vi.stubEnv('SB_REGION', 'af-south-1')
+    try {
+      // No database read in this request: the home replica (AF) vouches for the answer.
+      setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_AF', { status: 'lagging', max_lag_seconds: 900 })
+      await setAppStatus(afContext(), 'com.new.app', 'onprem', true)
+      expect(cacheControlOfLastPut(cache).control).toBe('public, s-maxage=60')
+
+      // The replica this request read is the one that counts.
+      setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_AF', { status: 'ok', max_lag_seconds: 1 })
+      setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_EU', { status: 'lagging', max_lag_seconds: 900 })
+      const readEU = { ...afContext(), get: (key: string) => key === 'databaseSource' ? 'HYPERDRIVE_CAPGO_READ_EU' : undefined }
+      await setAppStatus(readEU, 'com.new.app', 'onprem', true)
+      expect(cacheControlOfLastPut(cache).control).toBe('public, s-maxage=60')
+
+      await setAppStatus(afContext(), 'com.new.app', 'onprem', true)
+      expect(cacheControlOfLastPut(cache).control).toBe('public, s-maxage=3600')
+    }
+    finally {
+      resetReplicationLagMemory()
+    }
+  })
+
   it('keeps the short TTL when nothing could purge the entry', async () => {
     const cache = stubCaches()
     vi.stubEnv('UPDATES_EDGE_CACHE', 'off')

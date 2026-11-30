@@ -3,7 +3,9 @@ import type { DeviceDataCollection } from './deviceDataCollection.ts'
 import { CacheHelper } from './cache.ts'
 import { isPluginStateServed } from './pluginStateSwitch.ts'
 import { DEFAULT_DEVICE_DATA_COLLECTION, parseDeviceDataCollection } from './deviceDataCollection.ts'
+import { getReadReplicaBinding } from './pg.ts'
 import { getOnPremiseRetryAfterSeconds } from './rateLimitInfo.ts'
+import { edgeCacheTtlForReplicaLag, getReplicationLagCacheKey, isReadReplicaSource } from './replicaFreshness.ts'
 import { updatesCacheTags } from './updatesEdgeCache.ts'
 import { backgroundTask, isStripeConfigured } from './utils.ts'
 
@@ -88,7 +90,7 @@ export function setAppStatus(
       device_data_collection: parseDeviceDataCollection(deviceDataCollection),
     }
     const tags = updatesCacheTags(c, appId)
-    await cacheEntry.helper.putJson(cacheEntry.request, payload, appStatusTtlSeconds(c, status, tags), { tags })
+    await cacheEntry.helper.putJson(cacheEntry.request, payload, await appStatusTtlSeconds(c, status, tags), { tags })
   })())
 }
 
@@ -98,10 +100,18 @@ export function setAppStatus(
  * INSERT purges the entry through its app tag. Its devices (/stats batches
  * answer 200, so they reach the worker) then stop reading the replica every
  * minute. Without the tag (edge cache off) nothing evicts the entry, so it
- * keeps the short TTL.
+ * keeps the short TTL. So does an answer from a replica measured behind: the
+ * INSERT's purges stop once replicas should have caught up, and a lagging one
+ * could still miss the new app after the last purge.
  */
-function appStatusTtlSeconds(c: Context, status: AppStatus, tags: string[] | undefined) {
-  return status === 'onprem' && tags?.length ? getOnPremiseRetryAfterSeconds(c) : APP_STATUS_CACHE_TTL_SECONDS
+async function appStatusTtlSeconds(c: Context, status: AppStatus, tags: string[] | undefined) {
+  if (status !== 'onprem' || !tags?.length)
+    return APP_STATUS_CACHE_TTL_SECONDS
+  const retryAfter = getOnPremiseRetryAfterSeconds(c)
+  // An answer from a read cache (no database read in this request) came from the home replica.
+  const read = getReplicationLagCacheKey(c)
+  const source = isReadReplicaSource(read) ? read : getReadReplicaBinding(c) ?? read
+  return await edgeCacheTtlForReplicaLag(c, retryAfter, source) < retryAfter ? APP_STATUS_CACHE_TTL_SECONDS : retryAfter
 }
 
 export async function deleteAppStatus(c: Context, appId: string) {
