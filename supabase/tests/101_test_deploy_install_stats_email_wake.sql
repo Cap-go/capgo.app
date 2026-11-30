@@ -4,6 +4,10 @@ SELECT set_config('request.jwt.claim.role', 'service_role', true);
 
 SELECT plan(4);
 
+-- A running local dispatcher (`bun run backend`) routes '*'; this test needs
+-- the default pg_net path, and the transaction rolls this back.
+DELETE FROM public.http_dispatch_targets;
+
 -- Parallel safe: scope queue assertions to wake_context, never delete q_cron_email.
 
 CREATE TEMP VIEW cron_email_dispatch_requests AS

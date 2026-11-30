@@ -20,7 +20,7 @@ BEGIN
   IF to_regprocedure('public.null_migrated_app_version_manifests()') IS NULL
      OR to_regprocedure('public.cleanup_net_http_response()') IS NULL THEN
     RAISE EXCEPTION
-      'Missing reclaim functions. Deploy migration 20260722082019_fix_supabase_swap_memory first.';
+      'Missing reclaim functions. Deploy migrations 20260722082019_fix_supabase_swap_memory and 20261130151526_restore_pg_net first.';
   END IF;
 
   IF NOT EXISTS (

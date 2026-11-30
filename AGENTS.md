@@ -302,7 +302,8 @@ backfill code, design for this scale:
   self-hosted Supabase-only installs, so it needs a major version). Locally
   `bun backend` does the same through `scripts/local-queue-dispatcher.ts`
   (it sets `db_url` to the host Supabase URL while it runs). Roll a target
-  back by deleting its row. The dispatcher only sends to origins in
+  back by deleting its row; while `*` is routed, delete `*` and list the
+  targets that should stay on the outbox instead. The dispatcher only sends to origins in
   `SUPABASE_URL` / `HTTP_DISPATCH_ALLOWED_ORIGINS`.
 - Do not assume a `202` HTTP response means queue work finished. If the handler
   uses background work, prove the work can finish inside the runtime limits and

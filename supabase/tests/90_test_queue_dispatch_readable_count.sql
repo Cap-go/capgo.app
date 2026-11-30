@@ -2,6 +2,10 @@ BEGIN;
 
 SELECT plan(2);
 
+-- A running local dispatcher (`bun run backend`) routes '*'; this test needs
+-- the default pg_net path, and the transaction rolls this back.
+DELETE FROM public.http_dispatch_targets;
+
 SELECT pgmq.create('test_dispatch_readable');
 
 -- Hidden for an hour, as if an earlier consumer call were still processing it.

@@ -180,6 +180,13 @@ Quick self-hosting path:
 3. `cloudflare_workers/` is only needed if you want to run the Workers layer
    instead of (or in front of) Supabase.
 
+Queue wakeups use `pg_net` unless `public.http_dispatch_targets` routes them
+to the outbox drained by the API worker's `QueueDispatcher`. If you ran the API
+worker and want to stop it, first run
+`DELETE FROM public.http_dispatch_targets;` so wakeups go back to `pg_net`
+(rows left in `public.http_dispatch_outbox` are only wakeups; the next cron
+tick asks again).
+
 ## Backend endpoints (what lives where)
 
 The backend is split by responsibility to keep routes clear and access scoped:
@@ -517,8 +524,8 @@ supabase secrets set --env-file supabase/functions/.env
 Capgo Cloud (prod / preprod / alpha) only publishes allowlisted Supabase
 functions from `scripts/supabase-cloud-functions.ts`:
 
-- `triggers` forever (queue consumer, called by the `QueueDispatcher` on
-  Capgo Cloud, by `pg_net` on self-host)
+- `triggers` forever (queue consumer, called by the `QueueDispatcher` for
+  targets routed in `public.http_dispatch_targets`, by `pg_net` otherwise)
 - `bundle`, `files`, `private` until **2026-10-28** (old Capgo CLI still
   called these via `supabase.functions.invoke` on `sb.capgo.app`; new CLI
   uses `api.capgo.app` / `files.capgo.app`)

@@ -37,22 +37,24 @@ GRANT ALL ON TABLE public.http_dispatch_targets TO service_role;
 -- Keep a database on the QueueDispatcher when one is already draining its
 -- outbox. Before the drop, Capgo Cloud's '*' route was a row inserted by hand,
 -- and the drop removed it with the table; recreating the table empty would move
--- prod back to pg_net. "Draining" means the outbox has been written to (its
--- identity sequence was used) and no wakeup has waited more than 5 minutes (the
--- dispatcher claims every second). A fresh install never wrote to the outbox,
--- and a self-host without the API worker has wakeups piling up there, so both
--- get pg_net back.
+-- prod back to pg_net. "Draining" needs positive evidence that a dispatcher
+-- claimed rows (claims delete them): the outbox identity is at least 100 ahead
+-- of the rows still there. And no wakeup may have waited more than 5 minutes
+-- (the dispatcher claims every second). A fresh install never wrote to the
+-- outbox, and a self-host without the API worker only has rows nobody claimed
+-- (old ones, or a few seconds old if it applies the drop and this migration in
+-- one update), so both get pg_net back.
 DO $$
 DECLARE
-  outbox_used boolean;
+  outbox_ids bigint;
 BEGIN
   EXECUTE pg_catalog.format(
-    'SELECT is_called FROM %s',
+    'SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM %s',
     pg_catalog.pg_get_serial_sequence('public.http_dispatch_outbox', 'id')
   )
-  INTO outbox_used;
+  INTO outbox_ids;
 
-  IF outbox_used AND NOT EXISTS (
+  IF outbox_ids - (SELECT count(*) FROM public.http_dispatch_outbox) >= 100 AND NOT EXISTS (
     SELECT 1
     FROM public.http_dispatch_outbox
     WHERE created_at < pg_catalog.clock_timestamp() - INTERVAL '5 minutes'

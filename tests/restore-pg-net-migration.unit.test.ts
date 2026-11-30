@@ -51,13 +51,27 @@ describe('restore_pg_net migration', () => {
 
   it('keeps a database on the QueueDispatcher when its outbox is being drained', async () => {
     await resetOutbox()
-    // A wakeup that was written and already claimed (claims delete the row).
+    // Wakeups that were written and already claimed (claims delete the rows),
+    // plus one just written and not claimed yet.
     await database.exec(`
       INSERT INTO public.http_dispatch_outbox (target, url, body, timeout_ms, calls)
-      VALUES ('cron_email', 'http://localhost/functions/v1/triggers/queue_consumer/sync', '{}', 8000, 1);
+      SELECT 'cron_email', 'http://localhost/functions/v1/triggers/queue_consumer/sync', '{}', 8000, 1
+      FROM generate_series(1, 150);
       DELETE FROM public.http_dispatch_outbox;
+      INSERT INTO public.http_dispatch_outbox (target, url, body, timeout_ms, calls)
+      VALUES ('cron_email', 'http://localhost/functions/v1/triggers/queue_consumer/sync', '{}', 8000, 1);
     `)
     expect(await applyRestore()).toEqual(['*'])
+  })
+
+  it('keeps pg_net when recent wakeups were never claimed (drop and restore in one update)', async () => {
+    await resetOutbox()
+    await database.exec(`
+      INSERT INTO public.http_dispatch_outbox (target, url, body, timeout_ms, calls)
+      SELECT 'cron_email', 'http://localhost/functions/v1/triggers/queue_consumer/sync', '{}', 8000, 1
+      FROM generate_series(1, 150);
+    `)
+    expect(await applyRestore()).toEqual([])
   })
 
   it('moves a self-host with undrained wakeups back to pg_net', async () => {
