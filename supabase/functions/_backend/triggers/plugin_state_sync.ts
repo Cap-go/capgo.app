@@ -102,7 +102,7 @@ interface ClaimedServingPolicy {
   app_id: string
   active_epoch: string | null
   required_commit_at: string
-  /** This claim's attempt (absent from claims before 20261128235618). */
+  /** This claim's attempt (absent from claims before 20261130042531). */
   attempts?: number
   /** A repaired or re-created job of an archived failure that may have written without purging. */
   purge_required?: boolean
