@@ -761,10 +761,27 @@ export async function checkPlanStatusOnly(c: Context, orgId: string, drizzleClie
     throw planStatusWriteError
 }
 
+async function queueCronStatOrgForCreditGrant(c: Context, orgId: string): Promise<void> {
+  try {
+    await withRlsContext(c, servicePrincipal, client => client.query(
+      `SELECT public.queue_cron_stat_org_for_org(o.id, o.customer_id)
+       FROM public.orgs AS o
+       WHERE o.id = $1::uuid AND o.customer_id IS NOT NULL`,
+      [orgId],
+    ))
+  }
+  catch (queueError) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'queue cron_stat_org after credit grant failed', orgId, error: queueError })
+  }
+}
+
 // Purchased credits must restore access right away: apply them to the current
 // overage and recompute is_good_plan instead of waiting for the next stats run.
-// Falls back to queueing cron_stat_org so a failure here never loses the refresh.
+// Never throws. A credit-application error is swallowed per metric and looks like
+// insufficient credits, so any org still not on a good plan also gets cron_stat_org
+// queued as a retry; the refresh is never lost.
 export async function refreshPlanStatusAfterCreditGrant(c: Context, orgId: string): Promise<void> {
+  let stillBlocked = true
   try {
     const pgClient = await getPgClient(c, false)
     try {
@@ -773,22 +790,20 @@ export async function refreshPlanStatusAfterCreditGrant(c: Context, orgId: strin
     finally {
       closeClient(c, pgClient)
     }
-    cloudlog({ requestId: c.get('requestId'), message: 'plan status refreshed after credit grant', orgId })
+    const rows = await withRlsContext(c, servicePrincipal, client => queryJson<{ is_good_plan: boolean | null }>(client, `
+      SELECT si.is_good_plan
+      FROM public.orgs AS o
+      JOIN public.stripe_info AS si ON si.customer_id = o.customer_id
+      WHERE o.id = $1::uuid
+      LIMIT 1`, [orgId]))
+    stillBlocked = rows[0]?.is_good_plan !== true
+    cloudlog({ requestId: c.get('requestId'), message: 'plan status refreshed after credit grant', orgId, stillBlocked })
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'plan status refresh after credit grant failed', orgId, error })
-    try {
-      await withRlsContext(c, servicePrincipal, client => client.query(
-        `SELECT public.queue_cron_stat_org_for_org(o.id, o.customer_id)
-         FROM public.orgs AS o
-         WHERE o.id = $1::uuid AND o.customer_id IS NOT NULL`,
-        [orgId],
-      ))
-    }
-    catch (queueError) {
-      cloudlogErr({ requestId: c.get('requestId'), message: 'queue cron_stat_org after credit grant failed', orgId, error: queueError })
-    }
   }
+  if (stillBlocked)
+    await queueCronStatOrgForCreditGrant(c, orgId)
 }
 
 // New function for cron_sync_sub - handles subscription sync + events

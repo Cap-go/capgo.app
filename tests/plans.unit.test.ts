@@ -16,6 +16,7 @@ const {
   getPgClientMock,
   maybeAutoTopUpCreditsMock,
   queuedCronStatOrgMock,
+  isGoodPlanAfterRefreshMock,
   rpcMock,
   sendEventToTrackingMock,
   sendNotifToOrgMembersMock,
@@ -35,6 +36,7 @@ const {
   getPgClientMock: vi.fn(async () => ({})),
   maybeAutoTopUpCreditsMock: vi.fn(async () => false),
   queuedCronStatOrgMock: vi.fn(),
+  isGoodPlanAfterRefreshMock: vi.fn(() => true),
   rpcMock: vi.fn(),
   sendEventToTrackingMock: vi.fn(async () => undefined),
   sendNotifToOrgMembersMock: vi.fn(async () => true),
@@ -48,7 +50,7 @@ vi.mock('../supabase/functions/_backend/utils/credit_auto_top_up.ts', () => ({
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: vi.fn(),
-  getDrizzleClient: vi.fn(() => replayDrizzle),
+  getDrizzleClient: vi.fn(() => ({ execute: async () => ({ rows: [] }) })),
   getPgClient: getPgClientMock,
 }))
 
@@ -114,6 +116,8 @@ async function unwrapSingle(result: Promise<{ data: unknown, error: unknown }> |
 
 async function replayOnAdminMock(text: string, values: unknown[] = []): Promise<unknown[]> {
   const admin = supabaseAdminMock()
+  if (text.includes('SELECT si.is_good_plan'))
+    return [{ is_good_plan: isGoodPlanAfterRefreshMock() }]
   if (text.includes('queue_cron_stat_org_for_org')) {
     queuedCronStatOrgMock(values[0])
     return []
@@ -481,6 +485,37 @@ describe('plan status refresh after credit purchase', () => {
     await checkPlanStatusOnly(createContext(), orgId, drizzleClient as any)
 
     expect(getPlanUsageAndFitUncachedMock).toHaveBeenCalledTimes(1)
+    getPlanUsageAndFitUncachedMock.mockReset()
+    supabaseAdminMock.mockReset()
+  })
+
+  it('queues cron_stat_org when the org is still blocked after the refresh', async () => {
+    const orgId = 'org-credit-refresh-still-blocked'
+    getPlanUsageAndFitUncachedMock.mockReset()
+    getPlanUsageAndFitUncachedMock.mockResolvedValue({ is_good_plan: true, ...ZERO_USAGE })
+    supabaseAdminMock.mockReturnValue(orgAdminMock(orgId))
+    isGoodPlanAfterRefreshMock.mockReturnValueOnce(false)
+    queuedCronStatOrgMock.mockClear()
+
+    const { refreshPlanStatusAfterCreditGrant } = await import('../supabase/functions/_backend/utils/plans.ts')
+    await refreshPlanStatusAfterCreditGrant(createContext(), orgId)
+
+    expect(queuedCronStatOrgMock).toHaveBeenCalledWith(orgId)
+    getPlanUsageAndFitUncachedMock.mockReset()
+    supabaseAdminMock.mockReset()
+  })
+
+  it('does not queue cron_stat_org when the refresh unblocked the org', async () => {
+    const orgId = 'org-credit-refresh-unblocked'
+    getPlanUsageAndFitUncachedMock.mockReset()
+    getPlanUsageAndFitUncachedMock.mockResolvedValue({ is_good_plan: true, ...ZERO_USAGE })
+    supabaseAdminMock.mockReturnValue(orgAdminMock(orgId))
+    queuedCronStatOrgMock.mockClear()
+
+    const { refreshPlanStatusAfterCreditGrant } = await import('../supabase/functions/_backend/utils/plans.ts')
+    await refreshPlanStatusAfterCreditGrant(createContext(), orgId)
+
+    expect(queuedCronStatOrgMock).not.toHaveBeenCalled()
     getPlanUsageAndFitUncachedMock.mockReset()
     supabaseAdminMock.mockReset()
   })
