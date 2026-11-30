@@ -74,9 +74,14 @@ describe('restore_pg_net migration', () => {
     expect(await applyRestore()).toEqual([])
   })
 
-  it('moves a self-host with undrained wakeups back to pg_net', async () => {
+  it('moves a database whose dispatcher stopped draining back to pg_net', async () => {
     await resetOutbox()
+    // Claimed once, but a wakeup has now waited 10 minutes.
     await database.exec(`
+      INSERT INTO public.http_dispatch_outbox (target, url, body, timeout_ms, calls)
+      SELECT 'cron_email', 'http://localhost/functions/v1/triggers/queue_consumer/sync', '{}', 8000, 1
+      FROM generate_series(1, 150);
+      DELETE FROM public.http_dispatch_outbox;
       INSERT INTO public.http_dispatch_outbox (target, url, body, timeout_ms, calls, created_at)
       VALUES ('cron_email', 'http://localhost/functions/v1/triggers/queue_consumer/sync', '{}', 8000, 1,
               pg_catalog.clock_timestamp() - INTERVAL '10 minutes');

@@ -43,7 +43,11 @@ GRANT ALL ON TABLE public.http_dispatch_targets TO service_role;
 -- (the dispatcher claims every second). A fresh install never wrote to the
 -- outbox, and a self-host without the API worker only has rows nobody claimed
 -- (old ones, or a few seconds old if it applies the drop and this migration in
--- one update), so both get pg_net back.
+-- one update), so both get pg_net back. It is an inference from identity gaps:
+-- 100+ rolled-back outbox inserts can look like claims, and right after a
+-- crash (the outbox is unlogged, so its identity restarts) a healthy dispatcher
+-- may not have claimed 100 rows yet. Either way the fix is one row in
+-- http_dispatch_targets.
 DO $$
 DECLARE
   outbox_ids bigint;
