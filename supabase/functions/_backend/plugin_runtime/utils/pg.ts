@@ -20,7 +20,7 @@ import { configureTransactionAccessMode, inheritPgAccessMode, readOnlyStartupOpt
 import { serializePostgresError, serializePostgresLogValue } from './postgres_error.ts'
 import * as schema from './postgres_schema.ts'
 import { isPluginStateMiss, PluginStateMiss, pluginStateQueriesFor } from './pluginStateRegistry.ts'
-import { isPluginStateServed, isPluginStateStrict } from './pluginStateSwitch.ts'
+import { isPluginStateServed, isPluginStateStrict, readsUseEUReplica } from './pluginStateSwitch.ts'
 import { activeChannelVersionJoin, getAlias, getAppOwnerSelect, getOwnerOrgAlias, getSchemaUpdatesAlias } from './pluginStateSelects.ts'
 import { withOptionalManifestSelect } from './queryHelpers.ts'
 import { resolveRolloutDecision } from './rollout.ts'
@@ -398,8 +398,21 @@ function findRegionalReadReplicaRoute(c: Context, dbRegion: string | undefined) 
 }
 
 /**
- * Read replica for this region, or the EU replica while the regional one is
- * measured more than READ_REPLICA_FALLBACK_LAG_SECONDS behind it.
+ * Replica a request reads when it is not behind: the EU replica for requests
+ * on the KV plugin state path (readsUseEUReplica), so their misses and
+ * fallbacks leave the regional replica alone; otherwise the region's own.
+ */
+function findHomeReadReplicaRoute(c: Context, dbRegion: string | undefined) {
+  const route = findRegionalReadReplicaRoute(c, dbRegion)
+  if (route && route !== EU_READ_REPLICA_ROUTE && c.env[EU_READ_REPLICA_ROUTE.binding] && readsUseEUReplica(c))
+    return EU_READ_REPLICA_ROUTE
+  return route
+}
+
+/**
+ * Home replica of this request (findHomeReadReplicaRoute), or the EU replica
+ * while the regional one is measured more than READ_REPLICA_FALLBACK_LAG_SECONDS
+ * behind it.
  */
 function findReadReplicaRoute(c: Context, dbRegion: string | undefined) {
   const policy = requestServingPolicy(c)
@@ -413,16 +426,17 @@ function findReadReplicaRoute(c: Context, dbRegion: string | undefined) {
       throw quickError(503, 'serving_region_unavailable', 'No allowed regional backend is available')
     return selected
   }
-  const route = findRegionalReadReplicaRoute(c, dbRegion)
+  const route = findHomeReadReplicaRoute(c, dbRegion)
   if (!route || route === EU_READ_REPLICA_ROUTE || !c.env[EU_READ_REPLICA_ROUTE.binding] || !isReplicaTooFarBehind(route.binding))
     return route
   return EU_READ_REPLICA_ROUTE
 }
 
 /**
- * This region's own read replica, without selecting or connecting it. Labels
- * answers filled from it (read cache entries): it ignores the EU fallback, so
- * their edge cache TTL keeps the regional replica's lag cap.
+ * This request's home read replica (findHomeReadReplicaRoute), without
+ * selecting or connecting it. Labels answers filled from it (read cache
+ * entries): it ignores the lag fallback to EU, so their edge cache TTL keeps
+ * the home replica's lag cap.
  */
 export function getReadReplicaBinding(c: Context): string | null {
   const policy = requestServingPolicy(c)
@@ -430,7 +444,7 @@ export function getReadReplicaBinding(c: Context): string | null {
     const source = c.get('databaseSource')
     return READ_REPLICA_ROUTES.find(route => route.binding === source && policy.regions.includes(route.region))?.binding ?? null
   }
-  const route = findRegionalReadReplicaRoute(c, getClientDbRegionSB(c))
+  const route = findHomeReadReplicaRoute(c, getClientDbRegionSB(c))
   if (route)
     return route.binding
   return isLocalWorkerEnv(c) && existInEnv(c, 'LOCAL_READ_REPLICA_SUPABASE_DB_URL')
@@ -443,7 +457,8 @@ function getReadOnlyDatabaseURL(c: Context, dbRegion: string | undefined): strin
   if (!selectedRoute)
     return null
 
-  if (selectedRoute.region !== dbRegion)
+  // KV plugin state requests read EU by design (findHomeReadReplicaRoute): not worth a log line each.
+  if (selectedRoute.region !== dbRegion && !(selectedRoute === EU_READ_REPLICA_ROUTE && readsUseEUReplica(c)))
     cloudlog({ requestId: c.get('requestId'), message: 'Reading from an alternate regional replica', dbRegion, selectedRegion: selectedRoute.region })
   setDatabaseSource(c, selectedRoute.binding)
   return c.env[selectedRoute.binding].connectionString
