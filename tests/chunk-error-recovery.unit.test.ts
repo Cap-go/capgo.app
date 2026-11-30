@@ -225,3 +225,36 @@ describe('chunk error recovery across navigations and page restores', () => {
     expect(deps.reload).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('chunk error recovery without site storage', () => {
+  function blockedStorage() {
+    return {
+      getItem: () => null,
+      setItem: () => { throw new Error('SecurityError: storage is disabled') },
+      removeItem: () => {},
+    }
+  }
+
+  it('never navigates when the cooldown timestamp cannot be stored', () => {
+    const storage = blockedStorage()
+    const { deps, recovery } = setup({ storage: storage as unknown as ReturnType<typeof memoryStorage> })
+    recovery.setPendingNavigationTarget('/settings/account', { fullPath: '/settings/account' })
+
+    recovery.handleChunkError(CHUNK_ERROR)
+
+    expect(deps.assign).not.toHaveBeenCalled()
+    expect(deps.reload).not.toHaveBeenCalled()
+    expect(deps.notifyRepeatedFailure).toHaveBeenCalledWith(CHUNK_ERROR)
+  })
+
+  it('never navigates when a write is silently dropped', () => {
+    const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} }
+    const { deps, recovery } = setup({ mounted: false, storage: storage as unknown as ReturnType<typeof memoryStorage> })
+
+    recovery.handleChunkError(CHUNK_ERROR, '/settings/account')
+
+    expect(deps.assign).not.toHaveBeenCalled()
+    expect(deps.reload).not.toHaveBeenCalled()
+    expect(deps.notifyRepeatedFailure).not.toHaveBeenCalled()
+  })
+})

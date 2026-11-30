@@ -68,12 +68,14 @@ export function createChunkErrorRecovery(deps: ChunkErrorRecoveryDeps): ChunkErr
     }
   }
 
-  function write(key: string, value: string) {
+  /** True only when the value can be read back, so callers can rely on it. */
+  function write(key: string, value: string): boolean {
     try {
       deps.storage().setItem(key, value)
+      return deps.storage().getItem(key) === value
     }
     catch {
-      // Ignore storage access failures and still let the reload happen.
+      return false
     }
   }
 
@@ -123,9 +125,17 @@ export function createChunkErrorRecovery(deps: ChunkErrorRecoveryDeps): ChunkErr
       return
     }
 
+    // The stored timestamp is the only thing that stops the next document from
+    // navigating again. Without it the cooldown cannot hold, so never navigate.
+    if (!write(CHUNK_RELOAD_TIMESTAMP_KEY, String(deps.now()))) {
+      warn('Chunk load error detected but site storage is unavailable, skipping automatic reload.', message)
+      if (deps.isAppMounted())
+        deps.notifyRepeatedFailure(message)
+      return
+    }
+
     warn('Chunk load error detected, reloading page...', message)
     navigationStarted = true
-    write(CHUNK_RELOAD_TIMESTAMP_KEY, String(deps.now()))
     write(CHUNK_RELOAD_TOAST_KEY, 'true')
     // A bare reload restores the URL the browser is still on, the page the user
     // is leaving, and silently throws the navigation away.
