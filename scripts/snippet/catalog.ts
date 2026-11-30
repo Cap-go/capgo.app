@@ -26,6 +26,16 @@ export const SNIPPETS: readonly { name: string, source: string, rule?: SnippetRu
     },
   },
   { name: 'inbox_message', source: 'cloudflare_workers/inbox_message/index.js' },
+  {
+    // Auth cutover: create it in Cloudflare with this rule turned off before the
+    // release; turn the rule on right after the deploy (docs/gotrue-cloudflare.md).
+    name: 'gotrue_auth_relay',
+    source: 'cloudflare_workers/gotrue_auth_relay/index.js',
+    rule: {
+      name: 'Auth on sb.capgo.app: relay to our GoTrue through the API',
+      expression: '(http.host eq "sb.capgo.app" and starts_with(http.request.uri.path, "/auth/v1/"))',
+    },
+  },
 ]
 
 export interface BuiltSnippet {

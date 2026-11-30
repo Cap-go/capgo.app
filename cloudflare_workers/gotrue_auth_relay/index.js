@@ -1,6 +1,6 @@
-// Cloudflare Snippet on the capgo.app zone, pasted by hand like
-// legacy_cli_manifest_warning. Turn it on right after the auth cutover deploys.
-// Rule: (http.host eq "sb.capgo.app" and starts_with(http.request.uri.path, "/auth/v1/"))
+// Cloudflare Snippet on the capgo.app zone, deployed by CI with its rule from
+// scripts/snippet/catalog.ts (sb.capgo.app/auth/v1/*). The rule is turned on by
+// hand right after the auth cutover deploys.
 //
 // Supabase Auth's public URL (email links, SAML ACS and metadata) goes to our
 // GoTrue through the API's auth relay; the rest of sb.capgo.app stays on

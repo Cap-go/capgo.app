@@ -1,6 +1,6 @@
 # Self-hosted GoTrue on Cloudflare (auth migration, PR 2)
 
-GoTrue v2.198.0 (the release hosted Supabase Auth runs for our project) in a
+GoTrue v2.199.0 (the release hosted Supabase Auth runs for our project) in a
 Cloudflare container, on the production database in schema `auth_cf` as role
 `gotrue_cf`. The GoTrue Worker has no route: the production API binds it, and
 `sb.capgo.app/auth/v1/*` reaches it through the API relay (see Cutover).
@@ -129,9 +129,14 @@ The cutover PR moves production onto this GoTrue in one release:
 Run it in a low-traffic slot. Between the migration and step 2, a sign-up on hosted Auth
 can fail and a password change there is lost.
 
-1. Before merging: push `SUPABASE_SERVICE_ROLE_KEY` to `capgo_gotrue-prod` (see Secrets).
-2. Right after the deploy: turn on the `sb.capgo.app` snippet
-   `cloudflare_workers/gotrue_auth_relay/index.js` (rule in its header): `/auth/v1/*` goes to
+1. Before merging:
+   - push `SUPABASE_SERVICE_ROLE_KEY` to `capgo_gotrue-prod` (see Secrets);
+   - on the capgo.app zone, create the snippet `gotrue_auth_relay` (any code) with a rule
+     that is **turned off**. CI's snippet deploy refuses a catalog snippet that doesn't
+     exist live; it then uploads `cloudflare_workers/gotrue_auth_relay/index.js` and sets
+     the rule's name and expression from `scripts/snippet/catalog.ts`, leaving it off.
+2. Right after the release's deploy finishes (`deploy_snippets` is its last job): turn the
+   `gotrue_auth_relay` rule on. `sb.capgo.app/auth/v1/*` then goes to
    `https://api.capgo.app/private/console/auth/*` (same method, query and body).
 3. Catch-up for rows written on hosted Auth in between, from the SQL editor:
    `SELECT public.copy_auth_to_auth_cf(false);` (adds only the accounts and SSO providers
