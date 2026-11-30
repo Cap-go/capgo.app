@@ -1131,6 +1131,11 @@ In the pull request description, embed that file with the commit SHA that added 
 
 Use the commit SHA, not `main`. A SHA link keeps loading after later moves.
 
+Then remove the files from the branch before merge (`git rm -r docs/pr-screenshots/<feature-slug>`, commit, push).
+Screenshots must never reach `main`: every merged file stays in every clone forever.
+The SHA link keeps working after the merge, because GitHub keeps every pull request commit.
+The `Repository weight` check fails while the PR still adds files there, or adds a media file over 1 MiB outside `fastlane/`.
+
 Do not create another screenshot directory. These paths are forbidden:
 
 - `pr-assets/`
@@ -1293,7 +1298,7 @@ A severe bug, a regression, or angry users while production is still up is not t
 
 #### 2. Mark **Ready for review** when the change is complete
 
-The PR description has the required sections below (with `(AI generated)` where applicable). UX/UI changes include a screenshot in the pull request description. Put the file at `docs/pr-screenshots/<feature-slug>/<file>` and embed `https://raw.githubusercontent.com/Cap-go/capgo.app/<commit-sha>/docs/pr-screenshots/<feature-slug>/<file>`. Without that image, the review fails with `missing screenshot for review` (see visual-diff rules).
+The PR description has the required sections below (with `(AI generated)` where applicable). UX/UI changes include a screenshot in the pull request description. Commit the file at `docs/pr-screenshots/<feature-slug>/<file>`, embed `https://raw.githubusercontent.com/Cap-go/capgo.app/<commit-sha>/docs/pr-screenshots/<feature-slug>/<file>`, then remove the file from the branch before merge. Without that image, the review fails with `missing screenshot for review` (see visual-diff rules).
 
 For deployed code, mark Ready only after every CI/CD check is green.
 

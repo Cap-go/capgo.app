@@ -18,9 +18,10 @@ describe('pr screenshot directory', () => {
   it('keeps committed screenshots in docs/pr-screenshots only', () => {
     for (const dir of forbidden)
       expect(existsSync(dir), dir).toBe(false)
-    expect(existsSync('docs/pr-screenshots')).toBe(true)
+    expect(existsSync('docs/pr-screenshots/README.md')).toBe(true)
     const agents = readFileSync('AGENTS.md', 'utf8')
     expect(agents).toContain('docs/pr-screenshots/<feature-slug>/<file>')
     expect(agents).toContain('https://raw.githubusercontent.com/Cap-go/capgo.app/<commit-sha>/docs/pr-screenshots/<feature-slug>/<file>')
+    expect(agents).toContain('remove the files from the branch before merge')
   })
 })
