@@ -79,4 +79,17 @@ describe('restore_pg_net migration', () => {
     const cron = await database.query(`SELECT 1 FROM public.cron_tasks WHERE name = 'cleanup_net_http_response' AND enabled`)
     expect(cron.rows).toHaveLength(1)
   })
+
+  it('keeps the restored functions and routing table away from API roles', async () => {
+    const { rows } = await database.query<{ exposed: boolean }>(`
+      SELECT bool_or(has_function_privilege(r.role, f.fn, 'EXECUTE')) OR bool_or(has_table_privilege(r.role, 'public.http_dispatch_targets', 'SELECT')) AS exposed
+      FROM (VALUES ('anon'), ('authenticated')) AS r(role)
+      CROSS JOIN (VALUES
+        ('public.http_dispatch_post(text, text, jsonb, jsonb, integer, integer)'),
+        ('public.cleanup_net_http_response()'),
+        ('public.delete_http_response(bigint)')
+      ) AS f(fn)
+    `)
+    expect(rows[0]?.exposed).toBe(false)
+  })
 })

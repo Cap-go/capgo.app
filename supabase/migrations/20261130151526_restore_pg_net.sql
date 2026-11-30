@@ -125,6 +125,7 @@ $$;
 
 ALTER FUNCTION public.cleanup_net_http_response() OWNER TO postgres;
 REVOKE ALL ON FUNCTION public.cleanup_net_http_response() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.cleanup_net_http_response() FROM anon, authenticated;
 GRANT ALL ON FUNCTION public.cleanup_net_http_response() TO service_role;
 
 INSERT INTO public.cron_tasks (
