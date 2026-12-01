@@ -296,17 +296,26 @@ async function mapInBatches<T>(items: T[], size: number, run: (item: T) => Promi
 }
 
 export async function readZoneBandwidth(zoneTags: string[], token: string, date: string, ownedApps: string[], fetchImpl: typeof fetch = fetch, nowMs = Date.now()) {
+  return (await readZoneBandwidthDay(zoneTags, token, date, ownedApps, fetchImpl, nowMs)).rows
+}
+
+/**
+ * The day's totals, and whether every zone still keeps the day (`complete`).
+ * When only some do, the totals miss the expired zones: write them with
+ * upsertDailyBandwidth({ neverLower: true }) so stored usage is never erased.
+ */
+export async function readZoneBandwidthDay(zoneTags: string[], token: string, date: string, ownedApps: string[], fetchImpl: typeof fetch = fetch, nowMs = Date.now()) {
   const window = dayWindow(date)
   const apps = ownedApps.filter(isQueryableOwnedApp)
   if (apps.length === 0)
-    return []
+    return { rows: [], complete: true }
   const reads = new Map<string, Map<string, DaySum>>()
-  // At least one zone kept the day: apps without reads then really had none.
-  let covered = false
+  // Zones that kept the day: with at least one, apps without reads had none there.
+  let coveredZones = 0
   await Promise.all(zoneTags.map(async (zoneTag) => {
     if (!zoneKeepsDay(date, await zoneLimits(zoneTag, token, fetchImpl), nowMs))
       return
-    covered = true
+    coveredZones++
     // At most APPS_PER_REQUEST aliases per request (the GraphQL node quota);
     // all parts are summed before the caller overwrites the daily totals.
     const parts: string[][] = []
@@ -325,7 +334,8 @@ export async function readZoneBandwidth(zoneTags: string[], token: string, date:
       parseAppDaysResponse(json, part, reads)
     })
   }))
-  return appDayTotals(reads, date, DEFAULT_HEADER_BYTES, covered ? apps.map(owned => splitOwnedApp(owned).appId) : [])
+  const rows = appDayTotals(reads, date, DEFAULT_HEADER_BYTES, coveredZones > 0 ? apps.map(owned => splitOwnedApp(owned).appId) : [])
+  return { rows, complete: coveredZones === zoneTags.length }
 }
 
 /** Test hook: forget the per-isolate zone settings. */

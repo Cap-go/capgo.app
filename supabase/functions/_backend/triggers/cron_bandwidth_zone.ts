@@ -4,7 +4,7 @@ import { upsertDailyBandwidth } from '../utils/daily_bandwidth.ts'
 import { BRES, middlewareAPISecret, parseBody, simpleError } from '../utils/hono.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
-import { APPS_PER_REQUEST, ownedAppKey, readZoneBandwidth, zoneAnalyticsToken, zoneBandwidthTags } from '../utils/zoneBandwidth.ts'
+import { APPS_PER_REQUEST, ownedAppKey, readZoneBandwidthDay, zoneAnalyticsToken, zoneBandwidthTags } from '../utils/zoneBandwidth.ts'
 
 /**
  * One cron_bandwidth_zone job (public.enqueue_zone_bandwidth_jobs): a UTC day
@@ -49,12 +49,13 @@ app.post('/', middlewareAPISecret, async (c) => {
   if (!token)
     throw simpleError('missing_zone_analytics_token', 'CF_ZONE_ANALYTICS_TOKEN (or CF_ANALYTICS_TOKEN) is not set')
 
-  const rows = await readZoneBandwidth(zoneTags, token, job.date, job.apps.map(app => ownedAppKey(app.owner_org, app.app_id)))
-  cloudlog({ requestId: c.get('requestId'), message: 'cron_bandwidth_zone', date: job.date, apps: job.apps.length, appsWithReads: rows.filter(row => row.bandwidth > 0).length, rowsWritten: rows.length, bytes: rows.reduce((total, row) => total + row.bandwidth, 0) })
+  const { rows, complete } = await readZoneBandwidthDay(zoneTags, token, job.date, job.apps.map(app => ownedAppKey(app.owner_org, app.app_id)))
+  cloudlog({ requestId: c.get('requestId'), message: 'cron_bandwidth_zone', date: job.date, apps: job.apps.length, appsWithReads: rows.filter(row => row.bandwidth > 0).length, rowsWritten: rows.length, complete, bytes: rows.reduce((total, row) => total + row.bandwidth, 0) })
   if (rows.length > 0) {
     const pg = await getPgClient(c)
     try {
-      await upsertDailyBandwidth(pg, rows)
+      // A zone past its retention: never lower what is stored (it may hold that zone's traffic).
+      await upsertDailyBandwidth(pg, rows, { neverLower: !complete })
     }
     finally {
       closeClient(c, pg)

@@ -18,8 +18,18 @@ SELECT r."app_id", r."date", r."bandwidth"
 FROM pg_catalog.jsonb_to_recordset($1::jsonb) AS r("app_id" varchar, "date" date, "bandwidth" bigint)
 ON CONFLICT ("app_id", "date") DO UPDATE SET "bandwidth" = EXCLUDED."bandwidth"`
 
-export async function upsertDailyBandwidth(pg: Pick<PgClient, 'query'>, rows: DailyBandwidthRow[]) {
+/**
+ * Same rows, but a stored value is only ever raised: for a day some sources no
+ * longer cover (a zone past its retention), a partial total must not erase
+ * usage the stored value already holds from those sources.
+ */
+export const DAILY_BANDWIDTH_RAISE_SQL = `INSERT INTO public.daily_bandwidth ("app_id", "date", "bandwidth")
+SELECT r."app_id", r."date", r."bandwidth"
+FROM pg_catalog.jsonb_to_recordset($1::jsonb) AS r("app_id" varchar, "date" date, "bandwidth" bigint)
+ON CONFLICT ("app_id", "date") DO UPDATE SET "bandwidth" = GREATEST(public.daily_bandwidth."bandwidth", EXCLUDED."bandwidth")`
+
+export async function upsertDailyBandwidth(pg: Pick<PgClient, 'query'>, rows: DailyBandwidthRow[], options: { neverLower?: boolean } = {}) {
   if (rows.length === 0)
     return
-  await pg.query(DAILY_BANDWIDTH_UPSERT_SQL, [JSON.stringify(rows)])
+  await pg.query(options.neverLower ? DAILY_BANDWIDTH_RAISE_SQL : DAILY_BANDWIDTH_UPSERT_SQL, [JSON.stringify(rows)])
 }

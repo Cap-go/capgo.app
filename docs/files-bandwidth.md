@@ -100,8 +100,10 @@ SELECT public.enqueue_zone_bandwidth_jobs('2026-09-02', CURRENT_DATE);
 It queues every day in `[p_from, p_to)`, clipped to the last 90 days, newest
 first, and returns the number of messages. A day older than a zone's
 retention is skipped for that zone only (usecapgo.com reads stop after 31
-days). Every job overwrites the day with its absolute value, so running it
-again is safe. At 10 messages a minute, 90 days of a few thousand apps take
+days). When every zone keeps the day, the job overwrites it with its absolute
+value (zero for a queried app without reads). When only some zones do, the
+stored value is only raised, never lowered, so usage of the expired zone is
+not erased. Running it again is safe either way. At 10 messages a minute, 90 days of a few thousand apps take
 several hours to drain; `pgmq.metrics('cron_bandwidth_zone')` shows progress.
 
 ## Accuracy
