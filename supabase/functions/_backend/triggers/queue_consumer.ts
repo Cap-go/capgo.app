@@ -55,11 +55,27 @@ interface Message {
 
 export const messagesArraySchema = messageSchema.array()
 
-interface QueueMessageMetadata {
+export interface QueueMessageMetadata {
   queueName: string
   msgId: number
   readCount: number
 }
+
+/** One queue message ready to send to `/triggers/<functionName>`. */
+export interface QueueTriggerRequest {
+  functionName: string
+  body: Record<string, unknown>
+  headers: Record<string, string>
+  metadata: QueueMessageMetadata
+  timeoutMs: number
+}
+
+/**
+ * Sends a queue message to its trigger instead of the HTTP fetch to
+ * CLOUDFLARE_FUNCTION_URL. Throws on transport failure or timeout, like
+ * `http_post_helper`.
+ */
+export type QueueMessageDispatcher = (request: QueueTriggerRequest) => Promise<Response>
 
 interface FailureDetail {
   function_name: string
@@ -87,7 +103,7 @@ interface ProcessedQueueMessage extends Message {
   targetUrl: string | null
 }
 
-interface QueueProcessResult {
+export interface QueueProcessResult {
   actionableFailureCount: number
   archivedCount: number
   failedCount: number
@@ -389,6 +405,7 @@ async function dispatchQueueMessage(
   metadata: QueueMessageMetadata,
   targetUrl: string,
   waitForCompletion = false,
+  dispatcher?: QueueMessageDispatcher,
 ): Promise<{ response: Response, targetUrl: string }> {
   if (function_name === 'on_manifest_create') {
     const { table, record } = getManifestRecordFromQueueBody(body)
@@ -404,11 +421,30 @@ async function dispatchQueueMessage(
     return { response, targetUrl }
   }
 
+  if (dispatcher) {
+    const response = await dispatcher({
+      functionName: function_name,
+      body,
+      headers: queueTriggerHeaders(getEnv(c, 'API_SECRET'), cfId, metadata, waitForCompletion),
+      metadata,
+      timeoutMs: getQueueHttpTimeoutMs(function_name),
+    })
+    return { response, targetUrl }
+  }
+
   const response = await http_post_helper(c, function_name, function_type, body, cfId, metadata, targetUrl, waitForCompletion)
   return { response, targetUrl }
 }
 
-async function processQueueMessage(c: Context, queueName: string, message: Message, waitForCompletion = false): Promise<ProcessedQueueMessage> {
+function getQueueTargetUrl(c: Context, function_name: string, function_type: string, dispatcher?: QueueMessageDispatcher): string {
+  if (function_name === 'on_manifest_create')
+    return 'direct:on_manifest_create'
+  if (dispatcher)
+    return `durable_object:/triggers/${function_name}`
+  return resolveFunctionUrl(c, function_name, function_type)
+}
+
+async function processQueueMessage(c: Context, queueName: string, message: Message, waitForCompletion = false, dispatcher?: QueueMessageDispatcher): Promise<ProcessedQueueMessage> {
   const function_name = message.message?.function_name ?? 'unknown'
   const function_type = normalizeQueueFunctionType(message.message?.function_type)
   const body = extractMessageBody(message)
@@ -424,7 +460,7 @@ async function processQueueMessage(c: Context, queueName: string, message: Messa
   const dispatchBody = prepareQueueHttpBody(function_name, body)
   const payloadSize = JSON.stringify(dispatchBody).length
   const start = Date.now()
-  const targetUrl = function_name === 'on_manifest_create' ? 'direct:on_manifest_create' : resolveFunctionUrl(c, function_name, function_type)
+  const targetUrl = getQueueTargetUrl(c, function_name, function_type, dispatcher)
   const trace = getQueueMessageTrace(function_name, body)
 
   try {
@@ -444,7 +480,7 @@ async function processQueueMessage(c: Context, queueName: string, message: Messa
       msgId: message.msg_id,
       queueName,
       readCount: message.read_ct,
-    }, targetUrl, waitForCompletion)
+    }, targetUrl, waitForCompletion, dispatcher)
     const errorDetails = await extractErrorDetails(result.response)
     const durationMs = Date.now() - start
 
@@ -642,13 +678,14 @@ async function processQueueMessageChunks(
   messagesToProcess: Message[],
   processConcurrency: number,
   waitForCompletion: boolean,
+  dispatcher?: QueueMessageDispatcher,
 ): Promise<ProcessedQueueMessage[]> {
   const ackChunkSize = getQueueAckChunkSize(queueName)
   const processChunks = ackChunkSize ? chunkArray(messagesToProcess, ackChunkSize) : [messagesToProcess]
   const results: ProcessedQueueMessage[] = []
 
   for (const chunk of processChunks) {
-    const chunkResults = await mapWithConcurrency(chunk, processConcurrency, async message => processQueueMessage(c, queueName, message, waitForCompletion))
+    const chunkResults = await mapWithConcurrency(chunk, processConcurrency, async message => processQueueMessage(c, queueName, message, waitForCompletion, dispatcher))
     results.push(...chunkResults)
 
     if (ackChunkSize) {
@@ -813,7 +850,7 @@ async function reportQueueFailures(c: Context, queueName: string, messagesFailed
   return actionableFailures.length
 }
 
-async function processQueue(c: Context, db: Awaited<ReturnType<typeof getPgClient>>, queueName: string, batchSize: number = DEFAULT_BATCH_SIZE, waitForCompletion = false): Promise<QueueProcessResult> {
+async function processQueue(c: Context, db: Awaited<ReturnType<typeof getPgClient>>, queueName: string, batchSize: number = DEFAULT_BATCH_SIZE, waitForCompletion = false, dispatcher?: QueueMessageDispatcher): Promise<QueueProcessResult> {
   const messages = await readQueue(c, db, queueName, batchSize)
 
   if (messages === null) {
@@ -870,7 +907,7 @@ async function processQueue(c: Context, db: Awaited<ReturnType<typeof getPgClien
     )
   }
 
-  const results = await processQueueMessageChunks(c, db, queueName, messagesToProcess, processConcurrency, waitForCompletion)
+  const results = await processQueueMessageChunks(c, db, queueName, messagesToProcess, processConcurrency, waitForCompletion, dispatcher)
 
   const { failed: messagesFailed, successful: successMessages } = partitionQueueResultsForAck(results)
 
@@ -1004,6 +1041,24 @@ async function readQueue(c: Context, db: Awaited<ReturnType<typeof getPgClient>>
   return null
 }
 
+/** Headers every queue trigger call carries, whichever way it is sent. */
+export function queueTriggerHeaders(apiSecret: string, cfId: string, metadata?: QueueMessageMetadata, waitForCompletion = false): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'apisecret': apiSecret,
+    'x-capgo-cf-id': cfId,
+  }
+  if (metadata) {
+    headers['x-capgo-queue-name'] = metadata.queueName
+    headers['x-capgo-queue-msg-id'] = String(metadata.msgId)
+    headers['x-capgo-queue-read-count'] = String(metadata.readCount)
+    headers['x-capgo-queue-max-reads'] = String(getQueueMaxReads(metadata.queueName))
+  }
+  if (waitForCompletion)
+    headers[WAIT_FOR_COMPLETION_HEADER] = 'true'
+  return headers
+}
+
 // The main HTTP POST helper function
 export async function http_post_helper(
   c: Context,
@@ -1015,19 +1070,7 @@ export async function http_post_helper(
   targetUrl = resolveFunctionUrl(c, function_name, function_type),
   waitForCompletion = false,
 ): Promise<Response> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'apisecret': getEnv(c, 'API_SECRET'),
-    'x-capgo-cf-id': cfId,
-  }
-  if (metadata) {
-    headers['x-capgo-queue-name'] = metadata.queueName
-    headers['x-capgo-queue-msg-id'] = String(metadata.msgId)
-    headers['x-capgo-queue-read-count'] = String(metadata.readCount)
-    headers['x-capgo-queue-max-reads'] = String(metadata ? getQueueMaxReads(metadata.queueName) : MAX_QUEUE_READS)
-  }
-  if (waitForCompletion)
-    headers[WAIT_FOR_COMPLETION_HEADER] = 'true'
+  const headers = queueTriggerHeaders(getEnv(c, 'API_SECRET'), cfId, metadata, waitForCompletion)
   const timeoutMs = getQueueHttpTimeoutMs(function_name)
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
@@ -1147,12 +1190,13 @@ async function runQueueSync(
   finalBatchSize: number,
   executionMode: 'background' | 'awaited',
   waitForCompletion = false,
+  dispatcher?: QueueMessageDispatcher,
 ): Promise<QueueProcessResult> {
   cloudlog({ requestId: c.get('requestId'), message: `[Queue Sync] Starting ${executionMode} execution for queue: ${queueName} with batch size: ${finalBatchSize}` })
   let db: Awaited<ReturnType<typeof getPgClient>> | null = null
   try {
     db = await getPgClient(c)
-    const result = await processQueue(c, db, queueName, finalBatchSize, waitForCompletion)
+    const result = await processQueue(c, db, queueName, finalBatchSize, waitForCompletion, dispatcher)
     cloudlog({
       requestId: c.get('requestId'),
       message: result.success
@@ -1169,6 +1213,20 @@ async function runQueueSync(
     cloudlog({ requestId: c.get('requestId'), message: `[Queue Sync] ${executionMode} PostgreSQL connection closed.` })
   }
 }
+
+function requestedQueueBatchSize(batchSize: number | undefined): number {
+  return batchSize !== undefined ? Math.min(batchSize, DEFAULT_BATCH_SIZE) : DEFAULT_BATCH_SIZE
+}
+
+/**
+ * One `/sync` batch for the Queue Durable Object: same read, delete, archive
+ * and alerts, with every message sent through `dispatcher`.
+ */
+export function runQueueBatch(c: Context, queueName: string, batchSize: number | undefined, dispatcher: QueueMessageDispatcher): Promise<QueueProcessResult> {
+  const finalBatchSize = getQueueBatchSize(queueName, requestedQueueBatchSize(batchSize))
+  return runQueueSync(c, queueName, finalBatchSize, 'awaited', false, dispatcher)
+}
+
 export const app = new Hono<MiddlewareKeyVariables>()
 
 // /health endpoint
@@ -1201,7 +1259,7 @@ app.post('/sync', async (c) => {
   }
 
   // Compute finalBatchSize: use provided batchSize capped with DEFAULT_BATCH_SIZE, or fall back to DEFAULT_BATCH_SIZE.
-  const requestedBatchSize = batchSize !== undefined ? Math.min(batchSize, DEFAULT_BATCH_SIZE) : DEFAULT_BATCH_SIZE
+  const requestedBatchSize = requestedQueueBatchSize(batchSize)
   const finalBatchSize = getQueueBatchSize(queueName, requestedBatchSize)
   if (finalBatchSize !== requestedBatchSize) {
     cloudlog({
