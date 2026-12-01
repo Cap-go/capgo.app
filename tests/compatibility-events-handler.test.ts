@@ -31,20 +31,22 @@ let minRecheckChannels: any[] = []
 let demotedChannel: { id: number, version: number | null, disable_auto_update: string } | null = null
 
 async function routeQuery(sql: string, params: any[], ctx: { appVersionsById: typeof appVersions, events: any[] }): Promise<any[]> {
-  // loadGatedBaselines: previous bundles of this app's strategy-gated rows, newest first.
+  // loadGatedBaselines: one keyset page of this app's strategy-gated (platform, baseline) pairs, newest first.
   if (sql.includes(`resolution_kind = 'strategy_gated'`)) {
-    const seen = new Set<string>()
-    return [...ctx.events].reverse()
-      .filter(e => e.app_id === params[0] && e.resolution_kind === 'strategy_gated' && e.previous_version_id != null)
-      .filter((e) => {
-        const key = `${e.platform}|${e.previous_version_id}`
-        if (seen.has(key))
-          return false
-        seen.add(key)
-        return true
-      })
-      .slice(0, params[1])
-      .flatMap(e => ctx.appVersionsById[e.previous_version_id] ? [{ platform: e.platform, ...ctx.appVersionsById[e.previous_version_id] }] : [])
+    const [appId, platforms, cursor, limit] = params
+    const latest = new Map<string, any>()
+    for (const e of ctx.events) {
+      if (e.app_id !== appId || e.resolution_kind !== 'strategy_gated' || e.previous_version_id == null || !platforms.includes(e.platform))
+        continue
+      const key = `${e.platform}|${e.previous_version_id}`
+      if (!latest.has(key) || latest.get(key).id < e.id)
+        latest.set(key, e)
+    }
+    return [...latest.values()]
+      .filter(e => cursor == null || e.id < cursor)
+      .sort((a, b) => b.id - a.id)
+      .slice(0, limit)
+      .flatMap(e => ctx.appVersionsById[e.previous_version_id] ? [{ platform: e.platform, last_id: e.id, ...ctx.appVersionsById[e.previous_version_id] }] : [])
   }
 
   if (sql.includes('public.channels')) {
@@ -383,6 +385,28 @@ describe('on_channel_update compatibility events (integration)', () => {
       }
       finally {
         appVersions[700] = { id: 700, name: '7.0.0', native_packages: PKG_V7 }
+      }
+    })
+
+    it('pages through every gated baseline, not only the newest ones', async () => {
+      // The oldest gated pair (7.0.0 vs 6.0.0) sits behind 120 newer ones.
+      await post(updatePayload(channelRecord({ version: 700, disable_auto_update: 'major' }), channelRecord({ version: 600, disable_auto_update: 'major' })))
+      for (let n = 0; n < 120; n++) {
+        const id = 5000 + n
+        appVersions[id] = { id, name: `7.0.${n + 10}`, native_packages: PKG_V7 }
+        eventStore.push({ id: eventStore.length + 1, org_id: 'org-1', app_id: 'com.test.app', source: 'default_channel_version_changed', platform: 'ios', channel_id: 101, channel_name: 'production', current_version_id: 700, current_version_name: '7.0.0', previous_version_id: id, previous_version_name: `7.0.${n + 10}`, offenders: [], change_occurred_at: `g${n}`, resolved_at: 'now', resolved_by: null, resolution_kind: 'strategy_gated', resolution_note: 'x' })
+      }
+      try {
+        await post(updatePayload(
+          channelRecord({ version: 700, disable_auto_update: 'none', updated_at: 't2' }),
+          channelRecord({ version: 700, disable_auto_update: 'major' }),
+        ))
+        expect(open()).toHaveLength(1)
+        expect(open()[0]).toMatchObject({ current_version_id: 700, previous_version_id: 600 })
+      }
+      finally {
+        for (let n = 0; n < 120; n++)
+          delete appVersions[5000 + n]
       }
     })
 

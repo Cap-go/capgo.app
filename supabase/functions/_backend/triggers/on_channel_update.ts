@@ -230,8 +230,10 @@ async function getPreviousDefaultChannel(
   }
 }
 
-/** How many gated baselines of an app a change rechecks for a hidden break. */
-const GATED_BASELINE_LIMIT = 20
+/** Gated baselines read per page; pages continue until none are left. */
+const GATED_BASELINE_PAGE_SIZE = 100
+/** Safety stop for one recheck: far above any real app's distinct baselines. */
+const GATED_BASELINE_MAX_PAGES = 50
 
 interface GatedBaseline {
   platform: CompatibilityPlatform
@@ -249,32 +251,48 @@ async function loadGatedBaselines(
   c: Context<MiddlewareKeyVariables>,
   pg: PgClient,
   record: ChannelRow,
+  platforms: readonly CompatibilityPlatform[],
 ): Promise<GatedBaseline[]> {
+  const baselines: GatedBaseline[] = []
+  // Keyset pages over (platform, baseline) pairs, newest first: every gated
+  // baseline is checked, without one unbounded read.
+  let cursor: number | null = null
   try {
-    const rows = await queryJson<{ platform: CompatibilityPlatform, id: number, name: string, native_packages: unknown, min_update_version: string | null }>(
-      pg,
-      `SELECT gated.platform, av.id, av.name, av.native_packages, av.min_update_version
-      FROM (
-        SELECT platform, previous_version_id, max(id) AS last_id
-        FROM public.compatibility_events
-        WHERE app_id = $1 AND resolution_kind = 'strategy_gated' AND previous_version_id IS NOT NULL
-        GROUP BY platform, previous_version_id
-        ORDER BY max(id) DESC
-        LIMIT $2
-      ) gated
-      JOIN public.app_versions av ON av.id = gated.previous_version_id
-      ORDER BY gated.last_id DESC`,
-      [record.app_id, GATED_BASELINE_LIMIT],
-    )
-    return rows.map(row => ({
-      platform: row.platform,
-      bundle: {
-        id: row.id,
-        name: row.name,
-        nativePackages: sanitizeNativePackages(row.native_packages),
-        minUpdateVersion: row.min_update_version,
-      },
-    }))
+    for (let page = 0; page < GATED_BASELINE_MAX_PAGES; page++) {
+      const rows: { platform: CompatibilityPlatform, last_id: number, id: number, name: string, native_packages: unknown, min_update_version: string | null }[] = await queryJson(
+        pg,
+        `SELECT gated.platform, gated.last_id, av.id, av.name, av.native_packages, av.min_update_version
+        FROM (
+          SELECT platform, previous_version_id, max(id) AS last_id
+          FROM public.compatibility_events
+          WHERE app_id = $1 AND resolution_kind = 'strategy_gated' AND previous_version_id IS NOT NULL
+            AND platform = ANY($2::text[])
+          GROUP BY platform, previous_version_id
+          HAVING $3::bigint IS NULL OR max(id) < $3::bigint
+          ORDER BY max(id) DESC
+          LIMIT $4
+        ) gated
+        JOIN public.app_versions av ON av.id = gated.previous_version_id
+        ORDER BY gated.last_id DESC`,
+        [record.app_id, platforms, cursor, GATED_BASELINE_PAGE_SIZE],
+      )
+      for (const row of rows) {
+        baselines.push({
+          platform: row.platform,
+          bundle: {
+            id: row.id,
+            name: row.name,
+            nativePackages: sanitizeNativePackages(row.native_packages),
+            minUpdateVersion: row.min_update_version,
+          },
+        })
+      }
+      if (rows.length < GATED_BASELINE_PAGE_SIZE)
+        return baselines
+      cursor = rows[rows.length - 1].last_id
+    }
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Gated compatibility baselines exceed the recheck bound; older ones were skipped', app_id: record.app_id, channelId: record.id })
+    return baselines
   }
   catch (error) {
     cloudlogErr({
@@ -284,7 +302,7 @@ async function loadGatedBaselines(
       app_id: record.app_id,
       channelId: record.id,
     })
-    return []
+    return baselines
   }
 }
 
@@ -336,7 +354,7 @@ async function persistCompatibilityEvents(
     // Load every bundle the comparisons below need up front, in parallel.
     const [previousBundle, gatedBaselines, demotedBundles] = await Promise.all([
       versionChanged && sameChannelChange ? loadCompatibilityBundle(c, db, oldRecord?.version) : null,
-      sameChannelChange || defaultSwitch ? loadGatedBaselines(c, db, record) : [],
+      sameChannelChange || defaultSwitch ? loadGatedBaselines(c, db, record, defaultPlatforms) : [],
       Promise.all(defaultPlatforms.map(async (platform) => {
         const demotedChannel = stillDefault(platform) ? null : previousDefaultChannelByPlatform[platform]
         return demotedChannel ? await loadCompatibilityBundle(c, db, demotedChannel.version) : undefined
