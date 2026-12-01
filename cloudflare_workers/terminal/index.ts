@@ -1,5 +1,6 @@
 import { getAgentByName } from './lib/agent_routing.ts'
 import { TERMINAL_MAX_CONCURRENCY_PER_ORG, TERMINAL_MAX_SESSION_MINUTES } from './lib/constants.ts'
+import { terminalPreflightResponse, withTerminalCors } from './lib/cors.ts'
 import { authErrorResponse } from './lib/errors.ts'
 import { handleTerminalEgress } from './lib/egress_proxy.ts'
 import {
@@ -309,7 +310,9 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
 
 export default {
   async fetch(request: Request, env: TerminalEnv, ctx: ExecutionContext): Promise<Response> {
-    return handleTerminalFetch(request, env, ctx)
+    if (request.method === 'OPTIONS')
+      return terminalPreflightResponse(request)
+    return withTerminalCors(request, await handleTerminalFetch(request, env, ctx))
   },
 } satisfies ExportedHandler<TerminalEnv>
 
