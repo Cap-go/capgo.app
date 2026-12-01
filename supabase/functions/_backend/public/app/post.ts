@@ -10,7 +10,8 @@ import { cloudlogErr, serializeError } from '../../utils/logging.ts'
 import { closeClient, getPgClient, logPgError } from '../../utils/pg.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { createSignedImageUrl, getStorageAllowedOrigins, resolveWritableImageValue } from '../../utils/storage.ts'
-import { isValidAppId } from '../../utils/utils.ts'
+import { backgroundTask, canRunInBackground, isValidAppId } from '../../utils/utils.ts'
+import { autoSaveStoreListings } from './store_listing_lookup.ts'
 
 export interface CreateApp {
   app_id: string
@@ -22,6 +23,12 @@ export interface CreateApp {
   existing_app?: boolean
   ios_store_url?: string
   android_store_url?: string
+  /**
+   * Look up the App Store / Google Play listing by app ID and save exact matches
+   * in the background. Defaults to true; clients that ask the user to confirm
+   * the detected listing themselves (CLI >= this release) send false.
+   */
+  detect_store_urls?: boolean
   onboarding?: {
     source?: string
   }
@@ -177,6 +184,18 @@ export async function post(c: Context<MiddlewareKeyVariables>, body: CreateApp):
       // The app is already created; never turn checklist tracking into a failed request.
       cloudlogErr({ requestId: c.get('requestId'), message: 'app create onboarding login marker failed', error: serializeError(error) })
     }
+  }
+
+  // Learn which store listing belongs to the app without slowing app creation.
+  // Where background work would block the response (local dev, tests, a
+  // runtime without waitUntil), skip it: detection is optional.
+  if (body.detect_store_urls !== false
+    && canRunInBackground(c)
+    && (!data.ios_store_url || !data.android_store_url)) {
+    const createdAppId = data.app_id
+    await backgroundTask(c, autoSaveStoreListings(c, createdAppId).catch((error) => {
+      cloudlogErr({ requestId: c.get('requestId'), message: 'store listing auto-detect failed', app_id: createdAppId, error: serializeError(error) })
+    }))
   }
 
   if (data.icon_url) {

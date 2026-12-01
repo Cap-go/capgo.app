@@ -212,6 +212,19 @@ function getExecutionCtx(c: Context): Context['executionCtx'] | undefined {
   }
 }
 
+/**
+ * Whether `backgroundTask` would run work after the response instead of
+ * awaiting it. Optional work (lookups, enrichment) should be skipped when this
+ * is false so it never delays the request.
+ */
+export function canRunInBackground(c: Context) {
+  if (getEnv(c, 'CAPGO_PREVENT_BACKGROUND_FUNCTIONS') === 'true')
+    return false
+  if (getRuntimeKey() === 'workerd')
+    return Boolean(getExecutionCtx(c))
+  return Boolean(edgeRuntimeWaitUntil())
+}
+
 export function backgroundTask(c: Context, p: any) {
   const waitForCompletion = c.req.header(WAIT_FOR_COMPLETION_HEADER) === 'true' && Boolean(c.get('APISecret'))
   if (waitForCompletion || getEnv(c, 'CAPGO_PREVENT_BACKGROUND_FUNCTIONS') === 'true') {
