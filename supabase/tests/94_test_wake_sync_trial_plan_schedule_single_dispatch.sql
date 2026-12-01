@@ -1,3 +1,4 @@
+SET default_transaction_isolation = 'repeatable read';
 BEGIN;
 
 SELECT plan(2);
@@ -63,3 +64,4 @@ SELECT is(
 SELECT * FROM finish();
 
 ROLLBACK;
+RESET default_transaction_isolation;
