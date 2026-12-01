@@ -14,7 +14,7 @@ import IconExternalLink from '~icons/lucide/external-link'
 import AppPageNotFound from '~/components/dashboard/AppPageNotFound.vue'
 import PluginAdoptionPanel from '~/components/observe/PluginAdoptionPanel.vue'
 import { comparePackages, hasPlatformChecksumMetadataDrift } from '~/services/bundleCompatibility'
-import { dependencyDiffPath, groupCompatibilityEvents, platformLabel } from '~/services/compatibilityEvents'
+import { dependencyDiffPath, expectedEventIds, groupCompatibilityEvents, loadStrategyGateContext, platformLabel } from '~/services/compatibilityEvents'
 import { getLocalConfig, useConsole } from '~/services/console'
 import { formatLocalDateTime } from '~/services/date'
 import { checkPermissions } from '~/services/permissions'
@@ -90,15 +90,29 @@ watch(acceptDialogOpen, async (open) => {
 // shows one entry per change, with the platforms as chips.
 const groupedEvents = computed<CompatibilityEventGroup[]>(() => groupCompatibilityEvents(events.value))
 
+// Open events the channel's current update strategy makes expected: the bundle
+// stays off store builds made for the previous one, so they are not problems.
+// Read from the live channel settings, so a looser strategy shows them again.
+const expectedIds = ref<Set<number>>(new Set())
+
+function isExpected(group: CompatibilityEventGroup) {
+  return !group.resolved && group.unresolvedEvents.every(event => expectedIds.value.has(event.id))
+}
+
+// Real problems: open and not expected.
+function isProblem(group: CompatibilityEventGroup) {
+  return !group.resolved && !isExpected(group)
+}
+
 const visibleGroups = computed<CompatibilityEventGroup[]>(() => {
   if (showUnresolvedOnly.value)
-    return groupedEvents.value.filter(group => !group.resolved)
+    return groupedEvents.value.filter(isProblem)
   return groupedEvents.value
 })
 
 // Whether the app currently has any live incompatibility, which is when the
 // "what this means / how to fix it" guidance + Capgo Builder CTA are relevant.
-const hasUnresolved = computed(() => groupedEvents.value.some(group => !group.resolved))
+const hasUnresolved = computed(() => groupedEvents.value.some(isProblem))
 
 // Only show the CLI checksum tip when an unresolved event's version pair actually
 // has one-sided iOS/Android checksum metadata (not for every native incompatibility).
@@ -106,7 +120,7 @@ const showCliChecksumTip = computed(() => {
   if (!hasUnresolved.value)
     return false
   for (const group of groupedEvents.value) {
-    if (group.resolved)
+    if (!isProblem(group))
       continue
     const event = group.representative
     if (event.current_version_id == null || event.previous_version_id == null)
@@ -148,7 +162,7 @@ const rollbackTargets = computed<RollbackTarget[]>(() => {
   const seen = new Set<number>()
   const targets: RollbackTarget[] = []
   for (const group of groupedEvents.value) {
-    if (group.resolved)
+    if (!isProblem(group))
       continue
     const event = group.representative
     if (event.channel_id === null || seen.has(event.channel_id))
@@ -456,8 +470,29 @@ async function loadMemberEmails() {
 
 // The three lookups only need `events` (and `app` for the member emails), so
 // they run in parallel after the events query.
+// Refreshes can overlap: only the newest lookup may set the expected events,
+// so an older read of a stricter strategy never hides a problem a newer read
+// already shows.
+let expectedRequestId = 0
+
+async function loadExpectedEvents() {
+  const requestId = ++expectedRequestId
+  const loadedEvents = events.value
+  let next: Set<number>
+  try {
+    next = expectedEventIds(loadedEvents, await loadStrategyGateContext(capgo, id.value, loadedEvents))
+  }
+  catch (error) {
+    // Never hide a problem because the channel settings could not be read.
+    console.error('[Compatibility] Error loading channel strategies:', error)
+    next = new Set()
+  }
+  if (requestId === expectedRequestId)
+    expectedIds.value = next
+}
+
 async function loadLookups() {
-  await Promise.all([loadExistingChannels(), loadExistingVersions(), loadMemberEmails()])
+  await Promise.all([loadExistingChannels(), loadExistingVersions(), loadMemberEmails(), loadExpectedEvents()])
 }
 
 async function refreshData() {
@@ -861,7 +896,15 @@ watchEffect(async () => {
                     </td>
                     <td class="px-4 py-3">
                       <span
-                        v-if="!group.resolved"
+                        v-if="isExpected(group)"
+                        class="px-2 py-0.5 text-xs font-medium rounded-full bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-200"
+                        :title="t('compatibility-expected-detail', { previous: group.representative.previous_version_name })"
+                        data-test="compatibility-expected"
+                      >
+                        {{ t('compatibility-status-expected') }}
+                      </span>
+                      <span
+                        v-else-if="!group.resolved"
                         class="px-2 py-0.5 text-xs font-medium rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200"
                       >
                         {{ t('compatibility-status-unresolved') }}
@@ -894,7 +937,7 @@ watchEffect(async () => {
                           {{ t('compatibility-view-dependency-diff') }}
                         </button>
                         <button
-                          v-if="!group.resolved"
+                          v-if="isProblem(group)"
                           type="button"
                           data-test="compatibility-accept"
                           class="d-btn d-btn-primary d-btn-xs"

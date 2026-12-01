@@ -1,4 +1,6 @@
 import type { Page, Route } from '@playwright/test'
+import { mkdirSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { expect, test } from '../support/commands'
 
 test.use({ screenshot: 'off', trace: 'off', video: 'off' })
@@ -106,6 +108,51 @@ test.describe('Compatibility events', () => {
     await page.waitForURL(url =>
       url.pathname === `/app/${APP_ID}/bundle/${CURRENT_VERSION_ID}/dependencies`
       && url.searchParams.get('compare') === String(PREVIOUS_VERSION_ID))
+  })
+
+  // Channel 1 (production) uses the major strategy: a major bump stays off store
+  // builds made for 1.0.0, so it is expected, not a problem; a same-major bump
+  // still reaches them and stays a problem.
+  test('shows a change the update strategy holds back as expected, not as a problem', async ({ page }) => {
+    const screenshotDir = process.env.CAPGO_PR_SCREENSHOTS ? resolve(process.cwd(), '.context/pr-screenshots') : null
+    const label = process.env.CAPGO_PR_SCREENSHOTS_LABEL ?? 'after'
+    const checkAfter = !process.env.CAPGO_PR_SCREENSHOTS_LABEL || label === 'after'
+    if (screenshotDir)
+      mkdirSync(screenshotDir, { recursive: true })
+    await page.setViewportSize({ width: 1280, height: 900 })
+    const expectedEvent = unresolvedEvent({ id: EVENT_ID + 1, current_version_name: '2.0.0' })
+    await mockCompatibilityEvents(page, () => [expectedEvent, unresolvedEvent()])
+
+    await page.goto(`/app/${APP_ID}/observe/compatibility`)
+    const problemRow = page.locator(`[data-test="compatibility-row"][data-event-id="${EVENT_ID}"]`)
+    const expectedRow = page.locator(`[data-test="compatibility-row"][data-event-id="${EVENT_ID + 1}"]`)
+    await expect(problemRow).toContainText('Unresolved')
+    if (checkAfter)
+      await expect(expectedRow).toHaveCount(0)
+    if (screenshotDir)
+      await page.screenshot({ path: resolve(screenshotDir, `compat-page-unresolved-${label}.png`), animations: 'disabled' })
+
+    // Showing every event lists the held-back change as expected, without an accept action.
+    await page.locator('[data-test="compatibility-filter-unresolved"]').uncheck()
+    await expect(expectedRow).toHaveCount(1)
+    if (checkAfter) {
+      await expect(expectedRow.locator('[data-test="compatibility-expected"]')).toContainText('Expected')
+      await expect(expectedRow.locator('[data-test="compatibility-expected"]')).toHaveAttribute('title', 'The channel\'s update strategy keeps this bundle away from store builds made for 1.0.0.')
+      await expect(expectedRow.locator('[data-test="compatibility-accept"]')).toHaveCount(0)
+    }
+    if (screenshotDir)
+      await page.screenshot({ path: resolve(screenshotDir, `compat-page-all-${label}.png`), animations: 'disabled' })
+
+    // The dashboard banner counts only the real problem.
+    await page.goto(`/app/${APP_ID}`)
+    await page.locator('[data-testid="alerts-menu-toggle"]').click()
+    const banner = page.locator('[data-test="compatibility-banner"]')
+    if (checkAfter)
+      await expect(banner.getByText('You have 1 unresolved compatibility event(s).')).toBeVisible()
+    else
+      await expect(banner).toBeVisible()
+    if (screenshotDir)
+      await banner.screenshot({ path: resolve(screenshotDir, `compat-banner-${label}.png`), animations: 'disabled' })
   })
 
   test('accepts an unresolved event after requiring a reason and calls the RPC', async ({ page }) => {

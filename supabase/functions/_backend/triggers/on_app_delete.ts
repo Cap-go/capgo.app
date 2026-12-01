@@ -216,10 +216,12 @@ app.post('/', middlewareAPISecret, triggerValidator('apps', 'DELETE'), async (c)
     let pg: PgClient | undefined
     try {
       pg = await getPgClient(c)
-      await pg.query(
+      // In a transaction: Hyperdrive can answer a bare SELECT of a writing
+      // function from its query cache without running it.
+      await withPgTransaction(pg, tx => tx.query(
         'SELECT public.record_app_deletion_once($1::text, $2::uuid, $3::timestamptz, $4::jsonb)',
         [record.app_id, record.owner_org, record.created_at, JSON.stringify(record.transfer_history ?? [])],
-      )
+      ))
     }
     catch (error) {
       cloudlog({ requestId: c.get('requestId'), message: 'error inserting deleted_apps', error, app_id: record.app_id })

@@ -5,7 +5,7 @@ import type { Database } from '../utils/supabase.types.ts'
 import { Hono } from 'hono/tiny'
 import { BRES, middlewareAPISecret, parseBody, quickError, simpleError } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
-import { closeClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { getPath, s3 } from '../utils/s3.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
@@ -164,7 +164,8 @@ async function clearVersion(c: Context<MiddlewareKeyVariables>, pg: PgClient, ve
   // Idempotent (one positive event per bundle); a failure fails the job so the queue retries.
   if (repairedSize) {
     try {
-      await pg.query(
+      // In a transaction so Hyperdrive never answers it from its query cache.
+      await withPgTransaction(pg, tx => tx.query(
         // At the upload's completion (the stored object's Last-Modified), not the repair: the hours
         // in between are billed. Not the version creation: an upload can start long after its row
         // exists, and the bundle was not stored before. Unknown: the repair time (never overbills).
@@ -175,7 +176,7 @@ async function clearVersion(c: Context<MiddlewareKeyVariables>, pg: PgClient, ve
            p_timestamp => $4::timestamptz
          )`,
         [version.app_id, version.id, repairedSize, repairedUploadedAt],
-      )
+      ))
     }
     catch (error) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'Cannot record repaired bundle storage event', versionId: version.id, error })

@@ -804,10 +804,12 @@ export async function queueWebhookDelivery(
 
   const db = await getPgClient(c)
   try {
-    await db.query(
+    // In a transaction: Hyperdrive may answer a bare SELECT pgmq.send() from its
+    // query cache, and the message would never be queued.
+    await withPgTransaction(db, tx => tx.query(
       'SELECT pgmq.send($1, $2::jsonb)',
       ['webhook_delivery', JSON.stringify(message)],
-    )
+    ))
     cloudlog({
       requestId: c.get('requestId'),
       message: 'Queued webhook delivery',
@@ -920,11 +922,12 @@ export async function queueWebhookDeliveryWithDelay(
 
   const db = await getPgClient(c)
   try {
-    // pgmq.send with delay parameter
-    await db.query(
+    // pgmq.send with delay parameter, in a transaction so Hyperdrive never
+    // answers it from its query cache without queuing the message.
+    await withPgTransaction(db, tx => tx.query(
       'SELECT pgmq.send($1::text, $2::jsonb, $3::integer)',
       ['webhook_delivery', JSON.stringify(message), delaySeconds],
-    )
+    ))
     cloudlog({
       requestId: c.get('requestId'),
       message: 'Queued webhook delivery with delay',
@@ -937,10 +940,10 @@ export async function queueWebhookDeliveryWithDelay(
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error queuing webhook delivery with delay, falling back to immediate', error: serializeError(error) })
     // Fallback to regular queue without delay
     try {
-      await db.query(
+      await withPgTransaction(db, tx => tx.query(
         'SELECT pgmq.send($1, $2::jsonb)',
         ['webhook_delivery', JSON.stringify(message)],
-      )
+      ))
     }
     catch (fallbackError) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'Error in fallback queue', error: serializeError(fallbackError) })

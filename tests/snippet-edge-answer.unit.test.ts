@@ -7,7 +7,9 @@ import { SNIPPET_EDGE_ANSWERS_TAG as SETTER_PURGE_TAG } from '../scripts/set-upd
 import { PROVIDER_INFRA_ASNS } from '../supabase/functions/_backend/plugin_runtime/utils/providerAsns.ts'
 import { resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../supabase/functions/_backend/plugin_runtime/utils/replicaFreshness.ts'
 import { markPluginStateServed } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
-import { isStaleSnippetEdgeReplay, markSnippetEdgeReplay, setSnippetBuiltinFill, setSnippetIpLimitHeader, setSnippetStatsFill, setSnippetUpdatesFill, SNIPPET_EDGE_ANSWERS_TAG, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES, snippetDeviceHash, SNIPPET_EDGE_FILL_HEADER, SNIPPET_EDGE_IP_LIMIT_HEADER, SNIPPET_EDGE_STATS_ACTIONS } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
+import { simpleError } from '../supabase/functions/_backend/plugin_runtime/utils/hono.ts'
+import { onError } from '../supabase/functions/_backend/plugin_runtime/utils/on_error.ts'
+import { isStaleSnippetEdgeReplay, markSnippetEdgeReplay, setSnippetBuiltinFill, setSnippetInvalidVersionHint, setSnippetIpLimitHeader, setSnippetStatsFill, setSnippetUpdatesFill, SNIPPET_EDGE_ANSWERS_TAG, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES, snippetDeviceHash, SNIPPET_EDGE_FILL_HEADER, SNIPPET_EDGE_INVALID_HEADER, SNIPPET_EDGE_IP_LIMIT_HEADER, SNIPPET_EDGE_STATS_ACTIONS } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
 import { buildReplayRequest, chunkSnippetEdgeRecords, decodeSnippetEdgeStat, getR2NotificationObjectKey, groupForSendBatch, handleSnippetEdgeStatsMessage, isSnippetEdgeFileResumeMessage, isSnippetEdgeReplayMessage, parseLogpushLine, readLogpushRecords, recordSize, replaySnippetEdgeRecords } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 
 (globalThis as any).EdgeRuntime = undefined
@@ -524,5 +526,64 @@ describe('snippet fills from KV-served answers', () => {
     expect(fill).toMatchObject({ v: 2, ks: 2500, ttl: 900 })
     expect(fill.kv).toBeUndefined()
     expect(fill.tags.split(',')).not.toContain('capgo-plugin-state-com.example.app')
+  })
+})
+
+describe('snippet invalid version answers', () => {
+  const thrown = (fn: () => unknown) => {
+    try {
+      fn()
+    }
+    catch (error) {
+      return error
+    }
+    throw new Error('expected a throw')
+  }
+  const semverError = thrown(() => simpleError('semver_error', 'Native version: x does not follow semver'))
+  const readHint = (headers: Headers) => {
+    const value = headers.get(SNIPPET_EDGE_INVALID_HEADER)
+    return value ? JSON.parse(decodeURIComponent(value)) : null
+  }
+
+  it('mark the semver_error 400 with the app purge tag and the global one', async () => {
+    const hint = readHint(await fillFrom(ENABLED_ENV, c => setSnippetInvalidVersionHint(c, 'com.edge.app', semverError)))
+    expect(hint).toEqual({ v: 1, ttl: 3600, tags: `capgo-updates-com.edge.app,${SNIPPET_EDGE_ANSWERS_TAG}` })
+    // The setter's purge (also run on a LIMITED_APPS change) evicts them.
+    expect(hint.tags.split(',')).toContain(SETTER_PURGE_TAG)
+  })
+
+  it('stay off for other errors, without the switch, and for LIMITED_APPS apps', async () => {
+    const otherError = thrown(() => simpleError('missing_device_id', 'Cannot find device_id'))
+    expect(readHint(await fillFrom(ENABLED_ENV, c => setSnippetInvalidVersionHint(c, 'com.edge.app', otherError)))).toBeNull()
+    expect(readHint(await fillFrom(ENABLED_ENV, c => setSnippetInvalidVersionHint(c, 'com.edge.app', new Error('semver_error'))))).toBeNull()
+    expect(readHint(await fillFrom(ENABLED_ENV, c => setSnippetInvalidVersionHint(c, 42, semverError)))).toBeNull()
+    expect(readHint(await fillFrom({ CF_CACHE_PURGE_TOKEN: 'token', SNIPPET_EDGE_ANSWER: 'off' }, c => setSnippetInvalidVersionHint(c, 'com.edge.app', semverError)))).toBeNull()
+    expect(readHint(await fillFrom({ SNIPPET_EDGE_ANSWER: 'on' }, c => setSnippetInvalidVersionHint(c, 'com.edge.app', semverError)))).toBeNull()
+    // Their throttle answers before the parser: the snippet must not answer in its place.
+    expect(readHint(await fillFrom({ ...ENABLED_ENV, LIMITED_APPS: JSON.stringify([{ id: 'com.edge.app', ignore: 0.5 }]) }, c => setSnippetInvalidVersionHint(c, 'com.edge.app', semverError)))).toBeNull()
+  })
+
+  it('reach the snippet on the /updates 400 the worker answers', async () => {
+    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/updates.ts')
+    const outer = new Hono()
+    outer.route('/updates', app)
+    outer.onError(onError('plugin'))
+    const body = { app_id: 'com.edge.app', device_id: '00000000-0000-4000-8000-00000000000D', platform: 'android', version_name: 'builtin', version_build: 'yoslock_6.3-signed_debug', plugin_version: '5.8.12', is_emulator: false, is_prod: true }
+    const post = (payload: unknown) => outer.request('/updates', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
+    for (const key of ENV_KEYS)
+      vi.stubEnv(key, ENABLED_ENV[key as keyof typeof ENABLED_ENV] ?? '')
+    try {
+      const response = await post(body)
+      expect(response.status).toBe(400)
+      expect(await response.json()).toMatchObject({ error: 'semver_error', moreInfo: { version_build: body.version_build } })
+      expect(readHint(response.headers)).toMatchObject({ v: 1, ttl: 3600 })
+      // Other 400s of the parser are not repeated.
+      const missingDevice = await post({ ...body, device_id: undefined })
+      expect(missingDevice.status).toBe(400)
+      expect(readHint(missingDevice.headers)).toBeNull()
+    }
+    finally {
+      vi.unstubAllEnvs()
+    }
   })
 })
