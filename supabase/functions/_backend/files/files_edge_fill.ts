@@ -1,4 +1,5 @@
 import { FILES_EDGE_CACHE_TAG, filesEdgeAppCacheTag } from '../plugin_runtime/utils/updatesCacheTag.ts'
+import { cloudlogErr } from '../utils/logging.ts'
 import { decodeTusUploadStorageKey, parseAppScopedAttachmentPath } from './util.ts'
 
 /**
@@ -99,14 +100,14 @@ export async function storeFilesEdgeFill(
   response: Response,
   fileId: string | null,
   servingGateEnabled: boolean,
-  cache: EdgeCache,
+  cache: EdgeCache | undefined,
   ctx: WaitUntil,
   refetch: () => Promise<Response>,
 ): Promise<Response> {
-  const fill = filesEdgeFill(request, response, fileId, servingGateEnabled)
-  if (!fill)
+  const fill = cache ? filesEdgeFill(request, response, fileId, servingGateEnabled) : null
+  if (!fill || !cache)
     return response
-  const log = (error: unknown) => console.log(`Files edge fill failed: ${error instanceof Error ? error.message : String(error)}`)
+  const log = (error: unknown) => cloudlogErr({ message: 'Files edge fill failed', error: error instanceof Error ? error.message : String(error) })
   if (fill.length <= FILES_EDGE_TEE_MAX_BYTES) {
     const [copy, client] = response.body!.tee()
     ctx.waitUntil(cache.put(fill.key, new Response(copy, { status: 200, headers: storedHeaders(response, fill.tags) })).catch(log))

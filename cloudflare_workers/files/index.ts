@@ -102,7 +102,7 @@ ingress.all('*', async (c) => {
     response,
     previewHost ? null : fileId,
     servingRegionReaderEpoch != null,
-    (caches as unknown as { default: Parameters<typeof storeFilesEdgeFill>[4] }).default,
+    (globalThis as { caches?: { default?: Parameters<typeof storeFilesEdgeFill>[4] } }).caches?.default,
     ctx,
     async () => withFileServingHeaders(withPreviewHostHeaders(request, await read())),
   )
