@@ -108,6 +108,33 @@ describe('snippet edge logpush poison handling', () => {
     expect(bucket.get).not.toHaveBeenCalledWith(logKey)
   })
 
+  it('rethrows transient body read errors so the queue can retry', async () => {
+    const logKey = '20261128/transient.log.gz'
+    const env = {
+      SNIPPET_EDGE_STATS_LOGS: {
+        get: vi.fn(async () => ({
+          body: new ReadableStream<Uint8Array>({
+            pull(controller) {
+              controller.error(new Error('R2 read timeout'))
+            },
+          }),
+          arrayBuffer: async () => new ArrayBuffer(0),
+          text: async () => '',
+          httpMetadata: {},
+          customMetadata: {},
+        })),
+        head: vi.fn(),
+        put: vi.fn(),
+        delete: vi.fn(),
+      },
+      SNIPPET_EDGE_STATS_REPLAY: { sendBatch: vi.fn(), send: vi.fn() },
+    }
+    await expect(handleSnippetEdgeStatsMessage(env as any, 'rq-transient', { action: 'PutObject', object: { key: logKey } }, vi.fn()))
+      .rejects.toThrow('R2 read timeout')
+    expect(env.SNIPPET_EDGE_STATS_LOGS.put).not.toHaveBeenCalled()
+    expect(env.SNIPPET_EDGE_STATS_LOGS.delete).not.toHaveBeenCalled()
+  })
+
   it('drops corrupt gzip without throwing from the handler', async () => {
     const logKey = '20261128/bad.log.gz'
     const corrupt = new Uint8Array([0x1F, 0x8B, 0x08, 0x00, 0x01, 0x02])
