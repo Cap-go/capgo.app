@@ -3,8 +3,7 @@
 // DEPRECATED ENDPOINT — permanent 426 responder.
 //
 // The buffered AI-analyze proxy that lived here was replaced by the streaming
-// route in ./ai_analyze_stream.ts (spec: docs/superpowers/specs/
-// 2026-06-05-ai-analyze-streaming-design.md). Old CLIs that still POST here
+// route in ./ai_analyze_stream.ts. Old CLIs that still POST here
 // must be told to upgrade; they print `body.error || body.message`, so the
 // human-readable instruction MUST be in `error`.
 import type { Context } from 'hono'

@@ -1092,20 +1092,39 @@ it returns is serialized twice. Keep each one bounded and cheap:
 
 ### PR screenshot files (HARD RULE)
 
-Commit every pull-request screenshot and demo video in this directory only:
+Never commit pull-request screenshots or demo videos to this repository. Store
+them in [Cap-go/pr-screenshots](https://github.com/Cap-go/pr-screenshots), in the
+folder named after the pull request that shows them:
 
-`docs/pr-screenshots/<feature-slug>/<file>`
+`capgo.app/<pr-number>/<file>`
 
-Example file: `docs/pr-screenshots/billing-currency/checkout-limit.png`
+Example file: `capgo.app/4213/cancel-founder-after.png` belongs to
+[#4213](https://github.com/Cap-go/capgo.app/pull/4213). The folder name is how
+you find the pull request that uses a file.
 
-In the pull request description, embed that file with the commit SHA that added it:
+1. Open the pull request first (a draft is fine) so it has a number.
+2. Capture files locally in `.context/pr-screenshots/` (gitignored). The
+   Playwright screenshot specs write there when `CAPGO_PR_SCREENSHOTS=1`.
+3. Upload them in one commit:
 
-`https://raw.githubusercontent.com/Cap-go/capgo.app/<commit-sha>/docs/pr-screenshots/<feature-slug>/<file>`
+   ```sh
+   bun scripts/upload-pr-screenshots.ts <pr-number> .context/pr-screenshots/before.png .context/pr-screenshots/after.png
+   ```
+
+4. Paste the Markdown the script prints into the pull request description. It
+   embeds each file by the upload commit SHA:
+
+   `https://raw.githubusercontent.com/Cap-go/pr-screenshots/<commit-sha>/capgo.app/<pr-number>/<file>`
 
 Use the commit SHA, not `main`. A SHA link keeps loading after later moves.
+Cap-go/pr-screenshots is public: use fictional data only, and never delete or
+overwrite a file a pull request embeds. Files that used to live in
+`docs/pr-screenshots/` are listed with their pull requests in
+[`capgo.app/INDEX.md`](https://github.com/Cap-go/pr-screenshots/blob/main/capgo.app/INDEX.md).
 
-Do not create another screenshot directory. These paths are forbidden:
+Do not create a screenshot directory in this repository. These paths are forbidden:
 
+- `docs/pr-screenshots/`
 - `pr-assets/`
 - `docs/pr-assets/`
 - `docs/screenshots/`
@@ -1117,7 +1136,15 @@ Do not create another screenshot directory. These paths are forbidden:
 - `assets/pr-previews/`
 - `artifacts/pr/`
 
-App Store captures stay in `fastlane/screenshots/`. Local visual-diff captures stay in `.context/visual-diff/` and are not committed.
+App Store and Google Play images live in [Cap-go/capgo-store-assets](https://github.com/Cap-go/capgo-store-assets),
+linked as the git submodule `fastlane/store-assets` (not downloaded by a normal clone).
+Fetch it with `git submodule update --init --depth 1 fastlane/store-assets`, commit
+image changes in that repository, then commit the new submodule pointer here.
+Local visual-diff captures stay in `.context/visual-diff/` and are not committed.
+
+The `Repository weight` check fails when a pull request adds a file under a forbidden
+screenshot path above, or a media or archive file over 1 MiB anywhere. Every file
+merged into `main` stays in every clone forever.
 
 ### Visual diff for UI changes
 
@@ -1266,7 +1293,7 @@ A severe bug, a regression, or angry users while production is still up is not t
 
 #### 2. Mark **Ready for review** when the change is complete
 
-The PR description has the required sections below (with `(AI generated)` where applicable). UX/UI changes include a screenshot in the pull request description. Put the file at `docs/pr-screenshots/<feature-slug>/<file>` and embed `https://raw.githubusercontent.com/Cap-go/capgo.app/<commit-sha>/docs/pr-screenshots/<feature-slug>/<file>`. Without that image, the review fails with `missing screenshot for review` (see visual-diff rules).
+The PR description has the required sections below (with `(AI generated)` where applicable). UX/UI changes include a screenshot in the pull request description. Upload the file with `bun scripts/upload-pr-screenshots.ts <pr-number> <file>` and embed the printed `https://raw.githubusercontent.com/Cap-go/pr-screenshots/<commit-sha>/capgo.app/<pr-number>/<file>` URL (see PR screenshot files). Without that image, the review fails with `missing screenshot for review` (see visual-diff rules).
 
 For deployed code, mark Ready only after every CI/CD check is green.
 
@@ -1487,7 +1514,6 @@ When changing either workflow or the helpers below, preserve this contract:
 - Failed production deployments recover with GitHub **Re-run all jobs**, not
   **Re-run failed jobs**. Full reruns re-resolve the newest stable or alpha Capgo
   tag through `scripts/resolve-deploy-tag.ts` and deploy that immutable target.
-- Design reference: `docs/superpowers/specs/2026-09-09-reliable-release-retries-design.md`
 
 ## Frontend security operations
 

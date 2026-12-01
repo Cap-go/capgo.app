@@ -72,9 +72,13 @@ rsvg-convert -w 355 -h 355 "$BRAND/capgo-mark-white.svg" -o "$TMP/feature-mark.p
 magick -size 1024x500 xc:'#001827' "$TMP/feature-mark.png" -gravity center -composite public/featured.png
 
 # Google Play listing graphics (uploaded by `fastlane android upload_screenshots`), 8-bit PNG files
-play_images=fastlane/metadata/android/en-US/images
-magick public/featured.png -depth 8 "PNG24:$play_images/featureGraphic.png"
-magick assets/icon-only.png -resize 512x512 -depth 8 "PNG32:$play_images/icon.png"
+play_images=fastlane/store-assets/metadata/android/en-US/images
+if [ -e fastlane/store-assets/.git ]; then
+  magick public/featured.png -depth 8 "PNG24:$play_images/featureGraphic.png"
+  magick assets/icon-only.png -resize 512x512 -depth 8 "PNG32:$play_images/icon.png"
+else
+  echo "Skipping Google Play graphics: run git submodule update --init --depth 1 fastlane/store-assets first." >&2
+fi
 
 # macOS app icon for the CLI helper
 iconset="$TMP/Capgo.iconset"; mkdir -p "$iconset"

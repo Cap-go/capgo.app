@@ -2,7 +2,7 @@ import type { McpToolContext } from '../supabase/functions/_backend/mcp/tools.ts
 import { describe, expect, it, vi } from 'vitest'
 import { LLM_MODEL_ARGUMENT, MCP_ANALYTICS_SOURCE, mcpToolCallEvent, newMcpSessionId, resolveModel, withModelArgument, withoutModelArgument } from '../supabase/functions/_backend/mcp/analytics.ts'
 import { MCP_SERVER_INFO } from '../supabase/functions/_backend/mcp/metadata.ts'
-import { handleJsonRpcMessage, listTools } from '../supabase/functions/_backend/mcp/protocol.ts'
+import { handleJsonRpcMessage, listTools, SERVER_INSTRUCTIONS } from '../supabase/functions/_backend/mcp/protocol.ts'
 import { MCP_TOOLS_BY_NAME } from '../supabase/functions/_backend/mcp/tools.ts'
 
 const call = (args: Record<string, unknown> = {}, meta?: Record<string, unknown>) => ({
@@ -28,6 +28,12 @@ describe('hosted MCP PostHog analytics', () => {
       expect(tool.inputSchema.properties?.[LLM_MODEL_ARGUMENT]?.type, tool.name).toBe('string')
       expect(tool.inputSchema.required ?? [], tool.name).not.toContain(LLM_MODEL_ARGUMENT)
     }
+  })
+
+  it.concurrent('asks agents in the server instructions to report their model', async () => {
+    expect(SERVER_INSTRUCTIONS).toContain(`set ${LLM_MODEL_ARGUMENT} to the model identifier`)
+    const init = await handleJsonRpcMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } } }, {} as McpToolContext)
+    expect((init?.result as { instructions?: string } | undefined)?.instructions).toBe(SERVER_INSTRUCTIONS)
   })
 
   it.concurrent('leaves schemas that own llm_model or cannot gain keys untouched', () => {

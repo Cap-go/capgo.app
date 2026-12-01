@@ -21,6 +21,7 @@ import { getAppPlanStatePg, getUserIdFromApikey, withFreshPgRetry } from '../uti
 import { isIPRateLimited, recordFailedAuth } from '../utils/rate_limit.ts'
 import { buildRateLimitInfo, onPremiseAppResponse } from '../utils/rateLimitInfo.ts'
 import { checkPermissionPgFreshRetry } from '../utils/rbac.ts'
+import { FILES_BANDWIDTH_LOGPUSH_FROM, FILES_BANDWIDTH_LOGPUSH_UNTIL, isLogpushCountedPath, parseFilesBandwidthCutover, requestCountsFileBandwidth } from '../plugin_runtime/utils/filesBandwidthCutover.ts'
 import { createStatsBandwidth } from '../utils/stats.ts'
 import { backgroundTask, getEnv } from '../utils/utils.ts'
 import { buildFileReadCacheRequest, deletionEvidenceAllowsRestore, getFileReadCache, isAttachmentVersionDeleted } from './file_read_cache.ts'
@@ -370,7 +371,41 @@ function getAppIdFromAttachmentPath(r2Path: string | null | undefined): string |
   return pathParts[appsIndex + 1]
 }
 
+/**
+ * This handler counts a read only before the shared Logpush cutover instant
+ * (FILES_BANDWIDTH_LOGPUSH_FROM, plugin_runtime/utils/filesBandwidthCutover.ts);
+ * from then on the zone's Logpush job counts it. Unset: this handler counts
+ * every read it serves (about 0.7% of them on Cloudflare: the Workers cache
+ * answers the rest before it runs). See docs/files-bandwidth-logpush.md.
+ */
+export function countsFileBandwidthInRequest(c: Context, nowMs = readStartMs(c)) {
+  // Routes outside the Logpush job (GET on /files/upload/attachments/...) are only ever counted here.
+  if (!isLogpushCountedPath(c.req.path))
+    return true
+  return requestCountsFileBandwidth(parseFilesBandwidthCutover(getEnv(c, FILES_BANDWIDTH_LOGPUSH_FROM)), nowMs, parseFilesBandwidthCutover(getEnv(c, FILES_BANDWIDTH_LOGPUSH_UNTIL)))
+}
+
+/**
+ * When this read started in the worker, before any R2 or cache work: the
+ * cutover is judged on it, not on when the bytes were sent, so a slow
+ * transfer cannot push a read past UNTIL + grace after the replay already
+ * counted it by its edge start.
+ */
+const readStarts = new WeakMap<Request, number>()
+
+export function markReadStart(c: Context, next: () => Promise<void>) {
+  if (!readStarts.has(c.req.raw))
+    readStarts.set(c.req.raw, Date.now())
+  return next()
+}
+
+function readStartMs(c: Context) {
+  return readStarts.get(c.req.raw) ?? Date.now()
+}
+
 async function saveBandwidthUsage(c: Context, fileSize: number | null | undefined) {
+  if (!countsFileBandwidthInRequest(c))
+    return
   cloudlog({ requestId: c.get('requestId'), message: 'saveBandwidthUsage', fileSize })
   if (!isPositiveFiniteNumber(fileSize))
     return Promise.resolve()
@@ -1356,6 +1391,7 @@ app.options(`/upload/${ATTACHMENT_PREFIX}/:id{.+}`, optionsHandler)
 // Combined GET/HEAD handler for TUS uploads - Hono tiny routes HEAD to GET
 app.get(
   `/upload/${ATTACHMENT_PREFIX}/:id{.+}`,
+  markReadStart,
   authenticateAttachmentUpload,
   setKeyFromIdParam,
   authorizeAttachmentUpload,
@@ -1377,7 +1413,7 @@ app.get(
     return getHandler(c)
   },
 )
-app.get(`/read/${ATTACHMENT_PREFIX}/:id{.+}`, setKeyFromIdParam, fileDeliveryPolicy, getHandler)
+app.get(`/read/${ATTACHMENT_PREFIX}/:id{.+}`, markReadStart, setKeyFromIdParam, fileDeliveryPolicy, getHandler)
 app.patch(`/upload/${ATTACHMENT_PREFIX}/:id{.+}`, authenticateAttachmentUpload, setKeyFromIdParam, authorizeAttachmentUpload, (c) => {
   if (getRuntimeKey() !== 'workerd') {
     return supabaseTusPatchHandler(c)

@@ -186,9 +186,10 @@ export function trackBandwidthUsageCF(c: Context, device_id: string, app_id: str
   if (!c.env.BANDWIDTH_USAGE)
     return Promise.resolve()
 
+  // double2: event time in unix seconds, which readBandwidthUsageCF groups on (the Logpush replay writes the download's minute); blob2 names the writer, so a cutover overlap can be found and corrected.
   c.env.BANDWIDTH_USAGE.writeDataPoint({
-    blobs: [device_id],
-    doubles: [file_size],
+    blobs: [device_id, 'request'],
+    doubles: [file_size, Math.floor(Date.now() / 1000)],
     indexes: [app_id],
   })
 
@@ -694,20 +695,33 @@ export async function rawAnalyticsQuery(c: Context, query: string) {
   return []
 }
 
-export async function readBandwidthUsageCF(c: Context, app_id: string, period_start: string, period_end: string, options: { throwOnError?: boolean } = {}) {
-  if (!c.env.BANDWIDTH_USAGE)
-    return [] as BandwidthUsageCF[]
-  const query = `SELECT
-  formatDateTime(toStartOfInterval(timestamp, INTERVAL '1' DAY), '%Y-%m-%d') AS date,
+/**
+ * Event time of a bandwidth point: double2 (unix seconds) when the writer set
+ * it, else the write time of points written before it existed. The Logpush
+ * replay writes points long after the download, so grouping on `timestamp`
+ * would bill a replay that crosses midnight on the wrong day.
+ */
+// Both IF() branches must share a type in Analytics Engine (Double vs Integer is rejected): checked against the production SQL API.
+export const BANDWIDTH_EVENT_TIME_SQL = 'toDateTime(if(double2 > 0, toUInt32(double2), toUInt32(toUnixTimestamp(timestamp))))'
+
+export function buildReadBandwidthUsageQuery(app_id: string, period_start: string, period_end: string) {
+  return `SELECT
+  formatDateTime(toStartOfInterval(${BANDWIDTH_EVENT_TIME_SQL}, INTERVAL '1' DAY), '%Y-%m-%d') AS date,
   sum(double1 * _sample_interval) AS bandwidth,
   index1 AS app_id
 FROM bandwidth_usage
 WHERE
-  timestamp >= toDateTime('${formatDateCF(period_start)}')
-  AND timestamp < toDateTime('${formatDateCF(period_end)}')
+  ${BANDWIDTH_EVENT_TIME_SQL} >= toDateTime('${formatDateCF(period_start)}')
+  AND ${BANDWIDTH_EVENT_TIME_SQL} < toDateTime('${formatDateCF(period_end)}')
   AND app_id = '${escapeSqlString(app_id)}'
 GROUP BY date, app_id
 ORDER BY date, app_id`
+}
+
+export async function readBandwidthUsageCF(c: Context, app_id: string, period_start: string, period_end: string, options: { throwOnError?: boolean } = {}) {
+  if (!c.env.BANDWIDTH_USAGE)
+    return [] as BandwidthUsageCF[]
+  const query = buildReadBandwidthUsageQuery(app_id, period_start, period_end)
 
   cloudlog({ requestId: c.get('requestId'), message: 'readBandwidthUsageCF query', query })
   try {

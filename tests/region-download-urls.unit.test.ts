@@ -1,6 +1,8 @@
 import { Hono } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { getBundleUrl, getManifestUrl } from '../supabase/functions/_backend/plugin_runtime/utils/downloadUrl.ts'
+import { getBundleUrl, getManifestUrl, servingDownloadGrant } from '../supabase/functions/_backend/plugin_runtime/utils/downloadUrl.ts'
+import { SERVING_GRANT_QUERY_PARAM, verifyServingGrant } from '../supabase/functions/_backend/plugin_runtime/utils/servingGrant.ts'
+import { admitServingRequest } from '../supabase/functions/_backend/plugin_runtime/utils/servingPolicyAdmission.ts'
 
 const state = vi.hoisted(() => ({ epoch: 'test-download-epoch' as string | null, runtime: 'workerd' }))
 const signedUrl = vi.hoisted(() => vi.fn(async () => 'https://storage.example.com/direct-signed-url'))
@@ -39,5 +41,33 @@ describe('enforcing download URLs', () => {
     const manifestOnly = new Hono().get('/', c => c.json(getManifestUrl(c, 123, [{ s3_path: key, file_name: 'index.html', file_hash: 'fake-hash' }], 'fake-device')))
     const response = await manifestOnly.request('https://updates.example.com/', undefined, { PLUGIN_FILE_DOWNLOAD_BASE_URL: 'not a url' })
     expect(response.status).toBe(503)
+  })
+  it('signs the admitted policy once into every zip and manifest URL', async () => {
+    const secret = 'local-download-grant-test-secret-32-characters'
+    const signed = new Hono()
+    signed.get('/', async (c) => {
+      admitServingRequest(c, { appId: 'com.example.delivery', policy: { regions: ['NA', 'HK'], mode: 'route' } })
+      const grant = await servingDownloadGrant(c)
+      return c.json({
+        grant,
+        verified: await verifyServingGrant(c, 'com.example.delivery', grant),
+        url: await getBundleUrl(c, key, 'fake-device', 'checksum'),
+        manifest: getManifestUrl(c, 123, [{ s3_path: key, file_name: 'a.js', file_hash: 'a' }, { s3_path: key, file_name: 'b.js', file_hash: 'b' }], 'fake-device', grant),
+      })
+    })
+    const result = await (await signed.request('https://updates.example.com/', undefined, { PLUGIN_FILE_DOWNLOAD_BASE_URL: 'https://files.example.com/files/read/attachments/', SERVING_REGION_SIGNING_KEY: secret })).json() as { grant: string, verified: unknown, url: string, manifest: { download_url: string }[] }
+    expect(result.grant).toMatch(/^\d+\.\d+\.[\w-]{22}$/)
+    expect(result.verified).toEqual({ regions: ['NA', 'HK'], mode: 'block' })
+    for (const url of [result.url, ...result.manifest.map(entry => entry.download_url)])
+      expect(new URL(url).searchParams.get(SERVING_GRANT_QUERY_PARAM)).toBe(result.grant)
+  })
+  it('issues ungranted URLs (checked at the files ingress) without a signing key', async () => {
+    const unsigned = new Hono()
+    unsigned.get('/', async (c) => {
+      admitServingRequest(c, { appId: 'com.example.delivery', policy: { regions: ['NA'], mode: 'route' } })
+      return c.json({ url: await getBundleUrl(c, key, 'fake-device', 'checksum') })
+    })
+    const result = await (await unsigned.request('https://updates.example.com/', undefined, { PLUGIN_FILE_DOWNLOAD_BASE_URL: 'https://files.example.com/files/read/attachments/' })).json() as { url: string }
+    expect(result.url).toBe(`https://files.example.com/files/read/attachments/${key}?key=checksum&device_id=fake-device`)
   })
 })

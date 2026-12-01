@@ -12,10 +12,12 @@ reads no tables and adds no lookup to RLS or unfiltered request queries.
 
 After explicit deployment activation, the public plugin handlers for updates, manifest sizes, stats and every
 channel_self method resolve a small policy document before app status,
-snapshot, payload caches or regional database access. Deprecated plugin aliases
+snapshot, payload caches or regional database access. They read it from a
+purge-invalidated edge copy, not from the policy store on every request (see
+"Cached enforcement" below). Deprecated plugin aliases
 and the shared Deno handlers use the same gate. Every subset compares trusted ingress colo groupings with the list, independently
 of the Worker hostname. Devices in a deselected region are denied, including
-saved legacy `route` policies. Unknown ingress fails unavailable for a restricted
+saved legacy `route` policies. Unknown ingress is denied (403) for a restricted
 policy. The legacy mode column/API is retained for compatibility; it can no
 longer bypass region deselection. The customer UI has only region checkboxes,
 with all nine selected by default, and automatic saved/applied status from #4180.
@@ -31,15 +33,37 @@ channel override stores are not physical residency controls.
 
 ## Bundle delivery and storage limits
 
-The files Worker's uncached ingress reads the same current policy before its
-managed `CachedFiles` entrypoint, deletion markers, inner Cache API, R2 or
-storage fallback. The shared file handler repeats the gate for direct Deno and
+The policy of a bundle download is checked once, when `/updates` issues its
+URLs. `/updates` has already admitted the request with the app's policy; it
+signs that policy (allowed regions plus a restricted flag) for the app with
+HMAC-SHA256 under `SERVING_REGION_SIGNING_KEY` and adds the grant as the `sg`
+query parameter of the zip URL and of every manifest URL. One grant is
+computed per `/updates` answer, so a 5k-file delta costs one HMAC. The expiry
+is rounded up to the hour, so the value repeats across URLs and answers and
+compresses well. The grant carries no device or path and lives 24 hours.
+
+The files Worker's uncached ingress verifies the grant with local Web Crypto
+before its managed `CachedFiles` entrypoint, deletion markers, inner Cache
+API, R2 or storage fallback, and compares only its own trusted
+`request.cf.colo` with the signed regions. A verified signature is remembered
+per isolate and per signing key (a rotated key never inherits old
+verifications). There is no policy read, no subrequest and no extra latency per
+file: a 5k-file delta needs zero policy reads. `sg` is excluded from the byte
+cache keys, like `device_id`. A request without a valid grant (missing,
+malformed, expired, another app, another key, CLI existence checks, URLs
+issued before activation) is admitted with the same cached policy as the
+plugin endpoints instead, so it is never less strict than the current
+policy. Without a configured signing key, `/updates` issues ungranted URLs
+and the files ingress always uses the cached policy.
+
+The shared file handler repeats the gate for direct Deno and
 legacy `/private/files/read/attachments/` routes. App identity comes from the
 validated storage key `orgs/<org>/apps/<app>/...`, never a query parameter or
-hostname. Native, regional and custom hosts use the same gate. Existing alias
-candidate rules cannot cross app/organization boundaries. GET, implicit HEAD,
-range and old URLs all undergo admission again. A preview hostname combined
-with an attachment path is rejected before policy or cache access. Memoized
+hostname, for both the grant and the policy. Native, regional and custom hosts
+use the same gate. Existing alias candidate rules cannot cross
+app/organization boundaries. GET, implicit HEAD, range and old URLs all
+undergo admission (grant or cached policy). A preview hostname combined with
+an attachment path is rejected before policy or cache access. Memoized
 admission is bound to the app identity as well as the Request; a second app
 cannot reuse the first app's admission.
 
@@ -93,9 +117,12 @@ the replica lookup has no server-side statement bound of its own. Confirm the
 replica role's `statement_timeout` (or accept these bounds) before setting the
 reader epoch.
 
-The policy read admits a request. A tightening does not stop an in-flight
-response, remove bytes already downloaded, or revoke a response already held
-in a client cache. Direct presigned storage URLs issued by older builds, public
+Admission happens when a request starts (for bundle files: when `/updates`
+issued the grant). A tightening does not stop an in-flight response, remove
+bytes already downloaded, or revoke a response already held in a client
+cache. A grant issued before a tightening stays valid until it expires (at
+most 24 hours plus one hour of rounding); every new `/updates` answer carries
+a grant for the current policy. Direct presigned storage URLs issued by older builds, public
 storage endpoints and external provider URLs are outside Capgo's ingress and
 cannot be revoked by Worker logic. Before activation, stop old URL issuance,
 wait for outstanding signed links to expire, retire/deny any public storage
@@ -117,7 +144,8 @@ not arbitrary per-object region sets. The shared buckets in this repository are
 not converted to jurisdictional buckets by this change. Any physical-residency
 requirement needs a separate provider/storage architecture and migration.
 Cloudflare's [R2 consistency contract](https://developers.cloudflare.com/r2/reference/consistency/)
-is why live policy reads use R2 instead of eventually consistent KV.
+is why the policy store is R2 instead of eventually consistent KV: a cache
+refill after a purge always reads the published document.
 
 The Cloudflare docs above were checked on 2026-11-18. PR #4152 provides the policy
 publisher, admission and database guards. PR #4180 is merged at this baseline and
@@ -156,37 +184,117 @@ fifth leases are archived in batches of 200. Explicit repair_serving_policy_sync
 re-enqueues at most 200 archived policies; it never starts payload repair.
 Policy changes enqueue even when the KV sync/read canary is off. A monotonic writer generation plus R2 ETag conditions fences delayed
 publishers. Policy keys are separate from ps1 payloads and are never garbage
-collected as payload pointers. Each serving request reads R2 directly; neither
-an eventual KV miss nor a payload canary flag grants unrestricted access.
-Missing binding/document, invalid data or timeout fails unavailable before app
-data. Old payload documents with absent fields retain all/Route; malformed
-supplied fields fail validation.
+collected as payload pointers. Neither an eventual KV miss nor a payload
+canary flag grants unrestricted access. A missing binding, invalid data or a
+store timeout on a cache miss fails unavailable (503) before app data. Old
+payload documents with absent fields retain all/Route; malformed supplied
+fields fail validation.
 
-The linearization point is the policy read of each request. Requests admitted
-before a tightening may complete; this does not revoke an in-flight request or
-a previously issued direct storage URL. Hosted file URLs recheck policy on each request. A receipt never substitutes for a current
-policy read.
+### Cached enforcement
 
-The snippet makes one uncached policy-only preflight before all learned,
-on-prem, plan-upgrade and synthetic-stats answers. Restricted apps bypass only
-their snippet app answers. All retry targets are filtered; once a policy is
-known, the unfiltered original-origin fallback is forbidden. The shared
-five-subrequest budget includes the preflight, Cache API operations and retries.
-The gateway signs a fifteen-second app-and-client-IP-bound ingress receipt using a
-separate SERVING_REGION_SIGNING_KEY secret, never embedded in snippet source. The
-receipt requires a unique client binding; shared ingress addresses cannot establish one. The
-active-policy snippet shares that routing horizon across its five-subrequest
-budget, including the policy request, complete cache reads and circuit writes,
-and worker attempts. These routing operations wait at most three seconds or the
-remaining routing time. Individual network timeouts remain three seconds. This
-bounds routing, not response-body delivery after a worker has answered. Workers
-verify it with Web Crypto; plain region headers have no authority. Direct
-regional requests use trusted request.cf.colo. No new Worker-to-Worker data
-forwarder is introduced. Deno fetches only the policy from its configured
-PLUGIN_REGION_TARGETS gateway and requires an active response for the same
-compiled reader epoch. Missing gateway configuration fails unavailable;
-restricted policies fail unavailable if that runtime cannot attest ingress or
-supply an allowed replica binding. Legacy server-side channel storage that
+Policies change almost never, so they are cached until a new policy is
+published instead of being re-read per request. No request makes a policy
+subrequest, and no receipt is signed per request.
+
+- **Publication purge.** When a publication changes the policy that readers
+  enforce, `ack_serving_policy_sync(token, ok, changed)` inserts an `app`
+  scope row into `updates_cache_purge_pending` in the same transaction that
+  settles the job, with `initial = true`. The existing purge drain purges the
+  app's main tag (`capgo-updates-<app>`) at once and again after +3s, +10s,
+  +60s and +180s, so a copy refilled from the old document just before the
+  publication is evicted too. Publications that do not change the enforced
+  policy (identical policy, or the legacy default for a missing document)
+  purge nothing; the 5,500-app baseline bootstrap therefore purges nothing.
+  Every claim takes a new generation, so a reclaimed job (the claim reports
+  `attempts > 1`) purges conservatively: a lost earlier attempt may have
+  replaced the policy without committing its ACK.
+  The obligation survives archival: a fifth attempt can write, lose its ACK
+  and be archived by `serving_policy_sync_tick()`. `repair_serving_policy_sync`
+  re-creates the job with `purge_required`, and the claim also reports
+  `purge_required` for any job of an app that still has an archived failure,
+  so the re-created first attempt purges too.
+  The two-argument ACK is kept for old workers during deployment; once an
+  activation epoch is set it refuses to settle a publication.
+- **Workers.** `enforceServingPolicy` reads a Cache API copy
+  (`/.serving-policy-v1?app_id=<app>`, tagged with the app's main tag,
+  `s-maxage=86400`) and reads `sr1:<app>` from R2 only when the data center
+  has no copy yet. The refill runs in `waitUntil`: after its put fully lands
+  it re-reads the R2 document (a publication writes R2 before its ACK queues
+  the purge, so an unchanged re-read means any later purge runs after the
+  put). When the generation changed, it overwrites the copy with the newer
+  document it just read and validates that put the same way (two rounds at
+  most). A failed overwrite, a failed re-read or a copy that keeps being
+  overtaken is deleted, with two retries; a delete that still fails is
+  logged. The 24-hour TTL is the backstop for two failures: a lost purge,
+  and a stale refill that lands after the final purge when its re-read or
+  overwrite and all three deletes in that data center fail. That second case
+  is an accepted risk (it needs Cache API writes failing repeatedly in one
+  data center right after a publication). Recovery: the worker logs
+  `manual_purge_required` with the `app_id`; purge that app's main cache tag
+  (`capgo-updates-<app_id>`) by tag on every serving zone (`capgo.app` and
+  `usecapgo.com`), for example through `updates_cache_purge`'s app scope. A request
+  served from the copy between its put and the re-read sees the policy that
+  was current when it was read from R2: the same staleness as any request
+  already in flight when a publication lands, which this design accepts
+  instead of a per-request read. A
+  missing document reads as the legacy all-regions/Route default and is cached
+  the same way: restrictive policies are always published, and their
+  publication purges that copy. The ingress region is the Worker's own trusted
+  `request.cf.colo`; client headers (`X-Region`, `x-capgo-serving-ingress`,
+  country) have no authority. A snippet subrequest to the same zone is
+  expected to keep the snippet data center as its colo; proving that in
+  staging is an activation prerequisite (step 2). Restricted answers carry
+  `X-Serving-Regions`, including their 403s. A store outage answers 503 with
+  `X-Serving-Policy: unavailable`.
+- **Snippet.** The snippet stores a restricted app's allowed regions, learned
+  from the worker answer's `X-Serving-Regions` together with its publication
+  generation (`X-Serving-Policy-Generation`), as the content of the app's
+  existing edge entry (`edge-v4`, same key as its learned answers, tagged with
+  the app's main tag, `max-age=86400`, bound to the reader epoch). It reads
+  that entry anyway, so enforcement adds zero subrequests. When the stored
+  policy excludes, or cannot attest, the ingress colo, it answers 403 without
+  any worker request. An allowed ingress of a restricted app is never answered
+  from the edge, only reaches workers of allowed regions and never uses the
+  unfiltered original-origin fallback. An app with no stored policy keeps
+  today's behavior exactly (all regions, Route): the worker still enforces.
+  A request only stores a policy whose generation is newer than the one it
+  read, but that check and the write are not atomic: two requests that both
+  read an empty entry (for example right after a publication purge) can store
+  in either order, so an older policy can land last. Workers stop sending the
+  old policy within seconds (their copies are purged and validated against
+  R2), and the purge's +3s/+10s/+60s/+180s re-purges evict most such writes,
+  but this is a mitigation, not a guarantee: a stale write that lands after
+  the last re-purge stays until the next purge or the 24-hour TTL. This is an
+  accepted residual risk. A compare-and-set would cost a subrequest of the
+  five-subrequest budget on every learn, the per-request cost this design
+  removes. Before activation, the purge gate (rollout step 2) must show that
+  an app-tag purge actually evicts entries on every deployed host and zone.
+  Restricted apps never get learned answers (as before), so the policy entry
+  overwrites nothing. In enforcing builds, cached on-prem and plan-upgrade
+  answers at the same key also carry the app's main tag, so a publication
+  evicts them before a deselected region could be served one. A worker 503 carrying `X-Serving-Policy: unavailable` is
+  returned as is and does not open the circuit for that worker. Until a data
+  center has learned a restricted policy, its synthetic `/stats` answers
+  (`{"status":"ok"}`) deliver nothing, and their Logpush replay is enforced
+  with the recorded `EdgeColoCode`; the sampled `/stats` and every other
+  request reach the worker, which teaches the policy.
+- **Deno.** The shared Deno handlers have neither the R2 binding nor a
+  purge-tagged cache; they keep fetching the policy from the configured
+  PLUGIN_REGION_TARGETS gateway and require an active response for the same
+  compiled reader epoch. This low-traffic fallback path is unchanged. Missing
+  gateway configuration fails unavailable; restricted policies fail
+  unavailable if that runtime cannot attest ingress or supply an allowed
+  replica binding.
+
+There is no per-request linearization point any more. A tightening takes
+effect in a data center once its purge lands (normally seconds, mitigated by
+the re-purge ladder). The 24-hour TTL is the backstop for three accepted
+cases (see above): every purge is lost; a stale worker refill lands after the
+last purge and every overwrite and delete of it fails; or a delayed snippet
+policy write lands after the last re-purge even though the purges succeeded.
+Requests admitted before that may complete; this does not revoke an in-flight
+request or a previously issued direct storage URL. No new Worker-to-Worker
+data forwarder is introduced. Legacy server-side channel storage that
 would open a primary read/write connection is unavailable under a restrictive
 policy; it cannot silently bypass the regional read boundary. Trusted Logpush replay preserves EdgeColoCode;
 older records without it cannot bypass a Block policy.
@@ -196,8 +304,8 @@ older records without it cannot bypass a Block policy.
 The checked-in servingRegionRollout.js artifact has a null reader epoch. Every
 standard automatic release therefore preserves legacy Worker, shared Deno and
 snippet serving, including warm on-prem/plan/synthetic answers. No policy read,
-gateway fetch, signing key, new binding or primary lookup is added to those
-request paths. Request headers, envclient, environment strings and KV misses
+cache lookup, grant, gateway fetch, signing key, new binding or primary lookup
+is added to those request paths. Request headers, envclient, environment strings and KV misses
 cannot enable the feature. The policy gateway reports active:false without
 reading R2; the console hides unavailable regional controls. Existing requested
 settings remain stored for later activation. Saving Block or a smaller Route
@@ -219,23 +327,53 @@ no deployment, provider mutation or automatic production activation.
    queues, and verify actual R2 coverage. With 5,500 apps the pagination requires
    55 nonempty passes plus the completion pass; provider throughput and the
    twenty-second drain budget determine elapsed time.
-2. Provision the existing pointer binding and shared random signing key of at
-   least 32 characters on every ingress implementation. In staging, test real
-   cf.colo attestation across snippet same-zone fetches, all nine direct regions,
-   Deno aliases and failures, warm old snippet answers, and representative load.
-   These are prerequisites, not verified claims from local unit tests.
+2. Provision the existing pointer binding on every ingress implementation and
+   the same random `SERVING_REGION_SIGNING_KEY` of at least 32 characters on
+   the plugin and files Workers (it signs download grants; without it bundle
+   files fall back to the cached policy check). In staging, test that a
+   snippet same-zone subrequest reaches the worker with the snippet's
+   `request.cf.colo`, all nine direct regions, Deno aliases and failures, warm
+   old snippet answers, publication purges reaching every snippet/custom-domain
+   zone, and representative load. These are prerequisites, not verified claims
+   from local unit tests.
+   **Purge gate (`purge_zones`).** Cached enforcement is only as strict as its
+   purges, so before activation verify on the deployed stack that one app-tag
+   purge (`capgo-updates-<app>`) evicts the cached policy copies
+   (`/.serving-policy-v1`) and the snippet policy entries on every host:
+   - files hosts in the `usecapgo.com` zone: `api.usecapgo.com`,
+     `api.preprod.usecapgo.com`, `api.dev.usecapgo.com`;
+   - the `capgo.app` plugin, files and API hosts of prod, preprod and dev
+     (`plugin*.capgo.app`, `api*.capgo.app`, and every regional plugin host);
+   - any other snippet or custom-domain zone in service.
+     Also check that a `CF_CACHE_PURGE_ZONE_IDS` override, if set, lists every one
+     of those zones (it replaces the derived zone list), and that the purge
+     token (`CF_CACHE_PURGE_TOKEN`, else `CF_ANALYTICS_TOKEN`) has Cache
+     Purge access to the `usecapgo.com` zone as well as `capgo.app`.
+     `activate_serving_policy_publication` refuses activation unless the
+     verification JSON acknowledges `"purge_zones": true`.
 3. Set CAPGO_SERVING_REGIONS_READER_EPOCH in private.settings to a new immutable
    deployment identifier. Export only that name/value row, never secrets. Run
    bun scripts/prepare-serving-region-rollout.ts /absolute/reader-epoch.json.
    Review and commit the generated artifact in an intentional deployment PR,
    so subsequent automatic releases retain the same enforcing epoch. Deploy
    every reader, alias and snippet from that artifact. Drain old readers and
-   old snippets before proceeding. Once enabled, a missing, invalid or
-   unavailable per-app policy always fails closed before app data; there is
-   no all/Route fallback on policy miss. The DB policy and cache gates all use
-   the same request policy.
+   old snippets before proceeding. Once enabled, an invalid or unavailable
+   per-app policy fails closed before app data; a missing document reads as
+   the legacy all/Route default (restrictive policies are always published).
+   The DB policy and cache gates all use the same request policy.
 4. Verify every deployed ingress has the enforcing build, correct bindings and
-   key, and initialized policies. Write {"f":1,"epoch":"<reader epoch>"} to
+   key, and initialized policies. Drain old publisher builds too: every
+   `plugin_state_sync` drain must run a build that settles with the
+   three-argument `ack_serving_policy_sync(token, ok, changed)`. After
+   activation the old two-argument ACK refuses to settle a publication (its
+   lease expires and a current build reclaims the job with its purge), so a
+   leftover old publisher only delays policy publication. Exception: if the
+   refused ACK was the job's fifth attempt, the tick archives the job instead
+   of reclaiming it. Recover it with `repair_serving_policy_sync()`, which
+   re-creates the job with `purge_required`, so its next settle purges even
+   though R2 already holds the policy. Until that repair runs, cached copies
+   of the previous policy can stay up to the 24-hour TTL; check for archived
+   policy jobs after draining old publishers. Write {"f":1,"epoch":"<reader epoch>"} to
    sr1:ready only after the staging and deployed-ingress checks. As postgres,
    invoke activate_serving_policy_publication(epoch, verification_json).
    The activation check and epoch write hold the same transaction lock as policy claims through commit.
@@ -243,7 +381,7 @@ no deployment, provider mutation or automatic production activation.
    The function requires completed baseline pagination, empty pending/failed
    queues, matching private.settings reader epoch, and true acknowledgements
    for all nine region names plus snippet, deno, warm_cache, colo_attestation,
-   load and keys. It sets CAPGO_SERVING_REGIONS_ACTIVE_EPOCH. Ordinary publisher
+   load, keys and purge_zones (step 2). It sets CAPGO_SERVING_REGIONS_ACTIVE_EPOCH. Ordinary publisher
    credentials cannot call this activation function. The publisher also checks
    the same epoch against its compiled reader artifact and R2 readiness before
    publishing any restrictive document. No single request or canary can enable
@@ -257,28 +395,35 @@ no deployment, provider mutation or automatic production activation.
 
 Activation must be treated as persistent. Never deploy a null or older artifact
 once restrictions are accepted, delete policy keys/readiness, or rotate stores.
-An enforcing reader with a missing policy fails closed, including newly created
-apps awaiting their first publication. A rollback of enforcement requires a
+Deleting a restrictive policy key would read as the unrestricted default.
+Newly created apps awaiting their first publication are unrestricted, which
+is their requested default. A rollback of enforcement requires a
 separate deliberate product/operational decision, not an absent environment
 variable. No propagation deadline is promised during provider failure.
 
 ## Cost and remaining verification
 
-After activation, a cached snippet answer needs one strong policy read; a Worker-served
-snippet request needs a second independent policy read. No plugin request
-queries the primary to discover its policy. Per-request R2 work is constant,
-independent of device/bundle/manifest count. Full 2M–50M requests/day load,
-including hosted file traffic, regional ingress attestation and the coordinated
-deployment transition require
-staging validation before readiness acknowledgement. Each file request adds a current-policy R2 read before its byte cache. A cold
-loopback invocation may perform a second read; it must fail closed if the
-ingress identity cannot be preserved. A 5k-file delta bundle therefore requires
-at least 5k policy reads across its downloads. This cost and latency must be
-measured with representative concurrency before activation. No primary database
-lookup or cached-policy shortcut is introduced.
+Once activated, a steady-state request costs:
 
-The configured gateway (EU in production) is a control-plane dependency; a gateway outage fails closed. A later
-multi-gateway policy-only fallback must preserve the same subrequest budget.
+| Path                                           | Before (per-request design)                                                                             | Now                                                                               |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Snippet, any app                               | +1 billed Worker request (`/serving_policy` on plugin.eu) and an EU round trip, uncacheable 15s receipt | 0 extra subrequests: the policy rides in the edge entry the snippet already reads |
+| Snippet, deselected device of a restricted app | policy request, then 403                                                                                | 403 from the edge entry, no Worker request                                        |
+| Plugin Worker                                  | 1 R2 read (100 ms bound) per request                                                                    | 1 local Cache API lookup; R2 only on a data-center miss after a purge             |
+| File download (each file)                      | 1 R2 read per file; a 5k-file delta needs at least 5k reads                                             | 0 reads: local HMAC verification, memoized per isolate                            |
+| `/updates` with a delta                        | n/a                                                                                                     | 1 HMAC per answer                                                                 |
+
+The snippet's policy entry costs one Cache API write per edge key and data
+center after a purge, and only for restricted apps. Publications purge only
+when the enforced policy changes. No plugin request queries the primary to
+discover its policy, and no region gets an extra round trip; the Worker's
+Cache API lookup is local to its data center. Full 2M–50M requests/day load,
+regional ingress attestation and the coordinated deployment transition still
+require staging validation before readiness acknowledgement.
+
+The configured gateway (EU in production) is now only used by the console
+status check and the Deno fallback; a gateway outage does not affect Worker or
+snippet serving.
 
 R2 consistency contract:
 https://developers.cloudflare.com/r2/reference/consistency/

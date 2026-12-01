@@ -457,6 +457,6 @@ describe('queued policy work and inventory isolation', () => {
     expect(result).toEqual({ claims: 1, apps: 0, failed: 1 })
     expect(storage.pointers.get).toHaveBeenCalledTimes(1)
     expect(statements.some(statement => statement.sql.includes('defer_serving_policy_sync'))).toBe(false)
-    expect(statements.find(statement => statement.sql.includes('ack_serving_policy_sync'))?.params).toEqual(['provider-policy', false])
+    expect(statements.find(statement => statement.sql.includes('ack_serving_policy_sync'))?.params).toEqual(['provider-policy', false, false])
   })
 })

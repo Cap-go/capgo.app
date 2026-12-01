@@ -301,6 +301,10 @@ async function guard(
   async function getPendingOnboardingRedirect(organizationsLoaded: boolean) {
     if (to.path === '/onboarding/name')
       return null
+    // Pending invites send every page here first. Resuming setup from here
+    // would bounce back and forth forever and leave the user on /login.
+    if (to.path.startsWith('/onboarding/invitation'))
+      return null
     if (isCliLoginRoute)
       return null
     // Creating another organization must not bounce back to pending setup.
