@@ -182,6 +182,26 @@ describe('plugin state storage and selection boundaries', () => {
     expect((await app.request('/', undefined, { PLUGIN_STATE: { get: (key: string) => key === appKey ? appDoc() : null } })).status).toBe(200)
   })
 
+  it('lists inline overridden devices for snippet fills, never per-device ones', async () => {
+    const appKey = await pluginStateAppKey(APP_ID)
+    const inline = { 'device-a': 1, 'device-b': 1 }
+    for (const [overrides, limit, expected] of [
+      [inline, 64, ['device-a', 'device-b']],
+      [inline, 1, null],
+      [{}, 64, []],
+      [null, 64, null],
+    ] as const) {
+      const app = new Hono()
+      app.get('/', async (c) => {
+        const session = await startPluginStateRequest(c, APP_ID, 'device')
+        expect(await session?.overriddenDeviceIds(limit)).toEqual(expected)
+        return c.json({ done: true })
+      })
+      const response = await app.request('/', undefined, { PLUGIN_STATE: { get: (key: string) => key === appKey ? { ...appDoc(), overrides } : null } })
+      expect(response.status).toBe(200)
+    }
+  })
+
   it('distinguishes an unsynced device override from an explicit no-override tombstone', async () => {
     const appKey = await pluginStateAppKey(APP_ID)
     for (const known of [false, true]) {
