@@ -81,6 +81,11 @@ const EDGE_FILL_HEADER = 'X-Capgo-Edge-Fill'
 const EDGE_IP_LIMIT_HEADER = 'X-Capgo-Edge-Ip-Limit'
 const EDGE_STAT_HEADER = 'X-Capgo-Edge-Stat'
 const EDGE_KIND_HEADER = 'X-Edge-Kind'
+// The worker's semver_error 400 on /updates: it depends on the native version
+// alone (the worker leaves out LIMITED_APPS apps, whose 429 comes first), so
+// it is stored per app and version and devices that keep sending a version the
+// worker refuses stop reaching it.
+const EDGE_INVALID_HEADER = 'X-Capgo-Edge-Invalid'
 // Paths Logpush ships (setup-snippet-edge-stats.ts): only those are answered.
 const EDGE_ANSWER_PATHS = new Set(['/updates', '/stats'])
 // Hosts that reach the same workers share the IP limit entries (Cache API keys
@@ -690,11 +695,11 @@ function isExcludedDevice(fill, appId, deviceId) {
   return Array.isArray(fill.xd) && (typeof deviceId !== 'string' || fill.xd.includes(deviceHash(appId, deviceId)))
 }
 
-const CANONICAL_SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([\da-z.-]+))?$/i
+const CANONICAL_SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([\da-z.-]+))?(?:\+[\da-z-]+(?:\.[\da-z-]+)*)?$/i
 
 /**
  * A version_build plugin_parser keeps as is: x.y.z with an optional
- * pre-release, no `v` prefix, no build metadata, and numbers small enough to
+ * pre-release and build metadata, no `v` prefix, and numbers small enough to
  * survive @std/semver parse and format.
  */
 function isCanonicalSemver(value) {
@@ -733,7 +738,7 @@ function isAnswerableUpdatesBody(body, appId, fill) {
     && typeof body.version_name === 'string' && body.version_name !== ''
     && (fill.b ? isBuiltinDevice(body, fill.b) : body.version_name === fill.n)
     && typeof body.version_build === 'string' && body.version_build !== 'unknown'
-    && (fill.b ? isCanonicalSemver(body.version_build) : PLAIN_SEMVER_RE.test(fixSemver(body.version_build)))
+    && (fill.b ? isCanonicalSemver(body.version_build) : isParsableVersionBuild(body.version_build))
     && !isExcludedDevice(fill, appId, body.device_id)
     && typeof body.is_emulator === 'boolean' && typeof body.is_prod === 'boolean'
     && isAnswerablePluginVersion(body.plugin_version, fill.cs)
@@ -756,14 +761,31 @@ function isValidStatsMetadata(metadata) {
 /**
  * parsePluginBody rejects a native version @std/semver cannot parse after
  * fixSemver; prerelease and build tags (1.2.3-native.4+ota.5) are valid.
+ * Stricter than the worker on purpose (numbers, spaces): only for answers.
  */
-function isAnswerableStatsVersionBuild(versionBuild) {
-  if (versionBuild === undefined || versionBuild === '')
-    return true
+function isParsableVersionBuild(versionBuild) {
   if (typeof versionBuild !== 'string')
     return false
   const version = fixSemver(versionBuild)
   return version.length <= MAX_SEMVER_LENGTH && isSemver(version)
+}
+
+function isAnswerableStatsVersionBuild(versionBuild) {
+  return versionBuild === undefined || versionBuild === '' || isParsableVersionBuild(versionBuild)
+}
+
+/**
+ * /updates with a native version the parser may refuse: the edge key variant
+ * of the worker's semver_error answer for that version, else null. Only that
+ * 400 is ever stored there, so a version the worker accepts still reaches it.
+ */
+function invalidVersionVariant(url, method, body) {
+  if (method !== 'POST' || url.pathname !== '/updates' || !isPlainObject(body) || typeof body.device_id !== 'string' || !body.device_id)
+    return null
+  const version = body.version_build
+  if (typeof version !== 'string' || !version || version.length > MAX_SEMVER_LENGTH || isParsableVersionBuild(version))
+    return null
+  return `invalid/${encodeURIComponent(version)}`
 }
 
 function isSemver(version) {
@@ -978,21 +1000,50 @@ async function storeIpLimit(budget, hostname, ip, resetAtSec) {
   }))
 }
 
-/** Worker answer: learn the edge fill / IP limit it carries, without exposing them to the client. */
-async function handleEdgeHints(budget, response, request, hostname, edgeKey, appId, endpoint, canCache, kvCanary = false) {
+/** The worker's X-Capgo-Edge-Invalid: how long and under which purge tags its 400 may be repeated. */
+function parseInvalidHint(value) {
+  try {
+    const hint = JSON.parse(decodeURIComponent(value))
+    return isPlainObject(hint) && hint.v === 1 && Number.isInteger(hint.ttl) && hint.ttl >= 1 && hint.ttl <= 3600 && typeof hint.tags === 'string' ? hint : null
+  }
+  catch {
+    return null
+  }
+}
+
+/**
+ * Worker answer: learn the edge fill / IP limit / invalid version 400 it
+ * carries, without exposing them to the client. `invalidKey`: edgeKey is a
+ * native version's (invalidVersionVariant), where only that 400 is stored.
+ */
+async function handleEdgeHints(budget, response, request, hostname, edgeKey, appId, endpoint, canCache, kvCanary = false, invalidKey = false) {
   const fillHeader = response.headers.get(EDGE_FILL_HEADER)
   const ipLimitHeader = response.headers.get(EDGE_IP_LIMIT_HEADER)
-  if (!fillHeader && !ipLimitHeader)
+  const invalidHeader = response.headers.get(EDGE_INVALID_HEADER)
+  if (!fillHeader && !ipLimitHeader && !invalidHeader)
     return response
 
   const headers = new Headers(response.headers)
   headers.delete(EDGE_FILL_HEADER)
   headers.delete(EDGE_IP_LIMIT_HEADER)
+  headers.delete(EDGE_INVALID_HEADER)
 
   if (ipLimitHeader && canSpend(budget))
     await storeIpLimit(budget, hostname, request.headers.get('cf-connecting-ip'), Number.parseInt(ipLimitHeader, 10))
 
-  if (EDGE_ANSWERS_ENABLED && fillHeader && edgeKey && canCache && response.status === 200 && canSpend(budget)) {
+  const hint = EDGE_ANSWERS_ENABLED && invalidKey && invalidHeader && edgeKey && canCache && !kvCanary && response.status === 400 ? parseInvalidHint(invalidHeader) : null
+  if (hint && canSpend(budget)) {
+    const text = await response.text()
+    const stored = new Headers(headers)
+    stored.set('Cache-Control', `public, max-age=${hint.ttl}`)
+    stored.set('Cache-Tag', hint.tags)
+    stored.set(EDGE_KIND_HEADER, 'invalid')
+    if (await cachePut(budget, edgeKey, new Response(text, { status: 400, headers: stored })))
+      console.log(`Invalid version answer SET for ${appId}`)
+    return new Response(text, { status: response.status, statusText: response.statusText, headers })
+  }
+
+  if (EDGE_ANSWERS_ENABLED && fillHeader && edgeKey && !invalidKey && canCache && response.status === 200 && canSpend(budget)) {
     const fill = parseEdgeFill(fillHeader, endpoint)
     // A KV canary answer may only fill the cohort's own slot, and only it may.
     if (fill && (fill.kv === true) === kvCanary) {
@@ -1028,11 +1079,14 @@ export default {
     // Plain headers never carry ingress authority; workers use request.cf.colo.
     forwardedHeaders.delete('x-capgo-serving-ingress')
     let edgeKey = null
+    // The edge key is the native version's own: only the worker's 400 is learned there.
+    let invalidVariant = null
     if (isCacheableEndpoint(url.pathname) || /\/(?:plugin\/)?updates\/manifest_size$/.test(url.pathname)) {
       endpoint = getEndpointName(url.pathname)
       body = parseJsonBody(requestBody)
       appId = extractAppIdFromRequest(request, url, body)
-      const variant = appId ? getEdgeVariant(endpoint, method, body) : null
+      invalidVariant = endpoint === 'updates' && typeof appId === 'string' ? invalidVersionVariant(url, method, body) : null
+      const variant = appId ? invalidVariant ?? getEdgeVariant(endpoint, method, body) : null
       edgeKey = variant === null ? null : getEdgeCacheKey(hostname, appId, endpoint, method, variant)
 
       if (edgeKey) {
@@ -1250,7 +1304,7 @@ export default {
           catch {
             // Response is not JSON or parsing failed - skip on-prem cache check and return original response
           }
-          return await handleEdgeHints(budget, response, request, hostname, edgeKey, appId, endpoint, !fallbackFailure && !response.headers.has(SERVING_REGIONS_HEADER), kvCanary)
+          return await handleEdgeHints(budget, response, request, hostname, edgeKey, appId, endpoint, !fallbackFailure && !response.headers.has(SERVING_REGIONS_HEADER), kvCanary, invalidVariant !== null)
         }
 
         return response

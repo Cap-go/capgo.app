@@ -1,4 +1,5 @@
 import { enforceServingPolicy } from '../utils/servingPolicy.ts'
+import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { AppInfos } from '../utils/types.ts'
 import { Hono } from 'hono/tiny'
@@ -7,7 +8,7 @@ import { cloudlog } from '../utils/logging.ts'
 import { getManifestDownloadSize, parseManifestSizeVersionId } from '../utils/manifest_size.ts'
 import { parsePluginBody } from '../utils/plugin_parser.ts'
 import { updateRequestSchema } from '../utils/plugin_validation.ts'
-import { getSnippetEdgeReplay } from '../utils/snippetEdgeAnswer.ts'
+import { getSnippetEdgeReplay, setSnippetInvalidVersionHint } from '../utils/snippetEdgeAnswer.ts'
 import { recordSnippetUpToDate, update } from '../utils/update.ts'
 
 import {
@@ -42,8 +43,19 @@ app.post('/', async (c) => {
     // back inside the 429 response's `moreInfo`.
     return simpleRateLimit({ app_id: body.app_id })
   }
-  return update(c, parsePluginBody<AppInfos>(c, body, updateRequestSchema))
+  return update(c, parseUpdatesBody(c, body))
 })
+
+/** parsePluginBody, marking a `semver_error` 400 the snippet may repeat. */
+function parseUpdatesBody(c: Context, body: AppInfos) {
+  try {
+    return parsePluginBody<AppInfos>(c, body, updateRequestSchema)
+  }
+  catch (error) {
+    setSnippetInvalidVersionHint(c, body.app_id, error)
+    throw error
+  }
+}
 
 app.post('/manifest_size', async (c) => {
   const body = await parseBody<AppInfos & {
