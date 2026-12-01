@@ -197,7 +197,7 @@ describe('enqueue_zone_bandwidth_jobs', () => {
       )
       expect(rows).toEqual([
         { name: 'zone_bandwidth', task_type: 'function', target: 'public.enqueue_zone_bandwidth_jobs()', hour_interval: 1, run_at_minute: 7, minute_interval: null, batch_size: null },
-        { name: 'zone_bandwidth_queue', task_type: 'function_queue', target: '["cron_bandwidth_zone"]', hour_interval: null, run_at_minute: null, minute_interval: 1, batch_size: 2 },
+        { name: 'zone_bandwidth_queue', task_type: 'function', target: 'public.wake_cron_bandwidth_zone_queue()', hour_interval: null, run_at_minute: null, minute_interval: 1, batch_size: 2 },
       ])
     }
     finally {
@@ -211,24 +211,20 @@ describe('enqueue_zone_bandwidth_jobs', () => {
     payload: { date: '2026-11-28', apps: [{ app_id: 'com.a.app', owner_org: '046a36ac-e03c-4590-9257-bd6c9dba9ee8' }] },
   }
 
-  it('passes cron_tasks batch_size into queue consumer wakeup payload', async () => {
+  it('wake_cron_bandwidth_zone_queue dispatches once with batch_size from cron_tasks', async () => {
     await withTransaction(async (client) => {
-      const { rows: cronRows } = await client.query<{ batch_size: number }>(
-        `SELECT batch_size FROM public.cron_tasks WHERE name = 'zone_bandwidth_queue'`,
-      )
-      expect(cronRows[0]?.batch_size).toBe(2)
-
       await client.query(
-        `SELECT pgmq.send('cron_bandwidth_zone', $1::jsonb, 0)`,
+        `SELECT pgmq.send_batch('cron_bandwidth_zone', ARRAY(SELECT $1::jsonb FROM generate_series(1, 12)), 0)`,
         [JSON.stringify(jobMessage)],
       )
       await client.query(`DELETE FROM public.http_dispatch_outbox`)
       await client.query(`INSERT INTO public.http_dispatch_targets (target) VALUES ('cron_bandwidth_zone') ON CONFLICT DO NOTHING`)
-      await client.query(`SELECT public.process_function_queue('cron_bandwidth_zone', $1::int)`, [cronRows[0]!.batch_size])
-      const { rows } = await client.query<{ body: { batch_size: number, queue_name: string } }>(
-        `SELECT body FROM public.http_dispatch_outbox WHERE target = 'cron_bandwidth_zone'`,
+      await client.query(`SELECT public.wake_cron_bandwidth_zone_queue()`)
+      const { rows } = await client.query<{ calls: number, body: { batch_size: number, queue_name: string } }>(
+        `SELECT calls, body FROM public.http_dispatch_outbox WHERE target = 'cron_bandwidth_zone'`,
       )
       expect(rows).toHaveLength(1)
+      expect(rows[0]!.calls).toBe(1)
       expect(rows[0]!.body.queue_name).toBe('cron_bandwidth_zone')
       expect(rows[0]!.body.batch_size).toBe(2)
     })
