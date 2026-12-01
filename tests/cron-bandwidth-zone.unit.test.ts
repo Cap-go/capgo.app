@@ -103,7 +103,7 @@ describe('cron_bandwidth_zone', () => {
     expect((await post(job)).status).toBeGreaterThanOrEqual(400)
   })
 
-  it('fails the job when a zone fails, writing nothing, so the queue retries it', async () => {
+  it('returns 429 when a zone GraphQL budget is depleted so the queue delays the retry', async () => {
     fetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
       const { query } = JSON.parse(String(init.body)) as { query: string }
       if (query.includes('settings'))
@@ -112,7 +112,9 @@ describe('cron_bandwidth_zone', () => {
         return Response.json({ errors: [{ message: 'Rate limiter budget depleted' }] })
       return Response.json({ data: { viewer: { zones: [{ a0: [group(1, 9_000)], a1: [], a2: [] }] } }, errors: null })
     })
-    expect((await post(job)).status).toBeGreaterThanOrEqual(500)
+    const response = await post(job)
+    expect(response.status).toBe(429)
+    expect(await response.text()).toContain('Zone analytics GraphQL budget depleted')
     expect(mocks.query).not.toHaveBeenCalled()
   })
 

@@ -16,8 +16,12 @@ import { getEnv } from './utils.ts'
  */
 export { FILES_BANDWIDTH_ZONE_TAGS, parseZoneBandwidthTags, usesZoneBandwidth, zoneBandwidthTags } from '../plugin_runtime/utils/zoneBandwidthConfig.ts'
 
-/** Aliased sub-queries per GraphQL request: 100 exceeds the node quota, 50 passes. */
+/** Producer job size (enqueue_zone_bandwidth_jobs): distinct apps per queue message. */
 export const APPS_PER_REQUEST = 40
+/** Aliased sub-queries per GraphQL request: 40 aliases risk the 4.5s GraphQL abort. */
+export const GRAPHQL_ALIASES_PER_REQUEST = 10
+export const ZONE_BANDWIDTH_BUDGET_ERROR = 'zone_analytics_budget_depleted'
+export const ZONE_BANDWIDTH_BUDGET_RETRY_SECONDS = 300
 /**
  * edgeResponseBytes counts the response headers too (no body bytes in this
  * dataset). Measured ~1,460 bytes on delta reads; 1,500 per request keeps the
@@ -208,6 +212,14 @@ export function isBudgetDepleted(json: GraphqlResponse | null, status: number) {
   return status === 429 || Boolean(json?.errors?.some(error => /budget depleted|rate limit/i.test(error.message)))
 }
 
+export class ZoneAnalyticsBudgetDepleted extends Error {
+  readonly code = ZONE_BANDWIDTH_BUDGET_ERROR
+  readonly retryAfterSeconds = ZONE_BANDWIDTH_BUDGET_RETRY_SECONDS
+  constructor() {
+    super('Zone analytics GraphQL budget depleted')
+  }
+}
+
 /** [date, date + 1 day) as the ISO instants the GraphQL datetime filters take. */
 export function dayWindow(date: string) {
   const start = Date.parse(`${date}T00:00:00Z`)
@@ -261,7 +273,7 @@ export async function zoneGraphql(token: string, query: string, fetchImpl: typeo
   })
   const json = await response.json().catch(() => null) as GraphqlResponse | null
   if (isBudgetDepleted(json, response.status))
-    throw new Error('Zone analytics GraphQL budget depleted')
+    throw new ZoneAnalyticsBudgetDepleted()
   if (!response.ok || !json)
     throw new Error(`Zone analytics GraphQL HTTP ${response.status}`)
   return json
@@ -287,7 +299,7 @@ async function zoneLimits(zoneTag: string, token: string, fetchImpl: typeof fetc
  * that no longer keeps the day is skipped (usecapgo.com keeps 31 days); every
  * other zone must answer, else the job throws and the queue retries it.
  */
-/** Requests of one zone sent at once when a job holds more than APPS_PER_REQUEST owner pairs. */
+/** Requests of one zone sent at once when a job holds more than GRAPHQL_ALIASES_PER_REQUEST owner pairs. */
 export const ZONE_REQUESTS_IN_FLIGHT = 3
 
 async function mapInBatches<T>(items: T[], size: number, run: (item: T) => Promise<void>) {
@@ -316,11 +328,11 @@ export async function readZoneBandwidthDay(zoneTags: string[], token: string, da
     if (!zoneKeepsDay(date, await zoneLimits(zoneTag, token, fetchImpl), nowMs))
       return
     coveredZones++
-    // At most APPS_PER_REQUEST aliases per request (the GraphQL node quota);
+    // At most GRAPHQL_ALIASES_PER_REQUEST aliases per request (the GraphQL node quota);
     // all parts are summed before the caller overwrites the daily totals.
     const parts: string[][] = []
-    for (let index = 0; index < apps.length; index += APPS_PER_REQUEST)
-      parts.push(apps.slice(index, index + APPS_PER_REQUEST))
+    for (let index = 0; index < apps.length; index += GRAPHQL_ALIASES_PER_REQUEST)
+      parts.push(apps.slice(index, index + GRAPHQL_ALIASES_PER_REQUEST))
     // At most ZONE_REQUESTS_IN_FLIGHT requests of a zone at once.
     await mapInBatches(parts, ZONE_REQUESTS_IN_FLIGHT, async (part) => {
       let withDeviceFilter = !zonesWithoutQueryFilter.has(zoneTag)

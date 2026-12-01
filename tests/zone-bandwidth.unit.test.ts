@@ -8,6 +8,7 @@ import {
   buildZoneSettingsQuery,
   dayWindow,
   DEFAULT_HEADER_BYTES,
+  GRAPHQL_ALIASES_PER_REQUEST,
   escapeLike,
   FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES,
   FILES_BANDWIDTH_PATH_PREFIXES,
@@ -26,6 +27,7 @@ import {
   ZONE_GRAPHQL_URL,
   zoneAnalyticsToken,
   zoneKeepsDay,
+  ZoneAnalyticsBudgetDepleted,
 } from '../supabase/functions/_backend/utils/zoneBandwidth.ts'
 
 const ZONE = '7fe39404d772c5a0b4444f5a0475a586'
@@ -245,8 +247,12 @@ describe('readZoneBandwidth', () => {
     expect(fetchMock).toHaveBeenCalledTimes(6)
   })
 
-  it('splits more than 40 owner pairs into requests of 40 aliases and sums them all', async () => {
-    const many = Array.from({ length: 41 }, (_, i) => ownedAppKey(ORG, `com.many${i}.app`))
+  it('uses 10 GraphQL aliases per request', () => {
+    expect(GRAPHQL_ALIASES_PER_REQUEST).toBe(10)
+  })
+
+  it('splits more than 10 owner pairs into requests of 10 aliases and sums them all', async () => {
+    const many = Array.from({ length: 11 }, (_, i) => ownedAppKey(ORG, `com.many${i}.app`))
     const fetchMock = mockFetch((_zoneTag, query) => {
       if (query.includes('settings'))
         return settings(7_776_000)
@@ -254,9 +260,9 @@ describe('readZoneBandwidth', () => {
       return appDaysResponse(Array.from({ length: aliases }, () => [group('2026-11-28', 1, 2_000)]))
     })
     const rows = await readZoneBandwidth([ZONE], 'token', '2026-11-28', many, fetchMock, now)
-    expect(rows).toHaveLength(41)
+    expect(rows).toHaveLength(11)
     const queries = fetchMock.mock.calls.map(call => JSON.parse(String((call[1] as RequestInit).body)).query as string).filter(query => !query.includes('settings'))
-    expect(queries.map(query => (query.match(/ a\d+: /g) ?? []).length).sort()).toEqual([1, 40])
+    expect(queries.map(query => (query.match(/ a\d+: /g) ?? []).length).sort()).toEqual([1, 10])
   })
 
   it('sends at most 3 requests of a zone at once for jobs with many owner pairs', async () => {
@@ -324,7 +330,7 @@ describe('readZoneBandwidth', () => {
 
   it('throws on a depleted budget, an HTTP error or a GraphQL error, so the queue retries', async () => {
     const depleted = mockFetch((_zone, query) => query.includes('settings') ? settings(7_776_000) : { errors: [{ message: 'budget depleted' }] })
-    await expect(readZoneBandwidth([ZONE], 'token', '2026-11-28', apps, depleted, now)).rejects.toThrow('budget depleted')
+    await expect(readZoneBandwidth([ZONE], 'token', '2026-11-28', apps, depleted, now)).rejects.toThrow(ZoneAnalyticsBudgetDepleted)
     resetZoneBandwidthCaches()
     const http = mockFetch(() => new Response('nope', { status: 500 }))
     await expect(readZoneBandwidth([ZONE], 'token', '2026-11-28', apps, http, now)).rejects.toThrow('HTTP 500')
