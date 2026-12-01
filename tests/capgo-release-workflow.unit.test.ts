@@ -239,7 +239,11 @@ describe('native-aware Capgo release workflow', () => {
     expect(syncStep?.run).toContain('resolve-deploy-tag.ts --assert-current')
     expect(syncStep?.run).toContain('git diff --name-only "$DEPLOY_TAG" "$main_sha" -- supabase/migrations')
     expect(syncStep?.run).toContain('git checkout --detach "$main_sha"')
-    expect(syncStep?.run).toContain('bun schemas')
+    // Production is read through its connection string, never through a linked Supabase project.
+    expect(syncStep?.env?.TYPES_DB_URL).toBe('${{ secrets.DATABASE_URL_PROD }}')
+    expect(syncSource).not.toContain('supabase link')
+    expect(syncStep?.run).toContain('src/types/database.types.ts')
+    expect(syncStep?.run).toContain('supabase db dump --db-url "$TYPES_DB_URL" > supabase/schemas/prod.sql')
     expect(syncStep?.run).toContain('BRANCH=main bun types')
     expect(syncStep?.run).toContain('bun typecheck')
     expect(syncStep?.run).toContain('scripts/publish-schema-types.ts main "$main_sha"')
