@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { sendMock, queryMock, releaseMock, logMock, runtimeMock, bentoConfiguredMock, trackBentoEventsMock, updateBentoFieldsMock } = vi.hoisted(() => ({
+const { sendMock, queryMock, releaseMock, logMock, runtimeMock, bentoConfiguredMock, trackBentoEventsMock, updateBentoFieldsMock, smtpEnv, smtpConnectMock, smtpSendMock } = vi.hoisted(() => ({
   sendMock: vi.fn(async (_message: unknown) => ({ messageId: 'message-id' })),
+  smtpEnv: {} as Record<string, string>,
+  smtpConnectMock: vi.fn(),
+  smtpSendMock: vi.fn(async (_email: unknown) => {}),
   queryMock: vi.fn(),
   releaseMock: vi.fn(),
   logMock: vi.fn(),
@@ -17,6 +20,8 @@ vi.mock('../supabase/functions/_backend/utils/bento.ts', async () => ({
   trackBentoEvents: trackBentoEventsMock,
   updateBentoFields: updateBentoFieldsMock,
 }))
+
+vi.mock('worker-mailer', () => ({ WorkerMailer: { connect: smtpConnectMock } }))
 
 vi.mock('hono/adapter', async () => ({
   ...await vi.importActual('hono/adapter'),
@@ -51,7 +56,7 @@ vi.mock('../supabase/functions/_backend/utils/utils.ts', async () => {
         return 'https://xyz.supabase.co'
       if (key === 'WEBAPP_URL')
         return 'https://console.capgo.app'
-      return ''
+      return smtpEnv[key] ?? ''
     },
   }
 })
@@ -139,6 +144,8 @@ describe('send_email queue handler', () => {
     updateBentoFieldsMock.mockReset().mockResolvedValue(true)
     runtimeMock.mockReturnValue('node')
     bentoConfiguredMock.mockReturnValue(true)
+    delete smtpEnv.SMTP_HOST
+    smtpConnectMock.mockResolvedValue({ send: smtpSendMock, close: vi.fn(async () => {}) })
     mockInvitation()
   })
 
@@ -533,6 +540,27 @@ describe('send_email queue handler', () => {
     const response = await postSendEmail(signupEvent, false)
     expect(response.status).toBe(500)
     expect(sendMock).not.toHaveBeenCalled()
+  })
+
+  it('sends auth email over SMTP when there is no binding but SMTP_HOST is set', async () => {
+    smtpEnv.SMTP_HOST = 'smtp.example.com'
+    const response = await postSendEmail(signupEvent, false)
+    expect(response.status).toBe(200)
+    expect(sendMock).not.toHaveBeenCalled()
+    expect(smtpConnectMock).toHaveBeenCalledWith(expect.objectContaining({ host: 'smtp.example.com', secure: true, startTls: false }))
+    expect(smtpSendMock).toHaveBeenCalledWith(expect.objectContaining({
+      to: 'customer-onboarding@example.com',
+      from: 'noreply@capgo.app',
+      subject: 'Confirm your Capgo.app email',
+    }))
+  })
+
+  it('sends an organization invite over SMTP when there is no binding but SMTP_HOST is set', async () => {
+    smtpEnv.SMTP_HOST = 'smtp.example.com'
+    const response = await postSendEmail({ org_invitation_id: orgInvitationId }, false)
+    expect(response.status).toBe(200)
+    expect(smtpSendMock).toHaveBeenCalledWith(expect.objectContaining({ to: 'invitee@example.com' }))
+    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('SET sent_at'), [orgInvitationId, expect.stringMatching(/^<.+@capgo\.app>$/)])
   })
 
   it('fails without a required link before sending anything', async () => {
