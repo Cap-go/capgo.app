@@ -252,6 +252,7 @@ BEGIN
           CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(queued_job.message->'payload'->'apps') AS queued_app(app)
           WHERE queued_job.message->'payload'->>'date' = candidate.day::text
             AND queued_app.app->>'app_id' = usage_days.app_id
+            AND queued_app.app->>'owner_org' = usage_days.owner_org::text
         ))
     ),
     numbered AS (

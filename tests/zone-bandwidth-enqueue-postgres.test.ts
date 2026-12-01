@@ -175,6 +175,32 @@ describe('enqueue_zone_bandwidth_jobs', () => {
     })
   })
 
+  it('hourly: enqueues missing owner pairs when the app is already queued', async () => {
+    await withTransaction(async (client) => {
+      const { today } = await utcToday(client)
+      const orgLive = await createOrg(client)
+      const orgDeleted = await createOrg(client)
+      const appId = `com.test.zb.owner.${randomUUID().slice(0, 8)}`
+      await createApp(client, orgLive, appId)
+      await client.query('INSERT INTO public.daily_mau (app_id, date, mau) VALUES ($1, $2::date, 1)', [appId, today])
+      await client.query('INSERT INTO public.deleted_apps (app_id, owner_org) VALUES ($1, $2)', [appId, orgDeleted])
+      await client.query(
+        `SELECT pgmq.send('cron_bandwidth_zone', $1::jsonb, 0)`,
+        [JSON.stringify({
+          function_name: 'cron_bandwidth_zone',
+          function_type: 'cloudflare',
+          payload: { date: today, apps: [{ app_id: appId, owner_org: orgLive }] },
+        })],
+      )
+      await client.query('SELECT public.enqueue_zone_bandwidth_jobs()')
+      const pairs = (await queuedJobs(client))
+        .filter(job => job.date === today)
+        .flatMap(job => job.apps.map(app => `${app.app_id}/${app.owner_org}`))
+      expect(pairs).toContain(`${appId}/${orgLive}`)
+      expect(pairs).toContain(`${appId}/${orgDeleted}`)
+    })
+  })
+
   it('hourly: enqueues apps missing from in-flight jobs for the same day', async () => {
     await withTransaction(async (client) => {
       const { today } = await utcToday(client)
