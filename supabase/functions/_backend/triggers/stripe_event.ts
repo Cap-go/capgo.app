@@ -31,7 +31,7 @@ import { enforceRegionalPrice, enforceRegionalPriceForCustomer } from '../utils/
 import { getRetryablePostgrestStatus, isRetryablePostgrestError } from '../utils/retry.ts'
 import { signupAttributionTagsForOrg } from '../utils/signup_attribution.ts'
 import { bankTransferAfterPaymentAction, bankTransferInvoiceSettlesUpgrade, bankTransferPaymentState, bankTransferPlanAlreadyStored, bankTransferSubscriptionStillCurrent, canceledBankTransferKeepsStoredPlan, ensureCustomerMetadata, findInvoiceForCharge, getBillingAccountForCustomer, getCreditCheckoutDetails, getExtraMau, getLatestOpenSubscriptionInvoice, getStripe, getSubscriptionInvoicePaymentIntent, invoiceBillLines, isStripeConfiguredForAccount, isSubscriptionCharge, isSubscriptionInvoice, normalizeBillingAccount, paidInvoiceExtraMau, paidThroughWrite, parsePriceIds, planProductIdOrFilter, resolvePlanCreditProductId, settledPaidThrough, storedPlanConflictsWithPaidInvoice, subscriptionInvoicePaymentStateFromInvoice, subscriptionItemPriceQuantities, syncStripeCustomerCountry, toOpenSubscriptionInvoiceSummary } from '../utils/stripe.ts'
-import { getRegionalPriceTier, queryPlanByProductId, singleRowOrNull } from '../utils/stripe_billing.ts'
+import { getRegionalPriceTier, getReplacedPriceAmount, queryPlanByProductId, singleRowOrNull } from '../utils/stripe_billing.ts'
 import { payInvoiceWithBackupCard } from '../utils/stripe_in_app.ts'
 import { syncBillingProfile } from '../utils/stripe_billing_profile_sync.ts'
 import { buildTransferInvoiceFooter, getStripeCustomerEmailFromEvent, getTransferInvoiceFooterUpdate, isTransferInvoice, normalizeBillingEmail, shouldStampTransferInvoiceFooter, TRANSFER_INVOICE_FOOTER, TRANSFER_INVOICE_FOOTER_MAX_LENGTH } from '../utils/stripe_event.ts'
@@ -118,7 +118,7 @@ type StripeInfoRevenueState = {
   product_id?: string | null
   status?: Database['public']['Enums']['stripe_status'] | null
 } | null | undefined
-type RevenuePlanRow = Pick<PlanRow, 'name' | 'price_m' | 'price_m_id' | 'price_y' | 'price_y_id' | 'stripe_id' | 'stripe_id_us' | 'price_m_id_us' | 'price_y_id_us' | 'alt_price_m_ids' | 'alt_price_y_ids' | 'regional_price_ids'>
+type RevenuePlanRow = Pick<PlanRow, 'name' | 'price_m' | 'price_m_id' | 'price_y' | 'price_y_id' | 'stripe_id' | 'stripe_id_us' | 'price_m_id_us' | 'price_y_id_us' | 'alt_price_m_ids' | 'alt_price_y_ids' | 'regional_price_ids' | 'replaced_price_amounts'>
 type RevenuePlanKey = 'solo' | 'maker' | 'team' | 'enterprise'
 type ChurnReason = 'past_due_unresolved'
 const CHURNED_SUBSCRIPTION_STATUSES = new Set<Database['public']['Enums']['stripe_status']>(['canceled', 'deleted'])
@@ -576,6 +576,10 @@ function getPlanMrr(plan: RevenuePlanRow | null | undefined, priceId: string | n
     return 0
 
   const interval = getPlanPriceInterval(plan, priceId)
+  // A replaced price keeps billing its own amount, not the plan's current price.
+  const billed = getReplacedPriceAmount(plan.replaced_price_amounts, priceId)
+  if (billed !== null)
+    return interval === 'yearly' ? billed / 12 : interval === 'monthly' ? billed : 0
   // Regional prices charge their tier's share of the plan price.
   const tier = getRegionalPriceTier(plan.regional_price_ids, priceId)
   const share = tier ? tierPricePercent(tier) / 100 : 1
@@ -932,7 +936,7 @@ async function getRevenuePlans(c: Context): Promise<RevenuePlanRow[]> {
   try {
     return await withAdminPg(c, pg => queryJson<RevenuePlanRow>(
       pg,
-      `SELECT name, stripe_id, stripe_id_us, price_m, price_y, price_m_id, price_y_id, price_m_id_us, price_y_id_us, alt_price_m_ids, alt_price_y_ids, regional_price_ids
+      `SELECT name, stripe_id, stripe_id_us, price_m, price_y, price_m_id, price_y_id, price_m_id_us, price_y_id_us, alt_price_m_ids, alt_price_y_ids, regional_price_ids, replaced_price_amounts
       FROM public.plans
       WHERE name = ANY($1::varchar[])`,
       [['Solo', 'Maker', 'Team', 'Enterprise']],

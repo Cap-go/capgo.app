@@ -167,15 +167,21 @@ export function getRegionalPlanPriceId(regionalPriceIds: unknown, tier: PriceTie
   return typeof priceId === 'string' && priceId.trim() ? priceId.trim() : null
 }
 
-// Tier of a regional Stripe price listed in plans.regional_price_ids, including the tier's replaced prices
-// (replaced_price_ids) still billed on existing subscriptions; null for any other price.
+// What a replaced Stripe price still bills each interval, in USD (plans.replaced_price_amounts, in cents):
+// a subscription on it is valued at that amount, not at the plan's current price. Null for any other price.
+export function getReplacedPriceAmount(replacedPriceAmounts: unknown, priceId: string): number | null {
+  if (!replacedPriceAmounts || typeof replacedPriceAmounts !== 'object' || Array.isArray(replacedPriceAmounts))
+    return null
+  const cents = (replacedPriceAmounts as Record<string, unknown>)[priceId]
+  return typeof cents === 'number' && Number.isFinite(cents) && cents >= 0 ? cents / 100 : null
+}
+
+// Tier of a regional Stripe price listed in plans.regional_price_ids; null for any other price.
 export function getRegionalPriceTier(regionalPriceIds: unknown, priceId: string): PriceTier | null {
   if (!regionalPriceIds || typeof regionalPriceIds !== 'object')
     return null
   for (const [tier, ids] of Object.entries(regionalPriceIds)) {
-    if (!isPriceTier(tier) || !ids || typeof ids !== 'object')
-      continue
-    if (Object.values(ids).some(value => value === priceId || (Array.isArray(value) && value.includes(priceId))))
+    if (isPriceTier(tier) && ids && typeof ids === 'object' && Object.values(ids).includes(priceId))
       return tier
   }
   return null

@@ -3,7 +3,7 @@ import { getCommonCurrencies, getRegularPrices, pickCurrency, pickPriceCurrencie
 import { currencyForCountry } from '../supabase/functions/_backend/utils/country_currency.ts'
 import { isCheaperTier, PRICE_TIERS, priceTierForCountries, priceTierForCountry } from '../supabase/functions/_backend/utils/country_price_tier.ts'
 import { getPlanPriceInterval } from '../supabase/functions/_backend/utils/plan_price_interval.ts'
-import { getRegionalPlanPriceId, getRegionalPriceTier } from '../supabase/functions/_backend/utils/stripe_billing.ts'
+import { getRegionalPlanPriceId, getRegionalPriceTier, getReplacedPriceAmount } from '../supabase/functions/_backend/utils/stripe_billing.ts'
 import { getCurrencyRatios, getPriceCurrencyAmounts, scaleTiersToCurrency } from '../supabase/functions/_backend/utils/stripe.ts'
 import { getPlanAmounts, getUsdRatio } from '../src/services/planPrices'
 
@@ -180,12 +180,14 @@ describe('plan prices', () => {
     expect(getRegionalPriceTier(null, 'price_full')).toBeNull()
   })
 
-  it.concurrent('keeps the tier of a replaced regional price', () => {
-    const regional = { p50: { price_y_id: 'price_y_new', replaced_price_ids: ['price_y_old', 'price_y_old_us'] }, p85: { replaced_price_ids: 'price_not_a_list' } }
-    expect(getRegionalPriceTier(regional, 'price_y_old')).toBe('p50')
-    expect(getRegionalPriceTier(regional, 'price_y_old_us')).toBe('p50')
-    expect(getRegionalPriceTier(regional, 'price_y_new')).toBe('p50')
-    expect(getRegionalPriceTier(regional, 'price_not')).toBeNull()
-    expect(getRegionalPlanPriceId(regional, 'p50', 'ee', 'year')).toBe('price_y_new')
+  it.concurrent('reads what a replaced price bills, in USD', () => {
+    const amounts = { price_y_old: 14600, price_y_p50_old: 7300, price_bad: 'x', price_negative: -1 }
+    expect(getReplacedPriceAmount(amounts, 'price_y_old')).toBe(146)
+    expect(getReplacedPriceAmount(amounts, 'price_y_p50_old')).toBe(73)
+    expect(getReplacedPriceAmount(amounts, 'price_current')).toBeNull()
+    expect(getReplacedPriceAmount(amounts, 'price_bad')).toBeNull()
+    expect(getReplacedPriceAmount(amounts, 'price_negative')).toBeNull()
+    expect(getReplacedPriceAmount(null, 'price_y_old')).toBeNull()
+    expect(getReplacedPriceAmount(['price_y_old'], 'price_y_old')).toBeNull()
   })
 })

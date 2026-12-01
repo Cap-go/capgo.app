@@ -8,7 +8,8 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { Pool } from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { getPlanPriceId, getRegionalPlanPriceId, getRegionalPriceTier } from '../supabase/functions/_backend/utils/stripe_billing.ts'
+import { stripeEventTestUtils } from '../supabase/functions/_backend/triggers/stripe_event.ts'
+import { getPlanPriceId, getRegionalPlanPriceId } from '../supabase/functions/_backend/utils/stripe_billing.ts'
 import { POSTGRES_URL, USER_ID } from './test-utils'
 
 const MIGRATION_SQL = readFileSync(
@@ -56,7 +57,9 @@ interface PlanRow {
   stripe_id_us: string
   alt_price_m_ids: string[]
   alt_price_y_ids: string[]
-  regional_price_ids: Record<string, TierIds & { replaced_price_ids?: string[] }>
+  regional_price_ids: Record<string, TierIds>
+  replaced_price_amounts: Record<string, number>
+  name: string
 }
 
 describe('Solo yearly 2-months-free migration', () => {
@@ -66,7 +69,7 @@ describe('Solo yearly 2-months-free migration', () => {
   const planRow = async (stripeId: string) => {
     const result = await client.query<PlanRow>(`
       SELECT price_m::float8 AS price_m, price_y::float8 AS price_y, price_m_id, price_y_id, price_m_id_us, price_y_id_us, stripe_id, stripe_id_us,
-        alt_price_m_ids, alt_price_y_ids, regional_price_ids
+        alt_price_m_ids, alt_price_y_ids, regional_price_ids, replaced_price_amounts, name
       FROM public.plans WHERE stripe_id = $1
     `, [stripeId])
     expect(result.rowCount).toBe(1)
@@ -145,14 +148,15 @@ describe('Solo yearly 2-months-free migration', () => {
 
     expect(plan.alt_price_y_ids).toEqual(expect.arrayContaining(['price_legacy_solo_y', ...OLD_YEARLY_IDS]))
     expect(plan.alt_price_m_ids).toEqual(expect.arrayContaining(['price_legacy_solo_m']))
-    // Replaced regional yearly prices still resolve to their tier (MRR, upgrade detection), and the full-price
-    // ones to no tier.
+    // Every replaced yearly price records the USD amount it still bills (cents per year).
+    const oldYearlyCents: Record<string, number> = { p85: 12000, p70: 10000, p60: 8800, p50: 7300 }
+    expect(plan.replaced_price_amounts[OLD.price_y_id]).toBe(14600)
+    expect(plan.replaced_price_amounts[OLD.price_y_id_us]).toBe(14600)
     for (const tier of REGIONAL_TIERS) {
-      expect(getRegionalPriceTier(plan.regional_price_ids, OLD_REGIONAL[tier].price_y_id)).toBe(tier)
-      expect(getRegionalPriceTier(plan.regional_price_ids, OLD_REGIONAL[tier].price_y_id_us)).toBe(tier)
-      expect(getRegionalPriceTier(plan.regional_price_ids, NEW_REGIONAL_YEARLY[tier].ee)).toBe(tier)
+      expect(plan.replaced_price_amounts[OLD_REGIONAL[tier].price_y_id]).toBe(oldYearlyCents[tier])
+      expect(plan.replaced_price_amounts[OLD_REGIONAL[tier].price_y_id_us]).toBe(oldYearlyCents[tier])
     }
-    expect(getRegionalPriceTier(plan.regional_price_ids, OLD.price_y_id)).toBeNull()
+    expect(plan.replaced_price_amounts[NEW_YEARLY.ee]).toBeUndefined()
     expect(plan.alt_price_y_ids).not.toContain(NEW_YEARLY.ee)
     expect(plan.alt_price_y_ids).not.toContain(NEW_YEARLY.us)
 
@@ -174,6 +178,19 @@ describe('Solo yearly 2-months-free migration', () => {
     await client.query('UPDATE public.stripe_info SET price_id = $1 WHERE customer_id = $2', [OLD.price_m_id, customerId])
     const monthly = await client.query('SELECT public.is_org_yearly($1::uuid) AS yearly', [orgId])
     expect(monthly.rows[0].yearly).toBe(false)
+  })
+
+  it('values subscriptions on replaced yearly prices at what they bill', async () => {
+    await client.query(MIGRATION_SQL)
+    const plan = await planRow(PROD_SOLO_PRODUCT)
+    const sub = (price_id: string) => ({ is_good_plan: true, paid_at: '2026-11-01T00:00:00.000Z', price_id, product_id: PROD_SOLO_PRODUCT, status: 'succeeded' })
+    const move = (from: string, to: string) => stripeEventTestUtils.classifyRevenueMovement(sub(from) as any, sub(to) as any, [plan] as any)
+
+    // Old full-price yearly ($146) and old p50 yearly ($73) keep their real MRR; new prices use the plan.
+    expect(move(OLD.price_y_id, NEW_YEARLY.ee)).toMatchObject({ currentMrr: 146 / 12, nextMrr: 140 / 12 })
+    expect(move(OLD_REGIONAL.p50.price_y_id_us, NEW_REGIONAL_YEARLY.p50.us)).toMatchObject({ currentMrr: 73 / 12, nextMrr: 140 * 0.5 / 12 })
+    // Old p50 yearly ($73/yr) to p50 monthly ($7/mo) is an expansion, not a contraction.
+    expect(move(OLD_REGIONAL.p50.price_y_id, OLD_REGIONAL.p50.price_m_id)).toMatchObject({ currentMrr: 73 / 12, nextMrr: 7, expansionMrr: 7 - 73 / 12, contractionMrr: 0 })
   })
 
   it('is a no-op when it runs again', async () => {
