@@ -243,6 +243,28 @@ describe('[POST] /triggers/cron_stat_org', () => {
     }
   })
 
+  it('recomputes a stale bandwidth-only is_good_plan false back to true', async () => {
+    // Stored before bandwidth stopped counting: plan marked bad, bandwidth flagged.
+    await setUsage('bandwidth', 13_958_643_712 * 1000)
+    await markGoodPlan({ trial_at: new Date(0).toISOString() })
+    const { error } = await getSupabaseClient()
+      .from('stripe_info')
+      .update({ is_good_plan: false, bandwidth_exceeded: true })
+      .eq('customer_id', TEST_STRIPE_CUSTOMER_ID)
+    if (error)
+      throw error
+
+    // The refresh the migration requests runs this handler for the org.
+    expect((await runCronStatOrg()).status).toBe(200)
+
+    const { data: stripeInfoData } = await getSupabaseClient()
+      .from('stripe_info')
+      .select('is_good_plan, bandwidth_exceeded')
+      .eq('customer_id', TEST_STRIPE_CUSTOMER_ID)
+      .single()
+    expect(stripeInfoData).toEqual({ is_good_plan: true, bandwidth_exceeded: false })
+  })
+
   it('never flags, blocks or downgrades the plan for bandwidth far above the plan', async () => {
     // 1000x the bandwidth the Solo plan lists.
     await setUsage('bandwidth', 13_958_643_712 * 1000)
