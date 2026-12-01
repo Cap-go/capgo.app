@@ -95,7 +95,9 @@ BEGIN
   WHERE c.created_at <= v_copied_at AND NOT EXISTS (SELECT 1 FROM auth.sessions AS a WHERE a.id = c.id);
   GET DIAGNOSTICS v_count = ROW_COUNT;
   RAISE NOTICE 'auth_cf.sessions: % ended (signed out on hosted Auth)', v_count;
-  UPDATE auth_cf.refresh_tokens AS c SET revoked = true, updated_at = now()
+  -- Hosted's revocation time, not now(): GoTrue lets a revoked token refresh
+  -- again within its reuse interval counted from updated_at.
+  UPDATE auth_cf.refresh_tokens AS c SET revoked = true, updated_at = a.updated_at
   FROM auth.refresh_tokens AS a
   WHERE a.token = c.token AND a.revoked AND NOT c.revoked;
   GET DIAGNOSTICS v_count = ROW_COUNT;
