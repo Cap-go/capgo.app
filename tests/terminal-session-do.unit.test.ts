@@ -115,6 +115,26 @@ describe('TerminalSession durable object', () => {
     expect(data.size).toBe(0)
   })
 
+  it('alarm() stops calling the finish after 5 failed attempts and keeps the exhausted record', async () => {
+    const teardownAt = Date.UTC(2026, 10, 27, 12, 0, 0)
+    vi.setSystemTime(teardownAt)
+    const { session, alarms, data } = await newSession()
+    session.props = SESSION
+    finalizeMock.mockRejectedValue(new Error('db down'))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await session.teardown('client_end')
+    for (let i = 1; i <= 6; i++) {
+      vi.setSystemTime(teardownAt + i * 30_000)
+      await session.alarm()
+    }
+
+    expect(finalizeMock).toHaveBeenCalledTimes(5)
+    expect(alarms.filter(at => at > teardownAt)).toHaveLength(4)
+    expect(JSON.parse(data.get('terminal_pending_finish') as string)).toEqual({ reason: 'client_end', endedAtMs: teardownAt, attempts: 5, exhausted: true })
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('terminal_finish_retries_exhausted'))
+  })
+
   it('onStart() lets an ended session with a pending finish wake, so alarm() can retry', async () => {
     const teardownAt = Date.UTC(2026, 10, 27, 12, 0, 0)
     vi.setSystemTime(teardownAt)

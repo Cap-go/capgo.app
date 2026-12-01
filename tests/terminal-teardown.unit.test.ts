@@ -2,9 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { TERMINAL_IDLE_MS, TERMINAL_MAX_SESSION_MINUTES } from '../cloudflare_workers/terminal/lib/constants.ts'
 import { nextSessionAlarmAtMs, sessionAlarmAtMs, teardownReasonAtAlarm } from '../cloudflare_workers/terminal/lib/security.ts'
 import {
+  type FinalizeSession,
   finalizeOrScheduleRetry,
+  PENDING_FINISH_MAX_ATTEMPTS,
   PENDING_FINISH_RETRY_MS,
   readPendingFinish,
+  readPendingFinishState,
   resolveSessionStartedAtMs,
   type TeardownStorage,
 } from '../cloudflare_workers/terminal/lib/teardown.ts'
@@ -71,6 +74,48 @@ describe('terminal teardown finish retry', () => {
     expect(finalize).toHaveBeenCalledTimes(3)
     for (const call of finalize.mock.calls)
       expect(call).toEqual(['k', 'client_end', teardownAt])
+  })
+
+  // Drives the alarm loop like TerminalSession.alarm(): retry while a retryable finish is pending.
+  async function runRetryLoop(finalize: FinalizeSession, onExhausted = vi.fn()) {
+    const { storage, alarms } = memoryStorage()
+    const teardownAt = 1_800_000_000_000
+    await finalizeOrScheduleRetry({ storage, sessionKey: 'k', reason: 'client_end', endedAtMs: teardownAt, finalize, nowMs: () => teardownAt, onExhausted })
+    for (let i = 0; i < 20; i++) {
+      const pending = await readPendingFinish(storage)
+      if (!pending)
+        break
+      await finalizeOrScheduleRetry({ storage, sessionKey: 'k', reason: pending.reason, endedAtMs: pending.endedAtMs, finalize, nowMs: () => teardownAt, onExhausted })
+    }
+    return { storage, alarms, onExhausted }
+  }
+
+  it('stops retrying a failing finish after 5 attempts and keeps an exhausted record', async () => {
+    expect(PENDING_FINISH_MAX_ATTEMPTS).toBe(5)
+    const finalize = vi.fn().mockRejectedValue(new Error('db down'))
+    const { storage, alarms, onExhausted } = await runRetryLoop(finalize)
+
+    expect(finalize).toHaveBeenCalledTimes(5)
+    expect(alarms).toHaveLength(4)
+    expect(await readPendingFinish(storage)).toBeNull()
+    expect(await readPendingFinishState(storage)).toEqual({ reason: 'client_end', endedAtMs: 1_800_000_000_000, attempts: 5, exhausted: true })
+    expect(onExhausted).toHaveBeenCalledTimes(1)
+    expect(onExhausted).toHaveBeenCalledWith({ reason: 'client_end', endedAtMs: 1_800_000_000_000, attempts: 5, exhausted: true })
+  })
+
+  it('clears the retry state when a finish succeeds before the cap', async () => {
+    const finalize = vi.fn()
+      .mockRejectedValueOnce(new Error('db down'))
+      .mockRejectedValueOnce(new Error('db down'))
+      .mockRejectedValueOnce(new Error('db down'))
+      .mockRejectedValueOnce(new Error('db down'))
+      .mockResolvedValueOnce({ finalized: true })
+    const { storage, alarms, onExhausted } = await runRetryLoop(finalize)
+
+    expect(finalize).toHaveBeenCalledTimes(5)
+    expect(alarms).toHaveLength(4)
+    expect(await readPendingFinishState(storage)).toBeNull()
+    expect(onExhausted).not.toHaveBeenCalled()
   })
 
   it('finalizeTerminalSession sends the teardown time as p_ended_at', async () => {
