@@ -18,7 +18,12 @@
         "runId": "46604870867",
         "attempt": 1
       },
-      "pending": null
+      "pending": {
+        "tag": "capgo-23.3.1",
+        "sha": "8048cd065831db939d6fe5149840ca0a504fe74f",
+        "runId": "46608674618",
+        "attempt": 1
+      }
     },
     "files": {
       "success": {
