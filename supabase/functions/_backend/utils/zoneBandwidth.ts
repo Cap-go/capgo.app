@@ -263,6 +263,26 @@ export const ZONE_GRAPHQL_URL = 'https://api.cloudflare.com/client/v4/graphql'
  * parallel unfiltered retry wave when the zone rejects query-string filters.
  */
 const GRAPHQL_TIMEOUT_MS = 4_500
+/** Workers allow six connections awaiting response headers per invocation. */
+const ZONE_GRAPHQL_MAX_OPEN = 6
+
+let zoneGraphqlInFlight = 0
+const zoneGraphqlWaiters: (() => void)[] = []
+
+async function withZoneGraphqlSlot<T>(run: () => Promise<T>): Promise<T> {
+  while (zoneGraphqlInFlight >= ZONE_GRAPHQL_MAX_OPEN)
+    await new Promise<void>(resolve => zoneGraphqlWaiters.push(resolve))
+  zoneGraphqlInFlight++
+  try {
+    return await run()
+  }
+  finally {
+    zoneGraphqlInFlight--
+    const next = zoneGraphqlWaiters.shift()
+    if (next)
+      next()
+  }
+}
 
 /**
  * One GraphQL request. Throws on HTTP errors and a depleted budget, so the
@@ -270,6 +290,7 @@ const GRAPHQL_TIMEOUT_MS = 4_500
  * (lacksQueryFilter) and thrown by parseAppDaysResponse.
  */
 export async function zoneGraphql(token: string, query: string, fetchImpl: typeof fetch = fetch): Promise<GraphqlResponse> {
+  return withZoneGraphqlSlot(async () => {
   const response = await fetchImpl(ZONE_GRAPHQL_URL, {
     method: 'POST',
     headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -282,6 +303,7 @@ export async function zoneGraphql(token: string, query: string, fetchImpl: typeo
   if (!response.ok || !json)
     throw new Error(`Zone analytics GraphQL HTTP ${response.status}`)
   return json
+  })
 }
 
 /** Per isolate: zones whose plan refused the query string filter, and each zone's retention. */
@@ -300,8 +322,8 @@ async function zoneLimits(zoneTag: string, token: string, fetchImpl: typeof fetc
 /**
  * Bytes of `date` per app_id, from one request per zone (plus, once per
  * isolate, the zone's retention settings, and a second request on a zone that
- * cannot filter on the query string). Zones run one after another so alias-batch
- * waves from two production zones never exceed six simultaneous connections; a
+ * cannot filter on the query string). Zones are read in parallel; each GraphQL
+ * call waits for one of six open connection slots before fetch starts its timeout; a
  * zone that no longer keeps the day is skipped (usecapgo.com keeps 31 days); every
  * other zone must answer, else the job throws and the queue retries it.
  */
@@ -322,9 +344,9 @@ export async function readZoneBandwidthDay(zoneTags: string[], token: string, da
   const reads = new Map<string, Map<string, DaySum>>()
   // Zones that kept the day: with at least one, apps without reads had none there.
   let coveredZones = 0
-  for (const zoneTag of zoneTags) {
+  await Promise.all(zoneTags.map(async (zoneTag) => {
     if (!zoneKeepsDay(date, await zoneLimits(zoneTag, token, fetchImpl), nowMs))
-      continue
+      return
     coveredZones++
     // At most GRAPHQL_ALIASES_PER_REQUEST aliases per request (the GraphQL node quota);
     // all parts are summed before the caller overwrites the daily totals.
@@ -343,7 +365,7 @@ export async function readZoneBandwidthDay(zoneTags: string[], token: string, da
       }
       parseAppDaysResponse(json, part, reads)
     }))
-  }
+  }))
   const rows = appDayTotals(reads, date, DEFAULT_HEADER_BYTES, coveredZones > 0 ? apps.map(owned => splitOwnedApp(owned).appId) : [])
   return { rows, complete: coveredZones === zoneTags.length }
 }

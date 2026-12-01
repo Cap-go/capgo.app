@@ -266,9 +266,8 @@ describe('readZoneBandwidth', () => {
     expect(queries.map(query => (query.match(/ a\d+: /g) ?? []).length).sort()).toEqual([1, 10])
   })
 
-  it('sends every alias batch of a zone in one wave', async () => {
+  it('never opens more than six zone GraphQL connections at once', async () => {
     const many = Array.from({ length: 200 }, (_, i) => ownedAppKey(ORG, `com.many${i}.app`))
-    const expectedParts = Math.ceil(many.length / GRAPHQL_ALIASES_PER_REQUEST)
     let inFlight = 0
     let peak = 0
     const fetchMock = mockFetch(async (_zoneTag, query) => {
@@ -283,7 +282,8 @@ describe('readZoneBandwidth', () => {
     })
     const rows = await readZoneBandwidth([ZONE], 'token', '2026-11-28', many, fetchMock, now)
     expect(rows).toHaveLength(200)
-    expect(peak).toBe(expectedParts)
+    expect(peak).toBeLessThanOrEqual(6)
+    expect(peak).toBe(6)
   })
 
   async function queryFilterStageCounts(ownedPairs: string[]) {
@@ -335,7 +335,7 @@ describe('readZoneBandwidth', () => {
     }) as unknown as typeof fetch
     await readZoneBandwidth([ZONE, ZONE_B], 'token', '2026-11-28', maxJob, fetchMock, now)
     expect(peak).toBeLessThanOrEqual(6)
-    expect(peak).toBe(Math.ceil(APPS_PER_REQUEST / GRAPHQL_ALIASES_PER_REQUEST))
+    expect(peak).toBe(Math.min(6, Math.ceil(APPS_PER_REQUEST / GRAPHQL_ALIASES_PER_REQUEST) * 2))
   })
 
   it('keeps extra owner pairs within three stages on a zone rejecting query filters', async () => {
