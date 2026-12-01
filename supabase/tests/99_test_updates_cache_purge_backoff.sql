@@ -51,10 +51,13 @@ UPDATE public.updates_cache_purge_pending SET due_at = now() - interval '1 secon
 DROP TABLE claim_result;
 CREATE TEMP TABLE claim_result AS
 SELECT public.claim_updates_cache_purge(1) AS result;
+CREATE TEMP TABLE throttle_before AS
+SELECT last_claim_at FROM public.updates_cache_purge_state WHERE id;
 SELECT public.ack_updates_cache_purge((SELECT (result->>'lease_token')::uuid FROM claim_result), true, 30);
 
-SELECT ok(
-  (SELECT last_claim_at < now() + interval '2 seconds' FROM public.updates_cache_purge_state WHERE id),
+SELECT is(
+  (SELECT last_claim_at FROM public.updates_cache_purge_state WHERE id),
+  (SELECT last_claim_at FROM throttle_before),
   'a successful ack leaves the claim throttle alone'
 );
 

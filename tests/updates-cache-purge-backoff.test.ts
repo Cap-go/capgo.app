@@ -20,7 +20,7 @@ describe('updates cache purge global back-off', () => {
   let savedLastClaim: Date
 
   beforeAll(async () => {
-    pool = new Pool({ connectionString: POSTGRES_URL, max: 3 })
+    pool = new Pool({ connectionString: POSTGRES_URL, max: 4 })
     savedLastClaim = await stateLastClaim()
   })
 
@@ -43,20 +43,39 @@ describe('updates cache purge global back-off', () => {
 
     const acker = await pool.connect()
     const claimer = await pool.connect()
+    let ackerOpen = false
     try {
+      const { rows: [{ pid: ackerPid }] } = await acker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+      const { rows: [{ pid: claimerPid }] } = await claimer.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+
       // The failed ack holds the state row, uncommitted.
       await acker.query('BEGIN')
+      ackerOpen = true
       await acker.query('SELECT public.ack_updates_cache_purge($1::uuid, false, 60)', [failedToken])
 
       // The claim reads the old throttle (passes), leases the due app, then
       // waits on the state row the ack holds.
       const claim = claimer.query<{ result: { status: string } }>('SELECT public.claim_updates_cache_purge(10) AS result')
-      await new Promise(resolve => setTimeout(resolve, 500))
+
+      // Commit only once Postgres reports the claim blocked by the ack: that is
+      // the interleaving under test (it read the old throttle, then waited).
+      const deadline = Date.now() + 10_000
+      for (;;) {
+        const { rows } = await pool.query<{ blocked: boolean }>('SELECT $1::int = ANY (pg_blocking_pids($2::int)) AS blocked', [ackerPid, claimerPid])
+        if (rows[0].blocked)
+          break
+        if (Date.now() > deadline)
+          throw new Error('the claim never blocked on the failed ack')
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
       await acker.query('COMMIT')
+      ackerOpen = false
       const { rows } = await claim
       expect(rows[0].result.status).toBe('ok')
     }
     finally {
+      if (ackerOpen)
+        await acker.query('ROLLBACK').catch(() => {})
       acker.release()
       claimer.release()
     }
