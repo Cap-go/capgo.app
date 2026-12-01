@@ -39,6 +39,126 @@ export type Database = {
   }
   public: {
     Tables: {
+      agent_identity_registrations: {
+        Row: {
+          apikey_id: number | null
+          approved_at: string | null
+          claim_attempt_token_hash: string | null
+          claim_token_hash: string
+          code_verified_by: string | null
+          created_at: string
+          encrypted_private_key: string
+          encrypted_token: string | null
+          exchanged_at: string | null
+          expires_at: string
+          id: string
+          ip_hash: string | null
+          last_polled_at: string | null
+          login_hint: string
+          public_key: string
+          registration_type: string
+          status: string
+          user_code_attempts: number
+          user_code_expires_at: string | null
+          user_code_hash: string | null
+          user_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          apikey_id?: number | null
+          approved_at?: string | null
+          claim_attempt_token_hash?: string | null
+          claim_token_hash: string
+          code_verified_by?: string | null
+          created_at?: string
+          encrypted_private_key: string
+          encrypted_token?: string | null
+          exchanged_at?: string | null
+          expires_at: string
+          id?: string
+          ip_hash?: string | null
+          last_polled_at?: string | null
+          login_hint: string
+          public_key: string
+          registration_type?: string
+          status?: string
+          user_code_attempts?: number
+          user_code_expires_at?: string | null
+          user_code_hash?: string | null
+          user_id?: string | null
+        }
+        Update: {
+          apikey_id?: number | null
+          approved_at?: string | null
+          claim_attempt_token_hash?: string | null
+          claim_token_hash?: string
+          code_verified_by?: string | null
+          created_at?: string
+          encrypted_private_key?: string
+          encrypted_token?: string | null
+          exchanged_at?: string | null
+          expires_at?: string
+          id?: string
+          ip_hash?: string | null
+          last_polled_at?: string | null
+          login_hint?: string
+          public_key?: string
+          registration_type?: string
+          status?: string
+          user_code_attempts?: number
+          user_code_expires_at?: string | null
+          user_code_hash?: string | null
+          user_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "agent_identity_registrations_apikey_id_fkey"
+            columns: ["apikey_id"]
+            isOneToOne: false
+            referencedRelation: "apikeys"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      ai_release_usage_daily: {
+        Row: {
+          app_id: string
+          changelog_requests: number
+          day: string
+          failures: number
+          org_id: string
+          requests: number
+          successes: number
+        }
+        ComputedFields: never
+        Insert: {
+          app_id: string
+          changelog_requests?: number
+          day: string
+          failures?: number
+          org_id: string
+          requests?: number
+          successes?: number
+        }
+        Update: {
+          app_id?: string
+          changelog_requests?: number
+          day?: string
+          failures?: number
+          org_id?: string
+          requests?: number
+          successes?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "ai_release_usage_daily_org_id_fkey"
+            columns: ["org_id"]
+            isOneToOne: false
+            referencedRelation: "orgs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       apikey_global_permissions: {
         Row: {
           apikey_rbac_id: string
@@ -48,6 +168,7 @@ export type Database = {
           permission_key: string
           reason: string | null
         }
+        ComputedFields: never
         Insert: {
           apikey_rbac_id: string
           created_at?: string
@@ -92,7 +213,9 @@ export type Database = {
           rbac_id: string
           updated_at: string | null
           user_id: string
+          check_apikey_hashed_key_enforcement: boolean | null
         }
+        ComputedFields: "check_apikey_hashed_key_enforcement"
         Insert: {
           created_at?: string | null
           expires_at?: string | null
@@ -135,10 +258,11 @@ export type Database = {
           key_version: string
           owner_org: string
           platform: string
-          summary: Json
+          summary: NonNullable<Json>
           updated_at: string
           updated_by: string | null
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           ciphertext: string
@@ -148,7 +272,7 @@ export type Database = {
           key_version: string
           owner_org: string
           platform: string
-          summary?: Json
+          summary?: NonNullable<Json>
           updated_at?: string
           updated_by?: string | null
         }
@@ -161,7 +285,7 @@ export type Database = {
           key_version?: string
           owner_org?: string
           platform?: string
-          summary?: Json
+          summary?: NonNullable<Json>
           updated_at?: string
           updated_by?: string | null
         }
@@ -173,13 +297,6 @@ export type Database = {
             referencedRelation: "apps"
             referencedColumns: ["app_id"]
           },
-          {
-            foreignKeyName: "app_build_credentials_owner_org_fkey"
-            columns: ["owner_org"]
-            isOneToOne: false
-            referencedRelation: "orgs"
-            referencedColumns: ["id"]
-          },
         ]
       }
       app_metrics_cache: {
@@ -188,15 +305,16 @@ export type Database = {
           end_date: string
           id: number
           org_id: string
-          response: Json
+          response: NonNullable<Json>
           start_date: string
         }
+        ComputedFields: never
         Insert: {
           cached_at?: string
           end_date: string
           id?: number
           org_id: string
-          response: Json
+          response: NonNullable<Json>
           start_date: string
         }
         Update: {
@@ -204,7 +322,7 @@ export type Database = {
           end_date?: string
           id?: number
           org_id?: string
-          response?: Json
+          response?: NonNullable<Json>
           start_date?: string
         }
         Relationships: [
@@ -223,6 +341,7 @@ export type Database = {
           queued_refresh_at: string | null
           refreshed_at: string | null
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           queued_refresh_at?: string | null
@@ -243,6 +362,51 @@ export type Database = {
           },
         ]
       }
+      app_ota_key_vault: {
+        Row: {
+          app_id: string
+          created_at: string
+          created_by: string | null
+          envelope: NonNullable<Json>
+          public_key: string
+          public_key_sha256: string
+          revision: number
+          updated_at: string
+          updated_by: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          app_id: string
+          created_at?: string
+          created_by?: string | null
+          envelope: NonNullable<Json>
+          public_key: string
+          public_key_sha256: string
+          revision?: number
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          app_id?: string
+          created_at?: string
+          created_by?: string | null
+          envelope?: NonNullable<Json>
+          public_key?: string
+          public_key_sha256?: string
+          revision?: number
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "app_ota_key_vault_app_id_fkey"
+            columns: ["app_id"]
+            isOneToOne: true
+            referencedRelation: "apps"
+            referencedColumns: ["app_id"]
+          },
+        ]
+      }
       app_stats_refresh_state: {
         Row: {
           app_id: string
@@ -250,6 +414,7 @@ export type Database = {
           stats_refresh_requested_at: string | null
           stats_updated_at: string | null
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           owner_org: string
@@ -279,6 +444,46 @@ export type Database = {
           },
         ]
       }
+      app_storage_cleanups: {
+        Row: {
+          app_id: string
+          created_at: string
+          deletion_recorded: boolean
+          due_at: string
+          first_pass_done: boolean
+          owner_org: string
+          pass: number
+          record: NonNullable<Json>
+          requeues: number
+          running: boolean
+        }
+        ComputedFields: never
+        Insert: {
+          app_id: string
+          created_at?: string
+          deletion_recorded?: boolean
+          due_at: string
+          first_pass_done?: boolean
+          owner_org: string
+          pass?: number
+          record: NonNullable<Json>
+          requeues?: number
+          running?: boolean
+        }
+        Update: {
+          app_id?: string
+          created_at?: string
+          deletion_recorded?: boolean
+          due_at?: string
+          first_pass_done?: boolean
+          owner_org?: string
+          pass?: number
+          record?: NonNullable<Json>
+          requeues?: number
+          running?: boolean
+        }
+        Relationships: []
+      }
       app_versions: {
         Row: {
           app_id: string
@@ -307,6 +512,7 @@ export type Database = {
           updated_at: string | null
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           checksum?: string | null
@@ -388,6 +594,7 @@ export type Database = {
           size: number
           updated_at: string | null
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           checksum: string
@@ -432,8 +639,6 @@ export type Database = {
       }
       apps: {
         Row: {
-          serving_regions: string[]
-          serving_region_mode: string
           allow_device_custom_id: boolean
           allow_preview: boolean
           android_store_url: string | null
@@ -446,7 +651,7 @@ export type Database = {
           created_at: string | null
           created_from_onboarding: boolean
           default_upload_channel: string
-          device_data_collection: Json
+          device_data_collection: NonNullable<Json>
           existing_app: boolean
           expose_metadata: boolean
           icon_url: string
@@ -456,19 +661,20 @@ export type Database = {
           manifest_bundle_count: number
           name: string | null
           need_onboarding: boolean
-          onboarding: Json
+          onboarding: NonNullable<Json>
           onboarding_completed_at: string | null
           owner_org: string
           retention: number
           rollout_channel_count: number
           rollout_paused_version_names: string[]
+          serving_region_mode: string
+          serving_regions: string[]
           transfer_history: Json[] | null
           updated_at: string | null
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
-          serving_regions?: string[]
-          serving_region_mode?: string
           allow_device_custom_id?: boolean
           allow_preview?: boolean
           android_store_url?: string | null
@@ -481,7 +687,7 @@ export type Database = {
           created_at?: string | null
           created_from_onboarding?: boolean
           default_upload_channel?: string
-          device_data_collection?: Json
+          device_data_collection?: NonNullable<Json>
           existing_app?: boolean
           expose_metadata?: boolean
           icon_url: string
@@ -491,19 +697,19 @@ export type Database = {
           manifest_bundle_count?: number
           name?: string | null
           need_onboarding?: boolean
-          onboarding?: Json
+          onboarding?: NonNullable<Json>
           onboarding_completed_at?: string | null
           owner_org: string
           retention?: number
           rollout_channel_count?: number
           rollout_paused_version_names?: string[]
+          serving_region_mode?: string
+          serving_regions?: string[]
           transfer_history?: Json[] | null
           updated_at?: string | null
           user_id?: string | null
         }
         Update: {
-          serving_regions?: string[]
-          serving_region_mode?: string
           allow_device_custom_id?: boolean
           allow_preview?: boolean
           android_store_url?: string | null
@@ -516,7 +722,7 @@ export type Database = {
           created_at?: string | null
           created_from_onboarding?: boolean
           default_upload_channel?: string
-          device_data_collection?: Json
+          device_data_collection?: NonNullable<Json>
           existing_app?: boolean
           expose_metadata?: boolean
           icon_url?: string
@@ -526,12 +732,14 @@ export type Database = {
           manifest_bundle_count?: number
           name?: string | null
           need_onboarding?: boolean
-          onboarding?: Json
+          onboarding?: NonNullable<Json>
           onboarding_completed_at?: string | null
           owner_org?: string
           retention?: number
           rollout_channel_count?: number
           rollout_paused_version_names?: string[]
+          serving_region_mode?: string
+          serving_regions?: string[]
           transfer_history?: Json[] | null
           updated_at?: string | null
           user_id?: string | null
@@ -571,6 +779,7 @@ export type Database = {
           table_name: string
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           actor_apikey_id?: number | null
           actor_apikey_name?: string | null
@@ -617,6 +826,7 @@ export type Database = {
           scope_key: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           cutover_at: string
@@ -645,6 +855,7 @@ export type Database = {
           id: number
           timestamp: string
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           device_id: string
@@ -668,6 +879,7 @@ export type Database = {
           nonce: string
           used_at: string
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           expires_at: string
@@ -694,6 +906,7 @@ export type Database = {
           platform: string
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           app_id?: string | null
           billable_seconds: number
@@ -760,6 +973,7 @@ export type Database = {
           uses_stored_credentials: boolean
           xcode_version: string | null
         }
+        ComputedFields: never
         Insert: {
           ai_analyzed?: boolean
           app_id: string
@@ -841,6 +1055,7 @@ export type Database = {
           org_id: string
           reason: string
         }
+        ComputedFields: never
         Insert: {
           canceled_at?: string | null
           created_at?: string
@@ -884,9 +1099,9 @@ export type Database = {
         Row: {
           billing_account: string
           coupon_id: string | null
+          created_at: string
           credit_grant_id: string | null
           credits: number | null
-          created_at: string
           currency: string
           customer_id: string
           discount_end: string | null
@@ -894,20 +1109,21 @@ export type Database = {
           duration_months: number | null
           id: string
           monthly_amount: number
-          org_id: string
           offer_type: string
+          org_id: string
           outcome: string
           percent_off: number | null
           reason: string
           responded_at: string | null
           subscription_id: string
         }
+        ComputedFields: never
         Insert: {
           billing_account: string
           coupon_id?: string | null
+          created_at?: string
           credit_grant_id?: string | null
           credits?: number | null
-          created_at?: string
           currency: string
           customer_id: string
           discount_end?: string | null
@@ -915,8 +1131,8 @@ export type Database = {
           duration_months?: number | null
           id?: string
           monthly_amount: number
-          org_id: string
           offer_type?: string
+          org_id: string
           outcome?: string
           percent_off?: number | null
           reason: string
@@ -926,9 +1142,9 @@ export type Database = {
         Update: {
           billing_account?: string
           coupon_id?: string | null
+          created_at?: string
           credit_grant_id?: string | null
           credits?: number | null
-          created_at?: string
           currency?: string
           customer_id?: string
           discount_end?: string | null
@@ -936,8 +1152,8 @@ export type Database = {
           duration_months?: number | null
           id?: string
           monthly_amount?: number
-          org_id?: string
           offer_type?: string
+          org_id?: string
           outcome?: string
           percent_off?: number | null
           reason?: string
@@ -973,6 +1189,7 @@ export type Database = {
           unit_factor: number
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: number
@@ -1005,6 +1222,30 @@ export type Database = {
           },
         ]
       }
+      channel_auto_pause_attempts: {
+        Row: {
+          channel_id: number
+          failed_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          channel_id: number
+          failed_at: string
+        }
+        Update: {
+          channel_id?: number
+          failed_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "channel_auto_pause_attempts_channel_id_fkey"
+            columns: ["channel_id"]
+            isOneToOne: true
+            referencedRelation: "channels"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       channel_devices: {
         Row: {
           app_id: string
@@ -1016,6 +1257,7 @@ export type Database = {
           owner_org: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           channel_id: number
@@ -1070,6 +1312,7 @@ export type Database = {
           principal_id: string
           principal_type: string
         }
+        ComputedFields: never
         Insert: {
           channel_id: number
           created_at?: string
@@ -1111,7 +1354,6 @@ export type Database = {
           allow_device: boolean
           allow_device_self_set: boolean
           allow_emulator: boolean
-          bundle_alert_enabled: boolean | null
           allow_prod: boolean
           android: boolean
           app_id: string
@@ -1125,6 +1367,7 @@ export type Database = {
           auto_pause_min_attempts: number | null
           auto_pause_min_failures: number | null
           auto_pause_window_minutes: number
+          bundle_alert_enabled: boolean | null
           created_at: string
           created_by: string
           disable_auto_update: Database["public"]["Enums"]["disable_update"]
@@ -1148,12 +1391,12 @@ export type Database = {
           updated_at: string
           version: number | null
         }
+        ComputedFields: never
         Insert: {
           allow_dev?: boolean
           allow_device?: boolean
           allow_device_self_set?: boolean
           allow_emulator?: boolean
-          bundle_alert_enabled?: boolean | null
           allow_prod?: boolean
           android?: boolean
           app_id: string
@@ -1167,6 +1410,7 @@ export type Database = {
           auto_pause_min_attempts?: number | null
           auto_pause_min_failures?: number | null
           auto_pause_window_minutes?: number
+          bundle_alert_enabled?: boolean | null
           created_at?: string
           created_by: string
           disable_auto_update?: Database["public"]["Enums"]["disable_update"]
@@ -1195,7 +1439,6 @@ export type Database = {
           allow_device?: boolean
           allow_device_self_set?: boolean
           allow_emulator?: boolean
-          bundle_alert_enabled?: boolean | null
           allow_prod?: boolean
           android?: boolean
           app_id?: string
@@ -1209,6 +1452,7 @@ export type Database = {
           auto_pause_min_attempts?: number | null
           auto_pause_min_failures?: number | null
           auto_pause_window_minutes?: number
+          bundle_alert_enabled?: boolean | null
           created_at?: string
           created_by?: string
           disable_auto_update?: Database["public"]["Enums"]["disable_update"]
@@ -1273,7 +1517,7 @@ export type Database = {
           current_version_id: number | null
           current_version_name: string
           id: number
-          offenders: Json
+          offenders: NonNullable<Json>
           org_id: string
           platform: string
           previous_version_id: number | null
@@ -1284,6 +1528,7 @@ export type Database = {
           resolved_by: string | null
           source: string
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           change_occurred_at?: string
@@ -1293,7 +1538,7 @@ export type Database = {
           current_version_id?: number | null
           current_version_name: string
           id?: never
-          offenders?: Json
+          offenders?: NonNullable<Json>
           org_id: string
           platform: string
           previous_version_id?: number | null
@@ -1313,7 +1558,7 @@ export type Database = {
           current_version_id?: number | null
           current_version_name?: string
           id?: never
-          offenders?: Json
+          offenders?: NonNullable<Json>
           org_id?: string
           platform?: string
           previous_version_id?: number | null
@@ -1362,6 +1607,7 @@ export type Database = {
           task_type: Database["public"]["Enums"]["cron_task_type"]
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           batch_size?: number | null
           created_at?: string
@@ -1411,6 +1657,7 @@ export type Database = {
           date: string
           id: number
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           bandwidth: number
@@ -1432,6 +1679,7 @@ export type Database = {
           build_time_unit: number
           date: string
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           build_count?: number
@@ -1453,6 +1701,7 @@ export type Database = {
           id: number
           mau: number
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           date: string
@@ -1488,6 +1737,7 @@ export type Database = {
           opening_mrr: number
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           churn_mrr?: number
           churn_mrr_enterprise?: number
@@ -1541,6 +1791,7 @@ export type Database = {
           storage_byte_hours: number
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           created_at?: string
@@ -1580,6 +1831,7 @@ export type Database = {
           segment_start: string
           written_at: string
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           calculated_until: string
@@ -1609,6 +1861,7 @@ export type Database = {
           version_id: number | null
           version_name: string
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           date: string
@@ -1637,6 +1890,7 @@ export type Database = {
           email: string
           id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           email?: string
@@ -1658,6 +1912,7 @@ export type Database = {
           owner_org: string
           transfer_history: Json[] | null
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           created_at?: string | null
@@ -1693,6 +1948,7 @@ export type Database = {
           path_sha: string | null
           s3_path: string
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           created_at?: string
@@ -1745,6 +2001,7 @@ export type Database = {
           org: string
           prefix: string
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           claimed_until?: string | null
@@ -1777,6 +2034,7 @@ export type Database = {
           next_run_at: string
           pending_orgs: string[] | null
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           known_orgs?: string[]
@@ -1816,6 +2074,7 @@ export type Database = {
           path: string
           recorded_at: string
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           checks?: number
@@ -1836,6 +2095,7 @@ export type Database = {
           id: number
           session: string
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           id?: number
@@ -1869,6 +2129,7 @@ export type Database = {
           updated_at: string | null
           version_id: number
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           channel_id: number
@@ -1934,6 +2195,7 @@ export type Database = {
           timestamp: string
           version_build: string | null
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           device_id: string
@@ -1974,6 +2236,7 @@ export type Database = {
           version_build: string | null
           version_name: string
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           country_code?: string | null
@@ -1986,7 +2249,7 @@ export type Database = {
           is_prod?: boolean | null
           key_id?: string | null
           os_version?: string | null
-          platform: Database["public"]["Enums"]["platform_os"] | null
+          platform?: Database["public"]["Enums"]["platform_os"] | null
           plugin_version?: string
           updated_at: string
           version?: number | null
@@ -2021,6 +2284,7 @@ export type Database = {
           group_id: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           added_at?: string
           added_by?: string | null
@@ -2060,6 +2324,7 @@ export type Database = {
           name: string
           org_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           created_by?: string | null
@@ -2088,6 +2353,125 @@ export type Database = {
           },
         ]
       }
+      http_dispatch_outbox: {
+        Row: {
+          body: NonNullable<Json>
+          calls: number
+          created_at: string
+          id: number
+          target: string
+          timeout_ms: number
+          url: string
+        }
+        ComputedFields: never
+        Insert: {
+          body: NonNullable<Json>
+          calls: number
+          created_at?: string
+          id?: never
+          target: string
+          timeout_ms: number
+          url: string
+        }
+        Update: {
+          body?: NonNullable<Json>
+          calls?: number
+          created_at?: string
+          id?: never
+          target?: string
+          timeout_ms?: number
+          url?: string
+        }
+        Relationships: []
+      }
+      http_dispatch_targets: {
+        Row: {
+          created_at: string
+          target: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          target: string
+        }
+        Update: {
+          created_at?: string
+          target?: string
+        }
+        Relationships: []
+      }
+      invoice_email_deliveries: {
+        Row: {
+          accepted_recipients: string[]
+          billing_account: string
+          completed_at: string | null
+          created_at: string
+          customer_id: string
+          id: string
+          invoice_id: string
+          org_id: string
+          recipients: string[]
+        }
+        ComputedFields: never
+        Insert: {
+          accepted_recipients?: string[]
+          billing_account: string
+          completed_at?: string | null
+          created_at?: string
+          customer_id: string
+          id?: string
+          invoice_id: string
+          org_id: string
+          recipients: string[]
+        }
+        Update: {
+          accepted_recipients?: string[]
+          billing_account?: string
+          completed_at?: string | null
+          created_at?: string
+          customer_id?: string
+          id?: string
+          invoice_id?: string
+          org_id?: string
+          recipients?: string[]
+        }
+        Relationships: [
+          {
+            foreignKeyName: "invoice_email_deliveries_org_id_fkey"
+            columns: ["org_id"]
+            isOneToOne: false
+            referencedRelation: "orgs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      invoice_email_preferences: {
+        Row: {
+          enabled: boolean
+          org_id: string
+          recipients: string[]
+        }
+        ComputedFields: never
+        Insert: {
+          enabled?: boolean
+          org_id: string
+          recipients?: string[]
+        }
+        Update: {
+          enabled?: boolean
+          org_id?: string
+          recipients?: string[]
+        }
+        Relationships: [
+          {
+            foreignKeyName: "invoice_email_preferences_org_id_fkey"
+            columns: ["org_id"]
+            isOneToOne: true
+            referencedRelation: "orgs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       manifest_per_version: {
         Row: {
           created_at: string
@@ -2101,6 +2485,7 @@ export type Database = {
           total_file_size: number
           version_id: number
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           entry_count: number
@@ -2146,6 +2531,7 @@ export type Database = {
           logo_uri: string | null
           redirect_uris: string[]
         }
+        ComputedFields: never
         Insert: {
           client_id: string
           client_name: string
@@ -2190,6 +2576,7 @@ export type Database = {
           status: string
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           apikey_id?: number | null
           client_id: string
@@ -2254,6 +2641,7 @@ export type Database = {
           push_update_install_mode: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           created_at?: string
@@ -2303,33 +2691,34 @@ export type Database = {
       notification_campaigns: {
         Row: {
           app_id: string
-          audience: Json
+          audience: NonNullable<Json>
           completed_at: string | null
-          counters: Json
+          counters: NonNullable<Json>
           created_at: string
           created_by: string | null
           id: string
           kind: string
           name: string
           owner_org: string
-          payload: Json
+          payload: NonNullable<Json>
           queued_at: string | null
           scheduled_at: string | null
           status: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           app_id: string
-          audience?: Json
+          audience?: NonNullable<Json>
           completed_at?: string | null
-          counters?: Json
+          counters?: NonNullable<Json>
           created_at?: string
           created_by?: string | null
           id?: string
           kind?: string
           name: string
           owner_org: string
-          payload?: Json
+          payload?: NonNullable<Json>
           queued_at?: string | null
           scheduled_at?: string | null
           status: string
@@ -2337,16 +2726,16 @@ export type Database = {
         }
         Update: {
           app_id?: string
-          audience?: Json
+          audience?: NonNullable<Json>
           completed_at?: string | null
-          counters?: Json
+          counters?: NonNullable<Json>
           created_at?: string
           created_by?: string | null
           id?: string
           kind?: string
           name?: string
           owner_org?: string
-          payload?: Json
+          payload?: NonNullable<Json>
           queued_at?: string | null
           scheduled_at?: string | null
           status?: string
@@ -2379,7 +2768,7 @@ export type Database = {
       notification_provider_configs: {
         Row: {
           app_id: string
-          config: Json
+          config: NonNullable<Json>
           created_at: string
           created_by: string | null
           id: string
@@ -2390,9 +2779,10 @@ export type Database = {
           status: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           app_id: string
-          config?: Json
+          config?: NonNullable<Json>
           created_at?: string
           created_by?: string | null
           id?: string
@@ -2405,7 +2795,7 @@ export type Database = {
         }
         Update: {
           app_id?: string
-          config?: Json
+          config?: NonNullable<Json>
           created_at?: string
           created_by?: string | null
           id?: string
@@ -2450,6 +2840,7 @@ export type Database = {
           uniq_id: string
           updated_at: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           event: string
@@ -2489,6 +2880,7 @@ export type Database = {
           owner_org: string
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           app_created_at?: string | null
           app_id: string
@@ -2521,6 +2913,7 @@ export type Database = {
           row_key: string
           seed_id: string
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           created_at?: string
@@ -2564,6 +2957,7 @@ export type Database = {
           provider_id: string | null
           provider_route_id: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           hostname: string
@@ -2593,6 +2987,7 @@ export type Database = {
           deleted_at: string
           org_id: string
         }
+        ComputedFields: never
         Insert: {
           deleted_at?: string
           org_id: string
@@ -2615,6 +3010,7 @@ export type Database = {
           sent_at: string | null
           tmp_user_id: number | null
         }
+        ComputedFields: never
         Insert: {
           bento_email?: string | null
           bento_synced_at?: string | null
@@ -2676,6 +3072,7 @@ export type Database = {
           storage: number
           uninstall: number
         }
+        ComputedFields: never
         Insert: {
           bandwidth: number
           build_time_unit: number
@@ -2722,6 +3119,7 @@ export type Database = {
           stats_refresh_requested_at: string | null
           stats_updated_at: string | null
         }
+        ComputedFields: never
         Insert: {
           manual_refresh_requested_at?: string | null
           org_id: string
@@ -2758,6 +3156,7 @@ export type Database = {
           updated_at: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           app_id?: string | null
           channel_id?: number | null
@@ -2820,7 +3219,7 @@ export type Database = {
           created_at: string | null
           created_by: string
           customer_id: string | null
-          email_preferences: Json
+          email_preferences: NonNullable<Json>
           enforce_encrypted_bundles: boolean
           enforce_hashed_api_keys: boolean
           enforcing_2fa: boolean
@@ -2831,7 +3230,7 @@ export type Database = {
           management_email: string
           max_apikey_expiration_days: number | null
           name: string
-          onboarding: Json
+          onboarding: NonNullable<Json>
           password_policy_config: Json | null
           require_apikey_expiration: boolean
           required_encryption_key: string | null
@@ -2844,6 +3243,7 @@ export type Database = {
           updated_at: string | null
           website: string | null
         }
+        ComputedFields: never
         Insert: {
           auto_top_up_enabled?: boolean
           auto_top_up_last_attempt_at?: string | null
@@ -2852,7 +3252,7 @@ export type Database = {
           created_at?: string | null
           created_by: string
           customer_id?: string | null
-          email_preferences?: Json
+          email_preferences?: NonNullable<Json>
           enforce_encrypted_bundles?: boolean
           enforce_hashed_api_keys?: boolean
           enforcing_2fa?: boolean
@@ -2863,7 +3263,7 @@ export type Database = {
           management_email: string
           max_apikey_expiration_days?: number | null
           name: string
-          onboarding?: Json
+          onboarding?: NonNullable<Json>
           password_policy_config?: Json | null
           require_apikey_expiration?: boolean
           required_encryption_key?: string | null
@@ -2884,7 +3284,7 @@ export type Database = {
           created_at?: string | null
           created_by?: string
           customer_id?: string | null
-          email_preferences?: Json
+          email_preferences?: NonNullable<Json>
           enforce_encrypted_bundles?: boolean
           enforce_hashed_api_keys?: boolean
           enforcing_2fa?: boolean
@@ -2895,7 +3295,7 @@ export type Database = {
           management_email?: string
           max_apikey_expiration_days?: number | null
           name?: string
-          onboarding?: Json
+          onboarding?: NonNullable<Json>
           password_policy_config?: Json | null
           require_apikey_expiration?: boolean
           required_encryption_key?: string | null
@@ -2934,6 +3334,7 @@ export type Database = {
           key: string
           scope_type: string
         }
+        ComputedFields: never
         Insert: {
           bundle_id?: number | null
           created_at?: string
@@ -2977,19 +3378,20 @@ export type Database = {
           native_build_concurrency: number
           native_build_queue_priority: number
           observe_events: number
-          price_amounts: Json
+          price_amounts: NonNullable<Json>
           price_m: number
           price_m_id: string
+          price_m_id_us: string | null
           price_y: number
           price_y_id: string
           price_y_id_us: string | null
-          price_m_id_us: string | null
-          regional_price_ids: Json
+          regional_price_ids: NonNullable<Json>
           storage: number
           stripe_id: string
           stripe_id_us: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           alt_price_m_ids?: string[]
           alt_price_y_ids?: string[]
@@ -3006,14 +3408,14 @@ export type Database = {
           native_build_concurrency?: number
           native_build_queue_priority?: number
           observe_events?: number
-          price_amounts?: Json
+          price_amounts?: NonNullable<Json>
           price_m?: number
           price_m_id: string
+          price_m_id_us?: string | null
           price_y?: number
           price_y_id: string
           price_y_id_us?: string | null
-          price_m_id_us?: string | null
-          regional_price_ids?: Json
+          regional_price_ids?: NonNullable<Json>
           storage: number
           stripe_id?: string
           stripe_id_us?: string | null
@@ -3035,14 +3437,14 @@ export type Database = {
           native_build_concurrency?: number
           native_build_queue_priority?: number
           observe_events?: number
-          price_amounts?: Json
+          price_amounts?: NonNullable<Json>
           price_m?: number
           price_m_id?: string
+          price_m_id_us?: string | null
           price_y?: number
           price_y_id?: string
           price_y_id_us?: string | null
-          price_m_id_us?: string | null
-          regional_price_ids?: Json
+          regional_price_ids?: NonNullable<Json>
           storage?: number
           stripe_id?: string
           stripe_id_us?: string | null
@@ -3058,6 +3460,7 @@ export type Database = {
           session_id: string
           target_user_id: string
         }
+        ComputedFields: never
         Insert: {
           admin_user_id: string
           created_at?: string
@@ -3074,6 +3477,146 @@ export type Database = {
         }
         Relationships: []
       }
+      plugin_state_sync_apps: {
+        Row: {
+          app_id: string
+          app_synced_at: string | null
+          full_synced_at: string | null
+          synced_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          app_id: string
+          app_synced_at?: string | null
+          full_synced_at?: string | null
+          synced_at: string
+        }
+        Update: {
+          app_id?: string
+          app_synced_at?: string | null
+          full_synced_at?: string | null
+          synced_at?: string
+        }
+        Relationships: []
+      }
+      plugin_state_sync_cooldowns: {
+        Row: {
+          app_id: string
+          next_write_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          app_id: string
+          next_write_at: string
+        }
+        Update: {
+          app_id?: string
+          next_write_at?: string
+        }
+        Relationships: []
+      }
+      plugin_state_sync_failed: {
+        Row: {
+          app_id: string
+          kind: string
+          ref: string
+          repair_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          app_id: string
+          kind: string
+          ref?: string
+          repair_at: string
+        }
+        Update: {
+          app_id?: string
+          kind?: string
+          ref?: string
+          repair_at?: string
+        }
+        Relationships: []
+      }
+      plugin_state_sync_pending: {
+        Row: {
+          app_id: string
+          attempts: number
+          due_at: string
+          id: number
+          kind: string
+          lease_token: string | null
+          leased_until: string | null
+          producer_job_key: string | null
+          producer_xid: unknown
+          ref: string
+          source_commit_at: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          app_id: string
+          attempts?: number
+          due_at?: string
+          id?: never
+          kind: string
+          lease_token?: string | null
+          leased_until?: string | null
+          producer_job_key?: never
+          producer_xid?: unknown
+          ref?: string
+          source_commit_at?: string | null
+        }
+        Update: {
+          app_id?: string
+          attempts?: number
+          due_at?: string
+          id?: never
+          kind?: string
+          lease_token?: string | null
+          leased_until?: string | null
+          producer_job_key?: never
+          producer_xid?: unknown
+          ref?: string
+          source_commit_at?: string | null
+        }
+        Relationships: []
+      }
+      plugin_state_sync_state: {
+        Row: {
+          backfill_after: string | null
+          backfill_done_at: string | null
+          gc_cursor: string | null
+          gc_due_at: string
+          gc_lease_token: string | null
+          gc_leased_until: string | null
+          id: boolean
+          repair_requested: boolean
+          source_commit_at: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          backfill_after?: string | null
+          backfill_done_at?: string | null
+          gc_cursor?: string | null
+          gc_due_at?: string
+          gc_lease_token?: string | null
+          gc_leased_until?: string | null
+          id?: boolean
+          repair_requested?: boolean
+          source_commit_at?: string | null
+        }
+        Update: {
+          backfill_after?: string | null
+          backfill_done_at?: string | null
+          gc_cursor?: string | null
+          gc_due_at?: string
+          gc_lease_token?: string | null
+          gc_leased_until?: string | null
+          id?: boolean
+          repair_requested?: boolean
+          source_commit_at?: string | null
+        }
+        Relationships: []
+      }
       processed_stripe_events: {
         Row: {
           created_at: string
@@ -3081,6 +3624,7 @@ export type Database = {
           date_id: string
           event_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           customer_id: string
@@ -3092,6 +3636,22 @@ export type Database = {
           customer_id?: string
           date_id?: string
           event_id?: string
+        }
+        Relationships: []
+      }
+      read_replica_commit_marker: {
+        Row: {
+          committed_at: string
+          id: number
+        }
+        ComputedFields: never
+        Insert: {
+          committed_at: string
+          id: number
+        }
+        Update: {
+          committed_at?: string
+          id?: number
         }
         Relationships: []
       }
@@ -3113,6 +3673,7 @@ export type Database = {
           role_id: string
           scope_type: string
         }
+        ComputedFields: never
         Insert: {
           app_id?: string | null
           bundle_id?: number | null
@@ -3197,6 +3758,7 @@ export type Database = {
           child_role_id: string
           parent_role_id: string
         }
+        ComputedFields: never
         Insert: {
           child_role_id: string
           parent_role_id: string
@@ -3227,6 +3789,7 @@ export type Database = {
           permission_id: string
           role_id: string
         }
+        ComputedFields: never
         Insert: {
           permission_id: string
           role_id: string
@@ -3263,6 +3826,7 @@ export type Database = {
           priority_rank: number
           scope_type: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           created_by?: string | null
@@ -3285,6 +3849,154 @@ export type Database = {
         }
         Relationships: []
       }
+      serving_policy_sync_failed: {
+        Row: {
+          app_id: string
+          failed_at: string
+          id: number
+        }
+        ComputedFields: never
+        Insert: {
+          app_id: string
+          failed_at?: string
+          id: number
+        }
+        Update: {
+          app_id?: string
+          failed_at?: string
+          id?: number
+        }
+        Relationships: []
+      }
+      serving_policy_sync_pending: {
+        Row: {
+          app_id: string
+          attempts: number
+          due_at: string
+          id: number
+          leased_until: string | null
+          purge_required: boolean
+          source_commit_at: string | null
+          token: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          app_id: string
+          attempts?: number
+          due_at?: string
+          id?: never
+          leased_until?: string | null
+          purge_required?: boolean
+          source_commit_at?: string | null
+          token?: string | null
+        }
+        Update: {
+          app_id?: string
+          attempts?: number
+          due_at?: string
+          id?: never
+          leased_until?: string | null
+          purge_required?: boolean
+          source_commit_at?: string | null
+          token?: string | null
+        }
+        Relationships: []
+      }
+      serving_policy_sync_progress: {
+        Row: {
+          after_app: string | null
+          done_at: string | null
+          epoch: string
+          id: boolean
+          source_commit_at: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          after_app?: string | null
+          done_at?: string | null
+          epoch?: string
+          id?: boolean
+          source_commit_at?: string | null
+        }
+        Update: {
+          after_app?: string | null
+          done_at?: string | null
+          epoch?: string
+          id?: boolean
+          source_commit_at?: string | null
+        }
+        Relationships: []
+      }
+      simulator_sessions: {
+        Row: {
+          app_id: string
+          created_at: string
+          device_stopped_at: string | null
+          emulator_id: string | null
+          finished_at: string | null
+          id: string
+          max_duration_minutes: number
+          name: string | null
+          owner_org: string
+          platform: string
+          requested_by: string | null
+          started_at: string | null
+          status: string
+          updated_at: string
+          url: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          app_id: string
+          created_at?: string
+          device_stopped_at?: string | null
+          emulator_id?: string | null
+          finished_at?: string | null
+          id?: string
+          max_duration_minutes?: number
+          name?: string | null
+          owner_org: string
+          platform: string
+          requested_by?: string | null
+          started_at?: string | null
+          status?: string
+          updated_at?: string
+          url?: string | null
+        }
+        Update: {
+          app_id?: string
+          created_at?: string
+          device_stopped_at?: string | null
+          emulator_id?: string | null
+          finished_at?: string | null
+          id?: string
+          max_duration_minutes?: number
+          name?: string | null
+          owner_org?: string
+          platform?: string
+          requested_by?: string | null
+          started_at?: string | null
+          status?: string
+          updated_at?: string
+          url?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "simulator_sessions_app_id_fkey"
+            columns: ["app_id"]
+            isOneToOne: false
+            referencedRelation: "apps"
+            referencedColumns: ["app_id"]
+          },
+          {
+            foreignKeyName: "simulator_sessions_owner_org_fkey"
+            columns: ["owner_org"]
+            isOneToOne: false
+            referencedRelation: "orgs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       sso_provider_org_links: {
         Row: {
           created_at: string
@@ -3295,6 +4007,7 @@ export type Database = {
           sso_provider_id: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -3347,6 +4060,7 @@ export type Database = {
           status: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           attribute_mapping?: Json | null
           created_at?: string
@@ -3399,6 +4113,7 @@ export type Database = {
           metadata: Json | null
           version_name: string
         }
+        ComputedFields: never
         Insert: {
           action: Database["public"]["Enums"]["stats_action"]
           app_id: string
@@ -3427,6 +4142,7 @@ export type Database = {
           id: number
           timestamp: string
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           device_id: string
@@ -3447,12 +4163,12 @@ export type Database = {
         Row: {
           bandwidth_exceeded: boolean | null
           billing_account: string
+          billing_address: Json | null
+          billing_currency: string | null
           build_time_exceeded: boolean | null
           canceled_at: string | null
           churn_reason: string | null
           created_at: string
-          billing_address: Json | null
-          billing_currency: string | null
           customer_country: string | null
           customer_id: string
           extra_mau: number
@@ -3476,15 +4192,16 @@ export type Database = {
           updated_at: string
           upgraded_at: string | null
         }
+        ComputedFields: never
         Insert: {
           bandwidth_exceeded?: boolean | null
           billing_account?: string
+          billing_address?: Json | null
+          billing_currency?: string | null
           build_time_exceeded?: boolean | null
           canceled_at?: string | null
           churn_reason?: string | null
           created_at?: string
-          billing_address?: Json | null
-          billing_currency?: string | null
           customer_country?: string | null
           customer_id: string
           extra_mau?: number
@@ -3511,12 +4228,12 @@ export type Database = {
         Update: {
           bandwidth_exceeded?: boolean | null
           billing_account?: string
+          billing_address?: Json | null
+          billing_currency?: string | null
           build_time_exceeded?: boolean | null
           canceled_at?: string | null
           churn_reason?: string | null
           created_at?: string
-          billing_address?: Json | null
-          billing_currency?: string | null
           customer_country?: string | null
           customer_id?: string
           extra_mau?: number
@@ -3557,6 +4274,7 @@ export type Database = {
           rbac_role_name: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           cancelled_at?: string | null
           created_at?: string
@@ -3603,6 +4321,7 @@ export type Database = {
           removal_date: string
           removed_data: Json | null
         }
+        ComputedFields: never
         Insert: {
           account_id: string
           created_at?: string
@@ -3637,6 +4356,7 @@ export type Database = {
           leased_until: string | null
           scope: string
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           due_at: string
@@ -3662,6 +4382,7 @@ export type Database = {
           id: boolean
           last_claim_at: string
         }
+        ComputedFields: never
         Insert: {
           id?: boolean
           last_claim_at?: string
@@ -3682,6 +4403,7 @@ export type Database = {
           org_id: string
           overage_event_id: string | null
         }
+        ComputedFields: never
         Insert: {
           applied_at?: string
           credits_used: number
@@ -3736,6 +4458,7 @@ export type Database = {
           source: string
           source_ref: Json | null
         }
+        ComputedFields: never
         Insert: {
           credits_consumed?: number
           credits_total: number
@@ -3780,6 +4503,7 @@ export type Database = {
           source_ref: Json | null
           transaction_type: Database["public"]["Enums"]["credit_transaction_type"]
         }
+        ComputedFields: never
         Insert: {
           amount: number
           balance_after?: number | null
@@ -3833,6 +4557,7 @@ export type Database = {
           org_id: string
           overage_amount: number
         }
+        ComputedFields: never
         Insert: {
           billing_cycle_end?: string | null
           billing_cycle_start?: string | null
@@ -3886,6 +4611,7 @@ export type Database = {
           user_id: string
           validated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: number
@@ -3921,6 +4647,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           email_otp_verified_at?: string | null
@@ -3943,7 +4670,7 @@ export type Database = {
           created_via_invite: boolean
           discord_username: string | null
           email: string
-          email_preferences: Json
+          email_preferences: NonNullable<Json>
           enable_notifications: boolean
           first_name: string | null
           format_locale: string | null
@@ -3952,10 +4679,11 @@ export type Database = {
           id: string
           image_url: string | null
           last_name: string | null
-          onboarding: Json
+          onboarding: NonNullable<Json>
           opt_for_newsletters: boolean
           updated_at: string | null
         }
+        ComputedFields: never
         Insert: {
           ban_time?: string | null
           country?: string | null
@@ -3963,7 +4691,7 @@ export type Database = {
           created_via_invite?: boolean
           discord_username?: string | null
           email: string
-          email_preferences?: Json
+          email_preferences?: NonNullable<Json>
           enable_notifications?: boolean
           first_name?: string | null
           format_locale?: string | null
@@ -3972,7 +4700,7 @@ export type Database = {
           id: string
           image_url?: string | null
           last_name?: string | null
-          onboarding?: Json
+          onboarding?: NonNullable<Json>
           opt_for_newsletters?: boolean
           updated_at?: string | null
         }
@@ -3983,7 +4711,7 @@ export type Database = {
           created_via_invite?: boolean
           discord_username?: string | null
           email?: string
-          email_preferences?: Json
+          email_preferences?: NonNullable<Json>
           enable_notifications?: boolean
           first_name?: string | null
           format_locale?: string | null
@@ -3992,7 +4720,7 @@ export type Database = {
           id?: string
           image_url?: string | null
           last_name?: string | null
-          onboarding?: Json
+          onboarding?: NonNullable<Json>
           opt_for_newsletters?: boolean
           updated_at?: string | null
         }
@@ -4004,6 +4732,7 @@ export type Database = {
           created_at: string
           file_ids: number[]
         }
+        ComputedFields: never
         Insert: {
           app_version_id: number
           created_at?: string
@@ -4033,6 +4762,7 @@ export type Database = {
           timestamp: string
           version_id: number
         }
+        ComputedFields: never
         Insert: {
           app_id: string
           lifetime?: number
@@ -4061,6 +4791,7 @@ export type Database = {
           version_id: number | null
           version_name: string | null
         }
+        ComputedFields: never
         Insert: {
           action: Database["public"]["Enums"]["version_action"]
           app_id: string
@@ -4094,13 +4825,14 @@ export type Database = {
           max_attempts: number
           next_retry_at: string | null
           org_id: string
-          request_payload: Json
+          request_payload: NonNullable<Json>
           response_body: string | null
           response_headers: Json | null
           response_status: number | null
           status: string
           webhook_id: string
         }
+        ComputedFields: never
         Insert: {
           attempt_count?: number
           audit_log_id?: number | null
@@ -4113,7 +4845,7 @@ export type Database = {
           max_attempts?: number
           next_retry_at?: string | null
           org_id: string
-          request_payload: Json
+          request_payload: NonNullable<Json>
           response_body?: string | null
           response_headers?: Json | null
           response_status?: number | null
@@ -4132,7 +4864,7 @@ export type Database = {
           max_attempts?: number
           next_retry_at?: string | null
           org_id?: string
-          request_payload?: Json
+          request_payload?: NonNullable<Json>
           response_body?: string | null
           response_headers?: Json | null
           response_status?: number | null
@@ -4175,6 +4907,7 @@ export type Database = {
           updated_at: string
           url: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           created_by: string
@@ -4239,6 +4972,23 @@ export type Database = {
           id: number | null
           s3_path: string | null
         }
+        ComputedFields: never
+        Insert: {
+          app_version_id?: number | null
+          file_hash?: string | null
+          file_name?: string | null
+          file_size?: number | null
+          id?: number | null
+          s3_path?: string | null
+        }
+        Update: {
+          app_version_id?: number | null
+          file_hash?: string | null
+          file_name?: string | null
+          file_size?: number | null
+          id?: number | null
+          s3_path?: string | null
+        }
         Relationships: [
           {
             foreignKeyName: "version_files_app_version_id_fkey"
@@ -4261,6 +5011,7 @@ export type Database = {
           reltablespace: unknown
           usagecount: number | null
         }
+        ComputedFields: never
         Relationships: []
       }
       usage_credit_balances: {
@@ -4270,6 +5021,7 @@ export type Database = {
           org_id: string | null
           total_credits: number | null
         }
+        ComputedFields: never
         Relationships: [
           {
             foreignKeyName: "usage_credit_grants_org_id_fkey"
@@ -4300,6 +5052,7 @@ export type Database = {
             | Database["public"]["Enums"]["credit_transaction_type"]
             | null
         }
+        ComputedFields: never
         Relationships: []
       }
       version_manifest: {
@@ -4311,6 +5064,7 @@ export type Database = {
           id: number | null
           s3_path: string | null
         }
+        ComputedFields: never
         Relationships: [
           {
             foreignKeyName: "version_files_app_version_id_fkey"
@@ -4328,6 +5082,49 @@ export type Database = {
         Args: { p_invite_magic_string: string; p_user_id: string }
         Returns: string
       }
+      ack_plugin_state_gc: {
+        Args: { p_complete: boolean; p_cursor: string; p_lease_token: string }
+        Returns: undefined
+      }
+      ack_plugin_state_sync: {
+        Args: {
+          p_app_published?: string[]
+          p_changed_apps?: string[]
+          p_continuations?: Json
+          p_deferred?: string[]
+          p_done: string[]
+          p_failed?: string[]
+          p_full_done?: string[]
+          p_lease_token: string
+          p_removed?: string[]
+          p_retry_after_seconds?: number
+          p_versions_changed?: string[]
+        }
+        Returns: undefined
+      }
+      ack_plugin_state_sync_progress: {
+        Args: {
+          p_app_published?: string[]
+          p_changed_apps?: string[]
+          p_completed?: Json
+          p_continuations?: Json
+          p_deferred?: string[]
+          p_done: string[]
+          p_failed?: string[]
+          p_full_done?: string[]
+          p_lease_token: string
+          p_removed?: string[]
+          p_retry_after_seconds?: number
+          p_versions_changed?: string[]
+        }
+        Returns: undefined
+      }
+      ack_serving_policy_sync:
+        | { Args: { p_ok: boolean; p_token: string }; Returns: undefined }
+        | {
+            Args: { p_changed: boolean; p_ok: boolean; p_token: string }
+            Returns: undefined
+          }
       ack_updates_cache_purge: {
         Args: {
           p_lease_token: string
@@ -4344,6 +5141,14 @@ export type Database = {
         Args: { event_ids: number[]; note: string }
         Returns: undefined
       }
+      activate_serving_policy_publication: {
+        Args: { p_epoch: string; p_verified: Json }
+        Returns: undefined
+      }
+      add_double_intent_onboarding_paths: {
+        Args: { p_onboarding: Json }
+        Returns: Json
+      }
       apikey_has_current_org_create_capability: {
         Args: { p_apikey_rbac_id: string }
         Returns: boolean
@@ -4353,7 +5158,14 @@ export type Database = {
         Returns: boolean
       }
       app_has_real_bundle: { Args: { p_app_id: string }; Returns: boolean }
-      app_onboarding_cicd_timestamp: { Args: never; Returns: string }
+      app_onboarding_cicd_timestamp: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      app_storage_cleanup_message: {
+        Args: { p_app_id: string; p_owner_org: string; p_pass: number }
+        Returns: Json
+      }
       app_version_manifest_jsonb_unmigrated: {
         Args: {
           p_manifest: Database["public"]["CompositeTypes"]["manifest_entry"][]
@@ -4361,7 +5173,10 @@ export type Database = {
         }
         Returns: boolean
       }
-      app_versions_readable_app_ids: { Args: never; Returns: string[] }
+      app_versions_readable_app_ids: {
+        Args: Record<PropertyKey, never>
+        Returns: string[]
+      }
       apply_usage_overage: {
         Args: {
           p_billing_cycle_end: string
@@ -4383,17 +5198,20 @@ export type Database = {
           overage_unpaid: number
         }[]
       }
-      apps_readable_app_ids: { Args: never; Returns: string[] }
+      apps_readable_app_ids: {
+        Args: Record<PropertyKey, never>
+        Returns: string[]
+      }
+      assert_console_daily_window: {
+        Args: { p_app_ids: string[]; p_end: string; p_start: string }
+        Returns: undefined
+      }
       assert_effective_super_admin_binding_removal:
         | { Args: { p_binding_id: string }; Returns: undefined }
         | {
             Args: { p_binding_id: string; p_error_code: string }
             Returns: undefined
           }
-      assert_console_daily_window: {
-        Args: { p_app_ids: string[]; p_end: string; p_start: string }
-        Returns: undefined
-      }
       assert_effective_super_admin_group_member_removal: {
         Args: { p_group_id: string; p_user_id: string }
         Returns: undefined
@@ -4427,7 +5245,24 @@ export type Database = {
         }
         Returns: undefined
       }
-      audit_logs_allowed_orgs: { Args: never; Returns: string[] }
+      audit_logs_allowed_orgs: {
+        Args: Record<PropertyKey, never>
+        Returns: string[]
+      }
+      backfill_missing_storage_lifetimes: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
+      begin_app_storage_cleanup_pass: {
+        Args: {
+          p_app_id: string
+          p_lease_seconds: number
+          p_owner_org: string
+          p_pass: number
+          p_record: Json
+        }
+        Returns: string
+      }
       billing_cycle_anchor: {
         Args: { p_period_end: string; p_period_start: string }
         Returns: string
@@ -4494,24 +5329,76 @@ export type Database = {
           isSetofReturn: false
         }
       }
+      canceled_org_billing_access_end: {
+        Args: { p_org_id: string }
+        Returns: string
+      }
       canceled_org_ids_past_grace: {
         Args: { p_days: number }
         Returns: string[]
       }
+      canceled_org_last_activity_at: {
+        Args: { p_org_id: string }
+        Returns: string
+      }
+      canceled_org_may_receive_retention_deletion: {
+        Args: { p_days: number; p_org_id: string }
+        Returns: boolean
+      }
+      canceled_org_retention_anchor: {
+        Args: { p_org_id: string }
+        Returns: string
+      }
+      canceled_org_retention_credit_purchase_exempt: {
+        Args: { p_org_id: string }
+        Returns: boolean
+      }
+      canceled_org_retention_states: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          access_end: string
+          anchor_at: string
+          credit_exempt: boolean
+          org_id: string
+        }[]
+      }
+      canceled_org_retention_uniq_id: {
+        Args: { p_alert_type: string; p_org_id: string }
+        Returns: string
+      }
+      canceled_org_retention_warning_meets_lead_time: {
+        Args: { p_alert_type: string; p_lead_days?: number; p_org_id: string }
+        Returns: boolean
+      }
+      canceled_org_retention_warning_meets_lead_time_at: {
+        Args: {
+          p_alert_type: string
+          p_anchor_at: string
+          p_lead_days?: number
+          p_org_id: string
+        }
+        Returns: boolean
+      }
       channel_forced_devices_denied_channel_ids: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: number[]
       }
       channel_forced_devices_readable_channel_ids: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: number[]
       }
       channel_permission_override_readable_channel_ids: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: number[]
       }
-      channel_read_denied_channel_ids: { Args: never; Returns: number[] }
-      channel_readable_channel_ids: { Args: never; Returns: number[] }
+      channel_read_denied_channel_ids: {
+        Args: Record<PropertyKey, never>
+        Returns: number[]
+      }
+      channel_readable_channel_ids: {
+        Args: Record<PropertyKey, never>
+        Returns: number[]
+      }
       channel_update_package_mismatch: {
         Args: {
           p_channel_name: string
@@ -4521,7 +5408,12 @@ export type Database = {
         Returns: string
       }
       check_apikey_hashed_key_enforcement: {
-        Args: { apikey_row: Database["public"]["Tables"]["apikeys"]["Row"] }
+        Args: {
+          apikey_row: Omit<
+            Database["public"]["Tables"]["apikeys"]["Row"],
+            Database["public"]["Tables"]["apikeys"]["ComputedFields"]
+          >
+        }
         Returns: boolean
       }
       check_domain_sso: {
@@ -4538,7 +5430,10 @@ export type Database = {
       }
       check_org_hashed_key_enforcement: {
         Args: {
-          apikey_row: Database["public"]["Tables"]["apikeys"]["Row"]
+          apikey_row: Omit<
+            Database["public"]["Tables"]["apikeys"]["Row"],
+            Database["public"]["Tables"]["apikeys"]["ComputedFields"]
+          >
           org_id: string
         }
         Returns: boolean
@@ -4568,6 +5463,29 @@ export type Database = {
         Args: { p_app_uuid: string }
         Returns: undefined
       }
+      claim_plugin_state_gc: { Args: Record<PropertyKey, never>; Returns: Json }
+      claim_plugin_state_sync: { Args: { p_limit?: number }; Returns: Json }
+      claim_serving_policy_sync: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          active_epoch: string
+          app_id: string
+          generation: string
+          token: string
+        }[]
+      }
+      claim_serving_policy_sync_source: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          active_epoch: string
+          app_id: string
+          attempts: number
+          generation: string
+          purge_required: boolean
+          required_commit_at: string
+          token: string
+        }[]
+      }
       claim_updates_cache_purge: { Args: { p_limit?: number }; Returns: Json }
       cleanup_audit_logs_bookkeeping_noise: {
         Args: {
@@ -4585,17 +5503,42 @@ export type Database = {
         }
         Returns: number
       }
-      cleanup_completed_onboarding_apps: { Args: never; Returns: undefined }
-      cleanup_expired_apikeys: { Args: never; Returns: undefined }
-      cleanup_expired_demo_apps: { Args: never; Returns: undefined }
+      cleanup_completed_onboarding_apps: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      cleanup_expired_apikeys: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      cleanup_expired_demo_apps: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      cleanup_expired_mcp_webhooks: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
       cleanup_expired_platform_impersonation_sessions: {
         Args: { batch_size?: number }
         Returns: undefined
       }
-      cleanup_frequent_job_details: { Args: never; Returns: undefined }
-      cleanup_job_run_details_7days: { Args: never; Returns: undefined }
-      cleanup_long_canceled_org_data: { Args: never; Returns: undefined }
-      cleanup_net_http_response: { Args: never; Returns: undefined }
+      cleanup_frequent_job_details: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      cleanup_job_run_details_7days: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      cleanup_long_canceled_org_data: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      cleanup_net_http_response: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
       cleanup_old_audit_logs: {
         Args: {
           batch_size?: number
@@ -4604,7 +5547,10 @@ export type Database = {
         }
         Returns: undefined
       }
-      cleanup_old_channel_devices: { Args: never; Returns: undefined }
+      cleanup_old_channel_devices: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
       cleanup_queue_messages: {
         Args: {
           batch_size?: number
@@ -4613,8 +5559,14 @@ export type Database = {
         }
         Returns: undefined
       }
-      cleanup_tmp_users: { Args: never; Returns: undefined }
-      cleanup_webhook_deliveries: { Args: never; Returns: undefined }
+      cleanup_tmp_users: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      cleanup_webhook_deliveries: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
       clear_onboarding_app_data:
         | { Args: { p_app_uuid: string }; Returns: undefined }
         | {
@@ -4631,6 +5583,20 @@ export type Database = {
         }
         Returns: boolean
       }
+      close_orphaned_storage_lifetimes: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
+      commit_plugin_state_inventory: {
+        Args: {
+          p_after: string
+          p_epoch: string
+          p_ids: string[]
+          p_kind: string
+          p_required: string
+        }
+        Returns: boolean
+      }
       convert_bytes_to_gb: { Args: { bytes_value: number }; Returns: number }
       convert_bytes_to_mb: { Args: { bytes_value: number }; Returns: number }
       convert_gb_to_bytes: { Args: { gb: number }; Returns: number }
@@ -4640,10 +5606,13 @@ export type Database = {
         Returns: number
       }
       count_active_users: { Args: { app_ids: string[] }; Returns: number }
-      count_all_need_upgrade: { Args: never; Returns: number }
-      count_all_onboarded: { Args: never; Returns: number }
+      count_all_need_upgrade: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
+      count_all_onboarded: { Args: Record<PropertyKey, never>; Returns: number }
       count_all_plans_v2: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           count: number
           plan_name: string
@@ -4665,10 +5634,20 @@ export type Database = {
         Args: { p_app_id: string; p_owner_org: string }
         Returns: string
       }
-      current_request_role: { Args: never; Returns: string }
-      current_user_member_org_ids: { Args: never; Returns: string[] }
+      current_request_role: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      current_user_member_org_ids: {
+        Args: Record<PropertyKey, never>
+        Returns: string[]
+      }
+      defer_serving_policy_sync: {
+        Args: { p_token: string }
+        Returns: undefined
+      }
       delete_accounts_marked_for_deletion: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           deleted_count: number
           deleted_user_ids: string[]
@@ -4687,13 +5666,19 @@ export type Database = {
         Args: { org_id: string; required_key?: string }
         Returns: number
       }
-      delete_old_deleted_apps: { Args: never; Returns: undefined }
-      delete_old_deleted_versions: { Args: never; Returns: undefined }
+      delete_old_deleted_apps: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      delete_old_deleted_versions: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
       delete_org_member_role: {
         Args: { p_org_id: string; p_user_id: string }
         Returns: string
       }
-      delete_user: { Args: never; Returns: undefined }
+      delete_user: { Args: Record<PropertyKey, never>; Returns: undefined }
       delta_app_has_unconverted_references: {
         Args: { p_app_id: string }
         Returns: boolean
@@ -4787,7 +5772,10 @@ export type Database = {
       delta_path_key: { Args: { p_s3_path: string }; Returns: string }
       delta_sessions_attach: { Args: { p_ids: number[] }; Returns: number }
       delta_sessions_move: { Args: { p_batch_size?: number }; Returns: number }
-      delta_storage_gc_enabled: { Args: never; Returns: boolean }
+      delta_storage_gc_enabled: {
+        Args: Record<PropertyKey, never>
+        Returns: boolean
+      }
       delta_storage_setting: {
         Args: { p_default: boolean; p_name: string }
         Returns: boolean
@@ -4809,6 +5797,10 @@ export type Database = {
         Args: { payload: Json; queue_name: string }
         Returns: undefined
       }
+      enqueue_plugin_state_full_sync: {
+        Args: { p_app_ids?: string[] }
+        Returns: number
+      }
       enqueue_zone_bandwidth_jobs: {
         Args: { p_from?: string; p_to?: string }
         Returns: number
@@ -4821,7 +5813,11 @@ export type Database = {
             Args: { apikey: string; appid: string; name_version: string }
             Returns: boolean
           }
-      expire_usage_credits: { Args: never; Returns: number }
+      expire_simulator_sessions: { Args: { p_org_id: string }; Returns: number }
+      expire_usage_credits: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
       find_apikey_by_value: {
         Args: { key_value: string }
         Returns: {
@@ -4862,6 +5858,17 @@ export type Database = {
           name: string
         }[]
       }
+      finish_app_storage_cleanup_pass: {
+        Args: {
+          p_app_id: string
+          p_delay_seconds: number
+          p_done: boolean
+          p_lease_seconds: number
+          p_owner_org: string
+          p_pass: number
+        }
+        Returns: number
+      }
       get_accessible_apps_for_apikey_v2: {
         Args: { apikey?: string }
         Returns: {
@@ -4877,7 +5884,7 @@ export type Database = {
           created_at: string | null
           created_from_onboarding: boolean
           default_upload_channel: string
-          device_data_collection: Json
+          device_data_collection: NonNullable<Json>
           existing_app: boolean
           expose_metadata: boolean
           icon_url: string
@@ -4887,12 +5894,14 @@ export type Database = {
           manifest_bundle_count: number
           name: string | null
           need_onboarding: boolean
-          onboarding: Json
+          onboarding: NonNullable<Json>
           onboarding_completed_at: string | null
           owner_org: string
           retention: number
           rollout_channel_count: number
           rollout_paused_version_names: string[]
+          serving_region_mode: string
+          serving_regions: string[]
           transfer_history: Json[] | null
           updated_at: string | null
           user_id: string | null
@@ -4904,9 +5913,12 @@ export type Database = {
           isSetofReturn: true
         }
       }
-      get_account_removal_date: { Args: never; Returns: string }
-      get_apikey: { Args: never; Returns: string }
-      get_apikey_header: { Args: never; Returns: string }
+      get_account_removal_date: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      get_apikey: { Args: Record<PropertyKey, never>; Returns: string }
+      get_apikey_header: { Args: Record<PropertyKey, never>; Returns: string }
       get_app_access_rbac: {
         Args: { p_app_id: string }
         Returns: {
@@ -5022,7 +6034,7 @@ export type Database = {
         Args: {
           p_app_id: string
           p_channel_ids: number[]
-          p_cutoffs: (string | null)[]
+          p_cutoffs: string[]
           p_exclude_version_id: number
           p_per_channel: number
         }
@@ -5050,7 +6062,7 @@ export type Database = {
       }
       get_current_plan_name_org: { Args: { orgid: string }; Returns: string }
       get_customer_counts: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           monthly: number
           total: number
@@ -5064,7 +6076,17 @@ export type Database = {
           subscription_anchor_start: string
         }[]
       }
-      get_db_url: { Args: never; Returns: string }
+      get_db_url: { Args: Record<PropertyKey, never>; Returns: string }
+      get_deploy_daily_counts: {
+        Args: { p_app_ids: string[]; p_end: string; p_start: string }
+        Returns: {
+          app_id: string
+          channel_id: number
+          channel_name: string
+          day_index: number
+          deploys: number
+        }[]
+      }
       get_global_metrics:
         | {
             Args: { org_id: string }
@@ -5092,16 +6114,6 @@ export type Database = {
               uninstall: number
             }[]
           }
-      get_deploy_daily_counts: {
-        Args: { p_app_ids: string[]; p_end: string; p_start: string }
-        Returns: {
-          app_id: string
-          channel_id: number
-          channel_name: string
-          day_index: number
-          deploys: number
-        }[]
-      }
       get_invite_by_magic_lookup: {
         Args: { lookup: string }
         Returns: {
@@ -5110,7 +6122,10 @@ export type Database = {
           role: string
         }[]
       }
-      get_mfa_email_otp_enforced_at: { Args: never; Returns: string }
+      get_mfa_email_otp_enforced_at: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
       get_next_cron_time: {
         Args: { p_schedule: string; p_timestamp: string }
         Returns: string
@@ -5152,7 +6167,6 @@ export type Database = {
           channel_device_count: number
           created_at: string
           default_upload_channel: string
-          device_data_collection: Json
           existing_app: boolean
           expose_metadata: boolean
           icon_url: string
@@ -5229,6 +6243,10 @@ export type Database = {
           user_id: string
         }[]
       }
+      get_org_native_build_queue_priority: {
+        Args: { p_org_id: string }
+        Returns: number
+      }
       get_org_perm_for_apikey: {
         Args: { apikey: string; app_id: string }
         Returns: string
@@ -5283,7 +6301,7 @@ export type Database = {
         Returns: Json[]
       }
       get_orgs_v6: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           app_count: number
           can_use_more: boolean
@@ -5303,7 +6321,7 @@ export type Database = {
       }
       get_orgs_v7:
         | {
-            Args: never
+            Args: Record<PropertyKey, never>
             Returns: {
               "2fa_has_access": boolean
               app_count: number
@@ -5427,7 +6445,10 @@ export type Database = {
               total_percent: number
             }[]
           }
-      get_public_builder_metrics: { Args: never; Returns: Json }
+      get_public_builder_metrics: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
       get_sso_enforcement_by_domain: {
         Args: { p_domain: string }
         Returns: {
@@ -5441,7 +6462,7 @@ export type Database = {
       }
       get_total_metrics:
         | {
-            Args: never
+            Args: Record<PropertyKey, never>
             Returns: {
               bandwidth: number
               build_time_unit: number
@@ -5491,7 +6512,7 @@ export type Database = {
         }[]
       }
       get_update_stats: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           app_id: string
           failed: number
@@ -5510,13 +6531,13 @@ export type Database = {
         Returns: string
       }
       get_user_org_ids: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           org_id: string
         }[]
       }
       get_versions_with_no_metadata: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           app_id: string
           checksum: string | null
@@ -5565,7 +6586,7 @@ export type Database = {
         Returns: boolean
       }
       has_2fa_enabled:
-        | { Args: never; Returns: boolean }
+        | { Args: Record<PropertyKey, never>; Returns: boolean }
         | { Args: { user_id: string }; Returns: boolean }
       has_effective_active_org_super_admin: {
         Args: { p_excluded_user_id?: string; p_org_id: string }
@@ -5588,8 +6609,25 @@ export type Database = {
         | { Args: { appid: string; orgid: string }; Returns: boolean }
       hook_before_user_created: { Args: { event: Json }; Returns: Json }
       hook_send_email: { Args: { event: Json }; Returns: Json }
-      internal_request_db_user_names: { Args: never; Returns: string[] }
-      internal_request_role_names: { Args: never; Returns: string[] }
+      http_dispatch_post: {
+        Args: {
+          p_body: Json
+          p_calls?: number
+          p_headers: Json
+          p_target: string
+          p_timeout_ms: number
+          p_url: string
+        }
+        Returns: undefined
+      }
+      internal_request_db_user_names: {
+        Args: Record<PropertyKey, never>
+        Returns: string[]
+      }
+      internal_request_role_names: {
+        Args: Record<PropertyKey, never>
+        Returns: string[]
+      }
       invite_user_to_org_rbac: {
         Args: { email: string; org_id: string; role_name: string }
         Returns: string
@@ -5605,7 +6643,10 @@ export type Database = {
         }
         Returns: boolean
       }
-      is_active_platform_impersonation: { Args: never; Returns: boolean }
+      is_active_platform_impersonation: {
+        Args: Record<PropertyKey, never>
+        Returns: boolean
+      }
       is_allowed_action: {
         Args: { apikey: string; appid: string }
         Returns: boolean
@@ -5695,7 +6736,7 @@ export type Database = {
           }
       is_paying_org: { Args: { orgid: string }; Returns: boolean }
       is_platform_admin:
-        | { Args: never; Returns: boolean }
+        | { Args: Record<PropertyKey, never>; Returns: boolean }
         | { Args: { userid: string }; Returns: boolean }
       is_recent_email_otp_verified: {
         Args: { user_id: string }
@@ -5731,7 +6772,10 @@ export type Database = {
         Args: { p_first_org_id: string; p_second_org_id?: string }
         Returns: undefined
       }
-      long_canceled_org_ids: { Args: never; Returns: string[] }
+      long_canceled_org_ids: {
+        Args: Record<PropertyKey, never>
+        Returns: string[]
+      }
       mark_app_stats_refreshed: { Args: { p_app_id: string }; Returns: string }
       mark_onboarding_feature_started: {
         Args: { p_app_id: string; p_feature_key: string }
@@ -5761,10 +6805,41 @@ export type Database = {
         Args: { p_existing: Json; p_patch: Json }
         Returns: Json
       }
-      new_builder_onboarding_setup_v1: { Args: never; Returns: Json }
+      native_build_effective_queue_priority: {
+        Args: { p_base_priority: number; p_enqueued_at: string }
+        Returns: number
+      }
+      native_build_queue_aging_bonus: {
+        Args: { p_enqueued_at: string }
+        Returns: number
+      }
+      native_build_queue_aging_interval_seconds: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
+      native_build_queue_aging_points_per_interval: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
+      native_build_queue_max_aging_bonus: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
+      native_build_queue_tier_from_priority: {
+        Args: { p_priority: number }
+        Returns: string
+      }
+      new_builder_onboarding_setup_v1: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
       new_ota_onboarding_steps_v1: {
         Args: { p_legacy_steps?: Json }
         Returns: Json
+      }
+      notify_plugin_state_sync: {
+        Args: { p_app_ids: string[]; p_kind: string; p_refs?: string[] }
+        Returns: undefined
       }
       notify_updates_edge_cache_purge: {
         Args: { p_app_ids: string[]; p_scope: string }
@@ -5778,10 +6853,19 @@ export type Database = {
         }
         Returns: undefined
       }
-      one_month_ahead: { Args: never; Returns: string }
-      org_member_readable_org_ids: { Args: never; Returns: string[] }
-      orgs_admin_org_ids: { Args: never; Returns: string[] }
-      orgs_readable_org_ids: { Args: never; Returns: string[] }
+      one_month_ahead: { Args: Record<PropertyKey, never>; Returns: string }
+      org_member_readable_org_ids: {
+        Args: Record<PropertyKey, never>
+        Returns: string[]
+      }
+      orgs_admin_org_ids: {
+        Args: Record<PropertyKey, never>
+        Returns: string[]
+      }
+      orgs_readable_org_ids: {
+        Args: Record<PropertyKey, never>
+        Returns: string[]
+      }
       parse_cron_field: {
         Args: { current_val: number; field: string; max_val: number }
         Returns: number
@@ -5791,13 +6875,31 @@ export type Database = {
         Args: { p_email: string }
         Returns: boolean
       }
-      pg_buffercache_pages: { Args: never; Returns: Record<string, unknown>[] }
-      pg_buffercache_summary: { Args: never; Returns: Record<string, unknown> }
+      pg_buffercache_pages: {
+        Args: Record<PropertyKey, never>
+        Returns: Record<string, unknown>[]
+      }
+      pg_buffercache_summary: {
+        Args: Record<PropertyKey, never>
+        Returns: Record<string, unknown>
+      }
       pg_buffercache_usage_counts: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: Record<string, unknown>[]
       }
       pg_log: { Args: { decision: string; input?: Json }; Returns: undefined }
+      plugin_state_sync_enabled: {
+        Args: Record<PropertyKey, never>
+        Returns: boolean
+      }
+      plugin_state_sync_tick: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      prepare_plugin_state_inventory: {
+        Args: { p_kind: string }
+        Returns: Json
+      }
       principal_can_manage_group_rank: {
         Args: {
           p_group_id: string
@@ -5814,8 +6916,14 @@ export type Database = {
         }
         Returns: number
       }
-      process_all_cron_tasks: { Args: never; Returns: undefined }
-      process_billing_period_stats_email: { Args: never; Returns: undefined }
+      process_all_cron_tasks: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      process_billing_period_stats_email: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
       process_channel_device_counts_queue: {
         Args: { batch_size?: number }
         Returns: number
@@ -5824,12 +6932,30 @@ export type Database = {
         Args: { p_batch_size?: number; p_org_id?: string }
         Returns: number
       }
-      process_cron_stats_jobs: { Args: never; Returns: undefined }
-      process_cron_sync_sub_jobs: { Args: never; Returns: undefined }
-      process_daily_fail_ratio_email: { Args: never; Returns: undefined }
-      process_deploy_install_stats_email: { Args: never; Returns: undefined }
-      process_failed_uploads: { Args: never; Returns: undefined }
-      process_free_trial_expired: { Args: never; Returns: undefined }
+      process_cron_stats_jobs: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      process_cron_sync_sub_jobs: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      process_daily_fail_ratio_email: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      process_deploy_install_stats_email: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      process_failed_uploads: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      process_free_trial_expired: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
       process_function_queue:
         | {
             Args: { batch_size?: number; queue_name: string }
@@ -5839,9 +6965,18 @@ export type Database = {
             Args: { batch_size?: number; queue_names: string[] }
             Returns: undefined
           }
-      process_stats_email_monthly: { Args: never; Returns: undefined }
-      process_stats_email_weekly: { Args: never; Returns: undefined }
-      process_subscribed_orgs: { Args: never; Returns: undefined }
+      process_stats_email_monthly: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      process_stats_email_weekly: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      process_subscribed_orgs: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
       queue_canceled_org_retention_alerts: {
         Args: {
           p_alert_type: string
@@ -5856,6 +6991,10 @@ export type Database = {
       }
       queue_cron_stat_org_for_org: {
         Args: { customer_id: string; org_id: string }
+        Returns: undefined
+      }
+      queue_org_invitation_bento_sync: {
+        Args: { p_email: string }
         Returns: undefined
       }
       queue_org_invitation_email: {
@@ -5950,57 +7089,204 @@ export type Database = {
         Args: { p_permission_key: string }
         Returns: string[]
       }
-      rbac_perm_app_build_native: { Args: never; Returns: string }
-      rbac_perm_app_create_channel: { Args: never; Returns: string }
-      rbac_perm_app_delete: { Args: never; Returns: string }
-      rbac_perm_app_manage_apikeys: { Args: never; Returns: string }
-      rbac_perm_app_manage_devices: { Args: never; Returns: string }
-      rbac_perm_app_read: { Args: never; Returns: string }
-      rbac_perm_app_read_audit: { Args: never; Returns: string }
-      rbac_perm_app_read_bundles: { Args: never; Returns: string }
-      rbac_perm_app_read_channels: { Args: never; Returns: string }
-      rbac_perm_app_read_devices: { Args: never; Returns: string }
-      rbac_perm_app_read_logs: { Args: never; Returns: string }
-      rbac_perm_app_transfer: { Args: never; Returns: string }
-      rbac_perm_app_update_settings: { Args: never; Returns: string }
-      rbac_perm_app_update_user_roles: { Args: never; Returns: string }
-      rbac_perm_app_upload_bundle: { Args: never; Returns: string }
-      rbac_perm_bundle_delete: { Args: never; Returns: string }
-      rbac_perm_bundle_read: { Args: never; Returns: string }
-      rbac_perm_bundle_update: { Args: never; Returns: string }
-      rbac_perm_channel_delete: { Args: never; Returns: string }
-      rbac_perm_channel_manage_forced_devices: { Args: never; Returns: string }
-      rbac_perm_channel_promote_bundle: { Args: never; Returns: string }
-      rbac_perm_channel_read: { Args: never; Returns: string }
-      rbac_perm_channel_read_audit: { Args: never; Returns: string }
-      rbac_perm_channel_read_forced_devices: { Args: never; Returns: string }
-      rbac_perm_channel_read_history: { Args: never; Returns: string }
-      rbac_perm_channel_rollback_bundle: { Args: never; Returns: string }
-      rbac_perm_channel_update_settings: { Args: never; Returns: string }
-      rbac_perm_org_create: { Args: never; Returns: string }
-      rbac_perm_org_create_app: { Args: never; Returns: string }
-      rbac_perm_org_delete: { Args: never; Returns: string }
-      rbac_perm_org_invite_user: { Args: never; Returns: string }
-      rbac_perm_org_manage_apikeys: { Args: never; Returns: string }
-      rbac_perm_org_read: { Args: never; Returns: string }
-      rbac_perm_org_read_audit: { Args: never; Returns: string }
-      rbac_perm_org_read_billing: { Args: never; Returns: string }
-      rbac_perm_org_read_billing_audit: { Args: never; Returns: string }
-      rbac_perm_org_read_invoices: { Args: never; Returns: string }
-      rbac_perm_org_read_members: { Args: never; Returns: string }
-      rbac_perm_org_update_billing: { Args: never; Returns: string }
-      rbac_perm_org_update_settings: { Args: never; Returns: string }
-      rbac_perm_org_update_user_roles: { Args: never; Returns: string }
-      rbac_perm_platform_db_break_glass: { Args: never; Returns: string }
-      rbac_perm_platform_delete_orphan_users: { Args: never; Returns: string }
-      rbac_perm_platform_impersonate_user: { Args: never; Returns: string }
-      rbac_perm_platform_manage_apps_any: { Args: never; Returns: string }
-      rbac_perm_platform_manage_channels_any: { Args: never; Returns: string }
-      rbac_perm_platform_manage_orgs_any: { Args: never; Returns: string }
-      rbac_perm_platform_read_all_audit: { Args: never; Returns: string }
-      rbac_perm_platform_run_maintenance_jobs: { Args: never; Returns: string }
-      rbac_principal_apikey: { Args: never; Returns: string }
-      rbac_principal_group: { Args: never; Returns: string }
+      rbac_perm_app_build_native: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_app_create_channel: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_app_delete: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_app_manage_apikeys: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_app_manage_devices: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_app_read: { Args: Record<PropertyKey, never>; Returns: string }
+      rbac_perm_app_read_audit: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_app_read_bundles: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_app_read_channels: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_app_read_devices: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_app_read_logs: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_app_transfer: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_app_update_settings: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_app_update_user_roles: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_app_upload_bundle: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_bundle_delete: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_bundle_read: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_bundle_update: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_channel_delete: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_channel_manage_forced_devices: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_channel_promote_bundle: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_channel_read: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_channel_read_audit: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_channel_read_forced_devices: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_channel_read_history: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_channel_rollback_bundle: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_channel_update_settings: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_org_create: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_org_create_app: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_org_delete: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_org_invite_user: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_org_manage_apikeys: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_org_read: { Args: Record<PropertyKey, never>; Returns: string }
+      rbac_perm_org_read_audit: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_org_read_billing: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_org_read_billing_audit: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_org_read_invoices: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_org_read_members: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_org_update_billing: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_org_update_settings: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_org_update_user_roles: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_platform_db_break_glass: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_platform_delete_orphan_users: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_platform_impersonate_user: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_platform_manage_apps_any: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_platform_manage_channels_any: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_platform_manage_orgs_any: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_platform_read_all_audit: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_perm_platform_run_maintenance_jobs: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_principal_apikey: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_principal_group: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
       rbac_principal_has_org_binding: {
         Args: {
           p_org_id: string
@@ -6009,7 +7295,7 @@ export type Database = {
         }
         Returns: boolean
       }
-      rbac_principal_user: { Args: never; Returns: string }
+      rbac_principal_user: { Args: Record<PropertyKey, never>; Returns: string }
       rbac_resolve_permission_scope: {
         Args: { p_app_id: string; p_channel_id: number; p_org_id: string }
         Returns: {
@@ -6018,28 +7304,73 @@ export type Database = {
           ok: boolean
         }[]
       }
-      rbac_role_apikey_manager: { Args: never; Returns: string }
-      rbac_role_apikey_org_reader: { Args: never; Returns: string }
-      rbac_role_app_admin: { Args: never; Returns: string }
-      rbac_role_app_developer: { Args: never; Returns: string }
-      rbac_role_app_reader: { Args: never; Returns: string }
-      rbac_role_app_uploader: { Args: never; Returns: string }
-      rbac_role_bundle_admin: { Args: never; Returns: string }
-      rbac_role_bundle_reader: { Args: never; Returns: string }
-      rbac_role_channel_admin: { Args: never; Returns: string }
-      rbac_role_channel_developer: { Args: never; Returns: string }
-      rbac_role_channel_reader: { Args: never; Returns: string }
-      rbac_role_channel_uploader: { Args: never; Returns: string }
-      rbac_role_org_admin: { Args: never; Returns: string }
-      rbac_role_org_billing_admin: { Args: never; Returns: string }
-      rbac_role_org_member: { Args: never; Returns: string }
-      rbac_role_org_super_admin: { Args: never; Returns: string }
-      rbac_role_platform_super_admin: { Args: never; Returns: string }
-      rbac_scope_app: { Args: never; Returns: string }
-      rbac_scope_bundle: { Args: never; Returns: string }
-      rbac_scope_channel: { Args: never; Returns: string }
-      rbac_scope_org: { Args: never; Returns: string }
-      rbac_scope_platform: { Args: never; Returns: string }
+      rbac_role_apikey_manager: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_role_apikey_org_reader: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_role_app_admin: { Args: Record<PropertyKey, never>; Returns: string }
+      rbac_role_app_developer: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_role_app_reader: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_role_app_uploader: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_role_bundle_admin: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_role_bundle_reader: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_role_channel_admin: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_role_channel_developer: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_role_channel_reader: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_role_channel_uploader: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_role_org_admin: { Args: Record<PropertyKey, never>; Returns: string }
+      rbac_role_org_billing_admin: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_role_org_member: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_role_org_super_admin: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_role_platform_super_admin: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      rbac_scope_app: { Args: Record<PropertyKey, never>; Returns: string }
+      rbac_scope_bundle: { Args: Record<PropertyKey, never>; Returns: string }
+      rbac_scope_channel: { Args: Record<PropertyKey, never>; Returns: string }
+      rbac_scope_org: { Args: Record<PropertyKey, never>; Returns: string }
+      rbac_scope_platform: { Args: Record<PropertyKey, never>; Returns: string }
       rbac_should_use_apikey_principal: {
         Args: { p_apikey: string; p_user_id: string }
         Returns: boolean
@@ -6102,9 +7433,22 @@ export type Database = {
           version_name: string
         }[]
       }
-      readable_app_version_ids: { Args: never; Returns: number[] }
-      readable_group_ids: { Args: never; Returns: string[] }
-      readable_org_customer_ids: { Args: never; Returns: string[] }
+      readable_app_version_ids: {
+        Args: Record<PropertyKey, never>
+        Returns: number[]
+      }
+      readable_group_ids: {
+        Args: Record<PropertyKey, never>
+        Returns: string[]
+      }
+      readable_org_customer_ids: {
+        Args: Record<PropertyKey, never>
+        Returns: string[]
+      }
+      reconcile_double_intent_app_onboarding: {
+        Args: { p_user_id: string }
+        Returns: number
+      }
       record_app_cicd_deploy: {
         Args: {
           p_apikey_rbac_id: string
@@ -6122,6 +7466,15 @@ export type Database = {
           p_selection?: Json
         }
         Returns: Json
+      }
+      record_app_deletion_once: {
+        Args: {
+          p_app_id: string
+          p_created_at: string
+          p_owner_org: string
+          p_transfer_history: Json
+        }
+        Returns: boolean
       }
       record_build_time: {
         Args: {
@@ -6150,7 +7503,10 @@ export type Database = {
         Args: { p_app_id: string }
         Returns: Json
       }
-      refresh_orgs_has_usage_credits: { Args: never; Returns: undefined }
+      refresh_orgs_has_usage_credits: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
       regenerate_hashed_apikey: {
         Args: { p_apikey_id: number }
         Returns: {
@@ -6207,9 +7563,11 @@ export type Database = {
         Args: { org_id: string; user_id: string }
         Returns: boolean
       }
-      remove_old_jobs: { Args: never; Returns: undefined }
-      request_actor_email_adress: { Args: never; Returns: string }
-      request_actor_user_id: { Args: never; Returns: string }
+      remove_old_jobs: { Args: Record<PropertyKey, never>; Returns: undefined }
+      repair_serving_policy_sync: {
+        Args: { p_limit?: number }
+        Returns: number
+      }
       replace_app_storage_hourly: {
         Args: {
           p_app_id: string
@@ -6226,6 +7584,14 @@ export type Database = {
           p_written_at: string
         }
         Returns: undefined
+      }
+      request_actor_email_adress: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      request_actor_user_id: {
+        Args: Record<PropertyKey, never>
+        Returns: string
       }
       request_app_chart_refresh: {
         Args: { app_id: string }
@@ -6258,17 +7624,34 @@ export type Database = {
         Args: { p_org_id: string }
         Returns: number
       }
+      requeue_stalled_app_storage_cleanups: {
+        Args: { p_limit?: number }
+        Returns: number
+      }
       rescind_invitation: {
         Args: { email: string; org_id: string }
         Returns: string
       }
-      reset_and_seed_demo_customer_data: { Args: never; Returns: undefined }
+      reserve_plugin_state_source_barrier: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      reset_and_seed_demo_customer_data: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
       reset_onboarding_demo_app_data: {
         Args: { p_app_uuid: string }
         Returns: undefined
       }
-      restore_deleted_account: { Args: never; Returns: undefined }
-      role_bindings_readable_ids: { Args: never; Returns: string[] }
+      restore_deleted_account: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      role_bindings_readable_ids: {
+        Args: Record<PropertyKey, never>
+        Returns: string[]
+      }
       seed_get_app_metrics_caches: {
         Args: { p_end_date: string; p_org_id: string; p_start_date: string }
         Returns: {
@@ -6276,7 +7659,7 @@ export type Database = {
           end_date: string
           id: number
           org_id: string
-          response: Json
+          response: NonNullable<Json>
           start_date: string
         }
         SetofOptions: {
@@ -6309,6 +7692,14 @@ export type Database = {
           isSetofReturn: false
         }
       }
+      serving_policy_active_epoch: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      serving_policy_sync_tick: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
       set_build_time_exceeded_by_org: {
         Args: { disabled: boolean; org_id: string }
         Returns: undefined
@@ -6339,7 +7730,14 @@ export type Database = {
           transaction_id: number
         }[]
       }
-      total_bundle_storage_bytes: { Args: never; Returns: number }
+      total_bundle_storage_bytes: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
+      touch_read_replica_commit_marker: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
       track_onboarding_demo_data: {
         Args: {
           p_app_id: string
@@ -6372,7 +7770,10 @@ export type Database = {
         Args: { p_app_id: string }
         Returns: boolean
       }
-      update_app_versions_retention: { Args: never; Returns: undefined }
+      update_app_versions_retention: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
       update_org_invite_role_rbac: {
         Args: { p_new_role_name: string; p_org_id: string; p_user_id: string }
         Returns: string
@@ -6385,7 +7786,10 @@ export type Database = {
         Args: { p_email: string; p_new_role_name: string; p_org_id: string }
         Returns: string
       }
-      updates_cache_purge_enabled: { Args: never; Returns: boolean }
+      updates_cache_purge_enabled: {
+        Args: Record<PropertyKey, never>
+        Returns: boolean
+      }
       upsert_version_meta: {
         Args: {
           p_app_id: string
@@ -6395,7 +7799,10 @@ export type Database = {
         }
         Returns: boolean
       }
-      usage_credit_readable_org_ids: { Args: never; Returns: string[] }
+      usage_credit_readable_org_ids: {
+        Args: Record<PropertyKey, never>
+        Returns: string[]
+      }
       user_has_app_update_user_roles: {
         Args: { p_app_id: string; p_user_id: string }
         Returns: boolean
@@ -6412,11 +7819,28 @@ export type Database = {
         Args: { plain_key: string; stored_hash: string }
         Returns: boolean
       }
-      verify_email_otp_auth: { Args: never; Returns: boolean }
+      verify_email_otp_auth: {
+        Args: Record<PropertyKey, never>
+        Returns: boolean
+      }
       verify_getting_started: { Args: { p_app_id: string }; Returns: Json }
-      verify_mfa: { Args: never; Returns: boolean }
-      wake_updates_cache_purge: { Args: never; Returns: undefined }
-      wake_updates_cache_purge_if_due: { Args: never; Returns: undefined }
+      verify_mfa: { Args: Record<PropertyKey, never>; Returns: boolean }
+      wake_plugin_state_sync: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      wake_sync_trial_plan_schedule: {
+        Args: { p_customer_id: string; p_trial_at: string }
+        Returns: undefined
+      }
+      wake_updates_cache_purge: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      wake_updates_cache_purge_if_due: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
     }
     Enums: {
       action_type: "mau" | "storage" | "bandwidth" | "build_time"

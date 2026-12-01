@@ -17,6 +17,8 @@ import { getEnv, isListedLimitedApp } from './utils.ts'
  *   binary (`already_on_builtin`, v5 fill): its replay writes the MAU only
  * - both of these for an app with a few device overrides (v6 fill: every
  *   device but the overridden ones, for at most 60 seconds)
+ * - the /updates `semver_error` 400 of a native version the parser refuses,
+ *   per app and version (`X-Capgo-Edge-Invalid`): nothing to replay
  * - /stats of any app (snippet STATS_ANSWER_ALL): the replay runs the full
  *   handler, so plan, on-prem, provider network and LIMITED_APPS checks
  *   still apply. A share of the requests without a fill keeps reaching the
@@ -45,6 +47,8 @@ import { getEnv, isListedLimitedApp } from './utils.ts'
 export const SNIPPET_EDGE_FILL_HEADER = 'X-Capgo-Edge-Fill'
 /** On an update enumeration limit answer: unix seconds until the IP limit resets. */
 export const SNIPPET_EDGE_IP_LIMIT_HEADER = 'X-Capgo-Edge-Ip-Limit'
+/** On a /updates `semver_error` 400 the snippet may repeat: `{ v: 1, ttl, tags }`. */
+export const SNIPPET_EDGE_INVALID_HEADER = 'X-Capgo-Edge-Invalid'
 export const SNIPPET_EDGE_ANSWER_DEFAULT_TTL_SECONDS = 900
 /** Share of devices answered by the snippet when the secret is unset. */
 export const SNIPPET_EDGE_ANSWER_DEFAULT_SHARE = '10%'
@@ -339,6 +343,19 @@ const SNIPPET_EDGE_REPLAY_DEVICE_MAX_AGE_MS = 10 * 60 * 1000
 export function isStaleSnippetEdgeReplay(c: Context, nowMs = Date.now()) {
   const eventTime = getSnippetEdgeReplay(c)?.eventTime
   return typeof eventTime === 'number' && nowMs - eventTime > SNIPPET_EDGE_REPLAY_DEVICE_MAX_AGE_MS
+}
+
+/**
+ * The /updates `semver_error` 400 depends on the native version alone, so the
+ * snippet repeats it to the app's devices that send the same version. Not
+ * for LIMITED_APPS apps: their throttle answers before the parser.
+ */
+export function setSnippetInvalidVersionHint(c: Context, appId: unknown, error: unknown) {
+  const code = (error as { cause?: { error?: unknown } } | null)?.cause?.error
+  if (code !== 'semver_error' || typeof appId !== 'string' || !appId || isListedLimitedApp(c, appId) || getSnippetEdgeAnswerBps(c) <= 0)
+    return
+  const hint = { v: 1, ttl: SNIPPET_EDGE_ANSWER_MAX_TTL_SECONDS, tags: [updatesAppCacheTag(appId), SNIPPET_EDGE_ANSWERS_TAG].join(',') }
+  c.header(SNIPPET_EDGE_INVALID_HEADER, encodeURIComponent(JSON.stringify(hint)))
 }
 
 /**
