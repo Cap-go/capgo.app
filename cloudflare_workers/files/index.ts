@@ -2,7 +2,7 @@ import type { ExecutionContext } from 'hono'
 import { enforceFileServingPolicy, enforcePreviewServingPolicy, withFileServingHeaders } from '../../supabase/functions/_backend/files/file_serving_policy.ts'
 import { WorkerEntrypoint } from 'cloudflare:workers'
 import { getAttachmentFileIdFromReadPath, hasDeletedFileMarker } from '../../supabase/functions/_backend/files/file_read_cache.ts'
-import { withFilesEdgeFill } from '../../supabase/functions/_backend/files/files_edge_fill.ts'
+import { storeFilesEdgeFill } from '../../supabase/functions/_backend/files/files_edge_fill.ts'
 import { app as files } from '../../supabase/functions/_backend/files/files.ts'
 import { handlePreviewSubdomain, isPreviewSubdomain, withPreviewHostHeaders } from '../../supabase/functions/_backend/files/preview.ts'
 import { app as download_link } from '../../supabase/functions/_backend/private/download_link.ts'
@@ -92,11 +92,20 @@ ingress.all('*', async (c) => {
 
   const cacheKey = buildWorkersCacheKey(request)
   const cachedFiles = ctx.exports?.CachedFiles
-  const response = cacheKey && cachedFiles
-    ? await cachedFiles.fetch(request, { cf: { cacheKey } })
-    : await app.fetch(request, env, ctx)
+  const read = () => cacheKey && cachedFiles
+    ? cachedFiles.fetch(request, { cf: { cacheKey } })
+    : app.fetch(request, env, ctx)
+  const response = withFileServingHeaders(withPreviewHostHeaders(request, await read()))
   // Preview hosts never read attachments (rejected above), so fileId is null there.
-  return withFilesEdgeFill(request, withFileServingHeaders(withPreviewHostHeaders(request, response)), previewHost ? null : fileId, servingRegionReaderEpoch != null)
+  return storeFilesEdgeFill(
+    request,
+    response,
+    previewHost ? null : fileId,
+    servingRegionReaderEpoch != null,
+    (globalThis as { caches?: { default?: Parameters<typeof storeFilesEdgeFill>[4] } }).caches?.default,
+    ctx,
+    async () => withFileServingHeaders(withPreviewHostHeaders(request, await read())),
+  )
 })
 createAllCatch(ingress, functionName)
 
