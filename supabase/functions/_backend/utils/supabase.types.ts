@@ -7652,10 +7652,6 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: string[]
       }
-      seed_demo_customer_account: {
-        Args: Record<PropertyKey, never>
-        Returns: undefined
-      }
       seed_get_app_metrics_caches: {
         Args: { p_end_date: string; p_org_id: string; p_start_date: string }
         Returns: {
