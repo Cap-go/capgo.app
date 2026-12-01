@@ -7,7 +7,7 @@ import { SNIPPET_EDGE_ANSWERS_TAG as SETTER_PURGE_TAG } from '../scripts/set-upd
 import { PROVIDER_INFRA_ASNS } from '../supabase/functions/_backend/plugin_runtime/utils/providerAsns.ts'
 import { resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../supabase/functions/_backend/plugin_runtime/utils/replicaFreshness.ts'
 import { markPluginStateServed } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
-import { isStaleSnippetEdgeReplay, markSnippetEdgeReplay, setSnippetBuiltinFill, setSnippetIpLimitHeader, setSnippetStatsFill, setSnippetUpdatesFill, SNIPPET_EDGE_ANSWERS_TAG, SNIPPET_EDGE_FILL_HEADER, SNIPPET_EDGE_IP_LIMIT_HEADER, SNIPPET_EDGE_STATS_ACTIONS } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
+import { isStaleSnippetEdgeReplay, markSnippetEdgeReplay, setSnippetBuiltinFill, setSnippetIpLimitHeader, setSnippetStatsFill, setSnippetUpdatesFill, SNIPPET_EDGE_ANSWERS_TAG, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES, snippetDeviceHash, SNIPPET_EDGE_FILL_HEADER, SNIPPET_EDGE_IP_LIMIT_HEADER, SNIPPET_EDGE_STATS_ACTIONS } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
 import { buildReplayRequest, chunkSnippetEdgeRecords, decodeSnippetEdgeStat, getR2NotificationObjectKey, groupForSendBatch, handleSnippetEdgeStatsMessage, isSnippetEdgeFileResumeMessage, isSnippetEdgeReplayMessage, parseLogpushLine, readLogpushRecords, recordSize, replaySnippetEdgeRecords } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 
 (globalThis as any).EdgeRuntime = undefined
@@ -111,6 +111,27 @@ describe('snippet edge answer fills', () => {
     expect(blocked).toMatchObject({ v: 5, pa: PROVIDER_INFRA_ASNS })
     // Same switch and app checks as the up-to-date fill.
     expect(readFill(await fillFrom({ ...ENABLED_ENV, SNIPPET_EDGE_ANSWER: 'off' }, c => setSnippetBuiltinFill(c, 'com.edge.app', builtin, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, rule })))).toBeNull()
+  })
+
+  it('list the overridden devices of an app with a few overrides, for at most 60 seconds', async () => {
+    const excludedDevices = ['00000000-0000-4000-8000-0000000000AA', '00000000-0000-4000-8000-0000000000bb', '00000000-0000-4000-8000-0000000000aa']
+    const fill = readFill(await fillFrom(ENABLED_ENV, c => setSnippetUpdatesFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: true, legacyChannelSelfStore: false, excludedDevices })))
+    // Lowercased and deduplicated: the snippet hashes the lowercased device id.
+    expect(fill).toMatchObject({ v: 6, ttl: 60, n: '1.2.3', pa: PROVIDER_INFRA_ASNS })
+    expect(fill.xd).toEqual([snippetDeviceHash('com.edge.app', excludedDevices[0]), snippetDeviceHash('com.edge.app', excludedDevices[1])])
+    expect(fill.xd.every((hash: string) => /^[0-9a-f]{8}$/.test(hash))).toBe(true)
+    // channel_device_count was above zero: still the short TTL with nobody to exclude.
+    expect(readFill(await fillFrom(ENABLED_ENV, c => setSnippetUpdatesFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, excludedDevices: [] })))).toMatchObject({ v: 6, ttl: 60, xd: [] })
+    const builtin = readFill(await fillFrom(ENABLED_ENV, c => setSnippetBuiltinFill(c, 'com.edge.app', { ...ANSWER, versionName: 'builtin' }, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, rule: { prod: true, dev: true, device: true, emulator: true }, excludedDevices })))
+    expect(builtin).toMatchObject({ v: 6, ttl: 60, n: 'builtin', b: { prod: true } })
+    // Too many overrides, or a KV canary cohort: no fill.
+    const many = Array.from({ length: SNIPPET_EDGE_MAX_EXCLUDED_DEVICES + 1 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`)
+    expect(readFill(await fillFrom(ENABLED_ENV, c => setSnippetUpdatesFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, excludedDevices: many })))).toBeNull()
+    const canary = async (c: any) => {
+      markPluginStateServed(c)
+      await setSnippetUpdatesFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, excludedDevices })
+    }
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: '25%' }, canary))).toBeNull()
   })
 
   it('never teach a KV canary cohort an already-on-builtin answer', async () => {

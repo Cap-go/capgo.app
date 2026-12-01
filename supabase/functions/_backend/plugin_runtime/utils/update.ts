@@ -21,7 +21,7 @@ import { BRES, simpleError200 } from './hono.ts'
 import { cloudlog } from './logging.ts'
 import { sendNotifOrgCached } from './notifications.ts'
 import { sendNotifToOrgMembersCached } from './org_email_notifications.ts'
-import { closeClient, createLazyPgClient, getAppBlockProviderInfraRequestsPostgres, getAppOwnerPostgres, getDatabaseURL, getDrizzleClient, getReadReplicaBinding, getLazyPgQueryCount, getPgClient, refreshReplicationLag, requestInfosChannelDevicePostgres, requestInfosChannelPostgres, requestInfosPostgres, requestManifestEntriesPostgres, setReplicationLagHeader, withReadOnlyPgTransientRetry } from './pg.ts'
+import { closeClient, createLazyPgClient, getAppBlockProviderInfraRequestsPostgres, getAppOwnerPostgres, getDatabaseURL, getDrizzleClient, getReadReplicaBinding, getLazyPgQueryCount, getOverriddenDeviceIdsPg, getPgClient, refreshReplicationLag, requestInfosChannelDevicePostgres, requestInfosChannelPostgres, requestInfosPostgres, requestManifestEntriesPostgres, setReplicationLagHeader, withReadOnlyPgTransientRetry } from './pg.ts'
 import { usesCurrentEncryptionKeyIdFormat } from './plugin_compatibility.ts'
 import { makeDevice } from './plugin_parser.ts'
 import { createStatsBandwidth, createStatsMau, createStatsVersion, onPremStats, sendStatsAndDevice } from './plugin_stats.ts'
@@ -33,7 +33,7 @@ import { onPremiseAppResponse } from './rateLimitInfo.ts'
 import { hasServingRegionExclusions } from './servingRegions.ts'
 import { servingRegionReaderEpoch } from './servingRegionRollout.js'
 import { s3 } from './s3.ts'
-import { getSnippetEdgeAnswerBps, getSnippetEdgeReplay, setSnippetBuiltinFill, setSnippetUpdatesFill } from './snippetEdgeAnswer.ts'
+import { getSnippetEdgeAnswerBps, getSnippetEdgeReplay, setSnippetBuiltinFill, setSnippetUpdatesFill, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES } from './snippetEdgeAnswer.ts'
 import { shouldQueuePluginNotifications } from './supabase_write_guard.ts'
 import { getUpdateResponseKind, resToVersion, updateResponseSupportsManifest } from './update_response.ts'
 import { isUpdateEnumerationLimited, recordUpdateEnumerationMiss, updateEnumerationLimitedResponse } from './updateOracleGuard.ts'
@@ -686,6 +686,31 @@ export async function updateWithPG(
         planValidUntil: planValidUntilMs(appOwner),
       }
     : null
+  // Snippet fills only (never the read cache): the same answer holds for every
+  // device of this (app, platform, defaultChannel) but the app's few overridden
+  // ones, which the fill lists (snippetEdgeAnswer.ts, v6).
+  const edgeFillPayload = readCachePayload ?? (
+    !channelOverride
+    && !channelSelfOverride
+    && !shouldUseRolloutPath
+    && appOwner.plan_valid
+    && channelDeviceCount > 0
+    && channelDeviceCount <= SNIPPET_EDGE_MAX_EXCLUDED_DEVICES
+    && version?.name
+    && (isInternalVersionName(version.name) || !isVersionDeleted(version))
+  )
+    ? {
+        ownerOrg: appOwner.owner_org,
+        allowDeviceCustomId: Boolean(appOwner.allow_device_custom_id),
+        versionName: version.name,
+        keyId: version.key_id ?? null,
+        planValidUntil: planValidUntilMs(appOwner),
+      }
+    : null
+  // undefined: no override in the app; null: they cannot be listed, teach nothing.
+  const edgeFillExclusions = () => readCachePayload
+    ? Promise.resolve(undefined)
+    : getOverriddenDeviceIdsPg(c, app_id, drizzleClient, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES)
   if (readCachePayload) {
     void setUpdateReadCache(c, {
       appId: app_id,
@@ -711,11 +736,15 @@ export async function updateWithPG(
     await sendStatsAndDevice(c, device, [{ action: 'noNew', versionName: version.name }])
     // Same contract as the read cache: the answer holds for every device of
     // this (app, platform, defaultChannel) already on this bundle.
-    if (readCachePayload) {
-      await setSnippetUpdatesFill(c, app_id, readCachePayload, {
-        blockProviderInfraRequests: Boolean(appOwner.block_provider_infra_requests),
-        legacyChannelSelfStore: hasChannelSelfStoreBinding(c),
-      })
+    if (edgeFillPayload) {
+      const excludedDevices = await edgeFillExclusions()
+      if (excludedDevices !== null) {
+        await setSnippetUpdatesFill(c, app_id, edgeFillPayload, {
+          blockProviderInfraRequests: Boolean(appOwner.block_provider_infra_requests),
+          legacyChannelSelfStore: hasChannelSelfStoreBinding(c),
+          excludedDevices,
+        })
+      }
     }
     return updateError200(c, 'no_new_version_available', 'No new version available')
   }
@@ -896,10 +925,12 @@ export async function updateWithPG(
       // Same contract as the up-to-date fill: the answer holds for every device
       // of this (app, platform, defaultChannel) on its store binary that the
       // channel switches checked above let through.
-      if (readCachePayload && channelData) {
-        await setSnippetBuiltinFill(c, app_id, readCachePayload, {
+      const excludedDevices = edgeFillPayload && channelData ? await edgeFillExclusions() : null
+      if (edgeFillPayload && channelData && excludedDevices !== null) {
+        await setSnippetBuiltinFill(c, app_id, edgeFillPayload, {
           blockProviderInfraRequests: Boolean(appOwner.block_provider_infra_requests),
           legacyChannelSelfStore: hasChannelSelfStoreBinding(c),
+          excludedDevices,
           rule: {
             prod: Boolean(channelData.channels.allow_prod),
             dev: Boolean(channelData.channels.allow_dev),

@@ -10,6 +10,7 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/servingPolicy.ts', 
   requestServingPolicy: servingPolicyMock,
 }))
 const sendStatsAndDeviceMock = vi.fn(() => Promise.resolve())
+const getOverriddenDeviceIdsPgMock = vi.fn(async (): Promise<string[] | null> => [])
 
 ;(globalThis as any).EdgeRuntime = undefined
 
@@ -40,6 +41,7 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
   closeClient: vi.fn(() => Promise.resolve()),
   getAppOwnerPostgres: getAppOwnerPostgresMock,
   getDrizzleClient: vi.fn(() => ({})),
+  getOverriddenDeviceIdsPg: getOverriddenDeviceIdsPgMock,
   getPgClient: vi.fn(() => Promise.resolve({ client: 'pg' })),
   requestInfosChannelDevicePostgres: vi.fn(() => Promise.resolve(null)),
   requestInfosChannelPostgres: vi.fn(() => Promise.resolve(null)),
@@ -165,22 +167,47 @@ describe('/updates already on builtin teaches the snippet', () => {
     expect(sendStatsAndDeviceMock).not.toHaveBeenCalled()
   })
 
-  it('teaches nothing when the answer may differ per device', async () => {
-    // A forced device override anywhere in the app: the read-cache contract fails.
-    getAppOwnerPostgresMock.mockResolvedValueOnce({
+  it('lists the overridden devices of an app with a few overrides, never teaching from an overridden device', async () => {
+    const owner = (channelDeviceCount: number) => ({
       allow_device_custom_id: true,
-      channel_device_count: 1,
+      channel_device_count: channelDeviceCount,
       expose_metadata: false,
       manifest_bundle_count: 1,
       owner_org: 'org-1',
       orgs: { management_email: 'owner@example.com' },
       plan_valid: true,
     })
+    const { snippetDeviceHash } = await import('../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts')
+    getAppOwnerPostgresMock.mockResolvedValueOnce(owner(2))
+    getOverriddenDeviceIdsPgMock.mockResolvedValueOnce(['22222222-2222-4222-8222-222222222222', '33333333-3333-4333-8333-333333333333'])
     requestInfosPostgresMock.mockResolvedValue({ channelData: builtinChannel(), channelOverride: undefined })
-    const overridden = await runUpdate()
-    expect((await overridden.json() as { error?: string }).error).toBe('already_on_builtin')
-    expect(edgeFill(overridden)).toBeNull()
+    const listed = await runUpdate()
+    expect((await listed.json() as { error?: string }).error).toBe('already_on_builtin')
+    expect(edgeFill(listed)).toMatchObject({
+      v: 6,
+      ttl: 60,
+      n: 'builtin',
+      xd: [snippetDeviceHash('com.test.app', '22222222-2222-4222-8222-222222222222'), snippetDeviceHash('com.test.app', '33333333-3333-4333-8333-333333333333')],
+    })
 
+    // Too many overrides to list, or a list the worker cannot read: no fill.
+    getAppOwnerPostgresMock.mockResolvedValueOnce(owner(65))
+    const many = await runUpdate()
+    expect((await many.json() as { error?: string }).error).toBe('already_on_builtin')
+    expect(edgeFill(many)).toBeNull()
+    getAppOwnerPostgresMock.mockResolvedValueOnce(owner(2))
+    getOverriddenDeviceIdsPgMock.mockResolvedValueOnce(null)
+    const unlisted = await runUpdate()
+    expect(edgeFill(unlisted)).toBeNull()
+
+    // A device with its own override answers from its channel and teaches nothing.
+    getAppOwnerPostgresMock.mockResolvedValueOnce(owner(2))
+    requestInfosPostgresMock.mockResolvedValue({ channelData: builtinChannel(), channelOverride: builtinChannel() })
+    const overridden = await runUpdate()
+    expect(edgeFill(overridden)).toBeNull()
+  })
+
+  it('teaches nothing when the answer may differ per device', async () => {
     // A device on an OTA bundle gets the revert to builtin: never an edge answer.
     requestInfosPostgresMock.mockResolvedValue({ channelData: builtinChannel(), channelOverride: undefined })
     const reverted = await runUpdate({ ...STORE_BINARY, version_name: '0.9.0' })

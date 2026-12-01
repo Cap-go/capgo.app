@@ -45,6 +45,8 @@ export interface PluginStateQueries {
   channelByIdRollout: (channelId: number, includeMetadata: boolean) => Promise<any>
   channelDevice: (deviceId: string, includeManifest: boolean, includeMetadata: boolean) => Promise<any>
   channelDeviceRollout: (deviceId: string, includeMetadata: boolean) => Promise<any>
+  /** Device ids with a forced override when the app document lists them all and there are at most `limit`, else null. */
+  overriddenDeviceIds: (limit: number) => Promise<string[] | null>
   channelDeviceOverride: (deviceId: string) => Promise<{ app_id: string, device_id: string, channel_id: { id: number, allow_device_self_set: boolean, name: string } } | null>
   channelLookup: (filter: { name: string } | { id: number }) => Promise<{ id: number, name: string, allow_device_self_set: boolean, public: boolean, owner_org: string } | null>
   mainChannels: () => Promise<{ name: string, ios: boolean, android: boolean, electron: boolean }[]>
