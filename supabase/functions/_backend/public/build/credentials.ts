@@ -496,7 +496,9 @@ export async function deleteBuildCredentials(c: Context, apikey: ApikeyRow): Pro
   try {
     data = await withAdminPg(c, pg => queryJson<DeletedRow>(
       pg,
-      'DELETE FROM public.app_build_credentials WHERE app_id = $1 AND platform = $2 RETURNING id, owner_org, summary',
+      // Audited under the app's current organization: owner_org on the row is not updated by app transfers.
+      `DELETE FROM public.app_build_credentials AS cred WHERE cred.app_id = $1 AND cred.platform = $2
+       RETURNING cred.id, COALESCE((SELECT a.owner_org FROM public.apps AS a WHERE a.app_id = cred.app_id), cred.owner_org) AS owner_org, cred.summary`,
       [appId, platform],
     ))
   }

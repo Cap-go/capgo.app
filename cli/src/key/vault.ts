@@ -136,7 +136,7 @@ function requireSecret(secret: string | undefined): string {
  * Downloads the envelope and decrypts it in memory. Used by `bundle upload --key-vault`,
  * `bundle zip --for-upload --key-vault`, the SDK and the local MCP server.
  */
-export async function loadPrivateKeyFromVault(appId: string, options: KeyVaultBaseOptions, vaultSecret?: string): Promise<string> {
+export async function loadPrivateKeyFromVault(appId: string, options: KeyVaultBaseOptions, vaultSecret?: string, matchProjectKey = true): Promise<string> {
   const secret = requireSecret(vaultSecret ?? await readVaultSecret(options, false))
   const status = await vaultApi<KeyVaultStatus>(options, 'GET', appId)
   if (!status.configured)
@@ -144,7 +144,7 @@ export async function loadPrivateKeyFromVault(appId: string, options: KeyVaultBa
   if (!status.envelope)
     throw new CliUserError(`This API key cannot read the OTA key vault of ${appId}: app.upload_bundle permission is required`)
   const privateKey = await openOtaPrivateKey({ appId, envelope: status.envelope, secret })
-  const configured = await configuredPublicKey()
+  const configured = matchProjectKey ? await configuredPublicKey() : undefined
   if (configured && await rsaPublicKeyFingerprint(configured) !== await rsaPrivateKeyFingerprint(privateKey))
     throw new CliUserError('The OTA private key in the vault does not match CapacitorUpdater.publicKey in your Capacitor config; devices would reject this bundle')
   return privateKey
@@ -229,7 +229,9 @@ export async function pullKeyVault(appIdArg: string | undefined, options: KeyVau
   const appId = await resolveAppId(appIdArg)
   const out = options.out || baseKeyV2
   const secret = requireSecret(await readVaultSecret(options))
-  const privateKey = await loadPrivateKeyFromVault(appId, options, secret)
+  // An explicitly named app may not be this project's app: its key is not compared with this
+  // project's public key. Signing (upload, zip) always compares.
+  const privateKey = await loadPrivateKeyFromVault(appId, options, secret, !appIdArg)
   writePrivateKeyFile(out, privateKey, options.force === true)
   log.success(`Decrypted the OTA private key for ${appId} into ${out} (mode 600). Do not commit it.`)
   return { path: out }
@@ -255,17 +257,23 @@ export async function keyVaultStatus(appIdArg: string | undefined, options: KeyV
 
 export async function deleteKeyVault(appIdArg: string | undefined, options: KeyVaultDeleteOptions) {
   const appId = await resolveAppId(appIdArg)
+  if (!options.yes && !stdin.isTTY)
+    throw new CliUserError('Refusing to delete without confirmation in non-interactive mode; pass --yes')
+  // Delete exactly the revision read here: a key stored meanwhile by someone else is kept (409).
+  const status = await vaultApi<KeyVaultStatus>(options, 'GET', appId, undefined, '?include_envelope=false')
+  if (!status.configured || !status.revision) {
+    log.info(`No OTA private key is stored in the key vault for ${appId}.`)
+    return { deleted: false }
+  }
   if (!options.yes) {
-    if (!stdin.isTTY)
-      throw new CliUserError('Refusing to delete without confirmation in non-interactive mode; pass --yes')
-    const confirmed = await confirm({ message: `Delete the OTA private key stored in the Capgo key vault for ${appId}? Keep a backup: without it you cannot sign updates for installed apps.` })
+    const confirmed = await confirm({ message: `Delete the OTA private key stored in the Capgo key vault for ${appId} (revision ${status.revision}, SHA-256 ${status.public_key_sha256})? Keep a backup: without it you cannot sign updates for installed apps.` })
     if (isCancel(confirmed) || !confirmed) {
       log.info('Cancelled.')
       return null
     }
   }
-  const result = await vaultApi<{ deleted: boolean }>(options, 'DELETE', appId)
-  log.success(`Deleted the OTA private key stored in the Capgo key vault for ${appId}.`)
+  const result = await vaultApi<{ deleted: boolean }>(options, 'DELETE', appId, undefined, `?expected_revision=${status.revision}`)
+  log.success(`Deleted the OTA private key stored in the Capgo key vault for ${appId} (revision ${status.revision}).`)
   return result
 }
 
