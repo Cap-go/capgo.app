@@ -59,11 +59,14 @@ async function send(functionName: string): Promise<number> {
 }
 
 beforeAll(async () => {
+  // getEnv reads process.env under Node (hono's env() ignores the mocked runtime key).
+  vi.stubEnv('API_SECRET', API_SECRET)
   const db = await getPostgresClient()
   await db.query('SELECT pgmq.create($1)', [queueName])
 })
 
 afterAll(async () => {
+  vi.unstubAllEnvs()
   const db = await getPostgresClient()
   await db.query('SELECT pgmq.drop_queue($1)', [queueName])
   await db.end()
