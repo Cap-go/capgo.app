@@ -365,24 +365,18 @@ export async function readZoneBandwidthDay(
   const reads = new Map<string, Map<string, DaySum>>()
   const appIdsForZeros = apps.map(owned => splitOwnedApp(owned).appId)
   let coveredZones = 0
-  const zonesKept = []
-  for (const zoneTag of zoneTags) {
-    if (!zoneKeepsDay(date, await zoneLimits(zoneTag, token, fetchImpl), nowMs))
-      continue
-    zonesKept.push(zoneTag)
-  }
   for (const zoneTag of zoneTags) {
     const kept = await readOneZoneDay(zoneTag, token, date, apps, reads, fetchImpl, nowMs)
     if (!kept)
       continue
     coveredZones++
-    const complete = coveredZones === zonesKept.length
+    const complete = coveredZones === zoneTags.length
     const rows = appDayTotals(reads, date, DEFAULT_HEADER_BYTES, appIdsForZeros)
     if (afterZone)
       await afterZone({ zoneTag, rows, complete })
   }
   const rows = appDayTotals(reads, date, DEFAULT_HEADER_BYTES, coveredZones > 0 ? appIdsForZeros : [])
-  return { rows, complete: coveredZones === zonesKept.length }
+  return { rows, complete: coveredZones === zoneTags.length }
 }
 
 /** Test hook: forget the per-isolate zone settings. */

@@ -15,7 +15,7 @@ vi.mock('../supabase/functions/_backend/utils/hono.ts', async importOriginal => 
 }))
 
 const { app, parseZoneBandwidthJob } = await import('../supabase/functions/_backend/triggers/cron_bandwidth_zone.ts')
-const { DAILY_BANDWIDTH_UPSERT_SQL } = await import('../supabase/functions/_backend/utils/daily_bandwidth.ts')
+const { DAILY_BANDWIDTH_RAISE_SQL, DAILY_BANDWIDTH_UPSERT_SQL } = await import('../supabase/functions/_backend/utils/daily_bandwidth.ts')
 const { DEFAULT_HEADER_BYTES, resetZoneBandwidthCaches } = await import('../supabase/functions/_backend/utils/zoneBandwidth.ts')
 
 const ZONE = '7fe39404d772c5a0b4444f5a0475a586'
@@ -148,7 +148,7 @@ describe('cron_bandwidth_zone', () => {
     })
     expect(await (await post({ ...job, date: oldDate })).json()).toEqual({ status: 'ok', date: oldDate, apps: 2 })
     const [sql, [rows]] = mocks.query.mock.calls[0]!
-    expect(sql).toBe(DAILY_BANDWIDTH_UPSERT_SQL)
+    expect(sql).toBe(DAILY_BANDWIDTH_RAISE_SQL)
     expect(JSON.parse(rows)).toEqual([
       { app_id: 'com.a.app', date: oldDate, bandwidth: 0 },
       { app_id: 'com.b.app', date: oldDate, bandwidth: 3_500 - DEFAULT_HEADER_BYTES },
