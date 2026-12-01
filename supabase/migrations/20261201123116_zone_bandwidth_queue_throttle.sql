@@ -123,7 +123,7 @@ COMMENT ON FUNCTION public.delay_cron_bandwidth_zone_queue_messages(bigint[], in
 'Extends visibility of cron_bandwidth_zone queue messages after GraphQL budget depletion (at least 300s).';
 
 -- ---------------------------------------------------------------------------
--- 3. One-shot recovery: re-queue archived cron_bandwidth_zone jobs with staggered delay.
+-- 3. Re-queue archived cron_bandwidth_zone jobs with staggered delay (also called from enqueue).
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.requeue_archived_zone_bandwidth_jobs(p_limit integer DEFAULT 500)
 RETURNS integer
@@ -173,7 +173,7 @@ REVOKE ALL ON FUNCTION public.requeue_archived_zone_bandwidth_jobs(integer) FROM
 GRANT EXECUTE ON FUNCTION public.requeue_archived_zone_bandwidth_jobs(integer) TO service_role;
 
 COMMENT ON FUNCTION public.requeue_archived_zone_bandwidth_jobs(integer) IS
-'Re-queues cron_bandwidth_zone messages from the archive with one-minute stagger. Idempotent: skips payloads already in the queue. docs/files-bandwidth.md';
+'Re-queues cron_bandwidth_zone messages from the archive with one-minute stagger. Idempotent: skips payloads already in the queue. Called automatically from enqueue_zone_bandwidth_jobs. docs/files-bandwidth.md';
 
 -- ---------------------------------------------------------------------------
 -- 4. Ten apps per message so two parallel zones stay inside the 15s queue timeout.
@@ -190,6 +190,7 @@ AS $$
 DECLARE
   c_apps_per_message CONSTANT integer := 10;
   c_messages_per_minute CONSTANT integer := 10;
+  c_archived_requeue_per_run CONSTANT integer := 10;
   c_retention_days CONSTANT integer := 90;
   v_now timestamp without time zone := pg_catalog.timezone('UTC', pg_catalog.now());
   v_today date := (pg_catalog.timezone('UTC', pg_catalog.now()))::date;
@@ -198,7 +199,10 @@ DECLARE
   v_skip_queued boolean := p_from IS NULL AND p_to IS NULL;
   v_slot record;
   v_sent integer := 0;
+  v_requeued integer := 0;
 BEGIN
+  v_requeued := public.requeue_archived_zone_bandwidth_jobs(c_archived_requeue_per_run);
+
   IF v_skip_queued THEN
     v_to := v_today + 1;
     v_from := CASE WHEN EXTRACT(HOUR FROM v_now) < 3 THEN v_today - 1 ELSE v_today END;
@@ -210,7 +214,7 @@ BEGIN
   END IF;
 
   IF v_from >= v_to THEN
-    RETURN 0;
+    RETURN v_requeued;
   END IF;
 
   FOR v_slot IN
@@ -282,6 +286,9 @@ BEGIN
     v_sent := v_sent + pg_catalog.cardinality(v_slot.messages);
   END LOOP;
 
-  RETURN v_sent;
+  RETURN v_sent + v_requeued;
 END;
 $$;
+
+COMMENT ON FUNCTION public.enqueue_zone_bandwidth_jobs(date, date) IS
+'Queues cron_bandwidth_zone jobs (one per UTC day and 10 apps). Each run re-queues up to 10 archived jobs first (idempotent, one-minute stagger). No arguments: today, plus yesterday during hours 0-2 UTC. With [p_from, p_to): history backfill, clipped to the last 90 days. Returns messages sent plus archived rows re-queued. docs/files-bandwidth.md.';

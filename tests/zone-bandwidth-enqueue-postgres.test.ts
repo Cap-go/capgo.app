@@ -242,6 +242,27 @@ describe('enqueue_zone_bandwidth_jobs', () => {
     })
   })
 
+  it('requeues archived jobs automatically from enqueue_zone_bandwidth_jobs', async () => {
+    await withTransaction(async (client) => {
+      const message = JSON.stringify(jobMessage)
+      const sent = await client.query<{ msg_id: string }>(`SELECT pgmq.send('cron_bandwidth_zone', $1::jsonb, 0)::text AS msg_id`, [message])
+      const msgId = Number(sent.rows[0]!.msg_id)
+      await client.query(`SELECT pgmq.archive('cron_bandwidth_zone', $1::bigint)`, [msgId])
+      const emptyDay = '2099-01-01'
+      expect(Number((await client.query<{ sent: number }>(
+        `SELECT public.enqueue_zone_bandwidth_jobs($1::date, $1::date) AS sent`,
+        [emptyDay],
+      )).rows[0]!.sent)).toBe(1)
+      expect(Number((await client.query<{ count: string }>(`SELECT count(*)::text AS count FROM pgmq.q_cron_bandwidth_zone`)).rows[0]!.count)).toBe(1)
+      expect(Number((await client.query<{ count: string }>(`SELECT count(*)::text AS count FROM pgmq.a_cron_bandwidth_zone`)).rows[0]!.count)).toBe(0)
+      expect(Number((await client.query<{ sent: number }>(
+        `SELECT public.enqueue_zone_bandwidth_jobs($1::date, $1::date) AS sent`,
+        [emptyDay],
+      )).rows[0]!.sent)).toBe(0)
+      expect(Number((await client.query<{ count: string }>(`SELECT count(*)::text AS count FROM pgmq.q_cron_bandwidth_zone`)).rows[0]!.count)).toBe(1)
+    })
+  })
+
   it('registers the hourly producer and the queue processor', async () => {
     const client = await (await getPostgresClient()).connect()
     try {
