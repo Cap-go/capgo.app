@@ -30,7 +30,7 @@ import { FILES_ROUTE_ZONE_NAMES, PLUGIN_ROUTE_HOSTS, PLUGIN_ROUTE_ZONE_NAMES } f
 import { updatesCacheTagForScope } from '../plugin_runtime/utils/updatesCacheTag.ts'
 import { BRES, middlewareAPISecret, quickError } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
-import { closeClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { PREWARM_AFTER_PURGE_DELAY_MS, pluginStatePrewarmTargets, schedulePluginStatePrewarm } from '../utils/pluginStatePrewarm.ts'
 import { backgroundTask, getEnv, isValidAppId } from '../utils/utils.ts'
 
@@ -313,10 +313,12 @@ export async function enqueueUpdatesEdgeCachePurge(c: Context, appId: string, sc
   let pg: Awaited<ReturnType<typeof getPgClient>> | null = null
   try {
     pg = await getPgClient(c)
-    await pg.query(
+    const client = pg
+    // Writes a pending purge: a cached bare SELECT would silently drop it.
+    await withPgTransaction(client, tx => tx.query(
       'SELECT public.notify_updates_edge_cache_purge($1::text[], $2::text)',
       [[appId], scope],
-    )
+    ))
     return true
   }
   catch (error) {
@@ -340,7 +342,12 @@ export async function nudgeUpdatesCachePurgeDrain(c: Context) {
         ? [args.p_limit]
         : [args.p_lease_token, args.p_success, args.p_retry_after_seconds]
       try {
-        const result = await client.query<{ result: unknown }>(PURGE_RPC_SQL[fn], values)
+        // Claims and acks write (leases, throttle, requeues). A bare SELECT of
+        // a custom function can be answered from Hyperdrive's query cache
+        // without running it: many drains then replayed one cached claim and
+        // purged the same apps, and failed acks never reached the database.
+        // A transaction always reaches the database.
+        const result = await withPgTransaction(client, tx => tx.query<{ result: unknown }>(PURGE_RPC_SQL[fn], values))
         return { data: result.rows[0]?.result ?? null, error: null }
       }
       catch (error) {
