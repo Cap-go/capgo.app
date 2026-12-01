@@ -1983,44 +1983,6 @@ export const MCP_OUTPUT_SCHEMAS = {
     }),
     'Credential configuration metadata; signing secrets are never returned.',
   ),
-  capgo_prepare_build_credentials_upload: api(
-    z.object({
-      app_id: z
-        .string()
-        .describe(
-          'Capacitor identity of the app owning this record; use as appId in subsequent tools.',
-        ),
-      platform: z
-        .enum(['ios', 'android'])
-        .describe('Native platform associated with this resource.'),
-      mode: z
-        .enum(['replace', 'merge'])
-        .describe(
-          'Whether the credential upload replaces stored keys or merges supplied keys.',
-        ),
-      method: z
-        .literal('PUT')
-        .describe('HTTP method to use when uploading to the signed URL.'),
-      upload_url: z
-        .string()
-        .describe(
-          'Short-lived signed upload location; use locally and never expose the URL or its token publicly.',
-        ),
-      content_type: z
-        .literal('application/json')
-        .describe('Content-Type header required for the credential upload.'),
-      max_bytes: z.number().describe('Upload size limit in bytes.'),
-      expires_at: z
-        .string()
-        .describe(
-          'Time after which this signed URL or upload session is no longer valid, as an ISO timestamp.',
-        ),
-      curl: text(
-        'Upload command containing a short-lived signed URL; never share it.',
-      ),
-    }),
-    'Upload credentials from a local file without placing secrets in chat.',
-  ),
   capgo_delete_build_credentials: api(
     ack.extend({
       app_id: z

@@ -326,17 +326,6 @@ const payloads = {
       },
     ],
   },
-  capgo_prepare_build_credentials_upload: {
-    app_id: appId,
-    platform: 'ios',
-    mode: 'replace',
-    method: 'PUT',
-    upload_url: signed.upload_url,
-    content_type: 'application/json',
-    max_bytes: 10000,
-    expires_at: stamp,
-    curl: 'example-upload-command',
-  },
   capgo_delete_build_credentials: {
     ...ack,
     app_id: appId,

@@ -118,9 +118,7 @@ Code: `supabase/functions/_backend/mcp/` (transport, protocol, tools and OAuth) 
 
 ### Signing credentials
 
-`capgo_prepare_build_credentials_upload` accepts only an app ID, platform and optional mode. Confirm these choices with the user before calling it. It requires `app.update_settings` and returns a single-use signed upload URL valid for 10 minutes. Preparing the URL does not read a local file or change stored credential values.
-
-The separate upload sends a user-prepared JSON file directly to Capgo, where credentials are encrypted at rest. `replace` is the default and removes stored keys absent from the uploaded file; `merge` preserves those keys. Permissions are checked again when the file is uploaded. Keep signing secrets out of chat and MCP arguments, keep the signed URL private, and leave local files under the user's control. If the client cannot transfer a local file, the user can run `npx @capgo/cli@latest build credentials push` from their project. Preparing or reading MCP metadata does not enable credential collection.
+The hosted MCP does not upload signing credentials. The user stores them from their project with `npx @capgo/cli@latest build credentials push <appId> --platform <ios|android>`. The default `--mode replace` removes stored keys absent from the local set; use `--mode merge` to keep them when pushing only some keys. `capgo_get_build_credentials` reports which platforms are configured, never the secrets, and `capgo_delete_build_credentials` removes them after confirmation. Keep signing secrets out of chat and MCP arguments.
 
 ## ChatGPT / Codex plugin
 
