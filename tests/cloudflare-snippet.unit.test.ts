@@ -920,8 +920,8 @@ describe('cloudflare snippet invalid native versions', () => {
     expect(first.headers.get('X-Capgo-Edge-Invalid')).toBeNull()
     expect(await first.json()).toEqual(SEMVER_ERROR)
     expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(5)
-    const stored = [...cache.store.entries()].find(([key]) => key.includes('/invalid/'))!
-    expect(stored[0]).toContain(`/edge-v4/com.edge.app/updates/POST/invalid/${encodeURIComponent(INVALID)}`)
+    const stored = [...cache.store.entries()].find(([key]) => key.includes('/:invalid/'))!
+    expect(stored[0]).toContain(`/edge-v4/com.edge.app/updates/POST/:invalid/${encodeURIComponent(INVALID)}`)
     expect(stored[1].headers.get('Cache-Tag')).toBe(TAGS)
     expect(stored[1].headers.get('Cache-Control')).toBe('public, max-age=3600')
 
@@ -977,7 +977,36 @@ describe('cloudflare snippet invalid native versions', () => {
       await snippet.fetch(buildRequest(path, body))
     }
     expect(fetchMock).toHaveBeenCalledTimes(6)
-    expect([...cache.store.keys()].some(key => key.includes('/invalid/'))).toBe(false)
+    expect([...cache.store.keys()].some(key => key.includes('/:invalid/'))).toBe(false)
+  })
+
+  it('keeps the native version key apart from platform and channel keys, and browser callers on the worker', async () => {
+    const fetchMock = semverError()
+    installFetch(fetchMock)
+    await snippet.fetch(buildRequest('/updates', invalidBody({ version_build: 'x' })))
+    // A platform/channel pair spelling the same path never reads the stored 400.
+    const crafted = vi.fn(async () => noNewWithFill())
+    installFetch(crafted)
+    const answer = await snippet.fetch(buildRequest('/updates', updatesBody({ platform: 'invalid', defaultChannel: 'x' })))
+    expect(answer.status).toBe(200)
+    expect(crafted).toHaveBeenCalledTimes(1)
+    // Origin: the worker's CORS answer, never the stored one.
+    await snippet.fetch(buildRequest('/updates', invalidBody({ version_build: 'x', device_id: OTHER_DEVICE_ID }), { Origin: 'https://example.com' }))
+    expect(crafted).toHaveBeenCalledTimes(2)
+  })
+
+  it('leaves versions it cannot key on to the worker', async () => {
+    const fetchMock = semverError()
+    installFetch(fetchMock)
+    for (const version_build of ['\ud800', 'a\udfff']) {
+      const response = await snippet.fetch(buildRequest('/updates', invalidBody({ version_build })))
+      expect(response.status).toBe(400)
+    }
+    // A lone surrogate in a keyed channel is no edge entry either.
+    const response = await snippet.fetch(buildRequest('/updates', updatesBody({ defaultChannel: '\ud800' })))
+    expect(response.status).toBe(400)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(cache.put).not.toHaveBeenCalled()
   })
 
   it('never stores a 400 seen after a worker failure', async () => {
@@ -991,7 +1020,7 @@ describe('cloudflare snippet invalid native versions', () => {
     const response = await snippet.fetch(buildRequest('/updates', invalidBody()))
     expect(response.status).toBe(400)
     expect(subrequests(cache, failing)).toBeLessThanOrEqual(5)
-    expect([...cache.store.keys()].some(key => key.includes('/invalid/'))).toBe(false)
+    expect([...cache.store.keys()].some(key => key.includes('/:invalid/'))).toBe(false)
     failPrimary = false
   })
 })

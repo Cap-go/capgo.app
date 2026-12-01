@@ -778,14 +778,23 @@ function isAnswerableStatsVersionBuild(versionBuild) {
  * /updates with a native version the parser may refuse: the edge key variant
  * of the worker's semver_error answer for that version, else null. Only that
  * 400 is ever stored there, so a version the worker accepts still reaches it.
+ * The `:` prefix never starts a platform/channel variant (always encoded).
+ * Browser callers (Origin) keep the worker's CORS answer.
  */
-function invalidVersionVariant(url, method, body) {
-  if (method !== 'POST' || url.pathname !== '/updates' || !isPlainObject(body) || typeof body.device_id !== 'string' || !body.device_id)
+function invalidVersionVariant(request, url, body) {
+  if (!EDGE_ANSWERS_ENABLED || request.method !== 'POST' || url.pathname !== '/updates' || request.headers.has('Origin')
+    || !isPlainObject(body) || typeof body.device_id !== 'string' || !body.device_id)
     return null
   const version = body.version_build
   if (typeof version !== 'string' || !version || version.length > MAX_SEMVER_LENGTH || isParsableVersionBuild(version))
     return null
-  return `invalid/${encodeURIComponent(version)}`
+  try {
+    return `:invalid/${encodeURIComponent(version)}`
+  }
+  catch {
+    // A lone surrogate: no key, the worker answers.
+    return null
+  }
 }
 
 function isSemver(version) {
@@ -1085,9 +1094,15 @@ export default {
       endpoint = getEndpointName(url.pathname)
       body = parseJsonBody(requestBody)
       appId = extractAppIdFromRequest(request, url, body)
-      invalidVariant = endpoint === 'updates' && typeof appId === 'string' ? invalidVersionVariant(url, method, body) : null
-      const variant = appId ? invalidVariant ?? getEdgeVariant(endpoint, method, body) : null
-      edgeKey = variant === null ? null : getEdgeCacheKey(hostname, appId, endpoint, method, variant)
+      invalidVariant = endpoint === 'updates' && typeof appId === 'string' ? invalidVersionVariant(request, url, body) : null
+      try {
+        const variant = appId ? invalidVariant ?? getEdgeVariant(endpoint, method, body) : null
+        edgeKey = variant === null ? null : getEdgeCacheKey(hostname, appId, endpoint, method, variant)
+      }
+      catch {
+        // A lone surrogate in a keyed field cannot be encoded: no edge entry.
+        edgeKey = null
+      }
 
       if (edgeKey) {
         // null: the lookup failed, which must not read as nothing learned.

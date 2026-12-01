@@ -346,11 +346,6 @@ export function isStaleSnippetEdgeReplay(c: Context, nowMs = Date.now()) {
 }
 
 /**
- * The update enumeration guard lives in the worker's cache. Tell the snippet
- * when an IP is limited, so it stops answering that IP (an up-to-date answer
- * would confirm a guessed bundle name).
- */
-/**
  * The /updates `semver_error` 400 depends on the native version alone, so the
  * snippet repeats it to the app's devices that send the same version. Not
  * for LIMITED_APPS apps: their throttle answers before the parser.
@@ -363,6 +358,11 @@ export function setSnippetInvalidVersionHint(c: Context, appId: unknown, error: 
   c.header(SNIPPET_EDGE_INVALID_HEADER, encodeURIComponent(JSON.stringify(hint)))
 }
 
+/**
+ * The update enumeration guard lives in the worker's cache. Tell the snippet
+ * when an IP is limited, so it stops answering that IP (an up-to-date answer
+ * would confirm a guessed bundle name).
+ */
 export function setSnippetIpLimitHeader(c: Context, resetAtMs: number) {
   if (getSnippetEdgeReplay(c) || getSnippetEdgeAnswerBps(c) <= 0)
     return
