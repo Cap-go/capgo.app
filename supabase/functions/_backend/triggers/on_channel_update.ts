@@ -24,7 +24,6 @@ import {
   decideAutoResolves,
   decideCompatibilityEvents,
   findExposedBaselines,
-  raisedCompatibilityEvents,
 } from './compatibility_events.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
@@ -321,12 +320,6 @@ async function persistCompatibilityEvents(
     const strategyChanged = !!oldRecord && oldRecord.version === record.version && oldRecord.disable_auto_update !== record.disable_auto_update
     const sameChannelChange = (versionChanged || strategyChanged) && defaultPlatforms.some(stillDefault)
     const defaultSwitch = defaultPlatforms.some(platform => !stillDefault(platform) && previousDefaultChannelByPlatform[platform])
-    const raisesAgainst = (platform: CompatibilityPlatform, bundle: CompatibilityBundle | null) => raisedCompatibilityEvents(decideCompatibilityEvents({
-      newChannel: record,
-      currentBundle,
-      previousDefaults: [{ platform, source: 'default_channel_version_changed', bundle }],
-      changeOccurredAt,
-    })).length > 0
 
     // Load every bundle the comparisons below need up front, in parallel.
     const [previousBundle, gatedBaselines, demotedBundles] = await Promise.all([
@@ -347,9 +340,7 @@ async function persistCompatibilityEvents(
         if (versionChanged) {
           previousDefaults.push({ platform, source: 'default_channel_version_changed', bundle: previousBundle })
           // The previous bundle can hide a break the strategy kept off older
-          // store builds; recheck those when the previous bundle raises nothing.
-          if (raisesAgainst(platform, previousBundle))
-            return
+          // store builds: recheck those too, even when it raises its own.
         }
         // Same bundle, new update strategy: a break the old strategy kept off
         // older store builds may now reach them.
@@ -378,8 +369,6 @@ async function persistCompatibilityEvents(
       previousDefaults.push({ platform, source: 'default_channel_changed', bundle: demotedBundle })
       // The demoted bundle can hide a break its channel's strategy kept off
       // older store builds: those users now follow this channel.
-      if (raisesAgainst(platform, demotedBundle))
-        return
       for (const exposed of findExposedBaselines({
         newChannel: record,
         currentBundle,

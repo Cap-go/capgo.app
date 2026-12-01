@@ -331,6 +331,29 @@ describe('on_channel_update compatibility events (integration)', () => {
       }
     })
 
+    it('rechecks gated baselines even when the previous bundle raises its own event', async () => {
+      const core = { name: '@capacitor/core', version: '6.0.0' }
+      const camera = { name: '@capacitor/camera', version: '6.0.0' }
+      const geo = { name: '@capacitor/geolocation', version: '6.0.0' }
+      appVersions[100] = { id: 100, name: '1.0.0', native_packages: [core] }
+      appVersions[200] = { id: 200, name: '2.0.0', native_packages: [core, camera] }
+      appVersions[300] = { id: 300, name: '3.0.0', native_packages: [core, camera, geo] }
+      try {
+        await post(updatePayload(channelRecord({ version: 200, disable_auto_update: 'major' }), channelRecord({ version: 100, disable_auto_update: 'major' })))
+        // New bundle and looser strategy at once: raises against 2.0.0 and the gated 1.0.0.
+        await post(updatePayload(
+          channelRecord({ version: 300, disable_auto_update: 'none', updated_at: 't2' }),
+          channelRecord({ version: 200, disable_auto_update: 'major' }),
+        ))
+        expect(open().map(e => e.previous_version_id).sort()).toEqual([100, 200])
+      }
+      finally {
+        delete appVersions[100]
+        delete appVersions[200]
+        delete appVersions[300]
+      }
+    })
+
     it('does not recheck store builds that already received the previous bundle', async () => {
       // No strategy: 6.0.0 builds got 7.0.0 (raised then). 7.0.1 matches 7.0.0.
       appVersions[710] = { id: 710, name: '7.0.1', native_packages: PKG_V7 }
