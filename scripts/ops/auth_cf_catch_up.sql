@@ -13,7 +13,7 @@
 --     tokens, so people who signed in or refreshed meanwhile stay signed in.
 -- Each run covers rows created up to its own start; later ones are left for
 -- the next run. Older rows missing here were deleted here on purpose and are
--- not re-added. Passwords changed there more recently than here are copied.
+-- not re-added. Passwords changed there and not here are copied.
 -- It also ends here what hosted Auth ended since the copy: sessions copied by
 -- the migration that no longer exist there (sign-outs), and refresh tokens it
 -- revoked. It never re-enables or changes anything else.
@@ -90,15 +90,19 @@ BEGIN
     RAISE NOTICE 'auth_cf.%: % added', v_table, v_count;
   END LOOP;
 
-  -- A password changed on hosted Auth after the copy, and not changed here
-  -- since, replaces the copied one (else the old password would keep working).
-  UPDATE auth_cf.users AS c SET encrypted_password = a.encrypted_password, updated_at = a.updated_at
-  FROM auth.users AS a
-  WHERE a.id = c.id
-    AND a.updated_at > v_since AND a.updated_at > c.updated_at
-    AND a.encrypted_password IS DISTINCT FROM c.encrypted_password;
-  GET DIAGNOSTICS v_count = ROW_COUNT;
-  RAISE NOTICE 'auth_cf.users: % passwords updated (changed on hosted Auth)', v_count;
+  -- A password changed on hosted Auth after the copy replaces the copied one
+  -- (else the old password would keep working), unless it was changed here
+  -- too. The migration kept the copied hashes for this; the first run drops them.
+  IF to_regclass('private.auth_cf_copied_passwords') IS NOT NULL THEN
+    UPDATE auth_cf.users AS c SET encrypted_password = a.encrypted_password
+    FROM auth.users AS a, private.auth_cf_copied_passwords AS p
+    WHERE a.id = c.id AND p.id = c.id
+      AND c.encrypted_password IS NOT DISTINCT FROM p.encrypted_password
+      AND a.encrypted_password IS DISTINCT FROM p.encrypted_password;
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    RAISE NOTICE 'auth_cf.users: % passwords updated (changed on hosted Auth)', v_count;
+    DROP TABLE private.auth_cf_copied_passwords;
+  END IF;
 
   -- Sessions older than the copy only come from the migration (our GoTrue had
   -- none to keep): gone on hosted Auth means signed out there. Their refresh

@@ -65,6 +65,12 @@ BEGIN
     EXECUTE format('INSERT INTO auth_cf.%I (%s) SELECT %s FROM auth.%I AS s', v_table, v_columns, v_values, v_table);
   END LOOP;
 
+  -- Password hashes as copied, so the catch-up can tell a password changed on
+  -- hosted Auth in between from one changed here. The catch-up drops it.
+  CREATE TABLE private.auth_cf_copied_passwords AS SELECT id, encrypted_password FROM auth_cf.users;
+  ALTER TABLE private.auth_cf_copied_passwords ADD PRIMARY KEY (id);
+  REVOKE ALL ON private.auth_cf_copied_passwords FROM PUBLIC;
+
   -- refresh_tokens.id comes from a sequence: move it past the copied ids, or
   -- our GoTrue's next refresh token would collide with one of them.
   PERFORM setval(pg_get_serial_sequence('auth_cf.refresh_tokens', 'id'), (SELECT coalesce(max(id), 0) + 1 FROM auth_cf.refresh_tokens), false);
