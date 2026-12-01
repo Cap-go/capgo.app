@@ -80,7 +80,7 @@ async function routeQuery(sql: string, params: any[], ctx: { appVersionsById: ty
     return []
   }
 
-  if (sql.includes('FROM public.app_versions')) {
+  if (sql.includes('FROM public.app_versions') && !sql.startsWith('INSERT')) {
     const row = ctx.appVersionsById[params[0]]
     return row ? [row] : []
   }
@@ -91,10 +91,16 @@ async function routeQuery(sql: string, params: any[], ctx: { appVersionsById: ty
       const row = { org_id, app_id, source, platform, channel_id, channel_name, current_version_id, current_version_name, previous_version_id, previous_version_name, offenders: JSON.parse(offenders), change_occurred_at, previous_native_packages: JSON.parse(previous_native_packages) }
       const k = dedupKey(row)
       const existing = ctx.events.find(e => dedupKey(e) === k)
-      // Strategy-gated rows are stored resolved, ON CONFLICT DO NOTHING.
+      // Strategy-gated rows are stored resolved (open if a version_number
+      // bundle's minimum changed since the decision), ON CONFLICT DO NOTHING.
       if (sql.includes(`'strategy_gated'`)) {
-        if (!existing)
-          ctx.events.push({ id: ctx.events.length + 1, ...row, resolved_at: 'now', resolved_by: null, resolution_kind: 'strategy_gated', resolution_note: params[13] })
+        const [, , , , , , , , , , , , , note, checksMin, gatedMin] = params
+        const stillGated = !checksMin || (ctx.appVersionsById[current_version_id]?.min_update_version ?? null) === gatedMin
+        if (!existing) {
+          ctx.events.push(stillGated
+            ? { id: ctx.events.length + 1, ...row, resolved_at: 'now', resolved_by: null, resolution_kind: 'strategy_gated', resolution_note: note }
+            : { id: ctx.events.length + 1, ...row, resolved_at: null, resolved_by: null, resolution_kind: null, resolution_note: null })
+        }
         return []
       }
       if (existing) {
@@ -515,6 +521,26 @@ describe('on_channel_update compatibility events (integration)', () => {
       await post(updatePayload(channelRecord({ version: 700 }), channelRecord({ version: 600 })))
       expect(open()).toHaveLength(1)
       expect(open()[0]).toMatchObject({ current_version_id: 700, previous_version_id: 600 })
+    })
+
+    it('stores a version_number gated event open when the minimum drops during the pass', async () => {
+      appVersions[700] = { ...appVersions[700], min_update_version: '7.0.0' }
+      const route = pgQuery.getMockImplementation()!
+      pgQuery.mockImplementation(async (sql: string, params: any[] = []) => {
+        // A concurrent bundle edit lowers the minimum after the decision, before the insert.
+        if (sql.includes(`'strategy_gated'`) && sql.startsWith('INSERT'))
+          appVersions[700] = { ...appVersions[700], min_update_version: '6.0.0' }
+        return route(sql, params)
+      })
+      try {
+        await post(updatePayload(channelRecord({ version: 700, disable_auto_update: 'version_number' }), channelRecord({ version: 600, disable_auto_update: 'version_number' })))
+        expect(gated()).toHaveLength(0)
+        expect(open()).toHaveLength(1)
+        expect(open()[0]).toMatchObject({ current_version_id: 700, previous_version_id: 600 })
+      }
+      finally {
+        appVersions[700] = { id: 700, name: '7.0.0', native_packages: PKG_V7 }
+      }
     })
 
     it('does not recheck store builds that already received the previous bundle', async () => {

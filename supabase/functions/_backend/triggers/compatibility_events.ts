@@ -94,6 +94,12 @@ export interface CompatibilityEventInsert {
    * (`strategy_gated`) so a later change can recheck its baseline.
    */
   strategy_gated?: boolean
+  /**
+   * `version_number` channels: the bundle's `min_update_version` the gating
+   * decision used. The insert keeps the row resolved only while the bundle
+   * still has it, so a concurrent lower minimum stores the event open.
+   */
+  gated_min_update_version?: string | null
 }
 
 /**
@@ -230,6 +236,7 @@ export function decideCompatibilityEvents(input: DecideCompatibilityEventsInput)
       offenders: summary.offenders,
       change_occurred_at: changeOccurredAt,
       ...(strategyGated && { strategy_gated: true }),
+      ...(strategyGated && newChannel.disable_auto_update === 'version_number' && { gated_min_update_version: currentBundle.minUpdateVersion ?? null }),
     })
   }
 

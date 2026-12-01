@@ -532,15 +532,28 @@ function upsertCompatibilityEvent(pg: PgClient, event: CompatibilityEventInsert)
   // Expected change: stored already resolved, only kept as a baseline a later
   // change can recheck. A redelivery leaves the stored row untouched.
   if (event.strategy_gated) {
+    // On a version_number channel the verdict rests on the bundle's minimum.
+    // Store it resolved only if the bundle still has the minimum the decision
+    // read: a lower minimum written concurrently (whose recheck could not see
+    // this row yet) leaves the event open instead, so it still warns.
+    const checksMin = event.gated_min_update_version !== undefined
     return pg.query(
       `INSERT INTO public.compatibility_events (
         org_id, app_id, source, platform, channel_id, channel_name, current_version_id, current_version_name,
         previous_version_id, previous_version_name, offenders, change_occurred_at, previous_native_packages,
         resolved_at, resolution_kind, resolution_note
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13::jsonb, now(), 'strategy_gated', $14)
+      SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13::jsonb,
+        CASE WHEN still_gated THEN now() END,
+        CASE WHEN still_gated THEN 'strategy_gated' END,
+        CASE WHEN still_gated THEN $14 END
+      FROM (
+        SELECT NOT $15::boolean
+          OR (SELECT av.min_update_version FROM public.app_versions av WHERE av.id = $7) IS NOT DISTINCT FROM $16::text
+          AS still_gated
+      ) decision
       ON CONFLICT (${COMPATIBILITY_DEDUP_CONFLICT}) DO NOTHING`,
-      [...params, `Expected: the update strategy keeps ${event.current_version_name} away from store builds made for ${event.previous_version_name}.`],
+      [...params, `Expected: the update strategy keeps ${event.current_version_name} away from store builds made for ${event.previous_version_name}.`, checksMin, event.gated_min_update_version ?? null],
     )
   }
   return pg.query(
