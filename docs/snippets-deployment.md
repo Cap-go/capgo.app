@@ -1,6 +1,6 @@
 # Cloudflare Snippets deployment
 
-All three production snippets on `capgo.app` are managed by the catalog in
+All four production snippets on `capgo.app` are managed by the catalog in
 `scripts/snippet/catalog.ts`:
 
 | Snippet | Source |
@@ -8,6 +8,7 @@ All three production snippets on `capgo.app` are managed by the catalog in
 | `plugin_load_balancer` | `cloudflare_workers/snippet/index.js` |
 | `legacy_cli_manifest_warning` | `cloudflare_workers/legacy_cli_manifest_warning/index.js` |
 | `inbox_message` | `cloudflare_workers/inbox_message/index.js` |
+| `files_edge_cache` | `cloudflare_workers/files_edge_cache/index.js` |
 
 The two existing compatibility snippet sources match the deployed behavior. The
 load balancer builds from the existing readable source, including the cache
@@ -34,6 +35,48 @@ token needs **Zone → Snippets → Edit** for `capgo.app`. Snippet deployment n
 no production database inventory or Supabase credential. No new secret or
 third-party deployment action is required. Builds use Bun without installing
 project dependencies.
+
+## New snippets
+
+A catalog snippet that declares a `rule` may be new: the release uploads it,
+then creates its routing rule **disabled** (also on a rerun, when an earlier
+attempt uploaded the snippet but failed before writing its rule). Enable it in the dashboard (or with
+the snippet rules API) once it is live; later releases keep `enabled` as it is
+live and only set the rule's name and expression. A new snippet without a
+catalog rule, or a live snippet missing from the catalog, still stops the
+deployment before any write.
+
+## Files edge cache
+
+`files_edge_cache` answers device bundle file reads (`GET
+/files/read/attachments/...` and `/private/files/read/attachments/...` on
+`files.capgo.app`, `api.capgo.app` and the regional `plugin.<region>.capgo.app`
+hosts) from the data center's cache, so a repeated read skips the files worker
+invocation. Each file is stored once per data center, keyed by path and
+checksum `key` without `device_id` or `sg`.
+
+- Only the files worker decides what is shared: when the snippet asks
+  (`x-capgo-files-snippet: 1`), the worker adds `x-capgo-files-fill` (TTL, one
+  day) and `x-capgo-files-fill-tags` to a plain full `GET` 200 of an app-scoped
+  file of at most 1 MiB with a known length, for requests without an `Origin`
+  header (native downloads; browser reads keep their per-origin CORS answer)
+  (`supabase/functions/_backend/files/files_edge_fill.ts`). Range reads, CLI
+  checks, `nocache`, `HEAD`, uploads and files above 1 MiB stream from the
+  worker as before.
+- While the serving-region gate is enabled (`servingRegionReaderEpoch`), the
+  worker marks nothing: every read reaches the ingress. Before enabling it,
+  purge the `capgo-files-v1` tag so no earlier copy outlives the switch.
+- The snippet calls the worker at most once per request: a fill is a tee of
+  that answer (stored while the device receives it), so a failed store still
+  returns the worker's answer. That is why fills are capped at 1 MiB, under
+  the snippet's 2 MB memory.
+- Deleting a bundle queues a `files` scope purge of `capgo-files-v1-<app>`
+  through `updates_cache_purge_pending`, so copies of that app are dropped in
+  every data center. The one-day TTL bounds anything else.
+- Bandwidth is still counted: the zone Logpush job sees every eyeball request,
+  whatever answers it (`docs/files-bandwidth-logpush.md`).
+- `plugin.capgo.app` stays on `plugin_load_balancer`; custom domains keep the
+  worker path.
 
 ## Custom-domain routing
 

@@ -157,6 +157,7 @@ export async function purgeUpdatesCacheTags(c: Context, tags: string[]): Promise
   const localPurgeUrl = getEnv(c, 'UPDATES_CACHE_LOCAL_PURGE_URL')
   const result: PurgeResult = { configured: Boolean(token || localPurgeUrl), calls: 0, failed: 0, retryAfterSeconds: 0 }
   const targets: { url: string, headers: Record<string, string>, cloudflare: boolean }[] = []
+  const rateLimitedTargets = new Set<string>()
 
   if (token) {
     const zoneIds = await resolvePurgeZoneIds(c, token)
@@ -173,6 +174,12 @@ export async function purgeUpdatesCacheTags(c: Context, tags: string[]): Promise
 
   for (const target of targets) {
     for (const tagChunk of chunk(tags, PURGE_TAGS_PER_CALL)) {
+      // A rate-limited zone stays limited for this batch: more calls only use
+      // up the purge quota. The whole batch is requeued at its Retry-After.
+      if (target.cloudflare && rateLimitedTargets.has(target.url)) {
+        result.failed++
+        continue
+      }
       result.calls++
       try {
         const response = await fetch(target.url, {
@@ -187,6 +194,8 @@ export async function purgeUpdatesCacheTags(c: Context, tags: string[]): Promise
         const body = await response.json().catch(() => null) as { success?: boolean } | null
         if (!response.ok || (target.cloudflare && body?.success !== true)) {
           result.failed++
+          if (response.status === 429)
+            rateLimitedTargets.add(target.url)
           result.retryAfterSeconds = Math.max(result.retryAfterSeconds, parseRetryAfterSeconds(response))
           cloudlogErr({ requestId: c.get('requestId'), message: 'updates cache purge failed', url: target.url, status: response.status, cfSuccess: body?.success, tags: tagChunk.length })
         }
@@ -279,7 +288,11 @@ export async function drainUpdatesCachePurge(
       // placement data center before devices hit it cold.
       schedulePluginStatePrewarm(c, apps.filter(row => row.scope === 'plugin_state').map(row => row.app_id))
     }
-    if (!claim.has_more)
+    // A failed batch is already requeued at its Retry-After. Claiming the next
+    // one would hit the same rate limit and keep the purge quota spent (prod:
+    // thousands of 429s a minute, so no purge got through); the cron tick and
+    // the next wakeup resume once the limit clears.
+    if (!ok || !claim.has_more)
       break
   }
   return { purgedApps, purgedAppIds }
@@ -291,7 +304,7 @@ const PURGE_RPC_SQL = {
 } as const
 
 /** Records a pending app-scope purge and wakes the shared drain (service_role SQL). */
-export async function enqueueUpdatesEdgeCachePurge(c: Context, appId: string, scope: 'app' | 'versions' | 'plugin_state' = 'app') {
+export async function enqueueUpdatesEdgeCachePurge(c: Context, appId: string, scope: 'app' | 'versions' | 'plugin_state' | 'files' = 'app') {
   let pg: Awaited<ReturnType<typeof getPgClient>> | null = null
   try {
     pg = await getPgClient(c)
