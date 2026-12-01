@@ -1,10 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { env } from 'node:process'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { fetchTestRequest, getAuthHeaders, getEndpointUrl, ORG_ID, USER_ID } from './test-utils.ts'
 
 // The hosted MCP server and its OAuth endpoints live on the Cloudflare API worker only.
-const USE_CLOUDFLARE = env.USE_CLOUDFLARE_WORKERS === 'true'
 const REDIRECT_URI = 'http://127.0.0.1:33418/callback'
 
 let jwtHeaders: Record<string, string>
@@ -75,11 +73,10 @@ async function mcp(token: string, body: unknown): Promise<Response> {
 }
 
 beforeAll(async () => {
-  if (USE_CLOUDFLARE)
-    jwtHeaders = await getAuthHeaders()
+  jwtHeaders = await getAuthHeaders()
 })
 
-describe.skipIf(!USE_CLOUDFLARE)('hosted MCP OAuth flow', () => {
+describe('hosted MCP OAuth flow', () => {
   it('logs a client in with OAuth 2.1 + PKCE and serves tools with the minted key', async () => {
     const clientId = await registerClient()
     const { verifier, challenge } = pkcePair()

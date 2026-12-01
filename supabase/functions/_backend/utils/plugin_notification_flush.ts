@@ -31,15 +31,9 @@ interface PluginNotificationTransferResult {
 }
 
 function getPluginNotificationTriggerUrl(c: Context) {
+  // Triggers run in the API worker only (no Supabase Edge Functions).
   const cfUrl = getEnv(c, 'CLOUDFLARE_FUNCTION_URL')
-  if (cfUrl)
-    return `${cfUrl}/triggers/plugin_notifications`
-
-  const supabaseUrl = getEnv(c, 'SUPABASE_URL')
-  if (supabaseUrl)
-    return `${supabaseUrl}/functions/v1/triggers/plugin_notifications`
-
-  return null
+  return cfUrl ? `${cfUrl}/triggers/plugin_notifications` : null
 }
 
 function getPluginNotificationThrottleTtlSeconds(c: Context, item: PluginNotificationQueueItem, lastSendAt: string) {

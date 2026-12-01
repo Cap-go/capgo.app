@@ -1073,13 +1073,16 @@ export async function recordSnippetUpToDate(c: Context, body: AppInfos, answer: 
         throw new Error('snippet edge replay owner lookup failed')
       return c.json(BRES)
     }
-    await backgroundTask(c, createStatsMau(c, body.device_id, body.app_id, owner.value.owner_org, body.platform, body.version_build))
+    // The app's collection opt-outs, as the worker applies them to a live answer.
+    const deviceDataCollection = parseDeviceDataCollection(owner.value.device_data_collection)
+    c.set('deviceDataCollection', deviceDataCollection)
+    await backgroundTask(c, createStatsMau(c, body.device_id, body.app_id, owner.value.owner_org, mauPlatformForCollection(body.platform, deviceDataCollection), mauVersionBuildForCollection(body.version_build, deviceDataCollection)))
     // `already_on_builtin` (v5 fill: the channel serves `builtin`, never an
     // up-to-date bundle name) writes the MAU only, like updateWithPG.
     if (answer.versionName === 'builtin')
       return c.json(BRES)
     const device = makeDevice(body, owner.value.allow_device_custom_id)
-    await sendStatsAndDevice(c, device, [{ action: 'noNew', versionName: answer.versionName }])
+    await sendStatsAndDevice(c, device, [{ action: 'noNew', versionName: answer.versionName }], false, deviceDataCollection)
     return c.json(BRES)
   }
   finally {
