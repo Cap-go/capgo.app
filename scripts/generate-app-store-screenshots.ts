@@ -48,10 +48,14 @@ interface CreativeAsset {
 }
 
 const repoRoot = process.cwd()
-const outputRoot = resolve(repoRoot, 'fastlane/screenshots/en-US')
-const androidOutputRoot = resolve(repoRoot, 'fastlane/metadata/android/en-US/images')
+const outputRoot = resolve(repoRoot, 'fastlane/store-assets/screenshots/en-US')
+const androidOutputRoot = resolve(repoRoot, 'fastlane/store-assets/metadata/android/en-US/images')
 const androidScreenshotDirs = ['phoneScreenshots', 'sevenInchScreenshots', 'tenInchScreenshots']
-const appStoreAssetsRoot = resolve(repoRoot, 'fastlane/app-store-assets')
+const appStoreAssetsRoot = resolve(repoRoot, 'fastlane/store-assets/app-store-assets')
+if (!existsSync(resolve(repoRoot, 'fastlane/store-assets/.git'))) {
+  console.error('fastlane/store-assets is not checked out. Run: git submodule update --init --depth 1 fastlane/store-assets')
+  process.exit(1)
+}
 const rawRoot = resolve(repoRoot, '.context/app-store-screenshots/raw')
 const composeRoot = resolve(repoRoot, '.context/app-store-screenshots/compose')
 const brandMarkPath = resolve(repoRoot, 'assets/brand/capgo-mark-white.svg')

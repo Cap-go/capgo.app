@@ -4,8 +4,8 @@ import { resolve } from 'node:path'
 import { expect, test } from '../support/commands'
 import { dismissSupportPrompt } from '../support/dismissSupportPrompt'
 
-const screenshotDir = resolve(process.cwd(), 'docs/pr-screenshots/in-app-billing')
-const backupScreenshotDir = resolve(process.cwd(), 'docs/pr-screenshots/backup-card')
+const screenshotDir = resolve(process.cwd(), '.context/pr-screenshots/in-app-billing')
+const backupScreenshotDir = resolve(process.cwd(), '.context/pr-screenshots/backup-card')
 
 // Stripe.js needs a real account, so the screenshots stub its iframes with a labelled placeholder.
 // Everything else on screen is real Capgo UI.

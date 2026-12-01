@@ -5,6 +5,7 @@ import { version as nodeVersion } from 'node:process'
 import { platform, version } from 'node:os'
 import { findInstallCommand, findPackageManagerRunner, findPackageManagerType } from '@capgo/find-package-manager'
 import { confirm, isCancel, log, select, spinner } from '@clack/prompts'
+import { canParse, lessThan, parse } from '@std/semver'
 import pack from '../../package.json'
 import type { IosSimulatorCompatibility } from '../run/ios-compatibility'
 import { trackEvent } from '../analytics/track'
@@ -12,6 +13,7 @@ import { getPlatformDirFromCapacitorConfig } from '../build/platform-paths'
 import { checkIosSimulatorCompatibility, formatIosSimulatorGuidance } from '../run/ios-compatibility'
 import { CliUserError } from '../shared/cli-user-error'
 import { canPromptInteractively, findProjectRoot, getAllPackagesDependencies, getAppId, getBundleVersion, getConfig, getPMAndCommand } from '../utils'
+import { detectIosDependencyManager, formatCocoaPodsReadOnlyWarning, usesCocoaPods } from '../utils/ios-dependency-manager'
 import { getLatestVersion } from '../utils/latest-version'
 
 export const OUTDATED_DEPENDENCIES_ERROR = 'Some dependencies are not up to date'
@@ -186,10 +188,23 @@ export function listOutdatedDependencies(
   for (const name of Object.keys(installed)) {
     const have = installed[name]
     const want = latest[name]
-    if (have && want && have !== want)
+    if (have && want && isOlderThanLatest(have, want))
       outdated.push({ name, installed: have, latest: want })
   }
   return outdated
+}
+
+/**
+ * Only a version behind the registry's latest is outdated. A newer one (a
+ * release built before npm approves its staged publish, a prerelease, a local
+ * build) is not. Unparseable versions keep the plain inequality check.
+ */
+function isOlderThanLatest(installed: string, latest: string): boolean {
+  if (installed === latest)
+    return false
+  if (!canParse(installed) || !canParse(latest))
+    return true
+  return lessThan(parse(installed), parse(latest))
 }
 
 export function partitionOutdatedDependencies(outdated: OutdatedDependency[]): {
@@ -393,6 +408,8 @@ export async function getInfoInternal(options: DoctorInfoOptions, silent = false
     throw new CliUserError(guidance)
   }
 
+  const iosDependencyManager = detectIosDependencyManager(projectDir, extConfig?.config)
+
   if (!silent) {
     log.info(` App Name: ${appName}`)
     log.info(` App ID: ${appId}`)
@@ -400,6 +417,10 @@ export async function getInfoInternal(options: DoctorInfoOptions, silent = false
     log.info(` Web Dir: ${webDir}`)
     log.info(` OS: ${platform()} ${version()}`)
     log.info(` Node: ${nodeVersion}`)
+    if (iosDependencyManager !== 'none')
+      log.info(` iOS dependency manager: ${iosDependencyManager === 'spm' ? 'Swift Package Manager' : iosDependencyManager === 'mixed' ? 'CocoaPods + Swift Package Manager' : 'CocoaPods'}`)
+    if (usesCocoaPods(iosDependencyManager))
+      log.warn(`\x1B[33m⚠️  ${formatCocoaPodsReadOnlyWarning(iosDependencyManager)}\x1B[0m`)
     log.info(' Installed Dependencies:')
   }
 
@@ -462,6 +483,8 @@ export async function getInfoInternal(options: DoctorInfoOptions, silent = false
     installedDependencies,
     latestDependencies,
     iosSimulatorCompatibility,
+    iosDependencyManager,
+    iosDependencyWarning: usesCocoaPods(iosDependencyManager) ? formatCocoaPodsReadOnlyWarning(iosDependencyManager) : undefined,
   }
 }
 

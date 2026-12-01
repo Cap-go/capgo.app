@@ -39,7 +39,7 @@ import { checkIndexPosition, searchInDirectory } from './check'
 import { summarizeUploadCompatibility } from './compatibility'
 import { isManifestUploadAutoEnabled, MANIFEST_UPLOAD_PROTOCOL_VERSION, manifestUploadFileHashFormat, requestManifestUpload } from './manifest-upload'
 import { ManifestPayloadCache } from './manifest-payload-cache'
-import { PartialUploadValidationError, prepareBundlePartialFiles, prepareManifestUploadEntries, uploadPartial } from './partial'
+import { generateDeltaManifest, PartialUploadValidationError, prepareManifestUploadEntries, uploadPartial } from './partial'
 import { clackUploadReporter, getUploadReporter, runWithUploadReporter } from './reporter'
 import { ManifestUploadAbandonError, resolveManifestUploadAbandonScope } from './upload-abandon-error'
 import { formatUploadChannels, getChannelsToAssignByChecksum, parseUploadChannels } from './upload-channels'
@@ -513,17 +513,8 @@ function shouldSendAppTooLargeEvent(options: OptionsUpload): boolean {
 }
 
 async function prepareBundleFile(path: string, options: OptionsUpload, apikey: string, orgId: string, appid: string, maxUploadLength: number, alertUploadSize: number, publicKeyFromConfig?: string) {
-  const { zipped, ivSessionKey, sessionKey, checksum, encryptionMethod, finalKeyData, keyId } = await prepareBundleArtifact(path, options, publicKeyFromConfig, {
-    onEncryptV2: () => sendEvent(apikey, {
-      channel: 'app',
-      event: 'App encryption v2',
-      org_id: orgId,
-      tracking_version: 2,
-      tags: {
-        'app-id': appid,
-      },
-    }, options.verbose),
-  })
+  // The encryption method is reported on `App Uploaded` instead of its own event.
+  const { zipped, ivSessionKey, sessionKey, checksum, encryptionMethod, finalKeyData, keyId } = await prepareBundleArtifact(path, options, publicKeyFromConfig)
   const mbSize = Math.floor((zipped?.byteLength ?? 0) / 1024 / 1024)
   const mbSizeMax = Math.floor(maxUploadLength / 1024 / 1024)
   if (zipped?.byteLength > maxUploadLength) {
@@ -590,7 +581,7 @@ async function uploadBundleToCapgoCloud(apikey: string, client: CapgoClientType,
     spinner.stop(`Dry run, bundle not uploaded\nBundle uploaded 💪 in 0 seconds`)
     if (options.verbose)
       log.info(`[Verbose] Dry upload mode - skipping actual upload`)
-    return
+    return { method: 'dry-run', seconds: 0 } as const
   }
 
   try {
@@ -754,36 +745,44 @@ async function uploadBundleToCapgoCloud(apikey: string, client: CapgoClientType,
     log.info(`  - Upload time: ${uploadTime} seconds`)
     log.info(`  - Upload method: ${isTus ? 'TUS (resumable)' : 'Standard HTTP PUT'}`)
     log.info(`  - Bundle size: ${Math.floor(zipped.byteLength / 1024)} KB`)
-    if (!isTus)
-      log.info(`[Verbose] Sending performance event...`)
   }
 
-  await sendUploadZipPerformanceEvent(apikey, orgId, appid, uploadTime, isTus, options.verbose)
-  if (options.verbose && !isTus)
-    log.info(`[Verbose] Performance event sent successfully`)
+  return { method: isTus ? 'tus' : 'http', seconds: Number(uploadTime) } as const
 }
 
-/** Sends the legacy zip upload performance event; skipped for TUS uploads. */
-export async function sendUploadZipPerformanceEvent(
-  apikey: string,
-  orgId: string,
-  appid: string,
-  uploadTime: string,
-  isTus: boolean,
-  verbose?: boolean,
-): Promise<void> {
-  if (isTus)
-    return
-  await sendEvent(apikey, {
-    channel: 'performance',
-    event: 'Upload zip performance',
-    org_id: orgId,
-    tracking_version: 2,
-    tags: {
-      'app-id': appid,
-      'time': uploadTime,
-    },
-  }, verbose)
+/** Upload details reported once on `App Uploaded` instead of one event per upload step. */
+export interface UploadTelemetry {
+  encryption: 'none' | 'v1' | 'v2'
+  uploadMethod?: 'tus' | 'http' | 's3' | 'external' | 'dry-run'
+  uploadSeconds?: number
+  deltaFiles?: number
+  deltaBrotliFiles?: number
+  deltaUploadSeconds?: number
+}
+
+/**
+ * Encryption reported on `App Uploaded`. External bundles skip local preparation,
+ * so an IV session key is the only sign that the caller encrypted them.
+ */
+export function uploadedEncryption(options: Pick<OptionsUpload, 'external' | 'ivSessionKey' | 'oldEncryption'>, preparedEncryption: UploadTelemetry['encryption']): UploadTelemetry['encryption'] {
+  if (!options.external)
+    return preparedEncryption
+  if (!options.ivSessionKey)
+    return 'none'
+  return options.oldEncryption ? 'v1' : 'v2'
+}
+
+/** Event properties (not person properties) describing how a bundle was uploaded. */
+export function appUploadedTelemetryTags(telemetry: UploadTelemetry): Record<string, string | number | boolean> {
+  const delta = telemetry.deltaFiles !== undefined
+  return {
+    encryption: telemetry.encryption,
+    upload_method: telemetry.uploadMethod ?? 'none',
+    ...(telemetry.uploadSeconds !== undefined ? { upload_seconds: telemetry.uploadSeconds } : {}),
+    delta,
+    ...(delta ? { delta_files: telemetry.deltaFiles ?? 0, delta_brotli_files: telemetry.deltaBrotliFiles ?? 0 } : {}),
+    ...(telemetry.deltaUploadSeconds !== undefined ? { delta_upload_seconds: telemetry.deltaUploadSeconds } : {}),
+  }
 }
 
 type LinkedChannelVersion = {
@@ -1431,6 +1430,7 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
 
   const defaultStorageProvider: Exclude<UploadBundleResult['storageProvider'], undefined> = options.external ? 'external' : 'r2-direct'
   let encryptionMethod: UploadBundleResult['encryptionMethod'] = 'none'
+  const uploadTelemetry: Omit<UploadTelemetry, 'encryption'> = {}
 
   await checkNotifyAppReady(options, path, interactive)
   if (options.verbose)
@@ -1754,7 +1754,7 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
   if (options.verbose && options.delta)
     log.info(`[Verbose] Preparing delta update manifest...`)
 
-  const manifest: manifestType = options.delta ? await prepareBundlePartialFiles(path, apikey, orgId, appid, options.encryptDelta ? encryptionMethod : 'none', finalKeyData, supportsHexChecksum) : []
+  const manifest: manifestType = options.delta ? await generateDeltaManifest(path, options.encryptDelta ? encryptionMethod : 'none', finalKeyData, supportsHexChecksum) : []
 
   const encryptionData = versionData.session_key && options.encryptDelta && sessionKey
     ? {
@@ -1906,6 +1906,7 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
       uploadFail(`Cannot upload bundle to S3 ${formatError(error)}`)
     }
 
+    uploadTelemetry.uploadMethod = 's3'
     if (options.verbose)
       log.info(`[Verbose] S3 upload complete, external URL: ${versionData.external_url}`)
   }
@@ -1913,7 +1914,9 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
     if (shouldUploadFullZip(options)) {
       if (options.verbose)
         log.info(`[Verbose] Starting full bundle upload to Capgo Cloud...`)
-      await uploadBundleToCapgoCloud(apikey, client, appid, bundle, orgId, zipped, options, options.tusChunkSize)
+      const zipUpload = await uploadBundleToCapgoCloud(apikey, client, appid, bundle, orgId, zipped, options, options.tusChunkSize)
+      uploadTelemetry.uploadMethod = zipUpload.method
+      uploadTelemetry.uploadSeconds = zipUpload.seconds
     }
     else if (options.verbose) {
       log.info(`[Verbose] Skipping full bundle upload (delta-only mode)`)
@@ -1945,6 +1948,7 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
           options,
           manifestUploadAuthorization,
           manifestPayloadCache,
+          uploadTelemetry,
         )
       }
 
@@ -2098,6 +2102,11 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
       'app-id': appid,
       'bundle': bundle,
     },
+    nonPersonTags: appUploadedTelemetryTags({
+      ...uploadTelemetry,
+      ...(options.external ? { uploadMethod: 'external' } : {}),
+      encryption: uploadedEncryption(options, encryptionMethod),
+    }),
   }, options.verbose)
 
   await sendEvent(apikey, {

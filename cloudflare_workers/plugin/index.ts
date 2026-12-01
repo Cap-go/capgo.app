@@ -1,6 +1,7 @@
-import { readServingPolicy, signServingIngress } from '../../supabase/functions/_backend/plugin_runtime/utils/servingPolicy.ts'
+import { readServingPolicy } from '../../supabase/functions/_backend/plugin_runtime/utils/servingPolicy.ts'
 import type { ExecutionContext, MessageBatch } from '@cloudflare/workers-types'
 import { timingSafeEqual } from 'hono/utils/buffer'
+import type { FilesBandwidthEnv } from '../../supabase/functions/_backend/plugin_runtime/utils/filesBandwidthReplay.ts'
 import type { SnippetEdgeStatsEnv } from '../../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 import { app as channel_self } from '../../supabase/functions/_backend/plugin_runtime/plugins/channel_self.ts'
 import { app as stats } from '../../supabase/functions/_backend/plugin_runtime/plugins/stats.ts'
@@ -9,6 +10,7 @@ import { app as cache_purge_local } from '../../supabase/functions/_backend/plug
 import { app as latency } from '../../supabase/functions/_backend/plugin_runtime/private/latency.ts'
 import { app as plugin_state_prewarm } from '../../supabase/functions/_backend/plugin_runtime/private/plugin_state_prewarm.ts'
 import { app as ok } from '../../supabase/functions/_backend/plugin_runtime/public/ok.ts'
+import { handleFilesBandwidthBatch, isFilesBandwidthQueue } from '../../supabase/functions/_backend/plugin_runtime/utils/filesBandwidthReplay.ts'
 import { BRES, createAllCatch, createHono, quickError, useCors } from '../../supabase/functions/_backend/plugin_runtime/utils/hono.ts'
 import { cloudlog } from '../../supabase/functions/_backend/plugin_runtime/utils/logging.ts'
 import { startPluginStateReadMetrics } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts'
@@ -77,15 +79,16 @@ app.use('*', async (c, next) => {
   })
 })
 
-// Public control metadata only; no app payload/replica/cache access.
+// Public control metadata only; no app payload/replica/cache access. The
+// console status check and the Deno runtime read the published document here;
+// plugin requests never call it (they enforce from their cached copy).
 app.get('/serving_policy/:appId', async (c) => {
   c.header('Cache-Control', 'no-store')
   if (!servingRegionReaderEpoch)
     return c.json({ app_id: c.req.param('appId'), active: false, phase: 'disabled' })
   try {
     const doc = await readServingPolicy(c, c.req.param('appId'))
-    const receipt = c.req.raw.cf?.colo ? await signServingIngress(c, doc.app_id) : undefined
-    return c.json({ ...doc, receipt, active: true, epoch: servingRegionReaderEpoch })
+    return c.json({ ...doc, active: true, epoch: servingRegionReaderEpoch })
   }
   catch {
     return quickError(503, 'serving_policy_unavailable', 'Regional serving policy temporarily unavailable')
@@ -141,7 +144,13 @@ createAllCatch(app, functionName)
  * in the placed fetch handler instead; without it (local), in process. Batches
  * stay small: one invocation may call at most 32 workers through bindings.
  */
-async function queue(batch: MessageBatch<unknown>, env: SnippetEdgeStatsEnv, ctx: ExecutionContext) {
+async function queue(batch: MessageBatch<unknown>, env: SnippetEdgeStatsEnv & FilesBandwidthEnv, ctx: ExecutionContext) {
+  // File download bandwidth from Logpush (filesBandwidthReplay.ts): Analytics
+  // Engine writes only, no replica read, so it runs here without the relay.
+  if (isFilesBandwidthQueue(batch.queue)) {
+    await handleFilesBandwidthBatch(batch, env)
+    return
+  }
   for (const message of batch.messages) {
     try {
       if (env.PLACED_SELF)

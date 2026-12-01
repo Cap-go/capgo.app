@@ -13,6 +13,8 @@ import { getEnv, isListedLimitedApp } from './utils.ts'
  * so they never invoke, and never bill, a worker:
  * - /updates when the device already runs the bundle its channel serves
  *   (`no_new_version_available`)
+ * - /updates when the channel serves `builtin` and the device runs its store
+ *   binary (`already_on_builtin`, v5 fill): its replay writes the MAU only
  * - /stats of any app (snippet STATS_ANSWER_ALL): the replay runs the full
  *   handler, so plan, on-prem, provider network and LIMITED_APPS checks
  *   still apply. A share of the requests without a fill keeps reaching the
@@ -61,8 +63,10 @@ interface SnippetFillBase {
    * reject it, so they never answer an app that blocks provider IPs.
    * 4: answer of the KV canary cohort (`kv`); older snippets reject it, so
    * they never share it with the database cohort.
+   * 5: `already_on_builtin` answer (`b`), with or without `pa`; older
+   * snippets reject it, so they never give it by bundle name.
    */
-  v: 2 | 3 | 4
+  v: 2 | 3 | 4 | 5
   /**
    * Share of devices the worker serves from KV (PLUGIN_STATE_KV), basis
    * points. The snippet gives a database answer only to devices outside it
@@ -90,6 +94,26 @@ export interface SnippetUpdatesFill extends SnippetFillBase {
   k: string | null
   /** Legacy channel_self store bound: old plugin versions keep the worker path. */
   cs: boolean
+  /**
+   * v5 only: the channel serves `builtin` and the answer is
+   * `already_on_builtin` (updateWithPG), not an up-to-date bundle. The
+   * snippet gives it only to a device on its store binary (version_name
+   * `builtin` or equal to its plain version_build), on plugin 6.2.0 or
+   * later, that these channel switches let through.
+   */
+  b?: SnippetBuiltinRule
+}
+
+/** Channel switches the worker checks before `already_on_builtin`, for the device's is_prod / is_emulator. */
+export interface SnippetBuiltinRule {
+  /** allow_prod: devices with is_prod. */
+  prod: boolean
+  /** allow_dev: devices without is_prod. */
+  dev: boolean
+  /** allow_device: devices without is_emulator. */
+  device: boolean
+  /** allow_emulator: devices with is_emulator. */
+  emulator: boolean
 }
 
 export interface SnippetStatsFill extends SnippetFillBase {
@@ -212,6 +236,28 @@ export async function setSnippetUpdatesFill(c: Context, appId: string, answer: S
     n: answer.versionName,
     k: answer.keyId,
     cs: opts.legacyChannelSelfStore,
+  })
+}
+
+/**
+ * Call right before returning `already_on_builtin`, under the same contract
+ * as setSnippetUpdatesFill (`answer` is its read-cache payload, the channel
+ * serving `builtin`). `rule`: the channel switches the device just passed;
+ * the snippet checks them against each device's is_prod / is_emulator. A KV
+ * canary answer teaches nothing here: only v4 fills stay with that cohort.
+ */
+export async function setSnippetBuiltinFill(c: Context, appId: string, answer: SnippetUpdatesAnswer, opts: { blockProviderInfraRequests: boolean, legacyChannelSelfStore: boolean, rule: SnippetBuiltinRule }) {
+  const base = await fillBase(c, appId, opts.blockProviderInfraRequests, answer.planValidUntil)
+  if (!base || base.kv)
+    return
+  setFillHeader(c, {
+    ...base,
+    v: 5,
+    e: 'updates',
+    n: answer.versionName,
+    k: answer.keyId,
+    cs: opts.legacyChannelSelfStore,
+    b: { prod: opts.rule.prod, dev: opts.rule.dev, device: opts.rule.device, emulator: opts.rule.emulator },
   })
 }
 

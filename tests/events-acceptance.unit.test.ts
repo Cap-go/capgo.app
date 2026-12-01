@@ -275,6 +275,16 @@ describe('queue persistence boundary', () => {
     expect(markAiAgent).toHaveBeenCalledOnce()
   })
 
+  it.each(['CLI Command Succeeded', 'scan_started', 'App TUS done'])('keeps side effects but skips PostHog for %s', async (event) => {
+    const response = await request({ channel: 'cli-usage', event, org_id: 'org-a' })
+    expect(response.status).toBe(200)
+    expect(queueSend).not.toHaveBeenCalled()
+    expect(sendTracking).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ event }), { posthog: false })
+    expect(recordBento).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ sourceEvent: event }))
+    expect(markLogin).toHaveBeenCalledOnce()
+    expect(markAiAgent).toHaveBeenCalledOnce()
+  })
+
   it.each(['missing', 'failed'])('fails closed when the queue is %s without later side effects', async (mode) => {
     queueSend.mockRejectedValue(new Error('secret queue error'))
     const response = await request({ org_id: 'org-a', event: 'onboarding-step-done' }, mode === 'missing' ? {} : undefined)

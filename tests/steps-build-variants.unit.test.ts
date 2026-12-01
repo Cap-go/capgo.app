@@ -67,8 +67,6 @@ const variant = (xcode: string, extra: Record<string, unknown> = {}) => ({
   platform: 'ios',
   id: `xcode-${xcode}`,
   xcode_version: xcode,
-  macos_version: '26.1',
-  backend: 'mac',
   runners: 1,
   online: 1,
   default: false,
@@ -105,12 +103,14 @@ describe('StepsBuild Xcode variant selector', () => {
   const optionValues = () => Array.from(selector()?.querySelectorAll('option') ?? [], option => option.getAttribute('value') ?? '')
 
   it('lists the builder variants for iOS and adds the chosen Xcode to the command', async () => {
-    invokeCapgoApiMock.mockResolvedValue({ data: { variants: [variant('27.1', { backend: 'linux', macos_version: null }), variant('26.2', { default: true })] }, error: null })
+    invokeCapgoApiMock.mockResolvedValue({ data: { variants: [variant('27.1', { backend: 'fast' }), variant('26.2', { default: true })] }, error: null })
     await mount()
     await vi.waitFor(() => expect(selector()).toBeTruthy())
     expect(invokeCapgoApiMock).toHaveBeenCalledWith('build/variants?platform=ios', expect.objectContaining({ method: 'GET' }))
     expect(optionValues()).toEqual(['', '27.1', '26.2'])
     expect(requestCommand()).not.toContain('--xcode-version')
+    const optionLabels = Array.from(selector()!.querySelectorAll('option'), option => option.textContent?.trim())
+    expect(optionLabels.slice(1)).toEqual(['Xcode 27.1 · build-variant-fast', 'Xcode 26.2 · build-variant-default'])
 
     selector()!.value = '26.2'
     selector()!.dispatchEvent(new Event('change'))

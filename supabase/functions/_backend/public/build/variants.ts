@@ -14,8 +14,9 @@ const builderVariantSchema = z.object({
   platform: z.literal('ios'),
   id: z.string().min(1).max(128),
   xcodeVersion: z.string().regex(MACHINE_VERSION_RE),
-  macosVersion: z.string().regex(MACHINE_VERSION_RE).nullable(),
-  backend: z.enum(['mac', 'linux']),
+  // The builder no longer groups variants by macOS; older builders still send it.
+  macosVersion: z.string().regex(MACHINE_VERSION_RE).nullable().optional(),
+  backend: z.string().optional(),
   runners: z.number().int().min(0),
   online: z.number().int().min(0),
   default: z.boolean(),
@@ -30,8 +31,10 @@ export interface BuildVariant {
   platform: 'ios'
   id: string
   xcode_version: string
+  /** Kept for API compatibility; null once the builder stops reporting it. Clients don't show it. */
   macos_version: string | null
-  backend: 'mac' | 'linux'
+  /** "mac": a Mac runner; "fast": the Fast builder. */
+  backend: 'mac' | 'fast'
   runners: number
   online: number
   default: boolean
@@ -51,12 +54,13 @@ export function toBuildVariantsResponse(body: unknown): BuildVariantsResponse {
   const parsed = builderVariantsSchema.parse(body)
   return {
     default_xcode_major: parsed.defaultXcodeMajor,
-    variants: parsed.variants.map(variant => ({
+    // Only Mac runners and the Fast builder are customer-facing; any other machine type is dropped.
+    variants: parsed.variants.filter(variant => variant.backend === undefined || variant.backend === 'mac' || variant.backend === 'fast').map(variant => ({
       platform: variant.platform,
       id: variant.id,
       xcode_version: variant.xcodeVersion,
-      macos_version: variant.macosVersion,
-      backend: variant.backend,
+      macos_version: variant.macosVersion ?? null,
+      backend: variant.backend === 'fast' ? 'fast' as const : 'mac' as const,
       runners: variant.runners,
       online: variant.online,
       default: variant.default,
@@ -65,7 +69,7 @@ export function toBuildVariantsResponse(body: unknown): BuildVariantsResponse {
 }
 
 /**
- * GET /build/variants - The macOS / Xcode variants native builds can be pinned to
+ * GET /build/variants - The Xcode variants native builds can be pinned to
  * (CLI `--xcode-version`), read live from the builder's registered machines.
  */
 export async function getBuildVariants(c: Context, platform?: string): Promise<Response> {

@@ -151,12 +151,38 @@ per-device pointer intentionally use replicas. This can include most devices
 that never had a forced override. Treat their fallback rate, request latency,
 and R2/KV/database operations as an explicit rollout and cost gate. Small-app
 cache-hit measurements cannot establish the savings or latency of that cohort,
-and this fallback still requires the replicas to remain available.
+and this fallback still reads the EU replica (below).
 
-Do not infer worldwide latency or release visibility from local workerd. Keep
-all regional replicas and Worker placement until production measurements prove
-that both request latency and time to observe changes meet the existing
-behavior in every region. This change does not consolidate or remove replicas.
+## Which replica a KV request reads
+
+Every database read of a request on the KV path uses the EU replica
+(`HYPERDRIVE_CAPGO_READ_EU`), not the region's own: cold documents, misses,
+fallbacks, and the reads around them. That holds for every request of a
+worker at `on`, and for the devices inside the share of a partial rollout
+(`readsUseEUReplica` in `pluginStateSwitch.ts`). The database cohort of a
+partial rollout keeps the regional replica, so its latency stays the
+comparison baseline. Once a region is `on`, its plugin worker no longer reads
+its regional replica, which can then be retired (the worker keeps reading EU
+after its regional Hyperdrive binding is removed); the regional `/latency`
+probe and replica-lag checks follow the EU replica too. Restricted serving
+policies still choose among their allowed regions. Cached answers are labeled
+with the replica they came from, so their TTL follows the EU replica's lag.
+
+A device of a KV region that misses KV pays the round trip to Milan. Before a
+region goes `on`, check its cold and fallback share: after warm-up it was about
+1-2% in Africa, about 7% in India.
+
+Apps Capgo does not know (`onprem`) have no KV document, so every request of
+theirs misses KV. Their status stays cached for the on-prem retry window (1 h,
+the time their 429 is already cached publicly) when the entry carries its app
+tag, which an `apps` INSERT purges, and the request read "no such app" from a
+replica the worker measured current at that read (an answer from a read cache,
+or without a current lag figure, keeps 60 s). Without that, each data center reread the
+replica every minute per unknown app, and most `/stats` misses came from them.
+
+Do not infer worldwide latency or release visibility from local workerd.
+Measure request latency and time to observe changes in each region before it
+goes `on` and its replica is retired.
 
 References: [R2 consistency](https://developers.cloudflare.com/r2/reference/consistency/),
 [R2 conditional operations](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/#conditional-operations),

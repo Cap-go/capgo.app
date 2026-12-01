@@ -4800,6 +4800,14 @@
   "billing-backup-card-removed": "Used in Capgo web console areas: pages/settings/organization. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "billing-backup-card-replace": "Used in Capgo web console areas: pages/settings/organization. Role: short UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "billing-backup-card-same-as-main": "Used in Capgo web console areas: components/billing. Role: UI sentence. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "billing-bank-transfer": "Used in Capgo web console areas: pages/settings/organization. Role: button label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "billing-bank-transfer-note": "Used in Capgo web console areas: pages/settings/organization. Role: helper text under the yearly plan bank transfer button. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "billing-bank-transfer-renewal": "Used in Capgo web console areas: pages/settings/organization. Role: toast or status message. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "billing-bank-transfer-email-required": "Used in Capgo web console areas: pages/settings/organization. Role: toast or status message. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "billing-bank-transfer-address-required": "Used in Capgo web console areas: pages/settings/organization. Role: toast or status message. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "billing-bank-transfer-unavailable": "Used in Capgo web console areas: pages/settings/organization. Role: toast or status message. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "billing-bank-transfer-yearly-only": "Used in Capgo web console areas: pages/settings/organization. Role: toast or status message. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "billing-bank-transfer-schedule": "Used in Capgo web console areas: pages/settings/organization. Role: toast or status message. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "billing-backup-card-saved": "Used in Capgo web console areas: components/billing. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "billing-backup-card-title": "Used in Capgo web console areas: components/billing. Role: section or dialog title. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "billing-card-save-failed": "Used in Capgo web console areas: components/billing. Role: toast or status message. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
@@ -5115,7 +5123,7 @@
   "build-variant-label": "Used in Capgo web console areas: components/dashboard. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "build-variant-any": "Used in Capgo web console areas: components/dashboard. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "build-variant-help": "Used in Capgo web console areas: components/dashboard. Helper text under the Xcode version selector of the native build steps. Role: helper or description text. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
-  "build-variant-linux": "Used in Capgo web console areas: components/dashboard. Short status token joined with \" · \" into an Xcode version option label, not shown on its own. Role: short UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "build-variant-offline": "Used in Capgo web console areas: components/dashboard. Short status token joined with \" · \" into an Xcode version option label, not shown on its own. Role: short UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
-  "build-variant-default": "Used in Capgo web console areas: components/dashboard. Short status token joined with \" · \" into an Xcode version option label, not shown on its own. Role: short UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged."
+  "build-variant-default": "Used in Capgo web console areas: components/dashboard. Short status token joined with \" · \" into an Xcode version option label, not shown on its own. Role: short UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "build-variant-fast": "Used in Capgo web console areas: components/dashboard. Short status token joined with \" · \" into an Xcode version option label, not shown on its own: the name of Capgo's fast build machine. Role: short UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged."
 }

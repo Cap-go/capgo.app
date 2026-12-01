@@ -225,6 +225,8 @@ For local iOS projects on macOS, doctor also checks whether the selected Xcode u
 Xcode 27 removed Simulator.app. As of October 29, 2026, the Device Hub fix is merged but unreleased, and the latest published native-run is 2.0.3. There is no released minimum Capacitor version for this fix yet, including with Capacitor CLI 8.6.0. See the upstream issue and temporary package-manager patch: https://github.com/ionic-team/capacitor/issues/8620
 Until the fixed dependency is available, use npx cap open ios, select the simulator in Xcode, and choose Product > Run. You can also use a physical device or select an older installed Xcode that includes Simulator.app. After the fix ships, update the dependency used by @capacitor/cli and your lockfile, then run doctor again. Keep the Capacitor packages on the same major version; a major upgrade is not required just to change simulator launching.
 
+Doctor also reports whether the iOS project has a Podfile, a Swift Package Manager package, or both. CocoaPods trunk is read-only from December 2, 2026, so pods resolved from public trunk no longer receive new versions (including security fixes); pods loaded from node_modules or private spec repos are not affected. Doctor warns projects with a Podfile to migrate to Swift Package Manager: https://capgo.app/blog/how-to-migrate-your-capacitor-app-to-spm/
+
 Example: npx @capgo/cli@latest doctor`)
   .option('--package-json <packageJson>', optionDescriptions.packageJson)
   .action(async (...args) => {
