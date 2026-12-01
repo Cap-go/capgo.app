@@ -270,6 +270,15 @@ describe('catalog routing rules', () => {
     expect(f.rules[1].enabled).toBe(true)
   })
 
+  it.concurrent('creates the disabled rule on a rerun after the snippet was uploaded without it', async () => {
+    const f = create()
+    f.live.set('one', snippets[0].code)
+    f.rules.splice(0, 1)
+    await run(f)
+    expect(f.writes).toEqual(['two'])
+    expect(f.rules.find(entry => entry.snippet_name === 'one')).toEqual({ snippet_name: 'one', enabled: false, description: rule.name, expression: rule.expression })
+  })
+
   it.concurrent('still refuses a missing snippet without a catalog rule', async () => {
     const f = create()
     f.live.delete('two')

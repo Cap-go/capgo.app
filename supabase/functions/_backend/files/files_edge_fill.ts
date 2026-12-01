@@ -10,12 +10,14 @@ export const FILES_SNIPPET_HEADER = 'x-capgo-files-snippet'
 export const FILES_FILL_HEADER = 'x-capgo-files-fill'
 export const FILES_FILL_TAGS_HEADER = 'x-capgo-files-fill-tags'
 export const FILES_EDGE_TTL_SECONDS = 86400
-/** Delta and chunk files; whole zips keep streaming from the worker. */
-export const FILES_EDGE_MAX_BYTES = 8 * 1024 * 1024
+/** Delta and chunk files the snippet can hold while storing (it gets 2 MB); larger ones stream from the worker. */
+export const FILES_EDGE_MAX_BYTES = 1024 * 1024
 
 function isPlainFullGet(request: Request) {
   const url = new URL(request.url)
   return request.method === 'GET'
+    // Per-origin CORS answers are never shared (the snippet skips them too).
+    && !request.headers.has('origin')
     && !request.headers.has('range')
     && !request.headers.get('x-cli-version')?.trim()
     && !url.searchParams.has('nocache')

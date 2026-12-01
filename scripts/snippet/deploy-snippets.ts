@@ -102,7 +102,8 @@ export async function deploySnippets({ token, snippets, apply = false, fetcher =
     if (!rule)
       continue
     const live = desiredRules.filter(entry => entry.snippet_name === name)
-    if (live.length === 0 && newNames.has(name)) {
+    // Also after an earlier attempt uploaded the snippet but failed before its rule write.
+    if (live.length === 0) {
       desiredRules.push({ snippet_name: name, expression: rule.expression, enabled: false, description: rule.name })
       catalogRulesChanged = true
       log(`${name}: disabled rule ${apply ? 'will be created' : 'would be created'} from the catalog`)

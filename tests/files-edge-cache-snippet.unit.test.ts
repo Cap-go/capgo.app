@@ -90,6 +90,7 @@ describe('files_edge_cache snippet', () => {
     ['a CLI check', new Request(READ_URL, { headers: { 'x-cli-version': '7.0.0' } })],
     ['a nocache read', new Request(`${READ_URL}&nocache=1`)],
     ['a HEAD request', new Request(READ_URL, { method: 'HEAD' })],
+    ['a browser read with an Origin', new Request(READ_URL, { headers: { origin: 'capacitor://localhost' } })],
     ['an upload path', new Request('https://api.capgo.app/files/upload/attachments/x')],
   ])('passes %s straight to the worker', async (_label, request) => {
     const cache = memoryCache()
@@ -101,15 +102,18 @@ describe('files_edge_cache snippet', () => {
     expect(cache.match).not.toHaveBeenCalled()
   })
 
-  it('asks the worker again when storing fails', async () => {
-    vi.stubGlobal('caches', { default: { match: vi.fn(async () => undefined), put: vi.fn(async () => { throw new Error('full') }) } })
-    const origin = vi.fn()
-      .mockImplementationOnce(async () => fillResponse())
-      .mockImplementationOnce(async () => new Response('again', { status: 200 }))
+  it('returns the worker answer when storing fails, without a second origin call', async () => {
+    vi.stubGlobal('caches', { default: { match: vi.fn(async () => undefined), put: vi.fn(async (_key: string, response: Response) => {
+      await response.arrayBuffer()
+      throw new Error('full')
+    }) } })
+    const origin = vi.fn(async () => fillResponse())
     vi.stubGlobal('fetch', origin)
     const answer = await snippet.fetch(new Request(READ_URL))
-    expect(origin).toHaveBeenCalledTimes(2)
-    expect(await answer.text()).toBe('again')
+    expect(origin).toHaveBeenCalledTimes(1)
+    expect(answer.status).toBe(200)
+    expect(answer.headers.get(FILES_FILL_HEADER)).toBeNull()
+    expect(await answer.text()).toBe('bytes')
   })
 })
 
@@ -129,6 +133,7 @@ describe('withFilesEdgeFill', () => {
     ['the snippet did not ask', new Request(READ_URL), ok(), FILE_ID, false],
     ['it is a range read', snippetRequest({ headers: { range: 'bytes=0-1' } }), ok(), FILE_ID, false],
     ['it is a CLI check', snippetRequest({ headers: { 'x-cli-version': '7' } }), ok(), FILE_ID, false],
+    ['it is a browser read', snippetRequest({ headers: { origin: 'http://localhost' } }), ok(), FILE_ID, false],
     ['the body is too large', snippetRequest(), ok(String(FILES_EDGE_MAX_BYTES + 1)), FILE_ID, false],
     ['the size is unknown', snippetRequest(), new Response('bytes', { status: 200 }), FILE_ID, false],
     ['the read failed', snippetRequest(), new Response('no', { status: 404, headers: { 'content-length': '2' } }), FILE_ID, false],

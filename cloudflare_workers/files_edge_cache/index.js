@@ -19,7 +19,9 @@ const FILL_HEADER = 'x-capgo-files-fill'
 const FILL_TAGS_HEADER = 'x-capgo-files-fill-tags'
 const ORIGINAL_CACHE_CONTROL = 'x-capgo-files-cache-control'
 const HIT_HEADER = 'x-capgo-files-edge'
-const MAX_FILL_BYTES = 8 * 1024 * 1024
+// A fill is held in memory while it is stored (snippets get 2 MB), and a
+// snippet may call the origin only once, so the copy is a tee of that answer.
+const MAX_FILL_BYTES = 1024 * 1024
 const MAX_TTL_SECONDS = 86400
 const CACHE_ORIGIN = 'https://capgo-files-snippet.internal'
 
@@ -37,8 +39,11 @@ function filesEdgeCacheKey(url) {
   return `${CACHE_ORIGIN}/v1${url.pathname}${search ? `?${search}` : ''}`
 }
 
+// Browser reads carry Origin and get a per-origin CORS answer from the
+// worker; native downloads send none, so only those use the shared copy.
 function isEdgeEligible(request) {
   return request.method === 'GET'
+    && !request.headers.has('origin')
     && !request.headers.has('range')
     && !request.headers.get('x-cli-version')?.trim()
 }
@@ -80,6 +85,7 @@ function readFill(response) {
 }
 
 async function storeAndServe(key, response, fill) {
+  const [copy, client] = response.body.tee()
   const headers = new Headers(response.headers)
   const original = headers.get('cache-control')
   if (original)
@@ -89,17 +95,13 @@ async function storeAndServe(key, response, fill) {
   headers.delete(FILL_HEADER)
   headers.delete(FILL_TAGS_HEADER)
   try {
-    // The Cache API streams the body into storage, so a fill never sits in memory.
-    await caches.default.put(key, new Response(response.body, { status: 200, statusText: response.statusText, headers }))
-    const stored = await caches.default.match(key)
-    if (stored)
-      return withoutInternalHeaders(stored, true)
+    await caches.default.put(key, new Response(copy, { status: 200, statusText: response.statusText, headers }))
   }
   catch (error) {
     console.log(`Files edge fill failed: ${error?.message}`)
   }
-  // The body was consumed by the failed put: ask the worker again.
-  return null
+  // The worker's own answer either way: a snippet cannot call the origin twice.
+  return withoutInternalHeaders(new Response(client, response), false)
 }
 
 export default {
@@ -124,6 +126,6 @@ export default {
     const fill = readFill(response)
     if (!fill)
       return withoutInternalHeaders(response, false)
-    return await storeAndServe(key, response, fill) ?? withoutInternalHeaders(await fetch(request), false)
+    return await storeAndServe(key, response, fill)
   },
 }
