@@ -95,7 +95,7 @@ export function seedWithHistory(sql: string): string {
 
 // Same tables the Supabase CLI keeps, so its tooling reads this history too. Prints one
 // `migration:<version>` line per applied migration and `seed:<path>` per applied seed.
-const HISTORY_SQL = `
+export const HISTORY_SQL = `
 CREATE SCHEMA IF NOT EXISTS supabase_migrations;
 CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations (version text NOT NULL PRIMARY KEY);
 ALTER TABLE supabase_migrations.schema_migrations ADD COLUMN IF NOT EXISTS statements text[];
@@ -149,6 +149,42 @@ export function parseHistory(output: string): History {
   }
 }
 
+export type DbUser = 'postgres' | 'supabase_admin'
+
+/** Runs a psql script as `user` and returns stdout. Throws (see psqlFailure) if psql fails. */
+export type PsqlRunner = (user: DbUser, sql: string, label: string, psqlArgs: string[]) => string
+
+/** Error message for a failed psql run: the migration being applied (or `label`) and the SQL errors. */
+export function psqlFailure(label: string, stdout: string, stderr: string): string {
+  const failing = stdout.split('\n').filter(line => line.startsWith(`${APPLYING} `)).pop()
+  const errors = stderr.split('\n').filter(line => /ERROR|FATAL|DETAIL|HINT|CONTEXT|LINE \d/.test(line))
+  return `${failing ?? label} failed:\n${(errors.length ? errors : [stderr]).slice(0, 15).join('\n')}`
+}
+
+export interface MigrateResult {
+  history: History
+  applied: number
+  total: number
+}
+
+/**
+ * bootstrap.sql as supabase_admin, then every pending migration as postgres.
+ * Shared by `db:provision` and the self-host setup image (scripts/selfhost-setup.ts).
+ */
+export function bootstrapAndMigrate(run: PsqlRunner, supabaseDir: string): MigrateResult {
+  run('supabase_admin', readFileSync(resolve(supabaseDir, 'bootstrap.sql'), 'utf8'), 'bootstrap.sql', ['--single-transaction'])
+  const history = parseHistory(run('postgres', HISTORY_SQL, 'migration history', ['--single-transaction', '-A', '-t']))
+
+  const migrations = parseMigrationFiles(readdirSync(resolve(supabaseDir, 'migrations')))
+  const pending = pendingMigrations(migrations, history.applied).map(migration => ({
+    ...migration,
+    sql: readFileSync(resolve(supabaseDir, 'migrations', migration.file), 'utf8'),
+  }))
+  if (pending.length > 0)
+    run('postgres', migrationsScript(pending), 'migrations', [])
+  return { history, applied: pending.length, total: migrations.length }
+}
+
 /** `docker compose` for this worktree's project. `inherit` streams output to the terminal. */
 function compose(cfg: LocalDbConfig, args: string[], options: { input?: string, inherit?: boolean } = {}) {
   return spawnSync('docker', ['compose', '-p', cfg.project, '-f', resolve(cfg.repoRoot, 'supabase/local-db.compose.yml'), ...args], {
@@ -160,8 +196,6 @@ function compose(cfg: LocalDbConfig, args: string[], options: { input?: string, 
     stdio: options.inherit ? 'inherit' : [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
   })
 }
-
-type DbUser = 'postgres' | 'supabase_admin'
 
 /**
  * Run SQL from stdin inside the container (no host psql, no TLS) and return stdout.
@@ -176,11 +210,8 @@ function runPsql(cfg: LocalDbConfig, user: DbUser, sql: string, label: string, p
 
 function psql(cfg: LocalDbConfig, user: DbUser, sql: string, label: string, psqlArgs: string[]): string {
   const res = runPsql(cfg, user, sql, label, psqlArgs)
-  if (res.status !== 0) {
-    const failing = (res.stdout || '').split('\n').filter(line => line.startsWith(`${APPLYING} `)).pop()
-    const errors = (res.stderr || '').split('\n').filter(line => /ERROR|FATAL|DETAIL|HINT|CONTEXT|LINE \d/.test(line))
-    throw new Error(`${failing ?? label} failed:\n${(errors.length ? errors : [res.stderr || '']).slice(0, 15).join('\n')}`)
-  }
+  if (res.status !== 0)
+    throw new Error(psqlFailure(label, res.stdout || '', res.stderr || ''))
   return res.stdout || ''
 }
 
@@ -206,19 +237,9 @@ function provision(cfg: LocalDbConfig): number {
     console.error('Local Postgres is not running. Start it with `bun run db:up`.')
     return 1
   }
-  const supabaseDir = resolve(cfg.repoRoot, 'supabase')
-
-  psql(cfg, 'supabase_admin', readFileSync(resolve(supabaseDir, 'bootstrap.sql'), 'utf8'), 'bootstrap.sql', ['--single-transaction'])
-  const history = parseHistory(psql(cfg, 'postgres', HISTORY_SQL, 'migration history', ['--single-transaction', '-A', '-t']))
-
-  const migrations = parseMigrationFiles(readdirSync(resolve(supabaseDir, 'migrations')))
-  const pending = pendingMigrations(migrations, history.applied).map(migration => ({
-    ...migration,
-    sql: readFileSync(resolve(supabaseDir, 'migrations', migration.file), 'utf8'),
-  }))
-  if (pending.length > 0)
-    psql(cfg, 'postgres', migrationsScript(pending), 'migrations', [])
-  console.log(`Migrations: ${pending.length} applied, ${migrations.length - pending.length} already there.`)
+  const run: PsqlRunner = (user, sql, label, psqlArgs) => psql(cfg, user, sql, label, psqlArgs)
+  const { history, applied, total } = bootstrapAndMigrate(run, resolve(cfg.repoRoot, 'supabase'))
+  console.log(`Migrations: ${applied} applied, ${total - applied} already there.`)
 
   if (history.seeded) {
     console.log('Seed: already applied (`bun run db:down && bun run db:up` for a fresh database).')
