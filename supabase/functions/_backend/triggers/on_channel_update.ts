@@ -223,6 +223,42 @@ async function getPreviousDefaultChannel(
 }
 
 /**
+ * The bundle a channel served before its current one (latest other deploy), the
+ * baseline for rechecking the current bundle after an update strategy change.
+ * Null when there is none or it cannot be read.
+ */
+async function loadStrategyChangeBaseline(
+  c: Context<MiddlewareKeyVariables>,
+  pg: PgClient,
+  record: ChannelRow,
+): Promise<CompatibilityBundle | null> {
+  if (record.version == null)
+    return null
+  let previous: { version_id: number } | null
+  try {
+    previous = await queryJsonOne<{ version_id: number }>(
+      pg,
+      `SELECT version_id FROM public.deploy_history
+      WHERE channel_id = $1 AND version_id <> $2
+      ORDER BY deployed_at DESC NULLS LAST, id DESC
+      LIMIT 1`,
+      [record.id, record.version],
+    )
+  }
+  catch (error) {
+    cloudlogErr({
+      requestId: c.get('requestId'),
+      message: 'Failed to load the previous channel bundle for a strategy change',
+      error,
+      app_id: record.app_id,
+      channelId: record.id,
+    })
+    return null
+  }
+  return previous ? await loadCompatibilityBundle(c, pg, previous.version_id) : null
+}
+
+/**
  * Compute and persist `compatibility_events` for one channel update. Fully
  * guarded: any failure here is logged and swallowed so it can never break the
  * channel winner reconciliation that already ran. `previousDefaultChannelByPlatform`
@@ -247,6 +283,7 @@ async function persistCompatibilityEvents(
     // (Case B) from a genuine default switch (Case A). A non-switch edit on an
     // already-public winner (name/flag toggle, or no version delta) emits nothing.
     const previousDefaults: PreviousDefault[] = []
+    let strategyBaseline: CompatibilityBundle | null | undefined
     for (const platform of COMPATIBILITY_PLATFORMS) {
       const recordIsDefault = Boolean(record.public && record[platform])
       if (!recordIsDefault)
@@ -263,6 +300,19 @@ async function persistCompatibilityEvents(
             source: 'default_channel_version_changed',
             bundle: await loadCompatibilityBundle(c, db, oldRecord.version),
           })
+        }
+        // Same bundle, new update strategy: a change the old strategy kept off
+        // older store builds may now reach them. Recheck the current bundle
+        // against the bundle the channel served before it.
+        else if (oldRecord && oldRecord.version === record.version && oldRecord.disable_auto_update !== record.disable_auto_update) {
+          strategyBaseline ??= await loadStrategyChangeBaseline(c, db, record)
+          if (strategyBaseline) {
+            previousDefaults.push({
+              platform,
+              source: 'default_channel_version_changed',
+              bundle: strategyBaseline,
+            })
+          }
         }
       }
       else {
@@ -311,6 +361,13 @@ async function persistCompatibilityEvents(
       changeOccurredAt: record.updated_at ?? new Date().toISOString(),
       unresolvedEvents: channelUnresolved ?? [],
     })
+      // A strategy change rechecks a transition that may already be on file
+      // (raised before, still unresolved): never raise it twice.
+      .filter(event => !(channelUnresolved ?? []).some(open =>
+        open.platform === event.platform
+        && open.current_version_id === event.current_version_id
+        && open.previous_version_id === event.previous_version_id,
+      ))
 
     for (const event of events) {
       await updateChannelsWithRetry(

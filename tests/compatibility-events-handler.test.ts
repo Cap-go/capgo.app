@@ -25,7 +25,13 @@ async function runQuery(sql: string, params: any[], ctx: { appVersionsById: type
   return { rows: wrapped ? rows.map(row => ({ row })) : rows, rowCount: rows.length }
 }
 
+// Bundles the channel served before, newest first (strategy-change baseline).
+const deployHistory: { version_id: number }[] = []
+
 async function routeQuery(sql: string, params: any[], ctx: { appVersionsById: typeof appVersions, events: any[] }): Promise<any[]> {
+  if (sql.includes('FROM public.deploy_history'))
+    return deployHistory.filter(row => row.version_id !== params[1]).slice(0, 1)
+
   if (sql.includes('public.channels')) {
     // getCurrentChannel: select by id -> return the record as a public default.
     if (sql.startsWith('SELECT id, app_id, public'))
@@ -155,6 +161,7 @@ describe('on_channel_update compatibility events (integration)', () => {
     vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
     vi.clearAllMocks()
     eventStore.length = 0
+    deployHistory.length = 0
     pgQuery.mockImplementation((sql: string, params: any[] = []) => runQuery(sql, params, { appVersionsById: appVersions, events: eventStore }))
   })
 
@@ -176,6 +183,41 @@ describe('on_channel_update compatibility events (integration)', () => {
       previous_version_name: '6.0.0',
       offenders: ['@capacitor/core'],
     })
+  })
+
+  it('rechecks the current bundle when a looser update strategy lets it reach older store builds', async () => {
+    deployHistory.push({ version_id: 600 })
+    // Under `major`, 6.0.0 -> 7.0.0 was gated: nothing on file.
+    await post(updatePayload(channelRecord({ version: 700, disable_auto_update: 'major' }), channelRecord({ version: 600, disable_auto_update: 'major' })))
+    expect(eventStore).toHaveLength(0)
+
+    // Dropping the strategy exposes 7.0.0 to store builds made for 6.0.0.
+    await post(updatePayload(
+      channelRecord({ version: 700, disable_auto_update: 'none', updated_at: 't2' }),
+      channelRecord({ version: 700, disable_auto_update: 'major' }),
+    ))
+    expect(eventStore).toHaveLength(1)
+    expect(eventStore[0]).toMatchObject({ current_version_id: 700, previous_version_id: 600, change_occurred_at: 't2' })
+
+    // Back to major and loose again: the open transition is not raised twice.
+    await post(updatePayload(
+      channelRecord({ version: 700, disable_auto_update: 'major', updated_at: 't3' }),
+      channelRecord({ version: 700, disable_auto_update: 'none' }),
+    ))
+    await post(updatePayload(
+      channelRecord({ version: 700, disable_auto_update: 'none', updated_at: 't4' }),
+      channelRecord({ version: 700, disable_auto_update: 'major' }),
+    ))
+    expect(eventStore).toHaveLength(1)
+  })
+
+  it('raises nothing when a strategy change still keeps the bundle off older store builds', async () => {
+    deployHistory.push({ version_id: 600 })
+    await post(updatePayload(
+      channelRecord({ version: 700, disable_auto_update: 'major', updated_at: 't2' }),
+      channelRecord({ version: 700, disable_auto_update: 'none' }),
+    ))
+    expect(eventStore).toHaveLength(0)
   })
 
   it('is idempotent: re-POSTing the same payload does not duplicate the row', async () => {
