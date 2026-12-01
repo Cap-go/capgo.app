@@ -4,11 +4,12 @@ import type { PoolClient } from 'pg'
  * The migration only matches the live 2026-10 yearly price, so a plain database reset never runs it.
  */
 import type { PriceTier } from '../supabase/functions/_backend/utils/country_price_tier.ts'
+import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { Pool } from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { getPlanPriceId, getRegionalPlanPriceId } from '../supabase/functions/_backend/utils/stripe_billing.ts'
-import { POSTGRES_URL } from './test-utils'
+import { POSTGRES_URL, USER_ID } from './test-utils'
 
 const MIGRATION_SQL = readFileSync(
   new URL('../supabase/migrations/20261201120000_solo_yearly_two_months_free.sql', import.meta.url),
@@ -16,9 +17,6 @@ const MIGRATION_SQL = readFileSync(
 )
 
 const PROD_SOLO_PRODUCT = 'prod_LQIzwwVu6oMmAz'
-// Seed org of test_user, billed through this customer.
-const SEED_CUSTOMER = 'cus_Q38uE91NP8Ufqc'
-const SEED_ORG = '046a36ac-e03c-4590-9257-bd6c9dba9ee8'
 
 type TierIds = Record<'price_m_id' | 'price_y_id' | 'price_m_id_us' | 'price_y_id_us', string>
 type RegionalTier = Exclude<PriceTier, 'p100'>
@@ -151,11 +149,23 @@ describe('Solo yearly 2-months-free migration', () => {
     expect(plan.alt_price_y_ids).not.toContain(NEW_YEARLY.us)
 
     // An existing subscriber still on an old yearly price (full or regional) is still yearly Solo.
+    // Its own customer and org, created in this transaction: no shared seed billing row is touched.
+    const customerId = `cus_solo_yearly_${randomUUID()}`
+    const orgId = randomUUID()
+    await client.query(`INSERT INTO public.stripe_info (customer_id, status, product_id, price_id) VALUES ($1, 'succeeded', $2, $3)`, [customerId, PROD_SOLO_PRODUCT, OLD.price_y_id])
+    await client.query(`
+      INSERT INTO public.orgs (id, created_by, name, management_email, customer_id)
+      VALUES ($1::uuid, $2::uuid, 'Solo yearly migration test org', 'solo-yearly-migration@example.com', $3)
+    `, [orgId, USER_ID, customerId])
     for (const priceId of [OLD.price_y_id, OLD_REGIONAL.p60.price_y_id, OLD_REGIONAL.p50.price_y_id_us]) {
-      await client.query('UPDATE public.stripe_info SET product_id = $1, price_id = $2 WHERE customer_id = $3', [PROD_SOLO_PRODUCT, priceId, SEED_CUSTOMER])
-      const yearly = await client.query('SELECT public.is_org_yearly($1::uuid) AS yearly', [SEED_ORG])
+      await client.query('UPDATE public.stripe_info SET price_id = $1 WHERE customer_id = $2', [priceId, customerId])
+      const yearly = await client.query('SELECT public.is_org_yearly($1::uuid) AS yearly', [orgId])
       expect(yearly.rows[0].yearly, priceId).toBe(true)
     }
+    // A monthly price is not yearly: the check is not trivially true.
+    await client.query('UPDATE public.stripe_info SET price_id = $1 WHERE customer_id = $2', [OLD.price_m_id, customerId])
+    const monthly = await client.query('SELECT public.is_org_yearly($1::uuid) AS yearly', [orgId])
+    expect(monthly.rows[0].yearly).toBe(false)
   })
 
   it('is a no-op when it runs again', async () => {
