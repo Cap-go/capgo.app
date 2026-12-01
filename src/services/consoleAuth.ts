@@ -137,6 +137,8 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
   // One in-flight /user check per token so concurrent getClaims share the round trip.
   let verifying: Promise<Result<ClaimsPayload | null>> | null = null
   let verifyingToken: string | null = null
+  // Load-time refresh of a session signed by another key (see refreshForeignKeySession).
+  let keyRefresh: Promise<unknown> | null = null
 
   function emit(event: AuthChangeEvent, session: Session | null) {
     for (const listener of listeners) {
@@ -268,6 +270,9 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
   }
 
   async function getSession(): Promise<Result<{ session: Session | null }>> {
+    // Hand out the refreshed session, not the one it is replacing.
+    if (keyRefresh)
+      await keyRefresh
     const session = current
     if (!session)
       return { data: { session: null }, error: null }
@@ -366,7 +371,7 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
     if (!options.signingKeyId || !current)
       return
     if (decodeJwtHeader(current.access_token)?.kid !== options.signingKeyId)
-      void refreshWith(current.refresh_token)
+      keyRefresh = refreshWith(current.refresh_token).finally(() => { keyRefresh = null })
   }
 
   load()

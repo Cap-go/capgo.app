@@ -260,6 +260,32 @@ describe('console auth client: sessions signed by another key', () => {
     auth.dispose()
   })
 
+  it('hands out the refreshed session to callers that start while the refresh runs', async () => {
+    storeSessionWithKid('hosted-key')
+    const refreshed = session({ access_token: fakeJwt({ sub: 'user-1' }, 3600, { kid: OUR_KID }), refresh_token: 'refresh-2' })
+    let resolveRefresh!: (value: Response) => void
+    let resolveUser!: (value: Response) => void
+    fetchMock.mockImplementation((url: string) => new Promise<Response>((resolve) => {
+      if (url.includes('grant_type=refresh_token'))
+        resolveRefresh = resolve
+      else
+        resolveUser = resolve
+    }))
+    const auth = createConsoleAuthClient({ baseURL: BASE, signingKeyId: OUR_KID })
+    // The router's first guard asks for claims before the refresh answers.
+    const claims = auth.getClaims()
+    await flush()
+    resolveRefresh(json(refreshed))
+    await flush()
+    resolveUser?.(json(refreshed.user))
+
+    const result = await claims
+    expect(result.error).toBeNull()
+    expect(result.data?.claims.sub).toBe('user-1')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    auth.dispose()
+  })
+
   it('leaves a stored session signed with the current key alone', async () => {
     storeSessionWithKid(OUR_KID)
     const auth = createConsoleAuthClient({ baseURL: BASE, signingKeyId: OUR_KID })
