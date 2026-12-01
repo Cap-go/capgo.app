@@ -149,8 +149,8 @@ describe('updates edge cache', () => {
     const c = makeContext()
     const load = vi.fn().mockResolvedValue({ owner_org: 'org-1', plan_valid: true })
 
-    await expect(getCachedAppOwner(c, 'com.example.app', 'mau,bandwidth', load)).resolves.toEqual({ value: { owner_org: 'org-1', plan_valid: true }, hit: false })
-    await expect(getCachedAppOwner(c, 'com.example.app', 'mau,bandwidth', load)).resolves.toEqual({ value: { owner_org: 'org-1', plan_valid: true }, hit: true })
+    await expect(getCachedAppOwner(c, 'com.example.app', 'mau', load)).resolves.toEqual({ value: { owner_org: 'org-1', plan_valid: true }, hit: false })
+    await expect(getCachedAppOwner(c, 'com.example.app', 'mau', load)).resolves.toEqual({ value: { owner_org: 'org-1', plan_valid: true }, hit: true })
     expect(load).toHaveBeenCalledTimes(1)
 
     const [stored] = [...store.values()]
@@ -652,7 +652,7 @@ describe('edge-cached plugin reads', () => {
   it('rethrows a connect failure instead of reporting a missing app, bundle or channel', async () => {
     const { cache } = stubCaches()
     const c = makeContext()
-    await expect(getAppOwnerWithEdgeCache(c, 'com.example.app', connectFailingDrizzle(), ['mau', 'bandwidth'])).rejects.toSatisfy(isLazyPgConnectError)
+    await expect(getAppOwnerWithEdgeCache(c, 'com.example.app', connectFailingDrizzle(), ['mau'])).rejects.toSatisfy(isLazyPgConnectError)
     await expect(getAppVersionWithEdgeCache(c, 'com.example.app', '1.0.0', connectFailingDrizzle())).rejects.toSatisfy(isLazyPgConnectError)
     await expect(getChannelByNameWithEdgeCache(c, 'com.example.app', 'production', connectFailingDrizzle())).rejects.toSatisfy(isLazyPgConnectError)
     await expect(getCompatibleChannelsWithEdgeCache(c, 'com.example.app', 'ios', false, true, connectFailingDrizzle())).rejects.toSatisfy(isLazyPgConnectError)

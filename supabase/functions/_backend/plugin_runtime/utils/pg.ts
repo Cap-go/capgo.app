@@ -121,7 +121,8 @@ function getClientReplicationLagCacheKey(c: Context, pool: PluginPgClient) {
 
 const REPLICATION_LAG_THRESHOLD_SECONDS = 180
 export interface ChannelLookupResult { id: number, name: string, allow_device_self_set: boolean, public: boolean, owner_org: string }
-export type PlanAction = 'mau' | 'storage' | 'bandwidth'
+// Bandwidth is unlimited on every plan: it is never a plan action.
+export type PlanAction = 'mau' | 'storage'
 type ReadReplicaHyperdriveBinding
   = | 'HYPERDRIVE_CAPGO_READ_AS_JAPAN'
     | 'HYPERDRIVE_CAPGO_READ_AS_INDIA'
@@ -161,7 +162,6 @@ const READ_REPLICA_ROUTES: { region: ServingRegion, binding: ReadReplicaHyperdri
 const PLAN_EXCEEDED_COLUMNS: Record<PlanAction, string> = {
   mau: 'mau_exceeded',
   storage: 'storage_exceeded',
-  bandwidth: 'bandwidth_exceeded',
 }
 
 export function buildPlanValidationExpression(

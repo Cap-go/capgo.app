@@ -14,7 +14,7 @@ import { getDirectOfferStatus } from './direct_offer.ts'
 import { gotrueAdmin } from './gotrue_admin.ts'
 import { quickError, simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
-import { beginWriteTransaction, checkoutPgClient, closeClient, getPgClient, releasePgClient } from './pg.ts'
+import { beginWriteTransaction, checkoutPgClient, closeClient, getPgClient, releasePgClient, withPgTransaction } from './pg.ts'
 import { isTransientPgError } from './pg_errors.ts'
 import { authPrincipal, queryJson, withRlsContext } from './pg_rls.ts'
 import { getPlanPriceInterval } from './plan_price_interval.ts'
@@ -545,9 +545,19 @@ async function scalarRpc<T>(c: Context, text: string, values: unknown[]): Promis
   return rows[0]?.result ?? null
 }
 
+/**
+ * scalarRpc for a function that writes. Hyperdrive can answer a bare SELECT of
+ * one from its query cache without running it; a transaction is never cached.
+ */
+async function scalarWriteRpc<T>(c: Context, text: string, values: unknown[]): Promise<T | null> {
+  const { rows } = await withAdminPg(c, pg => withPgTransaction(pg, tx => tx.query<{ result: T | null }>(text, values)))
+  return rows[0]?.result ?? null
+}
+
 export interface PlanUsage {
   total_percent: number
   mau_percent: number
+  /** Always 0: bandwidth is unlimited on every plan. Kept for the RPC shape. */
   bandwidth_percent: number
   storage_percent: number
   build_time_percent: number
@@ -570,8 +580,16 @@ export async function getPlanUsagePercent(c: Context, orgId?: string): Promise<P
   return singleRpcRow<PlanUsage>(c, 'SELECT * FROM public.get_plan_usage_percent_detailed(orgid => $1::uuid)', [orgId])
 }
 
-function readPlanUsageAndFit(c: Context, fn: 'get_plan_usage_and_fit' | 'get_plan_usage_and_fit_uncached', orgId: string): Promise<PlanUsageAndFit> {
-  return singleRpcRow<PlanUsageAndFit>(c, `SELECT * FROM public.${fn}(orgid => $1::uuid)`, [orgId])
+async function readPlanUsageAndFit(c: Context, fn: 'get_plan_usage_and_fit' | 'get_plan_usage_and_fit_uncached', orgId: string): Promise<PlanUsageAndFit> {
+  const text = `SELECT * FROM public.${fn}(orgid => $1::uuid)`
+  if (fn === 'get_plan_usage_and_fit')
+    return singleRpcRow<PlanUsageAndFit>(c, text, [orgId])
+  // The uncached variant recomputes and writes the org metrics cache: in a
+  // transaction, Hyperdrive never answers it with an earlier cached result.
+  const rows = await withAdminPg(c, pg => withPgTransaction(pg, tx => queryJson<PlanUsageAndFit>(tx, text, [orgId])))
+  if (rows.length !== 1)
+    throw new Error(SINGLE_ROW_ERROR_MESSAGE)
+  return rows[0]!
 }
 
 export async function getPlanUsageAndFit(c: Context, orgId: string): Promise<PlanUsageAndFit> {
@@ -693,7 +711,7 @@ export async function isOnboardedOrg(c: Context, orgId: string): Promise<boolean
   return false
 }
 
-type StripeInfoExceededColumn = 'mau_exceeded' | 'storage_exceeded' | 'bandwidth_exceeded'
+type StripeInfoExceededColumn = 'mau_exceeded' | 'storage_exceeded'
 
 async function setStripeInfoExceededFlag(
   c: Context,
@@ -746,20 +764,11 @@ export async function set_storage_exceeded(c: Context, customerId: string | null
   return setStripeInfoExceededFlag(c, 'storage_exceeded', 'set_storage_exceeded', customerId, disabled, logOrgId)
 }
 
-/**
- * Update the bandwidth exceeded flag for a Stripe customer.
- *
- * Note: `logOrgId` is used for logging/debugging only. The update is scoped by `customerId`.
- */
-export async function set_bandwidth_exceeded(c: Context, customerId: string | null, disabled: boolean, logOrgId?: string): Promise<boolean> {
-  if (!customerId)
-    return true
-  return setStripeInfoExceededFlag(c, 'bandwidth_exceeded', 'set_bandwidth_exceeded', customerId, disabled, logOrgId)
-}
-
 export async function set_build_time_exceeded(c: Context, orgId: string, disabled: boolean): Promise<boolean> {
   try {
-    await withAdminPg(c, pg => pg.query('SELECT public.set_build_time_exceeded_by_org(org_id => $1::uuid, disabled => $2::boolean)', [orgId, disabled]))
+    // In a transaction: a bare SELECT of this writing function can be answered
+    // from Hyperdrive's query cache without running it.
+    await withAdminPg(c, pg => withPgTransaction(pg, tx => tx.query('SELECT public.set_build_time_exceeded_by_org(org_id => $1::uuid, disabled => $2::boolean)', [orgId, disabled])))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'set_build_time_exceeded error', orgId, error })
@@ -782,7 +791,8 @@ export async function recordBuildTime(
     return await withAdminPg(c, async (pg) => {
       let data: string | null
       try {
-        const { rows } = await pg.query<{ result: string | null }>(
+        // In a transaction so Hyperdrive never answers it from its query cache.
+        const { rows } = await withPgTransaction(pg, tx => tx.query<{ result: string | null }>(
           `SELECT public.record_build_time(
             p_org_id => $1::uuid,
             p_user_id => $2::uuid,
@@ -792,7 +802,7 @@ export async function recordBuildTime(
             p_app_id => $6::varchar
           ) AS result`,
           [orgId, userId, buildId, platform, buildTimeSeconds, appId],
-        )
+        ))
         data = rows[0]?.result ?? null
       }
       catch (error) {
@@ -1212,7 +1222,7 @@ export async function trackMetaSB(
 ): Promise<{ data: boolean | null, error: unknown | null }> {
   cloudlog({ requestId: c.get('requestId'), message: 'createStatsMeta', app_id, version_id, size, at })
   try {
-    const data = await scalarRpc<boolean>(
+    const data = await scalarWriteRpc<boolean>(
       c,
       'SELECT public.upsert_version_meta(p_app_id => $1::varchar, p_version_id => $2::bigint, p_size => $3::bigint, p_timestamp => $4::timestamptz) AS result',
       [app_id, version_id, size, at ?? null],

@@ -11,7 +11,7 @@ SELECT
                 SELECT count(*)
                 FROM
                     plans
-            )::integer * 13
+            )::integer * 16
         ) + 6
     );
 
@@ -61,14 +61,14 @@ BEGIN
     'Should block storage action when only storage exceeded'
   );
 
-  -- Test individual Bandwidth limit
+  -- Bandwidth is unlimited: a stale bandwidth_exceeded flag never blocks
   UPDATE stripe_info 
   SET mau_exceeded = false, storage_exceeded = false, bandwidth_exceeded = true
   WHERE customer_id = 'cus_Q38uE91NP8Ufqc';
   
   RETURN NEXT ok(
-    NOT is_paying_and_good_plan_org_action('046a36ac-e03c-4590-9257-bd6c9dba9ee8', ARRAY['bandwidth']::action_type[]), 
-    'Should block bandwidth action when only bandwidth exceeded'
+    is_paying_and_good_plan_org_action('046a36ac-e03c-4590-9257-bd6c9dba9ee8', ARRAY['mau', 'bandwidth']::action_type[]), 
+    'Should allow bandwidth action even when bandwidth_exceeded is set'
   );
 
   UPDATE stripe_info 
@@ -112,7 +112,7 @@ BEGIN
     SELECT * from get_plan_usage_percent_detailed('046a36ac-e03c-4590-9257-bd6c9dba9ee8') limit 1 into usage;
 
     RETURN NEXT ok(usage.mau_percent <= 100, format('Plan usage MAU is less than the limit for "%s" plan', plan.name));
-    RETURN NEXT ok(usage.bandwidth_percent < 100, format('Plan usage BANDWIDTH is less than the limit for "%s" plan', plan.name));
+    RETURN NEXT ok(usage.bandwidth_percent = 0, format('Plan usage BANDWIDTH is unlimited (0%%) for "%s" plan', plan.name));
 
     -- here we don't set storage but we do check it because we have to make sure is_good_plan will not fail due to storage
     RETURN NEXT ok(usage.storage_percent < 100, format('Plan usage STORAGE is less than the limit for "%s" plan', plan.name));
@@ -134,6 +134,35 @@ BEGIN
     RETURN NEXT ok(is_good_plan_v5_org('046a36ac-e03c-4590-9257-bd6c9dba9ee8'), format('is_good_plan_v5_org for "%s" plan', plan.name));
 
     --
+    --  Bandwidth far above the plan never changes the plan fit or usage
+    --
+    UPDATE daily_bandwidth set bandwidth=ceil((plan.bandwidth * 100.0) / bandwidth_count) where app_id='com.demo.app';
+
+    TRUNCATE TABLE "public"."app_metrics_cache";
+    SELECT * from get_total_metrics('046a36ac-e03c-4590-9257-bd6c9dba9ee8') INTO total_metrics;
+    RETURN NEXT ok(
+      (select * from find_fit_plan_v3(
+        total_metrics.mau,
+        total_metrics.bandwidth,
+        total_metrics.storage) limit 1
+      ) = plan.name
+      AND find_best_plan_v3(total_metrics.mau, total_metrics.bandwidth::double precision, total_metrics.storage::double precision) = plan.name,
+      format('find_fit_plan_v3 / find_best_plan_v3 ignore bandwidth 100x above the "%s" plan', plan.name)
+    );
+
+    RETURN NEXT ok(is_good_plan_v5_org('046a36ac-e03c-4590-9257-bd6c9dba9ee8'), format('is_good_plan_v5_org ignores bandwidth 100x above the "%s" plan', plan.name));
+
+    TRUNCATE TABLE "public"."app_metrics_cache";
+    SELECT * from get_plan_usage_and_fit_uncached('046a36ac-e03c-4590-9257-bd6c9dba9ee8') INTO usage;
+    RETURN NEXT ok(
+      usage.is_good_plan
+      AND usage.bandwidth_percent = 0
+      AND usage.total_percent = GREATEST(usage.mau_percent, usage.storage_percent, usage.build_time_percent)
+      AND usage.total_percent <= 100,
+      format('get_plan_usage_and_fit ignores bandwidth 100x above the "%s" plan', plan.name)
+    );
+
+    --
     --  Now let's make sure that the user is over the limit
     --
     UPDATE daily_mau set mau=floor((plan.mau - 1) / mau_count) * 1.5 where app_id='com.demo.app'; 
@@ -143,7 +172,7 @@ BEGIN
     SELECT * from get_plan_usage_percent_detailed('046a36ac-e03c-4590-9257-bd6c9dba9ee8') limit 1 into usage;
 
     RETURN NEXT ok(usage.mau_percent > 100, format('Plan usage MAU is more than the limit for "%s" plan', plan.name));
-    RETURN NEXT ok(usage.bandwidth_percent > 100, format('Plan usage BANDWIDTH is more than the limit for "%s" plan', plan.name));
+    RETURN NEXT ok(usage.bandwidth_percent = 0, format('Plan usage BANDWIDTH stays unlimited (0%%) above the limit for "%s" plan', plan.name));
 
     TRUNCATE TABLE "public"."app_metrics_cache";
     SELECT * from get_total_metrics('046a36ac-e03c-4590-9257-bd6c9dba9ee8') INTO total_metrics;

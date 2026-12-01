@@ -8,7 +8,7 @@ import { parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { captureOrganizationInvitationPosthogEvent, sanitizeOrganizationInvitationFailureReason } from '../utils/organization_invitation_posthog.ts'
 import { getEffectivePasswordMinLength, getPasswordPolicyValidationErrors } from '../utils/password_policy.ts'
-import { closeClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { queryJsonOne } from '../utils/pg_rls.ts'
 import { getRequestCountry } from '../utils/request_country.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
@@ -181,10 +181,12 @@ async function ensureOrgMembership(
 ) {
   let status: string | undefined
   try {
-    const result = await pg.query<{ accept_tmp_user_invitation: string }>(
+    // In a transaction: Hyperdrive can answer a bare SELECT of a writing
+    // function from its query cache without running it.
+    const result = await withPgTransaction(pg, tx => tx.query<{ accept_tmp_user_invitation: string }>(
       `SELECT public.accept_tmp_user_invitation($1, $2::uuid) AS accept_tmp_user_invitation`,
       [invitation.invite_magic_string, userId],
-    )
+    ))
     status = result.rows[0]?.accept_tmp_user_invitation
   }
   catch (error) {

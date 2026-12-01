@@ -243,7 +243,7 @@ describe('snippet edge stats replay', () => {
   it('streams gzip Logpush files line by line', async () => {
     const file = gzipSync([logLine(updatesStat), JSON.stringify({ ClientIP: '1.1.1.1' }), logLine({ e: 'stats', b: '[]' })].join('\n'))
     const records = []
-    for await (const record of readLogpushRecords(new Response(file).body!, true))
+    for await (const record of readLogpushRecords(new Response(file).body!))
       records.push(record)
     expect(records.map(record => record.e)).toEqual(['updates', 'stats'])
   })
@@ -305,7 +305,7 @@ describe('snippet edge stats replay', () => {
     )
     expect(result).toEqual({ replayed: 1, failed: [], rejected: 0 })
     // Owner and custom id setting come from the owner cache, not from the header.
-    expect(getAppOwnerWithEdgeCache).toHaveBeenCalledWith(expect.anything(), 'com.edge.app', expect.anything(), ['mau', 'bandwidth'], { rethrowReadOnlyConnectionErrors: true })
+    expect(getAppOwnerWithEdgeCache).toHaveBeenCalledWith(expect.anything(), 'com.edge.app', expect.anything(), ['mau'], { rethrowReadOnlyConnectionErrors: true })
     expect(createStatsMau).toHaveBeenCalledWith(expect.anything(), body.device_id.toLowerCase(), 'com.edge.app', 'org-1', 'ios', '2.0.0')
     expect(sendStatsAndDevice).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ device_id: body.device_id.toLowerCase(), custom_id: undefined }), [{ action: 'noNew', versionName: '1.2.3' }], false, expect.objectContaining({ platform: true, version_build: true }))
   })
