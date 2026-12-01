@@ -282,6 +282,7 @@ describe('organization put Stripe sync', () => {
       rbac_id: 'rbac-apikey-123',
       updated_at: null,
       user_id: 'user-123',
+      check_apikey_hashed_key_enforcement: null,
     } satisfies Database['public']['Tables']['apikeys']['Row']
     const updateBuilder = createOrgUpdateBuilder(createOrgRow({
       enforce_hashed_api_keys: true,

@@ -22,10 +22,11 @@ import { s3 } from '../utils/s3.ts'
  *     lifecycle rule purges, so a bad delete stays recoverable for 7 days;
  *  4. delta_gc_begin_delete re-checks under the per-app lock and opens a
  *     2-second lease that holds new uploads of this app (published CLIs insert
- *     through PostgREST under a 3-second anon statement timeout). Deletes only
- *     start in the first DELTA_GC_DELETE_START_WINDOW_MS and each one is
- *     aborted after DELTA_GC_DELETE_TIMEOUT_MS, so every request is settled
- *     well before the lease ends; then delta_gc_end_delete releases it.
+ *     through PostgREST under a 3-second anon statement timeout). The whole
+ *     batch is deleted by one DeleteObjects request that only starts in the
+ *     first DELTA_GC_DELETE_START_WINDOW_MS and is aborted after
+ *     DELTA_GC_DELETE_TIMEOUT_MS, so it is settled well before the lease ends;
+ *     then delta_gc_end_delete releases it.
  * No database transaction stays open during R2 calls.
  */
 
@@ -33,13 +34,24 @@ export const DELTA_GC_APPS_PER_RUN = 5
 export const DELTA_GC_LIST_PAGE_SIZE = 1_000
 export const DELTA_GC_MIN_OBJECT_AGE_MS = 24 * 60 * 60 * 1000
 // Workers keep at most 6 outbound connections waiting at once and queue the
-// rest, so more concurrency only delays requests. A batch of 30 deletes at 6 in
-// flight starts within the start window.
+// rest, so more concurrency only delays requests.
 export const DELTA_GC_STORAGE_CONCURRENCY = 6
-export const DELTA_GC_DELETE_BATCH = 30
+// Paths per lease. Deletes cost one DeleteObjects request per batch (R2 takes
+// up to 1,000 keys), so the batch is bounded by the delete latency, not the
+// copies: R2 answered a DeleteObjects of 100 keys in about 0.5-0.8 s (200
+// keys took 1.2-1.3 s), measured from outside Cloudflare on 2026-12-01. 100
+// keys must be answered within DELTA_GC_DELETE_TIMEOUT_MS; the request starts
+// inside the start window, so start window + timeout (1.6 s) stays under the
+// 2 s lease. The copies before it (per-key CopyObject at 6 in flight, about
+// 100-200 ms each) take about 2-3.5 s, so a run still fits about 2-3 batches
+// in its budget. Copies stop starting at the budget either way, so the batch
+// size never extends a run past budget + one copy timeout + one lease. A batch
+// R2 does not answer in time confirms nothing ('DeleteObjects failed' logs),
+// keeps its lease to the end and is repaired and listed again.
+export const DELTA_GC_DELETE_BATCH = 100
 export const DELTA_GC_LEASE_MS = 2_000
 export const DELTA_GC_DELETE_START_WINDOW_MS = 400
-export const DELTA_GC_DELETE_TIMEOUT_MS = 800
+export const DELTA_GC_DELETE_TIMEOUT_MS = 1_200
 // The queue consumer aborts dispatches after 15 seconds. New work starts only
 // before the budget and each storage call is bounded, so a run answers within
 // about budget + DELTA_GC_STORAGE_TIMEOUT_MS plus one progress write.
@@ -191,15 +203,15 @@ async function trashBatch(c: Context, db: GcDb, target: DeleteTarget, paths: str
     return { deleted: 0, complete: false }
   if (allowed.length === 0)
     return { deleted: 0, complete: copyComplete }
-  const startWindowEnd = leaseStartedAt + DELTA_GC_DELETE_START_WINDOW_MS
-  const confirmed: string[] = []
-  await forEachBounded(allowed, DELTA_GC_STORAGE_CONCURRENCY, () => Date.now() < startWindowEnd, async (path) => {
-    if (await s3.deleteObjectKey(c, path, DELTA_GC_DELETE_TIMEOUT_MS))
-      confirmed.push(path)
-  })
+  // One DeleteObjects request: it starts inside the window or not at all, and
+  // is aborted after DELTA_GC_DELETE_TIMEOUT_MS. Only keys the response does
+  // not list as errors are confirmed; an unknown outcome confirms none.
+  const result = await s3.deleteObjectKeysBounded(c, allowed, { startBy: leaseStartedAt + DELTA_GC_DELETE_START_WINDOW_MS, timeoutMs: DELTA_GC_DELETE_TIMEOUT_MS })
+  const failed = new Set(result?.failed ?? allowed)
+  const confirmed = allowed.filter(path => !failed.has(path))
   // Release early only when R2 confirmed every delete. An aborted or failed
   // request may still be applied, so the lease then runs to its end, and the
-  // path stays recorded for repairUnsettledDeletes.
+  // paths stay recorded for repairUnsettledDeletes.
   if (confirmed.length === allowed.length)
     await db.write(target.end)
   if (confirmed.length > 0)

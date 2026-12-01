@@ -192,16 +192,22 @@ an unrelated org query completed in 7.5 ms, including driver scheduling.
   `version_files` row: GC cannot look those paths up.
 - The R2 lifecycle rule on `deleted-after-7-days/` purges the trash, so a bad
   delete stays recoverable for 7 more days by copying the object back.
+- GC is on by default (migration `enable_delta_storage_gc`, which keeps an
+  existing value). Kill switch: set `CAPGO_DELTA_STORAGE_GC_ENABLED` to
+  `'false'` in `private.settings`; claims and delete leases then refuse all
+  work. Local stacks seed it `'false'`; tests enable it per case.
 
 ### Throughput and platform limits
 
 One run per minute, 9 s of work. Apps are claimed in groups of 5 until the
 budget is spent, one listing page each, so apps with an empty or small prefix
-cost one list call and a run covers many apps. R2 calls run 6 at a time: a
-Worker keeps at most 6 outbound connections waiting and queues the rest, so
-higher concurrency would only push deletes past their abort deadline. Copies and
-deletes are a few hundred objects per run (several hundred thousand per day),
-well under the 10,000 subrequests a Worker invocation may make. R2 has no
+cost one list call and a run covers many apps. Copies run 6 at a time: a
+Worker keeps at most 6 outbound connections waiting and queues the rest. Paths
+go through the lease in batches of 100, and each batch is deleted by a single
+S3 DeleteObjects request (signed by the worker itself, `utils/s3_sign.ts`, so
+it can be aborted), so the per-key copies bound throughput: a run copies and
+deletes a few hundred objects (several hundred thousand per day), well under
+the 10,000 subrequests a Worker invocation may make. R2 has no
 request-rate limit on these calls besides 1 write per second per key, and
 every key is copied or deleted once per run. The `capgo` bucket held about
 9.7 million objects (2.1 TB) at rollout, so a first full drain takes days to a
@@ -225,9 +231,14 @@ upload, so one rule covers concurrent uploads and GC:
   deletes, and it records every authorized path in
   `delta_gc_unsettled_deletes` in the same transaction; a path leaves that
   table only once R2 confirmed its delete (`delta_gc_confirm_deleted`), so a
-  crashed run still leaves a repair record. The worker starts deletes only in the first 400 ms, aborts each one
-  after 800 ms. The lease is released early (`delta_gc_end_delete`) only when
-  R2 confirmed every delete; otherwise it runs to its end. R2 does not bound
+  crashed run still leaves a repair record. The worker deletes the batch with
+  one DeleteObjects request that starts only in the first 400 ms and is
+  aborted (body read included) after 1.2 s; there is no single-key fallback.
+  Keys the response does not list in an `<Error>` entry are confirmed
+  (`NoSuchKey` counts as deleted); a timeout, network or HTTP error or an
+  unreadable response confirms none. The lease is released early
+  (`delta_gc_end_delete`) only when R2 confirmed every delete; otherwise it
+  runs to its end. R2 does not bound
   when an aborted DELETE completes, so unconfirmed deletes are recorded
   (`delta_gc_unsettled_deletes`). Each one a version references again is
   checked about 1 minute, 1 hour and 1 day later and restored from its trash
@@ -313,8 +324,9 @@ After the deploy:
 2. Check the R2 lifecycle rules: `deleted-after-7-days/` expires after 7 days
    (already used by bundle zips), and incomplete multipart uploads under
    `orgs/` are aborted after 1 day.
-3. Enable GC:
-   `INSERT INTO private.settings (name, value) VALUES ('CAPGO_DELTA_STORAGE_GC_ENABLED', 'true') ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value, updated_at = now();`
+3. GC is enabled by the `enable_delta_storage_gc` migration (an explicit
+   value already set is kept). To stop it:
+   `UPDATE private.settings SET value = 'false', updated_at = now() WHERE name = 'CAPGO_DELTA_STORAGE_GC_ENABLED';`
 4. Decommission the inventory: delete the `capgo-r2-inventory-prod` worker, its
    queues (`capgo-r2-inventory-prod`, `-repair`, `-cleanup` and their DLQs), the
    `capgo` bucket notification rule, Hyperdrive `af73fa6a112b495f80e81718b153db76`

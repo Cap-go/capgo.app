@@ -16,6 +16,7 @@ type ChannelsListResponse = ChannelInfo[]
 
 const id = randomUUID()
 const APPNAME = `com.sa.${id}`
+const USE_CLOUDFLARE = env.USE_CLOUDFLARE_WORKERS === 'true'
 
 function getUniqueBaseData(appId: string) {
   const data = getBaseData(appId)
@@ -52,9 +53,17 @@ async function getResponseErrorCode(response: Response) {
   return json.error
 }
 
+type Awaitable<T> = T | PromiseLike<T>
+
+async function withSupabaseCall<T extends { error?: { message?: string } | null }>(
+  fn: () => Awaitable<T>,
+): Promise<T> {
+  return await Promise.resolve(fn())
+}
+
 beforeAll(async () => {
   await resetAndSeedAppData(APPNAME)
-  // Warm the local worker before assertions.
+  // Cold first /channel_self request can 502 under Deno shard load; warm before assertions.
   await warmEdgeEndpoint(getEndpointUrl('/channel_self'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -570,6 +579,130 @@ it('[POST] with a version that does not exist', async () => {
   expect(responseError).toBeUndefined()
 })
 
+it.skipIf(USE_CLOUDFLARE)('[POST] /channel_self creates new channel_device with owner_org', async () => {
+  // This test ensures that when a NEW device sets a channel for the first time,
+  // the channel_devices record is created with all required fields including owner_org
+  // This specifically tests the INSERT path of the upsert operation
+  await resetAndSeedAppData(APPNAME)
+
+  // First, enable allow_device_self_set for beta channel (non-default channel)
+  const { error: channelUpdateError, data: betaChannel } = await getSupabaseClient()
+    .from('channels')
+    .update({ allow_device_self_set: true })
+    .eq('name', 'beta')
+    .eq('app_id', APPNAME)
+    .select('id, owner_org')
+    .single()
+
+  expect(channelUpdateError).toBeNull()
+  expect(betaChannel).toBeTruthy()
+
+  try {
+    // Use a brand new device_id that has never been in channel_devices
+    const data = getUniqueBaseData(APPNAME)
+    data.device_id = randomUUID().toLowerCase()
+    data.channel = 'beta' // Use non-default channel to trigger INSERT
+
+    // Verify no existing channel_devices record for this device
+    const { data: existingRecord } = await getSupabaseClient()
+      .from('channel_devices')
+      .select('*')
+      .eq('device_id', data.device_id)
+      .eq('app_id', APPNAME)
+
+    expect(existingRecord).toHaveLength(0)
+
+    // Call POST endpoint to set channel (this triggers INSERT in upsert)
+    const response = await fetchEndpoint('POST', data)
+    expect(response.ok).toBeTruthy()
+    expect(await response.json()).toEqual({ status: 'ok' })
+
+    // Verify channel_devices record was created with owner_org
+    const { data: channelDevice, error: channelDeviceError } = await getSupabaseClient()
+      .from('channel_devices')
+      .select('device_id, app_id, channel_id, owner_org, is_self_set')
+      .eq('device_id', data.device_id)
+      .eq('app_id', APPNAME)
+      .single()
+
+    expect(channelDeviceError).toBeNull()
+    expect(channelDevice).toBeTruthy()
+    // Device self-assignment is the only override kind that expires after 90 days.
+    expect(channelDevice!.is_self_set).toBe(true)
+    expect(channelDevice!.device_id).toBe(data.device_id)
+    expect(channelDevice!.app_id).toBe(APPNAME)
+    expect(channelDevice!.owner_org).toBeTruthy() // Most important: owner_org must be set
+    expect(typeof channelDevice!.owner_org).toBe('string')
+    expect(channelDevice!.channel_id).toBe(betaChannel!.id)
+
+    // Verify owner_org matches the channel's owner_org
+    expect(channelDevice!.owner_org).toBe(betaChannel!.owner_org)
+  }
+  finally {
+    // Reset beta channel to not allow self set
+    const { error: resetError } = await getSupabaseClient()
+      .from('channels')
+      .update({ allow_device_self_set: false })
+      .eq('name', 'beta')
+      .eq('app_id', APPNAME)
+
+    expect(resetError).toBeNull()
+  }
+})
+
+it.skipIf(USE_CLOUDFLARE)('[POST] /channel_self with default channel', async () => {
+  await resetAndSeedAppData(APPNAME)
+
+  const data = getUniqueBaseData(APPNAME)
+  const deviceId = randomUUID().toLowerCase()
+  data.device_id = deviceId
+
+  const { error: channelUpdateError, data: noAccessData } = await getSupabaseClient()
+    .from('channels')
+    .update({ allow_device_self_set: true })
+    .eq('name', 'no_access')
+    .eq('app_id', APPNAME)
+    .select('id, owner_org, public')
+    .single()
+
+  expect(channelUpdateError).toBeNull()
+  expect(noAccessData).toBeTruthy()
+  expect(noAccessData!.public).toBeFalsy()
+
+  try {
+    const { error: overwriteUpsertError } = await getSupabaseClient()
+      .from('channel_devices')
+      .upsert({
+        app_id: APPNAME,
+        channel_id: noAccessData!.id,
+        device_id: data.device_id,
+        owner_org: noAccessData!.owner_org,
+      }, { onConflict: 'device_id, app_id' })
+
+    expect(overwriteUpsertError).toBeNull()
+
+    data.channel = 'production'
+    const response = await fetchEndpoint('POST', data)
+    expect(response.ok).toBeTruthy()
+    expect(await response.json()).toEqual({ status: 'ok' })
+
+    const { data: channelDevice, error: channelDeviceError } = await getSupabaseClient()
+      .from('channel_devices')
+      .select('*')
+      .eq('device_id', data.device_id)
+      .eq('app_id', APPNAME)
+
+    expect(channelDeviceError).toBeNull()
+    expect(channelDevice).toBeTruthy()
+    expect(channelDevice).toHaveLength(0)
+  }
+  finally {
+    const { error: channelUpdateError } = await getSupabaseClient().from('channels').update({ allow_device_self_set: false }).eq('name', 'no_access').eq('app_id', APPNAME)
+
+    expect(channelUpdateError).toBeNull()
+  }
+})
+
 it('[PUT] /channel_self (no overwrite)', async () => {
   await resetAndSeedAppData(APPNAME)
 
@@ -645,6 +778,75 @@ it('[PUT] /channel_self with all optional fields included', async () => {
   expect(responseJSON.channel).toBe('production')
 })
 
+it.skipIf(USE_CLOUDFLARE)('[PUT] /channel_self (with overwrite)', async () => {
+  await resetAndSeedAppData(APPNAME)
+
+  const data = getUniqueBaseData(APPNAME)
+  const deviceId = randomUUID().toLowerCase()
+  data.device_id = deviceId
+
+  const { data: noAccessChannel, error: noAccessChannelError } = await withSupabaseCall(() =>
+    getSupabaseClient()
+      .from('channels')
+      .select('id, owner_org')
+      .eq('name', 'no_access')
+      .eq('app_id', APPNAME)
+      .single(),
+  )
+
+  expect(noAccessChannelError).toBeNull()
+  expect(noAccessChannel).toBeTruthy()
+
+  if (!noAccessChannel?.owner_org) {
+    throw new Error('no_access channel not found or missing owner_org')
+  }
+
+  const noAccessId = noAccessChannel.id
+  const ownerOrg = noAccessChannel.owner_org
+
+  const { error } = await withSupabaseCall(() =>
+    getSupabaseClient()
+      .from('channel_devices')
+      .upsert({
+        app_id: APPNAME,
+        channel_id: noAccessId,
+        device_id: deviceId,
+        owner_org: ownerOrg,
+      }, { onConflict: 'device_id, app_id' }),
+  )
+
+  expect(error).toBeNull()
+
+  try {
+    const response = await fetchEndpoint('PUT', data)
+    expect(response.ok).toBe(true)
+
+    const responseJSON = await response.json<{ channel: string, status: string }>()
+    const channel = responseJSON.channel
+    const status = responseJSON.status
+
+    expect(channel).toBeTruthy()
+    expect(status).toBeTruthy()
+
+    expect(status).toBe('override')
+    expect(channel).toBe('no_access')
+  }
+  finally {
+    const { error } = await withSupabaseCall(() =>
+      getSupabaseClient()
+        .from('channel_devices')
+        .delete()
+        .eq('device_id', deviceId)
+        .eq('app_id', APPNAME)
+        .eq('owner_org', ownerOrg)
+        .eq('channel_id', noAccessId)
+        .single(),
+    )
+
+    expect(error).toBeNull()
+  }
+})
+
 it('[PUT] /channel_self with defaultChannel parameter', async () => {
   await resetAndSeedAppData(APPNAME)
 
@@ -687,7 +889,49 @@ it('[DELETE] /channel_self (no overwrite)', async () => {
   expect(error).toBe('cannot_override')
 })
 
-describe('[POST/PUT/DELETE] /channel_self Cloudflare KV behavior', () => {
+it.skipIf(USE_CLOUDFLARE)('[DELETE] /channel_self (with overwrite)', async () => {
+  await resetAndSeedAppData(APPNAME)
+
+  const data = getUniqueBaseData(APPNAME)
+  data.device_id = randomUUID().toLowerCase()
+
+  const { data: productionChannel, error: productionChannelError } = await getSupabaseClient().from('channels').select('id, owner_org').eq('name', 'production').eq('app_id', APPNAME).single()
+
+  expect(productionChannelError).toBeNull()
+  expect(productionChannel).toBeTruthy()
+
+  const productionId = productionChannel!.id
+  const ownerOrg = productionChannel!.owner_org
+
+  const { error } = await getSupabaseClient().from('channel_devices').upsert({
+    app_id: APPNAME,
+    channel_id: productionId,
+    device_id: data.device_id,
+    owner_org: ownerOrg,
+  }, { onConflict: 'device_id, app_id' })
+
+  expect(error).toBeNull()
+
+  try {
+    const response = await fetchEndpoint('DELETE', data)
+    expect(response.ok).toBe(true)
+    expect(await response.json()).toEqual({ status: 'ok' })
+
+    const { data: channelDevice, error: channelDeviceError } = await getSupabaseClient().from('channel_devices').select('*').eq('device_id', data.device_id).eq('app_id', APPNAME)
+
+    expect(channelDeviceError).toBeNull()
+    expect(channelDevice).toBeTruthy()
+    expect(channelDevice).toHaveLength(0)
+  }
+  catch (e) {
+    const { error } = await getSupabaseClient().from('channel_devices').delete().eq('device_id', data.device_id).eq('app_id', APPNAME).eq('owner_org', ownerOrg).eq('channel_id', productionId).single()
+
+    expect(error).toBeNull()
+    throw e
+  }
+})
+
+describe.skipIf(!USE_CLOUDFLARE)('[POST/PUT/DELETE] /channel_self Cloudflare KV behavior', () => {
   async function expectNoChannelDeviceRow(deviceId: string) {
     const { count, error } = await getSupabaseClient()
       .from('channel_devices')
@@ -748,6 +992,46 @@ describe('[POST/PUT/DELETE] /channel_self Cloudflare KV behavior', () => {
   })
 })
 
+it.skipIf(USE_CLOUDFLARE)('saves default_channel when provided', async () => {
+  const uuid = randomUUID().toLowerCase()
+  const testDefaultChannel = 'beta'
+
+  // Enable allow_device_self_set for beta channel
+  const { error: updateError } = await getSupabaseClient()
+    .from('channels')
+    .update({ allow_device_self_set: true })
+    .eq('name', 'beta')
+    .eq('app_id', APPNAME)
+
+  expect(updateError).toBeNull()
+
+  const baseData = getUniqueBaseData(APPNAME)
+  baseData.device_id = uuid
+  baseData.defaultChannel = testDefaultChannel
+  baseData.channel = 'beta' // Required for POST /channel_self
+
+  const response = await fetchEndpoint('POST', baseData)
+  expect(response.status).toBe(200)
+
+  // Wait for data to be written
+  await new Promise(resolve => setTimeout(resolve, 1000))
+
+  // Verify default_channel was saved
+  const { error, data } = await getSupabaseClient()
+    .from('devices')
+    .select('default_channel')
+    .eq('device_id', uuid)
+    .eq('app_id', APPNAME)
+    .single()
+
+  expect(error).toBeNull()
+  expect(data).toBeTruthy()
+  expect(data?.default_channel).toBe(testDefaultChannel)
+
+  // Clean up
+  await getSupabaseClient().from('devices').delete().eq('device_id', uuid).eq('app_id', APPNAME)
+})
+
 describe('[POST] /channel_self - new plugin version (>= 7.34.0) behavior', () => {
   it('should validate and return success without storing in channel_devices for new plugin versions', async () => {
     const data = getUniqueBaseData(APPNAME)
@@ -804,6 +1088,87 @@ describe('[POST] /channel_self - new plugin version (>= 7.34.0) behavior', () =>
     }
   })
 
+  it.skipIf(USE_CLOUDFLARE)('should leave old channel_devices entry untouched when migrating from old to new version', async () => {
+    const deviceId = randomUUID()
+    const data = getUniqueBaseData(APPNAME)
+    data.device_id = deviceId
+
+    // Enable allow_device_self_set for beta channel (non-default channel)
+    await getSupabaseClient()
+      .from('channels')
+      .update({ allow_device_self_set: true })
+      .eq('name', 'beta')
+      .eq('app_id', APPNAME)
+
+    // Also enable it for a second channel so the migration request can avoid
+    // the "same set max once per 1 second" limiter (keyed by channel).
+    await getSupabaseClient()
+      .from('channels')
+      .update({ allow_device_self_set: true })
+      .eq('name', 'development')
+      .eq('app_id', APPNAME)
+
+    try {
+      // First, set channel with old version (stores in channel_devices)
+      data.plugin_version = '7.33.0'
+      data.channel = 'beta' // Use non-default channel
+
+      const oldResponse = await fetchEndpoint('POST', data)
+      expect(oldResponse.status).toBe(200)
+
+      // Verify it was stored in channel_devices
+      const { data: oldChannelDevice } = await getSupabaseClient()
+        .from('channel_devices')
+        .select('*')
+        .eq('device_id', deviceId)
+        .eq('app_id', APPNAME)
+        .maybeSingle()
+
+      expect(oldChannelDevice).toBeTruthy()
+
+      // Then, set channel with new version (should not read or write old server-side storage)
+      data.plugin_version = '7.34.0'
+      data.channel = 'development'
+
+      const newResponse = await fetchEndpoint('POST', data)
+      expect(newResponse.status).toBe(200)
+
+      const result = await newResponse.json<{ status: string, allowSet: boolean }>()
+      expect(result.status).toBe('ok')
+      expect(result.allowSet).toBe(true)
+
+      // Verify old entry was left untouched
+      const { data: newChannelDevice } = await getSupabaseClient()
+        .from('channel_devices')
+        .select('*')
+        .eq('device_id', deviceId)
+        .eq('app_id', APPNAME)
+        .maybeSingle()
+
+      expect(newChannelDevice).toBeTruthy()
+      expect(newChannelDevice?.channel_id).toBe(oldChannelDevice?.channel_id)
+    }
+    finally {
+      await getSupabaseClient()
+        .from('channel_devices')
+        .delete()
+        .eq('device_id', deviceId)
+        .eq('app_id', APPNAME)
+
+      // Reset beta channel
+      await getSupabaseClient()
+        .from('channels')
+        .update({ allow_device_self_set: false })
+        .eq('name', 'beta')
+        .eq('app_id', APPNAME)
+
+      await getSupabaseClient()
+        .from('channels')
+        .update({ allow_device_self_set: false })
+        .eq('name', 'development')
+        .eq('app_id', APPNAME)
+    }
+  })
 })
 
 describe('[PUT] /channel_self - new plugin version (>= 7.34.0) behavior', () => {

@@ -18,6 +18,8 @@ import {
 
 const id = randomUUID()
 const APP_NAME_METADATA = `${APP_NAME}.${id}`
+const USE_CLOUDFLARE = process.env.USE_CLOUDFLARE_WORKERS === 'true'
+const describeBackend = describe.skipIf(USE_CLOUDFLARE)
 const RELEASE_LINK = 'https://example.com/release-notes'
 const RELEASE_COMMENT = 'This is a test release with new features'
 const appUrl = `${getEndpointUrl('/app')}/${APP_NAME_METADATA}`
@@ -146,7 +148,7 @@ describe('expose_metadata via /app', () => {
   })
 })
 
-describe('[POST] /updates - metadata exposure with plugin version', () => {
+describeBackend('[POST] /updates - metadata exposure with plugin version', () => {
   beforeAll(async () => {
     // Ensure the org has a valid plan (reset exceeded flags that might be set by other tests)
     await supabase

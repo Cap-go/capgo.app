@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto'
+import { env } from 'node:process'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { BASE_URL, getBaseData, headers, PLUGIN_BASE_URL, resetAndSeedAppData, resetAppData, resetAppDataStats, warmEdgeEndpoint } from './test-utils.ts'
 
 // Rate limiting uses Cloudflare Workers Cache API, which isn't available in Supabase Edge Functions
+const USE_CLOUDFLARE = env.USE_CLOUDFLARE_WORKERS === 'true'
 const OP_LIMIT_PER_SECOND = 10
 
 const id = randomUUID()
@@ -103,16 +105,18 @@ async function testRateLimitBehavior(
 
 beforeAll(async () => {
   await resetAndSeedAppData(APPNAME)
-  await warmEdgeEndpoint(`${PLUGIN_BASE_URL}/channel_self`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(getBaseData(APPNAME)),
-  })
-  await warmEdgeEndpoint(`${BASE_URL}/device`, {
-    method: 'DELETE',
-    headers,
-    body: JSON.stringify({ app_id: APPNAME, device_id: randomUUID().toLowerCase() }),
-  })
+  if (USE_CLOUDFLARE) {
+    await warmEdgeEndpoint(`${PLUGIN_BASE_URL}/channel_self`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(getBaseData(APPNAME)),
+    })
+    await warmEdgeEndpoint(`${BASE_URL}/device`, {
+      method: 'DELETE',
+      headers,
+      body: JSON.stringify({ app_id: APPNAME, device_id: randomUUID().toLowerCase() }),
+    })
+  }
 })
 
 afterAll(async () => {
@@ -120,7 +124,9 @@ afterAll(async () => {
   await resetAppDataStats(APPNAME)
 })
 
-describe('channel_self rate limiting', () => {
+// Skip all rate limiting tests when not running against Cloudflare Workers
+// because the Cache API used for rate limiting isn't available in Supabase Edge Functions
+describe.skipIf(!USE_CLOUDFLARE)('channel_self rate limiting', () => {
   // For the generic "op-level" tests, avoid the 60s same-channel rule by
   // ensuring the channel differs on every call per deviceId.
   const setCallCounts = new Map<string, number>()
@@ -233,7 +239,7 @@ describe('channel_self rate limiting', () => {
   })
 })
 
-describe('device API rate limiting', () => {
+describe.skipIf(!USE_CLOUDFLARE)('device API rate limiting', () => {
   // For the generic "op-level" tests, avoid the 60s same-channel rule by
   // ensuring the channel differs on every call per deviceId.
   const setCallCounts = new Map<string, number>()

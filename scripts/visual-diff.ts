@@ -71,9 +71,7 @@ const logRoot = resolve(outputRoot, 'logs')
 const frontendBaseUrl = process.env.VISUAL_DIFF_BASE_URL || 'http://127.0.0.1:5173'
 const supabaseConfig = getSupabaseWorktreeConfig(repoRoot)
 const localSupabaseUrl = `http://127.0.0.1:${supabaseConfig.ports.api}`
-// `bun run backend:playwright` serves the API from the local Cloudflare Workers.
-const localApiWorkerUrl = `http://127.0.0.1:${8787 + Number(process.env.CLOUDFLARE_WORKER_PORT_OFFSET || '0')}`
-const localApiDomain = localApiWorkerUrl.replace(/^http:\/\//, '')
+const localApiDomain = `127.0.0.1:${supabaseConfig.ports.api}/functions/v1`
 const stripePort = getStripeEmulatorPort(process.env)
 const stripeApiBaseUrl = getPlaywrightStripeApiBaseUrl(process.env)
 const managedProcesses: ManagedProcess[] = []
@@ -439,7 +437,7 @@ async function stopBackendStack() {
   }
   rmSync(resolve(outputRoot, 'backend.ready'), { force: true })
   if (!isWindows)
-    spawnSync('pkill', ['-f', 'cloudflare-workers.playwright.env'], { stdio: 'ignore' })
+    spawnSync('pkill', ['-f', 'supabase-functions.playwright.env'], { stdio: 'ignore' })
 }
 
 async function ensureBackendStack(options: { force?: boolean } = {}) {
@@ -450,7 +448,7 @@ async function ensureBackendStack(options: { force?: boolean } = {}) {
     await waitForTcp(stripePort, 60_000, 'Stripe emulator')
   }
 
-  const backendOkUrl = `${localApiWorkerUrl}/ok`
+  const backendOkUrl = `${localSupabaseUrl}/functions/v1/ok`
   if (options.force || !(await isHttpReady(backendOkUrl, { requireSuccess: true }))) {
     await stopBackendStack()
     const readyFile = resolve(outputRoot, 'backend.ready')
@@ -463,7 +461,7 @@ async function ensureBackendStack(options: { force?: boolean } = {}) {
       WEBAPP_URL: frontendBaseUrl,
       PLAYWRIGHT_READY_FILE: readyFile,
     })
-    await waitForFile(readyFile, 360_000, 'Cloudflare Workers')
+    await waitForFile(readyFile, 360_000, 'Supabase functions')
   }
 
   const status = getSupabaseStatus()
@@ -475,7 +473,7 @@ async function ensureBackendStack(options: { force?: boolean } = {}) {
   return {
     supabaseUrl,
     supabaseAnon,
-    apiDomain: localApiDomain,
+    apiDomain: supabaseUrl.replace(/^https?:\/\//, '').replace(/\/$/, '') + '/functions/v1',
   }
 }
 

@@ -482,6 +482,7 @@ function context(payload: unknown): McpToolContext {
       created_at: null,
       updated_at: null,
       expires_at: null,
+      check_apikey_hashed_key_enforcement: null,
     },
     hono: new Context(new Request('https://example.com/mcp')),
     call: async (request) => ({

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { parseJsonc } from '../scripts/generate-plugin-route-hosts.ts'
-import { hostDbUrl, LOCAL_API_WORKER, routeToOutbox, scheduledTriggerUrl } from '../scripts/local-queue-dispatcher.ts'
+import { hostDbUrl, LOCAL_API_WORKER, restorePgNet, routeToOutbox, scheduledTriggerUrl, SEED_DB_URL } from '../scripts/local-queue-dispatcher.ts'
 
 const API_CONFIG = fileURLToPath(new URL('../cloudflare_workers/api/wrangler.jsonc', import.meta.url))
 
@@ -50,5 +50,14 @@ describe('local queue dispatcher', () => {
     expect(queries[0].sql).toContain(`INSERT INTO public.http_dispatch_targets (target) VALUES ('*')`)
     expect(queries[0].sql).toContain('INSERT INTO private.settings')
     expect(queries[0].params).toEqual(['http://127.0.0.1:54321'])
+  })
+
+  it('restores the seed db_url only when it is still ours, and drops the * route', async () => {
+    const { client, queries } = recordingClient()
+    await restorePgNet(client, 'http://127.0.0.1:54321')
+    expect(queries).toHaveLength(1)
+    expect(queries[0].sql).toContain(`DELETE FROM public.http_dispatch_targets WHERE target = '*'`)
+    expect(queries[0].sql).toContain(`AND value = $2`)
+    expect(queries[0].params).toEqual([SEED_DB_URL, 'http://127.0.0.1:54321'])
   })
 })

@@ -1,13 +1,11 @@
 import type { Context } from 'hono'
 import type { GotrueAdmin, GotrueUser } from '../supabase/functions/_backend/utils/gotrue_admin.ts'
-import { cloudflareWorkerUrl } from '../scripts/cloudflare-test-config.ts'
 import { gotrueAdmin } from '../supabase/functions/_backend/utils/gotrue_admin.ts'
 
 /**
  * The non-PostgREST parts of a supabase-js client for tests, over plain fetch
- * to the local stack: GoTrue (`/auth/v1`), Storage (`/storage/v1`) and
- * `functions.invoke`, which calls the local API worker (there are no Supabase
- * Edge Functions). Each sends the requests and headers supabase-js
+ * to the local stack: GoTrue (`/auth/v1`), Storage (`/storage/v1`) and Edge
+ * Functions (`/functions/v1`). Each sends the requests and headers supabase-js
  * sends and answers with the same `{ data, error }` shapes, so tests only swap
  * the client. `createClient` in ./sql-data-client puts them next to `from()` /
  * `rpc()`.
@@ -167,7 +165,7 @@ export function createLocalStackHttp(url: string, key: string, options: LocalSta
 
   const functions = {
     invoke: async (name: string, init: { body?: unknown, headers?: Record<string, string>, method?: string } = {}) => {
-      const { status, payload, error } = await send('FunctionsHttpError', `${cloudflareWorkerUrl('CLOUDFLARE_API_URL', 8787)}/${name}`, {
+      const { status, payload, error } = await send('FunctionsHttpError', `${base}/functions/v1/${name}`, {
         method: init.method ?? 'POST',
         headers: stackHeaders({ 'Content-Type': 'application/json', ...init.headers }),
         body: init.body === undefined ? undefined : JSON.stringify(init.body),

@@ -59,7 +59,7 @@ function getSupabaseCmd(repoRoot: string): SupabaseCmd {
  * Ensure `linkPath` is a symlink pointing at `targetPath`.
  *
  * This is used to build a lightweight per-worktree Supabase workdir that reuses the repo's
- * migrations/seed without copying.
+ * functions/migrations/seed without copying.
  */
 function ensureSymlink(linkPath: string, targetPath: string): void {
   try {
@@ -124,6 +124,50 @@ function rewriteConfigToml(raw: string, cfg: ReturnType<typeof getSupabaseWorktr
   return out.join('\n')
 }
 
+function upsertEnvValue(content: string, key: string, value: string): string {
+  const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const matcher = new RegExp(`^${escapedKey}=.*$`, 'm')
+  const line = `${key}=${value}`
+
+  if (matcher.test(content))
+    return content.replace(matcher, line)
+
+  return content.endsWith('\n') || content.length === 0
+    ? `${content}${line}\n`
+    : `${content}\n${line}\n`
+}
+
+export function buildFunctionsEnvFile(source: string, apiPort: number, projectId: string, cloudflareFunctionUrl?: string): string {
+  const s3Endpoint = `127.0.0.1:${apiPort}/storage/v1/s3`
+  let generated = upsertEnvValue(source, 'S3_ENDPOINT', s3Endpoint)
+  generated = upsertEnvValue(generated, 'FILES_PUBLIC_URL', `http://127.0.0.1:${apiPort}/functions/v1`)
+  // Only local `functions serve` uses this file. The isolated database is the
+  // explicit replica fixture; plugin reads must not regain a primary fallback.
+  generated = upsertEnvValue(generated, 'ENV_NAME', 'capgo_api-local')
+  generated = upsertEnvValue(generated, 'LOCAL_READ_REPLICA_SUPABASE_DB_URL', `postgresql://postgres:postgres@supabase_db_${projectId}:5432/postgres`)
+
+  if (cloudflareFunctionUrl)
+    generated = upsertEnvValue(generated, 'CLOUDFLARE_FUNCTION_URL', cloudflareFunctionUrl)
+
+  return generated
+}
+
+/**
+ * The checked-in functions env uses Supabase's default API port. Generate a
+ * worktree-specific copy so functions use the same isolated storage endpoint
+ * and return the externally reachable files URL rather than Docker's internal
+ * Kong hostname.
+ */
+function ensureFunctionsEnvFile(repoRoot: string, workdir: string, cfg: ReturnType<typeof getSupabaseWorktreeConfig>): string {
+  const sourcePath = resolve(repoRoot, 'supabase', 'functions', '.env')
+  const targetPath = resolve(workdir, 'functions.local.env')
+  const source = existsSync(sourcePath) ? readFileSync(sourcePath, 'utf8') : ''
+  const generated = buildFunctionsEnvFile(source, cfg.ports.api, cfg.projectId, process.env.CLOUDFLARE_FUNCTION_URL)
+
+  writeFileSync(targetPath, generated)
+  return targetPath
+}
+
 /**
  * Create (or update) the per-worktree Supabase workdir under `.context/`.
  *
@@ -140,7 +184,7 @@ function ensureWorktreeSupabaseDir(repoRoot: string): { workdir: string, cfg: Re
   // Symlink everything except config.toml so we can safely rewrite ports + project_id per worktree.
   const repoSupaDir = resolve(cfg.repoRoot, 'supabase')
   const repoTemplatesDir = resolve(repoSupaDir, 'templates')
-  for (const entry of ['migrations', 'schemas', 'tests', 'seed.sql', 'migration_guide.md', '.gitignore']) {
+  for (const entry of ['functions', 'migrations', 'schemas', 'tests', 'seed.sql', 'migration_guide.md', '.gitignore']) {
     const src = resolve(repoSupaDir, entry)
     if (!existsSync(src))
       continue
@@ -254,13 +298,25 @@ function parseInlineEnvAssignments(args: string[]): { env: Record<string, string
  * Run a Supabase CLI command against the current worktree's generated `--workdir`.
  */
 function buildSupabaseInvocation(args: string[], repoRoot: string): { cmd: string, args: string[], env: NodeJS.ProcessEnv } {
-  const { workdir } = ensureWorktreeSupabaseDir(repoRoot)
+  const { workdir, cfg } = ensureWorktreeSupabaseDir(repoRoot)
   const supa = getSupabaseCmd(repoRoot)
   const commandArgs = [...args]
-  // Capgo no longer ships Supabase Edge Functions (edge_runtime is disabled).
-  if (commandArgs[0] === 'functions')
-    throw new Error('Supabase Edge Functions are gone: run the Cloudflare Workers with `bun run backend:workers` (see docs/migrate-from-supabase-edge-functions.md).')
+  const isFunctionsServe = commandArgs[0] === 'functions' && commandArgs[1] === 'serve'
+  const hasEnvFile = commandArgs.some(arg => arg === '--env-file' || arg.startsWith('--env-file='))
+
+  if (isFunctionsServe && !hasEnvFile)
+    commandArgs.push('--env-file', ensureFunctionsEnvFile(repoRoot, workdir, cfg))
+
+  // `functions serve` writes its main script under $TMPDIR and bind-mounts it to
+  // /root/index.ts. On macOS $TMPDIR is /var/folders/..., which Docker Desktop
+  // does not share, so the container sees an empty directory and edge-runtime
+  // crashes with "Is a directory (os error 21)". Keep it inside the workdir.
   const env = { ...process.env }
+  if (isFunctionsServe) {
+    const tmpDir = resolve(workdir, 'tmp')
+    mkdirSync(tmpDir, { recursive: true })
+    env.TMPDIR = tmpDir
+  }
 
   // Supabase CLI 2.109+ plpgsql_check warns on intentional STABLE helpers that
   // call auth.uid()/request headers. Keep emitting warnings, but do not fail CI

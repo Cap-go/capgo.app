@@ -11,6 +11,47 @@ import { s3 } from './s3.ts'
 
 const EXPIRATION_SECONDS = 604800
 const BASE_PATH = 'files/read/attachments'
+const LOCAL_DEFAULT_HOST = 'localhost:54321'
+
+/**
+ * Returns the first value from a potentially comma-separated forwarded header.
+ */
+function firstForwardedHeaderValue(value: string | undefined): string | undefined {
+  if (!value)
+    return undefined
+  return value.split(',')[0]?.trim() || undefined
+}
+
+/**
+ * Rewrites edge-runtime internal hosts to externally reachable hosts for local development.
+ */
+function rewriteLocalEdgeRuntimeUrl(url: URL, c: Context): { url: URL, finalPath: string } {
+  let finalPath = BASE_PATH
+
+  // When running on Supabase Edge Runtime, the request host can be the internal container.
+  // Build URLs using the externally visible host/port from forwarded headers when possible.
+  if (url.host.endsWith(':8081') && url.hostname.startsWith('supabase_edge_runtime_')) {
+    const forwardedHost = firstForwardedHeaderValue(c.req.header('X-Forwarded-Host'))
+    const forwardedPort = firstForwardedHeaderValue(c.req.header('X-Forwarded-Port'))
+    const forwardedProto = firstForwardedHeaderValue(c.req.header('X-Forwarded-Proto'))
+
+    if (forwardedHost) {
+      url.host = forwardedHost.includes(':') ? forwardedHost : `${forwardedHost}:${forwardedPort || '54321'}`
+      if (forwardedProto)
+        url.protocol = `${forwardedProto}:`
+    }
+    else {
+      // Preserve the old behavior: if we cannot determine the public host, fall back to localhost.
+      url.host = forwardedPort ? `localhost:${forwardedPort}` : LOCAL_DEFAULT_HOST
+      if (forwardedProto)
+        url.protocol = `${forwardedProto}:`
+    }
+
+    finalPath = `functions/v1/${BASE_PATH}`
+  }
+
+  return { url, finalPath }
+}
 
 /** A server-configured file ingress also works for custom API-only hostnames. */
 function enforcingDownloadBase(c: Context): URL {
@@ -96,7 +137,7 @@ export async function getBundleUrl(
     }
   }
   const url = new URL(c.req.url)
-  const finalPath = BASE_PATH
+  const { finalPath } = rewriteLocalEdgeRuntimeUrl(url, c)
   const downloadUrl = `${url.protocol}//${url.host}/${finalPath}/${r2_path}?key=${checksum}&device_id=${deviceId}`
   return downloadUrl
 }
@@ -112,7 +153,7 @@ export function getManifestUrl(c: Context, versionId: number, manifest: { file_n
   const gatedBase = servingRegionReaderEpoch ? enforcingDownloadBase(c) : null
   try {
     const url = new URL(c.req.url)
-    const finalPath = BASE_PATH
+    const { finalPath } = rewriteLocalEdgeRuntimeUrl(url, c)
     const signKey = versionId
 
     return manifest.map((entry) => {

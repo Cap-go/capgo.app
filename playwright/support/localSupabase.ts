@@ -9,8 +9,6 @@ import { createClient } from '../../tests/sql-data-client'
 
 const { ports } = getSupabaseWorktreeConfig()
 export const localSupabaseUrl = `http://127.0.0.1:${ports.api}`
-// The API is served by the local Cloudflare Workers (`bun run backend:playwright`).
-export const localApiUrl = `http://127.0.0.1:${8787 + Number(env.CLOUDFLARE_WORKER_PORT_OFFSET || '0')}`
 export const localSupabaseAnonKey = env.SUPABASE_ANON_KEY || 'sb_publishable_ACJWlzQHlZjBrEguHvfOxg_3BJgxAaH'
 
 let status: ReturnType<typeof getSupabaseStatus> | undefined

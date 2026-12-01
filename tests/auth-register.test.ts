@@ -58,7 +58,7 @@ describe('pOST /auth/register', () => {
       first_name: payload.first_name,
       last_name: payload.last_name,
       // Worker geo takes precedence over the forwarded header in Cloudflare CI.
-      country: expect.stringMatching(/^[A-Z]{2}$/),
+      country: process.env.USE_CLOUDFLARE_WORKERS === 'true' ? expect.stringMatching(/^[A-Z]{2}$/) : 'IN',
     })
 
     const { data: authUser, error: authUserError } = await admin.auth.admin.getUserById(body.user.id)

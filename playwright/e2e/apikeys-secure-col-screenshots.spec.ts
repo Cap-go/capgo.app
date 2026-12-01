@@ -21,7 +21,7 @@ async function dismissOptionalPrompts(page: import('@playwright/test').Page) {
 
 async function mockApiKeysPage(page: import('@playwright/test').Page) {
   // Keep auth/org/bootstrap real; only pin the keys list so hashed + plain rows are visible.
-  await page.route(url => url.pathname.startsWith('/apikey'), async (route) => {
+  await page.route('**/functions/v1/apikey**', async (route) => {
     if (route.request().method() !== 'GET')
       return route.fallback()
     await route.fulfill({

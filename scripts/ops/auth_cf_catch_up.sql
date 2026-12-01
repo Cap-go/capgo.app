@@ -1,5 +1,5 @@
 -- Auth cutover catch-up: copies into auth_cf what hosted Supabase Auth wrote
--- after the cutover migration's copy (20261201141043_auth_cf_cutover), i.e.
+-- after the cutover migration's copy (20261201163931_auth_cf_cutover), i.e.
 -- between the migration and the switch to our GoTrue. Paste the whole file
 -- into the Supabase SQL Editor and run it once, right after the switch.
 -- Running it again is harmless: it only adds rows that are still missing.

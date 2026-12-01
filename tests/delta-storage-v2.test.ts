@@ -267,8 +267,10 @@ describe('delta storage v2 GC guards', () => {
 
   it('never opens a delete lease while GC is disabled or an upload is in progress', async () => {
     const orphan = deltaPath('lease-orphan.js')
-    const disabled = await pool.query<{ paths: string[] }>('SELECT public.delta_gc_begin_delete($1, $2::text[], 1000) AS paths', [APP_ID, [orphan]])
-    expect(disabled.rows[0].paths).toEqual([])
+    await withConfig({ gc_enabled: false }, async (client) => {
+      const disabled = await client.query<{ paths: string[] }>('SELECT public.delta_gc_begin_delete($1, $2::text[], 1000) AS paths', [APP_ID, [orphan]])
+      expect(disabled.rows[0].paths).toEqual([])
+    })
 
     await withConfig({ gc_enabled: true }, async (client) => {
       await readyForDeletes(client)
