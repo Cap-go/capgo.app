@@ -122,7 +122,31 @@ function still runs):
 DELETE FROM public.http_dispatch_targets WHERE target = '*';
 ```
 
-### 4. Point the clients at the workers
+### 4. Copy existing bundles into R2 (before any device traffic moves)
+
+The old `files` edge function stored bundles in the Supabase Storage bucket
+`capgo`. The files worker reads only from the R2 bucket bound as
+`ATTACHMENT_BUCKET`. Until the objects are copied over, every existing
+download returns 404.
+
+Copy them with the same keys (`orgs/<org id>/apps/<app id>/...`), for
+example with [rclone](https://rclone.org) and two S3 remotes:
+
+- `supabase`: endpoint `<supabase url>/storage/v1/s3`, with the S3 access keys
+  from your Supabase Storage settings
+- `r2`: endpoint `https://<account id>.r2.cloudflarestorage.com`, with an R2
+  API token for the attachment bucket
+
+```bash
+rclone copy supabase:capgo r2:<attachment bucket> --checksum --progress
+rclone check supabase:capgo r2:<attachment bucket> --one-way   # must report 0 differences
+```
+
+Run the copy again right before step 5 to pick up bundles uploaded in the
+meantime, and run the check again. Keep the Supabase bucket until devices have
+downloaded from the files worker without 404s.
+
+### 5. Point the clients at the workers
 
 - **Console**: build with `API_DOMAIN=<api worker host>`, which sets
   `VITE_API_HOST`. `SUPA_URL` stays your Supabase URL, for auth and storage.
@@ -146,10 +170,10 @@ DELETE FROM public.http_dispatch_targets WHERE target = '*';
   This includes Stripe (`triggers/stripe_event`, `triggers/stripe_event_us`).
   Or keep the proxy above in place.
 
-### 5. Remove the old functions
+### 6. Remove the old functions
 
-Once the workers serve traffic and the outbox drains, delete the deployed edge
-functions:
+Once the workers serve traffic, the outbox drains and downloads work from R2,
+delete the deployed edge functions:
 
 ```bash
 supabase functions list --project-ref <ref>
