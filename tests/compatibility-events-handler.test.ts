@@ -30,7 +30,7 @@ const deployHistory: { version_id: number }[] = []
 
 async function routeQuery(sql: string, params: any[], ctx: { appVersionsById: typeof appVersions, events: any[] }): Promise<any[]> {
   if (sql.includes('FROM public.deploy_history'))
-    return deployHistory.filter(row => row.version_id !== params[1]).slice(0, 1)
+    return deployHistory.filter(row => row.version_id !== params[1]).slice(0, params[2])
 
   if (sql.includes('public.channels')) {
     // getCurrentChannel: select by id -> return the record as a public default.
@@ -209,6 +209,23 @@ describe('on_channel_update compatibility events (integration)', () => {
       channelRecord({ version: 700, disable_auto_update: 'major' }),
     ))
     expect(eventStore).toHaveLength(1)
+  })
+
+  it('finds the broken baseline behind a native-identical successor when the strategy loosens', async () => {
+    // 6.0.0 -> 7.0.0 (native break, gated by major) -> 7.0.1 (same natives as 7.0.0).
+    appVersions[710] = { id: 710, name: '7.0.1', native_packages: PKG_V7 }
+    deployHistory.push({ version_id: 700 }, { version_id: 600 })
+    try {
+      await post(updatePayload(
+        channelRecord({ version: 710, disable_auto_update: 'none', updated_at: 't2' }),
+        channelRecord({ version: 710, disable_auto_update: 'major' }),
+      ))
+      expect(eventStore).toHaveLength(1)
+      expect(eventStore[0]).toMatchObject({ current_version_id: 710, previous_version_id: 600, previous_version_name: '6.0.0' })
+    }
+    finally {
+      delete appVersions[710]
+    }
   })
 
   it('raises nothing when a strategy change still keeps the bundle off older store builds', async () => {

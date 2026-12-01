@@ -222,40 +222,51 @@ async function getPreviousDefaultChannel(
   }
 }
 
+/** How many earlier bundles of a channel a strategy change rechecks. */
+const STRATEGY_CHANGE_BASELINE_LIMIT = 20
+
 /**
- * The bundle a channel served before its current one (latest other deploy), the
- * baseline for rechecking the current bundle after an update strategy change.
- * Null when there is none or it cannot be read.
+ * The bundles a channel served before its current one, newest first (one per
+ * bundle, at most STRATEGY_CHANGE_BASELINE_LIMIT). Store builds made for any of
+ * them may still run, so a strategy change rechecks the current bundle against
+ * each. Empty when there is none or they cannot be read.
  */
-async function loadStrategyChangeBaseline(
+async function loadStrategyChangeBaselines(
   c: Context<MiddlewareKeyVariables>,
   pg: PgClient,
   record: ChannelRow,
-): Promise<CompatibilityBundle | null> {
+): Promise<CompatibilityBundle[]> {
   if (record.version == null)
-    return null
-  let previous: { version_id: number } | null
+    return []
+  let previous: { version_id: number }[]
   try {
-    previous = await queryJsonOne<{ version_id: number }>(
+    previous = await queryJson<{ version_id: number }>(
       pg,
       `SELECT version_id FROM public.deploy_history
       WHERE channel_id = $1 AND version_id <> $2
-      ORDER BY deployed_at DESC NULLS LAST, id DESC
-      LIMIT 1`,
-      [record.id, record.version],
+      GROUP BY version_id
+      ORDER BY max(deployed_at) DESC NULLS LAST, max(id) DESC
+      LIMIT $3`,
+      [record.id, record.version, STRATEGY_CHANGE_BASELINE_LIMIT],
     )
   }
   catch (error) {
     cloudlogErr({
       requestId: c.get('requestId'),
-      message: 'Failed to load the previous channel bundle for a strategy change',
+      message: 'Failed to load the previous channel bundles for a strategy change',
       error,
       app_id: record.app_id,
       channelId: record.id,
     })
-    return null
+    return []
   }
-  return previous ? await loadCompatibilityBundle(c, pg, previous.version_id) : null
+  const bundles: CompatibilityBundle[] = []
+  for (const row of previous) {
+    const bundle = await loadCompatibilityBundle(c, pg, row.version_id)
+    if (bundle)
+      bundles.push(bundle)
+  }
+  return bundles
 }
 
 /**
@@ -283,7 +294,7 @@ async function persistCompatibilityEvents(
     // (Case B) from a genuine default switch (Case A). A non-switch edit on an
     // already-public winner (name/flag toggle, or no version delta) emits nothing.
     const previousDefaults: PreviousDefault[] = []
-    let strategyBaseline: CompatibilityBundle | null | undefined
+    let strategyBaselines: CompatibilityBundle[] | undefined
     for (const platform of COMPATIBILITY_PLATFORMS) {
       const recordIsDefault = Boolean(record.public && record[platform])
       if (!recordIsDefault)
@@ -303,14 +314,21 @@ async function persistCompatibilityEvents(
         }
         // Same bundle, new update strategy: a change the old strategy kept off
         // older store builds may now reach them. Recheck the current bundle
-        // against the bundle the channel served before it.
+        // against the bundles the channel served before it, and keep the newest
+        // one it now breaks (a native-identical successor can hide the break).
         else if (oldRecord && oldRecord.version === record.version && oldRecord.disable_auto_update !== record.disable_auto_update) {
-          strategyBaseline ??= await loadStrategyChangeBaseline(c, db, record)
-          if (strategyBaseline) {
+          strategyBaselines ??= await loadStrategyChangeBaselines(c, db, record)
+          const breaking = strategyBaselines.find(bundle => decideCompatibilityEvents({
+            newChannel: record,
+            currentBundle,
+            previousDefaults: [{ platform, source: 'default_channel_version_changed', bundle }],
+            changeOccurredAt: record.updated_at ?? new Date().toISOString(),
+          }).length > 0)
+          if (breaking) {
             previousDefaults.push({
               platform,
               source: 'default_channel_version_changed',
-              bundle: strategyBaseline,
+              bundle: breaking,
             })
           }
         }
