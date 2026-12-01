@@ -428,6 +428,18 @@ Capgo relies on two layered caches for plugin endpoints (`/updates`, `/stats`, `
 (treat as not deleted) so transient DB blips do not 404 live bundles that still exist in R2
 or edge cache. Still return deleted when the DB row is deleted or a deleted marker is set.
 
+### Delta file reads at the edge (Cloudflare Snippet)
+
+The `plugin_load_balancer` snippet answers `GET`/`HEAD` reads of plain delta
+keys (`files/snippet_file_cache.ts`) on the regional plugin hosts and
+`api.capgo.app` from its own Cache API entries, without invoking the files
+worker; everything else (zips, Range, receipts, serving grants, enforcing
+serving-region builds) reaches the worker unchanged. Answers must stay byte
+and header identical to the worker's: change `getHandler` response headers and
+the snippet together. Code that deletes delta objects from R2 must purge their
+tags (`utils/snippet_file_purge.ts`). Kill switch `FILE_READS_ENABLED`;
+details in `scripts/snippet/CLOUDFLARE_SNIPPET_README.md`.
+
 ### File download bandwidth (zone analytics)
 
 Bandwidth is display only (unlimited). On the hosted deployment

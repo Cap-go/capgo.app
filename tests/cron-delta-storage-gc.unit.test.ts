@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   listObjectPage: vi.fn(),
   copyObjectToTrash: vi.fn(),
   deleteObjectKey: vi.fn(),
+  purgeSnippetFileCache: vi.fn(async () => {}),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
@@ -27,6 +28,9 @@ vi.mock('../supabase/functions/_backend/utils/s3.ts', () => ({
     deleteObjectKey: mocks.deleteObjectKey,
     restoreFromTrashIfMissing: mocks.restoreFromTrashIfMissing,
   },
+}))
+vi.mock('../supabase/functions/_backend/utils/snippet_file_purge.ts', () => ({
+  purgeSnippetFileCache: mocks.purgeSnippetFileCache,
 }))
 vi.mock('../supabase/functions/_backend/utils/hono.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/hono.ts')>(),
@@ -129,6 +133,8 @@ describe('delta storage GC worker', () => {
     ])
     const finish = mocks.execute.mock.calls.map(([query]) => sqlText(query)).find(text => text.includes('delta_gc_finish'))
     expect(finish).toContain('next-page')
+    // The snippet's cached reads of the deleted key leave every data center.
+    expect(mocks.purgeSnippetFileCache).toHaveBeenCalledExactlyOnceWith(expect.anything(), [`${prefix}a_main.js`])
   })
 
   it('claims apps until the budget and pages each app once per run', async () => {

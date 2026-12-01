@@ -24,15 +24,17 @@ function matches(expression: string, request: Request, rawHost = new URL(request
     'lower': 'lower',
     'ends_with': 'endsWith',
     'trim_end': 'trimEnd',
+    'starts_with': 'startsWith',
   }
   let js = tokens.map((token) => {
-    if (token.startsWith('"') || /^[\s(){},]+$/.test(token) || token === 'in' || token === 'wildcard')
+    if (token.startsWith('"') || /^[\s(){},]+$/.test(token) || token === 'in' || token === 'wildcard' || token === 'contains')
       return token
     if (!(token in mapping))
       throw new Error(`Unsupported test expression token: ${token}`)
     return mapping[token]
   }).join('')
-  js = js.replace(/path in \{((?:"[^"\\]*"\s*)+)\}/g, '[$1].includes(path)')
+  js = js.replace(/(path|host|method) in \{((?:"[^"\\]*"\s*)+)\}/g, '[$2].includes($1)')
+  js = js.replace(/path contains ("[^"]*")/g, 'path.includes($1)')
   js = js.replace(/uri wildcard ("[^"]*")/g, 'wildcard(uri, $1)')
   // Rules inline sets separate strings with whitespace, unlike JS arrays.
   js = js.replace(/"\s+"/g, '","')
@@ -51,6 +53,7 @@ function matches(expression: string, request: Request, rawHost = new URL(request
       return new RegExp(`^${escaped}$`, 'i').test(value)
     },
     endsWith: (value: string, suffix: string) => value.endsWith(suffix),
+    startsWith: (value: string, prefix: string) => value.startsWith(prefix),
   }) === true
 }
 
@@ -110,6 +113,21 @@ describe('stable custom-domain snippet routing', () => {
   it.concurrent('evaluates the path after URL Rewrite Rules rather than the original request path', () => {
     expect(matches(CUSTOM_DOMAIN_PLUGIN_EXPRESSION, new Request('https://new-api.example.org/customer-updates'), undefined, '/updates')).toBe(true)
     expect(matches(CUSTOM_DOMAIN_PLUGIN_EXPRESSION, new Request('https://new-api.example.org/updates'), undefined, '/health')).toBe(false)
+  })
+
+  it.concurrent('routes delta file reads of the files worker hosts only', () => {
+    const delta = '/files/read/attachments/orgs/11111111-2222-4333-8444-555555555555/apps/com.example.files/delta/abc_main.js'
+    for (const host of ['plugin.eu.capgo.app', 'plugin.jp.capgo.app', 'api.capgo.app']) {
+      for (const method of ['GET', 'HEAD'])
+        expect(matches(OWNED_PLUGIN_EXPRESSION, new Request(`https://${host}${delta}?device_id=x`, { method }))).toBe(true)
+      expect(matches(OWNED_PLUGIN_EXPRESSION, new Request(`https://${host}/private${delta}`))).toBe(true)
+      expect(matches(OWNED_PLUGIN_EXPRESSION, new Request(`https://${host}${delta}`, { method: 'PUT' }))).toBe(false)
+      expect(matches(OWNED_PLUGIN_EXPRESSION, new Request(`https://${host}/files/read/attachments/orgs/o/apps/a/1.0.0.zip`))).toBe(false)
+      expect(matches(OWNED_PLUGIN_EXPRESSION, new Request(`https://${host}/files/upload/attachments/orgs/o/apps/a/delta/x`))).toBe(false)
+    }
+    // The files worker custom domain, preprod and dev keep their worker only.
+    for (const host of ['files.capgo.app', 'plugin.preprod.capgo.app', 'plugin.dev.capgo.app', 'api.preprod.capgo.app'])
+      expect(matches(OWNED_PLUGIN_EXPRESSION, new Request(`https://${host}${delta}`))).toBe(false)
   })
 
   it.concurrent('uses hostname boundaries rather than CNAME targets or substring matches', () => {

@@ -53,7 +53,11 @@ retried.
 For each (owner_org, app_id) pair, one aliased sub-query per zone over
 `[date, date + 1 day)`:
 
-- `requestSource: "eyeball"` (no worker subrequests), `GET`, status 200 or 206;
+- `requestSource: "eyeball"` (no worker subrequests), `GET`, status 200 or 206.
+  Delta reads the Cloudflare Snippet answers from its own cache
+  (`scripts/snippet/CLOUDFLARE_SNIPPET_README.md`) are eyeball requests on the
+  same hosts and paths, so they are counted the same; the snippet's fill
+  subrequests to the worker are not;
 - path under `/files/read/attachments/`, `/private/files/read/attachments/`,
   `/files/upload/attachments/` or `/private/files/upload/attachments/`, then
   `orgs/<owner_org>/apps/<app_id>/`, with `_`, `%` and `\` escaped so the app ID

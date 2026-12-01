@@ -2,6 +2,7 @@ import { trustedIngressRegion } from '../../supabase/functions/_backend/plugin_r
 import { parseServingRegions } from '../../supabase/functions/_backend/plugin_runtime/utils/servingRegions.ts'
 
 import { servingRegionReaderEpoch } from '../../supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js'
+import { SNIPPET_FILE_READ_PREFIXES, snippetFileCacheTags, snippetFileKeyFromPath } from '../../supabase/functions/_backend/files/snippet_file_cache.ts'
 
 // Rules to match requests this Snippet will handle
 // Expression
@@ -13,6 +14,30 @@ import { servingRegionReaderEpoch } from '../../supabase/functions/_backend/plug
 // or (http.request.full_uri wildcard "*api.capgo.app/plugin/*")
 // or (http.request.full_uri wildcard "*api.capgo.app/stats")
 // or (http.request.full_uri wildcard "*api.capgo.app/channel_self")
+// or (http.host in {FILES_READ_HOSTS} and http.request.method in {"GET" "HEAD"}
+//     and (starts_with(path, "/files/read/attachments/orgs/") or starts_with(path, "/private/files/read/attachments/orgs/"))
+//     and http.request.uri.path contains "/delta/")
+
+// Delta file reads (handleFileRead): the files worker routes on these hosts
+// serve them. The snippet answers plain delta keys from this data center's
+// cache and fills it from the worker (fetch(request) on the same URL); every
+// other request on these paths goes to the worker unchanged.
+// Kill switch: false sends every file read to the worker again (next deploy).
+const FILE_READS_ENABLED = true
+const FILES_READ_HOSTS = new Set(['api.capgo.app', 'plugin.af.capgo.app', 'plugin.as.capgo.app', 'plugin.eu.capgo.app', 'plugin.hk.capgo.app', 'plugin.jp.capgo.app', 'plugin.me.capgo.app', 'plugin.na.capgo.app', 'plugin.oc.capgo.app', 'plugin.sa.capgo.app'])
+// One entry per file and data center, whatever the host or query string.
+const FILE_CACHE_ORIGIN = 'https://plugin.capgo.app/__internal__/files-v1/'
+// Backstop when a delete purge failed: older entries are refilled.
+const FILE_CACHE_MAX_AGE_MS = 7 * 86400 * 1000
+// Bigger answers stream from the worker (the fill reads the body first).
+const MAX_CACHED_FILE_BYTES = 1024 * 1024
+const FILE_STORED_AT_HEADER = 'X-Capgo-File-Stored-At'
+const FILE_DEBUG_HEADER = 'X-Capgo-Files-Snippet'
+// Not stored: Cloudflare sets them on every answer.
+const FILE_UNSTORED_HEADERS = ['cf-ray', 'cf-cache-status', 'age', 'date', 'server', 'cache-tag']
+// The worker answers these itself (304, receipts, partial content).
+const FILE_PASSTHROUGH_HEADERS = ['range', 'if-none-match', 'if-modified-since', 'if-match', 'if-unmodified-since', 'if-range', 'x-cli-version']
+
 // Circuit breaker configuration
 const TIMEOUT_MS = 3000 // 3 seconds - matches plugin timeout
 const CIRCUIT_RESET_MS = 5 * 60 * 1000 // 5 minutes before retrying unhealthy worker
@@ -966,12 +991,130 @@ async function handleEdgeHints(budget, response, request, hostname, edgeKey, app
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
 }
 
+// --- Delta file reads -------------------------------------------------------
+
+function isFileReadPath(pathname) {
+  return SNIPPET_FILE_READ_PREFIXES.some(prefix => pathname.startsWith(prefix))
+}
+
+/** The plain delta key this read may be answered for from the edge cache, or null (worker). */
+function edgeFileKey(request, url) {
+  if (!FILE_READS_ENABLED || servingRegionReaderEpoch || (request.method !== 'GET' && request.method !== 'HEAD'))
+    return null
+  // nocache: CLI existence check with a size receipt; sg: serving grant.
+  if (url.searchParams.has('nocache') || url.searchParams.has('sg') || FILE_PASSTHROUGH_HEADERS.some(name => request.headers.has(name)))
+    return null
+  return snippetFileKeyFromPath(url.pathname)
+}
+
+function isCacheControlStorable(value) {
+  const directives = (value ?? '').toLowerCase().split(',').map(part => part.trim())
+  return !directives.some(part => part === 'no-store' || part === 'no-cache' || part === 'private' || part.startsWith('private='))
+    && directives.some(part => /^(?:s-)?max-age=[1-9]\d*$/.test(part))
+}
+
+/** A whole-file worker answer the cache may repeat byte for byte. */
+function isStorableFileAnswer(response) {
+  const { headers } = response
+  const length = headers.get('content-length')
+  return response.status === 200 && response.body !== null
+    && length !== null && /^\d+$/.test(length) && Number(length) <= MAX_CACHED_FILE_BYTES
+    && isCacheControlStorable(headers.get('cache-control'))
+    && headers.has('content-disposition')
+    && !headers.has('content-encoding') && !headers.has('content-range') && !headers.has('set-cookie') && !headers.has('vary')
+    && !headers.has('x-capgo-manifest-size-receipt')
+}
+
+function isFreshFileEntry(cached) {
+  const storedAt = Number(cached.headers.get(FILE_STORED_AT_HEADER))
+  return Number.isFinite(storedAt) && Date.now() - storedAt < FILE_CACHE_MAX_AGE_MS
+}
+
+/** The stored worker answer as the worker gave it (HEAD: its headers only). */
+function fileAnswer(cached, method, debug) {
+  const headers = new Headers(cached.headers)
+  for (const name of [FILE_STORED_AT_HEADER, ...FILE_UNSTORED_HEADERS])
+    headers.delete(name)
+  if (debug)
+    headers.set(FILE_DEBUG_HEADER, debug)
+  if (method === 'HEAD') {
+    void cached.body?.cancel().catch(() => {})
+    return new Response(null, { status: cached.status, statusText: cached.statusText, headers })
+  }
+  return new Response(cached.body, { status: cached.status, statusText: cached.statusText, headers })
+}
+
+function withFileDebug(response, debug) {
+  if (!debug)
+    return response
+  const headers = new Headers(response.headers)
+  headers.set(FILE_DEBUG_HEADER, debug)
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
+}
+
+/**
+ * Answers a file read from this data center's cache, or fills it from the
+ * worker. Returns null to send the request to the worker unchanged. At most
+ * 5 subrequests: lookup, worker, store, lookup, worker again.
+ */
+async function handleFileRead(budget, request, url) {
+  const file = edgeFileKey(request, url)
+  if (!file)
+    return null
+  // Debug marker only when asked for: answers stay the worker's headers.
+  const debug = request.headers.get(FILE_DEBUG_HEADER) === '1'
+  const cacheKey = FILE_CACHE_ORIGIN + file.key
+  const cache = caches.default
+  budget.used++
+  const cached = await cache.match(cacheKey).catch(() => undefined)
+  if (cached && isFreshFileEntry(cached))
+    return fileAnswer(cached, request.method, debug && 'hit')
+  if (cached)
+    void cached.body?.cancel().catch(() => {})
+  // A HEAD miss is the worker's (R2 metadata only, no body to store).
+  if (request.method !== 'GET')
+    return null
+
+  budget.used++
+  const response = await fetch(request)
+  if (!isStorableFileAnswer(response))
+    return withFileDebug(response, debug && `pass:${response.status}`)
+  const headers = new Headers(response.headers)
+  for (const name of FILE_UNSTORED_HEADERS)
+    headers.delete(name)
+  headers.set('Cache-Tag', snippetFileCacheTags(file))
+  headers.set(FILE_STORED_AT_HEADER, String(Date.now()))
+  // Stored first, then read back: no second copy of the body in memory.
+  budget.used += 2
+  const stored = await cache.put(cacheKey, new Response(response.body, { status: 200, statusText: response.statusText, headers }))
+    .then(() => cache.match(cacheKey), () => undefined)
+    .catch(() => undefined)
+  if (stored)
+    return fileAnswer(stored, 'GET', debug && 'fill')
+  // The body went into a failed store: the worker answers again.
+  budget.used++
+  return withFileDebug(await fetch(request), debug && 'refetch')
+}
+
 export default {
   async fetch(request) {
     const url = new URL(request.url)
     const method = request.method
     const hostname = url.hostname
     const budget = createBudget()
+    // Delta file reads on the files worker hosts: never the plugin routing below.
+    if (FILES_READ_HOSTS.has(hostname) && isFileReadPath(url.pathname)) {
+      try {
+        return (await handleFileRead(budget, request, url)) ?? await fetch(request)
+      }
+      catch (error) {
+        // Unexpected error: the worker answers, while a subrequest is left.
+        console.log(`File read fallback: ${error?.message}`)
+        if (!canSpend(budget))
+          throw error
+        return fetch(request)
+      }
+    }
 
     // Buffer POST/PUT body once — reused for app_id parse and regional fallbacks.
     const requestBody = method === 'POST' || method === 'PUT'
