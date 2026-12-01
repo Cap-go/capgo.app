@@ -531,8 +531,9 @@ export async function isPayingOrg(orgId: string): Promise<boolean> {
   return data ?? false
 }
 
-// regional_price_ids is server-only (checkout picks the price); its Json type also exceeds Vue's ref unwrapping depth.
-export type Plan = Omit<Database['public']['Tables']['plans']['Row'], 'regional_price_ids'>
+// regional_price_ids and price_amounts are server-only (checkout picks the price, revenue tracking
+// reads the billed amounts); their Json type also exceeds Vue's ref unwrapping depth.
+export type Plan = Omit<Database['public']['Tables']['plans']['Row'], 'regional_price_ids' | 'price_amounts'>
 
 export async function getPlans(): Promise<Plan[]> {
   try {

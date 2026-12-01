@@ -653,6 +653,15 @@ export class PluginStateSession implements PluginStateQueries {
     return evalChannelDeviceRollout(this.doc, await this.overrideChannelId(deviceId), includeMetadata)
   }
 
+  /** The inline override map's devices (PLUGIN_STATE_INLINE_OVERRIDES_LIMIT); per-device keys cannot be listed. */
+  async overriddenDeviceIds(limit: number) {
+    const inline = this.doc.exists ? this.doc.overrides : null
+    if (!inline)
+      return null
+    const ids = Object.keys(inline)
+    return ids.length > limit ? null : ids
+  }
+
   async channelDeviceOverride(deviceId: string) {
     return evalChannelDeviceOverride(this.doc, this.appId, deviceId, await this.overrideChannelId(deviceId))
   }
