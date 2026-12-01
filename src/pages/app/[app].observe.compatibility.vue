@@ -470,15 +470,25 @@ async function loadMemberEmails() {
 
 // The three lookups only need `events` (and `app` for the member emails), so
 // they run in parallel after the events query.
+// Refreshes can overlap: only the newest lookup may set the expected events,
+// so an older read of a stricter strategy never hides a problem a newer read
+// already shows.
+let expectedRequestId = 0
+
 async function loadExpectedEvents() {
+  const requestId = ++expectedRequestId
+  const loadedEvents = events.value
+  let next: Set<number>
   try {
-    expectedIds.value = expectedEventIds(events.value, await loadStrategyGateContext(capgo, id.value, events.value))
+    next = expectedEventIds(loadedEvents, await loadStrategyGateContext(capgo, id.value, loadedEvents))
   }
   catch (error) {
     // Never hide a problem because the channel settings could not be read.
     console.error('[Compatibility] Error loading channel strategies:', error)
-    expectedIds.value = new Set()
+    next = new Set()
   }
+  if (requestId === expectedRequestId)
+    expectedIds.value = next
 }
 
 async function loadLookups() {
