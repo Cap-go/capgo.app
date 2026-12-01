@@ -167,6 +167,16 @@ export function getRegionalPlanPriceId(regionalPriceIds: unknown, tier: PriceTie
   return typeof priceId === 'string' && priceId.trim() ? priceId.trim() : null
 }
 
+// What a Stripe price bills each interval, in USD, from plans.price_amounts (cents): regional prices are rounded
+// per tier and replaced prices keep their old amount, so neither is the plan price times its tier share.
+// Null for a price not listed there.
+export function getPriceAmount(priceAmounts: unknown, priceId: string): number | null {
+  if (!priceAmounts || typeof priceAmounts !== 'object' || Array.isArray(priceAmounts))
+    return null
+  const cents = (priceAmounts as Record<string, unknown>)[priceId]
+  return typeof cents === 'number' && Number.isFinite(cents) && cents >= 0 ? cents / 100 : null
+}
+
 // Tier of a regional Stripe price listed in plans.regional_price_ids; null for any other price.
 export function getRegionalPriceTier(regionalPriceIds: unknown, priceId: string): PriceTier | null {
   if (!regionalPriceIds || typeof regionalPriceIds !== 'object')

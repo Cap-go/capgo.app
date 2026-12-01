@@ -1,9 +1,9 @@
 import type { Context } from 'hono'
-import type { getDrizzleClient } from './pg.ts'
 import type { PlanUsage } from './supabase.ts'
 import type { Database } from './supabase.types.ts'
 import { sql } from 'drizzle-orm'
 import { maybeAutoTopUpCredits } from './credit_auto_top_up.ts'
+import { closeClient, getDrizzleClient, getPgClient } from './pg.ts'
 import { quickError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { sendNotifToOrgMembers, sendNotifToOrgMembersOnce } from './org_email_notifications.ts'
@@ -13,7 +13,6 @@ import { syncSubscriptionData } from './stripe.ts'
 import {
   getCurrentPlanNameOrg,
   getOrgExtraMau,
-  getPlanUsageAndFit,
   getPlanUsageAndFitUncached,
   getPlanUsagePercent,
   getTotalStats,
@@ -563,14 +562,6 @@ export async function handleTrialOrg(c: Context, orgId: string, org: any, drizzl
   return false // Not a trial
 }
 
-// Calculate plan status and usage
-export async function calculatePlanStatus(c: Context, orgId: string) {
-  const planUsage = await getPlanUsageAndFit(c, orgId)
-  const { is_good_plan, total_percent, mau_percent, bandwidth_percent, storage_percent, build_time_percent } = planUsage
-  const percentUsage = normalizePlanUsage({ total_percent, mau_percent, bandwidth_percent, storage_percent, build_time_percent })
-  return { is_good_plan, percentUsage }
-}
-
 export async function calculatePlanStatusFresh(c: Context, orgId: string) {
   try {
     const planUsage = await getPlanUsageAndFitUncached(c, orgId)
@@ -590,6 +581,9 @@ export async function calculatePlanStatusFresh(c: Context, orgId: string) {
 export async function handleOrgNotificationsAndEvents(c: Context, org: any, orgId: string, is_good_plan: boolean, percentUsage: PlanUsage, drizzleClient: ReturnType<typeof getDrizzleClient>): Promise<PlanNotificationResult> {
   const is_onboarded = await isOnboardedOrg(c, orgId)
   const is_onboarding_needed = await isOnboardingNeeded(c, orgId)
+  // Paying orgs that only use native builds never upload a bundle, so they are never
+  // "onboarded"; they still need over-plan detection, upgrade emails and the console banner.
+  const checksPlanUsage = is_onboarded || hasActivePlanEntitlement(org)
 
   let finalIsGoodPlan = is_good_plan
   let exceededFlags: PlanExceededFlags | null = null
@@ -599,7 +593,7 @@ export async function handleOrgNotificationsAndEvents(c: Context, org: any, orgI
     finalIsGoodPlan = !result.needsUpgrade
     exceededFlags = result.exceededFlags
   }
-  else if (!is_good_plan && is_onboarded) {
+  else if (!is_good_plan && checksPlanUsage) {
     const result = await userAbovePlan(c, org, orgId, is_good_plan, drizzleClient)
     finalIsGoodPlan = !result.needsUpgrade
     exceededFlags = result.exceededFlags
@@ -620,8 +614,11 @@ export async function handleOrgNotificationsAndEvents(c: Context, org: any, orgI
         groups: { organization: orgId },
       }).catch()
     }
+    // A paying build-only org gets both the onboarding nudge and its usage-threshold alerts.
+    if (is_good_plan && checksPlanUsage)
+      await userIsAtPlanUsage(c, orgId, percentUsage, drizzleClient)
   }
-  else if (is_good_plan && is_onboarded) {
+  else if (is_good_plan && checksPlanUsage) {
     await userIsAtPlanUsage(c, orgId, percentUsage, drizzleClient)
   }
 
@@ -720,8 +717,7 @@ export async function checkPlanStatusOnly(c: Context, orgId: string, drizzleClie
 
   // Handle trial organizations
   const trialHandled = await handleTrialOrg(c, orgId, org, drizzleClient)
-  let planStatusWriteError: unknown
-  if (!trialHandled) {
+  const applyPlanStatus = async (): Promise<unknown> => {
     // Calculate plan status and usage
     let planStatus: { is_good_plan: boolean, percentUsage: PlanUsage } | undefined
     try {
@@ -731,50 +727,121 @@ export async function checkPlanStatusOnly(c: Context, orgId: string, drizzleClie
       cloudlogErr({ requestId: c.get('requestId'), message: 'calculatePlanStatus failed', orgId, error })
       throw error
     }
-    if (planStatus) {
-      const { is_good_plan, percentUsage } = planStatus
-      // Credits can restore final plan eligibility, so retain the raw usage threshold separately.
-      const isAbovePlan = percentUsage.total_percent > 100
-      try {
-        const result = await handleOrgNotificationsAndEvents(c, org, orgId, is_good_plan, percentUsage, drizzleClient)
-        await updatePlanStatus(org, result, isAbovePlan, percentUsage, drizzleClient, billingGuard)
-      }
-      catch (error) {
-        planStatusWriteError = error
-        cloudlogErr({ requestId: c.get('requestId'), message: 'plan status write failed', orgId, error })
-      }
+    if (!planStatus)
+      return undefined
+    const { is_good_plan, percentUsage } = planStatus
+    // Credits can restore final plan eligibility, so retain the raw usage threshold separately.
+    const isAbovePlan = percentUsage.total_percent > 100
+    try {
+      const result = await handleOrgNotificationsAndEvents(c, org, orgId, is_good_plan, percentUsage, drizzleClient)
+      await updatePlanStatus(org, result, isAbovePlan, percentUsage, drizzleClient, billingGuard)
+      return undefined
+    }
+    catch (error) {
+      cloudlogErr({ requestId: c.get('requestId'), message: 'plan status write failed', orgId, error })
+      return error
     }
   }
 
+  let planStatusWriteError: unknown
+  if (!trialHandled)
+    planStatusWriteError = await applyPlanStatus()
+
+  let autoTopUpGranted = false
   try {
-    await maybeAutoTopUpCredits(c, orgId)
+    autoTopUpGranted = await maybeAutoTopUpCredits(c, orgId)
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'credit auto top-up failed', orgId, error })
   }
+  // Fresh auto top-up credits must cover the overage now, not on the next stats run.
+  if (autoTopUpGranted && !trialHandled)
+    planStatusWriteError = await applyPlanStatus()
   if (planStatusWriteError)
     throw planStatusWriteError
+}
+
+async function queueCronStatOrgForCreditGrant(c: Context, orgId: string): Promise<void> {
+  try {
+    await withRlsContext(c, servicePrincipal, client => client.query(
+      `SELECT public.queue_cron_stat_org_for_org(o.id, o.customer_id)
+       FROM public.orgs AS o
+       WHERE o.id = $1::uuid AND o.customer_id IS NOT NULL`,
+      [orgId],
+    ))
+  }
+  catch (queueError) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'queue cron_stat_org after credit grant failed', orgId, error: queueError })
+  }
+}
+
+// Purchased credits must restore access right away: apply them to the current
+// overage and recompute is_good_plan instead of waiting for the next stats run.
+// Never throws. A credit-application error is swallowed per metric and looks like
+// insufficient credits, so any org still not on a good plan also gets cron_stat_org
+// queued as a retry; the refresh is never lost.
+export async function refreshPlanStatusAfterCreditGrant(c: Context, orgId: string): Promise<void> {
+  let stillBlocked = true
+  try {
+    const pgClient = await getPgClient(c, false)
+    try {
+      await checkPlanStatusOnly(c, orgId, getDrizzleClient(pgClient))
+    }
+    finally {
+      closeClient(c, pgClient)
+    }
+    const rows = await withRlsContext(c, servicePrincipal, client => queryJson<{ is_good_plan: boolean | null }>(client, `
+      SELECT si.is_good_plan
+      FROM public.orgs AS o
+      JOIN public.stripe_info AS si ON si.customer_id = o.customer_id
+      WHERE o.id = $1::uuid
+      LIMIT 1`, [orgId]))
+    stillBlocked = rows[0]?.is_good_plan !== true
+    cloudlog({ requestId: c.get('requestId'), message: 'plan status refreshed after credit grant', orgId, stillBlocked })
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'plan status refresh after credit grant failed', orgId, error })
+  }
+  if (stillBlocked)
+    await queueCronStatOrgForCreditGrant(c, orgId)
 }
 
 // New function for cron_sync_sub - handles subscription sync + events
 export async function syncSubscriptionAndEvents(c: Context, orgId: string, drizzleClient: ReturnType<typeof getDrizzleClient>): Promise<void> {
   if (!isStripeConfigured(c))
     return
-  const org = await getOrgWithCustomerInfo(c, orgId)
+  const staleOrg = await getOrgWithCustomerInfo(c, orgId)
 
   // Sync subscription data with Stripe
-  await syncOrgSubscriptionData(c, org)
+  await syncOrgSubscriptionData(c, staleOrg)
+  // Reload so trial and plan-entitlement checks see the freshly synced stripe_info.
+  const org = await getOrgWithCustomerInfo(c, orgId)
 
   // Handle trial organizations
   if (await handleTrialOrg(c, orgId, org, drizzleClient)) {
     return // Trial handled, exit early
   }
 
-  // Calculate plan status and usage for notifications
-  const { is_good_plan, percentUsage } = await calculatePlanStatus(c, orgId)
+  // Fresh calculation (same as cron_stat_org) because this path persists is_good_plan.
+  const { is_good_plan, percentUsage } = await calculatePlanStatusFresh(c, orgId)
 
   // Handle notifications and events
   const result = await handleOrgNotificationsAndEvents(c, org, orgId, is_good_plan, percentUsage, drizzleClient)
   if (result.exceededFlags)
     await updateExceededFlags(org.customer_id, result.exceededFlags, drizzleClient)
+  // Persist the credit-adjusted eligibility too, so can_use_more does not lag until the next stats run.
+  await updateFinalIsGoodPlan(org, result.finalIsGoodPlan, drizzleClient)
+}
+
+async function updateFinalIsGoodPlan(org: any, finalIsGoodPlan: boolean, drizzleClient: ReturnType<typeof getDrizzleClient>): Promise<void> {
+  if (!org.customer_id)
+    return
+  await drizzleClient.execute(sql`
+    UPDATE public.stripe_info
+    SET is_good_plan = ${finalIsGoodPlan}
+    WHERE customer_id = ${org.customer_id}
+      AND product_id IS NOT DISTINCT FROM ${org.stripe_info?.product_id ?? null}
+      AND price_id IS NOT DISTINCT FROM ${org.stripe_info?.price_id ?? null}
+      AND is_good_plan IS DISTINCT FROM ${finalIsGoodPlan}
+  `)
 }

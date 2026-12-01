@@ -49,6 +49,7 @@ tests/rbac-permissions.test.ts
 tests/rbac-priority-guards.test.ts
 tests/rollout-auto-pause-order.test.ts
 tests/serving-policy-activation-concurrency.test.ts
+tests/solo-yearly-price-migration.test.ts
 tests/storage-lifetimes-sql.test.ts
 tests/storage-gb-hours-migration-lock-concurrency.test.ts
 tests/stripe-emulator.test.ts
@@ -57,3 +58,6 @@ tests/user-created-via-invite.test.ts
 tests/users-onboarding-size.test.ts
 tests/webnative-onboarding-schema.test.ts
 tests/plugin-state-eu-source.test.ts
+tests/pgmq-plain-sql-prod-bodies.test.ts
+tests/daily-bandwidth-adjustment-postgres.test.ts
+tests/updates-cache-purge-backoff.test.ts

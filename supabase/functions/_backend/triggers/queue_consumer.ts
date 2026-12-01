@@ -7,10 +7,10 @@ import { ONBOARDING_MESSAGES_PER_MINUTE } from '../utils/app_onboarding_refresh.
 import { sendDiscordAlert } from '../utils/discord.ts'
 import { BRES, middlewareAPISecret, parseBody, simpleError } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
-import { closeClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 // --- Worker logic imports ---
 import { integerLikeSchema, safeParseSchema } from '../utils/schema_validation.ts'
-import { backgroundTask, getEnv, WAIT_FOR_COMPLETION_HEADER } from '../utils/utils.ts'
+import { getEnv, WAIT_FOR_COMPLETION_HEADER } from '../utils/utils.ts'
 import { perMessageManifestSizeLookupBudget } from '../utils/manifest_size_lookup_budget.ts'
 import { skipLegacyManifestSize, updateDeltaFileSize } from './on_manifest_create.ts'
 
@@ -301,11 +301,34 @@ function resolveFunctionUrl(c: Context, function_name: string, function_type: st
   if (normalizedType === 'cloudflare' && cfUrl)
     return `${cfUrl}/triggers/${function_name}`
 
-  // Prefer Cloudflare whenever it is configured; Supabase is the local/dev fallback.
-  if (cfUrl)
-    return `${cfUrl}/triggers/${function_name}`
+  // Every trigger runs in the API worker; CLOUDFLARE_FUNCTION_URL is its origin.
+  if (!cfUrl)
+    throw simpleError('queue_function_url_missing', 'CLOUDFLARE_FUNCTION_URL must point at the API worker', { function_name })
+  return `${cfUrl}/triggers/${function_name}`
+}
 
-  return `${getEnv(c, 'SUPABASE_URL')}/functions/v1/triggers/${function_name}`
+interface ApiSelfBinding { fetch: (input: string, init?: RequestInit) => Promise<Response> }
+
+/**
+ * The consumer runs inside the API worker, which also serves the handlers it
+ * calls. A public request back to our own hostname is not reliable (prod 522s,
+ * see plugin_notification_flush.ts), so same-origin calls use the API_SELF
+ * service binding when the worker has one.
+ */
+function queueFetch(c: Context, targetUrl: string, init: RequestInit): Promise<Response> {
+  const apiSelf = (c.env as { API_SELF?: ApiSelfBinding } | undefined)?.API_SELF
+  const cfUrl = getEnv(c, 'CLOUDFLARE_FUNCTION_URL')
+  if (apiSelf && cfUrl) {
+    try {
+      const target = new URL(targetUrl)
+      if (target.origin === new URL(cfUrl).origin)
+        return apiSelf.fetch(`https://api-self.capgo.internal${target.pathname}${target.search}`, init)
+    }
+    catch {
+      // Not a URL we can map: fall through to a plain fetch.
+    }
+  }
+  return fetch(targetUrl, init)
 }
 
 function queueFailureResponse(errorCode: string, message: string, moreInfo: Record<string, unknown> = {}, status = 599): Response {
@@ -966,10 +989,15 @@ async function readQueue(c: Context, db: Awaited<ReturnType<typeof getPgClient>>
     const visibilityTimeout = getQueueVisibilityTimeout(queueName)
     cloudlog(`[${queueKey}] Reading messages from queue: ${queueName}`)
     try {
-      const result = await db.query(
+      // pgmq.read leases messages (vt, read_ct). As a bare SELECT with the
+      // same parameters on every call, Hyperdrive can answer it from its query
+      // cache: consumers then got one cached batch for up to 60s, processed it
+      // again and again, and the rest of the queue starved. A transaction
+      // always reaches the database (same for delete, archive and cf ids).
+      const result = await withPgTransaction(db, tx => tx.query(
         'SELECT msg_id, message, read_ct FROM pgmq.read($1, $2, $3)',
         [queueName, visibilityTimeout, batchSize],
-      )
+      ))
       messages = result.rows
     }
     catch (readError) {
@@ -1028,7 +1056,7 @@ export async function http_post_helper(
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
 
   try {
-    const response = await fetch(targetUrl, {
+    const response = await queueFetch(c, targetUrl, {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
@@ -1059,10 +1087,10 @@ async function delete_queue_message_batch(c: Context, db: Awaited<ReturnType<typ
     if (msgIds.length === 0)
       return
     // Use pg's array syntax
-    await db.query(
+    await withPgTransaction(db, tx => tx.query(
       'SELECT pgmq.delete($1, $2::bigint[])',
       [queueName, msgIds],
-    )
+    ))
   }
   catch (error) {
     throw simpleError('error_deleting_queue_messages', 'Error deleting queue messages', { msgIds, queueName }, error)
@@ -1075,10 +1103,10 @@ async function archive_queue_messages(c: Context, db: Awaited<ReturnType<typeof 
     if (msgIds.length === 0)
       return
     // Use pg's array syntax
-    await db.query(
+    await withPgTransaction(db, tx => tx.query(
       'SELECT pgmq.archive($1, $2::bigint[])',
       [queueName, msgIds],
-    )
+    ))
   }
   catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error)
@@ -1116,11 +1144,11 @@ async function mass_edit_queue_messages_cf_ids(
       return `ROW(${u.msg_id}::bigint, '${escapedCfId}'::varchar, '${escapedQueue}'::varchar)::message_update`
     }).join(',')
 
-    await db.query(`
+    await withPgTransaction(db, tx => tx.query(`
       SELECT mass_edit_queue_messages_cf_ids(
         ARRAY[${rowValues}]
       )
-    `)
+    `))
   }
   catch (error) {
     throw simpleError('error_updating_cf_ids', 'Error updating CF IDs', {}, error)
@@ -1128,10 +1156,6 @@ async function mass_edit_queue_messages_cf_ids(
 }
 
 // --- Hono app setup ---
-function shouldRunQueueSyncInBackground(queueName: string): boolean {
-  return queueName !== 'on_manifest_create' && !isOnboardingQueue(queueName)
-}
-
 function isOnboardingQueue(queueName: string): boolean {
   return queueName === 'cron_onboarding_refresh_apps'
 }
@@ -1140,7 +1164,7 @@ async function runQueueSync(
   c: Context,
   queueName: string,
   finalBatchSize: number,
-  executionMode: 'background' | 'awaited',
+  executionMode: 'awaited',
   waitForCompletion = false,
 ): Promise<QueueProcessResult> {
   cloudlog({ requestId: c.get('requestId'), message: `[Queue Sync] Starting ${executionMode} execution for queue: ${queueName} with batch size: ${finalBatchSize}` })
@@ -1207,18 +1231,19 @@ app.post('/sync', async (c) => {
     })
   }
 
-  if (shouldRunQueueSyncInBackground(queueName) && !waitForCompletion) {
-    await backgroundTask(c, runQueueSync(c, queueName, finalBatchSize, 'background'))
-    cloudlog({ requestId: c.get('requestId'), message: `[Sync Request] Responding 202 Accepted. Time: ${Date.now() - handlerStart}ms` })
-    return c.json(BRES, 202)
-  }
-
+  // Always process inside the request: a Worker cancels waitUntil work 30 s
+  // after the response, which would cut a long batch (version queues allow
+  // 300 s per message) off before its messages are deleted. The dispatcher
+  // stops waiting at its timeout without cancelling this request.
   await runQueueSync(c, queueName, finalBatchSize, 'awaited', waitForCompletion)
   cloudlog({ requestId: c.get('requestId'), message: `[Sync Request] Responding 202 Accepted after awaited queue processing. Time: ${Date.now() - handlerStart}ms` })
   return c.json(BRES, 202)
 })
 
 export const __queueConsumerTestUtils__ = {
+  archiveQueueMessages: archive_queue_messages,
+  deleteQueueMessageBatch: delete_queue_message_batch,
+  readQueue,
   defaultBatchSize: DEFAULT_BATCH_SIZE,
   extractErrorDetails,
   extractMessageBody,
@@ -1237,7 +1262,6 @@ export const __queueConsumerTestUtils__ = {
   normalizeQueueFunctionType,
   partitionQueueResultsForAck,
   prepareQueueHttpBody,
-  shouldRunQueueSyncInBackground,
   queueFailureResponse,
   resolveFunctionUrl,
   sanitizeDiscordResponseBody,

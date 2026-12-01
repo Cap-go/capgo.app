@@ -12,7 +12,9 @@ import {
 } from '../../files/util.ts'
 import { recordCicdDeploy } from '../../utils/cicdDetection.ts'
 import { getBodyOrQuery, honoFactory, simpleError } from '../../utils/hono.ts'
+import { middlewareAuth as middlewareSession } from '../../utils/hono_jwt.ts'
 import { middlewareAuth, middlewareKey } from '../../utils/hono_middleware.ts'
+import { assertJwtMfaAssurance } from '../../utils/jwt_mfa_assurance.ts'
 import { apikeyPrincipal } from '../../utils/pg_rls.ts'
 import { aiAnalyzeDeprecated } from './ai_analyze.ts'
 import { aiAnalyzeStreamBuild } from './ai_analyze_stream.ts'
@@ -34,6 +36,7 @@ import { getBuildStatus } from './status.ts'
 import { uploadSupportLogs } from './support_logs.ts'
 import { tusProxy } from './upload.ts'
 import { getBuildUploadUrl } from './upload_url.ts'
+import { getBuildVariants } from './variants.ts'
 
 export const app = honoFactory.createApp()
 
@@ -109,6 +112,9 @@ app.get('/logs/:jobId', middlewareKey(['all', 'read']), async (c) => {
   return streamBuildLogs(c, jobId, appId, apikey, c.req.query('snapshot') === 'true')
 })
 
+// GET /build/variants?platform=ios - macOS / Xcode variants builds can be pinned to, live from the builder (console JWT or API key)
+app.get('/variants', middlewareAuth(), c => getBuildVariants(c, c.req.query('platform')))
+
 // GET /build/logs_token/:jobId - Read-only live log stream token (console JWT or API key, app.read_logs)
 app.get('/logs_token/:jobId', middlewareAuth(), c => getBuildLogsToken(c, c.req.param('jobId')))
 
@@ -138,6 +144,14 @@ app.post('/upload_url/:jobId', middlewareKey(['all', 'write']), async (c) => {
 // GET /build/credentials?app_id= - Non-secret summary per platform (app.build_native)
 app.get('/credentials', middlewareKey(['all', 'write', 'read']), async (c) => {
   return getBuildCredentialsStatus(c)
+})
+
+app.put('/credentials/session', middlewareSession, async (c) => {
+  const auth = c.get('auth')
+  if (!auth)
+    throw simpleError('invalid_jwt', 'Invalid JWT')
+  await assertJwtMfaAssurance(c, auth)
+  return putBuildCredentials(c)
 })
 
 // PUT /build/credentials - Validate, encrypt and save credentials (app.update_settings)

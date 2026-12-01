@@ -1,10 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { env } from 'node:process'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { BASE_URL, getBaseData, headers, PLUGIN_BASE_URL, resetAndSeedAppData, resetAppData, resetAppDataStats, warmEdgeEndpoint } from './test-utils.ts'
 
 // Rate limiting uses Cloudflare Workers Cache API, which isn't available in Supabase Edge Functions
-const USE_CLOUDFLARE = env.USE_CLOUDFLARE_WORKERS === 'true'
 const OP_LIMIT_PER_SECOND = 10
 
 const id = randomUUID()
@@ -105,18 +103,16 @@ async function testRateLimitBehavior(
 
 beforeAll(async () => {
   await resetAndSeedAppData(APPNAME)
-  if (USE_CLOUDFLARE) {
-    await warmEdgeEndpoint(`${PLUGIN_BASE_URL}/channel_self`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(getBaseData(APPNAME)),
-    })
-    await warmEdgeEndpoint(`${BASE_URL}/device`, {
-      method: 'DELETE',
-      headers,
-      body: JSON.stringify({ app_id: APPNAME, device_id: randomUUID().toLowerCase() }),
-    })
-  }
+  await warmEdgeEndpoint(`${PLUGIN_BASE_URL}/channel_self`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(getBaseData(APPNAME)),
+  })
+  await warmEdgeEndpoint(`${BASE_URL}/device`, {
+    method: 'DELETE',
+    headers,
+    body: JSON.stringify({ app_id: APPNAME, device_id: randomUUID().toLowerCase() }),
+  })
 })
 
 afterAll(async () => {
@@ -124,9 +120,7 @@ afterAll(async () => {
   await resetAppDataStats(APPNAME)
 })
 
-// Skip all rate limiting tests when not running against Cloudflare Workers
-// because the Cache API used for rate limiting isn't available in Supabase Edge Functions
-describe.skipIf(!USE_CLOUDFLARE)('channel_self rate limiting', () => {
+describe('channel_self rate limiting', () => {
   // For the generic "op-level" tests, avoid the 60s same-channel rule by
   // ensuring the channel differs on every call per deviceId.
   const setCallCounts = new Map<string, number>()
@@ -239,23 +233,32 @@ describe.skipIf(!USE_CLOUDFLARE)('channel_self rate limiting', () => {
   })
 })
 
-describe.skipIf(!USE_CLOUDFLARE)('device API rate limiting', () => {
+describe('device API rate limiting', () => {
   // For the generic "op-level" tests, avoid the 60s same-channel rule by
   // ensuring the channel differs on every call per deviceId.
   const setCallCounts = new Map<string, number>()
 
+  // The device API checks the op limiter before its handler and records every
+  // request in `finally`, including ones the handler rejects
+  // (public/device/index.ts). A sequential burst only trips the limit when ten
+  // round trips fit in the one-second window, but a valid DELETE opens several
+  // Postgres sessions and takes ~90ms locally and over 110ms on slow runners.
+  // This app_id fails validation before any handler query, so the burst goes
+  // through the same limiter without the database latency.
+  const probeAppId = `ratelimit-probe-${id}`
+
   testRateLimitBehavior('[POST] set operation', async (deviceId) => {
     const count = setCallCounts.get(deviceId) ?? 0
     setCallCounts.set(deviceId, count + 1)
-    return fetchDeviceApi('POST', { app_id: APPNAME, device_id: deviceId, channel: `rl-op-${deviceId}-${count}` })
+    return fetchDeviceApi('POST', { app_id: probeAppId, device_id: deviceId, channel: `rl-op-${deviceId}-${count}` })
   })
 
   testRateLimitBehavior('[GET] get operation', async (deviceId) => {
-    return fetchDeviceApi('GET', { app_id: APPNAME, device_id: deviceId })
+    return fetchDeviceApi('GET', { app_id: probeAppId, device_id: deviceId })
   })
 
   testRateLimitBehavior('[DELETE] delete operation', async (deviceId) => {
-    return fetchDeviceApi('DELETE', { app_id: APPNAME, device_id: deviceId })
+    return fetchDeviceApi('DELETE', { app_id: probeAppId, device_id: deviceId })
   })
 
   describe('cross-operation independence', () => {

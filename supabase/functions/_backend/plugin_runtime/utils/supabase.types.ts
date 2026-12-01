@@ -2429,6 +2429,7 @@ export type Database = {
           name: string
           native_build_concurrency: number
           observe_events: number
+          price_amounts: Json
           price_m: number
           price_m_id: string
           price_y: number
@@ -2456,6 +2457,7 @@ export type Database = {
           name?: string
           native_build_concurrency?: number
           observe_events?: number
+          price_amounts?: Json
           price_m?: number
           price_m_id: string
           price_y?: number
@@ -2483,6 +2485,7 @@ export type Database = {
           name?: string
           native_build_concurrency?: number
           observe_events?: number
+          price_amounts?: Json
           price_m?: number
           price_m_id?: string
           price_y?: number
@@ -3852,6 +3855,7 @@ export type Database = {
       cleanup_expired_demo_apps: { Args: never; Returns: undefined }
       cleanup_frequent_job_details: { Args: never; Returns: undefined }
       cleanup_job_run_details_7days: { Args: never; Returns: undefined }
+      cleanup_net_http_response: { Args: never; Returns: undefined }
       cleanup_old_audit_logs: {
         Args: { batch_size?: number; max_batches?: number }
         Returns: undefined
@@ -3926,6 +3930,7 @@ export type Database = {
         Args: { group_id: string }
         Returns: undefined
       }
+      delete_http_response: { Args: { request_id: number }; Returns: undefined }
       delete_non_compliant_bundles: {
         Args: { org_id: string; required_key?: string }
         Returns: number

@@ -82,3 +82,21 @@ export function unmarkPluginStateServed(c: AnyContext) {
 export function isPluginStateServed(c: AnyContext) {
   return servedRequests.has(c.req.raw)
 }
+
+const cohortRequests = new WeakSet<object>()
+
+/** This device is in the KV share, whether or not its documents were ready. */
+export function markPluginStateCohort(c: AnyContext) {
+  cohortRequests.add(c.req.raw)
+}
+
+/**
+ * Database reads of this request use the EU replica, not the region's own:
+ * the worker serves every device from KV (`on`), or this device is in the KV
+ * share. KV misses and fallbacks then never touch the regional replica, which
+ * only serves the database cohort of a partial rollout and can be retired once
+ * its region is `on`.
+ */
+export function readsUseEUReplica(c: AnyContext) {
+  return pluginStateShareBps(c) >= 10_000 || cohortRequests.has(c.req.raw)
+}

@@ -1,9 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { env } from 'node:process'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { executeSQL, getAuthHeaders, getEndpointUrl, getSupabaseClient, USER_ID } from './test-utils.ts'
 
-const USE_CLOUDFLARE = env.USE_CLOUDFLARE_WORKERS === 'true'
 
 let authHeaders: Record<string, string>
 
@@ -81,7 +79,7 @@ afterAll(async () => {
 })
 
 // Atomic API key + bindings tests use /private/ route which is Supabase-only
-describe.skipIf(USE_CLOUDFLARE)('[POST] /apikey with atomic bindings', () => {
+describe('[POST] /apikey with atomic bindings', () => {
   it('creates an API key with bindings', async () => {
     const response = await fetch(getEndpointUrl('/apikey'), {
       method: 'POST',
@@ -436,7 +434,7 @@ describe.skipIf(USE_CLOUDFLARE)('[POST] /apikey with atomic bindings', () => {
 })
 
 // Role bindings endpoint now supports API key auth
-describe.skipIf(USE_CLOUDFLARE)('[GET] /private/role_bindings with API key auth', () => {
+describe('[GET] /private/role_bindings with API key auth', () => {
   it('accepts JWT auth on role_bindings endpoint', async () => {
     const response = await fetch(getEndpointUrl(`/private/role_bindings/${TEST_ORG_ID}`), {
       method: 'GET',

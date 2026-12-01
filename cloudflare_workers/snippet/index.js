@@ -1,14 +1,14 @@
 import { trustedIngressRegion } from '../../supabase/functions/_backend/plugin_runtime/utils/servingRegionIngress.ts'
-import { parseServingPolicy, isRestrictedServingPolicy } from '../../supabase/functions/_backend/plugin_runtime/utils/servingRegions.ts'
+import { parseServingRegions } from '../../supabase/functions/_backend/plugin_runtime/utils/servingRegions.ts'
 
 import { servingRegionReaderEpoch } from '../../supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js'
 
 // Rules to match requests this Snippet will handle
 // Expression
+// Owned expression set by CI: scripts/snippet/owned-expression.ts
 // (http.host eq "plugin.usecapgo.com")
 // or (http.host eq "plugin.capgo.app")
 // or (http.host eq "updater.capgo.com.cn")
-// or (http.host eq "updater.spencer.co")
 // or (http.request.full_uri wildcard "*api.capgo.app/updates*")
 // or (http.request.full_uri wildcard "*api.capgo.app/plugin/*")
 // or (http.request.full_uri wildcard "*api.capgo.app/stats")
@@ -22,8 +22,30 @@ const CIRCUIT_RESET_MS = 5 * 60 * 1000 // 5 minutes before retrying unhealthy wo
 // Every fetch and cache call goes through the budget below; optional cache
 // writes are skipped instead of failing the request.
 const MAX_SUBREQUESTS = 5
-// Also the receipt lifetime in servingPolicy.ts. Cache work shares this budget.
-const SERVING_ROUTE_MS = MAX_SUBREQUESTS * TIMEOUT_MS
+
+// Regional serving policy (enforcing builds only, servingRegionRollout.js).
+// No policy request: a worker answer for a restricted app carries its allowed
+// regions (X-Serving-Regions, set by servingPolicy.ts). The snippet stores
+// them in the app's own edge entry, under the app's main purge tag, which a
+// policy publication purges. Later requests read the policy with the edge
+// entry they read anyway: zero added subrequests. Without a stored policy the
+// app is treated as unrestricted here, and the worker (which enforces from
+// its own cached policy on trusted request.cf.colo) still decides.
+//
+// Each stored policy keeps its publication generation (X-Serving-Policy-
+// Generation). A request only stores a policy newer than the one it read, but
+// the check and the write are not atomic: concurrent requests that read an
+// empty entry can store in either order. The purge's +3s/+10s/+60s/+180s
+// re-purges mitigate that (workers stop sending the old policy within seconds
+// once their copies are purged and validated against R2); they do not
+// guarantee eviction. A stale write landing after the last re-purge stays
+// until the next purge or the 24h TTL: an accepted risk (storeServingPolicy).
+const SERVING_REGIONS_HEADER = 'X-Serving-Regions'
+const SERVING_POLICY_GENERATION_HEADER = 'X-Serving-Policy-Generation'
+const GENERATION_RE = /^(?:0|[1-9]\d{0,18})$/
+const SERVING_POLICY_UNAVAILABLE_HEADER = 'X-Serving-Policy'
+/** Only a backstop: a policy publication purges the entry. */
+const SERVING_POLICY_TTL_SECONDS = 86400
 
 // On-prem and plan-upgrade caching use worker Cache-Control, with Retry-After as TTL fallback.
 // Cached responses keep Retry-After / X-RateLimit-Reset so clients and edge skip the worker.
@@ -67,6 +89,9 @@ const IP_LIMIT_HOSTS = { 'api.capgo.app': 'plugin.capgo.app', 'plugin.usecapgo.c
 const MAX_EDGE_CHANNEL_LENGTH = 128
 const MAX_EDGE_ACTIONS = 128
 const MAX_EDGE_PROVIDER_ASNS = 64
+// v6 fills: overridden devices the snippet leaves to the worker (SNIPPET_EDGE_MAX_EXCLUDED_DEVICES).
+const MAX_EDGE_EXCLUDED_DEVICES = 64
+const DEVICE_HASH_RE = /^[0-9a-f]{8}$/
 // Logpush header fields and the replay queue messages stay small.
 const MAX_EDGE_STAT_BODY_BYTES = 6000
 // Logpush cuts response header fields at 8192 bytes (measured); a cut stat
@@ -86,39 +111,12 @@ const MAX_SEMVER_LENGTH = 256
 const DEVICE_PLATFORMS = new Set(['ios', 'android', 'electron'])
 
 function createBudget() {
-  return { used: 0, deadline: null }
+  return { used: 0 }
 }
 
 /** True when `count` more subrequests fit and still leave `reserve` for later ones. */
 function canSpend(budget, count = 1, reserve = 0) {
-  return (budget.deadline === null || Date.now() < budget.deadline)
-    && budget.used + count + reserve <= MAX_SUBREQUESTS
-}
-
-// Active-policy routing has one absolute deadline, including complete cache
-// reads and breaker writes. Timed-out operations may finish, so only use this
-// for fetches, read-only cache work, and diagnostic circuit mutations.
-async function withinServingDeadline(budget, operation) {
-  if (budget.deadline === null)
-    return operation()
-  const remaining = Math.min(TIMEOUT_MS, budget.deadline - Date.now())
-  if (remaining <= 0)
-    throw new Error('Serving route deadline exceeded')
-  let timer
-  try {
-    const result = await Promise.race([
-      operation(),
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Serving route operation timed out')), remaining)
-      }),
-    ])
-    if (Date.now() >= budget.deadline)
-      throw new Error('Serving route deadline exceeded')
-    return result
-  }
-  finally {
-    clearTimeout(timer)
-  }
+  return budget.used + count + reserve <= MAX_SUBREQUESTS
 }
 
 /**
@@ -202,25 +200,23 @@ async function markUnhealthy(budget, hostname, colo, workerUrl) {
       'Cache-Control': `max-age=${Math.floor(CIRCUIT_RESET_MS / 1000)}`,
     },
   })
-  if (await withinServingDeadline(budget, () => cachePut(budget, getCircuitBreakerCacheKey(hostname, colo, workerUrl), response)).catch(() => false))
+  if (await cachePut(budget, getCircuitBreakerCacheKey(hostname, colo, workerUrl), response))
     console.log(`Circuit OPEN for ${colo} → ${workerUrl}`)
 }
 
 /** Reads the breaker once; `hasEntry` lets a success clear it without another lookup. */
 async function readCircuit(budget, hostname, colo, workerUrl) {
-  return withinServingDeadline(budget, async () => {
-    const cached = await cacheMatch(budget, getCircuitBreakerCacheKey(hostname, colo, workerUrl))
-    if (!cached)
-      return { healthy: true, hasEntry: false } // No cache entry = healthy
-    try {
-      const data = await cached.json()
-      // Circuit resets after CIRCUIT_RESET_MS (handled by Cache-Control, but double-check)
-      return { healthy: Date.now() - data.unhealthyAt >= CIRCUIT_RESET_MS, hasEntry: true }
-    }
-    catch {
-      return { healthy: true, hasEntry: true } // On error, assume healthy
-    }
-  }).catch(() => ({ healthy: true, hasEntry: false }))
+  const cached = await cacheMatch(budget, getCircuitBreakerCacheKey(hostname, colo, workerUrl))
+  if (!cached)
+    return { healthy: true, hasEntry: false } // No cache entry = healthy
+  try {
+    const data = await cached.json()
+    // Circuit resets after CIRCUIT_RESET_MS (handled by Cache-Control, but double-check)
+    return { healthy: Date.now() - data.unhealthyAt >= CIRCUIT_RESET_MS, hasEntry: true }
+  }
+  catch {
+    return { healthy: true, hasEntry: true } // On error, assume healthy
+  }
 }
 
 // On-prem caching helper functions
@@ -357,22 +353,85 @@ async function withFreshRateLimitHeaders(cachedResponse) {
   })
 }
 
-// Nothing in this operation publishes an answer or starts another subrequest
-// after the match. A late read/body completion cannot spend the retry budget.
+/** One lookup: an on-prem / plan-upgrade answer, or the answers document (fills and the serving policy). */
 async function readEdgeCache(budget, edgeKey) {
-  return withinServingDeadline(budget, async () => {
-    const cached = await cacheMatch(budget, edgeKey, null)
-    if (!cached)
-      return { miss: cached === undefined }
-    if (cached.headers.get(EDGE_KIND_HEADER) !== 'answers')
-      return { response: await withFreshRateLimitHeaders(cached), kind: cached.headers.get(EDGE_KIND_HEADER) }
-    try {
-      return { document: await cached.json() }
-    }
-    catch {
-      return {}
-    }
-  }).catch(() => ({}))
+  const cached = await cacheMatch(budget, edgeKey, null)
+  if (!cached)
+    return { miss: cached === undefined }
+  if (cached.headers.get(EDGE_KIND_HEADER) !== 'answers')
+    return { response: await withFreshRateLimitHeaders(cached), kind: cached.headers.get(EDGE_KIND_HEADER) }
+  try {
+    return { document: await cached.json() }
+  }
+  catch {
+    return {}
+  }
+}
+
+/** Same tag as the worker's updatesAppCacheTag: purged by every policy publication. */
+function updatesAppCacheTag(appId) {
+  return `capgo-updates-${appId.toLowerCase().replace(/[^a-z0-9._-]/g, '_')}`
+}
+
+/** The allowed regions a restricted worker answer carries, or null. */
+function parseServingRegionsHeader(value) {
+  if (!value)
+    return null
+  try {
+    return parseServingRegions(value.split(','))
+  }
+  catch {
+    return null
+  }
+}
+
+/** A stored restricted policy (`sp`: regions and generation), or null: no stored policy reads as unrestricted. */
+function storedServingPolicy(document) {
+  if (!servingRegionReaderEpoch || !isPlainObject(document) || !isPlainObject(document.sp) || document.sp.e !== servingRegionReaderEpoch
+    || typeof document.sp.g !== 'string' || !GENERATION_RE.test(document.sp.g))
+    return null
+  try {
+    return { regions: parseServingRegions(document.sp.r), generation: document.sp.g }
+  }
+  catch {
+    return null
+  }
+}
+
+/** Only a strictly newer publication replaces what is stored. */
+function isNewerGeneration(generation, stored) {
+  return !stored || BigInt(generation) > BigInt(stored.generation)
+}
+
+/**
+ * Stores the restricted policy as the entry's only content (one subrequest).
+ * Restricted apps never get fills, so nothing learned is overwritten.
+ * The write is not ordered against concurrent writers: two requests that both
+ * read an empty entry can store in either order. The publication's re-purge
+ * ladder (+3s/+10s/+60s/+180s) is the mitigation, not a proven bound: a stale
+ * write that lands after the last re-purge (for example a worker still
+ * serving a stale copy whose cleanup failed) stays until the next purge or
+ * the 24h TTL. A compare-and-set would cost a subrequest per learn.
+ */
+async function storeServingPolicy(budget, edgeKey, appId, regions, generation) {
+  const response = new Response(JSON.stringify({ sp: { e: servingRegionReaderEpoch, r: regions, g: generation } }), {
+    headers: {
+      'Content-Type': 'application/json',
+      'Cache-Control': `public, max-age=${SERVING_POLICY_TTL_SECONDS}`,
+      'Cache-Tag': updatesAppCacheTag(appId),
+      [EDGE_KIND_HEADER]: 'answers',
+    },
+  })
+  if (await cachePut(budget, edgeKey, response))
+    console.log(`Serving policy SET for ${appId}`)
+}
+
+function withoutHeader(response, name) {
+  if (!response.headers.has(name))
+    return response
+  const headers = new Headers(response.headers)
+  headers.delete(name)
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
 }
 
 /** Persist absolute reset + Cache-Control so Cache API TTL and client countdown stay correct. */
@@ -409,7 +468,10 @@ function pluginStateAppCacheTag(appId) {
  * a publication purges only the plugin-state tag.
  */
 function cacheTagFor(tag, appId, responseHeaders) {
-  return responseHeaders?.get('X-Plugin-State-Shared') === '1' ? `${tag},${pluginStateAppCacheTag(appId)}` : tag
+  const tags = responseHeaders?.get('X-Plugin-State-Shared') === '1' ? `${tag},${pluginStateAppCacheTag(appId)}` : tag
+  // On-prem / plan answers sit at the policy's edge key and are served before
+  // any region check: a policy publication (app main tag) must evict them too.
+  return servingRegionReaderEpoch ? `${tags},${updatesAppCacheTag(appId)}` : tags
 }
 
 /**
@@ -613,14 +675,66 @@ function isAnswerablePluginVersion(pluginVersion, legacyChannelSelfStore) {
   return minor >= (legacyChannelSelfStore ? 34 : major === 5 ? 10 : 25)
 }
 
+/** snippetDeviceHash (snippetEdgeAnswer.ts): FNV-1a of app and lowercased device id, 8 hex digits. */
+function deviceHash(appId, deviceId) {
+  let hash = 0x811C9DC5
+  for (const char of `${appId}:${deviceId.toLowerCase()}`) {
+    hash ^= char.codePointAt(0) ?? 0
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0')
+}
+
+/** v6: the app has a few device overrides, listed so the worker answers those devices. */
+function isExcludedDevice(fill, appId, deviceId) {
+  return Array.isArray(fill.xd) && (typeof deviceId !== 'string' || fill.xd.includes(deviceHash(appId, deviceId)))
+}
+
+const CANONICAL_SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([\da-z.-]+))?$/i
+
+/**
+ * A version_build plugin_parser keeps as is: x.y.z with an optional
+ * pre-release, no `v` prefix, no build metadata, and numbers small enough to
+ * survive @std/semver parse and format.
+ */
+function isCanonicalSemver(value) {
+  const match = typeof value === 'string' && value.length <= MAX_SEMVER_LENGTH ? CANONICAL_SEMVER_RE.exec(value) : null
+  return match !== null
+    && [match[1], match[2], match[3]].every(number => SEMVER_CORE_NUMBER_RE.test(number))
+    && (match[4] === undefined || match[4].split('.').every(id => SEMVER_PRERELEASE_ID_RE.test(id) && (!/^\d+$/.test(id) || SEMVER_CORE_NUMBER_RE.test(id))))
+}
+
+function isBuiltinRule(rule) {
+  return isPlainObject(rule) && ['prod', 'dev', 'device', 'emulator'].every(key => typeof rule[key] === 'boolean')
+}
+
+/**
+ * The worker's `already_on_builtin` (updateWithPG, v5 fill): plugin 6.2.0 or
+ * later, the store binary (plugin_parser turns version_name `builtin` into
+ * version_build; a plain version_build is never reformatted first), and a
+ * device the channel switches let through.
+ */
+function isBuiltinDevice(body, rule) {
+  const plugin = typeof body.plugin_version === 'string' ? PLAIN_SEMVER_RE.exec(body.plugin_version) : null
+  return isPlainObject(rule)
+    && plugin !== null && (Number(plugin[1]) > 6 || (Number(plugin[1]) === 6 && Number(plugin[2]) >= 2))
+    && isCanonicalSemver(body.version_build)
+    && (body.version_name === 'builtin' || body.version_name === body.version_build)
+    && (body.is_prod === true ? rule.prod === true : rule.dev === true)
+    && (body.is_emulator === true ? rule.emulator === true : rule.device === true)
+}
+
 /** The worker's canServeUpToDateFromCache, plus the request schema it validates first. */
 function isAnswerableUpdatesBody(body, appId, fill) {
   return isPlainObject(body)
     && body.app_id === appId
     && typeof body.device_id === 'string' && DEVICE_ID_RE.test(body.device_id)
     && DEVICE_PLATFORMS.has(body.platform)
-    && typeof body.version_name === 'string' && body.version_name !== '' && body.version_name === fill.n
-    && typeof body.version_build === 'string' && body.version_build !== 'unknown' && PLAIN_SEMVER_RE.test(fixSemver(body.version_build))
+    && typeof body.version_name === 'string' && body.version_name !== ''
+    && (fill.b ? isBuiltinDevice(body, fill.b) : body.version_name === fill.n)
+    && typeof body.version_build === 'string' && body.version_build !== 'unknown'
+    && (fill.b ? isCanonicalSemver(body.version_build) : PLAIN_SEMVER_RE.test(fixSemver(body.version_build)))
+    && !isExcludedDevice(fill, appId, body.device_id)
     && typeof body.is_emulator === 'boolean' && typeof body.is_prod === 'boolean'
     && isAnswerablePluginVersion(body.plugin_version, fill.cs)
     && isOptionalString(body.defaultChannel, MAX_EDGE_CHANNEL_LENGTH)
@@ -768,7 +882,7 @@ async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBod
     // Keep the worker fetch (and its fill when room is left) for an IP the guard limited.
     if (!ip || !statHeader || !canSpend(budget, 1, doc.kvRead ? 1 : 2))
       return null
-    if (await withinServingDeadline(budget, () => cacheMatch(budget, getIpLimitCacheKey(url.hostname, ip), true)).catch(() => true))
+    if (await cacheMatch(budget, getIpLimitCacheKey(url.hostname, ip), true))
       return null
     return edgeAnswerResponse(fill.r, statHeader)
   }
@@ -801,11 +915,21 @@ function parseEdgeFill(value, endpoint) {
     const fill = JSON.parse(decodeURIComponent(value))
     // v3 carries the provider networks (pa) the snippet must leave to the worker.
     // v4: KV canary answer (kv: true), stored apart from the database one.
-    if (!isPlainObject(fill) || (fill.v !== 2 && fill.v !== 3 && fill.v !== 4) || fill.e !== endpoint || typeof fill.tags !== 'string')
+    // v5: already_on_builtin answer (b: channel switches), pa optional, never kv.
+    // v6: /updates answer of an app with a few overrides (xd), pa and b optional, never kv.
+    if (!isPlainObject(fill) || ![2, 3, 4, 5, 6].includes(fill.v) || fill.e !== endpoint || typeof fill.tags !== 'string')
       return null
-    if (fill.v !== 4 && (fill.v === 3) !== (fill.pa !== undefined))
+    if ((fill.v === 2 && fill.pa !== undefined) || (fill.v === 3 && fill.pa === undefined))
       return null
     if ((fill.v === 4) !== (fill.kv === true))
+      return null
+    if (fill.b === undefined ? fill.v === 5 : fill.v !== 5 && fill.v !== 6)
+      return null
+    if (fill.b !== undefined && (endpoint !== 'updates' || fill.n !== 'builtin' || !isBuiltinRule(fill.b)))
+      return null
+    if ((fill.v === 6) !== (fill.xd !== undefined))
+      return null
+    if (fill.v === 6 && (endpoint !== 'updates' || !Array.isArray(fill.xd) || fill.xd.length > MAX_EDGE_EXCLUDED_DEVICES || !fill.xd.every(hash => typeof hash === 'string' && DEVICE_HASH_RE.test(hash))))
       return null
     if (fill.ks !== undefined && (typeof fill.ks !== 'number' || fill.ks < 0 || fill.ks > 10000))
       return null
@@ -897,52 +1021,32 @@ export default {
     let appId = null
     let endpoint = null
     let body
-    let servingPolicy = null
+    // Regions a stored restricted policy allows (enforcing builds), else null.
+    let servingRegions = null
+    let storedPolicy = null
     const forwardedHeaders = new Headers(request.headers)
+    // Plain headers never carry ingress authority; workers use request.cf.colo.
     forwardedHeaders.delete('x-capgo-serving-ingress')
     let edgeKey = null
     if (isCacheableEndpoint(url.pathname) || /\/(?:plugin\/)?updates\/manifest_size$/.test(url.pathname)) {
       endpoint = getEndpointName(url.pathname)
       body = parseJsonBody(requestBody)
       appId = extractAppIdFromRequest(request, url, body)
-      if (appId && servingRegionReaderEpoch) {
-        budget.deadline = Date.now() + SERVING_ROUTE_MS
-        try {
-          // One subrequest, before ANY app cache, including synthetic stats.
-          budget.used++
-          const doc = await withinServingDeadline(budget, async () => {
-            const policyResponse = await fetch(new Request(`https://plugin.eu.capgo.app/serving_policy/${encodeURIComponent(appId)}`, {
-              headers: forwardedHeaders,
-              redirect: 'manual',
-              signal: AbortSignal.timeout(TIMEOUT_MS),
-            }))
-            if (!policyResponse.ok)
-              throw new Error('Policy unavailable')
-            return policyResponse.json()
-          })
-          if (doc.active !== true || doc.epoch !== servingRegionReaderEpoch || doc.f !== 1 || doc.app_id !== appId || !doc.policy || typeof doc.receipt !== 'string')
-            throw new Error('Invalid policy')
-          servingPolicy = parseServingPolicy(doc.policy.regions, doc.policy.mode)
-          forwardedHeaders.set('x-capgo-serving-ingress', doc.receipt)
-          if (isRestrictedServingPolicy(servingPolicy)) {
-            const ingress = trustedIngressRegion(request.cf?.colo)
-            if (!ingress)
-              throw new Error('Unknown ingress')
-            if (!servingPolicy.regions.includes(ingress))
-              return Response.json({ error: 'serving_region_blocked' }, { status: 403 })
-          }
-        }
-        catch {
-          return Response.json({ error: 'serving_policy_unavailable' }, { status: 503 })
-        }
-      }
-      const restrictedServing = servingPolicy && isRestrictedServingPolicy(servingPolicy)
-      const variant = appId && !restrictedServing ? getEdgeVariant(endpoint, method, body) : null
+      const variant = appId ? getEdgeVariant(endpoint, method, body) : null
       edgeKey = variant === null ? null : getEdgeCacheKey(hostname, appId, endpoint, method, variant)
 
       if (edgeKey) {
         // null: the lookup failed, which must not read as nothing learned.
         const entry = await readEdgeCache(budget, edgeKey)
+        storedPolicy = storedServingPolicy(entry.document)
+        servingRegions = storedPolicy?.regions ?? null
+        if (servingRegions) {
+          // Restricted app: deny a deselected or unattested ingress here, and
+          // never answer it from the edge (the worker answers allowed ones).
+          const ingress = trustedIngressRegion(request.cf?.colo)
+          if (!ingress || !servingRegions.includes(ingress))
+            return Response.json({ error: 'serving_region_blocked', message: 'Requests from this region are blocked' }, { status: 403 })
+        }
         // The KV cohort's answer only for its devices, as the database
         // answer's share (ks) says: other devices spend no subrequest. Without
         // a database answer here, the KV cohort reaches the worker (at 100%
@@ -960,7 +1064,8 @@ export default {
           console.log(`Edge cache HIT (${entry.kind}) for ${appId}/${endpoint}/${method}`)
           return entry.response
         }
-        if (edgeDoc && method === 'POST') {
+        // A restricted app is only answered by the worker (its document holds no fill).
+        if (edgeDoc && method === 'POST' && !servingRegions) {
           const rawBody = new TextDecoder().decode(requestBody)
           const answer = await tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBody, edgeDoc)
           if (answer)
@@ -1033,15 +1138,17 @@ export default {
       [WORKER_URL.HONG_KONG]: 'HK', [WORKER_URL.AFRICA]: 'AF', [WORKER_URL.MIDDLE_EAST]: 'ME',
     }
     const preferred = zoneFallbackUrls[zone] || [WORKER_URL.EUROPE]
-    const fallbackUrls = servingPolicy
-      ? [...new Set([...preferred, ...Object.values(WORKER_URL)])].filter(target => servingPolicy.regions.includes(regionByUrl[target])).slice(0, 3)
+    // A known restricted app only reaches workers of its allowed regions.
+    const fallbackUrls = servingRegions
+      ? [...new Set([...preferred, ...Object.values(WORKER_URL)])].filter(target => servingRegions.includes(regionByUrl[target])).slice(0, 3)
       : preferred
     // Set once a worker is skipped or fails; an on-prem answer seen after that is served but not cached.
     let fallbackFailure = false
     // Budget order: a fetch for every worker left, then the /updates IP limit
     // write (it keeps edge answers away from a limited IP), then the breaker.
     const hintReserve = endpoint === 'updates' ? 1 : 0
-    const fallbackReserve = servingPolicy ? 0 : 1
+    // Its unfiltered original-origin fallback is forbidden too.
+    const fallbackReserve = servingRegions ? 0 : 1
 
     for (let index = 0; index < fallbackUrls.length; index++) {
       const workerUrl = fallbackUrls[index]
@@ -1061,19 +1168,31 @@ export default {
       let timeoutId
       const abortController = new AbortController()
       try {
-        const timeoutMs = budget.deadline === null ? TIMEOUT_MS : Math.min(TIMEOUT_MS, budget.deadline - Date.now())
-        timeoutId = setTimeout(() => abortController.abort(), timeoutMs)
+        timeoutId = setTimeout(() => abortController.abort(), TIMEOUT_MS)
 
         budget.used++
-        const response = await withinServingDeadline(budget, () => fetch(`${workerUrl}${pathWithQuery}`, {
+        const response = await fetch(`${workerUrl}${pathWithQuery}`, {
           method: request.method,
           headers: forwardedHeaders,
           redirect: 'manual',
           body: requestBody ? requestBody.slice(0) : undefined,
           signal: abortController.signal,
-        }))
+        })
 
         clearTimeout(timeoutId)
+
+        // The worker could not read its policy store: an outage of that one
+        // store, not of this worker. Answer it without opening the circuit.
+        if (servingRegionReaderEpoch && response.status === 503 && response.headers.get(SERVING_POLICY_UNAVAILABLE_HEADER) === 'unavailable')
+          return withoutHeader(response, SERVING_POLICY_UNAVAILABLE_HEADER)
+
+        // Learn a restricted app's policy once per entry, so this data center
+        // denies its deselected devices without a worker request.
+        const learnedRegions = servingRegionReaderEpoch && appId ? parseServingRegionsHeader(response.headers.get(SERVING_REGIONS_HEADER)) : null
+        const learnedGeneration = response.headers.get(SERVING_POLICY_GENERATION_HEADER)
+        if (learnedRegions && GENERATION_RE.test(learnedGeneration ?? '') && response.status < 500 && edgeKey
+          && isNewerGeneration(learnedGeneration, storedPolicy) && canSpend(budget, 1, hintReserve))
+          await storeServingPolicy(budget, edgeKey, appId, learnedRegions, learnedGeneration)
 
         // Check for server errors (5xx) - infrastructure problem
         if (response.status >= 500) {
@@ -1086,13 +1205,14 @@ export default {
 
         // Success (2xx, 3xx, 4xx) - worker is healthy
         if (circuit.hasEntry && canSpend(budget, 1, hintReserve + fallbackReserve))
-          await withinServingDeadline(budget, () => cacheDelete(budget, getCircuitBreakerCacheKey(hostname, colo, workerUrl))).catch(() => {})
+          await cacheDelete(budget, getCircuitBreakerCacheKey(hostname, colo, workerUrl))
         console.log(`Request served by ${workerUrl}`)
         // A KV canary response must not seed any cache shared with DB/control
         // devices. Keep rate-limit hints, but never learn its app-wide answers.
         // X-Plugin-State-Shared: KV is authoritative (every device reads it).
         const kvCanary = !!response.headers.get('X-Plugin-State')?.startsWith('kv') && response.headers.get('X-Plugin-State-Shared') !== '1'
-        const canCacheWorkerAnswer = !response.headers.has('X-Serving-Regions') && !kvCanary
+        // A restricted answer never seeds an app-wide edge answer.
+        const canCacheWorkerAnswer = !response.headers.has(SERVING_REGIONS_HEADER) && !kvCanary
 
         // Check if this is an on-prem response that should be cached
         if (appId && endpoint) {
@@ -1130,7 +1250,7 @@ export default {
           catch {
             // Response is not JSON or parsing failed - skip on-prem cache check and return original response
           }
-          return await handleEdgeHints(budget, response, request, hostname, edgeKey, appId, endpoint, !fallbackFailure && !response.headers.has('X-Serving-Regions'), kvCanary)
+          return await handleEdgeHints(budget, response, request, hostname, edgeKey, appId, endpoint, !fallbackFailure && !response.headers.has(SERVING_REGIONS_HEADER), kvCanary)
         }
 
         return response
@@ -1150,7 +1270,7 @@ export default {
       }
     }
 
-    if (servingPolicy || !canSpend(budget, 1, 0)) {
+    if (servingRegions || !canSpend(budget, 1, 0)) {
       console.log('Subrequest budget exhausted, no worker answered')
       return new Response(JSON.stringify({ error: 'service_unavailable', message: 'Service temporarily unavailable' }), {
         status: 503,

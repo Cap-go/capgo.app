@@ -11,8 +11,7 @@ import { getEnv } from '../../utils/utils.ts'
 
 // Proxy for the CLI's "Email Capgo support" logs upload — forwards gzipped text
 // logs to the capgo_builder worker, which stores them content-addressed in R2
-// (sha256 key, 30-day lifecycle). Spec:
-// docs/superpowers/specs/2026-06-05-builder-support-logs-upload-design.md
+// (sha256 key, 30-day lifecycle).
 
 // 10 MB gzipped cap (the builder worker enforces it too); base64 inflates ~4/3.
 const MAX_GZ_B64_LENGTH = Math.ceil((10 * 1024 * 1024 * 4) / 3) + 4

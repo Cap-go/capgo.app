@@ -21,6 +21,7 @@ import { APP_ONBOARDING_READY_EVENT, buildAppOnboardingReadyBentoEvent } from '.
 import { buildAiInstructionsCopiedBentoEvent } from '../utils/onboarding_copy_tracking.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { authPrincipal, queryJson, withRlsTransaction } from '../utils/pg_rls.ts'
+import { isPostHogSkippedEvent } from '../utils/posthog_event_filter.ts'
 import { enqueuePostHog, PostHogQueueError, snapshotProperties } from '../utils/posthog_queue.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { broadcastCLIEvent } from '../utils/realtime_broadcast.ts'
@@ -577,6 +578,9 @@ async function enqueueTrackingSnapshot(
   payload: SendEventToTrackingPayload & { setPersonProperties?: boolean },
   primaryIdentity?: AcceptedEventIdentity,
 ) {
+  // Accepted but never sent to PostHog; the caller still runs every other side effect.
+  if (isPostHogSkippedEvent(payload.event))
+    return
   try {
     await enqueuePostHog(c.env?.POSTHOG_QUEUE, {
       version: 1,

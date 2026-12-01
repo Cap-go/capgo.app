@@ -99,6 +99,9 @@ export const uploadOptionsSchema = z.object({
   external: z.string().optional(),
   encrypt: z.boolean().optional(),
   encryptionKey: z.string().optional(),
+  // Sign with the OTA private key stored in the Capgo key vault (needs CAPGO_KEY_VAULT_SECRET or vaultSecretFile).
+  useKeyVault: z.boolean().optional(),
+  vaultSecretFile: z.string().optional(),
   apiHost: z.string().optional(),
   filesHost: z.string().optional(),
   timeout: z.number().optional(),
@@ -449,6 +452,9 @@ export const zipBundleOptionsSchema = z.object({
   // `true` or a private key path (path only applies with forUpload).
   keyV2: z.union([z.string(), z.boolean()]).optional(),
   keyDataV2: z.string().optional(),
+  // With forUpload: sign with the OTA private key stored in the Capgo key vault.
+  keyVault: z.boolean().optional(),
+  vaultSecretFile: z.string().optional(),
   // Set to false to skip encryption (CLI --no-key).
   key: z.boolean().optional(),
   packageJson: z.string().optional(),

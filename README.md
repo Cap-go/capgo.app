@@ -112,53 +112,46 @@ matches against native package versions already reported on bundles. Public docs
 
 ## Usage
 
-Capgo is deployed to production on Cloudflare workers and Supabase.
+Capgo runs on Cloudflare Workers and Supabase:
 
-Cloudflare workers take 99% of the traffic. Supabase is used for internal calls,
-for internal tasks such as CRON jobs that call functions.
+- **Cloudflare Workers** serve every HTTP endpoint: the API, the plugin
+  endpoints (`/updates`, `/stats`, `/channel_self`), files, triggers, queue
+  consumers and CRON handlers. This is the same in production, self-hosted
+  installs, local development (`wrangler dev`) and CI.
+- **Supabase** provides the database (Postgres, migrations, pgmq), auth and
+  storage. Capgo no longer ships Supabase Edge Functions.
 
-When self-hosted, run Supabase plus the Cloudflare API worker
-(`cloudflare_workers/api`): its `QueueDispatcher` Durable Object is what wakes
-the queue consumers.
+Upgrading from the old Supabase Edge Functions setup? Read
+[Migrating from Supabase Edge Functions to Cloudflare Workers](docs/migrate-from-supabase-edge-functions.md).
 
 ## Why Cloudflare Workers + Supabase
 
-We support both deployments for practical reasons:
+The backend code (Hono) used to run on both Supabase Edge Functions and
+Cloudflare Workers. With ~50M devices, Edge Functions were cost-prohibitive
+(they follow AWS pricing) and every endpoint had to be kept working on two
+runtimes. Workers are ~10x cheaper for our traffic profile, so everything now
+runs there and local development uses the exact same runtime as production.
 
-- **Supabase** is the legacy backend. Self-hosting needs it plus the API
-  worker, whose `QueueDispatcher` wakes the queue consumers.
-- **Cloudflare Workers** runs the same backend code (via the Hono adapter) but is
-  much cheaper at Capgo scale. With ~50M devices, Supabase Edge Functions are
-  cost-prohibitive because they follow AWS pricing. Cloudflare is ~10x cheaper
-  for our traffic profile.
-
-In production, we route most traffic through Cloudflare Workers for cost and
-scale, while Supabase remains the reference backend and the default for
-self-hosted deployments. Capgo cloud console and current CLI calls go to the
-Cloudflare API hosts (`VITE_API_HOST` / `hostApi`). Capgo cloud still publishes
-a small Supabase function allowlist for the queue consumer (`triggers`) and for
-legacy CLI compatibility via `/functions/v1` through 2026-10-28. Self-hosted
-deployments keep using `/functions/v1`, and also run the Cloudflare API worker:
-its `QueueDispatcher` Durable Object is what wakes the queue consumers (the
-database no longer uses `pg_net`). Plugin hot paths and other unused Capgo
-cloud endpoints are not published on Supabase.
+Old clients that still call `<supabase url>/functions/v1/<name>/...` keep
+working on Capgo Cloud: `sb.capgo.app` proxies those paths to the workers.
 
 ## Project structure (self-hosting map)
 
 If you're self-hosting, the key pieces live in a few top-level directories:
 
-- `supabase/` - **Primary backend for self-hosting**
-  - `supabase/functions/` - Edge functions (Deno) that power the API
-    - `_backend/` - Core implementation used by both Supabase and Cloudflare
+- `supabase/` - Database, auth and storage
+  - `supabase/functions/_backend/` - Backend implementation served by the
+    Cloudflare Workers (the folder name is historical; nothing here is deployed
+    as a Supabase Edge Function)
     - `public/` - Public API routes used by customers and apps
     - `private/` - Internal API routes for the console and ops tooling
-    - `plugins/` - Plugin endpoints (updates, stats, channel_self, etc.)
-    - `triggers/` - Database triggers and CRON functions
+    - `plugin_runtime/` - Plugin endpoints (updates, stats, channel_self, etc.)
+    - `triggers/` - Database triggers, queue consumers and CRON handlers
   - `supabase/migrations/` - Database schema and RLS policies
   - `supabase/seed.sql` - Local seed data for tests/dev
 - `supabase/schemas/prod.sql` - Production schema dump (reference only)
-- `cloudflare_workers/` - Cloudflare Workers deployment (prod traffic). The API
-  worker is required everywhere: its `QueueDispatcher` wakes the queue consumers
+- `cloudflare_workers/` - **Required** Cloudflare Workers: `api/`, `plugin/`,
+  `files/` (entry points and `wrangler.jsonc` deploy config)
   - `cloudflare_workers/snippet/` - Geo routing for replicas ([automatic deployment of all snippets](docs/snippets-deployment.md))
   - Worker entry points and deploy config live here
 - `src/` - Frontend Vue 3 web console (Vite + Tailwind + DaisyUI)
@@ -180,12 +173,14 @@ branding; see
 
 Quick self-hosting path:
 
-1. `supabase/` plus the API worker (`cloudflare_workers/api`) run the backend;
-   `bun run backend` starts both locally. Without the API worker's
-   `QueueDispatcher`, queued work is never picked up.
-2. `src/` is the web console you point to your own backend.
-3. The other `cloudflare_workers/` (plugin, files) are only needed if you want
-   to run the Workers layer instead of (or in front of) Supabase.
+1. `supabase/` provides the database, auth and storage.
+2. `cloudflare_workers/` (API, plugin, files) serves every endpoint. Locally,
+   `bun backend` runs them with wrangler.
+3. `src/` is the web console you point to your API worker (`API_DOMAIN`).
+
+Queue wakeups go to `public.http_dispatch_outbox` (`'*'` in
+`public.http_dispatch_targets`), which the API worker's `QueueDispatcher`
+drains every second, so the API worker must run for queues to make progress.
 
 ## Backend endpoints (what lives where)
 
@@ -302,8 +297,10 @@ Backend test groups (Vitest):
 
 Run tests:
 
+Integration tests need Supabase (`bun run supabase:start`) and the local
+Cloudflare Workers (`bun run backend:workers`) running.
+
 ```bash
-# Supabase Edge Functions (default)
 bun test:all
 bun test:backend
 bun test:cli
@@ -322,13 +319,13 @@ bun test:cli:local
 # Database SQL tests (Supabase CLI)
 supabase test db
 
-# Cloudflare Workers
+# The CI worker configs
 bun test:cloudflare:all
 bun test:cloudflare:backend
 bun test:cloudflare:updates
 
-# Local Cloudflare Workers (required for cloudflare tests)
-./scripts/start-cloudflare-workers.sh
+# Local Cloudflare Workers (required for every integration test)
+bun run backend:workers
 ```
 
 Notes:
@@ -343,6 +340,18 @@ Notes:
 - Run `bun run supabase:start` first so the local DB is available (worktree-isolated).
 
 ## Dev contribution
+
+### Clone
+
+Use a blobless clone. It downloads the full commit history but fetches old file
+contents only when you need them, so it is much smaller than a full clone:
+
+```bash
+git clone --filter=blob:none https://github.com/Cap-go/capgo.app.git
+```
+
+Use `--depth 1` instead when you only need the current code (for example in a
+throwaway CI job).
 
 ### Coding Style
 
@@ -433,6 +442,16 @@ bun run supabase:status
 bun run supabase:db:reset
 ```
 
+#### Start the backend (Cloudflare Workers) locally
+
+```bash
+bun run backend:workers
+```
+
+This runs the API (`http://127.0.0.1:8787`), plugin (`:8788`) and files
+(`:8789`) workers with wrangler, plus the local queue dispatcher. `bun backend`
+starts Supabase and the workers in one command.
+
 #### Start Frontend locally
 
 ```bash
@@ -472,17 +491,8 @@ supabase db reset
 
 To deploy the supabase instance in self-hosted, use the
 [Supabase official guide](https://supabase.com/docs/guides/self-hosting).
-
-Before deploying, duplicate `supabase/functions/.env.example` to
-`supabase/functions/.env`, replace the placeholder values with your
-self-hosted credentials, and keep the file local (it is gitignored). Use that
-file for commands such as
-`supabase secrets set --env-file supabase/functions/.env`.
-
-Organization invitation emails depend on Bento. If `BENTO_PUBLISHABLE_KEY`,
-`BENTO_SECRET_KEY`, and `BENTO_SITE_UUID` are not configured in
-`supabase/functions/.env` and synced to Supabase secrets, invite-org emails
-will not be sent.
+Supabase only hosts the database, auth and storage: apply the migrations with
+`supabase db push` and deploy the Cloudflare Workers below.
 
 ### Deploy Supabase cloud
 
@@ -513,39 +523,19 @@ supabase seed buckets
 
 https://supabase.com/docs/reference/cli/supabase-seed-buckets
 
-Seed the secret for functions:
+### Deploy the Cloudflare Workers (API, plugin, files)
 
-```bash
-supabase secrets set --env-file supabase/functions/.env
-```
+Every endpoint runs on three workers configured in
+`cloudflare_workers/{api,plugin,files}/wrangler.jsonc`. Add your own
+environment to each one, upload its secrets with `wrangler secret bulk` (the
+same values the old `supabase/functions/.env` held, plus
+`CLOUDFLARE_FUNCTION_URL` and `FILES_PUBLIC_URL`), and deploy with
+`bunx wrangler deploy -c cloudflare_workers/<worker>/wrangler.jsonc --env <env>`.
+Organization invitation emails depend on Bento (`BENTO_PUBLISHABLE_KEY`,
+`BENTO_SECRET_KEY`, `BENTO_SITE_UUID` in the API worker secrets).
 
-### Deploy Capgo Cloud Supabase functions
-
-Capgo Cloud (prod / preprod / alpha) only publishes allowlisted Supabase
-functions from `scripts/supabase-cloud-functions.ts`:
-
-- `triggers` forever (queue consumer, called by the `QueueDispatcher`)
-- `bundle`, `files`, `private` until **2026-10-28** (old Capgo CLI still
-  called these via `supabase.functions.invoke` on `sb.capgo.app`; new CLI
-  uses `api.capgo.app` / `files.capgo.app`)
-- `channel` is no longer published (no traffic); the deploy deletes it
-
-The console only talks to the Capgo API (`VITE_API_HOST`): Cloudflare on Capgo
-cloud, the `private` Supabase function on self-host / local. Capgo cloud deploy
-also deletes functions outside the allowlist (`skip-list` / `delete-args`).
-
-```bash
-bun run deploy:supabase:prod
-# or: bunx supabase functions deploy $(bun scripts/supabase-cloud-functions.ts deploy-args) --project-ref <ref>
-```
-
-### Deploy self-hosted Supabase functions
-
-Self-hosted installs should keep deploying every function:
-
-```bash
-supabase functions deploy
-```
+Step by step, including how to move an install that still runs Supabase Edge
+Functions: [docs/migrate-from-supabase-edge-functions.md](docs/migrate-from-supabase-edge-functions.md).
 
 ### Environment Variables for Self-Hosted Deployments
 

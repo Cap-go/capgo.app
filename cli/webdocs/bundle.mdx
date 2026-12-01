@@ -74,6 +74,8 @@ npx @capgo/cli@latest bundle upload com.example.app --path ./dist --channel prod
 | **--no-s3-ssl** | <code>boolean</code> | Disable SSL for S3 upload |
 | **--key-v2** | <code>string</code> | Custom path for private signing key (v2 system) |
 | **--key-data-v2** | <code>string</code> | Private signing key (v2 system) |
+| **--key-vault** | <code>boolean</code> | [Beta] Sign with the OTA private key stored in the Capgo key vault, decrypted in memory with CAPGO_KEY_VAULT_SECRET or --vault-secret-file (the API key needs app.upload_bundle) |
+| **--vault-secret-file** | <code>string</code> | File holding the OTA key vault secret (default: CAPGO_KEY_VAULT_SECRET) |
 | **--bundle-url** | <code>boolean</code> | Prints bundle URL into stdout |
 | **--no-key** | <code>boolean</code> | Ignore signing key and send clear update |
 | **--no-code-check** | <code>boolean</code> | Ignore checking if notifyAppReady() is called in source code and index present in root folder |
@@ -326,6 +328,10 @@ npx @capgo/cli@latest bundle zip com.example.app --path ./dist
 | **--ignore-notify-app-ready** | <code>boolean</code> | Skip notifyAppReady() check (not recommended — updates may roll back) |
 | **--key-v2** | <code>string</code> | Use encryption v2. With --for-upload: custom path for private signing key (v2 system), defaults to .capgo_key_v2 |
 | **--key-data-v2** | <code>string</code> | Private signing key (v2 system), used with --for-upload |
+| **--key-vault** | <code>boolean</code> | [Beta] With --for-upload: sign with the OTA private key stored in the Capgo key vault (needs an API key with app.upload_bundle and CAPGO_KEY_VAULT_SECRET or --vault-secret-file) |
+| **--vault-secret-file** | <code>string</code> | File holding the OTA key vault secret (default: CAPGO_KEY_VAULT_SECRET) |
+| **-a** | <code>string</code> | API key to link to your account |
+| **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
 | **--no-key** | <code>boolean</code> | Ignore signing key and produce a clear bundle (with --for-upload) |
 | **--for-upload** | <code>boolean</code> | Produce the exact artifact and metadata 'bundle upload' would send (encryption, checksum, native packages) |
 | **--delta-pack** | <code>string</code> | Also write a delta pack zip (manifest + per-file upload bytes) for delta uploads. Implies --for-upload |

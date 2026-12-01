@@ -4,6 +4,7 @@ import type { Bindings } from '../../supabase/functions/_backend/utils/cloudflar
 import { app as register } from '../../supabase/functions/_backend/auth/register.ts'
 import { createMcpApp } from '../../supabase/functions/_backend/mcp/index.ts'
 import { app as accept_invitation } from '../../supabase/functions/_backend/private/accept_invitation.ts'
+import { app as affonso_signup } from '../../supabase/functions/_backend/private/affonso_signup.ts'
 import { app as assistant } from '../../supabase/functions/_backend/private/assistant.ts'
 import { app as billing_region } from '../../supabase/functions/_backend/private/billing_region.ts'
 import { app as plan_prices } from '../../supabase/functions/_backend/private/plan_prices.ts'
@@ -43,6 +44,7 @@ import { app as release_live } from '../../supabase/functions/_backend/private/r
 import { app as replay } from '../../supabase/functions/_backend/private/replay.ts'
 import { app as request_manifest_upload } from '../../supabase/functions/_backend/private/request_manifest_upload.ts'
 import { app as role_bindings } from '../../supabase/functions/_backend/private/role_bindings.ts'
+import { app as roles } from '../../supabase/functions/_backend/private/roles.ts'
 // Manifest finalization validates size receipts issued by the files worker.
 import { app as set_manifest } from '../../supabase/functions/_backend/private/set_manifest.ts'
 import { app as set_org_email } from '../../supabase/functions/_backend/private/set_org_email.ts'
@@ -126,6 +128,7 @@ import { app as webhook_dispatcher } from '../../supabase/functions/_backend/tri
 import { BRES, createAllCatch, createHono } from '../../supabase/functions/_backend/utils/hono.ts'
 import { flushQueuedPluginNotifications } from '../../supabase/functions/_backend/utils/plugin_notification_flush.ts'
 import { version } from '../../supabase/functions/_backend/utils/version.ts'
+import { chinaBuildLogsDirectProxy } from './china_build_logs_direct_proxy.ts'
 import { processApiQueueBatch } from './queue.ts'
 import { QUEUE_DISPATCHER_NAME } from './queue_dispatcher.ts'
 import { app as send_email } from './triggers/send_email.ts'
@@ -143,6 +146,7 @@ function getExecutionContext(c: Context): Context['executionCtx'] | undefined {
 // Public API
 const functionName = 'api'
 const app = createHono(functionName, version)
+app.use('*', chinaBuildLogsDirectProxy)
 const functionNameScheduled = 'api-scheduled'
 const appScheduled = createHono(functionNameScheduled, version)
 app.route('/ok', ok)
@@ -207,6 +211,7 @@ appPrivate.route('/organization_invitation', organization_invitation)
 appPrivate.route('/update_delivery_stats', update_delivery_stats)
 appPrivate.route('/bundle_install_stats', bundle_install_stats)
 appPrivate.route('/release_live', release_live)
+appPrivate.route('/affonso_signup', affonso_signup)
 appPrivate.route('/stripe_checkout', stripe_checkout)
 appPrivate.route('/stripe_billing', stripe_billing)
 appPrivate.route('/simulator', simulator)
@@ -224,6 +229,7 @@ appPrivate.route('/replay', replay)
 appPrivate.route('/events', events)
 appPrivate.route('/groups', groups)
 appPrivate.route('/role_bindings', role_bindings)
+appPrivate.route('/roles', roles)
 appPrivate.route('/website_preview', website_preview)
 appPrivate.route('/sso/check-domain', sso_check_domain)
 appPrivate.route('/sso/check-enforcement', sso_check_enforcement)

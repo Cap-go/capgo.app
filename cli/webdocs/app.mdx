@@ -19,6 +19,7 @@ npx @capgo/cli@latest app add
 
 ➕ Add a new app to Capgo Cloud with a unique app ID in the format com.test.app.
 All options can be guessed from config if not provided.
+When the app ID matches a public App Store or Google Play listing, the store link is saved; interactive terminals ask you to confirm each detected listing first.
 
 **Example:**
 
@@ -146,7 +147,7 @@ npx @capgo/cli@latest app prewarm
 ```
 
 🔥 Load your app's live update state into every Capgo plugin region now.
-Each region keeps a cache of your app's channels and bundles; until it fills, the first device requests after a change are slower. Uploads and channel changes already prewarm automatically; use this to warm regions on demand, for example right before a release reaches users. Requires the app.upload_bundle permission for the app.
+Each region keeps a cache of your app's channels and bundles; until it fills, the first device requests after a change are slower. Uploads and channel changes already prewarm automatically; use this to warm regions on demand, for example right before a release reaches users. Pass the app id to run it outside a Capacitor project, for example from CI. Requires the app.upload_bundle permission for the app.
 
 **Example:**
 
@@ -194,6 +195,7 @@ npx @capgo/cli@latest app set
 
 ⚙️ Update settings for an existing app in Capgo Cloud, such as name, icon, or retention period for bundles.
 Retention of 0 means infinite storage.
+If a store link is still missing and --ios-store-url / --android-store-url are not passed, the CLI looks up the listing matching the app ID and saves it (asking for confirmation in interactive terminals).
 
 **Example:**
 

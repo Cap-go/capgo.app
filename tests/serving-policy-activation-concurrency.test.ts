@@ -13,7 +13,7 @@ const admin = new Pool({ connectionString: parentUrl, max: 1 })
 const pool = new Pool({ connectionString: databaseUrl.toString(), max: 4, options: '-c statement_timeout=2000 -c lock_timeout=1000' })
 const appId = 'com.example.serving.activation'
 const epoch = 'serving-test-epoch'
-const verified = Object.fromEntries(['EU', 'NA', 'SA', 'OC', 'AS_INDIA', 'AS_JAPAN', 'HK', 'AF', 'ME', 'snippet', 'deno', 'warm_cache', 'colo_attestation', 'load', 'keys'].map(key => [key, true]))
+const verified = Object.fromEntries(['EU', 'NA', 'SA', 'OC', 'AS_INDIA', 'AS_JAPAN', 'HK', 'AF', 'ME', 'snippet', 'deno', 'warm_cache', 'colo_attestation', 'load', 'keys', 'purge_zones'].map(key => [key, true]))
 
 async function activate(client: Pick<Pool, 'query'> = pool) {
   return client.query('SELECT public.activate_serving_policy_publication($1, $2::jsonb)', [epoch, JSON.stringify(verified)])

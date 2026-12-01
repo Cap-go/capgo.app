@@ -1,3 +1,5 @@
+import { mapLegacyFunctionsPath } from '../../supabase/functions/_backend/utils/functions_v1_compat.ts'
+
 const LEGACY_MANIFEST_WARNING_CODE = 'legacy_manifest_upload'
 const LEGACY_MANIFEST_WARNING = {
   code: LEGACY_MANIFEST_WARNING_CODE,
@@ -20,9 +22,48 @@ function usesLegacyManifestUpload(cliVersion) {
   return major < 8 || (major === 8 && minor < 30)
 }
 
+// Old CLIs (up to 8.32.7) call Supabase Edge Functions on sb.capgo.app. Serve those calls
+// from the Cloudflare Workers, which run the same backend routes.
+const LEGACY_FUNCTIONS_PREFIX = '/functions/v1'
+const LEGACY_UPLOAD_LINK_PATH = `${LEGACY_FUNCTIONS_PREFIX}/private/upload_link`
+const LEGACY_CLI_UNSUPPORTED = {
+  error: 'legacy_cli_unsupported',
+  message: 'This CLI version is no longer supported. Upgrade to the latest CLI by running the same command with npx @capgo/cli@latest.',
+}
+
+// Every old Supabase Edge Function path now lives in a Cloudflare Worker:
+// proxy it (no redirect: webhooks and old CLIs do not follow one) to the
+// worker that serves it, keeping method, headers, body and query string.
+const LEGACY_WORKER_ORIGINS = {
+  api: 'https://api.capgo.app',
+  plugin: 'https://plugin.capgo.app',
+  files: 'https://files.capgo.app',
+}
+
+function legacyFunctionTarget(url) {
+  if (url.hostname !== 'sb.capgo.app')
+    return null
+  const route = mapLegacyFunctionsPath(url.pathname)
+  if (!route)
+    return null
+  return `${LEGACY_WORKER_ORIGINS[route.worker]}${route.path}${url.search}`
+}
+
 const legacySnippet = {
   async handle(request) {
     const url = new URL(request.url)
+    // Only CLIs that no longer work call this path, so answer here instead of forwarding.
+    if (url.hostname === 'sb.capgo.app' && url.pathname === LEGACY_UPLOAD_LINK_PATH) {
+      return new Response(JSON.stringify(LEGACY_CLI_UNSUPPORTED), {
+        status: 410,
+        headers: { 'cache-control': 'no-store', 'content-type': 'application/json; charset=utf-8' },
+      })
+    }
+
+    const target = legacyFunctionTarget(url)
+    if (target)
+      return fetch(new Request(target, request))
+
     const isWarningsRpc = request.method === 'POST'
       && url.hostname === 'sb.capgo.app'
       && url.pathname === '/rest/v1/rpc/get_organization_cli_warnings'

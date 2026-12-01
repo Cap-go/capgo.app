@@ -13,6 +13,7 @@ import {
   normalizeAutoTopUpThreshold,
   saveAutoTopUpSettings,
 } from '../utils/credit_auto_top_up.ts'
+import { scheduleAffonsoSignup } from '../utils/affonso.ts'
 import { getCreditQuote } from '../utils/credit_currency.ts'
 import { getFallbackCreditProductId, priceCreditTiers } from '../utils/credits.ts'
 import { parseBody, simpleError, useCors } from '../utils/hono.ts'
@@ -20,6 +21,7 @@ import { getClaimsFromJWT, middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { authPrincipal, queryJson, servicePrincipal, withRlsTransaction } from '../utils/pg_rls.ts'
+import { refreshPlanStatusAfterCreditGrant } from '../utils/plans.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { createOneTimeCheckout, getBillingAccountForCustomer, getCreditCheckoutDetails, getOneTimePriceId, getStripe, isStripeEmulatorEnabled, planProductIdOrFilter, resolvePlanCreditProductId } from '../utils/stripe.ts'
 import { getEnv } from '../utils/utils.ts'
@@ -593,6 +595,7 @@ app.post('/start-top-up', middlewareAuth, async (c) => {
     productId,
   })
 
+  scheduleAffonsoSignup(c, body.affonsoReferral)
   const checkout = await createOneTimeCheckout(
     c,
     customerId,
@@ -739,6 +742,9 @@ async function completeTopUp(c: AppContext, db: CallerDb, body: CompleteTopUpReq
 
     throw simpleError('top_up_failed', 'Failed to top up credits', { rpcError: rpcErrorInfo }, rpcError)
   }
+
+  // Unblock the org now: the checkout return page should not wait for the stats cron.
+  await refreshPlanStatusAfterCreditGrant(c, body.orgId)
 
   return c.json({ grant })
 }

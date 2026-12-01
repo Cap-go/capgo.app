@@ -1,5 +1,5 @@
 import { isRestrictedServingPolicy } from './servingRegions.ts'
-import { requestServingPolicy } from './servingPolicy.ts'
+import { requestServingPolicy } from './servingPolicyAdmission.ts'
 import { quickError } from './hono.ts'
 import type { SQL } from 'drizzle-orm'
 import type { Context } from 'hono'
@@ -20,12 +20,12 @@ import { configureTransactionAccessMode, inheritPgAccessMode, readOnlyStartupOpt
 import { serializePostgresError, serializePostgresLogValue } from './postgres_error.ts'
 import * as schema from './postgres_schema.ts'
 import { isPluginStateMiss, PluginStateMiss, pluginStateQueriesFor } from './pluginStateRegistry.ts'
-import { isPluginStateServed, isPluginStateStrict } from './pluginStateSwitch.ts'
+import { isPluginStateServed, isPluginStateStrict, readsUseEUReplica } from './pluginStateSwitch.ts'
 import { activeChannelVersionJoin, getAlias, getAppOwnerSelect, getOwnerOrgAlias, getSchemaUpdatesAlias } from './pluginStateSelects.ts'
 import { withOptionalManifestSelect } from './queryHelpers.ts'
 import { resolveRolloutDecision } from './rollout.ts'
 import type { ReplicationLagStatus, ReplicationStatus } from './replicaFreshness.ts'
-import { getFreshReplicationLagMemoryEntry, getReplicationLagCacheKey, isReplicaTooFarBehind, REPLICA_LAG_QUERY, replicationLagSecondsFromQueryRow, REPLICATION_LAG_CACHE_TTL_SECONDS, replicationLagCacheRequest, setReplicationLagMemoryEntry } from './replicaFreshness.ts'
+import { getFreshReplicationLagMemoryEntry, getReplicationLagCacheKey, isReplicaMeasuredCurrent, isReplicaTooFarBehind, REPLICA_LAG_QUERY, replicationLagSecondsFromQueryRow, REPLICATION_LAG_CACHE_TTL_SECONDS, replicationLagCacheRequest, setReplicationLagMemoryEntry } from './replicaFreshness.ts'
 import { shouldSkipDirectHyperdriveFallback } from './supabase_write_guard.ts'
 import { getCachedChannelLookup, updatesCacheTags } from './updatesEdgeCache.ts'
 import type { VersionManifestRow } from './version_manifest_sql.ts'
@@ -398,8 +398,21 @@ function findRegionalReadReplicaRoute(c: Context, dbRegion: string | undefined) 
 }
 
 /**
- * Read replica for this region, or the EU replica while the regional one is
- * measured more than READ_REPLICA_FALLBACK_LAG_SECONDS behind it.
+ * Replica a request reads when it is not behind: the EU replica for requests
+ * on the KV plugin state path (readsUseEUReplica), so their misses and
+ * fallbacks leave the regional replica alone; otherwise the region's own.
+ */
+function findHomeReadReplicaRoute(c: Context, dbRegion: string | undefined) {
+  // Before the regional lookup: a region at `on` keeps working once its own binding is removed.
+  if (c.env[EU_READ_REPLICA_ROUTE.binding] && readsUseEUReplica(c))
+    return EU_READ_REPLICA_ROUTE
+  return findRegionalReadReplicaRoute(c, dbRegion)
+}
+
+/**
+ * Home replica of this request (findHomeReadReplicaRoute), or the EU replica
+ * while the regional one is measured more than READ_REPLICA_FALLBACK_LAG_SECONDS
+ * behind it.
  */
 function findReadReplicaRoute(c: Context, dbRegion: string | undefined) {
   const policy = requestServingPolicy(c)
@@ -413,16 +426,17 @@ function findReadReplicaRoute(c: Context, dbRegion: string | undefined) {
       throw quickError(503, 'serving_region_unavailable', 'No allowed regional backend is available')
     return selected
   }
-  const route = findRegionalReadReplicaRoute(c, dbRegion)
+  const route = findHomeReadReplicaRoute(c, dbRegion)
   if (!route || route === EU_READ_REPLICA_ROUTE || !c.env[EU_READ_REPLICA_ROUTE.binding] || !isReplicaTooFarBehind(route.binding))
     return route
   return EU_READ_REPLICA_ROUTE
 }
 
 /**
- * This region's own read replica, without selecting or connecting it. Labels
- * answers filled from it (read cache entries): it ignores the EU fallback, so
- * their edge cache TTL keeps the regional replica's lag cap.
+ * This request's home read replica (findHomeReadReplicaRoute), without
+ * selecting or connecting it. Labels answers filled from it (read cache
+ * entries): it ignores the lag fallback to EU, so their edge cache TTL keeps
+ * the home replica's lag cap.
  */
 export function getReadReplicaBinding(c: Context): string | null {
   const policy = requestServingPolicy(c)
@@ -430,7 +444,7 @@ export function getReadReplicaBinding(c: Context): string | null {
     const source = c.get('databaseSource')
     return READ_REPLICA_ROUTES.find(route => route.binding === source && policy.regions.includes(route.region))?.binding ?? null
   }
-  const route = findRegionalReadReplicaRoute(c, getClientDbRegionSB(c))
+  const route = findHomeReadReplicaRoute(c, getClientDbRegionSB(c))
   if (route)
     return route.binding
   return isLocalWorkerEnv(c) && existInEnv(c, 'LOCAL_READ_REPLICA_SUPABASE_DB_URL')
@@ -443,7 +457,8 @@ function getReadOnlyDatabaseURL(c: Context, dbRegion: string | undefined): strin
   if (!selectedRoute)
     return null
 
-  if (selectedRoute.region !== dbRegion)
+  // KV plugin state requests read EU by design (findHomeReadReplicaRoute): not worth a log line each.
+  if (selectedRoute.region !== dbRegion && !(selectedRoute === EU_READ_REPLICA_ROUTE && readsUseEUReplica(c)))
     cloudlog({ requestId: c.get('requestId'), message: 'Reading from an alternate regional replica', dbRegion, selectedRegion: selectedRoute.region })
   setDatabaseSource(c, selectedRoute.binding)
   return c.env[selectedRoute.binding].connectionString
@@ -1518,7 +1533,46 @@ export async function queryAppOwnerPostgres(
     .limit(1)
     .then(data => data[0])
 
+  if (!appOwner)
+    recordMissingAppRead(c, appId, (drizzleClient as { $client?: object }).$client)
   return finishAppOwnerRow(c, appId, appOwner)
+}
+
+interface MissingAppRead {
+  source: string
+  /** That replica was measured current when the answer was read (isReplicaMeasuredCurrent). */
+  fresh: boolean
+}
+
+const missingAppReads = new WeakMap<object, Map<string, MissingAppRead>>()
+
+/**
+ * This request read "no such app" from the database itself (the plan
+ * expression uses CURRENT_DATE, so Hyperdrive never answers it from its
+ * query cache). Remembers the replica of the client that ran the query (a
+ * request can open clients on different replicas) and whether this isolate
+ * measured it current at that moment, synchronously and fail-closed; both
+ * decide how long that answer may be kept (appStatus.ts). An answer from a
+ * read cache records nothing.
+ */
+export function recordMissingAppRead(c: Context, appId: string, client?: object) {
+  const source = client ? getClientReplicationLagCacheKey(c, client as PluginPgClient) : getReplicationLagCacheKey(c)
+  let reads = missingAppReads.get(c.req.raw)
+  if (!reads) {
+    reads = new Map()
+    missingAppReads.set(c.req.raw, reads)
+  }
+  reads.set(appId, { source, fresh: isReplicaMeasuredCurrent(source) })
+}
+
+/** Source this request read "no such app" from (recordMissingAppRead), or null. */
+export function missingAppReadSource(c: Context, appId: string) {
+  return missingAppReads.get(c.req.raw)?.get(appId)?.source ?? null
+}
+
+/** True when this request read "no such app" from a read replica measured current at that moment. */
+export function missingAppReadFromFreshReplica(c: Context, appId: string) {
+  return missingAppReads.get(c.req.raw)?.get(appId)?.fresh === true
 }
 
 /** A missing owner org keeps the cloud classification from the apps row. */
@@ -1705,6 +1759,35 @@ export async function getAppVersionsByAppIdPg(
     if (isPluginStateMiss(e))
       throw e
     return []
+  }
+}
+
+/**
+ * Devices of the app with a forced override, when there are at most `limit`
+ * (snippet edge answers send them to the worker). null when there are more,
+ * when the KV document cannot list them, or on a read error: the caller then
+ * teaches the snippet nothing.
+ */
+export async function getOverriddenDeviceIdsPg(
+  c: Context,
+  appId: string,
+  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  limit: number,
+): Promise<string[] | null> {
+  try {
+    const state = pluginStateQueriesFor(drizzleClient, appId)
+    if (state)
+      return await state.overriddenDeviceIds(limit)
+    const rows = await drizzleClient
+      .select({ device_id: schema.channel_devices.device_id })
+      .from(schema.channel_devices)
+      .where(eq(schema.channel_devices.app_id, appId))
+      .limit(limit + 1)
+    return rows.length > limit ? null : rows.map(row => row.device_id)
+  }
+  catch (e: unknown) {
+    logPgError(c, 'getOverriddenDeviceIdsPg', e)
+    return null
   }
 }
 

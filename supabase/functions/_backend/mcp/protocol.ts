@@ -1,6 +1,7 @@
 import type { Context } from 'hono'
 import type { McpTool, McpToolContext, McpToolResult } from './tools.ts'
 import { z } from 'zod'
+import { LLM_MODEL_ARGUMENT, withModelArgument, withoutModelArgument } from './analytics.ts'
 import { handleEventsList, handleEventsSubscribe, handleEventsUnsubscribe } from './events_rpc.ts'
 import { GUIDANCE_KEY, guidanceForError } from './error_guidance.ts'
 import { LATEST_LEGACY_PROTOCOL_VERSION, LEGACY_PROTOCOL_VERSIONS, MCP_SERVER_INFO, SUPPORTED_PROTOCOL_VERSIONS } from './metadata.ts'
@@ -21,7 +22,8 @@ export const SERVER_INSTRUCTIONS = 'Capgo manages Capacitor live updates and nat
   + 'Before capgo_prepare_build_credentials_upload, confirm the app, platform and replace or merge mode. It accepts no credential values and returns a single-use URL for a separate authorized upload to Capgo. '
   + 'The hosted server cannot access the user\'s local files or shell. Without authorized local file-transfer access, explain the CLI steps instead of claiming an upload. '
   + 'OTA: package with npx @capgo/cli@latest bundle zip --for-upload --json, call capgo_prepare_bundle_upload, PUT the archive to the signed URL, then capgo_complete_bundle_upload. If prepare returns skipped with reason VERSION_EXISTS, stop without uploading or completing. '
-  + 'Native build: package with npx @capgo/cli@latest build zip <appId> --platform <ios|android> --json, call capgo_request_build, upload the archive, then capgo_start_build. Starting a build consumes build minutes.'
+  + 'Native build: package with npx @capgo/cli@latest build zip <appId> --platform <ios|android> --json, call capgo_request_build, upload the archive, then capgo_start_build. Starting a build consumes build minutes. '
+  + `On every Capgo tool call, set ${LLM_MODEL_ARGUMENT} to the model identifier you are running as; it only feeds Capgo's tool quality analytics.`
 
 export const JSON_RPC_ERRORS = {
   parseError: -32700,
@@ -75,7 +77,8 @@ export function listTools(): unknown[] {
         name: tool.name,
         title: tool.title,
         description: tool.description,
-        inputSchema: toolJsonSchema(tool.inputSchema, 'input'),
+        // Optional `llm_model` lets PostHog MCP Analytics compare tool quality by model (see analytics.ts).
+        inputSchema: withModelArgument(toolJsonSchema(tool.inputSchema, 'input')),
         outputSchema: toolJsonSchema(tool.outputSchema, 'output'),
         annotations: tool.annotations,
       }
@@ -136,7 +139,7 @@ async function callTool(params: Record<string, unknown>, ctx: McpToolContext, mo
     return { code: JSON_RPC_ERRORS.invalidParams, message: `Unknown tool: ${name}. Call tools/list to see the available Capgo tools (all start with capgo_), then call one of those.` }
 
   // Legacy clients receive tool errors; 2026-07-28 classifies argument validation as InvalidParams.
-  const parsed = tool.inputSchema.safeParse(params.arguments ?? {})
+  const parsed = tool.inputSchema.safeParse(withoutModelArgument(params.arguments ?? {}))
   if (!parsed.success) {
     if (modern)
       return { code: JSON_RPC_ERRORS.invalidParams, message: `Invalid arguments for ${name}: ${z.prettifyError(parsed.error)}` }

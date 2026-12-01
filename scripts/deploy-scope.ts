@@ -25,10 +25,6 @@ const workerDependencyMatchers = [
   /^deno-env\.d\.ts$/,
 ]
 
-const backendDependencyMatchers = [
-  /^supabase\/functions\/deno\.(json|lock)$/,
-]
-
 const backendUtilityMatchers = [
   /^supabase\/functions\/_backend\/utils\//,
 ]
@@ -38,24 +34,18 @@ const mcpCatalogMatchers = [
 ]
 
 export const deployMatchers: Record<DeployTarget, RegExp[]> = {
+  // Database only: Capgo deploys no Supabase Edge Functions, backend code ships in the Workers.
   supabase: [
-    ...backendDependencyMatchers,
-    ...mcpCatalogMatchers,
     /^supabase\/config\.toml$/,
-    /^supabase\/functions\//,
     /^supabase\/migrations\//,
-    /^messages\/en\.json$/,
-    /^supabase\/functions\/shared\/preview-subdomain\.ts$/,
     /^cloudflare_workers\/read-replica-schema-check\//,
     /^read_replicate\//,
     /^scripts\/(check-read-replica-hyperdrive-schema\.sh|sync-read-replica-schema\.ts)$/,
     /^scripts\/push-release-migrations\.sh$/,
-    /^scripts\/supabase-cloud-functions\.ts$/,
   ],
   api: [
     ...workerDependencyMatchers,
     ...mcpCatalogMatchers,
-    ...backendDependencyMatchers,
     ...backendUtilityMatchers,
     /^cloudflare_workers\/api\//,
     /^supabase\/functions\/_backend\/files\/util\.ts$/,
@@ -72,7 +62,6 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
   ],
   files: [
     ...workerDependencyMatchers,
-    ...backendDependencyMatchers,
     ...backendUtilityMatchers,
     /^cloudflare_workers\/files\//,
     /^supabase\/functions\/_backend\/files\//,
@@ -82,12 +71,9 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
   ],
   plugins: [
     ...workerDependencyMatchers,
-    ...backendDependencyMatchers,
     // Isolated plugin tree only — do not match shared _backend/utils (API dual-use).
-    // Deno-only shared/plugin_deno_stats_fallbacks.ts is supabase-scoped, not CF plugin.
     /^cloudflare_workers\/plugin\//,
     /^supabase\/functions\/_backend\/plugin_runtime\//,
-    /^supabase\/functions\/(updates|stats|channel_self|updates_debug)\//,
   ],
   // Every rollout restarts GoTrue, so only its own folder triggers one.
   gotrue: [

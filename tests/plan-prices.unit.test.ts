@@ -3,7 +3,7 @@ import { getCommonCurrencies, getRegularPrices, pickCurrency, pickPriceCurrencie
 import { currencyForCountry } from '../supabase/functions/_backend/utils/country_currency.ts'
 import { isCheaperTier, PRICE_TIERS, priceTierForCountries, priceTierForCountry } from '../supabase/functions/_backend/utils/country_price_tier.ts'
 import { getPlanPriceInterval } from '../supabase/functions/_backend/utils/plan_price_interval.ts'
-import { getRegionalPlanPriceId, getRegionalPriceTier } from '../supabase/functions/_backend/utils/stripe_billing.ts'
+import { getPriceAmount, getRegionalPlanPriceId, getRegionalPriceTier } from '../supabase/functions/_backend/utils/stripe_billing.ts'
 import { getCurrencyRatios, getPriceCurrencyAmounts, scaleTiersToCurrency } from '../supabase/functions/_backend/utils/stripe.ts'
 import { getPlanAmounts, getUsdRatio } from '../src/services/planPrices'
 
@@ -178,5 +178,16 @@ describe('plan prices', () => {
     expect(getRegionalPriceTier(regional, 'price_full')).toBeNull()
     expect(getRegionalPriceTier({ p999: { price_m_id: 'price_full' } }, 'price_full')).toBeNull()
     expect(getRegionalPriceTier(null, 'price_full')).toBeNull()
+  })
+
+  it.concurrent('reads what a price bills, in USD', () => {
+    const amounts = { price_y_old: 14600, price_y_p50_old: 7300, price_bad: 'x', price_negative: -1 }
+    expect(getPriceAmount(amounts, 'price_y_old')).toBe(146)
+    expect(getPriceAmount(amounts, 'price_y_p50_old')).toBe(73)
+    expect(getPriceAmount(amounts, 'price_current')).toBeNull()
+    expect(getPriceAmount(amounts, 'price_bad')).toBeNull()
+    expect(getPriceAmount(amounts, 'price_negative')).toBeNull()
+    expect(getPriceAmount(null, 'price_y_old')).toBeNull()
+    expect(getPriceAmount(['price_y_old'], 'price_y_old')).toBeNull()
   })
 })

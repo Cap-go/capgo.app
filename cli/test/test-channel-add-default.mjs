@@ -1,0 +1,96 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict'
+import { addChannelInternal } from '../src/channel/add.ts'
+
+console.log('🧪 Testing channel add --default permission handling...\n')
+
+const apiHost = 'https://api.example.test'
+const appId = 'com.example.app'
+const options = { apikey: 'ck_write_key', apiHost }
+
+const originalFetch = globalThis.fetch
+const preflightPermissions = []
+const channelPosts = []
+const existingChannels = {}
+
+// A Write/Developer key: it holds app.create_channel but not app.update_settings.
+const deniedPermissions = new Set(['app.update_settings'])
+
+function json(status, body) {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+}
+
+globalThis.fetch = async (input, init) => {
+  const url = String(input)
+  if (url.includes('/private/config'))
+    return json(200, {})
+  if (url === `${apiHost}/private/cli/preflight`) {
+    const body = JSON.parse(String(init?.body ?? '{}'))
+    preflightPermissions.push(body.permission)
+    if (deniedPermissions.has(body.permission))
+      return json(403, { error: 'permission_denied', message: `Missing permission ${body.permission}` })
+    return json(200, { user_id: 'u1', org_id: 'org_123', app_id: appId, trial_days_left: null, warnings: [] })
+  }
+  if (url.startsWith(`${apiHost}/private/cli/channels`)) {
+    const name = new URL(url).searchParams.get('name')
+    const row = name ? existingChannels[name] : undefined
+    return json(200, row ? [row] : [])
+  }
+  if (url === `${apiHost}/channel` && init?.method === 'POST') {
+    const body = JSON.parse(String(init?.body ?? '{}'))
+    channelPosts.push(body)
+    const existing = existingChannels[body.channel]
+    // Match POST /channel: already-public channels skip the app.update_settings guard.
+    if (body.public === true && existing?.public !== true && deniedPermissions.has('app.update_settings'))
+      return json(400, { error: 'cannot_access_app', message: 'Making a channel public (the default channel) requires the app.update_settings permission on this app' })
+    return json(200, { status: 'ok' })
+  }
+  return json(200, {})
+}
+
+try {
+  // Without --default the same key still creates the channel.
+  const created = await addChannelInternal('uat', appId, { ...options, selfAssign: true }, true)
+  assert.equal(created.name, 'uat')
+  assert.deepEqual(preflightPermissions, ['app.create_channel'])
+  assert.equal(channelPosts.length, 1)
+  assert.equal(channelPosts[0].public, false)
+
+  // With --default the CLI stops before the request and names the missing permission.
+  preflightPermissions.length = 0
+  channelPosts.length = 0
+  await assert.rejects(
+    () => addChannelInternal('prod', appId, { ...options, selfAssign: true, default: true }, true),
+    /app\.update_settings/,
+  )
+  assert.deepEqual(preflightPermissions, ['app.create_channel', 'app.update_settings'])
+  assert.equal(channelPosts.length, 0, 'no channel request is sent when the key cannot make it default')
+
+  // Rerunning --default on an already-public channel does not need app.update_settings.
+  existingChannels.prod = { name: 'prod', public: true }
+  preflightPermissions.length = 0
+  channelPosts.length = 0
+  const existingPublic = await addChannelInternal('prod', appId, { ...options, selfAssign: true, default: true }, true)
+  assert.equal(existingPublic.name, 'prod')
+  assert.deepEqual(preflightPermissions, ['app.create_channel'])
+  assert.equal(channelPosts.length, 1)
+  assert.equal(channelPosts[0].public, true)
+  assert.equal(channelPosts[0].allow_device_self_set, true)
+
+  // A key with app.update_settings creates a new default channel.
+  delete existingChannels.prod
+  deniedPermissions.clear()
+  preflightPermissions.length = 0
+  channelPosts.length = 0
+  const created2 = await addChannelInternal('prod', appId, { ...options, selfAssign: true, default: true }, true)
+  assert.equal(created2.name, 'prod')
+  assert.deepEqual(preflightPermissions, ['app.create_channel', 'app.update_settings'])
+  assert.equal(channelPosts.length, 1)
+  assert.equal(channelPosts[0].public, true)
+  assert.equal(channelPosts[0].allow_device_self_set, true)
+
+  console.log('✅ channel add --default permission tests passed')
+}
+finally {
+  globalThis.fetch = originalFetch
+}

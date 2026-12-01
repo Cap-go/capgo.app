@@ -17,7 +17,6 @@ describe('onboarding refresh queue contract', () => {
     expect(u.getQueueHttpConcurrency('cron_onboarding_refresh_apps')).toBe(4)
     expect(u.getQueueHttpTimeoutMs('cron_onboarding_refresh_apps')).toBe(90_000)
     expect(u.getQueueVisibilityTimeout('cron_onboarding_refresh_apps')).toBe(120)
-    expect(u.shouldRunQueueSyncInBackground('cron_onboarding_refresh_apps')).toBe(false)
     expect(u.getQueueMaxReads('cron_onboarding_refresh_apps')).toBe(MAX_QUEUE_READS)
     expect(MAX_QUEUE_READS).toBe(5)
   })

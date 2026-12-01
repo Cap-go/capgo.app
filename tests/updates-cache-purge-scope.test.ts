@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { lockPurgeQueueTests, unlockPurgeQueueTests } from './purge-queue-test-lock.ts'
 import { getPostgresClient, resetAndSeedAppData, resetAppData } from './test-utils.ts'
 
 /**
@@ -57,9 +58,12 @@ describe('updates cache purge scopes', () => {
   beforeAll(async () => {
     await resetAndSeedAppData(APP_ID)
     client = await (await getPostgresClient()).connect()
+    await lockPurgeQueueTests(client)
   })
 
   afterAll(async () => {
+    if (client)
+      await unlockPurgeQueueTests(client)
     client?.release()
     await resetAppData(APP_ID)
   })
@@ -111,7 +115,12 @@ describe('updates cache purge scopes', () => {
 
   it('claims one entry per (app, scope) and re-purges each scope', async () => {
     await inTransaction(async () => {
-      // Claims are global: start from an empty, unthrottled queue in this transaction.
+      // Claims are global and a concurrent drain (woken by any test's commit)
+      // makes claim_updates_cache_purge() answer 'busy' while it holds the
+      // claim lock. Wait for it and keep the lock for this transaction: the
+      // claim below takes it again in the same session.
+      await client.query(`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('updates_cache_purge_claim'))`)
+      // Start from an empty, unthrottled queue in this transaction.
       await client.query('DELETE FROM public.updates_cache_purge_pending')
       await client.query(`UPDATE public.updates_cache_purge_state SET last_claim_at = '-infinity'`)
       await insertBundle('9.9.8-scope')
@@ -148,6 +157,27 @@ describe('updates cache purge scopes', () => {
         expect(row.delay).toBeLessThanOrEqual(expected[index])
         expect(row.delay).toBeGreaterThan(expected[index] - 1)
       })
+    })
+  })
+
+  it('queues, claims and acknowledges the files scope of a deleted bundle', async () => {
+    await inTransaction(async () => {
+      await client.query(`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('updates_cache_purge_claim'))`)
+      await client.query('DELETE FROM public.updates_cache_purge_pending')
+      await client.query(`UPDATE public.updates_cache_purge_state SET last_claim_at = '-infinity'`)
+      // The call on_version_update makes with the deletion (the SQL function
+      // swallows errors, so the row itself proves the scope is accepted).
+      await client.query('SELECT public.notify_updates_edge_cache_purge($1::text[], $2::text)', [[APP_ID], 'files'])
+      expect(await pending()).toEqual(['files'])
+
+      const { rows: [{ claim }] } = await client.query<{ claim: { status: string, lease_token: string, apps: { app_id: string, scope: string }[] } }>(
+        'SELECT public.claim_updates_cache_purge(100) AS claim',
+      )
+      expect(claim.status).toBe('ok')
+      expect(claim.apps.filter(app => app.app_id === APP_ID).map(app => app.scope)).toEqual(['files'])
+
+      await client.query('SELECT public.ack_updates_cache_purge($1, true, 5)', [claim.lease_token])
+      expect(await pending()).toEqual(['files', 'files', 'files', 'files'])
     })
   })
 
