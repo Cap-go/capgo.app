@@ -15,9 +15,6 @@ import { APPS_PER_REQUEST, ownedAppKey, readZoneBandwidth, zoneAnalyticsToken, z
  * Charts read it through get_app_metrics / get_total_metrics, whose caches
  * expire after 5 minutes: nothing to invalidate. docs/files-bandwidth.md.
  */
-/** Owner pairs a job may hold: a few owners per recreated app, at most 3 GraphQL requests per zone, run in parallel. */
-export const MAX_PAIRS_PER_JOB = APPS_PER_REQUEST * 3
-
 export interface ZoneBandwidthJob {
   date: string
   apps: { app_id: string, owner_org: string }[]
@@ -27,11 +24,12 @@ export function parseZoneBandwidthJob(body: unknown): ZoneBandwidthJob {
   const job = body as Partial<ZoneBandwidthJob> | null
   if (!job || typeof job.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(job.date) || !Array.isArray(job.apps))
     throw simpleError('invalid_zone_bandwidth_job', 'Invalid zone bandwidth job', { body })
-  // The producer cuts jobs by app (all owners of an app together), so a job
-  // holds at most APPS_PER_REQUEST apps but can hold more owner pairs: the
+  // Shared contract with enqueue_zone_bandwidth_jobs: a job holds at most
+  // APPS_PER_REQUEST distinct apps with every owner pair of each (current,
+  // deleted and former owners), so the pair count has no fixed bound. The
   // reader splits pairs into requests of APPS_PER_REQUEST aliases.
   const appCount = new Set(job.apps.map(app => app?.app_id)).size
-  if (appCount > APPS_PER_REQUEST || job.apps.length > MAX_PAIRS_PER_JOB)
+  if (appCount > APPS_PER_REQUEST)
     throw simpleError('invalid_zone_bandwidth_job', 'Too many apps in a zone bandwidth job', { apps: appCount, pairs: job.apps.length })
   const apps = job.apps.filter((app): app is ZoneBandwidthJob['apps'][number] => typeof app?.app_id === 'string' && typeof app?.owner_org === 'string')
   return { date: job.date, apps }

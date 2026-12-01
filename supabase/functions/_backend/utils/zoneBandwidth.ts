@@ -280,6 +280,14 @@ async function zoneLimits(zoneTag: string, token: string, fetchImpl: typeof fetc
  * that no longer keeps the day is skipped (usecapgo.com keeps 31 days); every
  * other zone must answer, else the job throws and the queue retries it.
  */
+/** Requests of one zone sent at once when a job holds more than APPS_PER_REQUEST owner pairs. */
+export const ZONE_REQUESTS_IN_FLIGHT = 3
+
+async function mapInBatches<T>(items: T[], size: number, run: (item: T) => Promise<void>) {
+  for (let index = 0; index < items.length; index += size)
+    await Promise.all(items.slice(index, index + size).map(run))
+}
+
 export async function readZoneBandwidth(zoneTags: string[], token: string, date: string, ownedApps: string[], fetchImpl: typeof fetch = fetch, nowMs = Date.now()) {
   const window = dayWindow(date)
   const apps = ownedApps.filter(isQueryableOwnedApp)
@@ -294,7 +302,8 @@ export async function readZoneBandwidth(zoneTags: string[], token: string, date:
     const parts: string[][] = []
     for (let index = 0; index < apps.length; index += APPS_PER_REQUEST)
       parts.push(apps.slice(index, index + APPS_PER_REQUEST))
-    await Promise.all(parts.map(async (part) => {
+    // At most ZONE_REQUESTS_IN_FLIGHT requests of a zone at once.
+    await mapInBatches(parts, ZONE_REQUESTS_IN_FLIGHT, async (part) => {
       let withDeviceFilter = !zonesWithoutQueryFilter.has(zoneTag)
       let json = await zoneGraphql(token, buildAppDaysQuery(zoneTag, part, window, withDeviceFilter), fetchImpl)
       if (withDeviceFilter && lacksQueryFilter(json)) {
@@ -304,7 +313,7 @@ export async function readZoneBandwidth(zoneTags: string[], token: string, date:
         json = await zoneGraphql(token, buildAppDaysQuery(zoneTag, part, window, withDeviceFilter), fetchImpl)
       }
       parseAppDaysResponse(json, part, reads)
-    }))
+    })
   }))
   return appDayTotals(reads, date)
 }

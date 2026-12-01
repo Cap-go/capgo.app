@@ -77,9 +77,14 @@ BEGIN
       UNION
       -- transfer_app does not move objects: bundles uploaded before a
       -- transfer stay under the former owner's prefix and are still read.
-      SELECT apps.app_id, (transfer.entry->>'transferred_from')::uuid
-      FROM public.apps
-      CROSS JOIN LATERAL pg_catalog.unnest(apps.transfer_history) AS transfer(entry)
+      SELECT transferred.app_id, (transfer.entry->>'transferred_from')::uuid
+      FROM (
+        SELECT apps.app_id, apps.transfer_history FROM public.apps
+        UNION ALL
+        -- A deleted app keeps its transfer history in deleted_apps.
+        SELECT deleted_apps.app_id, deleted_apps.transfer_history FROM public.deleted_apps
+      ) AS transferred
+      CROSS JOIN LATERAL pg_catalog.unnest(transferred.transfer_history) AS transfer(entry)
       WHERE transfer.entry->>'transferred_from' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
     ),
     usage_days AS (

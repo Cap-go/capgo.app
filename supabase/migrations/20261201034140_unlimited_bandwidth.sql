@@ -937,3 +937,14 @@ $$;
 UPDATE public.stripe_info
 SET bandwidth_exceeded = false
 WHERE bandwidth_exceeded;
+
+-- is_good_plan was stored while bandwidth still counted toward plan fit, so an
+-- org can keep a stale false (paid/Enterprise gating reads it). Ask the
+-- regular org stats refresh to recompute every such org with the new rules
+-- (process_cron_stat_org_jobs picks requested orgs up; 19 rows in prod).
+UPDATE public.org_stats_refresh_state AS state
+SET stats_refresh_requested_at = pg_catalog.timezone('UTC', pg_catalog.now())
+FROM public.orgs AS org
+INNER JOIN public.stripe_info AS si ON si.customer_id = org.customer_id
+WHERE state.org_id = org.id
+  AND si.is_good_plan IS FALSE;

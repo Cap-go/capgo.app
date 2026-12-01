@@ -268,8 +268,11 @@ describe('[POST] /triggers/cron_stat_org', () => {
     expect(usage?.bandwidth_percent).toBe(0)
     expect(usage?.total_percent).toBe(Math.max(usage?.mau_percent ?? 0, usage?.storage_percent ?? 0, usage?.build_time_percent ?? 0))
 
+    // Past the plan gate (an exceeded plan answers 429 on_premise_app): the app
+    // has no channel, so the request reaches channel resolution.
     const updateResponse = await postUpdate(getBaseData(APPNAME))
-    expect(updateResponse.status).not.toBe(429)
+    expect(updateResponse.status).toBe(200)
+    expect(await updateResponse.json<{ error: string }>().then(data => data.error)).toBe('no_channel')
   })
 
   it.each(LIMITED_KINDS)('clears the %s exceeded flag once usage drops back under the limit', async (kind) => {

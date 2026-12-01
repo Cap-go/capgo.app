@@ -220,7 +220,7 @@ describe('readZoneBandwidth', () => {
       expect((init.headers as Record<string, string>).Authorization).toBe('Bearer token')
       const { query } = JSON.parse(String(init.body)) as { query: string }
       const zoneTag = /zoneTag: "([0-9a-f]+)"/.exec(query)![1]!
-      const answer = handler(zoneTag, query)
+      const answer = await handler(zoneTag, query)
       return answer instanceof Response ? answer : Response.json(answer)
     }) as unknown as typeof fetch & ReturnType<typeof vi.fn>
   }
@@ -257,6 +257,25 @@ describe('readZoneBandwidth', () => {
     expect(rows).toHaveLength(41)
     const queries = fetchMock.mock.calls.map(call => JSON.parse(String((call[1] as RequestInit).body)).query as string).filter(query => !query.includes('settings'))
     expect(queries.map(query => (query.match(/ a\d+: /g) ?? []).length).sort()).toEqual([1, 40])
+  })
+
+  it('sends at most 3 requests of a zone at once for jobs with many owner pairs', async () => {
+    const many = Array.from({ length: 200 }, (_, i) => ownedAppKey(ORG, `com.many${i}.app`))
+    let inFlight = 0
+    let peak = 0
+    const fetchMock = mockFetch(async (_zoneTag, query) => {
+      if (query.includes('settings'))
+        return settings(7_776_000)
+      inFlight++
+      peak = Math.max(peak, inFlight)
+      await new Promise(resolve => setTimeout(resolve, 5))
+      inFlight--
+      const aliases = (query.match(/ a\d+: /g) ?? []).length
+      return appDaysResponse(Array.from({ length: aliases }, () => [group('2026-11-28', 1, 2_000)]))
+    })
+    const rows = await readZoneBandwidth([ZONE], 'token', '2026-11-28', many, fetchMock, now)
+    expect(rows).toHaveLength(200)
+    expect(peak).toBeLessThanOrEqual(3)
   })
 
   it('retries a zone without the device_id predicate once, then remembers it', async () => {

@@ -122,6 +122,24 @@ describe('enqueue_zone_bandwidth_jobs', () => {
     })
   })
 
+  it('queues the former owners of a deleted app from deleted_apps.transfer_history', async () => {
+    await withTransaction(async (client) => {
+      const { today } = await utcToday(client)
+      const day = addDays(today, -5)
+      const lastOrg = await createOrg(client)
+      const formerOrg = await createOrg(client)
+      const appId = `com.test.zonebw.deleted.${randomUUID().slice(0, 8)}`
+      const history = [JSON.stringify({ transferred_from: formerOrg, transferred_to: lastOrg })]
+      await client.query('INSERT INTO public.deleted_apps (app_id, owner_org, transfer_history) VALUES ($1, $2, $3::jsonb[])', [appId, lastOrg, history])
+      await client.query('INSERT INTO public.daily_bandwidth (app_id, date, bandwidth) VALUES ($1, $2, 5)', [appId, day])
+
+      await client.query('SELECT public.enqueue_zone_bandwidth_jobs($1::date, $2::date)', [day, addDays(day, 1)])
+      const withApp = (await queuedJobs(client)).filter(job => job.date === day && job.apps.some(app => app.app_id === appId))
+      expect(withApp).toHaveLength(1)
+      expect(withApp[0]!.apps.filter(app => app.app_id === appId).map(app => app.owner_org).sort()).toEqual([lastOrg, formerOrg].sort())
+    })
+  })
+
   it('backfills only the last 90 days and nothing past today', async () => {
     await withTransaction(async (client) => {
       const { today } = await utcToday(client)
