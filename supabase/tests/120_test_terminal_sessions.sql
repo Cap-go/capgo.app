@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(29);
+SELECT plan(30);
 
 INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
 VALUES (
@@ -291,6 +291,33 @@ SELECT is(
   )->>'error',
   'session_ended',
   'reserve of an ended session key returns session_ended'
+);
+
+-- A key whose session is still active but past max_duration_minutes cannot be reserved again.
+SELECT public.terminal_session_reserve(
+  '046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s9',
+  '046a36ac-e03c-4590-9257-bd6c9dba9ee8',
+  'com.test.terminal.session',
+  NULL::bigint,
+  60,
+  100
+);
+
+UPDATE public.terminal_sessions
+SET started_at = now() - interval '2 hours'
+WHERE session_key = '046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s9';
+
+SELECT is(
+  public.terminal_session_reserve(
+    '046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s9',
+    '046a36ac-e03c-4590-9257-bd6c9dba9ee8',
+    'com.test.terminal.session',
+    NULL::bigint,
+    60,
+    100
+  )->>'error',
+  'session_ended',
+  'reserve of an active but expired session key returns session_ended'
 );
 
 SELECT tests.authenticate_as('test_user');

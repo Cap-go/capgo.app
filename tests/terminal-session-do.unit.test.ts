@@ -173,6 +173,41 @@ describe('TerminalSession durable object', () => {
     expect(events.indexOf('second_ready')).toBeGreaterThan(events.indexOf('intercept_https'))
   })
 
+  it('ensureContainer() destroys the container when setup fails, so the next call repeats setup', async () => {
+    vi.useRealTimers()
+    const { session, ctx } = await newSession()
+    let failIntercept = true
+    const container = {
+      running: false,
+      images: { sandbox: 'img' },
+      start: vi.fn(() => {
+        container.running = true
+      }),
+      destroy: vi.fn(async () => {
+        container.running = false
+      }),
+      exec: vi.fn(async () => ({ exitCode: Promise.resolve(0) })),
+      interceptAllOutboundHttp: vi.fn(async () => {
+        if (failIntercept)
+          throw new Error('intercept_failed')
+      }),
+      interceptOutboundHttps: vi.fn(async () => {}),
+      setInactivityTimeout: vi.fn(async () => {}),
+    }
+    ;(ctx as Record<string, unknown>).container = container
+    ;(session as unknown as { env: Record<string, unknown> }).env.TERMINAL_EGRESS = { fetch: vi.fn() }
+
+    await expect(session.ensureContainer()).rejects.toThrow('intercept_failed')
+    expect(container.destroy).toHaveBeenCalledTimes(1)
+    expect(container.running).toBe(false)
+
+    failIntercept = false
+    await session.ensureContainer()
+    expect(container.start).toHaveBeenCalledTimes(2)
+    expect(container.interceptAllOutboundHttp).toHaveBeenCalledTimes(2)
+    expect(container.interceptOutboundHttps).toHaveBeenCalledTimes(1)
+  })
+
   it('onStart() seeds the session clock from the reservation started_at', async () => {
     const dbStartedAtMs = Date.UTC(2026, 10, 27, 12, 0, 0)
     // DO wakes 55 minutes after the DB reservation: max expiry is sooner than the idle alarm.

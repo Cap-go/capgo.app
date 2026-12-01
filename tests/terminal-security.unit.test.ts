@@ -45,6 +45,13 @@ describe('terminal security', () => {
       expect(() => assertSafeCommand(allowed), allowed).not.toThrow()
   })
 
+  it('treats separators inside quotes as arguments', () => {
+    for (const allowed of ['echo \'notes; sudo id\'', 'echo "notes; sudo id"', 'git commit -m "fix | su -"', 'printf \'a\nmount b\'', 'echo it\\; sudo'])
+      expect(() => assertSafeCommand(allowed), allowed).not.toThrow()
+    for (const denied of ['echo "$(sudo id)"', 'echo "`sudo id`"', 'echo \'x\'; sudo id', 'echo "x" && mount /mnt'])
+      expect(() => assertSafeCommand(denied), denied).toThrow('command_denied')
+  })
+
   it('locks paths to workspace', () => {
     expect(resolveWorkspacePath('src/main.ts')).toBe('/workspace/project/src/main.ts')
     expect(() => resolveWorkspacePath('../etc/passwd')).toThrow('path_outside_workspace')

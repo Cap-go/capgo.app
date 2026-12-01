@@ -6,8 +6,10 @@ import { sha256Hex } from './crypto.ts'
  * internet except the egress allowlist, and that is what limits privileges. The denylist
  * only rejects obvious privilege tools in command position (start of the command or after
  * `;`, `&`, `|`, `(`, a backtick, `$(` or a newline, optionally after `VAR=value` prefixes
- * or a path such as `/usr/bin/`). Arguments such as `grep -rn mount src` are allowed, and
- * obfuscated forms (for example quoted names) are not detected.
+ * or a path such as `/usr/bin/`). Separators inside quotes are arguments, so
+ * `echo 'notes; sudo id'` is allowed, while `$(` and backticks inside double quotes still
+ * run and are checked. Arguments such as `grep -rn mount src` are allowed, and obfuscated
+ * forms (for example quoted names) are not detected.
  */
 const COMMAND_DENY_RE = /(?:^|[;&|(`\n]|\$\()\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*\/)?(?:sudo|su|mount|umount|chroot|nsenter|pkexec|doas|runuser)(?=$|[\s;&|)`])/i
 
@@ -43,11 +45,52 @@ function utf8BytePrefix(bytes: Uint8Array, maxBytes: number): Uint8Array {
   return bytes.slice(0, end)
 }
 
+/**
+ * Masks quoted text so separators inside it are not read as command positions. Single-quoted
+ * text is fully literal and becomes spaces. Inside double quotes `$(...)` and backticks still
+ * run, so only the separators `;`, `&`, `|`, a newline and a bare `(` are masked there.
+ */
+function maskQuotedArguments(command: string): string {
+  let out = ''
+  let quote: '\'' | '"' | null = null
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!
+    if (quote === null) {
+      if (ch === '\\') {
+        out += '  '
+        i++
+        continue
+      }
+      if (ch === '\'' || ch === '"')
+        quote = ch
+      out += ch
+      continue
+    }
+    if (ch === quote) {
+      quote = null
+      out += ch
+      continue
+    }
+    if (quote === '\'') {
+      out += ' '
+      continue
+    }
+    if (ch === '\\') {
+      out += '  '
+      i++
+      continue
+    }
+    const isSeparator = ch === ';' || ch === '&' || ch === '|' || ch === '\n' || (ch === '(' && command[i - 1] !== '$')
+    out += isSeparator ? ' ' : ch
+  }
+  return out
+}
+
 export function assertSafeCommand(command: string): void {
   const trimmed = command.trim()
   if (!trimmed)
     throw new Error('empty_command')
-  if (COMMAND_DENY_RE.test(trimmed))
+  if (COMMAND_DENY_RE.test(maskQuotedArguments(trimmed)))
     throw new Error('command_denied')
 }
 

@@ -307,7 +307,31 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     await container.setInactivityTimeout(TERMINAL_IDLE_MS)
   }
 
+  /**
+   * Starts the container, then checks the CA cert and registers egress interception. If any
+   * step fails the container is destroyed, so the next call sees it stopped and repeats the
+   * full setup instead of running commands without interception.
+   */
   private async startContainer(container: NonNullable<DurableObjectState['container']>) {
+    try {
+      await this.setupContainer(container)
+    }
+    catch (error) {
+      try {
+        if (container.running)
+          await container.destroy()
+      }
+      catch (destroyError) {
+        console.error(JSON.stringify({
+          event: 'terminal_container_destroy_failed',
+          message: destroyError instanceof Error ? destroyError.message : String(destroyError),
+        }))
+      }
+      throw error
+    }
+  }
+
+  private async setupContainer(container: NonNullable<DurableObjectState['container']>) {
     container.start({
       image: container.images.sandbox,
       enableInternet: false,
