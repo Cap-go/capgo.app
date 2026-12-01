@@ -3,7 +3,7 @@ import type { BundleChannelCompatibility } from '~/services/nativePackageCompati
 import type { DialogV2Button } from '~/stores/dialogv2'
 import { computed, reactive, watch } from 'vue'
 import { i18n } from '~/modules/i18n'
-import { fetchChannelImpact, formatImpactPercent } from '~/services/channelImpact'
+import { fetchChannelImpact, formatImpactPercent, isNativeChangeGatedByStrategy } from '~/services/channelImpact'
 import { useDialogV2Store } from '~/stores/dialogv2'
 
 /**
@@ -154,6 +154,16 @@ function activeCompatibility(options: ChannelChangeOptions | null, choice: Rever
   return options.compatibility ?? null
 }
 
+/**
+ * The native-package change shown now is expected: the channel's update strategy
+ * keeps the bundle off the store builds that run the channel's current bundle.
+ */
+function compatibilityGated(): boolean {
+  if (!activeCompatibility(state.options, state.choice))
+    return false
+  return isNativeChangeGatedByStrategy(state.response, selectImpact(state.response, state.options?.action, state.choice))
+}
+
 /** Revert can only be confirmed once a choice is made and, for the previous bundle, its native packages were checked. */
 function confirmBlocked(options: ChannelChangeOptions) {
   if (options.action !== 'revert')
@@ -181,6 +191,7 @@ export function useChannelChangeState() {
     impact: computed(() => selectImpact(state.response, state.options?.action, state.choice)),
     previousBundle: computed(() => state.response?.previous_bundle ?? null),
     compatibility: computed(() => activeCompatibility(state.options, state.choice)),
+    compatibilityGated: computed(() => compatibilityGated()),
   }
 }
 
@@ -214,7 +225,7 @@ function confirmLabel(options: ChannelChangeOptions, choice: RevertChoice | null
       return t('channel-revert-button')
     return t('channel-revert-choose-button')
   }
-  if (options.compatibility)
+  if (options.compatibility && !compatibilityGated())
     return t('channel-impact-accept-and-continue')
   if (options.confirmText)
     return options.confirmText
@@ -265,7 +276,8 @@ export async function confirmChannelChange(options: ChannelChangeOptions): Promi
     buttons.push({
       id: CHANNEL_CHANGE_CONFIRM_BUTTON_ID,
       text: confirmLabel(options, state.choice, state.response?.previous_bundle ?? null),
-      role: options.action === 'revert' || compatibility ? 'danger' : 'primary',
+      // An expected native change (gated by the update strategy) needs no "accept".
+      role: options.action === 'revert' || (compatibility && !compatibilityGated()) ? 'danger' : 'primary',
       disabled: confirmBlocked(options),
       handler: () => {
         if (confirmBlocked(options))
@@ -283,9 +295,10 @@ export async function confirmChannelChange(options: ChannelChangeOptions): Promi
     buttons: buildButtons(),
   })
 
-  // The buttons follow the revert choice ("Roll back to 1.2.3" / "Revert to store version")
-  // and the native-package check of the previous bundle.
-  const stopWatching = watch(() => [state.choice, state.response?.previous_bundle?.name, state.previousCompat.loading, state.previousCompat.failed, state.previousCompat.value], () => {
+  // The buttons follow the revert choice ("Roll back to 1.2.3" / "Revert to store version"),
+  // the native-package check of the previous bundle, and the loaded impact (an
+  // expected native change needs no "accept").
+  const stopWatching = watch(() => [state.choice, state.response, state.response?.previous_bundle?.name, state.previousCompat.loading, state.previousCompat.failed, state.previousCompat.value], () => {
     if (dialogStore.showDialog && dialogStore.dialogOptions?.id === CHANNEL_CHANGE_DIALOG_ID)
       dialogStore.dialogOptions = { ...dialogStore.dialogOptions, buttons: buildButtons() }
   })

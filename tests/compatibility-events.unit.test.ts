@@ -1,6 +1,6 @@
 import type { CompatibilityEventRow } from '../src/services/compatibilityEvents'
 import { describe, expect, it } from 'vitest'
-import { dependencyDiffPath, isResolved, platformLabel, reasonLabel } from '../src/services/compatibilityEvents'
+import { dependencyDiffPath, expectedEventIds, isEventGatedByChannelStrategy, isResolved, loadProblemOccurrences, platformLabel, reasonLabel } from '../src/services/compatibilityEvents'
 
 function makeRow(overrides: Partial<CompatibilityEventRow> = {}): CompatibilityEventRow {
   return {
@@ -118,5 +118,79 @@ describe('dependencyDiffPath', () => {
   it.concurrent('returns null when the previous bundle id was purged', () => {
     const row = makeRow({ current_version_id: 200, previous_version_id: null })
     expect(dependencyDiffPath('com.demo.app', row)).toBeNull()
+  })
+})
+
+describe('isEventGatedByChannelStrategy', () => {
+  const event = (current: string, previous: string) => makeRow({ current_version_name: current, previous_version_name: previous })
+
+  it.concurrent('treats a change the current strategy holds back as expected', () => {
+    expect(isEventGatedByChannelStrategy(event('9.0.0', '8.0.54'), 'major', null)).toBe(true)
+    expect(isEventGatedByChannelStrategy(event('8.1.0', '8.0.54'), 'minor', null)).toBe(true)
+    expect(isEventGatedByChannelStrategy(event('8.0.55', '8.0.54'), 'version_number', '8.0.55')).toBe(true)
+  })
+
+  it.concurrent('keeps a change the current strategy lets through a problem', () => {
+    expect(isEventGatedByChannelStrategy(event('8.0.55', '8.0.54'), 'major', null)).toBe(false)
+    expect(isEventGatedByChannelStrategy(event('9.0.0', '8.0.54'), 'none', null)).toBe(false)
+    expect(isEventGatedByChannelStrategy(event('8.0.55', '8.0.54'), 'version_number', '8.0.0')).toBe(false)
+    // Fails closed without a strategy or a usable minimum.
+    expect(isEventGatedByChannelStrategy(event('9.0.0', '8.0.54'), undefined, null)).toBe(false)
+    expect(isEventGatedByChannelStrategy(event('8.0.55', '8.0.54'), 'version_number', null)).toBe(false)
+  })
+})
+
+describe('expectedEventIds', () => {
+  it.concurrent('follows each channel\'s current strategy and bundle minimum, open events only', () => {
+    const events = [
+      makeRow({ id: 1, channel_id: 10, current_version_id: 200, current_version_name: '9.0.0', previous_version_name: '8.0.54' }),
+      makeRow({ id: 2, channel_id: 11, current_version_id: 201, current_version_name: '9.0.0', previous_version_name: '8.0.54' }),
+      makeRow({ id: 3, channel_id: 12, current_version_id: 202, current_version_name: '8.0.55', previous_version_name: '8.0.54' }),
+      makeRow({ id: 4, channel_id: 10, current_version_id: 200, current_version_name: '9.0.0', previous_version_name: '8.0.54', resolved_at: '2026-06-04T00:00:00.000Z' }),
+      makeRow({ id: 5, channel_id: null, current_version_id: 200, current_version_name: '9.0.0', previous_version_name: '8.0.54' }),
+    ]
+    const ids = expectedEventIds(events, {
+      strategyByChannel: new Map([[10, 'major'], [11, 'none'], [12, 'version_number']]),
+      minUpdateVersionByBundle: new Map([[202, '8.0.55']]),
+    })
+    expect([...ids].sort()).toEqual([1, 3])
+  })
+})
+
+describe('loadProblemOccurrences', () => {
+  // Minimal PostgREST-like client: each table answers from the given result.
+  function fakeClient(results: Record<string, { data: unknown, error: unknown }>) {
+    return {
+      from(table: string) {
+        const result = results[table]
+        const query: any = {
+          select: () => query,
+          eq: () => query,
+          in: () => query,
+          is: () => query,
+          then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => Promise.resolve(result).then(resolve, reject),
+        }
+        return query
+      },
+    } as any
+  }
+  const majorBump = makeRow({ id: 1, channel_id: 10, current_version_id: 200, current_version_name: '9.0.0', previous_version_name: '8.0.54' })
+
+  it.concurrent('leaves out an event the current strategy holds back', async () => {
+    const client = fakeClient({
+      compatibility_events: { data: [majorBump], error: null },
+      channels: { data: [{ id: 10, disable_auto_update: 'major' }], error: null },
+      app_versions: { data: [{ id: 200, min_update_version: null }], error: null },
+    })
+    expect(await loadProblemOccurrences(client, 'com.demo.app')).toHaveLength(0)
+  })
+
+  it.concurrent('keeps every open event a problem when the channel lookup fails', async () => {
+    const client = fakeClient({
+      compatibility_events: { data: [majorBump], error: null },
+      channels: { data: null, error: new Error('replica timeout') },
+      app_versions: { data: [], error: null },
+    })
+    expect(await loadProblemOccurrences(client, 'com.demo.app')).toHaveLength(1)
   })
 })

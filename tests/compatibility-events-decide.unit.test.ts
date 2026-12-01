@@ -104,7 +104,8 @@ describe('decideCompatibilityEvents', () => {
     expect(events).toHaveLength(0)
   })
 
-  it('emits no event under the metadata (version_number) strategy', () => {
+  it('records the event under the metadata (version_number) strategy too', () => {
+    // The console decides from the channel's current strategy whether it is expected.
     const events = decideCompatibilityEvents({
       changeOccurredAt: CHANGE_AT,
       newChannel: newChannel({ disable_auto_update: 'version_number' }),
@@ -116,7 +117,7 @@ describe('decideCompatibilityEvents', () => {
       }],
     })
 
-    expect(events).toHaveLength(0)
+    expect(events).toHaveLength(1)
   })
 
   it('emits no event when the current bundle has no native_packages', () => {
