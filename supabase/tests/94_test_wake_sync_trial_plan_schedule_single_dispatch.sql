@@ -34,6 +34,11 @@ SELECT pgmq.send_batch(
   )
 );
 
+CREATE TEMP TABLE outbox_baseline AS
+SELECT COALESCE(sum(calls), 0)::bigint AS calls
+FROM public.http_dispatch_outbox
+WHERE target = 'sync_trial_plan_schedule';
+
 SELECT public.wake_sync_trial_plan_schedule(
   'cus_wake_single_dispatch',
   pg_catalog.now() + interval '30 days'
@@ -50,7 +55,7 @@ SELECT is(
     SELECT COALESCE(sum(calls), 0)::bigint
     FROM public.http_dispatch_outbox
     WHERE target = 'sync_trial_plan_schedule'
-  ),
+  ) - (SELECT calls FROM outbox_baseline),
   0::bigint,
   'wake_sync_trial_plan_schedule does not fan out through the outbox on the pg_net path'
 );
