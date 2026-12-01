@@ -168,6 +168,20 @@ export function isReadReplicaSource(source: string) {
   return source.startsWith('HYPERDRIVE_CAPGO_READ_') || source === 'local_read_replica'
 }
 
+/**
+ * True only when this isolate holds a fresh figure measuring the replica
+ * current: status ok and at most EDGE_CACHE_MAX_REPLICA_LAG_SECONDS behind.
+ * Synchronous and fail-closed, unlike edgeCacheTtlForReplicaLag: no figure
+ * (including one only in the data center cache), an unknown status or a
+ * failed probe all count as not current.
+ */
+export function isReplicaMeasuredCurrent(source: string, now = Date.now()) {
+  if (!isReadReplicaSource(source))
+    return false
+  const lag = getFreshReplicationLagMemoryEntry(source, now)
+  return lag?.status === 'ok' && lag.max_lag_seconds !== null && lag.max_lag_seconds <= EDGE_CACHE_MAX_REPLICA_LAG_SECONDS
+}
+
 function isMeasuredBehind(lag: ReplicationLagStatus | null) {
   if (!lag || lag.status === 'unknown' || lag.max_lag_seconds === null)
     return false
