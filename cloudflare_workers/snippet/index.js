@@ -672,13 +672,34 @@ function isAnswerablePluginVersion(pluginVersion, legacyChannelSelfStore) {
   return minor >= (legacyChannelSelfStore ? 34 : major === 5 ? 10 : 25)
 }
 
+function isBuiltinRule(rule) {
+  return isPlainObject(rule) && ['prod', 'dev', 'device', 'emulator'].every(key => typeof rule[key] === 'boolean')
+}
+
+/**
+ * The worker's `already_on_builtin` (updateWithPG, v5 fill): plugin 6.2.0 or
+ * later, the store binary (plugin_parser turns version_name `builtin` into
+ * version_build; a plain version_build is never reformatted first), and a
+ * device the channel switches let through.
+ */
+function isBuiltinDevice(body, rule) {
+  const plugin = typeof body.plugin_version === 'string' ? PLAIN_SEMVER_RE.exec(body.plugin_version) : null
+  return isPlainObject(rule)
+    && plugin !== null && (Number(plugin[1]) > 6 || (Number(plugin[1]) === 6 && Number(plugin[2]) >= 2))
+    && typeof body.version_build === 'string' && PLAIN_SEMVER_RE.test(body.version_build)
+    && (body.version_name === 'builtin' || body.version_name === body.version_build)
+    && (body.is_prod === true ? rule.prod === true : rule.dev === true)
+    && (body.is_emulator === true ? rule.emulator === true : rule.device === true)
+}
+
 /** The worker's canServeUpToDateFromCache, plus the request schema it validates first. */
 function isAnswerableUpdatesBody(body, appId, fill) {
   return isPlainObject(body)
     && body.app_id === appId
     && typeof body.device_id === 'string' && DEVICE_ID_RE.test(body.device_id)
     && DEVICE_PLATFORMS.has(body.platform)
-    && typeof body.version_name === 'string' && body.version_name !== '' && body.version_name === fill.n
+    && typeof body.version_name === 'string' && body.version_name !== ''
+    && (fill.v === 5 ? isBuiltinDevice(body, fill.b) : body.version_name === fill.n)
     && typeof body.version_build === 'string' && body.version_build !== 'unknown' && PLAIN_SEMVER_RE.test(fixSemver(body.version_build))
     && typeof body.is_emulator === 'boolean' && typeof body.is_prod === 'boolean'
     && isAnswerablePluginVersion(body.plugin_version, fill.cs)
@@ -860,11 +881,16 @@ function parseEdgeFill(value, endpoint) {
     const fill = JSON.parse(decodeURIComponent(value))
     // v3 carries the provider networks (pa) the snippet must leave to the worker.
     // v4: KV canary answer (kv: true), stored apart from the database one.
-    if (!isPlainObject(fill) || (fill.v !== 2 && fill.v !== 3 && fill.v !== 4) || fill.e !== endpoint || typeof fill.tags !== 'string')
+    // v5: already_on_builtin answer (b: channel switches), pa optional, never kv.
+    if (!isPlainObject(fill) || (fill.v !== 2 && fill.v !== 3 && fill.v !== 4 && fill.v !== 5) || fill.e !== endpoint || typeof fill.tags !== 'string')
       return null
-    if (fill.v !== 4 && (fill.v === 3) !== (fill.pa !== undefined))
+    if (fill.v !== 4 && fill.v !== 5 && (fill.v === 3) !== (fill.pa !== undefined))
       return null
     if ((fill.v === 4) !== (fill.kv === true))
+      return null
+    if ((fill.v === 5) !== (fill.b !== undefined))
+      return null
+    if (fill.v === 5 && (endpoint !== 'updates' || fill.n !== 'builtin' || !isBuiltinRule(fill.b)))
       return null
     if (fill.ks !== undefined && (typeof fill.ks !== 'number' || fill.ks < 0 || fill.ks > 10000))
       return null
