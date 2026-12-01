@@ -113,6 +113,7 @@ describe('us revenue tracking', () => {
       expect.objectContaining({
         referral_id: 'ref_abc',
         customer_id: 'cus_us_1',
+        email: 'buyer@example.com',
         sale_amount: 49,
         sale_amount_currency: 'USD',
         external_event_id: 'ch_us_1',
@@ -127,6 +128,27 @@ describe('us revenue tracking', () => {
       }),
     ])
     expect(chargesUpdate).toHaveBeenCalledWith('ch_us_1', { metadata: { affonso_conversion_id: 'com_123' } })
+  })
+
+  it('sends the customer email and name to Affonso, and drops a malformed email', async () => {
+    mockStripe({
+      customers: { retrieve: vi.fn().mockResolvedValue({ id: 'cus_us_1', metadata: { affonso_referral: 'ref_abc' } }), update: vi.fn() },
+      charges: { update: vi.fn().mockResolvedValue({}) },
+    })
+    fetchMock.mockResolvedValue(jsonResponse({ success: true, data: { id: 'com_123' } }))
+
+    const { trackUsChargeSucceeded } = await import('../supabase/functions/_backend/utils/us_revenue_tracking.ts')
+    await trackUsChargeSucceeded(createContext(), createCharge({ billing_details: { email: ' Ada@Example.com ', name: ' Ada Lovelace ' } }))
+    await trackUsChargeSucceeded(createContext(), createCharge({ id: 'ch_us_2', billing_details: { email: null, name: null }, receipt_email: 'receipt@example.com' }))
+    await trackUsChargeSucceeded(createContext(), createCharge({ id: 'ch_us_3', billing_details: { email: 'not-an-email', name: '' } }))
+
+    const [first, second, third] = sentBodies('https://api.affonso.io/v1/conversions')
+    expect(first).toMatchObject({ email: 'Ada@Example.com', name: 'Ada Lovelace' })
+    expect(second).toMatchObject({ email: 'receipt@example.com' })
+    expect(second).not.toHaveProperty('name')
+    expect(third).not.toHaveProperty('email')
+    expect(third).not.toHaveProperty('name')
+    expect(third).toMatchObject({ referral_id: 'ref_abc', external_event_id: 'ch_us_3' })
   })
 
   it('still reports revenue to DataFast when there is no referral', async () => {

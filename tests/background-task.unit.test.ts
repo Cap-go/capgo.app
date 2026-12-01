@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { backgroundTask, WAIT_FOR_COMPLETION_HEADER } from '../supabase/functions/_backend/utils/utils.ts'
+import { backgroundTask, canRunInBackground, WAIT_FOR_COMPLETION_HEADER } from '../supabase/functions/_backend/utils/utils.ts'
 
 const runtimeKey = vi.hoisted(() => ({ value: 'node' }))
 
@@ -7,13 +7,6 @@ vi.mock('hono/adapter', async importOriginal => ({
   ...(await importOriginal<typeof import('hono/adapter')>()),
   getRuntimeKey: () => runtimeKey.value,
 }))
-
-interface EdgeRuntimeLike {
-  waitUntil?: (promise: Promise<unknown>) => void
-}
-
-const runtime = globalThis as typeof globalThis & { EdgeRuntime?: EdgeRuntimeLike }
-const originalEdgeRuntime = runtime.EdgeRuntime
 
 function createContext({ apiSecret, completionHeader = false, executionCtx }: {
   apiSecret?: string
@@ -41,10 +34,6 @@ function createContext({ apiSecret, completionHeader = false, executionCtx }: {
 afterEach(() => {
   vi.unstubAllEnvs()
   runtimeKey.value = 'node'
-  if (originalEdgeRuntime === undefined)
-    delete runtime.EdgeRuntime
-  else
-    runtime.EdgeRuntime = originalEdgeRuntime
 })
 
 async function expectAwaited(result: unknown, task: Promise<unknown>) {
@@ -52,48 +41,18 @@ async function expectAwaited(result: unknown, task: Promise<unknown>) {
   await expect(result).resolves.toBe('completed')
 }
 
-describe('backgroundTask on Supabase Edge Runtime', () => {
-  it('awaits each request task when the test runtime disables background functions', async () => {
-    vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
-    const waitUntil = vi.fn()
-    runtime.EdgeRuntime = { waitUntil }
+describe('backgroundTask outside workerd (Node)', () => {
+  it('awaits the task: there is no background scheduler', async () => {
     const task = Promise.resolve('completed')
 
     await expectAwaited(backgroundTask(createContext(), task), task)
-    expect(waitUntil).not.toHaveBeenCalled()
   })
 
-  it.each([
-    ['the EdgeRuntime global is absent', undefined],
-    ['EdgeRuntime has no waitUntil hook', {}],
-  ])('awaits the task when %s', async (_label, edgeRuntime) => {
-    if (edgeRuntime === undefined)
-      delete runtime.EdgeRuntime
-    else
-      runtime.EdgeRuntime = edgeRuntime
+  it('awaits each request task when the test runtime disables background functions', async () => {
+    vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
     const task = Promise.resolve('completed')
 
-    await expectAwaited(backgroundTask(createContext({ completionHeader: true }), task), task)
-  })
-
-  it('keeps an untrusted completion header in the background', async () => {
-    const waitUntil = vi.fn()
-    runtime.EdgeRuntime = { waitUntil }
-    const task = Promise.resolve('completed')
-
-    const result = backgroundTask(createContext({ completionHeader: true }), task)
-
-    await expect(result).resolves.toBeNull()
-    expect(waitUntil).toHaveBeenCalledWith(task)
-  })
-
-  it('awaits a completion header only after internal secret validation', async () => {
-    const waitUntil = vi.fn()
-    runtime.EdgeRuntime = { waitUntil }
-    const task = Promise.resolve('completed')
-
-    await expectAwaited(backgroundTask(createContext({ apiSecret: 'verified-secret', completionHeader: true }), task), task)
-    expect(waitUntil).not.toHaveBeenCalled()
+    await expectAwaited(backgroundTask(createContext(), task), task)
   })
 })
 
@@ -109,10 +68,53 @@ describe('backgroundTask on workerd', () => {
     expect(waitUntil).toHaveBeenCalledWith(task)
   })
 
+  it('keeps an untrusted completion header in the background', async () => {
+    runtimeKey.value = 'workerd'
+    const waitUntil = vi.fn()
+    const task = Promise.resolve('completed')
+
+    const result = backgroundTask(createContext({ completionHeader: true, executionCtx: { waitUntil } }), task)
+
+    await expect(result).resolves.toBeNull()
+    expect(waitUntil).toHaveBeenCalledWith(task)
+  })
+
+  it('awaits a completion header only after internal secret validation', async () => {
+    runtimeKey.value = 'workerd'
+    const waitUntil = vi.fn()
+    const task = Promise.resolve('completed')
+
+    await expectAwaited(backgroundTask(createContext({ apiSecret: 'verified-secret', completionHeader: true, executionCtx: { waitUntil } }), task), task)
+    expect(waitUntil).not.toHaveBeenCalled()
+  })
+
   it('returns the task instead of throwing when no ExecutionContext exists (Durable Object router)', async () => {
     runtimeKey.value = 'workerd'
     const task = Promise.resolve('completed')
 
     await expectAwaited(backgroundTask(createContext(), task), task)
+  })
+})
+
+describe('canRunInBackground', () => {
+  afterEach(() => {
+    runtimeKey.value = 'node'
+    runtime.EdgeRuntime = originalEdgeRuntime
+  })
+
+  it('is false without a waitUntil facility', () => {
+    runtime.EdgeRuntime = undefined
+    expect(canRunInBackground(createContext())).toBe(false)
+  })
+
+  it('is true on the edge runtime with waitUntil', () => {
+    runtime.EdgeRuntime = { waitUntil: vi.fn() }
+    expect(canRunInBackground(createContext())).toBe(true)
+  })
+
+  it('follows the Workers execution context', () => {
+    runtimeKey.value = 'workerd'
+    expect(canRunInBackground(createContext())).toBe(false)
+    expect(canRunInBackground(createContext({ executionCtx: { waitUntil: vi.fn() } }))).toBe(true)
   })
 })

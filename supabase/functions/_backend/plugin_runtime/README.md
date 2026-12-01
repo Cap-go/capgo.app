@@ -17,10 +17,6 @@ Enforce with:
 bun run check:plugin-runtime
 ```
 
-Deno-only supabase-js stats fallbacks are registered from
-`supabase/functions/shared/plugin_deno_stats_fallbacks.ts` (never from the CF
-plugin entry).
-
 When editing plugin hot paths, change files under this tree only. Do not
 "temporarily" import helpers from `_backend/utils` — copy or reimplement inside
 `plugin_runtime` instead.
