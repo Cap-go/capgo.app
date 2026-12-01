@@ -33,7 +33,7 @@ import { onPremiseAppResponse } from './rateLimitInfo.ts'
 import { hasServingRegionExclusions } from './servingRegions.ts'
 import { servingRegionReaderEpoch } from './servingRegionRollout.js'
 import { s3 } from './s3.ts'
-import { getSnippetEdgeAnswerBps, getSnippetEdgeReplay, setSnippetUpdatesFill } from './snippetEdgeAnswer.ts'
+import { getSnippetEdgeAnswerBps, getSnippetEdgeReplay, setSnippetBuiltinFill, setSnippetUpdatesFill } from './snippetEdgeAnswer.ts'
 import { shouldQueuePluginNotifications } from './supabase_write_guard.ts'
 import { getUpdateResponseKind, resToVersion, updateResponseSupportsManifest } from './update_response.ts'
 import { isUpdateEnumerationLimited, recordUpdateEnumerationMiss, updateEnumerationLimitedResponse } from './updateOracleGuard.ts'
@@ -895,6 +895,21 @@ export async function updateWithPG(
     // compare version_name === "builtin" here. Store binary => names match build;
     // OTA bundle => version_name is the live bundle and differs from version_build.
     if (version_name === version_build) {
+      // Same contract as the up-to-date fill: the answer holds for every device
+      // of this (app, platform, defaultChannel) on its store binary that the
+      // channel switches checked above let through.
+      if (readCachePayload && channelData) {
+        await setSnippetBuiltinFill(c, app_id, readCachePayload, {
+          blockProviderInfraRequests: Boolean(appOwner.block_provider_infra_requests),
+          legacyChannelSelfStore: hasChannelSelfStoreBinding(c),
+          rule: {
+            prod: Boolean(channelData.channels.allow_prod),
+            dev: Boolean(channelData.channels.allow_dev),
+            device: Boolean(channelData.channels.allow_device),
+            emulator: Boolean(channelData.channels.allow_emulator),
+          },
+        })
+      }
       return updateError200(c, 'already_on_builtin', 'Already on builtin')
     }
     // Kill-switch: tell plugin to reset to the store binary (no error/kind).
@@ -1037,9 +1052,9 @@ async function upToDateFromReadCache(c: Context, body: AppInfos, appStatus: Awai
 }
 
 /**
- * Stats of an up-to-date answer the Cloudflare Snippet served without a
- * worker (snippetEdgeAnswer.ts), replayed from Logpush. Writes what
- * upToDateFromReadCache writes for the same answer; the decision itself was
+ * Stats of an up-to-date or `already_on_builtin` answer the Cloudflare
+ * Snippet served without a worker (snippetEdgeAnswer.ts), replayed from
+ * Logpush. Writes what the worker writes for the same answer; the decision itself was
  * made by the snippet and is not recomputed. The owner comes from the owner
  * cache, not from the snippet header (the device can read that header).
  */
@@ -1058,8 +1073,12 @@ export async function recordSnippetUpToDate(c: Context, body: AppInfos, answer: 
         throw new Error('snippet edge replay owner lookup failed')
       return c.json(BRES)
     }
-    const device = makeDevice(body, owner.value.allow_device_custom_id)
     await backgroundTask(c, createStatsMau(c, body.device_id, body.app_id, owner.value.owner_org, body.platform, body.version_build))
+    // `already_on_builtin` (v5 fill: the channel serves `builtin`, never an
+    // up-to-date bundle name) writes the MAU only, like updateWithPG.
+    if (answer.versionName === 'builtin')
+      return c.json(BRES)
+    const device = makeDevice(body, owner.value.allow_device_custom_id)
     await sendStatsAndDevice(c, device, [{ action: 'noNew', versionName: answer.versionName }])
     return c.json(BRES)
   }

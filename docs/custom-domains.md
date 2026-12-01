@@ -19,7 +19,7 @@ ones, serve the Live Updates API. The normal snippet release installs a stable
 foreign-host predicate for exact plugin endpoint paths. Once installed, newly
 provisioned hostnames automatically select the current `plugin_load_balancer`
 snippet without a database inventory refresh or per-domain snippet-rule writes.
-Existing manual and native routing branches remain in place. See
+The release sets Capgo-owned routing from the repository and keeps customer hostname branches already on the live rule. See
 [snippet deployment](snippets-deployment.md#custom-domain-routing) for paths,
 release constraints and O2O validation limits. Provisioning still creates the
 hostname and Worker route synchronously; DNS and certificate activation remain
