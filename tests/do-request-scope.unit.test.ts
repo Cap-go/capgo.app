@@ -20,19 +20,24 @@ describe('DoRequestScope', () => {
     const scope = new DoRequestScope()
     const order: string[] = []
     const first = deferred()
+    const nested = deferred()
     scope.onEnd(() => {
       order.push('cleanup')
     })
     scope.waitUntil(first.promise.then(() => {
       order.push('first')
       // Like closeClient → backgroundTask: a task that starts another task.
-      scope.waitUntil(Promise.resolve().then(() => order.push('nested')))
+      scope.waitUntil(nested.promise.then(() => order.push('nested')))
     }))
 
     const settled = scope.settle()
     await Promise.resolve()
     expect(order).toEqual([])
     first.resolve()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    // The first batch is done; the nested task still holds settle() open.
+    expect(order).toEqual(['first'])
+    nested.resolve()
     await settled
 
     expect(order).toEqual(['first', 'nested', 'cleanup'])
