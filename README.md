@@ -344,6 +344,18 @@ Notes:
 
 ## Dev contribution
 
+### Clone
+
+Use a blobless clone. It downloads the full commit history but fetches old file
+contents only when you need them, so it is much smaller than a full clone:
+
+```bash
+git clone --filter=blob:none https://github.com/Cap-go/capgo.app.git
+```
+
+Use `--depth 1` instead when you only need the current code (for example in a
+throwaway CI job).
+
 ### Coding Style
 
 - Use Composition API with
