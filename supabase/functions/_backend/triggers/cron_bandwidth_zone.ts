@@ -24,8 +24,8 @@ export function parseZoneBandwidthJob(body: unknown): ZoneBandwidthJob {
   const job = body as Partial<ZoneBandwidthJob> | null
   if (!job || typeof job.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(job.date) || !Array.isArray(job.apps))
     throw simpleError('invalid_zone_bandwidth_job', 'Invalid zone bandwidth job', { body })
-  // Shared contract with enqueue_zone_bandwidth_jobs: a job holds at most
-  // Up to LEGACY_APPS_PER_REQUEST distinct apps with every owner pair of each (current,
+  // Shared contract with enqueue_zone_bandwidth_jobs: up to LEGACY_APPS_PER_REQUEST
+  // distinct apps with every owner pair of each (current,
   // deleted and former owners), so the pair count has no fixed bound. The
   // reader splits pairs into GraphQL requests of GRAPHQL_ALIASES_PER_REQUEST aliases.
   const appCount = new Set(job.apps.map(app => app?.app_id)).size
