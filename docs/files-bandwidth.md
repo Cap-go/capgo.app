@@ -38,7 +38,7 @@ cron_tasks 'zone_bandwidth' (hourly, minute 7)
   zone cron still runs but its trigger returns without work.
 - Code: `supabase/functions/_backend/utils/zoneBandwidth.ts` (query builders,
   parser, estimate), `triggers/cron_bandwidth_zone.ts`, migration
-  `20261201034338_zone_bandwidth_cron.sql`.
+  `20261201120301_zone_bandwidth_cron.sql`.
 
 ### Token
 
