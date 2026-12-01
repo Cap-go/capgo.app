@@ -59,19 +59,21 @@ change path matching. There is no method filter: POST, channel GET/PUT/DELETE,
 HEAD and CORS OPTIONS reach the same snippet, and the Worker retains its existing
 method validation.
 
-After verifying every code upload, the normal release appends the stable branch
-to the enabled `plugin_load_balancer` rule if it is missing. The original
-expression is retained verbatim, including canonical routing and manual hostname
-alternatives. These retained branches may intentionally match more paths than
-the new branch. The combined expression must fit Cloudflare's 4,096-character
-limit; deployment fails before writing if it does not. Existing alternatives
-are not pruned or adopted as managed state.
+Capgo-owned hosts and paths are `scripts/snippet/owned-expression.ts`. After
+verifying every code upload, the normal release writes that expression onto the
+enabled `plugin_load_balancer` rule. Live branches that are neither the owned
+expression nor the stable custom-domain predicate are customer hostname
+alternatives. Those alternatives are kept, in their original text, and are not
+committed or logged. They may match more paths than the stable branch. The
+combined expression must fit Cloudflare's 4,096-character limit; deployment
+fails before writing if it does not.
 The read-only check reports current and planned expression character counts and
 the limit, without printing the expression. Confirm that plan against the live
 rule before the stable release; an earlier code-guard receipt containing only
 rule hashes does not establish that the candidate expression fits.
 
-Subsequent releases skip the rule write when that unconditional branch is present.
+Subsequent releases skip the rule write when the owned expression and the stable
+predicate are already present.
 Adding or removing a custom hostname needs no `snippet_rules` write and no snippet
 release. The custom-domain API still creates the SaaS hostname and its Worker
 route synchronously. The stable predicate does not provision DNS, TLS, hostnames
@@ -105,9 +107,10 @@ or every O2O setup. Validate DNS-only and any supported O2O configuration with a
 test hostname during the normal authorized rollout, including each endpoint and
 channel method. No production probe or activation is part of this code change.
 
-Existing expressions and production hostnames stay in memory and must not be
-copied to this public repository, artifacts, or CI logs. Output contains counts,
-snippet names, and code hashes only. Provider error bodies are never logged.
+Capgo-owned hosts are committed in `scripts/snippet/owned-expression.ts`.
+Customer hostname alternatives stay in memory for the rule write and must not
+be copied to this public repository, artifacts, or CI logs. Output contains
+counts, snippet names, and code hashes only. Provider error bodies are never logged.
 
 Before uploading anything, the deployer verifies that the complete live snippet
 inventory matches the catalog, every snippet has a routing rule, the plugin rule

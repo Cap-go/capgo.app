@@ -5,10 +5,10 @@ import { servingRegionReaderEpoch } from '../../supabase/functions/_backend/plug
 
 // Rules to match requests this Snippet will handle
 // Expression
+// Owned expression set by CI: scripts/snippet/owned-expression.ts
 // (http.host eq "plugin.usecapgo.com")
 // or (http.host eq "plugin.capgo.app")
 // or (http.host eq "updater.capgo.com.cn")
-// or (http.host eq "updater.spencer.co")
 // or (http.request.full_uri wildcard "*api.capgo.app/updates*")
 // or (http.request.full_uri wildcard "*api.capgo.app/plugin/*")
 // or (http.request.full_uri wildcard "*api.capgo.app/stats")
