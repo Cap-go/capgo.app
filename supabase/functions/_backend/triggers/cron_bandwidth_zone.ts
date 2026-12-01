@@ -50,7 +50,7 @@ app.post('/', middlewareAPISecret, async (c) => {
     throw simpleError('missing_zone_analytics_token', 'CF_ZONE_ANALYTICS_TOKEN (or CF_ANALYTICS_TOKEN) is not set')
 
   const rows = await readZoneBandwidth(zoneTags, token, job.date, job.apps.map(app => ownedAppKey(app.owner_org, app.app_id)))
-  cloudlog({ requestId: c.get('requestId'), message: 'cron_bandwidth_zone', date: job.date, apps: job.apps.length, appsWithReads: rows.length, bytes: rows.reduce((total, row) => total + row.bandwidth, 0) })
+  cloudlog({ requestId: c.get('requestId'), message: 'cron_bandwidth_zone', date: job.date, apps: job.apps.length, appsWithReads: rows.filter(row => row.bandwidth > 0).length, rowsWritten: rows.length, bytes: rows.reduce((total, row) => total + row.bandwidth, 0) })
   if (rows.length > 0) {
     const pg = await getPgClient(c)
     try {

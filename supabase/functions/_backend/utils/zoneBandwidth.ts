@@ -220,8 +220,15 @@ export function dayWindow(date: string) {
  * Per app_id, the estimated bytes of `date`, summed over every owner org and
  * zone. Apps without reads that day are left out.
  */
-export function appDayTotals(reads: Map<string, Map<string, DaySum>>, date: string, headerBytes = DEFAULT_HEADER_BYTES) {
+/**
+ * Daily totals per app. `queriedAppIds` (apps a zone that keeps the day was
+ * asked about) get a zero total when they had no reads, so an overwrite
+ * replaces an older value instead of leaving it in place.
+ */
+export function appDayTotals(reads: Map<string, Map<string, DaySum>>, date: string, headerBytes = DEFAULT_HEADER_BYTES, queriedAppIds: Iterable<string> = []) {
   const perApp = new Map<string, DaySum>()
+  for (const appId of queriedAppIds)
+    perApp.set(appId, { count: 0, edgeBytes: 0 })
   for (const [owned, days] of reads) {
     const day = days.get(date)
     if (!day || day.count <= 0)
@@ -294,9 +301,12 @@ export async function readZoneBandwidth(zoneTags: string[], token: string, date:
   if (apps.length === 0)
     return []
   const reads = new Map<string, Map<string, DaySum>>()
+  // At least one zone kept the day: apps without reads then really had none.
+  let covered = false
   await Promise.all(zoneTags.map(async (zoneTag) => {
     if (!zoneKeepsDay(date, await zoneLimits(zoneTag, token, fetchImpl), nowMs))
       return
+    covered = true
     // At most APPS_PER_REQUEST aliases per request (the GraphQL node quota);
     // all parts are summed before the caller overwrites the daily totals.
     const parts: string[][] = []
@@ -315,7 +325,7 @@ export async function readZoneBandwidth(zoneTags: string[], token: string, date:
       parseAppDaysResponse(json, part, reads)
     })
   }))
-  return appDayTotals(reads, date)
+  return appDayTotals(reads, date, DEFAULT_HEADER_BYTES, covered ? apps.map(owned => splitOwnedApp(owned).appId) : [])
 }
 
 /** Test hook: forget the per-isolate zone settings. */

@@ -289,7 +289,11 @@ describe('readZoneBandwidth', () => {
       return appDaysResponse([[group('2026-11-28', 1, 11_500)], []])
     })
     const rows = await readZoneBandwidth([ZONE, ZONE_B], 'token', '2026-11-28', apps, fetchMock, now)
-    expect(rows).toEqual([{ app_id: 'com.a.app', date: '2026-11-28', bandwidth: 2 * (11_500 - DEFAULT_HEADER_BYTES) }])
+    // com.b.app had no reads: a zero total, so an overwrite clears an older value.
+    expect(rows).toEqual([
+      { app_id: 'com.a.app', date: '2026-11-28', bandwidth: 2 * (11_500 - DEFAULT_HEADER_BYTES) },
+      { app_id: 'com.b.app', date: '2026-11-28', bandwidth: 0 },
+    ])
     expect(queries.sort()).toEqual([`${ZONE}:device`, `${ZONE_B}:all`, `${ZONE_B}:device`])
     queries.length = 0
     await readZoneBandwidth([ZONE, ZONE_B], 'token', '2026-11-28', apps, fetchMock, now)
@@ -303,7 +307,19 @@ describe('readZoneBandwidth', () => {
       expect(zoneTag).toBe(ZONE)
       return appDaysResponse([[group('2026-10-01', 1, 2_500)], []])
     })
-    expect(await readZoneBandwidth([ZONE, ZONE_B], 'token', '2026-10-01', apps, fetchMock, now)).toEqual([{ app_id: 'com.a.app', date: '2026-10-01', bandwidth: 1_000 }])
+    expect(await readZoneBandwidth([ZONE, ZONE_B], 'token', '2026-10-01', apps, fetchMock, now)).toEqual([
+      { app_id: 'com.a.app', date: '2026-10-01', bandwidth: 1_000 },
+      { app_id: 'com.b.app', date: '2026-10-01', bandwidth: 0 },
+    ])
+  })
+
+  it('writes nothing for a day no zone keeps any more (unknown, not zero)', async () => {
+    const fetchMock = mockFetch((_zoneTag, query) => {
+      if (query.includes('settings'))
+        return settings(2_678_400)
+      throw new Error('no zone keeps the day: nothing to query')
+    })
+    expect(await readZoneBandwidth([ZONE, ZONE_B], 'token', '2026-09-01', apps, fetchMock, now)).toEqual([])
   })
 
   it('throws on a depleted budget, an HTTP error or a GraphQL error, so the queue retries', async () => {

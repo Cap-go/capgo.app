@@ -71,11 +71,15 @@ describe('cron_bandwidth_zone', () => {
   it('writes the absolute daily total of each app with reads, summed over zones and orgs', async () => {
     const response = await post(job)
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ status: 'ok', date: DATE, apps: 1 })
+    expect(await response.json()).toEqual({ status: 'ok', date: DATE, apps: 2 })
     expect(mocks.query).toHaveBeenCalledTimes(1)
     const [sql, [rows]] = mocks.query.mock.calls[0]!
     expect(sql).toBe(DAILY_BANDWIDTH_UPSERT_SQL)
-    expect(JSON.parse(rows)).toEqual([{ app_id: 'com.a.app', date: DATE, bandwidth: 1_021_500 - 13 * DEFAULT_HEADER_BYTES }])
+    // com.b.app had no reads: written as zero, replacing any older value of the day.
+    expect(JSON.parse(rows)).toEqual([
+      { app_id: 'com.a.app', date: DATE, bandwidth: 1_021_500 - 13 * DEFAULT_HEADER_BYTES },
+      { app_id: 'com.b.app', date: DATE, bandwidth: 0 },
+    ])
     expect(mocks.closeClient).toHaveBeenCalledTimes(1)
     // Two zones: settings once each, then one request each.
     expect(fetchMock).toHaveBeenCalledTimes(4)
@@ -112,13 +116,17 @@ describe('cron_bandwidth_zone', () => {
     expect(mocks.query).not.toHaveBeenCalled()
   })
 
-  it('writes nothing when no app had reads', async () => {
+  it('writes zero totals when no queried app had reads, replacing older values', async () => {
     fetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
       const { query } = JSON.parse(String(init.body)) as { query: string }
       return Response.json(query.includes('settings') ? settings : { data: { viewer: { zones: [{ a0: [], a1: [], a2: [] }] } }, errors: null })
     })
-    expect(await (await post(job)).json()).toEqual({ status: 'ok', date: DATE, apps: 0 })
-    expect(mocks.query).not.toHaveBeenCalled()
+    expect(await (await post(job)).json()).toEqual({ status: 'ok', date: DATE, apps: 2 })
+    const [, [rows]] = mocks.query.mock.calls[0]!
+    expect(JSON.parse(rows)).toEqual([
+      { app_id: 'com.a.app', date: DATE, bandwidth: 0 },
+      { app_id: 'com.b.app', date: DATE, bandwidth: 0 },
+    ])
   })
 
   it('validates the job', () => {
