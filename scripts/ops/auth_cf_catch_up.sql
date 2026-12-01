@@ -14,9 +14,9 @@
 -- Each run covers rows created up to its own start; later ones are left for
 -- the next run. Older rows missing here were deleted here on purpose and are
 -- not re-added. Passwords changed there and not here are copied.
--- It also ends here what hosted Auth ended since the copy: sessions copied by
--- the migration that no longer exist there (sign-outs), and refresh tokens it
--- revoked. It never re-enables or changes anything else.
+-- It also ends here what hosted Auth ended since the copy: MFA factors and
+-- sessions copied by the migration that no longer exist there (removals,
+-- sign-outs), and refresh tokens it revoked. It never re-enables or changes anything else.
 
 DO $$
 DECLARE
@@ -113,6 +113,13 @@ BEGIN
     RAISE NOTICE 'auth_cf.users: % passwords updated (changed on hosted Auth)', v_count;
     DROP TABLE private.auth_cf_copied_passwords;
   END IF;
+
+  -- Same for MFA factors: one copied by the migration and removed on hosted
+  -- Auth since (e.g. a lost phone) must not keep working here.
+  DELETE FROM auth_cf.mfa_factors AS c
+  WHERE c.created_at <= v_copied_at AND NOT EXISTS (SELECT 1 FROM auth.mfa_factors AS a WHERE a.id = c.id);
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  RAISE NOTICE 'auth_cf.mfa_factors: % removed (removed on hosted Auth)', v_count;
 
   -- Sessions older than the copy only come from the migration (our GoTrue had
   -- none to keep): gone on hosted Auth means signed out there. Their refresh

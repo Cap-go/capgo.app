@@ -150,10 +150,10 @@ The cutover PR moves production onto this GoTrue in one release:
 Run it in a low-traffic slot. Between the migration and the API deploy (minutes), the
 console still talks to hosted Auth. The catch-up in step 3 carries over what it wrote
 meanwhile: new accounts, identities, MFA factors, sessions and refresh tokens, password
-changes, sign-outs and revoked refresh tokens. Not covered: a console sign-up in that
-window fails (its `public.users` row points at `auth_cf.users`, and `disable_signup` does
-not stop the API's admin sign-up), a removed MFA factor stays removed only on hosted, and
-a reset link sent in that window may need to be requested again.
+changes, removed MFA factors, sign-outs and revoked refresh tokens. Not covered: a
+console sign-up in that window fails (its `public.users` row points at `auth_cf.users`,
+and `disable_signup` does not stop the API's admin sign-up), and a reset link sent in
+that window may need to be requested again.
 
 1. Before merging:
    - push `SUPABASE_SERVICE_ROLE_KEY` to `capgo_gotrue-prod` (see Secrets);
