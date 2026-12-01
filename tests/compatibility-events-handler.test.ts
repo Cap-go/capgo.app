@@ -370,11 +370,16 @@ describe('on_channel_update compatibility events (integration)', () => {
 
         // Lowering the minimum to 6.0.0 lets 7.0.0 reach those store builds.
         appVersions[700] = { ...appVersions[700], min_update_version: '6.0.0' }
-        minRecheckChannels = [channelRecord({ version: 700, disable_auto_update: 'version_number', updated_at: 't2' })]
+        // The channel row itself is unchanged (same updated_at as the gated transition).
+        minRecheckChannels = [channelRecord({ version: 700, disable_auto_update: 'version_number' })]
         const context = { get: () => 'request-id', env: {} } as any
-        await recheckCompatibilityAfterMinUpdateChange(context, { id: 700, app_id: 'com.test.app', min_update_version: '6.0.0' }, '7.0.0')
+        const edit = { id: 700, app_id: 'com.test.app', min_update_version: '6.0.0', updated_at: 'bundle-edit' }
+        await recheckCompatibilityAfterMinUpdateChange(context, edit, '7.0.0')
         expect(open()).toHaveLength(1)
-        expect(open()[0]).toMatchObject({ current_version_id: 700, previous_version_id: 600 })
+        expect(open()[0]).toMatchObject({ current_version_id: 700, previous_version_id: 600, change_occurred_at: 'bundle-edit' })
+        // A redelivery of the same edit does not add a row.
+        await recheckCompatibilityAfterMinUpdateChange(context, edit, '7.0.0')
+        expect(eventStore).toHaveLength(2)
       }
       finally {
         appVersions[700] = { id: 700, name: '7.0.0', native_packages: PKG_V7 }

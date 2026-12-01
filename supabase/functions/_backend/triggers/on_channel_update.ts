@@ -300,10 +300,13 @@ async function persistCompatibilityEvents(
   oldRecord: ChannelRow | undefined,
   previousDefaultChannelByPlatform: Partial<Record<CompatibilityPlatform, DemotedDefaultChannel | null>>,
   /**
-   * The current bundle's `min_update_version` before an edit of the bundle
-   * itself (no channel change): rechecks the gated baselines it may expose.
+   * An edit of the current bundle itself (no channel change): its
+   * `min_update_version` before the edit, to recheck the gated baselines it
+   * may expose, and the edit's timestamp as the occurrence identity (the
+   * channel row's `updated_at` did not move, and would collide with the
+   * gated row of the original transition).
    */
-  previousMinUpdateVersion?: string | null,
+  bundleEdit?: { previousMinUpdateVersion: string | null, occurredAt: string },
 ): Promise<void> {
   let pg: PgClient | undefined
   try {
@@ -318,11 +321,11 @@ async function persistCompatibilityEvents(
     // (Case B) from a genuine default switch (Case A). A non-switch edit on an
     // already-public winner (name/flag toggle, or no version delta) emits nothing.
     const previousDefaults: PreviousDefault[] = []
-    const changeOccurredAt = record.updated_at ?? new Date().toISOString()
+    const changeOccurredAt = bundleEdit?.occurredAt ?? record.updated_at ?? new Date().toISOString()
     const defaultPlatforms = COMPATIBILITY_PLATFORMS.filter(platform => Boolean(record.public && record[platform]))
     const stillDefault = (platform: CompatibilityPlatform) => Boolean(oldRecord?.public && oldRecord[platform])
     const versionChanged = oldRecord?.version != null && oldRecord.version !== record.version
-    const minUpdateChanged = previousMinUpdateVersion !== undefined
+    const minUpdateChanged = bundleEdit !== undefined
     // Same bundle, but what it may reach changed: a new strategy, or a new
     // minimum update version on the bundle.
     const strategyChanged = !!oldRecord && oldRecord.version === record.version
@@ -365,7 +368,7 @@ async function persistCompatibilityEvents(
             strategy: oldRecord?.disable_auto_update ?? record.disable_auto_update,
             bundle: versionChanged
               ? previousBundle
-              : currentBundle && minUpdateChanged ? { ...currentBundle, minUpdateVersion: previousMinUpdateVersion } : currentBundle,
+              : currentBundle && minUpdateChanged ? { ...currentBundle, minUpdateVersion: bundleEdit.previousMinUpdateVersion } : currentBundle,
           },
           changeOccurredAt,
         })) {
@@ -592,7 +595,7 @@ async function autoResolveCompatibilityEvents(
  */
 export async function recheckCompatibilityAfterMinUpdateChange(
   c: Context<MiddlewareKeyVariables>,
-  version: { id: number, app_id: string, min_update_version: string | null },
+  version: { id: number, app_id: string, min_update_version: string | null, updated_at: string | null },
   previousMinUpdateVersion: string | null,
 ): Promise<void> {
   let channels: ChannelRow[]
@@ -614,8 +617,11 @@ export async function recheckCompatibilityAfterMinUpdateChange(
     if (pg)
       closeClient(c, pg)
   }
+  // The bundle edit's own timestamp: stable across redeliveries, distinct
+  // from the channel change that stored the gated transition.
+  const occurredAt = version.updated_at ?? new Date().toISOString()
   for (const channel of channels)
-    await persistCompatibilityEvents(c, channel, channel, {}, previousMinUpdateVersion)
+    await persistCompatibilityEvents(c, channel, channel, {}, { previousMinUpdateVersion, occurredAt })
 }
 
 app.post('/', middlewareAPISecret, triggerValidator('channels', 'UPDATE'), async (c) => {
