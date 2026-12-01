@@ -289,15 +289,22 @@ export async function readZoneBandwidth(zoneTags: string[], token: string, date:
   await Promise.all(zoneTags.map(async (zoneTag) => {
     if (!zoneKeepsDay(date, await zoneLimits(zoneTag, token, fetchImpl), nowMs))
       return
-    let withDeviceFilter = !zonesWithoutQueryFilter.has(zoneTag)
-    let json = await zoneGraphql(token, buildAppDaysQuery(zoneTag, apps, window, withDeviceFilter), fetchImpl)
-    if (withDeviceFilter && lacksQueryFilter(json)) {
-      // Display only: on such a zone, reads without a device_id (console, CLI) are counted too.
-      zonesWithoutQueryFilter.add(zoneTag)
-      withDeviceFilter = false
-      json = await zoneGraphql(token, buildAppDaysQuery(zoneTag, apps, window, withDeviceFilter), fetchImpl)
-    }
-    parseAppDaysResponse(json, apps, reads)
+    // At most APPS_PER_REQUEST aliases per request (the GraphQL node quota);
+    // all parts are summed before the caller overwrites the daily totals.
+    const parts: string[][] = []
+    for (let index = 0; index < apps.length; index += APPS_PER_REQUEST)
+      parts.push(apps.slice(index, index + APPS_PER_REQUEST))
+    await Promise.all(parts.map(async (part) => {
+      let withDeviceFilter = !zonesWithoutQueryFilter.has(zoneTag)
+      let json = await zoneGraphql(token, buildAppDaysQuery(zoneTag, part, window, withDeviceFilter), fetchImpl)
+      if (withDeviceFilter && lacksQueryFilter(json)) {
+        // Display only: on such a zone, reads without a device_id (console, CLI) are counted too.
+        zonesWithoutQueryFilter.add(zoneTag)
+        withDeviceFilter = false
+        json = await zoneGraphql(token, buildAppDaysQuery(zoneTag, part, window, withDeviceFilter), fetchImpl)
+      }
+      parseAppDaysResponse(json, part, reads)
+    }))
   }))
   return appDayTotals(reads, date)
 }

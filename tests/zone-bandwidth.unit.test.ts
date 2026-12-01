@@ -245,6 +245,20 @@ describe('readZoneBandwidth', () => {
     expect(fetchMock).toHaveBeenCalledTimes(6)
   })
 
+  it('splits more than 40 owner pairs into requests of 40 aliases and sums them all', async () => {
+    const many = Array.from({ length: 41 }, (_, i) => ownedAppKey(ORG, `com.many${i}.app`))
+    const fetchMock = mockFetch((_zoneTag, query) => {
+      if (query.includes('settings'))
+        return settings(7_776_000)
+      const aliases = (query.match(/ a\d+: /g) ?? []).length
+      return appDaysResponse(Array.from({ length: aliases }, () => [group('2026-11-28', 1, 2_000)]))
+    })
+    const rows = await readZoneBandwidth([ZONE], 'token', '2026-11-28', many, fetchMock, now)
+    expect(rows).toHaveLength(41)
+    const queries = fetchMock.mock.calls.map(call => JSON.parse(String((call[1] as RequestInit).body)).query as string).filter(query => !query.includes('settings'))
+    expect(queries.map(query => (query.match(/ a\d+: /g) ?? []).length).sort()).toEqual([1, 40])
+  })
+
   it('retries a zone without the device_id predicate once, then remembers it', async () => {
     const queries: string[] = []
     const fetchMock = mockFetch((zoneTag, query) => {
