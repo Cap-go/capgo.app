@@ -175,7 +175,7 @@ describe('enqueue_zone_bandwidth_jobs', () => {
     })
   })
 
-  it('hourly: enqueues missing owner pairs when the app is already queued', async () => {
+  it('hourly: does not split owner pairs while the app is still queued', async () => {
     await withTransaction(async (client) => {
       const { today } = await utcToday(client)
       const orgLive = await createOrg(client)
@@ -193,11 +193,15 @@ describe('enqueue_zone_bandwidth_jobs', () => {
         })],
       )
       await client.query('SELECT public.enqueue_zone_bandwidth_jobs()')
-      const pairs = (await queuedJobs(client))
+      const pairsWhileQueued = (await queuedJobs(client))
         .filter(job => job.date === today)
         .flatMap(job => job.apps.map(app => `${app.app_id}/${app.owner_org}`))
-      expect(pairs).toContain(`${appId}/${orgLive}`)
-      expect(pairs).toContain(`${appId}/${orgDeleted}`)
+      expect(pairsWhileQueued).toContain(`${appId}/${orgLive}`)
+      expect(pairsWhileQueued).not.toContain(`${appId}/${orgDeleted}`)
+      await client.query('DELETE FROM pgmq.q_cron_bandwidth_zone')
+      await client.query('SELECT public.enqueue_zone_bandwidth_jobs()')
+      const appJob = (await queuedJobs(client)).find(job => job.date === today && job.apps.some(app => app.app_id === appId))
+      expect(appJob?.apps.map(app => app.owner_org).sort()).toEqual([orgDeleted, orgLive].sort())
     })
   })
 

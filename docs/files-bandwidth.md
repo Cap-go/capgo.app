@@ -71,8 +71,9 @@ The bytes of an app and day are the sum over zones and owner orgs of
 
 - Hourly, `enqueue_zone_bandwidth_jobs()` queues today (UTC) and, during hours
   0-2 UTC, yesterday too, so each day gets a final pass after it ends. An app
-  and (app_id, owner_org) already present in a queued message for that day is skipped,
-  so a long pre-midnight backlog cannot block finalization for remaining apps.
+  whose app_id already has a queued message for that day is skipped (not other
+  apps on the same day), so backlog cannot block finalization while every owner
+  pair of an app stays in one job and is not split across overwrite passes.
 - Candidates of a day: every pair of `apps` and `deleted_apps` whose app has a
   `daily_mau` or `daily_bandwidth` row that day or the day before.
 - One message is at most 10 apps (`APPS_PER_REQUEST`). Each GraphQL request
