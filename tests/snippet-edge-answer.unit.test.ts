@@ -243,7 +243,7 @@ describe('snippet edge stats replay', () => {
   it('streams gzip Logpush files line by line', async () => {
     const file = gzipSync([logLine(updatesStat), JSON.stringify({ ClientIP: '1.1.1.1' }), logLine({ e: 'stats', b: '[]' })].join('\n'))
     const records = []
-    for await (const record of readLogpushRecords(new Response(file).body!, true))
+    for await (const record of readLogpushRecords(new Response(file).body!))
       records.push(record)
     expect(records.map(record => record.e)).toEqual(['updates', 'stats'])
   })

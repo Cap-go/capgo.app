@@ -1,3 +1,4 @@
+import { gzipSync } from 'node:zlib'
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import pluginWorker from '../cloudflare_workers/plugin/index.ts'
@@ -11,6 +12,7 @@ import {
   edgeStartMs,
   emptyFilesBandwidthReadStats,
   enqueueFilesBandwidthFile,
+  FILES_BANDWIDTH_DEAD_PREFIX,
   FILES_BANDWIDTH_DONE_PREFIX,
   FILES_BANDWIDTH_FILES_QUEUE,
   FILES_BANDWIDTH_READ_PREFIXES,
@@ -58,17 +60,26 @@ function logLine(overrides: Record<string, unknown> = {}) {
 }
 
 /** In-memory R2 bucket with create-only puts (If-None-Match: *). */
-function memoryBucket(initial: Record<string, string> = {}) {
-  const objects = new Map(Object.entries(initial))
-  const body = (text: string) => ({ body: new Response(text).body, text: async () => text })
+function memoryBucket(initial: Record<string, BodyInit> = {}) {
+  const objects = new Map<string, BodyInit>(Object.entries(initial))
+  const bodyOf = (key: string) => ({
+    body: new Response(objects.get(key)).body,
+    text: async () => new Response(objects.get(key)).text(),
+    arrayBuffer: async () => new Response(objects.get(key)).arrayBuffer(),
+    httpMetadata: {},
+    customMetadata: {},
+  })
   return {
     objects,
-    get: vi.fn(async (key: string) => (objects.has(key) ? body(objects.get(key)!) : null)),
+    get: vi.fn(async (key: string) => (objects.has(key) ? bodyOf(key) : null)),
     head: vi.fn(async (key: string) => (objects.has(key) ? { key } : null)),
-    put: vi.fn(async (key: string, value: string, options?: { onlyIf?: Headers }) => {
+    put: vi.fn(async (key: string, value: BodyInit, options?: { onlyIf?: Headers }) => {
       if (options?.onlyIf instanceof Headers && options.onlyIf.get('if-none-match') === '*' && objects.has(key))
         return null
-      objects.set(key, value)
+      if (typeof value === 'string' || value instanceof ArrayBuffer)
+        objects.set(key, value)
+      else
+        objects.set(key, await new Response(value).arrayBuffer())
       return { key }
     }),
     delete: vi.fn(async (key: string) => {
@@ -331,7 +342,7 @@ describe('files bandwidth replay idempotency', () => {
   /** A create-only put that commits, then loses its response. */
   function lostPutResponse(bucket: ReturnType<typeof memoryBucket>) {
     const realPut = bucket.put.getMockImplementation()!
-    bucket.put.mockImplementationOnce(async (key: string, value: string, options?: { onlyIf?: Headers }) => {
+    bucket.put.mockImplementationOnce(async (key: string, value: BodyInit, options?: { onlyIf?: Headers }) => {
       await realPut(key, value, options)
       throw new Error('connection reset')
     })
@@ -521,6 +532,43 @@ describe('files bandwidth cutover', () => {
     for (const value of ['', undefined, null, '2026-12-01', '2026-12-01T00:00:00', 'tomorrow', '0', '-5'])
       expect(parseFilesBandwidthCutover(value as string)).toBeNull()
     expect(requestCountsFileBandwidth(null, Date.now())).toBe(true)
+  })
+})
+
+describe('files bandwidth logpush poison handling', () => {
+  const notification = (key: string) => ({ action: 'PutObject', object: { key } })
+
+  it('drops corrupt gzip without throwing from the handler', async () => {
+    const logKey = '20261128/bad.log.gz'
+    const corrupt = new Uint8Array([0x1F, 0x8B, 0x08, 0x00, 0x01, 0x02])
+    const bucket = memoryBucket({ [logKey]: corrupt })
+    const queue = memoryQueue()
+    const env = { ...CUTOVER_ENV, FILES_BANDWIDTH_LOGS: bucket, FILES_BANDWIDTH_REPLAY: queue, BANDWIDTH_USAGE: dataset() }
+    await expect(handleFilesBandwidthMessage(env as any, 'poison-1', notification(logKey))).resolves.toBeUndefined()
+    expect(bucket.objects.has(logKey)).toBe(false)
+    expect(bucket.objects.has(`${FILES_BANDWIDTH_DEAD_PREFIX}${logKey}`)).toBe(true)
+    expect(queue.sent).toHaveLength(0)
+  })
+
+  it('accepts plain text under a .gz key without throwing', async () => {
+    const logKey = '20261128/plain.log.gz'
+    const bucket = memoryBucket({ [logKey]: logLine() })
+    const queue = memoryQueue()
+    const env = { ...CUTOVER_ENV, FILES_BANDWIDTH_LOGS: bucket, FILES_BANDWIDTH_REPLAY: queue, BANDWIDTH_USAGE: dataset() }
+    await expect(handleFilesBandwidthMessage(env as any, 'plain-1', notification(logKey))).resolves.toBeUndefined()
+    expect(queue.sent.length).toBeGreaterThan(0)
+    expect(bucket.objects.has(logKey)).toBe(false)
+    expect(bucket.objects.has(`${FILES_BANDWIDTH_DEAD_PREFIX}${logKey}`)).toBe(false)
+  })
+
+  it('still reads gzip logpush files', async () => {
+    const logKey = '20261128/ok.log.gz'
+    const bucket = memoryBucket({ [logKey]: gzipSync(logLine()) })
+    const queue = memoryQueue()
+    const env = { ...CUTOVER_ENV, FILES_BANDWIDTH_LOGS: bucket, FILES_BANDWIDTH_REPLAY: queue, BANDWIDTH_USAGE: dataset() }
+    await handleFilesBandwidthMessage(env as any, 'gzip-1', notification(logKey))
+    expect(queue.sent.length).toBeGreaterThan(0)
+    expect(bucket.objects.has(logKey)).toBe(false)
   })
 })
 
