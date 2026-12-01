@@ -12,7 +12,7 @@ import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { integerLikeSchema, safeParseSchema } from '../utils/schema_validation.ts'
 import { backgroundTask, getEnv, WAIT_FOR_COMPLETION_HEADER } from '../utils/utils.ts'
 import { perMessageManifestSizeLookupBudget } from '../utils/manifest_size_lookup_budget.ts'
-import { ZONE_BANDWIDTH_BUDGET_ERROR } from '../utils/zoneBandwidth.ts'
+import { ZONE_BANDWIDTH_BUDGET_ERROR, ZONE_BANDWIDTH_BUDGET_RETRY_SECONDS } from '../utils/zoneBandwidth.ts'
 import { skipLegacyManifestSize, updateDeltaFileSize } from './on_manifest_create.ts'
 
 // Define constants
@@ -546,7 +546,6 @@ async function processQueueMessage(c: Context, queueName: string, message: Messa
 const CRON_BANDWIDTH_ZONE_QUEUE = 'cron_bandwidth_zone'
 const CRON_BANDWIDTH_ZONE_BATCH_SIZE = 2
 const CRON_BANDWIDTH_ZONE_CONCURRENCY = 1
-const ZONE_BANDWIDTH_BUDGET_RETRY_SECONDS = 300
 
 async function delayCronBandwidthBudgetRetries(
   db: Awaited<ReturnType<typeof getPgClient>>,

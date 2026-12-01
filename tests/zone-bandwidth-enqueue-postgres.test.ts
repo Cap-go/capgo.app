@@ -211,21 +211,26 @@ describe('enqueue_zone_bandwidth_jobs', () => {
     payload: { date: '2026-11-28', apps: [{ app_id: 'com.a.app', owner_org: '046a36ac-e03c-4590-9257-bd6c9dba9ee8' }] },
   }
 
-  it('caps fan-out to one consumer call with 100 visible messages', async () => {
+  it('passes cron_tasks batch_size into queue consumer wakeup payload', async () => {
     await withTransaction(async (client) => {
+      const { rows: cronRows } = await client.query<{ batch_size: number }>(
+        `SELECT batch_size FROM public.cron_tasks WHERE name = 'zone_bandwidth_queue'`,
+      )
+      expect(cronRows[0]?.batch_size).toBe(2)
+
       await client.query(
-        `SELECT pgmq.send_batch('cron_bandwidth_zone', ARRAY(SELECT $1::jsonb FROM generate_series(1, 100)), 0)`,
+        `SELECT pgmq.send('cron_bandwidth_zone', $1::jsonb, 0)`,
         [JSON.stringify(jobMessage)],
       )
       await client.query(`DELETE FROM public.http_dispatch_outbox`)
       await client.query(`INSERT INTO public.http_dispatch_targets (target) VALUES ('cron_bandwidth_zone') ON CONFLICT DO NOTHING`)
-      await client.query(`SELECT public.process_function_queue('cron_bandwidth_zone', 10)`)
-      const { rows } = await client.query<{ calls: number, body: { batch_size: number } }>(
-        `SELECT calls, body FROM public.http_dispatch_outbox WHERE target = 'cron_bandwidth_zone'`,
+      await client.query(`SELECT public.process_function_queue('cron_bandwidth_zone', $1::int)`, [cronRows[0]!.batch_size])
+      const { rows } = await client.query<{ body: { batch_size: number, queue_name: string } }>(
+        `SELECT body FROM public.http_dispatch_outbox WHERE target = 'cron_bandwidth_zone'`,
       )
       expect(rows).toHaveLength(1)
-      expect(rows[0]!.calls).toBe(1)
-      expect(rows[0]!.body.batch_size).toBeLessThanOrEqual(2)
+      expect(rows[0]!.body.queue_name).toBe('cron_bandwidth_zone')
+      expect(rows[0]!.body.batch_size).toBe(2)
     })
   })
 

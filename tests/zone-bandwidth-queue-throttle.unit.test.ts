@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { GRAPHQL_ALIASES_PER_REQUEST, ZONE_BANDWIDTH_BUDGET_ERROR } from '../supabase/functions/_backend/utils/zoneBandwidth.ts'
+import { GRAPHQL_ALIASES_PER_REQUEST, ZONE_BANDWIDTH_BUDGET_ERROR, ZONE_BANDWIDTH_BUDGET_RETRY_SECONDS } from '../supabase/functions/_backend/utils/zoneBandwidth.ts'
 
 const mocks = vi.hoisted(() => {
   const deletedMsgIds: number[][] = []
@@ -57,6 +57,7 @@ describe('cron_bandwidth_zone queue throttle', () => {
 
   it('names the budget error for delayed queue retries', () => {
     expect(ZONE_BANDWIDTH_BUDGET_ERROR).toBe('zone_analytics_budget_depleted')
+    expect(ZONE_BANDWIDTH_BUDGET_RETRY_SECONDS).toBe(300)
   })
 
   it('still deletes successful messages when budget delay query rejects', async () => {
