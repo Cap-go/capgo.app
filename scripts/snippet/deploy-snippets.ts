@@ -1,7 +1,7 @@
 import type { BuiltSnippet } from './catalog.ts'
 import { createHash } from 'node:crypto'
 import { MAX_RULE_EXPRESSION_LENGTH, SNIPPET_ZONE_ID, validateSnippets } from './catalog.ts'
-import { reconcilePluginExpression } from './custom-domains.ts'
+import { planPluginExpression } from './custom-domains.ts'
 
 type Fetcher = (url: string, init?: RequestInit) => Promise<Response>
 interface Rule { snippet_name: string, expression: string, enabled: boolean, description?: string }
@@ -90,11 +90,21 @@ export async function deploySnippets({ token, snippets, apply = false, fetcher =
     const pluginRules = desiredRules.filter(rule => rule.snippet_name === 'plugin_load_balancer')
     if (pluginRules.length !== 1 || !pluginRules[0].enabled)
       throw new Error('Expected one enabled plugin_load_balancer rule before reconciling custom domains')
-    const plan = reconcilePluginExpression(pluginRules[0].expression)
+    const plan = planPluginExpression(pluginRules[0].expression)
     log(`Plugin routing expression: current=${pluginRules[0].expression.length} planned=${plan.expression.length} limit=${MAX_RULE_EXPRESSION_LENGTH}`)
-    pluginRules[0].expression = plan.expression
-    routingChanged = plan.changed
-    log(`Plugin routing: ${routingChanged ? 'owned expression will be set' : 'owned expression present'}`)
+    if (plan.changed) {
+      pluginRules[0].expression = plan.expression
+      routingChanged = true
+    }
+    log(`Plugin routing: ${routingChanged ? 'rule will be set from the repository' : 'rule matches the repository'}`)
+    if (plan.unparsed)
+      log('Plugin routing: the live expression could not be parsed and will be replaced')
+    // Customer branches may name private hostnames: only count them. Console
+    // custom domains are matched by the custom-domain predicate instead.
+    if (plan.removedCustomer)
+      log(`Plugin routing: removing ${plan.removedCustomer} customer hostname branch(es); custom domains are routed by the custom-domain predicate`)
+    for (const branch of plan.removedCapgo)
+      log(`Plugin routing: removing Capgo branch not in owned-expression.ts: ${branch}`)
   }
   // A catalog rule sets the snippet's one live rule; `enabled` stays as it is live.
   let catalogRulesChanged = false
@@ -145,8 +155,8 @@ export async function deploySnippets({ token, snippets, apply = false, fetcher =
     await json('/snippet_rules', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rules: desiredRules }) })
     if (JSON.stringify(await rules()) !== JSON.stringify(desiredRules))
       throw new Error('Snippet routing verification failed; inspect the live snippet rules')
-    log(`Routing rules verified${routingChanged ? '; owned expression set' : ''}${catalogRulesChanged ? '; catalog rules set' : ''}`)
+    log(`Routing rules verified${routingChanged ? '; plugin routing set' : ''}${catalogRulesChanged ? '; catalog rules set' : ''}`)
   }
-  const changes = [routingChanged && 'owned plugin routing', catalogRulesChanged && 'catalog rules'].filter(Boolean).join(' and ')
+  const changes = [routingChanged && 'plugin routing', catalogRulesChanged && 'catalog rules'].filter(Boolean).join(' and ')
   log(`${apply ? 'Deployed' : 'Dry run checked'} ${snippets.length} snippets; ${changes ? `${apply ? 'set' : 'would set'} ${changes}` : 'routing rules unchanged'}`)
 }

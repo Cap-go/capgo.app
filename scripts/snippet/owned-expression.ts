@@ -1,6 +1,7 @@
 // Capgo-owned hosts for the plugin_load_balancer snippet rule.
-// CI writes this expression. Customer custom domains are not listed here:
-// they stay on the live Cloudflare rule and are written back from that read.
+// CI writes this expression, followed by the custom-domain predicate. Customer
+// custom domains are never listed here: they are managed in the console and the
+// predicate routes them.
 export const OWNED_PLUGIN_EXPRESSION = [
   '(http.host eq "plugin.usecapgo.com")',
   'or (http.host eq "plugin.capgo.app")',
