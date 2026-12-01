@@ -23,6 +23,8 @@
         // without a deploy:
         //   bun run updates-edge-cache:set 1%
         "ENV_NAME": "capgo_plugin-eu-prod",
+        // File download bandwidth from these zones' HTTP analytics (docs/files-bandwidth.md).
+        "FILES_BANDWIDTH_ZONE_TAGS": "7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce",
         "PLUGIN_FILE_DOWNLOAD_BASE_URL": "https://plugin.eu.capgo.app/files/read/attachments/"
       },
       "observability": {
@@ -237,6 +239,8 @@
       "name": "capgo_plugin-me-prod",
       "vars": {
         "ENV_NAME": "capgo_plugin-me-prod",
+        // File download bandwidth from these zones' HTTP analytics (docs/files-bandwidth.md).
+        "FILES_BANDWIDTH_ZONE_TAGS": "7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce",
         "PLUGIN_FILE_DOWNLOAD_BASE_URL": "https://plugin.eu.capgo.app/files/read/attachments/"
       },
       "observability": {
@@ -336,6 +340,8 @@
       "name": "capgo_plugin-hk-prod",
       "vars": {
         "ENV_NAME": "capgo_plugin-hk-prod",
+        // File download bandwidth from these zones' HTTP analytics (docs/files-bandwidth.md).
+        "FILES_BANDWIDTH_ZONE_TAGS": "7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce",
         "PLUGIN_FILE_DOWNLOAD_BASE_URL": "https://plugin.eu.capgo.app/files/read/attachments/"
       },
       "observability": {
@@ -435,6 +441,8 @@
       "name": "capgo_plugin-jp-prod",
       "vars": {
         "ENV_NAME": "capgo_plugin-jp-prod",
+        // File download bandwidth from these zones' HTTP analytics (docs/files-bandwidth.md).
+        "FILES_BANDWIDTH_ZONE_TAGS": "7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce",
         "PLUGIN_FILE_DOWNLOAD_BASE_URL": "https://plugin.eu.capgo.app/files/read/attachments/"
       },
       "observability": {
@@ -534,6 +542,8 @@
       "name": "capgo_plugin-as-prod",
       "vars": {
         "ENV_NAME": "capgo_plugin-as-prod",
+        // File download bandwidth from these zones' HTTP analytics (docs/files-bandwidth.md).
+        "FILES_BANDWIDTH_ZONE_TAGS": "7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce",
         "PLUGIN_FILE_DOWNLOAD_BASE_URL": "https://plugin.eu.capgo.app/files/read/attachments/"
       },
       "observability": {
@@ -633,6 +643,8 @@
       "name": "capgo_plugin-na-prod",
       "vars": {
         "ENV_NAME": "capgo_plugin-na-prod",
+        // File download bandwidth from these zones' HTTP analytics (docs/files-bandwidth.md).
+        "FILES_BANDWIDTH_ZONE_TAGS": "7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce",
         "PLUGIN_FILE_DOWNLOAD_BASE_URL": "https://plugin.eu.capgo.app/files/read/attachments/"
       },
       "observability": {
@@ -732,6 +744,8 @@
       "name": "capgo_plugin-af-prod",
       "vars": {
         "ENV_NAME": "capgo_plugin-af-prod",
+        // File download bandwidth from these zones' HTTP analytics (docs/files-bandwidth.md).
+        "FILES_BANDWIDTH_ZONE_TAGS": "7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce",
         "PLUGIN_FILE_DOWNLOAD_BASE_URL": "https://plugin.eu.capgo.app/files/read/attachments/"
       },
       "placement": {
@@ -831,6 +845,8 @@
       "name": "capgo_plugin-oc-prod",
       "vars": {
         "ENV_NAME": "capgo_plugin-oc-prod",
+        // File download bandwidth from these zones' HTTP analytics (docs/files-bandwidth.md).
+        "FILES_BANDWIDTH_ZONE_TAGS": "7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce",
         "PLUGIN_FILE_DOWNLOAD_BASE_URL": "https://plugin.eu.capgo.app/files/read/attachments/"
       },
       "observability": {
@@ -930,6 +946,8 @@
       "name": "capgo_plugin-sa-prod",
       "vars": {
         "ENV_NAME": "capgo_plugin-sa-prod",
+        // File download bandwidth from these zones' HTTP analytics (docs/files-bandwidth.md).
+        "FILES_BANDWIDTH_ZONE_TAGS": "7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce",
         "PLUGIN_FILE_DOWNLOAD_BASE_URL": "https://plugin.eu.capgo.app/files/read/attachments/"
       },
       "observability": {

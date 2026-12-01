@@ -40,6 +40,7 @@ import { isUpdateEnumerationLimited, recordUpdateEnumerationMiss, updateEnumerat
 import { canServeUpToDateFromCache, getUpdateReadCache, setUpdateReadCache } from './updateReadCache.ts'
 import { getCachedDefaultChannel, planValidUntilMs, shouldUseUpdatesEdgeCache } from './updatesEdgeCache.ts'
 import { backgroundTask, BROTLI_MIN_UPDATER_VERSION_V7, fixSemver, isDeprecatedPluginVersion, isInternalVersionName, isVersionDeleted } from './utils.ts'
+import { usesZoneBandwidth } from './zoneBandwidthConfig.ts'
 
 export { getUpdateResponseKind, resToVersion, type UpdateResponseKind } from './update_response.ts'
 
@@ -934,7 +935,8 @@ export async function updateWithPG(
     if (url) {
       // only count the size of the bundle if it's not external and zip for now
       signedURL = url
-      if (getRuntimeKey() !== 'workerd') {
+      // Zone analytics count downloads on the hosted deployment (zoneBandwidthConfig.ts).
+      if (getRuntimeKey() !== 'workerd' && !usesZoneBandwidth(c)) {
         await backgroundTask(c, async () => {
           const size = await s3.getSize(c, version.r2_path)
           await createStatsBandwidth(c, device_id, app_id, size ?? 0)

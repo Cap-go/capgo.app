@@ -4806,6 +4806,10 @@ export type Database = {
         Args: { payload: Json; queue_name: string }
         Returns: undefined
       }
+      enqueue_zone_bandwidth_jobs: {
+        Args: { p_from?: string; p_to?: string }
+        Returns: number
+      }
       exist_app: { Args: { appid: string }; Returns: boolean }
       exist_app_v2: { Args: { appid: string }; Returns: boolean }
       exist_app_versions:
