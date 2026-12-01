@@ -93,7 +93,9 @@ export const PLUGIN_ROUTING_EXPRESSION = `${OWNED_PLUGIN_EXPRESSION} or ${CUSTOM
 
 // A removed branch whose literals all name Capgo hosts is public and is logged
 // in full. Any other removed branch may name a customer and is only counted.
-const CAPGO_LITERAL = /^"[^"\\]*(?:capgo\.app|capgo\.com\.cn|usecapgo\.com)[^"\\]*"$/i
+// The whole literal must be a Capgo hostname (a leading wildcard allowed) and,
+// for URI wildcards, a dot-free path; a Capgo name inside a longer host is not.
+const CAPGO_LITERAL = /^"(?:https?:\/\/)?\*?\.?(?:[a-z0-9-]+\.)*(?:capgo\.app|capgo\.com\.cn|usecapgo\.com)\.?(?:\/[\w/*-]*)?"$/i
 
 export interface PluginRoutingPlan {
   expression: string

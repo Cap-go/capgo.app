@@ -212,6 +212,28 @@ describe('stable custom-domain snippet routing', () => {
   })
 
   it.concurrent.each([
+    'http.host eq "updates.capgo.app.customer.example"',
+    'http.host eq "updates-capgo.app"',
+    'http.host eq "mycapgo.app"',
+    'http.request.full_uri wildcard "*api.capgo.app/updates.customer.example*"',
+    'http.request.full_uri wildcard "*customer.example/api.capgo.app/*"',
+    'http.host eq "capgo.app@customer.example"',
+  ])('only counts a removed branch whose host merely contains a Capgo name: %s', (branch) => {
+    const next = plan(`${PLUGIN_ROUTING_EXPRESSION} or ${branch}`)
+    expect(next.removedCapgo).toEqual([])
+    expect(next.removedCustomer).toBe(1)
+  })
+
+  it.concurrent.each([
+    'http.host eq "plugin.preprod.capgo.app"',
+    'http.host eq "api.capgo.com.cn"',
+    'http.request.full_uri wildcard "*api.capgo.app/plugin/updates*"',
+    'http.request.full_uri wildcard "https://*.usecapgo.com/channel_self"',
+  ])('logs a removed branch that only names Capgo hosts: %s', (branch) => {
+    expect(plan(`${PLUGIN_ROUTING_EXPRESSION} or ${branch}`).removedCapgo).toEqual([branch])
+  })
+
+  it.concurrent.each([
     `not ${CUSTOM_DOMAIN_PLUGIN_EXPRESSION}`,
     `${CUSTOM_DOMAIN_PLUGIN_EXPRESSION} and http.request.method eq "POST"`,
     `http.request.uri.path eq ${JSON.stringify(CUSTOM_DOMAIN_PLUGIN_EXPRESSION)}`,
