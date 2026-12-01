@@ -125,6 +125,64 @@ COMMENT ON FUNCTION public.delay_cron_bandwidth_zone_queue_messages(bigint[], in
 -- ---------------------------------------------------------------------------
 -- 3. Re-queue archived cron_bandwidth_zone jobs with staggered delay (also called from enqueue).
 -- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.refresh_cron_bandwidth_zone_job_message(p_message jsonb)
+RETURNS jsonb
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  WITH app_ids AS (
+    SELECT DISTINCT app.elem->>'app_id' AS app_id
+    FROM pg_catalog.jsonb_array_elements(COALESCE(p_message->'payload'->'apps', '[]'::jsonb)) AS app(elem)
+    WHERE app.elem->>'app_id' IS NOT NULL AND app.elem->>'app_id' <> ''
+  ),
+  owners AS (
+    SELECT apps.app_id, apps.owner_org FROM public.apps
+    UNION
+    SELECT deleted_apps.app_id, deleted_apps.owner_org FROM public.deleted_apps
+    UNION
+    SELECT transferred.app_id, (transfer.entry->>'transferred_from')::uuid
+    FROM (
+      SELECT apps.app_id, apps.transfer_history FROM public.apps
+      UNION ALL
+      SELECT deleted_apps.app_id, deleted_apps.transfer_history FROM public.deleted_apps
+    ) AS transferred
+    CROSS JOIN LATERAL pg_catalog.unnest(transferred.transfer_history) AS transfer(entry)
+    WHERE transfer.entry->>'transferred_from' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+  ),
+  pairs AS (
+    SELECT owners.app_id, owners.owner_org
+    FROM owners
+    INNER JOIN app_ids ON app_ids.app_id = owners.app_id
+  )
+  SELECT CASE
+    WHEN p_message->'payload'->>'date' IS NULL OR NOT EXISTS (SELECT 1 FROM app_ids) THEN NULL::jsonb
+    ELSE pg_catalog.jsonb_build_object(
+      'function_name', COALESCE(p_message->>'function_name', 'cron_bandwidth_zone'),
+      'function_type', COALESCE(p_message->>'function_type', 'cloudflare'),
+      'payload', pg_catalog.jsonb_build_object(
+        'date', p_message->'payload'->>'date',
+        'apps', COALESCE(
+          (SELECT pg_catalog.jsonb_agg(
+            pg_catalog.jsonb_build_object('app_id', pairs.app_id, 'owner_org', pairs.owner_org)
+            ORDER BY pairs.app_id, pairs.owner_org
+          ) FROM pairs),
+          '[]'::jsonb
+        )
+      )
+    )
+  END;
+$$;
+
+ALTER FUNCTION public.refresh_cron_bandwidth_zone_job_message(jsonb) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.refresh_cron_bandwidth_zone_job_message(jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.refresh_cron_bandwidth_zone_job_message(jsonb) FROM anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.refresh_cron_bandwidth_zone_job_message(jsonb) TO service_role;
+
+COMMENT ON FUNCTION public.refresh_cron_bandwidth_zone_job_message(jsonb) IS
+'Rebuilds cron_bandwidth_zone queue payloads with the current owner set for each app_id (live, deleted_apps, transfer_history).';
+
 CREATE OR REPLACE FUNCTION public.requeue_archived_zone_bandwidth_jobs(p_limit integer DEFAULT 500)
 RETURNS integer
 LANGUAGE plpgsql
@@ -136,6 +194,8 @@ DECLARE
   v_sent integer := 0;
   v_row record;
   v_position integer := 0;
+  v_message jsonb;
+  v_job_date text;
 BEGIN
   FOR v_row IN
     SELECT archived.msg_id, archived.message
@@ -144,10 +204,42 @@ BEGIN
     LIMIT v_limit
     FOR UPDATE
   LOOP
+    v_message := public.refresh_cron_bandwidth_zone_job_message(v_row.message);
+    IF v_message IS NULL OR pg_catalog.jsonb_array_length(v_message->'payload'->'apps') = 0 THEN
+      DELETE FROM pgmq.a_cron_bandwidth_zone WHERE msg_id = v_row.msg_id;
+      CONTINUE;
+    END IF;
+
+    v_job_date := v_message->'payload'->>'date';
+
+    SELECT pg_catalog.jsonb_set(
+      v_message,
+      '{payload,apps}',
+      COALESCE(filtered.apps, '[]'::jsonb)
+    )
+    INTO v_message
+    FROM (
+      SELECT pg_catalog.jsonb_agg(stale.app ORDER BY stale.app->>'app_id', stale.app->>'owner_org') AS apps
+      FROM pg_catalog.jsonb_array_elements(v_message->'payload'->'apps') AS stale(app)
+      WHERE NOT EXISTS (
+        SELECT 1
+        FROM pgmq.q_cron_bandwidth_zone AS queued_job
+        CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(queued_job.message->'payload'->'apps') AS queued_app(app)
+        WHERE queued_job.message->'payload'->>'date' = v_job_date
+          AND queued_app.app->>'app_id' = stale.app->>'app_id'
+      )
+    ) AS filtered;
+
+    IF v_message IS NULL
+      OR pg_catalog.jsonb_array_length(COALESCE(v_message->'payload'->'apps', '[]'::jsonb)) = 0 THEN
+      DELETE FROM pgmq.a_cron_bandwidth_zone WHERE msg_id = v_row.msg_id;
+      CONTINUE;
+    END IF;
+
     IF EXISTS (
       SELECT 1
       FROM pgmq.q_cron_bandwidth_zone AS queued
-      WHERE queued.message = v_row.message
+      WHERE queued.message = v_message
     ) THEN
       DELETE FROM pgmq.a_cron_bandwidth_zone WHERE msg_id = v_row.msg_id;
       CONTINUE;
@@ -156,7 +248,7 @@ BEGIN
     v_position := v_position + 1;
     PERFORM pgmq.send(
       'cron_bandwidth_zone',
-      v_row.message,
+      v_message,
       (v_position - 1) * 60
     );
     DELETE FROM pgmq.a_cron_bandwidth_zone WHERE msg_id = v_row.msg_id;

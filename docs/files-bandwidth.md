@@ -96,7 +96,9 @@ The bytes of an app and day are the sum over zones and owner orgs of
   normal candidates first, then automatically re-queues up to 10 archived jobs
   (idempotent, one-per-minute stagger) until the archive is empty.
   `requeue_archived_zone_bandwidth_jobs` remains available for larger manual
-  backfills.
+  backfills. Archive replay rebuilds each app’s owner pairs from current
+  `apps` / `deleted_apps` / `transfer_history` and skips apps already queued for
+  that UTC day (same rule as hourly enqueue).
 - Charts read `daily_bandwidth` through `get_app_metrics` and
   `get_total_metrics`, whose caches expire after 5 minutes: nothing to
   invalidate.

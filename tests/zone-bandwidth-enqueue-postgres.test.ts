@@ -308,6 +308,64 @@ describe('enqueue_zone_bandwidth_jobs', () => {
     })
   })
 
+  it('requeues archived jobs with refreshed owner pairs', async () => {
+    await withTransaction(async (client) => {
+      const { today } = await utcToday(client)
+      const orgLive = await createOrg(client)
+      const orgDeleted = await createOrg(client)
+      const appId = `com.test.zb.archive.refresh.${randomUUID().slice(0, 8)}`
+      await createApp(client, orgLive, appId)
+      await client.query('INSERT INTO public.daily_mau (app_id, date, mau) VALUES ($1, $2::date, 1)', [appId, today])
+      const staleJob = {
+        function_name: 'cron_bandwidth_zone',
+        function_type: 'cloudflare',
+        payload: { date: today, apps: [{ app_id: appId, owner_org: orgLive }] },
+      }
+      const sent = await client.query<{ msg_id: string }>(`SELECT pgmq.send('cron_bandwidth_zone', $1::jsonb, 0)::text AS msg_id`, [JSON.stringify(staleJob)])
+      await client.query(`SELECT pgmq.archive('cron_bandwidth_zone', $1::bigint)`, [Number(sent.rows[0]!.msg_id)])
+      await client.query('INSERT INTO public.deleted_apps (app_id, owner_org) VALUES ($1, $2)', [appId, orgDeleted])
+      expect(Number((await client.query<{ sent: number }>(`SELECT public.requeue_archived_zone_bandwidth_jobs(10) AS sent`)).rows[0]!.sent)).toBe(1)
+      const requeued = (await queuedJobs(client)).find(job => job.date === today && job.apps.some(app => app.app_id === appId))
+      expect(requeued?.apps.filter(app => app.app_id === appId).map(app => app.owner_org).sort()).toEqual([orgLive, orgDeleted].sort())
+    })
+  })
+
+  it('skips archived replay when the app is already queued for that day', async () => {
+    await withTransaction(async (client) => {
+      const { today } = await utcToday(client)
+      const orgLive = await createOrg(client)
+      const orgDeleted = await createOrg(client)
+      const appId = `com.test.zb.archive.skip.${randomUUID().slice(0, 8)}`
+      await createApp(client, orgLive, appId)
+      await client.query('INSERT INTO public.deleted_apps (app_id, owner_org) VALUES ($1, $2)', [appId, orgDeleted])
+      await client.query('INSERT INTO public.daily_mau (app_id, date, mau) VALUES ($1, $2::date, 1)', [appId, today])
+      const staleJob = {
+        function_name: 'cron_bandwidth_zone',
+        function_type: 'cloudflare',
+        payload: { date: today, apps: [{ app_id: appId, owner_org: orgLive }] },
+      }
+      const sent = await client.query<{ msg_id: string }>(`SELECT pgmq.send('cron_bandwidth_zone', $1::jsonb, 0)::text AS msg_id`, [JSON.stringify(staleJob)])
+      await client.query(`SELECT pgmq.archive('cron_bandwidth_zone', $1::bigint)`, [Number(sent.rows[0]!.msg_id)])
+      await client.query(
+        `SELECT pgmq.send('cron_bandwidth_zone', $1::jsonb, 0)`,
+        [JSON.stringify({
+          function_name: 'cron_bandwidth_zone',
+          function_type: 'cloudflare',
+          payload: {
+            date: today,
+            apps: [
+              { app_id: appId, owner_org: orgLive },
+              { app_id: appId, owner_org: orgDeleted },
+            ],
+          },
+        })],
+      )
+      expect(Number((await client.query<{ sent: number }>(`SELECT public.requeue_archived_zone_bandwidth_jobs(10) AS sent`)).rows[0]!.sent)).toBe(0)
+      expect(Number((await client.query<{ count: string }>(`SELECT count(*)::text AS count FROM pgmq.q_cron_bandwidth_zone`)).rows[0]!.count)).toBe(1)
+      expect(Number((await client.query<{ count: string }>(`SELECT count(*)::text AS count FROM pgmq.a_cron_bandwidth_zone`)).rows[0]!.count)).toBe(0)
+    })
+  })
+
   it('orders explicit backfill days oldest first', async () => {
     await withTransaction(async (client) => {
       const { today } = await utcToday(client)
