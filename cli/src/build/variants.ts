@@ -13,6 +13,8 @@ export interface BuildVariant {
   platform: 'ios'
   id: string
   xcode_version: string
+  /** Still sent by the API for compatibility (null from current builders); not shown. */
+  macos_version?: string | null
   /** "mac": a Mac runner; "fast": the Fast builder (picked first for the Xcode versions it ships). */
   backend?: 'mac' | 'fast'
   runners: number

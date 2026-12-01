@@ -14,6 +14,8 @@ const builderVariantSchema = z.object({
   platform: z.literal('ios'),
   id: z.string().min(1).max(128),
   xcodeVersion: z.string().regex(MACHINE_VERSION_RE),
+  // The builder no longer groups variants by macOS; older builders still send it.
+  macosVersion: z.string().regex(MACHINE_VERSION_RE).nullable().optional(),
   backend: z.string().optional(),
   runners: z.number().int().min(0),
   online: z.number().int().min(0),
@@ -29,6 +31,8 @@ export interface BuildVariant {
   platform: 'ios'
   id: string
   xcode_version: string
+  /** Kept for API compatibility; null once the builder stops reporting it. Clients don't show it. */
+  macos_version: string | null
   /** "mac": a Mac runner; "fast": the Fast builder. */
   backend: 'mac' | 'fast'
   runners: number
@@ -55,6 +59,7 @@ export function toBuildVariantsResponse(body: unknown): BuildVariantsResponse {
       platform: variant.platform,
       id: variant.id,
       xcode_version: variant.xcodeVersion,
+      macos_version: variant.macosVersion ?? null,
       backend: variant.backend === 'fast' ? 'fast' as const : 'mac' as const,
       runners: variant.runners,
       online: variant.online,

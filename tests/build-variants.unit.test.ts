@@ -32,20 +32,20 @@ function context() {
 }
 
 describe('toBuildVariantsResponse', () => {
-  it('maps the builder body to snake_case and drops unknown machine types and macOS', () => {
-    expect(JSON.stringify(toBuildVariantsResponse(builderBody))).not.toMatch(/linux|macos/i)
+  it('maps the builder body to snake_case and drops unknown machine types', () => {
+    expect(JSON.stringify(toBuildVariantsResponse(builderBody))).not.toMatch(/linux/i)
     expect(toBuildVariantsResponse(builderBody)).toEqual({
       default_xcode_major: '26',
       variants: [
-        { platform: 'ios', id: 'xcode-27.1-fast', xcode_version: '27.1', backend: 'fast', runners: 1, online: 1, default: false },
-        { platform: 'ios', id: 'xcode-26.2', xcode_version: '26.2', backend: 'mac', runners: 3, online: 2, default: true },
+        { platform: 'ios', id: 'xcode-27.1-fast', xcode_version: '27.1', macos_version: null, backend: 'fast', runners: 1, online: 1, default: false },
+        { platform: 'ios', id: 'xcode-26.2', xcode_version: '26.2', macos_version: null, backend: 'mac', runners: 3, online: 2, default: true },
       ],
     })
   })
 
-  it('still accepts a builder that reports macOS, without passing it on', () => {
+  it('keeps macos_version for API compatibility while the builder still reports it', () => {
     const body = { ...builderBody, variants: [{ ...builderBody.variants[2], id: 'xcode-26.2-macos-26.1', macosVersion: '26.1' }] }
-    expect(toBuildVariantsResponse(body).variants[0]).not.toHaveProperty('macos_version')
+    expect(toBuildVariantsResponse(body).variants[0]).toMatchObject({ xcode_version: '26.2', macos_version: '26.1' })
   })
 
   it('rejects an unexpected builder body', () => {
@@ -55,6 +55,7 @@ describe('toBuildVariantsResponse', () => {
   it.each([
     ['xcodeVersion', '26; rm -rf ~'],
     ['xcodeVersion', '26 && curl x'],
+    ['macosVersion', '$(id)'],
   ])('rejects a %s that is not a dotted version (%s)', (field, value) => {
     const body = { ...builderBody, variants: [{ ...builderBody.variants[1], [field]: value }] }
     expect(() => toBuildVariantsResponse(body)).toThrow()

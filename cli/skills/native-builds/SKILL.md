@@ -181,7 +181,7 @@ interface BuildLogger {
 - Examples: `npx @capgo/cli@latest build variants`, `npx @capgo/cli@latest build variants --json`, then pin one with `npx @capgo/cli@latest build request com.example.app --platform ios --xcode-version 26.2`.
 - Options:
   - `--platform <platform>`: `ios` (default) or `android`. Android has no variants.
-  - `--json`: print `{ default_xcode_major, variants: [{ id, xcode_version, backend, runners, online, default }] }`.
+  - `--json`: print `{ default_xcode_major, variants: [{ id, xcode_version, macos_version, backend, runners, online, default }] }` (`macos_version` is kept for compatibility and is null from current build machines).
   - `-a, --apikey <apikey>`, `--api-host <apiHost>`.
 
 ### `build zip [appId]`
