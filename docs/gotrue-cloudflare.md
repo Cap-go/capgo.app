@@ -128,9 +128,13 @@ The cutover PR moves production onto this GoTrue in one release:
 - `API_EXTERNAL_URL` becomes `https://sb.capgo.app/auth/v1`: email links and the SAML
   entity ID and ACS URL stay the ones customers already use.
 
-Run it in a low-traffic slot. Between the migration and step 2, what hosted Auth writes
-(new accounts, sign-ins, refreshes) is copied by the catch-up in step 3; a password or MFA
-change made there in that window is lost.
+Run it in a low-traffic slot. Between the migration and the API deploy (minutes), the
+console still talks to hosted Auth. The catch-up in step 3 carries over what it wrote
+meanwhile: new accounts, identities, MFA factors, sessions and refresh tokens, password
+changes, sign-outs and revoked refresh tokens. Not covered: a console sign-up in that
+window fails (its `public.users` row points at `auth_cf.users`, and `disable_signup` does
+not stop the API's admin sign-up), a removed MFA factor stays removed only on hosted, and
+a reset link sent in that window may need to be requested again.
 
 1. Before merging:
    - push `SUPABASE_SERVICE_ROLE_KEY` to `capgo_gotrue-prod` (see Secrets);
@@ -142,17 +146,20 @@ change made there in that window is lost.
      that is **turned off**. CI's snippet deploy refuses a catalog snippet that doesn't
      exist live; it then uploads `cloudflare_workers/gotrue_auth_relay/index.js` and sets
      the rule's name and expression from `scripts/snippet/catalog.ts`, leaving it off;
-   - set `SUPABASE_HOSTED_GOTRUE_NEW_SIGNUPS_ENABLED` in `private.settings` to `false`, so
-     the release's deploy turns hosted sign-ups off.
+   - turn hosted sign-ups off before the copy: set `SUPABASE_HOSTED_GOTRUE_NEW_SIGNUPS_ENABLED`
+     in `private.settings` to `false` and let a release **before** this one apply it (its
+     `sync_hosted_auth_signups` job runs after the migration, so this release's own run is
+     too late). Check that job's log says hosted sign-ups are disabled.
 2. Right after the release's deploy finishes (`deploy_snippets` is its last job): turn the
    `gotrue_auth_relay` rule on. `sb.capgo.app/auth/v1/*` then goes to
    `https://api.capgo.app/private/console/auth/*` (same method, query and body).
-3. Catch-up for what hosted Auth wrote in between: paste `scripts/ops/auth_cf_catch_up.sql`
-   into the SQL editor and run it. It adds what hosted Auth created since the copy (accounts,
+3. Catch-up for what hosted Auth wrote in between, once the console and `sb.capgo.app` no
+   longer reach it (after steps 1-2, so nothing writes there while it runs): paste
+   `scripts/ops/auth_cf_catch_up.sql` into the SQL editor and run it. It adds what hosted Auth created since the copy (accounts,
    SSO providers, identities, MFA factors, sessions and refresh tokens of accounts present
-   here), ends copied sessions signed out there and refresh tokens revoked there, prints
-   what it did, and re-enables nothing.
-4. Check that hosted sign-ups are off (the deploy log of the hosted Auth sync step).
+   here), copies passwords changed there, ends copied sessions signed out there and refresh
+   tokens revoked there, prints what it did, and re-enables nothing.
+4. Check again that hosted sign-ups are off (this release's `sync_hosted_auth_signups` log).
 5. Check: row counts of `auth` vs `auth_cf` (users, identities, mfa_factors, sso_providers,
    sessions), a session from before the switch still refreshing, login with TOTP, a
    password reset link from the email, one SSO login per provider.
