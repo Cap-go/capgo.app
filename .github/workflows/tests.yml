@@ -976,7 +976,7 @@ jobs:
             PLAYWRIGHT_SUPABASE_EXCLUDE=imgproxy,studio,mailpit,realtime,postgres-meta,supavisor,logflare,vector \
             ENV=local \
             STRIPE_SECRET_KEY=sk_test_emulator \
-            STRIPE_API_BASE_URL=http://host.docker.internal:${stripe_port} \
+            STRIPE_API_BASE_URL=http://127.0.0.1:${stripe_port} \
             STRIPE_WEBHOOK_SECRET=testsecret \
             WEBAPP_URL=http://localhost:5173 \
             bun run backend:playwright" \
@@ -1010,7 +1010,7 @@ jobs:
           SKIP_STRIPE_EMULATOR_START: 'true'
           SKIP_BACKEND_START: 'true'
           SKIP_FRONTEND_START: 'true'
-          # Host-side specs must hit localhost; backend uses host.docker.internal.
+          # Specs and the workers both run on the runner host.
           STRIPE_EMULATOR_PORT: ${{ steps.start_playwright_services.outputs.stripe_port }}
           STRIPE_API_BASE_URL: http://localhost:${{ steps.start_playwright_services.outputs.stripe_port }}
         # Shards are balanced by measured spec duration (playwright/spec-durations.json);
