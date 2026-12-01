@@ -133,11 +133,11 @@ describe('snippet release deployment', () => {
     expect(f.fetcher).not.toHaveBeenCalled()
   })
 
-  it.concurrent('builds all three production snippets within the provider limit', () => {
+  it.concurrent('builds all four production snippets within the provider limit', () => {
     const output = execFileSync('bun', ['scripts/snippet/build-snippets.ts'], { encoding: 'utf8' })
     for (const snippet of SNIPPETS)
       expect(output).toContain(`${snippet.name}:`)
-    expect(SNIPPETS).toHaveLength(3)
+    expect(SNIPPETS).toHaveLength(4)
   })
 
   it.concurrent('deploys only stable tested release code after backend success with the CI credential', () => {
@@ -255,6 +255,29 @@ describe('catalog routing rules', () => {
     expect(f.rules).toEqual(before)
   })
 
+  it.concurrent('uploads a new catalog snippet and routes it with a disabled rule, then leaves the rule as it is live', async () => {
+    const f = create()
+    f.live.delete('one')
+    f.rules.splice(0, 1)
+    const other = structuredClone(f.rules[0])
+    await run(f)
+    expect(f.writes).toEqual(['one', 'two'])
+    expect(f.live.get('one')).toBe(snippets[0].code)
+    expect(f.rules).toEqual([other, { snippet_name: 'one', enabled: false, description: rule.name, expression: rule.expression }])
+    f.rules[1].enabled = true
+    await run(f)
+    expect(f.ruleWrites).toHaveLength(1)
+    expect(f.rules[1].enabled).toBe(true)
+  })
+
+  it.concurrent('still refuses a missing snippet without a catalog rule', async () => {
+    const f = create()
+    f.live.delete('two')
+    f.rules.pop()
+    await expect(run(f)).rejects.toThrow('Live snippet inventory differs')
+    expect(f.writes).toEqual([])
+  })
+
   it.concurrent('refuses several live rules for one catalog rule before any write', async () => {
     const f = create()
     f.rules.push({ ...f.rules[0] })
@@ -279,6 +302,6 @@ describe('catalog routing rules', () => {
     expect(legacy?.rule?.expression).toMatch(/^\(http\.host eq "sb\.capgo\.app" and http\.request\.method eq "POST" and http\.request\.uri\.path eq "[^"]*\/rpc\/get_organization_cli_warnings"\) or /)
     for (const path of ['http.request.uri.path eq "/functions/v1/bundle"', 'starts_with(http.request.uri.path, "/functions/v1/files/")', 'starts_with(http.request.uri.path, "/functions/v1/private/")'])
       expect(legacy?.rule?.expression).toContain(path)
-    expect(SNIPPETS.filter(snippet => snippet.rule).map(snippet => snippet.name)).toEqual(['legacy_cli_manifest_warning'])
+    expect(SNIPPETS.filter(snippet => snippet.rule).map(snippet => snippet.name)).toEqual(['legacy_cli_manifest_warning', 'files_edge_cache'])
   })
 })

@@ -12,6 +12,7 @@ import { closeClient, getDrizzleClient, getPgClient } from '../utils/pg.ts'
 import { queryJsonOne } from '../utils/pg_rls.ts'
 import { getPath, s3 } from '../utils/s3.ts'
 import { purgeUpdatesCache } from '../utils/purgeUpdatesCache.ts'
+import { enqueueUpdatesEdgeCachePurge } from './updates_cache_purge.ts'
 import { createStatsMeta } from '../utils/stats.ts'
 import { backgroundTask } from '../utils/utils.ts'
 
@@ -405,6 +406,11 @@ async function deleteVersionDatabaseState(c: Context, pg: PgClient, record: Data
       })
     }
   }
+
+  // Files snippet copies live in every data center: purge the app's tag
+  // zone-wide through the durable purge queue (the drain is nudged below).
+  if (record.app_id)
+    await enqueueUpdatesEdgeCachePurge(c, record.app_id, 'files')
 
   // Release only manifest database references before ACK; delta objects stay in R2.
   await deleteManifest(c, record, pg)
