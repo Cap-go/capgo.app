@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import snippet from '../cloudflare_workers/snippet/index.js'
 import { pluginStateBucket } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
 import { PROVIDER_INFRA_ASNS } from '../supabase/functions/_backend/plugin_runtime/utils/providerAsns.ts'
+import { snippetDeviceHash } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
 import { decodeSnippetEdgeStat } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 import { updatesEdgeCacheBucket } from '../supabase/functions/_backend/plugin_runtime/utils/updatesEdgeCache.ts'
 import { fixSemver } from '../supabase/functions/_backend/plugin_runtime/utils/utils.ts'
@@ -715,6 +716,144 @@ describe('cloudflare snippet edge answers', () => {
     await snippet.fetch(buildRequest('/updates', updatesBody()))
     await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID })))
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  describe('already on builtin', () => {
+    const BUILTIN_BODY = { error: 'already_on_builtin', message: 'Already on builtin' }
+    const RULE = { prod: true, dev: false, device: true, emulator: false }
+    const builtinFill = (fill: Record<string, unknown> = {}) => fillHeader({ v: 5, e: 'updates', n: 'builtin', k: null, cs: false, b: RULE, ...fill })
+    const storeBinary = (overrides: Record<string, unknown> = {}) => updatesBody({ version_name: 'builtin', version_build: '3.1.0', plugin_version: '7.40.0', ...overrides })
+    const builtinWorker = (fill = builtinFill()) => vi.fn(async () => new Response(JSON.stringify(BUILTIN_BODY), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json', 'X-Capgo-Edge-Fill': fill },
+    }))
+
+    it('answers devices on their store binary, with a stat that replays the MAU only', async () => {
+      const fetchMock = builtinWorker()
+      installFetch(fetchMock)
+      await snippet.fetch(buildRequest('/updates', storeBinary()))
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+
+      // plugin_parser turns version_name `builtin` into version_build: both forms are the store binary.
+      for (const body of [storeBinary({ device_id: OTHER_DEVICE_ID }), storeBinary({ device_id: OTHER_DEVICE_ID, version_name: '3.1.0' }), storeBinary({ plugin_version: '6.25.0' })]) {
+        const answer = await snippet.fetch(buildRequest('/updates', body))
+        expect(answer.headers.get('X-Capgo-Edge')).toBe('answer')
+        expect(await answer.json()).toEqual(BUILTIN_BODY)
+        expect(decodeSnippetEdgeStat(answer.headers.get('X-Capgo-Edge-Stat')!)).toEqual({ e: 'updates', b: JSON.stringify(body), n: 'builtin' })
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('sends every other device to the worker', async () => {
+      const fetchMock = builtinWorker()
+      installFetch(fetchMock)
+      await snippet.fetch(buildRequest('/updates', storeBinary()))
+
+      const forwarded = [
+        // An OTA bundle: the worker answers the revert to builtin.
+        storeBinary({ version_name: '1.2.3' }),
+        // A version_build the parser reformats no longer equals the raw version_name.
+        storeBinary({ version_name: '3.1', version_build: '3.1' }),
+        storeBinary({ version_build: '3.1' }),
+        // Below 6.2.0 the worker answers revert_to_builtin_plugin_version_too_old.
+        storeBinary({ plugin_version: '5.40.0' }),
+        // Channel switches: dev builds and emulators are not allowed here.
+        storeBinary({ is_prod: false }),
+        storeBinary({ is_emulator: true }),
+        storeBinary({ is_prod: 'true' }),
+      ]
+      for (const body of forwarded)
+        await snippet.fetch(buildRequest('/updates', body))
+      expect(fetchMock).toHaveBeenCalledTimes(1 + forwarded.length)
+    })
+
+    it('applies the switches the worker checked', async () => {
+      const fetchMock = builtinWorker(builtinFill({ b: { prod: false, dev: true, device: false, emulator: true } }))
+      installFetch(fetchMock)
+      await snippet.fetch(buildRequest('/updates', storeBinary({ is_prod: false, is_emulator: true })))
+      const answered = await snippet.fetch(buildRequest('/updates', storeBinary({ device_id: OTHER_DEVICE_ID, is_prod: false, is_emulator: true })))
+      expect(answered.headers.get('X-Capgo-Edge')).toBe('answer')
+      await snippet.fetch(buildRequest('/updates', storeBinary({ device_id: OTHER_DEVICE_ID })))
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+
+    it('answers pre-release store builds the parser keeps as is', async () => {
+      const fetchMock = builtinWorker()
+      installFetch(fetchMock)
+      await snippet.fetch(buildRequest('/updates', storeBinary({ version_name: '0.9.317-native.0.0.5', version_build: '0.9.317-native.0.0.5' })))
+      for (const build of ['0.9.317-native.0.0.5', '0.9.317-native.93170005', '1.0.0-rc.1']) {
+        const answer = await snippet.fetch(buildRequest('/updates', storeBinary({ device_id: OTHER_DEVICE_ID, version_name: build, version_build: build })))
+        expect(answer.headers.get('X-Capgo-Edge')).toBe('answer')
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      // Builds the parser rewrites, or semver it cannot keep exactly, reach the worker.
+      for (const build of ['v1.0.0', '1.0.0+build.1', '1.0.0-01', '1.0.0-rc..1', '1.0', '01.2.3', '1.0.0-1234567890123456'])
+        await snippet.fetch(buildRequest('/updates', storeBinary({ device_id: OTHER_DEVICE_ID, version_name: build, version_build: build })))
+      expect(fetchMock).toHaveBeenCalledTimes(8)
+    })
+
+    it('leaves the listed overridden devices of a v6 fill to the worker', async () => {
+      const overridden = '00000000-0000-4000-8000-0000000000AB'
+      const fill = builtinFill({ v: 6, ttl: 60, xd: [snippetDeviceHash(APP_ID, overridden)] })
+      const fetchMock = builtinWorker(fill)
+      installFetch(fetchMock)
+      await snippet.fetch(buildRequest('/updates', storeBinary()))
+      const answered = await snippet.fetch(buildRequest('/updates', storeBinary({ device_id: OTHER_DEVICE_ID })))
+      expect(answered.headers.get('X-Capgo-Edge')).toBe('answer')
+      // Any case: the worker hashes lowercased device ids.
+      await snippet.fetch(buildRequest('/updates', storeBinary({ device_id: overridden })))
+      await snippet.fetch(buildRequest('/updates', storeBinary({ device_id: overridden.toLowerCase() })))
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+    })
+
+    it('applies the v6 list to up-to-date answers too', async () => {
+      const fill = fillHeader({ v: 6, ttl: 60, e: 'updates', n: '1.2.3', k: null, cs: true, xd: [snippetDeviceHash(APP_ID, OTHER_DEVICE_ID)] })
+      const fetchMock = vi.fn(async () => noNewWithFill(fill))
+      installFetch(fetchMock)
+      await snippet.fetch(buildRequest('/updates', updatesBody()))
+      const answered = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: '00000000-0000-4000-8000-000000000003' })))
+      expect(answered.headers.get('X-Capgo-Edge')).toBe('answer')
+      await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID })))
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+
+    it('ignores malformed v6 fills', async () => {
+      for (const fill of [
+        builtinFill({ v: 6 }),
+        builtinFill({ v: 6, xd: 'abcd1234' }),
+        builtinFill({ v: 6, xd: ['ABCD1234'] }),
+        builtinFill({ v: 6, xd: Array.from({ length: 65 }, () => 'abcd1234') }),
+        builtinFill({ v: 6, xd: [], kv: true }),
+        builtinFill({ xd: [] }),
+        fillHeader({ v: 2, e: 'updates', n: '1.2.3', k: null, cs: true, xd: [] }),
+      ]) {
+        cache = buildCache()
+        vi.stubGlobal('caches', { default: cache })
+        const fetchMock = builtinWorker(fill)
+        installFetch(fetchMock)
+        await snippet.fetch(buildRequest('/updates', storeBinary()))
+        await snippet.fetch(buildRequest('/updates', storeBinary({ device_id: OTHER_DEVICE_ID })))
+        expect(fetchMock).toHaveBeenCalledTimes(2)
+      }
+    })
+
+    it('ignores malformed builtin fills', async () => {
+      for (const fill of [
+        builtinFill({ n: '1.2.3' }),
+        builtinFill({ b: undefined }),
+        builtinFill({ b: { prod: true, dev: 'no', device: true, emulator: false } }),
+        builtinFill({ kv: true }),
+        fillHeader({ v: 2, e: 'updates', n: 'builtin', k: null, cs: false, b: RULE }),
+      ]) {
+        cache = buildCache()
+        vi.stubGlobal('caches', { default: cache })
+        const fetchMock = builtinWorker(fill)
+        installFetch(fetchMock)
+        await snippet.fetch(buildRequest('/updates', storeBinary()))
+        await snippet.fetch(buildRequest('/updates', storeBinary({ device_id: OTHER_DEVICE_ID })))
+        expect(fetchMock).toHaveBeenCalledTimes(2)
+      }
+    })
   })
 })
 

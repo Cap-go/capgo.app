@@ -615,9 +615,9 @@ async function sendBillingPeriodStats(c: Context, pg: PgClient, orgId: string, c
   const currentPlanName = await getCurrentPlanNameOrg(c, orgId)
 
   // Get current plan limits
-  const currentPlanRows = await queryJson<{ mau: number, bandwidth: number, storage: number, build_time_unit: number }>(
+  const currentPlanRows = await queryJson<{ mau: number, storage: number, build_time_unit: number }>(
     pg,
-    'SELECT mau, bandwidth, storage, build_time_unit FROM public.plans WHERE name = $1 LIMIT 2',
+    'SELECT mau, storage, build_time_unit FROM public.plans WHERE name = $1 LIMIT 2',
     [currentPlanName],
   ).catch((error: unknown) => {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Cannot get current plan limits', error, metadata: { orgId, currentPlanName } })
@@ -625,10 +625,9 @@ async function sendBillingPeriodStats(c: Context, pg: PgClient, orgId: string, c
   })
   const currentPlan = currentPlanRows.length === 1 ? currentPlanRows[0] : null
 
-  // Find the best plan for the actual usage
+  // Find the best plan for the actual usage (bandwidth is unlimited and never counts)
   const bestPlanName = await findBestPlan(c, {
     mau,
-    bandwidth,
     storage,
     build_time_unit: buildTimeUnit,
   })
@@ -636,12 +635,12 @@ async function sendBillingPeriodStats(c: Context, pg: PgClient, orgId: string, c
   // Calculate usage percentages against current plan limits
   const mauLimit = currentPlan?.mau ? currentPlan.mau + await getOrgExtraMau(c, orgId) : 0
   const mauPercent = mauLimit ? Math.round((mau / mauLimit) * 100) : 0
-  const bandwidthPercent = currentPlan?.bandwidth ? Math.round((bandwidth / currentPlan.bandwidth) * 100) : 0
   const storagePercent = currentPlan?.storage ? Math.round((storage / currentPlan.storage) * 100) : 0
   const buildTimePercent = currentPlan?.build_time_unit ? Math.round((buildTimeUnit / currentPlan.build_time_unit) * 100) : 0
 
-  // The highest usage percentage determines if we should recommend an upgrade
-  const maxUsagePercent = Math.max(mauPercent, bandwidthPercent, storagePercent, buildTimePercent)
+  // The highest usage percentage determines if we should recommend an upgrade.
+  // Bandwidth is unlimited on every plan, so it is shown but never limits.
+  const maxUsagePercent = Math.max(mauPercent, storagePercent, buildTimePercent)
 
   // Determine if the user should consider upgrading
   // If usage is >= 90% of any limit, or if the best plan is higher than current plan
@@ -679,8 +678,6 @@ async function sendBillingPeriodStats(c: Context, pg: PgClient, orgId: string, c
   const highUsageMetrics: string[] = []
   if (mauPercent >= 90)
     highUsageMetrics.push('MAU')
-  if (bandwidthPercent >= 90)
-    highUsageMetrics.push('Bandwidth')
   if (storagePercent >= 90)
     highUsageMetrics.push('Storage')
   if (buildTimePercent >= 90)
@@ -713,7 +710,9 @@ async function sendBillingPeriodStats(c: Context, pg: PgClient, orgId: string, c
     high_usage_metrics: highUsageMetrics.join(', ') || 'none',
     // Usage percentages
     mau_percent: mauPercent.toString(),
-    bandwidth_percent: bandwidthPercent.toString(),
+    // Bandwidth is unlimited: kept at 0 for templates that still read it.
+    bandwidth_percent: '0',
+    bandwidth_unlimited: 'true',
     storage_percent: storagePercent.toString(),
     build_time_percent: buildTimePercent.toString(),
     max_usage_percent: maxUsagePercent.toString(),

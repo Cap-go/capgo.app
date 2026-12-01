@@ -45,7 +45,9 @@
         "CachedFiles": { "type": "worker", "cache": { "enabled": true } }
       },
       "vars": {
-        "ENV_NAME": "capgo_files-prod"
+        "ENV_NAME": "capgo_files-prod",
+        // File download bandwidth from these zones' HTTP analytics (docs/files-bandwidth.md).
+        "FILES_BANDWIDTH_ZONE_TAGS": "7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce"
       },
       "observability": {
         "issues": { "enabled": true },

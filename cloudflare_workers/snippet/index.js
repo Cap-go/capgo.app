@@ -5,10 +5,10 @@ import { servingRegionReaderEpoch } from '../../supabase/functions/_backend/plug
 
 // Rules to match requests this Snippet will handle
 // Expression
+// Owned expression set by CI: scripts/snippet/owned-expression.ts
 // (http.host eq "plugin.usecapgo.com")
 // or (http.host eq "plugin.capgo.app")
 // or (http.host eq "updater.capgo.com.cn")
-// or (http.host eq "updater.spencer.co")
 // or (http.request.full_uri wildcard "*api.capgo.app/updates*")
 // or (http.request.full_uri wildcard "*api.capgo.app/plugin/*")
 // or (http.request.full_uri wildcard "*api.capgo.app/stats")
@@ -89,6 +89,9 @@ const IP_LIMIT_HOSTS = { 'api.capgo.app': 'plugin.capgo.app', 'plugin.usecapgo.c
 const MAX_EDGE_CHANNEL_LENGTH = 128
 const MAX_EDGE_ACTIONS = 128
 const MAX_EDGE_PROVIDER_ASNS = 64
+// v6 fills: overridden devices the snippet leaves to the worker (SNIPPET_EDGE_MAX_EXCLUDED_DEVICES).
+const MAX_EDGE_EXCLUDED_DEVICES = 64
+const DEVICE_HASH_RE = /^[0-9a-f]{8}$/
 // Logpush header fields and the replay queue messages stay small.
 const MAX_EDGE_STAT_BODY_BYTES = 6000
 // Logpush cuts response header fields at 8192 bytes (measured); a cut stat
@@ -672,14 +675,66 @@ function isAnswerablePluginVersion(pluginVersion, legacyChannelSelfStore) {
   return minor >= (legacyChannelSelfStore ? 34 : major === 5 ? 10 : 25)
 }
 
+/** snippetDeviceHash (snippetEdgeAnswer.ts): FNV-1a of app and lowercased device id, 8 hex digits. */
+function deviceHash(appId, deviceId) {
+  let hash = 0x811C9DC5
+  for (const char of `${appId}:${deviceId.toLowerCase()}`) {
+    hash ^= char.codePointAt(0) ?? 0
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0')
+}
+
+/** v6: the app has a few device overrides, listed so the worker answers those devices. */
+function isExcludedDevice(fill, appId, deviceId) {
+  return Array.isArray(fill.xd) && (typeof deviceId !== 'string' || fill.xd.includes(deviceHash(appId, deviceId)))
+}
+
+const CANONICAL_SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([\da-z.-]+))?$/i
+
+/**
+ * A version_build plugin_parser keeps as is: x.y.z with an optional
+ * pre-release, no `v` prefix, no build metadata, and numbers small enough to
+ * survive @std/semver parse and format.
+ */
+function isCanonicalSemver(value) {
+  const match = typeof value === 'string' && value.length <= MAX_SEMVER_LENGTH ? CANONICAL_SEMVER_RE.exec(value) : null
+  return match !== null
+    && [match[1], match[2], match[3]].every(number => SEMVER_CORE_NUMBER_RE.test(number))
+    && (match[4] === undefined || match[4].split('.').every(id => SEMVER_PRERELEASE_ID_RE.test(id) && (!/^\d+$/.test(id) || SEMVER_CORE_NUMBER_RE.test(id))))
+}
+
+function isBuiltinRule(rule) {
+  return isPlainObject(rule) && ['prod', 'dev', 'device', 'emulator'].every(key => typeof rule[key] === 'boolean')
+}
+
+/**
+ * The worker's `already_on_builtin` (updateWithPG, v5 fill): plugin 6.2.0 or
+ * later, the store binary (plugin_parser turns version_name `builtin` into
+ * version_build; a plain version_build is never reformatted first), and a
+ * device the channel switches let through.
+ */
+function isBuiltinDevice(body, rule) {
+  const plugin = typeof body.plugin_version === 'string' ? PLAIN_SEMVER_RE.exec(body.plugin_version) : null
+  return isPlainObject(rule)
+    && plugin !== null && (Number(plugin[1]) > 6 || (Number(plugin[1]) === 6 && Number(plugin[2]) >= 2))
+    && isCanonicalSemver(body.version_build)
+    && (body.version_name === 'builtin' || body.version_name === body.version_build)
+    && (body.is_prod === true ? rule.prod === true : rule.dev === true)
+    && (body.is_emulator === true ? rule.emulator === true : rule.device === true)
+}
+
 /** The worker's canServeUpToDateFromCache, plus the request schema it validates first. */
 function isAnswerableUpdatesBody(body, appId, fill) {
   return isPlainObject(body)
     && body.app_id === appId
     && typeof body.device_id === 'string' && DEVICE_ID_RE.test(body.device_id)
     && DEVICE_PLATFORMS.has(body.platform)
-    && typeof body.version_name === 'string' && body.version_name !== '' && body.version_name === fill.n
-    && typeof body.version_build === 'string' && body.version_build !== 'unknown' && PLAIN_SEMVER_RE.test(fixSemver(body.version_build))
+    && typeof body.version_name === 'string' && body.version_name !== ''
+    && (fill.b ? isBuiltinDevice(body, fill.b) : body.version_name === fill.n)
+    && typeof body.version_build === 'string' && body.version_build !== 'unknown'
+    && (fill.b ? isCanonicalSemver(body.version_build) : PLAIN_SEMVER_RE.test(fixSemver(body.version_build)))
+    && !isExcludedDevice(fill, appId, body.device_id)
     && typeof body.is_emulator === 'boolean' && typeof body.is_prod === 'boolean'
     && isAnswerablePluginVersion(body.plugin_version, fill.cs)
     && isOptionalString(body.defaultChannel, MAX_EDGE_CHANNEL_LENGTH)
@@ -860,11 +915,21 @@ function parseEdgeFill(value, endpoint) {
     const fill = JSON.parse(decodeURIComponent(value))
     // v3 carries the provider networks (pa) the snippet must leave to the worker.
     // v4: KV canary answer (kv: true), stored apart from the database one.
-    if (!isPlainObject(fill) || (fill.v !== 2 && fill.v !== 3 && fill.v !== 4) || fill.e !== endpoint || typeof fill.tags !== 'string')
+    // v5: already_on_builtin answer (b: channel switches), pa optional, never kv.
+    // v6: /updates answer of an app with a few overrides (xd), pa and b optional, never kv.
+    if (!isPlainObject(fill) || ![2, 3, 4, 5, 6].includes(fill.v) || fill.e !== endpoint || typeof fill.tags !== 'string')
       return null
-    if (fill.v !== 4 && (fill.v === 3) !== (fill.pa !== undefined))
+    if ((fill.v === 2 && fill.pa !== undefined) || (fill.v === 3 && fill.pa === undefined))
       return null
     if ((fill.v === 4) !== (fill.kv === true))
+      return null
+    if (fill.b === undefined ? fill.v === 5 : fill.v !== 5 && fill.v !== 6)
+      return null
+    if (fill.b !== undefined && (endpoint !== 'updates' || fill.n !== 'builtin' || !isBuiltinRule(fill.b)))
+      return null
+    if ((fill.v === 6) !== (fill.xd !== undefined))
+      return null
+    if (fill.v === 6 && (endpoint !== 'updates' || !Array.isArray(fill.xd) || fill.xd.length > MAX_EDGE_EXCLUDED_DEVICES || !fill.xd.every(hash => typeof hash === 'string' && DEVICE_HASH_RE.test(hash))))
       return null
     if (fill.ks !== undefined && (typeof fill.ks !== 'number' || fill.ks < 0 || fill.ks > 10000))
       return null

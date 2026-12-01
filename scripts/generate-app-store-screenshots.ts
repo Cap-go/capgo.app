@@ -48,10 +48,14 @@ interface CreativeAsset {
 }
 
 const repoRoot = process.cwd()
-const outputRoot = resolve(repoRoot, 'fastlane/screenshots/en-US')
-const androidOutputRoot = resolve(repoRoot, 'fastlane/metadata/android/en-US/images')
+const outputRoot = resolve(repoRoot, 'fastlane/store-assets/screenshots/en-US')
+const androidOutputRoot = resolve(repoRoot, 'fastlane/store-assets/metadata/android/en-US/images')
 const androidScreenshotDirs = ['phoneScreenshots', 'sevenInchScreenshots', 'tenInchScreenshots']
-const appStoreAssetsRoot = resolve(repoRoot, 'fastlane/app-store-assets')
+const appStoreAssetsRoot = resolve(repoRoot, 'fastlane/store-assets/app-store-assets')
+if (!existsSync(resolve(repoRoot, 'fastlane/store-assets/.git'))) {
+  console.error('fastlane/store-assets is not checked out. Run: git submodule update --init --depth 1 fastlane/store-assets')
+  process.exit(1)
+}
 const rawRoot = resolve(repoRoot, '.context/app-store-screenshots/raw')
 const composeRoot = resolve(repoRoot, '.context/app-store-screenshots/compose')
 const brandMarkPath = resolve(repoRoot, 'assets/brand/capgo-mark-white.svg')
@@ -59,7 +63,9 @@ const logRoot = resolve(repoRoot, '.context/app-store-screenshots/logs')
 const screenshotBaseUrl = process.env.APP_STORE_SCREENSHOT_BASE_URL || 'http://127.0.0.1:5173'
 const supabaseConfig = getSupabaseWorktreeConfig(repoRoot)
 const localSupabaseUrl = `http://127.0.0.1:${supabaseConfig.ports.api}`
-const localApiDomain = `127.0.0.1:${supabaseConfig.ports.api}/functions/v1`
+// `bun run backend:playwright` serves the API from the local Cloudflare Workers.
+const localApiWorkerUrl = `http://127.0.0.1:${8787 + Number(process.env.CLOUDFLARE_WORKER_PORT_OFFSET || '0')}`
+const localApiDomain = localApiWorkerUrl.replace(/^http:\/\//, '')
 const stripePort = getStripeEmulatorPort(process.env)
 const stripeApiBaseUrl = getPlaywrightStripeApiBaseUrl(process.env)
 const managedProcesses: ManagedProcess[] = []
@@ -377,7 +383,7 @@ async function ensureLocalStack() {
     await waitForTcp(stripePort, 60_000, 'Stripe emulator')
   }
 
-  const backendOkUrl = `${localSupabaseUrl}/functions/v1/ok`
+  const backendOkUrl = `${localApiWorkerUrl}/ok`
   const reuseBackend = process.env.APP_STORE_SCREENSHOTS_REUSE_BACKEND === 'true'
   if (!reuseBackend || !(await isHttpReady(backendOkUrl))) {
     const readyFile = resolve(repoRoot, '.context/app-store-screenshots/backend.ready')
@@ -390,7 +396,7 @@ async function ensureLocalStack() {
       WEBAPP_URL: screenshotBaseUrl,
       PLAYWRIGHT_READY_FILE: readyFile,
     })
-    await waitForFile(readyFile, 360_000, 'Supabase functions')
+    await waitForFile(readyFile, 360_000, 'Cloudflare Workers')
   }
 
   const status = getSupabaseStatus()
@@ -399,7 +405,7 @@ async function ensureLocalStack() {
   if (!supabaseAnon)
     throw new Error('Unable to resolve the local Supabase anon key from environment or worktree status')
 
-  const apiDomain = supabaseUrl.replace(/^https?:\/\//, '').replace(/\/$/, '') + '/functions/v1'
+  const apiDomain = localApiDomain
 
   if (!(await isHttpReady(`${screenshotBaseUrl}/login/`))) {
     const frontendPort = new URL(screenshotBaseUrl).port || '5173'

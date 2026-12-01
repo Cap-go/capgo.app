@@ -3,13 +3,14 @@ import type { Bindings } from '../supabase/functions/_backend/utils/cloudflare.t
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { processApiQueueBatch } from '../cloudflare_workers/api/queue.ts'
+import { parseJsonc } from '../scripts/generate-plugin-route-hosts.ts'
 
 const { native, posthog } = vi.hoisted(() => ({ native: vi.fn(), posthog: vi.fn() }))
 vi.mock('../supabase/functions/_backend/utils/nativeNotificationSender.ts', () => ({ processNativeNotificationQueueBatch: native }))
 vi.mock('../supabase/functions/_backend/utils/posthog_queue.ts', () => ({ processPostHogQueueBatch: posthog }))
 afterEach(() => vi.clearAllMocks())
 
-const config = JSON.parse(readFileSync(new URL('../cloudflare_workers/api/wrangler.jsonc', import.meta.url), 'utf8'))
+const config = parseJsonc(readFileSync(new URL('../cloudflare_workers/api/wrangler.jsonc', import.meta.url), 'utf8')) as any
 const commands = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).scripts
 
 describe('queue configuration and strict dispatch', () => {

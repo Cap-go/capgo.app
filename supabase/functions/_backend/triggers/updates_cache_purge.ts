@@ -3,7 +3,8 @@
 // batch of up to 100 tags). Each queued row names an app and a scope: 'app'
 // purges the app's main tag, 'versions' its bundle-name lookup tag.
 //
-// Woken through the QueueDispatcher by public.notify_updates_edge_cache_purge() (after the
+// Woken through http_dispatch_post (pg_net, or the QueueDispatcher where
+// routed) by public.notify_updates_edge_cache_purge() (after the
 // change commits) and by the 10s cron tick while purges are due. Each wake
 // drains the queue in its own transactions:
 //   claim_updates_cache_purge() -> purge -> ack_updates_cache_purge()
@@ -29,7 +30,7 @@ import { FILES_ROUTE_ZONE_NAMES, PLUGIN_ROUTE_HOSTS, PLUGIN_ROUTE_ZONE_NAMES } f
 import { updatesCacheTagForScope } from '../plugin_runtime/utils/updatesCacheTag.ts'
 import { BRES, middlewareAPISecret, quickError } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
-import { closeClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { PREWARM_AFTER_PURGE_DELAY_MS, pluginStatePrewarmTargets, schedulePluginStatePrewarm } from '../utils/pluginStatePrewarm.ts'
 import { backgroundTask, getEnv, isValidAppId } from '../utils/utils.ts'
 
@@ -39,6 +40,7 @@ const PURGE_TAGS_PER_CALL = 100
 const CLAIM_LIMIT = PURGE_TAGS_PER_CALL
 const PURGE_TIMEOUT_MS = 5000
 const DEFAULT_RETRY_AFTER_SECONDS = 5
+const RATE_LIMITED_RETRY_AFTER_SECONDS = 30
 const ZONE_DISCOVERY_RETRY_SECONDS = 30
 /** Stay well inside the 30s waitUntil budget; the cron tick picks up the rest. */
 const DRAIN_BUDGET_MS = 20_000
@@ -143,7 +145,11 @@ export interface PurgeResult {
 
 function parseRetryAfterSeconds(response: Response) {
   const value = Number(response.headers.get('Retry-After'))
-  return Number.isFinite(value) && value > 0 ? Math.ceil(value) : DEFAULT_RETRY_AFTER_SECONDS
+  if (Number.isFinite(value) && value > 0)
+    return Math.ceil(value)
+  // Cloudflare's purge API answers 429 without Retry-After: give its quota
+  // time to refill instead of retrying the whole queue every few seconds.
+  return response.status === 429 ? RATE_LIMITED_RETRY_AFTER_SECONDS : DEFAULT_RETRY_AFTER_SECONDS
 }
 
 /**
@@ -156,6 +162,7 @@ export async function purgeUpdatesCacheTags(c: Context, tags: string[]): Promise
   const localPurgeUrl = getEnv(c, 'UPDATES_CACHE_LOCAL_PURGE_URL')
   const result: PurgeResult = { configured: Boolean(token || localPurgeUrl), calls: 0, failed: 0, retryAfterSeconds: 0 }
   const targets: { url: string, headers: Record<string, string>, cloudflare: boolean }[] = []
+  const rateLimitedTargets = new Set<string>()
 
   if (token) {
     const zoneIds = await resolvePurgeZoneIds(c, token)
@@ -172,6 +179,12 @@ export async function purgeUpdatesCacheTags(c: Context, tags: string[]): Promise
 
   for (const target of targets) {
     for (const tagChunk of chunk(tags, PURGE_TAGS_PER_CALL)) {
+      // A rate-limited zone stays limited for this batch: more calls only use
+      // up the purge quota. The whole batch is requeued at its Retry-After.
+      if (target.cloudflare && rateLimitedTargets.has(target.url)) {
+        result.failed++
+        continue
+      }
       result.calls++
       try {
         const response = await fetch(target.url, {
@@ -186,6 +199,8 @@ export async function purgeUpdatesCacheTags(c: Context, tags: string[]): Promise
         const body = await response.json().catch(() => null) as { success?: boolean } | null
         if (!response.ok || (target.cloudflare && body?.success !== true)) {
           result.failed++
+          if (response.status === 429)
+            rateLimitedTargets.add(target.url)
           result.retryAfterSeconds = Math.max(result.retryAfterSeconds, parseRetryAfterSeconds(response))
           cloudlogErr({ requestId: c.get('requestId'), message: 'updates cache purge failed', url: target.url, status: response.status, cfSuccess: body?.success, tags: tagChunk.length })
         }
@@ -278,7 +293,11 @@ export async function drainUpdatesCachePurge(
       // placement data center before devices hit it cold.
       schedulePluginStatePrewarm(c, apps.filter(row => row.scope === 'plugin_state').map(row => row.app_id))
     }
-    if (!claim.has_more)
+    // A failed batch is already requeued at its Retry-After. Claiming the next
+    // one would hit the same rate limit and keep the purge quota spent (prod:
+    // thousands of 429s a minute, so no purge got through); the cron tick and
+    // the next wakeup resume once the limit clears.
+    if (!ok || !claim.has_more)
       break
   }
   return { purgedApps, purgedAppIds }
@@ -290,14 +309,16 @@ const PURGE_RPC_SQL = {
 } as const
 
 /** Records a pending app-scope purge and wakes the shared drain (service_role SQL). */
-export async function enqueueUpdatesEdgeCachePurge(c: Context, appId: string, scope: 'app' | 'versions' | 'plugin_state' = 'app') {
+export async function enqueueUpdatesEdgeCachePurge(c: Context, appId: string, scope: 'app' | 'versions' | 'plugin_state' | 'files' = 'app') {
   let pg: Awaited<ReturnType<typeof getPgClient>> | null = null
   try {
     pg = await getPgClient(c)
-    await pg.query(
+    const client = pg
+    // Writes a pending purge: a cached bare SELECT would silently drop it.
+    await withPgTransaction(client, tx => tx.query(
       'SELECT public.notify_updates_edge_cache_purge($1::text[], $2::text)',
       [[appId], scope],
-    )
+    ))
     return true
   }
   catch (error) {
@@ -321,7 +342,12 @@ export async function nudgeUpdatesCachePurgeDrain(c: Context) {
         ? [args.p_limit]
         : [args.p_lease_token, args.p_success, args.p_retry_after_seconds]
       try {
-        const result = await client.query<{ result: unknown }>(PURGE_RPC_SQL[fn], values)
+        // Claims and acks write (leases, throttle, requeues). A bare SELECT of
+        // a custom function can be answered from Hyperdrive's query cache
+        // without running it: many drains then replayed one cached claim and
+        // purged the same apps, and failed acks never reached the database.
+        // A transaction always reaches the database.
+        const result = await withPgTransaction(client, tx => tx.query<{ result: unknown }>(PURGE_RPC_SQL[fn], values))
         return { data: result.rows[0]?.result ?? null, error: null }
       }
       catch (error) {

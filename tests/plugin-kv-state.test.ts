@@ -209,7 +209,7 @@ describe.skipIf(process.env.PLUGIN_STATE_KV_TESTS !== 'true')('KV and replica pl
     await executeSQL('UPDATE public.apps SET block_provider_infra_requests = false WHERE app_id = $1', [fixture.appId])
     await syncPluginState()
     await comparePluginState(fixture.updateProbe())
-    await executeSQL(`UPDATE public.stripe_info SET mau_exceeded = true, bandwidth_exceeded = true, trial_at = now() - interval '1 day'
+    await executeSQL(`UPDATE public.stripe_info SET mau_exceeded = true, trial_at = now() - interval '1 day'
       WHERE customer_id = (SELECT customer_id FROM public.orgs WHERE id = (SELECT owner_org FROM public.apps WHERE app_id = $1))`, [fixture.appId])
     await syncPluginState()
     const { kv } = await comparePluginState(fixture.updateProbe())

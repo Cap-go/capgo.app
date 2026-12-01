@@ -1,7 +1,6 @@
 import type { DurableObjectNamespace } from '@cloudflare/workers-types'
 import type { Context } from 'hono'
 import { cloudlog } from './logging.ts'
-import { getEnv } from './utils.ts'
 
 export interface CLIActivityPayload {
   event: string
@@ -20,7 +19,6 @@ export async function broadcastCLIEvent(
   payload: CLIActivityPayload,
 ): Promise<void> {
   // The console subscribes through /private/console/events (server-sent events).
-  // Both fan-outs start together so neither delays the other.
   const consoleEvents = (c.env as { CONSOLE_EVENTS?: DurableObjectNamespace } | undefined)?.CONSOLE_EVENTS
   const consoleBroadcast = consoleEvents
     ? consoleEvents.get(consoleEvents.idFromName(payload.org_id)).fetch('https://console-events/broadcast', {
@@ -33,32 +31,5 @@ export async function broadcastCLIEvent(
       }).catch((error: unknown) => cloudlog({ requestId: c.get('requestId'), message: 'console events broadcast failed', org_id: payload.org_id, error: error instanceof Error ? error.message : String(error) }))
     : Promise.resolve()
 
-  const supabaseUrl = getEnv(c, 'SUPABASE_URL')
-  const serviceRoleKey = getEnv(c, 'SUPABASE_SERVICE_ROLE_KEY')
-  if (!supabaseUrl || !serviceRoleKey) {
-    await consoleBroadcast
-    return
-  }
-
-  const channelName = `cli-events:org:${payload.org_id}`
-
-  const supabaseBroadcast = fetch(`${supabaseUrl}/realtime/v1/api/broadcast`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'apikey': serviceRoleKey,
-      'Authorization': `Bearer ${serviceRoleKey}`,
-    },
-    body: JSON.stringify({
-      messages: [{
-        topic: channelName,
-        event: 'cli-activity',
-        payload,
-      }],
-    }),
-  }).catch(() => {
-    // Silently ignore broadcast failures - this is non-critical
-  })
-
-  await Promise.all([consoleBroadcast, supabaseBroadcast])
+  await consoleBroadcast
 }

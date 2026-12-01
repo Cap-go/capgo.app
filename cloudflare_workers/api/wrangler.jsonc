@@ -42,6 +42,7 @@
       },
       "vars": {
         "ENV_NAME": "capgo_api-prod",
+        "FILES_BANDWIDTH_ZONE_TAGS": "7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce",
         "MCP_OAUTH_ISSUER": "https://capgo.app",
         "MCP_OAUTH_API_ORIGIN": "https://api.capgo.app",
         "HTTP_DISPATCH_ALLOWED_ORIGINS": "https://xvwzpoazmxkqosrdewyv.supabase.co"
@@ -163,7 +164,14 @@
     },
     "preprod": {
       "name": "capgo_api-preprod",
-      "durable_objects": { "bindings": [{ "name": "CONSOLE_EVENTS", "class_name": "ConsoleEvents" }] },
+      "durable_objects": {
+        "bindings": [
+          { "name": "CONSOLE_EVENTS", "class_name": "ConsoleEvents" },
+          { "name": "QUEUE_DISPATCHER", "class_name": "QueueDispatcher" }
+        ]
+      },
+      // The QueueDispatcher claims wakeups and calls the triggers through this binding.
+      "services": [{ "binding": "API_SELF", "service": "capgo_api-preprod" }],
       "send_email": [{ "name": "AUTH_EMAIL", "allowed_sender_addresses": ["noreply@capgo.app"] }],
       "triggers": {
         "crons": ["* * * * *"]
@@ -273,7 +281,14 @@
     },
     "alpha": {
       "name": "capgo_api-alpha",
-      "durable_objects": { "bindings": [{ "name": "CONSOLE_EVENTS", "class_name": "ConsoleEvents" }] },
+      "durable_objects": {
+        "bindings": [
+          { "name": "CONSOLE_EVENTS", "class_name": "ConsoleEvents" },
+          { "name": "QUEUE_DISPATCHER", "class_name": "QueueDispatcher" }
+        ]
+      },
+      // The QueueDispatcher claims wakeups and calls the triggers through this binding.
+      "services": [{ "binding": "API_SELF", "service": "capgo_api-alpha" }],
       "send_email": [{ "name": "AUTH_EMAIL", "allowed_sender_addresses": ["noreply@capgo.app"] }],
       "triggers": {
         "crons": ["* * * * *"]

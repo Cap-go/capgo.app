@@ -12,9 +12,9 @@ mock.module('../src/utils', () => ({
 const CANCEL = Symbol('cancel')
 const { fetchBuildVariants, formatBuildVariant, listBuildVariantsCommand, promptXcodeVersion, selectableXcodeVersions } = await import('../src/build/variants')
 
-const mac: BuildVariant = { platform: 'ios', id: 'xcode-26.2-macos-26.1', xcode_version: '26.2', macos_version: '26.1', runners: 3, online: 2, default: true }
-const newMac: BuildVariant = { platform: 'ios', id: 'xcode-27.1-macos-27.0', xcode_version: '27.1', macos_version: '27.0', runners: 1, online: 1, default: false }
-const oldMac: BuildVariant = { platform: 'ios', id: 'xcode-26.2-macos-15.6', xcode_version: '26.2', macos_version: '15.6', runners: 1, online: 0, default: true }
+const mac: BuildVariant = { platform: 'ios', id: 'xcode-26.2', xcode_version: '26.2', runners: 3, online: 2, default: true }
+const newMac: BuildVariant = { platform: 'ios', id: 'xcode-27.1', xcode_version: '27.1', runners: 1, online: 1, default: false }
+const oldMac: BuildVariant = { platform: 'ios', id: 'xcode-26.2-old', xcode_version: '26.2', runners: 1, online: 0, default: true }
 
 const realFetch = globalThis.fetch
 function respondWith(body: unknown, status = 200) {
@@ -36,11 +36,11 @@ describe('build variants', () => {
     globalThis.fetch = realFetch
   })
 
-  it('formats a variant with its machine and availability', () => {
-    expect(formatBuildVariant(mac)).toBe('Xcode 26.2 · macOS 26.1 · 2/3 online · default')
-    expect(formatBuildVariant(newMac)).toBe('Xcode 27.1 · macOS 27.0 · 1/1 online')
-    expect(formatBuildVariant({ ...newMac, id: 'xcode-27.1-fast', macos_version: null, backend: 'fast' })).toBe('Xcode 27.1 · Fast builder · 1/1 online')
-    expect(formatBuildVariant(oldMac)).toBe('Xcode 26.2 · macOS 15.6 · offline · default')
+  it('formats a variant by its Xcode and availability, naming only the Fast builder', () => {
+    expect(formatBuildVariant(mac)).toBe('Xcode 26.2 · 2/3 online · default')
+    expect(formatBuildVariant(newMac)).toBe('Xcode 27.1 · 1/1 online')
+    expect(formatBuildVariant({ ...newMac, id: 'xcode-27.1-fast', backend: 'fast' })).toBe('Xcode 27.1 · Fast builder · 1/1 online')
+    expect(formatBuildVariant(oldMac)).toBe('Xcode 26.2 · offline · default')
   })
 
   it('groups variants by Xcode version, keeping the builder order', () => {

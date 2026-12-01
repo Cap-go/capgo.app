@@ -150,7 +150,7 @@ async function fetchAppleLookupMetadata(c: Context<MiddlewareKeyVariables>, stor
   return null
 }
 
-function extractMetaTag(html: string, name: string) {
+export function extractMetaTag(html: string, name: string) {
   const patterns = [
     new RegExp(`<meta[^>]+property=["']${name}["'][^>]+content=["']([^"']+)["']`, 'i'),
     new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+property=["']${name}["']`, 'i'),
@@ -167,7 +167,7 @@ function extractMetaTag(html: string, name: string) {
   return ''
 }
 
-function extractTitle(html: string) {
+export function extractTitle(html: string) {
   const titleMatch = /<title[^>]*>([^<]+)<\/title>/i.exec(html)
   return titleMatch?.[1] ? decodeHtml(titleMatch[1]) : ''
 }
@@ -181,7 +181,7 @@ function decodeHtml(value: string) {
     .replace(/&amp;/g, '&')
 }
 
-function normalizeStoreName(name: string, url: URL) {
+export function normalizeStoreName(name: string, url: URL) {
   const trimmed = name.trim()
   const host = url.hostname.toLowerCase()
 

@@ -2,7 +2,6 @@ import type { Context } from 'hono'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import type { Bindings } from './cloudflare.ts'
 import type { Database } from './supabase.types.ts'
-import { getRuntimeKey } from 'hono/adapter'
 import { cors } from 'hono/cors'
 import { createFactory } from 'hono/factory'
 import { HTTPException } from 'hono/http-exception'
@@ -192,13 +191,7 @@ function isPreviewHost(hostname: string) {
 }
 
 export function createHono(functionName: string, _version: string) {
-  let appGlobal
-  if (getRuntimeKey() === 'deno') {
-    appGlobal = new Hono<MiddlewareKeyVariables>().basePath(`/${functionName}`)
-  }
-  else {
-    appGlobal = new Hono<MiddlewareKeyVariables>()
-  }
+  const appGlobal = new Hono<MiddlewareKeyVariables>()
 
   appGlobal.use('*', (c, next): Promise<any> => {
     // ADD HEADER TO IDENTIFY WORKER SOURCE

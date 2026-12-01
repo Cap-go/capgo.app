@@ -1,7 +1,7 @@
 import type { BuiltSnippet } from './catalog.ts'
 import { createHash } from 'node:crypto'
-import { SNIPPET_ZONE_ID, validateSnippets } from './catalog.ts'
-import { includeCustomDomainRouting } from './custom-domains.ts'
+import { MAX_RULE_EXPRESSION_LENGTH, SNIPPET_ZONE_ID, validateSnippets } from './catalog.ts'
+import { reconcilePluginExpression } from './custom-domains.ts'
 
 type Fetcher = (url: string, init?: RequestInit) => Promise<Response>
 interface Rule { snippet_name: string, expression: string, enabled: boolean, description?: string }
@@ -55,11 +55,12 @@ export async function deploySnippets({ token, snippets, apply = false, fetcher =
     if (list.some(rule => typeof rule.snippet_name !== 'string' || typeof rule.expression !== 'string'
       || typeof rule.enabled !== 'boolean' || (rule.description != null && typeof rule.description !== 'string')))
       throw new Error('Invalid snippet rules response')
-    for (const { name } of snippets) {
-      if (!list.some(rule => rule.snippet_name === name))
+    // A catalog rule is created (disabled) for a new snippet; others must be provisioned.
+    for (const { name, rule } of snippets) {
+      if (!rule && !list.some(entry => entry.snippet_name === name))
         throw new Error(`Missing routing rule for ${name}; provision its rule before enabling CI deployment`)
     }
-    // Never log or commit the expressions: they may include customer domains.
+    // Customer hostname alternatives stay on the live rule and are never logged.
     return list.map(({ snippet_name, expression, enabled, description }) => ({
       snippet_name, expression, enabled, description: description ?? '',
     }))
@@ -76,7 +77,11 @@ export async function deploySnippets({ token, snippets, apply = false, fetcher =
     if (data.result.length < 25 || page >= (data.result_info?.total_pages ?? Infinity))
       break
   }
-  if (JSON.stringify([...liveNames].sort()) !== JSON.stringify(snippets.map(snippet => snippet.name).sort()))
+  // Only a catalog snippet with its own rule may be new: it is uploaded, then
+  // routed by a disabled rule, so enabling it stays an explicit decision.
+  const newNames = new Set(snippets.filter(snippet => !liveNames.includes(snippet.name)).map(snippet => snippet.name))
+  if (liveNames.some(name => !snippets.some(snippet => snippet.name === name))
+    || snippets.some(snippet => newNames.has(snippet.name) && !snippet.rule))
     throw new Error('Live snippet inventory differs from the catalog; reconcile it before deploying (no writes made)')
   const beforeRules = await rules()
   const desiredRules = beforeRules.map(rule => ({ ...rule }))
@@ -85,11 +90,11 @@ export async function deploySnippets({ token, snippets, apply = false, fetcher =
     const pluginRules = desiredRules.filter(rule => rule.snippet_name === 'plugin_load_balancer')
     if (pluginRules.length !== 1 || !pluginRules[0].enabled)
       throw new Error('Expected one enabled plugin_load_balancer rule before reconciling custom domains')
-    const plan = includeCustomDomainRouting(pluginRules[0].expression)
-    log(`Custom-domain routing expression: current=${pluginRules[0].expression.length} planned=${plan.expression.length} limit=4096`)
+    const plan = reconcilePluginExpression(pluginRules[0].expression)
+    log(`Plugin routing expression: current=${pluginRules[0].expression.length} planned=${plan.expression.length} limit=${MAX_RULE_EXPRESSION_LENGTH}`)
     pluginRules[0].expression = plan.expression
     routingChanged = plan.changed
-    log(`Custom-domain routing: ${routingChanged ? 'stable predicate missing' : 'stable predicate present'}`)
+    log(`Plugin routing: ${routingChanged ? 'owned expression will be set' : 'owned expression present'}`)
   }
   // A catalog rule sets the snippet's one live rule; `enabled` stays as it is live.
   let catalogRulesChanged = false
@@ -97,6 +102,13 @@ export async function deploySnippets({ token, snippets, apply = false, fetcher =
     if (!rule)
       continue
     const live = desiredRules.filter(entry => entry.snippet_name === name)
+    // Also after an earlier attempt uploaded the snippet but failed before its rule write.
+    if (live.length === 0) {
+      desiredRules.push({ snippet_name: name, expression: rule.expression, enabled: false, description: rule.name })
+      catalogRulesChanged = true
+      log(`${name}: disabled rule ${apply ? 'will be created' : 'would be created'} from the catalog`)
+      continue
+    }
     if (live.length !== 1)
       throw new Error(`Expected one routing rule for ${name} before setting it from the catalog`)
     if (live[0].description === rule.name && live[0].expression === rule.expression) {
@@ -109,7 +121,7 @@ export async function deploySnippets({ token, snippets, apply = false, fetcher =
     log(`${name}: rule ${apply ? 'will be set' : 'would be set'} from the catalog`)
   }
   // Read all modules before the first write, so inventory or format failures cannot partially deploy.
-  const current = await Promise.all(snippets.map(snippet => content(snippet.name)))
+  const current = await Promise.all(snippets.map(snippet => newNames.has(snippet.name) ? null : content(snippet.name)))
   for (const [index, { name, code }] of snippets.entries()) {
     if (current[index] === code) {
       log(`${name}: unchanged`)
@@ -133,8 +145,8 @@ export async function deploySnippets({ token, snippets, apply = false, fetcher =
     await json('/snippet_rules', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rules: desiredRules }) })
     if (JSON.stringify(await rules()) !== JSON.stringify(desiredRules))
       throw new Error('Snippet routing verification failed; inspect the live snippet rules')
-    log(`Routing rules verified${routingChanged ? '; custom-domain stable predicate added' : ''}${catalogRulesChanged ? '; catalog rules set' : ''}`)
+    log(`Routing rules verified${routingChanged ? '; owned expression set' : ''}${catalogRulesChanged ? '; catalog rules set' : ''}`)
   }
-  const changes = [routingChanged && 'stable custom-domain routing', catalogRulesChanged && 'catalog rules'].filter(Boolean).join(' and ')
+  const changes = [routingChanged && 'owned plugin routing', catalogRulesChanged && 'catalog rules'].filter(Boolean).join(' and ')
   log(`${apply ? 'Deployed' : 'Dry run checked'} ${snippets.length} snippets; ${changes ? `${apply ? 'set' : 'would set'} ${changes}` : 'routing rules unchanged'}`)
 }

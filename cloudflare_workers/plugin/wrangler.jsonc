@@ -23,6 +23,8 @@
         // without a deploy:
         //   bun run updates-edge-cache:set 1%
         "ENV_NAME": "capgo_plugin-eu-prod",
+        // File download bandwidth from these zones' HTTP analytics (docs/files-bandwidth.md).
+        "FILES_BANDWIDTH_ZONE_TAGS": "7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce",
         "PLUGIN_FILE_DOWNLOAD_BASE_URL": "https://plugin.eu.capgo.app/files/read/attachments/"
       },
       "observability": {
@@ -136,12 +138,6 @@
           "binding": "SNIPPET_EDGE_STATS_LOGS",
           "bucket_name": "capgo-snippet-edge-stats"
         },
-        // File download bandwidth from Logpush (filesBandwidthReplay.ts).
-        // Create it first: bun run files-bandwidth:setup
-        {
-          "binding": "FILES_BANDWIDTH_LOGS",
-          "bucket_name": "capgo-files-bandwidth-logs"
-        },
         {
           "binding": "PLUGIN_STATE_POINTERS",
           "bucket_name": "capgo-plugin-state-pointers-prod-20261114-recovery"
@@ -152,10 +148,6 @@
           {
             "binding": "SNIPPET_EDGE_STATS_REPLAY",
             "queue": "capgo-snippet-edge-stats-replay"
-          },
-          {
-            "binding": "FILES_BANDWIDTH_REPLAY",
-            "queue": "capgo-files-bandwidth-replay"
           }
         ],
         // queue() relays every message through a service binding, and one
@@ -175,22 +167,6 @@
             "max_batch_timeout": 1,
             "max_retries": 2,
             "dead_letter_queue": "capgo-snippet-edge-stats-dlq"
-          },
-          {
-            // Logpush files (<= 10k lines each): aggregated in the queue invocation, no relay.
-            "queue": "capgo-files-bandwidth-files",
-            "max_batch_size": 5,
-            "max_batch_timeout": 5,
-            "max_retries": 3,
-            "dead_letter_queue": "capgo-files-bandwidth-dlq"
-          },
-          {
-            // One chunk (<= 200 data points) per invocation: Analytics Engine takes 250.
-            "queue": "capgo-files-bandwidth-replay",
-            "max_batch_size": 1,
-            "max_batch_timeout": 1,
-            "max_retries": 3,
-            "dead_letter_queue": "capgo-files-bandwidth-dlq"
           }
         ]
       },
@@ -237,6 +213,8 @@
       "name": "capgo_plugin-me-prod",
       "vars": {
         "ENV_NAME": "capgo_plugin-me-prod",
+        // File download bandwidth from these zones' HTTP analytics (docs/files-bandwidth.md).
+        "FILES_BANDWIDTH_ZONE_TAGS": "7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce",
         "PLUGIN_FILE_DOWNLOAD_BASE_URL": "https://plugin.eu.capgo.app/files/read/attachments/"
       },
       "observability": {
@@ -336,6 +314,8 @@
       "name": "capgo_plugin-hk-prod",
       "vars": {
         "ENV_NAME": "capgo_plugin-hk-prod",
+        // File download bandwidth from these zones' HTTP analytics (docs/files-bandwidth.md).
+        "FILES_BANDWIDTH_ZONE_TAGS": "7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce",
         "PLUGIN_FILE_DOWNLOAD_BASE_URL": "https://plugin.eu.capgo.app/files/read/attachments/"
       },
       "observability": {
@@ -435,6 +415,8 @@
       "name": "capgo_plugin-jp-prod",
       "vars": {
         "ENV_NAME": "capgo_plugin-jp-prod",
+        // File download bandwidth from these zones' HTTP analytics (docs/files-bandwidth.md).
+        "FILES_BANDWIDTH_ZONE_TAGS": "7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce",
         "PLUGIN_FILE_DOWNLOAD_BASE_URL": "https://plugin.eu.capgo.app/files/read/attachments/"
       },
       "observability": {
@@ -534,6 +516,8 @@
       "name": "capgo_plugin-as-prod",
       "vars": {
         "ENV_NAME": "capgo_plugin-as-prod",
+        // File download bandwidth from these zones' HTTP analytics (docs/files-bandwidth.md).
+        "FILES_BANDWIDTH_ZONE_TAGS": "7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce",
         "PLUGIN_FILE_DOWNLOAD_BASE_URL": "https://plugin.eu.capgo.app/files/read/attachments/"
       },
       "observability": {
@@ -633,6 +617,8 @@
       "name": "capgo_plugin-na-prod",
       "vars": {
         "ENV_NAME": "capgo_plugin-na-prod",
+        // File download bandwidth from these zones' HTTP analytics (docs/files-bandwidth.md).
+        "FILES_BANDWIDTH_ZONE_TAGS": "7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce",
         "PLUGIN_FILE_DOWNLOAD_BASE_URL": "https://plugin.eu.capgo.app/files/read/attachments/"
       },
       "observability": {
@@ -732,6 +718,8 @@
       "name": "capgo_plugin-af-prod",
       "vars": {
         "ENV_NAME": "capgo_plugin-af-prod",
+        // File download bandwidth from these zones' HTTP analytics (docs/files-bandwidth.md).
+        "FILES_BANDWIDTH_ZONE_TAGS": "7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce",
         "PLUGIN_FILE_DOWNLOAD_BASE_URL": "https://plugin.eu.capgo.app/files/read/attachments/"
       },
       "placement": {
@@ -831,6 +819,8 @@
       "name": "capgo_plugin-oc-prod",
       "vars": {
         "ENV_NAME": "capgo_plugin-oc-prod",
+        // File download bandwidth from these zones' HTTP analytics (docs/files-bandwidth.md).
+        "FILES_BANDWIDTH_ZONE_TAGS": "7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce",
         "PLUGIN_FILE_DOWNLOAD_BASE_URL": "https://plugin.eu.capgo.app/files/read/attachments/"
       },
       "observability": {
@@ -930,6 +920,8 @@
       "name": "capgo_plugin-sa-prod",
       "vars": {
         "ENV_NAME": "capgo_plugin-sa-prod",
+        // File download bandwidth from these zones' HTTP analytics (docs/files-bandwidth.md).
+        "FILES_BANDWIDTH_ZONE_TAGS": "7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce",
         "PLUGIN_FILE_DOWNLOAD_BASE_URL": "https://plugin.eu.capgo.app/files/read/attachments/"
       },
       "observability": {

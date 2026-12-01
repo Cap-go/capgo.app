@@ -20,6 +20,9 @@ export const optionsUploadSchema = optionsBaseSchema.extend({
   key: z.boolean().optional(),
   keyV2: z.string().optional(),
   keyDataV2: z.string().optional(),
+  // Load the OTA private key from the Capgo key vault (decrypted locally with the vault secret).
+  keyVault: z.boolean().optional(),
+  vaultSecretFile: z.string().optional(),
   ivSessionKey: z.string().optional(),
   s3Region: z.string().optional(),
   s3Apikey: z.string().optional(),
@@ -160,6 +163,9 @@ export const bundleZipOptionsSchema = optionsBaseSchema.extend({
   // `true` (bare --key-v2) or a private key path, same as `bundle upload --key-v2`.
   keyV2: z.union([z.string(), z.boolean()]).optional(),
   keyDataV2: z.string().optional(),
+  // Load the OTA private key from the Capgo key vault (decrypted locally with the vault secret).
+  keyVault: z.boolean().optional(),
+  vaultSecretFile: z.string().optional(),
   // false when --no-key is passed
   key: z.boolean().optional(),
   packageJson: z.string().optional(),

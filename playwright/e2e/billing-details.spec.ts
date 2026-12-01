@@ -8,9 +8,9 @@ test.describe('Billing details, tax IDs and applied discounts', () => {
     await expect(page.locator('[data-test="billing-currency"]')).toContainText('EUR')
     await expect(page.locator('[data-test="settings-navigation"] [data-test="settings-switch-section"]')).toHaveCount(1)
     if (process.env.CAPGO_PR_SCREENSHOTS) {
-      mkdirSync('docs/pr-screenshots/billing-currency', { recursive: true })
+      mkdirSync('.context/pr-screenshots/billing-currency', { recursive: true })
       await page.emulateMedia({ colorScheme: 'dark' })
-      await page.screenshot({ animations: 'disabled', path: 'docs/pr-screenshots/billing-currency/billing-dark.png' })
+      await page.screenshot({ animations: 'disabled', path: '.context/pr-screenshots/billing-currency/billing-dark.png' })
     }
     await page.locator('[data-test="billing-edit-details"]').click()
     const dialog = page.getByRole('dialog')
@@ -21,7 +21,7 @@ test.describe('Billing details, tax IDs and applied discounts', () => {
     await dialog.getByLabel('Address line 1', { exact: true }).fill('456 Example Avenue')
     await dialog.getByRole('combobox', { name: 'Country', exact: true }).selectOption('FR')
     if (process.env.CAPGO_PR_SCREENSHOTS)
-      await page.screenshot({ animations: 'disabled', path: 'docs/pr-screenshots/billing-currency/address-editor.png' })
+      await page.screenshot({ animations: 'disabled', path: '.context/pr-screenshots/billing-currency/address-editor.png' })
     await dialog.getByRole('button', { name: 'Save billing details', exact: true }).click()
     await expect(dialog).toBeHidden()
     await expect(page.locator('[data-test="billing-profile-details"]')).toContainText('Updated Example Company')

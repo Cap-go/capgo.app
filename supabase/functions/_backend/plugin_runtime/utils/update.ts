@@ -21,7 +21,7 @@ import { BRES, simpleError200 } from './hono.ts'
 import { cloudlog } from './logging.ts'
 import { sendNotifOrgCached } from './notifications.ts'
 import { sendNotifToOrgMembersCached } from './org_email_notifications.ts'
-import { closeClient, createLazyPgClient, getAppBlockProviderInfraRequestsPostgres, getAppOwnerPostgres, getDatabaseURL, getDrizzleClient, getReadReplicaBinding, getLazyPgQueryCount, getPgClient, refreshReplicationLag, requestInfosChannelDevicePostgres, requestInfosChannelPostgres, requestInfosPostgres, requestManifestEntriesPostgres, setReplicationLagHeader, withReadOnlyPgTransientRetry } from './pg.ts'
+import { closeClient, createLazyPgClient, getAppBlockProviderInfraRequestsPostgres, getAppOwnerPostgres, getDatabaseURL, getDrizzleClient, getReadReplicaBinding, getLazyPgQueryCount, getOverriddenDeviceIdsPg, getPgClient, refreshReplicationLag, requestInfosChannelDevicePostgres, requestInfosChannelPostgres, requestInfosPostgres, requestManifestEntriesPostgres, setReplicationLagHeader, withReadOnlyPgTransientRetry } from './pg.ts'
 import { usesCurrentEncryptionKeyIdFormat } from './plugin_compatibility.ts'
 import { makeDevice } from './plugin_parser.ts'
 import { createStatsBandwidth, createStatsMau, createStatsVersion, onPremStats, sendStatsAndDevice } from './plugin_stats.ts'
@@ -33,13 +33,14 @@ import { onPremiseAppResponse } from './rateLimitInfo.ts'
 import { hasServingRegionExclusions } from './servingRegions.ts'
 import { servingRegionReaderEpoch } from './servingRegionRollout.js'
 import { s3 } from './s3.ts'
-import { getSnippetEdgeAnswerBps, getSnippetEdgeReplay, setSnippetUpdatesFill } from './snippetEdgeAnswer.ts'
+import { getSnippetEdgeAnswerBps, getSnippetEdgeReplay, setSnippetBuiltinFill, setSnippetUpdatesFill, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES } from './snippetEdgeAnswer.ts'
 import { shouldQueuePluginNotifications } from './supabase_write_guard.ts'
 import { getUpdateResponseKind, resToVersion, updateResponseSupportsManifest } from './update_response.ts'
 import { isUpdateEnumerationLimited, recordUpdateEnumerationMiss, updateEnumerationLimitedResponse } from './updateOracleGuard.ts'
 import { canServeUpToDateFromCache, getUpdateReadCache, setUpdateReadCache } from './updateReadCache.ts'
 import { getCachedDefaultChannel, planValidUntilMs, shouldUseUpdatesEdgeCache } from './updatesEdgeCache.ts'
 import { backgroundTask, BROTLI_MIN_UPDATER_VERSION_V7, fixSemver, isDeprecatedPluginVersion, isInternalVersionName, isVersionDeleted } from './utils.ts'
+import { usesZoneBandwidth } from './zoneBandwidthConfig.ts'
 
 export { getUpdateResponseKind, resToVersion, type UpdateResponseKind } from './update_response.ts'
 
@@ -106,7 +107,8 @@ export async function recordUpdatesVersionGetStatsOnce(
   await Promise.all(tasks)
 }
 
-const PLAN_LIMIT: Array<'mau' | 'bandwidth' | 'storage'> = ['mau', 'bandwidth']
+// Bandwidth is unlimited on every plan, so only MAU limits /updates.
+const PLAN_LIMIT: Array<'mau' | 'storage'> = ['mau']
 // Bound speculative channel prefetch wait so a hung second Hyperdrive client
 // cannot stall /updates after owner is already ready.
 const CHANNEL_PREFETCH_WAIT_MS = 50
@@ -686,6 +688,36 @@ export async function updateWithPG(
         planValidUntil: planValidUntilMs(appOwner),
       }
     : null
+  // Snippet fills only (never the read cache): the same answer holds for every
+  // device of this (app, platform, defaultChannel) but the app's few overridden
+  // ones, which the fill lists (snippetEdgeAnswer.ts, v6).
+  const edgeFillPayload = readCachePayload ?? (
+    !channelOverride
+    && !channelSelfOverride
+    && !shouldUseRolloutPath
+    && appOwner.plan_valid
+    && channelDeviceCount > 0
+    && channelDeviceCount <= SNIPPET_EDGE_MAX_EXCLUDED_DEVICES
+    && version?.name
+    && (isInternalVersionName(version.name) || !isVersionDeleted(version))
+  )
+    ? {
+        ownerOrg: appOwner.owner_org,
+        allowDeviceCustomId: Boolean(appOwner.allow_device_custom_id),
+        versionName: version.name,
+        keyId: version.key_id ?? null,
+        planValidUntil: planValidUntilMs(appOwner),
+      }
+    : null
+  // undefined: no override in the app; null: they cannot be listed, or snippet
+  // answers are off (no fill either way, so no read).
+  const edgeFillExclusions = () => {
+    if (readCachePayload)
+      return Promise.resolve(undefined)
+    if (getSnippetEdgeAnswerBps(c) <= 0)
+      return Promise.resolve(null)
+    return getOverriddenDeviceIdsPg(c, app_id, drizzleClient, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES)
+  }
   if (readCachePayload) {
     void setUpdateReadCache(c, {
       appId: app_id,
@@ -711,11 +743,15 @@ export async function updateWithPG(
     await sendStatsAndDevice(c, device, [{ action: 'noNew', versionName: version.name }])
     // Same contract as the read cache: the answer holds for every device of
     // this (app, platform, defaultChannel) already on this bundle.
-    if (readCachePayload) {
-      await setSnippetUpdatesFill(c, app_id, readCachePayload, {
-        blockProviderInfraRequests: Boolean(appOwner.block_provider_infra_requests),
-        legacyChannelSelfStore: hasChannelSelfStoreBinding(c),
-      })
+    if (edgeFillPayload) {
+      const excludedDevices = await edgeFillExclusions()
+      if (excludedDevices !== null) {
+        await setSnippetUpdatesFill(c, app_id, edgeFillPayload, {
+          blockProviderInfraRequests: Boolean(appOwner.block_provider_infra_requests),
+          legacyChannelSelfStore: hasChannelSelfStoreBinding(c),
+          excludedDevices,
+        })
+      }
     }
     return updateError200(c, 'no_new_version_available', 'No new version available')
   }
@@ -893,6 +929,23 @@ export async function updateWithPG(
     // compare version_name === "builtin" here. Store binary => names match build;
     // OTA bundle => version_name is the live bundle and differs from version_build.
     if (version_name === version_build) {
+      // Same contract as the up-to-date fill: the answer holds for every device
+      // of this (app, platform, defaultChannel) on its store binary that the
+      // channel switches checked above let through.
+      const excludedDevices = edgeFillPayload && channelData ? await edgeFillExclusions() : null
+      if (edgeFillPayload && channelData && excludedDevices !== null) {
+        await setSnippetBuiltinFill(c, app_id, edgeFillPayload, {
+          blockProviderInfraRequests: Boolean(appOwner.block_provider_infra_requests),
+          legacyChannelSelfStore: hasChannelSelfStoreBinding(c),
+          excludedDevices,
+          rule: {
+            prod: Boolean(channelData.channels.allow_prod),
+            dev: Boolean(channelData.channels.allow_dev),
+            device: Boolean(channelData.channels.allow_device),
+            emulator: Boolean(channelData.channels.allow_emulator),
+          },
+        })
+      }
       return updateError200(c, 'already_on_builtin', 'Already on builtin')
     }
     // Kill-switch: tell plugin to reset to the store binary (no error/kind).
@@ -934,7 +987,8 @@ export async function updateWithPG(
     if (url) {
       // only count the size of the bundle if it's not external and zip for now
       signedURL = url
-      if (getRuntimeKey() !== 'workerd') {
+      // Zone analytics count downloads on the hosted deployment (zoneBandwidthConfig.ts).
+      if (getRuntimeKey() !== 'workerd' && !usesZoneBandwidth(c)) {
         await backgroundTask(c, async () => {
           const size = await s3.getSize(c, version.r2_path)
           await createStatsBandwidth(c, device_id, app_id, size ?? 0)
@@ -1034,9 +1088,9 @@ async function upToDateFromReadCache(c: Context, body: AppInfos, appStatus: Awai
 }
 
 /**
- * Stats of an up-to-date answer the Cloudflare Snippet served without a
- * worker (snippetEdgeAnswer.ts), replayed from Logpush. Writes what
- * upToDateFromReadCache writes for the same answer; the decision itself was
+ * Stats of an up-to-date or `already_on_builtin` answer the Cloudflare
+ * Snippet served without a worker (snippetEdgeAnswer.ts), replayed from
+ * Logpush. Writes what the worker writes for the same answer; the decision itself was
  * made by the snippet and is not recomputed. The owner comes from the owner
  * cache, not from the snippet header (the device can read that header).
  */
@@ -1055,9 +1109,16 @@ export async function recordSnippetUpToDate(c: Context, body: AppInfos, answer: 
         throw new Error('snippet edge replay owner lookup failed')
       return c.json(BRES)
     }
+    // The app's collection opt-outs, as the worker applies them to a live answer.
+    const deviceDataCollection = parseDeviceDataCollection(owner.value.device_data_collection)
+    c.set('deviceDataCollection', deviceDataCollection)
+    await backgroundTask(c, createStatsMau(c, body.device_id, body.app_id, owner.value.owner_org, mauPlatformForCollection(body.platform, deviceDataCollection), mauVersionBuildForCollection(body.version_build, deviceDataCollection)))
+    // `already_on_builtin` (v5 fill: the channel serves `builtin`, never an
+    // up-to-date bundle name) writes the MAU only, like updateWithPG.
+    if (answer.versionName === 'builtin')
+      return c.json(BRES)
     const device = makeDevice(body, owner.value.allow_device_custom_id)
-    await backgroundTask(c, createStatsMau(c, body.device_id, body.app_id, owner.value.owner_org, body.platform, body.version_build))
-    await sendStatsAndDevice(c, device, [{ action: 'noNew', versionName: answer.versionName }])
+    await sendStatsAndDevice(c, device, [{ action: 'noNew', versionName: answer.versionName }], false, deviceDataCollection)
     return c.json(BRES)
   }
   finally {

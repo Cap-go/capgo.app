@@ -92,7 +92,13 @@ CLI identity path (`get_user_id(text)` with a valid API key must keep working).
 
 ### Testing
 
-#### Supabase Edge Functions (Default)
+#### Backend tests (local Cloudflare Workers)
+
+Capgo has no Supabase Edge Functions anymore: the API, plugin and files
+endpoints run only as Cloudflare Workers, locally under wrangler exactly like
+prod. Integration tests need `bun run supabase:start` (database, auth,
+storage) **and** `bun run backend:workers` (or `bun backend`, which starts
+both).
 
 - `bun test:all` - Run all backend tests
 - `bun test:unit` - Run unit tests only (`tests/*.unit.test.ts`, no Supabase or
@@ -101,11 +107,11 @@ CLI identity path (`get_user_id(text)` with a valid API key must keep working).
   `tests/tinbase-db-tests.txt` against a throwaway Tinbase instance (no Docker;
   boots in ~5s). Add a test file to that list only if it uses just the test
   data client (`createClient` from `tests/sql-data-client.ts`, which finds
-  Tinbase's private Postgres socket) and auth — no edge functions, Cloudflare
-  workers, or `executeSQL`/`getPostgresClient`
+  Tinbase's private Postgres socket) and auth — no Cloudflare workers or
+  `executeSQL`/`getPostgresClient`
 - `bun test:backend:integration` - Run backend tests excluding unit and CLI
-  tests (requires running Supabase; this is what CI shards across runners; CLI
-  integration tests run via `bun test:cli`)
+  tests (requires running Supabase and Workers; CLI integration tests run via
+  `bun test:cli`)
 - `bun test:backend` - Run backend tests excluding CLI tests
 - `bun test:cli` - Run CLI-specific tests (workspace CLI plus
   `tests/cli-compat.test.ts`, which pins `@capgo/cli` to `MIN_CLI_VERSION`)
@@ -115,15 +121,26 @@ CLI identity path (`get_user_id(text)` with a valid API key must keep working).
 - `bun test:all:local` - Legacy alias for `bun test:all`
 - `bun test:cli:local` - Legacy alias for `bun test:cli`
 
-#### Cloudflare Workers Testing
+#### Cloudflare Workers test configs (what CI runs)
 
-- `bun test:cloudflare:all` - Run all tests against Cloudflare Workers
-- `bun test:cloudflare:backend` - Run backend tests against Cloudflare Workers
+- `bun test:cloudflare:all` - Run all tests with the CI worker config
+- `bun test:cloudflare:backend` - Run backend tests with the CI worker config
+  (`vitest.config.cloudflare.ts`, which leaves out the plugin suites and the
+  files in `tests/backend-isolated-tests.txt`; CI runs those in their own jobs)
+- `bun test:cloudflare:plugin` - Plugin suites, serially
 - `bun test:cloudflare:updates` - Run update tests against Cloudflare Workers
-- `./scripts/start-cloudflare-workers.sh` - Start local Cloudflare Workers for
-  testing. It also runs `scripts/local-queue-dispatcher.ts` (skip it with
+- `./scripts/start-cloudflare-workers.sh` (`bun run backend:workers`) - Start
+  the local API (8787), plugin (8788) and files (8789) workers, plus an
+  S3-compatible front (8790, `scripts/local-s3-r2.ts`) for the files worker's
+  R2 bucket: the workers' `S3_*` settings point at it, so presigned uploads,
+  size lookups and the `ATTACHMENT_BUCKET` binding share one bucket like prod.
+  Tests read stored objects through `tests/local-s3.ts`. It also runs
+  `scripts/local-queue-dispatcher.ts` (skip it with
   `LOCAL_QUEUE_DISPATCHER=false`), which starts the local `QueueDispatcher`:
-  without it nothing drains the queue wakeup outbox
+  without it nothing drains the queue wakeup outbox. Old Supabase-style paths
+  (`/functions/v1/<name>/...`) on the API port are mapped to the right worker
+  by `scripts/local-cloudflare-router.ts`, the same mapping prod applies on
+  `sb.capgo.app` (`supabase/functions/_backend/utils/functions_v1_compat.ts`)
 
 Note: Prefer Tinbase (`bun test:db` / `tests/tinbase-db-tests.txt`) for
 data/auth-only coverage so Docker/Cloudflare shards stay small and can
@@ -174,9 +191,11 @@ and the test suite has to keep running once it is gone.
 - `bun run supabase:start` - Start local Supabase instance (worktree-isolated)
 - `bun run supabase:cleanup` - Stop local Supabase and delete this worktree's Supabase volumes
 - `bun run supabase:db:reset` - Reset and seed local database
-- `bun backend` - Start the local backend: Supabase (`supabase:start`), the edge
-  functions (`functions serve`) and the Cloudflare Workers, with queue wakeups
-  going through the local `QueueDispatcher` like prod (Ctrl+C stops all of it)
+- `bun backend` - Start the local backend: Supabase (`supabase:start`) and the
+  Cloudflare Workers under wrangler, with queue wakeups going through the local
+  `QueueDispatcher` like prod (Ctrl+C stops all of it). There is no
+  `functions serve` anymore (`edge_runtime` is disabled in
+  `supabase/config.toml`)
 - `bun reset` - Reset Supabase database
 
 ### Local Postgres without the Supabase stack
@@ -190,7 +209,7 @@ For work that only needs the database (SQL tests, checking that a migration appl
 - `bun run db:url` - Print the connection URL
 - `bun run db:down` - Stop it and delete its data (`db:down && db:up && db:provision` gives a fresh database)
 
-It is a separate database from `supabase start`'s, with no GoTrue, Storage, PostgREST or edge functions, so the app and the other vitest integration suites still need `bun run supabase:start`. `supabase/bootstrap.sql` adds only the `auth`/`storage` objects GoTrue and storage-api would create; if a new migration or seed needs another one, add it there.
+It is a separate database from `supabase start`'s, with no GoTrue, Storage, PostgREST or workers, so the app and the other vitest integration suites still need `bun run supabase:start`. `supabase/bootstrap.sql` adds only the `auth`/`storage` objects GoTrue and storage-api would create; if a new migration or seed needs another one, add it there.
 
 ## Architecture Overview
 
@@ -205,11 +224,16 @@ It is a separate database from `supabase start`'s, with no GoTrue, Storage, Post
 
 ### Backend Architecture
 
-- **Database**: PostgreSQL via Supabase
-- **Edge Functions**: Supabase Edge Functions (Deno runtime)
-- **API Deployment**: Multi-platform deployment:
-  - Cloudflare Workers (primary, handles 99% of traffic)
-  - Supabase Functions (internal tasks, CRON jobs)
+- **Database**: PostgreSQL via Supabase (database, auth, storage only)
+- **API**: Cloudflare Workers only (`cloudflare_workers/api`, `plugin`,
+  `files`), in prod, preprod, alpha, self-host, local dev and CI. Queue
+  consumers, triggers and CRON handlers run in the API worker; the database
+  wakes them through `public.http_dispatch_outbox` and the `QueueDispatcher`.
+- **No Supabase Edge Functions**: never add an entrypoint under
+  `supabase/functions/<name>/` or a `supabase functions deploy` step. Legacy
+  callers of `<supabase url>/functions/v1/...` are proxied to the workers (prod:
+  the `legacy_cli_manifest_warning` snippet on `sb.capgo.app`; local: the
+  router). See `docs/migrate-from-supabase-edge-functions.md`.
 
 ### Key Backend Components
 
@@ -295,11 +319,18 @@ backfill code, design for this scale:
   `public.http_dispatch_outbox`. The `QueueDispatcher` Durable Object
   (`cloudflare_workers/api/queue_dispatcher.ts`) claims it every second via
   `POST /triggers/http_dispatch/claim` and sends the calls, so every install
-  (prod, self-host, local, CI) needs the API worker. The pg_net extension was
-  dropped in `20261125134644_drop_pg_net`; do not add it back. Locally and in
-  CI, `scripts/start-cloudflare-workers.sh` starts the dispatcher and points
-  `db_url` at the host Supabase URL. The dispatcher only sends to origins in
-  `SUPABASE_URL` / `HTTP_DISPATCH_ALLOWED_ORIGINS`.
+  (prod, self-host, local, CI) needs the API worker. pg_net was dropped in
+  `20261125134644_drop_pg_net` and restored (unused by default, as a rollback
+  path) in `20261130151526_restore_pg_net`. Locally and in
+  CI, `scripts/start-cloudflare-workers.sh` starts the dispatcher. Every
+  install routes `'*'` to the outbox by default
+  (`20261201025633_route_queue_wakeups_to_api_worker`). Wakeup URLs keep the
+  old `get_db_url() || '/functions/v1/triggers/...'` shape; the dispatcher
+  rewrites any `/functions/v1/` path to its own `API_SELF` binding
+  (`/triggers/...`), whatever host `db_url` names, so the API secret never
+  leaves the worker. Other URLs are only sent to origins in `SUPABASE_URL` /
+  `HTTP_DISPATCH_ALLOWED_ORIGINS`. The queue consumer, running in the API
+  worker, calls the per-message handlers through `API_SELF` too.
 - Do not assume a `202` HTTP response means queue work finished. If the handler
   uses background work, prove the work can finish inside the runtime limits and
   that successful queue messages are deleted before visibility timeout expires.
@@ -332,22 +363,20 @@ backfill code, design for this scale:
 
 **Retries must never exceed 5 for any queue or queue-backed delivery path.**
 
-| Layer                                  | Cap               | Source of truth                                                    |
-| -------------------------------------- | ----------------- | ------------------------------------------------------------------ |
-| pgmq consumer `read_ct`                | **5**             | `MAX_QUEUE_READS` in `queue_consumer.ts`                           |
-| Discord / skip-archive budget          | **5**             | `getQueueMaxReads()` → always `MAX_QUEUE_READS`                    |
-| `/queue_health` stuck threshold        | **5**             | `STUCK_READ_CT_THRESHOLD`                                          |
-| `cleanup_queue_messages` poison delete | **`read_ct > 5`** | SQL cleanup cron                                                   |
-| Webhook delivery attempts              | **5**             | `WEBHOOK_MAX_ATTEMPTS` + `webhook_deliveries.max_attempts` default |
+| Layer | Cap | Source of truth |
+| --- | --- | --- |
+| pgmq consumer `read_ct` | **5** | `MAX_QUEUE_READS` in `queue_consumer.ts` |
+| Discord / skip-archive budget | **5** | `getQueueMaxReads()` → always `MAX_QUEUE_READS` |
+| `/queue_health` stuck threshold | **5** | `STUCK_READ_CT_THRESHOLD` |
+| `cleanup_queue_messages` poison delete | **`read_ct > 5`** | SQL cleanup cron |
+| Webhook delivery attempts | **5** | `WEBHOOK_MAX_ATTEMPTS` + `webhook_deliveries.max_attempts` default |
 
 Do **not**:
-
 - Add `VERSION_QUEUE_MAX_READS` (or any other per-queue) above 5
 - Lengthen webhook retry ladders past a few hours / past 5 attempts
 - Treat incomplete multi-pass work as “just raise retries”
 
 Do:
-
 - Size `cron_tasks.batch_size` / intervals so visible backlog drains
 - Re-enqueue unfinished work via sweepers (e.g. deleted-manifest cleanup)
 - Keep `/queue_health` green: no visible `read_ct=0` stale msgs, no `read_ct > 5`
@@ -430,16 +459,15 @@ Capgo relies on two layered caches for plugin endpoints (`/updates`, `/stats`, `
 (treat as not deleted) so transient DB blips do not 404 live bundles that still exist in R2
 or edge cache. Still return deleted when the DB row is deleted or a deleted marker is set.
 
-### File download bandwidth (Logpush)
+### File download bandwidth (zone analytics)
 
-The Workers cache answers ~99% of `/files/read` requests before the files handler runs, so
-the handler cannot count download bandwidth. The zone's Logpush job counts it instead
-(`plugin_runtime/utils/filesBandwidthReplay.ts`, replayed by the EU plugin worker queues), split
-from the handler by one instant, `FILES_BANDWIDTH_LOGPUSH_FROM`, set to the same value on both
-workers: the handler counts before it, the replay at or after it. Roll back with
-`FILES_BANDWIDTH_LOGPUSH_UNTIL`, never by moving or removing FROM (queued files would drop
-downloads only the replay counted). Never count a download in both places. Setup, cutover and
-rollback: [docs/files-bandwidth-logpush.md](docs/files-bandwidth-logpush.md).
+Bandwidth is display only (unlimited). On the hosted deployment
+(`FILES_BANDWIDTH_ZONE_TAGS` set on the prod workers) nothing counts it per
+request: the hourly `cron_bandwidth_zone` trigger reads each app's daily bytes
+from the zones' HTTP analytics and writes `daily_bandwidth`. Never add
+per-request bandwidth work on the files or plugin path. Self-hosted keeps
+`createStatsBandwidth` + `cron_stat_app`. Token, backfill and accuracy:
+[docs/files-bandwidth.md](docs/files-bandwidth.md).
 
 ### Key Frontend Directories
 
@@ -1004,28 +1032,18 @@ do not wait for the scanner to catch it later.
 Every form control must have **one** of these associations before shipping:
 
 1. **Visible label + `for`/`id`** — when label text is shown next to the field:
-
    ```vue
-   <label for="field-id" class="label">
-   ...
-   </label>
-
+   <label for="field-id" class="label">...</label>
    <input id="field-id" ...>
    ```
-
 2. **Wrapping `<label>`** — for radios, checkboxes, and toggle rows where the
    label already wraps the control.
 3. **`sr-only` label + matching `id`** — for search/icon-only fields that only
    show a placeholder:
-
    ```vue
-   <label for="search-id" class="sr-only">
-   {{ t('search') }}
-   </label>
-
+   <label for="search-id" class="sr-only">{{ t('search') }}</label>
    <input id="search-id" :aria-label="t('search')" ...>
    ```
-
 4. **`aria-label`** — acceptable alongside (1) or (3); required when the only
    cue is placeholder text.
 
@@ -1034,6 +1052,7 @@ expose accessible names by default. Follow `SearchInput.vue` and `RoleSelect.vue
 
 Also applies to dialog/Teleport content, admin filters, and hidden utility inputs
 (e.g. file pickers): they still need `aria-label` or an associated label.
+
 
 ## Console Data Access
 
@@ -1114,20 +1133,39 @@ it returns is serialized twice. Keep each one bounded and cheap:
 
 ### PR screenshot files (HARD RULE)
 
-Commit every pull-request screenshot and demo video in this directory only:
+Never commit pull-request screenshots or demo videos to this repository. Store
+them in [Cap-go/pr-screenshots](https://github.com/Cap-go/pr-screenshots), in the
+folder named after the pull request that shows them:
 
-`docs/pr-screenshots/<feature-slug>/<file>`
+`capgo.app/<pr-number>/<file>`
 
-Example file: `docs/pr-screenshots/billing-currency/checkout-limit.png`
+Example file: `capgo.app/4213/cancel-founder-after.png` belongs to
+[#4213](https://github.com/Cap-go/capgo.app/pull/4213). The folder name is how
+you find the pull request that uses a file.
 
-In the pull request description, embed that file with the commit SHA that added it:
+1. Open the pull request first (a draft is fine) so it has a number.
+2. Capture files locally in `.context/pr-screenshots/` (gitignored). The
+   Playwright screenshot specs write there when `CAPGO_PR_SCREENSHOTS=1`.
+3. Upload them in one commit:
 
-`https://raw.githubusercontent.com/Cap-go/capgo.app/<commit-sha>/docs/pr-screenshots/<feature-slug>/<file>`
+   ```sh
+   bun scripts/upload-pr-screenshots.ts <pr-number> .context/pr-screenshots/before.png .context/pr-screenshots/after.png
+   ```
+
+4. Paste the Markdown the script prints into the pull request description. It
+   embeds each file by the upload commit SHA:
+
+   `https://raw.githubusercontent.com/Cap-go/pr-screenshots/<commit-sha>/capgo.app/<pr-number>/<file>`
 
 Use the commit SHA, not `main`. A SHA link keeps loading after later moves.
+Cap-go/pr-screenshots is public: use fictional data only, and never delete or
+overwrite a file a pull request embeds. Files that used to live in
+`docs/pr-screenshots/` are listed with their pull requests in
+[`capgo.app/INDEX.md`](https://github.com/Cap-go/pr-screenshots/blob/main/capgo.app/INDEX.md).
 
-Do not create another screenshot directory. These paths are forbidden:
+Do not create a screenshot directory in this repository. These paths are forbidden:
 
+- `docs/pr-screenshots/`
 - `pr-assets/`
 - `docs/pr-assets/`
 - `docs/screenshots/`
@@ -1139,7 +1177,20 @@ Do not create another screenshot directory. These paths are forbidden:
 - `assets/pr-previews/`
 - `artifacts/pr/`
 
-App Store captures stay in `fastlane/screenshots/`. Local visual-diff captures stay in `.context/visual-diff/` and are not committed.
+App Store and Google Play images live in [Cap-go/capgo-store-assets](https://github.com/Cap-go/capgo-store-assets),
+linked as the git submodule `fastlane/store-assets` (not downloaded by a normal clone).
+Fetch it with `git submodule update --init --depth 1 fastlane/store-assets`, commit
+image changes in that repository, then commit the new submodule pointer here.
+Local visual-diff captures stay in `.context/visual-diff/` and are not committed.
+
+The `Repository weight` check fails when a pull request adds a file under a forbidden
+screenshot path above, a media or archive file over 1 MiB anywhere, or a PNG.
+Use WebP or SVG for images. PNG is only allowed where a platform requires it:
+`android/`, `ios/`, `public/favicon*.png`, `public/pwa-*.png`, the
+`@capacitor/assets` sources (`assets/icon-*.png`, `assets/splash*.png`),
+`assets/plugin/` and `public/invoice/`. Marketing images (README banner, social
+card, Stripe plan images) live in `fastlane/store-assets/marketing/`. Every file
+merged into `main` stays in every clone forever.
 
 ### Visual diff for UI changes
 
@@ -1288,7 +1339,7 @@ A severe bug, a regression, or angry users while production is still up is not t
 
 #### 2. Mark **Ready for review** when the change is complete
 
-The PR description has the required sections below (with `(AI generated)` where applicable). UX/UI changes include a screenshot in the pull request description. Put the file at `docs/pr-screenshots/<feature-slug>/<file>` and embed `https://raw.githubusercontent.com/Cap-go/capgo.app/<commit-sha>/docs/pr-screenshots/<feature-slug>/<file>`. Without that image, the review fails with `missing screenshot for review` (see visual-diff rules).
+The PR description has the required sections below (with `(AI generated)` where applicable). UX/UI changes include a screenshot in the pull request description. Upload the file with `bun scripts/upload-pr-screenshots.ts <pr-number> <file>` and embed the printed `https://raw.githubusercontent.com/Cap-go/pr-screenshots/<commit-sha>/capgo.app/<pr-number>/<file>` URL (see PR screenshot files). Without that image, the review fails with `missing screenshot for review` (see visual-diff rules).
 
 For deployed code, mark Ready only after every CI/CD check is green.
 
@@ -1550,9 +1601,11 @@ repeated here.
   the Vite dev server (still served on `http://localhost:5173`). Plain
   `bun serve:local` points at the default ports, which will not match the
   worktree's Supabase instance.
-- **Backend edge functions:** `bun run supabase:functions:serve` (or `bun
-backend` to start Supabase + serve). They are served under the worktree API
-  URL at `/functions/v1/<name>`; `/functions/v1/ok` returns `{"status":"ok"}`.
+- **Backend:** `bun run backend:workers` after `bun run supabase:start` (or
+  `bun backend` for both). The API worker listens on `http://127.0.0.1:8787`
+  (+ `CLOUDFLARE_WORKER_PORT_OFFSET`), plugin on 8788, files on 8789; `/ok`
+  returns `{"status":"ok"}`. `serve:worktree` points the console at the API
+  worker.
 - **Tests need Supabase running and must be wrapped with the worktree env.** The
   `test:*` scripts already wrap with `bun run supabase:with-env --`; for ad-hoc
   single-file runs use e.g.
@@ -1560,5 +1613,5 @@ backend` to start Supabase + serve). They are served under the worktree API
 - Local login uses the seeded accounts from the README: `test@capgo.app` /
   `testtest` (demo data) and `admin@capgo.app` / `adminadmin` (admin).
   Re-run `bun run supabase:db:reset` to refresh seed data.
-- Cloudflare Workers and the Playwright/Stripe harnesses are optional; the
-  product runs end-to-end on the Supabase stack + Vite frontend alone.
+- The Cloudflare Workers are required: the Supabase stack only provides the
+  database, auth and storage. The Playwright/Stripe harnesses are optional.

@@ -71,8 +71,9 @@ jobs:
         run: bun scripts/deploy-state.ts begin >> "$GITHUB_OUTPUT"
 
   # Tests already passed before tag was created, so just build and deploy.
-  # One job reconciles the replica schema, migrates, guards and deploys functions:
-  # separate jobs cost ~25s of runner setup each.
+  # One job reconciles the replica schema, migrates and guards it: separate jobs
+  # cost ~25s of runner setup each. Capgo deploys no Supabase Edge Functions:
+  # the API runs only on the Cloudflare Workers deployed below.
   supabase_deploy:
     needs: [changes]
     if: ${{ needs.changes.result == 'success' && needs.changes.outputs.supabase == 'true' }}
@@ -104,16 +105,6 @@ jobs:
           else
             echo "SUPA_ENV=PROD" >> $GITHUB_ENV
           fi
-      - name: Set Supabase credentials (ALPHA)
-        if: env.SUPA_ENV == 'ALPHA'
-        run: |
-          echo "SUPABASE_DB_PASSWORD=${{ secrets.SUPABASE_DB_PASS_ALPHA }}" >> $GITHUB_ENV
-          echo "SUPABASE_PROJECT_ID=${{ secrets.SUPABASE_PROJECT_ID_ALPHA }}" >> $GITHUB_ENV
-      - name: Set Supabase credentials (PROD)
-        if: env.SUPA_ENV == 'PROD'
-        run: |
-          echo "SUPABASE_DB_PASSWORD=${{ secrets.SUPABASE_DB_PASS_PROD }}" >> $GITHUB_ENV
-          echo "SUPABASE_PROJECT_ID=${{ secrets.SUPABASE_PROJECT_ID_PROD }}" >> $GITHUB_ENV
       - name: Check for preinstalled Google Cloud CLI
         if: env.SUPA_ENV == 'PROD'
         id: gcloud
@@ -140,16 +131,10 @@ jobs:
               printf '%s' "$GOOGLE_SERVICE_ACCOUNT_BASE64" | base64 --decode > "$credentials_file"
               gcloud auth activate-service-account --key-file="$credentials_file"
               gcloud config set project capgo-394818
-      # The reconcile only talks to Cloud SQL through gcloud; linking is needed by the function
-      # deploy, not by it. Both finish before the migrations start.
-      - parallel:
-          - name: Prepare Supabase
-            run: supabase link --project-ref ${{ env.SUPABASE_PROJECT_ID }}
-            env:
-              SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_TOKEN }}
-          - name: Reconcile the Google subscriber through server-side Cloud SQL import
-            if: env.SUPA_ENV == 'PROD'
-            run: bun scripts/sync-read-replica-schema.ts --apply --allow-drop
+      # The reconcile only talks to Cloud SQL through gcloud and finishes before the migrations start.
+      - name: Reconcile the Google subscriber through server-side Cloud SQL import
+        if: env.SUPA_ENV == 'PROD'
+        run: bun scripts/sync-read-replica-schema.ts --apply --allow-drop
       - name: Apply Supabase Migrations
         env:
           # Each secret is gated on its own env, so a missing PROD secret never falls back to ALPHA.
@@ -163,40 +148,6 @@ jobs:
       - name: Guard read-replica schema against primary migrations
         if: env.SUPA_ENV == 'PROD'
         run: bun scripts/sync-read-replica-schema.ts --guard
-      - name: Update functions
-        env:
-          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_TOKEN }}
-        # Capgo cloud publishes allowlisted functions only (pg_net + functions.invoke).
-        # Self-hosting keeps deploying all functions via `supabase functions deploy`.
-        # --use-api bundles server-side: Docker bundling pulled edge-runtime (~20s) and ran serially.
-        run: |
-          set -euo pipefail
-          FUNCTIONS=($(bun scripts/supabase-cloud-functions.ts list))
-          if [ "${#FUNCTIONS[@]}" -eq 0 ]; then
-            echo "Capgo cloud function allowlist is empty; refusing to deploy all functions" >&2
-            exit 1
-          fi
-          supabase functions deploy --use-api --jobs "${#FUNCTIONS[@]}" "${FUNCTIONS[@]}"
-          # Remove Capgo-cloud-only functions that are no longer allowlisted.
-          # Self-host installs are unaffected (they deploy every local function).
-          # Delete only the ones still deployed: one call per skipped function cost ~19s.
-          SKIPPED=($(bun scripts/supabase-cloud-functions.ts skip-list))
-          # If the listing cannot be read, fall back to attempting every delete.
-          if ! deployed="$(supabase functions list -o json | jq -er '.[].slug')"; then
-            deployed="$(printf '%s\n' "${SKIPPED[@]}")"
-          fi
-          for fn in "${SKIPPED[@]}"; do
-            if ! grep -qxF -- "$fn" <<< "$deployed"; then
-              continue
-            fi
-            if ! out=$(supabase functions delete "$fn" 2>&1); then
-              if echo "$out" | grep -qiE 'not found|does not exist|404|Function not found'; then
-                continue
-              fi
-              echo "$out" >&2
-              exit 1
-            fi
-          done
 
   # Migrations may add tables to the Google publication; the subscriber only
   # streams them once its subscription is refreshed. Migration
@@ -512,6 +463,34 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+  # Applies private.settings SUPABASE_HOSTED_GOTRUE_NEW_SIGNUPS_ENABLED to the hosted Supabase
+  # Auth (default 'skip': read-only report). Production only. Never blocks a deploy: the script
+  # always exits 0, the job may fail, and no job needs it.
+  sync_hosted_auth_signups:
+    needs: [changes, supabase_deploy]
+    if: ${{ always() && needs.changes.result == 'success' && needs.changes.outputs.is_alpha != 'true' && (needs.supabase_deploy.result == 'success' || needs.supabase_deploy.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 3
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.changes.outputs.deploy_sha }}
+          fetch-depth: 1
+      - name: Setup bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Install dependencies
+        run: bun install
+      - name: Sync hosted Auth sign-ups
+        run: bun scripts/hosted-auth-signups.ts
+        env:
+          DATABASE_URL_PROD: ${{ secrets.DATABASE_URL_PROD }}
+          SUPABASE_TOKEN: ${{ secrets.SUPABASE_TOKEN }}
+          SUPABASE_PROJECT_ID_PROD: ${{ secrets.SUPABASE_PROJECT_ID_PROD }}
 
   # Self-hosted GoTrue (auth migration). Production only, and no route yet: nothing reaches it
   # until the API binds it. Secrets are pushed by hand (deploy:cloudflare_env:gotrue:prod).

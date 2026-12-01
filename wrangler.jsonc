@@ -7,8 +7,12 @@
   "compatibility_flags": [
     "nodejs_compat"
   ],
+  // Runs only for requests that match no file in dist: missing /assets/* get a
+  // 404 that is never cached, everything else keeps the SPA fallback.
+  "main": "./cloudflare_workers/console/index.ts",
   "assets": {
     "directory": "./dist",
+    "binding": "ASSETS",
     "not_found_handling": "single-page-application"
   },
   "workers_dev": false,

@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { expect, test } from '../support/commands'
 import { dismissSupportPrompt } from '../support/dismissSupportPrompt'
 
-const screenshotDir = resolve(process.cwd(), 'docs/pr-screenshots/apikeys-secure-col')
+const screenshotDir = resolve(process.cwd(), '.context/pr-screenshots/apikeys-secure-col')
 const phase = process.env.CAPGO_PR_SCREENSHOT_PHASE === 'before' ? 'before' : 'after'
 
 const now = '2026-10-21T12:00:00.000Z'
@@ -21,7 +21,7 @@ async function dismissOptionalPrompts(page: import('@playwright/test').Page) {
 
 async function mockApiKeysPage(page: import('@playwright/test').Page) {
   // Keep auth/org/bootstrap real; only pin the keys list so hashed + plain rows are visible.
-  await page.route('**/functions/v1/apikey**', async (route) => {
+  await page.route(url => url.pathname.startsWith('/apikey'), async (route) => {
     if (route.request().method() !== 'GET')
       return route.fallback()
     await route.fulfill({

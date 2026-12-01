@@ -30,7 +30,7 @@ import { PLUGIN_STATE_FORMAT, pluginStateAppKey, pluginStateDeviceKey, pluginSta
 import { withPluginStateDocument } from './pluginStateReadBudget.ts'
 import { bindPluginStateQueries, PluginStateColdMiss, PluginStateMiss } from './pluginStateRegistry.ts'
 import { LATE_READ_TIMEOUT_MS, readPublishedGeneration, readPublishedPluginState } from './pluginStateStore.ts'
-import { isPluginStateAuthoritative, isPluginStateStrict, markPluginStateServed, parsePluginStateShareBps, pluginStateBucket, unmarkPluginStateServed } from './pluginStateSwitch.ts'
+import { isPluginStateAuthoritative, isPluginStateStrict, markPluginStateCohort, markPluginStateServed, parsePluginStateShareBps, pluginStateBucket, unmarkPluginStateServed } from './pluginStateSwitch.ts'
 import { parsePluginStateApp, parsePluginStateDevice, parsePluginStateManifestStorage, parsePluginStateVersion } from './pluginStateValidation.ts'
 import { pluginStateAppCacheTag } from './updatesCacheTag.ts'
 import { backgroundTask, getEnv } from './utils.ts'
@@ -419,6 +419,8 @@ export async function startPluginStateRequest(c: AnyContext, appId: string, devi
     sessions.set(c.req.raw, null)
     return null
   }
+  // Decided before the document read: a cold or missing document still reads the EU replica.
+  markPluginStateCohort(c)
   let published: CachedDoc<PluginStateAppDoc>
   try {
     published = await loadAppDoc(c, store, appId, await pluginStateAppKey(appId))
@@ -649,6 +651,15 @@ export class PluginStateSession implements PluginStateQueries {
 
   async channelDeviceRollout(deviceId: string, includeMetadata: boolean) {
     return evalChannelDeviceRollout(this.doc, await this.overrideChannelId(deviceId), includeMetadata)
+  }
+
+  /** The inline override map's devices (PLUGIN_STATE_INLINE_OVERRIDES_LIMIT); per-device keys cannot be listed. */
+  async overriddenDeviceIds(limit: number) {
+    const inline = this.doc.exists ? this.doc.overrides : null
+    if (!inline)
+      return null
+    const ids = Object.keys(inline)
+    return ids.length > limit ? null : ids
   }
 
   async channelDeviceOverride(deviceId: string) {

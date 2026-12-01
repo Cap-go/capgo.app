@@ -1,6 +1,6 @@
-// Routing rules stay in Cloudflare unless a snippet declares `rule` here: then the
-// deploy sets that rule's name (Cloudflare `description`) and expression. The
-// plugin rule includes private custom hostnames and never goes in the repo.
+// Owned plugin routing is scripts/snippet/owned-expression.ts. Customer hostname
+// alternatives stay on the live Cloudflare rule and are never committed.
+// Other snippets may declare `rule` here; deploy sets that rule's name and expression.
 export const SNIPPET_ZONE_ID = '7fe39404d772c5a0b4444f5a0475a586'
 export const MAX_SNIPPET_BYTES = 32 * 1024
 export const MAX_RULE_EXPRESSION_LENGTH = 4096
@@ -17,11 +17,11 @@ export const SNIPPETS: readonly { name: string, source: string, rule?: SnippetRu
     source: 'cloudflare_workers/legacy_cli_manifest_warning/index.js',
     rule: {
       name: 'Legacy CLI on sb.capgo.app: manifest warning and old Edge Function calls',
+      // Capgo no longer deploys Supabase Edge Functions: every /functions/v1/
+      // path is proxied to the Cloudflare Worker that serves it now.
       expression: [
         '(http.host eq "sb.capgo.app" and http.request.method eq "POST" and http.request.uri.path eq "/rest/v1/rpc/get_organization_cli_warnings")',
-        'or (http.host eq "sb.capgo.app" and (http.request.uri.path eq "/functions/v1/bundle"',
-        'or starts_with(http.request.uri.path, "/functions/v1/files/")',
-        'or starts_with(http.request.uri.path, "/functions/v1/private/")))',
+        'or (http.host eq "sb.capgo.app" and starts_with(http.request.uri.path, "/functions/v1/"))',
       ].join(' '),
     },
   },
@@ -34,6 +34,19 @@ export const SNIPPETS: readonly { name: string, source: string, rule?: SnippetRu
     rule: {
       name: 'Auth on sb.capgo.app: relay to our GoTrue through the API',
       expression: '(http.host eq "sb.capgo.app" and starts_with(http.request.uri.path, "/auth/v1/"))',
+    },
+  },
+  {
+    name: 'files_edge_cache',
+    source: 'cloudflare_workers/files_edge_cache/index.js',
+    rule: {
+      name: 'Files edge cache: device bundle file reads on Capgo files hosts',
+      // plugin.capgo.app stays on plugin_load_balancer; custom domains keep the worker path.
+      expression: [
+        '(http.request.method eq "GET"',
+        'and (starts_with(http.request.uri.path, "/files/read/attachments/") or starts_with(http.request.uri.path, "/private/files/read/attachments/"))',
+        'and http.host in {"files.capgo.app" "api.capgo.app" "plugin.eu.capgo.app" "plugin.na.capgo.app" "plugin.sa.capgo.app" "plugin.af.capgo.app" "plugin.as.capgo.app" "plugin.oc.capgo.app" "plugin.hk.capgo.app" "plugin.jp.capgo.app" "plugin.me.capgo.app"})',
+      ].join(' '),
     },
   },
 ]
