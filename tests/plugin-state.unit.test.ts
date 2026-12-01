@@ -249,7 +249,9 @@ describe('plugin state storage and selection boundaries', () => {
 describe('plugin state query parity', () => {
   it('keeps subscription limits, null flags, credits and UTC trial boundaries', () => {
     const plan = { has_credits: false, customer_id: 'example-customer', stripe: { status: 'succeeded', trial_at: null, trial_date: null, mau_exceeded: false, bandwidth_exceeded: false, storage_exceeded: true } }
-    expect(evalPlanValid(plan, ['mau', 'bandwidth'], NOW)).toBe(true)
+    expect(evalPlanValid(plan, ['mau'], NOW)).toBe(true)
+    // Bandwidth is unlimited: a stale bandwidth_exceeded flag never blocks.
+    expect(evalPlanValid({ ...plan, stripe: { ...plan.stripe, bandwidth_exceeded: true } }, ['mau'], NOW)).toBe(true)
     expect(evalPlanValid(plan, ['storage'], NOW)).toBe(false)
     expect(evalPlanValid({ ...plan, stripe: { ...plan.stripe, mau_exceeded: null } }, ['mau'], NOW)).toBe(false)
     expect(evalPlanValid({ ...plan, has_credits: true }, ['storage'], NOW)).toBe(true)

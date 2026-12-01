@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(15);
+SELECT plan(17);
 
 -- Credit tiers follow total usage: overage is priced on the slice
 -- [included, included + overage) of the tier ladder.
@@ -98,7 +98,9 @@ SELECT
         'two-argument form prices from 0'
     );
 
--- 100 TB included, 100 TB extra: 102400 GiB at $0.008.
+-- Bandwidth is unlimited on every plan: its tiers stay for billing history
+-- but it never costs credits.
+
 SELECT
     results_eq(
         $$SELECT credits_required
@@ -107,21 +109,45 @@ SELECT
               109951162777600::numeric,
               109951162777600::numeric
           )$$,
-        $$VALUES (819.2::numeric)$$,
-        '200 TB bandwidth on a 100 TB plan costs $819.20 of overage'
+        $$VALUES (0::numeric)$$,
+        '200 TB bandwidth on a 100 TB plan costs 0 credits'
     );
 
--- 10 TB included, 1 TB extra: priced at the 6-12 TB tier.
 SELECT
     results_eq(
         $$SELECT credits_required
-          FROM public.calculate_credit_cost(
+          FROM public.calculate_credit_cost('bandwidth', 1099511627776000::numeric)$$,
+        $$VALUES (0::numeric)$$,
+        '1 PB bandwidth with nothing included costs 0 credits'
+    );
+
+SELECT
+    results_eq(
+        $$SELECT overage_amount, credits_required, credits_applied, overage_unpaid, overage_event_id
+          FROM public.apply_usage_overage(
+              '046a36ac-e03c-4590-9257-bd6c9dba9ee8'::uuid,
               'bandwidth',
-              1099511627776::numeric,
-              10995116277760::numeric
+              1099511627776000,
+              date_trunc('month', now()),
+              date_trunc('month', now()) + interval '1 month',
+              '{"usage": 1099511627776000, "limit": 0}'::jsonb,
+              0
           )$$,
-        $$VALUES (35.84::numeric)$$,
-        'bandwidth overage continues the ladder above the plan limit'
+        $$VALUES (0::numeric, 0::numeric, 0::numeric, 0::numeric, NULL::uuid)$$,
+        'apply_usage_overage never bills bandwidth'
+    );
+
+SELECT
+    is(
+        (
+            SELECT count(*)
+            FROM public.usage_overage_events
+            WHERE org_id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8'::uuid
+              AND metric = 'bandwidth'
+              AND billing_cycle_start = date_trunc('month', now())::date
+        ),
+        0::bigint,
+        'apply_usage_overage records no bandwidth overage event'
     );
 
 SELECT
