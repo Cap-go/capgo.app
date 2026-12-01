@@ -118,7 +118,7 @@ describe('credit pricing UI helpers', () => {
         unit_factor: 60,
       },
     ])).toEqual({
-      bandwidth: 0.06,
+      // Bandwidth is unlimited on every plan: never priced, even if a step is present.
       build_time: 0.08,
     })
   })

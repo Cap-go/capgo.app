@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { CreditMetricType, CreditPricingStep } from '~/services/creditPricing'
+import type { CreditPricedMetricType, CreditPricingStep } from '~/services/creditPricing'
 import type { Database } from '~/types/database.types'
 import { storeToRefs } from 'pinia'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -9,7 +9,6 @@ import { toast } from 'vue-sonner'
 import ArchiveBoxIcon from '~icons/heroicons/archive-box'
 import BanknotesIcon from '~icons/heroicons/banknotes'
 import ChevronDownIcon from '~icons/heroicons/chevron-down'
-import CloudIcon from '~icons/heroicons/cloud'
 import ScaleIcon from '~icons/heroicons/scale'
 import UserGroupIcon from '~icons/heroicons/user-group'
 import CardFormModal from '~/components/billing/CardFormModal.vue'
@@ -19,7 +18,7 @@ import CreditsOnlyTip from '~/components/CreditsOnlyTip.vue'
 import FormField from '~/components/forms/FormField.vue'
 import RbacPermissionOnlyModal from '~/components/RbacPermissionOnlyModal.vue'
 import { getCreditPricingSteps, useConsole } from '~/services/console'
-import { creditPricingMetricOrder, formatCreditPricingPrice, formatCreditPricingTierLabel } from '~/services/creditPricing'
+import { creditPricedMetrics, creditPricingMetricOrder, formatCreditPricingPrice, formatCreditPricingTierLabel } from '~/services/creditPricing'
 import { formatLocalDate } from '~/services/date'
 import { formatNumber, formatNumberValue } from '~/services/formatLocale'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
@@ -184,7 +183,8 @@ const hasCreditSummary = computed(() => creditTotal.value > 0 || creditAvailable
 const creditUsedValue = computed(() => creditUsed.value)
 const creditsAvailableValue = computed(() => creditAvailable.value)
 
-const creditPricingSectionsMeta: Record<CreditMetricType, {
+// Bandwidth is unlimited on every plan, so it has no pricing section.
+const creditPricingSectionsMeta: Record<CreditPricedMetricType, {
   icon: typeof UserGroupIcon
   titleKey: string
   subtitleKey: string
@@ -195,12 +195,6 @@ const creditPricingSectionsMeta: Record<CreditMetricType, {
     titleKey: 'credits-pricing-mau-title',
     subtitleKey: 'credits-pricing-mau-subtitle',
     accentClass: 'bg-blue-100 text-blue-600 dark:bg-blue-900/40 dark:text-blue-300',
-  },
-  bandwidth: {
-    icon: CloudIcon,
-    titleKey: 'credits-pricing-bandwidth-title',
-    subtitleKey: 'credits-pricing-bandwidth-subtitle',
-    accentClass: 'bg-orange-100 text-orange-600 dark:bg-orange-900/40 dark:text-orange-300',
   },
   storage: {
     icon: ArchiveBoxIcon,
@@ -217,7 +211,7 @@ const creditPricingSectionsMeta: Record<CreditMetricType, {
 }
 
 const creditPricingSections = computed(() =>
-  creditPricingMetricOrder.flatMap((metric) => {
+  creditPricedMetrics.flatMap((metric) => {
     const meta = creditPricingSectionsMeta[metric]
     const tiers = pricingSteps.value
       .filter(step => step.type === metric)
