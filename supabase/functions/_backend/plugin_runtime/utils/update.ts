@@ -707,10 +707,15 @@ export async function updateWithPG(
         planValidUntil: planValidUntilMs(appOwner),
       }
     : null
-  // undefined: no override in the app; null: they cannot be listed, teach nothing.
-  const edgeFillExclusions = () => readCachePayload
-    ? Promise.resolve(undefined)
-    : getOverriddenDeviceIdsPg(c, app_id, drizzleClient, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES)
+  // undefined: no override in the app; null: they cannot be listed, or snippet
+  // answers are off (no fill either way, so no read).
+  const edgeFillExclusions = () => {
+    if (readCachePayload)
+      return Promise.resolve(undefined)
+    if (getSnippetEdgeAnswerBps(c) <= 0)
+      return Promise.resolve(null)
+    return getOverriddenDeviceIdsPg(c, app_id, drizzleClient, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES)
+  }
   if (readCachePayload) {
     void setUpdateReadCache(c, {
       appId: app_id,

@@ -130,12 +130,12 @@ const STORE_BINARY = {
   is_prod: true,
 }
 
-async function runUpdate(body: Record<string, unknown> = STORE_BINARY) {
+async function runUpdate(body: Record<string, unknown> = STORE_BINARY, env: Record<string, string> = {}) {
   const { updateWithPG } = await import('../supabase/functions/_backend/plugin_runtime/utils/update.ts')
   const app = new Hono()
   app.get('/', c => updateWithPG(c, body as any, {} as any))
   // Outside workerd, getEnv reads process.env: edge answers on, with a purge target.
-  vi.stubEnv('SNIPPET_EDGE_ANSWER', 'on')
+  vi.stubEnv('SNIPPET_EDGE_ANSWER', env.SNIPPET_EDGE_ANSWER ?? 'on')
   vi.stubEnv('CF_CACHE_PURGE_TOKEN', 'token')
   try {
     return await app.fetch(new Request('http://localhost/'), {}, { waitUntil: () => {} } as any)
@@ -199,6 +199,13 @@ describe('/updates already on builtin teaches the snippet', () => {
     getOverriddenDeviceIdsPgMock.mockResolvedValueOnce(null)
     const unlisted = await runUpdate()
     expect(edgeFill(unlisted)).toBeNull()
+
+    // Snippet answers off: the override list is not even read.
+    getAppOwnerPostgresMock.mockResolvedValueOnce(owner(2))
+    getOverriddenDeviceIdsPgMock.mockClear()
+    const off = await runUpdate(STORE_BINARY, { SNIPPET_EDGE_ANSWER: 'off' })
+    expect(edgeFill(off)).toBeNull()
+    expect(getOverriddenDeviceIdsPgMock).not.toHaveBeenCalled()
 
     // A device with its own override answers from its channel and teaches nothing.
     getAppOwnerPostgresMock.mockResolvedValueOnce(owner(2))
