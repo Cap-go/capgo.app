@@ -345,7 +345,7 @@ function applyOnboardingABTestAssignments(assignments: Record<string, Onboarding
     onboarding: {
       ...currentOnboarding,
       abtests: reconcileOnboardingABTestAssignments(currentABTests, assignments),
-    } as unknown as Json,
+    } as unknown as NonNullable<Json>,
   }
 }
 

@@ -65,7 +65,7 @@ export function serializeUserOnboardingWrite<T>(
 export async function replaceUserOnboardingIfUnchanged(
   userId: string,
   expectedOnboarding: Json,
-  onboarding: Json,
+  onboarding: NonNullable<Json>,
 ) {
   return useConsole()
     .from('users')
@@ -77,7 +77,7 @@ export async function replaceUserOnboardingIfUnchanged(
 }
 
 export type ReplaceUserOnboardingWithRetryResult
-  = | { status: 'persisted', onboarding: Json }
+  = | { status: 'persisted', onboarding: NonNullable<Json> }
     | { status: 'skipped' }
     | { status: 'conflict' }
     | { status: 'error', error: unknown }
@@ -97,6 +97,9 @@ export async function replaceUserOnboardingWithRetry(
       return { status: 'skipped' }
 
     const onboarding = buildOnboarding(currentOnboarding)
+    // users.onboarding is NOT NULL, so a null write could only fail in the database.
+    if (onboarding === null)
+      return { status: 'error', error: new Error('onboarding_write_null') }
     const { data, error } = await replaceUserOnboardingIfUnchanged(userId, currentOnboarding, onboarding)
     if (error) {
       if (retryError?.(error))
