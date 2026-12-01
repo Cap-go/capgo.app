@@ -504,6 +504,19 @@ describe('on_channel_update compatibility events (integration)', () => {
       }
     })
 
+    it('still stores the direct event when the gated-baseline scan fails', async () => {
+      const route = pgQuery.getMockImplementation()!
+      pgQuery.mockImplementation(async (sql: string, params: any[] = []) => {
+        if (sql.includes('GROUP BY platform, previous_version_id'))
+          throw new Error('replica timeout')
+        return route(sql, params)
+      })
+      // No strategy: 6.0.0 -> 7.0.0 is raised directly; the failed scan only skips exposure rechecks.
+      await post(updatePayload(channelRecord({ version: 700 }), channelRecord({ version: 600 })))
+      expect(open()).toHaveLength(1)
+      expect(open()[0]).toMatchObject({ current_version_id: 700, previous_version_id: 600 })
+    })
+
     it('does not recheck store builds that already received the previous bundle', async () => {
       // No strategy: 6.0.0 builds got 7.0.0 (raised then). 7.0.1 matches 7.0.0.
       appVersions[710] = { id: 710, name: '7.0.1', native_packages: PKG_V7 }

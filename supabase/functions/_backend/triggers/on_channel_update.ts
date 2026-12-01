@@ -360,7 +360,15 @@ async function persistCompatibilityEvents(
     // Load every bundle the comparisons below need up front, in parallel.
     const [previousBundle, gatedBaselines, demotedBundles] = await Promise.all([
       versionChanged && sameChannelChange ? loadCompatibilityBundle(c, db, oldRecord?.version) : null,
-      sameChannelChange || defaultSwitch ? loadGatedBaselines(c, db, record, defaultPlatforms) : [],
+      // A failed baseline scan (after its retries) skips only the exposure
+      // rechecks, never the direct events of this change: they are still
+      // stored, and the failure is logged.
+      sameChannelChange || defaultSwitch
+        ? loadGatedBaselines(c, db, record, defaultPlatforms).catch((error: unknown) => {
+            cloudlogErr({ requestId: c.get('requestId'), message: 'Gated compatibility baseline scan failed; exposure rechecks skipped for this change', error, app_id: record.app_id, channelId: record.id })
+            return [] as GatedBaseline[]
+          })
+        : [],
       Promise.all(defaultPlatforms.map(async (platform) => {
         const demotedChannel = stillDefault(platform) ? null : previousDefaultChannelByPlatform[platform]
         return demotedChannel ? await loadCompatibilityBundle(c, db, demotedChannel.version) : undefined
