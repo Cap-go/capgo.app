@@ -147,6 +147,32 @@ export async function findStoreListingsByAppId(c: Context, appId: string): Promi
 }
 
 /**
+ * Fills the store URL columns that are still empty, in one statement, so a
+ * link saved meanwhile (dashboard, CLI flag) is never replaced. Returns the
+ * stored values after the write, or null when nothing was updated.
+ */
+async function fillEmptyStoreUrls(c: Context<MiddlewareKeyVariables>, appId: string, iosUrl: string | null, androidUrl: string | null) {
+  let pgClient
+  try {
+    pgClient = await getPgClient(c)
+    const result = await pgClient.query<{ ios_store_url: string | null, android_store_url: string | null }>(
+      `UPDATE public.apps
+       SET ios_store_url = COALESCE(ios_store_url, $2),
+           android_store_url = COALESCE(android_store_url, $3)
+       WHERE app_id = $1
+         AND (($2::text IS NOT NULL AND ios_store_url IS NULL) OR ($3::text IS NOT NULL AND android_store_url IS NULL))
+       RETURNING ios_store_url, android_store_url`,
+      [appId, iosUrl, androidUrl],
+    )
+    return result.rows[0] ?? null
+  }
+  finally {
+    if (pgClient)
+      await closeClient(c, pgClient)
+  }
+}
+
+/**
  * Saves detected listings without overwriting a URL the user already set.
  * Runs after app creation, so it must never throw.
  */
@@ -162,25 +188,59 @@ export async function autoSaveStoreListings(c: Context<MiddlewareKeyVariables>, 
   if (!listings.ios && !listings.android)
     return
 
-  let pgClient
   try {
-    pgClient = await getPgClient(c)
-    await pgClient.query(
-      `UPDATE public.apps
-       SET ios_store_url = COALESCE(ios_store_url, $2),
-           android_store_url = COALESCE(android_store_url, $3)
-       WHERE app_id = $1
-         AND (($2::text IS NOT NULL AND ios_store_url IS NULL) OR ($3::text IS NOT NULL AND android_store_url IS NULL))`,
-      [appId, listings.ios?.url ?? null, listings.android?.url ?? null],
-    )
+    await fillEmptyStoreUrls(c, appId, listings.ios?.url ?? null, listings.android?.url ?? null)
   }
   catch (error) {
     logPgError(c, 'store_lookup_auto_save', error)
   }
-  finally {
-    if (pgClient)
-      await closeClient(c, pgClient)
+}
+
+export interface SaveStoreListingsBody {
+  ios_store_url?: string | null
+  android_store_url?: string | null
+}
+
+function parseStoreUrl(rawUrl: string | null | undefined, expectedHost: 'apps.apple.com' | 'play.google.com', field: string) {
+  if (rawUrl == null || rawUrl === '')
+    return null
+  try {
+    const url = new URL(rawUrl)
+    if (url.protocol === 'https:' && url.hostname.toLowerCase() === expectedHost)
+      return url.toString()
   }
+  catch {}
+  throw quickError(400, 'invalid_store_url', `${field} must be an https://${expectedHost} URL`, { [field]: rawUrl })
+}
+
+/**
+ * Saves confirmed store links only into columns that are still empty, so a
+ * client confirming a detected listing cannot overwrite a link set meanwhile.
+ */
+export async function saveStoreListings(c: Context<MiddlewareKeyVariables>, appId: string, body: SaveStoreListingsBody): Promise<Response> {
+  if (!isValidAppId(appId))
+    throw quickError(400, 'invalid_app_id', 'App ID must be a reverse domain string', { app_id: appId })
+  const iosUrl = parseStoreUrl(body.ios_store_url, 'apps.apple.com', 'ios_store_url')
+  const androidUrl = parseStoreUrl(body.android_store_url, 'play.google.com', 'android_store_url')
+  if (!iosUrl && !androidUrl)
+    throw quickError(400, 'missing_store_url', 'Provide ios_store_url or android_store_url')
+  if (!(await checkPermission(c, 'app.update_settings', { appId })))
+    throw quickError(403, 'cannot_access_app', 'You can\'t access this app', { app_id: appId })
+
+  let stored
+  try {
+    stored = await fillEmptyStoreUrls(c, appId, iosUrl, androidUrl)
+  }
+  catch (error) {
+    logPgError(c, 'store_listing_save', error)
+    throw quickError(500, 'cannot_save_store_url', 'Cannot save store URL', { app_id: appId })
+  }
+  return c.json({
+    status: 'ok',
+    app_id: appId,
+    ios_store_url: stored && iosUrl && stored.ios_store_url === iosUrl ? iosUrl : null,
+    android_store_url: stored && androidUrl && stored.android_store_url === androidUrl ? androidUrl : null,
+  })
 }
 
 export async function getStoreListings(c: Context<MiddlewareKeyVariables>, appId: string): Promise<Response> {

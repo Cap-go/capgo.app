@@ -109,22 +109,29 @@ export async function detectAndSaveStoreListings(
     if (Object.keys(toSave).length === 0)
       return {}
 
-    const { error } = await invokeCapgoCliApi(`app/${encodeURIComponent(options.appId)}`, {
+    // Fill-if-empty on the server: a link saved meanwhile (dashboard, another
+    // run) while the lookup or the confirmation prompt ran is never replaced.
+    const { data: saved, error } = await invokeCapgoCliApi<SavedStoreUrls>(`app/${encodeURIComponent(options.appId)}/store-listings`, {
       apikey: options.apikey,
-      method: 'PUT',
+      method: 'POST',
       body: toSave,
       apiHost: options.apiHost,
     })
-    if (error) {
+    if (error || !saved) {
       log.warn(`Could not save the store link: ${formatError(error)}`)
       return {}
     }
 
-    if (toSave.ios_store_url)
-      log.success(`Saved App Store link ${toSave.ios_store_url}`)
-    if (toSave.android_store_url)
-      log.success(`Saved Google Play link ${toSave.android_store_url}`)
-    return toSave
+    const result: SavedStoreUrls = {}
+    if (saved.ios_store_url)
+      result.ios_store_url = saved.ios_store_url
+    if (saved.android_store_url)
+      result.android_store_url = saved.android_store_url
+    if (result.ios_store_url)
+      log.success(`Saved App Store link ${result.ios_store_url}`)
+    if (result.android_store_url)
+      log.success(`Saved Google Play link ${result.android_store_url}`)
+    return result
   }
   catch (error) {
     log.warn(`Could not detect the store link: ${formatError(error)}`)

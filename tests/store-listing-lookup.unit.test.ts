@@ -1,6 +1,24 @@
 import type { Context } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { findStoreListingsByAppId, normalizeAppleTrackUrl } from '../supabase/functions/_backend/public/app/store_listing_lookup.ts'
+import { findStoreListingsByAppId, normalizeAppleTrackUrl, saveStoreListings } from '../supabase/functions/_backend/public/app/store_listing_lookup.ts'
+
+const mocks = vi.hoisted(() => ({
+  query: vi.fn(),
+  canUpdate: vi.fn(async () => true),
+}))
+vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+  getPgClient: async () => ({ query: mocks.query }),
+  closeClient: vi.fn(),
+  logPgError: vi.fn(),
+}))
+vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: mocks.canUpdate }))
+
+function createSaveContext() {
+  return {
+    get: vi.fn((key: string) => key === 'requestId' ? 'store-listing-save' : undefined),
+    json: (body: unknown, status = 200) => Response.json(body, { status }),
+  } as unknown as Parameters<typeof saveStoreListings>[0]
+}
 
 function createContext() {
   return {
@@ -102,5 +120,40 @@ describe('store listing lookup', () => {
 
     expect(await findStoreListingsByAppId(createContext(), 'not an id')).toEqual({ ios: null, android: null })
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('save store listings', () => {
+  afterEach(() => {
+    mocks.query.mockReset()
+    mocks.canUpdate.mockReset()
+    mocks.canUpdate.mockResolvedValue(true)
+  })
+
+  it('fills only empty columns and reports what it saved', async () => {
+    // The Android link was set meanwhile, so the fill-if-empty update keeps it.
+    mocks.query.mockResolvedValue({ rows: [{ ios_store_url: 'https://apps.apple.com/app/id42', android_store_url: 'https://play.google.com/store/apps/details?id=com.manual' }] })
+
+    const response = await saveStoreListings(createSaveContext(), 'com.example.app', {
+      ios_store_url: 'https://apps.apple.com/app/id42',
+      android_store_url: 'https://play.google.com/store/apps/details?id=com.example.app',
+    })
+
+    expect(await response.json()).toEqual({ status: 'ok', app_id: 'com.example.app', ios_store_url: 'https://apps.apple.com/app/id42', android_store_url: null })
+    expect(mocks.query.mock.calls[0][0]).toContain('COALESCE(ios_store_url, $2)')
+    expect(mocks.canUpdate).toHaveBeenCalledWith(expect.anything(), 'app.update_settings', { appId: 'com.example.app' })
+  })
+
+  it('rejects store URLs on other hosts', async () => {
+    await expect(saveStoreListings(createSaveContext(), 'com.example.app', { ios_store_url: 'https://evil.example.com/app/id1' }))
+      .rejects.toMatchObject({ status: 400 })
+    expect(mocks.query).not.toHaveBeenCalled()
+  })
+
+  it('requires app.update_settings', async () => {
+    mocks.canUpdate.mockResolvedValue(false)
+    await expect(saveStoreListings(createSaveContext(), 'com.example.app', { ios_store_url: 'https://apps.apple.com/app/id1' }))
+      .rejects.toMatchObject({ status: 403 })
+    expect(mocks.query).not.toHaveBeenCalled()
   })
 })
