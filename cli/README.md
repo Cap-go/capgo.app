@@ -1296,7 +1296,7 @@ Without --vault-secret-file or CAPGO_KEY_VAULT_SECRET set by your secret store o
 | Param          | Type          | Description          |
 | -------------- | ------------- | -------------------- |
 | **--key** | <code>string</code> | Private key path (default .capgo_key_v2) |
-| **--generate-secret** | <code>boolean</code> | Generate a new 256-bit vault secret and print it once |
+| **--generate-secret** | <code>boolean</code> | Generate a new 256-bit vault secret and print it once (ignores CAPGO_KEY_VAULT_SECRET) |
 | **--vault-secret-file** | <code>string</code> | File holding the vault secret (default: CAPGO_KEY_VAULT_SECRET, then a hidden prompt) |
 | **--replace** | <code>boolean</code> | Replace the key already stored for this app |
 | **-f** | <code>boolean</code> | Store even if the key does not match CapacitorUpdater.publicKey |

@@ -161,6 +161,8 @@ export function assertKeyVaultOptions(options: { keyV2?: unknown, keyDataV2?: st
 }
 
 export async function pushKeyVault(appIdArg: string | undefined, options: KeyVaultPushOptions) {
+  if (options.generateSecret && options.vaultSecretFile)
+    throw new CliUserError('--generate-secret cannot be combined with --vault-secret-file')
   const appId = await resolveAppId(appIdArg)
   const keyPath = options.key || baseKeyV2
   if (!existsSync(keyPath))
@@ -171,13 +173,9 @@ export async function pushKeyVault(appIdArg: string | undefined, options: KeyVau
   if (configured && await rsaPublicKeyFingerprint(configured) !== await rsaPrivateKeyFingerprint(privateKeyPem) && !options.force)
     throw new CliUserError(`${keyPath} does not match CapacitorUpdater.publicKey in your Capacitor config. Pass --force to store it anyway`)
 
-  let secret = await readVaultSecret(options, !options.generateSecret)
-  let generated = false
-  if (!secret && options.generateSecret) {
-    secret = generateVaultSecret()
-    generated = true
-  }
-  secret = requireSecret(secret)
+  // An explicit --generate-secret always makes a new secret, even when CAPGO_KEY_VAULT_SECRET is set.
+  const generated = !!options.generateSecret
+  const secret = generated ? generateVaultSecret() : requireSecret(await readVaultSecret(options))
 
   const current = await vaultApi<KeyVaultStatus>(options, 'GET', appId)
   if (current.configured && !options.replace)

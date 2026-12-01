@@ -6,7 +6,7 @@ import { generateKeyPairSync } from 'node:crypto'
 
 const vault = await import('../src/key/vault-envelope.ts')
 const { createRSA, decryptChecksum, encryptChecksum } = await import('../src/api/crypto.ts')
-const { assertKeyVaultOptions } = await import('../src/key/vault.ts')
+const { assertKeyVaultOptions, pushKeyVault } = await import('../src/key/vault.ts')
 
 const appId = 'com.example.vault'
 const { publicKey, privateKey } = createRSA()
@@ -92,5 +92,9 @@ assertKeyVaultOptions({})
 // --key-vault enables encryption, so it must be rejected with --force-crc32-checksum like --key-data-v2.
 const { checkValidOptions } = await import('../src/bundle/upload.ts')
 assert.throws(() => checkValidOptions({ apikey: 'x', keyVault: true, forceCrc32Checksum: true }), /force-crc32-checksum/)
+
+
+// --generate-secret always makes a new secret: it cannot be mixed with a supplied secret file.
+await assert.rejects(pushKeyVault(appId, { generateSecret: true, vaultSecretFile: 'secret.txt' }), /--generate-secret cannot be combined with --vault-secret-file/)
 
 console.log('✅ key vault envelope tests passed')

@@ -868,7 +868,7 @@ Examples:
 Without --vault-secret-file or CAPGO_KEY_VAULT_SECRET set by your secret store or CI, the secret is asked in a hidden prompt. Never type it inline on the command line: shells save it in their history.`)
   .action(pushKeyVaultCommand)
   .option('--key <key>', `Private key path (default .capgo_key_v2)`)
-  .option('--generate-secret', `Generate a new 256-bit vault secret and print it once`)
+  .option('--generate-secret', `Generate a new 256-bit vault secret and print it once (ignores CAPGO_KEY_VAULT_SECRET)`)
   .option('--vault-secret-file <path>', `File holding the vault secret (default: CAPGO_KEY_VAULT_SECRET, then a hidden prompt)`)
   .option('--replace', `Replace the key already stored for this app`)
   .option('-f, --force', `Store even if the key does not match CapacitorUpdater.publicKey`)
