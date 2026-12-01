@@ -244,9 +244,10 @@ describe('enqueue_zone_bandwidth_jobs', () => {
 
   it('orders explicit backfill days oldest first', async () => {
     await withTransaction(async (client) => {
+      const { today } = await utcToday(client)
+      const dayOld = addDays(today, -20)
+      const dayNew = addDays(today, -19)
       const orgId = await createOrg(client)
-      const dayOld = '2026-08-01'
-      const dayNew = '2026-08-02'
       const oldApp = `com.test.zb.old.${randomUUID().slice(0, 8)}`
       const newApp = `com.test.zb.new.${randomUUID().slice(0, 8)}`
       await createApp(client, orgId, oldApp)
@@ -257,6 +258,7 @@ describe('enqueue_zone_bandwidth_jobs', () => {
       )
       await client.query('SELECT public.enqueue_zone_bandwidth_jobs($1::date, $2::date)', [dayOld, addDays(dayNew, 1)])
       const jobs = await queuedJobs(client)
+      expect(jobs.length).toBeGreaterThan(0)
       expect(jobs[0]!.date).toBe(dayOld)
       expect(jobs.some(job => job.date === dayNew)).toBe(true)
     })
