@@ -2,7 +2,7 @@ import type { AnalyticsEngineDataset, MessageBatch, Queue, R2Bucket } from '@clo
 import { decodeTusUploadStorageKey, parseAppScopedAttachmentPath } from './attachmentPath.ts'
 import { FILES_BANDWIDTH_READ_PREFIXES, parseFilesBandwidthCutover, replayCountsFileBandwidth } from './filesBandwidthCutover.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
-import { getR2NotificationObjectKey } from './snippetEdgeReplay.ts'
+import { getR2NotificationObjectKey, isLogpushDecodePoisonError, reopenLogpushByteStream } from './snippetEdgeReplay.ts'
 
 /**
  * Bandwidth of bundle and manifest file downloads, counted from the zone's
@@ -57,6 +57,7 @@ export const FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES = ['.preprod.capgo.app', '.d
 /** Objects this pipeline writes next to the Logpush files: never read as logs. */
 export const FILES_BANDWIDTH_PROGRESS_PREFIX = '.files-bandwidth-progress/'
 export const FILES_BANDWIDTH_DONE_PREFIX = '.files-bandwidth-done/'
+export const FILES_BANDWIDTH_DEAD_PREFIX = '.files-bandwidth-dead/'
 /** Per replay message: Analytics Engine allows 250 data points per invocation. */
 export const MAX_ENTRIES_PER_CHUNK = 200
 /** Queue messages are limited to 128 KB (UTF-8 bytes of the serialized body). */
@@ -254,8 +255,9 @@ export function parseFilesBandwidthLine(line: string, stats?: FilesBandwidthRead
   return { appId: scope.app_id, deviceId, bytes: Math.floor(bytes), rayId, requestKey, eventMs }
 }
 
-export async function* readLogpushLines(stream: ReadableStream<Uint8Array>, gzip: boolean): AsyncGenerator<string> {
-  const bytes = gzip ? stream.pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>) : stream
+export async function* readLogpushLines(stream: ReadableStream<Uint8Array>): AsyncGenerator<string> {
+  const { stream: raw, gzip } = await reopenLogpushByteStream(stream)
+  const bytes = gzip ? raw.pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>) : raw
   const text = bytes.pipeThrough(new TextDecoderStream() as unknown as TransformStream<Uint8Array, string>)
   let buffered = ''
   for await (const part of text as unknown as AsyncIterable<string>) {
@@ -430,6 +432,7 @@ export interface FilesBandwidthEnv {
 /** False for the objects this pipeline writes itself (claims, progress). */
 export function isFilesBandwidthLogKey(key: string) {
   return !key.startsWith(FILES_BANDWIDTH_PROGRESS_PREFIX) && !key.startsWith(FILES_BANDWIDTH_DONE_PREFIX)
+    && !key.startsWith(FILES_BANDWIDTH_DEAD_PREFIX)
 }
 
 /** Ends in .json: the bucket notification only fires for Logpush's .log.gz files. */
@@ -450,6 +453,37 @@ async function readProgress(bucket: R2Bucket, logKey: string) {
   }
 }
 
+async function moveFilesBandwidthLogToDeadLetter(bucket: R2Bucket, key: string) {
+  const deadKey = `${FILES_BANDWIDTH_DEAD_PREFIX}${key}`
+  if (!await bucket.head(deadKey)) {
+    const object = await bucket.get(key)
+    if (object) {
+      const body = await object.arrayBuffer()
+      await bucket.put(deadKey, body, { httpMetadata: object.httpMetadata, customMetadata: object.customMetadata })
+    }
+  }
+  await bucket.delete(key).catch(() => undefined)
+  await bucket.delete(progressKey(key)).catch(() => undefined)
+}
+
+async function buildFilesBandwidthMessagesFromObject(bucket: R2Bucket, key: string, stats: FilesBandwidthReadStats, options: FilesBandwidthParseOptions) {
+  const object = await bucket.get(key)
+  if (!object)
+    return { messages: null as FilesBandwidthChunkMessage[] | null, missing: true as const, poison: false as const }
+  try {
+    const messages = await buildFilesBandwidthMessages(key, readLogpushLines(object.body as unknown as ReadableStream<Uint8Array>), stats, options)
+    return { messages, missing: false as const, poison: false as const }
+  }
+  catch (error) {
+    if (!isLogpushDecodePoisonError(error))
+      throw error
+    const reason = error instanceof Error ? error.message : String(error)
+    cloudlog({ message: 'files bandwidth logpush poison', key, error: reason })
+    await moveFilesBandwidthLogToDeadLetter(bucket, key)
+    return { messages: null, missing: false as const, poison: true as const, error: reason }
+  }
+}
+
 /**
  * Logpush file -> chunk messages. The file is deleted once every chunk is
  * queued, so a repeated R2 notification then finds nothing.
@@ -466,12 +500,14 @@ export async function enqueueFilesBandwidthFile(env: FilesBandwidthEnv, key: str
   // left to the bucket lifecycle, so the logs show it was never replayed.
   if (cutoverMs === null)
     return { disabled: true }
-  const object = await bucket.get(key)
-  if (!object)
-    return { missing: true }
   const stats = emptyFilesBandwidthReadStats()
   const untilMs = parseFilesBandwidthCutover(env.FILES_BANDWIDTH_LOGPUSH_UNTIL)
-  const messages = await buildFilesBandwidthMessages(key, readLogpushLines(object.body as unknown as ReadableStream<Uint8Array>, key.endsWith('.gz')), stats, { cutoverMs, untilMs })
+  const built = await buildFilesBandwidthMessagesFromObject(bucket, key, stats, { cutoverMs, untilMs })
+  if (built.missing)
+    return { missing: true }
+  if (built.poison)
+    return { poison: true, error: built.error, ...stats, chunks: 0 }
+  const messages = built.messages!
   const groups = groupFilesBandwidthMessages(messages)
   const startGroup = Math.max(fromGroup, await readProgress(bucket, key))
   for (let index = startGroup; index < groups.length; index++) {
@@ -595,7 +631,14 @@ export async function handleFilesBandwidthMessage(env: FilesBandwidthEnv, reques
   const key = getR2NotificationObjectKey(body)
   if (key) {
     const result = await enqueueFilesBandwidthFile(env, key)
-    cloudlog({ requestId, message: 'missing' in result ? 'files bandwidth file already replayed or expired' : 'files bandwidth file queued', key, ...result })
+    const message = 'skipped' in result && result.skipped
+      ? 'files bandwidth ignored internal object'
+      : 'poison' in result && result.poison
+        ? 'files bandwidth poison file dropped'
+        : 'missing' in result && result.missing
+          ? 'files bandwidth file already replayed or expired'
+          : 'files bandwidth file queued'
+    cloudlog({ requestId, message, key, ...result })
   }
 }
 
