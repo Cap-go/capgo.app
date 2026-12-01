@@ -85,7 +85,8 @@ const ANSWER_TIME = minuteWhere(minute => !isLearnSample(DEVICE_ID, minute) && !
 
 function buildCache() {
   const store = new Map<string, Response>()
-  const keyOf = (key: RequestInfo | URL) => key instanceof Request ? key.url : String(key)
+  // Like the Cache API: a string key becomes a Request URL (dot segments resolved).
+  const keyOf = (key: RequestInfo | URL) => key instanceof Request ? key.url : new URL(String(key)).href
   return {
     store,
     match: vi.fn(async (key: RequestInfo | URL) => store.get(keyOf(key))?.clone()),
@@ -921,7 +922,7 @@ describe('cloudflare snippet invalid native versions', () => {
     expect(await first.json()).toEqual(SEMVER_ERROR)
     expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(5)
     const stored = [...cache.store.entries()].find(([key]) => key.includes('/:invalid/'))!
-    expect(stored[0]).toContain(`/edge-v4/com.edge.app/updates/POST/:invalid/${encodeURIComponent(INVALID)}`)
+    expect(stored[0]).toContain(`/edge-v4/com.edge.app/updates/POST/:invalid/v${encodeURIComponent(INVALID)}`)
     expect(stored[1].headers.get('Cache-Tag')).toBe(TAGS)
     expect(stored[1].headers.get('Cache-Control')).toBe('public, max-age=3600')
 
@@ -993,6 +994,30 @@ describe('cloudflare snippet invalid native versions', () => {
     // Origin: the worker's CORS answer, never the stored one.
     await snippet.fetch(buildRequest('/updates', invalidBody({ version_build: 'x', device_id: OTHER_DEVICE_ID }), { Origin: 'https://example.com' }))
     expect(crafted).toHaveBeenCalledTimes(2)
+  })
+
+  it('never lets a dot segment version or channel share another entry', async () => {
+    const fetchMock = semverError()
+    installFetch(fetchMock)
+    for (const version_build of ['..', '.'])
+      await snippet.fetch(buildRequest('/updates', invalidBody({ version_build })))
+    const crafted = vi.fn(async () => noNewWithFill())
+    installFetch(crafted)
+    for (const defaultChannel of ['..', '.']) {
+      const answer = await snippet.fetch(buildRequest('/updates', updatesBody({ defaultChannel })))
+      expect(answer.status, defaultChannel).toBe(200)
+    }
+    // Nor does a `.` channel read the fill learned for the empty channel.
+    await snippet.fetch(buildRequest('/updates', updatesBody({ defaultChannel: '' })))
+    await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID, defaultChannel: '.' })))
+    expect(crafted).toHaveBeenCalledTimes(4)
+    // The 400s of `..` and `.` stay apart and are still repeated.
+    installFetch(fetchMock)
+    for (const version_build of ['..', '.']) {
+      const repeated = await snippet.fetch(buildRequest('/updates', invalidBody({ version_build, device_id: OTHER_DEVICE_ID })))
+      expect(repeated.status).toBe(400)
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it('leaves versions it cannot key on to the worker', async () => {

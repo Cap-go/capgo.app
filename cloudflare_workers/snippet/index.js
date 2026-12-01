@@ -181,14 +181,19 @@ function kvEdgeCacheKey(edgeKey) {
   return edgeKey.replace('/__internal__/edge-v4/', '/__internal__/edge-v4-kv/')
 }
 
-/** /updates answers depend on platform and default channel; null when the channel is too long to key on. */
+/**
+ * /updates answers depend on platform and default channel; null when the
+ * channel is too long to key on, or either is a URL dot segment (`.`, `..`:
+ * the cache key URL would drop it and share another variant's entry).
+ */
 function getEdgeVariant(endpoint, method, body) {
   if (endpoint !== 'updates' || method !== 'POST' || !isPlainObject(body))
     return ''
   const channel = typeof body.defaultChannel === 'string' ? body.defaultChannel : ''
-  if (channel.length > MAX_EDGE_CHANNEL_LENGTH)
+  const platform = typeof body.platform === 'string' ? body.platform : ''
+  if (channel.length > MAX_EDGE_CHANNEL_LENGTH || [channel, platform].some(part => part === '.' || part === '..'))
     return null
-  return `${encodeURIComponent(typeof body.platform === 'string' ? body.platform : '')}/${encodeURIComponent(channel)}`
+  return `${encodeURIComponent(platform)}/${encodeURIComponent(channel)}`
 }
 
 function getIpLimitCacheKey(hostname, ip) {
@@ -778,7 +783,8 @@ function isAnswerableStatsVersionBuild(versionBuild) {
  * /updates with a native version the parser may refuse: the edge key variant
  * of the worker's semver_error answer for that version, else null. Only that
  * 400 is ever stored there, so a version the worker accepts still reaches it.
- * The `:` prefix never starts a platform/channel variant (always encoded).
+ * The `:` prefix never starts a platform/channel variant (always encoded),
+ * and the `v` keeps `.` / `..` versions from being URL dot segments.
  * Browser callers (Origin) keep the worker's CORS answer.
  */
 function invalidVersionVariant(request, url, body) {
@@ -789,7 +795,7 @@ function invalidVersionVariant(request, url, body) {
   if (typeof version !== 'string' || !version || version.length > MAX_SEMVER_LENGTH || isParsableVersionBuild(version))
     return null
   try {
-    return `:invalid/${encodeURIComponent(version)}`
+    return `:invalid/v${encodeURIComponent(version)}`
   }
   catch {
     // A lone surrogate: no key, the worker answers.
