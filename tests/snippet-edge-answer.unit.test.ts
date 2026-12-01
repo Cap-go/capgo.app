@@ -286,7 +286,26 @@ describe('snippet edge stats replay', () => {
     // Owner and custom id setting come from the owner cache, not from the header.
     expect(getAppOwnerWithEdgeCache).toHaveBeenCalledWith(expect.anything(), 'com.edge.app', expect.anything(), ['mau', 'bandwidth'], { rethrowReadOnlyConnectionErrors: true })
     expect(createStatsMau).toHaveBeenCalledWith(expect.anything(), body.device_id.toLowerCase(), 'com.edge.app', 'org-1', 'ios', '2.0.0')
-    expect(sendStatsAndDevice).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ device_id: body.device_id.toLowerCase(), custom_id: undefined }), [{ action: 'noNew', versionName: '1.2.3' }])
+    expect(sendStatsAndDevice).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ device_id: body.device_id.toLowerCase(), custom_id: undefined }), [{ action: 'noNew', versionName: '1.2.3' }], false, expect.objectContaining({ platform: true, version_build: true }))
+  })
+
+  it('applies the app collection opt-outs to replayed answers, as the worker does', async () => {
+    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/updates.ts')
+    const outer = new Hono()
+    outer.route('/updates', app)
+    const optedOut = { value: { owner_org: 'org-1', allow_device_custom_id: false, device_data_collection: { platform: false, version_build: false } } as any, hit: true }
+    const upToDate = { app_id: 'com.edge.app', device_id: '00000000-0000-4000-8000-00000000000C', platform: 'ios', version_name: '1.2.3', version_build: '2.0.0', plugin_version: '7.40.0', is_emulator: false, is_prod: true }
+    const builtin = { ...upToDate, version_name: 'builtin' }
+    getAppOwnerWithEdgeCache.mockResolvedValueOnce(optedOut).mockResolvedValueOnce(optedOut)
+    createStatsMau.mockClear()
+    sendStatsAndDevice.mockClear()
+    expect(await replaySnippetEdgeRecords([{ e: 'updates', b: JSON.stringify(upToDate), n: '1.2.3' }, { e: 'updates', b: JSON.stringify(builtin), n: 'builtin' }], replayRequest => outer.fetch(replayRequest))).toEqual({ replayed: 2, failed: [], rejected: 0 })
+    // mauPlatformForCollection / mauVersionBuildForCollection, like updateWithPG.
+    expect(createStatsMau).toHaveBeenCalledTimes(2)
+    for (const call of createStatsMau.mock.calls as unknown as unknown[][])
+      expect(call.slice(4)).toEqual(['', null])
+    expect(sendStatsAndDevice).toHaveBeenCalledTimes(1)
+    expect(sendStatsAndDevice).toHaveBeenCalledWith(expect.anything(), expect.anything(), [{ action: 'noNew', versionName: '1.2.3' }], false, expect.objectContaining({ platform: false, version_build: false }))
   })
 
   it('replays an already-on-builtin answer as its MAU only', async () => {
