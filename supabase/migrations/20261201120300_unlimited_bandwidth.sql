@@ -938,13 +938,17 @@ UPDATE public.stripe_info
 SET bandwidth_exceeded = false
 WHERE bandwidth_exceeded;
 
--- is_good_plan was stored while bandwidth still counted toward plan fit, so an
--- org can keep a stale false (paid/Enterprise gating reads it). Ask the
--- regular org stats refresh to recompute every such org with the new rules
--- (process_cron_stat_org_jobs picks requested orgs up; 19 rows in prod).
+-- is_good_plan, is_above_plan and plan_usage were stored while bandwidth
+-- still counted (paid/Enterprise gating reads is_good_plan; an overage
+-- covered by credits left is_above_plan and plan_usage set). Ask the regular
+-- org stats refresh to recompute every such org with the new rules, so orgs
+-- still over MAU, storage or build time stay above plan
+-- (process_cron_stat_org_jobs picks requested orgs up).
+-- clock_timestamp(): newer than any refresh completed while this migration
+-- runs (now() is the transaction start).
 UPDATE public.org_stats_refresh_state AS state
-SET stats_refresh_requested_at = pg_catalog.timezone('UTC', pg_catalog.now())
+SET stats_refresh_requested_at = pg_catalog.timezone('UTC', pg_catalog.clock_timestamp())
 FROM public.orgs AS org
 INNER JOIN public.stripe_info AS si ON si.customer_id = org.customer_id
 WHERE state.org_id = org.id
-  AND si.is_good_plan IS FALSE;
+  AND (si.is_good_plan IS FALSE OR si.is_above_plan IS TRUE);

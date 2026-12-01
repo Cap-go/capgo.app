@@ -156,11 +156,14 @@ async function setUsage(kind: UsageKind, value: number) {
   if (kind === 'storage')
     return setStorageUsage(value)
   const supabase = getSupabaseClient()
-  // beforeEach leaves exactly one daily_mau/daily_bandwidth row (today) per app.
-  const { error } = kind === 'mau'
-    ? await supabase.from('daily_mau').update({ mau: value }).eq('app_id', APPNAME)
-    : await supabase.from('daily_bandwidth').update({ bandwidth: value }).eq('app_id', APPNAME)
+  // beforeEach leaves exactly one daily_mau/daily_bandwidth row (today) per app:
+  // the update must hit it, so a test never runs without the usage it seeds.
+  const today = new Date().toISOString().split('T')[0]
+  const { data, error } = kind === 'mau'
+    ? await supabase.from('daily_mau').update({ mau: value }).eq('app_id', APPNAME).select('date, value:mau')
+    : await supabase.from('daily_bandwidth').update({ bandwidth: value }).eq('app_id', APPNAME).select('date, value:bandwidth')
   expect(error).toBeFalsy()
+  expect(data).toEqual([{ date: today, value }])
 }
 
 async function runCronStatOrg(body: Record<string, unknown> = { orgId: TEST_ORG_ID }) {

@@ -212,13 +212,13 @@ describe('unlimited bandwidth migration: stale is_good_plan', () => {
     readFileSync(new URL('../supabase/migrations/20261201120300_unlimited_bandwidth.sql', import.meta.url), 'utf8'),
   )![0]
 
-  async function createPayingOrg(client: PoolClient, isGoodPlan: boolean) {
+  async function createPayingOrg(client: PoolClient, isGoodPlan: boolean, isAbovePlan = false) {
     const orgId = randomUUID()
     const customerId = `cus_zonebw_${orgId.slice(0, 8)}`
     await client.query(
-      `INSERT INTO public.stripe_info (customer_id, status, product_id, is_good_plan)
-       SELECT $1, 'succeeded', stripe_id, $2 FROM public.plans ORDER BY price_m LIMIT 1`,
-      [customerId, isGoodPlan],
+      `INSERT INTO public.stripe_info (customer_id, status, product_id, is_good_plan, is_above_plan)
+       SELECT $1, 'succeeded', stripe_id, $2, $3 FROM public.plans ORDER BY price_m LIMIT 1`,
+      [customerId, isGoodPlan, isAbovePlan],
     )
     await client.query('INSERT INTO public.orgs (id, created_by, name, management_email, customer_id) VALUES ($1, $2, $3, $4, $5)', [orgId, USER_ID, `Zone bandwidth plan ${orgId}`, 'test@capgo.app', customerId])
     // Plan state already calculated and nothing requested: idle until the migration asks.
@@ -231,27 +231,30 @@ describe('unlimited bandwidth migration: stale is_good_plan', () => {
     return orgId
   }
 
-  it('requests a stats refresh for orgs with is_good_plan false only, and the scheduler queues them', async () => {
+  it('requests a stats refresh for orgs with is_good_plan false or is_above_plan true only, and the scheduler queues them', async () => {
     await withTransaction(async (client) => {
       const staleOrg = await createPayingOrg(client, false)
+      // Good plan, but still marked above plan (a bandwidth overage covered by credits).
+      const aboveOrg = await createPayingOrg(client, true, true)
       const goodOrg = await createPayingOrg(client, true)
+      const orgs = [staleOrg, aboveOrg, goodOrg]
 
       await client.query(refreshStatement)
 
       const { rows } = await client.query<{ org_id: string, requested: boolean }>(
         'SELECT org_id::text, stats_refresh_requested_at IS NOT NULL AS requested FROM public.org_stats_refresh_state WHERE org_id = ANY($1::uuid[])',
-        [[staleOrg, goodOrg]],
+        [orgs],
       )
-      expect(Object.fromEntries(rows.map(row => [row.org_id, row.requested]))).toEqual({ [staleOrg]: true, [goodOrg]: false })
+      expect(Object.fromEntries(rows.map(row => [row.org_id, row.requested]))).toEqual({ [staleOrg]: true, [aboveOrg]: true, [goodOrg]: false })
 
-      // The org stats scheduler picks the requested org up (cron_stat_org then recomputes is_good_plan).
-      await client.query('SELECT public.process_cron_stat_org_jobs(500, $1::uuid)', [staleOrg])
-      await client.query('SELECT public.process_cron_stat_org_jobs(500, $1::uuid)', [goodOrg])
+      // The org stats scheduler picks the requested orgs up (cron_stat_org then recomputes the plan state).
+      for (const orgId of orgs)
+        await client.query('SELECT public.process_cron_stat_org_jobs(500, $1::uuid)', [orgId])
       const queued = await client.query<{ org_id: string }>(
         `SELECT message->'payload'->>'orgId' AS org_id FROM pgmq.q_cron_stat_org WHERE message->'payload'->>'orgId' = ANY($1::text[])`,
-        [[staleOrg, goodOrg]],
+        [orgs],
       )
-      expect(queued.rows.map(row => row.org_id)).toEqual([staleOrg])
+      expect(queued.rows.map(row => row.org_id).sort()).toEqual([staleOrg, aboveOrg].sort())
     })
   })
 })
