@@ -1,3 +1,4 @@
+import type { QueryResultRow } from 'pg'
 import { Client } from 'pg'
 import { sha256Hex } from './crypto.ts'
 
@@ -102,6 +103,30 @@ export async function validateApiKeyForApp(
   }
 }
 
+/**
+ * Runs a statement that calls a writing function inside BEGIN READ WRITE ... COMMIT.
+ * Hyperdrive caches a bare `SELECT fn(...)` by query text and params (about 60s), so a
+ * repeated call with the same params (a replayed ws token hash, a reserve after the
+ * session ended, a finish retry) could be answered from cache and the write would never
+ * reach the database. Queries inside a transaction are not cached.
+ */
+export async function queryInWriteTransaction<R extends QueryResultRow>(
+  client: Pick<Client, 'query'>,
+  sql: string,
+  params: unknown[],
+): Promise<{ rows: R[] }> {
+  await client.query('BEGIN READ WRITE; SET LOCAL statement_timeout = 10000')
+  try {
+    const result = await client.query<R>(sql, params)
+    await client.query('COMMIT')
+    return result
+  }
+  catch (error) {
+    await client.query('ROLLBACK').catch(() => {})
+    throw error
+  }
+}
+
 function parseEpochMs(value: unknown): number | undefined {
   const ms = typeof value === 'string' ? Number(value) : value
   return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? ms : undefined
@@ -121,7 +146,8 @@ export async function reserveTerminalSession(
   const client = new Client({ connectionString: hyperdrive.connectionString })
   await client.connect()
   try {
-    const result = await client.query<{ result: { ok: boolean, error?: string, reused?: boolean, created?: boolean, started_at_ms?: number | string } }>(
+    const result = await queryInWriteTransaction<{ result: { ok: boolean, error?: string, reused?: boolean, created?: boolean, started_at_ms?: number | string } }>(
+      client,
       `SELECT public.terminal_session_reserve(
       $1::text, $2::uuid, $3::text, $4::bigint, $5::integer, $6::integer
     ) AS result`,
@@ -158,7 +184,8 @@ export async function setTerminalWsToken(
   const client = new Client({ connectionString: hyperdrive.connectionString })
   await client.connect()
   try {
-    const result = await client.query<{ ok: boolean }>(
+    const result = await queryInWriteTransaction<{ ok: boolean }>(
+      client,
       'SELECT public.terminal_session_set_ws_token($1::text, $2::text, $3::integer) AS ok',
       [sessionKey, tokenHash, ttlSeconds],
     )
@@ -177,7 +204,8 @@ export async function consumeTerminalWsToken(
   const client = new Client({ connectionString: hyperdrive.connectionString })
   await client.connect()
   try {
-    const result = await client.query<{ ok: boolean }>(
+    const result = await queryInWriteTransaction<{ ok: boolean }>(
+      client,
       'SELECT public.terminal_session_consume_ws_token($1::text, $2::text) AS ok',
       [sessionKey, tokenHash],
     )
@@ -247,7 +275,8 @@ export async function finalizeTerminalSession(
   await client.connect()
   try {
     const endedAt = endedAtMs === undefined ? null : new Date(endedAtMs).toISOString()
-    const result = await client.query<{ minutes: number }>(
+    const result = await queryInWriteTransaction<{ minutes: number }>(
+      client,
       'SELECT public.terminal_session_finish($1::text, $2::text, $3::timestamptz) AS minutes',
       [sessionKey, reason, endedAt],
     )

@@ -79,9 +79,53 @@ describe('terminal teardown finish retry', () => {
 
     await finalizeTerminalSession({ connectionString: 'postgres://unused' }, 'k', 'client_end', endedAtMs)
 
-    expect(pgQueries.calls).toHaveLength(1)
-    expect(pgQueries.calls[0].sql).toContain('terminal_session_finish($1::text, $2::text, $3::timestamptz)')
-    expect(pgQueries.calls[0].params).toEqual(['k', 'client_end', '2026-11-27T12:00:00.000Z'])
+    expect(pgQueries.calls).toHaveLength(3)
+    expect(pgQueries.calls[1].sql).toContain('terminal_session_finish($1::text, $2::text, $3::timestamptz)')
+    expect(pgQueries.calls[1].params).toEqual(['k', 'client_end', '2026-11-27T12:00:00.000Z'])
+  })
+})
+
+describe('terminal write RPCs reach the database, not the Hyperdrive cache', () => {
+  const hyperdrive = { connectionString: 'postgres://unused' }
+
+  async function expectWrappedInTransaction(fn: string, call: () => Promise<unknown>) {
+    pgQueries.calls = []
+    await call()
+    expect(pgQueries.calls).toHaveLength(3)
+    expect(pgQueries.calls[0]!.sql).toBe('BEGIN READ WRITE; SET LOCAL statement_timeout = 10000')
+    expect(pgQueries.calls[1]!.sql).toContain(`public.${fn}(`)
+    expect(pgQueries.calls[2]!.sql).toBe('COMMIT')
+  }
+
+  it('runs reserve, set/consume ws token and finish inside BEGIN READ WRITE ... COMMIT', async () => {
+    const apikey = await import('../cloudflare_workers/terminal/lib/apikey.ts')
+    pgQueries.rows = [{ result: { ok: true }, ok: true, minutes: 1 }]
+    await expectWrappedInTransaction('terminal_session_reserve', () => apikey.reserveTerminalSession(hyperdrive, {
+      sessionKey: 'k',
+      orgId: 'o',
+      appId: 'a',
+      apikeyId: 1,
+      maxDurationMinutes: TERMINAL_MAX_SESSION_MINUTES,
+      maxConcurrency: 2,
+    }))
+    await expectWrappedInTransaction('terminal_session_set_ws_token', () => apikey.setTerminalWsToken(hyperdrive, 'k', 'h', 300))
+    await expectWrappedInTransaction('terminal_session_consume_ws_token', () => apikey.consumeTerminalWsToken(hyperdrive, 'k', 'h'))
+    await expectWrappedInTransaction('terminal_session_finish', () => apikey.finalizeTerminalSession(hyperdrive, 'k', 'client_end'))
+  })
+
+  it('rolls back and rethrows when the write fails', async () => {
+    const { queryInWriteTransaction } = await import('../cloudflare_workers/terminal/lib/apikey.ts')
+    const sqls: string[] = []
+    const client = {
+      query: async (sql: string) => {
+        sqls.push(sql)
+        if (sql.startsWith('SELECT'))
+          throw new Error('db down')
+        return { rows: [] }
+      },
+    }
+    await expect(queryInWriteTransaction(client as never, 'SELECT 1', [])).rejects.toThrow('db down')
+    expect(sqls).toEqual(['BEGIN READ WRITE; SET LOCAL statement_timeout = 10000', 'SELECT 1', 'ROLLBACK'])
   })
 })
 
