@@ -304,7 +304,7 @@ const PURGE_RPC_SQL = {
 } as const
 
 /** Records a pending app-scope purge and wakes the shared drain (service_role SQL). */
-export async function enqueueUpdatesEdgeCachePurge(c: Context, appId: string, scope: 'app' | 'versions' | 'plugin_state' = 'app') {
+export async function enqueueUpdatesEdgeCachePurge(c: Context, appId: string, scope: 'app' | 'versions' | 'plugin_state' | 'files' = 'app') {
   let pg: Awaited<ReturnType<typeof getPgClient>> | null = null
   try {
     pg = await getPgClient(c)
