@@ -4,6 +4,7 @@ import {
   appDayTotals,
   appPathPatterns,
   billableReadFilter,
+  APPS_PER_REQUEST,
   buildAppDaysQuery,
   buildZoneSettingsQuery,
   dayWindow,
@@ -27,6 +28,7 @@ import {
   ZONE_GRAPHQL_URL,
   zoneAnalyticsToken,
   zoneKeepsDay,
+  ZONE_REQUESTS_IN_FLIGHT,
   ZoneAnalyticsBudgetDepleted,
 } from '../supabase/functions/_backend/utils/zoneBandwidth.ts'
 
@@ -265,7 +267,7 @@ describe('readZoneBandwidth', () => {
     expect(queries.map(query => (query.match(/ a\d+: /g) ?? []).length).sort()).toEqual([1, 10])
   })
 
-  it('sends at most 3 requests of a zone at once for jobs with many owner pairs', async () => {
+  it('sends at most ZONE_REQUESTS_IN_FLIGHT alias-batch queries of a zone at once', async () => {
     const many = Array.from({ length: 200 }, (_, i) => ownedAppKey(ORG, `com.many${i}.app`))
     let inFlight = 0
     let peak = 0
@@ -281,7 +283,34 @@ describe('readZoneBandwidth', () => {
     })
     const rows = await readZoneBandwidth([ZONE], 'token', '2026-11-28', many, fetchMock, now)
     expect(rows).toHaveLength(200)
-    expect(peak).toBeLessThanOrEqual(3)
+    expect(peak).toBeLessThanOrEqual(ZONE_REQUESTS_IN_FLIGHT)
+  })
+
+  it('finishes a max-size job in at most three sequential GraphQL stages when the zone rejects query filters', async () => {
+    resetZoneBandwidthCaches()
+    const maxJob = Array.from({ length: APPS_PER_REQUEST }, (_, i) => ownedAppKey(ORG, `com.max${i}.app`))
+    expect(ZONE_REQUESTS_IN_FLIGHT).toBe(Math.ceil(APPS_PER_REQUEST / GRAPHQL_ALIASES_PER_REQUEST))
+    let active = 0
+    let stages = 0
+    let peakBatch = 0
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const { query } = JSON.parse(String(init.body)) as { query: string }
+      if (query.includes('settings'))
+        return Response.json(settings(7_776_000))
+      if (active === 0)
+        stages++
+      active++
+      peakBatch = Math.max(peakBatch, active)
+      await new Promise(resolve => setTimeout(resolve, 1))
+      active--
+      if (query.includes('clientRequestQuery'))
+        return Response.json({ data: null, errors: [{ message: 'zone does not have access to the field \'clientrequestquery\'' }] })
+      const aliases = (query.match(/ a\d+: /g) ?? []).length
+      return Response.json(appDaysResponse(Array.from({ length: aliases }, () => [group('2026-11-28', 1, 2_000)])))
+    }) as unknown as typeof fetch
+    await readZoneBandwidth([ZONE], 'token', '2026-11-28', maxJob, fetchMock, now)
+    expect(peakBatch).toBe(ZONE_REQUESTS_IN_FLIGHT)
+    expect(stages).toBeLessThanOrEqual(3)
   })
 
   it('retries a zone without the device_id predicate once, then remembers it', async () => {

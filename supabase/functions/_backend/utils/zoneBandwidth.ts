@@ -256,7 +256,12 @@ export function appDayTotals(reads: Map<string, Map<string, DaySum>>, date: stri
 }
 
 export const ZONE_GRAPHQL_URL = 'https://api.cloudflare.com/client/v4/graphql'
-/** The queue consumer aborts a dispatch after 15 s: three sequential requests (settings, query, unfiltered query) must fit. */
+/**
+ * The queue consumer aborts a dispatch after 15 s. A max job (`APPS_PER_REQUEST`
+ * owner pairs) must need at most three sequential stages per zone on a cold
+ * isolate: settings, one parallel wave of alias-batch queries, then one parallel
+ * unfiltered retry wave when the zone rejects query-string filters.
+ */
 const GRAPHQL_TIMEOUT_MS = 4_500
 
 /**
@@ -299,8 +304,8 @@ async function zoneLimits(zoneTag: string, token: string, fetchImpl: typeof fetc
  * that no longer keeps the day is skipped (usecapgo.com keeps 31 days); every
  * other zone must answer, else the job throws and the queue retries it.
  */
-/** Requests of one zone sent at once when a job holds more than GRAPHQL_ALIASES_PER_REQUEST owner pairs. */
-export const ZONE_REQUESTS_IN_FLIGHT = 3
+/** Parallel alias-batch queries per zone: sized so a max producer job runs in one wave. */
+export const ZONE_REQUESTS_IN_FLIGHT = Math.ceil(APPS_PER_REQUEST / GRAPHQL_ALIASES_PER_REQUEST)
 
 async function mapInBatches<T>(items: T[], size: number, run: (item: T) => Promise<void>) {
   for (let index = 0; index < items.length; index += size)
