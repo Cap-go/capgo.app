@@ -1,5 +1,5 @@
 /**
- * Build variants: the macOS / Xcode combinations iOS cloud builds can be pinned to with
+ * Build variants: the Xcode versions iOS cloud builds can be pinned to with
  * `--xcode-version`. The list comes live from the Capgo builder (GET /build/variants), so it
  * always matches the machines that are registered right now.
  */
@@ -13,7 +13,6 @@ export interface BuildVariant {
   platform: 'ios'
   id: string
   xcode_version: string
-  macos_version: string | null
   /** "mac": a Mac runner; "fast": the Fast builder (picked first for the Xcode versions it ships). */
   backend?: 'mac' | 'fast'
   runners: number
@@ -65,11 +64,13 @@ export async function fetchBuildVariants(apiHost: string, apikey: string, platfo
 }
 
 export function formatBuildVariant(variant: BuildVariant): string {
-  const machine = variant.backend === 'fast'
-    ? 'Fast builder'
-    : variant.macos_version ? `macOS ${variant.macos_version}` : 'macOS'
-  const availability = variant.online > 0 ? `${variant.online}/${variant.runners} online` : 'offline'
-  return `Xcode ${variant.xcode_version} · ${machine} · ${availability}${variant.default ? ' · default' : ''}`
+  // Only the Xcode matters to a build; the Fast builder is the one machine type worth naming.
+  return [
+    `Xcode ${variant.xcode_version}`,
+    variant.backend === 'fast' ? 'Fast builder' : '',
+    variant.online > 0 ? `${variant.online}/${variant.runners} online` : 'offline',
+    variant.default ? 'default' : '',
+  ].filter(Boolean).join(' · ')
 }
 
 /** Distinct Xcode versions, newest first, keeping the builder's order. */

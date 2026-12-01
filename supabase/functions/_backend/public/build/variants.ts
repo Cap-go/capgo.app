@@ -14,7 +14,6 @@ const builderVariantSchema = z.object({
   platform: z.literal('ios'),
   id: z.string().min(1).max(128),
   xcodeVersion: z.string().regex(MACHINE_VERSION_RE),
-  macosVersion: z.string().regex(MACHINE_VERSION_RE).nullable(),
   backend: z.string().optional(),
   runners: z.number().int().min(0),
   online: z.number().int().min(0),
@@ -30,7 +29,6 @@ export interface BuildVariant {
   platform: 'ios'
   id: string
   xcode_version: string
-  macos_version: string | null
   /** "mac": a Mac runner; "fast": the Fast builder. */
   backend: 'mac' | 'fast'
   runners: number
@@ -57,7 +55,6 @@ export function toBuildVariantsResponse(body: unknown): BuildVariantsResponse {
       platform: variant.platform,
       id: variant.id,
       xcode_version: variant.xcodeVersion,
-      macos_version: variant.macosVersion,
       backend: variant.backend === 'fast' ? 'fast' as const : 'mac' as const,
       runners: variant.runners,
       online: variant.online,
@@ -67,7 +64,7 @@ export function toBuildVariantsResponse(body: unknown): BuildVariantsResponse {
 }
 
 /**
- * GET /build/variants - The macOS / Xcode variants native builds can be pinned to
+ * GET /build/variants - The Xcode variants native builds can be pinned to
  * (CLI `--xcode-version`), read live from the builder's registered machines.
  */
 export async function getBuildVariants(c: Context, platform?: string): Promise<Response> {
