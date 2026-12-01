@@ -417,6 +417,16 @@ describe('updates cache purge trigger', () => {
     expect(fetchMock.mock.calls.filter(call => String(call[0]).includes('/zone-a/'))).toHaveLength(1)
   })
 
+  it('waits 30s after a 429 without Retry-After, 5s after other failures', async () => {
+    vi.stubEnv('CF_CACHE_PURGE_TOKEN', 'token')
+    vi.stubEnv('CF_CACHE_PURGE_ZONE_IDS', 'zone-a')
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 429 })))
+    await expect(purgeUpdatesCacheTags(makeContext(), ['capgo-updates-a'])).resolves.toMatchObject({ failed: 1, retryAfterSeconds: 30 })
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 500 })))
+    await expect(purgeUpdatesCacheTags(makeContext(), ['capgo-updates-a'])).resolves.toMatchObject({ failed: 1, retryAfterSeconds: 5 })
+  })
+
   it('treats a token with no discoverable plugin zone as a failure to retry', async () => {
     vi.stubEnv('CF_CACHE_PURGE_TOKEN', 'token')
     vi.stubEnv('CF_CACHE_PURGE_ZONE_IDS', '')
