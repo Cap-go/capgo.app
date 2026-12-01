@@ -26,14 +26,14 @@ async function runQuery(sql: string, params: any[], ctx: { appVersionsById: type
 }
 
 // The public default this update demotes (Case A), or none (Case B).
-let demotedChannel: { id: number, version: number | null } | null = null
+let demotedChannel: { id: number, version: number | null, disable_auto_update: string } | null = null
 
 async function routeQuery(sql: string, params: any[], ctx: { appVersionsById: typeof appVersions, events: any[] }): Promise<any[]> {
-  // loadGatedBaselines: previous bundles of this channel's strategy-gated rows, newest first.
+  // loadGatedBaselines: previous bundles of this app's strategy-gated rows, newest first.
   if (sql.includes(`resolution_kind = 'strategy_gated'`)) {
     const seen = new Set<string>()
     return [...ctx.events].reverse()
-      .filter(e => e.channel_id === params[0] && e.resolution_kind === 'strategy_gated' && e.previous_version_id != null)
+      .filter(e => e.app_id === params[0] && e.resolution_kind === 'strategy_gated' && e.previous_version_id != null)
       .filter((e) => {
         const key = `${e.platform}|${e.previous_version_id}`
         if (seen.has(key))
@@ -271,7 +271,7 @@ describe('on_channel_update compatibility events (integration)', () => {
 
     it('rechecks a gated default-channel switch when the new default loosens its strategy', async () => {
       // Channel 101 takes over the default from a channel serving 6.0.0, with 7.0.0 under major.
-      demotedChannel = { id: 55, version: 600 }
+      demotedChannel = { id: 55, version: 600, disable_auto_update: 'none' }
       await post(updatePayload(
         channelRecord({ version: 700, disable_auto_update: 'major' }),
         channelRecord({ version: 700, disable_auto_update: 'major', public: false }),
@@ -286,6 +286,49 @@ describe('on_channel_update compatibility events (integration)', () => {
       ))
       expect(open()).toHaveLength(1)
       expect(open()[0]).toMatchObject({ current_version_id: 700, previous_version_id: 600 })
+    })
+
+    it('carries another channel\'s gated baseline across a native-compatible default switch', async () => {
+      // Channel 55 served 6.0.0 -> 7.0.0 under major: stored gated.
+      eventStore.push({ id: 1, org_id: 'org-1', app_id: 'com.test.app', source: 'default_channel_version_changed', platform: 'ios', channel_id: 55, channel_name: 'old-default', current_version_id: 700, current_version_name: '7.0.0', previous_version_id: 600, previous_version_name: '6.0.0', offenders: ['@capacitor/core'], change_occurred_at: 't0', resolved_at: 't0', resolved_by: null, resolution_kind: 'strategy_gated', resolution_note: 'x' })
+      // Channel 101 takes over with no strategy and 7.0.1 (same natives as 7.0.0).
+      appVersions[710] = { id: 710, name: '7.0.1', native_packages: PKG_V7 }
+      demotedChannel = { id: 55, version: 700, disable_auto_update: 'major' }
+      try {
+        await post(updatePayload(
+          channelRecord({ version: 710, updated_at: 't2' }),
+          channelRecord({ version: 710, public: false }),
+        ))
+        expect(open()).toHaveLength(1)
+        expect(open()[0]).toMatchObject({ channel_id: 101, current_version_id: 710, previous_version_id: 600, source: 'default_channel_changed' })
+      }
+      finally {
+        delete appVersions[710]
+      }
+    })
+
+    it('raises every gated baseline a looser strategy exposes, not only the newest', async () => {
+      const core = { name: '@capacitor/core', version: '6.0.0' }
+      const camera = { name: '@capacitor/camera', version: '6.0.0' }
+      const geo = { name: '@capacitor/geolocation', version: '6.0.0' }
+      appVersions[100] = { id: 100, name: '1.0.0', native_packages: [core] }
+      appVersions[200] = { id: 200, name: '2.0.0', native_packages: [core, camera] }
+      appVersions[300] = { id: 300, name: '3.0.0', native_packages: [core, camera, geo] }
+      try {
+        await post(updatePayload(channelRecord({ version: 200, disable_auto_update: 'major' }), channelRecord({ version: 100, disable_auto_update: 'major' })))
+        await post(updatePayload(channelRecord({ version: 300, disable_auto_update: 'major', updated_at: 't2' }), channelRecord({ version: 200, disable_auto_update: 'major' })))
+        expect(open()).toHaveLength(0)
+        await post(updatePayload(
+          channelRecord({ version: 300, disable_auto_update: 'none', updated_at: 't3' }),
+          channelRecord({ version: 300, disable_auto_update: 'major' }),
+        ))
+        expect(open().map(e => e.previous_version_id).sort()).toEqual([100, 200])
+      }
+      finally {
+        delete appVersions[100]
+        delete appVersions[200]
+        delete appVersions[300]
+      }
     })
 
     it('does not recheck store builds that already received the previous bundle', async () => {

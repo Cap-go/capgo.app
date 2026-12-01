@@ -139,7 +139,7 @@ function hasNativePackages(bundle: CompatibilityBundle | null | undefined): bund
  * When the channel's update strategy keeps the current bundle away from store
  * builds that match the previous bundle (see `isGatedByChannelStrategy`), the
  * event is flagged `strategy_gated`: an expected change, stored resolved, so a
- * later change can recheck its baseline (`findExposedBaseline`).
+ * later change can recheck its baseline (`findExposedBaselines`).
  *
  * Exclusions (return no events for the platform):
  * - new channel is not public (not a default);
@@ -246,8 +246,8 @@ export interface FindExposedBaselineInput {
   currentBundle: CompatibilityBundle | null
   platform: CompatibilityPlatform
   /**
-   * Baselines the strategy kept away from an earlier bundle of this channel
-   * (previous bundles of its `strategy_gated` events), newest first.
+   * Baselines a strategy kept away from an earlier default bundle of this app
+   * and platform (previous bundles of `strategy_gated` events), newest first.
    */
   candidates: readonly CompatibilityBundle[]
   /** What the channel served and which strategy it used before this change. */
@@ -264,30 +264,30 @@ export interface FindExposedBaselineInput {
  * lets the current bundle reach store builds made for an earlier bundle, the
  * immediate predecessor can hide it (it may ship the same native packages).
  *
- * Return the newest gated baseline whose store builds the strategy still kept
- * away from what the channel served before, and that the current bundle now
- * breaks. Baselines whose store builds already received the previous bundle
- * are skipped: a break there was raised (or accepted) at the time.
+ * Return every gated baseline (newest first) whose store builds the strategy
+ * kept away from what the channel served before, and that the current bundle
+ * now breaks: each gets its own event, so fixing the break for one baseline
+ * never clears the warning for an older one. Baselines whose store builds
+ * already received the previous bundle are skipped: a break there was raised
+ * (or accepted) at the time.
  */
-export function findExposedBaseline(input: FindExposedBaselineInput): CompatibilityBundle | null {
+export function findExposedBaselines(input: FindExposedBaselineInput): CompatibilityBundle[] {
   const { newChannel, currentBundle, platform, candidates, before, changeOccurredAt } = input
   if (!currentBundle || !before.bundle)
-    return null
-  for (const candidate of candidates) {
-    if (candidate.id === currentBundle.id || candidate.id === before.bundle.id)
-      continue
-    if (!isGatedByChannelStrategy({ disable_auto_update: before.strategy }, before.bundle, candidate))
-      continue
-    const events = raisedCompatibilityEvents(decideCompatibilityEvents({
+    return []
+  const beforeBundle = before.bundle
+  return candidates.filter((candidate) => {
+    if (candidate.id === currentBundle.id || candidate.id === beforeBundle.id)
+      return false
+    if (!isGatedByChannelStrategy({ disable_auto_update: before.strategy }, beforeBundle, candidate))
+      return false
+    return raisedCompatibilityEvents(decideCompatibilityEvents({
       newChannel,
       currentBundle,
       previousDefaults: [{ platform, source: 'default_channel_version_changed', bundle: candidate }],
       changeOccurredAt,
-    }))
-    if (events.length > 0)
-      return candidate
-  }
-  return null
+    })).length > 0
+  })
 }
 
 /** Minimal shape of an unresolved event the auto-resolver reasons about. */

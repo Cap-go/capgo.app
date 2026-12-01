@@ -23,7 +23,7 @@ import {
   COMPATIBILITY_PLATFORMS,
   decideAutoResolves,
   decideCompatibilityEvents,
-  findExposedBaseline,
+  findExposedBaselines,
   raisedCompatibilityEvents,
 } from './compatibility_events.ts'
 
@@ -195,17 +195,24 @@ function sanitizeNativePackages(raw: unknown): NativePackage[] | null {
  * The ordering here is only a tiebreaker; in practice a single other channel is
  * public per platform.
  */
+/** The public default a channel update demotes, with the strategy it used. */
+interface DemotedDefaultChannel {
+  id: number
+  version: number | null
+  disable_auto_update: ChannelRow['disable_auto_update']
+}
+
 async function getPreviousDefaultChannel(
   c: Context<MiddlewareKeyVariables>,
   pg: PgClient,
   appId: string,
   scope: ChannelPlatformScope,
   excludeChannelId: number,
-): Promise<{ id: number, version: number | null } | null> {
+): Promise<DemotedDefaultChannel | null> {
   try {
-    return await queryJsonOne<{ id: number, version: number | null }>(
+    return await queryJsonOne<DemotedDefaultChannel>(
       pg,
-      `SELECT id, version FROM public.channels
+      `SELECT id, version, disable_auto_update FROM public.channels
       WHERE app_id = $1 AND public = true AND ${scope} = true AND id <> $2
       ORDER BY updated_at DESC, created_at DESC, id DESC
       LIMIT 1`,
@@ -224,7 +231,7 @@ async function getPreviousDefaultChannel(
   }
 }
 
-/** How many gated baselines of a channel a change rechecks for a hidden break. */
+/** How many gated baselines of an app a change rechecks for a hidden break. */
 const GATED_BASELINE_LIMIT = 20
 
 interface GatedBaseline {
@@ -233,10 +240,11 @@ interface GatedBaseline {
 }
 
 /**
- * Previous bundles of this channel's `strategy_gated` events, newest first (one
- * per platform and bundle). The strategy kept the channel's bundle away from
- * their store builds, so a later change may expose them. Default-channel
- * switches are included: their baseline is the demoted channel's bundle.
+ * Previous bundles of this app's `strategy_gated` events, newest first (one per
+ * platform and bundle). A strategy kept the default bundle away from their
+ * store builds, so a later change may expose them. App-wide, not per channel:
+ * those store builds belong to default-channel users, whichever channel is
+ * the default now (a default switch hands them over).
  */
 async function loadGatedBaselines(
   c: Context<MiddlewareKeyVariables>,
@@ -250,14 +258,14 @@ async function loadGatedBaselines(
       FROM (
         SELECT platform, previous_version_id, max(id) AS last_id
         FROM public.compatibility_events
-        WHERE channel_id = $1 AND resolution_kind = 'strategy_gated' AND previous_version_id IS NOT NULL
+        WHERE app_id = $1 AND resolution_kind = 'strategy_gated' AND previous_version_id IS NOT NULL
         GROUP BY platform, previous_version_id
         ORDER BY max(id) DESC
         LIMIT $2
       ) gated
       JOIN public.app_versions av ON av.id = gated.previous_version_id
       ORDER BY gated.last_id DESC`,
-      [record.id, GATED_BASELINE_LIMIT],
+      [record.app_id, GATED_BASELINE_LIMIT],
     )
     return rows.map(row => ({
       platform: row.platform,
@@ -291,7 +299,7 @@ async function persistCompatibilityEvents(
   c: Context<MiddlewareKeyVariables>,
   record: ChannelRow,
   oldRecord: ChannelRow | undefined,
-  previousDefaultChannelByPlatform: Partial<Record<CompatibilityPlatform, { id: number, version: number | null } | null>>,
+  previousDefaultChannelByPlatform: Partial<Record<CompatibilityPlatform, DemotedDefaultChannel | null>>,
 ): Promise<void> {
   let pg: PgClient | undefined
   try {
@@ -312,16 +320,25 @@ async function persistCompatibilityEvents(
     const versionChanged = oldRecord?.version != null && oldRecord.version !== record.version
     const strategyChanged = !!oldRecord && oldRecord.version === record.version && oldRecord.disable_auto_update !== record.disable_auto_update
     const sameChannelChange = (versionChanged || strategyChanged) && defaultPlatforms.some(stillDefault)
+    const defaultSwitch = defaultPlatforms.some(platform => !stillDefault(platform) && previousDefaultChannelByPlatform[platform])
+    const raisesAgainst = (platform: CompatibilityPlatform, bundle: CompatibilityBundle | null) => raisedCompatibilityEvents(decideCompatibilityEvents({
+      newChannel: record,
+      currentBundle,
+      previousDefaults: [{ platform, source: 'default_channel_version_changed', bundle }],
+      changeOccurredAt,
+    })).length > 0
 
     // Load every bundle the comparisons below need up front, in parallel.
     const [previousBundle, gatedBaselines, demotedBundles] = await Promise.all([
       versionChanged && sameChannelChange ? loadCompatibilityBundle(c, db, oldRecord?.version) : null,
-      sameChannelChange ? loadGatedBaselines(c, db, record) : [],
+      sameChannelChange || defaultSwitch ? loadGatedBaselines(c, db, record) : [],
       Promise.all(defaultPlatforms.map(async (platform) => {
         const demotedChannel = stillDefault(platform) ? null : previousDefaultChannelByPlatform[platform]
         return demotedChannel ? await loadCompatibilityBundle(c, db, demotedChannel.version) : undefined
       })),
     ])
+
+    const gatedFor = (platform: CompatibilityPlatform) => gatedBaselines.filter(baseline => baseline.platform === platform).map(baseline => baseline.bundle)
 
     defaultPlatforms.forEach((platform, index) => {
       if (stillDefault(platform)) {
@@ -331,13 +348,7 @@ async function persistCompatibilityEvents(
           previousDefaults.push({ platform, source: 'default_channel_version_changed', bundle: previousBundle })
           // The previous bundle can hide a break the strategy kept off older
           // store builds; recheck those when the previous bundle raises nothing.
-          const raisedAgainstPrevious = raisedCompatibilityEvents(decideCompatibilityEvents({
-            newChannel: record,
-            currentBundle,
-            previousDefaults: [{ platform, source: 'default_channel_version_changed', bundle: previousBundle }],
-            changeOccurredAt,
-          })).length > 0
-          if (raisedAgainstPrevious)
+          if (raisesAgainst(platform, previousBundle))
             return
         }
         // Same bundle, new update strategy: a break the old strategy kept off
@@ -345,24 +356,40 @@ async function persistCompatibilityEvents(
         else if (!strategyChanged) {
           return
         }
-        const exposed = findExposedBaseline({
+        for (const exposed of findExposedBaselines({
           newChannel: record,
           currentBundle,
           platform,
-          candidates: gatedBaselines.filter(baseline => baseline.platform === platform).map(baseline => baseline.bundle),
+          candidates: gatedFor(platform),
           before: { strategy: oldRecord?.disable_auto_update ?? record.disable_auto_update, bundle: versionChanged ? previousBundle : currentBundle },
           changeOccurredAt,
-        })
-        if (exposed)
+        })) {
           previousDefaults.push({ platform, source: 'default_channel_version_changed', bundle: exposed })
+        }
         return
       }
       // Case A — default-channel switch: record NEWLY became the public default
       // for this platform. The baseline is the channel this update demotes,
       // captured before the demotion update ran.
       const demotedBundle = demotedBundles[index]
-      if (demotedBundle !== undefined)
-        previousDefaults.push({ platform, source: 'default_channel_changed', bundle: demotedBundle })
+      const demotedChannel = previousDefaultChannelByPlatform[platform]
+      if (demotedBundle === undefined || !demotedChannel)
+        return
+      previousDefaults.push({ platform, source: 'default_channel_changed', bundle: demotedBundle })
+      // The demoted bundle can hide a break its channel's strategy kept off
+      // older store builds: those users now follow this channel.
+      if (raisesAgainst(platform, demotedBundle))
+        return
+      for (const exposed of findExposedBaselines({
+        newChannel: record,
+        currentBundle,
+        platform,
+        candidates: gatedFor(platform),
+        before: { strategy: demotedChannel.disable_auto_update, bundle: demotedBundle },
+        changeOccurredAt,
+      })) {
+        previousDefaults.push({ platform, source: 'default_channel_changed', bundle: exposed })
+      }
     })
 
     // Unresolved events for this channel, so the decision layer can recognize a
@@ -571,7 +598,7 @@ app.post('/', middlewareAPISecret, triggerValidator('channels', 'UPDATE'), async
   const oldRecord = c.get('oldRecord') as ChannelRow | undefined
   // Capture the demoted prior default per platform (Case A baseline) BEFORE the
   // demotion update runs. After demotion it would no longer be `public = true`.
-  const previousDefaultChannelByPlatform: Partial<Record<CompatibilityPlatform, { id: number, version: number | null } | null>> = {}
+  const previousDefaultChannelByPlatform: Partial<Record<CompatibilityPlatform, DemotedDefaultChannel | null>> = {}
 
   const pg = await getPgClient(c)
   try {
