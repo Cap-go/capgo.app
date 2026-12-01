@@ -3,19 +3,16 @@
 // public.http_dispatch_outbox and the QueueDispatcher Durable Object in the
 // local API worker sends them, instead of pg_net.
 //
-// Every tick this (re)applies the routing, because `supabase db reset` re-seeds
-// db_url and empties http_dispatch_targets, then fires the API worker's minute
-// cron, which (re)starts the dispatcher's own 1 s alarm. On exit it puts the
-// seed values back, so a Supabase-only run (no workers) uses pg_net again.
+// Every tick this (re)applies the routing (a manual reset may have changed it),
+// then fires the API worker's minute cron, which (re)starts the dispatcher's
+// own 1 s alarm. There is no Supabase Edge Functions runtime to fall back to.
 //
-// Started by scripts/start-cloudflare-workers.sh when LOCAL_QUEUE_DISPATCHER=true.
+// Started by scripts/start-cloudflare-workers.sh (LOCAL_QUEUE_DISPATCHER=false skips it).
 import process from 'node:process'
 import { Client } from 'pg'
 import { z } from 'zod'
 
 export const LOCAL_API_WORKER = 'capgo_api-local'
-// seed.sql value: reachable from pg_net inside the Docker network, not from the host.
-export const SEED_DB_URL = 'http://kong:8000'
 const CRON = '* * * * *'
 const TICK_MS = 60_000
 const RETRY_MS = 2_000
@@ -64,17 +61,6 @@ export async function routeToOutbox(client: Pick<Client, 'query'>, dbUrl: string
      ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value, updated_at = pg_catalog.now()
      WHERE private.settings.value IS DISTINCT FROM EXCLUDED.value`,
     [dbUrl],
-  )
-}
-
-export async function restorePgNet(client: Pick<Client, 'query'>, dbUrl: string): Promise<void> {
-  // Only undo our own db_url value; anything else was set on purpose.
-  await client.query(
-    `WITH unroute AS (
-       DELETE FROM public.http_dispatch_targets WHERE target = '*'
-     )
-     UPDATE private.settings SET value = $1, updated_at = pg_catalog.now() WHERE name = 'db_url' AND value = $2`,
-    [SEED_DB_URL, dbUrl],
   )
 }
 
@@ -127,7 +113,7 @@ async function main() {
     if (stopping)
       break
     await new Promise<void>((resolveWait) => {
-      // Cleared on wake: a pending timer would keep the process alive after the restore.
+      // Cleared on wake: a pending timer would keep the process alive after a stop.
       const timer = setTimeout(resolveWait, started ? TICK_MS : RETRY_MS)
       wake = () => {
         clearTimeout(timer)
@@ -135,14 +121,8 @@ async function main() {
       }
     })
   }
-
-  try {
-    await withDb(env.SUPABASE_DB_URL, client => restorePgNet(client, dbUrl))
-    console.log('Local queue dispatcher stopped: wakeups go back to pg_net')
-  }
-  catch (error) {
-    console.error(`Local queue dispatcher could not restore pg_net routing: ${errorMessage(error)}`)
-  }
+  // The routing stays on exit: the '*' outbox route is the default since
+  // 20261201025633_route_queue_wakeups_to_api_worker.
 }
 
 if (import.meta.main)

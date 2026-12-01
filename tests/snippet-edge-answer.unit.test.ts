@@ -7,7 +7,7 @@ import { SNIPPET_EDGE_ANSWERS_TAG as SETTER_PURGE_TAG } from '../scripts/set-upd
 import { PROVIDER_INFRA_ASNS } from '../supabase/functions/_backend/plugin_runtime/utils/providerAsns.ts'
 import { resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../supabase/functions/_backend/plugin_runtime/utils/replicaFreshness.ts'
 import { markPluginStateServed } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
-import { isStaleSnippetEdgeReplay, markSnippetEdgeReplay, setSnippetIpLimitHeader, setSnippetStatsFill, setSnippetUpdatesFill, SNIPPET_EDGE_ANSWERS_TAG, SNIPPET_EDGE_FILL_HEADER, SNIPPET_EDGE_IP_LIMIT_HEADER, SNIPPET_EDGE_STATS_ACTIONS } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
+import { isStaleSnippetEdgeReplay, markSnippetEdgeReplay, setSnippetBuiltinFill, setSnippetIpLimitHeader, setSnippetStatsFill, setSnippetUpdatesFill, SNIPPET_EDGE_ANSWERS_TAG, SNIPPET_EDGE_FILL_HEADER, SNIPPET_EDGE_IP_LIMIT_HEADER, SNIPPET_EDGE_STATS_ACTIONS } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
 import { buildReplayRequest, chunkSnippetEdgeRecords, decodeSnippetEdgeStat, getR2NotificationObjectKey, groupForSendBatch, handleSnippetEdgeStatsMessage, isSnippetEdgeFileResumeMessage, isSnippetEdgeReplayMessage, parseLogpushLine, readLogpushRecords, recordSize, replaySnippetEdgeRecords } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 
 (globalThis as any).EdgeRuntime = undefined
@@ -88,6 +88,42 @@ describe('snippet edge answer fills', () => {
       cs: true,
     })
     expect(SETTER_PURGE_TAG).toBe(SNIPPET_EDGE_ANSWERS_TAG)
+  })
+
+  it('describe an already-on-builtin answer as a v5 fill with the channel switches', async () => {
+    const rule = { prod: true, dev: false, device: true, emulator: false }
+    const builtin = { ...ANSWER, versionName: 'builtin' }
+    const fill = readFill(await fillFrom(ENABLED_ENV, c => setSnippetBuiltinFill(c, 'com.edge.app', builtin, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, rule })))
+    expect(fill).toEqual({
+      v: 5,
+      bps: 10000,
+      ttl: 900,
+      ks: 0,
+      tags: 'capgo-updates-com.edge.app,capgo-updates-com.edge.app:versions,capgo-snippet-edge-answers',
+      e: 'updates',
+      n: 'builtin',
+      k: null,
+      cs: false,
+      b: rule,
+    })
+    // Provider networks ride along; v5 already keeps older snippets away.
+    const blocked = readFill(await fillFrom(ENABLED_ENV, c => setSnippetBuiltinFill(c, 'com.edge.app', builtin, { blockProviderInfraRequests: true, legacyChannelSelfStore: false, rule })))
+    expect(blocked).toMatchObject({ v: 5, pa: PROVIDER_INFRA_ASNS })
+    // Same switch and app checks as the up-to-date fill.
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, SNIPPET_EDGE_ANSWER: 'off' }, c => setSnippetBuiltinFill(c, 'com.edge.app', builtin, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, rule })))).toBeNull()
+  })
+
+  it('never teach a KV canary cohort an already-on-builtin answer', async () => {
+    const rule = { prod: true, dev: true, device: true, emulator: true }
+    const builtin = { ...ANSWER, versionName: 'builtin' }
+    const fromKv = async (c: any) => {
+      markPluginStateServed(c)
+      await setSnippetBuiltinFill(c, 'com.edge.app', builtin, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, rule })
+    }
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: '25%' }, fromKv))).toBeNull()
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on' }, fromKv))).toBeNull()
+    // Shared KV answers serve every device: the fill is taught like a database one.
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'true' }, fromKv))).toMatchObject({ v: 5, ks: 0, n: 'builtin' })
   })
 
   it('never outlive the trial behind a valid plan', async () => {
@@ -250,7 +286,39 @@ describe('snippet edge stats replay', () => {
     // Owner and custom id setting come from the owner cache, not from the header.
     expect(getAppOwnerWithEdgeCache).toHaveBeenCalledWith(expect.anything(), 'com.edge.app', expect.anything(), ['mau', 'bandwidth'], { rethrowReadOnlyConnectionErrors: true })
     expect(createStatsMau).toHaveBeenCalledWith(expect.anything(), body.device_id.toLowerCase(), 'com.edge.app', 'org-1', 'ios', '2.0.0')
-    expect(sendStatsAndDevice).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ device_id: body.device_id.toLowerCase(), custom_id: undefined }), [{ action: 'noNew', versionName: '1.2.3' }])
+    expect(sendStatsAndDevice).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ device_id: body.device_id.toLowerCase(), custom_id: undefined }), [{ action: 'noNew', versionName: '1.2.3' }], false, expect.objectContaining({ platform: true, version_build: true }))
+  })
+
+  it('applies the app collection opt-outs to replayed answers, as the worker does', async () => {
+    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/updates.ts')
+    const outer = new Hono()
+    outer.route('/updates', app)
+    const optedOut = { value: { owner_org: 'org-1', allow_device_custom_id: false, device_data_collection: { platform: false, version_build: false } } as any, hit: true }
+    const upToDate = { app_id: 'com.edge.app', device_id: '00000000-0000-4000-8000-00000000000C', platform: 'ios', version_name: '1.2.3', version_build: '2.0.0', plugin_version: '7.40.0', is_emulator: false, is_prod: true }
+    const builtin = { ...upToDate, version_name: 'builtin' }
+    getAppOwnerWithEdgeCache.mockResolvedValueOnce(optedOut).mockResolvedValueOnce(optedOut)
+    createStatsMau.mockClear()
+    sendStatsAndDevice.mockClear()
+    expect(await replaySnippetEdgeRecords([{ e: 'updates', b: JSON.stringify(upToDate), n: '1.2.3' }, { e: 'updates', b: JSON.stringify(builtin), n: 'builtin' }], replayRequest => outer.fetch(replayRequest))).toEqual({ replayed: 2, failed: [], rejected: 0 })
+    // mauPlatformForCollection / mauVersionBuildForCollection, like updateWithPG.
+    expect(createStatsMau).toHaveBeenCalledTimes(2)
+    for (const call of createStatsMau.mock.calls as unknown as unknown[][])
+      expect(call.slice(4)).toEqual(['', null])
+    expect(sendStatsAndDevice).toHaveBeenCalledTimes(1)
+    expect(sendStatsAndDevice).toHaveBeenCalledWith(expect.anything(), expect.anything(), [{ action: 'noNew', versionName: '1.2.3' }], false, expect.objectContaining({ platform: false, version_build: false }))
+  })
+
+  it('replays an already-on-builtin answer as its MAU only', async () => {
+    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/updates.ts')
+    const outer = new Hono()
+    outer.route('/updates', app)
+    const body = { app_id: 'com.edge.app', device_id: '00000000-0000-4000-8000-00000000000B', platform: 'android', version_name: 'builtin', version_build: '3.1.0', plugin_version: '7.40.0', is_emulator: false, is_prod: true }
+    createStatsMau.mockClear()
+    sendStatsAndDevice.mockClear()
+    expect(await replaySnippetEdgeRecords([{ e: 'updates', b: JSON.stringify(body), n: 'builtin' }], replayRequest => outer.fetch(replayRequest))).toEqual({ replayed: 1, failed: [], rejected: 0 })
+    expect(createStatsMau).toHaveBeenCalledWith(expect.anything(), body.device_id.toLowerCase(), 'com.edge.app', 'org-1', 'android', '3.1.0')
+    // updateWithPG writes no device state for already_on_builtin.
+    expect(sendStatsAndDevice).not.toHaveBeenCalled()
   })
 
   it('skips an up-to-date answer of a deleted app', async () => {
