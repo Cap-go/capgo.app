@@ -30,6 +30,7 @@ DECLARE
   v_columns text;
   v_values text;
   v_count bigint;
+  v_note text;
 BEGIN
   IF (SELECT relkind FROM pg_catalog.pg_class WHERE oid = to_regclass('auth_cf.users')) IS DISTINCT FROM 'r' THEN
     RAISE EXCEPTION 'auth_cf.users is not a GoTrue table';
@@ -115,11 +116,17 @@ BEGIN
   END IF;
 
   -- Same for MFA factors: one copied by the migration and removed on hosted
-  -- Auth since (e.g. a lost phone) must not keep working here.
-  DELETE FROM auth_cf.mfa_factors AS c
-  WHERE c.created_at <= v_copied_at AND NOT EXISTS (SELECT 1 FROM auth.mfa_factors AS a WHERE a.id = c.id);
-  GET DIAGNOSTICS v_count = ROW_COUNT;
-  RAISE NOTICE 'auth_cf.mfa_factors: % removed (removed on hosted Auth)', v_count;
+  -- Auth since (e.g. a lost phone) must not keep working here. Sessions that
+  -- reached aal2 with it end too (their MFA claims would keep aal2 on refresh).
+  WITH removed AS (
+    DELETE FROM auth_cf.mfa_factors AS c
+    WHERE c.created_at <= v_copied_at AND NOT EXISTS (SELECT 1 FROM auth.mfa_factors AS a WHERE a.id = c.id)
+    RETURNING c.id
+  ), ended AS (
+    DELETE FROM auth_cf.sessions AS x USING removed WHERE x.factor_id = removed.id RETURNING x.id
+  )
+  SELECT (SELECT count(1) FROM removed) || ' removed, ' || (SELECT count(1) FROM ended) || ' sessions ended' INTO v_note;
+  RAISE NOTICE 'auth_cf.mfa_factors: % (removed on hosted Auth)', v_note;
 
   -- Sessions older than the copy only come from the migration (our GoTrue had
   -- none to keep): gone on hosted Auth means signed out there. Their refresh
