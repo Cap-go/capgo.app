@@ -230,3 +230,87 @@ describe('console auth client', () => {
     auth.dispose()
   })
 })
+
+describe('console auth client: sessions signed by another key', () => {
+  const OUR_KID = 'our-key'
+  const flush = () => new Promise(resolve => setTimeout(resolve, 0))
+
+  function storeSessionWithKid(kid?: string) {
+    const header = kid === undefined ? {} : { kid }
+    storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session({ access_token: fakeJwt({ sub: 'user-1' }, 3600, header) })))
+  }
+
+  it.each([
+    ['another key', 'hosted-key'],
+    ['no key id', undefined],
+  ])('refreshes a stored session signed with %s exactly once on load', async (_label, kid) => {
+    storeSessionWithKid(kid)
+    const refreshed = session({ access_token: fakeJwt({ sub: 'user-1' }, 3600, { kid: OUR_KID }), refresh_token: 'refresh-2' })
+    fetchMock.mockResolvedValueOnce(json(refreshed))
+    const auth = createConsoleAuthClient({ baseURL: BASE, signingKeyId: OUR_KID })
+    await flush()
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const { url, body } = lastCall()
+    expect(url).toBe(`${BASE}/private/console/auth/token?grant_type=refresh_token`)
+    expect(body).toEqual({ refresh_token: 'refresh-1' })
+    expect((await auth.getSession()).data.session?.refresh_token).toBe('refresh-2')
+    expect(JSON.parse(storage.getItem(SESSION_STORAGE_KEY)!).refresh_token).toBe('refresh-2')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    auth.dispose()
+  })
+
+  it('leaves a stored session signed with the current key alone', async () => {
+    storeSessionWithKid(OUR_KID)
+    const auth = createConsoleAuthClient({ baseURL: BASE, signingKeyId: OUR_KID })
+    await flush()
+    expect((await auth.getSession()).data.session?.refresh_token).toBe('refresh-1')
+    expect(fetchMock).not.toHaveBeenCalled()
+    auth.dispose()
+  })
+
+  it.each([undefined, ''])('does nothing while the signing key id is unset (%j)', async (signingKeyId) => {
+    storeSessionWithKid('hosted-key')
+    const auth = createConsoleAuthClient({ baseURL: BASE, signingKeyId })
+    await flush()
+    expect((await auth.getSession()).data.session?.refresh_token).toBe('refresh-1')
+    expect(fetchMock).not.toHaveBeenCalled()
+    auth.dispose()
+  })
+
+  it('does nothing without a stored session', async () => {
+    const auth = createConsoleAuthClient({ baseURL: BASE, signingKeyId: OUR_KID })
+    await flush()
+    expect((await auth.getSession()).data.session).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+    auth.dispose()
+  })
+
+  it('signs out once, without retrying, when the refresh token is gone', async () => {
+    storeSessionWithKid('hosted-key')
+    fetchMock.mockResolvedValue(json({ error_code: 'refresh_token_not_found', msg: 'Invalid Refresh Token' }, 400))
+    const auth = createConsoleAuthClient({ baseURL: BASE, signingKeyId: OUR_KID })
+    const events: string[] = []
+    auth.onAuthStateChange(event => events.push(event))
+    await flush()
+
+    expect(storage.getItem(SESSION_STORAGE_KEY)).toBeNull()
+    expect((await auth.getSession()).data.session).toBeNull()
+    await flush()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(events.filter(event => event === 'SIGNED_OUT')).toHaveLength(1)
+    auth.dispose()
+  })
+
+  it('keeps the session and does not retry when the refresh fails transiently', async () => {
+    storeSessionWithKid('hosted-key')
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'))
+    const auth = createConsoleAuthClient({ baseURL: BASE, signingKeyId: OUR_KID })
+    await flush()
+
+    expect((await auth.getSession()).data.session?.refresh_token).toBe('refresh-1')
+    await flush()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    auth.dispose()
+  })
+})

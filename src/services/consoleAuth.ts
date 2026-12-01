@@ -38,6 +38,11 @@ export interface ConsoleAuthOptions {
   baseURL: string
   /** Keep the session in localStorage and refresh it in the background. */
   persistSession?: boolean
+  /**
+   * `kid` our auth provider signs access tokens with (VITE_AUTH_SIGNING_KEY_ID). A stored
+   * session signed by another key is refreshed once on load. Unset: no check.
+   */
+  signingKeyId?: string
 }
 
 export interface MfaVerifyResult {
@@ -355,7 +360,17 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
     }
   }
 
+  // Auth cutover: move a session issued under the previous signing key to the
+  // current one. One attempt; a dead refresh token signs out through refreshWith.
+  function refreshForeignKeySession() {
+    if (!options.signingKeyId || !current)
+      return
+    if (decodeJwtHeader(current.access_token)?.kid !== options.signingKeyId)
+      void refreshWith(current.refresh_token)
+  }
+
   load()
+  refreshForeignKeySession()
   startAutoRefresh()
 
   const mfa = {

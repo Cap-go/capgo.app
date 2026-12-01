@@ -305,6 +305,8 @@ jobs:
             env:
               VITE_VAPID_KEY: ${{ secrets.VITE_VAPID_KEY }}
               VITE_FIREBASE_CONFIG: ${{ secrets.VITE_FIREBASE_CONFIG }}
+              # Prod only, empty until the auth cutover (docs/gotrue-cloudflare.md).
+              VITE_AUTH_SIGNING_KEY_ID: ${{ env.ENV == 'prod' && vars.VITE_AUTH_SIGNING_KEY_ID || '' }}
       - name: Upload web build
         uses: actions/upload-artifact@v6
         with:
