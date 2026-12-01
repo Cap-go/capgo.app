@@ -105,7 +105,7 @@ export interface ChannelImpactRequest {
  * known, so the warning stays up while it loads or when it fails.
  */
 export function isNativeChangeGatedByStrategy(response: ChannelImpactResponse | null, impact: ChannelImpactResult | null): boolean {
-  if (!response || !impact || impact.target.kind !== 'bundle')
+  if (!response || impact?.target.kind !== 'bundle')
     return false
   return isBreakingChangeGatedByChannelStrategy({
     strategy: response.channel.strategy,
