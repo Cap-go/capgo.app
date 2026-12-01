@@ -8,12 +8,12 @@ import type { PluginStateAppDoc, PluginStateChannelRow, PluginStateManifestDoc, 
  * them in step with the SQL.
  */
 
-export type PluginStatePlanAction = 'mau' | 'storage' | 'bandwidth'
+// Bandwidth is unlimited on every plan: it is never a plan action.
+export type PluginStatePlanAction = 'mau' | 'storage'
 
 const EXCEEDED_FLAGS: Record<PluginStatePlanAction, keyof PluginStateStripe> = {
   mau: 'mau_exceeded',
   storage: 'storage_exceeded',
-  bandwidth: 'bandwidth_exceeded',
 }
 
 type ChannelValues = PluginStateChannelRow['channels'] & Record<string, unknown>

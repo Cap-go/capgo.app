@@ -305,7 +305,7 @@ describe('snippet edge stats replay', () => {
     )
     expect(result).toEqual({ replayed: 1, failed: [], rejected: 0 })
     // Owner and custom id setting come from the owner cache, not from the header.
-    expect(getAppOwnerWithEdgeCache).toHaveBeenCalledWith(expect.anything(), 'com.edge.app', expect.anything(), ['mau', 'bandwidth'], { rethrowReadOnlyConnectionErrors: true })
+    expect(getAppOwnerWithEdgeCache).toHaveBeenCalledWith(expect.anything(), 'com.edge.app', expect.anything(), ['mau'], { rethrowReadOnlyConnectionErrors: true })
     expect(createStatsMau).toHaveBeenCalledWith(expect.anything(), body.device_id.toLowerCase(), 'com.edge.app', 'org-1', 'ios', '2.0.0')
     expect(sendStatsAndDevice).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ device_id: body.device_id.toLowerCase(), custom_id: undefined }), [{ action: 'noNew', versionName: '1.2.3' }], false, expect.objectContaining({ platform: true, version_build: true }))
   })
