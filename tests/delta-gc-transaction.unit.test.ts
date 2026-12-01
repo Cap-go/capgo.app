@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => {
     state,
     listObjectPage: vi.fn(),
     copyObjectToTrash: vi.fn(async () => true),
-    deleteObjectKey: vi.fn(async () => true),
+    deleteObjectKeysBounded: vi.fn(async () => ({ failed: [] as string[] })),
     withPgTransaction: vi.fn(async (pg: unknown, run: (client: unknown) => unknown) => {
       state.inTransaction = true
       try {
@@ -52,7 +52,7 @@ vi.mock('../supabase/functions/_backend/utils/s3.ts', () => ({
   s3: {
     listObjectPage: mocks.listObjectPage,
     copyObjectToTrash: mocks.copyObjectToTrash,
-    deleteObjectKey: mocks.deleteObjectKey,
+    deleteObjectKeysBounded: mocks.deleteObjectKeysBounded,
     restoreFromTrashIfMissing: vi.fn(),
   },
 }))
