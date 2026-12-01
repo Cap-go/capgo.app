@@ -33,7 +33,9 @@ then push it with `bun run deploy:cloudflare_env:gotrue:prod`.
   breaks GoTrue's prepared statements.
 - `GOTRUE_JWT_SECRET`: hosted Auth HS256 secret, required by GoTrue.
 - `GOTRUE_JWT_KEYS`: JSON array with the ES256 private JWK (`kid` = the standby key
-  in the hosted JWKS), so the API accepts our tokens.
+  in the hosted JWKS), so the API accepts our tokens, plus hosted Auth's current signing
+  key as a public JWK with `key_ops: ["verify"]`, so tokens issued by hosted Auth before
+  the switch stay valid until they expire (removed in Cutover step 6).
 - `GOTRUE_SAML_PRIVATE_KEY`: base64 DER RSA private key.
 - `GOTRUE_SECURITY_CAPTCHA_SECRET`: the Turnstile secret, same value as
   `CAPTCHA_SECRET_KEY` on `capgo_api-prod` (the console's widget issues the tokens).

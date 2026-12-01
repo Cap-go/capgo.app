@@ -47,6 +47,13 @@ BEGIN
   FROM auth.sso_providers AS a
   WHERE a.created_at > v_since AND a.created_at <= v_started_at AND NOT EXISTS (SELECT 1 FROM auth_cf.sso_providers AS c WHERE c.id = a.id);
 
+  -- Hosted Auth already ran Capgo's triggers on these rows when they were
+  -- written; running them again now (e.g. the email OTP freshness check on
+  -- MFA factors) could refuse rows that were valid then. Both are off
+  -- for the inserts only, inside this transaction (a failure re-enables them).
+  ALTER TABLE auth_cf.users DISABLE TRIGGER prevent_password_signup_on_sso;
+  ALTER TABLE auth_cf.mfa_factors DISABLE TRIGGER trg_enforce_email_otp_for_mfa;
+
   -- Parents first; each filter only sees rows whose parent exists here.
   FOREACH v_table IN ARRAY ARRAY['sso_providers', 'sso_domains', 'saml_providers', 'users', 'identities', 'mfa_factors', 'one_time_tokens', 'sessions', 'mfa_amr_claims', 'refresh_tokens'] LOOP
     v_filter := CASE v_table
@@ -89,6 +96,9 @@ BEGIN
     GET DIAGNOSTICS v_count = ROW_COUNT;
     RAISE NOTICE 'auth_cf.%: % added', v_table, v_count;
   END LOOP;
+
+  ALTER TABLE auth_cf.users ENABLE TRIGGER prevent_password_signup_on_sso;
+  ALTER TABLE auth_cf.mfa_factors ENABLE TRIGGER trg_enforce_email_otp_for_mfa;
 
   -- A password changed on hosted Auth after the copy replaces the copied one
   -- (else the old password would keep working), unless it was changed here

@@ -16,6 +16,7 @@ DECLARE
   v_columns text;
   v_values text;
   v_fk record;
+  v_search_path text;
 BEGIN
   IF to_regclass('auth_cf.users') IS NULL THEN
     FOREACH v_table IN ARRAY ARRAY['users', 'identities', 'mfa_factors', 'sessions', 'sso_providers', 'sso_domains', 'saml_providers', 'one_time_tokens'] LOOP
@@ -75,6 +76,10 @@ BEGIN
   -- our GoTrue's next refresh token would collide with one of them.
   PERFORM setval(pg_get_serial_sequence('auth_cf.refresh_tokens', 'id'), (SELECT coalesce(max(id), 0) + 1 FROM auth_cf.refresh_tokens), false);
 
+  -- With an empty search_path, pg_get_constraintdef always writes auth.users
+  -- in full, so the replace below cannot miss.
+  v_search_path := current_setting('search_path');
+  PERFORM set_config('search_path', '', true);
   FOR v_fk IN
     SELECT c.conrelid::regclass AS tbl, c.conname, pg_get_constraintdef(c.oid) AS def
     FROM pg_catalog.pg_constraint AS c
@@ -85,6 +90,13 @@ BEGIN
     EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I', v_fk.tbl, v_fk.conname);
     EXECUTE format('ALTER TABLE %s ADD CONSTRAINT %I %s', v_fk.tbl, v_fk.conname, replace(v_fk.def, 'REFERENCES auth.users(', 'REFERENCES auth_cf.users('));
   END LOOP;
+  PERFORM set_config('search_path', v_search_path, true);
+  IF EXISTS (
+    SELECT 1 FROM pg_catalog.pg_constraint
+    WHERE contype = 'f' AND confrelid = 'auth.users'::regclass AND connamespace = 'public'::regnamespace
+  ) THEN
+    RAISE EXCEPTION 'public foreign keys still reference auth.users';
+  END IF;
 
   CREATE TRIGGER prevent_password_signup_on_sso
     BEFORE INSERT ON auth_cf.users
