@@ -36,9 +36,7 @@ const FILE_DEBUG_HEADER = 'X-Capgo-Files-Snippet'
 // Not stored: Cloudflare sets them on every answer.
 const FILE_UNSTORED_HEADERS = ['cf-ray', 'cf-cache-status', 'age', 'date', 'server', 'cache-tag']
 // The worker answers these itself (304, receipts, partial content).
-// origin: browser reads get their CORS headers (Access-Control-Allow-Origin, Vary)
-// from the worker's middleware; native devices send none and stay on the cache.
-const FILE_PASSTHROUGH_HEADERS = ['range', 'if-none-match', 'if-modified-since', 'if-match', 'if-unmodified-since', 'if-range', 'x-cli-version', 'origin']
+const FILE_PASSTHROUGH_HEADERS = ['range', 'if-none-match', 'if-modified-since', 'if-match', 'if-unmodified-since', 'if-range', 'x-cli-version']
 
 // Circuit breaker configuration
 const TIMEOUT_MS = 3000 // 3 seconds - matches plugin timeout

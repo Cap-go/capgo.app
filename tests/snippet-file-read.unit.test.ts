@@ -198,7 +198,6 @@ describe('snippet delta file reads', () => {
     ['a serving grant', `${deltaPath}?sg=grant`, {}],
     ['a manifest size receipt (nocache)', `${deltaPath}?nocache=1`, {}],
     ['a CLI existence check', deltaPath, { headers: { 'x-cli-version': '7.0.0' } }],
-    ['a browser read (Origin: CORS comes from the worker)', deltaPath, { headers: { Origin: 'https://console.capgo.app' } }],
     ['a conditional request', deltaPath, { headers: { 'If-None-Match': '"x"' } }],
     ['a POST', deltaPath, { method: 'POST', body: 'x' }],
     ['a bundle zip', `/files/read/attachments/orgs/${ORG}/apps/${APP}/delta/1.0.0.zip`, {}],
