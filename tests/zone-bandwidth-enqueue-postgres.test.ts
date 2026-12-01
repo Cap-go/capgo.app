@@ -70,6 +70,9 @@ describe('enqueue_zone_bandwidth_jobs', () => {
       // The last app only has bandwidth, and a former owner (deleted_apps).
       await client.query('INSERT INTO public.daily_bandwidth (app_id, date, bandwidth) VALUES ($1, $2, 5)', [last, day])
       await client.query('INSERT INTO public.deleted_apps (app_id, owner_org) VALUES ($1, $2)', [last, otherOrg])
+      // The 40th app also has a former owner: its two pairs sit on the 40-app boundary.
+      const boundary = appIds[39]!
+      await client.query('INSERT INTO public.deleted_apps (app_id, owner_org) VALUES ($1, $2)', [boundary, otherOrg])
 
       const { rows } = await client.query<{ sent: number }>('SELECT public.enqueue_zone_bandwidth_jobs($1::date, $2::date) AS sent', [day, addDays(day, 2)])
       const jobs = await queuedJobs(client)
@@ -78,15 +81,20 @@ describe('enqueue_zone_bandwidth_jobs', () => {
       for (const date of [day, addDays(day, 1)]) {
         const ofDay = jobs.filter(job => job.date === date)
         const apps = ofDay.flatMap(job => job.apps)
-        // Every message but the last of a day is full.
-        expect(ofDay.length).toBe(Math.ceil(apps.length / 40))
-        expect(ofDay.slice(0, -1).every(job => job.apps.length === 40)).toBe(true)
-        expect(ofDay.every(job => job.apps.length <= 40)).toBe(true)
-        // Every pair of ours once: the live apps plus the former owner of the last one.
+        const distinctApps = (job: typeof ofDay[number]) => new Set(job.apps.map(app => app.app_id)).size
+        // Chunks hold 40 apps (not pairs); every message but the last of a day is full.
+        expect(ofDay.length).toBe(Math.ceil(new Set(apps.map(app => app.app_id)).size / 40))
+        expect(ofDay.slice(0, -1).every(job => distinctApps(job) === 40)).toBe(true)
+        expect(ofDay.every(job => distinctApps(job) <= 40)).toBe(true)
+        // All owner pairs of an app are in one message: its job sums them before overwriting the day.
+        for (const appId of [boundary, last])
+          expect(ofDay.filter(job => job.apps.some(app => app.app_id === appId))).toHaveLength(1)
+        // Every pair of ours once: the live apps plus the former owners of two of them.
         const ours = apps.filter(app => app.app_id.startsWith(prefix))
-        expect(ours).toHaveLength(appIds.length + 1)
-        expect(new Set(ours.map(app => `${app.owner_org}/${app.app_id}`)).size).toBe(appIds.length + 1)
+        expect(ours).toHaveLength(appIds.length + 2)
+        expect(new Set(ours.map(app => `${app.owner_org}/${app.app_id}`)).size).toBe(appIds.length + 2)
         expect(ours.filter(app => app.app_id === last).map(app => app.owner_org).sort()).toEqual([orgId, otherOrg].sort())
+        expect(ours.filter(app => app.app_id === boundary).map(app => app.owner_org).sort()).toEqual([orgId, otherOrg].sort())
       }
       // Only the usage day and the day after are candidates.
       expect(jobs.some(job => job.date !== day && job.date !== addDays(day, 1) && job.apps.some(app => app.app_id.startsWith(prefix)))).toBe(false)

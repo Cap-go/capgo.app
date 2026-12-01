@@ -98,7 +98,10 @@ BEGIN
     ),
     numbered AS (
       SELECT candidates.*,
-        (pg_catalog.row_number() OVER (PARTITION BY candidates.day ORDER BY candidates.app_id, candidates.owner_org) - 1) / c_apps_per_message AS chunk
+        -- Chunks are cut by app, never inside one: every owner pair of an app
+        -- (live and deleted owners of a recreated app_id) lands in the same
+        -- job, which sums them before overwriting the app's daily total.
+        (pg_catalog.dense_rank() OVER (PARTITION BY candidates.day ORDER BY candidates.app_id) - 1) / c_apps_per_message AS chunk
       FROM candidates
     ),
     messages AS (
