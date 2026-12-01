@@ -1,6 +1,7 @@
 import type { Database } from '../../utils/supabase.types.ts'
 import type { CreateDemoApp } from './demo.ts'
 import type { CreateApp } from './post.ts'
+import type { SaveStoreListingsBody } from './store_listing_lookup.ts'
 import type { FetchStoreMetadataBody } from './store_metadata.ts'
 import { getBodyOrQuery, honoFactory, useCors } from '../../utils/hono.ts'
 import { middlewareAuth, middlewareKey } from '../../utils/hono_middleware.ts'
@@ -11,6 +12,7 @@ import { get, getAll } from './get.ts'
 import { post } from './post.ts'
 import { prewarm } from './prewarm.ts'
 import { put } from './put.ts'
+import { getStoreListings, saveStoreListings } from './store_listing_lookup.ts'
 import { fetchStoreMetadata } from './store_metadata.ts'
 
 export const app = honoFactory.createApp()
@@ -49,6 +51,12 @@ app.post('/', middlewareAuth(), async (c) => {
 app.post('/:id/onboarding/builder', middlewareAuth({ preferApiKey: true }), c => enableAppOnboarding(c, c.req.param('id'), 'builder'))
 app.post('/:id/onboarding/ota', middlewareAuth({ preferApiKey: true }), c => enableAppOnboarding(c, c.req.param('id'), 'ota'))
 app.get('/:id/onboarding/builder', middlewareAuth({ preferApiKey: true }), c => getBuilderOnboardingAccess(c, c.req.param('id')))
+
+app.get('/:id/store-listings', middlewareAuth({ preferApiKey: true }), c => getStoreListings(c, c.req.param('id')))
+app.post('/:id/store-listings', middlewareAuth({ preferApiKey: true }), async (c) => {
+  const body = await getBodyOrQuery<SaveStoreListingsBody>(c)
+  return saveStoreListings(c, c.req.param('id'), body)
+})
 
 app.post('/:id/prewarm', middlewareKey(), c => prewarm(c, c.req.param('id')))
 

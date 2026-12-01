@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, statSync } from 'node:fs'
 import { resolveAppSetIconPath } from '../src/api/app.ts'
 import { getAppListHeaders, getAppListRow } from '../src/app/list.ts'
+import { selectStoreUrlsToSave } from '../src/app/store-listings.ts'
 import { normalizeStoreUrl } from '../src/app/store-url.ts'
 
 let failures = 0
@@ -93,6 +94,39 @@ await test('registers both app list organization display flags', () => {
   assert.equal(help.status, 0, help.stderr)
   assert.match(help.stdout, /--show-org\b(?!-)/)
   assert.match(help.stdout, /--show-org-id\b/)
+})
+
+const detectedListings = {
+  ios: { url: 'https://apps.apple.com/app/id42', name: 'Demo', icon_url: null },
+  android: { url: 'https://play.google.com/store/apps/details?id=com.demo', name: 'Demo', icon_url: null },
+}
+
+await test('saves detected store links without prompting when non-interactive', async () => {
+  assert.deepEqual(await selectStoreUrlsToSave(detectedListings, {}), {
+    ios_store_url: 'https://apps.apple.com/app/id42',
+    android_store_url: 'https://play.google.com/store/apps/details?id=com.demo',
+  })
+})
+
+await test('never overwrites a saved store link', async () => {
+  assert.deepEqual(await selectStoreUrlsToSave(detectedListings, { ios_store_url: 'https://apps.apple.com/app/id1' }), {
+    android_store_url: 'https://play.google.com/store/apps/details?id=com.demo',
+  })
+})
+
+await test('only saves store links the user confirms', async () => {
+  const prompts = []
+  const toSave = await selectStoreUrlsToSave(detectedListings, {}, async (message) => {
+    prompts.push(message)
+    return message.includes('Google Play')
+  })
+  assert.deepEqual(toSave, { android_store_url: 'https://play.google.com/store/apps/details?id=com.demo' })
+  assert.equal(prompts.length, 2)
+  assert.match(prompts[0], /"Demo" on App Store \(https:\/\/apps\.apple\.com\/app\/id42\)/)
+})
+
+await test('skips platforms without a detected listing', async () => {
+  assert.deepEqual(await selectStoreUrlsToSave({ ios: null, android: null }, {}, async () => true), {})
 })
 
 if (failures > 0) {
