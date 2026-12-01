@@ -7,6 +7,7 @@ import { buildCliRequestHeaders } from '../analytics/cli-headers'
 import { getInvocationSource, trackEvent } from '../analytics/track'
 import { getAppIconStoragePath, newIconPath, uploadAppIconHttp } from '../api/app'
 import { getAppListPath } from './list'
+import { canConfirmStoreListings, detectAndSaveStoreListings } from './store-listings'
 import { checkAlerts } from '../api/update'
 import { isAiAgentEnvironment } from '../init/onboarding-source'
 import { CliUserError } from '../shared/cli-user-error'
@@ -272,6 +273,8 @@ async function createAppViaApi(
     iconUrl?: string
     createdFromOnboarding: boolean
     onboardingSource?: 'cli' | 'mcp' | 'ai'
+    /** False when the CLI asks the user to confirm the store listing itself. */
+    detectStoreUrls?: boolean
     apiHost?: string
   },
 ) {
@@ -293,6 +296,7 @@ async function createAppViaApi(
       ...(params.iconUrl ? { icon: params.iconUrl } : {}),
       need_onboarding: false,
       created_from_onboarding: params.createdFromOnboarding,
+      ...(params.detectStoreUrls === false ? { detect_store_urls: false } : {}),
       onboarding: params.onboardingSource
         ? { source: params.onboardingSource, outcome: 'in_progress' }
         : undefined,
@@ -416,6 +420,9 @@ export async function addAppInternal(
     ? 'mcp'
     : isAiAgentEnvironment() ? 'ai' : 'cli'
 
+  // Interactive runs confirm the detected store listing below; otherwise the
+  // backend saves exact bundle ID matches on its own.
+  const confirmStoreListings = canConfirmStoreListings(silent)
   let appAlreadyExists = false
   try {
     // Use the same authorized API path as the web console, so API-key and
@@ -427,6 +434,7 @@ export async function addAppInternal(
       iconUrl,
       createdFromOnboarding: appCreateSource === 'onboarding',
       onboardingSource,
+      detectStoreUrls: !confirmStoreListings,
       apiHost: options.apiHost,
     })
   }
@@ -493,6 +501,8 @@ export async function addAppInternal(
       log.success(`App ${appId} already exists in Capgo`)
     else {
       log.success(`App ${appId} added to Capgo`)
+      if (confirmStoreListings)
+        await detectAndSaveStoreListings({ apikey: options.apikey!, appId, apiHost: options.apiHost, interactive: true })
       const gettingStartedMessage = await resolveAppGettingStartedMessage(appId, options)
       if (gettingStartedMessage)
         log.info(gettingStartedMessage)
