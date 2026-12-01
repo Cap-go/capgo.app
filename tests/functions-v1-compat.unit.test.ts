@@ -65,6 +65,17 @@ describe('local Cloudflare router', () => {
     expect(forwarded.headers.has(LOCAL_URL_HEADER)).toBe(false)
   })
 
+  it('sends /files paths to the files worker from any port, like prod routes', async () => {
+    const env = bindings()
+    await router.fetch(new Request('http://127.0.0.1:8787/files/read/attachments/a.zip?key=1', {
+      headers: { [LOCAL_WORKER_HEADER]: 'plugin', [LOCAL_URL_HEADER]: 'http://127.0.0.1:8788/files/read/attachments/a.zip?key=1' },
+    }), env)
+
+    expect(env.FILES.fetch).toHaveBeenCalledOnce()
+    expect((env.FILES.fetch.mock.calls[0][0] as Request).url).toBe('http://127.0.0.1:8788/files/read/attachments/a.zip?key=1')
+    expect(env.PLUGIN.fetch).not.toHaveBeenCalled()
+  })
+
   it('defaults to the API worker', async () => {
     const env = bindings()
     await router.fetch(new Request('http://127.0.0.1:8787/private/config'), env)

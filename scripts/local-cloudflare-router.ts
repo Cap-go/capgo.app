@@ -18,6 +18,12 @@ export default {
       target = legacy.worker
       url.pathname = legacy.path
     }
+    // Prod routes api.capgo.app/files* and plugin.*/files* to the files worker
+    // (cloudflare_workers/files/wrangler.jsonc), e.g. the bundle URLs /updates
+    // builds from its own host.
+    else if (url.pathname === '/files' || url.pathname.startsWith('/files/')) {
+      target = 'files'
+    }
     const forwarded = new Request(url, request)
     forwarded.headers.delete(LOCAL_WORKER_HEADER)
     forwarded.headers.delete(LOCAL_URL_HEADER)
