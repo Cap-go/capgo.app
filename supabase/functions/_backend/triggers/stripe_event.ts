@@ -20,7 +20,7 @@ import { middlewareStripeWebhook } from '../utils/hono_middleware_stripe.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { getOpenAIFirstPaymentAt, trackOpenAIFirstPayment } from '../utils/openai_ads_first_payment.ts'
 import { getOrgAdminMemberEmailsForTags } from '../utils/org_email_notifications.ts'
-import { beginWriteTransaction, checkoutPgClient, closeClient, getDrizzleClient, getPgClient, releasePgClient } from '../utils/pg.ts'
+import { beginWriteTransaction, checkoutPgClient, closeClient, getDrizzleClient, getPgClient, releasePgClient, withPgTransaction } from '../utils/pg.ts'
 import { isTransientDatabaseError } from '../utils/pg_errors.ts'
 import { queryJson } from '../utils/pg_rls.ts'
 import { tierPricePercent } from '../utils/country_price_tier.ts'
@@ -453,9 +453,11 @@ async function queueOrgPlanStatusRecompute(c: Context, orgId: string, customerId
       error,
     })
   }
-  await withAdminPg(c, pg =>
-    pg.query('SELECT public.queue_cron_stat_org_for_org($1::uuid, $2::text)', [orgId, customerId]),
-  )
+  // In a transaction: Hyperdrive can answer a bare SELECT of a writing function
+  // from its query cache without running it.
+  await withAdminPg(c, pg => withPgTransaction(pg, tx =>
+    tx.query('SELECT public.queue_cron_stat_org_for_org($1::uuid, $2::text)', [orgId, customerId]),
+  ))
 }
 
 type StripeSubscriptionPersistOutcome = 'applied' | 'duplicate' | 'stale' | 'missing'
@@ -1362,8 +1364,9 @@ async function handleCheckoutSessionCompleted(
   let grant: { grant_id: string | null } | null = null
   let rpcError = null as { code?: string, message?: string, details?: string, detail?: string, hint?: string } | null
   try {
-    grant = await withAdminPg(c, async pg => exactlyOneRow(await queryJson<{ grant_id: string | null }>(
-      pg,
+    // In a transaction so Hyperdrive never answers it from its query cache.
+    grant = exactlyOneRow(await withAdminPg(c, pg => withPgTransaction(pg, tx => queryJson<{ grant_id: string | null }>(
+      tx,
       `SELECT * FROM public.top_up_usage_credits(
         p_org_id => $1,
         p_amount => $2,
@@ -1372,7 +1375,7 @@ async function handleCheckoutSessionCompleted(
         p_source_ref => $5::jsonb
       )`,
       [org.id, creditQuantity, 'stripe_top_up', 'Stripe Checkout credit top-up', JSON.stringify(sourceRef)],
-    )))
+    ))))
   }
   catch (error) {
     rpcError = (error ?? {}) as NonNullable<typeof rpcError>

@@ -101,6 +101,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => 
     checkoutPgClient,
     beginWriteTransaction: vi.fn(async () => {}),
     releasePgClient: vi.fn(),
+    withPgTransaction: vi.fn(async (pg: unknown, run: (client: unknown) => unknown) => run(pg)),
     getDrizzleClient: vi.fn(() => ({ execute: vi.fn() })),
   }
 })
@@ -261,7 +262,7 @@ describe('createdOrUpdated plan refresh fallback', () => {
   it('still resolves when recompute and queue both fail', async () => {
     checkPlanStatusOnly.mockRejectedValueOnce(new Error('recompute failed'))
     const sqlCalls: string[] = []
-    pgClientQuery.mockImplementation(async (sql: string, params?: unknown[]) => {
+    pgClientQuery.mockImplementation(async (sql: string, _params?: unknown[]) => {
       sqlCalls.push(sql)
       const normalized = sql.replace(/\s+/g, ' ').trim()
       if (sql.includes('pg_catalog.to_json')) {

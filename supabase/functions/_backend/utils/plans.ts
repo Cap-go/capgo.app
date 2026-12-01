@@ -191,7 +191,7 @@ type DrizzleClient = ReturnType<typeof getDrizzleClient>
 const SINGLE_ROW_ERROR = { code: 'PGRST116', message: 'JSON object requested, multiple (or no) rows returned' }
 
 /** Rows of `query` serialized like PostgREST (`to_json`): timestamps as ISO strings, bigint/numeric as numbers. */
-async function executeJson<T>(drizzleClient: DrizzleClient, query: ReturnType<typeof sql>): Promise<T[]> {
+async function executeJson<T>(drizzleClient: Pick<DrizzleClient, 'execute'>, query: ReturnType<typeof sql>): Promise<T[]> {
   const result = await drizzleClient.execute<{ row: T }>(sql`WITH q AS (${query}) SELECT pg_catalog.to_json(q.*) AS row FROM q`)
   return result.rows.map(r => r.row)
 }
@@ -245,7 +245,9 @@ async function applyCreditsForMetric(
     })
   }
   try {
-    const rows = await executeJson<{
+    // In a transaction: Hyperdrive can answer a bare SELECT of this writing
+    // function from its query cache without running it.
+    const rows = await drizzleClient.transaction(tx => executeJson<{
       overage_amount: number | null
       credits_required: number | null
       credits_applied: number | null
@@ -253,7 +255,7 @@ async function applyCreditsForMetric(
       overage_covered: number | null
       overage_unpaid: number | null
       credit_step_id: number | null
-    }>(drizzleClient, sql`SELECT * FROM public.apply_usage_overage(
+    }>(tx, sql`SELECT * FROM public.apply_usage_overage(
       p_org_id => ${orgId}::uuid,
       p_metric => ${metric}::public.credit_metric_type,
       p_overage_amount => ${overageAmount}::numeric,
@@ -261,7 +263,7 @@ async function applyCreditsForMetric(
       p_billing_cycle_end => ${billingCycle.subscription_anchor_end}::timestamptz,
       p_details => ${JSON.stringify({ usage, limit: limit ?? 0 })}::jsonb,
       p_included_amount => ${Math.max(Number(limit ?? 0), 0)}::numeric
-    )`)
+    )`))
     // Tiers follow total usage: p_included_amount prices the overage above the plan limit.
     const data = rows.length === 1 ? rows[0] : null
 

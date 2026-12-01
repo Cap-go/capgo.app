@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => ({})),
   closeClient: vi.fn(async () => {}),
+  withPgTransaction: vi.fn(async (pg: unknown, run: (client: unknown) => unknown) => run(pg)),
   // Unsettled-delete claims are routed separately so each test opts in.
   getDrizzleClient: () => ({
     execute: (query: { queryChunks?: unknown[] }) => JSON.stringify(query.queryChunks ?? query).includes('delta_gc_claim_unsettled')

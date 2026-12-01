@@ -7,7 +7,7 @@ import { getClaimsFromJWT, middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { clearFailedAccountAuth, isAccountRateLimited, recordFailedAccountAuth } from '../utils/rate_limit.ts'
 import { buildRateLimitInfo } from '../utils/rateLimitInfo.ts'
-import { closeClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { withRlsContext } from '../utils/pg_rls.ts'
 import { version } from '../utils/version.ts'
 
@@ -148,9 +148,12 @@ app.post('/', middlewareAuth, async (c) => {
 
   const otpVerifiedAt = new Date().toISOString()
   let recordError: { message?: string } | null = null
+  const verifiedUserId = verifyData.user.id
   const pg = await getPgClient(c)
   try {
-    await pg.query('SELECT public.record_email_otp_verified(p_user_id => $1)', [verifyData.user.id])
+    // In a transaction: Hyperdrive can answer a bare SELECT of a writing function
+    // from its query cache without running it.
+    await withPgTransaction(pg, tx => tx.query('SELECT public.record_email_otp_verified(p_user_id => $1)', [verifiedUserId]))
   }
   catch (error) {
     recordError = error instanceof Error ? error : { message: String(error) }

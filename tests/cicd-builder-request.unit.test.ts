@@ -22,6 +22,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => 
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
   getPgClient: async () => ({ query }),
   closeClient: vi.fn(),
+  withPgTransaction: async (pg: unknown, run: (client: unknown) => unknown) => run(pg),
 }))
 
 const routes = new Hono().basePath('/build').route('/', buildApp)
