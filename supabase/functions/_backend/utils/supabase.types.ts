@@ -2977,6 +2977,7 @@ export type Database = {
           native_build_concurrency: number
           native_build_queue_priority: number
           observe_events: number
+          price_amounts: Json
           price_m: number
           price_m_id: string
           price_y: number
@@ -3005,6 +3006,7 @@ export type Database = {
           native_build_concurrency?: number
           native_build_queue_priority?: number
           observe_events?: number
+          price_amounts?: Json
           price_m?: number
           price_m_id: string
           price_y?: number
@@ -3033,6 +3035,7 @@ export type Database = {
           native_build_concurrency?: number
           native_build_queue_priority?: number
           observe_events?: number
+          price_amounts?: Json
           price_m?: number
           price_m_id?: string
           price_y?: number
