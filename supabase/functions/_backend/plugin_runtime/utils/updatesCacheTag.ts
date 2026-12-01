@@ -38,9 +38,19 @@ export function pluginStateAppCacheTag(appId: string) {
   return `capgo-plugin-state-${sanitizeAppId(appId)}`
 }
 
+/** Every files snippet copy carries this tag: one purge drops them all. */
+export const FILES_EDGE_CACHE_TAG = 'capgo-files-v1'
+
+/** Files snippet copies of one app, purged when one of its bundles is deleted. */
+export function filesEdgeAppCacheTag(appId: string) {
+  return `${FILES_EDGE_CACHE_TAG}-${sanitizeAppId(appId)}`
+}
+
 /** Tag to purge for a queued (app, scope) pair; unknown or missing scopes purge the main tag. */
 export function updatesCacheTagForScope(appId: string, scope: string | null | undefined) {
   if (scope === 'plugin_state')
     return pluginStateAppCacheTag(appId)
+  if (scope === 'files')
+    return filesEdgeAppCacheTag(appId)
   return scope === 'versions' ? updatesVersionsCacheTag(appId) : updatesAppCacheTag(appId)
 }

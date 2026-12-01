@@ -26,6 +26,19 @@ export const SNIPPETS: readonly { name: string, source: string, rule?: SnippetRu
     },
   },
   { name: 'inbox_message', source: 'cloudflare_workers/inbox_message/index.js' },
+  {
+    name: 'files_edge_cache',
+    source: 'cloudflare_workers/files_edge_cache/index.js',
+    rule: {
+      name: 'Files edge cache: device bundle file reads on Capgo files hosts',
+      // plugin.capgo.app stays on plugin_load_balancer; custom domains keep the worker path.
+      expression: [
+        '(http.request.method eq "GET"',
+        'and (starts_with(http.request.uri.path, "/files/read/attachments/") or starts_with(http.request.uri.path, "/private/files/read/attachments/"))',
+        'and http.host in {"files.capgo.app" "api.capgo.app" "plugin.eu.capgo.app" "plugin.na.capgo.app" "plugin.sa.capgo.app" "plugin.af.capgo.app" "plugin.as.capgo.app" "plugin.oc.capgo.app" "plugin.hk.capgo.app" "plugin.jp.capgo.app" "plugin.me.capgo.app"})',
+      ].join(' '),
+    },
+  },
 ]
 
 export interface BuiltSnippet {
