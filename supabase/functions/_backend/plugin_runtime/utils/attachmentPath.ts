@@ -1,7 +1,6 @@
 /**
- * Attachment storage key parsing shared by the files worker (files/util.ts
- * re-exports these) and the plugin worker's Logpush bandwidth replay
- * (filesBandwidthReplay.ts), which must stay inside plugin_runtime.
+ * Attachment storage key parsing of the files worker (files/util.ts
+ * re-exports these).
  */
 export type AppScopedAttachmentPath = | { kind: 'scoped', app_id: string, owner_org: string } | { kind: 'invalid_scoped' }
 

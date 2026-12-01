@@ -137,7 +137,7 @@ function mainCheckoutEnvFile() {
   return child.status === 0 ? `${child.stdout.trim().replace(/\/\.git$/, '')}/internal/cloudflare/.env.prod` : ''
 }
 
-export function readEnvFile() {
+function readEnvFile() {
   const path = [process.env.ENV_FILE?.trim(), DEFAULT_ENV_FILE, mainCheckoutEnvFile()].find(candidate => candidate && existsSync(candidate))
   if (!path)
     return {}

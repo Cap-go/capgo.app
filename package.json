@@ -155,7 +155,6 @@
     "snippet-edge-answer:set": "bun scripts/set-updates-edge-cache.ts --secret=SNIPPET_EDGE_ANSWER",
     "snippet-edge-answer:purge": "bun scripts/set-updates-edge-cache.ts --secret=SNIPPET_EDGE_ANSWER --purge-only",
     "snippet-edge-stats:setup": "bun scripts/setup-snippet-edge-stats.ts",
-    "files-bandwidth:setup": "bun scripts/setup-files-bandwidth-logpush.ts",
     "types:dev": "BRANCH=development bun ./scripts/getTypes.mjs",
     "types:local": "BRANCH=local bun ./scripts/getTypes.mjs",
     "typecheck:backend": "tsc --project tsconfig.backend.json --noEmit",
