@@ -4,11 +4,11 @@ import { upsertDailyBandwidth } from '../utils/daily_bandwidth.ts'
 import { BRES, middlewareAPISecret, parseBody, quickError, simpleError } from '../utils/hono.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
-import { APPS_PER_REQUEST, LEGACY_APPS_PER_REQUEST, ownedAppKey, readZoneBandwidthDay, zoneAnalyticsToken, zoneBandwidthTags, ZONE_BANDWIDTH_BUDGET_ERROR, ZoneAnalyticsBudgetDepleted } from '../utils/zoneBandwidth.ts'
+import { LEGACY_APPS_PER_REQUEST, ownedAppKey, readZoneBandwidthDay, zoneAnalyticsToken, zoneBandwidthTags, ZONE_BANDWIDTH_BUDGET_ERROR, ZoneAnalyticsBudgetDepleted } from '../utils/zoneBandwidth.ts'
 
 /**
  * One cron_bandwidth_zone job (public.enqueue_zone_bandwidth_jobs): a UTC day
- * and at most APPS_PER_REQUEST (owner_org, app_id) pairs. It reads the day's
+ * and at most LEGACY_APPS_PER_REQUEST distinct apps (owner_org, app_id pairs). It reads the day's
  * file download bytes of those apps from the zone HTTP analytics, one GraphQL
  * request per zone, and writes the absolute total of each app and day to
  * daily_bandwidth (an overwrite, so a retried or repeated job is idempotent).
@@ -25,9 +25,9 @@ export function parseZoneBandwidthJob(body: unknown): ZoneBandwidthJob {
   if (!job || typeof job.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(job.date) || !Array.isArray(job.apps))
     throw simpleError('invalid_zone_bandwidth_job', 'Invalid zone bandwidth job', { body })
   // Shared contract with enqueue_zone_bandwidth_jobs: a job holds at most
-  // APPS_PER_REQUEST distinct apps with every owner pair of each (current,
+  // Up to LEGACY_APPS_PER_REQUEST distinct apps with every owner pair of each (current,
   // deleted and former owners), so the pair count has no fixed bound. The
-  // reader splits pairs into requests of APPS_PER_REQUEST aliases.
+  // reader splits pairs into GraphQL requests of GRAPHQL_ALIASES_PER_REQUEST aliases.
   const appCount = new Set(job.apps.map(app => app?.app_id)).size
   if (appCount > LEGACY_APPS_PER_REQUEST)
     throw simpleError('invalid_zone_bandwidth_job', 'Too many apps in a zone bandwidth job', { apps: appCount, pairs: job.apps.length })
