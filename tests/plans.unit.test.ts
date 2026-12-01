@@ -13,6 +13,10 @@ const {
   isOnboardingNeededMock,
   getTotalStatsMock,
   isTrialOrgMock,
+  getPgClientMock,
+  maybeAutoTopUpCreditsMock,
+  queuedCronStatOrgMock,
+  isGoodPlanAfterRefreshMock,
   rpcMock,
   sendEventToTrackingMock,
   sendNotifToOrgMembersMock,
@@ -29,11 +33,25 @@ const {
   isOnboardingNeededMock: vi.fn(async (_c: unknown, orgId: string) => orgId.includes('onboarding')),
   getTotalStatsMock: vi.fn(),
   isTrialOrgMock: vi.fn(async () => 0),
+  getPgClientMock: vi.fn(async () => ({})),
+  maybeAutoTopUpCreditsMock: vi.fn(async () => false),
+  queuedCronStatOrgMock: vi.fn(),
+  isGoodPlanAfterRefreshMock: vi.fn(() => true),
   rpcMock: vi.fn(),
   sendEventToTrackingMock: vi.fn(async () => undefined),
   sendNotifToOrgMembersMock: vi.fn(async () => true),
   sendNotifToOrgMembersOnceMock: vi.fn(async (_c: unknown, _event: string, _pref: string, _data: unknown, orgId: string) => !orgId.includes('already-claimed')),
   supabaseAdminMock: vi.fn(),
+}))
+
+vi.mock('../supabase/functions/_backend/utils/credit_auto_top_up.ts', () => ({
+  maybeAutoTopUpCredits: maybeAutoTopUpCreditsMock,
+}))
+
+vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+  closeClient: vi.fn(),
+  getDrizzleClient: vi.fn(() => ({ execute: async () => ({ rows: [] }) })),
+  getPgClient: getPgClientMock,
 }))
 
 vi.mock('../supabase/functions/_backend/utils/hono.ts', () => ({
@@ -98,6 +116,12 @@ async function unwrapSingle(result: Promise<{ data: unknown, error: unknown }> |
 
 async function replayOnAdminMock(text: string, values: unknown[] = []): Promise<unknown[]> {
   const admin = supabaseAdminMock()
+  if (text.includes('SELECT si.is_good_plan'))
+    return [{ is_good_plan: isGoodPlanAfterRefreshMock() }]
+  if (text.includes('queue_cron_stat_org_for_org')) {
+    queuedCronStatOrgMock(values[0])
+    return []
+  }
   if (text.includes('find_best_plan_v3')) {
     const [mau, bandwidth, storage, build_time_unit] = values
     return [{ plan: await unwrapSingle(admin.rpc('find_best_plan_v3', { mau, bandwidth, storage, build_time_unit }).single()) }]
@@ -350,6 +374,21 @@ describe('handleOrgNotificationsAndEvents onboarding reminder', () => {
       }),
     )
   })
+
+  it.concurrent('sends both the onboarding nudge and the usage alert to a paying build-only org', async () => {
+    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    // "onboarding" in the id makes the org not onboarded and onboarding-needed.
+    const orgId = 'org-onboarding-build-only-usage'
+    await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, true, {
+      total_percent: 71,
+      mau_percent: 0,
+      bandwidth_percent: 0,
+      storage_percent: 0,
+      build_time_percent: 71,
+    }, {} as any)
+    expect(sendNotifToOrgMembersOnceMock).toHaveBeenCalledWith(expect.anything(), 'user:need_onboarding', 'onboarding', expect.anything(), orgId, orgId, expect.anything())
+    expect(sendNotifToOrgMembersMock).toHaveBeenCalledWith(expect.anything(), 'user:usage_70_percent_of_plan', 'usage_limit', expect.anything(), orgId, orgId, '0 0 1 * *', expect.anything(), 'admins_and_billing')
+  })
 })
 
 describe('checkPlanStatusOnly failures', () => {
@@ -388,6 +427,111 @@ describe('checkPlanStatusOnly failures', () => {
       message: 'calculatePlanStatus failed',
       orgId: 'org-plan-calculation-failure',
       error: calculationError,
+    }))
+  })
+})
+
+describe('plan status refresh after credit purchase', () => {
+  function orgAdminMock(orgId: string) {
+    return {
+      from: vi.fn(() => ({
+        select: vi.fn(() => ({
+          eq: vi.fn(() => ({
+            maybeSingle: vi.fn(async () => ({
+              data: {
+                id: orgId,
+                customer_id: `cus_${orgId}`,
+                has_usage_credits: true,
+                name: 'Credit Refresh Org',
+                onboarding: null,
+                stripe_info: null,
+                website: null,
+              },
+              error: null,
+            })),
+          })),
+        })),
+      })),
+    }
+  }
+
+  it('re-applies plan status when the auto top-up granted credits', async () => {
+    const orgId = 'org-auto-top-up-refresh'
+    getPlanUsageAndFitUncachedMock.mockReset()
+    getPlanUsageAndFitUncachedMock.mockResolvedValue({ is_good_plan: true, ...ZERO_USAGE })
+    supabaseAdminMock.mockReturnValue(orgAdminMock(orgId))
+    maybeAutoTopUpCreditsMock.mockClear()
+    maybeAutoTopUpCreditsMock.mockResolvedValueOnce(true)
+    const drizzleClient = { execute: vi.fn(async () => ({ rows: [] })) }
+
+    const { checkPlanStatusOnly } = await import('../supabase/functions/_backend/utils/plans.ts')
+    await checkPlanStatusOnly(createContext(), orgId, drizzleClient as any)
+
+    expect(maybeAutoTopUpCreditsMock).toHaveBeenCalledTimes(1)
+    // Once before the auto top-up, once after it to apply the new credits.
+    expect(getPlanUsageAndFitUncachedMock).toHaveBeenCalledTimes(2)
+    getPlanUsageAndFitUncachedMock.mockReset()
+    supabaseAdminMock.mockReset()
+  })
+
+  it('does not re-run plan status when no auto top-up was granted', async () => {
+    const orgId = 'org-no-auto-top-up'
+    getPlanUsageAndFitUncachedMock.mockReset()
+    getPlanUsageAndFitUncachedMock.mockResolvedValue({ is_good_plan: true, ...ZERO_USAGE })
+    supabaseAdminMock.mockReturnValue(orgAdminMock(orgId))
+    const drizzleClient = { execute: vi.fn(async () => ({ rows: [] })) }
+
+    const { checkPlanStatusOnly } = await import('../supabase/functions/_backend/utils/plans.ts')
+    await checkPlanStatusOnly(createContext(), orgId, drizzleClient as any)
+
+    expect(getPlanUsageAndFitUncachedMock).toHaveBeenCalledTimes(1)
+    getPlanUsageAndFitUncachedMock.mockReset()
+    supabaseAdminMock.mockReset()
+  })
+
+  it('queues cron_stat_org when the org is still blocked after the refresh', async () => {
+    const orgId = 'org-credit-refresh-still-blocked'
+    getPlanUsageAndFitUncachedMock.mockReset()
+    getPlanUsageAndFitUncachedMock.mockResolvedValue({ is_good_plan: true, ...ZERO_USAGE })
+    supabaseAdminMock.mockReturnValue(orgAdminMock(orgId))
+    isGoodPlanAfterRefreshMock.mockReturnValueOnce(false)
+    queuedCronStatOrgMock.mockClear()
+
+    const { refreshPlanStatusAfterCreditGrant } = await import('../supabase/functions/_backend/utils/plans.ts')
+    await refreshPlanStatusAfterCreditGrant(createContext(), orgId)
+
+    expect(queuedCronStatOrgMock).toHaveBeenCalledWith(orgId)
+    getPlanUsageAndFitUncachedMock.mockReset()
+    supabaseAdminMock.mockReset()
+  })
+
+  it('does not queue cron_stat_org when the refresh unblocked the org', async () => {
+    const orgId = 'org-credit-refresh-unblocked'
+    getPlanUsageAndFitUncachedMock.mockReset()
+    getPlanUsageAndFitUncachedMock.mockResolvedValue({ is_good_plan: true, ...ZERO_USAGE })
+    supabaseAdminMock.mockReturnValue(orgAdminMock(orgId))
+    queuedCronStatOrgMock.mockClear()
+
+    const { refreshPlanStatusAfterCreditGrant } = await import('../supabase/functions/_backend/utils/plans.ts')
+    await refreshPlanStatusAfterCreditGrant(createContext(), orgId)
+
+    expect(queuedCronStatOrgMock).not.toHaveBeenCalled()
+    getPlanUsageAndFitUncachedMock.mockReset()
+    supabaseAdminMock.mockReset()
+  })
+
+  it('queues cron_stat_org when the immediate refresh fails', async () => {
+    const orgId = 'org-credit-refresh-fallback'
+    getPgClientMock.mockRejectedValueOnce(new Error('pg unavailable'))
+    queuedCronStatOrgMock.mockClear()
+
+    const { refreshPlanStatusAfterCreditGrant } = await import('../supabase/functions/_backend/utils/plans.ts')
+    await expect(refreshPlanStatusAfterCreditGrant(createContext(), orgId)).resolves.toBeUndefined()
+
+    expect(queuedCronStatOrgMock).toHaveBeenCalledWith(orgId)
+    expect(cloudlogErrMock).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'plan status refresh after credit grant failed',
+      orgId,
     }))
   })
 })
@@ -517,5 +661,21 @@ describe('userAbovePlan overage billing cycle', () => {
       { best_plan: 'maker', best_name: 'Maker', plan_name: 'Solo', plans_url: `https://console.capgo.app/settings/organization/plans?oid=${orgId}` },
       orgId, orgId, '0 0 * * 1', expect.anything(), 'admins_and_billing',
     )
+  })
+
+  it('warns paying build-only orgs that never uploaded a bundle', async () => {
+    // "onboarding" in the id makes isOnboardedOrg false, like an org with native builds but no bundle.
+    const orgId = 'org-onboarding-build-only-paying'
+    rpcMock.mockImplementation((name: string) => ({
+      single: vi.fn(async () => ({ data: name === 'get_cycle_info_org'
+        ? { subscription_anchor_start: '2026-10-01T00:00:00Z', subscription_anchor_end: '2026-11-01T00:00:00Z' }
+        : name === 'find_best_plan_v3' ? 'Maker' : { overage_unpaid: 500 }, error: null })),
+    }))
+    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayDrizzle as any)
+    expect(result.finalIsGoodPlan).toBe(false)
+    expect(result.exceededFlags?.mau_exceeded).toBe(true)
+    expect(orgNotificationCalls(sendNotifToOrgMembersMock, orgId)).toHaveLength(1)
+    expect(sendNotifToOrgMembersOnceMock).not.toHaveBeenCalledWith(expect.anything(), 'user:need_onboarding', expect.anything(), expect.anything(), orgId, orgId, expect.anything())
   })
 })

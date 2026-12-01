@@ -13,8 +13,9 @@ Plugin requests never rebuild state from the primary.
 
 ## Consistency and latency
 
-Cache API serves successful document reads for 30 seconds at each Cloudflare
-location. On a miss, the reader gets the logical key's pointer through the R2
+Cache API serves document reads, and misses, until the next publication of
+the app purges them (see Cache lifetime and cost below), with a one-day TTL as
+a backstop. On a miss, the reader gets the logical key's pointer through the R2
 binding, validates its generation and immutable KV key, then reads that exact
 KV value. Popular app and manifest documents can reuse a parsed copy in isolate
 memory only after checking the Cache API's publication-generation revision.
@@ -25,9 +26,7 @@ decoding share a 50 ms deadline; the subsequent KV
 value read has its own 50 ms deadline. A timeout falls back to the existing
 replica path for that request, but the late read keeps going in the background
 (at most 2 seconds per provider read) and stores its result in the Cache API
-like an on-time read. A late miss gets the 30-second document TTL instead of
-the 60-second negative TTL, because a late put can land after a publication
-purge. Without this refill, a location where R2 always
+like an on-time read. Without this refill, a location where R2 always
 answers after 50 ms would never warm up. Each isolate runs at most one refill
 per document; while it runs, other requests for that document skip the
 provider reads and use the replica immediately. Each request may load at most 16
@@ -54,20 +53,81 @@ Cloudflare documents that writes and negative lookups can remain stale for
 60 seconds or more. A 30-second KV `cacheTtl` is not a propagation guarantee.
 If R2 points to an immutable value that a location cannot read yet, the reader
 falls back to the replica. The Cache API can retain a previous published value
-until its 30-second TTL or a purge; R2 consistency does not bypass that cache.
-Missing document results have a separate 60-second negative TTL. An absent app
+until the publication's purge removes it; R2 consistency does not bypass that
+cache. Missing document results use the same lifetime: the publication of a
+missing key purges its app's tag like any other. An absent app
 pointer has no publication revision and always uses the replica, including a
 cached miss in authoritative mode. A generation-bearing deletion pointer can
 be trusted when authoritative mode is enabled; a published `exists: false` app
 document remains an explicit deletion in either mode. Plugin-state
 entries use their own app tag, separate from DB/control and snippet caches.
 Writer publications purge only that namespace; they do not use the replica-lag
-re-purge ladder. KV-sourced answers must not fill the shared DB read cache or
-teach the snippet answers that can be served outside the KV cohort.
-The snippet must also refuse direct on-prem/plan-response cache learning from
-KV-marked Worker responses; skipping only the snippet fill header is not enough.
-Deploy that snippet guard before enabling any read cohort, while preserving
-all existing DB-sourced snippet cache behavior and response contracts.
+re-purge ladder. KV-sourced answers must not fill the shared DB read cache.
+
+## Cache lifetime and cost
+
+Plugin-state Cache API entries (app, device, bundle-name and manifest
+documents, and misses) live until a publication replaces them. The writer
+queues a purge of the app's plugin-state tag in the same transaction as each
+publication. A failed purge goes back to the queue at its `Retry-After` until
+Cloudflare accepts it, and the prewarm then rewrites each region's entries.
+The one-day TTL (`DOCUMENT_CACHE_TTL_SECONDS`) is only a backstop for an
+invalidation that never lands, so a lost purge can serve an old answer for at
+most a day. Cloudflare may evict idle entries sooner.
+
+A cache fill can race a publication: it reads the old pointer, the
+publication lands and its purge runs, then the fill writes the old document
+after the purge. Plugin-state purges are not repeated (the writer does not use
+the replica-lag re-purge ladder), so after each write the reader reads the R2
+pointer again. R2 is strongly consistent and the purge only follows a visible
+pointer, so a moved pointer means the entry may be stale: it is deleted, as it
+is when the pointer cannot be read, and the next request reads the new
+publication. A late refill logs this as `plugin_state_refill` outcome
+`superseded`. A delete that fails is retried, three attempts in all; if every
+attempt fails, the entry stays until the next purge or the TTL, the error log
+`plugin state cache entry not removed after its publication check` names the
+document and both revisions, and a late refill reports outcome `stale`. The
+check costs one R2 Class B read per cache fill.
+
+Provider reads happen only on cache fills, so their cost follows the cache
+lifetime, not device traffic. Each fill reads the R2 pointer and the KV value,
+then the R2 pointer again. With the earlier 30-second TTL a document that
+devices request continuously refilled up to 2,880 times a day in each region.
+With publication-driven invalidation it refills about once per publication
+(through the prewarm), plus once a day and after evictions. Writes are
+unchanged: on 2026-11-21 to 2026-11-27, with KV reads off, the production
+namespace took about 35,000 KV writes, 33,000 deletes and 11,000 reads a day,
+and the pointer bucket about 41,000 Class A and 480,000 Class B operations a
+day.
+
+## Snippet edge answers per cohort
+
+KV answers teach the snippet too, so the canary skips the Worker like the
+database cohort does. Every fill carries `ks`, the Worker's KV share
+(`PLUGIN_STATE_KV`, 0 without the binding). A KV canary answer is a version 4
+fill with `kv: true`; older snippets reject version 4, so they never share it.
+Each cohort has its own snippet entry: the database answer under
+`/__internal__/edge-v4/...`, the KV answer under `/__internal__/edge-v4-kv/...`.
+The snippet computes the Worker's `pluginStateBucket` for the device with the
+database answer's `ks`: devices outside the share use the database answer, and
+only devices inside it read the KV entry (one more cache read, no Worker
+call). Without a database answer in that data center the KV cohort reaches the
+Worker; at 100% use `PLUGIN_STATE_KV_AUTHORITATIVE` (below). Entries are never
+merged, so a purge of one cohort cannot be undone by the other's fill. A KV
+fill carries the plugin-state tag, so a publication evicts only the KV entry,
+and it lasts at most 30 seconds (`PLUGIN_STATE_FILL_MAX_TTL_SECONDS`), the
+window a document read racing a publication can land the old snapshot.
+Database purges evict both entries through the app tags.
+
+A KV-marked Worker response may only fill the KV entry, and the snippet still
+refuses on-prem/plan-response learning from it. KV answers become shared only
+when both conditions hold: `PLUGIN_STATE_KV_AUTHORITATIVE=true` and
+`PLUGIN_STATE_KV` at 100% (`on`). Authoritative mode with a partial share keeps
+the cohort split. Shared fills are ordinary answers (`ks: 0`, plugin-state tag
+kept, at most 30 seconds). The Worker then marks pure KV responses
+(`X-Plugin-State: kv`, never `kv-escaped`) with `X-Plugin-State-Shared: 1`, so
+the snippet learns on-prem/plan answers again, tagged with the plugin-state
+tag and cached for at most 30 seconds.
 
 Read failures, invalid documents, missing bundle-name keys, and missing manifest
 keys use the existing replica path, including in authoritative app mode.
@@ -91,12 +151,38 @@ per-device pointer intentionally use replicas. This can include most devices
 that never had a forced override. Treat their fallback rate, request latency,
 and R2/KV/database operations as an explicit rollout and cost gate. Small-app
 cache-hit measurements cannot establish the savings or latency of that cohort,
-and this fallback still requires the replicas to remain available.
+and this fallback still reads the EU replica (below).
 
-Do not infer worldwide latency or release visibility from local workerd. Keep
-all regional replicas and Worker placement until production measurements prove
-that both request latency and time to observe changes meet the existing
-behavior in every region. This change does not consolidate or remove replicas.
+## Which replica a KV request reads
+
+Every database read of a request on the KV path uses the EU replica
+(`HYPERDRIVE_CAPGO_READ_EU`), not the region's own: cold documents, misses,
+fallbacks, and the reads around them. That holds for every request of a
+worker at `on`, and for the devices inside the share of a partial rollout
+(`readsUseEUReplica` in `pluginStateSwitch.ts`). The database cohort of a
+partial rollout keeps the regional replica, so its latency stays the
+comparison baseline. Once a region is `on`, its plugin worker no longer reads
+its regional replica, which can then be retired (the worker keeps reading EU
+after its regional Hyperdrive binding is removed); the regional `/latency`
+probe and replica-lag checks follow the EU replica too. Restricted serving
+policies still choose among their allowed regions. Cached answers are labeled
+with the replica they came from, so their TTL follows the EU replica's lag.
+
+A device of a KV region that misses KV pays the round trip to Milan. Before a
+region goes `on`, check its cold and fallback share: after warm-up it was about
+1-2% in Africa, about 7% in India.
+
+Apps Capgo does not know (`onprem`) have no KV document, so every request of
+theirs misses KV. Their status stays cached for the on-prem retry window (1 h,
+the time their 429 is already cached publicly) when the entry carries its app
+tag, which an `apps` INSERT purges, and the request read "no such app" from a
+replica the worker measured current at that read (an answer from a read cache,
+or without a current lag figure, keeps 60 s). Without that, each data center reread the
+replica every minute per unknown app, and most `/stats` misses came from them.
+
+Do not infer worldwide latency or release visibility from local workerd.
+Measure request latency and time to observe changes in each region before it
+goes `on` and its replica is retired.
 
 References: [R2 consistency](https://developers.cloudflare.com/r2/reference/consistency/),
 [R2 conditional operations](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/#conditional-operations),
@@ -107,17 +193,26 @@ References: [R2 consistency](https://developers.cloudflare.com/r2/reference/cons
 
 A regional plugin worker with an active placement hint runs in one data
 center. Check the `cf-placement` response header to confirm it, for example
-`remote-CMH` for `plugin.na.capgo.app`. A worker that returns no `cf-placement`
-header may not run in one data center, so its prewarm may not warm the cache its
-devices read. On 2026-11-22 `capgo_plugin-jp-prod` reported `placement.mode:
-targeted` (`gcp:asia-northeast1`) in its script settings but returned no
-`cf-placement` header, even on uncached paths, so the Japan prewarm is not
-relied on until that placement is active. The prewarm reports each region's
-`cf-placement` value. Only `remote-XXX` shows the call ran in the worker's
-placement data center: the API worker is placed in `aws:eu-west-2`, so
-`local-XXX` means a regional call stayed where it arrived. The `plugin state
-prewarmed` log lists regions without a `remote-` value under `unplaced`, the
-public endpoint returns `pinned`, and `app prewarm` flags them.
+`remote-CMH` for `plugin.na.capgo.app`. Cloudflare does not always send it:
+`capgo_plugin-jp-prod` answered without it on 2026-11-22 and 2026-11-26
+(requests entering at MRS), while Workers analytics showed all its invocations
+in NRT, and answered `remote-NRT` on 2026-11-27 (entering at MAD). Cloudflare
+also documents the header as one it may remove. So the regional prewarm route
+measures its own placement: it returns `colo`, where the call entered
+Cloudflare (`request.cf.colo`), and `ran_in`, where it ran. A worker cannot see
+its own `cf-placement`, and `request.cf.colo` is the entry data center even
+for a placed worker, so `ran_in` comes from a subrequest to
+`https://cloudflare.com/cdn-cgi/trace`: a subrequest leaves from the data
+center the worker runs in, and the trace names it (verified on 2026-11-27 with
+a worker placed at `gcp:asia-northeast1`: trace `NRT`, `request.cf.colo` `MAD`).
+
+The prewarm reports each region's `cf-placement` value or, without one,
+`remote-<ran_in>` when `ran_in` differs from `colo` and `local-<ran_in>` when
+they match. Only `remote-XXX` shows the call ran in the worker's placement data
+center: the API worker is placed in `aws:eu-west-2`, so `local-XXX` means a
+regional call stayed where it arrived. The `plugin state prewarmed` log lists
+regions without a `remote-` value under `unplaced`, the public endpoint returns
+`pinned`, and `app prewarm` flags them.
 
 The Cache API is local to the data center a worker runs in, so a placed region
 has a single plugin-state cache. Cache keys include the request hostname. The
@@ -130,9 +225,19 @@ the device keys.
 
 ### Fan-out
 
-After the purge queue (`triggers/updates_cache_purge.ts`) purges a
-`plugin_state` batch, the API worker waits one second for the purge to reach
-every data center. It then posts the batch's app ids, 10 per call, to
+The database wakes the purge queue's drain (`triggers/updates_cache_purge.ts`)
+at `SUPABASE_URL`, so in production it mostly runs as a Supabase function. That
+runtime has no `ENV_NAME` and no `PLUGIN_REGION_TARGETS`, so no regions: after
+it purges a `plugin_state` batch, it posts the batch's app ids to the API worker
+(`CLOUDFLARE_FUNCTION_URL` + `/triggers/updates_cache_purge/prewarm`, with the
+API secret and `redirect: 'manual'`). The API worker runs the fan-out below
+with its own environment and never forwards it again. Cloudflare workers and
+runtimes with explicit `PLUGIN_REGION_TARGETS` never forward. The forward log
+is `plugin state prewarm forwarded` (or `forward failed`, with the status).
+
+After a purge of a `plugin_state` batch, or on receiving a forwarded batch,
+the API worker waits one second for the purge to reach every data center. It
+then posts the batch's app ids, 10 per call, to
 `https://plugin.<region>.capgo.app/plugin_state/prewarm` with the API secret
 and `redirect: 'manual'`, so a redirect never carries the secret elsewhere.
 Workers allow six open connections per invocation, and the drain also holds
@@ -178,8 +283,7 @@ Regions with `PLUGIN_STATE_KV=off` skip the prewarm without reading R2 or KV.
 The lookup before a write keeps any entry that already holds the published
 generation or a newer one. When the lookup fails or times out (500 ms), the
 document is reported as an error rather than written blind. A prewarmed miss
-gets the 30-second document TTL, like a late refill, because it can land after
-a purge.
+gets the document lifetime, like any cached miss.
 
 The Cache API has no conditional put, so after each write the prewarm reads
 the R2 pointer again. A newer entry that the put could have replaced comes from
@@ -196,10 +300,10 @@ A stale entry written by the prewarm can remain only when its delete fails or
 is still pending and no newer write follows: the pointer read failed, the newer
 KV value has not propagated yet, or the retries, operations or budget ran out.
 When the cache lookup itself fails, the prewarm writes nothing and leaves
-whatever the cache already holds, which expires with its TTL like any entry. The error (or,
-for a late write, the `plugin state prewarm late write not reconciled` log)
-says so, and the entry expires with its 30-second TTL, which bounds every
-Cache API refill. Failures are only logged (`plugin state prewarmed`); devices
+whatever the cache already holds. The error (or, for a late write, the
+`plugin state prewarm late write not reconciled` log) says so. Such an entry
+stays until the next publication of the app purges and prewarms it, or until
+the one-day TTL, which bounds every Cache API entry. Failures are only logged (`plugin state prewarmed`); devices
 then fill the cache as usual.
 
 ### Targets and the CLI

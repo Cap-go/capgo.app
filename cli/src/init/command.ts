@@ -7,7 +7,7 @@ import type { InitCodeDiff, InitEncryptionPhase, InitEncryptionSummary } from '.
 import type { PackageInstallState } from './updater'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path, { dirname, join } from 'node:path'
-import { chdir, cwd, env, exit, platform, stderr, stdin, stdout } from 'node:process'
+import process, { cwd, env, exit, platform, stderr, stdin, stdout } from 'node:process'
 import { canParse, format, increment, lessThan, parse } from '@std/semver'
 import open from 'open'
 import tmp from 'tmp'
@@ -38,7 +38,7 @@ import { copyToClipboard, revealInFinder } from '../support/clipboard'
 import { contactSupport } from '../support/contact-support'
 import { appendInternalLog, getInternalLogPath, startInternalLog } from '../support/internal-log'
 import { uploadSupportLogs } from '../support/support-upload'
-import { canPromptInteractively, consoleWebUrl, createCapgoClient, defaultApiHost, fetchOrganizations, findBuildCommandForProjectType, findMainFile, findMainFileForProjectType, findProjectRoot, findProjectType, findRoot, findSavedKeySilent, formatError, getAllPackagesDependencies, getAppId, getBundleVersion, getConfig, getConfigForWrite, getLocalConfig, getNativeProjectResetAdvice, getOrganizationListWithPermission, getPackageScripts, getPMAndCommand, PACKNAME, projectIsMonorepo, resolveUserIdFromApiKey, setPMAndCommand, updateConfigbyKey, updateConfigUpdater, validateIosUpdaterSync } from '../utils'
+import { canPromptInteractively, consoleWebUrl, createCapgoClient, fetchOrganizations, findBuildCommandForProjectType, findMainFile, findMainFileForProjectType, findProjectRoot, findProjectType, findRoot, findSavedKeySilent, formatError, getAllPackagesDependencies, getAppId, getBundleVersion, getConfig, getConfigForWrite, getLocalConfig, getNativeProjectResetAdvice, getOrganizationListWithPermission, getPackageScripts, getPMAndCommand, PACKNAME, projectIsMonorepo, resolveUserIdFromApiKey, setPMAndCommand, updateConfigbyKey, updateConfigUpdater, validateIosUpdaterSync } from '../utils'
 import { buildAppIdConflictSuggestions, isAppAlreadyExistsError } from './app-conflict'
 import { readBuilderOnlyInitAssignment, tryBuilderOnlyInit } from './builder-setup'
 import { loginInitInBrowser, shouldStartInitBrowserLogin } from './browser-login'
@@ -284,11 +284,11 @@ export function getNativePlatformAvailability(config?: CapacitorConfigSnapshot, 
 async function withTemporaryCwd<T>(targetDir: string, action: () => Promise<T>): Promise<T> {
   const previousCwd = cwd()
   try {
-    chdir(targetDir)
+    process.chdir(targetDir)
     return await action()
   }
   finally {
-    chdir(previousCwd)
+    process.chdir(previousCwd)
   }
 }
 
@@ -721,7 +721,7 @@ async function runInitContactSupport(failureText: string, supportPlatform?: Plat
         return null
       const spinner = pSpinner()
       spinner.start('Uploading your logs to Capgo support…')
-      const r = await uploadSupportLogs({ apiHost: globalApiHost ?? defaultApiHost, apikey: key, appId: globalAppId, platform: supportPlatform, gzPath })
+      const r = await uploadSupportLogs({ apiHost: globalApiHost, apikey: key, appId: globalAppId, platform: supportPlatform, gzPath })
       spinner.stop(r ? 'Logs uploaded.' : 'Logs upload unavailable — falling back to attaching the file.')
       return r
     },
@@ -1856,7 +1856,7 @@ async function warnIfNotInCapacitorRoot() {
     }
 
     if (choice === 'switch') {
-      chdir(nearest.dir)
+      process.chdir(nearest.dir)
       pLog.info(`Switched to ${nearest.dir}`)
       return
     }
@@ -5125,7 +5125,7 @@ async function uploadStep(orgId: string, apikey: string, appId: string, newVersi
         })
         const previousCwd = cwd()
         try {
-          chdir(selectedProjectDir)
+          process.chdir(selectedProjectDir)
           uploadRes = await uploadBundleInternal(appId, {
             channel: globalChannelName,
             apikey,
@@ -5139,7 +5139,7 @@ async function uploadStep(orgId: string, apikey: string, appId: string, newVersi
           }, true, uploadReporter)
         }
         finally {
-          chdir(previousCwd)
+          process.chdir(previousCwd)
         }
         if (uploadRes?.success) {
           updateInitStreamingStatus('success', 'Upload complete')

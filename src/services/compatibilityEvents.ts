@@ -1,7 +1,7 @@
 // Read-only frontend helpers for the `compatibility_events` history surface.
 //
 // The backend (`on_channel_update`) is the single site that computes and writes
-// these rows (see docs/superpowers/specs/2026-06-03-compatibility-events-design.md).
+// these rows.
 // The frontend never computes a compatibility verdict and never writes here — it
 // only renders the snapshotted rows and offers the manual-accept RPC elsewhere.
 

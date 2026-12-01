@@ -1,5 +1,10 @@
+import { MAX_RULE_EXPRESSION_LENGTH } from './catalog.ts'
+import { OWNED_PLUGIN_EXPRESSION } from './owned-expression.ts'
+
 // Zone invariant: all SaaS custom hostnames, including manually configured ones,
-// serve the Live Updates API. Native hosts keep their existing routing branches.
+// serve the Live Updates API. Capgo-owned hosts are set from owned-expression.ts.
+// Branches that are neither that expression nor the predicate below are customer
+// hostname alternatives: keep their live text, and do not store it in the repo.
 // Exact paths mirror the public plugin routes, including the legacy aliases and
 // manifest-size endpoint. Host normalization excludes case and DNS-root-dot
 // variants of internal targets too. Methods remain the Worker's responsibility,
@@ -15,7 +20,7 @@ export const CUSTOM_DOMAIN_PLUGIN_EXPRESSION = [
 
 // Split only unconditional OR alternatives. A branch inside AND, NOT, or a
 // quoted string must not count as coverage. Preserve the original live text.
-function unconditionalAlternatives(expression: string): string[] {
+function scanExpression(expression: string): { parts: string[], outerGroup: boolean } {
   const parts: string[] = []
   let start = 0
   let depth = 0
@@ -55,11 +60,37 @@ function unconditionalAlternatives(expression: string): string[] {
   }
   if (depth !== 0)
     throw new Error('Cannot safely parse the live plugin snippet expression')
-  if (parts.length)
-    return [...parts, expression.slice(start).trim()].flatMap(unconditionalAlternatives)
-  if (expression.startsWith('(') && firstGroupEnd === expression.length - 1)
+  if (parts.length) {
+    parts.push(expression.slice(start).trim())
+    return { parts, outerGroup: false }
+  }
+  return { parts: [expression], outerGroup: expression.startsWith('(') && firstGroupEnd === expression.length - 1 }
+}
+
+function unconditionalAlternatives(expression: string): string[] {
+  const { parts, outerGroup } = scanExpression(expression)
+  if (parts.length > 1)
+    return parts.flatMap(part => unconditionalAlternatives(part))
+  if (outerGroup)
     return unconditionalAlternatives(expression.slice(1, -1).trim())
   return [expression]
+}
+
+function topLevelOrParts(expression: string): string[] {
+  let current = expression.trim()
+  for (;;) {
+    const { parts, outerGroup } = scanExpression(current)
+    if (parts.length > 1)
+      return parts
+    if (!outerGroup)
+      return [current]
+    const inner = current.slice(1, -1).trim()
+    // Unwrap only a group that hides its own OR. A parenthesized customer
+    // host stays intact, including its parentheses.
+    if (scanExpression(inner).parts.length < 2)
+      return [current]
+    current = inner
+  }
 }
 
 function comparisonTokens(expression: string): string {
@@ -68,15 +99,44 @@ function comparisonTokens(expression: string): string {
   return JSON.stringify(expression.match(/r(#*)"[\s\S]*?"\1|"(?:[^"\\]|\\.)*"|[a-z_][a-z0-9_.]*|[^\s]/gi))
 }
 
-export function includeCustomDomainRouting(expression: string): { expression: string, changed: boolean } {
+function branchKey(part: string): string | null {
+  const alternatives = unconditionalAlternatives(part)
+  if (alternatives.length !== 1)
+    return null
+  return comparisonTokens(alternatives[0])
+}
+
+function signature(expression: string): string {
+  return JSON.stringify(unconditionalAlternatives(expression.trim()).map(comparisonTokens).sort())
+}
+
+// Set the Capgo-owned expression from the repository. Keep live branches that
+// are not that expression and not the stable custom-domain predicate. Those
+// branches are customer hostnames and must not be copied into source.
+export function reconcilePluginExpression(expression: string): { expression: string, changed: boolean } {
   if (!expression.trim())
     throw new Error('Cannot safely parse the live plugin snippet expression')
-  const existing = unconditionalAlternatives(expression.trim())
-  const branch = CUSTOM_DOMAIN_PLUGIN_EXPRESSION.slice(1, -1)
-  const tokens = comparisonTokens(branch)
-  const changed = !existing.some(alternative => comparisonTokens(alternative) === tokens)
-  const updated = changed ? `(${expression}) or ${CUSTOM_DOMAIN_PLUGIN_EXPRESSION}` : expression
-  if (updated.length > 4096)
-    throw new Error(`Custom-domain routing would exceed the 4096-character expression limit (current=${expression.length}, planned=${updated.length})`)
+  const ownedTokens = new Set(topLevelOrParts(OWNED_PLUGIN_EXPRESSION).map(part => branchKey(part)))
+  const predicateKey = branchKey(CUSTOM_DOMAIN_PLUGIN_EXPRESSION)
+  if (ownedTokens.has(null) || predicateKey === null)
+    throw new Error('Cannot safely parse the owned plugin snippet expression')
+  const customers: string[] = []
+  for (const part of topLevelOrParts(expression.trim())) {
+    const alternatives = unconditionalAlternatives(part)
+    const unknown = alternatives.filter(alternative => {
+      const key = comparisonTokens(alternative)
+      return key !== predicateKey && !ownedTokens.has(key)
+    })
+    if (unknown.length === 0)
+      continue
+    // A part that is only customer text keeps its live spelling. A part that
+    // also contains owned or predicate branches keeps only the customer leaves.
+    customers.push(...(unknown.length === alternatives.length ? [part.trim()] : unknown))
+  }
+  const desired = [OWNED_PLUGIN_EXPRESSION, ...customers, CUSTOM_DOMAIN_PLUGIN_EXPRESSION].join(' or ')
+  const changed = signature(desired) !== signature(expression)
+  const updated = changed ? desired : expression
+  if (updated.length > MAX_RULE_EXPRESSION_LENGTH)
+    throw new Error(`Plugin routing expression would exceed the ${MAX_RULE_EXPRESSION_LENGTH}-character expression limit (current=${expression.length}, planned=${updated.length})`)
   return { expression: updated, changed }
 }

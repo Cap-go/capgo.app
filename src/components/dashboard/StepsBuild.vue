@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Component } from 'vue'
-import { computed, onUnmounted, ref, watch, watchEffect } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -19,12 +19,15 @@ import BuildLiveProgress from '~/components/dashboard/BuildLiveProgress.vue'
 import TechnicalTeammateInviteCard from '~/components/dashboard/TechnicalTeammateInviteCard.vue'
 import { useSetupMethodPreference } from '~/composables/useSetupMethodPreference'
 import { createDefaultApiKey, findUsablePlainApiKey } from '~/services/apikeys'
-import { defaultApiHost, getLocalConfig, isLocal, useConsole } from '~/services/console'
+import { invokeCapgoApi } from '~/services/capgoApi'
+import { useConsole } from '~/services/console'
+import { buildChinaConsoleCliApiHostArg } from '~/services/consoleApiHost'
 import { sendOnboardingEvent } from '~/services/onboardingTracking'
 import { sendEvent } from '~/services/tracking'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
+import { buildInitCliCommand } from '~/utils/onboardingSetupMode'
 
 type Platform = 'ios' | 'android'
 
@@ -34,6 +37,16 @@ interface Step {
   command?: string
   subtitle: string
   icon: Component
+}
+
+/** One Xcode variant from GET /build/variants (live from the builder). */
+interface BuildVariant {
+  id: string
+  xcode_version: string
+  backend?: 'mac' | 'fast'
+  runners: number
+  online: number
+  default: boolean
 }
 
 interface PlatformBuildCounts {
@@ -72,9 +85,8 @@ const organizationStore = useOrganizationStore()
 const dialogStore = useDialogV2Store()
 // The AI agent card comes first unless the user last picked the manual way.
 const { manualFirst, rememberSetupMethod } = useSetupMethodPreference()
-const config = getLocalConfig()
 const initialOnboarding = props.onboarding
-const localCommand = isLocal(config.apiHost) ? ` --api-host ${defaultApiHost}` : ''
+const localCommand = buildChinaConsoleCliApiHostArg()
 
 const platformBuildCounts = computed<PlatformBuildCounts>(() => ({
   ios: props.platformBuildCounts?.ios ?? 0,
@@ -105,7 +117,7 @@ const setupStep = computed<Step>(() => {
     return {
       key: 'setup-ios',
       title: t('build-step-ios-setup-title'),
-      command: `npx @capgo/cli@latest build init -a ${apiKey.value} --platform ios`,
+      command: buildInitCliCommand(apiKey.value, localCommand, 'ios'),
       subtitle: t('build-step-ios-setup-subtitle'),
       icon: IconSettings,
     }
@@ -114,16 +126,52 @@ const setupStep = computed<Step>(() => {
   return {
     key: 'setup-android',
     title: t('build-step-android-setup-title'),
-    command: `npx @capgo/cli@latest build init -a ${apiKey.value} --platform android`,
+    command: buildInitCliCommand(apiKey.value, localCommand, 'android'),
     subtitle: t('build-step-android-setup-subtitle'),
     icon: IconSettings,
   }
 })
 
+const MACHINE_VERSION_RE = /^\d{1,3}(?:\.\d{1,3}){0,2}$/
+
+// Xcode variants the build machines report right now; '' = no pin (any available machine).
+const buildVariants = ref<BuildVariant[]>([])
+const selectedXcodeVersion = ref('')
+const xcodeChoices = computed(() => {
+  const byXcode = new Map<string, BuildVariant[]>()
+  for (const variant of buildVariants.value)
+    byXcode.set(variant.xcode_version, [...(byXcode.get(variant.xcode_version) ?? []), variant])
+  return [...byXcode.entries()].map(([xcodeVersion, variants]) => ({
+    xcodeVersion,
+    label: [
+      `Xcode ${xcodeVersion}`,
+      // Only the Xcode matters to a build; the Fast builder is the one machine type worth naming.
+      variants.some(variant => variant.backend === 'fast') ? t('build-variant-fast') : '',
+      variants.some(variant => variant.online > 0) ? '' : t('build-variant-offline'),
+      variants.some(variant => variant.default) ? t('build-variant-default') : '',
+    ].filter(Boolean).join(' · '),
+  }))
+})
+
+async function loadBuildVariants() {
+  const { data, error } = await invokeCapgoApi<{ variants?: BuildVariant[] }>('build/variants?platform=ios', { method: 'GET', retries: 0 })
+  if (error || !Array.isArray(data?.variants))
+    return
+  // The version is pasted into a shell command: keep only dotted numeric versions.
+  buildVariants.value = data.variants.filter(variant => MACHINE_VERSION_RE.test(variant.xcode_version))
+  if (selectedXcodeVersion.value && !buildVariants.value.some(variant => variant.xcode_version === selectedXcodeVersion.value))
+    selectedXcodeVersion.value = ''
+}
+onMounted(() => {
+  void loadBuildVariants()
+})
+
+const xcodeVersionArg = computed(() => selectedPlatform.value === 'ios' && selectedXcodeVersion.value ? ` --xcode-version ${selectedXcodeVersion.value}` : '')
+
 const requestStep = computed<Step>(() => ({
   key: 'request-build',
   title: t('build-step-request-build'),
-  command: `npx @capgo/cli@latest build request ${props.appId} -a ${apiKey.value} --platform ${selectedPlatform.value}${localCommand}`,
+  command: `npx @capgo/cli@latest build request ${props.appId} -a ${apiKey.value} --platform ${selectedPlatform.value}${xcodeVersionArg.value}${localCommand}`,
   subtitle: t('build-step-request-subtitle-platform', { platform: selectedPlatformLabel.value }),
   icon: IconTerminal,
 }))
@@ -460,6 +508,28 @@ onUnmounted(() => {
             </span>
           </button>
         </div>
+
+        <label
+          v-if="selectedPlatform === 'ios' && xcodeChoices.length > 0"
+          class="block text-sm font-medium text-slate-700 dark:text-slate-200"
+          data-test="build-xcode-variant"
+        >
+          {{ t('build-variant-label') }}
+          <select
+            v-model="selectedXcodeVersion"
+            class="d-select mt-1 w-full rounded-lg border-slate-300 bg-white text-slate-950 dark:border-white/20 dark:bg-slate-900 dark:text-white"
+          >
+            <option value="">
+              {{ t('build-variant-any') }}
+            </option>
+            <option v-for="choice in xcodeChoices" :key="choice.xcodeVersion" :value="choice.xcodeVersion">
+              {{ choice.label }}
+            </option>
+          </select>
+          <span class="mt-1 block text-xs font-normal text-slate-500 dark:text-slate-400">
+            {{ t('build-variant-help') }}
+          </span>
+        </label>
       </header>
 
       <AiAgentTaskCard
@@ -467,6 +537,7 @@ onUnmounted(() => {
         task="request-build"
         :app-id="appId"
         :platform="selectedPlatform"
+        :xcode-version="selectedPlatform === 'ios' ? selectedXcodeVersion : undefined"
         or-separator="after"
         @copied="waitForDelegatedBuild"
       />
@@ -527,6 +598,7 @@ onUnmounted(() => {
         task="request-build"
         :app-id="appId"
         :platform="selectedPlatform"
+        :xcode-version="selectedPlatform === 'ios' ? selectedXcodeVersion : undefined"
         or-separator="before"
         @copied="waitForDelegatedBuild"
       />

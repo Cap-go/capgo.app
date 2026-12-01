@@ -33,6 +33,15 @@
       "placement": {
         "region": "gcp:europe-west8"
       },
+      // Queue handlers are not placed (they ran in US data centers). queue()
+      // relays each message through this binding to the worker's own placed
+      // fetch handler, so replays run next to the EU replica.
+      "services": [
+        {
+          "binding": "PLACED_SELF",
+          "service": "capgo_plugin-eu-prod"
+        }
+      ],
       "routes": [
         {
           "pattern": "plugin.capgo.app",
@@ -65,6 +74,22 @@
         },
         {
           "pattern": "api.capgo.app/stats",
+          "zone_name": "capgo.app"
+        },
+        {
+          "pattern": "api.capgo.com.cn/plugin/*",
+          "zone_name": "capgo.app"
+        },
+        {
+          "pattern": "api.capgo.com.cn/updates*",
+          "zone_name": "capgo.app"
+        },
+        {
+          "pattern": "api.capgo.com.cn/channel_self",
+          "zone_name": "capgo.app"
+        },
+        {
+          "pattern": "api.capgo.com.cn/stats",
           "zone_name": "capgo.app"
         }
         // end of TODO
@@ -111,6 +136,12 @@
           "binding": "SNIPPET_EDGE_STATS_LOGS",
           "bucket_name": "capgo-snippet-edge-stats"
         },
+        // File download bandwidth from Logpush (filesBandwidthReplay.ts).
+        // Create it first: bun run files-bandwidth:setup
+        {
+          "binding": "FILES_BANDWIDTH_LOGS",
+          "bucket_name": "capgo-files-bandwidth-logs"
+        },
         {
           "binding": "PLUGIN_STATE_POINTERS",
           "bucket_name": "capgo-plugin-state-pointers-prod-20261114-recovery"
@@ -121,8 +152,14 @@
           {
             "binding": "SNIPPET_EDGE_STATS_REPLAY",
             "queue": "capgo-snippet-edge-stats-replay"
+          },
+          {
+            "binding": "FILES_BANDWIDTH_REPLAY",
+            "queue": "capgo-files-bandwidth-replay"
           }
         ],
+        // queue() relays every message through a service binding, and one
+        // invocation may call at most 32 workers: keep batches small.
         "consumers": [
           {
             "queue": "capgo-snippet-edge-stats-files",
@@ -138,6 +175,22 @@
             "max_batch_timeout": 1,
             "max_retries": 2,
             "dead_letter_queue": "capgo-snippet-edge-stats-dlq"
+          },
+          {
+            // Logpush files (<= 10k lines each): aggregated in the queue invocation, no relay.
+            "queue": "capgo-files-bandwidth-files",
+            "max_batch_size": 5,
+            "max_batch_timeout": 5,
+            "max_retries": 3,
+            "dead_letter_queue": "capgo-files-bandwidth-dlq"
+          },
+          {
+            // One chunk (<= 200 data points) per invocation: Analytics Engine takes 250.
+            "queue": "capgo-files-bandwidth-replay",
+            "max_batch_size": 1,
+            "max_batch_timeout": 1,
+            "max_retries": 3,
+            "dead_letter_queue": "capgo-files-bandwidth-dlq"
           }
         ]
       },

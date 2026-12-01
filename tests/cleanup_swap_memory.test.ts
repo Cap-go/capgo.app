@@ -69,8 +69,10 @@ describe('swap memory cleanup functions', () => {
 
     await executeSQL(`SELECT public.cleanup_net_http_response()`)
 
+    // Only this test's row: pg_net can write other responses meanwhile.
     const rows = await executeSQL(
-      `SELECT count(*)::int AS n FROM net._http_response`,
+      `SELECT count(*)::int AS n FROM net._http_response WHERE id = $1`,
+      [id.toString()],
     )
     expect(rows[0]?.n).toBe(0)
   })

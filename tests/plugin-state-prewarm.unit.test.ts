@@ -6,10 +6,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { app as prewarmRoute } from '../supabase/functions/_backend/plugin_runtime/private/plugin_state_prewarm.ts'
 import { resetPluginStateMemory, startPluginStateRequest } from '../supabase/functions/_backend/plugin_runtime/utils/pluginState.ts'
 import { pluginStateAppKey, pluginStateImmutableKey, pluginStateManifestKey, pluginStateVersionKey } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
-import { prewarmBundles, prewarmOperations, prewarmPluginStateApp, prewarmSlotsForTests, shouldReplaceCachedGeneration } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStatePrewarm.ts'
-import { drainUpdatesCachePurge } from '../supabase/functions/_backend/triggers/updates_cache_purge.ts'
+import { executionColo, prewarmBundles, prewarmOperations, prewarmPluginStateApp, prewarmSlotsForTests, shouldReplaceCachedGeneration } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStatePrewarm.ts'
+import { drainUpdatesCachePurge, app as purgeTrigger } from '../supabase/functions/_backend/triggers/updates_cache_purge.ts'
 import { PLUGIN_REGIONS } from '../supabase/functions/_backend/utils/pluginRegionTargets.ts'
-import { isPinnedPlacement, pluginStatePrewarmTargets, PrewarmNotConfigured, prewarmPluginStateRegions, schedulePluginStatePrewarm } from '../supabase/functions/_backend/utils/pluginStatePrewarm.ts'
+import { isPinnedPlacement, measuredPlacement, pluginStatePrewarmForwardUrl, pluginStatePrewarmTargets, PrewarmNotConfigured, prewarmPluginStateRegions, schedulePluginStatePrewarm } from '../supabase/functions/_backend/utils/pluginStatePrewarm.ts'
+
+// Node by default; a test sets 'workerd' to run as a Cloudflare worker.
+const runtime = vi.hoisted(() => ({ key: null as string | null }))
+vi.mock('hono/adapter', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('hono/adapter')>()
+  return { ...actual, getRuntimeKey: () => runtime.key ?? actual.getRuntimeKey() }
+})
 
 const APP_ID = 'com.example.prewarm'
 const OWNER = '00000000-0000-4000-8000-000000000001'
@@ -19,6 +26,9 @@ const inheritedTargets = process.env.PLUGIN_REGION_TARGETS
 
 beforeEach(() => {
   delete process.env.PLUGIN_REGION_TARGETS
+  runtime.key = null
+  // Only the forwarding tests forward: never toward a URL the parent environment set.
+  vi.stubEnv('CLOUDFLARE_FUNCTION_URL', '')
   // crypto.subtle settles on the real event loop, outside fake timers, so a busy
   // CI runner could let the fake clock run ahead of it. Hash synchronously
   // instead: the same digest, settled within the awaited microtasks.
@@ -595,15 +605,15 @@ describe('plugin state prewarm (regional worker)', () => {
     expect(cache.put).not.toHaveBeenCalled()
   })
 
-  it('caches the miss of an unpublished app for the document TTL only', async () => {
+  it('caches the miss of an unpublished app for the document TTL', async () => {
     vi.stubEnv('PLUGIN_STATE_KV', 'on')
     const { env } = providers()
     const { cache } = memoryCache()
     expect(await onRegionalHost(env, c => prewarmPluginStateApp(c, APP_ID))).toEqual({ app_id: APP_ID, revision: null, cached: 1, skipped: 'unpublished' })
     expect(cache.put).toHaveBeenCalledOnce()
-    // It can land after a purge, like a late refill: 30 s, not the 60 s negative TTL.
+    // Misses live as long as documents: the next publication purges both.
     const [, stored] = cache.put.mock.calls[0] as unknown as [Request, Response]
-    expect(stored.headers.get('Cache-Control')).toBe('public, s-maxage=30')
+    expect(stored.headers.get('Cache-Control')).toBe('public, s-maxage=86400')
   })
 
   it('does not write when the cache lookup fails or times out', async () => {
@@ -653,21 +663,45 @@ describe('plugin state prewarm (regional worker)', () => {
   })
 })
 
+describe('execution data center', () => {
+  it('reads the colo from Cloudflare\'s trace, and is null when it cannot', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('fl=1\nh=cloudflare.com\ncolo=NRT\nloc=JP\n')))
+    expect(await executionColo()).toBe('NRT')
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('fl=1\nloc=JP\n')))
+    expect(await executionColo()).toBeNull()
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('colo=NRT', { status: 503 })))
+    expect(await executionColo()).toBeNull()
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new Error('timed out')
+    }))
+    expect(await executionColo()).toBeNull()
+  })
+})
+
 describe('plugin state prewarm route', () => {
+  // The route's only fetch: Cloudflare's trace, which names the data center it runs in.
+  const trace = vi.fn(async (url: string) => {
+    expect(url).toBe('https://cloudflare.com/cdn-cgi/trace')
+    return new Response('fl=1\nh=cloudflare.com\ncolo=CMH\nloc=US\n')
+  })
+
   async function call(body: unknown, secret?: string, extraEnv: Record<string, unknown> = {}) {
     vi.stubEnv('API_SECRET', 'prewarm-secret')
+    vi.stubGlobal('fetch', trace)
     const app = new Hono()
     app.route('/plugin_state/prewarm', prewarmRoute)
     return app.request('https://plugin.na.capgo.app/plugin_state/prewarm', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', ...(secret ? { apisecret: secret } : {}), 'cf-placement': 'remote-CMH' },
+      headers: { 'content-type': 'application/json', ...(secret ? { apisecret: secret } : {}) },
       body: JSON.stringify(body),
     }, extraEnv)
   }
 
   it('requires the API secret', async () => {
+    trace.mockClear()
     expect((await call({ app_ids: [APP_ID] })).status).toBe(401)
     expect((await call({ app_ids: [APP_ID] }, 'wrong')).status).toBe(401)
+    expect(trace).not.toHaveBeenCalled()
   })
 
   it('rejects an empty, oversized or invalid app list, and a null body', async () => {
@@ -874,10 +908,11 @@ describe('plugin state prewarm route', () => {
     await publishApp(publish)
     const response = await call({ app_ids: [APP_ID, APP_ID, 'com.example.other'] }, 'prewarm-secret', env)
     expect(response.status).toBe(200)
+    // colo is where the call entered Cloudflare (none in tests), ran_in where it ran.
     expect(await response.json()).toEqual({
       status: 'ok',
-      placement: 'remote-CMH',
       colo: null,
+      ran_in: 'CMH',
       results: [
         { app_id: APP_ID, revision: '5', cached: 4 },
         { app_id: 'com.example.other', revision: null, cached: 1, skipped: 'unpublished' },
@@ -917,7 +952,7 @@ describe('plugin state prewarm fan-out (API worker)', () => {
       const appIds = JSON.parse(String(init.body)).app_ids as string[]
       if (url.includes('plugin.jp.'))
         return new Response('{}', { status: 503 })
-      return Response.json({ placement: `remote-${new URL(url).hostname.split('.')[1]}`, results: appIds.map(app_id => ({ app_id, revision: '1', cached: 1 })) })
+      return Response.json({ results: appIds.map(app_id => ({ app_id, revision: '1', cached: 1 })) }, { headers: { 'cf-placement': `remote-${new URL(url).hostname.split('.')[1]}` } })
     })
     vi.stubGlobal('fetch', fetchMock)
     const appIds = Array.from({ length: 25 }, (_, index) => `com.example.app${index}`)
@@ -975,6 +1010,36 @@ describe('plugin state prewarm fan-out (API worker)', () => {
     const results = await prewarmPluginStateRegions(context(), [APP_ID])
     expect(results.find(region => region.region === 'na')?.placement).toBe('remote-CMH')
     expect(results.find(region => region.region === 'jp')?.placement).toBeNull()
+  })
+
+  it('falls back to the data center the regional worker measured when Cloudflare sends no cf-placement', async () => {
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+    vi.stubEnv('API_SECRET', 'prewarm-secret')
+    const answers: Record<string, { body: Record<string, unknown>, header?: string }> = {
+      // Moved from where the call entered (LHR) to Tokyo: pinned.
+      jp: { body: { colo: 'LHR', ran_in: 'NRT' } },
+      // Ran where it entered: not pinned.
+      eu: { body: { colo: 'LHR', ran_in: 'LHR' } },
+      // The trace failed: unknown.
+      hk: { body: { colo: 'LHR', ran_in: null } },
+      // Not a data center code: ignored.
+      me: { body: { colo: 'LHR', ran_in: 'nope' } },
+      // Cloudflare's header wins over the measurement.
+      na: { body: { colo: 'LHR', ran_in: 'LHR' }, header: 'remote-CMH' },
+    }
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const answer = answers[new URL(url).hostname.split('.')[1]!] ?? { body: {} }
+      return Response.json({ ...answer.body, results: [] }, { headers: answer.header ? { 'cf-placement': answer.header } : {} })
+    }))
+    const results = await prewarmPluginStateRegions(context(), [APP_ID])
+    const placement = (name: string) => results.find(region => region.region === name)?.placement
+    expect(placement('jp')).toBe('remote-NRT')
+    expect(isPinnedPlacement(placement('jp')!)).toBe(true)
+    expect(placement('eu')).toBe('local-LHR')
+    expect(placement('hk')).toBeNull()
+    expect(placement('me')).toBeNull()
+    expect(placement('na')).toBe('remote-CMH')
+    expect(measuredPlacement(null, 'NRT')).toBeNull()
   })
 
   it('shares three connections across overlapping prewarm runs of one invocation', async () => {
@@ -1178,5 +1243,168 @@ describe('plugin state prewarm fan-out (API worker)', () => {
     expect(fetchMock).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
     expect(fetchMock).toHaveBeenCalledTimes(PLUGIN_REGIONS.length)
+  })
+})
+
+describe('plugin state prewarm forwarding (purge drain without regions)', () => {
+  const FORWARD_URL = 'https://api.capgo.app/triggers/updates_cache_purge/prewarm'
+
+  function context() {
+    const raw = new Request('https://project.supabase.co/functions/v1/triggers/updates_cache_purge', { method: 'POST' })
+    return { env: {}, req: { url: raw.url, raw, header: () => undefined }, get: () => 'req-forward', set: () => {}, executionCtx: undefined } as any
+  }
+
+  /** The Supabase function: no ENV_NAME, a Cloudflare API URL, the shared API secret. */
+  function supabaseFunctionEnv() {
+    vi.stubEnv('ENV_NAME', '')
+    vi.stubEnv('CLOUDFLARE_FUNCTION_URL', 'https://api.capgo.app/')
+    vi.stubEnv('API_SECRET', 'prewarm-secret')
+    vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
+  }
+
+  it('hands the apps of a runtime without regions to the API worker, once and without redirects', async () => {
+    supabaseFunctionEnv()
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ status: 'ok' }))
+    vi.stubGlobal('fetch', fetchMock)
+    expect(pluginStatePrewarmTargets(context())).toEqual([])
+    expect(pluginStatePrewarmForwardUrl(context())).toBe(FORWARD_URL)
+
+    schedulePluginStatePrewarm(context(), [APP_ID, 'com.example.two', APP_ID], 0)
+    await vi.waitFor(() => expect(log.mock.calls.flat()).toContain('plugin state prewarm forwarded'))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe(FORWARD_URL)
+    expect(new Headers(init.headers).get('apisecret')).toBe('prewarm-secret')
+    expect(init.redirect).toBe('manual')
+    expect(JSON.parse(String(init.body))).toEqual({ app_ids: [APP_ID, 'com.example.two'] })
+  })
+
+  it('logs a refused forward with its status, and does not forward without the API secret', async () => {
+    supabaseFunctionEnv()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 401 }))
+    vi.stubGlobal('fetch', fetchMock)
+    schedulePluginStatePrewarm(context(), [APP_ID], 0)
+    await vi.waitFor(() => expect(error.mock.calls.flat().join(' ')).toContain('plugin state prewarm forward failed'))
+    expect(error.mock.calls.flat()).toContain(401)
+
+    error.mockClear()
+    fetchMock.mockClear()
+    vi.stubEnv('API_SECRET', '')
+    schedulePluginStatePrewarm(context(), [APP_ID], 0)
+    await vi.waitFor(() => expect(error.mock.calls.flat().join(' ')).toContain('API_SECRET is not set'))
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('never forwards from a Cloudflare worker, with explicit targets, from the forwarded route, or without a URL', async () => {
+    supabaseFunctionEnv()
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const fetchMock = vi.fn(async () => Response.json({ status: 'ok' }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    // A Cloudflare worker without regions (preprod API): its ENV_NAME decides.
+    runtime.key = 'workerd'
+    expect(pluginStatePrewarmForwardUrl(context())).toBeNull()
+    schedulePluginStatePrewarm(context(), [APP_ID], 0)
+    runtime.key = null
+
+    // The forwarded route itself.
+    schedulePluginStatePrewarm(context(), [APP_ID], 0, false)
+
+    // Explicitly configured targets, even invalid ones, disable the prewarm.
+    vi.stubEnv('PLUGIN_REGION_TARGETS', 'not json')
+    expect(pluginStatePrewarmForwardUrl(context())).toBeNull()
+    schedulePluginStatePrewarm(context(), [APP_ID], 0)
+    vi.unstubAllEnvs()
+    delete process.env.PLUGIN_REGION_TARGETS
+
+    supabaseFunctionEnv()
+    vi.stubEnv('CLOUDFLARE_FUNCTION_URL', '')
+    expect(pluginStatePrewarmForwardUrl(context())).toBeNull()
+    schedulePluginStatePrewarm(context(), [APP_ID], 0)
+
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('forwards only the plugin_state apps of a purge the Supabase function drained', async () => {
+    supabaseFunctionEnv()
+    vi.stubEnv('CF_CACHE_PURGE_TOKEN', 'token')
+    vi.stubEnv('CF_CACHE_PURGE_ZONE_IDS', 'zone-a')
+    vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    const order: string[] = []
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      if (url === FORWARD_URL) {
+        order.push(`forward:${JSON.parse(String(init.body)).app_ids.join(',')}`)
+        return Response.json({ status: 'ok' })
+      }
+      order.push(url.includes('/plugin_state/prewarm') ? 'regional' : 'purge')
+      return Response.json({ success: true })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const claims: unknown[] = [{
+      status: 'ok',
+      lease_token: 'lease-1',
+      apps: [
+        { app_id: 'com.example.snapshot', scope: 'plugin_state', initial: true },
+        { app_id: 'com.example.db', scope: 'app', initial: true },
+      ],
+      has_more: false,
+    }]
+    const rpc = vi.fn(async (fn: string) => ({ data: fn === 'claim_updates_cache_purge' ? claims.shift() ?? { status: 'empty' } : null, error: null }))
+
+    await drainUpdatesCachePurge(context(), rpc)
+    await vi.waitFor(() => expect(order).toContain('forward:com.example.snapshot'))
+    // Purge first, then one forward; this runtime calls no region itself.
+    expect(order).toEqual(['purge', 'forward:com.example.snapshot'])
+  })
+
+  describe('forwarded prewarm route (API worker)', () => {
+    async function call(body: unknown, secret?: string) {
+      const app = new Hono()
+      app.route('/triggers/updates_cache_purge', purgeTrigger)
+      return app.request(FORWARD_URL, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(secret ? { apisecret: secret } : {}) },
+        body: JSON.stringify(body),
+      })
+    }
+
+    it('prewarms every region of this worker after the purge delay, without forwarding again', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+      vi.stubEnv('API_SECRET', 'prewarm-secret')
+      vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
+      // Set in the shared env file: it must not send the prewarm back out.
+      vi.stubEnv('CLOUDFLARE_FUNCTION_URL', 'https://api.capgo.app')
+      vi.spyOn(console, 'log').mockImplementation(() => undefined)
+      const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ placement: null, results: [] }))
+      vi.stubGlobal('fetch', fetchMock)
+
+      const response = await call({ app_ids: [APP_ID, APP_ID, 'com.example.two'] }, 'prewarm-secret')
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ status: 'ok', apps: 2, regions: PLUGIN_REGIONS.length })
+      await vi.advanceTimersByTimeAsync(999)
+      expect(fetchMock).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(PLUGIN_REGIONS.length))
+      expect(fetchMock.mock.calls.every(([url]) => String(url).endsWith('/plugin_state/prewarm'))).toBe(true)
+      expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init.body)).app_ids)).toEqual(PLUGIN_REGIONS.map(() => [APP_ID, 'com.example.two']))
+    })
+
+    it('requires the API secret and 1 to 100 valid app ids', async () => {
+      vi.stubEnv('API_SECRET', 'prewarm-secret')
+      vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+      vi.spyOn(console, 'log').mockImplementation(() => undefined)
+      const fetchMock = vi.fn()
+      vi.stubGlobal('fetch', fetchMock)
+      expect((await call({ app_ids: [APP_ID] })).status).toBe(400)
+      expect((await call({ app_ids: [APP_ID] }, 'wrong')).status).toBe(400)
+      for (const app_ids of [[], APP_ID, ['not an app id'], Array.from({ length: 101 }, (_, i) => `com.example.app${i}`)])
+        expect((await call({ app_ids }, 'prewarm-secret')).status).toBe(400)
+      expect((await call(null, 'prewarm-secret')).status).toBe(400)
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
   })
 })

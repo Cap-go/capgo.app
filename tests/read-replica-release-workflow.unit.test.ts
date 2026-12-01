@@ -52,20 +52,17 @@ describe('production read-replica release gate', () => {
       expect(workflow).toContain('read_replica_subscription:')
       expect(workflow).toContain('sync-read-replica-schema.ts --refresh-subscription')
       expect(workflow).toContain('sync-read-replica-schema.ts --guard')
-      expect(workflow).toContain(
-        [
-          'read_replica_schema:',
-          '    needs: changes',
-          `    if: ${githubExpression('needs.changes.result == \'success\' && needs.changes.outputs.supabase == \'true\' && needs.changes.outputs.is_alpha != \'true\'')}`,
-        ].join('\n'),
-      )
-      expect(workflow).toContain(
-        'supabase_deploy:\n    needs: [changes, read_replica_schema]',
-      )
-      expect(workflow).toContain(
-        'sync_schema_types:\n    needs: [changes, read_replica_schema, supabase_deploy]',
-      )
-      expect(workflow).toContain('needs.read_replica_schema.result == \'success\'')
+      // Reconciliation runs in supabase_deploy before migrations, so a failed reconcile stops
+      // the migrations and everything that waits on supabase_deploy.
+      expect(workflow).toContain('supabase_deploy:\n    needs: [changes]')
+      const supabaseJob = workflow.slice(workflow.indexOf('\n  supabase_deploy:'), workflow.indexOf('\n  read_replica_subscription:'))
+      const reconcileIndex = supabaseJob.indexOf('sync-read-replica-schema.ts --apply --allow-drop')
+      expect(reconcileIndex).toBeGreaterThan(-1)
+      expect(reconcileIndex).toBeLessThan(supabaseJob.indexOf('push-release-migrations.sh'))
+      expect(supabaseJob.indexOf('push-release-migrations.sh')).toBeLessThan(supabaseJob.indexOf('sync-read-replica-schema.ts --guard'))
+      // The subscription refresh is its own job so a slow initial table copy never holds workers.
+      expect(supabaseJob).not.toContain('sync-read-replica-schema.ts --refresh-subscription')
+      expect(workflow).not.toContain('read_replica_schema')
       expect(workflow).toContain('needs.supabase_deploy.result == \'success\'')
       // The sync script must preflight subscriber compatibility before applying anything.
       // Import-path internals are covered by read-replica-schema-import-sync.unit.test.ts.
@@ -85,9 +82,8 @@ describe('production read-replica release gate', () => {
     async () => {
       const workflow = await readReleaseWorkflow()
 
-      expect(workflow).toMatch(
-        /\n  deploy_webapp:\n    needs: \[changes, build_webapp, supabase_deploy, read_replica_schema, read_replica_subscription\]/,
-      )
+      // deploy_webapp sets up early and waits for both jobs right before publishing.
+      expect(workflow).toMatch(/\n  deploy_webapp:\n(?:    #.*\n)*    needs: \[changes, build_webapp\]\n/)
       for (const job of [
         'deploy_api',
         'deploy_translation_worker',
@@ -95,7 +91,7 @@ describe('production read-replica release gate', () => {
         'deploy_plugin_regions',
       ]) {
         expect(workflow).toMatch(
-          new RegExp(`\\n  ${job}:\\n    needs: \\[changes, supabase_deploy, read_replica_schema\\]`),
+          new RegExp(`\\n  ${job}:\\n    needs: \\[changes, supabase_deploy\\]`),
         )
       }
       // Subscription refresh stays a visible release step but must not gate worker deploys.
@@ -105,16 +101,46 @@ describe('production read-replica release gate', () => {
         workflow.indexOf('\n  build_webapp:'),
       )
       expect(refreshJob).toContain(
-        githubExpression('needs.changes.result == \'success\' && needs.changes.outputs.supabase == \'true\' && needs.changes.outputs.is_alpha != \'true\' && needs.supabase_deploy.result == \'success\' && needs.read_replica_schema.result == \'success\''),
+        githubExpression('needs.changes.result == \'success\' && needs.changes.outputs.supabase == \'true\' && needs.changes.outputs.is_alpha != \'true\''),
       )
       expect(workflow).not.toMatch(
         /deploy_(?:api|files|plugin_regions):\n    needs:.*read_replica_subscription/,
       )
 
+      interface Step { name?: string, run?: string, parallel?: Step[] }
       const parsed = parse(workflow) as {
-        jobs?: Record<string, { if?: unknown, needs?: string[] | string, steps?: Array<{ run?: string }> }>
+        jobs?: Record<string, { if?: unknown, needs?: string[] | string, permissions?: Record<string, string>, steps?: Step[] }>
       }
       const refreshDef = parsed.jobs?.read_replica_subscription
+      const flatSteps = (steps: Step[] = []) => steps.flatMap(step => [step, ...(step.parallel ?? [])])
+      const indexOfRun = (steps: Step[], text: string) => steps.findIndex(step => step.run?.includes(text))
+
+      // The refresh job must not touch the replica before supabase_deploy succeeded.
+      const refreshSteps = flatSteps(refreshDef?.steps)
+      const refreshGate = indexOfRun(refreshSteps, 'wait-for-deploy-jobs.ts')
+      expect(refreshDef?.needs).toEqual(['changes'])
+      expect(refreshDef?.permissions?.actions).toBe('read')
+      expect(refreshSteps[refreshGate]?.run).toContain('--require-success')
+      expect(refreshSteps[refreshGate]?.run).toContain('"Build code and deploy to Supabase"')
+      expect(refreshGate).toBeGreaterThan(-1)
+      expect(refreshGate).toBeLessThan(refreshSteps.findIndex(step => step.name === 'Assert deploy tag is current'))
+      expect(refreshGate).toBeLessThan(indexOfRun(refreshSteps, 'sync-read-replica-schema.ts --refresh-subscription'))
+
+      // deploy_webapp must not publish anything before both jobs ended as success or skipped.
+      const webappDef = parsed.jobs?.deploy_webapp
+      const webappSteps = flatSteps(webappDef?.steps)
+      const webappGate = indexOfRun(webappSteps, 'wait-for-deploy-jobs.ts')
+      expect(webappDef?.permissions?.actions).toBe('read')
+      expect(webappGate).toBeGreaterThan(-1)
+      expect(webappSteps[webappGate]?.run).not.toContain('--require-success')
+      expect(webappSteps[webappGate]?.run).toContain('"Build code and deploy to Supabase"')
+      expect(webappSteps[webappGate]?.run).toContain('"Refresh production read-replica subscription"')
+      for (const publish of ['deploy:cloudflare:console', 'bundle upload'])
+        expect(webappGate, `${publish} must run after the gate`).toBeLessThan(indexOfRun(webappSteps, publish))
+      expect(webappGate).toBeLessThan(webappSteps.findIndex(step => step.name === 'Create GitHub release'))
+      // The gate polls jobs by name, so those names must exist.
+      expect(workflow).toContain('    name: Build code and deploy to Supabase\n')
+      expect(workflow).toContain('    name: Refresh production read-replica subscription\n')
       expect(refreshDef, 'read_replica_subscription must exist in build_and_deploy.yml').toBeDefined()
       expect(refreshDef?.if, 'read_replica_subscription must keep a job-level if').toBeDefined()
       expect(refreshDef?.if, 'read_replica_subscription must not be disabled with if: false').not.toBe(false)
@@ -122,12 +148,13 @@ describe('production read-replica release gate', () => {
         refreshDef?.steps?.some(step => step.run?.includes('resolve-deploy-tag.ts --assert-current')),
         'read_replica_subscription must run an executable assert-current step',
       ).toBe(true)
+      expect(refreshDef?.steps?.some(step => step.run?.includes('sync-read-replica-schema.ts --refresh-subscription'))).toBe(true)
       const workerJobs = ['deploy_api', 'deploy_files', 'deploy_plugin_regions', 'deploy_translation_worker'] as const
       const expectedIf: Record<typeof workerJobs[number], string> = {
-        deploy_api: githubExpression('always() && needs.changes.result == \'success\' && needs.changes.outputs.api == \'true\' && (needs.supabase_deploy.result == \'success\' || needs.supabase_deploy.result == \'skipped\') && (needs.read_replica_schema.result == \'success\' || needs.read_replica_schema.result == \'skipped\')'),
-        deploy_translation_worker: githubExpression('always() && needs.changes.result == \'success\' && needs.changes.outputs.translation == \'true\' && (needs.supabase_deploy.result == \'success\' || (needs.supabase_deploy.result == \'skipped\' && needs.changes.outputs.supabase != \'true\')) && (needs.read_replica_schema.result == \'success\' || needs.read_replica_schema.result == \'skipped\')'),
-        deploy_files: githubExpression('always() && needs.changes.result == \'success\' && needs.changes.outputs.files == \'true\' && (needs.supabase_deploy.result == \'success\' || needs.supabase_deploy.result == \'skipped\') && (needs.read_replica_schema.result == \'success\' || needs.read_replica_schema.result == \'skipped\')'),
-        deploy_plugin_regions: githubExpression('always() && needs.changes.result == \'success\' && needs.changes.outputs.plugins == \'true\' && (needs.supabase_deploy.result == \'success\' || needs.supabase_deploy.result == \'skipped\') && (needs.read_replica_schema.result == \'success\' || needs.read_replica_schema.result == \'skipped\')'),
+        deploy_api: githubExpression('always() && needs.changes.result == \'success\' && needs.changes.outputs.api == \'true\' && (needs.supabase_deploy.result == \'success\' || needs.supabase_deploy.result == \'skipped\')'),
+        deploy_translation_worker: githubExpression('always() && needs.changes.result == \'success\' && needs.changes.outputs.translation == \'true\' && (needs.supabase_deploy.result == \'success\' || (needs.supabase_deploy.result == \'skipped\' && needs.changes.outputs.supabase != \'true\'))'),
+        deploy_files: githubExpression('always() && needs.changes.result == \'success\' && needs.changes.outputs.files == \'true\' && (needs.supabase_deploy.result == \'success\' || needs.supabase_deploy.result == \'skipped\')'),
+        deploy_plugin_regions: githubExpression('always() && needs.changes.result == \'success\' && needs.changes.outputs.plugins == \'true\' && (needs.supabase_deploy.result == \'success\' || needs.supabase_deploy.result == \'skipped\')'),
       }
       for (const job of workerJobs) {
         const jobDef = parsed.jobs?.[job]
@@ -156,4 +183,26 @@ describe('production read-replica release gate', () => {
     },
     30_000,
   )
+})
+
+describe('deploy gate time budgets', () => {
+  it('caps only queued time in the gates and runs both jobs at the 360-minute maximum (accepted limit)', async () => {
+    const workflow = parse(await readFile(new URL('../.github/workflows/build_and_deploy.yml', import.meta.url), 'utf8')) as {
+      jobs: Record<string, { 'timeout-minutes': number, 'steps': Array<{ run?: string }> }>
+    }
+    const { supabase_deploy: supabase, read_replica_subscription: refresh, deploy_webapp: web } = workflow.jobs
+    const waitMinutes = (job: typeof web) => Number(/wait-for-deploy-jobs\.ts .*--timeout-minutes (\d+)/.exec(job.steps.map(step => step.run ?? '').join('\n'))?.[1])
+    // Queueing is unbounded, so no budget can be tuned to it. The gate's cap counts only time an
+    // awaited job spends unstarted (a running one ends on its own timeout), and the jobs run at
+    // GitHub's maximum. Accepted limit: setup, queueing, the backend's runtime and the work after
+    // the gate all share those 360 minutes. These checks only keep the cap itself from using the
+    // former 40 (refresh) and 30 (publishing) minutes; they cannot reserve that time.
+    for (const [job, after] of [[refresh, 40], [web, 30]] as const) {
+      expect(job['timeout-minutes']).toBe(360)
+      expect(waitMinutes(job) + after).toBeLessThanOrEqual(job['timeout-minutes'])
+    }
+    // The queued-time cap is generous next to the Supabase job's own 60-minute limit.
+    expect(waitMinutes(refresh)).toBeGreaterThanOrEqual(4 * supabase['timeout-minutes'])
+    expect(waitMinutes(web)).toBeGreaterThan(waitMinutes(refresh))
+  })
 })

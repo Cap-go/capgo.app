@@ -73,6 +73,12 @@ export interface VisualDiffRoute {
   beforeNavigate?: (page: Page) => Promise<void>
   /** Optional deterministic UI setup before the screenshot is captured. */
   prepare?: (page: Page) => Promise<void>
+  /**
+   * Other pages the capture can end on through in-app navigation (router.replace in a
+   * component), which scripts/visual-diff-plan.ts cannot see. The report job fails when a capture
+   * ends on a page that is neither declared here nor reached through `path` or a goto call.
+   */
+  rendersPaths?: string[]
 }
 
 async function prepareOrgWebhooksMcpScreenshot(
@@ -404,6 +410,43 @@ async function prepareServingRegions(page: Page, width: number) {
   await target.evaluate(element => element.scrollIntoView({ block: 'center' }))
 }
 
+// Builds page with one succeeded iOS build (saved .ipa), one running and one failed build.
+const BUILD_FIXTURES = [
+  { id: '7c0d1b1e-0000-4000-8000-000000000003', app_id: 'com.demo.app', platform: 'android', build_mode: 'release', status: 'running', builder_job_id: 'job_running', last_error: null, created_at: '2026-11-17T09:40:00Z', updated_at: '2026-11-17T09:41:00Z', started_at: '2026-11-17T09:40:30Z', completed_at: null },
+  { id: '7c0d1b1e-0000-4000-8000-000000000002', app_id: 'com.demo.app', platform: 'ios', build_mode: 'release', status: 'succeeded', builder_job_id: 'job_succeeded', last_error: null, created_at: '2026-11-17T09:00:00Z', updated_at: '2026-11-17T09:07:12Z', started_at: '2026-11-17T09:00:20Z', completed_at: '2026-11-17T09:07:12Z' },
+  { id: '7c0d1b1e-0000-4000-8000-000000000001', app_id: 'com.demo.app', platform: 'android', build_mode: 'debug', status: 'failed', builder_job_id: 'job_failed', last_error: 'Gradle task assembleRelease failed: missing keystore password', created_at: '2026-11-16T15:00:00Z', updated_at: '2026-11-16T15:04:00Z', started_at: '2026-11-16T15:00:20Z', completed_at: '2026-11-16T15:04:00Z' },
+]
+
+async function prepareBuildsWithResults(page: Page, open: 'table' | 'detail' | 'next-steps', width = 1440) {
+  await page.setViewportSize({ width, height: width < 500 ? 844 : 1000 })
+  await routeConsoleQuery(page, 'build_requests', async (route, query) => {
+    const byId = query.operations.find(op => op.method === 'eq' && op.args[0] === 'id')
+    if (byId)
+      return route.fulfill(consoleQueryJson(BUILD_FIXTURES.find(build => build.id === byId.args[1]) ?? null))
+    return route.fulfill(consoleQueryJson(BUILD_FIXTURES, BUILD_FIXTURES.length))
+  })
+  await routeConsoleQuery(page, 'build_logs', route => route.fulfill(consoleQueryJson([{ build_id: 'job_succeeded', build_time_unit: 432 }, { build_id: 'job_failed', build_time_unit: 220 }])))
+  await page.route('**/app/com.demo.app/onboarding/builder', route => route.fulfill({ json: { canEnable: true } }))
+  await page.route('**/private/simulator/outputs**', route => route.fulfill({ json: { outputs: { job_succeeded: { url: 'https://example.com/app.ipa', kind: 'ios_ipa', expires_at: '2999-01-01T00:00:00Z' } } } }))
+  await page.route('**/private/simulator/?app_id=**', route => route.fulfill({ json: { data: [], idle_minutes: 5, max_minutes: 40, configured: true } }))
+  await page.route('**/build/logs_token/**', route => route.fulfill({ status: 404, json: { error: 'not_found' } }))
+  await page.reload()
+  await dismissRemindMeLater(page)
+  const succeededRow = page.locator('tr', { hasText: 'succeeded' }).first()
+  await succeededRow.waitFor({ state: 'visible', timeout: 120_000 })
+  if (open === 'detail') {
+    await succeededRow.locator('td').first().click()
+    if (process.env.VISUAL_DIFF_PHASE === 'after')
+      await page.locator('[data-test="build-live-success"]').waitFor({ state: 'visible' })
+    await page.waitForTimeout(500)
+    return
+  }
+  const target = open === 'next-steps' && process.env.VISUAL_DIFF_PHASE === 'after'
+    ? page.locator('[data-test="build-next-steps"]')
+    : succeededRow
+  await target.scrollIntoViewIfNeeded()
+}
+
 async function mockAvailableServingRegions(page: Page) {
   await page.route('**/serving_policy/**', route => route.fulfill({
     json: {
@@ -417,6 +460,61 @@ async function mockAvailableServingRegions(page: Page) {
 export const visualDiffRoutes: VisualDiffRoute[] = [
   { slug: 'serving-regions-desktop', path: '/app/com.demo.app/settings', auth: true, beforeNavigate: mockAvailableServingRegions, prepare: page => prepareServingRegions(page, 1280) },
   { slug: 'serving-regions-mobile', path: '/app/com.demo.app/settings', auth: true, beforeNavigate: mockAvailableServingRegions, prepare: page => prepareServingRegions(page, 390) },
+  { slug: 'builds-table', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'table') },
+  { slug: 'builds-detail', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'detail') },
+  { slug: 'builds-next-steps', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'next-steps') },
+  { slug: 'builds-table-mobile', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'table', 390) },
+  { slug: 'builds-detail-mobile', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'detail', 390) },
+  { slug: 'builds-next-steps-mobile', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'next-steps', 390) },
+  {
+    // A saved iOS build opened in the simulator: the page stays on the build history.
+    slug: 'builds-open-saved-simulator',
+    path: '/app/com.demo.app/builds',
+    auth: true,
+    prepare: async (page) => {
+      // Fixed times keep the captured dates identical between runs; expiries stay far in the future.
+      const now = Date.parse('2026-11-24T12:00:00.000Z')
+      const iso = (offsetMs: number) => new Date(now + offsetMs).toISOString()
+      const future = '2099-01-01T00:00:00.000Z'
+      const build = {
+        id: '00000000-0000-4000-8000-000000004221', ai_analyzed: false, app_id: 'com.demo.app', build_config: null, build_mode: 'release',
+        builder_job_id: 'job-visual-ios', completed_at: iso(-50 * 60_000), created_at: iso(-60 * 60_000), ios_dependency_manager: null,
+        last_error: null, owner_org: '046a36ac-e03c-4590-9257-bd6c9dba9ee8', platform: 'ios', queue_priority: null,
+        requested_by: '6aa76066-55ef-4238-ade6-0b32334a4097', runner_wait_seconds: 12, started_at: iso(-59 * 60_000), status: 'succeeded',
+        updated_at: iso(-50 * 60_000), upload_expires_at: future, upload_path: 'visual.zip', upload_session_key: 'visual',
+        upload_url: 'https://builder.example.com/upload/visual', uses_stored_credentials: true, xcode_version: null,
+      }
+      let started = false
+      await routeConsoleQuery(page, 'build_requests', (route, query) => route.fulfill(consoleQueryJson(consoleQueryRows(query, [build]), 1)))
+      await page.route('**/private/simulator/outputs**', route => route.fulfill({ json: { outputs: {
+        'job-visual-ios': { url: 'https://builder.example.com/output/app.ipa', kind: 'ios_ipa', expires_at: future },
+      } } }))
+      await page.route('**/private/simulator/**', async (route) => {
+        const request = route.request()
+        if (request.url().includes('/outputs'))
+          return route.fallback()
+        if (request.method() === 'POST') {
+          started = true
+          return route.fulfill({ json: { data: { id: 'sim-visual', url: 'https://ios-emulator.capgo.app/s/sim-visual/', install_error: null } } })
+        }
+        if (request.url().includes('/sim-visual'))
+          return route.fulfill({ json: { data: { status: 'in-progress' } } })
+        return route.fulfill({ json: { data: started ? [{ id: 'sim-visual', platform: 'ios', status: 'in-progress', started_at: iso(0), build_time_seconds: null, billable_seconds: null }] : [], idle_minutes: 5, max_minutes: 40 } })
+      })
+      await page.reload()
+      const open = page.getByRole('button', { name: 'Open in simulator' }).first()
+      await open.waitFor({ state: 'visible' })
+      // The base opened a blank tab; close it so only the build history is captured.
+      page.context().on('page', popup => void popup.close().catch(() => {}))
+      await open.click()
+      const link = page.getByRole('link', { name: 'Open simulator' }).first()
+      if (process.env.VISUAL_DIFF_PHASE === 'after')
+        await link.waitFor({ state: 'visible' })
+      else
+        await link.waitFor({ state: 'visible' }).catch(() => {})
+      await page.waitForTimeout(800)
+    },
+  },
   {
     slug: 'builds-empty',
     path: '/app/com.demo.app/builds',
@@ -554,12 +652,16 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
   {
     slug: 'onboarding-profile-goal',
     path: '/onboarding/app',
+    // AppOnboardingFlow redirects a profile without a name to the name step.
+    rendersPaths: ['/onboarding/name'],
     auth: true,
     prepare: page => prepareProfileGoalScreenshot(page),
   },
   {
     slug: 'onboarding-profile-goal-mobile',
     path: '/onboarding/app',
+    // AppOnboardingFlow redirects a profile without a name to the name step.
+    rendersPaths: ['/onboarding/name'],
     auth: true,
     prepare: async (page) => {
       await page.setViewportSize({ width: 390, height: 844 })
@@ -569,12 +671,16 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
   {
     slug: 'onboarding-profile-resume',
     path: '/onboarding/app',
+    // AppOnboardingFlow redirects a profile without a name to the name step.
+    rendersPaths: ['/onboarding/name'],
     auth: true,
     prepare: prepareProfileResumeScreenshot,
   },
   {
     slug: 'onboarding-profile-resume-mobile',
     path: '/onboarding/app',
+    // AppOnboardingFlow redirects a profile without a name to the name step.
+    rendersPaths: ['/onboarding/name'],
     auth: true,
     prepare: async (page) => {
       await page.setViewportSize({ width: 390, height: 844 })
@@ -841,7 +947,7 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
         trialPlan: null,
       } }))
       await page.route('**/private/stripe_billing/cancel-offer', route => route.fulfill({ json: {
-        offer: { id: '00000000-0000-4000-8000-000000000001', percentOff: 50, durationMonths: 3, monthlyAmount: 2900, discountedAmount: 1450, currency: 'usd' },
+        offer: { id: '00000000-0000-4000-8000-000000000001', type: 'discount', percentOff: 50, durationMonths: 3, monthlyAmount: 2900, discountedAmount: 1450, currency: 'usd' },
       } }))
       await page.goto('/settings/organization/billing')
       await page.locator('[data-test="billing-cancel"]').click()
@@ -870,11 +976,82 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
         trialPlan: null,
       } }))
       await page.route('**/private/stripe_billing/cancel-offer', route => route.fulfill({ json: {
-        offer: { id: '00000000-0000-4000-8000-000000000001', percentOff: 50, durationMonths: 3, monthlyAmount: 2900, discountedAmount: 1450, currency: 'usd' },
+        offer: { id: '00000000-0000-4000-8000-000000000001', type: 'discount', percentOff: 50, durationMonths: 3, monthlyAmount: 2900, discountedAmount: 1450, currency: 'usd' },
       } }))
       await page.goto('/settings/organization/billing')
       await page.locator('[data-test="billing-cancel"]').click()
       await page.locator('[data-test="cancel-reason-too_expensive"]').click()
+      await page.locator('[data-test="cancel-plan-confirm"]').click()
+      await page.locator('[data-test="cancel-loss-reminder"]')
+        .or(page.locator('[data-test="cancel-save-offer"]'))
+        .first()
+        .waitFor()
+      if (await page.locator('[data-test="cancel-loss-reminder"]').isVisible())
+        await page.locator('[data-test="cancel-loss-continue"]').click()
+      await page.locator('[data-test="cancel-save-offer"]').waitFor()
+    },
+  },
+  {
+    slug: 'org-billing-cancel-credits',
+    path: '/settings/organization/billing',
+    auth: true,
+    prepare: async (page) => {
+      await page.route('**/private/sso/check-enforcement', route => route.fulfill({ json: { allowed: true } }))
+      await page.route('**/private/stripe_past_due', route => route.fulfill({ json: { past_due: false, invoice: null } }))
+      await page.route('**/private/stripe_billing/overview', route => route.fulfill({ json: {
+        publishableKey: '',
+        card: { id: 'pm_visual', brand: 'visa', last4: '4242', expMonth: 4, expYear: 2030 },
+        backupCard: null,
+        subscription: { status: 'active', cancelAtPeriodEnd: false, cancelAt: null, currentPeriodEnd: new Date(Date.now() + 18 * 86400000).toISOString() },
+        invoices: [],
+        openInvoice: null,
+        trialPlan: null,
+      } }))
+      // A customer who barely uses the plan: before this change they got the same
+      // discount as everyone, now they are offered credits instead of the plan.
+      await page.route('**/private/stripe_billing/cancel-offer', route => route.fulfill({ json: {
+        offer: process.env.VISUAL_DIFF_PHASE === 'before'
+          ? { id: '00000000-0000-4000-8000-000000000001', percentOff: 50, durationMonths: 3, monthlyAmount: 2900, discountedAmount: 1450, currency: 'usd' }
+          : { id: '00000000-0000-4000-8000-000000000002', type: 'credits', credits: 29, monthlyAmount: 2900, currency: 'usd' },
+      } }))
+      await page.goto('/settings/organization/billing')
+      await page.locator('[data-test="billing-cancel"]').click()
+      await page.locator('[data-test="cancel-reason-unused"]').click()
+      await page.locator('[data-test="cancel-plan-confirm"]').click()
+      await page.locator('[data-test="cancel-loss-reminder"]')
+        .or(page.locator('[data-test="cancel-save-offer"]'))
+        .first()
+        .waitFor()
+      if (await page.locator('[data-test="cancel-loss-reminder"]').isVisible())
+        await page.locator('[data-test="cancel-loss-continue"]').click()
+      await page.locator('[data-test="cancel-save-offer"]').waitFor()
+    },
+  },
+  {
+    slug: 'org-billing-cancel-founder',
+    path: '/settings/organization/billing',
+    auth: true,
+    prepare: async (page) => {
+      await page.route('**/private/sso/check-enforcement', route => route.fulfill({ json: { allowed: true } }))
+      await page.route('**/private/stripe_past_due', route => route.fulfill({ json: { past_due: false, invoice: null } }))
+      await page.route('**/private/stripe_billing/overview', route => route.fulfill({ json: {
+        publishableKey: '',
+        card: { id: 'pm_visual', brand: 'visa', last4: '4242', expMonth: 4, expYear: 2030 },
+        backupCard: null,
+        subscription: { status: 'active', cancelAtPeriodEnd: false, cancelAt: null, currentPeriodEnd: new Date(Date.now() + 18 * 86400000).toISOString() },
+        invoices: [],
+        openInvoice: null,
+        trialPlan: null,
+      } }))
+      // A customer missing a feature: the discount stays, and a call with the founder is offered next to it.
+      await page.route('**/private/stripe_billing/cancel-offer', route => route.fulfill({ json: {
+        offer: { id: '00000000-0000-4000-8000-000000000003', type: 'discount', percentOff: 50, durationMonths: 3, monthlyAmount: 2900, discountedAmount: 1450, currency: 'usd' },
+        founderCall: true,
+        attemptId: '00000000-0000-4000-8000-000000000004',
+      } }))
+      await page.goto('/settings/organization/billing')
+      await page.locator('[data-test="billing-cancel"]').click()
+      await page.locator('[data-test="cancel-reason-missing_features"]').click()
       await page.locator('[data-test="cancel-plan-confirm"]').click()
       await page.locator('[data-test="cancel-loss-reminder"]')
         .or(page.locator('[data-test="cancel-save-offer"]'))
@@ -906,6 +1083,8 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
   {
     slug: 'security-updates-observe-desktop',
     path: '/app/com.demo.app/observe/errors',
+    // The security updates tab is its own route.
+    rendersPaths: ['/app/com.demo.app/observe/security'],
     auth: true,
     prepare: async (page) => {
       await prepareSecurityUpdatesObserveTab(page, { width: 1440, height: 900 })
@@ -928,6 +1107,8 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
   {
     slug: 'security-updates-observe-mobile',
     path: '/app/com.demo.app/observe/errors',
+    // The security updates tab is its own route.
+    rendersPaths: ['/app/com.demo.app/observe/security'],
     auth: true,
     prepare: async (page) => {
       await prepareSecurityUpdatesObserveTab(page, { width: 390, height: 844 })
@@ -1037,7 +1218,8 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
       await page.getByRole('heading', { name: /Start guided setup|Finish setup in your app/ }).waitFor()
     },
   },
-  { slug: 'app-getting-started', path: '/app/com.demo.app/getting-started', auth: true },
+  // With the seeded demo data, this capture ends on the app overview (seen by the final-page check).
+  { slug: 'app-getting-started', path: '/app/com.demo.app/getting-started', rendersPaths: ['/app/com.demo.app'], auth: true },
   {
     slug: 'app-settings',
     path: '/app/com.demo.app/settings',

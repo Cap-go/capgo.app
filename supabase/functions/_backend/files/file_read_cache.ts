@@ -1,12 +1,14 @@
 import type { Context } from 'hono'
 import { getRuntimeKey } from 'hono/adapter'
 import { quickError } from '../plugin_runtime/utils/hono.ts'
-import { requestServingPolicy } from '../plugin_runtime/utils/servingPolicy.ts'
+import { requestServingPolicy } from '../plugin_runtime/utils/servingPolicyAdmission.ts'
 import { servingRegionReaderEpoch } from '../plugin_runtime/utils/servingRegionRollout.js'
 import { closeClient, getDatabaseURL, getPgClient } from '../plugin_runtime/utils/pg.ts'
 import { cloudlog } from '../utils/logging.ts'
 
-export const FILE_READ_TRACKING_QUERY_PARAMS = ['device_id'] as const
+// The serving grant (servingGrant.ts SERVING_GRANT_QUERY_PARAM) is verified at
+// ingress and must not split the byte caches.
+export const FILE_READ_TRACKING_QUERY_PARAMS = ['device_id', 'sg'] as const
 export const DELETED_FILE_CACHE_HEADER = 'x-capgo-file-deleted'
 const DELETED_FILE_MARKER_ORIGIN = 'https://capgo-files-cache.internal'
 const FILE_READ_CACHE_NAME = 'capgo-file-read-cache'

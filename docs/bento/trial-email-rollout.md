@@ -86,9 +86,9 @@ the Liquid tests.
 
 | Template | Desktop | Mobile |
 | --- | --- | --- |
-| Post-trial value | [Before/after](../screenshots/bento-lifecycle/110589-desktop.png) | [Before/after](../screenshots/bento-lifecycle/110589-mobile.png) |
-| Bundle uploaded | [Before/after](../screenshots/bento-lifecycle/85770-desktop.png) | [Before/after](../screenshots/bento-lifecycle/85770-mobile.png) |
-| Onboarding help | [Before/after](../screenshots/bento-lifecycle/43121-desktop.png) | [Before/after](../screenshots/bento-lifecycle/43121-mobile.png) |
+| Post-trial value | [Before/after](https://raw.githubusercontent.com/Cap-go/pr-screenshots/5f7b16cbb01f7a8087ba14cbebb98474c2003444/capgo.app/4225/bento-lifecycle/110589-desktop.png) | [Before/after](https://raw.githubusercontent.com/Cap-go/pr-screenshots/5f7b16cbb01f7a8087ba14cbebb98474c2003444/capgo.app/4225/bento-lifecycle/110589-mobile.png) |
+| Bundle uploaded | [Before/after](https://raw.githubusercontent.com/Cap-go/pr-screenshots/5f7b16cbb01f7a8087ba14cbebb98474c2003444/capgo.app/4225/bento-lifecycle/85770-desktop.png) | [Before/after](https://raw.githubusercontent.com/Cap-go/pr-screenshots/5f7b16cbb01f7a8087ba14cbebb98474c2003444/capgo.app/4225/bento-lifecycle/85770-mobile.png) |
+| Onboarding help | [Before/after](https://raw.githubusercontent.com/Cap-go/pr-screenshots/5f7b16cbb01f7a8087ba14cbebb98474c2003444/capgo.app/4225/bento-lifecycle/43121-desktop.png) | [Before/after](https://raw.githubusercontent.com/Cap-go/pr-screenshots/5f7b16cbb01f7a8087ba14cbebb98474c2003444/capgo.app/4225/bento-lifecycle/43121-mobile.png) |
 
 ## Verification
 

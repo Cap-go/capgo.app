@@ -9,6 +9,7 @@
 
 ## Screenshots
 
+<!-- Upload images or videos with `bun scripts/upload-pr-screenshots.ts <pr-number> <file>` and paste the printed https://raw.githubusercontent.com/Cap-go/pr-screenshots/<commit-sha>/capgo.app/<pr-number>/<file> links. Do not commit them to this repository. -->
 <!-- Include screenshots/videos (if any) of how the PR works -->
 <!-- Please include this if CLI/frontend behaviour has changed, can be skipped for backend changes -->
 <!-- Required when Vue, CSS, email HTML, or native layout files change. The review fails with "missing screenshot for review" if this section has no image or video. -->

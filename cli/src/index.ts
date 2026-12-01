@@ -35,6 +35,7 @@ import { createAppleKeyCommand } from './build/onboarding/asc-key/command'
 import { onboardingBuilderCommand } from './build/onboarding/command'
 import { prescanCommand } from './build/prescan/command'
 import { requestBuildCommand } from './build/request'
+import { listBuildVariantsCommand } from './build/variants'
 import { zipBuildCommand } from './build/zip-command'
 import { cleanupBundle } from './bundle/cleanup'
 import { checkCompatibility } from './bundle/compatibility'
@@ -222,6 +223,8 @@ This command helps diagnose issues with your setup.
 For local iOS projects on macOS, doctor also checks whether the selected Xcode uses Device Hub and whether the native-run resolved by your app's @capacitor/cli supports it. An incompatible version fails diagnostics with manual launch instructions. Installing a separate top-level native-run does not necessarily update the copy used by Capacitor.
 Xcode 27 removed Simulator.app. As of October 29, 2026, the Device Hub fix is merged but unreleased, and the latest published native-run is 2.0.3. There is no released minimum Capacitor version for this fix yet, including with Capacitor CLI 8.6.0. See the upstream issue and temporary package-manager patch: https://github.com/ionic-team/capacitor/issues/8620
 Until the fixed dependency is available, use npx cap open ios, select the simulator in Xcode, and choose Product > Run. You can also use a physical device or select an older installed Xcode that includes Simulator.app. After the fix ships, update the dependency used by @capacitor/cli and your lockfile, then run doctor again. Keep the Capacitor packages on the same major version; a major upgrade is not required just to change simulator launching.
+
+Doctor also reports whether the iOS project has a Podfile, a Swift Package Manager package, or both. CocoaPods trunk is read-only from December 2, 2026, so pods resolved from public trunk no longer receive new versions (including security fixes); pods loaded from node_modules or private spec repos are not affected. Doctor warns projects with a Podfile to migrate to Swift Package Manager: https://capgo.app/blog/how-to-migrate-your-capacitor-app-to-spm/
 
 Example: npx @capgo/cli@latest doctor`)
   .option('--package-json <packageJson>', optionDescriptions.packageJson)
@@ -592,7 +595,7 @@ app
   .alias('warm')
   .description(`🔥 Load your app's live update state into every Capgo plugin region now.
 
-Each region keeps a cache of your app's channels and bundles; until it fills, the first device requests after a change are slower. Uploads and channel changes already prewarm automatically; use this to warm regions on demand, for example right before a release reaches users. Requires the app.upload_bundle permission for the app.
+Each region keeps a cache of your app's channels and bundles; until it fills, the first device requests after a change are slower. Uploads and channel changes already prewarm automatically; use this to warm regions on demand, for example right before a release reaches users. Pass the app id to run it outside a Capacitor project, for example from CI. Requires the app.upload_bundle permission for the app.
 
 Example: npx @capgo/cli@latest app prewarm com.example.app`)
   .action(prewarmApp)
@@ -1348,6 +1351,25 @@ Examples:
   .option('--path <path>', 'Path to the JSON record written by --output-record (required)')
   .option('--field <field>', 'Print a single field (one of: jobId, appId, platform, buildMode, status, outputUrl, symbolsUrl, qrCodeAscii, qrCodePngPath, finishedAt, schemaVersion)')
   .option('--qr', 'Print the rendered ASCII QR code (shortcut for --field qrCodeAscii)')
+
+build
+  .command('variants')
+  .summary('List the macOS / Xcode variants iOS builds can use')
+  .description(`List the macOS / Xcode variants iOS cloud builds can be pinned to.
+
+The list comes live from the Capgo build machines, so it always shows what is
+available right now. Pin a build to one with \`build request --xcode-version <version>\`.
+In an interactive terminal, \`build request\` offers the same list when no Xcode
+version is set.
+
+Examples:
+  npx @capgo/cli@latest build variants
+  npx @capgo/cli@latest build variants --json`)
+  .action(listBuildVariantsCommand)
+  .option('--platform <platform>', 'Platform to list variants for: ios or android (default: ios)')
+  .option('--json', 'Print the variants as JSON')
+  .option('-a, --apikey <apikey>', optionDescriptions.apikey)
+  .option('--api-host <apiHost>', optionDescriptions.apiHost)
 
 const buildCredentials = build
   .command('credentials')
