@@ -167,12 +167,13 @@ export function getRegionalPlanPriceId(regionalPriceIds: unknown, tier: PriceTie
   return typeof priceId === 'string' && priceId.trim() ? priceId.trim() : null
 }
 
-// What a replaced Stripe price still bills each interval, in USD (plans.replaced_price_amounts, in cents):
-// a subscription on it is valued at that amount, not at the plan's current price. Null for any other price.
-export function getReplacedPriceAmount(replacedPriceAmounts: unknown, priceId: string): number | null {
-  if (!replacedPriceAmounts || typeof replacedPriceAmounts !== 'object' || Array.isArray(replacedPriceAmounts))
+// What a Stripe price bills each interval, in USD, from plans.price_amounts (cents): regional prices are rounded
+// per tier and replaced prices keep their old amount, so neither is the plan price times its tier share.
+// Null for a price not listed there.
+export function getPriceAmount(priceAmounts: unknown, priceId: string): number | null {
+  if (!priceAmounts || typeof priceAmounts !== 'object' || Array.isArray(priceAmounts))
     return null
-  const cents = (replacedPriceAmounts as Record<string, unknown>)[priceId]
+  const cents = (priceAmounts as Record<string, unknown>)[priceId]
   return typeof cents === 'number' && Number.isFinite(cents) && cents >= 0 ? cents / 100 : null
 }
 

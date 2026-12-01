@@ -2429,6 +2429,7 @@ export type Database = {
           name: string
           native_build_concurrency: number
           observe_events: number
+          price_amounts: Json
           price_m: number
           price_m_id: string
           price_y: number
@@ -2436,7 +2437,6 @@ export type Database = {
           price_y_id_us: string | null
           price_m_id_us: string | null
           regional_price_ids: Json
-          replaced_price_amounts: Json
           storage: number
           stripe_id: string
           stripe_id_us: string | null
@@ -2457,6 +2457,7 @@ export type Database = {
           name?: string
           native_build_concurrency?: number
           observe_events?: number
+          price_amounts?: Json
           price_m?: number
           price_m_id: string
           price_y?: number
@@ -2464,7 +2465,6 @@ export type Database = {
           price_y_id_us?: string | null
           price_m_id_us?: string | null
           regional_price_ids?: Json
-          replaced_price_amounts?: Json
           storage: number
           stripe_id?: string
           stripe_id_us?: string | null
@@ -2485,6 +2485,7 @@ export type Database = {
           name?: string
           native_build_concurrency?: number
           observe_events?: number
+          price_amounts?: Json
           price_m?: number
           price_m_id?: string
           price_y?: number
@@ -2492,7 +2493,6 @@ export type Database = {
           price_y_id_us?: string | null
           price_m_id_us?: string | null
           regional_price_ids?: Json
-          replaced_price_amounts?: Json
           storage?: number
           stripe_id?: string
           stripe_id_us?: string | null

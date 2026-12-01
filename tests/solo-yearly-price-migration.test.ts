@@ -58,7 +58,7 @@ interface PlanRow {
   alt_price_m_ids: string[]
   alt_price_y_ids: string[]
   regional_price_ids: Record<string, TierIds>
-  replaced_price_amounts: Record<string, number>
+  price_amounts: Record<string, number>
   name: string
 }
 
@@ -69,7 +69,7 @@ describe('Solo yearly 2-months-free migration', () => {
   const planRow = async (stripeId: string) => {
     const result = await client.query<PlanRow>(`
       SELECT price_m::float8 AS price_m, price_y::float8 AS price_y, price_m_id, price_y_id, price_m_id_us, price_y_id_us, stripe_id, stripe_id_us,
-        alt_price_m_ids, alt_price_y_ids, regional_price_ids, replaced_price_amounts, name
+        alt_price_m_ids, alt_price_y_ids, regional_price_ids, price_amounts, name
       FROM public.plans WHERE stripe_id = $1
     `, [stripeId])
     expect(result.rowCount).toBe(1)
@@ -150,13 +150,23 @@ describe('Solo yearly 2-months-free migration', () => {
     expect(plan.alt_price_m_ids).toEqual(expect.arrayContaining(['price_legacy_solo_m']))
     // Every replaced yearly price records the USD amount it still bills (cents per year).
     const oldYearlyCents: Record<string, number> = { p85: 12000, p70: 10000, p60: 8800, p50: 7300 }
-    expect(plan.replaced_price_amounts[OLD.price_y_id]).toBe(14600)
-    expect(plan.replaced_price_amounts[OLD.price_y_id_us]).toBe(14600)
+    expect(plan.price_amounts[OLD.price_y_id]).toBe(14600)
+    expect(plan.price_amounts[OLD.price_y_id_us]).toBe(14600)
     for (const tier of REGIONAL_TIERS) {
-      expect(plan.replaced_price_amounts[OLD_REGIONAL[tier].price_y_id]).toBe(oldYearlyCents[tier])
-      expect(plan.replaced_price_amounts[OLD_REGIONAL[tier].price_y_id_us]).toBe(oldYearlyCents[tier])
+      expect(plan.price_amounts[OLD_REGIONAL[tier].price_y_id]).toBe(oldYearlyCents[tier])
+      expect(plan.price_amounts[OLD_REGIONAL[tier].price_y_id_us]).toBe(oldYearlyCents[tier])
     }
-    expect(plan.replaced_price_amounts[NEW_YEARLY.ee]).toBeUndefined()
+    // Current regional prices record what they bill too (rounded per tier), monthly and the new yearly (10x).
+    const monthlyCents: Record<string, number> = { p85: 1200, p70: 1000, p60: 800, p50: 700 }
+    for (const tier of REGIONAL_TIERS) {
+      expect(plan.price_amounts[OLD_REGIONAL[tier].price_m_id]).toBe(monthlyCents[tier])
+      expect(plan.price_amounts[OLD_REGIONAL[tier].price_m_id_us]).toBe(monthlyCents[tier])
+      expect(plan.price_amounts[NEW_REGIONAL_YEARLY[tier].ee]).toBe(monthlyCents[tier] * 10)
+      expect(plan.price_amounts[NEW_REGIONAL_YEARLY[tier].us]).toBe(monthlyCents[tier] * 10)
+    }
+    // Full prices are exactly the plan price.
+    expect(plan.price_amounts[NEW_YEARLY.ee]).toBeUndefined()
+    expect(plan.price_amounts[OLD.price_m_id]).toBeUndefined()
     expect(plan.alt_price_y_ids).not.toContain(NEW_YEARLY.ee)
     expect(plan.alt_price_y_ids).not.toContain(NEW_YEARLY.us)
 
@@ -180,7 +190,7 @@ describe('Solo yearly 2-months-free migration', () => {
     expect(monthly.rows[0].yearly).toBe(false)
   })
 
-  it('values subscriptions on replaced yearly prices at what they bill', async () => {
+  it('values regional and replaced prices at what they bill', async () => {
     await client.query(MIGRATION_SQL)
     const plan = await planRow(PROD_SOLO_PRODUCT)
     const sub = (price_id: string) => ({ is_good_plan: true, paid_at: '2026-11-01T00:00:00.000Z', price_id, product_id: PROD_SOLO_PRODUCT, status: 'succeeded' })
@@ -188,7 +198,11 @@ describe('Solo yearly 2-months-free migration', () => {
 
     // Old full-price yearly ($146) and old p50 yearly ($73) keep their real MRR; new prices use the plan.
     expect(move(OLD.price_y_id, NEW_YEARLY.ee)).toMatchObject({ currentMrr: 146 / 12, nextMrr: 140 / 12 })
-    expect(move(OLD_REGIONAL.p50.price_y_id_us, NEW_REGIONAL_YEARLY.p50.us)).toMatchObject({ currentMrr: 73 / 12, nextMrr: 140 * 0.5 / 12 })
+    expect(move(OLD_REGIONAL.p50.price_y_id_us, NEW_REGIONAL_YEARLY.p50.us)).toMatchObject({ currentMrr: 73 / 12, nextMrr: 70 / 12 })
+    // p85 yearly bills $120 before and after: no movement.
+    expect(move(OLD_REGIONAL.p85.price_y_id, NEW_REGIONAL_YEARLY.p85.ee)).toMatchObject({ currentMrr: 10, nextMrr: 10, expansionMrr: 0, contractionMrr: 0 })
+    // p60 monthly bills $8, not 60% of $14.
+    expect(move(OLD_REGIONAL.p60.price_m_id, NEW_REGIONAL_YEARLY.p60.ee)).toMatchObject({ currentMrr: 8, nextMrr: 80 / 12 })
     // Old p50 yearly ($73/yr) to p50 monthly ($7/mo) is an expansion, not a contraction.
     expect(move(OLD_REGIONAL.p50.price_y_id, OLD_REGIONAL.p50.price_m_id)).toMatchObject({ currentMrr: 73 / 12, nextMrr: 7, expansionMrr: 7 - 73 / 12, contractionMrr: 0 })
   })

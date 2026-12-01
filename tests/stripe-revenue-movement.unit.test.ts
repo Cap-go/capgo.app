@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { stripeEventTestUtils } from '../supabase/functions/_backend/triggers/stripe_event.ts'
 
 const plans = [
-  { name: 'Solo', stripe_id: 'prod_solo', price_m: 12, price_m_id: 'price_solo_monthly', price_y: 120, price_y_id: 'price_solo_yearly', alt_price_m_ids: ['price_solo_monthly_p50'], alt_price_y_ids: ['price_solo_yearly_old_p50'], regional_price_ids: { p50: { price_m_id: 'price_solo_monthly_p50' } }, replaced_price_amounts: { price_solo_yearly_old_p50: 7300 } },
+  { name: 'Solo', stripe_id: 'prod_solo', price_m: 12, price_m_id: 'price_solo_monthly', price_y: 120, price_y_id: 'price_solo_yearly', alt_price_m_ids: ['price_solo_monthly_p50'], alt_price_y_ids: ['price_solo_yearly_old_p50'], regional_price_ids: { p50: { price_m_id: 'price_solo_monthly_p50' } }, price_amounts: { price_solo_yearly_old_p50: 7300 } },
   { name: 'Team', stripe_id: 'prod_team', price_m: 49, price_m_id: 'price_team_monthly', price_y: 468, price_y_id: 'price_team_yearly' },
 ] as any
 
