@@ -1,7 +1,7 @@
 import { access, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { cwd, env } from 'node:process'
-import { BASE_URL, getEndpointUrl } from './test-utils'
+import { cwd } from 'node:process'
+import { CLOUDFLARE_API_URL, CLOUDFLARE_FILES_URL, getEndpointUrl } from './test-utils'
 
 // Helper to check if file/directory exists using promises
 async function exists(path: string): Promise<boolean> {
@@ -57,8 +57,8 @@ function generateDefaultJsonCliConfig(appId: string) {
         localS3: true,
         localHost: 'http://localhost:5173',
         localWebHost: 'http://localhost:5173',
-        localApi: `${env.SUPABASE_URL}/functions/v1`,
-        localApiFiles: BASE_URL,
+        localApi: CLOUDFLARE_API_URL,
+        localApiFiles: CLOUDFLARE_FILES_URL,
       },
     },
   }

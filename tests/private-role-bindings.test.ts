@@ -1,6 +1,5 @@
 import type { PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
-import { env } from 'node:process'
 import { Pool } from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { validatePrincipalAccess, validateRoleScope } from '../supabase/functions/_backend/private/role_bindings.ts'
@@ -9,7 +8,6 @@ import { fetchTestRequest, getAuthHeaders, getAuthHeadersForCredentials, getEndp
 
 let authHeaders: Record<string, string>
 let user2AuthHeaders: Record<string, string>
-const USE_CLOUDFLARE = env.USE_CLOUDFLARE_WORKERS === 'true'
 
 interface RoleBindingFixture {
   attackerOrgId: string
@@ -244,9 +242,6 @@ async function createUserOrgBinding(orgId: string, userId: string, roleName: str
 }
 
 beforeAll(async () => {
-  if (USE_CLOUDFLARE)
-    return
-
   authHeaders = await getAuthHeaders()
   user2AuthHeaders = await getAuthHeadersForCredentials('test2@capgo.app', USER_PASSWORD)
   await warmEdgeEndpoint(getEndpointUrl('/private/role_bindings'), {
@@ -255,8 +250,7 @@ beforeAll(async () => {
   })
 })
 
-// /private/role_bindings is currently served by the Supabase private functions stack, not the Cloudflare API worker.
-describe.skipIf(USE_CLOUDFLARE)('/private/role_bindings', () => {
+describe('/private/role_bindings', () => {
   it('accepts channel-scoped bindings when channel_id is the channel RBAC uuid', async () => {
     const fixture = await createRoleBindingFixture()
 
@@ -1250,7 +1244,7 @@ describe.skipIf(USE_CLOUDFLARE)('/private/role_bindings', () => {
   })
 })
 
-describe.skipIf(USE_CLOUDFLARE)('[PATCH] /private/role_bindings/:binding_id', () => {
+describe('[PATCH] /private/role_bindings/:binding_id', () => {
   it('rejects org_admin demotion of an existing org_super_admin binding', async () => {
     const id = randomUUID()
     const orgId = randomUUID()
