@@ -1,4 +1,4 @@
-import type { Page, Request, Response, Route } from '@playwright/test'
+import type { APIResponse, Page, Request, Response, Route } from '@playwright/test'
 
 /**
  * The console sends every table/RPC read and write to POST /private/console/query
@@ -86,9 +86,34 @@ export async function routeConsoleQuery(page: Page, name: string, handler: (rout
   })
 }
 
+const FORWARD_ATTEMPTS = 3
+const FORWARD_TIMEOUT_MS = 10_000
+
+/**
+ * Forward an intercepted console query to the local API worker. Under the full
+ * visual-diff load, a forwarded response from the local worker can send its
+ * headers and then never finish its body, which used to stall the capture for
+ * the full 30s fetch timeout. Ask for an uncompressed body and retry a stalled
+ * fetch: console queries are reads here, so a retry is safe.
+ */
+export async function fetchConsoleQuery(route: Route): Promise<APIResponse> {
+  const headers = { ...route.request().headers(), 'accept-encoding': 'identity' }
+  let lastError: unknown
+  for (let attempt = 1; attempt <= FORWARD_ATTEMPTS; attempt++) {
+    try {
+      return await route.fetch({ headers, timeout: FORWARD_TIMEOUT_MS })
+    }
+    catch (error) {
+      lastError = error
+      console.warn(`[console-query] forwarded fetch attempt ${attempt}/${FORWARD_ATTEMPTS} failed: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`)
+    }
+  }
+  throw lastError
+}
+
 /** Let the query reach the API, then rewrite the rows it returned. */
 export async function forwardConsoleQuery(route: Route, override: (row: any) => any) {
-  const response = await route.fetch()
+  const response = await fetchConsoleQuery(route)
   const json = await response.json().catch(() => null) as { data?: unknown } | null
   if (!json)
     return route.fulfill({ response })

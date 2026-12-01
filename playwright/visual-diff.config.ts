@@ -2,7 +2,7 @@ import { devices, type Page } from '@playwright/test'
 import process from 'node:process'
 import { APP_ONBOARDING_OTA_V1_STEP_IDS } from '../src/services/appOnboarding'
 import { BUILDER_STEP_IDS } from '../src/services/builderOnboardingChecklist'
-import { consoleQueryFromResponse, consoleQueryJson, consoleQueryMethod, consoleQueryPayload, consoleQueryRows, forwardConsoleQuery, routeConsoleQuery } from './support/consoleQuery'
+import { consoleQueryFromResponse, consoleQueryJson, consoleQueryMethod, consoleQueryPayload, consoleQueryRows, fetchConsoleQuery, forwardConsoleQuery, routeConsoleQuery } from './support/consoleQuery'
 
 
 async function dismissRemindMeLater(page: Page) {
@@ -119,7 +119,7 @@ async function prepareProfileGoalScreenshot(page: Page, completed = false) {
       return route.fulfill(consoleQueryJson(consoleQueryRows(query, [])))
     if (profile)
       return route.fulfill(consoleQueryJson(consoleQueryRows(query, [profile])))
-    const response = await route.fetch()
+    const response = await fetchConsoleQuery(route)
     const json = await response.json() as { data?: unknown }
     const row = Array.isArray(json.data) ? json.data[0] : json.data
     if (!row)
