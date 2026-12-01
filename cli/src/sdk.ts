@@ -91,7 +91,7 @@ import { listOrganizationsInternal } from './organization/list'
 import { inviteMemberInternal, removeMemberInternal, setMemberRoleInternal } from './organization/member-manage'
 import { listMembersInternal } from './organization/members'
 import { setOrganizationInternal } from './organization/set'
-import { organizationMemberRoleOptionsSchema, organizationMemberSdkOptionsSchema, promoteChannelOptionsSchema, requestBuildOptionsSchema, updateAccountOptionsSchema, updateAppOptionsSchema, updateChannelOptionsSchema, uploadOptionsSchema, zipBuildOptionsSchema } from './schemas/sdk'
+import { organizationMemberRoleOptionsSchema, organizationMemberSdkOptionsSchema, promoteChannelOptionsSchema, requestBuildOptionsSchema, updateAccountOptionsSchema, updateAppOptionsSchema, updateChannelOptionsSchema, uploadOptionsSchema, zipBuildOptionsSchema, zipBundleOptionsSchema } from './schemas/sdk'
 import { CliUserError } from './shared/cli-user-error'
 import { getUserIdInternal } from './user/account'
 import { getAccountInternal, setAccountInternal } from './user/settings'
@@ -554,6 +554,7 @@ export class CapgoSDK {
 
   async zipBundle(options: ZipBundleOptions): Promise<SDKResult<ZipResult>> {
     try {
+      options = zipBundleOptionsSchema.parse(options)
       const result = await zipBundleInternal(options.appId, {
         apikey: this.apikey || findSavedKey(true),
         path: options.path,
@@ -563,6 +564,8 @@ export class CapgoSDK {
         json: options.json,
         keyV2: options.keyV2,
         keyDataV2: options.keyDataV2,
+        keyVault: options.keyVault,
+        vaultSecretFile: options.vaultSecretFile,
         key: options.key,
         packageJson: options.packageJson,
         nodeModules: options.nodeModules,
@@ -637,6 +640,8 @@ export class CapgoSDK {
           external: parsed.external,
           key: parsed.encrypt !== false, // default true unless explicitly false
           keyV2: parsed.encryptionKey,
+          keyVault: parsed.useKeyVault,
+          vaultSecretFile: parsed.vaultSecretFile,
           timeout: parsed.timeout,
           tus: parsed.useTus,
           comment: parsed.comment,

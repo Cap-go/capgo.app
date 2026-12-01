@@ -9,6 +9,7 @@ import { deleteApp } from './delete.ts'
 import { createDemoApp } from './demo.ts'
 import { enableAppOnboarding, getBuilderOnboardingAccess } from './enable_onboarding.ts'
 import { get, getAll } from './get.ts'
+import { deleteOtaKeyVault, getOtaKeyVault, putOtaKeyVault } from './ota_key_vault.ts'
 import { post } from './post.ts'
 import { prewarm } from './prewarm.ts'
 import { put } from './put.ts'
@@ -59,6 +60,11 @@ app.post('/:id/store-listings', middlewareAuth({ preferApiKey: true }), async (c
 })
 
 app.post('/:id/prewarm', middlewareKey(), c => prewarm(c, c.req.param('id')))
+
+// Optional customer-encrypted OTA private key (beta). Capgo stores ciphertext only. See ota_key_vault.ts.
+app.get('/:id/ota-key-vault', middlewareAuth({ preferApiKey: true }), c => getOtaKeyVault(c, c.req.param('id')))
+app.put('/:id/ota-key-vault', middlewareAuth({ preferApiKey: true }), c => putOtaKeyVault(c, c.req.param('id')))
+app.delete('/:id/ota-key-vault', middlewareAuth({ preferApiKey: true }), c => deleteOtaKeyVault(c, c.req.param('id')))
 
 app.put('/:id', middlewareAuth({ preferApiKey: true }), async (c) => {
   const id = c.req.param('id')
