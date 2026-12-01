@@ -4,16 +4,22 @@
 -- into the Supabase SQL Editor and run it once, right after the switch.
 -- Running it again is harmless: it only adds rows that are still missing.
 --
--- Adds, for what hosted Auth created since AUTH_CF_COPIED_AT (private.settings):
+-- Adds what hosted Auth created since the last run (AUTH_CF_CAUGHT_UP_AT in
+-- private.settings; the first run starts at the migration's AUTH_CF_COPIED_AT):
 --   - new accounts and new SSO providers, with all their rows;
+--   - new identities, MFA factors and email tokens of accounts that exist here
+--     (a factor enrolled meanwhile keeps protecting its account);
 --   - new sessions of accounts that exist here, their MFA claims and refresh
 --     tokens, so people who signed in or refreshed meanwhile stay signed in.
--- It never changes or removes existing rows: anything older that is missing
--- here was deleted here on purpose. Then AUTH_CF_COPIED_AT moves to this run.
+-- Older rows missing here were deleted here on purpose and are not re-added.
+-- It also ends here what hosted Auth ended since the copy: sessions copied by
+-- the migration that no longer exist there (sign-outs), and refresh tokens it
+-- revoked. It never re-enables or changes anything else.
 
 DO $$
 DECLARE
   v_copied_at timestamptz;
+  v_since timestamptz;
   v_started_at constant timestamptz := now();
   v_new_users uuid[];
   v_new_providers uuid[];
@@ -30,13 +36,14 @@ BEGIN
   IF v_copied_at IS NULL THEN
     RAISE EXCEPTION 'no first copy recorded (AUTH_CF_COPIED_AT)';
   END IF;
+  SELECT coalesce(max(value::timestamptz), v_copied_at) INTO v_since FROM private.settings WHERE name = 'AUTH_CF_CAUGHT_UP_AT';
 
   SELECT coalesce(array_agg(a.id), '{}') INTO v_new_users
   FROM auth.users AS a
-  WHERE a.created_at > v_copied_at AND NOT EXISTS (SELECT 1 FROM auth_cf.users AS c WHERE c.id = a.id);
+  WHERE a.created_at > v_since AND NOT EXISTS (SELECT 1 FROM auth_cf.users AS c WHERE c.id = a.id);
   SELECT coalesce(array_agg(a.id), '{}') INTO v_new_providers
   FROM auth.sso_providers AS a
-  WHERE a.created_at > v_copied_at AND NOT EXISTS (SELECT 1 FROM auth_cf.sso_providers AS c WHERE c.id = a.id);
+  WHERE a.created_at > v_since AND NOT EXISTS (SELECT 1 FROM auth_cf.sso_providers AS c WHERE c.id = a.id);
 
   -- Parents first; each filter only sees rows whose parent exists here.
   FOREACH v_table IN ARRAY ARRAY['sso_providers', 'sso_domains', 'saml_providers', 'users', 'identities', 'mfa_factors', 'one_time_tokens', 'sessions', 'mfa_amr_claims', 'refresh_tokens'] LOOP
@@ -45,11 +52,12 @@ BEGIN
       WHEN 'sso_providers' THEN format('s.id = ANY (%L::uuid[])', v_new_providers)
       WHEN 'sso_domains' THEN format('s.sso_provider_id = ANY (%L::uuid[])', v_new_providers)
       WHEN 'saml_providers' THEN format('s.sso_provider_id = ANY (%L::uuid[])', v_new_providers)
-      WHEN 'sessions' THEN format('s.created_at > %L AND EXISTS (SELECT 1 FROM auth_cf.users AS u WHERE u.id = s.user_id)', v_copied_at)
-      WHEN 'mfa_amr_claims' THEN format('s.created_at > %L AND EXISTS (SELECT 1 FROM auth_cf.sessions AS x WHERE x.id = s.session_id)', v_copied_at)
+      WHEN 'sessions' THEN format('s.created_at > %L AND EXISTS (SELECT 1 FROM auth_cf.users AS u WHERE u.id = s.user_id)', v_since)
+      WHEN 'mfa_amr_claims' THEN format('s.created_at > %L AND EXISTS (SELECT 1 FROM auth_cf.sessions AS x WHERE x.id = s.session_id)', v_since)
       -- Matched by token, not id: our GoTrue numbers its own refresh tokens.
-      WHEN 'refresh_tokens' THEN format('s.created_at > %L AND EXISTS (SELECT 1 FROM auth_cf.sessions AS x WHERE x.id = s.session_id) AND NOT EXISTS (SELECT 1 FROM auth_cf.refresh_tokens AS r WHERE r.token = s.token)', v_copied_at)
-      ELSE format('s.user_id = ANY (%L::uuid[])', v_new_users)
+      WHEN 'refresh_tokens' THEN format('s.created_at > %L AND EXISTS (SELECT 1 FROM auth_cf.sessions AS x WHERE x.id = s.session_id) AND NOT EXISTS (SELECT 1 FROM auth_cf.refresh_tokens AS r WHERE r.token = s.token)', v_since)
+      -- identities, mfa_factors, one_time_tokens
+      ELSE format('(s.user_id = ANY (%L::uuid[]) OR s.created_at > %L) AND EXISTS (SELECT 1 FROM auth_cf.users AS u WHERE u.id = s.user_id)', v_new_users, v_since)
     END;
 
     -- Same column mapping as the migration; enums are cast by name.
@@ -80,6 +88,20 @@ BEGIN
     RAISE NOTICE 'auth_cf.%: % added', v_table, v_count;
   END LOOP;
 
-  UPDATE private.settings SET value = v_started_at::text, updated_at = now() WHERE name = 'AUTH_CF_COPIED_AT';
+  -- Sessions older than the copy only come from the migration (our GoTrue had
+  -- none to keep): gone on hosted Auth means signed out there. Their refresh
+  -- tokens and MFA claims go with them (ON DELETE CASCADE).
+  DELETE FROM auth_cf.sessions AS c
+  WHERE c.created_at <= v_copied_at AND NOT EXISTS (SELECT 1 FROM auth.sessions AS a WHERE a.id = c.id);
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  RAISE NOTICE 'auth_cf.sessions: % ended (signed out on hosted Auth)', v_count;
+  UPDATE auth_cf.refresh_tokens AS c SET revoked = true, updated_at = now()
+  FROM auth.refresh_tokens AS a
+  WHERE a.token = c.token AND a.revoked AND NOT c.revoked;
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  RAISE NOTICE 'auth_cf.refresh_tokens: % revoked (revoked on hosted Auth)', v_count;
+
+  INSERT INTO private.settings (name, value) VALUES ('AUTH_CF_CAUGHT_UP_AT', v_started_at::text)
+  ON CONFLICT (name) DO UPDATE SET value = excluded.value, updated_at = now();
 END;
 $$;

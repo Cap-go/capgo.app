@@ -148,9 +148,10 @@ change made there in that window is lost.
    `gotrue_auth_relay` rule on. `sb.capgo.app/auth/v1/*` then goes to
    `https://api.capgo.app/private/console/auth/*` (same method, query and body).
 3. Catch-up for what hosted Auth wrote in between: paste `scripts/ops/auth_cf_catch_up.sql`
-   into the SQL editor and run it (it adds only accounts, SSO providers, sessions and
-   refresh tokens created on hosted Auth since the copy, prints what it added, and changes
-   nothing else).
+   into the SQL editor and run it. It adds what hosted Auth created since the copy (accounts,
+   SSO providers, identities, MFA factors, sessions and refresh tokens of accounts present
+   here), ends copied sessions signed out there and refresh tokens revoked there, prints
+   what it did, and re-enables nothing.
 4. Check that hosted sign-ups are off (the deploy log of the hosted Auth sync step).
 5. Check: row counts of `auth` vs `auth_cf` (users, identities, mfa_factors, sso_providers,
    sessions), a session from before the switch still refreshing, login with TOTP, a
