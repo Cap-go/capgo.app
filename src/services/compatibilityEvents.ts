@@ -254,6 +254,8 @@ export function groupCompatibilityEvents<T extends GroupableEvent>(events: reado
  * Open occurrences that are real problems (the channel's current strategy does
  * not make them expected), grouped like the Compatibility tab. Shared by the
  * dashboard banner and the live release dashboard so their counts match it.
+ * Throws only when the events themselves cannot be read; if the channel
+ * settings cannot be read, every open event counts.
  */
 export async function loadProblemOccurrences(client: ReturnType<typeof useConsole>, appId: string) {
   const { data, error } = await client
@@ -264,6 +266,14 @@ export async function loadProblemOccurrences(client: ReturnType<typeof useConsol
   if (error)
     throw error
   const events = data ?? []
-  const expected = expectedEventIds(events, await loadStrategyGateContext(client, appId, events))
+  let expected = new Set<number>()
+  try {
+    expected = expectedEventIds(events, await loadStrategyGateContext(client, appId, events))
+  }
+  catch (lookupError) {
+    // Never hide a known problem because the channel settings could not be
+    // read: count every open event.
+    console.error('[compatibility] Cannot read channel strategies, counting every open event', lookupError)
+  }
   return groupCompatibilityEvents(events.filter(event => !expected.has(event.id)))
 }

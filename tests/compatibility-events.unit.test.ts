@@ -1,6 +1,6 @@
 import type { CompatibilityEventRow } from '../src/services/compatibilityEvents'
 import { describe, expect, it } from 'vitest'
-import { dependencyDiffPath, expectedEventIds, isEventGatedByChannelStrategy, isResolved, platformLabel, reasonLabel } from '../src/services/compatibilityEvents'
+import { dependencyDiffPath, expectedEventIds, isEventGatedByChannelStrategy, isResolved, loadProblemOccurrences, platformLabel, reasonLabel } from '../src/services/compatibilityEvents'
 
 function makeRow(overrides: Partial<CompatibilityEventRow> = {}): CompatibilityEventRow {
   return {
@@ -154,5 +154,43 @@ describe('expectedEventIds', () => {
       minUpdateVersionByBundle: new Map([[202, '8.0.55']]),
     })
     expect([...ids].sort()).toEqual([1, 3])
+  })
+})
+
+describe('loadProblemOccurrences', () => {
+  // Minimal PostgREST-like client: each table answers from the given result.
+  function fakeClient(results: Record<string, { data: unknown, error: unknown }>) {
+    return {
+      from(table: string) {
+        const result = results[table]
+        const query: any = {
+          select: () => query,
+          eq: () => query,
+          in: () => query,
+          is: () => query,
+          then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => Promise.resolve(result).then(resolve, reject),
+        }
+        return query
+      },
+    } as any
+  }
+  const majorBump = makeRow({ id: 1, channel_id: 10, current_version_id: 200, current_version_name: '9.0.0', previous_version_name: '8.0.54' })
+
+  it.concurrent('leaves out an event the current strategy holds back', async () => {
+    const client = fakeClient({
+      compatibility_events: { data: [majorBump], error: null },
+      channels: { data: [{ id: 10, disable_auto_update: 'major' }], error: null },
+      app_versions: { data: [{ id: 200, min_update_version: null }], error: null },
+    })
+    expect(await loadProblemOccurrences(client, 'com.demo.app')).toHaveLength(0)
+  })
+
+  it.concurrent('keeps every open event a problem when the channel lookup fails', async () => {
+    const client = fakeClient({
+      compatibility_events: { data: [majorBump], error: null },
+      channels: { data: null, error: new Error('replica timeout') },
+      app_versions: { data: [], error: null },
+    })
+    expect(await loadProblemOccurrences(client, 'com.demo.app')).toHaveLength(1)
   })
 })
