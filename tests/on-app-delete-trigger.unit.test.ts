@@ -52,6 +52,10 @@ function foldStorageEvents(events: StorageEventRow[]) {
   return [...lifetimes.values()]
 }
 
+// Statements the code ran through withPgTransaction (cleanup claims write, so
+// they must not be bare SELECTs Hyperdrive could answer from its cache).
+const transactionalSql: string[] = []
+
 async function queryThroughMock(sql: string, params?: unknown[]) {
   const result = await pgQuery(sql, params)
   // Test-specific mocks only describe storage reads; the cleanup claim keeps its default answer.
@@ -65,8 +69,14 @@ async function queryThroughMock(sql: string, params?: unknown[]) {
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => ({ query: queryThroughMock })),
   closeClient: vi.fn(),
-  // Runs the body on the mocked client: tests see the same queries.
-  withPgTransaction: async (pg: any, run: (client: any) => unknown) => run(pg),
+  // Runs the body on the mocked client (tests see the same queries) and
+  // records which statements ran inside a transaction.
+  withPgTransaction: async (pg: any, run: (client: any) => unknown) => run({
+    query: (sql: string, params?: unknown[]) => {
+      transactionalSql.push(sql)
+      return pg.query(sql, params)
+    },
+  }),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/hono.ts', async () => {
@@ -156,6 +166,9 @@ describe('on_app_delete trigger', () => {
     expect(statements.indexOf(inserts[0])).toBe(claimIndex + 1)
     expect(statements.filter(sql => sql.startsWith('DELETE FROM public.'))).toHaveLength(9)
     expect(statements).toContain('DELETE FROM public.app_versions WHERE app_id = $1')
+    // Both storage cleanup calls write: each runs inside a transaction.
+    expect(transactionalSql.some(sql => sql.includes('begin_app_storage_cleanup_pass'))).toBe(true)
+    expect(transactionalSql.some(sql => sql.includes('finish_app_storage_cleanup_pass'))).toBe(true)
   })
 
   it('bounds the storage pass with a deadline and does not requeue a finished prefix', async () => {
