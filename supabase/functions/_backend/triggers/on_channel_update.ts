@@ -259,7 +259,9 @@ async function loadGatedBaselines(
   let cursor: number | null = null
   try {
     for (let page = 0; page < GATED_BASELINE_MAX_PAGES; page++) {
-      const rows: { platform: CompatibilityPlatform, last_id: number, id: number, name: string, native_packages: unknown, min_update_version: string | null }[] = await queryJson(
+      // LEFT JOIN: a pair whose bundle was purged still counts toward the page,
+      // so a short page always means the last one.
+      const rows: { platform: CompatibilityPlatform, last_id: number, id: number | null, name: string | null, native_packages: unknown, min_update_version: string | null }[] = await queryJson(
         pg,
         `SELECT gated.platform, gated.last_id, av.id, av.name, av.native_packages, av.min_update_version
         FROM (
@@ -272,11 +274,13 @@ async function loadGatedBaselines(
           ORDER BY max(id) DESC
           LIMIT $4
         ) gated
-        JOIN public.app_versions av ON av.id = gated.previous_version_id
+        LEFT JOIN public.app_versions av ON av.id = gated.previous_version_id
         ORDER BY gated.last_id DESC`,
         [record.app_id, platforms, cursor, GATED_BASELINE_PAGE_SIZE],
       )
       for (const row of rows) {
+        if (row.id == null || row.name == null)
+          continue
         baselines.push({
           platform: row.platform,
           bundle: {

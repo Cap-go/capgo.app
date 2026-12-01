@@ -46,7 +46,8 @@ async function routeQuery(sql: string, params: any[], ctx: { appVersionsById: ty
       .filter(e => cursor == null || e.id < cursor)
       .sort((a, b) => b.id - a.id)
       .slice(0, limit)
-      .flatMap(e => ctx.appVersionsById[e.previous_version_id] ? [{ platform: e.platform, last_id: e.id, ...ctx.appVersionsById[e.previous_version_id] }] : [])
+      // LEFT JOIN: a purged bundle still comes back, with null bundle columns.
+      .map(e => ({ platform: e.platform, last_id: e.id, ...(ctx.appVersionsById[e.previous_version_id] ?? { id: null, name: null, native_packages: null }) }))
   }
 
   if (sql.includes('public.channels')) {
@@ -389,11 +390,13 @@ describe('on_channel_update compatibility events (integration)', () => {
     })
 
     it('pages through every gated baseline, not only the newest ones', async () => {
-      // The oldest gated pair (7.0.0 vs 6.0.0) sits behind 120 newer ones.
+      // The oldest gated pair (7.0.0 vs 6.0.0) sits behind 120 newer ones,
+      // some of them pointing at purged bundles.
       await post(updatePayload(channelRecord({ version: 700, disable_auto_update: 'major' }), channelRecord({ version: 600, disable_auto_update: 'major' })))
       for (let n = 0; n < 120; n++) {
         const id = 5000 + n
-        appVersions[id] = { id, name: `7.0.${n + 10}`, native_packages: PKG_V7 }
+        if (n % 3 !== 0)
+          appVersions[id] = { id, name: `7.0.${n + 10}`, native_packages: PKG_V7 }
         eventStore.push({ id: eventStore.length + 1, org_id: 'org-1', app_id: 'com.test.app', source: 'default_channel_version_changed', platform: 'ios', channel_id: 101, channel_name: 'production', current_version_id: 700, current_version_name: '7.0.0', previous_version_id: id, previous_version_name: `7.0.${n + 10}`, offenders: [], change_occurred_at: `g${n}`, resolved_at: 'now', resolved_by: null, resolution_kind: 'strategy_gated', resolution_note: 'x' })
       }
       try {
