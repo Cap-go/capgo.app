@@ -23,6 +23,7 @@ import {
   COMPATIBILITY_PLATFORMS,
   decideAutoResolves,
   decideCompatibilityEvents,
+  findExposedBaseline,
 } from './compatibility_events.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
@@ -222,16 +223,15 @@ async function getPreviousDefaultChannel(
   }
 }
 
-/** How many earlier bundles of a channel a strategy change rechecks. */
-const STRATEGY_CHANGE_BASELINE_LIMIT = 20
+/** How many earlier bundles of a channel a change rechecks for a hidden break. */
+const CHANNEL_HISTORY_BASELINE_LIMIT = 20
 
 /**
  * The bundles a channel served before its current one, newest first (one per
- * bundle, at most STRATEGY_CHANGE_BASELINE_LIMIT). Store builds made for any of
- * them may still run, so a strategy change rechecks the current bundle against
- * each. Empty when there is none or they cannot be read.
+ * bundle, at most CHANNEL_HISTORY_BASELINE_LIMIT). Store builds made for any of
+ * them may still run. Empty when there is none or they cannot be read.
  */
-async function loadStrategyChangeBaselines(
+async function loadChannelHistoryBundles(
   c: Context<MiddlewareKeyVariables>,
   pg: PgClient,
   record: ChannelRow,
@@ -247,13 +247,13 @@ async function loadStrategyChangeBaselines(
       GROUP BY version_id
       ORDER BY max(deployed_at) DESC NULLS LAST, max(id) DESC
       LIMIT $3`,
-      [record.id, record.version, STRATEGY_CHANGE_BASELINE_LIMIT],
+      [record.id, record.version, CHANNEL_HISTORY_BASELINE_LIMIT],
     )
   }
   catch (error) {
     cloudlogErr({
       requestId: c.get('requestId'),
-      message: 'Failed to load the previous channel bundles for a strategy change',
+      message: 'Failed to load the previous channel bundles for a compatibility recheck',
       error,
       app_id: record.app_id,
       channelId: record.id,
@@ -294,7 +294,8 @@ async function persistCompatibilityEvents(
     // (Case B) from a genuine default switch (Case A). A non-switch edit on an
     // already-public winner (name/flag toggle, or no version delta) emits nothing.
     const previousDefaults: PreviousDefault[] = []
-    let strategyBaselines: CompatibilityBundle[] | undefined
+    let channelHistory: CompatibilityBundle[] | undefined
+    const changeOccurredAt = record.updated_at ?? new Date().toISOString()
     for (const platform of COMPATIBILITY_PLATFORMS) {
       const recordIsDefault = Boolean(record.public && record[platform])
       if (!recordIsDefault)
@@ -306,31 +307,48 @@ async function persistCompatibilityEvents(
         // Case B — same-channel version change. Only fires on an actual version
         // delta; an identical version (pure name/flag edit) yields no event.
         if (oldRecord?.version != null && oldRecord.version !== record.version) {
+          const previousBundle = await loadCompatibilityBundle(c, db, oldRecord.version)
           previousDefaults.push({
             platform,
             source: 'default_channel_version_changed',
-            bundle: await loadCompatibilityBundle(c, db, oldRecord.version),
+            bundle: previousBundle,
           })
-        }
-        // Same bundle, new update strategy: a change the old strategy kept off
-        // older store builds may now reach them. Recheck the current bundle
-        // against the bundles the channel served before it, and keep the newest
-        // one it now breaks (a native-identical successor can hide the break).
-        else if (oldRecord && oldRecord.version === record.version && oldRecord.disable_auto_update !== record.disable_auto_update) {
-          strategyBaselines ??= await loadStrategyChangeBaselines(c, db, record)
-          const breaking = strategyBaselines.find(bundle => decideCompatibilityEvents({
+          // The previous bundle can hide a break the strategy kept off older
+          // store builds; recheck those when the previous bundle raises nothing.
+          const raisedAgainstPrevious = decideCompatibilityEvents({
             newChannel: record,
             currentBundle,
-            previousDefaults: [{ platform, source: 'default_channel_version_changed', bundle }],
-            changeOccurredAt: record.updated_at ?? new Date().toISOString(),
-          }).length > 0)
-          if (breaking) {
-            previousDefaults.push({
+            previousDefaults: [{ platform, source: 'default_channel_version_changed', bundle: previousBundle }],
+            changeOccurredAt,
+          }).length > 0
+          if (!raisedAgainstPrevious) {
+            channelHistory ??= await loadChannelHistoryBundles(c, db, record)
+            const exposed = findExposedBaseline({
+              newChannel: record,
+              currentBundle,
               platform,
-              source: 'default_channel_version_changed',
-              bundle: breaking,
+              candidates: channelHistory,
+              before: { strategy: oldRecord.disable_auto_update, bundle: previousBundle },
+              changeOccurredAt,
             })
+            if (exposed)
+              previousDefaults.push({ platform, source: 'default_channel_version_changed', bundle: exposed })
           }
+        }
+        // Same bundle, new update strategy: a break the old strategy kept off
+        // older store builds may now reach them.
+        else if (oldRecord && oldRecord.version === record.version && oldRecord.disable_auto_update !== record.disable_auto_update) {
+          channelHistory ??= await loadChannelHistoryBundles(c, db, record)
+          const exposed = findExposedBaseline({
+            newChannel: record,
+            currentBundle,
+            platform,
+            candidates: channelHistory,
+            before: { strategy: oldRecord.disable_auto_update, bundle: currentBundle },
+            changeOccurredAt,
+          })
+          if (exposed)
+            previousDefaults.push({ platform, source: 'default_channel_version_changed', bundle: exposed })
         }
       }
       else {
@@ -376,7 +394,7 @@ async function persistCompatibilityEvents(
       newChannel: record,
       currentBundle,
       previousDefaults,
-      changeOccurredAt: record.updated_at ?? new Date().toISOString(),
+      changeOccurredAt,
       unresolvedEvents: channelUnresolved ?? [],
     })
       // A strategy change rechecks a transition that may already be on file

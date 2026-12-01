@@ -228,6 +228,37 @@ describe('on_channel_update compatibility events (integration)', () => {
     }
   })
 
+  it('raises a break the strategy hid when a later bundle reaches those store builds', async () => {
+    // Under major: 6.0.0 -> 7.0.0 is a gated break. Then 6.1.0 ships 7.0.0's
+    // natives: it matches 7.0.0 but reaches store builds made for 6.0.0.
+    appVersions[720] = { id: 720, name: '6.1.0', native_packages: PKG_V7 }
+    deployHistory.push({ version_id: 720 }, { version_id: 700 }, { version_id: 600 })
+    try {
+      await post(updatePayload(
+        channelRecord({ version: 720, disable_auto_update: 'major', updated_at: 't2' }),
+        channelRecord({ version: 700, disable_auto_update: 'major' }),
+      ))
+      expect(eventStore).toHaveLength(1)
+      expect(eventStore[0]).toMatchObject({ current_version_id: 720, previous_version_id: 600, previous_version_name: '6.0.0' })
+    }
+    finally {
+      delete appVersions[720]
+    }
+  })
+
+  it('does not recheck store builds that already received the previous bundle', async () => {
+    // No strategy: 6.0.0 builds already got 7.0.0 (raised then). 7.0.1 matches 7.0.0.
+    appVersions[710] = { id: 710, name: '7.0.1', native_packages: PKG_V7 }
+    deployHistory.push({ version_id: 710 }, { version_id: 700 }, { version_id: 600 })
+    try {
+      await post(updatePayload(channelRecord({ version: 710, updated_at: 't2' }), channelRecord({ version: 700 })))
+      expect(eventStore).toHaveLength(0)
+    }
+    finally {
+      delete appVersions[710]
+    }
+  })
+
   it('raises nothing when a strategy change still keeps the bundle off older store builds', async () => {
     deployHistory.push({ version_id: 600 })
     await post(updatePayload(

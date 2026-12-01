@@ -227,6 +227,52 @@ export function decideCompatibilityEvents(input: DecideCompatibilityEventsInput)
   return events
 }
 
+export interface FindExposedBaselineInput {
+  newChannel: DecideCompatibilityEventsInput['newChannel']
+  currentBundle: CompatibilityBundle | null
+  platform: CompatibilityPlatform
+  /** Earlier bundles of the channel, newest first. */
+  candidates: readonly CompatibilityBundle[]
+  /** What the channel served and which strategy it used before this change. */
+  before: {
+    strategy: ChannelRow['disable_auto_update']
+    bundle: CompatibilityBundle | null
+  }
+  changeOccurredAt: string
+}
+
+/**
+ * A strategy-gated break raises nothing, so it is not on file. When a later
+ * change (a looser strategy, or a bundle the strategy no longer holds back)
+ * lets the current bundle reach store builds made for an earlier bundle, the
+ * immediate predecessor can hide it (it may ship the same native packages).
+ *
+ * Return the newest earlier bundle whose store builds the strategy kept away
+ * from what the channel served before, and that the current bundle now
+ * breaks. Bundles whose store builds already received the previous bundle are
+ * skipped: a break there was raised (or accepted) at the time.
+ */
+export function findExposedBaseline(input: FindExposedBaselineInput): CompatibilityBundle | null {
+  const { newChannel, currentBundle, platform, candidates, before, changeOccurredAt } = input
+  if (!currentBundle || !before.bundle)
+    return null
+  for (const candidate of candidates) {
+    if (candidate.id === currentBundle.id || candidate.id === before.bundle.id)
+      continue
+    if (!isGatedByChannelStrategy({ disable_auto_update: before.strategy }, before.bundle, candidate))
+      continue
+    const events = decideCompatibilityEvents({
+      newChannel,
+      currentBundle,
+      previousDefaults: [{ platform, source: 'default_channel_version_changed', bundle: candidate }],
+      changeOccurredAt,
+    })
+    if (events.length > 0)
+      return candidate
+  }
+  return null
+}
+
 /** Minimal shape of an unresolved event the auto-resolver reasons about. */
 export interface UnresolvedCompatibilityEvent {
   id: number
