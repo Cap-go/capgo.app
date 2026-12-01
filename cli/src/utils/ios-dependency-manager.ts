@@ -40,11 +40,11 @@ export function formatCocoaPodsReadOnlyWarning(manager: IosDependencyManager, no
     ? 'CocoaPods trunk has been read-only since December 2, 2026'
     : 'CocoaPods trunk becomes read-only on December 2, 2026'
   const subject = manager === 'mixed'
-    ? 'Your iOS project still has a Podfile next to CapApp-SPM/Package.swift, so part of it is still on CocoaPods.'
+    ? 'Your iOS project has a Podfile next to CapApp-SPM/Package.swift. If that Podfile is still used, part of the app depends on CocoaPods.'
     : 'Your iOS project uses CocoaPods (App/Podfile) instead of Swift Package Manager.'
   return [
     subject,
-    `${when}: no new pod versions can be published, so security fixes for Capacitor, plugins and native SDKs will ship only through Swift Package Manager. Staying on CocoaPods leaves your app on unpatched dependencies.`,
+    `${when}: no new versions can be published to it, so pods resolved from public trunk (often the native SDKs used by plugins) stop receiving updates, including security fixes, and vendors are moving new releases to Swift Package Manager. Pods loaded from node_modules (:path) or private spec repos are not affected.`,
     `Migrate to SPM: ${SPM_MIGRATION_DOCS_URL} (details: ${COCOAPODS_READ_ONLY_URL})`,
   ].join('\n')
 }

@@ -99,7 +99,7 @@ export const cocoapodsReadOnly: PrescanCheck = {
     return [{
       id: 'ios/cocoapods-read-only',
       severity: 'info',
-      title: 'iOS project uses CocoaPods, whose trunk is read-only from December 2, 2026: migrate to Swift Package Manager',
+      title: 'iOS project has a Podfile; CocoaPods trunk is read-only from December 2, 2026: migrate to Swift Package Manager',
       detail: `${subject} ${impact}`,
       fix: 'Migrate the iOS project to Swift Package Manager (Capacitor 8+ default).',
       docsUrl: SPM_MIGRATION_DOCS_URL,
