@@ -299,6 +299,11 @@ async function persistCompatibilityEvents(
   record: ChannelRow,
   oldRecord: ChannelRow | undefined,
   previousDefaultChannelByPlatform: Partial<Record<CompatibilityPlatform, DemotedDefaultChannel | null>>,
+  /**
+   * The current bundle's `min_update_version` before an edit of the bundle
+   * itself (no channel change): rechecks the gated baselines it may expose.
+   */
+  previousMinUpdateVersion?: string | null,
 ): Promise<void> {
   let pg: PgClient | undefined
   try {
@@ -317,7 +322,11 @@ async function persistCompatibilityEvents(
     const defaultPlatforms = COMPATIBILITY_PLATFORMS.filter(platform => Boolean(record.public && record[platform]))
     const stillDefault = (platform: CompatibilityPlatform) => Boolean(oldRecord?.public && oldRecord[platform])
     const versionChanged = oldRecord?.version != null && oldRecord.version !== record.version
-    const strategyChanged = !!oldRecord && oldRecord.version === record.version && oldRecord.disable_auto_update !== record.disable_auto_update
+    const minUpdateChanged = previousMinUpdateVersion !== undefined
+    // Same bundle, but what it may reach changed: a new strategy, or a new
+    // minimum update version on the bundle.
+    const strategyChanged = !!oldRecord && oldRecord.version === record.version
+      && (oldRecord.disable_auto_update !== record.disable_auto_update || minUpdateChanged)
     const sameChannelChange = (versionChanged || strategyChanged) && defaultPlatforms.some(stillDefault)
     const defaultSwitch = defaultPlatforms.some(platform => !stillDefault(platform) && previousDefaultChannelByPlatform[platform])
 
@@ -352,7 +361,12 @@ async function persistCompatibilityEvents(
           currentBundle,
           platform,
           candidates: gatedFor(platform),
-          before: { strategy: oldRecord?.disable_auto_update ?? record.disable_auto_update, bundle: versionChanged ? previousBundle : currentBundle },
+          before: {
+            strategy: oldRecord?.disable_auto_update ?? record.disable_auto_update,
+            bundle: versionChanged
+              ? previousBundle
+              : currentBundle && minUpdateChanged ? { ...currentBundle, minUpdateVersion: previousMinUpdateVersion } : currentBundle,
+          },
           changeOccurredAt,
         })) {
           previousDefaults.push({ platform, source: 'default_channel_version_changed', bundle: exposed })
@@ -569,6 +583,39 @@ async function autoResolveCompatibilityEvents(
       { event_id: resolve.id, op: 'compatibility_event_auto_resolve' },
     )
   }
+}
+
+/**
+ * A bundle's `min_update_version` changed (no channel row changed): on the
+ * `version_number` default channels that serve it, a lower minimum can expose
+ * store builds the old one kept away. Recheck their gated baselines.
+ */
+export async function recheckCompatibilityAfterMinUpdateChange(
+  c: Context<MiddlewareKeyVariables>,
+  version: { id: number, app_id: string, min_update_version: string | null },
+  previousMinUpdateVersion: string | null,
+): Promise<void> {
+  let channels: ChannelRow[]
+  let pg: PgClient | undefined
+  try {
+    pg = await getPgClient(c)
+    channels = await queryJson<ChannelRow>(
+      pg,
+      `SELECT * FROM public.channels
+      WHERE app_id = $1 AND version = $2 AND public = true AND disable_auto_update = 'version_number'`,
+      [version.app_id, version.id],
+    )
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Failed to load channels for a minimum update version recheck', error, app_id: version.app_id, versionId: version.id })
+    return
+  }
+  finally {
+    if (pg)
+      closeClient(c, pg)
+  }
+  for (const channel of channels)
+    await persistCompatibilityEvents(c, channel, channel, {}, previousMinUpdateVersion)
 }
 
 app.post('/', middlewareAPISecret, triggerValidator('channels', 'UPDATE'), async (c) => {

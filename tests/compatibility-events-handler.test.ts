@@ -4,7 +4,7 @@ const PKG_V6 = [{ name: '@capacitor/core', version: '6.0.0' }]
 const PKG_V7 = [{ name: '@capacitor/core', version: '7.0.0' }]
 
 // app_versions rows the handler will load by id.
-const appVersions: Record<number, { id: number, name: string, native_packages: unknown[] | null }> = {
+const appVersions: Record<number, { id: number, name: string, native_packages: unknown[] | null, min_update_version?: string | null }> = {
   600: { id: 600, name: '6.0.0', native_packages: PKG_V6 },
   700: { id: 700, name: '7.0.0', native_packages: PKG_V7 },
 }
@@ -26,6 +26,8 @@ async function runQuery(sql: string, params: any[], ctx: { appVersionsById: type
 }
 
 // The public default this update demotes (Case A), or none (Case B).
+// Channels returned to the minimum-update-version recheck.
+let minRecheckChannels: any[] = []
 let demotedChannel: { id: number, version: number | null, disable_auto_update: string } | null = null
 
 async function routeQuery(sql: string, params: any[], ctx: { appVersionsById: typeof appVersions, events: any[] }): Promise<any[]> {
@@ -46,6 +48,9 @@ async function routeQuery(sql: string, params: any[], ctx: { appVersionsById: ty
   }
 
   if (sql.includes('public.channels')) {
+    // recheckCompatibilityAfterMinUpdateChange: version_number defaults serving the bundle.
+    if (sql.startsWith('SELECT * FROM public.channels'))
+      return minRecheckChannels.filter(channel => channel.version === params[1])
     // getCurrentChannel: select by id -> return the record as a public default.
     if (sql.startsWith('SELECT id, app_id, public'))
       return [{ id: params[0], app_id: 'com.test.app', public: true, ios: true, android: false, electron: false, updated_at: 't', created_at: 't' }]
@@ -135,7 +140,7 @@ vi.mock('../supabase/functions/_backend/utils/hono.ts', () => ({
   },
 }))
 
-const { app } = await import('../supabase/functions/_backend/triggers/on_channel_update.ts')
+const { app, recheckCompatibilityAfterMinUpdateChange } = await import('../supabase/functions/_backend/triggers/on_channel_update.ts')
 
 function channelRecord(overrides: Record<string, unknown> = {}) {
   return {
@@ -181,6 +186,7 @@ describe('on_channel_update compatibility events (integration)', () => {
     vi.clearAllMocks()
     eventStore.length = 0
     demotedChannel = null
+    minRecheckChannels = []
     pgQuery.mockImplementation((sql: string, params: any[] = []) => runQuery(sql, params, { appVersionsById: appVersions, events: eventStore }))
   })
 
@@ -351,6 +357,27 @@ describe('on_channel_update compatibility events (integration)', () => {
         delete appVersions[100]
         delete appVersions[200]
         delete appVersions[300]
+      }
+    })
+
+    it('raises a gated break when the bundle\'s minimum update version is lowered', async () => {
+      appVersions[700] = { ...appVersions[700], min_update_version: '7.0.0' }
+      try {
+        // version_number with minimum 7.0.0 keeps 7.0.0 off store builds made for 6.0.0.
+        await post(updatePayload(channelRecord({ version: 700, disable_auto_update: 'version_number' }), channelRecord({ version: 600, disable_auto_update: 'version_number' })))
+        expect(open()).toHaveLength(0)
+        expect(gated()).toHaveLength(1)
+
+        // Lowering the minimum to 6.0.0 lets 7.0.0 reach those store builds.
+        appVersions[700] = { ...appVersions[700], min_update_version: '6.0.0' }
+        minRecheckChannels = [channelRecord({ version: 700, disable_auto_update: 'version_number', updated_at: 't2' })]
+        const context = { get: () => 'request-id', env: {} } as any
+        await recheckCompatibilityAfterMinUpdateChange(context, { id: 700, app_id: 'com.test.app', min_update_version: '6.0.0' }, '7.0.0')
+        expect(open()).toHaveLength(1)
+        expect(open()[0]).toMatchObject({ current_version_id: 700, previous_version_id: 600 })
+      }
+      finally {
+        appVersions[700] = { id: 700, name: '7.0.0', native_packages: PKG_V7 }
       }
     })
 
