@@ -104,6 +104,24 @@ describe('enqueue_zone_bandwidth_jobs', () => {
     })
   })
 
+  it('queues the former owners of a transferred app with its current owner, in one message', async () => {
+    await withTransaction(async (client) => {
+      const { today } = await utcToday(client)
+      const day = addDays(today, -5)
+      const orgId = await createOrg(client)
+      const formerOrg = await createOrg(client)
+      const appId = `com.test.zonebw.transfer.${randomUUID().slice(0, 8)}`
+      const history = [{ transferred_from: formerOrg, transferred_to: orgId, transferred_at: new Date().toISOString(), initiated_by: USER_ID }, { transferred_from: 'not-a-uuid' }]
+      await client.query(`INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id, transfer_history) VALUES ($1, $2, '', 'Zone bandwidth', $3, $4::jsonb[])`, [orgId, appId, USER_ID, history.map(entry => JSON.stringify(entry))])
+      await client.query('INSERT INTO public.daily_mau (app_id, date, mau) VALUES ($1, $2, 1)', [appId, day])
+
+      await client.query('SELECT public.enqueue_zone_bandwidth_jobs($1::date, $2::date)', [day, addDays(day, 1)])
+      const withApp = (await queuedJobs(client)).filter(job => job.date === day && job.apps.some(app => app.app_id === appId))
+      expect(withApp).toHaveLength(1)
+      expect(withApp[0]!.apps.filter(app => app.app_id === appId).map(app => app.owner_org).sort()).toEqual([orgId, formerOrg].sort())
+    })
+  })
+
   it('backfills only the last 90 days and nothing past today', async () => {
     await withTransaction(async (client) => {
       const { today } = await utcToday(client)

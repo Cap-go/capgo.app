@@ -26,7 +26,8 @@ SELECT pgmq.create('cron_bandwidth_zone');
 -- to the 90 days the longest-kept zone (capgo.app) still has and to today:
 --   SELECT public.enqueue_zone_bandwidth_jobs('2026-09-02', CURRENT_DATE);
 --
--- Candidates of a day: every (app_id, owner_org) pair of apps and deleted_apps
+-- Candidates of a day: every (app_id, owner_org) pair of apps, deleted_apps and
+-- apps.transfer_history (former owners keep their storage prefix)
 -- whose app has a daily_mau or daily_bandwidth row on that day or the day
 -- before. Pairs are looked up per app through the (app_id, date) primary keys.
 --
@@ -73,6 +74,13 @@ BEGIN
       SELECT apps.app_id, apps.owner_org FROM public.apps
       UNION
       SELECT deleted_apps.app_id, deleted_apps.owner_org FROM public.deleted_apps
+      UNION
+      -- transfer_app does not move objects: bundles uploaded before a
+      -- transfer stay under the former owner's prefix and are still read.
+      SELECT apps.app_id, (transfer.entry->>'transferred_from')::uuid
+      FROM public.apps
+      CROSS JOIN LATERAL pg_catalog.unnest(apps.transfer_history) AS transfer(entry)
+      WHERE transfer.entry->>'transferred_from' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
     ),
     usage_days AS (
       SELECT owners.app_id, owners.owner_org, used.date
