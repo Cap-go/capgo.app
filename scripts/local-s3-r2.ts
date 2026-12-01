@@ -1,6 +1,6 @@
 // Local dev and CI only: an S3-compatible front for the files worker's R2
 // bucket, so the backend's S3 client (utils/s3.ts: presigned PUT/GET/HEAD/
-// DELETE, statObject, copyObject, deleteObject, ListObjectsV2) and the
+// DELETE, statObject, copyObject, deleteObject, ListObjectsV2, DeleteObjects) and the
 // ATTACHMENT_BUCKET binding use the same objects, like R2 in prod.
 //
 // Wrangler's local R2 has no S3 API. This runs in the local router worker,
@@ -106,6 +106,21 @@ async function listObjects(bucket: LocalR2Bucket, bucketName: string, params: UR
   return new Response(body, { headers: XML_HEADERS })
 }
 
+function xmlUnescape(value: string): string {
+  return value.replace(/&#13;|&#xD;/gi, '\r').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, '\'').replace(/&amp;/g, '&')
+}
+
+/** S3 DeleteObjects (`POST /<bucket>?delete`): one R2 batch delete; a missing key counts as deleted, as on R2. */
+async function deleteObjects(bucket: LocalR2Bucket, body: string): Promise<Response> {
+  const keys = [...body.matchAll(/<Key>([\s\S]*?)<\/Key>/g)].map(match => xmlUnescape(match[1]))
+  if (keys.length === 0 || keys.length > 1000)
+    return s3Error(400, 'MalformedXML', 'DeleteObjects needs 1 to 1000 keys')
+  await bucket.delete(keys)
+  const quiet = /<Quiet>\s*true\s*<\/Quiet>/i.test(body)
+  const deleted = quiet ? '' : keys.map(key => `<Deleted><Key>${xmlEscape(key)}</Key></Deleted>`).join('')
+  return new Response(`<?xml version="1.0" encoding="UTF-8"?><DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">${deleted}</DeleteResult>`, { headers: XML_HEADERS })
+}
+
 /** Path-style S3 request (`/<bucket>/<key>`) against one R2 bucket. */
 export async function handleLocalS3(request: Request, bucket: LocalR2Bucket): Promise<Response> {
   const url = new URL(request.url)
@@ -119,6 +134,8 @@ export async function handleLocalS3(request: Request, bucket: LocalR2Bucket): Pr
       return listObjects(bucket, bucketName, url.searchParams)
     if (request.method === 'HEAD')
       return new Response(null, { status: 200 })
+    if (request.method === 'POST' && url.searchParams.has('delete'))
+      return deleteObjects(bucket, await request.text())
     return s3Error(501, 'NotImplemented', `${request.method} on a bucket is not supported locally`)
   }
 
