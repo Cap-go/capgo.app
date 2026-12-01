@@ -16,8 +16,12 @@ import { getEnv } from './utils.ts'
  */
 export { FILES_BANDWIDTH_ZONE_TAGS, parseZoneBandwidthTags, usesZoneBandwidth, zoneBandwidthTags } from '../plugin_runtime/utils/zoneBandwidthConfig.ts'
 
-/** Aliased sub-queries per GraphQL request: 100 exceeds the node quota, 50 passes. */
+/** Apps (distinct app_id) per cron_bandwidth_zone queue message. */
 export const APPS_PER_REQUEST = 40
+/** Aliased sub-queries per GraphQL request: 50 passes the node quota, 100 does not. */
+export const GRAPHQL_ALIASES_PER_REQUEST = 10
+export const ZONE_BANDWIDTH_BUDGET_ERROR = 'zone_analytics_budget_depleted'
+export const ZONE_BANDWIDTH_BUDGET_RETRY_SECONDS = 300
 /**
  * edgeResponseBytes counts the response headers too (no body bytes in this
  * dataset). Measured ~1,460 bytes on delta reads; 1,500 per request keeps the
@@ -208,6 +212,14 @@ export function isBudgetDepleted(json: GraphqlResponse | null, status: number) {
   return status === 429 || Boolean(json?.errors?.some(error => /budget depleted|rate limit/i.test(error.message)))
 }
 
+export class ZoneAnalyticsBudgetDepleted extends Error {
+  readonly code = ZONE_BANDWIDTH_BUDGET_ERROR
+  readonly retryAfterSeconds = ZONE_BANDWIDTH_BUDGET_RETRY_SECONDS
+  constructor() {
+    super('Zone analytics GraphQL budget depleted')
+  }
+}
+
 /** [date, date + 1 day) as the ISO instants the GraphQL datetime filters take. */
 export function dayWindow(date: string) {
   const start = Date.parse(`${date}T00:00:00Z`)
@@ -261,7 +273,7 @@ export async function zoneGraphql(token: string, query: string, fetchImpl: typeo
   })
   const json = await response.json().catch(() => null) as GraphqlResponse | null
   if (isBudgetDepleted(json, response.status))
-    throw new Error('Zone analytics GraphQL budget depleted')
+    throw new ZoneAnalyticsBudgetDepleted()
   if (!response.ok || !json)
     throw new Error(`Zone analytics GraphQL HTTP ${response.status}`)
   return json
@@ -287,8 +299,8 @@ async function zoneLimits(zoneTag: string, token: string, fetchImpl: typeof fetc
  * that no longer keeps the day is skipped (usecapgo.com keeps 31 days); every
  * other zone must answer, else the job throws and the queue retries it.
  */
-/** Requests of one zone sent at once when a job holds more than APPS_PER_REQUEST owner pairs. */
-export const ZONE_REQUESTS_IN_FLIGHT = 3
+/** Requests of one zone sent at once when a job holds more than GRAPHQL_ALIASES_PER_REQUEST owner pairs. */
+export const ZONE_REQUESTS_IN_FLIGHT = 1
 
 async function mapInBatches<T>(items: T[], size: number, run: (item: T) => Promise<void>) {
   for (let index = 0; index < items.length; index += size)
@@ -304,38 +316,73 @@ export async function readZoneBandwidth(zoneTags: string[], token: string, date:
  * When only some do, the totals miss the expired zones: write them with
  * upsertDailyBandwidth({ neverLower: true }) so stored usage is never erased.
  */
-export async function readZoneBandwidthDay(zoneTags: string[], token: string, date: string, ownedApps: string[], fetchImpl: typeof fetch = fetch, nowMs = Date.now()) {
+export interface ZoneBandwidthAfterZone {
+  zoneTag: string
+  rows: ReturnType<typeof appDayTotals>
+  complete: boolean
+}
+
+async function readOneZoneDay(
+  zoneTag: string,
+  token: string,
+  date: string,
+  apps: string[],
+  reads: Map<string, Map<string, DaySum>>,
+  fetchImpl: typeof fetch,
+  nowMs: number,
+) {
+  if (!zoneKeepsDay(date, await zoneLimits(zoneTag, token, fetchImpl), nowMs))
+    return false
   const window = dayWindow(date)
+  const parts: string[][] = []
+  for (let index = 0; index < apps.length; index += GRAPHQL_ALIASES_PER_REQUEST)
+    parts.push(apps.slice(index, index + GRAPHQL_ALIASES_PER_REQUEST))
+  await mapInBatches(parts, ZONE_REQUESTS_IN_FLIGHT, async (part) => {
+    let withDeviceFilter = !zonesWithoutQueryFilter.has(zoneTag)
+    let json = await zoneGraphql(token, buildAppDaysQuery(zoneTag, part, window, withDeviceFilter), fetchImpl)
+    if (withDeviceFilter && lacksQueryFilter(json)) {
+      zonesWithoutQueryFilter.add(zoneTag)
+      withDeviceFilter = false
+      json = await zoneGraphql(token, buildAppDaysQuery(zoneTag, part, window, withDeviceFilter), fetchImpl)
+    }
+    parseAppDaysResponse(json, part, reads)
+  })
+  return true
+}
+
+export async function readZoneBandwidthDay(
+  zoneTags: string[],
+  token: string,
+  date: string,
+  ownedApps: string[],
+  fetchImpl: typeof fetch = fetch,
+  nowMs = Date.now(),
+  afterZone?: (snapshot: ZoneBandwidthAfterZone) => Promise<void> | void,
+) {
   const apps = ownedApps.filter(isQueryableOwnedApp)
   if (apps.length === 0)
     return { rows: [], complete: true }
   const reads = new Map<string, Map<string, DaySum>>()
-  // Zones that kept the day: with at least one, apps without reads had none there.
+  const appIdsForZeros = apps.map(owned => splitOwnedApp(owned).appId)
   let coveredZones = 0
-  await Promise.all(zoneTags.map(async (zoneTag) => {
+  const zonesKept = []
+  for (const zoneTag of zoneTags) {
     if (!zoneKeepsDay(date, await zoneLimits(zoneTag, token, fetchImpl), nowMs))
-      return
+      continue
+    zonesKept.push(zoneTag)
+  }
+  for (const zoneTag of zoneTags) {
+    const kept = await readOneZoneDay(zoneTag, token, date, apps, reads, fetchImpl, nowMs)
+    if (!kept)
+      continue
     coveredZones++
-    // At most APPS_PER_REQUEST aliases per request (the GraphQL node quota);
-    // all parts are summed before the caller overwrites the daily totals.
-    const parts: string[][] = []
-    for (let index = 0; index < apps.length; index += APPS_PER_REQUEST)
-      parts.push(apps.slice(index, index + APPS_PER_REQUEST))
-    // At most ZONE_REQUESTS_IN_FLIGHT requests of a zone at once.
-    await mapInBatches(parts, ZONE_REQUESTS_IN_FLIGHT, async (part) => {
-      let withDeviceFilter = !zonesWithoutQueryFilter.has(zoneTag)
-      let json = await zoneGraphql(token, buildAppDaysQuery(zoneTag, part, window, withDeviceFilter), fetchImpl)
-      if (withDeviceFilter && lacksQueryFilter(json)) {
-        // Display only: on such a zone, reads without a device_id (console, CLI) are counted too.
-        zonesWithoutQueryFilter.add(zoneTag)
-        withDeviceFilter = false
-        json = await zoneGraphql(token, buildAppDaysQuery(zoneTag, part, window, withDeviceFilter), fetchImpl)
-      }
-      parseAppDaysResponse(json, part, reads)
-    })
-  }))
-  const rows = appDayTotals(reads, date, DEFAULT_HEADER_BYTES, coveredZones > 0 ? apps.map(owned => splitOwnedApp(owned).appId) : [])
-  return { rows, complete: coveredZones === zoneTags.length }
+    const complete = coveredZones === zonesKept.length
+    const rows = appDayTotals(reads, date, DEFAULT_HEADER_BYTES, appIdsForZeros)
+    if (afterZone)
+      await afterZone({ zoneTag, rows, complete })
+  }
+  const rows = appDayTotals(reads, date, DEFAULT_HEADER_BYTES, coveredZones > 0 ? appIdsForZeros : [])
+  return { rows, complete: coveredZones === zonesKept.length }
 }
 
 /** Test hook: forget the per-isolate zone settings. */

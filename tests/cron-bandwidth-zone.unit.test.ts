@@ -15,7 +15,7 @@ vi.mock('../supabase/functions/_backend/utils/hono.ts', async importOriginal => 
 }))
 
 const { app, parseZoneBandwidthJob } = await import('../supabase/functions/_backend/triggers/cron_bandwidth_zone.ts')
-const { DAILY_BANDWIDTH_RAISE_SQL, DAILY_BANDWIDTH_UPSERT_SQL } = await import('../supabase/functions/_backend/utils/daily_bandwidth.ts')
+const { DAILY_BANDWIDTH_UPSERT_SQL } = await import('../supabase/functions/_backend/utils/daily_bandwidth.ts')
 const { DEFAULT_HEADER_BYTES, resetZoneBandwidthCaches } = await import('../supabase/functions/_backend/utils/zoneBandwidth.ts')
 
 const ZONE = '7fe39404d772c5a0b4444f5a0475a586'
@@ -72,8 +72,8 @@ describe('cron_bandwidth_zone', () => {
     const response = await post(job)
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ status: 'ok', date: DATE, apps: 2 })
-    expect(mocks.query).toHaveBeenCalledTimes(1)
-    const [sql, [rows]] = mocks.query.mock.calls[0]!
+    expect(mocks.query).toHaveBeenCalledTimes(2)
+    const [sql, [rows]] = mocks.query.mock.calls[1]!
     expect(sql).toBe(DAILY_BANDWIDTH_UPSERT_SQL)
     // com.b.app had no reads: written as zero, replacing any older value of the day.
     expect(JSON.parse(rows)).toEqual([
@@ -103,7 +103,7 @@ describe('cron_bandwidth_zone', () => {
     expect((await post(job)).status).toBeGreaterThanOrEqual(400)
   })
 
-  it('fails the job when a zone fails, writing nothing, so the queue retries it', async () => {
+  it('writes zone A then fails on a depleted zone B budget so the queue retries later', async () => {
     fetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
       const { query } = JSON.parse(String(init.body)) as { query: string }
       if (query.includes('settings'))
@@ -112,8 +112,13 @@ describe('cron_bandwidth_zone', () => {
         return Response.json({ errors: [{ message: 'Rate limiter budget depleted' }] })
       return Response.json({ data: { viewer: { zones: [{ a0: [group(1, 9_000)], a1: [], a2: [] }] } }, errors: null })
     })
-    expect((await post(job)).status).toBeGreaterThanOrEqual(500)
-    expect(mocks.query).not.toHaveBeenCalled()
+    expect((await post(job)).status).toBe(429)
+    expect(mocks.query).toHaveBeenCalledTimes(1)
+    const [, [rows]] = mocks.query.mock.calls[0]!
+    expect(JSON.parse(rows)).toEqual([
+      { app_id: 'com.a.app', date: DATE, bandwidth: 9_000 - DEFAULT_HEADER_BYTES },
+      { app_id: 'com.b.app', date: DATE, bandwidth: 0 },
+    ])
   })
 
   it('writes zero totals when no queried app had reads, replacing older values', async () => {
@@ -143,7 +148,7 @@ describe('cron_bandwidth_zone', () => {
     })
     expect(await (await post({ ...job, date: oldDate })).json()).toEqual({ status: 'ok', date: oldDate, apps: 2 })
     const [sql, [rows]] = mocks.query.mock.calls[0]!
-    expect(sql).toBe(DAILY_BANDWIDTH_RAISE_SQL)
+    expect(sql).toBe(DAILY_BANDWIDTH_UPSERT_SQL)
     expect(JSON.parse(rows)).toEqual([
       { app_id: 'com.a.app', date: oldDate, bandwidth: 0 },
       { app_id: 'com.b.app', date: oldDate, bandwidth: 3_500 - DEFAULT_HEADER_BYTES },

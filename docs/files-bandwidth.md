@@ -74,15 +74,23 @@ The bytes of an app and day are the sum over zones and owner orgs of
   that still has messages in the queue is skipped.
 - Candidates of a day: every pair of `apps` and `deleted_apps` whose app has a
   `daily_mau` or `daily_bandwidth` row that day or the day before.
-- One message is at most 40 apps (`APPS_PER_REQUEST`: 50 aliases pass the
-  GraphQL node quota, 100 do not) and one request per zone, inside the
-  15-second queue dispatch timeout. The first job of an isolate also reads
-  each zone's retention settings.
-- Messages become visible 10 per minute (`send_batch` delays) and the queue
-  task reads 10 per run: about 20 GraphQL requests a minute, inside the
-  GraphQL rate limit (300 queries per 5 minutes), also during a backfill.
-- A depleted GraphQL budget, an HTTP error or a GraphQL error throws: the
-  queue retries the message (at most 5 reads, like every queue).
+- One message is at most 40 apps (`APPS_PER_REQUEST`). Each GraphQL request
+  holds at most 10 aliased sub-queries (`GRAPHQL_ALIASES_PER_REQUEST`: 50
+  pass the node quota, 100 do not), one request in flight per zone at a time.
+  The first job of an isolate also reads each zone's retention settings.
+  Each zone is read and written before the next starts, so one zone failing
+  does not discard another zone's write.
+- Messages become visible 10 per minute (`send_batch` delays). The queue
+  consumer runs at most **one** call per minute with batch size 1 or 2, so
+  GraphQL stays inside the Cloudflare budget (300 queries per 5 minutes),
+  also during a backfill.
+- A depleted GraphQL budget or HTTP 429 returns `zone_analytics_budget_depleted`:
+  the consumer delays the message at least 300 seconds before the next read
+  (not the default 120 s visibility). Other errors retry with the normal
+  visibility timeout (at most 5 reads, like every queue).
+- After a retry storm, recover archived jobs once (service_role):
+  `SELECT public.requeue_archived_zone_bandwidth_jobs(500);` It is idempotent
+  and respects the one-per-minute stagger.
 - Charts read `daily_bandwidth` through `get_app_metrics` and
   `get_total_metrics`, whose caches expire after 5 minutes: nothing to
   invalidate.
@@ -103,8 +111,9 @@ retention is skipped for that zone only (usecapgo.com reads stop after 31
 days). When every zone keeps the day, the job overwrites it with its absolute
 value (zero for a queried app without reads). When only some zones do, the
 stored value is only raised, never lowered, so usage of the expired zone is
-not erased. Running it again is safe either way. At 10 messages a minute, 90 days of a few thousand apps take
-several hours to drain; `pgmq.metrics('cron_bandwidth_zone')` shows progress.
+not erased. Running it again is safe either way. At one message a minute from
+the consumer (plus the enqueue stagger), 90 days of a few thousand apps take
+longer to drain; `pgmq.metrics('cron_bandwidth_zone')` shows progress.
 
 ## Accuracy
 

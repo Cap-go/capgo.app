@@ -565,9 +565,16 @@ async function processQueueMessage(c: Context, queueName: string, message: Messa
   }
 }
 
+const CRON_BANDWIDTH_ZONE_QUEUE = 'cron_bandwidth_zone'
+const CRON_BANDWIDTH_ZONE_BATCH_SIZE = 2
+const CRON_BANDWIDTH_ZONE_CONCURRENCY = 1
+const ZONE_BANDWIDTH_BUDGET_ERROR = 'zone_analytics_budget_depleted'
+
 function getQueueBatchSize(queueName: string, requestedBatchSize: number): number {
   if (queueName === 'cron_onboarding_refresh_apps')
     return Math.min(requestedBatchSize, ONBOARDING_MESSAGES_PER_MINUTE)
+  if (queueName === CRON_BANDWIDTH_ZONE_QUEUE)
+    return Math.min(requestedBatchSize, CRON_BANDWIDTH_ZONE_BATCH_SIZE)
   if (isVersionQueueFunction(queueName))
     return Math.min(requestedBatchSize, VERSION_QUEUE_BATCH_SIZE)
   return requestedBatchSize
@@ -576,11 +583,26 @@ function getQueueBatchSize(queueName: string, requestedBatchSize: number): numbe
 function getQueueHttpConcurrency(queueName: string): number {
   if (isOnboardingQueue(queueName))
     return ONBOARDING_MESSAGES_PER_MINUTE
+  if (queueName === CRON_BANDWIDTH_ZONE_QUEUE)
+    return CRON_BANDWIDTH_ZONE_CONCURRENCY
   if (queueName === 'on_manifest_create')
     return MANIFEST_QUEUE_HTTP_CONCURRENCY
   if (isVersionQueueFunction(queueName))
     return VERSION_QUEUE_HTTP_CONCURRENCY
   return DEFAULT_QUEUE_HTTP_CONCURRENCY
+}
+
+async function delayCronBandwidthBudgetRetries(
+  db: Awaited<ReturnType<typeof getPgClient>>,
+  msgIds: number[],
+  delaySeconds = 300,
+) {
+  if (msgIds.length === 0)
+    return
+  await db.query(
+    'SELECT public.delay_cron_bandwidth_zone_queue_messages($1::bigint[], $2::integer)',
+    [msgIds, delaySeconds],
+  )
 }
 
 function getQueueVisibilityTimeout(queueName: string): number {
@@ -896,6 +918,12 @@ async function processQueue(c: Context, db: Awaited<ReturnType<typeof getPgClien
   const results = await processQueueMessageChunks(c, db, queueName, messagesToProcess, processConcurrency, waitForCompletion)
 
   const { failed: messagesFailed, successful: successMessages } = partitionQueueResultsForAck(results)
+
+  if (queueName === CRON_BANDWIDTH_ZONE_QUEUE) {
+    const budgetFailed = messagesFailed.filter(message => message.errorDetails.errorCode === ZONE_BANDWIDTH_BUDGET_ERROR)
+    if (budgetFailed.length > 0)
+      await delayCronBandwidthBudgetRetries(db, budgetFailed.map(message => message.msg_id))
+  }
 
   // Successful messages are deleted below, so only failed ones keep a CF ID trail.
   await persistQueueCfIds(c, db, queueName, messagesFailed)

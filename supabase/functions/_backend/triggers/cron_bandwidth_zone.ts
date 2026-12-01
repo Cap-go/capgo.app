@@ -1,10 +1,10 @@
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { Hono } from 'hono/tiny'
 import { upsertDailyBandwidth } from '../utils/daily_bandwidth.ts'
-import { BRES, middlewareAPISecret, parseBody, simpleError } from '../utils/hono.ts'
+import { BRES, middlewareAPISecret, parseBody, quickError, simpleError } from '../utils/hono.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
-import { APPS_PER_REQUEST, ownedAppKey, readZoneBandwidthDay, zoneAnalyticsToken, zoneBandwidthTags } from '../utils/zoneBandwidth.ts'
+import { APPS_PER_REQUEST, ownedAppKey, readZoneBandwidthDay, zoneAnalyticsToken, zoneBandwidthTags, ZONE_BANDWIDTH_BUDGET_ERROR, ZoneAnalyticsBudgetDepleted } from '../utils/zoneBandwidth.ts'
 
 /**
  * One cron_bandwidth_zone job (public.enqueue_zone_bandwidth_jobs): a UTC day
@@ -49,17 +49,35 @@ app.post('/', middlewareAPISecret, async (c) => {
   if (!token)
     throw simpleError('missing_zone_analytics_token', 'CF_ZONE_ANALYTICS_TOKEN (or CF_ANALYTICS_TOKEN) is not set')
 
-  const { rows, complete } = await readZoneBandwidthDay(zoneTags, token, job.date, job.apps.map(app => ownedAppKey(app.owner_org, app.app_id)))
-  cloudlog({ requestId: c.get('requestId'), message: 'cron_bandwidth_zone', date: job.date, apps: job.apps.length, appsWithReads: rows.filter(row => row.bandwidth > 0).length, rowsWritten: rows.length, complete, bytes: rows.reduce((total, row) => total + row.bandwidth, 0) })
-  if (rows.length > 0) {
-    const pg = await getPgClient(c)
-    try {
-      // A zone past its retention: never lower what is stored (it may hold that zone's traffic).
-      await upsertDailyBandwidth(pg, rows, { neverLower: !complete })
-    }
-    finally {
-      closeClient(c, pg)
-    }
+  const ownedKeys = job.apps.map(app => ownedAppKey(app.owner_org, app.app_id))
+  const pg = await getPgClient(c)
+  let finalRows: Awaited<ReturnType<typeof readZoneBandwidthDay>>['rows'] = []
+  let complete = false
+  try {
+    const result = await readZoneBandwidthDay(
+      zoneTags,
+      token,
+      job.date,
+      ownedKeys,
+      fetch,
+      Date.now(),
+      async ({ rows: zoneRows, complete: zoneComplete }) => {
+        if (zoneRows.length === 0)
+          return
+        await upsertDailyBandwidth(pg, zoneRows, { neverLower: !zoneComplete })
+      },
+    )
+    finalRows = result.rows
+    complete = result.complete
   }
-  return c.json({ status: 'ok', date: job.date, apps: rows.length })
+  catch (error) {
+    if (error instanceof ZoneAnalyticsBudgetDepleted)
+      throw quickError(429, ZONE_BANDWIDTH_BUDGET_ERROR, error.message, { retry_after_seconds: error.retryAfterSeconds })
+    throw error
+  }
+  finally {
+    closeClient(c, pg)
+  }
+  cloudlog({ requestId: c.get('requestId'), message: 'cron_bandwidth_zone', date: job.date, apps: job.apps.length, appsWithReads: finalRows.filter(row => row.bandwidth > 0).length, rowsWritten: finalRows.length, complete, bytes: finalRows.reduce((total, row) => total + row.bandwidth, 0) })
+  return c.json({ status: 'ok', date: job.date, apps: finalRows.length })
 })
