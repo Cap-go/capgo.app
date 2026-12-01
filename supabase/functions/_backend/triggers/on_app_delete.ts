@@ -6,7 +6,7 @@ import { Hono } from 'hono/tiny'
 import { BRES, middlewareAPISecret, parseBody, triggerValidator } from '../utils/hono.ts'
 import { removeImageFolder } from '../utils/image_storage.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
-import { closeClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { s3 } from '../utils/s3.ts'
 import { backgroundTask } from '../utils/utils.ts'
 import { finalizeDeletedAppStorageHourly } from './cron_stat_app.ts'
@@ -66,10 +66,12 @@ export type StorageClaim = 'claimed' | 'recreated' | 'superseded' | 'running' | 
 async function beginStoragePass(c: Context<MiddlewareKeyVariables>, record: AppRow, pass: number): Promise<StorageClaim> {
   const pg = await getPgClient(c)
   try {
-    const result = await pg.query<{ claim: StorageClaim }>(
+    // A claim (it writes): a bare SELECT can be answered from Hyperdrive's
+    // query cache without running it, so it runs in a transaction.
+    const result = await withPgTransaction(pg, tx => tx.query<{ claim: StorageClaim }>(
       'SELECT public.begin_app_storage_cleanup_pass($1::text, $2::uuid, $3::integer, $4::integer, $5::jsonb) AS claim',
       [record.app_id, record.owner_org, pass, STORAGE_CLEANUP_LEASE_SECONDS, JSON.stringify(record)],
-    )
+    ))
     const claim = result.rows[0]?.claim
     if (claim !== 'claimed' && claim !== 'recreated' && claim !== 'superseded' && claim !== 'running')
       throw new Error(`Unexpected storage cleanup claim: ${String(claim)}`)
@@ -85,10 +87,11 @@ async function beginStoragePass(c: Context<MiddlewareKeyVariables>, record: AppR
  * pass with a delay unless the app id exists again in this org. Returns whether a pass was queued.
  */
 async function finishStoragePass(pg: PgClient, record: AppRow, pass: number, done: boolean): Promise<boolean> {
-  const result = await pg.query<{ msg_id: string | number | null }>(
+  // Writes (clears state or queues the next pass): run in a transaction, see beginStoragePass.
+  const result = await withPgTransaction(pg, tx => tx.query<{ msg_id: string | number | null }>(
     'SELECT public.finish_app_storage_cleanup_pass($1::text, $2::uuid, $3::integer, $4::boolean, $5::integer, $6::integer) AS msg_id',
     [record.app_id, record.owner_org, pass, done, STORAGE_CLEANUP_REQUEUE_DELAY_SECONDS, STORAGE_CLEANUP_LEASE_SECONDS],
-  )
+  ))
   return result.rows[0]?.msg_id != null
 }
 
