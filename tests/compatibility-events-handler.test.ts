@@ -26,6 +26,8 @@ async function runQuery(sql: string, params: any[], ctx: { appVersionsById: type
 }
 
 // The public default this update demotes (Case A), or none (Case B).
+// Latest channel rows the trigger was told about (the gated insert locks and re-reads them).
+const channelRows: Record<number, any> = {}
 // Channels returned to the minimum-update-version recheck.
 let minRecheckChannels: any[] = []
 let demotedChannel: { id: number, version: number | null, disable_auto_update: string } | null = null
@@ -63,6 +65,12 @@ async function routeQuery(sql: string, params: any[], ctx: { appVersionsById: ty
       })
   }
 
+  // Gated insert: lock and re-read the channel strategy and bundle minimum.
+  if (sql.includes('FOR SHARE OF ch, av')) {
+    const channel = channelRows[params[0]]
+    const bundle = ctx.appVersionsById[params[1]]
+    return channel && bundle ? [{ disable_auto_update: channel.disable_auto_update, min_update_version: bundle.min_update_version ?? null }] : []
+  }
   if (sql.includes('public.channels')) {
     // recheckCompatibilityAfterMinUpdateChange: version_number defaults serving the bundle.
     if (sql.startsWith('SELECT * FROM public.channels'))
@@ -91,11 +99,10 @@ async function routeQuery(sql: string, params: any[], ctx: { appVersionsById: ty
       const row = { org_id, app_id, source, platform, channel_id, channel_name, current_version_id, current_version_name, previous_version_id, previous_version_name, offenders: JSON.parse(offenders), change_occurred_at, previous_native_packages: JSON.parse(previous_native_packages) }
       const k = dedupKey(row)
       const existing = ctx.events.find(e => dedupKey(e) === k)
-      // Strategy-gated rows are stored resolved (open if a version_number
-      // bundle's minimum changed since the decision), ON CONFLICT DO NOTHING.
+      // Strategy-gated rows are stored resolved unless the locked re-read
+      // changed the verdict ($15 false: stored open), ON CONFLICT DO NOTHING.
       if (sql.includes(`'strategy_gated'`)) {
-        const [, , , , , , , , , , , , , note, checksMin, gatedMin] = params
-        const stillGated = !checksMin || (ctx.appVersionsById[current_version_id]?.min_update_version ?? null) === gatedMin
+        const [, , , , , , , , , , , , , note, stillGated] = params
         if (!existing) {
           ctx.events.push(stillGated
             ? { id: ctx.events.length + 1, ...row, resolved_at: 'now', resolved_by: null, resolution_kind: 'strategy_gated', resolution_note: note }
@@ -209,7 +216,9 @@ function updatePayload(record: Record<string, unknown>, oldRecord: Record<string
   }
 }
 
-function post(body: unknown) {
+function post(body: any) {
+  if (body?.record?.id != null)
+    channelRows[body.record.id] = body.record
   return app.request(new Request('http://local/', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -224,6 +233,8 @@ describe('on_channel_update compatibility events (integration)', () => {
     eventStore.length = 0
     demotedChannel = null
     minRecheckChannels = []
+    for (const id of Object.keys(channelRows))
+      delete channelRows[Number(id)]
     pgQuery.mockImplementation((sql: string, params: any[] = []) => runQuery(sql, params, { appVersionsById: appVersions, events: eventStore }))
   })
 
@@ -527,8 +538,8 @@ describe('on_channel_update compatibility events (integration)', () => {
       appVersions[700] = { ...appVersions[700], min_update_version: '7.0.0' }
       const route = pgQuery.getMockImplementation()!
       pgQuery.mockImplementation(async (sql: string, params: any[] = []) => {
-        // A concurrent bundle edit lowers the minimum after the decision, before the insert.
-        if (sql.includes(`'strategy_gated'`) && sql.startsWith('INSERT'))
+        // A concurrent bundle edit lowers the minimum after the decision, before the locked re-read.
+        if (sql.includes('FOR SHARE OF ch, av'))
           appVersions[700] = { ...appVersions[700], min_update_version: '6.0.0' }
         return route(sql, params)
       })
@@ -541,6 +552,20 @@ describe('on_channel_update compatibility events (integration)', () => {
       finally {
         appVersions[700] = { id: 700, name: '7.0.0', native_packages: PKG_V7 }
       }
+    })
+
+    it('stores a gated event open when the strategy is loosened concurrently', async () => {
+      const route = pgQuery.getMockImplementation()!
+      pgQuery.mockImplementation(async (sql: string, params: any[] = []) => {
+        // A concurrent strategy change to none committed before the locked re-read.
+        if (sql.includes('FOR SHARE OF ch, av'))
+          channelRows[101] = { ...channelRows[101], disable_auto_update: 'none' }
+        return route(sql, params)
+      })
+      await post(updatePayload(channelRecord({ version: 700, disable_auto_update: 'major' }), channelRecord({ version: 600, disable_auto_update: 'major' })))
+      expect(gated()).toHaveLength(0)
+      expect(open()).toHaveLength(1)
+      expect(open()[0]).toMatchObject({ current_version_id: 700, previous_version_id: 600 })
     })
 
     it('does not recheck store builds that already received the previous bundle', async () => {

@@ -16,7 +16,7 @@ import { BRES, middlewareAPISecret, simpleError, triggerValidator } from '../uti
 import { purgeUpdatesCache } from '../utils/purgeUpdatesCache.ts'
 import { backgroundTask } from '../utils/utils.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
-import { closeClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { queryJson, queryJsonOne } from '../utils/pg_rls.ts'
 import { retryWithBackoff } from '../utils/retry.ts'
 import {
@@ -263,8 +263,10 @@ async function loadGatedBaselines(
     // The newest gated row of each pair carries a snapshot of the baseline
     // (name, native packages): a purged bundle is still checked, from it.
     // LEFT JOIN keeps every pair in the page, so a short page is the last.
-    const outcome: { result?: GatedBaselineRow[], lastError?: unknown } = await retryWithBackoff((): Promise<GatedBaselineRow[]> => queryJson<GatedBaselineRow>(
-      pg,
+    // Read in a transaction: this low-volume trigger must see gated rows a
+    // concurrent pass just committed, never a Hyperdrive-cached page.
+    const outcome: { result?: GatedBaselineRow[], lastError?: unknown } = await retryWithBackoff((): Promise<GatedBaselineRow[]> => withPgTransaction(pg, tx => queryJson<GatedBaselineRow>(
+      tx,
       `SELECT gated.platform, gated.last_id, gated.previous_version_id,
         av.name AS bundle_name, ce.previous_version_name AS snapshot_name,
         av.native_packages AS bundle_native_packages, ce.previous_native_packages AS snapshot_native_packages,
@@ -283,7 +285,7 @@ async function loadGatedBaselines(
       LEFT JOIN public.app_versions av ON av.id = gated.previous_version_id
       ORDER BY gated.last_id DESC`,
       [record.app_id, platforms, pageCursor, GATED_BASELINE_PAGE_SIZE],
-    ), { attempts: UPDATE_RETRY_ATTEMPTS, baseDelayMs: UPDATE_RETRY_DELAY_MS })
+    )), { attempts: UPDATE_RETRY_ATTEMPTS, baseDelayMs: UPDATE_RETRY_DELAY_MS })
     const rows = outcome.result
     // A page that cannot be read fails the whole recheck: a partial scan must
     // never pass for a complete one (a baseline on the missing page would
@@ -531,30 +533,39 @@ function upsertCompatibilityEvent(pg: PgClient, event: CompatibilityEventInsert)
   ]
   // Expected change: stored already resolved, only kept as a baseline a later
   // change can recheck. A redelivery leaves the stored row untouched.
-  if (event.strategy_gated) {
-    // On a version_number channel the verdict rests on the bundle's minimum.
-    // Store it resolved only if the bundle still has the minimum the decision
-    // read: a lower minimum written concurrently (whose recheck could not see
-    // this row yet) leaves the event open instead, so it still warns.
-    const checksMin = event.gated_min_update_version !== undefined
-    return pg.query(
-      `INSERT INTO public.compatibility_events (
-        org_id, app_id, source, platform, channel_id, channel_name, current_version_id, current_version_name,
-        previous_version_id, previous_version_name, offenders, change_occurred_at, previous_native_packages,
-        resolved_at, resolution_kind, resolution_note
+  const gatedOn = event.gated_on
+  if (event.strategy_gated && gatedOn) {
+    // The verdict rests on the channel's strategy and the bundle's minimum.
+    // Lock both rows FOR SHARE and re-read them in the same transaction as the
+    // insert: a concurrent strategy or minimum edit either committed first
+    // (seen here: the event is stored open, so it still warns) or waits for
+    // this commit, and its own trigger pass then finds this gated row.
+    return withPgTransaction(pg, async (tx) => {
+      const locked = await tx.query<{ disable_auto_update: ChannelRow['disable_auto_update'], min_update_version: string | null }>(
+        `SELECT ch.disable_auto_update, av.min_update_version
+        FROM public.channels ch, public.app_versions av
+        WHERE ch.id = $1 AND av.id = $2
+        FOR SHARE OF ch, av`,
+        [event.channel_id, event.current_version_id],
       )
-      SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13::jsonb,
-        CASE WHEN still_gated THEN now() END,
-        CASE WHEN still_gated THEN 'strategy_gated' END,
-        CASE WHEN still_gated THEN $14 END
-      FROM (
-        SELECT NOT $15::boolean
-          OR (SELECT av.min_update_version FROM public.app_versions av WHERE av.id = $7) IS NOT DISTINCT FROM $16::text
-          AS still_gated
-      ) decision
-      ON CONFLICT (${COMPATIBILITY_DEDUP_CONFLICT}) DO NOTHING`,
-      [...params, `Expected: the update strategy keeps ${event.current_version_name} away from store builds made for ${event.previous_version_name}.`, checksMin, event.gated_min_update_version ?? null],
-    )
+      const row = locked.rows[0]
+      const stillGated = Boolean(row)
+        && row.disable_auto_update === gatedOn.strategy
+        && (gatedOn.strategy !== 'version_number' || (row.min_update_version ?? null) === gatedOn.minUpdateVersion)
+      return tx.query(
+        `INSERT INTO public.compatibility_events (
+          org_id, app_id, source, platform, channel_id, channel_name, current_version_id, current_version_name,
+          previous_version_id, previous_version_name, offenders, change_occurred_at, previous_native_packages,
+          resolved_at, resolution_kind, resolution_note
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13::jsonb,
+          CASE WHEN $15::boolean THEN now() END,
+          CASE WHEN $15::boolean THEN 'strategy_gated' END,
+          CASE WHEN $15::boolean THEN $14 END)
+        ON CONFLICT (${COMPATIBILITY_DEDUP_CONFLICT}) DO NOTHING`,
+        [...params, `Expected: the update strategy keeps ${event.current_version_name} away from store builds made for ${event.previous_version_name}.`, stillGated],
+      )
+    })
   }
   return pg.query(
     `INSERT INTO public.compatibility_events (
@@ -672,12 +683,14 @@ export async function recheckCompatibilityAfterMinUpdateChange(
   let pg: PgClient | undefined
   try {
     pg = await getPgClient(c)
-    channels = await queryJson<ChannelRow>(
-      pg,
+    // Uncached read (transaction): the strategy may have just changed.
+    const db = pg
+    channels = await withPgTransaction(db, tx => queryJson<ChannelRow>(
+      tx,
       `SELECT * FROM public.channels
       WHERE app_id = $1 AND version = $2 AND public = true AND disable_auto_update = 'version_number'`,
       [version.app_id, version.id],
-    )
+    ))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Failed to load channels for a minimum update version recheck', error, app_id: version.app_id, versionId: version.id })
