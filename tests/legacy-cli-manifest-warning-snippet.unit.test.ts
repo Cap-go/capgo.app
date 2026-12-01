@@ -86,6 +86,7 @@ describe('legacy_cli_manifest_warning snippet marker', () => {
     ['POST', '/functions/v1/triggers/stripe_event', 'https://api.capgo.app/triggers/stripe_event'],
     ['POST', '/functions/v1/updates', 'https://plugin.capgo.app/updates'],
     ['POST', '/functions/v1/stats', 'https://plugin.capgo.app/stats'],
+    ['POST', '/functions/v1/updates_debug', 'https://plugin.capgo.app/updates'],
     ['DELETE', '/functions/v1/channel_self?app_id=com.test.app', 'https://plugin.capgo.app/channel_self?app_id=com.test.app'],
   ])('forwards old-CLI %s %s to the Cloudflare backend', async (method, path, target) => {
     const origin = stubOrigin(Response.json({ status: 'success' }, { status: 200 }))

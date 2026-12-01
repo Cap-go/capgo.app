@@ -36,6 +36,9 @@ export function mapLegacyFunctionsPath(pathname: string): LegacyFunctionsRoute |
     return null
   if (PLUGIN_FUNCTIONS.has(name))
     return { worker: 'plugin', path }
+  // The deleted updates_debug edge function served the same /updates handler.
+  if (name === 'updates_debug')
+    return { worker: 'plugin', path: `/updates${path.slice('/updates_debug'.length)}` }
   if (name === 'files' || FILES_PRIVATE_PATHS.some(prefix => startsWithSegment(path, prefix)))
     return { worker: 'files', path }
   return { worker: 'api', path }

@@ -10,7 +10,7 @@ import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 // --- Worker logic imports ---
 import { integerLikeSchema, safeParseSchema } from '../utils/schema_validation.ts'
-import { backgroundTask, getEnv, WAIT_FOR_COMPLETION_HEADER } from '../utils/utils.ts'
+import { getEnv, WAIT_FOR_COMPLETION_HEADER } from '../utils/utils.ts'
 import { perMessageManifestSizeLookupBudget } from '../utils/manifest_size_lookup_budget.ts'
 import { skipLegacyManifestSize, updateDeltaFileSize } from './on_manifest_create.ts'
 
@@ -1151,10 +1151,6 @@ async function mass_edit_queue_messages_cf_ids(
 }
 
 // --- Hono app setup ---
-function shouldRunQueueSyncInBackground(queueName: string): boolean {
-  return queueName !== 'on_manifest_create' && !isOnboardingQueue(queueName)
-}
-
 function isOnboardingQueue(queueName: string): boolean {
   return queueName === 'cron_onboarding_refresh_apps'
 }
@@ -1163,7 +1159,7 @@ async function runQueueSync(
   c: Context,
   queueName: string,
   finalBatchSize: number,
-  executionMode: 'background' | 'awaited',
+  executionMode: 'awaited',
   waitForCompletion = false,
 ): Promise<QueueProcessResult> {
   cloudlog({ requestId: c.get('requestId'), message: `[Queue Sync] Starting ${executionMode} execution for queue: ${queueName} with batch size: ${finalBatchSize}` })
@@ -1230,12 +1226,10 @@ app.post('/sync', async (c) => {
     })
   }
 
-  if (shouldRunQueueSyncInBackground(queueName) && !waitForCompletion) {
-    await backgroundTask(c, runQueueSync(c, queueName, finalBatchSize, 'background'))
-    cloudlog({ requestId: c.get('requestId'), message: `[Sync Request] Responding 202 Accepted. Time: ${Date.now() - handlerStart}ms` })
-    return c.json(BRES, 202)
-  }
-
+  // Always process inside the request: a Worker cancels waitUntil work 30 s
+  // after the response, which would cut a long batch (version queues allow
+  // 300 s per message) off before its messages are deleted. The dispatcher
+  // stops waiting at its timeout without cancelling this request.
   await runQueueSync(c, queueName, finalBatchSize, 'awaited', waitForCompletion)
   cloudlog({ requestId: c.get('requestId'), message: `[Sync Request] Responding 202 Accepted after awaited queue processing. Time: ${Date.now() - handlerStart}ms` })
   return c.json(BRES, 202)
@@ -1260,7 +1254,6 @@ export const __queueConsumerTestUtils__ = {
   normalizeQueueFunctionType,
   partitionQueueResultsForAck,
   prepareQueueHttpBody,
-  shouldRunQueueSyncInBackground,
   queueFailureResponse,
   resolveFunctionUrl,
   sanitizeDiscordResponseBody,

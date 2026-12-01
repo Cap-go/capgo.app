@@ -8,6 +8,7 @@ describe('mapLegacyFunctionsPath', () => {
     ['/functions/v1/updates', { worker: 'plugin', path: '/updates' }],
     ['/functions/v1/stats', { worker: 'plugin', path: '/stats' }],
     ['/functions/v1/channel_self', { worker: 'plugin', path: '/channel_self' }],
+    ['/functions/v1/updates_debug', { worker: 'plugin', path: '/updates' }],
     ['/functions/v1/files/upload/attachments/abc', { worker: 'files', path: '/files/upload/attachments/abc' }],
     ['/functions/v1/files', { worker: 'files', path: '/files' }],
     ['/functions/v1/private/upload_link', { worker: 'files', path: '/private/upload_link' }],
