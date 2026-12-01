@@ -247,8 +247,11 @@ BEGIN
       CROSS JOIN LATERAL (VALUES (usage_days.date), (usage_days.date + 1)) AS candidate(day)
       WHERE candidate.day >= v_from AND candidate.day < v_to
         AND (NOT v_skip_queued OR NOT EXISTS (
-          SELECT 1 FROM pgmq.q_cron_bandwidth_zone queued_job
+          SELECT 1
+          FROM pgmq.q_cron_bandwidth_zone queued_job
+          CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(queued_job.message->'payload'->'apps') AS queued_app(app)
           WHERE queued_job.message->'payload'->>'date' = candidate.day::text
+            AND queued_app.app->>'app_id' = usage_days.app_id
         ))
     ),
     numbered AS (

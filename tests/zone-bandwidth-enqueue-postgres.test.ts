@@ -158,7 +158,7 @@ describe('enqueue_zone_bandwidth_jobs', () => {
     })
   })
 
-  it('hourly: queues today, yesterday too during hours 0-2 UTC, and skips days still queued', async () => {
+  it('hourly: queues today, yesterday too during hours 0-2 UTC, and skips apps already queued', async () => {
     await withTransaction(async (client) => {
       const { today, hour } = await utcToday(client)
       const orgId = await createOrg(client)
@@ -172,6 +172,35 @@ describe('enqueue_zone_bandwidth_jobs', () => {
 
       const { rows } = await client.query<{ sent: number }>('SELECT public.enqueue_zone_bandwidth_jobs() AS sent')
       expect(rows[0]!.sent).toBe(0)
+    })
+  })
+
+  it('hourly: enqueues apps missing from in-flight jobs for the same day', async () => {
+    await withTransaction(async (client) => {
+      const { today } = await utcToday(client)
+      const orgId = await createOrg(client)
+      const prefix = randomUUID().slice(0, 8)
+      const queuedApp = `com.test.zb.partial.${prefix}.a`
+      const missingApp = `com.test.zb.partial.${prefix}.b`
+      await createApp(client, orgId, queuedApp)
+      await createApp(client, orgId, missingApp)
+      await client.query(
+        'INSERT INTO public.daily_mau (app_id, date, mau) VALUES ($1, $2::date, 1), ($3, $2::date, 1)',
+        [queuedApp, today, missingApp],
+      )
+      await client.query(
+        `SELECT pgmq.send('cron_bandwidth_zone', $1::jsonb, 0)`,
+        [JSON.stringify({
+          function_name: 'cron_bandwidth_zone',
+          function_type: 'cloudflare',
+          payload: { date: today, apps: [{ app_id: queuedApp, owner_org: orgId }] },
+        })],
+      )
+      await client.query('SELECT public.enqueue_zone_bandwidth_jobs()')
+      const jobs = await queuedJobs(client)
+      const appIds = new Set(jobs.filter(job => job.date === today).flatMap(job => job.apps.map(app => app.app_id)))
+      expect(appIds.has(queuedApp)).toBe(true)
+      expect(appIds.has(missingApp)).toBe(true)
     })
   })
 
