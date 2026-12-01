@@ -60,10 +60,25 @@ async function resolveCustomerAttribution(c: Context, customerId: string): Promi
   return attribution
 }
 
+// Affonso rejects the whole conversion when the email is malformed, so only a
+// plausible one is sent; the sale must be credited even without the customer details.
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+function affonsoCustomerDetails(charge: Stripe.Charge) {
+  const email = (charge.billing_details?.email ?? charge.receipt_email ?? '').trim()
+  const name = (charge.billing_details?.name ?? '').trim().slice(0, 255)
+  return {
+    ...(email.length <= 254 && EMAIL.test(email) ? { email } : {}),
+    ...(name ? { name } : {}),
+  }
+}
+
 function buildAffonsoConversion(charge: Stripe.Charge, referralId: string) {
   return {
     referral_id: referralId,
     customer_id: getStripeCustomerId(charge.customer) || undefined,
+    // Fills the referral's empty email/name so the commission shows the customer.
+    ...affonsoCustomerDetails(charge),
     sale_amount: stripeAmountToMajorUnits(charge.amount, charge.currency),
     sale_amount_currency: charge.currency.toUpperCase(),
     external_event_id: charge.id,
