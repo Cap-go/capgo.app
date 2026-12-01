@@ -99,17 +99,10 @@ describe('backgroundTask on workerd', () => {
 describe('canRunInBackground', () => {
   afterEach(() => {
     runtimeKey.value = 'node'
-    runtime.EdgeRuntime = originalEdgeRuntime
   })
 
-  it('is false without a waitUntil facility', () => {
-    runtime.EdgeRuntime = undefined
-    expect(canRunInBackground(createContext())).toBe(false)
-  })
-
-  it('is true on the edge runtime with waitUntil', () => {
-    runtime.EdgeRuntime = { waitUntil: vi.fn() }
-    expect(canRunInBackground(createContext())).toBe(true)
+  it('is false outside Workers, where backgroundTask awaits the task', () => {
+    expect(canRunInBackground(createContext({ executionCtx: { waitUntil: vi.fn() } }))).toBe(false)
   })
 
   it('follows the Workers execution context', () => {
