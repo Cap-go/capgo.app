@@ -200,8 +200,15 @@ describe('enqueue_zone_bandwidth_jobs', () => {
       expect(pairsWhileQueued).not.toContain(`${appId}/${orgDeleted}`)
       await client.query('DELETE FROM pgmq.q_cron_bandwidth_zone')
       await client.query('SELECT public.enqueue_zone_bandwidth_jobs()')
-      const appJob = (await queuedJobs(client)).find(job => job.date === today && job.apps.some(app => app.app_id === appId))
-      expect(appJob?.apps.map(app => app.owner_org).sort()).toEqual([orgDeleted, orgLive].sort())
+      const jobWithBothOwners = (await queuedJobs(client)).find((job) => {
+        if (job.date !== today)
+          return false
+        const pairs = job.apps.filter(app => app.app_id === appId)
+        return pairs.length === 2
+          && pairs.some(app => app.owner_org === orgLive)
+          && pairs.some(app => app.owner_org === orgDeleted)
+      })
+      expect(jobWithBothOwners).toBeDefined()
     })
   })
 
