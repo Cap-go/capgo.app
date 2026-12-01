@@ -56,6 +56,13 @@ export interface SignV4Request {
 }
 
 /** Adds host, x-amz-date, x-amz-content-sha256 and authorization to `headers`. */
+// SigV4 orders by code unit (byte order for these ASCII names), not by locale.
+function byCodeUnit(a: string, b: string) {
+  if (a === b)
+    return 0
+  return a < b ? -1 : 1
+}
+
 export async function signV4(request: SignV4Request) {
   const service = request.service ?? 's3'
   const longDate = amzDate(request.date)
@@ -65,13 +72,13 @@ export async function signV4(request: SignV4Request) {
   request.headers.set('x-amz-date', longDate)
   request.headers.set('x-amz-content-sha256', request.payloadHash)
 
-  const signedHeaders = [...request.headers.keys()].map(key => key.toLowerCase()).filter(key => !UNSIGNED_HEADERS.has(key)).sort()
+  const signedHeaders = [...request.headers.keys()].map(key => key.toLowerCase()).filter(key => !UNSIGNED_HEADERS.has(key)).sort(byCodeUnit)
   const canonicalHeaders = signedHeaders.map(key => `${key}:${(request.headers.get(key) ?? '').trim().replace(/ +/g, ' ')}\n`).join('')
   // URL keeps the path percent-encoded: decode each segment, then encode it the AWS way.
   const canonicalUri = request.url.pathname.split('/').map(segment => awsUriEncode(decodeURIComponent(segment))).join('/')
   const canonicalQuery = [...request.url.searchParams.entries()]
     .map(([key, value]) => `${awsUriEncode(key)}=${awsUriEncode(value)}`)
-    .sort()
+    .sort(byCodeUnit)
     .join('&')
   const canonicalRequest = [request.method.toUpperCase(), canonicalUri, canonicalQuery, canonicalHeaders, signedHeaders.join(';'), request.payloadHash].join('\n')
   const stringToSign = ['AWS4-HMAC-SHA256', longDate, scope, await sha256Hex(canonicalRequest)].join('\n')
