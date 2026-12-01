@@ -8,7 +8,6 @@ import { removeImageFolder } from '../utils/image_storage.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { s3 } from '../utils/s3.ts'
-import { purgeSnippetAppFiles } from '../utils/snippet_file_purge.ts'
 import { backgroundTask } from '../utils/utils.ts'
 import { finalizeDeletedAppStorageHourly } from './cron_stat_app.ts'
 
@@ -137,11 +136,9 @@ export async function cleanupDeletedAppResources(
     }
 
     let done = imagesDone
-    let deletedObjects = 0
     try {
       const result = await s3.deleteObjectsWithPrefix(c, `orgs/${record.owner_org}/apps/${record.app_id}/`, { deadline })
       done = imagesDone && result.done
-      deletedObjects = result.deleted
       cloudlog({ requestId: c.get('requestId'), message: 'deleted app storage objects', count: result.deleted, failed: result.failed, done, pass, app_id: record.app_id })
     }
     catch (error) {
@@ -161,10 +158,6 @@ export async function cleanupDeletedAppResources(
       // The claimed state stays; requeue_stalled_app_storage_cleanups queues the next pass.
       cloudlogErr({ requestId: c.get('requestId'), message: 'error finishing app storage cleanup pass', error, pass, app_id: record.app_id })
     }
-    // After the pass is recorded: evict the snippet's cached delta reads of
-    // the deleted objects (best effort, logged; the snippet refill is the backstop).
-    if (deletedObjects > 0)
-      await purgeSnippetAppFiles(c, record.owner_org, record.app_id)
   }
   finally {
     closeClient(c, pg)

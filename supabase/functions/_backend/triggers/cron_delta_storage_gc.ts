@@ -8,8 +8,6 @@ import { BRES, middlewareAPISecret } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getDrizzleClient, getPgClient } from '../utils/pg.ts'
 import { s3 } from '../utils/s3.ts'
-import { purgeSnippetFileCache } from '../utils/snippet_file_purge.ts'
-import { backgroundTask } from '../utils/utils.ts'
 
 /**
  * Delta storage GC: reclaims R2 delta objects no kept version references.
@@ -187,9 +185,6 @@ async function trashBatch(c: Context, db: Database, target: DeleteTarget, paths:
     await db.execute(target.end)
   if (confirmed.length > 0)
     await db.execute(sql`SELECT public.delta_gc_confirm_deleted(${sql.param(confirmed)}::text[])`)
-  // The snippet caches delta reads per data center: evict every key a delete
-  // was attempted for (an unconfirmed one may still land), off the lease path.
-  await backgroundTask(c, purgeSnippetFileCache(c, allowed))
   if (confirmed.length < allowed.length)
     cloudlog({ requestId: c.get('requestId'), message: 'delta gc deletes left for the next pass', target: target.label, allowed: allowed.length, deleted: confirmed.length })
   return { deleted: confirmed.length, complete: confirmed.length === allowed.length && copyComplete }

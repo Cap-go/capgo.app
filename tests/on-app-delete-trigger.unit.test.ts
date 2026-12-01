@@ -17,7 +17,6 @@ const cleanupStarted = vi.fn()
 const deleteObjectsWithPrefix = vi.fn()
 const removeImageFolder = vi.fn()
 const cloudlogErr = vi.fn()
-const purgeSnippetAppFiles = vi.fn()
 
 vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
@@ -28,10 +27,6 @@ vi.mock('../supabase/functions/_backend/utils/s3.ts', () => ({
   s3: {
     deleteObjectsWithPrefix: (...args: unknown[]) => deleteObjectsWithPrefix(...args),
   },
-}))
-
-vi.mock('../supabase/functions/_backend/utils/snippet_file_purge.ts', () => ({
-  purgeSnippetAppFiles: (...args: unknown[]) => purgeSnippetAppFiles(...args),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/image_storage.ts', () => ({
@@ -174,14 +169,6 @@ describe('on_app_delete trigger', () => {
     expect(removeImageFolder).toHaveBeenCalledWith(expect.anything(), 'org/org-1/com.test.delete', { deadline: options.deadline })
     // An empty prefix clears the cleanup state instead of queueing a pass.
     expect(finishCalls().map(([, params]) => params)).toEqual([['com.test.delete', 'org-1', 0, true, STORAGE_CLEANUP_REQUEUE_DELAY_SECONDS, STORAGE_CLEANUP_LEASE_SECONDS]])
-    // The snippet's cached delta reads of the deleted objects are purged.
-    expect(purgeSnippetAppFiles).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'org-1', 'com.test.delete')
-  })
-
-  it('purges nothing when the pass deleted no object', async () => {
-    deleteObjectsWithPrefix.mockResolvedValue({ deleted: 0, failed: 0, done: true })
-    await sendTrigger()
-    expect(purgeSnippetAppFiles).not.toHaveBeenCalled()
   })
 
   it('requeues a delayed follow-up pass when the deadline leaves objects behind', async () => {
