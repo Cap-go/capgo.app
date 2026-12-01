@@ -239,11 +239,13 @@ export async function setAppInternal(appId: string, options: Options, silent = f
 
   // Fill in missing store links the user did not set explicitly in this run.
   if (!silent && (iosStoreUrl === undefined || androidStoreUrl === undefined)) {
+    // Detection is optional: a failed read skips it instead of failing a run
+    // whose settings were already saved.
     const { data: currentApp } = await invokeCapgoCliApi<{ ios_store_url?: string | null, android_store_url?: string | null }>(`app/${encodeURIComponent(appId)}`, {
       apikey: options.apikey!,
       method: 'GET',
       apiHost: options.apiHost,
-    })
+    }).catch(() => ({ data: null }))
     if (currentApp) {
       // A flag passed in this run, even an empty one that clears the link, wins over detection.
       const saved = {

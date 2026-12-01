@@ -157,10 +157,10 @@ async function fillEmptyStoreUrls(c: Context<MiddlewareKeyVariables>, appId: str
     pgClient = await getPgClient(c)
     const result = await pgClient.query<{ ios_store_url: string | null, android_store_url: string | null }>(
       `UPDATE public.apps
-       SET ios_store_url = COALESCE(ios_store_url, $2),
-           android_store_url = COALESCE(android_store_url, $3)
+       SET ios_store_url = COALESCE(NULLIF(ios_store_url, ''), $2),
+           android_store_url = COALESCE(NULLIF(android_store_url, ''), $3)
        WHERE app_id = $1
-         AND (($2::text IS NOT NULL AND ios_store_url IS NULL) OR ($3::text IS NOT NULL AND android_store_url IS NULL))
+         AND (($2::text IS NOT NULL AND NULLIF(ios_store_url, '') IS NULL) OR ($3::text IS NOT NULL AND NULLIF(android_store_url, '') IS NULL))
        RETURNING ios_store_url, android_store_url`,
       [appId, iosUrl, androidUrl],
     )

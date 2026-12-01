@@ -10,7 +10,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: mock
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: async () => true }))
 vi.mock('../supabase/functions/_backend/utils/app_creator.ts', () => ({ addAppCreatorToOnboarding: () => ({}), resolveAppCreatorEmail: () => 'test@example.com' }))
 vi.mock('../supabase/functions/_backend/utils/storage.ts', () => ({ createSignedImageUrl: vi.fn(), getStorageAllowedOrigins: vi.fn(), resolveWritableImageValue: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({ isValidAppId: () => true, getEnv: () => 'true', backgroundTask: (_c: unknown, p: unknown) => p }))
+vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({ isValidAppId: () => true, canRunInBackground: () => false, backgroundTask: (_c: unknown, p: unknown) => p }))
 
 const body = { app_id: 'com.test.abassignment', name: 'Assignment test', owner_org: 'org-id' }
 const context = {

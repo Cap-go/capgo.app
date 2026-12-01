@@ -140,7 +140,7 @@ describe('save store listings', () => {
     })
 
     expect(await response.json()).toEqual({ status: 'ok', app_id: 'com.example.app', ios_store_url: 'https://apps.apple.com/app/id42', android_store_url: null })
-    expect(mocks.query.mock.calls[0][0]).toContain('COALESCE(ios_store_url, $2)')
+    expect(mocks.query.mock.calls[0][0]).toContain("COALESCE(NULLIF(ios_store_url, ''), $2)")
     expect(mocks.canUpdate).toHaveBeenCalledWith(expect.anything(), 'app.update_settings', { appId: 'com.example.app' })
   })
 

@@ -10,7 +10,7 @@ import { cloudlogErr, serializeError } from '../../utils/logging.ts'
 import { closeClient, getPgClient, logPgError } from '../../utils/pg.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { createSignedImageUrl, getStorageAllowedOrigins, resolveWritableImageValue } from '../../utils/storage.ts'
-import { backgroundTask, getEnv, isValidAppId } from '../../utils/utils.ts'
+import { backgroundTask, canRunInBackground, isValidAppId } from '../../utils/utils.ts'
 import { autoSaveStoreListings } from './store_listing_lookup.ts'
 
 export interface CreateApp {
@@ -187,9 +187,10 @@ export async function post(c: Context<MiddlewareKeyVariables>, body: CreateApp):
   }
 
   // Learn which store listing belongs to the app without slowing app creation.
-  // Where background work would block the response (local dev, tests), skip it.
+  // Where background work would block the response (local dev, tests, a
+  // runtime without waitUntil), skip it: detection is optional.
   if (body.detect_store_urls !== false
-    && getEnv(c, 'CAPGO_PREVENT_BACKGROUND_FUNCTIONS') !== 'true'
+    && canRunInBackground(c)
     && (!data.ios_store_url || !data.android_store_url)) {
     const createdAppId = data.app_id
     await backgroundTask(c, autoSaveStoreListings(c, createdAppId).catch((error) => {
