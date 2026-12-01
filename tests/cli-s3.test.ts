@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { APIKEY_TEST_ORG_SUPER_ADMIN, createIsolatedSeedAppOptions, getEndpointUrl, getSupabaseClient, resetAndSeedAppData, resetAppData, resetAppDataStats, USER_ID } from './test-utils'
+import { APIKEY_TEST_ORG_SUPER_ADMIN, createIsolatedSeedAppOptions, getSupabaseClient, resetAndSeedAppData, resetAppData, resetAppDataStats, USER_ID } from './test-utils'
 
 interface UploadResponse {
   url: string
 }
 
 describe('upload_link', async () => {
+  const API_URL = process.env.API_URL ?? process.env.SUPABASE_URL ?? 'http://127.0.0.1:54321'
   const id = randomUUID()
   const fileId = '1.0.42'
   const APPNAME = `com.cli_s3_${id}`
@@ -43,7 +44,7 @@ describe('upload_link', async () => {
       name: fileId,
       version: data2?.id,
     }
-    const res = await fetch(getEndpointUrl('/private/upload_link'), {
+    const res = await fetch(`${API_URL}/functions/v1/private/upload_link`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -70,7 +71,7 @@ describe('upload_link', async () => {
 
   it('should fail without auth', async () => {
     const fileId = `test/${randomUUID()}.txt`
-    const res = await fetch(getEndpointUrl('/private/upload_link'), {
+    const res = await fetch(`${API_URL}/functions/v1/private/upload_link`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -81,7 +82,7 @@ describe('upload_link', async () => {
   })
 
   it('should fail with invalid fileId', async () => {
-    const res = await fetch(getEndpointUrl('/private/upload_link'), {
+    const res = await fetch(`${API_URL}/functions/v1/private/upload_link`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

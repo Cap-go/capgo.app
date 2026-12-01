@@ -27,7 +27,6 @@ import {
 } from '../scripts/published-cli-contract.ts'
 import {
   APIKEY_TEST_ORG_SUPER_ADMIN,
-  CLOUDFLARE_API_URL,
   normalizeLocalhostUrl,
   POSTGRES_URL,
   USER_ID,
@@ -179,10 +178,9 @@ describe('cRITICAL published CLI RPC contract', () => {
       'list',
       '-a',
       APIKEY_TEST_ORG_SUPER_ADMIN,
-      // Published CLI >= 8.90 talks only to the versioned Capgo API (no Supabase SDK),
-      // served locally by the API worker like api.capgo.app in prod.
+      // Published CLI >= 8.90 talks only to the versioned Capgo API (no Supabase SDK).
       '--api-host',
-      CLOUDFLARE_API_URL,
+      `${SUPABASE_URL}/functions/v1`,
       '--output-text',
     ], {
       timeout: 180_000,

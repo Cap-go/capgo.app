@@ -316,10 +316,25 @@ enabled = false
 # user_pool_region = "us-east-1"
 
 [edge_runtime]
-# Capgo serves its API from Cloudflare Workers (`bun backend` runs them with
-# wrangler), never from Supabase Edge Functions. See
-# docs/migrate-from-supabase-edge-functions.md.
-enabled = false
+deno_version = 1
+enabled = true
+# Configure one of the supported request policies: `oneshot`, `per_worker`.
+# Use `oneshot` for hot reload, or `per_worker` for load testing.
+policy = "per_worker"
+# Port to attach the Chrome inspector for debugging edge functions.
+inspector_port = 8083
+
+# Use these configurations to customize your Edge Function.
+# [functions.MY_FUNCTION_NAME]
+# enabled = true
+# verify_jwt = true
+# import_map = "./functions/MY_FUNCTION_NAME/deno.json"
+# Uncomment to specify a custom file path to the entrypoint.
+# Supported file extensions are: .ts, .js, .mjs, .jsx, .tsx
+# entrypoint = "./functions/MY_FUNCTION_NAME/index.ts"
+# Specifies static files to be bundled with the function. Supports glob patterns.
+# For example, if you want to serve static HTML pages in your function:
+# static_files = [ "./functions/MY_FUNCTION_NAME/*.html" ]
 
 [analytics]
 enabled = false
@@ -339,3 +354,119 @@ s3_region = "env(S3_REGION)"
 s3_access_key = "env(S3_ACCESS_KEY)"
 # Configures AWS_SECRET_ACCESS_KEY for S3 bucket
 s3_secret_key = "env(S3_SECRET_KEY)"
+
+
+# PUBLIC ENDPOINTS
+
+[functions.ok]
+verify_jwt = false
+import_map = "./functions/deno.json"
+
+[functions.auth]
+verify_jwt = false
+import_map = "./functions/deno.json"
+
+[functions.bundle]
+verify_jwt = false
+import_map = "./functions/deno.json"
+
+[functions.device]
+verify_jwt = false
+import_map = "./functions/deno.json"
+
+[functions.channel]
+verify_jwt = false
+import_map = "./functions/deno.json"
+
+[functions.organization]
+verify_jwt = false
+import_map = "./functions/deno.json"
+
+[functions.user]
+verify_jwt = false
+import_map = "./functions/deno.json"
+
+[functions.app]
+verify_jwt = false
+import_map = "./functions/deno.json"
+
+[functions.plugin_regions]
+verify_jwt = false
+import_map = "./functions/deno.json"
+
+[functions.build]
+verify_jwt = false
+import_map = "./functions/deno.json"
+
+[functions.notifications]
+verify_jwt = false
+import_map = "./functions/deno.json"
+
+# PLUGIN ENDPOINTS
+
+[functions.channel_self]
+verify_jwt = false
+import_map = "./functions/deno.json"
+
+[functions.updates]
+verify_jwt = false
+import_map = "./functions/deno.json"
+
+[functions.updates_debug]
+verify_jwt = false
+import_map = "./functions/deno.json"
+
+[functions.stats]
+verify_jwt = false
+import_map = "./functions/deno.json"
+
+# PRIVATE ENDPOINTS
+
+[functions.private]
+verify_jwt = false
+import_map = "./functions/deno.json"
+
+# STATISTICS ENDPOINTS
+[functions.statistics]
+verify_jwt = false
+import_map = "./functions/deno.json"
+
+# TRIGGERS ENDPOINTS
+
+[functions.triggers]
+verify_jwt = false
+import_map = "./functions/deno.json"
+
+[functions.apikey]
+verify_jwt = false
+import_map = "./functions/deno.json"
+
+# FILES ENDPOINTS
+
+[functions.files]
+verify_jwt = false
+import_map = "./functions/deno.json"
+
+# WEBHOOKS ENDPOINTS
+
+[functions.webhooks]
+verify_jwt = false
+import_map = "./functions/deno.json"
+
+# Replication 
+
+[functions.replication]
+verify_jwt = false
+import_map = "./functions/deno.json"
+
+# Check CPU Usage
+
+[functions.check_cpu_usage]
+verify_jwt = false
+import_map = "./functions/deno.json"
+
+# Queue Health
+
+[functions.queue_health]
+verify_jwt = false
+import_map = "./functions/deno.json"

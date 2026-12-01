@@ -46,7 +46,7 @@ export function fullCaptureReason(file: string): string | undefined {
   if (file.startsWith('supabase/')) {
     // Device-facing endpoints, test fixtures and auth email templates never render in the console.
     if (/^supabase\/(?:tests|templates)\//.test(file)
-      || file.startsWith('supabase/functions/_backend/plugin_runtime/')
+      || /^supabase\/functions\/(?:updates|updates_debug|stats|channel_self)\//.test(file)
       || file.startsWith('supabase/functions/_backend/emails/')) {
       return undefined
     }

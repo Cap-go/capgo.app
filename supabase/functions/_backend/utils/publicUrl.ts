@@ -15,7 +15,6 @@ export interface PublicUrlValidationMessages {
 }
 
 export interface PublicUrlValidationOptions {
-  /** Local test stacks only: accept loopback IP URLs (http://127.0.0.1:<port>/, http://[::1]/). */
   allowLocalUrls?: boolean
   requireDnsResolution?: boolean
   requireHttps?: boolean
@@ -32,10 +31,6 @@ export function normalizePublicHostname(hostname: string): string {
 
 function isLocalhostHostname(hostname: string): boolean {
   return hostname === 'localhost' || hostname.endsWith(LOCALHOST_SUFFIX)
-}
-
-function isLoopbackIpLiteral(hostname: string): boolean {
-  return hostname === '[::1]' || hostname === '::1' || /^127(?:\.\d{1,3}){3}$/.test(hostname)
 }
 
 function isIpLiteral(hostname: string): boolean {
@@ -123,10 +118,10 @@ export function getPublicUrlSyntaxValidationError(urlString: string, options: Pu
     return options.messages.invalidUrl
   }
 
-  const hostname = normalizePublicHostname(url.hostname)
-  if (options.allowLocalUrls && isLoopbackIpLiteral(hostname))
+  if (options.allowLocalUrls)
     return null
 
+  const hostname = normalizePublicHostname(url.hostname)
   if (isLocalhostHostname(hostname))
     return options.messages.publicHost
 
@@ -144,17 +139,8 @@ export function getPublicUrlSyntaxValidationError(urlString: string, options: Pu
 
 export async function getPublicHostnameValidationError(urlString: string, options: PublicUrlValidationOptions): Promise<string | null> {
   const syntaxError = getPublicUrlSyntaxValidationError(urlString, options)
-  if (syntaxError)
+  if (syntaxError || options.allowLocalUrls)
     return syntaxError
-  if (options.allowLocalUrls) {
-    try {
-      if (isLoopbackIpLiteral(normalizePublicHostname(new URL(urlString).hostname)))
-        return null
-    }
-    catch {
-      return options.messages.invalidUrl
-    }
-  }
 
   let url: URL
   try {

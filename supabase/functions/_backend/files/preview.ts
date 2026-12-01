@@ -3,6 +3,7 @@ import type { ParsedPreviewSubdomain } from '../../shared/preview-subdomain.ts'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { Buffer } from 'node:buffer'
 import { brotliDecompressSync } from 'node:zlib'
+import { getRuntimeKey } from 'hono/adapter'
 import { buildChannelPreviewSubdomain, buildPreviewSubdomain, parsePreviewHostname } from '../../shared/preview-subdomain.ts'
 import { CacheHelper } from '../utils/cache.ts'
 import { getBundleUrl } from '../plugin_runtime/utils/downloadUrl.ts'
@@ -445,6 +446,12 @@ export async function handlePreviewRequest(c: Context<MiddlewareKeyVariables>): 
   // Check if bundle has manifest
   if (!bundleInfo.hasManifest) {
     throw simpleError('no_manifest', 'Bundle has no manifest and cannot be previewed')
+  }
+
+  // Preview only works on Cloudflare Workers where the R2 bucket is available.
+  if (getRuntimeKey() !== 'workerd') {
+    cloudlog({ requestId: c.get('requestId'), message: 'preview not supported on Supabase Edge Functions' })
+    throw simpleError('preview_not_supported', 'Preview is not supported on Supabase Edge Functions. This feature requires Cloudflare Workers with R2 bucket access.')
   }
 
   const bucket = c.env.ATTACHMENT_BUCKET

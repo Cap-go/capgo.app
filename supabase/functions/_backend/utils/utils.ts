@@ -8,6 +8,11 @@ import {
 } from '@std/semver'
 import { env, getRuntimeKey } from 'hono/adapter'
 
+function edgeRuntimeWaitUntil(): ((promise: Promise<unknown>) => void) | undefined {
+  const edgeRuntime = (globalThis as { EdgeRuntime?: { waitUntil?: (promise: Promise<unknown>) => void } }).EdgeRuntime
+  return edgeRuntime?.waitUntil
+}
+
 export const fetchLimit = 50
 export const WAIT_FOR_COMPLETION_HEADER = 'x-capgo-wait-for-completion'
 
@@ -220,8 +225,9 @@ function getExecutionCtx(c: Context): Context['executionCtx'] | undefined {
 export function canRunInBackground(c: Context) {
   if (getEnv(c, 'CAPGO_PREVENT_BACKGROUND_FUNCTIONS') === 'true')
     return false
-  // Same rule as backgroundTask: only a Workers execution context runs work after the response.
-  return getRuntimeKey() === 'workerd' && Boolean(getExecutionCtx(c))
+  if (getRuntimeKey() === 'workerd')
+    return Boolean(getExecutionCtx(c))
+  return Boolean(edgeRuntimeWaitUntil())
 }
 
 export function backgroundTask(c: Context, p: any) {
@@ -236,7 +242,11 @@ export function backgroundTask(c: Context, p: any) {
     executionCtx.waitUntil(p)
     return Promise.resolve(null)
   }
-  // Node (unit tests): no background scheduler, await the task.
+  const waitUntil = edgeRuntimeWaitUntil()
+  if (waitUntil) {
+    waitUntil(p)
+    return Promise.resolve(null)
+  }
   return p
 }
 

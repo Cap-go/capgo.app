@@ -3,6 +3,7 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import type { Bindings } from './cloudflare.ts'
 import type { DeletePayload, InsertPayload, UpdatePayload } from './supabase.ts'
 import type { Database } from './supabase.types.ts'
+import { getRuntimeKey } from 'hono/adapter'
 import { cors } from 'hono/cors'
 import { createFactory } from 'hono/factory'
 import { HTTPException } from 'hono/http-exception'
@@ -312,7 +313,13 @@ function isPreviewHost(hostname: string) {
 }
 
 export function createHono(functionName: string, _version: string) {
-  const appGlobal = new Hono<MiddlewareKeyVariables>()
+  let appGlobal
+  if (getRuntimeKey() === 'deno') {
+    appGlobal = new Hono<MiddlewareKeyVariables>().basePath(`/${functionName}`)
+  }
+  else {
+    appGlobal = new Hono<MiddlewareKeyVariables>()
+  }
 
   // Plugin hot paths (/updates|/stats|/channel_self and the CF plugin worker).
   // HAR/CPU inspect showed middleware + logging dominating non-DB request cost.
