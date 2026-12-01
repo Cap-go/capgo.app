@@ -1,4 +1,4 @@
-import { TERMINAL_OUTPUT_MAX_BYTES, TERMINAL_WORKSPACE_ROOT } from './constants.ts'
+import { TERMINAL_COMMAND_MAX_LENGTH, TERMINAL_OUTPUT_MAX_BYTES, TERMINAL_WORKSPACE_ROOT } from './constants.ts'
 import { sha256Hex } from './crypto.ts'
 
 /**
@@ -8,10 +8,12 @@ import { sha256Hex } from './crypto.ts'
  * `;`, `&`, `|`, `(`, a backtick, `$(` or a newline, optionally after `VAR=value` prefixes
  * or a path such as `/usr/bin/`). Separators inside quotes are arguments, so
  * `echo 'notes; sudo id'` is allowed, while `$(` and backticks inside double quotes still
- * run and are checked. Arguments such as `grep -rn mount src` are allowed, and obfuscated
- * forms (for example quoted names) are not detected.
+ * run and are checked, and a closing backtick ends a substitution rather than starting a
+ * command. Arguments such as `grep -rn mount src` are allowed, and obfuscated forms (for
+ * example quoted names) are not detected. Assignment values and path segments exclude separators so a failed
+ * match stops at the next separator, and commands are capped at `TERMINAL_COMMAND_MAX_LENGTH`.
  */
-const COMMAND_DENY_RE = /(?:^|[;&|(`\n]|\$\()\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*\/)?(?:sudo|su|mount|umount|chroot|nsenter|pkexec|doas|runuser)(?=$|[\s;&|)`])/i
+const COMMAND_DENY_RE = /(?:^|[;&|(`\n]|\$\()\s*(?:[A-Za-z_]\w*=[^\s;&|()`]*\s+)*(?:[^\s;&|()`/]*\/)*(?:sudo|su|mount|umount|chroot|nsenter|pkexec|doas|runuser)(?=$|[\s;&|)`])/i
 
 export function buildSessionKey(orgId: string, appId: string, sessionId: string): string {
   return `${orgId}:${appId}:${sessionId}`
@@ -46,33 +48,23 @@ function utf8BytePrefix(bytes: Uint8Array, maxBytes: number): Uint8Array {
 }
 
 /**
- * Masks quoted text so separators inside it are not read as command positions. Single-quoted
- * text is fully literal and becomes spaces. Inside double quotes `$(...)` and backticks still
- * run, so only the separators `;`, `&`, `|`, a newline and a bare `(` are masked there.
+ * Masks text the shell treats as plain arguments so separators inside it are not read as
+ * command positions. Single-quoted text becomes spaces. Inside double quotes only `;`, `&`,
+ * `|`, a newline and a bare `(` are masked, while `$(...)` and backtick substitutions are
+ * scanned as commands again. A closing backtick becomes a space, so text after it is an
+ * argument.
  */
 function maskQuotedArguments(command: string): string {
+  type Context = 'top' | 'single' | 'double' | 'backtick' | 'subshell'
+  const stack: Context[] = ['top']
   let out = ''
-  let quote: '\'' | '"' | null = null
   for (let i = 0; i < command.length; i++) {
     const ch = command[i]!
-    if (quote === null) {
-      if (ch === '\\') {
-        out += '  '
-        i++
-        continue
-      }
-      if (ch === '\'' || ch === '"')
-        quote = ch
-      out += ch
-      continue
-    }
-    if (ch === quote) {
-      quote = null
-      out += ch
-      continue
-    }
-    if (quote === '\'') {
-      out += ' '
+    const context = stack[stack.length - 1]!
+    if (context === 'single') {
+      if (ch === '\'')
+        stack.pop()
+      out += ch === '\'' ? ch : ' '
       continue
     }
     if (ch === '\\') {
@@ -80,8 +72,37 @@ function maskQuotedArguments(command: string): string {
       i++
       continue
     }
-    const isSeparator = ch === ';' || ch === '&' || ch === '|' || ch === '\n' || (ch === '(' && command[i - 1] !== '$')
-    out += isSeparator ? ' ' : ch
+    if (ch === '`') {
+      if (context === 'backtick') {
+        stack.pop()
+        out += ' '
+      }
+      else {
+        stack.push('backtick')
+        out += ch
+      }
+      continue
+    }
+    if (ch === '$' && command[i + 1] === '(') {
+      stack.push('subshell')
+      out += '$('
+      i++
+      continue
+    }
+    if (context === 'double') {
+      if (ch === '"')
+        stack.pop()
+      const isSeparator = ch === ';' || ch === '&' || ch === '|' || ch === '\n' || ch === '('
+      out += isSeparator ? ' ' : ch
+      continue
+    }
+    if (ch === '\'')
+      stack.push('single')
+    else if (ch === '"')
+      stack.push('double')
+    else if (ch === ')' && context === 'subshell')
+      stack.pop()
+    out += ch
   }
   return out
 }
@@ -90,6 +111,8 @@ export function assertSafeCommand(command: string): void {
   const trimmed = command.trim()
   if (!trimmed)
     throw new Error('empty_command')
+  if (trimmed.length > TERMINAL_COMMAND_MAX_LENGTH)
+    throw new Error('command_too_long')
   if (COMMAND_DENY_RE.test(maskQuotedArguments(trimmed)))
     throw new Error('command_denied')
 }

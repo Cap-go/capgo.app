@@ -208,6 +208,44 @@ describe('TerminalSession durable object', () => {
     expect(container.interceptOutboundHttps).toHaveBeenCalledTimes(1)
   })
 
+  it('ensureContainer() repeats setup on a still running container when cleanup after a failed setup fails', async () => {
+    vi.useRealTimers()
+    const { session, ctx } = await newSession()
+    let failIntercept = true
+    const container = {
+      running: false,
+      images: { sandbox: 'img' },
+      start: vi.fn(() => {
+        container.running = true
+      }),
+      destroy: vi.fn(async () => {
+        throw new Error('destroy_failed')
+      }),
+      exec: vi.fn(async () => ({ exitCode: Promise.resolve(0) })),
+      interceptAllOutboundHttp: vi.fn(async () => {
+        if (failIntercept)
+          throw new Error('intercept_failed')
+      }),
+      interceptOutboundHttps: vi.fn(async () => {}),
+      setInactivityTimeout: vi.fn(async () => {}),
+    }
+    ;(ctx as Record<string, unknown>).container = container
+    ;(session as unknown as { env: Record<string, unknown> }).env.TERMINAL_EGRESS = { fetch: vi.fn() }
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await expect(session.ensureContainer()).rejects.toThrow('intercept_failed')
+    expect(container.running).toBe(true)
+    await expect(session.ensureContainer()).rejects.toThrow('intercept_failed')
+    expect(container.interceptAllOutboundHttp).toHaveBeenCalledTimes(2)
+
+    failIntercept = false
+    await session.ensureContainer()
+    expect(container.start).toHaveBeenCalledTimes(1)
+    expect(container.interceptOutboundHttps).toHaveBeenCalledTimes(1)
+    await session.ensureContainer()
+    expect(container.interceptAllOutboundHttp).toHaveBeenCalledTimes(3)
+  })
+
   it('onStart() seeds the session clock from the reservation started_at', async () => {
     const dbStartedAtMs = Date.UTC(2026, 10, 27, 12, 0, 0)
     // DO wakes 55 minutes after the DB reservation: max expiry is sooner than the idle alarm.

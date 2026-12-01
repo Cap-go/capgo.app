@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { assertApiKeyScopeExclusive, assertTerminalApiKeyPolicy } from '../cloudflare_workers/terminal/lib/apikey.ts'
 import { authErrorResponse } from '../cloudflare_workers/terminal/lib/errors.ts'
-import { TERMINAL_EGRESS_ALLOWLIST, TERMINAL_IDLE_MS, TERMINAL_MAX_SESSION_MINUTES } from '../cloudflare_workers/terminal/lib/constants.ts'
+import { TERMINAL_COMMAND_MAX_LENGTH, TERMINAL_EGRESS_ALLOWLIST, TERMINAL_IDLE_MS, TERMINAL_MAX_SESSION_MINUTES } from '../cloudflare_workers/terminal/lib/constants.ts'
 import { isEgressHostAllowed } from '../cloudflare_workers/terminal/lib/egress.ts'
 import { handleTerminalEgress } from '../cloudflare_workers/terminal/lib/egress_proxy.ts'
 import {
@@ -50,6 +50,21 @@ describe('terminal security', () => {
       expect(() => assertSafeCommand(allowed), allowed).not.toThrow()
     for (const denied of ['echo "$(sudo id)"', 'echo "`sudo id`"', 'echo \'x\'; sudo id', 'echo "x" && mount /mnt'])
       expect(() => assertSafeCommand(denied), denied).toThrow('command_denied')
+  })
+
+  it('treats text after a closing backtick as arguments and still checks substitutions', () => {
+    for (const allowed of ['echo "`printf ok` sudo id"', 'echo `printf ok` sudo', 'echo "$(printf ok) sudo id"'])
+      expect(() => assertSafeCommand(allowed), allowed).not.toThrow()
+    for (const denied of ['echo "`true; sudo id`"', 'echo "$(true; sudo id)"', 'echo `printf ok`; sudo id'])
+      expect(() => assertSafeCommand(denied), denied).toThrow('command_denied')
+  })
+
+  it('rejects long commands and checks long separator runs in linear time', () => {
+    expect(() => assertSafeCommand(`echo ${'a'.repeat(TERMINAL_COMMAND_MAX_LENGTH)}`)).toThrow('command_too_long')
+    const started = performance.now()
+    for (const piece of ['(', ';', '(a=', '(a=/', '(a/'])
+      expect(() => assertSafeCommand(piece.repeat(Math.floor(TERMINAL_COMMAND_MAX_LENGTH / piece.length)))).not.toThrow()
+    expect(performance.now() - started).toBeLessThan(30)
   })
 
   it('locks paths to workspace', () => {

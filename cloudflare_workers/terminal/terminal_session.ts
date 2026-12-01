@@ -3,6 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { McpAgent } from 'agents/mcp'
 import { z } from 'zod/v3'
 import {
+  TERMINAL_COMMAND_MAX_LENGTH,
   TERMINAL_COMMAND_TIMEOUT_MS,
   TERMINAL_IDLE_MS,
   TERMINAL_MAX_SESSION_MINUTES,
@@ -71,6 +72,8 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
 
   private files: Files | null = null
   private containerSetup: Promise<void> | null = null
+  /** Set when a setup failed and cleanup did not stop the container; forces setup again. */
+  private containerNeedsSetup = false
 
   shouldConnectionBeReadonly(_connection: unknown, _ctx: unknown): boolean {
     return true
@@ -169,7 +172,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       this.server,
       'run_command',
       'Run a shell command in the session workspace. Output is streamed to connected WebSocket clients.',
-      { command: z.string().min(1) },
+      { command: z.string().min(1).max(TERMINAL_COMMAND_MAX_LENGTH) },
       async ({ command }) => {
         this.assertActive()
         assertSafeCommand(command)
@@ -298,7 +301,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     if (this.containerSetup) {
       await this.containerSetup
     }
-    else if (!container.running) {
+    else if (!container.running || this.containerNeedsSetup) {
       this.containerSetup = this.startContainer(container).finally(() => {
         this.containerSetup = null
       })
@@ -310,16 +313,21 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
   /**
    * Starts the container, then checks the CA cert and registers egress interception. If any
    * step fails the container is destroyed, so the next call sees it stopped and repeats the
-   * full setup instead of running commands without interception.
+   * full setup instead of running commands without interception. If the destroy also fails,
+   * `containerNeedsSetup` stays set and every later call repeats setup until one succeeds.
    */
   private async startContainer(container: NonNullable<DurableObjectState['container']>) {
+    this.containerNeedsSetup = true
     try {
       await this.setupContainer(container)
+      this.containerNeedsSetup = false
     }
     catch (error) {
       try {
         if (container.running)
           await container.destroy()
+        if (!container.running)
+          this.containerNeedsSetup = false
       }
       catch (destroyError) {
         console.error(JSON.stringify({
@@ -332,10 +340,12 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
   }
 
   private async setupContainer(container: NonNullable<DurableObjectState['container']>) {
-    container.start({
-      image: container.images.sandbox,
-      enableInternet: false,
-    })
+    if (!container.running) {
+      container.start({
+        image: container.images.sandbox,
+        enableInternet: false,
+      })
+    }
     const certCheck = await container.exec(
       ['sh', '-c', 'test -r /etc/cloudflare/certs/cloudflare-containers-ca.crt'],
       { user: '0' },
