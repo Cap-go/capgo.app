@@ -84,6 +84,8 @@ export interface CompatibilityEventInsert {
   current_version_name: string
   previous_version_id: number | null
   previous_version_name: string
+  /** Snapshot of the previous bundle's native packages, kept after it is purged. */
+  previous_native_packages: NativePackage[]
   offenders: string[]
   change_occurred_at: string
   /**
@@ -227,6 +229,7 @@ export function decideCompatibilityEvents(input: DecideCompatibilityEventsInput)
       current_version_name: currentBundle.name,
       previous_version_id: previous.bundle.id,
       previous_version_name: previous.bundle.name,
+      previous_native_packages: previous.bundle.nativePackages,
       offenders: summary.offenders,
       change_occurred_at: changeOccurredAt,
       ...(strategyGated && { strategy_gated: true }),

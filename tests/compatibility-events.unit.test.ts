@@ -15,6 +15,7 @@ function makeRow(overrides: Partial<CompatibilityEventRow> = {}): CompatibilityE
     current_version_name: '2.0.0',
     previous_version_id: 100,
     previous_version_name: '1.2.2',
+    previous_native_packages: null,
     offenders: ['@capacitor/camera'],
     change_occurred_at: '2026-06-03T00:00:00.000Z',
     created_at: '2026-06-03T00:00:00.000Z',

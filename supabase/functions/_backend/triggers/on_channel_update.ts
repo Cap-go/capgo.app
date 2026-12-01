@@ -259,11 +259,15 @@ async function loadGatedBaselines(
   let cursor: number | null = null
   try {
     for (let page = 0; page < GATED_BASELINE_MAX_PAGES; page++) {
-      // LEFT JOIN: a pair whose bundle was purged still counts toward the page,
-      // so a short page always means the last one.
-      const rows: { platform: CompatibilityPlatform, last_id: number, id: number | null, name: string | null, native_packages: unknown, min_update_version: string | null }[] = await queryJson(
+      // The newest gated row of each pair carries a snapshot of the baseline
+      // (name, native packages): a purged bundle is still checked, from it.
+      // LEFT JOIN keeps every pair in the page, so a short page is the last.
+      const rows: { platform: CompatibilityPlatform, last_id: number, previous_version_id: number, bundle_name: string | null, snapshot_name: string, bundle_native_packages: unknown, snapshot_native_packages: unknown, min_update_version: string | null }[] = await queryJson(
         pg,
-        `SELECT gated.platform, gated.last_id, av.id, av.name, av.native_packages, av.min_update_version
+        `SELECT gated.platform, gated.last_id, gated.previous_version_id,
+          av.name AS bundle_name, ce.previous_version_name AS snapshot_name,
+          av.native_packages AS bundle_native_packages, ce.previous_native_packages AS snapshot_native_packages,
+          av.min_update_version
         FROM (
           SELECT platform, previous_version_id, max(id) AS last_id
           FROM public.compatibility_events
@@ -274,19 +278,21 @@ async function loadGatedBaselines(
           ORDER BY max(id) DESC
           LIMIT $4
         ) gated
+        JOIN public.compatibility_events ce ON ce.id = gated.last_id
         LEFT JOIN public.app_versions av ON av.id = gated.previous_version_id
         ORDER BY gated.last_id DESC`,
         [record.app_id, platforms, cursor, GATED_BASELINE_PAGE_SIZE],
       )
       for (const row of rows) {
-        if (row.id == null || row.name == null)
+        const nativePackages = sanitizeNativePackages(row.bundle_native_packages) ?? sanitizeNativePackages(row.snapshot_native_packages)
+        if (!nativePackages)
           continue
         baselines.push({
           platform: row.platform,
           bundle: {
-            id: row.id,
-            name: row.name,
-            nativePackages: sanitizeNativePackages(row.native_packages),
+            id: row.previous_version_id,
+            name: row.bundle_name ?? row.snapshot_name,
+            nativePackages,
             minUpdateVersion: row.min_update_version,
           },
         })
@@ -498,6 +504,7 @@ function upsertCompatibilityEvent(pg: PgClient, event: CompatibilityEventInsert)
     event.previous_version_name,
     JSON.stringify(event.offenders),
     event.change_occurred_at,
+    JSON.stringify(event.previous_native_packages),
   ]
   // Expected change: stored already resolved, only kept as a baseline a later
   // change can recheck. A redelivery leaves the stored row untouched.
@@ -505,10 +512,10 @@ function upsertCompatibilityEvent(pg: PgClient, event: CompatibilityEventInsert)
     return pg.query(
       `INSERT INTO public.compatibility_events (
         org_id, app_id, source, platform, channel_id, channel_name, current_version_id, current_version_name,
-        previous_version_id, previous_version_name, offenders, change_occurred_at,
+        previous_version_id, previous_version_name, offenders, change_occurred_at, previous_native_packages,
         resolved_at, resolution_kind, resolution_note
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, now(), 'strategy_gated', $13)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13::jsonb, now(), 'strategy_gated', $14)
       ON CONFLICT (${COMPATIBILITY_DEDUP_CONFLICT}) DO NOTHING`,
       [...params, `Expected: the update strategy keeps ${event.current_version_name} away from store builds made for ${event.previous_version_name}.`],
     )
@@ -516,16 +523,17 @@ function upsertCompatibilityEvent(pg: PgClient, event: CompatibilityEventInsert)
   return pg.query(
     `INSERT INTO public.compatibility_events (
       org_id, app_id, source, platform, channel_id, channel_name, current_version_id, current_version_name,
-      previous_version_id, previous_version_name, offenders, change_occurred_at
+      previous_version_id, previous_version_name, offenders, change_occurred_at, previous_native_packages
     )
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13::jsonb)
     ON CONFLICT (${COMPATIBILITY_DEDUP_CONFLICT}) DO UPDATE SET
       org_id = EXCLUDED.org_id,
       source = EXCLUDED.source,
       channel_name = EXCLUDED.channel_name,
       current_version_name = EXCLUDED.current_version_name,
       previous_version_name = EXCLUDED.previous_version_name,
-      offenders = EXCLUDED.offenders`,
+      offenders = EXCLUDED.offenders,
+      previous_native_packages = EXCLUDED.previous_native_packages`,
     params,
   )
 }

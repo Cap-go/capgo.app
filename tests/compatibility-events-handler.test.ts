@@ -46,8 +46,21 @@ async function routeQuery(sql: string, params: any[], ctx: { appVersionsById: ty
       .filter(e => cursor == null || e.id < cursor)
       .sort((a, b) => b.id - a.id)
       .slice(0, limit)
-      // LEFT JOIN: a purged bundle still comes back, with null bundle columns.
-      .map(e => ({ platform: e.platform, last_id: e.id, ...(ctx.appVersionsById[e.previous_version_id] ?? { id: null, name: null, native_packages: null }) }))
+      // LEFT JOIN: a purged bundle still comes back, with null bundle columns
+      // and the snapshot of the newest gated row.
+      .map((e) => {
+        const bundle = ctx.appVersionsById[e.previous_version_id]
+        return {
+          platform: e.platform,
+          last_id: e.id,
+          previous_version_id: e.previous_version_id,
+          bundle_name: bundle?.name ?? null,
+          snapshot_name: e.previous_version_name,
+          bundle_native_packages: bundle?.native_packages ?? null,
+          snapshot_native_packages: e.previous_native_packages ?? null,
+          min_update_version: bundle?.min_update_version ?? null,
+        }
+      })
   }
 
   if (sql.includes('public.channels')) {
@@ -74,14 +87,14 @@ async function routeQuery(sql: string, params: any[], ctx: { appVersionsById: ty
 
   if (sql.includes('public.compatibility_events')) {
     if (sql.startsWith('INSERT')) {
-      const [org_id, app_id, source, platform, channel_id, channel_name, current_version_id, current_version_name, previous_version_id, previous_version_name, offenders, change_occurred_at] = params
-      const row = { org_id, app_id, source, platform, channel_id, channel_name, current_version_id, current_version_name, previous_version_id, previous_version_name, offenders: JSON.parse(offenders), change_occurred_at }
+      const [org_id, app_id, source, platform, channel_id, channel_name, current_version_id, current_version_name, previous_version_id, previous_version_name, offenders, change_occurred_at, previous_native_packages] = params
+      const row = { org_id, app_id, source, platform, channel_id, channel_name, current_version_id, current_version_name, previous_version_id, previous_version_name, offenders: JSON.parse(offenders), change_occurred_at, previous_native_packages: JSON.parse(previous_native_packages) }
       const k = dedupKey(row)
       const existing = ctx.events.find(e => dedupKey(e) === k)
       // Strategy-gated rows are stored resolved, ON CONFLICT DO NOTHING.
       if (sql.includes(`'strategy_gated'`)) {
         if (!existing)
-          ctx.events.push({ id: ctx.events.length + 1, ...row, resolved_at: 'now', resolved_by: null, resolution_kind: 'strategy_gated', resolution_note: params[12] })
+          ctx.events.push({ id: ctx.events.length + 1, ...row, resolved_at: 'now', resolved_by: null, resolution_kind: 'strategy_gated', resolution_note: params[13] })
         return []
       }
       if (existing) {
@@ -410,6 +423,25 @@ describe('on_channel_update compatibility events (integration)', () => {
       finally {
         for (let n = 0; n < 120; n++)
           delete appVersions[5000 + n]
+      }
+    })
+
+    it('rechecks a gated baseline from its snapshot after the baseline bundle is purged', async () => {
+      await post(updatePayload(channelRecord({ version: 700, disable_auto_update: 'major' }), channelRecord({ version: 600, disable_auto_update: 'major' })))
+      expect(gated()[0].previous_native_packages).toEqual(PKG_V6)
+      // 6.0.0 is purged (delete_old_deleted_versions): only the snapshot is left.
+      const purged = appVersions[600]
+      delete appVersions[600]
+      try {
+        await post(updatePayload(
+          channelRecord({ version: 700, disable_auto_update: 'none', updated_at: 't2' }),
+          channelRecord({ version: 700, disable_auto_update: 'major' }),
+        ))
+        expect(open()).toHaveLength(1)
+        expect(open()[0]).toMatchObject({ current_version_id: 700, previous_version_id: 600, previous_version_name: '6.0.0' })
+      }
+      finally {
+        appVersions[600] = purged
       }
     })
 
