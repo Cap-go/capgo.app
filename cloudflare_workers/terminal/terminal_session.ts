@@ -3,7 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { McpAgent } from 'agents/mcp'
 import { z } from 'zod/v3'
 import {
-  TERMINAL_COMMAND_MAX_LENGTH,
+  TERMINAL_COMMAND_MAX_BYTES,
   TERMINAL_COMMAND_TIMEOUT_MS,
   TERMINAL_IDLE_MS,
   TERMINAL_MAX_SESSION_MINUTES,
@@ -15,6 +15,7 @@ import { buildRunCommandScript } from './lib/run_command.ts'
 import { finalizeOrScheduleRetry, readPendingFinish, resolveSessionStartedAtMs, type TeardownStorage } from './lib/teardown.ts'
 import {
   assertSafeCommand,
+  isCommandWithinSizeLimit,
   capOutputBytes,
   nextSessionAlarmAtMs,
   readTextWithByteCap,
@@ -172,7 +173,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       this.server,
       'run_command',
       'Run a shell command in the session workspace. Output is streamed to connected WebSocket clients.',
-      { command: z.string().min(1).max(TERMINAL_COMMAND_MAX_LENGTH) },
+      { command: z.string().min(1).max(TERMINAL_COMMAND_MAX_BYTES).refine(isCommandWithinSizeLimit, { message: 'command_too_long' }) },
       async ({ command }) => {
         this.assertActive()
         assertSafeCommand(command)

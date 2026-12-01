@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { assertApiKeyScopeExclusive, assertTerminalApiKeyPolicy } from '../cloudflare_workers/terminal/lib/apikey.ts'
 import { authErrorResponse } from '../cloudflare_workers/terminal/lib/errors.ts'
-import { TERMINAL_COMMAND_MAX_LENGTH, TERMINAL_EGRESS_ALLOWLIST, TERMINAL_IDLE_MS, TERMINAL_MAX_SESSION_MINUTES } from '../cloudflare_workers/terminal/lib/constants.ts'
+import { TERMINAL_COMMAND_MAX_BYTES, TERMINAL_EGRESS_ALLOWLIST, TERMINAL_IDLE_MS, TERMINAL_MAX_SESSION_MINUTES } from '../cloudflare_workers/terminal/lib/constants.ts'
 import { isEgressHostAllowed } from '../cloudflare_workers/terminal/lib/egress.ts'
 import { handleTerminalEgress } from '../cloudflare_workers/terminal/lib/egress_proxy.ts'
 import {
@@ -11,6 +11,8 @@ import {
 } from '../cloudflare_workers/terminal/lib/http.ts'
 import {
   assertSafeCommand,
+  isCommandWithinSizeLimit,
+  matchesCommandDenylist,
   buildSessionKey,
   capOutputBytes,
   terminalDurableObjectName,
@@ -60,11 +62,18 @@ describe('terminal security', () => {
   })
 
   it('rejects long commands and checks long separator runs in linear time', () => {
-    expect(() => assertSafeCommand(`echo ${'a'.repeat(TERMINAL_COMMAND_MAX_LENGTH)}`)).toThrow('command_too_long')
+    expect(() => assertSafeCommand(`echo ${'a'.repeat(TERMINAL_COMMAND_MAX_BYTES)}`)).toThrow('command_too_long')
+    // 3 UTF-8 bytes per character: under the limit in UTF-16 code units, over it in bytes.
+    const euros = `echo ${'\u20AC'.repeat(TERMINAL_COMMAND_MAX_BYTES / 3)}`
+    expect(euros.length).toBeLessThan(TERMINAL_COMMAND_MAX_BYTES)
+    expect(() => assertSafeCommand(euros)).toThrow('command_too_long')
+    expect(isCommandWithinSizeLimit(euros)).toBe(false)
+    expect(isCommandWithinSizeLimit(`echo ${'\u20AC'.repeat(100)}`)).toBe(true)
+    // 64 KiB adversarial inputs: linear scanning takes a few ms, the old backtracking pattern took seconds.
     const started = performance.now()
     for (const piece of ['(', ';', '(a=', '(a=/', '(a/'])
-      expect(() => assertSafeCommand(piece.repeat(Math.floor(TERMINAL_COMMAND_MAX_LENGTH / piece.length)))).not.toThrow()
-    expect(performance.now() - started).toBeLessThan(30)
+      expect(matchesCommandDenylist(piece.repeat(Math.floor(64 * 1024 / piece.length)))).toBe(false)
+    expect(performance.now() - started).toBeLessThan(500)
   })
 
   it('locks paths to workspace', () => {

@@ -1,4 +1,4 @@
-import { TERMINAL_COMMAND_MAX_LENGTH, TERMINAL_OUTPUT_MAX_BYTES, TERMINAL_WORKSPACE_ROOT } from './constants.ts'
+import { TERMINAL_COMMAND_MAX_BYTES, TERMINAL_OUTPUT_MAX_BYTES, TERMINAL_WORKSPACE_ROOT } from './constants.ts'
 import { sha256Hex } from './crypto.ts'
 
 /**
@@ -11,7 +11,7 @@ import { sha256Hex } from './crypto.ts'
  * run and are checked, and a closing backtick ends a substitution rather than starting a
  * command. Arguments such as `grep -rn mount src` are allowed, and obfuscated forms (for
  * example quoted names) are not detected. Assignment values and path segments exclude separators so a failed
- * match stops at the next separator, and commands are capped at `TERMINAL_COMMAND_MAX_LENGTH`.
+ * match stops at the next separator, and commands are capped at `TERMINAL_COMMAND_MAX_BYTES` UTF-8 bytes.
  */
 const COMMAND_DENY_RE = /(?:^|[;&|(`\n]|\$\()\s*(?:[A-Za-z_]\w*=[^\s;&|()`]*\s+)*(?:[^\s;&|()`/]*\/)*(?:sudo|su|mount|umount|chroot|nsenter|pkexec|doas|runuser)(?=$|[\s;&|)`])/i
 
@@ -107,13 +107,30 @@ function maskQuotedArguments(command: string): string {
   return out
 }
 
+const utf8Encoder = new TextEncoder()
+
+/** UTF-8 byte length; a string never has more UTF-16 code units than UTF-8 bytes. */
+export function utf8ByteLength(value: string): number {
+  return utf8Encoder.encode(value).length
+}
+
+/** True when the command passes the size limit in UTF-8 bytes. */
+export function isCommandWithinSizeLimit(command: string): boolean {
+  return command.length <= TERMINAL_COMMAND_MAX_BYTES && utf8ByteLength(command) <= TERMINAL_COMMAND_MAX_BYTES
+}
+
+/** Denylist check without the size limit; exported so tests can time it on large inputs. */
+export function matchesCommandDenylist(command: string): boolean {
+  return COMMAND_DENY_RE.test(maskQuotedArguments(command))
+}
+
 export function assertSafeCommand(command: string): void {
   const trimmed = command.trim()
   if (!trimmed)
     throw new Error('empty_command')
-  if (trimmed.length > TERMINAL_COMMAND_MAX_LENGTH)
+  if (!isCommandWithinSizeLimit(trimmed))
     throw new Error('command_too_long')
-  if (COMMAND_DENY_RE.test(maskQuotedArguments(trimmed)))
+  if (matchesCommandDenylist(trimmed))
     throw new Error('command_denied')
 }
 
