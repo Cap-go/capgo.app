@@ -247,8 +247,8 @@ export function generateDocs(filePath: string = './README.md', folderPath?: stri
     }
     section += '\n'
 
-    // Render every example as one fenced bash block (regular commands only, not command groups)
-    if (examples.length > 0 && !cmd.isCommandGroup) {
+    // Render every example as one fenced bash block
+    if (examples.length > 0) {
       section += `**Example:**\n\n`
       section += `\`\`\`bash\n`
       section += `${examples.join('\n')}\n`

@@ -23,7 +23,8 @@ function generateReadme(): string {
 function generateFolder(): string {
   const folder = join(workDir, 'webdocs')
   runGenerateDocs('--folder', folder)
-  return readdirSync(folder).sort().map(file => readFileSync(join(folder, file), 'utf8')).join('\n')
+  // Top-level pages skip their own heading anchor, so mark each page with one.
+  return readdirSync(folder).sort().map(file => `<a id="${file.replace(/\.mdx$/, '')}"></a>\n${readFileSync(join(folder, file), 'utf8')}`).join('\n')
 }
 
 // Every example command written in an Example/Examples block of a command
@@ -66,6 +67,52 @@ function splitFences(markdown: string) {
   return { fenced: fenced.map(line => line.trim()), unfenced }
 }
 
+// The fenced example block rendered for one command section, indentation kept.
+function exampleBlock(markdown: string, anchor: string): string | undefined {
+  const section = markdown.split(`<a id="${anchor}"></a>`)[1]?.split('<a id="')[0]
+  return section?.split('**Example:**\n\n```bash\n')[1]?.split('\n```')[0]
+}
+
+const buildRequestExamples = [
+  '# iOS build',
+  'npx @capgo/cli@latest build request com.example.app \\',
+  '  --platform ios --path .',
+  '',
+  '# Android artifact without Play upload',
+  'npx @capgo/cli@latest build request com.example.app \\',
+  '  --platform android --no-playstore-upload --output-upload',
+  '',
+  '# iOS artifact without TestFlight upload',
+  'npx @capgo/cli@latest build request com.example.app \\',
+  '  --platform ios --ios-distribution ad_hoc --output-upload',
+  '',
+  '# Disable the Xcode compilation cache',
+  'npx @capgo/cli@latest build request com.example.app \\',
+  '  --platform ios --no-cache',
+  '',
+  '# Use a separate compilation cache',
+  'npx @capgo/cli@latest build request com.example.app \\',
+  '  --platform ios --cache-key prod',
+].join('\n')
+
+const credentialsSaveExamples = [
+  '# iOS app with a widget extension',
+  'npx @capgo/cli@latest build credentials save \\',
+  '  --appId com.example.app --platform ios \\',
+  '  --certificate ./cert.p12 --p12-password "password" \\',
+  '  --ios-provisioning-profile ./profile.mobileprovision \\',
+  '  --ios-provisioning-profile com.example.widget=./Widget.mobileprovision \\',
+  '  --apple-key ./AuthKey.p8 --apple-key-id "KEY123" \\',
+  '  --apple-issuer-id "issuer-uuid" --apple-team-id "team-id"',
+  '',
+  '# Android',
+  'npx @capgo/cli@latest build credentials save \\',
+  '  --appId com.example.app --platform android \\',
+  '  --keystore ./release.keystore --keystore-alias "my-key" \\',
+  '  --keystore-key-password "key-pass" \\',
+  '  --play-config ./service-account.json',
+].join('\n')
+
 describe.each([
   ['README', generateReadme],
   ['webdocs folder', generateFolder],
@@ -89,6 +136,21 @@ describe.each([
     expect(unfenced.filter(line => /^\s*Examples?:/.test(line))).toEqual([])
     const leaked = unfenced.map(line => line.trim()).filter(line => examples.includes(line))
     expect(leaked).toEqual([])
+  })
+
+  test('multi-line Examples blocks keep labels, continuations and indentation in their own section', () => {
+    expect(exampleBlock(markdown, 'build-request')).toBe(buildRequestExamples)
+    expect(exampleBlock(markdown, 'build-credentials-save')).toBe(credentialsSaveExamples)
+    expect(exampleBlock(markdown, 'get-qr')).toBe([
+      'npx @capgo/cli@latest get-qr com.example.app --bundle 1.2.3',
+      'npx @capgo/cli@latest get-qr com.example.app --bundle 123',
+      'npx @capgo/cli@latest get-qr com.example.app --channel production',
+      'npx @capgo/cli@latest get-qr com.example.app production --type channel',
+    ].join('\n'))
+  })
+
+  test('command group examples render too', () => {
+    expect(exampleBlock(markdown, 'observe')).toBe('npx @capgo/cli@latest observe summary')
   })
 
   test('every Example heading is followed by a non-empty bash fence', () => {
