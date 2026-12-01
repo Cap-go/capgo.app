@@ -10,6 +10,7 @@ export interface PendingFinish {
 export interface TeardownStorage {
   get: <T>(key: string) => Promise<T | undefined>
   put: <T>(key: string, value: T) => Promise<void>
+  delete: (key: string) => Promise<boolean>
   setAlarm: (scheduledTimeMs: number) => Promise<void>
 }
 
@@ -93,7 +94,11 @@ export async function finalizeOrScheduleRetry(input: {
     input.onError?.(error)
     finalized = false
   }
-  if (!finalized) {
+  if (finalized) {
+    // Drop a stale record so a later alarm only retries what is still pending (the destroy).
+    await storage.delete(PENDING_FINISH_STORAGE)
+  }
+  else {
     const pending: PendingFinish = { reason, endedAtMs }
     await storage.put(PENDING_FINISH_STORAGE, JSON.stringify(pending))
     await storage.setAlarm(nowMs() + PENDING_FINISH_RETRY_MS)

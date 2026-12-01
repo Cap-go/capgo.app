@@ -208,34 +208,29 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
             controller.signal.addEventListener('abort', () => {
               void reader.cancel().catch(() => {})
             }, { once: true })
+            const emit = (text: string) => {
+              const capped = capOutputBytes(text, bytes)
+              bytes = capped.total
+              truncated = truncated || capped.truncated
+              if (capped.text) {
+                combined += capped.text
+                this.broadcast(JSON.stringify({ type: 'stdout', chunk: capped.text, truncated }))
+              }
+            }
             try {
               while (true) {
                 const { done, value } = await reader.read()
                 if (done)
                   break
-                const chunk = decoder.decode(value, { stream: true })
-                const capped = capOutputBytes(chunk, bytes)
-                bytes = capped.total
-                truncated = truncated || capped.truncated
-                if (capped.text) {
-                  combined += capped.text
-                  this.broadcast(JSON.stringify({ type: 'stdout', chunk: capped.text, truncated }))
-                }
+                emit(decoder.decode(value, { stream: true }))
                 if (truncated) {
                   void proc.kill?.()
                   break
                 }
               }
               const tail = decoder.decode()
-              if (tail) {
-                const capped = capOutputBytes(tail, bytes)
-                bytes = capped.total
-                truncated = truncated || capped.truncated
-                if (capped.text) {
-                  combined += capped.text
-                  this.broadcast(JSON.stringify({ type: 'stdout', chunk: capped.text, truncated }))
-                }
-              }
+              if (tail)
+                emit(tail)
             }
             finally {
               reader.releaseLock()

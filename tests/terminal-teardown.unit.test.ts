@@ -33,6 +33,7 @@ function memoryStorage() {
     put: async <T>(key: string, value: T) => {
       data.set(key, value)
     },
+    delete: async (key: string) => data.delete(key),
     setAlarm: async (ms: number) => {
       alarms.push(ms)
     },

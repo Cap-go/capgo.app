@@ -4,8 +4,10 @@ import { wrapMcpStreamableNamespace } from './agent_routing.ts'
 import { terminalMcpSessionHeaderId } from './security.ts'
 import { TERMINAL_CLIENT_MCP_HEADERS } from './ws.ts'
 import { mcpRequestIncludesInitialize } from './mcp_rpc.ts'
+import { readBodyTextWithinLimit } from './http.ts'
 
 export { terminalMcpSessionHeaderId } from './security.ts'
+export { readBodyTextWithinLimit } from './http.ts'
 
 export type TerminalMcpServeContext = ExecutionContext & {
   props?: TerminalProps
@@ -26,42 +28,6 @@ const MAXIMUM_MESSAGE_SIZE_BYTES = 4 * 1024 * 1024
 export type TerminalMcpPrecheckedPost = {
   bodyText: string
   rawBody: unknown
-}
-
-/**
- * Reads the body incrementally and stops (cancelling the stream) as soon as it exceeds
- * `maxBytes`, so a chunked body without content-length is never fully buffered.
- * Returns null when the limit is exceeded.
- */
-export async function readBodyTextWithinLimit(request: Request, maxBytes: number): Promise<string | null> {
-  if (!request.body)
-    return ''
-  const reader = request.body.getReader()
-  const chunks: Uint8Array[] = []
-  let total = 0
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done)
-        break
-      total += value.byteLength
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => {})
-        return null
-      }
-      chunks.push(value)
-    }
-  }
-  finally {
-    reader.releaseLock()
-  }
-  const bytes = new Uint8Array(total)
-  let offset = 0
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return new TextDecoder().decode(bytes)
 }
 
 export async function validateTerminalMcpPostBody(

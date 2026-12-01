@@ -59,6 +59,7 @@ function fakeCtx() {
         put: async (key: string, value: unknown) => {
           data.set(key, value)
         },
+        delete: async (key: string) => data.delete(key),
         setAlarm: async (ms: number) => {
           alarms.push(ms)
         },
@@ -160,6 +161,35 @@ describe('TerminalSession durable object', () => {
     await session.alarm()
     expect(destroy).toHaveBeenCalledTimes(2)
     expect(finalizeMock).toHaveBeenCalledTimes(1)
+    expect(container.running).toBe(false)
+    expect(data.size).toBe(0)
+  })
+
+  it('after a failed finish, a successful finish retry and a failed destroy, the next alarm only retries the destroy', async () => {
+    const teardownAt = Date.UTC(2026, 10, 27, 12, 0, 0)
+    vi.setSystemTime(teardownAt)
+    const { session, data, ctx } = await newSession()
+    session.props = SESSION
+    const container = { running: true, destroy: vi.fn() }
+    container.destroy
+      .mockRejectedValueOnce(new Error('destroy failed'))
+      .mockRejectedValueOnce(new Error('destroy failed again'))
+      .mockImplementationOnce(async () => {
+        container.running = false
+      })
+    ;(ctx as unknown as { container: unknown }).container = container
+    finalizeMock
+      .mockRejectedValueOnce(new Error('db down'))
+      .mockResolvedValue({ billedMinutes: 1, finalized: true })
+
+    await session.teardown('client_end') // finish fails, destroy fails
+    vi.setSystemTime(teardownAt + 30_000)
+    await session.alarm() // finish retry succeeds, destroy fails again
+    vi.setSystemTime(teardownAt + 60_000)
+    await session.alarm() // destroy only
+
+    expect(finalizeMock).toHaveBeenCalledTimes(2)
+    expect(container.destroy).toHaveBeenCalledTimes(3)
     expect(container.running).toBe(false)
     expect(data.size).toBe(0)
   })

@@ -7,6 +7,7 @@ import {
   extractApiKey,
   normalizeTerminalPath,
   parseSessionRoute,
+  readSessionJsonBody,
 } from './lib/http.ts'
 import {
   buildSessionKey,
@@ -27,7 +28,6 @@ import { stripClientMcpHeaders, wsConnectAuth } from './lib/ws.ts'
 import { TerminalSession, type TerminalEnv } from './terminal_session.ts'
 
 const WS_TOKEN_TTL_SECONDS = 300
-
 function parseSessionKeyParts(sessionKey: string): { orgId: string, appId: string } | null {
   const parsed = parseMcpSessionKey(sessionKey)
   if (!parsed)
@@ -117,13 +117,10 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
     if (!apiKey)
       return Response.json({ error: 'missing_apikey' }, { status: 401 })
 
-    let raw: unknown
-    try {
-      raw = await request.json()
-    }
-    catch {
-      return Response.json({ error: 'invalid_json' }, { status: 400 })
-    }
+    const body = await readSessionJsonBody(request)
+    if (body instanceof Response)
+      return body
+    const raw = body.raw
     const parsed = parseStartSessionBody(raw)
     if (!parsed)
       return Response.json({ error: 'missing_fields' }, { status: 400 })
@@ -187,13 +184,10 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
     const apiKey = extractApiKey(request)
     if (!apiKey)
       return Response.json({ error: 'missing_apikey' }, { status: 401 })
-    let raw: unknown
-    try {
-      raw = await request.json()
-    }
-    catch {
-      return Response.json({ error: 'invalid_json' }, { status: 400 })
-    }
+    const body = await readSessionJsonBody(request)
+    if (body instanceof Response)
+      return body
+    const raw = body.raw
     const sessionKey = parseEndSessionBody(raw)
     if (!sessionKey)
       return Response.json({ error: 'missing_session_key' }, { status: 400 })
