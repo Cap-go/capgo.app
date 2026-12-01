@@ -1782,6 +1782,8 @@
   "compatibility-resolved-by": "Resolved by",
   "compatibility-status-resolved": "Resolved",
   "compatibility-status-unresolved": "Unresolved",
+  "compatibility-status-expected": "Expected",
+  "compatibility-expected-detail": "The channel's update strategy keeps this bundle away from store builds made for {previous}.",
   "compatibility-unresolved-banner": "You have {count} unresolved compatibility event(s).",
   "compatibility-view-dependency-diff": "View dependency diff",
   "compatibility-view-details": "View details",

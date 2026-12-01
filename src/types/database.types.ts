@@ -1276,7 +1276,6 @@ export type Database = {
           offenders: Json
           org_id: string
           platform: string
-          previous_native_packages: Json | null
           previous_version_id: number | null
           previous_version_name: string
           resolution_kind: string | null
@@ -1297,7 +1296,6 @@ export type Database = {
           offenders?: Json
           org_id: string
           platform: string
-          previous_native_packages?: Json | null
           previous_version_id?: number | null
           previous_version_name: string
           resolution_kind?: string | null
@@ -1318,7 +1316,6 @@ export type Database = {
           offenders?: Json
           org_id?: string
           platform?: string
-          previous_native_packages?: Json | null
           previous_version_id?: number | null
           previous_version_name?: string
           resolution_kind?: string | null

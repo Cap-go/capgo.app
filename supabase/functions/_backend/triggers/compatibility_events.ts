@@ -1,7 +1,6 @@
 import type { CompatibilitySummary, NativePackage } from '../utils/bundle_compatibility.ts'
 import type { Database } from '../utils/supabase.types.ts'
 import { compareNativePackages, summarizeBundleCompatibility } from '../utils/bundle_compatibility.ts'
-import { isBreakingChangeGatedByChannelStrategy } from '../utils/bundle_compatibility_recovery.ts'
 
 /**
  * Pure decision logic for the `compatibility_events` feature.
@@ -27,8 +26,6 @@ export interface CompatibilityBundle {
   name: string
   /** Raw `native_packages` (may be null/empty); decision logic applies exclusions. */
   nativePackages: NativePackage[] | null
-  /** `min_update_version`, read by the `version_number` strategy. */
-  minUpdateVersion?: string | null
 }
 
 /**
@@ -84,44 +81,8 @@ export interface CompatibilityEventInsert {
   current_version_name: string
   previous_version_id: number | null
   previous_version_name: string
-  /** Snapshot of the previous bundle's native packages, kept after it is purged. */
-  previous_native_packages: NativePackage[]
   offenders: string[]
   change_occurred_at: string
-  /**
-   * The channel's update strategy keeps the current bundle off store builds made
-   * for the previous one: an expected change. Stored already resolved
-   * (`strategy_gated`) so a later change can recheck its baseline.
-   */
-  strategy_gated?: boolean
-  /**
-   * What the gating decision read: the channel's strategy and the bundle's
-   * `min_update_version`. The insert keeps the row resolved only while both
-   * still hold (read under row locks), so a concurrent looser strategy or
-   * lower minimum stores the event open instead.
-   */
-  gated_on?: { strategy: ChannelRow['disable_auto_update'], minUpdateVersion: string | null }
-}
-
-/**
- * Does the channel's update strategy keep the new bundle away from devices whose
- * store build still matches the previous bundle? Same rule as the Bento email
- * (`bundle_incompatible_expected`) and the channel change dialog, so the
- * Compatibility page only raises a problem when the strategy lets the bundle
- * reach those devices. Fails closed like that rule: a `version_number` bundle
- * without a usable `min_update_version` is not gated.
- */
-export function isGatedByChannelStrategy(
-  channel: Pick<ChannelRow, 'disable_auto_update'>,
-  currentBundle: CompatibilityBundle,
-  previousBundle: CompatibilityBundle,
-): boolean {
-  return isBreakingChangeGatedByChannelStrategy({
-    strategy: channel.disable_auto_update,
-    versionOldName: previousBundle.name,
-    versionNewName: currentBundle.name,
-    minUpdateVersion: currentBundle.minUpdateVersion,
-  })
 }
 
 /**
@@ -136,16 +97,17 @@ function hasNativePackages(bundle: CompatibilityBundle | null | undefined): bund
 /**
  * Compute the incompatible events to upsert for one channel change.
  *
+ * Every incompatible transition is recorded, whatever the channel's update
+ * strategy: the console decides when it reads the events whether the
+ * channel's current strategy keeps the bundle off the older store builds
+ * (`isEventGatedByChannelStrategy`), so a later looser strategy or lower
+ * minimum update version shows the problem again at once.
+ *
  * For each platform the new channel is currently default on, compare the current
  * default bundle (candidate, shipped OTA) against the previous default bundle
  * (baseline, already installed). Emit one event per platform that is
  * **incompatible**, snapshotting offenders + version names so the row survives
  * the 90-day bundle purge.
- *
- * When the channel's update strategy keeps the current bundle away from store
- * builds that match the previous bundle (see `isGatedByChannelStrategy`), the
- * event is flagged `strategy_gated`: an expected change, stored resolved, so a
- * later change can recheck its baseline (`findExposedBaselines`).
  *
  * Exclusions (return no events for the platform):
  * - new channel is not public (not a default);
@@ -218,10 +180,6 @@ export function decideCompatibilityEvents(input: DecideCompatibilityEventsInput)
     if (summary.compatible)
       continue
 
-    // The update strategy already keeps this bundle off the previous store
-    // build: an expected native change, recorded as resolved, not raised.
-    const strategyGated = isGatedByChannelStrategy(newChannel, currentBundle, previous.bundle)
-
     events.push({
       org_id: newChannel.owner_org,
       app_id: newChannel.app_id,
@@ -233,69 +191,12 @@ export function decideCompatibilityEvents(input: DecideCompatibilityEventsInput)
       current_version_name: currentBundle.name,
       previous_version_id: previous.bundle.id,
       previous_version_name: previous.bundle.name,
-      previous_native_packages: previous.bundle.nativePackages,
       offenders: summary.offenders,
       change_occurred_at: changeOccurredAt,
-      ...(strategyGated && { strategy_gated: true }),
-      ...(strategyGated && { gated_on: { strategy: newChannel.disable_auto_update, minUpdateVersion: currentBundle.minUpdateVersion ?? null } }),
     })
   }
 
   return events
-}
-
-/** Events that raise a problem: everything but strategy-gated transitions. */
-export function raisedCompatibilityEvents(events: readonly CompatibilityEventInsert[]): CompatibilityEventInsert[] {
-  return events.filter(event => !event.strategy_gated)
-}
-
-export interface FindExposedBaselineInput {
-  newChannel: DecideCompatibilityEventsInput['newChannel']
-  currentBundle: CompatibilityBundle | null
-  platform: CompatibilityPlatform
-  /**
-   * Baselines a strategy kept away from an earlier default bundle of this app
-   * and platform (previous bundles of `strategy_gated` events), newest first.
-   */
-  candidates: readonly CompatibilityBundle[]
-  /** What the channel served and which strategy it used before this change. */
-  before: {
-    strategy: ChannelRow['disable_auto_update']
-    bundle: CompatibilityBundle | null
-  }
-  changeOccurredAt: string
-}
-
-/**
- * A strategy-gated break is stored resolved, not raised. When a later
- * change (a looser strategy, or a bundle the strategy no longer holds back)
- * lets the current bundle reach store builds made for an earlier bundle, the
- * immediate predecessor can hide it (it may ship the same native packages).
- *
- * Return every gated baseline (newest first) whose store builds the strategy
- * kept away from what the channel served before, and that the current bundle
- * now breaks: each gets its own event, so fixing the break for one baseline
- * never clears the warning for an older one. Baselines whose store builds
- * already received the previous bundle are skipped: a break there was raised
- * (or accepted) at the time.
- */
-export function findExposedBaselines(input: FindExposedBaselineInput): CompatibilityBundle[] {
-  const { newChannel, currentBundle, platform, candidates, before, changeOccurredAt } = input
-  if (!currentBundle || !before.bundle)
-    return []
-  const beforeBundle = before.bundle
-  return candidates.filter((candidate) => {
-    if (candidate.id === currentBundle.id || candidate.id === beforeBundle.id)
-      return false
-    if (!isGatedByChannelStrategy({ disable_auto_update: before.strategy }, beforeBundle, candidate))
-      return false
-    return raisedCompatibilityEvents(decideCompatibilityEvents({
-      newChannel,
-      currentBundle,
-      previousDefaults: [{ platform, source: 'default_channel_version_changed', bundle: candidate }],
-      changeOccurredAt,
-    })).length > 0
-  })
 }
 
 /** Minimal shape of an unresolved event the auto-resolver reasons about. */

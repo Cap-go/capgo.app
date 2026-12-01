@@ -14,7 +14,6 @@ import { getPath, s3 } from '../utils/s3.ts'
 import { purgeUpdatesCache } from '../utils/purgeUpdatesCache.ts'
 import { createStatsMeta } from '../utils/stats.ts'
 import { backgroundTask } from '../utils/utils.ts'
-import { recheckCompatibilityAfterMinUpdateChange } from './on_channel_update.ts'
 
 function schedulePurgeUpdatesCache(c: Context, appId: string | null | undefined) {
   if (!appId)
@@ -525,11 +524,6 @@ app.post('/', middlewareAPISecret, triggerValidator('app_versions', 'UPDATE'), a
     // Sweeper retries must also finish metadata/ZIP work after the last batch.
     return deleteIt(c, workRecord)
   }
-
-  // A lower minimum update version can expose store builds the old one kept
-  // away on version_number default channels: recheck compatibility there.
-  if (oldRecord && workRecord.min_update_version !== oldRecord.min_update_version)
-    await backgroundTask(c, recheckCompatibilityAfterMinUpdateChange(c, workRecord, oldRecord.min_update_version))
 
   if (!workRecord.r2_path && !workRecord.manifest) {
     cloudlog({ requestId: c.get('requestId'), message: 'no r2_path and no manifest, skipping update', ...versionUpdateLogFields(workRecord, oldRecord) })

@@ -10,7 +10,6 @@ import { describe, expect, it } from 'vitest'
 import {
   decideAutoResolves,
   decideCompatibilityEvents,
-  raisedCompatibilityEvents,
 } from '../supabase/functions/_backend/triggers/compatibility_events.ts'
 
 // ---- fixtures -------------------------------------------------------------
@@ -22,8 +21,8 @@ const PKG_V7: NativePackage[] = [{ name: '@capacitor/core', version: '7.0.0' }]
 // Same native packages as v7 (a native-identical successor).
 const PKG_V7_DUP: NativePackage[] = [{ name: '@capacitor/core', version: '7.0.0' }]
 
-function bundle(id: number, name: string, nativePackages: NativePackage[] | null, minUpdateVersion?: string | null): CompatibilityBundle {
-  return { id, name, nativePackages, minUpdateVersion }
+function bundle(id: number, name: string, nativePackages: NativePackage[] | null): CompatibilityBundle {
+  return { id, name, nativePackages }
 }
 
 function newChannel(overrides: Partial<DecideCompatibilityEventsInput['newChannel']> = {}): DecideCompatibilityEventsInput['newChannel'] {
@@ -37,8 +36,7 @@ function newChannel(overrides: Partial<DecideCompatibilityEventsInput['newChanne
     ios: true,
     android: false,
     electron: false,
-    // No update strategy: every incompatible change can reach outdated store builds.
-    disable_auto_update: 'none',
+    disable_auto_update: 'major',
     // The platform downgrade guard, on by default (mirrors the column default).
     disable_auto_update_under_native: true,
     ...overrides,
@@ -106,9 +104,8 @@ describe('decideCompatibilityEvents', () => {
     expect(events).toHaveLength(0)
   })
 
-  it('fails closed when a version_number bundle has no minimum update version', () => {
-    // Same verdict as the email and the channel change dialog: without a usable
-    // minimum the strategy cannot prove the change is gated, so it is raised.
+  it('records the event under the metadata (version_number) strategy too', () => {
+    // The console decides from the channel's current strategy whether it is expected.
     const events = decideCompatibilityEvents({
       changeOccurredAt: CHANGE_AT,
       newChannel: newChannel({ disable_auto_update: 'version_number' }),
@@ -120,48 +117,7 @@ describe('decideCompatibilityEvents', () => {
       }],
     })
 
-    expect(raisedCompatibilityEvents(events)).toHaveLength(1)
-  })
-
-  describe('channel update strategy', () => {
-    function decide(strategy: DecideCompatibilityEventsInput['newChannel']['disable_auto_update'], currentName: string, previousName: string, minUpdateVersion?: string) {
-      return decideCompatibilityEvents({
-        changeOccurredAt: CHANGE_AT,
-        newChannel: newChannel({ disable_auto_update: strategy }),
-        currentBundle: bundle(700, currentName, PKG_V7, minUpdateVersion),
-        previousDefaults: [{
-          platform: 'ios',
-          source: 'default_channel_version_changed',
-          bundle: bundle(600, previousName, PKG_V6),
-        }],
-      })
-    }
-
-    it.each([
-      ['major', '7.0.0', '6.4.2', undefined],
-      ['minor', '6.5.0', '6.4.2', undefined],
-      ['patch', '6.4.3', '6.4.2', undefined],
-      ['version_number', '6.4.3', '6.4.2', '6.4.3'],
-    ] as const)('flags the event as strategy-gated when the %s strategy keeps %s off store build %s', (strategy, current, previous, min) => {
-      const events = decide(strategy, current, previous, min)
-      expect(events).toHaveLength(1)
-      expect(events[0].strategy_gated).toBe(true)
-      expect(raisedCompatibilityEvents(events)).toHaveLength(0)
-    })
-
-    it.each([
-      ['none', '7.0.0', '6.4.2', undefined],
-      ['major', '6.5.0', '6.4.2', undefined],
-      ['minor', '6.4.3', '6.4.2', undefined],
-      ['patch', '6.4.2-rc.2', '6.4.2-rc.1', undefined],
-      ['version_number', '6.4.3', '6.4.2', '6.4.0'],
-      // Unparseable names cannot prove the strategy gates the change: raise it.
-      ['major', 'release-b', 'release-a', undefined],
-    ] as const)('emits an event when the %s strategy lets %s reach store build %s', (strategy, current, previous, min) => {
-      const events = decide(strategy, current, previous, min)
-      expect(events).toHaveLength(1)
-      expect(events[0].strategy_gated).toBeUndefined()
-    })
+    expect(events).toHaveLength(1)
   })
 
   it('emits no event when the current bundle has no native_packages', () => {

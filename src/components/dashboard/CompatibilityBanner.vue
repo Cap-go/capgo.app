@@ -3,7 +3,7 @@ import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import IconAlertTriangle from '~icons/lucide/alert-triangle'
-import { groupCompatibilityEvents } from '~/services/compatibilityEvents'
+import { loadProblemOccurrences } from '~/services/compatibilityEvents'
 import { useConsole } from '~/services/console'
 
 const props = defineProps<{
@@ -24,21 +24,9 @@ async function fetchUnresolvedCount() {
 
   try {
     // Count occurrences, not raw rows: one channel change is many per-platform
-    // rows. Group the unresolved rows the same way the history page does so the
-    // banner count matches what the user sees there.
-    const { data, error } = await capgo
-      .from('compatibility_events')
-      .select('id, platform, channel_id, current_version_id, previous_version_id, source, change_occurred_at, created_at, resolved_at')
-      .eq('app_id', props.appId)
-      .is('resolved_at', null)
-
-    if (error) {
-      console.error('[CompatibilityBanner] Error fetching unresolved count:', error)
-      unresolvedCount.value = 0
-      return
-    }
-
-    unresolvedCount.value = groupCompatibilityEvents(data ?? []).length
+    // rows. Expected changes (the channel's update strategy keeps the bundle
+    // off older store builds) are not problems, so they are not counted.
+    unresolvedCount.value = (await loadProblemOccurrences(capgo, props.appId)).length
   }
   catch (error) {
     console.error('[CompatibilityBanner] Error fetching unresolved count:', error)
