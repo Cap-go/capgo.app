@@ -1,6 +1,8 @@
+import type { PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
 import { Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { lockPurgeQueueTests, unlockPurgeQueueTests } from './purge-queue-test-lock.ts'
 import { POSTGRES_URL } from './test-utils.ts'
 
 /**
@@ -10,6 +12,7 @@ import { POSTGRES_URL } from './test-utils.ts'
  */
 const PREFIX = `com.test.purge.race.${randomUUID().slice(0, 8)}`
 let pool: Pool
+let lockClient: PoolClient
 
 async function stateLastClaim(): Promise<Date> {
   const { rows } = await pool.query<{ last_claim_at: Date }>('SELECT last_claim_at FROM public.updates_cache_purge_state WHERE id')
@@ -20,13 +23,17 @@ describe('updates cache purge global back-off', () => {
   let savedLastClaim: Date
 
   beforeAll(async () => {
-    pool = new Pool({ connectionString: POSTGRES_URL, max: 4 })
+    pool = new Pool({ connectionString: POSTGRES_URL, max: 5 })
+    lockClient = await pool.connect()
+    await lockPurgeQueueTests(lockClient)
     savedLastClaim = await stateLastClaim()
   })
 
   afterAll(async () => {
     await pool.query('DELETE FROM public.updates_cache_purge_pending WHERE app_id LIKE $1', [`${PREFIX}%`])
     await pool.query('UPDATE public.updates_cache_purge_state SET last_claim_at = $1 WHERE id', [savedLastClaim])
+    await unlockPurgeQueueTests(lockClient)
+    lockClient.release()
     await pool.end()
   })
 
@@ -56,6 +63,8 @@ describe('updates cache purge global back-off', () => {
       // The claim reads the old throttle (passes), leases the due app, then
       // waits on the state row the ack holds.
       const claim = claimer.query<{ result: { status: string } }>('SELECT public.claim_updates_cache_purge(10) AS result')
+      let claimSettled = false
+      void claim.then(() => { claimSettled = true }, () => { claimSettled = true })
 
       // Commit only once Postgres reports the claim blocked by the ack: that is
       // the interleaving under test (it read the old throttle, then waited).
@@ -64,6 +73,8 @@ describe('updates cache purge global back-off', () => {
         const { rows } = await pool.query<{ blocked: boolean }>('SELECT $1::int = ANY (pg_blocking_pids($2::int)) AS blocked', [ackerPid, claimerPid])
         if (rows[0].blocked)
           break
+        if (claimSettled)
+          throw new Error(`the claim returned without blocking on the failed ack: ${JSON.stringify((await claim).rows[0]?.result)}`)
         if (Date.now() > deadline)
           throw new Error('the claim never blocked on the failed ack')
         await new Promise(resolve => setTimeout(resolve, 50))
