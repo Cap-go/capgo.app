@@ -759,6 +759,7 @@ npx @capgo/cli@latest app add
 
 ➕ Add a new app to Capgo Cloud with a unique app ID in the format com.test.app.
 All options can be guessed from config if not provided.
+When the app ID matches a public App Store or Google Play listing, the store link is saved; interactive terminals ask you to confirm each detected listing first.
 
 **Example:**
 
@@ -934,6 +935,7 @@ npx @capgo/cli@latest app set
 
 ⚙️ Update settings for an existing app in Capgo Cloud, such as name, icon, or retention period for bundles.
 Retention of 0 means infinite storage.
+If a store link is still missing and --ios-store-url / --android-store-url are not passed, the CLI looks up the listing matching the app ID and saves it (asking for confirmation in interactive terminals).
 
 **Example:**
 

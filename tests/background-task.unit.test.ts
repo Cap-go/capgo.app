@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { backgroundTask, WAIT_FOR_COMPLETION_HEADER } from '../supabase/functions/_backend/utils/utils.ts'
+import { backgroundTask, canRunInBackground, WAIT_FOR_COMPLETION_HEADER } from '../supabase/functions/_backend/utils/utils.ts'
 
 const runtimeKey = vi.hoisted(() => ({ value: 'node' }))
 
@@ -93,5 +93,21 @@ describe('backgroundTask on workerd', () => {
     const task = Promise.resolve('completed')
 
     await expectAwaited(backgroundTask(createContext(), task), task)
+  })
+})
+
+describe('canRunInBackground', () => {
+  afterEach(() => {
+    runtimeKey.value = 'node'
+  })
+
+  it('is false outside Workers, where backgroundTask awaits the task', () => {
+    expect(canRunInBackground(createContext({ executionCtx: { waitUntil: vi.fn() } }))).toBe(false)
+  })
+
+  it('follows the Workers execution context', () => {
+    runtimeKey.value = 'workerd'
+    expect(canRunInBackground(createContext())).toBe(false)
+    expect(canRunInBackground(createContext({ executionCtx: { waitUntil: vi.fn() } }))).toBe(true)
   })
 })
