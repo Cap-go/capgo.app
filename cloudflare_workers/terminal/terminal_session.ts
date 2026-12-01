@@ -12,7 +12,14 @@ import {
 import { finalizeTerminalSession } from './lib/apikey.ts'
 import { TERMINAL_INTERNAL_MCP_BRIDGE } from './lib/mcp_bridge.ts'
 import { buildRunCommandScript } from './lib/run_command.ts'
-import { finalizeOrScheduleRetry, readPendingFinish, resolveSessionStartedAtMs, type TeardownStorage } from './lib/teardown.ts'
+import {
+  destroyContainerOrScheduleRetry,
+  finalizeOrScheduleRetry,
+  readPendingDestroy,
+  readPendingFinish,
+  resolveSessionStartedAtMs,
+  type TeardownStorage,
+} from './lib/teardown.ts'
 import {
   assertSafeCommand,
   isCommandWithinSizeLimit,
@@ -98,8 +105,8 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
 
   async onStart(props?: TerminalProps): Promise<void> {
     if (this.state.ended) {
-      // An ended session with a pending DB finish must still wake for the retry alarm.
-      if (await readPendingFinish(this.ctx.storage))
+      // An ended session with a pending DB finish or container destroy must still wake for the retry alarm.
+      if (await readPendingFinish(this.ctx.storage) || await readPendingDestroy(this.ctx.storage))
         return
       throw new Error('session_ended')
     }
@@ -367,6 +374,12 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       await this.teardown(pending.reason, pending.endedAtMs)
       return
     }
+    if (this.state.ended && await readPendingDestroy(this.ctx.storage)) {
+      // The DB row is already final; only the container destroy is left.
+      if (await this.destroyContainer())
+        await this.ctx.storage.deleteAll()
+      return
+    }
     const started = this.state.startedAtMs || Date.now()
     const reason = teardownReasonAtAlarm(started, TERMINAL_MAX_SESSION_MINUTES, Date.now())
     await this.teardown(reason)
@@ -400,15 +413,25 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
         },
       })
     }
-    try {
-      const container = this.ctx.container
-      if (container?.running)
-        await container.destroy()
-    }
-    finally {
-      if (dbFinalized) {
-        await this.ctx.storage.deleteAll()
-      }
-    }
+    const destroyed = await this.destroyContainer()
+    // Keep the session state until both the DB row is final and the container is gone,
+    // so a failed step is retried by the alarm instead of being forgotten.
+    if (dbFinalized && destroyed)
+      await this.ctx.storage.deleteAll()
+  }
+
+  private async destroyContainer(): Promise<boolean> {
+    return destroyContainerOrScheduleRetry({
+      storage: this.ctx.storage as unknown as TeardownStorage,
+      container: this.ctx.container ?? undefined,
+      nowMs: () => Date.now(),
+      onError: (error) => {
+        console.error(JSON.stringify({
+          event: 'terminal_container_destroy_failed',
+          session_key: this.props?.sessionKey,
+          message: error instanceof Error ? error.message : String(error),
+        }))
+      },
+    })
   }
 }

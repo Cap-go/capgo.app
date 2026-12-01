@@ -135,6 +135,35 @@ describe('TerminalSession durable object', () => {
     await expect(session.onStart(SESSION)).rejects.toThrow('session_ended')
   })
 
+  it('teardown() keeps state and retries when the container destroy fails after the DB finish', async () => {
+    const teardownAt = Date.UTC(2026, 10, 27, 12, 0, 0)
+    vi.setSystemTime(teardownAt)
+    const { session, alarms, data, ctx } = await newSession()
+    session.props = SESSION
+    const destroy = vi.fn()
+      .mockRejectedValueOnce(new Error('destroy failed'))
+      .mockImplementationOnce(async () => {
+        container.running = false
+      })
+    const container = { running: true, destroy }
+    ;(ctx as unknown as { container: unknown }).container = container
+    finalizeMock.mockResolvedValue({ billedMinutes: 1, finalized: true })
+
+    await session.teardown('client_end')
+    expect(finalizeMock).toHaveBeenCalledTimes(1)
+    expect(data.size).toBeGreaterThan(0)
+    expect(alarms.at(-1)).toBe(teardownAt + 30_000)
+
+    // Cold wake for the retry alarm: onStart must not refuse, and the alarm only retries the destroy.
+    vi.setSystemTime(teardownAt + 30_000)
+    await expect(session.onStart(SESSION)).resolves.toBeUndefined()
+    await session.alarm()
+    expect(destroy).toHaveBeenCalledTimes(2)
+    expect(finalizeMock).toHaveBeenCalledTimes(1)
+    expect(container.running).toBe(false)
+    expect(data.size).toBe(0)
+  })
+
   it('ensureContainer() serializes setup so a concurrent call waits for egress interception', async () => {
     vi.useRealTimers()
     const { session, ctx } = await newSession()

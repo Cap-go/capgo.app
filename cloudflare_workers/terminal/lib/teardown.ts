@@ -33,6 +33,39 @@ function parsePendingFinish(raw: unknown): PendingFinish | null {
   return null
 }
 
+const PENDING_DESTROY_STORAGE = 'terminal_pending_destroy'
+
+/** True when a container destroy failed at teardown and the retry alarm must try again. */
+export async function readPendingDestroy(storage: Pick<TeardownStorage, 'get'>): Promise<boolean> {
+  return (await storage.get<string>(PENDING_DESTROY_STORAGE)) === '1'
+}
+
+/**
+ * Destroys the container. On failure it stores a pending destroy marker and schedules a
+ * retry alarm, so the session state is kept until the sandbox is really gone instead of
+ * leaving a running container outside active-session accounting. Returns true when no
+ * container is left running.
+ */
+export async function destroyContainerOrScheduleRetry(input: {
+  storage: TeardownStorage
+  container: { running: boolean, destroy: () => Promise<void> } | undefined
+  nowMs: () => number
+  onError?: (error: unknown) => void
+}): Promise<boolean> {
+  const { storage, container, nowMs } = input
+  try {
+    if (container?.running)
+      await container.destroy()
+    return true
+  }
+  catch (error) {
+    input.onError?.(error)
+    await storage.put(PENDING_DESTROY_STORAGE, '1')
+    await storage.setAlarm(nowMs() + PENDING_FINISH_RETRY_MS)
+    return false
+  }
+}
+
 export async function readPendingFinish(storage: Pick<TeardownStorage, 'get'>): Promise<PendingFinish | null> {
   return parsePendingFinish(await storage.get<string>(PENDING_FINISH_STORAGE))
 }
