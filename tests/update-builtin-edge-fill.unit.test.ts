@@ -1,0 +1,190 @@
+import { Hono } from 'hono/tiny'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const getAppOwnerPostgresMock = vi.fn()
+const requestInfosPostgresMock = vi.fn()
+const getBundleUrlMock = vi.fn()
+const servingPolicyMock = vi.fn()
+vi.mock('../supabase/functions/_backend/plugin_runtime/utils/servingPolicy.ts', async (original) => ({
+  ...await original<typeof import('../supabase/functions/_backend/plugin_runtime/utils/servingPolicy.ts')>(),
+  requestServingPolicy: servingPolicyMock,
+}))
+const sendStatsAndDeviceMock = vi.fn(() => Promise.resolve())
+
+;(globalThis as any).EdgeRuntime = undefined
+
+vi.mock('../supabase/functions/_backend/plugin_runtime/utils/appStatus.ts', () => ({
+  getAppStatus: vi.fn(() => Promise.resolve({ status: null, allow_device_custom_id: true })),
+  setAppStatus: vi.fn(() => Promise.resolve()),
+}))
+
+vi.mock('../supabase/functions/_backend/plugin_runtime/utils/channelSelfStore.ts', () => ({
+  getChannelSelfOverride: vi.fn(() => Promise.resolve(null)),
+  isChannelSelfStoreEnabled: vi.fn(() => false),
+}))
+
+vi.mock('../supabase/functions/_backend/plugin_runtime/utils/downloadUrl.ts', () => ({
+  getBundleUrl: getBundleUrlMock,
+  getManifestUrl: vi.fn(),
+}))
+
+vi.mock('../supabase/functions/_backend/plugin_runtime/utils/notifications.ts', () => ({
+  sendNotifOrgCached: vi.fn(() => Promise.resolve()),
+}))
+
+vi.mock('../supabase/functions/_backend/plugin_runtime/utils/org_email_notifications.ts', () => ({
+  sendNotifToOrgMembersCached: vi.fn(() => Promise.resolve()),
+}))
+
+vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
+  closeClient: vi.fn(() => Promise.resolve()),
+  getAppOwnerPostgres: getAppOwnerPostgresMock,
+  getDrizzleClient: vi.fn(() => ({})),
+  getPgClient: vi.fn(() => Promise.resolve({ client: 'pg' })),
+  requestInfosChannelDevicePostgres: vi.fn(() => Promise.resolve(null)),
+  requestInfosChannelPostgres: vi.fn(() => Promise.resolve(null)),
+  requestInfosPostgres: requestInfosPostgresMock,
+  setReplicationLagHeader: vi.fn(() => Promise.resolve()),
+}))
+
+vi.mock('../supabase/functions/_backend/plugin_runtime/utils/s3.ts', () => ({
+  s3: vi.fn(),
+}))
+
+vi.mock('../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts', () => ({
+  createStatsBandwidth: vi.fn(() => Promise.resolve()),
+  createStatsMau: vi.fn(() => Promise.resolve()),
+  createStatsVersion: vi.fn(() => Promise.resolve()),
+  onPremStats: vi.fn(() => Promise.resolve(new Response('{}'))),
+  sendStatsAndDevice: sendStatsAndDeviceMock,
+}))
+
+function baseChannel(versionOverrides: Record<string, unknown> = {}, channelOverrides: Record<string, unknown> = {}) {
+  return {
+    channels: {
+      id: 99,
+      name: 'production',
+      public: true,
+      allow_device_self_set: true,
+      allow_dev: true,
+      allow_prod: true,
+      allow_emulator: true,
+      allow_device: true,
+      ios: true,
+      android: true,
+      electron: true,
+      disable_auto_update: 'none',
+      disable_auto_update_under_native: false,
+      update_package: 'zip',
+      paused_at: null,
+      ...channelOverrides,
+    },
+    version: {
+      id: 12345,
+      name: '2.0.0',
+      min_update_version: null,
+      session_key: null,
+      storage_provider: 'r2',
+      checksum: null,
+      r2_path: 'orgs/org-1/apps/com.test.app/2.0.0.zip',
+      link: null,
+      comment: null,
+      deleted: false,
+      deleted_at: null,
+      external_url: null,
+      manifest_count: 0,
+      key_id: null,
+      ...versionOverrides,
+    },
+    manifestEntries: [],
+  }
+}
+
+function resetUpdateMocks() {
+  vi.clearAllMocks()
+  servingPolicyMock.mockReturnValue(undefined)
+  getBundleUrlMock.mockResolvedValue('https://signed.example/bundle.zip')
+  getAppOwnerPostgresMock.mockResolvedValue({
+    allow_device_custom_id: true,
+    channel_device_count: 0,
+    expose_metadata: false,
+    manifest_bundle_count: 1,
+    owner_org: 'org-1',
+    orgs: { management_email: 'owner@example.com' },
+    plan_valid: true,
+  })
+}
+
+const STORE_BINARY = {
+  app_id: 'com.test.app',
+  device_id: '11111111-1111-4111-8111-111111111111',
+  platform: 'ios',
+  version_build: '1.0.0',
+  version_name: '1.0.0',
+  version_os: '17.0',
+  plugin_version: '7.34.0',
+  defaultChannel: '',
+  is_emulator: false,
+  is_prod: true,
+}
+
+async function runUpdate(body: Record<string, unknown> = STORE_BINARY) {
+  const { updateWithPG } = await import('../supabase/functions/_backend/plugin_runtime/utils/update.ts')
+  const app = new Hono()
+  app.get('/', c => updateWithPG(c, body as any, {} as any))
+  // Outside workerd, getEnv reads process.env: edge answers on, with a purge target.
+  vi.stubEnv('SNIPPET_EDGE_ANSWER', 'on')
+  vi.stubEnv('CF_CACHE_PURGE_TOKEN', 'token')
+  try {
+    return await app.fetch(new Request('http://localhost/'), {}, { waitUntil: () => {} } as any)
+  }
+  finally {
+    vi.unstubAllEnvs()
+  }
+}
+
+function edgeFill(res: Response) {
+  const value = res.headers.get('X-Capgo-Edge-Fill')
+  return value ? JSON.parse(decodeURIComponent(value)) : null
+}
+
+/** The channel serves the store binary (internal `builtin` bundle). */
+function builtinChannel(channelOverrides: Record<string, unknown> = {}) {
+  return baseChannel({ id: 1, name: 'builtin', r2_path: null }, channelOverrides)
+}
+
+describe('/updates already on builtin teaches the snippet', () => {
+  beforeEach(resetUpdateMocks)
+
+  it('sends a v5 fill with the channel switches the device passed', async () => {
+    requestInfosPostgresMock.mockResolvedValue({ channelData: builtinChannel({ allow_dev: false, allow_emulator: false }), channelOverride: undefined })
+    const res = await runUpdate()
+    expect((await res.json() as { error?: string }).error).toBe('already_on_builtin')
+    expect(edgeFill(res)).toMatchObject({ v: 5, e: 'updates', n: 'builtin', k: null, b: { prod: true, dev: false, device: true, emulator: false } })
+    // updateWithPG writes no device state for this answer; the replay matches it.
+    expect(sendStatsAndDeviceMock).not.toHaveBeenCalled()
+  })
+
+  it('teaches nothing when the answer may differ per device', async () => {
+    // A forced device override anywhere in the app: the read-cache contract fails.
+    getAppOwnerPostgresMock.mockResolvedValueOnce({
+      allow_device_custom_id: true,
+      channel_device_count: 1,
+      expose_metadata: false,
+      manifest_bundle_count: 1,
+      owner_org: 'org-1',
+      orgs: { management_email: 'owner@example.com' },
+      plan_valid: true,
+    })
+    requestInfosPostgresMock.mockResolvedValue({ channelData: builtinChannel(), channelOverride: undefined })
+    const overridden = await runUpdate()
+    expect((await overridden.json() as { error?: string }).error).toBe('already_on_builtin')
+    expect(edgeFill(overridden)).toBeNull()
+
+    // A device on an OTA bundle gets the revert to builtin: never an edge answer.
+    requestInfosPostgresMock.mockResolvedValue({ channelData: builtinChannel(), channelOverride: undefined })
+    const reverted = await runUpdate({ ...STORE_BINARY, version_name: '0.9.0' })
+    expect((await reverted.json() as { version?: string }).version).toBe('builtin')
+    expect(edgeFill(reverted)).toBeNull()
+  })
+})
