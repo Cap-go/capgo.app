@@ -27344,7 +27344,22 @@ BEGIN
       )
     )
   );
-  PERFORM public.process_function_queue('sync_trial_plan_schedule', 1);
+
+  PERFORM public.http_dispatch_post(
+    p_target := 'sync_trial_plan_schedule',
+    p_url := public.get_db_url() || '/functions/v1/triggers/queue_consumer/sync',
+    p_headers := pg_catalog.jsonb_build_object(
+      'Content-Type', 'application/json',
+      'apisecret', public.get_apikey()
+    ),
+    p_body := pg_catalog.jsonb_build_object(
+      'queue_name', 'sync_trial_plan_schedule',
+      'batch_size', 1,
+      'wait_for_completion', false
+    ),
+    p_timeout_ms := 8000,
+    p_calls := 1
+  );
 END;
 $$;
 
