@@ -1,4 +1,5 @@
 import { getConsoleApiHost, useConsole } from '~/services/console'
+import { isBreakingChangeGatedByChannelStrategy } from '../../supabase/functions/_backend/utils/bundle_compatibility_recovery'
 
 // Mirrors supabase/functions/_backend/private/channel_impact.ts.
 export type ChannelImpactPlatform = 'ios' | 'android' | 'electron' | 'unknown'
@@ -94,6 +95,24 @@ export interface ChannelImpactRequest {
   targets: ChannelImpactTargetRequest[]
   mode?: 'stable' | 'rollout'
   rolloutPercentageBps?: number
+}
+
+/**
+ * Does the channel's update strategy keep this bundle away from the store builds
+ * that run the channel's current bundle? Then a native package change is
+ * expected, not a problem: the same rule picks the calm email over the crash
+ * warning and keeps the Compatibility page quiet. False until the impact is
+ * known, so the warning stays up while it loads or when it fails.
+ */
+export function isNativeChangeGatedByStrategy(response: ChannelImpactResponse | null, impact: ChannelImpactResult | null): boolean {
+  if (!response || !impact || impact.target.kind !== 'bundle')
+    return false
+  return isBreakingChangeGatedByChannelStrategy({
+    strategy: response.channel.strategy,
+    versionOldName: response.channel.current_bundle?.name,
+    versionNewName: impact.target.name,
+    minUpdateVersion: impact.requirement?.strategy === 'metadata' ? impact.requirement.native : null,
+  })
 }
 
 export const STRATEGY_BLOCKED_OUTCOMES: ReadonlySet<ChannelImpactOutcome> = new Set(['blocked_major', 'blocked_minor', 'blocked_patch', 'blocked_metadata'])

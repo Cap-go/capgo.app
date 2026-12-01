@@ -118,7 +118,8 @@ async function getCurrentPublicWinner(
 }
 
 /**
- * Load a bundle's compatibility metadata (`native_packages` + name) by version
+ * Load a bundle's compatibility metadata (`native_packages`, name and
+ * `min_update_version`) by version
  * id. Returns null when the id is missing or the row cannot be loaded; the
  * decision layer treats a null/empty bundle as an exclusion. We do NOT filter on
  * `deleted`: a soft-deleted baseline is still a valid installed-on-device
@@ -132,11 +133,11 @@ async function loadCompatibilityBundle(
   if (versionId == null)
     return null
 
-  let data: { id: number, name: string, native_packages: unknown } | null
+  let data: { id: number, name: string, native_packages: unknown, min_update_version: string | null } | null
   try {
-    data = await queryJsonOne<{ id: number, name: string, native_packages: unknown }>(
+    data = await queryJsonOne<{ id: number, name: string, native_packages: unknown, min_update_version: string | null }>(
       pg,
-      'SELECT id, name, native_packages FROM public.app_versions WHERE id = $1',
+      'SELECT id, name, native_packages, min_update_version FROM public.app_versions WHERE id = $1',
       [versionId],
     )
   }
@@ -156,6 +157,7 @@ async function loadCompatibilityBundle(
     id: data.id,
     name: data.name,
     nativePackages: sanitizeNativePackages(data.native_packages),
+    minUpdateVersion: data.min_update_version,
   }
 }
 

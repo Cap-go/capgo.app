@@ -1,6 +1,7 @@
 import type { CompatibilitySummary, NativePackage } from '../utils/bundle_compatibility.ts'
 import type { Database } from '../utils/supabase.types.ts'
 import { compareNativePackages, summarizeBundleCompatibility } from '../utils/bundle_compatibility.ts'
+import { isBreakingChangeGatedByChannelStrategy } from '../utils/bundle_compatibility_recovery.ts'
 
 /**
  * Pure decision logic for the `compatibility_events` feature.
@@ -26,6 +27,8 @@ export interface CompatibilityBundle {
   name: string
   /** Raw `native_packages` (may be null/empty); decision logic applies exclusions. */
   nativePackages: NativePackage[] | null
+  /** `min_update_version`, read by the `version_number` strategy. */
+  minUpdateVersion?: string | null
 }
 
 /**
@@ -86,12 +89,27 @@ export interface CompatibilityEventInsert {
 }
 
 /**
- * Metadata strategy: when the default channel forces an exact version match the
- * native-compatibility verdict does not gate delivery, mirroring the Bento email
- * gating. Skip these entirely.
+ * Does the channel's update strategy keep the new bundle away from devices whose
+ * store build still matches the previous bundle? Same rule as the Bento email
+ * (`bundle_incompatible_expected`), so the Compatibility page only raises a
+ * problem when the strategy lets the bundle reach those devices.
+ *
+ * A `version_number` channel whose bundle has no `min_update_version` is
+ * misconfigured: `/updates` refuses every device, so nothing can break either.
  */
-function usesMetadataStrategy(channel: Pick<ChannelRow, 'disable_auto_update'>): boolean {
-  return channel.disable_auto_update === 'version_number'
+function isGatedByChannelStrategy(
+  channel: Pick<ChannelRow, 'disable_auto_update'>,
+  currentBundle: CompatibilityBundle,
+  previousBundle: CompatibilityBundle,
+): boolean {
+  if (channel.disable_auto_update === 'version_number' && !currentBundle.minUpdateVersion)
+    return true
+  return isBreakingChangeGatedByChannelStrategy({
+    strategy: channel.disable_auto_update,
+    versionOldName: previousBundle.name,
+    versionNewName: currentBundle.name,
+    minUpdateVersion: currentBundle.minUpdateVersion,
+  })
 }
 
 /**
@@ -115,7 +133,8 @@ function hasNativePackages(bundle: CompatibilityBundle | null | undefined): bund
  * Exclusions (return no events for the platform):
  * - new channel is not public (not a default);
  * - the channel platform flag is false;
- * - `disable_auto_update = 'version_number'` (metadata strategy);
+ * - the channel's update strategy keeps the current bundle away from store
+ *   builds that match the previous bundle (see `isGatedByChannelStrategy`);
  * - either bundle is missing `native_packages`;
  * - current and previous bundle are the same bundle id (no real change).
  *
@@ -128,10 +147,6 @@ export function decideCompatibilityEvents(input: DecideCompatibilityEventsInput)
 
   // The new channel must be a default (public) for any platform to matter.
   if (!newChannel.public)
-    return []
-
-  // Metadata strategy disables the OTA-compatibility gate entirely.
-  if (usesMetadataStrategy(newChannel))
     return []
 
   // No current bundle metadata -> cannot compute a verdict.
@@ -152,6 +167,11 @@ export function decideCompatibilityEvents(input: DecideCompatibilityEventsInput)
 
     // Same bundle on both sides -> nothing changed for this platform.
     if (previous.bundle.id === currentBundle.id)
+      continue
+
+    // The update strategy already keeps this bundle off the previous store
+    // build: an expected native change, not a problem to raise.
+    if (isGatedByChannelStrategy(newChannel, currentBundle, previous.bundle))
       continue
 
     // REVERT: this change is the exact inverse of an unresolved event for this

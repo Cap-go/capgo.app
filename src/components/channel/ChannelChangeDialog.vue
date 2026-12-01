@@ -3,6 +3,7 @@ import type { ChannelImpactOutcome, ChannelImpactPlatform } from '~/services/cha
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import IconWarning from '~icons/lucide/alert-triangle'
+import IconInfo from '~icons/lucide/info'
 import IconRollout from '~icons/lucide/split'
 import IconAndroid from '~icons/mdi/android'
 import IconApple from '~icons/mdi/apple'
@@ -16,7 +17,7 @@ import { useDialogV2Store } from '~/stores/dialogv2'
 // most three real example devices that show what happens and why.
 const { t } = useI18n()
 const dialogStore = useDialogV2Store()
-const { state, impact, previousBundle, compatibility } = useChannelChangeState()
+const { state, impact, previousBundle, compatibility, compatibilityGated } = useChannelChangeState()
 
 const open = computed(() => dialogStore.showDialog && dialogStore.dialogOptions?.id === CHANNEL_CHANGE_DIALOG_ID && !!state.options)
 const options = computed(() => state.options)
@@ -116,7 +117,12 @@ const compatHint = computed(() => {
   const builds = requirement.strategy === 'minor' || requirement.strategy === 'patch'
     ? t('channel-impact-builds-exact', { native: requirement.native })
     : t('channel-impact-builds-or-newer', { native: requirement.native })
-  return t('channel-impact-compat-guarded', { builds })
+  const current = state.response?.channel.current_bundle?.name
+  // Expected: the update strategy keeps the bundle off the store builds that
+  // run the current bundle. Otherwise say plainly that those builds still get it.
+  if (compatibilityGated.value)
+    return current ? t('channel-impact-compat-expected', { builds, current }) : t('channel-impact-compat-guarded', { builds })
+  return current ? t('channel-impact-compat-reaches-current', { builds, current }) : t('channel-impact-compat-guarded', { builds })
 })
 
 const samples = computed(() => (response.value?.samples_included ? impact.value?.samples ?? [] : []).slice(0, 3))
@@ -290,10 +296,15 @@ function choose(choice: 'previous' | 'builtin') {
       <!-- Native package compatibility, in one short block -->
       <div
         v-if="compatibility"
-        class="flex gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-100"
+        class="flex gap-2 rounded-lg border p-3 text-sm"
+        :class="compatibilityGated
+          ? 'border-sky-200 bg-sky-50 text-sky-900 dark:border-sky-900 dark:bg-sky-950/30 dark:text-sky-100'
+          : 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-100'"
+        :data-gated="compatibilityGated ? 'true' : 'false'"
         data-test="channel-change-compat"
       >
-        <IconWarning class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <IconInfo v-if="compatibilityGated" class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <IconWarning v-else class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
         <p class="min-w-0">
           <span class="font-semibold">{{ t('channel-impact-compat-title') }}:</span>
           {{ compatibility.packages.join(', ') }}.

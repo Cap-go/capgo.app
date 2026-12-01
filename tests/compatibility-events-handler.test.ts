@@ -123,7 +123,8 @@ function channelRecord(overrides: Record<string, unknown> = {}) {
     ios: true,
     android: false,
     electron: false,
-    disable_auto_update: 'major',
+    // No update strategy: incompatible changes reach outdated store builds.
+    disable_auto_update: 'none',
     created_at: 't',
     updated_at: 't',
     created_by: 'user-1',
