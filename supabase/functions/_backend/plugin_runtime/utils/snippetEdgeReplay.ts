@@ -105,31 +105,74 @@ export function isSnippetEdgeStatsLogKey(key: string) {
   return !key.startsWith(SNIPPET_EDGE_PROGRESS_PREFIX) && !key.startsWith(SNIPPET_EDGE_DEAD_PREFIX)
 }
 
-export function logpushPayloadIsGzip(firstChunk: Uint8Array | undefined) {
-  return Boolean(firstChunk && firstChunk.length >= 2 && firstChunk[0] === 0x1F && firstChunk[1] === 0x8B)
+export function logpushPayloadIsGzip(prefix: Uint8Array | undefined) {
+  return Boolean(prefix && prefix.length >= 2 && prefix[0] === 0x1F && prefix[1] === 0x8B)
+}
+
+function concatByteChunks(chunks: Uint8Array[]) {
+  const size = chunks.reduce((total, chunk) => total + chunk.length, 0)
+  const out = new Uint8Array(size)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.length
+  }
+  return out
+}
+
+function zlibPoisonCode(error: Error) {
+  return 'code' in error && (error as { code?: string }).code === 'Z_BUF_ERROR'
+}
+
+function zlibPoisonMessage(message: string) {
+  return message.includes('unexpected end of file')
+    || message.includes('incorrect header check')
+    || message.includes('invalid block type')
+}
+
+/** Payload corruption during gunzip: ack and dead-letter. Transient read errors rethrow. */
+export function isLogpushDecodePoisonError(error: unknown) {
+  if (!(error instanceof Error))
+    return false
+  if (error.message.includes('Decompression failed'))
+    return true
+  const errors = [error, error.cause instanceof Error ? error.cause : null].filter(Boolean) as Error[]
+  for (const item of errors) {
+    if (zlibPoisonCode(item) || zlibPoisonMessage(item.message))
+      return true
+  }
+  return error.name === 'TypeError' && errors.some(item => zlibPoisonMessage(item.message))
 }
 
 /**
- * Reads the first chunk, decides gzip from magic bytes (not the object key), and
- * returns a stream that still includes that chunk.
+ * Buffers until two bytes or EOF, decides gzip from magic bytes (not the object
+ * key), and returns a stream that still includes those bytes.
  */
 export async function reopenLogpushByteStream(body: ReadableStream<Uint8Array>) {
   const reader = body.getReader()
-  let first: Uint8Array | undefined
+  const buffered: Uint8Array[] = []
+  let prefixBytes = 0
   try {
-    const chunk = await reader.read()
-    if (!chunk.done && chunk.value)
-      first = chunk.value
+    while (prefixBytes < 2) {
+      const chunk = await reader.read()
+      if (chunk.done)
+        break
+      if (chunk.value?.length) {
+        buffered.push(chunk.value)
+        prefixBytes += chunk.value.length
+      }
+    }
   }
   catch (error) {
     reader.releaseLock()
     throw error
   }
-  const gzip = logpushPayloadIsGzip(first)
+  const prefix = buffered.length ? concatByteChunks(buffered) : undefined
+  const gzip = logpushPayloadIsGzip(prefix)
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
-      if (first)
-        controller.enqueue(first)
+      for (const chunk of buffered)
+        controller.enqueue(chunk)
     },
     async pull(controller) {
       const chunk = await reader.read()
@@ -467,6 +510,8 @@ async function readSnippetEdgeLogpushRecords(env: SnippetEdgeStatsEnv, key: stri
     return { object, records }
   }
   catch (error) {
+    if (!isLogpushDecodePoisonError(error))
+      throw error
     const reason = error instanceof Error ? error.message : String(error)
     cloudlog({ message: 'snippet edge stats logpush poison', key, error: reason })
     await moveSnippetEdgeLogToDeadLetter(env, key)

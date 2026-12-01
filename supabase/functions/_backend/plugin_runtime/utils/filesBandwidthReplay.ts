@@ -2,7 +2,7 @@ import type { AnalyticsEngineDataset, MessageBatch, Queue, R2Bucket } from '@clo
 import { decodeTusUploadStorageKey, parseAppScopedAttachmentPath } from './attachmentPath.ts'
 import { FILES_BANDWIDTH_READ_PREFIXES, parseFilesBandwidthCutover, replayCountsFileBandwidth } from './filesBandwidthCutover.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
-import { getR2NotificationObjectKey, reopenLogpushByteStream } from './snippetEdgeReplay.ts'
+import { getR2NotificationObjectKey, isLogpushDecodePoisonError, reopenLogpushByteStream } from './snippetEdgeReplay.ts'
 
 /**
  * Bandwidth of bundle and manifest file downloads, counted from the zone's
@@ -475,6 +475,8 @@ async function buildFilesBandwidthMessagesFromObject(bucket: R2Bucket, key: stri
     return { messages, missing: false as const, poison: false as const }
   }
   catch (error) {
+    if (!isLogpushDecodePoisonError(error))
+      throw error
     const reason = error instanceof Error ? error.message : String(error)
     cloudlog({ message: 'files bandwidth logpush poison', key, error: reason })
     await moveFilesBandwidthLogToDeadLetter(bucket, key)

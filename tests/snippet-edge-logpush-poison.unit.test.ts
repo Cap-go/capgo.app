@@ -3,9 +3,11 @@ import { gzipSync } from 'node:zlib'
 import { describe, expect, it, vi } from 'vitest'
 import {
   handleSnippetEdgeStatsMessage,
+  isLogpushDecodePoisonError,
   isSnippetEdgeStatsLogKey,
   logpushPayloadIsGzip,
   readLogpushRecords,
+  reopenLogpushByteStream,
   SNIPPET_EDGE_DEAD_PREFIX,
   SNIPPET_EDGE_PROGRESS_PREFIX,
 } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
@@ -26,7 +28,13 @@ function logLine(stat: unknown) {
 
 function memoryBucket(initial: Record<string, BodyInit> = {}) {
   const objects = new Map<string, BodyInit>(Object.entries(initial))
-  const bodyOf = (key: string) => ({ body: new Response(objects.get(key)).body, text: async () => new Response(objects.get(key)).text(), httpMetadata: {}, customMetadata: {} })
+  const bodyOf = (key: string) => ({
+    body: new Response(objects.get(key)).body,
+    text: async () => new Response(objects.get(key)).text(),
+    arrayBuffer: async () => new Response(objects.get(key)).arrayBuffer(),
+    httpMetadata: {},
+    customMetadata: {},
+  })
   return {
     objects,
     head: vi.fn(async (key: string) => (objects.has(key) ? { key } : null)),
@@ -49,6 +57,28 @@ describe('snippet edge logpush poison handling', () => {
     expect(isSnippetEdgeStatsLogKey(`${SNIPPET_EDGE_PROGRESS_PREFIX}20261128/a.log.gz`)).toBe(false)
     expect(isSnippetEdgeStatsLogKey(`${SNIPPET_EDGE_DEAD_PREFIX}20261128/a.log.gz`)).toBe(false)
     expect(isSnippetEdgeStatsLogKey('20261128/a.log.gz')).toBe(true)
+  })
+
+  it('detects gzip when the magic bytes span chunk boundaries', async () => {
+    const file = gzipSync(logLine(stat))
+    const split = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(file.subarray(0, 1))
+        controller.enqueue(file.subarray(1))
+        controller.close()
+      },
+    })
+    const { stream, gzip } = await reopenLogpushByteStream(split)
+    expect(gzip).toBe(true)
+    const records = []
+    for await (const record of readLogpushRecords(stream))
+      records.push(record)
+    expect(records).toHaveLength(1)
+  })
+
+  it('classifies gunzip failures as poison, not transient stream errors', () => {
+    expect(isLogpushDecodePoisonError(new TypeError('Decompression failed.'))).toBe(true)
+    expect(isLogpushDecodePoisonError(new Error('R2 read timeout'))).toBe(false)
   })
 
   it('still replays valid gzip logpush bodies', async () => {
