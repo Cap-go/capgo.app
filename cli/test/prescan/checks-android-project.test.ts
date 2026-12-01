@@ -617,6 +617,30 @@ describe('android/min-sdk-capacitor', () => {
     })
     expect(await minSdkCapacitor.run(aCtx(dir))).toEqual([])
   })
+  it('errors when minSdk is below the Capacitor 9 floor (26)', async () => {
+    const dir = makeProject({
+      'package.json': pkg('^9.0.0'),
+      'android/variables.gradle': 'ext { minSdkVersion = 24 }',
+    })
+    const f = await minSdkCapacitor.run(aCtx(dir))
+    expect(f[0]?.severity).toBe('error')
+    expect(f[0]?.detail).toContain('26')
+  })
+  it('passes when minSdk meets the Capacitor 9 floor', async () => {
+    const dir = makeProject({
+      'package.json': pkg('9.0.0'),
+      'android/variables.gradle': 'ext { minSdkVersion = 26 }',
+    })
+    expect(await minSdkCapacitor.run(aCtx(dir))).toEqual([])
+  })
+  it('keeps the newest known floor for a future Capacitor major', async () => {
+    const dir = makeProject({
+      'package.json': pkg('^10.0.0'),
+      'android/variables.gradle': 'ext { minSdkVersion = 24 }',
+    })
+    const f = await minSdkCapacitor.run(aCtx(dir))
+    expect(f[0]?.detail).toContain('26')
+  })
   it('does not apply when Capacitor major is unresolvable', () => {
     const dir = makeProject({
       'package.json': JSON.stringify({ dependencies: {} }),

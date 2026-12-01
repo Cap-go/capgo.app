@@ -534,10 +534,15 @@ export const targetSdkPlay: PrescanCheck = {
   },
 }
 
-const CAP_MINSDK_FLOORS: Record<number, number> = { 6: 22, 7: 23, 8: 24 }
+// Capacitor 9 requires minSdk 26. A major newer than the table uses the newest
+// known floor (a future major never lowers it); older ones use the default.
+const CAP_MINSDK_FLOORS: Record<number, number> = { 6: 22, 7: 23, 8: 24, 9: 26 }
 const CAP_MINSDK_DEFAULT = 24
+const CAP_MINSDK_NEWEST_KNOWN_MAJOR = Math.max(...Object.keys(CAP_MINSDK_FLOORS).map(Number))
 
 function capacitorMinSdkFloor(major: number): number {
+  if (major > CAP_MINSDK_NEWEST_KNOWN_MAJOR)
+    return CAP_MINSDK_FLOORS[CAP_MINSDK_NEWEST_KNOWN_MAJOR]
   return CAP_MINSDK_FLOORS[major] ?? CAP_MINSDK_DEFAULT
 }
 
