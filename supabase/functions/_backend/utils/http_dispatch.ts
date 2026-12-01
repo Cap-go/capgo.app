@@ -1,5 +1,6 @@
 // HTTP wakeups the database writes to public.http_dispatch_outbox when a target
 // is routed away from pg_net (see 20261027220420_durable_object_http_dispatch).
+// The QueueDispatcher sends them to the API worker, which serves every trigger.
 
 export interface HttpDispatchRow {
   id: string
@@ -72,6 +73,29 @@ export function isAllowedDispatchUrl(url: string, allowedOrigins: readonly strin
 
 export function dispatchAllowedOrigins(urls: readonly (string | undefined)[]): string[] {
   return [...new Set(urls.map(url => (url ? originOf(url) : null)).filter((origin): origin is string => origin !== null))]
+}
+
+/** Path prefix Supabase Edge Functions were served under (get_db_url() || '/functions/v1/...'). */
+export const SUPABASE_FUNCTIONS_PREFIX = '/functions/v1/'
+
+/**
+ * The API worker path a Supabase Edge Functions URL maps to, or null.
+ *
+ * The database still builds wakeup URLs as get_db_url() || '/functions/v1/triggers/...'.
+ * Every handler now runs in the API worker (/triggers/...), so the dispatcher
+ * sends these through its own service binding instead of a public round trip.
+ */
+export function apiWorkerPathForFunctionsUrl(url: string): string | null {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  }
+  catch {
+    return null
+  }
+  if (!parsed.pathname.startsWith(SUPABASE_FUNCTIONS_PREFIX))
+    return null
+  return `/${parsed.pathname.slice(SUPABASE_FUNCTIONS_PREFIX.length)}${parsed.search}`
 }
 
 export function buildHttpDispatchRequests(

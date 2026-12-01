@@ -17,11 +17,11 @@ export const SNIPPETS: readonly { name: string, source: string, rule?: SnippetRu
     source: 'cloudflare_workers/legacy_cli_manifest_warning/index.js',
     rule: {
       name: 'Legacy CLI on sb.capgo.app: manifest warning and old Edge Function calls',
+      // Capgo no longer deploys Supabase Edge Functions: every /functions/v1/
+      // path is proxied to the Cloudflare Worker that serves it now.
       expression: [
         '(http.host eq "sb.capgo.app" and http.request.method eq "POST" and http.request.uri.path eq "/rest/v1/rpc/get_organization_cli_warnings")',
-        'or (http.host eq "sb.capgo.app" and (http.request.uri.path eq "/functions/v1/bundle"',
-        'or starts_with(http.request.uri.path, "/functions/v1/files/")',
-        'or starts_with(http.request.uri.path, "/functions/v1/private/")))',
+        'or (http.host eq "sb.capgo.app" and starts_with(http.request.uri.path, "/functions/v1/"))',
       ].join(' '),
     },
   },

@@ -40,7 +40,7 @@ describe('[POST] /private/console/query', () => {
       }
       const inserted = await query(payload, { ...headers, 'cf-ipcountry': 'BR' })
       const result = await inserted.json() as { error: unknown, data: { id: string, country: string } }
-      expect(result).toMatchObject({ error: null, data: { id: userId, country: process.env.USE_CLOUDFLARE_WORKERS === 'true' ? expect.stringMatching(/^[A-Z]{2}$/) : 'BR' } })
+      expect(result).toMatchObject({ error: null, data: { id: userId, country: expect.stringMatching(/^[A-Z]{2}$/) } })
 
       payload.operations[0] = { method: 'upsert', args: [{ id: userId, email }, { onConflict: 'id' }] }
       const updated = await query(payload, { ...headers, 'cf-ipcountry': 'US' })
