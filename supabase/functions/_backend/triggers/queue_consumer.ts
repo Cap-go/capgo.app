@@ -726,6 +726,37 @@ async function deleteUncheckpointedSuccessMessages(
   await delete_queue_message_batch(c, db, queueName, successMessagesPendingDelete.map(msg => msg.msg_id))
 }
 
+async function finalizeQueueBatchAcknowledgements(
+  c: Context,
+  db: Awaited<ReturnType<typeof getPgClient>>,
+  queueName: string,
+  messagesFailed: ProcessedQueueMessage[],
+  successMessages: ProcessedQueueMessage[],
+): Promise<void> {
+  if (queueName === CRON_BANDWIDTH_ZONE_QUEUE) {
+    const budgetFailed = messagesFailed.filter(message => message.errorDetails.errorCode === ZONE_BANDWIDTH_BUDGET_ERROR)
+    if (budgetFailed.length > 0) {
+      try {
+        await delayCronBandwidthBudgetRetries(db, budgetFailed.map(message => message.msg_id))
+      }
+      catch (error) {
+        cloudlogErr({
+          requestId: c.get('requestId'),
+          message: `[${queueName}] Failed to delay budget-depleted queue messages.`,
+          error: serializeError(error),
+          queueName,
+          messageCount: budgetFailed.length,
+        })
+      }
+    }
+  }
+
+  // Successful messages are deleted below, so only failed ones keep a CF ID trail.
+  await persistQueueCfIds(c, db, queueName, messagesFailed)
+
+  await deleteUncheckpointedSuccessMessages(c, db, queueName, successMessages)
+}
+
 async function reportQueueFailures(c: Context, queueName: string, messagesFailed: ProcessedQueueMessage[]): Promise<number> {
   if (messagesFailed.length === 0)
     return 0
@@ -897,16 +928,7 @@ async function processQueue(c: Context, db: Awaited<ReturnType<typeof getPgClien
 
   const { failed: messagesFailed, successful: successMessages } = partitionQueueResultsForAck(results)
 
-  if (queueName === CRON_BANDWIDTH_ZONE_QUEUE) {
-    const budgetFailed = messagesFailed.filter(message => message.errorDetails.errorCode === ZONE_BANDWIDTH_BUDGET_ERROR)
-    if (budgetFailed.length > 0)
-      await delayCronBandwidthBudgetRetries(db, budgetFailed.map(message => message.msg_id))
-  }
-
-  // Successful messages are deleted below, so only failed ones keep a CF ID trail.
-  await persistQueueCfIds(c, db, queueName, messagesFailed)
-
-  await deleteUncheckpointedSuccessMessages(c, db, queueName, successMessages)
+  await finalizeQueueBatchAcknowledgements(c, db, queueName, messagesFailed, successMessages)
   const actionableFailureCount = await reportQueueFailures(c, queueName, messagesFailed)
 
   if (successMessages.length !== messagesToProcess.length) {
@@ -1255,6 +1277,7 @@ app.post('/sync', async (c) => {
 export const __queueConsumerTestUtils__ = {
   archiveQueueMessages: archive_queue_messages,
   deleteQueueMessageBatch: delete_queue_message_batch,
+  finalizeQueueBatchAcknowledgements,
   readQueue,
   defaultBatchSize: DEFAULT_BATCH_SIZE,
   extractErrorDetails,
