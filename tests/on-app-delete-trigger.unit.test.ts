@@ -65,6 +65,8 @@ async function queryThroughMock(sql: string, params?: unknown[]) {
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => ({ query: queryThroughMock })),
   closeClient: vi.fn(),
+  // Runs the body on the mocked client: tests see the same queries.
+  withPgTransaction: async (pg: any, run: (client: any) => unknown) => run(pg),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/hono.ts', async () => {

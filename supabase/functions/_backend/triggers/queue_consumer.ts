@@ -7,7 +7,7 @@ import { ONBOARDING_MESSAGES_PER_MINUTE } from '../utils/app_onboarding_refresh.
 import { sendDiscordAlert } from '../utils/discord.ts'
 import { BRES, middlewareAPISecret, parseBody, simpleError } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
-import { closeClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 // --- Worker logic imports ---
 import { integerLikeSchema, safeParseSchema } from '../utils/schema_validation.ts'
 import { getEnv, WAIT_FOR_COMPLETION_HEADER } from '../utils/utils.ts'
@@ -989,10 +989,15 @@ async function readQueue(c: Context, db: Awaited<ReturnType<typeof getPgClient>>
     const visibilityTimeout = getQueueVisibilityTimeout(queueName)
     cloudlog(`[${queueKey}] Reading messages from queue: ${queueName}`)
     try {
-      const result = await db.query(
+      // pgmq.read leases messages (vt, read_ct). As a bare SELECT with the
+      // same parameters on every call, Hyperdrive can answer it from its query
+      // cache: consumers then got one cached batch for up to 60s, processed it
+      // again and again, and the rest of the queue starved. A transaction
+      // always reaches the database (same for delete, archive and cf ids).
+      const result = await withPgTransaction(db, tx => tx.query(
         'SELECT msg_id, message, read_ct FROM pgmq.read($1, $2, $3)',
         [queueName, visibilityTimeout, batchSize],
-      )
+      ))
       messages = result.rows
     }
     catch (readError) {
@@ -1082,10 +1087,10 @@ async function delete_queue_message_batch(c: Context, db: Awaited<ReturnType<typ
     if (msgIds.length === 0)
       return
     // Use pg's array syntax
-    await db.query(
+    await withPgTransaction(db, tx => tx.query(
       'SELECT pgmq.delete($1, $2::bigint[])',
       [queueName, msgIds],
-    )
+    ))
   }
   catch (error) {
     throw simpleError('error_deleting_queue_messages', 'Error deleting queue messages', { msgIds, queueName }, error)
@@ -1098,10 +1103,10 @@ async function archive_queue_messages(c: Context, db: Awaited<ReturnType<typeof 
     if (msgIds.length === 0)
       return
     // Use pg's array syntax
-    await db.query(
+    await withPgTransaction(db, tx => tx.query(
       'SELECT pgmq.archive($1, $2::bigint[])',
       [queueName, msgIds],
-    )
+    ))
   }
   catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error)
@@ -1139,11 +1144,11 @@ async function mass_edit_queue_messages_cf_ids(
       return `ROW(${u.msg_id}::bigint, '${escapedCfId}'::varchar, '${escapedQueue}'::varchar)::message_update`
     }).join(',')
 
-    await db.query(`
+    await withPgTransaction(db, tx => tx.query(`
       SELECT mass_edit_queue_messages_cf_ids(
         ARRAY[${rowValues}]
       )
-    `)
+    `))
   }
   catch (error) {
     throw simpleError('error_updating_cf_ids', 'Error updating CF IDs', {}, error)
@@ -1236,6 +1241,9 @@ app.post('/sync', async (c) => {
 })
 
 export const __queueConsumerTestUtils__ = {
+  archiveQueueMessages: archive_queue_messages,
+  deleteQueueMessageBatch: delete_queue_message_batch,
+  readQueue,
   defaultBatchSize: DEFAULT_BATCH_SIZE,
   extractErrorDetails,
   extractMessageBody,
