@@ -487,7 +487,7 @@ npx @capgo/cli@latest bundle upload com.example.app --path ./dist --channel prod
 | **--no-s3-ssl** | <code>boolean</code> | Disable SSL for S3 upload |
 | **--key-v2** | <code>string</code> | Custom path for private signing key (v2 system) |
 | **--key-data-v2** | <code>string</code> | Private signing key (v2 system) |
-| **--key-vault** | <code>boolean</code> | [Beta] Sign with the OTA private key stored in the Capgo key vault, decrypted in memory with CAPGO_KEY_VAULT_SECRET or --vault-secret-file |
+| **--key-vault** | <code>boolean</code> | [Beta] Sign with the OTA private key stored in the Capgo key vault, decrypted in memory with CAPGO_KEY_VAULT_SECRET or --vault-secret-file (the API key needs app.upload_bundle) |
 | **--vault-secret-file** | <code>string</code> | File holding the OTA key vault secret (default: CAPGO_KEY_VAULT_SECRET) |
 | **--bundle-url** | <code>boolean</code> | Prints bundle URL into stdout |
 | **--no-key** | <code>boolean</code> | Ignore signing key and send clear update |
@@ -741,7 +741,7 @@ npx @capgo/cli@latest bundle zip com.example.app --path ./dist
 | **--ignore-notify-app-ready** | <code>boolean</code> | Skip notifyAppReady() check (not recommended — updates may roll back) |
 | **--key-v2** | <code>string</code> | Use encryption v2. With --for-upload: custom path for private signing key (v2 system), defaults to .capgo_key_v2 |
 | **--key-data-v2** | <code>string</code> | Private signing key (v2 system), used with --for-upload |
-| **--key-vault** | <code>boolean</code> | [Beta] With --for-upload: sign with the OTA private key stored in the Capgo key vault (needs an API key and CAPGO_KEY_VAULT_SECRET or --vault-secret-file) |
+| **--key-vault** | <code>boolean</code> | [Beta] With --for-upload: sign with the OTA private key stored in the Capgo key vault (needs an API key with app.upload_bundle and CAPGO_KEY_VAULT_SECRET or --vault-secret-file) |
 | **--vault-secret-file** | <code>string</code> | File holding the OTA key vault secret (default: CAPGO_KEY_VAULT_SECRET) |
 | **-a** | <code>string</code> | API key to link to your account |
 | **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
@@ -1278,7 +1278,7 @@ npx @capgo/cli@latest key delete_old
 
 🗄️ [Beta] Optional OTA private key vault, end-to-end encrypted.
 The private key is encrypted on your machine with a vault secret that never leaves it (AES-256-GCM, PBKDF2-SHA256 600k). Capgo stores only ciphertext and cannot read it.
-Any machine with an API key and the vault secret (CAPGO_KEY_VAULT_SECRET) can sign uploads with --key-vault without the key file on disk: CI, agents, the local MCP server.
+Any machine with the vault secret (CAPGO_KEY_VAULT_SECRET) and an API key that has app.upload_bundle on the app (needed to download the encrypted key) can sign uploads with --key-vault without the key file on disk: CI, agents, the local MCP server.
 Keep the vault secret in a password manager: Capgo cannot recover it.
 
 #### <a id="key-vault-push"></a> 🔹 **Push**
@@ -1288,10 +1288,14 @@ npx @capgo/cli@latest key vault push
 ```
 
 Encrypt .capgo_key_v2 (or --key) locally and store the ciphertext in the Capgo key vault. Needs app settings permission (app.update_settings).
-Examples:
-  npx @capgo/cli@latest key vault push --generate-secret
-  npx @capgo/cli@latest key vault push com.example.app --replace --vault-secret-file ./vault-secret.txt
+To replace a stored key or rotate the secret, add --replace (with --vault-secret-file for an existing secret).
 Without --vault-secret-file or CAPGO_KEY_VAULT_SECRET set by your secret store or CI, the secret is asked in a hidden prompt. Never type it inline on the command line: shells save it in their history.
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest key vault push --generate-secret
+```
 
 **Options:**
 
