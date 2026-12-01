@@ -109,8 +109,10 @@ or `postgres`:
 SELECT public.enqueue_zone_bandwidth_jobs('2026-09-02', CURRENT_DATE);
 ```
 
-It queues every day in `[p_from, p_to)`, clipped to the last 90 days, newest
-first, and returns the number of messages. A day older than a zone's
+It queues every day in `[p_from, p_to)`, clipped to the last 90 days, **oldest
+first** so zone analytics retention does not expire before jobs run, and
+returns the number of messages. The hourly producer still prioritizes newer
+days. A day older than a zone's
 retention is skipped for that zone only (usecapgo.com reads stop after 31
 days). When every zone keeps the day, the job overwrites it with its absolute
 value (zero for a queried app without reads). When only some zones do, the

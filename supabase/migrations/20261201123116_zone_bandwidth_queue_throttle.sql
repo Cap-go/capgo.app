@@ -258,7 +258,12 @@ BEGIN
     ),
     messages AS (
       SELECT
-        pg_catalog.row_number() OVER (ORDER BY numbered.day DESC, numbered.chunk) AS position,
+        pg_catalog.row_number() OVER (
+          ORDER BY
+            CASE WHEN v_skip_queued THEN numbered.day END DESC,
+            CASE WHEN NOT v_skip_queued THEN numbered.day END ASC,
+            numbered.chunk
+        ) AS position,
         pg_catalog.jsonb_build_object(
           'function_name', 'cron_bandwidth_zone',
           'function_type', 'cloudflare',

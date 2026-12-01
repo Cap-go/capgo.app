@@ -242,6 +242,26 @@ describe('enqueue_zone_bandwidth_jobs', () => {
     })
   })
 
+  it('orders explicit backfill days oldest first', async () => {
+    await withTransaction(async (client) => {
+      const orgId = await createOrg(client)
+      const dayOld = '2026-08-01'
+      const dayNew = '2026-08-02'
+      const oldApp = `com.test.zb.old.${randomUUID().slice(0, 8)}`
+      const newApp = `com.test.zb.new.${randomUUID().slice(0, 8)}`
+      await createApp(client, orgId, oldApp)
+      await createApp(client, orgId, newApp)
+      await client.query(
+        'INSERT INTO public.daily_mau (app_id, date, mau) VALUES ($1, $2::date, 1), ($3, $4::date, 1)',
+        [oldApp, dayOld, newApp, dayNew],
+      )
+      await client.query('SELECT public.enqueue_zone_bandwidth_jobs($1::date, $2::date)', [dayOld, addDays(dayNew, 1)])
+      const jobs = await queuedJobs(client)
+      expect(jobs[0]!.date).toBe(dayOld)
+      expect(jobs.some(job => job.date === dayNew)).toBe(true)
+    })
+  })
+
   it('hourly enqueue schedules other apps before archive replay', async () => {
     await withTransaction(async (client) => {
       const { today, hour } = await utcToday(client)
