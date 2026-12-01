@@ -317,6 +317,27 @@ describe('readZoneBandwidth', () => {
     expect(stages).toBeLessThanOrEqual(3)
   })
 
+  it('stays within six open GraphQL connections across two production zones', async () => {
+    resetZoneBandwidthCaches()
+    const maxJob = Array.from({ length: APPS_PER_REQUEST }, (_, i) => ownedAppKey(ORG, `com.twozone${i}.app`))
+    let inFlight = 0
+    let peak = 0
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const { query } = JSON.parse(String(init.body)) as { query: string }
+      if (query.includes('settings'))
+        return Response.json(settings(7_776_000))
+      inFlight++
+      peak = Math.max(peak, inFlight)
+      await new Promise(resolve => setTimeout(resolve, 1))
+      inFlight--
+      const aliases = (query.match(/ a\d+: /g) ?? []).length
+      return Response.json(appDaysResponse(Array.from({ length: aliases }, () => [group('2026-11-28', 1, 2_000)])))
+    }) as unknown as typeof fetch
+    await readZoneBandwidth([ZONE, ZONE_B], 'token', '2026-11-28', maxJob, fetchMock, now)
+    expect(peak).toBeLessThanOrEqual(6)
+    expect(peak).toBe(Math.ceil(APPS_PER_REQUEST / GRAPHQL_ALIASES_PER_REQUEST))
+  })
+
   it('keeps extra owner pairs within three stages on a zone rejecting query filters', async () => {
     const fortyApps = Array.from({ length: APPS_PER_REQUEST }, (_, i) => ownedAppKey(ORG, `com.extra${i}.app`))
     const formerOwners = Array.from({ length: 5 }, (_, i) => ownedAppKey(ORG_B, `com.extra${i}.app`))

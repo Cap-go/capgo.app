@@ -300,8 +300,9 @@ async function zoneLimits(zoneTag: string, token: string, fetchImpl: typeof fetc
 /**
  * Bytes of `date` per app_id, from one request per zone (plus, once per
  * isolate, the zone's retention settings, and a second request on a zone that
- * cannot filter on the query string). The zones are read in parallel; a zone
- * that no longer keeps the day is skipped (usecapgo.com keeps 31 days); every
+ * cannot filter on the query string). Zones run one after another so alias-batch
+ * waves from two production zones never exceed six simultaneous connections; a
+ * zone that no longer keeps the day is skipped (usecapgo.com keeps 31 days); every
  * other zone must answer, else the job throws and the queue retries it.
  */
 export async function readZoneBandwidth(zoneTags: string[], token: string, date: string, ownedApps: string[], fetchImpl: typeof fetch = fetch, nowMs = Date.now()) {
@@ -321,9 +322,9 @@ export async function readZoneBandwidthDay(zoneTags: string[], token: string, da
   const reads = new Map<string, Map<string, DaySum>>()
   // Zones that kept the day: with at least one, apps without reads had none there.
   let coveredZones = 0
-  await Promise.all(zoneTags.map(async (zoneTag) => {
+  for (const zoneTag of zoneTags) {
     if (!zoneKeepsDay(date, await zoneLimits(zoneTag, token, fetchImpl), nowMs))
-      return
+      continue
     coveredZones++
     // At most GRAPHQL_ALIASES_PER_REQUEST aliases per request (the GraphQL node quota);
     // all parts are summed before the caller overwrites the daily totals.
@@ -342,7 +343,7 @@ export async function readZoneBandwidthDay(zoneTags: string[], token: string, da
       }
       parseAppDaysResponse(json, part, reads)
     }))
-  }))
+  }
   const rows = appDayTotals(reads, date, DEFAULT_HEADER_BYTES, coveredZones > 0 ? apps.map(owned => splitOwnedApp(owned).appId) : [])
   return { rows, complete: coveredZones === zoneTags.length }
 }
