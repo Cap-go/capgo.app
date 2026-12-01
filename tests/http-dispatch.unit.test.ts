@@ -104,11 +104,7 @@ function createDispatcher(claimResponse: () => Promise<Response>, env: Record<st
       alarms.length = 0
     }),
   }
-  // Claims and the /functions/v1 wakeups both go through API_SELF; the
-  // wakeups land on the stubbed global fetch so tests can hold or inspect them.
-  const apiSelf = {
-    fetch: vi.fn((url: string, init?: RequestInit) => url.endsWith('/triggers/http_dispatch/claim') ? claimResponse() : fetch(url, init)),
-  }
+  const apiSelf = { fetch: vi.fn(claimResponse) }
   const dispatcher = new QueueDispatcher(
     { storage } as never,
     { API_SECRET: 'secret', SUPABASE_URL: 'https://sb.capgo.app', HTTP_DISPATCH_ALLOWED_ORIGINS: ORIGIN, API_SELF: apiSelf, QUEUE_DISPATCHER: {}, ...env } as never,
@@ -130,56 +126,9 @@ describe('QueueDispatcher', () => {
     expect(claimUrl).toContain('/triggers/http_dispatch/claim')
     expect(claimInit.headers).toEqual({ apisecret: 'secret' })
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
-    // The Supabase Edge Functions path is served by this worker: sent through
-    // the self binding with the /functions/v1 prefix dropped.
-    expect(url).toBe('https://api-self.capgo.internal/triggers/queue_consumer/sync')
-    expect(apiSelf.fetch).toHaveBeenCalledWith(url, expect.anything())
+    expect(url).toBe(CONSUMER_URL)
     expect((init.headers as Record<string, string>).apisecret).toBe('secret')
-    // Aborting a service binding call would cancel the handler mid-work.
-    expect(init.signal).toBeUndefined()
-  })
-
-  it('stops waiting for a self call at its timeout without cancelling it', async () => {
-    const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => {})
-    let release: (() => void) | undefined
-    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => {
-      release = () => resolve(new Response('{}'))
-    })))
-    const { dispatcher } = createDispatcher(async () => Response.json({ rows: [row({ timeout_ms: 20 })] }))
-
-    await dispatcher.alarm()
-    await vi.waitFor(async () => {
-      const status = await (await dispatcher.fetch(new Request('https://queue-dispatcher.capgo.internal/ensure'))).json()
-      expect(status).toEqual({ status: 'ok', active: 0, activeSlow: 0, pending: 0 })
-    })
-    expect(consoleLog).toHaveBeenCalledWith(expect.stringContaining('queue_dispatcher_call_detached'))
-    // The handler was never aborted and can still finish.
-    release?.()
-    consoleLog.mockRestore()
-  })
-
-  it('sends Supabase-path wakeups to itself whatever host db_url names', async () => {
-    const fetchMock = vi.fn(async () => new Response('{}'))
-    vi.stubGlobal('fetch', fetchMock)
-    const { dispatcher } = createDispatcher(async () => Response.json({ rows: [row({ url: 'http://kong:8000/functions/v1/triggers/queue_consumer/sync' })] }))
-
-    await dispatcher.alarm()
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
-
-    expect((fetchMock.mock.calls[0] as unknown as [string])[0]).toBe('https://api-self.capgo.internal/triggers/queue_consumer/sync')
-  })
-
-  it('sends other allowed URLs over plain fetch', async () => {
-    const fetchMock = vi.fn(async () => new Response('{}'))
-    vi.stubGlobal('fetch', fetchMock)
-    const directUrl = `${ORIGIN}/triggers/queue_consumer/sync`
-    const { dispatcher, apiSelf } = createDispatcher(async () => Response.json({ rows: [row({ url: directUrl })] }))
-
-    await dispatcher.alarm()
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
-
-    expect((fetchMock.mock.calls[0] as unknown as [string])[0]).toBe(directUrl)
-    expect(apiSelf.fetch).toHaveBeenCalledTimes(1)
+    expect(init.signal).toBeInstanceOf(AbortSignal)
   })
 
   it('does not wait for slow consumer calls before finishing the tick', async () => {
@@ -221,8 +170,7 @@ describe('QueueDispatcher', () => {
   it('starts each timeout only when its request is sent', async () => {
     const timeoutSpy = vi.spyOn(AbortSignal, 'timeout')
     vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
-    // A public URL: those calls are aborted at their timeout.
-    const { dispatcher } = createDispatcher(async () => Response.json({ rows: [row({ calls: 8, url: `${ORIGIN}/triggers/queue_consumer/sync` })] }))
+    const { dispatcher } = createDispatcher(async () => Response.json({ rows: [row({ calls: 8 })] }))
 
     await dispatcher.alarm()
     // One for the claim plus one per started call; the two waiting calls have

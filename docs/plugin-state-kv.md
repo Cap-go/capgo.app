@@ -725,7 +725,7 @@ In another terminal:
 
 ```sh
 bun run supabase:with-env -- bun run test:cloudflare:plugin:kv
-PLUGIN_STATE_BENCH_OUTPUT=.context/plugin-state-benchmark.json \
+USE_CLOUDFLARE_WORKERS=true PLUGIN_STATE_BENCH_OUTPUT=.context/plugin-state-benchmark.json \
   bun run supabase:with-env -- bun scripts/benchmark-plugin-state.ts
 ```
 

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { env } from 'node:process'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { sqlRestRequest } from './sql-rest-request'
 import {
@@ -13,6 +14,7 @@ import {
   USER_PASSWORD,
 } from './test-utils.ts'
 
+const USE_CLOUDFLARE = env.USE_CLOUDFLARE_WORKERS === 'true'
 const fixtureId = randomUUID()
 const orgId = randomUUID()
 const lowRankApiKey = randomUUID()
@@ -96,6 +98,9 @@ async function readGroupRows(headers: Record<string, string>) {
 }
 
 beforeAll(async () => {
+  if (USE_CLOUDFLARE)
+    return
+
   adminAuthHeaders = await getAuthHeaders()
   memberAuthHeaders = await getAuthHeadersForCredentials('test2@capgo.app', USER_PASSWORD)
 
@@ -172,6 +177,9 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
+  if (USE_CLOUDFLARE)
+    return
+
   const supabase = getSupabaseClient()
   if (lowRankApiKeyId !== null)
     await supabase.from('apikeys').delete().eq('id', lowRankApiKeyId)
@@ -181,7 +189,7 @@ afterAll(async () => {
   await supabase.from('orgs').delete().eq('id', orgId)
 })
 
-describe('/private/groups access', () => {
+describe.skipIf(USE_CLOUDFLARE)('/private/groups access', () => {
   it('denies org members from reading group members', async () => {
     const response = await fetch(getEndpointUrl(`/private/groups/${groupId}/members`), {
       headers: memberAuthHeaders,

@@ -21,7 +21,7 @@
     "prod": "api.capgo.app",
     "preprod": "api.preprod.capgo.app",
     "development": "api.dev.capgo.app",
-    "local": "localhost:8787"
+    "local": "localhost:54321/functions/v1"
   },
   "captcha_key": {
     "prod": "0x4AAAAAAAxItBa5rCQ3Vvhl",

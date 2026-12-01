@@ -16,7 +16,7 @@ const noBackendDeploys = {
 
 describe('deploy scope matching', () => {
   it.concurrent.each(['cli/src/mcp/skill-catalog.ts', 'cli/src/mcp/skills.generated.json'])('deploys both hosted skill consumers for %s', (file) => {
-    expect(resolveDeployScopeFromFiles([file])).toEqual({ ...noBackendDeploys, api: true })
+    expect(resolveDeployScopeFromFiles([file])).toEqual({ ...noBackendDeploys, api: true, supabase: true })
   })
 
   it.concurrent('reports migration changes separately from the Supabase deploy scope', () => {
@@ -42,19 +42,19 @@ describe('deploy scope matching', () => {
 
   it.concurrent.each([
     ['frontend-only changes deploy no backend target', ['src/pages/index.vue'], {}],
-    ['backend code deploys Workers only, never Supabase', ['supabase/functions/_backend/triggers/queue_consumer.ts'], { api: true }],
-    ['config.toml and migrations run the Supabase deploy step', ['supabase/config.toml', 'supabase/migrations/20260910000000_example.sql'], { supabase: true }],
     ['CLI-only lockfile changes deploy no backend target', ['bun.lock', 'cli/src/index.ts'], {}],
     ['replica schema code runs the subscriber reconciliation', ['read_replicate/direct_schema_sync.ts', 'scripts/check-read-replica-hyperdrive-schema.sh', 'cloudflare_workers/read-replica-schema-check/index.ts'], { supabase: true }],
     ['release migration push script runs the Supabase deploy step', ['scripts/push-release-migrations.sh'], { supabase: true }],
-    ['source messages deploy translation plus API surfaces', ['messages/en.json'], { api: true, translation: true }],
-    ['plugin endpoints stay scoped to plugin workers', ['supabase/functions/_backend/plugin_runtime/plugins/updates.ts'], { plugins: true }],
-    ['public API changes stay scoped to API workers', ['supabase/functions/_backend/public/app/index.ts'], { api: true }],
-    ['hosted MCP server changes deploy with the API worker', ['supabase/functions/_backend/mcp/tools.ts'], { api: true }],
-    ['shared Hono utilities deploy to API/files workers but not isolated plugins', ['supabase/functions/_backend/utils/hono.ts'], { api: true, files: true }],
-    ['plugin_runtime Hono changes deploy only to plugin workers', ['supabase/functions/_backend/plugin_runtime/utils/hono.ts'], { plugins: true }],
-    ['the shared preview subdomain helper deploys the files worker', ['supabase/functions/shared/preview-subdomain.ts'], { files: true }],
-    ['the shared TUS file utility deploys API and files workers', ['supabase/functions/_backend/files/util.ts'], { api: true, files: true }],
+    ['Capgo cloud function allowlist changes run the Supabase deploy step', ['scripts/supabase-cloud-functions.ts'], { supabase: true }],
+    ['source messages deploy translation plus API surfaces', ['messages/en.json'], { api: true, supabase: true, translation: true }],
+    ['plugin endpoints stay scoped to Supabase and plugin workers', ['supabase/functions/_backend/plugin_runtime/plugins/updates.ts'], { plugins: true, supabase: true }],
+    ['public API changes stay scoped to Supabase and API workers', ['supabase/functions/_backend/public/app/index.ts'], { api: true, supabase: true }],
+    ['hosted MCP server changes deploy with the API worker', ['supabase/functions/_backend/mcp/tools.ts'], { api: true, supabase: true }],
+    ['shared Hono utilities deploy to API/files workers but not isolated plugins', ['supabase/functions/_backend/utils/hono.ts'], { api: true, files: true, supabase: true }],
+    ['plugin_runtime Hono changes deploy only to plugin workers', ['supabase/functions/_backend/plugin_runtime/utils/hono.ts'], { plugins: true, supabase: true }],
+    ['the Deno-only plugin stats bridge stays off the Cloudflare plugin deploy', ['supabase/functions/shared/plugin_deno_stats_fallbacks.ts'], { supabase: true }],
+    ['the shared preview subdomain helper deploys the files worker', ['supabase/functions/shared/preview-subdomain.ts'], { files: true, supabase: true }],
+    ['the shared TUS file utility deploys API and files workers', ['supabase/functions/_backend/files/util.ts'], { api: true, files: true, supabase: true }],
     ['the GoTrue worker deploys only from its own folder', ['cloudflare_workers/gotrue/wrangler.jsonc'], { gotrue: true }],
     ['package dependency changes deploy Cloudflare workers without forcing Supabase', ['package.json'], { api: true, files: true, plugins: true, translation: true }],
   ] as const)('%s', (_name, files, deploys) => {

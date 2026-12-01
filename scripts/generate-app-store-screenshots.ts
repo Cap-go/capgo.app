@@ -63,9 +63,7 @@ const logRoot = resolve(repoRoot, '.context/app-store-screenshots/logs')
 const screenshotBaseUrl = process.env.APP_STORE_SCREENSHOT_BASE_URL || 'http://127.0.0.1:5173'
 const supabaseConfig = getSupabaseWorktreeConfig(repoRoot)
 const localSupabaseUrl = `http://127.0.0.1:${supabaseConfig.ports.api}`
-// `bun run backend:playwright` serves the API from the local Cloudflare Workers.
-const localApiWorkerUrl = `http://127.0.0.1:${8787 + Number(process.env.CLOUDFLARE_WORKER_PORT_OFFSET || '0')}`
-const localApiDomain = localApiWorkerUrl.replace(/^http:\/\//, '')
+const localApiDomain = `127.0.0.1:${supabaseConfig.ports.api}/functions/v1`
 const stripePort = getStripeEmulatorPort(process.env)
 const stripeApiBaseUrl = getPlaywrightStripeApiBaseUrl(process.env)
 const managedProcesses: ManagedProcess[] = []
@@ -383,7 +381,7 @@ async function ensureLocalStack() {
     await waitForTcp(stripePort, 60_000, 'Stripe emulator')
   }
 
-  const backendOkUrl = `${localApiWorkerUrl}/ok`
+  const backendOkUrl = `${localSupabaseUrl}/functions/v1/ok`
   const reuseBackend = process.env.APP_STORE_SCREENSHOTS_REUSE_BACKEND === 'true'
   if (!reuseBackend || !(await isHttpReady(backendOkUrl))) {
     const readyFile = resolve(repoRoot, '.context/app-store-screenshots/backend.ready')
@@ -396,7 +394,7 @@ async function ensureLocalStack() {
       WEBAPP_URL: screenshotBaseUrl,
       PLAYWRIGHT_READY_FILE: readyFile,
     })
-    await waitForFile(readyFile, 360_000, 'Cloudflare Workers')
+    await waitForFile(readyFile, 360_000, 'Supabase functions')
   }
 
   const status = getSupabaseStatus()
@@ -405,7 +403,7 @@ async function ensureLocalStack() {
   if (!supabaseAnon)
     throw new Error('Unable to resolve the local Supabase anon key from environment or worktree status')
 
-  const apiDomain = localApiDomain
+  const apiDomain = supabaseUrl.replace(/^https?:\/\//, '').replace(/\/$/, '') + '/functions/v1'
 
   if (!(await isHttpReady(`${screenshotBaseUrl}/login/`))) {
     const frontendPort = new URL(screenshotBaseUrl).port || '5173'

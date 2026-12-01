@@ -7,7 +7,6 @@ import {
   setCurrentCliCommand,
 } from '../cli/src/analytics/cli-headers.ts'
 import { hasCliUsageIngest, resolveCliUsageIdentity, trackCliUsage } from '../supabase/functions/_backend/utils/cli_usage.ts'
-import { parseJsonc } from '../scripts/generate-plugin-route-hosts.ts'
 
 const {
   cloudlogErrMock,
@@ -131,7 +130,7 @@ describe('resolveCliUsageIdentity', () => {
 })
 
 describe('api worker CLI usage bindings', () => {
-  const config = parseJsonc(readFileSync(new URL('../cloudflare_workers/api/wrangler.jsonc', import.meta.url), 'utf8')) as any
+  const config = JSON.parse(readFileSync(new URL('../cloudflare_workers/api/wrangler.jsonc', import.meta.url), 'utf8'))
 
   it('binds only prod to the admin dashboard CliUsageIngest RPC entrypoint', () => {
     expect(config.env.prod.services).toContainEqual({

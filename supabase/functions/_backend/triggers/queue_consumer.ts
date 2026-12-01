@@ -10,7 +10,7 @@ import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 // --- Worker logic imports ---
 import { integerLikeSchema, safeParseSchema } from '../utils/schema_validation.ts'
-import { getEnv, WAIT_FOR_COMPLETION_HEADER } from '../utils/utils.ts'
+import { backgroundTask, getEnv, WAIT_FOR_COMPLETION_HEADER } from '../utils/utils.ts'
 import { perMessageManifestSizeLookupBudget } from '../utils/manifest_size_lookup_budget.ts'
 import { skipLegacyManifestSize, updateDeltaFileSize } from './on_manifest_create.ts'
 
@@ -301,34 +301,11 @@ function resolveFunctionUrl(c: Context, function_name: string, function_type: st
   if (normalizedType === 'cloudflare' && cfUrl)
     return `${cfUrl}/triggers/${function_name}`
 
-  // Every trigger runs in the API worker; CLOUDFLARE_FUNCTION_URL is its origin.
-  if (!cfUrl)
-    throw simpleError('queue_function_url_missing', 'CLOUDFLARE_FUNCTION_URL must point at the API worker', { function_name })
-  return `${cfUrl}/triggers/${function_name}`
-}
+  // Prefer Cloudflare whenever it is configured; Supabase is the local/dev fallback.
+  if (cfUrl)
+    return `${cfUrl}/triggers/${function_name}`
 
-interface ApiSelfBinding { fetch: (input: string, init?: RequestInit) => Promise<Response> }
-
-/**
- * The consumer runs inside the API worker, which also serves the handlers it
- * calls. A public request back to our own hostname is not reliable (prod 522s,
- * see plugin_notification_flush.ts), so same-origin calls use the API_SELF
- * service binding when the worker has one.
- */
-function queueFetch(c: Context, targetUrl: string, init: RequestInit): Promise<Response> {
-  const apiSelf = (c.env as { API_SELF?: ApiSelfBinding } | undefined)?.API_SELF
-  const cfUrl = getEnv(c, 'CLOUDFLARE_FUNCTION_URL')
-  if (apiSelf && cfUrl) {
-    try {
-      const target = new URL(targetUrl)
-      if (target.origin === new URL(cfUrl).origin)
-        return apiSelf.fetch(`https://api-self.capgo.internal${target.pathname}${target.search}`, init)
-    }
-    catch {
-      // Not a URL we can map: fall through to a plain fetch.
-    }
-  }
-  return fetch(targetUrl, init)
+  return `${getEnv(c, 'SUPABASE_URL')}/functions/v1/triggers/${function_name}`
 }
 
 function queueFailureResponse(errorCode: string, message: string, moreInfo: Record<string, unknown> = {}, status = 599): Response {
@@ -1056,7 +1033,7 @@ export async function http_post_helper(
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
 
   try {
-    const response = await queueFetch(c, targetUrl, {
+    const response = await fetch(targetUrl, {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
@@ -1156,6 +1133,10 @@ async function mass_edit_queue_messages_cf_ids(
 }
 
 // --- Hono app setup ---
+function shouldRunQueueSyncInBackground(queueName: string): boolean {
+  return queueName !== 'on_manifest_create' && !isOnboardingQueue(queueName)
+}
+
 function isOnboardingQueue(queueName: string): boolean {
   return queueName === 'cron_onboarding_refresh_apps'
 }
@@ -1164,7 +1145,7 @@ async function runQueueSync(
   c: Context,
   queueName: string,
   finalBatchSize: number,
-  executionMode: 'awaited',
+  executionMode: 'background' | 'awaited',
   waitForCompletion = false,
 ): Promise<QueueProcessResult> {
   cloudlog({ requestId: c.get('requestId'), message: `[Queue Sync] Starting ${executionMode} execution for queue: ${queueName} with batch size: ${finalBatchSize}` })
@@ -1231,10 +1212,12 @@ app.post('/sync', async (c) => {
     })
   }
 
-  // Always process inside the request: a Worker cancels waitUntil work 30 s
-  // after the response, which would cut a long batch (version queues allow
-  // 300 s per message) off before its messages are deleted. The dispatcher
-  // stops waiting at its timeout without cancelling this request.
+  if (shouldRunQueueSyncInBackground(queueName) && !waitForCompletion) {
+    await backgroundTask(c, runQueueSync(c, queueName, finalBatchSize, 'background'))
+    cloudlog({ requestId: c.get('requestId'), message: `[Sync Request] Responding 202 Accepted. Time: ${Date.now() - handlerStart}ms` })
+    return c.json(BRES, 202)
+  }
+
   await runQueueSync(c, queueName, finalBatchSize, 'awaited', waitForCompletion)
   cloudlog({ requestId: c.get('requestId'), message: `[Sync Request] Responding 202 Accepted after awaited queue processing. Time: ${Date.now() - handlerStart}ms` })
   return c.json(BRES, 202)
@@ -1262,6 +1245,7 @@ export const __queueConsumerTestUtils__ = {
   normalizeQueueFunctionType,
   partitionQueueResultsForAck,
   prepareQueueHttpBody,
+  shouldRunQueueSyncInBackground,
   queueFailureResponse,
   resolveFunctionUrl,
   sanitizeDiscordResponseBody,

@@ -29,7 +29,7 @@ describe('legacy_cli_manifest_warning snippet marker', () => {
       statusText: 'Created',
       headers: { 'content-type': 'text/plain', 'x-origin': 'supabase' },
     }))
-    const request = new Request('https://sb.capgo.app/rest/v1/apps', { method: 'POST', body: '{}' })
+    const request = new Request('https://sb.capgo.app/functions/v1/channel', { method: 'POST', body: '{}' })
 
     const response = await snippet.fetch(request)
 
@@ -79,15 +79,6 @@ describe('legacy_cli_manifest_warning snippet marker', () => {
     ['POST', '/functions/v1/private/set_manifest', 'https://api.capgo.app/private/set_manifest'],
     ['POST', '/functions/v1/files/upload_link', 'https://files.capgo.app/files/upload_link'],
     ['PATCH', '/functions/v1/files/upload/attachments/abc', 'https://files.capgo.app/files/upload/attachments/abc'],
-    ['POST', '/functions/v1/channel', 'https://api.capgo.app/channel'],
-    ['POST', '/functions/v1/private/delete_failed_version', 'https://api.capgo.app/private/delete_failed_version'],
-    ['POST', '/functions/v1/private/download_link', 'https://files.capgo.app/private/download_link'],
-    ['POST', '/functions/v1/triggers/queue_consumer/sync', 'https://api.capgo.app/triggers/queue_consumer/sync'],
-    ['POST', '/functions/v1/triggers/stripe_event', 'https://api.capgo.app/triggers/stripe_event'],
-    ['POST', '/functions/v1/updates', 'https://plugin.capgo.app/updates'],
-    ['POST', '/functions/v1/stats', 'https://plugin.capgo.app/stats'],
-    ['POST', '/functions/v1/updates_debug', 'https://plugin.capgo.app/updates'],
-    ['DELETE', '/functions/v1/channel_self?app_id=com.test.app', 'https://plugin.capgo.app/channel_self?app_id=com.test.app'],
   ])('forwards old-CLI %s %s to the Cloudflare backend', async (method, path, target) => {
     const origin = stubOrigin(Response.json({ status: 'success' }, { status: 200 }))
     const request = new Request(`https://sb.capgo.app${path}`, {
@@ -123,9 +114,10 @@ describe('legacy_cli_manifest_warning snippet marker', () => {
   })
 
   it.each([
-    'https://sb.capgo.app/functions/v1/',
-    'https://sb.capgo.app/functionsv1/bundle',
-    'https://sb.capgo.app/rest/v1/apps',
+    'https://sb.capgo.app/functions/v1/channel',
+    'https://sb.capgo.app/functions/v1/bundles',
+    'https://sb.capgo.app/functions/v1/private/delete_failed_version',
+    'https://sb.capgo.app/functions/v1/files',
     'https://other.capgo.app/functions/v1/bundle',
   ])('passes %s through unchanged', async (url) => {
     const origin = stubOrigin(new Response('origin'))

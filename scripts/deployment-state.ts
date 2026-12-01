@@ -98,8 +98,8 @@ export function completedDeploymentKeys(jobs: DeploymentJob[], environment: Envi
       && job.steps.some(step => step.name === stepName && step.conclusion === 'success' && step.completed_at !== null))
   }
   const keys: string[] = []
-  // Database only: Capgo deploys no Supabase Edge Functions.
-  if (succeeded('Build code and deploy to Supabase', 'Apply Supabase Migrations')
+  if (succeeded('Build code and deploy to Supabase', 'Update functions')
+    && succeeded('Build code and deploy to Supabase', 'Apply Supabase Migrations')
     && (environment === 'alpha' || (
       succeeded('Build code and deploy to Supabase', 'Reconcile the Google subscriber through server-side Cloud SQL import')
       && succeeded('Refresh production read-replica subscription', 'Refresh subscription for newly published tables')
