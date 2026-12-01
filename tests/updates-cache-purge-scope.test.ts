@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { lockPurgeQueueTests, unlockPurgeQueueTests } from './purge-queue-test-lock.ts'
 import { getPostgresClient, resetAndSeedAppData, resetAppData } from './test-utils.ts'
 
 /**
@@ -57,9 +58,12 @@ describe('updates cache purge scopes', () => {
   beforeAll(async () => {
     await resetAndSeedAppData(APP_ID)
     client = await (await getPostgresClient()).connect()
+    await lockPurgeQueueTests(client)
   })
 
   afterAll(async () => {
+    if (client)
+      await unlockPurgeQueueTests(client)
     client?.release()
     await resetAppData(APP_ID)
   })

@@ -40,6 +40,7 @@ const PURGE_TAGS_PER_CALL = 100
 const CLAIM_LIMIT = PURGE_TAGS_PER_CALL
 const PURGE_TIMEOUT_MS = 5000
 const DEFAULT_RETRY_AFTER_SECONDS = 5
+const RATE_LIMITED_RETRY_AFTER_SECONDS = 30
 const ZONE_DISCOVERY_RETRY_SECONDS = 30
 /** Stay well inside the 30s waitUntil budget; the cron tick picks up the rest. */
 const DRAIN_BUDGET_MS = 20_000
@@ -144,7 +145,11 @@ export interface PurgeResult {
 
 function parseRetryAfterSeconds(response: Response) {
   const value = Number(response.headers.get('Retry-After'))
-  return Number.isFinite(value) && value > 0 ? Math.ceil(value) : DEFAULT_RETRY_AFTER_SECONDS
+  if (Number.isFinite(value) && value > 0)
+    return Math.ceil(value)
+  // Cloudflare's purge API answers 429 without Retry-After: give its quota
+  // time to refill instead of retrying the whole queue every few seconds.
+  return response.status === 429 ? RATE_LIMITED_RETRY_AFTER_SECONDS : DEFAULT_RETRY_AFTER_SECONDS
 }
 
 /**

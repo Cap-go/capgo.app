@@ -60,3 +60,4 @@ tests/webnative-onboarding-schema.test.ts
 tests/plugin-state-eu-source.test.ts
 tests/pgmq-plain-sql-prod-bodies.test.ts
 tests/daily-bandwidth-adjustment-postgres.test.ts
+tests/updates-cache-purge-backoff.test.ts
