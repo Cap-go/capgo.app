@@ -1,0 +1,168 @@
+import type { PoolClient } from 'pg'
+/**
+ * Replays 20261201120000_solo_yearly_two_months_free.sql on a production-shaped Solo row.
+ * The migration only matches the live 2026-10 yearly price, so a plain database reset never runs it.
+ */
+import type { PriceTier } from '../supabase/functions/_backend/utils/country_price_tier.ts'
+import { readFileSync } from 'node:fs'
+import { Pool } from 'pg'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { getPlanPriceId, getRegionalPlanPriceId } from '../supabase/functions/_backend/utils/stripe_billing.ts'
+import { POSTGRES_URL } from './test-utils'
+
+const MIGRATION_SQL = readFileSync(
+  new URL('../supabase/migrations/20261201120000_solo_yearly_two_months_free.sql', import.meta.url),
+  'utf8',
+)
+
+const PROD_SOLO_PRODUCT = 'prod_LQIzwwVu6oMmAz'
+// Seed org of test_user, billed through this customer.
+const SEED_CUSTOMER = 'cus_Q38uE91NP8Ufqc'
+const SEED_ORG = '046a36ac-e03c-4590-9257-bd6c9dba9ee8'
+
+type TierIds = Record<'price_m_id' | 'price_y_id' | 'price_m_id_us' | 'price_y_id_us', string>
+type RegionalTier = Exclude<PriceTier, 'p100'>
+
+// Live Solo prices before the migration (2026-10).
+const OLD = {
+  price_m_id: 'price_1UUwaeGH46eYKnWwikQlk8Y8',
+  price_y_id: 'price_1UUwapGH46eYKnWwXVBNFJsM',
+  price_m_id_us: 'price_1UUwcBLr632EP5z4vsqW3Tm3',
+  price_y_id_us: 'price_1UUwcMLr632EP5z4pOicTG4d',
+}
+const OLD_REGIONAL: Record<RegionalTier, TierIds> = {
+  p85: { price_m_id: 'price_1UUwanGH46eYKnWwKvCMscEf', price_y_id: 'price_1UUwazGH46eYKnWwIMXUE2bK', price_m_id_us: 'price_1UUwcKLr632EP5z4Qpny9Utl', price_y_id_us: 'price_1UUwcVLr632EP5z4b3iWS6mZ' },
+  p70: { price_m_id: 'price_1UUwamGH46eYKnWwHrWIu0pc', price_y_id: 'price_1UUwaxGH46eYKnWwwmPm9ucX', price_m_id_us: 'price_1UUwcILr632EP5z4kKSTSjP0', price_y_id_us: 'price_1UUwcTLr632EP5z4zLghNyFO' },
+  p60: { price_m_id: 'price_1UUwakGH46eYKnWwTqUAhU4F', price_y_id: 'price_1UUwavGH46eYKnWwyAoi81OT', price_m_id_us: 'price_1UUwcGLr632EP5z43hGImJHf', price_y_id_us: 'price_1UUwcRLr632EP5z4hz1v6pNj' },
+  p50: { price_m_id: 'price_1UUwaiGH46eYKnWwRN2sZwtA', price_y_id: 'price_1UUwatGH46eYKnWwDfEM6YiL', price_m_id_us: 'price_1UUwcELr632EP5z413Gk4SQ8', price_y_id_us: 'price_1UUwcPLr632EP5z44C8bYwvE' },
+}
+// New yearly prices: 10x the monthly price of each tier.
+const NEW_YEARLY = { ee: 'price_1UhhnhGH46eYKnWwJwdV3ydf', us: 'price_1UhhnjLr632EP5z4Cub3j8WV' }
+const NEW_REGIONAL_YEARLY: Record<RegionalTier, { ee: string, us: string }> = {
+  p85: { ee: 'price_1UhhnhGH46eYKnWwnoSE6OBn', us: 'price_1UhhnkLr632EP5z4NLywmGbN' },
+  p70: { ee: 'price_1UhhniGH46eYKnWw7zXrHAi7', us: 'price_1UhhnkLr632EP5z4xmGlgi3n' },
+  p60: { ee: 'price_1UhhniGH46eYKnWwXkuz64Mb', us: 'price_1UhhnlLr632EP5z4zIAjTclT' },
+  p50: { ee: 'price_1UhhnjGH46eYKnWwtGzmCL6g', us: 'price_1UhhnmLr632EP5z4RmBpxoP6' },
+}
+const REGIONAL_TIERS = Object.keys(OLD_REGIONAL) as RegionalTier[]
+const OLD_YEARLY_IDS = [OLD.price_y_id, OLD.price_y_id_us, ...REGIONAL_TIERS.flatMap(tier => [OLD_REGIONAL[tier].price_y_id, OLD_REGIONAL[tier].price_y_id_us])]
+
+interface PlanRow {
+  price_m: number
+  price_y: number
+  price_m_id: string
+  price_y_id: string
+  price_m_id_us: string
+  price_y_id_us: string
+  stripe_id: string
+  stripe_id_us: string
+  alt_price_m_ids: string[]
+  alt_price_y_ids: string[]
+  regional_price_ids: Record<string, TierIds>
+}
+
+describe('Solo yearly 2-months-free migration', () => {
+  let pool: Pool
+  let client: PoolClient
+
+  const planRow = async (stripeId: string) => {
+    const result = await client.query<PlanRow>(`
+      SELECT price_m::float8 AS price_m, price_y::float8 AS price_y, price_m_id, price_y_id, price_m_id_us, price_y_id_us, stripe_id, stripe_id_us,
+        alt_price_m_ids, alt_price_y_ids, regional_price_ids
+      FROM public.plans WHERE stripe_id = $1
+    `, [stripeId])
+    expect(result.rowCount).toBe(1)
+    return result.rows[0]
+  }
+
+  beforeAll(() => {
+    pool = new Pool({ connectionString: POSTGRES_URL })
+  })
+
+  beforeEach(async () => {
+    client = await pool.connect()
+    await client.query('BEGIN')
+    // A copy of the seeded Solo plan in its production 2026-10 state (the seeded row keeps its test IDs).
+    await client.query(`
+      INSERT INTO public.plans
+      SELECT (jsonb_populate_record(NULL::public.plans, to_jsonb(p) || jsonb_build_object(
+        'id', gen_random_uuid(),
+        'name', 'Solo prod fixture',
+        'stripe_id', $1::text,
+        'price_m', 14,
+        'price_y', 146,
+        'price_m_id', $2::text,
+        'price_y_id', $3::text,
+        'price_m_id_us', $4::text,
+        'price_y_id_us', $5::text,
+        'alt_price_m_ids', '["price_legacy_solo_m"]'::jsonb,
+        'alt_price_y_ids', '["price_legacy_solo_y"]'::jsonb,
+        'regional_price_ids', $6::jsonb
+      ))).*
+      FROM public.plans p WHERE p.name = 'Solo'
+    `, [PROD_SOLO_PRODUCT, OLD.price_m_id, OLD.price_y_id, OLD.price_m_id_us, OLD.price_y_id_us, JSON.stringify(OLD_REGIONAL)])
+  })
+
+  afterEach(async () => {
+    if (!client)
+      return
+    await client.query('ROLLBACK')
+    client.release()
+  })
+
+  afterAll(async () => {
+    await pool.end()
+  })
+
+  it('sells the new yearly prices and keeps the monthly ones', async () => {
+    const seededBefore = await client.query('SELECT to_jsonb(p) - \'updated_at\' AS row FROM public.plans p WHERE name = \'Solo\'')
+    await client.query(MIGRATION_SQL)
+    const plan = await planRow(PROD_SOLO_PRODUCT)
+
+    expect(plan.price_m).toBe(14)
+    expect(plan.price_y).toBe(140)
+    expect(plan.price_m_id).toBe(OLD.price_m_id)
+    expect(plan.price_m_id_us).toBe(OLD.price_m_id_us)
+    // Full price, as checkout picks it for each billing account.
+    expect(getPlanPriceId(plan, 'ee', 'year')).toBe(NEW_YEARLY.ee)
+    expect(getPlanPriceId(plan, 'us', 'year')).toBe(NEW_YEARLY.us)
+    expect(getPlanPriceId(plan, 'ee', 'month')).toBe(OLD.price_m_id)
+    expect(getPlanPriceId(plan, 'us', 'month')).toBe(OLD.price_m_id_us)
+
+    for (const tier of REGIONAL_TIERS) {
+      expect(getRegionalPlanPriceId(plan.regional_price_ids, tier, 'ee', 'year')).toBe(NEW_REGIONAL_YEARLY[tier].ee)
+      expect(getRegionalPlanPriceId(plan.regional_price_ids, tier, 'us', 'year')).toBe(NEW_REGIONAL_YEARLY[tier].us)
+      expect(getRegionalPlanPriceId(plan.regional_price_ids, tier, 'ee', 'month')).toBe(OLD_REGIONAL[tier].price_m_id)
+      expect(getRegionalPlanPriceId(plan.regional_price_ids, tier, 'us', 'month')).toBe(OLD_REGIONAL[tier].price_m_id_us)
+    }
+
+    // The seeded (test) Solo row does not match the live price and is left alone.
+    const seededAfter = await client.query('SELECT to_jsonb(p) - \'updated_at\' AS row FROM public.plans p WHERE name = \'Solo\'')
+    expect(seededAfter.rows[0].row).toEqual(seededBefore.rows[0].row)
+  })
+
+  it('keeps every replaced yearly price billed as yearly Solo', async () => {
+    await client.query(MIGRATION_SQL)
+    const plan = await planRow(PROD_SOLO_PRODUCT)
+
+    expect(plan.alt_price_y_ids).toEqual(expect.arrayContaining(['price_legacy_solo_y', ...OLD_YEARLY_IDS]))
+    expect(plan.alt_price_m_ids).toEqual(expect.arrayContaining(['price_legacy_solo_m']))
+    expect(plan.alt_price_y_ids).not.toContain(NEW_YEARLY.ee)
+    expect(plan.alt_price_y_ids).not.toContain(NEW_YEARLY.us)
+
+    // An existing subscriber still on an old yearly price (full or regional) is still yearly Solo.
+    for (const priceId of [OLD.price_y_id, OLD_REGIONAL.p60.price_y_id, OLD_REGIONAL.p50.price_y_id_us]) {
+      await client.query('UPDATE public.stripe_info SET product_id = $1, price_id = $2 WHERE customer_id = $3', [PROD_SOLO_PRODUCT, priceId, SEED_CUSTOMER])
+      const yearly = await client.query('SELECT public.is_org_yearly($1::uuid) AS yearly', [SEED_ORG])
+      expect(yearly.rows[0].yearly, priceId).toBe(true)
+    }
+  })
+
+  it('is a no-op when it runs again', async () => {
+    await client.query(MIGRATION_SQL)
+    const first = await planRow(PROD_SOLO_PRODUCT)
+    const rerun = await client.query(MIGRATION_SQL)
+    expect(rerun.rowCount).toBe(0)
+    expect(await planRow(PROD_SOLO_PRODUCT)).toEqual(first)
+  })
+})
