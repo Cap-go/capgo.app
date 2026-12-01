@@ -38,6 +38,7 @@ import { appIconSetDir, hasMarketingIcon, readContentsJson } from '../ios-appico
 import { readMinimumIosDeploymentTarget } from '../ios-pbxsettings'
 import { readPbxproj } from '../../pbxproj-parser'
 import { readTextIfExists } from '../gradle'
+import { detectIosDependencyManager, formatCocoaPodsReadOnlyWarning, SPM_MIGRATION_DOCS_URL, usesCocoaPods } from '../../../utils/ios-dependency-manager'
 
 // ── Layout discriminators (spec §2.E) ────────────────────────────────────────
 // CocoaPods = ios/App/Podfile present. SPM = ios/App/CapApp-SPM/Package.swift present.
@@ -79,6 +80,32 @@ function uploading(ctx: ScanContext): boolean {
 }
 
 // ── §2.E Pods ─────────────────────────────────────────────────────────────────
+
+/**
+ * CocoaPods trunk is read-only (no new pod versions, so no security fixes via
+ * pods). The cloud builder still runs `pod install`, so this never blocks a
+ * build: severity is INFO so interactive builds are not gated behind a prompt
+ * and `--fail-on-warnings` CI pipelines keep working.
+ */
+export const cocoapodsReadOnly: PrescanCheck = {
+  id: 'ios/cocoapods-read-only',
+  platforms: ['ios'],
+  appliesTo: ctx => usesCocoaPods(detectIosDependencyManager(ctx.projectDir, ctx.config)),
+  async run(ctx): Promise<Finding[]> {
+    const manager = detectIosDependencyManager(ctx.projectDir, ctx.config)
+    if (!usesCocoaPods(manager))
+      return []
+    const [subject, impact] = formatCocoaPodsReadOnlyWarning(manager).split('\n')
+    return [{
+      id: 'ios/cocoapods-read-only',
+      severity: 'info',
+      title: 'iOS project uses CocoaPods, whose trunk is read-only from December 2, 2026: migrate to Swift Package Manager',
+      detail: `${subject} ${impact}`,
+      fix: 'Migrate the iOS project to Swift Package Manager (Capacitor 8+ default).',
+      docsUrl: SPM_MIGRATION_DOCS_URL,
+    }]
+  },
+}
 
 /**
  * Podfile present but `Pods/` or `App.xcworkspace` missing. The cloud builder
