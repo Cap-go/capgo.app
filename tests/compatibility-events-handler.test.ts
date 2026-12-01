@@ -32,7 +32,7 @@ let demotedChannel: { id: number, version: number | null, disable_auto_update: s
 
 async function routeQuery(sql: string, params: any[], ctx: { appVersionsById: typeof appVersions, events: any[] }): Promise<any[]> {
   // loadGatedBaselines: one keyset page of this app's strategy-gated (platform, baseline) pairs, newest first.
-  if (sql.includes(`resolution_kind = 'strategy_gated'`)) {
+  if (sql.includes('GROUP BY platform, previous_version_id')) {
     const [appId, platforms, cursor, limit] = params
     const latest = new Map<string, any>()
     for (const e of ctx.events) {
@@ -122,9 +122,13 @@ async function routeQuery(sql: string, params: any[], ctx: { appVersionsById: ty
         Object.assign(target, { resolved_at: resolvedAt, resolved_by: null, resolution_kind: 'auto_compatible', resolution_note: note })
       return []
     }
-    // select unresolved for app (and channel, for revert detection)
+    // select unresolved for app (and channel, for revert detection, which also
+    // reads strategy-gated rows)
     const channelId = sql.includes('channel_id = $2') ? params[1] : undefined
-    return ctx.events.filter(e => e.app_id === params[0] && e.resolved_at == null && (channelId === undefined || e.channel_id === channelId))
+    const withGated = sql.includes(`OR resolution_kind = 'strategy_gated'`)
+    return ctx.events.filter(e => e.app_id === params[0]
+      && (e.resolved_at == null || (withGated && e.resolution_kind === 'strategy_gated'))
+      && (channelId === undefined || e.channel_id === channelId))
   }
 
   return []
@@ -443,6 +447,15 @@ describe('on_channel_update compatibility events (integration)', () => {
       finally {
         appVersions[600] = purged
       }
+    })
+
+    it('does not raise a rollback after a strategy-gated change while the downgrade guard is on', async () => {
+      const guarded = { disable_auto_update: 'major', disable_auto_update_under_native: true }
+      await post(updatePayload(channelRecord({ version: 700, ...guarded }), channelRecord({ version: 600, ...guarded })))
+      expect(gated()).toHaveLength(1)
+      // Back to 6.0.0: 7.x store builds are refused by the guard, 6.x builds are home again.
+      await post(updatePayload(channelRecord({ version: 600, ...guarded, updated_at: 't2' }), channelRecord({ version: 700, ...guarded })))
+      expect(open()).toHaveLength(0)
     })
 
     it('does not recheck store builds that already received the previous bundle', async () => {

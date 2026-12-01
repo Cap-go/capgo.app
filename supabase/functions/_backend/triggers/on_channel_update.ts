@@ -426,40 +426,43 @@ async function persistCompatibilityEvents(
       }
     })
 
-    // Unresolved events for this channel, so the decision layer can recognize a
-    // revert to a known baseline and skip raising a mirror event for it.
-    let channelUnresolved: UnresolvedCompatibilityEvent[] | null = null
+    // Open and strategy-gated events for this channel. Both let the decision
+    // layer recognize a revert to a known baseline and skip raising a mirror
+    // event for it (a rollback after a gated change is just as safe). Only the
+    // open ones dedupe new events: an exposed gated transition must be raised.
+    let channelEvents: (UnresolvedCompatibilityEvent & { resolution_kind: string | null })[] | null = null
     try {
-      channelUnresolved = await queryJson<UnresolvedCompatibilityEvent>(
+      channelEvents = await queryJson<UnresolvedCompatibilityEvent & { resolution_kind: string | null }>(
         db,
-        `SELECT id, platform, channel_id, previous_version_id, previous_version_name, current_version_id
+        `SELECT id, platform, channel_id, previous_version_id, previous_version_name, current_version_id, resolution_kind
         FROM public.compatibility_events
-        WHERE app_id = $1 AND channel_id = $2 AND resolved_at IS NULL
+        WHERE app_id = $1 AND channel_id = $2 AND (resolved_at IS NULL OR resolution_kind = 'strategy_gated')
         ORDER BY id DESC
         LIMIT $3`,
         [record.app_id, record.id, COMPATIBILITY_AUTO_RESOLVE_SCAN_LIMIT],
       )
     }
-    catch (channelUnresolvedError) {
+    catch (channelEventsError) {
       cloudlogErr({
         requestId: c.get('requestId'),
-        message: 'Failed to load unresolved compatibility events for revert detection',
-        error: channelUnresolvedError,
+        message: 'Failed to load compatibility events for revert detection',
+        error: channelEventsError,
         app_id: record.app_id,
         channel_id: record.id,
       })
     }
+    const channelOpen = (channelEvents ?? []).filter(event => event.resolution_kind !== 'strategy_gated')
 
     const events = decideCompatibilityEvents({
       newChannel: record,
       currentBundle,
       previousDefaults,
       changeOccurredAt,
-      unresolvedEvents: channelUnresolved ?? [],
+      unresolvedEvents: channelEvents ?? [],
     })
       // A strategy change rechecks a transition that may already be on file
       // (raised before, still unresolved): never raise it twice.
-      .filter(event => !(channelUnresolved ?? []).some(open =>
+      .filter(event => !channelOpen.some(open =>
         open.platform === event.platform
         && open.current_version_id === event.current_version_id
         && open.previous_version_id === event.previous_version_id,
