@@ -220,9 +220,8 @@ function getExecutionCtx(c: Context): Context['executionCtx'] | undefined {
 export function canRunInBackground(c: Context) {
   if (getEnv(c, 'CAPGO_PREVENT_BACKGROUND_FUNCTIONS') === 'true')
     return false
-  if (getRuntimeKey() === 'workerd')
-    return Boolean(getExecutionCtx(c))
-  return Boolean(edgeRuntimeWaitUntil())
+  // Same rule as backgroundTask: only a Workers execution context runs work after the response.
+  return getRuntimeKey() === 'workerd' && Boolean(getExecutionCtx(c))
 }
 
 export function backgroundTask(c: Context, p: any) {
