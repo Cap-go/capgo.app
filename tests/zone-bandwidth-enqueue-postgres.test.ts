@@ -56,14 +56,14 @@ function addDays(date: string, days: number) {
 }
 
 describe('enqueue_zone_bandwidth_jobs', () => {
-  it('queues one message per day and 40 apps, for the usage day and the next, 10 visible per minute', async () => {
+  it('queues one message per day and 10 apps, for the usage day and the next, 10 visible per minute', async () => {
     await withTransaction(async (client) => {
       const { today } = await utcToday(client)
       const day = addDays(today, -10)
       const orgId = await createOrg(client)
       const otherOrg = await createOrg(client)
       const prefix = `com.test.zonebw.${randomUUID().slice(0, 8)}`
-      // 441 apps: 12 messages a day, so the 10-per-minute spreading shows.
+      // 441 apps: 45 messages a day, so the 10-per-minute spreading shows.
       const appIds = Array.from({ length: 441 }, (_, index) => `${prefix}.app${String(index).padStart(3, '0')}`)
       const last = appIds.at(-1)!
       await client.query(`INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id) SELECT $1, pg_catalog.unnest($2::varchar[]), '', 'Zone bandwidth', $3`, [orgId, appIds, USER_ID])
@@ -71,8 +71,8 @@ describe('enqueue_zone_bandwidth_jobs', () => {
       // The last app only has bandwidth, and a former owner (deleted_apps).
       await client.query('INSERT INTO public.daily_bandwidth (app_id, date, bandwidth) VALUES ($1, $2, 5)', [last, day])
       await client.query('INSERT INTO public.deleted_apps (app_id, owner_org) VALUES ($1, $2)', [last, otherOrg])
-      // The 40th app also has a former owner: its two pairs sit on the 40-app boundary.
-      const boundary = appIds[39]!
+      // The 10th app also has a former owner: its two pairs sit on the 10-app boundary.
+      const boundary = appIds[9]!
       await client.query('INSERT INTO public.deleted_apps (app_id, owner_org) VALUES ($1, $2)', [boundary, otherOrg])
 
       const { rows } = await client.query<{ sent: number }>('SELECT public.enqueue_zone_bandwidth_jobs($1::date, $2::date) AS sent', [day, addDays(day, 2)])
@@ -83,10 +83,10 @@ describe('enqueue_zone_bandwidth_jobs', () => {
         const ofDay = jobs.filter(job => job.date === date)
         const apps = ofDay.flatMap(job => job.apps)
         const distinctApps = (job: typeof ofDay[number]) => new Set(job.apps.map(app => app.app_id)).size
-        // Chunks hold 40 apps (not pairs); every message but the last of a day is full.
-        expect(ofDay.length).toBe(Math.ceil(new Set(apps.map(app => app.app_id)).size / 40))
-        expect(ofDay.slice(0, -1).every(job => distinctApps(job) === 40)).toBe(true)
-        expect(ofDay.every(job => distinctApps(job) <= 40)).toBe(true)
+        // Chunks hold 10 apps (not pairs); every message but the last of a day is full.
+        expect(ofDay.length).toBe(Math.ceil(new Set(apps.map(app => app.app_id)).size / 10))
+        expect(ofDay.slice(0, -1).every(job => distinctApps(job) === 10)).toBe(true)
+        expect(ofDay.every(job => distinctApps(job) <= 10)).toBe(true)
         // All owner pairs of an app are in one message: its job sums them before overwriting the day.
         for (const appId of [boundary, last])
           expect(ofDay.filter(job => job.apps.some(app => app.app_id === appId))).toHaveLength(1)
@@ -100,7 +100,7 @@ describe('enqueue_zone_bandwidth_jobs', () => {
       // Only the usage day and the day after are candidates.
       expect(jobs.some(job => job.date !== day && job.date !== addDays(day, 1) && job.apps.some(app => app.app_id.startsWith(prefix)))).toBe(false)
       // 10 messages become visible per minute.
-      expect(jobs.length).toBeGreaterThan(20)
+      expect(jobs.length).toBeGreaterThan(80)
       expect(jobs.filter(job => job.visibleNow)).toHaveLength(10)
     })
   })

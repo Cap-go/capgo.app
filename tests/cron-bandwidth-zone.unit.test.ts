@@ -158,12 +158,13 @@ describe('cron_bandwidth_zone', () => {
   it('validates the job', () => {
     expect(() => parseZoneBandwidthJob({ date: '2026-11-01T00:00:00Z', apps: [] })).toThrow()
     expect(() => parseZoneBandwidthJob({ date: '2026-11-01' })).toThrow()
+    expect(() => parseZoneBandwidthJob({ date: '2026-11-01', apps: Array.from({ length: 11 }, (_, i) => ({ app_id: `a${i}`, owner_org: ORG })) })).not.toThrow()
     expect(() => parseZoneBandwidthJob({ date: '2026-11-01', apps: Array.from({ length: 41 }, (_, i) => ({ app_id: `a${i}`, owner_org: ORG })) })).toThrow()
-    // 40 apps where one recreated app has two owners: 41 pairs, a valid producer job.
-    const fortyApps = [...Array.from({ length: 40 }, (_, i) => ({ app_id: `a${i}`, owner_org: ORG })), { app_id: 'a39', owner_org: ORG_B }]
-    expect(parseZoneBandwidthJob({ date: '2026-11-01', apps: fortyApps }).apps).toHaveLength(41)
-    // The producer bounds apps, not pairs: many owners of 40 apps still parse.
-    expect(parseZoneBandwidthJob({ date: '2026-11-01', apps: Array.from({ length: 121 }, (_, i) => ({ app_id: `a${i % 40}`, owner_org: `${ORG}${i}` })) }).apps).toHaveLength(121)
+    // 10 apps where one recreated app has two owners: 11 pairs, a valid producer job.
+    const tenApps = [...Array.from({ length: 10 }, (_, i) => ({ app_id: `a${i}`, owner_org: ORG })), { app_id: 'a9', owner_org: ORG_B }]
+    expect(parseZoneBandwidthJob({ date: '2026-11-01', apps: tenApps }).apps).toHaveLength(11)
+    // The producer bounds apps, not pairs: many owners of 10 apps still parse.
+    expect(parseZoneBandwidthJob({ date: '2026-11-01', apps: Array.from({ length: 31 }, (_, i) => ({ app_id: `a${i % 10}`, owner_org: `${ORG}${i}` })) }).apps).toHaveLength(31)
     expect(parseZoneBandwidthJob({ date: '2026-11-01', apps: [{ app_id: 'a', owner_org: ORG }, { app_id: 1 }] })).toEqual({ date: '2026-11-01', apps: [{ app_id: 'a', owner_org: ORG }] })
   })
 })

@@ -16,7 +16,7 @@ there, in batches, with no per-request work at all:
 ```
 cron_tasks 'zone_bandwidth' (hourly, minute 7)
   -> public.enqueue_zone_bandwidth_jobs()
-  -> pgmq queue cron_bandwidth_zone: {date, apps: [{app_id, owner_org}] (<= 40)}
+  -> pgmq queue cron_bandwidth_zone: {date, apps: [{app_id, owner_org}] (<= 10)}
   -> cron_tasks 'zone_bandwidth_queue' -> queue_consumer
   -> triggers/cron_bandwidth_zone (API worker)
      one GraphQL httpRequestsAdaptiveGroups request per zone
@@ -74,12 +74,14 @@ The bytes of an app and day are the sum over zones and owner orgs of
   that still has messages in the queue is skipped.
 - Candidates of a day: every pair of `apps` and `deleted_apps` whose app has a
   `daily_mau` or `daily_bandwidth` row that day or the day before.
-- One message is at most 40 apps (`APPS_PER_REQUEST`). Each GraphQL request
+- One message is at most 10 apps (`APPS_PER_REQUEST`). Each GraphQL request
   holds at most 10 aliased sub-queries (`GRAPHQL_ALIASES_PER_REQUEST`: 50
   pass the node quota, 100 do not), one request in flight per zone at a time.
   The first job of an isolate also reads each zone's retention settings.
-  Each zone is read and written before the next starts, so one zone failing
-  does not discard another zone's write.
+  Zones are read in parallel (one in-flight GraphQL chain per zone); each zone
+  upserts `daily_bandwidth` as soon as its GraphQL work finishes, so one zone
+  failing does not discard another zone's write. In-flight queue messages may
+  still list up to 40 apps until they drain; new enqueue uses 10.
 - Messages become visible 10 per minute (`send_batch` delays). The queue
   consumer runs at most **one** call per minute with batch size 1 or 2, so
   GraphQL stays inside the Cloudflare budget (300 queries per 5 minutes),

@@ -4,7 +4,7 @@ import { upsertDailyBandwidth } from '../utils/daily_bandwidth.ts'
 import { BRES, middlewareAPISecret, parseBody, quickError, simpleError } from '../utils/hono.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
-import { APPS_PER_REQUEST, ownedAppKey, readZoneBandwidthDay, zoneAnalyticsToken, zoneBandwidthTags, ZONE_BANDWIDTH_BUDGET_ERROR, ZoneAnalyticsBudgetDepleted } from '../utils/zoneBandwidth.ts'
+import { APPS_PER_REQUEST, LEGACY_APPS_PER_REQUEST, ownedAppKey, readZoneBandwidthDay, zoneAnalyticsToken, zoneBandwidthTags, ZONE_BANDWIDTH_BUDGET_ERROR, ZoneAnalyticsBudgetDepleted } from '../utils/zoneBandwidth.ts'
 
 /**
  * One cron_bandwidth_zone job (public.enqueue_zone_bandwidth_jobs): a UTC day
@@ -29,7 +29,7 @@ export function parseZoneBandwidthJob(body: unknown): ZoneBandwidthJob {
   // deleted and former owners), so the pair count has no fixed bound. The
   // reader splits pairs into requests of APPS_PER_REQUEST aliases.
   const appCount = new Set(job.apps.map(app => app?.app_id)).size
-  if (appCount > APPS_PER_REQUEST)
+  if (appCount > LEGACY_APPS_PER_REQUEST)
     throw simpleError('invalid_zone_bandwidth_job', 'Too many apps in a zone bandwidth job', { apps: appCount, pairs: job.apps.length })
   const apps = job.apps.filter((app): app is ZoneBandwidthJob['apps'][number] => typeof app?.app_id === 'string' && typeof app?.owner_org === 'string')
   return { date: job.date, apps }

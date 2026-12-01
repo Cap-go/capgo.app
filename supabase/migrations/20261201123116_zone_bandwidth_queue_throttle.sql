@@ -173,4 +173,115 @@ REVOKE ALL ON FUNCTION public.requeue_archived_zone_bandwidth_jobs(integer) FROM
 GRANT EXECUTE ON FUNCTION public.requeue_archived_zone_bandwidth_jobs(integer) TO service_role;
 
 COMMENT ON FUNCTION public.requeue_archived_zone_bandwidth_jobs(integer) IS
-'Re-queues cron_bandwidth_zone messages from the archive with one-minute stagger. Idempotent: skips payloads already in the queue. docs/files-bandwidth.md.';
+'Re-queues cron_bandwidth_zone messages from the archive with one-minute stagger. Idempotent: skips payloads already in the queue. docs/files-bandwidth.md';
+
+-- ---------------------------------------------------------------------------
+-- 4. Ten apps per message so two parallel zones stay inside the 15s queue timeout.
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.enqueue_zone_bandwidth_jobs(
+  p_from date DEFAULT NULL,
+  p_to date DEFAULT NULL
+)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  c_apps_per_message CONSTANT integer := 10;
+  c_messages_per_minute CONSTANT integer := 10;
+  c_retention_days CONSTANT integer := 90;
+  v_now timestamp without time zone := pg_catalog.timezone('UTC', pg_catalog.now());
+  v_today date := (pg_catalog.timezone('UTC', pg_catalog.now()))::date;
+  v_from date;
+  v_to date;
+  v_skip_queued boolean := p_from IS NULL AND p_to IS NULL;
+  v_slot record;
+  v_sent integer := 0;
+BEGIN
+  IF v_skip_queued THEN
+    v_to := v_today + 1;
+    v_from := CASE WHEN EXTRACT(HOUR FROM v_now) < 3 THEN v_today - 1 ELSE v_today END;
+  ELSIF p_from IS NULL OR p_to IS NULL THEN
+    RAISE EXCEPTION 'enqueue_zone_bandwidth_jobs: pass both p_from and p_to, or neither';
+  ELSE
+    v_from := GREATEST(p_from, v_today - c_retention_days);
+    v_to := LEAST(p_to, v_today + 1);
+  END IF;
+
+  IF v_from >= v_to THEN
+    RETURN 0;
+  END IF;
+
+  FOR v_slot IN
+    WITH owners AS (
+      SELECT apps.app_id, apps.owner_org FROM public.apps
+      UNION
+      SELECT deleted_apps.app_id, deleted_apps.owner_org FROM public.deleted_apps
+      UNION
+      SELECT transferred.app_id, (transfer.entry->>'transferred_from')::uuid
+      FROM (
+        SELECT apps.app_id, apps.transfer_history FROM public.apps
+        UNION ALL
+        SELECT deleted_apps.app_id, deleted_apps.transfer_history FROM public.deleted_apps
+      ) AS transferred
+      CROSS JOIN LATERAL pg_catalog.unnest(transferred.transfer_history) AS transfer(entry)
+      WHERE transfer.entry->>'transferred_from' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+    ),
+    usage_days AS (
+      SELECT owners.app_id, owners.owner_org, used.date
+      FROM owners
+      CROSS JOIN LATERAL (
+        SELECT dm.date FROM public.daily_mau dm
+        WHERE dm.app_id = owners.app_id AND dm.date >= v_from - 1 AND dm.date < v_to
+        UNION
+        SELECT db.date FROM public.daily_bandwidth db
+        WHERE db.app_id = owners.app_id AND db.date >= v_from - 1 AND db.date < v_to
+      ) AS used
+    ),
+    candidates AS (
+      SELECT DISTINCT usage_days.app_id, usage_days.owner_org, candidate.day
+      FROM usage_days
+      CROSS JOIN LATERAL (VALUES (usage_days.date), (usage_days.date + 1)) AS candidate(day)
+      WHERE candidate.day >= v_from AND candidate.day < v_to
+        AND (NOT v_skip_queued OR NOT EXISTS (
+          SELECT 1 FROM pgmq.q_cron_bandwidth_zone queued_job
+          WHERE queued_job.message->'payload'->>'date' = candidate.day::text
+        ))
+    ),
+    numbered AS (
+      SELECT candidates.*,
+        (pg_catalog.dense_rank() OVER (PARTITION BY candidates.day ORDER BY candidates.app_id) - 1) / c_apps_per_message AS chunk
+      FROM candidates
+    ),
+    messages AS (
+      SELECT
+        pg_catalog.row_number() OVER (ORDER BY numbered.day DESC, numbered.chunk) AS position,
+        pg_catalog.jsonb_build_object(
+          'function_name', 'cron_bandwidth_zone',
+          'function_type', 'cloudflare',
+          'payload', pg_catalog.jsonb_build_object(
+            'date', numbered.day::text,
+            'apps', pg_catalog.jsonb_agg(
+              pg_catalog.jsonb_build_object('app_id', numbered.app_id, 'owner_org', numbered.owner_org)
+              ORDER BY numbered.app_id, numbered.owner_org
+            )
+          )
+        ) AS message
+      FROM numbered
+      GROUP BY numbered.day, numbered.chunk
+    )
+    SELECT
+      ((messages.position - 1) / c_messages_per_minute)::integer AS slot,
+      pg_catalog.array_agg(messages.message ORDER BY messages.position) AS messages
+    FROM messages
+    GROUP BY 1
+    ORDER BY 1
+  LOOP
+    PERFORM pgmq.send_batch('cron_bandwidth_zone', v_slot.messages, v_slot.slot * 60);
+    v_sent := v_sent + pg_catalog.cardinality(v_slot.messages);
+  END LOOP;
+
+  RETURN v_sent;
+END;
+$$;

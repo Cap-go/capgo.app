@@ -16,8 +16,10 @@ import { getEnv } from './utils.ts'
  */
 export { FILES_BANDWIDTH_ZONE_TAGS, parseZoneBandwidthTags, usesZoneBandwidth, zoneBandwidthTags } from '../plugin_runtime/utils/zoneBandwidthConfig.ts'
 
-/** Apps (distinct app_id) per cron_bandwidth_zone queue message. */
-export const APPS_PER_REQUEST = 40
+/** Apps (distinct app_id) per new enqueue_zone_bandwidth_jobs message (keeps jobs inside the 15s queue timeout). */
+export const APPS_PER_REQUEST = 10
+/** In-flight queue messages from before the throttle deploy may still carry up to 40 apps. */
+export const LEGACY_APPS_PER_REQUEST = 40
 /** Aliased sub-queries per GraphQL request: 50 passes the node quota, 100 does not. */
 export const GRAPHQL_ALIASES_PER_REQUEST = 10
 export const ZONE_BANDWIDTH_BUDGET_ERROR = 'zone_analytics_budget_depleted'
@@ -365,8 +367,17 @@ export async function readZoneBandwidthDay(
   const reads = new Map<string, Map<string, DaySum>>()
   const appIdsForZeros = apps.map(owned => splitOwnedApp(owned).appId)
   let coveredZones = 0
-  for (const zoneTag of zoneTags) {
+  let failure: unknown
+  const zoneResults = await Promise.allSettled(zoneTags.map(async (zoneTag) => {
     const kept = await readOneZoneDay(zoneTag, token, date, apps, reads, fetchImpl, nowMs)
+    return { zoneTag, kept }
+  }))
+  for (const result of zoneResults) {
+    if (result.status === 'rejected') {
+      failure ??= result.reason
+      continue
+    }
+    const { zoneTag, kept } = result.value
     if (!kept)
       continue
     coveredZones++
@@ -375,6 +386,8 @@ export async function readZoneBandwidthDay(
     if (afterZone)
       await afterZone({ zoneTag, rows, complete })
   }
+  if (failure)
+    throw failure
   const rows = appDayTotals(reads, date, DEFAULT_HEADER_BYTES, coveredZones > 0 ? appIdsForZeros : [])
   return { rows, complete: coveredZones === zoneTags.length }
 }
