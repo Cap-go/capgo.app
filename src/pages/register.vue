@@ -12,13 +12,14 @@ import { getCapgoApiErrorCode } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
 import { FunctionsHttpError } from '~/services/consoleClient'
 import { registerAccount } from '~/services/registration'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { openSupport } from '~/services/support'
 import { rules, validateField } from '~/utils/formValidation'
 
 const router = useRouter()
 const capgo = useConsole()
 const { t } = useI18n()
-const captchaKey = ref(import.meta.env.VITE_CAPTCHA_KEY)
+const captchaKey = ref(getRuntimeConfig().captchaKey)
 const registerCaptcha = useConsoleTurnstileCaptcha(captchaKey)
 const {
   turnstileToken,

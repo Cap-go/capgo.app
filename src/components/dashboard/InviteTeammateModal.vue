@@ -5,6 +5,7 @@ import { toast } from 'vue-sonner'
 import VueTurnstile from '~/components/VueTurnstile.vue'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { sendEvent } from '~/services/tracking'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useOrganizationStore } from '~/stores/organization'
@@ -42,7 +43,7 @@ const inviteFirstName = ref('')
 const inviteLastName = ref('')
 const inviteCaptchaToken = ref('')
 const inviteCaptchaElement = ref<InstanceType<typeof VueTurnstile> | null>(null)
-const captchaKey = ref(import.meta.env.VITE_CAPTCHA_KEY)
+const captchaKey = ref(getRuntimeConfig().captchaKey)
 const shouldUseCaptcha = computed(() => Boolean(captchaKey.value))
 const isInviting = ref(false)
 const targetOrganizationId = computed(() => props.organizationId || organizationStore.currentOrganization?.gid || '')
