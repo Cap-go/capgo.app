@@ -20,7 +20,8 @@ export class DoRequestScope implements ExecutionContext {
   #cleanups: Cleanup[] = []
 
   waitUntil(promise: Promise<unknown>): void {
-    this.#tasks.push(promise)
+    // Handle the rejection now: a task can fail before settle() awaits it.
+    this.#tasks.push(Promise.resolve(promise).catch(error => logFailure('DoRequestScope background task failed', error)))
   }
 
   passThroughOnException(): void {}
@@ -38,21 +39,16 @@ export class DoRequestScope implements ExecutionContext {
     while (this.#tasks.length > 0) {
       const tasks = this.#tasks
       this.#tasks = []
-      const results = await Promise.allSettled(tasks)
-      logFailures(results, 'DoRequestScope background task failed')
+      await Promise.all(tasks)
     }
     const cleanups = this.#cleanups
     this.#cleanups = []
-    const results = await Promise.allSettled(cleanups.map(cleanup => Promise.resolve().then(cleanup)))
-    logFailures(results, 'DoRequestScope cleanup failed')
+    await Promise.all(cleanups.map(cleanup => Promise.resolve().then(cleanup).catch(error => logFailure('DoRequestScope cleanup failed', error))))
   }
 }
 
-function logFailures(results: PromiseSettledResult<unknown>[], message: string) {
-  for (const result of results) {
-    if (result.status === 'rejected')
-      cloudlogErr({ message, error: serializeError(result.reason) })
-  }
+function logFailure(message: string, error: unknown) {
+  cloudlogErr({ message, error: serializeError(error) })
 }
 
 /** The scope when this request runs in a `DoRequestScope`, else `undefined` (normal Worker requests, Node). */

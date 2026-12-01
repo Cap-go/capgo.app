@@ -60,6 +60,32 @@ describe('DoRequestScope', () => {
     ])
   })
 
+  it('handles a task that fails before settle or while draining, with no unhandled rejection', async () => {
+    const { cloudlogErr } = await import('../supabase/functions/_backend/utils/logging.ts')
+    vi.mocked(cloudlogErr).mockClear()
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    const nextTurn = () => new Promise(resolve => setTimeout(resolve, 0))
+    try {
+      const scope = new DoRequestScope()
+      scope.waitUntil(Promise.reject(new Error('failed early')))
+      await nextTurn()
+      scope.waitUntil(nextTurn().then(() => {
+        scope.waitUntil(Promise.reject(new Error('failed while draining')))
+        return nextTurn()
+      }))
+
+      await scope.settle()
+      await nextTurn()
+
+      expect(unhandled).not.toHaveBeenCalled()
+      expect(vi.mocked(cloudlogErr)).toHaveBeenCalledTimes(2)
+    }
+    finally {
+      process.off('unhandledRejection', unhandled)
+    }
+  })
+
   it('runs each cleanup once even when settle is called twice', async () => {
     const scope = new DoRequestScope()
     const cleanup = vi.fn()
