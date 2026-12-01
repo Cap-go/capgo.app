@@ -9,8 +9,8 @@
 --     find_fit_plan_v3, is_good_plan_v5_org),
 --   * counts toward plan usage percent (bandwidth_percent is 0 and is left
 --     out of total_percent),
---   * costs credits (no bandwidth pricing tiers, calculate_credit_cost and
---     apply_usage_overage return 0 for bandwidth).
+--   * costs credits (calculate_credit_cost and apply_usage_overage return 0
+--     for bandwidth; its pricing tiers are kept only for billing history).
 --
 -- MAU, storage and build time behave exactly as before. Signatures are kept
 -- so callers and generated types do not change.
@@ -513,10 +513,9 @@ $$;
 -- 4. Bandwidth never costs credits
 -- ---------------------------------------------------------------------------
 
--- No bandwidth pricing tiers (global or org-scoped). Past overage events
--- keep their amounts; their credit_step_id becomes NULL (ON DELETE SET NULL).
-DELETE FROM public.capgo_credits_steps
-WHERE type = 'bandwidth';
+-- The bandwidth tiers in capgo_credits_steps are kept so past overage
+-- events keep their credit_step_id for billing history. They are unused:
+-- both functions below return 0 for bandwidth before reading any tier.
 
 CREATE OR REPLACE FUNCTION public.calculate_credit_cost(
     p_metric public.credit_metric_type,

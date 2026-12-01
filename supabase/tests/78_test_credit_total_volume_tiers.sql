@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(18);
+SELECT plan(17);
 
 -- Credit tiers follow total usage: overage is priced on the slice
 -- [included, included + overage) of the tier ladder.
@@ -98,13 +98,8 @@ SELECT
         'two-argument form prices from 0'
     );
 
--- Bandwidth is unlimited on every plan: no pricing tiers, no credits.
-SELECT
-    is(
-        (SELECT count(*) FROM public.capgo_credits_steps WHERE type = 'bandwidth'),
-        0::bigint,
-        'bandwidth has no credit pricing tiers'
-    );
+-- Bandwidth is unlimited on every plan: its tiers stay for billing history
+-- but it never costs credits.
 
 SELECT
     results_eq(
