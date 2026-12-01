@@ -93,6 +93,84 @@ function capitalizeCommandName(cmdName: string) {
   return cmdName.charAt(0).toUpperCase() + cmdName.slice(1)
 }
 
+const EXAMPLE_HEADER = /^Examples?:(.*)$/
+
+function isIndented(line: string) {
+  return /^\s+\S/.test(line)
+}
+
+function indentOf(line: string) {
+  return line.length - line.trimStart().length
+}
+
+// Turn the indented body of an Examples block into shell lines: drop the shared
+// indent and render group labels ("iOS build:") as bash comments.
+function formatExampleBody(body: string[]): string[] {
+  const nonBlank = body.filter(line => line.trim())
+  if (nonBlank.length === 0)
+    return []
+  const baseIndent = Math.min(...nonBlank.map(indentOf))
+  const isLabel = (index: number) => {
+    const line = body[index]
+    if (!line.trim() || indentOf(line) !== baseIndent || !line.trim().endsWith(':'))
+      return false
+    const next = body.slice(index + 1).find(candidate => candidate.trim())
+    return next !== undefined && indentOf(next) > baseIndent
+  }
+  const labels = new Set(body.map((_, index) => index).filter(isLabel))
+  const commandLines = body.filter((line, index) => line.trim() && !labels.has(index))
+  const commandIndent = labels.size > 0 ? Math.min(...commandLines.map(indentOf)) : baseIndent
+  return body.map((line, index) => {
+    if (!line.trim())
+      return ''
+    if (labels.has(index))
+      return `# ${line.trim().slice(0, -1)}`
+    return line.slice(commandIndent).trimEnd()
+  })
+}
+
+// Split a command description into prose lines and example lines. An example
+// block starts with "Example:" or "Examples:" at the start of a line, either
+// inline ("Example: npx ...") or followed by indented lines, and ends at the
+// next non-indented line.
+function splitDescriptionExamples(description: string): { prose: string[], examples: string[] } {
+  const lines = description.split('\n')
+  const prose: string[] = []
+  const examples: string[] = []
+  let index = 0
+  while (index < lines.length) {
+    const match = lines[index].match(EXAMPLE_HEADER)
+    if (!match) {
+      prose.push(lines[index])
+      index++
+      continue
+    }
+    if (match[1].trim())
+      examples.push(match[1].trim())
+    index++
+    const body: string[] = []
+    while (index < lines.length) {
+      const line = lines[index]
+      if (isIndented(line)) {
+        body.push(line)
+        index++
+        continue
+      }
+      if (!line.trim()) {
+        const next = lines.slice(index).find(candidate => candidate.trim())
+        if (next !== undefined && isIndented(next)) {
+          body.push('')
+          index++
+          continue
+        }
+      }
+      break
+    }
+    examples.push(...formatExampleBody(body))
+  }
+  return { prose, examples }
+}
+
 function mapOption(opt: Option): CommandOption {
   return {
     flags: opt.flags,
@@ -153,7 +231,7 @@ export function generateDocs(filePath: string = './README.md', folderPath?: stri
     }
 
     // Description - split by line breaks and handle topics
-    const descLines = cmd.description.split('\n')
+    const { prose: descLines, examples } = splitDescriptionExamples(cmd.description)
     // Skip the first line for the main command since we already included it
     const startIndex = (!isSubcommand && skipMainHeading) ? 1 : 0
 
@@ -163,21 +241,17 @@ export function generateDocs(filePath: string = './README.md', folderPath?: stri
         // Format notes with emoji
         section += `> ℹ️ ${line.trim().substring(5).trim()}\n\n`
       }
-      else if (line.includes('Example:')) {
-        // Skip example lines, they'll be handled separately
-      }
       else if (line.trim()) { // Only add non-empty lines
         section += `${line}\n`
       }
     }
     section += '\n'
 
-    // Handle example separately - only for regular commands, not for command groups
-    const exampleLine = cmd.description.split('\n').find((line: string) => line.includes('Example:'))
-    if (exampleLine && !cmd.isCommandGroup) {
+    // Render every example as one fenced bash block (regular commands only, not command groups)
+    if (examples.length > 0 && !cmd.isCommandGroup) {
       section += `**Example:**\n\n`
       section += `\`\`\`bash\n`
-      section += `${exampleLine.replace('Example: ', '')}\n`
+      section += `${examples.join('\n')}\n`
       section += `\`\`\`\n\n`
     }
 
