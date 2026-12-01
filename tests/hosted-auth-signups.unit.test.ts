@@ -3,6 +3,7 @@ import type { Deps } from '../scripts/hosted-auth-signups.ts'
 import { spawnSync } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import process from 'node:process'
+import { createPgliteEngine, Database } from 'tinbase'
 import { describe, expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
 import { FIELDS, main, SETTING_NAMES } from '../scripts/hosted-auth-signups.ts'
@@ -306,11 +307,23 @@ describe('hosted-auth-signups', () => {
 })
 
 describe('hosted Auth settings migration', () => {
-  it('seeds the two new settings to skip without overwriting an existing value', async () => {
-    const sql = await readFile(new URL('../supabase/migrations/20261201130000_hosted_auth_email_saml_settings.sql', import.meta.url), 'utf8')
-    expect(sql).toContain(`('${EMAIL_PROVIDER}', 'skip')`)
-    expect(sql).toContain(`('${SAML}', 'skip')`)
-    expect(sql).toContain('ON CONFLICT (name) DO NOTHING')
+  it('seeds a missing setting to skip and keeps an existing value', async () => {
+    const migration = await readFile(new URL('../supabase/migrations/20261201130000_hosted_auth_email_saml_settings.sql', import.meta.url), 'utf8')
+    const database = await Database.create(await createPgliteEngine())
+    try {
+      await database.query('CREATE SCHEMA private')
+      await database.query('CREATE TABLE private.settings (name text PRIMARY KEY CHECK (name <> \'\'), value text NOT NULL)')
+      await database.query(`INSERT INTO private.settings (name, value) VALUES ('${EMAIL_PROVIDER}', 'false')`)
+      await database.query(migration)
+      const { rows } = await database.query('SELECT name, value FROM private.settings ORDER BY name')
+      expect(rows.map(row => [row.name, row.value])).toEqual([
+        [EMAIL_PROVIDER, 'false'],
+        [SAML, 'skip'],
+      ])
+    }
+    finally {
+      await database.close()
+    }
   })
 })
 
