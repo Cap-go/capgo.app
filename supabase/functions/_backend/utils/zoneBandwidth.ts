@@ -259,8 +259,8 @@ export const ZONE_GRAPHQL_URL = 'https://api.cloudflare.com/client/v4/graphql'
 /**
  * The queue consumer aborts a dispatch after 15 s. A max job (`APPS_PER_REQUEST`
  * owner pairs) must need at most three sequential stages per zone on a cold
- * isolate: settings, one parallel wave of alias-batch queries, then one parallel
- * unfiltered retry wave when the zone rejects query-string filters.
+ * isolate: settings, one parallel wave of every alias-batch query, then one
+ * parallel unfiltered retry wave when the zone rejects query-string filters.
  */
 const GRAPHQL_TIMEOUT_MS = 4_500
 
@@ -304,14 +304,6 @@ async function zoneLimits(zoneTag: string, token: string, fetchImpl: typeof fetc
  * that no longer keeps the day is skipped (usecapgo.com keeps 31 days); every
  * other zone must answer, else the job throws and the queue retries it.
  */
-/** Parallel alias-batch queries per zone: sized so a max producer job runs in one wave. */
-export const ZONE_REQUESTS_IN_FLIGHT = Math.ceil(APPS_PER_REQUEST / GRAPHQL_ALIASES_PER_REQUEST)
-
-async function mapInBatches<T>(items: T[], size: number, run: (item: T) => Promise<void>) {
-  for (let index = 0; index < items.length; index += size)
-    await Promise.all(items.slice(index, index + size).map(run))
-}
-
 export async function readZoneBandwidth(zoneTags: string[], token: string, date: string, ownedApps: string[], fetchImpl: typeof fetch = fetch, nowMs = Date.now()) {
   return (await readZoneBandwidthDay(zoneTags, token, date, ownedApps, fetchImpl, nowMs)).rows
 }
@@ -338,8 +330,8 @@ export async function readZoneBandwidthDay(zoneTags: string[], token: string, da
     const parts: string[][] = []
     for (let index = 0; index < apps.length; index += GRAPHQL_ALIASES_PER_REQUEST)
       parts.push(apps.slice(index, index + GRAPHQL_ALIASES_PER_REQUEST))
-    // At most ZONE_REQUESTS_IN_FLIGHT requests of a zone at once.
-    await mapInBatches(parts, ZONE_REQUESTS_IN_FLIGHT, async (part) => {
+    // Every alias batch of the zone runs in one wave so pair count cannot add stages.
+    await Promise.all(parts.map(async (part) => {
       let withDeviceFilter = !zonesWithoutQueryFilter.has(zoneTag)
       let json = await zoneGraphql(token, buildAppDaysQuery(zoneTag, part, window, withDeviceFilter), fetchImpl)
       if (withDeviceFilter && lacksQueryFilter(json)) {
@@ -349,7 +341,7 @@ export async function readZoneBandwidthDay(zoneTags: string[], token: string, da
         json = await zoneGraphql(token, buildAppDaysQuery(zoneTag, part, window, withDeviceFilter), fetchImpl)
       }
       parseAppDaysResponse(json, part, reads)
-    })
+    }))
   }))
   const rows = appDayTotals(reads, date, DEFAULT_HEADER_BYTES, coveredZones > 0 ? apps.map(owned => splitOwnedApp(owned).appId) : [])
   return { rows, complete: coveredZones === zoneTags.length }

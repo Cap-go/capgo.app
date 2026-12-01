@@ -28,7 +28,6 @@ import {
   ZONE_GRAPHQL_URL,
   zoneAnalyticsToken,
   zoneKeepsDay,
-  ZONE_REQUESTS_IN_FLIGHT,
   ZoneAnalyticsBudgetDepleted,
 } from '../supabase/functions/_backend/utils/zoneBandwidth.ts'
 
@@ -267,8 +266,9 @@ describe('readZoneBandwidth', () => {
     expect(queries.map(query => (query.match(/ a\d+: /g) ?? []).length).sort()).toEqual([1, 10])
   })
 
-  it('sends at most ZONE_REQUESTS_IN_FLIGHT alias-batch queries of a zone at once', async () => {
+  it('sends every alias batch of a zone in one wave', async () => {
     const many = Array.from({ length: 200 }, (_, i) => ownedAppKey(ORG, `com.many${i}.app`))
+    const expectedParts = Math.ceil(many.length / GRAPHQL_ALIASES_PER_REQUEST)
     let inFlight = 0
     let peak = 0
     const fetchMock = mockFetch(async (_zoneTag, query) => {
@@ -283,13 +283,11 @@ describe('readZoneBandwidth', () => {
     })
     const rows = await readZoneBandwidth([ZONE], 'token', '2026-11-28', many, fetchMock, now)
     expect(rows).toHaveLength(200)
-    expect(peak).toBeLessThanOrEqual(ZONE_REQUESTS_IN_FLIGHT)
+    expect(peak).toBe(expectedParts)
   })
 
-  it('finishes a max-size job in at most three sequential GraphQL stages when the zone rejects query filters', async () => {
+  async function queryFilterStageCounts(ownedPairs: string[]) {
     resetZoneBandwidthCaches()
-    const maxJob = Array.from({ length: APPS_PER_REQUEST }, (_, i) => ownedAppKey(ORG, `com.max${i}.app`))
-    expect(ZONE_REQUESTS_IN_FLIGHT).toBe(Math.ceil(APPS_PER_REQUEST / GRAPHQL_ALIASES_PER_REQUEST))
     let active = 0
     let stages = 0
     let peakBatch = 0
@@ -308,8 +306,23 @@ describe('readZoneBandwidth', () => {
       const aliases = (query.match(/ a\d+: /g) ?? []).length
       return Response.json(appDaysResponse(Array.from({ length: aliases }, () => [group('2026-11-28', 1, 2_000)])))
     }) as unknown as typeof fetch
-    await readZoneBandwidth([ZONE], 'token', '2026-11-28', maxJob, fetchMock, now)
-    expect(peakBatch).toBe(ZONE_REQUESTS_IN_FLIGHT)
+    await readZoneBandwidth([ZONE], 'token', '2026-11-28', ownedPairs, fetchMock, now)
+    return { stages, peakBatch }
+  }
+
+  it('finishes a max-size job in at most three sequential GraphQL stages when the zone rejects query filters', async () => {
+    const maxJob = Array.from({ length: APPS_PER_REQUEST }, (_, i) => ownedAppKey(ORG, `com.max${i}.app`))
+    const { stages, peakBatch } = await queryFilterStageCounts(maxJob)
+    expect(peakBatch).toBe(Math.ceil(APPS_PER_REQUEST / GRAPHQL_ALIASES_PER_REQUEST))
+    expect(stages).toBeLessThanOrEqual(3)
+  })
+
+  it('keeps extra owner pairs within three stages on a zone rejecting query filters', async () => {
+    const fortyApps = Array.from({ length: APPS_PER_REQUEST }, (_, i) => ownedAppKey(ORG, `com.extra${i}.app`))
+    const formerOwners = Array.from({ length: 5 }, (_, i) => ownedAppKey(ORG_B, `com.extra${i}.app`))
+    const fortyFivePairs = [...fortyApps, ...formerOwners]
+    const { stages, peakBatch } = await queryFilterStageCounts(fortyFivePairs)
+    expect(peakBatch).toBe(Math.ceil(fortyFivePairs.length / GRAPHQL_ALIASES_PER_REQUEST))
     expect(stages).toBeLessThanOrEqual(3)
   })
 
