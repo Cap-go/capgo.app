@@ -6,7 +6,7 @@
 //
 // Usage: bun scripts/generate_stripe_plan_images.ts
 // Output: assets/stripe-plans/<plan>.svg, plus <plan>.png (1024x1024, needs rsvg-convert)
-// in .context/stripe-plans/ for uploading to Stripe. PNGs are not committed here;
+// in .context/stripe-plans/ for uploading to Stripe. PNG files are not committed here;
 // the uploaded copies are kept in fastlane/store-assets/marketing/stripe-plans/.
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
