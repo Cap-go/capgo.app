@@ -86,6 +86,12 @@ export interface CompatibilityEventInsert {
   previous_version_name: string
   offenders: string[]
   change_occurred_at: string
+  /**
+   * The channel's update strategy keeps the current bundle off store builds made
+   * for the previous one: an expected change. Stored already resolved
+   * (`strategy_gated`) so a later change can recheck its baseline.
+   */
+  strategy_gated?: boolean
 }
 
 /**
@@ -130,11 +136,14 @@ function hasNativePackages(bundle: CompatibilityBundle | null | undefined): bund
  * **incompatible**, snapshotting offenders + version names so the row survives
  * the 90-day bundle purge.
  *
+ * When the channel's update strategy keeps the current bundle away from store
+ * builds that match the previous bundle (see `isGatedByChannelStrategy`), the
+ * event is flagged `strategy_gated`: an expected change, stored resolved, so a
+ * later change can recheck its baseline (`findExposedBaseline`).
+ *
  * Exclusions (return no events for the platform):
  * - new channel is not public (not a default);
  * - the channel platform flag is false;
- * - the channel's update strategy keeps the current bundle away from store
- *   builds that match the previous bundle (see `isGatedByChannelStrategy`);
  * - either bundle is missing `native_packages`;
  * - current and previous bundle are the same bundle id (no real change).
  *
@@ -167,11 +176,6 @@ export function decideCompatibilityEvents(input: DecideCompatibilityEventsInput)
 
     // Same bundle on both sides -> nothing changed for this platform.
     if (previous.bundle.id === currentBundle.id)
-      continue
-
-    // The update strategy already keeps this bundle off the previous store
-    // build: an expected native change, not a problem to raise.
-    if (isGatedByChannelStrategy(newChannel, currentBundle, previous.bundle))
       continue
 
     // REVERT: this change is the exact inverse of an unresolved event for this
@@ -208,6 +212,10 @@ export function decideCompatibilityEvents(input: DecideCompatibilityEventsInput)
     if (summary.compatible)
       continue
 
+    // The update strategy already keeps this bundle off the previous store
+    // build: an expected native change, recorded as resolved, not raised.
+    const strategyGated = isGatedByChannelStrategy(newChannel, currentBundle, previous.bundle)
+
     events.push({
       org_id: newChannel.owner_org,
       app_id: newChannel.app_id,
@@ -221,17 +229,26 @@ export function decideCompatibilityEvents(input: DecideCompatibilityEventsInput)
       previous_version_name: previous.bundle.name,
       offenders: summary.offenders,
       change_occurred_at: changeOccurredAt,
+      ...(strategyGated && { strategy_gated: true }),
     })
   }
 
   return events
 }
 
+/** Events that raise a problem: everything but strategy-gated transitions. */
+export function raisedCompatibilityEvents(events: readonly CompatibilityEventInsert[]): CompatibilityEventInsert[] {
+  return events.filter(event => !event.strategy_gated)
+}
+
 export interface FindExposedBaselineInput {
   newChannel: DecideCompatibilityEventsInput['newChannel']
   currentBundle: CompatibilityBundle | null
   platform: CompatibilityPlatform
-  /** Earlier bundles of the channel, newest first. */
+  /**
+   * Baselines the strategy kept away from an earlier bundle of this channel
+   * (previous bundles of its `strategy_gated` events), newest first.
+   */
   candidates: readonly CompatibilityBundle[]
   /** What the channel served and which strategy it used before this change. */
   before: {
@@ -242,15 +259,15 @@ export interface FindExposedBaselineInput {
 }
 
 /**
- * A strategy-gated break raises nothing, so it is not on file. When a later
+ * A strategy-gated break is stored resolved, not raised. When a later
  * change (a looser strategy, or a bundle the strategy no longer holds back)
  * lets the current bundle reach store builds made for an earlier bundle, the
  * immediate predecessor can hide it (it may ship the same native packages).
  *
- * Return the newest earlier bundle whose store builds the strategy kept away
- * from what the channel served before, and that the current bundle now
- * breaks. Bundles whose store builds already received the previous bundle are
- * skipped: a break there was raised (or accepted) at the time.
+ * Return the newest gated baseline whose store builds the strategy still kept
+ * away from what the channel served before, and that the current bundle now
+ * breaks. Baselines whose store builds already received the previous bundle
+ * are skipped: a break there was raised (or accepted) at the time.
  */
 export function findExposedBaseline(input: FindExposedBaselineInput): CompatibilityBundle | null {
   const { newChannel, currentBundle, platform, candidates, before, changeOccurredAt } = input
@@ -261,12 +278,12 @@ export function findExposedBaseline(input: FindExposedBaselineInput): Compatibil
       continue
     if (!isGatedByChannelStrategy({ disable_auto_update: before.strategy }, before.bundle, candidate))
       continue
-    const events = decideCompatibilityEvents({
+    const events = raisedCompatibilityEvents(decideCompatibilityEvents({
       newChannel,
       currentBundle,
       previousDefaults: [{ platform, source: 'default_channel_version_changed', bundle: candidate }],
       changeOccurredAt,
-    })
+    }))
     if (events.length > 0)
       return candidate
   }

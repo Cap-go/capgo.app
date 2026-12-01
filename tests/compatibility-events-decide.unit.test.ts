@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest'
 import {
   decideAutoResolves,
   decideCompatibilityEvents,
+  raisedCompatibilityEvents,
 } from '../supabase/functions/_backend/triggers/compatibility_events.ts'
 
 // ---- fixtures -------------------------------------------------------------
@@ -105,7 +106,7 @@ describe('decideCompatibilityEvents', () => {
     expect(events).toHaveLength(0)
   })
 
-  it('emits no event when a version_number bundle has no minimum update version', () => {
+  it('raises nothing when a version_number bundle has no minimum update version', () => {
     // /updates refuses every device on a misconfigured channel: nothing can break.
     const events = decideCompatibilityEvents({
       changeOccurredAt: CHANGE_AT,
@@ -118,7 +119,7 @@ describe('decideCompatibilityEvents', () => {
       }],
     })
 
-    expect(events).toHaveLength(0)
+    expect(raisedCompatibilityEvents(events)).toHaveLength(0)
   })
 
   describe('channel update strategy', () => {
@@ -140,8 +141,11 @@ describe('decideCompatibilityEvents', () => {
       ['minor', '6.5.0', '6.4.2', undefined],
       ['patch', '6.4.3', '6.4.2', undefined],
       ['version_number', '6.4.3', '6.4.2', '6.4.3'],
-    ] as const)('emits no event when the %s strategy keeps %s off store build %s', (strategy, current, previous, min) => {
-      expect(decide(strategy, current, previous, min)).toHaveLength(0)
+    ] as const)('flags the event as strategy-gated when the %s strategy keeps %s off store build %s', (strategy, current, previous, min) => {
+      const events = decide(strategy, current, previous, min)
+      expect(events).toHaveLength(1)
+      expect(events[0].strategy_gated).toBe(true)
+      expect(raisedCompatibilityEvents(events)).toHaveLength(0)
     })
 
     it.each([
@@ -153,7 +157,9 @@ describe('decideCompatibilityEvents', () => {
       // Unparseable names cannot prove the strategy gates the change: raise it.
       ['major', 'release-b', 'release-a', undefined],
     ] as const)('emits an event when the %s strategy lets %s reach store build %s', (strategy, current, previous, min) => {
-      expect(decide(strategy, current, previous, min)).toHaveLength(1)
+      const events = decide(strategy, current, previous, min)
+      expect(events).toHaveLength(1)
+      expect(events[0].strategy_gated).toBeUndefined()
     })
   })
 

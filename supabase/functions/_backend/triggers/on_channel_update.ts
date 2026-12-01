@@ -24,6 +24,7 @@ import {
   decideAutoResolves,
   decideCompatibilityEvents,
   findExposedBaseline,
+  raisedCompatibilityEvents,
 } from './compatibility_events.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
@@ -223,48 +224,55 @@ async function getPreviousDefaultChannel(
   }
 }
 
-/** How many earlier bundles of a channel a change rechecks for a hidden break. */
-const CHANNEL_HISTORY_BASELINE_LIMIT = 20
+/** How many gated baselines of a channel a change rechecks for a hidden break. */
+const GATED_BASELINE_LIMIT = 20
+
+interface GatedBaseline {
+  platform: CompatibilityPlatform
+  bundle: CompatibilityBundle
+}
 
 /**
- * The bundles a channel served before its current one, newest first (one per
- * bundle, at most CHANNEL_HISTORY_BASELINE_LIMIT). Store builds made for any of
- * them may still run. Empty when there is none or they cannot be read.
+ * Previous bundles of this channel's `strategy_gated` events, newest first (one
+ * per platform and bundle). The strategy kept the channel's bundle away from
+ * their store builds, so a later change may expose them. Default-channel
+ * switches are included: their baseline is the demoted channel's bundle.
  */
-async function loadChannelHistoryBundles(
+async function loadGatedBaselines(
   c: Context<MiddlewareKeyVariables>,
   pg: PgClient,
   record: ChannelRow,
-): Promise<CompatibilityBundle[]> {
-  if (record.version == null)
-    return []
+): Promise<GatedBaseline[]> {
   try {
-    const rows = await queryJson<{ id: number, name: string, native_packages: unknown, min_update_version: string | null }>(
+    const rows = await queryJson<{ platform: CompatibilityPlatform, id: number, name: string, native_packages: unknown, min_update_version: string | null }>(
       pg,
-      `SELECT av.id, av.name, av.native_packages, av.min_update_version
+      `SELECT gated.platform, av.id, av.name, av.native_packages, av.min_update_version
       FROM (
-        SELECT version_id, max(deployed_at) AS last_deployed_at, max(id) AS last_id
-        FROM public.deploy_history
-        WHERE channel_id = $1 AND version_id <> $2
-        GROUP BY version_id
-        ORDER BY max(deployed_at) DESC NULLS LAST, max(id) DESC
-        LIMIT $3
-      ) recent
-      JOIN public.app_versions av ON av.id = recent.version_id
-      ORDER BY recent.last_deployed_at DESC NULLS LAST, recent.last_id DESC`,
-      [record.id, record.version, CHANNEL_HISTORY_BASELINE_LIMIT],
+        SELECT platform, previous_version_id, max(id) AS last_id
+        FROM public.compatibility_events
+        WHERE channel_id = $1 AND resolution_kind = 'strategy_gated' AND previous_version_id IS NOT NULL
+        GROUP BY platform, previous_version_id
+        ORDER BY max(id) DESC
+        LIMIT $2
+      ) gated
+      JOIN public.app_versions av ON av.id = gated.previous_version_id
+      ORDER BY gated.last_id DESC`,
+      [record.id, GATED_BASELINE_LIMIT],
     )
     return rows.map(row => ({
-      id: row.id,
-      name: row.name,
-      nativePackages: sanitizeNativePackages(row.native_packages),
-      minUpdateVersion: row.min_update_version,
+      platform: row.platform,
+      bundle: {
+        id: row.id,
+        name: row.name,
+        nativePackages: sanitizeNativePackages(row.native_packages),
+        minUpdateVersion: row.min_update_version,
+      },
     }))
   }
   catch (error) {
     cloudlogErr({
       requestId: c.get('requestId'),
-      message: 'Failed to load the previous channel bundles for a compatibility recheck',
+      message: 'Failed to load gated compatibility baselines',
       error,
       app_id: record.app_id,
       channelId: record.id,
@@ -306,9 +314,9 @@ async function persistCompatibilityEvents(
     const sameChannelChange = (versionChanged || strategyChanged) && defaultPlatforms.some(stillDefault)
 
     // Load every bundle the comparisons below need up front, in parallel.
-    const [previousBundle, channelHistory, demotedBundles] = await Promise.all([
+    const [previousBundle, gatedBaselines, demotedBundles] = await Promise.all([
       versionChanged && sameChannelChange ? loadCompatibilityBundle(c, db, oldRecord?.version) : null,
-      sameChannelChange ? loadChannelHistoryBundles(c, db, record) : [],
+      sameChannelChange ? loadGatedBaselines(c, db, record) : [],
       Promise.all(defaultPlatforms.map(async (platform) => {
         const demotedChannel = stillDefault(platform) ? null : previousDefaultChannelByPlatform[platform]
         return demotedChannel ? await loadCompatibilityBundle(c, db, demotedChannel.version) : undefined
@@ -323,12 +331,12 @@ async function persistCompatibilityEvents(
           previousDefaults.push({ platform, source: 'default_channel_version_changed', bundle: previousBundle })
           // The previous bundle can hide a break the strategy kept off older
           // store builds; recheck those when the previous bundle raises nothing.
-          const raisedAgainstPrevious = decideCompatibilityEvents({
+          const raisedAgainstPrevious = raisedCompatibilityEvents(decideCompatibilityEvents({
             newChannel: record,
             currentBundle,
             previousDefaults: [{ platform, source: 'default_channel_version_changed', bundle: previousBundle }],
             changeOccurredAt,
-          }).length > 0
+          })).length > 0
           if (raisedAgainstPrevious)
             return
         }
@@ -341,7 +349,7 @@ async function persistCompatibilityEvents(
           newChannel: record,
           currentBundle,
           platform,
-          candidates: channelHistory,
+          candidates: gatedBaselines.filter(baseline => baseline.platform === platform).map(baseline => baseline.bundle),
           before: { strategy: oldRecord?.disable_auto_update ?? record.disable_auto_update, bundle: versionChanged ? previousBundle : currentBundle },
           changeOccurredAt,
         })
@@ -422,6 +430,34 @@ async function persistCompatibilityEvents(
 }
 
 function upsertCompatibilityEvent(pg: PgClient, event: CompatibilityEventInsert) {
+  const params = [
+    event.org_id,
+    event.app_id,
+    event.source,
+    event.platform,
+    event.channel_id,
+    event.channel_name,
+    event.current_version_id,
+    event.current_version_name,
+    event.previous_version_id,
+    event.previous_version_name,
+    JSON.stringify(event.offenders),
+    event.change_occurred_at,
+  ]
+  // Expected change: stored already resolved, only kept as a baseline a later
+  // change can recheck. A redelivery leaves the stored row untouched.
+  if (event.strategy_gated) {
+    return pg.query(
+      `INSERT INTO public.compatibility_events (
+        org_id, app_id, source, platform, channel_id, channel_name, current_version_id, current_version_name,
+        previous_version_id, previous_version_name, offenders, change_occurred_at,
+        resolved_at, resolution_kind, resolution_note
+      )
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, now(), 'strategy_gated', $13)
+      ON CONFLICT (${COMPATIBILITY_DEDUP_CONFLICT}) DO NOTHING`,
+      [...params, `Expected: the update strategy keeps ${event.current_version_name} away from store builds made for ${event.previous_version_name}.`],
+    )
+  }
   return pg.query(
     `INSERT INTO public.compatibility_events (
       org_id, app_id, source, platform, channel_id, channel_name, current_version_id, current_version_name,
@@ -435,20 +471,7 @@ function upsertCompatibilityEvent(pg: PgClient, event: CompatibilityEventInsert)
       current_version_name = EXCLUDED.current_version_name,
       previous_version_name = EXCLUDED.previous_version_name,
       offenders = EXCLUDED.offenders`,
-    [
-      event.org_id,
-      event.app_id,
-      event.source,
-      event.platform,
-      event.channel_id,
-      event.channel_name,
-      event.current_version_id,
-      event.current_version_name,
-      event.previous_version_id,
-      event.previous_version_name,
-      JSON.stringify(event.offenders),
-      event.change_occurred_at,
-    ],
+    params,
   )
 }
 

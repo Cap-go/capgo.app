@@ -25,15 +25,25 @@ async function runQuery(sql: string, params: any[], ctx: { appVersionsById: type
   return { rows: wrapped ? rows.map(row => ({ row })) : rows, rowCount: rows.length }
 }
 
-// Bundles the channel served before, newest first (strategy-change baseline).
-const deployHistory: { version_id: number }[] = []
+// The public default this update demotes (Case A), or none (Case B).
+let demotedChannel: { id: number, version: number | null } | null = null
 
 async function routeQuery(sql: string, params: any[], ctx: { appVersionsById: typeof appVersions, events: any[] }): Promise<any[]> {
-  if (sql.includes('FROM public.deploy_history'))
-    return deployHistory
-      .filter(row => row.version_id !== params[1])
-      .slice(0, params[2])
-      .flatMap(row => ctx.appVersionsById[row.version_id] ? [ctx.appVersionsById[row.version_id]] : [])
+  // loadGatedBaselines: previous bundles of this channel's strategy-gated rows, newest first.
+  if (sql.includes(`resolution_kind = 'strategy_gated'`)) {
+    const seen = new Set<string>()
+    return [...ctx.events].reverse()
+      .filter(e => e.channel_id === params[0] && e.resolution_kind === 'strategy_gated' && e.previous_version_id != null)
+      .filter((e) => {
+        const key = `${e.platform}|${e.previous_version_id}`
+        if (seen.has(key))
+          return false
+        seen.add(key)
+        return true
+      })
+      .slice(0, params[1])
+      .flatMap(e => ctx.appVersionsById[e.previous_version_id] ? [{ platform: e.platform, ...ctx.appVersionsById[e.previous_version_id] }] : [])
+  }
 
   if (sql.includes('public.channels')) {
     // getCurrentChannel: select by id -> return the record as a public default.
@@ -41,7 +51,7 @@ async function routeQuery(sql: string, params: any[], ctx: { appVersionsById: ty
       return [{ id: params[0], app_id: 'com.test.app', public: true, ios: true, android: false, electron: false, updated_at: 't', created_at: 't' }]
     // getPreviousDefaultChannel: excludes record.id -> no other public default (Case B).
     if (sql.startsWith('SELECT id, version'))
-      return []
+      return demotedChannel ? [demotedChannel] : []
     // getCurrentPublicWinner: select id where public + platform -> the record itself wins.
     if (sql.startsWith('SELECT id FROM'))
       return [{ id: 101 }]
@@ -60,6 +70,12 @@ async function routeQuery(sql: string, params: any[], ctx: { appVersionsById: ty
       const row = { org_id, app_id, source, platform, channel_id, channel_name, current_version_id, current_version_name, previous_version_id, previous_version_name, offenders: JSON.parse(offenders), change_occurred_at }
       const k = dedupKey(row)
       const existing = ctx.events.find(e => dedupKey(e) === k)
+      // Strategy-gated rows are stored resolved, ON CONFLICT DO NOTHING.
+      if (sql.includes(`'strategy_gated'`)) {
+        if (!existing)
+          ctx.events.push({ id: ctx.events.length + 1, ...row, resolved_at: 'now', resolved_by: null, resolution_kind: 'strategy_gated', resolution_note: params[12] })
+        return []
+      }
       if (existing) {
         // ON CONFLICT DO UPDATE: overwrite the payload columns of the existing
         // row. The insert payload never carries the resolution columns, so an
@@ -164,7 +180,7 @@ describe('on_channel_update compatibility events (integration)', () => {
     vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
     vi.clearAllMocks()
     eventStore.length = 0
-    deployHistory.length = 0
+    demotedChannel = null
     pgQuery.mockImplementation((sql: string, params: any[] = []) => runQuery(sql, params, { appVersionsById: appVersions, events: eventStore }))
   })
 
@@ -188,87 +204,112 @@ describe('on_channel_update compatibility events (integration)', () => {
     })
   })
 
-  it('rechecks the current bundle when a looser update strategy lets it reach older store builds', async () => {
-    deployHistory.push({ version_id: 600 })
-    // Under `major`, 6.0.0 -> 7.0.0 was gated: nothing on file.
-    await post(updatePayload(channelRecord({ version: 700, disable_auto_update: 'major' }), channelRecord({ version: 600, disable_auto_update: 'major' })))
-    expect(eventStore).toHaveLength(0)
+  describe('channel update strategy', () => {
+    const open = () => eventStore.filter(e => e.resolved_at == null)
+    const gated = () => eventStore.filter(e => e.resolution_kind === 'strategy_gated')
 
-    // Dropping the strategy exposes 7.0.0 to store builds made for 6.0.0.
-    await post(updatePayload(
-      channelRecord({ version: 700, disable_auto_update: 'none', updated_at: 't2' }),
-      channelRecord({ version: 700, disable_auto_update: 'major' }),
-    ))
-    expect(eventStore).toHaveLength(1)
-    expect(eventStore[0]).toMatchObject({ current_version_id: 700, previous_version_id: 600, change_occurred_at: 't2' })
+    it('stores a gated break resolved, then raises it when a looser strategy exposes it', async () => {
+      // Under `major`, 6.0.0 -> 7.0.0 is expected: stored resolved, nothing open.
+      await post(updatePayload(channelRecord({ version: 700, disable_auto_update: 'major' }), channelRecord({ version: 600, disable_auto_update: 'major' })))
+      expect(open()).toHaveLength(0)
+      expect(gated()).toHaveLength(1)
+      expect(gated()[0]).toMatchObject({ current_version_id: 700, previous_version_id: 600, resolution_note: 'Expected: the update strategy keeps 7.0.0 away from store builds made for 6.0.0.' })
 
-    // Back to major and loose again: the open transition is not raised twice.
-    await post(updatePayload(
-      channelRecord({ version: 700, disable_auto_update: 'major', updated_at: 't3' }),
-      channelRecord({ version: 700, disable_auto_update: 'none' }),
-    ))
-    await post(updatePayload(
-      channelRecord({ version: 700, disable_auto_update: 'none', updated_at: 't4' }),
-      channelRecord({ version: 700, disable_auto_update: 'major' }),
-    ))
-    expect(eventStore).toHaveLength(1)
-  })
-
-  it('finds the broken baseline behind a native-identical successor when the strategy loosens', async () => {
-    // 6.0.0 -> 7.0.0 (native break, gated by major) -> 7.0.1 (same natives as 7.0.0).
-    appVersions[710] = { id: 710, name: '7.0.1', native_packages: PKG_V7 }
-    deployHistory.push({ version_id: 700 }, { version_id: 600 })
-    try {
+      // Dropping the strategy exposes 7.0.0 to store builds made for 6.0.0.
       await post(updatePayload(
-        channelRecord({ version: 710, disable_auto_update: 'none', updated_at: 't2' }),
-        channelRecord({ version: 710, disable_auto_update: 'major' }),
-      ))
-      expect(eventStore).toHaveLength(1)
-      expect(eventStore[0]).toMatchObject({ current_version_id: 710, previous_version_id: 600, previous_version_name: '6.0.0' })
-    }
-    finally {
-      delete appVersions[710]
-    }
-  })
-
-  it('raises a break the strategy hid when a later bundle reaches those store builds', async () => {
-    // Under major: 6.0.0 -> 7.0.0 is a gated break. Then 6.1.0 ships 7.0.0's
-    // natives: it matches 7.0.0 but reaches store builds made for 6.0.0.
-    appVersions[720] = { id: 720, name: '6.1.0', native_packages: PKG_V7 }
-    deployHistory.push({ version_id: 720 }, { version_id: 700 }, { version_id: 600 })
-    try {
-      await post(updatePayload(
-        channelRecord({ version: 720, disable_auto_update: 'major', updated_at: 't2' }),
+        channelRecord({ version: 700, disable_auto_update: 'none', updated_at: 't2' }),
         channelRecord({ version: 700, disable_auto_update: 'major' }),
       ))
-      expect(eventStore).toHaveLength(1)
-      expect(eventStore[0]).toMatchObject({ current_version_id: 720, previous_version_id: 600, previous_version_name: '6.0.0' })
-    }
-    finally {
-      delete appVersions[720]
-    }
-  })
+      expect(open()).toHaveLength(1)
+      expect(open()[0]).toMatchObject({ current_version_id: 700, previous_version_id: 600, change_occurred_at: 't2' })
 
-  it('does not recheck store builds that already received the previous bundle', async () => {
-    // No strategy: 6.0.0 builds already got 7.0.0 (raised then). 7.0.1 matches 7.0.0.
-    appVersions[710] = { id: 710, name: '7.0.1', native_packages: PKG_V7 }
-    deployHistory.push({ version_id: 710 }, { version_id: 700 }, { version_id: 600 })
-    try {
-      await post(updatePayload(channelRecord({ version: 710, updated_at: 't2' }), channelRecord({ version: 700 })))
-      expect(eventStore).toHaveLength(0)
-    }
-    finally {
-      delete appVersions[710]
-    }
-  })
+      // Back to major and loose again: the open transition is not raised twice.
+      await post(updatePayload(
+        channelRecord({ version: 700, disable_auto_update: 'major', updated_at: 't3' }),
+        channelRecord({ version: 700, disable_auto_update: 'none' }),
+      ))
+      await post(updatePayload(
+        channelRecord({ version: 700, disable_auto_update: 'none', updated_at: 't4' }),
+        channelRecord({ version: 700, disable_auto_update: 'major' }),
+      ))
+      expect(open()).toHaveLength(1)
+    })
 
-  it('raises nothing when a strategy change still keeps the bundle off older store builds', async () => {
-    deployHistory.push({ version_id: 600 })
-    await post(updatePayload(
-      channelRecord({ version: 700, disable_auto_update: 'major', updated_at: 't2' }),
-      channelRecord({ version: 700, disable_auto_update: 'none' }),
-    ))
-    expect(eventStore).toHaveLength(0)
+    it('finds the gated baseline behind a native-identical successor when the strategy loosens', async () => {
+      // 6.0.0 -> 7.0.0 (gated by major) -> 7.0.1 (same natives as 7.0.0).
+      appVersions[710] = { id: 710, name: '7.0.1', native_packages: PKG_V7 }
+      try {
+        await post(updatePayload(channelRecord({ version: 700, disable_auto_update: 'major' }), channelRecord({ version: 600, disable_auto_update: 'major' })))
+        await post(updatePayload(channelRecord({ version: 710, disable_auto_update: 'major', updated_at: 't2' }), channelRecord({ version: 700, disable_auto_update: 'major' })))
+        expect(open()).toHaveLength(0)
+        await post(updatePayload(
+          channelRecord({ version: 710, disable_auto_update: 'none', updated_at: 't3' }),
+          channelRecord({ version: 710, disable_auto_update: 'major' }),
+        ))
+        expect(open()).toHaveLength(1)
+        expect(open()[0]).toMatchObject({ current_version_id: 710, previous_version_id: 600, previous_version_name: '6.0.0' })
+      }
+      finally {
+        delete appVersions[710]
+      }
+    })
+
+    it('raises a gated break when a later bundle reaches those store builds', async () => {
+      // Under major: 6.0.0 -> 7.0.0 is gated. Then 6.1.0 ships 7.0.0's natives:
+      // it matches 7.0.0 but reaches store builds made for 6.0.0.
+      appVersions[720] = { id: 720, name: '6.1.0', native_packages: PKG_V7 }
+      try {
+        await post(updatePayload(channelRecord({ version: 700, disable_auto_update: 'major' }), channelRecord({ version: 600, disable_auto_update: 'major' })))
+        await post(updatePayload(channelRecord({ version: 720, disable_auto_update: 'major', updated_at: 't2' }), channelRecord({ version: 700, disable_auto_update: 'major' })))
+        expect(open()).toHaveLength(1)
+        expect(open()[0]).toMatchObject({ current_version_id: 720, previous_version_id: 600, previous_version_name: '6.0.0' })
+      }
+      finally {
+        delete appVersions[720]
+      }
+    })
+
+    it('rechecks a gated default-channel switch when the new default loosens its strategy', async () => {
+      // Channel 101 takes over the default from a channel serving 6.0.0, with 7.0.0 under major.
+      demotedChannel = { id: 55, version: 600 }
+      await post(updatePayload(
+        channelRecord({ version: 700, disable_auto_update: 'major' }),
+        channelRecord({ version: 700, disable_auto_update: 'major', public: false }),
+      ))
+      expect(open()).toHaveLength(0)
+      expect(gated()[0]).toMatchObject({ source: 'default_channel_changed', previous_version_id: 600 })
+
+      demotedChannel = null
+      await post(updatePayload(
+        channelRecord({ version: 700, disable_auto_update: 'none', updated_at: 't2' }),
+        channelRecord({ version: 700, disable_auto_update: 'major' }),
+      ))
+      expect(open()).toHaveLength(1)
+      expect(open()[0]).toMatchObject({ current_version_id: 700, previous_version_id: 600 })
+    })
+
+    it('does not recheck store builds that already received the previous bundle', async () => {
+      // No strategy: 6.0.0 builds got 7.0.0 (raised then). 7.0.1 matches 7.0.0.
+      appVersions[710] = { id: 710, name: '7.0.1', native_packages: PKG_V7 }
+      try {
+        await post(updatePayload(channelRecord({ version: 700 }), channelRecord({ version: 600 })))
+        await post(updatePayload(channelRecord({ version: 710, updated_at: 't2' }), channelRecord({ version: 700 })))
+        expect(eventStore).toHaveLength(1)
+        expect(eventStore[0]).toMatchObject({ current_version_id: 700, previous_version_id: 600 })
+      }
+      finally {
+        delete appVersions[710]
+      }
+    })
+
+    it('raises nothing when a strategy change still keeps the bundle off older store builds', async () => {
+      await post(updatePayload(channelRecord({ version: 700, disable_auto_update: 'major' }), channelRecord({ version: 600, disable_auto_update: 'major' })))
+      await post(updatePayload(
+        channelRecord({ version: 700, disable_auto_update: 'minor', updated_at: 't2' }),
+        channelRecord({ version: 700, disable_auto_update: 'major' }),
+      ))
+      expect(open()).toHaveLength(0)
+    })
   })
 
   it('is idempotent: re-POSTing the same payload does not duplicate the row', async () => {
