@@ -26,6 +26,7 @@ import { clearCredentialsCommand, listCredentialsCommand, migrateCredentialsComm
 import { exportCredentialsCommand, isCredentialsExportInvocation } from './build/credentials-export-command'
 import { sanitizeCredentialsExportTerminalText, writeCredentialsExportStderr } from './build/credentials-export-terminal'
 import { manageCredentialsCommand } from './build/credentials-manage'
+import { deleteKeyVaultCommand, keyVaultStatusCommand, pullKeyVaultCommand, pushKeyVaultCommand } from './key/vault'
 import { deleteRemoteCredentialsCommand, pushRemoteCredentialsCommand, remoteCredentialsStatusCommand } from './build/credentials-remote'
 import { syncIosMarketingVersionCommand } from './build/ios-marketing-version'
 import { iosProvisioningCommand } from './build/ios-provisioning-command'
@@ -320,6 +321,8 @@ Cordova example: npx @capgo/cli@latest bundle upload com.example.app --mode cord
   .option('--no-s3-ssl', `Disable SSL for S3 upload`)
   .option('--key-v2 <key>', `Custom path for private signing key (v2 system)`)
   .option('--key-data-v2  <keyDataV2>', `Private signing key (v2 system)`)
+  .option('--key-vault', `[Beta] Sign with the OTA private key stored in the Capgo key vault, decrypted in memory with CAPGO_KEY_VAULT_SECRET or --vault-secret-file (the API key needs app.upload_bundle)`)
+  .option('--vault-secret-file <path>', `File holding the OTA key vault secret (default: CAPGO_KEY_VAULT_SECRET)`)
   .option('--bundle-url', `Prints bundle URL into stdout`)
   .option('--no-key', `Ignore signing key and send clear update`)
   .option('--no-code-check', `Ignore checking if notifyAppReady() is called in source code and index present in root folder`)
@@ -503,6 +506,10 @@ Example: npx @capgo/cli@latest bundle zip com.example.app --for-upload --delta-p
   .option('--ignore-notify-app-ready', optionDescriptions.ignoreNotifyAppReady)
   .option('--key-v2 [key]', `Use encryption v2. With --for-upload: custom path for private signing key (v2 system), defaults to .capgo_key_v2`)
   .option('--key-data-v2 <keyDataV2>', `Private signing key (v2 system), used with --for-upload`)
+  .option('--key-vault', `[Beta] With --for-upload: sign with the OTA private key stored in the Capgo key vault (needs an API key with app.upload_bundle and CAPGO_KEY_VAULT_SECRET or --vault-secret-file)`)
+  .option('--vault-secret-file <path>', `File holding the OTA key vault secret (default: CAPGO_KEY_VAULT_SECRET)`)
+  .option('-a, --apikey <apikey>', optionDescriptions.apikey)
+  .option('--api-host <apiHost>', optionDescriptions.apiHost)
   .option('--no-key', `Ignore signing key and produce a clear bundle (with --for-upload)`)
   .option('--for-upload', `Produce the exact artifact and metadata 'bundle upload' would send (encryption, checksum, native packages)`)
   .option('--delta-pack <file>', `Also write a delta pack zip (manifest + per-file upload bytes) for delta uploads. Implies --for-upload`)
@@ -523,6 +530,7 @@ app
   .description(`➕ Add a new app to Capgo Cloud with a unique app ID in the format com.test.app.
 
 All options can be guessed from config if not provided.
+When the app ID matches a public App Store or Google Play listing, the store link is saved; interactive terminals ask you to confirm each detected listing first.
 
 Example: npx @capgo/cli@latest app add com.example.app --name "My App" --icon ./icon.png`)
   .action(addApp)
@@ -620,6 +628,7 @@ app
   .description(`⚙️ Update settings for an existing app in Capgo Cloud, such as name, icon, or retention period for bundles.
 
 Retention of 0 means infinite storage.
+If a store link is still missing and --ios-store-url / --android-store-url are not passed, the CLI looks up the listing matching the app ID and saves it (asking for confirmation in interactive terminals).
 
 Example: npx @capgo/cli@latest app set com.example.app --name "Updated App" --retention 30`)
   .action(async (appId: string, options: any) => {
@@ -838,6 +847,72 @@ key
 Example: npx @capgo/cli@latest key delete_old`)
   .action(deleteOldKey)
   .option('--capacitor-config <path>', optionDescriptions.capacitorConfig)
+
+const keyVault = key
+  .command('vault')
+  .description(`🗄️ [Beta] Optional OTA private key vault, end-to-end encrypted.
+
+The private key is encrypted on your machine with a vault secret that never leaves it (AES-256-GCM, PBKDF2-SHA256 600k). Capgo stores only ciphertext and cannot read it.
+
+Any machine with the vault secret (CAPGO_KEY_VAULT_SECRET) and an API key that has app.upload_bundle on the app (needed to download the encrypted key) can sign uploads with --key-vault without the key file on disk: CI, agents, the local MCP server.
+
+Keep the vault secret in a password manager: Capgo cannot recover it.`)
+
+keyVault
+  .command('push [appId]')
+  .summary('Encrypt the OTA private key locally and store it on Capgo')
+  .description(`Encrypt .capgo_key_v2 (or --key) locally and store the ciphertext in the Capgo key vault. Needs app settings permission (app.update_settings).
+
+Example: npx @capgo/cli@latest key vault push --generate-secret
+
+To replace a stored key or rotate the secret, add --replace (with --vault-secret-file for an existing secret).
+
+Without --vault-secret-file or CAPGO_KEY_VAULT_SECRET set by your secret store or CI, the secret is asked in a hidden prompt. Never type it inline on the command line: shells save it in their history.`)
+  .action(pushKeyVaultCommand)
+  .option('--key <key>', `Private key path (default .capgo_key_v2)`)
+  .option('--generate-secret', `Generate a new 256-bit vault secret and print it once (ignores CAPGO_KEY_VAULT_SECRET)`)
+  .option('--vault-secret-file <path>', `File holding the vault secret (default: CAPGO_KEY_VAULT_SECRET, then a hidden prompt)`)
+  .option('--replace', `Replace the key already stored for this app`)
+  .option('-f, --force', `Store even if the key does not match CapacitorUpdater.publicKey`)
+  .option('-a, --apikey <apikey>', optionDescriptions.apikey)
+  .option('--api-host <apiHost>', optionDescriptions.apiHost)
+  .option('--capacitor-config <path>', optionDescriptions.capacitorConfig)
+
+keyVault
+  .command('pull [appId]')
+  .summary('Download and decrypt the OTA private key locally')
+  .description(`Decrypt the key stored in the Capgo key vault on this machine and write it (mode 600). Needs app.upload_bundle. Prefer bundle upload --key-vault, which never writes the key to disk.
+
+Example: npx @capgo/cli@latest key vault pull com.example.app --out .capgo_key_v2`)
+  .action(pullKeyVaultCommand)
+  .option('--out <path>', `Where to write the private key (default .capgo_key_v2)`)
+  .option('--vault-secret-file <path>', `File holding the vault secret (default: CAPGO_KEY_VAULT_SECRET, then a hidden prompt)`)
+  .option('-f, --force', `Overwrite a different existing key file`)
+  .option('-a, --apikey <apikey>', optionDescriptions.apikey)
+  .option('--api-host <apiHost>', optionDescriptions.apiHost)
+  .option('--capacitor-config <path>', optionDescriptions.capacitorConfig)
+
+keyVault
+  .command('status [appId]')
+  .summary('Show whether an OTA private key is stored')
+  .description(`Show the stored key's revision and public key fingerprint, and whether it matches this project.
+
+Example: npx @capgo/cli@latest key vault status com.example.app`)
+  .action(keyVaultStatusCommand)
+  .option('-a, --apikey <apikey>', optionDescriptions.apikey)
+  .option('--api-host <apiHost>', optionDescriptions.apiHost)
+  .option('--capacitor-config <path>', optionDescriptions.capacitorConfig)
+
+keyVault
+  .command('delete [appId]')
+  .summary('Delete the stored OTA private key')
+  .description(`Delete the encrypted key from the Capgo key vault. Keep your own backup first.
+
+Example: npx @capgo/cli@latest key vault delete com.example.app --yes`)
+  .action(deleteKeyVaultCommand)
+  .option('-y, --yes', `Skip the confirmation`)
+  .option('-a, --apikey <apikey>', optionDescriptions.apikey)
+  .option('--api-host <apiHost>', optionDescriptions.apiHost)
 
 const account = program
   .command('account')

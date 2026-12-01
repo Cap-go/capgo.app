@@ -8,7 +8,7 @@ import { isCanonicalAppVersionR2Path } from '../utils/app_version_r2_path.ts'
 import { BRES, middlewareAPISecret, simpleError, triggerValidator } from '../utils/hono.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { deleteVersionManifestBatch } from '../utils/manifest_cleanup.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getDrizzleClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { queryJsonOne } from '../utils/pg_rls.ts'
 import { getPath, s3 } from '../utils/s3.ts'
 import { purgeUpdatesCache } from '../utils/purgeUpdatesCache.ts'
@@ -405,6 +405,13 @@ async function deleteVersionDatabaseState(c: Context, pg: PgClient, record: Data
       })
     }
   }
+
+  // Files snippet copies live in every data center: queue a zone-wide purge of
+  // the app's tag (the drain is nudged below). The SQL function never fails
+  // the business write. It writes, so it runs in a transaction: a bare SELECT
+  // can be answered from Hyperdrive's query cache without running it.
+  if (record.app_id)
+    await withPgTransaction(pg, tx => tx.query('SELECT public.notify_updates_edge_cache_purge($1::text[], $2::text)', [[record.app_id], 'files']))
 
   // Release only manifest database references before ACK; delta objects stay in R2.
   await deleteManifest(c, record, pg)

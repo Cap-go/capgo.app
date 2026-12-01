@@ -2,7 +2,7 @@ import { devices, type Page } from '@playwright/test'
 import process from 'node:process'
 import { APP_ONBOARDING_OTA_V1_STEP_IDS } from '../src/services/appOnboarding'
 import { BUILDER_STEP_IDS } from '../src/services/builderOnboardingChecklist'
-import { consoleQueryFromResponse, consoleQueryJson, consoleQueryMethod, consoleQueryPayload, consoleQueryRows, forwardConsoleQuery, routeConsoleQuery } from './support/consoleQuery'
+import { consoleQueryFromResponse, consoleQueryJson, consoleQueryMethod, consoleQueryPayload, consoleQueryRows, fetchConsoleQuery, forwardConsoleQuery, routeConsoleQuery } from './support/consoleQuery'
 
 
 async function dismissRemindMeLater(page: Page) {
@@ -119,7 +119,7 @@ async function prepareProfileGoalScreenshot(page: Page, completed = false) {
       return route.fulfill(consoleQueryJson(consoleQueryRows(query, [])))
     if (profile)
       return route.fulfill(consoleQueryJson(consoleQueryRows(query, [profile])))
-    const response = await route.fetch()
+    const response = await fetchConsoleQuery(route)
     const json = await response.json() as { data?: unknown }
     const row = Array.isArray(json.data) ? json.data[0] : json.data
     if (!row)
@@ -526,9 +526,39 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
       const introduction = page.locator('[data-test="builder-introduction"]')
       if (process.env.VISUAL_DIFF_PHASE === 'after') {
         await introduction.waitFor({ state: 'visible' })
+        const signing = page.locator('summary').filter({ hasText: 'Build signing credentials' })
+        await signing.getByText('Beta', { exact: true }).waitFor({ state: 'visible' })
+        await signing.click()
+        await page.getByLabel('Distribution certificate (.p12)').waitFor({ state: 'visible' })
         return
       }
       // The base can already include the introduction after the Builder PR merges.
+      await page.getByRole('heading', { name: 'Start a native build', exact: true })
+        .or(introduction).waitFor({ state: 'visible' })
+    },
+  },
+  {
+    slug: 'builds-ota-key-vault',
+    path: '/app/com.demo.app/builds',
+    auth: true,
+    prepare: async (page) => {
+      await routeConsoleQuery(page, 'build_requests', route => route.fulfill(consoleQueryJson([], 0)))
+      await page.route('**/app/com.demo.app/onboarding/builder', route => route.fulfill({ json: { canEnable: true } }))
+      await page.route('**/app/com.demo.app/ota-key-vault*', route => route.fulfill({
+        json: { app_id: 'com.demo.app', configured: true, revision: 42, public_key_sha256: '3f1c9a7e5b2d4c6f8a0e1b3d5f7a9c2e4b6d8f0a1c3e5b7d9f2a4c6e8b0d1f3a', updated_at: '2026-11-28T12:00:00.000Z', envelope_access: true },
+      }))
+      await page.reload()
+      const introduction = page.locator('[data-test="builder-introduction"]')
+      if (process.env.VISUAL_DIFF_PHASE === 'after') {
+        await introduction.waitFor({ state: 'visible' })
+        const vault = page.locator('[data-test="ota-key-vault"]')
+        await vault.locator('summary').getByText('Beta', { exact: true }).waitFor({ state: 'visible' })
+        await vault.locator('summary').click()
+        await vault.getByText('Stored (revision 42)').waitFor({ state: 'visible' })
+        await page.evaluate(() => document.querySelector('[data-test="ota-key-vault"]')?.scrollIntoView({ block: 'start' }))
+        return
+      }
+      // The base has no key vault card: capture the same page.
       await page.getByRole('heading', { name: 'Start a native build', exact: true })
         .or(introduction).waitFor({ state: 'visible' })
     },

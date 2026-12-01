@@ -2,12 +2,14 @@ import type { ExecutionContext } from 'hono'
 import { enforceFileServingPolicy, enforcePreviewServingPolicy, withFileServingHeaders } from '../../supabase/functions/_backend/files/file_serving_policy.ts'
 import { WorkerEntrypoint } from 'cloudflare:workers'
 import { getAttachmentFileIdFromReadPath, hasDeletedFileMarker } from '../../supabase/functions/_backend/files/file_read_cache.ts'
+import { withFilesEdgeFill } from '../../supabase/functions/_backend/files/files_edge_fill.ts'
 import { app as files } from '../../supabase/functions/_backend/files/files.ts'
 import { handlePreviewSubdomain, isPreviewSubdomain, withPreviewHostHeaders } from '../../supabase/functions/_backend/files/preview.ts'
 import { app as download_link } from '../../supabase/functions/_backend/private/download_link.ts'
 import { app as upload_link } from '../../supabase/functions/_backend/private/upload_link.ts'
 import { app as ok } from '../../supabase/functions/_backend/public/ok.ts'
 import { createAllCatch, createHono, quickError } from '../../supabase/functions/_backend/utils/hono.ts'
+import { servingRegionReaderEpoch } from '../../supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js'
 import { version } from '../../supabase/functions/_backend/utils/version.ts'
 import { buildWorkersCacheKey } from './cache_key.ts'
 
@@ -90,10 +92,11 @@ ingress.all('*', async (c) => {
 
   const cacheKey = buildWorkersCacheKey(request)
   const cachedFiles = ctx.exports?.CachedFiles
-  if (cacheKey && cachedFiles)
-    return withFileServingHeaders(withPreviewHostHeaders(request, await cachedFiles.fetch(request, { cf: { cacheKey } })))
-
-  return withFileServingHeaders(withPreviewHostHeaders(request, await app.fetch(request, env, ctx)))
+  const response = cacheKey && cachedFiles
+    ? await cachedFiles.fetch(request, { cf: { cacheKey } })
+    : await app.fetch(request, env, ctx)
+  // Preview hosts never read attachments (rejected above), so fileId is null there.
+  return withFilesEdgeFill(request, withFileServingHeaders(withPreviewHostHeaders(request, response)), previewHost ? null : fileId, servingRegionReaderEpoch != null)
 })
 createAllCatch(ingress, functionName)
 

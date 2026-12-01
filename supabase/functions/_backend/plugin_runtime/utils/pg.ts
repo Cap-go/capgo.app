@@ -1762,6 +1762,35 @@ export async function getAppVersionsByAppIdPg(
   }
 }
 
+/**
+ * Devices of the app with a forced override, when there are at most `limit`
+ * (snippet edge answers send them to the worker). null when there are more,
+ * when the KV document cannot list them, or on a read error: the caller then
+ * teaches the snippet nothing.
+ */
+export async function getOverriddenDeviceIdsPg(
+  c: Context,
+  appId: string,
+  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  limit: number,
+): Promise<string[] | null> {
+  try {
+    const state = pluginStateQueriesFor(drizzleClient, appId)
+    if (state)
+      return await state.overriddenDeviceIds(limit)
+    const rows = await drizzleClient
+      .select({ device_id: schema.channel_devices.device_id })
+      .from(schema.channel_devices)
+      .where(eq(schema.channel_devices.app_id, appId))
+      .limit(limit + 1)
+    return rows.length > limit ? null : rows.map(row => row.device_id)
+  }
+  catch (e: unknown) {
+    logPgError(c, 'getOverriddenDeviceIdsPg', e)
+    return null
+  }
+}
+
 export async function getChannelDeviceOverridePg(
   c: Context,
   appId: string,

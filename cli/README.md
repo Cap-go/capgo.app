@@ -176,6 +176,11 @@ Capgo continues to load the root config while writing only the selected source. 
   - [Save](#key-save)
   - [Create](#key-create)
   - [Delete_old](#key-delete_old)
+  - [Vault](#key-vault)
+    - [Push](#key-vault-push)
+    - [Pull](#key-vault-pull)
+    - [Status](#key-vault-status)
+    - [Delete](#key-vault-delete)
 - 👤 [Account](#account)
   - [Whoami](#account-whoami)
   - [Get](#account-get)
@@ -482,6 +487,8 @@ npx @capgo/cli@latest bundle upload com.example.app --path ./dist --channel prod
 | **--no-s3-ssl** | <code>boolean</code> | Disable SSL for S3 upload |
 | **--key-v2** | <code>string</code> | Custom path for private signing key (v2 system) |
 | **--key-data-v2** | <code>string</code> | Private signing key (v2 system) |
+| **--key-vault** | <code>boolean</code> | [Beta] Sign with the OTA private key stored in the Capgo key vault, decrypted in memory with CAPGO_KEY_VAULT_SECRET or --vault-secret-file (the API key needs app.upload_bundle) |
+| **--vault-secret-file** | <code>string</code> | File holding the OTA key vault secret (default: CAPGO_KEY_VAULT_SECRET) |
 | **--bundle-url** | <code>boolean</code> | Prints bundle URL into stdout |
 | **--no-key** | <code>boolean</code> | Ignore signing key and send clear update |
 | **--no-code-check** | <code>boolean</code> | Ignore checking if notifyAppReady() is called in source code and index present in root folder |
@@ -734,6 +741,10 @@ npx @capgo/cli@latest bundle zip com.example.app --path ./dist
 | **--ignore-notify-app-ready** | <code>boolean</code> | Skip notifyAppReady() check (not recommended — updates may roll back) |
 | **--key-v2** | <code>string</code> | Use encryption v2. With --for-upload: custom path for private signing key (v2 system), defaults to .capgo_key_v2 |
 | **--key-data-v2** | <code>string</code> | Private signing key (v2 system), used with --for-upload |
+| **--key-vault** | <code>boolean</code> | [Beta] With --for-upload: sign with the OTA private key stored in the Capgo key vault (needs an API key with app.upload_bundle and CAPGO_KEY_VAULT_SECRET or --vault-secret-file) |
+| **--vault-secret-file** | <code>string</code> | File holding the OTA key vault secret (default: CAPGO_KEY_VAULT_SECRET) |
+| **-a** | <code>string</code> | API key to link to your account |
+| **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
 | **--no-key** | <code>boolean</code> | Ignore signing key and produce a clear bundle (with --for-upload) |
 | **--for-upload** | <code>boolean</code> | Produce the exact artifact and metadata 'bundle upload' would send (encryption, checksum, native packages) |
 | **--delta-pack** | <code>string</code> | Also write a delta pack zip (manifest + per-file upload bytes) for delta uploads. Implies --for-upload |
@@ -759,6 +770,7 @@ npx @capgo/cli@latest app add
 
 ➕ Add a new app to Capgo Cloud with a unique app ID in the format com.test.app.
 All options can be guessed from config if not provided.
+When the app ID matches a public App Store or Google Play listing, the store link is saved; interactive terminals ask you to confirm each detected listing first.
 
 **Example:**
 
@@ -934,6 +946,7 @@ npx @capgo/cli@latest app set
 
 ⚙️ Update settings for an existing app in Capgo Cloud, such as name, icon, or retention period for bundles.
 Retention of 0 means infinite storage.
+If a store link is still missing and --ios-store-url / --android-store-url are not passed, the CLI looks up the listing matching the app ID and saves it (asking for confirmation in interactive terminals).
 
 **Example:**
 
@@ -1260,6 +1273,111 @@ npx @capgo/cli@latest key delete_old
 | Param          | Type          | Description          |
 | -------------- | ------------- | -------------------- |
 | **--capacitor-config** | <code>string</code> | Capacitor config source to update (useful with dynamic monorepo configs) |
+
+### <a id="key-vault"></a> 🔹 **Vault**
+
+🗄️ [Beta] Optional OTA private key vault, end-to-end encrypted.
+The private key is encrypted on your machine with a vault secret that never leaves it (AES-256-GCM, PBKDF2-SHA256 600k). Capgo stores only ciphertext and cannot read it.
+Any machine with the vault secret (CAPGO_KEY_VAULT_SECRET) and an API key that has app.upload_bundle on the app (needed to download the encrypted key) can sign uploads with --key-vault without the key file on disk: CI, agents, the local MCP server.
+Keep the vault secret in a password manager: Capgo cannot recover it.
+
+#### <a id="key-vault-push"></a> 🔹 **Push**
+
+```bash
+npx @capgo/cli@latest key vault push
+```
+
+Encrypt .capgo_key_v2 (or --key) locally and store the ciphertext in the Capgo key vault. Needs app settings permission (app.update_settings).
+To replace a stored key or rotate the secret, add --replace (with --vault-secret-file for an existing secret).
+Without --vault-secret-file or CAPGO_KEY_VAULT_SECRET set by your secret store or CI, the secret is asked in a hidden prompt. Never type it inline on the command line: shells save it in their history.
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest key vault push --generate-secret
+```
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
+| **--key** | <code>string</code> | Private key path (default .capgo_key_v2) |
+| **--generate-secret** | <code>boolean</code> | Generate a new 256-bit vault secret and print it once (ignores CAPGO_KEY_VAULT_SECRET) |
+| **--vault-secret-file** | <code>string</code> | File holding the vault secret (default: CAPGO_KEY_VAULT_SECRET, then a hidden prompt) |
+| **--replace** | <code>boolean</code> | Replace the key already stored for this app |
+| **-f** | <code>boolean</code> | Store even if the key does not match CapacitorUpdater.publicKey |
+| **-a** | <code>string</code> | API key to link to your account |
+| **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
+| **--capacitor-config** | <code>string</code> | Capacitor config source to update (useful with dynamic monorepo configs) |
+
+#### <a id="key-vault-pull"></a> 🔹 **Pull**
+
+```bash
+npx @capgo/cli@latest key vault pull
+```
+
+Decrypt the key stored in the Capgo key vault on this machine and write it (mode 600). Needs app.upload_bundle. Prefer bundle upload --key-vault, which never writes the key to disk.
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest key vault pull com.example.app --out .capgo_key_v2
+```
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
+| **--out** | <code>string</code> | Where to write the private key (default .capgo_key_v2) |
+| **--vault-secret-file** | <code>string</code> | File holding the vault secret (default: CAPGO_KEY_VAULT_SECRET, then a hidden prompt) |
+| **-f** | <code>boolean</code> | Overwrite a different existing key file |
+| **-a** | <code>string</code> | API key to link to your account |
+| **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
+| **--capacitor-config** | <code>string</code> | Capacitor config source to update (useful with dynamic monorepo configs) |
+
+#### <a id="key-vault-status"></a> 🔹 **Status**
+
+```bash
+npx @capgo/cli@latest key vault status
+```
+
+Show the stored key's revision and public key fingerprint, and whether it matches this project.
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest key vault status com.example.app
+```
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
+| **-a** | <code>string</code> | API key to link to your account |
+| **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
+| **--capacitor-config** | <code>string</code> | Capacitor config source to update (useful with dynamic monorepo configs) |
+
+#### <a id="key-vault-delete"></a> 🗑️ **Delete**
+
+```bash
+npx @capgo/cli@latest key vault delete
+```
+
+Delete the encrypted key from the Capgo key vault. Keep your own backup first.
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest key vault delete com.example.app --yes
+```
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
+| **-y** | <code>boolean</code> | Skip the confirmation |
+| **-a** | <code>string</code> | API key to link to your account |
+| **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
 
 
 ## <a id="account"></a> 👤 **Account**

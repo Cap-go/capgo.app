@@ -403,6 +403,30 @@ describe('updates cache purge trigger', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
+  it('stops calling a zone that answered 429 for the rest of the batch', async () => {
+    vi.stubEnv('CF_CACHE_PURGE_TOKEN', 'token')
+    vi.stubEnv('CF_CACHE_PURGE_ZONE_IDS', 'zone-a, zone-b')
+    const fetchMock = vi.fn(async (url: string) => url.includes('/zone-a/')
+      ? new Response('{}', { status: 429, headers: { 'Retry-After': '9' } })
+      : new Response(JSON.stringify({ success: true }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const tags = Array.from({ length: 250 }, (_, i) => `capgo-updates-app${i}`)
+
+    // zone-a: one call, then its 2 other chunks count as failed; zone-b: 3 calls.
+    await expect(purgeUpdatesCacheTags(makeContext(), tags)).resolves.toEqual({ configured: true, calls: 4, failed: 3, retryAfterSeconds: 9 })
+    expect(fetchMock.mock.calls.filter(call => String(call[0]).includes('/zone-a/'))).toHaveLength(1)
+  })
+
+  it('waits 30s after a 429 without Retry-After, 5s after other failures', async () => {
+    vi.stubEnv('CF_CACHE_PURGE_TOKEN', 'token')
+    vi.stubEnv('CF_CACHE_PURGE_ZONE_IDS', 'zone-a')
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 429 })))
+    await expect(purgeUpdatesCacheTags(makeContext(), ['capgo-updates-a'])).resolves.toMatchObject({ failed: 1, retryAfterSeconds: 30 })
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 500 })))
+    await expect(purgeUpdatesCacheTags(makeContext(), ['capgo-updates-a'])).resolves.toMatchObject({ failed: 1, retryAfterSeconds: 5 })
+  })
+
   it('treats a token with no discoverable plugin zone as a failure to retry', async () => {
     vi.stubEnv('CF_CACHE_PURGE_TOKEN', 'token')
     vi.stubEnv('CF_CACHE_PURGE_ZONE_IDS', '')
@@ -470,6 +494,22 @@ describe('updates cache purge drain', () => {
     const { rpc, calls } = rpcFrom([{ status: 'ok', lease_token: 'lease-1', apps: [{ app_id: 'com.a', initial: true }], has_more: false }])
 
     await expect(drainUpdatesCachePurge(makeContext(), rpc)).resolves.toEqual({ purgedApps: 0, purgedAppIds: [] })
+    expect(calls.find(call => call.fn === 'ack_updates_cache_purge')?.args).toEqual({ p_lease_token: 'lease-1', p_success: false, p_retry_after_seconds: 12 })
+  })
+
+  it('stops draining after a failed batch instead of claiming the next one', async () => {
+    vi.stubEnv('CF_CACHE_PURGE_TOKEN', 'token')
+    vi.stubEnv('CF_CACHE_PURGE_ZONE_IDS', 'zone-a')
+    const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 429, headers: { 'Retry-After': '12' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    const { rpc, calls } = rpcFrom([
+      { status: 'ok', lease_token: 'lease-1', apps: [{ app_id: 'com.a', initial: true }], has_more: true },
+      { status: 'ok', lease_token: 'lease-2', apps: [{ app_id: 'com.b', initial: true }], has_more: false },
+    ])
+
+    await expect(drainUpdatesCachePurge(makeContext(), rpc)).resolves.toEqual({ purgedApps: 0, purgedAppIds: [] })
+    expect(calls.filter(call => call.fn === 'claim_updates_cache_purge')).toHaveLength(1)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(calls.find(call => call.fn === 'ack_updates_cache_purge')?.args).toEqual({ p_lease_token: 'lease-1', p_success: false, p_retry_after_seconds: 12 })
   })
 

@@ -55,8 +55,9 @@ export async function deploySnippets({ token, snippets, apply = false, fetcher =
     if (list.some(rule => typeof rule.snippet_name !== 'string' || typeof rule.expression !== 'string'
       || typeof rule.enabled !== 'boolean' || (rule.description != null && typeof rule.description !== 'string')))
       throw new Error('Invalid snippet rules response')
-    for (const { name } of snippets) {
-      if (!list.some(rule => rule.snippet_name === name))
+    // A catalog rule is created (disabled) for a new snippet; others must be provisioned.
+    for (const { name, rule } of snippets) {
+      if (!rule && !list.some(entry => entry.snippet_name === name))
         throw new Error(`Missing routing rule for ${name}; provision its rule before enabling CI deployment`)
     }
     // Customer hostname alternatives stay on the live rule and are never logged.
@@ -76,7 +77,11 @@ export async function deploySnippets({ token, snippets, apply = false, fetcher =
     if (data.result.length < 25 || page >= (data.result_info?.total_pages ?? Infinity))
       break
   }
-  if (JSON.stringify([...liveNames].sort()) !== JSON.stringify(snippets.map(snippet => snippet.name).sort()))
+  // Only a catalog snippet with its own rule may be new: it is uploaded, then
+  // routed by a disabled rule, so enabling it stays an explicit decision.
+  const newNames = new Set(snippets.filter(snippet => !liveNames.includes(snippet.name)).map(snippet => snippet.name))
+  if (liveNames.some(name => !snippets.some(snippet => snippet.name === name))
+    || snippets.some(snippet => newNames.has(snippet.name) && !snippet.rule))
     throw new Error('Live snippet inventory differs from the catalog; reconcile it before deploying (no writes made)')
   const beforeRules = await rules()
   const desiredRules = beforeRules.map(rule => ({ ...rule }))
@@ -97,6 +102,13 @@ export async function deploySnippets({ token, snippets, apply = false, fetcher =
     if (!rule)
       continue
     const live = desiredRules.filter(entry => entry.snippet_name === name)
+    // Also after an earlier attempt uploaded the snippet but failed before its rule write.
+    if (live.length === 0) {
+      desiredRules.push({ snippet_name: name, expression: rule.expression, enabled: false, description: rule.name })
+      catalogRulesChanged = true
+      log(`${name}: disabled rule ${apply ? 'will be created' : 'would be created'} from the catalog`)
+      continue
+    }
     if (live.length !== 1)
       throw new Error(`Expected one routing rule for ${name} before setting it from the catalog`)
     if (live[0].description === rule.name && live[0].expression === rule.expression) {
@@ -109,7 +121,7 @@ export async function deploySnippets({ token, snippets, apply = false, fetcher =
     log(`${name}: rule ${apply ? 'will be set' : 'would be set'} from the catalog`)
   }
   // Read all modules before the first write, so inventory or format failures cannot partially deploy.
-  const current = await Promise.all(snippets.map(snippet => content(snippet.name)))
+  const current = await Promise.all(snippets.map(snippet => newNames.has(snippet.name) ? null : content(snippet.name)))
   for (const [index, { name, code }] of snippets.entries()) {
     if (current[index] === code) {
       log(`${name}: unchanged`)
