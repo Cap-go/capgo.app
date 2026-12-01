@@ -1,6 +1,7 @@
 import { app as canceled_org_retention_alerts } from '../_backend/triggers/canceled_org_retention_alerts.ts'
 import { app as credit_usage_alerts } from '../_backend/triggers/credit_usage_alerts.ts'
 import { app as credit_usage_posthog } from '../_backend/triggers/credit_usage_posthog.ts'
+import { app as cron_bandwidth_zone } from '../_backend/triggers/cron_bandwidth_zone.ts'
 import { app as cron_clean_orphan_images } from '../_backend/triggers/cron_clean_orphan_images.ts'
 import { app as cron_delta_storage_gc } from '../_backend/triggers/cron_delta_storage_gc.ts'
 import { app as cron_clear_versions } from '../_backend/triggers/cron_clear_versions.ts'
@@ -70,6 +71,7 @@ appGlobal.route('/cron_stat_org', cron_stat_org)
 appGlobal.route('/cron_sync_sub', cron_sync_sub)
 appGlobal.route('/cron_clear_versions', cron_clear_versions)
 appGlobal.route('/cron_clean_orphan_images', cron_clean_orphan_images)
+appGlobal.route('/cron_bandwidth_zone', cron_bandwidth_zone)
 appGlobal.route('/cron_delta_storage_gc', cron_delta_storage_gc)
 appGlobal.route('/cron_reconcile_build_status', cron_reconcile_build_status)
 appGlobal.route('/cron_rollout_auto_pause', cron_rollout_auto_pause)
