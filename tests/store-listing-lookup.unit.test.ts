@@ -60,7 +60,7 @@ describe('store listing lookup', () => {
       android: { url: 'https://play.google.com/store/apps/details?id=com.example.app', name: 'Example', icon_url: 'https://play-lh.googleusercontent.com/icon' },
     })
     // A US hit does not query the fallback storefronts.
-    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('itunes.apple.com'))).toHaveLength(1)
+    expect(fetchMock.mock.calls.filter(([url]) => new URL(String(url)).hostname === 'itunes.apple.com')).toHaveLength(1)
     expect(fetchMock).toHaveBeenCalledWith('https://itunes.apple.com/lookup?bundleId=com.example.app', expect.anything())
   })
 
