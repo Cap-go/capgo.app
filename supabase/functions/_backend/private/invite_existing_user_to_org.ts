@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { BRES, createHono, parseBody, quickError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlog } from '../utils/logging.ts'
-import { closeClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { canCallerAssignOrgRole, checkPermission } from '../utils/rbac.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
 import { version } from '../utils/version.ts'
@@ -178,10 +178,12 @@ app.post('/', middlewareAuth, async (c) => {
       })
     }
 
-    const { rows } = await pgPool.query<{ status: string }>(
+    // In a transaction: a cached answer would report QUEUED (or COOLDOWN)
+    // without running the function, so no email would be queued.
+    const { rows } = await withPgTransaction(pgPool, tx => tx.query<{ status: string }>(
       'SELECT public.queue_org_invitation_email($1, $2::bigint, $3::uuid) AS status',
       ['existing', membership.id, inviterId],
-    )
+    ))
     if (rows[0]?.status === 'COOLDOWN') {
       return quickError(409, 'user_already_invited', 'User already invited recently. Please wait before resending.', {
         reason: 'invite_recently_sent',

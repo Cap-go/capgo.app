@@ -167,6 +167,8 @@ const replayDrizzle = {
     const { sql: text, params } = new PgDialect().sqlToQuery(query)
     return { rows: (await replayOnAdminMock(text, params)).map(row => ({ row })) }
   },
+  // Writing RPCs run in a transaction (never cached by Hyperdrive).
+  transaction: async (run: (tx: unknown) => Promise<unknown>): Promise<unknown> => run(replayDrizzle),
 }
 
 const ZERO_USAGE = {

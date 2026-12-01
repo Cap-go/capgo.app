@@ -18,6 +18,7 @@ vi.mock('../supabase/functions/_backend/utils/s3.ts', () => ({
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => ({ query: pgQuery })),
   closeClient: vi.fn(),
+  withPgTransaction: vi.fn(async (pg: unknown, run: (client: unknown) => unknown) => run(pg)),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/hono.ts', async () => {

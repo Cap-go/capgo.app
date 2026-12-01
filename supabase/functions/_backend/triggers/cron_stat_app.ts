@@ -5,7 +5,7 @@ import { Hono } from 'hono/tiny'
 import { middlewareAPISecret, parseBody, simpleError, useCors } from '../utils/hono.ts'
 import { bandwidthLookbackRange, lookbackRows, upsertDailyBandwidth } from '../utils/daily_bandwidth.ts'
 import { cloudlog } from '../utils/logging.ts'
-import { closeClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { isTransientDatabaseError } from '../utils/pg_errors.ts'
 import { queryJson } from '../utils/pg_rls.ts'
 import { getRetryablePostgrestStatus, isRetryablePostgrestError, isRetryablePostgrestResult, isRetryablePostgrestStatus, retryWithBackoff } from '../utils/retry.ts'
@@ -474,8 +474,10 @@ async function replaceCycleStorageHourly(
   const writtenAt = options.writtenAt ?? new Date().toISOString()
   // replace_app_storage_hourly replaces only this org's rows of this cycle and ownership segment, in
   // one statement, and never a row written by a refresh that started after writtenAt.
+  // In a transaction: Hyperdrive can answer a bare SELECT of a writing function
+  // from its query cache without running it.
   await runSupabaseResultWithRetry(c, 'replace_daily_storage_hourly', async () => {
-    await pg.query(
+    await withPgTransaction(pg, tx => tx.query(
       `SELECT public.replace_app_storage_hourly(
          p_app_id => $1::varchar,
          p_owner_org => $2::uuid,
@@ -505,7 +507,7 @@ async function replaceCycleStorageHourly(
         new Date(Math.min(parseTimestampMs(options.cycleEnd), options.currentHour ? parseTimestampMs(options.currentHour) : parseTimestampMs(writtenAt))).toISOString(),
         options.transferCount ?? null,
       ],
-    )
+    ))
     return { data: null, error: null }
   })
 
@@ -813,10 +815,11 @@ async function syncAppStatsRefresh(
   appId: string,
 ): Promise<string> {
   const { data } = await runSupabaseResultWithRetry<string | null>(c, 'sync_app_stats_refresh', async () => {
-    const result = await pg.query<{ refreshed_at: string | null }>(
+    // In a transaction: a cached answer would skip the write and return an old timestamp.
+    const result = await withPgTransaction(pg, tx => tx.query<{ refreshed_at: string | null }>(
       'SELECT pg_catalog.to_json(public.mark_app_stats_refreshed(p_app_id => $1)) AS refreshed_at',
       [appId],
-    )
+    ))
     return { data: result.rows[0]?.refreshed_at ?? null, error: null }
   })
 
