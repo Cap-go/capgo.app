@@ -5,6 +5,7 @@ import AdmZip from 'adm-zip'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { parseCiCdSetupState } from '../src/utils/cicdSetupState.ts'
 import { BASE_URL, getBaseData, getSupabaseClient, headers, postUpdate, resetAndSeedAppData, resetAppData } from './test-utils.ts'
+import { localS3Get } from './local-s3.ts'
 
 const id = randomUUID()
 const APPNAME = `com.upload.session.${id}`
@@ -52,9 +53,9 @@ function sha256(bytes: Uint8Array) {
 /** Hash of the live bundle object, read straight from storage. */
 async function liveBundleHash(name: string) {
   const row = await versionRow(name)
-  const { data, error } = await getSupabaseClient().storage.from('capgo').download(`orgs/${row!.owner_org}/apps/${APPNAME}/${name}.zip`)
-  expect(error).toBeNull()
-  return sha256(new Uint8Array(await data!.arrayBuffer()))
+  const response = await localS3Get(`orgs/${row!.owner_org}/apps/${APPNAME}/${name}.zip`)
+  expect(response.status).toBe(200)
+  return sha256(new Uint8Array(await response.arrayBuffer()))
 }
 
 beforeAll(async () => {
@@ -252,12 +253,11 @@ describe('bundle upload sessions', () => {
     expect(json.version).toBe('9.0.0')
     const served = json.manifest?.find(entry => entry.file_name === 'app.js.br')
     expect(served?.download_url).toContain('/delta/')
-    // Locally the plugin worker reads its own R2 emulation, not the S3 gateway the API writes
-    // to (in production both are the same bucket), so check the stored bytes in storage directly.
+    // The stored bytes, read from the bucket the files worker serves.
     const storedPath = decodeURIComponent(new URL(served!.download_url).pathname.split('/files/read/attachments/')[1])
-    const { data: stored, error } = await getSupabaseClient().storage.from('capgo').download(storedPath)
-    expect(error).toBeNull()
-    expect(brotliDecompressSync(Buffer.from(await stored!.arrayBuffer())).toString()).toBe(big)
+    const stored = await localS3Get(storedPath)
+    expect(stored.status).toBe(200)
+    expect(brotliDecompressSync(Buffer.from(await stored.arrayBuffer())).toString()).toBe(big)
   })
 
   it('publishes a delta pack and rejects tampered blobs', async () => {

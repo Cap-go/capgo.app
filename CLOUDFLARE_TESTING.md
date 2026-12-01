@@ -26,6 +26,10 @@ The application has three Cloudflare Workers:
 3. **Files Worker** (port 8789): Handles file operations
    - File upload and download
 
+4. **Local S3 front** (port 8790, local only): S3 API over the files worker's
+   R2 bucket (`scripts/local-s3-r2.ts`). The workers' `S3_*` settings point at
+   it, so presigned uploads and downloads use the same bucket, like R2 in prod.
+
 ## Prerequisites
 
 1. Supabase must be running: `supabase start`

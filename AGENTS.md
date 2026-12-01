@@ -130,7 +130,11 @@ both).
 - `bun test:cloudflare:plugin` - Plugin suites, serially
 - `bun test:cloudflare:updates` - Run update tests against Cloudflare Workers
 - `./scripts/start-cloudflare-workers.sh` (`bun run backend:workers`) - Start
-  the local API (8787), plugin (8788) and files (8789) workers. It also runs
+  the local API (8787), plugin (8788) and files (8789) workers, plus an
+  S3-compatible front (8790, `scripts/local-s3-r2.ts`) for the files worker's
+  R2 bucket: the workers' `S3_*` settings point at it, so presigned uploads,
+  size lookups and the `ATTACHMENT_BUCKET` binding share one bucket like prod.
+  Tests read stored objects through `tests/local-s3.ts`. It also runs
   `scripts/local-queue-dispatcher.ts` (skip it with
   `LOCAL_QUEUE_DISPATCHER=false`), which starts the local `QueueDispatcher`:
   without it nothing drains the queue wakeup outbox. Old Supabase-style paths
