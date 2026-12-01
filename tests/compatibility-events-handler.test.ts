@@ -122,13 +122,22 @@ async function routeQuery(sql: string, params: any[], ctx: { appVersionsById: ty
         Object.assign(target, { resolved_at: resolvedAt, resolved_by: null, resolution_kind: 'auto_compatible', resolution_note: note })
       return []
     }
+    // open transitions into the current bundle (dedup), read without a limit
+    if (sql.startsWith('SELECT DISTINCT platform, previous_version_id')) {
+      return ctx.events
+        .filter(e => e.app_id === params[0] && e.channel_id === params[1] && e.current_version_id === params[2] && e.resolved_at == null)
+        .map(e => ({ platform: e.platform, previous_version_id: e.previous_version_id }))
+    }
     // select unresolved for app (and channel, for revert detection, which also
-    // reads strategy-gated rows)
+    // reads strategy-gated rows): newest first, bounded like the real queries
     const channelId = sql.includes('channel_id = $2') ? params[1] : undefined
     const withGated = sql.includes(`OR resolution_kind = 'strategy_gated'`)
+    const limit = channelId === undefined ? params[1] : params[2]
     return ctx.events.filter(e => e.app_id === params[0]
       && (e.resolved_at == null || (withGated && e.resolution_kind === 'strategy_gated'))
       && (channelId === undefined || e.channel_id === channelId))
+      .sort((a, b) => b.id - a.id)
+      .slice(0, limit)
   }
 
   return []
@@ -458,6 +467,41 @@ describe('on_channel_update compatibility events (integration)', () => {
       // Back to 6.0.0: 7.x store builds are refused by the guard, 6.x builds are home again.
       await post(updatePayload(channelRecord({ version: 600, ...guarded, updated_at: 't2' }), channelRecord({ version: 700, ...guarded })))
       expect(open()).toHaveLength(0)
+      // Suppressed, not stored as a resolved mirror event.
+      expect(eventStore).toHaveLength(1)
+    })
+
+    it('does not raise an open transition twice when newer gated rows fill the revert history', async () => {
+      await post(updatePayload(channelRecord({ version: 700, disable_auto_update: 'major' }), channelRecord({ version: 600, disable_auto_update: 'major' })))
+      await post(updatePayload(channelRecord({ version: 700, disable_auto_update: 'none', updated_at: 't2' }), channelRecord({ version: 700, disable_auto_update: 'major' })))
+      expect(open()).toHaveLength(1)
+      // 210 newer gated rows on the channel push the open row out of the bounded history.
+      for (let n = 0; n < 210; n++)
+        eventStore.push({ id: eventStore.length + 1, org_id: 'org-1', app_id: 'com.test.app', source: 'default_channel_version_changed', platform: 'ios', channel_id: 101, channel_name: 'production', current_version_id: 9000 + n, current_version_name: `9.0.${n}`, previous_version_id: 8000 + n, previous_version_name: `8.0.${n}`, offenders: [], change_occurred_at: `g${n}`, resolved_at: 'now', resolved_by: null, resolution_kind: 'strategy_gated', resolution_note: 'x' })
+      await post(updatePayload(channelRecord({ version: 700, disable_auto_update: 'major', updated_at: 't3' }), channelRecord({ version: 700, disable_auto_update: 'none' })))
+      await post(updatePayload(channelRecord({ version: 700, disable_auto_update: 'none', updated_at: 't4' }), channelRecord({ version: 700, disable_auto_update: 'major' })))
+      expect(open()).toHaveLength(1)
+    })
+
+    it('auto-resolves an exposed event from the snapshot once its baseline bundle is purged', async () => {
+      await post(updatePayload(channelRecord({ version: 700, disable_auto_update: 'major' }), channelRecord({ version: 600, disable_auto_update: 'major' })))
+      await post(updatePayload(channelRecord({ version: 700, disable_auto_update: 'none', updated_at: 't2' }), channelRecord({ version: 700, disable_auto_update: 'major' })))
+      expect(open()).toHaveLength(1)
+      const exposed = open()[0]
+      const purged = appVersions[600]
+      delete appVersions[600]
+      appVersions[650] = { id: 650, name: '6.0.1', native_packages: PKG_V6 }
+      try {
+        // 6.0.1 ships 6.0.0's natives again: the 7.0.0 vs 6.0.0 event clears from the snapshot.
+        await post(updatePayload(channelRecord({ version: 650, updated_at: 't3' }), channelRecord({ version: 700 })))
+        expect(exposed.resolution_kind).toBe('auto_compatible')
+        // (6.0.1 vs 7.0.0 is a new, separate incompatibility.)
+        expect(open().map(e => `${e.current_version_id}<-${e.previous_version_id}`)).toEqual(['650<-700'])
+      }
+      finally {
+        appVersions[600] = purged
+        delete appVersions[650]
+      }
     })
 
     it('does not recheck store builds that already received the previous bundle', async () => {

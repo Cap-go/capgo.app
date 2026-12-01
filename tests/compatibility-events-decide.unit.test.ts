@@ -106,8 +106,9 @@ describe('decideCompatibilityEvents', () => {
     expect(events).toHaveLength(0)
   })
 
-  it('raises nothing when a version_number bundle has no minimum update version', () => {
-    // /updates refuses every device on a misconfigured channel: nothing can break.
+  it('fails closed when a version_number bundle has no minimum update version', () => {
+    // Same verdict as the email and the channel change dialog: without a usable
+    // minimum the strategy cannot prove the change is gated, so it is raised.
     const events = decideCompatibilityEvents({
       changeOccurredAt: CHANGE_AT,
       newChannel: newChannel({ disable_auto_update: 'version_number' }),
@@ -119,7 +120,7 @@ describe('decideCompatibilityEvents', () => {
       }],
     })
 
-    expect(raisedCompatibilityEvents(events)).toHaveLength(0)
+    expect(raisedCompatibilityEvents(events)).toHaveLength(1)
   })
 
   describe('channel update strategy', () => {

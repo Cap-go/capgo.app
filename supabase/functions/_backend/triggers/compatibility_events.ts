@@ -99,19 +99,16 @@ export interface CompatibilityEventInsert {
 /**
  * Does the channel's update strategy keep the new bundle away from devices whose
  * store build still matches the previous bundle? Same rule as the Bento email
- * (`bundle_incompatible_expected`), so the Compatibility page only raises a
- * problem when the strategy lets the bundle reach those devices.
- *
- * A `version_number` channel whose bundle has no `min_update_version` is
- * misconfigured: `/updates` refuses every device, so nothing can break either.
+ * (`bundle_incompatible_expected`) and the channel change dialog, so the
+ * Compatibility page only raises a problem when the strategy lets the bundle
+ * reach those devices. Fails closed like that rule: a `version_number` bundle
+ * without a usable `min_update_version` is not gated.
  */
-function isGatedByChannelStrategy(
+export function isGatedByChannelStrategy(
   channel: Pick<ChannelRow, 'disable_auto_update'>,
   currentBundle: CompatibilityBundle,
   previousBundle: CompatibilityBundle,
 ): boolean {
-  if (channel.disable_auto_update === 'version_number' && !currentBundle.minUpdateVersion)
-    return true
   return isBreakingChangeGatedByChannelStrategy({
     strategy: channel.disable_auto_update,
     versionOldName: previousBundle.name,

@@ -253,67 +253,63 @@ async function loadGatedBaselines(
   record: ChannelRow,
   platforms: readonly CompatibilityPlatform[],
 ): Promise<GatedBaseline[]> {
+  type GatedBaselineRow = { platform: CompatibilityPlatform, last_id: number, previous_version_id: number, bundle_name: string | null, snapshot_name: string, bundle_native_packages: unknown, snapshot_native_packages: unknown, min_update_version: string | null }
   const baselines: GatedBaseline[] = []
   // Keyset pages over (platform, baseline) pairs, newest first: every gated
   // baseline is checked, without one unbounded read.
   let cursor: number | null = null
-  try {
-    for (let page = 0; page < GATED_BASELINE_MAX_PAGES; page++) {
-      // The newest gated row of each pair carries a snapshot of the baseline
-      // (name, native packages): a purged bundle is still checked, from it.
-      // LEFT JOIN keeps every pair in the page, so a short page is the last.
-      const rows: { platform: CompatibilityPlatform, last_id: number, previous_version_id: number, bundle_name: string | null, snapshot_name: string, bundle_native_packages: unknown, snapshot_native_packages: unknown, min_update_version: string | null }[] = await queryJson(
-        pg,
-        `SELECT gated.platform, gated.last_id, gated.previous_version_id,
-          av.name AS bundle_name, ce.previous_version_name AS snapshot_name,
-          av.native_packages AS bundle_native_packages, ce.previous_native_packages AS snapshot_native_packages,
-          av.min_update_version
-        FROM (
-          SELECT platform, previous_version_id, max(id) AS last_id
-          FROM public.compatibility_events
-          WHERE app_id = $1 AND resolution_kind = 'strategy_gated' AND previous_version_id IS NOT NULL
-            AND platform = ANY($2::text[])
-          GROUP BY platform, previous_version_id
-          HAVING $3::bigint IS NULL OR max(id) < $3::bigint
-          ORDER BY max(id) DESC
-          LIMIT $4
-        ) gated
-        JOIN public.compatibility_events ce ON ce.id = gated.last_id
-        LEFT JOIN public.app_versions av ON av.id = gated.previous_version_id
-        ORDER BY gated.last_id DESC`,
-        [record.app_id, platforms, cursor, GATED_BASELINE_PAGE_SIZE],
-      )
-      for (const row of rows) {
-        const nativePackages = sanitizeNativePackages(row.bundle_native_packages) ?? sanitizeNativePackages(row.snapshot_native_packages)
-        if (!nativePackages)
-          continue
-        baselines.push({
-          platform: row.platform,
-          bundle: {
-            id: row.previous_version_id,
-            name: row.bundle_name ?? row.snapshot_name,
-            nativePackages,
-            minUpdateVersion: row.min_update_version,
-          },
-        })
-      }
-      if (rows.length < GATED_BASELINE_PAGE_SIZE)
-        return baselines
-      cursor = rows[rows.length - 1].last_id
+  for (let page = 0; page < GATED_BASELINE_MAX_PAGES; page++) {
+    const pageCursor: number | null = cursor
+    // The newest gated row of each pair carries a snapshot of the baseline
+    // (name, native packages): a purged bundle is still checked, from it.
+    // LEFT JOIN keeps every pair in the page, so a short page is the last.
+    const outcome: { result?: GatedBaselineRow[], lastError?: unknown } = await retryWithBackoff((): Promise<GatedBaselineRow[]> => queryJson<GatedBaselineRow>(
+      pg,
+      `SELECT gated.platform, gated.last_id, gated.previous_version_id,
+        av.name AS bundle_name, ce.previous_version_name AS snapshot_name,
+        av.native_packages AS bundle_native_packages, ce.previous_native_packages AS snapshot_native_packages,
+        av.min_update_version
+      FROM (
+        SELECT platform, previous_version_id, max(id) AS last_id
+        FROM public.compatibility_events
+        WHERE app_id = $1 AND resolution_kind = 'strategy_gated' AND previous_version_id IS NOT NULL
+          AND platform = ANY($2::text[])
+        GROUP BY platform, previous_version_id
+        HAVING $3::bigint IS NULL OR max(id) < $3::bigint
+        ORDER BY max(id) DESC
+        LIMIT $4
+      ) gated
+      JOIN public.compatibility_events ce ON ce.id = gated.last_id
+      LEFT JOIN public.app_versions av ON av.id = gated.previous_version_id
+      ORDER BY gated.last_id DESC`,
+      [record.app_id, platforms, pageCursor, GATED_BASELINE_PAGE_SIZE],
+    ), { attempts: UPDATE_RETRY_ATTEMPTS, baseDelayMs: UPDATE_RETRY_DELAY_MS })
+    const rows = outcome.result
+    // A page that cannot be read fails the whole recheck: a partial scan must
+    // never pass for a complete one (a baseline on the missing page would
+    // silently lose its warning).
+    if (outcome.lastError || !rows)
+      throw outcome.lastError ?? new Error('Failed to read gated compatibility baselines')
+    for (const row of rows) {
+      const nativePackages = sanitizeNativePackages(row.bundle_native_packages) ?? sanitizeNativePackages(row.snapshot_native_packages)
+      if (!nativePackages)
+        continue
+      baselines.push({
+        platform: row.platform,
+        bundle: {
+          id: row.previous_version_id,
+          name: row.bundle_name ?? row.snapshot_name,
+          nativePackages,
+          minUpdateVersion: row.min_update_version,
+        },
+      })
     }
-    cloudlogErr({ requestId: c.get('requestId'), message: 'Gated compatibility baselines exceed the recheck bound; older ones were skipped', app_id: record.app_id, channelId: record.id })
-    return baselines
+    if (rows.length < GATED_BASELINE_PAGE_SIZE)
+      return baselines
+    cursor = rows[rows.length - 1].last_id
   }
-  catch (error) {
-    cloudlogErr({
-      requestId: c.get('requestId'),
-      message: 'Failed to load gated compatibility baselines',
-      error,
-      app_id: record.app_id,
-      channelId: record.id,
-    })
-    return baselines
-  }
+  cloudlogErr({ requestId: c.get('requestId'), message: 'Gated compatibility baselines exceed the recheck bound; older ones were skipped', app_id: record.app_id, channelId: record.id })
+  return baselines
 }
 
 /**
@@ -451,7 +447,24 @@ async function persistCompatibilityEvents(
         channel_id: record.id,
       })
     }
-    const channelOpen = (channelEvents ?? []).filter(event => event.resolution_kind !== 'strategy_gated')
+    // Open transitions into the current bundle, read on their own: the revert
+    // history above is bounded and can be filled by newer gated rows.
+    let channelOpen: { platform: CompatibilityPlatform, previous_version_id: number | null }[] = []
+    if (currentBundle) {
+      try {
+        channelOpen = await queryJson<{ platform: CompatibilityPlatform, previous_version_id: number | null }>(
+          db,
+          `SELECT DISTINCT platform, previous_version_id
+          FROM public.compatibility_events
+          WHERE app_id = $1 AND channel_id = $2 AND current_version_id = $3 AND resolved_at IS NULL`,
+          [record.app_id, record.id, currentBundle.id],
+        )
+      }
+      catch (openError) {
+        cloudlogErr({ requestId: c.get('requestId'), message: 'Failed to load open compatibility events for dedup', error: openError, app_id: record.app_id, channel_id: record.id })
+        throw openError
+      }
+    }
 
     const events = decideCompatibilityEvents({
       newChannel: record,
@@ -462,9 +475,8 @@ async function persistCompatibilityEvents(
     })
       // A strategy change rechecks a transition that may already be on file
       // (raised before, still unresolved): never raise it twice.
-      .filter(event => !channelOpen.some(open =>
+      .filter(event => event.strategy_gated || !channelOpen.some(open =>
         open.platform === event.platform
-        && open.current_version_id === event.current_version_id
         && open.previous_version_id === event.previous_version_id,
       ))
 
@@ -564,11 +576,11 @@ async function autoResolveCompatibilityEvents(
   if (currentDefaultByPlatform.length === 0)
     return
 
-  let unresolved: UnresolvedCompatibilityEvent[]
+  let unresolved: (UnresolvedCompatibilityEvent & { previous_native_packages: unknown })[]
   try {
-    unresolved = await queryJson<UnresolvedCompatibilityEvent>(
+    unresolved = await queryJson<UnresolvedCompatibilityEvent & { previous_native_packages: unknown }>(
       pg,
-      `SELECT id, platform, channel_id, previous_version_id, previous_version_name, current_version_id
+      `SELECT id, platform, channel_id, previous_version_id, previous_version_name, current_version_id, previous_native_packages
       FROM public.compatibility_events
       WHERE app_id = $1 AND resolved_at IS NULL
       ORDER BY id DESC
@@ -600,8 +612,12 @@ async function autoResolveCompatibilityEvents(
   for (const event of events) {
     if (event.previous_version_id != null && !bundlesById.has(event.previous_version_id)) {
       const loaded = await loadCompatibilityBundle(c, pg, event.previous_version_id)
+      // A purged baseline is judged from the event's snapshot of it.
+      const snapshotPackages = sanitizeNativePackages(event.previous_native_packages)
       if (loaded)
         bundlesById.set(loaded.id, loaded)
+      else if (snapshotPackages)
+        bundlesById.set(event.previous_version_id, { id: event.previous_version_id, name: event.previous_version_name, nativePackages: snapshotPackages })
     }
   }
 

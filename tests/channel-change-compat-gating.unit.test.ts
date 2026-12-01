@@ -6,7 +6,7 @@ vi.mock('~/services/console', () => ({
   useConsole: () => ({}),
 }))
 
-const { isNativeChangeGatedByStrategy } = await import('../src/services/channelImpact')
+const { isNativeChangeGatedByStrategy, nativeChangeReachesCurrentStoreBuilds } = await import('../src/services/channelImpact')
 
 function response(strategy: ChannelImpactResponse['channel']['strategy'], currentName: string | null): ChannelImpactResponse {
   return {
@@ -73,5 +73,24 @@ describe('isNativeChangeGatedByStrategy', () => {
     expect(isNativeChangeGatedByStrategy(response('major', '8.0.54'), null)).toBe(false)
     expect(isNativeChangeGatedByStrategy(response('major', null), impact('9.0.0'))).toBe(false)
     expect(isNativeChangeGatedByStrategy(response('major', '8.0.54'), impact('builtin', null, 'builtin'))).toBe(false)
+  })
+})
+
+describe('nativeChangeReachesCurrentStoreBuilds', () => {
+  const guarded = (current: string | null) => {
+    const value = response('version_number', current)
+    return { ...value, channel: { ...value.channel, under_native_guard: true } }
+  }
+
+  it('is false for a rollback the downgrade guard keeps off the current store builds', () => {
+    expect(nativeChangeReachesCurrentStoreBuilds(guarded('8.0.55'), impact('8.0.54', { strategy: 'metadata', native: '8.0.0' }))).toBe(false)
+  })
+
+  it('is true for a newer bundle, without the guard, or when versions are unknown', () => {
+    expect(nativeChangeReachesCurrentStoreBuilds(guarded('8.0.54'), impact('8.0.55'))).toBe(true)
+    const unguarded = response('version_number', '8.0.55')
+    expect(nativeChangeReachesCurrentStoreBuilds({ ...unguarded, channel: { ...unguarded.channel, under_native_guard: false } }, impact('8.0.54'))).toBe(true)
+    expect(nativeChangeReachesCurrentStoreBuilds(guarded(null), impact('8.0.54'))).toBe(true)
+    expect(nativeChangeReachesCurrentStoreBuilds(guarded('release-b'), impact('release-a'))).toBe(true)
   })
 })

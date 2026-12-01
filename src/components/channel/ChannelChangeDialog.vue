@@ -9,7 +9,7 @@ import IconAndroid from '~icons/mdi/android'
 import IconApple from '~icons/mdi/apple'
 import IconElectron from '~icons/mdi/electron-framework'
 import { CHANNEL_CHANGE_DIALOG_ID, setRevertChoice, useChannelChangeState } from '~/composables/useChannelChangeConfirm'
-import { formatImpactPercent, STRATEGY_BLOCKED_OUTCOMES } from '~/services/channelImpact'
+import { formatImpactPercent, nativeChangeReachesCurrentStoreBuilds, STRATEGY_BLOCKED_OUTCOMES } from '~/services/channelImpact'
 import { useDialogV2Store } from '~/stores/dialogv2'
 
 // Kept small on purpose: one line with the share of devices that get the
@@ -119,10 +119,13 @@ const compatHint = computed(() => {
     : t('channel-impact-builds-or-newer', { native: requirement.native })
   const current = state.response?.channel.current_bundle?.name
   // Expected: the update strategy keeps the bundle off the store builds that
-  // run the current bundle. Otherwise say plainly that those builds still get it.
+  // run the current bundle. Otherwise say plainly that those builds still get
+  // it, unless the downgrade guard keeps a rollback off them.
   if (compatibilityGated.value)
     return current ? t('channel-impact-compat-expected', { builds, current }) : t('channel-impact-compat-guarded', { builds })
-  return current ? t('channel-impact-compat-reaches-current', { builds, current }) : t('channel-impact-compat-guarded', { builds })
+  if (current && nativeChangeReachesCurrentStoreBuilds(state.response, impact.value))
+    return t('channel-impact-compat-reaches-current', { builds, current })
+  return t('channel-impact-compat-guarded', { builds })
 })
 
 const samples = computed(() => (response.value?.samples_included ? impact.value?.samples ?? [] : []).slice(0, 3))

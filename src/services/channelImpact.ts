@@ -1,3 +1,4 @@
+import { lessThan, tryParse } from '@std/semver'
 import { getConsoleApiHost, useConsole } from '~/services/console'
 import { isBreakingChangeGatedByChannelStrategy } from '../../supabase/functions/_backend/utils/bundle_compatibility_recovery'
 
@@ -113,6 +114,23 @@ export function isNativeChangeGatedByStrategy(response: ChannelImpactResponse | 
     versionNewName: impact.target.name,
     minUpdateVersion: impact.requirement?.strategy === 'metadata' ? impact.requirement.native : null,
   })
+}
+
+/**
+ * Can store builds made for the channel's current bundle receive this bundle?
+ * Not when the downgrade guard is on and the bundle is older than the current
+ * one (a rollback): `/updates` refuses a bundle below the device's native
+ * version. Unknown or unparseable versions answer yes, so the warning keeps
+ * its strongest wording.
+ */
+export function nativeChangeReachesCurrentStoreBuilds(response: ChannelImpactResponse | null, impact: ChannelImpactResult | null): boolean {
+  if (!response?.channel.under_native_guard || impact?.target.kind !== 'bundle')
+    return true
+  const target = tryParse(impact.target.name)
+  const current = response.channel.current_bundle?.name ? tryParse(response.channel.current_bundle.name) : undefined
+  if (!target || !current)
+    return true
+  return !lessThan(target, current)
 }
 
 export const STRATEGY_BLOCKED_OUTCOMES: ReadonlySet<ChannelImpactOutcome> = new Set(['blocked_major', 'blocked_minor', 'blocked_patch', 'blocked_metadata'])
