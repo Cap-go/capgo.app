@@ -90,10 +90,11 @@ The bytes of an app and day are the sum over zones and owner orgs of
   the consumer delays the message at least 300 seconds before the next read
   (not the default 120 s visibility). Other errors retry with the normal
   visibility timeout (at most 5 reads, like every queue).
-- After a retry storm, the hourly `enqueue_zone_bandwidth_jobs()` run
-  automatically re-queues up to 10 archived jobs (idempotent, one-per-minute
-  stagger) until the archive is empty. `requeue_archived_zone_bandwidth_jobs`
-  remains available for larger manual backfills.
+- After a retry storm, each `enqueue_zone_bandwidth_jobs()` run enqueues
+  normal candidates first, then automatically re-queues up to 10 archived jobs
+  (idempotent, one-per-minute stagger) until the archive is empty.
+  `requeue_archived_zone_bandwidth_jobs` remains available for larger manual
+  backfills.
 - Charts read `daily_bandwidth` through `get_app_metrics` and
   `get_total_metrics`, whose caches expire after 5 minutes: nothing to
   invalidate.

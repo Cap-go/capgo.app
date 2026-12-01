@@ -242,6 +242,32 @@ describe('enqueue_zone_bandwidth_jobs', () => {
     })
   })
 
+  it('hourly enqueue schedules other apps before archive replay', async () => {
+    await withTransaction(async (client) => {
+      const { today, hour } = await utcToday(client)
+      const day = hour < 3 ? addDays(today, -1) : today
+      const orgId = await createOrg(client)
+      const prefix = randomUUID().slice(0, 8)
+      const archivedApp = `com.test.zb.arch.${prefix}`
+      const liveApp = `com.test.zb.live.${prefix}`
+      await createApp(client, orgId, archivedApp)
+      await createApp(client, orgId, liveApp)
+      await client.query('INSERT INTO public.daily_mau (app_id, date, mau) VALUES ($1, $2::date, 1), ($3, $2::date, 1)', [archivedApp, day, liveApp])
+      const archivedJob = {
+        function_name: 'cron_bandwidth_zone',
+        function_type: 'cloudflare',
+        payload: { date: day, apps: [{ app_id: archivedApp, owner_org: orgId }] },
+      }
+      const sent = await client.query<{ msg_id: string }>(`SELECT pgmq.send('cron_bandwidth_zone', $1::jsonb, 0)::text AS msg_id`, [JSON.stringify(archivedJob)])
+      await client.query(`SELECT pgmq.archive('cron_bandwidth_zone', $1::bigint)`, [Number(sent.rows[0]!.msg_id)])
+      await client.query('SELECT public.enqueue_zone_bandwidth_jobs()')
+      const jobs = (await queuedJobs(client)).filter(job => job.date === day)
+      const appIds = new Set(jobs.flatMap(job => job.apps.map(app => app.app_id)))
+      expect(appIds.has(liveApp)).toBe(true)
+      expect(appIds.has(archivedApp)).toBe(true)
+    })
+  })
+
   it('requeues archived jobs automatically from enqueue_zone_bandwidth_jobs', async () => {
     await withTransaction(async (client) => {
       const message = JSON.stringify(jobMessage)

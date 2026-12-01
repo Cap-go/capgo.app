@@ -368,23 +368,20 @@ export async function readZoneBandwidthDay(
   const appIdsForZeros = apps.map(owned => splitOwnedApp(owned).appId)
   let coveredZones = 0
   let failure: unknown
+  const zoneCount = zoneTags.length
   const zoneResults = await Promise.allSettled(zoneTags.map(async (zoneTag) => {
     const kept = await readOneZoneDay(zoneTag, token, date, apps, reads, fetchImpl, nowMs)
-    return { zoneTag, kept }
-  }))
-  for (const result of zoneResults) {
-    if (result.status === 'rejected') {
-      failure ??= result.reason
-      continue
-    }
-    const { zoneTag, kept } = result.value
     if (!kept)
-      continue
-    coveredZones++
-    const complete = coveredZones === zoneTags.length
+      return
     const rows = appDayTotals(reads, date, DEFAULT_HEADER_BYTES, appIdsForZeros)
+    coveredZones++
+    const complete = coveredZones === zoneCount
     if (afterZone)
       await afterZone({ zoneTag, rows, complete })
+  }))
+  for (const result of zoneResults) {
+    if (result.status === 'rejected')
+      failure ??= result.reason
   }
   if (failure)
     throw failure

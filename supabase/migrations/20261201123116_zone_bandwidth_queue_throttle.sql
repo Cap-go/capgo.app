@@ -201,8 +201,6 @@ DECLARE
   v_sent integer := 0;
   v_requeued integer := 0;
 BEGIN
-  v_requeued := public.requeue_archived_zone_bandwidth_jobs(c_archived_requeue_per_run);
-
   IF v_skip_queued THEN
     v_to := v_today + 1;
     v_from := CASE WHEN EXTRACT(HOUR FROM v_now) < 3 THEN v_today - 1 ELSE v_today END;
@@ -214,7 +212,7 @@ BEGIN
   END IF;
 
   IF v_from >= v_to THEN
-    RETURN v_requeued;
+    RETURN public.requeue_archived_zone_bandwidth_jobs(c_archived_requeue_per_run);
   END IF;
 
   FOR v_slot IN
@@ -286,9 +284,10 @@ BEGIN
     v_sent := v_sent + pg_catalog.cardinality(v_slot.messages);
   END LOOP;
 
+  v_requeued := public.requeue_archived_zone_bandwidth_jobs(c_archived_requeue_per_run);
   RETURN v_sent + v_requeued;
 END;
 $$;
 
 COMMENT ON FUNCTION public.enqueue_zone_bandwidth_jobs(date, date) IS
-'Queues cron_bandwidth_zone jobs (one per UTC day and 10 apps). Each run re-queues up to 10 archived jobs first (idempotent, one-minute stagger). No arguments: today, plus yesterday during hours 0-2 UTC. With [p_from, p_to): history backfill, clipped to the last 90 days. Returns messages sent plus archived rows re-queued. docs/files-bandwidth.md.';
+'Queues cron_bandwidth_zone jobs (one per UTC day and 10 apps). After normal enqueue, re-queues up to 10 archived jobs (idempotent, one-minute stagger). No arguments: today, plus yesterday during hours 0-2 UTC. With [p_from, p_to): history backfill, clipped to the last 90 days. Returns messages sent plus archived rows re-queued. docs/files-bandwidth.md.';
