@@ -85,9 +85,18 @@ bunx wrangler deploy -c cloudflare_workers/files/wrangler.jsonc --env <your-env>
 
 ### 2. Move the secrets
 
-Reuse the values you had in `supabase/functions/.env` (Supabase keys, S3,
-Stripe, Bento, `API_SECRET`, ...) and add the worker-specific ones:
+Reuse the values you had in `supabase/functions/.env` (Supabase keys, Stripe,
+Bento, `API_SECRET`, ...), except the S3 settings below, and add the
+worker-specific ones:
 
+- `S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`,
+  `S3_SECRET_ACCESS_KEY`, `S3_SSL`: point them at the **same R2 bucket** as the
+  `ATTACHMENT_BUCKET` binding (endpoint
+  `<account id>.r2.cloudflarestorage.com`, region `auto`, `S3_SSL=true`, an R2
+  API token for that bucket), not at Supabase Storage. Bundle size lookups, presigned uploads and deletes
+  use these settings, while TUS uploads and downloads use the binding; with two
+  different backends, new bundles get no size or billing data and presigned
+  uploads land outside the bucket that serves downloads.
 - `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`,
   `SUPABASE_DB_URL` (or a Hyperdrive binding)
 - `CLOUDFLARE_FUNCTION_URL`: the public URL of your API worker
