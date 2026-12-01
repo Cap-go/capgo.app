@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(22);
+SELECT plan(29);
 
 INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
 VALUES (
@@ -236,6 +236,61 @@ SELECT is(
   )->>'started_at_ms')::bigint,
   floor(extract(epoch FROM now() - interval '7 minutes') * 1000)::bigint,
   'reused reserve returns the original started_at_ms'
+);
+
+-- Single-use WebSocket connect token.
+SELECT is(
+  public.terminal_session_set_ws_token('046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s8', 'hash-one', 300),
+  true,
+  'set_ws_token stores a token on an active session'
+);
+
+SELECT is(
+  public.terminal_session_consume_ws_token('046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s8', 'hash-wrong'),
+  false,
+  'consume_ws_token rejects a wrong hash'
+);
+
+SELECT is(
+  public.terminal_session_consume_ws_token('046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s8', 'hash-one'),
+  true,
+  'consume_ws_token accepts the stored hash once'
+);
+
+SELECT is(
+  public.terminal_session_consume_ws_token('046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s8', 'hash-one'),
+  false,
+  'consume_ws_token rejects a replay of the same hash'
+);
+
+SELECT is(
+  public.terminal_session_set_ws_token('046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s8', 'hash-two', 300),
+  true,
+  'set_ws_token stores a second token'
+);
+
+UPDATE public.terminal_sessions
+SET ws_connect_token_expires_at = now() - interval '1 second'
+WHERE session_key = '046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s8';
+
+SELECT is(
+  public.terminal_session_consume_ws_token('046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s8', 'hash-two'),
+  false,
+  'consume_ws_token rejects an expired token'
+);
+
+-- An ended session key cannot be reserved again.
+SELECT is(
+  public.terminal_session_reserve(
+    '046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s1',
+    '046a36ac-e03c-4590-9257-bd6c9dba9ee8',
+    'com.test.terminal.session',
+    NULL::bigint,
+    60,
+    2
+  )->>'error',
+  'session_ended',
+  'reserve of an ended session key returns session_ended'
 );
 
 SELECT tests.authenticate_as('test_user');

@@ -114,6 +114,65 @@ describe('TerminalSession durable object', () => {
     expect(data.size).toBe(0)
   })
 
+  it('onStart() lets an ended session with a pending finish wake, so alarm() can retry', async () => {
+    const teardownAt = Date.UTC(2026, 10, 27, 12, 0, 0)
+    vi.setSystemTime(teardownAt)
+    const { session } = await newSession()
+    session.props = SESSION
+    finalizeMock
+      .mockRejectedValueOnce(new Error('db down'))
+      .mockResolvedValueOnce({ billedMinutes: 1, finalized: true })
+    await session.teardown('client_end')
+    expect(session.state.ended).toBe(true)
+
+    // Cold wake for the retry alarm: the agents lifecycle calls onStart first.
+    vi.setSystemTime(teardownAt + 30_000)
+    await expect(session.onStart(SESSION)).resolves.toBeUndefined()
+    await session.alarm()
+    expect(finalizeMock.mock.calls[1].slice(1)).toEqual([SESSION.sessionKey, 'client_end', teardownAt])
+
+    // Without a pending finish an ended session still refuses to start.
+    await expect(session.onStart(SESSION)).rejects.toThrow('session_ended')
+  })
+
+  it('ensureContainer() serializes setup so a concurrent call waits for egress interception', async () => {
+    vi.useRealTimers()
+    const { session, ctx } = await newSession()
+    const events: string[] = []
+    let releaseCertCheck!: () => void
+    const certCheckDone = new Promise<void>((resolve) => {
+      releaseCertCheck = resolve
+    })
+    const container = {
+      running: false,
+      images: { sandbox: 'img' },
+      start: vi.fn(() => {
+        container.running = true
+        events.push('start')
+      }),
+      exec: vi.fn(async () => ({ exitCode: certCheckDone.then(() => 0) })),
+      interceptAllOutboundHttp: vi.fn(async () => {
+        events.push('intercept_http')
+      }),
+      interceptOutboundHttps: vi.fn(async () => {
+        events.push('intercept_https')
+      }),
+      setInactivityTimeout: vi.fn(async () => {}),
+    }
+    ;(ctx as Record<string, unknown>).container = container
+    ;(session as unknown as { env: Record<string, unknown> }).env.TERMINAL_EGRESS = { fetch: vi.fn() }
+
+    const first = session.ensureContainer().then(() => events.push('first_ready'))
+    const second = session.ensureContainer().then(() => events.push('second_ready'))
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(events).toEqual(['start'])
+    releaseCertCheck()
+    await Promise.all([first, second])
+
+    expect(container.start).toHaveBeenCalledTimes(1)
+    expect(events.indexOf('second_ready')).toBeGreaterThan(events.indexOf('intercept_https'))
+  })
+
   it('onStart() seeds the session clock from the reservation started_at', async () => {
     const dbStartedAtMs = Date.UTC(2026, 10, 27, 12, 0, 0)
     // DO wakes 55 minutes after the DB reservation: max expiry is sooner than the idle alarm.

@@ -1,7 +1,15 @@
 import { TERMINAL_OUTPUT_MAX_BYTES, TERMINAL_WORKSPACE_ROOT } from './constants.ts'
 import { sha256Hex } from './crypto.ts'
 
-const COMMAND_DENY_RE = /\b(sudo|su|mount|umount|chroot|nsenter|pkexec|doas|runuser)\b/i
+/**
+ * Best-effort guard, not a security boundary: the container runs as uid 1000 with no
+ * internet except the egress allowlist, and that is what limits privileges. The denylist
+ * only rejects obvious privilege tools in command position (start of the command or after
+ * `;`, `&`, `|`, `(`, a backtick, `$(` or a newline, optionally after `VAR=value` prefixes
+ * or a path such as `/usr/bin/`). Arguments such as `grep -rn mount src` are allowed, and
+ * obfuscated forms (for example quoted names) are not detected.
+ */
+const COMMAND_DENY_RE = /(?:^|[;&|(`\n]|\$\()\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*\/)?(?:sudo|su|mount|umount|chroot|nsenter|pkexec|doas|runuser)(?=$|[\s;&|)`])/i
 
 export function buildSessionKey(orgId: string, appId: string, sessionId: string): string {
   return `${orgId}:${appId}:${sessionId}`

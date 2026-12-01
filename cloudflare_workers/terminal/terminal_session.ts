@@ -70,6 +70,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
   }
 
   private files: Files | null = null
+  private containerSetup: Promise<void> | null = null
 
   shouldConnectionBeReadonly(_connection: unknown, _ctx: unknown): boolean {
     return true
@@ -92,8 +93,12 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
   }
 
   async onStart(props?: TerminalProps): Promise<void> {
-    if (this.state.ended)
+    if (this.state.ended) {
+      // An ended session with a pending DB finish must still wake for the retry alarm.
+      if (await readPendingFinish(this.ctx.storage))
+        return
       throw new Error('session_ended')
+    }
     const key = props?.sessionKey
     if (key) {
       await this.ctx.storage.put(SESSION_KEY_STORAGE, key)
@@ -289,24 +294,35 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     const container = this.ctx.container
     if (!container)
       throw new Error('container_not_configured')
-    if (!container.running) {
-      container.start({
-        image: container.images.sandbox,
-        enableInternet: false,
+    // Serialize setup: a concurrent call must not exec before egress interception is registered.
+    if (this.containerSetup) {
+      await this.containerSetup
+    }
+    else if (!container.running) {
+      this.containerSetup = this.startContainer(container).finally(() => {
+        this.containerSetup = null
       })
-      const certCheck = await container.exec(
-        ['sh', '-c', 'test -r /etc/cloudflare/certs/cloudflare-containers-ca.crt'],
-        { user: '0' },
-      )
-      const certExit = await certCheck.exitCode
-      if (certExit !== 0)
-        throw new Error('container_ca_cert_unavailable')
-      if (this.env.TERMINAL_EGRESS) {
-        await container.interceptAllOutboundHttp(this.env.TERMINAL_EGRESS)
-        await container.interceptOutboundHttps('*', this.env.TERMINAL_EGRESS)
-      }
+      await this.containerSetup
     }
     await container.setInactivityTimeout(TERMINAL_IDLE_MS)
+  }
+
+  private async startContainer(container: NonNullable<DurableObjectState['container']>) {
+    container.start({
+      image: container.images.sandbox,
+      enableInternet: false,
+    })
+    const certCheck = await container.exec(
+      ['sh', '-c', 'test -r /etc/cloudflare/certs/cloudflare-containers-ca.crt'],
+      { user: '0' },
+    )
+    const certExit = await certCheck.exitCode
+    if (certExit !== 0)
+      throw new Error('container_ca_cert_unavailable')
+    if (this.env.TERMINAL_EGRESS) {
+      await container.interceptAllOutboundHttp(this.env.TERMINAL_EGRESS)
+      await container.interceptOutboundHttps('*', this.env.TERMINAL_EGRESS)
+    }
   }
 
   async alarm() {

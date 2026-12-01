@@ -38,6 +38,13 @@ describe('terminal security', () => {
     expect(() => assertSafeCommand('echo ok')).not.toThrow()
   })
 
+  it('denies privilege tools only in command position', () => {
+    for (const denied of ['sudo', 'sudo id', 'echo ok && sudo id', 'true; su -', 'ls | doas sh', '/usr/bin/sudo id', 'FOO=1 sudo id', 'echo $(sudo id)', 'echo `mount`', 'cd src\nmount /dev/sda /mnt'])
+      expect(() => assertSafeCommand(denied), denied).toThrow('command_denied')
+    for (const allowed of ['grep -rn mount src', 'npm run mount', 'echo sudo', 'cat docs/su.md', 'git log --grep=chroot', 'sudoku --help'])
+      expect(() => assertSafeCommand(allowed), allowed).not.toThrow()
+  })
+
   it('locks paths to workspace', () => {
     expect(resolveWorkspacePath('src/main.ts')).toBe('/workspace/project/src/main.ts')
     expect(() => resolveWorkspacePath('../etc/passwd')).toThrow('path_outside_workspace')

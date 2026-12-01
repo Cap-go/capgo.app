@@ -28,6 +28,42 @@ export type TerminalMcpPrecheckedPost = {
   rawBody: unknown
 }
 
+/**
+ * Reads the body incrementally and stops (cancelling the stream) as soon as it exceeds
+ * `maxBytes`, so a chunked body without content-length is never fully buffered.
+ * Returns null when the limit is exceeded.
+ */
+export async function readBodyTextWithinLimit(request: Request, maxBytes: number): Promise<string | null> {
+  if (!request.body)
+    return ''
+  const reader = request.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done)
+        break
+      total += value.byteLength
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {})
+        return null
+      }
+      chunks.push(value)
+    }
+  }
+  finally {
+    reader.releaseLock()
+  }
+  const bytes = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return new TextDecoder().decode(bytes)
+}
+
 export async function validateTerminalMcpPostBody(
   request: Request,
 ): Promise<Response | TerminalMcpPrecheckedPost> {
@@ -39,8 +75,8 @@ export async function validateTerminalMcpPostBody(
       id: null,
     }, { status: 413 })
   }
-  const bodyText = await request.text()
-  if (new TextEncoder().encode(bodyText).byteLength > MAXIMUM_MESSAGE_SIZE_BYTES) {
+  const bodyText = await readBodyTextWithinLimit(request, MAXIMUM_MESSAGE_SIZE_BYTES)
+  if (bodyText === null) {
     return Response.json({
       jsonrpc: '2.0',
       error: { code: -32_000, message: `Request body too large. Maximum size is ${MAXIMUM_MESSAGE_SIZE_BYTES} bytes` },

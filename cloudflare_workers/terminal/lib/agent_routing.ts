@@ -27,7 +27,7 @@ export async function wrapMcpStreamableNamespace(
 ): Promise<DurableObjectNamespace<TerminalSession>> {
   const headerId = await terminalMcpSessionHeaderId(sessionKey)
   return new Proxy(namespace, {
-    get(target, prop, receiver) {
+    get(target, prop) {
       if (prop === 'newUniqueId') {
         return () => ({
           toString: () => headerId,
@@ -38,7 +38,10 @@ export async function wrapMcpStreamableNamespace(
         return (id: DurableObjectId, options?: DurableObjectNamespaceGetDurableObjectOptions) =>
           stubWithStreamableMcpBridge(target.get(id, options))
       }
-      return Reflect.get(target, prop, receiver)
+      // Native namespace methods (idFromName, idFromString, ...) must run with the
+      // real namespace as receiver, not the proxy.
+      const value = Reflect.get(target, prop, target)
+      return typeof value === 'function' ? value.bind(target) : value
     },
   }) as DurableObjectNamespace<TerminalSession>
 }
