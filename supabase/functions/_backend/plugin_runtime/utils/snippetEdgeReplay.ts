@@ -97,6 +97,55 @@ export interface LogpushReadStats {
   invalid: number
 }
 
+/** Objects this pipeline writes next to the Logpush files: never read as logs. */
+export const SNIPPET_EDGE_PROGRESS_PREFIX = '.snippet-edge-progress/'
+export const SNIPPET_EDGE_DEAD_PREFIX = '.snippet-edge-dead/'
+
+export function isSnippetEdgeStatsLogKey(key: string) {
+  return !key.startsWith(SNIPPET_EDGE_PROGRESS_PREFIX) && !key.startsWith(SNIPPET_EDGE_DEAD_PREFIX)
+}
+
+export function logpushPayloadIsGzip(firstChunk: Uint8Array | undefined) {
+  return Boolean(firstChunk && firstChunk.length >= 2 && firstChunk[0] === 0x1F && firstChunk[1] === 0x8B)
+}
+
+/**
+ * Reads the first chunk, decides gzip from magic bytes (not the object key), and
+ * returns a stream that still includes that chunk.
+ */
+export async function reopenLogpushByteStream(body: ReadableStream<Uint8Array>) {
+  const reader = body.getReader()
+  let first: Uint8Array | undefined
+  try {
+    const chunk = await reader.read()
+    if (!chunk.done && chunk.value)
+      first = chunk.value
+  }
+  catch (error) {
+    reader.releaseLock()
+    throw error
+  }
+  const gzip = logpushPayloadIsGzip(first)
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (first)
+        controller.enqueue(first)
+    },
+    async pull(controller) {
+      const chunk = await reader.read()
+      if (chunk.done)
+        controller.close()
+      else
+        controller.enqueue(chunk.value)
+    },
+    cancel(reason) {
+      reader.cancel(reason).catch(() => undefined)
+      reader.releaseLock()
+    },
+  })
+  return { stream, gzip }
+}
+
 /** One Logpush http_requests line (NDJSON) -> stat record, or null when the snippet did not answer it. */
 export function parseLogpushLine(line: string, stats?: LogpushReadStats): SnippetEdgeStatRecord | null {
   // Most lines are worker-served requests: skip them before JSON.parse.
@@ -134,8 +183,9 @@ export function parseLogpushLine(line: string, stats?: LogpushReadStats): Snippe
   }
 }
 
-export async function* readLogpushRecords(stream: ReadableStream<Uint8Array>, gzip: boolean, stats?: LogpushReadStats): AsyncGenerator<SnippetEdgeStatRecord> {
-  const bytes = gzip ? stream.pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>) : stream
+export async function* readLogpushRecords(stream: ReadableStream<Uint8Array>, stats?: LogpushReadStats): AsyncGenerator<SnippetEdgeStatRecord> {
+  const { stream: raw, gzip } = await reopenLogpushByteStream(stream)
+  const bytes = gzip ? raw.pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>) : raw
   const text = bytes.pipeThrough(new TextDecoderStream() as unknown as TransformStream<Uint8Array, string>)
   let buffered = ''
   for await (const part of text as unknown as AsyncIterable<string>) {
@@ -381,6 +431,49 @@ async function deleteSnippetEdgeFileProgress(env: SnippetEdgeStatsEnv, logKey: s
   await env.SNIPPET_EDGE_STATS_LOGS!.delete(snippetEdgeFileProgressKey(logKey)).catch(() => undefined)
 }
 
+async function moveSnippetEdgeLogToDeadLetter(env: SnippetEdgeStatsEnv, key: string) {
+  const bucket = env.SNIPPET_EDGE_STATS_LOGS!
+  const deadKey = `${SNIPPET_EDGE_DEAD_PREFIX}${key}`
+  if (!await bucket.head(deadKey)) {
+    const object = await bucket.get(key)
+    if (object) {
+      const body = await object.arrayBuffer()
+      await bucket.put(deadKey, body, { httpMetadata: object.httpMetadata, customMetadata: object.customMetadata })
+    }
+  }
+  await bucket.delete(key).catch(() => undefined)
+  await deleteSnippetEdgeFileProgress(env, key)
+}
+
+export interface SnippetEdgeEnqueueResult {
+  missing?: boolean
+  skipped?: boolean
+  poison?: boolean
+  records: number
+  chunks: number
+  invalid: number
+  resumeFromGroup?: number
+  error?: string
+}
+
+async function readSnippetEdgeLogpushRecords(env: SnippetEdgeStatsEnv, key: string, stats: LogpushReadStats) {
+  const object = await env.SNIPPET_EDGE_STATS_LOGS!.get(key)
+  if (!object)
+    return { object: null, records: [] as SnippetEdgeStatRecord[] }
+  const records: SnippetEdgeStatRecord[] = []
+  try {
+    for await (const record of readLogpushRecords(object.body as unknown as ReadableStream<Uint8Array>, stats))
+      records.push(record)
+    return { object, records }
+  }
+  catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    cloudlog({ message: 'snippet edge stats logpush poison', key, error: reason })
+    await moveSnippetEdgeLogToDeadLetter(env, key)
+    return { object, records: null, poison: true, error: reason }
+  }
+}
+
 /**
  * Logpush file -> replay messages. Chunking is deterministic, so a failed send
  * resumes from its group instead of queuing the groups already sent again.
@@ -388,16 +481,18 @@ async function deleteSnippetEdgeFileProgress(env: SnippetEdgeStatsEnv, logKey: s
  * The file is deleted once fully queued: a repeated R2 notification then finds
  * nothing to replay.
  */
-export async function enqueueSnippetEdgeStatsFile(env: SnippetEdgeStatsEnv, key: string, fromGroup = 0) {
+export async function enqueueSnippetEdgeStatsFile(env: SnippetEdgeStatsEnv, key: string, fromGroup = 0): Promise<SnippetEdgeEnqueueResult> {
   if (!env.SNIPPET_EDGE_STATS_LOGS || !env.SNIPPET_EDGE_STATS_REPLAY)
     throw new Error('Snippet edge stats bindings are missing')
-  const object = await env.SNIPPET_EDGE_STATS_LOGS.get(key)
-  if (!object)
-    return { missing: true, records: 0, chunks: 0, invalid: 0 }
-  const records = []
+  if (!isSnippetEdgeStatsLogKey(key))
+    return { skipped: true, records: 0, chunks: 0, invalid: 0 }
   const stats = { invalid: 0 }
-  for await (const record of readLogpushRecords(object.body as unknown as ReadableStream<Uint8Array>, key.endsWith('.gz'), stats))
-    records.push(record)
+  const read = await readSnippetEdgeLogpushRecords(env, key, stats)
+  if (!read.object)
+    return { missing: true, records: 0, chunks: 0, invalid: 0 }
+  if (read.records === null)
+    return { poison: true, records: 0, chunks: 0, invalid: stats.invalid, error: read.error }
+  const records = read.records
   const chunks = chunkSnippetEdgeRecords(records)
   const groups = groupForSendBatch(chunks)
   const startGroup = Math.max(fromGroup, await readSnippetEdgeFileProgress(env, key))
@@ -453,6 +548,13 @@ export async function handleSnippetEdgeStatsMessage(env: SnippetEdgeStatsEnv, re
   const key = getR2NotificationObjectKey(body)
   if (key) {
     const result = await enqueueSnippetEdgeStatsFile(env, key)
-    cloudlog({ requestId, message: result.missing ? 'snippet edge stats file already replayed or expired' : 'snippet edge stats file queued', key, ...result })
+    const message = result.skipped
+      ? 'snippet edge stats ignored internal object'
+      : result.poison
+        ? 'snippet edge stats poison file dropped'
+        : result.missing
+          ? 'snippet edge stats file already replayed or expired'
+          : 'snippet edge stats file queued'
+    cloudlog({ requestId, message, key, ...result })
   }
 }
