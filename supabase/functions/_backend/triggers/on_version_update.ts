@@ -407,6 +407,12 @@ async function deleteVersionDatabaseState(c: Context, pg: PgClient, record: Data
     }
   }
 
+  // Files snippet copies live in every data center: queue a zone-wide purge of
+  // the app's tag on this connection, so it commits with the deletion (the
+  // drain is nudged below). The SQL function never fails the business write.
+  if (record.app_id)
+    await pg.query('SELECT public.notify_updates_edge_cache_purge($1::text[], $2::text)', [[record.app_id], 'files'])
+
   // Release only manifest database references before ACK; delta objects stay in R2.
   await deleteManifest(c, record, pg)
 
