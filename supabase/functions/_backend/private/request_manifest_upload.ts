@@ -20,7 +20,8 @@ import { checkPermissionPg } from '../utils/rbac.ts'
 import { getEnv } from '../utils/utils.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
-const ATTACHMENT_PLAN_LIMIT: Array<'mau' | 'bandwidth' | 'storage'> = ['mau', 'bandwidth', 'storage']
+// Bandwidth is unlimited on every plan, so it never blocks an upload.
+const ATTACHMENT_PLAN_LIMIT: Array<'mau' | 'storage'> = ['mau', 'storage']
 const encoder = new TextEncoder()
 
 function manifestUploadError(error: ManifestUploadRequestError): never {

@@ -106,7 +106,8 @@ export async function recordUpdatesVersionGetStatsOnce(
   await Promise.all(tasks)
 }
 
-const PLAN_LIMIT: Array<'mau' | 'bandwidth' | 'storage'> = ['mau', 'bandwidth']
+// Bandwidth is unlimited on every plan, so only MAU limits /updates.
+const PLAN_LIMIT: Array<'mau' | 'storage'> = ['mau']
 // Bound speculative channel prefetch wait so a hung second Hyperdrive client
 // cannot stall /updates after owner is already ready.
 const CHANNEL_PREFETCH_WAIT_MS = 50

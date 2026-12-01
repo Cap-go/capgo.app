@@ -46,7 +46,8 @@ export function getAttachmentUploadDurableObjectStub(ns: DurableObjectNamespace,
 // # test deploy
 
 const ATTACHMENT_PREFIX = 'attachments'
-const ATTACHMENT_PLAN_LIMIT: Array<'mau' | 'bandwidth' | 'storage'> = ['mau', 'bandwidth', 'storage']
+// Bandwidth is unlimited on every plan, so it never blocks a download.
+const ATTACHMENT_PLAN_LIMIT: Array<'mau' | 'storage'> = ['mau', 'storage']
 const TUS_UPLOAD_CONTENT_TYPE = 'application/offset+octet-stream'
 const FILE_READ_CACHE_CONTROL = 'public, max-age=31536000, immutable'
 
