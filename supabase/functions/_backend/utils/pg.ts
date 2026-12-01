@@ -225,7 +225,8 @@ const REPLICATION_LAG_CACHE_TTL_MS = REPLICATION_LAG_CACHE_TTL_SECONDS * 1000
 
 type ReplicationStatus = 'ok' | 'lagging' | 'unknown'
 interface ChannelLookupResult { id: number, name: string, allow_device_self_set: boolean, public: boolean, owner_org: string }
-export type PlanAction = 'mau' | 'storage' | 'bandwidth'
+// Bandwidth is unlimited on every plan: it is never a plan action.
+export type PlanAction = 'mau' | 'storage'
 type ReadReplicaHyperdriveBinding
   = | 'HYPERDRIVE_CAPGO_READ_AS_JAPAN'
     | 'HYPERDRIVE_CAPGO_READ_AS_INDIA'
@@ -275,7 +276,6 @@ const READ_REPLICA_ROUTES: { region: string, binding: ReadReplicaHyperdriveBindi
 const PLAN_EXCEEDED_COLUMNS: Record<PlanAction, string> = {
   mau: 'mau_exceeded',
   storage: 'storage_exceeded',
-  bandwidth: 'bandwidth_exceeded',
 }
 
 export function buildPlanValidationExpression(

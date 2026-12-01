@@ -557,6 +557,7 @@ async function scalarWriteRpc<T>(c: Context, text: string, values: unknown[]): P
 export interface PlanUsage {
   total_percent: number
   mau_percent: number
+  /** Always 0: bandwidth is unlimited on every plan. Kept for the RPC shape. */
   bandwidth_percent: number
   storage_percent: number
   build_time_percent: number
@@ -710,7 +711,7 @@ export async function isOnboardedOrg(c: Context, orgId: string): Promise<boolean
   return false
 }
 
-type StripeInfoExceededColumn = 'mau_exceeded' | 'storage_exceeded' | 'bandwidth_exceeded'
+type StripeInfoExceededColumn = 'mau_exceeded' | 'storage_exceeded'
 
 async function setStripeInfoExceededFlag(
   c: Context,
@@ -761,17 +762,6 @@ export async function set_storage_exceeded(c: Context, customerId: string | null
   if (!customerId)
     return true
   return setStripeInfoExceededFlag(c, 'storage_exceeded', 'set_storage_exceeded', customerId, disabled, logOrgId)
-}
-
-/**
- * Update the bandwidth exceeded flag for a Stripe customer.
- *
- * Note: `logOrgId` is used for logging/debugging only. The update is scoped by `customerId`.
- */
-export async function set_bandwidth_exceeded(c: Context, customerId: string | null, disabled: boolean, logOrgId?: string): Promise<boolean> {
-  if (!customerId)
-    return true
-  return setStripeInfoExceededFlag(c, 'bandwidth_exceeded', 'set_bandwidth_exceeded', customerId, disabled, logOrgId)
 }
 
 export async function set_build_time_exceeded(c: Context, orgId: string, disabled: boolean): Promise<boolean> {

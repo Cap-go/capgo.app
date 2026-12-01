@@ -116,7 +116,8 @@ function planFeatures(plan: Plan) {
 
   const mauFeature = t('plan-mau', { count: formatNumberValue(displayedPlanMau(plan)) }, displayedPlanMau(plan))
   const storageFeature = t('plan-storage', { count: formatNumberValue(plan.storage) })
-  const bandwidthFeature = t('plan-bandwidth', { count: formatNumberValue(plan.bandwidth) })
+  // Bandwidth is unlimited on every plan.
+  const bandwidthFeature = t('plan-bandwidth-unlimited')
   const observeEvents = observeEventsForPlan(plan)
   const observeFeature = observeEvents > 0
     ? planFeature(t('plan-observe-events', { count: formatNumberValue(observeEvents) }))

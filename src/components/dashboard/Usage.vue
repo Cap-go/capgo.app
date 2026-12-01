@@ -449,12 +449,10 @@ const allLimits = computed(() => {
     }
     newP.mau[plan.name] = plan.mau
     newP.storage[plan.name] = plan.storage
-    newP.bandwidth[plan.name] = plan.bandwidth
     return newP
   }, {
     mau: {} as any,
     storage: {} as any,
-    bandwidth: {} as any,
   })
 })
 
@@ -1093,7 +1091,7 @@ onBeforeUnmount(() => {
       class="col-span-full sm:col-span-6 xl:col-span-4"
     />
     <UsageCard
-      :limits="allLimits.bandwidth" :colors="colors.orange" :data="bandwidthData" :data-by-app="bandwidthDataByApp" :app-names="appNames" :accumulated="useBillingPeriod && showCumulative"
+      :limits="{}" :colors="colors.orange" :data="bandwidthData" :data-by-app="bandwidthDataByApp" :app-names="appNames" :accumulated="useBillingPeriod && showCumulative"
       :title="t('Bandwidth')" :unit="t('units-gb')"
       :use-billing-period="useBillingPeriod"
       :is-loading="isLoading"

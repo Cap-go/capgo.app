@@ -527,7 +527,8 @@ app.post('/', async (c) => {
   // Calculate costs
   const included = body.included ?? {}
   const mauResult = calculateMetricCost(mau, 'mau', Number(included.mau ?? 0))
-  const bandwidthResult = calculateMetricCost(bandwidth, 'bandwidth', Number(included.bandwidth ?? 0))
+  // Bandwidth is unlimited on every plan: it never costs credits.
+  const bandwidthResult: MetricBreakdown = { cost: 0, tiers: [] }
   const storageResult = calculateMetricCost(storage, 'storage', Number(included.storage ?? 0))
   const buildTimeResult = calculateMetricCost(buildTime, 'build_time', Number(included.build_time ?? 0))
 

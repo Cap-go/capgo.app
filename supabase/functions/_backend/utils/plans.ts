@@ -33,9 +33,9 @@ const PLAN_USAGE_ALERT_EVENT_BY_THRESHOLD: Record<(typeof PLAN_USAGE_ALERT_THRES
   70: 'user:usage_70_percent_of_plan',
   90: 'user:usage_90_percent_of_plan',
 }
+// Bandwidth is unlimited on every plan: it never drives usage alerts or the total percent.
 const PLAN_USAGE_METRICS: Array<{ key: PlanUsageMetric, metric: CreditMetric }> = [
   { key: 'mau_percent', metric: 'mau' },
-  { key: 'bandwidth_percent', metric: 'bandwidth' },
   { key: 'storage_percent', metric: 'storage' },
   { key: 'build_time_percent', metric: 'build_time' },
 ]
@@ -321,12 +321,12 @@ function planToInt(plan: string) {
 
 interface FindBestPlanArgs {
   mau: number
-  bandwidth: number
   storage: number
   build_time_unit?: number
 }
 
-export async function findBestPlan(c: Context, stats: Database['public']['Functions']['find_best_plan_v3']['Args'] | FindBestPlanArgs): Promise<string> {
+/** Smallest plan that fits MAU, storage and build time. Bandwidth is unlimited, so it never counts. */
+export async function findBestPlan(c: Context, stats: FindBestPlanArgs): Promise<string> {
   const buildTimeSeconds = 'build_time_unit' in stats ? stats.build_time_unit : 0
 
   let data: string | null
@@ -334,7 +334,7 @@ export async function findBestPlan(c: Context, stats: Database['public']['Functi
     data = await withRlsContext(c, servicePrincipal, async (client) => {
       const result = await client.query<{ plan: string | null }>(
         'SELECT public.find_best_plan_v3(mau => $1::bigint, bandwidth => $2::double precision, storage => $3::double precision, build_time_unit => $4::bigint) AS plan',
-        [stats.mau ?? 0, stats.bandwidth, stats.storage, buildTimeSeconds ?? 0],
+        [stats.mau ?? 0, 0, stats.storage, buildTimeSeconds ?? 0],
       )
       return result.rows[0]?.plan ?? null
     })
@@ -382,10 +382,11 @@ async function userAbovePlan(c: Context, org: {
   const planId = currentPlan?.id
   const extraMau = creditOnlyMode ? 0 : await getOrgExtraMau(c, orgId)
 
+  // Bandwidth is unlimited on every plan: it never creates an overage, debits
+  // credits or sets bandwidth_exceeded.
   const metrics: Array<{ key: CreditMetric, usage: number, limit: number | null | undefined }> = [
     { key: 'mau', usage: Number(totalStats.mau ?? 0), limit: creditOnlyMode ? 0 : (currentPlan?.mau == null ? currentPlan?.mau : currentPlan.mau + extraMau) },
     { key: 'storage', usage: Number(totalStats.storage ?? 0), limit: creditOnlyMode ? 0 : currentPlan?.storage },
-    { key: 'bandwidth', usage: Number(totalStats.bandwidth ?? 0), limit: creditOnlyMode ? 0 : currentPlan?.bandwidth },
     { key: 'build_time', usage: Number(totalStats.build_time_unit ?? 0), limit: creditOnlyMode ? 0 : currentPlan?.build_time_unit },
   ]
 
@@ -433,7 +434,6 @@ async function userAbovePlan(c: Context, org: {
   const bestPlan = await findBestPlan(c, {
     mau: totalStats.mau,
     storage: totalStats.storage,
-    bandwidth: totalStats.bandwidth,
     build_time_unit: totalStats.build_time_unit,
   })
 

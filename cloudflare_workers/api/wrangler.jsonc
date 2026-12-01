@@ -42,6 +42,7 @@
       },
       "vars": {
         "ENV_NAME": "capgo_api-prod",
+        "FILES_BANDWIDTH_ZONE_TAGS": "7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce",
         "MCP_OAUTH_ISSUER": "https://capgo.app",
         "MCP_OAUTH_API_ORIGIN": "https://api.capgo.app",
         "HTTP_DISPATCH_ALLOWED_ORIGINS": "https://xvwzpoazmxkqosrdewyv.supabase.co"

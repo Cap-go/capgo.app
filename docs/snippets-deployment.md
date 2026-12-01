@@ -55,21 +55,21 @@ hosts) from the data center's cache, so a repeated read skips the files worker
 invocation. Each file is stored once per data center, keyed by path and
 checksum `key` without `device_id` or `sg`.
 
-- Only the files worker decides what is shared: when the snippet asks
-  (`x-capgo-files-snippet: 1`), the worker adds `x-capgo-files-fill` (TTL, one
-  day) and `x-capgo-files-fill-tags` to a plain full `GET` 200 of an app-scoped
-  file of at most 1 MiB with a known length, for requests without an `Origin`
-  header (native downloads; browser reads keep their per-origin CORS answer)
+- Only the files worker decides what is shared, and it writes the copy
+  itself into the zone cache the snippet reads. On a miss the snippet passes
+  the read through with `x-capgo-files-snippet: 1`; the worker stores a plain
+  full `GET` 200 of an app-scoped file with a known length (up to 500 MiB,
+  one-day TTL) for requests without an `Origin` header (native downloads;
+  browser reads keep their per-origin CORS answer)
   (`supabase/functions/_backend/files/files_edge_fill.ts`). Range reads, CLI
-  checks, `nocache`, `HEAD`, uploads and files above 1 MiB stream from the
-  worker as before.
+  checks, `nocache`, `HEAD` and uploads stream from the worker as before.
+- The snippet never holds a file: a hit streams from the cache, a miss
+  streams from the worker. Files up to 8 MiB are teed while the device
+  receives them; larger ones are stored first and streamed back from the
+  copy, so worker memory stays flat.
 - While the serving-region gate is enabled (`servingRegionReaderEpoch`), the
-  worker marks nothing: every read reaches the ingress. Before enabling it,
+  worker stores nothing: every read reaches the ingress. Before enabling it,
   purge the `capgo-files-v1` tag so no earlier copy outlives the switch.
-- The snippet calls the worker at most once per request: a fill is a tee of
-  that answer (stored while the device receives it), so a failed store still
-  returns the worker's answer. That is why fills are capped at 1 MiB, under
-  the snippet's 2 MB memory.
 - Deleting a bundle queues a `files` scope purge of `capgo-files-v1-<app>`
   through `updates_cache_purge_pending`, so copies of that app are dropped in
   every data center. The one-day TTL bounds anything else.
