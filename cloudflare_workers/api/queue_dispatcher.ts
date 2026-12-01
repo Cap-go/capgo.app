@@ -1,10 +1,11 @@
 import type { DurableObjectState } from '@cloudflare/workers-types'
 import type { HttpDispatchRequest, HttpDispatchRow } from '../../supabase/functions/_backend/utils/http_dispatch.ts'
-import { buildHttpDispatchRequests, dispatchAllowedOrigins } from '../../supabase/functions/_backend/utils/http_dispatch.ts'
+import { apiWorkerPathForFunctionsUrl, buildHttpDispatchRequests, dispatchAllowedOrigins } from '../../supabase/functions/_backend/utils/http_dispatch.ts'
 
 const TICK_MS = 1000
 const CLAIM_TIMEOUT_MS = 10_000
-const CLAIM_URL = 'https://api-self.capgo.internal/triggers/http_dispatch/claim'
+const API_SELF_ORIGIN = 'https://api-self.capgo.internal'
+const CLAIM_URL = `${API_SELF_ORIGIN}/triggers/http_dispatch/claim`
 export const QUEUE_DISPATCHER_NAME = 'global'
 
 interface Env {
@@ -119,10 +120,19 @@ export class QueueDispatcher {
   }
 
   private dispatch(rows: HttpDispatchRow[]) {
+    // Wakeup URLs still use the Supabase Edge Functions path
+    // (get_db_url() || '/functions/v1/triggers/...'). Those handlers live in
+    // this worker now: call them through the service binding, whatever host
+    // db_url names. The API secret then never leaves the worker, and a public
+    // request back to our own hostname is not reliable (prod 522s).
+    const routed = rows.map((row) => {
+      const apiPath = apiWorkerPathForFunctionsUrl(row.url)
+      return apiPath === null ? row : { ...row, url: `${API_SELF_ORIGIN}${apiPath}` }
+    })
     const { requests, rejected } = buildHttpDispatchRequests(
-      rows,
+      routed,
       this.env.API_SECRET!,
-      dispatchAllowedOrigins([this.env.SUPABASE_URL, ...(this.env.HTTP_DISPATCH_ALLOWED_ORIGINS ?? '').split(',').map(origin => origin.trim())]),
+      dispatchAllowedOrigins([API_SELF_ORIGIN, this.env.SUPABASE_URL, ...(this.env.HTTP_DISPATCH_ALLOWED_ORIGINS ?? '').split(',').map(origin => origin.trim())]),
     )
     for (const row of rejected)
       logError('queue_dispatcher_url_rejected', new Error('dispatch URL origin is not allowed'), { target: row.target, url: row.url })
@@ -156,7 +166,10 @@ export class QueueDispatcher {
 
   private async send(request: HttpDispatchRequest) {
     try {
-      const response = await fetch(request.url, { ...request.init, signal: AbortSignal.timeout(request.timeoutMs) })
+      const init = { ...request.init, signal: AbortSignal.timeout(request.timeoutMs) }
+      const response = new URL(request.url).origin === API_SELF_ORIGIN
+        ? await this.env.API_SELF!.fetch(request.url, init)
+        : await fetch(request.url, init)
       // Drain the body so the connection is released.
       await response.arrayBuffer()
       if (!response.ok)

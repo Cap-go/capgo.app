@@ -225,7 +225,7 @@ describe('bundle upload sessions', () => {
   })
 
   // Delta is a Workers-only feature, like the files config advertises to the CLI.
-  it.skipIf(process.env.USE_CLOUDFLARE_WORKERS !== 'true')('builds the delta manifest from the uploaded zip', async () => {
+  it('builds the delta manifest from the uploaded zip', async () => {
     const big = 'notifyAppReady(); '.repeat(1000)
     const prepared = await prepare('9.0.0', { delta: true, channel: 'upload-session-delta' })
     expect(prepared.status).toBe(200)
@@ -260,7 +260,7 @@ describe('bundle upload sessions', () => {
     expect(brotliDecompressSync(Buffer.from(await stored!.arrayBuffer())).toString()).toBe(big)
   })
 
-  it.skipIf(process.env.USE_CLOUDFLARE_WORKERS !== 'true')('publishes a delta pack and rejects tampered blobs', async () => {
+  it('publishes a delta pack and rejects tampered blobs', async () => {
     const files = { 'index.html': '<html></html>', 'app.js': 'notifyAppReady()' }
     function pack(tamper = false) {
       const zip = new AdmZip()

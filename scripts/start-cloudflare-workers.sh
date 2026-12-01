@@ -169,6 +169,16 @@ for plugin_state_var in PLUGIN_STATE_KV PLUGIN_STATE_KV_AUTHORITATIVE PLUGIN_STA
   fi
 done
 
+# Callers (E2E: scripts/serve-backend-playwright.ts) can add or override
+# worker variables; appended values win over the ones above.
+if [[ -n "${CLOUDFLARE_WORKERS_EXTRA_ENV_FILE:-}" ]]; then
+  if [[ ! -f "${CLOUDFLARE_WORKERS_EXTRA_ENV_FILE}" ]]; then
+    echo "CLOUDFLARE_WORKERS_EXTRA_ENV_FILE does not exist: ${CLOUDFLARE_WORKERS_EXTRA_ENV_FILE}" >&2
+    exit 1
+  fi
+  cat "${CLOUDFLARE_WORKERS_EXTRA_ENV_FILE}" >> "${RUNTIME_ENV_FILE}"
+fi
+
 for s3_var in S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY S3_REGION; do
   s3_value_var="${s3_var}_TO_USE"
   if [[ -n "${!s3_value_var}" ]]; then
@@ -182,9 +192,10 @@ echo -e "${GREEN}Starting API, Plugin and Files workers in one local runtime...$
 bun "${ROOT_DIR}/scripts/local-cloudflare-workers.ts" "${ROOT_DIR}" "${RUNTIME_ENV_FILE}" "${PERSIST_DIR}" "${CLOUDFLARE_API_PORT}" "${CLOUDFLARE_PLUGIN_PORT}" "${CLOUDFLARE_FILES_PORT}" "${API_INSPECTOR_PORT}" &
 WORKERS_PID=$!
 
-# Opt-in: send queue wakeups through the outbox and the QueueDispatcher Durable
-# Object like prod, instead of pg_net (`bun run backend` turns it on).
-if [[ "${LOCAL_QUEUE_DISPATCHER:-false}" == "true" ]]; then
+# Queue wakeups go through the outbox and the QueueDispatcher Durable Object,
+# like prod: nothing else wakes the queue consumers (no Supabase Edge
+# Functions). LOCAL_QUEUE_DISPATCHER=false skips it.
+if [[ "${LOCAL_QUEUE_DISPATCHER:-true}" == "true" ]]; then
   echo -e "${GREEN}Routing queue wakeups to the local QueueDispatcher...${NC}"
   SUPABASE_DB_URL="${SUPABASE_DB_URL}" SUPABASE_URL="${SUPABASE_URL}" CLOUDFLARE_API_PORT="${CLOUDFLARE_API_PORT}" \
     bun "${ROOT_DIR}/scripts/local-queue-dispatcher.ts" &

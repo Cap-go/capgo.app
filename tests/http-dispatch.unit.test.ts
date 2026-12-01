@@ -104,7 +104,11 @@ function createDispatcher(claimResponse: () => Promise<Response>, env: Record<st
       alarms.length = 0
     }),
   }
-  const apiSelf = { fetch: vi.fn(claimResponse) }
+  // Claims and the /functions/v1 wakeups both go through API_SELF; the
+  // wakeups land on the stubbed global fetch so tests can hold or inspect them.
+  const apiSelf = {
+    fetch: vi.fn((url: string, init?: RequestInit) => url.endsWith('/triggers/http_dispatch/claim') ? claimResponse() : fetch(url, init)),
+  }
   const dispatcher = new QueueDispatcher(
     { storage } as never,
     { API_SECRET: 'secret', SUPABASE_URL: 'https://sb.capgo.app', HTTP_DISPATCH_ALLOWED_ORIGINS: ORIGIN, API_SELF: apiSelf, QUEUE_DISPATCHER: {}, ...env } as never,
@@ -126,9 +130,36 @@ describe('QueueDispatcher', () => {
     expect(claimUrl).toContain('/triggers/http_dispatch/claim')
     expect(claimInit.headers).toEqual({ apisecret: 'secret' })
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
-    expect(url).toBe(CONSUMER_URL)
+    // The Supabase Edge Functions path is served by this worker: sent through
+    // the self binding with the /functions/v1 prefix dropped.
+    expect(url).toBe('https://api-self.capgo.internal/triggers/queue_consumer/sync')
+    expect(apiSelf.fetch).toHaveBeenCalledWith(url, expect.anything())
     expect((init.headers as Record<string, string>).apisecret).toBe('secret')
     expect(init.signal).toBeInstanceOf(AbortSignal)
+  })
+
+  it('sends Supabase-path wakeups to itself whatever host db_url names', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}'))
+    vi.stubGlobal('fetch', fetchMock)
+    const { dispatcher } = createDispatcher(async () => Response.json({ rows: [row({ url: 'http://kong:8000/functions/v1/triggers/queue_consumer/sync' })] }))
+
+    await dispatcher.alarm()
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+
+    expect((fetchMock.mock.calls[0] as unknown as [string])[0]).toBe('https://api-self.capgo.internal/triggers/queue_consumer/sync')
+  })
+
+  it('sends other allowed URLs over plain fetch', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}'))
+    vi.stubGlobal('fetch', fetchMock)
+    const directUrl = `${ORIGIN}/triggers/queue_consumer/sync`
+    const { dispatcher, apiSelf } = createDispatcher(async () => Response.json({ rows: [row({ url: directUrl })] }))
+
+    await dispatcher.alarm()
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+
+    expect((fetchMock.mock.calls[0] as unknown as [string])[0]).toBe(directUrl)
+    expect(apiSelf.fetch).toHaveBeenCalledTimes(1)
   })
 
   it('does not wait for slow consumer calls before finishing the tick', async () => {

@@ -1,3 +1,4 @@
+import { mapLegacyFunctionsPath } from '../supabase/functions/_backend/utils/functions_v1_compat.ts'
 import { LOCAL_URL_HEADER, LOCAL_WORKER_HEADER } from './local-cloudflare-proxy-headers.ts'
 
 interface LocalWorkerBindings {
@@ -8,9 +9,16 @@ interface LocalWorkerBindings {
 
 export default {
   fetch(request: Request, env: LocalWorkerBindings): Promise<Response> | Response {
-    const target = request.headers.get(LOCAL_WORKER_HEADER) ?? 'api'
-    const originalUrl = request.headers.get(LOCAL_URL_HEADER) ?? request.url
-    const forwarded = new Request(originalUrl, request)
+    let target = request.headers.get(LOCAL_WORKER_HEADER) ?? 'api'
+    const url = new URL(request.headers.get(LOCAL_URL_HEADER) ?? request.url)
+    // Old Supabase Edge Functions paths (/functions/v1/<name>/...): same mapping
+    // as the sb.capgo.app snippet in prod, so legacy clients work locally too.
+    const legacy = mapLegacyFunctionsPath(url.pathname)
+    if (legacy) {
+      target = legacy.worker
+      url.pathname = legacy.path
+    }
+    const forwarded = new Request(url, request)
     forwarded.headers.delete(LOCAL_WORKER_HEADER)
     forwarded.headers.delete(LOCAL_URL_HEADER)
     switch (target) {

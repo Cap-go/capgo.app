@@ -1,14 +1,14 @@
 # Cloudflare Workers Testing Guide
 
-This guide explains how to run tests against Cloudflare Workers instead of
-Supabase Edge Functions.
+This guide explains how the tests run against the local Cloudflare Workers.
 
 ## Overview
 
-By default, tests run against Supabase Edge Functions
-(`supabase functions serve`). However, since production primarily uses
-Cloudflare Workers, you can now run tests directly against local Cloudflare
-Workers to ensure compatibility.
+Capgo has no Supabase Edge Functions: every endpoint is a Cloudflare Worker,
+in production and locally (wrangler). All integration tests call the local
+workers; Supabase only provides the database, auth and storage. Coming from
+the old `supabase functions serve` setup? See
+[docs/migrate-from-supabase-edge-functions.md](docs/migrate-from-supabase-edge-functions.md).
 
 ## Architecture
 
@@ -32,15 +32,6 @@ The application has three Cloudflare Workers:
 2. Database must be seeded: `supabase db reset`
 3. Environment variables must be configured in `cloudflare_workers/.env.local`
    Note: `./scripts/start-cloudflare-workers.sh` overrides the Supabase keys at runtime using `supabase status` to match your local instance, and also sets Cloudflare-local defaults like `CLOUDFLARE_FUNCTION_URL`.
-## Testing Modes
-
-The workers support two testing modes:
-
-### PostgreSQL
-
-- Tests the traditional PostgreSQL code path
-- Simpler and faster for basic testing
-
 ## Running Tests
 
 ### Option 1: Manual Setup (Recommended for Development)
@@ -88,10 +79,9 @@ kill $WORKERS_PID
 
 ## Environment Variables
 
-The Cloudflare Worker tests use the following environment variables (set
-automatically by `vitest.config.cloudflare.ts`):
+The tests use the following environment variables (set automatically by every
+`vitest.config*.ts` from `CLOUDFLARE_WORKER_PORT_OFFSET`):
 
-- `USE_CLOUDFLARE_WORKERS=true` - Enables Cloudflare Worker mode
 - `CLOUDFLARE_API_URL=http://127.0.0.1:8787` - API Worker URL
 - `CLOUDFLARE_PLUGIN_URL=http://127.0.0.1:8788` - Plugin Worker URL
 - `CLOUDFLARE_FILES_URL=http://127.0.0.1:8789` - Files Worker URL
@@ -108,15 +98,14 @@ correct worker:
 This is done via the `getEndpointUrl()` helper function which determines the
 correct worker based on the endpoint path.
 
-## Differences from Supabase Edge Functions
+## Legacy `/functions/v1` paths
 
-1. **Port Configuration**: Cloudflare Workers run on different ports (8787,
-   8788, 8789)
-2. **Environment Loading**: Uses `cloudflare_workers/.env.local` instead of
-   Supabase secrets
-3. **Runtime**: Uses Cloudflare Workers runtime instead of Deno
-4. **Worker Separation**: API and Plugin endpoints are handled by separate
-   workers
+Old clients (and the database's queue wakeup URLs) use Supabase-style paths
+such as `/functions/v1/triggers/queue_consumer/sync`. On the API worker port,
+the local router maps them to the worker that serves them, with the prefix
+stripped (`scripts/local-cloudflare-router.ts`, mapping in
+`supabase/functions/_backend/utils/functions_v1_compat.ts`). Production applies
+the same mapping on `sb.capgo.app`.
 
 ## Troubleshooting
 

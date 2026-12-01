@@ -5,20 +5,18 @@ import { execFile } from 'node:child_process'
 import { constants, createCipheriv, createHash, createPublicKey, privateEncrypt, randomBytes } from 'node:crypto'
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { chdir, cwd, env } from 'node:process'
+import { chdir, cwd } from 'node:process'
 import { CapgoSDK } from '@capgo/cli/sdk'
 import AdmZip from 'adm-zip'
 import { getChannelsToAssignByChecksum, parseUploadChannels } from '../cli/src/bundle/upload-channels'
 import { BASE_DEPENDENCIES, BASE_DEPENDENCIES_OLD, BASE_PACKAGE_JSON, TEMP_DIR_NAME } from './cli-utils'
-import { APIKEY_TEST_ORG_SUPER_ADMIN, getSupabaseClient, USER_ID } from './test-utils'
+import { APIKEY_TEST_ORG_SUPER_ADMIN, CLOUDFLARE_API_URL, CLOUDFLARE_FILES_URL, getSupabaseClient, USER_ID } from './test-utils'
 
 const ROOT_DIR = cwd()
 
 // Path to the project's capacitor.config.ts that the SDK modifies during key generation
 const CAPACITOR_CONFIG_PATH = join(ROOT_DIR, 'capacitor.config.ts')
 
-// Supabase base URL (not including /functions/v1)
-const SUPABASE_URL = env.SUPABASE_URL || 'http://localhost:54321'
 
 /**
  * SDK-based CLI test utilities
@@ -45,8 +43,8 @@ function generateDefaultJsonCliConfig(appId: string) {
     plugins: {
       CapacitorUpdater: {
         autoUpdate: false,
-        // Point TUS uploads to local Supabase instance for testing
-        localApiFiles: `${SUPABASE_URL}/functions/v1/files`,
+        // Point TUS uploads at the local files worker
+        localApiFiles: CLOUDFLARE_FILES_URL,
       },
     },
   }
@@ -601,7 +599,8 @@ async function buildUploadPayload(appId: string, options: UploadOptions) {
 export function createTestSDK(apikey: string = APIKEY_TEST_ORG_SUPER_ADMIN) {
   const sdk = new CapgoSDK({
     apikey,
-    apiHost: `${SUPABASE_URL}/functions/v1`,
+    apiHost: CLOUDFLARE_API_URL,
+    filesHost: CLOUDFLARE_FILES_URL,
   })
 
   // Keep repo tests on repo-controlled RBAC checks while the published CLI SDK
@@ -1091,7 +1090,8 @@ export async function generateEncryptionKeysSDK(appId: string, force = true) {
         import { CapgoSDK } from '@capgo/cli/sdk'
 
         const sdk = new CapgoSDK({
-          apiHost: ${JSON.stringify(`${SUPABASE_URL}/functions/v1`)},
+          apiHost: ${JSON.stringify(CLOUDFLARE_API_URL)},
+          filesHost: ${JSON.stringify(CLOUDFLARE_FILES_URL)},
         })
 
         const result = await sdk.generateEncryptionKeys({ force: ${force ? 'true' : 'false'} })

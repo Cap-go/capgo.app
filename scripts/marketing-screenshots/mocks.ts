@@ -1,4 +1,5 @@
 import type { Page, Route } from '@playwright/test'
+import process from 'node:process'
 import * as fx from './fixtures'
 
 // Route mocks for everything the local stack cannot serve with realistic data:
@@ -77,7 +78,9 @@ function edgeResponse(path: string, url: URL, body: any): unknown {
 }
 
 export async function installMocks(page: Page) {
-  await page.route('**/functions/v1/**', async (route) => {
+  // `bun run serve:worktree` points the console at the local API worker.
+  const apiHost = `127.0.0.1:${8787 + Number(process.env.CLOUDFLARE_WORKER_PORT_OFFSET || '0')}`
+  await page.route(url => url.host === apiHost || url.pathname.includes('/functions/v1/'), async (route) => {
     const request = route.request()
     if (request.method() === 'OPTIONS') {
       return route.fulfill({

@@ -1,10 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { env } from 'node:process'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { executeSQL, fetchTestRequest, getAuthHeaders, getEndpointUrl, ORG_ID, USER_EMAIL } from './test-utils.ts'
 
 // auth.md agent registration lives next to the hosted MCP OAuth server, on the Cloudflare API worker only.
-const USE_CLOUDFLARE = env.USE_CLOUDFLARE_WORKERS === 'true'
 const CLAIM_GRANT = 'urn:workos:agent-auth:grant-type:claim'
 
 let jwtHeaders: Record<string, string>
@@ -59,11 +57,10 @@ async function deleteUserKey(id: number) {
 }
 
 beforeAll(async () => {
-  if (USE_CLOUDFLARE)
-    jwtHeaders = await getAuthHeaders()
+  jwtHeaders = await getAuthHeaders()
 })
 
-describe.skipIf(!USE_CLOUDFLARE)('auth.md service_auth agent registration', () => {
+describe('auth.md service_auth agent registration', () => {
   it('registers, claims on the console and hands the agent a working API key once', async () => {
     const registration = await register(` ${USER_EMAIL.toUpperCase()} `)
     expect(registration).toMatchObject({ registration_type: 'service_auth', post_claim_scopes: ['capgo'] })

@@ -301,11 +301,34 @@ function resolveFunctionUrl(c: Context, function_name: string, function_type: st
   if (normalizedType === 'cloudflare' && cfUrl)
     return `${cfUrl}/triggers/${function_name}`
 
-  // Prefer Cloudflare whenever it is configured; Supabase is the local/dev fallback.
-  if (cfUrl)
-    return `${cfUrl}/triggers/${function_name}`
+  // Every trigger runs in the API worker; CLOUDFLARE_FUNCTION_URL is its origin.
+  if (!cfUrl)
+    throw simpleError('queue_function_url_missing', 'CLOUDFLARE_FUNCTION_URL must point at the API worker', { function_name })
+  return `${cfUrl}/triggers/${function_name}`
+}
 
-  return `${getEnv(c, 'SUPABASE_URL')}/functions/v1/triggers/${function_name}`
+interface ApiSelfBinding { fetch: (input: string, init?: RequestInit) => Promise<Response> }
+
+/**
+ * The consumer runs inside the API worker, which also serves the handlers it
+ * calls. A public request back to our own hostname is not reliable (prod 522s,
+ * see plugin_notification_flush.ts), so same-origin calls use the API_SELF
+ * service binding when the worker has one.
+ */
+function queueFetch(c: Context, targetUrl: string, init: RequestInit): Promise<Response> {
+  const apiSelf = (c.env as { API_SELF?: ApiSelfBinding } | undefined)?.API_SELF
+  const cfUrl = getEnv(c, 'CLOUDFLARE_FUNCTION_URL')
+  if (apiSelf && cfUrl) {
+    try {
+      const target = new URL(targetUrl)
+      if (target.origin === new URL(cfUrl).origin)
+        return apiSelf.fetch(`https://api-self.capgo.internal${target.pathname}${target.search}`, init)
+    }
+    catch {
+      // Not a URL we can map: fall through to a plain fetch.
+    }
+  }
+  return fetch(targetUrl, init)
 }
 
 function queueFailureResponse(errorCode: string, message: string, moreInfo: Record<string, unknown> = {}, status = 599): Response {
@@ -1028,7 +1051,7 @@ export async function http_post_helper(
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
 
   try {
-    const response = await fetch(targetUrl, {
+    const response = await queueFetch(c, targetUrl, {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
