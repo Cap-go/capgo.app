@@ -1143,7 +1143,12 @@ image changes in that repository, then commit the new submodule pointer here.
 Local visual-diff captures stay in `.context/visual-diff/` and are not committed.
 
 The `Repository weight` check fails when a pull request adds a file under a forbidden
-screenshot path above, or a media or archive file over 1 MiB anywhere. Every file
+screenshot path above, a media or archive file over 1 MiB anywhere, or a PNG.
+Use WebP or SVG for images. PNG is only allowed where a platform requires it:
+`android/`, `ios/`, `public/favicon*.png`, `public/pwa-*.png`, the
+`@capacitor/assets` sources (`assets/icon-*.png`, `assets/splash*.png`),
+`assets/plugin/` and `public/invoice/`. Marketing images (README banner, social
+card, Stripe plan images) live in `fastlane/store-assets/marketing/`. Every file
 merged into `main` stays in every clone forever.
 
 ### Visual diff for UI changes

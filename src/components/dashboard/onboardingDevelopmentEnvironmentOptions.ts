@@ -10,9 +10,9 @@ import editorNeovim from '../../assets/onboarding-tools/editor-neovim.svg?url'
 import editorTerminal from '../../assets/onboarding-tools/editor-terminal.svg?url'
 import editorVim from '../../assets/onboarding-tools/editor-vim.svg?url'
 import editorVscode from '../../assets/onboarding-tools/editor-vscode.svg?url'
-import hostedBase44 from '../../assets/onboarding-tools/hosted-base44.png?url'
-import hostedBolt from '../../assets/onboarding-tools/hosted-bolt.png?url'
-import hostedLovable from '../../assets/onboarding-tools/hosted-lovable.png?url'
+import hostedBase44 from '../../assets/onboarding-tools/hosted-base44.webp?url'
+import hostedBolt from '../../assets/onboarding-tools/hosted-bolt.webp?url'
+import hostedLovable from '../../assets/onboarding-tools/hosted-lovable.webp?url'
 import hostedV0 from '../../assets/onboarding-tools/hosted-v0.svg?url'
 
 export interface OnboardingDevelopmentEnvironmentOption {
