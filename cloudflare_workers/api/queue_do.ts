@@ -140,12 +140,12 @@ async function resetMessage(stub: DurableObjectStub, key: string) {
 export function messageDurableObjectDispatcher(namespace: DurableObjectNamespace): QueueMessageDispatcher {
   return async ({ functionName, body, headers, metadata, timeoutMs }: QueueTriggerRequest) => {
     const key = `${metadata.queueName}:${metadata.msgId}:${metadata.readCount}`
-    const stub = namespace.get(namespace.idFromName(key))
+    const id = namespace.idFromName(key)
     // The trigger's own timeout plus the background-work cap the object applies before answering.
     const limitMs = timeoutMs + MESSAGE_BACKGROUND_TIMEOUT_MS
     try {
       const run: QueueMessageRun = { functionName, body, headers }
-      const response = stub.fetch(MESSAGE_RUN_URL, { method: 'POST', body: JSON.stringify(run) }) as unknown as Promise<Response>
+      const response = namespace.get(id).fetch(MESSAGE_RUN_URL, { method: 'POST', body: JSON.stringify(run) }) as unknown as Promise<Response>
       return await withTimeout(response.then(bufferResponse), limitMs)
     }
     catch (error) {
@@ -158,7 +158,8 @@ export function messageDurableObjectDispatcher(namespace: DurableObjectNamespace
     }
     finally {
       // After a timeout too: the reset stops the run, and the message is read again later.
-      await resetMessage(stub, key)
+      // A fresh stub: one whose call threw cannot be used again.
+      await resetMessage(namespace.get(id), key)
     }
   }
 }

@@ -460,7 +460,9 @@ async function processQueueMessage(c: Context, queueName: string, message: Messa
   const dispatchBody = prepareQueueHttpBody(function_name, body)
   const payloadSize = JSON.stringify(dispatchBody).length
   const start = Date.now()
-  const targetUrl = getQueueTargetUrl(c, function_name, function_type, dispatcher)
+  // cloudflare_pp messages keep their HTTP target (CLOUDFLARE_PP_FUNCTION_URL).
+  const messageDispatcher = function_type === 'cloudflare_pp' ? undefined : dispatcher
+  const targetUrl = getQueueTargetUrl(c, function_name, function_type, messageDispatcher)
   const trace = getQueueMessageTrace(function_name, body)
 
   try {
@@ -480,7 +482,7 @@ async function processQueueMessage(c: Context, queueName: string, message: Messa
       msgId: message.msg_id,
       queueName,
       readCount: message.read_ct,
-    }, targetUrl, waitForCompletion, dispatcher)
+    }, targetUrl, waitForCompletion, messageDispatcher)
     const errorDetails = await extractErrorDetails(result.response)
     const durationMs = Date.now() - start
 

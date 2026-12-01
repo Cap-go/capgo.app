@@ -107,19 +107,20 @@ describe('QueueMessage', () => {
 function fakeNamespace(fetchImpl: (url: string, init?: RequestInit) => Promise<Response>) {
   const names: string[] = []
   const calls: string[] = []
+  const stubs = { count: 0 }
   const namespace = {
     idFromName: (name: string) => {
       names.push(name)
       return name
     },
-    get: () => ({
+    get: () => (stubs.count++, {
       fetch: async (url: string, init?: RequestInit) => {
         calls.push(new URL(url).pathname)
         return fetchImpl(url, init)
       },
     }),
   }
-  return { namespace: namespace as never, names, calls }
+  return { namespace: namespace as never, names, calls, stubs }
 }
 
 const triggerRequest = {
@@ -133,7 +134,7 @@ const triggerRequest = {
 describe('messageDurableObjectDispatcher', () => {
   it('runs one message on its own object, then resets that object', async () => {
     let runBody: unknown
-    const { namespace, names, calls } = fakeNamespace(async (url, init) => {
+    const { namespace, names, calls, stubs } = fakeNamespace(async (url, init) => {
       if (url.endsWith('/reset'))
         throw new Error(MESSAGE_RESET_REASON)
       runBody = JSON.parse(String(init?.body))
@@ -145,6 +146,8 @@ describe('messageDurableObjectDispatcher', () => {
     expect(names).toEqual(['on_app_create:12:3'])
     expect(runBody).toEqual({ functionName: 'on_app_create', body: { record: { id: 1 } }, headers: { apisecret: 'secret' } })
     expect(calls).toEqual(['/run', '/reset'])
+    // The reset goes through a fresh stub: a stub whose call threw cannot be reused.
+    expect(stubs.count).toBe(2)
     expect(response.status).toBe(202)
     expect(await response.json()).toEqual({ status: 'ok' })
     expect(cloudlogErr).not.toHaveBeenCalled()
