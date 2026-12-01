@@ -30,7 +30,10 @@ const deployHistory: { version_id: number }[] = []
 
 async function routeQuery(sql: string, params: any[], ctx: { appVersionsById: typeof appVersions, events: any[] }): Promise<any[]> {
   if (sql.includes('FROM public.deploy_history'))
-    return deployHistory.filter(row => row.version_id !== params[1]).slice(0, params[2])
+    return deployHistory
+      .filter(row => row.version_id !== params[1])
+      .slice(0, params[2])
+      .flatMap(row => ctx.appVersionsById[row.version_id] ? [ctx.appVersionsById[row.version_id]] : [])
 
   if (sql.includes('public.channels')) {
     // getCurrentChannel: select by id -> return the record as a public default.

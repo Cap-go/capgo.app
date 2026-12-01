@@ -238,17 +238,28 @@ async function loadChannelHistoryBundles(
 ): Promise<CompatibilityBundle[]> {
   if (record.version == null)
     return []
-  let previous: { version_id: number }[]
   try {
-    previous = await queryJson<{ version_id: number }>(
+    const rows = await queryJson<{ id: number, name: string, native_packages: unknown, min_update_version: string | null }>(
       pg,
-      `SELECT version_id FROM public.deploy_history
-      WHERE channel_id = $1 AND version_id <> $2
-      GROUP BY version_id
-      ORDER BY max(deployed_at) DESC NULLS LAST, max(id) DESC
-      LIMIT $3`,
+      `SELECT av.id, av.name, av.native_packages, av.min_update_version
+      FROM (
+        SELECT version_id, max(deployed_at) AS last_deployed_at, max(id) AS last_id
+        FROM public.deploy_history
+        WHERE channel_id = $1 AND version_id <> $2
+        GROUP BY version_id
+        ORDER BY max(deployed_at) DESC NULLS LAST, max(id) DESC
+        LIMIT $3
+      ) recent
+      JOIN public.app_versions av ON av.id = recent.version_id
+      ORDER BY recent.last_deployed_at DESC NULLS LAST, recent.last_id DESC`,
       [record.id, record.version, CHANNEL_HISTORY_BASELINE_LIMIT],
     )
+    return rows.map(row => ({
+      id: row.id,
+      name: row.name,
+      nativePackages: sanitizeNativePackages(row.native_packages),
+      minUpdateVersion: row.min_update_version,
+    }))
   }
   catch (error) {
     cloudlogErr({
@@ -260,13 +271,6 @@ async function loadChannelHistoryBundles(
     })
     return []
   }
-  const bundles: CompatibilityBundle[] = []
-  for (const row of previous) {
-    const bundle = await loadCompatibilityBundle(c, pg, row.version_id)
-    if (bundle)
-      bundles.push(bundle)
-  }
-  return bundles
 }
 
 /**
@@ -294,25 +298,29 @@ async function persistCompatibilityEvents(
     // (Case B) from a genuine default switch (Case A). A non-switch edit on an
     // already-public winner (name/flag toggle, or no version delta) emits nothing.
     const previousDefaults: PreviousDefault[] = []
-    let channelHistory: CompatibilityBundle[] | undefined
     const changeOccurredAt = record.updated_at ?? new Date().toISOString()
-    for (const platform of COMPATIBILITY_PLATFORMS) {
-      const recordIsDefault = Boolean(record.public && record[platform])
-      if (!recordIsDefault)
-        continue
+    const defaultPlatforms = COMPATIBILITY_PLATFORMS.filter(platform => Boolean(record.public && record[platform]))
+    const stillDefault = (platform: CompatibilityPlatform) => Boolean(oldRecord?.public && oldRecord[platform])
+    const versionChanged = oldRecord?.version != null && oldRecord.version !== record.version
+    const strategyChanged = !!oldRecord && oldRecord.version === record.version && oldRecord.disable_auto_update !== record.disable_auto_update
+    const sameChannelChange = (versionChanged || strategyChanged) && defaultPlatforms.some(stillDefault)
 
-      const oldWasDefault = Boolean(oldRecord && oldRecord.public && oldRecord[platform])
+    // Load every bundle the comparisons below need up front, in parallel.
+    const [previousBundle, channelHistory, demotedBundles] = await Promise.all([
+      versionChanged && sameChannelChange ? loadCompatibilityBundle(c, db, oldRecord?.version) : null,
+      sameChannelChange ? loadChannelHistoryBundles(c, db, record) : [],
+      Promise.all(defaultPlatforms.map(async (platform) => {
+        const demotedChannel = stillDefault(platform) ? null : previousDefaultChannelByPlatform[platform]
+        return demotedChannel ? await loadCompatibilityBundle(c, db, demotedChannel.version) : undefined
+      })),
+    ])
 
-      if (oldWasDefault) {
+    defaultPlatforms.forEach((platform, index) => {
+      if (stillDefault(platform)) {
         // Case B — same-channel version change. Only fires on an actual version
         // delta; an identical version (pure name/flag edit) yields no event.
-        if (oldRecord?.version != null && oldRecord.version !== record.version) {
-          const previousBundle = await loadCompatibilityBundle(c, db, oldRecord.version)
-          previousDefaults.push({
-            platform,
-            source: 'default_channel_version_changed',
-            bundle: previousBundle,
-          })
+        if (versionChanged) {
+          previousDefaults.push({ platform, source: 'default_channel_version_changed', bundle: previousBundle })
           // The previous bundle can hide a break the strategy kept off older
           // store builds; recheck those when the previous bundle raises nothing.
           const raisedAgainstPrevious = decideCompatibilityEvents({
@@ -321,50 +329,33 @@ async function persistCompatibilityEvents(
             previousDefaults: [{ platform, source: 'default_channel_version_changed', bundle: previousBundle }],
             changeOccurredAt,
           }).length > 0
-          if (!raisedAgainstPrevious) {
-            channelHistory ??= await loadChannelHistoryBundles(c, db, record)
-            const exposed = findExposedBaseline({
-              newChannel: record,
-              currentBundle,
-              platform,
-              candidates: channelHistory,
-              before: { strategy: oldRecord.disable_auto_update, bundle: previousBundle },
-              changeOccurredAt,
-            })
-            if (exposed)
-              previousDefaults.push({ platform, source: 'default_channel_version_changed', bundle: exposed })
-          }
+          if (raisedAgainstPrevious)
+            return
         }
         // Same bundle, new update strategy: a break the old strategy kept off
         // older store builds may now reach them.
-        else if (oldRecord && oldRecord.version === record.version && oldRecord.disable_auto_update !== record.disable_auto_update) {
-          channelHistory ??= await loadChannelHistoryBundles(c, db, record)
-          const exposed = findExposedBaseline({
-            newChannel: record,
-            currentBundle,
-            platform,
-            candidates: channelHistory,
-            before: { strategy: oldRecord.disable_auto_update, bundle: currentBundle },
-            changeOccurredAt,
-          })
-          if (exposed)
-            previousDefaults.push({ platform, source: 'default_channel_version_changed', bundle: exposed })
+        else if (!strategyChanged) {
+          return
         }
+        const exposed = findExposedBaseline({
+          newChannel: record,
+          currentBundle,
+          platform,
+          candidates: channelHistory,
+          before: { strategy: oldRecord?.disable_auto_update ?? record.disable_auto_update, bundle: versionChanged ? previousBundle : currentBundle },
+          changeOccurredAt,
+        })
+        if (exposed)
+          previousDefaults.push({ platform, source: 'default_channel_version_changed', bundle: exposed })
+        return
       }
-      else {
-        // Case A — default-channel switch: record NEWLY became the public default
-        // for this platform. The baseline is the channel this update demotes,
-        // captured before the demotion update ran.
-        const demotedChannel = previousDefaultChannelByPlatform[platform]
-        if (demotedChannel) {
-          previousDefaults.push({
-            platform,
-            source: 'default_channel_changed',
-            bundle: await loadCompatibilityBundle(c, db, demotedChannel.version),
-          })
-        }
-      }
-    }
+      // Case A — default-channel switch: record NEWLY became the public default
+      // for this platform. The baseline is the channel this update demotes,
+      // captured before the demotion update ran.
+      const demotedBundle = demotedBundles[index]
+      if (demotedBundle !== undefined)
+        previousDefaults.push({ platform, source: 'default_channel_changed', bundle: demotedBundle })
+    })
 
     // Unresolved events for this channel, so the decision layer can recognize a
     // revert to a known baseline and skip raising a mirror event for it.
