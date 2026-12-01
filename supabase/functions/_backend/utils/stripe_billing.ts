@@ -167,12 +167,15 @@ export function getRegionalPlanPriceId(regionalPriceIds: unknown, tier: PriceTie
   return typeof priceId === 'string' && priceId.trim() ? priceId.trim() : null
 }
 
-// Tier of a regional Stripe price listed in plans.regional_price_ids; null for any other price.
+// Tier of a regional Stripe price listed in plans.regional_price_ids, including the tier's replaced prices
+// (replaced_price_ids) still billed on existing subscriptions; null for any other price.
 export function getRegionalPriceTier(regionalPriceIds: unknown, priceId: string): PriceTier | null {
   if (!regionalPriceIds || typeof regionalPriceIds !== 'object')
     return null
   for (const [tier, ids] of Object.entries(regionalPriceIds)) {
-    if (isPriceTier(tier) && ids && typeof ids === 'object' && Object.values(ids).includes(priceId))
+    if (!isPriceTier(tier) || !ids || typeof ids !== 'object')
+      continue
+    if (Object.values(ids).some(value => value === priceId || (Array.isArray(value) && value.includes(priceId))))
       return tier
   }
   return null

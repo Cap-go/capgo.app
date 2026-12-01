@@ -179,4 +179,13 @@ describe('plan prices', () => {
     expect(getRegionalPriceTier({ p999: { price_m_id: 'price_full' } }, 'price_full')).toBeNull()
     expect(getRegionalPriceTier(null, 'price_full')).toBeNull()
   })
+
+  it.concurrent('keeps the tier of a replaced regional price', () => {
+    const regional = { p50: { price_y_id: 'price_y_new', replaced_price_ids: ['price_y_old', 'price_y_old_us'] }, p85: { replaced_price_ids: 'price_not_a_list' } }
+    expect(getRegionalPriceTier(regional, 'price_y_old')).toBe('p50')
+    expect(getRegionalPriceTier(regional, 'price_y_old_us')).toBe('p50')
+    expect(getRegionalPriceTier(regional, 'price_y_new')).toBe('p50')
+    expect(getRegionalPriceTier(regional, 'price_not')).toBeNull()
+    expect(getRegionalPlanPriceId(regional, 'p50', 'ee', 'year')).toBe('price_y_new')
+  })
 })

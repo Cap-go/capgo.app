@@ -6,6 +6,8 @@
 -- ~120 currencies as the monthly prices, each at exactly 10x the monthly amount.
 -- The replaced yearly prices stay active in Stripe for existing subscriptions: the full-price ones are
 -- kept in alt_price_y_ids here, the regional ones already are (the plans trigger only ever adds IDs).
+-- Each tier lists its replaced prices in replaced_price_ids, so they still resolve to their tier
+-- (getRegionalPriceTier: MRR and upgrade detection) without being sold again.
 -- Only the row still on the 2026-10 live yearly price changes, so local/test databases and reruns are untouched.
 UPDATE public.plans SET
   alt_price_y_ids = ARRAY(SELECT DISTINCT unnest(alt_price_y_ids || ARRAY[price_y_id, price_y_id_us])),
@@ -13,11 +15,14 @@ UPDATE public.plans SET
   price_y_id = 'price_1UhhnhGH46eYKnWwJwdV3ydf',
   price_y_id_us = 'price_1UhhnjLr632EP5z4Cub3j8WV',
   regional_price_ids = '{
-    "p85": {"price_m_id": "price_1UUwanGH46eYKnWwKvCMscEf", "price_y_id": "price_1UhhnhGH46eYKnWwnoSE6OBn", "price_m_id_us": "price_1UUwcKLr632EP5z4Qpny9Utl", "price_y_id_us": "price_1UhhnkLr632EP5z4NLywmGbN"},
-    "p70": {"price_m_id": "price_1UUwamGH46eYKnWwHrWIu0pc", "price_y_id": "price_1UhhniGH46eYKnWw7zXrHAi7", "price_m_id_us": "price_1UUwcILr632EP5z4kKSTSjP0", "price_y_id_us": "price_1UhhnkLr632EP5z4xmGlgi3n"},
-    "p60": {"price_m_id": "price_1UUwakGH46eYKnWwTqUAhU4F", "price_y_id": "price_1UhhniGH46eYKnWwXkuz64Mb", "price_m_id_us": "price_1UUwcGLr632EP5z43hGImJHf", "price_y_id_us": "price_1UhhnlLr632EP5z4zIAjTclT"},
-    "p50": {"price_m_id": "price_1UUwaiGH46eYKnWwRN2sZwtA", "price_y_id": "price_1UhhnjGH46eYKnWwtGzmCL6g", "price_m_id_us": "price_1UUwcELr632EP5z413Gk4SQ8", "price_y_id_us": "price_1UhhnmLr632EP5z4RmBpxoP6"}
+    "p85": {"price_m_id": "price_1UUwanGH46eYKnWwKvCMscEf", "price_y_id": "price_1UhhnhGH46eYKnWwnoSE6OBn", "price_m_id_us": "price_1UUwcKLr632EP5z4Qpny9Utl", "price_y_id_us": "price_1UhhnkLr632EP5z4NLywmGbN", "replaced_price_ids": ["price_1UUwazGH46eYKnWwIMXUE2bK", "price_1UUwcVLr632EP5z4b3iWS6mZ"]},
+    "p70": {"price_m_id": "price_1UUwamGH46eYKnWwHrWIu0pc", "price_y_id": "price_1UhhniGH46eYKnWw7zXrHAi7", "price_m_id_us": "price_1UUwcILr632EP5z4kKSTSjP0", "price_y_id_us": "price_1UhhnkLr632EP5z4xmGlgi3n", "replaced_price_ids": ["price_1UUwaxGH46eYKnWwwmPm9ucX", "price_1UUwcTLr632EP5z4zLghNyFO"]},
+    "p60": {"price_m_id": "price_1UUwakGH46eYKnWwTqUAhU4F", "price_y_id": "price_1UhhniGH46eYKnWwXkuz64Mb", "price_m_id_us": "price_1UUwcGLr632EP5z43hGImJHf", "price_y_id_us": "price_1UhhnlLr632EP5z4zIAjTclT", "replaced_price_ids": ["price_1UUwavGH46eYKnWwyAoi81OT", "price_1UUwcRLr632EP5z4hz1v6pNj"]},
+    "p50": {"price_m_id": "price_1UUwaiGH46eYKnWwRN2sZwtA", "price_y_id": "price_1UhhnjGH46eYKnWwtGzmCL6g", "price_m_id_us": "price_1UUwcELr632EP5z413Gk4SQ8", "price_y_id_us": "price_1UhhnmLr632EP5z4RmBpxoP6", "replaced_price_ids": ["price_1UUwatGH46eYKnWwDfEM6YiL", "price_1UUwcPLr632EP5z44C8bYwvE"]}
   }'::jsonb,
   updated_at = now()
 WHERE stripe_id = 'prod_LQIzwwVu6oMmAz'
   AND price_y_id = 'price_1UUwapGH46eYKnWwXVBNFJsM';
+
+COMMENT ON COLUMN public.plans.regional_price_ids IS
+  'Stripe prices per regional price tier: {"<tier>": {"price_m_id", "price_y_id", "price_m_id_us", "price_y_id_us", "replaced_price_ids": [...]}}. Checkout sells the four price IDs; replaced_price_ids are older prices of the tier still billed on existing subscriptions. Tiers absent here sell the full price.';

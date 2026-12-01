@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { Pool } from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { getPlanPriceId, getRegionalPlanPriceId } from '../supabase/functions/_backend/utils/stripe_billing.ts'
+import { getPlanPriceId, getRegionalPlanPriceId, getRegionalPriceTier } from '../supabase/functions/_backend/utils/stripe_billing.ts'
 import { POSTGRES_URL, USER_ID } from './test-utils'
 
 const MIGRATION_SQL = readFileSync(
@@ -56,7 +56,7 @@ interface PlanRow {
   stripe_id_us: string
   alt_price_m_ids: string[]
   alt_price_y_ids: string[]
-  regional_price_ids: Record<string, TierIds>
+  regional_price_ids: Record<string, TierIds & { replaced_price_ids?: string[] }>
 }
 
 describe('Solo yearly 2-months-free migration', () => {
@@ -145,6 +145,14 @@ describe('Solo yearly 2-months-free migration', () => {
 
     expect(plan.alt_price_y_ids).toEqual(expect.arrayContaining(['price_legacy_solo_y', ...OLD_YEARLY_IDS]))
     expect(plan.alt_price_m_ids).toEqual(expect.arrayContaining(['price_legacy_solo_m']))
+    // Replaced regional yearly prices still resolve to their tier (MRR, upgrade detection), and the full-price
+    // ones to no tier.
+    for (const tier of REGIONAL_TIERS) {
+      expect(getRegionalPriceTier(plan.regional_price_ids, OLD_REGIONAL[tier].price_y_id)).toBe(tier)
+      expect(getRegionalPriceTier(plan.regional_price_ids, OLD_REGIONAL[tier].price_y_id_us)).toBe(tier)
+      expect(getRegionalPriceTier(plan.regional_price_ids, NEW_REGIONAL_YEARLY[tier].ee)).toBe(tier)
+    }
+    expect(getRegionalPriceTier(plan.regional_price_ids, OLD.price_y_id)).toBeNull()
     expect(plan.alt_price_y_ids).not.toContain(NEW_YEARLY.ee)
     expect(plan.alt_price_y_ids).not.toContain(NEW_YEARLY.us)
 
@@ -171,8 +179,9 @@ describe('Solo yearly 2-months-free migration', () => {
   it('is a no-op when it runs again', async () => {
     await client.query(MIGRATION_SQL)
     const first = await planRow(PROD_SOLO_PRODUCT)
-    const rerun = await client.query(MIGRATION_SQL)
-    expect(rerun.rowCount).toBe(0)
+    // Several statements return one result each: only the plans UPDATE matters here.
+    const rerun = [await client.query(MIGRATION_SQL)].flat()
+    expect(rerun.find(result => result.command === 'UPDATE')?.rowCount).toBe(0)
     expect(await planRow(PROD_SOLO_PRODUCT)).toEqual(first)
   })
 })
