@@ -166,10 +166,11 @@ export class QueueDispatcher {
 
   private async send(request: HttpDispatchRequest) {
     try {
-      const init = { ...request.init, signal: AbortSignal.timeout(request.timeoutMs) }
-      const response = new URL(request.url).origin === API_SELF_ORIGIN
-        ? await this.env.API_SELF!.fetch(request.url, init)
-        : await fetch(request.url, init)
+      if (new URL(request.url).origin === API_SELF_ORIGIN) {
+        await this.sendToSelf(request)
+        return
+      }
+      const response = await fetch(request.url, { ...request.init, signal: AbortSignal.timeout(request.timeoutMs) })
       // Drain the body so the connection is released.
       await response.arrayBuffer()
       if (!response.ok)
@@ -179,6 +180,34 @@ export class QueueDispatcher {
       // pg_net also drops timed-out calls; the consumer keeps running server
       // side and unprocessed messages become readable again in pgmq.
       logError('queue_dispatcher_call_error', error, { target: request.target })
+    }
+  }
+
+  /**
+   * Calls to this worker's own handlers. Aborting a service binding request
+   * cancels the handler, which would cut a consumer or a plugin state drain
+   * off mid-claim. So, like pg_net, stop waiting at the timeout (freeing the
+   * slot) and let the handler finish on its own.
+   */
+  private async sendToSelf(request: HttpDispatchRequest) {
+    const call = this.env.API_SELF!.fetch(request.url, request.init).then(async (response) => {
+      // Drain the body so the connection is released.
+      await response.arrayBuffer()
+      if (!response.ok)
+        log('queue_dispatcher_call_failed', { target: request.target, status: response.status })
+    })
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timedOut = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(resolve, request.timeoutMs, 'timeout')
+    })
+    try {
+      if (await Promise.race([call.then(() => 'done' as const), timedOut]) === 'timeout') {
+        log('queue_dispatcher_call_detached', { target: request.target, timeout_ms: request.timeoutMs })
+        call.catch(error => logError('queue_dispatcher_call_error', error, { target: request.target }))
+      }
+    }
+    finally {
+      clearTimeout(timer)
     }
   }
 }

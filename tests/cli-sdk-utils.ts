@@ -456,25 +456,30 @@ async function buildCompatibilityResult(appId: string, channel: string, packageJ
   return compatibility
 }
 
-async function uploadBufferToStorage(filePath: string, zipBuffer: Buffer) {
-  const capgo = getSupabaseClient()
-  const bucket = capgo.storage.from('capgo')
-
-  await bucket.remove([filePath])
-
-  const { data, error } = await bucket.createSignedUploadUrl(filePath)
-  if (error || !data?.signedUrl)
-    throw new Error(error?.message ?? 'Cannot get upload url')
-
-  const uploadResponse = await fetch(data.signedUrl, {
-    method: 'PUT',
+// Upload like the CLI's TUS path: through the files worker into the bucket it
+// serves downloads from (R2), not straight into Supabase Storage.
+async function uploadBufferToStorage(filePath: string, zipBuffer: Buffer, apikey: string) {
+  const headers = { 'Authorization': apikey, 'Tus-Resumable': '1.0.0' }
+  const created = await fetch(`${CLOUDFLARE_FILES_URL}/files/upload/attachments`, {
+    method: 'POST',
     headers: {
-      'Content-Type': 'application/zip',
+      ...headers,
+      'Upload-Length': String(zipBuffer.byteLength),
+      'Upload-Metadata': `filename ${Buffer.from(filePath).toString('base64')}`,
     },
+  })
+  const location = created.headers.get('Location')
+  await created.body?.cancel()
+  if (created.status !== 201 || !location)
+    throw new Error(`Upload creation failed with status ${created.status}`)
+
+  const uploadResponse = await fetch(new URL(location, CLOUDFLARE_FILES_URL), {
+    method: 'PATCH',
+    headers: { ...headers, 'Upload-Offset': '0', 'Content-Type': 'application/offset+octet-stream' },
     body: new Uint8Array(zipBuffer),
   })
-
-  if (!uploadResponse.ok)
+  await uploadResponse.body?.cancel()
+  if (uploadResponse.status !== 204)
     throw new Error(`Upload failed with status ${uploadResponse.status}`)
 }
 
@@ -943,7 +948,7 @@ export function createTestSDK(apikey: string = APIKEY_TEST_ORG_SUPER_ADMIN) {
       })
 
       try {
-        await uploadBufferToStorage(r2Path, uploadPayload.zipBuffer)
+        await uploadBufferToStorage(r2Path, uploadPayload.zipBuffer, resolvedApiKey)
       }
       catch (uploadError) {
         try {

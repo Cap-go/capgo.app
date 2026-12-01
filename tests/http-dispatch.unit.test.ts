@@ -135,7 +135,27 @@ describe('QueueDispatcher', () => {
     expect(url).toBe('https://api-self.capgo.internal/triggers/queue_consumer/sync')
     expect(apiSelf.fetch).toHaveBeenCalledWith(url, expect.anything())
     expect((init.headers as Record<string, string>).apisecret).toBe('secret')
-    expect(init.signal).toBeInstanceOf(AbortSignal)
+    // Aborting a service binding call would cancel the handler mid-work.
+    expect(init.signal).toBeUndefined()
+  })
+
+  it('stops waiting for a self call at its timeout without cancelling it', async () => {
+    const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => {})
+    let release: (() => void) | undefined
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => {
+      release = () => resolve(new Response('{}'))
+    })))
+    const { dispatcher } = createDispatcher(async () => Response.json({ rows: [row({ timeout_ms: 20 })] }))
+
+    await dispatcher.alarm()
+    await vi.waitFor(async () => {
+      const status = await (await dispatcher.fetch(new Request('https://queue-dispatcher.capgo.internal/ensure'))).json()
+      expect(status).toEqual({ status: 'ok', active: 0, activeSlow: 0, pending: 0 })
+    })
+    expect(consoleLog).toHaveBeenCalledWith(expect.stringContaining('queue_dispatcher_call_detached'))
+    // The handler was never aborted and can still finish.
+    release?.()
+    consoleLog.mockRestore()
   })
 
   it('sends Supabase-path wakeups to itself whatever host db_url names', async () => {
@@ -201,7 +221,8 @@ describe('QueueDispatcher', () => {
   it('starts each timeout only when its request is sent', async () => {
     const timeoutSpy = vi.spyOn(AbortSignal, 'timeout')
     vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
-    const { dispatcher } = createDispatcher(async () => Response.json({ rows: [row({ calls: 8 })] }))
+    // A public URL: those calls are aborted at their timeout.
+    const { dispatcher } = createDispatcher(async () => Response.json({ rows: [row({ calls: 8, url: `${ORIGIN}/triggers/queue_consumer/sync` })] }))
 
     await dispatcher.alarm()
     // One for the claim plus one per started call; the two waiting calls have
