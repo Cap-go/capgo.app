@@ -53,7 +53,7 @@ function foldStorageEvents(events: StorageEventRow[]) {
 }
 
 // Statements the code ran through withPgTransaction (cleanup claims write, so
-// they must not be bare SELECTs Hyperdrive could answer from its cache).
+// they must not be bare SELECT statements Hyperdrive could answer from its cache).
 const transactionalSql: string[] = []
 
 async function queryThroughMock(sql: string, params?: unknown[]) {

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 // pgmq.read leases messages and pgmq.delete / pgmq.archive acknowledge them.
-// As bare SELECTs, Hyperdrive can answer them from its query cache (pgmq.read
+// As bare SELECT statements, Hyperdrive can answer them from its query cache (pgmq.read
 // has the same parameters on every call), so each must run in a transaction.
 const mocks = vi.hoisted(() => {
   const queries: { sql: string, inTransaction: boolean }[] = []
