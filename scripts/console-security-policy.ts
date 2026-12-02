@@ -45,6 +45,8 @@ function addConnectOrigin(sources: Set<string>, raw: string) {
   }
   else {
     sources.add(`https://${host}`)
+    // Console events subscribe over a WebSocket on the API host.
+    sources.add(`wss://${host}`)
   }
 }
 

@@ -226,26 +226,49 @@ app.post('/images/remove', middlewareAuth, async (c) => {
   return c.json({ data: removable.map(name => ({ name })), error: null })
 })
 
-// Server-sent CLI activity for one organization, replacing the Supabase realtime
-// websocket. Backed by the ConsoleEvents durable object on Cloudflare only.
-app.get('/events', middlewareAuth, async (c) => {
+// Org-scoped CLI activity over a hibernatable WebSocket, replacing the Supabase
+// realtime websocket. Backed by the ConsoleEvents durable object on Cloudflare only.
+// Browsers cannot set headers on a WebSocket, so the session token may also arrive
+// as a `bearer.<jwt>` subprotocol next to CONSOLE_EVENTS_PROTOCOL. The object closes
+// each socket after a few minutes, and every reconnect re-checks the session and
+// org access here. Requests without an upgrade (pre-WebSocket consoles) get 503,
+// which those clients treat as "no events backend" and stop retrying.
+const CONSOLE_EVENTS_PROTOCOL = 'capgo-console-events'
+const BEARER_PROTOCOL_PREFIX = 'bearer.'
+
+export function consoleEventsAuthorization(authorization: string | undefined, protocols: string | undefined): string | undefined {
+  if (authorization)
+    return authorization
+  const token = protocols?.split(',').map(protocol => protocol.trim()).find(protocol => protocol.startsWith(BEARER_PROTOCOL_PREFIX))
+  return token ? `Bearer ${token.slice(BEARER_PROTOCOL_PREFIX.length)}` : undefined
+}
+
+app.get('/events', async (c) => {
+  const events = (c.env as { CONSOLE_EVENTS?: DurableObjectNamespace } | undefined)?.CONSOLE_EVENTS
+  if (!events || c.req.header('upgrade')?.toLowerCase() !== 'websocket')
+    return quickError(503, 'events_unavailable', 'Console events are unavailable')
   const orgId = z.uuid().safeParse(c.req.query('org_id'))
   if (!orgId.success)
     return quickError(400, 'invalid_org', 'Invalid organization')
-  const auth = c.get('auth')
-  if (!auth?.claims?.sub || auth.claims.role !== 'authenticated')
+  const authorization = consoleEventsAuthorization(c.req.header('authorization'), c.req.header('sec-websocket-protocol'))
+  const claims = authorization ? await getClaimsFromJWT(c, authorization) : null
+  if (!claims?.sub || claims.role !== 'authenticated')
     return quickError(401, 'invalid_jwt', 'Invalid JWT')
   const visible = await runConsoleQuery(c, {
     kind: 'table',
     name: 'orgs',
     args: [],
     operations: [{ method: 'select', args: ['id'] }, { method: 'eq', args: ['id', orgId.data] }, { method: 'maybeSingle', args: [] }],
-  }, { role: 'authenticated', claims: auth.claims })
+  }, { role: 'authenticated', claims })
   if (visible.error || !visible.data)
     return quickError(403, 'not_authorized', 'Not authorized')
-  const events = (c.env as { CONSOLE_EVENTS?: DurableObjectNamespace } | undefined)?.CONSOLE_EVENTS
-  if (!events)
-    return quickError(503, 'events_unavailable', 'Console events are unavailable')
-  const response = await events.get(events.idFromName(orgId.data)).fetch('https://console-events/subscribe')
-  return new Response(response.body as unknown as ReadableStream, { headers: Array.from(response.headers.entries()), status: response.status })
+  const headers: Record<string, string> = { Upgrade: 'websocket' }
+  if (typeof claims.exp === 'number')
+    headers['x-session-expires-at'] = String(claims.exp * 1000)
+  const response = await events.get(events.idFromName(orgId.data)).fetch('https://console-events/subscribe', { headers })
+  const webSocket = (response as unknown as { webSocket?: WebSocket | null }).webSocket
+  if (response.status !== 101 || !webSocket)
+    return new Response(response.body as unknown as ReadableStream, { headers: Array.from(response.headers.entries()), status: response.status })
+  // A fresh Response keeps the headers mutable for the CORS middleware.
+  return new Response(null, { status: 101, webSocket, headers: { 'Sec-WebSocket-Protocol': CONSOLE_EVENTS_PROTOCOL } } as ResponseInit)
 })
