@@ -131,6 +131,7 @@ import { version } from '../../supabase/functions/_backend/utils/version.ts'
 import { chinaBuildLogsDirectProxy } from './china_build_logs_direct_proxy.ts'
 import { processApiQueueBatch } from './queue.ts'
 import { QUEUE_DISPATCHER_NAME } from './queue_dispatcher.ts'
+import { createQueueMessage } from './queue_do.ts'
 import { app as send_email } from './triggers/send_email.ts'
 
 function getExecutionContext(c: Context): Context['executionCtx'] | undefined {
@@ -326,6 +327,9 @@ createAllCatch(appScheduled, functionNameScheduled)
 
 export { ConsoleEvents } from './console_events.ts'
 export { QueueDispatcher } from './queue_dispatcher.ts'
+export { QueueConsumer } from './queue_do.ts'
+// Runs /triggers/<fn> of this worker in-process for one queue message.
+export const QueueMessage = createQueueMessage(app)
 export default {
   fetch: app.fetch,
   queue: processApiQueueBatch,

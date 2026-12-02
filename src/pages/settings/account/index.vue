@@ -17,6 +17,7 @@ import { getCurrentPlanNameOrg, isPayingOrg, useConsole } from '~/services/conso
 import { getRecentEmailOtpVerification } from '~/services/emailOtp'
 import { getFormatLocaleOptions, resolveFormatLocale } from '~/services/formatLocale'
 import { pickPhoto, takePhoto } from '~/services/photos'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
@@ -40,7 +41,7 @@ const isDeletingAccount = ref(false)
 const deleteAccountPassword = ref('')
 const deleteAccountCaptchaToken = ref('')
 const deleteAccountCaptchaRef = ref<InstanceType<typeof VueTurnstile> | null>(null)
-const captchaKey = ref(import.meta.env.VITE_CAPTCHA_KEY)
+const captchaKey = ref(getRuntimeConfig().captchaKey)
 const organizationsToDelete = ref<string[]>([])
 const formatLocaleOptions = computed(() => getFormatLocaleOptions(locale.value))
 

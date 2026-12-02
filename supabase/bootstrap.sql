@@ -1,4 +1,6 @@
--- Local-only bootstrap for `bun run db:provision`. NOT a migration.
+-- Bootstrap for `bun run db:provision` and the self-host capgo-setup image
+-- (scripts/selfhost-setup.ts). NOT a migration, but it ships to self-hosters:
+-- keep every statement idempotent and compatible with GoTrue's own schema.
 --
 -- The supabase/postgres image already ships the roles (anon, authenticated,
 -- service_role, ...), every extension the migrations create, and a minimal
