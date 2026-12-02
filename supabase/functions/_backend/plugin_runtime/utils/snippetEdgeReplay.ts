@@ -655,7 +655,7 @@ export async function enqueueSnippetEdgeStatsFile(env: SnippetEdgeStatsEnv, key:
   const requested = resume.fromChunk ?? chunkIndexOfLegacyGroup(chunks, resume.fromGroup ?? 0)
   const progress = await readSnippetEdgeFileProgress(env, key, chunks)
   const startChunk = Math.max(requested, progress.chunk)
-  const packed = await Promise.all(chunks.slice(startChunk).map(packSnippetEdgeChunk))
+  const packed = await Promise.all(chunks.slice(startChunk).map(chunk => packSnippetEdgeChunk(chunk)))
   const groups = groupPackedForSendBatch(groupPackedChunks(packed))
   let sentChunks = startChunk
   let messages = 0
@@ -663,7 +663,7 @@ export async function enqueueSnippetEdgeStatsFile(env: SnippetEdgeStatsEnv, key:
   for (let index = 0; index < groups.length; index++) {
     const group = groups[index]!
     try {
-      await env.SNIPPET_EDGE_STATS_REPLAY.sendBatch(group.map(packedSendRequest))
+      await env.SNIPPET_EDGE_STATS_REPLAY.sendBatch(group.map(parts => packedSendRequest(parts)))
       sentChunks += group.reduce((total, parts) => total + parts.length, 0)
       messages += group.length
       if (index < groups.length - 1) {
