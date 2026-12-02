@@ -24,6 +24,7 @@ describe('console content security policy', () => {
     expect(CONSOLE_CONTENT_SECURITY_POLICY).not.toContain('supabase.co')
     const connectSrc = CONSOLE_CONTENT_SECURITY_POLICY.match(/connect-src ([^;]+)/)?.[1] ?? ''
     expect(connectSrc).toContain('https://api.capgo.app')
+    expect(connectSrc).toContain('wss://api.capgo.app')
     expect(connectSrc).toContain('https://api.capgo.com.cn')
     expect(connectSrc).not.toContain('https://api.preprod.capgo.app')
     expect(connectSrc).not.toContain('https://api.dev.capgo.app')
