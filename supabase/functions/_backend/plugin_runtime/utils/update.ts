@@ -4,6 +4,7 @@ import type { Context } from 'hono'
 import type { ManifestEntry } from './downloadUrl.ts'
 import type { MiddlewareKeyVariables } from './hono.ts'
 import type { LazyPgClient } from './pg.ts'
+import type { SnippetBlockedAction } from './snippetEdgeAnswer.ts'
 import type { Database } from './supabase.types.ts'
 import type { AppInfos, VersionUsageChannel } from './types.ts'
 import {
@@ -33,7 +34,7 @@ import { onPremiseAppResponse } from './rateLimitInfo.ts'
 import { hasServingRegionExclusions } from './servingRegions.ts'
 import { servingRegionReaderEpoch } from './servingRegionRollout.js'
 import { s3 } from './s3.ts'
-import { getSnippetEdgeAnswerBps, getSnippetEdgeReplay, setSnippetBuiltinFill, setSnippetUpdatesFill, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES } from './snippetEdgeAnswer.ts'
+import { getSnippetEdgeAnswerBps, getSnippetEdgeReplay, setSnippetBlockedFill, setSnippetBuiltinFill, setSnippetUpdatesFill, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES } from './snippetEdgeAnswer.ts'
 import { shouldQueuePluginNotifications } from './supabase_write_guard.ts'
 import { getUpdateResponseKind, resToVersion, updateResponseSupportsManifest } from './update_response.ts'
 import { isUpdateEnumerationLimited, recordUpdateEnumerationMiss, updateEnumerationLimitedResponse } from './updateOracleGuard.ts'
@@ -778,6 +779,23 @@ export async function updateWithPG(
       versionBuild: version_build,
       versionName: version_name,
     })
+    // An auto-update strategy block depends on this device's version_build
+    // (and, through the bundle checks above, on plugin_version and store-binary
+    // state), never on its id: the snippet repeats it for those exact values.
+    // A paused rollout version would send another version_name elsewhere.
+    const teachBlocked = async (action: SnippetBlockedAction) => {
+      if (!edgeFillPayload || channelOverride || (Array.isArray(rolloutPausedVersionNames) && rolloutPausedVersionNames.length > 0))
+        return
+      const excludedDevices = await edgeFillExclusions()
+      if (excludedDevices === null)
+        return
+      await setSnippetBlockedFill(c, app_id, edgeFillPayload, {
+        blockProviderInfraRequests: Boolean(appOwner.block_provider_infra_requests),
+        legacyChannelSelfStore: hasChannelSelfStoreBinding(c),
+        excludedDevices,
+        rule: { a: action, vb: version_build, pv: plugin_version, ob: isOnBuiltinVersion(version_name, version_build) },
+      })
+    }
     // cloudlog(c.get('requestId'), 'check disableAutoUpdateToMajor', device_id)
     if (!channelData.channels.ios && platform === 'ios') {
       cloudlog({ requestId: c.get('requestId'), message: 'Cannot update, ios is disabled', id: device_id, date: new Date().toISOString() })
@@ -808,6 +826,7 @@ export async function updateWithPG(
       cloudlog({ requestId: c.get('requestId'), message: 'Cannot upgrade major version', id: device_id, date: new Date().toISOString() })
       await sendStatsAndDevice(c, device, [{ action: 'disableAutoUpdateToMajor', versionName: version.name }])
       await notifyVersionBlocked('upgrade', 'major')
+      await teachBlocked('disableAutoUpdateToMajor')
       return updateError200(c, 'disable_auto_update_to_major', 'Cannot upgrade major version', {
         major: true,
         version: version.name,
@@ -831,6 +850,7 @@ export async function updateWithPG(
       cloudlog({ requestId: c.get('requestId'), message: 'Cannot upgrade minor version', id: device_id, date: new Date().toISOString() })
       await sendStatsAndDevice(c, device, [{ action: 'disableAutoUpdateToMinor', versionName: version.name }])
       await notifyVersionBlocked('upgrade', 'minor')
+      await teachBlocked('disableAutoUpdateToMinor')
       return updateError200(c, 'disable_auto_update_to_minor', 'Cannot upgrade minor version', {
         major: true,
         version: version.name,
@@ -847,6 +867,7 @@ export async function updateWithPG(
       cloudlog({ requestId: c.get('requestId'), message: 'Cannot upgrade patch version', id: device_id, date: new Date().toISOString() })
       await sendStatsAndDevice(c, device, [{ action: 'disableAutoUpdateToPatch', versionName: version.name }])
       await notifyVersionBlocked('upgrade', 'patch')
+      await teachBlocked('disableAutoUpdateToPatch')
       return updateError200(c, 'disable_auto_update_to_patch', 'Cannot upgrade patch version', {
         major: true,
         version: version.name,
@@ -872,6 +893,7 @@ export async function updateWithPG(
         cloudlog({ requestId: c.get('requestId'), message: 'Cannot upgrade, metadata > current version', id: device_id, min: minUpdateVersion, old: version_name, date: new Date().toISOString() })
         await sendStatsAndDevice(c, device, [{ action: 'disableAutoUpdateMetadata', versionName: version.name }])
         await notifyVersionBlocked('upgrade', 'metadata')
+        await teachBlocked('disableAutoUpdateMetadata')
         return updateError200(c, 'disable_auto_update_to_metadata', 'Cannot upgrade version, min update version > current version', {
           major: true,
           version: version.name,
@@ -1088,13 +1110,14 @@ async function upToDateFromReadCache(c: Context, body: AppInfos, appStatus: Awai
 }
 
 /**
- * Stats of an up-to-date or `already_on_builtin` answer the Cloudflare
- * Snippet served without a worker (snippetEdgeAnswer.ts), replayed from
+ * Stats of an up-to-date, `already_on_builtin` or auto-update blocked
+ * (`answer.action`) answer the Cloudflare Snippet served without a worker
+ * (snippetEdgeAnswer.ts), replayed from
  * Logpush. Writes what the worker writes for the same answer; the decision itself was
  * made by the snippet and is not recomputed. The owner comes from the owner
  * cache, not from the snippet header (the device can read that header).
  */
-export async function recordSnippetUpToDate(c: Context, body: AppInfos, answer: { versionName: string }) {
+export async function recordSnippetUpToDate(c: Context, body: AppInfos, answer: { versionName: string, action?: SnippetBlockedAction }) {
   await enforceServingPolicy(c, body.app_id)
   const pluginState = await startPluginStateRequest(c, body.app_id, body.device_id ?? '')
   const stateDatabase = pluginState ? createPluginStateDatabase(c, pluginState) : null
@@ -1118,7 +1141,8 @@ export async function recordSnippetUpToDate(c: Context, body: AppInfos, answer: 
     if (answer.versionName === 'builtin')
       return c.json(BRES)
     const device = makeDevice(body, owner.value.allow_device_custom_id)
-    await sendStatsAndDevice(c, device, [{ action: 'noNew', versionName: answer.versionName }], false, deviceDataCollection)
+    // A v7 answer: the auto-update strategy block the worker wrote for it.
+    await sendStatsAndDevice(c, device, [{ action: answer.action ?? 'noNew', versionName: answer.versionName }], false, deviceDataCollection)
     return c.json(BRES)
   }
   finally {

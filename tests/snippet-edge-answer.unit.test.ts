@@ -9,7 +9,7 @@ import { resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../supa
 import { markPluginStateServed } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
 import { simpleError } from '../supabase/functions/_backend/plugin_runtime/utils/hono.ts'
 import { onError } from '../supabase/functions/_backend/plugin_runtime/utils/on_error.ts'
-import { isStaleSnippetEdgeReplay, markSnippetEdgeReplay, setSnippetBuiltinFill, setSnippetInvalidVersionHint, setSnippetIpLimitHeader, setSnippetStatsFill, setSnippetUpdatesFill, SNIPPET_EDGE_ANSWERS_TAG, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES, snippetDeviceHash, SNIPPET_EDGE_FILL_HEADER, SNIPPET_EDGE_INVALID_HEADER, SNIPPET_EDGE_IP_LIMIT_HEADER, SNIPPET_EDGE_STATS_ACTIONS } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
+import { isStaleSnippetEdgeReplay, markSnippetEdgeReplay, setSnippetBlockedFill, setSnippetBuiltinFill, setSnippetInvalidVersionHint, setSnippetIpLimitHeader, setSnippetStatsFill, setSnippetUpdatesFill, SNIPPET_EDGE_ANSWERS_TAG, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES, snippetDeviceHash, SNIPPET_EDGE_FILL_HEADER, SNIPPET_EDGE_INVALID_HEADER, SNIPPET_EDGE_IP_LIMIT_HEADER, SNIPPET_EDGE_STATS_ACTIONS } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
 import { buildReplayRequest, chunkSnippetEdgeRecords, decodeSnippetEdgeStat, getR2NotificationObjectKey, groupForSendBatch, handleSnippetEdgeStatsMessage, isSnippetEdgeFileResumeMessage, isSnippetEdgeReplayMessage, parseLogpushLine, readLogpushRecords, recordSize, replaySnippetEdgeRecords } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 
 (globalThis as any).EdgeRuntime = undefined
@@ -149,6 +149,24 @@ describe('snippet edge answer fills', () => {
     expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'true' }, fromKv))).toMatchObject({ v: 5, ks: 0, n: 'builtin' })
   })
 
+  it('describe an auto-update strategy block as a v7 fill keyed on the device values it depends on', async () => {
+    const rule = { a: 'disableAutoUpdateMetadata' as const, vb: '0.9.317-native.0.0.5', pv: '7.40.0', ob: false }
+    const fill = readFill(await fillFrom(ENABLED_ENV, c => setSnippetBlockedFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: true, legacyChannelSelfStore: false, rule })))
+    expect(fill).toMatchObject({ v: 7, e: 'updates', n: '1.2.3', k: null, cs: false, ttl: 900, pa: PROVIDER_INFRA_ASNS, bl: rule })
+    expect(fill.tags.split(',')).toEqual(['capgo-updates-com.edge.app', 'capgo-updates-com.edge.app:versions', SNIPPET_EDGE_ANSWERS_TAG])
+    // A few overrides: listed, short TTL, still v7.
+    const listed = readFill(await fillFrom(ENABLED_ENV, c => setSnippetBlockedFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, rule, excludedDevices: ['00000000-0000-4000-8000-0000000000AA'] })))
+    expect(listed).toMatchObject({ v: 7, ttl: 60, xd: [snippetDeviceHash('com.edge.app', '00000000-0000-4000-8000-0000000000AA')], bl: rule })
+    // A KV canary cohort teaches nothing; shared KV answers do, at the KV TTL.
+    const fromKv = async (c: any) => {
+      markPluginStateServed(c)
+      await setSnippetBlockedFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, rule })
+    }
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: '25%' }, fromKv))).toBeNull()
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'true' }, fromKv))).toMatchObject({ v: 7, ks: 0, ttl: 30 })
+    expect(readFill(await fillFrom({}, c => setSnippetBlockedFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, rule })))).toBeNull()
+  })
+
   it('never outlive the trial behind a valid plan', async () => {
     const soon = { ...ANSWER, planValidUntil: Date.now() + 120_000 }
     const ttl = readFill(await fillFrom(ENABLED_ENV, c => setSnippetUpdatesFill(c, 'com.edge.app', soon, { blockProviderInfraRequests: false, legacyChannelSelfStore: false }))).ttl
@@ -230,6 +248,10 @@ describe('snippet edge stats replay', () => {
   it('decodes the snippet stat header and Logpush lines', () => {
     expect(decodeSnippetEdgeStat(encodeStat(updatesStat))).toEqual(updatesStat)
     expect(decodeSnippetEdgeStat(encodeStat({ e: 'updates', b: '{}' }))).toBeNull()
+    // v7: the blocked stat comes back; anything else in `a` is refused.
+    expect(decodeSnippetEdgeStat(encodeStat({ ...updatesStat, a: 'disableAutoUpdateMetadata' }))).toEqual({ ...updatesStat, a: 'disableAutoUpdateMetadata' })
+    expect(decodeSnippetEdgeStat(encodeStat({ ...updatesStat, a: 'noNew' }))).toBeNull()
+    expect(decodeSnippetEdgeStat(encodeStat({ e: 'stats', b: '{}', a: 'disableAutoUpdateMetadata' }))).toBeNull()
     expect(decodeSnippetEdgeStat('%%%')).toBeNull()
     expect(parseLogpushLine(logLine(updatesStat))).toEqual({ ...updatesStat, ip: '203.0.113.7', country: 'FR' })
     expect(parseLogpushLine(logLine(updatesStat, { EdgeStartTimestamp: 1791892800123456789 }))?.t).toBe(1791892800123)
@@ -342,6 +364,20 @@ describe('snippet edge stats replay', () => {
     expect(createStatsMau).toHaveBeenCalledWith(expect.anything(), body.device_id.toLowerCase(), 'com.edge.app', 'org-1', 'android', '3.1.0')
     // updateWithPG writes no device state for already_on_builtin.
     expect(sendStatsAndDevice).not.toHaveBeenCalled()
+  })
+
+  it('replays an auto-update strategy block as the MAU and the blocked stat', async () => {
+    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/updates.ts')
+    const outer = new Hono()
+    outer.route('/updates', app)
+    const body = { app_id: 'com.edge.app', device_id: '00000000-0000-4000-8000-00000000000D', platform: 'ios', version_name: '1.2.0', version_build: '0.9.317-native.0.0.5', plugin_version: '7.40.0', is_emulator: false, is_prod: true }
+    createStatsMau.mockClear()
+    sendStatsAndDevice.mockClear()
+    const record = { e: 'updates' as const, b: JSON.stringify(body), n: '1.2.3', a: 'disableAutoUpdateMetadata' as const }
+    expect(await replaySnippetEdgeRecords([record], replayRequest => outer.fetch(replayRequest))).toEqual({ replayed: 1, failed: [], rejected: 0 })
+    expect(createStatsMau).toHaveBeenCalledWith(expect.anything(), body.device_id.toLowerCase(), 'com.edge.app', 'org-1', 'ios', '0.9.317-native.0.0.5')
+    // The stat updateWithPG writes for this block, against the channel's bundle.
+    expect(sendStatsAndDevice).toHaveBeenCalledWith(expect.anything(), expect.anything(), [{ action: 'disableAutoUpdateMetadata', versionName: '1.2.3' }], false, expect.anything())
   })
 
   it('skips an up-to-date answer of a deleted app', async () => {

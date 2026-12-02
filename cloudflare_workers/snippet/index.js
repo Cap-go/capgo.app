@@ -114,6 +114,8 @@ const SEMVER_PRERELEASE_ID_RE = /^(?:0|[1-9]\d*|\d*[a-zA-Z-][\da-zA-Z-]*)$/
 const SEMVER_BUILD_ID_RE = /^[\da-zA-Z-]+$/
 const MAX_SEMVER_LENGTH = 256
 const DEVICE_PLATFORMS = new Set(['ios', 'android', 'electron'])
+// v7 fills: the worker's auto-update strategy blocks (SNIPPET_EDGE_BLOCKED_ACTIONS).
+const BLOCKED_ACTIONS = new Set(['disableAutoUpdateToMajor', 'disableAutoUpdateToMinor', 'disableAutoUpdateToPatch', 'disableAutoUpdateMetadata'])
 
 function createBudget() {
   return { used: 0 }
@@ -734,6 +736,66 @@ function isBuiltinDevice(body, rule) {
     && (body.is_emulator === true ? rule.emulator === true : rule.device === true)
 }
 
+/** plugin_parser turns version_name `builtin` into version_build (kept as is when canonical). */
+function isStoreBinary(body) {
+  return body.version_name === 'builtin' || body.version_name === body.version_build
+}
+
+/**
+ * A request that may have a v7 (auto-update blocked) answer: its native
+ * version, plugin version and store-binary state key that answer.
+ */
+function isBlockedCandidate(body) {
+  return isPlainObject(body)
+    && typeof body.version_name === 'string' && body.version_name !== ''
+    && isCanonicalSemver(body.version_build)
+    && typeof body.plugin_version === 'string' && PLAIN_SEMVER_RE.test(body.plugin_version)
+}
+
+/**
+ * The entry of a v7 answer: per native version, plugin version and store
+ * binary, under the app's /updates key. null when the request has none.
+ */
+function blockedEdgeCacheKey(edgeKey, body) {
+  if (!isBlockedCandidate(body))
+    return null
+  return `${edgeKey.replace('/__internal__/edge-v4/', '/__internal__/edge-v4-blocked/')}/v${encodeURIComponent(body.version_build)}/p${encodeURIComponent(body.plugin_version)}/${isStoreBinary(body) ? 'b' : 'o'}`
+}
+
+function isBlockedRule(rule) {
+  return isPlainObject(rule)
+    && BLOCKED_ACTIONS.has(rule.a)
+    && isCanonicalSemver(rule.vb)
+    && typeof rule.pv === 'string' && PLAIN_SEMVER_RE.test(rule.pv)
+    && typeof rule.ob === 'boolean'
+}
+
+/**
+ * The worker's auto-update strategy block (v7 fill): a device off the
+ * channel's bundle with the exact native version, plugin version and store
+ * binary state the worker answered. The snippet never compares versions.
+ */
+function isBlockedDevice(body, fill) {
+  return isBlockedCandidate(body)
+    && isBlockedRule(fill.bl)
+    && body.version_build === fill.bl.vb
+    && body.plugin_version === fill.bl.pv
+    && isStoreBinary(body) === fill.bl.ob
+    && (body.version_name === 'builtin' ? body.version_build : body.version_name) !== fill.n
+}
+
+/**
+ * A device the up-to-date answer stored at the app's /updates key does not
+ * cover, on a channel serving a bundle: worth reading its v7 entry.
+ */
+function isBlockedLookup(mainFill, body) {
+  return isPlainObject(mainFill)
+    && mainFill.e === 'updates' && mainFill.kv !== true && mainFill.b === undefined
+    && typeof mainFill.n === 'string' && mainFill.n !== 'builtin'
+    && isBlockedCandidate(body)
+    && (body.version_name === 'builtin' ? body.version_build : body.version_name) !== mainFill.n
+}
+
 /** The worker's canServeUpToDateFromCache, plus the request schema it validates first. */
 function isAnswerableUpdatesBody(body, appId, fill) {
   return isPlainObject(body)
@@ -741,9 +803,9 @@ function isAnswerableUpdatesBody(body, appId, fill) {
     && typeof body.device_id === 'string' && DEVICE_ID_RE.test(body.device_id)
     && DEVICE_PLATFORMS.has(body.platform)
     && typeof body.version_name === 'string' && body.version_name !== ''
-    && (fill.b ? isBuiltinDevice(body, fill.b) : body.version_name === fill.n)
+    && (fill.bl !== undefined ? isBlockedDevice(body, fill) : fill.b ? isBuiltinDevice(body, fill.b) : body.version_name === fill.n)
     && typeof body.version_build === 'string' && body.version_build !== 'unknown'
-    && (fill.b ? isCanonicalSemver(body.version_build) : isParsableVersionBuild(body.version_build))
+    && (fill.b || fill.bl !== undefined ? isCanonicalSemver(body.version_build) : isParsableVersionBuild(body.version_build))
     && !isExcludedDevice(fill, appId, body.device_id)
     && typeof body.is_emulator === 'boolean' && typeof body.is_prod === 'boolean'
     && isAnswerablePluginVersion(body.plugin_version, fill.cs)
@@ -915,7 +977,8 @@ async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBod
     // An up-to-date answer confirms the bundle name: never give it to an IP
     // the worker's update enumeration guard limited.
     const ip = request.headers.get('cf-connecting-ip')
-    const statHeader = edgeStatHeader({ e: 'updates', b: rawBody, n: fill.n })
+    // v7: the replay writes the worker's blocked stat instead of noNew.
+    const statHeader = edgeStatHeader(fill.bl !== undefined ? { e: 'updates', b: rawBody, n: fill.n, a: fill.bl.a } : { e: 'updates', b: rawBody, n: fill.n })
     // Keep the worker fetch (and its fill when room is left) for an IP the guard limited.
     if (!ip || !statHeader || !canSpend(budget, 1, doc.kvRead ? 1 : 2))
       return null
@@ -954,7 +1017,8 @@ function parseEdgeFill(value, endpoint) {
     // v4: KV canary answer (kv: true), stored apart from the database one.
     // v5: already_on_builtin answer (b: channel switches), pa optional, never kv.
     // v6: /updates answer of an app with a few overrides (xd), pa and b optional, never kv.
-    if (!isPlainObject(fill) || ![2, 3, 4, 5, 6].includes(fill.v) || fill.e !== endpoint || typeof fill.tags !== 'string')
+    // v7: /updates auto-update strategy block (bl), pa and xd optional, never kv or b.
+    if (!isPlainObject(fill) || ![2, 3, 4, 5, 6, 7].includes(fill.v) || fill.e !== endpoint || typeof fill.tags !== 'string')
       return null
     if ((fill.v === 2 && fill.pa !== undefined) || (fill.v === 3 && fill.pa === undefined))
       return null
@@ -964,9 +1028,13 @@ function parseEdgeFill(value, endpoint) {
       return null
     if (fill.b !== undefined && (endpoint !== 'updates' || fill.n !== 'builtin' || !isBuiltinRule(fill.b)))
       return null
-    if ((fill.v === 6) !== (fill.xd !== undefined))
+    if (fill.xd === undefined ? fill.v === 6 : fill.v !== 6 && fill.v !== 7)
       return null
-    if (fill.v === 6 && (endpoint !== 'updates' || !Array.isArray(fill.xd) || fill.xd.length > MAX_EDGE_EXCLUDED_DEVICES || !fill.xd.every(hash => typeof hash === 'string' && DEVICE_HASH_RE.test(hash))))
+    if (fill.xd !== undefined && (endpoint !== 'updates' || !Array.isArray(fill.xd) || fill.xd.length > MAX_EDGE_EXCLUDED_DEVICES || !fill.xd.every(hash => typeof hash === 'string' && DEVICE_HASH_RE.test(hash))))
+      return null
+    if ((fill.v === 7) !== (fill.bl !== undefined))
+      return null
+    if (fill.bl !== undefined && (endpoint !== 'updates' || fill.n === 'builtin' || !isBlockedRule(fill.bl)))
       return null
     if (fill.ks !== undefined && (typeof fill.ks !== 'number' || fill.ks < 0 || fill.ks > 10000))
       return null
@@ -1030,8 +1098,10 @@ function parseInvalidHint(value) {
  * Worker answer: learn the edge fill / IP limit / invalid version 400 it
  * carries, without exposing them to the client. `invalidKey`: edgeKey is a
  * native version's (invalidVersionVariant), where only that 400 is stored.
+ * `blocked`: { key, body } of a request that may carry a v7 fill, stored at
+ * `key` only, and only when it was taught for this request's values.
  */
-async function handleEdgeHints(budget, response, request, hostname, edgeKey, appId, endpoint, canCache, kvCanary = false, invalidKey = false) {
+async function handleEdgeHints(budget, response, request, hostname, edgeKey, appId, endpoint, canCache, kvCanary = false, invalidKey = false, blocked = null) {
   const fillHeader = response.headers.get(EDGE_FILL_HEADER)
   const ipLimitHeader = response.headers.get(EDGE_IP_LIMIT_HEADER)
   const invalidHeader = response.headers.get(EDGE_INVALID_HEADER)
@@ -1060,10 +1130,12 @@ async function handleEdgeHints(budget, response, request, hostname, edgeKey, app
 
   if (EDGE_ANSWERS_ENABLED && fillHeader && edgeKey && !invalidKey && canCache && response.status === 200 && canSpend(budget)) {
     const fill = parseEdgeFill(fillHeader, endpoint)
+    // v7 answers live under the device values they were taught for, never at edgeKey.
+    const fillKey = fill?.v === 7 ? (blocked?.key && isBlockedDevice(blocked.body, fill) ? blocked.key : null) : edgeKey
     // A KV canary answer may only fill the cohort's own slot, and only it may.
-    if (fill && (fill.kv === true) === kvCanary) {
+    if (fill && fillKey && (fill.kv === true) === kvCanary) {
       const text = await response.text()
-      await storeEdgeFill(budget, edgeKey, appId, endpoint, fill, text)
+      await storeEdgeFill(budget, fillKey, appId, endpoint, fill, text)
       return new Response(text, { status: response.status, statusText: response.statusText, headers })
     }
   }
@@ -1096,6 +1168,8 @@ export default {
     let edgeKey = null
     // The edge key is the native version's own: only the worker's 400 is learned there.
     let invalidVariant = null
+    // Entry of this device's v7 answer (blockedEdgeCacheKey), or null.
+    let blockedKey = null
     if (isCacheableEndpoint(url.pathname) || /\/(?:plugin\/)?updates\/manifest_size$/.test(url.pathname)) {
       endpoint = getEndpointName(url.pathname)
       body = parseJsonBody(requestBody)
@@ -1104,10 +1178,13 @@ export default {
       try {
         const variant = appId ? invalidVariant ?? getEdgeVariant(endpoint, method, body) : null
         edgeKey = variant === null ? null : getEdgeCacheKey(hostname, appId, endpoint, method, variant)
+        // v7 answers (auto-update strategy blocks): their own entry per native version.
+        blockedKey = edgeKey && !invalidVariant && endpoint === 'updates' && method === 'POST' && EDGE_ANSWERS_ENABLED && !request.headers.has('Origin') ? blockedEdgeCacheKey(edgeKey, body) : null
       }
       catch {
         // A lone surrogate in a keyed field cannot be encoded: no edge entry.
         edgeKey = null
+        blockedKey = null
       }
 
       if (edgeKey) {
@@ -1145,6 +1222,17 @@ export default {
           const answer = await tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBody, edgeDoc)
           if (answer)
             return answer
+          // Off the channel's bundle: the worker may have taught this native
+          // version's block. Leaves the worker fetch and the fill store.
+          if (blockedKey && answerPath && !kvRead && isBlockedLookup(mainFill, body) && canSpend(budget, 1, 2)) {
+            const blockedEntry = await readEdgeCache(budget, blockedKey)
+            const blockedFill = isPlainObject(blockedEntry.document) ? blockedEntry.document.fill : null
+            const blockedAnswer = isPlainObject(blockedFill) && blockedFill.bl !== undefined
+              ? await tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBody, { fill: blockedFill })
+              : null
+            if (blockedAnswer)
+              return blockedAnswer
+          }
         }
         // Nothing learned for this app here yet: answer /stats anyway, except
         // the share left to the worker to learn from.
@@ -1325,7 +1413,7 @@ export default {
           catch {
             // Response is not JSON or parsing failed - skip on-prem cache check and return original response
           }
-          return await handleEdgeHints(budget, response, request, hostname, edgeKey, appId, endpoint, !fallbackFailure && !response.headers.has(SERVING_REGIONS_HEADER), kvCanary, invalidVariant !== null)
+          return await handleEdgeHints(budget, response, request, hostname, edgeKey, appId, endpoint, !fallbackFailure && !response.headers.has(SERVING_REGIONS_HEADER), kvCanary, invalidVariant !== null, blockedKey ? { key: blockedKey, body } : null)
         }
 
         return response

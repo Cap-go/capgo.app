@@ -17,6 +17,12 @@ import { getEnv, isListedLimitedApp } from './utils.ts'
  *   binary (`already_on_builtin`, v5 fill): its replay writes the MAU only
  * - both of these for an app with a few device overrides (v6 fill: every
  *   device but the overridden ones, for at most 60 seconds)
+ * - /updates when the channel's auto-update strategy blocks the device's
+ *   native version (`disable_auto_update_to_major|minor|patch|metadata`, v7
+ *   fill), stored per native version, plugin version and store-binary state:
+ *   the snippet repeats the worker's own answer, it never compares versions.
+ *   Its replay writes the MAU and the blocked stat; the weekly blocked-device
+ *   notification still comes from the worker answers that teach the snippet
  * - the /updates `semver_error` 400 of a native version the parser refuses,
  *   per app and version (`X-Capgo-Edge-Invalid`): nothing to replay
  * - /stats of any app (snippet STATS_ANSWER_ALL): the replay runs the full
@@ -92,7 +98,8 @@ function withExcludedDevices<T extends SnippetFillBase>(fill: T, appId: string, 
     return null
   return {
     ...fill,
-    v: 6,
+    // A v7 (blocked) fill keeps its version: xd is optional there.
+    v: fill.v === 7 ? 7 : 6,
     ttl: Math.min(fill.ttl, SNIPPET_EDGE_EXCLUDED_TTL_SECONDS),
     xd: [...new Set(excludedDevices.map(deviceId => snippetDeviceHash(appId, deviceId)))],
   }
@@ -115,8 +122,10 @@ interface SnippetFillBase {
    * 6: answer of an app with a few device overrides (`xd`), with or without
    * `pa` / `b`; older snippets reject it, so they never give it to an
    * overridden device.
+   * 7: auto-update strategy block (`bl`), with or without `pa` / `xd`, never
+   * `kv` or `b`; older snippets reject it, so they never store it.
    */
-  v: 2 | 3 | 4 | 5 | 6
+  v: 2 | 3 | 4 | 5 | 6 | 7
   /**
    * Share of devices the worker serves from KV (PLUGIN_STATE_KV), basis
    * points. The snippet gives a database answer only to devices outside it
@@ -158,6 +167,33 @@ export interface SnippetUpdatesFill extends SnippetFillBase {
    * later, that these channel switches let through.
    */
   b?: SnippetBuiltinRule
+  /**
+   * v7 only: the answer is the channel's auto-update strategy block for this
+   * device's native version, not an up-to-date one. The snippet stores it
+   * under a key of its own (version_build, plugin_version, store binary) and
+   * gives it only to a device not on `n` with these exact values.
+   */
+  bl?: SnippetBlockedRule
+}
+
+/** Stats actions of the auto-update strategy blocks the snippet may repeat. */
+export const SNIPPET_EDGE_BLOCKED_ACTIONS = ['disableAutoUpdateToMajor', 'disableAutoUpdateToMinor', 'disableAutoUpdateToPatch', 'disableAutoUpdateMetadata'] as const
+export type SnippetBlockedAction = typeof SNIPPET_EDGE_BLOCKED_ACTIONS[number]
+
+export function isSnippetBlockedAction(value: unknown): value is SnippetBlockedAction {
+  return typeof value === 'string' && (SNIPPET_EDGE_BLOCKED_ACTIONS as readonly string[]).includes(value)
+}
+
+/** What a blocked answer was taught for: the request values it depends on. */
+export interface SnippetBlockedRule {
+  /** Stats action the worker wrote, replayed for each snippet answer. */
+  a: SnippetBlockedAction
+  /** version_build (as sent, a canonical semver the parser keeps). */
+  vb: string
+  /** plugin_version: it decides whether a delta-only bundle can be served. */
+  pv: string
+  /** The device runs its store binary (zip_from_builtin / delta_from_builtin). */
+  ob: boolean
 }
 
 /** Channel switches the worker checks before `already_on_builtin`, for the device's is_prod / is_emulator. */
@@ -187,7 +223,8 @@ export interface SnippetUpdatesAnswer {
 /** Stats replay of a snippet-answered request (see snippetEdgeReplay.ts). */
 export interface SnippetEdgeReplay {
   endpoint: 'updates' | 'stats'
-  updates?: { versionName: string }
+  /** `action`: a v7 blocked answer's stat; absent for an up-to-date one. */
+  updates?: { versionName: string, action?: SnippetBlockedAction }
   /** Unix ms of the snippet answer (Logpush EdgeStartTimestamp). */
   eventTime?: number
 }
@@ -316,6 +353,31 @@ export async function setSnippetBuiltinFill(c: Context, appId: string, answer: S
     k: answer.keyId,
     cs: opts.legacyChannelSelfStore,
     b: { prod: opts.rule.prod, dev: opts.rule.dev, device: opts.rule.device, emulator: opts.rule.emulator },
+  }, appId, opts.excludedDevices)
+  if (fill)
+    setFillHeader(c, fill)
+}
+
+/**
+ * Call right before returning a `disable_auto_update_to_major|minor|patch|
+ * metadata` answer, under the same contract as setSnippetUpdatesFill (`answer`
+ * is its payload, the channel's bundle) and without a paused rollout version
+ * (the rollout path depends on the device's version_name). `rule`: the values
+ * of this request the answer depends on; the snippet keys the answer on them.
+ * A KV canary answer teaches nothing here: only v4 fills stay with that cohort.
+ */
+export async function setSnippetBlockedFill(c: Context, appId: string, answer: SnippetUpdatesAnswer, opts: { blockProviderInfraRequests: boolean, legacyChannelSelfStore: boolean, rule: SnippetBlockedRule, excludedDevices?: string[] }) {
+  const base = await fillBase(c, appId, opts.blockProviderInfraRequests, answer.planValidUntil)
+  if (!base || base.kv)
+    return
+  const fill = withExcludedDevices<SnippetUpdatesFill>({
+    ...base,
+    v: 7,
+    e: 'updates',
+    n: answer.versionName,
+    k: answer.keyId,
+    cs: opts.legacyChannelSelfStore,
+    bl: { a: opts.rule.a, vb: opts.rule.vb, pv: opts.rule.pv, ob: opts.rule.ob },
   }, appId, opts.excludedDevices)
   if (fill)
     setFillHeader(c, fill)
