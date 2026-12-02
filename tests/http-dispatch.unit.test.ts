@@ -7,6 +7,7 @@ import {
   HTTP_DISPATCH_CLAIM_LIMIT,
   HTTP_DISPATCH_MAX_CALLS_PER_ROW,
   isAllowedDispatchUrl,
+  splitQueueDoRows,
 } from '../supabase/functions/_backend/utils/http_dispatch.ts'
 
 const { queryMock, closeClientMock } = vi.hoisted(() => ({
@@ -223,6 +224,112 @@ describe('QueueDispatcher', () => {
   })
 })
 
+describe('queue Durable Object rows', () => {
+  it.concurrent('turns a switched queue wakeup into one run per call', () => {
+    const { runs, http } = splitQueueDoRows([row({ queue_do: true, calls: 3 })])
+    expect(http).toEqual([])
+    expect(runs).toEqual(Array.from({ length: 3 }, () => ({ queueName: 'on_app_update', batchSize: 100 })))
+  })
+
+  it.concurrent('caps runs per row and coalesces identical wakeups like HTTP calls', () => {
+    const { runs } = splitQueueDoRows([row({ id: '1', queue_do: true, calls: 50 }), row({ id: '2', queue_do: true, calls: 2 })])
+    expect(runs).toHaveLength(HTTP_DISPATCH_MAX_CALLS_PER_ROW)
+  })
+
+  it.concurrent('leaves batch size to the Queue DO when the wakeup has none', () => {
+    const { runs } = splitQueueDoRows([row({ queue_do: true, body: { queue_name: 'on_app_update' } })])
+    expect(runs).toEqual([{ queueName: 'on_app_update' }])
+  })
+
+  it.concurrent('keeps every other row an HTTP wakeup', () => {
+    const notSwitched = row({ id: '1' })
+    const switchedOff = row({ id: '2', target: 'cron_email', body: { queue_name: 'cron_email' }, queue_do: false })
+    const otherQueue = row({ id: '3', target: 'cron_stat_app', body: { queue_name: 'cron_email' }, queue_do: true })
+    const notAQueue = row({ id: '4', target: 'updates_cache_purge', body: { wake: true }, queue_do: true })
+    const noBody = row({ id: '5', target: 'cron_sync_sub', body: null, queue_do: true })
+    const { runs, http } = splitQueueDoRows([notSwitched, switchedOff, otherQueue, notAQueue, noBody])
+    expect(runs).toEqual([])
+    expect(http.map(httpRow => httpRow.id)).toEqual(['1', '2', '3', '4', '5'])
+  })
+})
+
+function queueConsumerNamespace(respond: (name: string) => Promise<Response> = async () => Response.json({ ok: true })) {
+  const calls: { name: string, url: string, init: RequestInit }[] = []
+  const namespace = {
+    idFromName: vi.fn((name: string) => ({ name })),
+    get: vi.fn((id: { name: string }) => ({
+      fetch: vi.fn(async (url: string, init: RequestInit) => {
+        calls.push({ name: id.name, url, init })
+        return respond(id.name)
+      }),
+    })),
+  }
+  return { namespace, calls }
+}
+
+describe('QueueDispatcher queue Durable Object routing', () => {
+  it('sends a switched queue to its Queue DO instead of the HTTP consumer', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}'))
+    vi.stubGlobal('fetch', fetchMock)
+    const { namespace, calls } = queueConsumerNamespace()
+    const routed = row({ id: '1', target: 'cron_email', body: { queue_name: 'cron_email', batch_size: 50 }, queue_do: true, calls: 2 })
+    const { dispatcher } = createDispatcher(async () => Response.json({ rows: [routed, row({ id: '2' })] }), { QUEUE_CONSUMER: namespace, QUEUE_DO_ROUTING: 'on' })
+
+    await dispatcher.alarm()
+    await vi.waitFor(() => expect(calls).toHaveLength(2))
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+
+    expect(namespace.idFromName).toHaveBeenCalledWith('cron_email')
+    for (const call of calls) {
+      expect(call.name).toBe('cron_email')
+      expect(new URL(call.url).pathname).toBe('/run')
+      expect(call.init.method).toBe('POST')
+      expect(JSON.parse(call.init.body as string)).toEqual({ queueName: 'cron_email', batchSize: 50 })
+    }
+    // Only the queue that is not switched goes over HTTP.
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect(url).toBe(CONSUMER_URL)
+    expect(JSON.parse(init.body as string).queue_name).toBe('on_app_update')
+    // Queue DO calls do not take the HTTP connection slots.
+    const status = await (await dispatcher.fetch(new Request('https://queue-dispatcher.capgo.internal/ensure'))).json()
+    expect(status).toMatchObject({ active: 0, pending: 0 })
+  })
+
+  it.each([
+    ['routing is not on in this worker', { QUEUE_DO_ROUTING: undefined }],
+    ['routing has another value', { QUEUE_DO_ROUTING: 'true' }],
+    ['the worker has no Queue DO binding', { QUEUE_CONSUMER: undefined }],
+  ])('keeps a switched queue on HTTP when %s', async (_case, env) => {
+    const fetchMock = vi.fn(async () => new Response('{}'))
+    vi.stubGlobal('fetch', fetchMock)
+    const { namespace, calls } = queueConsumerNamespace()
+    const routed = row({ queue_do: true, calls: 2 })
+    const { dispatcher } = createDispatcher(async () => Response.json({ rows: [routed] }), { QUEUE_CONSUMER: namespace, QUEUE_DO_ROUTING: 'on', ...env })
+
+    await dispatcher.alarm()
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    expect(calls).toEqual([])
+  })
+
+  it('logs a failed or rejected Queue DO run and keeps ticking', async () => {
+    const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { namespace } = queueConsumerNamespace(async (name) => {
+      if (name === 'cron_email')
+        return new Response('boom', { status: 500 })
+      throw new Error('object reset')
+    })
+    const failing = row({ id: '1', target: 'cron_email', body: { queue_name: 'cron_email' }, queue_do: true })
+    const throwing = row({ id: '2', target: 'cron_stat_app', body: { queue_name: 'cron_stat_app' }, queue_do: true })
+    const { dispatcher, alarms } = createDispatcher(async () => Response.json({ rows: [failing, throwing] }), { QUEUE_CONSUMER: namespace, QUEUE_DO_ROUTING: 'on' })
+
+    await expect(dispatcher.alarm()).resolves.toBeUndefined()
+    await vi.waitFor(() => expect(consoleLog).toHaveBeenCalledWith(expect.stringContaining('queue_dispatcher_queue_do_failed')))
+    await vi.waitFor(() => expect(consoleError).toHaveBeenCalledWith(expect.stringContaining('queue_dispatcher_queue_do_error')))
+    expect(alarms).toHaveLength(1)
+  })
+})
+
 describe('http_dispatch claim route', () => {
   it('requires the API secret and returns the claimed rows', async () => {
     const { app } = await import('../supabase/functions/_backend/triggers/http_dispatch.ts')
@@ -242,6 +349,7 @@ describe('http_dispatch claim route', () => {
     const [sql, params] = queryMock.mock.calls[0]
     expect(sql).toMatch(/DELETE FROM public\.http_dispatch_outbox/)
     expect(sql).toMatch(/FOR UPDATE SKIP LOCKED/)
+    expect(sql).toMatch(/public\.queue_do_targets/)
     expect(params).toEqual([HTTP_DISPATCH_CLAIM_LIMIT])
     expect(closeClientMock).toHaveBeenCalledTimes(1)
   })
