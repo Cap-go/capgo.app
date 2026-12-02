@@ -311,6 +311,7 @@ describe('catalog routing rules', () => {
     expect(legacy?.rule?.expression).toMatch(/^\(http\.host eq "sb\.capgo\.app" and http\.request\.method eq "POST" and http\.request\.uri\.path eq "[^"]*\/rpc\/get_organization_cli_warnings"\) or /)
     for (const path of ['http.request.uri.path eq "/functions/v1/bundle"', 'starts_with(http.request.uri.path, "/functions/v1/files/")', 'starts_with(http.request.uri.path, "/functions/v1/private/")'])
       expect(legacy?.rule?.expression).toContain(path)
+    expect(legacy?.rule?.expression).toContain('(http.host eq "sb.capgo.app" and starts_with(http.request.uri.path, "/auth/v1/"))')
     expect(SNIPPETS.filter(snippet => snippet.rule).map(snippet => snippet.name)).toEqual(['legacy_cli_manifest_warning', 'files_edge_cache'])
   })
 })

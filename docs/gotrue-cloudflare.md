@@ -1,10 +1,9 @@
 # Self-hosted GoTrue on Cloudflare (auth migration, PR 2)
 
-GoTrue v2.197.0 (the release hosted Supabase Auth runs for our project) in a
+GoTrue v2.199.0 (the release hosted Supabase Auth runs for our project) in a
 Cloudflare container, on the production database in schema `auth_cf` as role
-`gotrue_cf`. Customers stay on hosted Supabase Auth: the GoTrue Worker has no
-route, and only the API's `local_gotrue` environment binds it. Routing the
-console and `sb.capgo.app` to it is PR 3.
+`gotrue_cf`. The GoTrue Worker has no route: the production API binds it, and
+`sb.capgo.app/auth/v1/*` reaches it through the API relay (see Cutover).
 
 ```
 console → API relay /private/console/auth/* → GOTRUE service binding
@@ -34,7 +33,9 @@ then push it with `bun run deploy:cloudflare_env:gotrue:prod`.
   breaks GoTrue's prepared statements.
 - `GOTRUE_JWT_SECRET`: hosted Auth HS256 secret, required by GoTrue.
 - `GOTRUE_JWT_KEYS`: JSON array with the ES256 private JWK (`kid` = the standby key
-  in the hosted JWKS), so the API accepts our tokens.
+  in the hosted JWKS), so the API accepts our tokens, plus hosted Auth's current signing
+  key as a public JWK with `key_ops: ["verify"]`, so tokens issued by hosted Auth before
+  the switch stay valid until they expire (removed in Cutover step 6).
 - `GOTRUE_SAML_PRIVATE_KEY`: base64 DER RSA private key.
 - `GOTRUE_SECURITY_CAPTCHA_SECRET`: the Turnstile secret, same value as
   `CAPTCHA_SECRET_KEY` on `capgo_api-prod` (the console's widget issues the tokens).
@@ -125,3 +126,63 @@ The CI token needs Containers write and Cloudchamber write permissions.
    Email links point at hosted Supabase: replace their host and path with
    `http://localhost:8787/private/console/auth/verify?...` by hand.
 5. Confirm the production API accepts the tokens (console data loads).
+
+## Cutover (PR 3)
+
+The cutover PR moves production onto this GoTrue in one release:
+
+- Migration `auth_cf_cutover`:
+  - copies users, identities, MFA factors, SSO providers, pending email tokens and
+    sessions (with their refresh tokens and MFA claims) from `auth` to `auth_cf`, keeping
+    ids, so signed-in users stay signed in; records the copy time as `AUTH_CF_COPIED_AT`
+    in `private.settings`;
+  - points the `public` foreign keys and the two Capgo auth triggers at `auth_cf`;
+  - rewrites every `public` function that read `auth.*` tables to read `auth_cf`.
+  Where GoTrue never ran (local dev, CI, self-hosting), `auth_cf` gets views of `auth`
+  instead, so the same SQL works. Running our GoTrue against a local database therefore
+  needs those views dropped first.
+- `capgo_api-prod` gets the `GOTRUE` binding: the console relay, admin calls, SSO provider
+  management and JWT checks go to this GoTrue, and the API trusts only the keys in its
+  JWKS: our signing key, plus hosted Auth's signing key as verify-only (see step 6).
+- `API_EXTERNAL_URL` becomes `https://sb.capgo.app/auth/v1`: email links and the SAML
+  entity ID and ACS URL stay the ones customers already use.
+
+Run it in a low-traffic slot. Between the migration and the API deploy (minutes), the
+console still talks to hosted Auth. The catch-up in step 3 carries over what it wrote
+meanwhile: new accounts, identities, MFA factors, sessions and refresh tokens, password
+changes, removed MFA factors, sign-outs and revoked refresh tokens. Not covered: a
+console sign-up in that window fails (its `public.users` row points at `auth_cf.users`,
+and `disable_signup` does not stop the API's admin sign-up), and a reset link sent in
+that window may need to be requested again.
+
+1. Before merging:
+   - push `SUPABASE_SERVICE_ROLE_KEY` to `capgo_gotrue-prod` (see Secrets);
+   - check that GoTrue's `health` reports the version in the `Dockerfile`: CI deploys
+     `capgo_gotrue-prod` only on releases that touch `cloudflare_workers/gotrue/`, so it
+     ships ahead in its own release, and the API must not switch to an older GoTrue;
+   - turn hosted sign-ups off before the copy: set `SUPABASE_HOSTED_GOTRUE_NEW_SIGNUPS_ENABLED`
+     in `private.settings` to `false` and let a release **before** this one apply it (its
+     `sync_hosted_auth_signups` job runs after the migration, so this release's own run is
+     too late). Check that job's log says hosted sign-ups are disabled.
+2. The release switches `sb.capgo.app/auth/v1/*` itself: `deploy_snippets` (its last job)
+   uploads `legacy_cli_manifest_warning`, which now also relays `/auth/v1/*` to
+   `https://api.capgo.app/private/console/auth/*` (same method, query and body), and adds
+   `/auth/v1/` to its rule, which is already on. To send auth back to hosted Auth without a
+   release, remove that clause from the rule's expression in the dashboard (turning the
+   rule off would also stop its legacy CLI handling).
+3. Catch-up for what hosted Auth wrote in between, once the console and `sb.capgo.app` no
+   longer reach it (after steps 1-2, so nothing writes there while it runs): paste
+   `scripts/ops/auth_cf_catch_up.sql` into the SQL editor and run it. It adds what hosted Auth created since the copy (accounts,
+   SSO providers, identities, MFA factors, sessions and refresh tokens of accounts present
+   here), copies passwords changed there, ends copied sessions signed out there and refresh
+   tokens revoked there, prints what it did, and re-enables nothing.
+4. Check again that hosted sign-ups are off (this release's `sync_hosted_auth_signups` log).
+5. Check: row counts of `auth` vs `auth_cf` (users, identities, mfa_factors, sso_providers,
+   sessions), a session from before the switch still refreshing, login with TOTP, a
+   password reset link from the email, one SSO login per provider.
+6. Once hosted Auth's tokens have expired (`GOTRUE_JWT_EXP`, 7 days after the switch):
+   remove hosted's key from `GOTRUE_JWT_KEYS`, push, and check that a token signed with it
+   is refused by the API.
+
+The legacy Supabase Edge Functions still verify tokens against the hosted JWKS, so keep
+our key there until they are deleted.

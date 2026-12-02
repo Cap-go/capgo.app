@@ -40,9 +40,24 @@ function legacyFunctionTarget(url) {
   return null
 }
 
+// Auth cutover: Supabase Auth's public URL (email links, SAML ACS and metadata) goes to
+// our GoTrue through the API's auth relay; the rest of sb.capgo.app stays on hosted
+// Supabase. Same method, query and body; GoTrue's redirects go back to the browser.
+const AUTH_PREFIX = '/auth/v1/'
+
+function authRelayTarget(url) {
+  if (url.hostname !== 'sb.capgo.app' || !url.pathname.startsWith(AUTH_PREFIX))
+    return null
+  return `https://api.capgo.app/private/console/auth/${url.pathname.slice(AUTH_PREFIX.length)}${url.search}`
+}
+
 const legacySnippet = {
   async handle(request) {
     const url = new URL(request.url)
+    const authTarget = authRelayTarget(url)
+    if (authTarget)
+      return fetch(new Request(authTarget, request), { redirect: 'manual' })
+
     // Only CLIs that no longer work call this path, so answer here instead of forwarding.
     if (url.hostname === 'sb.capgo.app' && url.pathname === LEGACY_UPLOAD_LINK_PATH) {
       return new Response(JSON.stringify(LEGACY_CLI_UNSUPPORTED), {
