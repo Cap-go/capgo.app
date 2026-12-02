@@ -143,8 +143,36 @@ describe('published CLI contract helpers', () => {
     }))
 
     expect(contract.rpcSourceTag).toBe(floorTag)
-    expect(contract.gitGrepCalls).toBe(2)
+    expect(contract.gitGrepCalls).toBe(3)
     expect(contract.rpcCalls.map(call => call.name)).toEqual(['get_user_id'])
+  })
+
+  it.concurrent('throws when removal-only pickaxe hides an intermediate argument-key edit', () => {
+    expect(() => resolvePublishedCliRpcContract('cli-8.91.0', mockGitWithShallowDefaults((args) => {
+      if (args[0] === 'tag')
+        return 'cli-8.90.0\ncli-8.90.5\ncli-8.91.0'
+      if (args[0] === 'log')
+        return 'commit x\n--- a/cli/src/api.ts\n+++ b/cli/src/api.ts\n- supabase.rpc(\'get_user_id\', { apikey })'
+      if (args[0] === 'grep') {
+        const cliTags = grepCliTagArgs(args)
+        if (cliTags.length === 1 && cliTags[0] === 'cli-8.91.0')
+          throw Object.assign(new Error('no match'), { status: 1 })
+        if (cliTags.length >= 3)
+          return 'cli-8.90.0:cli/src/api.ts\ncli-8.90.5:cli/src/api.ts'
+        if (cliTags.length === 1 && cliTags[0] === 'cli-8.90.0')
+          return 'cli-8.90.0:cli/src/api.ts'
+        throw Object.assign(new Error('no match'), { status: 1 })
+      }
+      if (args[0] === 'show') {
+        if (args[1]?.includes('cli-8.90.5')) {
+          return `await supabase.rpc('get_user_id', {
+  capgkey: apikey,
+})`
+        }
+        return `supabase.rpc('get_user_id', { apikey })`
+      }
+      throw new Error(`Unexpected git call: ${args.join(' ')}`)
+    }))).toThrow(/reintroduced RPC calls/i)
   })
 
   it.concurrent('throws when the pinned floor tag no longer calls RPCs', () => {

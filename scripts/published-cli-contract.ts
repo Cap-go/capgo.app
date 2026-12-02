@@ -682,13 +682,11 @@ function resolvePublishedCliRpcContractAtFloor(
     ? ''
     : gitLogRpcPickaxePatch(floorTag, sourceTag, runGit)
 
-  if (pickaxePatch.trim() && pickaxePatchHasOnlyRpcRemovals(pickaxePatch))
-    return { rpcSourceTag: floorTag, rpcCalls: floorCalls }
-
   const mustWalkIntermediateTags = historyIsPartial
     ? intermediateTagCount > 0
     : (pickaxePatchRequiresIntermediateVerification(pickaxePatch)
-      || (!pickaxePatch.trim() && intermediateTagCount > 0))
+      || (!pickaxePatch.trim() && intermediateTagCount > 0)
+      || (pickaxePatch.trim() && pickaxePatchHasOnlyRpcRemovals(pickaxePatch) && intermediateTagCount > 0))
 
   if (!mustWalkIntermediateTags)
     return { rpcSourceTag: floorTag, rpcCalls: floorCalls }
