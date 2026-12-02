@@ -157,19 +157,21 @@ export function decryptChecksumV4(checksum: string, key: string): ChecksumV4 | n
 /**
  * Content identity of a bundle checksum for duplicate detection.
  * V4 signatures include the SHA-256 of bytes encrypted with a fresh session key, so the same bundle gets a
- * different V4 checksum on every upload. Signed checksums (V4 and V3) are reduced to the plaintext digest they
- * authenticate, tagged so they never equal an unsigned checksum; other checksums are returned unchanged.
+ * different V4 checksum on every upload. Signed checksums are reduced to the plaintext digest they authenticate,
+ * tagged with their format: the same content signed V3 and V4 stays different, because an updater that requires
+ * V4 cannot verify the V3 delivery, and a signed checksum never equals an unsigned one. Other checksums are
+ * returned unchanged.
  * `key` may be the RSA private key: Node derives the public key from it.
  */
 export function signedChecksumContentKey(checksum: string, key: string): string {
   const v4 = decryptChecksumV4(checksum, key)
   if (v4)
-    return `signed-sha256:${v4.plainSha256Hex}`
+    return `signed-v4-sha256:${v4.plainSha256Hex}`
   if (/^(?:[0-9a-f]{2})+$/i.test(checksum) && checksum.length > SHA256_HEX_LENGTH) {
     try {
       const plain = decryptChecksumV3(checksum, key)
       if (SHA256_HEX_PATTERN.test(plain))
-        return `signed-sha256:${plain.toLowerCase()}`
+        return `signed-v3-sha256:${plain.toLowerCase()}`
     }
     catch {
       // Not signed with this key: compare it as is.

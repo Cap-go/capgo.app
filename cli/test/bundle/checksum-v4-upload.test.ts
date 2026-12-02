@@ -34,9 +34,20 @@ describe('duplicate detection for V4 checksums', () => {
     const second = encryptChecksumV4(plainHex, cipherB, privateKey)
     expect(first).not.toBe(second)
     expect(signedChecksumContentKey(first, privateKey)).toBe(signedChecksumContentKey(second, privateKey))
-    // A channel still on a V3 bundle with the same content matches too.
+    // V3 checksums are deterministic and still match each other.
     expect(signedChecksumContentKey(encryptChecksumV3(plainHex, privateKey), privateKey))
-      .toBe(signedChecksumContentKey(first, privateKey))
+      .toBe(signedChecksumContentKey(encryptChecksumV3(plainHex, privateKey), privateKey))
+  })
+
+  it('does not treat a V3 delivery as current for a V4 upload of the same content', () => {
+    // Updater 9 cannot verify the V3 bundle, so the channel must receive the V4 one.
+    const current = encryptChecksumV4(plainHex, cipherA, privateKey)
+    const remote = new Map<string, string | null>([['production', encryptChecksumV3(plainHex, privateKey)]])
+    expect(signedChecksumContentKey(encryptChecksumV3(plainHex, privateKey), privateKey))
+      .not
+      .toBe(signedChecksumContentKey(current, privateKey))
+    expect(getChannelsToAssignByChecksum(['production'], current, remote, checksum => signedChecksumContentKey(checksum, privateKey)))
+      .toEqual({ channelsAlreadyCurrent: [], channelsToAssign: ['production'] })
   })
 
   it('keeps different content and unsigned checksums distinct', () => {
