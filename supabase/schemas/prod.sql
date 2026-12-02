@@ -7452,7 +7452,7 @@ BEGIN
       DELETE FROM public.group_members WHERE user_id = account_record.account_id;
       DELETE FROM public.org_users WHERE user_id = account_record.account_id;
       DELETE FROM public.users WHERE id = account_record.account_id;
-      DELETE FROM auth.users WHERE id = account_record.account_id;
+      DELETE FROM auth_cf.users WHERE id = account_record.account_id;
       DELETE FROM public.to_delete_accounts WHERE account_id = account_record.account_id;
 
       deleted_users := pg_catalog.array_append(deleted_users, account_record.account_id);
@@ -7941,7 +7941,7 @@ BEGIN
 
   SELECT "email", "last_sign_in_at"
   INTO user_email, last_sign_in_at_ts
-  FROM "auth"."users"
+  FROM auth_cf."users"
   WHERE "id" = user_id_fn;
 
   -- Require proof of email ownership from the custom email OTP flow rather than
@@ -9408,10 +9408,10 @@ BEGIN
   enforced_at := public.get_mfa_email_otp_enforced_at();
 
   IF enforced_at IS NOT NULL THEN
-    SELECT auth.users.created_at
+    SELECT auth_cf.users.created_at
     INTO user_created_at
-    FROM auth.users
-    WHERE auth.users.id = NEW.user_id;
+    FROM auth_cf.users
+    WHERE auth_cf.users.id = NEW.user_id;
 
     IF user_created_at IS NOT NULL AND user_created_at < enforced_at THEN
       RETURN NEW;
@@ -9687,7 +9687,7 @@ BEGIN
   IF pg_catalog.current_setting('role', true) IN ('authenticated', 'anon')
     OR v_claim_role IN ('authenticated', 'anon') THEN
     SELECT au.email INTO v_auth_email
-    FROM auth.users AS au
+    FROM auth_cf.users AS au
     WHERE au.id = NEW.id;
 
     IF v_auth_email IS NULL OR v_auth_email = '' THEN
@@ -10615,7 +10615,7 @@ BEGIN
     )
     VALUES (
       p_org_id,
-      (SELECT id FROM auth.users WHERE id = session_row.requested_by),
+      (SELECT id FROM auth_cf.users WHERE id = session_row.requested_by),
       session_row.id::varchar,
       session_row.platform,
       elapsed,
@@ -10849,7 +10849,7 @@ DECLARE
 BEGIN
     SELECT raw_app_meta_data->>'provider'
     INTO user_provider
-    FROM auth.users
+    FROM auth_cf.users
     WHERE id = NEW.id;
 
     SELECT EXISTS (
@@ -10985,7 +10985,7 @@ BEGIN
 
   IF EXISTS (
     SELECT 1
-    FROM auth.users
+    FROM auth_cf.users
     WHERE id = NEW.created_by
       AND raw_app_meta_data ->> 'offer' = 'direct'
   ) THEN
@@ -14847,7 +14847,7 @@ BEGIN
   -- Check if the current user has any verified MFA factors
   RETURN EXISTS(
     SELECT 1
-    FROM auth.mfa_factors
+    FROM auth_cf.mfa_factors
     WHERE (SELECT auth.uid()) = user_id 
       AND status = 'verified'
   );
@@ -14866,7 +14866,7 @@ BEGIN
   -- Check if the specified user has any verified MFA factors
   RETURN EXISTS(
     SELECT 1
-    FROM auth.mfa_factors mfa
+    FROM auth_cf.mfa_factors mfa
     WHERE mfa.user_id = has_2fa_enabled.user_id 
       AND mfa.status = 'verified'
   );
@@ -15421,7 +15421,7 @@ BEGIN
 
   SELECT public.users.id INTO invited_user
   FROM public.users
-  JOIN auth.users AS au
+  JOIN auth_cf.users AS au
     ON au.id = public.users.id
   WHERE au.email = invite_user_to_org_rbac.email
     AND au.email_confirmed_at IS NOT NULL
@@ -17957,14 +17957,14 @@ BEGIN
   IF EXISTS (
     SELECT 1
     FROM information_schema.columns
-    WHERE table_schema = 'auth'
+    WHERE table_schema = 'auth_cf'
       AND table_name = 'users'
       AND column_name = 'is_sso_user'
   ) THEN
     EXECUTE $q$
       SELECT EXISTS (
         SELECT 1
-        FROM auth.users AS au
+        FROM auth_cf.users AS au
         WHERE lower(au.email) = lower(btrim($1))
           AND au.is_sso_user IS TRUE
       )
@@ -24721,7 +24721,7 @@ BEGIN
 
   SELECT "email", "last_sign_in_at"
   INTO auth_email, last_sign_in_at_ts
-  FROM "auth"."users"
+  FROM auth_cf."users"
   WHERE "id" = auth_uid;
 
   IF last_sign_in_at_ts IS NULL OR last_sign_in_at_ts < NOW() - INTERVAL '5 minutes' THEN
@@ -25366,7 +25366,7 @@ BEGIN
       )
       VALUES (
         session_row.owner_org,
-        (SELECT id FROM auth.users WHERE id = session_row.requested_by),
+        (SELECT id FROM auth_cf.users WHERE id = session_row.requested_by),
         session_row.id::varchar,
         session_row.platform,
         elapsed,
@@ -27324,7 +27324,7 @@ CREATE OR REPLACE FUNCTION "public"."verify_mfa"() RETURNS boolean
           WHEN count(id) > 0 THEN array['aal2']
           ELSE array['aal1', 'aal2']
         END AS aal
-      FROM auth.mfa_factors
+      FROM auth_cf.mfa_factors
       WHERE (SELECT auth.uid()) = user_id
         AND status = 'verified'
     )
@@ -27986,6 +27986,8 @@ CREATE TABLE IF NOT EXISTS "auth_cf"."custom_oauth_providers" (
     "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
     "updated_at" timestamp with time zone DEFAULT "now"() NOT NULL,
     "custom_claims_allowlist" "text"[] DEFAULT '{}'::"text"[] NOT NULL,
+    "client_auth_method" "text" DEFAULT 'client_secret'::"text" NOT NULL,
+    "client_assertion_audience" "text",
     CONSTRAINT "custom_oauth_providers_authorization_url_https" CHECK ((("authorization_url" IS NULL) OR ("authorization_url" ~~ 'https://%'::"text"))),
     CONSTRAINT "custom_oauth_providers_authorization_url_length" CHECK ((("authorization_url" IS NULL) OR ("char_length"("authorization_url") <= 2048))),
     CONSTRAINT "custom_oauth_providers_client_id_length" CHECK ((("char_length"("client_id") >= 1) AND ("char_length"("client_id") <= 512))),
@@ -28263,6 +28265,7 @@ CREATE TABLE IF NOT EXISTS "auth_cf"."one_time_tokens" (
     "created_at" timestamp without time zone DEFAULT "now"() NOT NULL,
     "updated_at" timestamp without time zone DEFAULT "now"() NOT NULL,
     "expires_at" timestamp with time zone,
+    "link_token_hash" "text",
     CONSTRAINT "one_time_tokens_token_hash_check" CHECK (("char_length"("token_hash") > 0))
 );
 
@@ -28315,6 +28318,7 @@ CREATE TABLE IF NOT EXISTS "auth_cf"."saml_providers" (
     "created_at" timestamp with time zone,
     "updated_at" timestamp with time zone,
     "name_id_format" "text",
+    "dedicated_scope" boolean,
     CONSTRAINT "entity_id not empty" CHECK (("char_length"("entity_id") > 0)),
     CONSTRAINT "metadata_url not empty" CHECK ((("metadata_url" = NULL::"text") OR ("char_length"("metadata_url") > 0))),
     CONSTRAINT "metadata_xml not empty" CHECK (("char_length"("metadata_xml") > 0))
@@ -28556,6 +28560,15 @@ CREATE TABLE IF NOT EXISTS "auth_cf"."webauthn_credentials" (
 
 
 ALTER TABLE "auth_cf"."webauthn_credentials" OWNER TO "gotrue_cf";
+
+
+CREATE TABLE IF NOT EXISTS "private"."auth_cf_copied_passwords" (
+    "id" "uuid" NOT NULL,
+    "encrypted_password" character varying(255)
+);
+
+
+ALTER TABLE "private"."auth_cf_copied_passwords" OWNER TO "postgres";
 
 
 CREATE TABLE IF NOT EXISTS "private"."settings" (
@@ -31985,6 +31998,11 @@ ALTER TABLE ONLY "auth_cf"."webauthn_credentials"
 
 
 
+ALTER TABLE ONLY "private"."auth_cf_copied_passwords"
+    ADD CONSTRAINT "auth_cf_copied_passwords_pkey" PRIMARY KEY ("id");
+
+
+
 ALTER TABLE ONLY "private"."settings"
     ADD CONSTRAINT "settings_pkey" PRIMARY KEY ("name");
 
@@ -32802,6 +32820,10 @@ CREATE INDEX "oauth_consents_active_user_client_idx" ON "auth_cf"."oauth_consent
 
 
 CREATE INDEX "oauth_consents_user_order_idx" ON "auth_cf"."oauth_consents" USING "btree" ("user_id", "granted_at" DESC);
+
+
+
+CREATE INDEX "one_time_tokens_link_token_hash_hash_idx" ON "auth_cf"."one_time_tokens" USING "hash" ("link_token_hash");
 
 
 
@@ -33929,6 +33951,14 @@ CREATE INDEX "webhooks_org_id_idx" ON "public"."webhooks" USING "btree" ("org_id
 
 
 
+CREATE OR REPLACE TRIGGER "prevent_password_signup_on_sso" BEFORE INSERT ON "auth_cf"."users" FOR EACH ROW EXECUTE FUNCTION "public"."prevent_password_signup_on_sso"();
+
+
+
+CREATE OR REPLACE TRIGGER "trg_enforce_email_otp_for_mfa" BEFORE INSERT OR UPDATE ON "auth_cf"."mfa_factors" FOR EACH ROW EXECUTE FUNCTION "public"."enforce_email_otp_for_mfa"();
+
+
+
 CREATE OR REPLACE TRIGGER "aggregate_build_log_to_daily_trigger" AFTER INSERT OR DELETE OR UPDATE ON "public"."build_logs" FOR EACH ROW EXECUTE FUNCTION "public"."aggregate_build_log_to_daily"();
 
 
@@ -34739,12 +34769,12 @@ ALTER TABLE ONLY "public"."agent_identity_registrations"
 
 
 ALTER TABLE ONLY "public"."agent_identity_registrations"
-    ADD CONSTRAINT "agent_identity_registrations_code_verified_by_fkey" FOREIGN KEY ("code_verified_by") REFERENCES "auth"."users"("id") ON DELETE CASCADE;
+    ADD CONSTRAINT "agent_identity_registrations_code_verified_by_fkey" FOREIGN KEY ("code_verified_by") REFERENCES "auth_cf"."users"("id") ON DELETE CASCADE;
 
 
 
 ALTER TABLE ONLY "public"."agent_identity_registrations"
-    ADD CONSTRAINT "agent_identity_registrations_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id") ON DELETE CASCADE;
+    ADD CONSTRAINT "agent_identity_registrations_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth_cf"."users"("id") ON DELETE CASCADE;
 
 
 
@@ -34774,12 +34804,12 @@ ALTER TABLE ONLY "public"."app_build_credentials"
 
 
 ALTER TABLE ONLY "public"."app_build_credentials"
-    ADD CONSTRAINT "app_build_credentials_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."users"("id") ON DELETE SET NULL;
+    ADD CONSTRAINT "app_build_credentials_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth_cf"."users"("id") ON DELETE SET NULL;
 
 
 
 ALTER TABLE ONLY "public"."app_build_credentials"
-    ADD CONSTRAINT "app_build_credentials_updated_by_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth"."users"("id") ON DELETE SET NULL;
+    ADD CONSTRAINT "app_build_credentials_updated_by_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth_cf"."users"("id") ON DELETE SET NULL;
 
 
 
@@ -34799,12 +34829,12 @@ ALTER TABLE ONLY "public"."app_ota_key_vault"
 
 
 ALTER TABLE ONLY "public"."app_ota_key_vault"
-    ADD CONSTRAINT "app_ota_key_vault_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."users"("id") ON DELETE SET NULL;
+    ADD CONSTRAINT "app_ota_key_vault_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth_cf"."users"("id") ON DELETE SET NULL;
 
 
 
 ALTER TABLE ONLY "public"."app_ota_key_vault"
-    ADD CONSTRAINT "app_ota_key_vault_updated_by_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth"."users"("id") ON DELETE SET NULL;
+    ADD CONSTRAINT "app_ota_key_vault_updated_by_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth_cf"."users"("id") ON DELETE SET NULL;
 
 
 
@@ -34849,7 +34879,7 @@ ALTER TABLE ONLY "public"."build_logs"
 
 
 ALTER TABLE ONLY "public"."build_logs"
-    ADD CONSTRAINT "build_logs_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id") ON DELETE SET NULL;
+    ADD CONSTRAINT "build_logs_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth_cf"."users"("id") ON DELETE SET NULL;
 
 
 
@@ -34864,7 +34894,7 @@ ALTER TABLE ONLY "public"."build_requests"
 
 
 ALTER TABLE ONLY "public"."build_requests"
-    ADD CONSTRAINT "build_requests_requested_by_fkey" FOREIGN KEY ("requested_by") REFERENCES "auth"."users"("id") ON DELETE SET NULL;
+    ADD CONSTRAINT "build_requests_requested_by_fkey" FOREIGN KEY ("requested_by") REFERENCES "auth_cf"."users"("id") ON DELETE SET NULL;
 
 
 
@@ -35019,7 +35049,7 @@ ALTER TABLE ONLY "public"."mcp_oauth_requests"
 
 
 ALTER TABLE ONLY "public"."mcp_oauth_requests"
-    ADD CONSTRAINT "mcp_oauth_requests_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id") ON DELETE CASCADE;
+    ADD CONSTRAINT "mcp_oauth_requests_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth_cf"."users"("id") ON DELETE CASCADE;
 
 
 
@@ -35234,12 +35264,12 @@ ALTER TABLE ONLY "public"."simulator_sessions"
 
 
 ALTER TABLE ONLY "public"."simulator_sessions"
-    ADD CONSTRAINT "simulator_sessions_requested_by_fkey" FOREIGN KEY ("requested_by") REFERENCES "auth"."users"("id") ON DELETE SET NULL;
+    ADD CONSTRAINT "simulator_sessions_requested_by_fkey" FOREIGN KEY ("requested_by") REFERENCES "auth_cf"."users"("id") ON DELETE SET NULL;
 
 
 
 ALTER TABLE ONLY "public"."sso_provider_org_links"
-    ADD CONSTRAINT "sso_provider_org_links_linked_by_fkey" FOREIGN KEY ("linked_by") REFERENCES "auth"."users"("id") ON DELETE SET NULL;
+    ADD CONSTRAINT "sso_provider_org_links_linked_by_fkey" FOREIGN KEY ("linked_by") REFERENCES "auth_cf"."users"("id") ON DELETE SET NULL;
 
 
 
@@ -35314,17 +35344,17 @@ ALTER TABLE ONLY "public"."user_password_compliance"
 
 
 ALTER TABLE ONLY "public"."user_password_compliance"
-    ADD CONSTRAINT "user_password_compliance_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id") ON DELETE CASCADE;
+    ADD CONSTRAINT "user_password_compliance_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth_cf"."users"("id") ON DELETE CASCADE;
 
 
 
 ALTER TABLE ONLY "public"."user_security"
-    ADD CONSTRAINT "user_security_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id") ON DELETE CASCADE;
+    ADD CONSTRAINT "user_security_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth_cf"."users"("id") ON DELETE CASCADE;
 
 
 
 ALTER TABLE ONLY "public"."users"
-    ADD CONSTRAINT "users_id_fkey" FOREIGN KEY ("id") REFERENCES "auth"."users"("id") ON DELETE CASCADE;
+    ADD CONSTRAINT "users_id_fkey" FOREIGN KEY ("id") REFERENCES "auth_cf"."users"("id") ON DELETE CASCADE;
 
 
 
