@@ -1,10 +1,11 @@
-import type { DurableObjectState } from '@cloudflare/workers-types'
-import type { HttpDispatchRequest, HttpDispatchRow } from '../../supabase/functions/_backend/utils/http_dispatch.ts'
-import { buildHttpDispatchRequests, dispatchAllowedOrigins } from '../../supabase/functions/_backend/utils/http_dispatch.ts'
+import type { DurableObjectNamespace, DurableObjectState } from '@cloudflare/workers-types'
+import type { HttpDispatchRequest, HttpDispatchRow, QueueDoRun } from '../../supabase/functions/_backend/utils/http_dispatch.ts'
+import { buildHttpDispatchRequests, dispatchAllowedOrigins, splitQueueDoRows } from '../../supabase/functions/_backend/utils/http_dispatch.ts'
 
 const TICK_MS = 1000
 const CLAIM_TIMEOUT_MS = 10_000
 const CLAIM_URL = 'https://api-self.capgo.internal/triggers/http_dispatch/claim'
+const QUEUE_CONSUMER_RUN_URL = 'https://queue-consumer.capgo.internal/run'
 export const QUEUE_DISPATCHER_NAME = 'global'
 
 interface Env {
@@ -20,6 +21,13 @@ interface Env {
   // The object sees the Worker's bindings: without its own binding the
   // environment no longer runs a dispatcher, so an alarm armed earlier stops.
   QUEUE_DISPATCHER?: unknown
+  // Queue Durable Objects (queue_do.ts). Rows switched on in
+  // public.queue_do_targets run there instead of /triggers/queue_consumer/sync,
+  // but only where QUEUE_DO_ROUTING is "on": preprod reads the prod database,
+  // so its dispatcher also claims prod wakeups and must not run them on
+  // preprod code.
+  QUEUE_CONSUMER?: DurableObjectNamespace
+  QUEUE_DO_ROUTING?: string
 }
 
 function log(event: string, fields: Record<string, unknown> = {}) {
@@ -119,8 +127,11 @@ export class QueueDispatcher {
   }
 
   private dispatch(rows: HttpDispatchRow[]) {
+    const { runs, http } = this.queueDoRouting() ? splitQueueDoRows(rows) : { runs: [], http: rows }
+    for (const run of runs)
+      void this.runQueueDo(run)
     const { requests, rejected } = buildHttpDispatchRequests(
-      rows,
+      http,
       this.env.API_SECRET!,
       dispatchAllowedOrigins([this.env.SUPABASE_URL, ...(this.env.HTTP_DISPATCH_ALLOWED_ORIGINS ?? '').split(',').map(origin => origin.trim())]),
     )
@@ -151,6 +162,28 @@ export class QueueDispatcher {
           this.activeSlow--
         this.pump()
       })
+    }
+  }
+
+  private queueDoRouting() {
+    return this.env.QUEUE_DO_ROUTING === 'on' && Boolean(this.env.QUEUE_CONSUMER)
+  }
+
+  // Not through the HTTP slots: a Durable Object call does not use the six
+  // connections. Not awaited and no timeout, like pg_net: the Queue DO bounds
+  // its own run with the per-message timeouts.
+  private async runQueueDo(run: QueueDoRun) {
+    try {
+      const namespace = this.env.QUEUE_CONSUMER!
+      const stub = namespace.get(namespace.idFromName(run.queueName))
+      const response = await stub.fetch(QUEUE_CONSUMER_RUN_URL, { method: 'POST', body: JSON.stringify(run) })
+      await response.arrayBuffer()
+      if (!response.ok)
+        log('queue_dispatcher_queue_do_failed', { target: run.queueName, status: response.status })
+    }
+    catch (error) {
+      // Unprocessed messages become readable again in pgmq, as after a lost HTTP call.
+      logError('queue_dispatcher_queue_do_error', error, { target: run.queueName })
     }
   }
 

@@ -201,7 +201,7 @@ describe('QueueConsumer', () => {
 
 interface ApiConfig {
   migrations: { tag: string, new_sqlite_classes?: string[] }[]
-  env: Record<string, { durable_objects?: { bindings: { name: string, class_name: string }[] } }>
+  env: Record<string, { durable_objects?: { bindings: { name: string, class_name: string }[] }, vars?: Record<string, string> }>
 }
 
 describe('queue Durable Object wrangler config', () => {
@@ -218,5 +218,10 @@ describe('queue Durable Object wrangler config', () => {
       expect(env.durable_objects?.bindings).toContainEqual({ name: 'QUEUE_CONSUMER', class_name: 'QueueConsumer' })
       expect(env.durable_objects?.bindings).toContainEqual({ name: 'QUEUE_MESSAGE', class_name: 'QueueMessage' })
     }
+  })
+
+  it('lets the dispatcher route to them everywhere except preprod, which claims prod wakeups', () => {
+    const routing = Object.entries(config.env).filter(([, env]) => env.vars?.QUEUE_DO_ROUTING !== undefined)
+    expect(routing.map(([name, env]) => [name, env.vars?.QUEUE_DO_ROUTING]).sort()).toEqual([['alpha', 'on'], ['local', 'on'], ['prod', 'on']])
   })
 })

@@ -45,6 +45,8 @@
       },
       "vars": {
         "ENV_NAME": "capgo_api-prod",
+        // Lets the QueueDispatcher send queues listed in public.queue_do_targets to their Queue DO.
+        "QUEUE_DO_ROUTING": "on",
         "FILES_BANDWIDTH_ZONE_TAGS": "7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce",
         "MCP_OAUTH_ISSUER": "https://capgo.app",
         "MCP_OAUTH_API_ORIGIN": "https://api.capgo.app",
@@ -304,7 +306,9 @@
         "binding": "AI"
       },
       "vars": {
-        "ENV_NAME": "capgo_api-alpha"
+        "ENV_NAME": "capgo_api-alpha",
+        // Lets the QueueDispatcher send queues listed in public.queue_do_targets to their Queue DO.
+        "QUEUE_DO_ROUTING": "on"
       },
       "routes": [
         {
@@ -432,7 +436,9 @@
         "binding": "AI"
       },
       "vars": {
-        "ENV_NAME": "capgo_api-local"
+        "ENV_NAME": "capgo_api-local",
+        // Lets the QueueDispatcher send queues listed in public.queue_do_targets to their Queue DO.
+        "QUEUE_DO_ROUTING": "on"
       },
       "kv_namespaces": [
         {
