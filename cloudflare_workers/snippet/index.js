@@ -1325,9 +1325,9 @@ export default {
 
     // A provider network IP the worker blocked for this app: its stored 429.
     // Only requests from those networks spend the lookup, and only with room
-    // left for a worker fetch.
+    // left for a worker fetch. Browser callers need the worker's CORS answer.
     const clientIp = request.headers.get('cf-connecting-ip')
-    const providerBlockKey = typeof appId === 'string' && appId && clientIp && PROVIDER_BLOCK_ENDPOINTS.has(endpoint) && PROVIDER_ASNS.has(request.cf?.asn)
+    const providerBlockKey = typeof appId === 'string' && appId && clientIp && !request.headers.has('Origin') && PROVIDER_BLOCK_ENDPOINTS.has(endpoint) && PROVIDER_ASNS.has(request.cf?.asn)
       ? providerBlockCacheKey(url.hostname, appId, clientIp)
       : null
     if (providerBlockKey && canSpend(budget, 1, 2)) {

@@ -547,9 +547,12 @@ describe('cloudflare snippet edge answers', () => {
     const stored = [...cache.store.entries()].find(([key]) => key.includes('/edge-provider-block-v1/'))
     expect(stored?.[0]).toBe(`https://plugin.capgo.app/__internal__/edge-provider-block-v1/${APP_ID}/203.0.113.7`)
     expect(stored?.[1].headers.get('Cache-Control')).toBe('public, max-age=600')
-    // /updates answers its block with HTTP 200: never looked up nor stored.
+    // /updates answers its block with HTTP 200, and browser callers need the
+    // worker's CORS answer: never looked up nor stored.
     await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { asn }))
-    expect(fetchMock).toHaveBeenCalledTimes(4)
+    const browser = await snippet.fetch(buildRequest('/stats', statsEvent(), { Origin: 'capacitor://localhost' }, { asn }))
+    expect(browser.status).toBe(429)
+    expect(fetchMock).toHaveBeenCalledTimes(5)
     expect(cache.match.mock.calls.filter(([key]) => String(key).includes('/edge-provider-block-v1/'))).toHaveLength(3)
   })
 
