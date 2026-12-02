@@ -159,6 +159,7 @@ declare module 'vue' {
     PackageChangelogLink: typeof import('./components/changelog/PackageChangelogLink.vue')['default']
     PageHeader: typeof import('./components/PageHeader.vue')['default']
     PageLoader: typeof import('./components/PageLoader.vue')['default']
+    PasskeysSection: typeof import('./components/account/PasskeysSection.vue')['default']
     PastDueBanner: typeof import('./components/dashboard/PastDueBanner.vue')['default']
     PaymentRequiredModal: typeof import('./components/PaymentRequiredModal.vue')['default']
     PeriodDaySelector: typeof import('./components/dashboard/PeriodDaySelector.vue')['default']

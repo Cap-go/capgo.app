@@ -10,6 +10,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import IconRollback from '~icons/heroicons/arrow-uturn-left'
 import IconDevice from '~icons/heroicons/device-phone-mobile'
+import IconPasskey from '~icons/heroicons/finger-print'
 import IconTeam from '~icons/heroicons/user-group'
 import IconScanQrCode from '~icons/lucide/scan-qr-code'
 import IconEmail from '~icons/oui/email'
@@ -21,6 +22,7 @@ import { useConsoleTurnstileCaptcha } from '~/composables/useConsoleTurnstileCap
 import { autoAuth, getConsoleApiHost, hashEmail, useConsole } from '~/services/console'
 import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
 import { hideLoader } from '~/services/loader'
+import { passkeyErrorKey, passkeysEnabled, passkeysSupportedHere } from '~/services/passkeys'
 import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { openSupport } from '~/services/support'
 import { isCapgoDomainReferrer, isDirectLoginLanding } from '~/utils/capgoReferrer'
@@ -83,6 +85,9 @@ let domainCheckSeq = 0
 
 const version = import.meta.env.VITE_APP_VERSION
 const isLoginStep = computed(() => statusAuth.value === 'login')
+const passkeyLoginAvailable = ref(false)
+// Passkey sign-in needs no email; hide it only once the typed domain is known to enforce SSO.
+const showPasskeyLogin = computed(() => passkeyLoginAvailable.value && isLoginStep.value && !enforceSso.value && !useCaptchaFallback())
 const loginActionVisibility = computed(() => getLoginActionVisibility(statusAuth.value, passwordPathReady.value))
 const mfaRegex = /^(?:\d{6}|\d{3} \d{3})$/
 const loginPassword = ref('')
@@ -390,6 +395,54 @@ async function login(form: { email: string, password: string }) {
     await checkReviewAccount(form)
   }
 
+  await checkMfa()
+}
+
+async function signInWithPasskeyOnce() {
+  return await capgo.auth.signInWithPasskey({ captchaToken: turnstileToken.value })
+}
+
+// Same path as a password login after the credential check: TOTP step if enrolled, then redirect.
+// The pre-login checks do not apply: there is no email to probe before the prompt, and
+// the auth provider refuses banned, unconfirmed and deleted users itself.
+async function loginWithPasskey() {
+  if (isLoading.value || shouldBlockForCaptchaComputed.value)
+    return
+  submitted.value = false
+  formErrors.value = []
+  isLoading.value = true
+
+  let { error } = await signInWithPasskeyOnce()
+  if (error?.code === 'captcha_failed' && !captchaLoginRetried.value) {
+    captchaLoginRetried.value = true
+    resetCaptchaWidget()
+    try {
+      await waitForTurnstileToken(() => turnstileToken.value)
+      ;({ error } = await signInWithPasskeyOnce())
+    }
+    catch {
+      isLoading.value = false
+      toast.error(t('captcha-fail'))
+      formErrors.value = [t('captcha-fail')]
+      return
+    }
+  }
+
+  if (error) {
+    isLoading.value = false
+    // The options call spent the Turnstile token, even when the prompt was then closed.
+    resetCaptchaWidget()
+    const key = passkeyErrorKey(error, 'login-passkey-failed')
+    if (!key)
+      return
+    if (error.code !== 'captcha_failed')
+      console.error('Passkey login failed', error)
+    formErrors.value = [t(key)]
+    toast.error(t(key))
+    return
+  }
+
+  captchaLoginRetried.value = false
   await checkMfa()
 }
 
@@ -860,6 +913,10 @@ async function goback() {
   focusLoginEmailInput()
 }
 onMounted(checkLogin)
+onMounted(async () => {
+  if (passkeysSupportedHere())
+    passkeyLoginAvailable.value = await passkeysEnabled(capgo)
+})
 </script>
 
 <template>
@@ -1167,6 +1224,26 @@ onMounted(checkLogin)
                           {{ t('log-in') }}
                         </button>
                       </div>
+                    </div>
+
+                    <div v-if="showPasskeyLogin" class="space-y-5" data-test="passkey-login">
+                      <div v-show="loginActionVisibility.login" class="flex items-center gap-3 text-xs font-semibold tracking-[0.18em] text-slate-400 uppercase dark:text-slate-500" aria-hidden="true">
+                        <span class="h-px flex-1 bg-slate-200 dark:bg-slate-700" />
+                        {{ t('login-or') }}
+                        <span class="h-px flex-1 bg-slate-200 dark:bg-slate-700" />
+                      </div>
+                      <button
+                        type="button"
+                        data-test="passkey-login-button"
+                        :disabled="isLoading || shouldBlockForCaptchaComputed || isCheckingSavedSession"
+                        :aria-busy="isLoading ? 'true' : 'false'"
+                        :class="authSecondaryButtonClass"
+                        class="gap-2"
+                        @click="loginWithPasskey"
+                      >
+                        <IconPasskey class="h-5 w-5" aria-hidden="true" />
+                        {{ t('login-with-passkey') }}
+                      </button>
                     </div>
 
                     <div v-show="loginActionVisibility.verify">

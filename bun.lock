@@ -132,6 +132,7 @@
         "@fontsource-variable/inter": "^5.3.0",
         "@hono/standard-validator": "^0.3.0",
         "@pinia/colada": "1.4.8",
+        "@simplewebauthn/browser": "14.0.0",
         "@std/semver": "npm:@jsr/std__semver@1.0.8",
         "@stripe/stripe-js": "^10.1.0",
         "@vuepic/vue-datepicker": "^14.0.0",
@@ -1267,6 +1268,8 @@
     "@rrweb/types": ["@rrweb/types@2.1.1", "", {}, "sha512-g0I3nCNL1S7slDXwhunxOuOoswkY8WVZJQrPFiwixOc6xoD514d1JLTuyAzCKIox8g/PaLKtV5g31Uk42inQSQ=="],
 
     "@sauber/table": ["@jsr/sauber__table@0.1.0", "https://npm.jsr.io/~/11/@jsr/sauber__table/0.1.0.tgz", {}, "sha512-DWmafG/lO+4SM+BVjIYd6gBrWc4GuLqVGk9bOgy5zK4SrqZS2HoF+p4xOhURmI62ucZDWs7ASIfF25nywuZy+g=="],
+
+    "@simplewebauthn/browser": ["@simplewebauthn/browser@14.0.0", "", {}, "sha512-1odWVqeEBTl7lJ9zMKLEsmTlnyrDO5iRcTvfMKKk1WThUnp/i8JJdffdj2icP+tty159s4PgwE3BiMoEW9NFow=="],
 
     "@sindresorhus/base62": ["@sindresorhus/base62@1.0.0", "", {}, "sha512-TeheYy0ILzBEI/CO55CP6zJCSdSWeRtGnHy8U8dWSUH4I68iqTsy7HkMktR4xakThc9jotkPQUXT4ITdbV7cHA=="],
 

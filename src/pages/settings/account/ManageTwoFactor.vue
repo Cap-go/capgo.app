@@ -4,6 +4,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
+import PasskeysSection from '~/components/account/PasskeysSection.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
 import { useConsole } from '~/services/console'
 import { formatLocalDate } from '~/services/date'
@@ -651,6 +652,8 @@ onBeforeUnmount(async () => {
             </div>
           </div>
         </div>
+
+        <PasskeysSection />
       </div>
     </div>
   </div>

@@ -1,4 +1,6 @@
+import type { PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/browser'
 import type { AuthChangeEvent, Session, User } from '../../supabase/functions/_backend/utils/console_contract'
+import { startAuthentication, startRegistration } from '@simplewebauthn/browser'
 
 /**
  * Console auth client. Speaks the GoTrue protocol to `/private/console/auth/*`
@@ -61,6 +63,43 @@ interface TokenResponse {
   refresh_token: string
   user: User
   weak_password?: { reasons: string[], message?: string }
+}
+
+/** A passkey as the auth provider lists it (`GET passkeys`). */
+export interface Passkey {
+  id: string
+  friendly_name?: string
+  created_at: string
+  last_used_at?: string
+}
+
+/** Public auth settings (`GET settings`); only the fields the console reads. */
+export interface ConsoleAuthSettings {
+  passkeys_enabled?: boolean
+}
+
+interface WebAuthnChallenge<T> {
+  challenge_id: string
+  options: T
+  expires_at: number
+}
+
+function emptyResponse() {
+  return new ConsoleAuthError('Empty auth response', 500)
+}
+
+/**
+ * Maps a failed browser WebAuthn ceremony to an auth error. A dismissed or
+ * timed-out prompt is `webauthn_cancelled`, which the console does not report.
+ */
+export function webAuthnFailure(error: unknown) {
+  const name = error instanceof Error ? error.name : ''
+  const code = (error as { code?: unknown } | null)?.code
+  if (name === 'NotAllowedError' || name === 'AbortError' || code === 'ERROR_CEREMONY_ABORTED')
+    return new ConsoleAuthError('Passkey request cancelled', 0, 'webauthn_cancelled', 'AuthWebAuthnError')
+  if (code === 'ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED')
+    return new ConsoleAuthError('This passkey is already registered', 0, 'webauthn_credential_exists', 'AuthWebAuthnError')
+  return new ConsoleAuthError(error instanceof Error ? error.message : 'Passkey request failed', 0, 'webauthn_failed', 'AuthWebAuthnError')
 }
 
 export function resolveConsoleApiBase(configured: string | undefined) {
@@ -444,6 +483,51 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
     },
   }
 
+  // Passkeys of the signed-in user. Adding or removing one needs aal2 when TOTP is on.
+  const passkey = {
+    async register(): Promise<Result<Passkey | null>> {
+      const token = await accessToken()
+      if (!token)
+        return { data: null, error: sessionMissing() }
+      const options = await request<WebAuthnChallenge<PublicKeyCredentialCreationOptionsJSON>>('POST', 'passkeys/registration/options', { token, body: {} })
+      if (options.error || !options.data)
+        return { data: null, error: options.error ?? emptyResponse() }
+      let credential: Awaited<ReturnType<typeof startRegistration>>
+      try {
+        credential = await startRegistration({ optionsJSON: options.data.options })
+      }
+      catch (error) {
+        return { data: null, error: webAuthnFailure(error) }
+      }
+      // The prompt can outlast the access token; verify with the current one.
+      const result = await request<Passkey>('POST', 'passkeys/registration/verify', {
+        token: await accessToken(),
+        body: { challenge_id: options.data.challenge_id, credential },
+      })
+      return result.error || !result.data ? { data: null, error: result.error ?? emptyResponse() } : result
+    },
+    async list(): Promise<Result<Passkey[]>> {
+      const token = await accessToken()
+      if (!token)
+        return { data: [], error: sessionMissing() }
+      const result = await request<Passkey[]>('GET', 'passkeys', { token })
+      return result.error ? { data: [], error: result.error } : { data: result.data ?? [], error: null }
+    },
+    async rename(id: string, friendlyName: string): Promise<Result<Passkey | null>> {
+      const token = await accessToken()
+      if (!token)
+        return { data: null, error: sessionMissing() }
+      return request<Passkey>('PATCH', `passkeys/${encodeURIComponent(id)}`, { token, body: { friendly_name: friendlyName } })
+    },
+    async delete(id: string): Promise<{ error: ConsoleAuthError | null }> {
+      const token = await accessToken()
+      if (!token)
+        return { error: sessionMissing() }
+      const result = await request('DELETE', `passkeys/${encodeURIComponent(id)}`, { token })
+      return { error: result.error }
+    },
+  }
+
   return {
     getSession,
     getUser,
@@ -481,6 +565,34 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       const session = installSession(result.data, 'SIGNED_IN')
       return { data: { user: session.user, session, weakPassword: result.data.weak_password }, error: null }
     },
+    /**
+     * Discoverable passkey sign-in: the browser offers the passkeys it holds for
+     * this site, so no email is needed. The session is aal1, like a password login.
+     */
+    async signInWithPasskey(params: { captchaToken?: string } = {}) {
+      const options = await request<WebAuthnChallenge<PublicKeyCredentialRequestOptionsJSON>>('POST', 'passkeys/authentication/options', { body: captcha(params.captchaToken) })
+      if (options.error || !options.data)
+        return { data: { user: null, session: null }, error: options.error ?? emptyResponse() }
+      let credential: Awaited<ReturnType<typeof startAuthentication>>
+      try {
+        credential = await startAuthentication({ optionsJSON: options.data.options })
+      }
+      catch (error) {
+        return { data: { user: null, session: null }, error: webAuthnFailure(error) }
+      }
+      const result = await request<TokenResponse>('POST', 'passkeys/authentication/verify', {
+        body: { challenge_id: options.data.challenge_id, credential },
+      })
+      if (result.error || !result.data)
+        return { data: { user: null, session: null }, error: result.error ?? emptyResponse() }
+      const session = installSession(result.data, 'SIGNED_IN')
+      return { data: { user: session.user, session }, error: null }
+    },
+    /** Public auth settings, such as whether passkeys are turned on. */
+    async getSettings(): Promise<Result<ConsoleAuthSettings | null>> {
+      return request<ConsoleAuthSettings>('GET', 'settings')
+    },
+    passkey,
     async signUp(credentials: { email: string, password: string, options?: { captchaToken?: string, data?: Record<string, unknown>, emailRedirectTo?: string } }) {
       const result = await request<TokenResponse | User>('POST', withRedirect('signup', credentials.options?.emailRedirectTo), {
         body: { email: credentials.email, password: credentials.password, data: credentials.options?.data ?? {}, ...captcha(credentials.options?.captchaToken) },
