@@ -47,7 +47,10 @@
         "playwright/e2e/**/*.ts!",
         "playwright/support/**/*.ts!",
         "playwright/visual-diff.config.ts!",
-        "playwright/visual-diff.config.ts!"
+        "playwright/visual-diff.config.ts!",
+        "selfhost/r2-shim/src/index.ts!",
+        "selfhost/r2-shim/test/**/*.{ts,js}",
+        "selfhost/r2-shim/vitest.config.ts"
       ],
       "project": [
         "src/**/*.{ts,vue}!",
@@ -57,6 +60,7 @@
         "scripts/**/*.{ts,js,mjs,cjs}!",
         "benches/**/*.ts!",
         "playwright/**/*.ts!",
+        "selfhost/r2-shim/**/*.{ts,js}!",
         "*.{ts,mts}!"
       ]
     },

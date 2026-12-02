@@ -28562,15 +28562,6 @@ CREATE TABLE IF NOT EXISTS "auth_cf"."webauthn_credentials" (
 ALTER TABLE "auth_cf"."webauthn_credentials" OWNER TO "gotrue_cf";
 
 
-CREATE TABLE IF NOT EXISTS "private"."auth_cf_copied_passwords" (
-    "id" "uuid" NOT NULL,
-    "encrypted_password" character varying(255)
-);
-
-
-ALTER TABLE "private"."auth_cf_copied_passwords" OWNER TO "postgres";
-
-
 CREATE TABLE IF NOT EXISTS "private"."settings" (
     "name" "text" NOT NULL,
     "value" "text" NOT NULL,
@@ -30798,6 +30789,20 @@ COMMENT ON TABLE "public"."processed_stripe_events" IS 'Idempotency ledger for S
 
 
 
+CREATE TABLE IF NOT EXISTS "public"."queue_do_targets" (
+    "queue_name" "text" NOT NULL,
+    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    CONSTRAINT "queue_do_targets_queue_name_check" CHECK (("queue_name" <> ''::"text"))
+);
+
+
+ALTER TABLE "public"."queue_do_targets" OWNER TO "postgres";
+
+
+COMMENT ON TABLE "public"."queue_do_targets" IS 'pgmq queues whose outbox wakeups the QueueDispatcher sends to the QueueConsumer Durable Object instead of /triggers/queue_consumer/sync.';
+
+
+
 CREATE TABLE IF NOT EXISTS "public"."read_replica_commit_marker" (
     "id" smallint NOT NULL,
     "committed_at" timestamp with time zone NOT NULL,
@@ -31998,11 +32003,6 @@ ALTER TABLE ONLY "auth_cf"."webauthn_credentials"
 
 
 
-ALTER TABLE ONLY "private"."auth_cf_copied_passwords"
-    ADD CONSTRAINT "auth_cf_copied_passwords_pkey" PRIMARY KEY ("id");
-
-
-
 ALTER TABLE ONLY "private"."settings"
     ADD CONSTRAINT "settings_pkey" PRIMARY KEY ("name");
 
@@ -32530,6 +32530,11 @@ ALTER TABLE ONLY "public"."plugin_state_sync_state"
 
 ALTER TABLE ONLY "public"."processed_stripe_events"
     ADD CONSTRAINT "processed_stripe_events_pkey" PRIMARY KEY ("event_id");
+
+
+
+ALTER TABLE ONLY "public"."queue_do_targets"
+    ADD CONSTRAINT "queue_do_targets_pkey" PRIMARY KEY ("queue_name");
 
 
 
@@ -35828,6 +35833,10 @@ CREATE POLICY "Deny all direct access" ON "public"."plugin_state_sync_state" AS 
 
 
 
+CREATE POLICY "Deny all direct access" ON "public"."queue_do_targets" AS RESTRICTIVE USING (false) WITH CHECK (false);
+
+
+
 CREATE POLICY "Deny all direct access" ON "public"."serving_policy_sync_failed" AS RESTRICTIVE USING (false) WITH CHECK (false);
 
 
@@ -36556,6 +36565,9 @@ ALTER TABLE "public"."plugin_state_sync_state" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "public"."processed_stripe_events" ENABLE ROW LEVEL SECURITY;
+
+
+ALTER TABLE "public"."queue_do_targets" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "public"."read_replica_commit_marker" ENABLE ROW LEVEL SECURITY;
@@ -41133,6 +41145,10 @@ GRANT ALL ON TABLE "public"."plugin_state_sync_state" TO "service_role";
 
 
 GRANT ALL ON TABLE "public"."processed_stripe_events" TO "service_role";
+
+
+
+GRANT ALL ON TABLE "public"."queue_do_targets" TO "service_role";
 
 
 
