@@ -1898,6 +1898,20 @@ export const MCP_OUTPUT_SCHEMAS = {
     }),
     'Started or already-running build state.',
   ),
+  capgo_get_ota_key_vault: api(
+    z.object({
+      app_id: z.string().describe('Capacitor identity of the app owning this record; use as appId in subsequent tools.'),
+      configured: z.boolean().describe('Whether an encrypted OTA private key is stored in the key vault.'),
+      revision: z.number().int().optional().describe('Compare-and-swap revision of the stored key.'),
+      public_key: z.string().optional().describe('RSA public key (PEM) paired with the stored private key; compare with CapacitorUpdater.publicKey.'),
+      public_key_sha256: z.string().optional().describe('SHA-256 of the PKCS#1 DER public key.'),
+      kdf_iterations: z.number().int().optional().describe('PBKDF2-SHA256 iterations protecting the envelope.'),
+      created_at: timestamp.optional().describe('When the key was first stored, as an ISO timestamp.'),
+      updated_at: timestamp.optional().describe('When the key was last replaced, as an ISO timestamp.'),
+      envelope_access: z.boolean().optional().describe('Whether the caller may download the encrypted key (app.upload_bundle).'),
+    }),
+    'OTA key vault status. Never contains the private key or the vault secret.',
+  ),
   capgo_get_build_credentials: api(
     z.object({
       app_id: z

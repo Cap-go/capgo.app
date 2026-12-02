@@ -137,6 +137,8 @@ type UsageKind = 'mau' | 'storage' | 'bandwidth'
 // Solo plan limits: MAU ~ thousands, storage 1073741824 (1GB), bandwidth 13958643712 (~13GB).
 const OVER_LIMIT: Record<UsageKind, number> = { mau: 1_000_000, storage: 2_000_000_000, bandwidth: 20_000_000_000 }
 const USAGE_KINDS = Object.keys(OVER_LIMIT) as UsageKind[]
+// Bandwidth is unlimited on every plan: only MAU and storage can be exceeded.
+const LIMITED_KINDS = USAGE_KINDS.filter(kind => kind !== 'bandwidth')
 
 // Storage is billed in GB-hours: `value` bytes stored for the whole current billing cycle.
 async function setStorageUsage(value: number) {
@@ -154,11 +156,14 @@ async function setUsage(kind: UsageKind, value: number) {
   if (kind === 'storage')
     return setStorageUsage(value)
   const supabase = getSupabaseClient()
-  // beforeEach leaves exactly one daily_mau/daily_bandwidth row (today) per app.
-  const { error } = kind === 'mau'
-    ? await supabase.from('daily_mau').update({ mau: value }).eq('app_id', APPNAME)
-    : await supabase.from('daily_bandwidth').update({ bandwidth: value }).eq('app_id', APPNAME)
+  // beforeEach leaves exactly one daily_mau/daily_bandwidth row (today) per app:
+  // the update must hit it, so a test never runs without the usage it seeds.
+  const today = new Date().toISOString().split('T')[0]
+  const { data, error } = kind === 'mau'
+    ? await supabase.from('daily_mau').update({ mau: value }).eq('app_id', APPNAME).select('date, value:mau')
+    : await supabase.from('daily_bandwidth').update({ bandwidth: value }).eq('app_id', APPNAME).select('date, value:bandwidth')
   expect(error).toBeFalsy()
+  expect(data).toEqual([{ date: today, value }])
 }
 
 async function runCronStatOrg(body: Record<string, unknown> = { orgId: TEST_ORG_ID }) {
@@ -216,7 +221,7 @@ describe('[POST] /triggers/cron_stat_org', () => {
     expect(await readStripeInfoVersion()).toEqual(before)
   })
 
-  it.each(USAGE_KINDS)('flags only the exceeded %s usage and blocks only that action', async (kind) => {
+  it.each(LIMITED_KINDS)('flags only the exceeded %s usage and blocks only that action', async (kind) => {
     await setUsage(kind, OVER_LIMIT[kind])
     await markGoodPlan({ trial_at: new Date(0).toISOString() })
 
@@ -241,7 +246,61 @@ describe('[POST] /triggers/cron_stat_org', () => {
     }
   })
 
-  it.each(USAGE_KINDS)('clears the %s exceeded flag once usage drops back under the limit', async (kind) => {
+  it('recomputes a stale bandwidth-only is_good_plan false back to true', async () => {
+    // Stored before bandwidth stopped counting: plan marked bad, bandwidth flagged.
+    await setUsage('bandwidth', 13_958_643_712 * 1000)
+    await markGoodPlan({ trial_at: new Date(0).toISOString() })
+    const { error } = await getSupabaseClient()
+      .from('stripe_info')
+      .update({ is_good_plan: false, bandwidth_exceeded: true })
+      .eq('customer_id', TEST_STRIPE_CUSTOMER_ID)
+    if (error)
+      throw error
+
+    // The refresh the migration requests runs this handler for the org.
+    expect((await runCronStatOrg()).status).toBe(200)
+
+    const { data: stripeInfoData } = await getSupabaseClient()
+      .from('stripe_info')
+      .select('is_good_plan, bandwidth_exceeded')
+      .eq('customer_id', TEST_STRIPE_CUSTOMER_ID)
+      .single()
+    expect(stripeInfoData).toEqual({ is_good_plan: true, bandwidth_exceeded: false })
+  })
+
+  it('never flags, blocks or downgrades the plan for bandwidth far above the plan', async () => {
+    // 1000x the bandwidth the Solo plan lists.
+    await setUsage('bandwidth', 13_958_643_712 * 1000)
+    await markGoodPlan({ trial_at: new Date(0).toISOString() })
+
+    expect((await runCronStatOrg()).status).toBe(200)
+
+    const { data: stripeInfoData } = await getSupabaseClient()
+      .from('stripe_info')
+      .select('*')
+      .eq('customer_id', TEST_STRIPE_CUSTOMER_ID)
+      .single()
+    expect(stripeInfoData?.is_good_plan).toBe(true)
+    expect(stripeInfoData?.bandwidth_exceeded).toBe(false)
+
+    for (const kind of USAGE_KINDS) {
+      expect(await isExceeded(kind), `${kind} exceeded`).toBe(false)
+      expect(await isAllowed(kind), `${kind} allowed`).toBe(true)
+    }
+
+    const { data: usage, error: usageError } = await getSupabaseClient().rpc('get_plan_usage_percent_detailed', { orgid: TEST_ORG_ID }).single()
+    expect(usageError).toBeFalsy()
+    expect(usage?.bandwidth_percent).toBe(0)
+    expect(usage?.total_percent).toBe(Math.max(usage?.mau_percent ?? 0, usage?.storage_percent ?? 0, usage?.build_time_percent ?? 0))
+
+    // Past the plan gate (an exceeded plan answers 429 on_premise_app): the app
+    // has no channel, so the request reaches channel resolution.
+    const updateResponse = await postUpdate(getBaseData(APPNAME))
+    expect(updateResponse.status).toBe(200)
+    expect(await updateResponse.json<{ error: string }>().then(data => data.error)).toBe('no_channel')
+  })
+
+  it.each(LIMITED_KINDS)('clears the %s exceeded flag once usage drops back under the limit', async (kind) => {
     await setUsage(kind, OVER_LIMIT[kind])
     await markGoodPlan()
     await runCronStatOrg()

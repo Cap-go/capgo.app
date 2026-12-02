@@ -14,6 +14,7 @@ import { serializePostgresError } from '../plugin_runtime/utils/postgres_error.t
 import { backgroundTask, existInEnv, getEnv } from '../utils/utils.ts'
 import { CacheHelper } from './cache.ts'
 import { getChannelSelfOverride, isChannelSelfStoreEnabled } from './channelSelfStore.ts'
+import { getDoRequestScope } from './do_request_scope.ts'
 import { CapgoDrizzleQueryLogger } from './drizzle_query_logger.ts'
 import { getClientDbRegionSB } from './geolocation.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
@@ -225,7 +226,8 @@ const REPLICATION_LAG_CACHE_TTL_MS = REPLICATION_LAG_CACHE_TTL_SECONDS * 1000
 
 type ReplicationStatus = 'ok' | 'lagging' | 'unknown'
 interface ChannelLookupResult { id: number, name: string, allow_device_self_set: boolean, public: boolean, owner_org: string }
-export type PlanAction = 'mau' | 'storage' | 'bandwidth'
+// Bandwidth is unlimited on every plan: it is never a plan action.
+export type PlanAction = 'mau' | 'storage'
 type ReadReplicaHyperdriveBinding
   = | 'HYPERDRIVE_CAPGO_READ_AS_JAPAN'
     | 'HYPERDRIVE_CAPGO_READ_AS_INDIA'
@@ -275,7 +277,6 @@ const READ_REPLICA_ROUTES: { region: string, binding: ReadReplicaHyperdriveBindi
 const PLAN_EXCEEDED_COLUMNS: Record<PlanAction, string> = {
   mau: 'mau_exceeded',
   storage: 'storage_exceeded',
-  bandwidth: 'bandwidth_exceeded',
 }
 
 export function buildPlanValidationExpression(
@@ -626,6 +627,8 @@ export function getEUReadReplicaDatabaseURL(c: Context): string {
  * - `await client.connect()`, then query.
  * - Do **not** call `client.end()` / `pool.end()`: Workers-to-Hyperdrive connections
  *   are automatically cleaned up when the request ends.
+ * - Exception: inside a Durable Object (`DoRequestScope`) nothing ends the request, so
+ *   the scope ends every Hyperdrive Client in `settle()`.
  *
  * Non-Hyperdrive (local/direct/pooler): `Pool` + explicit `closeClient`/`end()`.
  */
@@ -650,6 +653,9 @@ export async function getPgClient(c: Context, access: boolean | 'eu-replica' = f
         connectionTimeoutMillis: 10000,
         options: readOnlyOptions,
       })
+      // Inside a Durable Object no request end closes the socket, so the DO's
+      // scope ends the Client after its background work. No-op in a normal request.
+      getDoRequestScope(c)?.onEnd(() => client.end())
       client.on('error', (err: Error) => {
         brokenHyperdriveClients.add(client)
         cloudlogErr({ requestId, message: 'PG Client Error', databaseSource: dbName, error: serializePostgresError(err) })
@@ -776,6 +782,7 @@ export function logPgError(c: Context, functionName: string, error: unknown) {
 export function closeClient(c: Context, db: PgClient) {
   // Hyperdrive: do not end() — connection-lifecycle docs say GC cleans the edge hop.
   // https://developers.cloudflare.com/hyperdrive/concepts/connection-lifecycle/
+  // In a Durable Object, DoRequestScope.settle() ends it instead.
   if (skipEndClients.has(db)) {
     releaseHyperdriveLease(db)
     return

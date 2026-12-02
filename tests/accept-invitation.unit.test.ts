@@ -36,6 +36,7 @@ vi.mock('../supabase/functions/_backend/utils/organization_invitation_posthog.ts
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: closeClientMock,
   getPgClient: getPgClientMock,
+  withPgTransaction: async (pg: unknown, run: (client: unknown) => unknown) => run(pg),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/gotrue_admin.ts', () => ({

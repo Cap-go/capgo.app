@@ -15,7 +15,7 @@ import Spinner from '~/components/Spinner.vue'
 import { useDeviceDataCollection } from '~/composables/useDeviceDataCollection'
 import { useNativeObserveStats } from '~/composables/useNativeObserveStats'
 import { usePeriodDaysQuery } from '~/composables/usePeriodDaysQuery'
-import { groupCompatibilityEvents } from '~/services/compatibilityEvents'
+import { loadProblemOccurrences } from '~/services/compatibilityEvents'
 import { getConsoleApiHost, useConsole } from '~/services/console'
 import { formatNumberValue } from '~/services/formatLocale'
 import { actionToFilter, updaterInsightActions } from '~/services/statsActions'
@@ -117,14 +117,17 @@ async function fetchCompatibility() {
     return
   }
   const requestedAppId = props.appId
-  const { data, error } = await capgo
-    .from('compatibility_events')
-    .select('id, platform, channel_id, current_version_id, previous_version_id, source, change_occurred_at, created_at, resolved_at')
-    .eq('app_id', requestedAppId)
-    .is('resolved_at', null)
+  let count: number | null
+  try {
+    count = (await loadProblemOccurrences(capgo, requestedAppId)).length
+  }
+  catch (error) {
+    console.error('[LiveReleaseDashboard] Error loading compatibility events:', error)
+    count = null
+  }
   if (requestedAppId !== props.appId)
     return
-  compatibilityCount.value = error ? null : groupCompatibilityEvents(data ?? []).length
+  compatibilityCount.value = count
 }
 
 watch(() => props.appId, () => {

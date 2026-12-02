@@ -40,29 +40,25 @@ jobs:
           filter: blob:none
       - name: Setup bun
         run: bash scripts/setup-bun.sh
-      - name: Prepare production schema access
-        env:
-          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_TOKEN }}
-          SUPABASE_PROJECT_ID_PROD: ${{ secrets.SUPABASE_PROJECT_ID_PROD }}
-        run: |
-          if [ -z "$SUPABASE_PROJECT_ID_PROD" ]; then
-            echo "SUPABASE_PROJECT_ID_PROD is required for schema/types sync" >&2
-            exit 1
-          fi
-
-          bunx supabase --version
-          bunx supabase link --project-ref "$SUPABASE_PROJECT_ID_PROD"
       - name: Sync generated schema and types
         env:
           DEPLOY_TAG: ${{ inputs.deploy_tag }}
           SCHEMA_TYPES_REMOTE_URL: https://x-access-token:${{ secrets.PERSONAL_ACCESS_TOKEN }}@github.com/${{ github.repository }}.git
-          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_TOKEN }}
+          # Production is read through its connection string (pg_dump and pg-meta run in Docker),
+          # not through a linked Supabase project, so this keeps working off Supabase's platform.
+          TYPES_DB_URL: ${{ secrets.DATABASE_URL_PROD }}
         run: |
           set -euo pipefail
 
+          if [ -z "$TYPES_DB_URL" ]; then
+            echo "::error::Secret DATABASE_URL_PROD is required for schema/types sync"
+            exit 1
+          fi
+          bunx supabase --version
+
           generated_files=(
             supabase/schemas/prod.sql
-            src/types/supabase.types.ts
+            src/types/database.types.ts
             supabase/functions/_backend/utils/supabase.types.ts
           )
           remote_repo="$SCHEMA_TYPES_REMOTE_URL"
@@ -89,7 +85,7 @@ jobs:
 
             git checkout --detach "$main_sha"
             bun install --frozen-lockfile
-            bun schemas
+            bunx supabase db dump --db-url "$TYPES_DB_URL" > supabase/schemas/prod.sql
             BRANCH=main bun types
 
             if git diff --quiet -- "${generated_files[@]}"; then

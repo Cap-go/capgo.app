@@ -182,6 +182,26 @@ describe('plugin state storage and selection boundaries', () => {
     expect((await app.request('/', undefined, { PLUGIN_STATE: { get: (key: string) => key === appKey ? appDoc() : null } })).status).toBe(200)
   })
 
+  it('lists inline overridden devices for snippet fills, never per-device ones', async () => {
+    const appKey = await pluginStateAppKey(APP_ID)
+    const inline = { 'device-a': 1, 'device-b': 1 }
+    for (const [overrides, limit, expected] of [
+      [inline, 64, ['device-a', 'device-b']],
+      [inline, 1, null],
+      [{}, 64, []],
+      [null, 64, null],
+    ] as const) {
+      const app = new Hono()
+      app.get('/', async (c) => {
+        const session = await startPluginStateRequest(c, APP_ID, 'device')
+        expect(await session?.overriddenDeviceIds(limit)).toEqual(expected)
+        return c.json({ done: true })
+      })
+      const response = await app.request('/', undefined, { PLUGIN_STATE: { get: (key: string) => key === appKey ? { ...appDoc(), overrides } : null } })
+      expect(response.status).toBe(200)
+    }
+  })
+
   it('distinguishes an unsynced device override from an explicit no-override tombstone', async () => {
     const appKey = await pluginStateAppKey(APP_ID)
     for (const known of [false, true]) {
@@ -249,7 +269,9 @@ describe('plugin state storage and selection boundaries', () => {
 describe('plugin state query parity', () => {
   it('keeps subscription limits, null flags, credits and UTC trial boundaries', () => {
     const plan = { has_credits: false, customer_id: 'example-customer', stripe: { status: 'succeeded', trial_at: null, trial_date: null, mau_exceeded: false, bandwidth_exceeded: false, storage_exceeded: true } }
-    expect(evalPlanValid(plan, ['mau', 'bandwidth'], NOW)).toBe(true)
+    expect(evalPlanValid(plan, ['mau'], NOW)).toBe(true)
+    // Bandwidth is unlimited: a stale bandwidth_exceeded flag never blocks.
+    expect(evalPlanValid({ ...plan, stripe: { ...plan.stripe, bandwidth_exceeded: true } }, ['mau'], NOW)).toBe(true)
     expect(evalPlanValid(plan, ['storage'], NOW)).toBe(false)
     expect(evalPlanValid({ ...plan, stripe: { ...plan.stripe, mau_exceeded: null } }, ['mau'], NOW)).toBe(false)
     expect(evalPlanValid({ ...plan, has_credits: true }, ['storage'], NOW)).toBe(true)

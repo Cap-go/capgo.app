@@ -3,6 +3,7 @@ import type { Database } from '../utils/supabase.types.ts'
 import { S3Client } from '@bradenmacdonald/s3-lite-client'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { getManifestStorageCandidateKeys } from './manifest_encoding.ts'
+import { sha256Hex, signV4 } from './s3_sign.ts'
 import { getEnv } from './utils.ts'
 
 function firstForwardedHeaderValue(value: string | undefined): string | undefined {
@@ -839,6 +840,101 @@ async function deleteObjectKey(c: Context, fileId: string, timeoutMs = 10_000) {
   }
 }
 
+/**
+ * Strict read of a DeleteObjects response: the keys of its `<Error>` entries
+ * (NoSuchKey counts as deleted), or null when the body is not one complete
+ * DeleteResult or an error entry names no key, so nothing can be confirmed.
+ */
+export function parseDeleteObjectsResult(xml: string): string[] | null {
+  if (!/<DeleteResult\b[^>]*\/>/.test(xml) && !/<DeleteResult\b[^>]*>[\s\S]*<\/DeleteResult>/.test(xml))
+    return null
+  const failed: string[] = []
+  for (const match of xml.matchAll(/<Error>([\s\S]*?)<\/Error>/g)) {
+    const key = /<Key>([\s\S]*?)<\/Key>/.exec(match[1])?.[1]
+    if (key === undefined)
+      return null
+    if (/<Code>([\s\S]*?)<\/Code>/.exec(match[1])?.[1] !== 'NoSuchKey')
+      failed.push(unescapeXml(key))
+  }
+  return failed
+}
+
+/**
+ * One DeleteObjects request for `keys` that starts only before `startBy`
+ * (epoch ms) and is aborted `timeoutMs` after it started, body read included.
+ * Resolves to the keys R2 reported as not deleted, or null when the outcome
+ * is unknown (not started, aborted, network or HTTP error, unreadable body):
+ * then none of the keys may be treated as deleted. Never falls back to
+ * single-key deletes, which would start requests after `startBy`.
+ */
+async function deleteObjectKeysBounded(c: Context, keys: string[], options: { startBy: number, timeoutMs: number }): Promise<{ failed: string[] } | null> {
+  if (keys.length === 0)
+    return { failed: [] }
+  if (keys.length > DELETE_OBJECTS_MAX_KEYS)
+    throw new Error(`deleteObjectKeysBounded accepts at most ${DELETE_OBJECTS_MAX_KEYS} keys`)
+  const requestId = c.get('requestId')
+  try {
+    // Same endpoint resolution as the client; the secret is not readable from it.
+    const client = initS3(c, { serverSide: true })
+    const bucket = getEnv(c, 'S3_BUCKET')
+    const url = new URL(`${client.protocol}//${client.host}${client.pathPrefix ?? ''}/${encodeURIComponent(bucket)}?delete`)
+    const body = new TextEncoder().encode(buildDeleteObjectsBody(keys))
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', body))
+    // DeleteObjects requires a body integrity header: SHA-256 (accepted in place of Content-MD5).
+    const headers = new Headers({
+      'content-type': 'application/xml',
+      'x-amz-checksum-sha256': btoa(String.fromCodePoint(...digest)),
+      'x-amz-sdk-checksum-algorithm': 'SHA256',
+    })
+    await signV4({
+      method: 'POST',
+      url,
+      headers,
+      payloadHash: await sha256Hex(body),
+      accessKey: getEnv(c, 'S3_ACCESS_KEY_ID'),
+      secretKey: getEnv(c, 'S3_SECRET_ACCESS_KEY'),
+      region: client.region,
+      date: new Date(),
+    })
+    if (Date.now() >= options.startBy) {
+      cloudlog({ requestId, message: 'DeleteObjects not started: start window passed', count: keys.length })
+      return null
+    }
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        controller.abort()
+        reject(new Error(`DeleteObjects aborted after ${options.timeoutMs}ms`))
+      }, options.timeoutMs)
+    })
+    const request = (async () => {
+      const response = await fetch(url, { method: 'POST', headers, body, signal: controller.signal })
+      return { status: response.status, text: await response.text() }
+    })()
+    try {
+      const { status, text } = await Promise.race([request, deadline])
+      if (status !== 200) {
+        cloudlogErr({ requestId, message: 'DeleteObjects failed', count: keys.length, status, body: text.slice(0, 500) })
+        return null
+      }
+      const failed = parseDeleteObjectsResult(text)
+      if (failed === null) {
+        cloudlogErr({ requestId, message: 'DeleteObjects response unreadable', count: keys.length, body: text.slice(0, 500) })
+        return null
+      }
+      return { failed }
+    }
+    finally {
+      clearTimeout(timer)
+    }
+  }
+  catch (error) {
+    cloudlogErr({ requestId, message: 'DeleteObjects failed', count: keys.length, error: serializeStorageError(error) })
+    return null
+  }
+}
+
 export interface StoredObjectInfo {
   size: number
   etag: string | null
@@ -989,6 +1085,7 @@ export const s3 = {
   copyObjectToTrash,
   restoreFromTrashIfMissing,
   deleteObjectKey,
+  deleteObjectKeysBounded,
   listObjectPage,
   listObjectMetadataPage,
   getSize,

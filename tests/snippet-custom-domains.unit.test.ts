@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
-import { CUSTOM_DOMAIN_PLUGIN_EXPRESSION, includeCustomDomainRouting } from '../scripts/snippet/custom-domains'
+import { CUSTOM_DOMAIN_PLUGIN_EXPRESSION, reconcilePluginExpression } from '../scripts/snippet/custom-domains'
+import { OWNED_PLUGIN_EXPRESSION } from '../scripts/snippet/owned-expression'
 import { deploySnippets } from '../scripts/snippet/deploy-snippets'
 
 // Evaluate the actual emitted expression using only its documented Rules-language
@@ -53,14 +54,15 @@ function matches(expression: string, request: Request, rawHost = new URL(request
   }) === true
 }
 
+const customerBranch = '(http.host eq "legacy.example.net")'
 const paths = [
   '/updates', '/stats', '/channel_self', '/updates/manifest_size',
   '/plugin/updates', '/plugin/stats', '/plugin/channel_self', '/plugin/updates/manifest_size',
 ]
 const methods = ['POST', 'GET', 'PUT', 'DELETE', 'OPTIONS', 'HEAD', 'PATCH']
-// Same native branch shape as the documented production routing, with a fake
-// legacy hostname in place of private customer alternatives.
-const baseline = '(http.host eq "plugin.capgo.app") or (http.host eq "plugin.usecapgo.com") or (http.host eq "legacy.example.net") or (http.request.full_uri wildcard "*api.capgo.app/updates*") or (http.request.full_uri wildcard "*api.capgo.app/plugin/*") or (http.request.full_uri wildcard "*api.capgo.app/stats") or (http.request.full_uri wildcard "*api.capgo.app/channel_self")'
+// Owned branches come from the repository. The extra hostname stands in for a
+// customer alternative that exists only on the live rule.
+const baseline = `${OWNED_PLUGIN_EXPRESSION} or ${customerBranch}`
 
 describe('stable custom-domain snippet routing', () => {
   it.concurrent.each(paths)('routes every method for exact plugin path %s, including query strings', (path) => {
@@ -115,11 +117,39 @@ describe('stable custom-domain snippet routing', () => {
       expect(matches(CUSTOM_DOMAIN_PLUGIN_EXPRESSION, new Request(`https://${host}/updates`))).toBe(true)
   })
 
-  it.concurrent('retains the complete original expression and is idempotent', () => {
-    const next = includeCustomDomainRouting(baseline)
-    expect(next).toEqual({ expression: `(${baseline}) or ${CUSTOM_DOMAIN_PLUGIN_EXPRESSION}`, changed: true })
-    expect(includeCustomDomainRouting(next.expression)).toEqual({ expression: next.expression, changed: false })
-    expect(includeCustomDomainRouting(`((${next.expression}))`).changed).toBe(false)
+  it.concurrent('sets the owned expression from the repository and keeps the customer branch', () => {
+    const withoutChina = OWNED_PLUGIN_EXPRESSION.replace(' or (http.host eq "updater.capgo.com.cn")', '')
+    const live = `${withoutChina} or ${customerBranch}`
+    const next = reconcilePluginExpression(live)
+    expect(next).toEqual({
+      expression: `${OWNED_PLUGIN_EXPRESSION} or ${customerBranch} or ${CUSTOM_DOMAIN_PLUGIN_EXPRESSION}`,
+      changed: true,
+    })
+    expect(reconcilePluginExpression(next.expression)).toEqual({ expression: next.expression, changed: false })
+  })
+
+  it.concurrent('keeps customer hosts out of the committed expression', () => {
+    const source = readFileSync('cloudflare_workers/snippet/index.js', 'utf8')
+    const comment = source.slice(source.indexOf('// Expression'), source.indexOf('// Circuit breaker'))
+    const hostsOf = (text: string) => [...text.matchAll(/http\.host eq "([^"]+)"/g)].map(match => match[1])
+    const ours = (host: string) => host.endsWith('.capgo.app') || host.endsWith('.usecapgo.com') || host.endsWith('.capgo.com.cn')
+    const ownedHosts = hostsOf(OWNED_PLUGIN_EXPRESSION)
+    expect(ownedHosts.length).toBeGreaterThan(0)
+    expect(hostsOf(comment)).toEqual(ownedHosts)
+    for (const host of ownedHosts)
+      expect(ours(host)).toBe(true)
+    const live = '(http.host eq "updates.customer.example")'
+    const next = reconcilePluginExpression(live)
+    expect(next.expression.startsWith(`${OWNED_PLUGIN_EXPRESSION} or ${live}`)).toBe(true)
+    expect(OWNED_PLUGIN_EXPRESSION).not.toContain('updates.customer.example')
+    expect(comment).not.toContain('updates.customer.example')
+  })
+
+  it.concurrent('retains the customer branch and is idempotent', () => {
+    const next = reconcilePluginExpression(baseline)
+    expect(next).toEqual({ expression: `${baseline} or ${CUSTOM_DOMAIN_PLUGIN_EXPRESSION}`, changed: true })
+    expect(reconcilePluginExpression(next.expression)).toEqual({ expression: next.expression, changed: false })
+    expect(reconcilePluginExpression(`((${next.expression}))`).changed).toBe(false)
     for (const host of ['plugin.capgo.app', 'plugin.usecapgo.com', 'legacy.example.net', 'api.capgo.app', 'console.capgo.app']) {
       for (const path of [...paths, '/dashboard']) {
         const request = new Request(`https://${host}${path}`)
@@ -133,18 +163,24 @@ describe('stable custom-domain snippet routing', () => {
     const expression = separator === ')or('
       ? `(${baseline})or${formatted}`
       : `(${baseline})${separator}${formatted}`
-    expect(includeCustomDomainRouting(expression)).toEqual({ expression, changed: false })
+    expect(reconcilePluginExpression(expression)).toEqual({ expression, changed: false })
   })
 
   it.concurrent('preserves quoted whitespace when comparing predicates', () => {
     const different = CUSTOM_DOMAIN_PLUGIN_EXPRESSION.replace('"/updates"', '"/updates "')
-    expect(includeCustomDomainRouting(different).changed).toBe(true)
+    expect(reconcilePluginExpression(different).changed).toBe(true)
   })
 
-  it.concurrent('does not duplicate a reformatted predicate near the expression limit', () => {
+  it.concurrent('does not duplicate a reformatted predicate', () => {
     const formatted = CUSTOM_DOMAIN_PLUGIN_EXPRESSION.replace(' and ', '\n and\n')
-    const expression = formatted + ' '.repeat(4096 - formatted.length)
-    expect(includeCustomDomainRouting(expression)).toEqual({ expression, changed: false })
+    const expression = `${baseline} or ${formatted}`
+    expect(reconcilePluginExpression(expression)).toEqual({ expression, changed: false })
+    const missingOwned = reconcilePluginExpression(formatted)
+    expect(missingOwned.changed).toBe(true)
+    expect(missingOwned.expression.startsWith(`${OWNED_PLUGIN_EXPRESSION} or `)).toBe(true)
+    expect(missingOwned.expression.endsWith(CUSTOM_DOMAIN_PLUGIN_EXPRESSION)).toBe(true)
+    expect(missingOwned.expression.split(CUSTOM_DOMAIN_PLUGIN_EXPRESSION)).toHaveLength(2)
+    expect(reconcilePluginExpression(missingOwned.expression).changed).toBe(false)
   })
 
   it.concurrent.each([
@@ -155,22 +191,24 @@ describe('stable custom-domain snippet routing', () => {
     `http.request.uri.path eq "left || right" and ${CUSTOM_DOMAIN_PLUGIN_EXPRESSION}`,
     `not (${CUSTOM_DOMAIN_PLUGIN_EXPRESSION} || http.host eq "example.org")`,
   ])('does not confuse conditional, negated or quoted occurrences with coverage', (expression) => {
-    expect(includeCustomDomainRouting(expression).changed).toBe(true)
+    expect(reconcilePluginExpression(expression).changed).toBe(true)
   })
 
   it.concurrent.each(['', '(', ')', 'http.host eq "unterminated'])('fails closed on malformed live expression %s', (expression) => {
-    expect(() => includeCustomDomainRouting(expression)).toThrow('Cannot safely parse')
+    expect(() => reconcilePluginExpression(expression)).toThrow('Cannot safely parse')
   })
 
   it.concurrent('enforces the provider expression limit, including on subsequent releases', () => {
-    const prefix = 'http.host eq "example.org"'
-    const room = 4096 - includeCustomDomainRouting(prefix).expression.length
-    const atLimit = includeCustomDomainRouting(prefix + ' '.repeat(room)).expression
-    expect(atLimit).toHaveLength(4096)
-    expect(includeCustomDomainRouting(atLimit).changed).toBe(false)
-    expect(() => includeCustomDomainRouting(prefix + ' '.repeat(room + 1))).toThrow('4096-character')
-    expect(() => includeCustomDomainRouting(prefix + ' '.repeat(room + 1))).toThrow('planned=4097')
-    expect(() => includeCustomDomainRouting(atLimit + ' ')).toThrow('4096-character')
+    const host = (count: number) => `http.host eq "${'a'.repeat(count)}.example.net"`
+    const room = 4096 - reconcilePluginExpression(host(1)).expression.length
+    expect(room).toBeGreaterThan(0)
+    const atLimit = reconcilePluginExpression(host(1 + room))
+    expect(atLimit.expression).toHaveLength(4096)
+    expect(atLimit.changed).toBe(true)
+    expect(reconcilePluginExpression(atLimit.expression)).toEqual({ expression: atLimit.expression, changed: false })
+    expect(() => reconcilePluginExpression(host(1 + room + 1))).toThrow('4096-character')
+    expect(() => reconcilePluginExpression(host(1 + room + 1))).toThrow('planned=4097')
+    expect(() => reconcilePluginExpression(`${atLimit.expression} `)).toThrow('4096-character')
   })
 
   it.concurrent('routes future and manual hostnames with one release write and no lifecycle rule writes', async () => {

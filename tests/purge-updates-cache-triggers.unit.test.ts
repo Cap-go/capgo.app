@@ -23,6 +23,8 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   getPgClient: mocks.getPgClient,
   closeClient: mocks.closeClient,
   getDrizzleClient: mocks.getDrizzleClient,
+  // Runs the body on the mocked client: tests see the same queries.
+  withPgTransaction: async (pg: any, run: (client: any) => unknown) => run(pg),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/version_notifications.ts', () => ({

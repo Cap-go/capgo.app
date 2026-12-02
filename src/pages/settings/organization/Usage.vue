@@ -56,9 +56,8 @@ async function estimateOverageCost(orgId: string, org: UsageOrganization, plan: 
   // Credit-only orgs have no plan allowance: billing prices all usage
   // from the bottom of the tier ladder.
   const creditsOnly = isCreditsOnlyOrg(org)
-  const included: UsageTotals = {
+  const included: Omit<UsageTotals, 'bandwidth'> = {
     mau: creditsOnly ? 0 : plan.mau,
-    bandwidth: creditsOnly ? 0 : Math.round(plan.bandwidth * 1073741824),
     storage: creditsOnly ? 0 : Math.round(plan.storage * 1073741824),
     build_time: creditsOnly ? 0 : plan.build_time_unit,
   }
@@ -66,7 +65,8 @@ async function estimateOverageCost(orgId: string, org: UsageOrganization, plan: 
     const overageCost = await calculateCreditCost({
       org_id: orgId,
       mau: Math.max(usage.mau - included.mau, 0),
-      bandwidth: Math.max(usage.bandwidth - included.bandwidth, 0),
+      // Bandwidth is unlimited on every plan: it never has an overage.
+      bandwidth: 0,
       storage: Math.max(usage.storage - included.storage, 0),
       build_time: Math.max(usage.build_time - included.build_time, 0),
       included,
@@ -179,7 +179,6 @@ async function getUsage(orgId: string, org: UsageOrganization) {
   detailPlanUsage = maybeDeriveMissingUsagePercents({
     detailPlanUsage,
     currentPlan,
-    totalBandwidth,
     totalBuildTime,
     totalMau,
     totalStorage,
@@ -289,7 +288,6 @@ function maybeDeriveMissingUsagePercents(params: {
   detailPlanUsage: PlanUsageDetailed
   currentPlan: Plan | undefined
   totalMau: number
-  totalBandwidth: number
   /** GB-hours used in the cycle. */
   totalStorage: number
   /** GB-hours the plan includes for the cycle. */
@@ -299,7 +297,6 @@ function maybeDeriveMissingUsagePercents(params: {
   const {
     detailPlanUsage,
     currentPlan,
-    totalBandwidth,
     totalBuildTime,
     totalMau,
     totalStorage,
@@ -308,17 +305,15 @@ function maybeDeriveMissingUsagePercents(params: {
 
   if (!currentPlan || (
     detailPlanUsage.mau_percent !== 0
-    || detailPlanUsage.bandwidth_percent !== 0
     || detailPlanUsage.storage_percent !== 0
     || detailPlanUsage.build_time_percent !== 0
-    || (totalMau <= 0 && totalBandwidth <= 0 && totalStorage <= 0 && totalBuildTime <= 0)
+    || (totalMau <= 0 && totalStorage <= 0 && totalBuildTime <= 0)
   )) {
     return detailPlanUsage
   }
 
   const fallback = {
     mau_percent: percent(totalMau, currentPlan.mau),
-    bandwidth_percent: percent(totalBandwidth, currentPlan.bandwidth),
     storage_percent: percent(totalStorage, includedStorage),
     build_time_percent: percent(totalBuildTime, currentPlan.build_time_unit),
   }
@@ -326,12 +321,12 @@ function maybeDeriveMissingUsagePercents(params: {
   return {
     ...detailPlanUsage,
     mau_percent: fallback.mau_percent,
-    bandwidth_percent: fallback.bandwidth_percent,
+    // Bandwidth is unlimited on every plan.
+    bandwidth_percent: 0,
     storage_percent: fallback.storage_percent,
     build_time_percent: fallback.build_time_percent,
     total_percent: Math.max(
       fallback.mau_percent,
-      fallback.bandwidth_percent,
       fallback.storage_percent,
       fallback.build_time_percent,
     ),
@@ -574,19 +569,17 @@ function nextRunDate() {
           </div>
         </div>
 
-        <!-- Bandwidth -->
+        <!-- Bandwidth: unlimited on every plan, usage stays visible -->
         <div class="p-5 transition-shadow border border-slate-200 shadow-sm bg-slate-50 rounded-xl dark:bg-white/[0.03] dark:border-white/10 hover:shadow-md">
           <div class="flex items-start justify-between mb-4">
             <div class="text-sm font-medium text-gray-500 dark:text-gray-400">
               {{ t('Bandwidth') }}
             </div>
-            <div class="text-lg font-bold" :class="(planUsage?.detailPlanUsage?.bandwidth_percent || 0) >= 100 ? 'text-red-600' : 'text-gray-900 dark:text-white'">
-              {{ formatPercentValue(planUsage?.detailPlanUsage?.bandwidth_percent) }}%
+            <div class="text-lg font-bold text-gray-900 dark:text-white">
+              {{ t('unlimited') }}
             </div>
           </div>
-          <div class="w-full h-2 mb-4 overflow-hidden bg-gray-100 rounded-full dark:bg-gray-700">
-            <div class="h-full transition-all duration-500 rounded-full" :class="(planUsage?.detailPlanUsage?.bandwidth_percent || 0) >= 100 ? 'bg-red-500' : 'bg-green-500'" :style="{ width: `${Math.min(planUsage?.detailPlanUsage?.bandwidth_percent || 0, 100)}%` }" />
-          </div>
+          <div class="w-full h-2 mb-4 overflow-hidden bg-gray-100 rounded-full dark:bg-gray-700" />
           <div class="space-y-1 text-sm">
             <div class="flex justify-between text-gray-600 dark:text-gray-400">
               <span>{{ t('used-in-period') }}</span>
@@ -594,7 +587,7 @@ function nextRunDate() {
             </div>
             <div class="flex justify-between text-gray-600 dark:text-gray-400">
               <span>{{ t('included-in-plan') }}</span>
-              <span>{{ formatNumberValue(planUsage?.currentPlan?.bandwidth) }} GB</span>
+              <span>{{ t('unlimited') }}</span>
             </div>
           </div>
         </div>
@@ -666,7 +659,7 @@ function nextRunDate() {
             </div>
             <div class="flex justify-between">
               <span>{{ t('bandwidth-usage') }}</span>
-              <span class="font-medium">{{ formatPercentValue(planUsage?.detailPlanUsage?.bandwidth_percent) }}%</span>
+              <span class="font-medium">{{ t('unlimited') }}</span>
             </div>
             <div class="flex justify-between">
               <span>{{ t('storage-usage') }}</span>

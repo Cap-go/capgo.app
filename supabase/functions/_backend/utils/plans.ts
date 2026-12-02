@@ -33,9 +33,9 @@ const PLAN_USAGE_ALERT_EVENT_BY_THRESHOLD: Record<(typeof PLAN_USAGE_ALERT_THRES
   70: 'user:usage_70_percent_of_plan',
   90: 'user:usage_90_percent_of_plan',
 }
+// Bandwidth is unlimited on every plan: it never drives usage alerts or the total percent.
 const PLAN_USAGE_METRICS: Array<{ key: PlanUsageMetric, metric: CreditMetric }> = [
   { key: 'mau_percent', metric: 'mau' },
-  { key: 'bandwidth_percent', metric: 'bandwidth' },
   { key: 'storage_percent', metric: 'storage' },
   { key: 'build_time_percent', metric: 'build_time' },
 ]
@@ -191,7 +191,7 @@ type DrizzleClient = ReturnType<typeof getDrizzleClient>
 const SINGLE_ROW_ERROR = { code: 'PGRST116', message: 'JSON object requested, multiple (or no) rows returned' }
 
 /** Rows of `query` serialized like PostgREST (`to_json`): timestamps as ISO strings, bigint/numeric as numbers. */
-async function executeJson<T>(drizzleClient: DrizzleClient, query: ReturnType<typeof sql>): Promise<T[]> {
+async function executeJson<T>(drizzleClient: Pick<DrizzleClient, 'execute'>, query: ReturnType<typeof sql>): Promise<T[]> {
   const result = await drizzleClient.execute<{ row: T }>(sql`WITH q AS (${query}) SELECT pg_catalog.to_json(q.*) AS row FROM q`)
   return result.rows.map(r => r.row)
 }
@@ -245,7 +245,9 @@ async function applyCreditsForMetric(
     })
   }
   try {
-    const rows = await executeJson<{
+    // In a transaction: Hyperdrive can answer a bare SELECT of this writing
+    // function from its query cache without running it.
+    const rows = await drizzleClient.transaction(tx => executeJson<{
       overage_amount: number | null
       credits_required: number | null
       credits_applied: number | null
@@ -253,7 +255,7 @@ async function applyCreditsForMetric(
       overage_covered: number | null
       overage_unpaid: number | null
       credit_step_id: number | null
-    }>(drizzleClient, sql`SELECT * FROM public.apply_usage_overage(
+    }>(tx, sql`SELECT * FROM public.apply_usage_overage(
       p_org_id => ${orgId}::uuid,
       p_metric => ${metric}::public.credit_metric_type,
       p_overage_amount => ${overageAmount}::numeric,
@@ -261,7 +263,7 @@ async function applyCreditsForMetric(
       p_billing_cycle_end => ${billingCycle.subscription_anchor_end}::timestamptz,
       p_details => ${JSON.stringify({ usage, limit: limit ?? 0 })}::jsonb,
       p_included_amount => ${Math.max(Number(limit ?? 0), 0)}::numeric
-    )`)
+    )`))
     // Tiers follow total usage: p_included_amount prices the overage above the plan limit.
     const data = rows.length === 1 ? rows[0] : null
 
@@ -319,12 +321,12 @@ function planToInt(plan: string) {
 
 interface FindBestPlanArgs {
   mau: number
-  bandwidth: number
   storage: number
   build_time_unit?: number
 }
 
-export async function findBestPlan(c: Context, stats: Database['public']['Functions']['find_best_plan_v3']['Args'] | FindBestPlanArgs): Promise<string> {
+/** Smallest plan that fits MAU, storage and build time. Bandwidth is unlimited, so it never counts. */
+export async function findBestPlan(c: Context, stats: FindBestPlanArgs): Promise<string> {
   const buildTimeSeconds = 'build_time_unit' in stats ? stats.build_time_unit : 0
 
   let data: string | null
@@ -332,7 +334,7 @@ export async function findBestPlan(c: Context, stats: Database['public']['Functi
     data = await withRlsContext(c, servicePrincipal, async (client) => {
       const result = await client.query<{ plan: string | null }>(
         'SELECT public.find_best_plan_v3(mau => $1::bigint, bandwidth => $2::double precision, storage => $3::double precision, build_time_unit => $4::bigint) AS plan',
-        [stats.mau ?? 0, stats.bandwidth, stats.storage, buildTimeSeconds ?? 0],
+        [stats.mau ?? 0, 0, stats.storage, buildTimeSeconds ?? 0],
       )
       return result.rows[0]?.plan ?? null
     })
@@ -380,10 +382,11 @@ async function userAbovePlan(c: Context, org: {
   const planId = currentPlan?.id
   const extraMau = creditOnlyMode ? 0 : await getOrgExtraMau(c, orgId)
 
+  // Bandwidth is unlimited on every plan: it never creates an overage, debits
+  // credits or sets bandwidth_exceeded.
   const metrics: Array<{ key: CreditMetric, usage: number, limit: number | null | undefined }> = [
     { key: 'mau', usage: Number(totalStats.mau ?? 0), limit: creditOnlyMode ? 0 : (currentPlan?.mau == null ? currentPlan?.mau : currentPlan.mau + extraMau) },
     { key: 'storage', usage: Number(totalStats.storage ?? 0), limit: creditOnlyMode ? 0 : currentPlan?.storage },
-    { key: 'bandwidth', usage: Number(totalStats.bandwidth ?? 0), limit: creditOnlyMode ? 0 : currentPlan?.bandwidth },
     { key: 'build_time', usage: Number(totalStats.build_time_unit ?? 0), limit: creditOnlyMode ? 0 : currentPlan?.build_time_unit },
   ]
 
@@ -431,7 +434,6 @@ async function userAbovePlan(c: Context, org: {
   const bestPlan = await findBestPlan(c, {
     mau: totalStats.mau,
     storage: totalStats.storage,
-    bandwidth: totalStats.bandwidth,
     build_time_unit: totalStats.build_time_unit,
   })
 

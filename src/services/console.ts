@@ -531,8 +531,9 @@ export async function isPayingOrg(orgId: string): Promise<boolean> {
   return data ?? false
 }
 
-// regional_price_ids is server-only (checkout picks the price); its Json type also exceeds Vue's ref unwrapping depth.
-export type Plan = Omit<Database['public']['Tables']['plans']['Row'], 'regional_price_ids'>
+// regional_price_ids and price_amounts are server-only (checkout picks the price, revenue tracking
+// reads the billed amounts); their Json type also exceeds Vue's ref unwrapping depth.
+export type Plan = Omit<Database['public']['Tables']['plans']['Row'], 'regional_price_ids' | 'price_amounts'>
 
 export async function getPlans(): Promise<Plan[]> {
   try {
@@ -700,14 +701,12 @@ export async function getCurrentPlanNameOrg(orgId?: string): Promise<string> {
   return data ?? DEFAULT_PLAN_NAME
 }
 
-export async function findBestPlan(stats: Database['public']['Functions']['find_best_plan_v3']['Args']): Promise<string> {
-  // console.log('findBestPlan', stats)
-  // const storage = bytesToGb(stats.storage)
-  // const bandwidth = bytesToGb(stats.bandwidth)
+/** Smallest plan that fits MAU and storage. Bandwidth is unlimited on every plan, so it never counts. */
+export async function findBestPlan(stats: Pick<Database['public']['Functions']['find_best_plan_v3']['Args'], 'mau' | 'storage'>): Promise<string> {
   const { data, error } = await useConsole()
     .rpc('find_best_plan_v3', {
       mau: stats.mau ?? 0,
-      bandwidth: stats.bandwidth,
+      bandwidth: 0,
       storage: stats.storage,
     })
     .single()

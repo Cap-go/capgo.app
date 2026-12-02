@@ -7,7 +7,9 @@ import { SNIPPET_EDGE_ANSWERS_TAG as SETTER_PURGE_TAG } from '../scripts/set-upd
 import { PROVIDER_INFRA_ASNS } from '../supabase/functions/_backend/plugin_runtime/utils/providerAsns.ts'
 import { resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../supabase/functions/_backend/plugin_runtime/utils/replicaFreshness.ts'
 import { markPluginStateServed } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
-import { isStaleSnippetEdgeReplay, markSnippetEdgeReplay, setSnippetIpLimitHeader, setSnippetStatsFill, setSnippetUpdatesFill, SNIPPET_EDGE_ANSWERS_TAG, SNIPPET_EDGE_FILL_HEADER, SNIPPET_EDGE_IP_LIMIT_HEADER, SNIPPET_EDGE_STATS_ACTIONS } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
+import { simpleError } from '../supabase/functions/_backend/plugin_runtime/utils/hono.ts'
+import { onError } from '../supabase/functions/_backend/plugin_runtime/utils/on_error.ts'
+import { isStaleSnippetEdgeReplay, markSnippetEdgeReplay, setSnippetBuiltinFill, setSnippetInvalidVersionHint, setSnippetIpLimitHeader, setSnippetStatsFill, setSnippetUpdatesFill, SNIPPET_EDGE_ANSWERS_TAG, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES, snippetDeviceHash, SNIPPET_EDGE_FILL_HEADER, SNIPPET_EDGE_INVALID_HEADER, SNIPPET_EDGE_IP_LIMIT_HEADER, SNIPPET_EDGE_STATS_ACTIONS } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
 import { buildReplayRequest, chunkSnippetEdgeRecords, decodeSnippetEdgeStat, getR2NotificationObjectKey, groupForSendBatch, handleSnippetEdgeStatsMessage, isSnippetEdgeFileResumeMessage, isSnippetEdgeReplayMessage, parseLogpushLine, readLogpushRecords, recordSize, replaySnippetEdgeRecords } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 
 (globalThis as any).EdgeRuntime = undefined
@@ -88,6 +90,63 @@ describe('snippet edge answer fills', () => {
       cs: true,
     })
     expect(SETTER_PURGE_TAG).toBe(SNIPPET_EDGE_ANSWERS_TAG)
+  })
+
+  it('describe an already-on-builtin answer as a v5 fill with the channel switches', async () => {
+    const rule = { prod: true, dev: false, device: true, emulator: false }
+    const builtin = { ...ANSWER, versionName: 'builtin' }
+    const fill = readFill(await fillFrom(ENABLED_ENV, c => setSnippetBuiltinFill(c, 'com.edge.app', builtin, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, rule })))
+    expect(fill).toEqual({
+      v: 5,
+      bps: 10000,
+      ttl: 900,
+      ks: 0,
+      tags: 'capgo-updates-com.edge.app,capgo-updates-com.edge.app:versions,capgo-snippet-edge-answers',
+      e: 'updates',
+      n: 'builtin',
+      k: null,
+      cs: false,
+      b: rule,
+    })
+    // Provider networks ride along; v5 already keeps older snippets away.
+    const blocked = readFill(await fillFrom(ENABLED_ENV, c => setSnippetBuiltinFill(c, 'com.edge.app', builtin, { blockProviderInfraRequests: true, legacyChannelSelfStore: false, rule })))
+    expect(blocked).toMatchObject({ v: 5, pa: PROVIDER_INFRA_ASNS })
+    // Same switch and app checks as the up-to-date fill.
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, SNIPPET_EDGE_ANSWER: 'off' }, c => setSnippetBuiltinFill(c, 'com.edge.app', builtin, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, rule })))).toBeNull()
+  })
+
+  it('list the overridden devices of an app with a few overrides, for at most 60 seconds', async () => {
+    const excludedDevices = ['00000000-0000-4000-8000-0000000000AA', '00000000-0000-4000-8000-0000000000bb', '00000000-0000-4000-8000-0000000000aa']
+    const fill = readFill(await fillFrom(ENABLED_ENV, c => setSnippetUpdatesFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: true, legacyChannelSelfStore: false, excludedDevices })))
+    // Lowercased and deduplicated: the snippet hashes the lowercased device id.
+    expect(fill).toMatchObject({ v: 6, ttl: 60, n: '1.2.3', pa: PROVIDER_INFRA_ASNS })
+    expect(fill.xd).toEqual([snippetDeviceHash('com.edge.app', excludedDevices[0]), snippetDeviceHash('com.edge.app', excludedDevices[1])])
+    expect(fill.xd.every((hash: string) => /^[0-9a-f]{8}$/.test(hash))).toBe(true)
+    // channel_device_count was above zero: still the short TTL with nobody to exclude.
+    expect(readFill(await fillFrom(ENABLED_ENV, c => setSnippetUpdatesFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, excludedDevices: [] })))).toMatchObject({ v: 6, ttl: 60, xd: [] })
+    const builtin = readFill(await fillFrom(ENABLED_ENV, c => setSnippetBuiltinFill(c, 'com.edge.app', { ...ANSWER, versionName: 'builtin' }, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, rule: { prod: true, dev: true, device: true, emulator: true }, excludedDevices })))
+    expect(builtin).toMatchObject({ v: 6, ttl: 60, n: 'builtin', b: { prod: true } })
+    // Too many overrides, or a KV canary cohort: no fill.
+    const many = Array.from({ length: SNIPPET_EDGE_MAX_EXCLUDED_DEVICES + 1 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`)
+    expect(readFill(await fillFrom(ENABLED_ENV, c => setSnippetUpdatesFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, excludedDevices: many })))).toBeNull()
+    const canary = async (c: any) => {
+      markPluginStateServed(c)
+      await setSnippetUpdatesFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, excludedDevices })
+    }
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: '25%' }, canary))).toBeNull()
+  })
+
+  it('never teach a KV canary cohort an already-on-builtin answer', async () => {
+    const rule = { prod: true, dev: true, device: true, emulator: true }
+    const builtin = { ...ANSWER, versionName: 'builtin' }
+    const fromKv = async (c: any) => {
+      markPluginStateServed(c)
+      await setSnippetBuiltinFill(c, 'com.edge.app', builtin, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, rule })
+    }
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: '25%' }, fromKv))).toBeNull()
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on' }, fromKv))).toBeNull()
+    // Shared KV answers serve every device: the fill is taught like a database one.
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'true' }, fromKv))).toMatchObject({ v: 5, ks: 0, n: 'builtin' })
   })
 
   it('never outlive the trial behind a valid plan', async () => {
@@ -186,7 +245,7 @@ describe('snippet edge stats replay', () => {
   it('streams gzip Logpush files line by line', async () => {
     const file = gzipSync([logLine(updatesStat), JSON.stringify({ ClientIP: '1.1.1.1' }), logLine({ e: 'stats', b: '[]' })].join('\n'))
     const records = []
-    for await (const record of readLogpushRecords(new Response(file).body!, true))
+    for await (const record of readLogpushRecords(new Response(file).body!))
       records.push(record)
     expect(records.map(record => record.e)).toEqual(['updates', 'stats'])
   })
@@ -248,9 +307,41 @@ describe('snippet edge stats replay', () => {
     )
     expect(result).toEqual({ replayed: 1, failed: [], rejected: 0 })
     // Owner and custom id setting come from the owner cache, not from the header.
-    expect(getAppOwnerWithEdgeCache).toHaveBeenCalledWith(expect.anything(), 'com.edge.app', expect.anything(), ['mau', 'bandwidth'], { rethrowReadOnlyConnectionErrors: true })
+    expect(getAppOwnerWithEdgeCache).toHaveBeenCalledWith(expect.anything(), 'com.edge.app', expect.anything(), ['mau'], { rethrowReadOnlyConnectionErrors: true })
     expect(createStatsMau).toHaveBeenCalledWith(expect.anything(), body.device_id.toLowerCase(), 'com.edge.app', 'org-1', 'ios', '2.0.0')
-    expect(sendStatsAndDevice).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ device_id: body.device_id.toLowerCase(), custom_id: undefined }), [{ action: 'noNew', versionName: '1.2.3' }])
+    expect(sendStatsAndDevice).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ device_id: body.device_id.toLowerCase(), custom_id: undefined }), [{ action: 'noNew', versionName: '1.2.3' }], false, expect.objectContaining({ platform: true, version_build: true }))
+  })
+
+  it('applies the app collection opt-outs to replayed answers, as the worker does', async () => {
+    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/updates.ts')
+    const outer = new Hono()
+    outer.route('/updates', app)
+    const optedOut = { value: { owner_org: 'org-1', allow_device_custom_id: false, device_data_collection: { platform: false, version_build: false } } as any, hit: true }
+    const upToDate = { app_id: 'com.edge.app', device_id: '00000000-0000-4000-8000-00000000000C', platform: 'ios', version_name: '1.2.3', version_build: '2.0.0', plugin_version: '7.40.0', is_emulator: false, is_prod: true }
+    const builtin = { ...upToDate, version_name: 'builtin' }
+    getAppOwnerWithEdgeCache.mockResolvedValueOnce(optedOut).mockResolvedValueOnce(optedOut)
+    createStatsMau.mockClear()
+    sendStatsAndDevice.mockClear()
+    expect(await replaySnippetEdgeRecords([{ e: 'updates', b: JSON.stringify(upToDate), n: '1.2.3' }, { e: 'updates', b: JSON.stringify(builtin), n: 'builtin' }], replayRequest => outer.fetch(replayRequest))).toEqual({ replayed: 2, failed: [], rejected: 0 })
+    // mauPlatformForCollection / mauVersionBuildForCollection, like updateWithPG.
+    expect(createStatsMau).toHaveBeenCalledTimes(2)
+    for (const call of createStatsMau.mock.calls as unknown as unknown[][])
+      expect(call.slice(4)).toEqual(['', null])
+    expect(sendStatsAndDevice).toHaveBeenCalledTimes(1)
+    expect(sendStatsAndDevice).toHaveBeenCalledWith(expect.anything(), expect.anything(), [{ action: 'noNew', versionName: '1.2.3' }], false, expect.objectContaining({ platform: false, version_build: false }))
+  })
+
+  it('replays an already-on-builtin answer as its MAU only', async () => {
+    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/updates.ts')
+    const outer = new Hono()
+    outer.route('/updates', app)
+    const body = { app_id: 'com.edge.app', device_id: '00000000-0000-4000-8000-00000000000B', platform: 'android', version_name: 'builtin', version_build: '3.1.0', plugin_version: '7.40.0', is_emulator: false, is_prod: true }
+    createStatsMau.mockClear()
+    sendStatsAndDevice.mockClear()
+    expect(await replaySnippetEdgeRecords([{ e: 'updates', b: JSON.stringify(body), n: 'builtin' }], replayRequest => outer.fetch(replayRequest))).toEqual({ replayed: 1, failed: [], rejected: 0 })
+    expect(createStatsMau).toHaveBeenCalledWith(expect.anything(), body.device_id.toLowerCase(), 'com.edge.app', 'org-1', 'android', '3.1.0')
+    // updateWithPG writes no device state for already_on_builtin.
+    expect(sendStatsAndDevice).not.toHaveBeenCalled()
   })
 
   it('skips an up-to-date answer of a deleted app', async () => {
@@ -435,5 +526,64 @@ describe('snippet fills from KV-served answers', () => {
     expect(fill).toMatchObject({ v: 2, ks: 2500, ttl: 900 })
     expect(fill.kv).toBeUndefined()
     expect(fill.tags.split(',')).not.toContain('capgo-plugin-state-com.example.app')
+  })
+})
+
+describe('snippet invalid version answers', () => {
+  const thrown = (fn: () => unknown) => {
+    try {
+      fn()
+    }
+    catch (error) {
+      return error
+    }
+    throw new Error('expected a throw')
+  }
+  const semverError = thrown(() => simpleError('semver_error', 'Native version: x does not follow semver'))
+  const readHint = (headers: Headers) => {
+    const value = headers.get(SNIPPET_EDGE_INVALID_HEADER)
+    return value ? JSON.parse(decodeURIComponent(value)) : null
+  }
+
+  it('mark the semver_error 400 with the app purge tag and the global one', async () => {
+    const hint = readHint(await fillFrom(ENABLED_ENV, c => setSnippetInvalidVersionHint(c, 'com.edge.app', semverError)))
+    expect(hint).toEqual({ v: 1, ttl: 3600, tags: `capgo-updates-com.edge.app,${SNIPPET_EDGE_ANSWERS_TAG}` })
+    // The setter's purge (also run on a LIMITED_APPS change) evicts them.
+    expect(hint.tags.split(',')).toContain(SETTER_PURGE_TAG)
+  })
+
+  it('stay off for other errors, without the switch, and for LIMITED_APPS apps', async () => {
+    const otherError = thrown(() => simpleError('missing_device_id', 'Cannot find device_id'))
+    expect(readHint(await fillFrom(ENABLED_ENV, c => setSnippetInvalidVersionHint(c, 'com.edge.app', otherError)))).toBeNull()
+    expect(readHint(await fillFrom(ENABLED_ENV, c => setSnippetInvalidVersionHint(c, 'com.edge.app', new Error('semver_error'))))).toBeNull()
+    expect(readHint(await fillFrom(ENABLED_ENV, c => setSnippetInvalidVersionHint(c, 42, semverError)))).toBeNull()
+    expect(readHint(await fillFrom({ CF_CACHE_PURGE_TOKEN: 'token', SNIPPET_EDGE_ANSWER: 'off' }, c => setSnippetInvalidVersionHint(c, 'com.edge.app', semverError)))).toBeNull()
+    expect(readHint(await fillFrom({ SNIPPET_EDGE_ANSWER: 'on' }, c => setSnippetInvalidVersionHint(c, 'com.edge.app', semverError)))).toBeNull()
+    // Their throttle answers before the parser: the snippet must not answer in its place.
+    expect(readHint(await fillFrom({ ...ENABLED_ENV, LIMITED_APPS: JSON.stringify([{ id: 'com.edge.app', ignore: 0.5 }]) }, c => setSnippetInvalidVersionHint(c, 'com.edge.app', semverError)))).toBeNull()
+  })
+
+  it('reach the snippet on the /updates 400 the worker answers', async () => {
+    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/updates.ts')
+    const outer = new Hono()
+    outer.route('/updates', app)
+    outer.onError(onError('plugin'))
+    const body = { app_id: 'com.edge.app', device_id: '00000000-0000-4000-8000-00000000000D', platform: 'android', version_name: 'builtin', version_build: 'yoslock_6.3-signed_debug', plugin_version: '5.8.12', is_emulator: false, is_prod: true }
+    const post = (payload: unknown) => outer.request('/updates', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
+    for (const key of ENV_KEYS)
+      vi.stubEnv(key, ENABLED_ENV[key as keyof typeof ENABLED_ENV] ?? '')
+    try {
+      const response = await post(body)
+      expect(response.status).toBe(400)
+      expect(await response.json()).toMatchObject({ error: 'semver_error', moreInfo: { version_build: body.version_build } })
+      expect(readHint(response.headers)).toMatchObject({ v: 1, ttl: 3600 })
+      // Other 400s of the parser are not repeated.
+      const missingDevice = await post({ ...body, device_id: undefined })
+      expect(missingDevice.status).toBe(400)
+      expect(readHint(missingDevice.headers)).toBeNull()
+    }
+    finally {
+      vi.unstubAllEnvs()
+    }
   })
 })

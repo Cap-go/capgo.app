@@ -428,6 +428,16 @@ Capgo relies on two layered caches for plugin endpoints (`/updates`, `/stats`, `
 (treat as not deleted) so transient DB blips do not 404 live bundles that still exist in R2
 or edge cache. Still return deleted when the DB row is deleted or a deleted marker is set.
 
+### File download bandwidth (zone analytics)
+
+Bandwidth is display only (unlimited). On the hosted deployment
+(`FILES_BANDWIDTH_ZONE_TAGS` set on the prod workers) nothing counts it per
+request: the hourly `cron_bandwidth_zone` trigger reads each app's daily bytes
+from the zones' HTTP analytics and writes `daily_bandwidth`. Never add
+per-request bandwidth work on the files or plugin path. Self-hosted keeps
+`createStatsBandwidth` + `cron_stat_app`. Token, backfill and accuracy:
+[docs/files-bandwidth.md](docs/files-bandwidth.md).
+
 ### Key Frontend Directories
 
 - **`src/components/`** - Reusable Vue components
@@ -1143,7 +1153,12 @@ image changes in that repository, then commit the new submodule pointer here.
 Local visual-diff captures stay in `.context/visual-diff/` and are not committed.
 
 The `Repository weight` check fails when a pull request adds a file under a forbidden
-screenshot path above, or a media or archive file over 1 MiB anywhere. Every file
+screenshot path above, a media or archive file over 1 MiB anywhere, or a PNG.
+Use WebP or SVG for images. PNG is only allowed where a platform requires it:
+`android/`, `ios/`, `public/favicon*.png`, `public/pwa-*.png`, the
+`@capacitor/assets` sources (`assets/icon-*.png`, `assets/splash*.png`),
+`assets/plugin/` and `public/invoice/`. Marketing images (README banner, social
+card, Stripe plan images) live in `fastlane/store-assets/marketing/`. Every file
 merged into `main` stays in every clone forever.
 
 ### Visual diff for UI changes

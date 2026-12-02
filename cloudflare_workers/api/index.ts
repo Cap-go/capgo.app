@@ -4,6 +4,7 @@ import type { Bindings } from '../../supabase/functions/_backend/utils/cloudflar
 import { app as register } from '../../supabase/functions/_backend/auth/register.ts'
 import { createMcpApp } from '../../supabase/functions/_backend/mcp/index.ts'
 import { app as accept_invitation } from '../../supabase/functions/_backend/private/accept_invitation.ts'
+import { app as affonso_signup } from '../../supabase/functions/_backend/private/affonso_signup.ts'
 import { app as assistant } from '../../supabase/functions/_backend/private/assistant.ts'
 import { app as billing_region } from '../../supabase/functions/_backend/private/billing_region.ts'
 import { app as plan_prices } from '../../supabase/functions/_backend/private/plan_prices.ts'
@@ -88,6 +89,7 @@ import { app as canceled_org_retention_alerts } from '../../supabase/functions/_
 import { app as credit_usage_alerts } from '../../supabase/functions/_backend/triggers/credit_usage_alerts.ts'
 import { app as credit_usage_posthog } from '../../supabase/functions/_backend/triggers/credit_usage_posthog.ts'
 import { app as cron_clean_orphan_images } from '../../supabase/functions/_backend/triggers/cron_clean_orphan_images.ts'
+import { app as cron_bandwidth_zone } from '../../supabase/functions/_backend/triggers/cron_bandwidth_zone.ts'
 import { app as cron_delta_storage_gc } from '../../supabase/functions/_backend/triggers/cron_delta_storage_gc.ts'
 import { app as cron_clear_versions } from '../../supabase/functions/_backend/triggers/cron_clear_versions.ts'
 import { app as cron_email } from '../../supabase/functions/_backend/triggers/cron_email.ts'
@@ -209,6 +211,7 @@ appPrivate.route('/organization_invitation', organization_invitation)
 appPrivate.route('/update_delivery_stats', update_delivery_stats)
 appPrivate.route('/bundle_install_stats', bundle_install_stats)
 appPrivate.route('/release_live', release_live)
+appPrivate.route('/affonso_signup', affonso_signup)
 appPrivate.route('/stripe_checkout', stripe_checkout)
 appPrivate.route('/stripe_billing', stripe_billing)
 appPrivate.route('/simulator', simulator)
@@ -244,6 +247,7 @@ appTriggers.route('/cron_email', cron_email)
 appTriggers.route('/cron_clear_versions', cron_clear_versions)
 appTriggers.route('/cron_clean_orphan_images', cron_clean_orphan_images)
 appTriggers.route('/cron_delta_storage_gc', cron_delta_storage_gc)
+appTriggers.route('/cron_bandwidth_zone', cron_bandwidth_zone)
 appTriggers.route('/cron_reconcile_build_status', cron_reconcile_build_status)
 appTriggers.route('/canceled_org_retention_alerts', canceled_org_retention_alerts)
 appTriggers.route('/credit_usage_alerts', credit_usage_alerts)

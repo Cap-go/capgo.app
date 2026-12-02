@@ -83,7 +83,6 @@ vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
   isOnboardedOrg: isOnboardedOrgMock,
   isOnboardingNeeded: isOnboardingNeededMock,
   isTrialOrg: isTrialOrgMock,
-  set_bandwidth_exceeded: vi.fn(),
   set_build_time_exceeded: vi.fn(),
   set_mau_exceeded: vi.fn(),
   set_storage_exceeded: vi.fn(),
@@ -167,6 +166,8 @@ const replayDrizzle = {
     const { sql: text, params } = new PgDialect().sqlToQuery(query)
     return { rows: (await replayOnAdminMock(text, params)).map(row => ({ row })) }
   },
+  // Writing RPCs run in a transaction (never cached by Hyperdrive).
+  transaction: async (run: (tx: unknown) => Promise<unknown>): Promise<unknown> => run(replayDrizzle),
 }
 
 const ZERO_USAGE = {
@@ -373,6 +374,36 @@ describe('handleOrgNotificationsAndEvents onboarding reminder', () => {
         },
       }),
     )
+  })
+
+  it.concurrent('never sends a usage alert for bandwidth (bandwidth is unlimited)', async () => {
+    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const orgId = 'org-usage-bandwidth-unlimited'
+
+    const result = await handleOrgNotificationsAndEvents(
+      createContext(),
+      {
+        customer_id: 'cus_123',
+        name: 'Acme Mobile',
+        stripe_info: null,
+        website: 'https://acme.example/',
+      },
+      orgId,
+      true,
+      {
+        total_percent: 250,
+        mau_percent: 10,
+        bandwidth_percent: 250,
+        storage_percent: 0,
+        build_time_percent: 0,
+      },
+      {} as any,
+    )
+
+    expect(result.finalIsGoodPlan).toBe(true)
+    expect(result.exceededFlags?.bandwidth_exceeded).toBe(false)
+    expect(orgNotificationCalls(sendNotifToOrgMembersMock, orgId)).toHaveLength(0)
+    expect(trackingCalls(orgId)).toHaveLength(0)
   })
 
   it.concurrent('sends both the onboarding nudge and the usage alert to a paying build-only org', async () => {
@@ -645,6 +676,33 @@ describe('userAbovePlan overage billing cycle', () => {
       p_billing_cycle_end: cycle.subscription_anchor_end,
       p_included_amount: 1000,
     }))
+  })
+
+  it('never bills, flags or upgrades for bandwidth far above the plan', async () => {
+    getTotalStatsMock.mockResolvedValue({
+      mau: 500,
+      storage: 0,
+      bandwidth: 1_099_511_627_776_000, // 1 PB on a plan that lists 1000 bytes
+      build_time_unit: 0,
+      get: 0,
+      fail: 0,
+      install: 0,
+      uninstall: 0,
+    })
+    rpcMock.mockImplementation((name: string) => ({
+      single: vi.fn(async () => ({ data: name === 'get_cycle_info_org'
+        ? { subscription_anchor_start: '2026-10-01T00:00:00Z', subscription_anchor_end: '2026-11-01T00:00:00Z' }
+        : name === 'find_best_plan_v3' ? 'Maker' : { overage_unpaid: 500 }, error: null })),
+    }))
+    const orgId = 'org-bandwidth-unlimited'
+    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayDrizzle as any)
+
+    expect(result.finalIsGoodPlan).toBe(true)
+    expect(result.exceededFlags?.bandwidth_exceeded).toBe(false)
+    expect(rpcMock).not.toHaveBeenCalledWith('apply_usage_overage', expect.objectContaining({ p_metric: 'bandwidth' }))
+    expect(rpcNames()).not.toContain('find_best_plan_v3')
+    expect(orgNotificationCalls(sendNotifToOrgMembersMock, orgId)).toHaveLength(0)
   })
 
   it('includes the display name, org-specific destination, and billing audience', async () => {

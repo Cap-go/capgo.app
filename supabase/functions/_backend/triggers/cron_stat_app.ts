@@ -3,13 +3,14 @@ import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
 import { Hono } from 'hono/tiny'
 import { middlewareAPISecret, parseBody, simpleError, useCors } from '../utils/hono.ts'
-import { bandwidthLookbackRange, lookbackRows, upsertDailyBandwidth } from '../utils/daily_bandwidth.ts'
+import { upsertDailyBandwidth } from '../utils/daily_bandwidth.ts'
 import { cloudlog } from '../utils/logging.ts'
-import { closeClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { isTransientDatabaseError } from '../utils/pg_errors.ts'
 import { queryJson } from '../utils/pg_rls.ts'
 import { getRetryablePostgrestStatus, isRetryablePostgrestError, isRetryablePostgrestResult, isRetryablePostgrestStatus, retryWithBackoff } from '../utils/retry.ts'
 import { readStatsBandwidth, readStatsMau, readStatsVersion } from '../utils/stats.ts'
+import { usesZoneBandwidth } from '../utils/zoneBandwidth.ts'
 
 interface DataToGet {
   appId?: string
@@ -474,8 +475,10 @@ async function replaceCycleStorageHourly(
   const writtenAt = options.writtenAt ?? new Date().toISOString()
   // replace_app_storage_hourly replaces only this org's rows of this cycle and ownership segment, in
   // one statement, and never a row written by a refresh that started after writtenAt.
+  // In a transaction: Hyperdrive can answer a bare SELECT of a writing function
+  // from its query cache without running it.
   await runSupabaseResultWithRetry(c, 'replace_daily_storage_hourly', async () => {
-    await pg.query(
+    await withPgTransaction(pg, tx => tx.query(
       `SELECT public.replace_app_storage_hourly(
          p_app_id => $1::varchar,
          p_owner_org => $2::uuid,
@@ -505,7 +508,7 @@ async function replaceCycleStorageHourly(
         new Date(Math.min(parseTimestampMs(options.cycleEnd), options.currentHour ? parseTimestampMs(options.currentHour) : parseTimestampMs(writtenAt))).toISOString(),
         options.transferCount ?? null,
       ],
-    )
+    ))
     return { data: null, error: null }
   })
 
@@ -813,10 +816,11 @@ async function syncAppStatsRefresh(
   appId: string,
 ): Promise<string> {
   const { data } = await runSupabaseResultWithRetry<string | null>(c, 'sync_app_stats_refresh', async () => {
-    const result = await pg.query<{ refreshed_at: string | null }>(
+    // In a transaction: a cached answer would skip the write and return an old timestamp.
+    const result = await withPgTransaction(pg, tx => tx.query<{ refreshed_at: string | null }>(
       'SELECT pg_catalog.to_json(public.mark_app_stats_refreshed(p_app_id => $1)) AS refreshed_at',
       [appId],
-    )
+    ))
     return { data: result.rows[0]?.refreshed_at ?? null, error: null }
   })
 
@@ -847,6 +851,29 @@ app.post('/', middlewareAPISecret, async (c) => {
     closeClient(c, pg)
   }
 })
+
+/**
+ * The cycle's usage of one app from Analytics Engine. The reads are
+ * independent: run them together. MAU, bandwidth and version usage are one
+ * Analytics Engine SQL API call each, plus one for the legacy download_fail
+ * correction of version usage (4 per app). Storage hours are refreshed
+ * separately from version_meta. Every app is still queried on its own: a
+ * query covering several apps is read at a coarser Analytics Engine sample
+ * rate, which changes the counts.
+ *
+ * With zone bandwidth (FILES_BANDWIDTH_ZONE_TAGS, hosted) nothing writes
+ * Analytics Engine bandwidth and cron_bandwidth_zone owns daily_bandwidth:
+ * bandwidth is neither read nor written here.
+ */
+export async function readCycleUsage(c: Context, appId: string, startDate: string, endDate: string) {
+  const writesBandwidth = !usesZoneBandwidth(c)
+  const [mau, bandwidth, versionUsage] = await Promise.all([
+    readStatsMau(c, appId, startDate, endDate),
+    writesBandwidth ? readStatsBandwidth(c, appId, startDate, endDate) : Promise.resolve([]),
+    readStatsVersion(c, appId, startDate, endDate),
+  ])
+  return { mau, bandwidth, versionUsage, writesBandwidth }
+}
 
 async function saveAppStats(c: Context, pg: PgClient, body: DataToGet, appId: string, orgId: string) {
   const appResult = await runSupabaseResultWithRetry<AppOwnerOrgRow>(c, 'load_app', async () => {
@@ -890,23 +917,7 @@ async function saveAppStats(c: Context, pg: PgClient, body: DataToGet, appId: st
   const startDate = cycleInfo.subscription_anchor_start
   const endDate = cycleInfo.subscription_anchor_end
 
-  // The reads are independent: run them together. MAU, bandwidth and version
-  // usage are one Analytics Engine SQL API call each, plus one for the legacy
-  // download_fail correction of version usage (4 per app). Storage hours are
-  // refreshed separately from version_meta.
-  // Every app is still queried on its own: a query covering several apps is
-  // read at a coarser Analytics Engine sample rate, which changes the counts.
-  // A full refresh also re-reads the few days before the cycle: replayed
-  // Logpush bandwidth lands on its download day, possibly after the cycle
-  // turned (BANDWIDTH_LOOKBACK_DAYS). One more bandwidth query per app; the
-  // frequent todayOnly refreshes skip it.
-  const lookback = body.todayOnly ? null : bandwidthLookbackRange(startDate)
-  let [mau, bandwidth, versionUsage, lookbackBandwidth] = await Promise.all([
-    readStatsMau(c, appId, startDate, endDate),
-    readStatsBandwidth(c, appId, startDate, endDate),
-    readStatsVersion(c, appId, startDate, endDate),
-    lookback ? readStatsBandwidth(c, appId, lookback.start, lookback.end) : Promise.resolve([]),
-  ])
+  let { mau, bandwidth, versionUsage, writesBandwidth } = await readCycleUsage(c, appId, startDate, endDate)
 
   if (body.todayOnly) {
     // take only the last day
@@ -988,12 +999,12 @@ async function saveAppStats(c: Context, pg: PgClient, body: DataToGet, appId: st
       await upsertRows(pg, 'daily_mau', { app_id: 'varchar', date: 'date', mau: 'bigint' }, ['app_id', 'date'], mau)
       return { data: null, error: null }
     }),
-    runSupabaseResultWithRetry(c, 'upsert_daily_bandwidth', async () => {
-      // What Analytics Engine counted, nothing else: the historical repair is display only (daily_bandwidth_adjustment).
-      // Lookback rows are whole days before the cycle: the cycle's rows and totals stay as they were.
-      await upsertDailyBandwidth(pg, [...(lookback ? lookbackRows(lookbackBandwidth, lookback) : []), ...bandwidth])
-      return { data: null, error: null }
-    }),
+    writesBandwidth
+      ? runSupabaseResultWithRetry(c, 'upsert_daily_bandwidth', async () => {
+          await upsertDailyBandwidth(pg, bandwidth)
+          return { data: null, error: null }
+        })
+      : Promise.resolve(),
     runSupabaseResultWithRetry(c, 'upsert_daily_version', async () => {
       await upsertRows(pg, 'daily_version', {
         app_id: 'varchar',

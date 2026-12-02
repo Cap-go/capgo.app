@@ -208,7 +208,8 @@ async function loadPreferredCompareVersions() {
         p_app_id: props.appId,
         p_exclude_version_id: currentVersionId,
         p_channel_ids: chunk,
-        p_cutoffs: chunk.map(channelId => deployedAtByChannel.get(channelId) || null),
+        // The SQL takes a null cutoff per channel; the generated type cannot express null array items.
+        p_cutoffs: chunk.map(channelId => deployedAtByChannel.get(channelId) || null) as string[],
         p_per_channel: PREFERRED_LOOKBACK,
       })
       .range(from, to),

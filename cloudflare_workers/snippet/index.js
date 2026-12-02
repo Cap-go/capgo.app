@@ -5,10 +5,10 @@ import { servingRegionReaderEpoch } from '../../supabase/functions/_backend/plug
 
 // Rules to match requests this Snippet will handle
 // Expression
+// Owned expression set by CI: scripts/snippet/owned-expression.ts
 // (http.host eq "plugin.usecapgo.com")
 // or (http.host eq "plugin.capgo.app")
 // or (http.host eq "updater.capgo.com.cn")
-// or (http.host eq "updater.spencer.co")
 // or (http.request.full_uri wildcard "*api.capgo.app/updates*")
 // or (http.request.full_uri wildcard "*api.capgo.app/plugin/*")
 // or (http.request.full_uri wildcard "*api.capgo.app/stats")
@@ -81,6 +81,11 @@ const EDGE_FILL_HEADER = 'X-Capgo-Edge-Fill'
 const EDGE_IP_LIMIT_HEADER = 'X-Capgo-Edge-Ip-Limit'
 const EDGE_STAT_HEADER = 'X-Capgo-Edge-Stat'
 const EDGE_KIND_HEADER = 'X-Edge-Kind'
+// The worker's semver_error 400 on /updates: it depends on the native version
+// alone (the worker leaves out LIMITED_APPS apps, whose 429 comes first), so
+// it is stored per app and version and devices that keep sending a version the
+// worker refuses stop reaching it.
+const EDGE_INVALID_HEADER = 'X-Capgo-Edge-Invalid'
 // Paths Logpush ships (setup-snippet-edge-stats.ts): only those are answered.
 const EDGE_ANSWER_PATHS = new Set(['/updates', '/stats'])
 // Hosts that reach the same workers share the IP limit entries (Cache API keys
@@ -89,6 +94,9 @@ const IP_LIMIT_HOSTS = { 'api.capgo.app': 'plugin.capgo.app', 'plugin.usecapgo.c
 const MAX_EDGE_CHANNEL_LENGTH = 128
 const MAX_EDGE_ACTIONS = 128
 const MAX_EDGE_PROVIDER_ASNS = 64
+// v6 fills: overridden devices the snippet leaves to the worker (SNIPPET_EDGE_MAX_EXCLUDED_DEVICES).
+const MAX_EDGE_EXCLUDED_DEVICES = 64
+const DEVICE_HASH_RE = /^[0-9a-f]{8}$/
 // Logpush header fields and the replay queue messages stay small.
 const MAX_EDGE_STAT_BODY_BYTES = 6000
 // Logpush cuts response header fields at 8192 bytes (measured); a cut stat
@@ -173,14 +181,19 @@ function kvEdgeCacheKey(edgeKey) {
   return edgeKey.replace('/__internal__/edge-v4/', '/__internal__/edge-v4-kv/')
 }
 
-/** /updates answers depend on platform and default channel; null when the channel is too long to key on. */
+/**
+ * /updates answers depend on platform and default channel; null when the
+ * channel is too long to key on, or either is a URL dot segment (`.`, `..`:
+ * the cache key URL would drop it and share another variant's entry).
+ */
 function getEdgeVariant(endpoint, method, body) {
   if (endpoint !== 'updates' || method !== 'POST' || !isPlainObject(body))
     return ''
   const channel = typeof body.defaultChannel === 'string' ? body.defaultChannel : ''
-  if (channel.length > MAX_EDGE_CHANNEL_LENGTH)
+  const platform = typeof body.platform === 'string' ? body.platform : ''
+  if (channel.length > MAX_EDGE_CHANNEL_LENGTH || [channel, platform].some(part => part === '.' || part === '..'))
     return null
-  return `${encodeURIComponent(typeof body.platform === 'string' ? body.platform : '')}/${encodeURIComponent(channel)}`
+  return `${encodeURIComponent(platform)}/${encodeURIComponent(channel)}`
 }
 
 function getIpLimitCacheKey(hostname, ip) {
@@ -672,14 +685,66 @@ function isAnswerablePluginVersion(pluginVersion, legacyChannelSelfStore) {
   return minor >= (legacyChannelSelfStore ? 34 : major === 5 ? 10 : 25)
 }
 
+/** snippetDeviceHash (snippetEdgeAnswer.ts): FNV-1a of app and lowercased device id, 8 hex digits. */
+function deviceHash(appId, deviceId) {
+  let hash = 0x811C9DC5
+  for (const char of `${appId}:${deviceId.toLowerCase()}`) {
+    hash ^= char.codePointAt(0) ?? 0
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0')
+}
+
+/** v6: the app has a few device overrides, listed so the worker answers those devices. */
+function isExcludedDevice(fill, appId, deviceId) {
+  return Array.isArray(fill.xd) && (typeof deviceId !== 'string' || fill.xd.includes(deviceHash(appId, deviceId)))
+}
+
+const CANONICAL_SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([\da-z.-]+))?(?:\+[\da-z-]+(?:\.[\da-z-]+)*)?$/i
+
+/**
+ * A version_build plugin_parser keeps as is: x.y.z with an optional
+ * pre-release and build metadata, no `v` prefix, and numbers small enough to
+ * survive @std/semver parse and format.
+ */
+function isCanonicalSemver(value) {
+  const match = typeof value === 'string' && value.length <= MAX_SEMVER_LENGTH ? CANONICAL_SEMVER_RE.exec(value) : null
+  return match !== null
+    && [match[1], match[2], match[3]].every(number => SEMVER_CORE_NUMBER_RE.test(number))
+    && (match[4] === undefined || match[4].split('.').every(id => SEMVER_PRERELEASE_ID_RE.test(id) && (!/^\d+$/.test(id) || SEMVER_CORE_NUMBER_RE.test(id))))
+}
+
+function isBuiltinRule(rule) {
+  return isPlainObject(rule) && ['prod', 'dev', 'device', 'emulator'].every(key => typeof rule[key] === 'boolean')
+}
+
+/**
+ * The worker's `already_on_builtin` (updateWithPG, v5 fill): plugin 6.2.0 or
+ * later, the store binary (plugin_parser turns version_name `builtin` into
+ * version_build; a plain version_build is never reformatted first), and a
+ * device the channel switches let through.
+ */
+function isBuiltinDevice(body, rule) {
+  const plugin = typeof body.plugin_version === 'string' ? PLAIN_SEMVER_RE.exec(body.plugin_version) : null
+  return isPlainObject(rule)
+    && plugin !== null && (Number(plugin[1]) > 6 || (Number(plugin[1]) === 6 && Number(plugin[2]) >= 2))
+    && isCanonicalSemver(body.version_build)
+    && (body.version_name === 'builtin' || body.version_name === body.version_build)
+    && (body.is_prod === true ? rule.prod === true : rule.dev === true)
+    && (body.is_emulator === true ? rule.emulator === true : rule.device === true)
+}
+
 /** The worker's canServeUpToDateFromCache, plus the request schema it validates first. */
 function isAnswerableUpdatesBody(body, appId, fill) {
   return isPlainObject(body)
     && body.app_id === appId
     && typeof body.device_id === 'string' && DEVICE_ID_RE.test(body.device_id)
     && DEVICE_PLATFORMS.has(body.platform)
-    && typeof body.version_name === 'string' && body.version_name !== '' && body.version_name === fill.n
-    && typeof body.version_build === 'string' && body.version_build !== 'unknown' && PLAIN_SEMVER_RE.test(fixSemver(body.version_build))
+    && typeof body.version_name === 'string' && body.version_name !== ''
+    && (fill.b ? isBuiltinDevice(body, fill.b) : body.version_name === fill.n)
+    && typeof body.version_build === 'string' && body.version_build !== 'unknown'
+    && (fill.b ? isCanonicalSemver(body.version_build) : isParsableVersionBuild(body.version_build))
+    && !isExcludedDevice(fill, appId, body.device_id)
     && typeof body.is_emulator === 'boolean' && typeof body.is_prod === 'boolean'
     && isAnswerablePluginVersion(body.plugin_version, fill.cs)
     && isOptionalString(body.defaultChannel, MAX_EDGE_CHANNEL_LENGTH)
@@ -701,14 +766,41 @@ function isValidStatsMetadata(metadata) {
 /**
  * parsePluginBody rejects a native version @std/semver cannot parse after
  * fixSemver; prerelease and build tags (1.2.3-native.4+ota.5) are valid.
+ * Stricter than the worker on purpose (numbers, spaces): only for answers.
  */
-function isAnswerableStatsVersionBuild(versionBuild) {
-  if (versionBuild === undefined || versionBuild === '')
-    return true
+function isParsableVersionBuild(versionBuild) {
   if (typeof versionBuild !== 'string')
     return false
   const version = fixSemver(versionBuild)
   return version.length <= MAX_SEMVER_LENGTH && isSemver(version)
+}
+
+function isAnswerableStatsVersionBuild(versionBuild) {
+  return versionBuild === undefined || versionBuild === '' || isParsableVersionBuild(versionBuild)
+}
+
+/**
+ * /updates with a native version the parser may refuse: the edge key variant
+ * of the worker's semver_error answer for that version, else null. Only that
+ * 400 is ever stored there, so a version the worker accepts still reaches it.
+ * The `:` prefix never starts a platform/channel variant (always encoded),
+ * and the `v` keeps `.` / `..` versions from being URL dot segments.
+ * Browser callers (Origin) keep the worker's CORS answer.
+ */
+function invalidVersionVariant(request, url, body) {
+  if (!EDGE_ANSWERS_ENABLED || request.method !== 'POST' || url.pathname !== '/updates' || request.headers.has('Origin')
+    || !isPlainObject(body) || typeof body.device_id !== 'string' || !body.device_id)
+    return null
+  const version = body.version_build
+  if (typeof version !== 'string' || !version || version.length > MAX_SEMVER_LENGTH || isParsableVersionBuild(version))
+    return null
+  try {
+    return `:invalid/v${encodeURIComponent(version)}`
+  }
+  catch {
+    // A lone surrogate: no key, the worker answers.
+    return null
+  }
 }
 
 function isSemver(version) {
@@ -860,11 +952,21 @@ function parseEdgeFill(value, endpoint) {
     const fill = JSON.parse(decodeURIComponent(value))
     // v3 carries the provider networks (pa) the snippet must leave to the worker.
     // v4: KV canary answer (kv: true), stored apart from the database one.
-    if (!isPlainObject(fill) || (fill.v !== 2 && fill.v !== 3 && fill.v !== 4) || fill.e !== endpoint || typeof fill.tags !== 'string')
+    // v5: already_on_builtin answer (b: channel switches), pa optional, never kv.
+    // v6: /updates answer of an app with a few overrides (xd), pa and b optional, never kv.
+    if (!isPlainObject(fill) || ![2, 3, 4, 5, 6].includes(fill.v) || fill.e !== endpoint || typeof fill.tags !== 'string')
       return null
-    if (fill.v !== 4 && (fill.v === 3) !== (fill.pa !== undefined))
+    if ((fill.v === 2 && fill.pa !== undefined) || (fill.v === 3 && fill.pa === undefined))
       return null
     if ((fill.v === 4) !== (fill.kv === true))
+      return null
+    if (fill.b === undefined ? fill.v === 5 : fill.v !== 5 && fill.v !== 6)
+      return null
+    if (fill.b !== undefined && (endpoint !== 'updates' || fill.n !== 'builtin' || !isBuiltinRule(fill.b)))
+      return null
+    if ((fill.v === 6) !== (fill.xd !== undefined))
+      return null
+    if (fill.v === 6 && (endpoint !== 'updates' || !Array.isArray(fill.xd) || fill.xd.length > MAX_EDGE_EXCLUDED_DEVICES || !fill.xd.every(hash => typeof hash === 'string' && DEVICE_HASH_RE.test(hash))))
       return null
     if (fill.ks !== undefined && (typeof fill.ks !== 'number' || fill.ks < 0 || fill.ks > 10000))
       return null
@@ -913,21 +1015,50 @@ async function storeIpLimit(budget, hostname, ip, resetAtSec) {
   }))
 }
 
-/** Worker answer: learn the edge fill / IP limit it carries, without exposing them to the client. */
-async function handleEdgeHints(budget, response, request, hostname, edgeKey, appId, endpoint, canCache, kvCanary = false) {
+/** The worker's X-Capgo-Edge-Invalid: how long and under which purge tags its 400 may be repeated. */
+function parseInvalidHint(value) {
+  try {
+    const hint = JSON.parse(decodeURIComponent(value))
+    return isPlainObject(hint) && hint.v === 1 && Number.isInteger(hint.ttl) && hint.ttl >= 1 && hint.ttl <= 3600 && typeof hint.tags === 'string' ? hint : null
+  }
+  catch {
+    return null
+  }
+}
+
+/**
+ * Worker answer: learn the edge fill / IP limit / invalid version 400 it
+ * carries, without exposing them to the client. `invalidKey`: edgeKey is a
+ * native version's (invalidVersionVariant), where only that 400 is stored.
+ */
+async function handleEdgeHints(budget, response, request, hostname, edgeKey, appId, endpoint, canCache, kvCanary = false, invalidKey = false) {
   const fillHeader = response.headers.get(EDGE_FILL_HEADER)
   const ipLimitHeader = response.headers.get(EDGE_IP_LIMIT_HEADER)
-  if (!fillHeader && !ipLimitHeader)
+  const invalidHeader = response.headers.get(EDGE_INVALID_HEADER)
+  if (!fillHeader && !ipLimitHeader && !invalidHeader)
     return response
 
   const headers = new Headers(response.headers)
   headers.delete(EDGE_FILL_HEADER)
   headers.delete(EDGE_IP_LIMIT_HEADER)
+  headers.delete(EDGE_INVALID_HEADER)
 
   if (ipLimitHeader && canSpend(budget))
     await storeIpLimit(budget, hostname, request.headers.get('cf-connecting-ip'), Number.parseInt(ipLimitHeader, 10))
 
-  if (EDGE_ANSWERS_ENABLED && fillHeader && edgeKey && canCache && response.status === 200 && canSpend(budget)) {
+  const hint = EDGE_ANSWERS_ENABLED && invalidKey && invalidHeader && edgeKey && canCache && !kvCanary && response.status === 400 ? parseInvalidHint(invalidHeader) : null
+  if (hint && canSpend(budget)) {
+    const text = await response.text()
+    const stored = new Headers(headers)
+    stored.set('Cache-Control', `public, max-age=${hint.ttl}`)
+    stored.set('Cache-Tag', hint.tags)
+    stored.set(EDGE_KIND_HEADER, 'invalid')
+    if (await cachePut(budget, edgeKey, new Response(text, { status: 400, headers: stored })))
+      console.log(`Invalid version answer SET for ${appId}`)
+    return new Response(text, { status: response.status, statusText: response.statusText, headers })
+  }
+
+  if (EDGE_ANSWERS_ENABLED && fillHeader && edgeKey && !invalidKey && canCache && response.status === 200 && canSpend(budget)) {
     const fill = parseEdgeFill(fillHeader, endpoint)
     // A KV canary answer may only fill the cohort's own slot, and only it may.
     if (fill && (fill.kv === true) === kvCanary) {
@@ -963,12 +1094,21 @@ export default {
     // Plain headers never carry ingress authority; workers use request.cf.colo.
     forwardedHeaders.delete('x-capgo-serving-ingress')
     let edgeKey = null
+    // The edge key is the native version's own: only the worker's 400 is learned there.
+    let invalidVariant = null
     if (isCacheableEndpoint(url.pathname) || /\/(?:plugin\/)?updates\/manifest_size$/.test(url.pathname)) {
       endpoint = getEndpointName(url.pathname)
       body = parseJsonBody(requestBody)
       appId = extractAppIdFromRequest(request, url, body)
-      const variant = appId ? getEdgeVariant(endpoint, method, body) : null
-      edgeKey = variant === null ? null : getEdgeCacheKey(hostname, appId, endpoint, method, variant)
+      invalidVariant = endpoint === 'updates' && typeof appId === 'string' ? invalidVersionVariant(request, url, body) : null
+      try {
+        const variant = appId ? invalidVariant ?? getEdgeVariant(endpoint, method, body) : null
+        edgeKey = variant === null ? null : getEdgeCacheKey(hostname, appId, endpoint, method, variant)
+      }
+      catch {
+        // A lone surrogate in a keyed field cannot be encoded: no edge entry.
+        edgeKey = null
+      }
 
       if (edgeKey) {
         // null: the lookup failed, which must not read as nothing learned.
@@ -1185,7 +1325,7 @@ export default {
           catch {
             // Response is not JSON or parsing failed - skip on-prem cache check and return original response
           }
-          return await handleEdgeHints(budget, response, request, hostname, edgeKey, appId, endpoint, !fallbackFailure && !response.headers.has(SERVING_REGIONS_HEADER), kvCanary)
+          return await handleEdgeHints(budget, response, request, hostname, edgeKey, appId, endpoint, !fallbackFailure && !response.headers.has(SERVING_REGIONS_HEADER), kvCanary, invalidVariant !== null)
         }
 
         return response

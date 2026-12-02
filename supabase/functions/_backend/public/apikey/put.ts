@@ -11,7 +11,7 @@ import { getErrorCode, getErrorStatus } from '../../utils/errors.ts'
 import { honoFactory, parseBody, quickError, simpleError } from '../../utils/hono.ts'
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../../utils/pg.ts'
+import { closeClient, getDrizzleClient, getPgClient, withPgTransaction } from '../../utils/pg.ts'
 import { authPrincipal, queryJsonOne, withRlsContext } from '../../utils/pg_rls.ts'
 import { schema } from '../../utils/postgres_schema.ts'
 import { checkPermissionsBatch, checkPermissionsBatchPg } from '../../utils/rbac.ts'
@@ -336,11 +336,13 @@ function updateOwnedApiKey<T>(
 }
 
 function regenerateHashedApiKey(c: Context<MiddlewareKeyVariables>, apikeyId: number, userId: string) {
-  return runServiceQuery<ApiKeyRow>(c, pgClient => queryJsonOne<ApiKeyRow>(
-    pgClient,
+  // In a transaction: Hyperdrive can answer a bare SELECT of a writing function
+  // from its query cache without running it, returning an earlier key.
+  return runServiceQuery<ApiKeyRow>(c, pgClient => withPgTransaction(pgClient, tx => queryJsonOne<ApiKeyRow>(
+    tx,
     'SELECT r.* FROM public.regenerate_hashed_apikey_for_user(p_apikey_id => $1, p_user_id => $2::uuid) AS r',
     [apikeyId, userId],
-  ))
+  )))
 }
 
 async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {

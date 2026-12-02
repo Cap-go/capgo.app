@@ -101,6 +101,8 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient,
   getDrizzleClient,
   getPgClient,
+  // Runs the body on the mocked client: tests see the same queries.
+  withPgTransaction: async (pg: any, run: (client: any) => unknown) => run(pg),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
@@ -168,6 +170,8 @@ describe('deleted version storage boundaries', () => {
     const statements = pgQuery.mock.calls.map(([sql]) => sql)
     expect(statements.filter(sql => sql.startsWith('UPDATE public.channels'))).toHaveLength(2)
     expect(purgeFileReadCache).toHaveBeenCalledWith(createVersion().r2_path, createVersion().checksum)
+    // The files snippet copies of the app are purged zone-wide with the deletion.
+    expect(pgQuery).toHaveBeenCalledWith('SELECT public.notify_updates_edge_cache_purge($1::text[], $2::text)', [['com.cleanup.test'], 'files'])
     expect(pgQuery).toHaveBeenCalledWith('UPDATE public.app_versions_meta SET size = 0 WHERE id = $1', [123])
     // Removed when the deleting update happened (server time), not when the job runs nor at the
     // client-writable deleted_at.

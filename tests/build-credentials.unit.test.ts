@@ -58,7 +58,10 @@ describe('build credentials crypto', () => {
   it.concurrent('round-trips and binds the ciphertext to app_id + platform', async () => {
     const sealed = await sealBuildCredentials({ secret: SECRET, appId: 'com.test.app', platform: 'ios', credentials: completeIos })
     expect(sealed.ciphertext).toMatch(/^v1:/)
-    expect(sealed.ciphertext).not.toContain('cert')
+    // Plaintext JSON would contain quoted keys; base64url ciphertext never contains a quote.
+    // (A short value such as 'cert' can appear by chance in random base64url output.)
+    expect(sealed.ciphertext).not.toContain('"BUILD_CERTIFICATE_BASE64"')
+    expect(sealed.ciphertext).toMatch(/^v1:[\w-]+:[\w-]+$/)
     expect(sealed.keyVersion).toBe(await buildCredentialsKeyVersion(SECRET))
 
     const opened = await openBuildCredentials({ keyring: { current: SECRET }, appId: 'com.test.app', platform: 'ios', ...sealed })
@@ -376,5 +379,16 @@ describe('sensitive URL helpers', () => {
       expect(isSecretBodyRoute(url)).toBe(true)
     for (const url of ['https://api.capgo.app/build/start/job', 'https://api.capgo.app/build/requests', 'https://api.capgo.app/bundle'])
       expect(isSecretBodyRoute(url)).toBe(false)
+  })
+})
+
+describe('merge with an explicit empty value', () => {
+  it('clears the stored certificate password when a passwordless certificate replaces it', () => {
+    // The console sends P12_PASSWORD: '' with a new certificate whose password field is empty.
+    const stored = { BUILD_CERTIFICATE_BASE64: 'b2xk', P12_PASSWORD: 'old-password' }
+    const incoming = parseCredentialRecord({ BUILD_CERTIFICATE_BASE64: 'bmV3', P12_PASSWORD: '' })
+    const merged = normalizeCredentialValues('ios', { ...stored, ...incoming })
+    expect(merged.BUILD_CERTIFICATE_BASE64).toBe('bmV3')
+    expect(merged).not.toHaveProperty('P12_PASSWORD')
   })
 })

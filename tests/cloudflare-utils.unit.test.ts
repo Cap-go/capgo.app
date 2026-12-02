@@ -349,7 +349,7 @@ describe('countDevicesCF default channel', () => {
 })
 
 describe('readBandwidthUsageCF', () => {
-  it('filters and groups on the event time (double2), falling back to the write time', () => {
+  it('filters and groups on the event time (double2) of older points, falling back to the write time', () => {
     const query = buildReadBandwidthUsageQuery('com.example.app', '2026-06-01', '2026-07-01')
     expect(BANDWIDTH_EVENT_TIME_SQL).toBe('toDateTime(if(double2 > 0, toUInt32(double2), toUInt32(toUnixTimestamp(timestamp))))')
     expect(query).toContain(`formatDateTime(toStartOfInterval(${BANDWIDTH_EVENT_TIME_SQL}, INTERVAL '1' DAY), '%Y-%m-%d') AS date`)
@@ -361,18 +361,11 @@ describe('readBandwidthUsageCF', () => {
     expect(buildPluginReadBandwidthUsageQuery('com.example.app', '2026-06-01', '2026-07-01')).toBe(query)
   })
 
-  it('stamps request-path points with their write time as double2', () => {
-    vi.useFakeTimers()
-    vi.setSystemTime(new Date('2026-06-15T10:20:30Z'))
-    try {
-      for (const track of [trackBandwidthUsageCF, trackPluginBandwidthUsageCF]) {
-        const writeDataPoint = vi.fn()
-        track({ env: { BANDWIDTH_USAGE: { writeDataPoint } } } as unknown as Context, 'device-1', 'com.example.app', 42)
-        expect(writeDataPoint).toHaveBeenCalledWith({ blobs: ['device-1', 'request'], doubles: [42, Date.UTC(2026, 5, 15, 10, 20, 30) / 1000], indexes: ['com.example.app'] })
-      }
-    }
-    finally {
-      vi.useRealTimers()
+  it('writes request-path points without an event time (double2 = 0 reads as the write time)', () => {
+    for (const track of [trackBandwidthUsageCF, trackPluginBandwidthUsageCF]) {
+      const writeDataPoint = vi.fn()
+      track({ env: { BANDWIDTH_USAGE: { writeDataPoint } } } as unknown as Context, 'device-1', 'com.example.app', 42)
+      expect(writeDataPoint).toHaveBeenCalledWith({ blobs: ['device-1'], doubles: [42], indexes: ['com.example.app'] })
     }
   })
 

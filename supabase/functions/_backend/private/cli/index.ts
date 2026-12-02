@@ -152,7 +152,8 @@ function invalidApikey() {
 type CliPlanAction = Database['public']['Enums']['action_type']
 type CliPlanStatus = 'allowed' | 'billing_denied' | 'permission_denied'
 
-const ALL_PLAN_ACTIONS: CliPlanAction[] = ['mau', 'storage', 'bandwidth', 'build_time']
+// Bandwidth is unlimited on every plan, so it is never checked.
+const ALL_PLAN_ACTIONS: CliPlanAction[] = ['mau', 'storage', 'build_time']
 
 interface CliScope {
   org_id?: string

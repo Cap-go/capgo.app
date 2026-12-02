@@ -121,7 +121,8 @@ function getClientReplicationLagCacheKey(c: Context, pool: PluginPgClient) {
 
 const REPLICATION_LAG_THRESHOLD_SECONDS = 180
 export interface ChannelLookupResult { id: number, name: string, allow_device_self_set: boolean, public: boolean, owner_org: string }
-export type PlanAction = 'mau' | 'storage' | 'bandwidth'
+// Bandwidth is unlimited on every plan: it is never a plan action.
+export type PlanAction = 'mau' | 'storage'
 type ReadReplicaHyperdriveBinding
   = | 'HYPERDRIVE_CAPGO_READ_AS_JAPAN'
     | 'HYPERDRIVE_CAPGO_READ_AS_INDIA'
@@ -161,7 +162,6 @@ const READ_REPLICA_ROUTES: { region: ServingRegion, binding: ReadReplicaHyperdri
 const PLAN_EXCEEDED_COLUMNS: Record<PlanAction, string> = {
   mau: 'mau_exceeded',
   storage: 'storage_exceeded',
-  bandwidth: 'bandwidth_exceeded',
 }
 
 export function buildPlanValidationExpression(
@@ -1759,6 +1759,35 @@ export async function getAppVersionsByAppIdPg(
     if (isPluginStateMiss(e))
       throw e
     return []
+  }
+}
+
+/**
+ * Devices of the app with a forced override, when there are at most `limit`
+ * (snippet edge answers send them to the worker). null when there are more,
+ * when the KV document cannot list them, or on a read error: the caller then
+ * teaches the snippet nothing.
+ */
+export async function getOverriddenDeviceIdsPg(
+  c: Context,
+  appId: string,
+  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  limit: number,
+): Promise<string[] | null> {
+  try {
+    const state = pluginStateQueriesFor(drizzleClient, appId)
+    if (state)
+      return await state.overriddenDeviceIds(limit)
+    const rows = await drizzleClient
+      .select({ device_id: schema.channel_devices.device_id })
+      .from(schema.channel_devices)
+      .where(eq(schema.channel_devices.app_id, appId))
+      .limit(limit + 1)
+    return rows.length > limit ? null : rows.map(row => row.device_id)
+  }
+  catch (e: unknown) {
+    logPgError(c, 'getOverriddenDeviceIdsPg', e)
+    return null
   }
 }
 

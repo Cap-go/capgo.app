@@ -13,6 +13,7 @@ import {
   normalizeAutoTopUpThreshold,
   saveAutoTopUpSettings,
 } from '../utils/credit_auto_top_up.ts'
+import { scheduleAffonsoSignup } from '../utils/affonso.ts'
 import { getCreditQuote } from '../utils/credit_currency.ts'
 import { getFallbackCreditProductId, priceCreditTiers } from '../utils/credits.ts'
 import { parseBody, simpleError, useCors } from '../utils/hono.ts'
@@ -526,7 +527,8 @@ app.post('/', async (c) => {
   // Calculate costs
   const included = body.included ?? {}
   const mauResult = calculateMetricCost(mau, 'mau', Number(included.mau ?? 0))
-  const bandwidthResult = calculateMetricCost(bandwidth, 'bandwidth', Number(included.bandwidth ?? 0))
+  // Bandwidth is unlimited on every plan: it never costs credits.
+  const bandwidthResult: MetricBreakdown = { cost: 0, tiers: [] }
   const storageResult = calculateMetricCost(storage, 'storage', Number(included.storage ?? 0))
   const buildTimeResult = calculateMetricCost(buildTime, 'build_time', Number(included.build_time ?? 0))
 
@@ -594,6 +596,7 @@ app.post('/start-top-up', middlewareAuth, async (c) => {
     productId,
   })
 
+  scheduleAffonsoSignup(c, body.affonsoReferral)
   const checkout = await createOneTimeCheckout(
     c,
     customerId,

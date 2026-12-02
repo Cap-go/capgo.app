@@ -13,6 +13,12 @@ import { getEnv, isListedLimitedApp } from './utils.ts'
  * so they never invoke, and never bill, a worker:
  * - /updates when the device already runs the bundle its channel serves
  *   (`no_new_version_available`)
+ * - /updates when the channel serves `builtin` and the device runs its store
+ *   binary (`already_on_builtin`, v5 fill): its replay writes the MAU only
+ * - both of these for an app with a few device overrides (v6 fill: every
+ *   device but the overridden ones, for at most 60 seconds)
+ * - the /updates `semver_error` 400 of a native version the parser refuses,
+ *   per app and version (`X-Capgo-Edge-Invalid`): nothing to replay
  * - /stats of any app (snippet STATS_ANSWER_ALL): the replay runs the full
  *   handler, so plan, on-prem, provider network and LIMITED_APPS checks
  *   still apply. A share of the requests without a fill keeps reaching the
@@ -41,6 +47,8 @@ import { getEnv, isListedLimitedApp } from './utils.ts'
 export const SNIPPET_EDGE_FILL_HEADER = 'X-Capgo-Edge-Fill'
 /** On an update enumeration limit answer: unix seconds until the IP limit resets. */
 export const SNIPPET_EDGE_IP_LIMIT_HEADER = 'X-Capgo-Edge-Ip-Limit'
+/** On a /updates `semver_error` 400 the snippet may repeat: `{ v: 1, ttl, tags }`. */
+export const SNIPPET_EDGE_INVALID_HEADER = 'X-Capgo-Edge-Invalid'
 export const SNIPPET_EDGE_ANSWER_DEFAULT_TTL_SECONDS = 900
 /** Share of devices answered by the snippet when the secret is unset. */
 export const SNIPPET_EDGE_ANSWER_DEFAULT_SHARE = '10%'
@@ -48,6 +56,47 @@ const SNIPPET_EDGE_ANSWER_MIN_TTL_SECONDS = 10
 const SNIPPET_EDGE_ANSWER_MAX_TTL_SECONDS = 3600
 /** On every snippet entry: one purge drops them all. */
 export const SNIPPET_EDGE_ANSWERS_TAG = 'capgo-snippet-edge-answers'
+/**
+ * Apps with at most this many device overrides still teach the snippet,
+ * listing the overridden devices (`xd`). More overrides: worker only.
+ */
+export const SNIPPET_EDGE_MAX_EXCLUDED_DEVICES = 64
+/**
+ * Longest fill of an app with device overrides. A new override changes
+ * channel_device_count without crossing zero, so no purge evicts the fill:
+ * the same window the worker read cache accepts for new overrides.
+ */
+export const SNIPPET_EDGE_EXCLUDED_TTL_SECONDS = 60
+
+/** FNV-1a of app and lowercased device id, 8 hex digits (the snippet's `xd` check). */
+export function snippetDeviceHash(appId: string, deviceId: string) {
+  let hash = 0x811C9DC5
+  for (const char of `${appId}:${deviceId.toLowerCase()}`) {
+    hash ^= char.codePointAt(0) ?? 0
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0')
+}
+
+/**
+ * The fill of an answer that holds for every device but the overridden
+ * ones: v6 with their hashes and the short TTL. null: none can be given (a
+ * KV canary cohort keeps its v4 fill, too many overrides).
+ */
+function withExcludedDevices<T extends SnippetFillBase>(fill: T, appId: string, excludedDevices: string[] | undefined): T | null {
+  // undefined: the app has no override. An empty list still gets the short
+  // TTL: channel_device_count was above zero, so no purge comes with the next one.
+  if (excludedDevices === undefined)
+    return fill
+  if (fill.kv || excludedDevices.length > SNIPPET_EDGE_MAX_EXCLUDED_DEVICES)
+    return null
+  return {
+    ...fill,
+    v: 6,
+    ttl: Math.min(fill.ttl, SNIPPET_EDGE_EXCLUDED_TTL_SECONDS),
+    xd: [...new Set(excludedDevices.map(deviceId => snippetDeviceHash(appId, deviceId)))],
+  }
+}
 /**
  * Actions the snippet may answer: the worker answers them all alike for a
  * cloud app with a valid plan. Installs and failures always reach the worker
@@ -61,8 +110,13 @@ interface SnippetFillBase {
    * reject it, so they never answer an app that blocks provider IPs.
    * 4: answer of the KV canary cohort (`kv`); older snippets reject it, so
    * they never share it with the database cohort.
+   * 5: `already_on_builtin` answer (`b`), with or without `pa`; older
+   * snippets reject it, so they never give it by bundle name.
+   * 6: answer of an app with a few device overrides (`xd`), with or without
+   * `pa` / `b`; older snippets reject it, so they never give it to an
+   * overridden device.
    */
-  v: 2 | 3 | 4
+  v: 2 | 3 | 4 | 5 | 6
   /**
    * Share of devices the worker serves from KV (PLUGIN_STATE_KV), basis
    * points. The snippet gives a database answer only to devices outside it
@@ -81,6 +135,12 @@ interface SnippetFillBase {
    * send to the worker, which runs the IP lookup the snippet cannot.
    */
   pa?: number[]
+  /**
+   * v6: snippetDeviceHash of every device with a forced override. The
+   * snippet sends those devices to the worker; a hash collision only sends
+   * one more device there.
+   */
+  xd?: string[]
 }
 
 export interface SnippetUpdatesFill extends SnippetFillBase {
@@ -90,6 +150,26 @@ export interface SnippetUpdatesFill extends SnippetFillBase {
   k: string | null
   /** Legacy channel_self store bound: old plugin versions keep the worker path. */
   cs: boolean
+  /**
+   * v5 only: the channel serves `builtin` and the answer is
+   * `already_on_builtin` (updateWithPG), not an up-to-date bundle. The
+   * snippet gives it only to a device on its store binary (version_name
+   * `builtin` or equal to its plain version_build), on plugin 6.2.0 or
+   * later, that these channel switches let through.
+   */
+  b?: SnippetBuiltinRule
+}
+
+/** Channel switches the worker checks before `already_on_builtin`, for the device's is_prod / is_emulator. */
+export interface SnippetBuiltinRule {
+  /** allow_prod: devices with is_prod. */
+  prod: boolean
+  /** allow_dev: devices without is_prod. */
+  dev: boolean
+  /** allow_device: devices without is_emulator. */
+  device: boolean
+  /** allow_emulator: devices with is_emulator. */
+  emulator: boolean
 }
 
 export interface SnippetStatsFill extends SnippetFillBase {
@@ -202,17 +282,43 @@ function setFillHeader(c: Context, fill: SnippetUpdatesFill | SnippetStatsFill) 
  * `replicaSource`: the replica the answer came from when this request read no
  * database (read cache hit); defaults to the request's database source.
  */
-export async function setSnippetUpdatesFill(c: Context, appId: string, answer: SnippetUpdatesAnswer, opts: { blockProviderInfraRequests: boolean, legacyChannelSelfStore: boolean, replicaSource?: string | null }) {
+export async function setSnippetUpdatesFill(c: Context, appId: string, answer: SnippetUpdatesAnswer, opts: { blockProviderInfraRequests: boolean, legacyChannelSelfStore: boolean, replicaSource?: string | null, excludedDevices?: string[] }) {
   const base = await fillBase(c, appId, opts.blockProviderInfraRequests, answer.planValidUntil, opts.replicaSource)
   if (!base)
     return
-  setFillHeader(c, {
+  const fill = withExcludedDevices<SnippetUpdatesFill>({
     ...base,
     e: 'updates',
     n: answer.versionName,
     k: answer.keyId,
     cs: opts.legacyChannelSelfStore,
-  })
+  }, appId, opts.excludedDevices)
+  if (fill)
+    setFillHeader(c, fill)
+}
+
+/**
+ * Call right before returning `already_on_builtin`, under the same contract
+ * as setSnippetUpdatesFill (`answer` is its read-cache payload, the channel
+ * serving `builtin`). `rule`: the channel switches the device just passed;
+ * the snippet checks them against each device's is_prod / is_emulator. A KV
+ * canary answer teaches nothing here: only v4 fills stay with that cohort.
+ */
+export async function setSnippetBuiltinFill(c: Context, appId: string, answer: SnippetUpdatesAnswer, opts: { blockProviderInfraRequests: boolean, legacyChannelSelfStore: boolean, rule: SnippetBuiltinRule, excludedDevices?: string[] }) {
+  const base = await fillBase(c, appId, opts.blockProviderInfraRequests, answer.planValidUntil)
+  if (!base || base.kv)
+    return
+  const fill = withExcludedDevices<SnippetUpdatesFill>({
+    ...base,
+    v: 5,
+    e: 'updates',
+    n: answer.versionName,
+    k: answer.keyId,
+    cs: opts.legacyChannelSelfStore,
+    b: { prod: opts.rule.prod, dev: opts.rule.dev, device: opts.rule.device, emulator: opts.rule.emulator },
+  }, appId, opts.excludedDevices)
+  if (fill)
+    setFillHeader(c, fill)
 }
 
 /**
@@ -237,6 +343,19 @@ const SNIPPET_EDGE_REPLAY_DEVICE_MAX_AGE_MS = 10 * 60 * 1000
 export function isStaleSnippetEdgeReplay(c: Context, nowMs = Date.now()) {
   const eventTime = getSnippetEdgeReplay(c)?.eventTime
   return typeof eventTime === 'number' && nowMs - eventTime > SNIPPET_EDGE_REPLAY_DEVICE_MAX_AGE_MS
+}
+
+/**
+ * The /updates `semver_error` 400 depends on the native version alone, so the
+ * snippet repeats it to the app's devices that send the same version. Not
+ * for LIMITED_APPS apps: their throttle answers before the parser.
+ */
+export function setSnippetInvalidVersionHint(c: Context, appId: unknown, error: unknown) {
+  const code = (error as { cause?: { error?: unknown } } | null)?.cause?.error
+  if (code !== 'semver_error' || typeof appId !== 'string' || !appId || isListedLimitedApp(c, appId) || getSnippetEdgeAnswerBps(c) <= 0)
+    return
+  const hint = { v: 1, ttl: SNIPPET_EDGE_ANSWER_MAX_TTL_SECONDS, tags: [updatesAppCacheTag(appId), SNIPPET_EDGE_ANSWERS_TAG].join(',') }
+  c.header(SNIPPET_EDGE_INVALID_HEADER, encodeURIComponent(JSON.stringify(hint)))
 }
 
 /**

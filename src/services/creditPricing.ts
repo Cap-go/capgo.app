@@ -16,6 +16,15 @@ type Translate = (key: string, values?: Record<string, string | number>) => stri
 
 export const creditPricingMetricOrder: CreditMetricType[] = ['mau', 'bandwidth', 'storage', 'build_time']
 
+/** Bandwidth is unlimited on every plan: it is never priced in credits. */
+export type CreditPricedMetricType = Exclude<CreditMetricType, 'bandwidth'>
+
+export const creditPricedMetrics: CreditPricedMetricType[] = ['mau', 'storage', 'build_time']
+
+export function isCreditPricedMetric(metric: CreditMetricType): metric is CreditPricedMetricType {
+  return metric !== 'bandwidth'
+}
+
 const creditPricingUnitLabelKeys: Record<CreditMetricType, string> = {
   mau: 'credits-pricing-unit-per-1k-users',
   bandwidth: 'credits-pricing-unit-per-gib',
@@ -70,8 +79,9 @@ export function sortCreditPricingSteps(steps: CreditPricingStep[]) {
 }
 
 export function getFirstTierCreditUnitPricing(steps: CreditPricingStep[]) {
-  return sortCreditPricingSteps(steps).reduce<Partial<Record<CreditMetricType, number>>>((pricing, step) => {
-    pricing[step.type] ??= step.price_per_unit
+  return sortCreditPricingSteps(steps).reduce<Partial<Record<CreditPricedMetricType, number>>>((pricing, step) => {
+    if (isCreditPricedMetric(step.type))
+      pricing[step.type] ??= step.price_per_unit
 
     return pricing
   }, {})

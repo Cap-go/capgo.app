@@ -4,8 +4,13 @@
 // these rows.
 // The frontend never computes a compatibility verdict and never writes here — it
 // only renders the snapshotted rows and offers the manual-accept RPC elsewhere.
+// It does decide, from each channel's current update strategy, whether an open
+// event is expected (the strategy keeps the bundle off the older store builds)
+// rather than a problem: that answer follows the live channel settings.
 
+import type { useConsole } from '~/services/console'
 import type { Database } from '~/types/database.types'
+import { isBreakingChangeGatedByChannelStrategy } from '../../supabase/functions/_backend/utils/bundle_compatibility_recovery'
 
 type GeneratedCompatibilityEventRow = Database['public']['Tables']['compatibility_events']['Row']
 
@@ -38,6 +43,77 @@ export function platformLabel(platform: string): string {
  */
 export function isResolved(row: Pick<CompatibilityEventRow, 'resolved_at'>): boolean {
   return row.resolved_at != null
+}
+
+type StrategyGateEvent = Pick<CompatibilityEventRow, 'id' | 'channel_id' | 'current_version_id' | 'current_version_name' | 'previous_version_name' | 'resolved_at'>
+
+/**
+ * Does the channel's current update strategy keep this event's bundle away from
+ * store builds made for its previous bundle? Then the native change is expected,
+ * not a problem. Same rule as the incompatible-bundle email and the channel
+ * change dialog. Fails closed: an unknown strategy or minimum is not gated.
+ */
+export function isEventGatedByChannelStrategy(
+  event: Pick<CompatibilityEventRow, 'current_version_name' | 'previous_version_name'>,
+  strategy: string | null | undefined,
+  minUpdateVersion: string | null | undefined,
+): boolean {
+  return isBreakingChangeGatedByChannelStrategy({
+    strategy,
+    versionOldName: event.previous_version_name,
+    versionNewName: event.current_version_name,
+    minUpdateVersion,
+  })
+}
+
+/** Channel strategies and bundle minimums the expected-event check reads. */
+export interface StrategyGateContext {
+  strategyByChannel: ReadonlyMap<number, string | null>
+  minUpdateVersionByBundle: ReadonlyMap<number, string | null>
+}
+
+/** Ids of the open events the channel's current strategy makes expected. */
+export function expectedEventIds(events: readonly StrategyGateEvent[], context: StrategyGateContext): Set<number> {
+  const ids = new Set<number>()
+  for (const event of events) {
+    if (isResolved(event) || event.channel_id === null)
+      continue
+    const strategy = context.strategyByChannel.get(event.channel_id)
+    const minUpdateVersion = event.current_version_id === null ? null : context.minUpdateVersionByBundle.get(event.current_version_id)
+    if (isEventGatedByChannelStrategy(event, strategy, minUpdateVersion))
+      ids.add(event.id)
+  }
+  return ids
+}
+
+/**
+ * Read the channel strategies and bundle minimums for these events. Throws on a
+ * read error: callers keep every event a problem rather than hide one.
+ */
+export async function loadStrategyGateContext(
+  client: ReturnType<typeof useConsole>,
+  appId: string,
+  events: readonly StrategyGateEvent[],
+): Promise<StrategyGateContext> {
+  const open = events.filter(event => !isResolved(event))
+  const channelIds = [...new Set(open.map(event => event.channel_id).filter((value): value is number => value !== null))]
+  const bundleIds = [...new Set(open.map(event => event.current_version_id).filter((value): value is number => value !== null))]
+  const [channels, bundles] = await Promise.all([
+    channelIds.length
+      ? client.from('channels').select('id, disable_auto_update').eq('app_id', appId).in('id', channelIds)
+      : Promise.resolve({ data: [] as { id: number, disable_auto_update: string | null }[], error: null }),
+    bundleIds.length
+      ? client.from('app_versions').select('id, min_update_version').eq('app_id', appId).in('id', bundleIds)
+      : Promise.resolve({ data: [] as { id: number, min_update_version: string | null }[], error: null }),
+  ])
+  if (channels.error)
+    throw channels.error
+  if (bundles.error)
+    throw bundles.error
+  return {
+    strategyByChannel: new Map((channels.data ?? []).map(channel => [channel.id, channel.disable_auto_update])),
+    minUpdateVersionByBundle: new Map((bundles.data ?? []).map(bundle => [bundle.id, bundle.min_update_version])),
+  }
 }
 
 /**
@@ -172,4 +248,32 @@ export function groupCompatibilityEvents<T extends GroupableEvent>(events: reado
 
   // Newest occurrence first (matches the Date column ordering).
   return groups.sort((a, b) => Date.parse(b.representative.created_at) - Date.parse(a.representative.created_at))
+}
+
+/**
+ * Open occurrences that are real problems (the channel's current strategy does
+ * not make them expected), grouped like the Compatibility tab. Shared by the
+ * dashboard banner and the live release dashboard so their counts match it.
+ * Throws only when the events themselves cannot be read; if the channel
+ * settings cannot be read, every open event counts.
+ */
+export async function loadProblemOccurrences(client: ReturnType<typeof useConsole>, appId: string) {
+  const { data, error } = await client
+    .from('compatibility_events')
+    .select('id, platform, channel_id, current_version_id, current_version_name, previous_version_id, previous_version_name, source, change_occurred_at, created_at, resolved_at')
+    .eq('app_id', appId)
+    .is('resolved_at', null)
+  if (error)
+    throw error
+  const events = data ?? []
+  let expected = new Set<number>()
+  try {
+    expected = expectedEventIds(events, await loadStrategyGateContext(client, appId, events))
+  }
+  catch (lookupError) {
+    // Never hide a known problem because the channel settings could not be
+    // read: count every open event.
+    console.error('[compatibility] Cannot read channel strategies, counting every open event', lookupError)
+  }
+  return groupCompatibilityEvents(events.filter(event => !expected.has(event.id)))
 }

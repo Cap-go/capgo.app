@@ -77,7 +77,7 @@ function memoizeRead<T>(cache: Map<string, Promise<T>>, key: string, read: () =>
 const ownerLookups = new WeakMap<Request, Map<string, Promise<OwnerLookup>>>()
 
 /** Uncached owner read that reports a failure instead of reading as a missing (on-prem) app. */
-async function queryOwnerLookup(c: Context, appId: string, drizzleClient: ReturnType<typeof getDrizzleClient>, planActions: Array<'mau' | 'bandwidth'>): Promise<OwnerLookup> {
+async function queryOwnerLookup(c: Context, appId: string, drizzleClient: ReturnType<typeof getDrizzleClient>, planActions: Array<'mau'>): Promise<OwnerLookup> {
   try {
     return { value: await queryAppOwnerPostgres(c, appId, drizzleClient, planActions), hit: false }
   }
@@ -92,7 +92,7 @@ async function queryOwnerLookup(c: Context, appId: string, drizzleClient: Return
  * lookup, so a lookup failure answers before any event of it is written (a
  * replay retries the whole batch).
  */
-function getRequestOwnerLookup(c: Context, appId: string, drizzleClient: ReturnType<typeof getDrizzleClient>, planActions: Array<'mau' | 'bandwidth'>, edgeCache: boolean) {
+function getRequestOwnerLookup(c: Context, appId: string, drizzleClient: ReturnType<typeof getDrizzleClient>, planActions: Array<'mau'>, edgeCache: boolean) {
   let lookups = ownerLookups.get(c.req.raw)
   if (!lookups) {
     lookups = new Map()
@@ -199,7 +199,8 @@ function shouldRecordStatsAction(action: string, pluginVersion: string) {
 async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClient>, body: AppStats, appStatus: AppStatusResult | undefined, edgeCache: boolean, reads: StatsBatchReads): Promise<PostResult> {
   const { app_id, action, version_name, old_version_name, plugin_version, metadata } = body
 
-  const planActions: Array<'mau' | 'bandwidth'> = ['mau', 'bandwidth']
+  // Bandwidth is unlimited on every plan, so only MAU limits /stats.
+  const planActions: Array<'mau'> = ['mau']
   const cachedAppStatus = appStatus ?? await getAppStatus(c, app_id)
   const cachedStatus = cachedAppStatus.status
   if (cachedStatus === 'onprem') {
