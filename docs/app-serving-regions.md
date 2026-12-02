@@ -93,10 +93,11 @@ cannot apply our later policy changes. All-region apps retain normal update elig
 cache behavior are preserved.
 
 The shared Cache API zip handler checks indexed deletion evidence on an allowed
-replica in enforcing builds. Files workers read the EU replica and reject a
-missing or lagging one without primary fallback. The source files-Worker
-production and alpha configs bind the same EU replica as the matching plugin
-Worker. Preproduction has no
+replica in enforcing builds. There, files workers read the EU replica: under a
+restricted policy they reject a missing or lagging one without primary
+fallback, and an unrestricted lookup reads it even while it lags. The source
+files-Worker production and alpha configs bind the same EU replica as the
+matching plugin Worker. Preproduction has no
 replica and needs a genuine allowed replica binding before activation; its
 direct/primary binding must not be relabeled as a replica. No provider
 configuration is changed by this source edit.

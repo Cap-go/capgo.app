@@ -66,11 +66,17 @@ describe('EU snapshot source binding', () => {
 describe('retired regional read replicas', () => {
   it('binds only the EU replica in every worker environment', () => {
     const hyperdrive = (worker: string, env: string) => z.array(z.object({ binding: z.string(), id: z.string() })).parse(unstable_readConfig({ config: fileURLToPath(new URL(`../cloudflare_workers/${worker}/wrangler.jsonc`, import.meta.url)), env }).hyperdrive)
-    const envs = { plugin: ['prod_eu', 'prod_me', 'prod_hk', 'prod_jp', 'prod_as', 'prod_na', 'prod_af', 'prod_oc', 'prod_sa', 'preprod', 'alpha'], files: ['prod', 'preprod', 'alpha'], api: ['prod', 'preprod', 'alpha'] }
-    for (const [worker, names] of Object.entries(envs)) {
-      for (const env of names) {
-        const reads = hyperdrive(worker, env).map(binding => binding.binding).filter(binding => binding.startsWith('HYPERDRIVE_CAPGO_READ_') && binding !== 'HYPERDRIVE_CAPGO_READ_PLUGIN_STATE_EU')
-        expect(reads.filter(binding => binding !== 'HYPERDRIVE_CAPGO_READ_EU'), `${worker} ${env}`).toEqual([])
+    const EU = ['HYPERDRIVE_CAPGO_READ_EU']
+    // Files preproduction reads its primary, and the API worker reads no replica.
+    const expected: Record<string, Record<string, string[]>> = {
+      plugin: Object.fromEntries(['prod_eu', 'prod_me', 'prod_hk', 'prod_jp', 'prod_as', 'prod_na', 'prod_af', 'prod_oc', 'prod_sa', 'preprod', 'alpha'].map(env => [env, EU])),
+      files: { prod: EU, preprod: [], alpha: EU },
+      api: { prod: [], preprod: [], alpha: [] },
+    }
+    for (const [worker, envs] of Object.entries(expected)) {
+      for (const [env, reads] of Object.entries(envs)) {
+        const bound = hyperdrive(worker, env).map(binding => binding.binding).filter(binding => binding.startsWith('HYPERDRIVE_CAPGO_READ_') && binding !== 'HYPERDRIVE_CAPGO_READ_PLUGIN_STATE_EU')
+        expect(bound, `${worker} ${env}`).toEqual(reads)
       }
     }
   })
