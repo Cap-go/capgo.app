@@ -53,7 +53,9 @@ export function logpushJobBody(destination: string) {
     dataset: 'http_requests',
     enabled: true,
     destination_conf: destination,
-    max_upload_interval_seconds: 30,
+    // Every file costs an R2 PutObject (class A), a files queue message and a GetObject:
+    // 120 s keeps stats within ~2 minutes while cutting small-file churn vs 30 s.
+    max_upload_interval_seconds: 120,
     // The consumer holds a whole file in memory (128 MB): the 100k-line default would not fit.
     max_upload_bytes: 5_000_000,
     max_upload_records: 10_000,

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import pluginWorker from '../cloudflare_workers/plugin/index.ts'
-import { relaySnippetEdgeStatsMessage, SNIPPET_EDGE_STATS_CONSUME_PATH } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+import { packSnippetEdgeChunk, relaySnippetEdgeStatsMessage, SNIPPET_EDGE_STATS_CONSUME_PATH } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 
 const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn() } as any
 const notification = (key: string) => ({ action: 'PutObject', object: { key } })
@@ -35,6 +35,19 @@ describe('snippet edge stats queue placement', () => {
       expect(message.ack).toHaveBeenCalledOnce()
       expect(message.retry).not.toHaveBeenCalled()
     }
+  })
+
+  it('relays each chunk of a packed message as its own JSON replay message', async () => {
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ status: 'ok' }))
+    const chunks = [[{ e: 'stats', b: '{}' }], [{ e: 'stats', b: '[]' }]]
+    const { batch, messages } = batchOf([{ snippetEdgeStatsPacked: await Promise.all(chunks.map(chunk => packSnippetEdgeChunk(chunk as any))) }])
+    await pluginWorker.queue(batch, { PLACED_SELF: { fetch }, API_SECRET: 'relay-secret' } as any, ctx)
+
+    expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init.body)))).toEqual([
+      { id: 'm0:0', body: { snippetEdgeStats: chunks[0] } },
+      { id: 'm0:1', body: { snippetEdgeStats: chunks[1] } },
+    ])
+    expect(messages[0]!.ack).toHaveBeenCalledOnce()
   })
 
   it('retries only the messages the placed handler failed', async () => {

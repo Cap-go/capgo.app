@@ -11,21 +11,25 @@ import { isSnippetBlockedAction, markSnippetEdgeReplay } from './snippetEdgeAnsw
  * (http_requests, custom response field `x-capgo-edge-stat`) writes those
  * lines to R2, R2 event notifications queue each file, and the plugin
  * worker's queue consumer:
- * 1. reads the file and splits the stat lines into chunks (one replay queue
- *    message each), sized to Analytics Engine's 250 data points per invocation
+ * 1. reads the file and splits the stat lines into chunks sized to Analytics
+ *    Engine's 250 data points per invocation, gzips each chunk and packs many
+ *    of them into one replay queue message (one 64 KB billing unit): queues
+ *    bill every write, read and delete per message and per 64 KB
  * 2. replays every chunk in its own invocation through the plugin app, in
  *    process: /stats runs its normal handler, /updates only writes the stats
  *    of the up-to-date or auto-update blocked answer the snippet gave
  *    (recordSnippetUpToDate)
  *
  * Both steps run in the worker's placement data center: queue invocations are
- * not placed, so the queue handler relays each message to its own fetch
- * handler through the PLACED_SELF service binding (relaySnippetEdgeStatsMessage).
+ * not placed, so the queue handler relays each message (each chunk of a packed
+ * message, so every chunk keeps its own invocation) to its own fetch handler
+ * through the PLACED_SELF service binding (consumeSnippetEdgeStatsMessage).
  *
  * Delivery is at least once, without a dedupe store: a file is deleted once
  * all its chunks are queued (a repeated notification then finds nothing), a
  * failed send resumes from the failed group, and only the records that failed
- * a replay are queued again.
+ * a replay are queued again. A packed message whose chunk relay fails queues
+ * the chunks not yet replayed again and is acked.
  */
 export const SNIPPET_EDGE_STAT_HEADER = 'x-capgo-edge-stat'
 /** Per replay message: Analytics Engine allows 250 data points per invocation. */
@@ -35,6 +39,10 @@ const MAX_BYTES_PER_CHUNK = 100_000
 /** sendBatch: at most 100 messages and 256 KB per call. */
 const MAX_MESSAGES_PER_SEND = 100
 const MAX_BYTES_PER_SEND = 240_000
+/** Packed replay message: gzipped chunks under one 64 KB billing unit (v8 serialization adds a few bytes per chunk). */
+const MAX_PACKED_BYTES = 60_000
+/** Each chunk of a packed message is relayed through a service binding: 32 per invocation at most. */
+const MAX_CHUNKS_PER_PACKED = 24
 const REPLAY_CONCURRENCY = 8
 /** Replays of a record that failed (5xx or a throw), including the first one. */
 export const MAX_REPLAY_ATTEMPTS = 3
@@ -332,16 +340,105 @@ export function isSnippetEdgeReplayMessage(body: unknown): body is SnippetEdgeRe
   return Boolean(body && typeof body === 'object' && Array.isArray((body as SnippetEdgeReplayMessage).snippetEdgeStats))
 }
 
-/** Rest of a Logpush file whose sendBatch failed part way: resume from `fromGroup`. */
+/**
+ * Many replay chunks in one queue message (sent with contentType v8): each
+ * entry is the gzipped JSON of one chunk (SnippetEdgeStatRecord[]).
+ */
+export interface SnippetEdgePackedReplayMessage {
+  snippetEdgeStatsPacked: Uint8Array[]
+}
+
+export function isSnippetEdgePackedReplayMessage(body: unknown): body is SnippetEdgePackedReplayMessage {
+  return Boolean(body && typeof body === 'object'
+    && Array.isArray((body as SnippetEdgePackedReplayMessage).snippetEdgeStatsPacked)
+    && (body as SnippetEdgePackedReplayMessage).snippetEdgeStatsPacked.every(part => part instanceof Uint8Array))
+}
+
+async function pipeBytes(bytes: Uint8Array, transform: TransformStream<Uint8Array, Uint8Array>) {
+  const stream = new Response(bytes as unknown as BodyInit).body!.pipeThrough(transform as any)
+  return new Response(stream as unknown as BodyInit)
+}
+
+export async function packSnippetEdgeChunk(chunk: SnippetEdgeStatRecord[]) {
+  const response = await pipeBytes(utf8.encode(JSON.stringify(chunk)), new CompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>)
+  return new Uint8Array(await response.arrayBuffer())
+}
+
+export async function unpackSnippetEdgeChunk(packed: Uint8Array): Promise<SnippetEdgeStatRecord[]> {
+  const response = await pipeBytes(packed, new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>)
+  const parsed = JSON.parse(await response.text()) as unknown
+  if (!Array.isArray(parsed))
+    throw new Error('Packed snippet edge stats chunk is not an array')
+  return parsed as SnippetEdgeStatRecord[]
+}
+
+/** Gzipped chunks -> packed messages, each under one 64 KB billing unit and the relay limit. */
+export function groupPackedChunks(packed: Uint8Array[]) {
+  const messages: Uint8Array[][] = []
+  let current: Uint8Array[] = []
+  let bytes = 0
+  for (const part of packed) {
+    if (current.length > 0 && (current.length >= MAX_CHUNKS_PER_PACKED || bytes + part.byteLength > MAX_PACKED_BYTES)) {
+      messages.push(current)
+      current = []
+      bytes = 0
+    }
+    current.push(part)
+    bytes += part.byteLength
+  }
+  if (current.length > 0)
+    messages.push(current)
+  return messages
+}
+
+/** Packed messages -> sendBatch calls (100 messages, 256 KB). */
+export function groupPackedForSendBatch(messages: Uint8Array[][]) {
+  const groups: Uint8Array[][][] = []
+  let current: Uint8Array[][] = []
+  let bytes = 0
+  for (const message of messages) {
+    const size = message.reduce((total, part) => total + part.byteLength + 16, 16)
+    if (current.length > 0 && (current.length >= MAX_MESSAGES_PER_SEND || bytes + size > MAX_BYTES_PER_SEND)) {
+      groups.push(current)
+      current = []
+      bytes = 0
+    }
+    current.push(message)
+    bytes += size
+  }
+  if (current.length > 0)
+    groups.push(current)
+  return groups
+}
+
+function packedSendRequest(parts: Uint8Array[]) {
+  const body: SnippetEdgePackedReplayMessage = { snippetEdgeStatsPacked: parts }
+  return { body, contentType: 'v8' as const }
+}
+
+/**
+ * Rest of a Logpush file whose sendBatch failed part way: resume from chunk
+ * `fromChunk` (chunking is deterministic). `fromGroup` is the format of
+ * earlier deploys: a group of groupForSendBatch, converted to its first chunk.
+ */
 export interface SnippetEdgeFileResumeMessage {
   snippetEdgeStatsFile: string
-  fromGroup: number
+  fromChunk?: number
+  fromGroup?: number
 }
 
 export function isSnippetEdgeFileResumeMessage(body: unknown): body is SnippetEdgeFileResumeMessage {
-  return Boolean(body && typeof body === 'object'
-    && typeof (body as SnippetEdgeFileResumeMessage).snippetEdgeStatsFile === 'string'
-    && Number.isInteger((body as SnippetEdgeFileResumeMessage).fromGroup))
+  if (!body || typeof body !== 'object' || typeof (body as SnippetEdgeFileResumeMessage).snippetEdgeStatsFile !== 'string')
+    return false
+  const { fromChunk, fromGroup } = body as SnippetEdgeFileResumeMessage
+  return Number.isInteger(fromChunk) || Number.isInteger(fromGroup)
+}
+
+/** First chunk of a legacy sendBatch group (earlier deploys counted progress in groups). */
+export function chunkIndexOfLegacyGroup(chunks: SnippetEdgeStatRecord[][], group: number) {
+  if (group <= 0)
+    return 0
+  return groupForSendBatch(chunks).slice(0, group).reduce((total, current) => total + current.length, 0)
 }
 
 /** R2 event notification body (object-create on the Logpush bucket). */
@@ -459,21 +556,25 @@ function snippetEdgeFileProgressKey(logKey: string) {
   return `.snippet-edge-progress/${logKey}`
 }
 
-async function readSnippetEdgeFileProgress(env: SnippetEdgeStatsEnv, logKey: string) {
+/** Chunks of the file already queued: `chunksSent`, or `groupsSent` written by earlier deploys. */
+async function readSnippetEdgeFileProgress(env: SnippetEdgeStatsEnv, logKey: string, chunks: SnippetEdgeStatRecord[][]) {
   const object = await env.SNIPPET_EDGE_STATS_LOGS!.get(snippetEdgeFileProgressKey(logKey))
   if (!object)
-    return 0
+    return { chunk: 0, found: false }
   try {
-    const parsed = JSON.parse(await object.text()) as { groupsSent?: number }
-    return typeof parsed.groupsSent === 'number' && parsed.groupsSent > 0 ? parsed.groupsSent : 0
+    const parsed = JSON.parse(await object.text()) as { chunksSent?: number, groupsSent?: number }
+    if (typeof parsed.chunksSent === 'number' && parsed.chunksSent > 0)
+      return { chunk: parsed.chunksSent, found: true }
+    const chunk = typeof parsed.groupsSent === 'number' && parsed.groupsSent > 0 ? chunkIndexOfLegacyGroup(chunks, parsed.groupsSent) : 0
+    return { chunk, found: true }
   }
   catch {
-    return 0
+    return { chunk: 0, found: true }
   }
 }
 
-async function writeSnippetEdgeFileProgress(env: SnippetEdgeStatsEnv, logKey: string, groupsSent: number) {
-  await env.SNIPPET_EDGE_STATS_LOGS!.put(snippetEdgeFileProgressKey(logKey), JSON.stringify({ groupsSent }))
+async function writeSnippetEdgeFileProgress(env: SnippetEdgeStatsEnv, logKey: string, chunksSent: number) {
+  await env.SNIPPET_EDGE_STATS_LOGS!.put(snippetEdgeFileProgressKey(logKey), JSON.stringify({ chunksSent }))
 }
 
 async function deleteSnippetEdgeFileProgress(env: SnippetEdgeStatsEnv, logKey: string) {
@@ -500,8 +601,10 @@ export interface SnippetEdgeEnqueueResult {
   poison?: boolean
   records: number
   chunks: number
+  /** Replay queue messages written (each packs many chunks). */
+  messages?: number
   invalid: number
-  resumeFromGroup?: number
+  resumeFromChunk?: number
   error?: string
 }
 
@@ -526,13 +629,15 @@ async function readSnippetEdgeLogpushRecords(env: SnippetEdgeStatsEnv, key: stri
 }
 
 /**
- * Logpush file -> replay messages. Chunking is deterministic, so a failed send
- * resumes from its group instead of queuing the groups already sent again.
- * Progress in R2 keeps a retried files message from re-sending earlier groups.
- * The file is deleted once fully queued: a repeated R2 notification then finds
- * nothing to replay.
+ * Logpush file -> packed replay messages. Chunking is deterministic, so a
+ * failed send resumes from its first unsent chunk instead of queuing the
+ * chunks already sent again. Progress in R2 keeps a retried files message from
+ * re-sending earlier chunks; it is only written when another send follows
+ * (most files fit one sendBatch, and each write is a class A operation that
+ * also notifies the files queue). The file is deleted once fully queued: a
+ * repeated R2 notification then finds nothing to replay.
  */
-export async function enqueueSnippetEdgeStatsFile(env: SnippetEdgeStatsEnv, key: string, fromGroup = 0): Promise<SnippetEdgeEnqueueResult> {
+export async function enqueueSnippetEdgeStatsFile(env: SnippetEdgeStatsEnv, key: string, resume: { fromChunk?: number, fromGroup?: number } = {}): Promise<SnippetEdgeEnqueueResult> {
   if (!env.SNIPPET_EDGE_STATS_LOGS || !env.SNIPPET_EDGE_STATS_REPLAY)
     throw new Error('Snippet edge stats bindings are missing')
   if (!isSnippetEdgeStatsLogKey(key))
@@ -545,22 +650,35 @@ export async function enqueueSnippetEdgeStatsFile(env: SnippetEdgeStatsEnv, key:
     return { poison: true, records: 0, chunks: 0, invalid: stats.invalid, error: read.error }
   const records = read.records
   const chunks = chunkSnippetEdgeRecords(records)
-  const groups = groupForSendBatch(chunks)
-  const startGroup = Math.max(fromGroup, await readSnippetEdgeFileProgress(env, key))
-  for (let index = startGroup; index < groups.length; index++) {
+  const requested = resume.fromChunk ?? chunkIndexOfLegacyGroup(chunks, resume.fromGroup ?? 0)
+  const progress = await readSnippetEdgeFileProgress(env, key, chunks)
+  const startChunk = Math.max(requested, progress.chunk)
+  const packed = await Promise.all(chunks.slice(startChunk).map(packSnippetEdgeChunk))
+  const groups = groupPackedForSendBatch(groupPackedChunks(packed))
+  let sentChunks = startChunk
+  let messages = 0
+  let progressExists = progress.found
+  for (let index = 0; index < groups.length; index++) {
+    const group = groups[index]!
     try {
-      await env.SNIPPET_EDGE_STATS_REPLAY.sendBatch(groups[index]!.map(chunk => ({ body: { snippetEdgeStats: chunk } })))
-      await writeSnippetEdgeFileProgress(env, key, index + 1)
+      await env.SNIPPET_EDGE_STATS_REPLAY.sendBatch(group.map(packedSendRequest))
+      sentChunks += group.reduce((total, parts) => total + parts.length, 0)
+      messages += group.length
+      if (index < groups.length - 1) {
+        await writeSnippetEdgeFileProgress(env, key, sentChunks)
+        progressExists = true
+      }
     }
     catch (error) {
-      const resume: SnippetEdgeFileResumeMessage = { snippetEdgeStatsFile: key, fromGroup: index }
-      await env.SNIPPET_EDGE_STATS_REPLAY.send(resume, { delaySeconds: REPLAY_RETRY_DELAY_SECONDS })
-      return { missing: false, records: records.length, chunks: chunks.length, invalid: stats.invalid, resumeFromGroup: index, error: String(error) }
+      const resumeMessage: SnippetEdgeFileResumeMessage = { snippetEdgeStatsFile: key, fromChunk: sentChunks }
+      await env.SNIPPET_EDGE_STATS_REPLAY.send(resumeMessage, { delaySeconds: REPLAY_RETRY_DELAY_SECONDS })
+      return { missing: false, records: records.length, chunks: chunks.length, messages, invalid: stats.invalid, resumeFromChunk: sentChunks, error: String(error) }
     }
   }
-  await deleteSnippetEdgeFileProgress(env, key)
+  if (progressExists)
+    await deleteSnippetEdgeFileProgress(env, key)
   await env.SNIPPET_EDGE_STATS_LOGS.delete(key).catch(() => undefined)
-  return { missing: false, records: records.length, chunks: chunks.length, invalid: stats.invalid }
+  return { missing: false, records: records.length, chunks: chunks.length, messages, invalid: stats.invalid }
 }
 
 /**
@@ -568,7 +686,12 @@ export async function enqueueSnippetEdgeStatsFile(env: SnippetEdgeStatsEnv, key:
  * rest of a file, or a chunk to replay. Throws only when the message itself
  * must be retried.
  */
-export async function handleSnippetEdgeStatsMessage(env: SnippetEdgeStatsEnv, requestId: string, body: unknown, fetchHandler: FetchHandler) {
+export async function handleSnippetEdgeStatsMessage(env: SnippetEdgeStatsEnv, requestId: string, body: unknown, fetchHandler: FetchHandler): Promise<void> {
+  // Normally unpacked by queue() first (consumeSnippetEdgeStatsMessage); handled here too when in process.
+  if (isSnippetEdgePackedReplayMessage(body)) {
+    await consumeSnippetEdgeStatsMessage(env, requestId, body, (id, chunk) => handleSnippetEdgeStatsMessage(env, id, chunk, fetchHandler))
+    return
+  }
   if (isSnippetEdgeReplayMessage(body)) {
     const attempt = (body.attempt ?? 0) + 1
     const result = await replaySnippetEdgeRecords(body.snippetEdgeStats, fetchHandler)
@@ -592,8 +715,8 @@ export async function handleSnippetEdgeStatsMessage(env: SnippetEdgeStatsEnv, re
     return
   }
   if (isSnippetEdgeFileResumeMessage(body)) {
-    const result = await enqueueSnippetEdgeStatsFile(env, body.snippetEdgeStatsFile, body.fromGroup)
-    cloudlog({ requestId, message: 'snippet edge stats file resumed', key: body.snippetEdgeStatsFile, fromGroup: body.fromGroup, ...result })
+    const result = await enqueueSnippetEdgeStatsFile(env, body.snippetEdgeStatsFile, { fromChunk: body.fromChunk, fromGroup: body.fromGroup })
+    cloudlog({ requestId, message: 'snippet edge stats file resumed', key: body.snippetEdgeStatsFile, fromChunk: body.fromChunk, fromGroup: body.fromGroup, ...result })
     return
   }
   const key = getR2NotificationObjectKey(body)
@@ -607,5 +730,49 @@ export async function handleSnippetEdgeStatsMessage(env: SnippetEdgeStatsEnv, re
           ? 'snippet edge stats file already replayed or expired'
           : 'snippet edge stats file queued'
     cloudlog({ requestId, message, key, ...result })
+  }
+}
+
+/**
+ * Queue handler entry for one message of either queue. A packed message is
+ * unpacked in the queue invocation and every chunk is delivered on its own
+ * (its own placed fetch invocation, so its own Analytics Engine budget). When
+ * a chunk's delivery fails, the chunks not yet delivered are queued again as
+ * one packed message and the message is acked: retrying it would replay the
+ * chunks already delivered twice. Throws only when the message itself must be
+ * retried (any other message failing, or that re-send failing).
+ */
+export async function consumeSnippetEdgeStatsMessage(
+  env: SnippetEdgeStatsEnv,
+  requestId: string,
+  body: unknown,
+  deliver: (requestId: string, body: unknown) => Promise<void>,
+) {
+  if (!isSnippetEdgePackedReplayMessage(body)) {
+    await deliver(requestId, body)
+    return
+  }
+  const parts = body.snippetEdgeStatsPacked
+  for (let index = 0; index < parts.length; index++) {
+    let records: SnippetEdgeStatRecord[]
+    try {
+      records = await unpackSnippetEdgeChunk(parts[index]!)
+    }
+    catch (error) {
+      // Corrupt bytes fail every retry: drop this chunk only.
+      cloudlog({ requestId, message: 'snippet edge stats packed chunk dropped', chunk: index, error })
+      continue
+    }
+    try {
+      const chunk: SnippetEdgeReplayMessage = { snippetEdgeStats: records }
+      await deliver(`${requestId}:${index}`, chunk)
+    }
+    catch (error) {
+      const rest = parts.slice(index)
+      cloudlog({ requestId, message: 'snippet edge stats packed chunk failed, queued again', chunk: index, remaining: rest.length, error })
+      const request = packedSendRequest(rest)
+      await env.SNIPPET_EDGE_STATS_REPLAY!.send(request.body, { contentType: request.contentType, delaySeconds: REPLAY_RETRY_DELAY_SECONDS })
+      return
+    }
   }
 }

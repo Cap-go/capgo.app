@@ -13,7 +13,7 @@ import { BRES, createAllCatch, createHono, quickError, useCors } from '../../sup
 import { cloudlog } from '../../supabase/functions/_backend/plugin_runtime/utils/logging.ts'
 import { startPluginStateReadMetrics } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts'
 import { isPluginStateShared, parsePluginStateShareBps, pluginStateBucket } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
-import { handleSnippetEdgeStatsMessage, relaySnippetEdgeStatsMessage, SNIPPET_EDGE_STATS_CONSUME_PATH } from '../../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+import { consumeSnippetEdgeStatsMessage, handleSnippetEdgeStatsMessage, relaySnippetEdgeStatsMessage, SNIPPET_EDGE_STATS_CONSUME_PATH } from '../../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 import { getEnv } from '../../supabase/functions/_backend/plugin_runtime/utils/utils.ts'
 import { version } from '../../supabase/functions/_backend/plugin_runtime/utils/version.ts'
 
@@ -145,10 +145,10 @@ createAllCatch(app, functionName)
 async function queue(batch: MessageBatch<unknown>, env: SnippetEdgeStatsEnv, ctx: ExecutionContext) {
   for (const message of batch.messages) {
     try {
-      if (env.PLACED_SELF)
-        await relaySnippetEdgeStatsMessage(env, message.id, message.body)
-      else
-        await handleSnippetEdgeStatsMessage(env, message.id, message.body, request => app.fetch(request, env, ctx))
+      // A packed replay message is unpacked here: each chunk is relayed on its own.
+      await consumeSnippetEdgeStatsMessage(env, message.id, message.body, (id, body) => env.PLACED_SELF
+        ? relaySnippetEdgeStatsMessage(env, id, body)
+        : handleSnippetEdgeStatsMessage(env, id, body, request => app.fetch(request, env, ctx)))
       message.ack()
     }
     catch (error) {
