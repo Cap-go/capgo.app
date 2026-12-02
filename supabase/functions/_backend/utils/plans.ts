@@ -153,6 +153,22 @@ function isFutureTimestamp(value: string | null | undefined): boolean {
   return Number.isFinite(timestamp) && timestamp > Date.now()
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/**
+ * Trial fields for usage emails, so one template can word limits as trial limits.
+ * Days left count calendar days in UTC, like trial_left in get_orgs_v7.
+ * Strings, not booleans: Bento Liquid compares them as `== 'true'`.
+ */
+export function getTrialEmailDetails(stripeInfo: { status?: string | null, trial_at?: string | null } | null | undefined, nowMs = Date.now()) {
+  const trialAt = stripeInfo?.trial_at ? Date.parse(stripeInfo.trial_at) : Number.NaN
+  const inTrial = stripeInfo?.status !== 'succeeded' && Number.isFinite(trialAt) && trialAt > nowMs
+  if (!inTrial)
+    return { is_trial: 'false', trial_days_left: 0 }
+  const daysLeft = Math.floor(trialAt / DAY_MS) - Math.floor(nowMs / DAY_MS)
+  return { is_trial: 'true', trial_days_left: Math.max(daysLeft, 0) }
+}
+
 function isActivePlanStatus(status: string | null | undefined): boolean {
   return status === 'succeeded'
 }
@@ -453,6 +469,7 @@ async function userAbovePlan(c: Context, org: {
       best_name: bestPlan,
       plan_name: currentPlanName,
       plans_url: getConsolePlansUrl(c, orgId),
+      ...getTrialEmailDetails(org.stripe_info),
     },
     orgId,
     orgId,
@@ -478,7 +495,7 @@ function getConsolePlansUrl(c: Context, orgId: string) {
   return base ? `${base}/settings/organization/plans?oid=${encodeURIComponent(orgId)}` : null
 }
 
-async function userIsAtPlanUsage(c: Context, orgId: string, percentUsage: PlanUsage, drizzleClient: ReturnType<typeof getDrizzleClient>) {
+async function userIsAtPlanUsage(c: Context, org: Pick<OrgWithCustomerInfo, 'stripe_info'>, orgId: string, percentUsage: PlanUsage, drizzleClient: ReturnType<typeof getDrizzleClient>) {
   const alert = getPlanUsageAlert(percentUsage)
   if (!alert)
     return
@@ -490,6 +507,7 @@ async function userIsAtPlanUsage(c: Context, orgId: string, percentUsage: PlanUs
     usage: alert.percentUsage,
     threshold: alert.threshold,
     plans_url: getConsolePlansUrl(c, orgId),
+    ...getTrialEmailDetails(org.stripe_info),
   }, orgId, orgId, '0 0 1 * *', drizzleClient, 'admins_and_billing')
   if (sent) {
     await sendEventToTracking(c, {
@@ -601,10 +619,10 @@ export async function handleOrgNotificationsAndEvents(c: Context, org: any, orgI
     }
     // A paying build-only org gets both the onboarding nudge and its usage-threshold alerts.
     if (is_good_plan && checksPlanUsage)
-      await userIsAtPlanUsage(c, orgId, percentUsage, drizzleClient)
+      await userIsAtPlanUsage(c, org, orgId, percentUsage, drizzleClient)
   }
   else if (is_good_plan && checksPlanUsage) {
-    await userIsAtPlanUsage(c, orgId, percentUsage, drizzleClient)
+    await userIsAtPlanUsage(c, org, orgId, percentUsage, drizzleClient)
   }
 
   if (is_good_plan) {

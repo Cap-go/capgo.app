@@ -17,6 +17,7 @@ export type OrgBillingStatusKind
     | 'using_credits'
     | 'limit_reached'
     | 'limit_reached_credits'
+    | 'near_limit'
 
 export type OrgBillingStatusTone = 'warning' | 'success' | 'neutral' | 'trial'
 export type OrgBillingStatusCta = 'go_plans' | 'go_credits' | 'none'
@@ -28,11 +29,30 @@ export interface OrgBillingOrg {
   can_use_more?: boolean | null
 }
 
+/** Plan metrics with a limit: bandwidth is unlimited on every plan. */
+export type PlanUsageMetric = 'mau' | 'storage' | 'build_time'
+
+/** Per-metric percent of the plan used in the current billing cycle. */
+export interface OrgPlanUsagePercent {
+  mau_percent?: number | null
+  storage_percent?: number | null
+  build_time_percent?: number | null
+}
+
+/** Usage at or above this percent of a plan limit shows the near-limit warning. */
+export const NEAR_PLAN_LIMIT_PERCENT = 80
+
 export interface OrgBillingStatus {
   kind: OrgBillingStatusKind
   trialDaysLeft: number
   tone: OrgBillingStatusTone
   cta: OrgBillingStatusCta
+  /** True while the org is in its trial, so the UI can word limits as trial limits. */
+  inTrial: boolean
+  /** Most used plan metric, set for near_limit. */
+  usageMetric?: PlanUsageMetric
+  /** Rounded down percent of that metric used, set for near_limit. */
+  usagePercent?: number
 }
 
 const HIDDEN_STATUS: OrgBillingStatus = {
@@ -40,6 +60,35 @@ const HIDDEN_STATUS: OrgBillingStatus = {
   trialDaysLeft: 0,
   tone: 'neutral',
   cta: 'none',
+  inTrial: false,
+}
+
+/**
+ * How close the org is to its plan limits, from its most used metric:
+ * 'over' once a metric passed 100%, 'near' from NEAR_PLAN_LIMIT_PERCENT.
+ */
+export function findPlanLimitUsage(usage: OrgPlanUsagePercent | null | undefined): { level: 'near' | 'over', metric: PlanUsageMetric, percent: number } | null {
+  if (!usage)
+    return null
+  const candidates: Array<[PlanUsageMetric, number]> = [
+    ['build_time', Number(usage.build_time_percent ?? 0)],
+    ['mau', Number(usage.mau_percent ?? 0)],
+    ['storage', Number(usage.storage_percent ?? 0)],
+  ]
+  let highest: { metric: PlanUsageMetric, percent: number } | null = null
+  for (const [metric, percent] of candidates) {
+    if (!Number.isFinite(percent) || percent < NEAR_PLAN_LIMIT_PERCENT)
+      continue
+    if (!highest || percent > highest.percent)
+      highest = { metric, percent }
+  }
+  if (!highest)
+    return null
+  return {
+    level: highest.percent > 100 ? 'over' : 'near',
+    metric: highest.metric,
+    percent: Math.floor(highest.percent),
+  }
 }
 
 /**
@@ -54,6 +103,8 @@ export function resolveOrgBillingStatus(
     stripeEnabled: boolean
     lacksSecurityAccess: boolean
     organizationFailed: boolean
+    /** Current-cycle plan usage, when known: drives the near-limit warning. */
+    usage?: OrgPlanUsagePercent | null
   },
 ): OrgBillingStatus {
   if (!options.stripeEnabled || options.lacksSecurityAccess || !org)
@@ -61,6 +112,14 @@ export function resolveOrgBillingStatus(
 
   const trialDaysLeft = Math.max(org.trial_left ?? 0, 0)
   const paying = !!org.paying
+  const inTrial = !paying && trialDaysLeft > 0
+  const hasCredits = Number(org.credit_available ?? 0) > 0
+  // Credits pay for usage past the plan, so they need no limit warning.
+  const limitUsage = org.can_use_more !== false && !hasCredits ? findPlanLimitUsage(options.usage) : null
+  const nearLimit = limitUsage?.level === 'near' ? limitUsage : null
+  // Usage is already over the plan but the stats cron has not blocked the org
+  // yet: show the limit now rather than a countdown or "almost reached".
+  const overLimit = limitUsage?.level === 'over'
 
   if (isCreditsOnlyOrg(org)) {
     return {
@@ -68,26 +127,41 @@ export function resolveOrgBillingStatus(
       trialDaysLeft,
       tone: 'success',
       cta: 'go_credits',
+      inTrial,
     }
   }
 
   // A trial is limited to its plan like a subscription: once over it (without
   // credits, which keep can_use_more=true), show the limit, not the countdown.
-  if (!paying && trialDaysLeft > 0 && org.can_use_more === false) {
+  if (inTrial && (org.can_use_more === false || overLimit)) {
     return {
       kind: 'limit_reached',
       trialDaysLeft,
       tone: 'warning',
       cta: 'go_plans',
+      inTrial,
     }
   }
 
-  if (!paying && trialDaysLeft > 0) {
+  if (inTrial && nearLimit) {
+    return {
+      kind: 'near_limit',
+      trialDaysLeft,
+      tone: 'warning',
+      cta: 'go_plans',
+      inTrial,
+      usageMetric: nearLimit.metric,
+      usagePercent: nearLimit.percent,
+    }
+  }
+
+  if (inTrial) {
     return {
       kind: 'trial',
       trialDaysLeft,
       tone: 'trial',
       cta: 'go_plans',
+      inTrial,
     }
   }
 
@@ -97,18 +171,31 @@ export function resolveOrgBillingStatus(
       trialDaysLeft,
       tone: 'warning',
       cta: 'go_plans',
+      inTrial,
     }
   }
 
-  if (paying && !org.can_use_more) {
+  if (paying && (!org.can_use_more || overLimit)) {
     // Over-quota paid orgs with remaining credits still have can_use_more=true
     // in get_orgs_v7, so they correctly fall through to plan_active.
-    const hasCredits = Number(org.credit_available ?? 0) > 0
     return {
       kind: hasCredits ? 'limit_reached_credits' : 'limit_reached',
       trialDaysLeft,
       tone: 'warning',
       cta: hasCredits ? 'go_credits' : 'go_plans',
+      inTrial,
+    }
+  }
+
+  if (paying && nearLimit) {
+    return {
+      kind: 'near_limit',
+      trialDaysLeft,
+      tone: 'warning',
+      cta: 'go_plans',
+      inTrial,
+      usageMetric: nearLimit.metric,
+      usagePercent: nearLimit.percent,
     }
   }
 
@@ -118,6 +205,7 @@ export function resolveOrgBillingStatus(
       trialDaysLeft,
       tone: 'success',
       cta: 'none',
+      inTrial,
     }
   }
 
@@ -126,12 +214,15 @@ export function resolveOrgBillingStatus(
     trialDaysLeft,
     tone: 'warning',
     cta: 'go_plans',
+    inTrial,
   }
 }
 
 /** i18n key for the short billing status label shown in the console chrome. */
-export function orgBillingStatusLabelKey(kind: OrgBillingStatusKind): string {
+export function orgBillingStatusLabelKey(kind: OrgBillingStatusKind, inTrial = false): string {
   switch (kind) {
+    case 'near_limit':
+      return inTrial ? 'trial-limit-almost-reached' : 'plan-limit-almost-reached'
     case 'trial':
       return 'free-trial'
     case 'trial_over':
@@ -142,7 +233,7 @@ export function orgBillingStatusLabelKey(kind: OrgBillingStatusKind): string {
     case 'limit_reached_credits':
       return 'using-credits'
     case 'limit_reached':
-      return 'plan-limit-reached'
+      return inTrial ? 'trial-limit-reached' : 'plan-limit-reached'
     default:
       return ''
   }

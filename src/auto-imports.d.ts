@@ -269,6 +269,7 @@ declare global {
   const useOnboardingChannelAnimation: typeof import('./composables/useOnboardingChannelAnimation').useOnboardingChannelAnimation
   const useOnline: typeof import('@vueuse/core').useOnline
   const useOrgBillingCycleChart: typeof import('./composables/useOrgBillingCycleChart').useOrgBillingCycleChart
+  const useOrgPlanUsage: typeof import('./composables/useOrgPlanUsage').useOrgPlanUsage
   const useOrganizationStore: typeof import('./stores/organization').useOrganizationStore
   const usePageLeave: typeof import('@vueuse/core').usePageLeave
   const useParallax: typeof import('@vueuse/core').useParallax
@@ -672,6 +673,7 @@ declare module 'vue' {
     readonly useOnboardingChannelAnimation: UnwrapRef<typeof import('./composables/useOnboardingChannelAnimation')['useOnboardingChannelAnimation']>
     readonly useOnline: UnwrapRef<typeof import('@vueuse/core')['useOnline']>
     readonly useOrgBillingCycleChart: UnwrapRef<typeof import('./composables/useOrgBillingCycleChart')['useOrgBillingCycleChart']>
+    readonly useOrgPlanUsage: UnwrapRef<typeof import('./composables/useOrgPlanUsage')['useOrgPlanUsage']>
     readonly useOrganizationStore: UnwrapRef<typeof import('./stores/organization')['useOrganizationStore']>
     readonly usePageLeave: UnwrapRef<typeof import('@vueuse/core')['usePageLeave']>
     readonly useParallax: UnwrapRef<typeof import('@vueuse/core')['useParallax']>

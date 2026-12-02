@@ -52,6 +52,8 @@ For each automation listed below, add a segment filter:
 Tag does NOT contain: usage_limit_disabled
 ```
 
+The `user:usage_*_percent_of_plan` and `user:upgrade_to_*` events also carry `is_trial` (`'true'` or `'false'`, a string) and `trial_days_left`. Orgs in their free trial are limited to their plan like paying orgs, so the Billing workflow templates show trial wording when `event.details.is_trial == 'true'`.
+
 `user:native_build_concurrency_limit` is emitted when an org tries to start more concurrent native builds than their plan allows. Event data includes `active_builds`, `limit`, `plan_name`, and `upgrade_url`. Wire a Bento automation to this event when the upgrade email is ready.
 
 #### 2. Credit Usage Alerts

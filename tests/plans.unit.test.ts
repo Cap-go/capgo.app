@@ -354,6 +354,8 @@ describe('handleOrgNotificationsAndEvents onboarding reminder', () => {
         },
         threshold,
         plans_url: `https://console.capgo.app/settings/organization/plans?oid=${orgId}`,
+        is_trial: 'false',
+        trial_days_left: 0,
       },
       orgId,
       orgId,
@@ -419,6 +421,50 @@ describe('handleOrgNotificationsAndEvents onboarding reminder', () => {
     }, {} as any)
     expect(sendNotifToOrgMembersOnceMock).toHaveBeenCalledWith(expect.anything(), 'user:need_onboarding', 'onboarding', expect.anything(), orgId, orgId, expect.anything())
     expect(sendNotifToOrgMembersMock).toHaveBeenCalledWith(expect.anything(), 'user:usage_70_percent_of_plan', 'usage_limit', expect.anything(), orgId, orgId, '0 0 1 * *', expect.anything(), 'admins_and_billing')
+  })
+})
+
+describe('trial usage emails', () => {
+  it.concurrent('marks the usage alert of an org in trial with its days left', async () => {
+    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const orgId = 'org-usage-trial-alert'
+    const trialAt = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString()
+    await handleOrgNotificationsAndEvents(createContext(), {
+      customer_id: 'cus_trial',
+      name: 'Trial Co',
+      website: null,
+      stripe_info: { subscription_id: null, status: 'canceled', trial_at: trialAt },
+    } as any, orgId, true, {
+      total_percent: 91,
+      mau_percent: 0,
+      bandwidth_percent: 0,
+      storage_percent: 0,
+      build_time_percent: 91,
+    }, {} as any)
+    expect(sendNotifToOrgMembersMock).toHaveBeenCalledWith(
+      expect.anything(),
+      'user:usage_90_percent_of_plan',
+      'usage_limit',
+      expect.objectContaining({ metric: 'build_time', is_trial: 'true', trial_days_left: 5 }),
+      orgId,
+      orgId,
+      '0 0 1 * *',
+      expect.anything(),
+      'admins_and_billing',
+    )
+  })
+})
+
+describe('getTrialEmailDetails', () => {
+  it.concurrent.each([
+    ['a running trial', { status: 'canceled', trial_at: '2026-12-08T10:00:00Z' }, { is_trial: 'true', trial_days_left: 6 }],
+    ['the last trial day', { status: null, trial_at: '2026-12-02T23:00:00Z' }, { is_trial: 'true', trial_days_left: 0 }],
+    ['an ended trial', { status: 'canceled', trial_at: '2026-12-01T10:00:00Z' }, { is_trial: 'false', trial_days_left: 0 }],
+    ['a paid subscription inside its trial dates', { status: 'succeeded', trial_at: '2026-12-08T10:00:00Z' }, { is_trial: 'false', trial_days_left: 0 }],
+    ['no stripe info', null, { is_trial: 'false', trial_days_left: 0 }],
+  ])('for %s', async (_label, stripeInfo, expected) => {
+    const { getTrialEmailDetails } = await import('../supabase/functions/_backend/utils/plans.ts')
+    expect(getTrialEmailDetails(stripeInfo, Date.parse('2026-12-02T12:00:00Z'))).toEqual(expected)
   })
 })
 
@@ -716,7 +762,7 @@ describe('userAbovePlan overage billing cycle', () => {
     await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayDrizzle as any)
     expect(sendNotifToOrgMembersMock).toHaveBeenCalledWith(
       expect.anything(), 'user:upgrade_to_maker', 'usage_limit',
-      { best_plan: 'maker', best_name: 'Maker', plan_name: 'Solo', plans_url: `https://console.capgo.app/settings/organization/plans?oid=${orgId}` },
+      { best_plan: 'maker', best_name: 'Maker', plan_name: 'Solo', plans_url: `https://console.capgo.app/settings/organization/plans?oid=${orgId}`, is_trial: 'false', trial_days_left: 0 },
       orgId, orgId, '0 0 * * 1', expect.anything(), 'admins_and_billing',
     )
   })
