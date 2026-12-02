@@ -23,9 +23,9 @@ interface Env {
   QUEUE_DISPATCHER?: unknown
   // Queue Durable Objects (queue_do.ts). Rows switched on in
   // public.queue_do_targets run there instead of /triggers/queue_consumer/sync,
-  // but only where QUEUE_DO_ROUTING is "on": preprod reads the prod database,
-  // so its dispatcher also claims prod wakeups and must not run them on
-  // preprod code.
+  // but only where QUEUE_DO_ROUTING is "on" (prod, local): alpha uses the prod
+  // database, so its dispatcher also claims prod wakeups and must not run them
+  // on alpha code.
   QUEUE_CONSUMER?: DurableObjectNamespace
   QUEUE_DO_ROUTING?: string
 }

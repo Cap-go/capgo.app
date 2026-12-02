@@ -306,9 +306,7 @@
         "binding": "AI"
       },
       "vars": {
-        "ENV_NAME": "capgo_api-alpha",
-        // Lets the QueueDispatcher send queues listed in public.queue_do_targets to their Queue DO.
-        "QUEUE_DO_ROUTING": "on"
+        "ENV_NAME": "capgo_api-alpha"
       },
       "routes": [
         {

@@ -220,8 +220,8 @@ describe('queue Durable Object wrangler config', () => {
     }
   })
 
-  it('lets the dispatcher route to them everywhere except preprod, which claims prod wakeups', () => {
+  it('lets only prod and local route to them: alpha shares the prod database, so it claims prod wakeups', () => {
     const routing = Object.entries(config.env).filter(([, env]) => env.vars?.QUEUE_DO_ROUTING !== undefined)
-    expect(routing.map(([name, env]) => [name, env.vars?.QUEUE_DO_ROUTING]).sort()).toEqual([['alpha', 'on'], ['local', 'on'], ['prod', 'on']])
+    expect(routing.map(([name, env]) => [name, env.vars?.QUEUE_DO_ROUTING]).sort()).toEqual([['local', 'on'], ['prod', 'on']])
   })
 })
