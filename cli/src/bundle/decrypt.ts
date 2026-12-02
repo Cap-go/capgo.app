@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { intro, log, outro } from '@clack/prompts'
 import { parse } from '@std/semver'
 import { trackEvent } from '../analytics/track'
-import { decryptSource, formatDecryptedChecksumForError, verifyDecryptedBundleChecksum } from '../api/crypto'
+import { decryptChecksumV4, decryptSource, formatDecryptedChecksumForError, sha256Hex, sha256HexEquals, verifyDecryptedBundleChecksum } from '../api/crypto'
 import { checkAlerts } from '../api/update'
 import { getChecksum } from '../checksum'
 import { CliUserError } from '../shared/cli-user-error'
@@ -81,6 +81,20 @@ export async function decryptZipInternal(
 
     const zipFile = readFileSync(zipPath)
 
+    // V4 checksums sign the encrypted bytes too: check them before running any AES decryption.
+    const checksumV4 = options.checksum ? decryptChecksumV4(options.checksum, options.keyData ?? publicKey) : null
+    if (checksumV4) {
+      const encryptedSha256 = sha256Hex(zipFile)
+      if (!sha256HexEquals(encryptedSha256, checksumV4.ciphertextSha256Hex)) {
+        const message = `Encrypted zip checksum does not match ${encryptedSha256} !== ${checksumV4.ciphertextSha256Hex}`
+        if (!silent)
+          log.error(message)
+        throw new Error(message)
+      }
+      if (!silent)
+        log.info('Encrypted zip matches the signed V4 checksum')
+    }
+
     let decodedZip: Buffer
     try {
       decodedZip = decryptSource(zipFile, ivsessionKey, options.keyData ?? publicKey)
@@ -125,7 +139,9 @@ export async function decryptZipInternal(
           : updaterVersion
             ? 'updater may use legacy V2 checksum format'
             : 'updater version unknown'
-        log.info(`Verifying encrypted checksum (trying V2 and V3 RSA encodings; ${versionHint})`)
+        log.info(checksumV4
+          ? 'Verifying decrypted zip against the signed V4 checksum'
+          : `Verifying encrypted checksum (trying V2 and V3 RSA encodings; ${versionHint})`)
       }
 
       const { matches, decryptedPlaintexts } = verifyDecryptedBundleChecksum(
