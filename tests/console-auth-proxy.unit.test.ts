@@ -75,6 +75,13 @@ describe('console auth relay', () => {
     expect(consoleAuthPath('/private/console/auth/admin/users')).toBeNull()
   })
 
+  it('relays the passkey and settings endpoints, never the passkey admin ones', () => {
+    for (const path of ['settings', 'passkeys', 'passkeys/authentication/options', 'passkeys/authentication/verify', 'passkeys/registration/options', 'passkeys/registration/verify', 'passkeys/0b0c6a5e-6f5c-4a4e-9d43-2a1f0c3b9e11'])
+      expect(consoleAuthPath(`/private/console/auth/${path}`), path).toBe(path)
+    for (const path of ['admin/users/u/passkeys', 'admin/users/u/passkeys/p', 'passkeys/authentication/other', 'passkeys/a/b/c'])
+      expect(consoleAuthPath(`/private/console/auth/${path}`), path).toBeNull()
+  })
+
   it('blocks self-hosted GoTrue routes when the GOTRUE binding is missing', async () => {
     for (const path of ['health', '.well-known/jwks.json', 'sso/saml/metadata', 'sso/saml/acs']) {
       const response = await app.request(`https://api.example.com/private/console/auth/${path}`, { method: 'POST' })
@@ -153,6 +160,13 @@ describe('console auth relay client address forwarding', () => {
     const unparsable = await app.request('https://api.example.com/private/console/auth/otp', { method: 'POST', headers: { 'cf-connecting-ip': '203.0.113.9' }, body: 'not json' })
     expect(unparsable.status).toBe(400)
     expect(authCalls()).toHaveLength(0)
+  })
+
+  it('verifies Turnstile before relaying a passkey sign-in challenge', async () => {
+    const { response, headers } = await relay('passkeys/authentication/options', { 'cf-connecting-ip': '203.0.113.9' })
+    expect(response.status).toBe(200)
+    expect(turnstileCalls()).toHaveLength(1)
+    expect(headers?.get('apikey')).toBe('sb_secret_test')
   })
 
   it('leaves the CAPTCHA to GoTrue when a user session is the caller', async () => {
@@ -263,8 +277,10 @@ describe('console auth relay to our GoTrue (GOTRUE binding)', () => {
 describe('captcha-gated routes', () => {
   it('matches the GoTrue routes behind verifyCaptcha', () => {
     const search = (query: string) => new URLSearchParams(query)
-    for (const path of ['signup', 'recover', 'resend', 'otp', 'sso'])
+    for (const path of ['signup', 'recover', 'resend', 'otp', 'sso', 'passkeys/authentication/options'])
       expect(requiresCaptcha(path, 'POST', search('')), path).toBe(true)
+    for (const path of ['passkeys/authentication/verify', 'passkeys/registration/options', 'passkeys/registration/verify'])
+      expect(requiresCaptcha(path, 'POST', search('')), path).toBe(false)
     expect(requiresCaptcha('token', 'POST', search('grant_type=password'))).toBe(true)
     expect(requiresCaptcha('token', 'POST', search('grant_type=web3'))).toBe(true)
     expect(requiresCaptcha('token', 'POST', search(''))).toBe(true)

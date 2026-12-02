@@ -92,6 +92,9 @@ Needs Docker and a running local Supabase (`bun run supabase:start`).
    # Optional, for admin calls with the service key: a local P-256 JWK with "kid" and key_ops ["sign","verify"].
    GOTRUE_JWT_KEYS=[{"kty":"EC","crv":"P-256","x":"...","y":"...","d":"...","kid":"local","alg":"ES256","key_ops":["sign","verify"]}]
    SUPABASE_SERVICE_ROLE_KEY=sb_secret_local-only
+   # Passkeys from the local console (production uses RP ID capgo.app).
+   GOTRUE_WEBAUTHN_RP_ID=localhost
+   GOTRUE_WEBAUTHN_RP_ORIGINS=http://localhost:5173
    ```
 3. `cd cloudflare_workers/gotrue && bunx wrangler dev --port 8790`
 4. `cd cloudflare_workers/api && bunx wrangler dev --env=local_gotrue --local --port 8787`

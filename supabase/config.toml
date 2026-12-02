@@ -282,6 +282,16 @@ max_frequency = "5s"
 # enroll_enabled = true
 # verify_enabled = true
 
+# Passkey sign-in (/auth/v1/passkeys/*) for the local console. Production sets the
+# same on our GoTrue (cloudflare_workers/gotrue/wrangler.jsonc) with RP ID capgo.app.
+[auth.passkey]
+enabled = true
+
+[auth.webauthn]
+rp_display_name = "Capgo"
+rp_id = "localhost"
+rp_origins = ["http://localhost:5173"]
+
 # Use an external OAuth provider. The full list of providers are: `apple`, `azure`, `bitbucket`,
 # `discord`, `facebook`, `github`, `gitlab`, `google`, `keycloak`, `linkedin_oidc`, `notion`, `twitch`,
 # `twitter`, `slack`, `spotify`, `workos`, `zoom`.

@@ -58,6 +58,12 @@
     "GOTRUE_MAILER_NOTIFICATIONS_MFA_FACTOR_ENROLLED_ENABLED": "true",
     "GOTRUE_MAILER_NOTIFICATIONS_MFA_FACTOR_UNENROLLED_ENABLED": "true",
     "GOTRUE_SAML_ENABLED": "true",
+    // Passkey sign-in (/passkeys/*). Passkeys are bound to the RP ID for good:
+    // changing it later makes every registered passkey unusable.
+    "GOTRUE_PASSKEY_ENABLED": "true",
+    "GOTRUE_WEBAUTHN_RP_ID": "capgo.app",
+    "GOTRUE_WEBAUTHN_RP_DISPLAY_NAME": "Capgo",
+    "GOTRUE_WEBAUTHN_RP_ORIGINS": "https://console.capgo.app",
     "GOTRUE_HOOK_SEND_EMAIL_ENABLED": "true",
     "GOTRUE_HOOK_SEND_EMAIL_URI": "pg-functions://postgres/public/hook_send_email",
     "GOTRUE_HOOK_BEFORE_USER_CREATED_ENABLED": "true",
