@@ -228,12 +228,7 @@ type ReplicationStatus = 'ok' | 'lagging' | 'unknown'
 interface ChannelLookupResult { id: number, name: string, allow_device_self_set: boolean, public: boolean, owner_org: string }
 // Bandwidth is unlimited on every plan: it is never a plan action.
 export type PlanAction = 'mau' | 'storage'
-type ReadReplicaHyperdriveBinding
-  = | 'HYPERDRIVE_CAPGO_READ_NA'
-    | 'HYPERDRIVE_CAPGO_READ_EU'
-    | 'HYPERDRIVE_CAPGO_READ_OC'
-    | 'HYPERDRIVE_CAPGO_READ_SA'
-    | 'HYPERDRIVE_CAPGO_READ_HK'
+type ReadReplicaHyperdriveBinding = 'HYPERDRIVE_CAPGO_READ_EU'
 
 interface ReplicationLagStatus {
   status: ReplicationStatus
@@ -258,12 +253,10 @@ function getReplicationLagInflight(c: Context) {
   return inflight
 }
 
+// Only the EU replica is left: every other region reads it (their own
+// replicas were retired once the KV plugin state served them).
 const READ_REPLICA_ROUTES: { region: string, binding: ReadReplicaHyperdriveBinding }[] = [
-  { region: 'NA', binding: 'HYPERDRIVE_CAPGO_READ_NA' },
   { region: 'EU', binding: 'HYPERDRIVE_CAPGO_READ_EU' },
-  { region: 'OC', binding: 'HYPERDRIVE_CAPGO_READ_OC' },
-  { region: 'SA', binding: 'HYPERDRIVE_CAPGO_READ_SA' },
-  { region: 'HK', binding: 'HYPERDRIVE_CAPGO_READ_HK' },
 ]
 
 const PLAN_EXCEEDED_COLUMNS: Record<PlanAction, string> = {
@@ -518,8 +511,8 @@ function setDatabaseSource(c: Context, source: string): void {
 }
 
 function getReadOnlyDatabaseURL(c: Context, dbRegion: string | undefined): string | null {
-  // A region without a replica of its own (AF, AS_INDIA, AS_JAPAN, ME are
-  // retired) reads the EU one rather than the primary.
+  // A region without a replica of its own (every region but EU) reads the
+  // EU one rather than the primary.
   const selectedRoute = READ_REPLICA_ROUTES.find(route => route.region === dbRegion && c.env[route.binding])
     ?? (dbRegion ? READ_REPLICA_ROUTES.find(route => route.region === 'EU' && c.env[route.binding]) : undefined)
   if (!selectedRoute)

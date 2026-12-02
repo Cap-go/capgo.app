@@ -41,7 +41,6 @@ function harness(value: () => unknown) {
     ENV_NAME: 'capgo_plugin-eu-prod', PLUGIN_STATE_KV: 'off',
     PLUGIN_STATE_POINTERS: { get },
     HYPERDRIVE_CAPGO_READ_EU: { connectionString: 'postgres://eu' },
-    HYPERDRIVE_CAPGO_READ_NA: { connectionString: 'postgres://na' },
     HYPERDRIVE_CAPGO_DIRECT_EU: { connectionString: 'postgres://forbidden-primary' },
   }
   return { app, env, get, dataAccess }
@@ -369,12 +368,17 @@ describe('serving policy', () => {
     expect(dataAccess).not.toHaveBeenCalled()
   })
 
-  it('routes a request on a disabled Worker region to an allowed DB binding and cache partition', async () => {
+  it('routes a request on a disabled Worker region to the EU replica and its own cache partition', async () => {
     const { app, env } = harness(() => document(['NA']))
-    Object.defineProperty(env, 'HYPERDRIVE_CAPGO_READ_EU', { get: () => { throw new Error('Forbidden replica selected') } })
     Object.defineProperty(env, 'HYPERDRIVE_CAPGO_DIRECT_EU', { get: () => { throw new Error('Forbidden primary selected') } })
     const response = await app.fetch(request('/', 'EWR'), env)
-    expect(await response.json()).toEqual({ url: 'postgres://na', key: 'https://plugin.eu.capgo.app/cached?serving_regions=NA' })
+    expect(await response.json()).toEqual({ url: 'postgres://eu', key: 'https://plugin.eu.capgo.app/cached?serving_regions=NA' })
+  })
+
+  it('ignores a regional replica binding left over from an older deploy', async () => {
+    const { app, env } = harness(() => document(['NA']))
+    const stale = { ...env, HYPERDRIVE_CAPGO_READ_NA: { connectionString: 'postgres://retired-na' } }
+    expect(await (await app.fetch(request('/', 'EWR'), stale)).json()).toMatchObject({ url: 'postgres://eu' })
   })
 
   it('fails closed before data for an invalid policy document', async () => {
@@ -383,19 +387,18 @@ describe('serving policy', () => {
     expect(dataAccess).not.toHaveBeenCalled()
   })
 
-  it('does not escape to EU during lag and chooses another allowed replica', async () => {
-    setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_NA', { status: 'lagging', max_lag_seconds: 2400 })
-    const { app, env } = harness(() => document(['NA', 'HK']))
-    const withHk = { ...env, HYPERDRIVE_CAPGO_READ_HK: { connectionString: 'postgres://hk' } }
-    const result = await (await app.fetch(request('/', 'EWR'), withHk)).json()
-    assert(result && typeof result === 'object' && 'url' in result)
-    expect(result.url).toBe('postgres://hk')
-    expect((await app.fetch(request('/', 'EWR'), env)).status).toBe(503)
+  it.each([[['NA', 'HK'], 'EWR'], [['EU'], 'CDG'], [['AF', 'ME'], 'JNB']])('fails closed while the EU replica lags for %j, never reading the primary', async (regions, colo) => {
+    const { app, env } = harness(() => document(regions))
+    Object.defineProperty(env, 'HYPERDRIVE_CAPGO_DIRECT_EU', { get: () => { throw new Error('Forbidden primary selected') } })
+    expect(await (await app.fetch(request('/', colo), env)).json()).toMatchObject({ url: 'postgres://eu' })
+    setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_EU', { status: 'lagging', max_lag_seconds: 2400 })
+    expect((await app.fetch(request('/', colo), env)).status).toBe(503)
   })
 
-  it('never falls back to EU/primary when the only allowed replica binding is absent', async () => {
+  it('never falls back to the primary when the EU replica binding is absent', async () => {
     const { app, env } = harness(() => document(['HK']))
-    expect((await app.fetch(request('/', 'HKG'), env)).status).toBe(503)
+    const { HYPERDRIVE_CAPGO_READ_EU: _eu, ...withoutEU } = env
+    expect((await app.fetch(request('/', 'HKG'), withoutEU)).status).toBe(503)
   })
 
   it('reads an allowed region without a replica of its own through the EU replica, never the primary', async () => {
@@ -404,19 +407,6 @@ describe('serving policy', () => {
     const result = await (await app.fetch(request('/', 'JNB'), env)).json()
     assert(result && typeof result === 'object' && 'url' in result)
     expect(result.url).toBe('postgres://eu')
-  })
-
-  it('reads EU for a retired region only when the policy allows one, and fails closed when it lags', async () => {
-    // NA keeps its own replica; EU is allowed through AF while NA lags.
-    const { app, env } = harness(() => document(['NA', 'AF']))
-    expect(await (await app.fetch(request('/', 'EWR'), env)).json()).toMatchObject({ url: 'postgres://na' })
-    setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_NA', { status: 'lagging', max_lag_seconds: 2400 })
-    expect(await (await app.fetch(request('/', 'EWR'), env)).json()).toMatchObject({ url: 'postgres://eu' })
-    resetReplicationLagMemory()
-
-    setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_EU', { status: 'lagging', max_lag_seconds: 2400 })
-    const retiredOnly = harness(() => document(['AF', 'ME']))
-    expect((await retiredOnly.app.fetch(request('/', 'JNB'), retiredOnly.env)).status).toBe(503)
   })
 
   it('labels a retired region read with the EU replica it came from', async () => {
@@ -435,15 +425,15 @@ describe('serving policy', () => {
     const app = new Hono()
     app.get('/', async (c) => {
       await enforceServingPolicy(c, appId)
-      expect(getDatabaseURL(c, true)).toBe('postgres://na')
-      setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_NA', { status: 'lagging', max_lag_seconds: 2400 })
+      expect(getDatabaseURL(c, true)).toBe('postgres://eu')
+      setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_EU', { status: 'lagging', max_lag_seconds: 2400 })
       const source = getReadReplicaBinding(c)
       expect(() => getDatabaseURL(c, true)).toThrow()
       return c.json({ source })
     })
     const response = await app.fetch(request('/', 'EWR'), env)
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ source: 'HYPERDRIVE_CAPGO_READ_NA' })
+    expect(await response.json()).toEqual({ source: 'HYPERDRIVE_CAPGO_READ_EU' })
   })
 
   it('fences a delayed policy CAS after a newer publisher wins', async () => {

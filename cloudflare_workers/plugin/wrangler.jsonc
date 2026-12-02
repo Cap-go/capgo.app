@@ -172,24 +172,8 @@
       },
       "hyperdrive": [
         {
-          "binding": "HYPERDRIVE_CAPGO_READ_NA",
-          "id": "a09d6932219c4a6a918fe6fdad5565ae"
-        },
-        {
           "binding": "HYPERDRIVE_CAPGO_READ_EU",
           "id": "d5aae8be75f446868352110502fa9a1e"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_SA",
-          "id": "f874494b5d7b45ff82fd79778a6b2c7f"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_OC",
-          "id": "01688f6b86784166abdfa4105f58933f"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_HK",
-          "id": "f9b9990c5ee34327947299bd5e70d273"
         }
       ]
     },
@@ -251,24 +235,8 @@
       "kv_namespaces": [{ "binding": "CHANNEL_SELF_STORE", "id": "2860ca0f6b1e416fb8651792895cbffa" }, { "binding": "PLUGIN_NOTIFICATION_QUEUE", "id": "655e307469ba496f9131556709b5a765" }, { "binding": "PLUGIN_STATE", "id": "302b855c0d474d2fb19878583f195e42" }],
       "hyperdrive": [
         {
-          "binding": "HYPERDRIVE_CAPGO_READ_NA",
-          "id": "a09d6932219c4a6a918fe6fdad5565ae"
-        },
-        {
           "binding": "HYPERDRIVE_CAPGO_READ_EU",
           "id": "d5aae8be75f446868352110502fa9a1e"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_SA",
-          "id": "f874494b5d7b45ff82fd79778a6b2c7f"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_OC",
-          "id": "01688f6b86784166abdfa4105f58933f"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_HK",
-          "id": "f9b9990c5ee34327947299bd5e70d273"
         }
       ],
       "r2_buckets": [
@@ -336,24 +304,8 @@
       "kv_namespaces": [{ "binding": "CHANNEL_SELF_STORE", "id": "2860ca0f6b1e416fb8651792895cbffa" }, { "binding": "PLUGIN_NOTIFICATION_QUEUE", "id": "655e307469ba496f9131556709b5a765" }, { "binding": "PLUGIN_STATE", "id": "302b855c0d474d2fb19878583f195e42" }],
       "hyperdrive": [
         {
-          "binding": "HYPERDRIVE_CAPGO_READ_NA",
-          "id": "a09d6932219c4a6a918fe6fdad5565ae"
-        },
-        {
           "binding": "HYPERDRIVE_CAPGO_READ_EU",
           "id": "d5aae8be75f446868352110502fa9a1e"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_SA",
-          "id": "f874494b5d7b45ff82fd79778a6b2c7f"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_OC",
-          "id": "01688f6b86784166abdfa4105f58933f"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_HK",
-          "id": "f9b9990c5ee34327947299bd5e70d273"
         }
       ],
       "r2_buckets": [
@@ -421,24 +373,8 @@
       "kv_namespaces": [{ "binding": "CHANNEL_SELF_STORE", "id": "2860ca0f6b1e416fb8651792895cbffa" }, { "binding": "PLUGIN_NOTIFICATION_QUEUE", "id": "655e307469ba496f9131556709b5a765" }, { "binding": "PLUGIN_STATE", "id": "302b855c0d474d2fb19878583f195e42" }],
       "hyperdrive": [
         {
-          "binding": "HYPERDRIVE_CAPGO_READ_NA",
-          "id": "a09d6932219c4a6a918fe6fdad5565ae"
-        },
-        {
           "binding": "HYPERDRIVE_CAPGO_READ_EU",
           "id": "d5aae8be75f446868352110502fa9a1e"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_SA",
-          "id": "f874494b5d7b45ff82fd79778a6b2c7f"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_OC",
-          "id": "01688f6b86784166abdfa4105f58933f"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_HK",
-          "id": "f9b9990c5ee34327947299bd5e70d273"
         }
       ],
       "r2_buckets": [
@@ -506,24 +442,8 @@
       "kv_namespaces": [{ "binding": "CHANNEL_SELF_STORE", "id": "2860ca0f6b1e416fb8651792895cbffa" }, { "binding": "PLUGIN_NOTIFICATION_QUEUE", "id": "655e307469ba496f9131556709b5a765" }, { "binding": "PLUGIN_STATE", "id": "302b855c0d474d2fb19878583f195e42" }],
       "hyperdrive": [
         {
-          "binding": "HYPERDRIVE_CAPGO_READ_NA",
-          "id": "a09d6932219c4a6a918fe6fdad5565ae"
-        },
-        {
           "binding": "HYPERDRIVE_CAPGO_READ_EU",
           "id": "d5aae8be75f446868352110502fa9a1e"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_SA",
-          "id": "f874494b5d7b45ff82fd79778a6b2c7f"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_OC",
-          "id": "01688f6b86784166abdfa4105f58933f"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_HK",
-          "id": "f9b9990c5ee34327947299bd5e70d273"
         }
       ],
       "r2_buckets": [
@@ -591,24 +511,8 @@
       "kv_namespaces": [{ "binding": "CHANNEL_SELF_STORE", "id": "2860ca0f6b1e416fb8651792895cbffa" }, { "binding": "PLUGIN_NOTIFICATION_QUEUE", "id": "655e307469ba496f9131556709b5a765" }, { "binding": "PLUGIN_STATE", "id": "302b855c0d474d2fb19878583f195e42" }],
       "hyperdrive": [
         {
-          "binding": "HYPERDRIVE_CAPGO_READ_NA",
-          "id": "a09d6932219c4a6a918fe6fdad5565ae"
-        },
-        {
           "binding": "HYPERDRIVE_CAPGO_READ_EU",
           "id": "d5aae8be75f446868352110502fa9a1e"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_SA",
-          "id": "f874494b5d7b45ff82fd79778a6b2c7f"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_OC",
-          "id": "01688f6b86784166abdfa4105f58933f"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_HK",
-          "id": "f9b9990c5ee34327947299bd5e70d273"
         }
       ],
       "r2_buckets": [
@@ -676,24 +580,8 @@
       "kv_namespaces": [{ "binding": "CHANNEL_SELF_STORE", "id": "2860ca0f6b1e416fb8651792895cbffa" }, { "binding": "PLUGIN_NOTIFICATION_QUEUE", "id": "655e307469ba496f9131556709b5a765" }, { "binding": "PLUGIN_STATE", "id": "302b855c0d474d2fb19878583f195e42" }],
       "hyperdrive": [
         {
-          "binding": "HYPERDRIVE_CAPGO_READ_NA",
-          "id": "a09d6932219c4a6a918fe6fdad5565ae"
-        },
-        {
           "binding": "HYPERDRIVE_CAPGO_READ_EU",
           "id": "d5aae8be75f446868352110502fa9a1e"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_SA",
-          "id": "f874494b5d7b45ff82fd79778a6b2c7f"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_OC",
-          "id": "01688f6b86784166abdfa4105f58933f"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_HK",
-          "id": "f9b9990c5ee34327947299bd5e70d273"
         }
       ],
       "r2_buckets": [
@@ -761,24 +649,8 @@
       "kv_namespaces": [{ "binding": "CHANNEL_SELF_STORE", "id": "2860ca0f6b1e416fb8651792895cbffa" }, { "binding": "PLUGIN_NOTIFICATION_QUEUE", "id": "655e307469ba496f9131556709b5a765" }, { "binding": "PLUGIN_STATE", "id": "302b855c0d474d2fb19878583f195e42" }],
       "hyperdrive": [
         {
-          "binding": "HYPERDRIVE_CAPGO_READ_NA",
-          "id": "a09d6932219c4a6a918fe6fdad5565ae"
-        },
-        {
           "binding": "HYPERDRIVE_CAPGO_READ_EU",
           "id": "d5aae8be75f446868352110502fa9a1e"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_SA",
-          "id": "f874494b5d7b45ff82fd79778a6b2c7f"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_OC",
-          "id": "01688f6b86784166abdfa4105f58933f"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_HK",
-          "id": "f9b9990c5ee34327947299bd5e70d273"
         }
       ],
       "r2_buckets": [
@@ -846,20 +718,8 @@
       "kv_namespaces": [{ "binding": "CHANNEL_SELF_STORE", "id": "2860ca0f6b1e416fb8651792895cbffa" }, { "binding": "PLUGIN_NOTIFICATION_QUEUE", "id": "655e307469ba496f9131556709b5a765" }, { "binding": "PLUGIN_STATE", "id": "302b855c0d474d2fb19878583f195e42" }],
       "hyperdrive": [
         {
-          "binding": "HYPERDRIVE_CAPGO_READ_NA",
-          "id": "a09d6932219c4a6a918fe6fdad5565ae"
-        },
-        {
           "binding": "HYPERDRIVE_CAPGO_READ_EU",
           "id": "d5aae8be75f446868352110502fa9a1e"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_SA",
-          "id": "f874494b5d7b45ff82fd79778a6b2c7f"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_OC",
-          "id": "01688f6b86784166abdfa4105f58933f"
         }
       ],
       "r2_buckets": [
@@ -919,23 +779,7 @@
       // Dev-only exception: read bindings use the separate capgo-dev primary via caching Hyperdrive.
       "hyperdrive": [
         {
-          "binding": "HYPERDRIVE_CAPGO_READ_NA",
-          "id": "2fc2676ee13f42c388b250d01d416433"
-        },
-        {
           "binding": "HYPERDRIVE_CAPGO_READ_EU",
-          "id": "2fc2676ee13f42c388b250d01d416433"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_SA",
-          "id": "2fc2676ee13f42c388b250d01d416433"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_OC",
-          "id": "2fc2676ee13f42c388b250d01d416433"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_HK",
           "id": "2fc2676ee13f42c388b250d01d416433"
         }
       ],
@@ -1002,24 +846,8 @@
       ],
       "hyperdrive": [
         {
-          "binding": "HYPERDRIVE_CAPGO_READ_NA",
-          "id": "a09d6932219c4a6a918fe6fdad5565ae"
-        },
-        {
           "binding": "HYPERDRIVE_CAPGO_READ_EU",
           "id": "d5aae8be75f446868352110502fa9a1e"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_SA",
-          "id": "f874494b5d7b45ff82fd79778a6b2c7f"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_OC",
-          "id": "01688f6b86784166abdfa4105f58933f"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_HK",
-          "id": "f9b9990c5ee34327947299bd5e70d273"
         }
       ],
       "placement": {
