@@ -695,25 +695,7 @@ export async function handleSnippetEdgeStatsMessage(env: SnippetEdgeStatsEnv, re
     return
   }
   if (isSnippetEdgeReplayMessage(body)) {
-    const attempt = (body.attempt ?? 0) + 1
-    const result = await replaySnippetEdgeRecords(body.snippetEdgeStats, fetchHandler)
-    const retry = result.failed.length > 0 && attempt < MAX_REPLAY_ATTEMPTS
-    // Only the failed records go back: a retry of the message would replay the others twice.
-    if (retry) {
-      const next: SnippetEdgeReplayMessage = { snippetEdgeStats: result.failed, attempt }
-      await env.SNIPPET_EDGE_STATS_REPLAY!.send(next, { delaySeconds: REPLAY_RETRY_DELAY_SECONDS })
-    }
-    if (result.failed.length > 0 || result.rejected > 0) {
-      cloudlog({
-        requestId,
-        message: 'snippet edge stats replay failures',
-        replayed: result.replayed,
-        failed: result.failed.length,
-        rejected: result.rejected,
-        attempt,
-        dropped: retry ? 0 : result.failed.length,
-      })
-    }
+    await handleReplayMessage(env, requestId, body, fetchHandler)
     return
   }
   if (isSnippetEdgeFileResumeMessage(body)) {
@@ -724,15 +706,40 @@ export async function handleSnippetEdgeStatsMessage(env: SnippetEdgeStatsEnv, re
   const key = getR2NotificationObjectKey(body)
   if (key) {
     const result = await enqueueSnippetEdgeStatsFile(env, key)
-    const message = result.skipped
-      ? 'snippet edge stats ignored internal object'
-      : result.poison
-        ? 'snippet edge stats poison file dropped'
-        : result.missing
-          ? 'snippet edge stats file already replayed or expired'
-          : 'snippet edge stats file queued'
-    cloudlog({ requestId, message, key, ...result })
+    cloudlog({ requestId, message: notificationLogMessage(result), key, ...result })
   }
+}
+
+async function handleReplayMessage(env: SnippetEdgeStatsEnv, requestId: string, body: SnippetEdgeReplayMessage, fetchHandler: FetchHandler) {
+  const attempt = (body.attempt ?? 0) + 1
+  const result = await replaySnippetEdgeRecords(body.snippetEdgeStats, fetchHandler)
+  const retry = result.failed.length > 0 && attempt < MAX_REPLAY_ATTEMPTS
+  // Only the failed records go back: a retry of the message would replay the others twice.
+  if (retry) {
+    const next: SnippetEdgeReplayMessage = { snippetEdgeStats: result.failed, attempt }
+    await env.SNIPPET_EDGE_STATS_REPLAY!.send(next, { delaySeconds: REPLAY_RETRY_DELAY_SECONDS })
+  }
+  if (result.failed.length > 0 || result.rejected > 0) {
+    cloudlog({
+      requestId,
+      message: 'snippet edge stats replay failures',
+      replayed: result.replayed,
+      failed: result.failed.length,
+      rejected: result.rejected,
+      attempt,
+      dropped: retry ? 0 : result.failed.length,
+    })
+  }
+}
+
+function notificationLogMessage(result: SnippetEdgeEnqueueResult) {
+  if (result.skipped)
+    return 'snippet edge stats ignored internal object'
+  if (result.poison)
+    return 'snippet edge stats poison file dropped'
+  if (result.missing)
+    return 'snippet edge stats file already replayed or expired'
+  return 'snippet edge stats file queued'
 }
 
 /**
