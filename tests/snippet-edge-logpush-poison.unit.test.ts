@@ -10,6 +10,7 @@ import {
   reopenLogpushByteStream,
   SNIPPET_EDGE_DEAD_PREFIX,
   SNIPPET_EDGE_PROGRESS_PREFIX,
+  unpackSnippetEdgeChunk,
 } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 
 vi.mock('../supabase/functions/_backend/plugin_runtime/utils/logging.ts', () => ({
@@ -163,7 +164,8 @@ describe('snippet edge logpush poison handling', () => {
       },
     }
     await expect(handleSnippetEdgeStatsMessage(env as any, 'rq-3', { action: 'PutObject', object: { key: logKey } }, vi.fn())).resolves.toBeUndefined()
-    expect(sent.flatMap(message => (message as any).snippetEdgeStats ?? [])).toHaveLength(1)
+    expect(sent).toHaveLength(1)
+    expect(await unpackSnippetEdgeChunk((sent[0] as any).snippetEdgeStatsPacked[0])).toHaveLength(1)
     expect(bucket.objects.has(logKey)).toBe(false)
   })
 })
