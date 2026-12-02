@@ -6,6 +6,10 @@
 -- their usage. Trial orgs could use unlimited native build minutes, MAU and
 -- storage. The cron now computes trial usage against the trial plan, and these
 -- gates apply the exceeded flags to trials too.
+--
+-- is_paying_and_good_plan_org_action also moves from the trial_at timestamp to
+-- the calendar date used by every other gate and by the console, so a trial
+-- stops counting as running at the start of its expiry day in all of them.
 
 CREATE OR REPLACE FUNCTION public.is_paying_and_good_plan_org_action(orgid uuid, actions public.action_type[], appid character varying)
 RETURNS boolean
@@ -45,7 +49,10 @@ BEGIN
 
   -- Bandwidth is unlimited: the 'bandwidth' action never blocks.
   -- A running trial and a succeeded subscription are both limited to the plan.
-  SELECT ((si.trial_at > now()) OR si.status = 'succeeded') AND NOT (
+  -- Trial running by calendar date, like is_paying_and_good_plan_org, the
+  -- backend/plugin gates and get_orgs_v7 trial_left: it ends at the start of
+  -- its expiry day (UTC), not at the trial_at timestamp.
+  SELECT ((si.trial_at::date - now()::date > 0) OR si.status = 'succeeded') AND NOT (
       (si.mau_exceeded AND 'mau' = ANY(actions))
       OR (si.storage_exceeded AND 'storage' = ANY(actions))
       OR (si.build_time_exceeded AND 'build_time' = ANY(actions))

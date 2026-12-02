@@ -157,16 +157,16 @@ const DAY_MS = 24 * 60 * 60 * 1000
 
 /**
  * Trial fields for usage emails, so one template can word limits as trial limits.
- * Days left count calendar days in UTC, like trial_left in get_orgs_v7.
+ * A trial runs while its trial_at calendar day (UTC) is after today, like
+ * trial_left in get_orgs_v7 and the plan gates.
  * Strings, not booleans: Bento Liquid compares them as `== 'true'`.
  */
 export function getTrialEmailDetails(stripeInfo: { status?: string | null, trial_at?: string | null } | null | undefined, nowMs = Date.now()) {
   const trialAt = stripeInfo?.trial_at ? Date.parse(stripeInfo.trial_at) : Number.NaN
-  const inTrial = stripeInfo?.status !== 'succeeded' && Number.isFinite(trialAt) && trialAt > nowMs
-  if (!inTrial)
+  const daysLeft = Number.isFinite(trialAt) ? Math.floor(trialAt / DAY_MS) - Math.floor(nowMs / DAY_MS) : 0
+  if (stripeInfo?.status === 'succeeded' || daysLeft <= 0)
     return { is_trial: 'false', trial_days_left: 0 }
-  const daysLeft = Math.floor(trialAt / DAY_MS) - Math.floor(nowMs / DAY_MS)
-  return { is_trial: 'true', trial_days_left: Math.max(daysLeft, 0) }
+  return { is_trial: 'true', trial_days_left: daysLeft }
 }
 
 function isActivePlanStatus(status: string | null | undefined): boolean {

@@ -458,7 +458,8 @@ describe('trial usage emails', () => {
 describe('getTrialEmailDetails', () => {
   it.concurrent.each([
     ['a running trial', { status: 'canceled', trial_at: '2026-12-08T10:00:00Z' }, { is_trial: 'true', trial_days_left: 6 }],
-    ['the last trial day', { status: null, trial_at: '2026-12-02T23:00:00Z' }, { is_trial: 'true', trial_days_left: 0 }],
+    ['the last day before expiry', { status: null, trial_at: '2026-12-03T01:00:00Z' }, { is_trial: 'true', trial_days_left: 1 }],
+    ['the expiry day, before the trial_at time', { status: null, trial_at: '2026-12-02T23:00:00Z' }, { is_trial: 'false', trial_days_left: 0 }],
     ['an ended trial', { status: 'canceled', trial_at: '2026-12-01T10:00:00Z' }, { is_trial: 'false', trial_days_left: 0 }],
     ['a paid subscription inside its trial dates', { status: 'succeeded', trial_at: '2026-12-08T10:00:00Z' }, { is_trial: 'false', trial_days_left: 0 }],
     ['no stripe info', null, { is_trial: 'false', trial_days_left: 0 }],
