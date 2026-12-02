@@ -38,7 +38,8 @@ const usageOrgId = computed(() => {
     return undefined
   return org?.gid
 })
-const { usage } = useOrgPlanUsage(usageOrgId)
+const statsUpdatedAt = computed(() => organizationStore.currentOrganization?.stats_updated_at)
+const { usage } = useOrgPlanUsage(usageOrgId, statsUpdatedAt)
 const status = computed(() => resolveOrgBillingStatus(organizationStore.currentOrganization, {
   ...statusOptions.value,
   usage: usage.value,

@@ -130,10 +130,10 @@ describe('resolveOrgBillingStatus', () => {
   })
 
   it.concurrent.each([
-    ['a trial', { paying: false, trial_left: 4, can_use_more: true }],
-    ['a paid org', { paying: true, trial_left: 0, can_use_more: true }],
-  ])('shows the limit for %s already over its plan before the stats cron blocks it', (_label, org) => {
-    expect(resolveOrgBillingStatus(org, { ...visibleOptions, usage: { mau_percent: 378, build_time_percent: 85 } }).kind).toBe('limit_reached')
+    ['a trial', { paying: false, trial_left: 4, can_use_more: true }, 'trial'],
+    ['a paid org', { paying: true, trial_left: 0, can_use_more: true }, 'plan_active'],
+  ])('trusts can_use_more for %s over its plan: credits may already have paid the overage', (_label, org, kind) => {
+    expect(resolveOrgBillingStatus(org, { ...visibleOptions, usage: { mau_percent: 378, build_time_percent: 85 } }).kind).toBe(kind)
   })
 })
 

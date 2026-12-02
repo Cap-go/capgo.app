@@ -66,6 +66,7 @@ const HIDDEN_STATUS: OrgBillingStatus = {
 /**
  * How close the org is to its plan limits, from its most used metric:
  * 'over' once a metric passed 100%, 'near' from NEAR_PLAN_LIMIT_PERCENT.
+ * 'over' gets no warning: only can_use_more says whether the org is blocked.
  */
 export function findPlanLimitUsage(usage: OrgPlanUsagePercent | null | undefined): { level: 'near' | 'over', metric: PlanUsageMetric, percent: number } | null {
   if (!usage)
@@ -114,12 +115,11 @@ export function resolveOrgBillingStatus(
   const paying = !!org.paying
   const inTrial = !paying && trialDaysLeft > 0
   const hasCredits = Number(org.credit_available ?? 0) > 0
-  // Credits pay for usage past the plan, so they need no limit warning.
+  // Credits pay for usage past the plan, so they need no limit warning. Raw
+  // usage over 100% is not a block either: credits may already have paid the
+  // overage, and can_use_more carries that credit-adjusted eligibility.
   const limitUsage = org.can_use_more !== false && !hasCredits ? findPlanLimitUsage(options.usage) : null
   const nearLimit = limitUsage?.level === 'near' ? limitUsage : null
-  // Usage is already over the plan but the stats cron has not blocked the org
-  // yet: show the limit now rather than a countdown or "almost reached".
-  const overLimit = limitUsage?.level === 'over'
 
   if (isCreditsOnlyOrg(org)) {
     return {
@@ -133,7 +133,7 @@ export function resolveOrgBillingStatus(
 
   // A trial is limited to its plan like a subscription: once over it (without
   // credits, which keep can_use_more=true), show the limit, not the countdown.
-  if (inTrial && (org.can_use_more === false || overLimit)) {
+  if (inTrial && org.can_use_more === false) {
     return {
       kind: 'limit_reached',
       trialDaysLeft,
@@ -175,7 +175,7 @@ export function resolveOrgBillingStatus(
     }
   }
 
-  if (paying && (!org.can_use_more || overLimit)) {
+  if (paying && !org.can_use_more) {
     // Over-quota paid orgs with remaining credits still have can_use_more=true
     // in get_orgs_v7, so they correctly fall through to plan_active.
     return {
