@@ -13,9 +13,11 @@ const originalCloudflareFunctionUrl = process.env.CLOUDFLARE_FUNCTION_URL
 function createStore(seed: Record<string, string>) {
   const values = new Map(Object.entries(seed))
   const puts: Array<{ key: string, options?: { expirationTtl?: number }, value: string }> = []
+  const deletes: string[] = []
   return {
     values,
     puts,
+    deletes,
     async get(key: string) {
       return values.get(key) ?? null
     },
@@ -24,6 +26,7 @@ function createStore(seed: Record<string, string>) {
       values.set(key, value)
     },
     async delete(key: string) {
+      deletes.push(key)
       values.delete(key)
     },
     async list({ prefix, limit }: { prefix: string, limit: number }) {
@@ -105,8 +108,31 @@ describe('plugin notification flush', () => {
     expect(result).toMatchObject({ scanned: 2, transferred: 1, deleted: 1, failed: 1 })
     expect(store.values.has(successKey)).toBe(false)
     expect(store.values.has(failedKey)).toBe(true)
-    expect(Array.from(store.values.keys()).filter(key => key.startsWith('plugin:notif:processing:v1:'))).toEqual([])
+    // Failed item lock is released for retry; delivered item lock is left to expire via TTL (no paid delete).
+    expect(Array.from(store.values.keys()).filter(key => key.startsWith('plugin:notif:processing:v1:'))).toEqual(['plugin:notif:processing:v1:org:org-1:success:hash'])
+    expect(store.deletes).toEqual([successKey, 'plugin:notif:processing:v1:org:org-1:failed:hash'])
+    const lockPut = store.puts.find(({ key }) => key === 'plugin:notif:processing:v1:org:org-1:success:hash')
+    expect(lockPut?.options?.expirationTtl).toBe(120)
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not double-deliver a delivered item on a second flush and adds no extra KV writes', async () => {
+    const successKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org:org-1:success:hash`
+    const store = createStore({ [successKey]: queueItem('success') })
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    process.env.API_SECRET = 'secret'
+    process.env.CLOUDFLARE_FUNCTION_URL = 'https://api.capgo.test'
+    const c = createContext({ PLUGIN_NOTIFICATION_QUEUE: store })
+
+    await flushQueuedPluginNotifications(c)
+    const second = await flushQueuedPluginNotifications(c)
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(second).toMatchObject({ scanned: 0, transferred: 0, deleted: 0, failed: 0 })
+    // One lock put + one item delete per delivered item (was put + 2 deletes).
+    expect(store.puts).toHaveLength(1)
+    expect(store.deletes).toEqual([successKey])
   })
 
   it('deletes throttled queue items and writes a throttle marker', async () => {
@@ -133,7 +159,7 @@ describe('plugin notification flush', () => {
     expect(store.values.has(throttledKey)).toBe(false)
     const throttlePut = store.puts.find(({ key }) => key.startsWith('plugin:notif:throttle:v1:'))
     expect(throttlePut?.options?.expirationTtl).toBeGreaterThanOrEqual(60)
-    expect(Array.from(store.values.keys()).filter(key => key.startsWith('plugin:notif:processing:v1:'))).toEqual([])
+    expect(store.deletes).toEqual([throttledKey])
   })
 
   it('delivers in-process when the scheduled flush flag is set', async () => {

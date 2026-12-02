@@ -169,7 +169,9 @@ async function processBatch(
       await store.delete(itemKey)
       deleted++
       transferred++
-      await releaseProcessingKeysSafely(c, store, [processingKey])
+      // Keep the processing lock: it expires via expirationTtl and the queue item
+      // is gone, so an explicit delete is a paid KV op (~1 per delivered item) for nothing.
+      // A same-key re-enqueue within the lock TTL is flushed on a later tick.
     }
     catch (error) {
       failed++
