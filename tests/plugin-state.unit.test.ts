@@ -275,8 +275,11 @@ describe('plugin state query parity', () => {
     expect(evalPlanValid(plan, ['storage'], NOW)).toBe(false)
     expect(evalPlanValid({ ...plan, stripe: { ...plan.stripe, mau_exceeded: null } }, ['mau'], NOW)).toBe(false)
     expect(evalPlanValid({ ...plan, has_credits: true }, ['storage'], NOW)).toBe(true)
-    expect(evalPlanValid({ ...plan, stripe: { ...plan.stripe, trial_date: '2026-11-07' } }, ['storage'], NOW)).toBe(true)
-    expect(evalPlanValid({ ...plan, stripe: { ...plan.stripe, trial_date: '2026-11-06' } }, ['storage'], NOW)).toBe(false)
+    const trial = { ...plan, stripe: { ...plan.stripe, status: null, trial_date: '2026-11-07' } }
+    expect(evalPlanValid(trial, ['mau'], NOW)).toBe(true)
+    // A trial is limited to its plan: an exceeded flag blocks it like a subscription.
+    expect(evalPlanValid(trial, ['storage'], NOW)).toBe(false)
+    expect(evalPlanValid({ ...trial, stripe: { ...trial.stripe, trial_date: '2026-11-06' } }, ['mau'], NOW)).toBe(false)
   })
 
   it('preserves built-in left joins and rejects deleted channel bundle joins', () => {

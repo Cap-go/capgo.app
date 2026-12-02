@@ -19,7 +19,6 @@ import {
   isGoodPlanOrg,
   isOnboardedOrg,
   isOnboardingNeeded,
-  isTrialOrg,
 } from './supabase.ts'
 import { sendEventToTracking } from './tracking.ts'
 import { getEnv, isStripeConfigured } from './utils.ts'
@@ -548,22 +547,6 @@ export async function syncOrgSubscriptionData(c: Context, org: any): Promise<voi
   }
 }
 
-// Handle trial organization logic
-export async function handleTrialOrg(c: Context, orgId: string, org: any, drizzleClient: ReturnType<typeof getDrizzleClient>): Promise<boolean> {
-  if (await isTrialOrg(c, orgId)) {
-    if (org.customer_id) {
-      await drizzleClient.execute(sql`
-        UPDATE public.stripe_info
-        SET is_good_plan = true
-        WHERE customer_id = ${org.customer_id}
-          AND is_good_plan IS DISTINCT FROM true
-      `)
-    }
-    return true // Trial handled
-  }
-  return false // Not a trial
-}
-
 export async function calculatePlanStatusFresh(c: Context, orgId: string) {
   try {
     const planUsage = await getPlanUsageAndFitUncached(c, orgId)
@@ -717,8 +700,7 @@ export async function checkPlanStatusOnly(c: Context, orgId: string, drizzleClie
     priceId: org.stripe_info?.price_id,
   }
 
-  // Handle trial organizations
-  const trialHandled = await handleTrialOrg(c, orgId, org, drizzleClient)
+  // Trial orgs are limited to their plan like paying orgs: no trial shortcut here.
   const applyPlanStatus = async (): Promise<unknown> => {
     // Calculate plan status and usage
     let planStatus: { is_good_plan: boolean, percentUsage: PlanUsage } | undefined
@@ -745,9 +727,7 @@ export async function checkPlanStatusOnly(c: Context, orgId: string, drizzleClie
     }
   }
 
-  let planStatusWriteError: unknown
-  if (!trialHandled)
-    planStatusWriteError = await applyPlanStatus()
+  let planStatusWriteError: unknown = await applyPlanStatus()
 
   let autoTopUpGranted = false
   try {
@@ -757,7 +737,7 @@ export async function checkPlanStatusOnly(c: Context, orgId: string, drizzleClie
     cloudlogErr({ requestId: c.get('requestId'), message: 'credit auto top-up failed', orgId, error })
   }
   // Fresh auto top-up credits must cover the overage now, not on the next stats run.
-  if (autoTopUpGranted && !trialHandled)
+  if (autoTopUpGranted)
     planStatusWriteError = await applyPlanStatus()
   if (planStatusWriteError)
     throw planStatusWriteError
@@ -818,11 +798,6 @@ export async function syncSubscriptionAndEvents(c: Context, orgId: string, drizz
   await syncOrgSubscriptionData(c, staleOrg)
   // Reload so trial and plan-entitlement checks see the freshly synced stripe_info.
   const org = await getOrgWithCustomerInfo(c, orgId)
-
-  // Handle trial organizations
-  if (await handleTrialOrg(c, orgId, org, drizzleClient)) {
-    return // Trial handled, exit early
-  }
 
   // Fresh calculation (same as cron_stat_org) because this path persists is_good_plan.
   const { is_good_plan, percentUsage } = await calculatePlanStatusFresh(c, orgId)
