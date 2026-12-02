@@ -1,5 +1,5 @@
 -- Auth cutover catch-up: copies into auth_cf what hosted Supabase Auth wrote
--- after the cutover migration's copy (20261201163931_auth_cf_cutover), i.e.
+-- after the cutover migration's copy (20261202125118_auth_cf_cutover), i.e.
 -- between the migration and the switch to our GoTrue. Paste the whole file
 -- into the Supabase SQL Editor and run it once, right after the switch.
 -- Running it again is harmless: it only adds rows that are still missing.
@@ -97,6 +97,15 @@ BEGIN
     GET DIAGNOSTICS v_count = ROW_COUNT;
     RAISE NOTICE 'auth_cf.%: % added', v_table, v_count;
   END LOOP;
+
+  -- A factor copied unverified and verified on hosted Auth since must count here
+  -- too (only unverified -> verified; still inside the trigger-off section, since
+  -- the email OTP check also runs on that update).
+  UPDATE auth_cf.mfa_factors AS c SET status = 'verified', updated_at = a.updated_at
+  FROM auth.mfa_factors AS a
+  WHERE a.id = c.id AND a.status::text = 'verified' AND c.status::text = 'unverified';
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  RAISE NOTICE 'auth_cf.mfa_factors: % verified (verified on hosted Auth)', v_count;
 
   ALTER TABLE auth_cf.users ENABLE TRIGGER prevent_password_signup_on_sso;
   ALTER TABLE auth_cf.mfa_factors ENABLE TRIGGER trg_enforce_email_otp_for_mfa;
