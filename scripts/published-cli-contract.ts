@@ -108,10 +108,20 @@ export function normalizePublishedCliNpmVersions(parsed: unknown): string[] {
 
 export type RegistryCliVersionRunner = (version: string) => boolean
 
+export const REGISTRY_CLI_VERSION_CURL_MAX_TIME_SECONDS = 10
+
+export function buildRegistryCliVersionCurlArgs(version: string): string[] {
+  return [
+    '-sf',
+    '--max-time',
+    String(REGISTRY_CLI_VERSION_CURL_MAX_TIME_SECONDS),
+    `https://registry.npmjs.org/@capgo/cli/${version}`,
+  ]
+}
+
 function defaultRegistryCliVersionRunner(version: string): boolean {
-  const url = `https://registry.npmjs.org/@capgo/cli/${version}`
   try {
-    execFileSync('curl', ['-sf', url], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    execFileSync('curl', buildRegistryCliVersionCurlArgs(version), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
     return true
   }
   catch {
@@ -490,22 +500,56 @@ function publishedCliRpcCallSetsEqual(left: PublishedCliRpcCall[], right: Publis
   return formatPublishedCliRpcCallKeyList(left) === formatPublishedCliRpcCallKeyList(right)
 }
 
-function pickaxePatchHasRpcAddition(patch: string): boolean {
+export const PUBLISHED_CLI_RPC_PICKAXE_PATTERN = String.raw`\.rpc\(`
+
+export function pickaxePatchHasOnlyRpcRemovals(patch: string): boolean {
+  if (!patch.trim())
+    return false
+
+  let hasMinusRpc = false
+  let hasPlusRpc = false
   for (const line of patch.split('\n')) {
-    if (!line.startsWith('+') || line.startsWith('+++'))
+    if (line.startsWith('---') || line.startsWith('+++'))
       continue
-    if (/\.rpc\(/.test(line))
+    if (line.startsWith('-') && /\.rpc\(/.test(line))
+      hasMinusRpc = true
+    if (line.startsWith('+') && /\.rpc\(/.test(line))
+      hasPlusRpc = true
+  }
+
+  return hasMinusRpc && !hasPlusRpc
+}
+
+export function pickaxePatchRequiresIntermediateVerification(patch: string): boolean {
+  if (!patch.trim())
+    return false
+
+  for (const line of patch.split('\n')) {
+    if (line.startsWith('+++'))
+      continue
+    if (line.startsWith('+') && /\.rpc\(/.test(line))
       return true
   }
+
   return false
 }
 
-function gitLogPickaxePatch(floorTag: string, sourceTag: string, runGit: GitRunner): string {
+function listIntermediatePublishedCliTagsBetween(
+  floorTag: string,
+  sourceTag: string,
+  runGit: GitRunner,
+): string[] {
+  return listPublishedCliTags(runGit)
+    .filter(tag => comparePublishedCliTags(tag, floorTag) > 0 && comparePublishedCliTags(tag, sourceTag) <= 0)
+    .sort(comparePublishedCliTags)
+}
+
+export function gitLogRpcPickaxePatch(floorTag: string, sourceTag: string, runGit: GitRunner): string {
   if (comparePublishedCliTags(floorTag, sourceTag) >= 0)
     return ''
 
   try {
-    return runGit(['log', `${floorTag}..${sourceTag}`, '-S', '.rpc(', '-p', '--', 'cli/src'])
+    return runGit(['log', `${floorTag}..${sourceTag}`, '-G', PUBLISHED_CLI_RPC_PICKAXE_PATTERN, '-p', '--', 'cli/src'])
   }
   catch (error) {
     if (isGitGrepNoMatch(error))
@@ -529,10 +573,7 @@ function resolveNewestIntermediatePublishedCliRpcSource(
   runGit: GitRunner,
   onGitGrep: () => void,
 ): { rpcSourceTag: string, rpcCalls: PublishedCliRpcCall[] } | null {
-  const intermediateTags = listPublishedCliTags(runGit)
-    .filter(tag => comparePublishedCliTags(tag, floorTag) > 0 && comparePublishedCliTags(tag, sourceTag) <= 0)
-    .sort(comparePublishedCliTags)
-    .reverse()
+  const intermediateTags = listIntermediatePublishedCliTagsBetween(floorTag, sourceTag, runGit).reverse()
 
   for (const tag of intermediateTags) {
     const rpcCalls = extractPublishedCliRpcCallsCountingGreps(tag, runGit, onGitGrep)
@@ -560,29 +601,40 @@ function resolvePublishedCliRpcContractAtFloor(
   if (comparePublishedCliTags(floorTag, sourceTag) >= 0)
     return { rpcSourceTag: floorTag, rpcCalls: floorCalls }
 
-  const pickaxePatch = gitLogPickaxePatch(floorTag, sourceTag, runGit)
-  if (pickaxePatch && pickaxePatchHasRpcAddition(pickaxePatch)) {
-    const intermediate = resolveNewestIntermediatePublishedCliRpcSource(floorTag, sourceTag, runGit, onGitGrep)
-    if (!intermediate) {
+  const intermediateTagCount = listIntermediatePublishedCliTagsBetween(floorTag, sourceTag, runGit).length
+  const pickaxePatch = gitLogRpcPickaxePatch(floorTag, sourceTag, runGit)
+
+  if (pickaxePatch.trim() && pickaxePatchHasOnlyRpcRemovals(pickaxePatch))
+    return { rpcSourceTag: floorTag, rpcCalls: floorCalls }
+
+  const mustWalkIntermediateTags = pickaxePatchRequiresIntermediateVerification(pickaxePatch)
+    || (!pickaxePatch.trim() && intermediateTagCount > 0)
+
+  if (!mustWalkIntermediateTags)
+    return { rpcSourceTag: floorTag, rpcCalls: floorCalls }
+
+  const intermediate = resolveNewestIntermediatePublishedCliRpcSource(floorTag, sourceTag, runGit, onGitGrep)
+  if (!intermediate) {
+    if (pickaxePatchRequiresIntermediateVerification(pickaxePatch)) {
       throw new Error(
-        `Published CLI pickaxe found .rpc( reintroduction between ${floorTag} and ${sourceTag}, `
+        `Published CLI pickaxe found .rpc( changes between ${floorTag} and ${sourceTag}, `
         + `but no intermediate cli tag still calls .rpc(. Refusing silent floor fallback.`,
       )
     }
 
-    if (!publishedCliRpcCallSetsEqual(intermediate.rpcCalls, floorCalls)) {
-      throw new Error(
-        `Published CLI tag ${intermediate.rpcSourceTag} reintroduced RPC calls `
-        + `(${formatPublishedCliRpcCallKeyList(intermediate.rpcCalls)}) `
-        + `that differ from the floor tag ${floorTag} (${formatPublishedCliRpcCallKeyList(floorCalls)}). `
-        + `Update scripts/published-cli-rpc-floor.json or tighten backend grants before skipping per-tag greps.`,
-      )
-    }
-
-    return intermediate
+    return { rpcSourceTag: floorTag, rpcCalls: floorCalls }
   }
 
-  return { rpcSourceTag: floorTag, rpcCalls: floorCalls }
+  if (!publishedCliRpcCallSetsEqual(intermediate.rpcCalls, floorCalls)) {
+    throw new Error(
+      `Published CLI tag ${intermediate.rpcSourceTag} reintroduced RPC calls `
+      + `(${formatPublishedCliRpcCallKeyList(intermediate.rpcCalls)}) `
+      + `that differ from the floor tag ${floorTag} (${formatPublishedCliRpcCallKeyList(floorCalls)}). `
+      + `Update scripts/published-cli-rpc-floor.json or tighten backend grants before skipping per-tag greps.`,
+    )
+  }
+
+  return intermediate
 }
 
 // Newer CLIs stop calling RPCs directly, but customers still run older releases that do.
