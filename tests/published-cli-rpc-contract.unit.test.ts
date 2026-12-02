@@ -165,10 +165,6 @@ describe('published CLI contract helpers', () => {
         return 'true'
       if (args[0] === 'config' && args[2] === 'remote.origin.promisor')
         return ''
-      if (args[0] === 'fetch')
-        return ''
-      if (args[0] === 'rev-list' && args.includes('--missing=print'))
-        return ''
       if (args[0] === 'tag')
         return 'cli-8.90.0\ncli-8.90.5\ncli-8.91.0'
       if (args[0] === 'log')
@@ -198,10 +194,6 @@ describe('published CLI contract helpers', () => {
         return 'true'
       if (args[0] === 'config' && args[2] === 'remote.origin.promisor')
         return ''
-      if (args[0] === 'fetch')
-        return ''
-      if (args[0] === 'rev-list' && args.includes('--missing=print'))
-        return ''
       if (args[0] === 'tag')
         return 'cli-8.90.0\ncli-8.90.5\ncli-8.91.0'
       if (args[0] === 'log')
@@ -223,7 +215,7 @@ describe('published CLI contract helpers', () => {
 
     expect(contract.rpcSourceTag).toBe('cli-8.90.0')
     expect(contract.gitGrepCalls).toBe(3)
-    expect(contract.backfill.isShallow).toBe(true)
+    expect(contract.isShallow).toBe(true)
   })
 
   it.concurrent('throws when replacement then removal is visible only through -G pickaxe', () => {

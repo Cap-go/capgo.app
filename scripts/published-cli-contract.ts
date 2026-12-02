@@ -14,18 +14,11 @@ export interface PublishedCliRpcCall {
   argKeys: string[] | null
 }
 
-export interface PublishedCliContractBackfillStats {
-  isShallow: boolean
-  hasPromisor: boolean
-  backfillMs: number
-  blobsFetched: number
-}
-
 export interface PublishedCliRpcContractResolution {
   rpcSourceTag: string
   rpcCalls: PublishedCliRpcCall[]
   gitGrepCalls: number
-  backfill: PublishedCliContractBackfillStats
+  isShallow: boolean
 }
 
 export interface PublishedCliContractLoadResult {
@@ -40,7 +33,7 @@ export interface PublishedCliContractLoadResult {
     total: number
   }
   gitGrepCalls: number
-  backfill: PublishedCliContractBackfillStats
+  isShallow: boolean
 }
 
 export type GitRunner = (args: string[]) => string
@@ -56,15 +49,6 @@ function defaultGitRunner(args: string[]): string {
   return execFileSync('git', args, { encoding: 'utf8', maxBuffer: GIT_CHILD_MAX_BUFFER_BYTES }).trim()
 }
 
-function emptyPublishedCliContractBackfillStats(): PublishedCliContractBackfillStats {
-  return {
-    isShallow: false,
-    hasPromisor: false,
-    backfillMs: 0,
-    blobsFetched: 0,
-  }
-}
-
 export function isGitRepositoryShallow(runGit: GitRunner = defaultGitRunner): boolean {
   return runGit(['rev-parse', '--is-shallow-repository']).trim() === 'true'
 }
@@ -78,10 +62,6 @@ export function hasGitPromisorRemote(runGit: GitRunner = defaultGitRunner): bool
   }
 }
 
-function isGitFetchFailure(error: unknown) {
-  return !!error && typeof error === 'object' && 'status' in error
-}
-
 function listPublishedCliTagsForContractRange(
   floorTag: string,
   sourceTag: string,
@@ -90,75 +70,6 @@ function listPublishedCliTagsForContractRange(
   return listPublishedCliTags(runGit)
     .filter(tag => comparePublishedCliTags(tag, floorTag) >= 0 && comparePublishedCliTags(tag, sourceTag) <= 0)
     .sort(comparePublishedCliTags)
-}
-
-export function listMissingCliSrcBlobOids(tags: string[], runGit: GitRunner = defaultGitRunner): string[] {
-  if (tags.length === 0)
-    return []
-
-  const output = runGit(['rev-list', '--objects', '--missing=print', ...tags, '--', 'cli/src'])
-  const missing = new Set<string>()
-
-  for (const line of output.split('\n')) {
-    const trimmed = line.trim()
-    if (!trimmed)
-      continue
-
-    if (trimmed.endsWith(' missing')) {
-      missing.add(trimmed.slice(0, -' missing'.length).split(/\s+/)[0]!)
-      continue
-    }
-
-    if (trimmed.startsWith('?') && trimmed.includes(' ')) {
-      const oid = trimmed.split(/\s+/)[0]!
-      if (oid !== '?')
-        missing.add(oid.replace(/^\?/, ''))
-    }
-  }
-
-  return [...missing]
-}
-
-export function fetchMissingGitObjects(oids: string[], runGit: GitRunner = defaultGitRunner): number {
-  if (oids.length === 0)
-    return 0
-
-  const batchSize = 200
-  for (let index = 0; index < oids.length; index += batchSize) {
-    const batch = oids.slice(index, index + batchSize)
-    try {
-      runGit(['fetch', 'origin', ...batch])
-    }
-    catch (error) {
-      if (!isGitFetchFailure(error))
-        throw error
-    }
-  }
-
-  return oids.length
-}
-
-export function backfillPublishedCliContractIfNeeded(
-  floorTag: string,
-  sourceTag: string,
-  runGit: GitRunner = defaultGitRunner,
-): PublishedCliContractBackfillStats {
-  const isShallow = isGitRepositoryShallow(runGit)
-  const hasPromisor = hasGitPromisorRemote(runGit)
-  if (!isShallow && !hasPromisor)
-    return { isShallow, hasPromisor, backfillMs: 0, blobsFetched: 0 }
-
-  const startedAt = Date.now()
-  const tags = listPublishedCliTagsForContractRange(floorTag, sourceTag, runGit)
-  const missingOids = listMissingCliSrcBlobOids(tags, runGit)
-  const blobsFetched = fetchMissingGitObjects(missingOids, runGit)
-
-  return {
-    isShallow,
-    hasPromisor,
-    backfillMs: Date.now() - startedAt,
-    blobsFetched,
-  }
 }
 
 export function comparePublishedCliTags(left: string, right: string): number {
@@ -829,28 +740,16 @@ export function resolvePublishedCliRpcContract(
     )
   }
 
+  const isShallow = isGitRepositoryShallow(runGit)
   const sourceCalls = extractPublishedCliRpcCallsCountingGreps(sourceTag, runGit, onGitGrep)
   if (sourceCalls.length > 0) {
     return {
       rpcSourceTag: sourceTag,
       rpcCalls: sourceCalls,
       gitGrepCalls,
-      backfill: {
-        ...emptyPublishedCliContractBackfillStats(),
-        isShallow: isGitRepositoryShallow(runGit),
-        hasPromisor: hasGitPromisorRemote(runGit),
-      },
+      isShallow,
     }
   }
-
-  const intermediateTagCount = listIntermediatePublishedCliTagsBetween(floorTag, sourceTag, runGit).length
-  const backfill = (isGitRepositoryShallow(runGit) || hasGitPromisorRemote(runGit) || intermediateTagCount > 0)
-    ? backfillPublishedCliContractIfNeeded(floorTag, sourceTag, runGit)
-    : {
-        ...emptyPublishedCliContractBackfillStats(),
-        isShallow: isGitRepositoryShallow(runGit),
-        hasPromisor: hasGitPromisorRemote(runGit),
-      }
 
   const floorResolution = resolvePublishedCliRpcContractAtFloor(
     floorTag,
@@ -858,11 +757,11 @@ export function resolvePublishedCliRpcContract(
     runGit,
     onGitGrep,
   {
-    isShallow: backfill.isShallow,
-    hasPromisor: backfill.hasPromisor,
+    isShallow,
+    hasPromisor: hasGitPromisorRemote(runGit),
   },
   )
-  return { ...floorResolution, gitGrepCalls, backfill }
+  return { ...floorResolution, gitGrepCalls, isShallow }
 }
 
 export function loadPublishedCliContract(
@@ -885,7 +784,7 @@ export function loadPublishedCliContract(
 
   const rpcStart = Date.now()
   const sourceTag = resolvePublishedCliRpcSourceTag(tag, npmVersion, runGit)
-  const { rpcSourceTag, rpcCalls, gitGrepCalls, backfill } = resolvePublishedCliRpcContract(sourceTag, runGit)
+  const { rpcSourceTag, rpcCalls, gitGrepCalls, isShallow } = resolvePublishedCliRpcContract(sourceTag, runGit)
   rpcResolutionMs = Date.now() - rpcStart
 
   const result: PublishedCliContractLoadResult = {
@@ -894,7 +793,7 @@ export function loadPublishedCliContract(
     rpcSourceTag,
     rpcCalls,
     gitGrepCalls,
-    backfill,
+    isShallow,
     timingsMs: {
       tagListing: tagListingMs,
       npm: npmMs,
@@ -906,7 +805,7 @@ export function loadPublishedCliContract(
   console.info(
     `[published-cli-contract] tagListing=${tagListingMs}ms npm=${npmMs}ms `
     + `rpcResolution=${rpcResolutionMs}ms gitGrepCalls=${gitGrepCalls} `
-    + `isShallow=${backfill.isShallow} backfillMs=${backfill.backfillMs} blobsFetched=${backfill.blobsFetched} `
+    + `isShallow=${isShallow} `
     + `latestTag=${tag} npmVersion=${npmVersion} rpcSourceTag=${rpcSourceTag}`,
   )
 
