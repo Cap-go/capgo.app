@@ -12,4 +12,7 @@ export const TERMINAL_EGRESS_ALLOWLIST = [
   'github.com',
   'codeload.github.com',
   'objects.githubusercontent.com',
-] as const
+] as const/** Largest `write_file` content accepted from the hosted Capgo MCP and the public API, in UTF-8 bytes. */
+export const TERMINAL_WRITE_FILE_MAX_BYTES = 1024 * 1024
+/** Largest JSON body accepted on the TerminalInternal service binding. */
+export const TERMINAL_INTERNAL_BODY_MAX_BYTES = TERMINAL_WRITE_FILE_MAX_BYTES + 16 * 1024

@@ -1,0 +1,114 @@
+/**
+ * TerminalInternal: the service-binding entrypoint the API worker (public API and hosted MCP)
+ * uses to start sessions, run tools and stop sessions.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { parseTerminalToolCall, terminalToolErrorResponse } from '../cloudflare_workers/terminal/lib/tool_call.ts'
+
+const mocks = vi.hoisted(() => ({
+  reserve: vi.fn(),
+  startedAt: vi.fn(),
+  agentFetch: vi.fn(),
+  getAgentByName: vi.fn(),
+}))
+
+vi.mock('@cloudflare/sandbox', () => ({ Files: class {} }))
+vi.mock('../cloudflare_workers/terminal/terminal_session.ts', () => ({ TerminalSession: class {} }))
+vi.mock('../cloudflare_workers/terminal/lib/apikey.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../cloudflare_workers/terminal/lib/apikey.ts')>()
+  return { ...actual, reserveTerminalSession: mocks.reserve, activeTerminalSessionStartedAtMs: mocks.startedAt }
+})
+vi.mock('../cloudflare_workers/terminal/lib/agent_routing.ts', () => ({ getAgentByName: mocks.getAgentByName }))
+
+const ORG = '11111111-1111-4111-8111-111111111111'
+const SESSION = '22222222-2222-4222-8222-222222222222'
+const env = { HYPERDRIVE_CAPGO_DIRECT_EU: { connectionString: 'postgres://unused' }, TERMINAL_SESSION: {} }
+
+async function call(path: string, body: unknown) {
+  const { handleTerminalInternalFetch } = await import('../cloudflare_workers/terminal/index.ts')
+  return handleTerminalInternalFetch(
+    new Request(`https://terminal.capgo.internal${path}`, { method: 'POST', body: JSON.stringify(body) }),
+    env as never,
+  )
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  mocks.getAgentByName.mockResolvedValue({ fetch: mocks.agentFetch })
+})
+
+describe('TerminalInternal', () => {
+  it('reserves a session keyed by org, app and the API-issued session id', async () => {
+    mocks.reserve.mockResolvedValue({ ok: true, created: true, startedAtMs: Date.parse('2026-12-02T10:00:00Z') })
+    const response = await call('/internal/sessions', { org_id: ORG, app_id: 'com.example.app', session_id: SESSION, apikey_id: 42 })
+    expect(response.status).toBe(200)
+    expect(mocks.reserve.mock.calls[0]?.[1]).toMatchObject({ sessionKey: `${ORG}:com.example.app:${SESSION}`, orgId: ORG, appId: 'com.example.app', apikeyId: 42 })
+    expect(await response.json()).toMatchObject({
+      session_id: SESSION,
+      status: 'active',
+      started_at: '2026-12-02T10:00:00.000Z',
+      expires_at: '2026-12-02T11:00:00.000Z',
+      max_duration_minutes: 60,
+      idle_timeout_minutes: 10,
+    })
+  })
+
+  it('passes reservation refusals through with their status', async () => {
+    mocks.reserve.mockResolvedValue({ ok: false, error: 'terminal_not_entitled' })
+    const response = await call('/internal/sessions', { org_id: ORG, app_id: 'a', session_id: SESSION, apikey_id: 1 })
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: 'terminal_not_entitled' })
+  })
+
+  it('rejects a session id that is not a UUID or a missing api key id', async () => {
+    expect((await call('/internal/sessions', { org_id: ORG, app_id: 'a', session_id: 'x', apikey_id: 1 })).status).toBe(400)
+    expect((await call('/internal/sessions', { org_id: ORG, app_id: 'a', session_id: SESSION })).status).toBe(400)
+    expect(mocks.reserve).not.toHaveBeenCalled()
+  })
+
+  it('forwards a tool call to the session durable object only while the session is active', async () => {
+    mocks.startedAt.mockResolvedValueOnce(null)
+    const gone = await call('/internal/tool', { org_id: ORG, app_id: 'a', session_id: SESSION, tool: 'run_command', arguments: { command: 'ls' } })
+    expect(gone.status).toBe(410)
+    expect(mocks.getAgentByName).not.toHaveBeenCalled()
+
+    mocks.startedAt.mockResolvedValueOnce(1_000)
+    mocks.agentFetch.mockResolvedValueOnce(Response.json({ exitCode: 0, stdout: 'ok', truncated: false }))
+    const ran = await call('/internal/tool', { org_id: ORG, app_id: 'a', session_id: SESSION, tool: 'run_command', arguments: { command: 'ls' } })
+    expect(await ran.json()).toEqual({ exitCode: 0, stdout: 'ok', truncated: false })
+    expect(mocks.getAgentByName.mock.calls[0]?.[2]).toEqual({ props: { sessionKey: `${ORG}:a:${SESSION}`, orgId: ORG, appId: 'a', startedAtMs: 1_000 } })
+    const forwarded = mocks.agentFetch.mock.calls[0]?.[0] as Request
+    expect(new URL(forwarded.url).pathname).toBe('/terminal/tool')
+    expect(await forwarded.json()).toEqual({ tool: 'run_command', arguments: { command: 'ls' } })
+  })
+
+  it('ends a session through the durable object', async () => {
+    mocks.agentFetch.mockResolvedValueOnce(Response.json({ status: 'ok' }))
+    const response = await call('/internal/end', { org_id: ORG, app_id: 'a', session_id: SESSION })
+    expect(await response.json()).toEqual({ session_id: SESSION, status: 'ended' })
+    expect(new URL((mocks.agentFetch.mock.calls[0]![0] as Request).url).pathname).toBe('/terminal/end')
+  })
+
+  it('reports an already ended session as 410', async () => {
+    mocks.getAgentByName.mockRejectedValueOnce(new Error('session_ended'))
+    const response = await call('/internal/end', { org_id: ORG, app_id: 'a', session_id: SESSION })
+    expect(response.status).toBe(410)
+  })
+})
+
+describe('terminal tool calls', () => {
+  it('accepts the three tools and rejects oversized writes', () => {
+    expect(parseTerminalToolCall({ tool: 'write_file', arguments: { path: 'a', content: 'x' } }).ok).toBe(true)
+    expect(parseTerminalToolCall({ tool: 'write_file', arguments: { path: 'a', content: 'x'.repeat(1024 * 1024 + 1) } }).ok).toBe(false)
+    expect(parseTerminalToolCall({ tool: 'run_command', arguments: {} }).ok).toBe(false)
+  })
+
+  it('maps sandbox file errors to 400 and hides unknown failures', async () => {
+    const missing = terminalToolErrorResponse(new Error('ENOENT: no such file or directory'))
+    expect(missing.status).toBe(400)
+    expect(await missing.json()).toMatchObject({ error: 'file_error' })
+    const unknown = terminalToolErrorResponse(new Error('secret internal detail'))
+    expect(unknown.status).toBe(500)
+    expect(await unknown.json()).toEqual({ error: 'terminal_tool_failed' })
+  })
+})

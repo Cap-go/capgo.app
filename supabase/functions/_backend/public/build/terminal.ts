@@ -1,0 +1,148 @@
+import type { Context } from 'hono'
+import { HTTPException } from 'hono/http-exception'
+import type { RlsPrincipal } from '../../utils/pg_rls.ts'
+import { quickError, simpleError } from '../../utils/hono.ts'
+import { cloudlogErr } from '../../utils/logging.ts'
+import { ensureBuildPermission, getBuildOwnerOrg } from './request.ts'
+
+/**
+ * Cloud terminal for the public API and the hosted Capgo MCP.
+ *
+ * The API worker authenticates the caller, checks app.build_native on the app and derives the
+ * org from the app; the terminal worker (cloudflare_workers/terminal) is reached only through
+ * the TERMINAL service binding to its TerminalInternal entrypoint, which reserves the billed
+ * session and runs tools in the sandbox container.
+ */
+
+export const TERMINAL_TOOLS = ['run_command', 'read_file', 'write_file'] as const
+export type TerminalTool = typeof TERMINAL_TOOLS[number]
+
+export interface TerminalBody {
+  app_id?: string
+  command?: string
+  path?: string
+  content?: string
+}
+
+interface TerminalBinding {
+  fetch: (input: string, init?: RequestInit) => Promise<Response>
+}
+
+const TERMINAL_INTERNAL_ORIGIN = 'https://terminal.capgo.internal'
+const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** Messages for terminal worker error codes, written for the person or agent who called the API. */
+const TERMINAL_ERRORS: Record<string, { status: number, message: string }> = {
+  terminal_not_entitled: { status: 403, message: 'The cloud terminal is not enabled for this organization. It needs a paid plan and access to the cloud terminal beta; ask Capgo support to turn it on.' },
+  concurrency_limit: { status: 429, message: 'This organization already has the maximum number of cloud terminals running. Stop one with POST /build/terminal/:id/stop (or capgo_stop_terminal) and try again.' },
+  session_ended: { status: 410, message: 'This terminal session has ended (stopped, idle for 10 minutes, or past its 60 minute limit). Its files are gone; start a new session.' },
+  invalid_app: { status: 404, message: 'App not found in this organization.' },
+  command_denied: { status: 400, message: 'This command is blocked in the cloud terminal (for example sudo, privilege changes or network tools outside the allowlist).' },
+  command_too_long: { status: 400, message: 'The command is longer than 8 KiB. Write a script with write_file and run it instead.' },
+  empty_command: { status: 400, message: 'The command is empty.' },
+  path_outside_workspace: { status: 400, message: 'Paths must be relative to the workspace (/workspace/project) and cannot contain "..".' },
+  body_too_large: { status: 413, message: 'The request is too large. Files written through the API are limited to 1 MiB.' },
+}
+
+function terminalBinding(c: Context): TerminalBinding {
+  const binding = (c.env as { TERMINAL?: TerminalBinding } | undefined)?.TERMINAL
+  if (!binding)
+    quickError(503, 'terminal_unavailable', 'The cloud terminal is not available in this environment.')
+  return binding
+}
+
+function requireAppId(body: TerminalBody): string {
+  const appId = typeof body.app_id === 'string' ? body.app_id.trim() : ''
+  if (!appId)
+    throw simpleError('invalid_request', 'app_id is required.')
+  return appId
+}
+
+function requireSessionId(sessionId: string | undefined): string {
+  if (!sessionId || !SESSION_ID_RE.test(sessionId))
+    throw simpleError('invalid_request', 'The terminal session id must be the UUID returned when the session started.')
+  return sessionId
+}
+
+async function callTerminal(c: Context, path: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  let response: Response
+  try {
+    response = await terminalBinding(c).fetch(`${TERMINAL_INTERNAL_ORIGIN}${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Cloud terminal unreachable', path, error })
+    quickError(503, 'terminal_unavailable', 'The cloud terminal did not answer. Try again in a moment.', {}, error)
+  }
+  let data: Record<string, unknown> = {}
+  try {
+    data = await response.json() as Record<string, unknown>
+  }
+  catch {
+    data = {}
+  }
+  if (response.ok)
+    return data
+  const code = typeof data.error === 'string' ? data.error : 'terminal_failed'
+  const known = TERMINAL_ERRORS[code]
+  if (known)
+    quickError(known.status, code, known.message, typeof data.message === 'string' ? { detail: data.message } : {}, undefined, { alert: false })
+  if (response.status < 500)
+    quickError(response.status, code, typeof data.message === 'string' ? data.message : 'The cloud terminal rejected the request.', {}, undefined, { alert: false })
+  cloudlogErr({ requestId: c.get('requestId'), message: 'Cloud terminal failed', path, status: response.status, code })
+  quickError(502, 'terminal_failed', 'The cloud terminal failed to run this request. Try again; if it keeps failing, start a new session.')
+}
+
+async function resolveTerminalApp(c: Context, body: TerminalBody, userId: string, principal: RlsPrincipal) {
+  const appId = requireAppId(body)
+  await ensureBuildPermission(c, appId, userId)
+  const orgId = await getBuildOwnerOrg(c, principal, appId)
+  return { appId, orgId }
+}
+
+/** POST /build/terminal: start a cloud terminal session for an app. */
+export async function startTerminal(c: Context, body: TerminalBody, userId: string, apikeyId: number, principal: RlsPrincipal) {
+  const { appId, orgId } = await resolveTerminalApp(c, body, userId, principal)
+  const sessionId = crypto.randomUUID()
+  const data = await callTerminal(c, '/internal/sessions', { org_id: orgId, app_id: appId, session_id: sessionId, apikey_id: apikeyId })
+  return c.json({ data: { ...data, session_id: sessionId, app_id: appId, workspace: '/workspace/project' } })
+}
+
+/** POST /build/terminal/:id/command, /read and /write: run one tool in a running session. */
+export async function runTerminalTool(c: Context, tool: TerminalTool, rawSessionId: string | undefined, body: TerminalBody, userId: string, principal: RlsPrincipal) {
+  const sessionId = requireSessionId(rawSessionId)
+  const { appId, orgId } = await resolveTerminalApp(c, body, userId, principal)
+  let args: Record<string, string>
+  if (tool === 'run_command') {
+    if (typeof body.command !== 'string' || !body.command.trim())
+      throw simpleError('invalid_request', 'command is required.')
+    args = { command: body.command }
+  }
+  else {
+    if (typeof body.path !== 'string' || !body.path.trim())
+      throw simpleError('invalid_request', 'path is required.')
+    if (tool === 'write_file' && typeof body.content !== 'string')
+      throw simpleError('invalid_request', 'content is required.')
+    args = tool === 'write_file' ? { path: body.path, content: body.content! } : { path: body.path }
+  }
+  const data = await callTerminal(c, '/internal/tool', { org_id: orgId, app_id: appId, session_id: sessionId, tool, arguments: args })
+  return c.json({ data: { session_id: sessionId, tool, ...data } })
+}
+
+/** POST /build/terminal/:id/stop: end a session, bill it and destroy its container. */
+export async function stopTerminal(c: Context, rawSessionId: string | undefined, body: TerminalBody, userId: string, principal: RlsPrincipal) {
+  const sessionId = requireSessionId(rawSessionId)
+  const { appId, orgId } = await resolveTerminalApp(c, body, userId, principal)
+  try {
+    await callTerminal(c, '/internal/end', { org_id: orgId, app_id: appId, session_id: sessionId })
+  }
+  catch (error) {
+    // Stopping a session that already ended is a success for the caller.
+    if (!(error instanceof HTTPException && error.status === 410))
+      throw error
+  }
+  return c.json({ data: { session_id: sessionId, status: 'ended' } })
+}

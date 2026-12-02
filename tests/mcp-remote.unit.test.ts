@@ -895,3 +895,34 @@ describe('hosted simulator MCP', () => {
     })
   })
 })
+
+describe('hosted cloud terminal MCP', () => {
+  const sessionId = '22222222-2222-4222-8222-222222222222'
+
+  it('starts a terminal and unwraps the session', async () => {
+    const tool = MCP_TOOLS.find(entry => entry.name === 'capgo_start_terminal')
+    const start = fakeContext({ data: { session_id: sessionId, app_id: 'ee.forgr.capgo', status: 'active', workspace: '/workspace/project', started_at: 's', expires_at: 'e', max_duration_minutes: 60, idle_timeout_minutes: 10 } })
+    const result = await tool!.run({ appId: 'ee.forgr.capgo' }, start.ctx)
+    expect(start.calls[0]).toMatchObject({ method: 'POST', path: '/build/terminal', body: { app_id: 'ee.forgr.capgo' } })
+    expect(result.structuredContent).toMatchObject({ data: { session_id: sessionId, status: 'active' } })
+  })
+
+  it('maps each terminal tool to its public API route', async () => {
+    const cases = [
+      { name: 'capgo_terminal_run_command', input: { command: 'npm -v' }, path: 'command', body: { command: 'npm -v' } },
+      { name: 'capgo_terminal_read_file', input: { path: 'a.txt' }, path: 'read', body: { path: 'a.txt' } },
+      { name: 'capgo_terminal_write_file', input: { path: 'a.txt', content: 'hi' }, path: 'write', body: { path: 'a.txt', content: 'hi' } },
+      { name: 'capgo_stop_terminal', input: {}, path: 'stop', body: {} },
+    ]
+    for (const entry of cases) {
+      const tool = MCP_TOOLS.find(candidate => candidate.name === entry.name)
+      const ctx = fakeContext({ data: {} })
+      await tool!.run({ appId: 'ee.forgr.capgo', session_id: sessionId, ...entry.input }, ctx.ctx)
+      expect(ctx.calls[0], entry.name).toMatchObject({
+        method: 'POST',
+        path: `/build/terminal/${sessionId}/${entry.path}`,
+        body: { app_id: 'ee.forgr.capgo', ...entry.body },
+      })
+    }
+  })
+})

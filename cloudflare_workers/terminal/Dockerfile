@@ -7,7 +7,7 @@ COPY --from=sandbox-tools /etc/cloudflare/certs/cloudflare-containers-ca.crt /et
 
 USER root
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates \
+  && apt-get install -y --no-install-recommends ca-certificates git \
   && cp /etc/cloudflare/certs/cloudflare-containers-ca.crt /usr/local/share/ca-certificates/cloudflare-containers-ca.crt \
   && update-ca-certificates \
   && rm -rf /var/lib/apt/lists/* \

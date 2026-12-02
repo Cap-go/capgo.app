@@ -32,6 +32,7 @@ import { getBuildLogsToken } from './logs_token.ts'
 import { requestBuild } from './request.ts'
 import { commandSimulator, readSimulator, startSimulator, stopSimulator, type SimulatorBody } from './simulator.ts'
 import { startBuild } from './start.ts'
+import { runTerminalTool, startTerminal, stopTerminal, type TerminalBody } from './terminal.ts'
 import { getBuildStatus } from './status.ts'
 import { uploadSupportLogs } from './support_logs.ts'
 import { tusProxy } from './upload.ts'
@@ -70,6 +71,37 @@ app.post('/simulator/:id/command', middlewareKey(['all', 'write']), async (c) =>
   const body = await getBodyOrQuery<SimulatorBody>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return commandSimulator(c, c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
+})
+
+// POST /build/terminal - Start a cloud terminal (sandboxed Linux workspace) for an app. Billed per minute, ends after 10 idle minutes or 60 minutes.
+app.post('/terminal', middlewareKey(['all', 'write']), async (c) => {
+  const body = await getBodyOrQuery<TerminalBody>(c)
+  const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
+  return startTerminal(c, body, apikey.user_id, Number(apikey.id), apikeyPrincipal(c, apikey.key))
+})
+
+app.post('/terminal/:id/command', middlewareKey(['all', 'write']), async (c) => {
+  const body = await getBodyOrQuery<TerminalBody>(c)
+  const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
+  return runTerminalTool(c, 'run_command', c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
+})
+
+app.post('/terminal/:id/read', middlewareKey(['all', 'write']), async (c) => {
+  const body = await getBodyOrQuery<TerminalBody>(c)
+  const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
+  return runTerminalTool(c, 'read_file', c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
+})
+
+app.post('/terminal/:id/write', middlewareKey(['all', 'write']), async (c) => {
+  const body = await getBodyOrQuery<TerminalBody>(c)
+  const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
+  return runTerminalTool(c, 'write_file', c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
+})
+
+app.post('/terminal/:id/stop', middlewareKey(['all', 'write']), async (c) => {
+  const body = await getBodyOrQuery<TerminalBody>(c)
+  const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
+  return stopTerminal(c, c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
 })
 
 // POST /build/request - Request a new native build

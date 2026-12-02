@@ -2442,6 +2442,54 @@ export const MCP_OUTPUT_SCHEMAS = {
     }).passthrough(),
     'Result of one agent-device command on a running simulator.',
   ),
+  capgo_start_terminal: api(
+    z.object({
+      session_id: z.string().describe('Terminal session id to pass to the other terminal tools.'),
+      app_id: z.string().describe('App the session belongs to.'),
+      status: z.string().describe('Session status, active when started.'),
+      workspace: z.string().describe('Absolute path of the working directory in the sandbox.'),
+      started_at: z.string().describe('ISO time the session started; billing starts here.'),
+      expires_at: z.string().describe('ISO time the session ends at the latest.'),
+      max_duration_minutes: z.number().describe('Longest the session can run, in minutes.'),
+      idle_timeout_minutes: z.number().describe('Minutes without a call after which the session ends.'),
+    }).passthrough(),
+    'Started cloud terminal session.',
+  ),
+  capgo_terminal_run_command: api(
+    z.object({
+      session_id: z.string().describe('Terminal session id.'),
+      tool: z.string().describe('Terminal tool that ran.'),
+      exitCode: z.number().describe('Exit code of the command: 137 when it was stopped at the 120 second limit or at the output cap, -1 when the exit code is unknown.'),
+      stdout: z.string().describe('Combined stdout and stderr, capped at 256 KiB.'),
+      truncated: z.boolean().describe('True when the output was cut at the cap and the command was stopped.'),
+    }).passthrough(),
+    'Result of one shell command in the cloud terminal.',
+  ),
+  capgo_terminal_read_file: api(
+    z.object({
+      session_id: z.string().describe('Terminal session id.'),
+      tool: z.string().describe('Terminal tool that ran.'),
+      content: z.string().describe('Text content of the file.'),
+      truncated: z.boolean().describe('True when the file was larger than the read limit and was cut.'),
+    }).passthrough(),
+    'Text file read from the cloud terminal.',
+  ),
+  capgo_terminal_write_file: api(
+    z.object({
+      session_id: z.string().describe('Terminal session id.'),
+      tool: z.string().describe('Terminal tool that ran.'),
+      ok: z.boolean().describe('True when the file was written.'),
+      path: z.string().describe('Absolute path of the written file in the sandbox.'),
+    }).passthrough(),
+    'File written in the cloud terminal.',
+  ),
+  capgo_stop_terminal: api(
+    z.object({
+      session_id: z.string().describe('Terminal session id.'),
+      status: z.string().describe('ended once the session is stopped.'),
+    }).passthrough(),
+    'Stopped cloud terminal session.',
+  ),
   capgo_plan_mobile_app: planMobileAppOutputSchema,
   capgo_recommend_plugins: recommendPluginsOutputSchema,
   capgo_get_mobile_checklist: mobileChecklistOutputSchema,

@@ -319,4 +319,29 @@ describe('TerminalSession durable object', () => {
     expect(expiresAt).toBeLessThan(now + TERMINAL_IDLE_MS)
     expect(alarms.at(-1)).toBe(expiresAt)
   })
+
+  it('the internal tool route validates the call, refuses ended sessions and blocked commands', async () => {
+    const { session } = await newSession()
+    const call = (body: unknown) => session.onRequest(new Request('https://do/terminal/tool', { method: 'POST', body: JSON.stringify(body) }))
+
+    const unknownTool = await call({ tool: 'rm_rf', arguments: {} })
+    expect(unknownTool.status).toBe(400)
+    expect(await unknownTool.json()).toMatchObject({ error: 'invalid_tool_call' })
+
+    const extraArg = await call({ tool: 'read_file', arguments: { path: 'a.txt', other: 1 } })
+    expect(extraArg.status).toBe(400)
+
+    const denied = await call({ tool: 'run_command', arguments: { command: 'sudo id' } })
+    expect(denied.status).toBe(400)
+    expect(await denied.json()).toEqual({ error: 'command_denied' })
+
+    const outside = await call({ tool: 'read_file', arguments: { path: '../etc/passwd' } })
+    expect(outside.status).toBe(400)
+    expect(await outside.json()).toEqual({ error: 'path_outside_workspace' })
+
+    session.setState({ ...session.state, ended: true })
+    const ended = await call({ tool: 'run_command', arguments: { command: 'ls' } })
+    expect(ended.status).toBe(410)
+    expect(await ended.json()).toEqual({ error: 'session_ended' })
+  })
 })

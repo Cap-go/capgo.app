@@ -106,7 +106,12 @@
           "service": "capgo-admin-dashboard-api",
           "entrypoint": "CliUsageIngest"
         },
-        { "binding": "API_SELF", "service": "capgo_api-prod" }
+        { "binding": "API_SELF", "service": "capgo_api-prod" },
+        {
+          "binding": "TERMINAL",
+          "service": "capgo_terminal-prod",
+          "entrypoint": "TerminalInternal"
+        }
       ],
       "d1_databases": [
         {

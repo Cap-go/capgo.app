@@ -1,5 +1,5 @@
 import { getAgentByName } from './lib/agent_routing.ts'
-import { TERMINAL_MAX_CONCURRENCY_PER_ORG, TERMINAL_MAX_SESSION_MINUTES } from './lib/constants.ts'
+import { TERMINAL_IDLE_MS, TERMINAL_INTERNAL_BODY_MAX_BYTES, TERMINAL_MAX_CONCURRENCY_PER_ORG, TERMINAL_MAX_SESSION_MINUTES } from './lib/constants.ts'
 import { terminalPreflightResponse, withTerminalCors } from './lib/cors.ts'
 import { authErrorResponse } from './lib/errors.ts'
 import { handleTerminalEgress } from './lib/egress_proxy.ts'
@@ -7,6 +7,7 @@ import {
   extractApiKey,
   normalizeTerminalPath,
   parseSessionRoute,
+  readBodyTextWithinLimit,
   readSessionJsonBody,
 } from './lib/http.ts'
 import {
@@ -106,6 +107,104 @@ function mintWsConnectToken(): string {
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
     .replace(/=+$/, '')
+}
+
+const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+type InternalSessionBody = { orgId: string, appId: string, sessionId: string, raw: Record<string, unknown> }
+
+async function readInternalBody(request: Request): Promise<InternalSessionBody | Response> {
+  const text = await readBodyTextWithinLimit(request, TERMINAL_INTERNAL_BODY_MAX_BYTES)
+  if (text === null)
+    return Response.json({ error: 'body_too_large', limit_bytes: TERMINAL_INTERNAL_BODY_MAX_BYTES }, { status: 413 })
+  let raw: unknown
+  try {
+    raw = JSON.parse(text)
+  }
+  catch {
+    return Response.json({ error: 'invalid_json' }, { status: 400 })
+  }
+  const parsed = parseStartSessionBody(raw)
+  if (!parsed || !SESSION_ID_RE.test(parsed.sessionId))
+    return Response.json({ error: 'missing_fields' }, { status: 400 })
+  return { ...parsed, raw: raw as Record<string, unknown> }
+}
+
+function sessionTimes(startedAtMs: number | undefined) {
+  const started = startedAtMs ?? Date.now()
+  return {
+    started_at: new Date(started).toISOString(),
+    expires_at: new Date(started + TERMINAL_MAX_SESSION_MINUTES * 60_000).toISOString(),
+    max_duration_minutes: TERMINAL_MAX_SESSION_MINUTES,
+    idle_timeout_minutes: TERMINAL_IDLE_MS / 60_000,
+  }
+}
+
+/**
+ * Service-binding entrypoint for the Capgo API worker (public API and hosted MCP). It is not
+ * routed from the internet: the API worker authenticates the caller and checks app.build_native
+ * on the app before calling it, and derives org_id from the app itself.
+ */
+export async function handleTerminalInternalFetch(request: Request, env: TerminalEnv): Promise<Response> {
+  if (request.method !== 'POST')
+    return Response.json({ error: 'method_not_allowed' }, { status: 405 })
+  const path = new URL(request.url).pathname
+  const body = await readInternalBody(request)
+  if (body instanceof Response)
+    return body
+  const { orgId, appId, sessionId } = body
+  const sessionKey = buildSessionKey(orgId, appId, sessionId)
+  const props = { sessionKey, orgId, appId }
+
+  try {
+    if (path === '/internal/sessions') {
+      const apikeyId = Number(body.raw.apikey_id)
+      if (!Number.isSafeInteger(apikeyId) || apikeyId <= 0)
+        return Response.json({ error: 'missing_fields' }, { status: 400 })
+      const reserved = await ensureReserved(env.HYPERDRIVE_CAPGO_DIRECT_EU, {
+        sessionKey,
+        orgId,
+        appId,
+        apikeyId,
+        maxDurationMinutes: TERMINAL_MAX_SESSION_MINUTES,
+        maxConcurrency: TERMINAL_MAX_CONCURRENCY_PER_ORG,
+      })
+      if (reserved instanceof Response)
+        return reserved
+      return Response.json({ session_id: sessionId, status: 'active', ...sessionTimes(reserved.startedAtMs) })
+    }
+
+    if (path === '/internal/tool') {
+      const startedAtMs = await activeTerminalSessionStartedAtMs(env.HYPERDRIVE_CAPGO_DIRECT_EU, sessionKey)
+      if (startedAtMs === null)
+        return Response.json({ error: 'session_ended' }, { status: 410 })
+      const agent = await getAgentByName(env.TERMINAL_SESSION, await terminalDurableObjectName(sessionKey), {
+        props: { ...props, startedAtMs },
+      })
+      return await agent.fetch(new Request('https://do/terminal/tool', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tool: body.raw.tool, arguments: body.raw.arguments }),
+      }))
+    }
+
+    if (path === '/internal/end') {
+      const agent = await getAgentByName(env.TERMINAL_SESSION, await terminalDurableObjectName(sessionKey), { props })
+      const ended = await agent.fetch(new Request('https://do/terminal/end', { method: 'POST' }))
+      if (!ended.ok)
+        return ended
+      return Response.json({ session_id: sessionId, status: 'ended' })
+    }
+  }
+  catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    if (message === 'session_ended')
+      return Response.json({ error: 'session_ended' }, { status: 410 })
+    console.error(JSON.stringify({ event: 'terminal_internal_failed', path, session_key: sessionKey, message }))
+    return Response.json({ error: 'internal_error' }, { status: 500 })
+  }
+
+  return Response.json({ error: 'not_found' }, { status: 404 })
 }
 
 async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: ExecutionContext): Promise<Response> {
@@ -311,6 +410,10 @@ export default {
 } satisfies ExportedHandler<TerminalEnv>
 
 export { TerminalSession }
+
+export const TerminalInternal = {
+  fetch: handleTerminalInternalFetch,
+} satisfies ExportedHandler<TerminalEnv>
 
 export const TerminalEgress = {
   fetch: handleTerminalEgress,

@@ -3,7 +3,6 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { McpAgent } from 'agents/mcp'
 import { z } from 'zod/v3'
 import {
-  TERMINAL_COMMAND_MAX_BYTES,
   TERMINAL_COMMAND_TIMEOUT_MS,
   TERMINAL_IDLE_MS,
   TERMINAL_MAX_SESSION_MINUTES,
@@ -12,6 +11,7 @@ import {
 import { finalizeTerminalSession } from './lib/apikey.ts'
 import { TERMINAL_INTERNAL_MCP_BRIDGE } from './lib/mcp_bridge.ts'
 import { buildRunCommandScript } from './lib/run_command.ts'
+import { parseTerminalToolCall, TERMINAL_TOOL_INPUT_SCHEMAS, terminalToolErrorResponse } from './lib/tool_call.ts'
 import {
   destroyContainerOrScheduleRetry,
   finalizeOrScheduleRetry,
@@ -22,7 +22,6 @@ import {
 } from './lib/teardown.ts'
 import {
   assertSafeCommand,
-  isCommandWithinSizeLimit,
   capOutputBytes,
   nextSessionAlarmAtMs,
   readTextWithByteCap,
@@ -32,6 +31,10 @@ import {
 import { requestHasClientMcpHeaders } from './lib/ws.ts'
 
 type McpTextResult = { content: Array<{ type: 'text', text: string }> }
+
+function mcpJson(value: unknown): McpTextResult {
+  return { content: [{ type: 'text', text: JSON.stringify(value) }] }
+}
 
 const SESSION_KEY_STORAGE = 'terminal_session_key'
 const SESSION_PROPS_STORAGE = 'terminal_session_props'
@@ -169,131 +172,167 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       await this.teardown('client_end')
       return Response.json({ status: 'ok' })
     }
+    if (path === '/terminal/tool' && request.method === 'POST')
+      return this.handleToolRequest(request)
     return super.onRequest(request)
   }
 
   async init() {
-    if (this.ctx.container)
-      this.files = new Files(this.ctx.container)
-
     registerMcpTool(
       this.server,
       'run_command',
       'Run a shell command in the session workspace. Output is streamed to connected WebSocket clients.',
-      { command: z.string().min(1).max(TERMINAL_COMMAND_MAX_BYTES).refine(isCommandWithinSizeLimit, { message: 'command_too_long' }) },
-      async ({ command }) => {
-        this.assertActive()
-        assertSafeCommand(command)
-        await this.bumpSessionAlarm()
-        await this.ensureContainer()
-        const container = this.ctx.container!
-        const controller = new AbortController()
-        const deadline = setTimeout(() => controller.abort(), TERMINAL_COMMAND_TIMEOUT_MS)
-        const proc = await container.exec(['sh', '-c', buildRunCommandScript(command, TERMINAL_COMMAND_TIMEOUT_MS)], {
-          cwd: TERMINAL_WORKSPACE_ROOT,
-          user: '1000',
-          stdout: 'pipe',
-          stderr: 'combined',
-          signal: controller.signal,
-        })
-        let bytes = 0
-        let combined = ''
-        let truncated = false
-        let exitCode = -1
-        try {
-          if (proc.stdout) {
-            const reader = proc.stdout.getReader()
-            const decoder = new TextDecoder()
-            // Stop reading as soon as the deadline fires, even if something still holds the pipe.
-            controller.signal.addEventListener('abort', () => {
-              void reader.cancel().catch(() => {})
-            }, { once: true })
-            const emit = (text: string) => {
-              const capped = capOutputBytes(text, bytes)
-              bytes = capped.total
-              truncated = truncated || capped.truncated
-              if (capped.text) {
-                combined += capped.text
-                this.broadcast(JSON.stringify({ type: 'stdout', chunk: capped.text, truncated }))
-              }
-            }
-            try {
-              while (true) {
-                const { done, value } = await reader.read()
-                if (done)
-                  break
-                emit(decoder.decode(value, { stream: true }))
-                if (truncated) {
-                  void proc.kill?.()
-                  break
-                }
-              }
-              const tail = decoder.decode()
-              if (tail)
-                emit(tail)
-            }
-            finally {
-              reader.releaseLock()
-            }
-          }
-          try {
-            exitCode = await proc.exitCode
-          }
-          catch {
-            exitCode = -1
-          }
-        }
-        finally {
-          clearTimeout(deadline)
-        }
-        return {
-          content: [{
-            type: 'text',
-            text: JSON.stringify({ exitCode, stdout: combined, truncated }),
-          }],
-        }
-      },
+      TERMINAL_TOOL_INPUT_SCHEMAS.run_command,
+      async args => mcpJson(await this.runCommand(args.command!)),
     )
 
     registerMcpTool(
       this.server,
       'read_file',
       'Read a file under /workspace/project.',
-      { path: z.string().min(1) },
-      async ({ path }) => {
-        this.assertActive()
-        await this.bumpSessionAlarm()
-        const fullPath = resolveWorkspacePath(path)
-        await this.ensureContainer()
-        const response = await this.files!.readFile(fullPath)
-        const { text, truncated } = await readTextWithByteCap(response)
-        return {
-          content: [{ type: 'text', text: JSON.stringify({ content: text, truncated }) }],
-        }
-      },
+      TERMINAL_TOOL_INPUT_SCHEMAS.read_file,
+      async args => mcpJson(await this.readFile(args.path!)),
     )
 
     registerMcpTool(
       this.server,
       'write_file',
       'Write a file under /workspace/project.',
-      { path: z.string().min(1), content: z.string() },
-      async ({ path, content }) => {
-        this.assertActive()
-        await this.bumpSessionAlarm()
-        const fullPath = resolveWorkspacePath(path)
-        await this.ensureContainer()
-        await this.files!.writeFile(fullPath, content)
-        return {
-          content: [{ type: 'text', text: JSON.stringify({ ok: true, path: fullPath }) }],
-        }
-      },
+      TERMINAL_TOOL_INPUT_SCHEMAS.write_file,
+      async args => mcpJson(await this.writeFile(args.path!, args.content!)),
     )
 
     const startedAt = this.state.startedAtMs || Date.now()
     if (!this.state.startedAtMs)
       this.setState({ ...this.state, startedAtMs: startedAt })
     await this.bumpSessionAlarm()
+  }
+
+  /** Runs one shell command in the workspace and returns its exit code and capped output. */
+  async runCommand(command: string): Promise<{ exitCode: number, stdout: string, truncated: boolean }> {
+    this.assertActive()
+    assertSafeCommand(command)
+    await this.bumpSessionAlarm()
+    await this.ensureContainer()
+    const container = this.ctx.container!
+    const controller = new AbortController()
+    const deadline = setTimeout(() => controller.abort(), TERMINAL_COMMAND_TIMEOUT_MS)
+    const proc = await container.exec(['sh', '-c', buildRunCommandScript(command, TERMINAL_COMMAND_TIMEOUT_MS)], {
+      cwd: TERMINAL_WORKSPACE_ROOT,
+      user: '1000',
+      stdout: 'pipe',
+      stderr: 'combined',
+      signal: controller.signal,
+    })
+    let bytes = 0
+    let combined = ''
+    let truncated = false
+    let exitCode = -1
+    try {
+      if (proc.stdout) {
+        const reader = proc.stdout.getReader()
+        const decoder = new TextDecoder()
+        // Stop reading as soon as the deadline fires, even if something still holds the pipe.
+        controller.signal.addEventListener('abort', () => {
+          void reader.cancel().catch(() => {})
+        }, { once: true })
+        const emit = (text: string) => {
+          const capped = capOutputBytes(text, bytes)
+          bytes = capped.total
+          truncated = truncated || capped.truncated
+          if (capped.text) {
+            combined += capped.text
+            this.broadcast(JSON.stringify({ type: 'stdout', chunk: capped.text, truncated }))
+          }
+        }
+        try {
+          while (true) {
+            const { done, value } = await reader.read()
+            if (done)
+              break
+            emit(decoder.decode(value, { stream: true }))
+            if (truncated) {
+              void proc.kill?.()
+              break
+            }
+          }
+          const tail = decoder.decode()
+          if (tail)
+            emit(tail)
+        }
+        finally {
+          reader.releaseLock()
+        }
+      }
+      try {
+        exitCode = await proc.exitCode
+      }
+      catch {
+        exitCode = -1
+      }
+    }
+    finally {
+      clearTimeout(deadline)
+    }
+    return { exitCode, stdout: combined, truncated }
+  }
+
+  /** Reads a text file under the workspace, capped in size. */
+  async readFile(path: string): Promise<{ content: string, truncated: boolean }> {
+    this.assertActive()
+    await this.bumpSessionAlarm()
+    const fullPath = resolveWorkspacePath(path)
+    await this.ensureContainer()
+    const response = await this.workspaceFiles().readFile(fullPath)
+    const { text, truncated } = await readTextWithByteCap(response)
+    return { content: text, truncated }
+  }
+
+  /** Writes a text file under the workspace. */
+  async writeFile(path: string, content: string): Promise<{ ok: true, path: string }> {
+    this.assertActive()
+    await this.bumpSessionAlarm()
+    const fullPath = resolveWorkspacePath(path)
+    await this.ensureContainer()
+    await this.workspaceFiles().writeFile(fullPath, content)
+    return { ok: true, path: fullPath }
+  }
+
+  private workspaceFiles(): Files {
+    if (!this.files) {
+      if (!this.ctx.container)
+        throw new Error('container_not_configured')
+      this.files = new Files(this.ctx.container)
+    }
+    return this.files
+  }
+
+  /**
+   * Runs one tool for the hosted Capgo MCP and the public API. Only reachable through the
+   * TerminalInternal service binding, after the API worker checked the caller's app permission.
+   */
+  private async handleToolRequest(request: Request): Promise<Response> {
+    let body: unknown
+    try {
+      body = await request.json()
+    }
+    catch {
+      return Response.json({ error: 'invalid_json' }, { status: 400 })
+    }
+    const parsed = parseTerminalToolCall(body)
+    if (!parsed.ok)
+      return Response.json({ error: 'invalid_tool_call', message: parsed.message }, { status: 400 })
+    try {
+      const call = parsed.call
+      if (call.tool === 'run_command')
+        return Response.json(await this.runCommand(call.arguments.command))
+      if (call.tool === 'read_file')
+        return Response.json(await this.readFile(call.arguments.path))
+      return Response.json(await this.writeFile(call.arguments.path, call.arguments.content))
+    }
+    catch (error) {
+      return terminalToolErrorResponse(error)
+    }
   }
 
   async ensureContainer() {

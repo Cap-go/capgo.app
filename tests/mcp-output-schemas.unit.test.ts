@@ -456,6 +456,30 @@ const payloads = {
       result: { devices: [] },
     },
   },
+  capgo_start_terminal: {
+    data: {
+      session_id: '22222222-2222-4222-8222-222222222222',
+      app_id: 'com.example.app',
+      status: 'active',
+      workspace: '/workspace/project',
+      started_at: '2026-12-02T10:00:00.000Z',
+      expires_at: '2026-12-02T11:00:00.000Z',
+      max_duration_minutes: 60,
+      idle_timeout_minutes: 10,
+    },
+  },
+  capgo_terminal_run_command: {
+    data: { session_id: '22222222-2222-4222-8222-222222222222', tool: 'run_command', exitCode: 0, stdout: 'v24.0.0\n', truncated: false },
+  },
+  capgo_terminal_read_file: {
+    data: { session_id: '22222222-2222-4222-8222-222222222222', tool: 'read_file', content: '<h1>Hi</h1>', truncated: false },
+  },
+  capgo_terminal_write_file: {
+    data: { session_id: '22222222-2222-4222-8222-222222222222', tool: 'write_file', ok: true, path: '/workspace/project/index.html' },
+  },
+  capgo_stop_terminal: {
+    data: { session_id: '22222222-2222-4222-8222-222222222222', status: 'ended' },
+  },
   // Guidance tools answer without the API; the payload is unused.
   capgo_plan_mobile_app: null,
   capgo_recommend_plugins: null,
