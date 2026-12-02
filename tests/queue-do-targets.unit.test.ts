@@ -5,7 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { HTTP_DISPATCH_CLAIM_SQL } from '../supabase/functions/_backend/utils/http_dispatch.ts'
 
 // public.queue_do_targets is the per-queue switch the QueueDispatcher reads
-// when it claims outbox wakeups (20261202121207_queue_do_targets).
+// when it claims outbox wakeups (20261202145317_queue_do_targets).
 const WAKEUP_URL = 'http://localhost/functions/v1/triggers/queue_consumer/sync'
 
 describe('queue_do_targets switch', () => {
