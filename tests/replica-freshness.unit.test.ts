@@ -80,21 +80,21 @@ describe('replica freshness', () => {
 
   it('ignores an expired data center figure', async () => {
     stubCaches()
-    const c = contextFrom('HYPERDRIVE_CAPGO_READ_ME')
+    const c = contextFrom('HYPERDRIVE_CAPGO_READ_HK')
     const helper = new CacheHelper(c)
-    await helper.putJson(replicationLagCacheRequest(helper, 'HYPERDRIVE_CAPGO_READ_ME'), { status: 'lagging', max_lag_seconds: 2400, expiresAt: Date.now() - 1 }, 60)
+    await helper.putJson(replicationLagCacheRequest(helper, 'HYPERDRIVE_CAPGO_READ_HK'), { status: 'lagging', max_lag_seconds: 2400, expiresAt: Date.now() - 1 }, 60)
     expect(await edgeCacheTtlForReplicaLag(c, 3600)).toBe(3600)
   })
 
   it('keeps a figure measured while the data center read was in flight', async () => {
     const cache = stubCaches()
-    const c = contextFrom('HYPERDRIVE_CAPGO_READ_AF')
+    const c = contextFrom('HYPERDRIVE_CAPGO_READ_SA')
     const helper = new CacheHelper(c)
-    await helper.putJson(replicationLagCacheRequest(helper, 'HYPERDRIVE_CAPGO_READ_AF'), { status: 'ok', max_lag_seconds: 1, expiresAt: Date.now() + 60_000 }, 60)
+    await helper.putJson(replicationLagCacheRequest(helper, 'HYPERDRIVE_CAPGO_READ_SA'), { status: 'ok', max_lag_seconds: 1, expiresAt: Date.now() + 60_000 }, 60)
     const match = cache.match.getMockImplementation()!
     cache.match.mockImplementationOnce(async (request: Request) => {
       // A probe lands first with a lagging figure.
-      setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_AF', { status: 'lagging', max_lag_seconds: 2400 })
+      setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_SA', { status: 'lagging', max_lag_seconds: 2400 })
       return match(request)
     })
     expect(await edgeCacheTtlForReplicaLag(c, 3600)).toBe(30)
@@ -117,11 +117,11 @@ describe('replica freshness', () => {
   })
 
   it('reads from the EU replica while the regional one is more than 10 minutes behind', () => {
-    vi.stubEnv('SB_REGION', 'af-south-1')
+    vi.stubEnv('SB_REGION', 'sa-east-1')
     const c = {
       ...contextFrom(undefined),
       env: {
-        HYPERDRIVE_CAPGO_READ_AF: { connectionString: 'postgresql://af' },
+        HYPERDRIVE_CAPGO_READ_SA: { connectionString: 'postgresql://sa' },
         HYPERDRIVE_CAPGO_READ_EU: { connectionString: 'postgresql://eu' },
       },
       set: vi.fn(),
@@ -129,20 +129,20 @@ describe('replica freshness', () => {
     try {
       expect(READ_REPLICA_FALLBACK_LAG_SECONDS).toBe(600)
       // No figure (cold isolate, probe error): fail open to the regional replica.
-      expect(getDatabaseURL(c, true)).toBe('postgresql://af')
+      expect(getDatabaseURL(c, true)).toBe('postgresql://sa')
 
-      setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_AF', { status: 'lagging', max_lag_seconds: 600 })
-      expect(getDatabaseURL(c, true)).toBe('postgresql://af')
+      setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_SA', { status: 'lagging', max_lag_seconds: 600 })
+      expect(getDatabaseURL(c, true)).toBe('postgresql://sa')
 
-      setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_AF', { status: 'lagging', max_lag_seconds: 601 })
+      setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_SA', { status: 'lagging', max_lag_seconds: 601 })
       expect(getDatabaseURL(c, true)).toBe('postgresql://eu')
       // Answers cached from the regional replica keep its lag cap.
-      expect(getReadReplicaBinding(c)).toBe('HYPERDRIVE_CAPGO_READ_AF')
+      expect(getReadReplicaBinding(c)).toBe('HYPERDRIVE_CAPGO_READ_SA')
       expect(c.set).toHaveBeenLastCalledWith('databaseSource', 'HYPERDRIVE_CAPGO_READ_EU')
 
       // The figure expires after its TTL: the next read probes the regional replica again.
-      setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_AF', { status: 'lagging', max_lag_seconds: 6000 }, Date.now() - 1)
-      expect(getDatabaseURL(c, true)).toBe('postgresql://af')
+      setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_SA', { status: 'lagging', max_lag_seconds: 6000 }, Date.now() - 1)
+      expect(getDatabaseURL(c, true)).toBe('postgresql://sa')
     }
     finally {
       vi.unstubAllEnvs()
@@ -153,12 +153,12 @@ describe('replica freshness', () => {
     stubCaches()
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2026-10-28T12:00:00Z'))
-    vi.stubEnv('SB_REGION', 'af-south-1')
+    vi.stubEnv('SB_REGION', 'sa-east-1')
     let databaseSource: string | undefined
     const c = {
       ...contextFrom(undefined),
       env: {
-        HYPERDRIVE_CAPGO_READ_AF: { connectionString: 'postgresql://u:p@af.invalid/db' },
+        HYPERDRIVE_CAPGO_READ_SA: { connectionString: 'postgresql://u:p@sa.invalid/db' },
         HYPERDRIVE_CAPGO_READ_EU: { connectionString: 'postgresql://u:p@eu.invalid/db' },
       },
       get: (key: string) => key === 'databaseSource' ? databaseSource : undefined,
@@ -169,7 +169,7 @@ describe('replica freshness', () => {
     }
     try {
       const regional = await getPgClient(c, true)
-      setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_AF', { status: 'lagging', max_lag_seconds: 900 }, Date.now() + 1000)
+      setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_SA', { status: 'lagging', max_lag_seconds: 900 }, Date.now() + 1000)
       const eu = await getPgClient(c, true)
       expect(databaseSource).toBe('HYPERDRIVE_CAPGO_READ_EU')
       vi.setSystemTime(new Date('2026-10-28T12:00:02Z'))
@@ -177,7 +177,7 @@ describe('replica freshness', () => {
       // The regional client is probed after the request context moved to EU.
       ;(regional as any).query = vi.fn().mockResolvedValue({ rows: [{ upstream_lag_seconds: '1200', primary_commit_lag_seconds: null }] })
       await refreshReplicationLag(c, regional)
-      expect(getFreshReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_AF')?.max_lag_seconds).toBe(1200)
+      expect(getFreshReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_SA')?.max_lag_seconds).toBe(1200)
       expect(getFreshReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_EU')).toBeNull()
       await Promise.all([(regional as any).end(), (eu as any).end()])
     }

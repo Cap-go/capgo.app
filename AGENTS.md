@@ -1240,11 +1240,12 @@ regional replica (`HYPERDRIVE_CAPGO_READ_*` in
 - Europe (`EU`)
 - South America (`SA`)
 - Oceania (`OC`)
-- Asia - Japan (`AS_JAPAN`, Tokyo)
-- Asia - India (`AS_INDIA`, Mumbai)
 - Hong Kong (`HK`, asia-east2)
-- Africa (`AF`, africa-south1)
-- Middle East (`ME`, me-central1)
+
+The Japan, India, Africa and Middle East replicas are retired: those plugin
+regions (`AS_JAPAN`, `AS_INDIA`, `AF`, `ME`) still have their own workers and
+read the EU replica (KV plugin state first). Any region without a replica of
+its own reads the EU replica, never the primary.
 
 Applications are configured to read from the nearest replica based on the user's
 location. This repartition is done by Cloudflare snippets at

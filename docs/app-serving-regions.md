@@ -25,7 +25,11 @@ It does not attest the physical location of Worker execution.
 
 Replica selection is checked at the actual connection-string boundary.
 Missing/lagging allowed replicas cannot escape to EU, a disabled binding or the
-primary. The default all/Route path retains the existing routing/lag behavior.
+primary. The AF, AS_INDIA, AS_JAPAN and ME replicas are retired: an allowed
+region among them reads the EU replica, which holds its data now (the
+setting controls update delivery, not where data is stored or replicated).
+So EU is a candidate only when EU or one of those regions is allowed, and an
+app allowed only regions with their own replica never reads it. The default all/Route path retains the existing routing/lag behavior.
 Restricted policies partition app caches by the allowed set and use replica
 queries instead of the globally published KV payload cohort. Hyperdrive caching
 and PostgreSQL replication are unchanged. Global edge/control metadata and

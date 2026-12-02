@@ -145,7 +145,9 @@ describe('regional deleted zip evidence through the real routing helper', () => 
     const fileConfig = z.object({ env: z.object({ prod: bindings }) }).parse(parseJsonc(readFileSync(new URL('../cloudflare_workers/files/wrangler.jsonc', import.meta.url), 'utf8')))
     const pluginConfig = z.object({ env: z.object({ prod_eu: bindings }) }).parse(parseJsonc(readFileSync(new URL('../cloudflare_workers/plugin/wrangler.jsonc', import.meta.url), 'utf8')))
     const reads = fileConfig.env.prod.hyperdrive.filter(binding => binding.binding.startsWith('HYPERDRIVE_CAPGO_READ_'))
-    expect(reads).toHaveLength(SERVING_REGIONS.length)
+    // One per serving region that still has a replica (AF, AS_INDIA, AS_JAPAN, ME are retired).
+    expect(reads.map(binding => binding.binding.replace('HYPERDRIVE_CAPGO_READ_', ''))).toEqual(['NA', 'EU', 'SA', 'OC', 'HK'])
+    expect(reads.every(binding => (SERVING_REGIONS as readonly string[]).includes(binding.binding.replace('HYPERDRIVE_CAPGO_READ_', '')))).toBe(true)
     expect(reads).toEqual(pluginConfig.env.prod_eu.hyperdrive)
     const primary = fileConfig.env.prod.hyperdrive.find(binding => binding.binding === 'HYPERDRIVE_CAPGO_DIRECT_EU')
     expect(reads.every(binding => binding.id !== primary?.id)).toBe(true)
