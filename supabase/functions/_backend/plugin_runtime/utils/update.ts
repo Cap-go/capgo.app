@@ -670,6 +670,9 @@ export async function updateWithPG(
     })
   }
 
+  // Devices off the bundle may get a strategy block (v7 fill): tells the
+  // snippet to look for one. Changing the strategy purges the app's entries.
+  const autoUpdateStrategy = Boolean(channelData && channelData.channels.disable_auto_update !== 'none')
   // Do not write while an override or rollout is already active.
   // A change created after this write shows up within the 60s TTL.
   const readCachePayload = (
@@ -687,6 +690,7 @@ export async function updateWithPG(
         versionName: version.name,
         keyId: version.key_id ?? null,
         planValidUntil: planValidUntilMs(appOwner),
+        autoUpdateStrategy,
       }
     : null
   // Snippet fills only (never the read cache): the same answer holds for every
@@ -708,6 +712,7 @@ export async function updateWithPG(
         versionName: version.name,
         keyId: version.key_id ?? null,
         planValidUntil: planValidUntilMs(appOwner),
+        autoUpdateStrategy,
       }
     : null
   // undefined: no override in the app; null: they cannot be listed, or snippet

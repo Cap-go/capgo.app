@@ -248,6 +248,22 @@ describe('/updates auto-update strategy blocks teach the snippet', () => {
     expect(edgeFill(major)).toMatchObject({ v: 7, bl: { a: 'disableAutoUpdateToMajor' } })
   })
 
+  it('flags the up-to-date answer of a channel with a strategy, so the snippet looks for blocks', async () => {
+    const onBundle = { ...STORE_BINARY, version_name: '2.0.0' }
+    requestInfosPostgresMock.mockResolvedValue({ channelData: metadataChannel(), channelOverride: undefined })
+    const flagged = await runUpdate(onBundle)
+    expect(await flagged.json()).toMatchObject({ error: 'no_new_version_available' })
+    expect(edgeFill(flagged)).toMatchObject({ v: 2, e: 'updates', n: '2.0.0', sb: true })
+    // The block itself never carries the flag.
+    expect(edgeFill(await runUpdate(OLD_NATIVE))).not.toHaveProperty('sb')
+
+    requestInfosPostgresMock.mockResolvedValue({ channelData: baseChannel(), channelOverride: undefined })
+    const plain = await runUpdate(onBundle)
+    expect(await plain.json()).toMatchObject({ error: 'no_new_version_available' })
+    expect(edgeFill(plain)).toMatchObject({ v: 2, n: '2.0.0' })
+    expect(edgeFill(plain)).not.toHaveProperty('sb')
+  })
+
   it('lists the overridden devices of an app with a few overrides', async () => {
     getAppOwnerPostgresMock.mockResolvedValueOnce({
       allow_device_custom_id: true,

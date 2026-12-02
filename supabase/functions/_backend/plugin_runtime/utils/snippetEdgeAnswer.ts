@@ -174,6 +174,13 @@ export interface SnippetUpdatesFill extends SnippetFillBase {
    * gives it only to a device not on `n` with these exact values.
    */
   bl?: SnippetBlockedRule
+  /**
+   * Up-to-date answers only: the channel has an auto-update strategy, so
+   * devices off `n` may have a v7 answer. The snippet reads that entry only
+   * when this is set (the read costs a circuit breaker read); a strategy
+   * change purges the app's entries.
+   */
+  sb?: true
 }
 
 /** Stats actions of the auto-update strategy blocks the snippet may repeat. */
@@ -218,6 +225,8 @@ export interface SnippetUpdatesAnswer {
   keyId: string | null
   /** Unix ms when the trial behind plan_valid ends, null when no date bounds it. */
   planValidUntil: number | null
+  /** The channel's disable_auto_update is not `none` (SnippetUpdatesFill.sb). */
+  autoUpdateStrategy?: boolean
 }
 
 /** Stats replay of a snippet-answered request (see snippetEdgeReplay.ts). */
@@ -329,6 +338,7 @@ export async function setSnippetUpdatesFill(c: Context, appId: string, answer: S
     n: answer.versionName,
     k: answer.keyId,
     cs: opts.legacyChannelSelfStore,
+    ...(answer.autoUpdateStrategy === true ? { sb: true as const } : {}),
   }, appId, opts.excludedDevices)
   if (fill)
     setFillHeader(c, fill)

@@ -786,14 +786,24 @@ function isBlockedDevice(body, fill) {
 
 /**
  * A device the up-to-date answer stored at the app's /updates key does not
- * cover, on a channel serving a bundle: worth reading its v7 entry.
+ * cover, on a channel with an auto-update strategy (fill.sb), that a v7
+ * answer could serve: worth reading its v7 entry. The read costs the circuit
+ * breaker read of two-worker zones, so only devices the edge answers
+ * (sampled, outside provider networks and overrides, answerable plugin and
+ * key) spend it; the app's other fills share these values.
  */
-function isBlockedLookup(mainFill, body) {
+function isBlockedLookup(request, appId, mainFill, body) {
   return isPlainObject(mainFill)
+    && mainFill.sb === true
     && mainFill.e === 'updates' && mainFill.kv !== true && mainFill.b === undefined
     && typeof mainFill.n === 'string' && mainFill.n !== 'builtin'
     && isBlockedCandidate(body)
     && (body.version_name === 'builtin' ? body.version_build : body.version_name) !== mainFill.n
+    && isLiveEdgeFill(mainFill, appId, body.device_id)
+    && !isProviderNetwork(request, mainFill)
+    && !isExcludedDevice(mainFill, appId, body.device_id)
+    && isAnswerablePluginVersion(body.plugin_version, mainFill.cs)
+    && (!body.key_id || !mainFill.k || body.key_id === mainFill.k)
 }
 
 /** The worker's canServeUpToDateFromCache, plus the request schema it validates first. */
@@ -1036,6 +1046,10 @@ function parseEdgeFill(value, endpoint) {
       return null
     if (fill.bl !== undefined && (endpoint !== 'updates' || fill.n === 'builtin' || !isBlockedRule(fill.bl)))
       return null
+    // sb: the channel has an auto-update strategy (up-to-date answers only);
+    // older snippets ignore it.
+    if (fill.sb !== undefined && (fill.sb !== true || endpoint !== 'updates' || fill.bl !== undefined || fill.b !== undefined))
+      return null
     if (fill.ks !== undefined && (typeof fill.ks !== 'number' || fill.ks < 0 || fill.ks > 10000))
       return null
     if (fill.pa !== undefined && (!Array.isArray(fill.pa) || fill.pa.length > MAX_EDGE_PROVIDER_ASNS || !fill.pa.every(asn => Number.isInteger(asn))))
@@ -1224,7 +1238,7 @@ export default {
             return answer
           // Off the channel's bundle: the worker may have taught this native
           // version's block. Leaves the worker fetch and the fill store.
-          if (blockedKey && answerPath && !kvRead && isBlockedLookup(mainFill, body) && canSpend(budget, 1, 2)) {
+          if (blockedKey && answerPath && !kvRead && isBlockedLookup(request, appId, mainFill, body) && canSpend(budget, 1, 2)) {
             const blockedEntry = await readEdgeCache(budget, blockedKey)
             const blockedFill = isPlainObject(blockedEntry.document) ? blockedEntry.document.fill : null
             const blockedAnswer = isPlainObject(blockedFill) && blockedFill.bl !== undefined

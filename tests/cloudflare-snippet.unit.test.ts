@@ -894,6 +894,8 @@ describe('cloudflare snippet edge answers', () => {
     const BLOCKED_BODY = { error: 'disable_auto_update_to_metadata', message: 'Cannot upgrade version, min update version > current version', major: true, version: '1.2.3', old: OLD_NATIVE, kind: 'blocked' }
     const RULE = { a: 'disableAutoUpdateMetadata', vb: OLD_NATIVE, pv: '7.40.0', ob: false }
     const blockedFill = (fill: Record<string, unknown> = {}) => fillHeader({ v: 7, e: 'updates', n: '1.2.3', k: null, cs: true, bl: RULE, ...fill })
+    /** The channel's up-to-date answer, with its auto-update strategy flag. */
+    const strategyFill = (fill: Record<string, unknown> = {}) => fillHeader({ e: 'updates', n: '1.2.3', k: null, cs: true, sb: true, ...fill })
     /** A device on an older bundle and store build than the channel's bundle requires. */
     const oldNative = (overrides: Record<string, unknown> = {}) => updatesBody({ version_name: '1.2.0', version_build: OLD_NATIVE, ...overrides })
     const sentBody = (init: RequestInit | undefined) => JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer))
@@ -902,10 +904,10 @@ describe('cloudflare snippet edge answers', () => {
      * else the metadata block, taught for the request's own values unless
      * `fill` gives another header.
      */
-    const strategyWorker = (fill?: (body: Record<string, any>) => string) => vi.fn(async (_input: unknown, init?: RequestInit) => {
+    const strategyWorker = (fill?: (body: Record<string, any>) => string, upToDateFill = strategyFill()) => vi.fn(async (_input: unknown, init?: RequestInit) => {
       const body = sentBody(init)
       if (body.version_name === '1.2.3')
-        return noNewWithFill()
+        return noNewWithFill(upToDateFill)
       const header = fill
         ? fill(body)
         : blockedFill({ bl: { ...RULE, vb: body.version_build, pv: body.plugin_version, ob: body.version_name === 'builtin' || body.version_name === body.version_build } })
@@ -959,9 +961,59 @@ describe('cloudflare snippet edge answers', () => {
       cache.delete.mockClear()
       fetchMock.mockClear()
       await snippet.fetch(buildRequest('/updates', oldNative()))
-      // App entry, blocked entry (miss), worker, blocked entry store.
+      // App entry, blocked entry (miss), worker, blocked entry store: a
+      // device the edge answers trades the circuit breaker read for it.
       expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(5)
       expect(cache.put).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps the circuit breaker read for the devices it would not answer', async () => {
+      const breakerReads = () => cache.match.mock.calls.map(([key]) => String(key)).filter(key => key.includes('/__internal__/circuit-breaker/'))
+      const blockedReads = () => cache.match.mock.calls.map(([key]) => String(key)).filter(key => key.includes('/__internal__/edge-v4-blocked/'))
+      const sampledOut = (() => {
+        for (let i = 100; ; i++) {
+          const id = `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`
+          if (updatesEdgeCacheBucket(APP_ID, id) >= 5000)
+            return id
+        }
+      })()
+      const providerAsn = PROVIDER_INFRA_ASNS[0]
+      const cases: { upToDate: string, body: Record<string, unknown>, asn?: number }[] = [
+        // No auto-update strategy on the channel: no v7 answer can exist.
+        { upToDate: strategyFill({ sb: undefined }), body: oldNative({ device_id: OTHER_DEVICE_ID }) },
+        // Outside the answered share.
+        { upToDate: strategyFill({ bps: 5000 }), body: oldNative({ device_id: sampledOut }) },
+        // A provider network the app blocks.
+        { upToDate: strategyFill({ v: 3, pa: [providerAsn] }), body: oldNative({ device_id: OTHER_DEVICE_ID }), asn: providerAsn },
+        // A plugin the legacy channel_self store keeps on the worker.
+        { upToDate: strategyFill(), body: oldNative({ device_id: OTHER_DEVICE_ID, plugin_version: '5.8.12' }) },
+        // Another encryption key: the worker answers key_id_mismatch first.
+        { upToDate: strategyFill({ k: 'bundle-key' }), body: oldNative({ device_id: OTHER_DEVICE_ID, key_id: 'other-key' }) },
+      ]
+      for (const { upToDate, body, asn } of cases) {
+        cache = buildCache()
+        vi.stubGlobal('caches', { default: cache })
+        const fetchMock = strategyWorker(undefined, upToDate)
+        installFetch(fetchMock)
+        await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: '00000000-0000-4000-8000-000000000009' })))
+        cache.match.mockClear()
+        await snippet.fetch(buildRequest('/updates', body, {}, { asn }))
+        expect(blockedReads(), JSON.stringify(body)).toEqual([])
+        expect(breakerReads(), JSON.stringify(body)).toHaveLength(1)
+        expect(fetchMock).toHaveBeenCalledTimes(2)
+      }
+    })
+
+    it('ignores a malformed strategy flag', async () => {
+      for (const upToDate of [strategyFill({ sb: 1 }), strategyFill({ sb: false })]) {
+        cache = buildCache()
+        vi.stubGlobal('caches', { default: cache })
+        const fetchMock = strategyWorker(undefined, upToDate)
+        installFetch(fetchMock)
+        await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: '00000000-0000-4000-8000-000000000009' })))
+        await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID })))
+        expect(fetchMock, upToDate).toHaveBeenCalledTimes(2)
+      }
     })
 
     it('sends every other native version, plugin version and bundle to the worker', async () => {
