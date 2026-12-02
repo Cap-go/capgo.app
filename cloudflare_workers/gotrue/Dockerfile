@@ -5,3 +5,4 @@ FROM supabase/gotrue:v2.199.0
 COPY supabase-ca.crt /etc/ssl/certs/supabase-ca.crt
 # The base image's non-root user, restated after COPY.
 USER supabase
+LABEL capgo.config-rev="2026-12-02 passkey vars: a new image restarts the container, which reads vars only at start"
