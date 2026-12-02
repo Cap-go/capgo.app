@@ -24,7 +24,8 @@ const env = {
   region: process.env.S3_REGION || 'us-east-1',
   accessKey: process.env.S3_ACCESS_KEY_ID ?? '',
   secretKey: process.env.S3_SECRET_ACCESS_KEY ?? '',
-  bucket: process.env.S3_BUCKET || 'capgo-r2',
+  // Fixed: workerd.capnp binds R2 to this bucket.
+  bucket: 'capgo-r2',
   candidate: process.env.S3_CANDIDATE || 'unknown',
   // 0 for a server known to ignore If-Match / If-None-Match on PUT (Garage): the probe still
   // reports what it answers, but R2's compare-and-swap is not fenced there, so the fence test skips.
@@ -69,6 +70,8 @@ async function r2<T = Described | null>(op: Record<string, unknown>): Promise<T>
 }
 
 let workerd: ChildProcess | undefined
+// Keys in the bucket before the run, so the escape check only judges this run's writes.
+const existing = new Set<string>()
 let workerdLog = ''
 const s3 = new S3Client({
   endPoint: env.endpoint || 'http://127.0.0.1:1',
@@ -109,6 +112,8 @@ describe.runIf(enabled)(`R2 through the shim on ${env.candidate}`, () => {
     const created = await raw.fetch(`${env.endpoint}/${env.bucket}`, { method: 'PUT' })
     if (!created.ok && created.status !== 409)
       throw new Error(`CreateBucket: ${created.status} ${await created.text()}`)
+    for await (const o of s3.listObjects({ prefix: '' }))
+      existing.add(o.key)
     workerd = spawn('npx', ['--yes', `workerd@${WORKERD_VERSION}`, 'serve', '--experimental', join(here, 'workerd.capnp'), '--socket-addr', `probe=127.0.0.1:${probePort}`, '--socket-addr', `shim=127.0.0.1:${shimPort}`], {
       env: {
         ...process.env,
@@ -349,8 +354,10 @@ describe.runIf(enabled)(`R2 through the shim on ${env.candidate}`, () => {
     }
     const listOther = await shim(`?list=&prefix=${encodeURIComponent('other-bucket/')}`)
     expect(listOther.status).toBe(403)
-    // Nothing landed outside the run's own keys.
-    for await (const o of s3.listObjects({ prefix: '' }))
-      expect(o.key.startsWith('conformance-'), o.key).toBe(true)
+    // Nothing this run wrote landed outside its own keys.
+    for await (const o of s3.listObjects({ prefix: '' })) {
+      if (!existing.has(o.key))
+        expect(o.key.startsWith(`${run}/`), o.key).toBe(true)
+    }
   })
 })

@@ -59,12 +59,12 @@ export async function putObject(s3: S3Client, bucket: string, key: string, reque
   }
   if (isConditional(request.headers))
     throw new ShimError(501, 'NotImplemented', 'A precondition on a put over 8 MiB is not fenced; check it before the put.')
-  await multipartPut(s3, bucket, key, request.headers, body, size)
-  const head = await s3.ok({ method: 'HEAD', bucket, key })
-  return new Response('', { headers: fromS3Headers(head.headers) })
+  // The ETag of this upload's completion, not of a later HEAD that could see another write.
+  const etag = await multipartPut(s3, bucket, key, request.headers, body, size)
+  return new Response('', { headers: { 'etag': `"${etag}"`, 'x-version': etag } })
 }
 
-async function multipartPut(s3: S3Client, bucket: string, key: string, headers: Headers, body: BodyReader, size: number): Promise<void> {
+async function multipartPut(s3: S3Client, bucket: string, key: string, headers: Headers, body: BodyReader, size: number): Promise<string> {
   const uploadId = await createUpload(s3, bucket, key, toS3Headers(headers, { conditions: false }))
   const upload = `uploadId=${encodeURIComponent(uploadId)}`
   try {
@@ -75,7 +75,7 @@ async function multipartPut(s3: S3Client, bucket: string, key: string, headers: 
       const response = await s3.ok({ method: 'PUT', bucket, key, query: `partNumber=${part}&${upload}`, body: bytes })
       parts.push({ part, etag: unquote(response.headers.get('etag')) })
     }
-    await completeUpload(s3, bucket, key, uploadId, parts)
+    return await completeUpload(s3, bucket, key, uploadId, parts)
   }
   catch (error) {
     // Don't leave the parts behind (a failed checksum in r2.js ends up here too).

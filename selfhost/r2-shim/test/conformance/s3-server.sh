@@ -102,7 +102,6 @@ case "${1:-}" in
     echo "S3_REGION=$REGION"
     echo "S3_ACCESS_KEY_ID=$ACCESS_KEY"
     echo "S3_SECRET_ACCESS_KEY=$SECRET_KEY"
-    echo "S3_BUCKET=$BUCKET"
     ;;
   stop)
     docker stop "$NAME" >/dev/null 2>&1 || true

@@ -85,7 +85,8 @@ export async function listParts(s3: S3Client, bucket: string, key: string, uploa
   return Response.json(parts.sort((a, b) => a.part - b.part))
 }
 
-export async function completeUpload(s3: S3Client, bucket: string, key: string, uploadId: string, parts: UploadedPart[]): Promise<void> {
+/** Completes an upload; answers the object's ETag (unquoted), from the same answer. */
+export async function completeUpload(s3: S3Client, bucket: string, key: string, uploadId: string, parts: UploadedPart[]): Promise<string> {
   const xml = `<CompleteMultipartUpload>${parts.map(p =>
     `<Part><PartNumber>${p.part}</PartNumber><ETag>"${escapeXml(p.etag)}"</ETag></Part>`).join('')}</CompleteMultipartUpload>`
   const response = await s3.send({ method: 'POST', bucket, key, query: uploadQuery(uploadId), body: xml })
@@ -97,8 +98,10 @@ export async function completeUpload(s3: S3Client, bucket: string, key: string, 
     const code = mapCode(childText(result, 'Code') ?? 'InternalError')
     throw new ShimError(COMPLETE_ERROR_STATUS[code] ?? 500, code, childText(result, 'Message') ?? code)
   }
-  if (result.name !== 'CompleteMultipartUploadResult')
-    throw new ShimError(500, 'InternalError', `CompleteMultipartUpload answered <${result.name}>.`)
+  const etag = result.name === 'CompleteMultipartUploadResult' ? unquote(childText(result, 'ETag')) : ''
+  if (!etag)
+    throw new ShimError(500, 'InternalError', `CompleteMultipartUpload answered <${result.name}> with no ETag.`)
+  return etag
 }
 
 export async function completeUploadResponse(s3: S3Client, bucket: string, key: string, request: Request, uploadId: string | null): Promise<Response> {

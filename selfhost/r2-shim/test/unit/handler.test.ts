@@ -187,8 +187,9 @@ describe('objects', () => {
       if (method === 'PUT')
         return new Response('', { headers: { etag: `"p${url.searchParams.get('partNumber')}"` } })
       if (method === 'POST')
-        return new Response('<CompleteMultipartUploadResult><ETag>"m-2"</ETag></CompleteMultipartUploadResult>')
-      return new Response(null, { headers: { 'etag': '"m-2"', 'content-length': String(size) } })
+        return new Response('<CompleteMultipartUploadResult><ETag>&#34;m-2&#34;</ETag></CompleteMultipartUploadResult>')
+      // A later write: the answer must still describe this one.
+      return new Response(null, { headers: { 'etag': '"other"', 'content-length': '1' } })
     })
     const response = await call(new Request(blob('capgo/big.zip'), {
       method: 'PUT',
@@ -203,7 +204,6 @@ describe('objects', () => {
       'PUT ?partNumber=1&uploadId=up%2F1%2B%3D',
       'PUT ?partNumber=2&uploadId=up%2F1%2B%3D',
       'POST ?uploadId=up%2F1%2B%3D',
-      'HEAD ',
     ])
     expect(s3.seen[0].headers.get('x-amz-meta-workerd-r2')).toBe('{}')
     expect(s3.seen[1].body.byteLength).toBe(PART)

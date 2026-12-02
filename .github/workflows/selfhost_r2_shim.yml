@@ -10,6 +10,10 @@ on:
     paths:
       - .github/workflows/selfhost_r2_shim.yml
       - selfhost/r2-shim/**
+      # The shim's dependencies (aws4fetch, vitest, the S3 client) and toolchain.
+      - package.json
+      - bun.lock
+      - scripts/setup-bun.sh
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
