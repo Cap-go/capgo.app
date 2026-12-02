@@ -13,10 +13,12 @@ import { TERMINAL_INTERNAL_MCP_BRIDGE } from './lib/mcp_bridge.ts'
 import { buildRunCommandScript } from './lib/run_command.ts'
 import { parseTerminalToolCall, TERMINAL_TOOL_INPUT_SCHEMAS, terminalToolErrorResponse } from './lib/tool_call.ts'
 import {
+  clearPendingDestroy,
   destroyContainerOrScheduleRetry,
   finalizeOrScheduleRetry,
   readPendingDestroy,
   readPendingFinish,
+  readPendingFinishState,
   resolveSessionStartedAtMs,
   type TeardownStorage,
 } from './lib/teardown.ts'
@@ -408,12 +410,21 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       await this.teardown(pending.reason, pending.endedAtMs)
       return
     }
+    // Finish retries stopped at the cap: never call the finish again from this DO. The
+    // exhausted record stays in storage, and the DB row is left for a DB-side cleanup.
+    const finishExhausted = (await readPendingFinishState(this.ctx.storage))?.exhausted === true
     if (this.state.ended && await readPendingDestroy(this.ctx.storage)) {
-      // The DB row is already final; only the container destroy is left.
-      if (await this.destroyContainer())
-        await this.ctx.storage.deleteAll()
+      // The DB row is already final (or its finish retries are exhausted); only the container destroy is left.
+      if (await this.destroyContainer()) {
+        if (finishExhausted)
+          await clearPendingDestroy(this.ctx.storage as unknown as TeardownStorage)
+        else
+          await this.ctx.storage.deleteAll()
+      }
       return
     }
+    if (finishExhausted)
+      return
     const started = this.state.startedAtMs || Date.now()
     const reason = teardownReasonAtAlarm(started, TERMINAL_MAX_SESSION_MINUTES, Date.now())
     await this.teardown(reason)
@@ -443,6 +454,15 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
             session_key: key,
             reason,
             message: error instanceof Error ? error.message : String(error),
+          }))
+        },
+        onExhausted: (state) => {
+          console.error(JSON.stringify({
+            event: 'terminal_finish_retries_exhausted',
+            session_key: key,
+            reason: state.reason,
+            ended_at_ms: state.endedAtMs,
+            attempts: state.attempts,
           }))
         },
       })
