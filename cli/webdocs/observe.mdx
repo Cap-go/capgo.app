@@ -15,6 +15,12 @@ Capgo has no session id: use observe device DEVICE_ID for a device timeline.
 See https://capgo.app/docs/public-api/monitoring/ for the full contract.
 Navigation does not need Expo Router. Listen to history.pushState, history.replaceState, popstate, hashchange, and Capacitor App appUrlOpen, then send action=app_nav with metadata.route.
 
+**Example:**
+
+```bash
+npx @capgo/cli@latest observe summary
+```
+
 ### <a id="observe-logs"></a> 🔹 **Logs**
 
 ```bash
