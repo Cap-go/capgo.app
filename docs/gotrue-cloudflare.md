@@ -157,21 +157,19 @@ that window may need to be requested again.
 
 1. Before merging:
    - push `SUPABASE_SERVICE_ROLE_KEY` to `capgo_gotrue-prod` (see Secrets);
-   - deploy this GoTrue from the PR branch (`bun run deploy:cloudflare:gotrue:prod`, needs
-     Docker), then check that `health` reports the version in the `Dockerfile`: CI only
-     deploys it when the release touches `cloudflare_workers/gotrue/`, and the API must not
-     switch to an older GoTrue;
-   - on the capgo.app zone, create the snippet `gotrue_auth_relay` (any code) with a rule
-     that is **turned off**. CI's snippet deploy refuses a catalog snippet that doesn't
-     exist live; it then uploads `cloudflare_workers/gotrue_auth_relay/index.js` and sets
-     the rule's name and expression from `scripts/snippet/catalog.ts`, leaving it off;
+   - check that GoTrue's `health` reports the version in the `Dockerfile`: CI deploys
+     `capgo_gotrue-prod` only on releases that touch `cloudflare_workers/gotrue/`, so it
+     ships ahead in its own release, and the API must not switch to an older GoTrue;
    - turn hosted sign-ups off before the copy: set `SUPABASE_HOSTED_GOTRUE_NEW_SIGNUPS_ENABLED`
      in `private.settings` to `false` and let a release **before** this one apply it (its
      `sync_hosted_auth_signups` job runs after the migration, so this release's own run is
      too late). Check that job's log says hosted sign-ups are disabled.
-2. Right after the release's deploy finishes (`deploy_snippets` is its last job): turn the
-   `gotrue_auth_relay` rule on. `sb.capgo.app/auth/v1/*` then goes to
-   `https://api.capgo.app/private/console/auth/*` (same method, query and body).
+2. The release switches `sb.capgo.app/auth/v1/*` itself: `deploy_snippets` (its last job)
+   uploads `legacy_cli_manifest_warning`, which now also relays `/auth/v1/*` to
+   `https://api.capgo.app/private/console/auth/*` (same method, query and body), and adds
+   `/auth/v1/` to its rule, which is already on. To send auth back to hosted Auth without a
+   release, remove that clause from the rule's expression in the dashboard (turning the
+   rule off would also stop its legacy CLI handling).
 3. Catch-up for what hosted Auth wrote in between, once the console and `sb.capgo.app` no
    longer reach it (after steps 1-2, so nothing writes there while it runs): paste
    `scripts/ops/auth_cf_catch_up.sql` into the SQL editor and run it. It adds what hosted Auth created since the copy (accounts,

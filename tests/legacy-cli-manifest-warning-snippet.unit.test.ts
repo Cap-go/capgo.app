@@ -139,3 +139,51 @@ describe('legacy_cli_manifest_warning snippet marker', () => {
     expect(upgrade.headers.get(MARKER)).toBeNull()
   })
 })
+
+describe('legacy_cli_manifest_warning snippet: auth relay to our GoTrue', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('relays an email link to the API auth relay with its query, keeping the redirect', async () => {
+    const origin = stubOrigin(new Response(null, { status: 303, headers: { location: 'https://console.capgo.app/forgot_password?step=2#access_token=x' } }))
+
+    const response = await snippet.fetch(new Request('https://sb.capgo.app/auth/v1/verify?token=abc&type=recovery&redirect_to=https%3A%2F%2Fconsole.capgo.app'))
+
+    const [forwarded, init] = origin.mock.calls[0] as [Request, RequestInit]
+    expect(forwarded.url).toBe('https://api.capgo.app/private/console/auth/verify?token=abc&type=recovery&redirect_to=https%3A%2F%2Fconsole.capgo.app')
+    expect(forwarded.method).toBe('GET')
+    expect(init).toEqual({ redirect: 'manual' })
+    expect(response.status).toBe(303)
+    expect(response.headers.get('location')).toBe('https://console.capgo.app/forgot_password?step=2#access_token=x')
+    expect(response.headers.get(MARKER)).toBe('legacy')
+  })
+
+  it('relays a SAML ACS POST with its form body', async () => {
+    const origin = stubOrigin(new Response(null, { status: 302, headers: { location: 'https://console.capgo.app/sso-callback' } }))
+
+    const response = await snippet.fetch(new Request('https://sb.capgo.app/auth/v1/sso/saml/acs', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'SAMLResponse=abc&RelayState=xyz',
+    }))
+
+    const [forwarded] = origin.mock.calls[0] as [Request, RequestInit]
+    expect(forwarded.url).toBe('https://api.capgo.app/private/console/auth/sso/saml/acs')
+    expect(forwarded.method).toBe('POST')
+    expect(await forwarded.text()).toBe('SAMLResponse=abc&RelayState=xyz')
+    expect(response.status).toBe(302)
+  })
+
+  it('leaves auth paths on other hosts and the rest of sb.capgo.app alone', async () => {
+    const origin = stubOrigin(new Response('ok'))
+    const other = new Request('https://example.supabase.co/auth/v1/health')
+    const rest = new Request('https://sb.capgo.app/rest/v1/apps')
+
+    await snippet.fetch(other)
+    await snippet.fetch(rest)
+
+    expect(origin).toHaveBeenNthCalledWith(1, other)
+    expect(origin).toHaveBeenNthCalledWith(2, rest)
+  })
+})
