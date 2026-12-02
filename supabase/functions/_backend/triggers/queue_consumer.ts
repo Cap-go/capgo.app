@@ -12,6 +12,7 @@ import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { integerLikeSchema, safeParseSchema } from '../utils/schema_validation.ts'
 import { backgroundTask, getEnv, WAIT_FOR_COMPLETION_HEADER } from '../utils/utils.ts'
 import { perMessageManifestSizeLookupBudget } from '../utils/manifest_size_lookup_budget.ts'
+import { ZONE_BANDWIDTH_BUDGET_ERROR, ZONE_BANDWIDTH_BUDGET_RETRY_SECONDS } from '../utils/zoneBandwidth.ts'
 import { skipLegacyManifestSize, updateDeltaFileSize } from './on_manifest_create.ts'
 
 // Define constants
@@ -542,9 +543,28 @@ async function processQueueMessage(c: Context, queueName: string, message: Messa
   }
 }
 
+const CRON_BANDWIDTH_ZONE_QUEUE = 'cron_bandwidth_zone'
+const CRON_BANDWIDTH_ZONE_BATCH_SIZE = 2
+const CRON_BANDWIDTH_ZONE_CONCURRENCY = 1
+
+async function delayCronBandwidthBudgetRetries(
+  db: Awaited<ReturnType<typeof getPgClient>>,
+  msgIds: number[],
+  delaySeconds = ZONE_BANDWIDTH_BUDGET_RETRY_SECONDS,
+) {
+  if (msgIds.length === 0)
+    return
+  await db.query(
+    'SELECT public.delay_cron_bandwidth_zone_queue_messages($1::bigint[], $2::integer)',
+    [msgIds, delaySeconds],
+  )
+}
+
 function getQueueBatchSize(queueName: string, requestedBatchSize: number): number {
   if (queueName === 'cron_onboarding_refresh_apps')
     return Math.min(requestedBatchSize, ONBOARDING_MESSAGES_PER_MINUTE)
+  if (queueName === CRON_BANDWIDTH_ZONE_QUEUE)
+    return Math.min(requestedBatchSize, CRON_BANDWIDTH_ZONE_BATCH_SIZE)
   if (isVersionQueueFunction(queueName))
     return Math.min(requestedBatchSize, VERSION_QUEUE_BATCH_SIZE)
   return requestedBatchSize
@@ -553,6 +573,8 @@ function getQueueBatchSize(queueName: string, requestedBatchSize: number): numbe
 function getQueueHttpConcurrency(queueName: string): number {
   if (isOnboardingQueue(queueName))
     return ONBOARDING_MESSAGES_PER_MINUTE
+  if (queueName === CRON_BANDWIDTH_ZONE_QUEUE)
+    return CRON_BANDWIDTH_ZONE_CONCURRENCY
   if (queueName === 'on_manifest_create')
     return MANIFEST_QUEUE_HTTP_CONCURRENCY
   if (isVersionQueueFunction(queueName))
@@ -701,6 +723,37 @@ async function deleteUncheckpointedSuccessMessages(
 
   cloudlog({ requestId: c.get('requestId'), message: `[${queueName}] Deleting ${successMessagesPendingDelete.length} successful messages from queue.` })
   await delete_queue_message_batch(c, db, queueName, successMessagesPendingDelete.map(msg => msg.msg_id))
+}
+
+async function finalizeQueueBatchAcknowledgements(
+  c: Context,
+  db: Awaited<ReturnType<typeof getPgClient>>,
+  queueName: string,
+  messagesFailed: ProcessedQueueMessage[],
+  successMessages: ProcessedQueueMessage[],
+): Promise<void> {
+  if (queueName === CRON_BANDWIDTH_ZONE_QUEUE) {
+    const budgetFailed = messagesFailed.filter(message => message.errorDetails.errorCode === ZONE_BANDWIDTH_BUDGET_ERROR)
+    if (budgetFailed.length > 0) {
+      try {
+        await delayCronBandwidthBudgetRetries(db, budgetFailed.map(message => message.msg_id))
+      }
+      catch (error) {
+        cloudlogErr({
+          requestId: c.get('requestId'),
+          message: `[${queueName}] Failed to delay budget-depleted queue messages.`,
+          error: serializeError(error),
+          queueName,
+          messageCount: budgetFailed.length,
+        })
+      }
+    }
+  }
+
+  // Successful messages are deleted below, so only failed ones keep a CF ID trail.
+  await persistQueueCfIds(c, db, queueName, messagesFailed)
+
+  await deleteUncheckpointedSuccessMessages(c, db, queueName, successMessages)
 }
 
 async function reportQueueFailures(c: Context, queueName: string, messagesFailed: ProcessedQueueMessage[]): Promise<number> {
@@ -874,10 +927,7 @@ async function processQueue(c: Context, db: Awaited<ReturnType<typeof getPgClien
 
   const { failed: messagesFailed, successful: successMessages } = partitionQueueResultsForAck(results)
 
-  // Successful messages are deleted below, so only failed ones keep a CF ID trail.
-  await persistQueueCfIds(c, db, queueName, messagesFailed)
-
-  await deleteUncheckpointedSuccessMessages(c, db, queueName, successMessages)
+  await finalizeQueueBatchAcknowledgements(c, db, queueName, messagesFailed, successMessages)
   const actionableFailureCount = await reportQueueFailures(c, queueName, messagesFailed)
 
   if (successMessages.length !== messagesToProcess.length) {
@@ -1226,6 +1276,7 @@ app.post('/sync', async (c) => {
 export const __queueConsumerTestUtils__ = {
   archiveQueueMessages: archive_queue_messages,
   deleteQueueMessageBatch: delete_queue_message_batch,
+  finalizeQueueBatchAcknowledgements,
   readQueue,
   defaultBatchSize: DEFAULT_BATCH_SIZE,
   extractErrorDetails,
