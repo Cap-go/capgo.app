@@ -18,11 +18,7 @@ import { Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
   formatPublishedCliRpcCall,
-
-  resolveLatestPublishedCliTag,
-  resolvePublishedCliNpmInstallVersion,
-  resolvePublishedCliRpcContract,
-  resolvePublishedCliRpcSourceTag,
+  loadPublishedCliContract,
   rpcCallMatchesOverload,
 } from '../scripts/published-cli-contract.ts'
 import {
@@ -53,16 +49,14 @@ interface PublishedCliContractContext {
 
 let publishedCliContract: PublishedCliContractContext | undefined
 
-function loadPublishedCliContract(): PublishedCliContractContext {
+function getPublishedCliContract(): PublishedCliContractContext {
   if (!publishedCliContract) {
-    const tag = resolveLatestPublishedCliTag()
-    const npmVersion = resolvePublishedCliNpmInstallVersion(tag)
-    const { rpcSourceTag, rpcCalls } = resolvePublishedCliRpcContract(resolvePublishedCliRpcSourceTag(tag, npmVersion))
+    const loaded = loadPublishedCliContract()
     publishedCliContract = {
-      tag,
-      npmVersion,
-      rpcSourceTag,
-      rpcCalls,
+      tag: loaded.tag,
+      npmVersion: loaded.npmVersion,
+      rpcSourceTag: loaded.rpcSourceTag,
+      rpcCalls: loaded.rpcCalls,
     }
   }
 
@@ -126,7 +120,7 @@ describe('cRITICAL published CLI RPC contract', () => {
   let contract: PublishedCliContractContext
 
   beforeAll(() => {
-    contract = loadPublishedCliContract()
+    contract = getPublishedCliContract()
     pool = new Pool({ connectionString: POSTGRES_URL })
     expect(contract.rpcCalls.length, `No RPC calls extracted from ${contract.rpcSourceTag}`).toBeGreaterThan(0)
   })
