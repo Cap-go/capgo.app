@@ -13,6 +13,7 @@ import { BRES, createAllCatch, createHono, quickError, useCors } from '../../sup
 import { cloudlog } from '../../supabase/functions/_backend/plugin_runtime/utils/logging.ts'
 import { startPluginStateReadMetrics } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts'
 import { isPluginStateShared, parsePluginStateShareBps, pluginStateBucket } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
+import { pluginSkipsSupabaseStatsFallback } from '../../supabase/functions/_backend/plugin_runtime/utils/supabase_write_guard.ts'
 import { consumeSnippetEdgeStatsMessage, handleSnippetEdgeStatsMessage, relaySnippetEdgeStatsMessage, SNIPPET_EDGE_STATS_CONSUME_PATH } from '../../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 import { getEnv } from '../../supabase/functions/_backend/plugin_runtime/utils/utils.ts'
 import { version } from '../../supabase/functions/_backend/plugin_runtime/utils/version.ts'
@@ -27,7 +28,7 @@ app.use('*', async (c, next) => {
   if (requestSignal)
     c.set('pluginReadAbortSignal', requestSignal)
 
-  c.set('skipSupabaseStatsFallback', true)
+  c.set('skipSupabaseStatsFallback', pluginSkipsSupabaseStatsFallback(c.env))
   c.set('skipSupabaseNotificationWrites', true)
   c.set('queuePluginNotifications', true)
   c.set('skipChannelSelfPostgresFallback', true)

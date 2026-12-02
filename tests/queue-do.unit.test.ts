@@ -213,7 +213,7 @@ describe('queue Durable Object wrangler config', () => {
 
   it('binds them in every env that runs the queue dispatcher', () => {
     const envs = Object.entries(config.env).filter(([, env]) => env.durable_objects?.bindings.some(binding => binding.name === 'QUEUE_DISPATCHER'))
-    expect(envs.map(([name]) => name).sort()).toEqual(['alpha', 'local', 'preprod', 'prod'])
+    expect(envs.map(([name]) => name).sort()).toEqual(['alpha', 'local', 'preprod', 'prod', 'selfhost'])
     for (const [, env] of envs) {
       expect(env.durable_objects?.bindings).toContainEqual({ name: 'QUEUE_CONSUMER', class_name: 'QueueConsumer' })
       expect(env.durable_objects?.bindings).toContainEqual({ name: 'QUEUE_MESSAGE', class_name: 'QueueMessage' })

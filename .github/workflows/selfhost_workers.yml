@@ -1,0 +1,165 @@
+name: Self-host Workers image
+
+# ghcr.io/cap-go/capgo-workers (selfhost/capgo-workers/Dockerfile): the api, plugin and files
+# Workers on self-hosted workerd. Capgo Cloud does not use it, so this workflow is separate from
+# build_and_deploy.yml and can never block a deploy. Separate from selfhost_images.yml too: the
+# image depends on the backend sources, and capgo-setup should not rebuild on every backend PR.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/selfhost_workers.yml
+      - selfhost/capgo-workers/**
+      - selfhost/r2-shim/src/**
+      - scripts/selfhost/**
+      - scripts/generate-plugin-route-hosts.ts
+      - scripts/selfhost-setup.ts
+      - cloudflare_workers/api/**
+      - cloudflare_workers/plugin/**
+      - cloudflare_workers/files/**
+      - supabase/functions/**
+      - supabase/bootstrap.sql
+      - supabase/migrations/**
+      - supabase/seed.sql
+      - package.json
+      - bun.lock
+  push:
+    tags:
+      - "capgo-[0-9]*"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+env:
+  IMAGE: ghcr.io/cap-go/capgo-workers
+  # Same database image as supabase/local-db.compose.yml (Docker Hub: no pull limit on hosted runners).
+  POSTGRES_IMAGE: supabase/postgres:17.6.1.143
+
+jobs:
+  # Builds the image and runs it against Postgres and an S3 server (selfhost/capgo-workers/test/smoke.sh).
+  smoke:
+    if: github.event_name == 'pull_request'
+    name: capgo-workers smoke test (amd64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24.x
+      - name: Checkout repository
+        uses: actions/checkout@v6
+      - name: Setup bun
+        run: bash scripts/setup-bun.sh
+      - name: Install dependencies
+        run: bun install
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: selfhost/capgo-workers/Dockerfile
+          load: true
+          tags: capgo-workers:test
+      - name: Smoke test
+        run: selfhost/capgo-workers/test/smoke.sh capgo-workers:test
+
+  # Native build per architecture, pushed by digest on a capgo-* tag; `publish` tags them.
+  build:
+    if: github.event_name == 'push'
+    name: Build capgo-workers (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: selfhost/capgo-workers/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+      - name: Save digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p digests
+          touch "digests/${DIGEST#sha256:}"
+      - name: Upload digest
+        uses: actions/upload-artifact@v6
+        with:
+          name: capgo-workers-digest-${{ matrix.arch }}
+          path: digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # capgo-1.2.3 -> 1.2.3, 1, latest. capgo-1.2.3-alpha.4 -> alpha only. Same tags as capgo-setup.
+  publish:
+    if: github.event_name == 'push'
+    needs: build
+    name: Publish capgo-workers
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - name: Download digests
+        uses: actions/download-artifact@v6
+        with:
+          pattern: capgo-workers-digest-*
+          path: digests
+          merge-multiple: true
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag the multi-arch image
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#capgo-}"
+          if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]]; then
+            tags=(alpha)
+          elif [[ "$version" =~ ^([0-9]+)\.[0-9]+\.[0-9]+$ ]]; then
+            tags=("$version" "${BASH_REMATCH[1]}" latest)
+          else
+            echo "::error::Unexpected release tag: $TAG"
+            exit 1
+          fi
+          tag_args=()
+          for tag in "${tags[@]}"; do tag_args+=(-t "$IMAGE:$tag"); done
+          digests=()
+          for file in digests/*; do digests+=("$IMAGE@sha256:$(basename "$file")"); done
+          docker buildx imagetools create "${tag_args[@]}" "${digests[@]}"
+          docker buildx imagetools inspect "$IMAGE:${tags[0]}"
