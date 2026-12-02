@@ -25,7 +25,7 @@ docker run -d --name workers --network <stack network> -v capgo-workers:/data \
   -e SUPABASE_URL=https://<domain> \
   -e SUPABASE_SERVICE_ROLE_KEY=<service_role JWT> \
   -e SUPABASE_ANON_KEY=<anon JWT> \
-  -e S3_ENDPOINT=http://s3:9000 -e S3_ACCESS_KEY_ID=<key> -e S3_SECRET_ACCESS_KEY=<secret> \
+  -e S3_ENDPOINT=https://s3.<domain> -e S3_ACCESS_KEY_ID=<key> -e S3_SECRET_ACCESS_KEY=<secret> \
   ghcr.io/cap-go/capgo-workers
 ```
 
