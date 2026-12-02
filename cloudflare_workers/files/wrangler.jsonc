@@ -76,24 +76,8 @@
           "id": "01688f6b86784166abdfa4105f58933f"
         },
         {
-          "binding": "HYPERDRIVE_CAPGO_READ_AS_JAPAN",
-          "id": "a67b33ba7ef54219978ec56eca5096e1"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_AS_INDIA",
-          "id": "7f6e8255a9124531b1b07f11fdc257a7"
-        },
-        {
           "binding": "HYPERDRIVE_CAPGO_READ_HK",
           "id": "f9b9990c5ee34327947299bd5e70d273"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_AF",
-          "id": "339dcaae4c204d808903a6dc6fa372d0"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_ME",
-          "id": "0efae3d612984c16b030f1447e269442"
         }
       ],
       "routes": [
@@ -282,24 +266,8 @@
           "id": "01688f6b86784166abdfa4105f58933f"
         },
         {
-          "binding": "HYPERDRIVE_CAPGO_READ_AS_JAPAN",
-          "id": "a67b33ba7ef54219978ec56eca5096e1"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_AS_INDIA",
-          "id": "7f6e8255a9124531b1b07f11fdc257a7"
-        },
-        {
           "binding": "HYPERDRIVE_CAPGO_READ_HK",
           "id": "f9b9990c5ee34327947299bd5e70d273"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_AF",
-          "id": "339dcaae4c204d808903a6dc6fa372d0"
-        },
-        {
-          "binding": "HYPERDRIVE_CAPGO_READ_ME",
-          "id": "0efae3d612984c16b030f1447e269442"
         }
       ],
       "observability": {

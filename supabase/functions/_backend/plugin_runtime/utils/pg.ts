@@ -124,14 +124,10 @@ export interface ChannelLookupResult { id: number, name: string, allow_device_se
 // Bandwidth is unlimited on every plan: it is never a plan action.
 export type PlanAction = 'mau' | 'storage'
 type ReadReplicaHyperdriveBinding
-  = | 'HYPERDRIVE_CAPGO_READ_AS_JAPAN'
-    | 'HYPERDRIVE_CAPGO_READ_AS_INDIA'
-    | 'HYPERDRIVE_CAPGO_READ_NA'
+  = | 'HYPERDRIVE_CAPGO_READ_NA'
     | 'HYPERDRIVE_CAPGO_READ_EU'
     | 'HYPERDRIVE_CAPGO_READ_OC'
     | 'HYPERDRIVE_CAPGO_READ_SA'
-    | 'HYPERDRIVE_CAPGO_READ_ME'
-    | 'HYPERDRIVE_CAPGO_READ_AF'
     | 'HYPERDRIVE_CAPGO_READ_HK'
 
 // Scoped per request: awaiting a lag probe started by another request can
@@ -148,14 +144,10 @@ function getReplicationLagInflight(c: Context) {
 }
 
 const READ_REPLICA_ROUTES: { region: ServingRegion, binding: ReadReplicaHyperdriveBinding }[] = [
-  { region: 'AS_JAPAN', binding: 'HYPERDRIVE_CAPGO_READ_AS_JAPAN' },
-  { region: 'AS_INDIA', binding: 'HYPERDRIVE_CAPGO_READ_AS_INDIA' },
   { region: 'NA', binding: 'HYPERDRIVE_CAPGO_READ_NA' },
   { region: 'EU', binding: 'HYPERDRIVE_CAPGO_READ_EU' },
   { region: 'OC', binding: 'HYPERDRIVE_CAPGO_READ_OC' },
   { region: 'SA', binding: 'HYPERDRIVE_CAPGO_READ_SA' },
-  { region: 'ME', binding: 'HYPERDRIVE_CAPGO_READ_ME' },
-  { region: 'AF', binding: 'HYPERDRIVE_CAPGO_READ_AF' },
   { region: 'HK', binding: 'HYPERDRIVE_CAPGO_READ_HK' },
 ]
 
@@ -401,12 +393,17 @@ function findRegionalReadReplicaRoute(c: Context, dbRegion: string | undefined) 
  * Replica a request reads when it is not behind: the EU replica for requests
  * on the KV plugin state path (readsUseEUReplica), so their misses and
  * fallbacks leave the regional replica alone; otherwise the region's own.
+ * A region without a replica of its own (AF, AS_INDIA, AS_JAPAN, ME are
+ * retired) reads the EU one, never the primary.
  */
 function findHomeReadReplicaRoute(c: Context, dbRegion: string | undefined) {
   // Before the regional lookup: a region at `on` keeps working once its own binding is removed.
   if (c.env[EU_READ_REPLICA_ROUTE.binding] && readsUseEUReplica(c))
     return EU_READ_REPLICA_ROUTE
-  return findRegionalReadReplicaRoute(c, dbRegion)
+  const regional = findRegionalReadReplicaRoute(c, dbRegion)
+  if (regional || !dbRegion || !c.env[EU_READ_REPLICA_ROUTE.binding])
+    return regional
+  return EU_READ_REPLICA_ROUTE
 }
 
 /**
@@ -457,8 +454,9 @@ function getReadOnlyDatabaseURL(c: Context, dbRegion: string | undefined): strin
   if (!selectedRoute)
     return null
 
-  // KV plugin state requests read EU by design (findHomeReadReplicaRoute): not worth a log line each.
-  if (selectedRoute.region !== dbRegion && !(selectedRoute === EU_READ_REPLICA_ROUTE && readsUseEUReplica(c)))
+  // KV plugin state requests and regions without a replica read EU by design
+  // (findHomeReadReplicaRoute): not worth a log line each.
+  if (selectedRoute.region !== dbRegion && READ_REPLICA_ROUTES.some(route => route.region === dbRegion) && !(selectedRoute === EU_READ_REPLICA_ROUTE && readsUseEUReplica(c)))
     cloudlog({ requestId: c.get('requestId'), message: 'Reading from an alternate regional replica', dbRegion, selectedRegion: selectedRoute.region })
   setDatabaseSource(c, selectedRoute.binding)
   return c.env[selectedRoute.binding].connectionString

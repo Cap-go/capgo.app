@@ -229,14 +229,10 @@ interface ChannelLookupResult { id: number, name: string, allow_device_self_set:
 // Bandwidth is unlimited on every plan: it is never a plan action.
 export type PlanAction = 'mau' | 'storage'
 type ReadReplicaHyperdriveBinding
-  = | 'HYPERDRIVE_CAPGO_READ_AS_JAPAN'
-    | 'HYPERDRIVE_CAPGO_READ_AS_INDIA'
-    | 'HYPERDRIVE_CAPGO_READ_NA'
+  = | 'HYPERDRIVE_CAPGO_READ_NA'
     | 'HYPERDRIVE_CAPGO_READ_EU'
     | 'HYPERDRIVE_CAPGO_READ_OC'
     | 'HYPERDRIVE_CAPGO_READ_SA'
-    | 'HYPERDRIVE_CAPGO_READ_ME'
-    | 'HYPERDRIVE_CAPGO_READ_AF'
     | 'HYPERDRIVE_CAPGO_READ_HK'
 
 interface ReplicationLagStatus {
@@ -263,14 +259,10 @@ function getReplicationLagInflight(c: Context) {
 }
 
 const READ_REPLICA_ROUTES: { region: string, binding: ReadReplicaHyperdriveBinding }[] = [
-  { region: 'AS_JAPAN', binding: 'HYPERDRIVE_CAPGO_READ_AS_JAPAN' },
-  { region: 'AS_INDIA', binding: 'HYPERDRIVE_CAPGO_READ_AS_INDIA' },
   { region: 'NA', binding: 'HYPERDRIVE_CAPGO_READ_NA' },
   { region: 'EU', binding: 'HYPERDRIVE_CAPGO_READ_EU' },
   { region: 'OC', binding: 'HYPERDRIVE_CAPGO_READ_OC' },
   { region: 'SA', binding: 'HYPERDRIVE_CAPGO_READ_SA' },
-  { region: 'ME', binding: 'HYPERDRIVE_CAPGO_READ_ME' },
-  { region: 'AF', binding: 'HYPERDRIVE_CAPGO_READ_AF' },
   { region: 'HK', binding: 'HYPERDRIVE_CAPGO_READ_HK' },
 ]
 
@@ -526,7 +518,10 @@ function setDatabaseSource(c: Context, source: string): void {
 }
 
 function getReadOnlyDatabaseURL(c: Context, dbRegion: string | undefined): string | null {
+  // A region without a replica of its own (AF, AS_INDIA, AS_JAPAN, ME are
+  // retired) reads the EU one rather than the primary.
   const selectedRoute = READ_REPLICA_ROUTES.find(route => route.region === dbRegion && c.env[route.binding])
+    ?? (dbRegion ? READ_REPLICA_ROUTES.find(route => route.region === 'EU' && c.env[route.binding]) : undefined)
   if (!selectedRoute)
     return null
 
