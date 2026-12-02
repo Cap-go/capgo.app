@@ -104,4 +104,17 @@ describe('resolveDeltaEncryptionSettings checksum format', () => {
     const result = await runWithUploadReporter(quietReporter, () => resolveDeltaEncryptionSettings(options, 'v2'))
     expect(result.checksumSignatureFormat).toBe('v3')
   })
+
+  it('matches the bundle path for a Cordova project without a Cordova updater', async () => {
+    // prepareBundleArtifact finds no Cordova updater and signs V2; the delta files must not use another format.
+    rmSync(join(projectDir, 'node_modules', '@capgo', 'cordova-updater'), { recursive: true, force: true })
+    writeFileSync(join(projectDir, 'package.json'), JSON.stringify({
+      name: 'delta-v4-fixture',
+      version: '1.0.0',
+      dependencies: { '@capgo/capacitor-updater': '9.0.0' },
+    }))
+    const options = { delta: true, mode: 'cordova' } as OptionsUpload
+    const result = await runWithUploadReporter(quietReporter, () => resolveDeltaEncryptionSettings(options, 'v2'))
+    expect(result.checksumSignatureFormat).toBe('v2')
+  })
 })

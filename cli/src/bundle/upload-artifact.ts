@@ -237,7 +237,10 @@ export async function resolveDeltaEncryptionSettings(options: OptionsUpload, enc
   // Check if updater supports hex checksum format (for delta updates with encryption)
   if (options.delta && (options.encryptDelta || encryptionMethod === 'v2')) {
     const root = findProjectRoot()
-    const updaterVersion = await getInstalledVersion('@capgo/capacitor-updater', root, options.packageJson)
+    // Same updater as prepareBundleArtifact, so the bundle checksum and the delta file hashes use one format
+    // (a Cordova project never gets V4 from a stray Capacitor dependency).
+    const resolvedUpdater = await resolveUpdaterForUpload(options, root)
+    const updaterVersion = resolvedUpdater?.version
     let coerced
     try {
       coerced = updaterVersion ? parse(updaterVersion) : undefined
@@ -246,13 +249,9 @@ export async function resolveDeltaEncryptionSettings(options: OptionsUpload, enc
       coerced = undefined
     }
 
-    if (updaterVersion && coerced) {
+    if (resolvedUpdater && updaterVersion && coerced) {
       // Hex checksum is supported in versions >= 5.30.0, 6.30.0, 7.30.0; updater 9 signs the encrypted bytes too (V4).
-      // Same updater package as prepareBundleArtifact, so a Cordova project never gets V4 from a stray Capacitor dependency.
-      const updaterPackageName = isCordovaMode(options.mode)
-        ? (await resolveUpdaterForUpload(options, root))?.packageName ?? ''
-        : '@capgo/capacitor-updater'
-      checksumSignatureFormat = resolveChecksumSignatureFormat(coerced, updaterPackageName)
+      checksumSignatureFormat = resolveChecksumSignatureFormat(coerced, resolvedUpdater.packageName)
 
       if (options.verbose && checksumSignatureFormat !== 'v2')
         log.info(`[Verbose] Using hex checksum format for updater version ${updaterVersion} (${checksumSignatureFormat.toUpperCase()})`)
