@@ -14,10 +14,12 @@ One workerd process serves all three Workers:
 
 They share their KV namespaces, R2 buckets and Durable Object storage, so run **one**
 container and point the proxy's upstreams at its three ports (`CAPGO_API_UPSTREAM=workers:8787`,
-`CAPGO_PLUGIN_UPSTREAM=workers:8788`, `CAPGO_FILES_UPSTREAM=workers:8789`).
+`CAPGO_PLUGIN_UPSTREAM=workers:8788`, `CAPGO_FILES_UPSTREAM=workers:8789`). Run it on the stack's Docker
+network (create it first), next to the proxy, Postgres, GoTrue and the S3 server, and don't publish
+its ports.
 
 ```sh
-docker run -d --name workers -v capgo-workers:/data \
+docker run -d --name workers --network <stack network> -v capgo-workers:/data \
   -e DATABASE_URL=postgresql://postgres:<password>@db:5432/postgres \
   -e API_SECRET=<random> \
   -e SUPABASE_URL=https://<domain> \
@@ -59,15 +61,15 @@ docker run -d --name workers -v capgo-workers:/data \
 
 Required:
 
-| Variable                                   | Meaning                                                                  |
-| ------------------------------------------ | ------------------------------------------------------------------------ |
-| `DATABASE_URL`                             | Postgres, as `postgres`. Used for writes and, by default, for reads.     |
-| `API_SECRET`                               | Secret of internal calls. Also the database setting `apikey` (below).    |
-| `SUPABASE_URL`                             | The stack's public origin (the proxy).                                   |
-| `SUPABASE_SERVICE_ROLE_KEY`                | `service_role` JWT signed with GoTrue's `GOTRUE_JWT_SECRET`.             |
-| `SUPABASE_ANON_KEY`                        | `anon` JWT signed with the same secret.                                  |
-| `S3_ENDPOINT`                              | The S3 server's origin, such as `http://s3:9000` (the shim needs a URL). |
-| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | S3 credentials.                                                          |
+| Variable                                   | Meaning                                                                                                                                                                               |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`                             | Postgres, as `postgres`. Used for writes and, by default, for reads.                                                                                                                  |
+| `API_SECRET`                               | Secret of internal calls. Also the database setting `apikey` (below).                                                                                                                 |
+| `SUPABASE_URL`                             | The stack's public origin (the proxy).                                                                                                                                                |
+| `SUPABASE_SERVICE_ROLE_KEY`                | `service_role` JWT signed with GoTrue's `GOTRUE_JWT_SECRET`.                                                                                                                          |
+| `SUPABASE_ANON_KEY`                        | `anon` JWT signed with the same secret.                                                                                                                                               |
+| `S3_ENDPOINT`                              | The S3 server's origin, such as `https://s3.<domain>` (the shim needs a URL). Presigned upload URLs use this origin as is, so it must be reachable by clients as well as the Workers. |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | S3 credentials.                                                                                                                                                                       |
 
 Optional:
 
@@ -121,4 +123,4 @@ selfhost/capgo-workers/test/smoke.sh capgo-workers:test
 The smoke test starts Postgres (`capgo-setup`'s bootstrap and migrations, then `seed.sql`),
 RustFS and the image, then checks the three Workers answer, `/updates` serves a bundle, that
 bundle (written straight to S3) downloads through the files Worker, device stats land in
-Postgres, and the cron starts the QueueDispatcher. CI runs it in `.github/workflows/selfhost_images.yml`.
+Postgres, and the cron starts the QueueDispatcher. CI runs it in `.github/workflows/selfhost_workers.yml`.

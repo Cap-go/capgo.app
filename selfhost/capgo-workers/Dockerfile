@@ -9,7 +9,7 @@
 # docs/selfhost-workers.md). /data holds the Durable Object, KV, queue and cron state.
 #
 # Build from the repository root: docker build -f selfhost/capgo-workers/Dockerfile .
-# Built and published by .github/workflows/selfhost_images.yml.
+# Built, smoke-tested and published by .github/workflows/selfhost_workers.yml.
 
 # Same Bun version as scripts/setup-bun.sh.
 FROM oven/bun:1.3.11-slim AS bun

@@ -14,7 +14,8 @@ set -euo pipefail
 IMAGE="${1:-capgo-workers:test}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 HERE="$ROOT/selfhost/capgo-workers/test"
-PREFIX=capgo-workers-smoke
+# Unique per run: two runs at once never share (or clean up) each other's containers.
+PREFIX="capgo-workers-smoke-$(openssl rand -hex 3)"
 NET="$PREFIX-net"
 DB_PORT="${SMOKE_DB_PORT:-55442}"
 S3_PORT="${SMOKE_S3_PORT:-59010}"
@@ -119,7 +120,14 @@ case "$behind_tls" in
   *) fail "with X-Forwarded-Proto: https, /updates answered $behind_tls" ;;
 esac
 
-download="http://127.0.0.1:$FILES_PORT/files/read/attachments/$BUNDLE_KEY?key=smoke-checksum&device_id=$DEVICE_ID"
+# Download the URL /updates returned, as the plugin does. Without the proxy, /files/* is served on
+# the files Worker's port: only the origin is swapped, the path and query stay as returned.
+returned_url="$(printf '%s' "$updates" | bun -e 'const u = new URL(JSON.parse(await Bun.stdin.text()).url); process.stdout.write(u.pathname + u.search)')"
+case "$returned_url" in
+  /files/read/attachments/"$BUNDLE_KEY"\?*) ;;
+  *) fail "/updates returned an unexpected download path: $returned_url" ;;
+esac
+download="http://127.0.0.1:$FILES_PORT$returned_url"
 curl -sf -o "$WORK/downloaded.zip" "$download" || fail "the bundle download failed"
 cmp -s "$WORK/bundle.zip" "$WORK/downloaded.zip" || fail "the downloaded bundle differs from the one stored in S3"
 range_status="$(curl -s -o "$WORK/range.bin" -w '%{http_code}' -H 'Range: bytes=10-19' "$download")"
