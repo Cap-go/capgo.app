@@ -1,4 +1,7 @@
 import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { compare, valid as isValidSemver } from 'semver'
 
 export const PUBLISHED_CLI_TAG_PREFIX = 'cli-'
@@ -11,7 +14,32 @@ export interface PublishedCliRpcCall {
   argKeys: string[] | null
 }
 
+export interface PublishedCliRpcContractResolution {
+  rpcSourceTag: string
+  rpcCalls: PublishedCliRpcCall[]
+  gitGrepCalls: number
+}
+
+export interface PublishedCliContractLoadResult {
+  tag: string
+  npmVersion: string
+  rpcSourceTag: string
+  rpcCalls: PublishedCliRpcCall[]
+  timingsMs: {
+    tagListing: number
+    npm: number
+    rpcResolution: number
+    total: number
+  }
+  gitGrepCalls: number
+}
+
 export type GitRunner = (args: string[]) => string
+
+const PUBLISHED_CLI_RPC_FLOOR_PATH = join(
+  dirname(fileURLToPath(import.meta.url)),
+  'published-cli-rpc-floor.json',
+)
 
 function defaultGitRunner(args: string[]): string {
   return execFileSync('git', args, { encoding: 'utf8' }).trim()
@@ -78,11 +106,35 @@ export function normalizePublishedCliNpmVersions(parsed: unknown): string[] {
   throw new Error(`Unexpected @capgo/cli versions response: ${JSON.stringify(parsed)}`)
 }
 
+export type RegistryCliVersionRunner = (version: string) => boolean
+
+function defaultRegistryCliVersionRunner(version: string): boolean {
+  const url = `https://registry.npmjs.org/@capgo/cli/${version}`
+  try {
+    execFileSync('curl', ['-sf', url], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    return true
+  }
+  catch {
+    return false
+  }
+}
+
+export function npmCliVersionManifestExists(
+  version: string,
+  registryExists: RegistryCliVersionRunner = defaultRegistryCliVersionRunner,
+): boolean {
+  return registryExists(version)
+}
+
 export function resolvePublishedCliNpmInstallVersion(
   tag: string,
   runNpm: NpmRunner = defaultNpmRunner,
+  registryExists: RegistryCliVersionRunner = defaultRegistryCliVersionRunner,
 ): string {
   const targetVersion = resolvePublishedCliNpmVersion(tag)
+  if (npmCliVersionManifestExists(targetVersion, registryExists))
+    return targetVersion
+
   const publishedVersions = normalizePublishedCliNpmVersions(JSON.parse(runNpm(['view', '@capgo/cli', 'versions', '--json'])))
 
   if (publishedVersions.includes(targetVersion))
@@ -419,21 +471,191 @@ export function extractPublishedCliRpcCalls(tag: string, runGit: GitRunner = def
   return [...calls.values()].sort(comparePublishedCliRpcCalls)
 }
 
-// Newer CLIs stop calling RPCs directly, but customers still run older releases that do.
-// Walk back from sourceTag to the newest published CLI that still calls RPCs so their grants stay protected.
-export function resolvePublishedCliRpcContract(
+export function loadPublishedCliRpcFloorTag(): string {
+  const raw = JSON.parse(readFileSync(PUBLISHED_CLI_RPC_FLOOR_PATH, 'utf8')) as { floorTag?: string }
+  const floorTag = raw.floorTag?.trim()
+  if (!floorTag || !PUBLISHED_CLI_TAG_PATTERN.test(floorTag)) {
+    throw new Error(
+      `${PUBLISHED_CLI_RPC_FLOOR_PATH} must set floorTag to a published CLI tag (for example cli-8.90.0).`,
+    )
+  }
+  return floorTag
+}
+
+function formatPublishedCliRpcCallKeyList(calls: PublishedCliRpcCall[]): string {
+  return calls.map(formatPublishedCliRpcCallKey).join(', ')
+}
+
+function publishedCliRpcCallSetsEqual(left: PublishedCliRpcCall[], right: PublishedCliRpcCall[]): boolean {
+  return formatPublishedCliRpcCallKeyList(left) === formatPublishedCliRpcCallKeyList(right)
+}
+
+function pickaxePatchHasRpcAddition(patch: string): boolean {
+  for (const line of patch.split('\n')) {
+    if (!line.startsWith('+') || line.startsWith('+++'))
+      continue
+    if (/\.rpc\(/.test(line))
+      return true
+  }
+  return false
+}
+
+function gitLogPickaxePatch(floorTag: string, sourceTag: string, runGit: GitRunner): string {
+  if (comparePublishedCliTags(floorTag, sourceTag) >= 0)
+    return ''
+
+  try {
+    return runGit(['log', `${floorTag}..${sourceTag}`, '-S', '.rpc(', '-p', '--', 'cli/src'])
+  }
+  catch (error) {
+    if (isGitGrepNoMatch(error))
+      return ''
+    throw error
+  }
+}
+
+function extractPublishedCliRpcCallsCountingGreps(
+  tag: string,
+  runGit: GitRunner,
+  onGitGrep: () => void,
+): PublishedCliRpcCall[] {
+  onGitGrep()
+  return extractPublishedCliRpcCalls(tag, runGit)
+}
+
+function resolveNewestIntermediatePublishedCliRpcSource(
+  floorTag: string,
   sourceTag: string,
-  runGit: GitRunner = defaultGitRunner,
-): { rpcSourceTag: string, rpcCalls: PublishedCliRpcCall[] } {
-  const candidates = listPublishedCliTags(runGit)
-    .filter(tag => comparePublishedCliTags(tag, sourceTag) <= 0)
+  runGit: GitRunner,
+  onGitGrep: () => void,
+): { rpcSourceTag: string, rpcCalls: PublishedCliRpcCall[] } | null {
+  const intermediateTags = listPublishedCliTags(runGit)
+    .filter(tag => comparePublishedCliTags(tag, floorTag) > 0 && comparePublishedCliTags(tag, sourceTag) <= 0)
+    .sort(comparePublishedCliTags)
     .reverse()
-  for (const tag of candidates) {
-    const rpcCalls = extractPublishedCliRpcCalls(tag, runGit)
+
+  for (const tag of intermediateTags) {
+    const rpcCalls = extractPublishedCliRpcCallsCountingGreps(tag, runGit, onGitGrep)
     if (rpcCalls.length > 0)
       return { rpcSourceTag: tag, rpcCalls }
   }
-  return { rpcSourceTag: sourceTag, rpcCalls: [] }
+
+  return null
+}
+
+function resolvePublishedCliRpcContractAtFloor(
+  floorTag: string,
+  sourceTag: string,
+  runGit: GitRunner,
+  onGitGrep: () => void,
+): { rpcSourceTag: string, rpcCalls: PublishedCliRpcCall[] } {
+  const floorCalls = extractPublishedCliRpcCallsCountingGreps(floorTag, runGit, onGitGrep)
+  if (floorCalls.length === 0) {
+    throw new Error(
+      `Published CLI RPC floor tag ${floorTag} no longer calls PostgREST .rpc( in cli/src. `
+      + `Update scripts/published-cli-rpc-floor.json or restore the floor contract before using the fast path.`,
+    )
+  }
+
+  if (comparePublishedCliTags(floorTag, sourceTag) >= 0)
+    return { rpcSourceTag: floorTag, rpcCalls: floorCalls }
+
+  const pickaxePatch = gitLogPickaxePatch(floorTag, sourceTag, runGit)
+  if (pickaxePatch && pickaxePatchHasRpcAddition(pickaxePatch)) {
+    const intermediate = resolveNewestIntermediatePublishedCliRpcSource(floorTag, sourceTag, runGit, onGitGrep)
+    if (!intermediate) {
+      throw new Error(
+        `Published CLI pickaxe found .rpc( reintroduction between ${floorTag} and ${sourceTag}, `
+        + `but no intermediate cli tag still calls .rpc(. Refusing silent floor fallback.`,
+      )
+    }
+
+    if (!publishedCliRpcCallSetsEqual(intermediate.rpcCalls, floorCalls)) {
+      throw new Error(
+        `Published CLI tag ${intermediate.rpcSourceTag} reintroduced RPC calls `
+        + `(${formatPublishedCliRpcCallKeyList(intermediate.rpcCalls)}) `
+        + `that differ from the floor tag ${floorTag} (${formatPublishedCliRpcCallKeyList(floorCalls)}). `
+        + `Update scripts/published-cli-rpc-floor.json or tighten backend grants before skipping per-tag greps.`,
+      )
+    }
+
+    return intermediate
+  }
+
+  return { rpcSourceTag: floorTag, rpcCalls: floorCalls }
+}
+
+// Newer CLIs stop calling RPCs directly, but customers still run older releases that do.
+// Check the source tag first, then use the pinned floor when newer tags dropped direct .rpc( usage.
+export function resolvePublishedCliRpcContract(
+  sourceTag: string,
+  runGit: GitRunner = defaultGitRunner,
+): PublishedCliRpcContractResolution {
+  let gitGrepCalls = 0
+  const onGitGrep = () => {
+    gitGrepCalls++
+  }
+
+  const floorTag = loadPublishedCliRpcFloorTag()
+  if (comparePublishedCliTags(floorTag, sourceTag) > 0) {
+    throw new Error(
+      `Published CLI RPC floor tag ${floorTag} is newer than source tag ${sourceTag}. `
+      + `Lower the floor or fix the latest published CLI tag before loading the contract.`,
+    )
+  }
+
+  const sourceCalls = extractPublishedCliRpcCallsCountingGreps(sourceTag, runGit, onGitGrep)
+  if (sourceCalls.length > 0)
+    return { rpcSourceTag: sourceTag, rpcCalls: sourceCalls, gitGrepCalls }
+
+  const floorResolution = resolvePublishedCliRpcContractAtFloor(floorTag, sourceTag, runGit, onGitGrep)
+  return { ...floorResolution, gitGrepCalls }
+}
+
+export function loadPublishedCliContract(
+  runGit: GitRunner = defaultGitRunner,
+  runNpm: NpmRunner = defaultNpmRunner,
+  registryExists: RegistryCliVersionRunner = defaultRegistryCliVersionRunner,
+): PublishedCliContractLoadResult {
+  const startedAt = Date.now()
+  let tagListingMs = 0
+  let npmMs = 0
+  let rpcResolutionMs = 0
+
+  const tagStart = Date.now()
+  const tag = resolveLatestPublishedCliTag(runGit)
+  tagListingMs = Date.now() - tagStart
+
+  const npmStart = Date.now()
+  const npmVersion = resolvePublishedCliNpmInstallVersion(tag, runNpm, registryExists)
+  npmMs = Date.now() - npmStart
+
+  const rpcStart = Date.now()
+  const sourceTag = resolvePublishedCliRpcSourceTag(tag, npmVersion, runGit)
+  const { rpcSourceTag, rpcCalls, gitGrepCalls } = resolvePublishedCliRpcContract(sourceTag, runGit)
+  rpcResolutionMs = Date.now() - rpcStart
+
+  const result: PublishedCliContractLoadResult = {
+    tag,
+    npmVersion,
+    rpcSourceTag,
+    rpcCalls,
+    gitGrepCalls,
+    timingsMs: {
+      tagListing: tagListingMs,
+      npm: npmMs,
+      rpcResolution: rpcResolutionMs,
+      total: Date.now() - startedAt,
+    },
+  }
+
+  console.info(
+    `[published-cli-contract] tagListing=${tagListingMs}ms npm=${npmMs}ms `
+    + `rpcResolution=${rpcResolutionMs}ms gitGrepCalls=${gitGrepCalls} `
+    + `latestTag=${tag} npmVersion=${npmVersion} rpcSourceTag=${rpcSourceTag}`,
+  )
+
+  return result
 }
 
 export function formatPublishedCliRpcCall(call: PublishedCliRpcCall): string {
