@@ -15,5 +15,7 @@
   Content-Type: application/json
 /version.json
   cache-control: no-store
+/config.js
+  cache-control: no-cache
 /manifest.webmanifest
   Content-Type: application/manifest+json
