@@ -14,8 +14,11 @@ export function isValidBucketName(name: string): boolean {
   return BUCKET_NAME.test(name) && !name.includes('..')
 }
 
-/** Splits `<bucket>/<key>` and checks both. The key may be empty only when `allowEmptyKey`. */
-export function splitObjectPath(path: string, buckets: ReadonlySet<string>, allowEmptyKey = false): { bucket: string, key: string } {
+/**
+ * Splits `<bucket>/<key>` and checks both. A listing `prefix` only travels as query data, so it
+ * gets the bucket check alone (it may be empty or `.`).
+ */
+export function splitObjectPath(path: string, buckets: ReadonlySet<string>, prefix = false): { bucket: string, key: string } {
   const slash = path.indexOf('/')
   if (slash <= 0)
     throw new ShimError(400, 'InvalidBucketName', 'The path must start with an allowed bucket.')
@@ -23,9 +26,8 @@ export function splitObjectPath(path: string, buckets: ReadonlySet<string>, allo
   const key = path.slice(slash + 1)
   if (!buckets.has(bucket))
     throw new ShimError(403, 'AccessDenied', `Bucket ${JSON.stringify(bucket)} is not in S3_BUCKETS.`)
-  if (key === '' && allowEmptyKey)
-    return { bucket, key }
-  checkKey(key)
+  if (!prefix)
+    checkKey(key)
   return { bucket, key }
 }
 

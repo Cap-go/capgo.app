@@ -15,6 +15,7 @@ interface Seen {
   url: URL
   headers: Headers
   body: Uint8Array
+  init?: RequestInit
 }
 
 type Answer = (seen: Seen) => Response | Promise<Response>
@@ -22,8 +23,8 @@ type Answer = (seen: Seen) => Response | Promise<Response>
 /** A fake S3 that answers in order (the last answer repeats) and records what it was sent. */
 function fakeS3(...answers: (Answer | Error)[]) {
   const seen: Seen[] = []
-  const fetcher = async (request: Request): Promise<Response> => {
-    const s: Seen = { method: request.method, url: new URL(request.url), headers: request.headers, body: new Uint8Array(await request.arrayBuffer()) }
+  const fetcher = async (request: Request, init?: RequestInit): Promise<Response> => {
+    const s: Seen = { method: request.method, url: new URL(request.url), headers: request.headers, body: new Uint8Array(await request.arrayBuffer()), init }
     seen.push(s)
     const answer = answers[Math.min(seen.length - 1, answers.length - 1)]
     if (answer instanceof Error)
@@ -36,7 +37,7 @@ function fakeS3(...answers: (Answer | Error)[]) {
 // r2.js encodes `<bucket>/<key>` once more as a whole.
 const blob = (path: string, query = ''): string => `http://blobs/${encodeURIComponent(path)}${query ? `?${query}` : ''}`
 
-async function call(request: Request, fetcher: (r: Request) => Promise<Response>): Promise<Response> {
+async function call(request: Request, fetcher: (r: Request, init?: RequestInit) => Promise<Response>): Promise<Response> {
   try {
     return await handle(request, env, fetcher)
   }
@@ -68,6 +69,22 @@ describe('path safety through the handler', () => {
     const response = await call(new Request(`http://blobs/?list=&prefix=${encodeURIComponent('secret-bucket/')}`), s3.fetcher)
     expect(response.status).toBe(403)
     expect(s3.seen).toHaveLength(0)
+  })
+
+  it('never follows a redirect out of the checked path', async () => {
+    const s3 = fakeS3(() => new Response(null, { status: 307, headers: { location: 'http://s3.internal:9000/other-bucket/stolen' } }))
+    const response = await call(new Request(blob('capgo/k'), { method: 'PUT', headers: { 'content-length': '1' }, body: 'x' }), s3.fetcher)
+    expect(response.status).toBe(502)
+    expect(await response.json()).toMatchObject({ code: 'UnexpectedRedirect' })
+    expect(s3.seen).toHaveLength(1)
+    expect(s3.seen[0].init?.redirect).toBe('manual')
+  })
+
+  it('lists with the prefix "." (query data, not a path)', async () => {
+    const s3 = fakeS3(() => new Response('<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>'))
+    const response = await call(new Request(`http://blobs/?list=&prefix=${encodeURIComponent('capgo/.')}`), s3.fetcher)
+    expect(response.status).toBe(200)
+    expect(s3.seen[0].url.searchParams.get('prefix')).toBe('.')
   })
 
   it('answers errors as {code, message} JSON from the default export', async () => {

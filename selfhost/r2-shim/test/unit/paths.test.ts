@@ -97,7 +97,9 @@ describe('splitObjectPath', () => {
     expect(code(() => splitObjectPath('capgo/', buckets))).toBe('InvalidObjectName')
   })
 
-  it('allows an empty key for a listing prefix', () => {
+  it('checks only the bucket of a listing prefix, which is query data', () => {
     expect(splitObjectPath('capgo/', buckets, true)).toEqual({ bucket: 'capgo', key: '' })
+    expect(splitObjectPath('capgo/.', buckets, true)).toEqual({ bucket: 'capgo', key: '.' })
+    expect(code(() => splitObjectPath('other/.', buckets, true))).toBe('AccessDenied')
   })
 })

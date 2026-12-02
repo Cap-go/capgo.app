@@ -2,7 +2,7 @@
 
 import type { Config } from './config'
 import { AwsClient } from 'aws4fetch'
-import { fromS3Response } from './errors'
+import { fromS3Response, ShimError } from './errors'
 import { s3Url } from './paths'
 
 /**
@@ -67,13 +67,18 @@ export class S3Client {
           body: request.body,
         })
         // The stored bytes, not decoded by their Content-Encoding (as r2.js asks of BLOBS).
-        response = await this.fetcher(signed, { encodeResponseBody: 'manual' })
+        // Never follow a redirect: it could lead outside the checked `/<bucket>/<key>`.
+        response = await this.fetcher(signed, { encodeResponseBody: 'manual', redirect: 'manual' })
       }
       catch (error) {
         if (last || mode === 'conditional')
           throw error
         await this.backoff(attempt)
         continue
+      }
+      if (response.status >= 300 && response.status < 400) {
+        await response.body?.cancel()
+        throw new ShimError(502, 'UnexpectedRedirect', `The S3 server answered ${response.status}; redirects are not followed.`)
       }
       if (last || !retryable.has(response.status))
         return response
