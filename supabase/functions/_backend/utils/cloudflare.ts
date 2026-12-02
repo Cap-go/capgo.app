@@ -78,6 +78,9 @@ export type Bindings = {
   // Self-hosted GoTrue (cloudflare_workers/gotrue); bound only in the local_gotrue API env.
   GOTRUE?: Fetcher
   QUEUE_DISPATCHER?: DurableObjectNamespace
+  // Queue DO (one per pgmq queue) and Message DO (one per message run); see cloudflare_workers/api/queue_do.ts.
+  QUEUE_CONSUMER?: DurableObjectNamespace
+  QUEUE_MESSAGE?: DurableObjectNamespace
   DB_STOREAPPS: D1Database
   CHANNEL_SELF_STORE?: KVNamespace
   PLUGIN_NOTIFICATION_QUEUE?: KVNamespace
