@@ -1,0 +1,12 @@
+# Build context for selfhost/capgo-proxy/Dockerfile (the repository root). The console build needs
+# the bun workspaces (cli, packages/*) and most of the root, so only big unused trees are left out.
+.git
+**/node_modules
+dist
+android
+ios
+fastlane
+tests
+playwright
+benches
+private

@@ -2,13 +2,15 @@ name: Self-host images
 
 # Images for the self-host stack, published to ghcr.io/cap-go/<name>. Capgo Cloud does not use
 # them, so this workflow is separate from build_and_deploy.yml and can never block a deploy.
-# For now only capgo-setup (selfhost/capgo-setup/Dockerfile): it applies the migrations.
+# - capgo-setup (selfhost/capgo-setup/Dockerfile): applies the migrations.
+# - capgo-proxy (selfhost/capgo-proxy/Dockerfile): Caddy on one domain, console + routes to the Workers.
 
 on:
   pull_request:
     paths:
       - .github/workflows/selfhost_images.yml
       - selfhost/capgo-setup/**
+      - selfhost/capgo-proxy/**
       - scripts/selfhost-setup.ts
       - scripts/local-db.ts
       - scripts/supabase-worktree-config.ts
@@ -25,9 +27,10 @@ concurrency:
 permissions: {}
 
 env:
-  IMAGE: ghcr.io/cap-go/capgo-setup
   # Same database image as supabase/local-db.compose.yml (Docker Hub: no pull limit on hosted runners).
   POSTGRES_IMAGE: supabase/postgres:17.6.1.143
+  # Same Bun version as scripts/setup-bun.sh; runs the capgo-proxy stub Workers and route checks.
+  BUN_IMAGE: oven/bun:1.3.11-alpine
 
 jobs:
   # Proves the image applies every migration to an empty database and that a second run is a no-op.
@@ -77,23 +80,81 @@ jobs:
             *) echo "::error::The second run applied migrations again: setup is not idempotent."; exit 1 ;;
           esac
 
-  # Native build per architecture. On a capgo-* tag each one is pushed by digest; `publish` tags them.
-  build:
-    name: Build capgo-setup (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
+  # Every route of selfhost/capgo-proxy/Caddyfile, in plain-HTTP mode, against three stub Workers
+  # that echo what they receive (selfhost/capgo-proxy/test/).
+  test_proxy:
+    if: github.event_name == 'pull_request'
+    name: capgo-proxy routes (amd64)
+    runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      # Quotes and </script> must come out of the /config.js template intact.
+      CAPTCHA_KEY: "0x4AAA-test'</script>\""
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: selfhost/capgo-proxy/Dockerfile
+          load: true
+          tags: capgo-proxy:test
+      - name: Start the stub Workers and the proxy
+        run: |
+          docker network create proxy-test
+          # Named like the default upstreams (api:8787, plugin:8787, files:8787).
+          for name in api plugin files; do
+            docker run -d --name "$name" --network proxy-test -e STUB_NAME="$name" \
+              -v "$PWD/selfhost/capgo-proxy/test:/test:ro" "$BUN_IMAGE" bun /test/stub-upstream.ts
+          done
+          docker run -d --name proxy --network proxy-test -p 8080:80 \
+            -e DOMAIN=localhost -e "CAPGO_CAPTCHA_KEY=$CAPTCHA_KEY" capgo-proxy:test
+          for _ in $(seq 1 30); do
+            curl -fsS http://localhost:8080/api/ok >/dev/null && exit 0
+            sleep 1
+          done
+          exit 1
+      - name: Check every route
+        run: |
+          docker run --rm --network host -v "$PWD/selfhost/capgo-proxy/test:/test:ro" \
+            -e PROXY_URL=http://localhost:8080 -e EXPECT_PUBLIC_URL=http://localhost -e "EXPECT_CAPTCHA_KEY=$CAPTCHA_KEY" \
+            "$BUN_IMAGE" bun /test/check-routes.ts
+      - name: HTTPS mode config is valid
+        run: docker run --rm -e DOMAIN=capgo.example.com -e ACME_EMAIL=ops@example.com capgo-proxy:test validate
+      - name: Container logs
+        if: failure()
+        run: |
+          for name in proxy api plugin files; do
+            echo "::group::$name"
+            docker logs "$name" || true
+            echo "::endgroup::"
+          done
+
+  # Native build per image and architecture. On a capgo-* tag each one is pushed by digest; `publish` tags them.
+  build:
+    name: Build ${{ matrix.image }} (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
     strategy:
       fail-fast: false
       matrix:
+        image: [capgo-setup, capgo-proxy]
+        arch: [amd64, arm64]
         include:
           - arch: amd64
             runner: ubuntu-24.04
           - arch: arm64
             runner: ubuntu-24.04-arm
     env:
+      IMAGE: ghcr.io/cap-go/${{ matrix.image }}
       PUSH: ${{ github.event_name == 'push' }}
     steps:
       - name: Checkout repository
@@ -112,7 +173,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: selfhost/capgo-setup/Dockerfile
+          file: selfhost/${{ matrix.image }}/Dockerfile
           platforms: linux/${{ matrix.arch }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=${{ env.PUSH }}
       - name: Save digest
@@ -126,7 +187,7 @@ jobs:
         if: env.PUSH == 'true'
         uses: actions/upload-artifact@v6
         with:
-          name: capgo-setup-digest-${{ matrix.arch }}
+          name: ${{ matrix.image }}-digest-${{ matrix.arch }}
           path: digests/*
           if-no-files-found: error
           retention-days: 1
@@ -135,16 +196,22 @@ jobs:
   publish:
     if: github.event_name == 'push'
     needs: build
-    name: Publish capgo-setup
+    name: Publish ${{ matrix.image }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [capgo-setup, capgo-proxy]
+    env:
+      IMAGE: ghcr.io/cap-go/${{ matrix.image }}
     steps:
       - name: Download digests
         uses: actions/download-artifact@v6
         with:
-          pattern: capgo-setup-digest-*
+          pattern: ${{ matrix.image }}-digest-*
           path: digests
           merge-multiple: true
       - name: Set up Docker Buildx
