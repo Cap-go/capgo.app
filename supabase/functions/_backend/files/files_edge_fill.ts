@@ -10,7 +10,10 @@ import { decodeTusUploadStorageKey, parseAppScopedAttachmentPath } from './util.
  */
 export const FILES_SNIPPET_HEADER = 'x-capgo-files-snippet'
 export const FILES_ORIGINAL_CACHE_CONTROL_HEADER = 'x-capgo-files-cache-control'
-export const FILES_EDGE_TTL_SECONDS = 86400
+/** A file never changes at a given URL; deleting a bundle purges the app tag. */
+export const FILES_EDGE_TTL_SECONDS = 30 * 86400
+/** A missing file is answered from the copy briefly, so retry storms skip the worker. */
+export const FILES_EDGE_NOT_FOUND_TTL_SECONDS = 300
 /** Cache API objects stay under 512 MB. */
 export const FILES_EDGE_MAX_BYTES = 500 * 1024 * 1024
 /** Up to this size the copy is a tee; larger files are stored first, then served from the copy. */
@@ -55,24 +58,27 @@ function isPlainFullGet(request: Request) {
 export function filesEdgeFill(request: Request, response: Response, fileId: string | null, servingGateEnabled: boolean) {
   if (servingGateEnabled || !fileId || request.headers.get(FILES_SNIPPET_HEADER) !== '1' || !isPlainFullGet(request))
     return null
-  if (response.status !== 200 || !response.body || response.headers.has('set-cookie'))
+  if (!response.body || response.headers.has('set-cookie'))
     return null
   const length = Number(response.headers.get('content-length'))
-  if (!Number.isInteger(length) || length <= 0 || length > FILES_EDGE_MAX_BYTES)
+  let ttl = FILES_EDGE_TTL_SECONDS
+  if (response.status === 404)
+    ttl = FILES_EDGE_NOT_FOUND_TTL_SECONDS
+  else if (response.status !== 200 || !Number.isInteger(length) || length <= 0 || length > FILES_EDGE_MAX_BYTES)
     return null
   const key = filesEdgeCacheKey(new URL(request.url))
   const scope = parseAppScopedAttachmentPath(decodeTusUploadStorageKey(fileId) ?? fileId)
   if (!key || scope?.kind !== 'scoped')
     return null
-  return { key, length, tags: `${FILES_EDGE_CACHE_TAG},${filesEdgeAppCacheTag(scope.app_id)}` }
+  return { key, ttl, small: response.status === 404 || length <= FILES_EDGE_TEE_MAX_BYTES, status: response.status, tags: `${FILES_EDGE_CACHE_TAG},${filesEdgeAppCacheTag(scope.app_id)}` }
 }
 
-function storedHeaders(response: Response, tags: string) {
+function storedHeaders(response: Response, tags: string, ttl: number) {
   const headers = new Headers(response.headers)
   const original = headers.get('cache-control')
   if (original)
     headers.set(FILES_ORIGINAL_CACHE_CONTROL_HEADER, original)
-  headers.set('cache-control', `public, max-age=${FILES_EDGE_TTL_SECONDS}`)
+  headers.set('cache-control', `public, max-age=${ttl}`)
   headers.set('cache-tag', tags)
   return headers
 }
@@ -108,13 +114,13 @@ export async function storeFilesEdgeFill(
   if (!fill || !cache)
     return response
   const log = (error: unknown) => cloudlogErr({ message: 'Files edge fill failed', error: error instanceof Error ? error.message : String(error) })
-  if (fill.length <= FILES_EDGE_TEE_MAX_BYTES) {
+  if (fill.small) {
     const [copy, client] = response.body!.tee()
-    ctx.waitUntil(cache.put(fill.key, new Response(copy, { status: 200, headers: storedHeaders(response, fill.tags) })).catch(log))
+    ctx.waitUntil(cache.put(fill.key, new Response(copy, { status: fill.status, headers: storedHeaders(response, fill.tags, fill.ttl) })).catch(log))
     return new Response(client, response)
   }
   try {
-    await cache.put(fill.key, new Response(response.body, { status: 200, headers: storedHeaders(response, fill.tags) }))
+    await cache.put(fill.key, new Response(response.body, { status: 200, headers: storedHeaders(response, fill.tags, fill.ttl) }))
     const stored = await cache.match(fill.key)
     if (stored)
       return withoutStoredHeaders(stored)
