@@ -629,6 +629,20 @@ describe('snippet edge stats queue', () => {
     expect(await recordsOf([resent])).toEqual([stat(2), stat(3)])
   })
 
+  it('bounds re-queues of a packed message whose relay keeps failing', async () => {
+    const { env } = buildEnv(null)
+    const parts = await Promise.all([[stat(1)], [stat(2)]].map(packSnippetEdgeChunk))
+    const failing = vi.fn(async () => {
+      throw new Error('relay 503')
+    })
+    await consumeSnippetEdgeStatsMessage(env, 'm1', { snippetEdgeStatsPacked: parts }, failing)
+    expect(env.SNIPPET_EDGE_STATS_REPLAY.send.mock.calls[0][0].attempt).toBe(1)
+    await consumeSnippetEdgeStatsMessage(env, 'm2', { snippetEdgeStatsPacked: parts, attempt: 1 }, failing)
+    expect(env.SNIPPET_EDGE_STATS_REPLAY.send.mock.calls[1][0].attempt).toBe(2)
+    await expect(consumeSnippetEdgeStatsMessage(env, 'm3', { snippetEdgeStatsPacked: parts, attempt: 2 }, failing)).resolves.toBeUndefined()
+    expect(env.SNIPPET_EDGE_STATS_REPLAY.send).toHaveBeenCalledTimes(2)
+  })
+
   it('throws so the message is retried when the re-send of a failed packed chunk fails', async () => {
     const { env } = buildEnv(null)
     env.SNIPPET_EDGE_STATS_REPLAY.send.mockRejectedValue(new Error('queue down'))

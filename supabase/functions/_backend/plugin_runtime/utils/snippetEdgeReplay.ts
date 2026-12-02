@@ -346,6 +346,8 @@ export function isSnippetEdgeReplayMessage(body: unknown): body is SnippetEdgeRe
  */
 export interface SnippetEdgePackedReplayMessage {
   snippetEdgeStatsPacked: Uint8Array[]
+  /** Relays of this message that failed and re-queued it (absent on the first one). */
+  attempt?: number
 }
 
 export function isSnippetEdgePackedReplayMessage(body: unknown): body is SnippetEdgePackedReplayMessage {
@@ -411,8 +413,8 @@ export function groupPackedForSendBatch(messages: Uint8Array[][]) {
   return groups
 }
 
-function packedSendRequest(parts: Uint8Array[]) {
-  const body: SnippetEdgePackedReplayMessage = { snippetEdgeStatsPacked: parts }
+function packedSendRequest(parts: Uint8Array[], attempt?: number) {
+  const body: SnippetEdgePackedReplayMessage = { snippetEdgeStatsPacked: parts, ...(attempt ? { attempt } : {}) }
   return { body, contentType: 'v8' as const }
 }
 
@@ -769,8 +771,14 @@ export async function consumeSnippetEdgeStatsMessage(
     }
     catch (error) {
       const rest = parts.slice(index)
-      cloudlog({ requestId, message: 'snippet edge stats packed chunk failed, queued again', chunk: index, remaining: rest.length, error })
-      const request = packedSendRequest(rest)
+      const attempt = (body.attempt ?? 0) + 1
+      // Bounded like the record replays: past the limit the rest is dropped (logged), never retried forever.
+      if (attempt >= MAX_REPLAY_ATTEMPTS) {
+        cloudlog({ requestId, message: 'snippet edge stats packed chunks dropped after relay failures', chunk: index, dropped: rest.length, attempt, error })
+        return
+      }
+      cloudlog({ requestId, message: 'snippet edge stats packed chunk failed, queued again', chunk: index, remaining: rest.length, attempt, error })
+      const request = packedSendRequest(rest, attempt)
       await env.SNIPPET_EDGE_STATS_REPLAY!.send(request.body, { contentType: request.contentType, delaySeconds: REPLAY_RETRY_DELAY_SECONDS })
       return
     }
