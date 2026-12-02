@@ -9,4 +9,10 @@ export const OWNED_PLUGIN_EXPRESSION = [
   'or (http.request.full_uri wildcard "*api.capgo.app/plugin/*")',
   'or (http.request.full_uri wildcard "*api.capgo.app/stats")',
   'or (http.request.full_uri wildcard "*api.capgo.app/channel_self")',
+  // Direct calls to the EU worker host (one large customer). The snippet's own
+  // forwards to that worker carry x-capgo-snippet-forward and skip the rule.
+  'or (http.host eq "plugin.eu.capgo.app"',
+  'and http.request.uri.path in {"/updates" "/stats" "/channel_self" "/updates/manifest_size"',
+  '"/plugin/updates" "/plugin/stats" "/plugin/channel_self" "/plugin/updates/manifest_size"}',
+  'and not any(http.request.headers.names[*] == "x-capgo-snippet-forward"))',
 ].join(' ')

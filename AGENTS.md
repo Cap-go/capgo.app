@@ -413,8 +413,11 @@ Capgo relies on two layered caches for plugin endpoints (`/updates`, `/stats`, `
 
 - **Edge on-prem cache (Cloudflare Snippet)**: `cloudflare_workers/snippet/index.js` caches responses when it detects:
   - `429` + `{ error: 'on_premise_app' }` (from `/updates` or `/channel_self`), or
-  - `{ isOnprem: true }` (from `/stats`).
+  - `{ isOnprem: true }` (from `/stats`), or
+  - a batch `/stats` answer (HTTP 200) whose every result is `on_premise_app`, with the worker's `Cache-Control`: stored as the single event 429, and served to later batches in the batch shape (200, one result per event).
     The snippet stores cached responses using the worker's `Cache-Control` TTL and serves them before routing.
+- **Edge provider infrastructure block (Cloudflare Snippet)**: a `429` + `{ error: 'provider_infrastructure_request_blocked' }` on `/stats` or `/channel_self` from a provider network (`PROVIDER_ASNS`) is stored per app and client IP for 10 minutes.
+- Entries of hosts that reach the same workers (`api.capgo.app`, `plugin.usecapgo.com`, `plugin.eu.capgo.app`) are keyed on `plugin.capgo.app`: Cache API entries keyed on `api.capgo.app` do not persist.
 - **Edge plan-upgrade cache (Cloudflare Snippet)**: same file caches responses when it detects:
   - `429` + `{ error: 'need_plan_upgrade' }`.
 - **App status cache (Worker runtime)**: `supabase/functions/_backend/utils/appStatus.ts` stores `onprem` / `cancelled` / `cloud` for 60s using the Cache API to short-circuit DB lookups.

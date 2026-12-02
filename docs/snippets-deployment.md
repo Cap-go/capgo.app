@@ -119,6 +119,14 @@ rule hashes does not establish that the candidate expression fits.
 
 Subsequent releases skip the rule write when the owned expression and the stable
 predicate are already present.
+
+The owned expression also routes direct calls to `plugin.eu.capgo.app` on the
+plugin paths. Every request the snippet sends carries `x-capgo-snippet-forward`,
+and that branch skips requests with the header, so the snippet's own forwards to
+the EU worker never run it again. The code upload comes before the rule write in
+the release, so the rule never sees a snippet that does not set the header. A
+direct call keeps that worker first (fallbacks follow the device's region), and
+its Cache API entries are shared with `plugin.capgo.app`.
 Adding or removing a custom hostname needs no `snippet_rules` write and no snippet
 release. The custom-domain API still creates the SaaS hostname and its Worker
 route synchronously. The stable predicate does not provision DNS, TLS, hostnames
