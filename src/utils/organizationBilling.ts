@@ -71,6 +71,17 @@ export function resolveOrgBillingStatus(
     }
   }
 
+  // A trial is limited to its plan like a subscription: once over it (without
+  // credits, which keep can_use_more=true), show the limit, not the countdown.
+  if (!paying && trialDaysLeft > 0 && org.can_use_more === false) {
+    return {
+      kind: 'limit_reached',
+      trialDaysLeft,
+      tone: 'warning',
+      cta: 'go_plans',
+    }
+  }
+
   if (!paying && trialDaysLeft > 0) {
     return {
       kind: 'trial',

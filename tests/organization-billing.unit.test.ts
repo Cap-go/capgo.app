@@ -85,6 +85,7 @@ describe('resolveOrgBillingStatus', () => {
 
   it.concurrent.each([
     ['one day of trial stays trial, not inactive', { paying: false, trial_left: 1, can_use_more: true }, 'trial'],
+    ['a trial over its plan without credits', { paying: false, trial_left: 5, can_use_more: false, credit_available: 0 }, 'limit_reached'],
     ['a paid org over quota without credits', { paying: true, trial_left: 0, can_use_more: false, credit_available: 0 }, 'limit_reached'],
     ['a paid org over quota with credits', { paying: true, trial_left: 0, can_use_more: false, credit_available: 40 }, 'limit_reached_credits'],
   ])('resolves %s', (_label, org, kind) => {
