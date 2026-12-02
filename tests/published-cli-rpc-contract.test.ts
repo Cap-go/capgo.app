@@ -18,16 +18,11 @@ import { Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
   formatPublishedCliRpcCall,
-
-  resolveLatestPublishedCliTag,
-  resolvePublishedCliNpmInstallVersion,
-  resolvePublishedCliRpcContract,
-  resolvePublishedCliRpcSourceTag,
+  loadPublishedCliContract,
   rpcCallMatchesOverload,
 } from '../scripts/published-cli-contract.ts'
 import {
   APIKEY_TEST_ORG_SUPER_ADMIN,
-  CLOUDFLARE_API_URL,
   normalizeLocalhostUrl,
   POSTGRES_URL,
   USER_ID,
@@ -54,16 +49,14 @@ interface PublishedCliContractContext {
 
 let publishedCliContract: PublishedCliContractContext | undefined
 
-function loadPublishedCliContract(): PublishedCliContractContext {
+function getPublishedCliContract(): PublishedCliContractContext {
   if (!publishedCliContract) {
-    const tag = resolveLatestPublishedCliTag()
-    const npmVersion = resolvePublishedCliNpmInstallVersion(tag)
-    const { rpcSourceTag, rpcCalls } = resolvePublishedCliRpcContract(resolvePublishedCliRpcSourceTag(tag, npmVersion))
+    const loaded = loadPublishedCliContract()
     publishedCliContract = {
-      tag,
-      npmVersion,
-      rpcSourceTag,
-      rpcCalls,
+      tag: loaded.tag,
+      npmVersion: loaded.npmVersion,
+      rpcSourceTag: loaded.rpcSourceTag,
+      rpcCalls: loaded.rpcCalls,
     }
   }
 
@@ -127,7 +120,7 @@ describe('cRITICAL published CLI RPC contract', () => {
   let contract: PublishedCliContractContext
 
   beforeAll(() => {
-    contract = loadPublishedCliContract()
+    contract = getPublishedCliContract()
     pool = new Pool({ connectionString: POSTGRES_URL })
     expect(contract.rpcCalls.length, `No RPC calls extracted from ${contract.rpcSourceTag}`).toBeGreaterThan(0)
   })
@@ -179,10 +172,9 @@ describe('cRITICAL published CLI RPC contract', () => {
       'list',
       '-a',
       APIKEY_TEST_ORG_SUPER_ADMIN,
-      // Published CLI >= 8.90 talks only to the versioned Capgo API (no Supabase SDK),
-      // served locally by the API worker like api.capgo.app in prod.
+      // Published CLI >= 8.90 talks only to the versioned Capgo API (no Supabase SDK).
       '--api-host',
-      CLOUDFLARE_API_URL,
+      `${SUPABASE_URL}/functions/v1`,
       '--output-text',
     ], {
       timeout: 180_000,

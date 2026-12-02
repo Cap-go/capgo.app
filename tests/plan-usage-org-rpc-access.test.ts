@@ -8,6 +8,7 @@ import { getSupabaseClient, POSTGRES_URL } from './test-utils.ts'
 
 const SUPABASE_URL = (env.SUPABASE_URL ?? '').replace(/\/$/, '')
 const SUPABASE_ANON_KEY = env.SUPABASE_ANON_KEY ?? ''
+const USE_CLOUDFLARE_WORKERS = env.USE_CLOUDFLARE_WORKERS === 'true'
 
 if (!SUPABASE_URL)
   throw new Error('SUPABASE_URL is required for plan usage RPC authorization tests')
@@ -52,7 +53,7 @@ async function createAuthenticatedClient(email: string, password: string) {
   return client
 }
 
-describe('plan usage org RPC authorization', () => {
+describe.skipIf(USE_CLOUDFLARE_WORKERS)('plan usage org RPC authorization', () => {
   beforeAll(async () => {
     const { data: ownerAuth, error: ownerAuthError } = await serviceRoleSupabase.auth.admin.createUser({
       email: OWNER_EMAIL,

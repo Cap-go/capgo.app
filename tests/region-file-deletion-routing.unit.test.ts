@@ -55,7 +55,6 @@ function environment(regions: readonly string[] = ['NA']) {
   const env = {
     ENV_NAME: 'capgo_files-prod',
     PLUGIN_STATE_POINTERS: { get: async () => ({ json: async () => ({ f: 1, app_id: appId, generation: '1', policy: { regions, mode: 'route' } }) }) },
-    HYPERDRIVE_CAPGO_READ_NA: { connectionString: 'postgres://replica-na' },
     HYPERDRIVE_CAPGO_READ_EU: { connectionString: 'postgres://replica-eu' },
     HYPERDRIVE_CAPGO_DIRECT_EU: { connectionString: 'postgres://forbidden-primary' },
     ATTACHMENT_BUCKET: { put, head: vi.fn(async () => null), get: vi.fn() },
@@ -90,7 +89,7 @@ describe('regional deleted zip evidence through the real routing helper', () => 
     fixture.queries.length = 0
     fixture.epoch = 'test-deletion-routing'
     expect((await serve(env)).status).toBe(404)
-    expect(fixture.clients.map(client => client.connectionString)).toEqual(['postgres://replica-na'])
+    expect(fixture.clients.map(client => client.connectionString)).toEqual(['postgres://replica-eu'])
     expect(fixture.queries).toEqual([{ text: expect.stringContaining('SELECT deleted, deleted_at'), values: [key] }])
     expect(put).not.toHaveBeenCalled()
   })
@@ -110,7 +109,7 @@ describe('regional deleted zip evidence through the real routing helper', () => 
     const response = await serve(env)
     expect(response.status).toBe(200)
     expect(await response.text()).toBe('cached zip bytes')
-    expect(fixture.clients.map(client => client.connectionString)).toEqual(['postgres://replica-na'])
+    expect(fixture.clients.map(client => client.connectionString)).toEqual(['postgres://replica-eu'])
     expect(fixture.queries).toHaveLength(1)
     // A replica behind a committed deletion must not write the object back.
     expect(put).not.toHaveBeenCalled()
@@ -126,15 +125,15 @@ describe('regional deleted zip evidence through the real routing helper', () => 
     expect(put).toHaveBeenCalledOnce()
     expect(put.mock.calls[0]?.[0]).toBe(key)
   })
-  it('does not turn missing allowed replicas into a permissive deleted-zip result', async () => {
+  it('does not turn a missing EU replica into a permissive deleted-zip result', async () => {
     const { env, put } = environment()
-    const { HYPERDRIVE_CAPGO_READ_NA: _na, ...noAllowed } = env
+    const { HYPERDRIVE_CAPGO_READ_EU: _eu, ...noAllowed } = env
     expect((await app.fetch(request(), noAllowed)).status).toBe(503)
     expect(fixture.clients).toEqual([])
     expect(put).not.toHaveBeenCalled()
   })
-  it('does not select an excluded EU binding when the only allowed replica is lagging', async () => {
-    setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_NA', { status: 'lagging', max_lag_seconds: 2400 })
+  it('fails closed instead of reading the primary while the EU replica is lagging', async () => {
+    setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_EU', { status: 'lagging', max_lag_seconds: 2400 })
     const { env, put } = environment()
     expect((await serve(env)).status).toBe(503)
     expect(fixture.clients).toEqual([])
@@ -145,7 +144,9 @@ describe('regional deleted zip evidence through the real routing helper', () => 
     const fileConfig = z.object({ env: z.object({ prod: bindings }) }).parse(parseJsonc(readFileSync(new URL('../cloudflare_workers/files/wrangler.jsonc', import.meta.url), 'utf8')))
     const pluginConfig = z.object({ env: z.object({ prod_eu: bindings }) }).parse(parseJsonc(readFileSync(new URL('../cloudflare_workers/plugin/wrangler.jsonc', import.meta.url), 'utf8')))
     const reads = fileConfig.env.prod.hyperdrive.filter(binding => binding.binding.startsWith('HYPERDRIVE_CAPGO_READ_'))
-    expect(reads).toHaveLength(SERVING_REGIONS.length)
+    // Only the EU replica is left: every other region's replica is retired.
+    expect(reads.map(binding => binding.binding.replace('HYPERDRIVE_CAPGO_READ_', ''))).toEqual(['EU'])
+    expect(reads.every(binding => (SERVING_REGIONS as readonly string[]).includes(binding.binding.replace('HYPERDRIVE_CAPGO_READ_', '')))).toBe(true)
     expect(reads).toEqual(pluginConfig.env.prod_eu.hyperdrive)
     const primary = fileConfig.env.prod.hyperdrive.find(binding => binding.binding === 'HYPERDRIVE_CAPGO_DIRECT_EU')
     expect(reads.every(binding => binding.id !== primary?.id)).toBe(true)

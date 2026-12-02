@@ -1,11 +1,13 @@
 import type { Context, Next } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { Database } from '../utils/supabase.types.ts'
+import { getRuntimeKey } from 'hono/adapter'
 import { HTTPException } from 'hono/http-exception'
 import { Hono } from 'hono/tiny'
 import { app as download_link } from '../private/download_link.ts'
 import { app as upload_link } from '../private/upload_link.ts'
 import { app as ok } from '../public/ok.ts'
+import { serviceHeaders, storageObjectUrl } from '../utils/bundle_storage.ts'
 import { sendDiscordAlert } from '../utils/discord.ts'
 import { quickError, simpleError, simpleRateLimit } from '../utils/hono.ts'
 import { middlewareKey } from '../utils/hono_middleware.ts'
@@ -27,6 +29,7 @@ import { enforceFileServingPolicy, withFileServingHeaders } from './file_serving
 import { app as files_config } from './files_config.ts'
 import { parseUploadMetadata } from './parse.ts'
 import { DEFAULT_RETRY_PARAMS, RetryBucket } from './retry.ts'
+import { supabaseTusCreateHandler, supabaseTusHeadHandler, supabaseTusPatchHandler } from './supabaseTusProxy.ts'
 import { ALLOWED_HEADERS, ALLOWED_METHODS, buildFileHttpMetadata, decodeTusUploadStorageKey, decodeUploadLocationKey, encodeR2KeyForUploadLocation, EXPOSED_HEADERS, getSafeAttachmentReadCandidateKeys, headFirstExistingAttachmentCandidate, isRetryableDurableObjectResetError, isSafeAttachmentKey, MAX_UPLOAD_LENGTH_BYTES, NO_TRANSFORM_CACHE_CONTROL, parseAppScopedAttachmentPath, toBase64, TUS_EXTENSIONS, TUS_VERSION, withNoTransformCacheControl, X_CHECKSUM_SHA256, X_UPLOAD_HANDLER_RETRYABLE } from './util.ts'
 
 const DO_CALL_TIMEOUT = 1000 * 60 * 30 // 30 minutes
@@ -320,6 +323,18 @@ function ensureNoTransformResponse(response: Response): Response {
   })
 }
 
+function withAttachmentResponseHeaders(response: Response, fileId: string, includeBody = true): Response {
+  const headers = new Headers(response.headers)
+  headers.set('cache-control', withFileReadCacheControl(headers.get('cache-control')))
+  headers.set('content-disposition', `attachment; filename="${fileId}"`)
+
+  return new Response(includeBody ? response.body : null, {
+    headers,
+    status: response.status,
+    statusText: response.statusText,
+  })
+}
+
 function getTransferredBytesFromResponse(response: Response): number | null {
   const contentRange = response.headers.get('content-range')
   if (contentRange) {
@@ -378,6 +393,71 @@ async function saveBandwidthUsage(c: Context, fileSize: number | null | undefine
   }
 }
 
+/** A HEAD error has no body; the metadata route says which 400 it was without downloading the object. */
+async function getStorageInfoErrorBody(c: Context, fileId: string): Promise<string> {
+  const infoUrl = storageObjectUrl(c, fileId, true, 'capgo').replace('/storage/v1/object/', '/storage/v1/object/info/')
+  try {
+    const info = await fetch(infoUrl, { headers: serviceHeaders(c) })
+    if (info.ok) {
+      await info.body?.cancel()
+      return ''
+    }
+    return await info.text()
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'getHandler files storage info fetch failed', fileId, error })
+    return ''
+  }
+}
+
+async function getSupabaseStorageResponse(c: Context, fileId: string): Promise<Response> {
+  const method = c.req.raw.method === 'HEAD' ? 'HEAD' : 'GET'
+  // fetch() resolves `..` segments, which would let the service key read outside the bucket.
+  if (!isSafeAttachmentKey(fileId))
+    return notFoundAttachmentResponse(c, method === 'HEAD')
+  const rangeHeader = c.req.header('range')
+  const range: Record<string, string> = method === 'GET' && rangeHeader ? { Range: rangeHeader } : {}
+
+  let response: Response
+  try {
+    // Same bucket as the TUS upload proxy (supabaseTusProxy.ts), not S3_BUCKET.
+    response = await fetch(storageObjectUrl(c, fileId, true, 'capgo'), { method, headers: serviceHeaders(c, range) })
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'getHandler files storage fetch failed', fileId, error })
+    throw quickError(503, 'upstream_unavailable', 'File storage temporarily unavailable', { fileId }, error, { alert: false })
+  }
+
+  if (!response.ok) {
+    // Supabase Storage answers a missing object, and a missing bucket, with 400 and a message body.
+    let responseBody = await response.text().catch(() => '')
+    if (method === 'HEAD' && response.status === 400 && !responseBody)
+      responseBody = await getStorageInfoErrorBody(c, fileId)
+    const isMissing = response.status === 404 || (response.status === 400 && /object not found|resource was not found/i.test(responseBody))
+    cloudlogErr({
+      requestId: c.get('requestId'),
+      message: 'getHandler files storage response failed',
+      fileId,
+      status: response.status,
+      responseBody,
+    })
+    if (isMissing) {
+      return notFoundAttachmentResponse(c, method === 'HEAD')
+    }
+    throw quickError(503, 'upstream_unavailable', 'File storage temporarily unavailable', { fileId, status: response.status }, responseBody, { alert: false })
+  }
+
+  if (method !== 'HEAD') {
+    await saveBandwidthUsage(c, getTransferredBytesFromResponse(response))
+  }
+  // Signed URLs sent no Cache-Control, so the file read policy applied; the authenticated
+  // route sends the object's stored value (often no-cache), so drop it to keep that policy.
+  const headers = new Headers(response.headers)
+  headers.delete('cache-control')
+  const storageResponse = new Response(response.body, { headers, status: response.status, statusText: response.statusText })
+  return withAttachmentResponseHeaders(storageResponse, fileId, method !== 'HEAD')
+}
+
 async function fileDeliveryPolicy(c: Context, next: Next) {
   await enforceFileServingPolicy(c, c.get('fileId'))
   await next()
@@ -392,6 +472,11 @@ async function getHandler(c: Context): Promise<Response> {
   // lookup before serving or restoring that cache entry.
 
   cloudlog({ requestId: c.get('requestId'), message: 'getHandler files', fileId })
+  if (getRuntimeKey() !== 'workerd') {
+    cloudlog({ requestId: c.get('requestId'), message: 'getHandler files using supabase storage' })
+    return getSupabaseStorageResponse(c, fileId)
+  }
+
   const bucket: R2Bucket = c.env.ATTACHMENT_BUCKET
 
   if (bucket == null) {
@@ -1267,6 +1352,9 @@ async function checkWriteAppAccess(c: Context, next: Next) {
 
 app.options(`/upload/${ATTACHMENT_PREFIX}`, optionsHandler)
 app.post(`/upload/${ATTACHMENT_PREFIX}`, authenticateAttachmentUpload, setKeyFromMetadata, authorizeAttachmentUpload, (c) => {
+  if (getRuntimeKey() !== 'workerd') {
+    return supabaseTusCreateHandler(c)
+  }
   return uploadHandler(c)
 })
 
@@ -1283,6 +1371,11 @@ app.get(
     const isHead = c.req.raw.method === 'HEAD'
 
     if (isHead && isTusRequest) {
+      if (getRuntimeKey() !== 'workerd') {
+        cloudlog({ requestId: c.get('requestId'), message: 'Routing HEAD TUS request to supabaseTusHeadHandler' })
+        return supabaseTusHeadHandler(c)
+      }
+
       cloudlog({ requestId: c.get('requestId'), message: 'Routing HEAD TUS request to uploadHandler (DO)' })
       return uploadHandler(c)
     }
@@ -1292,6 +1385,9 @@ app.get(
 )
 app.get(`/read/${ATTACHMENT_PREFIX}/:id{.+}`, setKeyFromIdParam, fileDeliveryPolicy, getHandler)
 app.patch(`/upload/${ATTACHMENT_PREFIX}/:id{.+}`, authenticateAttachmentUpload, setKeyFromIdParam, authorizeAttachmentUpload, (c) => {
+  if (getRuntimeKey() !== 'workerd') {
+    return supabaseTusPatchHandler(c)
+  }
   return uploadHandler(c)
 })
 

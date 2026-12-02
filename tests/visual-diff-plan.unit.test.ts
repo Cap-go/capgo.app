@@ -285,7 +285,7 @@ describe('fullCaptureReason', () => {
     ['playwright/support/consoleQuery.ts', true],
     ['.github/workflows/visual-diff.yml', true],
     ['supabase/tests/26_test.sql', false],
-    ['supabase/functions/_backend/plugin_runtime/plugins/updates.ts', false],
+    ['supabase/functions/updates/index.ts', false],
     ['supabase/functions/_backend/emails/welcome.ts', false],
     ['playwright/e2e/apps.spec.ts', false],
     ['playwright/visual-diff.config.ts', false],

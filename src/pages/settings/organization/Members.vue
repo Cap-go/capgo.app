@@ -20,6 +20,7 @@ import { invokeCapgoApi } from '~/services/capgoApi'
 import { getConsoleApiHost, useConsole } from '~/services/console'
 import { organizationIdentityKey } from '~/services/organizationWatchKeys'
 import { checkPermissions } from '~/services/permissions'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { fetchSsoManagedAccess } from '~/services/ssoManaged'
 import { createSignedImageUrl, getImmediateImageUrl } from '~/services/storage'
 import { useDialogV2Store } from '~/stores/dialogv2'
@@ -105,7 +106,7 @@ const canUpdateUserRoles = computedAsync(async () => {
 }, false)
 const captchaElement = ref<InstanceType<typeof VueTurnstile> | null>(null)
 const isSubmittingInvite = ref(false)
-const captchaKey = ref(import.meta.env.VITE_CAPTCHA_KEY)
+const captchaKey = ref(getRuntimeConfig().captchaKey)
 const dialogRef = ref()
 
 // Super Admin Delegation modal

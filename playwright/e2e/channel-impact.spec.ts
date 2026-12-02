@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { executeSQL, resetAndSeedAppData, resetAppData } from '../../tests/test-utils'
 import { expect, test } from '../support/commands'
 import { dismissSupportPrompt } from '../support/dismissSupportPrompt'
@@ -38,6 +40,9 @@ test.describe('channel change impact preview (isolated app)', () => {
     const previous = await insertBundle('1.9.3', [{ name: '@capacitor/camera', version: '7.0.0' }])
     const current = await insertBundle('1.9.4', [{ name: '@capacitor/camera', version: '6.0.0' }])
     await insertBundle('2.0.0')
+    // Native package changes the major strategy blocks (2.1.0) or lets through (1.9.5).
+    await insertBundle('2.1.0', [{ name: '@capacitor/camera', version: '8.0.0' }])
+    await insertBundle('1.9.5', [{ name: '@capacitor/camera', version: '8.0.0' }])
     await executeSQL(`UPDATE public.channels SET ios = true, android = true, disable_auto_update = 'major', disable_auto_update_under_native = true, version = $2 WHERE id = $1`, [channelId, previous])
     await executeSQL(`UPDATE public.channels SET version = $2 WHERE id = $1`, [channelId, current])
     await executeSQL(`UPDATE public.deploy_history SET deployed_at = now() - interval '1 day' WHERE channel_id = $1 AND version_id = $2`, [channelId, previous])
@@ -49,6 +54,58 @@ test.describe('channel change impact preview (isolated app)', () => {
   test.afterAll(async () => {
     await executeSQL('DELETE FROM public.devices WHERE app_id = $1', [appId])
     await resetAppData(appId)
+  })
+
+  // The native package warning only raises a problem when the update strategy
+  // lets the bundle reach store builds made for the channel's current bundle.
+  test('warns about native package changes only when the update strategy lets them through', async ({ page }) => {
+    const screenshotDir = process.env.CAPGO_PR_SCREENSHOTS ? resolve(process.cwd(), '.context/pr-screenshots') : null
+    const label = process.env.CAPGO_PR_SCREENSHOTS_LABEL ?? 'after'
+    if (screenshotDir)
+      mkdirSync(screenshotDir, { recursive: true })
+    await page.route('**/private/sso/check-enforcement', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ allowed: true }) }))
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await page.login('test@capgo.app', 'testtest')
+    await page.goto(`/app/${appId}/channel/${channelId}`)
+    await dismissSupportPrompt(page)
+
+    const bundleRow = page.locator('[data-test="channel-bundle-row"]')
+    await expect(bundleRow.getByRole('button', { name: '1.9.4', exact: true })).toBeVisible({ timeout: 30000 })
+    const compat = page.locator('[data-test="channel-change-compat"]')
+    const confirmButton = page.locator('[data-test="channel-change-confirm"]')
+    const dialog = page.getByRole('dialog')
+
+    const pick = async (bundle: string) => {
+      await bundleRow.locator('[data-test="channel-change-bundle"]').click()
+      await page.getByText('Link new bundle', { exact: true }).click()
+      await page.getByRole('button', { name: new RegExp(`^${bundle.replaceAll('.', '\\.')}`) }).click()
+      await expect(page.locator('h3').filter({ hasText: `Set ${bundle} on production?` })).toBeVisible({ timeout: 15000 })
+      await expect(page.locator('[data-test="channel-impact-headline"]')).toBeVisible({ timeout: 15000 })
+      await expect(compat).toContainText('@capacitor/camera')
+    }
+
+    // Major bump on a major strategy: store builds made for 1.9.4 keep their
+    // bundle, so the change is expected and needs no "accept".
+    await pick('2.1.0')
+    if (screenshotDir)
+      await dialog.screenshot({ path: resolve(screenshotDir, `gated-${label}.png`), animations: 'disabled' })
+    if (!process.env.CAPGO_PR_SCREENSHOTS_LABEL || label === 'after') {
+      await expect(compat).toHaveAttribute('data-gated', 'true')
+      await expect(compat).toContainText('Expected: the update strategy keeps it away from store builds made for 1.9.4. Only devices on store build 2.0.0 or newer get it.')
+      await expect(confirmButton).toHaveText('Set bundle to channel')
+    }
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+
+    // Same major: the major strategy still sends it to store builds made for 1.9.4.
+    await pick('1.9.5')
+    if (screenshotDir)
+      await dialog.screenshot({ path: resolve(screenshotDir, `unguarded-${label}.png`), animations: 'disabled' })
+    if (!process.env.CAPGO_PR_SCREENSHOTS_LABEL || label === 'after') {
+      await expect(compat).toHaveAttribute('data-gated', 'false')
+      await expect(compat).toContainText('The update strategy still sends it to devices on store build 1.0.0 or newer, including store builds made for 1.9.4, which can crash without them.')
+      await expect(confirmButton).toHaveText('Accept and continue')
+    }
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click()
   })
 
   test('explains a major bump and asks how to revert before showing who is affected', async ({ page }) => {

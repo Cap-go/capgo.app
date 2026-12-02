@@ -2,6 +2,7 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { z } from 'zod'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { compareServingRegions, parseServingPolicy, SERVING_REGIONS } from '../../../supabase/functions/_backend/plugin_runtime/utils/servingRegions'
 
 const props = defineProps<{ disabled: boolean, appId: string, savedRegions: string[], savedMode: string }>()
@@ -47,7 +48,7 @@ async function checkSavedSettings(generation: number, attempt = 0) {
   let timeout: ReturnType<typeof setTimeout> | undefined
   let retry = false
   try {
-    const url = new URL(encodeURIComponent(appId), import.meta.env.VITE_SERVING_POLICY_URL)
+    const url = new URL(encodeURIComponent(appId), getRuntimeConfig().servingPolicyUrl)
     const response = await Promise.race([
       fetch(url, { cache: 'no-store', signal: controller.signal }).then(async (response) => {
         if (!response.ok)

@@ -21,6 +21,7 @@ import { useConsoleTurnstileCaptcha } from '~/composables/useConsoleTurnstileCap
 import { autoAuth, getConsoleApiHost, hashEmail, useConsole } from '~/services/console'
 import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
 import { hideLoader } from '~/services/loader'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { openSupport } from '~/services/support'
 import { isCapgoDomainReferrer, isDirectLoginLanding } from '~/utils/capgoReferrer'
 import { waitForTurnstileToken } from '~/utils/consoleTurnstileCaptcha'
@@ -32,7 +33,7 @@ const route = useRoute('/login')
 const capgo = useConsole()
 const isLoading = ref(false)
 const isMobile = ref(Capacitor.isNativePlatform())
-const captchaKey = ref(import.meta.env.VITE_CAPTCHA_KEY)
+const captchaKey = ref(getRuntimeConfig().captchaKey)
 const statusAuth: Ref<LoginAuthStatus> = ref('login')
 const loginCaptcha = useConsoleTurnstileCaptcha(captchaKey, { enabled: () => statusAuth.value === 'login' })
 const {

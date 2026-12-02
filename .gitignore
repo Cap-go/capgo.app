@@ -83,6 +83,7 @@ internal/forgr-key.jks
 internal/forgr-key.jks.base64
 internal/electric/.env.prod
 scripts/*.json
+!scripts/published-cli-rpc-floor.json
 scripts/*.txt
 scripts/*.csv
 test-runner-profile

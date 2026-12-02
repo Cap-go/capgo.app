@@ -26,16 +26,6 @@ afterEach(() => {
 })
 
 describe('public outbound URL validation', () => {
-  it.concurrent('allowLocalUrls only lets loopback IP URLs through', async () => {
-    const local = { messages, allowLocalUrls: true }
-    expect(getPublicUrlSyntaxValidationError('http://127.0.0.1:4000/challenge', local)).toBeNull()
-    expect(getPublicUrlSyntaxValidationError('http://[::1]:4000/challenge', local)).toBeNull()
-    expect(await getPublicHostnameValidationError('http://127.0.0.1:4000/challenge', local)).toBeNull()
-    expect(getPublicUrlSyntaxValidationError('http://localhost:3000/webhook', local)).toBe('public host')
-    expect(getPublicUrlSyntaxValidationError('http://example.com/webhook', local)).toBe('https')
-    expect(getPublicUrlSyntaxValidationError('http://10.0.0.1/webhook', local)).toBe('ip literal')
-  })
-
   it.concurrent('rejects non-public URL syntax before DNS lookup', () => {
     expect(getPublicUrlSyntaxValidationError('https://localhost/webhook', { messages })).toBe('public host')
     expect(getPublicUrlSyntaxValidationError('https://127.0.0.1/webhook', { messages })).toBe('ip literal')

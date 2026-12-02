@@ -55,34 +55,64 @@ function sleep(ms: number) {
   return new Promise(resolve => setTimeout(resolve, ms))
 }
 
-async function readEventStream(body: ReadableStream<Uint8Array>, onEvent: (payload: unknown) => void) {
-  const reader = body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  try {
-    for (;;) {
-      const { value, done } = await reader.read()
-      if (done)
-        break
-      buffer += decoder.decode(value, { stream: true })
-      for (let end = buffer.indexOf('\n\n'); end >= 0; end = buffer.indexOf('\n\n')) {
-        const event = buffer.slice(0, end)
-        buffer = buffer.slice(end + 2)
-        if (event.startsWith('data: '))
-          onEvent(JSON.parse(event.slice(6)))
+// Must match CONSOLE_EVENTS_PROTOCOL in the API worker.
+const EVENTS_PROTOCOL = 'capgo-console-events'
+// Answered by the Durable Object runtime without waking it; keeps intermediaries from idling the socket out.
+const EVENTS_PING_MS = 30_000
+// Must match SESSION_EXPIRED_CODE in the ConsoleEvents Durable Object.
+const EVENTS_EXPIRED_CODE = 4001
+
+function eventsSocketURL(baseURL: string, orgId: string) {
+  const url = new URL(`${baseURL}/private/console/events`, globalThis.location?.href)
+  url.protocol = url.protocol === 'http:' ? 'ws:' : 'wss:'
+  url.searchParams.set('org_id', orgId)
+  return url.toString()
+}
+
+// Resolves when the socket closes: 'ok' after a healthy subscription (the server
+// closes each one after a few minutes so the session is re-checked), 'retry' when
+// it never opened or closed abnormally.
+function readEventSocket(url: string, token: string | null, signal: AbortSignal, onOpen: () => void, onEvent: (payload: unknown) => void): Promise<'ok' | 'retry'> {
+  return new Promise((resolve) => {
+    // Browsers cannot send headers on a WebSocket; the token rides as a subprotocol instead.
+    const socket = new WebSocket(url, token ? [EVENTS_PROTOCOL, `bearer.${token}`] : [EVENTS_PROTOCOL])
+    let opened = false
+    let ping: ReturnType<typeof setInterval> | undefined
+    const abort = () => socket.close(1000)
+    signal.addEventListener('abort', abort, { once: true })
+    socket.addEventListener('open', () => {
+      opened = true
+      ping = setInterval(() => socket.readyState === WebSocket.OPEN && socket.send('ping'), EVENTS_PING_MS)
+      onOpen()
+    })
+    socket.addEventListener('message', (event) => {
+      if (event.data === 'pong' || typeof event.data !== 'string')
+        return
+      try {
+        onEvent(JSON.parse(event.data))
       }
-    }
-  }
-  finally {
-    reader.releaseLock()
-  }
+      catch {
+        // Ignore malformed events instead of dropping the subscription.
+      }
+    })
+    socket.addEventListener('close', (event) => {
+      clearInterval(ping)
+      signal.removeEventListener('abort', abort)
+      // Only a planned close (expiry, abort) reconnects at once; anything else backs off.
+      resolve(opened && (event.code === 1000 || event.code === EVENTS_EXPIRED_CODE) ? 'ok' : 'retry')
+    })
+  })
 }
 
 export function createConsoleClient(options: { persistSession?: boolean } = {}) {
   const baseURL = resolveBaseURL()
   // Dev only: VITE_AUTH_API_HOST sends auth to another API (e.g. a local relay to our GoTrue).
   const authBaseURL = resolveConsoleApiBase((import.meta.env.VITE_AUTH_API_HOST as string | undefined) || baseURL)
-  const auth = createConsoleAuthClient({ baseURL: authBaseURL, persistSession: options.persistSession })
+  const auth = createConsoleAuthClient({
+    baseURL: authBaseURL,
+    persistSession: options.persistSession,
+    signingKeyId: import.meta.env.VITE_AUTH_SIGNING_KEY_ID as string | undefined,
+  })
 
   async function bearer(): Promise<string | null> {
     const { data } = await auth.getSession()
@@ -172,25 +202,21 @@ export function createConsoleClient(options: { persistSession?: boolean } = {}) 
     return builder
   }
 
-  // One subscription attempt: 'ok' when the server closed a healthy stream,
-  // 'retry' on a transient failure, 'stop' when no events backend exists.
+  // One subscription attempt: 'ok' when a healthy socket closed, 'retry' on a
+  // transient failure, 'stop' when no events backend exists.
   async function connectEvents(orgId: string, signal: AbortSignal, callback: (status: RealtimeChannelStatus) => void, onEvent: (payload: unknown) => void): Promise<'ok' | 'retry' | 'stop'> {
+    if (typeof WebSocket === 'undefined') {
+      callback('CHANNEL_ERROR')
+      return 'stop'
+    }
     try {
       const token = await bearer()
-      const response = await fetch(`${baseURL}/private/console/events?org_id=${encodeURIComponent(orgId)}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-        signal,
-      })
-      if (response.status === 503) {
-        // No events backend (local edge runtime): report once and stop.
+      if (signal.aborted)
+        return 'ok'
+      const outcome = await readEventSocket(eventsSocketURL(baseURL, orgId), token, signal, () => callback('SUBSCRIBED'), onEvent)
+      if (outcome === 'retry' && !signal.aborted)
         callback('CHANNEL_ERROR')
-        return 'stop'
-      }
-      if (!response.ok || !response.body)
-        throw new Error('Cannot subscribe to console events')
-      callback('SUBSCRIBED')
-      await readEventStream(response.body, onEvent)
-      return 'ok'
+      return outcome
     }
     catch {
       if (!signal.aborted)

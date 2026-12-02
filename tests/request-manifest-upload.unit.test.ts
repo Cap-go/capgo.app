@@ -212,7 +212,7 @@ describe('request_manifest_upload', () => {
     })
   })
 
-  it('falls back to the request origin when no public files URL is configured', async () => {
+  it('uses the Supabase functions base outside the Worker runtime', async () => {
     vi.stubEnv('FILES_PUBLIC_URL', '')
     vi.stubEnv('PUBLIC_URL', '')
     vi.stubEnv('SUPABASE_URL', 'https://project.supabase.co')
@@ -220,10 +220,9 @@ describe('request_manifest_upload', () => {
     const body = await response.json() as any
 
     expect(response.status).toBe(200)
-    // No Supabase Edge Functions base anymore: the files routes live on the workers.
     expect(body.upload_targets[0]).toMatchObject({
-      upload_url: 'https://api.capgo.app/files/upload/attachments/',
-      existence_check_url_prefix: 'https://api.capgo.app/files/read/attachments/',
+      upload_url: 'https://project.supabase.co/functions/v1/files/upload/attachments/',
+      existence_check_url_prefix: 'https://project.supabase.co/functions/v1/files/read/attachments/',
     })
   })
 

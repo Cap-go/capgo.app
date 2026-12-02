@@ -62,3 +62,33 @@ describe('EU snapshot source binding', () => {
     expect(config('api', 'preprod').some(binding => binding.binding === 'HYPERDRIVE_CAPGO_READ_PLUGIN_STATE_EU')).toBe(false)
   })
 })
+
+describe('retired regional read replicas', () => {
+  it('binds only the EU replica in every worker environment', () => {
+    const hyperdrive = (worker: string, env: string) => z.array(z.object({ binding: z.string(), id: z.string() })).parse(unstable_readConfig({ config: fileURLToPath(new URL(`../cloudflare_workers/${worker}/wrangler.jsonc`, import.meta.url)), env }).hyperdrive)
+    const EU = ['HYPERDRIVE_CAPGO_READ_EU']
+    // Files preproduction reads its primary, and the API worker reads no replica.
+    const expected: Record<string, Record<string, string[]>> = {
+      plugin: Object.fromEntries(['prod_eu', 'prod_me', 'prod_hk', 'prod_jp', 'prod_as', 'prod_na', 'prod_af', 'prod_oc', 'prod_sa', 'preprod', 'alpha'].map(env => [env, EU])),
+      files: { prod: EU, preprod: [], alpha: EU },
+      api: { prod: [], preprod: [], alpha: [] },
+    }
+    for (const [worker, envs] of Object.entries(expected)) {
+      for (const [env, reads] of Object.entries(envs)) {
+        const bound = hyperdrive(worker, env).map(binding => binding.binding).filter(binding => binding.startsWith('HYPERDRIVE_CAPGO_READ_') && binding !== 'HYPERDRIVE_CAPGO_READ_PLUGIN_STATE_EU')
+        expect(bound, `${worker} ${env}`).toEqual(reads)
+      }
+    }
+  })
+
+  it.each(['af-south-1', 'me-central-1', 'ap-south-1', 'ca-central-1', 'sa-east-1'])('reads the EU replica in %s, never the primary', async (region) => {
+    vi.stubEnv('SB_REGION', region)
+    try {
+      await route({
+        HYPERDRIVE_CAPGO_READ_EU: { connectionString: 'postgresql://eu-replica' },
+        HYPERDRIVE_CAPGO_DIRECT_EU: { connectionString: 'postgresql://primary' },
+      }, c => expect(getDatabaseURL(c, true)).toBe('postgresql://eu-replica'))
+    }
+    finally { vi.unstubAllEnvs() }
+  })
+})

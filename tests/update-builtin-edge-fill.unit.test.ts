@@ -222,3 +222,97 @@ describe('/updates already on builtin teaches the snippet', () => {
     expect(edgeFill(reverted)).toBeNull()
   })
 })
+
+describe('/updates auto-update strategy blocks teach the snippet', () => {
+  beforeEach(resetUpdateMocks)
+
+  /** Device on an OTA bundle of an older store build than the channel's bundle requires. */
+  const OLD_NATIVE = { ...STORE_BINARY, version_build: '1.0.0', version_name: '1.5.0' }
+  const metadataChannel = (versionOverrides: Record<string, unknown> = {}) => baseChannel({ min_update_version: '2.0.0', ...versionOverrides }, { disable_auto_update: 'version_number' })
+
+  it('sends a v7 fill keyed on the native version, plugin version and store-binary state', async () => {
+    requestInfosPostgresMock.mockResolvedValue({ channelData: metadataChannel(), channelOverride: undefined })
+    const res = await runUpdate(OLD_NATIVE)
+    expect(await res.json()).toMatchObject({ error: 'disable_auto_update_to_metadata', version: '2.0.0', old: '1.0.0' })
+    expect(edgeFill(res)).toMatchObject({ v: 7, e: 'updates', n: '2.0.0', k: null, bl: { a: 'disableAutoUpdateMetadata', vb: '1.0.0', pv: '7.34.0', ob: false } })
+    expect(sendStatsAndDeviceMock).toHaveBeenCalledWith(expect.anything(), expect.anything(), [{ action: 'disableAutoUpdateMetadata', versionName: '2.0.0' }])
+
+    // On its store binary (plugin_parser turned `builtin` into version_build).
+    const storeBinary = await runUpdate({ ...OLD_NATIVE, version_name: '1.0.0' })
+    expect(edgeFill(storeBinary)).toMatchObject({ v: 7, bl: { ob: true } })
+
+    // The other version strategies the snippet may repeat.
+    requestInfosPostgresMock.mockResolvedValue({ channelData: baseChannel({}, { disable_auto_update: 'major' }), channelOverride: undefined })
+    const major = await runUpdate(OLD_NATIVE)
+    expect(await major.json()).toMatchObject({ error: 'disable_auto_update_to_major' })
+    expect(edgeFill(major)).toMatchObject({ v: 7, bl: { a: 'disableAutoUpdateToMajor' } })
+  })
+
+  it('flags the up-to-date answer of a channel with a strategy, so the snippet looks for blocks', async () => {
+    const onBundle = { ...STORE_BINARY, version_name: '2.0.0' }
+    requestInfosPostgresMock.mockResolvedValue({ channelData: metadataChannel(), channelOverride: undefined })
+    const flagged = await runUpdate(onBundle)
+    expect(await flagged.json()).toMatchObject({ error: 'no_new_version_available' })
+    expect(edgeFill(flagged)).toMatchObject({ v: 2, e: 'updates', n: '2.0.0', sb: true })
+    // The block itself never carries the flag.
+    expect(edgeFill(await runUpdate(OLD_NATIVE))).not.toHaveProperty('sb')
+
+    requestInfosPostgresMock.mockResolvedValue({ channelData: baseChannel(), channelOverride: undefined })
+    const plain = await runUpdate(onBundle)
+    expect(await plain.json()).toMatchObject({ error: 'no_new_version_available' })
+    expect(edgeFill(plain)).toMatchObject({ v: 2, n: '2.0.0' })
+    expect(edgeFill(plain)).not.toHaveProperty('sb')
+  })
+
+  it('lists the overridden devices of an app with a few overrides', async () => {
+    getAppOwnerPostgresMock.mockResolvedValueOnce({
+      allow_device_custom_id: true,
+      channel_device_count: 1,
+      expose_metadata: false,
+      manifest_bundle_count: 1,
+      owner_org: 'org-1',
+      orgs: { management_email: 'owner@example.com' },
+      plan_valid: true,
+    })
+    getOverriddenDeviceIdsPgMock.mockResolvedValueOnce(['22222222-2222-4222-8222-222222222222'])
+    requestInfosPostgresMock.mockResolvedValue({ channelData: metadataChannel(), channelOverride: undefined })
+    const res = await runUpdate(OLD_NATIVE)
+    expect(edgeFill(res)).toMatchObject({ v: 7, ttl: 60, xd: [expect.stringMatching(/^[0-9a-f]{8}$/)] })
+  })
+
+  it('teaches nothing when the answer may differ per device', async () => {
+    // A paused rollout version sends that version_name down the rollout path.
+    getAppOwnerPostgresMock.mockResolvedValueOnce({
+      allow_device_custom_id: true,
+      channel_device_count: 0,
+      expose_metadata: false,
+      manifest_bundle_count: 1,
+      owner_org: 'org-1',
+      orgs: { management_email: 'owner@example.com' },
+      plan_valid: true,
+      rollout_paused_version_names: ['1.4.0'],
+    })
+    requestInfosPostgresMock.mockResolvedValue({ channelData: metadataChannel(), channelOverride: undefined })
+    const paused = await runUpdate(OLD_NATIVE)
+    expect(await paused.json()).toMatchObject({ error: 'disable_auto_update_to_metadata' })
+    expect(edgeFill(paused)).toBeNull()
+
+    // The device's own override.
+    requestInfosPostgresMock.mockResolvedValue({ channelData: metadataChannel(), channelOverride: metadataChannel() })
+    expect(edgeFill(await runUpdate(OLD_NATIVE))).toBeNull()
+
+    // Snippet answers off.
+    requestInfosPostgresMock.mockResolvedValue({ channelData: metadataChannel(), channelOverride: undefined })
+    expect(edgeFill(await runUpdate(OLD_NATIVE, { SNIPPET_EDGE_ANSWER: 'off' }))).toBeNull()
+
+    // A misconfigured channel or a downgrade under native: not a version-keyed block.
+    requestInfosPostgresMock.mockResolvedValue({ channelData: metadataChannel({ min_update_version: null }), channelOverride: undefined })
+    const misconfigured = await runUpdate(OLD_NATIVE)
+    expect(await misconfigured.json()).toMatchObject({ error: 'misconfigured_channel' })
+    expect(edgeFill(misconfigured)).toBeNull()
+    requestInfosPostgresMock.mockResolvedValue({ channelData: baseChannel({ name: '0.5.0' }, { disable_auto_update_under_native: true }), channelOverride: undefined })
+    const underNative = await runUpdate(OLD_NATIVE)
+    expect(await underNative.json()).toMatchObject({ error: 'disable_auto_update_under_native' })
+    expect(edgeFill(underNative)).toBeNull()
+  })
+})

@@ -4,7 +4,6 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { parseSchema, safeParseSchema } from '../supabase/functions/_backend/utils/schema_validation.ts'
 
-import { localS3Delete, localS3Has, localS3Put } from './local-s3.ts'
 import {
   BASE_URL,
   createDirectApiKeyWithBindings,
@@ -28,6 +27,7 @@ import {
 } from './test-utils.ts'
 
 // Bucket behind the local S3 endpoint that stands in for R2.
+const LOCAL_R2_BUCKET = 'capgo'
 const normalizedSupabaseBaseUrl = normalizeLocalhostUrl(SUPABASE_BASE_URL) ?? SUPABASE_BASE_URL
 
 const ORG_ID = randomUUID()
@@ -331,9 +331,18 @@ describe('scoped write API keys cannot cross organization boundaries', () => {
     scopedKey = createdKey.key
     scopedKeyId = createdKey.id
 
-    // Images live in R2 under `images/`; locally that is the files worker's R2
-    // bucket behind the local S3 front, so seed and inspect the object through it.
-    await localS3Put(`images/${imagePath}`, new Blob(['scope bypass regression'], { type: 'text/plain' }), 'text/plain')
+    // Images live in R2 under `images/`; locally the S3 endpoint is the Supabase
+    // Storage `capgo` bucket, so seed and inspect the object through it.
+    const imageContent = new Blob(['scope bypass regression'], { type: 'text/plain' })
+    const { error: uploadError } = await getSupabaseClient()
+      .storage
+      .from(LOCAL_R2_BUCKET)
+      .upload(`images/${imagePath}`, imageContent, {
+        contentType: 'text/plain',
+        upsert: true,
+      })
+
+    expect(uploadError).toBeNull()
   })
 
   afterAll(async () => {
@@ -341,7 +350,7 @@ describe('scoped write API keys cannot cross organization boundaries', () => {
       await getSupabaseClient().from('apikeys').delete().eq('id', scopedKeyId)
     }
 
-    await localS3Delete([`images/${imagePath}`])
+    await getSupabaseClient().storage.from(LOCAL_R2_BUCKET).remove([`images/${imagePath}`])
     await getSupabaseClient().from('role_bindings').delete().eq('org_id', allowedOrgId)
     await getSupabaseClient().from('role_bindings').delete().eq('org_id', targetOrgId)
     await getSupabaseClient().from('org_users').delete().eq('org_id', allowedOrgId)
@@ -373,7 +382,13 @@ describe('scoped write API keys cannot cross organization boundaries', () => {
     expect(targetOrgError).toBeNull()
     expect(targetOrg?.id).toBe(targetOrgId)
 
-    expect(await localS3Has(`images/${imagePath}`)).toBe(true)
+    const { data: imageList, error: imageError } = await getSupabaseClient()
+      .storage
+      .from(LOCAL_R2_BUCKET)
+      .list(`images/org/${targetOrgId}`)
+
+    expect(imageError).toBeNull()
+    expect(imageList?.some(file => file.name === imagePath.split('/').at(-1))).toBe(true)
   })
 
   it.concurrent('rejects DELETE /organization/members outside bound organization scope without deleting role bindings', async () => {

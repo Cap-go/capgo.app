@@ -14,6 +14,7 @@ import { serializePostgresError } from '../plugin_runtime/utils/postgres_error.t
 import { backgroundTask, existInEnv, getEnv } from '../utils/utils.ts'
 import { CacheHelper } from './cache.ts'
 import { getChannelSelfOverride, isChannelSelfStoreEnabled } from './channelSelfStore.ts'
+import { getDoRequestScope } from './do_request_scope.ts'
 import { CapgoDrizzleQueryLogger } from './drizzle_query_logger.ts'
 import { getClientDbRegionSB } from './geolocation.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
@@ -227,16 +228,7 @@ type ReplicationStatus = 'ok' | 'lagging' | 'unknown'
 interface ChannelLookupResult { id: number, name: string, allow_device_self_set: boolean, public: boolean, owner_org: string }
 // Bandwidth is unlimited on every plan: it is never a plan action.
 export type PlanAction = 'mau' | 'storage'
-type ReadReplicaHyperdriveBinding
-  = | 'HYPERDRIVE_CAPGO_READ_AS_JAPAN'
-    | 'HYPERDRIVE_CAPGO_READ_AS_INDIA'
-    | 'HYPERDRIVE_CAPGO_READ_NA'
-    | 'HYPERDRIVE_CAPGO_READ_EU'
-    | 'HYPERDRIVE_CAPGO_READ_OC'
-    | 'HYPERDRIVE_CAPGO_READ_SA'
-    | 'HYPERDRIVE_CAPGO_READ_ME'
-    | 'HYPERDRIVE_CAPGO_READ_AF'
-    | 'HYPERDRIVE_CAPGO_READ_HK'
+type ReadReplicaHyperdriveBinding = 'HYPERDRIVE_CAPGO_READ_EU'
 
 interface ReplicationLagStatus {
   status: ReplicationStatus
@@ -261,16 +253,10 @@ function getReplicationLagInflight(c: Context) {
   return inflight
 }
 
+// Only the EU replica is left: every other region reads it (their own
+// replicas were retired once the KV plugin state served them).
 const READ_REPLICA_ROUTES: { region: string, binding: ReadReplicaHyperdriveBinding }[] = [
-  { region: 'AS_JAPAN', binding: 'HYPERDRIVE_CAPGO_READ_AS_JAPAN' },
-  { region: 'AS_INDIA', binding: 'HYPERDRIVE_CAPGO_READ_AS_INDIA' },
-  { region: 'NA', binding: 'HYPERDRIVE_CAPGO_READ_NA' },
   { region: 'EU', binding: 'HYPERDRIVE_CAPGO_READ_EU' },
-  { region: 'OC', binding: 'HYPERDRIVE_CAPGO_READ_OC' },
-  { region: 'SA', binding: 'HYPERDRIVE_CAPGO_READ_SA' },
-  { region: 'ME', binding: 'HYPERDRIVE_CAPGO_READ_ME' },
-  { region: 'AF', binding: 'HYPERDRIVE_CAPGO_READ_AF' },
-  { region: 'HK', binding: 'HYPERDRIVE_CAPGO_READ_HK' },
 ]
 
 const PLAN_EXCEEDED_COLUMNS: Record<PlanAction, string> = {
@@ -525,7 +511,10 @@ function setDatabaseSource(c: Context, source: string): void {
 }
 
 function getReadOnlyDatabaseURL(c: Context, dbRegion: string | undefined): string | null {
+  // A region without a replica of its own (every region but EU) reads the
+  // EU one rather than the primary.
   const selectedRoute = READ_REPLICA_ROUTES.find(route => route.region === dbRegion && c.env[route.binding])
+    ?? (dbRegion ? READ_REPLICA_ROUTES.find(route => route.region === 'EU' && c.env[route.binding]) : undefined)
   if (!selectedRoute)
     return null
 
@@ -626,6 +615,8 @@ export function getEUReadReplicaDatabaseURL(c: Context): string {
  * - `await client.connect()`, then query.
  * - Do **not** call `client.end()` / `pool.end()`: Workers-to-Hyperdrive connections
  *   are automatically cleaned up when the request ends.
+ * - Exception: inside a Durable Object (`DoRequestScope`) nothing ends the request, so
+ *   the scope ends every Hyperdrive Client in `settle()`.
  *
  * Non-Hyperdrive (local/direct/pooler): `Pool` + explicit `closeClient`/`end()`.
  */
@@ -650,6 +641,9 @@ export async function getPgClient(c: Context, access: boolean | 'eu-replica' = f
         connectionTimeoutMillis: 10000,
         options: readOnlyOptions,
       })
+      // Inside a Durable Object no request end closes the socket, so the DO's
+      // scope ends the Client after its background work. No-op in a normal request.
+      getDoRequestScope(c)?.onEnd(() => client.end())
       client.on('error', (err: Error) => {
         brokenHyperdriveClients.add(client)
         cloudlogErr({ requestId, message: 'PG Client Error', databaseSource: dbName, error: serializePostgresError(err) })
@@ -776,6 +770,7 @@ export function logPgError(c: Context, functionName: string, error: unknown) {
 export function closeClient(c: Context, db: PgClient) {
   // Hyperdrive: do not end() — connection-lifecycle docs say GC cleans the edge hop.
   // https://developers.cloudflare.com/hyperdrive/concepts/connection-lifecycle/
+  // In a Durable Object, DoRequestScope.settle() ends it instead.
   if (skipEndClients.has(db)) {
     releaseHyperdriveLease(db)
     return

@@ -61,3 +61,5 @@ tests/plugin-state-eu-source.test.ts
 tests/pgmq-plain-sql-prod-bodies.test.ts
 tests/zone-bandwidth-enqueue-postgres.test.ts
 tests/updates-cache-purge-backoff.test.ts
+tests/do-request-scope-pg.test.ts
+tests/queue-do.test.ts

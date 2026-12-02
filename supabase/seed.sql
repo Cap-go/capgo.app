@@ -14,6 +14,11 @@ INSERT INTO private.settings (name, value) VALUES
     ('apikey', 'testsecret')
 ON CONFLICT (name) DO NOTHING;
 
+-- Delta storage GC is on by migration; local stacks keep it off so the
+-- 10-second cron does not collect test fixtures. Tests enable it per case.
+INSERT INTO private.settings (name, value) VALUES ('CAPGO_DELTA_STORAGE_GC_ENABLED', 'false')
+ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value;
+
 -- We cannot use SET search_path = 'public, extensions' because the digest function is not available in the public schema
 CREATE OR REPLACE FUNCTION "public"."reset_and_seed_data" () RETURNS "void" LANGUAGE "plpgsql"
 SET

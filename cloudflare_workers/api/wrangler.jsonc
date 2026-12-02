@@ -22,7 +22,8 @@
   "durable_objects": { "bindings": [{ "name": "CONSOLE_EVENTS", "class_name": "ConsoleEvents" }] },
   "migrations": [
     { "tag": "console-events-v1", "new_sqlite_classes": ["ConsoleEvents"] },
-    { "tag": "queue-dispatcher-v1", "new_sqlite_classes": ["QueueDispatcher"] }
+    { "tag": "queue-dispatcher-v1", "new_sqlite_classes": ["QueueDispatcher"] },
+    { "tag": "queue-do-v1", "new_sqlite_classes": ["QueueConsumer", "QueueMessage"] }
   ],
   "env": {
     "prod": {
@@ -30,7 +31,9 @@
       "durable_objects": {
         "bindings": [
           { "name": "CONSOLE_EVENTS", "class_name": "ConsoleEvents" },
-          { "name": "QUEUE_DISPATCHER", "class_name": "QueueDispatcher" }
+          { "name": "QUEUE_DISPATCHER", "class_name": "QueueDispatcher" },
+          { "name": "QUEUE_CONSUMER", "class_name": "QueueConsumer" },
+          { "name": "QUEUE_MESSAGE", "class_name": "QueueMessage" }
         ]
       },
       "send_email": [{ "name": "AUTH_EMAIL", "allowed_sender_addresses": ["noreply@capgo.app"] }],
@@ -42,6 +45,8 @@
       },
       "vars": {
         "ENV_NAME": "capgo_api-prod",
+        // Lets the QueueDispatcher send queues listed in public.queue_do_targets to their Queue DO.
+        "QUEUE_DO_ROUTING": "on",
         "FILES_BANDWIDTH_ZONE_TAGS": "7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce",
         "MCP_OAUTH_ISSUER": "https://capgo.app",
         "MCP_OAUTH_API_ORIGIN": "https://api.capgo.app",
@@ -107,6 +112,7 @@
           "entrypoint": "CliUsageIngest"
         },
         { "binding": "API_SELF", "service": "capgo_api-prod" },
+        { "binding": "GOTRUE", "service": "capgo_gotrue-prod" },
         {
           "binding": "TERMINAL",
           "service": "capgo_terminal-prod",
@@ -171,7 +177,9 @@
       "durable_objects": {
         "bindings": [
           { "name": "CONSOLE_EVENTS", "class_name": "ConsoleEvents" },
-          { "name": "QUEUE_DISPATCHER", "class_name": "QueueDispatcher" }
+          { "name": "QUEUE_DISPATCHER", "class_name": "QueueDispatcher" },
+          { "name": "QUEUE_CONSUMER", "class_name": "QueueConsumer" },
+          { "name": "QUEUE_MESSAGE", "class_name": "QueueMessage" }
         ]
       },
       // The QueueDispatcher claims wakeups and calls the triggers through this binding.
@@ -288,7 +296,9 @@
       "durable_objects": {
         "bindings": [
           { "name": "CONSOLE_EVENTS", "class_name": "ConsoleEvents" },
-          { "name": "QUEUE_DISPATCHER", "class_name": "QueueDispatcher" }
+          { "name": "QUEUE_DISPATCHER", "class_name": "QueueDispatcher" },
+          { "name": "QUEUE_CONSUMER", "class_name": "QueueConsumer" },
+          { "name": "QUEUE_MESSAGE", "class_name": "QueueMessage" }
         ]
       },
       // The QueueDispatcher claims wakeups and calls the triggers through this binding.
@@ -409,7 +419,9 @@
       "durable_objects": {
         "bindings": [
           { "name": "CONSOLE_EVENTS", "class_name": "ConsoleEvents" },
-          { "name": "QUEUE_DISPATCHER", "class_name": "QueueDispatcher" }
+          { "name": "QUEUE_DISPATCHER", "class_name": "QueueDispatcher" },
+          { "name": "QUEUE_CONSUMER", "class_name": "QueueConsumer" },
+          { "name": "QUEUE_MESSAGE", "class_name": "QueueMessage" }
         ]
       },
       "services": [{ "binding": "API_SELF", "service": "capgo_api-local" }],
@@ -427,7 +439,9 @@
         "binding": "AI"
       },
       "vars": {
-        "ENV_NAME": "capgo_api-local"
+        "ENV_NAME": "capgo_api-local",
+        // Lets the QueueDispatcher send queues listed in public.queue_do_targets to their Queue DO.
+        "QUEUE_DO_ROUTING": "on"
       },
       "kv_namespaces": [
         {

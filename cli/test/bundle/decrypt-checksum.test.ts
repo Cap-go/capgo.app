@@ -1,19 +1,25 @@
 import { describe, expect, it } from 'bun:test'
 import { Buffer } from 'node:buffer'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   createRSA,
   encryptChecksum,
+  decryptChecksumV3,
+  decryptChecksumV4,
   encryptChecksumV3,
+  encryptChecksumV4,
   encryptSource,
   generateSessionKey,
   sha256DigestMatchesComputed,
+  sha256Hex,
   verifyDecryptedBundleChecksum,
 } from '../../src/api/crypto'
+import { resolveChecksumSignatureFormat } from '../../src/bundle/checksum-signature'
 import { decryptZipInternal } from '../../src/bundle/decrypt'
 import { getChecksum } from '../../src/checksum'
+import { parse } from '@std/semver'
 
 describe('sha256DigestMatchesComputed', () => {
   const computedHex = 'c5da7c794a1902f24ecc7399dc850f65d334421c8d80715505098cbc3ab97f4f'
@@ -52,13 +58,13 @@ describe('sha256DigestMatchesComputed', () => {
 
 describe('bundle decrypt --checksum', () => {
   /** Build a minimal encrypted bundle zip and checksum for decrypt regression tests. */
-  async function prepareEncryptedBundle(encryptChecksumFn: (hex: string, privateKey: string) => string) {
+  async function prepareEncryptedBundle(encryptChecksumFn: (hex: string, privateKey: string, encryptedZip: Buffer) => string) {
     const { publicKey, privateKey } = createRSA()
     const zipContent = Buffer.from('capgo decrypt checksum regression payload')
     const checksumHex = await getChecksum(zipContent, 'sha256')
     const { sessionKey, ivSessionKey } = generateSessionKey(privateKey)
     const encryptedZip = encryptSource(zipContent, sessionKey, ivSessionKey)
-    const encryptedChecksum = encryptChecksumFn(checksumHex, privateKey)
+    const encryptedChecksum = encryptChecksumFn(checksumHex, privateKey, encryptedZip)
 
     const tempDir = mkdtempSync(join(tmpdir(), 'capgo-decrypt-checksum-'))
     const zipPath = join(tempDir, 'bundle.zip')
@@ -182,10 +188,104 @@ describe('bundle decrypt --checksum', () => {
     }
   })
 
+  it('verifies a V4 checksum against the encrypted and the decrypted zip', async () => {
+    const fixture = await prepareEncryptedBundle((checksum, privateKey, encryptedZip) =>
+      encryptChecksumV4(checksum, sha256Hex(encryptedZip), privateKey),
+    )
+    try {
+      const result = await decryptZipInternal(
+        fixture.zipPath,
+        fixture.ivSessionKey,
+        { key: fixture.keyPath, checksum: fixture.encryptedChecksum },
+        true,
+      )
+      expect(result.checksumMatches).toBe(true)
+      expect(readFileSync(result.outputPath).toString()).toBe('capgo decrypt checksum regression payload')
+    }
+    finally {
+      rmSync(fixture.tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects a tampered zip with a V4 checksum before decrypting it', async () => {
+    const fixture = await prepareEncryptedBundle((checksum, privateKey, encryptedZip) =>
+      encryptChecksumV4(checksum, sha256Hex(encryptedZip), privateKey),
+    )
+    try {
+      const tampered = readFileSync(fixture.zipPath)
+      tampered[tampered.length - 1] ^= 1
+      writeFileSync(fixture.zipPath, tampered)
+      await expect(decryptZipInternal(
+        fixture.zipPath,
+        fixture.ivSessionKey,
+        { key: fixture.keyPath, checksum: fixture.encryptedChecksum },
+        true,
+      )).rejects.toThrow(/Encrypted zip checksum does not match/)
+      expect(existsSync(`${fixture.zipPath}_decrypted.zip`)).toBe(false)
+    }
+    finally {
+      rmSync(fixture.tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('fails when the V4 plaintext digest does not match the decrypted zip', async () => {
+    const wrongHex = 'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff'
+    const fixture = await prepareEncryptedBundle((_checksum, privateKey, encryptedZip) =>
+      encryptChecksumV4(wrongHex, sha256Hex(encryptedZip), privateKey),
+    )
+    try {
+      await expect(decryptZipInternal(
+        fixture.zipPath,
+        fixture.ivSessionKey,
+        { key: fixture.keyPath, checksum: fixture.encryptedChecksum },
+        true,
+      )).rejects.toThrow(/Checksum does not match/)
+    }
+    finally {
+      rmSync(fixture.tempDir, { recursive: true, force: true })
+    }
+  })
+
   it('reproduces the production false mismatch scenario (hex vs base64 plaintext)', () => {
     const computedHex = 'c5da7c794a1902f24ecc7399dc850f65d334421c8d80715505098cbc3ab97f4f'
     const v2Plaintext = 'xdp8eUoZAvJOzHOZ3IUPZdM0QhyNgHFVBQmMvDq5f08='
     expect(sha256DigestMatchesComputed(computedHex, v2Plaintext)).toBe(true)
     expect(computedHex === v2Plaintext).toBe(false)
+  })
+})
+
+describe('V4 checksum signature', () => {
+  const plainHex = 'c5da7c794a1902f24ecc7399dc850f65d334421c8d80715505098cbc3ab97f4f'
+  const cipherHex = '2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae'
+
+  it('signs the plaintext digest followed by the ciphertext digest', () => {
+    const { publicKey, privateKey } = createRSA()
+    const signed = encryptChecksumV4(plainHex, cipherHex, privateKey)
+    expect(signed).toMatch(/^[0-9a-f]{512}$/)
+    expect(decryptChecksumV4(signed, publicKey)).toEqual({ plainSha256Hex: plainHex, ciphertextSha256Hex: cipherHex })
+    expect(decryptChecksumV3(signed, publicKey)).toBe(`${plainHex}${cipherHex}`)
+  })
+
+  it('does not read a V3 checksum as V4', () => {
+    const { publicKey, privateKey } = createRSA()
+    expect(decryptChecksumV4(encryptChecksumV3(plainHex, privateKey), publicKey)).toBeNull()
+    expect(decryptChecksumV4('not hex', publicKey)).toBeNull()
+  })
+
+  it('refuses digests that are not SHA-256 hex', () => {
+    const { privateKey } = createRSA()
+    expect(() => encryptChecksumV4('abcd1234', cipherHex, privateKey)).toThrow(/SHA-256/)
+    expect(() => encryptChecksumV4(plainHex, `${cipherHex}00`, privateKey)).toThrow(/SHA-256/)
+  })
+
+  it('uses V4 only for @capgo/capacitor-updater 9 and later', () => {
+    expect(resolveChecksumSignatureFormat(undefined)).toBe('v2')
+    expect(resolveChecksumSignatureFormat(parse('7.29.0'))).toBe('v2')
+    expect(resolveChecksumSignatureFormat(parse('7.30.0'))).toBe('v3')
+    expect(resolveChecksumSignatureFormat(parse('8.104.1'))).toBe('v3')
+    expect(resolveChecksumSignatureFormat(parse('9.0.0'))).toBe('v4')
+    expect(resolveChecksumSignatureFormat(parse('9.0.0-beta.1'))).toBe('v4')
+    expect(resolveChecksumSignatureFormat(parse('10.1.0'))).toBe('v4')
+    expect(resolveChecksumSignatureFormat(parse('9.0.0'), '@capgo/cordova-updater')).toBe('v3')
   })
 })

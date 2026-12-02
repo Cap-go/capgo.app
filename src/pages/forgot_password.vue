@@ -13,6 +13,7 @@ import { useConsoleTurnstileCaptcha } from '~/composables/useConsoleTurnstileCap
 import { useConsole } from '~/services/console'
 import { getConsoleWebOrigin } from '~/services/consoleApiHost'
 import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { openSupport } from '~/services/support'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { waitForTurnstileToken } from '~/utils/consoleTurnstileCaptcha'
@@ -26,13 +27,13 @@ const dialogStore = useDialogV2Store()
 
 function passwordRecoveryRedirectOrigin() {
   if (Capacitor.isNativePlatform()) {
-    return (import.meta.env.VITE_APP_URL as string).replace(/\/$/, '')
+    return (getRuntimeConfig().appUrl as string).replace(/\/$/, '')
   }
   return getConsoleWebOrigin()
 }
 const step = ref(1)
 const mfaCode = ref('')
-const captchaKey = ref(import.meta.env.VITE_CAPTCHA_KEY)
+const captchaKey = ref(getRuntimeConfig().captchaKey)
 const forgotCaptcha = useConsoleTurnstileCaptcha(captchaKey, { enabled: () => step.value === 1 })
 const {
   turnstileToken,

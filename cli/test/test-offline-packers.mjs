@@ -20,7 +20,7 @@ globalThis.fetch = async (...args) => {
   throw new Error(`unexpected network call: ${String(args[0])}`)
 }
 
-const { createRSA, decryptChecksumV3, decryptSource } = await import('../src/api/crypto.ts')
+const { createRSA, decryptChecksumV3, decryptChecksumV4, decryptSource } = await import('../src/api/crypto.ts')
 const { getChecksum } = await import('../src/checksum.ts')
 const { zipBundleInternal } = await import('../src/bundle/zip.ts')
 const { prepareBundleArtifact } = await import('../src/bundle/upload-artifact.ts')
@@ -196,6 +196,52 @@ await t('bundle zip --delta-pack writes the delta upload entries and bytes', asy
       // Uploaded bytes are encrypted with the bundle session key.
       const smallBytes = pack.getEntry(byName['small.txt'].pack_path).getData()
       assert.equal(decryptSource(smallBytes, result.session_key, keys.publicKey).toString(), 'tiny file')
+    })
+  }
+  finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+await t('bundle zip --for-upload signs the encrypted bytes too for updater 9 (V4)', async () => {
+  const { root, keys } = makeWebProject({ withKey: true, updaterVersion: '9.0.0' })
+  try {
+    await inDir(root, async () => {
+      const result = await zipBundleInternal('', { path: 'dist', name: 'upload.zip', forUpload: true, key: true }, true)
+      assert.equal(result.encryption_method, 'v2')
+      const encrypted = readFileSync('upload.zip')
+      const plain = decryptSource(encrypted, result.session_key, keys.publicKey)
+      assert.deepEqual(decryptChecksumV4(result.checksum, keys.publicKey), {
+        plainSha256Hex: await getChecksum(plain, 'sha256'),
+        ciphertextSha256Hex: sha256(encrypted),
+      })
+    })
+  }
+  finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+await t('bundle zip --delta-pack signs each uploaded file for updater 9 (V4)', async () => {
+  const { root, keys } = makeWebProject({ withKey: true, updaterVersion: '9.0.0' })
+  try {
+    await inDir(root, async () => {
+      const result = await zipBundleInternal('', { path: 'dist', name: 'full.zip', deltaPack: 'delta.zip', key: true }, true)
+      assert.deepEqual(result.delta_encryption, { enabled: true })
+      // Same wire format as V3: hex RSA ciphertext.
+      assert.equal(result.delta_file_hash_format, 'rsa_v3_hex')
+      const pack = new AdmZip(readFileSync('delta.zip'))
+      const manifest = JSON.parse(pack.readAsText(DELTA_PACK_MANIFEST_FILE))
+      assert.equal(manifest.entries.length, 3)
+      for (const entry of manifest.entries) {
+        const bytes = pack.getEntry(entry.pack_path).getData()
+        const signed = decryptChecksumV4(entry.file_hash, keys.publicKey)
+        assert.ok(signed, `${entry.file_name} must carry a V4 hash`)
+        assert.equal(signed.ciphertextSha256Hex, entry.uploaded_bytes_sha256)
+        assert.equal(signed.ciphertextSha256Hex, sha256(bytes))
+      }
+      const small = manifest.entries.find(entry => entry.file_name === 'small.txt')
+      assert.equal(decryptChecksumV4(small.file_hash, keys.publicKey).plainSha256Hex, sha256(readFileSync('dist/small.txt')))
     })
   }
   finally {

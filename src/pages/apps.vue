@@ -49,6 +49,8 @@ function normalizeAppRow(app: AppIconSource): AppRow {
       : 'default',
     created_from_onboarding: 'created_from_onboarding' in app ? app.created_from_onboarding : false,
     onboarding: 'onboarding' in app ? app.onboarding : {},
+    // get_org_apps_with_last_upload does not return it; missing keys mean "collect".
+    device_data_collection: 'device_data_collection' in app ? app.device_data_collection : {},
     onboarding_completed_at: 'onboarding_completed_at' in app ? app.onboarding_completed_at : null,
     rollout_channel_count: 'rollout_channel_count' in app ? app.rollout_channel_count : 0,
     rollout_paused_version_names: 'rollout_paused_version_names' in app ? app.rollout_paused_version_names : [],

@@ -31,9 +31,15 @@ interface PluginNotificationTransferResult {
 }
 
 function getPluginNotificationTriggerUrl(c: Context) {
-  // Triggers run in the API worker only (no Supabase Edge Functions).
   const cfUrl = getEnv(c, 'CLOUDFLARE_FUNCTION_URL')
-  return cfUrl ? `${cfUrl}/triggers/plugin_notifications` : null
+  if (cfUrl)
+    return `${cfUrl}/triggers/plugin_notifications`
+
+  const supabaseUrl = getEnv(c, 'SUPABASE_URL')
+  if (supabaseUrl)
+    return `${supabaseUrl}/functions/v1/triggers/plugin_notifications`
+
+  return null
 }
 
 function getPluginNotificationThrottleTtlSeconds(c: Context, item: PluginNotificationQueueItem, lastSendAt: string) {
@@ -163,7 +169,9 @@ async function processBatch(
       await store.delete(itemKey)
       deleted++
       transferred++
-      await releaseProcessingKeysSafely(c, store, [processingKey])
+      // Keep the processing lock: it expires via expirationTtl and the queue item
+      // is gone, so an explicit delete is a paid KV op (~1 per delivered item) for nothing.
+      // A same-key re-enqueue within the lock TTL is flushed on a later tick.
     }
     catch (error) {
       failed++

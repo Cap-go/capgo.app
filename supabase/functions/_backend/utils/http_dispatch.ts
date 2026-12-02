@@ -1,6 +1,5 @@
 // HTTP wakeups the database writes to public.http_dispatch_outbox when a target
 // is routed away from pg_net (see 20261027220420_durable_object_http_dispatch).
-// The QueueDispatcher sends them to the API worker, which serves every trigger.
 
 export interface HttpDispatchRow {
   id: string
@@ -9,6 +8,9 @@ export interface HttpDispatchRow {
   body: unknown
   timeout_ms: number
   calls: number
+  // The target is listed in public.queue_do_targets: send it to its Queue
+  // Durable Object instead of the URL.
+  queue_do?: boolean
 }
 
 export interface HttpDispatchRequest {
@@ -26,16 +28,18 @@ export const HTTP_DISPATCH_CLAIM_LIMIT = 5000
 export const HTTP_DISPATCH_MAX_CALLS_PER_ROW = 10
 
 // A top-level DELETE is never served from the Hyperdrive query cache, and
-// SKIP LOCKED lets an overlapping claim take the remaining rows.
+// SKIP LOCKED lets an overlapping claim take the remaining rows. queue_do reads
+// the per-queue switch (public.queue_do_targets) at claim time.
 export const HTTP_DISPATCH_CLAIM_SQL = `
-DELETE FROM public.http_dispatch_outbox
-WHERE id IN (
+DELETE FROM public.http_dispatch_outbox AS o
+WHERE o.id IN (
   SELECT id FROM public.http_dispatch_outbox
   ORDER BY id
   LIMIT $1
   FOR UPDATE SKIP LOCKED
 )
-RETURNING id::text, target, url, body, timeout_ms, calls`
+RETURNING o.id::text, o.target, o.url, o.body, o.timeout_ms, o.calls,
+  EXISTS (SELECT 1 FROM public.queue_do_targets q WHERE q.queue_name = o.target) AS queue_do`
 
 /**
  * Identical wakeups add nothing over one: keep one row per request with the
@@ -75,27 +79,35 @@ export function dispatchAllowedOrigins(urls: readonly (string | undefined)[]): s
   return [...new Set(urls.map(url => (url ? originOf(url) : null)).filter((origin): origin is string => origin !== null))]
 }
 
-/** Path prefix Supabase Edge Functions were served under (get_db_url() || '/functions/v1/...'). */
-export const SUPABASE_FUNCTIONS_PREFIX = '/functions/v1/'
+function dispatchCallCount(row: HttpDispatchRow): number {
+  return Math.min(Math.max(Math.trunc(row.calls), 1), HTTP_DISPATCH_MAX_CALLS_PER_ROW)
+}
+
+/** One batch for a QueueConsumer Durable Object: its POST /run body. */
+export interface QueueDoRun {
+  queueName: string
+  batchSize?: number
+}
 
 /**
- * The API worker path a Supabase Edge Functions URL maps to, or null.
- *
- * The database still builds wakeup URLs as get_db_url() || '/functions/v1/triggers/...'.
- * Every handler now runs in the API worker (/triggers/...), so the dispatcher
- * sends these through its own service binding instead of a public round trip.
+ * Split claimed rows into Queue Durable Object runs (one per call) and the
+ * wakeups that stay HTTP calls. A row is a run only when the switch is on for
+ * its target and its body is a queue_consumer wakeup for that same queue.
  */
-export function apiWorkerPathForFunctionsUrl(url: string): string | null {
-  let parsed: URL
-  try {
-    parsed = new URL(url)
+export function splitQueueDoRows(rows: readonly HttpDispatchRow[]): { runs: QueueDoRun[], http: HttpDispatchRow[] } {
+  const runs: QueueDoRun[] = []
+  const http: HttpDispatchRow[] = []
+  for (const row of coalesceHttpDispatchRows(rows)) {
+    const body = row.body as { queue_name?: unknown, batch_size?: unknown } | null
+    if (row.queue_do !== true || typeof body !== 'object' || body === null || body.queue_name !== row.target) {
+      http.push(row)
+      continue
+    }
+    const batchSize = typeof body.batch_size === 'number' && body.batch_size > 0 ? body.batch_size : undefined
+    for (let i = 0; i < dispatchCallCount(row); i++)
+      runs.push(batchSize === undefined ? { queueName: row.target } : { queueName: row.target, batchSize })
   }
-  catch {
-    return null
-  }
-  if (!parsed.pathname.startsWith(SUPABASE_FUNCTIONS_PREFIX))
-    return null
-  return `/${parsed.pathname.slice(SUPABASE_FUNCTIONS_PREFIX.length)}${parsed.search}`
+  return { runs, http }
 }
 
 export function buildHttpDispatchRequests(
@@ -111,7 +123,7 @@ export function buildHttpDispatchRequests(
       continue
     }
     const body = JSON.stringify(row.body)
-    const calls = Math.min(Math.max(Math.trunc(row.calls), 1), HTTP_DISPATCH_MAX_CALLS_PER_ROW)
+    const calls = dispatchCallCount(row)
     for (let i = 0; i < calls; i++) {
       requests.push({
         target: row.target,

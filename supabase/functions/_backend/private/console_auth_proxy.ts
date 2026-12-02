@@ -23,6 +23,10 @@ const HOSTED_ALLOWED_PATHS = [
   /^factors$/,
   /^factors\/[\w-]+$/,
   /^factors\/[\w-]+\/(?:challenge|verify)$/,
+  /^settings$/,
+  /^passkeys$/,
+  /^passkeys\/(?:authentication|registration)\/(?:options|verify)$/,
+  /^passkeys\/[\w-]+$/,
 ]
 
 // Self-hosted GoTrue only; hosted Supabase Auth does not expose these on the public relay.
@@ -63,7 +67,7 @@ export function consoleAuthPath(requestPath: string, goTrueRelay = false): strin
 }
 
 // GoTrue routes behind its CAPTCHA gate (internal/api/api.go, isIgnoreCaptchaRoute).
-const CAPTCHA_PATHS = new Set(['signup', 'recover', 'resend', 'otp', 'sso'])
+const CAPTCHA_PATHS = new Set(['signup', 'recover', 'resend', 'otp', 'sso', 'passkeys/authentication/options'])
 const CAPTCHA_FREE_GRANTS = new Set(['pkce', 'refresh_token', 'id_token'])
 const TURNSTILE_VERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify'
 

@@ -38,6 +38,11 @@ export interface ConsoleAuthOptions {
   baseURL: string
   /** Keep the session in localStorage and refresh it in the background. */
   persistSession?: boolean
+  /**
+   * `kid` our auth provider signs access tokens with (VITE_AUTH_SIGNING_KEY_ID). A stored
+   * session signed by another key is refreshed once on load. Unset: no check.
+   */
+  signingKeyId?: string
 }
 
 export interface MfaVerifyResult {
@@ -132,6 +137,8 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
   // One in-flight /user check per token so concurrent getClaims share the round trip.
   let verifying: Promise<Result<ClaimsPayload | null>> | null = null
   let verifyingToken: string | null = null
+  // Load-time refresh of a session signed by another key (see refreshForeignKeySession).
+  let keyRefresh: Promise<unknown> | null = null
 
   function emit(event: AuthChangeEvent, session: Session | null) {
     for (const listener of listeners) {
@@ -263,6 +270,9 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
   }
 
   async function getSession(): Promise<Result<{ session: Session | null }>> {
+    // Hand out the refreshed session, not the one it is replacing.
+    if (keyRefresh)
+      await keyRefresh
     const session = current
     if (!session)
       return { data: { session: null }, error: null }
@@ -355,7 +365,17 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
     }
   }
 
+  // Auth cutover: move a session issued under the previous signing key to the
+  // current one. One attempt; a dead refresh token signs out through refreshWith.
+  function refreshForeignKeySession() {
+    if (!options.signingKeyId || !current)
+      return
+    if (decodeJwtHeader(current.access_token)?.kid !== options.signingKeyId)
+      keyRefresh = refreshWith(current.refresh_token).finally(() => { keyRefresh = null })
+  }
+
   load()
+  refreshForeignKeySession()
   startAutoRefresh()
 
   const mfa = {

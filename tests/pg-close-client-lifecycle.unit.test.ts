@@ -316,4 +316,60 @@ describe('main pg.ts Hyperdrive pg Client lifecycle', () => {
       expect(instances[1].query).toHaveBeenCalledWith('SELECT 1')
     })
   })
+
+  describe('durable Object request scope', () => {
+    function useEndableHyperdriveClients() {
+      const instances: any[] = []
+      ClientMock.mockImplementation(function (this: any) {
+        this.on = clientOnMock
+        this.connect = clientConnectMock
+        this.end = vi.fn(async () => undefined)
+        this.getTransactionStatus = () => 'I'
+        this.readyForQuery = true
+        this.query = vi.fn(async () => ({ rows: [] }))
+        instances.push(this)
+        return this
+      })
+      return instances
+    }
+
+    async function useEveryKindOfClient(c: any) {
+      const { getPgClient, closeClient } = await import('../supabase/functions/_backend/utils/pg.ts')
+      const first = await getPgClient(c, true)
+      const held = await getPgClient(c, true)
+      await closeClient(c, first)
+      // Reuses the idle Client, then a query after close opens a dedicated one.
+      const reused = await getPgClient(c, true)
+      await first.query('SELECT 1')
+      await closeClient(c, reused)
+      await closeClient(c, held)
+    }
+
+    it('ends every Hyperdrive Client it opened, once, at settle and not before', async () => {
+      const instances = useEndableHyperdriveClients()
+      // Same module instance as pg.ts after vi.resetModules, so instanceof matches.
+      const { DoRequestScope } = await import('../supabase/functions/_backend/utils/do_request_scope.ts')
+      const scope = new DoRequestScope()
+
+      await useEveryKindOfClient({ ...createContext(), executionCtx: scope })
+
+      expect(instances).toHaveLength(3)
+      for (const client of instances)
+        expect(client.end).not.toHaveBeenCalled()
+      await scope.settle()
+      for (const client of instances)
+        expect(client.end).toHaveBeenCalledTimes(1)
+    })
+
+    it('never ends Hyperdrive Clients in a normal Worker request', async () => {
+      const instances = useEndableHyperdriveClients()
+      const workerCtx = { waitUntil: vi.fn(), passThroughOnException: vi.fn(), props: {} }
+
+      await useEveryKindOfClient({ ...createContext(), executionCtx: workerCtx })
+
+      expect(instances).toHaveLength(3)
+      for (const client of instances)
+        expect(client.end).not.toHaveBeenCalled()
+    })
+  })
 })

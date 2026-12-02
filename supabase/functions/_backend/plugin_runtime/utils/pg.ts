@@ -123,16 +123,7 @@ const REPLICATION_LAG_THRESHOLD_SECONDS = 180
 export interface ChannelLookupResult { id: number, name: string, allow_device_self_set: boolean, public: boolean, owner_org: string }
 // Bandwidth is unlimited on every plan: it is never a plan action.
 export type PlanAction = 'mau' | 'storage'
-type ReadReplicaHyperdriveBinding
-  = | 'HYPERDRIVE_CAPGO_READ_AS_JAPAN'
-    | 'HYPERDRIVE_CAPGO_READ_AS_INDIA'
-    | 'HYPERDRIVE_CAPGO_READ_NA'
-    | 'HYPERDRIVE_CAPGO_READ_EU'
-    | 'HYPERDRIVE_CAPGO_READ_OC'
-    | 'HYPERDRIVE_CAPGO_READ_SA'
-    | 'HYPERDRIVE_CAPGO_READ_ME'
-    | 'HYPERDRIVE_CAPGO_READ_AF'
-    | 'HYPERDRIVE_CAPGO_READ_HK'
+type ReadReplicaHyperdriveBinding = 'HYPERDRIVE_CAPGO_READ_EU'
 
 // Scoped per request: awaiting a lag probe started by another request can
 // hang once that request's I/O context ends.
@@ -147,16 +138,10 @@ function getReplicationLagInflight(c: Context) {
   return inflight
 }
 
+// Only the EU replica is left: every other region reads it (their own
+// replicas were retired once the KV plugin state served them).
 const READ_REPLICA_ROUTES: { region: ServingRegion, binding: ReadReplicaHyperdriveBinding }[] = [
-  { region: 'AS_JAPAN', binding: 'HYPERDRIVE_CAPGO_READ_AS_JAPAN' },
-  { region: 'AS_INDIA', binding: 'HYPERDRIVE_CAPGO_READ_AS_INDIA' },
-  { region: 'NA', binding: 'HYPERDRIVE_CAPGO_READ_NA' },
   { region: 'EU', binding: 'HYPERDRIVE_CAPGO_READ_EU' },
-  { region: 'OC', binding: 'HYPERDRIVE_CAPGO_READ_OC' },
-  { region: 'SA', binding: 'HYPERDRIVE_CAPGO_READ_SA' },
-  { region: 'ME', binding: 'HYPERDRIVE_CAPGO_READ_ME' },
-  { region: 'AF', binding: 'HYPERDRIVE_CAPGO_READ_AF' },
-  { region: 'HK', binding: 'HYPERDRIVE_CAPGO_READ_HK' },
 ]
 
 const PLAN_EXCEEDED_COLUMNS: Record<PlanAction, string> = {
@@ -397,16 +382,36 @@ function findRegionalReadReplicaRoute(c: Context, dbRegion: string | undefined) 
   return READ_REPLICA_ROUTES.find(route => route.region === dbRegion && c.env[route.binding])
 }
 
+/** False for every region but EU: their replicas are retired and they read through the EU one. */
+function hasOwnReplica(region: string | undefined) {
+  return READ_REPLICA_ROUTES.some(route => route.region === region)
+}
+
+/**
+ * A replica a restricted policy may read: an allowed region's own, or the
+ * EU one as the replica of an allowed region without one of its own. Never
+ * the replica of an excluded region that has its own, nor the primary.
+ */
+function isPolicyReplicaRoute(regions: readonly string[], route: typeof READ_REPLICA_ROUTES[number]) {
+  return regions.includes(route.region)
+    || (route === EU_READ_REPLICA_ROUTE && regions.some(region => !hasOwnReplica(region)))
+}
+
 /**
  * Replica a request reads when it is not behind: the EU replica for requests
  * on the KV plugin state path (readsUseEUReplica), so their misses and
  * fallbacks leave the regional replica alone; otherwise the region's own.
+ * A region without a replica of its own (every region but EU) reads the
+ * EU one, never the primary.
  */
 function findHomeReadReplicaRoute(c: Context, dbRegion: string | undefined) {
   // Before the regional lookup: a region at `on` keeps working once its own binding is removed.
   if (c.env[EU_READ_REPLICA_ROUTE.binding] && readsUseEUReplica(c))
     return EU_READ_REPLICA_ROUTE
-  return findRegionalReadReplicaRoute(c, dbRegion)
+  const regional = findRegionalReadReplicaRoute(c, dbRegion)
+  if (regional || !dbRegion || !c.env[EU_READ_REPLICA_ROUTE.binding])
+    return regional
+  return EU_READ_REPLICA_ROUTE
 }
 
 /**
@@ -417,8 +422,10 @@ function findHomeReadReplicaRoute(c: Context, dbRegion: string | undefined) {
 function findReadReplicaRoute(c: Context, dbRegion: string | undefined) {
   const policy = requestServingPolicy(c)
   if (policy && isRestrictedServingPolicy(policy)) {
-    const candidates = READ_REPLICA_ROUTES.filter(route => policy.regions.includes(route.region) && c.env[route.binding])
-    const regional = candidates.find(route => route.region === dbRegion)
+    const candidates = READ_REPLICA_ROUTES.filter(route => isPolicyReplicaRoute(policy.regions, route) && c.env[route.binding])
+    // The request region's replica: its own, or EU for an allowed region without one.
+    const homeRegion = policy.regions.some(region => region === dbRegion) ? (hasOwnReplica(dbRegion) ? dbRegion : EU_READ_REPLICA_ROUTE.region) : undefined
+    const regional = candidates.find(route => route.region === homeRegion)
     const selected = regional && !isReplicaTooFarBehind(regional.binding)
       ? regional
       : candidates.find(route => !isReplicaTooFarBehind(route.binding))
@@ -442,7 +449,7 @@ export function getReadReplicaBinding(c: Context): string | null {
   const policy = requestServingPolicy(c)
   if (policy && isRestrictedServingPolicy(policy)) {
     const source = c.get('databaseSource')
-    return READ_REPLICA_ROUTES.find(route => route.binding === source && policy.regions.includes(route.region))?.binding ?? null
+    return READ_REPLICA_ROUTES.find(route => route.binding === source && isPolicyReplicaRoute(policy.regions, route))?.binding ?? null
   }
   const route = findHomeReadReplicaRoute(c, getClientDbRegionSB(c))
   if (route)
@@ -457,8 +464,9 @@ function getReadOnlyDatabaseURL(c: Context, dbRegion: string | undefined): strin
   if (!selectedRoute)
     return null
 
-  // KV plugin state requests read EU by design (findHomeReadReplicaRoute): not worth a log line each.
-  if (selectedRoute.region !== dbRegion && !(selectedRoute === EU_READ_REPLICA_ROUTE && readsUseEUReplica(c)))
+  // KV plugin state requests and regions without a replica read EU by design
+  // (findHomeReadReplicaRoute): not worth a log line each.
+  if (selectedRoute.region !== dbRegion && READ_REPLICA_ROUTES.some(route => route.region === dbRegion) && !(selectedRoute === EU_READ_REPLICA_ROUTE && readsUseEUReplica(c)))
     cloudlog({ requestId: c.get('requestId'), message: 'Reading from an alternate regional replica', dbRegion, selectedRegion: selectedRoute.region })
   setDatabaseSource(c, selectedRoute.binding)
   return c.env[selectedRoute.binding].connectionString

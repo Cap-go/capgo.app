@@ -1,5 +1,3 @@
-import { mapLegacyFunctionsPath } from '../../supabase/functions/_backend/utils/functions_v1_compat.ts'
-
 const LEGACY_MANIFEST_WARNING_CODE = 'legacy_manifest_upload'
 const LEGACY_MANIFEST_WARNING = {
   code: LEGACY_MANIFEST_WARNING_CODE,
@@ -31,27 +29,35 @@ const LEGACY_CLI_UNSUPPORTED = {
   message: 'This CLI version is no longer supported. Upgrade to the latest CLI by running the same command with npx @capgo/cli@latest.',
 }
 
-// Every old Supabase Edge Function path now lives in a Cloudflare Worker:
-// proxy it (no redirect: webhooks and old CLIs do not follow one) to the
-// worker that serves it, keeping method, headers, body and query string.
-const LEGACY_WORKER_ORIGINS = {
-  api: 'https://api.capgo.app',
-  plugin: 'https://plugin.capgo.app',
-  files: 'https://files.capgo.app',
+function legacyFunctionTarget(url) {
+  if (url.hostname !== 'sb.capgo.app' || !url.pathname.startsWith(`${LEGACY_FUNCTIONS_PREFIX}/`))
+    return null
+  const path = url.pathname.slice(LEGACY_FUNCTIONS_PREFIX.length)
+  if (path === '/bundle' || path.startsWith('/bundle/') || path === '/private/set_manifest')
+    return `https://api.capgo.app${path}${url.search}`
+  if (path.startsWith('/files/'))
+    return `https://files.capgo.app${path}${url.search}`
+  return null
 }
 
-function legacyFunctionTarget(url) {
-  if (url.hostname !== 'sb.capgo.app')
+// Auth cutover: Supabase Auth's public URL (email links, SAML ACS and metadata) goes to
+// our GoTrue through the API's auth relay; the rest of sb.capgo.app stays on hosted
+// Supabase. Same method, query and body; GoTrue's redirects go back to the browser.
+const AUTH_PREFIX = '/auth/v1/'
+
+function authRelayTarget(url) {
+  if (url.hostname !== 'sb.capgo.app' || !url.pathname.startsWith(AUTH_PREFIX))
     return null
-  const route = mapLegacyFunctionsPath(url.pathname)
-  if (!route)
-    return null
-  return `${LEGACY_WORKER_ORIGINS[route.worker]}${route.path}${url.search}`
+  return `https://api.capgo.app/private/console/auth/${url.pathname.slice(AUTH_PREFIX.length)}${url.search}`
 }
 
 const legacySnippet = {
   async handle(request) {
     const url = new URL(request.url)
+    const authTarget = authRelayTarget(url)
+    if (authTarget)
+      return fetch(new Request(authTarget, request), { redirect: 'manual' })
+
     // Only CLIs that no longer work call this path, so answer here instead of forwarding.
     if (url.hostname === 'sb.capgo.app' && url.pathname === LEGACY_UPLOAD_LINK_PATH) {
       return new Response(JSON.stringify(LEGACY_CLI_UNSUPPORTED), {

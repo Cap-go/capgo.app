@@ -1,26 +1,40 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import process, { env } from 'node:process'
 import { getPlaywrightStripeApiBaseUrl } from './playwright-stripe'
+import { getSupabaseWorktreeConfig } from './supabase-worktree-config'
 import { getSupabaseStatus, type SupabaseStatus } from './supabase-worktree-status'
 
 const repoRoot = process.cwd()
-// Extra worker env for E2E (Stripe emulator, web app URL), appended last by
-// scripts/start-cloudflare-workers.sh so it overrides cloudflare_workers/.env.local.
-const generatedEnvPath = resolve(repoRoot, '.context/playwright/cloudflare-workers.playwright.env')
-const workerPortOffset = Number(env.CLOUDFLARE_WORKER_PORT_OFFSET || '0')
-const apiWorkerUrl = `http://127.0.0.1:${8787 + workerPortOffset}`
+const sourceEnvPath = resolve(repoRoot, 'supabase/functions/.env')
+const generatedEnvPath = resolve(repoRoot, '.context/playwright/supabase-functions.playwright.env')
+const supabaseConfig = getSupabaseWorktreeConfig(repoRoot)
 
 const stripeApiBaseUrl = getPlaywrightStripeApiBaseUrl(env)
 const webAppUrl = env.WEBAPP_URL || 'http://localhost:5173'
-const backendReadyTimeoutMs = Number(env.PLAYWRIGHT_BACKEND_TIMEOUT_MS || '360000')
+const functionsReadyTimeoutMs = Number(env.PLAYWRIGHT_BACKEND_TIMEOUT_MS || '360000')
 // Comma-separated Supabase services to skip (`supabase start -x`). CI skips the ones E2E
 // never touches so a cold runner pulls fewer images before the stack is healthy.
 const supabaseStartExclude = env.PLAYWRIGHT_SUPABASE_EXCLUDE?.trim()
 
+function upsertEnvValue(content: string, key: string, value: string): string {
+  const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const matcher = new RegExp(`^${escapedKey}=.*$`, 'm')
+  const line = `${key}=${value}`
+
+  if (matcher.test(content))
+    return content.replace(matcher, line)
+
+  return content.endsWith('\n') || content.length === 0
+    ? `${content}${line}\n`
+    : `${content}\n${line}\n`
+}
+
+const baseEnv = existsSync(sourceEnvPath) ? readFileSync(sourceEnvPath, 'utf8') : ''
 const overriddenEnv = [
   ['ENV', env.ENV || 'local'],
+  ['S3_ENDPOINT', `127.0.0.1:${supabaseConfig.ports.api}/storage/v1/s3`],
   ['STRIPE_SECRET_KEY', env.STRIPE_SECRET_KEY || 'sk_test_emulator'],
   ['STRIPE_SECRET_KEY_US', env.STRIPE_SECRET_KEY_US || env.STRIPE_SECRET_KEY || 'sk_test_emulator'],
   ['STRIPE_API_BASE_URL', stripeApiBaseUrl],
@@ -50,7 +64,7 @@ function stopSupabase() {
 }
 
 function stopExistingPlaywrightBackend() {
-  spawnSync('pkill', ['-f', 'cloudflare-workers.playwright.env'], {
+  spawnSync('pkill', ['-f', 'supabase-functions.playwright.env'], {
     cwd: repoRoot,
     stdio: 'ignore',
     env: process.env,
@@ -105,10 +119,11 @@ async function ensureSupabaseStarted() {
   }
 }
 
-async function waitForWorkersReady(timeoutMs: number) {
-  // The console's first paint goes through /private/config and the console
-  // query routes, so warm them too instead of only the `ok` probe.
-  const targetUrls = [`${apiWorkerUrl}/ok`, `${apiWorkerUrl}/private/config`]
+async function waitForFunctionsReady(timeoutMs: number) {
+  const apiUrl = getSupabaseStatus()?.API_URL || `http://127.0.0.1:${supabaseConfig.ports.api}`
+  // The console's first paint now goes through the `private` function
+  // (/private/console/query), so warm it too instead of only the `ok` probe.
+  const targetUrls = [`${apiUrl}/functions/v1/ok`, `${apiUrl}/functions/v1/private/config`]
   const startedAt = Date.now()
 
   for (const targetUrl of targetUrls) {
@@ -119,13 +134,13 @@ async function waitForWorkersReady(timeoutMs: number) {
         ready = response.ok
       }
       catch {
-        // Keep polling until wrangler serves requests.
+        // Keep polling until the edge runtime serves requests again.
       }
       if (!ready)
         await sleep(1000)
     }
     if (!ready)
-      throw new Error(`Timed out waiting for the Cloudflare Workers at ${targetUrl}`)
+      throw new Error(`Timed out waiting for Supabase functions at ${targetUrl}`)
   }
 }
 
@@ -148,7 +163,9 @@ async function stopChildProcess(child: ReturnType<typeof spawn>, signal: NodeJS.
   ])
 }
 
-const envFileContent = overriddenEnv.map(([key, value]) => `${key}=${value}\n`).join('')
+let envFileContent = baseEnv
+for (const [key, value] of overriddenEnv)
+  envFileContent = upsertEnvValue(envFileContent, key, value)
 
 mkdirSync(dirname(generatedEnvPath), { recursive: true })
 writeFileSync(generatedEnvPath, envFileContent)
@@ -162,16 +179,16 @@ if (!env.SKIP_SUPABASE_DB_RESET) {
   await ensureSupabaseStarted()
 }
 
-const child = spawn('./scripts/start-cloudflare-workers.sh', [], {
+const child = spawn('bun', ['scripts/supabase-worktree.ts', 'functions', 'serve', '--env-file', generatedEnvPath], {
   cwd: repoRoot,
   stdio: 'inherit',
-  env: { ...process.env, CLOUDFLARE_WORKERS_EXTRA_ENV_FILE: generatedEnvPath },
+  env: process.env,
 })
 
 let childStarted = false
 
 try {
-  await waitForWorkersReady(backendReadyTimeoutMs)
+  await waitForFunctionsReady(functionsReadyTimeoutMs)
   childStarted = true
 }
 finally {

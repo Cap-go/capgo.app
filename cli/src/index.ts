@@ -464,6 +464,7 @@ bundle
   .description(`🔒 Encrypt a zip bundle for secure external storage.
 
 Returns ivSessionKey for upload/decryption. Get checksum using 'bundle zip --json'.
+For @capgo/capacitor-updater 9+, the returned checksum also signs the SHA-256 of the encrypted zip (V4), so the input checksum must be SHA-256.
 
 Example: npx @capgo/cli@latest bundle encrypt ./myapp.zip CHECKSUM`)
   .action(encryptZip)

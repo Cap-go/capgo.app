@@ -12,11 +12,12 @@ import { parse } from '@std/semver'
 import * as micromatch from 'micromatch'
 import * as tus from 'tus-js-client'
 import { buildCliRequestHeaders } from '../analytics/cli-headers'
-import { encryptChecksum, encryptChecksumV3, encryptSource } from '../api/crypto'
+import { encryptChecksum, encryptChecksumV3, encryptChecksumV4, encryptSource } from '../api/crypto'
 import { CliUserError } from '../shared/cli-user-error'
 import { isTransientNetworkError } from '../shared/network-error'
 import { defaultCpuConcurrency, runWorkerPool } from '../shared/worker-pool'
 import { appAddHintMessage, BROTLI_MIN_UPDATER_VERSION_V5, BROTLI_MIN_UPDATER_VERSION_V6, BROTLI_MIN_UPDATER_VERSION_V7, deltaManifestTooLargeMessage, findProjectRoot, formatVerboseError, generateManifest, getContentType, getInstalledVersion, isAppNotFoundError, isDeprecatedPluginVersion, MAX_MANIFEST_ENTRIES, TUS_UPLOAD_RETRY_DELAYS } from '../utils'
+import type { ChecksumSignatureFormat } from './checksum-signature'
 import type { ManifestUploadRequestEntry, ResolvedManifestUpload, ResolvedManifestUploadEntry } from './manifest-upload'
 import type { ManifestPayloadCache } from './manifest-payload-cache'
 import { getUploadReporter } from './reporter'
@@ -227,21 +228,23 @@ async function shouldUseBrotli(
 /**
  * Build the delta manifest (per-file sha256, optionally signed with the v2 key).
  * Local only: shared by the online delta upload and the offline `bundle zip --delta-pack`.
+ * V4 hashes also sign the encrypted bytes, so `prepareManifestUploadEntries` signs them once those bytes exist.
  */
 export async function generateDeltaManifest(
   path: string,
   encryptionMethod: 'none' | 'v2' | 'v1',
   finalKeyData: string,
-  supportsHexChecksum: boolean = false,
+  checksumSignature: boolean | ChecksumSignatureFormat = false,
 ): Promise<manifestType> {
+  const signatureFormat: ChecksumSignatureFormat = checksumSignature === true ? 'v3' : checksumSignature === false ? 'v2' : checksumSignature
   const spinner = getUploadReporter().spinner()
-  spinner.start(encryptionMethod !== 'v2' ? 'Generating the update manifest' : `Generating the update manifest with ${supportsHexChecksum ? 'V3' : 'V2'} encryption`)
+  spinner.start(encryptionMethod !== 'v2' ? 'Generating the update manifest' : `Generating the update manifest with ${signatureFormat.toUpperCase()} encryption`)
   const manifest = await generateManifest(path)
 
-  if (encryptionMethod === 'v2') {
+  if (encryptionMethod === 'v2' && signatureFormat !== 'v4') {
     for (const file of manifest) {
       // Use V3 for new plugin versions, V2 for old versions
-      file.hash = supportsHexChecksum
+      file.hash = signatureFormat === 'v3'
         ? encryptChecksumV3(file.hash, finalKeyData)
         : encryptChecksum(file.hash, finalKeyData)
     }
@@ -262,7 +265,15 @@ function convertToUnixPath(windowsPath: string): string {
 export interface PartialEncryptionOptions {
   sessionKey: Buffer
   ivSessionKey: string
+  /**
+   * RSA private key for V4 file hashes (updater 9+). When set, each manifest hash must still be the
+   * plain SHA-256 and is replaced by a signature over that digest and the SHA-256 of the uploaded bytes.
+   */
+  checksumV4PrivateKey?: string
 }
+
+/** Plain SHA-256 of manifest entries whose hash was replaced by a V4 signature, so a second preparation signs the same digest. */
+const v4PlainHashes = new WeakMap<manifestType[number], string>()
 
 interface PreparedPartialPayload {
   buffer: Buffer
@@ -356,6 +367,11 @@ export async function prepareManifestUploadEntries(
   return runWorkerPool(manifest.length, defaultCpuConcurrency(), async (id) => {
     const file = manifest[id]!
     const payload = await preparePartialPayload(file, path, encryptionOptions, options)
+    if (encryptionOptions?.checksumV4PrivateKey) {
+      const plainHash = v4PlainHashes.get(file) ?? file.hash
+      v4PlainHashes.set(file, plainHash)
+      file.hash = encryptChecksumV4(plainHash, payload.uploadedBytesSha256, encryptionOptions.checksumV4PrivateKey)
+    }
     const entry: ManifestUploadRequestEntry = {
       id,
       file_name: payload.fileName,

@@ -7,8 +7,10 @@ import { SNIPPET_EDGE_ANSWERS_TAG as SETTER_PURGE_TAG } from '../scripts/set-upd
 import { PROVIDER_INFRA_ASNS } from '../supabase/functions/_backend/plugin_runtime/utils/providerAsns.ts'
 import { resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../supabase/functions/_backend/plugin_runtime/utils/replicaFreshness.ts'
 import { markPluginStateServed } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
-import { isStaleSnippetEdgeReplay, markSnippetEdgeReplay, setSnippetBuiltinFill, setSnippetIpLimitHeader, setSnippetStatsFill, setSnippetUpdatesFill, SNIPPET_EDGE_ANSWERS_TAG, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES, snippetDeviceHash, SNIPPET_EDGE_FILL_HEADER, SNIPPET_EDGE_IP_LIMIT_HEADER, SNIPPET_EDGE_STATS_ACTIONS } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
-import { buildReplayRequest, chunkSnippetEdgeRecords, decodeSnippetEdgeStat, getR2NotificationObjectKey, groupForSendBatch, handleSnippetEdgeStatsMessage, isSnippetEdgeFileResumeMessage, isSnippetEdgeReplayMessage, parseLogpushLine, readLogpushRecords, recordSize, replaySnippetEdgeRecords } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+import { simpleError } from '../supabase/functions/_backend/plugin_runtime/utils/hono.ts'
+import { onError } from '../supabase/functions/_backend/plugin_runtime/utils/on_error.ts'
+import { isStaleSnippetEdgeReplay, markSnippetEdgeReplay, setSnippetBlockedFill, setSnippetBuiltinFill, setSnippetInvalidVersionHint, setSnippetIpLimitHeader, setSnippetStatsFill, setSnippetUpdatesFill, SNIPPET_EDGE_ANSWERS_TAG, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES, snippetDeviceHash, SNIPPET_EDGE_FILL_HEADER, SNIPPET_EDGE_INVALID_HEADER, SNIPPET_EDGE_IP_LIMIT_HEADER, SNIPPET_EDGE_STATS_ACTIONS } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
+import { buildReplayRequest, chunkSnippetEdgeRecords, consumeSnippetEdgeStatsMessage, decodeSnippetEdgeStat, getR2NotificationObjectKey, groupForSendBatch, groupPackedChunks, groupPackedForSendBatch, handleSnippetEdgeStatsMessage, isSnippetEdgeFileResumeMessage, isSnippetEdgePackedReplayMessage, isSnippetEdgeReplayMessage, packSnippetEdgeChunk, unpackSnippetEdgeChunk, parseLogpushLine, readLogpushRecords, recordSize, replaySnippetEdgeRecords } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 
 (globalThis as any).EdgeRuntime = undefined
 
@@ -147,6 +149,24 @@ describe('snippet edge answer fills', () => {
     expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'true' }, fromKv))).toMatchObject({ v: 5, ks: 0, n: 'builtin' })
   })
 
+  it('describe an auto-update strategy block as a v7 fill keyed on the device values it depends on', async () => {
+    const rule = { a: 'disableAutoUpdateMetadata' as const, vb: '0.9.317-native.0.0.5', pv: '7.40.0', ob: false }
+    const fill = readFill(await fillFrom(ENABLED_ENV, c => setSnippetBlockedFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: true, legacyChannelSelfStore: false, rule })))
+    expect(fill).toMatchObject({ v: 7, e: 'updates', n: '1.2.3', k: null, cs: false, ttl: 900, pa: PROVIDER_INFRA_ASNS, bl: rule })
+    expect(fill.tags.split(',')).toEqual(['capgo-updates-com.edge.app', 'capgo-updates-com.edge.app:versions', SNIPPET_EDGE_ANSWERS_TAG])
+    // A few overrides: listed, short TTL, still v7.
+    const listed = readFill(await fillFrom(ENABLED_ENV, c => setSnippetBlockedFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, rule, excludedDevices: ['00000000-0000-4000-8000-0000000000AA'] })))
+    expect(listed).toMatchObject({ v: 7, ttl: 60, xd: [snippetDeviceHash('com.edge.app', '00000000-0000-4000-8000-0000000000AA')], bl: rule })
+    // A KV canary cohort teaches nothing; shared KV answers do, at the KV TTL.
+    const fromKv = async (c: any) => {
+      markPluginStateServed(c)
+      await setSnippetBlockedFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, rule })
+    }
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: '25%' }, fromKv))).toBeNull()
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'true' }, fromKv))).toMatchObject({ v: 7, ks: 0, ttl: 30 })
+    expect(readFill(await fillFrom({}, c => setSnippetBlockedFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, rule })))).toBeNull()
+  })
+
   it('never outlive the trial behind a valid plan', async () => {
     const soon = { ...ANSWER, planValidUntil: Date.now() + 120_000 }
     const ttl = readFill(await fillFrom(ENABLED_ENV, c => setSnippetUpdatesFill(c, 'com.edge.app', soon, { blockProviderInfraRequests: false, legacyChannelSelfStore: false }))).ttl
@@ -228,6 +248,10 @@ describe('snippet edge stats replay', () => {
   it('decodes the snippet stat header and Logpush lines', () => {
     expect(decodeSnippetEdgeStat(encodeStat(updatesStat))).toEqual(updatesStat)
     expect(decodeSnippetEdgeStat(encodeStat({ e: 'updates', b: '{}' }))).toBeNull()
+    // v7: the blocked stat comes back; anything else in `a` is refused.
+    expect(decodeSnippetEdgeStat(encodeStat({ ...updatesStat, a: 'disableAutoUpdateMetadata' }))).toEqual({ ...updatesStat, a: 'disableAutoUpdateMetadata' })
+    expect(decodeSnippetEdgeStat(encodeStat({ ...updatesStat, a: 'noNew' }))).toBeNull()
+    expect(decodeSnippetEdgeStat(encodeStat({ e: 'stats', b: '{}', a: 'disableAutoUpdateMetadata' }))).toBeNull()
     expect(decodeSnippetEdgeStat('%%%')).toBeNull()
     expect(parseLogpushLine(logLine(updatesStat))).toEqual({ ...updatesStat, ip: '203.0.113.7', country: 'FR' })
     expect(parseLogpushLine(logLine(updatesStat, { EdgeStartTimestamp: 1791892800123456789 }))?.t).toBe(1791892800123)
@@ -275,6 +299,9 @@ describe('snippet edge stats replay', () => {
     expect(isSnippetEdgeReplayMessage({ snippetEdgeStats: [] })).toBe(true)
     expect(isSnippetEdgeReplayMessage({ object: { key: 'a' } })).toBe(false)
     expect(isSnippetEdgeFileResumeMessage({ snippetEdgeStatsFile: 'a.log.gz', fromGroup: 2 })).toBe(true)
+    expect(isSnippetEdgeFileResumeMessage({ snippetEdgeStatsFile: 'a.log.gz', fromRecord: 0 })).toBe(true)
+    expect(isSnippetEdgePackedReplayMessage({ snippetEdgeStatsPacked: [new Uint8Array(1)] })).toBe(true)
+    expect(isSnippetEdgePackedReplayMessage({ snippetEdgeStatsPacked: ['x'] })).toBe(false)
     expect(isSnippetEdgeFileResumeMessage({ snippetEdgeStatsFile: 'a.log.gz' })).toBe(false)
     expect(getR2NotificationObjectKey({ action: 'PutObject', object: { key: '20261006/a.log.gz' } })).toBe('20261006/a.log.gz')
     expect(getR2NotificationObjectKey({ action: 'DeleteObject', object: { key: 'a' } })).toBeNull()
@@ -342,6 +369,20 @@ describe('snippet edge stats replay', () => {
     expect(sendStatsAndDevice).not.toHaveBeenCalled()
   })
 
+  it('replays an auto-update strategy block as the MAU and the blocked stat', async () => {
+    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/updates.ts')
+    const outer = new Hono()
+    outer.route('/updates', app)
+    const body = { app_id: 'com.edge.app', device_id: '00000000-0000-4000-8000-00000000000D', platform: 'ios', version_name: '1.2.0', version_build: '0.9.317-native.0.0.5', plugin_version: '7.40.0', is_emulator: false, is_prod: true }
+    createStatsMau.mockClear()
+    sendStatsAndDevice.mockClear()
+    const record = { e: 'updates' as const, b: JSON.stringify(body), n: '1.2.3', a: 'disableAutoUpdateMetadata' as const }
+    expect(await replaySnippetEdgeRecords([record], replayRequest => outer.fetch(replayRequest))).toEqual({ replayed: 1, failed: [], rejected: 0 })
+    expect(createStatsMau).toHaveBeenCalledWith(expect.anything(), body.device_id.toLowerCase(), 'com.edge.app', 'org-1', 'ios', '0.9.317-native.0.0.5')
+    // The stat updateWithPG writes for this block, against the channel's bundle.
+    expect(sendStatsAndDevice).toHaveBeenCalledWith(expect.anything(), expect.anything(), [{ action: 'disableAutoUpdateMetadata', versionName: '1.2.3' }], false, expect.anything())
+  })
+
   it('skips an up-to-date answer of a deleted app', async () => {
     const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/updates.ts')
     getAppOwnerWithEdgeCache.mockResolvedValueOnce({ value: null, hit: false })
@@ -396,14 +437,32 @@ describe('snippet edge stats replay', () => {
 
 describe('snippet edge stats queue', () => {
   const stat = (n: number) => ({ e: 'updates' as const, b: `{"app_id":"com.edge.app","n":${n}}`, n: '1.2.3' })
+  // ~1 KB of random hex: compresses ~2x, so a big file spans several messages and sendBatch calls.
+  const noisyStat = (n: number) => ({ e: 'updates' as const, b: `{"app_id":"com.edge.app","n":${n},"pad":"${Array.from(crypto.getRandomValues(new Uint8Array(500)), byte => byte.toString(16).padStart(2, "0")).join("")}"}`, n: '1.2.3' })
 
-  function logFile(count: number) {
-    return Array.from({ length: count }, (_, index) => JSON.stringify({ ResponseHeaders: { 'x-capgo-edge-stat': encodeStat(stat(index)) } })).join('\n')
+  function logFile(count: number, make: (n: number) => object = stat) {
+    return Array.from({ length: count }, (_, index) => JSON.stringify({ ResponseHeaders: { 'x-capgo-edge-stat': encodeStat(make(index)) } })).join('\n')
+  }
+
+  /** Records of every replay message: packed (new) and plain (legacy or failed-record retries). */
+  async function recordsOf(messages: unknown[]) {
+    const records: any[] = []
+    for (const message of messages) {
+      if (isSnippetEdgePackedReplayMessage(message)) {
+        for (const part of message.snippetEdgeStatsPacked)
+          records.push(...await unpackSnippetEdgeChunk(part))
+      }
+      else if (isSnippetEdgeReplayMessage(message)) {
+        records.push(...message.snippetEdgeStats)
+      }
+    }
+    return records
   }
 
   function buildEnv(file: string | null) {
     const objects = new Map<string, string>(file === null ? [] : [['20261014/a.log', file]])
     const sent: unknown[] = []
+    const sendRequests: { body: unknown, contentType?: string }[] = []
     const env = {
       SNIPPET_EDGE_STATS_LOGS: {
         get: vi.fn(async (key: string) => objects.has(key) ? { body: new Response(objects.get(key)).body, text: async () => objects.get(key)! } : null),
@@ -415,46 +474,108 @@ describe('snippet edge stats queue', () => {
         }),
       },
       SNIPPET_EDGE_STATS_REPLAY: {
-        sendBatch: vi.fn(async (messages: { body: unknown }[]) => {
+        sendBatch: vi.fn(async (messages: { body: unknown, contentType?: string }[]) => {
+          sendRequests.push(...messages)
           sent.push(...messages.map(message => message.body))
         }),
-        send: vi.fn(async (body: unknown) => {
+        send: vi.fn(async (body: unknown, _options?: unknown) => {
           sent.push(body)
         }),
       },
     }
-    return { env: env as any, objects, sent }
+    return { env: env as any, objects, sent, sendRequests }
   }
 
   const notification = { action: 'PutObject', object: { key: '20261014/a.log' } }
 
+  it('packs many chunks into one v8 message under one 64 KB billing unit', async () => {
+    const { env, objects, sent, sendRequests } = buildEnv(logFile(1200))
+    await handleSnippetEdgeStatsMessage(env, 'm1', notification, vi.fn())
+    // 1200 records = 24 chunks of 50: one packed message instead of 24.
+    expect(sent).toHaveLength(1)
+    expect(sendRequests[0]!.contentType).toBe('v8')
+    const parts = (sent[0] as any).snippetEdgeStatsPacked as Uint8Array[]
+    expect(parts).toHaveLength(24)
+    expect(parts.reduce((total, part) => total + part.byteLength, 0)).toBeLessThan(64 * 1024)
+    const records = await recordsOf(sent)
+    expect(records.map(record => record.b)).toEqual(Array.from({ length: 1200 }, (_, index) => stat(index).b))
+    // One sendBatch: no progress object written (a class A write that also notifies the files queue).
+    expect(env.SNIPPET_EDGE_STATS_LOGS.put).not.toHaveBeenCalled()
+    expect(objects.size).toBe(0)
+  })
+
+  it('groups packed chunks by compressed size and relay limit', () => {
+    const part = (size: number) => new Uint8Array(size)
+    expect(groupPackedChunks(Array.from({ length: 50 }, () => part(100))).map(message => message.length)).toEqual([24, 24, 2])
+    expect(groupPackedChunks([part(40_000), part(30_000), part(10_000)]).map(message => message.length)).toEqual([1, 2])
+    const groups = groupPackedForSendBatch(Array.from({ length: 10 }, () => [part(55_000)]))
+    expect(groups.map(group => group.length)).toEqual([4, 4, 2])
+  })
+
+  it('keeps every packed message under the 60 KB cap for poorly compressible records, losslessly', async () => {
+    // Random bytes as latin1 text: gzip barely shrinks them, the worst case for the cap.
+    const incompressible = (n: number) => ({ e: 'updates' as const, b: `{"n":${n},"pad":"${Array.from(crypto.getRandomValues(new Uint8Array(1500)), byte => byte.toString(36).padStart(2, '0')).join('')}"}`, n: '1.2.3' })
+    const { env, sent } = buildEnv(logFile(400, incompressible))
+    await handleSnippetEdgeStatsMessage(env, 'm1', notification, vi.fn())
+    const messages = sent.filter(message => isSnippetEdgePackedReplayMessage(message)) as any[]
+    expect(messages.length).toBeGreaterThan(1)
+    for (const message of messages)
+      expect(message.snippetEdgeStatsPacked.reduce((total: number, part: Uint8Array) => total + part.byteLength, 0)).toBeLessThanOrEqual(60_000)
+    expect((await recordsOf(sent)).map(record => JSON.parse(record.b).n)).toEqual(Array.from({ length: 400 }, (_, index) => index))
+  })
+
+  it('round-trips a chunk through gzip', async () => {
+    const chunk = [stat(1), { e: 'stats' as const, b: '[{"x":"😀"}]', ip: '1.2.3.4', t: 1 }]
+    expect(await unpackSnippetEdgeChunk(await packSnippetEdgeChunk(chunk))).toEqual(chunk)
+  })
+
   it('queues a file once, then deletes it so a repeated notification replays nothing', async () => {
     const { env, objects, sent } = buildEnv(logFile(120))
     await handleSnippetEdgeStatsMessage(env, 'm1', notification, vi.fn())
-    expect(sent.flatMap(message => (message as any).snippetEdgeStats)).toHaveLength(120)
+    expect(await recordsOf(sent)).toHaveLength(120)
     expect(objects.size).toBe(0)
 
     await handleSnippetEdgeStatsMessage(env, 'm2', notification, vi.fn())
-    expect(sent.flatMap(message => (message as any).snippetEdgeStats)).toHaveLength(120)
+    expect(await recordsOf(sent)).toHaveLength(120)
   })
 
-  it('skips groups already queued when the files message is retried', async () => {
-    const { env, objects, sent } = buildEnv(logFile(6000))
+  it('skips records already queued when the files message is retried', async () => {
+    const file = logFile(1500, noisyStat)
+    const { env, objects, sent } = buildEnv(file)
     await handleSnippetEdgeStatsMessage(env, 'm-full', notification, vi.fn())
-    const fullCount = sent.flatMap(message => (message as any).snippetEdgeStats).length
+    const full = await recordsOf(sent)
+    expect(full).toHaveLength(1500)
     sent.length = 0
-    objects.set('20261014/a.log', logFile(6000))
-    objects.set('.snippet-edge-progress/20261014/a.log', JSON.stringify({ groupsSent: 1 }))
+    objects.set('20261014/a.log', file)
+    objects.set('.snippet-edge-progress/20261014/a.log', JSON.stringify({ recordsSent: 150 }))
     await handleSnippetEdgeStatsMessage(env, 'm-retry', notification, vi.fn())
-    const retryCount = sent.flatMap(message => (message as any).snippetEdgeStats).length
-    expect(retryCount).toBeGreaterThan(0)
-    expect(retryCount).toBeLessThan(fullCount)
+    const retry = await recordsOf(sent)
+    expect(retry).toEqual(full.slice(150))
     expect(objects.has('20261014/a.log')).toBe(false)
     expect(objects.has('.snippet-edge-progress/20261014/a.log')).toBe(false)
   })
 
-  it('resumes a file from the group whose send failed, without sending earlier groups again', async () => {
+  it('reads the legacy groupsSent progress of earlier deploys as chunks', async () => {
     const { env, objects, sent } = buildEnv(logFile(6000))
+    objects.set('.snippet-edge-progress/20261014/a.log', JSON.stringify({ groupsSent: 1 }))
+    await handleSnippetEdgeStatsMessage(env, 'm-legacy', notification, vi.fn())
+    const all = chunkSnippetEdgeRecords(Array.from({ length: 6000 }, (_, index) => stat(index)))
+    const skipped = groupForSendBatch(all)[0]!.length
+    expect(skipped).toBeGreaterThan(0)
+    expect((await recordsOf(sent)).map(record => record.b)).toEqual(all.slice(skipped).flat().map(record => record.b))
+    expect(objects.size).toBe(0)
+  })
+
+  it('resumes a legacy fromGroup message from the first chunk of that group', async () => {
+    const { env, sent } = buildEnv(logFile(6000))
+    await handleSnippetEdgeStatsMessage(env, 'm-legacy', { snippetEdgeStatsFile: '20261014/a.log', fromGroup: 1 }, vi.fn())
+    const all = chunkSnippetEdgeRecords(Array.from({ length: 6000 }, (_, index) => stat(index)))
+    const skipped = groupForSendBatch(all)[0]!.length
+    expect(await recordsOf(sent)).toHaveLength(6000 - skipped * 50)
+  })
+
+  it('resumes a file from the record whose send failed, without sending earlier records again', async () => {
+    const { env, objects, sent } = buildEnv(logFile(1500, noisyStat))
     let calls = 0
     env.SNIPPET_EDGE_STATS_REPLAY.sendBatch.mockImplementation(async (messages: { body: unknown }[]) => {
       if (++calls === 2)
@@ -462,18 +583,18 @@ describe('snippet edge stats queue', () => {
       sent.push(...messages.map(message => message.body))
     })
     await handleSnippetEdgeStatsMessage(env, 'm1', notification, vi.fn())
-    const resume = sent.find(message => isSnippetEdgeFileResumeMessage(message))
-    expect(resume).toEqual({ snippetEdgeStatsFile: '20261014/a.log', fromGroup: 1 })
+    const resume = sent.find(message => isSnippetEdgeFileResumeMessage(message)) as any
+    expect(resume.snippetEdgeStatsFile).toBe('20261014/a.log')
+    expect(resume.fromRecord).toBeGreaterThan(0)
     expect(objects.has('20261014/a.log')).toBe(true)
+    expect(JSON.parse(objects.get('.snippet-edge-progress/20261014/a.log')!)).toEqual({ recordsSent: resume.fromRecord })
 
     await handleSnippetEdgeStatsMessage(env, 'm2', resume, vi.fn())
-    const replayed = sent.flatMap(message => (message as any).snippetEdgeStats ?? []).map((record: any) => record.b)
-    expect(replayed).toHaveLength(6000)
-    expect(new Set(replayed).size).toBe(6000)
+    const replayed = (await recordsOf(sent)).map(record => record.b)
+    expect(replayed).toHaveLength(1500)
+    expect(new Set(replayed).size).toBe(1500)
     expect(objects.has('20261014/a.log')).toBe(false)
     expect(objects.has('.snippet-edge-progress/20261014/a.log')).toBe(false)
-    // Group 0, the failed group 1, then only group 1 again on resume.
-    expect(calls).toBe(3)
   })
 
   it('queues only the failed records again, up to the attempt limit', async () => {
@@ -485,6 +606,106 @@ describe('snippet edge stats queue', () => {
 
     await handleSnippetEdgeStatsMessage(env, 'm2', { snippetEdgeStats: [records[0]], attempt: 2 }, handler)
     expect(sent).toHaveLength(1)
+  })
+
+  it('delivers every chunk of a packed message on its own', async () => {
+    const { env } = buildEnv(null)
+    const chunks = [[stat(1), stat(2)], [stat(3)]]
+    const body = { snippetEdgeStatsPacked: await Promise.all(chunks.map(packSnippetEdgeChunk)) }
+    const deliver = vi.fn(async (_id: string, _body: unknown) => undefined)
+    await consumeSnippetEdgeStatsMessage(env, 'm1', body, deliver)
+    expect(deliver.mock.calls).toEqual([['m1:0', { snippetEdgeStats: chunks[0] }], ['m1:1', { snippetEdgeStats: chunks[1] }]])
+    expect(env.SNIPPET_EDGE_STATS_REPLAY.send).not.toHaveBeenCalled()
+  })
+
+  it('passes legacy and other messages through unchanged', async () => {
+    const { env } = buildEnv(null)
+    const deliver = vi.fn(async (_id: string, _body: unknown) => undefined)
+    await consumeSnippetEdgeStatsMessage(env, 'm1', { snippetEdgeStats: [stat(1)] }, deliver)
+    await consumeSnippetEdgeStatsMessage(env, 'm2', notification, deliver)
+    expect(deliver.mock.calls).toEqual([['m1', { snippetEdgeStats: [stat(1)] }], ['m2', notification]])
+  })
+
+  it('queues the undelivered chunks of a packed message again when one fails, without the delivered ones', async () => {
+    const { env } = buildEnv(null)
+    const parts = await Promise.all([[stat(1)], [stat(2)], [stat(3)]].map(packSnippetEdgeChunk))
+    const deliver = vi.fn(async (id: string) => {
+      if (id === 'm1:1')
+        throw new Error('relay 503')
+    })
+    await expect(consumeSnippetEdgeStatsMessage(env, 'm1', { snippetEdgeStatsPacked: parts }, deliver)).resolves.toBeUndefined()
+    expect(deliver).toHaveBeenCalledTimes(2)
+    expect(env.SNIPPET_EDGE_STATS_REPLAY.send).toHaveBeenCalledOnce()
+    const [resent, options] = env.SNIPPET_EDGE_STATS_REPLAY.send.mock.calls[0]
+    expect(options).toMatchObject({ contentType: 'v8', delaySeconds: 60 })
+    expect(await recordsOf([resent])).toEqual([stat(2), stat(3)])
+  })
+
+  it('bounds re-queues per chunk: a chunk is dropped only after its own third failure', async () => {
+    const { env } = buildEnv(null)
+    const parts = await Promise.all([[stat(1)], [stat(2)]].map(packSnippetEdgeChunk))
+    const failing = vi.fn(async () => {
+      throw new Error('relay 503')
+    })
+    await consumeSnippetEdgeStatsMessage(env, 'm1', { snippetEdgeStatsPacked: parts }, failing)
+    expect(env.SNIPPET_EDGE_STATS_REPLAY.send.mock.calls[0][0].attempts).toEqual([1, 0])
+    await consumeSnippetEdgeStatsMessage(env, 'm2', { snippetEdgeStatsPacked: parts, attempts: [1, 0] }, failing)
+    expect(env.SNIPPET_EDGE_STATS_REPLAY.send.mock.calls[1][0].attempts).toEqual([2, 0])
+    // Third failure of chunk 0: dropped, and chunk 1 (never attempted) still gets its own tries.
+    await consumeSnippetEdgeStatsMessage(env, 'm3', { snippetEdgeStatsPacked: parts, attempts: [2, 0] }, failing)
+    expect(failing).toHaveBeenLastCalledWith('m3:1', { snippetEdgeStats: [stat(2)] })
+    const [last] = env.SNIPPET_EDGE_STATS_REPLAY.send.mock.calls[2]
+    expect(last.attempts).toEqual([1])
+    expect(await recordsOf([last])).toEqual([stat(2)])
+  })
+
+  it('never drops a chunk that failed fewer than three times when other chunks failed before it', async () => {
+    const { env } = buildEnv(null)
+    const parts = await Promise.all([[stat(1)], [stat(2)], [stat(3)], [stat(4)]].map(packSnippetEdgeChunk))
+    // A fails, then B, then C, each once: D was never attempted.
+    const delivered: string[] = []
+    let failOn = 0
+    let body: any = { snippetEdgeStatsPacked: parts }
+    for (let round = 0; round < 3; round++) {
+      env.SNIPPET_EDGE_STATS_REPLAY.send.mockClear()
+      await consumeSnippetEdgeStatsMessage(env, `r${round}`, body, async (_id: string, chunk: any) => {
+        const b = chunk.snippetEdgeStats[0].b
+        if (b === stat(failOn + 1).b && !delivered.includes(`fail${failOn}`)) {
+          delivered.push(`fail${failOn}`)
+          throw new Error('relay 503')
+        }
+        delivered.push(b)
+      })
+      body = env.SNIPPET_EDGE_STATS_REPLAY.send.mock.calls[0][0]
+      failOn++
+    }
+    expect(body.attempts).toEqual([1, 0])
+    expect(await recordsOf([body])).toEqual([stat(3), stat(4)])
+  })
+
+  it('throws so the message is retried when the re-send of a failed packed chunk fails', async () => {
+    const { env } = buildEnv(null)
+    env.SNIPPET_EDGE_STATS_REPLAY.send.mockRejectedValue(new Error('queue down'))
+    const parts = await Promise.all([[stat(1)]].map(packSnippetEdgeChunk))
+    await expect(consumeSnippetEdgeStatsMessage(env, 'm1', { snippetEdgeStatsPacked: parts }, vi.fn(async () => {
+      throw new Error('relay 503')
+    }))).rejects.toThrow('queue down')
+  })
+
+  it('drops a corrupt packed chunk and still delivers the others', async () => {
+    const { env } = buildEnv(null)
+    const parts = [new Uint8Array([1, 2, 3]), await packSnippetEdgeChunk([stat(1)])]
+    const deliver = vi.fn(async (_id: string, _body: unknown) => undefined)
+    await consumeSnippetEdgeStatsMessage(env, 'm1', { snippetEdgeStatsPacked: parts }, deliver)
+    expect(deliver.mock.calls).toEqual([['m1:1', { snippetEdgeStats: [stat(1)] }]])
+  })
+
+  it('replays a packed message in process', async () => {
+    const { env } = buildEnv(null)
+    const handler = vi.fn(async () => Response.json({ status: 'ok' }))
+    const parts = await Promise.all([[stat(1), stat(2)], [stat(3)]].map(packSnippetEdgeChunk))
+    await handleSnippetEdgeStatsMessage(env, 'm1', { snippetEdgeStatsPacked: parts }, handler)
+    expect(handler).toHaveBeenCalledTimes(3)
   })
 })
 
@@ -524,5 +745,64 @@ describe('snippet fills from KV-served answers', () => {
     expect(fill).toMatchObject({ v: 2, ks: 2500, ttl: 900 })
     expect(fill.kv).toBeUndefined()
     expect(fill.tags.split(',')).not.toContain('capgo-plugin-state-com.example.app')
+  })
+})
+
+describe('snippet invalid version answers', () => {
+  const thrown = (fn: () => unknown) => {
+    try {
+      fn()
+    }
+    catch (error) {
+      return error
+    }
+    throw new Error('expected a throw')
+  }
+  const semverError = thrown(() => simpleError('semver_error', 'Native version: x does not follow semver'))
+  const readHint = (headers: Headers) => {
+    const value = headers.get(SNIPPET_EDGE_INVALID_HEADER)
+    return value ? JSON.parse(decodeURIComponent(value)) : null
+  }
+
+  it('mark the semver_error 400 with the app purge tag and the global one', async () => {
+    const hint = readHint(await fillFrom(ENABLED_ENV, c => setSnippetInvalidVersionHint(c, 'com.edge.app', semverError)))
+    expect(hint).toEqual({ v: 1, ttl: 3600, tags: `capgo-updates-com.edge.app,${SNIPPET_EDGE_ANSWERS_TAG}` })
+    // The setter's purge (also run on a LIMITED_APPS change) evicts them.
+    expect(hint.tags.split(',')).toContain(SETTER_PURGE_TAG)
+  })
+
+  it('stay off for other errors, without the switch, and for LIMITED_APPS apps', async () => {
+    const otherError = thrown(() => simpleError('missing_device_id', 'Cannot find device_id'))
+    expect(readHint(await fillFrom(ENABLED_ENV, c => setSnippetInvalidVersionHint(c, 'com.edge.app', otherError)))).toBeNull()
+    expect(readHint(await fillFrom(ENABLED_ENV, c => setSnippetInvalidVersionHint(c, 'com.edge.app', new Error('semver_error'))))).toBeNull()
+    expect(readHint(await fillFrom(ENABLED_ENV, c => setSnippetInvalidVersionHint(c, 42, semverError)))).toBeNull()
+    expect(readHint(await fillFrom({ CF_CACHE_PURGE_TOKEN: 'token', SNIPPET_EDGE_ANSWER: 'off' }, c => setSnippetInvalidVersionHint(c, 'com.edge.app', semverError)))).toBeNull()
+    expect(readHint(await fillFrom({ SNIPPET_EDGE_ANSWER: 'on' }, c => setSnippetInvalidVersionHint(c, 'com.edge.app', semverError)))).toBeNull()
+    // Their throttle answers before the parser: the snippet must not answer in its place.
+    expect(readHint(await fillFrom({ ...ENABLED_ENV, LIMITED_APPS: JSON.stringify([{ id: 'com.edge.app', ignore: 0.5 }]) }, c => setSnippetInvalidVersionHint(c, 'com.edge.app', semverError)))).toBeNull()
+  })
+
+  it('reach the snippet on the /updates 400 the worker answers', async () => {
+    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/updates.ts')
+    const outer = new Hono()
+    outer.route('/updates', app)
+    outer.onError(onError('plugin'))
+    const body = { app_id: 'com.edge.app', device_id: '00000000-0000-4000-8000-00000000000D', platform: 'android', version_name: 'builtin', version_build: 'yoslock_6.3-signed_debug', plugin_version: '5.8.12', is_emulator: false, is_prod: true }
+    const post = (payload: unknown) => outer.request('/updates', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
+    for (const key of ENV_KEYS)
+      vi.stubEnv(key, ENABLED_ENV[key as keyof typeof ENABLED_ENV] ?? '')
+    try {
+      const response = await post(body)
+      expect(response.status).toBe(400)
+      expect(await response.json()).toMatchObject({ error: 'semver_error', moreInfo: { version_build: body.version_build } })
+      expect(readHint(response.headers)).toMatchObject({ v: 1, ttl: 3600 })
+      // Other 400s of the parser are not repeated.
+      const missingDevice = await post({ ...body, device_id: undefined })
+      expect(missingDevice.status).toBe(400)
+      expect(readHint(missingDevice.headers)).toBeNull()
+    }
+    finally {
+      vi.unstubAllEnvs()
+    }
   })
 })

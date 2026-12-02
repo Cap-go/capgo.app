@@ -13,6 +13,7 @@ import {
   sendEmailOtpVerification,
   verifyEmailOtp,
 } from '~/services/emailOtp'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
@@ -39,7 +40,7 @@ const currentStep = ref(1)
 const totalSteps = 5
 
 // Step 1: CAPTCHA
-const captchaKey = ref(import.meta.env.VITE_CAPTCHA_KEY)
+const captchaKey = ref(getRuntimeConfig().captchaKey)
 const captchaToken = ref('')
 const savedCaptchaToken = ref('')
 const captchaRef = ref<InstanceType<typeof VueTurnstile> | null>(null)

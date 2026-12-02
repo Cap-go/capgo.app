@@ -7,8 +7,8 @@ import { getSupabaseWorktreeConfig } from './supabase-worktree-config'
 // instead of waiting for `status`.
 const supabaseUrl = process.env.SUPABASE_URL || `http://127.0.0.1:${getSupabaseWorktreeConfig().ports.api}`
 
-// The API is served by the local Cloudflare Workers (`bun run backend:playwright`).
-const apiDomain = `127.0.0.1:${8787 + Number(process.env.CLOUDFLARE_WORKER_PORT_OFFSET || '0')}`
+const normalizedSupabaseHost = supabaseUrl.replace(/^https?:\/\//, '').replace(/\/+$/, '')
+const apiDomain = `${normalizedSupabaseHost}/functions/v1`
 
 const env: Record<string, string | undefined> = {
   ...process.env,

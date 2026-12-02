@@ -197,12 +197,53 @@ describe('enqueue_zone_bandwidth_jobs', () => {
       )
       expect(rows).toEqual([
         { name: 'zone_bandwidth', task_type: 'function', target: 'public.enqueue_zone_bandwidth_jobs()', hour_interval: 1, run_at_minute: 7, minute_interval: null, batch_size: null },
-        { name: 'zone_bandwidth_queue', task_type: 'function_queue', target: '["cron_bandwidth_zone"]', hour_interval: null, run_at_minute: null, minute_interval: 1, batch_size: 10 },
+        { name: 'zone_bandwidth_queue', task_type: 'function', target: 'public.wake_cron_bandwidth_zone_queue()', hour_interval: null, run_at_minute: null, minute_interval: 1, batch_size: 2 },
       ])
     }
     finally {
       client.release()
     }
+  })
+
+  const jobMessage = {
+    function_name: 'cron_bandwidth_zone',
+    function_type: 'cloudflare',
+    payload: { date: '2026-11-28', apps: [{ app_id: 'com.a.app', owner_org: '046a36ac-e03c-4590-9257-bd6c9dba9ee8' }] },
+  }
+
+  it('wake_cron_bandwidth_zone_queue dispatches once with batch_size from cron_tasks', async () => {
+    await withTransaction(async (client) => {
+      await client.query(
+        `SELECT pgmq.send_batch('cron_bandwidth_zone', ARRAY(SELECT $1::jsonb FROM generate_series(1, 12)), 0)`,
+        [JSON.stringify(jobMessage)],
+      )
+      await client.query(`DELETE FROM public.http_dispatch_outbox`)
+      await client.query(`INSERT INTO public.http_dispatch_targets (target) VALUES ('cron_bandwidth_zone') ON CONFLICT DO NOTHING`)
+      await client.query(`SELECT public.wake_cron_bandwidth_zone_queue()`)
+      const { rows } = await client.query<{ calls: number, body: { batch_size: number, queue_name: string } }>(
+        `SELECT calls, body FROM public.http_dispatch_outbox WHERE target = 'cron_bandwidth_zone'`,
+      )
+      expect(rows).toHaveLength(1)
+      expect(rows[0]!.calls).toBe(1)
+      expect(rows[0]!.body.queue_name).toBe('cron_bandwidth_zone')
+      expect(rows[0]!.body.batch_size).toBe(2)
+    })
+  })
+
+  it('delays budget-depleted retries at least 300 seconds', async () => {
+    await withTransaction(async (client) => {
+      const { rows } = await client.query<{ msg_id: string }>(
+        `SELECT pgmq.send('cron_bandwidth_zone', $1::jsonb, 0)::text AS msg_id`,
+        [JSON.stringify(jobMessage)],
+      )
+      const msgId = Number(rows[0]!.msg_id)
+      await client.query(`SELECT public.delay_cron_bandwidth_zone_queue_messages($1::bigint[], 300)`, [[msgId]])
+      const { rows: vtRows } = await client.query<{ delay_seconds: number }>(
+        `SELECT EXTRACT(EPOCH FROM (vt - pg_catalog.clock_timestamp()))::int AS delay_seconds FROM pgmq.q_cron_bandwidth_zone WHERE msg_id = $1`,
+        [msgId],
+      )
+      expect(vtRows[0]!.delay_seconds).toBeGreaterThanOrEqual(299)
+    })
   })
 })
 

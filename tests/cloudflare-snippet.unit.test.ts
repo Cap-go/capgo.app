@@ -1,4 +1,4 @@
-import { tryParse } from '@std/semver'
+import { format, tryParse } from '@std/semver'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import snippet from '../cloudflare_workers/snippet/index.js'
 import { pluginStateBucket } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
@@ -85,7 +85,8 @@ const ANSWER_TIME = minuteWhere(minute => !isLearnSample(DEVICE_ID, minute) && !
 
 function buildCache() {
   const store = new Map<string, Response>()
-  const keyOf = (key: RequestInfo | URL) => key instanceof Request ? key.url : String(key)
+  // Like the Cache API: a string key becomes a Request URL (dot segments resolved).
+  const keyOf = (key: RequestInfo | URL) => key instanceof Request ? key.url : new URL(String(key)).href
   return {
     store,
     match: vi.fn(async (key: RequestInfo | URL) => store.get(keyOf(key))?.clone()),
@@ -447,6 +448,32 @@ describe('cloudflare snippet edge answers', () => {
     }
   })
 
+  it('answers up-to-date devices on any native version the worker parses', async () => {
+    const fetchMock = vi.fn(async () => noNewWithFill())
+    installFetch(fetchMock)
+    await snippet.fetch(buildRequest('/updates', updatesBody()))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    const workerParses = (version: string) => PLAIN_SEMVER_RE.test(version) || tryParse(fixSemver(version)) !== undefined
+    const versions = ['3.14.0+328', '1.2.3-beta.1+build.5', '0.9.315-native.0.0.1', 'v1.2.3', '2.1', '7', '7.08.274', '1.0.0.32', ' 1.2.3', '1.2.3+', '9007199254740993.0.0', 'yoslock_6.3-signed_debug']
+    let forwarded = 1
+    for (const version_build of versions) {
+      const response = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID, version_build })))
+      const answered = response.headers.get('X-Capgo-Edge') === 'answer'
+      if (!answered)
+        forwarded++
+      expect(fetchMock).toHaveBeenCalledTimes(forwarded)
+      // Never answer a version the worker rejects with semver_error.
+      if (answered)
+        expect(workerParses(version_build), version_build).toBe(true)
+    }
+    // Build metadata (x.y.z+N) and pre-release native versions are answered.
+    for (const version_build of versions.slice(0, 6)) {
+      const response = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID, version_build })))
+      expect(response.headers.get('X-Capgo-Edge'), version_build).toBe('answer')
+    }
+  })
+
   it('answers /stats of an app it learned nothing about, outside the learning share', async () => {
     vi.setSystemTime(ANSWER_TIME)
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ status: 'ok' }), { status: 200 }))
@@ -777,19 +804,25 @@ describe('cloudflare snippet edge answers', () => {
       expect(fetchMock).toHaveBeenCalledTimes(2)
     })
 
-    it('answers pre-release store builds the parser keeps as is', async () => {
+    it('answers pre-release and build-tagged store builds the parser keeps as is', async () => {
       const fetchMock = builtinWorker()
       installFetch(fetchMock)
       await snippet.fetch(buildRequest('/updates', storeBinary({ version_name: '0.9.317-native.0.0.5', version_build: '0.9.317-native.0.0.5' })))
-      for (const build of ['0.9.317-native.0.0.5', '0.9.317-native.93170005', '1.0.0-rc.1']) {
+      const kept = ['0.9.317-native.0.0.5', '0.9.317-native.93170005', '1.0.0-rc.1', '3.14.0+328', '1.0.0-rc.1+exp.sha.5114f85', '1.0.0+build.01']
+      for (const build of kept) {
+        // plugin_parser: format(tryParse(fixSemver(build))) gives the same string back.
+        expect(format(tryParse(fixSemver(build))!), build).toBe(build)
         const answer = await snippet.fetch(buildRequest('/updates', storeBinary({ device_id: OTHER_DEVICE_ID, version_name: build, version_build: build })))
-        expect(answer.headers.get('X-Capgo-Edge')).toBe('answer')
+        expect(answer.headers.get('X-Capgo-Edge'), build).toBe('answer')
+        const viaBuiltin = await snippet.fetch(buildRequest('/updates', storeBinary({ device_id: OTHER_DEVICE_ID, version_build: build })))
+        expect(viaBuiltin.headers.get('X-Capgo-Edge'), build).toBe('answer')
       }
       expect(fetchMock).toHaveBeenCalledTimes(1)
       // Builds the parser rewrites, or semver it cannot keep exactly, reach the worker.
-      for (const build of ['v1.0.0', '1.0.0+build.1', '1.0.0-01', '1.0.0-rc..1', '1.0', '01.2.3', '1.0.0-1234567890123456'])
+      const rewritten = ['v1.0.0', '1.0.0-01', '1.0.0-rc..1', '1.0', '01.2.3', '1.0.0-1234567890123456', '1.0.0+', '1.0.0+a..b', '1.0.0+a+b']
+      for (const build of rewritten)
         await snippet.fetch(buildRequest('/updates', storeBinary({ device_id: OTHER_DEVICE_ID, version_name: build, version_build: build })))
-      expect(fetchMock).toHaveBeenCalledTimes(8)
+      expect(fetchMock).toHaveBeenCalledTimes(1 + rewritten.length)
     })
 
     it('leaves the listed overridden devices of a v6 fill to the worker', async () => {
@@ -854,6 +887,368 @@ describe('cloudflare snippet edge answers', () => {
         expect(fetchMock).toHaveBeenCalledTimes(2)
       }
     })
+  })
+
+  describe('auto-update strategy blocks', () => {
+    const OLD_NATIVE = '0.9.317-native.0.0.5'
+    const BLOCKED_BODY = { error: 'disable_auto_update_to_metadata', message: 'Cannot upgrade version, min update version > current version', major: true, version: '1.2.3', old: OLD_NATIVE, kind: 'blocked' }
+    const RULE = { a: 'disableAutoUpdateMetadata', vb: OLD_NATIVE, pv: '7.40.0', ob: false }
+    const blockedFill = (fill: Record<string, unknown> = {}) => fillHeader({ v: 7, e: 'updates', n: '1.2.3', k: null, cs: true, bl: RULE, ...fill })
+    /** The channel's up-to-date answer, with its auto-update strategy flag. */
+    const strategyFill = (fill: Record<string, unknown> = {}) => fillHeader({ e: 'updates', n: '1.2.3', k: null, cs: true, sb: true, ...fill })
+    /** A device on an older bundle and store build than the channel's bundle requires. */
+    const oldNative = (overrides: Record<string, unknown> = {}) => updatesBody({ version_name: '1.2.0', version_build: OLD_NATIVE, ...overrides })
+    const sentBody = (init: RequestInit | undefined) => JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer))
+    /**
+     * The worker: up to date (with its fill) on the channel's bundle 1.2.3,
+     * else the metadata block, taught for the request's own values unless
+     * `fill` gives another header.
+     */
+    const strategyWorker = (fill?: (body: Record<string, any>) => string, upToDateFill = strategyFill()) => vi.fn(async (_input: unknown, init?: RequestInit) => {
+      const body = sentBody(init)
+      if (body.version_name === '1.2.3')
+        return noNewWithFill(upToDateFill)
+      const header = fill
+        ? fill(body)
+        : blockedFill({ bl: { ...RULE, vb: body.version_build, pv: body.plugin_version, ob: body.version_name === 'builtin' || body.version_name === body.version_build } })
+      return new Response(JSON.stringify({ ...BLOCKED_BODY, old: body.version_build }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', 'X-Capgo-Edge-Fill': header },
+      })
+    })
+    /** Up-to-date entry first (the channel's bundle is known here), then one blocked device teaches its entry. */
+    async function learn(fetchMock: ReturnType<typeof strategyWorker>, body = oldNative()) {
+      installFetch(fetchMock)
+      await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: '00000000-0000-4000-8000-000000000009' })))
+      return snippet.fetch(buildRequest('/updates', body))
+    }
+
+    it('repeats the block for the native version the worker answered, with a stat that replays it', async () => {
+      const fetchMock = strategyWorker()
+      const taught = await learn(fetchMock)
+      expect(taught.headers.get('X-Capgo-Edge-Fill')).toBeNull()
+      expect(await taught.json()).toEqual(BLOCKED_BODY)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      // Its own entry: the app's up-to-date entry still serves the channel's bundle.
+      expect([...cache.store.keys()].filter(key => key.includes('/__internal__/edge-v4-blocked/'))).toHaveLength(1)
+
+      cache.match.mockClear()
+      cache.put.mockClear()
+      const body = oldNative({ device_id: OTHER_DEVICE_ID })
+      const answered = await snippet.fetch(buildRequest('/updates', body))
+      expect(answered.headers.get('X-Capgo-Edge')).toBe('answer')
+      expect(await answered.json()).toEqual(BLOCKED_BODY)
+      // App entry, blocked entry, IP limit.
+      expect(cache.match).toHaveBeenCalledTimes(3)
+      expect(cache.put).not.toHaveBeenCalled()
+      expect(decodeSnippetEdgeStat(answered.headers.get('X-Capgo-Edge-Stat')!)).toEqual({ e: 'updates', b: JSON.stringify(body), n: '1.2.3', a: 'disableAutoUpdateMetadata' })
+
+      // A store binary on that build has its own entry; plugin_parser maps `builtin` to it.
+      await snippet.fetch(buildRequest('/updates', oldNative({ version_name: OLD_NATIVE })))
+      const storeBinary = await snippet.fetch(buildRequest('/updates', oldNative({ device_id: OTHER_DEVICE_ID, version_name: 'builtin' })))
+      expect(storeBinary.headers.get('X-Capgo-Edge')).toBe('answer')
+      const upToDate = await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID })))
+      expect(await upToDate.json()).toEqual(NO_NEW_BODY)
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+    })
+
+    it('stays within the subrequest budget while learning', async () => {
+      const fetchMock = strategyWorker()
+      installFetch(fetchMock)
+      await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: '00000000-0000-4000-8000-000000000009' })))
+      cache.match.mockClear()
+      cache.put.mockClear()
+      cache.delete.mockClear()
+      fetchMock.mockClear()
+      await snippet.fetch(buildRequest('/updates', oldNative()))
+      // App entry, blocked entry (miss), worker, blocked entry store: a
+      // device the edge answers trades the circuit breaker read for it.
+      expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(5)
+      expect(cache.put).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps the circuit breaker read for the devices it would not answer', async () => {
+      const breakerReads = () => cache.match.mock.calls.map(([key]) => String(key)).filter(key => key.includes('/__internal__/circuit-breaker/'))
+      const blockedReads = () => cache.match.mock.calls.map(([key]) => String(key)).filter(key => key.includes('/__internal__/edge-v4-blocked/'))
+      const sampledOut = (() => {
+        for (let i = 100; ; i++) {
+          const id = `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`
+          if (updatesEdgeCacheBucket(APP_ID, id) >= 5000)
+            return id
+        }
+      })()
+      const providerAsn = PROVIDER_INFRA_ASNS[0]
+      const cases: { upToDate: string, body: Record<string, unknown>, asn?: number }[] = [
+        // No auto-update strategy on the channel: no v7 answer can exist.
+        { upToDate: strategyFill({ sb: undefined }), body: oldNative({ device_id: OTHER_DEVICE_ID }) },
+        // Outside the answered share.
+        { upToDate: strategyFill({ bps: 5000 }), body: oldNative({ device_id: sampledOut }) },
+        // A provider network the app blocks.
+        { upToDate: strategyFill({ v: 3, pa: [providerAsn] }), body: oldNative({ device_id: OTHER_DEVICE_ID }), asn: providerAsn },
+        // A plugin the legacy channel_self store keeps on the worker.
+        { upToDate: strategyFill(), body: oldNative({ device_id: OTHER_DEVICE_ID, plugin_version: '5.8.12' }) },
+        // Another encryption key: the worker answers key_id_mismatch first.
+        { upToDate: strategyFill({ k: 'bundle-key' }), body: oldNative({ device_id: OTHER_DEVICE_ID, key_id: 'other-key' }) },
+      ]
+      for (const { upToDate, body, asn } of cases) {
+        cache = buildCache()
+        vi.stubGlobal('caches', { default: cache })
+        const fetchMock = strategyWorker(undefined, upToDate)
+        installFetch(fetchMock)
+        await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: '00000000-0000-4000-8000-000000000009' })))
+        cache.match.mockClear()
+        await snippet.fetch(buildRequest('/updates', body, {}, { asn }))
+        expect(blockedReads(), JSON.stringify(body)).toEqual([])
+        expect(breakerReads(), JSON.stringify(body)).toHaveLength(1)
+        expect(fetchMock).toHaveBeenCalledTimes(2)
+      }
+    })
+
+    it('ignores a malformed strategy flag', async () => {
+      for (const upToDate of [strategyFill({ sb: 1 }), strategyFill({ sb: false })]) {
+        cache = buildCache()
+        vi.stubGlobal('caches', { default: cache })
+        const fetchMock = strategyWorker(undefined, upToDate)
+        installFetch(fetchMock)
+        await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: '00000000-0000-4000-8000-000000000009' })))
+        await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID })))
+        expect(fetchMock, upToDate).toHaveBeenCalledTimes(2)
+      }
+    })
+
+    it('sends every other native version, plugin version and bundle to the worker', async () => {
+      const fetchMock = strategyWorker()
+      await learn(fetchMock)
+      const forwarded = [
+        oldNative({ version_build: '0.9.316-native.0.0.5' }),
+        oldNative({ plugin_version: '7.41.0' }),
+        // A store binary may get another bundle package (zip_from_builtin).
+        oldNative({ version_name: OLD_NATIVE }),
+        // Builds the parser reformats key nothing.
+        oldNative({ version_build: '0.9' }),
+        oldNative({ platform: 'android' }),
+        oldNative({ defaultChannel: 'beta' }),
+        oldNative({ is_prod: 'yes' }),
+      ]
+      for (const body of forwarded)
+        await snippet.fetch(buildRequest('/updates', { ...body, device_id: OTHER_DEVICE_ID }))
+      expect(fetchMock).toHaveBeenCalledTimes(2 + forwarded.length)
+      // Browser callers keep the worker's CORS answer.
+      await snippet.fetch(buildRequest('/updates', oldNative({ device_id: OTHER_DEVICE_ID }), { Origin: 'https://example.com' }))
+      expect(fetchMock).toHaveBeenCalledTimes(3 + forwarded.length)
+    })
+
+    it('reads no block without the channel\'s up-to-date entry here', async () => {
+      const fetchMock = strategyWorker()
+      installFetch(fetchMock)
+      await snippet.fetch(buildRequest('/updates', oldNative()))
+      cache.match.mockClear()
+      await snippet.fetch(buildRequest('/updates', oldNative({ device_id: OTHER_DEVICE_ID })))
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      // No blocked entry read for a device the snippet cannot place.
+      expect(cache.match.mock.calls.map(([key]) => String(key)).filter(key => key.includes('/__internal__/edge-v4-blocked/'))).toEqual([])
+    })
+
+    it('stores a block only for the values it was taught for', async () => {
+      // The worker saw another build (the parser reformatted it): nothing to key it on.
+      const fetchMock = strategyWorker(() => blockedFill({ bl: { ...RULE, vb: '0.9.316-native.0.0.5' } }))
+      await learn(fetchMock)
+      await snippet.fetch(buildRequest('/updates', oldNative({ device_id: OTHER_DEVICE_ID })))
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+      expect([...cache.store.keys()].some(key => key.includes('/__internal__/edge-v4-blocked/'))).toBe(false)
+    })
+
+    it('leaves the listed overridden devices to the worker', async () => {
+      const overridden = '00000000-0000-4000-8000-0000000000AB'
+      const fetchMock = strategyWorker(body => blockedFill({ ttl: 60, xd: [snippetDeviceHash(APP_ID, overridden)], bl: { ...RULE, vb: body.version_build } }))
+      await learn(fetchMock)
+      const answered = await snippet.fetch(buildRequest('/updates', oldNative({ device_id: OTHER_DEVICE_ID })))
+      expect(answered.headers.get('X-Capgo-Edge')).toBe('answer')
+      await snippet.fetch(buildRequest('/updates', oldNative({ device_id: overridden })))
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+    })
+
+    it('ignores malformed v7 fills', async () => {
+      for (const fill of [
+        blockedFill({ bl: undefined }),
+        blockedFill({ bl: { ...RULE, a: 'noNew' } }),
+        blockedFill({ bl: { ...RULE, vb: '0.9' } }),
+        blockedFill({ bl: { ...RULE, pv: '7.40.0-beta.1' } }),
+        blockedFill({ bl: { ...RULE, ob: 'no' } }),
+        blockedFill({ b: { prod: true, dev: true, device: true, emulator: true } }),
+        blockedFill({ kv: true }),
+        blockedFill({ n: 'builtin' }),
+        blockedFill({ v: 6, xd: [] }),
+        fillHeader({ v: 2, e: 'updates', n: '1.2.3', k: null, cs: true, bl: RULE }),
+      ]) {
+        cache = buildCache()
+        vi.stubGlobal('caches', { default: cache })
+        const fetchMock = strategyWorker(() => fill)
+        await learn(fetchMock)
+        await snippet.fetch(buildRequest('/updates', oldNative({ device_id: OTHER_DEVICE_ID })))
+        expect(fetchMock, fill).toHaveBeenCalledTimes(3)
+      }
+    })
+  })
+})
+
+describe('cloudflare snippet invalid native versions', () => {
+  let cache: Cache
+  const INVALID = 'yoslock_6.3_2025_09_19-1-signed_debug'
+  const SEMVER_ERROR = { error: 'semver_error', message: `Native version: ${INVALID} doesn't follow semver convention`, moreInfo: { version_build: INVALID } }
+  const TAGS = 'capgo-updates-com.edge.app,capgo-snippet-edge-answers'
+  const hint = (value: Record<string, unknown> = {}) => encodeURIComponent(JSON.stringify({ v: 1, ttl: 3600, tags: TAGS, ...value }))
+  const semverError = (headers: Record<string, string> = { 'X-Capgo-Edge-Invalid': hint() }) => vi.fn(async () => new Response(JSON.stringify(SEMVER_ERROR), {
+    status: 400,
+    headers: { 'Content-Type': 'application/json', 'X-Worker-Source': 'plugin-test', ...headers },
+  }))
+  const invalidBody = (overrides: Record<string, unknown> = {}) => updatesBody({ version_name: 'builtin', version_build: INVALID, plugin_version: '5.8.12', ...overrides })
+
+  beforeEach(() => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    cache = buildCache()
+    vi.stubGlobal('caches', { default: cache })
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('repeats the worker semver_error 400 to the app devices that send the same native version', async () => {
+    const fetchMock = semverError()
+    installFetch(fetchMock)
+    const first = await snippet.fetch(buildRequest('/updates', invalidBody()))
+    expect(first.status).toBe(400)
+    expect(first.headers.get('X-Capgo-Edge-Invalid')).toBeNull()
+    expect(await first.json()).toEqual(SEMVER_ERROR)
+    expect(subrequests(cache, fetchMock)).toBeLessThanOrEqual(5)
+    const stored = [...cache.store.entries()].find(([key]) => key.includes('/:invalid/'))!
+    expect(stored[0]).toContain(`/edge-v4/com.edge.app/updates/POST/:invalid/v${encodeURIComponent(INVALID)}`)
+    expect(stored[1].headers.get('Cache-Tag')).toBe(TAGS)
+    expect(stored[1].headers.get('Cache-Control')).toBe('public, max-age=3600')
+
+    cache.match.mockClear()
+    cache.put.mockClear()
+    // Any device, channel or platform of the app: the parser refuses before reading them.
+    for (const body of [invalidBody({ device_id: OTHER_DEVICE_ID }), invalidBody({ device_id: OTHER_DEVICE_ID, platform: 'android', defaultChannel: 'x'.repeat(200) })]) {
+      const repeated = await snippet.fetch(buildRequest('/updates', body))
+      expect(repeated.status).toBe(400)
+      expect(await repeated.json()).toEqual(SEMVER_ERROR)
+      expect(repeated.headers.get('X-Worker-Source')).toBe('plugin-test')
+      expect(repeated.headers.get('X-Edge-Kind')).toBeNull()
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(cache.match).toHaveBeenCalledTimes(2)
+    expect(cache.put).not.toHaveBeenCalled()
+
+    // Another version, or another app, is the worker's.
+    await snippet.fetch(buildRequest('/updates', invalidBody({ version_build: '1.0.0.32' })))
+    await snippet.fetch(buildRequest('/updates', invalidBody({ app_id: 'com.other.app' })))
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('stores nothing without a valid worker hint', async () => {
+    const withoutValidHint: Record<string, string>[] = [{}, { 'X-Capgo-Edge-Invalid': hint({ v: 2 }) }, { 'X-Capgo-Edge-Invalid': hint({ ttl: 0 }) }, { 'X-Capgo-Edge-Invalid': hint({ ttl: 7200 }) }, { 'X-Capgo-Edge-Invalid': hint({ tags: undefined }) }, { 'X-Capgo-Edge-Invalid': 'not-json' }]
+    for (const headers of withoutValidHint) {
+      cache = buildCache()
+      vi.stubGlobal('caches', { default: cache })
+      const fetchMock = semverError(headers)
+      installFetch(fetchMock)
+      const first = await snippet.fetch(buildRequest('/updates', invalidBody()))
+      expect(first.headers.get('X-Capgo-Edge-Invalid')).toBeNull()
+      await snippet.fetch(buildRequest('/updates', invalidBody({ device_id: OTHER_DEVICE_ID })))
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(cache.put).not.toHaveBeenCalled()
+    }
+  })
+
+  it('learns only the 400 at a native version key, and only for /updates with a device', async () => {
+    // A version the snippet cannot vouch for but the worker accepts: its answer and fill are not kept.
+    const accepted = vi.fn(async () => noNewWithFill())
+    installFetch(accepted)
+    await snippet.fetch(buildRequest('/updates', updatesBody({ version_build: ' 1.2.3' })))
+    await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID, version_build: ' 1.2.3' })))
+    expect(accepted).toHaveBeenCalledTimes(2)
+    expect(cache.put).not.toHaveBeenCalled()
+
+    const fetchMock = semverError()
+    installFetch(fetchMock)
+    // A 400 with a hint on another path, or without a device id (missing_device_id comes first).
+    for (const [path, body] of [['/updates/', invalidBody()], ['/updates', invalidBody({ device_id: undefined })], ['/updates', invalidBody({ device_id: '' })]] as const) {
+      await snippet.fetch(buildRequest(path, body))
+      await snippet.fetch(buildRequest(path, body))
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(6)
+    expect([...cache.store.keys()].some(key => key.includes('/:invalid/'))).toBe(false)
+  })
+
+  it('keeps the native version key apart from platform and channel keys, and browser callers on the worker', async () => {
+    const fetchMock = semverError()
+    installFetch(fetchMock)
+    await snippet.fetch(buildRequest('/updates', invalidBody({ version_build: 'x' })))
+    // A platform/channel pair spelling the same path never reads the stored 400.
+    const crafted = vi.fn(async () => noNewWithFill())
+    installFetch(crafted)
+    const answer = await snippet.fetch(buildRequest('/updates', updatesBody({ platform: 'invalid', defaultChannel: 'x' })))
+    expect(answer.status).toBe(200)
+    expect(crafted).toHaveBeenCalledTimes(1)
+    // Origin: the worker's CORS answer, never the stored one.
+    await snippet.fetch(buildRequest('/updates', invalidBody({ version_build: 'x', device_id: OTHER_DEVICE_ID }), { Origin: 'https://example.com' }))
+    expect(crafted).toHaveBeenCalledTimes(2)
+  })
+
+  it('never lets a dot segment version or channel share another entry', async () => {
+    const fetchMock = semverError()
+    installFetch(fetchMock)
+    for (const version_build of ['..', '.'])
+      await snippet.fetch(buildRequest('/updates', invalidBody({ version_build })))
+    const crafted = vi.fn(async () => noNewWithFill())
+    installFetch(crafted)
+    for (const defaultChannel of ['..', '.']) {
+      const answer = await snippet.fetch(buildRequest('/updates', updatesBody({ defaultChannel })))
+      expect(answer.status, defaultChannel).toBe(200)
+    }
+    // Nor does a `.` channel read the fill learned for the empty channel.
+    await snippet.fetch(buildRequest('/updates', updatesBody({ defaultChannel: '' })))
+    await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID, defaultChannel: '.' })))
+    expect(crafted).toHaveBeenCalledTimes(4)
+    // The 400s of `..` and `.` stay apart and are still repeated.
+    installFetch(fetchMock)
+    for (const version_build of ['..', '.']) {
+      const repeated = await snippet.fetch(buildRequest('/updates', invalidBody({ version_build, device_id: OTHER_DEVICE_ID })))
+      expect(repeated.status).toBe(400)
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('leaves versions it cannot key on to the worker', async () => {
+    const fetchMock = semverError()
+    installFetch(fetchMock)
+    for (const version_build of ['\ud800', 'a\udfff']) {
+      const response = await snippet.fetch(buildRequest('/updates', invalidBody({ version_build })))
+      expect(response.status).toBe(400)
+    }
+    // A lone surrogate in a keyed channel is no edge entry either.
+    const response = await snippet.fetch(buildRequest('/updates', updatesBody({ defaultChannel: '\ud800' })))
+    expect(response.status).toBe(400)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(cache.put).not.toHaveBeenCalled()
+  })
+
+  it('never stores a 400 seen after a worker failure', async () => {
+    let failPrimary = true
+    const failing = vi.fn(async (url: unknown) => {
+      if (failPrimary && new URL(String(url)).origin === 'https://plugin.eu.capgo.app')
+        return new Response('upstream error', { status: 502 })
+      return new Response(JSON.stringify(SEMVER_ERROR), { status: 400, headers: { 'X-Capgo-Edge-Invalid': hint() } })
+    })
+    installFetch(failing)
+    const response = await snippet.fetch(buildRequest('/updates', invalidBody()))
+    expect(response.status).toBe(400)
+    expect(subrequests(cache, failing)).toBeLessThanOrEqual(5)
+    expect([...cache.store.keys()].some(key => key.includes('/:invalid/'))).toBe(false)
+    failPrimary = false
   })
 })
 

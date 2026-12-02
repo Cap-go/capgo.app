@@ -52,7 +52,7 @@ describe('files edge cache: worker fill + snippet read', () => {
     expect(first.headers.get('cache-control')).toBe('public, max-age=31536000, no-transform')
     expect([...cache.store.keys()]).toEqual([KEY])
     expect(cache.store.get(KEY)?.headers.get('cache-tag')).toBe('capgo-files-v1,capgo-files-v1-com.demo.app')
-    expect(cache.store.get(KEY)?.headers.get('cache-control')).toBe('public, max-age=86400')
+    expect(cache.store.get(KEY)?.headers.get('cache-control')).toBe('public, max-age=2592000')
 
     const second = await snippet.fetch(new Request(READ_URL.replace('dev-1', 'dev-2')))
     expect(worker).toHaveBeenCalledTimes(1)
@@ -123,12 +123,27 @@ describe('files edge cache: worker fill + snippet read', () => {
     ['it is a nocache read', snippetRequest({}, `${READ_URL}&nocache=1`), ok(), FILE_ID, false],
     ['the body is too large', snippetRequest(), ok('x', String(FILES_EDGE_MAX_BYTES + 1)), FILE_ID, false],
     ['the size is unknown', snippetRequest(), new Response('bytes', { status: 200 }), FILE_ID, false],
-    ['the read failed', snippetRequest(), new Response('no', { status: 404, headers: { 'content-length': '2' } }), FILE_ID, false],
+    ['the read failed', snippetRequest(), new Response('no', { status: 500, headers: { 'content-length': '2' } }), FILE_ID, false],
     ['the path is not app scoped', snippetRequest(), ok(), 'legacy/file.zip', false],
   ])('the worker stores nothing when %s', async (_label, request, response, fileId, gate) => {
     const cache = memoryCache()
     expect(await storeFilesEdgeFill(request, response, fileId, gate, cache, ctx, async () => ok())).toBe(response)
     expect(cache.put).not.toHaveBeenCalled()
+  })
+
+  it('keeps a missing file for five minutes so retries skip the worker', async () => {
+    const cache = memoryCache()
+    vi.stubGlobal('caches', { default: cache })
+    const notFound = () => new Response('{"error":"not_found"}', { status: 404, headers: { 'content-type': 'application/json' } })
+    const worker = vi.fn(async (request: Request) => storeFilesEdgeFill(request, notFound(), FILE_ID, false, cache, ctx, async () => notFound()))
+    vi.stubGlobal('fetch', worker)
+    expect((await snippet.fetch(new Request(READ_URL))).status).toBe(404)
+    await Promise.all(waits)
+    expect(cache.store.get(KEY)?.headers.get('cache-control')).toBe('public, max-age=300')
+    const again = await snippet.fetch(new Request(READ_URL))
+    expect(again.status).toBe(404)
+    expect(again.headers.get('x-capgo-files-edge')).toBe('HIT')
+    expect(worker).toHaveBeenCalledTimes(1)
   })
 
   it('worker and snippet use the same key', () => {
