@@ -1,7 +1,7 @@
 import type { Fetcher, Queue, R2Bucket } from '@cloudflare/workers-types'
-import type { SnippetEdgeReplay } from './snippetEdgeAnswer.ts'
+import type { SnippetBlockedAction, SnippetEdgeReplay } from './snippetEdgeAnswer.ts'
 import { cloudlog } from './logging.ts'
-import { markSnippetEdgeReplay } from './snippetEdgeAnswer.ts'
+import { isSnippetBlockedAction, markSnippetEdgeReplay } from './snippetEdgeAnswer.ts'
 
 /**
  * Stats of the requests the Cloudflare Snippet answered without a worker
@@ -15,7 +15,8 @@ import { markSnippetEdgeReplay } from './snippetEdgeAnswer.ts'
  *    message each), sized to Analytics Engine's 250 data points per invocation
  * 2. replays every chunk in its own invocation through the plugin app, in
  *    process: /stats runs its normal handler, /updates only writes the stats
- *    of the up-to-date answer the snippet gave (recordSnippetUpToDate)
+ *    of the up-to-date or auto-update blocked answer the snippet gave
+ *    (recordSnippetUpToDate)
  *
  * Both steps run in the worker's placement data center: queue invocations are
  * not placed, so the queue handler relays each message to its own fetch
@@ -47,6 +48,8 @@ export interface SnippetEdgeStatRecord {
   b: string
   /** /updates answer: the bundle the snippet said is current. */
   n?: string
+  /** /updates v7 answer: the auto-update strategy block's stats action (else up to date). */
+  a?: SnippetBlockedAction
   ip?: string
   colo?: string
   country?: string
@@ -63,7 +66,7 @@ function base64UrlDecode(value: string) {
   return new TextDecoder().decode(bytes)
 }
 
-/** `X-Capgo-Edge-Stat` value: base64url(JSON { e, b, n? }), written by the snippet. */
+/** `X-Capgo-Edge-Stat` value: base64url(JSON { e, b, n?, a? }), written by the snippet. */
 export function decodeSnippetEdgeStat(value: string): SnippetEdgeStatRecord | null {
   try {
     const parsed = JSON.parse(base64UrlDecode(value)) as Partial<SnippetEdgeStatRecord>
@@ -71,10 +74,13 @@ export function decodeSnippetEdgeStat(value: string): SnippetEdgeStatRecord | nu
       return null
     if (parsed.e === 'updates' && typeof parsed.n !== 'string')
       return null
+    if (parsed.a !== undefined && (parsed.e !== 'updates' || !isSnippetBlockedAction(parsed.a)))
+      return null
     return {
       e: parsed.e,
       b: parsed.b,
       ...(parsed.e === 'updates' ? { n: parsed.n } : {}),
+      ...(parsed.a !== undefined ? { a: parsed.a } : {}),
     }
   }
   catch {
@@ -363,7 +369,7 @@ export function buildReplayRequest(record: SnippetEdgeStatRecord) {
   if ((request as { cf?: unknown }).cf === undefined)
     Object.defineProperty(request, 'cf', { value: cf, configurable: true })
   const replay: SnippetEdgeReplay = record.e === 'updates'
-    ? { endpoint: 'updates', updates: { versionName: record.n! }, eventTime: record.t }
+    ? { endpoint: 'updates', updates: { versionName: record.n!, ...(isSnippetBlockedAction(record.a) ? { action: record.a } : {}) }, eventTime: record.t }
     : { endpoint: 'stats', eventTime: record.t }
   markSnippetEdgeReplay(request, replay)
   return request
