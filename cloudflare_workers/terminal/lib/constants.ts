@@ -12,6 +12,12 @@ export const TERMINAL_EGRESS_ALLOWLIST = [
   'github.com',
   'codeload.github.com',
   'objects.githubusercontent.com',
+  // Signed upload targets handed out by the hosted Capgo MCP, so an agent can upload a bundle
+  // (capgo_prepare_bundle_upload, R2 presigned PUT) or a native build input
+  // (capgo_get_build_upload_url, one-time token) from the sandbox. Both need the signed URL;
+  // no Capgo API key is ever placed in the sandbox.
+  '9ee3d7479a3c359681e3fab2c8cb22c0.r2.cloudflarestorage.com',
+  'builder.capgo.app',
 ] as const/** Largest `write_file` content accepted from the hosted Capgo MCP and the public API, in UTF-8 bytes. */
 export const TERMINAL_WRITE_FILE_MAX_BYTES = 1024 * 1024
 /** Largest JSON body accepted on the TerminalInternal service binding. */

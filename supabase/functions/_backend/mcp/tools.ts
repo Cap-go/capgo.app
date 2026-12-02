@@ -1399,7 +1399,7 @@ const terminalTools: McpTool[] = [
   terminalTool({
     name: 'capgo_start_terminal',
     title: 'Start cloud terminal',
-    description: `Start a cloud terminal: a sandboxed Linux workspace (Node 24, npm and git) for an app, so you can create, install, edit and build a web or Capacitor project without the user's computer. Requires app.build_native on the app and an organization with the cloud terminal enabled; billed per minute. ${TERMINAL_LIMITS} Returns data.session_id; pass it to capgo_terminal_run_command, capgo_terminal_read_file and capgo_terminal_write_file, and stop the session with capgo_stop_terminal when done. Network access is limited to the npm registry and GitHub.`,
+    description: `Start a cloud terminal: a sandboxed Linux workspace (Node 24, npm and git) for an app, so you can create, install, edit and build a web or Capacitor project without the user's computer. Requires app.build_native on the app and an organization with the cloud terminal enabled; billed per minute. ${TERMINAL_LIMITS} Returns data.session_id; pass it to capgo_terminal_run_command, capgo_terminal_read_file and capgo_terminal_write_file, and stop the session with capgo_stop_terminal when done. Network access is limited to the npm registry, GitHub and the signed Capgo upload URLs. To ship from it: run npx @capgo/cli@latest bundle zip <appId> --for-upload --json in the terminal, pass its JSON to capgo_prepare_bundle_upload, PUT the zip to the returned URL with curl from the terminal, then call capgo_complete_bundle_upload. Native builds work the same way with build zip, capgo_request_build, capgo_get_build_upload_url and capgo_start_build.`,
     input: { appId },
     annotations: WRITE,
     path: () => '/build/terminal',

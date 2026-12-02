@@ -37,7 +37,7 @@ const TERMINAL_ERRORS: Record<string, { status: number, message: string }> = {
   concurrency_limit: { status: 429, message: 'This organization already has the maximum number of cloud terminals running. Stop one with POST /build/terminal/:id/stop (or capgo_stop_terminal) and try again.' },
   session_ended: { status: 410, message: 'This terminal session has ended (stopped, idle for 10 minutes, or past its 60 minute limit). Its files are gone; start a new session.' },
   invalid_app: { status: 404, message: 'App not found in this organization.' },
-  command_denied: { status: 400, message: 'This command is blocked in the cloud terminal (for example sudo, privilege changes or network tools outside the allowlist).' },
+  command_denied: { status: 400, message: 'This command is blocked in the cloud terminal: sudo, su, mount, chroot and other privilege changes are not allowed.' },
   command_too_long: { status: 400, message: 'The command is longer than 8 KiB. Write a script with write_file and run it instead.' },
   empty_command: { status: 400, message: 'The command is empty.' },
   path_outside_workspace: { status: 400, message: 'Paths must be relative to the workspace (/workspace/project) and cannot contain "..".' },
