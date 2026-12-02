@@ -5646,6 +5646,10 @@ export type Database = {
         Args: { p_token: string }
         Returns: undefined
       }
+      delay_cron_bandwidth_zone_queue_messages: {
+        Args: { p_delay_seconds?: number; p_msg_ids: number[] }
+        Returns: number
+      }
       delete_accounts_marked_for_deletion: {
         Args: Record<PropertyKey, never>
         Returns: {
@@ -7825,6 +7829,10 @@ export type Database = {
       }
       verify_getting_started: { Args: { p_app_id: string }; Returns: Json }
       verify_mfa: { Args: Record<PropertyKey, never>; Returns: boolean }
+      wake_cron_bandwidth_zone_queue: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
       wake_plugin_state_sync: {
         Args: Record<PropertyKey, never>
         Returns: undefined
