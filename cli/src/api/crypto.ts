@@ -3,6 +3,7 @@ import {
   constants,
   createCipheriv,
   createDecipheriv,
+  createHash,
   createPublicKey,
   generateKeyPairSync,
   privateEncrypt,
@@ -93,6 +94,71 @@ export function encryptChecksumV3(checksum: string, key: string): string {
   ).toString(formatHex)
 
   return checksumEncrypted
+}
+
+/** Byte length of one SHA-256 digest. */
+const SHA256_BYTES = 32
+/** Byte length of a V4 signed payload: plaintext SHA-256 followed by ciphertext SHA-256. */
+const CHECKSUM_V4_PAYLOAD_BYTES = SHA256_BYTES * 2
+const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/i
+
+/** SHA-256 of a buffer as lowercase hex. */
+export function sha256Hex(data: Buffer): string {
+  return createHash('sha256').update(data).digest(formatHex)
+}
+
+/** Decode a SHA-256 hex digest to its 32 bytes, or throw when it is not one. */
+function sha256HexToBytes(digest: string, label: string): Buffer {
+  if (!SHA256_HEX_PATTERN.test(digest))
+    throw new Error(`${label} must be a SHA-256 hex digest`)
+  return Buffer.from(digest, formatHex)
+}
+
+/**
+ * Sign the plaintext SHA-256 and the SHA-256 of the encrypted bytes together (V4, updater >= 9.0.0).
+ * The updater checks the encrypted bytes against the signed digest before it runs any AES decryption,
+ * so tampered ciphertext is rejected without ever reaching the CBC padding check.
+ * The output has the same shape as V3: hex RSA ciphertext.
+ */
+export function encryptChecksumV4(plainSha256Hex: string, ciphertextSha256Hex: string, key: string): string {
+  const payload = Buffer.concat([
+    sha256HexToBytes(plainSha256Hex, 'Plaintext checksum'),
+    sha256HexToBytes(ciphertextSha256Hex, 'Ciphertext checksum'),
+  ])
+  return privateEncrypt({ key, padding }, payload).toString(formatHex)
+}
+
+export interface ChecksumV4 {
+  /** SHA-256 hex of the decrypted bundle or file. */
+  plainSha256Hex: string
+  /** SHA-256 hex of the encrypted bytes the updater downloads. */
+  ciphertextSha256Hex: string
+}
+
+/** Decrypt a V4 checksum; returns null when the checksum is not a V4 payload signed by this key. */
+export function decryptChecksumV4(checksum: string, key: string): ChecksumV4 | null {
+  if (!/^(?:[0-9a-f]{2})+$/i.test(checksum))
+    return null
+  let payload: Buffer
+  try {
+    payload = publicDecrypt({ key, padding }, Buffer.from(checksum, formatHex))
+  }
+  catch {
+    return null
+  }
+  if (payload.length !== CHECKSUM_V4_PAYLOAD_BYTES)
+    return null
+  return {
+    plainSha256Hex: payload.subarray(0, SHA256_BYTES).toString(formatHex),
+    ciphertextSha256Hex: payload.subarray(SHA256_BYTES).toString(formatHex),
+  }
+}
+
+/** Constant-time comparison of two SHA-256 hex digests. */
+export function sha256HexEquals(left: string, right: string): boolean {
+  if (!SHA256_HEX_PATTERN.test(left) || !SHA256_HEX_PATTERN.test(right))
+    return false
+  return timingSafeEqual(Buffer.from(left, formatHex), Buffer.from(right, formatHex))
 }
 
 /** Decrypt a V2 bundle checksum ciphertext (canonical base64) to its plaintext digest string. */
@@ -202,12 +268,19 @@ export function decryptChecksumPlaintexts(encryptedChecksum: string, key: string
   return plaintexts
 }
 
-/** Try V2 and V3 RSA checksum decryption and compare each plaintext digest to the zip SHA-256 hex. */
+/** Try V4, V3 and V2 RSA checksum decryption and compare each plaintext digest to the zip SHA-256 hex. */
 export function verifyDecryptedBundleChecksum(
   computedSha256Hex: string,
   encryptedChecksum: string,
   publicKey: string,
 ): { matches: boolean, decryptedPlaintexts: string[] } {
+  const v4 = decryptChecksumV4(encryptedChecksum, publicKey)
+  if (v4) {
+    return {
+      matches: sha256HexEquals(computedSha256Hex, v4.plainSha256Hex),
+      decryptedPlaintexts: [v4.plainSha256Hex],
+    }
+  }
   const decryptedPlaintexts = decryptChecksumPlaintexts(encryptedChecksum, publicKey)
   const matches = decryptedPlaintexts.some(plaintext =>
     sha256DigestMatchesComputed(computedSha256Hex, plaintext),

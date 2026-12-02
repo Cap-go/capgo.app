@@ -10,11 +10,13 @@ import type { getLocalDependencies } from '../utils'
 import type { OptionsUpload } from './upload_interface'
 import { existsSync, readFileSync } from 'node:fs'
 import { greaterOrEqual, parse } from '@std/semver'
-import { calcKeyId, encryptChecksum, encryptChecksumV3, encryptSource, generateSessionKey } from '../api/crypto'
+import { calcKeyId, encryptChecksum, encryptChecksumV3, encryptChecksumV4, encryptSource, generateSessionKey, sha256Hex } from '../api/crypto'
 import { getChecksum } from '../checksum'
 import { isCordovaMode } from '../framework/mode'
 import { CliUserError } from '../shared/cli-user-error'
 import { baseKeyV2, BROTLI_MIN_UPDATER_VERSION_V5, BROTLI_MIN_UPDATER_VERSION_V6, BROTLI_MIN_UPDATER_VERSION_V7, findProjectRoot, getInstalledVersion, isDeprecatedPluginVersion, zipFile } from '../utils'
+import type { ChecksumSignatureFormat } from './checksum-signature'
+import { resolveChecksumSignatureFormat } from './checksum-signature'
 import { getUploadReporter } from './reporter'
 
 const log = {
@@ -28,11 +30,6 @@ function artifactFail(message: string): never {
   log.error(message)
   throw new CliUserError(message)
 }
-
-// Minimum versions that support hex checksum format
-const HEX_CHECKSUM_MIN_VERSION_V5 = '5.30.0'
-const HEX_CHECKSUM_MIN_VERSION_V6 = '6.30.0'
-const HEX_CHECKSUM_MIN_VERSION_V7 = '7.30.0'
 
 export type BundleArtifactOptions = Pick<OptionsUpload, 'mode' | 'keyV2' | 'keyDataV2' | 'key' | 'oldEncryption' | 'forceCrc32Checksum' | 'packageJson' | 'displayIvSession' | 'verbose'>
 
@@ -83,7 +80,7 @@ export async function prepareBundleArtifact(path: string, options: BundleArtifac
   let encryptionMethod = 'none' as 'none' | 'v2' | 'v1'
   let finalKeyData = ''
   let keyId = ''
-  let checksumEncryption: 'v2' | 'v3' | undefined
+  let checksumEncryption: ChecksumSignatureFormat | undefined
   const keyV2 = options.keyV2
   const noKey = options.key === false
 
@@ -142,16 +139,19 @@ export async function prepareBundleArtifact(path: string, options: BundleArtifac
       const keyFile = readFileSync(privateKey)
       keyDataV2 = keyFile.toString()
     }
-    // Use V3 encryption for new plugin versions (5.30.0+, 6.30.0+, 7.30.0+)
-    const supportsV3Checksum = coerced && !isDeprecatedPluginVersion(coerced, '5.30.0', '6.30.0', '7.30.0')
-    log.info(`Encrypting your bundle with ${supportsV3Checksum ? 'V3' : 'V2'}`)
+    // V4 for updater 9+, V3 for 5.30.0+, 6.30.0+, 7.30.0+ and 8, V2 for older updaters
+    const signatureFormat = resolveChecksumSignatureFormat(coerced, updaterPackageName)
+    log.info(`Encrypting your bundle with ${signatureFormat.toUpperCase()}`)
     const { sessionKey: sKey, ivSessionKey: ivKey } = generateSessionKey(keyDataV2)
     const encryptedData = encryptSource(zipped, sKey, ivKey)
-    checksum = supportsV3Checksum
-      ? encryptChecksumV3(checksum, keyDataV2)
-      : encryptChecksum(checksum, keyDataV2)
+    if (signatureFormat === 'v4')
+      checksum = encryptChecksumV4(checksum, sha256Hex(encryptedData), keyDataV2)
+    else if (signatureFormat === 'v3')
+      checksum = encryptChecksumV3(checksum, keyDataV2)
+    else
+      checksum = encryptChecksum(checksum, keyDataV2)
     ivSessionKey = ivKey
-    checksumEncryption = supportsV3Checksum ? 'v3' : 'v2'
+    checksumEncryption = signatureFormat
     sessionKey = sKey
     encryptionMethod = 'v2'
     finalKeyData = keyDataV2
@@ -202,7 +202,7 @@ export function buildNativePackagesPayload(localDependencies: LocalDependencies 
  * delta encryption without v2, auto-enables it for updater >= 6.14.4 and picks
  * the hex (V3) checksum format when the updater supports it.
  */
-export async function resolveDeltaEncryptionSettings(options: OptionsUpload, encryptionMethod: 'none' | 'v2' | 'v1'): Promise<{ supportsHexChecksum: boolean }> {
+export async function resolveDeltaEncryptionSettings(options: OptionsUpload, encryptionMethod: 'none' | 'v2' | 'v1'): Promise<{ supportsHexChecksum: boolean, checksumSignatureFormat: ChecksumSignatureFormat }> {
   // --encrypt-partial is the deprecated alias of --encrypt-delta
   options.encryptDelta = options.encryptDelta || options.encryptPartial
 
@@ -211,7 +211,7 @@ export async function resolveDeltaEncryptionSettings(options: OptionsUpload, enc
     artifactFail('You cannot encrypt the delta update if you are not using the v2 encryption method')
 
   // Check if updater supports hex checksum format
-  let supportsHexChecksum = false
+  let checksumSignatureFormat: ChecksumSignatureFormat = 'v2'
 
   // Auto-encrypt delta updates for updater versions >= 6.14.4 if encryption method is v2
   if (options.delta && encryptionMethod === 'v2' && !options.encryptDelta) {
@@ -247,13 +247,13 @@ export async function resolveDeltaEncryptionSettings(options: OptionsUpload, enc
     }
 
     if (updaterVersion && coerced) {
-      // Hex checksum is supported in versions >= 5.30.0, 6.30.0, 7.30.0
-      supportsHexChecksum = !isDeprecatedPluginVersion(coerced, HEX_CHECKSUM_MIN_VERSION_V5, HEX_CHECKSUM_MIN_VERSION_V6, HEX_CHECKSUM_MIN_VERSION_V7)
+      // Hex checksum is supported in versions >= 5.30.0, 6.30.0, 7.30.0; updater 9 signs the encrypted bytes too (V4)
+      checksumSignatureFormat = resolveChecksumSignatureFormat(coerced)
 
-      if (options.verbose && supportsHexChecksum)
-        log.info(`[Verbose] Using hex checksum format for updater version ${updaterVersion}`)
+      if (options.verbose && checksumSignatureFormat !== 'v2')
+        log.info(`[Verbose] Using hex checksum format for updater version ${updaterVersion} (${checksumSignatureFormat.toUpperCase()})`)
     }
   }
 
-  return { supportsHexChecksum }
+  return { supportsHexChecksum: checksumSignatureFormat !== 'v2', checksumSignatureFormat }
 }

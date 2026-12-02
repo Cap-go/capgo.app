@@ -3,19 +3,16 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { intro, log, outro } from '@clack/prompts'
 import { parse } from '@std/semver'
 import { trackEvent } from '../analytics/track'
-import { encryptChecksum, encryptChecksumV3, encryptSource, generateSessionKey } from '../api/crypto'
+import { encryptChecksum, encryptChecksumV3, encryptChecksumV4, encryptSource, generateSessionKey, sha256Hex } from '../api/crypto'
 import { checkAlerts } from '../api/update'
 import { ensurePublicKeyFromPrivateKey, ensurePublicKeyInConfig } from '../recovery/public-key'
 import { CliUserError } from '../shared/cli-user-error'
-import { baseKeyV2, canPromptInteractively, findProjectRoot, formatError, getConfigForWrite, getInstalledVersion, isDeprecatedPluginVersion } from '../utils'
+import { baseKeyV2, canPromptInteractively, findProjectRoot, formatError, getConfigForWrite, getInstalledVersion } from '../utils'
+import { resolveChecksumSignatureFormat } from './checksum-signature'
 import { requireChecksum, requireExistingZipPath, requireZipPath } from './validate-inputs'
 
 export type { EncryptResult } from '../schemas/bundle'
 
-// Minimum versions that support hex checksum format (V3)
-const HEX_CHECKSUM_MIN_VERSION_V5 = '5.30.0'
-const HEX_CHECKSUM_MIN_VERSION_V6 = '6.30.0'
-const HEX_CHECKSUM_MIN_VERSION_V7 = '7.30.0'
 
 function emitJsonError(error: unknown) {
   console.error(formatError(error))
@@ -127,7 +124,6 @@ export async function encryptZipInternal(
     // Determine which checksum encryption to use based on updater version
     const root = findProjectRoot()
     const updaterVersion = await getInstalledVersion('@capgo/capacitor-updater', root, options.packageJson)
-    let supportsV3Checksum = false
     let coerced
     try {
       coerced = updaterVersion ? parse(updaterVersion) : undefined
@@ -136,17 +132,19 @@ export async function encryptZipInternal(
       coerced = undefined
     }
 
-    if (coerced) {
-      // Use V3 encryption for new plugin versions (5.30.0+, 6.30.0+, 7.30.0+)
-      supportsV3Checksum = !isDeprecatedPluginVersion(coerced, HEX_CHECKSUM_MIN_VERSION_V5, HEX_CHECKSUM_MIN_VERSION_V6, HEX_CHECKSUM_MIN_VERSION_V7)
-    }
+    // V4 for updater 9+, V3 for 5.30.0+, 6.30.0+, 7.30.0+ and 8, V2 for older updaters
+    const signatureFormat = resolveChecksumSignatureFormat(coerced)
+    if (signatureFormat === 'v4' && !/^[0-9a-f]{64}$/i.test(checksum))
+      throw new CliUserError('@capgo/capacitor-updater 9+ needs the SHA-256 checksum of the zip to sign encrypted bundles. Create the zip with a SHA-256 checksum (not CRC32).')
 
-    const encodedChecksum = supportsV3Checksum
-      ? encryptChecksumV3(checksum, privateKey)
-      : encryptChecksum(checksum, privateKey)
+    const encodedChecksum = signatureFormat === 'v4'
+      ? encryptChecksumV4(checksum, sha256Hex(encryptedData), privateKey)
+      : signatureFormat === 'v3'
+        ? encryptChecksumV3(checksum, privateKey)
+        : encryptChecksum(checksum, privateKey)
 
     if (shouldShowPrompts) {
-      log.info(`Encrypting checksum with ${supportsV3Checksum ? 'V3' : 'V2'} (based on updater version ${updaterVersion || 'unknown'})`)
+      log.info(`Encrypting checksum with ${signatureFormat.toUpperCase()} (based on updater version ${updaterVersion || 'unknown'})`)
     }
 
     const filenameEncrypted = `${zipPath}_encrypted.zip`

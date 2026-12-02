@@ -1749,17 +1749,18 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
       log.info(`[Verbose] Delta updates: ${options.delta ? 'enabled' : 'disabled'}`)
   }
 
-  const { supportsHexChecksum } = await resolveDeltaEncryptionSettings(options, encryptionMethod)
+  const { supportsHexChecksum, checksumSignatureFormat } = await resolveDeltaEncryptionSettings(options, encryptionMethod)
 
   if (options.verbose && options.delta)
     log.info(`[Verbose] Preparing delta update manifest...`)
 
-  const manifest: manifestType = options.delta ? await generateDeltaManifest(path, options.encryptDelta ? encryptionMethod : 'none', finalKeyData, supportsHexChecksum) : []
+  const manifest: manifestType = options.delta ? await generateDeltaManifest(path, options.encryptDelta ? encryptionMethod : 'none', finalKeyData, checksumSignatureFormat) : []
 
   const encryptionData = versionData.session_key && options.encryptDelta && sessionKey
     ? {
         sessionKey,
         ivSessionKey: versionData.session_key,
+        ...(checksumSignatureFormat === 'v4' && { checksumV4PrivateKey: finalKeyData }),
       }
     : undefined
   const shouldRequestManifestUpload = !!(options.delta && !options.dryUpload && !s3UploadConfig)
