@@ -3639,6 +3639,22 @@ export type Database = {
         }
         Relationships: []
       }
+      queue_do_targets: {
+        Row: {
+          created_at: string
+          queue_name: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          queue_name: string
+        }
+        Update: {
+          created_at?: string
+          queue_name?: string
+        }
+        Relationships: []
+      }
       read_replica_commit_marker: {
         Row: {
           committed_at: string
