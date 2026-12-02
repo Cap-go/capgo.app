@@ -11,6 +11,7 @@ import Toggle from '~/components/Toggle.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { openSupport } from '~/services/support'
 import { safeResetTurnstile } from '~/utils/turnstile'
 
@@ -18,7 +19,7 @@ const { t } = useI18n()
 const route = useRoute('/invitation')
 const router = useRouter()
 const turnstileToken = ref('')
-const captchaKey = ref(import.meta.env.VITE_CAPTCHA_KEY)
+const captchaKey = ref(getRuntimeConfig().captchaKey)
 const captchaComponent = ref<InstanceType<typeof VueTurnstile> | null>(null)
 
 // Form data

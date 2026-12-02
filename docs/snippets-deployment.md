@@ -59,10 +59,12 @@ checksum `key` without `device_id` or `sg`.
   itself into the zone cache the snippet reads. On a miss the snippet passes
   the read through with `x-capgo-files-snippet: 1`; the worker stores a plain
   full `GET` 200 of an app-scoped file with a known length (up to 500 MiB,
-  one-day TTL) for requests without an `Origin` header (native downloads;
+  30-day TTL: a file never changes at a given URL) for requests without an
+  `Origin` header (native downloads;
   browser reads keep their per-origin CORS answer)
   (`supabase/functions/_backend/files/files_edge_fill.ts`). Range reads, CLI
-  checks, `nocache`, `HEAD` and uploads stream from the worker as before.
+  checks, `nocache`, `HEAD` and uploads stream from the worker as before. A
+  404 is kept for five minutes so device retries skip the worker.
 - The snippet never holds a file: a hit streams from the cache, a miss
   streams from the worker. Files up to 8 MiB are teed while the device
   receives them; larger ones are stored first and streamed back from the
@@ -72,7 +74,7 @@ checksum `key` without `device_id` or `sg`.
   purge the `capgo-files-v1` tag so no earlier copy outlives the switch.
 - Deleting a bundle queues a `files` scope purge of `capgo-files-v1-<app>`
   through `updates_cache_purge_pending`, so copies of that app are dropped in
-  every data center. The one-day TTL bounds anything else.
+  every data center. The 30-day TTL bounds anything else.
 - Bandwidth is still counted: the zone Logpush job sees every eyeball request,
   whatever answers it (`docs/files-bandwidth-logpush.md`).
 - `plugin.capgo.app` stays on `plugin_load_balancer`; custom domains keep the

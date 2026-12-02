@@ -10,6 +10,7 @@ import VueTurnstile from '~/components/VueTurnstile.vue'
 import { useConsole } from '~/services/console'
 import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
 import { getEmailOtpSendErrorMessage, getRecentEmailOtpVerification, parseEmailOtpSendError, sendEmailOtpVerification, verifyEmailOtp } from '~/services/emailOtp'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { openSupport } from '~/services/support'
 import { useMainStore } from '~/stores/main'
 import { CONSOLE_CAPTCHA_INIT_TIMEOUT_MS } from '~/utils/consoleTurnstileCaptcha'
@@ -25,7 +26,7 @@ const main = useMainStore()
 const isLoading = ref(false)
 const resendCaptchaToken = ref('')
 const resendCaptchaRef = ref<InstanceType<typeof VueTurnstile> | null>(null)
-const resendCaptchaStatus = ref<'disabled' | 'loading' | 'ready' | 'unavailable'>(import.meta.env.VITE_CAPTCHA_KEY ? 'loading' : 'disabled')
+const resendCaptchaStatus = ref<'disabled' | 'loading' | 'ready' | 'unavailable'>(getRuntimeConfig().captchaKey ? 'loading' : 'disabled')
 let resendCaptchaInitTimeout: ReturnType<typeof setTimeout> | null = null
 const isLoadingMain = ref(route.query.reason === 'email_not_verified')
 const otpStep = ref<'send' | 'verify'>('send')
@@ -50,7 +51,7 @@ const otpCodeErrors = computed(() => validateField(otpVerificationCode.value, [
   rules.length(t('email-otp-code-required'), 6),
 ]))
 let otpSendCooldownTimer: ReturnType<typeof setInterval> | null = null
-const captchaKey = ref(import.meta.env.VITE_CAPTCHA_KEY)
+const captchaKey = ref(getRuntimeConfig().captchaKey)
 const currentUserId = ref('')
 const currentUserEmail = ref('')
 const emailVerificationBlockingReason = computed(() => route.query.reason === 'email_not_verified')

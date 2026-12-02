@@ -24,8 +24,12 @@ with all nine selected by default, and automatic saved/applied status from #4180
 It does not attest the physical location of Worker execution.
 
 Replica selection is checked at the actual connection-string boundary.
-Missing/lagging allowed replicas cannot escape to EU, a disabled binding or the
-primary. The default all/Route path retains the existing routing/lag behavior.
+Every regional replica is retired, so every allowed region reads the EU
+replica, which holds the data of all regions (the setting controls update
+delivery, not where data is stored or replicated). A missing or lagging EU
+replica cannot escape to a retired binding or the primary: the request fails
+closed. The default all/Route path reads the EU replica too, and stays on it
+while it lags.
 Restricted policies partition app caches by the allowed set and use replica
 queries instead of the globally published KV payload cohort. Hyperdrive caching
 and PostgreSQL replication are unchanged. Global edge/control metadata and
@@ -89,10 +93,11 @@ cannot apply our later policy changes. All-region apps retain normal update elig
 cache behavior are preserved.
 
 The shared Cache API zip handler checks indexed deletion evidence on an allowed
-replica in enforcing builds. Files workers prefer EU only when policy permits
-it, and the selector still rejects missing/lagging allowed bindings without
-primary fallback. The source files-Worker production and alpha configs reuse
-the nine replica bindings of the matching plugin Worker. Preproduction has no
+replica in enforcing builds. There, files workers read the EU replica: under a
+restricted policy they reject a missing or lagging one without primary
+fallback, and an unrestricted lookup reads it even while it lags. The source
+files-Worker production and alpha configs bind the same EU replica as the
+matching plugin Worker. Preproduction has no
 replica and needs a genuine allowed replica binding before activation; its
 direct/primary binding must not be relabeled as a replica. No provider
 configuration is changed by this source edit.

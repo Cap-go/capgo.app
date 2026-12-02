@@ -78,20 +78,15 @@ export type Bindings = {
   // Self-hosted GoTrue (cloudflare_workers/gotrue); bound only in the local_gotrue API env.
   GOTRUE?: Fetcher
   QUEUE_DISPATCHER?: DurableObjectNamespace
+  // Queue DO (one per pgmq queue) and Message DO (one per message run); see cloudflare_workers/api/queue_do.ts.
+  QUEUE_CONSUMER?: DurableObjectNamespace
+  QUEUE_MESSAGE?: DurableObjectNamespace
   DB_STOREAPPS: D1Database
   CHANNEL_SELF_STORE?: KVNamespace
   PLUGIN_NOTIFICATION_QUEUE?: KVNamespace
   LOCAL_READ_REPLICA_SUPABASE_DB_URL?: string
   HYPERDRIVE_CAPGO_DIRECT_EU?: Hyperdrive
-  HYPERDRIVE_CAPGO_READ_NA: Hyperdrive
   HYPERDRIVE_CAPGO_READ_EU: Hyperdrive
-  HYPERDRIVE_CAPGO_READ_SA: Hyperdrive
-  HYPERDRIVE_CAPGO_READ_OC: Hyperdrive
-  HYPERDRIVE_CAPGO_READ_AS_JAPAN: Hyperdrive
-  HYPERDRIVE_CAPGO_READ_AS_INDIA: Hyperdrive
-  HYPERDRIVE_CAPGO_READ_ME: Hyperdrive
-  HYPERDRIVE_CAPGO_READ_AF: Hyperdrive
-  HYPERDRIVE_CAPGO_READ_HK: Hyperdrive
   ATTACHMENT_UPLOAD_HANDLER: DurableObjectNamespace
   ATTACHMENT_BUCKET: R2Bucket
   AI?: AiBinding

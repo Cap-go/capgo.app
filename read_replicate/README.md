@@ -1,8 +1,8 @@
 # Read Replica Scripts
 
-These scripts manage the Supabase-to-Google Cloud SQL subscriber. Google then
-replicates this subscriber to the regional read replicas, so reconciliation
-always targets only this database.
+These scripts manage the Supabase-to-Google Cloud SQL subscriber. It is the
+only read replica (the regional Cloud SQL replicas are retired): every plugin
+region reads it through `HYPERDRIVE_CAPGO_READ_EU`.
 
 
 ## Supabase Postgres upgrade

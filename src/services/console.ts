@@ -7,6 +7,7 @@ import { invokeCapgoApi } from '~/services/capgoApi'
 import { CHINA_API_HOST, getConsoleApiHost, isOnGlobalConsoleWebHost, shouldSuggestChinaConsole } from '~/services/consoleApiHost'
 import { createConsoleAuthClient, resolveConsoleApiBase } from '~/services/consoleAuth'
 import { createConsoleClient } from '~/services/consoleClient'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { sortCreditPricingSteps } from './creditPricing'
 
 export { CHINA_CONSOLE_URL, getConsoleApiHost } from '~/services/consoleApiHost'
@@ -63,7 +64,7 @@ export function getLocalConfig() {
   const stripeEnabledEnv = import.meta.env.VITE_STRIPE_ENABLED as string | undefined
   return {
     apiHost: getConsoleApiHost(),
-    host: import.meta.env.VITE_APP_URL as string,
+    host: getRuntimeConfig().appUrl as string,
     hostWeb: import.meta.env.LANDING_URL as string,
     stripeEnabled: stripeEnabledEnv === undefined ? true : stripeEnabledEnv !== 'false',
   } as CapgoConfig

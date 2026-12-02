@@ -12,6 +12,7 @@ import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { integerLikeSchema, safeParseSchema } from '../utils/schema_validation.ts'
 import { backgroundTask, getEnv, WAIT_FOR_COMPLETION_HEADER } from '../utils/utils.ts'
 import { perMessageManifestSizeLookupBudget } from '../utils/manifest_size_lookup_budget.ts'
+import { ZONE_BANDWIDTH_BUDGET_ERROR, ZONE_BANDWIDTH_BUDGET_RETRY_SECONDS } from '../utils/zoneBandwidth.ts'
 import { skipLegacyManifestSize, updateDeltaFileSize } from './on_manifest_create.ts'
 
 // Define constants
@@ -55,11 +56,27 @@ interface Message {
 
 export const messagesArraySchema = messageSchema.array()
 
-interface QueueMessageMetadata {
+export interface QueueMessageMetadata {
   queueName: string
   msgId: number
   readCount: number
 }
+
+/** One queue message ready to send to `/triggers/<functionName>`. */
+export interface QueueTriggerRequest {
+  functionName: string
+  body: Record<string, unknown>
+  headers: Record<string, string>
+  metadata: QueueMessageMetadata
+  timeoutMs: number
+}
+
+/**
+ * Sends a queue message to its trigger instead of the HTTP fetch to
+ * CLOUDFLARE_FUNCTION_URL. Throws on transport failure or timeout, like
+ * `http_post_helper`.
+ */
+export type QueueMessageDispatcher = (request: QueueTriggerRequest) => Promise<Response>
 
 interface FailureDetail {
   function_name: string
@@ -87,7 +104,7 @@ interface ProcessedQueueMessage extends Message {
   targetUrl: string | null
 }
 
-interface QueueProcessResult {
+export interface QueueProcessResult {
   actionableFailureCount: number
   archivedCount: number
   failedCount: number
@@ -389,6 +406,7 @@ async function dispatchQueueMessage(
   metadata: QueueMessageMetadata,
   targetUrl: string,
   waitForCompletion = false,
+  dispatcher?: QueueMessageDispatcher,
 ): Promise<{ response: Response, targetUrl: string }> {
   if (function_name === 'on_manifest_create') {
     const { table, record } = getManifestRecordFromQueueBody(body)
@@ -404,11 +422,30 @@ async function dispatchQueueMessage(
     return { response, targetUrl }
   }
 
+  if (dispatcher) {
+    const response = await dispatcher({
+      functionName: function_name,
+      body,
+      headers: queueTriggerHeaders(getEnv(c, 'API_SECRET'), cfId, metadata, waitForCompletion),
+      metadata,
+      timeoutMs: getQueueHttpTimeoutMs(function_name),
+    })
+    return { response, targetUrl }
+  }
+
   const response = await http_post_helper(c, function_name, function_type, body, cfId, metadata, targetUrl, waitForCompletion)
   return { response, targetUrl }
 }
 
-async function processQueueMessage(c: Context, queueName: string, message: Message, waitForCompletion = false): Promise<ProcessedQueueMessage> {
+function getQueueTargetUrl(c: Context, function_name: string, function_type: string, dispatcher?: QueueMessageDispatcher): string {
+  if (function_name === 'on_manifest_create')
+    return 'direct:on_manifest_create'
+  if (dispatcher)
+    return `durable_object:/triggers/${function_name}`
+  return resolveFunctionUrl(c, function_name, function_type)
+}
+
+async function processQueueMessage(c: Context, queueName: string, message: Message, waitForCompletion = false, dispatcher?: QueueMessageDispatcher): Promise<ProcessedQueueMessage> {
   const function_name = message.message?.function_name ?? 'unknown'
   const function_type = normalizeQueueFunctionType(message.message?.function_type)
   const body = extractMessageBody(message)
@@ -424,7 +461,9 @@ async function processQueueMessage(c: Context, queueName: string, message: Messa
   const dispatchBody = prepareQueueHttpBody(function_name, body)
   const payloadSize = JSON.stringify(dispatchBody).length
   const start = Date.now()
-  const targetUrl = function_name === 'on_manifest_create' ? 'direct:on_manifest_create' : resolveFunctionUrl(c, function_name, function_type)
+  // cloudflare_pp messages keep their HTTP target (CLOUDFLARE_PP_FUNCTION_URL).
+  const messageDispatcher = function_type === 'cloudflare_pp' ? undefined : dispatcher
+  const targetUrl = getQueueTargetUrl(c, function_name, function_type, messageDispatcher)
   const trace = getQueueMessageTrace(function_name, body)
 
   try {
@@ -444,7 +483,7 @@ async function processQueueMessage(c: Context, queueName: string, message: Messa
       msgId: message.msg_id,
       queueName,
       readCount: message.read_ct,
-    }, targetUrl, waitForCompletion)
+    }, targetUrl, waitForCompletion, messageDispatcher)
     const errorDetails = await extractErrorDetails(result.response)
     const durationMs = Date.now() - start
 
@@ -542,9 +581,28 @@ async function processQueueMessage(c: Context, queueName: string, message: Messa
   }
 }
 
+const CRON_BANDWIDTH_ZONE_QUEUE = 'cron_bandwidth_zone'
+const CRON_BANDWIDTH_ZONE_BATCH_SIZE = 2
+const CRON_BANDWIDTH_ZONE_CONCURRENCY = 1
+
+async function delayCronBandwidthBudgetRetries(
+  db: Awaited<ReturnType<typeof getPgClient>>,
+  msgIds: number[],
+  delaySeconds = ZONE_BANDWIDTH_BUDGET_RETRY_SECONDS,
+) {
+  if (msgIds.length === 0)
+    return
+  await db.query(
+    'SELECT public.delay_cron_bandwidth_zone_queue_messages($1::bigint[], $2::integer)',
+    [msgIds, delaySeconds],
+  )
+}
+
 function getQueueBatchSize(queueName: string, requestedBatchSize: number): number {
   if (queueName === 'cron_onboarding_refresh_apps')
     return Math.min(requestedBatchSize, ONBOARDING_MESSAGES_PER_MINUTE)
+  if (queueName === CRON_BANDWIDTH_ZONE_QUEUE)
+    return Math.min(requestedBatchSize, CRON_BANDWIDTH_ZONE_BATCH_SIZE)
   if (isVersionQueueFunction(queueName))
     return Math.min(requestedBatchSize, VERSION_QUEUE_BATCH_SIZE)
   return requestedBatchSize
@@ -553,6 +611,8 @@ function getQueueBatchSize(queueName: string, requestedBatchSize: number): numbe
 function getQueueHttpConcurrency(queueName: string): number {
   if (isOnboardingQueue(queueName))
     return ONBOARDING_MESSAGES_PER_MINUTE
+  if (queueName === CRON_BANDWIDTH_ZONE_QUEUE)
+    return CRON_BANDWIDTH_ZONE_CONCURRENCY
   if (queueName === 'on_manifest_create')
     return MANIFEST_QUEUE_HTTP_CONCURRENCY
   if (isVersionQueueFunction(queueName))
@@ -642,13 +702,14 @@ async function processQueueMessageChunks(
   messagesToProcess: Message[],
   processConcurrency: number,
   waitForCompletion: boolean,
+  dispatcher?: QueueMessageDispatcher,
 ): Promise<ProcessedQueueMessage[]> {
   const ackChunkSize = getQueueAckChunkSize(queueName)
   const processChunks = ackChunkSize ? chunkArray(messagesToProcess, ackChunkSize) : [messagesToProcess]
   const results: ProcessedQueueMessage[] = []
 
   for (const chunk of processChunks) {
-    const chunkResults = await mapWithConcurrency(chunk, processConcurrency, async message => processQueueMessage(c, queueName, message, waitForCompletion))
+    const chunkResults = await mapWithConcurrency(chunk, processConcurrency, async message => processQueueMessage(c, queueName, message, waitForCompletion, dispatcher))
     results.push(...chunkResults)
 
     if (ackChunkSize) {
@@ -701,6 +762,37 @@ async function deleteUncheckpointedSuccessMessages(
 
   cloudlog({ requestId: c.get('requestId'), message: `[${queueName}] Deleting ${successMessagesPendingDelete.length} successful messages from queue.` })
   await delete_queue_message_batch(c, db, queueName, successMessagesPendingDelete.map(msg => msg.msg_id))
+}
+
+async function finalizeQueueBatchAcknowledgements(
+  c: Context,
+  db: Awaited<ReturnType<typeof getPgClient>>,
+  queueName: string,
+  messagesFailed: ProcessedQueueMessage[],
+  successMessages: ProcessedQueueMessage[],
+): Promise<void> {
+  if (queueName === CRON_BANDWIDTH_ZONE_QUEUE) {
+    const budgetFailed = messagesFailed.filter(message => message.errorDetails.errorCode === ZONE_BANDWIDTH_BUDGET_ERROR)
+    if (budgetFailed.length > 0) {
+      try {
+        await delayCronBandwidthBudgetRetries(db, budgetFailed.map(message => message.msg_id))
+      }
+      catch (error) {
+        cloudlogErr({
+          requestId: c.get('requestId'),
+          message: `[${queueName}] Failed to delay budget-depleted queue messages.`,
+          error: serializeError(error),
+          queueName,
+          messageCount: budgetFailed.length,
+        })
+      }
+    }
+  }
+
+  // Successful messages are deleted below, so only failed ones keep a CF ID trail.
+  await persistQueueCfIds(c, db, queueName, messagesFailed)
+
+  await deleteUncheckpointedSuccessMessages(c, db, queueName, successMessages)
 }
 
 async function reportQueueFailures(c: Context, queueName: string, messagesFailed: ProcessedQueueMessage[]): Promise<number> {
@@ -813,7 +905,7 @@ async function reportQueueFailures(c: Context, queueName: string, messagesFailed
   return actionableFailures.length
 }
 
-async function processQueue(c: Context, db: Awaited<ReturnType<typeof getPgClient>>, queueName: string, batchSize: number = DEFAULT_BATCH_SIZE, waitForCompletion = false): Promise<QueueProcessResult> {
+async function processQueue(c: Context, db: Awaited<ReturnType<typeof getPgClient>>, queueName: string, batchSize: number = DEFAULT_BATCH_SIZE, waitForCompletion = false, dispatcher?: QueueMessageDispatcher): Promise<QueueProcessResult> {
   const messages = await readQueue(c, db, queueName, batchSize)
 
   if (messages === null) {
@@ -870,14 +962,11 @@ async function processQueue(c: Context, db: Awaited<ReturnType<typeof getPgClien
     )
   }
 
-  const results = await processQueueMessageChunks(c, db, queueName, messagesToProcess, processConcurrency, waitForCompletion)
+  const results = await processQueueMessageChunks(c, db, queueName, messagesToProcess, processConcurrency, waitForCompletion, dispatcher)
 
   const { failed: messagesFailed, successful: successMessages } = partitionQueueResultsForAck(results)
 
-  // Successful messages are deleted below, so only failed ones keep a CF ID trail.
-  await persistQueueCfIds(c, db, queueName, messagesFailed)
-
-  await deleteUncheckpointedSuccessMessages(c, db, queueName, successMessages)
+  await finalizeQueueBatchAcknowledgements(c, db, queueName, messagesFailed, successMessages)
   const actionableFailureCount = await reportQueueFailures(c, queueName, messagesFailed)
 
   if (successMessages.length !== messagesToProcess.length) {
@@ -1004,6 +1093,24 @@ async function readQueue(c: Context, db: Awaited<ReturnType<typeof getPgClient>>
   return null
 }
 
+/** Headers every queue trigger call carries, whichever way it is sent. */
+export function queueTriggerHeaders(apiSecret: string, cfId: string, metadata?: QueueMessageMetadata, waitForCompletion = false): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'apisecret': apiSecret,
+    'x-capgo-cf-id': cfId,
+  }
+  if (metadata) {
+    headers['x-capgo-queue-name'] = metadata.queueName
+    headers['x-capgo-queue-msg-id'] = String(metadata.msgId)
+    headers['x-capgo-queue-read-count'] = String(metadata.readCount)
+    headers['x-capgo-queue-max-reads'] = String(getQueueMaxReads(metadata.queueName))
+  }
+  if (waitForCompletion)
+    headers[WAIT_FOR_COMPLETION_HEADER] = 'true'
+  return headers
+}
+
 // The main HTTP POST helper function
 export async function http_post_helper(
   c: Context,
@@ -1015,19 +1122,7 @@ export async function http_post_helper(
   targetUrl = resolveFunctionUrl(c, function_name, function_type),
   waitForCompletion = false,
 ): Promise<Response> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'apisecret': getEnv(c, 'API_SECRET'),
-    'x-capgo-cf-id': cfId,
-  }
-  if (metadata) {
-    headers['x-capgo-queue-name'] = metadata.queueName
-    headers['x-capgo-queue-msg-id'] = String(metadata.msgId)
-    headers['x-capgo-queue-read-count'] = String(metadata.readCount)
-    headers['x-capgo-queue-max-reads'] = String(metadata ? getQueueMaxReads(metadata.queueName) : MAX_QUEUE_READS)
-  }
-  if (waitForCompletion)
-    headers[WAIT_FOR_COMPLETION_HEADER] = 'true'
+  const headers = queueTriggerHeaders(getEnv(c, 'API_SECRET'), cfId, metadata, waitForCompletion)
   const timeoutMs = getQueueHttpTimeoutMs(function_name)
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
@@ -1147,12 +1242,13 @@ async function runQueueSync(
   finalBatchSize: number,
   executionMode: 'background' | 'awaited',
   waitForCompletion = false,
+  dispatcher?: QueueMessageDispatcher,
 ): Promise<QueueProcessResult> {
   cloudlog({ requestId: c.get('requestId'), message: `[Queue Sync] Starting ${executionMode} execution for queue: ${queueName} with batch size: ${finalBatchSize}` })
   let db: Awaited<ReturnType<typeof getPgClient>> | null = null
   try {
     db = await getPgClient(c)
-    const result = await processQueue(c, db, queueName, finalBatchSize, waitForCompletion)
+    const result = await processQueue(c, db, queueName, finalBatchSize, waitForCompletion, dispatcher)
     cloudlog({
       requestId: c.get('requestId'),
       message: result.success
@@ -1169,6 +1265,20 @@ async function runQueueSync(
     cloudlog({ requestId: c.get('requestId'), message: `[Queue Sync] ${executionMode} PostgreSQL connection closed.` })
   }
 }
+
+function requestedQueueBatchSize(batchSize: number | undefined): number {
+  return batchSize !== undefined ? Math.min(batchSize, DEFAULT_BATCH_SIZE) : DEFAULT_BATCH_SIZE
+}
+
+/**
+ * One `/sync` batch for the Queue Durable Object: same read, delete, archive
+ * and alerts, with every message sent through `dispatcher`.
+ */
+export function runQueueBatch(c: Context, queueName: string, batchSize: number | undefined, dispatcher: QueueMessageDispatcher): Promise<QueueProcessResult> {
+  const finalBatchSize = getQueueBatchSize(queueName, requestedQueueBatchSize(batchSize))
+  return runQueueSync(c, queueName, finalBatchSize, 'awaited', false, dispatcher)
+}
+
 export const app = new Hono<MiddlewareKeyVariables>()
 
 // /health endpoint
@@ -1201,7 +1311,7 @@ app.post('/sync', async (c) => {
   }
 
   // Compute finalBatchSize: use provided batchSize capped with DEFAULT_BATCH_SIZE, or fall back to DEFAULT_BATCH_SIZE.
-  const requestedBatchSize = batchSize !== undefined ? Math.min(batchSize, DEFAULT_BATCH_SIZE) : DEFAULT_BATCH_SIZE
+  const requestedBatchSize = requestedQueueBatchSize(batchSize)
   const finalBatchSize = getQueueBatchSize(queueName, requestedBatchSize)
   if (finalBatchSize !== requestedBatchSize) {
     cloudlog({
@@ -1226,6 +1336,7 @@ app.post('/sync', async (c) => {
 export const __queueConsumerTestUtils__ = {
   archiveQueueMessages: archive_queue_messages,
   deleteQueueMessageBatch: delete_queue_message_batch,
+  finalizeQueueBatchAcknowledgements,
   readQueue,
   defaultBatchSize: DEFAULT_BATCH_SIZE,
   extractErrorDetails,

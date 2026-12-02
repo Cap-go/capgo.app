@@ -1230,25 +1230,17 @@ database (`capgo/capgo-r2-inventory`, see `docs/r2-inventory-operations.md`),
 which is not a read replica of the main database.
 
 Supabase logically replicates to a single Google Cloud SQL subscriber (`eu-2`,
-managed by the scripts in `read_replicate/`). Google Cloud SQL then replicates
-that subscriber to the regional read replicas, so replica reconciliation always
-targets only the subscriber. The plugin workers bind one Hyperdrive per
-regional replica (`HYPERDRIVE_CAPGO_READ_*` in
-`cloudflare_workers/plugin/wrangler.jsonc`):
+managed by the scripts in `read_replicate/`). That subscriber is the only read
+replica: the plugin and files workers bind it as `HYPERDRIVE_CAPGO_READ_EU`
+(`cloudflare_workers/plugin/wrangler.jsonc`, `cloudflare_workers/files/wrangler.jsonc`).
 
-- North America (`NA`)
-- Europe (`EU`)
-- South America (`SA`)
-- Oceania (`OC`)
-- Asia - Japan (`AS_JAPAN`, Tokyo)
-- Asia - India (`AS_INDIA`, Mumbai)
-- Hong Kong (`HK`, asia-east2)
-- Africa (`AF`, africa-south1)
-- Middle East (`ME`, me-central1)
+The regional replicas (North America, South America, Oceania, Hong Kong,
+Japan, India, Africa, Middle East) are retired. Every plugin region keeps its
+own worker and reads the EU replica (KV plugin state first), never the
+primary.
 
-Applications are configured to read from the nearest replica based on the user's
-location. This repartition is done by Cloudflare snippets at
-`cloudflare_workers/snippet/index.js`.
+The Cloudflare snippet (`cloudflare_workers/snippet/index.js`) sends each device
+to the plugin worker of its region.
 
 ### Replica Data Contract (CRITICAL)
 
