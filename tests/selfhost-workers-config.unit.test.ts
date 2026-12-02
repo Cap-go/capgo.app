@@ -97,8 +97,11 @@ describe('capgo-workers plan', () => {
 describe('capgo-workers config', () => {
   it('renders the three Workers and the shared services', () => {
     const config = renderConfig(realPlan(), ENV, PATHS)
-    expect(config).toContain('(name = "api", address = "*:8787", http = (), service = "api")')
-    expect(config).toContain('(name = "files", address = "*:8789", http = (), service = "files")')
+    // Behind the TLS-terminating proxy, request URLs (and download URLs) stay on https.
+    expect(config).toContain('(name = "api", address = "*:8787", http = (forwardedProtoHeader = "X-Forwarded-Proto"), service = "api")')
+    expect(config).toContain('(name = "files", address = "*:8789", http = (forwardedProtoHeader = "X-Forwarded-Proto"), service = "files")')
+    // A network service without tlsOptions cannot make HTTPS requests (SMTP, webhooks, HTTPS S3).
+    expect(config).toContain('network = (allow = ["public", "private", "local"], tlsOptions = (trustBrowserCas = true))')
     // Embeds are relative to the config file, which lives outside the plan directory.
     expect(config).toContain('esModule = embed "../../app/workers/api/index.js"')
     expect(config).toContain('text = embed "../../app/workers/api/abc-signup.html"')

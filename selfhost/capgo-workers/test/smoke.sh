@@ -112,6 +112,13 @@ case "$updates" in
   *) fail "/updates did not serve bundle 1.0.1" ;;
 esac
 
+behind_tls="$(curl -s -X POST "http://127.0.0.1:$PLUGIN_PORT/updates" -H 'content-type: application/json' -H 'X-Forwarded-Proto: https' \
+  -d "{\"app_id\":\"$APP_ID\",\"device_id\":\"$DEVICE_ID\",\"version_name\":\"1.0.0\",\"version_build\":\"1.0.0\",\"is_emulator\":false,\"is_prod\":true,\"platform\":\"android\",\"plugin_version\":\"7.0.0\",\"custom_id\":\"\",\"defaultChannel\":\"\",\"version_os\":\"14\"}")"
+case "$behind_tls" in
+  *'"url":"https://'*) echo "ok: behind a TLS proxy (X-Forwarded-Proto: https) the download URL is https" ;;
+  *) fail "with X-Forwarded-Proto: https, /updates answered $behind_tls" ;;
+esac
+
 download="http://127.0.0.1:$FILES_PORT/files/read/attachments/$BUNDLE_KEY?key=smoke-checksum&device_id=$DEVICE_ID"
 curl -sf -o "$WORK/downloaded.zip" "$download" || fail "the bundle download failed"
 cmp -s "$WORK/bundle.zip" "$WORK/downloaded.zip" || fail "the downloaded bundle differs from the one stored in S3"

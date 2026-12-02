@@ -103,6 +103,10 @@ the Workers. `S3_BUCKET` is fixed to `capgo`.
 - `/data` holds the Durable Object, KV, queue and cron state. A Durable Object class's storage
   is named after the Worker and the class (`capgo-<worker>-<Class>`): renaming either starts
   it empty.
+- The proxy terminates TLS and sends `X-Forwarded-Proto`: the Workers take the request scheme
+  from it, so the URLs they build (bundle downloads) stay on `https`. Keep the three ports off
+  the public network.
+- Outbound HTTPS trusts the usual public certificate authorities.
 - Outbound connections may reach public, private and loopback addresses: Postgres, GoTrue and
   the S3 server are on the stack's private network. Capgo's webhook URL checks (public
   hostname, HTTPS, DNS resolution) still apply to customer webhooks.
