@@ -90,7 +90,7 @@ export class ConsoleEvents {
   }
 
   // Subscribers only listen; any message besides the auto-answered ping is a misbehaving client.
-  async webSocketMessage(ws: WebSocket) {
+  webSocketMessage(ws: WebSocket) {
     safeClose(ws, 1008, 'unexpected_message')
   }
 

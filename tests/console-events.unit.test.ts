@@ -157,7 +157,7 @@ describe('consoleEvents durable object', () => {
     expect(sockets[0].closed?.code).toBe(1011)
     expect(sockets[1].sent).toEqual(['{}'])
 
-    await object.webSocketMessage(sockets[1] as unknown as WebSocket)
+    object.webSocketMessage(sockets[1] as unknown as WebSocket)
     expect(sockets[1].closed?.code).toBe(1008)
   })
 
