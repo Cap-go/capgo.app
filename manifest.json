@@ -4,17 +4,12 @@
   "entries": {
     "supabase": {
       "success": {
-        "tag": "capgo-24.1.1",
-        "sha": "d141a412d3ecbc8a894dace5d3199c0e58a47f07",
-        "runId": "46891609510",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-24.1.2",
         "sha": "00908616acb4fb9e03dca56652e0e3f7c7c2b76a",
         "runId": "46895753388",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "api": {
       "success": {
@@ -36,143 +31,93 @@
     },
     "translation": {
       "success": {
-        "tag": "capgo-24.1.0",
-        "sha": "f1e4b54d0cf37cb3b94b55cdc48dd868cf3553e2",
-        "runId": "46883838815",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-24.1.2",
         "sha": "00908616acb4fb9e03dca56652e0e3f7c7c2b76a",
         "runId": "46895753388",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "plugins_eu": {
       "success": {
-        "tag": "capgo-24.1.0",
-        "sha": "f1e4b54d0cf37cb3b94b55cdc48dd868cf3553e2",
-        "runId": "46883838815",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-24.1.2",
         "sha": "00908616acb4fb9e03dca56652e0e3f7c7c2b76a",
         "runId": "46895753388",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "plugins_as": {
       "success": {
-        "tag": "capgo-24.1.0",
-        "sha": "f1e4b54d0cf37cb3b94b55cdc48dd868cf3553e2",
-        "runId": "46883838815",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-24.1.2",
         "sha": "00908616acb4fb9e03dca56652e0e3f7c7c2b76a",
         "runId": "46895753388",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "plugins_us": {
       "success": {
-        "tag": "capgo-24.1.0",
-        "sha": "f1e4b54d0cf37cb3b94b55cdc48dd868cf3553e2",
-        "runId": "46883838815",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-24.1.2",
         "sha": "00908616acb4fb9e03dca56652e0e3f7c7c2b76a",
         "runId": "46895753388",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "plugins_sa": {
       "success": {
-        "tag": "capgo-24.1.0",
-        "sha": "f1e4b54d0cf37cb3b94b55cdc48dd868cf3553e2",
-        "runId": "46883838815",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-24.1.2",
         "sha": "00908616acb4fb9e03dca56652e0e3f7c7c2b76a",
         "runId": "46895753388",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "plugins_oc": {
       "success": {
-        "tag": "capgo-24.1.0",
-        "sha": "f1e4b54d0cf37cb3b94b55cdc48dd868cf3553e2",
-        "runId": "46883838815",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-24.1.2",
         "sha": "00908616acb4fb9e03dca56652e0e3f7c7c2b76a",
         "runId": "46895753388",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "plugins_af": {
       "success": {
-        "tag": "capgo-24.1.0",
-        "sha": "f1e4b54d0cf37cb3b94b55cdc48dd868cf3553e2",
-        "runId": "46883838815",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-24.1.2",
         "sha": "00908616acb4fb9e03dca56652e0e3f7c7c2b76a",
         "runId": "46895753388",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "plugins_me": {
       "success": {
-        "tag": "capgo-24.1.0",
-        "sha": "f1e4b54d0cf37cb3b94b55cdc48dd868cf3553e2",
-        "runId": "46883838815",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-24.1.2",
         "sha": "00908616acb4fb9e03dca56652e0e3f7c7c2b76a",
         "runId": "46895753388",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "plugins_hk": {
       "success": {
-        "tag": "capgo-24.1.0",
-        "sha": "f1e4b54d0cf37cb3b94b55cdc48dd868cf3553e2",
-        "runId": "46883838815",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-24.1.2",
         "sha": "00908616acb4fb9e03dca56652e0e3f7c7c2b76a",
         "runId": "46895753388",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "plugins_jp": {
       "success": {
-        "tag": "capgo-24.1.0",
-        "sha": "f1e4b54d0cf37cb3b94b55cdc48dd868cf3553e2",
-        "runId": "46883838815",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-24.1.2",
         "sha": "00908616acb4fb9e03dca56652e0e3f7c7c2b76a",
         "runId": "46895753388",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "gotrue": {
       "success": {
