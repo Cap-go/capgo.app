@@ -389,6 +389,21 @@ function findRegionalReadReplicaRoute(c: Context, dbRegion: string | undefined) 
   return READ_REPLICA_ROUTES.find(route => route.region === dbRegion && c.env[route.binding])
 }
 
+/** False for the regions whose replica is retired (AF, AS_INDIA, AS_JAPAN, ME): they read through the EU one. */
+function hasOwnReplica(region: string | undefined) {
+  return READ_REPLICA_ROUTES.some(route => route.region === region)
+}
+
+/**
+ * A replica a restricted policy may read: an allowed region's own, or the
+ * EU one as the replica of an allowed region without one of its own. Never
+ * the replica of an excluded region that has its own, nor the primary.
+ */
+function isPolicyReplicaRoute(regions: readonly string[], route: typeof READ_REPLICA_ROUTES[number]) {
+  return regions.includes(route.region)
+    || (route === EU_READ_REPLICA_ROUTE && regions.some(region => !hasOwnReplica(region)))
+}
+
 /**
  * Replica a request reads when it is not behind: the EU replica for requests
  * on the KV plugin state path (readsUseEUReplica), so their misses and
@@ -414,8 +429,10 @@ function findHomeReadReplicaRoute(c: Context, dbRegion: string | undefined) {
 function findReadReplicaRoute(c: Context, dbRegion: string | undefined) {
   const policy = requestServingPolicy(c)
   if (policy && isRestrictedServingPolicy(policy)) {
-    const candidates = READ_REPLICA_ROUTES.filter(route => policy.regions.includes(route.region) && c.env[route.binding])
-    const regional = candidates.find(route => route.region === dbRegion)
+    const candidates = READ_REPLICA_ROUTES.filter(route => isPolicyReplicaRoute(policy.regions, route) && c.env[route.binding])
+    // The request region's replica: its own, or EU for an allowed region without one.
+    const homeRegion = policy.regions.some(region => region === dbRegion) ? (hasOwnReplica(dbRegion) ? dbRegion : EU_READ_REPLICA_ROUTE.region) : undefined
+    const regional = candidates.find(route => route.region === homeRegion)
     const selected = regional && !isReplicaTooFarBehind(regional.binding)
       ? regional
       : candidates.find(route => !isReplicaTooFarBehind(route.binding))
@@ -439,7 +456,7 @@ export function getReadReplicaBinding(c: Context): string | null {
   const policy = requestServingPolicy(c)
   if (policy && isRestrictedServingPolicy(policy)) {
     const source = c.get('databaseSource')
-    return READ_REPLICA_ROUTES.find(route => route.binding === source && policy.regions.includes(route.region))?.binding ?? null
+    return READ_REPLICA_ROUTES.find(route => route.binding === source && isPolicyReplicaRoute(policy.regions, route))?.binding ?? null
   }
   const route = findHomeReadReplicaRoute(c, getClientDbRegionSB(c))
   if (route)

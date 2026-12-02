@@ -398,6 +398,38 @@ describe('serving policy', () => {
     expect((await app.fetch(request('/', 'HKG'), env)).status).toBe(503)
   })
 
+  it('reads an allowed region without a replica of its own through the EU replica, never the primary', async () => {
+    const { app, env } = harness(() => document(['AF']))
+    Object.defineProperty(env, 'HYPERDRIVE_CAPGO_DIRECT_EU', { get: () => { throw new Error('Forbidden primary selected') } })
+    const result = await (await app.fetch(request('/', 'JNB'), env)).json()
+    assert(result && typeof result === 'object' && 'url' in result)
+    expect(result.url).toBe('postgres://eu')
+  })
+
+  it('reads EU for a retired region only when the policy allows one, and fails closed when it lags', async () => {
+    // NA keeps its own replica; EU is allowed through AF while NA lags.
+    const { app, env } = harness(() => document(['NA', 'AF']))
+    expect(await (await app.fetch(request('/', 'EWR'), env)).json()).toMatchObject({ url: 'postgres://na' })
+    setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_NA', { status: 'lagging', max_lag_seconds: 2400 })
+    expect(await (await app.fetch(request('/', 'EWR'), env)).json()).toMatchObject({ url: 'postgres://eu' })
+    resetReplicationLagMemory()
+
+    setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_EU', { status: 'lagging', max_lag_seconds: 2400 })
+    const retiredOnly = harness(() => document(['AF', 'ME']))
+    expect((await retiredOnly.app.fetch(request('/', 'JNB'), retiredOnly.env)).status).toBe(503)
+  })
+
+  it('labels a retired region read with the EU replica it came from', async () => {
+    const { env } = harness(() => document(['ME']))
+    const app = new Hono()
+    app.get('/', async (c) => {
+      await enforceServingPolicy(c, appId)
+      expect(getDatabaseURL(c, true)).toBe('postgres://eu')
+      return c.json({ source: getReadReplicaBinding(c) })
+    })
+    expect(await (await app.fetch(request('/', 'DXB'), env)).json()).toEqual({ source: 'HYPERDRIVE_CAPGO_READ_EU' })
+  })
+
   it('reports a completed restricted read after its replica becomes lagging, while rejecting new reads', async () => {
     const { env } = harness(() => document(['NA']))
     const app = new Hono()
