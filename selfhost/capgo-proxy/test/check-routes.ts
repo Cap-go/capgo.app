@@ -3,7 +3,7 @@
 //   PROXY_URL=http://localhost:8080 EXPECT_PUBLIC_URL=http://localhost EXPECT_CAPTCHA_KEY=... \
 //     bun selfhost/capgo-proxy/test/check-routes.ts
 
-import { runInNewContext } from 'node:vm'
+import process from 'node:process'
 
 interface Echo {
   worker: string
@@ -12,6 +12,7 @@ interface Echo {
   query: string
   cfConnectingIp: string | null
   forwardedFor: string | null
+  cfIpCountry: string | null
 }
 
 const proxyUrl = (process.env.PROXY_URL ?? 'http://localhost:8080').replace(/\/$/, '')
@@ -21,7 +22,9 @@ const expectedCaptchaKey = process.env.EXPECT_CAPTCHA_KEY ?? ''
 const failures: string[] = []
 
 function check(name: string, ok: boolean, detail = '') {
-  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok || !detail ? '' : ` (${detail})`}`)
+  // Details come from proxy responses: keep each report on one line.
+  const shown = ok || !detail ? '' : ` (${detail.replace(/[\r\n]+/g, ' ')})`
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${shown}`)
   if (!ok)
     failures.push(name)
 }
@@ -37,6 +40,16 @@ const ROUTES: Array<[string, string, string, string, string]> = [
   ['/api/app?limit=1', 'GET', 'api', '/app', '?limit=1'],
   ['/api', 'GET', 'api', '/', ''],
   ['/api/private/console/auth/token?grant_type=password', 'POST', 'api', '/private/console/auth/token', '?grant_type=password'],
+  ['/api/translation/messages', 'GET', 'api', '/translation/messages', ''],
+  // Under /api, the same split as the Workers' api.capgo.app routes.
+  ['/api/files/download_link', 'POST', 'files', '/files/download_link', ''],
+  ['/api/files/upload/attachments/x?uploadId=1', 'PUT', 'files', '/files/upload/attachments/x', '?uploadId=1'],
+  ['/api/updates/manifest_size', 'POST', 'plugin', '/updates/manifest_size', ''],
+  ['/api/updates?x=1', 'POST', 'plugin', '/updates', '?x=1'],
+  ['/api/stats', 'POST', 'plugin', '/stats', ''],
+  ['/api/channel_self', 'PUT', 'plugin', '/channel_self', ''],
+  ['/api/plugin/ok', 'GET', 'plugin', '/plugin/ok', ''],
+  ['/api/filesX', 'GET', 'api', '/filesX', ''],
   ['/plugin/updates', 'POST', 'plugin', '/plugin/updates', ''],
   ['/plugin/stats', 'POST', 'plugin', '/plugin/stats', ''],
   ['/plugin/channel_self', 'PUT', 'plugin', '/plugin/channel_self', ''],
@@ -76,9 +89,10 @@ async function checkRoutes() {
 
 async function checkClientIp() {
   const spoofed = '203.0.113.66'
-  const { response, body } = await echo('/api/ok', { headers: { 'CF-Connecting-IP': spoofed, 'X-Forwarded-For': spoofed } })
+  const { response, body } = await echo('/api/ok', { headers: { 'CF-Connecting-IP': spoofed, 'X-Forwarded-For': spoofed, 'CF-IPCountry': 'US' } })
   check('CF-Connecting-IP from the client is replaced', !!body?.cfConnectingIp && body.cfConnectingIp !== spoofed, String(body?.cfConnectingIp))
   check('CF-Connecting-IP is the client address Caddy saw', !!body && body.cfConnectingIp === body.forwardedFor, `${body?.cfConnectingIp} vs ${body?.forwardedFor}`)
+  check('CF-IPCountry from the client is removed', !!body && body.cfIpCountry === null, String(body?.cfIpCountry))
   check('Worker responses get no console headers', !response.headers.has('content-security-policy'))
 }
 
@@ -111,12 +125,12 @@ async function checkConfigJs() {
   check('/config.js is 200', response.status === 200, String(response.status))
   check('/config.js is JavaScript', /javascript/.test(response.headers.get('content-type') ?? ''), String(response.headers.get('content-type')))
   check('/config.js is not cached', response.headers.get('cache-control') === 'no-cache', String(response.headers.get('cache-control')))
-  const fakeWindow: { __CAPGO_CONFIG__?: Record<string, string> } = {}
   try {
-    runInNewContext(text, { window: fakeWindow })
+    // Parses without running it: an escaping bug in the template would be a syntax error here.
+    new Bun.Transpiler({ loader: 'js' }).transformSync(text)
   }
   catch (error) {
-    check('/config.js runs', false, `${error}: ${text}`)
+    check('/config.js is valid JavaScript', false, String(error))
     return
   }
   const expected = {
@@ -125,7 +139,22 @@ async function checkConfigJs() {
     captchaKey: expectedCaptchaKey,
     servingPolicyUrl: `${expectedPublicUrl}/serving_policy/`,
   }
-  check('/config.js renders the env values', JSON.stringify(fakeWindow.__CAPGO_CONFIG__) === JSON.stringify(expected), JSON.stringify(fakeWindow.__CAPGO_CONFIG__))
+  const rendered = Object.fromEntries(Object.keys(expected).map(key => [key, readStringValue(text, key)]))
+  check('/config.js renders the env values', JSON.stringify(rendered) === JSON.stringify(expected), JSON.stringify(rendered))
+}
+
+const ESCAPES: Record<string, string> = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', 0: '\0' }
+
+// Value of `key: '...'` in the rendered template, with the escapes Go's `js` template function writes.
+function readStringValue(text: string, key: string): string | null {
+  const literal = new RegExp(`\\b${key}: '((?:[^'\\\\]|\\\\.)*)'`).exec(text)?.[1]
+  if (literal === undefined)
+    return null
+  return literal.replace(/\\(u[0-9a-f]{4}|x[0-9a-f]{2}|.)/gi, (_, escape: string) => {
+    if (/^[ux]/i.test(escape) && escape.length > 1)
+      return String.fromCharCode(Number.parseInt(escape.slice(1), 16))
+    return ESCAPES[escape] ?? escape
+  })
 }
 
 async function checkConsole() {
@@ -162,8 +191,8 @@ async function checkConsole() {
   await version.arrayBuffer()
   check('/version.json is not stored', version.status === 200 && version.headers.get('cache-control') === 'no-store', `${version.status} ${version.headers.get('cache-control')}`)
 
-  const changePassword = await fetch(`${proxyUrl}/.well-known/change-password`, { redirect: 'manual' })
-  check('/.well-known/change-password redirects', changePassword.status === 302 && changePassword.headers.get('location') === '/settings/account/change-password', `${changePassword.status} ${changePassword.headers.get('location')}`)
+  const wellKnownRedirect = await fetch(`${proxyUrl}/.well-known/change-password`, { redirect: 'manual' })
+  check('/.well-known/change-password redirects', wellKnownRedirect.status === 302 && wellKnownRedirect.headers.get('location') === '/settings/account/change-password', `${wellKnownRedirect.status} ${wellKnownRedirect.headers.get('location')}`)
 }
 
 await checkRoutes()

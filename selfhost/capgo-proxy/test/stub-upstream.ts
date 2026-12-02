@@ -14,6 +14,7 @@ function describe(request: Request) {
     query: url.search,
     cfConnectingIp: request.headers.get('cf-connecting-ip'),
     forwardedFor: request.headers.get('x-forwarded-for'),
+    cfIpCountry: request.headers.get('cf-ipcountry'),
   }
 }
 

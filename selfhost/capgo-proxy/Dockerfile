@@ -37,6 +37,11 @@ COPY selfhost/capgo-proxy/config.js /srv/console/config.js
 COPY selfhost/capgo-proxy/Caddyfile /etc/caddy/Caddyfile
 COPY --chmod=755 selfhost/capgo-proxy/entrypoint.sh /usr/local/bin/capgo-proxy
 
+# Non-root. Docker lets containers bind ports below 1024 (ip_unprivileged_port_start=0), except
+# with --network host. A new volume on /data takes this ownership.
+RUN addgroup -S caddy && adduser -S -G caddy -h /data caddy && chown -R caddy:caddy /data /config
+USER caddy
+
 # Certificates and ACME account live in /data: mount a volume so restarts keep them.
 EXPOSE 80 443 443/udp
 ENTRYPOINT ["capgo-proxy"]

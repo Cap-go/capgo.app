@@ -11,16 +11,33 @@
 		# The Workers trust CF-Connecting-IP before X-Forwarded-For (rate limits, logs): always
 		# replace whatever the client sent with the address Caddy saw.
 		header_up CF-Connecting-IP {client_ip}
+		# Only Cloudflare sets this; the Workers trust it for the request country (Stripe account).
+		header_up -CF-IPCountry
 	}
 }
 
 {$CAPGO_PROXY_SITE} {
-	# API worker without the /api prefix: console apiHost and CLI --api-host are <public url>/api.
+	# <public url>/api is the console apiHost and the CLI --api-host, so it behaves like
+	# api.capgo.app: prefix removed, then the same split as the Workers' api.capgo.app routes
+	# (wrangler.jsonc): file paths to files, plugin paths to plugin, everything else to the API.
 	# WebSockets (console events) are proxied as-is.
 	@api path /api /api/*
 	handle @api {
 		uri strip_prefix /api
-		import worker {$CAPGO_API_UPSTREAM}
+
+		@api_files path /files /files/*
+		handle @api_files {
+			import worker {$CAPGO_FILES_UPSTREAM}
+		}
+
+		@api_plugin path /updates /updates/* /stats /channel_self /plugin/*
+		handle @api_plugin {
+			import worker {$CAPGO_PLUGIN_UPSTREAM}
+		}
+
+		handle {
+			import worker {$CAPGO_API_UPSTREAM}
+		}
 	}
 
 	# Plugin worker, path kept: it serves /plugin/updates, /plugin/stats, /plugin/channel_self
