@@ -7,6 +7,7 @@ import IconLoader from '~icons/lucide/loader-2'
 import Toggle from '~/components/Toggle.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
 import { invokeCapgoApi } from '~/services/capgoApi'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { parseEmailPreferencesQuery } from '~/utils/emailPreferencesIdentity'
 import { buildPublicEmailOptOutPreferences, defaultPublicEmailFormPreferences } from '~/utils/publicEmailPreferenceOptOut'
 import { safeResetTurnstile } from '~/utils/turnstile'
@@ -107,7 +108,7 @@ const isSaving = ref(false)
 const isSaved = ref(false)
 const isResolvingEmail = ref(false)
 const formError = ref<string | null>(null)
-const captchaKey = ref(import.meta.env.VITE_CAPTCHA_KEY as string | undefined)
+const captchaKey = ref(getRuntimeConfig().captchaKey)
 const captchaToken = ref('')
 const captchaComponent = ref<InstanceType<typeof VueTurnstile> | null>(null)
 

@@ -12,7 +12,7 @@ import {
 import { BRES, middlewareAPISecret, parseBody, quickError, simpleError } from '../../../supabase/functions/_backend/utils/hono.ts'
 import { getEnv } from '../../../supabase/functions/_backend/utils/utils.ts'
 import { isAuthEmailAction, renderAuthEmail, selectAuthEmailTemplate } from '../email_templates/index.ts'
-import { sendCloudflareEmail } from '../email_templates/send.ts'
+import { isEmailDeliveryConfigured, sendCloudflareEmail } from '../email_templates/send.ts'
 import { startOrgInvitationBentoFlow, syncOrgInvitationBentoField } from './org_invitation_bento.ts'
 import { sendOrgInvitationEmail } from './org_invitation_email.ts'
 
@@ -72,9 +72,8 @@ app.post('/', middlewareAPISecret, async (c) => {
     return c.json(BRES)
   }
 
-  const emailBinding = c.env?.AUTH_EMAIL
-  if (!emailBinding)
-    quickError(500, 'cloudflare_email_unavailable', 'Cloudflare Email Sending is unavailable')
+  if (!isEmailDeliveryConfigured(c))
+    quickError(500, 'cloudflare_email_unavailable', 'No email delivery configured: bind AUTH_EMAIL or set SMTP_HOST')
 
   if (body && typeof body === 'object' && Object.hasOwn(body, 'org_invitation_id'))
     return handleOrgInvitationEmail(c, body.org_invitation_id)

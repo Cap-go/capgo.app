@@ -1,0 +1,7 @@
+# Build context for selfhost/capgo-setup/Dockerfile (the repository root): only what it copies.
+*
+!scripts/selfhost-setup.ts
+!scripts/local-db.ts
+!scripts/supabase-worktree-config.ts
+!supabase/bootstrap.sql
+!supabase/migrations/
