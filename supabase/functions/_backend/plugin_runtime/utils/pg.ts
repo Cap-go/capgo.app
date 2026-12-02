@@ -123,12 +123,7 @@ const REPLICATION_LAG_THRESHOLD_SECONDS = 180
 export interface ChannelLookupResult { id: number, name: string, allow_device_self_set: boolean, public: boolean, owner_org: string }
 // Bandwidth is unlimited on every plan: it is never a plan action.
 export type PlanAction = 'mau' | 'storage'
-type ReadReplicaHyperdriveBinding
-  = | 'HYPERDRIVE_CAPGO_READ_NA'
-    | 'HYPERDRIVE_CAPGO_READ_EU'
-    | 'HYPERDRIVE_CAPGO_READ_OC'
-    | 'HYPERDRIVE_CAPGO_READ_SA'
-    | 'HYPERDRIVE_CAPGO_READ_HK'
+type ReadReplicaHyperdriveBinding = 'HYPERDRIVE_CAPGO_READ_EU'
 
 // Scoped per request: awaiting a lag probe started by another request can
 // hang once that request's I/O context ends.
@@ -143,12 +138,10 @@ function getReplicationLagInflight(c: Context) {
   return inflight
 }
 
+// Only the EU replica is left: every other region reads it (their own
+// replicas were retired once the KV plugin state served them).
 const READ_REPLICA_ROUTES: { region: ServingRegion, binding: ReadReplicaHyperdriveBinding }[] = [
-  { region: 'NA', binding: 'HYPERDRIVE_CAPGO_READ_NA' },
   { region: 'EU', binding: 'HYPERDRIVE_CAPGO_READ_EU' },
-  { region: 'OC', binding: 'HYPERDRIVE_CAPGO_READ_OC' },
-  { region: 'SA', binding: 'HYPERDRIVE_CAPGO_READ_SA' },
-  { region: 'HK', binding: 'HYPERDRIVE_CAPGO_READ_HK' },
 ]
 
 const PLAN_EXCEEDED_COLUMNS: Record<PlanAction, string> = {
@@ -389,7 +382,7 @@ function findRegionalReadReplicaRoute(c: Context, dbRegion: string | undefined) 
   return READ_REPLICA_ROUTES.find(route => route.region === dbRegion && c.env[route.binding])
 }
 
-/** False for the regions whose replica is retired (AF, AS_INDIA, AS_JAPAN, ME): they read through the EU one. */
+/** False for every region but EU: their replicas are retired and they read through the EU one. */
 function hasOwnReplica(region: string | undefined) {
   return READ_REPLICA_ROUTES.some(route => route.region === region)
 }
@@ -408,8 +401,8 @@ function isPolicyReplicaRoute(regions: readonly string[], route: typeof READ_REP
  * Replica a request reads when it is not behind: the EU replica for requests
  * on the KV plugin state path (readsUseEUReplica), so their misses and
  * fallbacks leave the regional replica alone; otherwise the region's own.
- * A region without a replica of its own (AF, AS_INDIA, AS_JAPAN, ME are
- * retired) reads the EU one, never the primary.
+ * A region without a replica of its own (every region but EU) reads the
+ * EU one, never the primary.
  */
 function findHomeReadReplicaRoute(c: Context, dbRegion: string | undefined) {
   // Before the regional lookup: a region at `on` keeps working once its own binding is removed.
