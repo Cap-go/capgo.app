@@ -8,7 +8,6 @@ import { Hono } from 'hono/tiny'
 import { getAppStatus, setAppStatus } from '../utils/appStatus.ts'
 import { mauPlatformForCollection, mauVersionBuildForCollection, parseDeviceDataCollection } from '../utils/deviceDataCollection.ts'
 import { BRES, simpleError, simpleError200, simpleRateLimit } from '../utils/hono.ts'
-import { invalidIpInfo } from '../utils/invalids_ip.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { sendNotifOrgCached } from '../utils/notifications.ts'
 import { closeClient, createLazyPgClient, getAppOwnerPostgres, getDrizzleClient, getEffectiveDeviceChannelNamePostgres, getLazyPgQueryCount, getPgClient, getReadReplicaBinding, lookupAppVersionPostgres, queryAppOwnerPostgres } from '../utils/pg.ts'
@@ -19,7 +18,6 @@ import { countsAsBundleFailure } from '../utils/legacyDownloadFail.ts'
 import { getAppOwnerWithEdgeCache, lookupAppVersionWithEdgeCache } from '../utils/pluginEdgeCacheReads.ts'
 import { abandonPluginStateRequest, createPluginStateDatabase, isPluginStateMiss, PluginStateMiss, markPluginStateResponse, startPluginStateRequest } from '../utils/pluginState.ts'
 import { MAX_PLUGIN_STATE_DOCUMENTS } from '../utils/pluginStateReadBudget.ts'
-import { getClientIP } from '../utils/rate_limit.ts'
 import { getOnPremiseRetryAfterSeconds, onPremiseAppResponse } from '../utils/rateLimitInfo.ts'
 import { getSnippetEdgeAnswerBps, getSnippetEdgeReplay, setSnippetStatsFill } from '../utils/snippetEdgeAnswer.ts'
 import { isUpdatesEdgeCacheEnabled, planValidUntilMs, shouldUseUpdatesEdgeCache } from '../utils/updatesEdgeCache.ts'
@@ -114,30 +112,6 @@ function getRequestOwnerLookup(c: Context, appId: string, drizzleClient: ReturnT
     lookups.set(appId, lookup)
   }
   return lookup
-}
-
-async function blockProviderInfrastructure(c: Context, shouldBlockProviderInfrastructure = true) {
-  // Replays too: the snippet answers /stats of apps it learned nothing about,
-  // so it cannot leave every provider network to the worker. The replay
-  // request carries the device IP from Logpush.
-  if (!shouldBlockProviderInfrastructure)
-    return null
-
-  const requestIp = getClientIP(c)
-  if (requestIp === 'unknown')
-    return null
-
-  const providerInfo = await invalidIpInfo(requestIp, c)
-  if (!providerInfo.blocked)
-    return null
-
-  cloudlog({
-    requestId: c.get('requestId'),
-    message: 'Blocking /stats request from provider infrastructure IP',
-    ip: requestIp,
-    provider: providerInfo.provider,
-  })
-  return c.json({ error: 'provider_infrastructure_request_blocked', message: 'Provider infrastructure requests are blocked' }, 429)
 }
 
 export interface BatchStatsResult {
@@ -239,9 +213,6 @@ async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClien
   const deviceDataCollection = parseDeviceDataCollection(appOwner?.device_data_collection ?? cachedAppStatus.device_data_collection)
   c.set('deviceDataCollection', deviceDataCollection)
   const blockProviderInfraRequests = appOwner?.block_provider_infra_requests ?? cachedAppStatus.block_provider_infra_requests
-  const blocked = await blockProviderInfrastructure(c, blockProviderInfraRequests)
-  if (blocked)
-    return { success: false, response: blocked }
 
   if (!appOwner) {
     await setAppStatus(c, app_id, 'onprem', true, cachedAppStatus.block_provider_infra_requests, deviceDataCollection)
@@ -387,7 +358,6 @@ app.post('/', async (c) => {
   const body = await parseBodyRaw(c)
   const isBatch = Array.isArray(body)
   const events = isBatch ? body : [body]
-  const requestIp = getClientIP(c)
 
   // Handle empty batch early - no need to acquire DB connection
   if (isBatch && events.length === 0) {
@@ -439,11 +409,6 @@ app.post('/', async (c) => {
   await enforceServingPolicy(c, firstAppId)
   const appStatus = await getAppStatus(c, firstAppId)
   const appStatusByAppId = new Map<string, AppStatusResult>([[firstAppId, appStatus]])
-  if (appStatus.cacheHit && requestIp !== 'unknown') {
-    const blocked = await blockProviderInfrastructure(c, appStatus.block_provider_infra_requests)
-    if (blocked)
-      return blocked
-  }
   // One decision per request: a batch follows its first event's device. A
   // request without a device id keeps the live path (no per-device bucket).
   const firstDeviceId = (firstEvent as AppStats).device_id
@@ -451,7 +416,7 @@ app.post('/', async (c) => {
     ? await startPluginStateRequest(c, firstAppId, firstDeviceId)
     : null
   if (pluginState) {
-    const stateResponse = await statsWithPluginState(c, pluginState, events, isBatch, appStatus, appStatusByAppId, requestIp)
+    const stateResponse = await statsWithPluginState(c, pluginState, events, isBatch, appStatus, appStatusByAppId)
     if (stateResponse)
       return stateResponse
   }
@@ -459,7 +424,7 @@ app.post('/', async (c) => {
   // so most replayed events open no database connection.
   if ((getSnippetEdgeReplay(c) && isUpdatesEdgeCacheEnabled(c))
     || (typeof firstDeviceId === 'string' && firstDeviceId !== '' && shouldUseUpdatesEdgeCache(c, firstAppId, firstDeviceId)))
-    return statsWithEdgeCache(c, events, isBatch, appStatus, appStatusByAppId, requestIp)
+    return statsWithEdgeCache(c, events, isBatch, appStatus, appStatusByAppId)
 
   // Plugin hot path must never hit primary. Device custom_id lives in Cloudflare
   // (Analytics Engine), not Postgres — never open primary from /stats for it.
@@ -467,7 +432,7 @@ app.post('/', async (c) => {
   const drizzleClient = getDrizzleClient(pgClient!, { logger: false })
 
   try {
-    return await processStatsEvents(c, drizzleClient, events, isBatch, appStatus, appStatusByAppId, requestIp, false)
+    return await processStatsEvents(c, drizzleClient, events, isBatch, appStatus, appStatusByAppId, false)
   }
   finally {
     if (pgClient)
@@ -487,7 +452,6 @@ async function statsWithPluginState(
   isBatch: boolean,
   appStatus: AppStatusResult,
   appStatusByAppId: Map<string, AppStatusResult>,
-  requestIp: string,
 ) {
   const { drizzle, lazy } = createPluginStateDatabase(c, pluginState)
   try {
@@ -519,7 +483,7 @@ async function statsWithPluginState(
       ...[...versions].map(name => pluginState.versionByName(name)),
       ...[...devices].map(id => pluginState.overrideChannelId(id)),
     ])
-    const response = await processStatsEvents(c, drizzle, events, isBatch, appStatus, appStatusByAppId, requestIp, false)
+    const response = await processStatsEvents(c, drizzle, events, isBatch, appStatus, appStatusByAppId, false)
     markPluginStateResponse(response, lazy.isConnected() ? 'kv-escaped' : 'kv')
     return response
   }
@@ -546,13 +510,12 @@ async function statsWithEdgeCache(
   isBatch: boolean,
   appStatus: AppStatusResult,
   appStatusByAppId: Map<string, AppStatusResult>,
-  requestIp: string,
 ) {
   const start = performance.now()
   const lazyClient = createLazyPgClient(c, true)
   try {
     const drizzleClient = getDrizzleClient(lazyClient.client, { logger: false })
-    const response = await processStatsEvents(c, drizzleClient, events, isBatch, appStatus, appStatusByAppId, requestIp, true)
+    const response = await processStatsEvents(c, drizzleClient, events, isBatch, appStatus, appStatusByAppId, true)
     const dbQueries = getLazyPgQueryCount(c)
     try {
       response.headers.set('X-Updates-Cache', dbQueries === 0 ? 'hit' : 'miss')
@@ -587,7 +550,6 @@ async function processStatsEvents(
   isBatch: boolean,
   appStatus: AppStatusResult,
   appStatusByAppId: Map<string, AppStatusResult>,
-  requestIp: string,
   edgeCache: boolean,
 ): Promise<Response> {
   const reads = createStatsBatchReads()
@@ -624,11 +586,6 @@ async function processStatsEvents(
       if (!eventAppStatus) {
         eventAppStatus = await getAppStatus(c, bodyParsed.app_id)
         appStatusByAppId.set(bodyParsed.app_id, eventAppStatus)
-        if (eventAppStatus.cacheHit && requestIp !== 'unknown') {
-          const blocked = await blockProviderInfrastructure(c, eventAppStatus.block_provider_infra_requests)
-          if (blocked)
-            return blocked
-        }
       }
       const result = await post(c, drizzleClient, bodyParsed, eventAppStatus, edgeCache, reads)
       if (result.response) {

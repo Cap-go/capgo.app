@@ -321,22 +321,22 @@ describe('cloudflare snippet edge answers', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 
-  it('leaves provider networks to the worker for apps that block provider infrastructure', async () => {
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ status: 'ok' }), {
+  it('leaves provider networks to the worker on /updates for apps that block provider infrastructure', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ error: 'no_new_version_available', message: 'No new version available' }), {
       status: 200,
-      headers: { 'X-Capgo-Edge-Fill': fillHeader({ v: 3, e: 'stats', actions: ['app_moved_to_foreground'], pa: [15169, 714] }) },
+      headers: { 'X-Capgo-Edge-Fill': fillHeader({ v: 3, e: 'updates', n: '1.2.3', k: null, cs: false, pa: [15169, 714] }) },
     }))
-    installFetch( fetchMock)
-    await snippet.fetch(buildRequest('/stats', statsEvent()))
+    installFetch(fetchMock)
+    await snippet.fetch(buildRequest('/updates', updatesBody()))
     expect(fetchMock).toHaveBeenCalledTimes(1)
 
-    const answered = await snippet.fetch(buildRequest('/stats', statsEvent()))
+    const answered = await snippet.fetch(buildRequest('/updates', updatesBody()))
     expect(answered.headers.get('X-Capgo-Edge')).toBe('answer')
     expect(fetchMock).toHaveBeenCalledTimes(1)
 
-    await snippet.fetch(buildRequest('/stats', statsEvent(), {}, { asn: 15169 }))
-    await snippet.fetch(buildRequest('/stats', statsEvent(), {}, { asn: 714 }))
-    const unknownNetwork = new Request('https://plugin.capgo.app/stats', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(statsEvent()) })
+    await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { asn: 15169 }))
+    await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { asn: 714 }))
+    const unknownNetwork = new Request('https://plugin.capgo.app/updates', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(updatesBody()) })
     Object.defineProperty(unknownNetwork, 'cf', { value: { colo: 'CDG' } })
     await snippet.fetch(unknownNetwork)
     expect(fetchMock).toHaveBeenCalledTimes(4)
@@ -505,55 +505,24 @@ describe('cloudflare snippet edge answers', () => {
     expect(fetchMock).toHaveBeenCalledTimes(6)
   })
 
-  it('sends /stats of provider networks to the worker while nothing is learned', async () => {
+  it('answers /stats from provider networks directly without 429 provider-block caching', async () => {
     vi.setSystemTime(ANSWER_TIME)
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ error: 'provider_infrastructure_request_blocked' }), { status: 429 }))
-    installFetch( fetchMock)
-    // Every PROVIDER_INFRA_ASNS network (each from its own IP), and a request of unknown network.
-    for (const [index, asn] of PROVIDER_INFRA_ASNS.entries())
-      expect((await snippet.fetch(buildRequest('/stats', statsEvent(), { 'cf-connecting-ip': `198.51.100.${index + 1}` }, { asn }))).status).toBe(429)
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ status: 'ok' }), { status: 200 }))
+    installFetch(fetchMock)
+    // /stats never blocks provider networks (only /updates blocks store
+    // reviewers), so provider ASNs and unknown networks are answered at the edge.
+    for (const [index, asn] of PROVIDER_INFRA_ASNS.entries()) {
+      const response = await snippet.fetch(buildRequest('/stats', statsEvent(), { 'cf-connecting-ip': `198.51.100.${index + 1}` }, { asn }))
+      expect(response.status).toBe(200)
+      expect(response.headers.get('X-Capgo-Edge')).toBe('answer')
+    }
     const unknownNetwork = new Request('https://plugin.capgo.app/stats', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(statsEvent()) })
     Object.defineProperty(unknownNetwork, 'cf', { value: { colo: 'CDG' } })
-    await snippet.fetch(unknownNetwork)
-    expect(fetchMock).toHaveBeenCalledTimes(PROVIDER_INFRA_ASNS.length + 1)
-    // The worker's block is repeated for that app and IP, on every host of the same workers.
-    const repeated = await snippet.fetch(buildRequest('/stats', statsEvent(), { 'cf-connecting-ip': '198.51.100.1' }, { asn: PROVIDER_INFRA_ASNS[0], host: 'api.capgo.app' }))
-    expect(repeated.status).toBe(429)
-    expect(await repeated.json()).toEqual({ error: 'provider_infrastructure_request_blocked' })
-    expect(fetchMock).toHaveBeenCalledTimes(PROVIDER_INFRA_ASNS.length + 1)
-    // Another IP of the same network, or another app, still asks the worker.
-    await snippet.fetch(buildRequest('/stats', statsEvent(), { 'cf-connecting-ip': '198.51.100.200' }, { asn: PROVIDER_INFRA_ASNS[0] }))
-    await snippet.fetch(buildRequest('/stats', statsEvent({ app_id: 'com.other.app' }), { 'cf-connecting-ip': '198.51.100.1' }, { asn: PROVIDER_INFRA_ASNS[0] }))
-    expect(fetchMock).toHaveBeenCalledTimes(PROVIDER_INFRA_ASNS.length + 3)
-    const answered = await snippet.fetch(buildRequest('/stats', statsEvent()))
-    expect(answered.headers.get('X-Capgo-Edge')).toBe('answer')
-  })
-
-  it('stores no provider block for other answers or endpoints', async () => {
-    vi.setSystemTime(ANSWER_TIME)
-    const asn = PROVIDER_INFRA_ASNS[0]
-    let blocked = false
-    const fetchMock = vi.fn(async () => blocked
-      ? new Response(JSON.stringify({ error: 'provider_infrastructure_request_blocked' }), { status: 429 })
-      : new Response(JSON.stringify({ status: 'ok' }), { status: 200 }))
-    installFetch( fetchMock)
-    // An app that does not block providers: nothing stored, every request asks the worker.
-    await snippet.fetch(buildRequest('/stats', statsEvent(), {}, { asn }))
-    await snippet.fetch(buildRequest('/stats', statsEvent(), {}, { asn }))
-    expect(fetchMock).toHaveBeenCalledTimes(2)
+    const unknownResponse = await snippet.fetch(unknownNetwork)
+    expect(unknownResponse.status).toBe(200)
+    expect(unknownResponse.headers.get('X-Capgo-Edge')).toBe('answer')
+    expect(fetchMock).not.toHaveBeenCalled()
     expect([...cache.store.keys()].some(key => key.includes('/edge-provider-block-v1/'))).toBe(false)
-    blocked = true
-    await snippet.fetch(buildRequest('/stats', statsEvent(), {}, { asn }))
-    const stored = [...cache.store.entries()].find(([key]) => key.includes('/edge-provider-block-v1/'))
-    expect(stored?.[0]).toBe(`https://plugin.capgo.app/__internal__/edge-provider-block-v1/${APP_ID}/203.0.113.7`)
-    expect(stored?.[1].headers.get('Cache-Control')).toBe('public, max-age=600')
-    // /updates answers its block with HTTP 200, and browser callers need the
-    // worker's CORS answer: never looked up nor stored.
-    await snippet.fetch(buildRequest('/updates', updatesBody(), {}, { asn }))
-    const browser = await snippet.fetch(buildRequest('/stats', statsEvent(), { Origin: 'capacitor://localhost' }, { asn }))
-    expect(browser.status).toBe(429)
-    expect(fetchMock).toHaveBeenCalledTimes(5)
-    expect(cache.match.mock.calls.filter(([key]) => String(key).includes('/edge-provider-block-v1/'))).toHaveLength(3)
   })
 
   it('sends the learning share of /stats without a fill to the worker', async () => {

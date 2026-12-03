@@ -74,10 +74,10 @@ const STATS_ANSWER_ALL = true
 // so every device takes its turn).
 const STATS_LEARN_BPS = 500
 const STATS_ACTION_RE = /^\w{1,64}$/
-// PROVIDER_INFRA_ASNS (plugin_runtime/utils/providerAsns.ts): without a fill
-// the snippet does not know whether the app blocks them, so their /stats keep
-// reaching the worker, which answers them 429 when it does.
-const PROVIDER_ASNS = new Set([15169, 19527, 36040, 36492, 43515, 139070, 396982, 714, 6185])
+// PROVIDER_INFRA_ASNS (plugin_runtime/utils/providerAsns.ts): first-party
+// Google (AS15169) and Apple (AS714, AS6185) networks whose /updates requests
+// the worker checks for store reviewers. Keep in step with providerAsns.ts.
+const PROVIDER_ASNS = new Set([15169, 714, 6185])
 const EDGE_FILL_HEADER = 'X-Capgo-Edge-Fill'
 const EDGE_IP_LIMIT_HEADER = 'X-Capgo-Edge-Ip-Limit'
 const EDGE_STAT_HEADER = 'X-Capgo-Edge-Stat'
@@ -100,12 +100,6 @@ const CACHE_HOSTS = { 'api.capgo.app': 'plugin.capgo.app', 'plugin.usecapgo.com'
 // regional worker host (plugin.eu.capgo.app) skips requests carrying it, so a
 // forward to that host never runs this snippet again.
 const SNIPPET_FORWARD_HEADER = 'x-capgo-snippet-forward'
-// The worker's 429 for a provider infrastructure IP (Google test labs, Apple
-// review) of an app that blocks them: it depends on the IP alone, so it is
-// repeated per app and IP. A changed app setting takes up to this long.
-const PROVIDER_BLOCK_ERROR = 'provider_infrastructure_request_blocked'
-const PROVIDER_BLOCK_TTL_SECONDS = 600
-const PROVIDER_BLOCK_ENDPOINTS = new Set(['stats', 'channel_self'])
 // The worker's batch /stats answer for an on-prem app (HTTP 200, every event
 // on_premise_app) carries this Cache-Control: it is learned like the single
 // event 429.
@@ -225,23 +219,6 @@ function cacheHost(hostname) {
 
 function getIpLimitCacheKey(hostname, ip) {
   return `https://${cacheHost(hostname)}/__internal__/edge-ip-limit-v1/${encodeURIComponent(ip)}`
-}
-
-function providerBlockCacheKey(hostname, appId, ip) {
-  return `https://${cacheHost(hostname)}/__internal__/edge-provider-block-v1/${encodeURIComponent(appId)}/${encodeURIComponent(ip)}`
-}
-
-function isProviderBlockResponse(status, responseBody) {
-  return status === 429 && responseBody?.error === PROVIDER_BLOCK_ERROR
-}
-
-async function storeProviderBlock(budget, key, responseBody) {
-  const response = new Response(JSON.stringify(responseBody), {
-    status: 429,
-    headers: { 'Content-Type': 'application/json', 'Cache-Control': `public, max-age=${PROVIDER_BLOCK_TTL_SECONDS}` },
-  })
-  if (await cachePut(budget, key, response))
-    console.log('Provider infrastructure block SET')
 }
 
 /** Every event of a batch /stats answered on_premise_app (HTTP 200, one result each). */
@@ -1038,8 +1015,9 @@ async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBod
     return null
   const events = Array.isArray(body) ? body : [body]
   const fill = edgeFillFor(doc, appId, events[0]?.device_id)
-  // /stats answers need no fill (STATS_ANSWER_ALL), but still honour its provider networks.
-  if (isProviderNetwork(request, fill ?? doc.fill ?? doc.kvFill))
+  // /stats never blocks provider networks (only /updates blocks store
+  // reviewers from getting OTA updates), so /stats answers on every network.
+  if (endpoint === 'updates' && isProviderNetwork(request, fill ?? doc.fill ?? doc.kvFill))
     return null
 
   if (endpoint === 'updates') {
@@ -1323,21 +1301,6 @@ export default {
       }
     }
 
-    // A provider network IP the worker blocked for this app: its stored 429.
-    // Only requests from those networks spend the lookup, and only with room
-    // left for a worker fetch. Browser callers need the worker's CORS answer.
-    const clientIp = request.headers.get('cf-connecting-ip')
-    const providerBlockKey = typeof appId === 'string' && appId && clientIp && !request.headers.has('Origin') && PROVIDER_BLOCK_ENDPOINTS.has(endpoint) && PROVIDER_ASNS.has(request.cf?.asn)
-      ? providerBlockCacheKey(url.hostname, appId, clientIp)
-      : null
-    if (providerBlockKey && canSpend(budget, 1, 2)) {
-      const blocked = await cacheMatch(budget, providerBlockKey)
-      if (blocked) {
-        console.log(`Provider infrastructure block HIT for ${appId}/${endpoint}`)
-        return blocked
-      }
-    }
-
     // Regional worker URLs - each worker is co-located with its database replica
     const WORKER_URL = {
       ASIA: 'https://plugin.as.capgo.app', // AS_INDIA DB (Mumbai)
@@ -1496,12 +1459,6 @@ export default {
               const retryAfterSeconds = getCacheTtlSeconds(response.headers, null)
               const moreInfo = retryAfterSeconds ? { rateLimitResetAt: Date.now() + retryAfterSeconds * 1000, retryAfterSeconds } : {}
               await setOnPremCache(budget, edgeKey, appId, endpoint, method, { error: ON_PREMISE_ERROR, message: ON_PREMISE_MESSAGE, moreInfo }, 429, response.headers)
-              return new Response(JSON.stringify(responseBody), { status: response.status, statusText: response.statusText, headers: response.headers })
-            }
-
-            if (providerBlockKey && isProviderBlockResponse(response.status, responseBody)) {
-              if (!fallbackFailure && canCacheWorkerAnswer && canSpend(budget))
-                await storeProviderBlock(budget, providerBlockKey, responseBody)
               return new Response(JSON.stringify(responseBody), { status: response.status, statusText: response.statusText, headers: response.headers })
             }
 
