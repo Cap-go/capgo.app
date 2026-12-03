@@ -19,7 +19,7 @@ ones, serve the Live Updates API. The normal snippet release installs a stable
 foreign-host predicate for exact plugin endpoint paths. Once installed, newly
 provisioned hostnames automatically select the current `plugin_load_balancer`
 snippet without a database inventory refresh or per-domain snippet-rule writes.
-The release sets Capgo-owned routing from the repository and keeps customer hostname branches already on the live rule. See
+The release sets the whole rule from the repository and removes any per-customer hostname branch. See
 [snippet deployment](snippets-deployment.md#custom-domain-routing) for paths,
 release constraints and O2O validation limits. Provisioning still creates the
 hostname and Worker route synchronously; DNS and certificate activation remain
@@ -29,7 +29,7 @@ required.
 
 The service-managed `org_custom_domains` table has a primary key on `org_id` and unique indexes on hostname, provider hostname ID, and Worker route ID. Direct anonymous/authenticated access is denied for every operation. API requests require `org.update_settings`; only creation additionally requires an active Enterprise plan with a live Stripe subscription in `active` status and no overdue balance (`past_due_at`). Trialing, past-due, canceled, and missing subscriptions cannot create domains; legacy paid accounts do not depend on `paid_at` being populated. Read and removal do not require Enterprise, so downgraded organizations can migrate and remove their domain. Creation and deletion serialize using an indexed organization row lock. No plugin hot-path database lookups or new cron jobs are introduced.
 
-An organization with a saved domain gets HTTP 409 when adding another; a hostname reserved by another organization also returns 409. Existing manually configured Cloudflare hostnames remain untouched and are not automatically imported. If Cloudflare rejects creation of an existing hostname, the API returns a provider error and rolls back its local reservation; support must verify ownership before migrating that hostname.
+An organization with a saved domain gets HTTP 409 when adding another; a hostname reserved by another organization also returns 409. Every customer hostname must have a row here and be managed from the console; never add one to a `wrangler.jsonc` route. A hostname configured outside the console (for example before this API existed) is imported by inserting its row with the Cloudflare custom hostname ID and its plugin Worker route ID, after support verifies ownership. If Cloudflare rejects creation of an existing hostname, the API returns a provider error and rolls back its local reservation; support must verify ownership before migrating that hostname.
 
 Remove the custom domain before deleting its organization. Remove operations delete the Worker route and provider hostname before deleting the local row; a failed provider deletion keeps the row so it can be retried. Creation rolls back and attempts provider cleanup if persistence fails. If a provider create request times out after Cloudflare accepts it, support must reconcile the hostname and its Worker route in Cloudflare before retrying; do not adopt an existing provider hostname without verifying ownership.
 

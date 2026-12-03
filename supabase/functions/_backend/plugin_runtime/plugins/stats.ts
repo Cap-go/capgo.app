@@ -20,7 +20,7 @@ import { getAppOwnerWithEdgeCache, lookupAppVersionWithEdgeCache } from '../util
 import { abandonPluginStateRequest, createPluginStateDatabase, isPluginStateMiss, PluginStateMiss, markPluginStateResponse, startPluginStateRequest } from '../utils/pluginState.ts'
 import { MAX_PLUGIN_STATE_DOCUMENTS } from '../utils/pluginStateReadBudget.ts'
 import { getClientIP } from '../utils/rate_limit.ts'
-import { onPremiseAppResponse } from '../utils/rateLimitInfo.ts'
+import { getOnPremiseRetryAfterSeconds, onPremiseAppResponse } from '../utils/rateLimitInfo.ts'
 import { getSnippetEdgeAnswerBps, getSnippetEdgeReplay, setSnippetStatsFill } from '../utils/snippetEdgeAnswer.ts'
 import { isUpdatesEdgeCacheEnabled, planValidUntilMs, shouldUseUpdatesEdgeCache } from '../utils/updatesEdgeCache.ts'
 import { backgroundTask, INVALID_STRING_APP_ID, isInternalVersionName, isLimited, MISSING_STRING_APP_ID, reverseDomainRegex } from '../utils/utils.ts'
@@ -682,6 +682,12 @@ async function processStatsEvents(
     && results.every(result => result.status === 'ok')) {
     await setSnippetStatsFill(c, firstAppId, { ...snippetFill, replicaSource: getReadReplicaBinding(c) })
   }
+  // An on-prem app's batch keeps HTTP 200 per event, with the single event's
+  // cache lifetime: the snippet stores it like that 429 and stops sending the
+  // app's /stats here, as it does for single events (for /stats actions,
+  // onPremStats only ensures the app's store row exists).
+  if (results.length > 0 && results.every(result => result.error === 'on_premise_app'))
+    c.header('Cache-Control', `public, max-age=${getOnPremiseRetryAfterSeconds(c)}`)
   return c.json({ status: 'ok', results })
 }
 

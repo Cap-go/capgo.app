@@ -19,7 +19,7 @@ import { observeEventsForPlan } from '~/services/observePlanAllowance'
 import { billableStorageBytes, includedStorageGbHours } from '~/services/storageUsage'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
-import { isCreditsOnlyOrg } from '~/utils/organizationBilling'
+import { isCreditsOnlyOrg, NEAR_PLAN_LIMIT_PERCENT } from '~/utils/organizationBilling'
 
 type PlanUsageDetailed = Database['public']['Functions']['get_plan_usage_percent_detailed']['Returns'][number]
 // tabs handled by settings layout
@@ -84,7 +84,11 @@ async function estimateOverageCost(orgId: string, org: UsageOrganization, plan: 
 async function getUsage(orgId: string, org: UsageOrganization) {
   const usage = main.dashboard
 
-  const planCurrent = await getCurrentPlanNameOrg(orgId)
+  // Without the plan name the usage numbers below can still be shown.
+  const planCurrent = await getCurrentPlanNameOrg(orgId).catch((error) => {
+    console.error('Failed to load current plan name', error)
+    return ''
+  })
   const basePlan = plans.value.find((p: Plan) => p.name === planCurrent)
   // Enterprise extra MAU is part of the plan quota and billed with the plan.
   const extraMau = basePlan?.name === 'Enterprise' ? await getOrgExtraMau(orgId).catch(() => 0) : 0
@@ -235,7 +239,21 @@ const observeEventsIncluded = computed(() => observeEventsForPlan(planUsage.valu
 
 // Similar to Plans.vue - current plan and best plan computed properties
 const currentPlan = computed(() => main.plans.find(plan => plan.name === planUsage.value?.currentPlan?.name))
-const currentPlanSuggest = computed(() => main.plans.find(plan => plan.name === main.bestPlan))
+const isNearPlanLimit = computed(() => {
+  const usage = planUsage.value?.detailPlanUsage
+  return !!usage && Math.max(usage.mau_percent ?? 0, usage.storage_percent ?? 0, usage.build_time_percent ?? 0) >= NEAR_PLAN_LIMIT_PERCENT
+})
+const currentPlanSuggest = computed(() => {
+  const bestPlan = main.plans.find(plan => plan.name === main.bestPlan)
+  const current = currentPlan.value
+  // The plan that fits today's usage can be the current one: near its limit,
+  // recommend the next plan up so the org can upgrade before being blocked.
+  if (!isNearPlanLimit.value || !current || (bestPlan && bestPlan.price_m > current.price_m))
+    return bestPlan
+  return main.plans
+    .filter(plan => plan.price_m > current.price_m)
+    .sort((a, b) => a.price_m - b.price_m)[0] ?? bestPlan
+})
 const isCreditsOnly = computed(() => isCreditsOnlyOrg(currentOrganization.value))
 const currentPlanLabel = computed(() => {
   if (isCreditsOnly.value)
@@ -261,6 +279,25 @@ function formatMonthlyPrice(value?: number | null) {
     return t('unknown')
 
   return `${formatCurrency(value)}/${t('mo')}`
+}
+
+// Amber from the near-limit threshold, as in the navbar warning; red once over the plan.
+function usageTextClass(value?: number | null) {
+  const usage = value ?? 0
+  if (usage >= 100)
+    return 'text-red-600'
+  if (usage >= NEAR_PLAN_LIMIT_PERCENT)
+    return 'text-amber-600 dark:text-amber-400'
+  return 'text-gray-900 dark:text-white'
+}
+
+function usageBarClass(value: number | null | undefined, normalClass: string) {
+  const usage = value ?? 0
+  if (usage >= 100)
+    return 'bg-red-500'
+  if (usage >= NEAR_PLAN_LIMIT_PERCENT)
+    return 'bg-amber-500'
+  return normalClass
 }
 
 function formatPercentValue(value?: number | null) {
@@ -373,16 +410,26 @@ async function loadData() {
 
   isLoading.value = true
 
-  if (initialLoad.value) {
-    const pls = await getPlans()
-    plans.value.length = 0
-    plans.value.push(...pls)
-  }
+  // A failed request must end the loader: otherwise the page spins forever and
+  // the isLoading guard above blocks every retry.
+  try {
+    if (initialLoad.value) {
+      const pls = await getPlans()
+      plans.value.length = 0
+      plans.value.push(...pls)
+    }
 
-  const usageDetails = await getUsage(gid, org)
-  planUsageMap.value?.set(gid, usageDetails as any)
-  isLoading.value = false
-  initialLoad.value = false
+    const usageDetails = await getUsage(gid, org)
+    planUsageMap.value?.set(gid, usageDetails as any)
+    initialLoad.value = false
+  }
+  catch (error) {
+    console.error('Failed to load organization usage', error)
+    toast.error(t('error-loading-data'))
+  }
+  finally {
+    isLoading.value = false
+  }
 }
 
 function lastRunDate() {
@@ -525,12 +572,12 @@ function nextRunDate() {
             <div class="text-sm font-medium text-gray-500 dark:text-gray-400">
               {{ t('monthly-active-users') }}
             </div>
-            <div class="text-lg font-bold" :class="(planUsage?.detailPlanUsage?.mau_percent || 0) >= 100 ? 'text-red-600' : 'text-gray-900 dark:text-white'">
+            <div class="text-lg font-bold" :class="usageTextClass(planUsage?.detailPlanUsage?.mau_percent)">
               {{ formatPercentValue(planUsage?.detailPlanUsage?.mau_percent) }}%
             </div>
           </div>
           <div class="w-full h-2 mb-4 overflow-hidden bg-gray-100 rounded-full dark:bg-gray-700">
-            <div class="h-full transition-all duration-500 rounded-full" :class="(planUsage?.detailPlanUsage?.mau_percent || 0) >= 100 ? 'bg-red-500' : 'bg-blue-500'" :style="{ width: `${Math.min(planUsage?.detailPlanUsage?.mau_percent || 0, 100)}%` }" />
+            <div class="h-full transition-all duration-500 rounded-full" :class="usageBarClass(planUsage?.detailPlanUsage?.mau_percent, 'bg-blue-500')" :style="{ width: `${Math.min(planUsage?.detailPlanUsage?.mau_percent || 0, 100)}%` }" />
           </div>
           <div class="space-y-1 text-sm">
             <div class="flex justify-between text-gray-600 dark:text-gray-400">
@@ -550,12 +597,12 @@ function nextRunDate() {
             <div class="text-sm font-medium text-gray-500 dark:text-gray-400">
               {{ t('Storage') }}
             </div>
-            <div class="text-lg font-bold" :class="(planUsage?.detailPlanUsage?.storage_percent || 0) >= 100 ? 'text-red-600' : 'text-gray-900 dark:text-white'">
+            <div class="text-lg font-bold" :class="usageTextClass(planUsage?.detailPlanUsage?.storage_percent)">
               {{ formatPercentValue(planUsage?.detailPlanUsage?.storage_percent) }}%
             </div>
           </div>
           <div class="w-full h-2 mb-4 overflow-hidden bg-gray-100 rounded-full dark:bg-gray-700">
-            <div class="h-full transition-all duration-500 rounded-full" :class="(planUsage?.detailPlanUsage?.storage_percent || 0) >= 100 ? 'bg-red-500' : 'bg-purple-500'" :style="{ width: `${Math.min(planUsage?.detailPlanUsage?.storage_percent || 0, 100)}%` }" />
+            <div class="h-full transition-all duration-500 rounded-full" :class="usageBarClass(planUsage?.detailPlanUsage?.storage_percent, 'bg-purple-500')" :style="{ width: `${Math.min(planUsage?.detailPlanUsage?.storage_percent || 0, 100)}%` }" />
           </div>
           <div class="space-y-1 text-sm">
             <div class="flex justify-between text-gray-600 dark:text-gray-400">
@@ -598,12 +645,12 @@ function nextRunDate() {
             <div class="text-sm font-medium text-gray-500 dark:text-gray-400">
               {{ t('build-time') }}
             </div>
-            <div class="text-lg font-bold" :class="(planUsage?.detailPlanUsage?.build_time_percent || 0) >= 100 ? 'text-red-600' : 'text-gray-900 dark:text-white'">
+            <div class="text-lg font-bold" :class="usageTextClass(planUsage?.detailPlanUsage?.build_time_percent)">
               {{ formatPercentValue(planUsage?.detailPlanUsage?.build_time_percent) }}%
             </div>
           </div>
           <div class="w-full h-2 mb-4 overflow-hidden bg-gray-100 rounded-full dark:bg-gray-700">
-            <div class="h-full transition-all duration-500 rounded-full" :class="(planUsage?.detailPlanUsage?.build_time_percent || 0) >= 100 ? 'bg-red-500' : 'bg-orange-500'" :style="{ width: `${Math.min(planUsage?.detailPlanUsage?.build_time_percent || 0, 100)}%` }" />
+            <div class="h-full transition-all duration-500 rounded-full" :class="usageBarClass(planUsage?.detailPlanUsage?.build_time_percent, 'bg-orange-500')" :style="{ width: `${Math.min(planUsage?.detailPlanUsage?.build_time_percent || 0, 100)}%` }" />
           </div>
           <div class="space-y-1 text-sm">
             <div class="flex justify-between text-gray-600 dark:text-gray-400">

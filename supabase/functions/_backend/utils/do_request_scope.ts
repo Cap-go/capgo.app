@@ -13,6 +13,10 @@ type Cleanup = () => unknown
  * billed. This scope stands in for that end: `backgroundTask()` hands work to
  * `waitUntil` as usual, `pg.ts` registers each Hyperdrive client with `onEnd`,
  * and `settle()` waits for the work, then closes what was opened.
+ *
+ * WARNING: `settle()` does not clear timers (`setTimeout`, `AbortSignal.timeout`).
+ * Only a reset (`ctx.abort()`) does, which is why QueueMessage is reset after
+ * every run. Read docs/durable-objects.md before changing this or its callers.
  */
 export class DoRequestScope implements ExecutionContext {
   readonly props: Record<string, unknown> = {}

@@ -3,6 +3,7 @@ import { Capacitor } from '@capacitor/core'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useBillingPaidAt } from '~/composables/useBillingPaidAt'
+import { useOrgPlanUsage } from '~/composables/useOrgPlanUsage'
 
 import { stripeEnabled } from '~/services/console'
 import { useOrganizationStore } from '~/stores/organization'
@@ -23,10 +24,25 @@ const lacksSecurityAccess = computed(() => {
   const lacksPassword = org?.password_policy_config?.enabled === true && org?.password_has_access === false
   return lacks2FA || lacksPassword
 })
-const status = computed(() => resolveOrgBillingStatus(organizationStore.currentOrganization, {
+const statusOptions = computed(() => ({
   stripeEnabled: !!stripeEnabled.value,
   lacksSecurityAccess: lacksSecurityAccess.value,
   organizationFailed: !!organizationStore.currentOrganizationFailed,
+}))
+// Usage can only turn a running trial or an active plan into the near-limit
+// warning, so other states skip the lookup.
+const usageOrgId = computed(() => {
+  const org = organizationStore.currentOrganization
+  const kind = resolveOrgBillingStatus(org, statusOptions.value).kind
+  if ((kind !== 'trial' && kind !== 'plan_active') || Number(org?.credit_available ?? 0) > 0)
+    return undefined
+  return org?.gid
+})
+const statsUpdatedAt = computed(() => organizationStore.currentOrganization?.stats_updated_at)
+const { usage } = useOrgPlanUsage(usageOrgId, statsUpdatedAt)
+const status = computed(() => resolveOrgBillingStatus(organizationStore.currentOrganization, {
+  ...statusOptions.value,
+  usage: usage.value,
 }))
 // Only look up trial history once the trial is over: direct-offer orgs never
 // had a trial, so they see "Choose a plan" instead of "Trial over".
@@ -54,19 +70,34 @@ const showCta = computed(() => status.value.cta !== 'none')
 const statusLabel = computed(() => {
   if (showNoTrialStatus.value)
     return t('choose-a-plan')
-  const key = orgBillingStatusLabelKey(status.value.kind)
+  const key = orgBillingStatusLabelKey(status.value.kind, status.value.inTrial)
   return key ? t(key) : ''
 })
 
 const statusDetail = computed(() => {
   if (showNoTrialStatus.value)
     return t('no-trial-money-back-guarantee-description')
+  if (status.value.kind === 'near_limit') {
+    const metric = t(`plan-usage-metric-${status.value.usageMetric}`)
+    const percent = status.value.usagePercent ?? 0
+    if (!status.value.inTrial)
+      return t('plan-near-limit-detail', { percent, metric })
+    if (status.value.trialDaysLeft === 1)
+      return t('trial-near-limit-detail-one-day', { percent, metric })
+    return t('trial-near-limit-detail', { percent, metric, count: status.value.trialDaysLeft })
+  }
+  if (status.value.kind === 'limit_reached' && status.value.inTrial)
+    return t('trial-limit-reached-detail')
   if (status.value.kind !== 'trial')
     return null
   if (status.value.trialDaysLeft === 1)
     return t('one-day-left')
   return t('trial-days-left', { count: status.value.trialDaysLeft })
 })
+
+// Narrow screens fit only the badge and the button for the usage warning;
+// the full sentence stays in the title and aria label.
+const statusDetailCompact = computed(() => status.value.kind === 'near_limit' ? null : statusDetail.value)
 
 const statusAriaLabel = computed(() => {
   if (statusDetail.value)
@@ -78,6 +109,8 @@ const statusAriaLabel = computed(() => {
 // trial was highest while the navbar showed a yellow status and Upgrade button.
 const badgeClass = computed(() => {
   switch (status.value.tone) {
+    case 'critical':
+      return 'd-badge-error text-white'
     case 'trial':
     case 'warning':
       return 'd-badge-warning text-black'
@@ -88,7 +121,13 @@ const badgeClass = computed(() => {
   }
 })
 
+const detailColor = computed(() => status.value.tone === 'critical'
+  ? 'text-red-700 dark:text-red-300'
+  : 'text-amber-700 dark:text-amber-300')
+
 const bannerColor = computed(() => {
+  if (status.value.tone === 'critical')
+    return 'd-btn-error text-white'
   if (status.value.tone === 'warning' || status.value.kind === 'trial')
     return 'd-btn-warning text-black'
   if (status.value.cta === 'none')
@@ -123,11 +162,13 @@ const bannerColor = computed(() => {
       </span>
       <span
         v-if="statusDetail"
-        class="text-xs font-semibold truncate min-w-0 sm:text-sm text-amber-700 dark:text-amber-300"
+        :class="[statusDetailCompact ? '' : 'hidden sm:inline', detailColor]"
+        class="text-xs font-semibold truncate min-w-0 sm:text-sm"
         data-test="org-billing-detail"
         :title="statusDetail"
       >
-        {{ statusDetail }}
+        <span v-if="statusDetailCompact" class="sm:hidden">{{ statusDetailCompact }}</span>
+        <span class="hidden sm:inline">{{ statusDetail }}</span>
       </span>
     </component>
     <a
@@ -166,11 +207,13 @@ const bannerColor = computed(() => {
       </span>
       <span
         v-if="statusDetail"
-        class="text-xs font-medium truncate min-w-0 sm:text-base text-amber-700 dark:text-amber-300"
+        :class="[statusDetailCompact ? '' : 'hidden sm:inline', detailColor]"
+        class="text-xs font-medium truncate min-w-0 sm:text-base"
         data-test="org-billing-detail"
         :title="statusDetail"
       >
-        {{ statusDetail }}
+        <span v-if="statusDetailCompact" class="sm:hidden">{{ statusDetailCompact }}</span>
+        <span class="hidden sm:inline">{{ statusDetail }}</span>
       </span>
     </component>
     <a

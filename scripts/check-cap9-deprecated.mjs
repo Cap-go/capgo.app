@@ -276,6 +276,15 @@ function run() {
     files.push(...walkFiles(root, allExts))
   }
 
+  // A pass over zero files proves nothing: fail when the plugin declares native
+  // platforms but no native source was found to scan.
+  if (files.length === 0) {
+    const relDir = path.relative(REPO_ROOT, pluginRoot) || '.'
+    console.error(`[cap9-deprecated] ERROR: no native sources found to scan in ${relDir}`)
+    process.exitCode = 2
+    return
+  }
+
   const violations = []
   for (const file of files) {
     for (const rule of RULES) {

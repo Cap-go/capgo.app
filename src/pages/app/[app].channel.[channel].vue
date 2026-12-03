@@ -370,6 +370,25 @@ async function saveChannelChange<K extends EditableChannelKey>(key: K, val: Chan
   return await saveChannelChanges({ [key]: val } as ChannelUpdate)
 }
 
+type ChannelToggleKey = 'allow_dev' | 'allow_device' | 'allow_device_self_set' | 'allow_emulator' | 'allow_prod'
+  | 'android' | 'auto_pause_enabled' | 'disable_auto_update_under_native' | 'electron' | 'ios'
+
+// Toggles flip on click, so show the new value right away and put the saved one
+// back if the write fails. Without this a failed save leaves the switch showing a
+// value the server never stored.
+async function saveChannelToggle(key: ChannelToggleKey, val: boolean) {
+  const current = channel.value
+  if (!current)
+    return false
+  const channelId = current.id
+  const previous = current[key]
+  current[key] = val as never
+  const saved = await saveChannelChange(key, val as never)
+  if (!saved && channel.value?.id === channelId && channel.value[key] === val)
+    channel.value[key] = previous as never
+  return saved
+}
+
 async function notificationAuthHeaders() {
   const { data } = await capgo.auth.getSession()
   const token = data.session?.access_token
@@ -1834,7 +1853,7 @@ async function copyCurlCommand() {
                           type="checkbox"
                           :checked="channel.auto_pause_enabled"
                           :disabled="rolloutControlsDisabled"
-                          @change="saveChannelChange('auto_pause_enabled', !channel.auto_pause_enabled as any)"
+                          @change="saveChannelToggle('auto_pause_enabled', !channel.auto_pause_enabled)"
                         >
                         <span>{{ channel.auto_pause_enabled ? t('enabled') : t('disabled') }}</span>
                       </label>
@@ -2069,7 +2088,7 @@ async function copyCurlCommand() {
             >
               <Toggle
                 :value="channel?.[platform]"
-                @change="saveChannelChange(platform, !channel?.[platform])"
+                @change="saveChannelToggle(platform, !channel?.[platform])"
               />
             </InfoRow>
             <InfoRow :label="t('bundle-incompatible-alert')">
@@ -2094,7 +2113,7 @@ async function copyCurlCommand() {
             <InfoRow :label="t('disable-auto-downgra')">
               <Toggle
                 :value="channel?.disable_auto_update_under_native"
-                @change="saveChannelChange('disable_auto_update_under_native', !channel?.disable_auto_update_under_native)"
+                @change="saveChannelToggle('disable_auto_update_under_native', !channel?.disable_auto_update_under_native)"
               />
             </InfoRow>
             <InfoRow :label="t('disableAutoUpdateToMajor')">
@@ -2199,31 +2218,31 @@ async function copyCurlCommand() {
             <InfoRow :label="t('allow-dev-build')">
               <Toggle
                 :value="channel?.allow_dev"
-                @change="saveChannelChange('allow_dev', !channel?.allow_dev)"
+                @change="saveChannelToggle('allow_dev', !channel?.allow_dev)"
               />
             </InfoRow>
             <InfoRow :label="t('allow-prod-build')">
               <Toggle
                 :value="channel?.allow_prod"
-                @change="saveChannelChange('allow_prod', !channel?.allow_prod)"
+                @change="saveChannelToggle('allow_prod', !channel?.allow_prod)"
               />
             </InfoRow>
             <InfoRow :label="t('allow-emulator')">
               <Toggle
                 :value="channel?.allow_emulator"
-                @change="saveChannelChange('allow_emulator', !channel?.allow_emulator)"
+                @change="saveChannelToggle('allow_emulator', !channel?.allow_emulator)"
               />
             </InfoRow>
             <InfoRow :label="t('allow-physical-device')">
               <Toggle
                 :value="channel?.allow_device"
-                @change="saveChannelChange('allow_device', !channel?.allow_device)"
+                @change="saveChannelToggle('allow_device', !channel?.allow_device)"
               />
             </InfoRow>
             <InfoRow :label="t('allow-device-to-self')">
               <Toggle
                 :value="channel?.allow_device_self_set"
-                @change="saveChannelChange('allow_device_self_set', !channel?.allow_device_self_set)"
+                @change="saveChannelToggle('allow_device_self_set', !channel?.allow_device_self_set)"
               />
             </InfoRow>
           </dl>

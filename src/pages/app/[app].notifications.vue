@@ -356,7 +356,12 @@ async function loadNotifications(appId = id.value) {
   const [providerResponse, campaignResponse, statsResponse, settingsResponse] = await Promise.all([
     notificationFetch<{ data: NotificationProviderConfig[] }>(`/providers?app_id=${query}`),
     notificationFetch<{ data: NotificationCampaign[] }>(`/campaigns?app_id=${query}`),
-    notificationFetch<{ data: NotificationStat[] }>(`/stats?app_id=${query}&days=30`),
+    // Stats are a read-only summary: if only they fail, still show providers,
+    // campaigns and settings instead of blanking the whole page.
+    notificationFetch<{ data: NotificationStat[] }>(`/stats?app_id=${query}&days=30`).catch((error) => {
+      console.error('Failed to load notification stats', error)
+      return { data: [] as NotificationStat[] }
+    }),
     notificationFetch<NotificationSettings>(`/settings?app_id=${query}`),
   ])
   return {

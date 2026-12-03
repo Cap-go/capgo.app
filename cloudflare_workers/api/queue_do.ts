@@ -7,6 +7,12 @@ import { createAllCatch, createHono, simpleError } from '../../supabase/function
 import { cloudlogErr, serializeError } from '../../supabase/functions/_backend/utils/logging.ts'
 import { version } from '../../supabase/functions/_backend/utils/version.ts'
 
+// WARNING: runaway billing. Read docs/durable-objects.md before changing this
+// file or any /triggers/* handler a queue runs (they run inside QueueMessage).
+// One QueueMessage exists per message, thousands per hour. Anything left pending
+// in one keeps it billed: one leftover 60 s timer = 60 s billed per message.
+// Never remove the reset or the settle() calls below.
+//
 // Queue processing on Cloudflare Durable Objects, replacing the `/sync` call
 // and its fetch() per message (which only gets six connections at a time).
 //
@@ -106,6 +112,7 @@ export function createQueueMessage(app: FetchApp) {
         return await bufferResponse(response)
       }
       finally {
+        // Do not remove: waits for background work and closes DB connections.
         await this.settle(scope, run.functionName)
       }
     }
@@ -157,6 +164,8 @@ export function messageDurableObjectDispatcher(namespace: DurableObjectNamespace
       }, error)
     }
     finally {
+      // Do not remove: the reset is the only thing that clears timers trigger code
+      // left behind (docs/durable-objects.md).
       // After a timeout too: the reset stops the run, and the message is read again later.
       // A fresh stub: one whose call threw cannot be used again.
       await resetMessage(namespace.get(id), key)
@@ -193,6 +202,8 @@ export class QueueConsumer {
       return await bufferResponse(response)
     }
     finally {
+      // Do not remove. This object is never reset, so do not add timers or
+      // sockets to its path either (docs/durable-objects.md).
       // Closes the pgmq connection and any opened by on_manifest_create, which runs here.
       await scope.settle()
     }

@@ -18,12 +18,16 @@ export function getChannelsToAssignByChecksum(
   channels: readonly string[],
   currentChecksum: string,
   remoteChecksums: ReadonlyMap<string, string | null | undefined>,
+  /** Maps a checksum to the value that identifies the bundle content (signed checksums differ per upload). */
+  contentKey: (checksum: string) => string = checksum => checksum,
 ): { channelsAlreadyCurrent: string[], channelsToAssign: string[] } {
   const channelsAlreadyCurrent: string[] = []
   const channelsToAssign: string[] = []
+  const currentContent = contentKey(currentChecksum)
 
   for (const channel of channels) {
-    if (remoteChecksums.get(channel) === currentChecksum) {
+    const remoteChecksum = remoteChecksums.get(channel)
+    if (remoteChecksum && contentKey(remoteChecksum) === currentContent) {
       channelsAlreadyCurrent.push(channel)
       continue
     }

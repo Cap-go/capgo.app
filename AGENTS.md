@@ -74,6 +74,23 @@ Org-perm / invite **oracle** RPCs (`invite_user_to_org_rbac`, `get_org_perm_for_
 `tests/security-oracle-rpc-hardening.test.ts`. That is separate from the published
 CLI identity path (`get_user_id(text)` with a valid API key must keep working).
 
+## MUST NOT: leave a Durable Object running (runaway billing)
+
+**A Durable Object is billed for as long as anything in it is still pending:** a
+timer, an `AbortSignal.timeout`, a `waitUntil` / `backgroundTask()` promise, an
+open socket (a Hyperdrive client: up to 15 min), an alarm that re-arms itself.
+Nothing fails and no test catches it; it shows up on the bill. One leftover 60 s
+timer made each object about 750 times more expensive (60 s vs 0.08 s). The queue
+DOs create one object per message, thousands per hour.
+
+Before you change any DO class, or any `/triggers/*` handler a queue runs (they
+run inside `QueueMessage`), read **[docs/durable-objects.md](docs/durable-objects.md)**.
+You MUST NOT remove the `ctx.abort()` reset or `scope.settle()` in
+`cloudflare_workers/api/queue_do.ts`, add an alarm without a stop condition, or
+leave a timer, socket or unawaited promise in a DO that is not reset (the single
+always-on `QueueDispatcher` loop is the only exception). Emergency
+stop for a queue: delete its row in `public.queue_do_targets`.
+
 ## Essential Development Commands
 
 ### Building and Development
@@ -299,7 +316,9 @@ backfill code, design for this scale:
   dropped in `20261125134644_drop_pg_net`; do not add it back. Locally and in
   CI, `scripts/start-cloudflare-workers.sh` starts the dispatcher and points
   `db_url` at the host Supabase URL. The dispatcher only sends to origins in
-  `SUPABASE_URL` / `HTTP_DISPATCH_ALLOWED_ORIGINS`.
+  `SUPABASE_URL` / `HTTP_DISPATCH_ALLOWED_ORIGINS`. Queues listed in
+  `public.queue_do_targets` run on the Queue DOs instead of `/sync`; read
+  [docs/durable-objects.md](docs/durable-objects.md) before touching them.
 - Do not assume a `202` HTTP response means queue work finished. If the handler
   uses background work, prove the work can finish inside the runtime limits and
   that successful queue messages are deleted before visibility timeout expires.
@@ -413,8 +432,11 @@ Capgo relies on two layered caches for plugin endpoints (`/updates`, `/stats`, `
 
 - **Edge on-prem cache (Cloudflare Snippet)**: `cloudflare_workers/snippet/index.js` caches responses when it detects:
   - `429` + `{ error: 'on_premise_app' }` (from `/updates` or `/channel_self`), or
-  - `{ isOnprem: true }` (from `/stats`).
+  - `{ isOnprem: true }` (from `/stats`), or
+  - a batch `/stats` answer (HTTP 200) whose every result is `on_premise_app`, with the worker's `Cache-Control`: stored as the single event 429, and served to later batches in the batch shape (200, one result per event).
     The snippet stores cached responses using the worker's `Cache-Control` TTL and serves them before routing.
+- **Edge provider infrastructure block (Cloudflare Snippet)**: a `429` + `{ error: 'provider_infrastructure_request_blocked' }` on `/stats` or `/channel_self` from a provider network (`PROVIDER_ASNS`) is stored per app and client IP for 10 minutes. This provider-block cache skips requests with an `Origin` header (browser/WebView callers): they are never looked up or stored here, so their provider-blocked repeats reach the worker (other edge caches, such as on-prem answers, still apply to them). A store is also skipped when the snippet has no subrequest budget left, so that repeat reaches the worker too.
+- Entries of hosts that reach the same workers (`api.capgo.app`, `plugin.usecapgo.com`, `plugin.eu.capgo.app`) are keyed on `plugin.capgo.app`: Cache API entries keyed on `api.capgo.app` do not persist.
 - **Edge plan-upgrade cache (Cloudflare Snippet)**: same file caches responses when it detects:
   - `429` + `{ error: 'need_plan_upgrade' }`.
 - **App status cache (Worker runtime)**: `supabase/functions/_backend/utils/appStatus.ts` stores `onprem` / `cancelled` / `cloud` for 60s using the Cache API to short-circuit DB lookups.

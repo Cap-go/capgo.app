@@ -48,6 +48,61 @@ describe('provider IP lookup', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
+  // Measured 2026-12-03 on ip-api: VPN by Google exits (136.23.0.0/18, 162.120.128.0/17)
+  // are proxy, not hosting. Apple offices are hosting, App Review (139.178.129.0/24) is not.
+  const googleVpn = { status: 'success', isp: 'Google LLC', org: 'Google One Services', as: 'AS15169 Google LLC', asname: 'GOOGLE', proxy: true, hosting: false }
+  const appleOffice = { status: 'success', isp: 'Apple Inc.', org: 'Apple Inc', as: 'AS714 Apple Inc.', asname: 'APPLE-ENGINEERING', proxy: false, hosting: true }
+  const appleReview = { ...appleOffice, hosting: false }
+
+  it.each([
+    ['proxy without hosting', googleVpn],
+    ['Google One even when labelled hosting', { ...googleVpn, hosting: true }],
+  ])('lets VPN by Google through: %s', async (_name, body) => {
+    vi.stubGlobal('caches', undefined)
+    const fetchMock = vi.fn(async () => ipApiResponse(body))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(invalidIpInfo(`136.23.48.${Math.floor(Math.random() * 250) + 1}`, requestContext({ asn: 15169, asOrganization: 'Google LLC' }))).resolves.toEqual({ blocked: false, provider: null })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['Google Fiber, a home internet provider', { asn: 16591, asOrganization: 'Google Fiber Inc.' }],
+    ['iCloud Private Relay', { asn: 36183, asOrganization: 'Akamai Technologies, Inc.' }],
+  ])('never looks up %s', async (_name, cf) => {
+    vi.stubGlobal('caches', undefined)
+    const fetchMock = vi.fn(async () => ipApiResponse(googleDatacenter))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(invalidIpInfo(randomIp(), requestContext(cf))).resolves.toEqual({ blocked: false, provider: null })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['blocks an App Review network', '139.178.129.20', { blocked: true, provider: 'apple' }],
+    ['lets the next /24 of the same Apple block through', '139.178.128.20', { blocked: false, provider: null }],
+    ['lets an Apple office through', '17.11.151.20', { blocked: false, provider: null }],
+  ])('Apple network: %s without ip-api', async (_name, ip, expected) => {
+    vi.stubGlobal('caches', undefined)
+    const fetchMock = vi.fn(async () => ipApiResponse(appleOffice))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(invalidIpInfo(ip, requestContext({ asn: 714, asOrganization: 'Apple Inc.' }))).resolves.toEqual(expected)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['App Review, which ip-api labels not hosting', '139.178.131.40', appleReview, { blocked: true, provider: 'apple' }],
+    ['an Apple office, which ip-api labels hosting', '17.11.151.40', appleOffice, { blocked: false, provider: null }],
+  ])('classifies a replay (no Cloudflare ASN) from %s by network', async (_name, ip, body, expected) => {
+    vi.stubGlobal('caches', undefined)
+    const fetchMock = vi.fn(async () => ipApiResponse(body))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(invalidIpInfo(ip, requestContext())).resolves.toEqual(expected)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
   it('retries a failed lookup after minutes, not a day', async () => {
     vi.useFakeTimers()
     try {

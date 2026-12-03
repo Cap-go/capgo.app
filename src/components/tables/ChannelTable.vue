@@ -95,16 +95,16 @@ const currentVersionsNumber = computed(() => {
 })
 const { currentOrganization } = storeToRefs(organizationStore)
 
-async function addChannel(name: string) {
+async function addChannel(name: string): Promise<boolean> {
   if (!name || !main.user)
-    return
+    return false
   try {
     console.log('addChannel', name, versionId.value, main.user)
     const currentGid = organizationStore.currentOrganization?.gid
     if (!currentGid)
-      return
+      return false
     // { name: channelId, app_id: appId, version: data.id, created_by: userId }
-    const { data: dataChannel } = await capgo
+    const { data: dataChannel, error } = await capgo
       .from('channels')
       .insert([
         {
@@ -116,12 +116,19 @@ async function addChannel(name: string) {
         },
       ])
       .select()
-    if (!dataChannel)
-      return
+    if (error || !dataChannel?.length) {
+      console.error('addChannel failed', error)
+      toast.error(t('cannot-create-channel'))
+      return false
+    }
+    toast.success(t('channel-created'))
     refreshData(true)
+    return true
   }
   catch (error) {
     console.error(error)
+    toast.error(t('cannot-create-channel'))
+    return false
   }
 }
 
@@ -437,7 +444,7 @@ async function showAddModal() {
         role: 'cancel',
       },
       {
-        text: t('button-confirm'),
+        text: t('channel-create'),
         role: 'primary',
         handler: async () => {
           const name = newChannelName.value.trim()
@@ -447,7 +454,8 @@ async function showAddModal() {
             return false
           }
           void rememberSetupMethod('manual')
-          await addChannel(name)
+          // Keep the dialog open on failure so the name can be fixed and retried.
+          return await addChannel(name)
         },
       },
     ],

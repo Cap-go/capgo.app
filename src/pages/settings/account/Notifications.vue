@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { toast } from 'vue-sonner'
 import { useConsole } from '~/services/console'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
@@ -43,8 +44,15 @@ async function submitNotif() {
     .eq('id', main.user.id)
     .select()
     .single()
-  if (!error && data)
+  if (error || !data) {
+    // The toggle flipped before the save; flip it back so it shows the saved value.
+    enableNotifications.value = !enableNotifications.value
+    toast.error(t('account-notification-update-failed'))
+  }
+  else {
     main.user = data
+    toast.success(t('account-notification-updated'))
+  }
   isLoading.value = false
 }
 
@@ -63,8 +71,14 @@ async function submitDoi() {
     .eq('id', main.user.id)
     .select()
     .single()
-  if (!error && data)
+  if (error || !data) {
+    optForNewsletters.value = !optForNewsletters.value
+    toast.error(t('account-notification-update-failed'))
+  }
+  else {
     main.user = data
+    toast.success(t('account-notification-updated'))
+  }
   isLoading.value = false
 }
 
@@ -76,6 +90,9 @@ async function toggleEmailPref(key: EmailPreferenceKey) {
   const currentPrefs = emailPrefs.value
   const newValue = !resolveAccountEmailPref(currentPrefs, key)
   const updatedPrefs = { ...currentPrefs, [key]: newValue }
+  const previousUser = main.user
+  // Show the new value right away and restore the previous one if the save fails.
+  main.user = { ...main.user, email_preferences: updatedPrefs } as typeof main.user
 
   // email_preferences is a JSONB column added in migration 20251228064121
   const { data, error } = await capgo
@@ -83,11 +100,17 @@ async function toggleEmailPref(key: EmailPreferenceKey) {
     .update({
       email_preferences: updatedPrefs,
     } as any)
-    .eq('id', main.user.id)
+    .eq('id', previousUser.id)
     .select()
     .single()
-  if (!error && data)
+  if (error || !data) {
+    main.user = previousUser
+    toast.error(t('account-notification-update-failed'))
+  }
+  else {
     main.user = data
+    toast.success(t('account-notification-updated'))
+  }
   isLoading.value = false
 }
 </script>
@@ -109,12 +132,14 @@ async function toggleEmailPref(key: EmailPreferenceKey) {
           <dl class="divide-y divide-slate-200 dark:divide-slate-500 mb-8">
             <InfoRow :label="t('activation-notification')" :editable="false" :value="t('activation-notification-desc')">
               <Toggle
+                :disabled="isLoading"
                 :value="enableNotifications"
                 @change="submitNotif()"
               />
             </InfoRow>
             <InfoRow :label="t('activation-doi')" :editable="false" :value="t('activation-doi-desc')">
               <Toggle
+                :disabled="isLoading"
                 :value="optForNewsletters"
                 @change="submitDoi()"
               />
@@ -128,12 +153,14 @@ async function toggleEmailPref(key: EmailPreferenceKey) {
           <dl class="divide-y divide-slate-200 dark:divide-slate-500 mb-8">
             <InfoRow :label="t('notifications-usage-limit')" :editable="false" :value="t('notifications-usage-limit-desc')">
               <Toggle
+                :disabled="isLoading"
                 :value="getEmailPref('usage_limit')"
                 @change="toggleEmailPref('usage_limit')"
               />
             </InfoRow>
             <InfoRow :label="t('notifications-credit-usage')" :editable="false" :value="t('notifications-credit-usage-desc')">
               <Toggle
+                :disabled="isLoading"
                 :value="getEmailPref('credit_usage')"
                 @change="toggleEmailPref('credit_usage')"
               />
@@ -147,18 +174,21 @@ async function toggleEmailPref(key: EmailPreferenceKey) {
           <dl class="divide-y divide-slate-200 dark:divide-slate-500 mb-8">
             <InfoRow :label="t('notifications-bundle-created')" :editable="false" :value="t('notifications-bundle-created-desc')">
               <Toggle
+                :disabled="isLoading"
                 :value="getEmailPref('bundle_created')"
                 @change="toggleEmailPref('bundle_created')"
               />
             </InfoRow>
             <InfoRow :label="t('notifications-bundle-deployed')" :editable="false" :value="t('notifications-bundle-deployed-desc')">
               <Toggle
+                :disabled="isLoading"
                 :value="getEmailPref('bundle_deployed')"
                 @change="toggleEmailPref('bundle_deployed')"
               />
             </InfoRow>
             <InfoRow :label="t('notifications-deploy-stats')" :editable="false" :value="t('notifications-deploy-stats-desc')">
               <Toggle
+                :disabled="isLoading"
                 :value="getEmailPref('deploy_stats_24h')"
                 @change="toggleEmailPref('deploy_stats_24h')"
               />
@@ -172,18 +202,21 @@ async function toggleEmailPref(key: EmailPreferenceKey) {
           <dl class="divide-y divide-slate-200 dark:divide-slate-500 mb-8">
             <InfoRow :label="t('notifications-weekly-stats')" :editable="false" :value="t('notifications-weekly-stats-desc')">
               <Toggle
+                :disabled="isLoading"
                 :value="getEmailPref('weekly_stats')"
                 @change="toggleEmailPref('weekly_stats')"
               />
             </InfoRow>
             <InfoRow :label="t('notifications-monthly-stats')" :editable="false" :value="t('notifications-monthly-stats-desc')">
               <Toggle
+                :disabled="isLoading"
                 :value="getEmailPref('monthly_stats')"
                 @change="toggleEmailPref('monthly_stats')"
               />
             </InfoRow>
             <InfoRow :label="t('notifications-billing-period-stats')" :editable="false" :value="t('notifications-billing-period-stats-desc')">
               <Toggle
+                :disabled="isLoading"
                 :value="getEmailPref('billing_period_stats')"
                 @change="toggleEmailPref('billing_period_stats')"
               />
@@ -197,18 +230,21 @@ async function toggleEmailPref(key: EmailPreferenceKey) {
           <dl class="divide-y divide-slate-200 dark:divide-slate-500 mb-8">
             <InfoRow :label="t('notifications-device-error')" :editable="false" :value="t('notifications-device-error-desc')">
               <Toggle
+                :disabled="isLoading"
                 :value="getEmailPref('device_error')"
                 @change="toggleEmailPref('device_error')"
               />
             </InfoRow>
             <InfoRow :label="t('notifications-channel-self-rejected')" :editable="false" :value="t('notifications-channel-self-rejected-desc')">
               <Toggle
+                :disabled="isLoading"
                 :value="getEmailPref('channel_self_rejected')"
                 @change="toggleEmailPref('channel_self_rejected')"
               />
             </InfoRow>
             <InfoRow :label="t('notifications-bundle-incompatible')" :editable="false" :value="t('notifications-bundle-incompatible-desc')">
               <Toggle
+                :disabled="isLoading"
                 :value="getEmailPref('bundle_incompatible')"
                 @change="toggleEmailPref('bundle_incompatible')"
               />
@@ -222,6 +258,7 @@ async function toggleEmailPref(key: EmailPreferenceKey) {
           <dl class="divide-y divide-slate-200 dark:divide-slate-500 mb-8">
             <InfoRow :label="t('notifications-cli-realtime-feed')" :editable="false" :value="t('notifications-cli-realtime-feed-desc')">
               <Toggle
+                :disabled="isLoading"
                 :value="getEmailPref('cli_realtime_feed')"
                 @change="toggleEmailPref('cli_realtime_feed')"
               />
@@ -235,6 +272,7 @@ async function toggleEmailPref(key: EmailPreferenceKey) {
           <dl id="security-updates-email" class="divide-y divide-slate-200 dark:divide-slate-500 mb-8">
             <InfoRow :label="t('notifications-security-updates')" :editable="false" :value="t('notifications-security-updates-desc')" data-testid="security-updates-email-toggle">
               <Toggle
+                :disabled="isLoading"
                 :value="getEmailPref('security_updates')"
                 @change="toggleEmailPref('security_updates')"
               />
@@ -248,12 +286,14 @@ async function toggleEmailPref(key: EmailPreferenceKey) {
           <dl class="divide-y divide-slate-200 dark:divide-slate-500">
             <InfoRow :label="t('notifications-onboarding-emails')" :editable="false" :value="t('notifications-onboarding-emails-desc')">
               <Toggle
+                :disabled="isLoading"
                 :value="getEmailPref('onboarding')"
                 @change="toggleEmailPref('onboarding')"
               />
             </InfoRow>
             <InfoRow :label="t('notifications-builder-onboarding')" :editable="false" :value="t('notifications-builder-onboarding-desc')">
               <Toggle
+                :disabled="isLoading"
                 :value="getEmailPref('builder_onboarding')"
                 @change="toggleEmailPref('builder_onboarding')"
               />

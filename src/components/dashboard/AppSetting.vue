@@ -26,7 +26,7 @@ import { checkPermissions, checkPermissionsBatch } from '~/services/permissions'
 import { createSignedImageUrl, getImmediateImageUrl } from '~/services/storage'
 import { useDashboardAppsStore } from '~/stores/dashboardApps'
 import { useDialogV2Store } from '~/stores/dialogv2'
-import { getAppDeletionTrackingProperties } from '~/utils/appDeletionFeedback'
+import { getAppDeletionTrackingProperties, isAppDeletionConfirmationValid } from '~/utils/appDeletionFeedback'
 
 const props = defineProps<{ appId: string }>()
 const DOWNLOAD_PLATFORMS = ['ios', 'android', 'electron'] as const
@@ -251,7 +251,7 @@ async function settleSimulators() {
 }
 
 async function deleteApp() {
-  if (deletionConfirmation.value !== props.appId || isDeletingApp.value)
+  if (!isAppDeletionConfirmationValid(deletionConfirmation.value, props.appId) || isDeletingApp.value)
     return
 
   isDeletingApp.value = true
@@ -1421,7 +1421,7 @@ function confirmTransferAppOwnership(org: Organization) {
         text: t('transfer'),
         role: 'danger',
         handler: async () => {
-          if (transferAppIdInput.value !== props.appId) {
+          if (transferAppIdInput.value.trim() !== props.appId) {
             toast.error(t('incorrect-app-id'))
             return false
           }

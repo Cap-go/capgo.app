@@ -1,0 +1,20 @@
+# Build context for selfhost/capgo-workers/Dockerfile (the repository root): only what it copies.
+*
+!package.json
+!bun.lock
+!bunfig.toml
+!patches/
+!cli/package.json
+!cli/src/
+!packages/
+!cloudflare_workers/
+!supabase/functions/
+!messages/
+!scripts/generate-plugin-route-hosts.ts
+!scripts/selfhost/
+!selfhost/r2-shim/src/
+!selfhost/capgo-workers/render-config.ts
+!selfhost/capgo-workers/entrypoint.sh
+**/node_modules
+**/.env*
+**/*.test.ts

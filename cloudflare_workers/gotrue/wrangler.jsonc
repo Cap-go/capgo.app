@@ -21,6 +21,8 @@
   ],
   "durable_objects": { "bindings": [{ "name": "GOTRUE", "class_name": "GoTrue" }] },
   "migrations": [{ "tag": "gotrue-v1", "new_sqlite_classes": ["GoTrue"] }],
+  // Its id keys the JWKS cache (jwks_cache.ts): a deploy, which is how keys rotate, starts a fresh entry.
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
   // Mirrors the hosted Supabase Auth settings of the production project.
   "vars": {
     "GOTRUE_API_HOST": "0.0.0.0",
@@ -63,7 +65,7 @@
     "GOTRUE_PASSKEY_ENABLED": "true",
     "GOTRUE_WEBAUTHN_RP_ID": "capgo.app",
     "GOTRUE_WEBAUTHN_RP_DISPLAY_NAME": "Capgo",
-    "GOTRUE_WEBAUTHN_RP_ORIGINS": "https://console.capgo.app",
+    "GOTRUE_WEBAUTHN_RP_ORIGINS": "https://console.capgo.app,https://console.preprod.capgo.app",
     "GOTRUE_HOOK_SEND_EMAIL_ENABLED": "true",
     "GOTRUE_HOOK_SEND_EMAIL_URI": "pg-functions://postgres/public/hook_send_email",
     "GOTRUE_HOOK_BEFORE_USER_CREATED_ENABLED": "true",

@@ -128,11 +128,6 @@
         {
           "pattern": "api.usecapgo.com/files*",
           "zone_name": "usecapgo.com"
-        },
-        // Custom domain for PAYG
-        {
-          "pattern": "updater.spencer.co/files*",
-          "zone_name": "capgo.app"
         }
       ],
       "r2_buckets": [
@@ -285,6 +280,25 @@
           }
         ]
       }
+    },
+    // Self-hosted workerd only (selfhost/capgo-workers), never deployed to Cloudflare.
+    // ATTACHMENT_BUCKET's bucket is also the S3 bucket utils/s3.ts uses (S3_BUCKET): the
+    // R2 S3 shim maps R2 keys to the same S3 keys.
+    "selfhost": {
+      "name": "capgo_files-selfhost",
+      "vars": { "ENV_NAME": "capgo_files-prod" },
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "ATTACHMENT_UPLOAD_HANDLER",
+            "class_name": "AttachmentUploadHandler"
+          }
+        ]
+      },
+      "r2_buckets": [
+        { "binding": "ATTACHMENT_BUCKET", "bucket_name": "capgo" },
+        { "binding": "PLUGIN_STATE_POINTERS", "bucket_name": "capgo-plugin-state-pointers" }
+      ]
     },
     "local": {
       "vars": { "ENV_NAME": "capgo_files-local" },
