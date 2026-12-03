@@ -74,11 +74,9 @@ inside its `QueueConsumer`.
    when called.
 5. **`QueueConsumer` is not reset on purpose.** Runs for the same queue can
    overlap (the dispatcher can send several wakeups per tick), and a reset would
-   kill the other run. That is safe only because the consumer path has almost no
-   timers. The one known exception is `on_manifest_create`, which runs directly
-   in the consumer and uses `AbortSignal.timeout` for its S3 lookups. That can
-   keep one object per queue billed for up to about 15 s after a batch. This is
-   bounded and accepted. Do not add more timers to this path.
+   kill the other run. That is safe only because the consumer path, including
+   `on_manifest_create` which runs directly in it, leaves no timers behind. Do
+   not add any to this path.
 6. **Every reset shows up as one DO "error".** That is the expected
    `ctx.abort()`. "Errors = runs" on `QueueMessage` is normal. Real errors are
    errors beyond one per message, and the `queue_message_reset_failed` log.
