@@ -165,6 +165,19 @@ async function armSessionAlarm(env: TerminalEnv, props: { sessionKey: string, or
   }
 }
 
+async function releaseRefusedMcpSession(env: TerminalEnv, sessionKey: string) {
+  try {
+    await finishTerminalSession(env.HYPERDRIVE_CAPGO_DIRECT_EU, sessionKey, 'ws_token_failed')
+  }
+  catch (error) {
+    console.error(JSON.stringify({
+      event: 'terminal_mcp_refused_release_failed',
+      session_key: sessionKey,
+      message: error instanceof Error ? error.message : String(error),
+    }))
+  }
+}
+
 const ARM_ATTEMPTS = 2
 const ARM_RELEASE_ATTEMPTS = 3
 
@@ -450,6 +463,7 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
         return await handleTerminalMcpWhenSessionActive(request, env, { sessionKey, orgId, appId, startedAtMs }, ctx, {
           sessionOwnedThisRequest: false,
           precheckedPost,
+          activeConfirmed: true,
         })
       }
       const reserved = await ensureReserved(env.HYPERDRIVE_CAPGO_DIRECT_EU, {
@@ -463,7 +477,9 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
       if (reserved instanceof Response)
         return reserved
       sessionOwnedThisRequest = reserved.created
-      return await handleTerminalMcpWhenSessionActive(request, env, {
+      // The reservation is a write, so it already proves the session is active; a cached
+      // status read here could still miss a session reserved a moment ago.
+      const response = await handleTerminalMcpWhenSessionActive(request, env, {
         sessionKey,
         orgId,
         appId,
@@ -471,7 +487,15 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
       }, ctx, {
         sessionOwnedThisRequest,
         precheckedPost,
+        activeConfirmed: true,
       })
+      // A session this request created and the MCP layer then refused never reached the
+      // Durable Object's alarm, so release it unbilled instead of holding a slot.
+      if (sessionOwnedThisRequest && !response.ok) {
+        sessionOwnedThisRequest = false
+        await releaseRefusedMcpSession(env, sessionKey)
+      }
+      return response
     }
     catch (error) {
       if (sessionOwnedThisRequest) {

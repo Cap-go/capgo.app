@@ -195,4 +195,25 @@ describe('terminal mcp streamable http', () => {
     expect(ended.status).toBe(410)
     expect(isTerminalSessionActiveMock).toHaveBeenCalledTimes(2)
   })
+
+  it('skips the cached status read when the caller already confirmed the session is active', async () => {
+    isTerminalSessionActiveMock.mockResolvedValue(false)
+    const { handleTerminalMcpWhenSessionActive } = await import('../cloudflare_workers/terminal/lib/mcp_active.ts')
+    const agent = makeAgent()
+    const sessionKey = buildSessionKey('00000000-0000-4000-8000-000000000001', 'com.test.app', 'sess-confirmed')
+    const terminalNs = await mockStreamableNamespace(agent, sessionKey)
+    const response = await handleTerminalMcpWhenSessionActive(
+      new Request('https://api.capgo.app/terminal/mcp', {
+        method: 'POST',
+        headers: mcpHeaders(),
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'vitest', version: '1' } } }),
+      }),
+      { HYPERDRIVE_CAPGO_DIRECT_EU: { connectionString: 'x' }, TERMINAL_SESSION: terminalNs } as never,
+      { sessionKey, orgId: '00000000-0000-4000-8000-000000000001', appId: 'com.test.app' },
+      noopExecutionContext,
+      { activeConfirmed: true },
+    )
+    expect(response.status).toBe(200)
+    expect(isTerminalSessionActiveMock).not.toHaveBeenCalled()
+  })
 })

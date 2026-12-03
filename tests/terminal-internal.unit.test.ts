@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   validateKey: vi.fn(),
   setWsToken: vi.fn(),
   finish: vi.fn(),
+  mcpActive: vi.fn(),
 }))
 
 vi.mock('@cloudflare/sandbox', () => ({ Files: class {} }))
@@ -22,6 +23,7 @@ vi.mock('../cloudflare_workers/terminal/lib/apikey.ts', async (importOriginal) =
   return { ...actual, reserveTerminalSession: mocks.reserve, activeTerminalSessionStartedAtMs: mocks.startedAt, validateApiKeyForApp: mocks.validateKey, setTerminalWsToken: mocks.setWsToken, finishTerminalSession: mocks.finish }
 })
 vi.mock('../cloudflare_workers/terminal/lib/agent_routing.ts', () => ({ getAgentByName: mocks.getAgentByName }))
+vi.mock('../cloudflare_workers/terminal/lib/mcp_active.ts', () => ({ handleTerminalMcpWhenSessionActive: mocks.mcpActive }))
 
 const ORG = '11111111-1111-4111-8111-111111111111'
 const SESSION = '22222222-2222-4222-8222-222222222222'
@@ -265,5 +267,42 @@ describe('standalone MCP route methods', () => {
     expect(response.status).toBe(404)
     expect(await response.json()).toEqual({ error: 'session_not_found' })
     expect(mocks.reserve).not.toHaveBeenCalled()
+  })
+
+  const initBody = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '1' } } })
+  const mcpPost = async () => {
+    const { default: worker } = await import('../cloudflare_workers/terminal/index.ts')
+    return worker.fetch(new Request(mcpUrl, {
+      method: 'POST',
+      body: initBody,
+      headers: { 'capgkey': 'k', 'accept': 'application/json, text/event-stream', 'content-type': 'application/json' },
+    }), env as never, { waitUntil: () => {}, passThroughOnException: () => {} } as never)
+  }
+
+  it('routes a newly reserved session on the reservation result, without a cached status read', async () => {
+    mocks.validateKey.mockResolvedValue({ apikeyId: 7 })
+    mocks.reserve.mockResolvedValue({ ok: true, created: true, startedAtMs: 5_000 })
+    mocks.mcpActive.mockResolvedValueOnce(new Response('ok', { status: 200 }))
+    const response = await mcpPost()
+    expect(response.status).toBe(200)
+    expect(mocks.mcpActive.mock.calls[0]?.[4]).toMatchObject({ sessionOwnedThisRequest: true, activeConfirmed: true })
+    expect(mocks.finish).not.toHaveBeenCalled()
+  })
+
+  it('releases a session this request created when the MCP layer refuses the request', async () => {
+    mocks.validateKey.mockResolvedValue({ apikeyId: 7 })
+    mocks.reserve.mockResolvedValue({ ok: true, created: true, startedAtMs: 5_000 })
+    mocks.mcpActive.mockResolvedValueOnce(Response.json({ error: 'bad' }, { status: 400 }))
+    const response = await mcpPost()
+    expect(response.status).toBe(400)
+    expect(mocks.finish).toHaveBeenCalledWith(env.HYPERDRIVE_CAPGO_DIRECT_EU, `${ORG}:com.example.app:${SESSION}`, 'ws_token_failed')
+  })
+
+  it('keeps a reused session when the MCP layer refuses one request', async () => {
+    mocks.validateKey.mockResolvedValue({ apikeyId: 7 })
+    mocks.reserve.mockResolvedValue({ ok: true, reused: true, created: false, startedAtMs: 5_000 })
+    mocks.mcpActive.mockResolvedValueOnce(Response.json({ error: 'bad' }, { status: 400 }))
+    expect((await mcpPost()).status).toBe(400)
+    expect(mocks.finish).not.toHaveBeenCalled()
   })
 })

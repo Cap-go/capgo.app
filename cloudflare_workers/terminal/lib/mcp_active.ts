@@ -8,6 +8,8 @@ import { handleTerminalMcpRequest, type TerminalMcpPrecheckedPost, type Terminal
 export type TerminalMcpActiveOptions = {
   sessionOwnedThisRequest?: boolean
   precheckedPost?: TerminalMcpPrecheckedPost
+  /** The caller just confirmed the session is active (a reservation write or its own status read). */
+  activeConfirmed?: boolean
 }
 
 export async function handleTerminalMcpWhenSessionActive(
@@ -18,7 +20,7 @@ export async function handleTerminalMcpWhenSessionActive(
   options?: TerminalMcpActiveOptions,
 ): Promise<Response> {
   try {
-    if (!await isTerminalSessionActive(env.HYPERDRIVE_CAPGO_DIRECT_EU, session.sessionKey))
+    if (!options?.activeConfirmed && !await isTerminalSessionActive(env.HYPERDRIVE_CAPGO_DIRECT_EU, session.sessionKey))
       return inactiveTerminalMcpResponse()
   }
   catch (error) {
