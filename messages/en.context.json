@@ -5128,5 +5128,15 @@
   "build-variant-help": "Used in Capgo web console areas: components/dashboard. Helper text under the Xcode version selector of the native build steps. Role: helper or description text. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "build-variant-offline": "Used in Capgo web console areas: components/dashboard. Short status token joined with \" · \" into an Xcode version option label, not shown on its own. Role: short UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "build-variant-default": "Used in Capgo web console areas: components/dashboard. Short status token joined with \" · \" into an Xcode version option label, not shown on its own. Role: short UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
-  "build-variant-fast": "Used in Capgo web console areas: components/dashboard. Short status token joined with \" · \" into an Xcode version option label, not shown on its own: the name of Capgo's fast build machine. Role: short UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged."
+  "build-variant-fast": "Used in Capgo web console areas: components/dashboard. Short status token joined with \" · \" into an Xcode version option label, not shown on its own: the name of Capgo's fast build machine. Role: short UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "plan-limit-almost-reached": "Navbar billing badge when a paid organization used at least 80% of a plan limit.",
+  "trial-limit-almost-reached": "Navbar billing badge when an organization in its free trial used at least 80% of a plan limit.",
+  "trial-limit-reached": "Navbar billing badge when an organization in its free trial went over a plan limit.",
+  "trial-limit-reached-detail": "Navbar note next to the trial limit badge: the free trial has the same usage limits as the chosen plan.",
+  "plan-near-limit-detail": "Navbar note for a paid plan near its limit. {percent} is a number, {metric} is a usage metric name such as build minutes. Keep placeholders.",
+  "trial-near-limit-detail": "Navbar note for a free trial near its plan limit. {percent} is a number, {metric} a usage metric name, {count} the trial days left (more than one). Keep placeholders.",
+  "trial-near-limit-detail-one-day": "Navbar note for a free trial near its plan limit with one trial day left. {percent} is a number, {metric} a usage metric name. Keep placeholders.",
+  "plan-usage-metric-mau": "Short name of the monthly active users metric, inserted in a sentence. Keep MAU.",
+  "plan-usage-metric-storage": "Short name of the bundle storage metric, inserted lowercase in a sentence.",
+  "plan-usage-metric-build_time": "Short name of the native build time metric, inserted lowercase in a sentence."
 }

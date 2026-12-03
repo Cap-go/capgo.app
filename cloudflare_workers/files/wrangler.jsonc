@@ -128,11 +128,6 @@
         {
           "pattern": "api.usecapgo.com/files*",
           "zone_name": "usecapgo.com"
-        },
-        // Custom domain for PAYG
-        {
-          "pattern": "updater.spencer.co/files*",
-          "zone_name": "capgo.app"
         }
       ],
       "r2_buckets": [

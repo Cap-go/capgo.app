@@ -18,7 +18,6 @@ export const PLUGIN_ROUTE_HOSTS: readonly string[] = [
   'plugin.preprod.capgo.app',
   'plugin.sa.capgo.app',
   'updater.capgo.com.cn',
-  'updater.spencer.co',
 ]
 
 /** Zones named explicitly by plugin routes (custom hostnames resolve through them). */

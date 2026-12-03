@@ -24,8 +24,8 @@ export function pluginStateCurrentDate(nowMs: number) {
 }
 
 /**
- * buildPlanValidationExpression: usage credits, or a trial still running,
- * or a succeeded subscription without an exceeded limit for these actions,
+ * buildPlanValidationExpression: usage credits, or a trial still running or a
+ * succeeded subscription, without an exceeded limit for these actions,
  * or no Stripe customer at all.
  */
 export function evalPlanValid(plan: PluginStatePlan, actions: PluginStatePlanAction[], nowMs: number): boolean {
@@ -36,9 +36,9 @@ export function evalPlanValid(plan: PluginStatePlan, actions: PluginStatePlanAct
   const stripe = plan.stripe
   if (!stripe)
     return false
-  if (stripe.trial_date !== null && stripe.trial_date > pluginStateCurrentDate(nowMs))
-    return true
-  return stripe.status === 'succeeded' && actions.every(action => stripe[EXCEEDED_FLAGS[action]] === false)
+  const trialRunning = stripe.trial_date !== null && stripe.trial_date > pluginStateCurrentDate(nowMs)
+  // A trial is limited to its plan like a subscription: exceeded flags apply to both.
+  return (trialRunning || stripe.status === 'succeeded') && actions.every(action => stripe[EXCEEDED_FLAGS[action]] === false)
 }
 
 /** queryAppOwnerPostgres row before its missing-org fallback, or null (missing app / no action). */

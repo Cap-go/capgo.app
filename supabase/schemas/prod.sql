@@ -13182,13 +13182,13 @@ BEGIN
     CASE
       WHEN tfa.should_redact_2fa OR ppa.should_redact_password
         OR COALESCE(billing_acc.should_redact_billing, true) THEN 0
-      ELSE GREATEST(COALESCE((si.trial_at::date - NOW()::date), 0), 0)::integer
+      ELSE GREATEST(COALESCE(((si.trial_at AT TIME ZONE 'UTC')::date - (NOW() AT TIME ZONE 'UTC')::date), 0), 0)::integer
     END AS trial_left,
     CASE
       WHEN tfa.should_redact_2fa OR ppa.should_redact_password
         OR COALESCE(billing_acc.should_redact_billing, true) THEN false
-      ELSE COALESCE((si.status = 'succeeded' AND si.is_good_plan = true)
-        OR (si.trial_at::date - NOW()::date > 0)
+      ELSE COALESCE(((si.status = 'succeeded' OR (si.trial_at AT TIME ZONE 'UTC')::date - (NOW() AT TIME ZONE 'UTC')::date > 0)
+          AND si.is_good_plan = true)
         OR COALESCE(ucb.available_credits, 0) > 0, false)
     END AS can_use_more,
     CASE
@@ -16251,10 +16251,8 @@ BEGIN
         SELECT 1
         FROM public.stripe_info
         WHERE customer_id = (SELECT customer_id FROM public.orgs WHERE id = orgid)
-          AND (
-            (status = 'succeeded' AND is_good_plan = true)
-            OR (trial_at::date - NOW()::date > 0)
-          )
+          AND (status = 'succeeded' OR (trial_at AT TIME ZONE 'UTC')::date - (NOW() AT TIME ZONE 'UTC')::date > 0)
+          AND is_good_plan = true
       )
   );
 END;
@@ -16312,11 +16310,16 @@ BEGIN
   WHERE o.id = orgid;
 
   -- Bandwidth is unlimited: the 'bandwidth' action never blocks.
-  SELECT (si.trial_at > now()) OR (si.status = 'succeeded' AND NOT (
+  -- A running trial and a succeeded subscription are both limited to the plan.
+  -- Trial running by calendar date, like is_paying_and_good_plan_org, the
+  -- backend/plugin gates and get_orgs_v7 trial_left: it ends at the start of
+  -- its expiry day in UTC (explicit, whatever the session TimeZone), not at
+  -- the trial_at timestamp.
+  SELECT (((si.trial_at AT TIME ZONE 'UTC')::date - (now() AT TIME ZONE 'UTC')::date > 0) OR si.status = 'succeeded') AND NOT (
       (si.mau_exceeded AND 'mau' = ANY(actions))
       OR (si.storage_exceeded AND 'storage' = ANY(actions))
       OR (si.build_time_exceeded AND 'build_time' = ANY(actions))
-    ))
+    )
   INTO result
   FROM public.stripe_info si
   WHERE si.customer_id = org_customer_id

@@ -105,23 +105,36 @@ HEAD and CORS OPTIONS reach the same snippet, and the Worker retains its existin
 method validation.
 
 Capgo-owned hosts and paths are `scripts/snippet/owned-expression.ts`. After
-verifying every code upload, the normal release writes that expression onto the
-enabled `plugin_load_balancer` rule. Live branches that are neither the owned
-expression nor the stable custom-domain predicate are customer hostname
-alternatives. Those alternatives are kept, in their original text, and are not
-committed or logged. They may match more paths than the stable branch. The
-combined expression must fit Cloudflare's 4,096-character limit; deployment
-fails before writing if it does not.
-The read-only check reports current and planned expression character counts and
-the limit, without printing the expression. Confirm that plan against the live
-rule before the stable release; an earlier code-guard receipt containing only
-rule hashes does not establish that the candidate expression fits.
+verifying every code upload, the normal release sets the enabled
+`plugin_load_balancer` rule to exactly that expression followed by the stable
+custom-domain predicate (`PLUGIN_ROUTING_EXPRESSION`). The rule never lists a
+customer hostname: customer domains are created and removed in the console
+(`public.org_custom_domains`), and the predicate routes all of them. Any other
+live branch is removed on the next release. The deploy log counts removed
+customer branches without printing them, and prints removed branches that only
+name Capgo hosts so they can be added to `owned-expression.ts` if still needed.
+A removed customer branch that matched more than the exact plugin paths stops
+selecting the snippet for those other paths; they still reach the customer
+domain's Worker route. A live expression that cannot be parsed is replaced.
+The expression must fit Cloudflare's 4,096-character limit; a unit test checks
+it. The read-only check reports current and planned expression character
+counts and the limit, without printing the expression.
 
-Subsequent releases skip the rule write when the owned expression and the stable
-predicate are already present.
+Subsequent releases skip the rule write when the live rule already matches the
+repository expression, ignoring whitespace outside quoted strings.
+
+The owned expression also routes direct calls to `plugin.eu.capgo.app` on the
+plugin paths. Every request the snippet sends carries `x-capgo-snippet-forward`,
+and that branch skips requests with the header, so the snippet's own forwards to
+the EU worker never run it again. The code upload comes before the rule write in
+the release, so the rule never sees a snippet that does not set the header. A
+direct call keeps that worker first (fallbacks follow the device's region), and
+its Cache API entries are shared with `plugin.capgo.app`.
+
 Adding or removing a custom hostname needs no `snippet_rules` write and no snippet
-release. The custom-domain API still creates the SaaS hostname and its Worker
-route synchronously. The stable predicate does not provision DNS, TLS, hostnames
+release. The custom-domain API creates the SaaS hostname and its Worker route
+synchronously. No customer hostname belongs in a `wrangler.jsonc` route; a unit
+test rejects one. The stable predicate does not provision DNS, TLS, hostnames
 or Worker routes, and it does not authorize arbitrary hosts outside this zone.
 
 ### Release constraints

@@ -1,10 +1,9 @@
 import { MAX_RULE_EXPRESSION_LENGTH } from './catalog.ts'
 import { OWNED_PLUGIN_EXPRESSION } from './owned-expression.ts'
 
-// Zone invariant: all SaaS custom hostnames, including manually configured ones,
-// serve the Live Updates API. Capgo-owned hosts are set from owned-expression.ts.
-// Branches that are neither that expression nor the predicate below are customer
-// hostname alternatives: keep their live text, and do not store it in the repo.
+// Zone invariant: all SaaS custom hostnames serve the Live Updates API. They are
+// created and removed in the console, and this predicate routes all of them, so
+// the rule never lists a customer host. Capgo-owned hosts are owned-expression.ts.
 // Exact paths mirror the public plugin routes, including the legacy aliases and
 // manifest-size endpoint. Host normalization excludes case and DNS-root-dot
 // variants of internal targets too. Methods remain the Worker's responsibility,
@@ -76,67 +75,61 @@ function unconditionalAlternatives(expression: string): string[] {
   return [expression]
 }
 
-function topLevelOrParts(expression: string): string[] {
-  let current = expression.trim()
-  for (;;) {
-    const { parts, outerGroup } = scanExpression(current)
-    if (parts.length > 1)
-      return parts
-    if (!outerGroup)
-      return [current]
-    const inner = current.slice(1, -1).trim()
-    // Unwrap only a group that hides its own OR. A parenthesized customer
-    // host stays intact, including its parentheses.
-    if (scanExpression(inner).parts.length < 2)
-      return [current]
-    current = inner
-  }
-}
-
 function comparisonTokens(expression: string): string {
   // Preserve entire quoted literals and token boundaries; only spacing outside
   // strings is insignificant. Raw strings may contain quotes and whitespace.
   return JSON.stringify(expression.match(/r(#*)"[\s\S]*?"\1|"(?:[^"\\]|\\.)*"|[a-z_][a-z0-9_.]*|[^\s]/gi))
 }
 
-function branchKey(part: string): string | null {
-  const alternatives = unconditionalAlternatives(part)
-  if (alternatives.length !== 1)
-    return null
-  return comparisonTokens(alternatives[0])
-}
-
 function signature(expression: string): string {
   return JSON.stringify(unconditionalAlternatives(expression.trim()).map(comparisonTokens).sort())
 }
 
-// Set the Capgo-owned expression from the repository. Keep live branches that
-// are not that expression and not the stable custom-domain predicate. Those
-// branches are customer hostnames and must not be copied into source.
-export function reconcilePluginExpression(expression: string): { expression: string, changed: boolean } {
-  if (!expression.trim())
-    throw new Error('Cannot safely parse the live plugin snippet expression')
-  const ownedTokens = new Set(topLevelOrParts(OWNED_PLUGIN_EXPRESSION).map(part => branchKey(part)))
-  const predicateKey = branchKey(CUSTOM_DOMAIN_PLUGIN_EXPRESSION)
-  if (ownedTokens.has(null) || predicateKey === null)
-    throw new Error('Cannot safely parse the owned plugin snippet expression')
-  const customers: string[] = []
-  for (const part of topLevelOrParts(expression.trim())) {
-    const alternatives = unconditionalAlternatives(part)
-    const unknown = alternatives.filter(alternative => {
-      const key = comparisonTokens(alternative)
-      return key !== predicateKey && !ownedTokens.has(key)
-    })
-    if (unknown.length === 0)
-      continue
-    // A part that is only customer text keeps its live spelling. A part that
-    // also contains owned or predicate branches keeps only the customer leaves.
-    customers.push(...(unknown.length === alternatives.length ? [part.trim()] : unknown))
+// The plugin rule is set entirely from the repository: Capgo-owned hosts, then
+// the predicate that routes every customer custom domain. Customer domains are
+// managed in the console (public.org_custom_domains) and never get their own
+// branch, so a live branch outside these two is removed on the next release.
+export const PLUGIN_ROUTING_EXPRESSION = `${OWNED_PLUGIN_EXPRESSION} or ${CUSTOM_DOMAIN_PLUGIN_EXPRESSION}`
+
+// A removed branch whose literals all name Capgo hosts is public and is logged
+// in full. Any other removed branch may name a customer and is only counted.
+// The whole literal must be a Capgo hostname (a leading wildcard allowed) and,
+// for URI wildcards, a dot-free path; a Capgo name inside a longer host is not.
+const CAPGO_LITERAL = /^"(?:https?:\/\/)?\*?\.?(?:[a-z0-9-]+\.)*(?:capgo\.app|capgo\.com\.cn|usecapgo\.com)\.?(?:\/[\w/*-]*)?"$/i
+
+export interface PluginRoutingPlan {
+  expression: string
+  changed: boolean
+  /** Removed live branches that may name a customer host. */
+  removedCustomer: number
+  /** Removed live branches that only name Capgo hosts. */
+  removedCapgo: string[]
+  /** The live expression could not be parsed; it is replaced as a whole. */
+  unparsed: boolean
+}
+
+export function planPluginExpression(live: string): PluginRoutingPlan {
+  const expression = PLUGIN_ROUTING_EXPRESSION
+  if (expression.length > MAX_RULE_EXPRESSION_LENGTH)
+    throw new Error(`Plugin routing expression exceeds the ${MAX_RULE_EXPRESSION_LENGTH}-character expression limit (planned=${expression.length})`)
+  let alternatives: string[]
+  try {
+    alternatives = live.trim() ? unconditionalAlternatives(live.trim()) : []
   }
-  const desired = [OWNED_PLUGIN_EXPRESSION, ...customers, CUSTOM_DOMAIN_PLUGIN_EXPRESSION].join(' or ')
-  const changed = signature(desired) !== signature(expression)
-  const updated = changed ? desired : expression
-  if (updated.length > MAX_RULE_EXPRESSION_LENGTH)
-    throw new Error(`Plugin routing expression would exceed the ${MAX_RULE_EXPRESSION_LENGTH}-character expression limit (current=${expression.length}, planned=${updated.length})`)
-  return { expression: updated, changed }
+  catch {
+    return { expression, changed: true, removedCustomer: 0, removedCapgo: [], unparsed: true }
+  }
+  const desired = new Set(unconditionalAlternatives(expression).map(comparisonTokens))
+  const removedCapgo: string[] = []
+  let removedCustomer = 0
+  for (const alternative of alternatives) {
+    if (desired.has(comparisonTokens(alternative)))
+      continue
+    const literals = alternative.match(/r#*"|"(?:[^"\\]|\\.)*"/g) ?? []
+    if (literals.length && literals.every(literal => CAPGO_LITERAL.test(literal)))
+      removedCapgo.push(alternative)
+    else
+      removedCustomer++
+  }
+  return { expression, changed: signature(live) !== signature(expression), removedCustomer, removedCapgo, unparsed: false }
 }

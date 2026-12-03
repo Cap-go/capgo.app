@@ -13,6 +13,7 @@ import { servingRegionReaderEpoch } from '../../supabase/functions/_backend/plug
 // or (http.request.full_uri wildcard "*api.capgo.app/plugin/*")
 // or (http.request.full_uri wildcard "*api.capgo.app/stats")
 // or (http.request.full_uri wildcard "*api.capgo.app/channel_self")
+// or (http.host eq "plugin.eu.capgo.app" and http.request.uri.path in {"/updates" "/stats" "/channel_self" "/updates/manifest_size" "/plugin/updates" "/plugin/stats" "/plugin/channel_self" "/plugin/updates/manifest_size"} and not any(http.request.headers.names[*] == "x-capgo-snippet-forward"))
 // Circuit breaker configuration
 const TIMEOUT_MS = 3000 // 3 seconds - matches plugin timeout
 const CIRCUIT_RESET_MS = 5 * 60 * 1000 // 5 minutes before retrying unhealthy worker
@@ -88,9 +89,28 @@ const EDGE_KIND_HEADER = 'X-Edge-Kind'
 const EDGE_INVALID_HEADER = 'X-Capgo-Edge-Invalid'
 // Paths Logpush ships (setup-snippet-edge-stats.ts): only those are answered.
 const EDGE_ANSWER_PATHS = new Set(['/updates', '/stats'])
-// Hosts that reach the same workers share the IP limit entries (Cache API keys
-// on another hostname of the zone work in snippets: snippet-edge-probe).
-const IP_LIMIT_HOSTS = { 'api.capgo.app': 'plugin.capgo.app', 'plugin.usecapgo.com': 'plugin.capgo.app' }
+// Hosts that reach the same workers keep their Cache API entries (edge
+// answers, on-prem, IP limits, circuit breakers) under plugin.capgo.app: keys
+// on another hostname of the zone work in snippets (snippet-edge-probe), and
+// entries keyed on api.capgo.app never persist (measured 2026-12-02: every
+// on-prem 429 on api.capgo.app/updates reached the worker, X-Onprem-Cached
+// false on each repeat, while plugin.capgo.app cached it on the first).
+const CACHE_HOSTS = { 'api.capgo.app': 'plugin.capgo.app', 'plugin.usecapgo.com': 'plugin.capgo.app', 'plugin.eu.capgo.app': 'plugin.capgo.app' }
+// Set on every request this snippet sends. The rule for direct calls to a
+// regional worker host (plugin.eu.capgo.app) skips requests carrying it, so a
+// forward to that host never runs this snippet again.
+const SNIPPET_FORWARD_HEADER = 'x-capgo-snippet-forward'
+// The worker's 429 for a provider infrastructure IP (Google test labs, Apple
+// review) of an app that blocks them: it depends on the IP alone, so it is
+// repeated per app and IP. A changed app setting takes up to this long.
+const PROVIDER_BLOCK_ERROR = 'provider_infrastructure_request_blocked'
+const PROVIDER_BLOCK_TTL_SECONDS = 600
+const PROVIDER_BLOCK_ENDPOINTS = new Set(['stats', 'channel_self'])
+// The worker's batch /stats answer for an on-prem app (HTTP 200, every event
+// on_premise_app) carries this Cache-Control: it is learned like the single
+// event 429.
+const ON_PREMISE_ERROR = 'on_premise_app'
+const ON_PREMISE_MESSAGE = 'On-premise app detected'
 const MAX_EDGE_CHANNEL_LENGTH = 128
 const MAX_EDGE_ACTIONS = 128
 const MAX_EDGE_PROVIDER_ASNS = 64
@@ -198,8 +218,49 @@ function getEdgeVariant(endpoint, method, body) {
   return `${encodeURIComponent(platform)}/${encodeURIComponent(channel)}`
 }
 
+/** The hostname this request's Cache API entries are keyed on. */
+function cacheHost(hostname) {
+  return CACHE_HOSTS[hostname] ?? hostname
+}
+
 function getIpLimitCacheKey(hostname, ip) {
-  return `https://${IP_LIMIT_HOSTS[hostname] ?? hostname}/__internal__/edge-ip-limit-v1/${encodeURIComponent(ip)}`
+  return `https://${cacheHost(hostname)}/__internal__/edge-ip-limit-v1/${encodeURIComponent(ip)}`
+}
+
+function providerBlockCacheKey(hostname, appId, ip) {
+  return `https://${cacheHost(hostname)}/__internal__/edge-provider-block-v1/${encodeURIComponent(appId)}/${encodeURIComponent(ip)}`
+}
+
+function isProviderBlockResponse(status, responseBody) {
+  return status === 429 && responseBody?.error === PROVIDER_BLOCK_ERROR
+}
+
+async function storeProviderBlock(budget, key, responseBody) {
+  const response = new Response(JSON.stringify(responseBody), {
+    status: 429,
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': `public, max-age=${PROVIDER_BLOCK_TTL_SECONDS}` },
+  })
+  if (await cachePut(budget, key, response))
+    console.log('Provider infrastructure block SET')
+}
+
+/** Every event of a batch /stats answered on_premise_app (HTTP 200, one result each). */
+function isOnPremBatchResponse(status, responseBody) {
+  return status === 200 && Array.isArray(responseBody?.results) && responseBody.results.length > 0
+    && responseBody.results.every(result => result?.error === ON_PREMISE_ERROR)
+}
+
+/**
+ * A stored on-prem answer is the single event 429. A batch /stats gets the
+ * worker's batch shape instead: HTTP 200 and one on_premise_app per event.
+ */
+function onPremBatchAnswer(cached, events) {
+  const headers = new Headers(cached.headers)
+  for (const name of ['Retry-After', 'X-RateLimit-Reset', 'Cache-Control', 'Content-Length'])
+    headers.delete(name)
+  headers.set('Content-Type', 'application/json')
+  const results = events.map((_, index) => ({ status: 'error', error: ON_PREMISE_ERROR, message: ON_PREMISE_MESSAGE, index }))
+  return new Response(JSON.stringify({ status: 'ok', results }), { status: 200, headers })
 }
 
 // Endpoints that should be checked for on-prem caching
@@ -1161,7 +1222,8 @@ export default {
   async fetch(request) {
     const url = new URL(request.url)
     const method = request.method
-    const hostname = url.hostname
+    // Cache API entries of hosts that reach the same workers are shared.
+    const hostname = cacheHost(url.hostname)
     const budget = createBudget()
 
     // Buffer POST/PUT body once — reused for app_id parse and regional fallbacks.
@@ -1179,6 +1241,7 @@ export default {
     const forwardedHeaders = new Headers(request.headers)
     // Plain headers never carry ingress authority; workers use request.cf.colo.
     forwardedHeaders.delete('x-capgo-serving-ingress')
+    forwardedHeaders.set(SNIPPET_FORWARD_HEADER, '1')
     let edgeKey = null
     // The edge key is the native version's own: only the worker's 400 is learned there.
     let invalidVariant = null
@@ -1228,6 +1291,8 @@ export default {
           : null
         if (entry.response) {
           console.log(`Edge cache HIT (${entry.kind}) for ${appId}/${endpoint}/${method}`)
+          if (entry.kind === 'onprem' && endpoint === 'stats' && Array.isArray(body))
+            return onPremBatchAnswer(entry.response, body)
           return entry.response
         }
         // A restricted app is only answered by the worker (its document holds no fill).
@@ -1255,6 +1320,21 @@ export default {
           if (answer)
             return answer
         }
+      }
+    }
+
+    // A provider network IP the worker blocked for this app: its stored 429.
+    // Only requests from those networks spend the lookup, and only with room
+    // left for a worker fetch. Browser callers need the worker's CORS answer.
+    const clientIp = request.headers.get('cf-connecting-ip')
+    const providerBlockKey = typeof appId === 'string' && appId && clientIp && !request.headers.has('Origin') && PROVIDER_BLOCK_ENDPOINTS.has(endpoint) && PROVIDER_ASNS.has(request.cf?.asn)
+      ? providerBlockCacheKey(url.hostname, appId, clientIp)
+      : null
+    if (providerBlockKey && canSpend(budget, 1, 2)) {
+      const blocked = await cacheMatch(budget, providerBlockKey)
+      if (blocked) {
+        console.log(`Provider infrastructure block HIT for ${appId}/${endpoint}`)
+        return blocked
       }
     }
 
@@ -1314,7 +1394,10 @@ export default {
       [WORKER_URL.OCEANIA]: 'OC', [WORKER_URL.ASIA]: 'AS_INDIA', [WORKER_URL.JAPAN]: 'AS_JAPAN',
       [WORKER_URL.HONG_KONG]: 'HK', [WORKER_URL.AFRICA]: 'AF', [WORKER_URL.MIDDLE_EAST]: 'ME',
     }
-    const preferred = zoneFallbackUrls[zone] || [WORKER_URL.EUROPE]
+    const zoneUrls = zoneFallbackUrls[zone] || [WORKER_URL.EUROPE]
+    // A direct call to a regional worker host keeps that worker first.
+    const ownWorker = Object.values(WORKER_URL).find(target => target === `https://${url.hostname}`)
+    const preferred = ownWorker ? [ownWorker, ...zoneUrls.filter(target => target !== ownWorker)].slice(0, 3) : zoneUrls
     // A known restricted app only reaches workers of its allowed regions.
     const fallbackUrls = servingRegions
       ? [...new Set([...preferred, ...Object.values(WORKER_URL)])].filter(target => servingRegions.includes(regionByUrl[target])).slice(0, 3)
@@ -1408,6 +1491,20 @@ export default {
               return buildOnPremResponse(appId, responseBody, response.status, response.headers)
             }
 
+            // Batch /stats of an on-prem app: stored as the single event 429.
+            if (endpoint === 'stats' && isOnPremBatchResponse(response.status, responseBody) && !fallbackFailure && edgeKey && canCacheWorkerAnswer) {
+              const retryAfterSeconds = getCacheTtlSeconds(response.headers, null)
+              const moreInfo = retryAfterSeconds ? { rateLimitResetAt: Date.now() + retryAfterSeconds * 1000, retryAfterSeconds } : {}
+              await setOnPremCache(budget, edgeKey, appId, endpoint, method, { error: ON_PREMISE_ERROR, message: ON_PREMISE_MESSAGE, moreInfo }, 429, response.headers)
+              return new Response(JSON.stringify(responseBody), { status: response.status, statusText: response.statusText, headers: response.headers })
+            }
+
+            if (providerBlockKey && isProviderBlockResponse(response.status, responseBody)) {
+              if (!fallbackFailure && canCacheWorkerAnswer && canSpend(budget))
+                await storeProviderBlock(budget, providerBlockKey, responseBody)
+              return new Response(JSON.stringify(responseBody), { status: response.status, statusText: response.statusText, headers: response.headers })
+            }
+
             if (isPlanUpgradeResponse(response.status, responseBody)) {
               // Cache plan-upgrade responses for a short TTL to reduce burst traffic
               if (edgeKey && canCacheWorkerAnswer)
@@ -1459,13 +1556,14 @@ export default {
 
     // All workers failed or are unhealthy - try the original request as last resort.
     // Body was consumed into requestBody — rebuild Request when needed.
+    // With the forward header: a regional worker host must not run this snippet again.
     if (requestBody) {
       return fetch(new Request(request.url, {
         method: request.method,
-        headers: request.headers,
+        headers: forwardedHeaders,
         body: requestBody.slice(0),
       }))
     }
-    return fetch(request)
+    return fetch(new Request(request, { headers: forwardedHeaders }))
   },
 }

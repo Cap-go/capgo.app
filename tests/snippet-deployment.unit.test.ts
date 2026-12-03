@@ -5,8 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
 import { matchesComponent } from '../scripts/release-scope'
 import { MAX_SNIPPET_BYTES, SNIPPETS, SNIPPET_ZONE_ID } from '../scripts/snippet/catalog'
-import { CUSTOM_DOMAIN_PLUGIN_EXPRESSION, reconcilePluginExpression } from '../scripts/snippet/custom-domains'
-import { OWNED_PLUGIN_EXPRESSION } from '../scripts/snippet/owned-expression'
+import { PLUGIN_ROUTING_EXPRESSION } from '../scripts/snippet/custom-domains'
 import { deploySnippets } from '../scripts/snippet/deploy-snippets'
 
 const snippets = [{ name: 'one', code: 'export default { fetch() {} }\n' }, { name: 'two', code: 'export default { fetch() { return 1 } }\n' }]
@@ -167,7 +166,7 @@ describe('production custom domains in snippet deployment', () => {
     const other = structuredClone(f.rules[1])
     await run(f)
     expect(f.ruleWrites).toHaveLength(1)
-    expect(f.rules[0].expression).toBe(`${OWNED_PLUGIN_EXPRESSION} or (http.host eq "example.com") or ${CUSTOM_DOMAIN_PLUGIN_EXPRESSION}`)
+    expect(f.rules[0].expression).toBe(PLUGIN_ROUTING_EXPRESSION)
     expect(f.rules[0].description).toBe('Rule for plugin_load_balancer')
     expect(f.rules[1]).toEqual(other)
     const rulePut = f.calls.findIndex(call => call.url.endsWith('/snippet_rules') && call.init?.method === 'PUT')
@@ -190,17 +189,16 @@ describe('production custom domains in snippet deployment', () => {
     await deploySnippets({ token: 'test-token', snippets: f.definitions, fetcher: f.fetcher, log: message => messages.push(message) })
     expect(f.writes).toEqual([])
     expect(f.ruleWrites).toEqual([])
-    const planned = reconcilePluginExpression('(http.host eq "example.com")').expression.length
+    const planned = PLUGIN_ROUTING_EXPRESSION.length
     expect(messages).toContain(`Plugin routing expression: current=${currentLength} planned=${planned} limit=4096`)
     expect(messages.join('\n')).not.toContain('example.com')
   })
 
-  it.concurrent.each(['disabled', 'duplicate', 'missing', 'oversized'] as const)('rejects %s plugin rules before uploading code', async (kind) => {
+  it.concurrent.each(['disabled', 'duplicate', 'missing'] as const)('rejects %s plugin rules before uploading code', async (kind) => {
     const f = create()
     if (kind === 'disabled') f.rules[0].enabled = false
     if (kind === 'duplicate') f.rules.push({ ...f.rules[0] })
     if (kind === 'missing') f.rules.shift()
-    if (kind === 'oversized') f.rules[0].expression = `http.request.uri.path eq "${'x'.repeat(4090)}"`
     await expect(run(f)).rejects.toThrow()
     expect(f.writes).toEqual([])
     expect(f.ruleWrites).toEqual([])

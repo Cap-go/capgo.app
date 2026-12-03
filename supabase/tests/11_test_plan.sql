@@ -12,7 +12,7 @@ SELECT
                 FROM
                     plans
             )::integer * 16
-        ) + 6
+        ) + 10
     );
 
 CREATE OR REPLACE FUNCTION my_tests() RETURNS SETOF text AS $$
@@ -80,17 +80,51 @@ BEGIN
     'Should block all actions when all limits exceeded'
   );
 
-  -- Test trial period
+  -- Test trial period: a trial is limited to its plan like a subscription
   UPDATE stripe_info 
-  SET trial_at = NOW() + interval '1 day',
-      mau_exceeded = true, storage_exceeded = true, bandwidth_exceeded = true,
+  SET trial_at = NOW() + interval '1 day', status = NULL,
+      mau_exceeded = false, storage_exceeded = false, bandwidth_exceeded = true,
+      build_time_exceeded = false, is_good_plan = true
+  WHERE customer_id = 'cus_Q38uE91NP8Ufqc';
+  
+  RETURN NEXT ok(
+    is_paying_and_good_plan_org_action('046a36ac-e03c-4590-9257-bd6c9dba9ee8', ARRAY['mau', 'storage', 'bandwidth', 'build_time']::action_type[]), 
+    'Should allow actions during trial period within plan limits'
+  );
+
+  UPDATE stripe_info 
+  SET build_time_exceeded = true
+  WHERE customer_id = 'cus_Q38uE91NP8Ufqc';
+  
+  RETURN NEXT ok(
+    NOT is_paying_and_good_plan_org_action('046a36ac-e03c-4590-9257-bd6c9dba9ee8', ARRAY['build_time']::action_type[]), 
+    'Should block build_time action during trial period when build time exceeded'
+  );
+
+  RETURN NEXT ok(
+    is_paying_and_good_plan_org_action('046a36ac-e03c-4590-9257-bd6c9dba9ee8', ARRAY['mau']::action_type[]), 
+    'Should still allow mau action during trial period when only build time exceeded'
+  );
+
+  UPDATE stripe_info 
+  SET mau_exceeded = true, storage_exceeded = true, build_time_exceeded = false,
       is_good_plan = false
   WHERE customer_id = 'cus_Q38uE91NP8Ufqc';
   
   RETURN NEXT ok(
-    is_paying_and_good_plan_org_action('046a36ac-e03c-4590-9257-bd6c9dba9ee8', ARRAY['mau', 'storage', 'bandwidth']::action_type[]), 
-    'Should allow all actions during trial period regardless of limits'
+    NOT is_paying_and_good_plan_org_action('046a36ac-e03c-4590-9257-bd6c9dba9ee8', ARRAY['mau']::action_type[]), 
+    'Should block mau action during trial period when mau exceeded'
   );
+
+  RETURN NEXT ok(
+    NOT is_paying_and_good_plan_org('046a36ac-e03c-4590-9257-bd6c9dba9ee8'), 
+    'Should not treat a trial over its plan as a good plan'
+  );
+
+  UPDATE stripe_info 
+  SET mau_exceeded = false, storage_exceeded = false, bandwidth_exceeded = false,
+      status = 'succeeded', is_good_plan = true
+  WHERE customer_id = 'cus_Q38uE91NP8Ufqc';
 
   select count(*) from daily_mau where app_id='com.demo.app' into mau_count;
   RETURN NEXT ok(mau_count > 0, 'Demo app mau is > 0');

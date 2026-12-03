@@ -4873,5 +4873,15 @@
   "build-variant-help": "Live list of the Xcode versions on Capgo build machines. Pick one only if your app needs it.",
   "build-variant-offline": "offline",
   "build-variant-default": "default",
-  "build-variant-fast": "Fast builder"
+  "build-variant-fast": "Fast builder",
+  "plan-limit-almost-reached": "Near plan limit",
+  "trial-limit-almost-reached": "Near trial limit",
+  "trial-limit-reached": "Trial limit reached",
+  "trial-limit-reached-detail": "Your trial includes your plan's limits",
+  "plan-near-limit-detail": "{percent}% of your {metric} used",
+  "trial-near-limit-detail": "{percent}% of trial {metric} used · {count} days left",
+  "trial-near-limit-detail-one-day": "{percent}% of trial {metric} used · 1 day left",
+  "plan-usage-metric-mau": "MAU",
+  "plan-usage-metric-storage": "storage",
+  "plan-usage-metric-build_time": "build minutes"
 }

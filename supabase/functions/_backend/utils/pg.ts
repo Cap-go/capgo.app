@@ -298,11 +298,10 @@ export function buildPlanValidationExpression(
     )
     AND (
       (${schema.stripe_info.trial_at}::date > CURRENT_DATE)
-      OR (
-        ${schema.stripe_info.status} = 'succeeded'
-        ${sql.raw(extraConditions)}
-      )
+      OR ${schema.stripe_info.status} = 'succeeded'
     )
+    -- A trial is limited to its plan like a subscription: exceeded flags apply to both.
+    ${sql.raw(extraConditions)}
   ) OR (${customerIdSubquery} IS NULL)`
 }
 

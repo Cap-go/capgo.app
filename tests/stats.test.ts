@@ -1286,6 +1286,8 @@ batchTestDescribe('[POST] /stats batch operations', () => {
     expect(responseData.results![0].error).toBe('on_premise_app')
     expect(responseData.results![1].status).toBe('error')
     expect(responseData.results![1].error).toBe('on_premise_app')
+    // The snippet stores it like the single event 429 for this lifetime.
+    expect(response.headers.get('Cache-Control')).toMatch(/^public, max-age=[1-9]\d*$/)
   })
 })
 
