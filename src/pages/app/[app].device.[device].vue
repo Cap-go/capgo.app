@@ -216,13 +216,22 @@ function minVersion(val: string, min = '4.6.99') {
 
 async function loadData() {
   isLoading.value = true
-  await Promise.all([
-    getDevice(),
-    getChannelOverride(),
-    getChannels(),
-  ])
-  reloadCount.value += 1
-  isLoading.value = false
+  // Independent loads: one failure must not leave the page on its loader forever.
+  try {
+    const results = await Promise.allSettled([
+      getDevice(),
+      getChannelOverride(),
+      getChannels(),
+    ])
+    for (const result of results) {
+      if (result.status === 'rejected')
+        console.error('Failed to load part of the device page', result.reason)
+    }
+    reloadCount.value += 1
+  }
+  finally {
+    isLoading.value = false
+  }
 }
 
 async function upsertDevChannel(device: string, channelId: number) {
@@ -292,9 +301,17 @@ async function handlePublicChannelSelection() {
 
 async function unlinkDeviceChannel() {
   const deviceId = device.value?.device_id
-  if (deviceId)
+  if (!deviceId)
+    return
+  try {
     await delDevChannel(deviceId)
-  toast.success(t('unlink-channel'))
+  }
+  catch (error) {
+    console.error(error)
+    toast.error(t('channel-unlink-fail'))
+    return
+  }
+  toast.success(t('channel-override-removed'))
   toast.info(t('cloud-replication-delay'))
   await loadData()
 }

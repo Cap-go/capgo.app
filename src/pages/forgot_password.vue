@@ -52,7 +52,7 @@ const password = ref('')
 const passwordConfirm = ref('')
 const submitted = ref(false)
 const formErrors = ref<string[]>([])
-const emailErrors = computed(() => validateField(email.value, [rules.required(t('email'), { trim: true })]))
+const emailErrors = computed(() => validateField(email.value, [rules.required(t('email'), { trim: true }), rules.email()]))
 const passwordErrors = computed(() => validateField(password.value, [rules.required(t('password')), rules.length(t('password'), 6)]))
 const passwordConfirmErrors = computed(() => validateField(passwordConfirm.value, [
   rules.required(t('password-confirmatio')),
@@ -257,7 +257,7 @@ function onSubmit() {
     : step.value === 2 && (passwordErrors.value.length > 0 || passwordConfirmErrors.value.length > 0)
   if (hasErrors)
     return
-  return submit({ email: email.value, password: password.value, password_confirm: passwordConfirm.value })
+  return submit({ email: email.value.trim(), password: password.value, password_confirm: passwordConfirm.value })
 }
 
 watchEffect(() => {

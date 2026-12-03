@@ -7,6 +7,7 @@ import { WEBHOOK_EVENT_TYPES } from '~/stores/webhooks'
 
 const props = defineProps<{
   webhook: Webhook | null
+  submitting?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -289,10 +290,12 @@ function handleDeliveryVersionChange() {
         <button
           type="button"
           class="d-btn d-btn-primary"
-          :disabled="!isValid"
+          :disabled="!isValid || props.submitting"
+          :aria-busy="props.submitting || undefined"
           @click="handleSubmit"
         >
-          {{ isEditing ? t('update') : t('create') }}
+          <span v-if="props.submitting" class="d-loading d-loading-spinner d-loading-xs" aria-hidden="true" />
+          {{ isEditing ? t('save-webhook') : t('create-webhook') }}
         </button>
       </div>
     </div>
