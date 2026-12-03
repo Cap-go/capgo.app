@@ -357,10 +357,8 @@ BEGIN
     );
   END IF;
 
-  PERFORM 1
-  FROM public.orgs
-  WHERE id = p_org_id
-  FOR UPDATE;
+  -- Credit settlement may later update the org row. Serialize terminal accounting independently.
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('terminal_session_accounting:' || p_org_id::text, 0));
 
   -- One time for the reuse check, the quota and the new row, read after the lock
   -- wait, so a session cannot expire between the checks of one reservation.
@@ -456,13 +454,10 @@ BEGIN
     RETURN NULL;
   END IF;
 
-  -- The org lock of terminal_session_reserve, taken before the session row: a reservation
+  -- The per-org session-accounting lock shared with terminal_session_reserve, taken before the session row: a reservation
   -- reads usage and the active count under it, so a finish cannot commit between the two
   -- reads (the session would be in neither).
-  PERFORM 1
-  FROM public.orgs
-  WHERE id = v_owner_org
-  FOR UPDATE;
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('terminal_session_accounting:' || v_owner_org::text, 0));
 
   SELECT *
   INTO v_row
