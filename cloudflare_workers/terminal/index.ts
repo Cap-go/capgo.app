@@ -14,8 +14,8 @@ import {
   buildSessionKey,
   terminalDurableObjectName,
 } from './lib/security.ts'
-import { handleTerminalMcpWhenSessionActive } from './lib/mcp_active.ts'
-import { precheckTerminalMcpGet, validateTerminalMcpPostBody, type TerminalMcpPrecheckedPost } from './lib/mcp_serve.ts'
+import { mcpRequestIncludesInitialize } from './lib/mcp_rpc.ts'
+import { handleTerminalMcpRequest, precheckTerminalMcpGet, validateTerminalMcpPostBody, type TerminalMcpPrecheckedPost } from './lib/mcp_serve.ts'
 import {
   activeTerminalSessionStartedAtMs,
   consumeTerminalWsToken,
@@ -411,13 +411,11 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
       return new Response('unauthorized', { status: 401 })
 
     const tokenHash = await sha256Hex(wsAuth.wsToken)
-    const ok = await consumeTerminalWsToken(env.HYPERDRIVE_CAPGO_DIRECT_EU, sessionKey, tokenHash)
-    if (!ok)
-      return new Response('unauthorized', { status: 401 })
-
-    const startedAtMs = await activeTerminalSessionStartedAtMs(env.HYPERDRIVE_CAPGO_DIRECT_EU, sessionKey)
+    // The consume write only succeeds on a live session and returns its started_at, so no
+    // separate (cacheable, possibly stale) status read can refuse a token already spent.
+    const startedAtMs = await consumeTerminalWsToken(env.HYPERDRIVE_CAPGO_DIRECT_EU, sessionKey, tokenHash)
     if (startedAtMs === null)
-      return new Response('gone', { status: 410 })
+      return new Response('unauthorized', { status: 401 })
 
     const agent = await getAgentByName(env.TERMINAL_SESSION, await terminalDurableObjectName(sessionKey), {
       props: { sessionKey, orgId: parts.orgId, appId: parts.appId, startedAtMs },
@@ -455,17 +453,17 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
         if (rejected)
           return rejected
       }
-      else {
-        // DELETE closes an existing session; it never creates one.
+
+      // Only an initialize creates (or rejoins) a session. GET, DELETE and every other POST
+      // need an existing live session and never create or end one, so a request the MCP
+      // layer would refuse cannot leave a reservation behind.
+      if (!precheckedPost || !mcpRequestIncludesInitialize(precheckedPost.rawBody)) {
         const startedAtMs = await activeTerminalSessionStartedAtMs(env.HYPERDRIVE_CAPGO_DIRECT_EU, sessionKey)
         if (startedAtMs === null)
           return Response.json({ error: 'session_not_found' }, { status: 404 })
-        return await handleTerminalMcpWhenSessionActive(request, env, { sessionKey, orgId, appId, startedAtMs }, ctx, {
-          sessionOwnedThisRequest: false,
-          precheckedPost,
-          activeConfirmed: true,
-        })
+        return await handleTerminalMcpRequest(request, env, { sessionKey, orgId, appId, startedAtMs }, ctx, precheckedPost)
       }
+
       const reserved = await ensureReserved(env.HYPERDRIVE_CAPGO_DIRECT_EU, {
         sessionKey,
         orgId,
@@ -477,18 +475,14 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
       if (reserved instanceof Response)
         return reserved
       sessionOwnedThisRequest = reserved.created
-      // The reservation is a write, so it already proves the session is active; a cached
-      // status read here could still miss a session reserved a moment ago.
-      const response = await handleTerminalMcpWhenSessionActive(request, env, {
+      // The reservation is a write, so it already proves the session is live; no cached
+      // status read runs here.
+      const response = await handleTerminalMcpRequest(request, env, {
         sessionKey,
         orgId,
         appId,
         startedAtMs: reserved.startedAtMs,
-      }, ctx, {
-        sessionOwnedThisRequest,
-        precheckedPost,
-        activeConfirmed: true,
-      })
+      }, ctx, precheckedPost)
       // A session this request created and the MCP layer then refused never reached the
       // Durable Object's alarm, so release it unbilled instead of holding a slot.
       if (sessionOwnedThisRequest && !response.ok) {
@@ -498,18 +492,8 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
       return response
     }
     catch (error) {
-      if (sessionOwnedThisRequest) {
-        try {
-          await finishTerminalSession(env.HYPERDRIVE_CAPGO_DIRECT_EU, sessionKey, 'ws_token_failed')
-        }
-        catch (finishError) {
-          console.error(JSON.stringify({
-            event: 'terminal_mcp_handler_finish_failed',
-            session_key: sessionKey,
-            message: finishError instanceof Error ? finishError.message : String(finishError),
-          }))
-        }
-      }
+      if (sessionOwnedThisRequest)
+        await releaseRefusedMcpSession(env, sessionKey)
       return authErrorResponse(error)
     }
   }

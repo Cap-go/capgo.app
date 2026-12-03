@@ -21,19 +21,10 @@ const noopExecutionContext = {
 
 const ROOT = resolve(import.meta.dirname, '..')
 
-const sessionActive = vi.hoisted(() => ({ value: true }))
-
 vi.mock('@cloudflare/sandbox', () => ({
   Files: class {},
 }))
 
-vi.mock('../cloudflare_workers/terminal/lib/apikey.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../cloudflare_workers/terminal/lib/apikey.ts')>()
-  return {
-    ...actual,
-    isTerminalSessionActive: vi.fn(async () => sessionActive.value),
-  }
-})
 
 function mcpHeaders(sessionId?: string): HeadersInit {
   const headers: Record<string, string> = {
@@ -58,7 +49,6 @@ describe('terminal mcp agents.serve durable object', () => {
   let prebuiltDir: string
   let terminalModules: {
     handleTerminalMcpRequest: typeof import('../cloudflare_workers/terminal/lib/mcp_serve.ts').handleTerminalMcpRequest
-    handleTerminalMcpWhenSessionActive: typeof import('../cloudflare_workers/terminal/lib/mcp_active.ts').handleTerminalMcpWhenSessionActive
     getAgentByName: typeof import('../cloudflare_workers/terminal/lib/agent_routing.ts').getAgentByName
     terminalMcpSessionHeaderId: typeof import('../cloudflare_workers/terminal/lib/security.ts').terminalMcpSessionHeaderId
     terminalDurableObjectName: typeof import('../cloudflare_workers/terminal/lib/security.ts').terminalDurableObjectName
@@ -80,16 +70,13 @@ describe('terminal mcp agents.serve durable object', () => {
         }
       } as unknown as typeof URLPattern
     }
-    sessionActive.value = true
-    const [mcpServe, mcpActive, agentRouting, security] = await Promise.all([
+    const [mcpServe, agentRouting, security] = await Promise.all([
       import('../cloudflare_workers/terminal/lib/mcp_serve.ts'),
-      import('../cloudflare_workers/terminal/lib/mcp_active.ts'),
       import('../cloudflare_workers/terminal/lib/agent_routing.ts'),
       import('../cloudflare_workers/terminal/lib/security.ts'),
     ])
     terminalModules = {
       handleTerminalMcpRequest: mcpServe.handleTerminalMcpRequest,
-      handleTerminalMcpWhenSessionActive: mcpActive.handleTerminalMcpWhenSessionActive,
       getAgentByName: agentRouting.getAgentByName,
       terminalMcpSessionHeaderId: security.terminalMcpSessionHeaderId,
       terminalDurableObjectName: security.terminalDurableObjectName,
@@ -121,10 +108,9 @@ describe('terminal mcp agents.serve durable object', () => {
       rmSync(prebuiltDir, { recursive: true, force: true })
   })
 
-  it('streamable MCP: init, tools/list, 410 after end, DELETE pins session id', async () => {
+  it('streamable MCP: init, tools/list, tool refused after end, DELETE pins session id', async () => {
     const {
       handleTerminalMcpRequest,
-      handleTerminalMcpWhenSessionActive,
       getAgentByName,
       terminalMcpSessionHeaderId,
       terminalDurableObjectName,
@@ -193,21 +179,22 @@ describe('terminal mcp agents.serve durable object', () => {
     const agent = await getAgentByName(env.TERMINAL_SESSION, agentName, { props: session })
     const endResponse = await agent.fetch(new Request('https://do/terminal/end', { method: 'POST' }))
     expect(endResponse.status).toBe(200)
-    sessionActive.value = false
 
-    const ended = await handleTerminalMcpWhenSessionActive(
+    // The Worker route refuses ended sessions before this point (no live row); the Durable
+    // Object still refuses a tool call on its own once it has ended.
+    const ended = await handleTerminalMcpRequest(
       new Request('https://api.capgo.app/terminal/mcp', {
         method: 'POST',
         headers: mcpHeaders(pinned),
-        body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} }),
+        body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'run_command', arguments: { command: 'true' } } }),
       }),
       env,
       session,
       noopExecutionContext,
     )
-    expect(ended.status).toBe(410)
-
-    sessionActive.value = true
+    expect(ended.status).toBe(200)
+    const refused = await readSseJson(ended)
+    expect(refused.payload).toMatchObject({ id: 3, result: { isError: true, content: [{ type: 'text', text: 'session_ended' }] } })
     const delSessionKey = buildSessionKey('00000000-0000-4000-8000-000000000012', 'com.test.mcpdo.app', 'sess-do-del')
     const delSession = {
       sessionKey: delSessionKey,

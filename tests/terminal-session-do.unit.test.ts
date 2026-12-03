@@ -493,6 +493,18 @@ describe('TerminalSession durable object', () => {
     expect([...data.keys()]).toEqual(['terminal_session_ended'])
   })
 
+  it('an end for a key with no session leaves no ended marker, so a later start with that key works', async () => {
+    const { session, data } = await newSession()
+    session.props = SESSION
+    finalizeMock.mockResolvedValueOnce({ billedMinutes: 0, finalized: true, sessionExists: false })
+
+    const response = await session.onRequest(new Request('https://do/terminal/end', { method: 'POST' }))
+
+    expect(response.status).toBe(200)
+    expect(data.has('terminal_session_ended')).toBe(false)
+    expect(session.state.ended).toBe(false)
+  })
+
   it('a recreated object for an ended session refuses to start, even after its storage was cleared', async () => {
     const { TerminalSession } = await import('../cloudflare_workers/terminal/terminal_session.ts')
     const { session, ctx, data } = await newSession()

@@ -23,7 +23,10 @@ vi.mock('../cloudflare_workers/terminal/lib/apikey.ts', async (importOriginal) =
   return { ...actual, reserveTerminalSession: mocks.reserve, activeTerminalSessionStartedAtMs: mocks.startedAt, validateApiKeyForApp: mocks.validateKey, setTerminalWsToken: mocks.setWsToken, finishTerminalSession: mocks.finish }
 })
 vi.mock('../cloudflare_workers/terminal/lib/agent_routing.ts', () => ({ getAgentByName: mocks.getAgentByName }))
-vi.mock('../cloudflare_workers/terminal/lib/mcp_active.ts', () => ({ handleTerminalMcpWhenSessionActive: mocks.mcpActive }))
+vi.mock('../cloudflare_workers/terminal/lib/mcp_serve.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../cloudflare_workers/terminal/lib/mcp_serve.ts')>()
+  return { ...actual, handleTerminalMcpRequest: mocks.mcpActive }
+})
 
 const ORG = '11111111-1111-4111-8111-111111111111'
 const SESSION = '22222222-2222-4222-8222-222222222222'
@@ -270,23 +273,50 @@ describe('standalone MCP route methods', () => {
   })
 
   const initBody = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '1' } } })
-  const mcpPost = async () => {
+  const mcpRequest = async (method: 'POST' | 'GET', body?: string) => {
     const { default: worker } = await import('../cloudflare_workers/terminal/index.ts')
-    return worker.fetch(new Request(mcpUrl, {
-      method: 'POST',
-      body: initBody,
-      headers: { 'capgkey': 'k', 'accept': 'application/json, text/event-stream', 'content-type': 'application/json' },
-    }), env as never, { waitUntil: () => {}, passThroughOnException: () => {} } as never)
+    const headers: Record<string, string> = method === 'POST'
+      ? { 'capgkey': 'k', 'accept': 'application/json, text/event-stream', 'content-type': 'application/json' }
+      : { capgkey: 'k', accept: 'text/event-stream' }
+    return worker.fetch(new Request(mcpUrl, { method, body, headers }), env as never, { waitUntil: () => {}, passThroughOnException: () => {} } as never)
   }
+  const mcpPost = () => mcpRequest('POST', initBody)
 
   it('routes a newly reserved session on the reservation result, without a cached status read', async () => {
     mocks.validateKey.mockResolvedValue({ apikeyId: 7 })
     mocks.reserve.mockResolvedValue({ ok: true, created: true, startedAtMs: 5_000 })
+    // A cached read would answer "no session" for a key reserved a moment ago.
+    mocks.startedAt.mockResolvedValue(null)
     mocks.mcpActive.mockResolvedValueOnce(new Response('ok', { status: 200 }))
     const response = await mcpPost()
     expect(response.status).toBe(200)
-    expect(mocks.mcpActive.mock.calls[0]?.[4]).toMatchObject({ sessionOwnedThisRequest: true, activeConfirmed: true })
+    expect(mocks.startedAt).not.toHaveBeenCalled()
+    expect(mocks.mcpActive.mock.calls[0]?.[2]).toMatchObject({ sessionKey: `${ORG}:com.example.app:${SESSION}`, startedAtMs: 5_000 })
     expect(mocks.finish).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a non-initialize POST', () => mcpRequest('POST', JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }))],
+    ['a GET stream', () => mcpRequest('GET')],
+  ])('answers %s for an unknown session with 404, never reserving or ending one', async (_name, send) => {
+    mocks.validateKey.mockResolvedValue({ apikeyId: 7 })
+    mocks.startedAt.mockResolvedValue(null)
+    const response = await send()
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({ error: 'session_not_found' })
+    expect(mocks.reserve).not.toHaveBeenCalled()
+    expect(mocks.finish).not.toHaveBeenCalled()
+    expect(mocks.mcpActive).not.toHaveBeenCalled()
+  })
+
+  it('routes a non-initialize POST for a live session without reserving', async () => {
+    mocks.validateKey.mockResolvedValue({ apikeyId: 7 })
+    mocks.startedAt.mockResolvedValue(9_000)
+    mocks.mcpActive.mockResolvedValueOnce(new Response('ok', { status: 200 }))
+    const response = await mcpRequest('POST', JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }))
+    expect(response.status).toBe(200)
+    expect(mocks.reserve).not.toHaveBeenCalled()
+    expect(mocks.mcpActive.mock.calls[0]?.[2]).toMatchObject({ startedAtMs: 9_000 })
   })
 
   it('releases a session this request created when the MCP layer refuses the request', async () => {

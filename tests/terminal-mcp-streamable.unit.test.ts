@@ -29,7 +29,6 @@ const noopExecutionContext = {
 } as unknown as ExecutionContext
 
 const getAgentByNameMock = vi.fn()
-const isTerminalSessionActiveMock = vi.hoisted(() => vi.fn(async () => true))
 
 vi.mock('../cloudflare_workers/terminal/lib/agent_routing.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../cloudflare_workers/terminal/lib/agent_routing.ts')>()
@@ -39,18 +38,24 @@ vi.mock('../cloudflare_workers/terminal/lib/agent_routing.ts', async (importOrig
   }
 })
 
-vi.mock('../cloudflare_workers/terminal/lib/apikey.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../cloudflare_workers/terminal/lib/apikey.ts')>()
-  return { ...actual, isTerminalSessionActive: isTerminalSessionActiveMock }
-})
-
+/**
+ * A WebSocket pair like the runtime's: messages sent before the client registers its
+ * message listener are queued and delivered once it does, instead of being dropped.
+ */
 function mockBridgeWebSocket() {
   const listeners: Record<string, Array<(event: { data: string }) => void>> = {}
+  const pending: string[] = []
+  const deliver = (data: string) => {
+    for (const fn of listeners.message ?? [])
+      fn({ data })
+  }
   const client = {
     accept: vi.fn(),
     addEventListener: vi.fn((name: string, fn: (event: { data: string }) => void) => {
       listeners[name] = listeners[name] ?? []
       listeners[name].push(fn)
+      if (name === 'message')
+        queueMicrotask(() => pending.splice(0).forEach(deliver))
     }),
     send: vi.fn(),
     close: vi.fn(),
@@ -58,8 +63,10 @@ function mockBridgeWebSocket() {
   const server = {
     accept: vi.fn(),
     send: vi.fn((data: string) => {
-      for (const fn of listeners.message ?? [])
-        fn({ data })
+      if (listeners.message?.length)
+        deliver(data)
+      else
+        pending.push(data)
     }),
     close: vi.fn(),
   }
@@ -111,7 +118,6 @@ describe('terminal mcp streamable http', () => {
   afterEach(() => {
     vi.clearAllMocks()
     vi.resetModules()
-    isTerminalSessionActiveMock.mockImplementation(async () => true)
   })
 
   it('handleTerminalMcpRequest initializes without a client mcp-session-id header', async () => {
@@ -144,76 +150,8 @@ describe('terminal mcp streamable http', () => {
     )
     expect(response.status).toBe(200)
     expect(response.headers.get('mcp-session-id')).toMatch(/^[a-f0-9]{64}$/)
-  })
-
-  it('returns 410 after session ended before routing follow-up mcp', async () => {
-    isTerminalSessionActiveMock.mockResolvedValueOnce(true).mockResolvedValue(false)
-    const { handleTerminalMcpWhenSessionActive } = await import('../cloudflare_workers/terminal/lib/mcp_active.ts')
-    const agent = makeAgent()
-    const sessionKey = buildSessionKey('00000000-0000-4000-8000-000000000001', 'com.test.app', 'sess-end')
-    const terminalNs = await mockStreamableNamespace(agent, sessionKey)
-    const env = { HYPERDRIVE_CAPGO_DIRECT_EU: { connectionString: 'x' }, TERMINAL_SESSION: terminalNs } as never
-    const initResponse = await handleTerminalMcpWhenSessionActive(
-      new Request('https://api.capgo.app/terminal/mcp', {
-        method: 'POST',
-        headers: mcpHeaders(),
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'initialize',
-          params: {
-            protocolVersion: '2025-11-25',
-            capabilities: {},
-            clientInfo: { name: 'vitest', version: '1' },
-          },
-        }),
-      }),
-      env,
-      {
-        sessionKey,
-        orgId: '00000000-0000-4000-8000-000000000001',
-        appId: 'com.test.app',
-      },
-      noopExecutionContext,
-    )
-    expect(initResponse.status).toBe(200)
-
-    const ended = await handleTerminalMcpWhenSessionActive(
-      new Request('https://api.capgo.app/terminal/mcp', {
-        method: 'POST',
-        headers: mcpHeaders(),
-        body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/list', params: {} }),
-      }),
-      env,
-      {
-        sessionKey,
-        orgId: '00000000-0000-4000-8000-000000000001',
-        appId: 'com.test.app',
-      },
-      noopExecutionContext,
-    )
-    expect(ended.status).toBe(410)
-    expect(isTerminalSessionActiveMock).toHaveBeenCalledTimes(2)
-  })
-
-  it('skips the cached status read when the caller already confirmed the session is active', async () => {
-    isTerminalSessionActiveMock.mockResolvedValue(false)
-    const { handleTerminalMcpWhenSessionActive } = await import('../cloudflare_workers/terminal/lib/mcp_active.ts')
-    const agent = makeAgent()
-    const sessionKey = buildSessionKey('00000000-0000-4000-8000-000000000001', 'com.test.app', 'sess-confirmed')
-    const terminalNs = await mockStreamableNamespace(agent, sessionKey)
-    const response = await handleTerminalMcpWhenSessionActive(
-      new Request('https://api.capgo.app/terminal/mcp', {
-        method: 'POST',
-        headers: mcpHeaders(),
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'vitest', version: '1' } } }),
-      }),
-      { HYPERDRIVE_CAPGO_DIRECT_EU: { connectionString: 'x' }, TERMINAL_SESSION: terminalNs } as never,
-      { sessionKey, orgId: '00000000-0000-4000-8000-000000000001', appId: 'com.test.app' },
-      noopExecutionContext,
-      { activeConfirmed: true },
-    )
-    expect(response.status).toBe(200)
-    expect(isTerminalSessionActiveMock).not.toHaveBeenCalled()
+    // The SSE stream carries the initialize result and then ends.
+    const body = await response.text()
+    expect(body).toContain('"result":{"protocolVersion":"2025-11-25"')
   })
 })

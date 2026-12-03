@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(35);
+SELECT plan(36);
 
 INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
 VALUES (
@@ -238,6 +238,12 @@ SELECT is(
   'reused reserve returns the original started_at_ms'
 );
 
+SELECT is(
+  public.terminal_session_finish('046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:never-reserved', 'client_end'),
+  NULL::integer,
+  'finish returns NULL for a key with no session'
+);
+
 -- Single-use WebSocket connect token.
 SELECT is(
   public.terminal_session_set_ws_token('046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s8', 'hash-one', 300),
@@ -247,19 +253,19 @@ SELECT is(
 
 SELECT is(
   public.terminal_session_consume_ws_token('046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s8', 'hash-wrong'),
-  false,
+  NULL::bigint,
   'consume_ws_token rejects a wrong hash'
 );
 
 SELECT is(
   public.terminal_session_consume_ws_token('046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s8', 'hash-one'),
-  true,
-  'consume_ws_token accepts the stored hash once'
+  (SELECT floor(extract(epoch FROM started_at) * 1000)::bigint FROM public.terminal_sessions WHERE session_key = '046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s8'),
+  'consume_ws_token accepts the stored hash once and returns the session start'
 );
 
 SELECT is(
   public.terminal_session_consume_ws_token('046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s8', 'hash-one'),
-  false,
+  NULL::bigint,
   'consume_ws_token rejects a replay of the same hash'
 );
 
@@ -275,7 +281,7 @@ WHERE session_key = '046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.sess
 
 SELECT is(
   public.terminal_session_consume_ws_token('046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s8', 'hash-two'),
-  false,
+  NULL::bigint,
   'consume_ws_token rejects an expired token'
 );
 

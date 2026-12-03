@@ -334,6 +334,8 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
 AS $$
+-- Returns the billed minutes; 0 when the session already ended; NULL when no session
+-- exists for the key, so the caller can tell an unknown key from an ended session.
 DECLARE
   v_row public.terminal_sessions%ROWTYPE;
   v_minutes integer;
@@ -345,7 +347,10 @@ BEGIN
   WHERE session_key = p_session_key
   FOR UPDATE;
 
-  IF NOT FOUND OR v_row.status <> 'active' THEN
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+  IF v_row.status <> 'active' THEN
     RETURN 0;
   END IF;
 
@@ -433,13 +438,16 @@ CREATE OR REPLACE FUNCTION public.terminal_session_consume_ws_token(
   p_session_key text,
   p_token_hash text
 )
-RETURNS boolean
+RETURNS bigint
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
 AS $$
+-- Consumes the single-use connect token and returns the session started_at in epoch ms,
+-- or NULL when the token is wrong, expired or the session is not live. The upgrade uses
+-- this write result instead of a separate (cacheable) status read.
 DECLARE
-  v_ok boolean;
+  v_started_at_ms bigint;
 BEGIN
   UPDATE public.terminal_sessions
   SET ws_connect_token_hash = NULL,
@@ -451,8 +459,8 @@ BEGIN
     AND ws_connect_token_expires_at IS NOT NULL
     AND ws_connect_token_expires_at > now()
     AND started_at + make_interval(mins => max_duration_minutes) > now()
-  RETURNING true INTO v_ok;
-  RETURN COALESCE(v_ok, false);
+  RETURNING floor(extract(epoch FROM started_at) * 1000)::bigint INTO v_started_at_ms;
+  RETURN v_started_at_ms;
 END;
 $$;
 

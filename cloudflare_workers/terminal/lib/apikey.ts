@@ -248,16 +248,18 @@ export async function consumeTerminalWsToken(
   hyperdrive: PostgresHyperdrive,
   sessionKey: string,
   tokenHash: string,
-): Promise<boolean> {
+): Promise<number | null> {
   const client = new Client({ connectionString: hyperdrive.connectionString })
   await client.connect()
   try {
-    const result = await queryInWriteTransaction<{ ok: boolean }>(
+    // The consume is a write, so its result (the live session's started_at) is never a
+    // cached read; the upgrade relies on it instead of a separate status read.
+    const result = await queryInWriteTransaction<{ started_at_ms: string | number | null }>(
       client,
-      'SELECT public.terminal_session_consume_ws_token($1::text, $2::text) AS ok',
+      'SELECT public.terminal_session_consume_ws_token($1::text, $2::text) AS started_at_ms',
       [sessionKey, tokenHash],
     )
-    return Boolean(result.rows[0]?.ok)
+    return parseEpochMs(result.rows[0]?.started_at_ms) ?? null
   }
   finally {
     await client.end().catch(() => {})
@@ -297,37 +299,24 @@ export async function activeTerminalSessionStartedAtMs(
   }
 }
 
-export async function isTerminalSessionActive(
-  hyperdrive: PostgresHyperdrive,
-  sessionKey: string,
-): Promise<boolean> {
-  const client = new Client({ connectionString: hyperdrive.connectionString })
-  await client.connect()
-  try {
-    return sessionLiveAt(await readSessionStatus(client, sessionKey), Date.now()) !== null
-  }
-  finally {
-    await client.end().catch(() => {})
-  }
-}
-
 export async function finalizeTerminalSession(
   hyperdrive: PostgresHyperdrive,
   sessionKey: string,
   reason: string,
   endedAtMs?: number,
-): Promise<{ billedMinutes: number, finalized: boolean }> {
+): Promise<{ billedMinutes: number, finalized: boolean, sessionExists: boolean }> {
   const client = new Client({ connectionString: hyperdrive.connectionString })
   await client.connect()
   try {
     const endedAt = endedAtMs === undefined ? null : new Date(endedAtMs).toISOString()
-    const result = await queryInWriteTransaction<{ minutes: number }>(
+    const result = await queryInWriteTransaction<{ minutes: number | null }>(
       client,
       'SELECT public.terminal_session_finish($1::text, $2::text, $3::timestamptz) AS minutes',
       [sessionKey, reason, endedAt],
     )
-    const billedMinutes = result.rows[0]?.minutes ?? 0
-    return { billedMinutes, finalized: true }
+    // NULL means no session exists for the key (see terminal_session_finish).
+    const minutes = result.rows[0]?.minutes
+    return { billedMinutes: minutes ?? 0, finalized: true, sessionExists: minutes !== null && minutes !== undefined }
   }
   finally {
     await client.end().catch(() => {})

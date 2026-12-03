@@ -483,14 +483,19 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     await this.restoreSessionIdentityFromStorage()
     const key = await this.sessionKeyForTeardown()
     let dbFinalized = !key
+    // Set when the database has no session for this key (an end call for an unused key).
+    let noSuchSession = false
     if (key) {
       dbFinalized = await finalizeOrScheduleRetry({
         storage: this.ctx.storage as unknown as TeardownStorage,
         sessionKey: key,
         reason,
         endedAtMs,
-        finalize: (sessionKey, finishReason, finishEndedAtMs) =>
-          finalizeTerminalSession(this.env.HYPERDRIVE_CAPGO_DIRECT_EU, sessionKey, finishReason, finishEndedAtMs),
+        finalize: async (sessionKey, finishReason, finishEndedAtMs) => {
+          const result = await finalizeTerminalSession(this.env.HYPERDRIVE_CAPGO_DIRECT_EU, sessionKey, finishReason, finishEndedAtMs)
+          noSuchSession = result.sessionExists === false
+          return result
+        },
         nowMs: () => Date.now(),
         onError: (error) => {
           console.error(JSON.stringify({
@@ -514,8 +519,16 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     const destroyed = await this.destroyContainer()
     // Keep the session state until both the DB row is final and the container is gone,
     // so a failed step is retried by the alarm instead of being forgotten.
-    if (dbFinalized && destroyed)
+    if (dbFinalized && destroyed) {
+      if (noSuchSession) {
+        // Nothing was ever reserved under this key: forget it entirely, with no ended marker,
+        // so a later start with the same key is not refused.
+        await this.ctx.storage.deleteAll()
+        this.setState({ ...this.initialState })
+        return
+      }
       await this.clearStorageKeepTombstone()
+    }
   }
 
   /** Clears the session storage but keeps a durable ended marker (see ENDED_TOMBSTONE_STORAGE). */

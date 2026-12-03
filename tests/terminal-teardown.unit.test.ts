@@ -139,6 +139,22 @@ describe('terminal teardown finish retry', () => {
     expect(onExhausted).not.toHaveBeenCalled()
   })
 
+  it('finalizeTerminalSession reports whether a session exists for the key', async () => {
+    const { finalizeTerminalSession } = await import('../cloudflare_workers/terminal/lib/apikey.ts')
+    pgQueries.rows = [{ minutes: null }]
+    expect(await finalizeTerminalSession({ connectionString: 'postgres://unused' }, 'k', 'client_end')).toEqual({ billedMinutes: 0, finalized: true, sessionExists: false })
+    pgQueries.rows = [{ minutes: 0 }]
+    expect(await finalizeTerminalSession({ connectionString: 'postgres://unused' }, 'k', 'client_end')).toEqual({ billedMinutes: 0, finalized: true, sessionExists: true })
+  })
+
+  it('consumeTerminalWsToken returns the live session start from the write, or null', async () => {
+    const { consumeTerminalWsToken } = await import('../cloudflare_workers/terminal/lib/apikey.ts')
+    pgQueries.rows = [{ started_at_ms: '1796000000000' }]
+    expect(await consumeTerminalWsToken({ connectionString: 'postgres://unused' }, 'k', 'h')).toBe(1_796_000_000_000)
+    pgQueries.rows = [{ started_at_ms: null }]
+    expect(await consumeTerminalWsToken({ connectionString: 'postgres://unused' }, 'k', 'h')).toBeNull()
+  })
+
   it('finalizeTerminalSession sends the teardown time as p_ended_at', async () => {
     const { finalizeTerminalSession } = await import('../cloudflare_workers/terminal/lib/apikey.ts')
     pgQueries.rows = [{ minutes: 5 }]
@@ -250,8 +266,7 @@ describe('terminal session clock seeded from the DB reservation', () => {
     const apikey = await import('../cloudflare_workers/terminal/lib/apikey.ts')
     pgQueries.rows = []
     await apikey.activeTerminalSessionStartedAtMs({ connectionString: 'postgres://unused' }, 'k')
-    await apikey.isTerminalSessionActive({ connectionString: 'postgres://unused' }, 'k')
-    expect(pgQueries.calls).toHaveLength(2)
+    expect(pgQueries.calls).toHaveLength(1)
     for (const call of pgQueries.calls)
       expect(call.sql).not.toMatch(/now\(|clock_timestamp|current_timestamp/i)
     const source = (await import('node:fs')).readFileSync('cloudflare_workers/terminal/lib/apikey.ts', 'utf8')
