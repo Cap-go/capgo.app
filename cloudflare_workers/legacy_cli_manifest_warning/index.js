@@ -79,7 +79,10 @@ const LEGACY_REST_RPCS = new Set([
   'request_actor_user_id',
 ])
 
-function legacyRestTarget(url) {
+function legacyRestTarget(url, headers) {
+  const authorization = headers.get('authorization')
+  if (!headers.get('capgkey') || (authorization && authorization !== `Bearer ${headers.get('apikey')}`))
+    return null
   if (url.hostname !== 'sb.capgo.app' || !url.pathname.startsWith(REST_PREFIX))
     return null
   const path = url.pathname.slice(REST_PREFIX.length)
@@ -108,7 +111,7 @@ const legacySnippet = {
     if (target)
       return fetch(new Request(target, request))
 
-    const restTarget = legacyRestTarget(url)
+    const restTarget = legacyRestTarget(url, request.headers)
     const upstream = restTarget ? new Request(restTarget, request) : request
 
     const isWarningsRpc = request.method === 'POST'

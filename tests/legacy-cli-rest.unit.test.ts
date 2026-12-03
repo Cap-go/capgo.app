@@ -237,7 +237,7 @@ describe('legacy CLI upload routing on sb.capgo.app', () => {
 
     await snippet.fetch(new Request(`https://sb.capgo.app${path}?select=id&app_id=eq.a`, {
       method: 'POST',
-      headers: { capgkey: 'key-123', prefer: 'return=representation', 'content-type': 'application/json' },
+      headers: { capgkey: 'key-123', authorization: 'Bearer anon', apikey: 'anon', prefer: 'return=representation', 'content-type': 'application/json' },
       body: '{"orgid":"o"}',
     }))
 
@@ -249,13 +249,24 @@ describe('legacy CLI upload routing on sb.capgo.app', () => {
     expect(await forwarded.text()).toBe('{"orgid":"o"}')
   })
 
+  it.each([false, true])('preserves a user session on hosted PostgREST (with capgkey: %s)', async (withKey) => {
+    const origin = vi.fn(async (_input: RequestInfo | URL) => Response.json([]))
+    vi.stubGlobal('fetch', origin)
+    const headers = new Headers({ authorization: 'Bearer user-session', apikey: 'anon' })
+    if (withKey)
+      headers.set('capgkey', 'key-123')
+    const request = new Request('https://sb.capgo.app/rest/v1/apps', { headers })
+    await snippet.fetch(request)
+    expect(origin).toHaveBeenCalledWith(request)
+  })
+
   it('keeps the legacy manifest warning when the warnings RPC is answered by the API', async () => {
     const origin = vi.fn(async (_input: RequestInfo | URL) => Response.json([]))
     vi.stubGlobal('fetch', origin)
 
     const response = await snippet.fetch(new Request('https://sb.capgo.app/rest/v1/rpc/get_organization_cli_warnings', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', capgkey: 'key-123' },
       body: JSON.stringify({ orgid: 'o', cli_version: '7.12.0' }),
     }))
 

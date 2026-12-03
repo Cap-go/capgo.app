@@ -51,7 +51,7 @@ deployment before any write.
 CLIs older than 8.90.1 upload bundles with supabase-js, which calls PostgREST on
 `sb.capgo.app`. `legacy_cli_manifest_warning` sends the upload calls (the tables
 and RPCs in `supabase/functions/_backend/utils/legacy_cli_rest_allowlist.ts`) to
-`https://api.capgo.app/private/legacy_cli/rest/v1/...`. That route turns each
+`https://api.capgo.app/private/legacy_cli/rest/v1/...`. Only CLI requests carrying a Capgo API key use the adapter. Requests with a separate user bearer token stay on hosted Supabase. That route turns each
 PostgREST request into a console query, runs it as `anon` with the CLI's
 `capgkey` header in `request.headers` (as PostgREST did), and answers in the
 PostgREST wire format. Other PostgREST paths still reach hosted Supabase. The

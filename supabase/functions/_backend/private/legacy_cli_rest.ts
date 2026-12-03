@@ -126,44 +126,43 @@ function pageOperation(search: URLSearchParams): ConsoleQueryOperation | null {
   return limit === null ? null : { method: 'limit', args: [limit] }
 }
 
+function insertOperation(input: LegacyRestInput, prefer: Set<string>): ConsoleQueryOperation {
+  const ignoreDuplicates = prefer.has('resolution=ignore-duplicates')
+  if (ignoreDuplicates || prefer.has('resolution=merge-duplicates'))
+    return { method: 'upsert', args: [input.body, { onConflict: input.search.get('on_conflict') ?? undefined, ignoreDuplicates }] }
+  return { method: 'insert', args: [input.body] }
+}
+
+function writeOperation(method: string, input: LegacyRestInput, prefer: Set<string>): { verb: 'insert' | 'update' | 'delete', operation: ConsoleQueryOperation } {
+  switch (method) {
+    case 'POST': return { verb: 'insert', operation: insertOperation(input, prefer) }
+    case 'PATCH': return { verb: 'update', operation: { method: 'update', args: [input.body] } }
+    case 'DELETE': return { verb: 'delete', operation: { method: 'delete', args: [] } }
+    default: return fail('Unsupported method', 'PGRST117', 405)
+  }
+}
+
 function tablePlan(name: string, input: LegacyRestInput): LegacyRestPlan {
   const method = input.method.toUpperCase()
   const prefer = preferTokens(input.prefer)
   const count = [...prefer].some(token => /^count=(?:exact|planned|estimated)$/.test(token))
   const object = acceptsObject(input.accept)
-  const select = input.search.get('select')
+  const select = input.search.get('select') ?? '*'
   const operations: ConsoleQueryOperation[] = []
   let verb: LegacyRestPlan['verb']
   let representation = false
 
   if (method === 'GET' || method === 'HEAD') {
     verb = method === 'HEAD' ? 'head' : 'read'
-    operations.push({ method: 'select', args: [select ?? '*', { count: count ? 'exact' : undefined, head: method === 'HEAD' }] })
-  }
-  else if (method === 'POST' || method === 'PATCH' || method === 'DELETE') {
-    representation = prefer.has('return=representation')
-    if (method === 'POST') {
-      verb = 'insert'
-      const merge = prefer.has('resolution=merge-duplicates')
-      const ignore = prefer.has('resolution=ignore-duplicates')
-      if (merge || ignore)
-        operations.push({ method: 'upsert', args: [input.body, { onConflict: input.search.get('on_conflict') ?? undefined, ignoreDuplicates: ignore }] })
-      else
-        operations.push({ method: 'insert', args: [input.body] })
-    }
-    else if (method === 'PATCH') {
-      verb = 'update'
-      operations.push({ method: 'update', args: [input.body] })
-    }
-    else {
-      verb = 'delete'
-      operations.push({ method: 'delete', args: [] })
-    }
-    if (representation)
-      operations.push({ method: 'select', args: [select ?? '*'] })
+    operations.push({ method: 'select', args: [select, { count: count ? 'exact' : undefined, head: method === 'HEAD' }] })
   }
   else {
-    fail('Unsupported method', 'PGRST117', 405)
+    const write = writeOperation(method, input, prefer)
+    verb = write.verb
+    operations.push(write.operation)
+    representation = prefer.has('return=representation')
+    if (representation)
+      operations.push({ method: 'select', args: [select] })
   }
 
   // PostgREST ignores filters on an insert; the compiler never applies them there.
@@ -241,6 +240,18 @@ function contentRange(rows: number, total: number | null): string {
   return `${range}/${total ?? '*'}`
 }
 
+function rowCount(data: unknown): number {
+  if (Array.isArray(data))
+    return data.length
+  return data == null ? 0 : 1
+}
+
+function writeStatus(plan: LegacyRestPlan): number {
+  if (plan.verb === 'insert')
+    return 201
+  return plan.representation ? 200 : 204
+}
+
 // Same statuses and bodies as PostgREST: 201 for an insert, 204 for a write
 // without representation, Content-Range for a count, and the error object.
 export function legacyRestResponse(plan: LegacyRestPlan, result: ConsoleQueryResult): LegacyRestResponse {
@@ -260,7 +271,7 @@ export function legacyRestResponse(plan: LegacyRestPlan, result: ConsoleQueryRes
   if (plan.verb === 'head')
     return { status: 200, body: null, headers: { ...JSON_HEADERS, 'content-range': contentRange(0, result.count) } }
 
-  const rows = Array.isArray(result.data) ? result.data.length : result.data == null ? 0 : 1
+  const rows = rowCount(result.data)
   const headers: Record<string, string> = { ...JSON_HEADERS }
   if (plan.count || plan.verb === 'read')
     headers['content-range'] = contentRange(rows, plan.count ? result.count : null)
@@ -268,7 +279,7 @@ export function legacyRestResponse(plan: LegacyRestPlan, result: ConsoleQueryRes
   if (plan.verb === 'read')
     return { status: 200, body: JSON.stringify(result.data ?? []), headers }
 
-  const status = plan.verb === 'insert' ? 201 : plan.representation ? 200 : 204
+  const status = writeStatus(plan)
   if (!plan.representation)
     return { status, body: null, headers }
   return { status, body: JSON.stringify(result.data ?? []), headers }
