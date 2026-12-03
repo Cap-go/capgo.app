@@ -8169,6 +8169,33 @@ BEGIN
     SET last_processed_id = LEAST(bp.last_processed_id, v_ids[1] - 1), updated_at = now();
   END IF;
 
+  IF v_sessions_enabled THEN
+    -- Sessions before file rows, as in delta_sessions_attach and
+    -- delta_files_compact_on_insert: an upload holding a new, uncommitted
+    -- session key must never wait on a file row this task already locked
+    -- while this task waits on that key. A session of a row that later
+    -- fails the exact path check stays unused, like any other session row.
+    INSERT INTO public.delta_sessions (app_id, session)
+    SELECT DISTINCT candidate.app_id, pg_catalog.decode(candidate.m[1], 'hex')
+    FROM (
+      SELECT df.app_id, pg_catalog.regexp_match(
+        pg_catalog.substr(df.s3_path, pg_catalog.length(prefixed.prefix) + 1),
+        '^((?:[0-9a-f]{2})+)/[0-9a-f]{64}_'
+      ) AS m
+      FROM public.delta_files AS df
+      CROSS JOIN LATERAL (
+        SELECT 'orgs/' || pg_catalog.substr(df.s3_path, 6, 36) || '/apps/' || df.app_id || '/delta/' AS prefix
+      ) AS prefixed
+      WHERE df.id = ANY (v_ids)
+        AND df.path_sha IS NULL
+        AND pg_catalog.substr(df.s3_path, 6, 36) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        AND pg_catalog.starts_with(df.s3_path, prefixed.prefix)
+    ) AS candidate
+    WHERE candidate.m IS NOT NULL
+    ORDER BY 1, 2
+    ON CONFLICT (app_id, session) DO NOTHING;
+  END IF;
+
   WITH prefixed AS (
     SELECT
       df.id,
@@ -8251,6 +8278,99 @@ $_$;
 
 
 ALTER FUNCTION "public"."delta_files_compact"("p_batch_size" integer) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."delta_files_compact_on_insert"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $_$
+DECLARE
+  v_org_text text;
+  v_prefix text;
+  v_rest text;
+  v_head text[];
+  v_org uuid;
+  v_session bytea;
+  v_sha bytea;
+  v_session_id integer;
+BEGIN
+  -- Already compact (tests, backfills) or not yet allowed: keep the row as
+  -- written; delta_files_compact / delta_sessions_move handle it later.
+  IF NEW.path_sha IS NOT NULL OR NEW.file_hash_bin IS NOT NULL
+    OR NEW.path_session IS NOT NULL OR NEW.path_session_id IS NOT NULL THEN
+    RETURN NEW;
+  END IF;
+  -- Same truth table as delta_storage_setting(name, false), read in one
+  -- lookup and without its exception block (a subtransaction per call).
+  IF (
+    SELECT pg_catalog.count(*)
+    FROM private.settings AS s
+    WHERE s.name IN ('CAPGO_DELTA_FILES_COMPACT_ENABLED', 'CAPGO_DELTA_SESSIONS_ENABLED')
+      AND pg_catalog.lower(pg_catalog.btrim(s.value)) IN ('true', 'on', '1')
+  ) <> 2 THEN
+    RETURN NEW;
+  END IF;
+
+  -- '<prefix>[<session>/]<sha>_<file_name>' with
+  -- prefix = 'orgs/<org>/apps/<app_id>/delta/', as in delta_files_compact.
+  v_org_text := pg_catalog.substr(NEW.s3_path, 6, 36);
+  v_prefix := 'orgs/' || v_org_text || '/apps/' || NEW.app_id || '/delta/';
+  IF v_org_text ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    AND pg_catalog.starts_with(NEW.s3_path, v_prefix) THEN
+    v_rest := pg_catalog.substr(NEW.s3_path, pg_catalog.length(v_prefix) + 1);
+    IF pg_catalog.length(v_rest) > pg_catalog.length(NEW.file_name) + 1
+      AND pg_catalog.right(v_rest, pg_catalog.length(NEW.file_name) + 1) = '_' || NEW.file_name THEN
+      v_head := pg_catalog.regexp_match(
+        pg_catalog.left(v_rest, pg_catalog.length(v_rest) - pg_catalog.length(NEW.file_name) - 1),
+        '^(?:((?:[0-9a-f]{2})+)/)?([0-9a-f]{64})$'
+      );
+    END IF;
+  END IF;
+
+  IF v_head IS NOT NULL THEN
+    v_org := v_org_text::uuid;
+    v_session := pg_catalog.decode(v_head[1], 'hex');
+    v_sha := pg_catalog.decode(v_head[2], 'hex');
+    IF public.delta_file_s3_path('', NEW.app_id, NEW.file_name, v_org, v_session, v_sha) = NEW.s3_path THEN
+      IF v_session IS NOT NULL THEN
+        -- Same rows as delta_sessions_attach: one row per (app_id, session).
+        SELECT ds.id INTO v_session_id
+        FROM public.delta_sessions AS ds
+        WHERE ds.app_id = NEW.app_id AND ds.session = v_session;
+        IF v_session_id IS NULL THEN
+          INSERT INTO public.delta_sessions (app_id, session)
+          VALUES (NEW.app_id, v_session)
+          ON CONFLICT (app_id, session) DO NOTHING
+          RETURNING id INTO v_session_id;
+        END IF;
+        IF v_session_id IS NULL THEN
+          -- A concurrent upload of the same session committed first.
+          SELECT ds.id INTO v_session_id
+          FROM public.delta_sessions AS ds
+          WHERE ds.app_id = NEW.app_id AND ds.session = v_session;
+        END IF;
+      END IF;
+
+      IF v_session IS NULL OR v_session_id IS NOT NULL THEN
+        NEW.s3_path := '';
+        NEW.path_org := v_org;
+        NEW.path_sha := v_sha;
+        NEW.path_session_id := v_session_id;
+      END IF;
+    END IF;
+  END IF;
+
+  IF NEW.file_hash ~ '^(?:[0-9a-f]{2})+$' THEN
+    NEW.file_hash_bin := pg_catalog.decode(NEW.file_hash, 'hex');
+    NEW.file_hash := '';
+  END IF;
+
+  RETURN NEW;
+END;
+$_$;
+
+
+ALTER FUNCTION "public"."delta_files_compact_on_insert"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."delta_gc_begin_delete"("p_app_id" "text", "p_paths" "text"[], "p_lease_ms" integer DEFAULT 2000) RETURNS "text"[]
@@ -10267,13 +10387,23 @@ BEGIN
       FROM public.version_files vf
       JOIN public.app_versions av ON av.id = vf.app_version_id
       WHERE vf.file_ids && (
+        -- Compare what a manifest serves (name, size, rebuilt path and hash),
+        -- not how the row stores it: compaction and the session move rewrite
+        -- the columns of every new row without changing any published value.
         SELECT pg_catalog.array_agg(n.id)
-        FROM old_rows o JOIN new_rows n ON n.id = o.id
-        WHERE (o.file_size, o.s3_path, o.file_name, o.file_hash, o.path_org, o.path_session, o.path_sha,
-               o.file_hash_bin, o.path_session_id)
+        FROM old_rows o
+        JOIN new_rows n ON n.id = o.id
+        LEFT JOIN public.delta_sessions os ON os.id = o.path_session_id
+        LEFT JOIN public.delta_sessions ns ON ns.id = n.path_session_id
+        WHERE (o.file_size, o.file_name,
+               public.delta_file_hash(o.file_hash, o.file_hash_bin),
+               public.delta_file_s3_path(o.s3_path, o.app_id, o.file_name, o.path_org,
+                 COALESCE(o.path_session, os.session), o.path_sha))
           IS DISTINCT FROM
-              (n.file_size, n.s3_path, n.file_name, n.file_hash, n.path_org, n.path_session, n.path_sha,
-               n.file_hash_bin, n.path_session_id)
+              (n.file_size, n.file_name,
+               public.delta_file_hash(n.file_hash, n.file_hash_bin),
+               public.delta_file_s3_path(n.s3_path, n.app_id, n.file_name, n.path_org,
+                 COALESCE(n.path_session, ns.session), n.path_sha))
       );
     END IF;
   END IF;
@@ -34067,6 +34197,10 @@ CREATE OR REPLACE TRIGGER "credit_usage_posthog_on_transactions" AFTER INSERT ON
 
 
 
+CREATE OR REPLACE TRIGGER "delta_files_compact_on_insert" BEFORE INSERT ON "public"."delta_files" FOR EACH ROW EXECUTE FUNCTION "public"."delta_files_compact_on_insert"();
+
+
+
 CREATE OR REPLACE TRIGGER "delta_gc_record_orphan_prefixes" BEFORE DELETE ON "public"."apps" FOR EACH ROW EXECUTE FUNCTION "public"."delta_gc_record_orphan_prefixes"();
 
 
@@ -37891,6 +38025,10 @@ GRANT ALL ON FUNCTION "public"."delta_file_s3_path"("p_s3_path" "text", "p_app_i
 
 REVOKE ALL ON FUNCTION "public"."delta_files_compact"("p_batch_size" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."delta_files_compact"("p_batch_size" integer) TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."delta_files_compact_on_insert"() FROM PUBLIC;
 
 
 
