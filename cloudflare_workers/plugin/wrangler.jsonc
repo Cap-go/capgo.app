@@ -856,6 +856,20 @@
         }
       ]
     },
+    // Self-hosted workerd only (selfhost/capgo-workers), never deployed to Cloudflare.
+    // ENV_NAME carries the EU region: plugin reads need a replica binding of that region,
+    // which the generated config provides (HYPERDRIVE_CAPGO_READ_EU as {connectionString}).
+    // The KV ids match the API worker's selfhost env: both Workers share these namespaces.
+    // selfhost.ts registers the Postgres stats writers (no Analytics Engine on self-host).
+    "selfhost": {
+      "name": "capgo_plugin-selfhost",
+      "main": "./selfhost.ts",
+      "vars": {
+        "ENV_NAME": "capgo_plugin-eu-prod"
+      },
+      "kv_namespaces": [{ "binding": "CHANNEL_SELF_STORE", "id": "selfhost-channel-self-store" }, { "binding": "PLUGIN_NOTIFICATION_QUEUE", "id": "selfhost-plugin-notification-queue" }, { "binding": "PLUGIN_STATE", "id": "selfhost-plugin-state" }],
+      "r2_buckets": [{ "binding": "PLUGIN_STATE_POINTERS", "bucket_name": "capgo-plugin-state-pointers" }]
+    },
     "local": {
       "name": "capgo_plugin-local",
       "vars": {

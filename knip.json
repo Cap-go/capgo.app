@@ -50,7 +50,9 @@
         "playwright/visual-diff.config.ts!",
         "selfhost/r2-shim/src/index.ts!",
         "selfhost/r2-shim/test/**/*.{ts,js}",
-        "selfhost/r2-shim/vitest.config.ts"
+        "selfhost/r2-shim/vitest.config.ts",
+        "selfhost/capgo-workers/render-config.ts!",
+        "selfhost/capgo-workers/test/**/*.ts"
       ],
       "project": [
         "src/**/*.{ts,vue}!",
@@ -61,6 +63,7 @@
         "benches/**/*.ts!",
         "playwright/**/*.ts!",
         "selfhost/r2-shim/**/*.{ts,js}!",
+        "selfhost/capgo-workers/**/*.ts!",
         "*.{ts,mts}!"
       ]
     },
