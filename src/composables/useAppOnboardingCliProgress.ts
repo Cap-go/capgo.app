@@ -173,6 +173,9 @@ export function useAppOnboardingCliProgress(appId: MaybeRefOrGetter<string>, ini
         reportedOnboarding.value = parseAppOnboarding(data.onboarding)
         if (typeof data.hasChannel === 'boolean')
           hasChannel.value = data.hasChannel
+        // Default channels exist without proving the step: drop a stale "no channel".
+        else if (data.defaultChannels && hasChannel.value === false)
+          hasChannel.value = null
         // Only reported on channel-check polls: keep it until the app changes.
         if (data.defaultChannels)
           defaultChannels.value = true

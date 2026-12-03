@@ -24,10 +24,10 @@ INSERT INTO public.apps (app_id, icon_url, owner_org, name)
 VALUES ('com.test.defaultchannels.legacy', '', 'aaaaaaaa-0000-4000-8000-00000000d0c1', 'legacy');
 
 SELECT results_eq(
-    $$ SELECT name::text, public, allow_device_self_set, version IS NULL FROM public.channels
+    $$ SELECT name::text, public, version IS NULL FROM public.channels
        WHERE app_id = 'com.test.defaultchannels.new' ORDER BY name $$,
-    $$ VALUES ('beta', false, true, true), ('dev', false, true, true), ('production', true, true, true) $$,
-    'a new org app starts with bundle-less beta, dev and default production channels'
+    $$ VALUES ('production', true, true) $$,
+    'a new org app starts with a bundle-less default production channel'
 );
 
 SELECT is(
@@ -46,7 +46,7 @@ SELECT is(
     (SELECT count(DISTINCT created_by) FROM public.channels WHERE app_id = 'com.test.defaultchannels.new'
        AND created_by = tests.get_supabase_uid('default_channels_user')),
     1::bigint,
-    'default channels are attributed to the app owner'
+    'the default channel is attributed to the app owner'
 );
 
 SELECT * FROM finish();

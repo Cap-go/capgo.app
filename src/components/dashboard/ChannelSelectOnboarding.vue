@@ -21,11 +21,6 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const groupId = useId()
-const DESCRIPTION_KEYS: Record<string, string> = {
-  production: 'channel-select-onboarding-production',
-  beta: 'channel-select-onboarding-beta',
-  dev: 'channel-select-onboarding-dev',
-}
 // Pre-select production (or whatever is the default channel) to explain the concept;
 // most people are expected to continue without changing it.
 const initialSelection = props.channels.find(channel => channel.name === 'production')?.name
@@ -42,7 +37,8 @@ function track(event: OnboardingChannelEvent, properties: Omit<OnboardingChannel
 }
 
 function select(name: string) {
-  if (selected.value === name)
+  // Keep the picked channel in sync with the pending request.
+  if (isSubmitting.value || selected.value === name)
     return
   selected.value = name
   changeCount.value += 1
@@ -109,7 +105,7 @@ defineExpose({ isSubmitting })
     </header>
 
     <form class="px-5 py-6 sm:px-7" @submit.prevent="submit">
-      <div role="radiogroup" :aria-labelledby="groupId" class="grid gap-3 sm:grid-cols-3">
+      <div role="radiogroup" :aria-labelledby="groupId" class="grid gap-3 sm:grid-cols-2">
         <label
           v-for="channel in channels"
           :key="channel.name"
@@ -125,6 +121,7 @@ defineExpose({ isSubmitting })
             class="d-radio d-radio-primary mt-0.5 h-4.5 w-4.5 shrink-0"
             :value="channel.name"
             :checked="selected === channel.name"
+            :disabled="isSubmitting"
             @change="select(channel.name)"
           >
           <span class="min-w-0">
@@ -134,8 +131,8 @@ defineExpose({ isSubmitting })
                 {{ t('channel-select-onboarding-default-badge') }}
               </span>
             </span>
-            <span v-if="DESCRIPTION_KEYS[channel.name]" class="mt-1 block text-xs leading-5 text-slate-500 dark:text-slate-400">
-              {{ t(DESCRIPTION_KEYS[channel.name]!) }}
+            <span v-if="channel.name === 'production'" class="mt-1 block text-xs leading-5 text-slate-500 dark:text-slate-400">
+              {{ t('channel-select-onboarding-production') }}
             </span>
           </span>
         </label>

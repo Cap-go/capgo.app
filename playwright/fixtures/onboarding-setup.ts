@@ -59,7 +59,7 @@ const presetChannels = params.get('presetChannels') === '1'
 const initialChannels: PreviewChannel[] = params.get('channel') === '1'
   ? [{ id: 1, app_id: previewAppId, name: 'staging', public: true, allow_device_self_set: true }]
   : presetChannels
-    ? ['production', 'beta', 'dev'].map((name, index) => ({ id: index + 1, app_id: previewAppId, name, public: name === 'production', allow_device_self_set: true, version: null }))
+    ? [{ id: 1, app_id: previewAppId, name: 'production', public: true, allow_device_self_set: false, version: null }]
     : []
 const savedChannelStatus = params.get('channelStatus')
 const state = {
