@@ -65,6 +65,9 @@ watch(() => organizationIdentityKey(currentOrganization.value), async () => {
 })
 
 function openCreateForm() {
+  // The open form owns the pending save: switching its target now could send these values to another webhook.
+  if (isSubmittingForm.value)
+    return
   if (!canManageWebhooks.value) {
     toast.error(t('no-permission'))
     return
@@ -74,6 +77,9 @@ function openCreateForm() {
 }
 
 function openEditForm(webhook: Webhook) {
+  // The open form owns the pending save: switching its target now could send these values to another webhook.
+  if (isSubmittingForm.value)
+    return
   if (!canManageWebhooks.value) {
     toast.error(t('no-permission'))
     return
