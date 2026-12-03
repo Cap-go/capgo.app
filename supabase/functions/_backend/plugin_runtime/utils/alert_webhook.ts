@@ -137,6 +137,8 @@ export async function sendAlertAgentWebhook(c: Context, agentPayload: AlertAgent
     return
   }
 
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), ALERT_AGENT_WEBHOOK_TIMEOUT_MS)
   try {
     const serialized = JSON.stringify(agentPayload)
     const headers: Record<string, string> = {
@@ -150,16 +152,22 @@ export async function sendAlertAgentWebhook(c: Context, agentPayload: AlertAgent
       method: 'POST',
       headers,
       body: serialized,
-      signal: AbortSignal.timeout(ALERT_AGENT_WEBHOOK_TIMEOUT_MS),
+      signal: controller.signal,
     })
 
     if (!response.ok) {
       await response.text()
       cloudlogErr({ requestId: c.get('requestId'), message: 'Alert agent webhook failed', status: response.status })
     }
+    else {
+      await response.body?.cancel().catch(() => {})
+    }
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Alert agent webhook error', error })
+  }
+  finally {
+    clearTimeout(timeoutId)
   }
 }
 

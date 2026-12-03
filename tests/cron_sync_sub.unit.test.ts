@@ -114,6 +114,28 @@ describe('cron_sync_sub resilience', () => {
     expect(closeClient).toHaveBeenCalledTimes(3)
   })
 
+  it('balances closeClient calls even when getPgClient returns a shared pool object on retries', async () => {
+    const sharedPool = { readOnly: false }
+    const syncSubscriptionAndEvents = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('Connection terminated unexpectedly'), { name: 'DrizzleQueryError' }))
+      .mockResolvedValueOnce(undefined)
+
+    setupCommonMocks(syncSubscriptionAndEvents)
+    const pgMod = await import('../supabase/functions/_backend/utils/pg.ts')
+    vi.mocked(pgMod.getPgClient).mockImplementation(() => sharedPool as any)
+
+    const { app: cronSyncSub } = await import('../supabase/functions/_backend/triggers/cron_sync_sub.ts')
+    const response = await cronSyncSub.request('http://localhost/', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ orgId: 'org-shared-pool' }),
+    })
+
+    expect(response.status).toBe(200)
+    expect(pgMod.getPgClient).toHaveBeenCalledTimes(2)
+    expect(pgMod.closeClient).toHaveBeenCalledTimes(2)
+  })
+
   it('skips stale cron_sync_sub jobs when the org no longer exists', async () => {
     const syncSubscriptionAndEvents = vi.fn().mockRejectedValue(
       new HTTPException(404, { message: 'Org not found', cause: { error: 'org_not_found' } }),

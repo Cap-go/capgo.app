@@ -49,18 +49,23 @@ async function syncSubscriptionAndEventsWithRetry(
   pgClient: PgClient,
 ) {
   let client: PgClient | undefined = pgClient
+  let ownsClient = false
   try {
     const { result, attempts } = await retryWithBackoff(async () => {
       try {
-        client ??= await getPgClient(c, false)
+        if (!client) {
+          client = await getPgClient(c, false)
+          ownsClient = true
+        }
         await syncSubscriptionAndEvents(c, orgId, getDrizzleClient(client))
         return { ok: true as const, error: null as unknown }
       }
       catch (error) {
         if (isFreshPgClientRetryError(error)) {
-          if (client && client !== pgClient)
+          if (client && ownsClient)
             closeClient(c, client)
           client = undefined
+          ownsClient = false
         }
         return { ok: false as const, error }
       }
@@ -76,7 +81,7 @@ async function syncSubscriptionAndEventsWithRetry(
     return { attempts, error: result.ok ? null : result.error }
   }
   finally {
-    if (client && client !== pgClient)
+    if (client && ownsClient)
       closeClient(c, client)
   }
 }
