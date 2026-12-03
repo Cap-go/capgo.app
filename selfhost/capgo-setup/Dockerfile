@@ -2,14 +2,21 @@
 # Capgo's migrations to the database with psql (scripts/selfhost-setup.ts), then exits.
 # Running it again applies only new migrations.
 #
-#   docker run --rm \
-#     -e DATABASE_URL=postgresql://postgres:<password>@<host>:5432/postgres \
-#     -e SUPABASE_ADMIN_URL=postgresql://supabase_admin:<password>@<host>:5432/postgres \
-#     ghcr.io/cap-go/capgo-setup
+# It runs twice, around GoTrue, which creates its own tables in the schema auth_cf:
+#
+#   1. docker run --rm \
+#        -e DATABASE_URL=postgresql://postgres:<password>@<host>:5432/postgres \
+#        -e SUPABASE_ADMIN_URL=postgresql://supabase_admin:<password>@<host>:5432/postgres \
+#        -e GOTRUE_DB_PASSWORD=<password of the role gotrue_cf> \
+#        ghcr.io/cap-go/capgo-setup setup-db
+#   2. start GoTrue as gotrue_cf with DB_NAMESPACE=auth_cf and wait until it is healthy
+#   3. the same command without `setup-db` (GOTRUE_DB_PASSWORD not needed)
+#
+# Step 3 alone (no GoTrue) also works: auth_cf then holds views of the auth tables, which is
+# what local development and the capgo-workers smoke test use.
 #
 # The database must be the supabase/postgres image (17.6.1.143): the migrations create
-# Supabase-only extensions. In a compose stack, run this after GoTrue has applied its own
-# migrations, so bootstrap.sql's auth part finds GoTrue's objects instead of creating them.
+# Supabase-only extensions. Tested by selfhost/capgo-setup/test/two-phase.sh.
 #
 # Build from the repository root: docker build -f selfhost/capgo-setup/Dockerfile .
 # Built and published by .github/workflows/selfhost_images.yml.
