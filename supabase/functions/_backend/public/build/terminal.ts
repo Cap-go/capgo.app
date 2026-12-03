@@ -46,6 +46,7 @@ const TERMINAL_ERRORS: Record<string, { status: number, message: string }> = {
   command_too_long: { status: 400, message: 'The command is longer than 8 KiB. Write a script with write_file and run it instead.' },
   empty_command: { status: 400, message: 'The command is empty.' },
   path_outside_workspace: { status: 400, message: 'Paths must be relative to the workspace (/workspace/project) and cannot contain "..".' },
+  terminal_unavailable: { status: 503, message: 'The cloud terminal could not start this session. Nothing was billed; try again in a moment.' },
   body_too_large: { status: 413, message: 'The request is too large. Files written through the API are limited to 1 MiB.' },
 }
 

@@ -143,13 +143,17 @@ function sessionTimes(startedAtMs: number | undefined) {
 /**
  * Wakes the session Durable Object right after a start reserves it, so its idle and
  * max-duration alarm runs even when the client never connects. It does not start the
- * container. A failure is logged and the session still ends at its DB max duration.
+ * container. Returns false when the wake throws or answers non-2xx.
  */
-async function armSessionAlarm(env: TerminalEnv, props: { sessionKey: string, orgId: string, appId: string, startedAtMs?: number }): Promise<void> {
+async function armSessionAlarm(env: TerminalEnv, props: { sessionKey: string, orgId: string, appId: string, startedAtMs?: number }): Promise<boolean> {
   try {
     const agent = await getAgentByName(env.TERMINAL_SESSION, await terminalDurableObjectName(props.sessionKey), { props })
     const response = await agent.fetch(new Request('https://do/terminal/arm', { method: 'POST' }))
     await response.body?.cancel()
+    if (response.ok)
+      return true
+    console.error(JSON.stringify({ event: 'terminal_arm_failed', session_key: props.sessionKey, status: response.status }))
+    return false
   }
   catch (error) {
     console.error(JSON.stringify({
@@ -157,7 +161,34 @@ async function armSessionAlarm(env: TerminalEnv, props: { sessionKey: string, or
       session_key: props.sessionKey,
       message: error instanceof Error ? error.message : String(error),
     }))
+    return false
   }
+}
+
+/**
+ * Arms a session after a start. When the arm fails for a session this request created, the
+ * reservation is finished unbilled (the same zero-bill reason as a failed connect token) and
+ * the start fails, so an unarmed session never holds a concurrency slot. A reused session was
+ * armed by the start that created it and is returned as is.
+ */
+async function armOrReleaseNewSession(
+  env: TerminalEnv,
+  props: { sessionKey: string, orgId: string, appId: string, startedAtMs?: number },
+  created: boolean,
+): Promise<Response | null> {
+  if (await armSessionAlarm(env, props) || !created)
+    return null
+  try {
+    await finishTerminalSession(env.HYPERDRIVE_CAPGO_DIRECT_EU, props.sessionKey, 'ws_token_failed')
+  }
+  catch (error) {
+    console.error(JSON.stringify({
+      event: 'terminal_arm_release_failed',
+      session_key: props.sessionKey,
+      message: error instanceof Error ? error.message : String(error),
+    }))
+  }
+  return Response.json({ error: 'terminal_unavailable' }, { status: 503 })
 }
 
 /**
@@ -191,7 +222,9 @@ export async function handleTerminalInternalFetch(request: Request, env: Termina
       })
       if (reserved instanceof Response)
         return reserved
-      await armSessionAlarm(env, { ...props, startedAtMs: reserved.startedAtMs })
+      const armFailed = await armOrReleaseNewSession(env, { ...props, startedAtMs: reserved.startedAtMs }, reserved.created)
+      if (armFailed)
+        return armFailed
       return Response.json({ session_id: sessionId, status: 'active', ...sessionTimes(reserved.startedAtMs) })
     }
 
@@ -291,7 +324,9 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
         return Response.json({ error: 'ws_token_failed' }, { status: 500 })
       }
 
-      await armSessionAlarm(env, { sessionKey, orgId, appId, startedAtMs: reserved.startedAtMs })
+      const armFailed = await armOrReleaseNewSession(env, { sessionKey, orgId, appId, startedAtMs: reserved.startedAtMs }, sessionOwnedThisRequest)
+      if (armFailed)
+        return armFailed
       const mcpQuery = `session_key=${encodeURIComponent(sessionKey)}`
       const wsQuery = `ws_token=${encodeURIComponent(wsToken)}`
       return Response.json({

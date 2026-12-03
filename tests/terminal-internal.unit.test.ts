@@ -38,6 +38,7 @@ async function call(path: string, body: unknown) {
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.getAgentByName.mockResolvedValue({ fetch: mocks.agentFetch })
+  mocks.agentFetch.mockImplementation(async () => Response.json({ status: 'ok' }))
 })
 
 describe('TerminalInternal', () => {
@@ -109,13 +110,28 @@ describe('session alarm and error wrapping', () => {
     expect(new URL((mocks.agentFetch.mock.calls[0]![0] as Request).url).pathname).toBe('/terminal/arm')
   })
 
-  it('still returns the session when arming fails, and logs it', async () => {
+  it.each([
+    ['throws', () => mocks.agentFetch.mockRejectedValueOnce(new Error('do unavailable'))],
+    ['answers non-2xx', () => mocks.agentFetch.mockResolvedValueOnce(Response.json({ error: 'internal_error' }, { status: 500 }))],
+  ])('fails a new session and releases it unbilled when arming %s', async (_name, failArm) => {
     mocks.reserve.mockResolvedValue({ ok: true, created: true, startedAtMs: 5_000 })
+    failArm()
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const response = await call('/internal/sessions', { org_id: ORG, app_id: 'com.example.app', session_id: SESSION, apikey_id: 42 })
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({ error: 'terminal_unavailable' })
+    expect(mocks.finish).toHaveBeenCalledWith(env.HYPERDRIVE_CAPGO_DIRECT_EU, `${ORG}:com.example.app:${SESSION}`, 'ws_token_failed')
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('terminal_arm_failed'))
+    log.mockRestore()
+  })
+
+  it('keeps a reused session when arming fails, since its own start armed it', async () => {
+    mocks.reserve.mockResolvedValue({ ok: true, reused: true, created: false, startedAtMs: 5_000 })
     mocks.agentFetch.mockRejectedValueOnce(new Error('do unavailable'))
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     const response = await call('/internal/sessions', { org_id: ORG, app_id: 'com.example.app', session_id: SESSION, apikey_id: 42 })
     expect(response.status).toBe(200)
-    expect(log).toHaveBeenCalledWith(expect.stringContaining('terminal_arm_failed'))
+    expect(mocks.finish).not.toHaveBeenCalled()
     log.mockRestore()
   })
 
