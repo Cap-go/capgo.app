@@ -142,6 +142,22 @@ function writeOperation(method: string, input: LegacyRestInput, prefer: Set<stri
   }
 }
 
+function appendTableModifiers(operations: ConsoleQueryOperation[], search: URLSearchParams, verb: LegacyRestPlan['verb']): void {
+  // PostgREST ignores filters on an insert; the compiler never applies them there.
+  if (verb !== 'insert') {
+    for (const [key, value] of search) {
+      if (!RESERVED_PARAMS.has(key))
+        operations.push(filterOperation(key, value))
+    }
+  }
+  const order = search.get('order')
+  if (order)
+    operations.push(...orderOperations(order))
+  const page = pageOperation(search)
+  if (page)
+    operations.push(page)
+}
+
 function tablePlan(name: string, input: LegacyRestInput): LegacyRestPlan {
   const method = input.method.toUpperCase()
   const prefer = preferTokens(input.prefer)
@@ -165,19 +181,7 @@ function tablePlan(name: string, input: LegacyRestInput): LegacyRestPlan {
       operations.push({ method: 'select', args: [select] })
   }
 
-  // PostgREST ignores filters on an insert; the compiler never applies them there.
-  if (verb !== 'insert') {
-    for (const [key, value] of input.search) {
-      if (!RESERVED_PARAMS.has(key))
-        operations.push(filterOperation(key, value))
-    }
-  }
-  const order = input.search.get('order')
-  if (order)
-    operations.push(...orderOperations(order))
-  const page = pageOperation(input.search)
-  if (page)
-    operations.push(page)
+  appendTableModifiers(operations, input.search, verb)
   if (object && verb !== 'head')
     operations.push({ method: 'single', args: [] })
 
