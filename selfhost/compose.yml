@@ -71,6 +71,9 @@ services:
       WEBAPP_URL: ${CAPGO_PUBLIC_URL}
       CORS_ALLOWED_ORIGINS: ${CAPGO_PUBLIC_URL}
       CLOUDFLARE_FUNCTION_URL: ${CAPGO_PUBLIC_URL}/api
+      # Days a new organization stays in its trial. Self-host has no billing: with the plan
+      # without limits that setup creates, 100 years means no trial or plan block.
+      NEW_ORG_TRIAL_DAYS: ${NEW_ORG_TRIAL_DAYS:-36500}
       FILES_PUBLIC_URL: ${CAPGO_PUBLIC_URL}
       PLUGIN_FILE_DOWNLOAD_BASE_URL: ${CAPGO_PUBLIC_URL}/files/read/attachments/
       # The S3 server stays internal, so presigned upload URLs are not reachable by clients:
@@ -240,7 +243,9 @@ services:
       SUPABASE_ADMIN_URL: postgresql://supabase_admin:${POSTGRES_PASSWORD}@db:5432/postgres
       GOTRUE_DB_PASSWORD: ${GOTRUE_DB_PASSWORD}
 
-  # Second setup run: every other migration, after GoTrue created its tables in auth_cf.
+  # Second setup run: every other migration, after GoTrue created its tables in auth_cf, then
+  # what a new install needs and no migration creates: where the database calls Capgo and with
+  # which secret, one plan without limits, and the RBAC catalog.
   setup:
     image: ${CAPGO_SETUP_IMAGE:-ghcr.io/cap-go/capgo-setup:latest}
     restart: "no"
@@ -250,9 +255,11 @@ services:
     environment:
       DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/postgres
       SUPABASE_ADMIN_URL: postgresql://supabase_admin:${POSTGRES_PASSWORD}@db:5432/postgres
+      # The public URL also works from inside the stack: the proxy answers to ${DOMAIN} there.
+      CAPGO_INTERNAL_URL: ${CAPGO_PUBLIC_URL}
+      API_SECRET: ${API_SECRET}
 
-  # Per-install database settings the migrations cannot know: where queue wakeups are sent
-  # (through the proxy, to the Workers' QueueDispatcher instead of pg_net) and their secret.
+  # Sends every queue wakeup through the proxy to the Workers' QueueDispatcher (no pg_net).
   db-settings:
     <<: *psql
     depends_on:
@@ -260,17 +267,10 @@ services:
         condition: service_completed_successfully
     environment:
       PGPASSWORD: ${POSTGRES_PASSWORD}
-      CAPGO_PUBLIC_URL: ${CAPGO_PUBLIC_URL}
-      API_SECRET: ${API_SECRET}
     command:
       - |
-        psql -X -q -v ON_ERROR_STOP=1 -v db_url="$$CAPGO_PUBLIC_URL" -v apikey="$$API_SECRET" -h db -U postgres -d postgres <<'SQL'
-        BEGIN;
+        psql -X -q -v ON_ERROR_STOP=1 -h db -U postgres -d postgres <<'SQL'
         INSERT INTO public.http_dispatch_targets (target) VALUES ('*') ON CONFLICT DO NOTHING;
-        INSERT INTO private.settings (name, value) VALUES ('db_url', :'db_url'), ('apikey', :'apikey')
-        ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value, updated_at = pg_catalog.now()
-        WHERE private.settings.value IS DISTINCT FROM EXCLUDED.value;
-        COMMIT;
         SQL
 
 volumes:

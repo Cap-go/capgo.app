@@ -4,15 +4,12 @@
 #   selfhost/test/e2e.sh
 #
 # Builds the four Capgo images at this checkout, starts the stack with generated secrets on
-# this machine's IPv4 address (plain HTTP), then does what a new install does: sign up in the
+# this machine's IPv4 address (plain HTTP), then does what a new install does, with no seed: sign up in the
 # console's API, create an API key, upload a bundle with the CLI, and ask the plugin endpoint
 # for it. Needs docker (compose v2), bun, curl and openssl. Everything it starts runs without a
 # restart policy and is removed on exit, volumes included.
 #
 #   E2E_HOST=<IPv4>     address the stack is reached on (default: this machine's first address)
-#   E2E_SEED=1          load supabase/seed.sql first. Needed today: the migrations alone leave the
-#                       plans and the RBAC permissions empty, so no organization or API key can
-#                       be created. Without it the check shows that gap.
 #   E2E_SKIP_BUILD=1    reuse the capgo-*:e2e images of a previous run
 #   E2E_KEEP=1          leave the stack running on exit (debugging); remove it with
 #                       `docker compose -p <project> down -v`
@@ -114,12 +111,6 @@ EOF
 echo "Starting the stack on $PUBLIC_URL (project $PROJECT)"
 compose up -d --wait --wait-timeout 600 || fail "the stack did not start"
 echo "ok: every service is up, the one-shot services exited 0"
-
-if [ -n "${E2E_SEED:-}" ]; then
-  echo "::warning::E2E_SEED: loading supabase/seed.sql (plans and RBAC permissions are not in the migrations)"
-  compose exec -T db psql -X -q -v ON_ERROR_STOP=1 --single-transaction -h 127.0.0.1 -U postgres -d postgres \
-    < "$ROOT/supabase/seed.sql" >/dev/null || fail "supabase/seed.sql did not apply"
-fi
 
 [ -f "$ROOT/cli/dist/index.js" ] || (cd "$ROOT" && bun run cli:build >/dev/null) || fail "the CLI did not build"
 E2E_PUBLIC_URL="$PUBLIC_URL" E2E_CLI_URL="http://127.0.0.1" E2E_WORK="$WORK" bun "$HERE/e2e-flow.ts"

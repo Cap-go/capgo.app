@@ -39,7 +39,4 @@ jobs:
       - name: Install dependencies
         run: bun install
       - name: End-to-end check
-        env:
-          # Until the plans and RBAC permissions come with the migrations or capgo-setup.
-          E2E_SEED: "1"
         run: selfhost/test/e2e.sh
