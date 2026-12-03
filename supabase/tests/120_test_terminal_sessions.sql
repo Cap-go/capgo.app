@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(56);
+SELECT plan(58);
 
 INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
 VALUES (
@@ -655,6 +655,22 @@ SELECT ok(
   ),
   'stats cron queues an org job for terminal minutes of an app that no longer exists'
 );
+
+-- A trial with an unmapped product can reserve against credits; finish must debit that same cycle.
+-- Model a legacy mapping; new product assignments are validated on write.
+ALTER TABLE public.stripe_info DISABLE TRIGGER validate_stripe_info_product_id;
+UPDATE public.stripe_info SET status = NULL, product_id = 'unmapped_trial_fixture', trial_at = now() + interval '7 days'
+WHERE customer_id = (SELECT customer_id FROM public.orgs WHERE id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8');
+ALTER TABLE public.stripe_info ENABLE TRIGGER validate_stripe_info_product_id;
+INSERT INTO public.usage_credit_grants (org_id, credits_total, credits_consumed, granted_at, expires_at, source)
+VALUES ('046a36ac-e03c-4590-9257-bd6c9dba9ee8', 20, 0, now(), now() + interval '1 year', 'manual');
+UPDATE public.terminal_sessions SET status = 'ended' WHERE owner_org = '046a36ac-e03c-4590-9257-bd6c9dba9ee8' AND status = 'active';
+SELECT is((public.terminal_session_reserve('trial-credits-only', '046a36ac-e03c-4590-9257-bd6c9dba9ee8',
+  'com.test.terminal.session', NULL::bigint, 120, 10)->>'ok')::boolean, true, 'trial with credits and no matching plan can reserve');
+UPDATE public.terminal_sessions SET started_at = now() - interval '20 minutes' WHERE session_key = 'trial-credits-only';
+SELECT public.terminal_session_finish('trial-credits-only', 'test');
+SELECT ok(EXISTS (SELECT 1 FROM public.usage_credit_grants WHERE org_id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8'
+  AND credits_consumed > 0), 'finish debits credits for a trial without a matching plan');
 
 SELECT * FROM finish();
 ROLLBACK;

@@ -508,10 +508,11 @@ BEGIN
   IF v_minutes > 0 THEN
     SELECT cycle.cycle_start, cycle.cycle_end,
       CASE
-        WHEN si.status IS DISTINCT FROM 'succeeded' AND (si.trial_at AT TIME ZONE 'UTC')::date > (v_now AT TIME ZONE 'UTC')::date
-          THEN CASE WHEN p.id IS NOT NULL THEN LEAST(p.terminal_time_unit, 3600) END
-        WHEN o.has_usage_credits AND NOT COALESCE((si.trial_at AT TIME ZONE 'UTC')::date > (v_now AT TIME ZONE 'UTC')::date, false)
-          AND (si.status IS DISTINCT FROM 'succeeded' OR si.subscription_anchor_end <= v_now) THEN 0
+        WHEN p.id IS NOT NULL AND si.status = 'succeeded' AND (si.subscription_anchor_end IS NULL OR si.subscription_anchor_end > v_now)
+          THEN p.terminal_time_unit
+        WHEN p.id IS NOT NULL AND (si.trial_at AT TIME ZONE 'UTC')::date > (v_now AT TIME ZONE 'UTC')::date
+          THEN LEAST(p.terminal_time_unit, 3600)
+        WHEN EXISTS (SELECT 1 FROM public.usage_credit_balances b WHERE b.org_id = o.id AND b.available_credits > 0) THEN 0
         ELSE p.terminal_time_unit
       END
     INTO v_cycle_start, v_cycle_end, v_included
