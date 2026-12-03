@@ -14,6 +14,8 @@ const REST_PATH_ALLOWED: Record<string, string> = {
   'tests/console-auth-proxy.unit.test.ts': 'path traversal input for the auth proxy',
   'tests/http-dispatch.unit.test.ts': 'origin parsing input',
   'tests/legacy-cli-manifest-warning-snippet.unit.test.ts': 'request URLs for the edge snippet, fetch is stubbed',
+  'tests/legacy-cli-rest.test.ts': 'calls /private/legacy_cli/rest/v1, our API route that replaces PostgREST for old CLIs',
+  'tests/legacy-cli-rest.unit.test.ts': 'old CLI request URLs for the snippet and the translator, fetch is stubbed',
   'tests/no-postgrest-in-tests.unit.test.ts': 'this guard',
   'tests/sql-data-client.ts': 'documents the rule',
   'tests/sql-rest-request.ts': 'documents the request shape it replaces',

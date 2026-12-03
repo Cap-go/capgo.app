@@ -46,6 +46,18 @@ live and only set the rule's name and expression. A new snippet without a
 catalog rule, or a live snippet missing from the catalog, still stops the
 deployment before any write.
 
+## Legacy CLI upload calls
+
+CLIs older than 8.90.1 upload bundles with supabase-js, which calls PostgREST on
+`sb.capgo.app`. `legacy_cli_manifest_warning` sends the upload calls (the tables
+and RPCs in `supabase/functions/_backend/utils/legacy_cli_rest_allowlist.ts`) to
+`https://api.capgo.app/private/legacy_cli/rest/v1/...`. That route turns each
+PostgREST request into a console query, runs it as `anon` with the CLI's
+`capgkey` header in `request.headers` (as PostgREST did), and answers in the
+PostgREST wire format. Other PostgREST paths still reach hosted Supabase. The
+catalog builds the rule's path list from the same allowlist, and
+`tests/legacy-cli-rest.unit.test.ts` checks that the snippet source matches it.
+
 ## Files edge cache
 
 `files_edge_cache` answers device bundle file reads (`GET

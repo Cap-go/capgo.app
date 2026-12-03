@@ -51,6 +51,44 @@ function authRelayTarget(url) {
   return `https://api.capgo.app/private/console/auth/${url.pathname.slice(AUTH_PREFIX.length)}${url.search}`
 }
 
+// CLIs older than 8.90.1 upload with supabase-js against PostgREST on sb.capgo.app.
+// The upload calls run on the API (/private/legacy_cli/rest) through the console
+// query compiler instead of hosted PostgREST; other PostgREST paths stay on Supabase.
+// Same lists as supabase/functions/_backend/utils/legacy_cli_rest_allowlist.ts.
+const REST_PREFIX = '/rest/v1/'
+const LEGACY_REST_TABLES = new Set([
+  'app_versions',
+  'apps',
+  'channels',
+])
+const LEGACY_REST_RPCS = new Set([
+  'cli_check_permission',
+  'exist_app_v2',
+  'exist_app_versions',
+  'get_app_versions',
+  'get_channel_current_bundle_rbac',
+  'get_organization_cli_warnings',
+  'get_user_id',
+  'has_usage_credits_org',
+  'is_allowed_action_org',
+  'is_allowed_action_org_action',
+  'is_paying_org',
+  'is_trial_org',
+  'reject_access_due_to_2fa_for_app',
+  'reject_access_due_to_2fa_for_org',
+  'request_actor_user_id',
+])
+
+function legacyRestTarget(url) {
+  if (url.hostname !== 'sb.capgo.app' || !url.pathname.startsWith(REST_PREFIX))
+    return null
+  const path = url.pathname.slice(REST_PREFIX.length)
+  const match = /^(rpc\/)?([a-z_][a-z0-9_]*)$/.exec(path)
+  if (!match || !(match[1] ? LEGACY_REST_RPCS : LEGACY_REST_TABLES).has(match[2]))
+    return null
+  return `https://api.capgo.app/private/legacy_cli/rest/v1/${path}${url.search}`
+}
+
 const legacySnippet = {
   async handle(request) {
     const url = new URL(request.url)
@@ -70,25 +108,28 @@ const legacySnippet = {
     if (target)
       return fetch(new Request(target, request))
 
+    const restTarget = legacyRestTarget(url)
+    const upstream = restTarget ? new Request(restTarget, request) : request
+
     const isWarningsRpc = request.method === 'POST'
       && url.hostname === 'sb.capgo.app'
       && url.pathname === '/rest/v1/rpc/get_organization_cli_warnings'
 
     if (!isWarningsRpc)
-      return fetch(request)
+      return fetch(upstream)
 
     let payload
     try {
-      payload = await request.clone().json()
+      payload = await upstream.clone().json()
     }
     catch {
-      return fetch(request)
+      return fetch(upstream)
     }
 
     if (!usesLegacyManifestUpload(payload?.cli_version))
-      return fetch(request)
+      return fetch(upstream)
 
-    const response = await fetch(request)
+    const response = await fetch(upstream)
     if (!response.ok)
       return response
 

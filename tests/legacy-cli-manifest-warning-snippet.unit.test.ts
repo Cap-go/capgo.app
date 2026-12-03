@@ -175,10 +175,10 @@ describe('legacy_cli_manifest_warning snippet: auth relay to our GoTrue', () => 
     expect(response.status).toBe(302)
   })
 
-  it('leaves auth paths on other hosts and the rest of sb.capgo.app alone', async () => {
+  it('leaves auth paths on other hosts and non-upload PostgREST paths alone', async () => {
     const origin = stubOrigin(new Response('ok'))
     const other = new Request('https://example.supabase.co/auth/v1/health')
-    const rest = new Request('https://sb.capgo.app/rest/v1/apps')
+    const rest = new Request('https://sb.capgo.app/rest/v1/devices')
 
     await snippet.fetch(other)
     await snippet.fetch(rest)

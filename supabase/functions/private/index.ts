@@ -11,6 +11,7 @@ import { app as channel_impact } from '../_backend/private/channel_impact.ts'
 import { app as channel_stats } from '../_backend/private/channel_stats.ts'
 import { app as config } from '../_backend/private/config.ts'
 import { app as console_data } from '../_backend/private/console_data.ts'
+import { app as legacy_cli_rest } from '../_backend/private/legacy_cli_rest.ts'
 import { app as configBuilder } from '../_backend/private/config_builder.ts'
 import { app as create_device } from '../_backend/private/create_device.ts'
 import { app as credits } from '../_backend/private/credits.ts'
@@ -75,6 +76,7 @@ const appGlobal = createHono(functionName, version)
 
 appGlobal.route('/plans', plans)
 appGlobal.route('/console', console_data)
+appGlobal.route('/legacy_cli/rest', legacy_cli_rest)
 appGlobal.route('/assistant', assistant)
 appGlobal.route('/custom_domains', customDomains)
 appGlobal.route('/credits', credits)
