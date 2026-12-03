@@ -18,6 +18,7 @@ import { trackEvent } from '../analytics/track'
 import { fetchChannelCompatibilityContext } from '../api/channels'
 import { fetchCliChannels, fetchLatestBundle } from '../api/cli-data'
 import { printAgentUploadTrialNote, runCliPreflight } from '../api/preflight'
+import { signedChecksumContentKey } from '../api/crypto'
 import { checkAlerts } from '../api/update'
 import { fetchBundleVersionRow, upsertAppVersion } from '../api/versions'
 import { loadSavedCredentials } from '../build/credentials'
@@ -430,8 +431,10 @@ async function getChannelsToAssignAfterChecksumCheck(
   channels: string[],
   currentChecksum: string,
   httpOptions?: { apiHost?: string },
+  contentKey: (checksum: string) => string = checksum => checksum,
 ): Promise<string[]> {
   const remoteChecksums = new Map<string, string | null>()
+  const currentContent = contentKey(currentChecksum)
 
   for (const targetChannel of channels) {
     const s = getUploadReporter().spinner()
@@ -444,7 +447,7 @@ async function getChannelsToAssignAfterChecksumCheck(
       continue
     }
 
-    if (remoteChecksum === currentChecksum) {
+    if (contentKey(remoteChecksum) === currentContent) {
       s.stop(`Channel ${targetChannel} already has this bundle checksum`)
       continue
     }
@@ -452,7 +455,7 @@ async function getChannelsToAssignAfterChecksumCheck(
     s.stop(`Checksum compatible with ${targetChannel} channel`)
   }
 
-  const { channelsAlreadyCurrent, channelsToAssign } = getChannelsToAssignByChecksum(channels, currentChecksum, remoteChecksums)
+  const { channelsAlreadyCurrent, channelsToAssign } = getChannelsToAssignByChecksum(channels, currentChecksum, remoteChecksums, contentKey)
 
   if (channelsToAssign.length === 0) {
     const channelLabel = formatUploadChannels(channels)
@@ -1585,7 +1588,12 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
     if (shouldCheckChecksum) {
       if (options.verbose)
         log.info(`[Verbose] Checking for duplicate checksum...`)
-      channelsToAssign = await getChannelsToAssignAfterChecksumCheck(apikey, appid, channels, preparedBundle.checksum, options)
+      // V4 checksums sign bytes encrypted with a fresh session key: compare the signed plaintext digest instead.
+      const signingKey = preparedBundle.encryptionMethod === 'v2' ? preparedBundle.finalKeyData : ''
+      const contentKey = signingKey
+        ? (checksum: string) => signedChecksumContentKey(checksum, signingKey)
+        : undefined
+      channelsToAssign = await getChannelsToAssignAfterChecksumCheck(apikey, appid, channels, preparedBundle.checksum, options, contentKey)
       if (options.verbose)
         log.info(`[Verbose] Checksum is unique or already satisfied across target channels`)
     }
@@ -1749,17 +1757,18 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
       log.info(`[Verbose] Delta updates: ${options.delta ? 'enabled' : 'disabled'}`)
   }
 
-  const { supportsHexChecksum } = await resolveDeltaEncryptionSettings(options, encryptionMethod)
+  const { supportsHexChecksum, checksumSignatureFormat } = await resolveDeltaEncryptionSettings(options, encryptionMethod)
 
   if (options.verbose && options.delta)
     log.info(`[Verbose] Preparing delta update manifest...`)
 
-  const manifest: manifestType = options.delta ? await generateDeltaManifest(path, options.encryptDelta ? encryptionMethod : 'none', finalKeyData, supportsHexChecksum) : []
+  const manifest: manifestType = options.delta ? await generateDeltaManifest(path, options.encryptDelta ? encryptionMethod : 'none', finalKeyData, checksumSignatureFormat) : []
 
   const encryptionData = versionData.session_key && options.encryptDelta && sessionKey
     ? {
         sessionKey,
         ivSessionKey: versionData.session_key,
+        ...(checksumSignatureFormat === 'v4' && { checksumV4PrivateKey: finalKeyData }),
       }
     : undefined
   const shouldRequestManifestUpload = !!(options.delta && !options.dryUpload && !s3UploadConfig)

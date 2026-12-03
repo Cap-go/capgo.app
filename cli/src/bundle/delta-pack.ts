@@ -57,12 +57,16 @@ export async function writeDeltaPack(
   bundle: DeltaPackBundleInput,
   options: OptionsUpload,
 ): Promise<DeltaPackResult> {
-  const { supportsHexChecksum } = await resolveDeltaEncryptionSettings(options, bundle.encryptionMethod)
-  const manifest = await generateDeltaManifest(path, options.encryptDelta ? bundle.encryptionMethod : 'none', bundle.finalKeyData, supportsHexChecksum)
+  const { supportsHexChecksum, checksumSignatureFormat } = await resolveDeltaEncryptionSettings(options, bundle.encryptionMethod)
+  const manifest = await generateDeltaManifest(path, options.encryptDelta ? bundle.encryptionMethod : 'none', bundle.finalKeyData, checksumSignatureFormat)
 
   // Same condition as upload.ts: session key present + delta encryption on.
   const encryptionData: PartialEncryptionOptions | undefined = bundle.ivSessionKey && options.encryptDelta && bundle.sessionKey
-    ? { sessionKey: bundle.sessionKey, ivSessionKey: bundle.ivSessionKey }
+    ? {
+        sessionKey: bundle.sessionKey,
+        ivSessionKey: bundle.ivSessionKey,
+        ...(checksumSignatureFormat === 'v4' && { checksumV4PrivateKey: bundle.finalKeyData }),
+      }
     : undefined
 
   const zip = new AdmZip()
