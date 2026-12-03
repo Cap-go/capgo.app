@@ -1635,6 +1635,7 @@
   "credits-pricing-mau-title": "Monthly active users (MAU)",
   "credits-pricing-storage-subtitle": "Per GiB occupying storage for your releases.",
   "credits-pricing-storage-title": "Storage (GiB)",
+  "credits-pricing-tier-all": "Any amount",
   "credits-pricing-tier-first": "Up to {to}",
   "credits-pricing-tier-range": "From {from} to {to}",
   "credits-pricing-tier-over": "Over {from}",

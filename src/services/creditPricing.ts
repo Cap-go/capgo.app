@@ -121,6 +121,10 @@ export function formatCreditPricingTierLabel(
   const maxUnits = step.type === 'mau' ? step.step_max : toBilledUnits(step, step.step_max)
   const openEnded = isOpenEndedTier(step)
 
+  // A single unbounded tier (one flat price) has no upper limit to show.
+  if (step.step_min === 0 && openEnded)
+    return t('credits-pricing-tier-all')
+
   if (step.step_min === 0) {
     return t('credits-pricing-tier-first', {
       to: formatCreditTierAmount(step.type, maxUnits, t),
