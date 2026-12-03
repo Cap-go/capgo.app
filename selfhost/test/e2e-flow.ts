@@ -116,6 +116,8 @@ async function main(): Promise<void> {
     throw new StepError('sign in: no access_token in the answer')
   const auth = { Authorization: `Bearer ${signIn.access_token}` }
   ok('sign in through /auth/v1 returns a session')
+  // e2e.sh signs in with this again after it changed the database password of GoTrue.
+  writeFileSync(join(work, 'sign-in.json'), JSON.stringify({ email, password }))
 
   const org = await post<{ id?: string }>('create organization', '/api/organization', {
     name: 'Self-host e2e',

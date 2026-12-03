@@ -123,4 +123,17 @@ fi
 
 [ -f "$ROOT/cli/dist/index.js" ] || (cd "$ROOT" && bun run cli:build >/dev/null) || fail "the CLI did not build"
 E2E_PUBLIC_URL="$PUBLIC_URL" E2E_CLI_URL="http://127.0.0.1" E2E_WORK="$WORK" bun "$HERE/e2e-flow.ts"
+
+# A changed password in .env must take effect on the next `up`: the role gets the new password
+# before GoTrue starts, and GoTrue is recreated with it.
+echo "Changing GoTrue's database password and starting again"
+auth_before="$(compose ps -q auth)"
+sed -i.bak "s/^AUTH_DB_PASSWORD=.*/AUTH_DB_PASSWORD=$(openssl rand -hex 16)/" "$ENV_FILE"
+compose up -d --wait --wait-timeout 300 || fail "the stack did not start again after the password change"
+[ "$(compose ps -q auth)" != "$auth_before" ] || fail "auth was not recreated after its database password changed"
+status="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$PUBLIC_URL/auth/v1/token?grant_type=password" \
+  -H 'content-type: application/json' --data @"$WORK/sign-in.json")"
+[ "$status" = 200 ] || fail "sign in after the password change answered $status"
+echo "ok: after a password change and a second up, sign in still works"
+
 echo "End-to-end check passed"
