@@ -22,6 +22,9 @@
 --    size, rebuilt path and hash) instead of the stored columns, so a
 --    compaction or session move no longer queues a manifest rebuild. A real
 --    change (file_size filled in, a different path or hash) still does.
+-- 3. delta_files_compact creates the sessions of its batch before it locks
+--    file rows, the order delta_sessions_attach and the insert trigger use,
+--    so an upload and the catch-up task cannot deadlock on a new session.
 --
 -- Cost: per inserted row, one private.settings lookup, one anchored regular
 -- expression and, for session uploads, one delta_sessions primary-key or
@@ -391,3 +394,172 @@ END;
 $$;
 
 ALTER FUNCTION public.enqueue_plugin_state_sync() OWNER TO postgres;
+
+CREATE OR REPLACE FUNCTION public.delta_files_compact(
+    p_batch_size integer DEFAULT 2000
+)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_cursor bigint;
+  v_ids bigint[];
+  v_updated integer := 0;
+  v_sessions_enabled boolean;
+BEGIN
+  IF NOT public.delta_storage_setting('CAPGO_DELTA_FILES_COMPACT_ENABLED', false) THEN
+    RETURN 0;
+  END IF;
+
+  INSERT INTO public.backfill_progress (job_name, scope_key, cutover_at, last_processed_id)
+  VALUES ('delta_files_compact', 'all', now(), 0)
+  ON CONFLICT (job_name, scope_key) DO NOTHING;
+
+  -- One run at a time.
+  SELECT bp.last_processed_id INTO v_cursor
+  FROM public.backfill_progress AS bp
+  WHERE bp.job_name = 'delta_files_compact' AND bp.scope_key = 'all'
+  FOR UPDATE SKIP LOCKED;
+  IF NOT FOUND THEN
+    RETURN 0;
+  END IF;
+
+  WITH candidates AS MATERIALIZED (
+    SELECT df.id, df.created_at
+    FROM public.delta_files AS df
+    WHERE df.id > COALESCE(v_cursor, 0)
+    ORDER BY df.id
+    LIMIT GREATEST(COALESCE(p_batch_size, 2000), 1)
+  )
+  SELECT pg_catalog.array_agg(c.id ORDER BY c.id) INTO v_ids
+  FROM candidates AS c
+  WHERE c.id < COALESCE(
+    (SELECT pg_catalog.min(young.id) FROM candidates AS young WHERE young.created_at > now() - interval '10 minutes'),
+    9223372036854775807
+  );
+  IF v_ids IS NULL THEN
+    RETURN 0;
+  END IF;
+
+  v_sessions_enabled := public.delta_storage_setting('CAPGO_DELTA_SESSIONS_ENABLED', false);
+  IF NOT v_sessions_enabled THEN
+    -- The session mover may already have passed these un-compacted rows.
+    -- Rewind before locking file rows, matching the mover's lock order.
+    -- Each retry still scans only its bounded primary-key batch.
+    INSERT INTO public.backfill_progress AS bp (job_name, scope_key, cutover_at, last_processed_id)
+    VALUES ('delta_sessions_move', 'all', now(), LEAST(0::bigint, v_ids[1] - 1))
+    ON CONFLICT (job_name, scope_key) DO UPDATE
+    SET last_processed_id = LEAST(bp.last_processed_id, v_ids[1] - 1), updated_at = now();
+  END IF;
+
+  IF v_sessions_enabled THEN
+    -- Sessions before file rows, as in delta_sessions_attach and
+    -- delta_files_compact_on_insert: an upload holding a new, uncommitted
+    -- session key must never wait on a file row this task already locked
+    -- while this task waits on that key. A session of a row that later
+    -- fails the exact path check stays unused, like any other session row.
+    INSERT INTO public.delta_sessions (app_id, session)
+    SELECT DISTINCT candidate.app_id, pg_catalog.decode(candidate.m[1], 'hex')
+    FROM (
+      SELECT df.app_id, pg_catalog.regexp_match(
+        pg_catalog.substr(df.s3_path, pg_catalog.length(prefixed.prefix) + 1),
+        '^((?:[0-9a-f]{2})+)/[0-9a-f]{64}_'
+      ) AS m
+      FROM public.delta_files AS df
+      CROSS JOIN LATERAL (
+        SELECT 'orgs/' || pg_catalog.substr(df.s3_path, 6, 36) || '/apps/' || df.app_id || '/delta/' AS prefix
+      ) AS prefixed
+      WHERE df.id = ANY (v_ids)
+        AND df.path_sha IS NULL
+        AND pg_catalog.substr(df.s3_path, 6, 36) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        AND pg_catalog.starts_with(df.s3_path, prefixed.prefix)
+    ) AS candidate
+    WHERE candidate.m IS NOT NULL
+    ORDER BY 1, 2
+    ON CONFLICT (app_id, session) DO NOTHING;
+  END IF;
+
+  WITH prefixed AS (
+    SELECT
+      df.id,
+      df.s3_path,
+      df.file_hash,
+      df.app_id,
+      df.file_name,
+      pg_catalog.substr(df.s3_path, 6, 36) AS org_text,
+      'orgs/' || pg_catalog.substr(df.s3_path, 6, 36) || '/apps/' || df.app_id || '/delta/' AS prefix
+    FROM public.delta_files AS df
+    WHERE df.id = ANY (v_ids)
+      AND (df.path_sha IS NULL OR df.file_hash_bin IS NULL)
+  ),
+  -- '<prefix>[<session>/]<sha>_<file_name>': the head before '_<file_name>'
+  -- must be an optional hex session and a 64-character hex sha.
+  split AS (
+    SELECT
+      prefixed.*,
+      head.m[1] AS session_hex,
+      head.m[2] AS sha_hex
+    FROM prefixed
+    LEFT JOIN LATERAL (
+      SELECT pg_catalog.regexp_match(
+        pg_catalog.left(rest.value, pg_catalog.length(rest.value) - pg_catalog.length(prefixed.file_name) - 1),
+        '^(?:((?:[0-9a-f]{2})+)/)?([0-9a-f]{64})$'
+      ) AS m
+      FROM (SELECT pg_catalog.substr(prefixed.s3_path, pg_catalog.length(prefixed.prefix) + 1) AS value) AS rest
+      WHERE prefixed.org_text ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        AND pg_catalog.starts_with(prefixed.s3_path, prefixed.prefix)
+        AND pg_catalog.length(rest.value) > pg_catalog.length(prefixed.file_name) + 1
+        AND pg_catalog.right(rest.value, pg_catalog.length(prefixed.file_name) + 1) = '_' || prefixed.file_name
+    ) AS head ON true
+  ),
+  compact AS (
+    SELECT
+      s.id,
+      parts.path_org,
+      parts.path_session,
+      parts.path_sha,
+      parts.path_sha IS NOT NULL
+        AND public.delta_file_s3_path('', s.app_id, s.file_name, parts.path_org, parts.path_session, parts.path_sha) = s.s3_path
+        AS path_ok,
+      hash.bin AS file_hash_bin,
+      hash.bin IS NOT NULL AND pg_catalog.encode(hash.bin, 'hex') = s.file_hash AS hash_ok
+    FROM split AS s
+    CROSS JOIN LATERAL (
+      SELECT
+        CASE WHEN s.sha_hex IS NOT NULL THEN s.org_text::uuid END AS path_org,
+        CASE WHEN s.sha_hex IS NOT NULL THEN pg_catalog.decode(s.session_hex, 'hex') END AS path_session,
+        CASE WHEN s.sha_hex IS NOT NULL THEN pg_catalog.decode(s.sha_hex, 'hex') END AS path_sha
+    ) AS parts
+    CROSS JOIN LATERAL (
+      SELECT CASE WHEN s.file_hash ~ '^(?:[0-9a-f]{2})+$' THEN pg_catalog.decode(s.file_hash, 'hex') END AS bin
+    ) AS hash
+  )
+  UPDATE public.delta_files AS df
+  SET
+    s3_path = CASE WHEN compact.path_ok THEN '' ELSE df.s3_path END,
+    path_org = CASE WHEN compact.path_ok THEN compact.path_org ELSE df.path_org END,
+    path_session = CASE WHEN compact.path_ok THEN compact.path_session ELSE df.path_session END,
+    path_sha = CASE WHEN compact.path_ok THEN compact.path_sha ELSE df.path_sha END,
+    file_hash = CASE WHEN compact.hash_ok THEN '' ELSE df.file_hash END,
+    file_hash_bin = CASE WHEN compact.hash_ok THEN compact.file_hash_bin ELSE df.file_hash_bin END
+  FROM compact
+  WHERE df.id = compact.id
+    AND ((compact.path_ok AND df.path_sha IS NULL) OR (compact.hash_ok AND df.file_hash_bin IS NULL));
+  GET DIAGNOSTICS v_updated = ROW_COUNT;
+
+  IF v_sessions_enabled THEN
+    PERFORM public.delta_sessions_attach(v_ids);
+  END IF;
+
+  UPDATE public.backfill_progress
+  SET last_processed_id = v_ids[pg_catalog.cardinality(v_ids)], updated_at = now()
+  WHERE job_name = 'delta_files_compact' AND scope_key = 'all';
+
+  RETURN v_updated;
+END;
+$$;
+
+
+ALTER FUNCTION public.delta_files_compact(integer) OWNER TO postgres;
