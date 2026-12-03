@@ -399,6 +399,37 @@ function visualTrialPlanOptions() {
   ]
 }
 
+async function prepareOrganizationCredits(page: Page) {
+  await page.setViewportSize({ width: 1280, height: 1400 })
+  await page.route('**/private/config', route => route.fulfill({ json: { stripeEnabled: true } }))
+  await page.route('**/private/credits/quote', route => route.fulfill({ json: { currency: 'eur', unitAmount: 92, unitPrice: 0.92 } }))
+  await page.route('**/private/credits/auto-top-up', route => route.fulfill({ json: {
+    enabled: false, threshold: 10, monthlyLimit: 0, monthlyTotal: 0, hasPaymentMethod: true,
+  } }))
+  await page.reload()
+  if (process.env.VISUAL_DIFF_PHASE === 'after')
+    await page.getByText('Billed in EUR', { exact: false }).waitFor()
+  await page.locator('[data-test="credits-top-up-submit"]').waitFor()
+}
+
+/**
+ * Centers the first of `texts` that renders. The after phase lists the new copy first and the
+ * before phase falls back to the neighbouring section, so both captures show the same area.
+ */
+async function scrollToFirstText(page: Page, texts: Array<string | RegExp>) {
+  for (const text of texts) {
+    const target = (typeof text === 'string' ? page.getByText(text, { exact: true }) : page.getByText(text)).first()
+    try {
+      await target.waitFor({ state: 'visible', timeout: process.env.VISUAL_DIFF_PHASE === 'after' ? 60_000 : 15_000 })
+    }
+    catch {
+      continue
+    }
+    await target.evaluate(element => element.scrollIntoView({ block: 'center' }))
+    return
+  }
+}
+
 async function prepareServingRegions(page: Page, width: number) {
   await page.setViewportSize({ width, height: width < 500 ? 844 : 1000 })
   await dismissRemindMeLater(page)
@@ -1171,19 +1202,18 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
     slug: 'organization-credits',
     path: '/settings/organization/credits',
     auth: true,
+    prepare: prepareOrganizationCredits,
+  },
+  {
+    slug: 'organization-credits-terminal',
+    path: '/settings/organization/credits',
+    auth: true,
     prepare: async (page) => {
-      await page.setViewportSize({ width: 1280, height: 1400 })
-      await page.route('**/private/config', route => route.fulfill({ json: { stripeEnabled: true } }))
-      await page.route('**/private/credits/quote', route => route.fulfill({ json: { currency: 'eur', unitAmount: 92, unitPrice: 0.92 } }))
-      await page.route('**/private/credits/auto-top-up', route => route.fulfill({ json: {
-        enabled: false, threshold: 10, monthlyLimit: 0, monthlyTotal: 0, hasPaymentMethod: true,
-      } }))
-      await page.reload()
-      if (process.env.VISUAL_DIFF_PHASE === 'after')
-        await page.getByText('Billed in EUR', { exact: false }).waitFor()
-      await page.locator('[data-test="credits-top-up-submit"]').waitFor()
+      await prepareOrganizationCredits(page)
+      await scrollToFirstText(page, ['Cloud terminal (minutes)', 'Build time (minutes)'])
     },
   },
+
   { slug: 'apps', path: '/apps', auth: true },
   {
     slug: 'apps-sidebar-collapsed',
@@ -1317,6 +1347,18 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
   { slug: 'org-settings', path: '/settings/organization', auth: true },
   { slug: 'org-settings-team', path: '/settings/organization/members', auth: true },
   { slug: 'org-settings-billing', path: '/settings/organization/plans', auth: true },
+  {
+    slug: 'org-settings-plans-terminal',
+    path: '/settings/organization/plans',
+    auth: true,
+    prepare: page => scrollToFirstText(page, [/cloud terminal minutes, \d+ at a time/, /concurrent native builds/]),
+  },
+  {
+    slug: 'org-settings-usage-terminal',
+    path: '/settings/organization/usage',
+    auth: true,
+    prepare: page => scrollToFirstText(page, ['Cloud terminal', 'Build time']),
+  },
   { slug: 'channels', path: '/app/com.demo.app/channels', auth: true },
   {
     // The create dialog offers the AI agent prompt under the name field.
