@@ -127,6 +127,13 @@ function planFeatures(plan: Plan) {
   const nativeBuildConcurrencyFeature = plan.native_build_concurrency
     ? planFeature(t('plan-native-build-concurrency', { count: formatNumberValue(plan.native_build_concurrency) }))
     : null
+  const terminalMinutes = Math.floor((plan.terminal_time_unit || 0) / 60)
+  const terminalFeature = terminalMinutes > 0
+    ? planFeature(t('plan-terminal-minutes', {
+        count: formatNumberValue(terminalMinutes),
+        sessions: formatNumberValue(plan.terminal_concurrency || 1),
+      }, terminalMinutes), true)
+    : null
   const nativeBuildQueuePriorityFeature = plan.native_build_queue_priority
     ? planFeature(t('plan-native-build-queue-priority', { tier: formatNativeBuildQueueTierLabel(plan.native_build_queue_priority) }))
     : null
@@ -143,6 +150,7 @@ function planFeatures(plan: Plan) {
     buildTimeFeature,
     nativeBuildConcurrencyFeature,
     nativeBuildQueuePriorityFeature,
+    terminalFeature,
     ...extraFeatures,
   ].filter((feature): feature is PlanFeature => !!feature)
 }

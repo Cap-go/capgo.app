@@ -1366,7 +1366,7 @@ const simulatorTools: McpTool[] = [
 ]
 
 const terminalSessionId = z.string().uuid().describe('Terminal session id returned by capgo_start_terminal.')
-const TERMINAL_LIMITS = 'Sessions end after 10 minutes without a call or 60 minutes in total, and their files are deleted when they end.'
+const TERMINAL_LIMITS = 'Sessions end after 10 minutes without a call or at the plan\'s longest session (30 to 120 minutes; data.expires_at), and their files are deleted when they end.'
 
 function terminalResult(response: McpApiResponse): McpToolResult {
   if (!response.ok)
@@ -1424,7 +1424,7 @@ const terminalTools: McpTool[] = [
   terminalTool({
     name: 'capgo_start_terminal',
     title: 'Start cloud terminal',
-    description: `Start a cloud terminal: a sandboxed Linux workspace (Node 24, npm and git) for an app, so you can create, install, edit and build a web or Capacitor project without the user's computer. Requires app.build_native on the app and an organization with the cloud terminal enabled; billed per minute. ${TERMINAL_LIMITS} Returns data.session_id; pass it to capgo_terminal_run_command, capgo_terminal_read_file and capgo_terminal_write_file, and stop the session with capgo_stop_terminal when done. Network access is limited to the npm registry, GitHub and the signed Capgo upload URLs. To ship from it: run npx @capgo/cli@latest bundle zip <appId> --for-upload --json in the terminal, pass its JSON to capgo_prepare_bundle_upload, PUT the zip to the returned URL with curl from the terminal, then call capgo_complete_bundle_upload. Native builds work the same way with build zip, capgo_request_build, capgo_get_build_upload_url and capgo_start_build.`,
+    description: `Start a cloud terminal: a sandboxed Linux workspace (Node 24, npm and git) for an app, so you can create, install, edit and build a web or Capacitor project without the user's computer. Requires app.build_native on the app and an organization with a plan, a running trial or usage credits. Each plan includes terminal minutes; later minutes are paid from usage credits. ${TERMINAL_LIMITS} Returns data.session_id; pass it to capgo_terminal_run_command, capgo_terminal_read_file and capgo_terminal_write_file, and stop the session with capgo_stop_terminal when done. Network access is limited to the npm registry, GitHub and the signed Capgo upload URLs. To ship from it: run npx @capgo/cli@latest bundle zip <appId> --for-upload --json in the terminal, pass its JSON to capgo_prepare_bundle_upload, PUT the zip to the returned URL with curl from the terminal, then call capgo_complete_bundle_upload. Native builds work the same way with build zip, capgo_request_build, capgo_get_build_upload_url and capgo_start_build.`,
     input: { appId },
     annotations: WRITE,
     path: () => '/build/terminal',

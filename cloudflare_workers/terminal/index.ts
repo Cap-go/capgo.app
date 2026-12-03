@@ -1,5 +1,5 @@
 import { getAgentByName } from './lib/agent_routing.ts'
-import { TERMINAL_IDLE_MS, TERMINAL_INTERNAL_BODY_MAX_BYTES, TERMINAL_MAX_CONCURRENCY_PER_ORG, TERMINAL_MAX_SESSION_MINUTES } from './lib/constants.ts'
+import { TERMINAL_DEFAULT_SESSION_MINUTES, TERMINAL_IDLE_MS, TERMINAL_INTERNAL_BODY_MAX_BYTES, TERMINAL_MAX_CONCURRENCY_PER_ORG, TERMINAL_MAX_SESSION_MINUTES } from './lib/constants.ts'
 import { terminalPreflightResponse, withTerminalCors } from './lib/cors.ts'
 import { authErrorResponse } from './lib/errors.ts'
 import { handleTerminalEgress } from './lib/egress_proxy.ts'
@@ -85,6 +85,9 @@ function parseEndSessionBody(raw: unknown): string | null {
 function reserveStatus(error: string | undefined): number {
   if (error === 'concurrency_limit')
     return 429
+  // The plan's included terminal minutes are used and the org has no usage credits.
+  if (error === 'terminal_time_exceeded')
+    return 402
   if (error === 'session_ended')
     return 410
   return 403
@@ -93,11 +96,16 @@ function reserveStatus(error: string | undefined): number {
 async function ensureReserved(
   hyperdrive: TerminalEnv['HYPERDRIVE_CAPGO_DIRECT_EU'],
   input: Parameters<typeof reserveTerminalSession>[1],
-): Promise<Response | { reused: boolean, created: boolean, startedAtMs?: number }> {
+): Promise<Response | { reused: boolean, created: boolean, startedAtMs?: number, maxDurationMinutes?: number }> {
   const reserved = await reserveTerminalSession(hyperdrive, input)
   if (!reserved.ok)
     return Response.json({ error: reserved.error ?? 'reserve_failed' }, { status: reserveStatus(reserved.error) })
-  return { reused: reserved.reused === true, created: reserved.created === true, startedAtMs: reserved.startedAtMs }
+  return {
+    reused: reserved.reused === true,
+    created: reserved.created === true,
+    startedAtMs: reserved.startedAtMs,
+    maxDurationMinutes: reserved.maxDurationMinutes,
+  }
 }
 
 function mintWsConnectToken(): string {
@@ -130,12 +138,13 @@ async function readInternalBody(request: Request): Promise<InternalSessionBody |
   return { ...parsed, raw: raw as Record<string, unknown> }
 }
 
-function sessionTimes(startedAtMs: number | undefined) {
+function sessionTimes(startedAtMs: number | undefined, maxDurationMinutes: number | undefined) {
   const started = startedAtMs ?? Date.now()
+  const minutes = maxDurationMinutes ?? TERMINAL_DEFAULT_SESSION_MINUTES
   return {
     started_at: new Date(started).toISOString(),
-    expires_at: new Date(started + TERMINAL_MAX_SESSION_MINUTES * 60_000).toISOString(),
-    max_duration_minutes: TERMINAL_MAX_SESSION_MINUTES,
+    expires_at: new Date(started + minutes * 60_000).toISOString(),
+    max_duration_minutes: minutes,
     idle_timeout_minutes: TERMINAL_IDLE_MS / 60_000,
   }
 }
@@ -145,7 +154,9 @@ function sessionTimes(startedAtMs: number | undefined) {
  * max-duration alarm runs even when the client never connects. It does not start the
  * container. Returns false when the wake throws or answers non-2xx.
  */
-async function armSessionAlarm(env: TerminalEnv, props: { sessionKey: string, orgId: string, appId: string, startedAtMs?: number }): Promise<boolean> {
+type ArmProps = { sessionKey: string, orgId: string, appId: string, startedAtMs?: number, maxDurationMinutes?: number }
+
+async function armSessionAlarm(env: TerminalEnv, props: ArmProps): Promise<boolean> {
   try {
     const agent = await getAgentByName(env.TERMINAL_SESSION, await terminalDurableObjectName(props.sessionKey), { props })
     const response = await agent.fetch(new Request('https://do/terminal/arm', { method: 'POST' }))
@@ -189,7 +200,7 @@ const ARM_RELEASE_ATTEMPTS = 3
  */
 async function armOrReleaseNewSession(
   env: TerminalEnv,
-  props: { sessionKey: string, orgId: string, appId: string, startedAtMs?: number },
+  props: ArmProps,
   created: boolean,
 ): Promise<Response | null> {
   // The wake is idempotent, so a transient failure gets one more try.
@@ -250,10 +261,10 @@ export async function handleTerminalInternalFetch(request: Request, env: Termina
       })
       if (reserved instanceof Response)
         return reserved
-      const armFailed = await armOrReleaseNewSession(env, { ...props, startedAtMs: reserved.startedAtMs }, reserved.created)
+      const armFailed = await armOrReleaseNewSession(env, { ...props, startedAtMs: reserved.startedAtMs, maxDurationMinutes: reserved.maxDurationMinutes }, reserved.created)
       if (armFailed)
         return armFailed
-      return Response.json({ session_id: sessionId, status: 'active', ...sessionTimes(reserved.startedAtMs) })
+      return Response.json({ session_id: sessionId, status: 'active', ...sessionTimes(reserved.startedAtMs, reserved.maxDurationMinutes) })
     }
 
     if (path === '/internal/tool') {
@@ -352,7 +363,7 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
         return Response.json({ error: 'ws_token_failed' }, { status: 500 })
       }
 
-      const armFailed = await armOrReleaseNewSession(env, { sessionKey, orgId, appId, startedAtMs: reserved.startedAtMs }, sessionOwnedThisRequest)
+      const armFailed = await armOrReleaseNewSession(env, { sessionKey, orgId, appId, startedAtMs: reserved.startedAtMs, maxDurationMinutes: reserved.maxDurationMinutes }, sessionOwnedThisRequest)
       if (armFailed)
         return armFailed
       const mcpQuery = `session_key=${encodeURIComponent(sessionKey)}`
@@ -482,6 +493,7 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
         orgId,
         appId,
         startedAtMs: reserved.startedAtMs,
+        maxDurationMinutes: reserved.maxDurationMinutes,
       }, ctx, precheckedPost)
       // A session this request created and the MCP layer then refused never reached the
       // Durable Object's alarm, so release it unbilled instead of holding a slot.

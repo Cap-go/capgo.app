@@ -5,7 +5,7 @@
  * - onStart() seeds the session clock from the DB reservation started_at.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TERMINAL_IDLE_MS, TERMINAL_MAX_SESSION_MINUTES } from '../cloudflare_workers/terminal/lib/constants.ts'
+import { TERMINAL_DEFAULT_SESSION_MINUTES, TERMINAL_IDLE_MS } from '../cloudflare_workers/terminal/lib/constants.ts'
 
 const finalizeMock = vi.hoisted(() => vi.fn())
 
@@ -344,12 +344,40 @@ describe('TerminalSession durable object', () => {
     vi.setSystemTime(now)
     const { session, alarms } = await newSession()
 
-    await session.onStart({ ...SESSION, startedAtMs: dbStartedAtMs })
+    await session.onStart({ ...SESSION, startedAtMs: dbStartedAtMs, maxDurationMinutes: 60 })
 
     expect(session.state.startedAtMs).toBe(dbStartedAtMs)
-    const expiresAt = dbStartedAtMs + TERMINAL_MAX_SESSION_MINUTES * 60_000
+    expect(session.state.maxDurationMinutes).toBe(60)
+    const expiresAt = dbStartedAtMs + 60 * 60_000
     expect(expiresAt).toBeLessThan(now + TERMINAL_IDLE_MS)
     expect(alarms.at(-1)).toBe(expiresAt)
+  })
+
+  it('onStart() keeps the plan session length from the reservation; a later wake cannot extend it', async () => {
+    const dbStartedAtMs = Date.UTC(2026, 10, 27, 12, 0, 0)
+    // 25 minutes in: a 30 minute (trial) session expires before the idle alarm.
+    const now = dbStartedAtMs + 25 * 60_000
+    vi.setSystemTime(now)
+    const { session, alarms } = await newSession()
+
+    // The reservation already set 30 minutes (a trial); a later wake carries a longer value.
+    session.setState({ ...session.state, maxDurationMinutes: 30 })
+    await session.onStart({ ...SESSION, startedAtMs: dbStartedAtMs, maxDurationMinutes: 120 })
+
+    expect(session.state.maxDurationMinutes).toBe(30)
+    expect(alarms.at(-1)).toBe(dbStartedAtMs + 30 * 60_000)
+  })
+
+  it('onStart() falls back to the default session length when none was reserved', async () => {
+    const dbStartedAtMs = Date.UTC(2026, 10, 27, 12, 0, 0)
+    const now = dbStartedAtMs + 55 * 60_000
+    vi.setSystemTime(now)
+    const { session, alarms } = await newSession()
+
+    await session.onStart({ ...SESSION, startedAtMs: dbStartedAtMs, maxDurationMinutes: 500 })
+
+    expect(session.state.maxDurationMinutes).toBe(0)
+    expect(alarms.at(-1)).toBe(dbStartedAtMs + TERMINAL_DEFAULT_SESSION_MINUTES * 60_000)
   })
 
   it('the internal tool route validates the call, refuses ended sessions and blocked commands', async () => {

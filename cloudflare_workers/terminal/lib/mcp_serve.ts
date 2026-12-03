@@ -20,6 +20,8 @@ export type TerminalMcpSession = {
   appId: string
   /** DB started_at (epoch ms) from the reservation. */
   startedAtMs?: number
+  /** Session length the plan gave at reservation, in minutes. */
+  maxDurationMinutes?: number
 }
 
 export { mcpRequestIncludesInitialize } from './mcp_rpc.ts'
@@ -118,6 +120,7 @@ function mcpServeContext(session: TerminalMcpSession, ctx: ExecutionContext): Te
       orgId: session.orgId,
       appId: session.appId,
       ...(session.startedAtMs !== undefined ? { startedAtMs: session.startedAtMs } : {}),
+      ...(session.maxDurationMinutes !== undefined ? { maxDurationMinutes: session.maxDurationMinutes } : {}),
     },
   } as TerminalMcpServeContext
 }

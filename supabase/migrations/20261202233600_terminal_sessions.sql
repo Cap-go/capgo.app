@@ -1,135 +1,61 @@
 -- Cloud terminal sessions (metered, service-managed). One row per org:app:session key.
-ALTER TABLE public.orgs
-  ADD COLUMN IF NOT EXISTS cloud_terminal_enabled boolean NOT NULL DEFAULT false;
+--
+-- Access and limits come from the org's plan, like native build minutes:
+--   plans.terminal_time_unit            included seconds per billing cycle
+--   plans.terminal_concurrency          sessions running at once
+--   plans.terminal_max_session_minutes  longest session
+-- A running trial gets at most 60 minutes, 1 session and 30 minute sessions.
+-- An org with usage credits and no plan (credit-only) gets 1 session of up to
+-- 30 minutes and pays every minute from credits. Minutes past the included
+-- amount are charged from usage credits (credit_metric_type 'terminal_time');
+-- with no credits left, new sessions are refused until the next cycle.
 
-COMMENT ON COLUMN public.orgs.cloud_terminal_enabled IS
-  'When true and the org has a paid plan, API keys may open cloud terminal sessions for entitled apps. Off by default.';
+ALTER TABLE public.plans
+  ADD COLUMN IF NOT EXISTS terminal_time_unit bigint NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS terminal_concurrency integer NOT NULL DEFAULT 1,
+  ADD COLUMN IF NOT EXISTS terminal_max_session_minutes integer NOT NULL DEFAULT 60;
 
--- cloud_terminal_enabled is billing-gated; guard ships in the same migration as the column.
-CREATE OR REPLACE FUNCTION "public"."guard_org_billing_columns"()
-RETURNS "trigger"
-LANGUAGE "plpgsql" SECURITY DEFINER
-SET "search_path" TO ''
-AS $$
-DECLARE
-  v_request_role text := public.current_request_role();
-  v_bootstrap_org_id text := COALESCE(
-    pg_catalog.current_setting('capgo.org_creation_bootstrap_org_id', true),
-    ''
-  );
-  v_expected_has_usage_credits boolean;
-BEGIN
-  IF public.is_internal_request_role(v_request_role) THEN
-    RETURN NEW;
-  END IF;
+ALTER TABLE public.plans
+  ADD CONSTRAINT plans_terminal_concurrency_positive CHECK (terminal_concurrency > 0),
+  ADD CONSTRAINT plans_terminal_max_session_minutes_range CHECK (terminal_max_session_minutes BETWEEN 1 AND 120),
+  ADD CONSTRAINT plans_terminal_time_unit_nonnegative CHECK (terminal_time_unit >= 0);
 
-  IF TG_OP = 'INSERT' THEN
-    IF NEW.customer_id IS NOT NULL THEN
-      RAISE EXCEPTION 'PERMISSION_DENIED_ORG_CUSTOMER_ID'
-        USING ERRCODE = '42501';
-    END IF;
+COMMENT ON COLUMN public.plans.terminal_time_unit IS 'Cloud terminal seconds included per billing cycle; usage past it is charged from usage credits.';
+COMMENT ON COLUMN public.plans.terminal_concurrency IS 'Cloud terminal sessions an org on this plan can run at once.';
+COMMENT ON COLUMN public.plans.terminal_max_session_minutes IS 'Longest cloud terminal session on this plan, in minutes.';
 
-    IF NEW.auto_top_up_enabled IS DISTINCT FROM false
-      OR NEW.auto_top_up_threshold IS DISTINCT FROM 10::numeric
-      OR NEW.auto_top_up_monthly_limit IS DISTINCT FROM 0::numeric
-      OR NEW.auto_top_up_last_attempt_at IS NOT NULL
-      OR NEW.has_usage_credits IS DISTINCT FROM false
-      OR NEW.cloud_terminal_enabled IS DISTINCT FROM false
-    THEN
-      RAISE EXCEPTION 'PERMISSION_DENIED_ORG_BILLING_COLUMNS'
-        USING ERRCODE = '42501';
-    END IF;
+UPDATE public.plans SET terminal_time_unit = 300 * 60, terminal_concurrency = 1, terminal_max_session_minutes = 60 WHERE name = 'Solo';
+UPDATE public.plans SET terminal_time_unit = 1000 * 60, terminal_concurrency = 2, terminal_max_session_minutes = 60 WHERE name = 'Maker';
+UPDATE public.plans SET terminal_time_unit = 5000 * 60, terminal_concurrency = 5, terminal_max_session_minutes = 120 WHERE name = 'Team';
+UPDATE public.plans SET terminal_time_unit = 20000 * 60, terminal_concurrency = 10, terminal_max_session_minutes = 120 WHERE name = 'Enterprise';
 
-    RETURN NEW;
-  END IF;
+ALTER TABLE public.stripe_info
+  ADD COLUMN IF NOT EXISTS terminal_time_exceeded boolean DEFAULT false;
 
-  IF NEW.customer_id IS DISTINCT FROM OLD.customer_id
-    AND NOT (
-      v_bootstrap_org_id <> ''
-      AND v_bootstrap_org_id = NEW.id::text
-    )
-  THEN
-    RAISE EXCEPTION 'PERMISSION_DENIED_ORG_CUSTOMER_ID'
-      USING ERRCODE = '42501';
-  END IF;
+COMMENT ON COLUMN public.stripe_info.terminal_time_exceeded IS
+  'Cloud terminal minutes are past the plan and usage credits did not cover them. Blocks new terminal sessions only; it does not affect is_good_plan.';
 
-  IF NEW.auto_top_up_enabled IS DISTINCT FROM OLD.auto_top_up_enabled
-    OR NEW.auto_top_up_threshold IS DISTINCT FROM OLD.auto_top_up_threshold
-    OR NEW.auto_top_up_monthly_limit
-    IS DISTINCT FROM OLD.auto_top_up_monthly_limit
-    OR NEW.auto_top_up_last_attempt_at
-    IS DISTINCT FROM OLD.auto_top_up_last_attempt_at
-  THEN
-    RAISE EXCEPTION 'PERMISSION_DENIED_ORG_BILLING_COLUMNS'
-      USING ERRCODE = '42501';
-  END IF;
-
-  IF NEW.cloud_terminal_enabled IS DISTINCT FROM OLD.cloud_terminal_enabled THEN
-    RAISE EXCEPTION 'PERMISSION_DENIED_ORG_BILLING_COLUMNS'
-      USING ERRCODE = '42501';
-  END IF;
-
-  IF NEW.has_usage_credits IS DISTINCT FROM OLD.has_usage_credits THEN
-    SELECT EXISTS (
-      SELECT 1
-      FROM public.usage_credit_grants AS g
-      WHERE g.org_id = NEW.id
-        AND g.expires_at >= pg_catalog.now()
-        AND g.credits_consumed < g.credits_total
-    ) INTO v_expected_has_usage_credits;
-
-    IF NEW.has_usage_credits IS DISTINCT FROM v_expected_has_usage_credits THEN
-      RAISE EXCEPTION 'PERMISSION_DENIED_ORG_BILLING_COLUMNS'
-        USING ERRCODE = '42501';
-    END IF;
-  END IF;
-
-  RETURN NEW;
-END;
-$$;
-
-ALTER FUNCTION "public"."guard_org_billing_columns"() OWNER TO "postgres";
-REVOKE ALL ON FUNCTION "public"."guard_org_billing_columns"() FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."guard_org_billing_columns"() TO "service_role";
-
--- Original COMMENT text from 20261026013013_org_billing_columns_guard_extend.sql
--- is kept verbatim; the terminal sentence is appended.
-COMMENT ON FUNCTION "public"."guard_org_billing_columns"() IS
-'BEFORE INSERT/UPDATE guard for org billing columns (customer_id, '
-'has_usage_credits, auto_top_up_*). User/capgkey roles cannot write them; '
-'service_role/postgres bypass via is_internal_request_role. Org-create '
-'bootstrap may set pending customer_id while '
-'capgo.org_creation_bootstrap_org_id matches the row id. has_usage_credits '
-'may only change to the usage_credit_grants-derived value. '
-'cloud_terminal_enabled is also guarded: User/capgkey roles cannot write it.';
-
-DROP TRIGGER IF EXISTS "guard_org_billing_columns" ON "public"."orgs";
-
-CREATE TRIGGER "guard_org_billing_columns"
-BEFORE UPDATE OF
-"customer_id",
-"has_usage_credits",
-"auto_top_up_enabled",
-"auto_top_up_threshold",
-"auto_top_up_monthly_limit",
-"auto_top_up_last_attempt_at",
-"cloud_terminal_enabled"
-ON "public"."orgs"
-FOR EACH ROW
-EXECUTE FUNCTION "public"."guard_org_billing_columns"();
+-- $0.01 per terminal minute past the plan (unit: seconds, priced per 60).
+INSERT INTO public.capgo_credits_steps (type, step_min, step_max, price_per_unit, unit_factor, org_id)
+SELECT 'terminal_time', 0, 9223372036854775807, 0.01, 60, NULL
+WHERE NOT EXISTS (
+  SELECT 1 FROM public.capgo_credits_steps WHERE type = 'terminal_time' AND org_id IS NULL
+);
 
 CREATE TABLE public.terminal_sessions (
   session_key text PRIMARY KEY,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   owner_org uuid NOT NULL REFERENCES public.orgs (id) ON DELETE CASCADE,
-  app_id text NOT NULL REFERENCES public.apps (app_id) ON DELETE CASCADE,
+  -- No foreign key to apps: deleting an app must not delete the minutes its sessions
+  -- billed in the current cycle (the org still pays for them).
+  app_id text NOT NULL,
   apikey_id bigint REFERENCES public.apikeys (id) ON DELETE SET NULL,
   status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'sleeping', 'ended', 'teardown')),
   started_at timestamptz NOT NULL DEFAULT now(),
   ended_at timestamptz,
   billed_minutes integer NOT NULL DEFAULT 0 CHECK (billed_minutes >= 0),
-  max_duration_minutes integer NOT NULL DEFAULT 60 CHECK (max_duration_minutes BETWEEN 1 AND 60),
+  max_duration_minutes integer NOT NULL DEFAULT 60 CHECK (max_duration_minutes BETWEEN 1 AND 120),
   teardown_reason text,
   ws_connect_token_hash text,
   ws_connect_token_expires_at timestamptz
@@ -138,13 +64,19 @@ CREATE TABLE public.terminal_sessions (
 ALTER TABLE public.terminal_sessions OWNER TO postgres;
 
 COMMENT ON TABLE public.terminal_sessions IS
-  'Metered cloud terminal sandboxes. Active rows count against per-org concurrency; billing is recorded in billed_minutes only (not invoiced yet).';
+  'Metered cloud terminal sandboxes. Active rows count against the plan''s concurrency; billed_minutes of ended rows are the org''s terminal_time usage.';
 
 -- (owner_org, started_at) lets the concurrency count read only the last
--- 60 minutes of active rows, even when finishes were missed.
+-- 120 minutes (the longest session on any plan) of active rows, even when
+-- finishes were missed.
 CREATE INDEX terminal_sessions_owner_active_idx
   ON public.terminal_sessions (owner_org, started_at)
   WHERE status = 'active';
+
+-- Terminal usage of a billing cycle: ended rows by org and end time.
+CREATE INDEX terminal_sessions_owner_ended_idx
+  ON public.terminal_sessions (owner_org, ended_at)
+  WHERE status = 'ended';
 
 CREATE INDEX terminal_sessions_app_active_idx
   ON public.terminal_sessions (app_id)
@@ -165,34 +97,159 @@ REVOKE ALL ON TABLE public.terminal_sessions FROM anon;
 REVOKE ALL ON TABLE public.terminal_sessions FROM authenticated;
 GRANT ALL ON TABLE public.terminal_sessions TO service_role;
 
-CREATE OR REPLACE FUNCTION public.terminal_org_entitled(p_org_id uuid)
-RETURNS boolean
-LANGUAGE sql
+-- Terminal seconds an org used in [p_start, p_end): billed minutes of ended sessions,
+-- by end time. Sessions still running are billed when they end.
+CREATE OR REPLACE FUNCTION public.get_org_terminal_time_unit(
+  p_org_id uuid,
+  p_start_date timestamptz,
+  p_end_date timestamptz
+)
+RETURNS bigint
+LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
 SET search_path = ''
 AS $$
-  SELECT EXISTS (
-    SELECT 1
-    FROM public.orgs o
-    WHERE o.id = p_org_id
-      AND o.cloud_terminal_enabled = true
-  )
-  AND EXISTS (
-    SELECT 1
-    FROM public.orgs o
-    JOIN public.stripe_info si ON si.customer_id = o.customer_id
-    WHERE o.id = p_org_id
-      AND si.status = 'succeeded'
-      AND si.is_good_plan = true
+BEGIN
+  IF NOT public.is_internal_request_role(public.current_request_role())
+    AND NOT public.rbac_check_permission_request(
+      public.rbac_perm_org_read_billing(),
+      p_org_id,
+      NULL::character varying,
+      NULL::bigint
+    )
+  THEN
+    RETURN NULL;
+  END IF;
+
+  RETURN (
+    SELECT COALESCE(SUM(t.billed_minutes), 0)::bigint * 60
+    FROM public.terminal_sessions t
+    WHERE t.owner_org = p_org_id
+      AND t.status = 'ended'
+      AND t.ended_at >= p_start_date
+      AND t.ended_at < p_end_date
   );
+END;
 $$;
 
-ALTER FUNCTION public.terminal_org_entitled(uuid) OWNER TO postgres;
-REVOKE ALL ON FUNCTION public.terminal_org_entitled(uuid) FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.terminal_org_entitled(uuid) FROM anon;
-REVOKE ALL ON FUNCTION public.terminal_org_entitled(uuid) FROM authenticated;
-GRANT EXECUTE ON FUNCTION public.terminal_org_entitled(uuid) TO service_role;
+ALTER FUNCTION public.get_org_terminal_time_unit(uuid, timestamptz, timestamptz) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.get_org_terminal_time_unit(uuid, timestamptz, timestamptz) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.get_org_terminal_time_unit(uuid, timestamptz, timestamptz) FROM anon;
+GRANT EXECUTE ON FUNCTION public.get_org_terminal_time_unit(uuid, timestamptz, timestamptz) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.get_org_terminal_time_unit(uuid, timestamptz, timestamptz) TO service_role;
+
+COMMENT ON FUNCTION public.get_org_terminal_time_unit(uuid, timestamptz, timestamptz) IS
+  'Cloud terminal seconds billed to an org between two times (ended sessions, by ended_at). Needs org billing read, or an internal role.';
+
+-- What the org's plan allows right now. Returns
+--   {"ok": true, "concurrency": n, "max_session_minutes": n, "included_seconds": n,
+--    "used_seconds": n, "has_credits": bool}
+-- or {"ok": false, "error": "terminal_not_entitled" | "terminal_time_exceeded"}.
+-- Service-only: callers are the terminal worker's write transactions.
+CREATE OR REPLACE FUNCTION public.terminal_org_limits(p_org_id uuid)
+RETURNS jsonb
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_has_credits boolean;
+  v_trial_running boolean := false;
+  v_paying boolean := false;
+  v_plan public.plans%ROWTYPE;
+  v_has_plan boolean := false;
+  v_concurrency integer;
+  v_max_minutes integer;
+  v_included bigint;
+  v_used bigint;
+  v_cycle_start timestamptz;
+  v_cycle_end timestamptz;
+BEGIN
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.usage_credit_balances ucb
+    WHERE ucb.org_id = p_org_id
+      AND COALESCE(ucb.available_credits, 0) > 0
+  ) INTO v_has_credits;
+
+  -- Trial running by calendar date, the same cutoff as every other plan gate.
+  SELECT
+    COALESCE((si.trial_at AT TIME ZONE 'UTC')::date - (now() AT TIME ZONE 'UTC')::date > 0, false),
+    COALESCE(si.status = 'succeeded', false)
+  INTO v_trial_running, v_paying
+  FROM public.orgs o
+  JOIN public.stripe_info si ON si.customer_id = o.customer_id
+  WHERE o.id = p_org_id
+  LIMIT 1;
+
+  IF NOT (COALESCE(v_paying, false) OR COALESCE(v_trial_running, false) OR v_has_credits) THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'terminal_not_entitled');
+  END IF;
+
+  SELECT p.*
+  INTO v_plan
+  FROM public.orgs o
+  JOIN public.stripe_info si ON si.customer_id = o.customer_id
+  JOIN public.plans p ON si.product_id IN (p.stripe_id, p.stripe_id_us)
+  WHERE o.id = p_org_id
+  LIMIT 1;
+  v_has_plan := FOUND;
+
+  IF v_paying AND v_has_plan THEN
+    v_concurrency := v_plan.terminal_concurrency;
+    v_max_minutes := v_plan.terminal_max_session_minutes;
+    v_included := v_plan.terminal_time_unit;
+  ELSIF v_trial_running AND v_has_plan THEN
+    v_concurrency := LEAST(v_plan.terminal_concurrency, 1);
+    v_max_minutes := LEAST(v_plan.terminal_max_session_minutes, 30);
+    v_included := LEAST(v_plan.terminal_time_unit, 60 * 60);
+  ELSE
+    -- Credit-only org: every minute is paid from credits.
+    v_concurrency := 1;
+    v_max_minutes := 30;
+    v_included := 0;
+  END IF;
+
+  SELECT cycle.cycle_start, cycle.cycle_end
+  INTO v_cycle_start, v_cycle_end
+  FROM public.get_org_billing_cycle(p_org_id) AS cycle;
+
+  SELECT COALESCE(SUM(t.billed_minutes), 0)::bigint * 60
+  INTO v_used
+  FROM public.terminal_sessions t
+  WHERE t.owner_org = p_org_id
+    AND t.status = 'ended'
+    AND t.ended_at >= v_cycle_start
+    AND t.ended_at < v_cycle_end;
+
+  -- Past the included minutes, credits pay; without credits, no new session. This reads
+  -- the usage itself instead of stripe_info.terminal_time_exceeded, which the stats cron
+  -- sets later and clears only after the cycle rolls over.
+  IF NOT v_has_credits AND v_used >= v_included THEN
+    RETURN jsonb_build_object(
+      'ok', false, 'error', 'terminal_time_exceeded',
+      'included_seconds', v_included, 'used_seconds', v_used
+    );
+  END IF;
+
+  RETURN jsonb_build_object(
+    'ok', true,
+    'concurrency', v_concurrency,
+    'max_session_minutes', v_max_minutes,
+    'included_seconds', v_included,
+    'used_seconds', v_used,
+    'has_credits', v_has_credits
+  );
+END;
+$$;
+
+ALTER FUNCTION public.terminal_org_limits(uuid) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.terminal_org_limits(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.terminal_org_limits(uuid) FROM anon;
+REVOKE ALL ON FUNCTION public.terminal_org_limits(uuid) FROM authenticated;
+GRANT EXECUTE ON FUNCTION public.terminal_org_limits(uuid) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.terminal_count_active_sessions(p_org_id uuid, p_now timestamptz)
 RETURNS integer
@@ -204,12 +261,12 @@ AS $$
   -- p_now is sampled once by the caller after it holds the org lock (the transaction
   -- start time can be stale after a lock wait). As a parameter it is a plain value, so
   -- the lower bound is an index condition on (owner_org, started_at); max_duration_minutes
-  -- is at most 60 (table CHECK), so older rows can never be active.
+  -- is at most 120 (table CHECK), so older rows can never be active.
   SELECT COUNT(*)::integer
   FROM public.terminal_sessions
   WHERE owner_org = p_org_id
     AND status = 'active'
-    AND started_at > p_now - interval '60 minutes'
+    AND started_at > p_now - interval '120 minutes'
     AND started_at + make_interval(mins => max_duration_minutes) > p_now;
 $$;
 
@@ -224,25 +281,27 @@ CREATE OR REPLACE FUNCTION public.terminal_session_reserve(
   p_org_id uuid,
   p_app_id text,
   p_apikey_id bigint,
-  p_max_duration_minutes integer DEFAULT 60,
-  p_max_concurrency integer DEFAULT 2
+  p_max_duration_minutes integer DEFAULT 120,
+  p_max_concurrency integer DEFAULT 10
 )
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
 AS $$
+-- p_max_duration_minutes and p_max_concurrency are the worker's ceilings; the org's plan
+-- (terminal_org_limits) sets the actual values for a new session, and every ok response
+-- carries the session's max_duration_minutes so the worker arms its alarm from it.
 DECLARE
   v_active integer;
   v_started_at timestamptz;
+  v_max_minutes integer;
   v_now timestamptz;
+  v_limits jsonb;
+  v_concurrency integer;
 BEGIN
   IF p_session_key IS NULL OR length(trim(p_session_key)) = 0 THEN
     RETURN jsonb_build_object('ok', false, 'error', 'invalid_session_key');
-  END IF;
-
-  IF NOT public.terminal_org_entitled(p_org_id) THEN
-    RETURN jsonb_build_object('ok', false, 'error', 'terminal_not_entitled');
   END IF;
 
   IF NOT EXISTS (
@@ -251,8 +310,8 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'error', 'invalid_app');
   END IF;
 
-  SELECT t.started_at
-  INTO v_started_at
+  SELECT t.started_at, t.max_duration_minutes
+  INTO v_started_at, v_max_minutes
   FROM public.terminal_sessions t
   WHERE t.session_key = p_session_key
     AND t.status = 'active'
@@ -260,7 +319,8 @@ BEGIN
   IF FOUND THEN
     RETURN jsonb_build_object(
       'ok', true, 'session_key', p_session_key, 'reused', true, 'created', false,
-      'started_at_ms', floor(extract(epoch FROM v_started_at) * 1000)::bigint
+      'started_at_ms', floor(extract(epoch FROM v_started_at) * 1000)::bigint,
+      'max_duration_minutes', v_max_minutes
     );
   END IF;
 
@@ -269,16 +329,12 @@ BEGIN
   WHERE id = p_org_id
   FOR UPDATE;
 
-  IF NOT public.terminal_org_entitled(p_org_id) THEN
-    RETURN jsonb_build_object('ok', false, 'error', 'terminal_not_entitled');
-  END IF;
-
   -- One time for the reuse check, the quota and the new row, read after the lock
   -- wait, so a session cannot expire between the checks of one reservation.
   v_now := clock_timestamp();
 
-  SELECT t.started_at
-  INTO v_started_at
+  SELECT t.started_at, t.max_duration_minutes
+  INTO v_started_at, v_max_minutes
   FROM public.terminal_sessions t
   WHERE t.session_key = p_session_key
     AND t.status = 'active'
@@ -286,7 +342,8 @@ BEGIN
   IF FOUND THEN
     RETURN jsonb_build_object(
       'ok', true, 'session_key', p_session_key, 'reused', true, 'created', false,
-      'started_at_ms', floor(extract(epoch FROM v_started_at) * 1000)::bigint
+      'started_at_ms', floor(extract(epoch FROM v_started_at) * 1000)::bigint,
+      'max_duration_minutes', v_max_minutes
     );
   END IF;
 
@@ -298,22 +355,32 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'error', 'session_ended');
   END IF;
 
+  -- The plan decides only new sessions, read under the org lock: a running session keeps
+  -- its limits, and a session that ended while this call waited counts in the usage.
+  v_limits := public.terminal_org_limits(p_org_id);
+  IF NOT (v_limits->>'ok')::boolean THEN
+    RETURN v_limits;
+  END IF;
+  v_concurrency := LEAST(p_max_concurrency, (v_limits->>'concurrency')::integer);
+  v_max_minutes := LEAST(p_max_duration_minutes, (v_limits->>'max_session_minutes')::integer);
+
   SELECT public.terminal_count_active_sessions(p_org_id, v_now) INTO v_active;
-  IF v_active >= p_max_concurrency THEN
-    RETURN jsonb_build_object('ok', false, 'error', 'concurrency_limit', 'active', v_active, 'limit', p_max_concurrency);
+  IF v_active >= v_concurrency THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'concurrency_limit', 'active', v_active, 'limit', v_concurrency);
   END IF;
 
   INSERT INTO public.terminal_sessions (
     session_key, owner_org, app_id, apikey_id, status, max_duration_minutes, started_at
   )
   VALUES (
-    p_session_key, p_org_id, p_app_id, p_apikey_id, 'active', p_max_duration_minutes, v_now
+    p_session_key, p_org_id, p_app_id, p_apikey_id, 'active', v_max_minutes, v_now
   )
   RETURNING started_at INTO v_started_at;
 
   RETURN jsonb_build_object(
     'ok', true, 'session_key', p_session_key, 'created', true, 'reused', false,
-    'started_at_ms', floor(extract(epoch FROM v_started_at) * 1000)::bigint
+    'started_at_ms', floor(extract(epoch FROM v_started_at) * 1000)::bigint,
+    'max_duration_minutes', v_max_minutes
   );
 END;
 $$;
@@ -469,3 +536,191 @@ REVOKE ALL ON FUNCTION public.terminal_session_consume_ws_token(text, text) FROM
 REVOKE ALL ON FUNCTION public.terminal_session_consume_ws_token(text, text) FROM anon;
 REVOKE ALL ON FUNCTION public.terminal_session_consume_ws_token(text, text) FROM authenticated;
 GRANT EXECUTE ON FUNCTION public.terminal_session_consume_ws_token(text, text) TO service_role;
+
+-- process_cron_stats_jobs from 20261129152638_stats_refresh_build_only_apps.sql,
+-- unchanged except for the terminal_sessions source of active apps.
+CREATE OR REPLACE FUNCTION public.process_cron_stats_jobs()
+RETURNS void
+LANGUAGE plpgsql
+SET search_path TO ''
+AS $$
+DECLARE
+  -- stat_app_queue drains up to 30/min; release 25/min to keep headroom.
+  v_per_minute CONSTANT integer := 25;
+  v_now_utc timestamp without time zone := pg_catalog.timezone('UTC', pg_catalog.clock_timestamp());
+  v_refresh_ttl CONSTANT interval := INTERVAL '5 minutes';
+  v_app_ids character varying[];
+  v_org_ids uuid[];
+  v_queue_app_ids character varying[];
+  v_queue_org_ids uuid[];
+  v_slot record;
+BEGIN
+  WITH active_apps AS (
+    SELECT DISTINCT av.app_id
+    FROM public.app_versions av
+    WHERE av.created_at >= pg_catalog.now() - INTERVAL '30 days'
+
+    UNION
+
+    SELECT DISTINCT dm.app_id
+    FROM public.daily_mau dm
+    WHERE dm.date >= pg_catalog.now() - INTERVAL '30 days' AND dm.mau > 0
+
+    UNION
+
+    SELECT DISTINCT du.app_id
+    FROM public.device_usage du
+    WHERE du.timestamp >= pg_catalog.now() - INTERVAL '30 days'
+
+    UNION
+
+    SELECT DISTINCT bu.app_id
+    FROM public.bandwidth_usage bu
+    WHERE bu.timestamp >= pg_catalog.now() - INTERVAL '30 days'
+
+    UNION
+
+    -- Native builds are billable usage too: apps that only build (no bundle,
+    -- no devices) must still refresh their org's plan status.
+    SELECT DISTINCT bt.app_id
+    FROM public.daily_build_time bt
+    WHERE bt.date >= (pg_catalog.now() - INTERVAL '30 days')::date
+
+    UNION
+
+    -- Cloud terminal minutes are billable usage: an app used only through the
+    -- terminal must still refresh its org's plan status and terminal overage.
+    SELECT DISTINCT ts.app_id
+    FROM public.terminal_sessions ts
+    WHERE ts.status = 'ended'
+      AND ts.ended_at >= pg_catalog.now() - INTERVAL '30 days'
+
+    UNION
+
+    SELECT a.app_id
+    FROM public.apps a
+    INNER JOIN public.orgs o ON o.id = a.owner_org
+    LEFT JOIN public.stripe_info si ON si.customer_id = o.customer_id
+    LEFT JOIN public.app_stats_refresh_state s ON s.app_id = a.app_id
+    WHERE (si.status = 'succeeded' OR o.has_usage_credits)
+      AND (s.stats_updated_at IS NULL
+        OR s.stats_updated_at < pg_catalog.timezone('UTC', pg_catalog.now()) - INTERVAL '20 hours')
+      AND (
+        -- The usage cycle rolled over since the plan was last calculated:
+        -- refresh once so an idle org does not keep last cycle's overage flags.
+        -- Use the computed monthly cycle (yearly plans and credit-only orgs
+        -- roll monthly), not the raw Stripe anchor.
+        EXISTS (
+          SELECT 1
+          FROM public.org_stats_refresh_state org_state
+          CROSS JOIN LATERAL public.billing_cycle_for_anchor(
+            si.subscription_anchor_start,
+            si.subscription_anchor_end,
+            pg_catalog.now()
+          ) AS cycle
+          WHERE org_state.org_id = a.owner_org
+            AND org_state.plan_calculated_at < cycle.cycle_start
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM public.app_versions stored
+          WHERE stored.app_id = a.app_id
+            AND stored.deleted = false
+        )
+        OR EXISTS (
+          -- An event written after how far the latest storage refresh
+          -- calculated (it read version_meta up to there), not after
+          -- stats_updated_at (its completion): a removal while a refresh ran,
+          -- or one recorded late and dated at the deletion (before that
+          -- cutoff), still gets refreshed. recorded_at is set at insert, not
+          -- commit: an event recorded up to 1 hour before the cutoff may not
+          -- have been visible to that refresh (these writes run in short,
+          -- statement-timeout-bound transactions), so it is refreshed once
+          -- more.
+          SELECT 1
+          FROM public.version_meta event
+          WHERE event.app_id = a.app_id
+            AND event.recorded_at > COALESCE(
+              (
+                SELECT pg_catalog.timezone('UTC', max(refresh.calculated_until)) - interval '1 hour'
+                FROM public.daily_storage_hourly_refreshes refresh
+                WHERE refresh.app_id = a.app_id
+                  AND refresh.owner_org = a.owner_org
+              ),
+              '-infinity'::timestamp
+            )
+        )
+      )
+  )
+  SELECT
+    pg_catalog.array_agg(a.app_id ORDER BY a.app_id),
+    pg_catalog.array_agg(a.owner_org ORDER BY a.app_id)
+  INTO v_app_ids, v_org_ids
+  FROM active_apps
+  INNER JOIN public.apps a ON a.app_id = active_apps.app_id;
+
+  IF v_app_ids IS NULL THEN
+    RETURN;
+  END IF;
+
+  INSERT INTO public.org_stats_refresh_state (org_id)
+  SELECT DISTINCT org_ids.org_id
+  FROM pg_catalog.unnest(v_org_ids) AS org_ids(org_id)
+  ON CONFLICT ON CONSTRAINT org_stats_refresh_state_pkey DO NOTHING;
+
+  PERFORM 1
+  FROM public.org_stats_refresh_state s
+  WHERE s.org_id = ANY(v_org_ids)
+  ORDER BY s.org_id
+  FOR UPDATE;
+
+  WITH requested AS (
+    INSERT INTO public.app_stats_refresh_state (app_id, owner_org, stats_refresh_requested_at)
+    SELECT candidate.app_id, candidate.owner_org, v_now_utc
+    FROM ROWS FROM (pg_catalog.unnest(v_app_ids), pg_catalog.unnest(v_org_ids)) AS candidate(app_id, owner_org)
+    LEFT JOIN public.app_stats_refresh_state s ON s.app_id = candidate.app_id
+    WHERE (s.stats_updated_at IS NULL OR s.stats_updated_at < v_now_utc - v_refresh_ttl)
+      AND (s.stats_refresh_requested_at IS NULL OR s.stats_refresh_requested_at < v_now_utc - v_refresh_ttl)
+    ON CONFLICT (app_id) DO UPDATE
+    SET owner_org = EXCLUDED.owner_org,
+        stats_refresh_requested_at = EXCLUDED.stats_refresh_requested_at
+    WHERE (app_stats_refresh_state.stats_updated_at IS NULL
+        OR app_stats_refresh_state.stats_updated_at < v_now_utc - v_refresh_ttl)
+      AND (app_stats_refresh_state.stats_refresh_requested_at IS NULL
+        OR app_stats_refresh_state.stats_refresh_requested_at < v_now_utc - v_refresh_ttl)
+    RETURNING app_id, owner_org
+  )
+  SELECT
+    pg_catalog.array_agg(requested.app_id ORDER BY requested.app_id),
+    pg_catalog.array_agg(requested.owner_org ORDER BY requested.app_id)
+  INTO v_queue_app_ids, v_queue_org_ids
+  FROM requested
+  WHERE NOT EXISTS (
+    SELECT 1 FROM pgmq.q_cron_stat_app queued_job
+    WHERE queued_job.message->'payload'->>'appId' = requested.app_id
+  );
+
+  IF v_queue_app_ids IS NULL THEN
+    RETURN;
+  END IF;
+
+  FOR v_slot IN
+    SELECT
+      ((queued.position - 1) / v_per_minute)::integer AS slot,
+      pg_catalog.array_agg(pg_catalog.jsonb_build_object(
+        'function_name', 'cron_stat_app',
+        'function_type', 'cloudflare',
+        'payload', pg_catalog.jsonb_build_object(
+          'appId', queued.app_id,
+          'orgId', queued.owner_org,
+          'todayOnly', false
+        )
+      ) ORDER BY queued.position) AS messages
+    FROM ROWS FROM (pg_catalog.unnest(v_queue_app_ids), pg_catalog.unnest(v_queue_org_ids)) WITH ORDINALITY AS queued(app_id, owner_org, position)
+    GROUP BY 1
+    ORDER BY 1
+  LOOP
+    PERFORM pgmq.send_batch('cron_stat_app', v_slot.messages, v_slot.slot * 60);
+  END LOOP;
+END;
+$$;

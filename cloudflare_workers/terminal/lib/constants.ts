@@ -1,6 +1,13 @@
 export const TERMINAL_IDLE_MS = 10 * 60 * 1000
-export const TERMINAL_MAX_SESSION_MINUTES = 60
-export const TERMINAL_MAX_CONCURRENCY_PER_ORG = 2
+/**
+ * Ceilings sent to terminal_session_reserve. The org's plan sets the actual values
+ * (plans.terminal_max_session_minutes, plans.terminal_concurrency) and the reservation
+ * returns the session's max duration.
+ */
+export const TERMINAL_MAX_SESSION_MINUTES = 120
+export const TERMINAL_MAX_CONCURRENCY_PER_ORG = 10
+/** Used only when a session Durable Object never received its reserved max duration. */
+export const TERMINAL_DEFAULT_SESSION_MINUTES = 60
 export const TERMINAL_COMMAND_TIMEOUT_MS = 120_000
 export const TERMINAL_OUTPUT_MAX_BYTES = 256 * 1024
 /** Largest accepted `run_command` input in UTF-8 bytes; larger commands are rejected before the denylist check. */

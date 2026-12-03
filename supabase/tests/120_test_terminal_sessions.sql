@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(36);
+SELECT plan(45);
 
 INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
 VALUES (
@@ -11,54 +11,82 @@ VALUES (
   '6aa76066-55ef-4238-ade6-0b32334a4097'
 );
 
-UPDATE public.orgs
-SET cloud_terminal_enabled = true
-WHERE id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8';
+-- The demo org pays for Maker (2 sessions, 60 minute sessions, 1000 minutes) and has no
+-- usage credits, so the plan alone decides the terminal limits.
+DELETE FROM public.usage_credit_grants WHERE org_id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8';
 
 UPDATE public.stripe_info
-SET status = 'succeeded', is_good_plan = true
-WHERE customer_id = (
-  SELECT customer_id FROM public.orgs WHERE id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8'
-);
+SET status = 'succeeded',
+    is_good_plan = true,
+    trial_at = now() - interval '30 days',
+    product_id = (SELECT stripe_id FROM public.plans WHERE name = 'Maker')
+WHERE customer_id = (SELECT customer_id FROM public.orgs WHERE id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8');
 
 SELECT tests.authenticate_as_service_role();
 
-SELECT ok(
-  public.terminal_org_entitled('046a36ac-e03c-4590-9257-bd6c9dba9ee8'),
-  'entitled org passes terminal_org_entitled'
-);
-
-UPDATE public.stripe_info
-SET is_good_plan = false
-WHERE customer_id = (
-  SELECT customer_id FROM public.orgs WHERE id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8'
+SELECT is(
+  (SELECT jsonb_build_object('t', terminal_time_unit, 'c', terminal_concurrency, 'm', terminal_max_session_minutes)
+   FROM public.plans WHERE name = 'Team'),
+  jsonb_build_object('t', 300000, 'c', 5, 'm', 120),
+  'Team includes 5000 terminal minutes, 5 sessions, 120 minute sessions'
 );
 
 SELECT is(
-  public.terminal_org_entitled('046a36ac-e03c-4590-9257-bd6c9dba9ee8'),
-  false,
-  'unpaid plan blocks terminal'
+  public.terminal_org_limits('046a36ac-e03c-4590-9257-bd6c9dba9ee8') - 'used_seconds',
+  jsonb_build_object('ok', true, 'concurrency', 2, 'max_session_minutes', 60, 'included_seconds', 60000, 'has_credits', false),
+  'paying Maker org gets the Maker terminal limits'
 );
 
+-- A running trial is capped at 1 session, 30 minute sessions and 60 minutes.
 UPDATE public.stripe_info
-SET is_good_plan = true
-WHERE customer_id = (
-  SELECT customer_id FROM public.orgs WHERE id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8'
-);
-
-UPDATE public.orgs
-SET cloud_terminal_enabled = false
-WHERE id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8';
+SET status = NULL, trial_at = now() + interval '7 days'
+WHERE customer_id = (SELECT customer_id FROM public.orgs WHERE id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8');
 
 SELECT is(
-  public.terminal_org_entitled('046a36ac-e03c-4590-9257-bd6c9dba9ee8'),
-  false,
-  'disabled flag blocks terminal'
+  public.terminal_org_limits('046a36ac-e03c-4590-9257-bd6c9dba9ee8') - 'used_seconds',
+  jsonb_build_object('ok', true, 'concurrency', 1, 'max_session_minutes', 30, 'included_seconds', 3600, 'has_credits', false),
+  'trial org gets the trial terminal limits'
 );
 
-UPDATE public.orgs
-SET cloud_terminal_enabled = true
-WHERE id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8';
+-- No plan, no trial and no credits: no terminal.
+UPDATE public.stripe_info
+SET status = 'canceled', trial_at = now() - interval '30 days'
+WHERE customer_id = (SELECT customer_id FROM public.orgs WHERE id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8');
+
+SELECT is(
+  public.terminal_org_limits('046a36ac-e03c-4590-9257-bd6c9dba9ee8')->>'error',
+  'terminal_not_entitled',
+  'org without plan, trial or credits is not entitled'
+);
+
+SELECT is(
+  public.terminal_session_reserve(
+    '046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:refused',
+    '046a36ac-e03c-4590-9257-bd6c9dba9ee8',
+    'com.test.terminal.session',
+    NULL::bigint,
+    120,
+    10
+  )->>'error',
+  'terminal_not_entitled',
+  'reserve refuses an org without plan, trial or credits'
+);
+
+-- Credits alone (credit-only org): 1 session of 30 minutes, every minute paid from credits.
+INSERT INTO public.usage_credit_grants (org_id, credits_total, credits_consumed, granted_at, expires_at, source)
+VALUES ('046a36ac-e03c-4590-9257-bd6c9dba9ee8', 20, 0, now(), now() + interval '1 year', 'manual');
+
+SELECT is(
+  public.terminal_org_limits('046a36ac-e03c-4590-9257-bd6c9dba9ee8') - 'used_seconds',
+  jsonb_build_object('ok', true, 'concurrency', 1, 'max_session_minutes', 30, 'included_seconds', 0, 'has_credits', true),
+  'credit-only org gets 1 session of 30 minutes and no included minutes'
+);
+
+DELETE FROM public.usage_credit_grants WHERE org_id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8';
+
+UPDATE public.stripe_info
+SET status = 'succeeded'
+WHERE customer_id = (SELECT customer_id FROM public.orgs WHERE id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8');
 
 SELECT is(
   (public.terminal_session_reserve(
@@ -285,6 +313,95 @@ SELECT is(
   'consume_ws_token rejects an expired token'
 );
 
+-- The plan sets the session length: a Maker session gets 60 minutes under a 120 ceiling.
+SELECT is(
+  (public.terminal_session_reserve(
+    '046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:plan-length',
+    '046a36ac-e03c-4590-9257-bd6c9dba9ee8',
+    'com.test.terminal.session',
+    NULL::bigint,
+    120,
+    10
+  )->>'max_duration_minutes')::integer,
+  60,
+  'reserve uses the plan session length and returns it'
+);
+
+SELECT is(
+  (SELECT max_duration_minutes FROM public.terminal_sessions
+   WHERE session_key = '046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:plan-length'),
+  60,
+  'the reserved row stores the plan session length'
+);
+
+SELECT public.terminal_session_finish('046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:plan-length', 'test');
+
+-- Usage is the billed minutes of ended sessions, in seconds.
+SELECT is(
+  public.get_org_terminal_time_unit('046a36ac-e03c-4590-9257-bd6c9dba9ee8', now() - interval '1 day', now() + interval '1 day'),
+  (SELECT SUM(billed_minutes)::bigint * 60 FROM public.terminal_sessions
+   WHERE owner_org = '046a36ac-e03c-4590-9257-bd6c9dba9ee8' AND status = 'ended'),
+  'get_org_terminal_time_unit sums billed minutes of ended sessions in seconds'
+);
+
+-- Included minutes used up and no credits: no new session.
+UPDATE public.plans SET terminal_time_unit = 60 WHERE name = 'Maker';
+
+SELECT is(
+  public.terminal_session_reserve(
+    '046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:over',
+    '046a36ac-e03c-4590-9257-bd6c9dba9ee8',
+    'com.test.terminal.session',
+    NULL::bigint,
+    120,
+    10
+  )->>'error',
+  'terminal_time_exceeded',
+  'reserve refuses a new session past the included minutes without credits'
+);
+
+SELECT is(
+  public.terminal_session_reserve(
+    '046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s8',
+    '046a36ac-e03c-4590-9257-bd6c9dba9ee8',
+    'com.test.terminal.session',
+    NULL::bigint,
+    120,
+    10
+  )->>'reused',
+  'true',
+  'a running session is still reused past the included minutes'
+);
+
+-- With usage credits, minutes past the plan are allowed (charged from credits).
+INSERT INTO public.usage_credit_grants (org_id, credits_total, credits_consumed, granted_at, expires_at, source)
+VALUES ('046a36ac-e03c-4590-9257-bd6c9dba9ee8', 20, 0, now(), now() + interval '1 year', 'manual');
+
+SELECT is(
+  (public.terminal_session_reserve(
+    '046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:over',
+    '046a36ac-e03c-4590-9257-bd6c9dba9ee8',
+    'com.test.terminal.session',
+    NULL::bigint,
+    120,
+    10
+  )->>'ok')::boolean,
+  true,
+  'reserve allows a new session past the included minutes with credits'
+);
+
+SELECT public.terminal_session_finish('046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:over', 'test');
+DELETE FROM public.usage_credit_grants WHERE org_id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8';
+UPDATE public.plans SET terminal_time_unit = 1000 * 60 WHERE name = 'Maker';
+
+-- Terminal overage is a credit metric priced at $0.01 per minute.
+SELECT is(
+  (SELECT jsonb_build_object('price', price_per_unit, 'factor', unit_factor)
+   FROM public.capgo_credits_steps WHERE type = 'terminal_time' AND org_id IS NULL),
+  jsonb_build_object('price', 0.01, 'factor', 60),
+  'terminal_time credit step is $0.01 per minute'
+);
+
 -- An ended session key cannot be reserved again.
 SELECT is(
   public.terminal_session_reserve(
@@ -371,7 +488,7 @@ SELECT is(
   'count excludes a session at its max duration at the sampled time'
 );
 
--- With a large history of active rows the count scans only the last 60 minutes of the
+-- With a large history of active rows the count scans only the last 120 minutes of the
 -- (owner_org, started_at) index.
 INSERT INTO public.terminal_sessions (session_key, owner_org, app_id, status, started_at, max_duration_minutes)
 SELECT
@@ -397,7 +514,7 @@ BEGIN
     FROM public.terminal_sessions
     WHERE owner_org = '046a36ac-e03c-4590-9257-bd6c9dba9ee8'
       AND status = 'active'
-      AND started_at > '2026-12-03 00:00:00+00'::timestamptz - interval '60 minutes'
+      AND started_at > '2026-12-03 00:00:00+00'::timestamptz - interval '120 minutes'
       AND started_at + make_interval(mins => max_duration_minutes) > '2026-12-03 00:00:00+00'::timestamptz
   LOOP
     INSERT INTO terminal_count_plan VALUES (r."QUERY PLAN");
@@ -420,16 +537,6 @@ SELECT throws_ok(
   '42501',
   NULL,
   'authenticated cannot read terminal_sessions'
-);
-
-SELECT ok(
-  obj_description('public.guard_org_billing_columns()'::regprocedure, 'pg_proc')
-    LIKE '%Org-create bootstrap may set pending customer_id while capgo.org_creation_bootstrap_org_id matches the row id.%'
-  AND obj_description('public.guard_org_billing_columns()'::regprocedure, 'pg_proc')
-    LIKE '%has_usage_credits may only change to the usage_credit_grants-derived value.%'
-  AND obj_description('public.guard_org_billing_columns()'::regprocedure, 'pg_proc')
-    LIKE '%cloud_terminal_enabled%',
-  'guard_org_billing_columns comment keeps bootstrap and usage credit wording'
 );
 
 SELECT * FROM finish();

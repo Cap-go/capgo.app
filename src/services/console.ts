@@ -573,9 +573,11 @@ export interface CreditCostCalculationRequest {
   bandwidth: number
   storage: number
   build_time?: number
+  /** Cloud terminal seconds. */
+  terminal_time?: number
   org_id?: string
   // Plan-included usage per metric; overage is priced from this point of the tier ladder.
-  included?: Partial<Record<'mau' | 'bandwidth' | 'storage' | 'build_time', number>>
+  included?: Partial<Record<'mau' | 'bandwidth' | 'storage' | 'build_time' | 'terminal_time', number>>
 }
 
 export interface CreditCostCalculationResponse {
@@ -586,6 +588,7 @@ export interface CreditCostCalculationResponse {
     bandwidth: number
     storage: number
     build_time: number
+    terminal_time: number
   }
 }
 
@@ -653,6 +656,7 @@ export async function calculateCreditCost(request: CreditCostCalculationRequest)
     body: {
       ...request,
       build_time: request.build_time ?? 0,
+      terminal_time: request.terminal_time ?? 0,
     },
   })
 
@@ -689,6 +693,15 @@ export async function getPlanUsagePercent(orgId?: string): Promise<PlanUsage> {
 }
 
 const DEFAULT_PLAN_NAME = 'Solo'
+
+/** Cloud terminal seconds billed to the org between two times (ended sessions). */
+export async function getOrgTerminalTimeUnit(orgId: string, start: string, end: string): Promise<number> {
+  const { data, error } = await useConsole()
+    .rpc('get_org_terminal_time_unit', { p_org_id: orgId, p_start_date: start, p_end_date: end })
+  if (error)
+    throw new Error(error.message)
+  return Number(data ?? 0)
+}
 
 export async function getCurrentPlanNameOrg(orgId?: string): Promise<string> {
   if (!orgId)

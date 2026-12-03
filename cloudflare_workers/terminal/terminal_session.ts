@@ -6,10 +6,10 @@ import {
   TERMINAL_COMMAND_TIMEOUT_MS,
   TERMINAL_IDLE_MS,
   TERMINAL_EGRESS_CA_PATH,
-  TERMINAL_MAX_SESSION_MINUTES,
+  TERMINAL_DEFAULT_SESSION_MINUTES,
   TERMINAL_WORKSPACE_ROOT,
 } from './lib/constants.ts'
-import { finalizeTerminalSession } from './lib/apikey.ts'
+import { finalizeTerminalSession, parseSessionMinutes } from './lib/apikey.ts'
 import { TERMINAL_INTERNAL_MCP_BRIDGE } from './lib/mcp_bridge.ts'
 import { buildRunCommandScript, buildTrustEgressCaScript } from './lib/run_command.ts'
 import { parseTerminalToolCall, TERMINAL_TOOL_INPUT_SCHEMAS, terminalToolErrorResponse } from './lib/tool_call.ts'
@@ -54,7 +54,12 @@ const ENDED_TOMBSTONE_STORAGE = 'terminal_session_ended'
 // reuses it, so the billed end never moves later.
 const TEARDOWN_STARTED_STORAGE = 'terminal_teardown_started'
 /** Node does not read the system trust store; point it at the egress interception CA. */
-const TERMINAL_COMMAND_ENV = { NODE_EXTRA_CA_CERTS: TERMINAL_EGRESS_CA_PATH }
+// basic: 1/4 vCPU, 1 GiB memory, 4 GB disk. Enough for npm install and a web build of a
+// typical app; terminal_time is priced from this size. The installed workers-types predates
+// "basic" in the instance union (newer releases list it), hence the cast.
+const TERMINAL_CONTAINER_INSTANCE = 'basic' as unknown as ContainerStartupOptions['instance']
+// Node sizes its default heap from the 1 GiB limit (about half); builds get 768 MiB instead.
+const TERMINAL_COMMAND_ENV = { NODE_EXTRA_CA_CERTS: TERMINAL_EGRESS_CA_PATH, NODE_OPTIONS: '--max-old-space-size=768' }
 
 function registerMcpTool(
   server: McpServer,
@@ -83,10 +88,14 @@ export interface TerminalProps extends Record<string, unknown> {
   appId: string
   /** DB `terminal_sessions.started_at` (epoch ms) from the reservation; seeds the session clock. */
   startedAtMs?: number
+  /** DB `terminal_sessions.max_duration_minutes` from the reservation (set by the org's plan). */
+  maxDurationMinutes?: number
 }
 
 export interface TerminalAgentState {
   startedAtMs: number
+  /** 0 until a reservation passed it; then the plan's session length in minutes. */
+  maxDurationMinutes: number
   ended: boolean
 }
 
@@ -95,6 +104,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
 
   initialState: TerminalAgentState = {
     startedAtMs: 0,
+    maxDurationMinutes: 0,
     ended: false,
   }
 
@@ -143,6 +153,10 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       if (startedAtMs !== this.state.startedAtMs)
         this.setState({ ...this.state, startedAtMs })
     }
+    // Set once by the reservation: a later wake cannot extend a running session.
+    const maxDurationMinutes = parseSessionMinutes(props?.maxDurationMinutes)
+    if (maxDurationMinutes !== undefined && !this.state.maxDurationMinutes)
+      this.setState({ ...this.state, maxDurationMinutes })
     await super.onStart(props)
   }
 
@@ -173,6 +187,10 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       ?? undefined
   }
 
+  private sessionMaxMinutes(): number {
+    return this.state.maxDurationMinutes || TERMINAL_DEFAULT_SESSION_MINUTES
+  }
+
   private assertActive() {
     if (this.state.ended)
       throw new Error('session_ended')
@@ -185,7 +203,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       return
     const started = this.state.startedAtMs || Date.now()
     await this.ctx.storage.setAlarm(
-      nextSessionAlarmAtMs(started, TERMINAL_MAX_SESSION_MINUTES, TERMINAL_IDLE_MS, Date.now()),
+      nextSessionAlarmAtMs(started, this.sessionMaxMinutes(), TERMINAL_IDLE_MS, Date.now()),
     )
   }
 
@@ -423,6 +441,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     if (!container.running) {
       container.start({
         image: container.images.sandbox,
+        instance: TERMINAL_CONTAINER_INSTANCE,
         enableInternet: false,
       })
     }
@@ -462,7 +481,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     if (finishExhausted)
       return
     const started = this.state.startedAtMs || Date.now()
-    const reason = teardownReasonAtAlarm(started, TERMINAL_MAX_SESSION_MINUTES, Date.now())
+    const reason = teardownReasonAtAlarm(started, this.sessionMaxMinutes(), Date.now())
     await this.teardown(reason)
   }
 

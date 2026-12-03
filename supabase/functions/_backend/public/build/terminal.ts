@@ -38,9 +38,10 @@ const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 
 /** Messages for terminal worker error codes, written for the person or agent who called the API. */
 const TERMINAL_ERRORS: Record<string, { status: number, message: string }> = {
-  terminal_not_entitled: { status: 403, message: 'The cloud terminal is not enabled for this organization. It needs a paid plan and access to the cloud terminal beta; ask Capgo support to turn it on.' },
+  terminal_not_entitled: { status: 403, message: 'The cloud terminal needs an active plan, a running trial or usage credits. Choose a plan or buy credits in the Capgo console (Settings > Organization > Plans or Credits).' },
+  terminal_time_exceeded: { status: 402, message: 'This organization used all the cloud terminal minutes included in its plan for this billing cycle and has no usage credits left. Buy credits (Settings > Organization > Credits) or upgrade the plan to start a new terminal.' },
   concurrency_limit: { status: 429, message: 'This organization already has the maximum number of cloud terminals running. Stop one with POST /build/terminal/:id/stop (or capgo_stop_terminal) and try again.' },
-  session_ended: { status: 410, message: 'This terminal session has ended (stopped, idle for 10 minutes, or past its 60 minute limit). Its files are gone; start a new session.' },
+  session_ended: { status: 410, message: 'This terminal session has ended (stopped, idle for 10 minutes, or past the longest session of the plan). Its files are gone; start a new session.' },
   invalid_app: { status: 404, message: 'App not found in this organization.' },
   command_denied: { status: 400, message: 'This command is blocked in the cloud terminal: sudo, su, mount, chroot and other privilege changes are not allowed.' },
   command_too_long: { status: 400, message: 'The command is longer than 8 KiB. Write a script with write_file and run it instead.' },

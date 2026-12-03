@@ -175,6 +175,12 @@ export function sessionLiveAt(row: { status: string, started_at_ms: string | num
   return startedAtMs
 }
 
+/** A session length from the DB: whole minutes in the table's 1..120 range. */
+export function parseSessionMinutes(value: unknown): number | undefined {
+  const minutes = typeof value === 'string' ? Number(value) : value
+  return typeof minutes === 'number' && Number.isInteger(minutes) && minutes >= 1 && minutes <= 120 ? minutes : undefined
+}
+
 function parseEpochMs(value: unknown): number | undefined {
   const ms = typeof value === 'string' ? Number(value) : value
   return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? ms : undefined
@@ -190,11 +196,11 @@ export async function reserveTerminalSession(
     maxDurationMinutes: number
     maxConcurrency: number
   },
-): Promise<{ ok: boolean, error?: string, reused?: boolean, created?: boolean, startedAtMs?: number }> {
+): Promise<{ ok: boolean, error?: string, reused?: boolean, created?: boolean, startedAtMs?: number, maxDurationMinutes?: number }> {
   const client = new Client({ connectionString: hyperdrive.connectionString })
   await client.connect()
   try {
-    const result = await queryInWriteTransaction<{ result: { ok: boolean, error?: string, reused?: boolean, created?: boolean, started_at_ms?: number | string } }>(
+    const result = await queryInWriteTransaction<{ result: { ok: boolean, error?: string, reused?: boolean, created?: boolean, started_at_ms?: number | string, max_duration_minutes?: number } }>(
       client,
       `SELECT public.terminal_session_reserve(
       $1::text, $2::uuid, $3::text, $4::bigint, $5::integer, $6::integer
@@ -216,6 +222,7 @@ export async function reserveTerminalSession(
       reused: payload.reused === true,
       created: payload.created === true,
       startedAtMs: parseEpochMs(payload.started_at_ms),
+      maxDurationMinutes: parseSessionMinutes(payload.max_duration_minutes),
     }
   }
   finally {

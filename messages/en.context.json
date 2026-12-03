@@ -1,4 +1,6 @@
 {
+  "credits-pricing-terminal-subtitle": "Used in Capgo web console areas: pages/settings/organization. Role: UI sentence. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "credits-pricing-terminal-title": "Used in Capgo web console areas: pages/settings/organization. Role: section or dialog title. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "ota-key-vault": "Heading of the optional vault that stores the live update private key encrypted on the customer's side.",
   "ota-key-vault-conflict": "Shown when another client changed the stored key since this page loaded.",
   "ota-key-vault-load-failed": "Error when the key vault status cannot be loaded.",
@@ -18,6 +20,7 @@
   "ota-key-vault-secret-saved": "Checkbox confirming the user stored the generated secret. Keep {env}.",
   "ota-key-vault-stored": "Status line before the stored public key fingerprint. Keep {revision}.",
   "ota-key-vault-usage": "Hint showing how to sign uploads with the stored key. Keep {env} and the command unchanged.",
+  "plan-terminal-minutes": "Used in Capgo web console areas: pages/settings/organization. Role: UI sentence. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "signing-apple-issuer-id": "Issuer identifier for an App Store Connect API key.",
   "signing-apple-key-id": "Apple-issued identifier for the App Store Connect API key.",
   "signing-apple-upload-key": "File picker for the Apple private key. Preserve .p8.",
@@ -4393,6 +4396,8 @@
   "switch-organization": "Used in Capgo web console areas: composables. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "switch-to-billing-period": "Used in Capgo web console areas: components/dashboard. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "team": "Used in Capgo web console areas: constants, utils. Role: short UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "terminal-time": "Used in Capgo web console areas: pages/settings/organization. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "terminal-time-note": "Used in Capgo web console areas: pages/settings/organization. Role: UI sentence. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "terms-of-service": "Used in Capgo web console areas: pages. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "test": "Used in Capgo web console areas: pages/settings/organization. Role: short UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "test-bundle": "Used in Capgo web console areas: pages. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",

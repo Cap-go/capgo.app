@@ -22,6 +22,7 @@ const {
   sendNotifToOrgMembersMock,
   sendNotifToOrgMembersOnceMock,
   supabaseAdminMock,
+  terminalSecondsMock,
 } = vi.hoisted(() => ({
   cloudlogErrMock: vi.fn(),
   cloudlogMock: vi.fn(),
@@ -42,6 +43,7 @@ const {
   sendNotifToOrgMembersMock: vi.fn(async () => true),
   sendNotifToOrgMembersOnceMock: vi.fn(async (_c: unknown, _event: string, _pref: string, _data: unknown, orgId: string) => !orgId.includes('already-claimed')),
   supabaseAdminMock: vi.fn(),
+  terminalSecondsMock: vi.fn((_orgId: unknown) => 0),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/credit_auto_top_up.ts', () => ({
@@ -128,6 +130,9 @@ async function replayOnAdminMock(text: string, values: unknown[] = []): Promise<
   if (text.includes('get_cycle_info_org')) {
     const data = await unwrapSingle(admin.rpc('get_cycle_info_org', { orgid: values[0] }).single())
     return data ? [data] : []
+  }
+  if (text.includes('get_org_terminal_time_unit')) {
+    return [{ seconds: terminalSecondsMock(values[0]) }]
   }
   if (text.includes('apply_usage_overage')) {
     const [p_org_id, p_metric, p_overage_amount, p_billing_cycle_start, p_billing_cycle_end, p_details, p_included_amount] = values
@@ -297,6 +302,7 @@ describe('handleOrgNotificationsAndEvents onboarding reminder', () => {
         build_time_exceeded: false,
         mau_exceeded: false,
         storage_exceeded: false,
+        terminal_time_exceeded: false,
       },
       finalIsGoodPlan: true,
     })
@@ -334,6 +340,7 @@ describe('handleOrgNotificationsAndEvents onboarding reminder', () => {
         build_time_exceeded: false,
         mau_exceeded: false,
         storage_exceeded: false,
+        terminal_time_exceeded: false,
       },
       finalIsGoodPlan: true,
     })
@@ -782,6 +789,41 @@ describe('userAbovePlan overage billing cycle', () => {
     expect(rpcMock).not.toHaveBeenCalledWith('apply_usage_overage', expect.objectContaining({ p_metric: 'bandwidth' }))
     expect(rpcNames()).not.toContain('find_best_plan_v3')
     expect(orgNotificationCalls(sendNotifToOrgMembersMock, orgId)).toHaveLength(0)
+  })
+
+  it('charges terminal minutes past the plan to credits and flags only the terminal when unpaid', async () => {
+    getTotalStatsMock.mockResolvedValue({
+      mau: 500,
+      storage: 0,
+      bandwidth: 0,
+      build_time_unit: 0,
+      get: 0,
+      fail: 0,
+      install: 0,
+      uninstall: 0,
+    })
+    const orgId = 'org-terminal-overage'
+    terminalSecondsMock.mockImplementation(id => id === orgId ? 3_600_000 : 0)
+    rpcMock.mockImplementation((name: string) => ({
+      single: vi.fn(async () => ({ data: name === 'get_cycle_info_org'
+        ? { subscription_anchor_start: '2026-10-01T00:00:00Z', subscription_anchor_end: '2026-11-01T00:00:00Z' }
+        : name === 'find_best_plan_v3' ? 'Maker' : { overage_unpaid: 500 }, error: null })),
+    }))
+    try {
+      const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+      const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayDrizzle as any)
+
+      expect(rpcMock).toHaveBeenCalledWith('apply_usage_overage', expect.objectContaining({ p_metric: 'terminal_time' }))
+      expect(result.exceededFlags?.terminal_time_exceeded).toBe(true)
+      // Unpaid terminal minutes block new terminals only, never the plan or its updates.
+      expect(result.finalIsGoodPlan).toBe(true)
+      expect(result.exceededFlags?.mau_exceeded).toBe(false)
+      expect(rpcNames()).not.toContain('find_best_plan_v3')
+      expect(orgNotificationCalls(sendNotifToOrgMembersMock, orgId)).toHaveLength(0)
+    }
+    finally {
+      terminalSecondsMock.mockImplementation(() => 0)
+    }
   })
 
   it('includes the display name, org-specific destination, and billing audience', async () => {
