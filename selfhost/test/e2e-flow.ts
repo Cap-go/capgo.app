@@ -6,7 +6,7 @@
 //   E2E_WORK        an empty scratch directory for the test app
 
 import { spawnSync } from 'node:child_process'
-import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
+import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import process from 'node:process'
 
@@ -49,7 +49,7 @@ async function post<T>(step: string, path: string, body: unknown, headers: Recor
 }
 
 function ok(message: string): void {
-  process.stdout.write(`ok: ${message}\n`)
+  writeSync(1, `ok: ${message}\n`)
 }
 
 function runCli(step: string, cwd: string, args: readonly string[]): void {
@@ -63,7 +63,8 @@ function runCli(step: string, cwd: string, args: readonly string[]): void {
     env: { ...process.env, CI: 'true', CAPGO_DISABLE_TELEMETRY: 'true' },
   })
   closeSync(logFile)
-  process.stdout.write(readFileSync(logPath, 'utf8'))
+  // Synchronous: a failure right after this must not lose the CLI's explanation.
+  writeSync(1, readFileSync(logPath))
   if (res.error)
     throw new StepError(`${step}: could not run the CLI: ${res.error.message}`)
   if (res.status !== 0)
@@ -173,6 +174,6 @@ try {
   await main()
 }
 catch (error) {
-  process.stderr.write(`::error::${error instanceof Error ? error.message : String(error)}\n`)
-  process.exit(1)
+  writeSync(2, `::error::${error instanceof Error ? error.message : String(error)}\n`)
+  process.exitCode = 1
 }
