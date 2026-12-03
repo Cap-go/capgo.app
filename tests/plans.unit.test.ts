@@ -826,6 +826,49 @@ describe('userAbovePlan overage billing cycle', () => {
     }
   })
 
+  it('charges terminal minutes past the plan even when MAU, storage and build time fit the plan', async () => {
+    const orgId = 'org-terminal-overage-good-plan'
+    terminalSecondsMock.mockImplementation(id => id === orgId ? 3_600_000 : 0)
+    rpcMock.mockImplementation((name: string) => ({
+      single: vi.fn(async () => ({ data: name === 'get_cycle_info_org'
+        ? { subscription_anchor_start: '2026-10-01T00:00:00Z', subscription_anchor_end: '2026-11-01T00:00:00Z' }
+        : { overage_unpaid: 0 }, error: null })),
+    }))
+    try {
+      const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+      const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, true, ZERO_USAGE, replayDrizzle as any)
+
+      expect(rpcMock).toHaveBeenCalledWith('apply_usage_overage', expect.objectContaining({ p_metric: 'terminal_time' }))
+      expect(rpcMock).not.toHaveBeenCalledWith('apply_usage_overage', expect.objectContaining({ p_metric: 'mau' }))
+      expect(result.finalIsGoodPlan).toBe(true)
+      expect(result.exceededFlags?.terminal_time_exceeded).toBe(false)
+    }
+    finally {
+      terminalSecondsMock.mockImplementation(() => 0)
+    }
+  })
+
+  it('flags unpaid terminal minutes on a good plan without changing plan fit', async () => {
+    const orgId = 'org-terminal-unpaid-good-plan'
+    terminalSecondsMock.mockImplementation(id => id === orgId ? 3_600_000 : 0)
+    rpcMock.mockImplementation((name: string) => ({
+      single: vi.fn(async () => ({ data: name === 'get_cycle_info_org'
+        ? { subscription_anchor_start: '2026-10-01T00:00:00Z', subscription_anchor_end: '2026-11-01T00:00:00Z' }
+        : { overage_unpaid: 500 }, error: null })),
+    }))
+    try {
+      const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+      const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, true, ZERO_USAGE, replayDrizzle as any)
+
+      expect(result.finalIsGoodPlan).toBe(true)
+      expect(result.exceededFlags?.terminal_time_exceeded).toBe(true)
+      expect(result.exceededFlags?.build_time_exceeded).toBe(false)
+    }
+    finally {
+      terminalSecondsMock.mockImplementation(() => 0)
+    }
+  })
+
   it('includes the display name, org-specific destination, and billing audience', async () => {
     const orgId = 'org-upgrade-notification'
     rpcMock.mockImplementation((name: string) => ({

@@ -233,6 +233,46 @@ async function getOrgTerminalTimeUnit(c: Context, orgId: string, cycle: BillingC
   return seconds
 }
 
+async function loadPlanByName(c: Context, planName: string | null | undefined, drizzleClient: DrizzleClient): Promise<Database['public']['Tables']['plans']['Row'] | null> {
+  try {
+    const plans = await executeJson<Database['public']['Tables']['plans']['Row']>(drizzleClient, sql`SELECT * FROM public.plans WHERE name = ${planName} LIMIT 2`)
+    if (plans.length === 1)
+      return plans[0]
+    cloudlogErr({ requestId: c.get('requestId'), message: 'currentPlanError', error: SINGLE_ROW_ERROR })
+  }
+  catch (currentPlanError) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'currentPlanError', error: currentPlanError })
+  }
+  return null
+}
+
+/**
+ * Debits credits for terminal minutes past the plan allowance when userAbovePlan did not run.
+ * Plan fit (is_good_plan) only looks at MAU, storage and build time, so an org inside those
+ * limits would otherwise use terminal minutes past its plan without paying for them.
+ * Returns whether unpaid terminal overage remains (stripe_info.terminal_time_exceeded).
+ */
+async function applyTerminalTimeOverage(c: Context, org: Pick<OrgWithCustomerInfo, 'has_usage_credits' | 'stripe_info'>, orgId: string, drizzleClient: DrizzleClient): Promise<boolean> {
+  const billingCycle = await getBillingCycleRange(c, orgId, drizzleClient)
+  if (!billingCycle) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'applyTerminalTimeOverage skipped: billing cycle unavailable', orgId })
+    return false
+  }
+  const usage = await getOrgTerminalTimeUnit(c, orgId, billingCycle, drizzleClient)
+  if (usage <= 0)
+    return false
+
+  const creditOnlyMode = isCreditOnlyBillingOrg(org)
+  const currentPlan = creditOnlyMode ? null : await loadPlanByName(c, await getCurrentPlanNameOrg(c, orgId), drizzleClient)
+  const limit = creditOnlyMode ? 0 : terminalTimeIncluded(org, currentPlan)
+  const overage = usage - limit
+  if (overage <= 0)
+    return false
+
+  const creditResult = await applyCreditsForMetric(c, orgId, 'terminal_time', overage, currentPlan?.id, usage, limit, billingCycle, drizzleClient)
+  return (creditResult?.overage_unpaid ?? overage) > 0
+}
+
 // Overage/credit application is keyed by billing_cycle_start/end, so it must
 // only ever use the SQL cycle (get_cycle_info_org). Never substitute a guessed
 // range here: a different key re-debits credits for the same period.
@@ -416,17 +456,7 @@ async function userAbovePlan(c: Context, org: {
   }
 
   const currentPlanName = await getCurrentPlanNameOrg(c, orgId)
-  let currentPlan: Database['public']['Tables']['plans']['Row'] | null = null
-  try {
-    const plans = await executeJson<Database['public']['Tables']['plans']['Row']>(drizzleClient, sql`SELECT * FROM public.plans WHERE name = ${currentPlanName} LIMIT 2`)
-    if (plans.length === 1)
-      currentPlan = plans[0]
-    else
-      cloudlogErr({ requestId: c.get('requestId'), message: 'currentPlanError', error: SINGLE_ROW_ERROR })
-  }
-  catch (currentPlanError) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'currentPlanError', error: currentPlanError })
-  }
+  const currentPlan = await loadPlanByName(c, currentPlanName, drizzleClient)
 
   const billingCycle = await getBillingCycleRange(c, orgId, drizzleClient)
   const planId = currentPlan?.id
@@ -665,12 +695,18 @@ export async function handleOrgNotificationsAndEvents(c: Context, org: any, orgI
     await userIsAtPlanUsage(c, org, orgId, percentUsage, drizzleClient)
   }
 
+  // userAbovePlan bills terminal overage with the other metrics. When it did not run, bill the
+  // terminal minutes alone: they never change plan fit, so they must not depend on it.
+  const terminalTimeExceeded = exceededFlags ? false : await applyTerminalTimeOverage(c, org, orgId, drizzleClient)
+
   if (is_good_plan) {
     if (!(is_onboarded && isCreditOnlyBillingOrg(org)))
       finalIsGoodPlan = true
     if (!exceededFlags)
       exceededFlags = createEmptyExceededFlags()
   }
+  if (exceededFlags && terminalTimeExceeded)
+    exceededFlags.terminal_time_exceeded = true
 
   return { exceededFlags, finalIsGoodPlan }
 }
