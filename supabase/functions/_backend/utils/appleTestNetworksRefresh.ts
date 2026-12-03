@@ -48,17 +48,16 @@ export function testNetworks(days: PluginRequestRow[][], minApps = MIN_APPS): st
       const appId = appIdFromUserAgent(row.userAgent)
       if (!key || !appId)
         continue
-      let set = apps.get(key)
-      if (!set)
-        apps.set(key, set = new Set())
+      const set = apps.get(key) ?? new Set<string>()
       set.add(appId)
+      apps.set(key, set)
     }
     for (const [key, set] of apps) {
       if (set.size >= minApps)
         networks.add(key)
     }
   }
-  return [...networks].sort()
+  return [...networks].sort((a, b) => a.localeCompare(b))
 }
 
 async function fetchWindow(token: string, from: Date, to: Date, fetchImpl: typeof fetch): Promise<PluginRequestRow[]> {
@@ -88,6 +87,7 @@ export async function readAppleTestNetworks(token: string, now = new Date(), fet
   for (let day = APPLE_TEST_NETWORK_DAYS; day >= 1; day--) {
     const rows: PluginRequestRow[] = []
     for (let hour = 0; hour < 24; hour += WINDOW_HOURS) {
+      // One query at a time: the zone GraphQL budget is shared with cron_bandwidth_zone.
       const from = new Date(end.getTime() - day * 86_400_000 + hour * 3_600_000)
       rows.push(...await fetchWindow(token, from, new Date(from.getTime() + WINDOW_HOURS * 3_600_000), fetchImpl))
     }
