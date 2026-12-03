@@ -2174,6 +2174,7 @@ BEGIN
     -- The CASCADE from auth.users -> apps -> app_versions -> permissions clears this table
     RAISE NOTICE 'Repopulating RBAC permissions and role_permissions...';
 
+    -- RBAC catalog: begin (same statements as supabase/reference/rbac.sql; tests/rbac-reference.unit.test.ts compares them)
     INSERT INTO public.permissions (key, scope_type, description)
     VALUES
       (public.rbac_perm_org_read(), public.rbac_scope_org(), 'Read org level settings and metadata'),
@@ -2472,6 +2473,7 @@ BEGIN
     )
     WHERE r.name = public.rbac_role_channel_reader()
     ON CONFLICT DO NOTHING;
+    -- RBAC catalog: end
 
 
     -- Ensure dedicated apikey management test keys retain explicit RBAC bindings

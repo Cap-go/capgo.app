@@ -6,7 +6,9 @@
 # setup-db (phase 1), GoTrue as gotrue_cf on auth_cf, then the rest of the migrations (phase 2).
 # Checks that the auth_cf cutover ended like production (GoTrue's own tables, the foreign keys
 # and the two auth triggers on auth_cf), that a GoTrue sign-up works, and that running both
-# phases again applies nothing. Needs docker and curl. Everything it starts runs without a
+# phases again applies nothing. Then checks what phase 2 adds for a new install (settings, the
+# default plan, the RBAC catalog) and that a new account and organization work with only that:
+# no seed. Needs docker and curl. Everything it starts runs without a
 # restart policy and is removed on exit.
 set -euo pipefail
 
@@ -20,6 +22,7 @@ NET="$PREFIX-net"
 GOTRUE_PORT="${TEST_GOTRUE_PORT:-59999}"
 DB_PASSWORD="$(openssl rand -hex 12)"
 GOTRUE_DB_PASSWORD="$(openssl rand -hex 16)"
+API_SECRET="$(openssl rand -hex 16)"
 
 cleanup() {
   status=$?
@@ -53,6 +56,7 @@ setup() {
     -e DATABASE_URL="postgresql://postgres:$DB_PASSWORD@db:5432/postgres" \
     -e SUPABASE_ADMIN_URL="postgresql://supabase_admin:$DB_PASSWORD@db:5432/postgres" \
     -e GOTRUE_DB_PASSWORD="$GOTRUE_DB_PASSWORD" \
+    -e CAPGO_INTERNAL_URL="${CAPGO_INTERNAL_URL:-http://proxy}" -e API_SECRET="$API_SECRET" \
     "$IMAGE" "$@"
 }
 
@@ -112,6 +116,16 @@ case "$signup" in
 esac
 expect "the new user is in auth_cf.users" 1 "select count(*) from auth_cf.users where email = '$email'"
 
+echo "What a new install needs"
+expect "the RBAC catalog is complete" "39 179" "select (select count(*) from public.permissions) || ' ' || (select count(*) from public.role_permissions)"
+expect "the queue settings come from the environment" "http://proxy $API_SECRET" "select (select value from private.settings where name = 'db_url') || ' ' || (select value from private.settings where name = 'apikey')"
+expect "one plan, Solo, without limits or Stripe ids" "Solo 9007199254740991 9007199254740991 9007199254740991 9007199254740991 0 " "select string_agg(concat_ws(' ', name, storage, bandwidth, mau, build_time_unit, price_m, stripe_id || price_m_id || price_y_id || credit_id), ',') from public.plans"
+expect "no platform admin setting, and the checks that read it do not fail" "false false" "select (select count(*) > 0 from private.settings where name in ('admin_users', 'CAPGO_MFA_EMAIL_OTP_ENFORCED_AT')) || ' ' || public.is_platform_admin((select id from auth_cf.users where email = '$email'))"
+# The rows the API writes for a new account, with the plan as the only reference data.
+sql "insert into public.users (id, email) select id, email from auth_cf.users where email = '$email'" >/dev/null
+sql "insert into public.orgs (created_by, name, management_email) select id, 'Setup test', email from auth_cf.users where email = '$email'" >/dev/null
+expect "a new account can own an organization as super admin" 1 "select count(*) from public.org_users ou join public.orgs o on o.id = ou.org_id where o.name = 'Setup test' and ou.rbac_role_name = public.rbac_role_org_super_admin()"
+
 echo "Both phases again"
 again="$(setup setup-db)"
 echo "$again"
@@ -128,6 +142,10 @@ esac
 # setup-db set the password again (new salt): a new GoTrue connection must still log in.
 docker restart "$PREFIX-auth" >/dev/null
 wait_for "GoTrue after the password was set again" 60 curl -sf "http://127.0.0.1:$GOTRUE_PORT/health"
+expect "the second run kept one plan and the catalog" "1 39 179" "select concat_ws(' ', (select count(*) from public.plans), (select count(*) from public.permissions), (select count(*) from public.role_permissions))"
+# A changed variable changes the setting.
+CAPGO_INTERNAL_URL=http://other-proxy setup >/dev/null
+expect "a changed CAPGO_INTERNAL_URL updates db_url" http://other-proxy "select value from private.settings where name = 'db_url'"
 echo "ok: both phases are idempotent"
 
 echo "capgo-setup test passed"

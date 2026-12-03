@@ -5,3 +5,4 @@
 !scripts/supabase-worktree-config.ts
 !supabase/bootstrap.sql
 !supabase/migrations/
+!supabase/reference/

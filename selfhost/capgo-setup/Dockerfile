@@ -10,7 +10,13 @@
 #        -e GOTRUE_DB_PASSWORD=<password of the role gotrue_cf> \
 #        ghcr.io/cap-go/capgo-setup setup-db
 #   2. start GoTrue as gotrue_cf with DB_NAMESPACE=auth_cf and wait until it is healthy
-#   3. the same command without `setup-db` (GOTRUE_DB_PASSWORD not needed)
+#   3. the same command without `setup-db`, with two other variables in place of
+#      GOTRUE_DB_PASSWORD:
+#        -e CAPGO_INTERNAL_URL=http://proxy   origin the database calls Capgo on
+#        -e API_SECRET=<the Workers' API_SECRET>
+#      After the migrations it writes what a new install needs and no migration creates:
+#      those two settings, one plan without limits, and the RBAC catalog
+#      (supabase/reference/rbac.sql).
 #
 # Step 3 alone (no GoTrue) also works: auth_cf then holds views of the auth tables, which is
 # what local development and the capgo-workers smoke test use.
@@ -33,6 +39,7 @@ RUN apk add --no-cache postgresql17-client
 WORKDIR /app
 COPY scripts/selfhost-setup.ts scripts/local-db.ts scripts/supabase-worktree-config.ts scripts/
 COPY supabase/bootstrap.sql supabase/
+COPY supabase/reference/ supabase/reference/
 COPY supabase/migrations/ supabase/migrations/
 
 # The base image's non-root user.
