@@ -64,6 +64,12 @@ describe('gotrue_cf password', () => {
     expect(() => goTruePasswordSql({})).toThrow('GOTRUE_DB_PASSWORD is not set')
     expect(() => goTruePasswordSql({ GOTRUE_DB_PASSWORD: '' })).toThrow('GOTRUE_DB_PASSWORD is not set')
   })
+
+  it('refuses a password clients would prepare differently', () => {
+    // U+1680: SASLprep maps it to a space, so GoTrue's login would not match the verifier.
+    expect(() => goTruePasswordSql({ GOTRUE_DB_PASSWORD: 'pass word' })).toThrow('printable ASCII')
+    expect(() => goTruePasswordSql({ GOTRUE_DB_PASSWORD: 'pass\nword' })).toThrow('printable ASCII')
+  })
 })
 
 describe('GOTRUE_ROLE_MIGRATION', () => {

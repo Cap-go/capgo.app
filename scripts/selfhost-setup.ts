@@ -77,8 +77,8 @@ export function readPhase(args: readonly string[]): SetupPhase {
  * sends): the server gets this, never the password itself.
  */
 export function scramSha256Verifier(password: string, salt: Uint8Array = randomBytes(16)): string {
-  // Postgres applies SASLprep; NFKC is its normalization step.
-  const salted = pbkdf2Sync(password.normalize('NFKC'), salt, SCRAM_ITERATIONS, 32, 'sha256')
+  // No SASLprep here: goTruePasswordSql only accepts printable ASCII, which SASLprep leaves as is.
+  const salted = pbkdf2Sync(password, salt, SCRAM_ITERATIONS, 32, 'sha256')
   const clientKey = createHmac('sha256', salted).update('Client Key').digest()
   const storedKey = createHash('sha256').update(clientKey).digest('base64')
   const serverKey = createHmac('sha256', salted).update('Server Key').digest('base64')
@@ -90,6 +90,9 @@ export function goTruePasswordSql(env: Readonly<Record<string, string | undefine
   const password = env.GOTRUE_DB_PASSWORD
   if (!password)
     throw new Error('GOTRUE_DB_PASSWORD is not set (the password GoTrue connects with as gotrue_cf)')
+  // Clients prepare other characters (SASLprep) before they log in; this job does not.
+  if (!/^[\x20-\x7E]+$/.test(password))
+    throw new Error('GOTRUE_DB_PASSWORD must use printable ASCII characters only')
   return `ALTER ROLE gotrue_cf WITH LOGIN PASSWORD '${scramSha256Verifier(password)}';\n`
 }
 
