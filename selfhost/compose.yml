@@ -93,7 +93,7 @@ services:
       SMTP_PASS: ${SMTP_PASS:-}
       SMTP_TLS: ${SMTP_TLS:-}
       EMAIL_FROM: ${EMAIL_FROM:-}
-      # Turnstile for the auth relay: set both, with CAPGO_CAPTCHA_KEY, or neither.
+      # Turnstile for the auth relay: set with CAPGO_CAPTCHA_KEY and CAPGO_CAPTCHA_ENABLED, or not at all.
       CAPTCHA_SECRET_KEY: ${CAPTCHA_SECRET_KEY:-}
       CLOUDFLARE_TURNSTILE_SECRET_KEY: ${CAPTCHA_SECRET_KEY:-}
     volumes:
@@ -151,6 +151,10 @@ services:
       # Passkeys are bound to the RP ID (the domain) for good: changing DOMAIN later makes
       # every registered passkey unusable. They need a real domain, not an IP address.
       GOTRUE_PASSKEY_ENABLED: ${CAPGO_PASSKEYS_ENABLED:-true}
+      # Turnstile: GoTrue is what verifies the token the console sends.
+      GOTRUE_SECURITY_CAPTCHA_ENABLED: ${CAPGO_CAPTCHA_ENABLED:-false}
+      GOTRUE_SECURITY_CAPTCHA_PROVIDER: turnstile
+      GOTRUE_SECURITY_CAPTCHA_SECRET: ${CAPTCHA_SECRET_KEY:-}
       GOTRUE_WEBAUTHN_RP_ID: ${DOMAIN}
       GOTRUE_WEBAUTHN_RP_DISPLAY_NAME: Capgo
       GOTRUE_WEBAUTHN_RP_ORIGINS: ${CAPGO_PUBLIC_URL}
