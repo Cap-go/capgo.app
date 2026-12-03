@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { appIdFromUserAgent, MIN_APPS, renderGenerated, testNetworks } from '../scripts/generate-apple-test-networks.ts'
+import { renderGenerated } from '../scripts/generate-apple-test-networks.ts'
 import { APPLE_TEST_NETWORKS } from '../supabase/functions/_backend/plugin_runtime/utils/appleTestNetworks.generated.ts'
 import { networkKey } from '../supabase/functions/_backend/plugin_runtime/utils/networkKey.ts'
 import { PROVIDER_INFRA_ASNS } from '../supabase/functions/_backend/plugin_runtime/utils/providerAsns.ts'
+import { appIdFromUserAgent, MIN_APPS, testNetworks } from '../supabase/functions/_backend/utils/appleTestNetworksRefresh.ts'
 
 describe('networkKey', () => {
   it.each([

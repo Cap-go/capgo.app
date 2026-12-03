@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
 
 import { CacheHelper } from './cache.ts'
-import { APPLE_TEST_NETWORKS } from './appleTestNetworks.generated.ts'
+import { appleTestNetworkKeys } from './appleTestNetworks.ts'
 import { cloudlog } from './logging.ts'
 import { networkKey } from './networkKey.ts'
 import { APPLE_PROVIDER_ASNS, GOOGLE_PROVIDER_ASNS, PROVIDER_INFRA_ASNS } from './providerAsns.ts'
@@ -39,7 +39,6 @@ const PROVIDER_ASN_NUMBERS = new Set(PROVIDER_INFRA_ASNS)
 // VPN by Google (Pixel, Google One): people's phones on Google's ASN. ip-api
 // names it "Google One Services"; its own geofeed calls it "VPN by Google".
 const GOOGLE_CONSUMER_KEYWORDS = ['google one', 'vpn by google']
-const APPLE_TEST_NETWORK_KEYS = new Set(APPLE_TEST_NETWORKS)
 
 type CacheableInvalidIpInfo = InvalidIpInfo & {
   cachedUntil: number
@@ -82,23 +81,24 @@ function hasKeywordMatch(value: string, terms: string[]) {
  * Apple's network carries its employees as well as App Review, and ip-api
  * cannot tell them apart (it labels office egress as hosting and the App
  * Review networks as not). Only the networks that serve dozens of different
- * apps a day are test devices (scripts/generate-apple-test-networks.ts).
+ * apps a day are test devices (utils/appleTestNetworksRefresh.ts, refreshed
+ * daily).
  */
-function isAppleTestNetwork(ip: string) {
+async function appleTestNetworkInfo(ip: string, context: Context | undefined): Promise<InvalidIpInfo> {
   const key = networkKey(ip)
-  return key !== null && APPLE_TEST_NETWORK_KEYS.has(key)
+  return key !== null && (await appleTestNetworkKeys(context)).has(key)
+    ? { blocked: true, provider: 'apple' }
+    : { blocked: false, provider: null }
 }
 
-function appleTestNetworkInfo(ip: string): InvalidIpInfo {
-  return isAppleTestNetwork(ip) ? { blocked: true, provider: 'apple' } : { blocked: false, provider: null }
+function isAppleIpInfo(ipInfo: IpApiResponse) {
+  const asn = parseAsn(ipInfo.as)
+  return (asn !== null && APPLE_ASNS.has(asn)) || hasKeywordMatch(normalize([ipInfo.isp, ipInfo.org, ipInfo.asname].join(' ')), APPLE_KEYWORDS)
 }
 
-function classifyProvider(ip: string, ipInfo: IpApiResponse): Provider | null {
+function classifyNonAppleProvider(ipInfo: IpApiResponse): Provider | null {
   const asn = parseAsn(ipInfo.as)
   const text = normalize([ipInfo.isp, ipInfo.org, ipInfo.asname].join(' '))
-
-  if ((asn && APPLE_ASNS.has(asn)) || hasKeywordMatch(text, APPLE_KEYWORDS))
-    return isAppleTestNetwork(ip) ? 'apple' : null
 
   // Only hosting: a proxy without hosting is a consumer VPN or relay, whose
   // users are people (VPN by Google is proxy, not hosting, on ip-api).
@@ -111,11 +111,14 @@ function classifyProvider(ip: string, ipInfo: IpApiResponse): Provider | null {
   return null
 }
 
-function parseProviderResult(ip: string, res: IpApiResponse): InvalidIpInfo {
+async function parseProviderResult(ip: string, res: IpApiResponse, context: Context | undefined): Promise<InvalidIpInfo> {
   if (res.status !== 'success')
     return { blocked: false, provider: null }
 
-  const provider = classifyProvider(ip, res)
+  if (isAppleIpInfo(res))
+    return appleTestNetworkInfo(ip, context)
+
+  const provider = classifyNonAppleProvider(res)
   return { blocked: provider !== null, provider }
 }
 
@@ -289,7 +292,7 @@ async function storeInvalidIpInfo(context: Context | undefined, ip: string, info
 async function fetchProviderIpInfo(ip: string, context?: Context): Promise<{ info: InvalidIpInfo, failed: boolean }> {
   try {
     const response = await ipapi(ip)
-    return { info: parseProviderResult(ip, response), failed: response.status !== 'success' }
+    return { info: await parseProviderResult(ip, response, context), failed: response.status !== 'success' }
   }
   catch (error) {
     cloudlog({
@@ -341,7 +344,7 @@ export async function invalidIpInfo(ip: string, context?: Context): Promise<Inva
   // Apple is decided by network alone: no ip-api lookup.
   const asn = connectingAsn(context)
   if (asn !== null && APPLE_ASN_NUMBERS.has(asn))
-    return appleTestNetworkInfo(ip)
+    return appleTestNetworkInfo(ip, context)
 
   return lookupProviderIpInfo(context, ip).catch(() => ({ blocked: false, provider: null }))
 }

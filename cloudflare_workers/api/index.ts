@@ -1,6 +1,7 @@
 import type { ExecutionContext, ScheduledController } from '@cloudflare/workers-types'
 import type { Context } from 'hono'
 import type { Bindings } from '../../supabase/functions/_backend/utils/cloudflare.ts'
+import { refreshAppleTestNetworks } from '../../supabase/functions/_backend/utils/appleTestNetworksRefresh.ts'
 import { app as register } from '../../supabase/functions/_backend/auth/register.ts'
 import { createMcpApp } from '../../supabase/functions/_backend/mcp/index.ts'
 import { app as accept_invitation } from '../../supabase/functions/_backend/private/accept_invitation.ts'
@@ -320,6 +321,21 @@ async function ensureQueueDispatcher(env: Bindings) {
     throw new Error(`queue dispatcher ensure HTTP ${response.status}`)
 }
 
+// Daily cron of the prod worker only (wrangler.jsonc): the plugin workers read
+// the result from PLUGIN_STATE, which every environment shares.
+const APPLE_TEST_NETWORKS_CRON = '17 4 * * *'
+
+async function runAppleTestNetworksRefresh(env: Bindings) {
+  try {
+    const { generatedAt, networks } = await refreshAppleTestNetworks(env as Bindings & { CF_ANALYTICS_TOKEN?: string })
+    console.log(JSON.stringify({ event: 'apple_test_networks_refreshed', generatedAt, networks: networks.length }))
+  }
+  catch (error) {
+    // The plugin workers keep the stored list (or the bundled one once it expires).
+    console.error(JSON.stringify({ event: 'apple_test_networks_refresh_failed', error: error instanceof Error ? error.message : 'Unknown error' }))
+  }
+}
+
 createAllCatch(app, functionName)
 createAllCatch(appPrivate, functionNamePrivate)
 createAllCatch(appTriggers, functionNameTriggers)
@@ -333,7 +349,11 @@ export const QueueMessage = createQueueMessage(app)
 export default {
   fetch: app.fetch,
   queue: processApiQueueBatch,
-  scheduled(_controller: ScheduledController, env: Bindings, ctx: ExecutionContext) {
+  scheduled(controller: ScheduledController, env: Bindings, ctx: ExecutionContext) {
+    if (controller.cron === APPLE_TEST_NETWORKS_CRON) {
+      ctx.waitUntil(runAppleTestNetworksRefresh(env))
+      return
+    }
     ctx.waitUntil(runScheduledPluginNotificationFlush(env, ctx))
     ctx.waitUntil(ensureQueueDispatcher(env).catch((error) => {
       console.error(JSON.stringify({ event: 'queue_dispatcher_ensure_failed', error: error instanceof Error ? error.message : 'Unknown error' }))

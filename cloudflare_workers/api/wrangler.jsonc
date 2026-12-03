@@ -38,7 +38,8 @@
       },
       "send_email": [{ "name": "AUTH_EMAIL", "allowed_sender_addresses": ["noreply@capgo.app"] }],
       "triggers": {
-        "crons": ["* * * * *"]
+        // 17 4 * * *: Apple test networks refresh (index.ts APPLE_TEST_NETWORKS_CRON).
+        "crons": ["* * * * *", "17 4 * * *"]
       },
       "ai": {
         "binding": "AI"
