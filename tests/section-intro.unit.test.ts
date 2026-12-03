@@ -39,6 +39,7 @@ describe('section introduction navigation', () => {
     expect(container.textContent).not.toContain(en['channels-description'])
     expect(container.querySelector('[data-test="section-intro-toggle"]')).toBeNull()
     expect(container.querySelector('[data-test="section-intro-dismiss"]')).toBeNull()
+    expect(container.querySelector('[data-test="section-intro-docs-link"]')?.getAttribute('href')).toBe('https://capgo.app/docs/live-updates/channels/#channels-in-action')
     expect(container.querySelector('a[href="/app/com.example.channels/bundles"]')).not.toBeNull()
     expect(container.querySelector('a[href="/app/com.example.channels/devices"]')).not.toBeNull()
     expect(container.querySelector('[aria-current="step"]')?.textContent).toContain('Channel')
