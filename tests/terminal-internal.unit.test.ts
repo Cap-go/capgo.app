@@ -10,13 +10,16 @@ const mocks = vi.hoisted(() => ({
   startedAt: vi.fn(),
   agentFetch: vi.fn(),
   getAgentByName: vi.fn(),
+  validateKey: vi.fn(),
+  setWsToken: vi.fn(),
+  finish: vi.fn(),
 }))
 
 vi.mock('@cloudflare/sandbox', () => ({ Files: class {} }))
 vi.mock('../cloudflare_workers/terminal/terminal_session.ts', () => ({ TerminalSession: class {} }))
 vi.mock('../cloudflare_workers/terminal/lib/apikey.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../cloudflare_workers/terminal/lib/apikey.ts')>()
-  return { ...actual, reserveTerminalSession: mocks.reserve, activeTerminalSessionStartedAtMs: mocks.startedAt }
+  return { ...actual, reserveTerminalSession: mocks.reserve, activeTerminalSessionStartedAtMs: mocks.startedAt, validateApiKeyForApp: mocks.validateKey, setTerminalWsToken: mocks.setWsToken, finishTerminalSession: mocks.finish }
 })
 vi.mock('../cloudflare_workers/terminal/lib/agent_routing.ts', () => ({ getAgentByName: mocks.getAgentByName }))
 
@@ -138,6 +141,42 @@ describe('session alarm and error wrapping', () => {
     expect(await response.json()).toEqual({ error: 'internal_error' })
     expect(response.headers.get('access-control-allow-origin')).toBe('https://console.capgo.app')
     expect(log).toHaveBeenCalledWith(expect.stringContaining('terminal_unhandled_error'))
+    log.mockRestore()
+  })
+})
+
+describe('public session start', () => {
+  async function start() {
+    const { default: worker } = await import('../cloudflare_workers/terminal/index.ts')
+    return worker.fetch(
+      new Request('https://terminal.capgo.app/terminal/sessions', {
+        method: 'POST',
+        headers: { 'capgkey': 'k', 'content-type': 'application/json' },
+        body: JSON.stringify({ org_id: ORG, app_id: 'com.example.app', session_id: 's1' }),
+      }),
+      env as never,
+      { waitUntil: () => {}, passThroughOnException: () => {} } as never,
+    )
+  }
+
+  beforeEach(() => {
+    mocks.validateKey.mockResolvedValue({ apikeyId: 7, userId: 'u', rbacId: 'r' })
+    mocks.reserve.mockResolvedValue({ ok: true, created: false, reused: true, startedAtMs: 1_000 })
+  })
+
+  it('answers 410 session_ended when the DB refuses the token for an ended session', async () => {
+    mocks.setWsToken.mockResolvedValueOnce(false)
+    const response = await start()
+    expect(response.status).toBe(410)
+    expect(await response.json()).toEqual({ error: 'session_ended' })
+  })
+
+  it('keeps 500 ws_token_failed for a database failure', async () => {
+    mocks.setWsToken.mockRejectedValueOnce(new Error('db down'))
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const response = await start()
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({ error: 'ws_token_failed' })
     log.mockRestore()
   })
 })

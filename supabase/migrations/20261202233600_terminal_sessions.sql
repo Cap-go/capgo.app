@@ -194,29 +194,30 @@ REVOKE ALL ON FUNCTION public.terminal_org_entitled(uuid) FROM anon;
 REVOKE ALL ON FUNCTION public.terminal_org_entitled(uuid) FROM authenticated;
 GRANT EXECUTE ON FUNCTION public.terminal_org_entitled(uuid) TO service_role;
 
-CREATE OR REPLACE FUNCTION public.terminal_count_active_sessions(p_org_id uuid)
+CREATE OR REPLACE FUNCTION public.terminal_count_active_sessions(p_org_id uuid, p_now timestamptz)
 RETURNS integer
 LANGUAGE sql
-VOLATILE
+STABLE
 SECURITY DEFINER
 SET search_path = ''
 AS $$
-  -- clock_timestamp(), not now(): callers take the org lock first and may have
-  -- waited on it, so the transaction start time can be stale. max_duration_minutes
-  -- is at most 60 (table CHECK), which bounds the index range scan.
+  -- p_now is sampled once by the caller after it holds the org lock (the transaction
+  -- start time can be stale after a lock wait). As a parameter it is a plain value, so
+  -- the lower bound is an index condition on (owner_org, started_at); max_duration_minutes
+  -- is at most 60 (table CHECK), so older rows can never be active.
   SELECT COUNT(*)::integer
   FROM public.terminal_sessions
   WHERE owner_org = p_org_id
     AND status = 'active'
-    AND started_at > clock_timestamp() - interval '60 minutes'
-    AND started_at + make_interval(mins => max_duration_minutes) > clock_timestamp();
+    AND started_at > p_now - interval '60 minutes'
+    AND started_at + make_interval(mins => max_duration_minutes) > p_now;
 $$;
 
-ALTER FUNCTION public.terminal_count_active_sessions(uuid) OWNER TO postgres;
-REVOKE ALL ON FUNCTION public.terminal_count_active_sessions(uuid) FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.terminal_count_active_sessions(uuid) FROM anon;
-REVOKE ALL ON FUNCTION public.terminal_count_active_sessions(uuid) FROM authenticated;
-GRANT EXECUTE ON FUNCTION public.terminal_count_active_sessions(uuid) TO service_role;
+ALTER FUNCTION public.terminal_count_active_sessions(uuid, timestamptz) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.terminal_count_active_sessions(uuid, timestamptz) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.terminal_count_active_sessions(uuid, timestamptz) FROM anon;
+REVOKE ALL ON FUNCTION public.terminal_count_active_sessions(uuid, timestamptz) FROM authenticated;
+GRANT EXECUTE ON FUNCTION public.terminal_count_active_sessions(uuid, timestamptz) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.terminal_session_reserve(
   p_session_key text,
@@ -234,6 +235,7 @@ AS $$
 DECLARE
   v_active integer;
   v_started_at timestamptz;
+  v_now timestamptz;
 BEGIN
   IF p_session_key IS NULL OR length(trim(p_session_key)) = 0 THEN
     RETURN jsonb_build_object('ok', false, 'error', 'invalid_session_key');
@@ -271,12 +273,16 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'error', 'terminal_not_entitled');
   END IF;
 
+  -- One time for the reuse check, the quota and the new row, read after the lock
+  -- wait, so a session cannot expire between the checks of one reservation.
+  v_now := clock_timestamp();
+
   SELECT t.started_at
   INTO v_started_at
   FROM public.terminal_sessions t
   WHERE t.session_key = p_session_key
     AND t.status = 'active'
-    AND t.started_at + make_interval(mins => t.max_duration_minutes) > clock_timestamp();
+    AND t.started_at + make_interval(mins => t.max_duration_minutes) > v_now;
   IF FOUND THEN
     RETURN jsonb_build_object(
       'ok', true, 'session_key', p_session_key, 'reused', true, 'created', false,
@@ -292,7 +298,7 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'error', 'session_ended');
   END IF;
 
-  SELECT public.terminal_count_active_sessions(p_org_id) INTO v_active;
+  SELECT public.terminal_count_active_sessions(p_org_id, v_now) INTO v_active;
   IF v_active >= p_max_concurrency THEN
     RETURN jsonb_build_object('ok', false, 'error', 'concurrency_limit', 'active', v_active, 'limit', p_max_concurrency);
   END IF;
@@ -301,7 +307,7 @@ BEGIN
     session_key, owner_org, app_id, apikey_id, status, max_duration_minutes, started_at
   )
   VALUES (
-    p_session_key, p_org_id, p_app_id, p_apikey_id, 'active', p_max_duration_minutes, clock_timestamp()
+    p_session_key, p_org_id, p_app_id, p_apikey_id, 'active', p_max_duration_minutes, v_now
   )
   RETURNING started_at INTO v_started_at;
 
@@ -388,15 +394,32 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
 AS $$
+DECLARE
+  v_row public.terminal_sessions%ROWTYPE;
+  v_now timestamptz;
 BEGIN
+  SELECT *
+  INTO v_row
+  FROM public.terminal_sessions
+  WHERE session_key = p_session_key
+  FOR UPDATE;
+
+  -- Read the clock after the row lock: now() is the transaction start and can be
+  -- before an expiry that happened while this call waited.
+  v_now := clock_timestamp();
+  IF NOT FOUND
+    OR v_row.status <> 'active'
+    OR v_row.started_at + make_interval(mins => v_row.max_duration_minutes) <= v_now
+  THEN
+    RETURN false;
+  END IF;
+
   UPDATE public.terminal_sessions
   SET ws_connect_token_hash = p_token_hash,
-      ws_connect_token_expires_at = now() + make_interval(secs => p_ttl_seconds),
-      updated_at = now()
-  WHERE session_key = p_session_key
-    AND status = 'active'
-    AND started_at + make_interval(mins => max_duration_minutes) > now();
-  RETURN FOUND;
+      ws_connect_token_expires_at = v_now + make_interval(secs => p_ttl_seconds),
+      updated_at = v_now
+  WHERE session_key = p_session_key;
+  RETURN true;
 END;
 $$;
 

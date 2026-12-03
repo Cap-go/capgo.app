@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(32);
+SELECT plan(35);
 
 INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
 VALUES (
@@ -74,7 +74,7 @@ SELECT is(
 );
 
 SELECT is(
-  public.terminal_count_active_sessions('046a36ac-e03c-4590-9257-bd6c9dba9ee8'),
+  public.terminal_count_active_sessions('046a36ac-e03c-4590-9257-bd6c9dba9ee8', clock_timestamp()),
   1,
   'one active session counted'
 );
@@ -339,6 +339,71 @@ SELECT is(
   public.terminal_session_set_ws_token('046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s9', 'hash-late', 300),
   false,
   'set_ws_token rejects an expired session'
+);
+
+-- The quota is evaluated at the time passed in (sampled once after the org lock):
+-- a session 1 second before its max duration counts, one at its max duration does not.
+INSERT INTO public.terminal_sessions (session_key, owner_org, app_id, status, started_at, max_duration_minutes)
+VALUES (
+  '046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:boundary',
+  '046a36ac-e03c-4590-9257-bd6c9dba9ee8',
+  'com.test.terminal.session',
+  'active',
+  '2030-01-01 00:00:00+00',
+  60
+);
+
+SELECT is(
+  public.terminal_count_active_sessions('046a36ac-e03c-4590-9257-bd6c9dba9ee8', '2030-01-01 00:59:59+00'),
+  1,
+  'count includes a session 1 second before its max duration at the sampled time'
+);
+
+SELECT is(
+  public.terminal_count_active_sessions('046a36ac-e03c-4590-9257-bd6c9dba9ee8', '2030-01-01 01:00:00+00'),
+  0,
+  'count excludes a session at its max duration at the sampled time'
+);
+
+-- With a large history of active rows the count scans only the last 60 minutes of the
+-- (owner_org, started_at) index.
+INSERT INTO public.terminal_sessions (session_key, owner_org, app_id, status, started_at, max_duration_minutes)
+SELECT
+  '046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:old' || g,
+  '046a36ac-e03c-4590-9257-bd6c9dba9ee8',
+  'com.test.terminal.session',
+  'active',
+  now() - interval '2 days' - make_interval(secs => g),
+  60
+FROM generate_series(1, 5000) AS g;
+ANALYZE public.terminal_sessions;
+
+-- The function is SECURITY DEFINER (never inlined), so check the plan of its query
+-- with a fixed time, as the function receives it.
+CREATE TEMP TABLE terminal_count_plan (line text);
+DO $$
+DECLARE
+  r record;
+BEGIN
+  FOR r IN EXPLAIN
+    SELECT COUNT(*)::integer
+    FROM public.terminal_sessions
+    WHERE owner_org = '046a36ac-e03c-4590-9257-bd6c9dba9ee8'
+      AND status = 'active'
+      AND started_at > '2026-12-03 00:00:00+00'::timestamptz - interval '60 minutes'
+      AND started_at + make_interval(mins => max_duration_minutes) > '2026-12-03 00:00:00+00'::timestamptz
+  LOOP
+    INSERT INTO terminal_count_plan VALUES (r."QUERY PLAN");
+  END LOOP;
+END;
+$$;
+
+SELECT ok(
+  EXISTS (
+    SELECT 1 FROM terminal_count_plan
+    WHERE line LIKE '%Index Cond:%started_at >%'
+  ),
+  'count bounds started_at as an index condition with a large history'
 );
 
 SELECT tests.authenticate_as('test_user');

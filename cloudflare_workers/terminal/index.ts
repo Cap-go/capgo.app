@@ -264,6 +264,8 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
       const wsToken = mintWsConnectToken()
       const wsTokenHash = await sha256Hex(wsToken)
       let tokenStored = false
+      // false from the DB means the session ended or expired; a thrown error is a DB failure.
+      let tokenRefused = false
       try {
         tokenStored = await setTerminalWsToken(
           env.HYPERDRIVE_CAPGO_DIRECT_EU,
@@ -271,6 +273,7 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
           wsTokenHash,
           WS_TOKEN_TTL_SECONDS,
         )
+        tokenRefused = !tokenStored
       }
       catch (error) {
         console.error(JSON.stringify({
@@ -283,6 +286,8 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
       if (!tokenStored) {
         if (sessionOwnedThisRequest)
           await finishTerminalSession(env.HYPERDRIVE_CAPGO_DIRECT_EU, sessionKey, 'ws_token_failed')
+        if (tokenRefused)
+          return Response.json({ error: 'session_ended' }, { status: 410 })
         return Response.json({ error: 'ws_token_failed' }, { status: 500 })
       }
 
