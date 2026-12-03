@@ -170,12 +170,17 @@ export interface MigrateResult {
 /**
  * bootstrap.sql as supabase_admin, then every pending migration as postgres.
  * Shared by `db:provision` and the self-host setup image (scripts/selfhost-setup.ts).
+ * `lastVersion` stops after that migration: the self-host setup applies the rest once GoTrue
+ * has created its tables.
  */
-export function bootstrapAndMigrate(run: PsqlRunner, supabaseDir: string): MigrateResult {
+export function bootstrapAndMigrate(run: PsqlRunner, supabaseDir: string, lastVersion?: string): MigrateResult {
   run('supabase_admin', readFileSync(resolve(supabaseDir, 'bootstrap.sql'), 'utf8'), 'bootstrap.sql', ['--single-transaction'])
   const history = parseHistory(run('postgres', HISTORY_SQL, 'migration history', ['--single-transaction', '-A', '-t']))
 
-  const migrations = parseMigrationFiles(readdirSync(resolve(supabaseDir, 'migrations')))
+  const all = parseMigrationFiles(readdirSync(resolve(supabaseDir, 'migrations')))
+  if (lastVersion !== undefined && !all.some(migration => migration.version === lastVersion))
+    throw new Error(`No migration with version ${lastVersion}`)
+  const migrations = lastVersion === undefined ? all : all.filter(migration => migration.version.localeCompare(lastVersion) <= 0)
   const pending = pendingMigrations(migrations, history.applied).map(migration => ({
     ...migration,
     sql: readFileSync(resolve(supabaseDir, 'migrations', migration.file), 'utf8'),

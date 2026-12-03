@@ -122,32 +122,9 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: capgo-setup:test
-      - name: Start an empty database
-        run: |
-          docker network create setup-test
-          docker run -d --name db --network setup-test -e POSTGRES_PASSWORD=postgres "$POSTGRES_IMAGE"
-          # TCP check: the init server only listens on the socket, so this waits for the real start.
-          for _ in $(seq 1 90); do
-            docker exec db pg_isready -U postgres -h 127.0.0.1 && exit 0
-            sleep 2
-          done
-          docker logs db
-          exit 1
-      - name: Run setup, then run it again (must apply nothing)
-        run: |
-          setup() {
-            docker run --rm --network setup-test \
-              -e DATABASE_URL=postgresql://postgres:postgres@db:5432/postgres \
-              -e SUPABASE_ADMIN_URL=postgresql://supabase_admin:postgres@db:5432/postgres \
-              capgo-setup:test
-          }
-          setup
-          second="$(setup)"
-          echo "$second"
-          case "$second" in
-            "Migrations: 0 applied,"*) ;;
-            *) echo "::error::The second run applied migrations again: setup is not idempotent."; exit 1 ;;
-          esac
+      # Empty database, setup-db, GoTrue on auth_cf, the other migrations, then both phases again.
+      - name: Run both setup phases around GoTrue, then again (must apply nothing)
+        run: selfhost/capgo-setup/test/two-phase.sh capgo-setup:test
       - name: Log in to GHCR
         if: env.PUSH == 'true'
         uses: docker/login-action@v3

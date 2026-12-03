@@ -95,6 +95,20 @@ CREATE TABLE IF NOT EXISTS auth.mfa_factors (
   web_authn_aaguid uuid
 );
 
+-- Stand-ins for the hosted Auth tables the auth_cf cutover migration copies from
+-- (20261202125118). On a new self-host database our GoTrue runs on auth_cf, so the
+-- migration takes its production branch and looks up every one of these in `auth`.
+-- They stay empty: only `id` is needed, with the same type as GoTrue's table.
+-- If a GoTrue runs on `auth` instead, it must have created its tables before this
+-- file runs (then these are no-ops): its migrations would not accept the stand-ins.
+CREATE TABLE IF NOT EXISTS auth.sso_providers (id uuid);
+CREATE TABLE IF NOT EXISTS auth.sso_domains (id uuid);
+CREATE TABLE IF NOT EXISTS auth.saml_providers (id uuid);
+CREATE TABLE IF NOT EXISTS auth.identities (id uuid);
+CREATE TABLE IF NOT EXISTS auth.one_time_tokens (id uuid);
+CREATE TABLE IF NOT EXISTS auth.sessions (id uuid);
+CREATE TABLE IF NOT EXISTS auth.mfa_amr_claims (id uuid);
+
 GRANT USAGE ON SCHEMA auth TO postgres, anon, authenticated, service_role;
 GRANT ALL ON ALL TABLES IN SCHEMA auth TO postgres, service_role;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA auth TO postgres, anon, authenticated, service_role;
