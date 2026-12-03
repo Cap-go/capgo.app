@@ -77,7 +77,8 @@ interface PlanExceededFlags {
   build_time_exceeded: boolean
   mau_exceeded: boolean
   storage_exceeded: boolean
-  terminal_time_exceeded: boolean
+  /** null: terminal usage could not be read (no billing cycle or plan), keep the stored value. */
+  terminal_time_exceeded: boolean | null
 }
 
 interface PlanNotificationResult {
@@ -250,13 +251,15 @@ async function loadPlanByName(c: Context, planName: string | null | undefined, d
  * Debits credits for terminal minutes past the plan allowance when userAbovePlan did not run.
  * Plan fit (is_good_plan) only looks at MAU, storage and build time, so an org inside those
  * limits would otherwise use terminal minutes past its plan without paying for them.
- * Returns whether unpaid terminal overage remains (stripe_info.terminal_time_exceeded).
+ * Returns whether unpaid terminal overage remains (stripe_info.terminal_time_exceeded), or null
+ * when the billing cycle or the plan is unknown: the caller then keeps the stored flag instead
+ * of clearing it, and nothing is billed against a guessed cycle or a zero allowance.
  */
-async function applyTerminalTimeOverage(c: Context, org: Pick<OrgWithCustomerInfo, 'has_usage_credits' | 'stripe_info'>, orgId: string, drizzleClient: DrizzleClient): Promise<boolean> {
+async function applyTerminalTimeOverage(c: Context, org: Pick<OrgWithCustomerInfo, 'has_usage_credits' | 'stripe_info'>, orgId: string, drizzleClient: DrizzleClient): Promise<boolean | null> {
   const billingCycle = await getBillingCycleRange(c, orgId, drizzleClient)
   if (!billingCycle) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'applyTerminalTimeOverage skipped: billing cycle unavailable', orgId })
-    return false
+    return null
   }
   const usage = await getOrgTerminalTimeUnit(c, orgId, billingCycle, drizzleClient)
   if (usage <= 0)
@@ -264,6 +267,10 @@ async function applyTerminalTimeOverage(c: Context, org: Pick<OrgWithCustomerInf
 
   const creditOnlyMode = isCreditOnlyBillingOrg(org)
   const currentPlan = creditOnlyMode ? null : await loadPlanByName(c, await getCurrentPlanNameOrg(c, orgId), drizzleClient)
+  if (!creditOnlyMode && !currentPlan) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'applyTerminalTimeOverage skipped: plan unavailable', orgId })
+    return null
+  }
   const limit = creditOnlyMode ? 0 : terminalTimeIncluded(org, currentPlan)
   const overage = usage - limit
   if (overage <= 0)
@@ -461,7 +468,10 @@ async function userAbovePlan(c: Context, org: {
   const billingCycle = await getBillingCycleRange(c, orgId, drizzleClient)
   const planId = currentPlan?.id
   const extraMau = creditOnlyMode ? 0 : await getOrgExtraMau(c, orgId)
-  const terminalTimeUsage = billingCycle ? await getOrgTerminalTimeUnit(c, orgId, billingCycle, drizzleClient) : 0
+  // Terminal usage is only known with the cycle, and its allowance only with the plan (a
+  // credit-only org has none). Otherwise skip the metric and keep the stored flag.
+  const terminalTimeKnown = billingCycle !== null && (creditOnlyMode || currentPlan !== null)
+  const terminalTimeUsage = terminalTimeKnown && billingCycle ? await getOrgTerminalTimeUnit(c, orgId, billingCycle, drizzleClient) : 0
 
   // Bandwidth is unlimited on every plan: it never creates an overage, debits
   // credits or sets bandwidth_exceeded.
@@ -482,6 +492,8 @@ async function userAbovePlan(c: Context, org: {
 
   let hasUnpaidOverage = false
   const exceededFlags = createEmptyExceededFlags()
+  if (!terminalTimeKnown)
+    exceededFlags.terminal_time_exceeded = null
 
   for (const metric of metrics) {
     const planLimit = Number(metric.limit ?? 0)
@@ -697,7 +709,7 @@ export async function handleOrgNotificationsAndEvents(c: Context, org: any, orgI
 
   // userAbovePlan bills terminal overage with the other metrics. When it did not run, bill the
   // terminal minutes alone: they never change plan fit, so they must not depend on it.
-  const terminalTimeExceeded = exceededFlags ? false : await applyTerminalTimeOverage(c, org, orgId, drizzleClient)
+  const terminalTimeExceeded: boolean | null = exceededFlags ? false : await applyTerminalTimeOverage(c, org, orgId, drizzleClient)
 
   if (is_good_plan) {
     if (!(is_onboarded && isCreditOnlyBillingOrg(org)))
@@ -705,8 +717,8 @@ export async function handleOrgNotificationsAndEvents(c: Context, org: any, orgI
     if (!exceededFlags)
       exceededFlags = createEmptyExceededFlags()
   }
-  if (exceededFlags && terminalTimeExceeded)
-    exceededFlags.terminal_time_exceeded = true
+  if (exceededFlags && terminalTimeExceeded !== false)
+    exceededFlags.terminal_time_exceeded = terminalTimeExceeded
 
   return { exceededFlags, finalIsGoodPlan }
 }
@@ -721,10 +733,10 @@ async function updateExceededFlags(customerId: string | null, flags: PlanExceede
         storage_exceeded = ${flags.storage_exceeded},
         bandwidth_exceeded = ${flags.bandwidth_exceeded},
         build_time_exceeded = ${flags.build_time_exceeded},
-        terminal_time_exceeded = ${flags.terminal_time_exceeded}
+        terminal_time_exceeded = COALESCE(${flags.terminal_time_exceeded}::boolean, terminal_time_exceeded)
     WHERE customer_id = ${customerId}
       AND ROW(mau_exceeded, storage_exceeded, bandwidth_exceeded, build_time_exceeded, terminal_time_exceeded)
-        IS DISTINCT FROM ROW(${flags.mau_exceeded}, ${flags.storage_exceeded}, ${flags.bandwidth_exceeded}, ${flags.build_time_exceeded}, ${flags.terminal_time_exceeded})
+        IS DISTINCT FROM ROW(${flags.mau_exceeded}, ${flags.storage_exceeded}, ${flags.bandwidth_exceeded}, ${flags.build_time_exceeded}, COALESCE(${flags.terminal_time_exceeded}::boolean, terminal_time_exceeded))
   `)
 }
 
@@ -774,14 +786,14 @@ export async function updatePlanStatus(
         storage_exceeded = ${flags.storage_exceeded},
         bandwidth_exceeded = ${flags.bandwidth_exceeded},
         build_time_exceeded = ${flags.build_time_exceeded},
-        terminal_time_exceeded = ${flags.terminal_time_exceeded}
+        terminal_time_exceeded = COALESCE(${flags.terminal_time_exceeded}::boolean, terminal_time_exceeded)
     WHERE customer_id = ${org.customer_id}
       ${billingGuard
       ? sql`AND product_id IS NOT DISTINCT FROM ${billingGuard.productId ?? null}
            AND price_id IS NOT DISTINCT FROM ${billingGuard.priceId ?? null}`
       : sql``}
       AND ROW(is_above_plan, is_good_plan, plan_usage, mau_exceeded, storage_exceeded, bandwidth_exceeded, build_time_exceeded, terminal_time_exceeded)
-        IS DISTINCT FROM ROW(${isAbovePlan}, ${result.finalIsGoodPlan}, ${planUsage}, ${flags.mau_exceeded}, ${flags.storage_exceeded}, ${flags.bandwidth_exceeded}, ${flags.build_time_exceeded}, ${flags.terminal_time_exceeded})
+        IS DISTINCT FROM ROW(${isAbovePlan}, ${result.finalIsGoodPlan}, ${planUsage}, ${flags.mau_exceeded}, ${flags.storage_exceeded}, ${flags.bandwidth_exceeded}, ${flags.build_time_exceeded}, COALESCE(${flags.terminal_time_exceeded}::boolean, terminal_time_exceeded))
   `)
 }
 

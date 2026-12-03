@@ -82,7 +82,7 @@ async function callTerminal(c: Context, path: string, payload: Record<string, un
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Cloud terminal unreachable', path, error })
-    quickError(503, 'terminal_unavailable', 'The cloud terminal did not answer. Try again in a moment.', {}, error)
+    quickError(503, 'terminal_unavailable', 'The cloud terminal did not answer. A command or file write may still have completed: check its result before repeating it.', {}, error)
   }
   let data: Record<string, unknown> = {}
   try {
@@ -100,7 +100,7 @@ async function callTerminal(c: Context, path: string, payload: Record<string, un
   if (response.status < 500)
     quickError(response.status, code, typeof data.message === 'string' ? data.message : 'The cloud terminal rejected the request.', {}, undefined, { alert: false })
   cloudlogErr({ requestId: c.get('requestId'), message: 'Cloud terminal failed', path, status: response.status, code })
-  quickError(502, 'terminal_failed', 'The cloud terminal failed to run this request. Try again; if it keeps failing, start a new session.')
+  quickError(502, 'terminal_failed', 'The cloud terminal failed to answer this request. A command or file write may still have completed: check its result before repeating it. If it keeps failing, start a new session.')
 }
 
 async function resolveTerminalApp(c: Context, body: TerminalBody, userId: string, principal: RlsPrincipal) {

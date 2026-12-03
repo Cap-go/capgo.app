@@ -26,9 +26,11 @@ export type TerminalMcpSession = {
 
 export { mcpRequestIncludesInitialize } from './mcp_rpc.ts'
 
-// The agents SDK refuses larger bodies itself and forwards each message to the session
-// Durable Object base64-encoded in a header, so this endpoint cannot accept more.
-const MAXIMUM_MESSAGE_SIZE_BYTES = 4 * 1024 * 1024
+// The agents SDK forwards each POST to the session Durable Object as a base64 `cf-mcp-message`
+// request header (4/3 of the body size), and Workers cap all request headers together at
+// 128 KB. 64 KiB encodes to about 85 KiB and leaves room for the other headers; a larger
+// body is refused here with a clear error instead of failing on the Worker-to-DO hop.
+export const MAXIMUM_MESSAGE_SIZE_BYTES = 64 * 1024
 
 export type TerminalMcpPrecheckedPost = {
   bodyText: string

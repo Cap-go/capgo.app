@@ -193,9 +193,10 @@ async function getUsage(orgId: string, org: UsageOrganization) {
   const totalStorage = bytesToGb(totalStorageByteHours, 2)
   const includedStorage = currentPlan ? includedStorageGbHours(currentPlan.storage, cycleStart, cycleEnd) : 0
   const totalBuildTime = relevantUsage.reduce((acc, entry) => acc + (entry.build_time_seconds ?? 0), 0)
-  const totalTerminalTime = await getOrgTerminalTimeUnit(orgId, cycleStart, cycleEnd).catch((error) => {
+  // null = the usage read failed: shown as unknown, never as 0m, and no estimate is built on it.
+  const totalTerminalTime: number | null = await getOrgTerminalTimeUnit(orgId, cycleStart, cycleEnd).catch((error) => {
     console.error('Error loading cloud terminal usage:', error)
-    return 0
+    return null
   })
   const terminalTimeIncluded = currentPlan ? includedTerminalTime(org, currentPlan) : 0
 
@@ -217,7 +218,7 @@ async function getUsage(orgId: string, org: UsageOrganization) {
       : null
   }
 
-  const estimatedUsagePrice = currentPlan
+  const estimatedUsagePrice = currentPlan && totalTerminalTime !== null
     ? await estimateOverageCost(orgId, org, currentPlan, {
         mau: totalMau,
         bandwidth: totalBandwidthBytes,
@@ -247,7 +248,9 @@ async function getUsage(orgId: string, org: UsageOrganization) {
     totalBuildTime,
     totalTerminalTime,
     terminalTimeIncluded,
-    terminalTimePercent: terminalTimeIncluded > 0 ? Math.round((totalTerminalTime / terminalTimeIncluded) * 100) : 0,
+    terminalTimePercent: totalTerminalTime === null
+      ? null
+      : terminalTimeIncluded > 0 ? Math.round((totalTerminalTime / terminalTimeIncluded) * 100) : 0,
     detailPlanUsage,
     cycle: {
       subscription_anchor_start: formatLocalDate(org?.subscription_start) || t('unknown'),
@@ -697,7 +700,12 @@ function nextRunDate() {
               {{ t('terminal-time') }}
             </div>
             <div class="text-lg font-bold" :class="usageTextClass(planUsage?.terminalTimePercent)">
-              {{ formatPercentValue(planUsage?.terminalTimePercent) }}%
+              <template v-if="planUsage?.totalTerminalTime === null">
+                {{ t('unknown') }}
+              </template>
+              <template v-else>
+                {{ formatPercentValue(planUsage?.terminalTimePercent) }}%
+              </template>
             </div>
           </div>
           <div class="w-full h-2 mb-4 overflow-hidden bg-gray-100 rounded-full dark:bg-gray-700">
@@ -706,7 +714,7 @@ function nextRunDate() {
           <div class="space-y-1 text-sm">
             <div class="flex justify-between text-gray-600 dark:text-gray-400">
               <span>{{ t('used-in-period') }}</span>
-              <span class="font-medium text-gray-900 dark:text-white">{{ formatBuildTime(planUsage?.totalTerminalTime || 0) }}</span>
+              <span class="font-medium text-gray-900 dark:text-white">{{ planUsage?.totalTerminalTime === null ? t('unknown') : formatBuildTime(planUsage?.totalTerminalTime || 0) }}</span>
             </div>
             <div class="flex justify-between text-gray-600 dark:text-gray-400">
               <span>{{ t('included-in-plan') }}</span>

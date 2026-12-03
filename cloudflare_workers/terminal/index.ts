@@ -17,7 +17,7 @@ import {
 import { mcpRequestIncludesInitialize } from './lib/mcp_rpc.ts'
 import { handleTerminalMcpRequest, precheckTerminalMcpGet, validateTerminalMcpPostBody, type TerminalMcpPrecheckedPost } from './lib/mcp_serve.ts'
 import {
-  activeTerminalSessionStartedAtMs,
+  activeTerminalSession,
   consumeTerminalWsToken,
   finishTerminalSession,
   reserveTerminalSession,
@@ -46,7 +46,8 @@ function parseMcpSessionKey(sessionKey: string): { orgId: string, appId: string,
   const sessionId = parts.slice(2).join(':').trim()
   if (!orgId || !appId || !sessionId || sessionId.length > 128)
     return null
-  const canonical = buildSessionKey(orgId, appId, sessionId)
+  // Keys are issued with the lowercase org UUID; any other spelling is not a key we issued.
+  const canonical = buildSessionKey(orgId.toLowerCase(), appId, sessionId)
   if (canonical !== trimmed)
     return null
   return { orgId, appId, sessionKey: canonical }
@@ -70,7 +71,9 @@ function parseStartSessionBody(
   const trimmedSessionId = sessionId.trim()
   if (trimmedSessionId.length > 128 || trimmedSessionId.includes(':'))
     return null
-  return { orgId: orgId.trim(), appId: appId.trim(), sessionId: trimmedSessionId }
+  // One spelling per org: PostgreSQL returns UUIDs in lowercase, and the session key (and so
+  // the Durable Object and concurrency row) must not differ between two spellings of one org.
+  return { orgId: orgId.trim().toLowerCase(), appId: appId.trim(), sessionId: trimmedSessionId }
 }
 
 function parseEndSessionBody(raw: unknown): string | null {
@@ -268,11 +271,11 @@ export async function handleTerminalInternalFetch(request: Request, env: Termina
     }
 
     if (path === '/internal/tool') {
-      const startedAtMs = await activeTerminalSessionStartedAtMs(env.HYPERDRIVE_CAPGO_DIRECT_EU, sessionKey)
-      if (startedAtMs === null)
+      const active = await activeTerminalSession(env.HYPERDRIVE_CAPGO_DIRECT_EU, sessionKey)
+      if (active === null)
         return Response.json({ error: 'session_ended' }, { status: 410 })
       const agent = await getAgentByName(env.TERMINAL_SESSION, await terminalDurableObjectName(sessionKey), {
-        props: { ...props, startedAtMs },
+        props: { ...props, ...active },
       })
       return await agent.fetch(new Request('https://do/terminal/tool', {
         method: 'POST',
@@ -401,10 +404,19 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
       return authErrorResponse(error)
     }
     const agentName = await terminalDurableObjectName(sessionKey)
-    const agent = await getAgentByName(env.TERMINAL_SESSION, agentName, {
-      props: { sessionKey, orgId: parts.orgId, appId: parts.appId },
-    })
-    return agent.fetch(new Request('https://do/terminal/end', { method: 'POST' }))
+    try {
+      const agent = await getAgentByName(env.TERMINAL_SESSION, agentName, {
+        props: { sessionKey, orgId: parts.orgId, appId: parts.appId },
+      })
+      return await agent.fetch(new Request('https://do/terminal/end', { method: 'POST' }))
+    }
+    catch (error) {
+      // An evicted Durable Object of an ended session refuses to start (its tombstone throws
+      // session_ended). Stopping it again is the same success a warm object returns.
+      if (error instanceof Error && error.message === 'session_ended')
+        return Response.json({ status: 'ok' })
+      throw error
+    }
   }
 
   if (path.startsWith('/terminal/ws/')) {
@@ -469,10 +481,12 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
       // need an existing live session and never create or end one, so a request the MCP
       // layer would refuse cannot leave a reservation behind.
       if (!precheckedPost || !mcpRequestIncludesInitialize(precheckedPost.rawBody)) {
-        const startedAtMs = await activeTerminalSessionStartedAtMs(env.HYPERDRIVE_CAPGO_DIRECT_EU, sessionKey)
-        if (startedAtMs === null)
+        // A request can wake the Durable Object before the start's arm did, so it carries the
+        // reserved length too; otherwise the object would fall back to the default length.
+        const active = await activeTerminalSession(env.HYPERDRIVE_CAPGO_DIRECT_EU, sessionKey)
+        if (active === null)
           return Response.json({ error: 'session_not_found' }, { status: 404 })
-        return await handleTerminalMcpRequest(request, env, { sessionKey, orgId, appId, startedAtMs }, ctx, precheckedPost)
+        return await handleTerminalMcpRequest(request, env, { sessionKey, orgId, appId, ...active }, ctx, precheckedPost)
       }
 
       const reserved = await ensureReserved(env.HYPERDRIVE_CAPGO_DIRECT_EU, {

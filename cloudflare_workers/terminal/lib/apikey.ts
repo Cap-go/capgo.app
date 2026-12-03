@@ -33,9 +33,11 @@ export function assertApiKeyScopeExclusive(appScoped: boolean, orgScoped: boolea
 export async function validateApiKeyForApp(
   hyperdrive: PostgresHyperdrive,
   apiKey: string,
-  orgId: string,
+  rawOrgId: string,
   appId: string,
 ): Promise<TerminalApiKeyContext> {
+  // PostgreSQL returns UUIDs in lowercase; compare one canonical spelling everywhere.
+  const orgId = rawOrgId.toLowerCase()
   const client = new Client({ connectionString: hyperdrive.connectionString })
   await client.connect()
   try {
@@ -93,13 +95,13 @@ export async function validateApiKeyForApp(
           WHERE rb.principal_type = public.rbac_principal_apikey()
             AND rb.principal_id = $1::uuid
             AND rb.scope_type = public.rbac_scope_org()
-            AND rb.org_id::text = $3::text) AS org_forever,
+            AND rb.org_id = $3::uuid) AS org_forever,
         (SELECT floor(extract(epoch FROM max(rb.expires_at)) * 1000)::bigint
           FROM public.role_bindings AS rb
           WHERE rb.principal_type = public.rbac_principal_apikey()
             AND rb.principal_id = $1::uuid
             AND rb.scope_type = public.rbac_scope_org()
-            AND rb.org_id::text = $3::text) AS org_until_ms`,
+            AND rb.org_id = $3::uuid) AS org_until_ms`,
       [row.rbac_id, appId, orgId],
     )
     const nowMs = Date.now()
@@ -291,15 +293,23 @@ async function readSessionStatus(client: Pick<Client, 'query'>, sessionKey: stri
   return result.rows[0]
 }
 
-/** DB started_at (epoch ms) of the active session, or null when it is not active. */
-export async function activeTerminalSessionStartedAtMs(
+/**
+ * DB started_at (epoch ms) and reserved length of the active session, or null when it is not
+ * active. Both seed a Durable Object that a request wakes before the start's arm reached it.
+ */
+export async function activeTerminalSession(
   hyperdrive: PostgresHyperdrive,
   sessionKey: string,
-): Promise<number | null> {
+): Promise<{ startedAtMs: number, maxDurationMinutes?: number } | null> {
   const client = new Client({ connectionString: hyperdrive.connectionString })
   await client.connect()
   try {
-    return sessionLiveAt(await readSessionStatus(client, sessionKey), Date.now())
+    const row = await readSessionStatus(client, sessionKey)
+    const startedAtMs = sessionLiveAt(row, Date.now())
+    if (startedAtMs === null)
+      return null
+    const maxDurationMinutes = parseSessionMinutes(row?.max_duration_minutes)
+    return maxDurationMinutes === undefined ? { startedAtMs } : { startedAtMs, maxDurationMinutes }
   }
   finally {
     await client.end().catch(() => {})

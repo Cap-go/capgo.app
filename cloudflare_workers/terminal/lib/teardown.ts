@@ -17,6 +17,8 @@ export interface PendingFinish {
 export interface PendingFinishState extends PendingFinish {
   attempts: number
   exhausted: boolean
+  /** When the next finish attempt is due (epoch ms). Absent on records written before it existed: due now. */
+  nextAttemptAtMs?: number
 }
 
 export interface TeardownStorage {
@@ -40,7 +42,10 @@ function parsePendingFinish(raw: unknown): PendingFinishState | null {
     if (typeof parsed.reason === 'string' && typeof parsed.endedAtMs === 'number' && Number.isFinite(parsed.endedAtMs)) {
       // A record without a count comes from at least one failed attempt.
       const attempts = typeof parsed.attempts === 'number' && Number.isInteger(parsed.attempts) && parsed.attempts > 0 ? parsed.attempts : 1
-      return { reason: parsed.reason, endedAtMs: parsed.endedAtMs, attempts, exhausted: parsed.exhausted === true }
+      const state: PendingFinishState = { reason: parsed.reason, endedAtMs: parsed.endedAtMs, attempts, exhausted: parsed.exhausted === true }
+      if (typeof parsed.nextAttemptAtMs === 'number' && Number.isFinite(parsed.nextAttemptAtMs))
+        state.nextAttemptAtMs = parsed.nextAttemptAtMs
+      return state
     }
   }
   catch {
@@ -50,6 +55,11 @@ function parsePendingFinish(raw: unknown): PendingFinishState | null {
 }
 
 const PENDING_DESTROY_STORAGE = 'terminal_pending_destroy'
+/** When the next container destroy attempt is due (epoch ms). */
+const PENDING_DESTROY_AT_STORAGE = 'terminal_pending_destroy_at'
+
+/** Every storage key the teardown retry state uses, so a final clear can drop exactly these. */
+export const TEARDOWN_RETRY_STORAGE_KEYS = [PENDING_FINISH_STORAGE, PENDING_DESTROY_STORAGE, PENDING_DESTROY_AT_STORAGE] as const
 
 /** True when a container destroy failed at teardown and the retry alarm must try again. */
 export async function readPendingDestroy(storage: Pick<TeardownStorage, 'get'>): Promise<boolean> {
@@ -59,6 +69,28 @@ export async function readPendingDestroy(storage: Pick<TeardownStorage, 'get'>):
 /** Drops the pending destroy marker once the container is gone. */
 export async function clearPendingDestroy(storage: Pick<TeardownStorage, 'delete'>): Promise<void> {
   await storage.delete(PENDING_DESTROY_STORAGE)
+  await storage.delete(PENDING_DESTROY_AT_STORAGE)
+}
+
+/**
+ * The database finish and the container destroy retry on their own schedules (the finish backs
+ * off to hourly, the destroy stays at 30 s). One alarm serves both, so it is always armed for
+ * whichever is due first; a destroy retry never pulls a finish attempt forward.
+ */
+export async function scheduleTeardownRetryAlarm(storage: TeardownStorage, nowMs: number): Promise<void> {
+  const due: number[] = []
+  const finish = await readPendingFinishState(storage)
+  if (finish && !finish.exhausted)
+    due.push(finish.nextAttemptAtMs ?? nowMs)
+  if (await readPendingDestroy(storage))
+    due.push((await storage.get<number>(PENDING_DESTROY_AT_STORAGE)) ?? nowMs)
+  if (due.length > 0)
+    await storage.setAlarm(Math.max(Math.min(...due), nowMs))
+}
+
+/** True when a pending finish may be attempted now (its backoff has passed). */
+export function pendingFinishDue(state: Pick<PendingFinishState, 'nextAttemptAtMs'>, nowMs: number): boolean {
+  return state.nextAttemptAtMs === undefined || state.nextAttemptAtMs <= nowMs
 }
 
 /**
@@ -77,12 +109,16 @@ export async function destroyContainerOrScheduleRetry(input: {
   try {
     if (container?.running)
       await container.destroy()
+    if (await readPendingDestroy(storage))
+      await clearPendingDestroy(storage)
     return true
   }
   catch (error) {
     input.onError?.(error)
+    const now = nowMs()
     await storage.put(PENDING_DESTROY_STORAGE, '1')
-    await storage.setAlarm(nowMs() + PENDING_FINISH_RETRY_MS)
+    await storage.put(PENDING_DESTROY_AT_STORAGE, now + PENDING_FINISH_RETRY_MS)
+    await scheduleTeardownRetryAlarm(storage, now)
     return false
   }
 }
@@ -93,11 +129,13 @@ export async function readPendingFinishState(storage: Pick<TeardownStorage, 'get
 }
 
 /** A finish that still has retries left; null when none is pending or retries are exhausted. */
-export async function readPendingFinish(storage: Pick<TeardownStorage, 'get'>): Promise<PendingFinish | null> {
+export async function readPendingFinish(storage: Pick<TeardownStorage, 'get'>): Promise<(PendingFinish & { nextAttemptAtMs?: number }) | null> {
   const state = await readPendingFinishState(storage)
   if (!state || state.exhausted)
     return null
-  return { reason: state.reason, endedAtMs: state.endedAtMs }
+  return state.nextAttemptAtMs === undefined
+    ? { reason: state.reason, endedAtMs: state.endedAtMs }
+    : { reason: state.reason, endedAtMs: state.endedAtMs, nextAttemptAtMs: state.nextAttemptAtMs }
 }
 
 /**
@@ -136,12 +174,14 @@ export async function finalizeOrScheduleRetry(input: {
     const previous = await readPendingFinishState(storage)
     const attempts = (previous?.attempts ?? 0) + 1
     const exhausted = attempts >= PENDING_FINISH_MAX_ATTEMPTS
+    const now = nowMs()
     const state: PendingFinishState = { reason, endedAtMs, attempts, exhausted }
+    if (!exhausted)
+      state.nextAttemptAtMs = now + (attempts < PENDING_FINISH_FAST_ATTEMPTS ? PENDING_FINISH_RETRY_MS : PENDING_FINISH_SLOW_RETRY_MS)
     await storage.put(PENDING_FINISH_STORAGE, JSON.stringify(state))
     if (exhausted)
       input.onExhausted?.(state)
-    else
-      await storage.setAlarm(nowMs() + (attempts < PENDING_FINISH_FAST_ATTEMPTS ? PENDING_FINISH_RETRY_MS : PENDING_FINISH_SLOW_RETRY_MS))
+    await scheduleTeardownRetryAlarm(storage, now)
   }
   return finalized
 }

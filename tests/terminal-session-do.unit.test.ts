@@ -38,6 +38,12 @@ vi.mock('agents/mcp', () => ({
       await (this as unknown as { init: () => Promise<void> }).init()
     }
 
+    connections: Array<{ close: (code?: number, reason?: string) => void }> = []
+
+    getConnections() {
+      return this.connections
+    }
+
     broadcast() {}
   },
 }))
@@ -59,12 +65,17 @@ function fakeCtx() {
         put: async (key: string, value: unknown) => {
           data.set(key, value)
         },
-        delete: async (key: string) => data.delete(key),
+        delete: async (key: string | string[]) => {
+          if (Array.isArray(key))
+            return key.filter(k => data.delete(k)).length
+          return data.delete(key)
+        },
         setAlarm: async (ms: number) => {
           alarms.push(ms)
         },
+        // The real deleteAll() also drops the agents SDK's SQL tables; the session must never call it.
         deleteAll: async () => {
-          data.clear()
+          throw new Error('deleteAll must not be called')
         },
       },
     },
@@ -131,7 +142,7 @@ describe('TerminalSession durable object', () => {
 
     expect(finalizeMock).toHaveBeenCalledTimes(5)
     expect(alarms.at(-1)).toBe(teardownAt + 4 * 30_000 + 60 * 60_000)
-    expect(JSON.parse(data.get('terminal_pending_finish') as string)).toEqual({ reason: 'client_end', endedAtMs: teardownAt, attempts: 5, exhausted: false })
+    expect(JSON.parse(data.get('terminal_pending_finish') as string)).toEqual({ reason: 'client_end', endedAtMs: teardownAt, attempts: 5, exhausted: false, nextAttemptAtMs: teardownAt + 4 * 30_000 + 60 * 60_000 })
 
     // The database is back an hour later: the finish bills up to the original teardown.
     finalizeMock.mockReset()
@@ -411,6 +422,72 @@ describe('TerminalSession durable object', () => {
     expect(response.status).toBe(200)
   })
 
+  it('a successful arm through the startup path leaves the session alarm armed', async () => {
+    const startedAt = Date.UTC(2026, 10, 27, 12, 0, 0)
+    vi.setSystemTime(startedAt + 60_000)
+    const { session, alarms } = await newSession()
+    // The agents SDK runs onStart (and so init) with the start's props before onRequest.
+    await session.onStart({ ...SESSION, startedAtMs: startedAt, maxDurationMinutes: 5 })
+    const response = await session.onRequest(new Request('https://do/terminal/arm', { method: 'POST' }))
+    expect(response.status).toBe(200)
+    // Armed for the reserved 5 minute deadline, which comes before the idle deadline.
+    expect(alarms.at(-1)).toBe(startedAt + 5 * 60_000)
+  })
+
+  it('teardown closes the stdout WebSockets', async () => {
+    const { session } = await newSession()
+    session.props = SESSION
+    finalizeMock.mockResolvedValueOnce({ billedMinutes: 1, finalized: true })
+    const close = vi.fn()
+    ;(session as unknown as { connections: unknown[] }).connections = [{ close }, { close }]
+    await session.teardown('client_end')
+    expect(close).toHaveBeenCalledTimes(2)
+    expect(close).toHaveBeenCalledWith(1000, 'session_ended')
+  })
+
+  it('a container destroy retry does not pull the hourly finish retry forward', async () => {
+    const teardownAt = Date.UTC(2026, 10, 27, 12, 0, 0)
+    vi.setSystemTime(teardownAt)
+    const { session, alarms, data, ctx } = await newSession()
+    session.props = SESSION
+    const container = { running: true, destroy: vi.fn<() => Promise<void>>(async () => { throw new Error('destroy failed') }) }
+    ;(ctx as unknown as { container: unknown }).container = container
+    finalizeMock.mockRejectedValue(new Error('db down'))
+
+    // Five quick finish attempts (teardown + 4 alarms): the next finish is an hour away.
+    await session.teardown('client_end')
+    for (let i = 1; i <= 4; i++) {
+      vi.setSystemTime(teardownAt + i * 30_000)
+      await session.alarm()
+    }
+    expect(finalizeMock).toHaveBeenCalledTimes(5)
+    const finishDue = teardownAt + 4 * 30_000 + 60 * 60_000
+    // The destroy keeps failing: the alarm wakes every 30 s for it, never for the finish.
+    expect(alarms.at(-1)).toBe(teardownAt + 5 * 30_000)
+    for (let i = 5; i <= 10; i++) {
+      vi.setSystemTime(teardownAt + i * 30_000)
+      await session.alarm()
+    }
+    expect(finalizeMock).toHaveBeenCalledTimes(5)
+    expect(JSON.parse(data.get('terminal_pending_finish') as string)).toMatchObject({ attempts: 5, nextAttemptAtMs: finishDue })
+
+    // Once the container is gone the alarm is armed for the finish only.
+    container.destroy.mockImplementation(async () => {
+      container.running = false
+    })
+    vi.setSystemTime(teardownAt + 11 * 30_000)
+    await session.alarm()
+    expect(finalizeMock).toHaveBeenCalledTimes(5)
+    expect(alarms.at(-1)).toBe(finishDue)
+
+    finalizeMock.mockReset()
+    finalizeMock.mockResolvedValueOnce({ billedMinutes: 1, finalized: true })
+    vi.setSystemTime(finishDue)
+    await session.alarm()
+    expect(finalizeMock.mock.calls[0]!.slice(1)).toEqual([SESSION.sessionKey, 'client_end', teardownAt])
+    expect([...data.keys()]).toEqual(['terminal_session_ended'])
+  })
+
   it('tool activity does not push back the alarm once an MCP DELETE scheduled teardown', async () => {
     const { session, alarms, data } = await newSession()
     session.props = SESSION
@@ -501,11 +578,14 @@ describe('TerminalSession durable object', () => {
     finalizeMock.mockResolvedValueOnce({ billedMinutes: 1, finalized: true })
     const order: string[] = []
     let releaseClear!: () => void
-    ctx.storage.deleteAll = () => {
-      order.push('deleteAll')
-      data.clear()
-      return new Promise<void>((resolve) => { releaseClear = resolve })
-    }
+    const del = ctx.storage.delete
+    ctx.storage.delete = ((key: string | string[]) => {
+      if (!Array.isArray(key))
+        return del(key)
+      order.push('clear')
+      void del(key)
+      return new Promise<number>((resolve) => { releaseClear = () => resolve(key.length) })
+    }) as typeof ctx.storage.delete
     const put = ctx.storage.put
     ctx.storage.put = async (key: string, value: unknown) => {
       order.push(`put:${key}`)
@@ -515,7 +595,7 @@ describe('TerminalSession durable object', () => {
     const teardown = session.teardown('client_end')
     // The marker is written before the clear resolves: nothing awaits between the two.
     await vi.waitFor(() => expect(order).toContain('put:terminal_session_ended'))
-    expect(order.slice(-2)).toEqual(['deleteAll', 'put:terminal_session_ended'])
+    expect(order.slice(-2)).toEqual(['clear', 'put:terminal_session_ended'])
     releaseClear()
     await teardown
     expect([...data.keys()]).toEqual(['terminal_session_ended'])

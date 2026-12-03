@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { wrapMcpStreamableNamespace } from '../cloudflare_workers/terminal/lib/agent_routing.ts'
 import { readSessionJsonBody, TERMINAL_SESSION_BODY_MAX_BYTES } from '../cloudflare_workers/terminal/lib/http.ts'
-import { precheckTerminalMcpGet, readBodyTextWithinLimit, validateTerminalMcpPostBody } from '../cloudflare_workers/terminal/lib/mcp_serve.ts'
+import { MAXIMUM_MESSAGE_SIZE_BYTES, precheckTerminalMcpGet, readBodyTextWithinLimit, validateTerminalMcpPostBody } from '../cloudflare_workers/terminal/lib/mcp_serve.ts'
 
 vi.mock('@cloudflare/sandbox', () => ({
   Files: class {},
@@ -42,12 +42,17 @@ describe('MCP POST body size limit', () => {
     return { request, pulled: () => pulled }
   }
 
-  it('returns 413 and stops reading once a chunked body passes 4 MiB', async () => {
-    const { request, pulled } = chunkedRequest(64, 1024 * 1024)
+  it('returns 413 and stops reading once a chunked body passes the header-safe limit', async () => {
+    const { request, pulled } = chunkedRequest(64, 16 * 1024)
     const response = await validateTerminalMcpPostBody(request)
     expect(response).toBeInstanceOf(Response)
     expect((response as Response).status).toBe(413)
     expect(pulled()).toBeLessThanOrEqual(6)
+  })
+
+  it('keeps the base64 forwarding header of the largest accepted body under the 128 KB header budget', () => {
+    // The SDK sends the body to the Durable Object as a base64 header; leave room for the rest.
+    expect(Math.ceil(MAXIMUM_MESSAGE_SIZE_BYTES / 3) * 4).toBeLessThanOrEqual(96 * 1024)
   })
 
   it('reads a body within the limit', async () => {

@@ -17,10 +17,13 @@ import {
   clearPendingDestroy,
   destroyContainerOrScheduleRetry,
   finalizeOrScheduleRetry,
+  pendingFinishDue,
   readPendingDestroy,
   readPendingFinish,
   readPendingFinishState,
   resolveSessionStartedAtMs,
+  scheduleTeardownRetryAlarm,
+  TEARDOWN_RETRY_STORAGE_KEYS,
   type TeardownStorage,
 } from './lib/teardown.ts'
 import {
@@ -53,6 +56,17 @@ const ENDED_TOMBSTONE_STORAGE = 'terminal_session_ended'
 // starts while another is still awaiting the DB (for example the alarm during a client end)
 // reuses it, so the billed end never moves later.
 const TEARDOWN_STARTED_STORAGE = 'terminal_teardown_started'
+/**
+ * Every key this class writes. A final clear deletes exactly these and never calls
+ * `deleteAll()`: that would also drop the agents SDK's own SQL tables (cf_agents_state), which
+ * the SDK assumes still exist for the life of the instance, so a later setState would fail.
+ */
+const SESSION_OWNED_STORAGE_KEYS = [
+  SESSION_KEY_STORAGE,
+  SESSION_PROPS_STORAGE,
+  TEARDOWN_STARTED_STORAGE,
+  ...TEARDOWN_RETRY_STORAGE_KEYS,
+]
 /** Node does not read the system trust store; point it at the egress interception CA. */
 // basic: 1/4 vCPU, 1 GiB memory, 4 GB disk. Enough for npm install and a web build of a
 // typical app; terminal_time is priced from this size. The installed workers-types predates
@@ -248,7 +262,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     registerMcpTool(
       this.server,
       'write_file',
-      'Create or replace a UTF-8 text file under /workspace/project (up to 1 MiB of content). The whole MCP request, JSON escaping included, must stay under 4 MiB, so content heavy in control characters may need to be split into several files or fetched with run_command (curl, git).',
+      'Create or replace a UTF-8 text file under /workspace/project. The whole MCP request, JSON escaping included, must stay under 64 KiB, so write a larger file in parts (append each part with run_command) or fetch it with run_command (curl, git).',
       TERMINAL_TOOL_INPUT_SCHEMAS.write_file,
       async args => mcpJson(await this.writeFile(args.path!, args.content!)),
     )
@@ -462,7 +476,15 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     await this.restoreSessionIdentityFromStorage()
     const pending = await readPendingFinish(this.ctx.storage)
     if (pending) {
-      await this.teardown(pending.reason, pending.endedAtMs)
+      if (pendingFinishDue(pending, Date.now())) {
+        await this.teardown(pending.reason, pending.endedAtMs)
+        return
+      }
+      // The alarm woke for a container destroy retry; the finish keeps its own backoff and
+      // its attempt budget is not spent here.
+      if (await readPendingDestroy(this.ctx.storage))
+        await this.destroyContainer()
+      await scheduleTeardownRetryAlarm(this.ctx.storage as unknown as TeardownStorage, Date.now())
       return
     }
     // Finish retries stopped after 7 days: never call the finish again from this DO. The
@@ -479,6 +501,9 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       return
     }
     if (finishExhausted)
+      return
+    // An ended session whose teardown completed has nothing left to do (a leftover session alarm).
+    if (this.state.ended && !await this.ctx.storage.get(TEARDOWN_STARTED_STORAGE))
       return
     const started = this.state.startedAtMs || Date.now()
     const reason = teardownReasonAtAlarm(started, this.sessionMaxMinutes(), Date.now())
@@ -499,6 +524,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       await this.ctx.storage.put(TEARDOWN_STARTED_STORAGE, { reason, endedAtMs })
     }
     this.setState({ ...this.state, ended: true })
+    this.closeClientSockets()
     await this.restoreSessionIdentityFromStorage()
     const key = await this.sessionKeyForTeardown()
     let dbFinalized = !key
@@ -542,7 +568,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       if (noSuchSession) {
         // Nothing was ever reserved under this key: forget it entirely, with no ended marker,
         // so a later start with the same key is not refused.
-        await this.ctx.storage.deleteAll()
+        await this.ctx.storage.delete([...SESSION_OWNED_STORAGE_KEYS, ENDED_TOMBSTONE_STORAGE])
         this.setState({ ...this.initialState })
         return
       }
@@ -554,9 +580,25 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
   private async clearStorageKeepTombstone() {
     // Both writes are issued with no await between them, so the Durable Object commits them
     // together (automatic write coalescing): the clear never lands without the marker.
-    const cleared = this.ctx.storage.deleteAll()
+    const cleared = this.ctx.storage.delete(SESSION_OWNED_STORAGE_KEYS)
     const marked = this.ctx.storage.put(ENDED_TOMBSTONE_STORAGE, '1')
     await Promise.all([cleared, marked])
+  }
+
+  /**
+   * Closes every stdout WebSocket when the session ends, so a subscribed browser learns the
+   * session is over instead of holding an open socket to a destroyed sandbox. Not destroy():
+   * that would also wipe the finish and destroy retry records teardown still needs.
+   */
+  private closeClientSockets() {
+    for (const connection of this.getConnections()) {
+      try {
+        connection.close(1000, 'session_ended')
+      }
+      catch {
+        // already closed
+      }
+    }
   }
 
   private async destroyContainer(): Promise<boolean> {

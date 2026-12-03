@@ -26,7 +26,7 @@ const {
 } = vi.hoisted(() => ({
   cloudlogErrMock: vi.fn(),
   cloudlogMock: vi.fn(),
-  getCurrentPlanNameOrgMock: vi.fn(async () => 'Solo'),
+  getCurrentPlanNameOrgMock: vi.fn(async (_c?: unknown, _orgId?: string): Promise<string> => 'Solo'),
   getPlanUsageAndFitUncachedMock: vi.fn(),
   getPlanUsagePercentMock: vi.fn(),
   isGoodPlanOrgMock: vi.fn(async () => false),
@@ -302,7 +302,9 @@ describe('handleOrgNotificationsAndEvents onboarding reminder', () => {
         build_time_exceeded: false,
         mau_exceeded: false,
         storage_exceeded: false,
-        terminal_time_exceeded: false,
+        // No billing cycle in this test (no drizzle client): terminal usage is unknown, so
+        // the stored terminal_time_exceeded is kept (null) instead of being cleared.
+        terminal_time_exceeded: null,
       },
       finalIsGoodPlan: true,
     })
@@ -340,7 +342,9 @@ describe('handleOrgNotificationsAndEvents onboarding reminder', () => {
         build_time_exceeded: false,
         mau_exceeded: false,
         storage_exceeded: false,
-        terminal_time_exceeded: false,
+        // No billing cycle in this test (no drizzle client): terminal usage is unknown, so
+        // the stored terminal_time_exceeded is kept (null) instead of being cleared.
+        terminal_time_exceeded: null,
       },
       finalIsGoodPlan: true,
     })
@@ -697,8 +701,10 @@ describe('userAbovePlan overage billing cycle', () => {
     supabaseAdminMock.mockReturnValue({
       from: vi.fn(() => ({
         select: vi.fn(() => ({
-          eq: vi.fn(() => ({
-            single: vi.fn(async () => ({ data: PLAN, error: null })),
+          eq: vi.fn((_column: string, value: unknown) => ({
+            single: vi.fn(async () => value === 'No such plan'
+              ? { data: null, error: { code: 'PGRST116', message: 'no rows' } }
+              : { data: PLAN, error: null }),
           })),
         })),
       })),
@@ -866,6 +872,28 @@ describe('userAbovePlan overage billing cycle', () => {
     }
     finally {
       terminalSecondsMock.mockImplementation(() => 0)
+    }
+  })
+
+  it('keeps the stored terminal flag when the plan is unknown instead of billing against a zero allowance', async () => {
+    const orgId = 'org-terminal-plan-missing'
+    terminalSecondsMock.mockImplementation(id => id === orgId ? 1_800 : 0)
+    getCurrentPlanNameOrgMock.mockImplementation(async (_c?: unknown, id?: string) => id === orgId ? 'No such plan' : 'Solo')
+    rpcMock.mockImplementation((name: string) => ({
+      single: vi.fn(async () => ({ data: name === 'get_cycle_info_org'
+        ? { subscription_anchor_start: '2026-10-01T00:00:00Z', subscription_anchor_end: '2026-11-01T00:00:00Z' }
+        : { overage_unpaid: 500 }, error: null })),
+    }))
+    try {
+      const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+      const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, true, ZERO_USAGE, replayDrizzle as any)
+
+      expect(result.exceededFlags?.terminal_time_exceeded).toBeNull()
+      expect(rpcMock).not.toHaveBeenCalledWith('apply_usage_overage', expect.anything())
+    }
+    finally {
+      terminalSecondsMock.mockImplementation(() => 0)
+      getCurrentPlanNameOrgMock.mockImplementation(async () => 'Solo')
     }
   })
 

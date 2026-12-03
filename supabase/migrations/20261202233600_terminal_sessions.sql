@@ -54,6 +54,10 @@ CREATE TABLE public.terminal_sessions (
   status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'sleeping', 'ended', 'teardown')),
   started_at timestamptz NOT NULL DEFAULT now(),
   ended_at timestamptz,
+  -- When the finish recorded billed_minutes. Usage is counted by billed_at, not ended_at:
+  -- a finish retried after a cycle rollover bills to the teardown time (ended_at) but its
+  -- minutes count in the open cycle, whose overage is still applied.
+  billed_at timestamptz,
   billed_minutes integer NOT NULL DEFAULT 0 CHECK (billed_minutes >= 0),
   max_duration_minutes integer NOT NULL DEFAULT 60 CHECK (max_duration_minutes BETWEEN 1 AND 120),
   teardown_reason text,
@@ -73,10 +77,20 @@ CREATE INDEX terminal_sessions_owner_active_idx
   ON public.terminal_sessions (owner_org, started_at)
   WHERE status = 'active';
 
--- Terminal usage of a billing cycle: ended rows by org and end time.
-CREATE INDEX terminal_sessions_owner_ended_idx
-  ON public.terminal_sessions (owner_org, ended_at)
+-- Terminal usage of a billing cycle: ended rows by org and billing time.
+CREATE INDEX terminal_sessions_owner_billed_idx
+  ON public.terminal_sessions (owner_org, billed_at)
   WHERE status = 'ended';
+
+-- The stats cron finds orgs with recent terminal usage across all orgs.
+CREATE INDEX terminal_sessions_billed_idx
+  ON public.terminal_sessions (billed_at)
+  WHERE status = 'ended';
+
+-- ON DELETE SET NULL from apikeys (bulk expired-key cleanup) looks sessions up by key.
+CREATE INDEX terminal_sessions_apikey_idx
+  ON public.terminal_sessions (apikey_id)
+  WHERE apikey_id IS NOT NULL;
 
 CREATE INDEX terminal_sessions_app_active_idx
   ON public.terminal_sessions (app_id)
@@ -127,8 +141,8 @@ BEGIN
     FROM public.terminal_sessions t
     WHERE t.owner_org = p_org_id
       AND t.status = 'ended'
-      AND t.ended_at >= p_start_date
-      AND t.ended_at < p_end_date
+      AND t.billed_at >= p_start_date
+      AND t.billed_at < p_end_date
   );
 END;
 $$;
@@ -140,14 +154,14 @@ GRANT EXECUTE ON FUNCTION public.get_org_terminal_time_unit(uuid, timestamptz, t
 GRANT EXECUTE ON FUNCTION public.get_org_terminal_time_unit(uuid, timestamptz, timestamptz) TO service_role;
 
 COMMENT ON FUNCTION public.get_org_terminal_time_unit(uuid, timestamptz, timestamptz) IS
-  'Cloud terminal seconds billed to an org between two times (ended sessions, by ended_at). Needs org billing read, or an internal role.';
+  'Cloud terminal seconds billed to an org between two times (ended sessions, by billed_at). Needs org billing read, or an internal role.';
 
 -- What the org's plan allows right now. Returns
 --   {"ok": true, "concurrency": n, "max_session_minutes": n, "included_seconds": n,
 --    "used_seconds": n, "has_credits": bool}
 -- or {"ok": false, "error": "terminal_not_entitled" | "terminal_time_exceeded"}.
 -- Service-only: callers are the terminal worker's write transactions.
-CREATE OR REPLACE FUNCTION public.terminal_org_limits(p_org_id uuid)
+CREATE OR REPLACE FUNCTION public.terminal_org_limits(p_org_id uuid, p_now timestamptz DEFAULT NULL)
 RETURNS jsonb
 LANGUAGE plpgsql
 STABLE
@@ -166,6 +180,9 @@ DECLARE
   v_used bigint;
   v_cycle_start timestamptz;
   v_cycle_end timestamptz;
+  -- The reservation passes the time it sampled after the org lock: now() is the transaction
+  -- start, which can be in the previous cycle or trial day after a lock wait.
+  v_now timestamptz := COALESCE(p_now, clock_timestamp());
 BEGIN
   SELECT EXISTS (
     SELECT 1
@@ -176,7 +193,7 @@ BEGIN
 
   -- Trial running by calendar date, the same cutoff as every other plan gate.
   SELECT
-    COALESCE((si.trial_at AT TIME ZONE 'UTC')::date - (now() AT TIME ZONE 'UTC')::date > 0, false),
+    COALESCE((si.trial_at AT TIME ZONE 'UTC')::date - (v_now AT TIME ZONE 'UTC')::date > 0, false),
     COALESCE(si.status = 'succeeded', false)
   INTO v_trial_running, v_paying
   FROM public.orgs o
@@ -212,17 +229,26 @@ BEGIN
     v_included := 0;
   END IF;
 
+  -- get_org_billing_cycle at v_now instead of the transaction start.
   SELECT cycle.cycle_start, cycle.cycle_end
   INTO v_cycle_start, v_cycle_end
-  FROM public.get_org_billing_cycle(p_org_id) AS cycle;
+  FROM (SELECT 1) AS single_row
+  LEFT JOIN public.orgs o ON o.id = p_org_id
+  LEFT JOIN public.stripe_info si ON si.customer_id = o.customer_id
+  CROSS JOIN LATERAL public.billing_cycle_for_anchor(
+    si.subscription_anchor_start,
+    si.subscription_anchor_end,
+    v_now
+  ) AS cycle
+  LIMIT 1;
 
   SELECT COALESCE(SUM(t.billed_minutes), 0)::bigint * 60
   INTO v_used
   FROM public.terminal_sessions t
   WHERE t.owner_org = p_org_id
     AND t.status = 'ended'
-    AND t.ended_at >= v_cycle_start
-    AND t.ended_at < v_cycle_end;
+    AND t.billed_at >= v_cycle_start
+    AND t.billed_at < v_cycle_end;
 
   -- Past the included minutes, credits pay; without credits, no new session. This reads
   -- the usage itself instead of stripe_info.terminal_time_exceeded, which the stats cron
@@ -245,11 +271,11 @@ BEGIN
 END;
 $$;
 
-ALTER FUNCTION public.terminal_org_limits(uuid) OWNER TO postgres;
-REVOKE ALL ON FUNCTION public.terminal_org_limits(uuid) FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.terminal_org_limits(uuid) FROM anon;
-REVOKE ALL ON FUNCTION public.terminal_org_limits(uuid) FROM authenticated;
-GRANT EXECUTE ON FUNCTION public.terminal_org_limits(uuid) TO service_role;
+ALTER FUNCTION public.terminal_org_limits(uuid, timestamptz) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.terminal_org_limits(uuid, timestamptz) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.terminal_org_limits(uuid, timestamptz) FROM anon;
+REVOKE ALL ON FUNCTION public.terminal_org_limits(uuid, timestamptz) FROM authenticated;
+GRANT EXECUTE ON FUNCTION public.terminal_org_limits(uuid, timestamptz) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.terminal_count_active_sessions(p_org_id uuid, p_now timestamptz)
 RETURNS integer
@@ -357,7 +383,7 @@ BEGIN
 
   -- The plan decides only new sessions, read under the org lock: a running session keeps
   -- its limits, and a session that ended while this call waited counts in the usage.
-  v_limits := public.terminal_org_limits(p_org_id);
+  v_limits := public.terminal_org_limits(p_org_id, v_now);
   IF NOT (v_limits->>'ok')::boolean THEN
     RETURN v_limits;
   END IF;
@@ -405,9 +431,28 @@ AS $$
 -- exists for the key, so the caller can tell an unknown key from an ended session.
 DECLARE
   v_row public.terminal_sessions%ROWTYPE;
+  v_owner_org uuid;
   v_minutes integer;
   v_ended_at timestamptz;
+  v_now timestamptz;
 BEGIN
+  SELECT t.owner_org
+  INTO v_owner_org
+  FROM public.terminal_sessions t
+  WHERE t.session_key = p_session_key;
+
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+
+  -- The org lock of terminal_session_reserve, taken before the session row: a reservation
+  -- reads usage and the active count under it, so a finish cannot commit between the two
+  -- reads (the session would be in neither).
+  PERFORM 1
+  FROM public.orgs
+  WHERE id = v_owner_org
+  FOR UPDATE;
+
   SELECT *
   INTO v_row
   FROM public.terminal_sessions
@@ -421,10 +466,11 @@ BEGIN
     RETURN 0;
   END IF;
 
+  v_now := clock_timestamp();
   -- p_ended_at is the original teardown time, so a finish retried after a DB
   -- outage bills up to the teardown, not up to the retry. It is clamped to
-  -- [started_at, now()]; NULL means now().
-  v_ended_at := LEAST(now(), GREATEST(v_row.started_at, coalesce(p_ended_at, now())));
+  -- [started_at, v_now]; NULL means v_now.
+  v_ended_at := LEAST(v_now, GREATEST(v_row.started_at, coalesce(p_ended_at, v_now)));
 
   IF p_reason = 'ws_token_failed' THEN
     v_minutes := 0;
@@ -441,7 +487,8 @@ BEGIN
   UPDATE public.terminal_sessions
   SET status = 'ended',
       ended_at = v_ended_at,
-      updated_at = now(),
+      billed_at = v_now,
+      updated_at = v_now,
       billed_minutes = v_minutes,
       teardown_reason = left(coalesce(p_reason, 'normal'), 120)
   WHERE session_key = p_session_key;
@@ -514,20 +561,35 @@ AS $$
 -- or NULL when the token is wrong, expired or the session is not live. The upgrade uses
 -- this write result instead of a separate (cacheable) status read.
 DECLARE
-  v_started_at_ms bigint;
+  v_row public.terminal_sessions%ROWTYPE;
+  v_now timestamptz;
 BEGIN
+  SELECT *
+  INTO v_row
+  FROM public.terminal_sessions
+  WHERE session_key = p_session_key
+  FOR UPDATE;
+
+  -- Read the clock after the row lock: now() is the transaction start and can be
+  -- before a token or session expiry that happened while this call waited.
+  v_now := clock_timestamp();
+  IF NOT FOUND
+    OR v_row.status <> 'active'
+    OR v_row.ws_connect_token_hash IS DISTINCT FROM p_token_hash
+    OR v_row.ws_connect_token_expires_at IS NULL
+    OR v_row.ws_connect_token_expires_at <= v_now
+    OR v_row.started_at + make_interval(mins => v_row.max_duration_minutes) <= v_now
+  THEN
+    RETURN NULL;
+  END IF;
+
+  -- Under the row lock: a valid token is consumed exactly once.
   UPDATE public.terminal_sessions
   SET ws_connect_token_hash = NULL,
       ws_connect_token_expires_at = NULL,
-      updated_at = now()
-  WHERE session_key = p_session_key
-    AND status = 'active'
-    AND ws_connect_token_hash = p_token_hash
-    AND ws_connect_token_expires_at IS NOT NULL
-    AND ws_connect_token_expires_at > now()
-    AND started_at + make_interval(mins => max_duration_minutes) > now()
-  RETURNING floor(extract(epoch FROM started_at) * 1000)::bigint INTO v_started_at_ms;
-  RETURN v_started_at_ms;
+      updated_at = v_now
+  WHERE session_key = p_session_key;
+  RETURN floor(extract(epoch FROM v_row.started_at) * 1000)::bigint;
 END;
 $$;
 
@@ -554,6 +616,7 @@ DECLARE
   v_queue_app_ids character varying[];
   v_queue_org_ids uuid[];
   v_slot record;
+  v_terminal_org record;
 BEGIN
   WITH active_apps AS (
     SELECT DISTINCT av.app_id
@@ -590,10 +653,15 @@ BEGIN
 
     -- Cloud terminal minutes are billable usage: an app used only through the
     -- terminal must still refresh its org's plan status and terminal overage.
+    -- Only while the app still belongs to the org the minutes are billed to;
+    -- otherwise the org is refreshed directly below.
     SELECT DISTINCT ts.app_id
     FROM public.terminal_sessions ts
+    INNER JOIN public.apps terminal_app
+      ON terminal_app.app_id = ts.app_id
+      AND terminal_app.owner_org = ts.owner_org
     WHERE ts.status = 'ended'
-      AND ts.ended_at >= pg_catalog.now() - INTERVAL '30 days'
+      AND ts.billed_at >= pg_catalog.now() - INTERVAL '30 days'
 
     UNION
 
@@ -658,6 +726,27 @@ BEGIN
   INTO v_app_ids, v_org_ids
   FROM active_apps
   INNER JOIN public.apps a ON a.app_id = active_apps.app_id;
+
+  -- Terminal minutes of an app that was deleted or moved to another org stay billed to the
+  -- session's org (terminal_sessions.owner_org), which the app jobs above no longer reach:
+  -- refresh that org's plan status and terminal overage with an org job.
+  FOR v_terminal_org IN
+    SELECT DISTINCT ts.owner_org, o.customer_id
+    FROM public.terminal_sessions ts
+    INNER JOIN public.orgs o ON o.id = ts.owner_org
+    LEFT JOIN public.org_stats_refresh_state org_state ON org_state.org_id = ts.owner_org
+    WHERE ts.status = 'ended'
+      AND ts.billed_at >= pg_catalog.now() - INTERVAL '30 days'
+      AND NOT EXISTS (
+        SELECT 1 FROM public.apps a
+        WHERE a.app_id = ts.app_id
+          AND a.owner_org = ts.owner_org
+      )
+      AND (org_state.stats_updated_at IS NULL OR org_state.stats_updated_at < v_now_utc - v_refresh_ttl)
+      AND (org_state.stats_refresh_requested_at IS NULL OR org_state.stats_refresh_requested_at < v_now_utc - v_refresh_ttl)
+  LOOP
+    PERFORM public.queue_cron_stat_org_for_org(v_terminal_org.owner_org, v_terminal_org.customer_id);
+  END LOOP;
 
   IF v_app_ids IS NULL THEN
     RETURN;

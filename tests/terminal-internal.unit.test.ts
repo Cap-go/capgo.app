@@ -20,7 +20,7 @@ vi.mock('@cloudflare/sandbox', () => ({ Files: class {} }))
 vi.mock('../cloudflare_workers/terminal/terminal_session.ts', () => ({ TerminalSession: class {} }))
 vi.mock('../cloudflare_workers/terminal/lib/apikey.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../cloudflare_workers/terminal/lib/apikey.ts')>()
-  return { ...actual, reserveTerminalSession: mocks.reserve, activeTerminalSessionStartedAtMs: mocks.startedAt, validateApiKeyForApp: mocks.validateKey, setTerminalWsToken: mocks.setWsToken, finishTerminalSession: mocks.finish }
+  return { ...actual, reserveTerminalSession: mocks.reserve, activeTerminalSession: mocks.startedAt, validateApiKeyForApp: mocks.validateKey, setTerminalWsToken: mocks.setWsToken, finishTerminalSession: mocks.finish }
 })
 vi.mock('../cloudflare_workers/terminal/lib/agent_routing.ts', () => ({ getAgentByName: mocks.getAgentByName }))
 vi.mock('../cloudflare_workers/terminal/lib/mcp_serve.ts', async (importOriginal) => {
@@ -81,11 +81,11 @@ describe('TerminalInternal', () => {
     expect(gone.status).toBe(410)
     expect(mocks.getAgentByName).not.toHaveBeenCalled()
 
-    mocks.startedAt.mockResolvedValueOnce(1_000)
+    mocks.startedAt.mockResolvedValueOnce({ startedAtMs: 1_000, maxDurationMinutes: 30 })
     mocks.agentFetch.mockResolvedValueOnce(Response.json({ exitCode: 0, stdout: 'ok', truncated: false }))
     const ran = await call('/internal/tool', { org_id: ORG, app_id: 'a', session_id: SESSION, tool: 'run_command', arguments: { command: 'ls' } })
     expect(await ran.json()).toEqual({ exitCode: 0, stdout: 'ok', truncated: false })
-    expect(mocks.getAgentByName.mock.calls[0]?.[2]).toEqual({ props: { sessionKey: `${ORG}:a:${SESSION}`, orgId: ORG, appId: 'a', startedAtMs: 1_000 } })
+    expect(mocks.getAgentByName.mock.calls[0]?.[2]).toEqual({ props: { sessionKey: `${ORG}:a:${SESSION}`, orgId: ORG, appId: 'a', startedAtMs: 1_000, maxDurationMinutes: 30 } })
     const forwarded = mocks.agentFetch.mock.calls[0]?.[0] as Request
     expect(new URL(forwarded.url).pathname).toBe('/terminal/tool')
     expect(await forwarded.json()).toEqual({ tool: 'run_command', arguments: { command: 'ls' } })
@@ -248,6 +248,61 @@ describe('terminal tool calls', () => {
   })
 })
 
+describe('public end route', () => {
+  const end = async () => {
+    const { default: worker } = await import('../cloudflare_workers/terminal/index.ts')
+    return worker.fetch(
+      new Request('https://terminal.capgo.app/terminal/sessions/end', {
+        method: 'POST',
+        headers: { 'capgkey': 'k', 'content-type': 'application/json' },
+        body: JSON.stringify({ session_key: `${ORG}:com.example.app:${SESSION}` }),
+      }),
+      env as never,
+      { waitUntil: () => {}, passThroughOnException: () => {} } as never,
+    )
+  }
+
+  beforeEach(() => {
+    mocks.validateKey.mockResolvedValue({ apikeyId: 7, userId: 'u', rbacId: 'r' })
+  })
+
+  it('answers a repeated stop of an evicted ended session like a warm one', async () => {
+    mocks.getAgentByName.mockRejectedValueOnce(new Error('session_ended'))
+    const response = await end()
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ status: 'ok' })
+  })
+
+  it('keeps other startup failures as errors', async () => {
+    mocks.getAgentByName.mockRejectedValueOnce(new Error('do unavailable'))
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const response = await end()
+    expect(response.status).toBe(500)
+    log.mockRestore()
+  })
+})
+
+describe('session key spelling', () => {
+  it('builds the session key from the lowercase org UUID on start', async () => {
+    mocks.validateKey.mockResolvedValue({ apikeyId: 7, userId: 'u', rbacId: 'r' })
+    mocks.reserve.mockResolvedValue({ ok: true, created: false, reused: true, startedAtMs: 1_000 })
+    mocks.setWsToken.mockResolvedValueOnce(true)
+    const { default: worker } = await import('../cloudflare_workers/terminal/index.ts')
+    const response = await worker.fetch(
+      new Request('https://terminal.capgo.app/terminal/sessions', {
+        method: 'POST',
+        headers: { 'capgkey': 'k', 'content-type': 'application/json' },
+        body: JSON.stringify({ org_id: ORG.toUpperCase(), app_id: 'com.example.app', session_id: 's1' }),
+      }),
+      env as never,
+      { waitUntil: () => {}, passThroughOnException: () => {} } as never,
+    )
+    expect(response.status).toBe(200)
+    expect(mocks.validateKey.mock.calls[0]?.[2]).toBe(ORG)
+    expect(mocks.reserve.mock.calls[0]?.[1]).toMatchObject({ sessionKey: `${ORG}:com.example.app:s1`, orgId: ORG })
+  })
+})
+
 describe('standalone MCP route methods', () => {
   const mcpUrl = `https://terminal.capgo.app/terminal/mcp?session_key=${encodeURIComponent(`${ORG}:com.example.app:${SESSION}`)}`
   const mcpFetch = async (method: string) => {
@@ -311,12 +366,13 @@ describe('standalone MCP route methods', () => {
 
   it('routes a non-initialize POST for a live session without reserving', async () => {
     mocks.validateKey.mockResolvedValue({ apikeyId: 7 })
-    mocks.startedAt.mockResolvedValue(9_000)
+    mocks.startedAt.mockResolvedValue({ startedAtMs: 9_000, maxDurationMinutes: 30 })
     mocks.mcpActive.mockResolvedValueOnce(new Response('ok', { status: 200 }))
     const response = await mcpRequest('POST', JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }))
     expect(response.status).toBe(200)
     expect(mocks.reserve).not.toHaveBeenCalled()
-    expect(mocks.mcpActive.mock.calls[0]?.[2]).toMatchObject({ startedAtMs: 9_000 })
+    // The reserved length goes with the start time, in case this request wakes the object first.
+    expect(mocks.mcpActive.mock.calls[0]?.[2]).toMatchObject({ startedAtMs: 9_000, maxDurationMinutes: 30 })
   })
 
   it('releases a session this request created when the MCP layer refuses the request', async () => {

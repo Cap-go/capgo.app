@@ -69,7 +69,7 @@ describe('terminal teardown finish retry', () => {
     for (const attempt of [1, 2]) {
       now = teardownAt + attempt * PENDING_FINISH_RETRY_MS
       const pending = await readPendingFinish(storage)
-      expect(pending).toEqual({ reason: 'client_end', endedAtMs: teardownAt })
+      expect(pending).toEqual({ reason: 'client_end', endedAtMs: teardownAt, nextAttemptAtMs: now })
       await finalizeOrScheduleRetry({ storage, sessionKey: 'k', reason: pending!.reason, endedAtMs: pending!.endedAtMs, finalize, nowMs: () => now })
     }
 
@@ -248,24 +248,24 @@ describe('terminal session clock seeded from the DB reservation', () => {
     expect(reserved.startedAtMs).toBe(1_800_000_000_000)
   })
 
-  it('activeTerminalSessionStartedAtMs returns started_at for the WebSocket path, null when inactive', async () => {
-    const { activeTerminalSessionStartedAtMs } = await import('../cloudflare_workers/terminal/lib/apikey.ts')
+  it('activeTerminalSession returns started_at and the reserved length, null when inactive', async () => {
+    const { activeTerminalSession } = await import('../cloudflare_workers/terminal/lib/apikey.ts')
     const startedAt = Date.now() - 5 * 60_000
-    pgQueries.rows = [{ status: 'active', started_at_ms: String(startedAt), max_duration_minutes: 60 }]
-    expect(await activeTerminalSessionStartedAtMs({ connectionString: 'postgres://unused' }, 'k')).toBe(startedAt)
+    pgQueries.rows = [{ status: 'active', started_at_ms: String(startedAt), max_duration_minutes: 30 }]
+    expect(await activeTerminalSession({ connectionString: 'postgres://unused' }, 'k')).toEqual({ startedAtMs: startedAt, maxDurationMinutes: 30 })
     // Past its max duration, ended, or missing: not active.
     pgQueries.rows = [{ status: 'active', started_at_ms: String(Date.now() - 61 * 60_000), max_duration_minutes: 60 }]
-    expect(await activeTerminalSessionStartedAtMs({ connectionString: 'postgres://unused' }, 'k')).toBeNull()
+    expect(await activeTerminalSession({ connectionString: 'postgres://unused' }, 'k')).toBeNull()
     pgQueries.rows = [{ status: 'ended', started_at_ms: String(startedAt), max_duration_minutes: 60 }]
-    expect(await activeTerminalSessionStartedAtMs({ connectionString: 'postgres://unused' }, 'k')).toBeNull()
+    expect(await activeTerminalSession({ connectionString: 'postgres://unused' }, 'k')).toBeNull()
     pgQueries.rows = []
-    expect(await activeTerminalSessionStartedAtMs({ connectionString: 'postgres://unused' }, 'k')).toBeNull()
+    expect(await activeTerminalSession({ connectionString: 'postgres://unused' }, 'k')).toBeNull()
   })
 
   it('session and key-binding reads carry no volatile function, so Hyperdrive can cache them', async () => {
     const apikey = await import('../cloudflare_workers/terminal/lib/apikey.ts')
     pgQueries.rows = []
-    await apikey.activeTerminalSessionStartedAtMs({ connectionString: 'postgres://unused' }, 'k')
+    await apikey.activeTerminalSession({ connectionString: 'postgres://unused' }, 'k')
     expect(pgQueries.calls).toHaveLength(1)
     for (const call of pgQueries.calls)
       expect(call.sql).not.toMatch(/now\(|clock_timestamp|current_timestamp/i)

@@ -55,6 +55,16 @@ describe('validateApiKeyForApp', () => {
     await expect(validateApiKeyForApp(hyperdrive, 'key', ORG, 'com.example.app')).rejects.toThrow('apikey_missing_build_permission')
   })
 
+  it('accepts an uppercase spelling of the org UUID and checks it in lowercase', async () => {
+    const { validateApiKeyForApp } = await import('../cloudflare_workers/terminal/lib/apikey.ts')
+    await expect(validateApiKeyForApp(hyperdrive, 'key', ORG.toUpperCase(), 'com.example.app')).resolves.toEqual({ apikeyId: 7, userId: USER, rbacId: RBAC })
+    const check = db.queries.find(query => query.sql.includes('rbac_check_permission_direct'))
+    expect(check?.params).toEqual([USER, ORG, 'com.example.app', 'key'])
+    const scope = db.queries.find(query => query.sql.includes('app_forever'))
+    expect(scope?.sql).toContain('rb.org_id = $3::uuid')
+    expect(scope?.params).toEqual([RBAC, 'com.example.app', ORG])
+  })
+
   it('refuses an org id that is not a UUID before the permission query', async () => {
     const { validateApiKeyForApp } = await import('../cloudflare_workers/terminal/lib/apikey.ts')
     await expect(validateApiKeyForApp(hyperdrive, 'key', 'not-a-uuid', 'com.example.app')).rejects.toThrow('app_org_mismatch')

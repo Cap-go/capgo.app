@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(45);
+SELECT plan(51);
 
 INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
 VALUES (
@@ -466,10 +466,11 @@ SELECT is(
 
 -- The quota is evaluated at the time passed in (sampled once after the org lock):
 -- a session 1 second before its max duration counts, one at its max duration does not.
+-- In an org with no other session, so only this row can count at the sampled times.
 INSERT INTO public.terminal_sessions (session_key, owner_org, app_id, status, started_at, max_duration_minutes)
 VALUES (
-  '046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:boundary',
-  '046a36ac-e03c-4590-9257-bd6c9dba9ee8',
+  '34a8c55d-2d0f-4652-a43f-684c7a9403ac:com.test.terminal.session:boundary',
+  '34a8c55d-2d0f-4652-a43f-684c7a9403ac',
   'com.test.terminal.session',
   'active',
   '2030-01-01 00:00:00+00',
@@ -477,13 +478,13 @@ VALUES (
 );
 
 SELECT is(
-  public.terminal_count_active_sessions('046a36ac-e03c-4590-9257-bd6c9dba9ee8', '2030-01-01 00:59:59+00'),
+  public.terminal_count_active_sessions('34a8c55d-2d0f-4652-a43f-684c7a9403ac', '2030-01-01 00:59:59+00'),
   1,
   'count includes a session 1 second before its max duration at the sampled time'
 );
 
 SELECT is(
-  public.terminal_count_active_sessions('046a36ac-e03c-4590-9257-bd6c9dba9ee8', '2030-01-01 01:00:00+00'),
+  public.terminal_count_active_sessions('34a8c55d-2d0f-4652-a43f-684c7a9403ac', '2030-01-01 01:00:00+00'),
   0,
   'count excludes a session at its max duration at the sampled time'
 );
@@ -503,7 +504,15 @@ FROM generate_series(1, 5000) AS g;
 ANALYZE public.terminal_sessions;
 
 -- The function is SECURITY DEFINER (never inlined), so check the plan of its query
--- with a fixed time, as the function receives it.
+-- with a fixed time, as the function receives it. The copy must stay the function's
+-- query: this fails if the function loses the started_at lower bound.
+SELECT ok(
+  (SELECT pg_catalog.strpos(p.prosrc, 'AND started_at > p_now - interval ''120 minutes''') > 0
+   FROM pg_catalog.pg_proc p
+   WHERE p.oid = 'public.terminal_count_active_sessions(uuid, timestamptz)'::regprocedure),
+  'terminal_count_active_sessions still bounds started_at like the EXPLAIN copy below'
+);
+
 CREATE TEMP TABLE terminal_count_plan (line text);
 DO $$
 DECLARE
@@ -537,6 +546,76 @@ SELECT throws_ok(
   '42501',
   NULL,
   'authenticated cannot read terminal_sessions'
+);
+
+SELECT tests.authenticate_as_service_role();
+
+-- A finish retried after a cycle rollover bills to the teardown time but counts in the
+-- cycle where it was recorded (billed_at), whose overage is still applied.
+SELECT ok(
+  (SELECT billed_at > ended_at FROM public.terminal_sessions
+   WHERE session_key = '046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s5'),
+  'a finish with an earlier p_ended_at records billed_at at the finish, after ended_at'
+);
+
+-- An expired connect token is refused and stays unconsumed.
+INSERT INTO public.terminal_sessions (session_key, owner_org, app_id, status, started_at, ws_connect_token_hash, ws_connect_token_expires_at)
+VALUES (
+  '34a8c55d-2d0f-4652-a43f-684c7a9403ac:com.test.terminal.session:token',
+  '34a8c55d-2d0f-4652-a43f-684c7a9403ac',
+  'com.test.terminal.session',
+  'active',
+  now(),
+  'hash-expired',
+  clock_timestamp() - interval '1 second'
+);
+
+SELECT is(
+  public.terminal_session_consume_ws_token('34a8c55d-2d0f-4652-a43f-684c7a9403ac:com.test.terminal.session:token', 'hash-expired'),
+  NULL::bigint,
+  'consume_ws_token refuses a token past its expiry'
+);
+
+UPDATE public.terminal_sessions
+SET ws_connect_token_hash = 'hash-ok', ws_connect_token_expires_at = clock_timestamp() + interval '5 minutes'
+WHERE session_key = '34a8c55d-2d0f-4652-a43f-684c7a9403ac:com.test.terminal.session:token';
+
+SELECT ok(
+  public.terminal_session_consume_ws_token('34a8c55d-2d0f-4652-a43f-684c7a9403ac:com.test.terminal.session:token', 'hash-ok') IS NOT NULL,
+  'consume_ws_token accepts a live token once'
+);
+
+SELECT is(
+  public.terminal_session_consume_ws_token('34a8c55d-2d0f-4652-a43f-684c7a9403ac:com.test.terminal.session:token', 'hash-ok'),
+  NULL::bigint,
+  'consume_ws_token refuses the same token a second time'
+);
+
+-- Minutes of an app that no longer exists stay billed to the session's org: the stats
+-- cron refreshes that org directly.
+INSERT INTO public.terminal_sessions (session_key, owner_org, app_id, status, started_at, ended_at, billed_at, billed_minutes)
+VALUES (
+  '34a8c55d-2d0f-4652-a43f-684c7a9403ac:com.test.terminal.deleted:gone',
+  '34a8c55d-2d0f-4652-a43f-684c7a9403ac',
+  'com.test.terminal.deleted',
+  'ended',
+  now() - interval '10 minutes',
+  now() - interval '5 minutes',
+  now() - interval '5 minutes',
+  5
+);
+-- The cron and its queue run as postgres.
+RESET ROLE;
+DELETE FROM pgmq.q_cron_stat_org WHERE message->'payload'->>'orgId' = '34a8c55d-2d0f-4652-a43f-684c7a9403ac';
+DELETE FROM public.org_stats_refresh_state WHERE org_id = '34a8c55d-2d0f-4652-a43f-684c7a9403ac';
+SELECT public.process_cron_stats_jobs();
+
+SELECT ok(
+  EXISTS (
+    SELECT 1 FROM pgmq.q_cron_stat_org
+    WHERE message->'payload'->>'orgId' = '34a8c55d-2d0f-4652-a43f-684c7a9403ac'
+  ),
+  'stats cron queues an org job for terminal minutes of an app that no longer exists'
 );
 
 SELECT * FROM finish();
