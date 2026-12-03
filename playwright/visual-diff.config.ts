@@ -1210,6 +1210,11 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
     auth: true,
     prepare: async (page) => {
       await prepareOrganizationCredits(page)
+      // The per-metric prices live in the collapsed "credit pricing" details block.
+      const pricing = page.locator('#credit-pricing')
+      await pricing.waitFor({ state: 'visible' })
+      if (!(await pricing.evaluate(element => (element as HTMLDetailsElement).open)))
+        await pricing.locator('summary').click()
       await scrollToFirstText(page, ['Cloud terminal (minutes)', 'Build time (minutes)'])
     },
   },
