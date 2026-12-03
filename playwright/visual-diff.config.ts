@@ -1559,6 +1559,16 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
     },
   },
   {
+    slug: 'org-webhook-create-form',
+    path: '/settings/organization/webhooks',
+    auth: true,
+    prepare: async (page) => {
+      await dismissRemindMeLater(page)
+      await page.getByRole('button', { name: 'Add webhook' }).first().click()
+      await page.locator('dialog[open]').first().waitFor({ state: 'visible', timeout: 30_000 })
+    },
+  },
+  {
     // The delete organization dialog names its destructive action.
     slug: 'org-delete-dialog',
     path: '/settings/organization',
