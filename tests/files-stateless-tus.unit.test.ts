@@ -725,6 +725,141 @@ describe('UploadHandler DO storage and R2 cleanup optimizations', () => {
     expect(headAfterPatch.headers.get('Upload-Length')).toBe(String(newBytes.byteLength))
     expect(headAfterPatch.headers.get('X-Capgo-Manifest-Size-Receipt')).toBeTruthy()
   })
+
+  it('ignores older partial DO upload state on HEAD and rejects mismatched-session nonzero PATCHes', async () => {
+    const { AttachmentUploadHandler } = await import('../supabase/functions/_backend/files/uploadHandler.ts')
+    const { TUS_VERSION } = await import('../supabase/functions/_backend/files/util.ts')
+    const bucket = createFakeBucket()
+    const storageMap = new Map<string, any>()
+    const state = {
+      id: { toString: () => 'do-stale-partial' },
+      storage: {
+        get: vi.fn(async (key: string) => storageMap.get(key)),
+        put: vi.fn(async (key: string, value: any) => { storageMap.set(key, value) }),
+        delete: vi.fn(async (key: string) => { storageMap.delete(key) }),
+        deleteAll: vi.fn(async () => { storageMap.clear() }),
+        getAlarm: vi.fn(async () => null),
+        setAlarm: vi.fn(async () => {}),
+        deleteAlarm: vi.fn(async () => {}),
+      },
+    }
+    const doEnv = {
+      ENV_NAME: 'capgo_files-prod',
+      ATTACHMENT_BUCKET: bucket,
+      MANIFEST_SIZE_RECEIPT_SECRET: RECEIPT_SECRET,
+    }
+    const handler = new AttachmentUploadHandler(state as any, doEnv as any)
+    doFetchMock.mockImplementation((req: Request) => handler.fetch(req))
+
+    // Seed an older, partially uploaded DO session at ZIP_PATH (offset 4 of 10).
+    await handler.fetch(new Request('http://localhost/files/upload/attachments', {
+      method: 'POST',
+      headers: {
+        'Tus-Resumable': TUS_VERSION,
+        'Upload-Length': '10',
+        'Upload-Metadata': encodeUploadMetadata(ZIP_PATH, 'application/zip'),
+      },
+    }))
+    const oldPartial = await handler.fetch(new Request(`http://localhost/files/upload/attachments/${ZIP_PATH}`, {
+      method: 'PATCH',
+      headers: {
+        'Tus-Resumable': TUS_VERSION,
+        'Content-Type': 'application/offset+octet-stream',
+        'Upload-Offset': '0',
+      },
+      body: new Uint8Array([1, 2, 3, 4]),
+    }))
+    expect(oldPartial.status).toBe(204)
+
+    // Start a NEW stateless upload for the same ZIP_PATH.
+    const app = await createFilesApp()
+    const env = buildEnv(bucket)
+    const createRes = await app.fetch(new Request('https://files.capgo.app/files/upload/attachments', {
+      method: 'POST',
+      headers: {
+        'Authorization': 'legacy-api-key',
+        'Tus-Resumable': TUS_VERSION,
+        'Upload-Length': '12',
+        'Upload-Metadata': encodeUploadMetadata(ZIP_PATH, 'application/zip'),
+      },
+    }), env, { waitUntil: () => {} } as any)
+    expect(createRes.status).toBe(201)
+    const location = createRes.headers.get('Location')!
+
+    // HEAD with the new stateless token must NOT return the older DO session's offset 4.
+    const headRes = await app.fetch(new Request(location, {
+      method: 'HEAD',
+      headers: {
+        'Authorization': 'legacy-api-key',
+        'Tus-Resumable': TUS_VERSION,
+      },
+    }), env, { waitUntil: () => {} } as any)
+    expect(headRes.status).toBe(200)
+    expect(headRes.headers.get('Upload-Offset')).toBe('0')
+    expect(headRes.headers.get('Upload-Length')).toBe('12')
+
+    // A nonzero PATCH carrying the new session token must be rejected rather than splicing onto the older DO prefix.
+    const splicedPatch = await app.fetch(new Request(location, {
+      method: 'PATCH',
+      headers: {
+        'Authorization': 'legacy-api-key',
+        'Tus-Resumable': TUS_VERSION,
+        'Content-Type': 'application/offset+octet-stream',
+        'Upload-Offset': '4',
+      },
+      body: new Uint8Array([5, 6, 7, 8, 9, 10, 11, 12]),
+    }), env, { waitUntil: () => {} } as any)
+    expect(splicedPatch.status).toBe(404)
+  })
+
+  it('HEAD acknowledges completion for deduplicated legacy unencrypted delta uploads without retransmitting', async () => {
+    const { TUS_VERSION } = await import('../supabase/functions/_backend/files/util.ts')
+    const bucket = createFakeBucket()
+    const payload = new TextEncoder().encode('identical-dedup-content')
+    bucket.stored.set(DELTA_PATH, { bytes: payload, obj: makeR2Object(DELTA_PATH, payload) })
+    const env = buildEnv(bucket)
+    const app = await createFilesApp()
+
+    const createRes = await app.fetch(new Request('https://files.capgo.app/files/upload/attachments', {
+      method: 'POST',
+      headers: {
+        'Authorization': 'legacy-api-key',
+        'Tus-Resumable': TUS_VERSION,
+        'Upload-Length': String(payload.byteLength),
+        'Upload-Metadata': encodeUploadMetadata(DELTA_PATH, 'application/javascript'),
+      },
+    }), env, { waitUntil: () => {} } as any)
+    expect(createRes.status).toBe(201)
+    const location = createRes.headers.get('Location')!
+
+    const patchRes = await app.fetch(new Request(location, {
+      method: 'PATCH',
+      headers: {
+        'Authorization': 'legacy-api-key',
+        'Tus-Resumable': TUS_VERSION,
+        'Content-Type': 'application/offset+octet-stream',
+        'Content-Length': String(payload.byteLength),
+        'Upload-Offset': '0',
+      },
+      body: payload,
+    }), env, { waitUntil: () => {} } as any)
+    expect(patchRes.status).toBe(204)
+    expect(bucket.put).not.toHaveBeenCalled()
+
+    // Retry HEAD after lost 204 must acknowledge completion with offset + receipt and zero DO calls.
+    const headRes = await app.fetch(new Request(location, {
+      method: 'HEAD',
+      headers: {
+        'Authorization': 'legacy-api-key',
+        'Tus-Resumable': TUS_VERSION,
+      },
+    }), env, { waitUntil: () => {} } as any)
+    expect(headRes.status).toBe(200)
+    expect(headRes.headers.get('Upload-Offset')).toBe(String(payload.byteLength))
+    expect(headRes.headers.get('Upload-Length')).toBe(String(payload.byteLength))
+    expect(headRes.headers.get('X-Capgo-Manifest-Size-Receipt')).toBeTruthy()
+    expect(doFetchMock).not.toHaveBeenCalled()
+  })
 })
 
 describe('files_edge_cache snippet miss avoids duplicate caches.default entries', () => {

@@ -470,6 +470,11 @@ export class UploadHandler extends DurableObject {
     let object: R2Object | null = null
     let readStartedAt = Date.now()
     const requestedSessionId = c.req.header(STATELESS_TUS_SESSION_HEADER)?.trim() || undefined
+    if (offset != null && requestedSessionId != null && info?.tusSessionId !== requestedSessionId) {
+      cloudlog({ requestId: c.get('requestId'), message: 'in DO files head active upload belongs to another session', r2Key })
+      offset = undefined
+      info = undefined
+    }
     if (offset == null) {
       const headResponse = await this.retryBucket.head(r2Key)
       object = headResponse
@@ -548,6 +553,11 @@ export class UploadHandler extends DurableObject {
 
     if (uploadInfo == null) {
       throw new UnrecoverableError('existing upload should have had uploadInfo', r2Key)
+    }
+    const requestedSessionId = c.req.header(STATELESS_TUS_SESSION_HEADER)?.trim() || undefined
+    if (requestedSessionId != null && uploadInfo.tusSessionId !== requestedSessionId) {
+      cloudlog({ requestId: c.get('requestId'), message: 'in DO files patch upload session mismatch', r2Key })
+      return c.text('Not Found', 404)
     }
     if (isUploadKeyMismatch(uploadInfo, r2Key)) {
       cloudlog({ requestId: c.get('requestId'), message: 'in DO files patch upload key mismatch', r2Key })

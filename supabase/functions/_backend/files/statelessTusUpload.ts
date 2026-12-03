@@ -31,6 +31,7 @@ const STATELESS_TUS_HMAC_DOMAIN = 'capgo-tus-stateless-v1:'
 const UNENCRYPTED_DELTA_SUFFIX_RE = /^[0-9a-f]{64}_.+$/
 export const STATELESS_TUS_SESSION_HEADER = 'X-Capgo-Tus-Session-Id'
 export const STATELESS_TUS_SESSION_METADATA_KEY = 'capgo-tus-sid'
+const STATELESS_TUS_COMPLETED_CACHE_PREFIX = 'https://stateless-tus-completed.internal/v1/'
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -686,6 +687,8 @@ export async function tryStatelessTusPatch(
     tusSessionId: payload.sid,
   })
   const receipt = await mintCompletedReceipt(c, retryBucket, config.receiptSecret, config.receiptBucket, r2Key, payload.l, putResult)
+  if (putResult.deduplicated)
+    await recordStatelessSessionCompleted(payload.sid, payload.exp)
 
   return new Response(null, {
     status: 204,
@@ -697,9 +700,102 @@ export async function tryStatelessTusPatch(
   })
 }
 
+const STATELESS_TUS_COMPLETED_CACHE_PREFIX = 'https://stateless-tus-completed.internal/v1/'
+const STATELESS_TUS_COMPLETED_MEMORY_MAX = 2048
+const completedStatelessSessions = new Map<string, number>()
+
+async function recordStatelessSessionCompleted(sid: string, expMs: number): Promise<void> {
+  if (completedStatelessSessions.size >= STATELESS_TUS_COMPLETED_MEMORY_MAX) {
+    const oldestKey = completedStatelessSessions.keys().next().value
+    if (oldestKey !== undefined)
+      completedStatelessSessions.delete(oldestKey)
+  }
+  completedStatelessSessions.set(sid, expMs)
+  const defaultCache = (globalThis as { caches?: { default?: Cache } }).caches?.default
+  if (!defaultCache)
+    return
+  const ttlSeconds = Math.max(60, Math.min(3600, Math.ceil((expMs - Date.now()) / 1000)))
+  try {
+    await defaultCache.put(
+      new Request(`${STATELESS_TUS_COMPLETED_CACHE_PREFIX}${encodeURIComponent(sid)}`),
+      new Response('1', { headers: { 'Cache-Control': `public, max-age=${ttlSeconds}` } }),
+    )
+  }
+  catch {
+    // Best-effort cache marker; fallback re-verifies via dedup HEAD on retry.
+  }
+}
+
+async function hasStatelessSessionCompleted(sid: string): Promise<boolean> {
+  const memExp = completedStatelessSessions.get(sid)
+  if (memExp !== undefined) {
+    if (memExp > Date.now())
+      return true
+    completedStatelessSessions.delete(sid)
+  }
+  const defaultCache = (globalThis as { caches?: { default?: Cache } }).caches?.default
+  if (!defaultCache)
+    return false
+  try {
+    const match = await defaultCache.match(new Request(`${STATELESS_TUS_COMPLETED_CACHE_PREFIX}${encodeURIComponent(sid)}`))
+    return match != null
+  }
+  catch {
+    return false
+  }
+}
+
 /**
- * Verifies the stateless TUS token on a request URL for `r2Key`, returning its signed session payload.
+ * Checks whether a stateless upload session completed via R2 deduplication (skipping `R2.put()`
+ * so the existing R2 object does not carry this session's `capgo-tus-sid` metadata) or via a
+ * declared SHA-256 checksum matching the existing R2 object.
  */
+export async function tryStatelessTusCompletedHead(
+  c: Context,
+  r2Key: string,
+  payload: StatelessTusTokenPayload,
+): Promise<Response | null> {
+  const config = getStatelessConfig(c)
+  if (!config)
+    return null
+
+  const completedInCache = await hasStatelessSessionCompleted(payload.sid)
+  const declaredChecksum = payload.cs ? fromBase64(payload.cs) : undefined
+  if (!completedInCache && !declaredChecksum)
+    return null
+
+  const retryBucket = new RetryBucket(config.bucket, DEFAULT_RETRY_PARAMS)
+  const readStartedAt = Date.now()
+  const existing = await retryBucket.head(r2Key)
+  if (!existing || existing.key !== r2Key || existing.size !== payload.l)
+    return null
+
+  const matchesDeclaredChecksum = declaredChecksum != null
+    && existing.checksums?.sha256 != null
+    && bytesEqual(declaredChecksum, toUint8Array(existing.checksums.sha256))
+  if (!completedInCache && !matchesDeclaredChecksum)
+    return null
+
+  const receipt = await mintCompletedReceipt(
+    c,
+    retryBucket,
+    config.receiptSecret,
+    config.receiptBucket,
+    r2Key,
+    payload.l,
+    { object: existing, evidenceSource: 'r2_read', readStartedAt, deduplicated: true },
+  )
+  return new Response(null, {
+    status: 200,
+    headers: buildTusHeaders({
+      'Upload-Offset': payload.l.toString(),
+      'Upload-Length': payload.l.toString(),
+      'Upload-Expires': new Date(payload.exp).toString(),
+      'Cache-Control': 'no-store',
+      [MANIFEST_SIZE_RECEIPT_HEADER]: receipt ?? undefined,
+    }),
+  })
+}
 export async function resolveStatelessTusSession(c: Context, r2Key: string): Promise<StatelessTusTokenPayload | null> {
   const tokenParam = getStatelessTusTokenFromUrl(c.req.url)
   if (!tokenParam)
