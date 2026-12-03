@@ -858,9 +858,15 @@ describe('userAbovePlan overage billing cycle', () => {
   it('does not debit terminal usage inside the included allowance', async () => {
     const orgId = 'org-terminal-included'
     terminalSecondsMock.mockImplementation(id => id === orgId ? 3599 : 0)
+    rpcMock.mockImplementation((name: string) => ({
+      single: vi.fn(async () => ({ data: name === 'get_cycle_info_org'
+        ? { subscription_anchor_start: '2026-10-01T00:00:00Z', subscription_anchor_end: '2026-11-01T00:00:00Z' }
+        : null, error: null })),
+    }))
     try {
       const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
       await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, true, ZERO_USAGE, replayDrizzle as any)
+      expect(terminalSecondsMock).toHaveBeenCalledWith(orgId)
       expect(rpcMock).not.toHaveBeenCalledWith('apply_usage_overage', expect.objectContaining({ p_metric: 'terminal_time' }))
     }
     finally {
