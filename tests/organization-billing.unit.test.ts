@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isCreditsOnlyOrg, resolveOrgBillingStatus } from '~/utils/organizationBilling'
+import { findPlanLimitUsage, isCreditsOnlyOrg, orgBillingStatusLabelKey, resolveOrgBillingStatus } from '~/utils/organizationBilling'
 
 const visibleOptions = {
   stripeEnabled: true,
@@ -85,9 +85,81 @@ describe('resolveOrgBillingStatus', () => {
 
   it.concurrent.each([
     ['one day of trial stays trial, not inactive', { paying: false, trial_left: 1, can_use_more: true }, 'trial'],
+    ['a trial over its plan without credits', { paying: false, trial_left: 5, can_use_more: false, credit_available: 0 }, 'limit_reached'],
     ['a paid org over quota without credits', { paying: true, trial_left: 0, can_use_more: false, credit_available: 0 }, 'limit_reached'],
     ['a paid org over quota with credits', { paying: true, trial_left: 0, can_use_more: false, credit_available: 40 }, 'limit_reached_credits'],
   ])('resolves %s', (_label, org, kind) => {
     expect(resolveOrgBillingStatus(org, visibleOptions).kind).toBe(kind)
+  })
+
+  it.concurrent('warns a trial near its plan limit, keeping the days left', () => {
+    expect(resolveOrgBillingStatus({ paying: false, trial_left: 6, can_use_more: true }, {
+      ...visibleOptions,
+      usage: { mau_percent: 12, storage_percent: 40, build_time_percent: 85.7 },
+    })).toMatchObject({
+      kind: 'near_limit',
+      inTrial: true,
+      trialDaysLeft: 6,
+      tone: 'warning',
+      cta: 'go_plans',
+      usageMetric: 'build_time',
+      usagePercent: 85,
+    })
+  })
+
+  it.concurrent('warns a paid org near its plan limit', () => {
+    expect(resolveOrgBillingStatus({ paying: true, trial_left: 0, can_use_more: true }, {
+      ...visibleOptions,
+      usage: { mau_percent: 92, storage_percent: 10, build_time_percent: 0 },
+    })).toMatchObject({
+      kind: 'near_limit',
+      inTrial: false,
+      cta: 'go_plans',
+      usageMetric: 'mau',
+      usagePercent: 92,
+    })
+  })
+
+  it.concurrent.each([
+    ['usage below the threshold', { paying: true, trial_left: 0, can_use_more: true }, { mau_percent: 79.9 }, 'plan_active'],
+    ['credits cover the overage', { paying: true, trial_left: 0, can_use_more: true, credit_available: 50 }, { mau_percent: 95 }, 'plan_active'],
+    ['a trial already over its plan', { paying: false, trial_left: 4, can_use_more: false }, { build_time_percent: 140 }, 'limit_reached'],
+    ['usage is unknown', { paying: false, trial_left: 4, can_use_more: true }, null, 'trial'],
+  ])('does not warn when %s', (_label, org, usage, kind) => {
+    expect(resolveOrgBillingStatus(org, { ...visibleOptions, usage }).kind).toBe(kind)
+  })
+
+  it.concurrent.each([
+    ['a trial', { paying: false, trial_left: 4, can_use_more: true }, 'trial'],
+    ['a paid org', { paying: true, trial_left: 0, can_use_more: true }, 'plan_active'],
+  ])('trusts can_use_more for %s over its plan: credits may already have paid the overage', (_label, org, kind) => {
+    expect(resolveOrgBillingStatus(org, { ...visibleOptions, usage: { mau_percent: 378, build_time_percent: 85 } }).kind).toBe(kind)
+  })
+})
+
+describe('findPlanLimitUsage', () => {
+  it.concurrent('picks the most used metric from the near-limit threshold', () => {
+    expect(findPlanLimitUsage({ storage_percent: 99.9, build_time_percent: 81 })).toEqual({ level: 'near', metric: 'storage', percent: 99 })
+    expect(findPlanLimitUsage({ mau_percent: 100 })).toEqual({ level: 'near', metric: 'mau', percent: 100 })
+    expect(findPlanLimitUsage({ mau_percent: 79.9 })).toBeNull()
+  })
+
+  it.concurrent('reports usage past the plan as over', () => {
+    expect(findPlanLimitUsage({ storage_percent: 130, build_time_percent: 85 })).toEqual({ level: 'over', metric: 'storage', percent: 130 })
+  })
+
+  it.concurrent('ignores missing and non-finite values', () => {
+    expect(findPlanLimitUsage({ mau_percent: Number.NaN, build_time_percent: null })).toBeNull()
+  })
+})
+
+describe('orgBillingStatusLabelKey', () => {
+  it.concurrent.each([
+    ['near_limit', true, 'trial-limit-almost-reached'],
+    ['near_limit', false, 'plan-limit-almost-reached'],
+    ['limit_reached', true, 'trial-limit-reached'],
+    ['limit_reached', false, 'plan-limit-reached'],
+  ] as const)('%s (trial: %s) uses %s', (kind, inTrial, key) => {
+    expect(orgBillingStatusLabelKey(kind, inTrial)).toBe(key)
   })
 })
