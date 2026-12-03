@@ -25,7 +25,7 @@
 --
 -- Cost: per inserted row, one private.settings lookup, one anchored regular
 -- expression and, for session uploads, one delta_sessions primary-key or
--- unique-index lookup. That replaces two later UPDATEs of the same row.
+-- unique-index lookup. That replaces two later updates of the same row.
 
 SET lock_timeout = '5s';
 

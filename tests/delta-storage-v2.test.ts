@@ -736,7 +736,7 @@ describe('delta storage v2 compacted rows', () => {
   it('stores new rows in the same compact form the cron catch-up produces', async () => {
     // One variant per path: entry keys are unique, and both stay hex.
     const shapes = (variant: 'cron' | 'insert') => {
-      const sha = (variant === 'cron' ? 'ab' : 'ba').repeat(32)
+      const sha = (variant === 'cron' ? 'ab' : 'cd').repeat(32)
       const session = variant === 'cron' ? '5476a39b3d' : '5476a39b3e'
       return [
         { file_name: 'assets/main_1.js', file_hash: 'cd'.repeat(128), s3_path: deltaPath(`${session}/${sha}_assets/main_1.js`) },
