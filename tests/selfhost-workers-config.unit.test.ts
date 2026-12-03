@@ -1,10 +1,15 @@
 import type { WorkersPlan } from '../selfhost/capgo-workers/render-config.ts'
 import type { WranglerConfig } from '../scripts/selfhost/workers-plan.ts'
-import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { withReadReplica } from '../cloudflare_workers/plugin/selfhost_env.ts'
 import { parseJsonc } from '../scripts/generate-plugin-route-hosts.ts'
 import { buildPlan, bundleModules, entryModule, WORKERS, workerPart } from '../scripts/selfhost/workers-plan.ts'
-import { defaultPluginRegionTargets, renderConfig, REQUIRED_ENV } from '../selfhost/capgo-workers/render-config.ts'
+import { defaultPluginRegionTargets, renderConfigTemplate, REQUIRED_ENV } from '../selfhost/capgo-workers/render-config.ts'
 import { pluginSkipsSupabaseStatsFallback } from '../supabase/functions/_backend/plugin_runtime/utils/supabase_write_guard.ts'
 
 const ENV = {
@@ -17,7 +22,7 @@ const ENV = {
   S3_ACCESS_KEY_ID: 'access',
   S3_SECRET_ACCESS_KEY: 'secret',
 }
-const PATHS = { planDir: '/app/workers', configDir: '/tmp/capgo-workers', dataDir: '/data' }
+const ENTRYPOINT = fileURLToPath(new URL('../selfhost/capgo-workers/entrypoint.sh', import.meta.url))
 
 function wranglerConfig(name: string): WranglerConfig {
   return parseJsonc(readFileSync(new URL(`../cloudflare_workers/${name}/wrangler.jsonc`, import.meta.url), 'utf8')) as WranglerConfig
@@ -94,69 +99,100 @@ describe('capgo-workers plan', () => {
   })
 })
 
-describe('capgo-workers config', () => {
-  it('renders the three Workers and the shared services', () => {
-    const config = renderConfig(realPlan(), ENV, PATHS)
+describe('capgo-workers config template', () => {
+  it('renders the three Workers and the shared services, with no secret in the file', () => {
+    const template = renderConfigTemplate(realPlan())
     // Behind the TLS-terminating proxy, request URLs (and download URLs) stay on https.
-    expect(config).toContain('(name = "api", address = "*:8787", http = (forwardedProtoHeader = "X-Forwarded-Proto"), service = "api")')
-    expect(config).toContain('(name = "files", address = "*:8789", http = (forwardedProtoHeader = "X-Forwarded-Proto"), service = "files")')
+    expect(template).toContain('(name = "api", address = "*:8787", http = (forwardedProtoHeader = "X-Forwarded-Proto"), service = "api")')
+    expect(template).toContain('(name = "files", address = "*:8789", http = (forwardedProtoHeader = "X-Forwarded-Proto"), service = "files")')
     // A network service without tlsOptions cannot make HTTPS requests (SMTP, webhooks, HTTPS S3).
-    expect(config).toContain('network = (allow = ["public", "private", "local"], tlsOptions = (trustBrowserCas = true))')
-    // Embeds are relative to the config file, which lives outside the plan directory.
-    expect(config).toContain('esModule = embed "../../app/workers/api/index.js"')
-    expect(config).toContain('text = embed "../../app/workers/api/abc-signup.html"')
-    expect(config).toContain('esModule = embed "../../app/workers/s3blobs.js"')
-    expect(config).toContain('(name = "S3_BUCKETS", text = "capgo-plugin-state-pointers,capgo")')
-    expect(config).toContain('(name = "gotrue", external = (address = "gotrue:9999", http = ()))')
-    expect(config).toContain('(name = "do-storage", disk = (path = "/data/do", writable = true))')
-    expect(config).toContain('(name = "CRONS", json = "{\\"api\\":[\\"* * * * *\\"]}")')
-    expect(bindingLine(config, 'api', 'GOTRUE')).toContain('service = "gotrue"')
-    expect(bindingLine(config, 'files', 'ATTACHMENT_BUCKET')).toContain('r2Bucket = (name = "r2", props = (json = "{\\"bucket\\":\\"capgo\\"}"))')
+    expect(template).toContain('network = (allow = ["public", "private", "local"], tlsOptions = (trustBrowserCas = true))')
+    // Embeds are relative to the config file entrypoint.sh writes, outside the bundle directory.
+    expect(template).toContain('esModule = embed "../../app/workers/api/index.js"')
+    expect(template).toContain('text = embed "../../app/workers/api/abc-signup.html"')
+    expect(template).toContain('esModule = embed "../../app/workers/s3blobs.js"')
+    expect(template).toContain('(name = "S3_BUCKETS", text = "capgo-plugin-state-pointers,capgo")')
+    expect(template).toContain('(name = "do-storage", disk = (path = "/data/do", writable = true))')
+    expect(template).toContain('(name = "CRONS", json = "{\\"api\\":[\\"* * * * *\\"]}")')
+    expect(bindingLine(template, 'api', 'GOTRUE')).toContain('service = "gotrue"')
+    expect(bindingLine(template, 'api', 'SUPABASE_DB_URL')).toContain('fromEnvironment = "DATABASE_URL"')
+    expect(bindingLine(template, 'files', 'ATTACHMENT_BUCKET')).toContain('r2Bucket = (name = "r2", props = (json = "{\\"bucket\\":\\"capgo\\"}"))')
+    expect(template).toContain(`#@REQUIRED ${REQUIRED_ENV.join(' ')}`)
+    expect(template).toContain('#@IFSET SMTP_HOST (name = "SMTP_HOST", fromEnvironment = "SMTP_HOST"),')
+    // The replica binding is set by the plugin's self-host entry, not by the config.
+    expect(template).not.toContain('HYPERDRIVE')
+    expect(template).not.toContain('postgresql://')
   })
 
-  it('binds only the variables that are set, so unset ones never reach the code as null', () => {
-    const config = renderConfig(realPlan(), { ...ENV, SMTP_HOST: 'smtp.example.com', SMTP_PORT: '' }, PATHS)
-    expect(bindingLine(config, 'api', 'SMTP_HOST')).toContain('fromEnvironment = "SMTP_HOST"')
-    expect(bindingLine(config, 'api', 'SMTP_PORT')).toBeUndefined()
-    expect(bindingLine(config, 'api', 'STRIPE_SECRET_KEY')).toBeUndefined()
-    expect(bindingLine(config, 'api', 'SUPABASE_DB_URL')).toContain('fromEnvironment = "DATABASE_URL"')
-    expect(bindingLine(config, 'api', 'MAIN_SUPABASE_DB_URL')).toContain('fromEnvironment = "DATABASE_URL"')
+  it('points plugin-state prewarm at its own plugin Worker by default', () => {
+    expect(JSON.parse(defaultPluginRegionTargets(realPlan()))).toEqual([{ name: 'selfhost', envName: 'capgo_plugin-eu-prod', url: 'http://127.0.0.1:8788/ok' }])
+  })
+})
+
+describe('plugin self-host replica binding', () => {
+  it('reads from DATABASE_READ_URL, else from the primary', () => {
+    expect(withReadReplica({ SUPABASE_DB_URL: 'postgresql://primary' }).HYPERDRIVE_CAPGO_READ_EU).toEqual({ connectionString: 'postgresql://primary' })
+    expect(withReadReplica({ SUPABASE_DB_URL: 'postgresql://primary', DATABASE_READ_URL: 'postgresql://replica' }).HYPERDRIVE_CAPGO_READ_EU).toEqual({ connectionString: 'postgresql://replica' })
+    expect(withReadReplica({})).toEqual({})
+  })
+})
+
+/** Runs the real entrypoint.sh against a template in a temporary image layout, with a stub workerd. */
+function runEntrypoint(env: Record<string, string>) {
+  const root = mkdtempSync(join(tmpdir(), 'capgo-workers-'))
+  const paths = { planDir: join(root, 'workers'), configDir: join(root, 'run'), dataDir: join(root, 'data') }
+  const bin = join(root, 'bin')
+  mkdirSync(paths.planDir)
+  mkdirSync(bin)
+  writeFileSync(join(paths.planDir, 'config.template.capnp'), renderConfigTemplate(realPlan(), paths))
+  writeFileSync(join(bin, 'workerd'), '#!/bin/sh\necho "workerd $*"\n', { mode: 0o755 })
+  const result = spawnSync('sh', [ENTRYPOINT], {
+    encoding: 'utf8',
+    env: { PATH: `${bin}:${process.env.PATH}`, CAPGO_WORKERS_DIR: paths.planDir, CAPGO_CONFIG_DIR: paths.configDir, ...env },
+  })
+  const configPath = join(paths.configDir, 'config.capnp')
+  return { ...result, paths, config: existsSync(configPath) ? readFileSync(configPath, 'utf8') : '' }
+}
+
+describe('capgo-workers entrypoint.sh', () => {
+  it('keeps the bindings of the settings that are set, then runs workerd', () => {
+    const run = runEntrypoint({ ...ENV, SMTP_HOST: 'smtp.example.com', SMTP_PORT: '' })
+    expect(run.status, run.stderr).toBe(0)
+    expect(run.stdout).toContain(`workerd serve --experimental --verbose --external-addr gotrue=gotrue:9999 ${join(run.paths.configDir, 'config.capnp')} config`)
+    expect(bindingLine(run.config, 'api', 'SMTP_HOST')?.trim()).toBe('(name = "SMTP_HOST", fromEnvironment = "SMTP_HOST"),')
+    // Unset or empty: no binding, so the code never sees null.
+    expect(bindingLine(run.config, 'api', 'SMTP_PORT')).toBeUndefined()
+    expect(bindingLine(run.config, 'api', 'DATABASE_READ_URL')).toBeUndefined()
+    expect(run.config).not.toContain('#@IF')
+    // Values never enter the file.
+    expect(run.config).not.toContain('smtp.example.com')
+    expect(run.config).not.toContain('secret@db')
+    expect(bindingLine(run.config, 'api', 'PLUGIN_REGION_TARGETS')).toContain('127.0.0.1:8788')
+    expect(existsSync(join(run.paths.dataDir, 'kv', 'blobs'))).toBe(true)
+    expect(existsSync(join(run.paths.dataDir, 'do'))).toBe(true)
   })
 
-  it('stands the replica in with a {connectionString} binding', () => {
-    const plan = realPlan()
-    const line = bindingLine(renderConfig(plan, ENV, PATHS), 'plugin', 'HYPERDRIVE_CAPGO_READ_EU')
-    expect(line).toContain(`json = ${JSON.stringify(JSON.stringify({ connectionString: ENV.DATABASE_URL }))}`)
-    const read = bindingLine(renderConfig(plan, { ...ENV, DATABASE_READ_URL: 'postgresql://reader:pw@replica:5432/postgres' }, PATHS), 'plugin', 'HYPERDRIVE_CAPGO_READ_EU')
-    expect(read).toContain('replica:5432')
-  })
-
-  it('points plugin-state prewarm at its own plugin Worker unless configured', () => {
-    const plan = realPlan()
-    expect(JSON.parse(defaultPluginRegionTargets(plan))).toEqual([{ name: 'selfhost', envName: 'capgo_plugin-eu-prod', url: 'http://127.0.0.1:8788/ok' }])
-    expect(bindingLine(renderConfig(plan, ENV, PATHS), 'api', 'PLUGIN_REGION_TARGETS')).toContain('127.0.0.1:8788')
-    const configured = renderConfig(plan, { ...ENV, PLUGIN_REGION_TARGETS: '[{"name":"eu","envName":"x","url":"https://p/ok"}]' }, PATHS)
-    expect(bindingLine(configured, 'api', 'PLUGIN_REGION_TARGETS')).toContain('fromEnvironment = "PLUGIN_REGION_TARGETS"')
+  it('binds a configured PLUGIN_REGION_TARGETS and GOTRUE_ADDRESS instead of the defaults', () => {
+    const run = runEntrypoint({ ...ENV, PLUGIN_REGION_TARGETS: '[]', GOTRUE_ADDRESS: 'auth:9999' })
+    expect(run.status, run.stderr).toBe(0)
+    expect(bindingLine(run.config, 'api', 'PLUGIN_REGION_TARGETS')).toContain('fromEnvironment = "PLUGIN_REGION_TARGETS"')
+    expect(run.stdout).toContain('--external-addr gotrue=auth:9999')
   })
 
   it('fails fast on a missing or invalid setting, without echoing secrets', () => {
-    const plan = realPlan()
     for (const name of REQUIRED_ENV) {
       const env: Record<string, string> = { ...ENV }
       delete env[name]
-      expect(() => renderConfig(plan, env, PATHS)).toThrow(name)
+      const run = runEntrypoint(env)
+      expect(run.status).toBe(1)
+      expect(run.stderr).toContain(name)
     }
-    expect(() => renderConfig(plan, { ...ENV, DATABASE_URL: 'mysql://u:hunter2@db/x' }, PATHS)).toThrow('must start with postgresql://')
-    expect(() => renderConfig(plan, { ...ENV, DATABASE_URL: 'not a url hunter2' }, PATHS)).toThrow(/^DATABASE_URL is not a valid URL/)
-    expect(() => renderConfig(plan, { ...ENV, S3_BUCKET: 'other' }, PATHS)).toThrow('S3_BUCKET must be capgo')
-    expect(() => renderConfig(plan, { ...ENV, GOTRUE_ADDRESS: 'http://gotrue' }, PATHS)).toThrow('GOTRUE_ADDRESS')
-    let message = ''
-    try {
-      renderConfig(plan, { ...ENV, DATABASE_URL: 'not a url hunter2' }, PATHS)
-    }
-    catch (error) {
-      message = (error as Error).message
-    }
-    expect(message).not.toContain('hunter2')
+    const badUrl = runEntrypoint({ ...ENV, DATABASE_URL: 'mysql://u:hunter2@db/x' })
+    expect(badUrl.status).toBe(1)
+    expect(badUrl.stderr).toContain('DATABASE_URL must start with postgresql://')
+    expect(badUrl.stderr).not.toContain('hunter2')
+    expect(runEntrypoint({ ...ENV, S3_BUCKET: 'other' }).stderr).toContain('S3_BUCKET must be capgo')
+    expect(runEntrypoint({ ...ENV, GOTRUE_ADDRESS: 'http://gotrue' }).stderr).toContain('GOTRUE_ADDRESS')
+    expect(runEntrypoint({ ...ENV, GOTRUE_ADDRESS: 'gotrue' }).status).toBe(1)
   })
 })

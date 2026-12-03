@@ -5,8 +5,10 @@
 #     -e DATABASE_URL=postgresql://postgres:<password>@<host>:5432/postgres \
 #     -e API_SECRET=... -e SUPABASE_URL=https://<domain> ... ghcr.io/cap-go/capgo-workers
 #
-# At start, render-config.ts writes workerd's config from the environment (variables:
+# The build writes workerd's config template (render-config.ts); at start entrypoint.sh (plain
+# sh) checks the environment and keeps the bindings of the settings that are set (variables:
 # docs/selfhost-workers.md). /data holds the Durable Object, KV, queue and cron state.
+# The final image is Debian slim, workerd and the bundles: no Node, no bun.
 #
 # Build from the repository root: docker build -f selfhost/capgo-workers/Dockerfile .
 # Built, smoke-tested and published by .github/workflows/selfhost_images.yml.
@@ -14,7 +16,8 @@
 # Same Bun version as scripts/setup-bun.sh.
 FROM oven/bun:1.3.11-slim AS bun
 
-# Bundles the Workers like the deploy does (wrangler needs Node), then writes the plan.
+# Bundles the Workers like the deploy does (wrangler needs Node), writes the plan and the
+# config template. Source maps and wrangler's README stay behind.
 FROM node:24-slim AS build
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 RUN ln -s /usr/local/bin/bun /usr/local/bin/bunx
@@ -32,7 +35,9 @@ COPY scripts/generate-plugin-route-hosts.ts scripts/
 COPY scripts/selfhost/ scripts/selfhost/
 COPY selfhost/r2-shim/src/ selfhost/r2-shim/src/
 COPY selfhost/capgo-workers/render-config.ts selfhost/capgo-workers/
-RUN bun scripts/selfhost/workers-plan.ts /out/workers
+RUN bun scripts/selfhost/workers-plan.ts /out/workers \
+    && bun selfhost/capgo-workers/render-config.ts /out/workers/plan.json /out/workers/config.template.capnp \
+    && find /out/workers \( -name '*.map' -o -name README.md -o -name plan.json \) -delete
 
 # workerd's native binary for this architecture. The version is the one the R2 shim's
 # conformance suite pins (selfhost/r2-shim/README.md): upgrade both together.
@@ -48,7 +53,7 @@ RUN case "$TARGETARCH" in \
     && bun add --exact "@cloudflare/workerd-$pkg@$WORKERD_VERSION" \
     && cp "node_modules/@cloudflare/workerd-$pkg/bin/workerd" /workerd
 
-FROM bun
+FROM debian:bookworm-slim
 LABEL org.opencontainers.image.source="https://github.com/Cap-go/capgo.app" \
       org.opencontainers.image.description="Capgo self-host: the api, plugin and files Workers on workerd" \
       org.opencontainers.image.licenses="AGPL-3.0-only"
@@ -56,14 +61,14 @@ LABEL org.opencontainers.image.source="https://github.com/Cap-go/capgo.app" \
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin capgo \
     && mkdir -p /data \
-    && chown bun:bun /data
+    && chown capgo:capgo /data
 COPY --from=workerd /workerd /usr/local/bin/workerd
 COPY --from=build /out/workers /app/workers
-COPY selfhost/capgo-workers/render-config.ts selfhost/capgo-workers/entrypoint.sh /app/
+COPY selfhost/capgo-workers/entrypoint.sh /app/
 
-# The base image's non-root user.
-USER bun
+USER capgo
 VOLUME /data
 EXPOSE 8787 8788 8789
 ENTRYPOINT ["/app/entrypoint.sh"]

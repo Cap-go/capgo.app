@@ -36,18 +36,22 @@ docker run -d --name workers --network <stack network> -v capgo-workers:/data \
   (`wrangler deploy --dry-run --outdir`), builds the R2 S3 shim (`selfhost/r2-shim`), and
   writes `plan.json`: every module and binding of the three Workers. It refuses Cloud-only
   bindings in `env.selfhost` (AI, Analytics Engine, Hyperdrive, D1, `send_email`, routes).
-- **Start.** `selfhost/capgo-workers/render-config.ts` turns the plan and the environment into
-  workerd's config, then the entrypoint runs `workerd serve --experimental`. Only the variables
-  that are set become bindings: an unset `fromEnvironment` binding would reach the code as
-  `null`, which Capgo counts as set.
+  `selfhost/capgo-workers/render-config.ts` then writes the workerd config template. The final
+  image holds only Debian slim, workerd, the bundles and the template: no Node, no bun.
+- **Start.** `selfhost/capgo-workers/entrypoint.sh` (plain `sh`) checks the required variables,
+  keeps the template's bindings for the optional settings that are set, then runs
+  `workerd serve --experimental`. Every binding reads its variable with `fromEnvironment`, so no
+  value is written to the config. Unset settings get no binding at all: an unset
+  `fromEnvironment` binding would reach the code as `null`, which Capgo counts as set.
 - **Bindings.**
   - KV, Queues and Cron Triggers use workerd's bundled Workers (`/workerd/kv.js`,
     `/workerd/queues.js`, `/workerd/cron.js`). The minute cron starts the QueueDispatcher.
   - R2 uses workerd's `/workerd/r2.js` over the S3 shim, so an R2 key is the same S3 key in
     the same bucket.
   - `API_SELF` is the api Worker itself. `GOTRUE` is the GoTrue container.
-  - Plugin reads need a replica binding: `HYPERDRIVE_CAPGO_READ_EU` is a JSON
-    `{connectionString}` binding (a Hyperdrive binding has the same shape).
+  - Plugin reads need a replica binding: the plugin's self-host entry sets
+    `HYPERDRIVE_CAPGO_READ_EU` to `{connectionString}` from `DATABASE_READ_URL`, else
+    `DATABASE_URL` (a Hyperdrive binding has the same shape).
 - **Environment names.** `capgo_api-prod`, `capgo_plugin-eu-prod` and `capgo_files-prod`. The
   plugin reads its replica region (`eu`) from the name, and the API queue handler accepts
   only the `capgo-*-prod` queues of a `-prod` name.
@@ -84,7 +88,6 @@ Optional:
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_TLS`, `EMAIL_FROM`                                                                                                                                 | Email delivery ([email-delivery.md](email-delivery.md)). Without them, auth and invitation emails fail.      |
 | `JWT_SECRET`, `BUILD_CREDENTIALS_ENCRYPTION_KEY`, `BUNDLE_UPLOAD_SESSION_SECRET`, `MANIFEST_SIZE_RECEIPT_SECRET`, `MANIFEST_UPLOAD_CAPABILITY_SECRET`, `MANIFEST_UPLOAD_CAPABILITY_KEY_ID`, `WEBHOOK_SECRET` | Signing secrets, as on Cloud. Use long random values (`BUILD_CREDENTIALS_ENCRYPTION_KEY`: 32 bytes or more). |
 | `CAPTCHA_SECRET_KEY`, `CLOUDFLARE_TURNSTILE_SECRET_KEY`                                                                                                                                                      | Turnstile for the auth relay.                                                                                |
-| `CAPGO_DATA_DIR`                                                                                                                                                                                             | State directory. Defaults to `/data` (mount a volume).                                                       |
 
 Other Capgo settings, such as Cloud integrations (Stripe, PostHog, Bento), are not passed to
 the Workers. `S3_BUCKET` is fixed to `capgo`.

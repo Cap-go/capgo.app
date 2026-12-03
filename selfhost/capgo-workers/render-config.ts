@@ -1,15 +1,22 @@
-// Renders the workerd config of the capgo-workers image at container start.
+// Renders the capgo-workers image's workerd config template at image build time:
 //
-//   bun render-config.ts <plan.json> <config.capnp> <data dir>
+//   bun selfhost/capgo-workers/render-config.ts <plan.json> <config.template.capnp>
 //
-// The plan (scripts/selfhost/workers-plan.ts, written at image build time) holds the three
-// bundled Workers and their bindings. This file adds what only the running container knows:
-// the secrets and URLs from the environment. A `fromEnvironment` binding whose variable is not
-// set would reach the code as `null`, which `existInEnv` counts as set, so only variables that
-// are set become bindings. No imports outside node:, so the image ships this file alone.
+// The plan (scripts/selfhost/workers-plan.ts) holds the three bundled Workers and their bindings.
+// The template is the whole workerd config except what only the running container knows: which
+// optional settings are set. Those bindings are written as marker lines that entrypoint.sh keeps
+// or drops at start (it never writes a value into the file, so nothing needs escaping):
+//
+//   #@REQUIRED NAME ...               variables that must be set (entrypoint.sh checks them)
+//   #@S3_BUCKET <bucket>              the only S3_BUCKET the R2 bindings work with
+//   #@IFSET NAME <capnp line>         kept when NAME is set, else dropped
+//   #@IFUNSET NAME <capnp line>       kept when NAME is unset
+//
+// A `fromEnvironment` binding whose variable is unset would reach the code as `null`, which
+// Capgo's `existInEnv` counts as set, so optional settings are bound only when they are set.
 
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join, relative, resolve } from 'node:path'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { relative, resolve } from 'node:path'
 
 export type WorkerName = 'api' | 'plugin' | 'files'
 
@@ -53,8 +60,6 @@ export interface WorkersPlan {
   attachmentBucket: string
 }
 
-export type Env = Readonly<Record<string, string | undefined>>
-
 /** Must be set: the Workers or the shim cannot serve without them. */
 export const REQUIRED_ENV = [
   'DATABASE_URL',
@@ -67,50 +72,57 @@ export const REQUIRED_ENV = [
   'S3_SECRET_ACCESS_KEY',
 ] as const
 
-/**
- * Binding name -> environment variable, for every Worker. A binding is added only when its
- * variable is set. Other Capgo settings (Cloud integrations such as Stripe, PostHog or Bento)
- * are not passed to self-hosted Workers.
- */
-export const RUNTIME_ENV: Readonly<Record<string, string>> = {
+/** Binding name -> environment variable for the required settings, in every Worker. */
+const REQUIRED_BINDINGS: Readonly<Record<string, string>> = {
   SUPABASE_DB_URL: 'DATABASE_URL',
   MAIN_SUPABASE_DB_URL: 'DATABASE_URL',
-  ...Object.fromEntries([
-    'API_SECRET',
-    'SUPABASE_URL',
-    'SUPABASE_SERVICE_ROLE_KEY',
-    'SUPABASE_ANON_KEY',
-    'JWT_SECRET',
-    'S3_ENDPOINT',
-    'S3_REGION',
-    'S3_SSL',
-    'S3_ACCESS_KEY_ID',
-    'S3_SECRET_ACCESS_KEY',
-    'WEBAPP_URL',
-    'FILES_PUBLIC_URL',
-    'PLUGIN_FILE_DOWNLOAD_BASE_URL',
-    'CLOUDFLARE_FUNCTION_URL',
-    'HTTP_DISPATCH_ALLOWED_ORIGINS',
-    'CORS_ALLOWED_ORIGINS',
-    'PLUGIN_REGION_TARGETS',
-    'BUILD_CREDENTIALS_ENCRYPTION_KEY',
-    'BUNDLE_UPLOAD_SESSION_SECRET',
-    'MANIFEST_SIZE_RECEIPT_SECRET',
-    'MANIFEST_UPLOAD_CAPABILITY_SECRET',
-    'MANIFEST_UPLOAD_CAPABILITY_KEY_ID',
-    'WEBHOOK_SECRET',
-    'SMTP_HOST',
-    'SMTP_PORT',
-    'SMTP_USER',
-    'SMTP_PASS',
-    'SMTP_TLS',
-    'EMAIL_FROM',
-    'CAPTCHA_SECRET_KEY',
-    'CLOUDFLARE_TURNSTILE_SECRET_KEY',
-  ].map(name => [name, name])),
+  ...Object.fromEntries(REQUIRED_ENV.filter(name => name !== 'DATABASE_URL').map(name => [name, name])),
 }
 
-const SHIM_ENV = ['S3_ENDPOINT', 'S3_REGION', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY'] as const
+/**
+ * Optional settings, bound in every Worker only when set. Other Capgo settings (Cloud
+ * integrations such as Stripe, PostHog or Bento) are not passed to self-hosted Workers.
+ * DATABASE_READ_URL is read by the plugin's self-host entry (cloudflare_workers/plugin/selfhost.ts).
+ */
+export const OPTIONAL_ENV = [
+  'DATABASE_READ_URL',
+  'JWT_SECRET',
+  'S3_REGION',
+  'S3_SSL',
+  'WEBAPP_URL',
+  'FILES_PUBLIC_URL',
+  'PLUGIN_FILE_DOWNLOAD_BASE_URL',
+  'CLOUDFLARE_FUNCTION_URL',
+  'HTTP_DISPATCH_ALLOWED_ORIGINS',
+  'CORS_ALLOWED_ORIGINS',
+  'PLUGIN_REGION_TARGETS',
+  'BUILD_CREDENTIALS_ENCRYPTION_KEY',
+  'BUNDLE_UPLOAD_SESSION_SECRET',
+  'MANIFEST_SIZE_RECEIPT_SECRET',
+  'MANIFEST_UPLOAD_CAPABILITY_SECRET',
+  'MANIFEST_UPLOAD_CAPABILITY_KEY_ID',
+  'WEBHOOK_SECRET',
+  'SMTP_HOST',
+  'SMTP_PORT',
+  'SMTP_USER',
+  'SMTP_PASS',
+  'SMTP_TLS',
+  'EMAIL_FROM',
+  'CAPTCHA_SECRET_KEY',
+  'CLOUDFLARE_TURNSTILE_SECRET_KEY',
+] as const
+
+/** Where the final image keeps things. The template's embed and disk paths point there. */
+export const IMAGE_PATHS = {
+  /** plan.json and the bundles: module paths are relative to it. */
+  planDir: '/app/workers',
+  /** Where entrypoint.sh writes the config: embed paths are relative to it. */
+  configDir: '/tmp/capgo-workers',
+  /** Durable Object, KV, queue, cron and cache state (a volume). */
+  dataDir: '/data',
+} as const
+
+export type ImagePaths = { readonly [K in keyof typeof IMAGE_PATHS]: string }
 
 /**
  * Plugin-state prewarm targets. With a name ending in -prod and no targets, the API Worker
@@ -124,15 +136,6 @@ export function defaultPluginRegionTargets(plan: WorkersPlan): string {
   return JSON.stringify([{ name: 'selfhost', envName: plugin.vars.ENV_NAME ?? '', url: `http://127.0.0.1:${plugin.port}/ok` }])
 }
 
-export interface RenderPaths {
-  /** Directory of plan.json: module paths are relative to it. */
-  planDir: string
-  /** Directory of the config file: embed paths are relative to it. */
-  configDir: string
-  /** Durable Object, KV, queue, cron and cache state. */
-  dataDir: string
-}
-
 function q(value: string): string {
   // A capnp text literal. Control characters never belong in these values.
   if (/[\u0000-\u001F\u007F]/.test(value))
@@ -140,54 +143,17 @@ function q(value: string): string {
   return JSON.stringify(value)
 }
 
-function present(env: Env, name: string): boolean {
-  return (env[name] ?? '').trim() !== ''
-}
-
-function checkEnv(plan: WorkersPlan, env: Env): void {
-  const missing = REQUIRED_ENV.filter(name => !present(env, name))
-  if (missing.length > 0)
-    throw new Error(`Missing required environment variables: ${missing.join(', ')}`)
-  for (const name of ['DATABASE_URL', 'DATABASE_READ_URL']) {
-    if (!present(env, name))
-      continue
-    let url: URL
-    try {
-      url = new URL(env[name]!)
-    }
-    catch {
-      // Never echo the value: it holds the password.
-      throw new Error(`${name} is not a valid URL (postgresql://<user>:<password>@<host>:<port>/<database>)`)
-    }
-    if (url.protocol !== 'postgresql:' && url.protocol !== 'postgres:')
-      throw new Error(`${name} must start with postgresql://`)
-  }
-  if (present(env, 'S3_BUCKET') && env.S3_BUCKET!.trim() !== plan.attachmentBucket)
-    throw new Error(`S3_BUCKET must be ${plan.attachmentBucket}: the R2 bindings are built with that bucket`)
-  if (present(env, 'GOTRUE_ADDRESS') && !/^[\w.-]+:\d{1,5}$/.test(env.GOTRUE_ADDRESS!.trim()))
-    throw new Error('GOTRUE_ADDRESS must be <host>:<port>')
-}
-
-function workerBindings(plan: WorkersPlan, worker: WorkerPlan, env: Env): string[] {
+function workerBindings(plan: WorkersPlan, worker: WorkerPlan): string[] {
   const bindings: string[] = []
-  const bound = new Set<string>()
-  const add = (name: string, value: string) => {
-    bound.add(name)
-    bindings.push(`(name = ${q(name)}, ${value})`)
-  }
+  const add = (name: string, value: string) => bindings.push(`(name = ${q(name)}, ${value}),`)
   for (const [name, value] of Object.entries(worker.vars))
     add(name, `text = ${q(value)}`)
   add('S3_BUCKET', `text = ${q(plan.attachmentBucket)}`)
-  if (!present(env, 'PLUGIN_REGION_TARGETS'))
-    add('PLUGIN_REGION_TARGETS', `text = ${q(defaultPluginRegionTargets(plan))}`)
-  for (const [name, variable] of Object.entries(RUNTIME_ENV)) {
-    if (!bound.has(name) && present(env, variable))
-      add(name, `fromEnvironment = ${q(variable)}`)
-  }
-  // Plugin reads fail closed without a replica binding. A Hyperdrive binding is an object
-  // with `connectionString`, so a JSON binding stands in for it.
-  const replica = (present(env, 'DATABASE_READ_URL') ? env.DATABASE_READ_URL : env.DATABASE_URL)!.trim()
-  add('HYPERDRIVE_CAPGO_READ_EU', `json = ${q(JSON.stringify({ connectionString: replica }))}`)
+  for (const [name, variable] of Object.entries(REQUIRED_BINDINGS))
+    add(name, `fromEnvironment = ${q(variable)}`)
+  for (const variable of OPTIONAL_ENV)
+    bindings.push(`#@IFSET ${variable} (name = ${q(variable)}, fromEnvironment = ${q(variable)}),`)
+  bindings.push(`#@IFUNSET PLUGIN_REGION_TARGETS (name = "PLUGIN_REGION_TARGETS", text = ${q(defaultPluginRegionTargets(plan))}),`)
   for (const d of worker.durableObjects)
     add(d.binding, `durableObjectNamespace = ${q(d.className)}`)
   for (const k of worker.kv)
@@ -201,7 +167,7 @@ function workerBindings(plan: WorkersPlan, worker: WorkerPlan, env: Env): string
   return bindings
 }
 
-function renderWorker(plan: WorkersPlan, worker: WorkerPlan, env: Env, paths: RenderPaths): string {
+function renderWorker(plan: WorkersPlan, worker: WorkerPlan, paths: ImagePaths): string {
   const embed = (path: string) => q(relative(paths.configDir, resolve(paths.planDir, path)))
   const modules = worker.modules.map(m => `(name = ${q(m.name)}, ${m.kind} = embed ${embed(m.path)})`)
   const classes = [...new Map(worker.durableObjects.map(d => [d.className, d.sql])).entries()]
@@ -214,7 +180,7 @@ function renderWorker(plan: WorkersPlan, worker: WorkerPlan, env: Env, paths: Re
   compatibilityDate = ${q(worker.compatibilityDate)},
   compatibilityFlags = [${worker.compatibilityFlags.map(q).join(', ')}],
   bindings = [
-    ${workerBindings(plan, worker, env).join(',\n    ')}
+    ${workerBindings(plan, worker).join('\n    ')}
   ],${namespaces.length > 0
     ? `
   durableObjectNamespaces = [
@@ -246,17 +212,9 @@ function disk(name: string, path: string): string {
   return `(name = ${q(name)}, disk = (path = ${q(path)}, writable = true))`
 }
 
-/** Directories under the data dir that the config's disk services use. */
-export const DATA_DIRS = ['do', 'kv', 'kv/blobs', 'queues', 'cron', 'cache'] as const
-
-export function renderConfig(plan: WorkersPlan, env: Env, paths: RenderPaths): string {
-  checkEnv(plan, env)
-  const data = (dir: string) => join(paths.dataDir, dir)
+export function renderConfigTemplate(plan: WorkersPlan, paths: ImagePaths = IMAGE_PATHS): string {
+  const data = (dir: string) => `${paths.dataDir}/${dir}`
   const buckets = [...new Set(plan.workers.flatMap(worker => worker.r2.map(r => r.bucket)))]
-  const shimBindings = [
-    ...SHIM_ENV.filter(name => present(env, name)).map(name => `(name = ${q(name)}, fromEnvironment = ${q(name)})`),
-    `(name = "S3_BUCKETS", text = ${q(buckets.join(','))})`,
-  ]
   const consumerTargets = [...new Set(Object.values(plan.queueConsumers).map(c => c.consumer))]
   const cronTargets = Object.keys(plan.crons) as WorkerName[]
   const services = [
@@ -270,7 +228,13 @@ export function renderConfig(plan: WorkersPlan, env: Env, paths: RenderPaths): s
     `(name = "s3blobs", worker = (
       modules = [(name = "s3blobs.js", esModule = embed ${q(relative(paths.configDir, resolve(paths.planDir, plan.shim)))})],
       compatibilityDate = "2026-11-01",
-      bindings = [${shimBindings.join(', ')}],
+      bindings = [
+        (name = "S3_ENDPOINT", fromEnvironment = "S3_ENDPOINT"),
+        (name = "S3_ACCESS_KEY_ID", fromEnvironment = "S3_ACCESS_KEY_ID"),
+        (name = "S3_SECRET_ACCESS_KEY", fromEnvironment = "S3_SECRET_ACCESS_KEY"),
+        #@IFSET S3_REGION (name = "S3_REGION", fromEnvironment = "S3_REGION"),
+        (name = "S3_BUCKETS", text = ${q(buckets.join(','))}),
+      ],
       globalOutbound = "net",
     ))`,
     bundledService('queues', 'queues.js', ['service_binding_extra_handlers'], ['SHARD', 'QueueShard'], [
@@ -285,7 +249,8 @@ export function renderConfig(plan: WorkersPlan, env: Env, paths: RenderPaths): s
     disk('cron-storage', data('cron')),
     disk('do-storage', data('do')),
     `(name = "cache", cache = (path = ${q(data('cache'))}))`,
-    `(name = "gotrue", external = (address = ${q(env.GOTRUE_ADDRESS?.trim() || 'gotrue:9999')}, http = ()))`,
+    // The address is set at start: workerd serve --external-addr gotrue=<GOTRUE_ADDRESS>.
+    `(name = "gotrue", external = (address = "gotrue:9999", http = ()))`,
     // Postgres, GoTrue and the S3 server are on the stack's private network; loopback reaches
     // this container's own Workers (plugin-state prewarm). Without tlsOptions a custom network
     // service cannot make HTTPS requests at all.
@@ -294,7 +259,10 @@ export function renderConfig(plan: WorkersPlan, env: Env, paths: RenderPaths): s
   // The proxy terminates TLS: X-Forwarded-Proto keeps request URLs (and the download URLs built
   // from them) on https.
   const sockets = plan.workers.map(worker => `(name = ${q(worker.name)}, address = ${q(`*:${worker.port}`)}, http = (forwardedProtoHeader = "X-Forwarded-Proto"), service = ${q(worker.name)})`)
-  return `# Generated by selfhost/capgo-workers/render-config.ts at container start. Do not edit.
+  return `# Template written by selfhost/capgo-workers/render-config.ts at image build time.
+# selfhost/capgo-workers/entrypoint.sh resolves the #@ lines at start. Do not edit.
+#@REQUIRED ${REQUIRED_ENV.join(' ')}
+#@S3_BUCKET ${plan.attachmentBucket}
 using Workerd = import "/workerd/workerd.capnp";
 
 const config :Workerd.Config = (
@@ -306,26 +274,19 @@ const config :Workerd.Config = (
   ],
 );
 
-${plan.workers.map(worker => renderWorker(plan, worker, env, paths)).join('\n\n')}
+${plan.workers.map(worker => renderWorker(plan, worker, paths)).join('\n\n')}
 `
 }
 
 function main(argv: string[]): number {
-  const [planPath, configPath, dataDir] = argv
-  if (!planPath || !configPath || !dataDir) {
-    console.error('usage: bun render-config.ts <plan.json> <config.capnp> <data dir>')
+  const [planPath, templatePath] = argv
+  if (!planPath || !templatePath) {
+    console.error('usage: bun render-config.ts <plan.json> <config.template.capnp>')
     return 2
   }
   try {
     const plan = JSON.parse(readFileSync(planPath, 'utf8')) as WorkersPlan
-    const paths = { planDir: dirname(resolve(planPath)), configDir: dirname(resolve(configPath)), dataDir: resolve(dataDir) }
-    const config = renderConfig(plan, process.env, paths)
-    for (const dir of DATA_DIRS)
-      mkdirSync(join(paths.dataDir, dir), { recursive: true })
-    mkdirSync(paths.configDir, { recursive: true, mode: 0o700 })
-    // The replica binding holds the database URL: keep the file private.
-    writeFileSync(configPath, config, { mode: 0o600 })
-    chmodSync(configPath, 0o600)
+    writeFileSync(templatePath, renderConfigTemplate(plan))
     return 0
   }
   catch (error) {
