@@ -228,10 +228,53 @@ async function readPublishedKvValue(store: KVNamespace, kvKey: string, budgetEnd
 
 /** Decode a cached `{ v }` document envelope when keeping an already-current cache entry. */
 async function readCachedDocumentValue<T>(response: Response, parse: (value: unknown) => T, timeoutMs: number): Promise<{ ok: true, value: T | null } | { ok: false }> {
-  const decode = response.json<unknown>()
-  const envelope = timeoutMs > 0 ? await raceTimeout(decode, timeoutMs) : 'timeout'
-  if (envelope === 'timeout') {
+  if (timeoutMs <= 0) {
     void response.body?.cancel().catch(() => undefined)
+    return { ok: false }
+  }
+  const reader = response.body?.getReader()
+  if (!reader)
+    return { ok: false }
+  const read = async () => {
+    const decoder = new TextDecoder()
+    const chunks: string[] = []
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done)
+          break
+        chunks.push(decoder.decode(value, { stream: true }))
+      }
+      chunks.push(decoder.decode())
+      return JSON.parse(chunks.join('')) as unknown
+    }
+    finally {
+      reader.releaseLock()
+    }
+  }
+  let timedOut = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const decode = read()
+  let envelope: unknown
+  try {
+    envelope = await Promise.race([
+      decode,
+      new Promise<'timeout'>((resolve) => {
+        timer = setTimeout(() => {
+          timedOut = true
+          void reader.cancel().catch(() => undefined)
+          resolve('timeout')
+        }, timeoutMs)
+      }),
+    ])
+  }
+  catch {
+    return { ok: false }
+  }
+  finally {
+    clearTimeout(timer)
+  }
+  if (timedOut || envelope === 'timeout') {
     void decode.catch(() => undefined)
     return { ok: false }
   }
