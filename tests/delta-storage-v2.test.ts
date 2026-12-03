@@ -627,7 +627,9 @@ describe('delta storage v2 legacy guards', () => {
 
 describe('delta storage v2 compacted rows', () => {
   it('revisits rows compacted while the session rollout switch is paused', async () => {
-    await withConfig({ compact_enabled: true, sessions_enabled: true }, async (client) => {
+    // Written before the session switch: the row keeps its text (insert-time
+    // compaction needs both switches) and goes through the cron catch-up.
+    await withConfig({ compact_enabled: true, sessions_enabled: false }, async (client) => {
       const id = -9_692_000
       const sha = 'ab'.repeat(32)
       const hash = 'cd'.repeat(32)
@@ -637,6 +639,7 @@ describe('delta storage v2 compacted rows', () => {
          VALUES ($1, $2, $3::text, 'late.js', $4::text, 10, public.delta_path_key($3::text), public.delta_entry_key($3::text, 'late.js', $4::text), now() - interval '1 hour')`,
         [id, APP_ID, path, hash],
       )
+      await setSwitch(client, 'sessions_enabled', true)
       for (const job of ['delta_files_compact', 'delta_sessions_move']) {
         await client.query(
           `INSERT INTO public.backfill_progress (job_name, scope_key, cutover_at, last_processed_id)
@@ -677,7 +680,9 @@ describe('delta storage v2 compacted rows', () => {
       { file_name: 'index.html', file_hash: 'ef'.repeat(32), s3_path: deltaPath(`${sha}_index.html`) },
       { file_name: 'svg/rainy.svg', file_hash: 'uhAeBLCA==', s3_path: `orgs/${ORG_ID}/apps/${APP_ID}/1.0.0/svg/rainy.svg` },
     ]
-    await withConfig({ compact_enabled: true, sessions_enabled: sessionsEnabled }, async (client) => {
+    // Rows written before the switches (insert-time compaction is off) go
+    // through the cron catch-up path.
+    await withConfig({ compact_enabled: false, sessions_enabled: false }, async (client) => {
       // delta_files_compact scans ids globally: explicit negative ids keep rows
       // inserted by parallel test files out of this batch.
       const ids = entries.map((_, index) => -9_690_000 - entries.length + index)
@@ -688,6 +693,8 @@ describe('delta storage v2 compacted rows', () => {
          FROM jsonb_to_recordset($2::jsonb) AS e(id bigint, s3_path text, file_name text, file_hash text)`,
         [APP_ID, JSON.stringify(entries.map((entry, index) => ({ ...entry, id: ids[index] })))],
       )
+      await setSwitch(client, 'compact_enabled', true)
+      await setSwitch(client, 'sessions_enabled', sessionsEnabled)
       await client.query('INSERT INTO public.version_files (app_version_id, file_ids) VALUES ($1, $2::bigint[])', [versionId, ids])
       await client.query(
         `INSERT INTO public.backfill_progress (job_name, scope_key, cutover_at, last_processed_id)
@@ -723,6 +730,131 @@ describe('delta storage v2 compacted rows', () => {
       const lookup = buildManifestSizeLookupQuery(APP_ID, name, undefined, normalizeManifestSizeFiles([{ file_name: 'index.html', file_hash: 'ef'.repeat(32) }]))
       const sizes = await client.query<{ file_hash: string, file_size: string }>(lookup!.text, lookup!.values)
       expect(sizes.rows.map(row => [row.file_hash, Number(row.file_size)])).toEqual([['ef'.repeat(32), 10]])
+    })
+  })
+
+  it('stores new rows in the same compact form the cron catch-up produces', async () => {
+    // One variant per path: entry keys are unique, and both stay hex.
+    const shapes = (variant: 'cron' | 'insert') => {
+      const sha = (variant === 'cron' ? 'ab' : 'ba').repeat(32)
+      const session = variant === 'cron' ? '5476a39b3d' : '5476a39b3e'
+      return [
+        { file_name: 'assets/main_1.js', file_hash: 'cd'.repeat(128), s3_path: deltaPath(`${session}/${sha}_assets/main_1.js`) },
+        { file_name: 'index.html', file_hash: 'ef'.repeat(32), s3_path: deltaPath(`${sha}_index.html`) },
+        { file_name: 'svg/rainy.svg', file_hash: 'uhAeBLCA==', s3_path: `orgs/${ORG_ID}/apps/${APP_ID}/1.0.0-${variant}/svg/rainy.svg` },
+        { file_name: 'UPPER.js', file_hash: 'AB'.repeat(32), s3_path: deltaPath(`${sha}_UPPER.js`) },
+      ]
+    }
+    const insert = (client: Pick<PoolClient, 'query'>, ids: number[], rows: ReturnType<typeof shapes>) => client.query(
+      `INSERT INTO public.delta_files (id, app_id, s3_path, file_name, file_hash, file_size, path_key, entry_key, created_at)
+       SELECT e.id, $1, e.s3_path, e.file_name, e.file_hash, 10, public.delta_path_key(e.s3_path),
+         public.delta_entry_key(e.s3_path, e.file_name, e.file_hash), now() - interval '1 hour'
+       FROM jsonb_to_recordset($2::jsonb) AS e(id bigint, s3_path text, file_name text, file_hash text)`,
+      [APP_ID, JSON.stringify(rows.map((row, index) => ({ ...row, id: ids[index] })))],
+    )
+    // Which columns hold the value, and the values a reader rebuilds.
+    const stored = (client: Pick<PoolClient, 'query'>, ids: number[]) => client.query<{
+      text_path: boolean
+      text_hash: boolean
+      inline_session: boolean
+      shared_session: boolean
+      path: string
+      hash: string
+    }>(
+      `SELECT df.s3_path <> '' AS text_path, df.file_hash <> '' AS text_hash,
+         df.path_session IS NOT NULL AS inline_session, df.path_session_id IS NOT NULL AS shared_session,
+         public.delta_file_s3_path(df.s3_path, df.app_id, df.file_name, df.path_org, COALESCE(df.path_session, ds.session), df.path_sha) AS path,
+         public.delta_file_hash(df.file_hash, df.file_hash_bin) AS hash
+       FROM public.delta_files AS df LEFT JOIN public.delta_sessions AS ds ON ds.id = df.path_session_id
+       WHERE df.id = ANY($1::bigint[]) ORDER BY df.id`,
+      [ids],
+    ).then(result => result.rows)
+    const layout = (rows: Awaited<ReturnType<typeof stored>>) => rows.map(({ path: _path, hash: _hash, ...columns }) => columns)
+
+    await withConfig({ compact_enabled: false, sessions_enabled: false }, async (client) => {
+      // Cron path: rows written before the switches, then caught up.
+      const cronIds = shapes('cron').map((_, index) => -9_694_000 - 4 + index)
+      await insert(client, cronIds, shapes('cron'))
+      await setSwitch(client, 'compact_enabled', true)
+      await setSwitch(client, 'sessions_enabled', true)
+      await client.query(
+        `INSERT INTO public.backfill_progress (job_name, scope_key, cutover_at, last_processed_id)
+         VALUES ('delta_files_compact', 'all', now(), $1)
+         ON CONFLICT (job_name, scope_key) DO UPDATE SET last_processed_id = EXCLUDED.last_processed_id`,
+        [cronIds[0] - 1],
+      )
+      expect((await client.query('SELECT public.delta_files_compact($1) AS count', [cronIds.length])).rows[0].count).toBe(3)
+
+      // Insert path: the same shapes are compact as soon as they are written.
+      const insertIds = shapes('insert').map((_, index) => -9_693_000 - 4 + index)
+      await insert(client, insertIds, shapes('insert'))
+      const viaCron = await stored(client, cronIds)
+      const viaInsert = await stored(client, insertIds)
+      expect(layout(viaInsert)).toEqual(layout(viaCron))
+      expect(layout(viaInsert)).toEqual([
+        { text_path: false, text_hash: false, inline_session: false, shared_session: true },
+        { text_path: false, text_hash: false, inline_session: false, shared_session: false },
+        { text_path: true, text_hash: true, inline_session: false, shared_session: false },
+        { text_path: false, text_hash: true, inline_session: false, shared_session: false },
+      ])
+      expect(viaInsert.map(row => [row.path, row.hash])).toEqual(shapes('insert').map(row => [row.s3_path, row.file_hash]))
+      expect(viaCron.map(row => [row.path, row.hash])).toEqual(shapes('cron').map(row => [row.s3_path, row.file_hash]))
+
+      // Nothing is left for the catch-up tasks to rewrite.
+      for (const job of ['delta_files_compact', 'delta_sessions_move']) {
+        await client.query(
+          `INSERT INTO public.backfill_progress (job_name, scope_key, cutover_at, last_processed_id)
+           VALUES ($1, 'all', now(), $2)
+           ON CONFLICT (job_name, scope_key) DO UPDATE SET last_processed_id = EXCLUDED.last_processed_id`,
+          [job, insertIds[0] - 1],
+        )
+      }
+      expect((await client.query('SELECT public.delta_files_compact($1) AS count', [insertIds.length])).rows[0].count).toBe(0)
+      expect((await client.query('SELECT public.delta_sessions_move($1) AS count', [insertIds.length])).rows[0].count).toBe(0)
+    })
+  })
+
+  it('queues a manifest rebuild for served changes only, not for compaction', async () => {
+    const versionId = await insertVersion(pool)
+    const sha = 'ab'.repeat(32)
+    const entries = [
+      { file_name: 'a.js', file_hash: 'cd'.repeat(32), s3_path: deltaPath(`5476a39b3d/${sha}_a.js`) },
+      { file_name: 'b.js', file_hash: 'ef'.repeat(32), s3_path: deltaPath(`${sha}_b.js`) },
+    ]
+    await withConfig({ compact_enabled: false, sessions_enabled: false }, async (client) => {
+      await client.query(
+        `INSERT INTO private.settings (name, value) VALUES ('CAPGO_PLUGIN_STATE_SYNC_ENABLED', 'true')
+         ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value`,
+      )
+      const ids = entries.map((_, index) => -9_695_000 - entries.length + index)
+      await client.query(
+        `INSERT INTO public.delta_files (id, app_id, s3_path, file_name, file_hash, file_size, path_key, entry_key, created_at)
+         SELECT e.id, $1, e.s3_path, e.file_name, e.file_hash, 0, public.delta_path_key(e.s3_path),
+           public.delta_entry_key(e.s3_path, e.file_name, e.file_hash), now() - interval '1 hour'
+         FROM jsonb_to_recordset($2::jsonb) AS e(id bigint, s3_path text, file_name text, file_hash text)`,
+        [APP_ID, JSON.stringify(entries.map((entry, index) => ({ ...entry, id: ids[index] })))],
+      )
+      await client.query('INSERT INTO public.version_files (app_version_id, file_ids) VALUES ($1, $2::bigint[])', [versionId, ids])
+      const manifestJobs = async () => Number((await client.query<{ count: string }>(
+        `SELECT count(*) AS count FROM public.plugin_state_sync_pending WHERE app_id = $1 AND kind = 'manifest' AND ref = $2`,
+        [APP_ID, String(versionId)],
+      )).rows[0].count)
+      await client.query(`DELETE FROM public.plugin_state_sync_pending WHERE app_id = $1`, [APP_ID])
+
+      await setSwitch(client, 'compact_enabled', true)
+      await setSwitch(client, 'sessions_enabled', true)
+      await client.query(
+        `INSERT INTO public.backfill_progress (job_name, scope_key, cutover_at, last_processed_id)
+         VALUES ('delta_files_compact', 'all', now(), $1)
+         ON CONFLICT (job_name, scope_key) DO UPDATE SET last_processed_id = EXCLUDED.last_processed_id`,
+        [ids[0] - 1],
+      )
+      expect((await client.query('SELECT public.delta_files_compact($1) AS count', [ids.length])).rows[0].count).toBe(2)
+      expect((await client.query('SELECT count(*)::int AS count FROM public.delta_files WHERE id = ANY($1::bigint[]) AND path_sha IS NOT NULL AND path_session IS NULL', [ids])).rows[0].count).toBe(2)
+      expect(await manifestJobs()).toBe(0)
+
+      await client.query('UPDATE public.delta_files SET file_size = 42 WHERE id = $1 AND file_size = 0', [ids[0]])
+      expect(await manifestJobs()).toBe(1)
     })
   })
 })
