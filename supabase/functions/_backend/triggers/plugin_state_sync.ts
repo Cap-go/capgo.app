@@ -662,7 +662,10 @@ export function pluginStateManifestPublication(doc: PluginStateManifestDoc | Plu
 }
 
 async function syncManifests(source: SourceReader, store: SyncStore, versionIds: number[], completed?: (versionId: number) => void) {
-  await runLimited(versionIds, MANIFEST_CONCURRENCY, versionId => source.manifest(async () => {
+  // Each producer transaction queues its own pending row, so one claim can
+  // carry the same version many times (one per file size filled in). A
+  // manifest is read once per drain; the ack settles every row by kind/ref.
+  await runLimited([...new Set(versionIds)], MANIFEST_CONCURRENCY, versionId => source.manifest(async () => {
     const doc = await buildManifestDoc(source, versionId)
     if (doc)
       await putJson(store, pluginStateManifestKey(versionId), pluginStateManifestPublication(doc))
