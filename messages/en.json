@@ -4883,5 +4883,8 @@
   "trial-near-limit-detail-one-day": "{percent}% of trial {metric} used · 1 day left",
   "plan-usage-metric-mau": "MAU",
   "plan-usage-metric-storage": "storage",
-  "plan-usage-metric-build_time": "build minutes"
+  "plan-usage-metric-build_time": "build minutes",
+  "account-notification-update-failed": "Couldn't save your notification preference. Try again.",
+  "account-notification-updated": "Notification preference saved",
+  "cannot-create-channel": "Couldn't create the channel. Check the name and try again."
 }

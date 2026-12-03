@@ -1,7 +1,7 @@
 # Self-hosted GoTrue on Cloudflare (auth migration, PR 2)
 
-GoTrue v2.199.0 (the release hosted Supabase Auth runs for our project) in a
-Cloudflare container, on the production database in schema `auth_cf` as role
+GoTrue v2.199.0 (the release hosted Supabase Auth runs for our project, plus our
+patch: see Our fork) in a Cloudflare container, on the production database in schema `auth_cf` as role
 `gotrue_cf`. The GoTrue Worker has no route: the production API binds it, and
 `sb.capgo.app/auth/v1/*` reaches it through the API relay (see Cutover).
 
@@ -18,6 +18,23 @@ console → API relay /private/console/auth/* → GOTRUE service binding
 
 GoTrue reads its database namespace from `DB_NAMESPACE` (not `GOTRUE_DB_NAMESPACE`).
 With the wrong name it silently uses `auth`.
+
+## Our fork: Cap-go/auth
+
+The image is built from our fork [Cap-go/auth](https://github.com/Cap-go/auth), not
+`supabase/gotrue`. Branch `capgo/v2.199.0` is upstream tag `v2.199.0` plus one patch:
+a passkey sign-in counts as password **and** 2FA. Passkeys need user verification
+(Face ID, Touch ID, Windows Hello or the device PIN), and a passkey sign-in gives an
+`aal2` session and token. The local Supabase CLI still runs the stock GoTrue, so
+locally a passkey sign-in stays `aal1`.
+
+The `Dockerfile` builds the fork from source at `GOTRUE_COMMIT` and reports
+`GOTRUE_VERSION` (for example `v2.199.0-capgo.1`) in `health`. `wrangler deploy`
+pushes the image to Cloudflare's registry, so there is no other registry.
+
+To bump GoTrue: in the fork, branch `capgo/<new version>` from the upstream tag,
+cherry-pick our patch, run its tests (`go test ./... -p 1` with `hack/postgresd.sh`
+and `make migrate_test`), merge, then set `GOTRUE_COMMIT` and `GOTRUE_VERSION` here.
 
 ## Secrets: `internal/cloudflare_gotrue_auth/.env.prod`
 

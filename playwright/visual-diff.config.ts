@@ -1536,6 +1536,39 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
       await page.locator('[data-test="mcp-connect-card"]').waitFor({ state: 'visible', timeout: 30_000 })
     },
   },
+  {
+    // A paid org over its plan with no credits: updates stop, so the navbar status is red.
+    slug: 'org-billing-limit-reached',
+    path: '/dashboard',
+    auth: true,
+    prepare: async (page) => {
+      await page.route('**/private/config', route => route.fulfill({ json: { stripeEnabled: true } }))
+      await routeConsoleQuery(page, 'get_orgs_v7', route => forwardConsoleQuery(route, (org: any) => ({ ...org, paying: true, trial_left: 0, can_use_more: false, credit_available: 0 })))
+      await page.reload()
+      await page.locator('[data-test="org-billing-status"]').first().waitFor({ state: 'visible', timeout: 30_000 })
+    },
+  },
+  {
+    // The first channel tab holds the channel settings.
+    slug: 'channel-settings-tab',
+    path: '/app/com.demo.app/channel/1',
+    auth: true,
+    prepare: async (page) => {
+      await dismissRemindMeLater(page)
+      await page.getByText('Disable auto downgrade under native', { exact: true }).waitFor({ state: 'visible', timeout: 30_000 })
+    },
+  },
+  {
+    // The delete organization dialog names its destructive action.
+    slug: 'org-delete-dialog',
+    path: '/settings/organization',
+    auth: true,
+    prepare: async (page) => {
+      await dismissRemindMeLater(page)
+      await page.getByRole('button', { name: 'Delete organization', exact: true }).last().click()
+      await page.locator('[data-test="confirm-button"]').waitFor({ state: 'visible', timeout: 30_000 })
+    },
+  },
 ]
 
 export const visualDiffViewport = {

@@ -55,6 +55,11 @@ function isSlow(request: HttpDispatchRequest) {
   return request.timeoutMs > SLOW_REQUEST_TIMEOUT_MS
 }
 
+// WARNING: runaway billing. Read docs/durable-objects.md before changing this
+// file. This is the only Durable Object allowed to loop forever: exactly one
+// object, a 1 s alarm, stopped by removing the QUEUE_DISPATCHER binding.
+// Never create more than one, and never copy this alarm loop into another DO.
+
 /**
  * Replaces pg_net for routed targets: every second, claim the wakeups the
  * database wrote to public.http_dispatch_outbox and send them.

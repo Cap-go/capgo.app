@@ -77,7 +77,7 @@ const STATS_ACTION_RE = /^\w{1,64}$/
 // PROVIDER_INFRA_ASNS (plugin_runtime/utils/providerAsns.ts): without a fill
 // the snippet does not know whether the app blocks them, so their /stats keep
 // reaching the worker, which answers them 429 when it does.
-const PROVIDER_ASNS = new Set([15169, 16591, 19527, 36040, 36492, 43515, 139070, 396982, 714, 6185])
+const PROVIDER_ASNS = new Set([15169, 19527, 36040, 36492, 43515, 139070, 396982, 714, 6185])
 const EDGE_FILL_HEADER = 'X-Capgo-Edge-Fill'
 const EDGE_IP_LIMIT_HEADER = 'X-Capgo-Edge-Ip-Limit'
 const EDGE_STAT_HEADER = 'X-Capgo-Edge-Stat'

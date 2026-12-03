@@ -1,7 +1,9 @@
 import type { Context } from 'hono'
 
 import { CacheHelper } from './cache.ts'
+import { APPLE_TEST_NETWORKS } from './appleTestNetworks.generated.ts'
 import { cloudlog } from './logging.ts'
+import { networkKey } from './networkKey.ts'
 import { APPLE_PROVIDER_ASNS, GOOGLE_PROVIDER_ASNS, PROVIDER_INFRA_ASNS } from './providerAsns.ts'
 
 interface IpApiResponse {
@@ -21,7 +23,9 @@ interface InvalidIpInfo {
   provider: Provider | null
 }
 
-const PROVIDER_IP_CACHE_PATH = '/provider-ip-classifier'
+// v2: lookups stored before Google VPN and Apple offices stopped being blocked
+// would keep blocking them for a day.
+const PROVIDER_IP_CACHE_PATH = '/provider-ip-classifier-v2'
 const PROVIDER_IP_CACHE_TTL_SECONDS = 60 * 60 * 24 // 24h
 const PROVIDER_IP_FALLBACK_TTL_SECONDS = 60 * 5 // 5min after a failed lookup
 const IP_API_DEFAULT_BACKOFF_SECONDS = 60
@@ -30,7 +34,12 @@ const GOOGLE_KEYWORDS = ['google cloud', 'google llc', 'google infrastructure', 
 const GOOGLE_ASNS = new Set(GOOGLE_PROVIDER_ASNS.map(asn => `AS${asn}`))
 const APPLE_KEYWORDS = ['apple inc', 'apple computer', 'apple cloud', 'apple data', 'apple internet']
 const APPLE_ASNS = new Set(APPLE_PROVIDER_ASNS.map(asn => `AS${asn}`))
+const APPLE_ASN_NUMBERS = new Set<number>(APPLE_PROVIDER_ASNS)
 const PROVIDER_ASN_NUMBERS = new Set(PROVIDER_INFRA_ASNS)
+// VPN by Google (Pixel, Google One): people's phones on Google's ASN. ip-api
+// names it "Google One Services"; its own geofeed calls it "VPN by Google".
+const GOOGLE_CONSUMER_KEYWORDS = ['google one', 'vpn by google']
+const APPLE_TEST_NETWORK_KEYS = new Set(APPLE_TEST_NETWORKS)
 
 type CacheableInvalidIpInfo = InvalidIpInfo & {
   cachedUntil: number
@@ -69,36 +78,44 @@ function hasKeywordMatch(value: string, terms: string[]) {
   return terms.some(term => value.includes(term))
 }
 
-function isCloudDatacenterIp(ipInfo: IpApiResponse) {
-  return ipInfo.proxy === true || ipInfo.hosting === true
+/**
+ * Apple's network carries its employees as well as App Review, and ip-api
+ * cannot tell them apart (it labels office egress as hosting and the App
+ * Review networks as not). Only the networks that serve dozens of different
+ * apps a day are test devices (scripts/generate-apple-test-networks.ts).
+ */
+function isAppleTestNetwork(ip: string) {
+  const key = networkKey(ip)
+  return key !== null && APPLE_TEST_NETWORK_KEYS.has(key)
 }
 
-function classifyProvider(ipInfo: IpApiResponse): Provider | null {
+function appleTestNetworkInfo(ip: string): InvalidIpInfo {
+  return isAppleTestNetwork(ip) ? { blocked: true, provider: 'apple' } : { blocked: false, provider: null }
+}
+
+function classifyProvider(ip: string, ipInfo: IpApiResponse): Provider | null {
   const asn = parseAsn(ipInfo.as)
   const text = normalize([ipInfo.isp, ipInfo.org, ipInfo.asname].join(' '))
-  const isDatacenter = isCloudDatacenterIp(ipInfo)
 
-  if (!isDatacenter)
+  if ((asn && APPLE_ASNS.has(asn)) || hasKeywordMatch(text, APPLE_KEYWORDS))
+    return isAppleTestNetwork(ip) ? 'apple' : null
+
+  // Only hosting: a proxy without hosting is a consumer VPN or relay, whose
+  // users are people (VPN by Google is proxy, not hosting, on ip-api).
+  if (ipInfo.hosting !== true || hasKeywordMatch(text, GOOGLE_CONSUMER_KEYWORDS))
     return null
 
-  if (asn && GOOGLE_ASNS.has(asn))
+  if ((asn && GOOGLE_ASNS.has(asn)) || hasKeywordMatch(text, GOOGLE_KEYWORDS))
     return 'google'
-  if (asn && APPLE_ASNS.has(asn))
-    return 'apple'
-
-  if (hasKeywordMatch(text, GOOGLE_KEYWORDS))
-    return 'google'
-  if (hasKeywordMatch(text, APPLE_KEYWORDS))
-    return 'apple'
 
   return null
 }
 
-function parseProviderResult(res: IpApiResponse): InvalidIpInfo {
+function parseProviderResult(ip: string, res: IpApiResponse): InvalidIpInfo {
   if (res.status !== 'success')
     return { blocked: false, provider: null }
 
-  const provider = classifyProvider(res)
+  const provider = classifyProvider(ip, res)
   return { blocked: provider !== null, provider }
 }
 
@@ -119,6 +136,11 @@ function isInternalOrPrivateIp(ip: string) {
 
   const secondOctet = Number.parseInt(lower.slice(4, secondOctetEnd), 10)
   return secondOctet >= 16 && secondOctet <= 31
+}
+
+function connectingAsn(context: Context | undefined) {
+  const cf = (context?.req?.raw as { cf?: { asn?: unknown } } | undefined)?.cf
+  return typeof cf?.asn === 'number' && cf.asn > 0 ? cf.asn : null
 }
 
 /**
@@ -267,7 +289,7 @@ async function storeInvalidIpInfo(context: Context | undefined, ip: string, info
 async function fetchProviderIpInfo(ip: string, context?: Context): Promise<{ info: InvalidIpInfo, failed: boolean }> {
   try {
     const response = await ipapi(ip)
-    return { info: parseProviderResult(response), failed: response.status !== 'success' }
+    return { info: parseProviderResult(ip, response), failed: response.status !== 'success' }
   }
   catch (error) {
     cloudlog({
@@ -315,6 +337,11 @@ export async function invalidIpInfo(ip: string, context?: Context): Promise<Inva
 
   if (isOutsideProviderNetwork(context))
     return { blocked: false, provider: null }
+
+  // Apple is decided by network alone: no ip-api lookup.
+  const asn = connectingAsn(context)
+  if (asn !== null && APPLE_ASN_NUMBERS.has(asn))
+    return appleTestNetworkInfo(ip)
 
   return lookupProviderIpInfo(context, ip).catch(() => ({ blocked: false, provider: null }))
 }

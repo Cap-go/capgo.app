@@ -332,7 +332,7 @@ test.describe('API Key Management', () => {
     await expect(editDialog.locator('[data-test="create-key-app-only-scope"]')).toBeChecked()
     await expect(editDialog.locator('[data-test^="create-key-org-role-"]')).toHaveCount(0)
     await expect(editDialog.locator('[data-test="create-key-app-role-select"]')).toHaveValue('app_preview')
-    await page.getByRole('button', { name: 'Confirm' }).click()
+    await page.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(page.locator('[data-test="toast"]')).toContainText('API key updated')
 
     await assertAppOnlyBindings()
@@ -350,7 +350,7 @@ test.describe('API Key Management', () => {
     const dialog = page.locator('#dialog-v2-content')
     await expect(page.getByRole('heading', { name: 'Edit API key' })).toBeVisible()
     await dialog.locator('[data-test="create-key-org-role-org_admin"]').check()
-    await page.getByRole('button', { name: 'Confirm' }).click()
+    await page.getByRole('button', { name: 'Save', exact: true }).click()
 
     const toast = page.locator('[data-test="toast"]')
     await expect(toast).toContainText('API key updated')

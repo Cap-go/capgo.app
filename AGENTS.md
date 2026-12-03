@@ -74,6 +74,23 @@ Org-perm / invite **oracle** RPCs (`invite_user_to_org_rbac`, `get_org_perm_for_
 `tests/security-oracle-rpc-hardening.test.ts`. That is separate from the published
 CLI identity path (`get_user_id(text)` with a valid API key must keep working).
 
+## MUST NOT: leave a Durable Object running (runaway billing)
+
+**A Durable Object is billed for as long as anything in it is still pending:** a
+timer, an `AbortSignal.timeout`, a `waitUntil` / `backgroundTask()` promise, an
+open socket (a Hyperdrive client: up to 15 min), an alarm that re-arms itself.
+Nothing fails and no test catches it; it shows up on the bill. One leftover 60 s
+timer made each object about 750 times more expensive (60 s vs 0.08 s). The queue
+DOs create one object per message, thousands per hour.
+
+Before you change any DO class, or any `/triggers/*` handler a queue runs (they
+run inside `QueueMessage`), read **[docs/durable-objects.md](docs/durable-objects.md)**.
+You MUST NOT remove the `ctx.abort()` reset or `scope.settle()` in
+`cloudflare_workers/api/queue_do.ts`, add an alarm without a stop condition, or
+leave a timer, socket or unawaited promise in a DO that is not reset (the single
+always-on `QueueDispatcher` loop is the only exception). Emergency
+stop for a queue: delete its row in `public.queue_do_targets`.
+
 ## Essential Development Commands
 
 ### Building and Development
@@ -299,7 +316,9 @@ backfill code, design for this scale:
   dropped in `20261125134644_drop_pg_net`; do not add it back. Locally and in
   CI, `scripts/start-cloudflare-workers.sh` starts the dispatcher and points
   `db_url` at the host Supabase URL. The dispatcher only sends to origins in
-  `SUPABASE_URL` / `HTTP_DISPATCH_ALLOWED_ORIGINS`.
+  `SUPABASE_URL` / `HTTP_DISPATCH_ALLOWED_ORIGINS`. Queues listed in
+  `public.queue_do_targets` run on the Queue DOs instead of `/sync`; read
+  [docs/durable-objects.md](docs/durable-objects.md) before touching them.
 - Do not assume a `202` HTTP response means queue work finished. If the handler
   uses background work, prove the work can finish inside the runtime limits and
   that successful queue messages are deleted before visibility timeout expires.

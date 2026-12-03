@@ -31,7 +31,8 @@ export function canContinueAppDeletion(feedback: Pick<AppDeletionFeedback, 'reas
 }
 
 export function isAppDeletionConfirmationValid(confirmation: string, appId: string) {
-  return confirmation === appId
+  // Surrounding whitespace from a paste is not a typo; the ID itself must match exactly.
+  return confirmation.trim() === appId
 }
 
 export function getAppDeletionTrackingProperties(
