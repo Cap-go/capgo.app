@@ -18,7 +18,7 @@ describe('snippet-edge-stats:setup', () => {
     const job = logpushJobBody('r2://bucket/{DATE}')
     expect(job.dataset).toBe('http_requests')
     expect(job.output_options.field_names).toContain('ResponseHeaders')
-    expect(JSON.parse(job.filter).where.or.map((condition: { value: string }) => condition.value)).toEqual(['/updates', '/stats', '/plugin/updates', '/plugin/stats'])
+    expect(JSON.parse(job.filter).where.or.map((condition: { value: string }) => condition.value)).toEqual(['/updates', '/stats', '/channel_self', '/plugin/updates', '/plugin/stats', '/plugin/channel_self'])
   })
 
   it('updates an existing Logpush job only when a setting differs', () => {

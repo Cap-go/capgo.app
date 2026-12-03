@@ -88,7 +88,9 @@ const EDGE_KIND_HEADER = 'X-Edge-Kind'
 // worker refuses stop reaching it.
 const EDGE_INVALID_HEADER = 'X-Capgo-Edge-Invalid'
 // Paths Logpush ships (setup-snippet-edge-stats.ts): only those are answered.
-const EDGE_ANSWER_PATHS = new Set(['/updates', '/stats'])
+// /channel_self: PUT (get channel) only, and only with a v8 fill, which the
+// worker teaches once SNIPPET_EDGE_CHANNEL_SELF is on (after Logpush ships it).
+const EDGE_ANSWER_PATHS = new Set(['/updates', '/stats', '/channel_self'])
 // Hosts that reach the same workers keep their Cache API entries (edge
 // answers, on-prem, IP limits, circuit breakers) under plugin.capgo.app: keys
 // on another hostname of the zone work in snippets (snippet-edge-probe), and
@@ -887,6 +889,25 @@ function isAnswerableUpdatesBody(body, appId, fill) {
     && (!body.key_id || !fill.k || body.key_id === fill.k)
 }
 
+/**
+ * The worker's PUT /channel_self of a plugin keeping its override locally
+ * (x.34.0+): channelSelfRequestSchema, a version_build the parser keeps, and
+ * an answer that only echoes the body.
+ */
+function isAnswerableChannelSelfBody(body, appId) {
+  return isPlainObject(body)
+    && body.app_id === appId
+    && typeof body.device_id === 'string' && DEVICE_ID_RE.test(body.device_id)
+    && DEVICE_PLATFORMS.has(body.platform)
+    && typeof body.version_name === 'string'
+    && typeof body.version_build === 'string' && isAnswerableStatsVersionBuild(body.version_build)
+    && typeof body.is_emulator === 'boolean' && typeof body.is_prod === 'boolean'
+    && isAnswerablePluginVersion(body.plugin_version, true)
+    && ['defaultChannel', 'channel', 'custom_id', 'version_os'].every(key => isOptionalString(body[key]))
+    && isOptionalString(body.install_source, 64)
+    && isOptionalString(body.key_id, 20)
+}
+
 function isValidStatsMetadata(metadata) {
   if (metadata === undefined)
     return true
@@ -1078,6 +1099,19 @@ async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBod
     return edgeAnswerResponse(JSON.stringify(answer), statHeader)
   }
 
+  if (endpoint === 'channel_self') {
+    if (request.method !== 'PUT' || fill?.v !== 8 || !isLiveEdgeFill(fill, appId, body?.device_id) || !isAnswerableChannelSelfBody(body, appId))
+      return null
+    const statHeader = edgeStatHeader({ e: 'channel_self', b: rawBody })
+    if (!statHeader)
+      return null
+    // The worker's answer, key order included.
+    const answer = body.channel
+      ? { channel: body.channel, status: 'override', allowSet: true }
+      : { channel: body.defaultChannel || 'production', status: 'default' }
+    return edgeAnswerResponse(JSON.stringify(answer), statHeader)
+  }
+
   return null
 }
 
@@ -1089,7 +1123,8 @@ function parseEdgeFill(value, endpoint) {
     // v5: already_on_builtin answer (b: channel switches), pa optional, never kv.
     // v6: /updates answer of an app with a few overrides (xd), pa and b optional, never kv.
     // v7: /updates auto-update strategy block (bl), pa and xd optional, never kv or b.
-    if (!isPlainObject(fill) || ![2, 3, 4, 5, 6, 7].includes(fill.v) || fill.e !== endpoint || typeof fill.tags !== 'string')
+    // v8: PUT /channel_self answer, pa optional, never kv, b, xd or bl.
+    if (!isPlainObject(fill) || ![2, 3, 4, 5, 6, 7, 8].includes(fill.v) || fill.e !== endpoint || typeof fill.tags !== 'string')
       return null
     if ((fill.v === 2 && fill.pa !== undefined) || (fill.v === 3 && fill.pa === undefined))
       return null
@@ -1104,6 +1139,8 @@ function parseEdgeFill(value, endpoint) {
     if (fill.xd !== undefined && (endpoint !== 'updates' || !Array.isArray(fill.xd) || fill.xd.length > MAX_EDGE_EXCLUDED_DEVICES || !fill.xd.every(hash => typeof hash === 'string' && DEVICE_HASH_RE.test(hash))))
       return null
     if ((fill.v === 7) !== (fill.bl !== undefined))
+      return null
+    if ((fill.v === 8) !== (endpoint === 'channel_self'))
       return null
     if (fill.bl !== undefined && (endpoint !== 'updates' || fill.n === 'builtin' || !isBlockedRule(fill.bl)))
       return null
@@ -1296,7 +1333,7 @@ export default {
           return entry.response
         }
         // A restricted app is only answered by the worker (its document holds no fill).
-        if (edgeDoc && method === 'POST' && !servingRegions) {
+        if (edgeDoc && (method === 'POST' || (method === 'PUT' && endpoint === 'channel_self')) && !servingRegions) {
           const rawBody = new TextDecoder().decode(requestBody)
           const answer = await tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBody, edgeDoc)
           if (answer)

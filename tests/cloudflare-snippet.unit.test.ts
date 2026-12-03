@@ -1531,3 +1531,105 @@ describe('cloudflare snippet on a regional worker host', () => {
     expect(seen[0].headers.get('x-capgo-snippet-forward')).toBe('1')
   })
 })
+
+describe('cloudflare snippet get channel answers', () => {
+  let cache: Cache
+  const channelSelfFill = fillHeader({ v: 8, e: 'channel_self', ks: 0 })
+
+  function channelSelfBody(overrides: Record<string, unknown> = {}) {
+    return { ...updatesBody(), version_os: '17.0', ...overrides }
+  }
+
+  function putRequest(body: unknown, method = 'PUT', options: { asn?: number } = {}) {
+    const request = new Request('https://plugin.capgo.app/channel_self', {
+      method,
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '203.0.113.7' },
+      body: JSON.stringify(body),
+    })
+    Object.defineProperty(request, 'cf', { value: { colo: 'CDG', asn: options.asn ?? 3215 } })
+    return request
+  }
+
+  function workerAnswer(body: Record<string, unknown>, fill: string | null = channelSelfFill) {
+    const answer = body.channel
+      ? { channel: body.channel, status: 'override', allowSet: true }
+      : { channel: body.defaultChannel || 'production', status: 'default' }
+    return new Response(JSON.stringify(answer), { status: 200, headers: { 'Content-Type': 'application/json', ...(fill ? { 'X-Capgo-Edge-Fill': fill } : {}) } })
+  }
+
+  beforeEach(() => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    cache = buildCache()
+    vi.stubGlobal('caches', { default: cache })
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  async function learn(fill: string | null = channelSelfFill) {
+    const fetchMock = vi.fn(async (input: Request | string, init?: RequestInit) => workerAnswer(JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer)), fill))
+    installFetch(fetchMock)
+    const first = await snippet.fetch(putRequest(channelSelfBody()))
+    expect(first.headers.get('X-Capgo-Edge-Fill')).toBeNull()
+    expect(first.headers.get('X-Capgo-Edge-Stat')).toBeNull()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    return fetchMock
+  }
+
+  it('learns the v8 fill and answers every device the way the worker does, with its stat', async () => {
+    const fetchMock = await learn()
+    for (const body of [
+      channelSelfBody({ device_id: OTHER_DEVICE_ID }),
+      channelSelfBody({ device_id: OTHER_DEVICE_ID, channel: 'beta' }),
+      channelSelfBody({ device_id: OTHER_DEVICE_ID, defaultChannel: undefined }),
+      channelSelfBody({ device_id: OTHER_DEVICE_ID, defaultChannel: '', channel: '' }),
+      channelSelfBody({ device_id: OTHER_DEVICE_ID, plugin_version: '5.34.0', version_build: '' }),
+    ]) {
+      cache.match.mockClear()
+      const answer = await snippet.fetch(putRequest(body))
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(answer.headers.get('X-Capgo-Edge')).toBe('answer')
+      expect(await answer.text()).toBe(await workerAnswer(body, null).text())
+      expect(decodeSnippetEdgeStat(answer.headers.get('X-Capgo-Edge-Stat')!)).toEqual({ e: 'channel_self', b: JSON.stringify(body) })
+      // One subrequest: the app entry.
+      expect(cache.match).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('sends set, delete, older plugins, invalid bodies and provider networks to the worker', async () => {
+    const fetchMock = await learn(fillHeader({ v: 8, e: 'channel_self', ks: 0, pa: [15169] }))
+    const cases: Array<[Record<string, unknown>, string?, { asn?: number }?]> = [
+      [channelSelfBody({ plugin_version: '7.33.9' })],
+      [channelSelfBody({ plugin_version: '6.34.0-beta.1' })],
+      [channelSelfBody({ plugin_version: '4.40.0' })],
+      [channelSelfBody({ plugin_version: undefined })],
+      [channelSelfBody({ version_build: 'not a version' })],
+      [channelSelfBody({ platform: 'web' })],
+      [channelSelfBody({ app_id: 'com.other.app' })],
+      [channelSelfBody({ is_prod: 'yes' })],
+      [channelSelfBody({ key_id: 'x'.repeat(21) })],
+      [channelSelfBody(), 'POST'],
+      [channelSelfBody(), 'PUT', { asn: 15169 }],
+    ]
+    for (const [body, method, options] of cases) {
+      const before = fetchMock.mock.calls.length
+      const response = await snippet.fetch(putRequest(body, method, options))
+      expect(response.headers.get('X-Capgo-Edge')).toBeNull()
+      expect(fetchMock.mock.calls.length).toBe(before + 1)
+    }
+  })
+
+  it('never answers without a v8 fill: older fills and other endpoints are not stored', async () => {
+    const fetchMock = await learn(fillHeader({ e: 'channel_self' }))
+    await snippet.fetch(putRequest(channelSelfBody({ device_id: OTHER_DEVICE_ID })))
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    // A v8 fill on /updates is refused too.
+    const updatesFetch = vi.fn(async () => noNewWithFill(fillHeader({ v: 8, e: 'updates', n: '1.2.3', k: null, cs: true })))
+    installFetch(updatesFetch)
+    await snippet.fetch(buildRequest('/updates', updatesBody()))
+    await snippet.fetch(buildRequest('/updates', updatesBody({ device_id: OTHER_DEVICE_ID })))
+    expect(updatesFetch).toHaveBeenCalledTimes(2)
+  })
+})
