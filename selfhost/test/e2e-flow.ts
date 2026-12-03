@@ -6,7 +6,7 @@
 //   E2E_WORK        an empty scratch directory for the test app
 
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import process from 'node:process'
 
@@ -53,13 +53,17 @@ function ok(message: string): void {
 }
 
 function runCli(step: string, cwd: string, args: readonly string[]): void {
-  // Run by this same bun binary (no PATH lookup). Output goes straight to the log: a failing
-  // command explains itself there.
+  // Run by this same bun binary (no PATH lookup). Output goes to a file, then to the log: the
+  // CLI exits as soon as it fails, which can drop what it wrote to a pipe.
+  const logPath = join(work, 'cli.log')
+  const logFile = openSync(logPath, 'w')
   const res = spawnSync(process.execPath, [cli, ...args, '--api-host', `${publicUrl}/api`, '--files-host', publicUrl], {
     cwd,
-    stdio: ['ignore', 'inherit', 'inherit'],
+    stdio: ['ignore', logFile, logFile],
     env: { ...process.env, CI: 'true', CAPGO_DISABLE_TELEMETRY: 'true' },
   })
+  closeSync(logFile)
+  process.stdout.write(readFileSync(logPath, 'utf8'))
   if (res.error)
     throw new StepError(`${step}: could not run the CLI: ${res.error.message}`)
   if (res.status !== 0)
