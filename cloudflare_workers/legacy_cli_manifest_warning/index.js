@@ -51,24 +51,32 @@ function authRelayTarget(url) {
   return `https://api.capgo.app/private/console/auth/${url.pathname.slice(AUTH_PREFIX.length)}${url.search}`
 }
 
-// CLIs older than 8.90.1 upload with supabase-js against PostgREST on sb.capgo.app.
-// The upload calls run on the API (/private/legacy_cli/rest) through the console
-// query compiler instead of hosted PostgREST; other PostgREST paths stay on Supabase.
+// Hosted PostgREST is closed to API clients. CLIs older than 8.90.1 call it with
+// supabase-js on sb.capgo.app: those calls run on the API (/private/legacy_cli/rest)
+// through the console query compiler. Our own services (secret key) still pass;
+// every other /rest/v1 call gets a 403.
 // Same lists as supabase/functions/_backend/utils/legacy_cli_rest_allowlist.ts.
 const REST_PREFIX = '/rest/v1/'
 const LEGACY_REST_TABLES = new Set([
   'app_versions',
   'apps',
   'channels',
+  'manifest',
+  'orgs',
 ])
 const LEGACY_REST_RPCS = new Set([
+  'check_org_members_2fa_enabled',
+  'check_org_members_password_policy',
   'cli_check_permission',
   'exist_app_v2',
   'exist_app_versions',
   'get_app_versions',
   'get_channel_current_bundle_rbac',
+  'get_org_members',
   'get_organization_cli_warnings',
+  'get_orgs_v7',
   'get_user_id',
+  'has_2fa_enabled',
   'has_usage_credits_org',
   'is_allowed_action_org',
   'is_allowed_action_org_action',
@@ -76,20 +84,42 @@ const LEGACY_REST_RPCS = new Set([
   'is_trial_org',
   'reject_access_due_to_2fa_for_app',
   'reject_access_due_to_2fa_for_org',
+  'request_actor_email_adress',
   'request_actor_user_id',
 ])
+const REST_CLOSED = {
+  code: '42501',
+  details: null,
+  hint: null,
+  message: 'This API is not public. Upgrade to the latest CLI by running the same command with npx @capgo/cli@latest.',
+}
 
+function isRestPath(url) {
+  return url.hostname === 'sb.capgo.app' && url.pathname.startsWith(REST_PREFIX)
+}
+
+// An old CLI sends its Capgo API key in `capgkey` and the publishable key as bearer.
 function legacyRestTarget(url, headers) {
   const authorization = headers.get('authorization')
   if (!headers.get('capgkey') || (authorization && authorization !== `Bearer ${headers.get('apikey')}`))
-    return null
-  if (url.hostname !== 'sb.capgo.app' || !url.pathname.startsWith(REST_PREFIX))
     return null
   const path = url.pathname.slice(REST_PREFIX.length)
   const match = /^(rpc\/)?([a-z_][a-z0-9_]*)$/.exec(path)
   if (!match || !(match[1] ? LEGACY_REST_RPCS : LEGACY_REST_TABLES).has(match[2]))
     return null
   return `https://api.capgo.app/private/legacy_cli/rest/v1/${path}${url.search}`
+}
+
+// Supabase still checks the key; this only keeps the public keys out.
+function isInternalRestCall(headers) {
+  return headers.get('apikey')?.startsWith('sb_secret_') === true
+}
+
+function restClosed() {
+  return new Response(JSON.stringify(REST_CLOSED), {
+    status: 403,
+    headers: { 'cache-control': 'no-store', 'content-type': 'application/json; charset=utf-8' },
+  })
 }
 
 const legacySnippet = {
@@ -111,11 +141,16 @@ const legacySnippet = {
     if (target)
       return fetch(new Request(target, request))
 
+    if (!isRestPath(url))
+      return fetch(request)
+    if (isInternalRestCall(request.headers))
+      return fetch(request)
     const restTarget = legacyRestTarget(url, request.headers)
-    const upstream = restTarget ? new Request(restTarget, request) : request
+    if (!restTarget)
+      return restClosed()
+    const upstream = new Request(restTarget, request)
 
     const isWarningsRpc = request.method === 'POST'
-      && url.hostname === 'sb.capgo.app'
       && url.pathname === '/rest/v1/rpc/get_organization_cli_warnings'
 
     if (!isWarningsRpc)

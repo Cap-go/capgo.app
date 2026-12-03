@@ -10,6 +10,7 @@ const TESTS_DIR = join(process.cwd(), 'tests')
 
 // Files that may mention the PostgREST path without calling it.
 const REST_PATH_ALLOWED: Record<string, string> = {
+  'tests/cli-compat.test.ts': 'sends the published CLI\'s PostgREST calls to /private/legacy_cli/rest, like the sb.capgo.app snippet',
   'tests/cli-preview-lifecycle.test.ts': 'asserts the CLI does not call PostgREST',
   'tests/console-auth-proxy.unit.test.ts': 'path traversal input for the auth proxy',
   'tests/http-dispatch.unit.test.ts': 'origin parsing input',

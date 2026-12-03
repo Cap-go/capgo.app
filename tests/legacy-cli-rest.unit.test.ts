@@ -162,10 +162,10 @@ describe('legacy CLI PostgREST translation', () => {
     expect(compiled(sent[2]).query.text).toBe('SELECT to_jsonb(public."request_actor_user_id"()) AS data')
   })
 
-  it('refuses tables and RPCs outside the upload allowlist', () => {
+  it('refuses tables and RPCs outside the old CLI allowlist', () => {
     const base = { search: new URLSearchParams(), accept: null, prefer: null, body: undefined }
     expect(() => legacyRestPlan({ ...base, method: 'GET', path: 'devices' })).toThrow('public.devices')
-    expect(() => legacyRestPlan({ ...base, method: 'POST', path: 'rpc/get_orgs_v7' })).toThrow('public.get_orgs_v7')
+    expect(() => legacyRestPlan({ ...base, method: 'POST', path: 'rpc/is_allowed_capgkey' })).toThrow('public.is_allowed_capgkey')
   })
 })
 
@@ -221,7 +221,7 @@ describe('legacy CLI identity', () => {
   })
 })
 
-describe('legacy CLI upload routing on sb.capgo.app', () => {
+describe('legacy CLI PostgREST routing on sb.capgo.app', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
   })
@@ -249,15 +249,35 @@ describe('legacy CLI upload routing on sb.capgo.app', () => {
     expect(await forwarded.text()).toBe('{"orgid":"o"}')
   })
 
-  it.each([false, true])('preserves a user session on hosted PostgREST (with capgkey: %s)', async (withKey) => {
+  it.each([
+    ['a table outside the allowlist', 'https://sb.capgo.app/rest/v1/devices', { capgkey: 'key-123', apikey: 'sb_publishable_x', authorization: 'Bearer sb_publishable_x' }],
+    ['an RPC outside the allowlist', 'https://sb.capgo.app/rest/v1/rpc/is_allowed_capgkey', { capgkey: 'key-123', apikey: 'sb_publishable_x' }],
+    ['an allowlisted path without a Capgo API key', 'https://sb.capgo.app/rest/v1/apps', { apikey: 'sb_publishable_x' }],
+    ['a user session', 'https://sb.capgo.app/rest/v1/apps', { capgkey: 'key-123', apikey: 'sb_publishable_x', authorization: 'Bearer user-session' }],
+    ['the PostgREST root', 'https://sb.capgo.app/rest/v1/', {}],
+  ])('answers %s with a PostgREST 403 and never reaches Supabase', async (_label, url, headers) => {
     const origin = vi.fn(async (_input: RequestInfo | URL) => Response.json([]))
     vi.stubGlobal('fetch', origin)
-    const headers = new Headers({ authorization: 'Bearer user-session', apikey: 'anon' })
-    if (withKey)
-      headers.set('capgkey', 'key-123')
-    const request = new Request('https://sb.capgo.app/rest/v1/apps', { headers })
+    const response = await snippet.fetch(new Request(url, { headers }))
+    expect(origin).not.toHaveBeenCalled()
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ code: '42501', hint: null, details: null, message: expect.stringContaining('npx @capgo/cli@latest') })
+  })
+
+  it.each(['/rest/v1/devices', '/rest/v1/apps', '/rest/v1/rpc/get_orgs_v7'])('passes %s with the secret key to hosted PostgREST', async (path) => {
+    const origin = vi.fn(async (_input: RequestInfo | URL) => Response.json([]))
+    vi.stubGlobal('fetch', origin)
+    const request = new Request(`https://sb.capgo.app${path}`, { headers: { apikey: 'sb_secret_x', authorization: 'Bearer sb_secret_x', capgkey: 'key-123' } })
     await snippet.fetch(request)
     expect(origin).toHaveBeenCalledWith(request)
+  })
+
+  it('answers the old CLI through the real PostgREST client when a path is closed', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => snippet.fetch(new Request(input, init))))
+    const client = new PostgrestClient('https://sb.capgo.app/rest/v1', { headers: { capgkey: 'key-123', apikey: 'sb_publishable_x', authorization: 'Bearer sb_publishable_x' } })
+    const { error, status } = await client.from('devices').select('device_id')
+    expect(status).toBe(403)
+    expect(error).toMatchObject({ code: '42501', message: expect.stringContaining('npx @capgo/cli@latest') })
   })
 
   it('keeps the legacy manifest warning when the warnings RPC is answered by the API', async () => {
@@ -274,10 +294,9 @@ describe('legacy CLI upload routing on sb.capgo.app', () => {
     expect((await response.json() as Array<{ code: string }>).map(warning => warning.code)).toEqual(['legacy_manifest_upload'])
   })
 
-  it('routes exactly the upload paths in the snippet rule and the snippet source', () => {
+  it('sends every sb.capgo.app PostgREST path to the snippet, which lists the same paths as the API', () => {
     const rule = SNIPPETS.find(item => item.name === 'legacy_cli_manifest_warning')?.rule?.expression ?? ''
-    for (const path of paths)
-      expect(rule).toContain(`"${path}"`)
+    expect(rule).toContain('(http.host eq "sb.capgo.app" and starts_with(http.request.uri.path, "/rest/v1/"))')
     const source = readFileSync(join(import.meta.dirname, '../cloudflare_workers/legacy_cli_manifest_warning/index.js'), 'utf8')
     const listed = (name: string) => [...(new RegExp(`const ${name} = new Set\\(\\[([^\\]]*)\\]\\)`).exec(source)?.[1] ?? '').matchAll(/'([a-z0-9_]+)'/g)].map(match => match[1])
     expect(listed('LEGACY_REST_TABLES')).toEqual([...LEGACY_CLI_REST_TABLES])

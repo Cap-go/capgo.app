@@ -46,17 +46,34 @@ live and only set the rule's name and expression. A new snippet without a
 catalog rule, or a live snippet missing from the catalog, still stops the
 deployment before any write.
 
-## Legacy CLI upload calls
+## PostgREST is closed to the public
 
-CLIs older than 8.90.1 upload bundles with supabase-js, which calls PostgREST on
-`sb.capgo.app`. `legacy_cli_manifest_warning` sends the upload calls (the tables
-and RPCs in `supabase/functions/_backend/utils/legacy_cli_rest_allowlist.ts`) to
-`https://api.capgo.app/private/legacy_cli/rest/v1/...`. Only CLI requests carrying a Capgo API key use the adapter. Requests with a separate user bearer token stay on hosted Supabase. That route turns each
-PostgREST request into a console query, runs it as `anon` with the CLI's
-`capgkey` header in `request.headers` (as PostgREST did), and answers in the
-PostgREST wire format. Other PostgREST paths still reach hosted Supabase. The
-catalog builds the rule's path list from the same allowlist, and
-`tests/legacy-cli-rest.unit.test.ts` checks that the snippet source matches it.
+Hosted PostgREST answers only our own services, which call it with the secret
+key (`service_role`). Two layers enforce it:
+
+- On `sb.capgo.app`, `legacy_cli_manifest_warning` takes every `/rest/v1/*`
+  request. Calls with an `sb_secret_` key pass to Supabase. CLIs older than
+  8.90.1 call PostgREST with supabase-js; their calls (the tables and RPCs in
+  `supabase/functions/_backend/utils/legacy_cli_rest_allowlist.ts`, with a Capgo
+  API key in `capgkey` and no separate user bearer) go to
+  `https://api.capgo.app/private/legacy_cli/rest/v1/...`. Anything else gets a
+  PostgREST-shaped 403 that tells the user to upgrade the CLI.
+- On the raw `xvwzpoazmxkqosrdewyv.supabase.co` host, the
+  `public.postgrest_pre_request()` db_pre_request (migration
+  `20261203234912_close_public_postgrest.sql`) refuses `anon` and
+  `authenticated` with the same 403, one hour after the migration applies (the
+  API and snippet deploys of that release run after the migrations).
+
+The API route turns each PostgREST request into a console query, runs it as
+`anon` with the CLI's `capgkey` header in `request.headers` (as PostgREST did),
+and answers in the PostgREST wire format. The allowlist is every
+`.from()` / `.rpc()` of the published CLIs 8.42.3 to 8.90.0;
+`tests/legacy-cli-rest.unit.test.ts` checks that the snippet source lists the
+same names, and `tests/cli-compat.test.ts` runs `MIN_CLI_VERSION` through a
+proxy that routes like the snippet.
+
+Rollback of the database layer, if an internal caller turns out to use a public
+key: `ALTER ROLE authenticator RESET pgrst.db_pre_request; NOTIFY pgrst, 'reload config';`.
 
 ## Files edge cache
 

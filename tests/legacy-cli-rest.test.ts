@@ -53,6 +53,15 @@ describe('legacy CLI upload calls through /private/legacy_cli/rest', () => {
     expect(await cli.rpc('get_app_versions', { apikey: APIKEY_TEST_ALL, name_version: bundle, appid: appId }).single()).toMatchObject({ error: null, data: expect.any(Number) })
   })
 
+  it('answers the account and organization calls of the other commands', async () => {
+    expect(await cli.rpc('request_actor_email_adress')).toMatchObject({ error: null, data: expect.stringContaining('@') })
+    const orgs = await cli.rpc('get_orgs_v7')
+    expect(orgs.error).toBeNull()
+    expect((orgs.data as Array<{ gid: string }>).map(org => org.gid)).toContain(ORG_ID)
+    expect(await cli.from('orgs').select('id, name').eq('id', ORG_ID).single()).toMatchObject({ error: null, data: { id: ORG_ID } })
+    expect(await cli.rpc('has_2fa_enabled')).toMatchObject({ error: null, data: expect.any(Boolean) })
+  })
+
   it('keeps RLS for an unknown API key', async () => {
     const stranger = legacyCli(randomUUID())
     expect(await stranger.from('apps').select('app_id').eq('app_id', appId)).toMatchObject({ error: null, data: [] })
@@ -60,7 +69,7 @@ describe('legacy CLI upload calls through /private/legacy_cli/rest', () => {
     expect(write.error).not.toBeNull()
   })
 
-  it('refuses PostgREST paths outside the upload allowlist', async () => {
+  it('refuses PostgREST paths outside the old CLI allowlist', async () => {
     const { error, status } = await cli.from('devices').select('device_id').limit(1)
     expect(status).toBe(404)
     expect(error?.code).toBe('PGRST205')

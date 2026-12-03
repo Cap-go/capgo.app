@@ -63,6 +63,15 @@ every backend deploy.
 2. Wait for customers to upgrade (the `cli-*` tag must reflect the new behavior).
 3. Only then revoke or harden the RPC.
 
+### Hosted PostgREST is closed to the public
+
+Only internal calls with the secret key reach hosted PostgREST (see
+`docs/snippets-deployment.md`). supabase-js CLIs (before 8.90.1) are served by
+`/private/legacy_cli/rest`, limited to
+`supabase/functions/_backend/utils/legacy_cli_rest_allowlist.ts`. If you find a
+table or RPC that a published CLI calls and the allowlist lacks, add it there and
+in the snippet; never reopen PostgREST to `anon`.
+
 ### Where this is enforced
 
 - CI job: **`CRITICAL — Published CLI / do not break old CLI`**
@@ -172,8 +181,10 @@ and the test suite has to keep running once it is gone.
   `tests/no-supabase-js.unit.test.ts` fail if you do, and
   `getEndpointUrl('/rest/...')` throws.
 - Only exception: `tests/cli-compat.test.ts` runs the pinned published CLI
-  (`MIN_CLI_VERSION`), which calls PostgREST itself. That is the product
-  behaviour under test, not test plumbing.
+  (`MIN_CLI_VERSION`), which calls PostgREST itself. Like the sb.capgo.app
+  snippet in production, its proxy sends those calls to
+  `/private/legacy_cli/rest`. That is the product behaviour under test, not
+  test plumbing.
 
 ### Code Quality
 
