@@ -189,13 +189,20 @@ services:
     command:
       - |
         for bucket in capgo capgo-plugin-state-pointers; do
-          code="$$(curl -s -o /dev/null -w '%{http_code}' --retry 30 --retry-delay 2 --retry-all-errors \
-            -X PUT --aws-sigv4 "aws:amz:$$S3_REGION:s3" --user "$$S3_ACCESS_KEY_ID:$$S3_SECRET_ACCESS_KEY" \
-            "http://storage:9000/$$bucket")"
-          case "$$code" in
-            200 | 409) echo "bucket $$bucket: ok" ;;
-            *) echo "bucket $$bucket: the S3 server answered $$code" >&2; exit 1 ;;
-          esac
+          attempt=0
+          while :; do
+            code="$$(curl -s -o /dev/null -w '%{http_code}' -X PUT --aws-sigv4 "aws:amz:$$S3_REGION:s3" \
+              --user "$$S3_ACCESS_KEY_ID:$$S3_SECRET_ACCESS_KEY" "http://storage:9000/$$bucket" || true)"
+            case "$$code" in
+              200 | 409) echo "bucket $$bucket: ok"; break ;;
+            esac
+            attempt=$$((attempt + 1))
+            if [ "$$attempt" -ge 30 ]; then
+              echo "bucket $$bucket: the S3 server answered $$code" >&2
+              exit 1
+            fi
+            sleep 2
+          done
         done
 
   # Internal only (until Postgres can be external: CAP-18).

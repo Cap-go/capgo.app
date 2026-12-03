@@ -53,8 +53,9 @@ function ok(message: string): void {
 }
 
 function runCli(step: string, cwd: string, args: readonly string[]): void {
-  // Output goes straight to the log: a failing command explains itself there.
-  const res = spawnSync('node', [cli, ...args, '--api-host', `${publicUrl}/api`, '--files-host', publicUrl], {
+  // Run by this same bun binary (no PATH lookup). Output goes straight to the log: a failing
+  // command explains itself there.
+  const res = spawnSync(process.execPath, [cli, ...args, '--api-host', `${publicUrl}/api`, '--files-host', publicUrl], {
     cwd,
     stdio: ['ignore', 'inherit', 'inherit'],
     env: { ...process.env, CI: 'true', CAPGO_DISABLE_TELEMETRY: 'true' },

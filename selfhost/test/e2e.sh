@@ -6,7 +6,7 @@
 # Builds the four Capgo images at this checkout, starts the stack with generated secrets on
 # this machine's IPv4 address (plain HTTP), then does what a new install does: sign up in the
 # console's API, create an API key, upload a bundle with the CLI, and ask the plugin endpoint
-# for it. Needs docker (compose v2), bun, node, curl and openssl. Everything it starts runs without a
+# for it. Needs docker (compose v2), bun, curl and openssl. Everything it starts runs without a
 # restart policy and is removed on exit, volumes included.
 #
 #   E2E_HOST=<IPv4>     address the stack is reached on (default: this machine's first address)
@@ -75,7 +75,8 @@ build() {
 
 HOST="$(host_ip)"
 [ -n "$HOST" ] || fail "could not find this machine's IPv4 address: set E2E_HOST"
-PUBLIC_URL="http://$HOST"
+# Plain HTTP on purpose: an IPv4 address cannot get a certificate, and nothing leaves this machine.
+PUBLIC_URL="http://$HOST" # NOSONAR
 
 if [ -z "${E2E_SKIP_BUILD:-}" ]; then
   build capgo-setup:e2e "$ROOT" "$ROOT/selfhost/capgo-setup/Dockerfile"
