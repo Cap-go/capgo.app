@@ -126,6 +126,12 @@ describe('/build/terminal', () => {
     expect(await stopped.json()).toEqual({ data: { session_id: SESSION, status: 'ended' } })
   })
 
+  it.each(['{', 'null', '[]', '{}'])('rejects an unreadable terminal result %s', async (body) => {
+    const { runTerminalTool } = await api()
+    const { c } = fakeContext(async () => new Response(body))
+    await expectHttpError(runTerminalTool(c, 'run_command', SESSION, { app_id: 'a', command: 'pwd' }, 'u', principal), 502, 'terminal_failed')
+  })
+
   it('hides unexpected terminal failures behind a 502', async () => {
     const { runTerminalTool } = await api()
     const { c } = fakeContext(async () => Response.json({ error: 'internal_error' }, { status: 500 }))

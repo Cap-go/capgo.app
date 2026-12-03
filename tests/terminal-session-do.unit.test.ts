@@ -70,6 +70,7 @@ function fakeCtx() {
             return key.filter(k => data.delete(k)).length
           return data.delete(key)
         },
+        deleteAlarm: async () => { alarms.length = 0 },
         setAlarm: async (ms: number) => {
           alarms.push(ms)
         },
@@ -509,11 +510,12 @@ describe('TerminalSession durable object', () => {
     const clientEnd = session.teardown('client_end')
     await vi.waitFor(() => expect(finalizeMock).toHaveBeenCalledTimes(1))
     vi.setSystemTime(teardownAt + 5 * 60_000)
-    await session.alarm()
+    const alarm = session.alarm()
     release({ billedMinutes: 1, finalized: true })
-    await clientEnd
+    await Promise.all([clientEnd, alarm])
 
-    expect(finalizeMock.mock.calls[1].slice(1)).toEqual([SESSION.sessionKey, 'client_end', teardownAt])
+    expect(finalizeMock).toHaveBeenCalledTimes(1)
+    expect(finalizeMock.mock.calls[0].slice(1)).toEqual([SESSION.sessionKey, 'client_end', teardownAt])
     expect([...data.keys()]).toEqual(['terminal_session_ended'])
   })
 
@@ -528,6 +530,9 @@ describe('TerminalSession durable object', () => {
     await session.teardown('idle_timeout')
 
     vi.setSystemTime(teardownAt + 5_000)
+    await session.onRequest(new Request('https://do/terminal/end', { method: 'POST' }))
+    expect(finalizeMock).toHaveBeenCalledTimes(1)
+    vi.setSystemTime(teardownAt + 30_000)
     const response = await session.onRequest(new Request('https://do/terminal/end', { method: 'POST' }))
     expect(response.status).toBe(200)
     expect(finalizeMock).toHaveBeenCalledTimes(2)
@@ -602,7 +607,7 @@ describe('TerminalSession durable object', () => {
   })
 
   it('an end for a key with no session leaves no ended marker, so a later start with that key works', async () => {
-    const { session, data } = await newSession()
+    const { session, data, alarms } = await newSession()
     session.props = SESSION
     finalizeMock.mockResolvedValueOnce({ billedMinutes: 0, finalized: true, sessionExists: false })
 
@@ -611,6 +616,14 @@ describe('TerminalSession durable object', () => {
     expect(response.status).toBe(200)
     expect(data.has('terminal_session_ended')).toBe(false)
     expect(session.state.ended).toBe(false)
+    expect(alarms).toEqual([])
+    const startedAtMs = Date.now() - 60_000
+    await session.onRequest(new Request('https://do/terminal/arm', {
+      method: 'POST',
+      body: JSON.stringify({ ...SESSION, startedAtMs, maxDurationMinutes: 5 }),
+    }))
+    expect(session.state.startedAtMs).toBe(startedAtMs)
+    expect(alarms.at(-1)).toBe(startedAtMs + 5 * 60_000)
   })
 
   it('a recreated object for an ended session refuses to start, even after its storage was cleared', async () => {

@@ -79,6 +79,14 @@ export async function validateTerminalMcpPostBody(
   const bodyText = await readBodyTextWithinLimit(request, MAXIMUM_MESSAGE_SIZE_BYTES)
   if (bodyText === null)
     return mcpError(413, -32_000, tooLarge)
+  // Reserve 8 KiB for the SDK session, routing and transport headers.
+  const encoder = new TextEncoder()
+  let headerBytes = 8192 + 4 * Math.ceil(encoder.encode(bodyText).length / 3)
+  request.headers.forEach((value, name) => {
+    headerBytes += encoder.encode(name).length + encoder.encode(value).length + 4
+  })
+  if (headerBytes > 128 * 1024)
+    return mcpError(413, -32_000, 'Request headers and encoded MCP message exceed the transport limit')
   let rawBody: unknown
   try {
     rawBody = JSON.parse(bodyText)

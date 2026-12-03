@@ -664,6 +664,7 @@ const PLAN = {
   storage: 1000,
   bandwidth: 1000,
   build_time_unit: 1000,
+  terminal_time_unit: 3600,
 }
 
 function payingOrg() {
@@ -819,7 +820,7 @@ describe('userAbovePlan overage billing cycle', () => {
       const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
       const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayDrizzle as any)
 
-      expect(rpcMock).toHaveBeenCalledWith('apply_usage_overage', expect.objectContaining({ p_metric: 'terminal_time' }))
+      expect(rpcMock).toHaveBeenCalledWith('apply_usage_overage', expect.objectContaining({ p_metric: 'terminal_time', p_overage_amount: 3_596_400, p_included_amount: 3600 }))
       expect(result.exceededFlags?.terminal_time_exceeded).toBe(true)
       // Unpaid terminal minutes block new terminals only, never the plan or its updates.
       expect(result.finalIsGoodPlan).toBe(true)
@@ -844,10 +845,23 @@ describe('userAbovePlan overage billing cycle', () => {
       const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
       const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, true, ZERO_USAGE, replayDrizzle as any)
 
-      expect(rpcMock).toHaveBeenCalledWith('apply_usage_overage', expect.objectContaining({ p_metric: 'terminal_time' }))
+      expect(rpcMock).toHaveBeenCalledWith('apply_usage_overage', expect.objectContaining({ p_metric: 'terminal_time', p_overage_amount: 3_596_400, p_included_amount: 3600 }))
       expect(rpcMock).not.toHaveBeenCalledWith('apply_usage_overage', expect.objectContaining({ p_metric: 'mau' }))
       expect(result.finalIsGoodPlan).toBe(true)
       expect(result.exceededFlags?.terminal_time_exceeded).toBe(false)
+    }
+    finally {
+      terminalSecondsMock.mockImplementation(() => 0)
+    }
+  })
+
+  it('does not debit terminal usage inside the included allowance', async () => {
+    const orgId = 'org-terminal-included'
+    terminalSecondsMock.mockImplementation(id => id === orgId ? 3599 : 0)
+    try {
+      const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+      await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, true, ZERO_USAGE, replayDrizzle as any)
+      expect(rpcMock).not.toHaveBeenCalledWith('apply_usage_overage', expect.objectContaining({ p_metric: 'terminal_time' }))
     }
     finally {
       terminalSecondsMock.mockImplementation(() => 0)

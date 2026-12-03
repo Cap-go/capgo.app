@@ -250,6 +250,12 @@ BEGIN
     AND t.billed_at >= v_cycle_start
     AND t.billed_at < v_cycle_end;
 
+  SELECT v_used + COALESCE(SUM(t.max_duration_minutes), 0)::bigint * 60
+  INTO v_used
+  FROM public.terminal_sessions t
+  WHERE t.owner_org = p_org_id AND t.status = 'active'
+    AND t.started_at + t.max_duration_minutes * interval '1 minute' <= v_now;
+
   -- Past the included minutes, credits pay; without credits, no new session. This reads
   -- the usage itself instead of stripe_info.terminal_time_exceeded, which the stats cron
   -- sets later and clears only after the cycle rolls over.
@@ -432,6 +438,10 @@ AS $$
 DECLARE
   v_row public.terminal_sessions%ROWTYPE;
   v_owner_org uuid;
+  v_cycle_start timestamptz;
+  v_cycle_end timestamptz;
+  v_included bigint;
+  v_used bigint;
   v_minutes integer;
   v_ended_at timestamptz;
   v_now timestamptz;
@@ -492,6 +502,37 @@ BEGIN
       billed_minutes = v_minutes,
       teardown_reason = left(coalesce(p_reason, 'normal'), 120)
   WHERE session_key = p_session_key;
+
+  -- Settle against the cycle containing billed_at in the same commit as the finish.
+  -- The credit ledger reconciles cumulative cycle usage, including later cron replays.
+  IF v_minutes > 0 THEN
+    SELECT cycle.cycle_start, cycle.cycle_end,
+      CASE
+        WHEN si.status IS DISTINCT FROM 'succeeded' AND (si.trial_at AT TIME ZONE 'UTC')::date > (v_now AT TIME ZONE 'UTC')::date
+          THEN CASE WHEN p.id IS NOT NULL THEN LEAST(p.terminal_time_unit, 3600) END
+        WHEN o.has_usage_credits AND NOT COALESCE((si.trial_at AT TIME ZONE 'UTC')::date > (v_now AT TIME ZONE 'UTC')::date, false)
+          AND (si.status IS DISTINCT FROM 'succeeded' OR si.subscription_anchor_end <= v_now) THEN 0
+        ELSE p.terminal_time_unit
+      END
+    INTO v_cycle_start, v_cycle_end, v_included
+    FROM public.orgs o
+    LEFT JOIN public.stripe_info si ON si.customer_id = o.customer_id
+    LEFT JOIN public.plans p ON si.product_id IN (p.stripe_id, p.stripe_id_us)
+    CROSS JOIN LATERAL public.billing_cycle_for_anchor(si.subscription_anchor_start, si.subscription_anchor_end, v_now) cycle
+    WHERE o.id = v_owner_org
+    LIMIT 1;
+
+    IF v_included IS NOT NULL THEN
+      SELECT COALESCE(SUM(t.billed_minutes), 0)::bigint * 60 INTO v_used
+      FROM public.terminal_sessions t
+      WHERE t.owner_org = v_owner_org AND t.status = 'ended'
+        AND t.billed_at >= v_cycle_start AND t.billed_at < v_cycle_end;
+      IF v_used > v_included THEN
+        PERFORM public.apply_usage_overage(v_owner_org, 'terminal_time', v_used - v_included,
+          v_cycle_start, v_cycle_end, NULL, v_included);
+      END IF;
+    END IF;
+  END IF;
 
   RETURN v_minutes;
 END;

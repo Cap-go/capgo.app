@@ -1,6 +1,6 @@
 import { getAgentByName } from './lib/agent_routing.ts'
 import { TERMINAL_DEFAULT_SESSION_MINUTES, TERMINAL_IDLE_MS, TERMINAL_INTERNAL_BODY_MAX_BYTES, TERMINAL_MAX_CONCURRENCY_PER_ORG, TERMINAL_MAX_SESSION_MINUTES } from './lib/constants.ts'
-import { terminalPreflightResponse, withTerminalCors } from './lib/cors.ts'
+import { allowedTerminalCorsOrigin, terminalPreflightResponse, withTerminalCors } from './lib/cors.ts'
 import { authErrorResponse } from './lib/errors.ts'
 import { handleTerminalEgress } from './lib/egress_proxy.ts'
 import {
@@ -13,6 +13,7 @@ import {
 import {
   buildSessionKey,
   terminalDurableObjectName,
+  terminalMcpSessionHeaderId,
 } from './lib/security.ts'
 import { mcpRequestIncludesInitialize } from './lib/mcp_rpc.ts'
 import { handleTerminalMcpRequest, precheckTerminalMcpGet, validateTerminalMcpPostBody, type TerminalMcpPrecheckedPost } from './lib/mcp_serve.ts'
@@ -162,7 +163,7 @@ type ArmProps = { sessionKey: string, orgId: string, appId: string, startedAtMs?
 async function armSessionAlarm(env: TerminalEnv, props: ArmProps): Promise<boolean> {
   try {
     const agent = await getAgentByName(env.TERMINAL_SESSION, await terminalDurableObjectName(props.sessionKey), { props })
-    const response = await agent.fetch(new Request('https://do/terminal/arm', { method: 'POST' }))
+    const response = await agent.fetch(new Request('https://do/terminal/arm', { method: 'POST', body: JSON.stringify(props) }))
     await response.body?.cancel()
     if (response.ok)
       return true
@@ -447,6 +448,9 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
   }
 
   if (path === '/terminal/mcp') {
+    const origin = request.headers.get('origin')
+    if (origin !== null && (!origin || allowedTerminalCorsOrigin(origin) !== origin))
+      return Response.json({ error: 'invalid_origin' }, { status: 403 })
     // Streamable HTTP uses only these methods; anything else must not reserve a session.
     if (!['POST', 'GET', 'DELETE'].includes(request.method))
       return new Response('method_not_allowed', { status: 405, headers: { Allow: 'GET, POST, DELETE, OPTIONS' } })
@@ -483,6 +487,9 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
       if (!precheckedPost || !mcpRequestIncludesInitialize(precheckedPost.rawBody)) {
         // A request can wake the Durable Object before the start's arm did, so it carries the
         // reserved length too; otherwise the object would fall back to the default length.
+        const clientId = request.headers.get('mcp-session-id')
+        if (clientId !== null && clientId !== await terminalMcpSessionHeaderId(sessionKey))
+          return Response.json({ error: 'session_not_found' }, { status: 404 })
         const active = await activeTerminalSession(env.HYPERDRIVE_CAPGO_DIRECT_EU, sessionKey)
         if (active === null)
           return Response.json({ error: 'session_not_found' }, { status: 404 })
@@ -520,6 +527,8 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
     catch (error) {
       if (sessionOwnedThisRequest)
         await releaseRefusedMcpSession(env, sessionKey)
+      if (error instanceof Error && error.message === 'session_ended')
+        return Response.json({ error: 'session_not_found' }, { status: 404 })
       return authErrorResponse(error)
     }
   }

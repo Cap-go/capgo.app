@@ -206,7 +206,8 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
   }
 
   private assertActive() {
-    if (this.state.ended)
+    const started = this.state.startedAtMs
+    if (this.state.ended || (started && Date.now() >= started + this.sessionMaxMinutes() * 60_000))
       throw new Error('session_ended')
   }
 
@@ -227,7 +228,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       // A finish retry keeps its original reason and teardown time, so a later end call
       // cannot move the billed end. An already ended session is not torn down again.
       const pending = await readPendingFinish(this.ctx.storage)
-      if (pending)
+      if (pending && pendingFinishDue(pending, Date.now()))
         await this.teardown(pending.reason, pending.endedAtMs)
       else if (!this.state.ended)
         await this.teardown('client_end')
@@ -235,8 +236,17 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     }
     // Wakes the session right after a start reserves it, so init() arms the idle and
     // max-duration alarm even if the client never makes a call.
-    if (path === '/terminal/arm' && request.method === 'POST')
+    if (path === '/terminal/arm' && request.method === 'POST') {
+      this.assertActive()
+      const reservation = request.body ? await request.json() as TerminalProps : this.props
+      this.setState({
+        ...this.state,
+        startedAtMs: resolveSessionStartedAtMs(reservation?.startedAtMs, this.state.startedAtMs, Date.now()),
+        maxDurationMinutes: this.state.maxDurationMinutes || (parseSessionMinutes(reservation?.maxDurationMinutes) ?? 0),
+      })
+      await this.bumpSessionAlarm()
       return Response.json({ status: 'ok' })
+    }
     if (path === '/terminal/tool' && request.method === 'POST')
       return this.handleToolRequest(request)
     return super.onRequest(request)
@@ -514,7 +524,16 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
    * @param endedAtMs original teardown time; retries pass the stored value so
    * billing stops at the teardown, not at the retry.
    */
-  async teardown(reason: string, endedAtMs: number = Date.now()) {
+  private teardownInFlight?: Promise<void>
+
+  teardown(reason: string, endedAtMs: number = Date.now()): Promise<void> {
+    this.teardownInFlight ??= this.finishTeardown(reason, endedAtMs).finally(() => {
+      this.teardownInFlight = undefined
+    })
+    return this.teardownInFlight
+  }
+
+  private async finishTeardown(reason: string, endedAtMs: number) {
     const started = await this.ctx.storage.get<{ reason: string, endedAtMs: number }>(TEARDOWN_STARTED_STORAGE)
     if (started && typeof started.reason === 'string' && Number.isFinite(started.endedAtMs)) {
       reason = started.reason
@@ -568,6 +587,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       if (noSuchSession) {
         // Nothing was ever reserved under this key: forget it entirely, with no ended marker,
         // so a later start with the same key is not refused.
+        await this.ctx.storage.deleteAlarm()
         await this.ctx.storage.delete([...SESSION_OWNED_STORAGE_KEYS, ENDED_TOMBSTONE_STORAGE])
         this.setState({ ...this.initialState })
         return

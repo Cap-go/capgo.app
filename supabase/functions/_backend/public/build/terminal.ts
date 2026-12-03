@@ -71,6 +71,15 @@ function requireSessionId(sessionId: string | undefined): string {
   return sessionId
 }
 
+function validTerminalResult(result: Record<string, unknown>, tool: unknown, path: string): boolean {
+  switch (tool) {
+    case 'run_command': return Number.isInteger(result.exitCode) && typeof result.stdout === 'string' && typeof result.truncated === 'boolean'
+    case 'read_file': return typeof result.content === 'string' && typeof result.truncated === 'boolean'
+    case 'write_file': return result.ok === true && typeof result.path === 'string'
+    default: return result.status === (path === '/internal/end' ? 'ended' : 'active')
+  }
+}
+
 async function callTerminal(c: Context, path: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
   let response: Response
   try {
@@ -86,9 +95,16 @@ async function callTerminal(c: Context, path: string, payload: Record<string, un
   }
   let data: Record<string, unknown> = {}
   try {
-    data = await response.json() as Record<string, unknown>
+    const parsed = await response.json()
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+      throw new Error('Invalid terminal response')
+    data = parsed as Record<string, unknown>
+    if (response.ok && !validTerminalResult(data, payload.tool, path))
+      throw new Error('Incomplete terminal response')
   }
   catch {
+    if (response.ok)
+      quickError(502, 'terminal_failed', 'The cloud terminal returned an unreadable result. A command or file write may still have completed: check its result before repeating it.')
     data = {}
   }
   if (response.ok)

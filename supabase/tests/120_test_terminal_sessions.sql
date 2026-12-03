@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(51);
+SELECT plan(54);
 
 INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
 VALUES (
@@ -162,7 +162,8 @@ WHERE session_key = '046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.sess
 SELECT is(
   public.terminal_session_finish(
     '046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s2',
-    'test'
+    'test',
+    now()
   ),
   1,
   'finish floors 119.7s to 1 billed minute'
@@ -188,7 +189,8 @@ WHERE session_key = '046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.sess
 SELECT is(
   public.terminal_session_finish(
     '046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s4',
-    'test'
+    'test',
+    now()
   ),
   1,
   'finish bills the 1 minute minimum for 59s'
@@ -344,6 +346,18 @@ SELECT is(
   'get_org_terminal_time_unit sums billed minutes of ended sessions in seconds'
 );
 
+-- A completed reservation can release its slot before the finish reaches Postgres.
+INSERT INTO public.terminal_sessions (session_key, owner_org, app_id, status, started_at, max_duration_minutes)
+VALUES ('pending-finish-test', '046a36ac-e03c-4590-9257-bd6c9dba9ee8', 'com.test.terminal.session', 'active', now() - interval '61 minutes', 60);
+SELECT is(
+  (public.terminal_org_limits('046a36ac-e03c-4590-9257-bd6c9dba9ee8')->>'used_seconds')::bigint,
+  (SELECT COALESCE(SUM(billed_minutes), 0)::bigint * 60 + 3600 FROM public.terminal_sessions
+   WHERE owner_org = '046a36ac-e03c-4590-9257-bd6c9dba9ee8' AND status = 'ended'
+     AND billed_at >= (SELECT cycle_start FROM public.get_org_billing_cycle('046a36ac-e03c-4590-9257-bd6c9dba9ee8'))),
+  'expired unfinished reservation counts toward admission usage'
+);
+DELETE FROM public.terminal_sessions WHERE session_key = 'pending-finish-test';
+
 -- Included minutes used up and no credits: no new session.
 UPDATE public.plans SET terminal_time_unit = 60 WHERE name = 'Maker';
 
@@ -391,6 +405,18 @@ SELECT is(
 );
 
 SELECT public.terminal_session_finish('046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:over', 'test');
+SELECT ok(EXISTS (
+  SELECT 1 FROM public.usage_overage_events e JOIN public.terminal_sessions t ON t.owner_org = e.org_id
+  WHERE t.session_key = '046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:over'
+    AND e.metric = 'terminal_time' AND e.credits_debited > 0
+    AND t.billed_at::date >= e.billing_cycle_start
+    AND t.billed_at::date < e.billing_cycle_end
+), 'finish records the cycle debit before commit');
+CREATE TEMP TABLE terminal_credit_before_retry AS SELECT SUM(credits_consumed) AS consumed
+FROM public.usage_credit_grants WHERE org_id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8';
+SELECT public.terminal_session_finish('046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:over', 'test');
+SELECT is((SELECT SUM(credits_consumed) FROM public.usage_credit_grants WHERE org_id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8'),
+  (SELECT consumed FROM terminal_credit_before_retry), 'replaying the finish does not debit credits again');
 DELETE FROM public.usage_credit_grants WHERE org_id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8';
 UPDATE public.plans SET terminal_time_unit = 1000 * 60 WHERE name = 'Maker';
 

@@ -28,7 +28,7 @@ vi.mock('../cloudflare_workers/terminal/lib/mcp_serve.ts', async (importOriginal
   return { ...actual, handleTerminalMcpRequest: mocks.mcpActive }
 })
 
-const ORG = '11111111-1111-4111-8111-111111111111'
+const ORG = 'ab111111-1111-4111-8111-111111111111'
 const SESSION = '22222222-2222-4222-8222-222222222222'
 const env = { HYPERDRIVE_CAPGO_DIRECT_EU: { connectionString: 'postgres://unused' }, TERMINAL_SESSION: {} }
 
@@ -328,14 +328,42 @@ describe('standalone MCP route methods', () => {
   })
 
   const initBody = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '1' } } })
-  const mcpRequest = async (method: 'POST' | 'GET', body?: string) => {
+  const mcpRequest = async (method: 'POST' | 'GET', body?: string, extraHeaders?: Record<string, string>) => {
     const { default: worker } = await import('../cloudflare_workers/terminal/index.ts')
     const headers: Record<string, string> = method === 'POST'
       ? { 'capgkey': 'k', 'accept': 'application/json, text/event-stream', 'content-type': 'application/json' }
       : { capgkey: 'k', accept: 'text/event-stream' }
-    return worker.fetch(new Request(mcpUrl, { method, body, headers }), env as never, { waitUntil: () => {}, passThroughOnException: () => {} } as never)
+    return worker.fetch(new Request(mcpUrl, { method, body, headers: { ...headers, ...extraHeaders } }), env as never, { waitUntil: () => {}, passThroughOnException: () => {} } as never)
   }
   const mcpPost = () => mcpRequest('POST', initBody)
+
+  it('rejects a foreign origin before authorization and reservation', async () => {
+    const response = await mcpRequest('POST', initBody, { origin: 'https://other.example' })
+    expect(response.status).toBe(403)
+    expect(mocks.validateKey).not.toHaveBeenCalled()
+    expect(mocks.reserve).not.toHaveBeenCalled()
+  })
+
+  it('rejects a mismatched stream ID before forwarding', async () => {
+    mocks.validateKey.mockResolvedValue({ apikeyId: 7 })
+    const response = await mcpRequest('GET', undefined, { 'mcp-session-id': 'wrong-session' })
+    expect(response.status).toBe(404)
+    expect(mocks.mcpActive).not.toHaveBeenCalled()
+  })
+
+  it('rejects combined oversized headers and body before reservation', async () => {
+    mocks.validateKey.mockResolvedValue({ apikeyId: 7 })
+    const response = await mcpRequest('POST', initBody.padEnd(60 * 1024), { 'x-metadata': 'a'.repeat(50 * 1024) })
+    expect(response.status).toBe(413)
+    expect(mocks.reserve).not.toHaveBeenCalled()
+  })
+
+  it('reports an ended object when the cached session still appears active', async () => {
+    mocks.validateKey.mockResolvedValue({ apikeyId: 7 })
+    mocks.startedAt.mockResolvedValue({ startedAtMs: 9000, maxDurationMinutes: 30 })
+    mocks.mcpActive.mockRejectedValueOnce(new Error('session_ended'))
+    expect((await mcpRequest('GET')).status).toBe(404)
+  })
 
   it('routes a newly reserved session on the reservation result, without a cached status read', async () => {
     mocks.validateKey.mockResolvedValue({ apikeyId: 7 })

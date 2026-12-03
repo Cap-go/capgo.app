@@ -82,6 +82,7 @@ interface PlanExceededFlags {
 }
 
 interface PlanNotificationResult {
+  standaloneTerminalExceeded?: boolean | null
   exceededFlags: PlanExceededFlags | null
   finalIsGoodPlan: boolean
 }
@@ -720,7 +721,7 @@ export async function handleOrgNotificationsAndEvents(c: Context, org: any, orgI
   if (exceededFlags && terminalTimeExceeded !== false)
     exceededFlags.terminal_time_exceeded = terminalTimeExceeded
 
-  return { exceededFlags, finalIsGoodPlan }
+  return exceededFlags || terminalTimeExceeded == null ? { exceededFlags, finalIsGoodPlan } : { exceededFlags, finalIsGoodPlan, standaloneTerminalExceeded: terminalTimeExceeded }
 }
 
 async function updateExceededFlags(customerId: string | null, flags: PlanExceededFlags, drizzleClient: ReturnType<typeof getDrizzleClient>): Promise<void> {
@@ -764,14 +765,15 @@ export async function updatePlanStatus(
       UPDATE public.stripe_info
       SET is_above_plan = ${isAbovePlan},
           is_good_plan = ${result.finalIsGoodPlan},
-          plan_usage = ${planUsage}
+          plan_usage = ${planUsage},
+          terminal_time_exceeded = COALESCE(${result.standaloneTerminalExceeded ?? null}::boolean, terminal_time_exceeded)
       WHERE customer_id = ${org.customer_id}
         ${billingGuard
         ? sql`AND product_id IS NOT DISTINCT FROM ${billingGuard.productId ?? null}
              AND price_id IS NOT DISTINCT FROM ${billingGuard.priceId ?? null}`
         : sql``}
-        AND ROW(is_above_plan, is_good_plan, plan_usage)
-          IS DISTINCT FROM ROW(${isAbovePlan}, ${result.finalIsGoodPlan}, ${planUsage})
+        AND ROW(is_above_plan, is_good_plan, plan_usage, terminal_time_exceeded)
+          IS DISTINCT FROM ROW(${isAbovePlan}, ${result.finalIsGoodPlan}, ${planUsage}, COALESCE(${result.standaloneTerminalExceeded ?? null}::boolean, terminal_time_exceeded))
     `)
     return
   }
@@ -914,6 +916,12 @@ export async function syncSubscriptionAndEvents(c: Context, orgId: string, drizz
   const result = await handleOrgNotificationsAndEvents(c, org, orgId, is_good_plan, percentUsage, drizzleClient)
   if (result.exceededFlags)
     await updateExceededFlags(org.customer_id, result.exceededFlags, drizzleClient)
+  else if (result.standaloneTerminalExceeded != null && org.customer_id) {
+    await drizzleClient.execute(sql`
+      UPDATE public.stripe_info SET terminal_time_exceeded = ${result.standaloneTerminalExceeded}
+      WHERE customer_id = ${org.customer_id} AND terminal_time_exceeded IS DISTINCT FROM ${result.standaloneTerminalExceeded}
+    `)
+  }
   // Persist the credit-adjusted eligibility too, so can_use_more does not lag until the next stats run.
   await updateFinalIsGoodPlan(org, result.finalIsGoodPlan, drizzleClient)
 }

@@ -38,7 +38,7 @@ export async function validateApiKeyForApp(
 ): Promise<TerminalApiKeyContext> {
   // PostgreSQL returns UUIDs in lowercase; compare one canonical spelling everywhere.
   const orgId = rawOrgId.toLowerCase()
-  const client = new Client({ connectionString: hyperdrive.connectionString })
+  const client = new Client({ connectionString: hyperdrive.connectionString, connectionTimeoutMillis: 5000 })
   await client.connect()
   try {
     const keyRows = await client.query<{
@@ -199,7 +199,7 @@ export async function reserveTerminalSession(
     maxConcurrency: number
   },
 ): Promise<{ ok: boolean, error?: string, reused?: boolean, created?: boolean, startedAtMs?: number, maxDurationMinutes?: number }> {
-  const client = new Client({ connectionString: hyperdrive.connectionString })
+  const client = new Client({ connectionString: hyperdrive.connectionString, connectionTimeoutMillis: 5000 })
   await client.connect()
   try {
     const result = await queryInWriteTransaction<{ result: { ok: boolean, error?: string, reused?: boolean, created?: boolean, started_at_ms?: number | string, max_duration_minutes?: number } }>(
@@ -238,7 +238,7 @@ export async function setTerminalWsToken(
   tokenHash: string,
   ttlSeconds: number,
 ): Promise<boolean> {
-  const client = new Client({ connectionString: hyperdrive.connectionString })
+  const client = new Client({ connectionString: hyperdrive.connectionString, connectionTimeoutMillis: 5000 })
   await client.connect()
   try {
     const result = await queryInWriteTransaction<{ ok: boolean }>(
@@ -258,7 +258,7 @@ export async function consumeTerminalWsToken(
   sessionKey: string,
   tokenHash: string,
 ): Promise<number | null> {
-  const client = new Client({ connectionString: hyperdrive.connectionString })
+  const client = new Client({ connectionString: hyperdrive.connectionString, connectionTimeoutMillis: 5000 })
   await client.connect()
   try {
     // The consume is a write, so its result (the live session's started_at) is never a
@@ -301,7 +301,7 @@ export async function activeTerminalSession(
   hyperdrive: PostgresHyperdrive,
   sessionKey: string,
 ): Promise<{ startedAtMs: number, maxDurationMinutes?: number } | null> {
-  const client = new Client({ connectionString: hyperdrive.connectionString })
+  const client = new Client({ connectionString: hyperdrive.connectionString, connectionTimeoutMillis: 5000 })
   await client.connect()
   try {
     const row = await readSessionStatus(client, sessionKey)
@@ -322,7 +322,7 @@ export async function finalizeTerminalSession(
   reason: string,
   endedAtMs?: number,
 ): Promise<{ billedMinutes: number, finalized: boolean, sessionExists: boolean }> {
-  const client = new Client({ connectionString: hyperdrive.connectionString })
+  const client = new Client({ connectionString: hyperdrive.connectionString, connectionTimeoutMillis: 5000 })
   await client.connect()
   try {
     const endedAt = endedAtMs === undefined ? null : new Date(endedAtMs).toISOString()
