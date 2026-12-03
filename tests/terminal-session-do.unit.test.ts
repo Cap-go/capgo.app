@@ -113,7 +113,7 @@ describe('TerminalSession durable object', () => {
 
     expect(finalizeMock).toHaveBeenCalledTimes(2)
     expect(finalizeMock.mock.calls[1].slice(1)).toEqual([SESSION.sessionKey, 'client_end', teardownAt])
-    expect(data.size).toBe(0)
+    expect([...data.keys()]).toEqual(['terminal_session_ended'])
   })
 
   it('alarm() retries a failing finish every 30 s 5 times, then hourly with the original teardown time', async () => {
@@ -139,7 +139,7 @@ describe('TerminalSession durable object', () => {
     vi.setSystemTime(teardownAt + 4 * 30_000 + 60 * 60_000)
     await session.alarm()
     expect(finalizeMock.mock.calls[0]!.slice(1)).toEqual([SESSION.sessionKey, 'client_end', teardownAt])
-    expect(data.size).toBe(0)
+    expect([...data.keys()]).toEqual(['terminal_session_ended'])
   })
 
   it('onStart() lets an ended session with a pending finish wake, so alarm() can retry', async () => {
@@ -189,7 +189,7 @@ describe('TerminalSession durable object', () => {
     expect(destroy).toHaveBeenCalledTimes(2)
     expect(finalizeMock).toHaveBeenCalledTimes(1)
     expect(container.running).toBe(false)
-    expect(data.size).toBe(0)
+    expect([...data.keys()]).toEqual(['terminal_session_ended'])
   })
 
   it('after a failed finish, a successful finish retry and a failed destroy, the next alarm only retries the destroy', async () => {
@@ -218,7 +218,7 @@ describe('TerminalSession durable object', () => {
     expect(finalizeMock).toHaveBeenCalledTimes(2)
     expect(container.destroy).toHaveBeenCalledTimes(3)
     expect(container.running).toBe(false)
-    expect(data.size).toBe(0)
+    expect([...data.keys()]).toEqual(['terminal_session_ended'])
   })
 
   it('ensureContainer() serializes setup: intercept egress, then trust its CA, before any call proceeds', async () => {
@@ -444,5 +444,21 @@ describe('TerminalSession durable object', () => {
     ;(session as unknown as { containerNeedsSetup: boolean }).containerNeedsSetup = false
     await expect(session.runCommand('ls')).rejects.toThrow('exec failed')
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('a recreated object for an ended session refuses to start, even after its storage was cleared', async () => {
+    const { TerminalSession } = await import('../cloudflare_workers/terminal/terminal_session.ts')
+    const { session, ctx, data } = await newSession()
+    session.props = SESSION
+    finalizeMock.mockResolvedValueOnce({ billedMinutes: 1, finalized: true })
+    await session.teardown('client_end')
+    expect([...data.keys()]).toEqual(['terminal_session_ended'])
+
+    // Eviction: a new instance on the same storage, as a cached "active" status read would allow.
+    const Ctor = TerminalSession as unknown as new (ctx: unknown, env: unknown) => InstanceType<typeof TerminalSession>
+    const recreated = new Ctor(ctx, { HYPERDRIVE_CAPGO_DIRECT_EU: { connectionString: 'postgres://unused' } })
+    await expect(recreated.onStart({ ...SESSION, startedAtMs: Date.now() })).rejects.toThrow('session_ended')
+    expect(recreated.state.ended).toBe(true)
+    await expect(recreated.runCommand('ls')).rejects.toThrow('session_ended')
   })
 })

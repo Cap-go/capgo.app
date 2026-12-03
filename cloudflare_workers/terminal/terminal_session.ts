@@ -43,6 +43,12 @@ const SESSION_KEY_STORAGE = 'terminal_session_key'
 const SESSION_PROPS_STORAGE = 'terminal_session_props'
 /** Set by the agents SDK when an MCP DELETE schedules this agent's destruction. */
 const SDK_DESTROY_PENDING_STORAGE = 'cf_agents_destroy_pending'
+/**
+ * Kept after the session storage is cleared. A recreated object would otherwise start with
+ * `ended: false`, and a status read still cached by Hyperdrive could let it start a new sandbox
+ * outside concurrency accounting and billing.
+ */
+const ENDED_TOMBSTONE_STORAGE = 'terminal_session_ended'
 /** Node does not read the system trust store; point it at the egress interception CA. */
 const TERMINAL_COMMAND_ENV = { NODE_EXTRA_CA_CERTS: TERMINAL_EGRESS_CA_PATH }
 
@@ -114,6 +120,8 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
   }
 
   async onStart(props?: TerminalProps): Promise<void> {
+    if (!this.state.ended && await this.ctx.storage.get(ENDED_TOMBSTONE_STORAGE))
+      this.setState({ ...this.state, ended: true })
     if (this.state.ended) {
       // An ended session with a pending DB finish or container destroy must still wake for the retry alarm.
       if (await readPendingFinish(this.ctx.storage) || await readPendingDestroy(this.ctx.storage))
@@ -443,7 +451,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
         if (finishExhausted)
           await clearPendingDestroy(this.ctx.storage as unknown as TeardownStorage)
         else
-          await this.ctx.storage.deleteAll()
+          await this.clearStorageKeepTombstone()
       }
       return
     }
@@ -495,7 +503,13 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     // Keep the session state until both the DB row is final and the container is gone,
     // so a failed step is retried by the alarm instead of being forgotten.
     if (dbFinalized && destroyed)
-      await this.ctx.storage.deleteAll()
+      await this.clearStorageKeepTombstone()
+  }
+
+  /** Clears the session storage but keeps a durable ended marker (see ENDED_TOMBSTONE_STORAGE). */
+  private async clearStorageKeepTombstone() {
+    await this.ctx.storage.deleteAll()
+    await this.ctx.storage.put(ENDED_TOMBSTONE_STORAGE, '1')
   }
 
   private async destroyContainer(): Promise<boolean> {
