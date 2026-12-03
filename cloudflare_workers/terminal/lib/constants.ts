@@ -6,6 +6,8 @@ export const TERMINAL_OUTPUT_MAX_BYTES = 256 * 1024
 /** Largest accepted `run_command` input in UTF-8 bytes; larger commands are rejected before the denylist check. */
 export const TERMINAL_COMMAND_MAX_BYTES = 8 * 1024
 export const TERMINAL_WORKSPACE_ROOT = '/workspace/project'
+/** Where Cloudflare places the egress interception CA inside the container at runtime. */
+export const TERMINAL_EGRESS_CA_PATH = '/etc/cloudflare/certs/cloudflare-containers-ca.crt'
 
 export const TERMINAL_EGRESS_ALLOWLIST = [
   'registry.npmjs.org',
@@ -20,5 +22,9 @@ export const TERMINAL_EGRESS_ALLOWLIST = [
   'builder.capgo.app',
 ] as const/** Largest `write_file` content accepted from the hosted Capgo MCP and the public API, in UTF-8 bytes. */
 export const TERMINAL_WRITE_FILE_MAX_BYTES = 1024 * 1024
-/** Largest JSON body accepted on the TerminalInternal service binding. */
-export const TERMINAL_INTERNAL_BODY_MAX_BYTES = TERMINAL_WRITE_FILE_MAX_BYTES + 16 * 1024
+/**
+ * Largest JSON body accepted on the TerminalInternal service binding. JSON escaping can grow
+ * each content byte to six (`\u0000`), so the envelope allows the worst case for a file at the
+ * 1 MiB decoded limit plus metadata; the decoded content check stays at 1 MiB.
+ */
+export const TERMINAL_INTERNAL_BODY_MAX_BYTES = 6 * TERMINAL_WRITE_FILE_MAX_BYTES + 64 * 1024

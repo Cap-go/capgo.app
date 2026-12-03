@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { wrapMcpStreamableNamespace } from '../cloudflare_workers/terminal/lib/agent_routing.ts'
 import { readSessionJsonBody, TERMINAL_SESSION_BODY_MAX_BYTES } from '../cloudflare_workers/terminal/lib/http.ts'
-import { readBodyTextWithinLimit, validateTerminalMcpPostBody } from '../cloudflare_workers/terminal/lib/mcp_serve.ts'
+import { precheckTerminalMcpGet, readBodyTextWithinLimit, validateTerminalMcpPostBody } from '../cloudflare_workers/terminal/lib/mcp_serve.ts'
 
 vi.mock('@cloudflare/sandbox', () => ({
   Files: class {},
@@ -38,7 +38,7 @@ describe('MCP POST body size limit', () => {
       },
     }, { highWaterMark: 0 })
     // No content-length: a chunked upload.
-    const request = new Request('https://terminal.test/terminal/mcp', { method: 'POST', body, duplex: 'half' } as RequestInit)
+    const request = new Request('https://terminal.test/terminal/mcp', { method: 'POST', body, duplex: 'half', headers: { 'accept': 'application/json, text/event-stream', 'content-type': 'application/json' } } as RequestInit)
     return { request, pulled: () => pulled }
   }
 
@@ -102,5 +102,39 @@ describe('session route body size limit', () => {
     } as RequestInit)
     const result = await readSessionJsonBody(request)
     expect((result as Response).status).toBe(413)
+  })
+})
+
+describe('MCP request prechecks match the agents SDK before a session is reserved', () => {
+  const okHeaders = { 'accept': 'application/json, text/event-stream', 'content-type': 'application/json' }
+  const initialize = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } } }
+  const ping = { jsonrpc: '2.0', id: 2, method: 'ping' }
+  const post = (body: string, headers: Record<string, string> = okHeaders) => validateTerminalMcpPostBody(new Request('https://terminal.test/terminal/mcp', { method: 'POST', body, headers }))
+  const status = async (result: Promise<Response | unknown>) => {
+    const value = await result
+    return value instanceof Response ? value.status : 'ok'
+  }
+
+  it('rejects bad headers, bodies and envelopes with the SDK status codes', async () => {
+    expect(await status(post(JSON.stringify(ping), { 'content-type': 'application/json', 'accept': 'application/json' }))).toBe(406)
+    expect(await status(post(JSON.stringify(ping), { accept: okHeaders.accept, 'content-type': 'text/plain' }))).toBe(415)
+    expect(await status(post('{not json'))).toBe(400)
+    expect(await status(post('[]'))).toBe(400)
+    expect(await status(post(JSON.stringify({ hello: 'world' })))).toBe(400)
+    expect(await status(post(JSON.stringify([initialize, initialize])))).toBe(400)
+    expect(await status(post(JSON.stringify([initialize, ping])))).toBe(400)
+    expect(await status(post(JSON.stringify(ping), { ...okHeaders, 'mcp-protocol-version': '1999-01-01' }))).toBe(400)
+  })
+
+  it('accepts a single initialize and valid requests', async () => {
+    expect(await status(post(JSON.stringify(initialize), { ...okHeaders, 'mcp-protocol-version': '1999-01-01' }))).toBe('ok')
+    expect(await status(post(JSON.stringify([ping, { ...ping, id: 3 }])))).toBe('ok')
+  })
+
+  it('checks GET Accept and protocol version', () => {
+    const get = (headers: Record<string, string>) => precheckTerminalMcpGet(new Request('https://terminal.test/terminal/mcp', { headers }))?.status ?? 'ok'
+    expect(get({ accept: 'application/json' })).toBe(406)
+    expect(get({ 'accept': 'text/event-stream', 'mcp-protocol-version': '1999-01-01' })).toBe(400)
+    expect(get({ accept: 'text/event-stream' })).toBe('ok')
   })
 })

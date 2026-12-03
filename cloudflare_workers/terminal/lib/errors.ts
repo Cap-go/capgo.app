@@ -4,6 +4,7 @@ const FORBIDDEN_ERRORS = new Set([
   'apikey_not_app_scoped',
   'apikey_ambiguous_scope',
   'app_org_mismatch',
+  'apikey_missing_build_permission',
 ])
 
 export function authErrorResponse(error: unknown): Response {

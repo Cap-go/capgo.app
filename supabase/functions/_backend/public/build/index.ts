@@ -1,3 +1,4 @@
+import { bodyLimit } from 'hono/body-limit'
 import type { Database } from '../../utils/supabase.types.ts'
 import type { RequestBuildBody } from './request.ts'
 import type { BuildStatusParams } from './status.ts'
@@ -11,7 +12,7 @@ import {
   TUS_VERSION,
 } from '../../files/util.ts'
 import { recordCicdDeploy } from '../../utils/cicdDetection.ts'
-import { getBodyOrQuery, honoFactory, simpleError } from '../../utils/hono.ts'
+import { getBodyOrQuery, honoFactory, quickError, simpleError } from '../../utils/hono.ts'
 import { middlewareAuth as middlewareSession } from '../../utils/hono_jwt.ts'
 import { middlewareAuth, middlewareKey } from '../../utils/hono_middleware.ts'
 import { assertJwtMfaAssurance } from '../../utils/jwt_mfa_assurance.ts'
@@ -32,7 +33,7 @@ import { getBuildLogsToken } from './logs_token.ts'
 import { requestBuild } from './request.ts'
 import { commandSimulator, readSimulator, startSimulator, stopSimulator, type SimulatorBody } from './simulator.ts'
 import { startBuild } from './start.ts'
-import { runTerminalTool, startTerminal, stopTerminal, type TerminalBody } from './terminal.ts'
+import { runTerminalTool, startTerminal, stopTerminal, TERMINAL_REQUEST_MAX_BYTES, type TerminalBody } from './terminal.ts'
 import { getBuildStatus } from './status.ts'
 import { uploadSupportLogs } from './support_logs.ts'
 import { tusProxy } from './upload.ts'
@@ -73,32 +74,38 @@ app.post('/simulator/:id/command', middlewareKey(['all', 'write']), async (c) =>
   return commandSimulator(c, c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
 })
 
+// Terminal routes read at most TERMINAL_REQUEST_MAX_BYTES (counted while streaming) before the handler buffers the body.
+const terminalBodyLimit = bodyLimit({
+  maxSize: TERMINAL_REQUEST_MAX_BYTES,
+  onError: () => quickError(413, 'body_too_large', 'The request is too large. Files written through the API are limited to 1 MiB.'),
+})
+
 // POST /build/terminal - Start a cloud terminal (sandboxed Linux workspace) for an app. Billed per minute, ends after 10 idle minutes or 60 minutes.
-app.post('/terminal', middlewareKey(['all', 'write']), async (c) => {
+app.post('/terminal', terminalBodyLimit, middlewareKey(['all', 'write']), async (c) => {
   const body = await getBodyOrQuery<TerminalBody>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return startTerminal(c, body, apikey.user_id, Number(apikey.id), apikeyPrincipal(c, apikey.key))
 })
 
-app.post('/terminal/:id/command', middlewareKey(['all', 'write']), async (c) => {
+app.post('/terminal/:id/command', terminalBodyLimit, middlewareKey(['all', 'write']), async (c) => {
   const body = await getBodyOrQuery<TerminalBody>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return runTerminalTool(c, 'run_command', c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
 })
 
-app.post('/terminal/:id/read', middlewareKey(['all', 'write']), async (c) => {
+app.post('/terminal/:id/read', terminalBodyLimit, middlewareKey(['all', 'write']), async (c) => {
   const body = await getBodyOrQuery<TerminalBody>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return runTerminalTool(c, 'read_file', c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
 })
 
-app.post('/terminal/:id/write', middlewareKey(['all', 'write']), async (c) => {
+app.post('/terminal/:id/write', terminalBodyLimit, middlewareKey(['all', 'write']), async (c) => {
   const body = await getBodyOrQuery<TerminalBody>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return runTerminalTool(c, 'write_file', c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
 })
 
-app.post('/terminal/:id/stop', middlewareKey(['all', 'write']), async (c) => {
+app.post('/terminal/:id/stop', terminalBodyLimit, middlewareKey(['all', 'write']), async (c) => {
   const body = await getBodyOrQuery<TerminalBody>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return stopTerminal(c, c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))

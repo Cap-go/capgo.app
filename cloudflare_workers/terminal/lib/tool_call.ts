@@ -40,6 +40,26 @@ export function parseTerminalToolCall(raw: unknown): { ok: true, call: TerminalT
   return { ok: true, call: parsed.data as TerminalToolCall }
 }
 
+const FILE_ERROR_MESSAGES: Record<string, string> = {
+  ENOENT: 'The file or folder does not exist.',
+  EISDIR: 'The path is a folder, not a file.',
+  ENOTDIR: 'A part of the path is a file, not a folder.',
+  EACCES: 'Permission denied.',
+  EPERM: 'Operation not permitted.',
+  ENOSPC: 'The workspace disk is full.',
+  ENAMETOOLONG: 'The path is too long.',
+}
+
+/** Same check as `SandboxFileError.is` (also matches errors that crossed JSRPC), without importing the SDK runtime. */
+function sandboxFileErrorCode(error: unknown): { code: string, operation?: string } | null {
+  if (!(error instanceof Error) || error.name !== 'SandboxFileError')
+    return null
+  const { code, operation } = error as Error & { code?: unknown, operation?: unknown }
+  if (typeof code !== 'string')
+    return null
+  return { code, operation: typeof operation === 'string' ? operation : undefined }
+}
+
 const TOOL_ERROR_STATUS: Record<string, number> = {
   session_ended: 410,
   empty_command: 400,
@@ -54,9 +74,13 @@ export function terminalToolErrorResponse(error: unknown): Response {
   const status = TOOL_ERROR_STATUS[message]
   if (status)
     return Response.json({ error: message }, { status })
-  // Sandbox file errors (missing file, directory, permissions) are the agent's to fix, not ours.
-  if (/no such file|not found|ENOENT|is a directory|EISDIR|permission denied|EACCES/i.test(message))
-    return Response.json({ error: 'file_error', message: message.slice(0, 500) }, { status: 400 })
+  // Recognized sandbox filesystem errors map to fixed messages; the raw text stays in logs.
+  const fileError = sandboxFileErrorCode(error)
+  if (fileError) {
+    const known = FILE_ERROR_MESSAGES[fileError.code]
+    console.warn(JSON.stringify({ event: 'terminal_file_error', code: fileError.code, operation: fileError.operation, message }))
+    return Response.json({ error: 'file_error', code: known ? fileError.code : 'UNKNOWN', message: known ?? 'The file operation failed.' }, { status: 400 })
+  }
   console.error(JSON.stringify({ event: 'terminal_tool_failed', message }))
   return Response.json({ error: 'terminal_tool_failed' }, { status: 500 })
 }

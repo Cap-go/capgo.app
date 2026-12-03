@@ -92,6 +92,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers()
+  vi.restoreAllMocks()
 })
 
 describe('TerminalSession durable object', () => {
@@ -214,13 +215,13 @@ describe('TerminalSession durable object', () => {
     expect(data.size).toBe(0)
   })
 
-  it('ensureContainer() serializes setup so a concurrent call waits for egress interception', async () => {
+  it('ensureContainer() serializes setup: intercept egress, then trust its CA, before any call proceeds', async () => {
     vi.useRealTimers()
     const { session, ctx } = await newSession()
     const events: string[] = []
-    let releaseCertCheck!: () => void
-    const certCheckDone = new Promise<void>((resolve) => {
-      releaseCertCheck = resolve
+    let releaseCaTrust!: () => void
+    const caTrustDone = new Promise<void>((resolve) => {
+      releaseCaTrust = resolve
     })
     const container = {
       running: false,
@@ -229,7 +230,10 @@ describe('TerminalSession durable object', () => {
         container.running = true
         events.push('start')
       }),
-      exec: vi.fn(async () => ({ exitCode: certCheckDone.then(() => 0) })),
+      exec: vi.fn(async (_cmd: string, options?: { user?: string }) => {
+        events.push(`exec_as_${options?.user}`)
+        return { exitCode: await caTrustDone.then(() => 0) }
+      }),
       interceptAllOutboundHttp: vi.fn(async () => {
         events.push('intercept_http')
       }),
@@ -244,12 +248,14 @@ describe('TerminalSession durable object', () => {
     const first = session.ensureContainer().then(() => events.push('first_ready'))
     const second = session.ensureContainer().then(() => events.push('second_ready'))
     await new Promise(resolve => setTimeout(resolve, 10))
-    expect(events).toEqual(['start'])
-    releaseCertCheck()
+    // The CA only exists once interception is on, so the trust step runs last, as root.
+    expect(events).toEqual(['start', 'intercept_http', 'intercept_https', 'exec_as_0'])
+    releaseCaTrust()
     await Promise.all([first, second])
 
     expect(container.start).toHaveBeenCalledTimes(1)
-    expect(events.indexOf('second_ready')).toBeGreaterThan(events.indexOf('intercept_https'))
+    expect(events.indexOf('first_ready')).toBeGreaterThan(events.indexOf('exec_as_0'))
+    expect(events.indexOf('second_ready')).toBeGreaterThan(events.indexOf('exec_as_0'))
   })
 
   it('ensureContainer() destroys the container when setup fails, so the next call repeats setup', async () => {
@@ -363,5 +369,74 @@ describe('TerminalSession durable object', () => {
     const ended = await call({ tool: 'run_command', arguments: { command: 'ls' } })
     expect(ended.status).toBe(410)
     expect(await ended.json()).toEqual({ error: 'session_ended' })
+  })
+
+  it('the arm route answers ok so a start can wake the session and arm its alarm', async () => {
+    const { session } = await newSession()
+    const response = await session.onRequest(new Request('https://do/terminal/arm', { method: 'POST' }))
+    expect(response.status).toBe(200)
+  })
+
+  it('tool activity does not push back the alarm once an MCP DELETE scheduled teardown', async () => {
+    const { session, alarms, data } = await newSession()
+    session.props = SESSION
+    data.set('cf_agents_destroy_pending', true)
+    await expect(session.readFile('a.txt')).rejects.toThrow('container_not_configured')
+    expect(alarms).toEqual([])
+  })
+
+  it('an end call with a pending finish retries it with the original reason and time', async () => {
+    const teardownAt = Date.UTC(2026, 10, 27, 12, 0, 0)
+    vi.setSystemTime(teardownAt)
+    const { session } = await newSession()
+    session.props = SESSION
+    finalizeMock
+      .mockRejectedValueOnce(new Error('db down'))
+      .mockResolvedValueOnce({ billedMinutes: 2, finalized: true })
+    await session.teardown('idle_timeout')
+
+    vi.setSystemTime(teardownAt + 5_000)
+    const response = await session.onRequest(new Request('https://do/terminal/end', { method: 'POST' }))
+    expect(response.status).toBe(200)
+    expect(finalizeMock).toHaveBeenCalledTimes(2)
+    expect(finalizeMock.mock.calls[1].slice(1)).toEqual([SESSION.sessionKey, 'idle_timeout', teardownAt])
+
+    // Already ended with nothing pending: no new teardown.
+    await session.onRequest(new Request('https://do/terminal/end', { method: 'POST' }))
+    expect(finalizeMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('refuses to run a command when the session ended while the container was being set up', async () => {
+    const { session, ctx } = await newSession()
+    const container = {
+      running: false,
+      images: { sandbox: 'img' },
+      start: vi.fn(() => {
+        container.running = true
+        session.setState({ ...session.state, ended: true })
+      }),
+      exec: vi.fn(),
+      setInactivityTimeout: vi.fn(async () => {}),
+    }
+    ;(ctx as Record<string, unknown>).container = container
+    await expect(session.runCommand('ls')).rejects.toThrow('session_ended')
+    expect(container.exec).not.toHaveBeenCalled()
+  })
+
+  it('clears the command deadline when exec itself fails', async () => {
+    const { session, ctx } = await newSession()
+    const container = {
+      running: true,
+      images: { sandbox: 'img' },
+      start: vi.fn(),
+      exec: vi.fn(async () => {
+        throw new Error('exec failed')
+      }),
+      setInactivityTimeout: vi.fn(async () => {}),
+    }
+    ;(ctx as Record<string, unknown>).container = container
+    ;(session as unknown as { containerNeedsSetup: boolean }).containerNeedsSetup = false
+    await expect(session.runCommand('ls')).rejects.toThrow('exec failed')
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

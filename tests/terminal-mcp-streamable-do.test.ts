@@ -248,6 +248,9 @@ describe('terminal mcp agents.serve durable object', () => {
       noopExecutionContext,
     )
     expect(delPinned).not.toBe('client-chosen-session-id-should-not-route')
-    expect(deleteResponse.status).toBeLessThan(500)
+    // agents.serve routes DELETE to the `streamable-http:<mcp-session-id>` agent and answers
+    // 404 when that agent was never initialized. The client-chosen id was never initialized,
+    // so 204 proves the forwarded DELETE carried the pinned id.
+    expect(deleteResponse.status).toBe(204)
   }, 120_000)
 })

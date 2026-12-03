@@ -96,6 +96,52 @@ describe('TerminalInternal', () => {
   })
 })
 
+describe('session alarm and error wrapping', () => {
+  it('wakes the session durable object after a reservation so its alarm is armed', async () => {
+    mocks.reserve.mockResolvedValue({ ok: true, created: true, startedAtMs: 5_000 })
+    mocks.agentFetch.mockResolvedValueOnce(Response.json({ status: 'ok' }))
+    const response = await call('/internal/sessions', { org_id: ORG, app_id: 'com.example.app', session_id: SESSION, apikey_id: 42 })
+    expect(response.status).toBe(200)
+    expect(mocks.getAgentByName.mock.calls[0]?.[2]).toEqual({ props: { sessionKey: `${ORG}:com.example.app:${SESSION}`, orgId: ORG, appId: 'com.example.app', startedAtMs: 5_000 } })
+    expect(new URL((mocks.agentFetch.mock.calls[0]![0] as Request).url).pathname).toBe('/terminal/arm')
+  })
+
+  it('still returns the session when arming fails, and logs it', async () => {
+    mocks.reserve.mockResolvedValue({ ok: true, created: true, startedAtMs: 5_000 })
+    mocks.agentFetch.mockRejectedValueOnce(new Error('do unavailable'))
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const response = await call('/internal/sessions', { org_id: ORG, app_id: 'com.example.app', session_id: SESSION, apikey_id: 42 })
+    expect(response.status).toBe(200)
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('terminal_arm_failed'))
+    log.mockRestore()
+  })
+
+  it('answers an unhandled public route error with a CORS-wrapped 500', async () => {
+    const { default: worker } = await import('../cloudflare_workers/terminal/index.ts')
+    const body = new ReadableStream({
+      pull() {
+        throw new Error('stream broke')
+      },
+    })
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const response = await worker.fetch(
+      new Request('https://terminal.capgo.app/terminal/sessions', {
+        method: 'POST',
+        body,
+        duplex: 'half',
+        headers: { 'origin': 'https://console.capgo.app', 'capgkey': 'k', 'content-type': 'application/json' },
+      } as RequestInit),
+      env as never,
+      { waitUntil: () => {}, passThroughOnException: () => {} } as never,
+    )
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({ error: 'internal_error' })
+    expect(response.headers.get('access-control-allow-origin')).toBe('https://console.capgo.app')
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('terminal_unhandled_error'))
+    log.mockRestore()
+  })
+})
+
 describe('terminal tool calls', () => {
   it('accepts the three tools and rejects oversized writes', () => {
     expect(parseTerminalToolCall({ tool: 'write_file', arguments: { path: 'a', content: 'x' } }).ok).toBe(true)
@@ -104,9 +150,14 @@ describe('terminal tool calls', () => {
   })
 
   it('maps sandbox file errors to 400 and hides unknown failures', async () => {
-    const missing = terminalToolErrorResponse(new Error('ENOENT: no such file or directory'))
+    const sandboxError = (code: string) => Object.assign(new Error(`${code}: /workspace/project/secret-path`), { name: 'SandboxFileError', code, operation: 'readFile', path: '/x', detail: 'raw' })
+    const missing = terminalToolErrorResponse(sandboxError('ENOENT'))
     expect(missing.status).toBe(400)
-    expect(await missing.json()).toMatchObject({ error: 'file_error' })
+    expect(await missing.json()).toEqual({ error: 'file_error', code: 'ENOENT', message: 'The file or folder does not exist.' })
+    const odd = terminalToolErrorResponse(sandboxError('EWEIRD'))
+    expect(await odd.json()).toEqual({ error: 'file_error', code: 'UNKNOWN', message: 'The file operation failed.' })
+    const plain = terminalToolErrorResponse(new Error('ENOENT: no such file or directory'))
+    expect(plain.status).toBe(500)
     const unknown = terminalToolErrorResponse(new Error('secret internal detail'))
     expect(unknown.status).toBe(500)
     expect(await unknown.json()).toEqual({ error: 'terminal_tool_failed' })

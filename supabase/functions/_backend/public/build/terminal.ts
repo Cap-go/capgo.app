@@ -14,6 +14,11 @@ import { ensureBuildPermission, getBuildOwnerOrg } from './request.ts'
  * session and runs tools in the sandbox container.
  */
 
+/** Decoded file content accepted by write (same as the terminal worker). */
+export const TERMINAL_WRITE_MAX_BYTES = 1024 * 1024
+/** Request body limit: worst-case JSON escaping (6 bytes per content byte) plus metadata. */
+export const TERMINAL_REQUEST_MAX_BYTES = 6 * TERMINAL_WRITE_MAX_BYTES + 64 * 1024
+
 export const TERMINAL_TOOLS = ['run_command', 'read_file', 'write_file'] as const
 export type TerminalTool = typeof TERMINAL_TOOLS[number]
 
@@ -126,6 +131,8 @@ export async function runTerminalTool(c: Context, tool: TerminalTool, rawSession
       throw simpleError('invalid_request', 'path is required.')
     if (tool === 'write_file' && typeof body.content !== 'string')
       throw simpleError('invalid_request', 'content is required.')
+    if (tool === 'write_file' && new TextEncoder().encode(body.content!).byteLength > TERMINAL_WRITE_MAX_BYTES)
+      quickError(413, 'body_too_large', TERMINAL_ERRORS.body_too_large!.message, {}, undefined, { alert: false })
     args = tool === 'write_file' ? { path: body.path, content: body.content! } : { path: body.path }
   }
   const data = await callTerminal(c, '/internal/tool', { org_id: orgId, app_id: appId, session_id: sessionId, tool, arguments: args })

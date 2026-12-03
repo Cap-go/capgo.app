@@ -154,7 +154,7 @@ if (import.meta.main) {
     const state = snapshot.oid === null ? bootstrapState(environment, repository, evidence.runId) : snapshot.state
     validateStateTargets(state)
     const result = resolveDeployScopeFromGit(evidence.sha, state)
-    const keys = keysForEnvironment(environment).filter(key => result.scope[key.startsWith('plugins_') ? 'plugins' : z.enum(['supabase', 'api', 'translation', 'files', 'gotrue']).parse(key)])
+    const keys = keysForEnvironment(environment).filter(key => result.scope[key.startsWith('plugins_') ? 'plugins' : z.enum(['supabase', 'api', 'translation', 'files', 'gotrue', 'terminal']).parse(key)])
     const next = beginDeployment(state, evidence, keys, (base, head) => isAncestor(base, head, runGit))
     const oid = writeState(snapshot, next)
     console.log(`state_oid=${oid}`)

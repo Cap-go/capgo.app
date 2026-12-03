@@ -148,7 +148,7 @@ describe('snippet release deployment', () => {
     expect(job.if).toContain("needs.changes.result == 'success'")
     expect(job.if).toContain("!contains(needs.*.result, 'failure')")
     expect(job.if).toContain("!contains(needs.*.result, 'cancelled')")
-    expect(job.needs).toEqual(expect.arrayContaining(['deploy_api', 'deploy_files', 'deploy_plugin_regions', 'deploy_gotrue_worker', 'supabase_deploy']))
+    expect(job.needs).toEqual(expect.arrayContaining(['deploy_api', 'deploy_files', 'deploy_plugin_regions', 'deploy_gotrue_worker', 'deploy_terminal_worker', 'supabase_deploy']))
     const step = job.steps.find((step: { run?: string }) => step.run === 'bun run deploy:snippets')
     // eslint-disable-next-line no-template-curly-in-string
     expect(step.env.CLOUDFLARE_API_TOKEN).toBe('${{ secrets.CLOUDFLARE_API_TOKEN }}')

@@ -5,12 +5,13 @@ import { z } from 'zod/v3'
 import {
   TERMINAL_COMMAND_TIMEOUT_MS,
   TERMINAL_IDLE_MS,
+  TERMINAL_EGRESS_CA_PATH,
   TERMINAL_MAX_SESSION_MINUTES,
   TERMINAL_WORKSPACE_ROOT,
 } from './lib/constants.ts'
 import { finalizeTerminalSession } from './lib/apikey.ts'
 import { TERMINAL_INTERNAL_MCP_BRIDGE } from './lib/mcp_bridge.ts'
-import { buildRunCommandScript } from './lib/run_command.ts'
+import { buildRunCommandScript, buildTrustEgressCaScript } from './lib/run_command.ts'
 import { parseTerminalToolCall, TERMINAL_TOOL_INPUT_SCHEMAS, terminalToolErrorResponse } from './lib/tool_call.ts'
 import {
   clearPendingDestroy,
@@ -40,6 +41,10 @@ function mcpJson(value: unknown): McpTextResult {
 
 const SESSION_KEY_STORAGE = 'terminal_session_key'
 const SESSION_PROPS_STORAGE = 'terminal_session_props'
+/** Set by the agents SDK when an MCP DELETE schedules this agent's destruction. */
+const SDK_DESTROY_PENDING_STORAGE = 'cf_agents_destroy_pending'
+/** Node does not read the system trust store; point it at the egress interception CA. */
+const TERMINAL_COMMAND_ENV = { NODE_EXTRA_CA_CERTS: TERMINAL_EGRESS_CA_PATH }
 
 function registerMcpTool(
   server: McpServer,
@@ -162,6 +167,10 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
   }
 
   private async bumpSessionAlarm() {
+    // A session that ended, or that an MCP DELETE scheduled for teardown, must keep its
+    // teardown alarm; later tool activity may not push it back to the idle deadline.
+    if (this.state.ended || await this.ctx.storage.get(SDK_DESTROY_PENDING_STORAGE))
+      return
     const started = this.state.startedAtMs || Date.now()
     await this.ctx.storage.setAlarm(
       nextSessionAlarmAtMs(started, TERMINAL_MAX_SESSION_MINUTES, TERMINAL_IDLE_MS, Date.now()),
@@ -171,9 +180,19 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
   async onRequest(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname
     if (path === '/terminal/end' && request.method === 'POST') {
-      await this.teardown('client_end')
+      // A finish retry keeps its original reason and teardown time, so a later end call
+      // cannot move the billed end. An already ended session is not torn down again.
+      const pending = await readPendingFinish(this.ctx.storage)
+      if (pending)
+        await this.teardown(pending.reason, pending.endedAtMs)
+      else if (!this.state.ended)
+        await this.teardown('client_end')
       return Response.json({ status: 'ok' })
     }
+    // Wakes the session right after a start reserves it, so init() arms the idle and
+    // max-duration alarm even if the client never makes a call.
+    if (path === '/terminal/arm' && request.method === 'POST')
+      return Response.json({ status: 'ok' })
     if (path === '/terminal/tool' && request.method === 'POST')
       return this.handleToolRequest(request)
     return super.onRequest(request)
@@ -216,21 +235,24 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     assertSafeCommand(command)
     await this.bumpSessionAlarm()
     await this.ensureContainer()
+    // teardown() may have run while the container was being set up.
+    this.assertActive()
     const container = this.ctx.container!
     const controller = new AbortController()
     const deadline = setTimeout(() => controller.abort(), TERMINAL_COMMAND_TIMEOUT_MS)
-    const proc = await container.exec(['sh', '-c', buildRunCommandScript(command, TERMINAL_COMMAND_TIMEOUT_MS)], {
-      cwd: TERMINAL_WORKSPACE_ROOT,
-      user: '1000',
-      stdout: 'pipe',
-      stderr: 'combined',
-      signal: controller.signal,
-    })
     let bytes = 0
     let combined = ''
     let truncated = false
     let exitCode = -1
     try {
+      const proc = await container.exec(['sh', '-c', buildRunCommandScript(command, TERMINAL_COMMAND_TIMEOUT_MS)], {
+        cwd: TERMINAL_WORKSPACE_ROOT,
+        user: '1000',
+        env: TERMINAL_COMMAND_ENV,
+        stdout: 'pipe',
+        stderr: 'combined',
+        signal: controller.signal,
+      })
       if (proc.stdout) {
         const reader = proc.stdout.getReader()
         const decoder = new TextDecoder()
@@ -285,6 +307,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     await this.bumpSessionAlarm()
     const fullPath = resolveWorkspacePath(path)
     await this.ensureContainer()
+    this.assertActive()
     const response = await this.workspaceFiles().readFile(fullPath)
     const { text, truncated } = await readTextWithByteCap(response)
     return { content: text, truncated }
@@ -296,6 +319,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     await this.bumpSessionAlarm()
     const fullPath = resolveWorkspacePath(path)
     await this.ensureContainer()
+    this.assertActive()
     await this.workspaceFiles().writeFile(fullPath, content)
     return { ok: true, path: fullPath }
   }
@@ -390,17 +414,17 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
         enableInternet: false,
       })
     }
-    const certCheck = await container.exec(
-      ['sh', '-c', 'test -r /etc/cloudflare/certs/cloudflare-containers-ca.crt'],
-      { user: '0' },
-    )
-    const certExit = await certCheck.exitCode
-    if (certExit !== 0)
+    // Without an egress interceptor the container has no network and no interception CA.
+    if (!this.env.TERMINAL_EGRESS)
+      return
+    await container.interceptAllOutboundHttp(this.env.TERMINAL_EGRESS)
+    await container.interceptOutboundHttps('*', this.env.TERMINAL_EGRESS)
+    // Cloudflare writes the interception CA into the container at runtime, after HTTPS
+    // interception is registered; it is not in any image. Trust it system-wide (curl, git)
+    // before any command runs; Node gets it through NODE_EXTRA_CA_CERTS on each exec.
+    const trustCa = await container.exec(['sh', '-c', buildTrustEgressCaScript()], { user: '0' })
+    if (await trustCa.exitCode !== 0)
       throw new Error('container_ca_cert_unavailable')
-    if (this.env.TERMINAL_EGRESS) {
-      await container.interceptAllOutboundHttp(this.env.TERMINAL_EGRESS)
-      await container.interceptOutboundHttps('*', this.env.TERMINAL_EGRESS)
-    }
   }
 
   async alarm() {

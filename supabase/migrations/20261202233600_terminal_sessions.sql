@@ -140,8 +140,10 @@ ALTER TABLE public.terminal_sessions OWNER TO postgres;
 COMMENT ON TABLE public.terminal_sessions IS
   'Metered cloud terminal sandboxes. Active rows count against per-org concurrency; billing is recorded in billed_minutes only (not invoiced yet).';
 
+-- (owner_org, started_at) lets the concurrency count read only the last
+-- 60 minutes of active rows, even when finishes were missed.
 CREATE INDEX terminal_sessions_owner_active_idx
-  ON public.terminal_sessions (owner_org)
+  ON public.terminal_sessions (owner_org, started_at)
   WHERE status = 'active';
 
 CREATE INDEX terminal_sessions_app_active_idx
@@ -195,15 +197,19 @@ GRANT EXECUTE ON FUNCTION public.terminal_org_entitled(uuid) TO service_role;
 CREATE OR REPLACE FUNCTION public.terminal_count_active_sessions(p_org_id uuid)
 RETURNS integer
 LANGUAGE sql
-STABLE
+VOLATILE
 SECURITY DEFINER
 SET search_path = ''
 AS $$
+  -- clock_timestamp(), not now(): callers take the org lock first and may have
+  -- waited on it, so the transaction start time can be stale. max_duration_minutes
+  -- is at most 60 (table CHECK), which bounds the index range scan.
   SELECT COUNT(*)::integer
   FROM public.terminal_sessions
   WHERE owner_org = p_org_id
     AND status = 'active'
-    AND started_at + make_interval(mins => max_duration_minutes) > now();
+    AND started_at > clock_timestamp() - interval '60 minutes'
+    AND started_at + make_interval(mins => max_duration_minutes) > clock_timestamp();
 $$;
 
 ALTER FUNCTION public.terminal_count_active_sessions(uuid) OWNER TO postgres;
@@ -248,7 +254,7 @@ BEGIN
   FROM public.terminal_sessions t
   WHERE t.session_key = p_session_key
     AND t.status = 'active'
-    AND t.started_at + make_interval(mins => t.max_duration_minutes) > now();
+    AND t.started_at + make_interval(mins => t.max_duration_minutes) > clock_timestamp();
   IF FOUND THEN
     RETURN jsonb_build_object(
       'ok', true, 'session_key', p_session_key, 'reused', true, 'created', false,
@@ -270,7 +276,7 @@ BEGIN
   FROM public.terminal_sessions t
   WHERE t.session_key = p_session_key
     AND t.status = 'active'
-    AND t.started_at + make_interval(mins => t.max_duration_minutes) > now();
+    AND t.started_at + make_interval(mins => t.max_duration_minutes) > clock_timestamp();
   IF FOUND THEN
     RETURN jsonb_build_object(
       'ok', true, 'session_key', p_session_key, 'reused', true, 'created', false,
@@ -278,22 +284,24 @@ BEGIN
     );
   END IF;
 
-  SELECT public.terminal_count_active_sessions(p_org_id) INTO v_active;
-  IF v_active >= p_max_concurrency THEN
-    RETURN jsonb_build_object('ok', false, 'error', 'concurrency_limit', 'active', v_active, 'limit', p_max_concurrency);
-  END IF;
-
+  -- A key that exists but is not reusable is over for good; report that
+  -- before the quota so a client never retries an ended session.
   IF EXISTS (
     SELECT 1 FROM public.terminal_sessions t WHERE t.session_key = p_session_key
   ) THEN
     RETURN jsonb_build_object('ok', false, 'error', 'session_ended');
   END IF;
 
+  SELECT public.terminal_count_active_sessions(p_org_id) INTO v_active;
+  IF v_active >= p_max_concurrency THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'concurrency_limit', 'active', v_active, 'limit', p_max_concurrency);
+  END IF;
+
   INSERT INTO public.terminal_sessions (
-    session_key, owner_org, app_id, apikey_id, status, max_duration_minutes
+    session_key, owner_org, app_id, apikey_id, status, max_duration_minutes, started_at
   )
   VALUES (
-    p_session_key, p_org_id, p_app_id, p_apikey_id, 'active', p_max_duration_minutes
+    p_session_key, p_org_id, p_app_id, p_apikey_id, 'active', p_max_duration_minutes, clock_timestamp()
   )
   RETURNING started_at INTO v_started_at;
 
@@ -386,7 +394,8 @@ BEGIN
       ws_connect_token_expires_at = now() + make_interval(secs => p_ttl_seconds),
       updated_at = now()
   WHERE session_key = p_session_key
-    AND status = 'active';
+    AND status = 'active'
+    AND started_at + make_interval(mins => max_duration_minutes) > now();
   RETURN FOUND;
 END;
 $$;

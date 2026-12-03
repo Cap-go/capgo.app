@@ -925,4 +925,26 @@ describe('hosted cloud terminal MCP', () => {
       })
     }
   })
+  it('trims large command output to its tail instead of failing the result', async () => {
+    const tool = MCP_TOOLS.find(entry => entry.name === 'capgo_terminal_run_command')
+    const stdout = `${'"line"\n'.repeat(60_000)}END-OF-OUTPUT`
+    const ctx = fakeContext({ data: { session_id: sessionId, tool: 'run_command', exitCode: 1, stdout, truncated: false } })
+    const result = await tool!.run({ appId: 'ee.forgr.capgo', session_id: sessionId, command: 'npm run build' }, ctx.ctx)
+    expect(result.isError).toBeFalsy()
+    const data = (result.structuredContent as { data: { stdout: string, truncated: boolean, exitCode: number } }).data
+    expect(data.truncated).toBe(true)
+    expect(data.exitCode).toBe(1)
+    expect(data.stdout.endsWith('END-OF-OUTPUT')).toBe(true)
+    expect(result.content[0].text.length).toBeLessThanOrEqual(100_000)
+  })
+
+  it('trims large file reads to their head', async () => {
+    const tool = MCP_TOOLS.find(entry => entry.name === 'capgo_terminal_read_file')
+    const content = `START${'x'.repeat(200_000)}`
+    const ctx = fakeContext({ data: { session_id: sessionId, tool: 'read_file', content, truncated: false } })
+    const result = await tool!.run({ appId: 'ee.forgr.capgo', session_id: sessionId, path: 'big.txt' }, ctx.ctx)
+    const data = (result.structuredContent as { data: { content: string, truncated: boolean } }).data
+    expect(data.truncated).toBe(true)
+    expect(data.content.startsWith('START')).toBe(true)
+  })
 })

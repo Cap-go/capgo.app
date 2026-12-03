@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(30);
+SELECT plan(32);
 
 INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
 VALUES (
@@ -318,6 +318,27 @@ SELECT is(
   )->>'error',
   'session_ended',
   'reserve of an active but expired session key returns session_ended'
+);
+
+-- A non-reusable key reports session_ended even when the org quota is full.
+SELECT is(
+  public.terminal_session_reserve(
+    '046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s1',
+    '046a36ac-e03c-4590-9257-bd6c9dba9ee8',
+    'com.test.terminal.session',
+    NULL::bigint,
+    60,
+    0
+  )->>'error',
+  'session_ended',
+  'ended session key returns session_ended before the concurrency check'
+);
+
+-- A connect token cannot be issued for a session past its max duration.
+SELECT is(
+  public.terminal_session_set_ws_token('046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s9', 'hash-late', 300),
+  false,
+  'set_ws_token rejects an expired session'
 );
 
 SELECT tests.authenticate_as('test_user');

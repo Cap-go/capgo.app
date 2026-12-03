@@ -14,6 +14,8 @@ export interface TerminalApiKeyContext {
   rbacId: string
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 export const TERMINAL_APIKEY_MODES = ['write', 'all'] as const
 
 export function assertTerminalApiKeyPolicy(allowedModes: boolean, appScoped: boolean): void {
@@ -56,6 +58,17 @@ export async function validateApiKeyForApp(
       `SELECT public.is_allowed_capgkey($1::text, $2::text[], $3::varchar) AS ok`,
       [apiKey, [...TERMINAL_APIKEY_MODES], appId],
     )
+
+    // Same permission as /build/terminal and native builds: a write key with other app
+    // permissions (notifications, settings) may not start billed sandboxes.
+    if (!UUID_RE.test(orgId))
+      throw new Error('app_org_mismatch')
+    const buildAllowed = await client.query<{ ok: boolean }>(
+      `SELECT public.rbac_check_permission_direct('app.build_native', $1::uuid, $2::uuid, $3::varchar, NULL::bigint, $4::text) AS ok`,
+      [row.user_id, orgId, appId, apiKey],
+    )
+    if (!buildAllowed.rows[0]?.ok)
+      throw new Error('apikey_missing_build_permission')
 
     const scoped = await client.query<{ app_ok: boolean, org_ok: boolean }>(
       `SELECT

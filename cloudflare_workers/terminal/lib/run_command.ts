@@ -1,3 +1,19 @@
+import { TERMINAL_EGRESS_CA_PATH } from './constants.ts'
+
+/**
+ * Root script run once per container start: waits up to 10 seconds for the runtime
+ * interception CA, then adds it to the system trust store (curl, git, apt).
+ */
+export function buildTrustEgressCaScript(): string {
+  const ca = TERMINAL_EGRESS_CA_PATH
+  return [
+    `i=0; while [ ! -r ${ca} ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done`,
+    `test -r ${ca} || exit 1`,
+    `cp ${ca} /usr/local/share/ca-certificates/cloudflare-containers-ca.crt`,
+    'update-ca-certificates >/dev/null 2>&1',
+  ].join('\n')
+}
+
 /**
  * Builds the `sh -c` script used by the `run_command` MCP tool.
  *

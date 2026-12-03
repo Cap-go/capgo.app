@@ -109,6 +109,15 @@ describe('/build/terminal', () => {
     expect(sent).toHaveLength(0)
   })
 
+  it('refuses file content over 1 MiB of UTF-8 before calling the terminal', async () => {
+    const { runTerminalTool } = await api()
+    const { c, sent } = fakeContext(async () => Response.json({}))
+    // 524,289 two-byte characters: under 1 MiB in UTF-16 length, over 1 MiB in UTF-8.
+    const content = 'é'.repeat(512 * 1024 + 1)
+    await expectHttpError(runTerminalTool(c, 'write_file', SESSION, { app_id: 'a', path: 'x', content }, 'u', principal), 413, 'body_too_large')
+    expect(sent).toHaveLength(0)
+  })
+
   it('reports an ended session as 410 on a tool call and as success on stop', async () => {
     const { runTerminalTool, stopTerminal } = await api()
     const { c } = fakeContext(async () => Response.json({ error: 'session_ended' }, { status: 410 }))
@@ -121,5 +130,20 @@ describe('/build/terminal', () => {
     const { runTerminalTool } = await api()
     const { c } = fakeContext(async () => Response.json({ error: 'internal_error' }, { status: 500 }))
     await expectHttpError(runTerminalTool(c, 'read_file', SESSION, { app_id: 'a', path: 'x' }, 'u', principal), 502, 'terminal_failed')
+  })
+})
+
+describe('/build/terminal routes', () => {
+  it('reject an oversized body with 413 before authentication', async () => {
+    const { app } = await import('../supabase/functions/_backend/public/build/index.ts')
+    const { TERMINAL_REQUEST_MAX_BYTES } = await api()
+    const body = JSON.stringify({ app_id: 'a', path: 'x', content: 'x'.repeat(TERMINAL_REQUEST_MAX_BYTES) })
+    const response = await app.request(`/terminal/${SESSION}/write`, {
+      method: 'POST',
+      body,
+      headers: { 'content-type': 'application/json', 'content-length': String(body.length) },
+    })
+    expect(response.status).toBe(413)
+    expect(await response.text()).toContain('limited to 1 MiB')
   })
 })

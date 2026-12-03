@@ -15,7 +15,7 @@ import {
   terminalDurableObjectName,
 } from './lib/security.ts'
 import { handleTerminalMcpWhenSessionActive } from './lib/mcp_active.ts'
-import { validateTerminalMcpPostBody, type TerminalMcpPrecheckedPost } from './lib/mcp_serve.ts'
+import { precheckTerminalMcpGet, validateTerminalMcpPostBody, type TerminalMcpPrecheckedPost } from './lib/mcp_serve.ts'
 import {
   activeTerminalSessionStartedAtMs,
   consumeTerminalWsToken,
@@ -141,6 +141,26 @@ function sessionTimes(startedAtMs: number | undefined) {
 }
 
 /**
+ * Wakes the session Durable Object right after a start reserves it, so its idle and
+ * max-duration alarm runs even when the client never connects. It does not start the
+ * container. A failure is logged and the session still ends at its DB max duration.
+ */
+async function armSessionAlarm(env: TerminalEnv, props: { sessionKey: string, orgId: string, appId: string, startedAtMs?: number }): Promise<void> {
+  try {
+    const agent = await getAgentByName(env.TERMINAL_SESSION, await terminalDurableObjectName(props.sessionKey), { props })
+    const response = await agent.fetch(new Request('https://do/terminal/arm', { method: 'POST' }))
+    await response.body?.cancel()
+  }
+  catch (error) {
+    console.error(JSON.stringify({
+      event: 'terminal_arm_failed',
+      session_key: props.sessionKey,
+      message: error instanceof Error ? error.message : String(error),
+    }))
+  }
+}
+
+/**
  * Service-binding entrypoint for the Capgo API worker (public API and hosted MCP). It is not
  * routed from the internet: the API worker authenticates the caller and checks app.build_native
  * on the app before calling it, and derives org_id from the app itself.
@@ -171,6 +191,7 @@ export async function handleTerminalInternalFetch(request: Request, env: Termina
       })
       if (reserved instanceof Response)
         return reserved
+      await armSessionAlarm(env, { ...props, startedAtMs: reserved.startedAtMs })
       return Response.json({ session_id: sessionId, status: 'active', ...sessionTimes(reserved.startedAtMs) })
     }
 
@@ -265,6 +286,7 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
         return Response.json({ error: 'ws_token_failed' }, { status: 500 })
       }
 
+      await armSessionAlarm(env, { sessionKey, orgId, appId, startedAtMs: reserved.startedAtMs })
       const mcpQuery = `session_key=${encodeURIComponent(sessionKey)}`
       const wsQuery = `ws_token=${encodeURIComponent(wsToken)}`
       return Response.json({
@@ -357,6 +379,11 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
           return checked
         precheckedPost = checked
       }
+      else if (request.method === 'GET') {
+        const rejected = precheckTerminalMcpGet(request)
+        if (rejected)
+          return rejected
+      }
       const reserved = await ensureReserved(env.HYPERDRIVE_CAPGO_DIRECT_EU, {
         sessionKey,
         orgId,
@@ -405,7 +432,18 @@ export default {
   async fetch(request: Request, env: TerminalEnv, ctx: ExecutionContext): Promise<Response> {
     if (request.method === 'OPTIONS')
       return terminalPreflightResponse(request)
-    return withTerminalCors(request, await handleTerminalFetch(request, env, ctx))
+    let response: Response
+    try {
+      response = await handleTerminalFetch(request, env, ctx)
+    }
+    catch (error) {
+      console.error(JSON.stringify({
+        event: 'terminal_unhandled_error',
+        message: error instanceof Error ? error.message : String(error),
+      }))
+      response = Response.json({ error: 'internal_error' }, { status: 500 })
+    }
+    return withTerminalCors(request, response)
   },
 } satisfies ExportedHandler<TerminalEnv>
 
