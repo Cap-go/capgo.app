@@ -29,6 +29,55 @@ export interface SendDiscordAlertOptions {
 }
 
 const ALERT_AGENT_WEBHOOK_TIMEOUT_MS = 5000
+const SECRET_PATH_SEGMENT = /(\/build\/credentials\/upload\/)[^/?#\s]+/g
+const SENSITIVE_QUERY_KEYS = new Set([
+  'access_token',
+  'api_key',
+  'apikey',
+  'auth',
+  'authorization',
+  'capgkey',
+  'code',
+  'credential',
+  'key',
+  'password',
+  'private_key',
+  'refresh_token',
+  'secret',
+  'sig',
+  'signature',
+  't',
+  'token',
+])
+const BEARER_OR_BASIC_SECRET = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi
+const JSON_SECRET_FIELD = /("(?:password|x-chatgpt-token|capgkey|x-api-key|secret|token|apikey|api_key|authorization|credential|private_key)"\s*:\s*)"[^"]*"/gi
+const KV_SECRET_FIELD = /\b(password|x-chatgpt-token|capgkey|x-api-key|secret|token|apikey|api_key|authorization|credential|private_key)(\s*[:=]\s*)([^\s"',;&]+)/gi
+
+export function redactAlertUrl(rawUrl: string): string {
+  const pathRedacted = rawUrl.replace(SECRET_PATH_SEGMENT, '$1[redacted]')
+  try {
+    const parsed = new URL(pathRedacted)
+    let changed = false
+    for (const key of Array.from(parsed.searchParams.keys())) {
+      if (SENSITIVE_QUERY_KEYS.has(key.toLowerCase())) {
+        parsed.searchParams.set(key, '[redacted]')
+        changed = true
+      }
+    }
+    return changed ? parsed.toString() : pathRedacted
+  }
+  catch {
+    return pathRedacted
+  }
+}
+
+export function sanitizeAlertText(value: string): string {
+  return value
+    .replace(SECRET_PATH_SEGMENT, '$1[redacted]')
+    .replace(JSON_SECRET_FIELD, '$1"[redacted]"')
+    .replace(BEARER_OR_BASIC_SECRET, '$1 [redacted]')
+    .replace(KV_SECRET_FIELD, '$1$2[redacted]')
+}
 
 export function getAlertEnvironment(c: Context): string {
   return getEnv(c, 'ENVIRONMENT') || getEnv(c, 'ENV_NAME') || 'unknown'
@@ -95,15 +144,21 @@ export function buildAgentPayloadFromDiscord(
   const description = agentContext?.description ?? firstEmbed?.description
   const content = agentContext?.content ?? body.content
   const functionName = agentContext?.functionName ?? 'alert'
-  const fields = agentContext?.fields ?? firstEmbed?.fields?.slice(0, 8).map(field => ({
+  const rawFields = agentContext?.fields ?? firstEmbed?.fields?.slice(0, 8)
+  const fields = rawFields?.map(field => ({
     name: field.name,
-    value: field.value.slice(0, 600),
+    value: sanitizeAlertText(field.value).slice(0, 600),
   }))
+  const sanitizedUrl = agentContext?.url ? redactAlertUrl(agentContext.url) : undefined
+  const sanitizedErrorMessage = agentContext?.errorMessage ? sanitizeAlertText(agentContext.errorMessage) : undefined
+  const sanitizedContent = content ? sanitizeAlertText(content) : undefined
+  const sanitizedTitle = title ? sanitizeAlertText(title) : undefined
+  const sanitizedDescription = description ? sanitizeAlertText(description) : undefined
   const fingerprint = agentContext?.fingerprint ?? buildAlertFingerprint([
     'alert',
     envName,
     functionName,
-    title || content || 'alert',
+    sanitizedTitle || sanitizedContent || 'alert',
   ])
 
   return {
@@ -115,14 +170,14 @@ export function buildAgentPayloadFromDiscord(
     requestId: agentContext?.requestId ?? c.get('requestId') ?? 'unknown',
     fingerprint,
     ...(agentContext?.errorName ? { errorName: agentContext.errorName } : {}),
-    ...(agentContext?.errorMessage ? { errorMessage: agentContext.errorMessage } : {}),
+    ...(sanitizedErrorMessage ? { errorMessage: sanitizedErrorMessage } : {}),
     ...(typeof agentContext?.status === 'number' ? { status: agentContext.status } : {}),
     ...(agentContext?.method ? { method: agentContext.method } : {}),
-    ...(agentContext?.url ? { url: agentContext.url } : {}),
-    ...(agentContext?.stack ? { stack: agentContext.stack } : {}),
-    ...(content ? { content } : {}),
-    ...(title ? { title } : {}),
-    ...(description ? { description } : {}),
+    ...(sanitizedUrl ? { url: sanitizedUrl } : {}),
+    ...(agentContext?.stack ? { stack: sanitizeAlertText(agentContext.stack) } : {}),
+    ...(sanitizedContent ? { content: sanitizedContent } : {}),
+    ...(sanitizedTitle ? { title: sanitizedTitle } : {}),
+    ...(sanitizedDescription ? { description: sanitizedDescription } : {}),
     ...(agentContext?.kind !== 'http_5xx' && fields && fields.length > 0 ? { fields } : {}),
   }
 }

@@ -176,4 +176,69 @@ describe.each([
     expect(first.fingerprint).toBe(second.fingerprint)
     expect(first.fingerprint).toContain('/private/orgs/:uuid/items')
   })
+
+  it('redacts secret URL path segments and query tokens before sending Discord and agent alerts', async () => {
+    const agentUrl = 'https://t3-agent.test/webhook'
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubEnv('DISCORD_ALERT', WEBHOOK_URL)
+    vi.stubEnv('ALERT_AGENT_WEBHOOK_URL', agentUrl)
+    vi.stubEnv('ENV_NAME', 'capgo_plugin-eu-prod')
+
+    const app = new Hono()
+    app.put('/build/credentials/upload/:token', async (c) => {
+      await send500(c, 'plugin', 'N/A', new Error('upload failed'))
+      return c.text('ok')
+    })
+
+    await app.request('https://api.capgo.app/build/credentials/upload/secret-cap-token-999?token=query-secret-888&app=com.example.app', { method: 'PUT' })
+
+    for (const [, init] of fetchMock.mock.calls) {
+      const body = String(init?.body)
+      expect(body).not.toContain('secret-cap-token-999')
+      expect(body).not.toContain('query-secret-888')
+      expect(body).toContain('com.example.app')
+    }
+  })
+})
+
+describe('generic alert field sanitization for agent webhook', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+  })
+
+  it('sanitizes authorization tokens and secrets inside embed fields before truncation', async () => {
+    const agentUrl = 'https://t3-agent.test/webhook'
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubEnv('DISCORD_ALERT', WEBHOOK_URL)
+    vi.stubEnv('ALERT_AGENT_WEBHOOK_URL', agentUrl)
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+
+    const app = new Hono()
+    app.get('/', async (c) => {
+      await sendDiscordAlert(c, {
+        content: 'Queue Processing Failures - on_version_update',
+        embeds: [{
+          title: '1 Messages Failed Processing',
+          fields: [{
+            name: '🔍 Detailed Failures',
+            value: 'fn=sync | Status: 500 | Authorization: Bearer secret-bearer-xyz123 | {"apikey":"super-secret-api-key-999"} | url=https://api.capgo.app/build/credentials/upload/cap-tok-777',
+          }],
+        }],
+      })
+      return c.text('ok')
+    })
+
+    await app.request('/')
+    const agentCall = fetchMock.mock.calls.find(call => call[0] === agentUrl)
+    expect(agentCall).toBeDefined()
+    const rawBody = String(agentCall![1].body)
+    expect(rawBody).not.toContain('secret-bearer-xyz123')
+    expect(rawBody).not.toContain('super-secret-api-key-999')
+    expect(rawBody).not.toContain('cap-tok-777')
+    expect(rawBody).toContain('Status: 500')
+    expect(rawBody).toContain('[redacted]')
+  })
 })

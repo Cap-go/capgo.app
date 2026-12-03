@@ -8,6 +8,7 @@ import {
   fanOutDiscordAndAgentAlert,
   getAlertEnvironment,
   normalizedAlertUrlPath,
+  redactAlertUrl,
 } from '../plugin_runtime/utils/alert_webhook.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { redactSensitiveUrl } from './sensitive_url.ts'
@@ -103,7 +104,7 @@ export function sendDiscordAlert500(c: Context, functionName: string, body: stri
   const userAgent = c.req.header('user-agent') ?? 'unknown'
   const ip = c.req.header('cf-connecting-ip') ?? c.req.header('x-forwarded-for') ?? 'unknown'
   const method = c.req.method
-  const url = redactSensitiveUrl(c.req.url)
+  const url = redactAlertUrl(redactSensitiveUrl(c.req.url))
   const rawHeaders = Object.fromEntries((c.req.raw.headers as any).entries())
   const headers = sanitizeSensitiveHeaders(rawHeaders)
   const errorMessage = e?.message ?? 'Unknown error'
