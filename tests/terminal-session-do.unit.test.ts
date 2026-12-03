@@ -116,24 +116,30 @@ describe('TerminalSession durable object', () => {
     expect(data.size).toBe(0)
   })
 
-  it('alarm() stops calling the finish after 5 failed attempts and keeps the exhausted record', async () => {
+  it('alarm() retries a failing finish every 30 s 5 times, then hourly with the original teardown time', async () => {
     const teardownAt = Date.UTC(2026, 10, 27, 12, 0, 0)
     vi.setSystemTime(teardownAt)
     const { session, alarms, data } = await newSession()
     session.props = SESSION
     finalizeMock.mockRejectedValue(new Error('db down'))
-    vi.spyOn(console, 'error').mockImplementation(() => {})
 
     await session.teardown('client_end')
-    for (let i = 1; i <= 6; i++) {
+    for (let i = 1; i <= 4; i++) {
       vi.setSystemTime(teardownAt + i * 30_000)
       await session.alarm()
     }
 
     expect(finalizeMock).toHaveBeenCalledTimes(5)
-    expect(alarms.filter(at => at > teardownAt)).toHaveLength(4)
-    expect(JSON.parse(data.get('terminal_pending_finish') as string)).toEqual({ reason: 'client_end', endedAtMs: teardownAt, attempts: 5, exhausted: true })
-    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('terminal_finish_retries_exhausted'))
+    expect(alarms.at(-1)).toBe(teardownAt + 4 * 30_000 + 60 * 60_000)
+    expect(JSON.parse(data.get('terminal_pending_finish') as string)).toEqual({ reason: 'client_end', endedAtMs: teardownAt, attempts: 5, exhausted: false })
+
+    // The database is back an hour later: the finish bills up to the original teardown.
+    finalizeMock.mockReset()
+    finalizeMock.mockResolvedValueOnce({ billedMinutes: 1, finalized: true })
+    vi.setSystemTime(teardownAt + 4 * 30_000 + 60 * 60_000)
+    await session.alarm()
+    expect(finalizeMock.mock.calls[0]!.slice(1)).toEqual([SESSION.sessionKey, 'client_end', teardownAt])
+    expect(data.size).toBe(0)
   })
 
   it('onStart() lets an ended session with a pending finish wake, so alarm() can retry', async () => {

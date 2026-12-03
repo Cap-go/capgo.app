@@ -434,8 +434,8 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       await this.teardown(pending.reason, pending.endedAtMs)
       return
     }
-    // Finish retries stopped at the cap: never call the finish again from this DO. The
-    // exhausted record stays in storage, and the DB row is left for a DB-side cleanup.
+    // Finish retries stopped after 7 days: never call the finish again from this DO. The
+    // exhausted record stays in storage with the original teardown time for an operator.
     const finishExhausted = (await readPendingFinishState(this.ctx.storage))?.exhausted === true
     if (this.state.ended && await readPendingDestroy(this.ctx.storage)) {
       // The DB row is already final (or its finish retries are exhausted); only the container destroy is left.

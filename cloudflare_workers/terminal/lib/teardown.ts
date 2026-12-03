@@ -1,7 +1,11 @@
 const PENDING_FINISH_STORAGE = 'terminal_pending_finish'
 export const PENDING_FINISH_RETRY_MS = 30_000
-/** Total DB finish attempts (the teardown plus its alarm retries) before retries stop. */
-export const PENDING_FINISH_MAX_ATTEMPTS = 5
+/** Quick attempts (the teardown plus its 30 s alarm retries) before retries slow down. */
+export const PENDING_FINISH_FAST_ATTEMPTS = 5
+/** After the quick attempts, a finish is retried hourly so an outage cannot leave the row unbilled. */
+export const PENDING_FINISH_SLOW_RETRY_MS = 60 * 60_000
+/** Total attempts before retries stop: the quick ones plus 7 days of hourly retries. */
+export const PENDING_FINISH_MAX_ATTEMPTS = PENDING_FINISH_FAST_ATTEMPTS + 7 * 24
 
 /** A DB finish that failed and must be retried with the original teardown time. */
 export interface PendingFinish {
@@ -99,9 +103,11 @@ export async function readPendingFinish(storage: Pick<TeardownStorage, 'get'>): 
 /**
  * Finishes the DB session with the original teardown time. On failure it stores
  * `{ reason, endedAtMs, attempts }` and schedules a retry alarm, so every retry bills up to
- * the original teardown instead of the retry time. After `PENDING_FINISH_MAX_ATTEMPTS`
- * failed attempts it stops rescheduling, keeps the record with `exhausted: true` and calls
- * `onExhausted`, leaving the row for a DB-side cleanup. Returns true when the DB row is final.
+ * the original teardown instead of the retry time. Retries run every 30 s for the first
+ * `PENDING_FINISH_FAST_ATTEMPTS` attempts, then hourly, so a longer database outage still ends
+ * with the row billed at its original teardown time. After `PENDING_FINISH_MAX_ATTEMPTS`
+ * (7 days) it stops, keeps the record with `exhausted: true` and calls `onExhausted`.
+ * Returns true when the DB row is final.
  */
 export async function finalizeOrScheduleRetry(input: {
   storage: TeardownStorage
@@ -135,7 +141,7 @@ export async function finalizeOrScheduleRetry(input: {
     if (exhausted)
       input.onExhausted?.(state)
     else
-      await storage.setAlarm(nowMs() + PENDING_FINISH_RETRY_MS)
+      await storage.setAlarm(nowMs() + (attempts < PENDING_FINISH_FAST_ATTEMPTS ? PENDING_FINISH_RETRY_MS : PENDING_FINISH_SLOW_RETRY_MS))
   }
   return finalized
 }

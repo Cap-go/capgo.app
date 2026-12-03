@@ -70,31 +70,41 @@ export async function validateApiKeyForApp(
     if (!buildAllowed.rows[0]?.ok)
       throw new Error('apikey_missing_build_permission')
 
-    const scoped = await client.query<{ app_ok: boolean, org_ok: boolean }>(
+    // No now() in this read: Hyperdrive never caches a query with a volatile function, so the
+    // binding expiries are returned and compared here instead.
+    const scoped = await client.query<BindingValidity & { [key: string]: unknown }>(
       `SELECT
-        EXISTS (
-          SELECT 1
+        (SELECT bool_or(rb.expires_at IS NULL)
           FROM public.role_bindings AS rb
           INNER JOIN public.apps AS a ON a.id = rb.app_id
           WHERE rb.principal_type = public.rbac_principal_apikey()
             AND rb.principal_id = $1::uuid
             AND rb.scope_type = public.rbac_scope_app()
-            AND a.app_id = $2::varchar
-            AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
-        ) AS app_ok,
-        EXISTS (
-          SELECT 1
+            AND a.app_id = $2::varchar) AS app_forever,
+        (SELECT floor(extract(epoch FROM max(rb.expires_at)) * 1000)::bigint
+          FROM public.role_bindings AS rb
+          INNER JOIN public.apps AS a ON a.id = rb.app_id
+          WHERE rb.principal_type = public.rbac_principal_apikey()
+            AND rb.principal_id = $1::uuid
+            AND rb.scope_type = public.rbac_scope_app()
+            AND a.app_id = $2::varchar) AS app_until_ms,
+        (SELECT bool_or(rb.expires_at IS NULL)
           FROM public.role_bindings AS rb
           WHERE rb.principal_type = public.rbac_principal_apikey()
             AND rb.principal_id = $1::uuid
             AND rb.scope_type = public.rbac_scope_org()
-            AND rb.org_id::text = $3::text
-            AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
-        ) AS org_ok`,
+            AND rb.org_id::text = $3::text) AS org_forever,
+        (SELECT floor(extract(epoch FROM max(rb.expires_at)) * 1000)::bigint
+          FROM public.role_bindings AS rb
+          WHERE rb.principal_type = public.rbac_principal_apikey()
+            AND rb.principal_id = $1::uuid
+            AND rb.scope_type = public.rbac_scope_org()
+            AND rb.org_id::text = $3::text) AS org_until_ms`,
       [row.rbac_id, appId, orgId],
     )
-    const appScoped = Boolean(scoped.rows[0]?.app_ok)
-    const orgScoped = Boolean(scoped.rows[0]?.org_ok)
+    const nowMs = Date.now()
+    const appScoped = bindingValid(scoped.rows[0]?.app_forever, scoped.rows[0]?.app_until_ms, nowMs)
+    const orgScoped = bindingValid(scoped.rows[0]?.org_forever, scoped.rows[0]?.org_until_ms, nowMs)
     assertTerminalApiKeyPolicy(Boolean(allowed.rows[0]?.ok), appScoped)
     assertApiKeyScopeExclusive(appScoped, orgScoped)
 
@@ -138,6 +148,31 @@ export async function queryInWriteTransaction<R extends QueryResultRow>(
     await client.query('ROLLBACK').catch(() => {})
     throw error
   }
+}
+
+interface BindingValidity {
+  app_forever: boolean | null
+  app_until_ms: string | number | null
+  org_forever: boolean | null
+  org_until_ms: string | number | null
+}
+
+/** A role binding scope is valid when one binding never expires or the latest expiry is ahead. */
+export function bindingValid(forever: boolean | null | undefined, untilMs: unknown, nowMs: number): boolean {
+  if (forever === true)
+    return true
+  const until = parseEpochMs(untilMs)
+  return until !== undefined && until > nowMs
+}
+
+/** Shared expiry check for session status reads, done here so those reads stay cacheable. */
+export function sessionLiveAt(row: { status: string, started_at_ms: string | number, max_duration_minutes: number } | undefined, nowMs: number): number | null {
+  if (!row || row.status !== 'active')
+    return null
+  const startedAtMs = parseEpochMs(row.started_at_ms)
+  if (startedAtMs === undefined || startedAtMs + row.max_duration_minutes * 60_000 <= nowMs)
+    return null
+  return startedAtMs
 }
 
 function parseEpochMs(value: unknown): number | undefined {
@@ -229,6 +264,24 @@ export async function consumeTerminalWsToken(
   }
 }
 
+/**
+ * Stored status of a session. No now() here: Hyperdrive caches this read (about 60s) only
+ * without volatile functions, so the deadline is checked in the Worker. A cached read can
+ * lag an end by up to the cache TTL; the session Durable Object stays authoritative and
+ * refuses tools once it has ended, and every write runs in a transaction.
+ */
+async function readSessionStatus(client: Pick<Client, 'query'>, sessionKey: string) {
+  const result = await client.query<{ status: string, started_at_ms: string | number, max_duration_minutes: number }>(
+    `SELECT t.status,
+      floor(extract(epoch FROM t.started_at) * 1000)::bigint AS started_at_ms,
+      t.max_duration_minutes
+    FROM public.terminal_sessions t
+    WHERE t.session_key = $1::text`,
+    [sessionKey],
+  )
+  return result.rows[0]
+}
+
 /** DB started_at (epoch ms) of the active session, or null when it is not active. */
 export async function activeTerminalSessionStartedAtMs(
   hyperdrive: PostgresHyperdrive,
@@ -237,18 +290,7 @@ export async function activeTerminalSessionStartedAtMs(
   const client = new Client({ connectionString: hyperdrive.connectionString })
   await client.connect()
   try {
-    const result = await client.query<{ started_at_ms: string | number }>(
-      `SELECT floor(extract(epoch FROM t.started_at) * 1000)::bigint AS started_at_ms
-      FROM public.terminal_sessions t
-      WHERE t.session_key = $1::text
-        AND t.status = 'active'
-        AND t.started_at + make_interval(mins => t.max_duration_minutes) > pg_catalog.now()`,
-      [sessionKey],
-    )
-    const row = result.rows[0]
-    if (!row)
-      return null
-    return parseEpochMs(row.started_at_ms) ?? null
+    return sessionLiveAt(await readSessionStatus(client, sessionKey), Date.now())
   }
   finally {
     await client.end().catch(() => {})
@@ -262,16 +304,7 @@ export async function isTerminalSessionActive(
   const client = new Client({ connectionString: hyperdrive.connectionString })
   await client.connect()
   try {
-    const result = await client.query<{ active: boolean }>(
-      `SELECT EXISTS (
-        SELECT 1 FROM public.terminal_sessions t
-        WHERE t.session_key = $1::text
-          AND t.status = 'active'
-          AND t.started_at + make_interval(mins => t.max_duration_minutes) > pg_catalog.now()
-      ) AS active`,
-      [sessionKey],
-    )
-    return Boolean(result.rows[0]?.active)
+    return sessionLiveAt(await readSessionStatus(client, sessionKey), Date.now()) !== null
   }
   finally {
     await client.end().catch(() => {})

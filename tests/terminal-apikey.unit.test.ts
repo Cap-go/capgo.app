@@ -21,8 +21,8 @@ vi.mock('pg', () => ({
         return { rowCount: 1, rows: [{ ok: true }] }
       if (sql.includes('rbac_check_permission_direct'))
         return { rowCount: 1, rows: [{ ok: db.buildAllowed }] }
-      if (sql.includes('app_ok'))
-        return { rowCount: 1, rows: [{ app_ok: true, org_ok: false }] }
+      if (sql.includes('app_forever'))
+        return { rowCount: 1, rows: [{ app_forever: true, app_until_ms: null, org_forever: null, org_until_ms: null }] }
       if (sql.includes('owner_org'))
         return { rowCount: 1, rows: [{ owner_org: ORG }] }
       throw new Error(`unexpected query: ${sql}`)

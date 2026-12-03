@@ -4,8 +4,10 @@ import { nextSessionAlarmAtMs, sessionAlarmAtMs, teardownReasonAtAlarm } from '.
 import {
   type FinalizeSession,
   finalizeOrScheduleRetry,
+  PENDING_FINISH_FAST_ATTEMPTS,
   PENDING_FINISH_MAX_ATTEMPTS,
   PENDING_FINISH_RETRY_MS,
+  PENDING_FINISH_SLOW_RETRY_MS,
   readPendingFinish,
   readPendingFinishState,
   resolveSessionStartedAtMs,
@@ -81,7 +83,7 @@ describe('terminal teardown finish retry', () => {
     const { storage, alarms } = memoryStorage()
     const teardownAt = 1_800_000_000_000
     await finalizeOrScheduleRetry({ storage, sessionKey: 'k', reason: 'client_end', endedAtMs: teardownAt, finalize, nowMs: () => teardownAt, onExhausted })
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 400; i++) {
       const pending = await readPendingFinish(storage)
       if (!pending)
         break
@@ -90,17 +92,36 @@ describe('terminal teardown finish retry', () => {
     return { storage, alarms, onExhausted }
   }
 
-  it('stops retrying a failing finish after 5 attempts and keeps an exhausted record', async () => {
-    expect(PENDING_FINISH_MAX_ATTEMPTS).toBe(5)
+  it('retries quickly 5 times, then hourly for 7 days, then keeps an exhausted record', async () => {
+    expect(PENDING_FINISH_FAST_ATTEMPTS).toBe(5)
+    expect(PENDING_FINISH_MAX_ATTEMPTS).toBe(5 + 7 * 24)
     const finalize = vi.fn().mockRejectedValue(new Error('db down'))
     const { storage, alarms, onExhausted } = await runRetryLoop(finalize)
+    const teardownAt = 1_800_000_000_000
 
-    expect(finalize).toHaveBeenCalledTimes(5)
-    expect(alarms).toHaveLength(4)
+    expect(finalize).toHaveBeenCalledTimes(PENDING_FINISH_MAX_ATTEMPTS)
+    expect(alarms).toHaveLength(PENDING_FINISH_MAX_ATTEMPTS - 1)
+    // Attempts 1-4 schedule 30 s retries; from the 5th failure on, retries are hourly.
+    expect(alarms.slice(0, 4)).toEqual(Array.from({ length: 4 }, () => teardownAt + PENDING_FINISH_RETRY_MS))
+    expect(alarms.slice(4).every(at => at === teardownAt + PENDING_FINISH_SLOW_RETRY_MS)).toBe(true)
     expect(await readPendingFinish(storage)).toBeNull()
-    expect(await readPendingFinishState(storage)).toEqual({ reason: 'client_end', endedAtMs: 1_800_000_000_000, attempts: 5, exhausted: true })
+    const exhausted = { reason: 'client_end', endedAtMs: teardownAt, attempts: PENDING_FINISH_MAX_ATTEMPTS, exhausted: true }
+    expect(await readPendingFinishState(storage)).toEqual(exhausted)
     expect(onExhausted).toHaveBeenCalledTimes(1)
-    expect(onExhausted).toHaveBeenCalledWith({ reason: 'client_end', endedAtMs: 1_800_000_000_000, attempts: 5, exhausted: true })
+    expect(onExhausted).toHaveBeenCalledWith(exhausted)
+  })
+
+  it('a finish that recovers during the hourly phase bills the original teardown time', async () => {
+    const finalize = vi.fn()
+    for (let i = 0; i < 30; i++)
+      finalize.mockRejectedValueOnce(new Error('db down'))
+    finalize.mockResolvedValueOnce({ finalized: true })
+    const { storage, onExhausted } = await runRetryLoop(finalize)
+
+    expect(finalize).toHaveBeenCalledTimes(31)
+    expect(finalize.mock.calls.every(call => call[2] === 1_800_000_000_000)).toBe(true)
+    expect(await readPendingFinishState(storage)).toBeNull()
+    expect(onExhausted).not.toHaveBeenCalled()
   })
 
   it('clears the retry state when a finish succeeds before the cap', async () => {
@@ -213,9 +234,31 @@ describe('terminal session clock seeded from the DB reservation', () => {
 
   it('activeTerminalSessionStartedAtMs returns started_at for the WebSocket path, null when inactive', async () => {
     const { activeTerminalSessionStartedAtMs } = await import('../cloudflare_workers/terminal/lib/apikey.ts')
-    pgQueries.rows = [{ started_at_ms: '1800000000000' }]
-    expect(await activeTerminalSessionStartedAtMs({ connectionString: 'postgres://unused' }, 'k')).toBe(1_800_000_000_000)
+    const startedAt = Date.now() - 5 * 60_000
+    pgQueries.rows = [{ status: 'active', started_at_ms: String(startedAt), max_duration_minutes: 60 }]
+    expect(await activeTerminalSessionStartedAtMs({ connectionString: 'postgres://unused' }, 'k')).toBe(startedAt)
+    // Past its max duration, ended, or missing: not active.
+    pgQueries.rows = [{ status: 'active', started_at_ms: String(Date.now() - 61 * 60_000), max_duration_minutes: 60 }]
+    expect(await activeTerminalSessionStartedAtMs({ connectionString: 'postgres://unused' }, 'k')).toBeNull()
+    pgQueries.rows = [{ status: 'ended', started_at_ms: String(startedAt), max_duration_minutes: 60 }]
+    expect(await activeTerminalSessionStartedAtMs({ connectionString: 'postgres://unused' }, 'k')).toBeNull()
     pgQueries.rows = []
     expect(await activeTerminalSessionStartedAtMs({ connectionString: 'postgres://unused' }, 'k')).toBeNull()
+  })
+
+  it('session and key-binding reads carry no volatile function, so Hyperdrive can cache them', async () => {
+    const apikey = await import('../cloudflare_workers/terminal/lib/apikey.ts')
+    pgQueries.rows = []
+    await apikey.activeTerminalSessionStartedAtMs({ connectionString: 'postgres://unused' }, 'k')
+    await apikey.isTerminalSessionActive({ connectionString: 'postgres://unused' }, 'k')
+    expect(pgQueries.calls).toHaveLength(2)
+    for (const call of pgQueries.calls)
+      expect(call.sql).not.toMatch(/now\(|clock_timestamp|current_timestamp/i)
+    const source = (await import('node:fs')).readFileSync('cloudflare_workers/terminal/lib/apikey.ts', 'utf8')
+    expect(source).not.toMatch(/pg_catalog\.now\(\)/)
+    expect(apikey.bindingValid(true, null, 1)).toBe(true)
+    expect(apikey.bindingValid(null, '2000', 1_000)).toBe(true)
+    expect(apikey.bindingValid(false, '500', 1_000)).toBe(false)
+    expect(apikey.bindingValid(null, null, 1_000)).toBe(false)
   })
 })
