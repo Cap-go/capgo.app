@@ -6,7 +6,7 @@
 # Builds the four Capgo images at this checkout, starts the stack with generated secrets on
 # this machine's IPv4 address (plain HTTP), then does what a new install does: sign up in the
 # console's API, create an API key, upload a bundle with the CLI, and ask the plugin endpoint
-# for it. Needs docker (compose v2), bun, curl and openssl. Everything it starts runs without a
+# for it. Needs docker (compose v2), bun, node, curl and openssl. Everything it starts runs without a
 # restart policy and is removed on exit, volumes included.
 #
 #   E2E_HOST=<IPv4>     address the stack is reached on (default: this machine's first address)
@@ -130,5 +130,6 @@ if [ -n "${E2E_SEED:-}" ]; then
     < "$ROOT/supabase/seed.sql" >/dev/null || fail "supabase/seed.sql did not apply"
 fi
 
+[ -f "$ROOT/cli/dist/index.js" ] || (cd "$ROOT" && bun run cli:build >/dev/null) || fail "the CLI did not build"
 E2E_PUBLIC_URL="$PUBLIC_URL" E2E_WORK="$WORK" bun "$HERE/e2e-flow.ts"
 echo "End-to-end check passed"

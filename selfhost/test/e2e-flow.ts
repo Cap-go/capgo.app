@@ -18,7 +18,8 @@ const MARKER = `capgo-selfhost-e2e-${crypto.randomUUID()}`
 
 const publicUrl = requireEnv('E2E_PUBLIC_URL').replace(/\/$/, '')
 const work = requireEnv('E2E_WORK')
-const cli = resolve(import.meta.dir, '../../cli/src/index.ts')
+// The built CLI, as published (e2e.sh builds it).
+const cli = resolve(import.meta.dir, '../../cli/dist/index.js')
 
 function requireEnv(name: string): string {
   const value = process.env[name]
@@ -52,14 +53,16 @@ function ok(message: string): void {
 }
 
 function runCli(step: string, cwd: string, args: readonly string[]): void {
-  const res = spawnSync('bun', [cli, ...args, '--api-host', `${publicUrl}/api`, '--files-host', publicUrl], {
+  // Output goes straight to the log: a failing command explains itself there.
+  const res = spawnSync('node', [cli, ...args, '--api-host', `${publicUrl}/api`, '--files-host', publicUrl], {
     cwd,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, CI: 'true' },
+    stdio: ['ignore', 'inherit', 'inherit'],
+    env: { ...process.env, CI: 'true', CAPGO_DISABLE_TELEMETRY: 'true' },
   })
+  if (res.error)
+    throw new StepError(`${step}: could not run the CLI: ${res.error.message}`)
   if (res.status !== 0)
-    throw new StepError(`${step}: capgo ${args.slice(0, 2).join(' ')} exited ${res.status}\n${res.stdout}\n${res.stderr}`)
+    throw new StepError(`${step}: capgo ${args.slice(0, 2).join(' ')} exited ${res.status ?? res.signal}`)
 }
 
 function writeApp(dir: string): void {
