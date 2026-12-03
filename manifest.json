@@ -31,17 +31,12 @@
     },
     "translation": {
       "success": {
-        "tag": "capgo-24.6.3",
-        "sha": "f54b07fb19427998414a46d1b6d5418e56383d75",
-        "runId": "47137095059",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-24.8.0",
         "sha": "d9445c4357bd66ed7a9c9a272c97fcd7feea3f82",
         "runId": "47200564232",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "plugins_eu": {
       "success": {
@@ -126,17 +121,12 @@
     },
     "gotrue": {
       "success": {
-        "tag": "capgo-24.7.0",
-        "sha": "91eff3c12e50d44556cbc47437a683775a65a271",
-        "runId": "47157641564",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-24.8.0",
         "sha": "d9445c4357bd66ed7a9c9a272c97fcd7feea3f82",
         "runId": "47200564232",
         "attempt": 1
-      }
+      },
+      "pending": null
     }
   }
 }
