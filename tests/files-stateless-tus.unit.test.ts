@@ -79,7 +79,7 @@ function encodeUploadMetadata(filename: string, filetype?: string): string {
   return filetype ? `filename ${encode(filename)},filetype ${encode(filetype)}` : `filename ${encode(filename)}`
 }
 
-function makeR2Object(key: string, bytes: Uint8Array, options: { uploadedAt?: number, etag?: string, sha256?: ArrayBuffer | null } = {}): R2Object {
+function makeR2Object(key: string, bytes: Uint8Array, options: { uploadedAt?: number, etag?: string, sha256?: ArrayBuffer | null, customMetadata?: Record<string, string> } = {}): R2Object {
   const sha256Buf = options.sha256 === undefined
     ? createHash('sha256').update(bytes).digest()
     : options.sha256
@@ -99,7 +99,7 @@ function makeR2Object(key: string, bytes: Uint8Array, options: { uploadedAt?: nu
       ...(sha256ArrayBuffer ? { sha256: sha256ArrayBuffer } : {}),
       toJSON: () => ({}),
     },
-    customMetadata: {},
+    customMetadata: options.customMetadata ?? {},
     httpMetadata: {},
     writeHttpMetadata: () => {},
   } as unknown as R2Object
@@ -118,7 +118,10 @@ function createFakeBucket() {
           throw new Error('The SHA-256 checksum you specified did not match what we received (10037)')
         }
       }
-      const obj = makeR2Object(key, bytes, { sha256: opts?.sha256 instanceof ArrayBuffer ? opts.sha256 : null })
+      const obj = makeR2Object(key, bytes, {
+        sha256: opts?.sha256 instanceof ArrayBuffer ? opts.sha256 : null,
+        customMetadata: opts?.customMetadata,
+      })
       stored.set(key, { bytes, obj })
       return obj
     }),
@@ -608,6 +611,119 @@ describe('UploadHandler DO storage and R2 cleanup optimizations', () => {
     }))
     expect(finalRes.status).toBe(204)
     expect(bucket.delete).toHaveBeenCalledWith('temporary/do-opt-partial')
+  })
+
+  it('preserves X-Checksum-Sha256 when promoting a checksum-bearing partial upload to the DO', async () => {
+    const { parseChecksum } = await import('../supabase/functions/_backend/files/parse.ts')
+    const { buildDoPromotionCreateRequest } = await import('../supabase/functions/_backend/files/statelessTusUpload.ts')
+    const { X_CHECKSUM_SHA256 } = await import('../supabase/functions/_backend/files/util.ts')
+    const expectedHash = new Uint8Array(createHash('sha256').update('full-payload-bytes').digest())
+    const expectedBase64 = createHash('sha256').update('full-payload-bytes').digest('base64')
+
+    const req = buildDoPromotionCreateRequest(
+      `https://files.capgo.app/files/upload/attachments/${ZIP_PATH}?t=tok`,
+      ZIP_PATH,
+      18,
+      'application/zip',
+      expectedBase64,
+      'req-promo-checksum',
+      new TextEncoder().encode('full-'),
+      new AbortController().signal,
+      'session-123',
+    )
+
+    expect(req.headers.get(X_CHECKSUM_SHA256)).toBe(expectedBase64)
+    expect(req.headers.get('Upload-Checksum')).toBeNull()
+    const parsed = parseChecksum(req.headers)
+    expect(parsed).toBeDefined()
+    expect(Array.from(parsed!)).toEqual(Array.from(expectedHash))
+  })
+
+  it('HEAD on a replacement stateless upload returns offset 0 until this session writes to R2, then reports completion', async () => {
+    const { AttachmentUploadHandler } = await import('../supabase/functions/_backend/files/uploadHandler.ts')
+    const { TUS_VERSION } = await import('../supabase/functions/_backend/files/util.ts')
+    const bucket = createFakeBucket()
+    const oldBytes = new TextEncoder().encode('old-bundle-v1')
+    const newBytes = new TextEncoder().encode('new-replacement-bundle-v2')
+    // Pre-existing object at the exact same key from an earlier upload (no matching session ID).
+    bucket.stored.set(ZIP_PATH, { bytes: oldBytes, obj: makeR2Object(ZIP_PATH, oldBytes) })
+
+    const storageMap = new Map<string, any>()
+    const state = {
+      id: { toString: () => 'do-replace-head' },
+      storage: {
+        get: vi.fn(async (key: string) => storageMap.get(key)),
+        put: vi.fn(async (key: string, value: any) => { storageMap.set(key, value) }),
+        delete: vi.fn(async (key: string) => { storageMap.delete(key) }),
+        deleteAll: vi.fn(async () => { storageMap.clear() }),
+        getAlarm: vi.fn(async () => null),
+        setAlarm: vi.fn(async () => {}),
+        deleteAlarm: vi.fn(async () => {}),
+      },
+    }
+    const doEnv = {
+      ENV_NAME: 'capgo_files-prod',
+      ATTACHMENT_BUCKET: bucket,
+      MANIFEST_SIZE_RECEIPT_SECRET: RECEIPT_SECRET,
+    }
+    const handler = new AttachmentUploadHandler(state as any, doEnv as any)
+    doFetchMock.mockImplementation((req: Request) => handler.fetch(req))
+
+    const app = await createFilesApp()
+    const env = buildEnv(bucket)
+
+    // 1. Start a new stateless replacement upload at ZIP_PATH.
+    const createRes = await app.fetch(new Request('https://files.capgo.app/files/upload/attachments', {
+      method: 'POST',
+      headers: {
+        'Authorization': 'legacy-api-key',
+        'Tus-Resumable': TUS_VERSION,
+        'Upload-Length': String(newBytes.byteLength),
+        'Upload-Metadata': encodeUploadMetadata(ZIP_PATH, 'application/zip'),
+      },
+    }), env, { waitUntil: () => {} } as any)
+    expect(createRes.status).toBe(201)
+    const location = createRes.headers.get('Location')!
+
+    // 2. Client disconnects before PATCH and retries with HEAD: must NOT report the old object as complete.
+    const headBeforePatch = await app.fetch(new Request(location, {
+      method: 'HEAD',
+      headers: {
+        'Authorization': 'legacy-api-key',
+        'Tus-Resumable': TUS_VERSION,
+      },
+    }), env, { waitUntil: () => {} } as any)
+    expect(headBeforePatch.status).toBe(200)
+    expect(headBeforePatch.headers.get('Upload-Offset')).toBe('0')
+    expect(headBeforePatch.headers.get('Upload-Length')).toBe(String(newBytes.byteLength))
+    expect(headBeforePatch.headers.get('X-Capgo-Manifest-Size-Receipt')).toBeNull()
+
+    // 3. Client completes PATCH with the replacement bytes.
+    const patchRes = await app.fetch(new Request(location, {
+      method: 'PATCH',
+      headers: {
+        'Authorization': 'legacy-api-key',
+        'Tus-Resumable': TUS_VERSION,
+        'Content-Type': 'application/offset+octet-stream',
+        'Content-Length': String(newBytes.byteLength),
+        'Upload-Offset': '0',
+      },
+      body: newBytes,
+    }), env, { waitUntil: () => {} } as any)
+    expect(patchRes.status).toBe(204)
+
+    // 4. Subsequent HEAD with the same session token now recognizes completion and returns the new offset + receipt.
+    const headAfterPatch = await app.fetch(new Request(location, {
+      method: 'HEAD',
+      headers: {
+        'Authorization': 'legacy-api-key',
+        'Tus-Resumable': TUS_VERSION,
+      },
+    }), env, { waitUntil: () => {} } as any)
+    expect(headAfterPatch.status).toBe(200)
+    expect(headAfterPatch.headers.get('Upload-Offset')).toBe(String(newBytes.byteLength))
+    expect(headAfterPatch.headers.get('Upload-Length')).toBe(String(newBytes.byteLength))
+    expect(headAfterPatch.headers.get('X-Capgo-Manifest-Size-Receipt')).toBeTruthy()
   })
 })
 

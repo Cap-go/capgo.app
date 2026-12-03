@@ -26,6 +26,7 @@ import {
   isR2MultipartDoesNotExistError,
   RetryBucket,
 } from './retry.ts'
+import { STATELESS_TUS_SESSION_HEADER, STATELESS_TUS_SESSION_METADATA_KEY } from './statelessTusUpload.ts'
 import {
   ALLOWED_HEADERS,
   ALLOWED_METHODS,
@@ -70,6 +71,8 @@ interface StoredUploadInfo {
   uploadOffset?: number
   // True only after a partial chunk is stashed in R2 under tempkey().
   hasTempObject?: boolean
+  // Stateless TUS session ID propagated when a stateless upload is promoted to the DO.
+  tusSessionId?: string
 }
 
 function isUploadKeyMismatch(uploadInfo: StoredUploadInfo | undefined, r2Key: string): boolean {
@@ -410,6 +413,10 @@ export class UploadHandler extends DurableObject {
     if (uploadMetadata.filetype) {
       uploadInfo.contentType = uploadMetadata.filetype
     }
+    const tusSessionId = c.req.header(STATELESS_TUS_SESSION_HEADER)?.trim()
+    if (tusSessionId) {
+      uploadInfo.tusSessionId = tusSessionId
+    }
 
     const uploadLocation = new URL(encodeR2KeyForUploadLocation(r2Key), c.req.url.endsWith('/') ? c.req.url : `${c.req.url}/`)
 
@@ -430,7 +437,7 @@ export class UploadHandler extends DurableObject {
       : { uploadOffset: 0, object: null as R2Object | null }
     const uploadOffset = result.uploadOffset
     if (!hasContent && uploadLength === 0) {
-      result.object = await this.r2Put(c, r2Key, new Uint8Array(), checksum, uploadInfo.contentType)
+      result.object = await this.r2Put(c, r2Key, new Uint8Array(), checksum, uploadInfo.contentType, uploadInfo.tusSessionId)
       if (this.persistedToStorage)
         await this.cleanup()
     }
@@ -462,11 +469,18 @@ export class UploadHandler extends DurableObject {
     let uploadLength: number | undefined
     let object: R2Object | null = null
     let readStartedAt = Date.now()
+    const requestedSessionId = c.req.header(STATELESS_TUS_SESSION_HEADER)?.trim() || undefined
     if (offset == null) {
       const headResponse = await this.retryBucket.head(r2Key)
       object = headResponse
       if (headResponse == null) {
         cloudlog({ requestId: c.get('requestId'), message: 'in DO files head headResponse is null' })
+        return quickError(404, 'not_found', 'Not Found')
+      }
+      // For stateless upload HEAD retries, an existing R2 object only proves completion if it
+      // carries this session's ID; otherwise it is an older object being replaced.
+      if (requestedSessionId != null && headResponse.customMetadata?.[STATELESS_TUS_SESSION_METADATA_KEY] !== requestedSessionId) {
+        cloudlog({ requestId: c.get('requestId'), message: 'in DO files head existing object belongs to another session', r2Key })
         return quickError(404, 'not_found', 'Not Found')
       }
       offset = headResponse.size
@@ -667,7 +681,7 @@ export class UploadHandler extends DurableObject {
         else if (!this.multipart) {
           // all the bytes fit into a single in memory buffer, so we can just upload
           // it directly without using multipart
-          object = await this.r2Put(c, r2Key, part.bytes, checksum, uploadInfo.contentType)
+          object = await this.r2Put(c, r2Key, part.bytes, checksum, uploadInfo.contentType, uploadInfo.tusSessionId)
           uploadOffset += part.bytes.byteLength
           await this.cleanup(undefined, uploadInfo)
         }
@@ -846,6 +860,9 @@ export class UploadHandler extends DurableObject {
     if (uploadInfo.checksum != null) {
       customMetadata[X_CHECKSUM_SHA256] = toBase64(uploadInfo.checksum)
     }
+    if (uploadInfo.tusSessionId) {
+      customMetadata[STATELESS_TUS_SESSION_METADATA_KEY] = uploadInfo.tusSessionId
+    }
     const httpMetadata = buildFileHttpMetadata(uploadInfo.contentType)
     const upload = await this.retryBucket.createMultipartUpload(r2Key, { customMetadata, httpMetadata })
     uploadInfo.multipartUploadId = upload.r2MultipartUpload.uploadId
@@ -858,10 +875,11 @@ export class UploadHandler extends DurableObject {
     return this.retryBucket.resumeMultipartUpload(r2Key, multipartUploadId)
   }
 
-  async r2Put(c: Context, r2Key: string, bytes: Uint8Array, checksum?: Uint8Array, contentType?: string): Promise<R2Object | null> {
+  async r2Put(c: Context, r2Key: string, bytes: Uint8Array, checksum?: Uint8Array, contentType?: string, tusSessionId?: string): Promise<R2Object | null> {
     try {
       const httpMetadata = buildFileHttpMetadata(contentType)
-      return await this.retryBucket.put(r2Key, bytes, checksum as any, httpMetadata)
+      const customMetadata = tusSessionId ? { [STATELESS_TUS_SESSION_METADATA_KEY]: tusSessionId } : undefined
+      return await this.retryBucket.put(r2Key, bytes, checksum as any, httpMetadata, customMetadata)
     }
     catch (e) {
       if (isR2ChecksumError(e)) {

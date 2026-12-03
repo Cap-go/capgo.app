@@ -22,21 +22,25 @@ import {
   TUS_CLIENT_DISCONNECTED_STATUS,
   TUS_VERSION,
   UPLOAD_EXPIRATION_MS,
+  X_CHECKSUM_SHA256,
 } from './util.ts'
 
 const TUS_UPLOAD_CONTENT_TYPE = 'application/offset+octet-stream'
 const STATELESS_TUS_TOKEN_PARAM = 't'
 const STATELESS_TUS_HMAC_DOMAIN = 'capgo-tus-stateless-v1:'
 const UNENCRYPTED_DELTA_SUFFIX_RE = /^[0-9a-f]{64}_.+$/
+export const STATELESS_TUS_SESSION_HEADER = 'X-Capgo-Tus-Session-Id'
+export const STATELESS_TUS_SESSION_METADATA_KEY = 'capgo-tus-sid'
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
-interface StatelessTusTokenPayload {
+export interface StatelessTusTokenPayload {
   v: 1
   k: string
   l: number
   exp: number
+  sid: string
   ct?: string
   cs?: string
   cap?: 1
@@ -181,6 +185,8 @@ export async function verifyStatelessTusToken(
       || typeof parsed.exp !== 'number'
       || !Number.isFinite(parsed.exp)
       || parsed.exp <= nowMs
+      || typeof parsed.sid !== 'string'
+      || parsed.sid.length === 0
     ) {
       return null
     }
@@ -231,6 +237,7 @@ export async function putOrReuseSinglePart(
     checksum?: Uint8Array
     contentType?: string
     checkExistingDelta?: boolean
+    tusSessionId?: string
   },
 ): Promise<SinglePartPutResult> {
   const isUnencryptedDelta = isUnencryptedContentAddressedDeltaKey(r2Key)
@@ -264,7 +271,10 @@ export async function putOrReuseSinglePart(
         ? (computedSha256 ?? await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>))
         : undefined
     )
-    const object = await retryBucket.put(r2Key, bytes, putChecksum as any, httpMetadata)
+    const customMetadata = options.tusSessionId
+      ? { [STATELESS_TUS_SESSION_METADATA_KEY]: options.tusSessionId }
+      : undefined
+    const object = await retryBucket.put(r2Key, bytes, putChecksum as any, httpMetadata, customMetadata)
     return { object, evidenceSource: 'r2_upload', deduplicated: false }
   }
   catch (error) {
@@ -418,6 +428,7 @@ export type StatelessPromoteToDo = (
   contentType: string | undefined,
   checksumBase64: string | undefined,
   body: ReadableStream<Uint8Array> | Uint8Array,
+  tusSessionId?: string,
 ) => Promise<Response>
 
 /**
@@ -578,6 +589,7 @@ export async function tryStatelessTusCreate(
     k: r2Key,
     l: uploadLength,
     exp: expirationMs,
+    sid: crypto.randomUUID(),
     ...(uploadMetadata.filetype ? { ct: uploadMetadata.filetype } : {}),
     ...(checksum ? { cs: toBase64(checksum) } : {}),
     ...(usedCapabilityAuth ? { cap: 1 } : {}),
@@ -635,7 +647,7 @@ export async function tryStatelessTusPatch(
   // without buffering twice so subsequent chunks resume cleanly on the DO.
   const declaredContentLength = readIntFromHeader(c.req.raw.headers, 'Content-Length')
   if (!Number.isNaN(declaredContentLength) && declaredContentLength < payload.l) {
-    const promoted = await promoteToDo(r2Key, payload.l, payload.ct, payload.cs, c.req.raw.body as ReadableStream<Uint8Array>)
+    const promoted = await promoteToDo(r2Key, payload.l, payload.ct, payload.cs, c.req.raw.body as ReadableStream<Uint8Array>, payload.sid)
     if (promoted.status === 201) {
       const headers = new Headers(promoted.headers)
       headers.delete('Location')
@@ -656,7 +668,7 @@ export async function tryStatelessTusPatch(
   }
 
   if (readResult.kind === 'partial') {
-    const promoted = await promoteToDo(r2Key, payload.l, payload.ct, payload.cs, readResult.bytes)
+    const promoted = await promoteToDo(r2Key, payload.l, payload.ct, payload.cs, readResult.bytes, payload.sid)
     if (promoted.status === 201) {
       const headers = new Headers(promoted.headers)
       headers.delete('Location')
@@ -671,6 +683,7 @@ export async function tryStatelessTusPatch(
     checksum,
     contentType: payload.ct,
     checkExistingDelta: payload.cap !== 1,
+    tusSessionId: payload.sid,
   })
   const receipt = await mintCompletedReceipt(c, retryBucket, config.receiptSecret, config.receiptBucket, r2Key, payload.l, putResult)
 
@@ -685,10 +698,9 @@ export async function tryStatelessTusPatch(
 }
 
 /**
- * Fallback for TUS `HEAD` after DO returned 404 (meaning neither DO nor R2 has bytes yet):
- * if the URL carries a valid unexpired stateless token, the upload is still open at offset 0.
+ * Verifies the stateless TUS token on a request URL for `r2Key`, returning its signed session payload.
  */
-export async function tryStatelessTusHeadFallback(c: Context, r2Key: string): Promise<Response | null> {
+export async function resolveStatelessTusSession(c: Context, r2Key: string): Promise<StatelessTusTokenPayload | null> {
   const tokenParam = getStatelessTusTokenFromUrl(c.req.url)
   if (!tokenParam)
     return null
@@ -697,10 +709,10 @@ export async function tryStatelessTusHeadFallback(c: Context, r2Key: string): Pr
   if (!config)
     return null
 
-  const payload = await verifyStatelessTusToken(config.receiptSecret, tokenParam, r2Key)
-  if (!payload)
-    return null
+  return await verifyStatelessTusToken(config.receiptSecret, tokenParam, r2Key)
+}
 
+export function buildStatelessTusHeadFallbackResponse(payload: StatelessTusTokenPayload): Response {
   return new Response(null, {
     status: 200,
     headers: buildTusHeaders({
@@ -712,6 +724,17 @@ export async function tryStatelessTusHeadFallback(c: Context, r2Key: string): Pr
   })
 }
 
+/**
+ * Fallback for TUS `HEAD` after DO returned 404 (meaning neither DO nor R2 has bytes for this session yet):
+ * if the URL carries a valid unexpired stateless token, the upload is still open at offset 0.
+ */
+export async function tryStatelessTusHeadFallback(c: Context, r2Key: string): Promise<Response | null> {
+  const payload = await resolveStatelessTusSession(c, r2Key)
+  if (!payload)
+    return null
+  return buildStatelessTusHeadFallbackResponse(payload)
+}
+
 export function buildDoPromotionCreateRequest(
   originalUrl: string,
   r2Key: string,
@@ -721,6 +744,7 @@ export function buildDoPromotionCreateRequest(
   requestId: string,
   body: ReadableStream<Uint8Array> | Uint8Array,
   signal: AbortSignal,
+  tusSessionId?: string,
 ): Request {
   const url = new URL(originalUrl)
   const uploadPrefix = '/upload/attachments/'
@@ -738,7 +762,9 @@ export function buildDoPromotionCreateRequest(
     'X-Request-Id': requestId,
   })
   if (checksumBase64)
-    headers.set('Upload-Checksum', `sha256 ${checksumBase64}`)
+    headers.set(X_CHECKSUM_SHA256, checksumBase64)
+  if (tusSessionId)
+    headers.set(STATELESS_TUS_SESSION_HEADER, tusSessionId)
   if (body instanceof Uint8Array)
     headers.set('Content-Length', body.byteLength.toString())
 

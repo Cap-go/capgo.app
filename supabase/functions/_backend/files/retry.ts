@@ -85,9 +85,10 @@ export class RetryBucket {
     value: (ArrayBuffer | ArrayBufferView) | string | Blob,
     checksum?: string | ArrayBuffer,
     httpMetadata?: R2HTTPMetadata,
+    customMetadata?: Record<string, string>,
   ): ReturnType<R2Bucket['put']> {
     return retry(
-      () => this.bucket.put(key, value as any, { sha256: checksum, httpMetadata }),
+      () => this.bucket.put(key, value as any, { sha256: checksum, httpMetadata, customMetadata }),
       {
         params: this.params,
         shouldRetry: error => !isR2ChecksumError(error),

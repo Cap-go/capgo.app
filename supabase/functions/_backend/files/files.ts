@@ -30,7 +30,7 @@ import { FILES_SNIPPET_HEADER } from './files_edge_fill.ts'
 import { app as files_config } from './files_config.ts'
 import { parseUploadMetadata } from './parse.ts'
 import { DEFAULT_RETRY_PARAMS, RetryBucket } from './retry.ts'
-import { buildDoPromotionCreateRequest, stripStatelessTusTokenFromUrl, tryStatelessTusCreate, tryStatelessTusHeadFallback, tryStatelessTusPatch } from './statelessTusUpload.ts'
+import { buildDoPromotionCreateRequest, buildStatelessTusHeadFallbackResponse, resolveStatelessTusSession, STATELESS_TUS_SESSION_HEADER, stripStatelessTusTokenFromUrl, tryStatelessTusCreate, tryStatelessTusPatch } from './statelessTusUpload.ts'
 import type { StatelessPromoteToDo } from './statelessTusUpload.ts'
 import { supabaseTusCreateHandler, supabaseTusHeadHandler, supabaseTusPatchHandler } from './supabaseTusProxy.ts'
 import { ALLOWED_HEADERS, ALLOWED_METHODS, buildFileHttpMetadata, decodeTusUploadStorageKey, decodeUploadLocationKey, encodeR2KeyForUploadLocation, EXPOSED_HEADERS, getSafeAttachmentReadCandidateKeys, headFirstExistingAttachmentCandidate, isRetryableDurableObjectResetError, isSafeAttachmentKey, MAX_UPLOAD_LENGTH_BYTES, NO_TRANSFORM_CACHE_CONTROL, parseAppScopedAttachmentPath, toBase64, TUS_EXTENSIONS, TUS_VERSION, withNoTransformCacheControl, X_CHECKSUM_SHA256, X_UPLOAD_HANDLER_RETRYABLE } from './util.ts'
@@ -922,7 +922,7 @@ async function uploadHandler(c: Context) {
   const durableObjNs: DurableObjectNamespace | undefined = c.env.ATTACHMENT_UPLOAD_HANDLER
   const method = c.req.raw.method
 
-  const promoteToDo: StatelessPromoteToDo = async (r2Key, uploadLength, contentType, checksumBase64, body) => {
+  const promoteToDo: StatelessPromoteToDo = async (r2Key, uploadLength, contentType, checksumBase64, body, tusSessionId) => {
     if (durableObjNs == null) {
       cloudlog({ requestId: c.get('requestId'), message: 'files durableObjNs is null' })
       throw simpleError('invalid_bucket_configuration', 'Invalid bucket configuration')
@@ -937,6 +937,7 @@ async function uploadHandler(c: Context) {
       c.get('requestId') || 'unknown',
       body,
       c.req.raw.signal,
+      tusSessionId,
     )
     return await fetchUploadHandlerWithRetry(c, handler, promotionRequest)
   }
@@ -970,6 +971,12 @@ async function uploadHandler(c: Context) {
   const headers = new Headers(c.req.raw.headers)
   headers.set('X-Request-Id', c.get('requestId') || 'unknown')
   headers.delete(MANIFEST_UPLOAD_CAPABILITY_HEADER)
+  headers.delete(STATELESS_TUS_SESSION_HEADER)
+  const statelessHeadSession = method === 'HEAD'
+    ? await resolveStatelessTusSession(c, normalizedRequestId)
+    : null
+  if (statelessHeadSession)
+    headers.set(STATELESS_TUS_SESSION_HEADER, statelessHeadSession.sid)
   if (method === 'POST')
     headers.set('Upload-Metadata', buildNormalizedUploadMetadataHeader(c, normalizedRequestId))
 
@@ -1007,10 +1014,8 @@ async function uploadHandler(c: Context) {
 
   const request = new Request(requestUrl, requestInit)
   const response = await fetchUploadHandlerWithRetry(c, handler, request)
-  if (method === 'HEAD' && response.status === 404) {
-    const fallback = await tryStatelessTusHeadFallback(c, normalizedRequestId)
-    if (fallback)
-      return fallback
+  if (method === 'HEAD' && response.status === 404 && statelessHeadSession) {
+    return buildStatelessTusHeadFallbackResponse(statelessHeadSession)
   }
   return response
 }
