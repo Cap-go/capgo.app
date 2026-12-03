@@ -15,7 +15,13 @@ describe('app deletion feedback', () => {
   it('requires an exact, case-sensitive app ID confirmation', () => {
     expect(isAppDeletionConfirmationValid('com.example.app', 'com.example.app')).toBe(true)
     expect(isAppDeletionConfirmationValid('com.example.App', 'com.example.app')).toBe(false)
-    expect(isAppDeletionConfirmationValid(' com.example.app ', 'com.example.app')).toBe(false)
+    expect(isAppDeletionConfirmationValid('com.example.ap', 'com.example.app')).toBe(false)
+    expect(isAppDeletionConfirmationValid('', 'com.example.app')).toBe(false)
+  })
+
+  it('accepts surrounding whitespace from a pasted app ID', () => {
+    expect(isAppDeletionConfirmationValid(' com.example.app ', 'com.example.app')).toBe(true)
+    expect(isAppDeletionConfirmationValid('com.example.app\n', 'com.example.app')).toBe(true)
   })
 
   it('builds event properties and records the nested opt-out choice', () => {

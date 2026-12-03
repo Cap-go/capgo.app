@@ -84,7 +84,11 @@ async function estimateOverageCost(orgId: string, org: UsageOrganization, plan: 
 async function getUsage(orgId: string, org: UsageOrganization) {
   const usage = main.dashboard
 
-  const planCurrent = await getCurrentPlanNameOrg(orgId)
+  // Without the plan name the usage numbers below can still be shown.
+  const planCurrent = await getCurrentPlanNameOrg(orgId).catch((error) => {
+    console.error('Failed to load current plan name', error)
+    return ''
+  })
   const basePlan = plans.value.find((p: Plan) => p.name === planCurrent)
   // Enterprise extra MAU is part of the plan quota and billed with the plan.
   const extraMau = basePlan?.name === 'Enterprise' ? await getOrgExtraMau(orgId).catch(() => 0) : 0
@@ -406,16 +410,26 @@ async function loadData() {
 
   isLoading.value = true
 
-  if (initialLoad.value) {
-    const pls = await getPlans()
-    plans.value.length = 0
-    plans.value.push(...pls)
-  }
+  // A failed request must end the loader: otherwise the page spins forever and
+  // the isLoading guard above blocks every retry.
+  try {
+    if (initialLoad.value) {
+      const pls = await getPlans()
+      plans.value.length = 0
+      plans.value.push(...pls)
+    }
 
-  const usageDetails = await getUsage(gid, org)
-  planUsageMap.value?.set(gid, usageDetails as any)
-  isLoading.value = false
-  initialLoad.value = false
+    const usageDetails = await getUsage(gid, org)
+    planUsageMap.value?.set(gid, usageDetails as any)
+    initialLoad.value = false
+  }
+  catch (error) {
+    console.error('Failed to load organization usage', error)
+    toast.error(t('error-loading-data'))
+  }
+  finally {
+    isLoading.value = false
+  }
 }
 
 function lastRunDate() {
