@@ -22,7 +22,7 @@ const route = useRoute()
 const sections: Record<Section, { group: string, title: string, description: string, docs: string }> = {
   apps: { group: 'section-group-workspace', title: 'apps', description: 'apps-description', docs: 'https://capgo.app/docs/getting-started/add-an-app/' },
   bundles: { group: 'section-group-ship', title: 'bundles', description: 'bundles-description', docs: 'https://capgo.app/docs/webapp/bundles/' },
-  channels: { group: 'section-group-ship', title: 'channels', description: 'channels-description', docs: 'https://capgo.app/docs/live-updates/channels/' },
+  channels: { group: 'section-group-ship', title: 'channels', description: 'channels-description', docs: 'https://capgo.app/docs/live-updates/channels/#channels-in-action' },
   builds: { group: 'section-group-ship', title: 'builds', description: 'builds-description', docs: 'https://capgo.app/docs/cli/cloud-build/' },
   devices: { group: 'section-group-monitor', title: 'devices', description: 'devices-description', docs: 'https://capgo.app/docs/webapp/devices/' },
   apikeys: { group: 'section-group-workspace', title: 'api-keys', description: 'apikeys-description', docs: 'https://capgo.app/docs/public-api/api-keys/' },
@@ -83,6 +83,20 @@ function dismiss() {
         <IconInfo class="w-4 h-4" aria-hidden="true" />
         {{ t(`section-intro-question-${section}`) }}
       </button>
+      <!-- Hidden explanation (e.g. channels has its own empty-state intro): keep the question as a docs link. -->
+      <a
+        v-else-if="hideExplanation"
+        :href="config.docs"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-full ring-1 ring-slate-300 text-slate-600 hover:bg-white hover:text-slate-900 dark:ring-white/15 dark:text-slate-300 dark:hover:bg-white/5 dark:hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500"
+        data-test="section-intro-docs-link"
+      >
+        <IconInfo class="w-4 h-4" aria-hidden="true" />
+        {{ t(`section-intro-question-${section}`) }}
+        <IconExternal class="w-3 h-3" aria-hidden="true" />
+        <span class="sr-only">({{ t('open-in-new-tab') }})</span>
+      </a>
       <!-- Page-level controls share the title row instead of adding a row of their own. -->
       <div v-if="$slots.actions" class="w-full sm:w-auto sm:ml-auto">
         <slot name="actions" />
