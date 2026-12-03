@@ -301,11 +301,19 @@ jobs:
   # Releases can finish out of order, so only the newest release tag of its kind moves the shared
   # tags (major, latest, alpha); an older one still gets its exact version tag.
   # Registry tags are separate writes: if one fails midway, rerun this job. Every write is
-  # idempotent, so the rerun completes the set.
+  # idempotent, so the rerun completes the set. Exception: if a newer release tag exists by then,
+  # the rerun writes only the exact version tags, and the shared tags stay split until the newer
+  # release publishes.
   publish:
     if: github.event_name == 'push'
     needs: [changes, test_setup, smoke_workers, build_arm64]
     name: Publish every image
+    # One publish at a time across releases, so two never interleave their shared tags. GitHub
+    # keeps one pending run per group: a third release cancels the one waiting, and that release
+    # needs a rerun to get its version tags.
+    concurrency:
+      group: selfhost-images-publish
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
