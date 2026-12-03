@@ -3,7 +3,6 @@ import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { JsonRpcResponse } from './protocol.ts'
 import type { McpApiRequest, McpApiResponse, McpCaller, McpToolContext } from './tools.ts'
 import { accepts } from 'hono/accepts'
-import { bodyLimit } from 'hono/body-limit'
 import { cors } from 'hono/cors'
 import { Hono } from 'hono/tiny'
 import { CLI_CI_HEADER, readCliCiProvider } from '../utils/cicdDetection.ts'
@@ -69,6 +68,40 @@ function unauthorized(c: Context<MiddlewareKeyVariables>, description: string, i
     params.unshift('error="invalid_token"', `error_description="${description}"`)
   c.header('WWW-Authenticate', `Bearer ${params.join(', ')}`)
   return c.json(transportError(c, -32001, description), 401)
+}
+
+/**
+ * Reads a request body as UTF-8 text, or returns null once it passes maxBytes. A declared
+ * Content-Length over the limit is refused without reading; otherwise every chunk is counted,
+ * whatever the header says, and reading stops at the first byte past the limit.
+ */
+export async function readBodyWithinBytes(request: Request, maxBytes: number): Promise<string | null> {
+  const declared = Number(request.headers.get('content-length'))
+  if (Number.isFinite(declared) && declared > maxBytes)
+    return null
+  if (!request.body)
+    return ''
+  const reader = request.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done)
+      break
+    total += value.byteLength
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {})
+      return null
+    }
+    chunks.push(value)
+  }
+  const bytes = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return new TextDecoder().decode(bytes)
 }
 
 function transportError(c: Context, code: number, message: string): JsonRpcResponse {
@@ -280,13 +313,7 @@ export function createMcpApp(dispatch: McpDispatch) {
     return c.json(jsonRpcError(null, JSON_RPC_ERRORS.invalidRequest, 'This server does not use sessions, so there is nothing to close. Keep sending POST requests.'), 405)
   })
 
-  // Counts bytes as the body streams (and checks Content-Length first), so nothing past the
-  // budget is buffered. The body is only read after authentication.
-  const mcpBodyLimit = bodyLimit({
-    maxSize: MAX_BODY_BYTES,
-    onError: c => c.json(transportError(c, JSON_RPC_ERRORS.invalidRequest, 'Request body too large (max 6 MiB; capgo_terminal_write_file content is limited to 1 MiB). Send files through the signed upload URL tools (capgo_prepare_bundle_upload, capgo_request_build) instead of inline.'), 413),
-  })
-  app.post(MCP_PATH, mcpBodyLimit, async (c) => {
+  app.post(MCP_PATH, async (c) => {
     const ipLimit = await isIPRateLimited(c)
     if (ipLimit.limited)
       return c.json(transportError(c, isModernRequest(undefined, c.req.header('MCP-Protocol-Version')) ? -1 : -32002, 'Too many failed authentication attempts from this IP. Wait 15 minutes, then reconnect the Capgo MCP with a valid API key (create one at https://console.capgo.app/apikeys) or sign in again through OAuth.'), 429)
@@ -312,8 +339,10 @@ export function createMcpApp(dispatch: McpDispatch) {
     c.set('parentApikey', apikey)
     c.set('capgkey', token)
 
-    // mcpBodyLimit caps the body in UTF-8 bytes while it is read (string length would count UTF-16 units).
-    const raw = await c.req.text()
+    // Read only after authentication, counting UTF-8 bytes as they stream in.
+    const raw = await readBodyWithinBytes(c.req.raw, MAX_BODY_BYTES)
+    if (raw === null)
+      return c.json(transportError(c, JSON_RPC_ERRORS.invalidRequest, 'Request body too large (max 6 MiB; capgo_terminal_write_file content is limited to 1 MiB). Send files through the signed upload URL tools (capgo_prepare_bundle_upload, capgo_request_build) instead of inline.'), 413)
     let payload: unknown
     try {
       payload = JSON.parse(raw)

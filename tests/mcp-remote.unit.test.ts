@@ -16,7 +16,7 @@ import {
   sanitizeClientName,
   verifyPkceS256,
 } from '../supabase/functions/_backend/mcp/oauth_utils.ts'
-import { hostedMcpToolEvent, MAX_BODY_BYTES as MCP_MAX_BODY_BYTES } from '../supabase/functions/_backend/mcp/index.ts'
+import { hostedMcpToolEvent, MAX_BODY_BYTES as MCP_MAX_BODY_BYTES, readBodyWithinBytes } from '../supabase/functions/_backend/mcp/index.ts'
 import { LATEST_LEGACY_PROTOCOL_VERSION } from '../supabase/functions/_backend/mcp/metadata.ts'
 import { handleJsonRpcMessage, LATEST_PROTOCOL_VERSION, listTools, SERVER_INSTRUCTIONS } from '../supabase/functions/_backend/mcp/protocol.ts'
 import { MCP_TOOLS } from '../supabase/functions/_backend/mcp/tools.ts'
@@ -959,5 +959,37 @@ describe('hosted cloud terminal MCP', () => {
     const data = (result.structuredContent as { data: { content: string, truncated: boolean } }).data
     expect(data.truncated).toBe(true)
     expect(data.content.startsWith('START')).toBe(true)
+  })
+})
+
+describe('hosted MCP body byte limit', () => {
+  function streamed(chunks: Uint8Array[], headers: Record<string, string> = {}) {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks)
+          controller.enqueue(chunk)
+        controller.close()
+      },
+    })
+    return new Request('https://api.capgo.app/mcp', { method: 'POST', body, headers, duplex: 'half' } as RequestInit)
+  }
+
+  it('counts UTF-8 bytes of a chunked body, not string length', async () => {
+    // 6 x 'é' is 6 UTF-16 units but 12 bytes.
+    const bytes = new TextEncoder().encode('é'.repeat(6))
+    expect(await readBodyWithinBytes(streamed([bytes.slice(0, 5), bytes.slice(5)]), 11)).toBeNull()
+    // A multibyte character split across chunks still decodes.
+    expect(await readBodyWithinBytes(streamed([bytes.slice(0, 5), bytes.slice(5)]), 12)).toBe('é'.repeat(6))
+  })
+
+  it('counts the streamed bytes even when Content-Length claims a small body', async () => {
+    const bytes = new TextEncoder().encode('x'.repeat(100))
+    expect(await readBodyWithinBytes(streamed([bytes], { 'content-length': '10' }), 50)).toBeNull()
+  })
+
+  it('refuses a declared Content-Length over the limit without reading', async () => {
+    const request = new Request('https://api.capgo.app/mcp', { method: 'POST', body: '{}', headers: { 'content-length': '999' } })
+    expect(await readBodyWithinBytes(request, 100)).toBeNull()
+    expect(request.bodyUsed).toBe(false)
   })
 })
