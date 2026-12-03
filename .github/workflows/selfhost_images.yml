@@ -66,12 +66,15 @@ jobs:
           # The pull request's base and head, for the three-dot diff.
           fetch-depth: 0
           filter: blob:none
+          persist-credentials: false
       - name: Setup bun
         run: bash scripts/setup-bun.sh
       - name: Install scope script dependencies
         run: bash .github/scripts/install-deploy-helper-deps.sh
       - name: Resolve images in scope
         id: scope
+        # bash -eo pipefail: a failing scope script must fail the step, not leave empty outputs.
+        shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -98,6 +101,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
       - name: Build image
@@ -186,6 +191,9 @@ jobs:
           node-version: 24.x
       - name: Checkout repository
         uses: actions/checkout@v6
+        with:
+          # The job holds a packages: write token and runs dependency code (bun install).
+          persist-credentials: false
       - name: Setup bun
         run: bash scripts/setup-bun.sh
       - name: Install dependencies
@@ -253,6 +261,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
       - name: Log in to GHCR
@@ -287,7 +297,9 @@ jobs:
           retention-days: 1
 
   # Runs only when every test and build above succeeded, so no image is published without the
-  # others. capgo-1.2.3 -> 1.2.3, 1, then latest. capgo-1.2.3-alpha.4 -> alpha only.
+  # others. capgo-1.2.3 -> 1.2.3, then 1 and latest. capgo-1.2.3-alpha.4 -> alpha only.
+  # Releases can finish out of order, so only the newest release tag of its kind moves the shared
+  # tags (major, latest, alpha); an older one still gets its exact version tag.
   # Registry tags are separate writes: if one fails midway, rerun this job. Every write is
   # idempotent, so the rerun completes the set.
   publish:
@@ -313,20 +325,30 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Tag every image, versions first and latest last
+        # bash -eo pipefail: a failing tag lookup must fail the job, not skip the shared tags.
+        shell: bash
         env:
           TAG: ${{ github.ref_name }}
           MATRIX: ${{ needs.changes.outputs.build_matrix }}
+          REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
           version="${TAG#capgo-}"
           if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]]; then
-            version_tags=()
-            moving_tag=alpha
+            exact_tags=()
+            shared_tags=(alpha)
+            kind='^capgo-[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$'
           elif [[ "$version" =~ ^([0-9]+)\.[0-9]+\.[0-9]+$ ]]; then
-            version_tags=("$version" "${BASH_REMATCH[1]}")
-            moving_tag=latest
+            exact_tags=("$version")
+            shared_tags=("${BASH_REMATCH[1]}" latest)
+            kind='^capgo-[0-9]+\.[0-9]+\.[0-9]+$'
           else
             echo "::error::Unexpected release tag: $TAG"
             exit 1
+          fi
+          newest="$(git ls-remote --tags --refs "$REPOSITORY_URL" 'capgo-*' | sed 's#.*refs/tags/##' | grep -E "$kind" | sort -V | tail -n 1)"
+          if [ "$newest" != "$TAG" ]; then
+            echo "::notice::$TAG is not the newest release ($newest): the shared tags stay where they are."
+            shared_tags=()
           fi
           mapfile -t images < <(jq -r '.include[].image' <<<"$MATRIX")
           # Both architectures of every image must exist before any tag moves.
@@ -350,8 +372,13 @@ jobs:
             # shellcheck disable=SC2086 # refs holds two space-separated digest references.
             docker buildx imagetools create "${args[@]}" ${refs[$image]}
           }
-          if [ "${#version_tags[@]}" -gt 0 ]; then
-            for image in "${images[@]}"; do tag "$image" "${version_tags[@]}"; done
+          if [ "${#exact_tags[@]}" -gt 0 ]; then
+            for image in "${images[@]}"; do tag "$image" "${exact_tags[@]}"; done
           fi
-          for image in "${images[@]}"; do tag "$image" "$moving_tag"; done
-          for image in "${images[@]}"; do docker buildx imagetools inspect "ghcr.io/cap-go/$image:$moving_tag"; done
+          if [ "${#shared_tags[@]}" -gt 0 ]; then
+            for image in "${images[@]}"; do tag "$image" "${shared_tags[@]}"; done
+          fi
+          shown="${exact_tags[0]:-${shared_tags[0]:-}}"
+          if [ -n "$shown" ]; then
+            for image in "${images[@]}"; do docker buildx imagetools inspect "ghcr.io/cap-go/$image:$shown"; done
+          fi
