@@ -467,6 +467,32 @@ describe('TerminalSession durable object', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('issues the storage clear and the ended marker in one synchronous batch', async () => {
+    const { session, ctx, data } = await newSession()
+    session.props = SESSION
+    finalizeMock.mockResolvedValueOnce({ billedMinutes: 1, finalized: true })
+    const order: string[] = []
+    let releaseClear!: () => void
+    ctx.storage.deleteAll = () => {
+      order.push('deleteAll')
+      data.clear()
+      return new Promise<void>((resolve) => { releaseClear = resolve })
+    }
+    const put = ctx.storage.put
+    ctx.storage.put = async (key: string, value: unknown) => {
+      order.push(`put:${key}`)
+      return put(key, value)
+    }
+
+    const teardown = session.teardown('client_end')
+    // The marker is written before the clear resolves: nothing awaits between the two.
+    await vi.waitFor(() => expect(order).toContain('put:terminal_session_ended'))
+    expect(order.slice(-2)).toEqual(['deleteAll', 'put:terminal_session_ended'])
+    releaseClear()
+    await teardown
+    expect([...data.keys()]).toEqual(['terminal_session_ended'])
+  })
+
   it('a recreated object for an ended session refuses to start, even after its storage was cleared', async () => {
     const { TerminalSession } = await import('../cloudflare_workers/terminal/terminal_session.ts')
     const { session, ctx, data } = await newSession()

@@ -520,8 +520,11 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
 
   /** Clears the session storage but keeps a durable ended marker (see ENDED_TOMBSTONE_STORAGE). */
   private async clearStorageKeepTombstone() {
-    await this.ctx.storage.deleteAll()
-    await this.ctx.storage.put(ENDED_TOMBSTONE_STORAGE, '1')
+    // Both writes are issued with no await between them, so the Durable Object commits them
+    // together (automatic write coalescing): the clear never lands without the marker.
+    const cleared = this.ctx.storage.deleteAll()
+    const marked = this.ctx.storage.put(ENDED_TOMBSTONE_STORAGE, '1')
+    await Promise.all([cleared, marked])
   }
 
   private async destroyContainer(): Promise<boolean> {
