@@ -186,8 +186,9 @@ async function armOrReleaseNewSession(
   }
   if (!created)
     return null
-  // Only terminal_session_finish bills, so a release that never lands bills nothing; the row
-  // then stops counting against the org limit at its max duration.
+  // If every release fails, the row stops counting against the org limit at its max duration.
+  // A session whose wake did arm its alarm (only the answer was lost) is then finished by that
+  // alarm and billed for its idle time, like any session that was started and not used.
   for (let attempt = 1; attempt <= ARM_RELEASE_ATTEMPTS; attempt++) {
     try {
       await finishTerminalSession(env.HYPERDRIVE_CAPGO_DIRECT_EU, props.sessionKey, 'ws_token_failed')
