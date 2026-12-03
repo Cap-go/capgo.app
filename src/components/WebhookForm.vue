@@ -111,6 +111,9 @@ function handleSubmit() {
 }
 
 function handleClose() {
+  // A save in flight owns this form: closing now would drop its result or let another form open under it.
+  if (props.submitting)
+    return
   emit('close')
 }
 
@@ -143,14 +146,15 @@ function handleDeliveryVersionChange() {
           type="button"
           class="flex items-center justify-center text-gray-400 rounded-lg size-11 hover:bg-gray-100 hover:text-gray-900 dark:hover:bg-gray-700 dark:hover:text-white"
           :aria-label="t('close')"
+          :disabled="props.submitting"
           @click="handleClose"
         >
           <IconX class="w-5 h-5" />
         </button>
       </div>
 
-      <!-- Body -->
-      <div class="p-4 space-y-4 overflow-y-auto">
+      <!-- Body: locked while saving so an edit made during the request is never silently dropped. -->
+      <fieldset :disabled="props.submitting" class="min-w-0 p-4 m-0 space-y-4 overflow-y-auto border-0">
         <!-- Name -->
         <div>
           <label :for="nameInputId" class="block mb-1 text-sm font-medium text-gray-700 dark:text-gray-300">
@@ -276,13 +280,14 @@ function handleDeliveryVersionChange() {
             {{ enabled ? t('webhook-enabled') : t('webhook-disabled') }}
           </span>
         </div>
-      </div>
+      </fieldset>
 
       <!-- Footer -->
       <div class="flex justify-end gap-3 p-4 border-t border-gray-200 shrink-0 dark:border-gray-700">
         <button
           type="button"
           class="d-btn d-btn-outline"
+          :disabled="props.submitting"
           @click="handleClose"
         >
           {{ t('button-cancel') }}
