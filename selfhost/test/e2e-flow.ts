@@ -3,6 +3,7 @@
 // checkout), then ask the plugin endpoint for it and download it.
 //
 //   E2E_PUBLIC_URL  the stack's public URL
+//   E2E_CLI_URL     the same proxy on loopback, for the CLI
 //   E2E_WORK        an empty scratch directory for the test app
 
 import { spawnSync } from 'node:child_process'
@@ -17,6 +18,8 @@ const PLUGIN_VERSION = '7.30.0'
 const MARKER = `capgo-selfhost-e2e-${crypto.randomUUID()}`
 
 const publicUrl = requireEnv('E2E_PUBLIC_URL').replace(/\/$/, '')
+// The CLI accepts plain HTTP only on loopback (its API key would travel in clear text).
+const cliUrl = requireEnv('E2E_CLI_URL').replace(/\/$/, '')
 const work = requireEnv('E2E_WORK')
 // The built CLI, as published (e2e.sh builds it).
 const cli = resolve(import.meta.dir, '../../cli/dist/index.js')
@@ -57,7 +60,7 @@ function runCli(step: string, cwd: string, args: readonly string[]): void {
   // CLI exits as soon as it fails, which can drop what it wrote to a pipe.
   const logPath = join(work, 'cli.log')
   const logFile = openSync(logPath, 'w')
-  const res = spawnSync(process.execPath, [cli, ...args, '--api-host', `${publicUrl}/api`, '--files-host', publicUrl], {
+  const res = spawnSync(process.execPath, [cli, ...args, '--api-host', `${cliUrl}/api`, '--files-host', cliUrl], {
     cwd,
     stdio: ['ignore', logFile, logFile],
     env: { ...process.env, CI: 'true', CAPGO_DISABLE_TELEMETRY: 'true' },
@@ -79,7 +82,7 @@ function writeApp(dir: string): void {
     appId: APP_ID,
     appName: 'Self-host e2e',
     webDir: 'dist',
-    plugins: { CapacitorUpdater: { localApi: `${publicUrl}/api`, localApiFiles: publicUrl } },
+    plugins: { CapacitorUpdater: { localApi: `${cliUrl}/api`, localApiFiles: cliUrl } },
   }))
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'selfhost-e2e', version: BUNDLE }))
   writeFileSync(join(updater, 'package.json'), JSON.stringify({ name: '@capgo/capacitor-updater', version: PLUGIN_VERSION }))

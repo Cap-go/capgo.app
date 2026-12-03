@@ -105,8 +105,6 @@ MANIFEST_UPLOAD_CAPABILITY_KEY_ID=e2e-1
 WEBHOOK_SECRET=$(openssl rand -hex 32)
 CAPGO_PASSKEYS_ENABLED=false
 CAPGO_RESTART=no
-CAPGO_HTTP_PORT=${E2E_HTTP_PORT:-80}
-CAPGO_HTTPS_PORT=${E2E_HTTPS_PORT:-443}
 CAPGO_PROXY_IMAGE=capgo-proxy:e2e
 CAPGO_WORKERS_IMAGE=capgo-workers:e2e
 CAPGO_SETUP_IMAGE=capgo-setup:e2e
@@ -124,5 +122,5 @@ if [ -n "${E2E_SEED:-}" ]; then
 fi
 
 [ -f "$ROOT/cli/dist/index.js" ] || (cd "$ROOT" && bun run cli:build >/dev/null) || fail "the CLI did not build"
-E2E_PUBLIC_URL="$PUBLIC_URL" E2E_WORK="$WORK" bun "$HERE/e2e-flow.ts"
+E2E_PUBLIC_URL="$PUBLIC_URL" E2E_CLI_URL="http://127.0.0.1" E2E_WORK="$WORK" bun "$HERE/e2e-flow.ts"
 echo "End-to-end check passed"
