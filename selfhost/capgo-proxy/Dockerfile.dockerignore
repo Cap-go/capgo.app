@@ -10,3 +10,11 @@ tests
 playwright
 benches
 private
+# Local credentials never reach the builder: env files, git-secret data, keys.
+**/.env*
+internal
+.gitsecret
+**/*.pem
+**/*.p8
+**/*.p12
+**/*.jks

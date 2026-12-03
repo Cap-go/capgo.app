@@ -33,8 +33,11 @@ Caddy runs as a non-root user (Docker lets containers bind ports below 1024, exc
 | anything else                                                                    | console build, falling back to `index.html` for console routes                                                                                                                                                                                                                           |
 
 Every upstream request gets `CF-Connecting-IP` set to the client address Caddy saw, replacing any
-value the client sent: the Workers read the client IP from it first. A client-sent `CF-IPCountry`
-is removed, since the Workers trust it for the request country.
+value the client sent: the Workers read the client IP from it first. That address is Caddy's direct
+TCP peer. If a load balancer, CDN or other proxy sits in front of Caddy, every request comes from
+that proxy's address (one rate-limit bucket for everyone, no client IPs in logs) unless you add
+Caddy's `trusted_proxies` server option for it. A client-sent `CF-IPCountry` is removed, since the
+Workers trust it for the request country.
 
 ## Test
 
