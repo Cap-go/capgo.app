@@ -52,7 +52,8 @@
         "selfhost/r2-shim/test/**/*.{ts,js}",
         "selfhost/r2-shim/vitest.config.ts",
         "selfhost/capgo-workers/render-config.ts!",
-        "selfhost/capgo-workers/test/**/*.ts"
+        "selfhost/capgo-workers/test/**/*.ts",
+        "selfhost/capgo-proxy/test/**/*.ts"
       ],
       "project": [
         "src/**/*.{ts,vue}!",
@@ -64,6 +65,7 @@
         "playwright/**/*.ts!",
         "selfhost/r2-shim/**/*.{ts,js}!",
         "selfhost/capgo-workers/**/*.ts!",
+        "selfhost/capgo-proxy/**/*.ts!",
         "*.{ts,mts}!"
       ]
     },
