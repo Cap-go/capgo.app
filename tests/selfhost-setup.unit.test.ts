@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { readdirSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { psqlFailure } from '../scripts/local-db'
-import { readSetupUrls } from '../scripts/selfhost-setup'
+import { GOTRUE_ROLE_MIGRATION, goTruePasswordSql, readPhase, readSetupUrls, scramSha256Verifier } from '../scripts/selfhost-setup'
 
 const DATABASE_URL = 'postgresql://postgres:secret@db:5432/postgres'
 const SUPABASE_ADMIN_URL = 'postgres://supabase_admin:secret@db:5432/postgres'
@@ -22,6 +24,52 @@ describe('readSetupUrls', () => {
     expect(() => readSetupUrls({ DATABASE_URL: 'host=db password=hunter2', SUPABASE_ADMIN_URL })).toThrow('DATABASE_URL is not a valid URL')
     expect(() => readSetupUrls({ DATABASE_URL: 'host=db password=hunter2', SUPABASE_ADMIN_URL })).not.toThrow(/hunter2/)
     expect(() => readSetupUrls({ DATABASE_URL: 'mysql://root:pw@db/capgo', SUPABASE_ADMIN_URL })).toThrow('DATABASE_URL must start with postgresql://')
+  })
+})
+
+describe('readPhase', () => {
+  it('defaults to every pending migration and accepts setup-db', () => {
+    expect(readPhase([])).toBe('migrate')
+    expect(readPhase(['setup-db'])).toBe('setup-db')
+  })
+
+  it('rejects anything else', () => {
+    expect(() => readPhase(['setup'])).toThrow('Usage')
+    expect(() => readPhase(['setup-db', 'extra'])).toThrow('Usage')
+  })
+})
+
+describe('gotrue_cf password', () => {
+  // RFC 7677's example password and salt; the verifier was computed with Python's hashlib.
+  const salt = Buffer.from('W22ZaJ0SNY7soEsUEjb6gQ==', 'base64')
+  const verifier = 'SCRAM-SHA-256$4096:W22ZaJ0SNY7soEsUEjb6gQ==$WG5d8oPm3OtcPnkdi4Uo7BkeZkBFzpcXkuLmtbsT4qY=:wfPLwcE6nTWhTAmQ7tl2KeoiWGPlZqQxSrmfPwDl2dU='
+
+  it('computes the SCRAM-SHA-256 verifier Postgres stores', () => {
+    expect(scramSha256Verifier('pencil', salt)).toBe(verifier)
+  })
+
+  it('uses a new 16-byte salt each time', () => {
+    const first = scramSha256Verifier('pencil')
+    expect(first).toMatch(/^SCRAM-SHA-256\$4096:[A-Za-z0-9+/]{22}==\$[A-Za-z0-9+/]{43}=:[A-Za-z0-9+/]{43}=$/)
+    expect(scramSha256Verifier('pencil')).not.toBe(first)
+  })
+
+  it('sends the verifier, never the password', () => {
+    const sql = goTruePasswordSql({ GOTRUE_DB_PASSWORD: 'hunter2-secret' })
+    expect(sql).toMatch(/^ALTER ROLE gotrue_cf WITH LOGIN PASSWORD 'SCRAM-SHA-256\$4096:[A-Za-z0-9+/=$:]+';\n$/)
+    expect(sql).not.toContain('hunter2-secret')
+  })
+
+  it('needs GOTRUE_DB_PASSWORD', () => {
+    expect(() => goTruePasswordSql({})).toThrow('GOTRUE_DB_PASSWORD is not set')
+    expect(() => goTruePasswordSql({ GOTRUE_DB_PASSWORD: '' })).toThrow('GOTRUE_DB_PASSWORD is not set')
+  })
+})
+
+describe('GOTRUE_ROLE_MIGRATION', () => {
+  it('is the migration that creates gotrue_cf and auth_cf', () => {
+    const files = readdirSync(resolve(import.meta.dirname, '../supabase/migrations'))
+    expect(files).toContain(`${GOTRUE_ROLE_MIGRATION}_gotrue_cf_role_auth_cf_schema.sql`)
   })
 })
 
