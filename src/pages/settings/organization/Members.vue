@@ -598,7 +598,7 @@ async function showInviteModal() {
         id: 'confirm-button',
         role: 'primary',
         handler: () => {
-          email = emailInput.value
+          email = emailInput.value.trim()
 
           if (!email) {
             toast.error(t('missing-email'))

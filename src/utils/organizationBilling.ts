@@ -19,7 +19,9 @@ export type OrgBillingStatusKind
     | 'limit_reached_credits'
     | 'near_limit'
 
-export type OrgBillingStatusTone = 'warning' | 'success' | 'neutral' | 'trial'
+// 'critical' marks the one state where live updates stop being served, so it
+// must not look like the routine trial or near-limit warnings.
+export type OrgBillingStatusTone = 'critical' | 'warning' | 'success' | 'neutral' | 'trial'
 export type OrgBillingStatusCta = 'go_plans' | 'go_credits' | 'none'
 
 export interface OrgBillingOrg {
@@ -137,7 +139,7 @@ export function resolveOrgBillingStatus(
     return {
       kind: 'limit_reached',
       trialDaysLeft,
-      tone: 'warning',
+      tone: 'critical',
       cta: 'go_plans',
       inTrial,
     }
@@ -181,7 +183,7 @@ export function resolveOrgBillingStatus(
     return {
       kind: hasCredits ? 'limit_reached_credits' : 'limit_reached',
       trialDaysLeft,
-      tone: 'warning',
+      tone: hasCredits ? 'warning' : 'critical',
       cta: hasCredits ? 'go_credits' : 'go_plans',
       inTrial,
     }

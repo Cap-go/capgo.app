@@ -1472,7 +1472,7 @@ async function showEditKeyModal() {
         role: 'cancel',
       },
       {
-        text: t('button-confirm'),
+        text: t('save'),
         role: 'primary',
         handler: () => {
           return updateApiKey()

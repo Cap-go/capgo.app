@@ -92,6 +92,14 @@ describe('resolveOrgBillingStatus', () => {
     expect(resolveOrgBillingStatus(org, visibleOptions).kind).toBe(kind)
   })
 
+  it.concurrent.each([
+    ['a trial over its plan without credits', { paying: false, trial_left: 5, can_use_more: false, credit_available: 0 }, 'critical'],
+    ['a paid org over quota without credits', { paying: true, trial_left: 0, can_use_more: false, credit_available: 0 }, 'critical'],
+    ['a paid org over quota with credits', { paying: true, trial_left: 0, can_use_more: false, credit_available: 40 }, 'warning'],
+  ])('uses the %s tone so a stopped org stands out', (_label, org, tone) => {
+    expect(resolveOrgBillingStatus(org, visibleOptions).tone).toBe(tone)
+  })
+
   it.concurrent('warns a trial near its plan limit, keeping the days left', () => {
     expect(resolveOrgBillingStatus({ paying: false, trial_left: 6, can_use_more: true }, {
       ...visibleOptions,

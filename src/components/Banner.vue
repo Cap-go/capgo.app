@@ -109,6 +109,8 @@ const statusAriaLabel = computed(() => {
 // trial was highest while the navbar showed a yellow status and Upgrade button.
 const badgeClass = computed(() => {
   switch (status.value.tone) {
+    case 'critical':
+      return 'd-badge-error text-white'
     case 'trial':
     case 'warning':
       return 'd-badge-warning text-black'
@@ -119,7 +121,13 @@ const badgeClass = computed(() => {
   }
 })
 
+const detailColor = computed(() => status.value.tone === 'critical'
+  ? 'text-red-700 dark:text-red-300'
+  : 'text-amber-700 dark:text-amber-300')
+
 const bannerColor = computed(() => {
+  if (status.value.tone === 'critical')
+    return 'd-btn-error text-white'
   if (status.value.tone === 'warning' || status.value.kind === 'trial')
     return 'd-btn-warning text-black'
   if (status.value.cta === 'none')
@@ -154,8 +162,8 @@ const bannerColor = computed(() => {
       </span>
       <span
         v-if="statusDetail"
-        :class="statusDetailCompact ? '' : 'hidden sm:inline'"
-        class="text-xs font-semibold truncate min-w-0 sm:text-sm text-amber-700 dark:text-amber-300"
+        :class="[statusDetailCompact ? '' : 'hidden sm:inline', detailColor]"
+        class="text-xs font-semibold truncate min-w-0 sm:text-sm"
         data-test="org-billing-detail"
         :title="statusDetail"
       >
@@ -199,8 +207,8 @@ const bannerColor = computed(() => {
       </span>
       <span
         v-if="statusDetail"
-        :class="statusDetailCompact ? '' : 'hidden sm:inline'"
-        class="text-xs font-medium truncate min-w-0 sm:text-base text-amber-700 dark:text-amber-300"
+        :class="[statusDetailCompact ? '' : 'hidden sm:inline', detailColor]"
+        class="text-xs font-medium truncate min-w-0 sm:text-base"
         data-test="org-billing-detail"
         :title="statusDetail"
       >

@@ -253,7 +253,12 @@ watchEffect(async () => {
       try {
         const current = await getVersionsCount()
         if (initialCount.value !== null && current > initialCount.value) {
+          // Stop polling once the upload is seen, so the step advances exactly once.
+          initialCount.value = current
+          clearWatchers()
           const latestId = await getLatestVersionId()
+          if (step.value !== 1)
+            return
           step.value += 1
           latestBundleId.value = latestId ?? ''
         }

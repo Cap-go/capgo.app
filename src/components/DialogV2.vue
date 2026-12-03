@@ -132,6 +132,13 @@ function close(button?: DialogV2Button) {
   dialogStore.closeDialog(button)
 }
 
+// Show progress on the button whose action is running, so a slow save never looks frozen.
+function isButtonPending(button: DialogV2Button) {
+  return dialogStore.pendingDialogAction
+    && button.role !== 'cancel'
+    && dialogStore.lastButtonRole === (button.id ?? button.role ?? '')
+}
+
 function handleButtonClick(button: DialogV2Button, event?: Event) {
   if (button.disabled) {
     event?.preventDefault()
@@ -286,8 +293,10 @@ onUnmounted(() => {
                   :class="getButtonClasses(button)"
                   :disabled="button.disabled"
                   :data-test="button.id"
+                  :aria-busy="isButtonPending(button) || undefined"
                   @click="handleButtonClick(button, $event)"
                 >
+                  <span v-if="isButtonPending(button)" class="d-loading d-loading-spinner d-loading-xs" aria-hidden="true" />
                   {{ button.text }}
                 </button>
 

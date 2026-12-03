@@ -140,6 +140,7 @@ export const useDialogV2Store = defineStore('dialogv2', () => {
     dialogOptions,
     dialogCanceled,
     lastButtonRole,
+    pendingDialogAction,
     openDialog,
     closeDialog,
     onDialogDismiss,
