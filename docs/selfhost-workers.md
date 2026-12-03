@@ -123,4 +123,4 @@ selfhost/capgo-workers/test/smoke.sh capgo-workers:test
 The smoke test starts Postgres (`capgo-setup`'s bootstrap and migrations, then `seed.sql`),
 RustFS and the image, then checks the three Workers answer, `/updates` serves a bundle, that
 bundle (written straight to S3) downloads through the files Worker, device stats land in
-Postgres, and the cron starts the QueueDispatcher. CI runs it in `.github/workflows/selfhost_workers.yml`.
+Postgres, and the cron starts the QueueDispatcher. CI runs it in `.github/workflows/selfhost_images.yml`.
