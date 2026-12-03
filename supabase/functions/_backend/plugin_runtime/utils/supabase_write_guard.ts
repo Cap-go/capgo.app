@@ -21,6 +21,15 @@ function getBooleanContextFlag(c: Context, key: string): boolean {
   }
 }
 
+/**
+ * Plugin Worker policy: skip the Postgres stats fallback only where Analytics Engine
+ * records the stats. Self-hosted workerd has no Analytics Engine, so its stats go to
+ * Postgres, as they do on the Supabase runtime.
+ */
+export function pluginSkipsSupabaseStatsFallback(env: { DEVICE_USAGE?: unknown } | undefined): boolean {
+  return Boolean(env?.DEVICE_USAGE)
+}
+
 export function shouldSkipSupabaseStatsFallback(c: Context): boolean {
   return getBooleanContextFlag(c, 'skipSupabaseStatsFallback')
 }

@@ -459,6 +459,38 @@
         }
       ]
     },
+    // Self-hosted workerd only (selfhost/capgo-workers), never deployed to Cloudflare.
+    // scripts/selfhost/workers-plan.ts reads this section and refuses any other binding
+    // type: AI, Analytics Engine, Hyperdrive, D1 and send_email are Cloud-only. ENV_NAME
+    // ends in -prod so the queue handler accepts the capgo-*-prod queues below.
+    "selfhost": {
+      "name": "capgo_api-selfhost",
+      "durable_objects": {
+        "bindings": [
+          { "name": "CONSOLE_EVENTS", "class_name": "ConsoleEvents" },
+          { "name": "QUEUE_DISPATCHER", "class_name": "QueueDispatcher" },
+          { "name": "QUEUE_CONSUMER", "class_name": "QueueConsumer" },
+          { "name": "QUEUE_MESSAGE", "class_name": "QueueMessage" }
+        ]
+      },
+      // GOTRUE is the GoTrue container, an external service in the generated config.
+      "services": [{ "binding": "API_SELF", "service": "capgo_api-selfhost" }, { "binding": "GOTRUE", "service": "gotrue" }],
+      "triggers": {
+        "crons": ["* * * * *"]
+      },
+      "vars": {
+        "ENV_NAME": "capgo_api-prod"
+      },
+      "queues": {
+        "producers": [
+          { "binding": "POSTHOG_QUEUE", "queue": "capgo-posthog-events-prod" },
+          { "binding": "POSTHOG_DLQ", "queue": "capgo-posthog-events-prod-dlq" }
+        ],
+        "consumers": [{ "queue": "capgo-posthog-events-prod", "max_batch_size": 10, "max_batch_timeout": 5, "max_concurrency": 2, "max_retries": 5, "dead_letter_queue": "capgo-posthog-events-prod-dlq" }]
+      },
+      "kv_namespaces": [{ "binding": "CHANNEL_SELF_STORE", "id": "selfhost-channel-self-store" }, { "binding": "PLUGIN_NOTIFICATION_QUEUE", "id": "selfhost-plugin-notification-queue" }, { "binding": "PLUGIN_STATE", "id": "selfhost-plugin-state" }],
+      "r2_buckets": [{ "binding": "PLUGIN_STATE_POINTERS", "bucket_name": "capgo-plugin-state-pointers" }]
+    },
     "local_gotrue": {
       "name": "capgo_api-local",
       "durable_objects": { "bindings": [{ "name": "CONSOLE_EVENTS", "class_name": "ConsoleEvents" }] },
