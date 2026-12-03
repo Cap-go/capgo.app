@@ -108,9 +108,9 @@ describe('capgo-workers config template', () => {
     // A network service without tlsOptions cannot make HTTPS requests (SMTP, webhooks, HTTPS S3).
     expect(template).toContain('network = (allow = ["public", "private", "local"], tlsOptions = (trustBrowserCas = true))')
     // Embeds are relative to the config file entrypoint.sh writes, outside the bundle directory.
-    expect(template).toContain('esModule = embed "../../app/workers/api/index.js"')
-    expect(template).toContain('text = embed "../../app/workers/api/abc-signup.html"')
-    expect(template).toContain('esModule = embed "../../app/workers/s3blobs.js"')
+    expect(template).toContain('esModule = embed "../workers/api/index.js"')
+    expect(template).toContain('text = embed "../workers/api/abc-signup.html"')
+    expect(template).toContain('esModule = embed "../workers/s3blobs.js"')
     expect(template).toContain('(name = "S3_BUCKETS", text = "capgo-plugin-state-pointers,capgo")')
     expect(template).toContain('(name = "do-storage", disk = (path = "/data/do", writable = true))')
     expect(template).toContain('(name = "CRONS", json = "{\\"api\\":[\\"* * * * *\\"]}")')

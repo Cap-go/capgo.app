@@ -116,8 +116,8 @@ export const OPTIONAL_ENV = [
 export const IMAGE_PATHS = {
   /** plan.json and the bundles: module paths are relative to it. */
   planDir: '/app/workers',
-  /** Where entrypoint.sh writes the config: embed paths are relative to it. */
-  configDir: '/tmp/capgo-workers',
+  /** Where entrypoint.sh writes the config, owned by the image's user: embed paths are relative to it. */
+  configDir: '/app/run',
   /** Durable Object, KV, queue, cron and cache state (a volume). */
   dataDir: '/data',
 } as const

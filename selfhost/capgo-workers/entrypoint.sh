@@ -9,7 +9,7 @@
 set -eu
 
 workers_dir="${CAPGO_WORKERS_DIR:-/app/workers}"
-config_dir="${CAPGO_CONFIG_DIR:-/tmp/capgo-workers}"
+config_dir="${CAPGO_CONFIG_DIR:-/app/run}"
 template="$workers_dir/config.template.capnp"
 config="$config_dir/config.capnp"
 

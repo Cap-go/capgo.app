@@ -62,8 +62,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin capgo \
-    && mkdir -p /data \
-    && chown capgo:capgo /data
+    && mkdir -p /data /app/run \
+    && chown capgo:capgo /data /app/run
 COPY --from=workerd /workerd /usr/local/bin/workerd
 COPY --from=build /out/workers /app/workers
 COPY selfhost/capgo-workers/entrypoint.sh /app/
