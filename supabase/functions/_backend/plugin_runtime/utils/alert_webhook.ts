@@ -105,7 +105,7 @@ export function normalizedAlertUrlPath(rawUrl: string): string {
 export function buildAlertFingerprint(parts: Array<string | number | undefined>): string {
   return parts
     .filter((part): part is string | number => part !== undefined && part !== '')
-    .map(part => normalizeFingerprintSegment(String(part), 120))
+    .map(part => normalizeFingerprintSegment(sanitizeAlertText(String(part)), 120))
     .join('|')
 }
 
@@ -154,12 +154,15 @@ export function buildAgentPayloadFromDiscord(
   const sanitizedContent = content ? sanitizeAlertText(content) : undefined
   const sanitizedTitle = title ? sanitizeAlertText(title) : undefined
   const sanitizedDescription = description ? sanitizeAlertText(description) : undefined
-  const fingerprint = agentContext?.fingerprint ?? buildAlertFingerprint([
-    'alert',
-    envName,
-    functionName,
-    sanitizedTitle || sanitizedContent || 'alert',
-  ])
+  const fingerprint = agentContext?.fingerprint
+    ? sanitizeAlertText(agentContext.fingerprint)
+    : buildAlertFingerprint([
+        'alert',
+        envName,
+        functionName,
+        sanitizedContent,
+        sanitizedTitle || (!sanitizedContent ? 'alert' : undefined),
+      ])
 
   return {
     source: 'capgo_alert',

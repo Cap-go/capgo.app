@@ -4,6 +4,7 @@ import type { Database } from '../utils/supabase.types.ts'
 import { Hono } from 'hono/tiny'
 import { z } from 'zod'
 import { ONBOARDING_MESSAGES_PER_MINUTE } from '../utils/app_onboarding_refresh.ts'
+import { buildAlertFingerprint } from '../plugin_runtime/utils/alert_webhook.ts'
 import { sendDiscordAlert } from '../utils/discord.ts'
 import { BRES, middlewareAPISecret, parseBody, simpleError } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
@@ -891,6 +892,15 @@ async function reportQueueFailures(c: Context, queueName: string, messagesFailed
           },
         },
       ],
+    }, {
+      agentContext: {
+        functionName: queueName,
+        fingerprint: buildAlertFingerprint([
+          'queue',
+          queueName,
+          Object.keys(groupedByFunction).sort().join(','),
+        ]),
+      },
     })
   }
   else {

@@ -241,4 +241,43 @@ describe('generic alert field sanitization for agent webhook', () => {
     expect(rawBody).toContain('Status: 500')
     expect(rawBody).toContain('[redacted]')
   })
+
+  it('redacts credentials in explicit 5xx fingerprints and keeps different queues distinct', async () => {
+    const agentUrl = 'https://t3-agent.test/webhook'
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubEnv('DISCORD_ALERT', WEBHOOK_URL)
+    vi.stubEnv('ALERT_AGENT_WEBHOOK_URL', agentUrl)
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+
+    const app = new Hono()
+    app.get('/fail', async (c) => {
+      await sendDiscordAlert500(c, 'api', 'N/A', new Error('Upstream rejected Authorization: Bearer fake-bearer-secret-4321'))
+      return c.text('ok')
+    })
+    app.get('/queue/:name', async (c) => {
+      const name = c.req.param('name')
+      await sendDiscordAlert(c, {
+        content: `🚨 **Queue Processing Failures** - ${name}`,
+        embeds: [{ title: '❌ 1 Messages Failed Processing' }],
+      })
+      return c.text('ok')
+    })
+
+    await app.request('/fail')
+    await app.request('/queue/on_channel_update')
+    await app.request('/queue/webhook_dispatcher')
+
+    const agentPayloads = fetchMock.mock.calls
+      .filter(call => call[0] === agentUrl)
+      .map(call => JSON.parse(String(call[1].body)))
+
+    expect(agentPayloads).toHaveLength(3)
+    expect(agentPayloads[0].errorMessage).not.toContain('fake-bearer-secret-4321')
+    expect(agentPayloads[0].fingerprint).not.toContain('fake-bearer-secret-4321')
+    expect(agentPayloads[0].fingerprint).toContain('[redacted]')
+    expect(agentPayloads[1].fingerprint).not.toBe(agentPayloads[2].fingerprint)
+    expect(agentPayloads[1].fingerprint).toContain('on_channel_update')
+    expect(agentPayloads[2].fingerprint).toContain('webhook_dispatcher')
+  })
 })
