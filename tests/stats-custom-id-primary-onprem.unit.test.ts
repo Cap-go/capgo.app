@@ -164,6 +164,8 @@ describe('stats custom_id primary onprem misclassify repro', () => {
 
     expect(response.status).toBe(200)
     expect(body).toEqual({ status: 'ok', results: [{ status: 'ok', index: 0 }] })
+    // Only an all on-prem batch carries the snippet's on-prem lifetime.
+    expect(response.headers.get('Cache-Control')).toBeNull()
     expect(getPgClientMock).toHaveBeenCalledWith(expect.anything(), true)
     expect(setAppStatusMock).not.toHaveBeenCalledWith(
       expect.anything(),

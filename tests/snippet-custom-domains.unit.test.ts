@@ -10,7 +10,9 @@ import { deploySnippets } from '../scripts/snippet/deploy-snippets'
 // Evaluate the actual emitted expression using only its documented Rules-language
 // subset. Unknown tokens fail closed. This is a local semantic check, not the
 // Cloudflare engine or provider-side validation.
-function matches(expression: string, request: Request, rawHost = new URL(request.url).hostname, rulePath = new URL(request.url).pathname): boolean {
+function matches(rawExpression: string, request: Request, rawHost = new URL(request.url).hostname, rulePath = new URL(request.url).pathname): boolean {
+  // Header-name presence: any(http.request.headers.names[*] == "name").
+  const expression = rawExpression.replace(/any\(http\.request\.headers\.names\[\*\] == ("[a-z0-9-]+")\)/g, 'has_header($1)')
   const tokens = expression.match(/"(?:[^"\\]|\\.)*"|[a-z_][a-z0-9_.]*|[(){},]|\s+/gi) ?? []
   expect(tokens.join('')).toBe(expression)
   const mapping: Record<string, string> = {
@@ -26,6 +28,7 @@ function matches(expression: string, request: Request, rawHost = new URL(request
     'lower': 'lower',
     'ends_with': 'endsWith',
     'trim_end': 'trimEnd',
+    'has_header': 'hasHeader',
   }
   let js = tokens.map((token) => {
     if (token.startsWith('"') || /^[\s(){},]+$/.test(token) || token === 'in' || token === 'wildcard')
@@ -53,6 +56,7 @@ function matches(expression: string, request: Request, rawHost = new URL(request
       return new RegExp(`^${escaped}$`, 'i').test(value)
     },
     endsWith: (value: string, suffix: string) => value.endsWith(suffix),
+    hasHeader: (name: string) => request.headers.has(name),
   }) === true
 }
 
@@ -117,6 +121,16 @@ describe('stable custom-domain snippet routing', () => {
   it.concurrent('uses hostname boundaries rather than CNAME targets or substring matches', () => {
     for (const host of ['notcapgo.app', 'capgo.app.example.org', 'workers.dev.example.org'])
       expect(matches(CUSTOM_DOMAIN_PLUGIN_EXPRESSION, new Request(`https://${host}/updates`))).toBe(true)
+  })
+
+  it.concurrent('routes direct EU worker calls once, never the snippet forwards to that worker', () => {
+    for (const path of paths) {
+      expect(matches(OWNED_PLUGIN_EXPRESSION, new Request(`https://plugin.eu.capgo.app${path}`, { method: 'POST' }))).toBe(true)
+      expect(matches(OWNED_PLUGIN_EXPRESSION, new Request(`https://plugin.eu.capgo.app${path}`, { method: 'POST', headers: { 'x-capgo-snippet-forward': '1' } }))).toBe(false)
+      expect(matches(OWNED_PLUGIN_EXPRESSION, new Request(`https://plugin.na.capgo.app${path}`, { method: 'POST' }))).toBe(false)
+    }
+    for (const path of ['/files/read/attachments/x', '/latency', '/ok', '/'])
+      expect(matches(OWNED_PLUGIN_EXPRESSION, new Request(`https://plugin.eu.capgo.app${path}`))).toBe(false)
   })
 
   const plan = (live: string) => planPluginExpression(live)

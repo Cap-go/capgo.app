@@ -559,7 +559,9 @@ describe('snippet serving policy from its edge entries', () => {
     ['https://updates.example.com/updates', 'updates/POST/ios/production', updatesBody],
   ])('blocks %s from a stored policy without any backend call', async (url, variant, body) => {
     const cache = memoryCache()
-    cache.store.set(`https://${new URL(url).hostname}/__internal__/edge-v4/${encodeURIComponent(appId)}/${variant}`, storedPolicy(['NA']))
+    // api.capgo.app keeps its Cache API entries under plugin.capgo.app.
+    const keyHost = new URL(url).hostname === 'api.capgo.app' ? 'plugin.capgo.app' : new URL(url).hostname
+    cache.store.set(`https://${keyHost}/__internal__/edge-v4/${encodeURIComponent(appId)}/${variant}`, storedPolicy(['NA']))
     vi.stubGlobal('caches', { default: cache })
     const fetcher = vi.fn()
     vi.stubGlobal('fetch', fetcher)
