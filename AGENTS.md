@@ -87,7 +87,8 @@ Before you change any DO class, or any `/triggers/*` handler a queue runs (they
 run inside `QueueMessage`), read **[docs/durable-objects.md](docs/durable-objects.md)**.
 You MUST NOT remove the `ctx.abort()` reset or `scope.settle()` in
 `cloudflare_workers/api/queue_do.ts`, add an alarm without a stop condition, or
-leave a timer, socket or unawaited promise in a DO that is not reset. Emergency
+leave a timer, socket or unawaited promise in a DO that is not reset (the single
+always-on `QueueDispatcher` loop is the only exception). Emergency
 stop for a queue: delete its row in `public.queue_do_targets`.
 
 ## Essential Development Commands

@@ -16,13 +16,13 @@ socket.
 A DO has no such end. It is billed for wall-clock time (128 MB per object) for
 as long as **anything** is still pending:
 
-| Pending thing                                                          | How long it keeps the object billed           |
-| ---------------------------------------------------------------------- | --------------------------------------------- |
-| an uncleared `setTimeout`                                              | until it fires                                |
-| an `AbortSignal.timeout(ms)` passed to a `fetch` that already finished | until it fires (the timer outlives the fetch) |
-| a `waitUntil` / `backgroundTask()` promise                             | until it settles                              |
-| an open TCP socket, including a Hyperdrive `pg` client                 | up to 15 minutes per connection               |
-| an alarm that re-arms itself                                           | forever, unless something stops it            |
+| Pending thing                                                          | How long it keeps the object billed                                                                                                                                                                    |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| an uncleared `setTimeout`                                              | until it fires                                                                                                                                                                                         |
+| an `AbortSignal.timeout(ms)` passed to a `fetch` that already finished | until it fires (the timer outlives the fetch)                                                                                                                                                          |
+| a `waitUntil` / `backgroundTask()` promise                             | until it settles                                                                                                                                                                                       |
+| an open TCP socket, including a Hyperdrive `pg` client                 | up to 15 minutes per connection                                                                                                                                                                        |
+| an alarm that re-arms itself                                           | it wakes again and again until something stops it. A short interval (the dispatcher's 1 s) keeps it billed nearly all the time; a long one lets it sleep between wakeups, but every wakeup still costs |
 
 Measured on 2026-12-01 (20 objects per case, one call each):
 
