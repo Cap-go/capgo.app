@@ -455,6 +455,38 @@ describe('trial usage emails', () => {
   })
 })
 
+describe('trial entitlement cutoff', () => {
+  it.concurrent.each([
+    ['a trial with days left', 3 * 24, true],
+    ['a trial on its expiry day, before trial_at', 0, false],
+  ])('checks build-only usage for %s: %s', async (_label, hoursAhead, expectsAlert) => {
+    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    // "onboarding" in the id makes the org not onboarded, so only an active
+    // plan entitlement (a running trial here) turns on plan usage checks.
+    const orgId = `org-onboarding-trial-cutoff-${hoursAhead}`
+    const now = new Date()
+    // Later today in UTC for the expiry-day case: still before trial_at, but
+    // the trial already ended by calendar date.
+    const trialAt = hoursAhead === 0
+      ? new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 23, 59, 59)).toISOString()
+      : new Date(now.getTime() + hoursAhead * 3600_000).toISOString()
+    await handleOrgNotificationsAndEvents(createContext(), {
+      customer_id: 'cus_trial_cutoff',
+      name: 'Trial Co',
+      website: null,
+      stripe_info: { subscription_id: null, status: 'canceled', trial_at: trialAt },
+    } as any, orgId, true, {
+      total_percent: 71,
+      mau_percent: 0,
+      bandwidth_percent: 0,
+      storage_percent: 0,
+      build_time_percent: 71,
+    }, {} as any)
+    const alertCalls = (sendNotifToOrgMembersMock.mock.calls as unknown[][]).filter(call => call[1] === 'user:usage_70_percent_of_plan' && call[4] === orgId)
+    expect(alertCalls).toHaveLength(expectsAlert ? 1 : 0)
+  })
+})
+
 describe('getTrialEmailDetails', () => {
   it.concurrent.each([
     ['a running trial', { status: 'canceled', trial_at: '2026-12-08T10:00:00Z' }, { is_trial: 'true', trial_days_left: 6 }],

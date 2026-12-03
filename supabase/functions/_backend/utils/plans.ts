@@ -145,25 +145,25 @@ function getPlanUsageAlert(percentUsage: PlanUsage) {
   }
 }
 
-function isFutureTimestamp(value: string | null | undefined): boolean {
-  if (!value)
-    return false
-
-  const timestamp = Date.parse(value)
-  return Number.isFinite(timestamp) && timestamp > Date.now()
-}
-
 const DAY_MS = 24 * 60 * 60 * 1000
 
 /**
+ * Whole trial days left: a trial runs while its trial_at calendar day (UTC)
+ * is after today, like trial_left in get_orgs_v7 and the plan gates.
+ */
+function trialDaysLeft(trialAt: string | null | undefined, nowMs = Date.now()): number {
+  const trialAtMs = trialAt ? Date.parse(trialAt) : Number.NaN
+  if (!Number.isFinite(trialAtMs))
+    return 0
+  return Math.max(Math.floor(trialAtMs / DAY_MS) - Math.floor(nowMs / DAY_MS), 0)
+}
+
+/**
  * Trial fields for usage emails, so one template can word limits as trial limits.
- * A trial runs while its trial_at calendar day (UTC) is after today, like
- * trial_left in get_orgs_v7 and the plan gates.
  * Strings, not booleans: Bento Liquid compares them as `== 'true'`.
  */
 export function getTrialEmailDetails(stripeInfo: { status?: string | null, trial_at?: string | null } | null | undefined, nowMs = Date.now()) {
-  const trialAt = stripeInfo?.trial_at ? Date.parse(stripeInfo.trial_at) : Number.NaN
-  const daysLeft = Number.isFinite(trialAt) ? Math.floor(trialAt / DAY_MS) - Math.floor(nowMs / DAY_MS) : 0
+  const daysLeft = trialDaysLeft(stripeInfo?.trial_at, nowMs)
   if (stripeInfo?.status === 'succeeded' || daysLeft <= 0)
     return { is_trial: 'false', trial_days_left: 0 }
   return { is_trial: 'true', trial_days_left: daysLeft }
@@ -178,7 +178,8 @@ function hasActivePlanEntitlement(org: Pick<OrgWithCustomerInfo, 'stripe_info'>)
   if (!stripeInfo)
     return false
 
-  if (isFutureTimestamp(stripeInfo.trial_at))
+  // Same calendar-day cutoff as the plan gates: a trial ends at 00:00 UTC on its trial_at day.
+  if (trialDaysLeft(stripeInfo.trial_at) > 0)
     return true
 
   if (!isActivePlanStatus(stripeInfo.status))
