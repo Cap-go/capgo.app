@@ -165,6 +165,7 @@ async function armSessionAlarm(env: TerminalEnv, props: { sessionKey: string, or
   }
 }
 
+const ARM_ATTEMPTS = 2
 const ARM_RELEASE_ATTEMPTS = 3
 
 /**
@@ -179,7 +180,11 @@ async function armOrReleaseNewSession(
   created: boolean,
 ): Promise<Response | null> {
   // The wake is idempotent, so a transient failure gets one more try.
-  if (await armSessionAlarm(env, props) || await armSessionAlarm(env, props) || !created)
+  for (let attempt = 1; attempt <= ARM_ATTEMPTS; attempt++) {
+    if (await armSessionAlarm(env, props))
+      return null
+  }
+  if (!created)
     return null
   // Only terminal_session_finish bills, so a release that never lands bills nothing; the row
   // then stops counting against the org limit at its max duration.
