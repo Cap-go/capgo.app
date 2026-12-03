@@ -30,6 +30,18 @@ const REPRESENTATIVE_FILES = [
   'patches/emulate@0.9.0.patch',
   '.github/workflows/selfhost_images.yml',
   'scripts/selfhost-images-scope.ts',
+  'selfhost/capgo-proxy/Caddyfile',
+  'src/pages/index.vue',
+  'public/favicon.ico',
+  'messages/fr.json',
+  'index.html',
+  'vite.config.mts',
+  'configs.json',
+  'scripts/console-security-policy.ts',
+  'shared/preview-subdomain.ts',
+  'packages/capacitor-notifications/src/index.ts',
+  'cli/src/key/vault-envelope.ts',
+  'tsconfig.frontend.json',
 ]
 
 function globToRegExp(glob: string): RegExp {
@@ -44,19 +56,24 @@ describe('self-host images scope', () => {
     expect(keys(['selfhost/capgo-setup/Dockerfile'])).toEqual(['setup'])
     // The smoke test applies the migrations too.
     expect(keys(['supabase/migrations/20261203000000_example.sql'])).toEqual(['setup', 'workers'])
-    expect(keys(['src/pages/index.vue', 'README.md'])).toEqual([])
+    expect(keys(['selfhost/capgo-proxy/Caddyfile'])).toEqual(['proxy'])
+    // The proxy image builds the console.
+    expect(keys(['src/pages/index.vue'])).toEqual(['proxy'])
+    expect(keys(['supabase/functions/_backend/utils/appOnboarding.ts'])).toEqual(['proxy', 'workers'])
+    expect(keys(['README.md', 'docs/selfhost-workers.md'])).toEqual([])
     expect(keys([])).toEqual([])
   })
 
   it('takes every image when the workflow or the scope rules change', () => {
-    expect(keys(['.github/workflows/selfhost_images.yml'])).toEqual(['setup', 'workers'])
-    expect(keys(['scripts/deploy-scope.ts'])).toEqual(['setup', 'workers'])
+    expect(keys(['.github/workflows/selfhost_images.yml'])).toEqual(['proxy', 'setup', 'workers'])
+    expect(keys(['scripts/deploy-scope.ts'])).toEqual(['proxy', 'setup', 'workers'])
   })
 
   it('builds arm64 only for the images in scope (amd64 comes from the test jobs)', () => {
     expect(scopeOutputs(new Set(['workers']))).toEqual([
       'setup=false',
       'workers=true',
+      'proxy=false',
       `build_matrix=${JSON.stringify({ include: [{ image: 'capgo-workers', arch: 'arm64', runner: 'ubuntu-24.04-arm' }] })}`,
       'any=true',
     ])
@@ -64,6 +81,7 @@ describe('self-host images scope', () => {
     const all = scopeOutputs(new Set(SELFHOST_IMAGES.map(image => image.key)))
     expect(all.find(line => line.startsWith('build_matrix='))).toContain('capgo-setup')
     expect(all.find(line => line.startsWith('build_matrix='))).toContain('capgo-workers')
+    expect(all.find(line => line.startsWith('build_matrix='))).toContain('capgo-proxy')
   })
 
   it('keeps every image in the workflow: a test job and a Dockerfile per image', () => {
