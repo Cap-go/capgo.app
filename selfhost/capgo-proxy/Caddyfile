@@ -1,0 +1,136 @@
+# capgo-proxy: the one public entry point of a self-hosted Capgo. On one domain it serves the
+# console and routes to the API, plugin and files Workers. entrypoint.sh sets the CAPGO_PROXY_*
+# values from DOMAIN and ACME_EMAIL; see README.md for every env var.
+{
+	admin off
+	{$CAPGO_PROXY_ACME_EMAIL_OPTION}
+}
+
+(worker) {
+	reverse_proxy {args[0]} {
+		# The Workers trust CF-Connecting-IP before X-Forwarded-For (rate limits, logs): always
+		# replace whatever the client sent with the address Caddy saw.
+		header_up CF-Connecting-IP {client_ip}
+		# Only Cloudflare sets this; the Workers trust it for the request country (Stripe account).
+		header_up -CF-IPCountry
+	}
+}
+
+{$CAPGO_PROXY_SITE} {
+	# <public url>/api is the console apiHost and the CLI --api-host, so it behaves like
+	# api.capgo.app: prefix removed, then the same split as the Workers' api.capgo.app routes
+	# (wrangler.jsonc): file paths to files, plugin paths to plugin, everything else to the API.
+	# WebSockets (console events) are proxied as-is.
+	@api path /api /api/*
+	handle @api {
+		uri strip_prefix /api
+
+		@api_files path /files /files/*
+		handle @api_files {
+			import worker {$CAPGO_FILES_UPSTREAM}
+		}
+
+		@api_plugin path /updates /updates/* /stats /channel_self /plugin/*
+		handle @api_plugin {
+			import worker {$CAPGO_PLUGIN_UPSTREAM}
+		}
+
+		handle {
+			import worker {$CAPGO_API_UPSTREAM}
+		}
+	}
+
+	# Plugin worker, path kept: it serves /plugin/updates, /plugin/stats, /plugin/channel_self
+	# and the console's serving policy status at /serving_policy/<app id>.
+	@plugin path /plugin/* /serving_policy/*
+	handle @plugin {
+		import worker {$CAPGO_PLUGIN_UPSTREAM}
+	}
+
+	# Files worker, path kept (cloudflare_workers/files/index.ts). CLI --files-host is <public url>.
+	@files path /files /files/* /private/download_link /private/download_link/* /private/upload_link /private/upload_link/* /private/files /private/files/*
+	handle @files {
+		import worker {$CAPGO_FILES_UPSTREAM}
+	}
+
+	# Supabase Auth's public path, relayed to GoTrue by the API worker (same as sb.capgo.app on
+	# Cloud). GoTrue itself is never exposed.
+	handle_path /auth/v1/* {
+		rewrite * /private/console/auth{path}
+		import worker {$CAPGO_API_UPSTREAM}
+	}
+
+	# Old Supabase Edge Function paths (queue wakeups, apps and CLIs already in the field), mapped to
+	# the worker that serves the same handler, prefix removed.
+	handle /functions/v1/* {
+		uri strip_prefix /functions/v1
+
+		@fn_plugin path /updates /updates/* /stats /stats/* /channel_self /channel_self/*
+		handle @fn_plugin {
+			import worker {$CAPGO_PLUGIN_UPSTREAM}
+		}
+
+		# updates_debug served the same handler as updates.
+		@fn_updates_debug path_regexp updates_debug ^/updates_debug(/.*)?$
+		handle @fn_updates_debug {
+			rewrite * /updates{re.updates_debug.1}
+			import worker {$CAPGO_PLUGIN_UPSTREAM}
+		}
+
+		@fn_files path /files /files/* /private/download_link /private/download_link/* /private/upload_link /private/upload_link/* /private/files /private/files/*
+		handle @fn_files {
+			import worker {$CAPGO_FILES_UPSTREAM}
+		}
+
+		handle {
+			import worker {$CAPGO_API_UPSTREAM}
+		}
+	}
+
+	# Console (vite build in /srv/console), with the headers public/_headers gives it on Cloud.
+	handle {
+		root * /srv/console
+		encode zstd gzip
+		header {
+			X-Content-Type-Options nosniff
+			X-Frame-Options DENY
+			X-XSS-Protection "1; mode=block"
+			Referrer-Policy strict-origin
+			# Cloud's policy (scripts/console-security-policy.ts) without its capgo.app hosts: the API
+			# is same origin here, and PostHog never loads on self-host (isLocal in posthog.ts).
+			Content-Security-Policy "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self' https://checkout.stripe.com https://billing.stripe.com; script-src 'self' https://challenges.cloudflare.com https://js.stripe.com https://*.js.stripe.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' blob: https://challenges.cloudflare.com https://api.github.com https://registry.npmjs.org https://api.stripe.com https://checkout.stripe.com https://merchant-ui-api.stripe.com https://hooks.stripe.com https://auth.openai.com https://api.openai.com; media-src 'self' data: blob: https:; frame-src 'self' https://challenges.cloudflare.com https://checkout.stripe.com https://billing.stripe.com https://js.stripe.com https://*.js.stripe.com https://hooks.stripe.com; worker-src 'self' blob:; manifest-src 'self'{$CAPGO_PROXY_CSP_UPGRADE}"
+			# index.html and the other unhashed files must be revalidated; /assets/ overrides this.
+			Cache-Control no-cache
+		}
+
+		# Per-install settings, rendered from env on every request (docs/console-runtime-config.md).
+		handle /config.js {
+			templates {
+				mime text/javascript application/javascript
+			}
+			file_server
+		}
+
+		# Hashed build output: cached for a year, and a missing file is a 404, never index.html.
+		handle /assets/* {
+			header Cache-Control "public, max-age=31536000, immutable"
+			file_server
+		}
+
+		handle /version.json {
+			header Cache-Control no-store
+			file_server
+		}
+
+		# Password managers look for the change-password form here (public/_redirects on Cloud).
+		redir /.well-known/change-password /settings/account/change-password 302
+
+		handle {
+			@manifest path *.webmanifest
+			header @manifest Content-Type application/manifest+json
+			# SPA: any other path the build doesn't have is a console route.
+			try_files {path} /index.html
+			file_server
+		}
+	}
+}

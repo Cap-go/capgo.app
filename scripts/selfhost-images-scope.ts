@@ -12,7 +12,7 @@ import { deployMatchers } from './deploy-scope.ts'
 
 export interface SelfhostImage {
   /** Step output name and workflow `if:` key. */
-  key: 'setup' | 'workers'
+  key: 'setup' | 'workers' | 'proxy'
   /** ghcr.io/cap-go/<name>, built from selfhost/<name>/Dockerfile. */
   name: string
   matchers: RegExp[]
@@ -58,6 +58,31 @@ export const SELFHOST_IMAGES: readonly SelfhostImage[] = [
       // The smoke test prepares its database like capgo-setup, then loads the seed.
       ...setupMatchers.slice(1),
       /^supabase\/seed\.sql$/,
+    ],
+  },
+  {
+    key: 'proxy',
+    name: 'capgo-proxy',
+    matchers: [
+      /^selfhost\/capgo-proxy\//,
+      // The console build: what capgo_pr_preview.yml rebuilds the console for, the files
+      // vite.config.mts imports, and what src/ imports from outside src/.
+      /^src\//,
+      /^public\//,
+      /^messages\//,
+      /^index\.html$/,
+      /^vite\.config\.mts$/,
+      /^configs\.json$/,
+      /^scripts\/(utils\.mjs|serving-policy-status-url\.ts|console-security-policy\.ts|console-route-patterns\.ts)$/,
+      /^shared\//,
+      /^packages\//,
+      /^cli\/src\/key\//,
+      /^supabase\/functions\/shared\//,
+      /^supabase\/functions\/_backend\/utils\//,
+      /^supabase\/functions\/_backend\/plugin_runtime\/utils\//,
+      /^(package\.json|bun\.lock|bunfig\.toml|\.npmrc)$/,
+      /^tsconfig(\.[a-z]+)?\.json$/,
+      /^patches\//,
     ],
   },
 ]

@@ -53,6 +53,7 @@
         "selfhost/r2-shim/vitest.config.ts",
         "selfhost/capgo-workers/render-config.ts!",
         "selfhost/capgo-workers/test/**/*.ts",
+        "selfhost/capgo-proxy/test/**/*.ts",
         "selfhost/test/**/*.ts"
       ],
       "project": [
@@ -65,6 +66,7 @@
         "playwright/**/*.ts!",
         "selfhost/r2-shim/**/*.{ts,js}!",
         "selfhost/capgo-workers/**/*.ts!",
+        "selfhost/capgo-proxy/**/*.ts!",
         "selfhost/test/**/*.ts!",
         "*.{ts,mts}!"
       ]

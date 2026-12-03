@@ -82,15 +82,7 @@ if [ -z "${E2E_SKIP_BUILD:-}" ]; then
   build capgo-setup:e2e "$ROOT" "$ROOT/selfhost/capgo-setup/Dockerfile"
   build capgo-workers:e2e "$ROOT" "$ROOT/selfhost/capgo-workers/Dockerfile"
   build capgo-auth:e2e "$ROOT/cloudflare_workers/gotrue" "$ROOT/cloudflare_workers/gotrue/Dockerfile"
-  PROXY_SRC="$ROOT"
-  if [ ! -f "$ROOT/selfhost/capgo-proxy/Dockerfile" ]; then
-    # TODO(Cap-go/capgo.app#4340): drop this branch once capgo-proxy is on main.
-    PROXY_SRC="$WORK/proxy-src"
-    git -C "$ROOT" fetch -q --depth 1 origin WcaleNieWolny/102-selfhost-proxy
-    mkdir -p "$PROXY_SRC"
-    git -C "$ROOT" archive FETCH_HEAD | tar -x -C "$PROXY_SRC"
-  fi
-  build capgo-proxy:e2e "$PROXY_SRC" "$PROXY_SRC/selfhost/capgo-proxy/Dockerfile"
+  build capgo-proxy:e2e "$ROOT" "$ROOT/selfhost/capgo-proxy/Dockerfile"
 fi
 
 JWT_SECRET="$(openssl rand -hex 32)"
