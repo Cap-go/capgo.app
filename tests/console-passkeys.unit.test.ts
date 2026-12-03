@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { isPasskeyHost, passkeyErrorKey, passkeysEnabled, resetPasskeysEnabledCacheForTests } from '~/services/passkeys'
+import { isPasskeyHost, passkeyErrorKey, passkeysEnabled, passkeysTurnedOff, resetPasskeysEnabledCacheForTests } from '~/services/passkeys'
 
 function client(...results: { data: { passkeys_enabled?: boolean } | null, error: unknown }[]) {
   const getSettings = vi.fn()
@@ -24,6 +24,21 @@ describe('console passkeys helpers', () => {
     expect(await passkeysEnabled(capgo)).toBe(false)
     expect(await passkeysEnabled(capgo)).toBe(false)
     expect(capgo.auth.getSettings).toHaveBeenCalledTimes(2)
+  })
+
+  it('reports passkeys as turned off only when the auth provider answered so', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const failed = client({ data: null, error: new Error('offline') })
+    expect(await passkeysTurnedOff(failed)).toBe(false)
+
+    resetPasskeysEnabledCacheForTests()
+    expect(await passkeysTurnedOff(client({ data: { passkeys_enabled: true }, error: null }))).toBe(false)
+
+    resetPasskeysEnabledCacheForTests()
+    expect(await passkeysTurnedOff(client({ data: { passkeys_enabled: false }, error: null }))).toBe(true)
+
+    resetPasskeysEnabledCacheForTests()
+    expect(await passkeysTurnedOff(client({ data: {}, error: null }))).toBe(true)
   })
 
   it('offers passkeys only on hosts the relying party ID covers', () => {

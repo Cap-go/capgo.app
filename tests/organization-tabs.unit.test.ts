@@ -56,6 +56,16 @@ describe('organization settings tab groups', () => {
     expect(findActiveTabKey(organizationTabs, '/settings/organization/webhooks')).toBe('/settings/organization/webhooks')
   })
 
+  it.concurrent('keeps a tab active on the pages listed in its aliases', () => {
+    const accountTabs: Tab[] = [
+      { label: 'general', key: '/settings/account' },
+      { label: 'security', key: '/settings/account/security', aliases: ['/settings/account/change-password'] },
+    ]
+    expect(findActiveTabKey(accountTabs, '/settings/account/change-password')).toBe('/settings/account/security')
+    expect(findActiveTabKey(accountTabs, '/settings/account/security')).toBe('/settings/account/security')
+    expect(findActiveTabKey(accountTabs, '/settings/account')).toBe('/settings/account')
+  })
+
   it.concurrent('matches the active child inside a group', () => {
     const tabs = cloneTabs(organizationTabs)
     const team = tabs.find(tab => tab.key === TEAM_TAB_KEY)

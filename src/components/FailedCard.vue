@@ -33,8 +33,9 @@ function goToPlans() {
   router.push('/settings/organization/plans')
 }
 
-function goToChangePassword() {
-  router.push('/settings/account/change-password')
+// The Security page lists every org whose password policy needs verifying.
+function goToSecurity() {
+  router.push('/settings/account/security')
 }
 
 function goToAccountSettings() {
@@ -77,7 +78,7 @@ async function copyOrgId() {
           <button
             type="button"
             class="d-btn d-btn-warning"
-            @click="goToChangePassword"
+            @click="goToSecurity"
           >
             {{ t('update-password-now') }}
           </button>

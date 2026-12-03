@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Passkey } from '~/services/consoleAuth'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import { useConsole } from '~/services/console'
@@ -9,6 +9,13 @@ import { passkeyErrorKey, passkeysEnabled, passkeysSupportedHere } from '~/servi
 import { isSsoUser } from '~/services/ssoProvisioning'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
+
+const props = defineProps<{
+  /** The user has 2FA (an authenticator app): a passkey also replaces the 2FA code. */
+  twoFactorEnabled?: boolean
+}>()
+
+const emit = defineEmits<{ 'update:count': [count: number] }>()
 
 // GoTrue's limit on friendly_name (PATCH /passkeys/{id}).
 const MAX_NAME_LENGTH = 120
@@ -26,6 +33,9 @@ const passkeys = ref<Passkey[]>([])
 const editingId = ref('')
 const editingName = ref('')
 const trimmedEditingName = computed(() => editingName.value.trim())
+const explanation = computed(() => t(props.twoFactorEnabled ? 'passkeys-info-with-2fa' : 'passkeys-info'))
+
+watch(() => passkeys.value.length, count => emit('update:count', count))
 
 function displayName(passkey: Passkey) {
   return passkey.friendly_name || t('passkey-default-name')
@@ -139,16 +149,11 @@ onMounted(async () => {
 </script>
 
 <template>
-  <section v-if="available" class="pt-6 space-y-4 border-t border-slate-200 dark:border-white/10" data-test="passkeys-section">
-    <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-      <div class="space-y-1">
-        <h3 class="text-xl font-semibold dark:text-white text-slate-800">
-          {{ t('passkeys') }}
-        </h3>
-        <p class="text-sm text-slate-500 dark:text-slate-400">
-          {{ t('passkeys-description') }}
-        </p>
-      </div>
+  <section v-if="available" class="space-y-4" data-test="passkeys-section">
+    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <h3 class="text-xl font-semibold dark:text-white text-slate-800">
+        {{ t('passkeys') }}
+      </h3>
       <button
         type="button"
         class="d-btn d-btn-primary d-btn-sm shrink-0"
@@ -215,5 +220,12 @@ onMounted(async () => {
         </template>
       </li>
     </ul>
+
+    <div v-if="!loading" role="note" class="flex gap-3 p-3 text-sm rounded-lg bg-blue-50 text-slate-700 dark:bg-slate-700/50 dark:text-slate-200" data-test="passkeys-info">
+      <svg class="w-5 h-5 shrink-0 text-blue-600 dark:text-azure-400" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" aria-hidden="true">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z" />
+      </svg>
+      <span>{{ explanation }}</span>
+    </div>
   </section>
 </template>

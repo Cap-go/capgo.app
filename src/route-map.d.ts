@@ -486,9 +486,16 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
-    '/settings/account/ManageTwoFactor': RouteRecordInfo<
-      '/settings/account/ManageTwoFactor',
-      '/settings/account/manage-2fa',
+    '/settings/account/Security': RouteRecordInfo<
+      '/settings/account/Security',
+      '/settings/account/security',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/settings/account/VerifyPassword': RouteRecordInfo<
+      '/settings/account/VerifyPassword',
+      '/settings/account/verify-password',
       Record<never, never>,
       Record<never, never>,
       | never
@@ -1165,9 +1172,17 @@ declare module 'vue-router/auto-routes' {
       pathParamNames:
         | never
     }
-    'src/pages/settings/account/ManageTwoFactor.vue': {
+    'src/pages/settings/account/Security.vue': {
       routes:
-        | '/settings/account/ManageTwoFactor'
+        | '/settings/account/Security'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'src/pages/settings/account/VerifyPassword.vue': {
+      routes:
+        | '/settings/account/VerifyPassword'
       views:
         | never
       pathParamNames:

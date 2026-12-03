@@ -9,8 +9,8 @@ import { gotrue, localServiceKey, localSqlClient, localSupabaseAnonKey } from '.
 const PASSWORD = 'testtest'
 const PASSKEY_USER = { id: 'c0ffee00-5a55-4e00-8a00-000000000001', email: 'passkey@capgo.app' }
 const TOTP_USER = { id: 'c0ffee00-5a55-4e00-8a00-000000000002', email: 'passkey-totp@capgo.app' }
-const SETTINGS_PATH = '/settings/account/manage-2fa'
-const SETTINGS_URL = /\/settings\/account\/manage-2fa/
+const SETTINGS_PATH = '/settings/account/security'
+const SETTINGS_URL = /\/settings\/account\/security/
 const LOGIN_PATH = `/login/?to=${encodeURIComponent(SETTINGS_PATH)}`
 
 // RFC 6238 code (SHA-1, 30 s, 6 digits) for a base32 secret, like an authenticator app.
@@ -138,6 +138,8 @@ test.describe('Passkeys', () => {
     await signOutLocally(page)
     await snapshot(page.locator('[data-test="login-form"]'), 'passkey-login')
     await page.locator('[data-test="passkey-login-button"]').click()
+    // The accepted animation (fingerprint to check mark) plays before the redirect.
+    await expect(page.locator('[data-test="passkey-login-button"]')).toHaveAttribute('data-passkey-accepted', 'true', { timeout: 15_000 })
     await page.waitForURL(SETTINGS_URL, { timeout: 30_000 })
 
     const section = page.locator('[data-test="passkeys-section"]')

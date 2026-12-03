@@ -3,7 +3,7 @@ import type { ConsoleClient } from '~/services/consoleClient'
 import { Capacitor } from '@capacitor/core'
 import { browserSupportsWebAuthn } from '@simplewebauthn/browser'
 
-let enabledCheck: Promise<boolean> | null = null
+let settingsCheck: Promise<boolean | null> | null = null
 
 /**
  * Hosts our passkeys' relying party ID covers: capgo.app in production, localhost
@@ -22,18 +22,31 @@ export function passkeysSupportedHere(): boolean {
   return isPasskeyHost(window.location.hostname) && browserSupportsWebAuthn()
 }
 
-/** Whether the auth provider has passkeys turned on (`passkeys_enabled`), checked once per page load. */
-export function passkeysEnabled(capgo: Pick<ConsoleClient, 'auth'>): Promise<boolean> {
-  enabledCheck ??= capgo.auth.getSettings().then(({ data, error }) => {
+/** The auth provider's `passkeys_enabled`, read once per page load; null when the call failed. */
+function readPasskeysSetting(capgo: Pick<ConsoleClient, 'auth'>): Promise<boolean | null> {
+  settingsCheck ??= capgo.auth.getSettings().then(({ data, error }) => {
     if (error) {
-      // Retry on the next call: a transient failure should not hide passkeys for the whole visit.
-      enabledCheck = null
+      // Retry on the next call: a transient failure should not decide for the whole visit.
+      settingsCheck = null
       console.warn('Cannot read auth settings', error)
-      return false
+      return null
     }
     return data?.passkeys_enabled === true
   })
-  return enabledCheck
+  return settingsCheck
+}
+
+/** Whether the auth provider has passkeys turned on. A failed check counts as off. */
+export async function passkeysEnabled(capgo: Pick<ConsoleClient, 'auth'>): Promise<boolean> {
+  return (await readPasskeysSetting(capgo)) === true
+}
+
+/**
+ * True only when the auth provider answered and passkeys are off. A failed check is not a
+ * "no": the login page shows the passkey button from the start and hides it only on this.
+ */
+export async function passkeysTurnedOff(capgo: Pick<ConsoleClient, 'auth'>): Promise<boolean> {
+  return (await readPasskeysSetting(capgo)) === false
 }
 
 /** Translation key for a failed passkey action, or null when the user just closed the prompt. */
@@ -55,5 +68,5 @@ export function passkeyErrorKey(error: { code?: ConsoleAuthError['code'] }, fall
 }
 
 export function resetPasskeysEnabledCacheForTests() {
-  enabledCheck = null
+  settingsCheck = null
 }
