@@ -413,6 +413,9 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
   }
 
   if (path === '/terminal/mcp') {
+    // Streamable HTTP uses only these methods; anything else must not reserve a session.
+    if (!['POST', 'GET', 'DELETE'].includes(request.method))
+      return new Response('method_not_allowed', { status: 405, headers: { Allow: 'GET, POST, DELETE, OPTIONS' } })
     const apiKey = extractApiKey(request)
     if (!apiKey)
       return Response.json({ error: 'missing_apikey' }, { status: 401 })
@@ -438,6 +441,16 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
         const rejected = precheckTerminalMcpGet(request)
         if (rejected)
           return rejected
+      }
+      else {
+        // DELETE closes an existing session; it never creates one.
+        const startedAtMs = await activeTerminalSessionStartedAtMs(env.HYPERDRIVE_CAPGO_DIRECT_EU, sessionKey)
+        if (startedAtMs === null)
+          return Response.json({ error: 'session_not_found' }, { status: 404 })
+        return await handleTerminalMcpWhenSessionActive(request, env, { sessionKey, orgId, appId, startedAtMs }, ctx, {
+          sessionOwnedThisRequest: false,
+          precheckedPost,
+        })
       }
       const reserved = await ensureReserved(env.HYPERDRIVE_CAPGO_DIRECT_EU, {
         sessionKey,

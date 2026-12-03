@@ -242,3 +242,28 @@ describe('terminal tool calls', () => {
     expect(await unknown.json()).toEqual({ error: 'terminal_tool_failed' })
   })
 })
+
+describe('standalone MCP route methods', () => {
+  const mcpUrl = `https://terminal.capgo.app/terminal/mcp?session_key=${encodeURIComponent(`${ORG}:com.example.app:${SESSION}`)}`
+  const mcpFetch = async (method: string) => {
+    const { default: worker } = await import('../cloudflare_workers/terminal/index.ts')
+    return worker.fetch(new Request(mcpUrl, { method, headers: { capgkey: 'k' } }), env as never, { waitUntil: () => {}, passThroughOnException: () => {} } as never)
+  }
+
+  it.each(['PUT', 'PATCH'])('refuses %s with 405 before authenticating or reserving', async (method) => {
+    const response = await mcpFetch(method)
+    expect(response.status).toBe(405)
+    expect(response.headers.get('allow')).toContain('POST')
+    expect(mocks.validateKey).not.toHaveBeenCalled()
+    expect(mocks.reserve).not.toHaveBeenCalled()
+  })
+
+  it('answers DELETE for a session that is not active with 404 and never reserves one', async () => {
+    mocks.validateKey.mockResolvedValue({ apikeyId: 7 })
+    mocks.startedAt.mockResolvedValueOnce(null)
+    const response = await mcpFetch('DELETE')
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({ error: 'session_not_found' })
+    expect(mocks.reserve).not.toHaveBeenCalled()
+  })
+})
