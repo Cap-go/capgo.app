@@ -1,0 +1,45 @@
+name: Self-host end-to-end
+
+# Starts the whole self-host stack (selfhost/compose.yml) from images built at this commit, then
+# signs up, uploads a bundle with the CLI and asks the plugin endpoint for it
+# (selfhost/test/e2e.sh). Capgo Cloud does not use any of it.
+
+on:
+  pull_request:
+    # Narrow on purpose: the job is slow. The images have their own tests (selfhost_images.yml).
+    paths:
+      - .github/workflows/selfhost_e2e.yml
+      - selfhost/**
+      - cloudflare_workers/gotrue/Dockerfile
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  e2e:
+    name: Compose stack end to end (amd64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24.x
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Setup bun
+        run: bash scripts/setup-bun.sh
+      - name: Install dependencies
+        run: bun install
+      - name: End-to-end check
+        env:
+          # Until the plans and RBAC permissions come with the migrations or capgo-setup.
+          E2E_SEED: "1"
+        run: selfhost/test/e2e.sh
