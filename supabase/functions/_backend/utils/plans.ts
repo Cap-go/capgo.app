@@ -19,7 +19,6 @@ import {
   isGoodPlanOrg,
   isOnboardedOrg,
   isOnboardingNeeded,
-  isTrialOrg,
 } from './supabase.ts'
 import { sendEventToTracking } from './tracking.ts'
 import { getEnv, isStripeConfigured } from './utils.ts'
@@ -146,12 +145,28 @@ function getPlanUsageAlert(percentUsage: PlanUsage) {
   }
 }
 
-function isFutureTimestamp(value: string | null | undefined): boolean {
-  if (!value)
-    return false
+const DAY_MS = 24 * 60 * 60 * 1000
 
-  const timestamp = Date.parse(value)
-  return Number.isFinite(timestamp) && timestamp > Date.now()
+/**
+ * Whole trial days left: a trial runs while its trial_at calendar day (UTC)
+ * is after today, like trial_left in get_orgs_v7 and the plan gates.
+ */
+function trialDaysLeft(trialAt: string | null | undefined, nowMs = Date.now()): number {
+  const trialAtMs = trialAt ? Date.parse(trialAt) : Number.NaN
+  if (!Number.isFinite(trialAtMs))
+    return 0
+  return Math.max(Math.floor(trialAtMs / DAY_MS) - Math.floor(nowMs / DAY_MS), 0)
+}
+
+/**
+ * Trial fields for usage emails, so one template can word limits as trial limits.
+ * Strings, not booleans: Bento Liquid compares them as `== 'true'`.
+ */
+export function getTrialEmailDetails(stripeInfo: { status?: string | null, trial_at?: string | null } | null | undefined, nowMs = Date.now()) {
+  const daysLeft = trialDaysLeft(stripeInfo?.trial_at, nowMs)
+  if (stripeInfo?.status === 'succeeded' || daysLeft <= 0)
+    return { is_trial: 'false', trial_days_left: 0 }
+  return { is_trial: 'true', trial_days_left: daysLeft }
 }
 
 function isActivePlanStatus(status: string | null | undefined): boolean {
@@ -163,7 +178,8 @@ function hasActivePlanEntitlement(org: Pick<OrgWithCustomerInfo, 'stripe_info'>)
   if (!stripeInfo)
     return false
 
-  if (isFutureTimestamp(stripeInfo.trial_at))
+  // Same calendar-day cutoff as the plan gates: a trial ends at 00:00 UTC on its trial_at day.
+  if (trialDaysLeft(stripeInfo.trial_at) > 0)
     return true
 
   if (!isActivePlanStatus(stripeInfo.status))
@@ -454,6 +470,7 @@ async function userAbovePlan(c: Context, org: {
       best_name: bestPlan,
       plan_name: currentPlanName,
       plans_url: getConsolePlansUrl(c, orgId),
+      ...getTrialEmailDetails(org.stripe_info),
     },
     orgId,
     orgId,
@@ -479,7 +496,7 @@ function getConsolePlansUrl(c: Context, orgId: string) {
   return base ? `${base}/settings/organization/plans?oid=${encodeURIComponent(orgId)}` : null
 }
 
-async function userIsAtPlanUsage(c: Context, orgId: string, percentUsage: PlanUsage, drizzleClient: ReturnType<typeof getDrizzleClient>) {
+async function userIsAtPlanUsage(c: Context, org: Pick<OrgWithCustomerInfo, 'stripe_info'>, orgId: string, percentUsage: PlanUsage, drizzleClient: ReturnType<typeof getDrizzleClient>) {
   const alert = getPlanUsageAlert(percentUsage)
   if (!alert)
     return
@@ -491,6 +508,7 @@ async function userIsAtPlanUsage(c: Context, orgId: string, percentUsage: PlanUs
     usage: alert.percentUsage,
     threshold: alert.threshold,
     plans_url: getConsolePlansUrl(c, orgId),
+    ...getTrialEmailDetails(org.stripe_info),
   }, orgId, orgId, '0 0 1 * *', drizzleClient, 'admins_and_billing')
   if (sent) {
     await sendEventToTracking(c, {
@@ -548,22 +566,6 @@ export async function syncOrgSubscriptionData(c: Context, org: any): Promise<voi
   }
 }
 
-// Handle trial organization logic
-export async function handleTrialOrg(c: Context, orgId: string, org: any, drizzleClient: ReturnType<typeof getDrizzleClient>): Promise<boolean> {
-  if (await isTrialOrg(c, orgId)) {
-    if (org.customer_id) {
-      await drizzleClient.execute(sql`
-        UPDATE public.stripe_info
-        SET is_good_plan = true
-        WHERE customer_id = ${org.customer_id}
-          AND is_good_plan IS DISTINCT FROM true
-      `)
-    }
-    return true // Trial handled
-  }
-  return false // Not a trial
-}
-
 export async function calculatePlanStatusFresh(c: Context, orgId: string) {
   try {
     const planUsage = await getPlanUsageAndFitUncached(c, orgId)
@@ -618,10 +620,10 @@ export async function handleOrgNotificationsAndEvents(c: Context, org: any, orgI
     }
     // A paying build-only org gets both the onboarding nudge and its usage-threshold alerts.
     if (is_good_plan && checksPlanUsage)
-      await userIsAtPlanUsage(c, orgId, percentUsage, drizzleClient)
+      await userIsAtPlanUsage(c, org, orgId, percentUsage, drizzleClient)
   }
   else if (is_good_plan && checksPlanUsage) {
-    await userIsAtPlanUsage(c, orgId, percentUsage, drizzleClient)
+    await userIsAtPlanUsage(c, org, orgId, percentUsage, drizzleClient)
   }
 
   if (is_good_plan) {
@@ -717,8 +719,7 @@ export async function checkPlanStatusOnly(c: Context, orgId: string, drizzleClie
     priceId: org.stripe_info?.price_id,
   }
 
-  // Handle trial organizations
-  const trialHandled = await handleTrialOrg(c, orgId, org, drizzleClient)
+  // Trial orgs are limited to their plan like paying orgs: no trial shortcut here.
   const applyPlanStatus = async (): Promise<unknown> => {
     // Calculate plan status and usage
     let planStatus: { is_good_plan: boolean, percentUsage: PlanUsage } | undefined
@@ -745,9 +746,7 @@ export async function checkPlanStatusOnly(c: Context, orgId: string, drizzleClie
     }
   }
 
-  let planStatusWriteError: unknown
-  if (!trialHandled)
-    planStatusWriteError = await applyPlanStatus()
+  let planStatusWriteError: unknown = await applyPlanStatus()
 
   let autoTopUpGranted = false
   try {
@@ -757,7 +756,7 @@ export async function checkPlanStatusOnly(c: Context, orgId: string, drizzleClie
     cloudlogErr({ requestId: c.get('requestId'), message: 'credit auto top-up failed', orgId, error })
   }
   // Fresh auto top-up credits must cover the overage now, not on the next stats run.
-  if (autoTopUpGranted && !trialHandled)
+  if (autoTopUpGranted)
     planStatusWriteError = await applyPlanStatus()
   if (planStatusWriteError)
     throw planStatusWriteError
@@ -818,11 +817,6 @@ export async function syncSubscriptionAndEvents(c: Context, orgId: string, drizz
   await syncOrgSubscriptionData(c, staleOrg)
   // Reload so trial and plan-entitlement checks see the freshly synced stripe_info.
   const org = await getOrgWithCustomerInfo(c, orgId)
-
-  // Handle trial organizations
-  if (await handleTrialOrg(c, orgId, org, drizzleClient)) {
-    return // Trial handled, exit early
-  }
 
   // Fresh calculation (same as cron_stat_org) because this path persists is_good_plan.
   const { is_good_plan, percentUsage } = await calculatePlanStatusFresh(c, orgId)
