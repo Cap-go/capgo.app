@@ -26,9 +26,12 @@ import { backgroundTask, getEnv } from '../utils/utils.ts'
 import { usesZoneBandwidth } from '../utils/zoneBandwidth.ts'
 import { buildFileReadCacheRequest, deletionEvidenceAllowsRestore, getFileReadCache, isAttachmentVersionDeleted } from './file_read_cache.ts'
 import { enforceFileServingPolicy, withFileServingHeaders } from './file_serving_policy.ts'
+import { FILES_SNIPPET_HEADER } from './files_edge_fill.ts'
 import { app as files_config } from './files_config.ts'
 import { parseUploadMetadata } from './parse.ts'
 import { DEFAULT_RETRY_PARAMS, RetryBucket } from './retry.ts'
+import { buildDoPromotionCreateRequest, stripStatelessTusTokenFromUrl, tryStatelessTusCreate, tryStatelessTusHeadFallback, tryStatelessTusPatch } from './statelessTusUpload.ts'
+import type { StatelessPromoteToDo } from './statelessTusUpload.ts'
 import { supabaseTusCreateHandler, supabaseTusHeadHandler, supabaseTusPatchHandler } from './supabaseTusProxy.ts'
 import { ALLOWED_HEADERS, ALLOWED_METHODS, buildFileHttpMetadata, decodeTusUploadStorageKey, decodeUploadLocationKey, encodeR2KeyForUploadLocation, EXPOSED_HEADERS, getSafeAttachmentReadCandidateKeys, headFirstExistingAttachmentCandidate, isRetryableDurableObjectResetError, isSafeAttachmentKey, MAX_UPLOAD_LENGTH_BYTES, NO_TRANSFORM_CACHE_CONTROL, parseAppScopedAttachmentPath, toBase64, TUS_EXTENSIONS, TUS_VERSION, withNoTransformCacheControl, X_CHECKSUM_SHA256, X_UPLOAD_HANDLER_RETRYABLE } from './util.ts'
 
@@ -495,8 +498,13 @@ async function getHandler(c: Context): Promise<Response> {
       getSafeAttachmentReadCandidateKeys(fileId, rawFileId)
         .flatMap(key => getDotfileDeltaStorageCandidateKeys(key)),
     )]
+  // Requests marked by files_edge_cache already missed this colo's caches.default and
+  // CachedFiles; storeFilesEdgeFill writes the single canonical edge copy on return, so
+  // skipping the inner caches.default read/write avoids duplicate storage and cache churn.
+  const fromFilesEdgeSnippet = c.req.header(FILES_SNIPPET_HEADER) === '1'
+  const useInnerFileReadCache = !fromFilesEdgeSnippet || wantsReceipt
   const cacheKey = buildFileReadCacheRequest(c.req.raw)
-  let response = cache ? await cache.match(cacheKey) : null
+  let response = cache && useInnerFileReadCache ? await cache.match(cacheKey) : null
   if (response != null) {
     if (await isAttachmentVersionDeleted(c, fileId)) {
       cloudlog({ requestId: c.get('requestId'), message: 'getHandler files cache hit for deleted version', fileId })
@@ -678,7 +686,7 @@ async function getHandler(c: Context): Promise<Response> {
   headers.set('Content-Disposition', `attachment; filename="${object.key}"`)
   await addManifestSizeReceipt(c, headers, object, readStartedAt)
   response = new Response(object.body, { headers })
-  if (cache && !await isAttachmentVersionDeleted(c, fileId)) {
+  if (cache && useInnerFileReadCache && !await isAttachmentVersionDeleted(c, fileId)) {
     const cacheResponse = response.clone()
     cloudlog({ requestId: c.get('requestId'), message: 'getHandler files cache saved', fileId })
     await backgroundTask(c, cache.put(cacheKey, cacheResponse))
@@ -905,11 +913,49 @@ function buildNormalizedUploadMetadataHeader(c: Context, filename: string): stri
   return metadata.join(',')
 }
 
-// TUS protocol requests (POST/PATCH/HEAD) that get forwarded to a durable object
+// TUS protocol requests (POST/PATCH/HEAD) — single-part uploads (<= 5 MB) run statelessly
+// directly against R2 to avoid Durable Object invocations/storage writes; larger or chunked
+// uploads are handled by AttachmentUploadHandler DO.
 async function uploadHandler(c: Context) {
   const requestId = c.get('fileId') as string
   const normalizedRequestId = requestId
-  const durableObjNs: DurableObjectNamespace = c.env.ATTACHMENT_UPLOAD_HANDLER
+  const durableObjNs: DurableObjectNamespace | undefined = c.env.ATTACHMENT_UPLOAD_HANDLER
+  const method = c.req.raw.method
+
+  const promoteToDo: StatelessPromoteToDo = async (r2Key, uploadLength, contentType, checksumBase64, body) => {
+    if (durableObjNs == null) {
+      cloudlog({ requestId: c.get('requestId'), message: 'files durableObjNs is null' })
+      throw simpleError('invalid_bucket_configuration', 'Invalid bucket configuration')
+    }
+    const handler = getAttachmentUploadDurableObjectStub(durableObjNs, durableObjNs.idFromName(r2Key))
+    const promotionRequest = buildDoPromotionCreateRequest(
+      c.req.url,
+      r2Key,
+      uploadLength,
+      contentType,
+      checksumBase64,
+      c.get('requestId') || 'unknown',
+      body,
+      c.req.raw.signal,
+    )
+    return await fetchUploadHandlerWithRetry(c, handler, promotionRequest)
+  }
+
+  if (method === 'POST') {
+    const statelessResponse = await tryStatelessTusCreate(
+      c,
+      normalizedRequestId,
+      isCapabilityBearingTusRequest(c),
+      promoteToDo,
+    )
+    if (statelessResponse)
+      return statelessResponse
+  }
+  else if (method === 'PATCH') {
+    const statelessResponse = await tryStatelessTusPatch(c, normalizedRequestId, promoteToDo)
+    if (statelessResponse)
+      return statelessResponse
+  }
 
   if (durableObjNs == null) {
     cloudlog({ requestId: c.get('requestId'), message: 'files durableObjNs is null' })
@@ -917,9 +963,8 @@ async function uploadHandler(c: Context) {
   }
 
   const handler = getAttachmentUploadDurableObjectStub(durableObjNs, durableObjNs.idFromName(normalizedRequestId))
-  cloudlog({ requestId: c.get('requestId'), message: 'upload handler - forwarding to DO', method: c.req.raw.method, url: c.req.url })
+  cloudlog({ requestId: c.get('requestId'), message: 'upload handler - forwarding to DO', method, url: c.req.url })
 
-  const method = c.req.raw.method
   // Pass requestId to DO via header so it can use it in logs. For create requests,
   // rewrite filename metadata to the normalized key that authorization checked.
   const headers = new Headers(c.req.raw.headers)
@@ -940,6 +985,7 @@ async function uploadHandler(c: Context) {
     requestInit.duplex = 'half'
   }
   const requestUrl = new URL(c.req.url)
+  stripStatelessTusTokenFromUrl(requestUrl)
   if (method === 'HEAD' || method === 'PATCH') {
     const uploadPrefix = `/upload/${ATTACHMENT_PREFIX}/`
     const prefixIndex = requestUrl.pathname.indexOf(uploadPrefix)
@@ -960,7 +1006,13 @@ async function uploadHandler(c: Context) {
   }
 
   const request = new Request(requestUrl, requestInit)
-  return await fetchUploadHandlerWithRetry(c, handler, request)
+  const response = await fetchUploadHandlerWithRetry(c, handler, request)
+  if (method === 'HEAD' && response.status === 404) {
+    const fallback = await tryStatelessTusHeadFallback(c, normalizedRequestId)
+    if (fallback)
+      return fallback
+  }
+  return response
 }
 
 async function setKeyFromMetadata(c: Context, next: Next) {

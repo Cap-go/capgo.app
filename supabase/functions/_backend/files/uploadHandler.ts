@@ -66,6 +66,10 @@ interface StoredUploadInfo {
   contentType?: string
   // Storage key bound at creation; later PATCH/HEAD requests must target the same key.
   r2Key?: string
+  // Stored alongside upload info so create/patch use one storage write unit instead of two.
+  uploadOffset?: number
+  // True only after a partial chunk is stashed in R2 under tempkey().
+  hasTempObject?: boolean
 }
 
 function isUploadKeyMismatch(uploadInfo: StoredUploadInfo | undefined, r2Key: string): boolean {
@@ -108,6 +112,9 @@ export class UploadHandler extends DurableObject {
   retryBucket: RetryBucket
   receiptSecret: string
   receiptBucket: string
+  private cachedAlarmMs: number | null | undefined = undefined
+  private hasTempObjectInMemory = false
+  private persistedToStorage = false
 
   // only allow a single request to operate at a time
   requestGate: AsyncLock
@@ -195,6 +202,30 @@ export class UploadHandler extends DurableObject {
     return await this.cleanup()
   }
 
+  private async getStoredUploadState(): Promise<{ offset: number | undefined, info: StoredUploadInfo | undefined }> {
+    const info: StoredUploadInfo | undefined = await this.ctx.storage.get(UPLOAD_INFO_KEY)
+    if (info?.uploadOffset != null) {
+      return { offset: info.uploadOffset, info }
+    }
+    const legacyOffset: number | undefined = await this.ctx.storage.get(UPLOAD_OFFSET_KEY)
+    return { offset: legacyOffset, info }
+  }
+
+  private async persistUploadState(uploadInfo: StoredUploadInfo, uploadOffset: number): Promise<void> {
+    uploadInfo.uploadOffset = uploadOffset
+    this.persistedToStorage = true
+    await this.ctx.storage.put(UPLOAD_INFO_KEY, uploadInfo)
+  }
+
+  private async ensureAlarm(expirationMs = Date.now() + UPLOAD_EXPIRATION_MS): Promise<Date> {
+    if (this.cachedAlarmMs != null)
+      return new Date(this.cachedAlarmMs)
+    const expiration = new Date(expirationMs)
+    await this.ctx.storage.setAlarm(expiration)
+    this.cachedAlarmMs = expirationMs
+    return expiration
+  }
+
   async initCreate(c: Context, uploadMetadata: UploadMetadata) {
     cloudlog({
       requestId: c.get('requestId'),
@@ -224,7 +255,7 @@ export class UploadHandler extends DurableObject {
       r2Key,
     })
 
-    const existingUploadOffset: number | undefined = await this.ctx.storage.get(UPLOAD_OFFSET_KEY)
+    const { offset: existingUploadOffset } = await this.getStoredUploadState()
     if (existingUploadOffset != null && existingUploadOffset > 0) {
       cloudlog({
         requestId: c.get('requestId'),
@@ -367,10 +398,9 @@ export class UploadHandler extends DurableObject {
       hasContent,
     })
 
-    const uploadInfo: StoredUploadInfo = { r2Key }
+    const uploadInfo: StoredUploadInfo = { r2Key, hasTempObject: false }
 
     const expiration = new Date(Date.now() + UPLOAD_EXPIRATION_MS)
-    await this.ctx.storage.setAlarm(expiration)
     if (!Number.isNaN(uploadLength)) {
       uploadInfo.uploadLength = uploadLength
     }
@@ -380,10 +410,20 @@ export class UploadHandler extends DurableObject {
     if (uploadMetadata.filetype) {
       uploadInfo.contentType = uploadMetadata.filetype
     }
-    await this.ctx.storage.put(UPLOAD_OFFSET_KEY, 0)
-    await this.ctx.storage.put(UPLOAD_INFO_KEY, uploadInfo)
 
     const uploadLocation = new URL(encodeR2KeyForUploadLocation(r2Key), c.req.url.endsWith('/') ? c.req.url : `${c.req.url}/`)
+
+    // Zero-byte creates and single-part creation-with-upload can complete in one shot
+    // without paying DO alarm + storage write units unless the stream stops early.
+    const canDeferPersistence = (!hasContent && uploadLength === 0)
+      || (hasContent && !Number.isNaN(uploadLength) && uploadLength <= BUFFER_SIZE)
+
+    this.persistedToStorage = false
+    this.hasTempObjectInMemory = false
+    if (!canDeferPersistence) {
+      await this.ensureAlarm(expiration.getTime())
+      await this.persistUploadState(uploadInfo, 0)
+    }
 
     const result = hasContent
       ? await this.appendBody(c, r2Key, c.req.raw.body as ReadableStream<Uint8Array>, 0, uploadInfo)
@@ -391,7 +431,8 @@ export class UploadHandler extends DurableObject {
     const uploadOffset = result.uploadOffset
     if (!hasContent && uploadLength === 0) {
       result.object = await this.r2Put(c, r2Key, new Uint8Array(), checksum, uploadInfo.contentType)
-      await this.cleanup()
+      if (this.persistedToStorage)
+        await this.cleanup()
     }
     const receipt = await this.completedUploadReceipt(c, r2Key, uploadOffset, uploadInfo, result.object)
     return new Response(null, {
@@ -417,7 +458,7 @@ export class UploadHandler extends DurableObject {
     if (!r2Key)
       return quickError(400, 'missing_upload_id', 'Missing upload id')
 
-    let offset: number | undefined = await this.ctx.storage.get(UPLOAD_OFFSET_KEY)
+    let { offset, info } = await this.getStoredUploadState()
     let uploadLength: number | undefined
     let object: R2Object | null = null
     let readStartedAt = Date.now()
@@ -432,7 +473,6 @@ export class UploadHandler extends DurableObject {
       uploadLength = headResponse.size
     }
     else {
-      const info: StoredUploadInfo | undefined = await this.ctx.storage.get(UPLOAD_INFO_KEY)
       if (isUploadKeyMismatch(info, r2Key)) {
         cloudlog({ requestId: c.get('requestId'), message: 'in DO files head upload key mismatch', r2Key })
         return quickError(400, 'upload_key_mismatch', 'Upload key does not match the created upload')
@@ -478,11 +518,12 @@ export class UploadHandler extends DurableObject {
       return quickError(400, 'missing_upload_id', 'Missing upload id')
     cloudlog({ requestId: c.get('requestId'), message: 'in DO patch', r2Key })
 
-    let uploadOffset: number | undefined = await this.ctx.storage.get(UPLOAD_OFFSET_KEY)
+    let { offset: uploadOffset, info: uploadInfo } = await this.getStoredUploadState()
     if (uploadOffset == null) {
       cloudlog({ requestId: c.get('requestId'), message: 'in DO files patch uploadOffset is null' })
       return c.text('Not Found', 404)
     }
+    this.persistedToStorage = true
     const currentUploadOffset = uploadOffset
 
     const headerOffset = readIntFromHeader(c.req.raw.headers, 'Upload-Offset')
@@ -491,7 +532,6 @@ export class UploadHandler extends DurableObject {
       return c.text('incorrect upload offset', 409)
     }
 
-    const uploadInfo: StoredUploadInfo | undefined = await this.ctx.storage.get(UPLOAD_INFO_KEY)
     if (uploadInfo == null) {
       throw new UnrecoverableError('existing upload should have had uploadInfo', r2Key)
     }
@@ -507,7 +547,7 @@ export class UploadHandler extends DurableObject {
 
     if (uploadInfo.uploadLength == null && !Number.isNaN(headerUploadLength)) {
       uploadInfo.uploadLength = headerUploadLength
-      await this.ctx.storage.put(UPLOAD_INFO_KEY, uploadInfo)
+      await this.persistUploadState(uploadInfo, currentUploadOffset)
     }
 
     if (c.req.raw.body == null) {
@@ -536,7 +576,7 @@ export class UploadHandler extends DurableObject {
     }
     catch (error) {
       if (error instanceof TusClientDisconnectedError) {
-        const storedOffset = await this.ctx.storage.get(UPLOAD_OFFSET_KEY)
+        const { offset: storedOffset } = await this.getStoredUploadState()
         const offsetAfterAbort = typeof storedOffset === 'number' ? storedOffset : currentUploadOffset
         const declaredLength = uploadInfo.uploadLength
         const uploadComplete = declaredLength != null && offsetAfterAbort >= declaredLength
@@ -607,8 +647,8 @@ export class UploadHandler extends DurableObject {
         })
         uploadOffset += part.bytes.byteLength
         const writePart = this.ctx.storage.put(this.parts.length.toString(), this.parts.at(-1))
-        const writeOffset = this.ctx.storage.put(UPLOAD_OFFSET_KEY, uploadOffset)
-        await Promise.all([writePart, writeOffset])
+        const writeState = this.persistUploadState(uploadInfo, uploadOffset)
+        await Promise.all([writePart, writeState])
         break
       }
       case 'final':
@@ -617,16 +657,19 @@ export class UploadHandler extends DurableObject {
         if (!finished) {
           // write the partial part to a temporary object so we can rehydrate it
           // later, and then we're done
+          await this.ensureAlarm()
           await this.r2Put(c, this.tempkey(), part.bytes)
+          this.hasTempObjectInMemory = true
+          uploadInfo.hasTempObject = true
           uploadOffset += part.bytes.byteLength
-          await this.ctx.storage.put(UPLOAD_OFFSET_KEY, uploadOffset)
+          await this.persistUploadState(uploadInfo, uploadOffset)
         }
         else if (!this.multipart) {
           // all the bytes fit into a single in memory buffer, so we can just upload
           // it directly without using multipart
           object = await this.r2Put(c, r2Key, part.bytes, checksum, uploadInfo.contentType)
           uploadOffset += part.bytes.byteLength
-          await this.cleanup()
+          await this.cleanup(undefined, uploadInfo)
         }
         else {
           // upload the last part (can be less than the 5mb min part size), then complete the upload
@@ -634,7 +677,7 @@ export class UploadHandler extends DurableObject {
           this.parts.push({ part: uploadedPart, length: part.bytes.byteLength })
           object = await this.r2CompleteMultipartUpload(c, r2Key, await digester.digest(), checksum)
           uploadOffset += part.bytes.byteLength
-          await this.cleanup()
+          await this.cleanup(undefined, uploadInfo)
         }
         break
       }
@@ -669,8 +712,11 @@ export class UploadHandler extends DurableObject {
       throw new HTTPException(413, { message: 'Upload-Length exceeds maximum upload size' })
     }
 
-    // We'll repeatedly use this to buffer data we'll send to R2
-    const mem = new WritableStreamBuffer(new ArrayBuffer(BUFFER_SIZE))
+    // Size the buffer to the upload when it fits under BUFFER_SIZE to avoid allocating 5 MB per small delta file.
+    const bufferSize = uploadInfo.uploadLength != null && uploadInfo.uploadLength < BUFFER_SIZE
+      ? Math.max(1024, uploadInfo.uploadLength)
+      : BUFFER_SIZE
+    const mem = new WritableStreamBuffer(new ArrayBuffer(bufferSize))
 
     uploadOffset = await this.resumeUpload(r2Key, uploadOffset, uploadInfo, mem)
 
@@ -744,6 +790,7 @@ export class UploadHandler extends DurableObject {
     if (tempobj == null) {
       throw new UnrecoverableError(`we claimed to have ${uploadOffset} bytes, only had ${partOffset}`, r2Key)
     }
+    this.hasTempObjectInMemory = true
     if (partOffset + tempobj.size !== uploadOffset) {
       throw new UnrecoverableError(`we claimed to have ${uploadOffset} bytes,  had ${partOffset + tempobj.size}`, r2Key)
     }
@@ -802,6 +849,7 @@ export class UploadHandler extends DurableObject {
     const httpMetadata = buildFileHttpMetadata(uploadInfo.contentType)
     const upload = await this.retryBucket.createMultipartUpload(r2Key, { customMetadata, httpMetadata })
     uploadInfo.multipartUploadId = upload.r2MultipartUpload.uploadId
+    this.persistedToStorage = true
     await this.ctx.storage.put(UPLOAD_INFO_KEY, uploadInfo)
     return upload
   }
@@ -890,16 +938,29 @@ export class UploadHandler extends DurableObject {
   //    will hit a 404.
   // 3. The client has made a mistake uploading that cannot be fixed by retrying with different arguments. e.g.,
   //    an upload with an incorrect checksum.
-  async cleanup(r2Key?: string): Promise<void> {
+  async cleanup(r2Key?: string, knownUploadInfo?: StoredUploadInfo): Promise<void> {
     // try our best to clean up R2 state we may have left around, but
     // if we fail these objects/transactions will eventually expire
     try {
-      await this.retryBucket.delete(this.tempkey())
+      let info = knownUploadInfo
+      let storedOffset: number | undefined
+      if (info == null && (r2Key != null || !this.hasTempObjectInMemory)) {
+        const stored = await this.getStoredUploadState()
+        info = stored.info
+        storedOffset = stored.offset
+      }
+      // Only delete tempkey() when a partial chunk was actually stashed (or legacy state with non-zero offset).
+      const shouldDeleteTemp = this.hasTempObjectInMemory
+        || info?.hasTempObject === true
+        || (info?.hasTempObject === undefined && ((info?.uploadOffset ?? storedOffset ?? 0) > 0 || (info == null && r2Key == null)))
+      if (shouldDeleteTemp) {
+        await this.retryBucket.delete(this.tempkey())
+      }
       if (r2Key != null) {
         await this.hydrateParts(
           r2Key,
-          await this.ctx.storage.get(UPLOAD_OFFSET_KEY) ?? 0,
-          await this.ctx.storage.get(UPLOAD_INFO_KEY) ?? {},
+          info?.uploadOffset ?? storedOffset ?? 0,
+          info ?? {},
         )
         if (this.multipart != null) {
           await this.multipart.abort()
@@ -912,13 +973,22 @@ export class UploadHandler extends DurableObject {
 
     this.multipart = undefined
     this.parts = []
-    await this.ctx.storage.deleteAll()
-    await this.ctx.storage.deleteAlarm()
+    this.hasTempObjectInMemory = false
+    if (this.persistedToStorage || knownUploadInfo == null) {
+      await this.ctx.storage.deleteAll()
+      await this.ctx.storage.deleteAlarm()
+    }
+    this.persistedToStorage = false
+    this.cachedAlarmMs = null
   }
 
   // After this time, the upload can no longer be used
   async expirationTime(): Promise<Date> {
+    if (this.cachedAlarmMs !== undefined) {
+      return this.cachedAlarmMs == null ? new Date() : new Date(this.cachedAlarmMs)
+    }
     const expiration = await this.ctx.storage.getAlarm()
+    this.cachedAlarmMs = expiration
     if (expiration == null) {
       return new Date()
     }
