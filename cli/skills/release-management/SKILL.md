@@ -150,7 +150,7 @@ Use this skill for OTA update workflows in Capgo Cloud.
   - Use `--json` for machine-readable output (JSON on stdout, logs on stderr).
   - Works offline: no API key, no calls to Capgo (no analytics either).
   - `--for-upload` produces exactly what `bundle upload` would send: same zip, checksum algorithm, v2 encryption (`.capgo_key_v2` by default, `--key-v2`, `--key-data-v2`, `--no-key`), and adds `session_key`, `key_id`, `native_packages` to the JSON. Without it, the zip is never encrypted (keeps the `bundle zip` then `bundle encrypt` flow).
-  - Encrypted checksum format follows the installed updater: `@capgo/capacitor-updater` 9+ gets V4 (signs the SHA-256 of the zip and the SHA-256 of the encrypted bytes, so the device checks the download before decrypting it), 5.30.0+/6.30.0+/7.30.0+ and 8 get V3, older updaters V2. Cordova updater packages never get V4. Delta `file_hash` values follow the same rule, with the V4 ciphertext digest equal to `uploaded_bytes_sha256`; `delta_file_hash_format` stays `rsa_v3_hex` for V3 and V4.
+  - Encrypted checksum format follows the installed updater: `@capgo/capacitor-updater` 9+ and 5.55.0+, 6.55.0+, 7.55.0+, 8.55.0+ get V4 (signs the SHA-256 of the zip and the SHA-256 of the encrypted bytes, so the device checks the download before decrypting it), older 5.30.0+/6.30.0+/7.30.0+ and 8 get V3, older updaters V2. Cordova updater packages never get V4. Delta `file_hash` values follow the same rule, with the V4 ciphertext digest equal to `uploaded_bytes_sha256`; `delta_file_hash_format` stays `rsa_v3_hex` for V3 and V4.
   - `--delta-pack <file>` (implies `--for-upload`) also writes a STORE zip with `capgo-delta-manifest.json` (`protocol_version`, `file_hash_format`, `delta_encryption`, `entries[]` with `file_name`, `file_hash`, `compression` = `none` or `brotli`, `uploaded_bytes_sha256`, `uploaded_bytes_size`, `pack_path`) and the uploaded bytes under `files/<id>`.
   - JSON keys: `bundle`, `filename`, `checksum`, `app_id`, `updater_version`, `checksum_algorithm`, `size_bytes`, `cli_version`; with `--for-upload`: `encryption_method`, `session_key`, `key_id`, `native_packages`; with `--delta-pack`: `delta_pack`, `delta_pack_entries`, `delta_file_hash_format`, `delta_encryption`.
 - Key options:
@@ -175,7 +175,7 @@ Use this skill for OTA update workflows in Capgo Cloud.
 - Example: `npx @capgo/cli@latest bundle encrypt ./myapp.zip CHECKSUM`
 - Notes:
   - Returns the `ivSessionKey` needed for upload and later decryption.
-  - For `@capgo/capacitor-updater` 9+, the returned checksum is V4: it signs the zip SHA-256 and the SHA-256 of the encrypted zip. The input checksum must be SHA-256 (not CRC32); older updaters get V3 or V2.
+  - For `@capgo/capacitor-updater` 9+ (and 5.55.0+, 6.55.0+, 7.55.0+, 8.55.0+), the returned checksum is V4: it signs the zip SHA-256 and the SHA-256 of the encrypted zip. The input checksum must be SHA-256 (not CRC32); older updaters get V3 or V2.
 - Key options:
   - `--key <key>`
   - `--key-data <keyData>`
