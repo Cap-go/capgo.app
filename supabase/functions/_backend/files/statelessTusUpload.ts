@@ -700,7 +700,6 @@ export async function tryStatelessTusPatch(
   })
 }
 
-const STATELESS_TUS_COMPLETED_CACHE_PREFIX = 'https://stateless-tus-completed.internal/v1/'
 const STATELESS_TUS_COMPLETED_MEMORY_MAX = 2048
 const completedStatelessSessions = new Map<string, number>()
 

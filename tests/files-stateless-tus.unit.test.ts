@@ -478,6 +478,22 @@ describe('stateless single-part TUS uploads and delta dedup', () => {
 })
 
 describe('UploadHandler DO storage and R2 cleanup optimizations', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.stubEnv('MANIFEST_UPLOAD_CAPABILITY_KEY_ID', KEY_ID)
+    vi.stubEnv('MANIFEST_UPLOAD_CAPABILITY_SECRET', CAPABILITY_SECRET)
+    vi.stubEnv('MANIFEST_SIZE_RECEIPT_SECRET', RECEIPT_SECRET)
+    vi.stubEnv('ENV_NAME', 'capgo_files-prod')
+    isIPRateLimitedMock.mockResolvedValue({ limited: false })
+    recordFailedAuthMock.mockResolvedValue(undefined)
+    doFetchMock.mockResolvedValue(new Response(null, { status: 201 }))
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+  })
+
   it('writes only one KV key on create and skips R2.delete(tempkey) on clean completion', async () => {
     const { UploadHandler } = await import('../supabase/functions/_backend/files/uploadHandler.ts')
     const { TUS_VERSION } = await import('../supabase/functions/_backend/files/util.ts')
