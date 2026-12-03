@@ -194,7 +194,7 @@ BEGIN
   -- Trial running by calendar date, the same cutoff as every other plan gate.
   SELECT
     COALESCE((si.trial_at AT TIME ZONE 'UTC')::date - (v_now AT TIME ZONE 'UTC')::date > 0, false),
-    COALESCE(si.status = 'succeeded', false)
+    COALESCE(si.status = 'succeeded' AND (si.subscription_anchor_end IS NULL OR si.subscription_anchor_end > v_now), false)
   INTO v_trial_running, v_paying
   FROM public.orgs o
   JOIN public.stripe_info si ON si.customer_id = o.customer_id

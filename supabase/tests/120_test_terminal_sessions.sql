@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(54);
+SELECT plan(56);
 
 INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
 VALUES (
@@ -18,6 +18,7 @@ DELETE FROM public.usage_credit_grants WHERE org_id = '046a36ac-e03c-4590-9257-b
 UPDATE public.stripe_info
 SET status = 'succeeded',
     is_good_plan = true,
+    subscription_anchor_end = now() + interval '30 days',
     trial_at = now() - interval '30 days',
     product_id = (SELECT stripe_id FROM public.plans WHERE name = 'Maker')
 WHERE customer_id = (SELECT customer_id FROM public.orgs WHERE id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8');
@@ -36,6 +37,11 @@ SELECT is(
   jsonb_build_object('ok', true, 'concurrency', 2, 'max_session_minutes', 60, 'included_seconds', 60000, 'has_credits', false),
   'paying Maker org gets the Maker terminal limits'
 );
+
+UPDATE public.stripe_info SET subscription_anchor_end = now()
+WHERE customer_id = (SELECT customer_id FROM public.orgs WHERE id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8');
+SELECT is(public.terminal_org_limits('046a36ac-e03c-4590-9257-bd6c9dba9ee8', now())->>'error',
+  'terminal_not_entitled', 'paid access ends exactly at the paid-through deadline even with succeeded status');
 
 -- A running trial is capped at 1 session, 30 minute sessions and 60 minutes.
 UPDATE public.stripe_info
@@ -82,10 +88,16 @@ SELECT is(
   'credit-only org gets 1 session of 30 minutes and no included minutes'
 );
 
+UPDATE public.stripe_info SET status = 'succeeded'
+WHERE customer_id = (SELECT customer_id FROM public.orgs WHERE id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8');
+SELECT is(public.terminal_org_limits('046a36ac-e03c-4590-9257-bd6c9dba9ee8') - 'used_seconds',
+  jsonb_build_object('ok', true, 'concurrency', 1, 'max_session_minutes', 30, 'included_seconds', 0, 'has_credits', true),
+  'expired paid subscription with credits uses only credit-based limits');
+
 DELETE FROM public.usage_credit_grants WHERE org_id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8';
 
 UPDATE public.stripe_info
-SET status = 'succeeded'
+SET status = 'succeeded', subscription_anchor_end = now() + interval '30 days'
 WHERE customer_id = (SELECT customer_id FROM public.orgs WHERE id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8');
 
 SELECT is(
