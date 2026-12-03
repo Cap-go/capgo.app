@@ -1,6 +1,5 @@
 import type { Context } from 'hono'
 import { Buffer } from 'node:buffer'
-import { createHash } from 'node:crypto'
 import { HTTPException } from 'hono/http-exception'
 import { quickError } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
@@ -29,7 +28,6 @@ const TUS_UPLOAD_CONTENT_TYPE = 'application/offset+octet-stream'
 const STATELESS_TUS_TOKEN_PARAM = 't'
 const STATELESS_TUS_HMAC_DOMAIN = 'capgo-tus-stateless-v1:'
 const UNENCRYPTED_DELTA_SUFFIX_RE = /^[0-9a-f]{64}_.+$/
-const MD5_HEX_RE = /^[0-9a-f]{32}$/i
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -121,30 +119,24 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
 }
 
 /**
- * Cryptographically verifies that an existing R2 object has identical length and digest to `bytes`
- * so skipping `R2.put()` can never preserve stale or mismatched data.
+ * Cryptographically verifies that an existing R2 object has identical length and SHA-256 digest
+ * to `bytes` so skipping `R2.put()` can never preserve stale or mismatched data.
  */
-export async function bytesMatchExistingR2Object(bytes: Uint8Array, existing: R2Object): Promise<boolean> {
+export async function bytesMatchExistingR2Object(
+  bytes: Uint8Array,
+  existing: R2Object,
+  precomputedSha256?: ArrayBuffer,
+): Promise<boolean> {
   if (existing.size !== bytes.byteLength)
     return false
 
-  if (existing.checksums?.sha256 != null) {
-    const actualSha256 = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>))
-    return bytesEqual(actualSha256, toUint8Array(existing.checksums.sha256))
-  }
+  if (existing.checksums?.sha256 == null)
+    return false
 
-  if (existing.checksums?.md5 != null) {
-    const actualMd5 = createHash('md5').update(bytes).digest()
-    return bytesEqual(actualMd5, toUint8Array(existing.checksums.md5))
-  }
-
-  const cleanEtag = existing.etag?.replaceAll('"', '').trim()
-  if (cleanEtag && MD5_HEX_RE.test(cleanEtag)) {
-    const actualMd5Hex = createHash('md5').update(bytes).digest('hex')
-    return actualMd5Hex === cleanEtag.toLowerCase()
-  }
-
-  return false
+  const actualSha256 = new Uint8Array(
+    precomputedSha256 ?? await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>),
+  )
+  return bytesEqual(actualSha256, toUint8Array(existing.checksums.sha256))
 }
 
 export async function signStatelessTusToken(secret: string, payload: StatelessTusTokenPayload): Promise<string> {
@@ -241,16 +233,21 @@ export async function putOrReuseSinglePart(
     checkExistingDelta?: boolean
   },
 ): Promise<SinglePartPutResult> {
-  if (options.checkExistingDelta && isUnencryptedContentAddressedDeltaKey(r2Key)) {
+  const isUnencryptedDelta = isUnencryptedContentAddressedDeltaKey(r2Key)
+  let computedSha256: ArrayBuffer | undefined
+  if (options.checkExistingDelta && isUnencryptedDelta) {
     if (options.checksum != null)
       await verifyDeclaredChecksum(c, bytes, options.checksum)
 
     try {
       const readStartedAt = Date.now()
       const existing = await retryBucket.head(r2Key)
-      if (existing && existing.key === r2Key && await bytesMatchExistingR2Object(bytes, existing)) {
-        cloudlog({ requestId: c.get('requestId'), message: 'stateless TUS skipped redundant R2 put for identical delta object', r2Key, size: existing.size })
-        return { object: existing, evidenceSource: 'r2_read', readStartedAt, deduplicated: true }
+      if (existing && existing.key === r2Key && existing.size === bytes.byteLength && existing.checksums?.sha256 != null) {
+        computedSha256 = await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>)
+        if (await bytesMatchExistingR2Object(bytes, existing, computedSha256)) {
+          cloudlog({ requestId: c.get('requestId'), message: 'stateless TUS skipped redundant R2 put for identical delta object', r2Key, size: existing.size })
+          return { object: existing, evidenceSource: 'r2_read', readStartedAt, deduplicated: true }
+        }
       }
     }
     catch (error) {
@@ -260,7 +257,14 @@ export async function putOrReuseSinglePart(
 
   try {
     const httpMetadata = buildFileHttpMetadata(options.contentType)
-    const object = await retryBucket.put(r2Key, bytes, options.checksum as any, httpMetadata)
+    // Persist R2 SHA-256 checksum metadata on unencrypted content-addressed delta puts so future
+    // dedup HEAD checks can verify identity strictly with SHA-256.
+    const putChecksum = options.checksum ?? (
+      isUnencryptedDelta
+        ? (computedSha256 ?? await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>))
+        : undefined
+    )
+    const object = await retryBucket.put(r2Key, bytes, putChecksum as any, httpMetadata)
     return { object, evidenceSource: 'r2_upload', deduplicated: false }
   }
   catch (error) {

@@ -79,9 +79,14 @@ function encodeUploadMetadata(filename: string, filetype?: string): string {
   return filetype ? `filename ${encode(filename)},filetype ${encode(filetype)}` : `filename ${encode(filename)}`
 }
 
-function makeR2Object(key: string, bytes: Uint8Array, options: { uploadedAt?: number, etag?: string, sha256?: ArrayBuffer } = {}): R2Object {
-  const md5Hex = createHash('md5').update(bytes).digest('hex')
-  const etag = options.etag ?? md5Hex
+function makeR2Object(key: string, bytes: Uint8Array, options: { uploadedAt?: number, etag?: string, sha256?: ArrayBuffer | null } = {}): R2Object {
+  const sha256Buf = options.sha256 === undefined
+    ? createHash('sha256').update(bytes).digest()
+    : options.sha256
+  const sha256ArrayBuffer = sha256Buf
+    ? (sha256Buf instanceof ArrayBuffer ? sha256Buf : sha256Buf.buffer.slice(sha256Buf.byteOffset, sha256Buf.byteOffset + sha256Buf.byteLength))
+    : undefined
+  const etag = options.etag ?? createHash('sha256').update(bytes).digest('hex').slice(0, 32)
   return {
     key,
     size: bytes.byteLength,
@@ -91,7 +96,7 @@ function makeR2Object(key: string, bytes: Uint8Array, options: { uploadedAt?: nu
     version: 'v1',
     storageClass: 'Standard',
     checksums: {
-      ...(options.sha256 ? { sha256: options.sha256 } : {}),
+      ...(sha256ArrayBuffer ? { sha256: sha256ArrayBuffer } : {}),
       toJSON: () => ({}),
     },
     customMetadata: {},
@@ -113,7 +118,7 @@ function createFakeBucket() {
           throw new Error('The SHA-256 checksum you specified did not match what we received (10037)')
         }
       }
-      const obj = makeR2Object(key, bytes)
+      const obj = makeR2Object(key, bytes, { sha256: opts?.sha256 instanceof ArrayBuffer ? opts.sha256 : null })
       stored.set(key, { bytes, obj })
       return obj
     }),
