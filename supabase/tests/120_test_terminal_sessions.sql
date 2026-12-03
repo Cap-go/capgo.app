@@ -373,7 +373,8 @@ SELECT
   '046a36ac-e03c-4590-9257-bd6c9dba9ee8',
   'com.test.terminal.session',
   'active',
-  now() - interval '2 days' - make_interval(secs => g),
+  -- Fixed cutoff (the EXPLAIN below uses the same instant), so the rows never drift into its window.
+  '2026-12-03 00:00:00+00'::timestamptz - interval '2 days' - make_interval(secs => g),
   60
 FROM generate_series(1, 5000) AS g;
 ANALYZE public.terminal_sessions;

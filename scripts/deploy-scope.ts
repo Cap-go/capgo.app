@@ -93,9 +93,10 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
   gotrue: [
     /^cloudflare_workers\/gotrue\//,
   ],
-  // Every rollout restarts running sandboxes. The Dockerfile pins the sandbox image to the
-  // @cloudflare/sandbox version, so an SDK bump always comes with a change in this folder.
+  // Every rollout restarts running sandboxes, but the worker bundles root dependencies
+  // (agents, @cloudflare/sandbox, pg), so root manifest changes deploy it like the other workers.
   terminal: [
+    ...workerDependencyMatchers,
     /^cloudflare_workers\/terminal\//,
   ],
 }

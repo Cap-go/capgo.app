@@ -391,6 +391,27 @@ describe('TerminalSession durable object', () => {
     expect(alarms).toEqual([])
   })
 
+  it('an alarm that fires while a client end awaits the finish bills at the client end time', async () => {
+    const teardownAt = Date.UTC(2026, 10, 27, 12, 0, 0)
+    vi.setSystemTime(teardownAt)
+    const { session, data } = await newSession()
+    session.props = SESSION
+    let release!: (value: { billedMinutes: number, finalized: boolean }) => void
+    finalizeMock
+      .mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
+      .mockResolvedValueOnce({ billedMinutes: 1, finalized: true })
+
+    const clientEnd = session.teardown('client_end')
+    await vi.waitFor(() => expect(finalizeMock).toHaveBeenCalledTimes(1))
+    vi.setSystemTime(teardownAt + 5 * 60_000)
+    await session.alarm()
+    release({ billedMinutes: 1, finalized: true })
+    await clientEnd
+
+    expect(finalizeMock.mock.calls[1].slice(1)).toEqual([SESSION.sessionKey, 'client_end', teardownAt])
+    expect([...data.keys()]).toEqual(['terminal_session_ended'])
+  })
+
   it('an end call with a pending finish retries it with the original reason and time', async () => {
     const teardownAt = Date.UTC(2026, 10, 27, 12, 0, 0)
     vi.setSystemTime(teardownAt)

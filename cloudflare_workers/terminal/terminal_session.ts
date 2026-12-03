@@ -49,6 +49,10 @@ const SDK_DESTROY_PENDING_STORAGE = 'cf_agents_destroy_pending'
  * outside concurrency accounting and billing.
  */
 const ENDED_TOMBSTONE_STORAGE = 'terminal_session_ended'
+// The first teardown's reason and time, written before the finish call. A teardown that
+// starts while another is still awaiting the DB (for example the alarm during a client end)
+// reuses it, so the billed end never moves later.
+const TEARDOWN_STARTED_STORAGE = 'terminal_teardown_started'
 /** Node does not read the system trust store; point it at the egress interception CA. */
 const TERMINAL_COMMAND_ENV = { NODE_EXTRA_CA_CERTS: TERMINAL_EGRESS_CA_PATH }
 
@@ -467,6 +471,14 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
    * billing stops at the teardown, not at the retry.
    */
   async teardown(reason: string, endedAtMs: number = Date.now()) {
+    const started = await this.ctx.storage.get<{ reason: string, endedAtMs: number }>(TEARDOWN_STARTED_STORAGE)
+    if (started && typeof started.reason === 'string' && Number.isFinite(started.endedAtMs)) {
+      reason = started.reason
+      endedAtMs = started.endedAtMs
+    }
+    else {
+      await this.ctx.storage.put(TEARDOWN_STARTED_STORAGE, { reason, endedAtMs })
+    }
     this.setState({ ...this.state, ended: true })
     await this.restoreSessionIdentityFromStorage()
     const key = await this.sessionKeyForTeardown()
