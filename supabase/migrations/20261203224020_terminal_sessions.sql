@@ -58,6 +58,7 @@ CREATE TABLE public.terminal_sessions (
   -- a finish retried after a cycle rollover bills to the teardown time (ended_at) but its
   -- minutes count in the open cycle, whose overage is still applied.
   billed_at timestamptz,
+  reserved_included_seconds bigint CHECK (reserved_included_seconds >= 0),
   billed_minutes integer NOT NULL DEFAULT 0 CHECK (billed_minutes >= 0),
   max_duration_minutes integer NOT NULL DEFAULT 60 CHECK (max_duration_minutes BETWEEN 1 AND 120),
   teardown_reason text,
@@ -402,10 +403,10 @@ BEGIN
   END IF;
 
   INSERT INTO public.terminal_sessions (
-    session_key, owner_org, app_id, apikey_id, status, max_duration_minutes, started_at
+    session_key, owner_org, app_id, apikey_id, status, max_duration_minutes, started_at, reserved_included_seconds
   )
   VALUES (
-    p_session_key, p_org_id, p_app_id, p_apikey_id, 'active', v_max_minutes, v_now
+    p_session_key, p_org_id, p_app_id, p_apikey_id, 'active', v_max_minutes, v_now, (v_limits->>'included_seconds')::bigint
   )
   RETURNING started_at INTO v_started_at;
 
@@ -513,7 +514,7 @@ BEGIN
         WHEN p.id IS NOT NULL AND (si.trial_at AT TIME ZONE 'UTC')::date > (v_now AT TIME ZONE 'UTC')::date
           THEN LEAST(p.terminal_time_unit, 3600)
         WHEN EXISTS (SELECT 1 FROM public.usage_credit_balances b WHERE b.org_id = o.id AND b.available_credits > 0) THEN 0
-        ELSE p.terminal_time_unit
+        ELSE COALESCE(v_row.reserved_included_seconds, p.terminal_time_unit)
       END
     INTO v_cycle_start, v_cycle_end, v_included
     FROM public.orgs o

@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(58);
+SELECT plan(61);
 
 INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
 VALUES (
@@ -671,6 +671,28 @@ UPDATE public.terminal_sessions SET started_at = now() - interval '20 minutes' W
 SELECT public.terminal_session_finish('trial-credits-only', 'test');
 SELECT ok(EXISTS (SELECT 1 FROM public.usage_credit_grants WHERE org_id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8'
   AND credits_consumed > 0), 'finish debits credits for a trial without a matching plan');
+
+SELECT is((public.terminal_session_reserve('trial-credits-spent', '046a36ac-e03c-4590-9257-bd6c9dba9ee8',
+  'com.test.terminal.session', NULL::bigint, 120, 10)->>'ok')::boolean, true, 'second session reserves before credits run out');
+UPDATE public.usage_credit_grants SET credits_consumed = credits_total WHERE org_id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8';
+UPDATE public.terminal_sessions SET started_at = now() - interval '20 minutes' WHERE session_key = 'trial-credits-spent';
+SELECT public.terminal_session_finish('trial-credits-spent', 'test');
+CREATE TEMP TABLE terminal_unpaid_events AS
+SELECT id, overage_amount, credits_debited FROM public.usage_overage_events
+WHERE org_id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8' AND metric = 'terminal_time';
+SELECT ok(EXISTS (SELECT 1 FROM public.usage_overage_events e JOIN public.terminal_sessions t ON t.owner_org = e.org_id
+  WHERE t.session_key = 'trial-credits-spent' AND e.metric = 'terminal_time'
+    AND e.credits_estimated > e.credits_debited AND t.billed_at::date >= e.billing_cycle_start
+    AND t.billed_at::date < e.billing_cycle_end AND e.overage_amount = (
+      SELECT SUM(s.billed_minutes) * 60 FROM public.terminal_sessions s WHERE s.owner_org = e.org_id
+        AND s.billed_at >= (SELECT cycle_start FROM public.get_org_billing_cycle(e.org_id))
+        AND s.billed_at < (SELECT cycle_end FROM public.get_org_billing_cycle(e.org_id))
+    )), 'finish records cumulative unpaid usage against the billed cycle after credits run out');
+SELECT public.terminal_session_finish('trial-credits-spent', 'test');
+SELECT set_eq('SELECT id, overage_amount, credits_debited FROM terminal_unpaid_events',
+  $$SELECT id, overage_amount, credits_debited FROM public.usage_overage_events
+    WHERE org_id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8' AND metric = 'terminal_time'$$,
+  'replaying the finish preserves the same ledger records');
 
 SELECT * FROM finish();
 ROLLBACK;
