@@ -142,10 +142,8 @@ describe('plugin Supabase write policy', () => {
     expect(pluginWrangler.triggers).toBeUndefined()
     expect(Object.values(pluginWrangler.env).every(env => env.triggers === undefined)).toBe(true)
 
-    for (const envName of ['preprod', 'alpha', 'local'])
+    for (const envName of ['prod', 'preprod', 'alpha', 'local'])
       expect(apiWrangler.env[envName]?.triggers).toEqual({ crons: ['* * * * *'] })
-    // Prod alone refreshes the Apple test networks in the shared PLUGIN_STATE.
-    expect(apiWrangler.env.prod?.triggers).toEqual({ crons: ['* * * * *', '17 4 * * *'] })
 
     for (const envName of ['prod', 'alpha'])
       expect(getHyperdriveId(apiWrangler, envName, 'HYPERDRIVE_CAPGO_DIRECT_EU')).toBe('ae1fe6178b564adc9fc9a71ccc769a35')

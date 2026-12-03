@@ -82,7 +82,7 @@ describe('daily Apple test networks refresh', () => {
     const fetchMock = graphql([...review, ...office])
     const store = kvStore(null)
 
-    await expect(refreshAppleTestNetworks({ CF_ANALYTICS_TOKEN: 'token', PLUGIN_STATE: store as any }, now, fetchMock as typeof fetch))
+    await expect(refreshAppleTestNetworks('token', store as any, now, fetchMock as typeof fetch))
       .resolves.toEqual({ generatedAt: '2026-12-03', networks: ['139.178.130'] })
 
     expect(fetchMock).toHaveBeenCalledTimes(APPLE_TEST_NETWORK_DAYS * 4)
@@ -95,7 +95,7 @@ describe('daily Apple test networks refresh', () => {
 
   it('keeps the stored list when no network qualifies', async () => {
     const store = kvStore(null)
-    await expect(refreshAppleTestNetworks({ CF_ANALYTICS_TOKEN: 'token', PLUGIN_STATE: store as any }, now, graphql([row('17.11.151.1', 'com.office.app')]) as typeof fetch))
+    await expect(refreshAppleTestNetworks('token', store as any, now, graphql([row('17.11.151.1', 'com.office.app')]) as typeof fetch))
       .rejects.toThrow(/No Apple network/)
     expect(store.put).not.toHaveBeenCalled()
   })
@@ -103,11 +103,7 @@ describe('daily Apple test networks refresh', () => {
   it('keeps the stored list when Cloudflare GraphQL fails', async () => {
     const store = kvStore(null)
     const failing = vi.fn(async () => new Response(JSON.stringify({ errors: [{ message: 'budget' }] }), { status: 200 }))
-    await expect(refreshAppleTestNetworks({ CF_ANALYTICS_TOKEN: 'token', PLUGIN_STATE: store as any }, now, failing as typeof fetch)).rejects.toThrow(/GraphQL failed/)
+    await expect(refreshAppleTestNetworks('token', store as any, now, failing as typeof fetch)).rejects.toThrow(/GraphQL failed/)
     expect(store.put).not.toHaveBeenCalled()
-  })
-
-  it('needs the analytics token', async () => {
-    await expect(refreshAppleTestNetworks({ PLUGIN_STATE: kvStore(null) as any }, now)).rejects.toThrow(/CF_ANALYTICS_TOKEN/)
   })
 })

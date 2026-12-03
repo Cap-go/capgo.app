@@ -1,7 +1,6 @@
 import type { ExecutionContext, ScheduledController } from '@cloudflare/workers-types'
 import type { Context } from 'hono'
 import type { Bindings } from '../../supabase/functions/_backend/utils/cloudflare.ts'
-import { refreshAppleTestNetworks } from '../../supabase/functions/_backend/utils/appleTestNetworksRefresh.ts'
 import { app as register } from '../../supabase/functions/_backend/auth/register.ts'
 import { createMcpApp } from '../../supabase/functions/_backend/mcp/index.ts'
 import { app as accept_invitation } from '../../supabase/functions/_backend/private/accept_invitation.ts'
@@ -91,6 +90,7 @@ import { app as credit_usage_alerts } from '../../supabase/functions/_backend/tr
 import { app as credit_usage_posthog } from '../../supabase/functions/_backend/triggers/credit_usage_posthog.ts'
 import { app as cron_clean_orphan_images } from '../../supabase/functions/_backend/triggers/cron_clean_orphan_images.ts'
 import { app as cron_bandwidth_zone } from '../../supabase/functions/_backend/triggers/cron_bandwidth_zone.ts'
+import { app as cron_apple_test_networks } from '../../supabase/functions/_backend/triggers/cron_apple_test_networks.ts'
 import { app as cron_delta_storage_gc } from '../../supabase/functions/_backend/triggers/cron_delta_storage_gc.ts'
 import { app as cron_clear_versions } from '../../supabase/functions/_backend/triggers/cron_clear_versions.ts'
 import { app as cron_email } from '../../supabase/functions/_backend/triggers/cron_email.ts'
@@ -248,6 +248,7 @@ appTriggers.route('/ok', ok)
 appTriggers.route('/cron_email', cron_email)
 appTriggers.route('/cron_clear_versions', cron_clear_versions)
 appTriggers.route('/cron_clean_orphan_images', cron_clean_orphan_images)
+appTriggers.route('/cron_apple_test_networks', cron_apple_test_networks)
 appTriggers.route('/cron_delta_storage_gc', cron_delta_storage_gc)
 appTriggers.route('/cron_bandwidth_zone', cron_bandwidth_zone)
 appTriggers.route('/cron_reconcile_build_status', cron_reconcile_build_status)
@@ -321,21 +322,6 @@ async function ensureQueueDispatcher(env: Bindings) {
     throw new Error(`queue dispatcher ensure HTTP ${response.status}`)
 }
 
-// Daily cron of the prod worker only (wrangler.jsonc): the plugin workers read
-// the result from PLUGIN_STATE, which every environment shares.
-const APPLE_TEST_NETWORKS_CRON = '17 4 * * *'
-
-async function runAppleTestNetworksRefresh(env: Bindings) {
-  try {
-    const { generatedAt, networks } = await refreshAppleTestNetworks(env as Bindings & { CF_ANALYTICS_TOKEN?: string })
-    console.log(JSON.stringify({ event: 'apple_test_networks_refreshed', generatedAt, networks: networks.length }))
-  }
-  catch (error) {
-    // The plugin workers keep the stored list (or the bundled one once it expires).
-    console.error(JSON.stringify({ event: 'apple_test_networks_refresh_failed', error: error instanceof Error ? error.message : 'Unknown error' }))
-  }
-}
-
 createAllCatch(app, functionName)
 createAllCatch(appPrivate, functionNamePrivate)
 createAllCatch(appTriggers, functionNameTriggers)
@@ -349,11 +335,7 @@ export const QueueMessage = createQueueMessage(app)
 export default {
   fetch: app.fetch,
   queue: processApiQueueBatch,
-  scheduled(controller: ScheduledController, env: Bindings, ctx: ExecutionContext) {
-    if (controller.cron === APPLE_TEST_NETWORKS_CRON) {
-      ctx.waitUntil(runAppleTestNetworksRefresh(env))
-      return
-    }
+  scheduled(_controller: ScheduledController, env: Bindings, ctx: ExecutionContext) {
     ctx.waitUntil(runScheduledPluginNotificationFlush(env, ctx))
     ctx.waitUntil(ensureQueueDispatcher(env).catch((error) => {
       console.error(JSON.stringify({ event: 'queue_dispatcher_ensure_failed', error: error instanceof Error ? error.message : 'Unknown error' }))

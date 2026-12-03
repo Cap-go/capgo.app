@@ -18,14 +18,14 @@ import { APPLE_PROVIDER_ASNS } from '../plugin_runtime/utils/providerAsns.ts'
  * (IPv4) or /48 (IPv6) that served at least MIN_APPS distinct apps on one day.
  * Only the networks leave this module: no app id is stored or logged.
  *
- * Two callers: the API worker's daily cron (refreshAppleTestNetworks, into
- * PLUGIN_STATE, read by the plugin workers) and
+ * Two callers: the daily cron_apple_test_networks job (refreshAppleTestNetworks,
+ * into PLUGIN_STATE, read by the plugin workers) and
  * scripts/generate-apple-test-networks.ts (the bundled fallback list).
  */
 export const APPLE_TEST_NETWORK_DAYS = 7
 /** Distinct apps one network must serve on one day. Offices top out around 7, App Review networks serve 40 to 130. */
 export const MIN_APPS = 15
-const CAPGO_ZONE_ID = '7fe39404d772c5a0b4444f5a0475a586'
+export const CAPGO_ZONE_ID = '7fe39404d772c5a0b4444f5a0475a586'
 const WINDOW_HOURS = 6
 const ROW_LIMIT = 10_000
 const PLUGIN_PATHS = ['/updates', '/stats', '/channel_self', '/updates/manifest_size', '/plugin/updates', '/plugin/stats', '/plugin/channel_self', '/plugin/updates/manifest_size']
@@ -99,24 +99,14 @@ export async function readAppleTestNetworks(token: string, now = new Date(), fet
   return { generatedAt: end.toISOString().slice(0, 10), networks }
 }
 
-export interface AppleTestNetworksRefreshEnv {
-  CF_ANALYTICS_TOKEN?: string
-  PLUGIN_STATE?: KVNamespace
-}
-
 /**
- * Daily cron of the API worker: writes the current list to PLUGIN_STATE, where
- * the plugin workers read it (appleTestNetworkKeys). The key expires after
- * APPLE_TEST_NETWORKS_KV_TTL_SECONDS, so a refresh that keeps failing falls
- * back to the bundled list instead of an ever older one.
+ * The cron_apple_test_networks job: writes the current list to PLUGIN_STATE,
+ * where the plugin workers read it (appleTestNetworkKeys). The key expires
+ * after APPLE_TEST_NETWORKS_KV_TTL_SECONDS, so a refresh that keeps failing
+ * falls back to the bundled list instead of an ever older one.
  */
-export async function refreshAppleTestNetworks(env: AppleTestNetworksRefreshEnv, now = new Date(), fetchImpl: typeof fetch = fetch) {
-  const token = env.CF_ANALYTICS_TOKEN?.trim()
-  if (!token)
-    throw new Error('CF_ANALYTICS_TOKEN is not set')
-  if (!env.PLUGIN_STATE)
-    throw new Error('PLUGIN_STATE is not bound')
+export async function refreshAppleTestNetworks(token: string, store: KVNamespace, now = new Date(), fetchImpl: typeof fetch = fetch) {
   const stored = await readAppleTestNetworks(token, now, fetchImpl)
-  await env.PLUGIN_STATE.put(APPLE_TEST_NETWORKS_KV_KEY, JSON.stringify(stored), { expirationTtl: APPLE_TEST_NETWORKS_KV_TTL_SECONDS })
+  await store.put(APPLE_TEST_NETWORKS_KV_KEY, JSON.stringify(stored), { expirationTtl: APPLE_TEST_NETWORKS_KV_TTL_SECONDS })
   return stored
 }

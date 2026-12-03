@@ -4,8 +4,8 @@ import { cloudlog } from './logging.ts'
 
 /**
  * The Apple networks of App Review and Apple's test devices, as networkKey()
- * writes them. The API worker refreshes them every day into PLUGIN_STATE
- * (utils/appleTestNetworksRefresh.ts); the list bundled at release
+ * writes them. The cron_apple_test_networks job refreshes them every day into
+ * PLUGIN_STATE (utils/appleTestNetworksRefresh.ts); the list bundled at release
  * (appleTestNetworks.generated.ts) is the fallback when that key is missing,
  * expired or unreadable.
  *
