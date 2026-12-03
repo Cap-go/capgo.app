@@ -28,14 +28,19 @@ function isValidPluginNotificationItem(item: unknown): item is PluginNotificatio
   return false
 }
 
-type PluginNotificationSendResult = boolean | { sent: false, lastSendAt: string } | { settled: true }
-export type PluginNotificationItemResult = { status: 'delivered' } | { status: 'failed' } | { status: 'settled' } | { lastSendAt: string, status: 'throttled' }
+export type PluginNotificationSettledReason = 'already_claimed' | 'no_recipients' | 'org_not_found'
+type PluginNotificationSendResult = boolean | { sent: false, lastSendAt: string } | { reason: PluginNotificationSettledReason, settled: true }
+export type PluginNotificationItemResult
+  = | { status: 'delivered' }
+    | { status: 'failed' }
+    | { reason: PluginNotificationSettledReason, status: 'settled' }
+    | { lastSendAt: string, status: 'throttled' }
 
 function getPluginNotificationItemResult(result: PluginNotificationSendResult): PluginNotificationItemResult {
   if (result === true)
     return { status: 'delivered' }
   if (typeof result === 'object' && 'settled' in result)
-    return { status: 'settled' }
+    return { status: 'settled', reason: result.reason }
   if (typeof result === 'object' && result.sent === false && result.lastSendAt)
     return { status: 'throttled', lastSendAt: result.lastSendAt }
   return { status: 'failed' }
@@ -52,7 +57,7 @@ async function sendQueuedPluginNotification(c: Context, item: PluginNotification
   // delivered by a retry; treating them as failures kept them in the KV queue
   // forever and starved every newer item behind them.
   if (result === 'already_claimed' || result === 'no_recipients' || result === 'org_not_found')
-    return { settled: true }
+    return { settled: true, reason: result }
   return false
 }
 

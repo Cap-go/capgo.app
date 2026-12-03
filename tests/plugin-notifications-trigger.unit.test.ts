@@ -112,10 +112,11 @@ describe('plugin notification trigger', () => {
     sendNotifToOrgMembersOnceMock.mockResolvedValue('sent')
 
     const response = await requestPluginNotifications([orgMembersQueueItem()])
-    const body = await response.json() as { processed: number, failed: number }
+    const body = await response.json() as { failed: number, processed: number, results: Array<{ reason?: string, status: string }> }
 
     expect(response.status).toBe(200)
     expect(body).toMatchObject({ processed: 1, failed: 0 })
+    expect(body.results).toEqual([{ status: 'delivered' }])
     expect(sendNotifToOrgMembersOnceMock).toHaveBeenCalledTimes(1)
     expect(sendNotifToOrgMembersOnceMock).toHaveBeenCalledWith(
       expect.anything(),
@@ -133,11 +134,11 @@ describe('plugin notification trigger', () => {
     sendNotifToOrgMembersOnceMock.mockResolvedValue(outcome)
 
     const response = await requestPluginNotifications([orgMembersQueueItem()])
-    const body = await response.json() as { processed: number, failed: number, results: Array<{ status: string }> }
+    const body = await response.json() as { failed: number, processed: number, results: Array<{ reason?: string, status: string }> }
 
     expect(response.status).toBe(200)
     expect(body).toMatchObject({ processed: 1, failed: 0 })
-    expect(body.results).toEqual([{ status: 'settled' }])
+    expect(body.results).toEqual([{ status: 'settled', reason: outcome }])
   })
 
   it('keeps transient org member notification failures retryable', async () => {

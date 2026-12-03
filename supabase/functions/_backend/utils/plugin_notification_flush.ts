@@ -11,6 +11,7 @@ const PLUGIN_NOTIFICATION_PROCESSING_PREFIX = 'plugin:notif:processing:v1:'
 const PLUGIN_NOTIFICATION_PROCESSING_TTL_SECONDS = 120
 const PLUGIN_NOTIFICATION_THROTTLE_FALLBACK_TTL_SECONDS = 60
 const PLUGIN_NOTIFICATION_THROTTLE_MIN_TTL_SECONDS = 60
+const PLUGIN_NOTIFICATION_NO_RECIPIENTS_THROTTLE_TTL_SECONDS = 24 * 60 * 60
 const PLUGIN_NOTIFICATION_THROTTLE_MAX_TTL_SECONDS = 7 * 24 * 60 * 60
 
 export interface PluginNotificationFlushResult {
@@ -21,13 +22,19 @@ export interface PluginNotificationFlushResult {
   failed: number
 }
 
+interface PluginNotificationTriggerItemResult {
+  lastSendAt?: string
+  reason?: string
+  status?: string
+}
+
 interface PluginNotificationTriggerBody {
-  results?: Array<{ lastSendAt?: string, status?: string }>
+  results?: PluginNotificationTriggerItemResult[]
 }
 
 interface PluginNotificationTransferResult {
   accepted: boolean
-  throttledLastSendAt?: string
+  itemResult?: PluginNotificationTriggerItemResult
 }
 
 function getPluginNotificationTriggerUrl(c: Context) {
@@ -55,6 +62,39 @@ function getPluginNotificationThrottleTtlSeconds(c: Context, item: PluginNotific
   }
 }
 
+function getPluginNotificationSuppressionTtlSeconds(
+  c: Context,
+  item: PluginNotificationQueueItem,
+  itemResult: PluginNotificationTriggerItemResult | undefined,
+): number | null {
+  if (!itemResult?.status)
+    return null
+
+  if (itemResult.status === 'throttled' && itemResult.lastSendAt)
+    return getPluginNotificationThrottleTtlSeconds(c, item, itemResult.lastSendAt)
+
+  if (item.type === 'org_members') {
+    // One-time org_members notifications are permanently claimed in Postgres
+    // once delivered or settled as already_claimed/org_not_found.
+    if (itemResult.status === 'delivered')
+      return PLUGIN_NOTIFICATION_THROTTLE_MAX_TTL_SECONDS
+    if (itemResult.status === 'settled') {
+      if (itemResult.reason === 'already_claimed' || itemResult.reason === 'org_not_found')
+        return PLUGIN_NOTIFICATION_THROTTLE_MAX_TTL_SECONDS
+      // Bound no_recipients (and unknown settled reasons from older triggers)
+      // to 24h so newly added or opted-in admins can still receive future
+      // notifications without minute-by-minute KV churn.
+      return PLUGIN_NOTIFICATION_NO_RECIPIENTS_THROTTLE_TTL_SECONDS
+    }
+    return null
+  }
+
+  if (itemResult.status === 'delivered')
+    return getPluginNotificationThrottleTtlSeconds(c, item, new Date().toISOString())
+
+  return null
+}
+
 async function postPluginNotificationBatch(c: Context, items: PluginNotificationQueueItem[]): Promise<PluginNotificationTransferResult> {
   // Cron flush runs on the API worker: deliver in-process to avoid brittle self-HTTP (prod 522s).
   if (c.get('deliverPluginNotificationsInProcess')) {
@@ -72,10 +112,7 @@ async function postPluginNotificationBatch(c: Context, items: PluginNotification
       })
       return { accepted: false }
     }
-    const throttledResult = result.results.find(
-      (entry): entry is { status: 'throttled', lastSendAt: string } => entry.status === 'throttled' && Boolean(entry.lastSendAt),
-    )
-    return { accepted: true, throttledLastSendAt: throttledResult?.lastSendAt }
+    return { accepted: true, itemResult: result.results[0] }
   }
 
   const url = getPluginNotificationTriggerUrl(c)
@@ -96,8 +133,7 @@ async function postPluginNotificationBatch(c: Context, items: PluginNotification
 
   if (response.ok) {
     const body = await response.json().catch(() => null) as PluginNotificationTriggerBody | null
-    const throttledResult = body?.results?.find(result => result.status === 'throttled' && result.lastSendAt)
-    return { accepted: true, throttledLastSendAt: throttledResult?.lastSendAt }
+    return { accepted: true, itemResult: body?.results?.[0] }
   }
 
   const body = await response.text().catch(() => '')
@@ -159,12 +195,9 @@ async function processBatch(
         continue
       }
 
-      if (transfer.throttledLastSendAt) {
-        await suppressPluginNotificationQueue(
-          store,
-          itemKey,
-          getPluginNotificationThrottleTtlSeconds(c, item, transfer.throttledLastSendAt),
-        )
+      const suppressionTtlSeconds = getPluginNotificationSuppressionTtlSeconds(c, item, transfer.itemResult)
+      if (suppressionTtlSeconds !== null) {
+        await suppressPluginNotificationQueue(store, itemKey, suppressionTtlSeconds)
       }
       await store.delete(itemKey)
       deleted++
