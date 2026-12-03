@@ -48,6 +48,24 @@ if (window.location.host === 'console.capgo.app') {
   window.location.href = 'https://capgo.app/register/'
 }
 
+const REGISTER_ERROR_KEYS: Record<string, string> = {
+  account_deleted: 'used-to-create',
+  email_exists: 'register-email-exists',
+  captcha_failed: 'captcha-fail',
+  too_many_requests: 'register-too-many-requests',
+}
+
+async function registerErrorMessage(error: unknown): Promise<string> {
+  const code = await getCapgoApiErrorCode(error)
+  if (code === 'weak_password' && error instanceof FunctionsHttpError && error.context instanceof Response) {
+    // The server explains which password rule failed (for example a leaked password).
+    const body = await error.context.clone().json().catch(() => null)
+    if (body && typeof body === 'object' && 'message' in body && typeof body.message === 'string')
+      return body.message
+  }
+  return t((code && REGISTER_ERROR_KEYS[code]) || 'register-failed')
+}
+
 async function submit(form: { password: string, email: string }) {
   if (isLoading.value)
     return
@@ -64,26 +82,7 @@ async function submit(form: { password: string, email: string }) {
       throw error
   }
   catch (error) {
-    const code = await getCapgoApiErrorCode(error)
-    let message = t('register-failed')
-    if (code === 'weak_password' && error instanceof FunctionsHttpError && error.context instanceof Response) {
-      // The server explains which password rule failed (for example a leaked password).
-      const body = await error.context.clone().json().catch(() => null)
-      if (body && typeof body === 'object' && 'message' in body && typeof body.message === 'string')
-        message = body.message
-    }
-    else if (code === 'account_deleted') {
-      message = t('used-to-create')
-    }
-    else if (code === 'email_exists') {
-      message = t('register-email-exists')
-    }
-    else if (code === 'captcha_failed') {
-      message = t('captcha-fail')
-    }
-    else if (code === 'too_many_requests') {
-      message = t('register-too-many-requests')
-    }
+    const message = await registerErrorMessage(error)
     formErrors.value = [message]
     // The captcha token was spent on this attempt: get a fresh one so a retry can succeed.
     resetCaptchaWidget()
