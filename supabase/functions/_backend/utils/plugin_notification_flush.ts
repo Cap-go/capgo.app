@@ -49,11 +49,18 @@ function getPluginNotificationTriggerUrl(c: Context) {
   return null
 }
 
-function getPluginNotificationThrottleTtlSeconds(c: Context, item: PluginNotificationQueueItem, lastSendAt: string) {
+function getPluginNotificationThrottleTtlSeconds(
+  c: Context,
+  item: PluginNotificationQueueItem,
+  lastSendAt: string,
+  options: { skipIfExpired?: boolean } = {},
+): number | null {
   try {
     const interval = parseCronExpression(item.cron)
     const nextDate = interval.getNextDate(new Date(lastSendAt))
     const diffMs = nextDate.getTime() - Date.now()
+    if (options.skipIfExpired && diffMs <= 0)
+      return null
     return Math.max(PLUGIN_NOTIFICATION_THROTTLE_MIN_TTL_SECONDS, Math.min(Math.ceil(diffMs / 1000), PLUGIN_NOTIFICATION_THROTTLE_MAX_TTL_SECONDS))
   }
   catch (error) {
@@ -89,8 +96,8 @@ function getPluginNotificationSuppressionTtlSeconds(
     return null
   }
 
-  if (itemResult.status === 'delivered')
-    return getPluginNotificationThrottleTtlSeconds(c, item, new Date().toISOString())
+  if (itemResult.status === 'delivered' && itemResult.lastSendAt)
+    return getPluginNotificationThrottleTtlSeconds(c, item, itemResult.lastSendAt, { skipIfExpired: true })
 
   return null
 }

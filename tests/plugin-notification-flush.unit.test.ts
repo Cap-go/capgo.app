@@ -189,7 +189,7 @@ describe('plugin notification flush', () => {
       failed: 0,
       throttled: 0,
       invalid: 0,
-      results: [{ status: 'delivered' }],
+      results: [{ status: 'delivered', lastSendAt: new Date().toISOString() }],
     })
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
@@ -207,11 +207,12 @@ describe('plugin notification flush', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('suppresses delivered org notifications until the next cron window', async () => {
+  it('suppresses delivered org notifications using the persisted claim timestamp', async () => {
     vi.useFakeTimers()
-    const now = new Date('2026-06-03T12:00:00.000Z')
-    vi.setSystemTime(now)
-    const expectedTtl = Math.ceil((parseCronExpression('0 0 * * 1').getNextDate(now).getTime() - now.getTime()) / 1000)
+    const claimedAt = new Date('2026-06-03T11:59:55.000Z')
+    const completedAt = new Date('2026-06-03T12:00:00.000Z')
+    vi.setSystemTime(completedAt)
+    const expectedTtl = Math.ceil((parseCronExpression('0 0 * * 1').getNextDate(claimedAt).getTime() - completedAt.getTime()) / 1000)
 
     const key = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org:org-1:org%3Amissing_payment:hash`
     const store = createStore({ [key]: queueItem('org:missing_payment') })
@@ -220,7 +221,7 @@ describe('plugin notification flush', () => {
       failed: 0,
       throttled: 0,
       invalid: 0,
-      results: [{ status: 'delivered' }],
+      results: [{ status: 'delivered', lastSendAt: claimedAt.toISOString() }],
     })
 
     const result = await flushQueuedPluginNotifications(createContext({
@@ -231,6 +232,33 @@ describe('plugin notification flush', () => {
     expect(store.values.has(key)).toBe(false)
     const throttlePut = store.puts.find(({ key: putKey }) => putKey === buildPluginNotificationThrottleKey(key))
     expect(throttlePut?.options?.expirationTtl).toBe(expectedTtl)
+  })
+
+  it('does not skip the next cron window when an org delivery straddles a cron boundary', async () => {
+    vi.useFakeTimers()
+    // Claimed 1s before the Monday 00:00 cron boundary, finished 1s after.
+    const boundary = parseCronExpression('0 0 * * 1').getNextDate(new Date('2026-06-03T12:00:00.000Z'))
+    const claimedAt = new Date(boundary.getTime() - 1000)
+    const completedAt = new Date(boundary.getTime() + 1000)
+    vi.setSystemTime(completedAt)
+
+    const key = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org:org-1:org%3Amissing_payment:hash`
+    const store = createStore({ [key]: queueItem('org:missing_payment') })
+    deliverMock.mockResolvedValue({
+      processed: 1,
+      failed: 0,
+      throttled: 0,
+      invalid: 0,
+      results: [{ status: 'delivered', lastSendAt: claimedAt.toISOString() }],
+    })
+
+    const result = await flushQueuedPluginNotifications(createContext({
+      PLUGIN_NOTIFICATION_QUEUE: store,
+    }, true))
+
+    expect(result).toMatchObject({ scanned: 1, transferred: 1, deleted: 1, failed: 0 })
+    expect(store.values.has(key)).toBe(false)
+    expect(store.puts.filter(({ key: putKey }) => putKey.startsWith(PLUGIN_NOTIFICATION_THROTTLE_PREFIX))).toEqual([])
   })
 
   it.each([
