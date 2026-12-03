@@ -230,7 +230,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     registerMcpTool(
       this.server,
       'write_file',
-      'Write a file under /workspace/project.',
+      'Create or replace a UTF-8 text file under /workspace/project (up to 1 MiB of content). The whole MCP request, JSON escaping included, must stay under 4 MiB, so content heavy in control characters may need to be split into several files or fetched with run_command (curl, git).',
       TERMINAL_TOOL_INPUT_SCHEMAS.write_file,
       async args => mcpJson(await this.writeFile(args.path!, args.content!)),
     )
