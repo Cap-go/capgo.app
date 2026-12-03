@@ -608,7 +608,8 @@ describe('TerminalSession durable object', () => {
 
   it('an end for a key with no session leaves no ended marker, so a later start with that key works', async () => {
     const { session, data, alarms } = await newSession()
-    session.props = SESSION
+    await session.onStart(SESSION)
+    expect(alarms.length).toBeGreaterThan(0)
     finalizeMock.mockResolvedValueOnce({ billedMinutes: 0, finalized: true, sessionExists: false })
 
     const response = await session.onRequest(new Request('https://do/terminal/end', { method: 'POST' }))
