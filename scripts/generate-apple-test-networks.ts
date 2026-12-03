@@ -119,6 +119,9 @@ async function main() {
     days.push(rows)
   }
   const networks = testNetworks(days)
+  // An empty list would silently stop blocking App Review: keep the current file.
+  if (networks.length === 0)
+    throw new Error(`No Apple network served ${MIN_APPS} apps on one day of the last ${DAYS} (${days.flat().length} rows read); ${GENERATED_PATH} left unchanged`)
   writeFileSync(GENERATED_PATH, renderGenerated(networks, end.toISOString().slice(0, 10)))
   console.log(`${networks.length} Apple test network(s) written to ${GENERATED_PATH}`)
 }
