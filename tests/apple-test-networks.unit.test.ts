@@ -85,7 +85,8 @@ describe('daily Apple test networks refresh', () => {
     await expect(refreshAppleTestNetworks('token', store as any, now, fetchMock as typeof fetch))
       .resolves.toEqual({ generatedAt: '2026-12-03', networks: ['139.178.130'] })
 
-    expect(fetchMock).toHaveBeenCalledTimes(APPLE_TEST_NETWORK_DAYS * 4)
+    expect(fetchMock).toHaveBeenCalledTimes(APPLE_TEST_NETWORK_DAYS)
+    expect(fetchMock.mock.calls.every(([, init]) => init?.signal instanceof AbortSignal)).toBe(true)
     const firstWindow = JSON.parse(String(fetchMock.mock.calls[0][1]?.body)).variables
     expect(firstWindow.from).toBe('2026-11-26T00:00:00.000Z')
     expect(JSON.parse(String(fetchMock.mock.calls.at(-1)![1]?.body)).variables.to).toBe('2026-12-03T00:00:00.000Z')

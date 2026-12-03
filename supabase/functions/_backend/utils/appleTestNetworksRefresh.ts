@@ -26,8 +26,10 @@ export const APPLE_TEST_NETWORK_DAYS = 7
 /** Distinct apps one network must serve on one day. Offices top out around 7, App Review networks serve 40 to 130. */
 export const MIN_APPS = 15
 export const CAPGO_ZONE_ID = '7fe39404d772c5a0b4444f5a0475a586'
-const WINDOW_HOURS = 6
+/** A day from Apple's ASNs is about 800 (IP, User-Agent) rows: a whole day fits in one query. */
 const ROW_LIMIT = 10_000
+/** Each day's query, all in parallel: the whole refresh stays within the 15s queue dispatch. */
+const QUERY_TIMEOUT_MS = 10_000
 const PLUGIN_PATHS = ['/updates', '/stats', '/channel_self', '/updates/manifest_size', '/plugin/updates', '/plugin/stats', '/plugin/channel_self', '/plugin/updates/manifest_size']
 const QUERY = `query($zone:String!,$from:Time!,$to:Time!,$asns:[String!],$paths:[String!],$limit:uint64!){viewer{zones(filter:{zoneTag:$zone}){httpRequestsAdaptiveGroups(limit:$limit,filter:{datetime_geq:$from,datetime_lt:$to,clientAsn_in:$asns,clientRequestPath_in:$paths,userAgent_like:"CapacitorUpdater/%"}){dimensions{clientIP userAgent}}}}}`
 
@@ -60,9 +62,11 @@ export function testNetworks(days: PluginRequestRow[][], minApps = MIN_APPS): st
   return [...networks].sort((a, b) => a.localeCompare(b))
 }
 
-async function fetchWindow(token: string, from: Date, to: Date, fetchImpl: typeof fetch): Promise<PluginRequestRow[]> {
+async function fetchDay(token: string, from: Date, fetchImpl: typeof fetch): Promise<PluginRequestRow[]> {
+  const to = new Date(from.getTime() + 86_400_000)
   const response = await fetchImpl('https://api.cloudflare.com/client/v4/graphql', {
     method: 'POST',
+    signal: AbortSignal.timeout(QUERY_TIMEOUT_MS),
     headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ query: QUERY, variables: { zone: CAPGO_ZONE_ID, from: from.toISOString(), to: to.toISOString(), asns: APPLE_PROVIDER_ASNS.map(String), paths: PLUGIN_PATHS, limit: ROW_LIMIT } }),
   })
@@ -71,7 +75,7 @@ async function fetchWindow(token: string, from: Date, to: Date, fetchImpl: typeo
     throw new Error(`Cloudflare GraphQL failed (HTTP ${response.status}): ${JSON.stringify(body?.errors ?? null)}`)
   const groups = body.data.viewer.zones[0]?.httpRequestsAdaptiveGroups ?? []
   if (groups.length >= ROW_LIMIT)
-    throw new Error(`${from.toISOString()}: ${ROW_LIMIT} rows, the window is truncated; lower WINDOW_HOURS`)
+    throw new Error(`${from.toISOString()}: ${ROW_LIMIT} rows, the day is truncated; split it into smaller windows`)
   return groups.map(group => group.dimensions)
 }
 
@@ -83,16 +87,8 @@ async function fetchWindow(token: string, from: Date, to: Date, fetchImpl: typeo
 export async function readAppleTestNetworks(token: string, now = new Date(), fetchImpl: typeof fetch = fetch): Promise<StoredAppleTestNetworks> {
   const end = new Date(now)
   end.setUTCHours(0, 0, 0, 0)
-  const days: PluginRequestRow[][] = []
-  for (let day = APPLE_TEST_NETWORK_DAYS; day >= 1; day--) {
-    const rows: PluginRequestRow[] = []
-    for (let hour = 0; hour < 24; hour += WINDOW_HOURS) {
-      // One query at a time: the zone GraphQL budget is shared with cron_bandwidth_zone.
-      const from = new Date(end.getTime() - day * 86_400_000 + hour * 3_600_000)
-      rows.push(...await fetchWindow(token, from, new Date(from.getTime() + WINDOW_HOURS * 3_600_000), fetchImpl))
-    }
-    days.push(rows)
-  }
+  const starts = Array.from({ length: APPLE_TEST_NETWORK_DAYS }, (_, index) => new Date(end.getTime() - (APPLE_TEST_NETWORK_DAYS - index) * 86_400_000))
+  const days = await Promise.all(starts.map(from => fetchDay(token, from, fetchImpl)))
   const networks = testNetworks(days)
   if (networks.length === 0)
     throw new Error(`No Apple network served ${MIN_APPS} apps on one day of the last ${APPLE_TEST_NETWORK_DAYS} (${days.flat().length} rows read)`)
