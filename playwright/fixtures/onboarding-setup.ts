@@ -54,9 +54,13 @@ interface PreviewChannel {
   rollout_version?: number | null
   rollout_bundle?: CiEncryptionBundle | null
 }
+// `presetChannels=1`: an app in a new org, created with bundle-less default channels.
+const presetChannels = params.get('presetChannels') === '1'
 const initialChannels: PreviewChannel[] = params.get('channel') === '1'
   ? [{ id: 1, app_id: previewAppId, name: 'staging', public: true, allow_device_self_set: true }]
-  : []
+  : presetChannels
+    ? ['production', 'beta', 'dev'].map((name, index) => ({ id: index + 1, app_id: previewAppId, name, public: name === 'production', allow_device_self_set: true, version: null }))
+    : []
 const savedChannelStatus = params.get('channelStatus')
 const state = {
   version: Number(params.get('version') ?? 3),
@@ -77,6 +81,7 @@ const state = {
   channelRequests: 0,
   channelQueries: [] as string[],
   channelSelects: [] as string[],
+  channelPicks: [] as string[],
   channelDelayMs: Number(params.get('channelDelay') ?? 0),
   channelPermissions: true,
   channelInsertError: false,
@@ -265,12 +270,20 @@ const fixtureFetch: typeof fetch = async (input, init) => {
       state.builderSteps[first as 'ios' | 'android'][second!] = { status: 'skipped' }
     return new Response(JSON.stringify({ onboarding: previewOnboarding() }), { headers: { 'Content-Type': 'application/json' } })
   }
+  if (url.pathname.endsWith('/onboarding_progress/select_channel')) {
+    const { channel } = JSON.parse(String(init?.body)) as { channel: string }
+    state.channelPicks.push(channel)
+    state.steps.add_channel = { status: 'done' }
+    return new Response(JSON.stringify({ onboarding: previewOnboarding() }), { headers: { 'Content-Type': 'application/json' } })
+  }
   if (url.pathname.endsWith('/onboarding_progress')) {
     const body = JSON.parse(String(init?.body))
     state.polls.push(body)
     state.requests += 1
     const checkChannel = body.initial || body.N % 5 === 0
-    const hasChannel = state.channels.some(channel => channel.app_id === body.appId)
+    // Like the backend: bundle-less default channels prove nothing, so hasChannel is omitted.
+    const appChannels = state.channels.filter(channel => channel.app_id === body.appId)
+    const hasChannel = presetChannels ? (appChannels.some(channel => channel.version != null) || undefined) : appChannels.length > 0
     const channelError = state.channelError
     if (checkChannel) {
       state.channelRequests += 1
@@ -283,6 +296,7 @@ const fixtureFetch: typeof fetch = async (input, init) => {
       : {
           onboarding: previewOnboarding(),
           ...(checkChannel && !channelError ? { hasChannel } : {}),
+          ...(checkChannel && !channelError && presetChannels && appChannels.length ? { defaultChannels: true } : {}),
           checkErrors: checkChannel && channelError ? ['add_channel'] : [],
         }), { status: state.error ? 503 : 200, headers: { 'Content-Type': 'application/json' } })
   }

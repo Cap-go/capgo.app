@@ -2192,7 +2192,7 @@ function trackChannelStageTransition(nextStage: OnboardingChannelStage | 'setup'
   )
 }
 
-const previousSetupStage: Partial<Record<SetupStage, OnboardingChannelStage>> = {
+const previousSetupStage: Partial<Record<SetupStage, Exclude<OnboardingChannelStage, 'channel-select'>>> = {
   'channel-self-assign': 'channel-routing',
   'channel-console-assign': 'channel-self-assign',
   'channel-create': 'channel-console-assign',

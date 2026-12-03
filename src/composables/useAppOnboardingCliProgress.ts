@@ -23,6 +23,8 @@ function isDocumentHidden() {
 interface ProgressResponse {
   onboarding: unknown
   hasChannel?: boolean
+  /** The app's org creates default channels: add_channel means picking one. */
+  defaultChannels?: boolean
   checkErrors: string[]
 }
 
@@ -30,6 +32,7 @@ export function useAppOnboardingCliProgress(appId: MaybeRefOrGetter<string>, ini
   const rawOnboarding = ref(toValue(initialOnboarding))
   const reportedOnboarding = ref(parseAppOnboarding(toValue(initialOnboarding)))
   const hasChannel = ref<boolean | null>(null)
+  const defaultChannels = ref(false)
   const onboarding = computed(() => {
     const reported = reportedOnboarding.value
     const steps = { ...reported.steps }
@@ -170,6 +173,9 @@ export function useAppOnboardingCliProgress(appId: MaybeRefOrGetter<string>, ini
         reportedOnboarding.value = parseAppOnboarding(data.onboarding)
         if (typeof data.hasChannel === 'boolean')
           hasChannel.value = data.hasChannel
+        // Only reported on channel-check polls: keep it until the app changes.
+        if (data.defaultChannels)
+          defaultChannels.value = true
       }
       if (isTerminal.value)
         stopPolling()
@@ -213,6 +219,7 @@ export function useAppOnboardingCliProgress(appId: MaybeRefOrGetter<string>, ini
     N = 0
     refreshError.value = false
     hasChannel.value = null
+    defaultChannels.value = false
     rawOnboarding.value = toValue(initialOnboarding)
     reportedOnboarding.value = parseAppOnboarding(toValue(initialOnboarding))
     stopPolling()
@@ -248,5 +255,5 @@ export function useAppOnboardingCliProgress(appId: MaybeRefOrGetter<string>, ini
     generation += 1
     stopPolling()
   })
-  return { onboarding, rawOnboarding, hasChannel, refreshError, refreshOnboarding, applyOnboarding }
+  return { onboarding, rawOnboarding, hasChannel, defaultChannels, refreshError, refreshOnboarding, applyOnboarding }
 }

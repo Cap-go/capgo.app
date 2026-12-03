@@ -428,6 +428,16 @@ async function seedOnboardingDemoDataInTransaction(
       [JSON.stringify(options.manifestRows), options.appId],
     )
 
+    // Apps in new orgs start with bundle-less default channels (create_default_app_channels).
+    // The demo's production channel would collide with the default public one, so drop
+    // the untouched defaults the demo replaces.
+    await pgClient.query(
+      `DELETE FROM public.channels
+      WHERE app_id = $1::text AND version IS NULL
+        AND name IN (SELECT channel_data.name FROM jsonb_to_recordset($2::jsonb) AS channel_data(name text))`,
+      [options.appId, JSON.stringify(options.channelRows)],
+    )
+
     const channelResult = await pgClient.query<{ id: number, name: string, is_demo_shape: boolean }>(
       `WITH input AS (
         SELECT *
