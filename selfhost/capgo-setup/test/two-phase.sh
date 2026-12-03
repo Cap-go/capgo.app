@@ -6,7 +6,8 @@
 # setup-db (phase 1), GoTrue as gotrue_cf on auth_cf, then the rest of the migrations (phase 2).
 # Checks that the auth_cf cutover ended like production (GoTrue's own tables, the foreign keys
 # and the two auth triggers on auth_cf), that a GoTrue sign-up works, and that running both
-# phases again applies nothing. Needs docker and curl. Everything it starts runs without a
+# phases again applies nothing. Then changes GOTRUE_DB_PASSWORD and checks that setup-db applies
+# it: the new password logs in, the old one is refused. Needs docker and curl. Everything it starts runs without a
 # restart policy and is removed on exit.
 set -euo pipefail
 
@@ -20,6 +21,7 @@ NET="$PREFIX-net"
 GOTRUE_PORT="${TEST_GOTRUE_PORT:-59999}"
 DB_PASSWORD="$(openssl rand -hex 12)"
 GOTRUE_DB_PASSWORD="$(openssl rand -hex 16)"
+GOTRUE_JWT_SECRET="$(openssl rand -hex 32)"
 
 cleanup() {
   status=$?
@@ -68,6 +70,26 @@ expect() {
   echo "ok: $what"
 }
 
+# GoTrue as gotrue_cf on auth_cf, with the current GOTRUE_DB_PASSWORD.
+start_gotrue() {
+  docker run -d --name "$PREFIX-auth" --network "$NET" -p "127.0.0.1:$GOTRUE_PORT:9999" \
+    -e GOTRUE_API_HOST=0.0.0.0 -e PORT=9999 -e GOTRUE_DB_DRIVER=postgres \
+    -e DATABASE_URL="postgresql://gotrue_cf:$GOTRUE_DB_PASSWORD@db:5432/postgres" \
+    -e DB_NAMESPACE=auth_cf \
+    -e API_EXTERNAL_URL="http://127.0.0.1:$GOTRUE_PORT" -e GOTRUE_SITE_URL="http://127.0.0.1:$GOTRUE_PORT" \
+    -e GOTRUE_JWT_SECRET="$GOTRUE_JWT_SECRET" -e GOTRUE_JWT_AUD=authenticated \
+    -e GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated -e GOTRUE_MAILER_AUTOCONFIRM=true \
+    -e GOTRUE_HOOK_BEFORE_USER_CREATED_ENABLED=true \
+    -e GOTRUE_HOOK_BEFORE_USER_CREATED_URI=pg-functions://postgres/public/hook_before_user_created \
+    "$GOTRUE_IMAGE" >/dev/null
+}
+
+# Logs in as gotrue_cf with the given password. Over the network address ("db"), where Postgres
+# asks for the password: the image trusts 127.0.0.1 without one.
+gotrue_cf_login() {
+  docker exec -e PGPASSWORD="$1" "$PREFIX-db" psql -X -At -h db -U gotrue_cf -d postgres -c 'select 1'
+}
+
 docker network create "$NET" >/dev/null
 echo "Starting an empty database"
 docker run -d --name "$PREFIX-db" --network "$NET" --network-alias db -e POSTGRES_PASSWORD="$DB_PASSWORD" "$POSTGRES_IMAGE" >/dev/null
@@ -80,16 +102,7 @@ expect "phase 1 stops before the auth_cf cutover" 0 "select count(*) from supaba
 expect "phase 1 creates the role and the empty schema" t "select to_regnamespace('auth_cf') is not null and to_regclass('auth_cf.users') is null and exists (select 1 from pg_roles where rolname = 'gotrue_cf')"
 
 echo "Starting GoTrue as gotrue_cf on auth_cf"
-docker run -d --name "$PREFIX-auth" --network "$NET" -p "127.0.0.1:$GOTRUE_PORT:9999" \
-  -e GOTRUE_API_HOST=0.0.0.0 -e PORT=9999 -e GOTRUE_DB_DRIVER=postgres \
-  -e DATABASE_URL="postgresql://gotrue_cf:$GOTRUE_DB_PASSWORD@db:5432/postgres" \
-  -e DB_NAMESPACE=auth_cf \
-  -e API_EXTERNAL_URL="http://127.0.0.1:$GOTRUE_PORT" -e GOTRUE_SITE_URL="http://127.0.0.1:$GOTRUE_PORT" \
-  -e GOTRUE_JWT_SECRET="$(openssl rand -hex 32)" -e GOTRUE_JWT_AUD=authenticated \
-  -e GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated -e GOTRUE_MAILER_AUTOCONFIRM=true \
-  -e GOTRUE_HOOK_BEFORE_USER_CREATED_ENABLED=true \
-  -e GOTRUE_HOOK_BEFORE_USER_CREATED_URI=pg-functions://postgres/public/hook_before_user_created \
-  "$GOTRUE_IMAGE" >/dev/null
+start_gotrue
 # GoTrue logged in with the password whose SCRAM verifier phase 1 sent, and created its tables.
 wait_for "GoTrue (login as gotrue_cf, its migrations)" 60 curl -sf "http://127.0.0.1:$GOTRUE_PORT/health"
 expect "GoTrue created its tables in auth_cf" r "select relkind from pg_class where oid = 'auth_cf.users'::regclass"
@@ -129,5 +142,21 @@ esac
 docker restart "$PREFIX-auth" >/dev/null
 wait_for "GoTrue after the password was set again" 60 curl -sf "http://127.0.0.1:$GOTRUE_PORT/health"
 echo "ok: both phases are idempotent"
+
+echo "A changed GOTRUE_DB_PASSWORD"
+old_password="$GOTRUE_DB_PASSWORD"
+gotrue_cf_login "$old_password" >/dev/null 2>&1 || fail "gotrue_cf cannot log in with its password before the change"
+GOTRUE_DB_PASSWORD="$(openssl rand -hex 16)"
+setup setup-db
+gotrue_cf_login "$GOTRUE_DB_PASSWORD" >/dev/null 2>&1 || fail "setup-db did not apply the new GOTRUE_DB_PASSWORD: the new password is refused"
+echo "ok: the new password logs in"
+if gotrue_cf_login "$old_password" >/dev/null 2>&1; then
+  fail "the old gotrue_cf password still logs in after GOTRUE_DB_PASSWORD changed"
+fi
+echo "ok: the old password is refused"
+docker rm -f "$PREFIX-auth" >/dev/null
+start_gotrue
+wait_for "GoTrue with the new password" 60 curl -sf "http://127.0.0.1:$GOTRUE_PORT/health"
+echo "ok: GoTrue connects with the new password"
 
 echo "capgo-setup test passed"
