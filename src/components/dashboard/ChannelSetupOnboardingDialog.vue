@@ -92,8 +92,13 @@ onMounted(() => {
 
 // The flag can arrive with a progress poll after the dialog opened.
 watch(() => props.defaultChannels, (enabled) => {
-  if (enabled && existingChannels.value === null)
+  if (!enabled)
+    return
+  if (existingChannels.value === null)
     void loadChannels()
+  // The select stage falls back to creation when the app has no channel.
+  if (stage.value === 'channel-create')
+    stage.value = 'channel-select'
 }, { immediate: true })
 
 onBeforeUnmount(() => {
