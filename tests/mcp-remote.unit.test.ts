@@ -16,7 +16,7 @@ import {
   sanitizeClientName,
   verifyPkceS256,
 } from '../supabase/functions/_backend/mcp/oauth_utils.ts'
-import { hostedMcpToolEvent } from '../supabase/functions/_backend/mcp/index.ts'
+import { hostedMcpToolEvent, MAX_BODY_BYTES as MCP_MAX_BODY_BYTES } from '../supabase/functions/_backend/mcp/index.ts'
 import { LATEST_LEGACY_PROTOCOL_VERSION } from '../supabase/functions/_backend/mcp/metadata.ts'
 import { handleJsonRpcMessage, LATEST_PROTOCOL_VERSION, listTools, SERVER_INSTRUCTIONS } from '../supabase/functions/_backend/mcp/protocol.ts'
 import { MCP_TOOLS } from '../supabase/functions/_backend/mcp/tools.ts'
@@ -936,6 +936,19 @@ describe('hosted cloud terminal MCP', () => {
     expect(data.exitCode).toBe(1)
     expect(data.stdout.endsWith('END-OF-OUTPUT')).toBe(true)
     expect(result.content[0].text.length).toBeLessThanOrEqual(100_000)
+  })
+
+  it('fits the JSON-RPC envelope of any write_file content under 1 MiB', () => {
+    const envelope = (content: string) => JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'capgo_terminal_write_file', arguments: { appId: 'ee.forgr.capgo', session_id: sessionId, path: 'src/a.ts', content } },
+    }).length
+    // Ordinary source with quotes and newlines (about 16% escaping overhead).
+    expect(envelope('const x = "hello";\n'.repeat(55_000))).toBeLessThanOrEqual(MCP_MAX_BODY_BYTES)
+    // Worst case: control characters escape to \u00XX, 6 bytes each.
+    expect(envelope('\u0001'.repeat(1024 * 1024))).toBeLessThanOrEqual(MCP_MAX_BODY_BYTES)
   })
 
   it('trims large file reads to their head', async () => {
