@@ -87,4 +87,93 @@ describe.each([
     expect(fetchMock).toHaveBeenCalledOnce()
     expect(fetchMock.mock.calls[0]?.[0]).toBe(WEBHOOK_URL)
   })
+
+  it('fans out signed structured payloads to ALERT_AGENT_WEBHOOK_URL on prod and skips preprod', async () => {
+    const agentUrl = 'https://t3-agent.test/webhook'
+    const secret = 'test-signing-secret-1234'
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubEnv('DISCORD_ALERT', WEBHOOK_URL)
+    vi.stubEnv('ALERT_AGENT_WEBHOOK_URL', agentUrl)
+    vi.stubEnv('ALERT_AGENT_WEBHOOK_SECRET', secret)
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+
+    const app = new Hono()
+    app.get('/private/test/550e8400-e29b-41d4-a716-446655440000', async (c) => {
+      await send(c, { content: 'alert', embeds: [{ title: 'Queue failed', description: 'failed job 123' }] })
+      return c.text('ok')
+    })
+
+    await app.request('/private/test/550e8400-e29b-41d4-a716-446655440000')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    const agentCall = fetchMock.mock.calls.find(call => call[0] === agentUrl)
+    expect(agentCall).toBeDefined()
+    const headers = agentCall![1].headers as Record<string, string>
+    expect(headers['X-Capgo-Alert-Signature']).toMatch(/^sha256=[0-9a-f]{64}$/)
+    const parsed = JSON.parse(String(agentCall![1].body))
+    expect(parsed).toMatchObject({
+      source: 'capgo_alert',
+      envName: 'capgo_api-prod',
+      title: 'Queue failed',
+    })
+
+    // Skips agent webhook when notifyAgent: false
+    fetchMock.mockClear()
+    const infoApp = new Hono()
+    infoApp.get('/', async (c) => {
+      await send(c, { content: 'info only' }, { notifyAgent: false })
+      return c.text('ok')
+    })
+    await infoApp.request('/')
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(WEBHOOK_URL)
+
+    // Skips both on preprod
+    fetchMock.mockClear()
+    vi.stubEnv('ENV_NAME', 'capgo_api-preprod')
+    await app.request('/private/test/550e8400-e29b-41d4-a716-446655440000')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
+
+describe.each([
+  ['backend', sendDiscordAlert500],
+  ['plugin runtime', sendPluginDiscordAlert500],
+])('%s sendDiscordAlert500 environment and agent webhook', (_name, send500) => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+  })
+
+  it('uses ENV_NAME in footer instead of unknown and sends normalized fingerprint to agent webhook', async () => {
+    const agentUrl = 'https://t3-agent.test/webhook'
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubEnv('DISCORD_ALERT', WEBHOOK_URL)
+    vi.stubEnv('ALERT_AGENT_WEBHOOK_URL', agentUrl)
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+
+    const app = new Hono()
+    app.get('/private/orgs/:id/items', async (c) => {
+      await send500(c, 'api', 'N/A', new Error('boom on 550e8400-e29b-41d4-a716-446655440000'))
+      return c.text('ok')
+    })
+
+    await app.request('/private/orgs/550e8400-e29b-41d4-a716-446655440000/items')
+    await app.request('/private/orgs/11111111-2222-3333-4444-555555555555/items')
+
+    const discordCall = fetchMock.mock.calls.find(call => call[0] === WEBHOOK_URL)
+    expect(String(discordCall?.[1]?.body)).toContain('Environment: capgo_api-prod')
+    expect(String(discordCall?.[1]?.body)).not.toContain('Environment: unknown')
+
+    const agentCalls = fetchMock.mock.calls.filter(call => call[0] === agentUrl)
+    expect(agentCalls).toHaveLength(2)
+    const first = JSON.parse(String(agentCalls[0][1].body))
+    const second = JSON.parse(String(agentCalls[1][1].body))
+    expect(first.kind).toBe('http_5xx')
+    expect(first.envName).toBe('capgo_api-prod')
+    expect(first.fields).toBeUndefined()
+    expect(first.fingerprint).toBe(second.fingerprint)
+    expect(first.fingerprint).toContain('/private/orgs/:uuid/items')
+  })
 })

@@ -887,7 +887,7 @@ async function reportQueueFailures(c: Context, queueName: string, messagesFailed
             },
           ],
           footer: {
-            text: `Queue: ${queueName} | Environment: ${getEnv(c, 'ENVIRONMENT') ?? 'unknown'}`,
+            text: `Queue: ${queueName} | Environment: ${getEnv(c, 'ENVIRONMENT') || getEnv(c, 'ENV_NAME') || 'unknown'}`,
           },
         },
       ],

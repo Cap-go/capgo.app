@@ -1,6 +1,8 @@
+import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ConsoleEvents, MAX_EVENT_BYTES, MAX_SUBSCRIBERS, MAX_SUBSCRIPTION_MS, SESSION_EXPIRED_CODE } from '../cloudflare_workers/api/console_events'
-import { consoleEventsAuthorization } from '../supabase/functions/_backend/private/console_data'
+import { app as consoleDataApp, consoleEventsAuthorization, isTransientConsoleEventsError } from '../supabase/functions/_backend/private/console_data'
+import { onError } from '../supabase/functions/_backend/utils/on_error'
 
 class FakeSocket {
   attachment: unknown = null
@@ -176,5 +178,38 @@ describe('console events authorization', () => {
     expect(consoleEventsAuthorization(undefined, 'capgo-console-events, bearer.a.b.c')).toBe('Bearer a.b.c')
     expect(consoleEventsAuthorization(undefined, 'capgo-console-events')).toBeUndefined()
     expect(consoleEventsAuthorization(undefined, undefined)).toBeUndefined()
+  })
+})
+
+describe('console events route error alerting', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it('returns 503 without triggering a Discord alert when a non-WebSocket client hits /events', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubEnv('DISCORD_ALERT', 'https://discord.test/webhook')
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+
+    const parent = new Hono()
+    parent.onError(onError('api'))
+    parent.route('/private/console', consoleDataApp)
+
+    const response = await parent.request('https://api.capgo.app/private/console/events?org_id=00000000-0000-4000-8000-000000000001')
+    expect(response.status).toBe(503)
+    expect(await response.json()).toMatchObject({
+      error: 'events_unavailable',
+      message: 'Console events are unavailable',
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('classifies transient Durable Object connection drops cleanly', () => {
+    expect(isTransientConsoleEventsError(Object.assign(new Error('Network connection lost.'), { retryable: true }))).toBe(true)
+    expect(isTransientConsoleEventsError(new Error('Network connection lost.'))).toBe(true)
+    expect(isTransientConsoleEventsError(new Error('Durable Object reset because its code was updated'))).toBe(true)
+    expect(isTransientConsoleEventsError(new Error('Unexpected database syntax error'))).toBe(false)
+    expect(isTransientConsoleEventsError(null)).toBe(false)
   })
 })
