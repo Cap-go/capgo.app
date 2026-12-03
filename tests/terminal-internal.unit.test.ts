@@ -111,8 +111,10 @@ describe('session alarm and error wrapping', () => {
   })
 
   it.each([
-    ['throws', () => mocks.agentFetch.mockRejectedValueOnce(new Error('do unavailable'))],
-    ['answers non-2xx', () => mocks.agentFetch.mockResolvedValueOnce(Response.json({ error: 'internal_error' }, { status: 500 }))],
+    ['throws', () => mocks.agentFetch.mockRejectedValueOnce(new Error('do unavailable')).mockRejectedValueOnce(new Error('do unavailable'))],
+    ['answers non-2xx', () => mocks.agentFetch
+      .mockResolvedValueOnce(Response.json({ error: 'internal_error' }, { status: 500 }))
+      .mockResolvedValueOnce(Response.json({ error: 'internal_error' }, { status: 500 }))],
   ])('fails a new session and releases it unbilled when arming %s', async (_name, failArm) => {
     mocks.reserve.mockResolvedValue({ ok: true, created: true, startedAtMs: 5_000 })
     failArm()
@@ -125,9 +127,31 @@ describe('session alarm and error wrapping', () => {
     log.mockRestore()
   })
 
+  it('retries a failed arm once before failing the start', async () => {
+    mocks.reserve.mockResolvedValue({ ok: true, created: true, startedAtMs: 5_000 })
+    mocks.agentFetch.mockRejectedValueOnce(new Error('do unavailable'))
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const response = await call('/internal/sessions', { org_id: ORG, app_id: 'com.example.app', session_id: SESSION, apikey_id: 42 })
+    expect(response.status).toBe(200)
+    expect(mocks.agentFetch).toHaveBeenCalledTimes(2)
+    expect(mocks.finish).not.toHaveBeenCalled()
+    log.mockRestore()
+  })
+
+  it('retries the unbilled release when the database fails, and still fails the start', async () => {
+    mocks.reserve.mockResolvedValue({ ok: true, created: true, startedAtMs: 5_000 })
+    mocks.agentFetch.mockRejectedValue(new Error('do unavailable'))
+    mocks.finish.mockRejectedValueOnce(new Error('db down')).mockResolvedValueOnce(0)
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const response = await call('/internal/sessions', { org_id: ORG, app_id: 'com.example.app', session_id: SESSION, apikey_id: 42 })
+    expect(response.status).toBe(503)
+    expect(mocks.finish).toHaveBeenCalledTimes(2)
+    log.mockRestore()
+  })
+
   it('keeps a reused session when arming fails, since its own start armed it', async () => {
     mocks.reserve.mockResolvedValue({ ok: true, reused: true, created: false, startedAtMs: 5_000 })
-    mocks.agentFetch.mockRejectedValueOnce(new Error('do unavailable'))
+    mocks.agentFetch.mockRejectedValueOnce(new Error('do unavailable')).mockRejectedValueOnce(new Error('do unavailable'))
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     const response = await call('/internal/sessions', { org_id: ORG, app_id: 'com.example.app', session_id: SESSION, apikey_id: 42 })
     expect(response.status).toBe(200)

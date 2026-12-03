@@ -165,6 +165,8 @@ async function armSessionAlarm(env: TerminalEnv, props: { sessionKey: string, or
   }
 }
 
+const ARM_RELEASE_ATTEMPTS = 3
+
 /**
  * Arms a session after a start. When the arm fails for a session this request created, the
  * reservation is finished unbilled (the same zero-bill reason as a failed connect token) and
@@ -176,17 +178,24 @@ async function armOrReleaseNewSession(
   props: { sessionKey: string, orgId: string, appId: string, startedAtMs?: number },
   created: boolean,
 ): Promise<Response | null> {
-  if (await armSessionAlarm(env, props) || !created)
+  // The wake is idempotent, so a transient failure gets one more try.
+  if (await armSessionAlarm(env, props) || await armSessionAlarm(env, props) || !created)
     return null
-  try {
-    await finishTerminalSession(env.HYPERDRIVE_CAPGO_DIRECT_EU, props.sessionKey, 'ws_token_failed')
-  }
-  catch (error) {
-    console.error(JSON.stringify({
-      event: 'terminal_arm_release_failed',
-      session_key: props.sessionKey,
-      message: error instanceof Error ? error.message : String(error),
-    }))
+  // Only terminal_session_finish bills, so a release that never lands bills nothing; the row
+  // then stops counting against the org limit at its max duration.
+  for (let attempt = 1; attempt <= ARM_RELEASE_ATTEMPTS; attempt++) {
+    try {
+      await finishTerminalSession(env.HYPERDRIVE_CAPGO_DIRECT_EU, props.sessionKey, 'ws_token_failed')
+      break
+    }
+    catch (error) {
+      console.error(JSON.stringify({
+        event: 'terminal_arm_release_failed',
+        session_key: props.sessionKey,
+        attempt,
+        message: error instanceof Error ? error.message : String(error),
+      }))
+    }
   }
   return Response.json({ error: 'terminal_unavailable' }, { status: 503 })
 }
