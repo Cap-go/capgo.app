@@ -24,6 +24,7 @@ on:
       - cloudflare_workers/**
       - cli/src/mcp/**
       - messages/en.json
+      - messages/en.context.json
       - package.json
       - bun.lock
       - bunfig.toml
@@ -287,6 +288,8 @@ jobs:
 
   # Runs only when every test and build above succeeded, so no image is published without the
   # others. capgo-1.2.3 -> 1.2.3, 1, then latest. capgo-1.2.3-alpha.4 -> alpha only.
+  # Registry tags are separate writes: if one fails midway, rerun this job. Every write is
+  # idempotent, so the rerun completes the set.
   publish:
     if: github.event_name == 'push'
     needs: [changes, test_setup, smoke_workers, build_arm64]

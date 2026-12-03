@@ -23,6 +23,8 @@ const REPRESENTATIVE_FILES = [
   'supabase/functions/shared/plugin_deno_stats_fallbacks.ts',
   'cli/src/mcp/skill-catalog.ts',
   'messages/en.json',
+  'messages/en.context.json',
+  'supabase/functions/_backend/auth/register.ts',
   'package.json',
   'bun.lock',
   'patches/emulate@0.9.0.patch',
