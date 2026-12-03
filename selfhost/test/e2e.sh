@@ -29,7 +29,7 @@ compose() { docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$ROOT/selfho
 cleanup() {
   status=$?
   if [ "$status" -ne 0 ] && [ -f "$ENV_FILE" ]; then
-    for service in db-roles auth setup db-settings storage-init workers proxy; do
+    for service in setup-db auth setup db-settings storage-init workers proxy; do
       echo "--- $service log (last 60 lines) ---"
       compose logs --no-color --tail 60 "$service" 2>&1 || true
     done
@@ -90,7 +90,7 @@ cat > "$ENV_FILE" <<EOF
 DOMAIN=$HOST
 CAPGO_PUBLIC_URL=$PUBLIC_URL
 POSTGRES_PASSWORD=$(openssl rand -hex 16)
-AUTH_DB_PASSWORD=$(openssl rand -hex 16)
+GOTRUE_DB_PASSWORD=$(openssl rand -hex 16)
 JWT_SECRET=$JWT_SECRET
 ANON_KEY=$(jwt "$JWT_SECRET" anon)
 SERVICE_ROLE_KEY=$(jwt "$JWT_SECRET" service_role)
@@ -128,12 +128,21 @@ E2E_PUBLIC_URL="$PUBLIC_URL" E2E_CLI_URL="http://127.0.0.1" E2E_WORK="$WORK" bun
 # before GoTrue starts, and GoTrue is recreated with it.
 echo "Changing GoTrue's database password and starting again"
 auth_before="$(compose ps -q auth)"
-sed -i.bak "s/^AUTH_DB_PASSWORD=.*/AUTH_DB_PASSWORD=$(openssl rand -hex 16)/" "$ENV_FILE"
+old_password="$(sed -n 's/^GOTRUE_DB_PASSWORD=//p' "$ENV_FILE")"
+# From another container, over the network: connections from inside the db container are trusted.
+gotrue_login() {
+  compose run --rm --no-deps -T -e PGPASSWORD="$1" --entrypoint psql setup-db \
+    -X -At -h db -U gotrue_cf -d postgres -c 'select 1' >/dev/null 2>&1
+}
+gotrue_login "$old_password" || fail "gotrue_cf cannot log in with the password from the env file"
+sed -i.bak "s/^GOTRUE_DB_PASSWORD=.*/GOTRUE_DB_PASSWORD=$(openssl rand -hex 16)/" "$ENV_FILE"
 compose up -d --wait --wait-timeout 300 || fail "the stack did not start again after the password change"
 [ "$(compose ps -q auth)" != "$auth_before" ] || fail "auth was not recreated after its database password changed"
 status="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$PUBLIC_URL/auth/v1/token?grant_type=password" \
   -H 'content-type: application/json' --data @"$WORK/sign-in.json")"
 [ "$status" = 200 ] || fail "sign in after the password change answered $status"
-echo "ok: after a password change and a second up, sign in still works"
+if gotrue_login "$old_password"; then fail "gotrue_cf still logs in with the old password"; fi
+gotrue_login "$(sed -n 's/^GOTRUE_DB_PASSWORD=//p' "$ENV_FILE")" || fail "gotrue_cf cannot log in with the new password"
+echo "ok: after a password change and a second up, sign in still works and the old password is refused"
 
 echo "End-to-end check passed"

@@ -3,8 +3,8 @@
 #   docker compose --env-file .env up -d
 #
 # Only `proxy` is published (80, 443). Everything else talks on the stack's network.
-# Start order: db -> db-roles -> auth -> setup -> db-settings -> workers -> proxy.
-# The one-shot services (db-roles, setup, db-settings, storage-init) exit when done and are
+# Start order: db -> setup-db -> auth -> setup -> db-settings -> workers -> proxy.
+# The one-shot services (setup-db, setup, db-settings, storage-init) exit when done and are
 # safe to run again: `docker compose up -d` after an upgrade applies only what is new.
 #
 # Every variable: .env.example. Check: selfhost/test/e2e.sh.
@@ -107,20 +107,20 @@ services:
 
   # Our GoTrue (cloudflare_workers/gotrue/Dockerfile: Cap-go/auth, v2.199.0 plus the passkey
   # patch). Internal: clients reach it through the API Worker's relay at /auth/v1.
-  # It runs on the `auth` schema as supabase_auth_admin and starts before `setup`, so the
-  # auth_cf cutover migration takes its self-hosting branch (auth_cf.* are views of auth.*).
+  # Same layout as Capgo Cloud: it connects as gotrue_cf and keeps its tables in auth_cf.
+  # `setup-db` creates both before it starts; `setup` runs the other migrations after it.
   auth:
     <<: *restart
     image: ${CAPGO_AUTH_IMAGE:-ghcr.io/cap-go/capgo-auth:latest}
     depends_on:
-      db-roles:
+      setup-db:
         condition: service_completed_successfully
     environment:
       GOTRUE_API_HOST: 0.0.0.0
       PORT: "9999"
       GOTRUE_DB_DRIVER: postgres
-      DATABASE_URL: postgresql://supabase_auth_admin:${AUTH_DB_PASSWORD:?set AUTH_DB_PASSWORD in .env}@db:5432/postgres
-      DB_NAMESPACE: auth
+      DATABASE_URL: postgresql://gotrue_cf:${GOTRUE_DB_PASSWORD:?set GOTRUE_DB_PASSWORD in .env}@db:5432/postgres
+      DB_NAMESPACE: auth_cf
       GOTRUE_DB_MAX_POOL_SIZE: "10"
       API_EXTERNAL_URL: ${CAPGO_PUBLIC_URL}/auth/v1
       GOTRUE_SITE_URL: ${CAPGO_PUBLIC_URL}
@@ -224,22 +224,23 @@ services:
       timeout: 3s
       retries: 60
 
-  # The database image creates supabase_auth_admin without a password: give GoTrue's role one.
-  db-roles:
-    <<: *psql
+  # First setup run: bootstrap and the migrations up to the one that creates GoTrue's role
+  # (gotrue_cf) and schema (auth_cf), then sets that role's password. It runs on every
+  # `up`, so a changed GOTRUE_DB_PASSWORD takes effect: the role gets it here, and `auth`,
+  # which reads the same variable, is recreated after this succeeded.
+  setup-db:
+    image: ${CAPGO_SETUP_IMAGE:-ghcr.io/cap-go/capgo-setup:latest}
+    restart: "no"
+    command: ["setup-db"]
     depends_on:
       db:
         condition: service_healthy
     environment:
-      PGPASSWORD: ${POSTGRES_PASSWORD}
-      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD}
-    command:
-      - |
-        psql -X -q -v ON_ERROR_STOP=1 -v password="$$AUTH_DB_PASSWORD" -h db -U supabase_admin -d postgres <<'SQL'
-        ALTER ROLE supabase_auth_admin WITH LOGIN PASSWORD :'password';
-        SQL
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/postgres
+      SUPABASE_ADMIN_URL: postgresql://supabase_admin:${POSTGRES_PASSWORD}@db:5432/postgres
+      GOTRUE_DB_PASSWORD: ${GOTRUE_DB_PASSWORD}
 
-  # Applies supabase/bootstrap.sql and Capgo's migrations, after GoTrue created its tables.
+  # Second setup run: every other migration, after GoTrue created its tables in auth_cf.
   setup:
     image: ${CAPGO_SETUP_IMAGE:-ghcr.io/cap-go/capgo-setup:latest}
     restart: "no"
