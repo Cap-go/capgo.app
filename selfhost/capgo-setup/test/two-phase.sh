@@ -121,6 +121,10 @@ expect "the RBAC catalog is complete" "39 179" "select (select count(*) from pub
 expect "the queue settings come from the environment" "http://proxy $API_SECRET" "select (select value from private.settings where name = 'db_url') || ' ' || (select value from private.settings where name = 'apikey')"
 expect "one plan, Solo, without limits or Stripe ids" "Solo 9007199254740991 9007199254740991 9007199254740991 9007199254740991 0 " "select string_agg(concat_ws(' ', name, storage, bandwidth, mau, build_time_unit, price_m, stripe_id || price_m_id || price_y_id || credit_id), ',') from public.plans"
 expect "no platform admin setting, and the checks that read it do not fail" "false false" "select (select count(*) > 0 from private.settings where name in ('admin_users', 'CAPGO_MFA_EMAIL_OTP_ENFORCED_AT')) || ' ' || public.is_platform_admin((select id from auth_cf.users where email = '$email'))"
+# The call log_as and the SSO enforcement check make: as the signed-in user, without an argument.
+as_user="$(sql "begin; select set_config('request.jwt.claims', json_build_object('sub', id, 'role', 'authenticated')::text, true) from auth_cf.users where email = '$email'; set local role authenticated; select concat_ws(' ', auth.uid() is not null, public.is_platform_admin()); rollback" | sed -n 4p)"
+[ "$as_user" = "t f" ] || fail "is_platform_admin() as a signed-in user: expected t f, got $as_user"
+echo "ok: a signed-in user is not a platform admin, and asking does not fail"
 # The rows the API writes for a new account, with the plan as the only reference data.
 sql "insert into public.users (id, email) select id, email from auth_cf.users where email = '$email'" >/dev/null
 sql "insert into public.orgs (created_by, name, management_email) select id, 'Setup test', email from auth_cf.users where email = '$email'" >/dev/null
