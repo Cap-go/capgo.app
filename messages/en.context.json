@@ -5150,5 +5150,15 @@
   "plan-usage-metric-build_time": "Short name of the native build time metric, inserted lowercase in a sentence.",
   "account-notification-update-failed": "Error toast when saving one of the user's own notification or email preference toggles fails; the toggle is switched back.",
   "account-notification-updated": "Success toast after one of the user's own notification or email preference toggles is saved.",
-  "cannot-create-channel": "Error toast when creating a new update channel fails; the create dialog stays open."
+  "cannot-create-channel": "Error toast when creating a new update channel fails; the create dialog stays open.",
+  "cannot-save-org-changes": "Error toast when saving the organization name or email fails.",
+  "cannot-delete-apikey": "Error toast when deleting an API key fails or deletes nothing.",
+  "channel-unlink-fail": "Error toast when removing a device's channel override fails.",
+  "channel-override-removed": "Success toast after a device's channel override is removed.",
+  "keep-bundle": "Cancel button of the dialog asking to unlink channels before deleting a bundle; keeps the bundle.",
+  "unlink-channels": "Confirm button that unlinks the bundle from its channels so it can be deleted.",
+  "save-webhook": "Primary button that saves changes to an existing webhook.",
+  "register-failed": "Generic sign-up error shown above the register form.",
+  "register-email-exists": "Sign-up error when the email already has an account.",
+  "register-too-many-requests": "Sign-up error when the user hit the rate limit."
 }

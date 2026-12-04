@@ -87,4 +87,197 @@ describe.each([
     expect(fetchMock).toHaveBeenCalledOnce()
     expect(fetchMock.mock.calls[0]?.[0]).toBe(WEBHOOK_URL)
   })
+
+  it('fans out signed structured payloads to ALERT_AGENT_WEBHOOK_URL on prod and skips preprod', async () => {
+    const agentUrl = 'https://t3-agent.test/webhook'
+    const secret = 'test-signing-secret-1234'
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubEnv('DISCORD_ALERT', WEBHOOK_URL)
+    vi.stubEnv('ALERT_AGENT_WEBHOOK_URL', agentUrl)
+    vi.stubEnv('ALERT_AGENT_WEBHOOK_SECRET', secret)
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+
+    const app = new Hono()
+    app.get('/private/test/550e8400-e29b-41d4-a716-446655440000', async (c) => {
+      await send(c, { content: 'alert', embeds: [{ title: 'Queue failed', description: 'failed job 123' }] })
+      return c.text('ok')
+    })
+
+    await app.request('/private/test/550e8400-e29b-41d4-a716-446655440000')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    const agentCall = fetchMock.mock.calls.find(call => call[0] === agentUrl)
+    expect(agentCall).toBeDefined()
+    const headers = agentCall![1].headers as Record<string, string>
+    expect(headers['X-Capgo-Alert-Signature']).toMatch(/^sha256=[0-9a-f]{64}$/)
+    const parsed = JSON.parse(String(agentCall![1].body))
+    expect(parsed).toMatchObject({
+      source: 'capgo_alert',
+      envName: 'capgo_api-prod',
+      title: 'Queue failed',
+    })
+
+    // Skips agent webhook when notifyAgent: false
+    fetchMock.mockClear()
+    const infoApp = new Hono()
+    infoApp.get('/', async (c) => {
+      await send(c, { content: 'info only' }, { notifyAgent: false })
+      return c.text('ok')
+    })
+    await infoApp.request('/')
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(WEBHOOK_URL)
+
+    // Skips both on preprod
+    fetchMock.mockClear()
+    vi.stubEnv('ENV_NAME', 'capgo_api-preprod')
+    await app.request('/private/test/550e8400-e29b-41d4-a716-446655440000')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
+
+describe.each([
+  ['backend', sendDiscordAlert500],
+  ['plugin runtime', sendPluginDiscordAlert500],
+])('%s sendDiscordAlert500 environment and agent webhook', (_name, send500) => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+  })
+
+  it('uses ENV_NAME in footer instead of unknown and sends normalized fingerprint to agent webhook', async () => {
+    const agentUrl = 'https://t3-agent.test/webhook'
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubEnv('DISCORD_ALERT', WEBHOOK_URL)
+    vi.stubEnv('ALERT_AGENT_WEBHOOK_URL', agentUrl)
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+
+    const app = new Hono()
+    app.get('/private/orgs/:id/items', async (c) => {
+      await send500(c, 'api', 'N/A', new Error('boom on 550e8400-e29b-41d4-a716-446655440000'))
+      return c.text('ok')
+    })
+
+    await app.request('/private/orgs/550e8400-e29b-41d4-a716-446655440000/items')
+    await app.request('/private/orgs/11111111-2222-3333-4444-555555555555/items')
+
+    const discordCall = fetchMock.mock.calls.find(call => call[0] === WEBHOOK_URL)
+    expect(String(discordCall?.[1]?.body)).toContain('Environment: capgo_api-prod')
+    expect(String(discordCall?.[1]?.body)).not.toContain('Environment: unknown')
+
+    const agentCalls = fetchMock.mock.calls.filter(call => call[0] === agentUrl)
+    expect(agentCalls).toHaveLength(2)
+    const first = JSON.parse(String(agentCalls[0][1].body))
+    const second = JSON.parse(String(agentCalls[1][1].body))
+    expect(first.kind).toBe('http_5xx')
+    expect(first.envName).toBe('capgo_api-prod')
+    expect(first.fields).toBeUndefined()
+    expect(first.fingerprint).toBe(second.fingerprint)
+    expect(first.fingerprint).toContain('/private/orgs/:uuid/items')
+  })
+
+  it('redacts secret URL path segments and query tokens before sending Discord and agent alerts', async () => {
+    const agentUrl = 'https://t3-agent.test/webhook'
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubEnv('DISCORD_ALERT', WEBHOOK_URL)
+    vi.stubEnv('ALERT_AGENT_WEBHOOK_URL', agentUrl)
+    vi.stubEnv('ENV_NAME', 'capgo_plugin-eu-prod')
+
+    const app = new Hono()
+    app.put('/build/credentials/upload/:token', async (c) => {
+      await send500(c, 'plugin', 'N/A', new Error('upload failed'))
+      return c.text('ok')
+    })
+
+    await app.request('https://api.capgo.app/build/credentials/upload/secret-cap-token-999?token=query-secret-888&app=com.example.app', { method: 'PUT' })
+
+    for (const [, init] of fetchMock.mock.calls) {
+      const body = String(init?.body)
+      expect(body).not.toContain('secret-cap-token-999')
+      expect(body).not.toContain('query-secret-888')
+      expect(body).toContain('com.example.app')
+    }
+  })
+})
+
+describe('generic alert field sanitization for agent webhook', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+  })
+
+  it('sanitizes authorization tokens and secrets inside embed fields before truncation', async () => {
+    const agentUrl = 'https://t3-agent.test/webhook'
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubEnv('DISCORD_ALERT', WEBHOOK_URL)
+    vi.stubEnv('ALERT_AGENT_WEBHOOK_URL', agentUrl)
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+
+    const app = new Hono()
+    app.get('/', async (c) => {
+      await sendDiscordAlert(c, {
+        content: 'Queue Processing Failures - on_version_update',
+        embeds: [{
+          title: '1 Messages Failed Processing',
+          fields: [{
+            name: '🔍 Detailed Failures',
+            value: 'fn=sync | Status: 500 | Authorization: Bearer secret-bearer-xyz123 | {"apikey":"super-secret-api-key-999"} | url=https://api.capgo.app/build/credentials/upload/cap-tok-777',
+          }],
+        }],
+      })
+      return c.text('ok')
+    })
+
+    await app.request('/')
+    const agentCall = fetchMock.mock.calls.find(call => call[0] === agentUrl)
+    expect(agentCall).toBeDefined()
+    const rawBody = String(agentCall![1].body)
+    expect(rawBody).not.toContain('secret-bearer-xyz123')
+    expect(rawBody).not.toContain('super-secret-api-key-999')
+    expect(rawBody).not.toContain('cap-tok-777')
+    expect(rawBody).toContain('Status: 500')
+    expect(rawBody).toContain('[redacted]')
+  })
+
+  it('redacts credentials in explicit 5xx fingerprints and keeps different queues distinct', async () => {
+    const agentUrl = 'https://t3-agent.test/webhook'
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubEnv('DISCORD_ALERT', WEBHOOK_URL)
+    vi.stubEnv('ALERT_AGENT_WEBHOOK_URL', agentUrl)
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+
+    const app = new Hono()
+    app.get('/fail', async (c) => {
+      await sendDiscordAlert500(c, 'api', 'N/A', new Error('Upstream rejected Authorization: Bearer fake-bearer-secret-4321'))
+      return c.text('ok')
+    })
+    app.get('/queue/:name', async (c) => {
+      const name = c.req.param('name')
+      await sendDiscordAlert(c, {
+        content: `🚨 **Queue Processing Failures** - ${name}`,
+        embeds: [{ title: '❌ 1 Messages Failed Processing' }],
+      })
+      return c.text('ok')
+    })
+
+    await app.request('/fail')
+    await app.request('/queue/on_channel_update')
+    await app.request('/queue/webhook_dispatcher')
+
+    const agentPayloads = fetchMock.mock.calls
+      .filter(call => call[0] === agentUrl)
+      .map(call => JSON.parse(String(call[1].body)))
+
+    expect(agentPayloads).toHaveLength(3)
+    expect(agentPayloads[0].errorMessage).not.toContain('fake-bearer-secret-4321')
+    expect(agentPayloads[0].fingerprint).not.toContain('fake-bearer-secret-4321')
+    expect(agentPayloads[0].fingerprint).toContain('[redacted]')
+    expect(agentPayloads[1].fingerprint).not.toBe(agentPayloads[2].fingerprint)
+    expect(agentPayloads[1].fingerprint).toContain('on_channel_update')
+    expect(agentPayloads[2].fingerprint).toContain('webhook_dispatcher')
+  })
 })

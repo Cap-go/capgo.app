@@ -1,7 +1,7 @@
 {
   "name": "capgo-app",
   "type": "module",
-  "version": "24.8.1",
+  "version": "24.8.3",
   "private": true,
   "workspaces": [
     "cli",
@@ -151,7 +151,6 @@
     "schemas": "bunx supabase db dump > supabase/schemas/prod.sql",
     "schemas:local": "bunx supabase db dump --local > supabase/schemas/prod.sql",
     "types": "bun ./scripts/getTypes.mjs",
-    "generate:apple-test-networks": "bun scripts/generate-apple-test-networks.ts",
     "generate:plugin-route-hosts": "bun scripts/generate-plugin-route-hosts.ts",
     "updates-edge-cache:set": "bun scripts/set-updates-edge-cache.ts",
     "plugin-state:set": "bun scripts/set-updates-edge-cache.ts --secret=PLUGIN_STATE_KV",
