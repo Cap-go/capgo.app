@@ -1,6 +1,7 @@
 import type { RESTPostAPIWebhookWithTokenJSONBody } from 'discord-api-types/v10'
 import type { Context } from 'hono'
 import { cloudlogErr } from './logging.ts'
+import { drizzleErrorFingerprintSegment, readPgErrorCauseMessage, readPgErrorCode } from './pg_errors.ts'
 import { getEnv } from './utils.ts'
 
 export interface AlertAgentPayload {
@@ -87,7 +88,7 @@ function normalizeFingerprintSegment(value: string, maxLength = 120): string {
   return value
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, ':uuid')
     .replace(/\b[0-9a-f]{16,}\b/gi, ':hex')
-    .replace(/\b\d+\b/g, ':n')
+    .replace(/(?<!pg:)\b\d+\b/g, ':n')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, maxLength)
@@ -130,6 +131,104 @@ function isAllowedAlertWebhookUrl(rawUrl: string): boolean {
   }
   catch {
     return false
+  }
+}
+
+const DRIZZLE_ALERT_ERROR_NAMES = new Set(['DrizzleError', 'DrizzleQueryError', 'TransactionRollbackError'])
+const SKIPPED_SAFE_ERROR_KEYS = new Set(['name', 'message', 'stack', 'params', 'cause', 'code'])
+
+function stripDrizzleQueryParamsFromMessage(message: string): string {
+  if (!message.includes('Failed query:'))
+    return message
+  const paramsIndex = message.lastIndexOf('\nparams:')
+  if (paramsIndex === -1)
+    return message
+  return `${message.slice(0, paramsIndex)}\nparams: [redacted]`
+}
+
+function stripDrizzleQueryParamsFromStack(stack: string): string {
+  if (!stack.includes('Failed query:'))
+    return stack
+  const paramsIndex = stack.indexOf('\nparams:')
+  if (paramsIndex === -1)
+    return stack
+  const firstFrameIndex = stack.indexOf('\n    at ', paramsIndex)
+  if (firstFrameIndex === -1)
+    return `${stack.slice(0, paramsIndex)}\nparams: [redacted]`
+  return `${stack.slice(0, paramsIndex)}\nparams: [redacted]${stack.slice(firstFrameIndex)}`
+}
+
+function buildErrorCauseSummary(error: unknown): { code?: string, causeMessage?: string, summary?: string } {
+  const code = readPgErrorCode(error)
+  const causeMessage = readPgErrorCauseMessage(error)
+  if (code && causeMessage)
+    return { code, causeMessage, summary: `[pg:${code}] ${causeMessage}` }
+  if (code)
+    return { code, summary: `[pg:${code}]` }
+  if (causeMessage)
+    return { causeMessage, summary: causeMessage }
+  return {}
+}
+
+function buildSafeErrorObject(
+  error: Error | undefined,
+  errorName: string,
+  errorMessage: string,
+  code?: string,
+  causeSummary?: string,
+): Record<string, unknown> {
+  const safeObject: Record<string, unknown> = {
+    name: errorName,
+    message: errorMessage,
+  }
+  if (code)
+    safeObject.code = code
+  if (causeSummary)
+    safeObject.cause = causeSummary
+  if (!error || typeof error !== 'object')
+    return safeObject
+
+  for (const key of Object.getOwnPropertyNames(error)) {
+    if (SKIPPED_SAFE_ERROR_KEYS.has(key))
+      continue
+    const value = (error as unknown as Record<string, unknown>)[key]
+    if (typeof value === 'string')
+      safeObject[key] = stripDrizzleQueryParamsFromMessage(value)
+    else if (typeof value === 'number' || typeof value === 'boolean')
+      safeObject[key] = value
+  }
+  return safeObject
+}
+
+export function formatAlertErrorFor500(error: Error | undefined): {
+  errorName: string
+  errorMessage: string
+  errorStack: string
+  fingerprintSegment: string
+  serializedObject: string
+} {
+  const errorName = error?.name ?? 'Error'
+  const baseMessage = stripDrizzleQueryParamsFromMessage(error?.message ?? 'Unknown error')
+  const errorStack = sanitizeAlertText(stripDrizzleQueryParamsFromStack(error?.stack ?? 'No stack trace'))
+  const isDrizzleError = DRIZZLE_ALERT_ERROR_NAMES.has(errorName)
+  const hasCause = Boolean(error && typeof error === 'object' && 'cause' in error && (error as { cause?: unknown }).cause !== undefined)
+  const { code, causeMessage, summary } = isDrizzleError || hasCause
+    ? buildErrorCauseSummary(error)
+    : {}
+  const shouldAppendCause = Boolean(summary && !baseMessage.includes(summary) && (!causeMessage || baseMessage !== causeMessage))
+  const errorMessage = sanitizeAlertText(shouldAppendCause ? `${baseMessage}\nCause: ${summary}` : baseMessage)
+  const drizzleSegment = isDrizzleError ? drizzleErrorFingerprintSegment(error) : undefined
+  const fingerprintSegment = isDrizzleError
+    ? [drizzleSegment, causeMessage].filter(Boolean).join('|') || errorMessage
+    : errorMessage
+  const safeObject = buildSafeErrorObject(error, errorName, errorMessage, code, summary)
+
+  return {
+    errorName,
+    errorMessage,
+    errorStack,
+    fingerprintSegment,
+    serializedObject: sanitizeAlertText(JSON.stringify(safeObject, null, 2)),
   }
 }
 

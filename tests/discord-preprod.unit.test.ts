@@ -280,4 +280,54 @@ describe('generic alert field sanitization for agent webhook', () => {
     expect(agentPayloads[1].fingerprint).toContain('on_channel_update')
     expect(agentPayloads[2].fingerprint).toContain('webhook_dispatcher')
   })
+
+  it.each([
+    { name: 'backend discord', send500: sendDiscordAlert500 },
+    { name: 'plugin runtime discord', send500: sendPluginDiscordAlert500 },
+  ])('$name redacts Drizzle query params and appends Postgres cause details on 500 alerts', async ({ send500 }) => {
+    const agentUrl = 'https://t3-agent.test/webhook'
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubEnv('DISCORD_ALERT', WEBHOOK_URL)
+    vi.stubEnv('ALERT_AGENT_WEBHOOK_URL', agentUrl)
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+
+    const pgCause = Object.assign(new Error('cannot execute UPDATE in a read-only transaction'), {
+      code: '25006',
+    })
+    const drizzleErr = Object.assign(
+      new Error('Failed query: UPDATE public.stripe_info SET is_above_plan = $1 WHERE customer_id = $2\nparams: false,cus_fake_example_123,prod_fake_example_456'),
+      {
+        name: 'DrizzleQueryError',
+        query: 'UPDATE public.stripe_info SET is_above_plan = $1 WHERE customer_id = $2',
+        params: [false, 'cus_fake_example_123', 'prod_fake_example_456'],
+        cause: pgCause,
+        stack: 'DrizzleQueryError: Failed query: UPDATE public.stripe_info SET is_above_plan = $1 WHERE customer_id = $2\nparams: false,cus_fake_example_123,prod_fake_example_456\n    at updatePlanStatus (index.js:10:5)',
+      },
+    )
+
+    const app = new Hono()
+    app.post('/triggers/cron_stat_org', async (c) => {
+      await send500(c, 'api', '{"orgId":"org-fake"}', drizzleErr)
+      return c.text('ok')
+    })
+
+    await app.request('https://api.capgo.app/triggers/cron_stat_org', { method: 'POST' })
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    for (const [, init] of fetchMock.mock.calls) {
+      const rawBody = String(init?.body)
+      expect(rawBody).not.toContain('cus_fake_example_123')
+      expect(rawBody).not.toContain('prod_fake_example_456')
+      expect(rawBody).toContain('params: [redacted]')
+      expect(rawBody).toContain('[pg:25006] cannot execute UPDATE in a read-only transaction')
+    }
+
+    const agentCall = fetchMock.mock.calls.find(call => call[0] === agentUrl)
+    const agentPayload = JSON.parse(String(agentCall![1].body))
+    expect(agentPayload.errorMessage).toContain('Cause: [pg:25006] cannot execute UPDATE in a read-only transaction')
+    expect(agentPayload.stack).toContain('at updatePlanStatus')
+    expect(agentPayload.fingerprint).toContain('stripe_info:pg:25006')
+    expect(agentPayload.fingerprint).toContain('cannot execute UPDATE in a read-only transaction')
+  })
 })

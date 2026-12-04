@@ -6,6 +6,7 @@ import type { SendDiscordAlertOptions } from './alert_webhook.ts'
 import {
   buildAlertFingerprint,
   fanOutDiscordAndAgentAlert,
+  formatAlertErrorFor500,
   getAlertEnvironment,
   normalizedAlertUrlPath,
   redactAlertUrl,
@@ -106,9 +107,13 @@ export function sendDiscordAlert500(c: Context, functionName: string, body: stri
   const url = redactAlertUrl(c.req.url)
   const rawHeaders = Object.fromEntries((c.req.raw.headers as any).entries())
   const headers = sanitizeSensitiveHeaders(rawHeaders)
-  const errorMessage = e?.message ?? 'Unknown error'
-  const errorStack = e?.stack ?? 'No stack trace'
-  const errorName = e?.name ?? 'Error'
+  const {
+    errorName,
+    errorMessage,
+    errorStack,
+    fingerprintSegment,
+    serializedObject,
+  } = formatAlertErrorFor500(e)
   const rawStatus = (e as unknown as { status?: unknown })?.status
   const status = typeof rawStatus === 'number' ? rawStatus : 500
   const envName = getAlertEnvironment(c)
@@ -150,7 +155,7 @@ export function sendDiscordAlert500(c: Context, functionName: string, body: stri
           },
           {
             name: '🔍 Full Error Object',
-            value: `\`\`\`json\n${JSON.stringify(e, Object.getOwnPropertyNames(e), 2).substring(0, 1000)}\n\`\`\``,
+            value: `\`\`\`json\n${serializedObject.substring(0, 1000)}\n\`\`\``,
             inline: false,
           },
         ],
@@ -178,7 +183,7 @@ export function sendDiscordAlert500(c: Context, functionName: string, body: stri
         method,
         normalizedAlertUrlPath(url),
         errorName,
-        errorMessage,
+        fingerprintSegment,
       ]),
     },
   }).catch((e: any) => {

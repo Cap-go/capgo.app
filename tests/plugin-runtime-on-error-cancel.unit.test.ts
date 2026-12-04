@@ -87,4 +87,61 @@ describe('plugin_runtime onError client cancel', () => {
     )
     expect(response.status).not.toBe(499)
   })
+
+  it('suppresses Drizzle alerts on intermediate queue retries and alerts when budget is exhausted', async () => {
+    const { sendDiscordAlert500 } = await import('../supabase/functions/_backend/plugin_runtime/utils/discord.ts')
+    const { capturePosthogException } = await import('../supabase/functions/_backend/plugin_runtime/utils/posthog.ts')
+    vi.mocked(sendDiscordAlert500).mockClear()
+    vi.mocked(capturePosthogException).mockClear()
+
+    const { onError } = await import('../supabase/functions/_backend/plugin_runtime/utils/on_error.ts')
+    const drizzleErr = Object.assign(new Error('Failed query: UPDATE public.stripe_info'), {
+      name: 'DrizzleQueryError',
+      cause: Object.assign(new Error('cannot execute UPDATE in a read-only transaction'), { code: '25006' }),
+    })
+
+    const retryReq = new Request('https://api.capgo.app/triggers/cron_stat_org', {
+      method: 'POST',
+      headers: {
+        'x-capgo-queue-max-reads': '5',
+        'x-capgo-queue-name': 'cron_stat_org',
+        'x-capgo-queue-read-count': '2',
+      },
+    })
+    const retryResponse = await onError('plugin')(drizzleErr, {
+      get: (key: string) => key === 'requestId' ? 'rid' : undefined,
+      json: (body: unknown, status: number) => ({ body, status }),
+      req: {
+        method: 'POST',
+        url: retryReq.url,
+        raw: retryReq,
+      },
+    } as any)
+
+    expect(retryResponse.status).toBe(500)
+    expect(sendDiscordAlert500).not.toHaveBeenCalled()
+    expect(capturePosthogException).not.toHaveBeenCalled()
+
+    const finalReq = new Request('https://api.capgo.app/triggers/cron_stat_org', {
+      method: 'POST',
+      headers: {
+        'x-capgo-queue-max-reads': '5',
+        'x-capgo-queue-name': 'cron_stat_org',
+        'x-capgo-queue-read-count': '5',
+      },
+    })
+    const finalResponse = await onError('plugin')(drizzleErr, {
+      get: (key: string) => key === 'requestId' ? 'rid' : undefined,
+      json: (body: unknown, status: number) => ({ body, status }),
+      req: {
+        method: 'POST',
+        url: finalReq.url,
+        raw: finalReq,
+      },
+    } as any)
+
+    expect(finalResponse.status).toBe(500)
+    expect(sendDiscordAlert500).toHaveBeenCalledOnce()
+    expect(capturePosthogException).toHaveBeenCalledOnce()
+  })
 })
