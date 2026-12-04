@@ -234,7 +234,7 @@ displayStore.defaultBack = '/apps'
               >
                 {{ t('start-onboarding') }}
               </button>
-              <span v-if="!canCreateApp" id="cannot-add-app-no-permission" class="text-sm text-slate-600 dark:text-slate-300">{{ t('cannot-add-app-no-permission') }}</span>
+              <span v-if="!canCreateApp" id="cannot-add-app-no-permission" class="sr-only">{{ t('cannot-add-app-no-permission') }}</span>
             </div>
           </div>
           <!-- App table: skeleton rows on first load instead of a full-page spinner; always visible even when payment failed -->
