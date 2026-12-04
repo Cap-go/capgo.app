@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import IconCopy from '~icons/lucide/copy'
 import IconAlert from '~icons/lucide/triangle-alert'
@@ -22,6 +22,7 @@ const orgId = computed(() => organizationStore.currentOrganization?.gid ?? '')
 const apps = ref<LegacyChannelSelfApp[]>([])
 const dismissedOrgId = ref('')
 const copied = ref(false)
+const dialogEl = ref<HTMLDialogElement | null>(null)
 let requestId = 0
 
 const open = computed(() => apps.value.length > 0 && dismissedOrgId.value !== orgId.value && orgId.value !== '')
@@ -71,33 +72,25 @@ async function copyCommand() {
   copied.value = true
 }
 
-function onKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && open.value)
-    close()
-}
-
-watch(open, (isOpen) => {
-  if (isOpen)
-    window.addEventListener('keydown', onKeydown)
-  else
-    window.removeEventListener('keydown', onKeydown)
+watch(dialogEl, (el) => {
+  if (el && !el.open)
+    el.showModal()
 })
 
-onUnmounted(() => window.removeEventListener('keydown', onKeydown))
+onBeforeUnmount(() => {
+  dialogEl.value?.close()
+})
 </script>
 
 <template>
-  <div
-    v-if="open"
-    class="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/60 p-4"
-    role="presentation"
-  >
-    <div
-      role="dialog"
-      aria-modal="true"
+  <Teleport to="body">
+    <dialog
+      v-if="open"
+      ref="dialogEl"
       aria-labelledby="legacy-channel-self-title"
       data-test="legacy-channel-self-modal"
-      class="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-slate-900 sm:p-8"
+      class="m-auto max-h-[90dvh] w-[calc(100%_-_2rem)] max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 text-slate-900 shadow-2xl backdrop:bg-slate-950/60 sm:p-8 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+      @cancel.prevent="close"
     >
       <div class="mb-5 flex items-start gap-4">
         <div class="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
@@ -158,6 +151,6 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
           {{ t(copied ? 'legacy-channel-self-copied' : 'legacy-channel-self-copy') }}
         </button>
       </div>
-    </div>
-  </div>
+    </dialog>
+  </Teleport>
 </template>
