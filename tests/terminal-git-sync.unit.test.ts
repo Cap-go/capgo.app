@@ -285,9 +285,12 @@ describe.runIf(hasGit)('terminal git sync script', () => {
     execFileSync('git', ['init', '-q', '--bare', '-b', 'main', branchRemote])
     const seedMain = mkdtempSync(join(root, 'seed-main-'))
     writeFileSync(join(seedMain, 'main-only.txt'), 'from main')
+    writeFileSync(join(seedMain, 'entry'), 'file on main')
     expect(run('push', seedMain, 'main commit', branchRemote, 'main')).toMatchObject({ ok: true, status: 'pushed' })
     const seedRelease = mkdtempSync(join(root, 'seed-release-'))
     writeFileSync(join(seedRelease, 'release-only.txt'), 'from release')
+    execFileSync('mkdir', ['-p', join(seedRelease, 'entry')])
+    writeFileSync(join(seedRelease, 'entry/child'), 'dir child on release')
     expect(run('push', seedRelease, 'release commit', branchRemote, 'release')).toMatchObject({ ok: true, status: 'pushed' })
 
     const ws = mkdtempSync(join(root, 'branch-ws-'))
@@ -302,6 +305,7 @@ describe.runIf(hasGit)('terminal git sync script', () => {
     expect(run('push', ws, 'save dirty', branchRemote, 'main')).toMatchObject({ ok: true, status: 'pushed' })
     expect(run('pull', ws, undefined, branchRemote, 'release')).toMatchObject({ ok: true, status: 'pulled' })
     expect(readFileSync(join(ws, 'release-only.txt'), 'utf8')).toBe('from release')
+    expect(readFileSync(join(ws, 'entry/child'), 'utf8')).toBe('dir child on release')
     writeFileSync(join(ws, 'release-next.txt'), 'next')
     expect(run('push', ws, 'release next', branchRemote, 'release')).toMatchObject({ ok: true, status: 'pushed' })
     const releaseFiles = execFileSync('git', ['--git-dir', branchRemote, 'ls-tree', '-r', '--name-only', 'release'], { encoding: 'utf8' })
@@ -311,9 +315,10 @@ describe.runIf(hasGit)('terminal git sync script', () => {
     // Pushing directly to main while the workspace holds release's files is rejected.
     expect(run('push', ws, 'wrong branch push', branchRemote, 'main')).toMatchObject({ ok: false, status: 'failed' })
 
-    // Returning to the cached main scope restores main's files and removes release's files.
+    // Returning to the cached main scope prunes empty tracked directories (entry/) and restores main's file (entry).
     expect(run('pull', ws, undefined, branchRemote, 'main')).toMatchObject({ ok: true, status: 'pulled' })
     expect(readFileSync(join(ws, 'main-only.txt'), 'utf8')).toBe('dirty edit')
+    expect(readFileSync(join(ws, 'entry'), 'utf8')).toBe('file on main')
     expect(spawnSync('test', ['-e', join(ws, 'release-only.txt')]).status).not.toBe(0)
     expect(spawnSync('test', ['-e', join(ws, 'release-next.txt')]).status).not.toBe(0)
     expect(run('push', ws, 'still main', branchRemote, 'main')).toMatchObject({ ok: true, status: 'pushed' })

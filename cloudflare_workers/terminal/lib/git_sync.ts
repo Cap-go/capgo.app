@@ -183,17 +183,27 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     'else',
     '  rm -f "$GIT_DIR/.capgo-ignored"',
     'fi',
-    // Transitioning cleanly from a previously active scope: remove its clean tracked files only after
-    // fetch and ignored-collision checks passed, and when returning to an existing target scope, restore
-    // that scope's HEAD working tree (preserving unpublished commits) before merging FETCH_HEAD.
-    'if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then GIT_DIR="$PREV_DIR" g ls-files -z | xargs -0 rm -f -- 2>/dev/null || true; fi',
+    // Transitioning cleanly from a previously active scope: remove its clean tracked files and prune
+    // any parent directories left empty (without touching untracked/ignored files) only after fetch
+    // and ignored-collision checks passed. Restore the previous scope if target checkout fails.
+    'if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then',
+    '  GIT_DIR="$PREV_DIR" g ls-files -z | xargs -0 rm -f -- 2>/dev/null || true',
+    '  GIT_DIR="$PREV_DIR" g -c core.quotepath=false ls-files | while IFS= read -r p; do',
+    '    d=$(dirname -- "$p")',
+    '    while [ "$d" != "." ] && [ "$d" != "/" ]; do',
+    '      rmdir -- "$d" 2>/dev/null || break',
+    '      d=$(dirname -- "$d")',
+    '    done',
+    '  done',
+    'fi',
+    'restore_prev() { if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then GIT_DIR="$PREV_DIR" g checkout-index -a 2>/dev/null || true; fi; }',
     'if g rev-parse -q --verify HEAD >/dev/null; then',
-    '  if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then g read-tree HEAD && g checkout-index -a || exit 1; fi',
+    '  if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then g read-tree HEAD && g checkout-index -a || { restore_prev; exit 1; }; fi',
     // --allow-unrelated-histories lets a fresh workspace that committed before pulling merge with a repo initialized with a README.
     '  g merge --no-edit --allow-unrelated-histories FETCH_HEAD 2>&1 || { if [ -f "$GIT_DIR/MERGE_HEAD" ]; then mark_active; echo "Conflicted files:"; g diff --name-only --diff-filter=U; echo "CAPGO_GIT_MERGE_CONFLICT"; fi; exit 1; }',
     'else',
     // A fresh sandbox: check out the branch without -f and with --no-overwrite-ignore so local files are never overwritten.
-    '  g checkout -q --no-overwrite-ignore -B "$CAPGO_GIT_BRANCH" FETCH_HEAD 2>&1 || exit 1',
+    '  g checkout -q --no-overwrite-ignore -B "$CAPGO_GIT_BRANCH" FETCH_HEAD 2>&1 || { restore_prev; exit 1; }',
     'fi',
     'mark_active',
     'g branch -q --set-upstream-to="origin/$CAPGO_GIT_BRANCH" 2>/dev/null',
