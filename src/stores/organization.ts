@@ -201,6 +201,8 @@ export const useOrganizationStore = defineStore('organization', () => {
   // Catalog requests have their own generation: an icon load starting while a
   // catalog request is in flight must not discard its response.
   let organizationAppCatalogLoadRun = 0
+  let organizationListFetchRun = 0
+  let organizationEvictionVersion = 0
 
   const getMemberImageKey = (member: { uid?: string | null, id?: number | string | null, email?: string | null }) => {
     return String(member.uid ?? member.id ?? member.email ?? '')
@@ -697,7 +699,7 @@ export const useOrganizationStore = defineStore('organization', () => {
     return org.role as OrganizationRole
   }
 
-  const setCurrentOrganization = (id: string) => {
+  const setCurrentOrganization = (id: string, options: { explicit?: boolean } = {}) => {
     const organization = organizations.value.find(org => org.gid === id)
     if (!organization) {
       // The id isn't in the user's org list (e.g. an `?oid=` pointing at an org
@@ -708,7 +710,7 @@ export const useOrganizationStore = defineStore('organization', () => {
       console.error(`setCurrentOrganization: no organization with id "${id}" in the user's org list; keeping the current organization`)
       return
     }
-    if (currentOrganization.value?.gid !== organization.gid) {
+    if (options.explicit !== false && currentOrganization.value?.gid !== organization.gid) {
       selectionVersion.value += 1
       lastSelectedOrgId.value = organization.gid
     }
@@ -720,7 +722,7 @@ export const useOrganizationStore = defineStore('organization', () => {
     if (!organization)
       throw new Error('User has no main organization')
 
-    setCurrentOrganization(organization.gid)
+    setCurrentOrganization(organization.gid, { explicit: false })
   }
   const setCurrentOrganizationToFirst = () => {
     const organization = organizations.value.find(org => isSelectableOrganization(org))
@@ -728,7 +730,7 @@ export const useOrganizationStore = defineStore('organization', () => {
       currentOrganization.value = undefined
       return
     }
-    setCurrentOrganization(organization.gid)
+    setCurrentOrganization(organization.gid, { explicit: false })
   }
 
   const getMembers = async (onSignedImages?: SignedMemberImageCallback): Promise<ExtendedOrganizationMembers> => {
@@ -794,6 +796,7 @@ export const useOrganizationStore = defineStore('organization', () => {
           _appsCatalogLoadedAt.value = 0
           appsCatalogOrgAppCounts = new Map()
           organizationAppCatalogLoadRun += 1
+          organizationListFetchRun += 1
           _initialLoadPromise.value = createDeferredPromise<boolean>()
           currentOrganization.value = undefined
           currentRole.value = null
@@ -803,6 +806,9 @@ export const useOrganizationStore = defineStore('organization', () => {
       _initialized.value = true
     }
 
+    const fetchRun = ++organizationListFetchRun
+    const evictionVersion = organizationEvictionVersion
+
     // We have RLS that ensure that we only select rows where we are member or owner
     // Using get_orgs_v7 which includes 2FA and password policy fields
     const { data, error } = await capgo
@@ -810,9 +816,13 @@ export const useOrganizationStore = defineStore('organization', () => {
 
     if (error) {
       console.error('Cannot get orgs!', error)
-      clearWebsitePaidUserCookie()
+      if (fetchRun === organizationListFetchRun && evictionVersion === organizationEvictionVersion)
+        clearWebsitePaidUserCookie()
       throw error
     }
+
+    if (fetchRun !== organizationListFetchRun || evictionVersion !== organizationEvictionVersion)
+      return
 
     const logoLoadRun = ++organizationLogoLoadRun
     const mappedData = data.map((item, id) => {
@@ -973,6 +983,7 @@ export const useOrganizationStore = defineStore('organization', () => {
   }
 
   const evictOrganization = (orgId: string) => {
+    organizationEvictionVersion += 1
     const nextOrganizations = new Map(_organizations.value)
     nextOrganizations.delete(orgId)
     _organizations.value = nextOrganizations

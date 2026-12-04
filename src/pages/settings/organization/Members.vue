@@ -824,17 +824,20 @@ async function cannotDeleteOwner() {
                     return false
                   }
 
+                  const selectionVersionBeforeDelegation = organizationStore.selectionVersion
                   const promoted = await _changeMemberPermission(selectedUser, 'org_super_admin', targetOrgId)
                   if (!promoted)
                     return false
 
-                  const wasViewingTargetOrg = currentOrganization.value?.gid === targetOrgId
                   const deleted = await _deleteMember(currentMember, targetOrgId)
                   if (!deleted)
                     return false
 
                   selectedUserToDelegateAdmin.value = null
-                  if (wasViewingTargetOrg)
+                  const userSwitchedOrg = organizationStore.selectionVersion !== selectionVersionBeforeDelegation
+                    && currentOrganization.value?.gid === organizationStore.lastSelectedOrgId
+                    && currentOrganization.value?.gid !== targetOrgId
+                  if (!userSwitchedOrg)
                     await router.push('/apps')
 
                   return true
