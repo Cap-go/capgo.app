@@ -1181,6 +1181,7 @@
   "builder-promo-s5-lead2": "All that's left is your first build.",
   "builder-promo-s5-cta": "Start my first build",
   "builds": "Builds",
+  "build-credentials-tab": "Credentials",
   "builds-last-month-trend": "Native builds last 30 days (total, iOS, Android)",
   "builds-period": "Builds in period",
   "builds-trend": "Native builds trend (total, iOS, Android)",

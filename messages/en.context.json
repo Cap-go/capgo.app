@@ -1,6 +1,7 @@
 {
   "credits-pricing-terminal-subtitle": "Used in Capgo web console areas: pages/settings/organization. Role: UI sentence. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "credits-pricing-terminal-title": "Used in Capgo web console areas: pages/settings/organization. Role: section or dialog title. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "build-credentials-tab": "Sub-tab label under Builds for the page holding native signing credentials and the OTA encryption key vault.",
   "ota-key-vault": "Heading of the optional vault that stores the live update private key encrypted on the customer's side.",
   "ota-key-vault-conflict": "Shown when another client changed the stored key since this page loaded.",
   "ota-key-vault-load-failed": "Error when the key vault status cannot be loaded.",
