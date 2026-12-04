@@ -270,6 +270,96 @@ describe('iOS signing setup', () => {
     expect(deleted).toEqual(['/certificates/C_ORPHAN'])
   })
 
+  it('keeps the newly created certificate intact when a write commits before throwing database_unavailable, so retry succeeds', async () => {
+    const deleted: string[] = []
+    let certificateContent = ''
+    let failFirstSave = true
+    state.onStore = (input) => {
+      if (failFirstSave && input.onlyIfKeyAbsent === 'BUILD_CERTIFICATE_BASE64') {
+        failFirstSave = false
+        // Simulate Postgres committing the row, then dropping the connection before returning.
+        Object.assign(state.stored, input.incoming)
+        const err = new Error('Cannot store build credentials') as Error & { status: number, cause: { error: string } }
+        err.status = 503
+        err.cause = { error: 'database_unavailable' }
+        throw err
+      }
+    }
+    const fetchImpl = async (url: string, init?: RequestInit) => {
+      const path = url.replace('https://api.appstoreconnect.apple.com/v1', '')
+      const method = init?.method ?? 'GET'
+      if (method === 'POST' && path === '/certificates') {
+        certificateContent = issueCertificate(JSON.parse(init!.body as string).data.attributes.csrContent)
+        return Response.json({ data: { id: 'C_COMMITTED', attributes: { certificateContent, expirationDate: '2027-12-01' } } }, { status: 201 })
+      }
+      if (method === 'DELETE' && path.startsWith('/certificates/')) {
+        deleted.push(path)
+        return new Response(null, { status: 204 })
+      }
+      if (method === 'GET' && path.startsWith('/certificates?')) {
+        return Response.json({
+          data: deleted.includes('/certificates/C_COMMITTED')
+            ? []
+            : [{ id: 'C_COMMITTED', attributes: { certificateContent, expirationDate: '2027-12-01', certificateType: 'DISTRIBUTION' } }],
+        })
+      }
+      if (path.startsWith('/bundleIds?'))
+        return Response.json({ data: [{ id: 'B1', attributes: { identifier: 'com.example.app' } }] })
+      if (path.startsWith('/profiles?'))
+        return Response.json({ data: [] })
+      if (method === 'POST' && path === '/profiles')
+        return Response.json({ data: { id: 'P1', attributes: { name: 'Capgo com.example.app AppStore', profileContent: 'PROFILE', expirationDate: '2027-12-01' } } }, { status: 201 })
+      return new Response('{}', { status: 404 })
+    }
+
+    await expect(setupIosSigning(c, { appId: 'com.example.app', actor, distribution: 'app_store', fetchImpl })).rejects.toThrow('Cannot store build credentials')
+    expect(deleted).toEqual([])
+    expect(state.stored.BUILD_CERTIFICATE_BASE64).toBeTruthy()
+
+    // Retry reuses the committed certificate instead of hitting certificate_not_in_team.
+    const retryResult = await setupIosSigning(c, { appId: 'com.example.app', actor, distribution: 'app_store', fetchImpl })
+    expect(retryResult.certificate).toMatchObject({ id: 'C_COMMITTED', created: false })
+    expect(deleted).toEqual([])
+  })
+
+  it('revokes the newly created certificate when database_unavailable did not persist it, and skips revocation if reconciliation also fails', async () => {
+    const deleted: string[] = []
+    state.onStore = () => {
+      const err = new Error('Cannot store build credentials') as Error & { status: number, cause: { error: string } }
+      err.status = 503
+      err.cause = { error: 'database_unavailable' }
+      throw err
+    }
+    const fetchImpl = async (url: string, init?: RequestInit) => {
+      const path = url.replace('https://api.appstoreconnect.apple.com/v1', '')
+      const method = init?.method ?? 'GET'
+      if (method === 'POST' && path === '/certificates') {
+        const id = deleted.length === 0 ? 'C_UNSAVED' : 'C_UNCERTAIN'
+        const certificateContent = issueCertificate(JSON.parse(init!.body as string).data.attributes.csrContent)
+        return Response.json({ data: { id, attributes: { certificateContent, expirationDate: '2027-12-01' } } }, { status: 201 })
+      }
+      if (method === 'DELETE' && path.startsWith('/certificates/')) {
+        deleted.push(path)
+        return new Response(null, { status: 204 })
+      }
+      return new Response('{}', { status: 404 })
+    }
+
+    // 1. Write did not persist and reconciliation read succeeds: safe to revoke.
+    await expect(setupIosSigning(c, { appId: 'com.example.app', actor, distribution: 'app_store', fetchImpl })).rejects.toThrow('Cannot store build credentials')
+    expect(deleted).toEqual(['/certificates/C_UNSAVED'])
+
+    // 2. Reconciliation read also fails (DB still down): leave certificate intact instead of guessing.
+    let loads = 0
+    state.onLoad = () => {
+      loads++
+      if (loads >= 2)
+        throw new Error('database still unavailable')
+    }
+    await expect(setupIosSigning(c, { appId: 'com.example.app', actor, distribution: 'app_store', fetchImpl })).rejects.toThrow('Cannot store build credentials')
+    expect(deleted).toEqual(['/certificates/C_UNSAVED'])
+  })
+
   it('never overwrites a newer two-device profile with an older one-device snapshot', async () => {
     const { csrPem, privateKeyPem } = await (await import('../supabase/functions/_backend/public/build/apple_connect.ts')).generateSigningKey()
     const certContent = issueCertificate(csrPem)

@@ -84,6 +84,13 @@ function isCredentialsRaceError(error: unknown): boolean {
   return status === 409 && (code === 'build_credentials_key_exists' || code === 'build_credentials_conflict')
 }
 
+function isDeterministicPreCommitError(error: unknown): boolean {
+  if (!error || typeof error !== 'object')
+    return false
+  const status = (error as { status?: unknown }).status
+  return typeof status === 'number' && status >= 400 && status < 500
+}
+
 /** Registers with Apple every enrolled iPhone of the app and verifies stored Apple ids belong to the current team. */
 export async function registerEnrolledDevices(c: Context, asc: AscClient, appId: string): Promise<{ registered: DeviceRow[], failed: IosSigningResult['failed_devices'] }> {
   const rows = await loadDevices(c, appId)
@@ -247,6 +254,7 @@ export async function setupIosSigning(c: Context, input: {
       if (newTeamId)
         certificateIncoming.APP_STORE_CONNECT_TEAM_ID = newTeamId
       let certHandled = false
+      let writeOutcomeUncertain = false
       const revokeUnusedCert = async (reason: string) => {
         await deleteCertificate(asc, cert.id).catch(revokeError =>
           cloudlogErr({ requestId: c.get('requestId'), message: reason, app_id: appId, certificate_id: cert.id, error: revokeError instanceof Error ? revokeError.message : String(revokeError) }),
@@ -255,12 +263,16 @@ export async function setupIosSigning(c: Context, input: {
       try {
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
+            writeOutcomeUncertain = true
             const saved = await storeBuildCredentials(c, { appId, platform: 'ios', mode: 'merge', onlyIfKeyAbsent: 'BUILD_CERTIFICATE_BASE64', incoming: certificateIncoming, actor })
+            writeOutcomeUncertain = false
             expectedUpdatedAt = saved?.updated_at ?? expectedUpdatedAt
             certHandled = true
             break
           }
           catch (saveError) {
+            if (isDeterministicPreCommitError(saveError))
+              writeOutcomeUncertain = false
             if (!isCredentialsRaceError(saveError))
               throw saveError
             const reloaded = await loadStoredBuildCredentialsWithVersion(c, appId, 'ios')
@@ -296,8 +308,23 @@ export async function setupIosSigning(c: Context, input: {
         }
       }
       catch (error) {
-        if (!certHandled)
-          await revokeUnusedCert('Failed to revoke unsaved iOS distribution certificate')
+        if (!certHandled) {
+          let shouldRevoke = !writeOutcomeUncertain
+          if (writeOutcomeUncertain) {
+            try {
+              const reconciled = await loadStoredBuildCredentialsWithVersion(c, appId, 'ios')
+              shouldRevoke = reconciled?.credentials?.BUILD_CERTIFICATE_BASE64 !== p12
+            }
+            catch (reconcileError) {
+              // Cannot confirm whether Postgres committed our certificate; keep it live rather than
+              // revoking a stored private key into certificate_not_in_team on retry.
+              cloudlogErr({ requestId: c.get('requestId'), message: 'Failed to reconcile iOS certificate save state; skipping revocation', app_id: appId, certificate_id: cert.id, error: reconcileError instanceof Error ? reconcileError.message : String(reconcileError) })
+              shouldRevoke = false
+            }
+          }
+          if (shouldRevoke)
+            await revokeUnusedCert('Failed to revoke unsaved iOS distribution certificate')
+        }
         throw error
       }
     }
