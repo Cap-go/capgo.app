@@ -249,7 +249,9 @@ displayStore.defaultBack = '/apps'
           </div>
           <!-- App table: skeleton rows on first load instead of a full-page spinner; always visible even when payment failed -->
           <div v-else class="flex flex-col overflow-hidden overflow-y-auto bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+            <!-- Keyed by org: switching orgs clears the search, and a fresh table starts with that cleared search box. -->
             <AppTable
+              :key="currentOrganization?.gid ?? ''"
               :current-page="currentPage"
               :search="searchQuery"
               :apps="apps"
