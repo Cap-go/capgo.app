@@ -1,0 +1,158 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const {
+  closeClientMock,
+  cloudlogErrMock,
+  cloudlogMock,
+  getPgClientMock,
+} = vi.hoisted(() => ({
+  closeClientMock: vi.fn(),
+  cloudlogErrMock: vi.fn(),
+  cloudlogMock: vi.fn(),
+  getPgClientMock: vi.fn(),
+}))
+
+vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+  cloudlog: cloudlogMock,
+  cloudlogErr: cloudlogErrMock,
+}))
+
+vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+  beginWriteTransaction: vi.fn(),
+  checkoutPgClient: vi.fn(),
+  closeClient: closeClientMock,
+  getPgClient: getPgClientMock,
+  releasePgClient: vi.fn(),
+  withPgTransaction: vi.fn(),
+}))
+
+function createContext() {
+  return {
+    get: (key: string) => key === 'requestId' ? 'req-test' : undefined,
+  } as any
+}
+
+const sampleOverride = {
+  app_id: 'com.example.app',
+  channel_id: 42,
+  device_id: '11111111-1111-4111-8111-111111111111',
+  is_self_set: false,
+  owner_org: '22222222-2222-4222-8222-222222222222',
+}
+
+describe('updateOrCreateChannelDevice', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('retries once on a fresh pg client when the pre-check SELECT hits a dead connection', async () => {
+    const deadConnectionError = new Error('Client has encountered a connection error and is not queryable')
+    const deadClient = {
+      query: vi.fn(async () => {
+        throw deadConnectionError
+      }),
+    }
+    const freshClient = {
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes('FROM public.channel_devices'))
+          return { rows: [] }
+        if (sql.startsWith('INSERT INTO public.channel_devices'))
+          return { rows: [] }
+        throw new Error(`Unexpected SQL: ${sql}`)
+      }),
+    }
+    getPgClientMock
+      .mockResolvedValueOnce(deadClient)
+      .mockResolvedValueOnce(freshClient)
+
+    const { updateOrCreateChannelDevice } = await import('../supabase/functions/_backend/utils/supabase.ts')
+    const result = await updateOrCreateChannelDevice(createContext(), sampleOverride)
+
+    expect(result).toEqual({ error: null })
+    // Must not swallow the SELECT failure and attempt an upsert on the broken client.
+    expect(deadClient.query).toHaveBeenCalledTimes(1)
+    expect(freshClient.query).toHaveBeenCalledTimes(2)
+    expect(closeClientMock).toHaveBeenCalledTimes(2)
+    expect(closeClientMock).toHaveBeenNthCalledWith(1, expect.anything(), deadClient)
+    expect(closeClientMock).toHaveBeenNthCalledWith(2, expect.anything(), freshClient)
+  })
+
+  it('retries once on a fresh pg client when the upsert hits a transient connection termination', async () => {
+    const terminatedError = Object.assign(new Error('Connection terminated unexpectedly'), { code: '57P01' })
+    const firstClient = {
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes('FROM public.channel_devices'))
+          return { rows: [] }
+        throw terminatedError
+      }),
+    }
+    const freshClient = {
+      query: vi.fn(async () => ({ rows: [] })),
+    }
+    getPgClientMock
+      .mockResolvedValueOnce(firstClient)
+      .mockResolvedValueOnce(freshClient)
+
+    const { updateOrCreateChannelDevice } = await import('../supabase/functions/_backend/utils/supabase.ts')
+    const result = await updateOrCreateChannelDevice(createContext(), sampleOverride)
+
+    expect(result).toEqual({ error: null })
+    expect(getPgClientMock).toHaveBeenCalledTimes(2)
+    expect(closeClientMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not retry non-transient SQL errors such as foreign key violations', async () => {
+    const fkError = Object.assign(new Error('insert or update on table "channel_devices" violates foreign key constraint'), {
+      code: '23503',
+    })
+    const client = {
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes('FROM public.channel_devices'))
+          return { rows: [] }
+        throw fkError
+      }),
+    }
+    getPgClientMock.mockResolvedValueOnce(client)
+
+    const { updateOrCreateChannelDevice } = await import('../supabase/functions/_backend/utils/supabase.ts')
+    const result = await updateOrCreateChannelDevice(createContext(), sampleOverride)
+
+    expect(result).toEqual({ error: fkError })
+    expect(getPgClientMock).toHaveBeenCalledTimes(1)
+    expect(closeClientMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns the last error when both attempts fail with transient connection errors', async () => {
+    const firstError = Object.assign(new Error('Connection terminated unexpectedly'), { code: '57P01' })
+    const secondError = Object.assign(new Error('Connection terminated unexpectedly'), { code: '08006' })
+    const client1 = { query: vi.fn(async () => { throw firstError }) }
+    const client2 = { query: vi.fn(async () => { throw secondError }) }
+    getPgClientMock
+      .mockResolvedValueOnce(client1)
+      .mockResolvedValueOnce(client2)
+
+    const { updateOrCreateChannelDevice } = await import('../supabase/functions/_backend/utils/supabase.ts')
+    const result = await updateOrCreateChannelDevice(createContext(), sampleOverride)
+
+    expect(result).toEqual({ error: secondError })
+    expect(getPgClientMock).toHaveBeenCalledTimes(2)
+    expect(closeClientMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('skips upsert when the existing row already matches all fields', async () => {
+    const client = {
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes('FROM public.channel_devices'))
+          return { rows: [{ row: { ...sampleOverride, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' } }] }
+        throw new Error(`Unexpected upsert: ${sql}`)
+      }),
+    }
+    getPgClientMock.mockResolvedValueOnce(client)
+
+    const { updateOrCreateChannelDevice } = await import('../supabase/functions/_backend/utils/supabase.ts')
+    const result = await updateOrCreateChannelDevice(createContext(), sampleOverride)
+
+    expect(result).toEqual({ error: null })
+    expect(client.query).toHaveBeenCalledTimes(1)
+  })
+})

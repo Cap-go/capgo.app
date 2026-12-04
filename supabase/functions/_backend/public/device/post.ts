@@ -4,6 +4,7 @@ import type { Database } from '../../utils/supabase.types.ts'
 import type { DeviceLink } from './delete.ts'
 import { syncLegacyChannelSelfOverrideForDevice } from '../../utils/channelSelfStore.ts'
 import { BRES, quickError, simpleError } from '../../utils/hono.ts'
+import { isTransientDatabaseError, readPgErrorCode } from '../../utils/pg_errors.ts'
 import { apikeyPrincipal, queryJson, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { updateOrCreateChannelDevice } from '../../utils/supabase.ts'
@@ -14,12 +15,20 @@ export async function post(c: Context<MiddlewareKeyVariables, any, object>, body
     throw simpleError('missing_device_id_or_app_id', 'Missing device_id or app_id', { body })
   }
 
-  if (!isValidAppId(body.app_id)) {
+  if (typeof body.device_id !== 'string' || !body.device_id.trim() || body.device_id.includes('\0')) {
+    throw simpleError('invalid_device_id', 'Invalid device_id')
+  }
+
+  if (typeof body.app_id !== 'string' || !isValidAppId(body.app_id)) {
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: body.app_id })
   }
 
   if ((body as any).version_id) {
     throw simpleError('invalid_version_id', 'Cannot set version to device, use channel instead')
+  }
+
+  if (body.channel !== undefined && body.channel !== null && (typeof body.channel !== 'string' || body.channel.includes('\0'))) {
+    throw simpleError('invalid_channel', 'Invalid channel')
   }
 
   const effectiveApikey = apikey.key ?? (c.get('capgkey') as string)
@@ -41,8 +50,11 @@ export async function post(c: Context<MiddlewareKeyVariables, any, object>, body
     catch (error) {
       dbError = error
     }
+    if (dbError && isTransientDatabaseError(dbError)) {
+      throw quickError(500, 'channel_lookup_error', 'Error loading channel', {}, dbError)
+    }
     if (dbError || !dataChannel) {
-      throw quickError(404, 'channel_not_found', 'Cannot find channel', { dbError })
+      throw quickError(404, 'channel_not_found', 'Cannot find channel')
     }
 
     if (!(await checkPermission(c, 'channel.manage_forced_devices', { appId: body.app_id, channelId: dataChannel.id }))) {
@@ -61,7 +73,9 @@ export async function post(c: Context<MiddlewareKeyVariables, any, object>, body
       is_self_set: false,
     })
     if (channelDeviceError) {
-      throw quickError(500, 'channel_device_error', 'Error setting channel override', { channelDeviceError })
+      if (readPgErrorCode(channelDeviceError) === '23503')
+        throw quickError(404, 'channel_not_found', 'Cannot find channel')
+      throw quickError(500, 'channel_device_error', 'Error setting channel override', {}, channelDeviceError)
     }
     if (!(await syncLegacyChannelSelfOverrideForDevice(c, principal, {
       device_id: body.device_id,
