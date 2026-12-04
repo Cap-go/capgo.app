@@ -9,7 +9,12 @@
         "runId": "47375464203",
         "attempt": 1
       },
-      "pending": null
+      "pending": {
+        "tag": "capgo-24.16.0",
+        "sha": "ae8b26ddf9c0a50ae847e15c179ca983508466d6",
+        "runId": "47379921688",
+        "attempt": 1
+      }
     },
     "api": {
       "success": {
@@ -18,7 +23,12 @@
         "runId": "47375464203",
         "attempt": 1
       },
-      "pending": null
+      "pending": {
+        "tag": "capgo-24.16.0",
+        "sha": "ae8b26ddf9c0a50ae847e15c179ca983508466d6",
+        "runId": "47379921688",
+        "attempt": 1
+      }
     },
     "files": {
       "success": {
@@ -27,7 +37,12 @@
         "runId": "47375464203",
         "attempt": 1
       },
-      "pending": null
+      "pending": {
+        "tag": "capgo-24.16.0",
+        "sha": "ae8b26ddf9c0a50ae847e15c179ca983508466d6",
+        "runId": "47379921688",
+        "attempt": 1
+      }
     },
     "translation": {
       "success": {
