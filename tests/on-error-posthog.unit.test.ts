@@ -387,6 +387,53 @@ describe('onError PostHog capture', () => {
     })
   })
 
+  it('suppresses Drizzle backend alerts on intermediate queue retries and alerts on the final attempt', async () => {
+    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const drizzleErr = Object.assign(new Error('Failed query: UPDATE public.stripe_info'), {
+      name: 'DrizzleQueryError',
+      cause: Object.assign(new Error('cannot execute UPDATE in a read-only transaction'), { code: '25006' }),
+    })
+
+    const retryResponse = await onError('api')(drizzleErr, createContext(new Request('https://api.capgo.app/triggers/cron_stat_org', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-capgo-queue-max-reads': '5',
+        'x-capgo-queue-name': 'cron_stat_org',
+        'x-capgo-queue-read-count': '1',
+      },
+      body: JSON.stringify({ orgId: 'org-id' }),
+    })))
+
+    expect(retryResponse.status).toBe(500)
+    expect(backgroundTaskMock).not.toHaveBeenCalled()
+    expect(sendDiscordAlert500Mock).not.toHaveBeenCalled()
+    expect(capturePosthogExceptionMock).not.toHaveBeenCalled()
+    expect(cloudlogErrMock).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'drizzle_error',
+    }))
+
+    const finalResponse = await onError('api')(drizzleErr, createContext(new Request('https://api.capgo.app/triggers/cron_stat_org', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-capgo-queue-max-reads': '5',
+        'x-capgo-queue-name': 'cron_stat_org',
+        'x-capgo-queue-read-count': '5',
+      },
+      body: JSON.stringify({ orgId: 'org-id' }),
+    })))
+
+    expect(finalResponse.status).toBe(500)
+    expect(backgroundTaskMock).toHaveBeenCalledTimes(2)
+    expect(sendDiscordAlert500Mock).toHaveBeenCalledOnce()
+    expect(capturePosthogExceptionMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      functionName: 'api',
+      kind: 'drizzle_error',
+      status: 500,
+    }))
+  })
+
   const pgTerminated = () => Object.assign(new Error('Connection terminated unexpectedly'), { code: '57P01' })
   const notificationsRequest = () => new Request('https://api.capgo.app/notifications/settings?app_id=com.demo.app')
 
