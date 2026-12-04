@@ -510,7 +510,9 @@ async function refreshData() {
   catch (error) {
     console.error(error)
   }
-  isLoading.value = false
+  finally {
+    isLoading.value = false
+  }
 }
 
 function bundleLabel(name: string | null | undefined): string {
@@ -786,7 +788,7 @@ watchEffect(async () => {
               <p class="text-base font-semibold text-slate-900 dark:text-white">
                 {{ t('something-went-wrong-try-again-later') }}
               </p>
-              <button type="button" class="d-btn d-btn-sm d-btn-primary" @click="loadEvents">
+              <button type="button" class="d-btn d-btn-sm d-btn-primary" @click="refreshData">
                 {{ t('retry') }}
               </button>
             </div>
