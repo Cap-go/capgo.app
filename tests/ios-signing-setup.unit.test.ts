@@ -259,6 +259,7 @@ describe('Android signing atomic initialization', () => {
     state.stores = []
     state.queries = []
     state.onStore = null
+    state.onLoad = null
   })
 
   it('does not overwrite a keystore saved by a concurrent request and returns the winning metadata', async () => {
