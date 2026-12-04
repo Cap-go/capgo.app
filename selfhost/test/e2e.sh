@@ -113,7 +113,7 @@ compose up -d --wait --wait-timeout 600 || fail "the stack did not start"
 echo "ok: every service is up, the one-shot services exited 0"
 
 [ -f "$ROOT/cli/dist/index.js" ] || (cd "$ROOT" && bun run cli:build >/dev/null) || fail "the CLI did not build"
-E2E_PUBLIC_URL="$PUBLIC_URL" E2E_CLI_URL="http://127.0.0.1" E2E_WORK="$WORK" bun "$HERE/e2e-flow.ts"
+E2E_PUBLIC_URL="$PUBLIC_URL" E2E_CLI_URL="http://127.0.0.1" E2E_WORK="$WORK" bun "$HERE/e2e-flow.ts" # NOSONAR: plain HTTP to loopback, nothing leaves this machine
 
 # A changed password in .env must take effect on the next `up`: the role gets the new password
 # before GoTrue starts, and GoTrue is recreated with it.
