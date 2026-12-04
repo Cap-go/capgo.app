@@ -898,7 +898,7 @@ async function reportQueueFailures(c: Context, queueName: string, messagesFailed
         fingerprint: buildAlertFingerprint([
           'queue',
           queueName,
-          Object.keys(groupedByFunction).sort().join(','),
+          Object.keys(groupedByFunction).sort((a, b) => a.localeCompare(b)).join(','),
         ]),
       },
     })

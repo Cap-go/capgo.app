@@ -49,7 +49,7 @@ const SENSITIVE_QUERY_KEYS = new Set([
   't',
   'token',
 ])
-const BEARER_OR_BASIC_SECRET = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi
+const BEARER_OR_BASIC_SECRET = /\b(Bearer|Basic)\s+[a-z0-9._~+/-]+=*/gi
 const JSON_SECRET_FIELD = /("(?:password|x-chatgpt-token|capgkey|x-api-key|secret|token|apikey|api_key|authorization|credential|private_key)"\s*:\s*)"[^"]*"/gi
 const KV_SECRET_FIELD = /\b(password|x-chatgpt-token|capgkey|x-api-key|secret|token|apikey|api_key|authorization|credential|private_key)(\s*[:=]\s*)([^\s"',;&]+)/gi
 
@@ -133,6 +133,44 @@ function isAllowedAlertWebhookUrl(rawUrl: string): boolean {
   }
 }
 
+function sanitizeOptionalText(value: string | undefined): string | undefined {
+  return value ? sanitizeAlertText(value) : undefined
+}
+
+function buildOptionalAgentDetails(
+  agentContext: Partial<AlertAgentPayload> | undefined,
+  sanitized: { content?: string, title?: string, description?: string },
+  fields: Array<{ name: string, value: string }> | undefined,
+): Partial<AlertAgentPayload> {
+  const details: Partial<AlertAgentPayload> = {}
+  const errorMessage = sanitizeOptionalText(agentContext?.errorMessage)
+  const stack = sanitizeOptionalText(agentContext?.stack)
+  const url = agentContext?.url ? redactAlertUrl(agentContext.url) : undefined
+
+  if (agentContext?.errorName)
+    details.errorName = agentContext.errorName
+  if (errorMessage)
+    details.errorMessage = errorMessage
+  if (typeof agentContext?.status === 'number')
+    details.status = agentContext.status
+  if (agentContext?.method)
+    details.method = agentContext.method
+  if (url)
+    details.url = url
+  if (stack)
+    details.stack = stack
+  if (sanitized.content)
+    details.content = sanitized.content
+  if (sanitized.title)
+    details.title = sanitized.title
+  if (sanitized.description)
+    details.description = sanitized.description
+  if (agentContext?.kind !== 'http_5xx' && fields && fields.length > 0)
+    details.fields = fields
+
+  return details
+}
+
 export function buildAgentPayloadFromDiscord(
   c: Context,
   body: RESTPostAPIWebhookWithTokenJSONBody,
@@ -140,29 +178,21 @@ export function buildAgentPayloadFromDiscord(
 ): AlertAgentPayload {
   const envName = agentContext?.envName ?? getAlertEnvironment(c)
   const firstEmbed = body.embeds?.[0]
-  const title = agentContext?.title ?? firstEmbed?.title
-  const description = agentContext?.description ?? firstEmbed?.description
-  const content = agentContext?.content ?? body.content
   const functionName = agentContext?.functionName ?? 'alert'
   const rawFields = agentContext?.fields ?? firstEmbed?.fields?.slice(0, 8)
   const fields = rawFields?.map(field => ({
     name: field.name,
     value: sanitizeAlertText(field.value).slice(0, 600),
   }))
-  const sanitizedUrl = agentContext?.url ? redactAlertUrl(agentContext.url) : undefined
-  const sanitizedErrorMessage = agentContext?.errorMessage ? sanitizeAlertText(agentContext.errorMessage) : undefined
-  const sanitizedContent = content ? sanitizeAlertText(content) : undefined
-  const sanitizedTitle = title ? sanitizeAlertText(title) : undefined
-  const sanitizedDescription = description ? sanitizeAlertText(description) : undefined
+  const sanitized = {
+    content: sanitizeOptionalText(agentContext?.content ?? body.content),
+    title: sanitizeOptionalText(agentContext?.title ?? firstEmbed?.title),
+    description: sanitizeOptionalText(agentContext?.description ?? firstEmbed?.description),
+  }
+  const fallbackTitle = sanitized.title ?? (sanitized.content ? undefined : 'alert')
   const fingerprint = agentContext?.fingerprint
     ? sanitizeAlertText(agentContext.fingerprint)
-    : buildAlertFingerprint([
-        'alert',
-        envName,
-        functionName,
-        sanitizedContent,
-        sanitizedTitle || (!sanitizedContent ? 'alert' : undefined),
-      ])
+    : buildAlertFingerprint(['alert', envName, functionName, sanitized.content, fallbackTitle])
 
   return {
     source: 'capgo_alert',
@@ -172,16 +202,7 @@ export function buildAgentPayloadFromDiscord(
     timestamp: agentContext?.timestamp ?? new Date().toISOString(),
     requestId: agentContext?.requestId ?? c.get('requestId') ?? 'unknown',
     fingerprint,
-    ...(agentContext?.errorName ? { errorName: agentContext.errorName } : {}),
-    ...(sanitizedErrorMessage ? { errorMessage: sanitizedErrorMessage } : {}),
-    ...(typeof agentContext?.status === 'number' ? { status: agentContext.status } : {}),
-    ...(agentContext?.method ? { method: agentContext.method } : {}),
-    ...(sanitizedUrl ? { url: sanitizedUrl } : {}),
-    ...(agentContext?.stack ? { stack: sanitizeAlertText(agentContext.stack) } : {}),
-    ...(sanitizedContent ? { content: sanitizedContent } : {}),
-    ...(sanitizedTitle ? { title: sanitizedTitle } : {}),
-    ...(sanitizedDescription ? { description: sanitizedDescription } : {}),
-    ...(agentContext?.kind !== 'http_5xx' && fields && fields.length > 0 ? { fields } : {}),
+    ...buildOptionalAgentDetails(agentContext, sanitized, fields),
   }
 }
 
