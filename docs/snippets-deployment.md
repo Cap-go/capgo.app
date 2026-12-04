@@ -72,8 +72,12 @@ The API route turns each PostgREST request into a console query, runs it as
 and answers in the PostgREST wire format. The allowlist is every
 `.from()` / `.rpc()` of the published CLIs 8.42.3 to 8.90.0;
 `tests/legacy-cli-rest.unit.test.ts` checks that the snippet source lists the
-same names, and `tests/cli-compat.test.ts` runs `MIN_CLI_VERSION` through a
-proxy that routes like the snippet.
+same names, and its snippet tests cover the routing gate (secret key passes,
+allowlisted calls with `capgkey` go to the API, everything else gets the 403).
+`tests/cli-compat.test.ts` runs `MIN_CLI_VERSION` through a local proxy that
+sends every `/rest/v1/*` call straight to the API route. That proxy does not
+apply the snippet's header or allowlist checks: it proves the published CLI
+works against the API route, not the production routing gate.
 
 Rollback of the database layer, if an internal caller turns out to use a public
 key: `ALTER ROLE authenticator RESET pgrst.db_pre_request; NOTIFY pgrst, 'reload config';`.
