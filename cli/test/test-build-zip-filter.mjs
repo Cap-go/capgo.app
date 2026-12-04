@@ -802,6 +802,11 @@ await t('generated build zip preserves internal XCFramework symlinks while follo
     writeFile(join(testRoot, 'external-note.txt'), 'copied-not-linked')
     symlinkSync('../../external-note.txt', join(testRoot, 'ios', 'App', 'escaped-link.txt'))
 
+    // Internal symlink pointing into an excluded directory (build/) must be
+    // dereferenced instead of leaving a dangling symlink.
+    writeFile(join(testRoot, 'ios', 'App', 'build', 'generated', 'Foo.swift'), '// generated swift\n')
+    symlinkSync('build/generated', join(testRoot, 'ios', 'App', 'Sources'))
+
     await zipDirectory(testRoot, zipPath, 'ios', { ios: { path: 'ios' } })
 
     const zip = new AdmZip(zipPath)
@@ -836,6 +841,12 @@ await t('generated build zip preserves internal XCFramework symlinks while follo
     assert.ok(escaped, 'escaped link target should still be included as regular file')
     assert.notEqual((escaped.header.attr >>> 16) & 0o170000, 0o120000, 'escaping symlink must not be stored as zip symlink')
     assert.equal(escaped.getData().toString('utf-8'), 'copied-not-linked')
+
+    // Symlink pointing into excluded build/ must be dereferenced so Foo.swift is archived.
+    assert.equal(zip.getEntry('ios/App/Sources'), null, 'symlink into excluded dir must not be stored as a dangling zip symlink')
+    const generatedSwift = zip.getEntry('ios/App/Sources/Foo.swift')
+    assert.ok(generatedSwift, 'dereferenced file from excluded dir target should be archived')
+    assert.equal(generatedSwift.getData().toString('utf-8'), '// generated swift\n')
 
     // Verify system `unzip` restores real symlinks when available (macOS/Linux).
     const unzipCheck = spawnSync('unzip', ['-v'], { encoding: 'utf8' })

@@ -242,6 +242,12 @@ export function shouldIncludeFile(filePath: string, platform: 'ios' | 'android',
 const UNIX_MADE_BY = 3
 const UNIX_SYMLINK_TYPE = 0o120000
 const UNIX_FILE_TYPE_MASK = 0o170000
+// Directories skipped by addDirectoryToZip:
+// .git: version control
+// dist, build, .angular, .vite: build output directories
+// .gradle, .idea: Android build cache and IDE settings
+// .swiftpm: Swift Package Manager cache
+const EXCLUDED_ZIP_DIRS = new Set(['.git', 'dist', 'build', '.angular', '.vite', '.gradle', '.idea', '.swiftpm'])
 
 /**
  * Determine the containment root inside the zip archive for a candidate symlink.
@@ -310,6 +316,16 @@ function shouldPreserveZipSymlink(
   if (!withinRoot)
     return false
 
+  // If traversal skips any directory segment or file along the target path,
+  // preserving the symlink would leave a dangling link in the archive; fall back
+  // to dereferencing so the target's contents are archived instead.
+  const targetSegments = resolvedTarget.split('/')
+  if (targetSegments.some(segment => EXCLUDED_ZIP_DIRS.has(segment)))
+    return false
+  const targetBasename = targetSegments[targetSegments.length - 1] || ''
+  if (targetBasename === '.DS_Store' || targetBasename.endsWith('.log'))
+    return false
+
   return shouldIncludeFile(resolvedTarget, platform, nativeDeps, platformDir)
     || shouldIncludeFile(`${resolvedTarget}/`, platform, nativeDeps, platformDir)
 }
@@ -355,7 +371,7 @@ function addDirectoryToZip(
 
     if (lstats.isSymbolicLink()) {
       const linkTarget = readlinkSync(itemPath)
-      if (shouldPreserveZipSymlink(itemZipPath, linkTarget, platform, nativeDeps, platformDir)) {
+      if (!EXCLUDED_ZIP_DIRS.has(item) && shouldPreserveZipSymlink(itemZipPath, linkTarget, platform, nativeDeps, platformDir)) {
         if (item !== '.DS_Store' && !item.endsWith('.log') && shouldIncludeFile(itemZipPath, platform, nativeDeps, platformDir)) {
           addSymlinkToZip(zip, itemZipPath, linkTarget, lstats.mode)
         }
@@ -379,12 +395,7 @@ function addDirectoryToZip(
     }
 
     if (stats.isDirectory()) {
-      // Skip excluded directories
-      // .git: version control
-      // dist, build, .angular, .vite: build output directories
-      // .gradle, .idea: Android build cache and IDE settings
-      // .swiftpm: Swift Package Manager cache
-      if (item === '.git' || item === 'dist' || item === 'build' || item === '.angular' || item === '.vite' || item === '.gradle' || item === '.idea' || item === '.swiftpm')
+      if (EXCLUDED_ZIP_DIRS.has(item))
         continue
 
       // Always recurse into node_modules (we filter inside)
