@@ -54,7 +54,8 @@ async function buildCredentialsPayload(values: FormData, currentPlatform: keyof 
       credentials[key] = await encodeFile(value)
     }
     else if (typeof value === 'string') {
-      const normalized = type === 'password' ? value : value.trim()
+      // Preserve leading/trailing whitespace on passwords and KEYSTORE_KEY_ALIAS (prescan compares aliases literally).
+      const normalized = type === 'password' || key === 'KEYSTORE_KEY_ALIAS' ? value : value.trim()
       if (normalized)
         credentials[key] = normalized
     }

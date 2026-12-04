@@ -477,8 +477,11 @@ watch(() => [
               <IconSmartphone class="w-4 h-4" />
               {{ t('affected-devices') }}
             </div>
-            <div class="mt-1 text-xl font-semibold text-slate-900 dark:text-white">
-              {{ formatCount(insights?.summary.device_count) }}
+            <div
+              class="mt-1 text-xl font-semibold"
+              :class="insightsFailed ? 'text-slate-400 dark:text-slate-500' : 'text-slate-900 dark:text-white'"
+            >
+              {{ insightsFailed ? '-' : formatCount(insights?.summary.device_count) }}
             </div>
           </div>
           <div class="px-4 py-3 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
@@ -486,8 +489,11 @@ watch(() => [
               <IconLayers class="w-4 h-4" />
               {{ t('action-count') }}
             </div>
-            <div class="mt-1 text-xl font-semibold text-slate-900 dark:text-white">
-              {{ formatCount(insights?.summary.action_count) }}
+            <div
+              class="mt-1 text-xl font-semibold"
+              :class="insightsFailed ? 'text-slate-400 dark:text-slate-500' : 'text-slate-900 dark:text-white'"
+            >
+              {{ insightsFailed ? '-' : formatCount(insights?.summary.action_count) }}
             </div>
           </div>
           <div class="px-4 py-3 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10" :title="topPriorityMessage">

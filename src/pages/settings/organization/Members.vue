@@ -937,7 +937,12 @@ async function _deleteMember(member: OrganizationMemberRow): Promise<boolean> {
       return false
 
     toast.success(t('member-deleted'))
-    await refreshAfterMemberDeletion(member)
+    try {
+      await refreshAfterMemberDeletion(member)
+    }
+    catch (refreshError) {
+      console.error('Failed to refresh after member deletion:', refreshError)
+    }
     return true
   }
   catch (error) {

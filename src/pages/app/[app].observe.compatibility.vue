@@ -339,8 +339,10 @@ async function loadAppInfo() {
 
 const COMPATIBILITY_EVENTS_LIMIT = 500
 const eventsLoadFailed = ref(false)
+let latestEventsRequestId = 0
 
 async function loadEvents() {
+  const requestId = ++latestEventsRequestId
   eventsLoadFailed.value = false
   try {
     // Newest events only: older ones are history, and every row also drives
@@ -352,6 +354,9 @@ async function loadEvents() {
       .order('created_at', { ascending: false })
       .limit(COMPATIBILITY_EVENTS_LIMIT)
 
+    if (requestId !== latestEventsRequestId)
+      return
+
     if (error) {
       console.error('[Compatibility] Error loading events:', error)
       eventsLoadFailed.value = true
@@ -360,9 +365,12 @@ async function loadEvents() {
       return
     }
 
+    eventsLoadFailed.value = false
     events.value = (data ?? []) as CompatibilityEventRow[]
   }
   catch (error) {
+    if (requestId !== latestEventsRequestId)
+      return
     console.error('[Compatibility] Error loading events:', error)
     eventsLoadFailed.value = true
     events.value = []
@@ -653,7 +661,7 @@ watchEffect(async () => {
 
 <template>
   <div>
-    <div v-if="app || isLoading">
+    <div v-if="app || isLoading || eventsLoadFailed">
       <div>
         <div class="w-full h-full px-4 pt-4 mx-auto mb-8 overflow-y-auto sm:px-6 lg:px-8 max-w-9xl max-h-fit">
           <div class="flex flex-col gap-4">

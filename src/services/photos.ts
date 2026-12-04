@@ -74,7 +74,6 @@ async function uploadPhotoShared(
   data: string,
   storagePath: string,
   contentType: string,
-  isLoading: Ref<boolean>,
   callback: (success: boolean, storagePath: string, signedUrl: string) => Promise<void>,
 ) {
   const { error } = await capgo.storage
@@ -85,15 +84,13 @@ async function uploadPhotoShared(
 
   const signedUrl = error ? '' : await createSignedImageUrl(storagePath)
 
-  isLoading.value = false
-
   if (error || !signedUrl)
     await callback(false, '', '')
   else
     await callback(true, storagePath, signedUrl)
 }
 
-async function uploadPhotoUser(onError: PhotoErrorTarget, data: string, fileName: string, contentType: string, isLoading: Ref<boolean>, wentWrong: string) {
+async function uploadPhotoUser(onError: PhotoErrorTarget, data: string, fileName: string, contentType: string, wentWrong: string) {
   const main = useMainStore()
   const userId = main.user?.id
   if (!userId) {
@@ -152,10 +149,10 @@ async function uploadPhotoUser(onError: PhotoErrorTarget, data: string, fileName
     main.user = usr
   }
 
-  await uploadPhotoShared(data, `${safeUserId}/${fileName}`, contentType, isLoading, userCallback)
+  await uploadPhotoShared(data, `${safeUserId}/${fileName}`, contentType, userCallback)
 }
 
-async function uploadPhotoOrg(onError: PhotoErrorTarget, data: string, fileName: string, contentType: string, isLoading: Ref<boolean>, wentWrong: string) {
+async function uploadPhotoOrg(onError: PhotoErrorTarget, data: string, fileName: string, contentType: string, wentWrong: string) {
   const organizationStore = useOrganizationStore()
   const gid = organizationStore.currentOrganization?.gid
   if (!gid) {
@@ -188,7 +185,7 @@ async function uploadPhotoOrg(onError: PhotoErrorTarget, data: string, fileName:
     organizationStore.setCurrentOrganization(usr.id)
   }
 
-  await uploadPhotoShared(data, `org/${safeGid}/logo/${fileName}`, contentType, isLoading, orgCallback)
+  await uploadPhotoShared(data, `org/${safeGid}/logo/${fileName}`, contentType, orgCallback)
 }
 
 export async function uploadOrgLogoFile(orgId: string, file: Blob, fileName?: string) {
@@ -246,7 +243,28 @@ function blobToData(blob: Blob) {
   })
 }
 
+const activePhotoUploads = new WeakMap<Ref<boolean>, number>()
+
+function beginPhotoUpload(isLoading: Ref<boolean>) {
+  const activeCount = (activePhotoUploads.get(isLoading) ?? 0) + 1
+  activePhotoUploads.set(isLoading, activeCount)
+  isLoading.value = true
+}
+
+function endPhotoUpload(isLoading: Ref<boolean>) {
+  const nextCount = Math.max(0, (activePhotoUploads.get(isLoading) ?? 1) - 1)
+  if (nextCount === 0) {
+    activePhotoUploads.delete(isLoading)
+    isLoading.value = false
+  }
+  else {
+    activePhotoUploads.set(isLoading, nextCount)
+  }
+}
+
 export async function takePhoto(onError: PhotoErrorTarget, isLoading: Ref<boolean>, type: 'org' | 'user', wentWrong: string) {
+  if (isLoading.value)
+    return
   const uploadPhoto = (type === 'user') ? uploadPhotoUser : uploadPhotoOrg
   let cameraPhoto
   try {
@@ -270,20 +288,22 @@ export async function takePhoto(onError: PhotoErrorTarget, isLoading: Ref<boolea
   if (!contentType)
     return
 
-  isLoading.value = true
+  beginPhotoUpload(isLoading)
   const fileName = `${Date.now()}.${cameraPhoto.format}`
   try {
-    await uploadPhoto(onError, cameraPhoto.dataUrl.split('base64,')[1], fileName, contentType, isLoading, wentWrong)
+    await uploadPhoto(onError, cameraPhoto.dataUrl.split('base64,')[1], fileName, contentType, wentWrong)
   }
   catch (e) {
     console.error(e)
   }
   finally {
-    isLoading.value = false
+    endPhotoUpload(isLoading)
   }
 }
 
 export async function pickPhoto(onError: PhotoErrorTarget, isLoading: Ref<boolean>, type: 'org' | 'user', wentWrong: string) {
+  if (isLoading.value)
+    return
   const uploadPhoto = (type === 'user') ? uploadPhotoUser : uploadPhotoOrg
   let pickedImages
   try {
@@ -300,6 +320,7 @@ export async function pickPhoto(onError: PhotoErrorTarget, isLoading: Ref<boolea
   const { photos } = pickedImages
   if (photos.length === 0)
     return
+  let startedUpload = false
   try {
     let contents
     if (photos[0].path) {
@@ -314,13 +335,13 @@ export async function pickPhoto(onError: PhotoErrorTarget, isLoading: Ref<boolea
     const contentType = mime.getType(photos[0].format)
     if (!contentType)
       return
-    isLoading.value = true
+    beginPhotoUpload(isLoading)
+    startedUpload = true
     await uploadPhoto(
       onError,
       contents.data as any,
       `${Date.now()}.${photos[0].format}`,
       contentType,
-      isLoading,
       wentWrong,
     )
   }
@@ -328,6 +349,7 @@ export async function pickPhoto(onError: PhotoErrorTarget, isLoading: Ref<boolea
     console.error(e)
   }
   finally {
-    isLoading.value = false
+    if (startedUpload)
+      endPhotoUpload(isLoading)
   }
 }

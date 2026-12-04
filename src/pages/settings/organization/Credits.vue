@@ -765,7 +765,8 @@ async function ensureUpdateBillingAccess() {
 async function handleBuyCredits() {
   if (isStartingCheckout.value)
     return
-  if (!isTopUpQuantityValid.value || topUpQuantity.value === null) {
+  const quantity = topUpQuantity.value
+  if (!isTopUpQuantityValid.value || quantity === null) {
     toast.error(t('credits-top-up-quantity-invalid'))
     return
   }
@@ -776,7 +777,7 @@ async function handleBuyCredits() {
     const orgId = currentOrganization.value?.gid
     if (!orgId)
       return
-    const session = await startCreditTopUp(orgId, topUpQuantity.value)
+    const session = await startCreditTopUp(orgId, quantity)
     if (session.kind === 'embedded')
       embeddedCheckout.value = session
     else if (session.kind === 'hosted')

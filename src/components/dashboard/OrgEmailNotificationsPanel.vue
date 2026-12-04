@@ -82,15 +82,21 @@ async function toggleEmailPref(key: EmailPreferenceKey) {
 
     if (error || !data?.length) {
       org.email_preferences = previousPrefs
+      if (currentOrganization.value?.gid === orgId)
+        (currentOrganization.value as any).email_preferences = previousPrefs
       toast.error(t('org-notification-update-failed'))
       console.error('Failed to update org email preferences:', error ?? 'zero rows updated')
       return
     }
 
+    if (currentOrganization.value?.gid === orgId)
+      (currentOrganization.value as any).email_preferences = updatedPrefs
     toast.success(t('org-notification-updated'))
   }
   catch (error) {
     org.email_preferences = previousPrefs
+    if (currentOrganization.value?.gid === orgId)
+      (currentOrganization.value as any).email_preferences = previousPrefs
     toast.error(t('org-notification-update-failed'))
     console.error('Failed to update org email preferences:', error)
   }
