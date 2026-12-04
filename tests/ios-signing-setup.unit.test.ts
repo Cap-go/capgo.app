@@ -10,10 +10,14 @@ const state = vi.hoisted(() => ({
   queries: [] as Array<{ sql: string, params?: unknown[] }>,
   buildRow: null as { platform: string, status: string, name: string | null } | null,
   onStore: null as null | ((input: { incoming: Record<string, string>, onlyIfKeyAbsent?: string }) => void),
+  onLoad: null as null | (() => void),
 }))
 
 vi.mock('../supabase/functions/_backend/public/build/credentials.ts', () => ({
-  loadStoredBuildCredentials: async () => (Object.keys(state.stored).length ? { ...state.stored } : null),
+  loadStoredBuildCredentials: async () => {
+    state.onLoad?.()
+    return Object.keys(state.stored).length ? { ...state.stored } : null
+  },
   storeBuildCredentials: async (_c: unknown, input: { incoming: Record<string, string>, onlyIfKeyAbsent?: string }) => {
     state.onStore?.(input)
     if (input.onlyIfKeyAbsent && state.stored[input.onlyIfKeyAbsent]) {
@@ -94,6 +98,7 @@ describe('iOS signing setup', () => {
     state.queries = []
     state.buildRow = null
     state.onStore = null
+    state.onLoad = null
   })
 
   it('creates no certificate for an Ad Hoc setup without registered iPhones', async () => {
@@ -213,6 +218,38 @@ describe('iOS signing setup', () => {
     expect(created).toBe(1)
     expect(result.certificate).toMatchObject({ id: 'C_RETRY', created: true })
     expect(state.stored.BUILD_CERTIFICATE_BASE64).toBeTruthy()
+  })
+
+  it('revokes the newly created certificate when reloading credentials fails after a conflict', async () => {
+    let loads = 0
+    const deleted: string[] = []
+    state.onLoad = () => {
+      loads++
+      if (loads >= 2)
+        throw new Error('database unavailable')
+    }
+    state.onStore = () => {
+      const err = new Error('conflict') as Error & { status: number, cause: { error: string } }
+      err.status = 409
+      err.cause = { error: 'build_credentials_conflict' }
+      throw err
+    }
+    const fetchImpl = async (url: string, init?: RequestInit) => {
+      const path = url.replace('https://api.appstoreconnect.apple.com/v1', '')
+      const method = init?.method ?? 'GET'
+      if (method === 'POST' && path === '/certificates') {
+        const certificateContent = issueCertificate(JSON.parse(init!.body as string).data.attributes.csrContent)
+        return Response.json({ data: { id: 'C_ORPHAN', attributes: { certificateContent, expirationDate: '2027-12-01' } } }, { status: 201 })
+      }
+      if (method === 'DELETE' && path.startsWith('/certificates/')) {
+        deleted.push(path)
+        return new Response(null, { status: 204 })
+      }
+      return new Response('{}', { status: 404 })
+    }
+
+    await expect(setupIosSigning(c, { appId: 'com.example.app', actor, distribution: 'app_store', fetchImpl })).rejects.toThrow('database unavailable')
+    expect(deleted).toEqual(['/certificates/C_ORPHAN'])
   })
 })
 
