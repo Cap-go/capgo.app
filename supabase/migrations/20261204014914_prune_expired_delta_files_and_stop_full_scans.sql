@@ -33,6 +33,29 @@ SET lock_timeout = '5s';
 -- 1. Maintain delta_gc_state.known_orgs without scanning delta_files in GC
 -- ---------------------------------------------------------------------------
 
+-- Existing apps keep known_orgs_synced = false so their next GC pass runs one
+-- final delta_files org-prefix discovery (catching historical A -> B -> A
+-- transfers without scanning delta_files during this migration). New apps
+-- created after the triggers below are installed start with true.
+ALTER TABLE public.delta_gc_state
+  ADD COLUMN IF NOT EXISTS known_orgs_synced boolean NOT NULL DEFAULT false;
+
+CREATE OR REPLACE FUNCTION public.delta_gc_schedule_new_app()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  INSERT INTO public.delta_gc_state (app_id, next_run_at, known_orgs_synced)
+  VALUES (NEW.app_id, pg_catalog.now() + interval '7 days', true)
+  ON CONFLICT (app_id) DO NOTHING;
+  RETURN NULL;
+END;
+$$;
+
+ALTER FUNCTION public.delta_gc_schedule_new_app() OWNER TO postgres;
+
 CREATE OR REPLACE FUNCTION public.delta_gc_record_known_orgs()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -125,40 +148,6 @@ $$;
 
 ALTER FUNCTION public.delta_gc_retire_orphan_prefixes() OWNER TO postgres;
 
--- One-time backfill of known_orgs for apps that have not completed a GC pass yet.
-WITH unrun AS MATERIALIZED (
-  SELECT s.app_id
-  FROM public.delta_gc_state AS s
-  WHERE s.last_run_at IS NULL
-),
-discovered AS (
-  SELECT
-    u.app_id,
-    pg_catalog.array_agg(DISTINCT org ORDER BY org) AS orgs
-  FROM unrun AS u
-  CROSS JOIN LATERAL (
-    SELECT pg_catalog.split_part(df.s3_path, '/', 2) AS org
-    FROM public.delta_files AS df
-    WHERE df.app_id = u.app_id AND df.s3_path LIKE 'orgs/%'
-    UNION
-    SELECT df.path_org::text AS org
-    FROM public.delta_files AS df
-    WHERE df.app_id = u.app_id AND df.path_org IS NOT NULL
-  ) AS found
-  WHERE found.org IS NOT NULL AND found.org <> ''
-  GROUP BY u.app_id
-)
-UPDATE public.delta_gc_state AS s
-SET known_orgs = ARRAY(
-  SELECT DISTINCT o
-  FROM pg_catalog.unnest(COALESCE(s.known_orgs, '{}'::text[]) || d.orgs) AS o
-  WHERE o <> ''
-  ORDER BY o
-)
-FROM discovered AS d
-WHERE s.app_id = d.app_id
-  AND NOT (COALESCE(s.known_orgs, '{}'::text[]) @> d.orgs);
-
 CREATE OR REPLACE FUNCTION public.delta_gc_claim(p_limit integer DEFAULT 5)
 RETURNS TABLE (app_id character varying, list_org text, list_cursor text)
 LANGUAGE plpgsql
@@ -185,8 +174,9 @@ BEGIN
   ),
   -- Organizations to list, computed once at the start of each pass from
   -- apps.owner_org and delta_gc_state.known_orgs (maintained by triggers)
-  -- without scanning delta_files. Only falls back to delta_files when
-  -- known_orgs is empty (e.g. an uninitialized or manually reset state row).
+  -- without scanning delta_files once known_orgs_synced is true. Only falls
+  -- back to delta_files once per pre-existing app (known_orgs_synced = false)
+  -- or when known_orgs is empty (e.g. a manually reset state row).
   pass_orgs AS MATERIALIZED (
     SELECT checked.app_id, ARRAY(
       SELECT org FROM (
@@ -197,12 +187,12 @@ BEGIN
         UNION
         SELECT pg_catalog.split_part(df.s3_path, '/', 2)
         FROM public.delta_files AS df
-        WHERE COALESCE(pg_catalog.cardinality(s.known_orgs), 0) = 0
+        WHERE (NOT s.known_orgs_synced OR COALESCE(pg_catalog.cardinality(s.known_orgs), 0) = 0)
           AND df.app_id = checked.app_id AND df.s3_path LIKE 'orgs/%'
         UNION
         SELECT df.path_org::text
         FROM public.delta_files AS df
-        WHERE COALESCE(pg_catalog.cardinality(s.known_orgs), 0) = 0
+        WHERE (NOT s.known_orgs_synced OR COALESCE(pg_catalog.cardinality(s.known_orgs), 0) = 0)
           AND df.app_id = checked.app_id AND df.path_org IS NOT NULL
       ) AS orgs
       WHERE org <> ''
@@ -218,7 +208,8 @@ BEGIN
     SET next_run_at = pg_catalog.now() + CASE WHEN checked.has_legacy_rows THEN interval '1 day' ELSE interval '15 minutes' END,
         list_org = CASE WHEN pass_orgs.app_id IS NULL THEN s.list_org ELSE pass_orgs.orgs[1] END,
         pending_orgs = CASE WHEN pass_orgs.app_id IS NULL THEN s.pending_orgs ELSE pass_orgs.orgs[2:] END,
-        known_orgs = CASE WHEN pass_orgs.app_id IS NULL THEN s.known_orgs ELSE pass_orgs.orgs END
+        known_orgs = CASE WHEN pass_orgs.app_id IS NULL THEN s.known_orgs ELSE pass_orgs.orgs END,
+        known_orgs_synced = CASE WHEN pass_orgs.app_id IS NULL THEN s.known_orgs_synced ELSE true END
     FROM checked
     LEFT JOIN pass_orgs ON pass_orgs.app_id = checked.app_id
     WHERE s.app_id = checked.app_id

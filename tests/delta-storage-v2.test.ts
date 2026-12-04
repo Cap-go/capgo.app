@@ -997,6 +997,28 @@ describe('delta storage v2 expired version pruning', () => {
       const listed = await walkPass(client)
       expect(listed).toContain(formerOrg)
       expect(listed).toContain(ORG_ID)
+
+      // 4. Pre-existing app with known_orgs_synced = false and non-empty
+      // known_orgs (e.g. A -> B -> A transfer before migration) discovers B
+      // once from delta_files and marks known_orgs_synced = true.
+      const preMigrationOrg = '00000000-0000-4000-8000-0000000000ef'
+      const prePath = `orgs/${preMigrationOrg}/apps/${APP_ID}/delta/pre-migration.js`
+      await client.query(
+        `INSERT INTO public.delta_files (app_id, s3_path, file_name, file_hash, path_key, entry_key)
+         VALUES ($1, $2::text, 'pre-migration.js', 'h-pre', public.delta_path_key($2::text), public.delta_entry_key($2::text, 'pre-migration.js', 'h-pre'))`,
+        [APP_ID, prePath],
+      )
+      await client.query(
+        `UPDATE public.delta_gc_state
+         SET known_orgs = ARRAY[$2::text], known_orgs_synced = false, list_org = NULL, pending_orgs = NULL, list_cursor = NULL
+         WHERE app_id = $1`,
+        [APP_ID, ORG_ID],
+      )
+      const rediscovered = await walkPass(client)
+      expect(rediscovered).toContain(preMigrationOrg)
+      expect(rediscovered).toContain(ORG_ID)
+      const synced = await client.query<{ known_orgs_synced: boolean }>('SELECT known_orgs_synced FROM public.delta_gc_state WHERE app_id = $1', [APP_ID])
+      expect(synced.rows[0].known_orgs_synced).toBe(true)
     })
   })
 
