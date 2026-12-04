@@ -115,7 +115,7 @@ function sha256HexToBytes(digest: string, label: string): Buffer {
 }
 
 /**
- * Sign the plaintext SHA-256 and the SHA-256 of the encrypted bytes together (V4, updater >= 9.0.0).
+ * Sign the plaintext SHA-256 and the SHA-256 of the encrypted bytes together (V4, updater 9.0.0+ and 5.55.0+, 6.55.0+, 7.55.0+, 8.55.0+).
  * The updater checks the encrypted bytes against the signed digest before it runs any AES decryption,
  * so tampered ciphertext is rejected without ever reaching the CBC padding check.
  * The output has the same shape as V3: hex RSA ciphertext.

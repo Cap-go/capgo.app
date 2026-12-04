@@ -278,14 +278,30 @@ describe('V4 checksum signature', () => {
     expect(() => encryptChecksumV4(plainHex, `${cipherHex}00`, privateKey)).toThrow(/SHA-256/)
   })
 
-  it('uses V4 only for @capgo/capacitor-updater 9 and later', () => {
+  it('uses V4 only for @capgo/capacitor-updater 9 and later, or the 5-8 LTS lines from x.55.0', () => {
     expect(resolveChecksumSignatureFormat(undefined)).toBe('v2')
     expect(resolveChecksumSignatureFormat(parse('7.29.0'))).toBe('v2')
     expect(resolveChecksumSignatureFormat(parse('7.30.0'))).toBe('v3')
-    expect(resolveChecksumSignatureFormat(parse('8.104.1'))).toBe('v3')
+    expect(resolveChecksumSignatureFormat(parse('8.54.2'))).toBe('v3')
     expect(resolveChecksumSignatureFormat(parse('9.0.0'))).toBe('v4')
     expect(resolveChecksumSignatureFormat(parse('9.0.0-beta.1'))).toBe('v4')
     expect(resolveChecksumSignatureFormat(parse('10.1.0'))).toBe('v4')
     expect(resolveChecksumSignatureFormat(parse('9.0.0'), '@capgo/cordova-updater')).toBe('v3')
+  })
+
+  it('uses V4 on the 5-8 LTS lines from the x.55.0 backport onward', () => {
+    for (const major of [5, 6, 7, 8]) {
+      expect(resolveChecksumSignatureFormat(parse(`${major}.54.2`))).toBe('v3')
+      expect(resolveChecksumSignatureFormat(parse(`${major}.54.99`))).toBe('v3')
+      // A prerelease of x.55.0 sorts before x.55.0, so it keeps V3, which the backport still accepts.
+      expect(resolveChecksumSignatureFormat(parse(`${major}.55.0-alpha.1`))).toBe('v3')
+      expect(resolveChecksumSignatureFormat(parse(`${major}.55.0`))).toBe('v4')
+      expect(resolveChecksumSignatureFormat(parse(`${major}.55.3`))).toBe('v4')
+      expect(resolveChecksumSignatureFormat(parse(`${major}.104.1`))).toBe('v4')
+      expect(resolveChecksumSignatureFormat(parse(`${major}.55.0`), '@capgo/cordova-updater')).toBe('v3')
+    }
+    // Majors without the backport keep their previous format.
+    expect(resolveChecksumSignatureFormat(parse('4.55.0'))).toBe('v3')
+    expect(resolveChecksumSignatureFormat(parse('5.29.0'))).toBe('v2')
   })
 })
