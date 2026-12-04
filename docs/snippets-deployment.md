@@ -60,7 +60,7 @@ key (`service_role`). Two layers enforce it:
   PostgREST-shaped 403 that tells the user to upgrade the CLI.
 - On the raw `xvwzpoazmxkqosrdewyv.supabase.co` host, PostgREST's
   `db_pre_request` is `public.postgrest_pre_request()` (migration
-  `20261204030940_close_public_postgrest.sql`), which refuses `anon` and
+  `20261204035438_close_public_postgrest.sql`), which refuses `anon` and
   `authenticated` with the same 403. The production release turns it on with
   `scripts/close-public-postgrest.sh`, in the `deploy_snippets` job right after
   the snippet deploy, so old CLIs are already routed to the API. Self-hosted
@@ -79,8 +79,16 @@ sends every `/rest/v1/*` call straight to the API route. That proxy does not
 apply the snippet's header or allowlist checks: it proves the published CLI
 works against the API route, not the production routing gate.
 
-Rollback of the database layer, if an internal caller turns out to use a public
-key: `ALTER ROLE authenticator RESET pgrst.db_pre_request; NOTIFY pgrst, 'reload config';`.
+If an internal caller turns out to use a public key, give it the secret key
+(`sb_secret_...`, in both `apikey` and the bearer): that passes both layers. The
+two layers fail separately, so recovery differs:
+
+- Raw Supabase host: `ALTER ROLE authenticator RESET pgrst.db_pre_request; NOTIFY pgrst, 'reload config';`
+  reopens PostgREST there until the next production release sets it again.
+- `sb.capgo.app`: the snippet answers 403 before Supabase sees the request, so
+  the database rollback does not help. Move the caller to the secret key, or to
+  the raw host while the database layer is rolled back; never widen the
+  snippet to pass public keys.
 
 ## Files edge cache
 
