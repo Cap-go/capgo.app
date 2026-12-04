@@ -67,8 +67,8 @@ CREATE TABLE "public"."app_code_sync" (
   CONSTRAINT "app_code_sync_repository_check" CHECK ("repository" ~ '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'),
   CONSTRAINT "app_code_sync_app_id_fkey" FOREIGN KEY ("app_id") REFERENCES "public"."apps"("app_id") ON DELETE CASCADE,
   CONSTRAINT "app_code_sync_owner_org_fkey" FOREIGN KEY ("owner_org") REFERENCES "public"."orgs"("id") ON DELETE CASCADE,
-  CONSTRAINT "app_code_sync_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."users"("id") ON DELETE SET NULL,
-  CONSTRAINT "app_code_sync_updated_by_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth"."users"("id") ON DELETE SET NULL
+  CONSTRAINT "app_code_sync_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "public"."users"("id") ON DELETE SET NULL,
+  CONSTRAINT "app_code_sync_updated_by_fkey" FOREIGN KEY ("updated_by") REFERENCES "public"."users"("id") ON DELETE SET NULL
 );
 ALTER TABLE "public"."app_code_sync" OWNER TO "postgres";
 COMMENT ON TABLE "public"."app_code_sync" IS 'GitHub repository the cloud terminal syncs an app''s code with. ciphertext holds the access token (AES-256-GCM, sealed by the backend). Service role only.';
