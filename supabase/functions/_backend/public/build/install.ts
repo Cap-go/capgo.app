@@ -35,7 +35,14 @@ function installBase(c: Context, token: string): string {
   return `${getPublicApiUrl(c)}/build/install/${token}`
 }
 
-async function fetchSavedOutput(c: Context, jobId: string, platform: string): Promise<SavedBuildOutput | undefined | null> {
+interface BuilderJobLookup {
+  status?: string
+  output?: SavedBuildOutput
+}
+
+const FINISHED_BUILD_STATUSES = new Set(['succeeded', 'released', 'completed'])
+
+async function fetchBuilderJobOutput(c: Context, jobId: string, platform: string): Promise<BuilderJobLookup | undefined | null> {
   try {
     const response = await fetch(`${getEnv(c, 'BUILDER_URL')}/jobs/${encodeURIComponent(jobId)}`, {
       headers: { 'x-api-key': getEnv(c, 'BUILDER_API_KEY') },
@@ -49,8 +56,14 @@ async function fetchSavedOutput(c: Context, jobId: string, platform: string): Pr
       await response.body?.cancel()
       return null
     }
-    const body = await response.json() as { outputs?: Array<{ kind?: string, downloadUrl?: string, expiresAt?: number }> } | undefined
-    return pickSavedOutput(body?.outputs, platform)
+    const body = await response.json() as {
+      job?: { status?: string }
+      outputs?: Array<{ kind?: string, downloadUrl?: string, expiresAt?: number }>
+    } | undefined
+    return {
+      status: typeof body?.job?.status === 'string' ? body.job.status : undefined,
+      output: pickSavedOutput(body?.outputs, platform),
+    }
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Install link: builder lookup failed', job_id: jobId, error: error instanceof Error ? error.message : String(error) })
@@ -58,12 +71,21 @@ async function fetchSavedOutput(c: Context, jobId: string, platform: string): Pr
   }
 }
 
-/** Main bundle id of the iOS app: the stored profile for the app id, else the first stored one. */
+async function fetchSavedOutput(c: Context, jobId: string, platform: string): Promise<SavedBuildOutput | undefined | null> {
+  const lookup = await fetchBuilderJobOutput(c, jobId, platform)
+  if (lookup === null)
+    return null
+  return lookup?.output
+}
+
+/** Main bundle id of the iOS app: the stored profile for the app id, else the shortest stored one (extensions have longer suffixes). */
 async function iosBundleId(c: Context, appId: string): Promise<string> {
   try {
     const stored = await loadStoredBuildCredentials(c, appId, 'ios')
     const keys = Object.keys(JSON.parse(stored?.CAPGO_IOS_PROVISIONING_MAP ?? '{}'))
-    return keys.includes(appId) ? appId : keys[0] ?? appId
+    if (keys.includes(appId))
+      return appId
+    return keys.sort((a, b) => a.length - b.length || a.localeCompare(b))[0] ?? appId
   }
   catch {
     return appId
@@ -86,12 +108,16 @@ export async function createInstallLink(c: Context, body: { app_id?: unknown, jo
   )).rows[0])
   if (!build)
     quickError(404, 'build_not_found', 'No build with this job_id for this app.', { app_id: appId, job_id: jobId }, undefined, { alert: false })
-  if (!['succeeded', 'released', 'completed'].includes(build.status))
-    quickError(409, 'build_not_finished', `This build is ${build.status}; an install link exists once it succeeded. Check it with capgo_get_build_status.`, { app_id: appId, job_id: jobId, status: build.status }, undefined, { alert: false })
   const platform = build.platform === 'ios' ? 'ios' : 'android'
-  const output = await fetchSavedOutput(c, jobId, platform)
-  if (output === null)
+  // Check live builder state as well as DB status: hosted MCP status polling is read-only, so
+  // build_requests.status may still say "running" right after the build succeeded.
+  const lookup = await fetchBuilderJobOutput(c, jobId, platform)
+  if (lookup === null)
     quickError(503, 'builder_unavailable', 'The build service did not answer; try again in a moment.', { app_id: appId, job_id: jobId })
+  const liveStatus = lookup?.status ?? build.status
+  if (!FINISHED_BUILD_STATUSES.has(build.status) && !FINISHED_BUILD_STATUSES.has(liveStatus))
+    quickError(409, 'build_not_finished', `This build is ${liveStatus}; an install link exists once it succeeded. Check it with capgo_get_build_status.`, { app_id: appId, job_id: jobId, status: liveStatus }, undefined, { alert: false })
+  const output = lookup?.output
   if (!output) {
     quickError(404, 'no_saved_app', platform === 'ios'
       ? 'This build kept no installable app, or its file expired. Build again with build_options {"iosDistribution":"ad_hoc","outputUploadEnabled":true} (iPhones must be registered first: capgo_get_ios_device_registration_link).'

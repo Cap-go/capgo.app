@@ -1,28 +1,74 @@
 import forge from 'node-forge'
 import { exportPKCS8, generateKeyPair } from 'jose'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { sealBuildCredentials } from '../supabase/functions/_backend/utils/build_credentials_crypto.ts'
 
 const state = vi.hoisted(() => ({
   stored: {} as Record<string, string>,
   stores: [] as Array<Record<string, string>>,
   devices: [] as Array<{ id: string, udid: string, name: string, status: string, apple_device_id: string | null }>,
+  queries: [] as Array<{ sql: string, params?: unknown[] }>,
+  buildRow: null as { platform: string, status: string, name: string | null } | null,
+  onStore: null as null | ((input: { incoming: Record<string, string>, onlyIfKeyAbsent?: string }) => void),
 }))
 
 vi.mock('../supabase/functions/_backend/public/build/credentials.ts', () => ({
-  loadStoredBuildCredentials: async () => ({ ...state.stored }),
-  storeBuildCredentials: async (_c: unknown, input: { incoming: Record<string, string> }) => {
+  loadStoredBuildCredentials: async () => (Object.keys(state.stored).length ? { ...state.stored } : null),
+  storeBuildCredentials: async (_c: unknown, input: { incoming: Record<string, string>, onlyIfKeyAbsent?: string }) => {
+    state.onStore?.(input)
+    if (input.onlyIfKeyAbsent && state.stored[input.onlyIfKeyAbsent]) {
+      const err = new Error('key exists') as Error & { status: number, cause: { error: string } }
+      err.status = 409
+      err.cause = { error: 'build_credentials_key_exists' }
+      throw err
+    }
     state.stores.push({ ...input.incoming })
     Object.assign(state.stored, input.incoming)
   },
   requireAppPermission: async () => {},
-  withAdminPg: async (_c: unknown, fn: (pg: { query: (sql: string) => Promise<{ rows: unknown[] }> }) => unknown) =>
-    fn({ query: async (sql: string) => ({ rows: sql.startsWith('SELECT') ? state.devices : [] }) }),
+  getAppOwnerOrg: async () => 'org-1',
+  withAdminPg: async (_c: unknown, fn: (pg: { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }> }) => unknown) =>
+    fn({
+      query: async (sql: string, params?: unknown[]) => {
+        state.queries.push({ sql, params })
+        if (sql.includes('FROM public.build_requests'))
+          return { rows: state.buildRow ? [state.buildRow] : [] }
+        return { rows: sql.startsWith('SELECT') ? state.devices : [] }
+      },
+    }),
 }))
 
+const { setupAndroidSigning } = await import('../supabase/functions/_backend/public/build/android_signing.ts')
+const { openCodeSyncToken } = await import('../supabase/functions/_backend/public/build/code_sync.ts')
+const { createInstallLink } = await import('../supabase/functions/_backend/public/build/install.ts')
 const { setupIosSigning } = await import('../supabase/functions/_backend/public/build/ios_signing.ts')
 
-const c = { get: () => 'request-id' } as any
-const actor = { kind: 'user', userId: 'u1' } as any
+const envMap: Record<string, string> = {
+  BUILD_CREDENTIALS_ENCRYPTION_KEY: 'new-key-0123456789abcdef0123456789abcdef',
+  BUILD_CREDENTIALS_ENCRYPTION_KEY_PREVIOUS: 'old-key-0123456789abcdef0123456789abcdef',
+  BUILD_CREDENTIALS_UPLOAD_SECRET: 'upload-secret-0123456789abcdef0123456789',
+  BUILDER_URL: 'https://builder.example.test',
+  BUILDER_API_KEY: 'builder-key',
+  PUBLIC_URL: 'https://api.capgo.app',
+  WEBAPP_URL: 'https://console.capgo.app',
+}
+
+function stubTestEnv() {
+  for (const [key, value] of Object.entries(envMap))
+    vi.stubEnv(key, value)
+}
+
+afterEach(() => {
+  vi.unstubAllEnvs()
+})
+
+const c = {
+  env: envMap,
+  req: { url: 'https://api.capgo.app/build/install/link' },
+  get: () => 'request-id',
+  json: (body: unknown, status = 200) => Response.json(body, { status }),
+} as any
+const actor = { kind: 'user', userId: 'u1', apikeyId: 1, apikeyName: 'test' } as any
 
 /** Signs the CSR the way Apple would, with the team id in the subject OU. */
 function issueCertificate(csrPem: string): string {
@@ -45,6 +91,9 @@ describe('iOS signing setup', () => {
     state.stored = { APPLE_KEY_ID: 'KEY123', APPLE_ISSUER_ID: 'issuer', APPLE_KEY_CONTENT: btoa(await exportPKCS8(privateKey)) }
     state.stores = []
     state.devices = []
+    state.queries = []
+    state.buildRow = null
+    state.onStore = null
   })
 
   it('creates no certificate for an Ad Hoc setup without registered iPhones', async () => {
@@ -96,5 +145,122 @@ describe('iOS signing setup', () => {
     expect(created).toBe(1)
     expect(result.certificate).toMatchObject({ id: 'C1', created: false })
     expect(JSON.parse(state.stored.CAPGO_IOS_PROVISIONING_MAP)).toEqual({ 'com.example.app': { profile: 'PROFILE', name: 'Capgo com.example.app AppStore' } })
+  })
+
+  it('re-registers a device whose stored apple_device_id belongs to an older Apple team', async () => {
+    state.devices = [{ id: 'row-1', udid: '00008110-000A1B2C3D4E5F60', name: 'Test iPhone', status: 'registered', apple_device_id: 'OLD_TEAM_DEV' }]
+    let certificateContent = ''
+    let profileDeviceIds: string[] = []
+    const fetchImpl = async (url: string, init?: RequestInit) => {
+      const path = url.replace('https://api.appstoreconnect.apple.com/v1', '')
+      const method = init?.method ?? 'GET'
+      if (method === 'GET' && path.startsWith('/devices?filter[platform]=IOS'))
+        return Response.json({ data: [] })
+      if (method === 'GET' && path.startsWith('/devices?filter[udid]='))
+        return Response.json({ data: [] })
+      if (method === 'POST' && path === '/devices')
+        return Response.json({ data: { id: 'NEW_TEAM_DEV', attributes: { udid: '00008110-000A1B2C3D4E5F60', name: 'Test iPhone', status: 'ENABLED' } } }, { status: 201 })
+      if (method === 'POST' && path === '/certificates') {
+        certificateContent = issueCertificate(JSON.parse(init!.body as string).data.attributes.csrContent)
+        return Response.json({ data: { id: 'C1', attributes: { certificateContent, expirationDate: '2027-12-01' } } }, { status: 201 })
+      }
+      if (path.startsWith('/bundleIds?'))
+        return Response.json({ data: [{ id: 'B1', attributes: { identifier: 'com.example.app' } }] })
+      if (path.startsWith('/profiles?'))
+        return Response.json({ data: [] })
+      if (method === 'POST' && path === '/profiles') {
+        profileDeviceIds = JSON.parse(init!.body as string).data.relationships.devices.data.map((d: { id: string }) => d.id)
+        return Response.json({ data: { id: 'P1', attributes: { name: 'Capgo com.example.app AdHoc', profileContent: 'PROFILE', expirationDate: '2027-12-01' } } }, { status: 201 })
+      }
+      return new Response('{}', { status: 404 })
+    }
+
+    const result = await setupIosSigning(c, { appId: 'com.example.app', actor, distribution: 'ad_hoc', fetchImpl })
+    expect(profileDeviceIds).toEqual(['NEW_TEAM_DEV'])
+    expect(result.registered_devices).toBe(1)
+  })
+})
+
+describe('Android signing atomic initialization', () => {
+  beforeEach(() => {
+    state.stored = {}
+    state.stores = []
+    state.queries = []
+    state.onStore = null
+  })
+
+  it('does not overwrite a keystore saved by a concurrent request and returns the winning metadata', async () => {
+    const first = await setupAndroidSigning(c, 'com.example.app', actor)
+    expect(first.created).toBe(true)
+    expect(first.sha256).toBeTruthy()
+    const winningStored = { ...state.stored }
+
+    // Simulate a second request that started before the first committed: load sees empty initially,
+    // then right before storeBuildCredentials writes, the first request's keystore is already saved.
+    state.stored = {}
+    state.onStore = () => {
+      Object.assign(state.stored, winningStored)
+    }
+    const second = await setupAndroidSigning(c, 'com.example.app', actor)
+    expect(second).toEqual({ app_id: 'com.example.app', created: false, alias: first.alias, sha256: first.sha256 })
+    expect(state.stored.ANDROID_KEYSTORE_FILE).toBe(winningStored.ANDROID_KEYSTORE_FILE)
+  })
+})
+
+describe('code sync key rotation', () => {
+  beforeEach(() => {
+    stubTestEnv()
+    state.queries = []
+  })
+
+  it('re-seals a row opened with the previous key under the current key', async () => {
+    const token = 'github_pat_11AAAAAAA0abcdefghijklmnopqrstuvwxyz0123456789'
+    const oldSealed = await sealBuildCredentials({
+      secret: envMap.BUILD_CREDENTIALS_ENCRYPTION_KEY_PREVIOUS,
+      appId: 'com.example.app',
+      platform: 'code_sync',
+      credentials: { token },
+    })
+    const opened = await openCodeSyncToken(c, {
+      app_id: 'com.example.app',
+      ciphertext: oldSealed.ciphertext,
+      key_version: oldSealed.keyVersion,
+    })
+    expect(opened).toBe(token)
+    const update = state.queries.find(q => q.sql.startsWith('UPDATE public.app_code_sync'))
+    expect(update).toBeDefined()
+    expect(update!.params?.[0]).toBe('com.example.app')
+    expect(update!.params?.[1]).toBe(oldSealed.keyVersion)
+    expect(update!.params?.[3]).not.toBe(oldSealed.keyVersion)
+  })
+})
+
+describe('install link live builder status', () => {
+  beforeEach(() => {
+    stubTestEnv()
+    state.stored = {}
+    state.queries = []
+    state.buildRow = null
+  })
+
+  it('creates an install link when DB status is still running but builder already succeeded', async () => {
+    state.buildRow = { platform: 'android', status: 'running', name: 'Demo App' }
+    const expiresAt = Date.now() + 3_600_000
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      Response.json({
+        job: { status: 'succeeded' },
+        outputs: [{ kind: 'android_apk', downloadUrl: 'https://builder.capgo.app/builder_download_direct_artefact/tok', expiresAt }],
+      }),
+    )
+    try {
+      const response = await createInstallLink(c, { app_id: 'com.example.app', job_id: 'job_123' })
+      expect(response.status).toBe(200)
+      const body = await response.json() as { url: string, platform: string }
+      expect(body.platform).toBe('android')
+      expect(body.url).toMatch(/^https:\/\/api\.capgo\.app\/build\/install\//)
+    }
+    finally {
+      fetchSpy.mockRestore()
+    }
   })
 })

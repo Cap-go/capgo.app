@@ -4914,5 +4914,7 @@
   "code-sync-remove": "Disconnect",
   "code-sync-saved": "Repository saved.",
   "code-sync-removed": "Repository disconnected.",
-  "code-sync-save-failed": "Could not save the repository."
+  "code-sync-save-failed": "Could not save the repository.",
+  "code-sync-remove-failed": "Could not disconnect the repository.",
+  "code-sync-load-failed": "Could not load code sync settings."
 }

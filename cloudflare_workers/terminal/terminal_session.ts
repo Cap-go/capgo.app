@@ -11,7 +11,7 @@ import {
 } from './lib/constants.ts'
 import { finalizeTerminalSession, parseSessionMinutes } from './lib/apikey.ts'
 import { TERMINAL_INTERNAL_MCP_BRIDGE } from './lib/mcp_bridge.ts'
-import { buildGitSyncScript, gitSyncEnv, type GitSyncRequest, type GitSyncResult, parseGitSyncRequest, summarizeGitSync } from './lib/git_sync.ts'
+import { buildGitSyncScript, buildRepairWorkspaceOwnershipScript, gitSyncEnv, type GitSyncRequest, type GitSyncResult, parseGitSyncRequest, summarizeGitSync } from './lib/git_sync.ts'
 import { buildRunCommandScript, buildTrustEgressCaScript } from './lib/run_command.ts'
 import { parseTerminalToolCall, TERMINAL_TOOL_INPUT_SCHEMAS, terminalToolErrorResponse } from './lib/tool_call.ts'
 import {
@@ -306,11 +306,30 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     await this.bumpSessionAlarm()
     await this.ensureContainer()
     this.assertActive()
-    const result = await this.execCapped(
-      buildRunCommandScript(buildGitSyncScript(request.action), TERMINAL_COMMAND_TIMEOUT_MS),
-      { user: '0', env: { ...TERMINAL_COMMAND_ENV, ...gitSyncEnv(request) }, broadcast: false },
-    )
-    return summarizeGitSync(request.action, result.exitCode, result.stdout, request.token)
+    try {
+      const result = await this.execCapped(
+        buildRunCommandScript(buildGitSyncScript(request.action), TERMINAL_COMMAND_TIMEOUT_MS),
+        { user: '0', env: { ...TERMINAL_COMMAND_ENV, ...gitSyncEnv(request) }, broadcast: false },
+      )
+      return summarizeGitSync(request.action, result.exitCode, result.stdout, request.token)
+    }
+    finally {
+      // If the watchdog SIGKILLed the process group on timeout, its EXIT trap could not run.
+      await this.repairWorkspaceOwnership()
+    }
+  }
+
+  private async repairWorkspaceOwnership(): Promise<void> {
+    const container = this.ctx.container
+    if (!container?.running)
+      return
+    try {
+      const proc = await container.exec(['sh', '-c', buildRepairWorkspaceOwnershipScript()], { user: '0' })
+      await proc.exitCode
+    }
+    catch {
+      // Best-effort recovery; do not mask the sync result.
+    }
   }
 
   private async execCapped(script: string, options: { user: string, env: Record<string, string>, broadcast?: boolean }): Promise<{ exitCode: number, stdout: string, truncated: boolean }> {

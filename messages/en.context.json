@@ -5169,5 +5169,7 @@
   "code-sync-remove": "Button that removes the saved repository and token.",
   "code-sync-saved": "Confirmation after saving the repository.",
   "code-sync-removed": "Confirmation after removing the repository.",
-  "code-sync-save-failed": "Error shown when saving or removing fails; the server's reason follows it."
+  "code-sync-save-failed": "Error shown when saving fails; the server's reason follows it.",
+  "code-sync-remove-failed": "Error shown when disconnecting fails; the server's reason follows it.",
+  "code-sync-load-failed": "Error shown when loading the saved repository status fails; the server's reason follows it."
 }

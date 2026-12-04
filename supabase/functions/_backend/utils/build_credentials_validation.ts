@@ -613,6 +613,16 @@ export interface MergeStoredCredentialsResult {
   buildCredentials: CredentialRecord
 }
 
+/** Keys that trigger TestFlight upload in the builder; stripped on ad_hoc builds so stored ASC keys never trigger TestFlight. */
+const IOS_STORE_UPLOAD_CREDENTIAL_KEYS: ReadonlySet<string> = new Set([
+  'APPLE_KEY_ID',
+  'APPLE_ISSUER_ID',
+  'APPLE_KEY_CONTENT',
+  'FASTLANE_USER',
+  'FASTLANE_APPLE_APPLICATION_SPECIFIC_PASSWORD',
+  'APPLE_APP_ID',
+])
+
 /**
  * Merge stored credentials under the request's values, validate the merged set with the
  * CLI matrix and split it back into build_options / build_credentials (CLI splitPayload).
@@ -663,10 +673,14 @@ export function mergeStoredCredentialsForBuild(input: MergeStoredCredentialsInpu
   if (buildOptions.platform === undefined)
     buildOptions.platform = platform
 
+  const stripIosStoreUploadAuth = platform === 'ios' && credentials.CAPGO_IOS_DISTRIBUTION === 'ad_hoc'
   const buildCredentials: CredentialRecord = {}
   for (const [key, value] of Object.entries(credentials)) {
-    if (!NON_CREDENTIAL_KEYS.has(key))
-      buildCredentials[key] = value
+    if (NON_CREDENTIAL_KEYS.has(key))
+      continue
+    if (stripIosStoreUploadAuth && IOS_STORE_UPLOAD_CREDENTIAL_KEYS.has(key))
+      continue
+    buildCredentials[key] = value
   }
   return { buildOptions, buildCredentials }
 }

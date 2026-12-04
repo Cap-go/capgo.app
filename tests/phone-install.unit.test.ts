@@ -1,7 +1,7 @@
 import forge from 'node-forge'
 import { exportPKCS8, generateKeyPair, jwtVerify } from 'jose'
 import { describe, expect, it } from 'vitest'
-import { generateAndroidKeystore } from '../supabase/functions/_backend/public/build/android_signing.ts'
+import { generateAndroidKeystore, keystoreSha256FromStored } from '../supabase/functions/_backend/public/build/android_signing.ts'
 import {
   ascClient,
   ascToken,
@@ -18,6 +18,7 @@ import { parseBranch, parseRepository, verifyGithubAccess } from '../supabase/fu
 import { buildInstallManifest } from '../supabase/functions/_backend/public/build/install.ts'
 import { buildRegistrationMobileconfig, parseDeviceAttributes } from '../supabase/functions/_backend/public/build/ios_devices.ts'
 import { renderPhonePage } from '../supabase/functions/_backend/public/build/phone_page.ts'
+import { isSecretBodyRoute, redactSensitiveUrl } from '../supabase/functions/_backend/utils/sensitive_url.ts'
 import { createSignedLinkToken, verifySignedLinkToken } from '../supabase/functions/_backend/utils/signed_link.ts'
 
 const SECRET = 'x'.repeat(40)
@@ -97,6 +98,18 @@ describe('code sync repository', () => {
     expect(parseBranch(undefined)).toBe('main')
     expect(parseBranch('feature/x')).toBe('feature/x')
     expect(parseBranch('-x')).toBeNull()
+    expect(parseBranch('release.')).toBeNull()
+    expect(parseBranch('/main')).toBeNull()
+    expect(parseBranch('feature//login')).toBeNull()
+    expect(parseBranch('feature.lock/login')).toBeNull()
+    expect(parseBranch('.hidden')).toBeNull()
+    expect(parseBranch('@')).toBeNull()
+  })
+
+  it('redacts signed phone link tokens in URLs and treats code-sync as a secret body route', () => {
+    expect(redactSensitiveUrl('https://api.capgo.app/build/ios/register/secret.sig/callback')).toBe('https://api.capgo.app/build/ios/register/[redacted]/callback')
+    expect(redactSensitiveUrl('https://api.capgo.app/build/install/secret.sig/manifest.plist')).toBe('https://api.capgo.app/build/install/[redacted]/manifest.plist')
+    expect(isSecretBodyRoute('https://api.capgo.app/build/code-sync/session')).toBe(true)
   })
 
   it('checks push access and creates a missing private repository', async () => {
@@ -210,5 +223,10 @@ describe('Android keystore', () => {
     const cert = p12.getBags({ bagType: forge.pki.oids.certBag! })[forge.pki.oids.certBag!]![0]!.cert!
     expect(cert.subject.getField('CN').value).toBe('com.example.app')
     expect(cert.validity.notAfter.getUTCFullYear()).toBe(2056)
+    expect(keystoreSha256FromStored({
+      ANDROID_KEYSTORE_FILE: keystore.keystoreBase64,
+      KEYSTORE_STORE_PASSWORD: keystore.password,
+    })).toBe(keystore.sha256)
+    expect(keystoreSha256FromStored({ ANDROID_KEYSTORE_FILE: keystore.keystoreBase64, KEYSTORE_STORE_PASSWORD: 'wrong' })).toBeNull()
   })
 })

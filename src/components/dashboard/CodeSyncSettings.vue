@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { invokeCapgoApi } from '~/services/capgoApi'
+import { FunctionsHttpError } from '~/services/consoleClient'
 
 interface CodeSyncStatus {
   configured: boolean
@@ -26,8 +27,21 @@ function formText(values: FormData, name: string): string {
   return typeof value === 'string' ? value : ''
 }
 
+async function apiErrorDetail(error: unknown): Promise<string> {
+  if (error instanceof FunctionsHttpError && error.context instanceof Response) {
+    const body = await error.context.clone().json().catch(() => null) as { message?: unknown, error?: unknown } | null
+    if (typeof body?.message === 'string' && body.message.trim())
+      return body.message.trim()
+    if (typeof body?.error === 'string' && body.error.trim())
+      return body.error.trim()
+  }
+  return error instanceof Error ? error.message : ''
+}
+
 async function load() {
-  const { data } = await invokeCapgoApi<CodeSyncStatus>(`build/code-sync?app_id=${encodeURIComponent(props.appId)}`, { method: 'GET' })
+  const { data, error } = await invokeCapgoApi<CodeSyncStatus>(`build/code-sync?app_id=${encodeURIComponent(props.appId)}`, { method: 'GET' })
+  if (error)
+    throw error
   status.value = data
 }
 
@@ -54,12 +68,17 @@ async function save(event: SubmitEvent) {
     if (error)
       throw error
     status.value = data
-    form.reset()
+    const tokenInput = form.elements.namedItem('token')
+    if (tokenInput instanceof HTMLInputElement)
+      tokenInput.value = ''
+    const createInput = form.elements.namedItem('create')
+    if (createInput instanceof HTMLInputElement)
+      createInput.checked = false
     feedback.value = 'code-sync-saved'
   }
   catch (error) {
     feedback.value = 'code-sync-save-failed'
-    errorDetail.value = error instanceof Error ? error.message : ''
+    errorDetail.value = await apiErrorDetail(error)
   }
   finally {
     busy.value = false
@@ -80,15 +99,20 @@ async function remove() {
     feedback.value = 'code-sync-removed'
   }
   catch (error) {
-    feedback.value = 'code-sync-save-failed'
-    errorDetail.value = error instanceof Error ? error.message : ''
+    feedback.value = 'code-sync-remove-failed'
+    errorDetail.value = await apiErrorDetail(error)
   }
   finally {
     busy.value = false
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  void load().catch(async (error) => {
+    feedback.value = 'code-sync-load-failed'
+    errorDetail.value = await apiErrorDetail(error)
+  })
+})
 </script>
 
 <template>

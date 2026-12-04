@@ -113,17 +113,29 @@ function toDevice(raw: any): AscDevice {
   return { id: raw.id, udid: raw.attributes?.udid ?? '', name: raw.attributes?.name ?? '', status: raw.attributes?.status ?? '' }
 }
 
+/** Lists iOS devices registered on the Apple team (up to 200; Apple caps iPhones at 100/year). */
+export async function listIosDevices(asc: AscClient): Promise<AscDevice[]> {
+  const body = await asc.request('/devices?filter[platform]=IOS&limit=200')
+  return (body?.data ?? []).map(toDevice)
+}
+
+/** Enables a disabled Apple device resource. */
+export async function enableDevice(asc: AscClient, deviceId: string): Promise<void> {
+  await asc.request(`/devices/${encodeURIComponent(deviceId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ data: { type: 'devices', id: deviceId, attributes: { status: 'ENABLED' } } }),
+  })
+}
+
 /** Registers an iPhone, or returns the existing registration of that UDID (re-enabling it). */
 export async function registerDevice(asc: AscClient, udid: string, name: string): Promise<AscDevice> {
-  const found = await asc.request(`/devices?filter[udid]=${encodeURIComponent(udid)}&limit=1`)
-  const existing = found?.data?.[0]
+  const variants = [...new Set([udid, udid.toUpperCase(), udid.toLowerCase()])]
+  const found = await asc.request(`/devices?filter[udid]=${encodeURIComponent(variants.join(','))}&limit=5`)
+  const existing = (found?.data ?? []).find((item: any) => String(item?.attributes?.udid ?? '').toUpperCase() === udid.toUpperCase()) ?? found?.data?.[0]
   if (existing) {
     const device = toDevice(existing)
     if (device.status !== 'ENABLED') {
-      await asc.request(`/devices/${encodeURIComponent(device.id)}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ data: { type: 'devices', id: device.id, attributes: { status: 'ENABLED' } } }),
-      })
+      await enableDevice(asc, device.id)
       device.status = 'ENABLED'
     }
     return device
@@ -182,6 +194,10 @@ export async function createDistributionCertificate(asc: AscClient, csrPem: stri
   }
 }
 
+export async function deleteCertificate(asc: AscClient, certificateId: string): Promise<void> {
+  await asc.request(`/certificates/${encodeURIComponent(certificateId)}`, { method: 'DELETE' })
+}
+
 export type ProfileType = 'IOS_APP_ADHOC' | 'IOS_APP_STORE'
 
 export function capgoProfileName(bundleId: string, type: ProfileType): string {
@@ -198,7 +214,7 @@ export async function replaceProfile(asc: AscClient, input: {
   deviceIds: string[]
 }): Promise<{ id: string, name: string, content: string, expirationDate: string }> {
   const name = capgoProfileName(input.bundleId, input.type)
-  const existing = await asc.request(`/profiles?filter[name]=${encodeURIComponent(name)}&limit=20`)
+  const existing = await asc.request(`/profiles?filter[name]=${encodeURIComponent(name)}&limit=200`)
   for (const profile of existing?.data ?? []) {
     if (profile.attributes?.name === name)
       await asc.request(`/profiles/${encodeURIComponent(profile.id)}`, { method: 'DELETE' })

@@ -27,7 +27,7 @@ import { callTerminal, requireSessionId, resolveTerminalApp } from './terminal.t
 const GITHUB_API = 'https://api.github.com'
 const GITHUB_TIMEOUT_MS = 15_000
 const REPOSITORY_RE = /^[\w.-]{1,100}\/[\w.-]{1,100}$/
-const BRANCH_RE = /^(?!-)(?!.*\.\.)(?!.*\.lock$)(?!.*\/$)[\w./-]{1,200}$/
+const BRANCH_CHARS_RE = /^[\w./-]{1,200}$/
 const TOKEN_RE = /^[\w-]{20,255}$/
 
 export interface CodeSyncRow {
@@ -71,7 +71,16 @@ export function parseRepository(input: unknown): string | null {
 export function parseBranch(input: unknown): string | null {
   if (input === undefined || input === null || input === '')
     return 'main'
-  return typeof input === 'string' && BRANCH_RE.test(input.trim()) ? input.trim() : null
+  if (typeof input !== 'string')
+    return null
+  const branch = input.trim()
+  if (!BRANCH_CHARS_RE.test(branch))
+    return null
+  if (branch === '@' || branch.startsWith('-') || branch.startsWith('/') || branch.endsWith('/') || branch.endsWith('.'))
+    return null
+  if (branch.includes('..') || branch.includes('//'))
+    return null
+  return branch.split('/').every(part => part.length > 0 && !part.startsWith('.') && !part.endsWith('.lock')) ? branch : null
 }
 
 type GithubFetch = (input: string, init?: RequestInit) => Promise<Response>
@@ -166,6 +175,29 @@ function publicStatus(c: Context, appId: string, row: CodeSyncRow | null) {
   }
 }
 
+async function resealCodeSyncRow(c: Context, secret: string, row: Pick<CodeSyncRow, 'app_id' | 'key_version'>, token: string) {
+  try {
+    const sealed = await sealBuildCredentials({ secret, appId: row.app_id, platform: 'code_sync', credentials: { token } })
+    await withAdminPg(c, pg => pg.query(
+      'UPDATE public.app_code_sync SET ciphertext = $3, key_version = $4 WHERE app_id = $1 AND key_version = $2',
+      [row.app_id, row.key_version, sealed.ciphertext, sealed.keyVersion],
+    ))
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Code sync token reseal failed', app_id: row.app_id, error: (error as Error)?.message })
+  }
+}
+
+/** Opens a stored code-sync token and re-seals it under the current key when rotated. */
+export async function openCodeSyncToken(c: Context, row: Pick<CodeSyncRow, 'app_id' | 'ciphertext' | 'key_version'>): Promise<string | undefined> {
+  const keyring = getBuildCredentialsKeyring(c)
+  const opened = await openBuildCredentials({ keyring, appId: row.app_id, platform: 'code_sync', ciphertext: row.ciphertext, keyVersion: row.key_version })
+  const token = opened.credentials.token
+  if (opened.needsReseal && token)
+    await resealCodeSyncRow(c, keyring.current, row, token)
+  return token
+}
+
 export async function getCodeSync(c: Context, appIdInput: unknown): Promise<Response> {
   const appId = typeof appIdInput === 'string' ? appIdInput.trim() : ''
   if (!appId)
@@ -190,7 +222,7 @@ export async function putCodeSync(c: Context, userId: string, body: Record<strin
   let token = typeof body.token === 'string' ? body.token.trim() : ''
   if (!token && existing?.repository === repository) {
     // Changing only the branch keeps the saved token.
-    token = (await openBuildCredentials({ keyring, appId, platform: 'code_sync', ciphertext: existing.ciphertext, keyVersion: existing.key_version })).credentials.token ?? ''
+    token = (await openCodeSyncToken(c, existing)) ?? ''
   }
   if (!TOKEN_RE.test(token))
     quickError(400, 'invalid_token', 'token must be a GitHub personal access token (fine-grained "github_pat_..." or classic "ghp_...").', {}, undefined, { alert: false })
@@ -266,7 +298,7 @@ export async function terminalGitSync(c: Context, action: 'push' | 'pull', rawSe
   }
   let token: string | undefined
   try {
-    token = (await openBuildCredentials({ keyring: getBuildCredentialsKeyring(c), appId, platform: 'code_sync', ciphertext: row.ciphertext, keyVersion: row.key_version })).credentials.token
+    token = await openCodeSyncToken(c, row)
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Code sync token cannot be decrypted', app_id: appId, error: (error as Error)?.message })

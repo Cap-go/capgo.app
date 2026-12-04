@@ -32,7 +32,7 @@ import {
 import { deleteCodeSync, getCodeSync, putCodeSync, terminalGitSync } from './code_sync.ts'
 import { setupAndroidSigningRoute } from './android_signing.ts'
 import { createInstallLink, installFile, installManifest, installPage } from './install.ts'
-import { createIosRegistrationLink, iosRegistrationCallback, iosRegistrationDone, iosRegistrationPage, iosRegistrationProfile, listIosDevices } from './ios_devices.ts'
+import { createIosRegistrationLink, deleteIosDevice, iosRegistrationCallback, iosRegistrationDone, iosRegistrationPage, iosRegistrationProfile, listIosDevices } from './ios_devices.ts'
 import { setupIosSigningRoute } from './ios_signing.ts'
 import { streamBuildLogs } from './logs.ts'
 import { getBuildLogsToken } from './logs_token.ts'
@@ -157,6 +157,17 @@ app.post('/ios/devices/link', middlewareKey(['all', 'write']), async (c) => {
 })
 
 app.get('/ios/devices', middlewareKey(['all', 'write', 'read']), async c => listIosDevices(c, c.req.query('app_id')))
+
+app.delete('/ios/devices', middlewareKey(['all', 'write']), async (c) => {
+  let body: { app_id?: string, udid?: string } = {}
+  try {
+    body = await getBodyOrQuery<{ app_id?: string, udid?: string }>(c)
+  }
+  catch {
+    body = {}
+  }
+  return deleteIosDevice(c, body.app_id ?? c.req.query('app_id'), body.udid ?? c.req.query('udid'))
+})
 
 app.post('/ios/signing', middlewareKey(['all', 'write']), async (c) => {
   const body = await getBodyOrQuery<Record<string, unknown>>(c)

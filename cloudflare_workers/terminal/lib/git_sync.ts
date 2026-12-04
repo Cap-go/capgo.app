@@ -32,8 +32,18 @@ export interface GitSyncRequest {
 export const TERMINAL_GIT_DIR = '/var/lib/capgo-git/repo'
 
 const REPOSITORY_RE = /^[\w.-]{1,100}\/[\w.-]{1,100}$/
-// Git ref names: no spaces, `..`, `~^:?*[\`, control characters, leading `-` or trailing `.lock`.
-const BRANCH_RE = /^(?!-)(?!.*\.\.)(?!.*\.lock$)(?!.*\/$)[\w./-]{1,200}$/
+const BRANCH_CHARS_RE = /^[\w./-]{1,200}$/
+
+/** Enforces Git check-ref-format rules for branch names (no leading/trailing / or ., no //, .., or .lock components). */
+export function isValidGitBranch(branch: string): boolean {
+  if (!BRANCH_CHARS_RE.test(branch))
+    return false
+  if (branch === '@' || branch.startsWith('-') || branch.startsWith('/') || branch.endsWith('/') || branch.endsWith('.'))
+    return false
+  if (branch.includes('..') || branch.includes('//'))
+    return false
+  return branch.split('/').every(part => part.length > 0 && !part.startsWith('.') && !part.endsWith('.lock'))
+}
 
 export function parseGitSyncRequest(raw: unknown): { ok: true, request: GitSyncRequest } | { ok: false, message: string } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw))
@@ -43,7 +53,7 @@ export function parseGitSyncRequest(raw: unknown): { ok: true, request: GitSyncR
     return { ok: false, message: 'action must be push or pull' }
   if (typeof body.repository !== 'string' || !REPOSITORY_RE.test(body.repository) || body.repository.includes('..'))
     return { ok: false, message: 'repository must be owner/name' }
-  if (typeof body.branch !== 'string' || !BRANCH_RE.test(body.branch))
+  if (typeof body.branch !== 'string' || !isValidGitBranch(body.branch))
     return { ok: false, message: 'branch is invalid' }
   if (typeof body.token !== 'string' || !/^[\w-]{20,255}$/.test(body.token))
     return { ok: false, message: 'token is invalid' }
@@ -89,14 +99,14 @@ export function gitSyncEnv(request: GitSyncRequest): Record<string, string> {
  */
 export function buildGitSyncScript(action: GitSyncAction): string {
   const common = [
-    `cd ${TERMINAL_WORKSPACE_ROOT} || exit 1`,
-    'finish() { rc=$?; chown -R 1000:1000 . 2>/dev/null; exit $rc; }',
+    `[ ! -L ${TERMINAL_WORKSPACE_ROOT} ] && [ -d ${TERMINAL_WORKSPACE_ROOT} ] && cd ${TERMINAL_WORKSPACE_ROOT} || exit 1`,
+    'finish() { rc=$?; chown -R -h -P 1000:1000 . 2>/dev/null; exit $rc; }',
     'trap finish EXIT',
     // Metadata outside the workspace: the sandbox user cannot write it, so no hook, config key,
     // commondir or gitdir file it plants is ever read by this root git process. A `.git` the
     // sandbox user creates in the workspace is ignored by git (paths named .git are never added).
     `GIT_DIR="\${CAPGO_GIT_DIR:-${TERMINAL_GIT_DIR}}"; GIT_WORK_TREE="$PWD"; export GIT_DIR GIT_WORK_TREE`,
-    'g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c user.name="$CAPGO_GIT_AUTHOR_NAME" -c user.email="$CAPGO_GIT_AUTHOR_EMAIL" "$@"; }',
+    'g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false -c protocol.ext.allow=never -c user.name="$CAPGO_GIT_AUTHOR_NAME" -c user.email="$CAPGO_GIT_AUTHOR_EMAIL" "$@"; }',
     'ensure_repo() {',
     '  mkdir -p "$GIT_DIR" && chmod 700 "$GIT_DIR" || return 1',
     '  [ -f "$GIT_DIR/HEAD" ] || g init -q -b "$CAPGO_GIT_BRANCH" || return 1',
@@ -108,10 +118,12 @@ export function buildGitSyncScript(action: GitSyncAction): string {
       ...common,
       'ensure_repo || exit 1',
       // A new project would otherwise push node_modules: ignore dependencies when the project has no .gitignore.
-      String.raw`[ -e .gitignore ] || printf 'node_modules/\n.DS_Store\n' > .gitignore`,
+      // Check -L too so a dangling symlink cannot redirect this root write outside the workspace.
+      String.raw`[ -e .gitignore ] || [ -L .gitignore ] || printf 'node_modules/\n.DS_Store\n' > .gitignore`,
       'g add -A || exit 1',
       'if g diff --cached --quiet 2>/dev/null && g rev-parse -q --verify HEAD >/dev/null; then echo "No changes to commit."; else g commit -q -m "$CAPGO_GIT_MESSAGE" || exit 1; fi',
-      'g push -u origin "HEAD:refs/heads/$CAPGO_GIT_BRANCH" 2>&1 || { echo "CAPGO_GIT_PUSH_REJECTED"; exit 1; }',
+      'push_out=$(g push -u origin "HEAD:refs/heads/$CAPGO_GIT_BRANCH" 2>&1) || { printf "%s\\n" "$push_out"; if printf "%s\\n" "$push_out" | grep -qE "\\[rejected\\]|non-fast-forward|fetch first"; then echo "CAPGO_GIT_PUSH_REJECTED"; fi; exit 1; }',
+      'printf "%s\\n" "$push_out"',
       'echo "CAPGO_GIT_COMMIT=$(g rev-parse HEAD)"',
     ].join('\n')
   }
@@ -125,14 +137,20 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     'printf "%s\\n" "$heads" | cut -f2 | grep -qxF "refs/heads/$CAPGO_GIT_BRANCH" || { echo "CAPGO_GIT_BRANCH_MISSING"; exit 1; }',
     'g fetch -q origin "$CAPGO_GIT_BRANCH" 2>&1 || exit 1',
     'if g rev-parse -q --verify HEAD >/dev/null; then',
-    '  g merge --no-edit FETCH_HEAD 2>&1 || { echo "Conflicted files:"; g diff --name-only --diff-filter=U; echo "CAPGO_GIT_MERGE_CONFLICT"; exit 1; }',
+    // --allow-unrelated-histories lets a fresh workspace that committed before pulling merge with a repo initialized with a README.
+    '  g merge --no-edit --allow-unrelated-histories FETCH_HEAD 2>&1 || { if [ -f "$GIT_DIR/MERGE_HEAD" ]; then echo "Conflicted files:"; g diff --name-only --diff-filter=U; echo "CAPGO_GIT_MERGE_CONFLICT"; fi; exit 1; }',
     'else',
-    // A fresh sandbox: take the branch as it is in the repository (local untracked files are kept).
-    '  g checkout -q -f -B "$CAPGO_GIT_BRANCH" FETCH_HEAD || exit 1',
+    // A fresh sandbox: check out the branch without -f so local untracked files are never silently overwritten.
+    '  g checkout -q -B "$CAPGO_GIT_BRANCH" FETCH_HEAD 2>&1 || exit 1',
     'fi',
     'g branch -q --set-upstream-to="origin/$CAPGO_GIT_BRANCH" 2>/dev/null',
     'echo "CAPGO_GIT_COMMIT=$(g rev-parse HEAD)"',
   ].join('\n')
+}
+
+/** Restores sandbox user ownership after a sync that was killed by timeout/truncation before its EXIT trap ran. */
+export function buildRepairWorkspaceOwnershipScript(): string {
+  return `[ ! -L ${TERMINAL_WORKSPACE_ROOT} ] && [ -d ${TERMINAL_WORKSPACE_ROOT} ] && chown -R -h -P 1000:1000 ${TERMINAL_WORKSPACE_ROOT} 2>/dev/null || true`
 }
 
 /** Removes the token (raw and in the Authorization header form) from git output. */

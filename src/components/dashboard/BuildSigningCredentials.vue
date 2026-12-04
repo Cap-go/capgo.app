@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
 import { invokeCapgoApi } from '~/services/capgoApi'
 
 const props = defineProps<{ appId: string }>()
 const { t } = useI18n()
+const route = useRoute()
 const platform = ref<'ios' | 'android'>('ios')
 const busy = ref(false)
 const feedback = ref('')
+const open = ref(route.hash === '#signing-credentials')
 const fields = {
   ios: [
     ['BUILD_CERTIFICATE_BASE64', '.p12', 'signing-certificate'],
@@ -18,7 +21,7 @@ const fields = {
     ['APP_STORE_CONNECT_TEAM_ID', 'text', 'signing-team-id'],
     ['APPLE_KEY_ID', 'text', 'signing-apple-key-id'],
     ['APPLE_ISSUER_ID', 'text', 'signing-apple-issuer-id'],
-    ['APPLE_KEY_CONTENT', '.p8', 'signing-apple-upload-key'],
+    ['APPLE_KEY_CONTENT', '.p8,text/plain,application/octet-stream', 'signing-apple-upload-key'],
   ],
   android: [
     ['ANDROID_KEYSTORE_FILE', '.jks,.keystore', 'signing-keystore'],
@@ -90,7 +93,7 @@ async function save(event: SubmitEvent) {
 </script>
 
 <template>
-  <details class="mb-6 rounded-lg border border-gray-200 p-4 dark:border-gray-700">
+  <details id="signing-credentials" :open="open" class="mb-6 rounded-lg border border-gray-200 p-4 dark:border-gray-700">
     <summary class="cursor-pointer font-medium">
       {{ t('signing-credentials') }}
       <span class="px-2 py-0.5 text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>

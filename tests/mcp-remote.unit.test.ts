@@ -904,6 +904,7 @@ describe('hosted phone install MCP', () => {
       { name: 'capgo_setup_android_signing', input: {}, expected: { method: 'POST', path: '/build/android/signing', body: { app_id: 'ee.forgr.capgo' } } },
       { name: 'capgo_get_ios_device_registration_link', input: {}, expected: { method: 'POST', path: '/build/ios/devices/link', body: { app_id: 'ee.forgr.capgo' } } },
       { name: 'capgo_list_ios_devices', input: {}, expected: { method: 'GET', path: '/build/ios/devices', query: { app_id: 'ee.forgr.capgo' } } },
+      { name: 'capgo_remove_ios_device', input: { udid: '00008110-000A1B2C3D4E5F60' }, expected: { method: 'DELETE', path: '/build/ios/devices', body: { app_id: 'ee.forgr.capgo', udid: '00008110-000A1B2C3D4E5F60' } } },
       { name: 'capgo_get_build_install_link', input: { job_id: 'job_1' }, expected: { method: 'POST', path: '/build/install/link', body: { app_id: 'ee.forgr.capgo', job_id: 'job_1' } } },
     ]
     for (const entry of cases) {

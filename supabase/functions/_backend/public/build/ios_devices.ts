@@ -31,6 +31,7 @@ const CALLBACK_MAX_BYTES = 64 * 1024
 
 interface RegistrationClaims extends Record<string, unknown> {
   app_id: string
+  owner_org: string
   user_id: string
   apikey_id: number | null
 }
@@ -75,9 +76,11 @@ export async function createIosRegistrationLink(c: Context, apikey: ApikeyRow, a
     quickError(400, 'missing_parameter', 'app_id is required', {}, undefined, { alert: false })
   await requireAppPermission(c, 'app.update_settings', appId)
   const actor = actorFromApikey(c, apikey)
+  const ownerOrg = await getAppOwnerOrg(c, appId)
   const exp = Math.floor(Date.now() / 1000) + IOS_REGISTRATION_LINK_TTL_SECONDS
   const token = await createSignedLinkToken<RegistrationClaims>(signedLinkSecret(c), 'ios_device_registration', {
     app_id: appId,
+    owner_org: ownerOrg,
     user_id: actor.userId,
     apikey_id: actor.apikeyId,
   }, exp)
@@ -107,6 +110,22 @@ export async function listIosDevices(c: Context, appIdInput: unknown): Promise<R
     [appId],
   )).rows)
   return c.json({ app_id: appId, devices, max_devices: MAX_IOS_DEVICES_PER_APP })
+}
+
+export async function deleteIosDevice(c: Context, appIdInput: unknown, udidInput: unknown): Promise<Response> {
+  const appId = typeof appIdInput === 'string' ? appIdInput.trim() : ''
+  const udid = typeof udidInput === 'string' ? udidInput.trim().toUpperCase() : ''
+  if (!appId || !udid)
+    quickError(400, 'missing_parameter', 'app_id and udid are required', {}, undefined, { alert: false })
+  await requireAppPermission(c, 'app.update_settings', appId)
+  const deleted = await withAdminPg(c, async pg => (await pg.query<{ udid: string }>(
+    'DELETE FROM public.build_ios_devices WHERE app_id = $1 AND upper(udid) = $2 RETURNING udid',
+    [appId, udid],
+  )).rows[0])
+  if (!deleted)
+    quickError(404, 'device_not_found', 'No registered iPhone with this UDID for this app.', { app_id: appId, udid }, undefined, { alert: false })
+  cloudlog({ requestId: c.get('requestId'), message: 'Registered iPhone removed', app_id: appId })
+  return c.json({ app_id: appId, udid: deleted.udid, deleted: true })
 }
 
 export async function iosRegistrationPage(c: Context, token: string): Promise<Response> {
@@ -284,6 +303,8 @@ export async function iosRegistrationCallback(c: Context, token: string): Promis
     return new Response('invalid device attributes', { status: 400 })
   const { claims } = verified
   const ownerOrg = await getAppOwnerOrg(c, claims.app_id)
+  if (claims.owner_org && ownerOrg !== claims.owner_org)
+    return new Response('registration link no longer valid', { status: 410 })
   const result = await withAdminPg(c, async pg => (await pg.query<{ inserted: boolean } | { full: boolean }>(
     `WITH current AS (SELECT count(*)::int AS n FROM public.build_ios_devices WHERE app_id = $1)
      INSERT INTO public.build_ios_devices (app_id, owner_org, udid, name, product, os_version)

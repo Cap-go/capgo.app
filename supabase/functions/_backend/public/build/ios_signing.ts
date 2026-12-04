@@ -3,6 +3,7 @@ import type { AscClient, AscFetch } from './apple_connect.ts'
 import type { AuditActor } from './credentials.ts'
 import { quickError } from '../../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
+import { getEnv } from '../../utils/utils.ts'
 import {
   ascClient,
   ascToken,
@@ -11,9 +12,12 @@ import {
   certificateFingerprint,
   createDistributionCertificate,
   createP12,
+  deleteCertificate,
+  enableDevice,
   ensureBundleId,
   generateSigningKey,
   listDistributionCertificates,
+  listIosDevices as listAppleIosDevices,
   randomP12Password,
   registerDevice,
   replaceProfile,
@@ -67,12 +71,66 @@ async function loadDevices(c: Context, appId: string): Promise<DeviceRow[]> {
   )).rows)
 }
 
-/** Registers with Apple every enrolled iPhone of the app that is not registered yet. */
+function signingCredentialsSetupUrl(c: Context, appId: string): string {
+  const base = (getEnv(c, 'WEBAPP_URL') || 'https://console.capgo.app').replace(/\/+$/, '')
+  return `${base}/app/${encodeURIComponent(appId)}/builds#signing-credentials`
+}
+
+function isCredentialsRaceError(error: unknown): boolean {
+  if (!error || typeof error !== 'object')
+    return false
+  const status = (error as { status?: unknown }).status
+  const code = (error as { cause?: { error?: unknown } }).cause?.error
+  return status === 409 && (code === 'build_credentials_key_exists' || code === 'build_credentials_conflict')
+}
+
+/** Registers with Apple every enrolled iPhone of the app and verifies stored Apple ids belong to the current team. */
 export async function registerEnrolledDevices(c: Context, asc: AscClient, appId: string): Promise<{ registered: DeviceRow[], failed: IosSigningResult['failed_devices'] }> {
   const rows = await loadDevices(c, appId)
   const failed: IosSigningResult['failed_devices'] = []
+  if (rows.length === 0)
+    return { registered: [], failed }
+
+  // Fetch the current Apple team's iOS devices once so stale IDs (after switching teams) or
+  // disabled devices are detected and refreshed cleanly.
+  let teamDevicesByUdid: Map<string, { id: string, status: string }> | null = null
+  try {
+    const teamDevices = await listAppleIosDevices(asc)
+    teamDevicesByUdid = new Map(teamDevices.map(device => [device.udid.toUpperCase(), { id: device.id, status: device.status }]))
+  }
+  catch {
+    teamDevicesByUdid = null
+  }
+
   for (const row of rows) {
-    if (row.status === 'registered' && row.apple_device_id)
+    const teamMatch = teamDevicesByUdid?.get(row.udid.toUpperCase())
+    if (teamMatch) {
+      if (teamMatch.status === 'ENABLED' && row.status === 'registered' && row.apple_device_id === teamMatch.id)
+        continue
+      try {
+        if (teamMatch.status !== 'ENABLED')
+          await enableDevice(asc, teamMatch.id)
+        row.status = 'registered'
+        row.apple_device_id = teamMatch.id
+        await withAdminPg(c, pg => pg.query(
+          'UPDATE public.build_ios_devices SET status = \'registered\', apple_device_id = $2, last_error = NULL, updated_at = now() WHERE id = $1',
+          [row.id, teamMatch.id],
+        ))
+      }
+      catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        row.status = 'failed'
+        failed.push({ udid: row.udid, name: row.name, error: message })
+        await withAdminPg(c, pg => pg.query(
+          'UPDATE public.build_ios_devices SET status = \'failed\', last_error = $2, updated_at = now() WHERE id = $1',
+          [row.id, message.slice(0, 500)],
+        ))
+      }
+      continue
+    }
+    // If we could not list team devices, keep already-registered rows; otherwise the stored ID is
+    // not on this Apple team and must be re-registered.
+    if (!teamDevicesByUdid && row.status === 'registered' && row.apple_device_id)
       continue
     try {
       const device = await registerDevice(asc, row.udid, row.name)
@@ -119,7 +177,8 @@ export async function setupIosSigning(c: Context, input: {
   const stored = await loadStoredBuildCredentials(c, appId, 'ios')
   const key = storedAscKey(stored)
   if (!key) {
-    failSigning(409, 'missing_app_store_connect_key', 'Save an App Store Connect API key for this app first (APPLE_KEY_ID, APPLE_ISSUER_ID and the .p8 file as APPLE_KEY_CONTENT). From a phone: create the key in App Store Connect (Users and Access > Integrations > App Store Connect API, Admin or App Manager role), download the .p8, then save it in the Capgo console (app > Builds > Signing credentials). Never paste it in chat.', { app_id: appId })
+    const setupUrl = signingCredentialsSetupUrl(c, appId)
+    failSigning(409, 'missing_app_store_connect_key', `Save an App Store Connect API key for this app first (APPLE_KEY_ID, APPLE_ISSUER_ID and the .p8 file as APPLE_KEY_CONTENT). From a phone: create the key in App Store Connect (Users and Access > Integrations > App Store Connect API, Admin or App Manager role), download the .p8, then save it at ${setupUrl}. Never paste it in chat.`, { app_id: appId, setup_url: setupUrl })
   }
   const distribution: IosDistribution = input.distribution
     ?? (stored?.CAPGO_IOS_DISTRIBUTION === 'app_store' ? 'app_store' : 'ad_hoc')
@@ -178,11 +237,40 @@ export async function setupIosSigning(c: Context, input: {
       created = true
       // Save the new certificate and its private key right away: if a later step fails, a retry
       // reuses it instead of creating another one (Apple limits distribution certificates).
+      // Guard with onlyIfKeyAbsent so overlapping signing setups never overwrite each other's key.
       const certificateIncoming: Record<string, string> = { BUILD_CERTIFICATE_BASE64: p12, P12_PASSWORD: password }
       const newTeamId = teamIdFromCertificate(cert.content)
       if (newTeamId)
         certificateIncoming.APP_STORE_CONNECT_TEAM_ID = newTeamId
-      await storeBuildCredentials(c, { appId, platform: 'ios', mode: 'merge', incoming: certificateIncoming, actor })
+      try {
+        await storeBuildCredentials(c, { appId, platform: 'ios', mode: 'merge', onlyIfKeyAbsent: 'BUILD_CERTIFICATE_BASE64', incoming: certificateIncoming, actor })
+      }
+      catch (saveError) {
+        if (!isCredentialsRaceError(saveError))
+          throw saveError
+        const latest = await loadStoredBuildCredentials(c, appId, 'ios')
+        if (!latest?.BUILD_CERTIFICATE_BASE64)
+          throw saveError
+        // Another concurrent setup won the certificate slot: revoke our unused duplicate and reuse the winner.
+        await deleteCertificate(asc, cert.id).catch(() => {})
+        p12 = latest.BUILD_CERTIFICATE_BASE64
+        password = latest.P12_PASSWORD ?? ''
+        certificateContent = certificateFromP12(p12, password)
+        const fingerprint = await certificateFingerprint(certificateContent)
+        const certs = await listDistributionCertificates(asc)
+        let match: (typeof certs)[number] | undefined
+        for (const candidate of certs) {
+          if (candidate.content && await certificateFingerprint(candidate.content) === fingerprint) {
+            match = candidate
+            break
+          }
+        }
+        if (!match)
+          failSigning(409, 'certificate_not_in_team', 'The stored certificate is not a distribution certificate of the Apple team of this App Store Connect key (or it was revoked). Delete the stored certificate so Capgo creates a new one, or save a certificate of this team.', { app_id: appId })
+        certificateId = match.id
+        certificateExpires = match.expirationDate
+        created = false
+      }
     }
     const teamId = teamIdFromCertificate(certificateContent) || stored?.APP_STORE_CONNECT_TEAM_ID || ''
 

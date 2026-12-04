@@ -319,6 +319,8 @@ export async function storeBuildCredentials(c: Context, input: {
   mode: BuildCredentialsWriteMode
   incoming: unknown
   actor: AuditActor
+  /** Merge guard: abort with 409 build_credentials_key_exists when this key is already stored. */
+  onlyIfKeyAbsent?: string
   /** Runs after validation, right before the write (single-use upload token burn). */
   beforeWrite?: () => Promise<void>
 }): Promise<BuildCredentialsWriteResponse> {
@@ -345,6 +347,10 @@ export async function storeBuildCredentials(c: Context, input: {
       cloudlogErr({ requestId: c.get('requestId'), message: 'Stored build credentials cannot be decrypted for merge', app_id: appId, platform, error: (error as Error)?.message })
       quickError(409, 'build_credentials_decrypt_failed', 'Existing stored credentials cannot be decrypted; use mode "replace"', { app_id: appId, platform }, undefined, { alert: false })
     }
+  }
+
+  if (mode === 'merge' && input.onlyIfKeyAbsent && base[input.onlyIfKeyAbsent]) {
+    quickError(409, 'build_credentials_key_exists', `${input.onlyIfKeyAbsent} is already stored for this app.`, { app_id: appId, platform, key: input.onlyIfKeyAbsent }, undefined, { alert: false })
   }
 
   let normalized: CredentialRecord

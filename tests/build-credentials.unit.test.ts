@@ -300,6 +300,32 @@ describe('mergeStoredCredentialsForBuild', () => {
     expect(result.buildCredentials).not.toHaveProperty('BUILD_OUTPUT_UPLOAD_ENABLED')
   })
 
+  it.concurrent('strips TestFlight upload auth on iOS ad_hoc builds so stored ASC keys never trigger TestFlight upload', () => {
+    const result = mergeStoredCredentialsForBuild({
+      platform: 'ios',
+      stored: {
+        ...completeIos,
+        CAPGO_IOS_DISTRIBUTION: 'ad_hoc',
+        BUILD_OUTPUT_UPLOAD_ENABLED: 'true',
+        FASTLANE_USER: 'dev@example.com',
+        FASTLANE_APPLE_APPLICATION_SPECIFIC_PASSWORD: 'app-pass',
+        APPLE_APP_ID: '123456',
+      },
+      requestCredentials: {},
+      requestBuildOptions: { iosDistribution: 'ad_hoc', outputUploadEnabled: true },
+    })
+    expect(result.buildOptions.iosDistribution).toBe('ad_hoc')
+    expect(result.buildCredentials.BUILD_CERTIFICATE_BASE64).toBe('cert')
+    expect(result.buildCredentials.CAPGO_IOS_PROVISIONING_MAP).toBe(provisioningMap)
+    expect(result.buildCredentials.APP_STORE_CONNECT_TEAM_ID).toBe('TEAM123')
+    expect(result.buildCredentials).not.toHaveProperty('APPLE_KEY_ID')
+    expect(result.buildCredentials).not.toHaveProperty('APPLE_ISSUER_ID')
+    expect(result.buildCredentials).not.toHaveProperty('APPLE_KEY_CONTENT')
+    expect(result.buildCredentials).not.toHaveProperty('FASTLANE_USER')
+    expect(result.buildCredentials).not.toHaveProperty('FASTLANE_APPLE_APPLICATION_SPECIFIC_PASSWORD')
+    expect(result.buildCredentials).not.toHaveProperty('APPLE_APP_ID')
+  })
+
   it.concurrent('keeps symbols upload off by default and maps the stored opt-in to build_options', () => {
     const base = { platform: 'ios', requestCredentials: {}, requestBuildOptions: {} } as const
     expect(mergeStoredCredentialsForBuild({ ...base, stored: completeIos }).buildOptions.symbolsUploadEnabled).toBe(false)

@@ -1,10 +1,10 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { TERMINAL_WORKSPACE_ROOT } from '../cloudflare_workers/terminal/lib/constants.ts'
-import { buildGitSyncScript, gitSyncEnv, parseGitSyncRequest, scrubGitOutput, summarizeGitSync } from '../cloudflare_workers/terminal/lib/git_sync.ts'
+import { buildGitSyncScript, buildRepairWorkspaceOwnershipScript, gitSyncEnv, parseGitSyncRequest, scrubGitOutput, summarizeGitSync } from '../cloudflare_workers/terminal/lib/git_sync.ts'
 
 const TOKEN = 'github_pat_11AAAAAAA0abcdefghijklmnopqrstuvwxyz0123456789'
 
@@ -18,6 +18,12 @@ describe('terminal git sync request', () => {
       { action: 'push', repository: 'octo/../x', branch: 'main', token: TOKEN },
       { action: 'push', repository: 'octo/app', branch: '-c core.x', token: TOKEN },
       { action: 'push', repository: 'octo/app', branch: 'a..b', token: TOKEN },
+      { action: 'push', repository: 'octo/app', branch: 'release.', token: TOKEN },
+      { action: 'push', repository: 'octo/app', branch: '/main', token: TOKEN },
+      { action: 'push', repository: 'octo/app', branch: 'feature//login', token: TOKEN },
+      { action: 'push', repository: 'octo/app', branch: 'feature.lock/login', token: TOKEN },
+      { action: 'push', repository: 'octo/app', branch: '.hidden', token: TOKEN },
+      { action: 'push', repository: 'octo/app', branch: '@', token: TOKEN },
       { action: 'push', repository: 'octo/app', branch: 'main', token: 'short' },
       { action: 'push', repository: 'octo/app', branch: 'main', token: `${TOKEN}$(id)` },
     ]) {
@@ -32,7 +38,10 @@ describe('terminal git sync request', () => {
       expect(script).not.toContain(TOKEN)
       expect(script).toContain('core.hooksPath=/dev/null')
       expect(script).toContain('GIT_DIR="${CAPGO_GIT_DIR:-/var/lib/capgo-git/repo}"')
+      expect(script).toContain('chown -R -h -P 1000:1000 .')
     }
+    expect(buildRepairWorkspaceOwnershipScript()).toContain('[ ! -L /workspace/project ]')
+    expect(buildRepairWorkspaceOwnershipScript()).toContain('chown -R -h -P 1000:1000 /workspace/project')
     const env = gitSyncEnv(request)
     expect(env.GIT_CONFIG_KEY_0).toBe('http.https://github.com/.extraheader')
     expect(env.GIT_CONFIG_VALUE_0).toBe(`AUTHORIZATION: basic ${btoa(`x-access-token:${TOKEN}`)}`)
@@ -65,7 +74,7 @@ describe.runIf(hasGit)('terminal git sync script', () => {
   const gitDir = (workspace: string) => `${workspace}.gitdir`
   function run(action: 'push' | 'pull', workspace: string, message?: string, repository = remote, branch = 'main') {
     const env = { ...process.env, ...gitSyncEnv({ action, repository: 'octo/app', branch, token: TOKEN, message }), CAPGO_GIT_REPOSITORY_URL: repository, CAPGO_GIT_DIR: gitDir(workspace) }
-    const script = buildGitSyncScript(action).replace(`cd ${TERMINAL_WORKSPACE_ROOT}`, `cd '${workspace}'`)
+    const script = buildGitSyncScript(action).replaceAll(TERMINAL_WORKSPACE_ROOT, `'${workspace}'`)
     const result = spawnSync('sh', ['-c', script], { env, encoding: 'utf8' })
     return summarizeGitSync(action, result.status ?? -1, `${result.stdout}${result.stderr}`, TOKEN)
   }
@@ -101,8 +110,45 @@ describe.runIf(hasGit)('terminal git sync script', () => {
 
   it('reports an unreadable repository and a missing branch as failures', () => {
     const workspace = mkdtempSync(join(root, 'unreadable-'))
-    expect(run('pull', workspace, undefined, join(root, 'does-not-exist.git'))).toMatchObject({ ok: false, status: 'failed' })
+    const missing = join(root, 'does-not-exist.git')
+    expect(run('pull', workspace, undefined, missing)).toMatchObject({ ok: false, status: 'failed' })
     expect(run('pull', workspace, undefined, remote, 'feature/missing')).toMatchObject({ ok: false, status: 'branch_missing' })
+    writeFileSync(join(workspace, 'index.html'), '<h1>v1</h1>')
+    // Push to an unreachable repo must be `failed`, not `push_rejected`.
+    expect(run('push', workspace, 'init', missing)).toMatchObject({ ok: false, status: 'failed' })
+  })
+
+  it('preserves colliding untracked files on initial pull and merges unrelated histories after push_rejected', () => {
+    const readmeRemote = join(root, 'readme-remote.git')
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', readmeRemote])
+    const seed = mkdtempSync(join(root, 'seed-'))
+    writeFileSync(join(seed, 'README.md'), '# Existing repo\n')
+    expect(run('push', seed, 'init readme', readmeRemote)).toMatchObject({ ok: true, status: 'pushed' })
+
+    // Initial pull refuses to silently overwrite an untracked colliding file.
+    const colliding = mkdtempSync(join(root, 'colliding-'))
+    writeFileSync(join(colliding, 'README.md'), '# Unsaved local draft\n')
+    expect(run('pull', colliding, undefined, readmeRemote)).toMatchObject({ ok: false, status: 'failed' })
+    expect(readFileSync(join(colliding, 'README.md'), 'utf8')).toBe('# Unsaved local draft\n')
+
+    // A fresh workspace that pushed first (unrelated root commit) can pull to merge the remote README, then push.
+    const fresh = mkdtempSync(join(root, 'fresh-unrelated-'))
+    writeFileSync(join(fresh, 'app.html'), '<h1>app</h1>')
+    expect(run('push', fresh, 'first app', readmeRemote)).toMatchObject({ ok: false, status: 'push_rejected' })
+    expect(run('pull', fresh, undefined, readmeRemote)).toMatchObject({ ok: true, status: 'pulled' })
+    expect(readFileSync(join(fresh, 'README.md'), 'utf8')).toBe('# Existing repo\n')
+    expect(run('push', fresh, 'merge', readmeRemote)).toMatchObject({ ok: true, status: 'pushed' })
+  })
+
+  it('does not follow a dangling .gitignore symlink when pushing', () => {
+    const symRemote = join(root, 'sym-remote.git')
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', symRemote])
+    const workspace = mkdtempSync(join(root, 'dangling-'))
+    const outsideTarget = join(root, 'must-not-be-created')
+    symlinkSync(outsideTarget, join(workspace, '.gitignore'))
+    writeFileSync(join(workspace, 'index.html'), '<h1>hi</h1>')
+    expect(run('push', workspace, 'init', symRemote)).toMatchObject({ ok: true, status: 'pushed' })
+    expect(spawnSync('test', ['-e', outsideTarget]).status).not.toBe(0)
   })
 
   it('lists conflicted files and commits the merge on the next push', () => {

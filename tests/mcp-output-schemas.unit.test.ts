@@ -525,6 +525,11 @@ const payloads = {
     devices: [{ udid: '00008110-000A1B2C3D4E5F60', name: 'iPhone', product: 'iPhone16,1', os_version: '18.1', status: 'registered', last_error: null, created_at: stamp }],
     max_devices: 100,
   },
+  capgo_remove_ios_device: {
+    app_id: appId,
+    udid: '00008110-000A1B2C3D4E5F60',
+    deleted: true,
+  },
   capgo_get_build_install_link: {
     app_id: appId,
     job_id: 'job_1',

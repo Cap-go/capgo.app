@@ -1181,17 +1181,19 @@ const requestBuildTool: McpTool = {
     build_mode: z.enum(['release', 'debug']).optional().describe('Native compilation mode; omitted uses release.'),
     build_options: z.record(z.string(), z.unknown()).optional().describe('build_options printed by build zip --json, optionally overridden, e.g. {"iosDistribution":"ad_hoc","submitToStoreReview":true,"storeReleaseNotes":"..."}'),
     ios_dependency_manager: z.enum(['cocoapods', 'spm']).optional().describe('Dependency manager used by the iOS project, from ios_dependency_manager in the CLI build zip output.'),
+    playstore_upload: z.boolean().optional().describe('Android only: set false to skip Play Store upload even when PLAY_CONFIG_JSON is stored (for example to build an installable APK with outputUploadEnabled: true without publishing to Play).'),
     cache: z.boolean().optional().describe('Use the compilation cache for this build. Omit or set true to keep caching enabled; false skips cache restore.'),
     cache_key: z.string().min(1).optional().describe('Extra cache fingerprint used to separate compilation caches; change it to invalidate a previous cache.'),
   }) as unknown as z.ZodObject<z.ZodRawShape>,
   annotations: { title: 'Request native build', ...WRITE },
   run: async (input, ctx) => {
-    const { appId: id, platform: target, build_mode, build_options, ios_dependency_manager, cache, cache_key } = input as {
+    const { appId: id, platform: target, build_mode, build_options, ios_dependency_manager, playstore_upload, cache, cache_key } = input as {
       appId: string
       platform: 'ios' | 'android'
       build_mode?: 'release' | 'debug'
       build_options?: Record<string, unknown>
       ios_dependency_manager?: 'cocoapods' | 'spm'
+      playstore_upload?: boolean
       cache?: boolean
       cache_key?: string
     }
@@ -1205,6 +1207,7 @@ const requestBuildTool: McpTool = {
         build_options: { ...build_options, platform: target, buildMode: build_mode ?? 'release' },
         use_stored_credentials: true,
         ios_dependency_manager,
+        playstore_upload,
         cache_enabled: cache === false ? false : undefined,
         cache_key,
         cache_fingerprint_extra: cache_key,
@@ -1482,11 +1485,20 @@ const phoneInstallTools: McpTool[] = [
     request: input => ({ method: 'GET', path: '/build/ios/devices', query: { app_id: input.appId } }),
   }),
   apiTool({
+    name: 'capgo_remove_ios_device',
+    outputSchema: MCP_OUTPUT_SCHEMAS.capgo_remove_ios_device,
+    title: 'Remove registered iPhone',
+    description: 'Remove an enrolled iPhone (by UDID from capgo_list_ios_devices) from the app\'s Ad Hoc device list. Requires app admin rights (app.update_settings). Confirm with the user first. Run capgo_setup_ios_signing (ad_hoc) afterwards to regenerate the Ad Hoc profile without it.',
+    input: { appId, udid: z.string().min(1).max(64).describe('iPhone UDID from capgo_list_ios_devices.') },
+    annotations: DESTRUCTIVE,
+    request: input => ({ method: 'DELETE', path: '/build/ios/devices', body: { app_id: input.appId, udid: input.udid } }),
+  }),
+  apiTool({
     name: 'capgo_get_build_install_link',
     outputSchema: MCP_OUTPUT_SCHEMAS.capgo_get_build_install_link,
     title: 'Build install link',
     description: 'Create a link that installs a finished native build directly on a phone, with no TestFlight, store, cable or computer: on iPhone it opens a page with an Install button (Ad Hoc builds, on registered iPhones), on Android it downloads the APK. '
-      + 'The build needs a saved app: build_options {"outputUploadEnabled":true}, plus {"iosDistribution":"ad_hoc"} on iOS (signing: capgo_setup_ios_signing; Android keystore: capgo_setup_android_signing). '
+      + 'The build needs a saved app: build_options {"outputUploadEnabled":true} (plus optional outputRetentionSeconds up to 604800 for 7 days; default 3600s = 1h), plus {"iosDistribution":"ad_hoc"} on iOS (signing: capgo_setup_ios_signing; Android keystore: capgo_setup_android_signing). '
       + 'Returns url, platform, expires_at (the build\'s output retention) and instructions to relay to the user. Errors no_saved_app and not_installable explain how to build again.',
     input: { appId, job_id: jobId },
     annotations: WRITE,

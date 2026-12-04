@@ -492,6 +492,8 @@ async function prepareBuildsCodeSync(page: Page, width = 1440) {
   } }))
   await prepareBuildsWithResults(page, 'table', width)
   const section = page.locator('#code-sync')
+  if (process.env.VISUAL_DIFF_PHASE === 'after')
+    await section.waitFor({ state: 'attached', timeout: 120_000 })
   if (await section.count()) {
     await section.evaluate(element => (element as HTMLDetailsElement).open = true)
     await section.scrollIntoViewIfNeeded()

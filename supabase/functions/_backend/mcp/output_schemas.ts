@@ -2589,6 +2589,14 @@ export const MCP_OUTPUT_SCHEMAS = {
     }).passthrough(),
     'iPhones registered for Ad Hoc installs.',
   ),
+  capgo_remove_ios_device: api(
+    z.object({
+      app_id: z.string().describe('App the iPhone was removed from.'),
+      udid: z.string().describe('Removed iPhone UDID.'),
+      deleted: z.boolean().describe('True when the iPhone was removed.'),
+    }).passthrough(),
+    'Result of removing a registered iPhone.',
+  ),
   capgo_get_build_install_link: api(
     z.object({
       app_id: z.string().describe('App of the build.'),
