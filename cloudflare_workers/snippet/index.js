@@ -547,29 +547,36 @@ function cacheTagFor(tag, appId, responseHeaders) {
   return servingRegionReaderEpoch ? `${tags},${updatesAppCacheTag(appId)}` : tags
 }
 
-async function setOnPremCache(budget, edgeKey, appId, endpoint, method, responseBody, status, responseHeaders) {
+async function setEdgeRateLimitCache(budget, edgeKey, appId, endpoint, method, responseBody, status, responseHeaders, config) {
   const cacheTtl = getCacheTtlSeconds(responseHeaders, responseBody)
   if (!cacheTtl) {
-    console.log(`On-prem cache SKIP for ${appId}/${endpoint}/${method} (missing cache TTL)`)
+    console.log(`${config.label} cache SKIP for ${appId}/${endpoint}/${method} (missing cache TTL)`)
     return
   }
   if (!canSpend(budget)) {
-    console.log(`On-prem cache SKIP for ${appId}/${endpoint}/${method} (subrequest budget)`)
+    console.log(`${config.label} cache SKIP for ${appId}/${endpoint}/${method} (subrequest budget)`)
     return
   }
 
   const headers = new Headers(responseHeaders)
   headers.set('Content-Type', 'application/json')
-  headers.set('Cache-Tag', cacheTagFor(`app-onprem-v2:${appId}`, appId, responseHeaders))
-  headers.set('X-Onprem-Cached', 'true')
-  headers.set('X-Onprem-App-Id', appId)
-  headers.set('X-Onprem-Ttl', String(cacheTtl))
-  headers.set(EDGE_KIND_HEADER, 'onprem')
+  headers.set('Cache-Tag', cacheTagFor(`${config.tagPrefix}:${appId}`, appId, responseHeaders))
+  headers.set(`${config.headerPrefix}-Cached`, 'true')
+  headers.set(`${config.headerPrefix}-App-Id`, appId)
+  headers.set(`${config.headerPrefix}-Ttl`, String(cacheTtl))
+  headers.set(EDGE_KIND_HEADER, config.kind)
   applyEdgeRateLimitCacheHeaders(headers, responseBody, cacheTtl)
 
   const response = new Response(JSON.stringify(responseBody), { status, headers })
   if (await cachePut(budget, edgeKey, response))
-    console.log(`On-prem cache SET for ${appId}/${endpoint}/${method} (${cacheTtl}s TTL)`)
+    console.log(`${config.label} cache SET for ${appId}/${endpoint}/${method} (${cacheTtl}s TTL)`)
+}
+
+const ONPREM_CACHE_CONFIG = { label: 'On-prem', tagPrefix: 'app-onprem-v2', headerPrefix: 'X-Onprem', kind: 'onprem' }
+const PLAN_UPGRADE_CACHE_CONFIG = { label: 'Plan-upgrade', tagPrefix: 'app-plan-v2', headerPrefix: 'X-Plan-Upgrade', kind: 'plan' }
+
+function setOnPremCache(budget, edgeKey, appId, endpoint, method, responseBody, status, responseHeaders) {
+  return setEdgeRateLimitCache(budget, edgeKey, appId, endpoint, method, responseBody, status, responseHeaders, ONPREM_CACHE_CONFIG)
 }
 
 function isOnPremResponse(status, responseBody) {
@@ -598,28 +605,8 @@ function buildOnPremResponse(appId, responseBody, status, responseHeaders) {
   })
 }
 
-async function setPlanUpgradeCache(budget, edgeKey, appId, endpoint, method, responseBody, status, responseHeaders) {
-  const cacheTtl = getCacheTtlSeconds(responseHeaders, responseBody)
-  if (!cacheTtl) {
-    console.log(`Plan-upgrade cache SKIP for ${appId}/${endpoint}/${method} (missing cache TTL)`)
-    return
-  }
-  if (!canSpend(budget)) {
-    console.log(`Plan-upgrade cache SKIP for ${appId}/${endpoint}/${method} (subrequest budget)`)
-    return
-  }
-
-  const headers = new Headers(responseHeaders)
-  headers.set('Content-Type', 'application/json')
-  headers.set('Cache-Tag', cacheTagFor(`app-plan-v2:${appId}`, appId, responseHeaders))
-  headers.set('X-Plan-Upgrade-Cached', 'true')
-  headers.set('X-Plan-Upgrade-App-Id', appId)
-  headers.set('X-Plan-Upgrade-Ttl', String(cacheTtl))
-  headers.set(EDGE_KIND_HEADER, 'plan')
-  applyEdgeRateLimitCacheHeaders(headers, responseBody, cacheTtl)
-  const response = new Response(JSON.stringify(responseBody), { status, headers })
-  if (await cachePut(budget, edgeKey, response))
-    console.log(`Plan-upgrade cache SET for ${appId}/${endpoint}/${method} (${cacheTtl}s TTL)`)
+function setPlanUpgradeCache(budget, edgeKey, appId, endpoint, method, responseBody, status, responseHeaders) {
+  return setEdgeRateLimitCache(budget, edgeKey, appId, endpoint, method, responseBody, status, responseHeaders, PLAN_UPGRADE_CACHE_CONFIG)
 }
 
 function parseJsonBody(requestBody) {
