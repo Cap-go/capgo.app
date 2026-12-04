@@ -59,6 +59,14 @@ async function track(relation = 'app_versions', key = '123', app = appId) {
 }
 
 describe('version notification provenance on Postgres', () => {
+  it('skips releases of the internal replication probe app without a database read', async () => {
+    const probeAppId = 'com.capgo.e2e.automations.db.replication.test'
+    await database.query('INSERT INTO public.app_versions(id, app_id, checksum) VALUES (789, $1, $2)', [probeAppId, 'abc'])
+    expect(await shouldSkipVersionNotifications(context, probeAppId, 789)).toBe(true)
+    expect(await shouldSkipVersionNotifications(context, probeAppId, 789, 456)).toBe(true)
+    expect(mocks.getPgClient).not.toHaveBeenCalled()
+  })
+
   it('allows a real version whose manifest paths are not demo paths', async () => {
     await addManifest(['orgs/example/apps/example/index.html'])
     expect(await shouldSkipVersionNotifications(context, appId, 123)).toBe(false)
