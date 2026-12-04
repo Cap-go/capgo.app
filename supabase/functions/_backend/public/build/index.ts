@@ -135,7 +135,7 @@ app.get('/code-sync', middlewareAuth(), async c => getCodeSync(c, c.req.query('a
 
 app.put('/code-sync/session', middlewareSession, async (c) => {
   const auth = c.get('auth')
-  if (!auth || auth.authType !== 'jwt' || !auth.userId)
+  if (auth?.authType !== 'jwt' || !auth.userId)
     throw simpleError('invalid_jwt', 'Invalid JWT')
   await assertJwtMfaAssurance(c, auth)
   const body = await getBodyOrQuery<Record<string, unknown>>(c)

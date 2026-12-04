@@ -42,8 +42,15 @@ export interface CodeSyncRow {
   updated_at: string
 }
 
+function trimTrailingSlashes(value: string): string {
+  let end = value.length
+  while (end > 0 && value[end - 1] === '/')
+    end--
+  return value.slice(0, end)
+}
+
 export function codeSyncSetupUrl(c: Context, appId: string): string {
-  const base = (getEnv(c, 'WEBAPP_URL') || 'https://console.capgo.app').replace(/\/+$/, '')
+  const base = trimTrailingSlashes(getEnv(c, 'WEBAPP_URL') || 'https://console.capgo.app')
   return `${base}/app/${encodeURIComponent(appId)}/builds#code-sync`
 }
 
@@ -52,7 +59,10 @@ export function parseRepository(input: unknown): string | null {
   if (typeof input !== 'string')
     return null
   let value = input.trim()
-  value = value.replace(/^git@github\.com:/i, '').replace(/^https?:\/\/(www\.)?github\.com\//i, '').replace(/\.git$/i, '').replace(/\/+$/, '')
+  value = trimTrailingSlashes(value.replace(/^git@github\.com:/i, '').replace(/^https?:\/\/(?:www\.)?github\.com\//i, ''))
+  if (value.toLowerCase().endsWith('.git'))
+    value = value.slice(0, -4)
+  value = trimTrailingSlashes(value)
   if (!REPOSITORY_RE.test(value) || value.split('/').some(part => part === '.' || part === '..'))
     return null
   return value
@@ -178,7 +188,7 @@ export async function putCodeSync(c: Context, userId: string, body: Record<strin
   const existing = await loadRow(c, appId)
   const keyring = getBuildCredentialsKeyring(c)
   let token = typeof body.token === 'string' ? body.token.trim() : ''
-  if (!token && existing && existing.repository === repository) {
+  if (!token && existing?.repository === repository) {
     // Changing only the branch keeps the saved token.
     token = (await openBuildCredentials({ keyring, appId, platform: 'code_sync', ciphertext: existing.ciphertext, keyVersion: existing.key_version })).credentials.token ?? ''
   }

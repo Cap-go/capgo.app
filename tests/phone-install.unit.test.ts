@@ -6,7 +6,7 @@ import {
   ascClient,
   ascToken,
   certificateFromP12,
-  certificateSha1,
+  certificateFingerprint,
   createP12,
   generateSigningKey,
   p8Pem,
@@ -150,7 +150,7 @@ describe('App Store Connect signing helpers', () => {
 
     const p12 = createP12(certBase64, privateKeyPem, 'secret-pass')
     const fromP12 = certificateFromP12(p12, 'secret-pass')
-    expect(await certificateSha1(fromP12)).toBe(await certificateSha1(certBase64))
+    expect(await certificateFingerprint(fromP12)).toBe(await certificateFingerprint(certBase64))
     expect(() => certificateFromP12(p12, 'wrong')).toThrow()
     expect(teamIdFromCertificate(certBase64)).toBe('ABCDE12345')
   })

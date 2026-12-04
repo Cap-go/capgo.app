@@ -21,6 +21,11 @@ const feedback = ref('')
 const errorDetail = ref('')
 const open = ref(route.hash === '#code-sync')
 
+function formText(values: FormData, name: string): string {
+  const value = values.get(name)
+  return typeof value === 'string' ? value : ''
+}
+
 async function load() {
   const { data } = await invokeCapgoApi<CodeSyncStatus>(`build/code-sync?app_id=${encodeURIComponent(props.appId)}`, { method: 'GET' })
   status.value = data
@@ -40,9 +45,9 @@ async function save(event: SubmitEvent) {
       retries: 0,
       body: {
         app_id: props.appId,
-        repository: String(values.get('repository') ?? ''),
-        branch: String(values.get('branch') ?? '') || undefined,
-        token: String(values.get('token') ?? ''),
+        repository: formText(values, 'repository'),
+        branch: formText(values, 'branch') || undefined,
+        token: formText(values, 'token'),
         create: values.get('create') === 'on',
       },
     })

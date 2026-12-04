@@ -8,7 +8,7 @@ import {
   ascToken,
   AscError,
   certificateFromP12,
-  certificateSha1,
+  certificateFingerprint,
   createDistributionCertificate,
   createP12,
   ensureBundleId,
@@ -141,11 +141,11 @@ export async function setupIosSigning(c: Context, input: {
       catch {
         failSigning(409, 'stored_certificate_unreadable', 'The stored .p12 cannot be opened with the stored P12_PASSWORD. Save the certificate again with its password, or delete BUILD_CERTIFICATE_BASE64 so Capgo creates a new certificate.', { app_id: appId })
       }
-      const sha1 = await certificateSha1(certificateContent)
+      const fingerprint = await certificateFingerprint(certificateContent)
       const certs = await listDistributionCertificates(asc)
       let match: (typeof certs)[number] | undefined
       for (const cert of certs) {
-        if (cert.content && await certificateSha1(cert.content) === sha1) {
+        if (cert.content && await certificateFingerprint(cert.content) === fingerprint) {
           match = cert
           break
         }

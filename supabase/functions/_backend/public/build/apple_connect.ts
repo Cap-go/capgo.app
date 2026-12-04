@@ -238,7 +238,7 @@ export async function generateRsaPrivateKey(): Promise<forge.pki.rsa.PrivateKey>
   const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey) as ArrayBuffer)
   let binary = ''
   for (const byte of pkcs8)
-    binary += String.fromCharCode(byte)
+    binary += String.fromCodePoint(byte)
   return forge.pki.privateKeyFromAsn1(forge.asn1.fromDer(binary)) as forge.pki.rsa.PrivateKey
 }
 
@@ -258,7 +258,7 @@ export async function generateSigningKey(): Promise<GeneratedSigningKey> {
 
 export function randomP12Password(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(18))
-  return btoa(String.fromCharCode(...bytes)).replace(/[+/=]/g, '')
+  return btoa(String.fromCodePoint(...bytes)).replace(/[+/=]/g, '')
 }
 
 /** .p12 (3DES, like the CLI: macOS `security import` accepts it) of Apple's certificate and the key. */
@@ -280,12 +280,12 @@ export function certificateFromP12(p12Base64: string, password: string): string 
   throw new AscError(400, 'The stored .p12 has no certificate.')
 }
 
-export async function certificateSha1(certificateContentBase64: string): Promise<string> {
+export async function certificateFingerprint(certificateContentBase64: string): Promise<string> {
   const binary = atob(certificateContentBase64.replace(/\s+/g, ''))
   const bytes = new Uint8Array(binary.length)
   for (let i = 0; i < binary.length; i++)
-    bytes[i] = binary.charCodeAt(i)
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-1', bytes))
+    bytes[i] = binary.codePointAt(i) ?? 0
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
   return Array.from(digest, b => b.toString(16).padStart(2, '0')).join('')
 }
 

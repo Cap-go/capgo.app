@@ -184,7 +184,7 @@ export async function iosRegistrationProfile(c: Context, token: string): Promise
 }
 
 function plistString(xml: string, key: string): string {
-  const match = new RegExp(`<key>${key}</key>\\s*<string>([^<]*)</string>`).exec(xml)
+  const match = new RegExp(String.raw`<key>${key}</key>\s*<string>([^<]*)</string>`).exec(xml)
   return match?.[1]?.trim() ?? ''
 }
 
@@ -199,7 +199,7 @@ function decodeXmlText(value: string): string {
 export function parseDeviceAttributes(body: Uint8Array): DeviceAttributes | null {
   let text = ''
   for (const byte of body)
-    text += String.fromCharCode(byte)
+    text += String.fromCodePoint(byte)
   const start = text.indexOf('<?xml')
   const end = text.indexOf('</plist>', start)
   if (start === -1 || end === -1)
