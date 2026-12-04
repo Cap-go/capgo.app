@@ -1,12 +1,12 @@
 import {
-  APPLE_FIRST_PARTY_V4_RANGES,
-  APPLE_FIRST_PARTY_V6_RANGES,
-  GOOGLE_CLOUD_CUSTOMER_V4_RANGES,
-  GOOGLE_CLOUD_CUSTOMER_V6_RANGES,
-  GOOGLE_CONSUMER_VPN_V4_RANGES,
-  GOOGLE_CONSUMER_VPN_V6_RANGES,
-  GOOGLE_FIRST_PARTY_V4_RANGES,
-  GOOGLE_FIRST_PARTY_V6_RANGES,
+  APPLE_FIRST_PARTY_V4_DELTA,
+  APPLE_FIRST_PARTY_V6_DELTA,
+  GOOGLE_ALL_V4_DELTA,
+  GOOGLE_ALL_V6_DELTA,
+  GOOGLE_CLOUD_CUSTOMER_V4_DELTA,
+  GOOGLE_CLOUD_CUSTOMER_V6_DELTA,
+  GOOGLE_CONSUMER_VPN_V4_DELTA,
+  GOOGLE_CONSUMER_VPN_V6_DELTA,
 } from './providerNetworks.generated.ts'
 
 const IPV4_OCTET_RE = /^(?:0|[1-9]\d{0,2})$/
@@ -90,6 +90,36 @@ export function parseIpAddress(raw: string): ParsedIp | null {
   return { version: 6, value: v6 }
 }
 
+function decodeV4Ranges(encoded: string): Array<[number, number]> {
+  if (!encoded)
+    return []
+  const ranges: Array<[number, number]> = []
+  let prevEnd = 0
+  for (const token of encoded.split(',')) {
+    const sep = token.indexOf(':')
+    const start = prevEnd + Number.parseInt(token.slice(0, sep), 36)
+    const end = start + Number.parseInt(token.slice(sep + 1), 36)
+    ranges.push([start, end])
+    prevEnd = end
+  }
+  return ranges
+}
+
+function decodeV6Ranges(encoded: string): Array<[bigint, bigint]> {
+  if (!encoded)
+    return []
+  const ranges: Array<[bigint, bigint]> = []
+  let prevEnd = 0n
+  for (const token of encoded.split(',')) {
+    const sep = token.indexOf(':')
+    const start = prevEnd + BigInt(`0x${token.slice(0, sep)}`)
+    const end = start + BigInt(`0x${token.slice(sep + 1)}`)
+    ranges.push([start, end])
+    prevEnd = end
+  }
+  return ranges
+}
+
 function inSortedRanges<T extends number | bigint>(value: T, ranges: readonly (readonly [T, T])[]): boolean {
   let lo = 0
   let hi = ranges.length - 1
@@ -106,32 +136,40 @@ function inSortedRanges<T extends number | bigint>(value: T, ranges: readonly (r
   return false
 }
 
-function matchRanges(
-  parsed: ParsedIp,
-  v4Ranges: readonly (readonly [number, number])[],
-  v6Ranges: readonly (readonly [bigint, bigint])[],
-): boolean {
-  return parsed.version === 4
-    ? inSortedRanges(parsed.value, v4Ranges)
-    : inSortedRanges(parsed.value, v6Ranges)
+function createLazyRangeMatcher(v4Encoded: string, v6Encoded: string) {
+  let decoded: { v4: Array<[number, number]>, v6: Array<[bigint, bigint]> } | null = null
+  return (parsed: ParsedIp): boolean => {
+    decoded ??= {
+      v4: decodeV4Ranges(v4Encoded),
+      v6: decodeV6Ranges(v6Encoded),
+    }
+    return parsed.version === 4
+      ? inSortedRanges(parsed.value, decoded.v4)
+      : inSortedRanges(parsed.value, decoded.v6)
+  }
 }
+
+const matchGoogleConsumerVpn = createLazyRangeMatcher(GOOGLE_CONSUMER_VPN_V4_DELTA, GOOGLE_CONSUMER_VPN_V6_DELTA)
+const matchGoogleCloudCustomer = createLazyRangeMatcher(GOOGLE_CLOUD_CUSTOMER_V4_DELTA, GOOGLE_CLOUD_CUSTOMER_V6_DELTA)
+const matchGoogleAll = createLazyRangeMatcher(GOOGLE_ALL_V4_DELTA, GOOGLE_ALL_V6_DELTA)
+const matchAppleFirstParty = createLazyRangeMatcher(APPLE_FIRST_PARTY_V4_DELTA, APPLE_FIRST_PARTY_V6_DELTA)
 
 /** VPN by Google (Pixel / Google One) and Google Fi VPN egress ranges. */
 export function isGoogleConsumerVpnIp(parsed: ParsedIp): boolean {
-  return matchRanges(parsed, GOOGLE_CONSUMER_VPN_V4_RANGES, GOOGLE_CONSUMER_VPN_V6_RANGES)
+  return matchGoogleConsumerVpn(parsed)
 }
 
 /** Google Cloud customer ranges (`cloud.json`): third-party VMs, proxies, VPNs. */
 export function isGoogleCloudCustomerIp(parsed: ParsedIp): boolean {
-  return matchRanges(parsed, GOOGLE_CLOUD_CUSTOMER_V4_RANGES, GOOGLE_CLOUD_CUSTOMER_V6_RANGES)
+  return matchGoogleCloudCustomer(parsed)
 }
 
 /** Fallback when `request.cf.asn` is absent: Google first-party minus cloud & VPNs. */
 export function isGoogleFirstPartyFallbackIp(parsed: ParsedIp): boolean {
-  return matchRanges(parsed, GOOGLE_FIRST_PARTY_V4_RANGES, GOOGLE_FIRST_PARTY_V6_RANGES)
+  return matchGoogleAll(parsed) && !matchGoogleCloudCustomer(parsed) && !matchGoogleConsumerVpn(parsed)
 }
 
 /** Fallback when `request.cf.asn` is absent: Apple's primary allocations. */
 export function isAppleFirstPartyFallbackIp(parsed: ParsedIp): boolean {
-  return matchRanges(parsed, APPLE_FIRST_PARTY_V4_RANGES, APPLE_FIRST_PARTY_V6_RANGES)
+  return matchAppleFirstParty(parsed)
 }
