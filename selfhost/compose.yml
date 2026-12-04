@@ -71,9 +71,6 @@ services:
       WEBAPP_URL: ${CAPGO_PUBLIC_URL}
       CORS_ALLOWED_ORIGINS: ${CAPGO_PUBLIC_URL}
       CLOUDFLARE_FUNCTION_URL: ${CAPGO_PUBLIC_URL}/api
-      # Days a new organization stays in its trial. Self-host has no billing: with the plan
-      # without limits that setup creates, 100 years means no trial or plan block.
-      NEW_ORG_TRIAL_DAYS: ${NEW_ORG_TRIAL_DAYS:-36500}
       FILES_PUBLIC_URL: ${CAPGO_PUBLIC_URL}
       PLUGIN_FILE_DOWNLOAD_BASE_URL: ${CAPGO_PUBLIC_URL}/files/read/attachments/
       # The S3 server stays internal, so presigned upload URLs are not reachable by clients:
