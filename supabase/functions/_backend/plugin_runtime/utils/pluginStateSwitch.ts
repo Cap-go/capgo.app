@@ -42,9 +42,12 @@ export function pluginStateBucket(appId: string, deviceId: string) {
  */
 export const PLUGIN_STATE_FILL_MAX_TTL_SECONDS = 30
 
-/** Published deletions are trusted (PLUGIN_STATE_KV_AUTHORITATIVE). */
+/**
+ * Published deletions are trusted and full-KV regions share snippet edge
+ * answers by default (opt out with `PLUGIN_STATE_KV_AUTHORITATIVE=false`).
+ */
 export function isPluginStateAuthoritative(c: AnyContext) {
-  return getEnv(c, 'PLUGIN_STATE_KV_AUTHORITATIVE').trim().toLowerCase() === 'true'
+  return getEnv(c, 'PLUGIN_STATE_KV_AUTHORITATIVE').trim().toLowerCase() !== 'false'
 }
 
 /**

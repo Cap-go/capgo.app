@@ -11,7 +11,7 @@ import { getRuntimeKey } from 'hono/adapter'
 import { Client, Pool } from 'pg'
 import { backgroundTask, existInEnv, getEnv } from '../utils/utils.ts'
 import { CacheHelper } from './cache.ts'
-import { getChannelSelfOverride, isChannelSelfStoreEnabled } from './channelSelfStore.ts'
+import { getChannelSelfOverride, isChannelSelfStoreEnabled, shouldReadChannelSelfOverrideForPluginVersion } from './channelSelfStore.ts'
 import { getClientDbRegionSB } from './geolocation.ts'
 import { freshQueryArgs } from './hyperdriveFreshRead.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
@@ -920,7 +920,7 @@ export async function getEffectiveDeviceChannelNamePostgres(
   platform: string,
   hasChannelDeviceOverrides: boolean,
   drizzleClient: ReturnType<typeof getDrizzleClient>,
-  options: { edgeCache?: boolean } = {},
+  options: { edgeCache?: boolean, pluginVersion?: string | null } = {},
 ) {
   const fallback = typeof fallbackChannelName === 'string' && fallbackChannelName.trim() !== ''
     ? fallbackChannelName.trim()
@@ -958,7 +958,7 @@ export async function getEffectiveDeviceChannelNamePostgres(
   }
   const getChannelById = (channelId: number) => appLevel('effective_by_id', { id: String(channelId) }, () => loadChannelById(channelId))
 
-  if (isChannelSelfStoreEnabled(c as any)) {
+  if (shouldReadChannelSelfOverrideForPluginVersion(options.pluginVersion) && isChannelSelfStoreEnabled(c as any)) {
     const storedOverride = await getChannelSelfOverride(c as any, app_id, device_id.toLowerCase())
     if (storedOverride?.channel_id.id) {
       const channel = await getChannelById(storedOverride.channel_id.id)

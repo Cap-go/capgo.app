@@ -45,6 +45,8 @@ interface ChannelSelfOverridePayload {
   updated_at: string
 }
 
+type ChannelSelfOverrideCacheEntry = ChannelSelfOverridePayload | { missing: true }
+
 type ChannelSelfContext = Context<MiddlewareKeyVariables>
 type ChannelSelfOverrideSyncInput = Omit<ChannelSelfOverrideWrite, 'plugin_version'>
 
@@ -201,8 +203,10 @@ export async function getChannelSelfOverride(c: ChannelSelfContext, appId: strin
 
   const cache = new CacheHelper(c)
   const cacheRequest = buildChannelSelfCacheRequest(cache, appId, deviceId)
-  const cachedPayload = await cache.matchJson<ChannelSelfOverridePayload>(cacheRequest)
-  const cachedOverride = fromPayload(appId, deviceId, cachedPayload)
+  const cachedEntry = await cache.matchJson<ChannelSelfOverrideCacheEntry>(cacheRequest)
+  if (cachedEntry && 'missing' in cachedEntry && cachedEntry.missing === true)
+    return null
+  const cachedOverride = fromPayload(appId, deviceId, cachedEntry && !('missing' in cachedEntry) ? cachedEntry : null)
   if (cachedOverride)
     return cachedOverride
 
@@ -213,8 +217,11 @@ export async function getChannelSelfOverride(c: ChannelSelfContext, appId: strin
       cacheTtl: CHANNEL_SELF_KV_CACHE_TTL_SECONDS,
     })
     const override = fromPayload(appId, deviceId, payload)
-    if (override)
-      await cache.putJson(cacheRequest, payload, CHANNEL_SELF_CACHE_TTL_SECONDS)
+    await cache.putJson(
+      cacheRequest,
+      override && payload ? payload : { missing: true },
+      CHANNEL_SELF_CACHE_TTL_SECONDS,
+    )
     return override
   }
   catch (error) {

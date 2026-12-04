@@ -65,9 +65,9 @@ function noNewWithFill(fill = updatesFill) {
   return new Response(JSON.stringify(NO_NEW_BODY), { status: 200, headers: { 'Content-Type': 'application/json', 'X-Capgo-Edge-Fill': fill } })
 }
 
-/** The snippet's /stats learning sample: FNV bucket of app, device and minute under 500 bps. */
+/** The snippet's /stats learning sample: FNV bucket of app, device and minute under 100 bps. */
 function isLearnSample(deviceId: string, minute: number) {
-  return updatesEdgeCacheBucket(APP_ID, `${deviceId}:${minute}`) < 500
+  return updatesEdgeCacheBucket(APP_ID, `${deviceId}:${minute}`) < 100
 }
 
 /** A time (ms) in the first minute that matches. */
@@ -538,10 +538,10 @@ describe('cloudflare snippet edge answers', () => {
     // ...and sent to the worker when its first device is.
     await snippet.fetch(buildRequest('/stats', [statsEvent({ device_id: OTHER_DEVICE_ID }), statsEvent()]))
     expect(fetchMock).toHaveBeenCalledTimes(2)
-    // About 5% of devices per minute.
+    // About 1% of devices per minute.
     const sampled = Array.from({ length: 4000 }, (_, i) => isLearnSample(`00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, 29_700_000)).filter(Boolean).length
-    expect(sampled).toBeGreaterThan(120)
-    expect(sampled).toBeLessThan(280)
+    expect(sampled).toBeGreaterThan(20)
+    expect(sampled).toBeLessThan(80)
   })
 
   it('sends /stats to the worker when the app entry lookup fails', async () => {

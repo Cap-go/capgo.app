@@ -30,13 +30,13 @@ import { getEnv, isListedLimitedApp } from './utils.ts'
  *   answer only echoes the request body (the plugin keeps its override
  *   locally), so the snippet builds it itself; its replay writes the
  *   `getChannel` stat (recordSnippetChannelSelf). Separate worker switch
- *   `SNIPPET_EDGE_CHANNEL_SELF` (default off): turn it on only once the
- *   Logpush job ships /channel_self (setup-snippet-edge-stats.ts PLUGIN_PATHS)
- * - /stats of any app (snippet STATS_ANSWER_ALL): the replay runs the full
- *   handler, so plan, on-prem, provider network and LIMITED_APPS checks
- *   still apply. A share of the requests without a fill keeps reaching the
- *   worker, so on-prem / plan-upgrade 429s and the provider networks of a
- *   stats fill are still learned.
+ *   `SNIPPET_EDGE_CHANNEL_SELF` (default on, bounded by `SNIPPET_EDGE_ANSWER`;
+ *   set `off` or `N%` to throttle). Requires the Logpush job to ship
+ *   `/channel_self` (`setup-snippet-edge-stats.ts` `PLUGIN_PATHS`)
+ * - /stats of any app: the replay runs the full handler, so plan, on-prem,
+ *   provider network and LIMITED_APPS checks still apply. A 1% learning share
+ *   of requests without a fill keeps reaching the worker, so on-prem /
+ *   plan-upgrade 429s and stats fills are still learned.
  *
  * The worker teaches the snippet. An answer the snippet may repeat carries
  * `X-Capgo-Edge-Fill`; the snippet stores it in the cache of its own data
@@ -429,7 +429,7 @@ export async function setSnippetBlockedFill(c: Context, appId: string, answer: S
  * store reviewers from receiving OTA bundles), so `/stats` fills never restrict
  * provider ASNs.
  */
-export async function setSnippetStatsFill(c: Context, appId: string, opts: { blockProviderInfraRequests?: boolean, planValidUntil: number | null, replicaSource?: string | null }) {
+export async function setSnippetStatsFill(c: Context, appId: string, opts: { planValidUntil: number | null, replicaSource?: string | null }) {
   const base = await fillBase(c, appId, false, opts.planValidUntil, opts.replicaSource)
   if (!base)
     return
@@ -438,12 +438,13 @@ export async function setSnippetStatsFill(c: Context, appId: string, opts: { blo
 
 /**
  * Share of devices whose PUT /channel_self the snippet may answer (worker
- * secret SNIPPET_EDGE_CHANNEL_SELF, same values as SNIPPET_EDGE_ANSWER). Off
- * when unset: answers before the Logpush job ships /channel_self would lose
- * their `getChannel` stats.
+ * secret SNIPPET_EDGE_CHANNEL_SELF, same values as SNIPPET_EDGE_ANSWER).
+ * Defaults to `on` now that Logpush ships `/channel_self`, bounded by
+ * SNIPPET_EDGE_ANSWER (`Math.min(base.bps, channelSelfBps)`). Set to `off`
+ * or `N%` to roll back or throttle independently.
  */
 export function getSnippetEdgeChannelSelfBps(c: Context) {
-  return parseEdgeShareBps(getEnv(c, 'SNIPPET_EDGE_CHANNEL_SELF').trim() || 'off')
+  return parseEdgeShareBps(getEnv(c, 'SNIPPET_EDGE_CHANNEL_SELF').trim() || 'on')
 }
 
 /**
@@ -456,7 +457,7 @@ export function getSnippetEdgeChannelSelfBps(c: Context) {
  * device reads it alike, so no KV cohort (`ks` 0) and a KV canary answer
  * teaches nothing.
  */
-export async function setSnippetChannelSelfFill(c: Context, appId: string, opts: { blockProviderInfraRequests?: boolean, planValidUntil: number | null }) {
+export async function setSnippetChannelSelfFill(c: Context, appId: string, opts: { planValidUntil: number | null }) {
   const channelSelfBps = getSnippetEdgeChannelSelfBps(c)
   if (channelSelfBps <= 0)
     return
