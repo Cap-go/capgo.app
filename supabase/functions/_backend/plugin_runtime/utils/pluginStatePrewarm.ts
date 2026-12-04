@@ -49,11 +49,6 @@ export interface PluginStatePrewarmResult {
   error?: string
 }
 
-interface Publication {
-  value: unknown
-  revision: string | null
-}
-
 /**
  * Budget of one prewarm call, shared by every app and retry in it: the
  * provider and cache operations it may still start (so even a publication that
@@ -223,20 +218,74 @@ async function readPublishedGeneration(pointers: R2Bucket, logicalKey: string, b
   return (await readPointerObject(pointers, logicalKey, budgetEndsAt, ops))?.generation ?? null
 }
 
-/** The strongly consistent R2 pointer, then the immutable KV value it names. */
-async function readPublication(pointers: R2Bucket, store: KVNamespace, logicalKey: string, budgetEndsAt: number, ops: PrewarmOperations): Promise<Publication> {
-  const pointer = await readPointerObject(pointers, logicalKey, budgetEndsAt, ops)
-  if (!pointer)
-    return { value: null, revision: null }
-  if (pointer.kvKey === null)
-    return { value: null, revision: pointer.generation }
-  if (pointer.kvKey !== await pluginStateImmutableKey(logicalKey, pointer.generation))
-    throw new PluginStateMiss('publication pointer identity mismatch')
-  const kvKey = pointer.kvKey
+/** Read an immutable KV value named by a validated pointer. */
+async function readPublishedKvValue(store: KVNamespace, kvKey: string, budgetEndsAt: number, ops: PrewarmOperations): Promise<unknown> {
   const value = await deadline(() => store.get<unknown>(kvKey, { type: 'json', cacheTtl: 30 }), 'published value', budgetEndsAt, ops)
   if (value === null)
     throw new PluginStateMiss('published value not propagated')
-  return { value, revision: pointer.generation }
+  return value
+}
+
+/** Decode a cached `{ v }` document envelope when keeping an already-current cache entry. */
+async function readCachedDocumentValue<T>(response: Response, parse: (value: unknown) => T, timeoutMs: number): Promise<{ ok: true, value: T | null } | { ok: false }> {
+  if (timeoutMs <= 0) {
+    void response.body?.cancel().catch(() => undefined)
+    return { ok: false }
+  }
+  const reader = response.body?.getReader()
+  if (!reader)
+    return { ok: false }
+  const read = async () => {
+    const decoder = new TextDecoder()
+    const chunks: string[] = []
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done)
+          break
+        chunks.push(decoder.decode(value, { stream: true }))
+      }
+      chunks.push(decoder.decode())
+      return JSON.parse(chunks.join('')) as unknown
+    }
+    finally {
+      reader.releaseLock()
+    }
+  }
+  let timedOut = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const decode = read()
+  let envelope: unknown
+  try {
+    envelope = await Promise.race([
+      decode,
+      new Promise<'timeout'>((resolve) => {
+        timer = setTimeout(() => {
+          timedOut = true
+          void reader.cancel().catch(() => undefined)
+          resolve('timeout')
+        }, timeoutMs)
+      }),
+    ])
+  }
+  catch {
+    return { ok: false }
+  }
+  finally {
+    clearTimeout(timer)
+  }
+  if (timedOut || envelope === 'timeout') {
+    void decode.catch(() => undefined)
+    return { ok: false }
+  }
+  if (!envelope || typeof envelope !== 'object' || !('v' in envelope))
+    return { ok: false }
+  try {
+    return { ok: true, value: envelope.v === null ? null : parse(envelope.v) }
+  }
+  catch {
+    return { ok: false }
+  }
 }
 
 interface WarmTarget<T> {
@@ -244,6 +293,8 @@ interface WarmTarget<T> {
   params: Record<string, string>
   kvKey: string
   parse: (value: unknown) => T
+  /** True only when the caller inspects the returned document (the app doc). */
+  needsValue?: boolean
   /** Keeps the target's manifest slot until a pending write settles (manifests only). */
   hold?: (pending: Promise<unknown>) => void
 }
@@ -315,8 +366,16 @@ export async function prewarmPluginStateApp(c: Context, appId: string, budgetEnd
   const warm = async <T>(target: WarmTarget<T>, attempt: number, endsAt: number): Promise<{ value: T | null, revision: string | null }> => {
     const workEndsAt = endsAt - PREWARM_CLEANUP_RESERVE_MS
     const request = helper.buildRequest(target.layout.path, target.params)
-    const published = await readPublication(pointers, store, target.kvKey, workEndsAt, ops)
-    const value = published.value === null ? null : target.parse(published.value)
+    const pointer = await readPointerObject(pointers, target.kvKey, workEndsAt, ops)
+    const revision = pointer?.generation ?? null
+    let kvKey: string | null = null
+    if (pointer && pointer.kvKey !== null) {
+      if (pointer.kvKey !== await pluginStateImmutableKey(target.kvKey, pointer.generation))
+        throw new PluginStateMiss('publication pointer identity mismatch')
+      kvKey = pointer.kvKey
+    }
+    // Check the Cache API before reading the KV value so already-warm entries
+    // skip the KV GET (and avoid loading multi-MiB manifests into memory).
     // Unbounded underneath: the slot is held until cache.match really settles,
     // even when this lookup stops waiting for it.
     const { running: lookup } = await startOperation(ops, workEndsAt, () => helper.lookupResponse(request))
@@ -329,16 +388,29 @@ export async function prewarmPluginStateApp(c: Context, appId: string, budgetEnd
     if (current === undefined)
       throw new PluginStateMiss('cache lookup unavailable')
     const currentRevision = current ? current.headers.get(PLUGIN_STATE_CACHE.revisionHeader) : undefined
+    if (!shouldReplaceCachedGeneration(currentRevision, revision)) {
+      if (!target.needsValue) {
+        void current?.body?.cancel().catch(() => undefined)
+        return { value: null, revision }
+      }
+      if (current) {
+        const cachedDoc = await readCachedDocumentValue(current, target.parse, Math.min(PREWARM_CACHE_LOOKUP_TIMEOUT_MS, workEndsAt - Date.now()))
+        if (cachedDoc.ok)
+          return { value: cachedDoc.value, revision }
+      }
+      const rawValue = kvKey === null ? null : await readPublishedKvValue(store, kvKey, workEndsAt, ops)
+      return { value: rawValue === null ? null : target.parse(rawValue), revision }
+    }
     void current?.body?.cancel().catch(() => undefined)
-    if (!shouldReplaceCachedGeneration(currentRevision, published.revision))
-      return { value, revision: published.revision }
+    const rawValue = kvKey === null ? null : await readPublishedKvValue(store, kvKey, workEndsAt, ops)
+    const value = rawValue === null ? null : target.parse(rawValue)
     // No write starts once the budget is spent: it could only end as a timeout.
     if (workEndsAt - Date.now() <= 0)
       throw new PluginStateMiss('prewarm budget exhausted')
     // Unbounded here: the race below keeps hold of a write that finishes late.
     const { running: put } = await startOperation(ops, workEndsAt, () => helper.putJson(request, { v: value }, target.layout.ttlSeconds, {
       tags,
-      headers: published.revision ? { [PLUGIN_STATE_CACHE.revisionHeader]: published.revision } : undefined,
+      headers: revision ? { [PLUGIN_STATE_CACHE.revisionHeader]: revision } : undefined,
     }))
     target.hold?.(put)
     // No write may run past the budget's work window: it could only end as a timeout.
@@ -349,7 +421,7 @@ export async function prewarmPluginStateApp(c: Context, appId: string, budgetEnd
       // when the pointer moved, overwrite it with the newer generation.
       const late = put.then(async (landed) => {
         const lateEndsAt = Date.now() + PREWARM_LATE_WRITE_CHECK_MS
-        const check = landed ? await reconcile(request, target.kvKey, published.revision, lateEndsAt) : 'current'
+        const check = landed ? await reconcile(request, target.kvKey, revision, lateEndsAt) : 'current'
         if (check !== 'current')
           await repair(target, attempt + 1, lateEndsAt, check)
       }).catch((error: unknown) => {
@@ -367,13 +439,13 @@ export async function prewarmPluginStateApp(c: Context, appId: string, budgetEnd
     // lookup and this put could have been replaced. Such an entry comes from a
     // publication that is already visible in the strongly consistent pointer:
     // if the pointer moved past what was written, warm again with the newer one.
-    const check = await reconcile(request, target.kvKey, published.revision, endsAt)
+    const check = await reconcile(request, target.kvKey, revision, endsAt)
     if (check !== 'current') {
       warmed.delete(request.url)
       return repair(target, attempt + 1, endsAt, check)
     }
     warmed.add(request.url)
-    return { value, revision: published.revision }
+    return { value, revision }
   }
 
   /**
@@ -437,7 +509,7 @@ export async function prewarmPluginStateApp(c: Context, appId: string, budgetEnd
 
   const warmTarget = <T>(target: WarmTarget<T>) => warm(target, 0, budgetEndsAt)
   try {
-    const app = await warmTarget({ layout: PLUGIN_STATE_CACHE.app, params: { app_id: appId }, kvKey: await pluginStateAppKey(appId), parse: parsePluginStateApp })
+    const app = await warmTarget({ layout: PLUGIN_STATE_CACHE.app, params: { app_id: appId }, kvKey: await pluginStateAppKey(appId), parse: parsePluginStateApp, needsValue: true })
     if (app.value?.app_id !== appId || !app.value.exists)
       return { app_id: appId, revision: app.revision, cached: warmed.size, skipped: app.value ? undefined : 'unpublished' }
     const manifestIds = new Set(app.value.manifest_ids ?? [])
