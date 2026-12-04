@@ -178,7 +178,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     '{ g -c core.quotepath=false ls-files --others --ignored --exclude-standard 2>/dev/null || true; if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then GIT_DIR="$PREV_DIR" g -c core.quotepath=false ls-files --others --ignored --exclude-standard 2>/dev/null || true; fi; } | sort -u > "$GIT_DIR/.capgo-ignored"',
     'if [ -s "$GIT_DIR/.capgo-ignored" ]; then',
     '  { g -c core.quotepath=false ls-tree -r --name-only FETCH_HEAD 2>/dev/null || true; if g rev-parse -q --verify HEAD >/dev/null 2>&1; then g -c core.quotepath=false ls-tree -r --name-only HEAD 2>/dev/null || true; fi; } | sort -u > "$GIT_DIR/.capgo-target-files"',
-    String.raw`  collisions=$(awk 'NR==FNR{sub(/\/+$/,""); if($0=="") next; ign[$0]=1; p=$0; while(sub(/\/[^\/]+$/,"",p)) ign_anc[p]=1; next} {if($0 in ign || $0 in ign_anc){print $0; next} p=$0; while(sub(/\/[^\/]+$/,"",p)) if(p in ign){print $0; next}}' "$GIT_DIR/.capgo-ignored" "$GIT_DIR/.capgo-target-files" || true)`,
+    String.raw`  collisions=$(awk 'NR==FNR{sub(/\/+$/,""); if($0=="") next; ignored[$0]=1; p=$0; while(sub(/\/[^\/]+$/,"",p)) ignored_parents[p]=1; next} {if($0 in ignored || $0 in ignored_parents){print $0; next} p=$0; while(sub(/\/[^\/]+$/,"",p)) if(p in ignored){print $0; next}}' "$GIT_DIR/.capgo-ignored" "$GIT_DIR/.capgo-target-files" || true)`,
     '  rm -f "$GIT_DIR/.capgo-ignored" "$GIT_DIR/.capgo-target-files"',
     '  if [ -n "$collisions" ]; then echo "Pull aborted to avoid overwriting ignored local files:"; printf "%s\\n" "$collisions"; exit 1; fi',
     'else',
