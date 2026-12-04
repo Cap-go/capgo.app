@@ -118,8 +118,11 @@ async function collectChannelEvidence(database: EvidenceDatabase, candidates: To
   if (!candidates.length)
     return
   const { rows } = await database.execute<{ app_id: string }>(sql`
-    SELECT DISTINCT app_id FROM public.channels
-    WHERE app_id = ANY(${sql.param(candidates.map(candidate => candidate.appId))}::varchar[])
+    SELECT DISTINCT ch.app_id FROM public.channels ch
+    LEFT JOIN public.orgs o ON o.id = ch.owner_org
+    WHERE ch.app_id = ANY(${sql.param(candidates.map(candidate => candidate.appId))}::varchar[])
+      -- Default channels exist from app creation: only one serving a bundle counts.
+      AND (o.default_channels_enabled IS NOT TRUE OR ch.version IS NOT NULL)
   `)
   for (const row of rows)
     result.channel.add(row.app_id)

@@ -52,14 +52,18 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const panelId = useId()
-const { onboarding, rawOnboarding, hasChannel, refreshError, refreshOnboarding, applyOnboarding } = useAppOnboardingCliProgress(() => props.appId, () => props.initialOnboarding, () => props.active !== false)
+const { onboarding, rawOnboarding, hasChannel, defaultChannels, refreshError, refreshOnboarding, applyOnboarding } = useAppOnboardingCliProgress(() => props.appId, () => props.initialOnboarding, () => props.active !== false)
 watch([rawOnboarding, hasChannel], ([value, observedChannel]) => emit('snapshot', value, observedChannel))
+// Apps in new orgs start with default channels: add_channel becomes "pick a channel".
+function stepCopyId(id: string) {
+  return id === 'add_channel' && defaultChannels.value ? 'select_channel' : id
+}
 const steps = computed(() => getAppOnboardingStepIds(onboarding.value.todo_list_version, onboarding.value.ota_todo_list_version).filter(isAppOnboardingChecklistStep).map((id, index) => ({
   id,
   index,
   status: onboarding.value.steps[id]?.status,
-  title: t(`setup-checklist-step-${id}`),
-  description: t(`setup-checklist-description-${id}`),
+  title: t(`setup-checklist-step-${stepCopyId(id)}`),
+  description: t(`setup-checklist-description-${stepCopyId(id)}`),
 })))
 const doneCount = computed(() => steps.value.filter(step => step.status === 'done' || step.status === 'skipped').length)
 const currentStep = computed(() => steps.value.find(step => step.status !== 'done' && step.status !== 'skipped'))
@@ -77,7 +81,7 @@ const waitingMessageKey = computed(() => {
   if (isFirstStep.value)
     return 'setup-checklist-waiting-start'
   if (['add_channel', 'run_device', 'upload_bundle', 'test_update'].includes(selectedStep.value.id))
-    return `setup-checklist-waiting-${selectedStep.value.id}`
+    return `setup-checklist-waiting-${stepCopyId(selectedStep.value.id)}`
   return 'setup-checklist-waiting-step'
 })
 const selectedStatusText = computed(() => {
@@ -298,10 +302,10 @@ function statusLabel(status: string | undefined) {
             data-test="setup-checklist-create-channel"
             @click="channelFlowOpen = true"
           >
-            {{ t('setup-checklist-step-add_channel') }}
+            {{ selectedStep.title }}
             <IconArrowRight class="h-4 w-4" aria-hidden="true" />
           </button>
-          <p v-if="selectedStep.id === 'add_channel' && selectedStep.status !== 'done'" class="mt-2 text-sm leading-6 text-slate-500 dark:text-slate-400">
+          <p v-if="selectedStep.id === 'add_channel' && selectedStep.status !== 'done' && !defaultChannels" class="mt-2 text-sm leading-6 text-slate-500 dark:text-slate-400">
             {{ t('setup-checklist-channel-detection') }}
           </p>
 
@@ -376,6 +380,7 @@ function statusLabel(status: string | undefined) {
       v-if="channelFlowOpen"
       :key="appId"
       :app-id="appId"
+      :default-channels="defaultChannels"
       @analytics="trackChannelEvent"
       @close="closeChannelFlow"
       @complete="closeChannelFlow"

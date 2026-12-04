@@ -568,4 +568,35 @@ describe('onboarding progress endpoint', () => {
     expect(mocks.execute).toHaveBeenCalledTimes(3)
     expect(mocks.permissionPg).toHaveBeenCalledOnce()
   })
+  it('does not treat untouched default channels as a created channel', async () => {
+    // Default channels (orgs.default_channels_enabled) exist from app creation without a bundle.
+    mocks.channels = [{ proof: false, preset: true }]
+    mocks.row.onboarding = { setup: { todo_list_version: 3, steps: { add_channel: { status: 'done', at: 'old' } } } }
+    const result = await (await request(0, true)).json()
+    // Neither completes nor reopens the step: the saved status wins, and hasChannel is omitted.
+    expect(result).toEqual({ onboarding: mocks.row.onboarding, defaultChannels: true, checkErrors: [] })
+    expect(mocks.transaction).not.toHaveBeenCalled()
+    expect(mocks.queries.find(q => q.table === 'channels')?.sql).toContain('default_channels_enabled IS NOT TRUE OR ch.version IS NOT NULL')
+  })
+  describe('select_channel', () => {
+    const select = (body: unknown) => app.request('http://local/select_channel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+
+    it('marks add_channel done once the picked channel exists', async () => {
+      mocks.channels = [{ id: 1 }]
+      lockedRow(mocks.row.onboarding)
+      const response = await select({ appId: 'com.test.onboarding', channel: 'production' })
+      expect(response.status).toBe(200)
+      expect(((await response.json()) as any).onboarding.setup.steps.add_channel.status).toBe('done')
+      expect(mocks.queries.find(q => q.table === 'channels')?.values).toEqual(['com.test.onboarding', 'production'])
+    })
+    it('rejects a channel the app does not have', async () => {
+      expect((await select({ appId: 'com.test.onboarding', channel: 'nope' })).status).toBe(404)
+      expect(mocks.transaction).not.toHaveBeenCalled()
+    })
+    it('rejects callers who cannot write onboarding', async () => {
+      mocks.permission.mockImplementation(async (_c, permission) => permission === 'app.read')
+      expect((await select({ appId: 'com.test.onboarding', channel: 'production' })).status).toBe(403)
+      expect(mocks.transaction).not.toHaveBeenCalled()
+    })
+  })
 })
