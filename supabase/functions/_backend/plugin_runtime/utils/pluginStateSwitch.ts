@@ -33,15 +33,21 @@ export function pluginStateBucket(appId: string, deviceId: string) {
 }
 
 /**
- * Longest snippet fill from a KV answer: the worker trusts a document read
- * for 30 seconds (pluginState.ts *_CACHE_TTL_SECONDS), and a read racing a
- * publication purge may land the old one afterwards for that long.
+ * Longest snippet fill from a non-shared (canary) KV answer.
+ *
+ * Shared authoritative KV answers (`isPluginStateShared`) use the normal fill
+ * TTL: every publication durably purges `pluginStateAppCacheTag(appId)` and
+ * cold fills reconcile against strongly consistent R2 (`reconcileDocument` in
+ * pluginState.ts). Partial/non-authoritative canary fills stay tightly bounded.
  */
 export const PLUGIN_STATE_FILL_MAX_TTL_SECONDS = 30
 
-/** Published deletions are trusted (PLUGIN_STATE_KV_AUTHORITATIVE). */
+/**
+ * Published deletions are trusted and full-KV regions share snippet edge
+ * answers by default (opt out with `PLUGIN_STATE_KV_AUTHORITATIVE=false`).
+ */
 export function isPluginStateAuthoritative(c: AnyContext) {
-  return getEnv(c, 'PLUGIN_STATE_KV_AUTHORITATIVE').trim().toLowerCase() === 'true'
+  return getEnv(c, 'PLUGIN_STATE_KV_AUTHORITATIVE').trim().toLowerCase() !== 'false'
 }
 
 /**

@@ -26,12 +26,13 @@ import OnboardingToolPattern from '~/components/dashboard/OnboardingToolPattern.
 import { useSetupMethodPreference } from '~/composables/useSetupMethodPreference'
 import { getCapgoApiErrorCode, invokeCapgoApi } from '~/services/capgoApi'
 import { sendOnboardingEvent } from '~/services/onboardingTracking'
+import { isDirectOfferMetadata, onboardingPlanSubtitleKey } from '~/services/paymentRequired'
 import { replaceUserOnboardingWithRetry, serializeUserOnboardingWrite } from '~/services/userOnboardingWriteQueue'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
 import { onboardingPlanStops } from '~/utils/onboardingPlanStops'
-import { readOnboardingCompanyName } from '~/utils/onboardingProfile'
+import { readOnboardingCompanyName, readProfileDevelopmentEnvironment } from '~/utils/onboardingProfile'
 import { aiGoalToIntent, aiIntentEventProperties, aiOnboardingPathFor, defaultAiOrganizationName, readAiOnboardingGoal, withAiSetupOrganization, withOnboardingFields, withOnboardingSetupMode, withoutAiAgentProgress } from '~/utils/onboardingSetupMode'
 
 type SetupScreen = 'choice' | 'ai' | 'invite'
@@ -49,6 +50,11 @@ const { manualFirst, rememberSetupMethod } = useSetupMethodPreference()
 // The AI agent comes first unless the user last picked the manual way.
 const modeCards = computed(() => manualFirst.value ? ['manual', 'ai', 'invite'] as const : ['ai', 'invite', 'manual'] as const)
 const isInvite = computed(() => screen.value === 'invite')
+const isDirectOfferUser = computed(() => isDirectOfferMetadata(main.auth?.app_metadata))
+const planSubtitleKey = computed(() => onboardingPlanSubtitleKey({
+  isInvite: isInvite.value,
+  isDirectOfferUser: isDirectOfferUser.value,
+}))
 const goalCopyPrefix = computed(() => isInvite.value ? 'invite' : 'ai')
 // Organization to invite into. A refresh after the invite flow created it lands back on the
 // invite step instead of offering to create a second one. Only that saved organization counts,
@@ -216,7 +222,7 @@ async function createOrganization() {
         startingOut: plan.startingOut === true,
         intent,
         // The invited teammate picks their own tooling.
-        developmentEnvironment: inviting ? undefined : 'ai_assistant',
+        developmentEnvironment: inviting ? undefined : readProfileDevelopmentEnvironment(main.user?.onboarding) ?? 'ai_assistant',
         billingAccount: billingAccount.value,
       },
     })
@@ -409,15 +415,15 @@ function onInviteSuccess(invite: { email: string }) {
               {{ t('ai-onboarding-plan-title') }}
             </h2>
             <p class="mt-2 text-sm leading-6 text-slate-600 dark:text-slate-300">
-              {{ isInvite ? t('invite-onboarding-plan-subtitle') : t('ai-onboarding-plan-subtitle') }}
+              {{ t(planSubtitleKey) }}
             </p>
           </div>
 
           <div>
             <p id="ai-onboarding-goal-label" class="text-sm font-medium text-slate-800 dark:text-slate-200">
-              {{ isInvite ? t('invite-onboarding-goal-label') : t('ai-onboarding-goal-label') }}
+              {{ isInvite ? t('invite-onboarding-goal-label') : t('ai-onboarding-goal-label') }} <span class="text-red-500" aria-hidden="true">*</span>
             </p>
-            <div class="mt-3 grid gap-2 sm:grid-cols-2" role="radiogroup" aria-labelledby="ai-onboarding-goal-label" data-test="onboarding-ai-goal-options">
+            <div class="mt-3 grid gap-2 sm:grid-cols-2" role="radiogroup" aria-required="true" aria-labelledby="ai-onboarding-goal-label" data-test="onboarding-ai-goal-options">
               <label v-for="option in goalOptions" :key="option.value" class="group cursor-pointer" :data-test="`onboarding-ai-goal-${option.value}`">
                 <input v-model="goal" type="radio" name="ai-onboarding-goal" class="peer sr-only" :value="option.value">
                 <span
@@ -443,9 +449,9 @@ function onInviteSuccess(invite: { email: string }) {
           <div>
             <p id="ai-onboarding-plan-label" class="flex items-center gap-2 text-sm font-medium text-slate-800 dark:text-slate-200">
               <IconUsers class="h-4 w-4 text-primary-500" />
-              {{ t('organization-onboarding-existing-users-label') }}
+              <span>{{ t('organization-onboarding-existing-users-label') }} <span class="text-red-500" aria-hidden="true">*</span></span>
             </p>
-            <div class="mt-3 grid gap-2 sm:grid-cols-2" role="radiogroup" aria-labelledby="ai-onboarding-plan-label" data-test="onboarding-ai-plan-options">
+            <div class="mt-3 grid gap-2 sm:grid-cols-2" role="radiogroup" aria-required="true" aria-labelledby="ai-onboarding-plan-label" data-test="onboarding-ai-plan-options">
               <label
                 v-for="(stop, index) in planStops"
                 :key="`${stop.planName}-${stop.value}`"
@@ -486,7 +492,7 @@ function onInviteSuccess(invite: { email: string }) {
           </div>
           <div v-else>
             <label for="ai-onboarding-org-name" class="text-sm font-medium text-slate-800 dark:text-slate-200">
-              {{ t('company-name') }}
+              {{ t('company-name') }} <span class="text-red-500" aria-hidden="true">*</span>
             </label>
             <input
               id="ai-onboarding-org-name"
@@ -496,6 +502,7 @@ function onInviteSuccess(invite: { email: string }) {
               maxlength="80"
               autocomplete="organization"
               class="d-input mt-2 w-full rounded-xl border-slate-300 bg-white text-slate-950 dark:border-white/15 dark:bg-slate-950 dark:text-white"
+              required
               data-test="onboarding-ai-org-name"
             >
             <p class="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">
@@ -504,6 +511,10 @@ function onInviteSuccess(invite: { email: string }) {
           </div>
 
           <BillingRegionChoice v-model="billingAccount" />
+
+          <p class="text-xs leading-5 text-slate-500 dark:text-slate-400" data-test="onboarding-required-legend">
+            <span class="text-red-500" aria-hidden="true">*</span> {{ t('onboarding-required-legend') }}
+          </p>
 
           <div class="flex flex-col-reverse gap-3 border-t border-slate-200 pt-6 sm:flex-row sm:items-center sm:justify-between dark:border-white/15">
             <button type="button" class="d-btn min-h-12" :class="onboardingSecondaryButtonClass" :disabled="isCreating" data-test="onboarding-ai-plan-back" @click="screen = 'choice'">

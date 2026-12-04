@@ -41,7 +41,7 @@ import {
 } from '../plugin_runtime/utils/pluginStateFormat.ts'
 import { parsePluginStateApp, parsePluginStatePointer } from '../plugin_runtime/utils/pluginStateValidation.ts'
 import { selectPluginStateChannelListIds, selectPluginStateChannels, selectPluginStateOwner } from '../plugin_runtime/utils/pluginStateSelects.ts'
-import { pluginStateAppCacheTag } from '../plugin_runtime/utils/updatesCacheTag.ts'
+import { pluginStateAppCacheTag, pluginStateSnippetAppCacheTag } from '../plugin_runtime/utils/updatesCacheTag.ts'
 import { versionManifestRowsWithSizeSql } from '../plugin_runtime/utils/version_manifest_sql.ts'
 import { BRES, middlewareAPISecret, parseBody } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
@@ -662,7 +662,10 @@ export function pluginStateManifestPublication(doc: PluginStateManifestDoc | Plu
 }
 
 async function syncManifests(source: SourceReader, store: SyncStore, versionIds: number[], completed?: (versionId: number) => void) {
-  await runLimited(versionIds, MANIFEST_CONCURRENCY, versionId => source.manifest(async () => {
+  // Each producer transaction queues its own pending row, so one claim can
+  // carry the same version many times (one per file size filled in). A
+  // manifest is read once per drain; the ack settles every row by kind/ref.
+  await runLimited([...new Set(versionIds)], MANIFEST_CONCURRENCY, versionId => source.manifest(async () => {
     const doc = await buildManifestDoc(source, versionId)
     if (doc)
       await putJson(store, pluginStateManifestKey(versionId), pluginStateManifestPublication(doc))
@@ -1269,7 +1272,7 @@ export async function drainPluginStateSync(c: SyncContext, options: { budgetMs?:
       const changedApps = outcomes.filter(outcome => outcome.changed).map(outcome => outcome.appId)
       // The isolated scope never invalidates database/control/snippet caches.
       if (options.purgeNow && changedApps.length > 0)
-        await purgeUpdatesCacheTags(c, changedApps.map(pluginStateAppCacheTag))
+        await purgeUpdatesCacheTags(c, changedApps.flatMap(appId => [pluginStateAppCacheTag(appId), pluginStateSnippetAppCacheTag(appId)]))
       if ((!claimed.has_more && Object.keys(continuations).length === 0) || deferred.length > 0)
         break
     }

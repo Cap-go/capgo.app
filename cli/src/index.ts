@@ -53,6 +53,7 @@ import { currentBundle } from './channel/currentBundle'
 import { deleteChannel } from './channel/delete'
 import { listChannels } from './channel/list'
 import { promoteChannel } from './channel/promote'
+import { channelSelfUpgradeCommand } from './channel/self-upgrade'
 import { setChannel } from './channel/set'
 import { getConfigWriteTarget, resolveCapacitorConfigTargetPath, setConfigWriteTarget } from './config'
 import { generateDocs } from './docs'
@@ -215,6 +216,26 @@ If you do not pass repositories, this defaults to all Cap-go repositories whose 
   .option('--max-concurrency <count>', 'Maximum number of star requests running in parallel (default: 4)')
   .action(starAllRepositoriesCommand)
 
+const channelSelf = program
+  .command('channel-self')
+  .description(`Upgrade @capgo/capacitor-updater off the legacy channel override without changing its major version.
+
+A Capacitor 5 app stays on updater 5. The command installs ^5.34.0, ^6.34.0, or ^7.34.0 for the major already in the project. It does not move the app to a newer Capacitor major.
+After the install, ship a new store build. A live update cannot change the native plugin.
+
+Example: npx @capgo/cli@latest channel-self upgrade`)
+
+channelSelf
+  .command('upgrade')
+  .description(`Install the current channel-override release of the same major.
+
+Example: npx @capgo/cli@latest channel-self upgrade`)
+  .option('--package-json <packageJson>', optionDescriptions.packageJson)
+  .option('--dry-run', 'Print the install command and do not run it')
+  .action(async (options: { packageJson?: string, dryRun?: boolean }) => {
+    await channelSelfUpgradeCommand(options)
+  })
+
 program
   .command('doctor')
   .description(`👨‍⚕️ Check if your Capgo app installation is up-to-date and gather information useful for bug reports.
@@ -222,8 +243,8 @@ program
 This command helps diagnose issues with your setup.
 
 For local iOS projects on macOS, doctor also checks whether the selected Xcode uses Device Hub and whether the native-run resolved by your app's @capacitor/cli supports it. An incompatible version fails diagnostics with manual launch instructions. Installing a separate top-level native-run does not necessarily update the copy used by Capacitor.
-Xcode 27 removed Simulator.app. As of October 29, 2026, the Device Hub fix is merged but unreleased, and the latest published native-run is 2.0.3. There is no released minimum Capacitor version for this fix yet, including with Capacitor CLI 8.6.0. See the upstream issue and temporary package-manager patch: https://github.com/ionic-team/capacitor/issues/8620
-Until the fixed dependency is available, use npx cap open ios, select the simulator in Xcode, and choose Product > Run. You can also use a physical device or select an older installed Xcode that includes Simulator.app. After the fix ships, update the dependency used by @capacitor/cli and your lockfile, then run doctor again. Keep the Capacitor packages on the same major version; a major upgrade is not required just to change simulator launching.
+Xcode 27 removed Simulator.app. native-run 2.1.0 (released November 2, 2026) adds Device Hub support. Capacitor 8 and Capacitor 9 both accept it through their native-run ^2.0.3 range, so refreshing the lockfile entry for the native-run used by @capacitor/cli is enough; a Capacitor major upgrade is not required. See the upstream issue: https://github.com/ionic-team/capacitor/issues/8620
+Until native-run is updated, use npx cap open ios, select the simulator in Xcode, and choose Product > Run. You can also use a physical device or select an older installed Xcode that includes Simulator.app. After updating native-run, run doctor again. Keep the Capacitor packages on the same major version.
 
 Doctor also reports whether the iOS project has a Podfile, a Swift Package Manager package, or both. CocoaPods trunk is read-only from December 2, 2026, so pods resolved from public trunk no longer receive new versions (including security fixes); pods loaded from node_modules or private spec repos are not affected. Doctor warns projects with a Podfile to migrate to Swift Package Manager: https://capgo.app/blog/how-to-migrate-your-capacitor-app-to-spm/
 
@@ -464,7 +485,7 @@ bundle
   .description(`🔒 Encrypt a zip bundle for secure external storage.
 
 Returns ivSessionKey for upload/decryption. Get checksum using 'bundle zip --json'.
-For @capgo/capacitor-updater 9+, the returned checksum also signs the SHA-256 of the encrypted zip (V4), so the input checksum must be SHA-256.
+For @capgo/capacitor-updater 9+ (and 5.55.0+, 6.55.0+, 7.55.0+, 8.55.0+), the returned checksum also signs the SHA-256 of the encrypted zip (V4), so the input checksum must be SHA-256.
 
 Example: npx @capgo/cli@latest bundle encrypt ./myapp.zip CHECKSUM`)
   .action(encryptZip)

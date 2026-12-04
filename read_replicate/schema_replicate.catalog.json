@@ -1741,6 +1741,16 @@
       "type": "text"
     },
     {
+      "default": "false",
+      "generated": "",
+      "identity": "",
+      "name": "default_channels_enabled",
+      "notNull": true,
+      "position": 31,
+      "table": "orgs",
+      "type": "boolean"
+    },
+    {
       "default": null,
       "generated": "",
       "identity": "",
@@ -2059,6 +2069,16 @@
       "position": 30,
       "table": "stripe_info",
       "type": "text"
+    },
+    {
+      "default": "false",
+      "generated": "",
+      "identity": "",
+      "name": "terminal_time_exceeded",
+      "notNull": false,
+      "position": 31,
+      "table": "stripe_info",
+      "type": "boolean"
     },
     {
       "default": null,

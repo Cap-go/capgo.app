@@ -326,6 +326,48 @@ test.describe('Actionable onboarding setup checklist', () => {
     expect(result.events.at(-1)).toMatchObject({ event: 'onboarding_channel_flow_closed', properties: { flow_exit_action: 'completed' } })
   })
 
+  test('confirms the default production channel instead of creating one when the app starts with it', async ({ page }) => {
+    await page.goto(`${fixture}?presetChannels=1&otaProgress=1`)
+    await page.setViewportSize({ width: 1190, height: 1322 })
+    await openTask(page, 'add_channel')
+    // Bundle-less default channels do not complete the task by themselves.
+    await expect(page.locator('[data-test="app-onboarding-cli-step-add_channel"]')).toHaveAttribute('data-status', 'pending')
+    await expect(page.locator(instructions).getByRole('heading', { name: 'Pick your channel' })).toBeVisible()
+    await expect(page.locator(instructions)).toContainText('Waiting for you to pick a channel')
+    await page.screenshot({ path: '.context/onboarding-design/setup-channel-pick-action.png', fullPage: true })
+    await page.locator('[data-test="setup-checklist-create-channel"]').click()
+    const dialog = page.getByRole('dialog', { name: 'Pick your channel', exact: true })
+    await expect(dialog).toBeVisible()
+    await dialog.locator('[data-test="channel-default-routing-continue"]').click()
+    await dialog.locator('[data-test="channel-self-assign-continue"]').click()
+    await dialog.locator('[data-test="channel-console-assign-continue"]').click()
+    const picker = dialog.locator('[data-test="channel-select-onboarding"]')
+    await expect(picker).toBeVisible()
+    await expect(dialog.locator('[data-test="channel-create-name"]')).toHaveCount(0)
+    await expect(picker.getByRole('radio')).toHaveCount(1)
+    await expect(picker.getByRole('radio', { name: /^production/ })).toBeChecked()
+    await page.screenshot({ path: '.context/onboarding-design/setup-channel-pick.png', fullPage: true })
+    await dialog.locator('[data-test="channel-select-continue"]').click()
+    await expect(dialog).toHaveCount(0)
+    await expect(page.locator('[data-test="app-onboarding-cli-step-add_channel"]')).toHaveAttribute('data-status', 'done')
+    const result = await page.evaluate(() => {
+      const preview = (window as any).onboardingSetupPreview
+      return { events: preview.channelEvents, picks: preview.state.channelPicks, inserts: preview.state.channelInserts }
+    })
+    expect(result.picks).toEqual(['production'])
+    expect(result.inserts).toEqual([])
+    const events = result.events.map((entry: any) => entry.event)
+    expect(events).toContain('onboarding_channel_stage_viewed')
+    expect(events).not.toContain('onboarding_channel_select_changed')
+    expect(result.events.find((entry: any) => entry.event === 'onboarding_channel_select_continued')?.properties).toMatchObject({
+      channel_flow_origin: 'todo_list',
+      channel_stage: 'channel-select',
+      kept_default_selection: true,
+      selected_channel: 'production',
+      selection_change_count: 0,
+    })
+  })
+
   test('returns to the selected task on Escape and preserves origin on animation disposal', async ({ page }) => {
     await openTask(page, 'add_channel')
     const create = page.locator('[data-test="setup-checklist-create-channel"]')

@@ -205,7 +205,7 @@ defineExpose({ isValid, resetDraft, save })
   <div v-if="needsProfileName" class="grid gap-4 sm:grid-cols-2">
     <div>
       <label :for="`${inputId}-first-name`" class="text-sm font-medium text-slate-800 dark:text-slate-200">
-        {{ t('first-name') }}
+        {{ t('first-name') }} <span class="text-red-500" aria-hidden="true">*</span>
       </label>
       <input
         :id="`${inputId}-first-name`"
@@ -221,7 +221,7 @@ defineExpose({ isValid, resetDraft, save })
     </div>
     <div>
       <label :for="`${inputId}-last-name`" class="text-sm font-medium text-slate-800 dark:text-slate-200">
-        {{ t('last-name') }}
+        {{ t('last-name') }} <span class="text-red-500" aria-hidden="true">*</span>
       </label>
       <input
         :id="`${inputId}-last-name`"
@@ -237,7 +237,7 @@ defineExpose({ isValid, resetDraft, save })
     </div>
     <div v-if="initial" class="sm:col-span-2">
       <label :for="`${inputId}-company-name`" class="text-sm font-medium text-slate-800 dark:text-slate-200">
-        {{ t('company-name') }}
+        {{ t('company-name') }} <span class="text-red-500" aria-hidden="true">*</span>
       </label>
       <input
         :id="`${inputId}-company-name`"

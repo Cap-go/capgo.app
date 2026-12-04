@@ -28,6 +28,16 @@
  * Without an exported token, the R2 bucket and queues are created with the wrangler login.
  *
  *   bun run snippet-edge-stats:setup [--dry-run]
+ *
+ * Adding a path to PLUGIN_PATHS (PUT /channel_self answers, v8 fills): the
+ * snippet answers a path only with a fill the worker taught, so the order is
+ *   1. deploy the worker and the snippet (fills stay off: the worker secret
+ *      SNIPPET_EDGE_CHANNEL_SELF is unset, and the replay already reads them)
+ *   2. update the Logpush job filter (this script, or a PUT of `filter` alone)
+ *      and check that /channel_self lines reach the bucket
+ *   3. `bun run snippet-edge-channel-self:set 1%`, then widen
+ * Rolling back: `bun run snippet-edge-channel-self:set off` (purges the stored
+ * answers) before the filter loses the path.
  */
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -45,7 +55,12 @@ export const LOGPUSH_R2_TOKEN_NAME = 'capgo-snippet-edge-stats-logpush (R2 write
 const R2_BUCKET_ITEM_WRITE = '2efd5506f9c8494dacb1fa10a3e7d5b6'
 /** The replay deletes each file once queued: the lifecycle only clears files it never read. */
 const RETENTION_DAYS = 1
-const PLUGIN_PATHS = ['/updates', '/stats', '/plugin/updates', '/plugin/stats']
+/**
+ * Paths whose snippet answers the replay needs. /channel_self (PUT get channel
+ * answers): the job must ship it before the worker switch
+ * SNIPPET_EDGE_CHANNEL_SELF teaches the snippet any such answer.
+ */
+export const PLUGIN_PATHS = ['/updates', '/stats', '/channel_self', '/plugin/updates', '/plugin/stats', '/plugin/channel_self']
 
 export function logpushJobBody(destination: string) {
   return {

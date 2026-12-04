@@ -927,7 +927,10 @@ onUnmounted(() => {
   height: 8px;
   border-radius: 50%;
   background: var(--bp-dot);
-  transition: all 0.3s;
+  transition:
+    width 200ms cubic-bezier(0.23, 1, 0.32, 1),
+    background-color 200ms ease,
+    border-radius 200ms ease;
 }
 .bp-dot.on {
   background: #119eff;

@@ -9,6 +9,7 @@ import { toast } from 'vue-sonner'
 import ArchiveBoxIcon from '~icons/heroicons/archive-box'
 import BanknotesIcon from '~icons/heroicons/banknotes'
 import ChevronDownIcon from '~icons/heroicons/chevron-down'
+import CommandLineIcon from '~icons/heroicons/command-line'
 import ScaleIcon from '~icons/heroicons/scale'
 import UserGroupIcon from '~icons/heroicons/user-group'
 import CardFormModal from '~/components/billing/CardFormModal.vue'
@@ -208,6 +209,12 @@ const creditPricingSectionsMeta: Record<CreditPricedMetricType, {
     subtitleKey: 'credits-pricing-build-subtitle',
     accentClass: 'bg-sky-100 text-sky-600 dark:bg-sky-900/40 dark:text-sky-300',
   },
+  terminal_time: {
+    icon: CommandLineIcon,
+    titleKey: 'credits-pricing-terminal-title',
+    subtitleKey: 'credits-pricing-terminal-subtitle',
+    accentClass: 'bg-teal-100 text-teal-600 dark:bg-teal-900/40 dark:text-teal-300',
+  },
 }
 
 const creditPricingSections = computed(() =>
@@ -256,7 +263,8 @@ function formatMetricAmount(metric: Database['public']['Enums']['credit_metric_t
       const gib = Math.ceil(ceiledValue / 1073741824)
       return `${formatNumberValue(gib, { maximumFractionDigits: 0 })} GiB`
     }
-    case 'build_time': {
+    case 'build_time':
+    case 'terminal_time': {
       // ceiledValue is in seconds: computeUsageFromCredits inverts the SQL pricing
       // formula (credits = ceil(seconds / unit_factor) * price_per_unit) where
       // unit_factor = 60, so the inverse hands back raw seconds. Convert to hours
@@ -306,6 +314,8 @@ function metricLabel(metric: Database['public']['Enums']['credit_metric_type']) 
       return t('Storage') || 'Storage'
     case 'build_time':
       return t('build-time') || 'Build time'
+    case 'terminal_time':
+      return t('terminal-time') || 'Cloud terminal'
     default:
       return metric
   }
@@ -935,7 +945,7 @@ watch(() => currentOrganization.value?.gid, async (newOrgId: string | undefined,
             </div>
             <div class="h-2 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
               <div
-                class="h-full rounded-full bg-gradient-to-r from-emerald-500 to-emerald-600 transition-all duration-300"
+                class="h-full rounded-full bg-gradient-to-r from-emerald-500 to-emerald-600 transition-[width] duration-300 ease-out"
                 :style="{ width: `${creditUsagePercent}%` }"
               />
             </div>
@@ -1025,7 +1035,7 @@ watch(() => currentOrganization.value?.gid, async (newOrgId: string | undefined,
                 data-test="credits-top-up-submit"
                 :disabled="isProcessingCheckout || !isTopUpQuantityValid || !creditQuote"
                 :class="{ 'opacity-75 pointer-events-none': isProcessingCheckout || !isTopUpQuantityValid || !creditQuote }"
-                class="inline-flex w-full justify-center items-center py-2 px-3 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 text-white text-sm font-semibold rounded-lg transition-all duration-200 shadow-md hover:shadow-lg transform hover:-translate-y-0.5 disabled:opacity-60 disabled:cursor-not-allowed sm:w-auto"
+                class="inline-flex w-full justify-center items-center py-2 px-3 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 text-white text-sm font-semibold rounded-lg transition-[box-shadow,translate] duration-200 ease-out shadow-md hover:shadow-lg hover:-translate-y-0.5 active:translate-y-0 disabled:opacity-60 disabled:cursor-not-allowed sm:w-auto"
               >
                 <Spinner v-if="isProcessingCheckout" size="w-4 h-4" class="mr-2" color="white" />
                 <span>{{ t('buy-credits') }}</span>

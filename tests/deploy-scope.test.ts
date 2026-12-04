@@ -11,6 +11,7 @@ const noBackendDeploys = {
   gotrue: false,
   plugins: false,
   supabase: false,
+  terminal: false,
   translation: false,
 }
 
@@ -35,6 +36,7 @@ describe('deploy scope matching', () => {
         gotrue: true,
         plugins: true,
         supabase: true,
+        terminal: true,
         translation: true,
       },
     })).toBe(true)
@@ -56,7 +58,8 @@ describe('deploy scope matching', () => {
     ['the shared preview subdomain helper deploys the files worker', ['supabase/functions/shared/preview-subdomain.ts'], { files: true, supabase: true }],
     ['the shared TUS file utility deploys API and files workers', ['supabase/functions/_backend/files/util.ts'], { api: true, files: true, supabase: true }],
     ['the GoTrue worker deploys only from its own folder', ['cloudflare_workers/gotrue/wrangler.jsonc'], { gotrue: true }],
-    ['package dependency changes deploy Cloudflare workers without forcing Supabase', ['package.json'], { api: true, files: true, plugins: true, translation: true }],
+    ['the terminal worker deploys only from its own folder', ['cloudflare_workers/terminal/Dockerfile'], { terminal: true }],
+    ['package dependency changes deploy Cloudflare workers without forcing Supabase', ['package.json'], { api: true, files: true, plugins: true, translation: true, terminal: true }],
   ] as const)('%s', (_name, files, deploys) => {
     expect(resolveDeployScopeFromFiles([...files])).toEqual({ ...noBackendDeploys, ...deploys })
   })

@@ -627,7 +627,9 @@ describe('delta storage v2 legacy guards', () => {
 
 describe('delta storage v2 compacted rows', () => {
   it('revisits rows compacted while the session rollout switch is paused', async () => {
-    await withConfig({ compact_enabled: true, sessions_enabled: true }, async (client) => {
+    // Written before the session switch: the row keeps its text (insert-time
+    // compaction needs both switches) and goes through the cron catch-up.
+    await withConfig({ compact_enabled: true, sessions_enabled: false }, async (client) => {
       const id = -9_692_000
       const sha = 'ab'.repeat(32)
       const hash = 'cd'.repeat(32)
@@ -637,6 +639,7 @@ describe('delta storage v2 compacted rows', () => {
          VALUES ($1, $2, $3::text, 'late.js', $4::text, 10, public.delta_path_key($3::text), public.delta_entry_key($3::text, 'late.js', $4::text), now() - interval '1 hour')`,
         [id, APP_ID, path, hash],
       )
+      await setSwitch(client, 'sessions_enabled', true)
       for (const job of ['delta_files_compact', 'delta_sessions_move']) {
         await client.query(
           `INSERT INTO public.backfill_progress (job_name, scope_key, cutover_at, last_processed_id)
@@ -677,7 +680,9 @@ describe('delta storage v2 compacted rows', () => {
       { file_name: 'index.html', file_hash: 'ef'.repeat(32), s3_path: deltaPath(`${sha}_index.html`) },
       { file_name: 'svg/rainy.svg', file_hash: 'uhAeBLCA==', s3_path: `orgs/${ORG_ID}/apps/${APP_ID}/1.0.0/svg/rainy.svg` },
     ]
-    await withConfig({ compact_enabled: true, sessions_enabled: sessionsEnabled }, async (client) => {
+    // Rows written before the switches (insert-time compaction is off) go
+    // through the cron catch-up path.
+    await withConfig({ compact_enabled: false, sessions_enabled: false }, async (client) => {
       // delta_files_compact scans ids globally: explicit negative ids keep rows
       // inserted by parallel test files out of this batch.
       const ids = entries.map((_, index) => -9_690_000 - entries.length + index)
@@ -688,6 +693,8 @@ describe('delta storage v2 compacted rows', () => {
          FROM jsonb_to_recordset($2::jsonb) AS e(id bigint, s3_path text, file_name text, file_hash text)`,
         [APP_ID, JSON.stringify(entries.map((entry, index) => ({ ...entry, id: ids[index] })))],
       )
+      await setSwitch(client, 'compact_enabled', true)
+      await setSwitch(client, 'sessions_enabled', sessionsEnabled)
       await client.query('INSERT INTO public.version_files (app_version_id, file_ids) VALUES ($1, $2::bigint[])', [versionId, ids])
       await client.query(
         `INSERT INTO public.backfill_progress (job_name, scope_key, cutover_at, last_processed_id)
@@ -725,6 +732,131 @@ describe('delta storage v2 compacted rows', () => {
       expect(sizes.rows.map(row => [row.file_hash, Number(row.file_size)])).toEqual([['ef'.repeat(32), 10]])
     })
   })
+
+  it('stores new rows in the same compact form the cron catch-up produces', async () => {
+    // One variant per path: entry keys are unique, and both stay hex.
+    const shapes = (variant: 'cron' | 'insert') => {
+      const sha = (variant === 'cron' ? 'ab' : 'cd').repeat(32)
+      const session = variant === 'cron' ? '5476a39b3d' : '5476a39b3e'
+      return [
+        { file_name: 'assets/main_1.js', file_hash: 'cd'.repeat(128), s3_path: deltaPath(`${session}/${sha}_assets/main_1.js`) },
+        { file_name: 'index.html', file_hash: 'ef'.repeat(32), s3_path: deltaPath(`${sha}_index.html`) },
+        { file_name: 'svg/rainy.svg', file_hash: 'uhAeBLCA==', s3_path: `orgs/${ORG_ID}/apps/${APP_ID}/1.0.0-${variant}/svg/rainy.svg` },
+        { file_name: 'UPPER.js', file_hash: 'AB'.repeat(32), s3_path: deltaPath(`${sha}_UPPER.js`) },
+      ]
+    }
+    const insert = (client: Pick<PoolClient, 'query'>, ids: number[], rows: ReturnType<typeof shapes>) => client.query(
+      `INSERT INTO public.delta_files (id, app_id, s3_path, file_name, file_hash, file_size, path_key, entry_key, created_at)
+       SELECT e.id, $1, e.s3_path, e.file_name, e.file_hash, 10, public.delta_path_key(e.s3_path),
+         public.delta_entry_key(e.s3_path, e.file_name, e.file_hash), now() - interval '1 hour'
+       FROM jsonb_to_recordset($2::jsonb) AS e(id bigint, s3_path text, file_name text, file_hash text)`,
+      [APP_ID, JSON.stringify(rows.map((row, index) => ({ ...row, id: ids[index] })))],
+    )
+    // Which columns hold the value, and the values a reader rebuilds.
+    const stored = (client: Pick<PoolClient, 'query'>, ids: number[]) => client.query<{
+      text_path: boolean
+      text_hash: boolean
+      inline_session: boolean
+      shared_session: boolean
+      path: string
+      hash: string
+    }>(
+      `SELECT df.s3_path <> '' AS text_path, df.file_hash <> '' AS text_hash,
+         df.path_session IS NOT NULL AS inline_session, df.path_session_id IS NOT NULL AS shared_session,
+         public.delta_file_s3_path(df.s3_path, df.app_id, df.file_name, df.path_org, COALESCE(df.path_session, ds.session), df.path_sha) AS path,
+         public.delta_file_hash(df.file_hash, df.file_hash_bin) AS hash
+       FROM public.delta_files AS df LEFT JOIN public.delta_sessions AS ds ON ds.id = df.path_session_id
+       WHERE df.id = ANY($1::bigint[]) ORDER BY df.id`,
+      [ids],
+    ).then(result => result.rows)
+    const layout = (rows: Awaited<ReturnType<typeof stored>>) => rows.map(({ path: _path, hash: _hash, ...columns }) => columns)
+
+    await withConfig({ compact_enabled: false, sessions_enabled: false }, async (client) => {
+      // Cron path: rows written before the switches, then caught up.
+      const cronIds = shapes('cron').map((_, index) => -9_694_000 - 4 + index)
+      await insert(client, cronIds, shapes('cron'))
+      await setSwitch(client, 'compact_enabled', true)
+      await setSwitch(client, 'sessions_enabled', true)
+      await client.query(
+        `INSERT INTO public.backfill_progress (job_name, scope_key, cutover_at, last_processed_id)
+         VALUES ('delta_files_compact', 'all', now(), $1)
+         ON CONFLICT (job_name, scope_key) DO UPDATE SET last_processed_id = EXCLUDED.last_processed_id`,
+        [cronIds[0] - 1],
+      )
+      expect((await client.query('SELECT public.delta_files_compact($1) AS count', [cronIds.length])).rows[0].count).toBe(3)
+
+      // Insert path: the same shapes are compact as soon as they are written.
+      const insertIds = shapes('insert').map((_, index) => -9_693_000 - 4 + index)
+      await insert(client, insertIds, shapes('insert'))
+      const viaCron = await stored(client, cronIds)
+      const viaInsert = await stored(client, insertIds)
+      expect(layout(viaInsert)).toEqual(layout(viaCron))
+      expect(layout(viaInsert)).toEqual([
+        { text_path: false, text_hash: false, inline_session: false, shared_session: true },
+        { text_path: false, text_hash: false, inline_session: false, shared_session: false },
+        { text_path: true, text_hash: true, inline_session: false, shared_session: false },
+        { text_path: false, text_hash: true, inline_session: false, shared_session: false },
+      ])
+      expect(viaInsert.map(row => [row.path, row.hash])).toEqual(shapes('insert').map(row => [row.s3_path, row.file_hash]))
+      expect(viaCron.map(row => [row.path, row.hash])).toEqual(shapes('cron').map(row => [row.s3_path, row.file_hash]))
+
+      // Nothing is left for the catch-up tasks to rewrite.
+      for (const job of ['delta_files_compact', 'delta_sessions_move']) {
+        await client.query(
+          `INSERT INTO public.backfill_progress (job_name, scope_key, cutover_at, last_processed_id)
+           VALUES ($1, 'all', now(), $2)
+           ON CONFLICT (job_name, scope_key) DO UPDATE SET last_processed_id = EXCLUDED.last_processed_id`,
+          [job, insertIds[0] - 1],
+        )
+      }
+      expect((await client.query('SELECT public.delta_files_compact($1) AS count', [insertIds.length])).rows[0].count).toBe(0)
+      expect((await client.query('SELECT public.delta_sessions_move($1) AS count', [insertIds.length])).rows[0].count).toBe(0)
+    })
+  })
+
+  it('queues a manifest rebuild for served changes only, not for compaction', async () => {
+    const versionId = await insertVersion(pool)
+    const sha = 'ab'.repeat(32)
+    const entries = [
+      { file_name: 'a.js', file_hash: 'cd'.repeat(32), s3_path: deltaPath(`5476a39b3d/${sha}_a.js`) },
+      { file_name: 'b.js', file_hash: 'ef'.repeat(32), s3_path: deltaPath(`${sha}_b.js`) },
+    ]
+    await withConfig({ compact_enabled: false, sessions_enabled: false }, async (client) => {
+      await client.query(
+        `INSERT INTO private.settings (name, value) VALUES ('CAPGO_PLUGIN_STATE_SYNC_ENABLED', 'true')
+         ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value`,
+      )
+      const ids = entries.map((_, index) => -9_695_000 - entries.length + index)
+      await client.query(
+        `INSERT INTO public.delta_files (id, app_id, s3_path, file_name, file_hash, file_size, path_key, entry_key, created_at)
+         SELECT e.id, $1, e.s3_path, e.file_name, e.file_hash, 0, public.delta_path_key(e.s3_path),
+           public.delta_entry_key(e.s3_path, e.file_name, e.file_hash), now() - interval '1 hour'
+         FROM jsonb_to_recordset($2::jsonb) AS e(id bigint, s3_path text, file_name text, file_hash text)`,
+        [APP_ID, JSON.stringify(entries.map((entry, index) => ({ ...entry, id: ids[index] })))],
+      )
+      await client.query('INSERT INTO public.version_files (app_version_id, file_ids) VALUES ($1, $2::bigint[])', [versionId, ids])
+      const manifestJobs = async () => Number((await client.query<{ count: string }>(
+        `SELECT count(*) AS count FROM public.plugin_state_sync_pending WHERE app_id = $1 AND kind = 'manifest' AND ref = $2`,
+        [APP_ID, String(versionId)],
+      )).rows[0].count)
+      await client.query(`DELETE FROM public.plugin_state_sync_pending WHERE app_id = $1`, [APP_ID])
+
+      await setSwitch(client, 'compact_enabled', true)
+      await setSwitch(client, 'sessions_enabled', true)
+      await client.query(
+        `INSERT INTO public.backfill_progress (job_name, scope_key, cutover_at, last_processed_id)
+         VALUES ('delta_files_compact', 'all', now(), $1)
+         ON CONFLICT (job_name, scope_key) DO UPDATE SET last_processed_id = EXCLUDED.last_processed_id`,
+        [ids[0] - 1],
+      )
+      expect((await client.query('SELECT public.delta_files_compact($1) AS count', [ids.length])).rows[0].count).toBe(2)
+      expect((await client.query('SELECT count(*)::int AS count FROM public.delta_files WHERE id = ANY($1::bigint[]) AND path_sha IS NOT NULL AND path_session IS NULL', [ids])).rows[0].count).toBe(2)
+      expect(await manifestJobs()).toBe(0)
+
+      await client.query('UPDATE public.delta_files SET file_size = 42 WHERE id = $1 AND file_size = 0', [ids[0]])
+      expect(await manifestJobs()).toBe(1)
+    })
+  })
 })
 
 describe('delta storage v2 size lookups', () => {
@@ -743,5 +875,188 @@ describe('delta storage v2 size lookups', () => {
     const result = await pool.query<{ file_hash: string, version_id: string, file_size: string }>(lookup!.text, lookup!.values)
     expect(result.rows.map(row => [row.file_hash, Number(row.version_id), Number(row.file_size)]))
       .toEqual([['hash-size.js', versionId, 10], ['hash-size.js', versionId, 10]])
+  })
+})
+
+describe('delta storage v2 expired version pruning', () => {
+  it('prunes expired (>7d) deleted version_files and unreferenced delta_files while keeping live, recent-trash, and <1h files', async () => {
+    await withConfig({ gc_enabled: true }, async (client) => {
+      await readyForDeletes(client)
+
+      const live = await insertVersion(client)
+      const recent = await insertVersion(client, { deleted: true, deletedAt: new Date(Date.now() - 2 * 86400_000).toISOString() })
+      const expired = await insertVersion(client, { deleted: true, deletedAt: new Date(Date.now() - 9 * 86400_000).toISOString() })
+
+      const insertRows = async (versionId: number, names: string[], ageSql: string) => {
+        for (const name of names) {
+          const path = deltaPath(`prune-${versionId}-${name}`)
+          await client.query(
+            `INSERT INTO public.manifest (app_version_id, file_name, file_hash, s3_path, file_size)
+             VALUES ($1, $2, $3, $4, 10)`,
+            [versionId, name, `hash-${name}`, path],
+          )
+          await client.query(
+            `UPDATE public.delta_files SET created_at = now() - $1::interval WHERE path_key = public.delta_path_key($2)`,
+            [ageSql, path],
+          )
+        }
+      }
+
+      // Shared file referenced by both live and expired versions must stay.
+      const sharedPath = deltaPath('prune-shared.js')
+      await client.query(
+        `INSERT INTO public.manifest (app_version_id, file_name, file_hash, s3_path, file_size)
+         VALUES ($1, 'shared.js', 'hash-shared', $2, 10), ($3, 'shared.js', 'hash-shared', $2, 10)`,
+        [live, sharedPath, expired],
+      )
+      await client.query(
+        `UPDATE public.delta_files SET created_at = now() - interval '2 hours' WHERE path_key = public.delta_path_key($1)`,
+        [sharedPath],
+      )
+
+      await insertRows(live, ['live-only.js'], '2 hours')
+      await insertRows(recent, ['recent-only.js'], '2 hours')
+      await insertRows(expired, ['expired-old.js'], '2 hours')
+      await insertRows(expired, ['expired-fresh.js'], '5 minutes')
+
+      // Make only this app due immediately so parallel test files do not interfere.
+      await client.query(`UPDATE public.delta_version_prune_queue SET prune_after = '-infinity' WHERE app_version_id = $1`, [expired])
+
+      // Disabled kill-switch prunes nothing.
+      await setSwitch(client, 'gc_enabled', false)
+      expect((await client.query('SELECT * FROM public.delta_prune_expired_versions(15, 6000)')).rows[0])
+        .toEqual({ versions_pruned: 0, files_pruned: 0 })
+
+      // Enabled prunes the expired version_files row and its >1h unreferenced file only.
+      await setSwitch(client, 'gc_enabled', true)
+      const pruned = await client.query<{ versions_pruned: number, files_pruned: number }>('SELECT * FROM public.delta_prune_expired_versions(15, 6000)')
+      expect(pruned.rows[0].versions_pruned).toBeGreaterThanOrEqual(1)
+      expect(pruned.rows[0].files_pruned).toBeGreaterThanOrEqual(1)
+
+      const remainingVf = await client.query<{ app_version_id: string }>(
+        'SELECT app_version_id FROM public.version_files WHERE app_version_id = ANY($1::bigint[]) ORDER BY app_version_id',
+        [[live, recent, expired]],
+      )
+      expect(remainingVf.rows.map(r => Number(r.app_version_id))).toEqual([live, recent].sort((a, b) => a - b))
+
+      const fileExists = async (path: string) =>
+        Number((await client.query('SELECT count(*) AS c FROM public.delta_files WHERE path_key = public.delta_path_key($1)', [path])).rows[0].c) > 0
+
+      expect(await fileExists(deltaPath(`prune-${expired}-expired-old.js`))).toBe(false)
+      expect(await fileExists(deltaPath(`prune-${expired}-expired-fresh.js`))).toBe(true)
+      expect(await fileExists(sharedPath)).toBe(true)
+      expect(await fileExists(deltaPath(`prune-${recent}-recent-only.js`))).toBe(true)
+      expect(await fileExists(deltaPath(`prune-${live}-live-only.js`))).toBe(true)
+    })
+  })
+
+  it('dequeues restored versions, defers apps with uploads in progress, and keeps former-owner known_orgs after pruning', async () => {
+    const formerOrg = '00000000-0000-4000-8000-0000000000ee'
+    await withConfig({ gc_enabled: true }, async (client) => {
+      await readyForDeletes(client)
+
+      // 1. Soft-delete then restore removes the version from delta_version_prune_queue.
+      const restorable = await insertVersion(client)
+      await client.query(
+        `INSERT INTO public.manifest (app_version_id, file_name, file_hash, s3_path, file_size)
+         VALUES ($1, 'restore-me.js', 'h', $2, 10)`,
+        [restorable, deltaPath('restore-me.js')],
+      )
+      await client.query(`UPDATE public.app_versions SET deleted = true, deleted_at = now() - interval '1 day' WHERE id = $1`, [restorable])
+      expect((await client.query('SELECT 1 FROM public.delta_version_prune_queue WHERE app_version_id = $1', [restorable])).rows).toHaveLength(1)
+      await client.query('UPDATE public.app_versions SET deleted = false, deleted_at = NULL WHERE id = $1', [restorable])
+      expect((await client.query('SELECT 1 FROM public.delta_version_prune_queue WHERE app_version_id = $1', [restorable])).rows).toEqual([])
+
+      // 2. Upload in progress defers pruning of this app's expired version.
+      const expired = await insertVersion(client, { deleted: true, deletedAt: new Date(Date.now() - 9 * 86400_000).toISOString() })
+      const formerPath = `orgs/${formerOrg}/apps/${APP_ID}/delta/former-pruned.js`
+      await client.query(
+        `INSERT INTO public.manifest (app_version_id, file_name, file_hash, s3_path, file_size)
+         VALUES ($1, 'former-pruned.js', 'h-former', $2, 10)`,
+        [expired, formerPath],
+      )
+      await client.query(`UPDATE public.delta_files SET created_at = now() - interval '2 hours' WHERE path_key = public.delta_path_key($1)`, [formerPath])
+      await client.query(`UPDATE public.delta_version_prune_queue SET prune_after = '-infinity' WHERE app_version_id = $1`, [expired])
+
+      const uploading = await insertVersion(client, { storageProvider: 'r2-direct' })
+      await client.query('SELECT * FROM public.delta_prune_expired_versions(15, 6000)')
+      expect((await client.query('SELECT 1 FROM public.version_files WHERE app_version_id = $1', [expired])).rows).toHaveLength(1)
+      const deferred = await client.query<{ deferred: boolean }>('SELECT prune_after > now() AS deferred FROM public.delta_version_prune_queue WHERE app_version_id = $1', [expired])
+      expect(deferred.rows[0].deferred).toBe(true)
+
+      // 3. Once the upload completes, pruning deletes the former-org row yet
+      // delta_gc_claim still lists formerOrg from delta_gc_state.known_orgs.
+      await client.query(`UPDATE public.app_versions SET storage_provider = 'r2' WHERE id = $1`, [uploading])
+      await client.query(`UPDATE public.delta_version_prune_queue SET prune_after = '-infinity' WHERE app_version_id = $1`, [expired])
+      await client.query('SELECT * FROM public.delta_prune_expired_versions(15, 6000)')
+      expect((await client.query('SELECT 1 FROM public.version_files WHERE app_version_id = $1', [expired])).rows).toEqual([])
+      expect((await client.query('SELECT 1 FROM public.delta_files WHERE path_key = public.delta_path_key($1)', [formerPath])).rows).toEqual([])
+
+      await client.query(`DELETE FROM public.app_versions WHERE app_id = $1 AND manifest IS NOT NULL`, [APP_ID])
+      await client.query(`UPDATE public.delta_gc_state SET list_org = NULL, pending_orgs = NULL, list_cursor = NULL WHERE app_id = $1`, [APP_ID])
+      const listed = await walkPass(client)
+      expect(listed).toContain(formerOrg)
+      expect(listed).toContain(ORG_ID)
+
+      // 4. Pre-existing app with known_orgs_synced = false and non-empty
+      // known_orgs (e.g. A -> B -> A transfer before migration) discovers B
+      // once from delta_files and marks known_orgs_synced = true.
+      const preMigrationOrg = '00000000-0000-4000-8000-0000000000ef'
+      const prePath = `orgs/${preMigrationOrg}/apps/${APP_ID}/delta/pre-migration.js`
+      await client.query(
+        `INSERT INTO public.delta_files (app_id, s3_path, file_name, file_hash, path_key, entry_key)
+         VALUES ($1, $2::text, 'pre-migration.js', 'h-pre', public.delta_path_key($2::text), public.delta_entry_key($2::text, 'pre-migration.js', 'h-pre'))`,
+        [APP_ID, prePath],
+      )
+      await client.query(
+        `UPDATE public.delta_gc_state
+         SET known_orgs = ARRAY[$2::text], known_orgs_synced = false, list_org = NULL, pending_orgs = NULL, list_cursor = NULL
+         WHERE app_id = $1`,
+        [APP_ID, ORG_ID],
+      )
+      const rediscovered = await walkPass(client)
+      expect(rediscovered).toContain(preMigrationOrg)
+      expect(rediscovered).toContain(ORG_ID)
+      const synced = await client.query<{ known_orgs_synced: boolean }>('SELECT known_orgs_synced FROM public.delta_gc_state WHERE app_id = $1', [APP_ID])
+      expect(synced.rows[0].known_orgs_synced).toBe(true)
+
+      // 5. Cross-app shared delta_files entry is still protected by stage-2
+      // global GIN check when the owning app's expired version is pruned.
+      const peerApp = `com.delta.storage.peer.${id}`
+      await client.query(`INSERT INTO public.apps (app_id, owner_org, name, icon_url) VALUES ($1, $2, 'peer', '')`, [peerApp, ORG_ID])
+      const [{ id: peerVersion }] = (await client.query<{ id: string }>(
+        `INSERT INTO public.app_versions (app_id, name, owner_org, user_id, storage_provider, checksum)
+         VALUES ($1, '1.0.0', $2, $3, 'r2', 'peer-c') RETURNING id`,
+        [peerApp, ORG_ID, USER_ID],
+      )).rows
+      const crossExpired = await insertVersion(client, { deleted: true, deletedAt: new Date(Date.now() - 9 * 86400_000).toISOString() })
+      const crossSharedPath = deltaPath('cross-app-shared.js')
+      await client.query(
+        `INSERT INTO public.manifest (app_version_id, file_name, file_hash, s3_path, file_size)
+         VALUES ($1, 'cross-app-shared.js', 'h-cross', $2, 10)`,
+        [crossExpired, crossSharedPath],
+      )
+      const [{ id: crossFileId }] = (await client.query<{ id: string }>(
+        `UPDATE public.delta_files SET created_at = now() - interval '2 hours' WHERE path_key = public.delta_path_key($1) RETURNING id`,
+        [crossSharedPath],
+      )).rows
+      await client.query(`INSERT INTO public.version_files (app_version_id, file_ids) VALUES ($1, ARRAY[$2::bigint])`, [peerVersion, crossFileId])
+      await client.query(`UPDATE public.delta_version_prune_queue SET prune_after = '-infinity' WHERE app_version_id = $1`, [crossExpired])
+      await client.query('SELECT * FROM public.delta_prune_expired_versions(10, 2500)')
+      expect((await client.query('SELECT 1 FROM public.version_files WHERE app_version_id = $1', [crossExpired])).rows).toEqual([])
+      expect((await client.query('SELECT 1 FROM public.delta_files WHERE id = $1', [crossFileId])).rows).toHaveLength(1)
+    })
+  })
+
+  it('disables the obsolete hourly audit bookkeeping scan and enables expired delta pruning in cron_tasks', async () => {
+    const tasks = await pool.query<{ name: string, enabled: boolean }>(
+      `SELECT name, enabled FROM public.cron_tasks
+       WHERE name IN ('cleanup_audit_logs_bookkeeping_noise', 'delta_prune_expired_versions')
+       ORDER BY name`,
+    )
+    expect(tasks.rows).toEqual([
+      { name: 'cleanup_audit_logs_bookkeeping_noise', enabled: false },
+      { name: 'delta_prune_expired_versions', enabled: true },
+    ])
   })
 })

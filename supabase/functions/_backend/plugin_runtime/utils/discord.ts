@@ -2,6 +2,15 @@ import type {
   RESTPostAPIWebhookWithTokenJSONBody,
 } from 'discord-api-types/v10'
 import type { Context } from 'hono'
+import type { SendDiscordAlertOptions } from './alert_webhook.ts'
+import {
+  buildAlertFingerprint,
+  fanOutDiscordAndAgentAlert,
+  formatAlertErrorFor500,
+  getAlertEnvironment,
+  normalizedAlertUrlPath,
+  redactAlertUrl,
+} from './alert_webhook.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { getEnv } from './utils.ts'
 
@@ -69,43 +78,24 @@ export function isPreprodEnv(c: Context): boolean {
   return getEnv(c, 'ENV_NAME').endsWith('-preprod')
 }
 
-export async function sendDiscordAlert(c: Context, payload: RESTPostAPIWebhookWithTokenJSONBody): Promise<boolean> {
+export async function sendDiscordAlert(
+  c: Context,
+  payload: RESTPostAPIWebhookWithTokenJSONBody,
+  options?: SendDiscordAlertOptions,
+): Promise<boolean> {
   if (isPreprodEnv(c)) {
     cloudlog({ requestId: c.get('requestId'), message: 'Discord alert skipped on preprod' })
     return true
   }
 
-  const webhookUrl = getEnv(c, 'DISCORD_ALERT')
+  const body: RESTPostAPIWebhookWithTokenJSONBody = typeof payload === 'string'
+    ? { content: payload }
+    : payload
 
-  if (!webhookUrl) {
+  if (!getEnv(c, 'DISCORD_ALERT'))
     cloudlog({ requestId: c.get('requestId'), message: 'Discord not set', payload: JSON.stringify(payload) })
-    return true
-  }
 
-  try {
-    const body = typeof payload === 'string'
-      ? { content: payload }
-      : payload
-
-    const response = await fetch(webhookUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(body),
-    })
-
-    if (!response.ok) {
-      await response.text() // Consume body to prevent resource leak
-      cloudlogErr({ requestId: c.get('requestId'), message: 'Discord webhook failed', status: response.status })
-      return true
-    }
-    return true
-  }
-  catch (error) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'Discord webhook error', error })
-    return true
-  }
+  return fanOutDiscordAndAgentAlert(c, body, options)
 }
 
 export function sendDiscordAlert500(c: Context, functionName: string, body: string, e: Error) {
@@ -114,12 +104,19 @@ export function sendDiscordAlert500(c: Context, functionName: string, body: stri
   const userAgent = c.req.header('user-agent') ?? 'unknown'
   const ip = c.req.header('cf-connecting-ip') ?? c.req.header('x-forwarded-for') ?? 'unknown'
   const method = c.req.method
-  const url = c.req.url
+  const url = redactAlertUrl(c.req.url)
   const rawHeaders = Object.fromEntries((c.req.raw.headers as any).entries())
   const headers = sanitizeSensitiveHeaders(rawHeaders)
-  const errorMessage = e?.message ?? 'Unknown error'
-  const errorStack = e?.stack ?? 'No stack trace'
-  const errorName = e?.name ?? 'Error'
+  const {
+    errorName,
+    errorMessage,
+    errorStack,
+    fingerprintSegment,
+    serializedObject,
+  } = formatAlertErrorFor500(e)
+  const rawStatus = (e as unknown as { status?: unknown })?.status
+  const status = typeof rawStatus === 'number' ? rawStatus : 500
+  const envName = getAlertEnvironment(c)
   // Defense-in-depth: remove/sanitize sensitive fields from body string
   const safeBody = sanitizeSensitiveFromString(body)
   return sendDiscordAlert(c, {
@@ -158,15 +155,37 @@ export function sendDiscordAlert500(c: Context, functionName: string, body: stri
           },
           {
             name: '🔍 Full Error Object',
-            value: `\`\`\`json\n${JSON.stringify(e, Object.getOwnPropertyNames(e), 2).substring(0, 1000)}\n\`\`\``,
+            value: `\`\`\`json\n${serializedObject.substring(0, 1000)}\n\`\`\``,
             inline: false,
           },
         ],
         footer: {
-          text: `Function: ${functionName} | Environment: ${getEnv(c, 'ENVIRONMENT') || 'unknown'}`,
+          text: `Function: ${functionName} | Environment: ${envName}`,
         },
       },
     ],
+  }, {
+    agentContext: {
+      kind: 'http_5xx',
+      envName,
+      functionName,
+      timestamp,
+      requestId,
+      errorName,
+      errorMessage,
+      status,
+      method,
+      url,
+      stack: errorStack.substring(0, 1500),
+      fingerprint: buildAlertFingerprint([
+        functionName,
+        status,
+        method,
+        normalizedAlertUrlPath(url),
+        errorName,
+        fingerprintSegment,
+      ]),
+    },
   }).catch((e: any) => {
     cloudlogErr({ requestId, functionName, message: 'sendDiscordAlert500 failed', error: e })
   })

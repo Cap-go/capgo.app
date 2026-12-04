@@ -87,6 +87,7 @@ declare module 'vue' {
     ChannelIntroduction: typeof import('./components/dashboard/ChannelIntroduction.vue')['default']
     ChannelOverrideRetentionNotice: typeof import('./components/ChannelOverrideRetentionNotice.vue')['default']
     ChannelPermissionOverridesPanel: typeof import('./components/permissions/ChannelPermissionOverridesPanel.vue')['default']
+    ChannelSelectOnboarding: typeof import('./components/dashboard/ChannelSelectOnboarding.vue')['default']
     ChannelSelfAssignMockup: typeof import('./components/dashboard/ChannelSelfAssignMockup.vue')['default']
     ChannelSelfAssignOnboarding: typeof import('./components/dashboard/ChannelSelfAssignOnboarding.vue')['default']
     ChannelSetupOnboardingDialog: typeof import('./components/dashboard/ChannelSetupOnboardingDialog.vue')['default']

@@ -653,7 +653,7 @@ watch(() => props.appId, () => {
             {{ reachStat.value }}
           </div>
           <div class="w-full h-1.5 mt-1.5 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-700">
-            <div class="h-full transition-all duration-500 rounded-full bg-azure-500" :style="{ width: `${Math.min(100, reachStat.progress)}%` }" />
+            <div class="h-full transition-[width] duration-300 ease-out rounded-full bg-azure-500" :style="{ width: `${Math.min(100, reachStat.progress)}%` }" />
           </div>
           <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">
             {{ reachStat.help }}

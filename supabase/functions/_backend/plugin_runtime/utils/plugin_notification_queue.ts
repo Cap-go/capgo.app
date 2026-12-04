@@ -8,7 +8,7 @@ export const PLUGIN_NOTIFICATION_THROTTLE_PREFIX = 'plugin:notif:throttle:v1:'
 const PLUGIN_NOTIFICATION_QUEUE_TTL_SECONDS = 7 * 24 * 60 * 60
 const PLUGIN_NOTIFICATION_QUEUE_MIN_TTL_SECONDS = 60
 const PLUGIN_NOTIFICATION_QUEUE_CACHE_PATH = '/.plugin-notification-queue'
-const PLUGIN_NOTIFICATION_QUEUE_CACHE_TTL_SECONDS = 60
+const PLUGIN_NOTIFICATION_QUEUE_CACHE_TTL_SECONDS = 3600
 export interface PluginOrgNotificationQueueItem {
   type: 'org'
   eventName: string

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { resolveManifestUploadResponse } from '../cli/src/bundle/manifest-upload.ts'
 import { verifyManifestSizeReceipts } from '../supabase/functions/_backend/utils/manifest_size_receipt.ts'
 import { createManifestUploadResponse, validateManifestUploadRequest } from '../supabase/functions/_backend/utils/manifest_upload.ts'
-import { createManifestReuseReceipts, findExistingManifestObjects, MANIFEST_REUSE_HEAD_ONLY_MAX_ENTRIES } from '../supabase/functions/_backend/utils/manifest_upload_reuse.ts'
+import { createManifestReuseReceipts, createR2ManifestObjectReader, findExistingManifestObjects, MANIFEST_REUSE_HEAD_ONLY_MAX_ENTRIES } from '../supabase/functions/_backend/utils/manifest_upload_reuse.ts'
 
 const CAPABILITY_SECRET = '0123456789abcdef0123456789abcdef'
 const RECEIPT_SECRET = 'receipt-secret-receipt-secret-32b'
@@ -198,5 +198,88 @@ describe('request_manifest_upload reuse response', () => {
       },
     })
     expect(response.entries.every(entry => typeof entry.upload_token === 'string' && entry.action === undefined)).toBe(true)
+  })
+
+  it('sets default_action to upload when server exhaustively proves missing keys so CLI skips fallback HEAD probes', async () => {
+    const response = await createManifestUploadResponse(request, {
+      ...baseOptions,
+      resolveReuseReceipts: async (_prefix, paths) => ({
+        receipts: new Map([[paths[1]!, 'v2.receipt-for-1']]),
+        checkedMissing: new Set([paths[0]!, paths[2]!]),
+        allMissingProven: true,
+      }),
+    })
+    expect(response.default_action).toBe('upload')
+    expect(response.entries[0]!.action).toBeUndefined()
+    expect(response.entries[1]!.action).toBe('reuse')
+    expect(response.entries[2]!.action).toBeUndefined()
+
+    const resolved = resolveManifestUploadResponse(request, JSON.parse(JSON.stringify(response)))
+    expect(resolved.entries.map(entry => entry.action)).toEqual(['upload', 'reuse', 'upload'])
+  })
+
+  it('marks only proven-missing entries as upload when the server check is partial', async () => {
+    const response = await createManifestUploadResponse(request, {
+      ...baseOptions,
+      resolveReuseReceipts: async (_prefix, paths) => ({
+        receipts: new Map([[paths[1]!, 'v2.receipt-for-1']]),
+        checkedMissing: new Set([paths[0]!]),
+        allMissingProven: false,
+      }),
+    })
+    expect(response.default_action).toBe('upload_if_doesnt_exist')
+    expect(response.entries[0]!.action).toBe('upload')
+    expect(response.entries[1]!.action).toBe('reuse')
+    expect(response.entries[2]!.action).toBeUndefined()
+
+    const resolved = resolveManifestUploadResponse(request, JSON.parse(JSON.stringify(response)))
+    expect(resolved.entries.map(entry => entry.action)).toEqual(['upload', 'reuse', 'upload_if_doesnt_exist'])
+  })
+
+  it('prefers one listPage for encrypted delta uploads even below the HEAD-only entry threshold', async () => {
+    const wanted = paths(10)
+    const { reader, calls } = fakeReader(new Map())
+    const result = await findExistingManifestObjects(reader, PREFIX, wanted, { preferList: true })
+    expect(calls.listPages).toBe(1)
+    expect(calls.heads).toEqual([])
+    expect(result.allMissingProven).toBe(true)
+    expect(result.checkedMissing.size).toBe(10)
+  })
+
+  it('reads object metadata and paginated listings from a native R2Bucket binding', async () => {
+    const uploadedAt = Date.now() - 10_000
+    const r2Bucket = {
+      head: async (key: string) => key === `${PREFIX}a`
+        ? { key, size: 42, etag: '"abc123"', uploaded: new Date(uploadedAt) }
+        : null,
+      list: async ({ cursor }: { cursor?: string }) => {
+        if (!cursor) {
+          return {
+            objects: [{ key: `${PREFIX}a`, size: 42, etag: '"abc123"', uploaded: new Date(uploadedAt) }],
+            truncated: true,
+            cursor: 'page-2',
+          }
+        }
+        return {
+          objects: [{ key: `${PREFIX}b`, size: 99, etag: 'def456', uploaded: new Date(uploadedAt) }],
+          truncated: false,
+        }
+      },
+    } as unknown as R2Bucket
+
+    const reader = createR2ManifestObjectReader(r2Bucket)
+    expect(await reader.head(`${PREFIX}a`)).toEqual({ size: 42, etag: 'abc123', lastModified: uploadedAt })
+    expect(await reader.head(`${PREFIX}missing`)).toBeNull()
+
+    const page1 = await reader.listPage(PREFIX, null)
+    expect(page1).toEqual({
+      objects: [{ key: `${PREFIX}a`, size: 42, etag: 'abc123', lastModified: uploadedAt }],
+      nextToken: 'page-2',
+    })
+    const page2 = await reader.listPage(PREFIX, page1.nextToken)
+    expect(page2).toEqual({
+      objects: [{ key: `${PREFIX}b`, size: 99, etag: 'def456', lastModified: uploadedAt }],
+      nextToken: null,
+    })
   })
 })

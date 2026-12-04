@@ -12,8 +12,7 @@ import { getAppStatus, setAppStatus } from '../utils/appStatus.ts'
 import { checkChannelSelfIPRateLimit, isChannelSelfRateLimited, recordChannelSelfIPRequest, recordChannelSelfRequest } from '../utils/channelSelfRateLimit.ts'
 import { deleteChannelSelfOverride, getChannelSelfOverride, isChannelSelfStoreEnabled, setChannelSelfOverride } from '../utils/channelSelfStore.ts'
 import { parseDeviceDataCollection } from '../utils/deviceDataCollection.ts'
-import { BRES, parseBody, quickError, simpleError200, simpleRateLimit } from '../utils/hono.ts'
-import { invalidIpInfo } from '../utils/invalids_ip.ts'
+import { BRES, parseBody, simpleError200, simpleRateLimit } from '../utils/hono.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { sendNotifOrgCached } from '../utils/notifications.ts'
 import { sendNotifToOrgMembersCached } from '../utils/org_email_notifications.ts'
@@ -23,10 +22,10 @@ import { sendStatsAndDevice } from '../utils/plugin_stats.ts'
 import { channelSelfGetRequestSchema, channelSelfRequestSchema, isDevicePlatform } from '../utils/plugin_validation.ts'
 import { getAppOwnerWithEdgeCache, getChannelByNameWithEdgeCache, getCompatibleChannelsWithEdgeCache } from '../utils/pluginEdgeCacheReads.ts'
 import { abandonPluginStateRequest, createPluginStateDatabase, isPluginStateMiss, markPluginStateResponse, startPluginStateRequest } from '../utils/pluginState.ts'
-import { getClientIP } from '../utils/rate_limit.ts'
 import { buildRateLimitInfo, onPremiseAppResponse } from '../utils/rateLimitInfo.ts'
+import { getSnippetEdgeReplay, setSnippetChannelSelfFill } from '../utils/snippetEdgeAnswer.ts'
 import { logSkippedSupabaseWrite, shouldSkipChannelSelfPostgresFallback } from '../utils/supabase_write_guard.ts'
-import { shouldUseUpdatesEdgeCache } from '../utils/updatesEdgeCache.ts'
+import { planValidUntilMs, shouldUseUpdatesEdgeCache } from '../utils/updatesEdgeCache.ts'
 import { backgroundTask, isDeprecatedPluginVersion, isLimited } from '../utils/utils.ts'
 
 // Minimum versions for local channel storage behavior
@@ -36,6 +35,8 @@ const CHANNEL_SELF_MIN_V7 = '7.34.0'
 const CHANNEL_SELF_MIN_V8 = '8.0.0'
 
 const PLAN_MAU_ACTIONS: Array<'mau'> = ['mau']
+/** A failed owner read must fail the replay (retried), never read as a deleted app. */
+const REPLAY_OWNER_PG_OPTIONS = { rethrowReadOnlyConnectionErrors: true }
 const LEGACY_PLUGIN_UPGRADE_EVENT = 'plugin:legacy_channel_upgrade'
 const LEGACY_PLUGIN_UPGRADE_CRON = '0 0 * * *'
 
@@ -63,28 +64,6 @@ function notifyLegacyPluginSetChannel(
     LEGACY_PLUGIN_UPGRADE_CRON,
     drizzleClient,
   ))
-}
-
-async function blockProviderInfrastructure(c: Context, route: string, shouldBlockProviderInfrastructure: boolean) {
-  if (!shouldBlockProviderInfrastructure)
-    return null
-
-  const requestIp = getClientIP(c)
-  if (requestIp === 'unknown')
-    return null
-
-  const providerInfo = await invalidIpInfo(requestIp, c)
-  if (!providerInfo.blocked)
-    return null
-
-  cloudlog({
-    requestId: c.get('requestId'),
-    message: 'Blocking /channel_self request from provider infrastructure IP',
-    ip: requestIp,
-    provider: providerInfo.provider,
-    route,
-  })
-  return quickError(429, 'provider_infrastructure_request_blocked', 'Provider infrastructure requests are blocked')
 }
 
 async function assertChannelSelfIPRateLimit(c: Context, appId: string) {
@@ -310,9 +289,6 @@ async function prepareChannelSelfDeviceRequest(
   const device = makeDevice(body, appOwner?.allow_device_custom_id)
   c.set('deviceDataCollection', parseDeviceDataCollection(appOwner?.device_data_collection ?? cachedAppStatus.device_data_collection))
   const blockProviderInfraRequests = appOwner?.block_provider_infra_requests ?? cachedAppStatus.block_provider_infra_requests
-  const blocked = await blockProviderInfrastructure(c, operationLabel, blockProviderInfraRequests)
-  if (blocked)
-    return { response: blocked }
 
   const ownerRes = await assertChannelSelfAppOwnerPlanValid(c, drizzleClient, appOwner, app_id, device, operationLabel, blockProviderInfraRequests, device_id)
   if ('response' in ownerRes) {
@@ -468,7 +444,7 @@ async function put(c: Context, drizzleClient: ReturnType<typeof getDrizzleClient
   if ('response' in requestContext) {
     return requestContext.response
   }
-  const { device } = requestContext
+  const { appOwner, device } = requestContext
 
   const isNewVersion = isChannelSelfLocalChannelStorageVersion(c, body, 'PUT')
 
@@ -476,6 +452,10 @@ async function put(c: Context, drizzleClient: ReturnType<typeof getDrizzleClient
   if (isNewVersion) {
     cloudlog({ requestId: c.get('requestId'), message: 'Plugin vX.34.0+ detected in getChannel, using channel from request body' })
     const channelOverride = body.channel
+    // The answer echoes the body: the snippet may build it (snippetEdgeAnswer.ts, v8 fill).
+    await setSnippetChannelSelfFill(c, app_id, {
+      planValidUntil: planValidUntilMs(appOwner),
+    })
 
     if (channelOverride) {
       // Return the channel they sent (it's stored locally)
@@ -531,6 +511,36 @@ async function put(c: Context, drizzleClient: ReturnType<typeof getDrizzleClient
     channel: finalChannel.name,
     status: 'default',
   })
+}
+
+/**
+ * Stats of a PUT /channel_self the Cloudflare Snippet answered without a
+ * worker (v8 fill), replayed from Logpush: the `getChannel` stat and device
+ * row the worker writes for a plugin x.34.0+ answer. The decision was made by
+ * the snippet and is not recomputed; the owner comes from the owner cache.
+ */
+export async function recordSnippetChannelSelf(c: Context, body: DeviceLink) {
+  await enforceServingPolicy(c, body.app_id)
+  const pluginState = await startPluginStateRequest(c, body.app_id, body.device_id ?? '')
+  const stateDatabase = pluginState ? createPluginStateDatabase(c, pluginState) : null
+  const lazyClient = stateDatabase ? stateDatabase.lazy : createLazyPgClient(c, true)
+  try {
+    const owner = stateDatabase
+      ? { value: await getAppOwnerPostgres(c, body.app_id, stateDatabase.drizzle, PLAN_MAU_ACTIONS, REPLAY_OWNER_PG_OPTIONS), lookupFailed: false }
+      : await getAppOwnerWithEdgeCache(c, body.app_id, getDrizzleClient(lazyClient.client, { logger: false }), PLAN_MAU_ACTIONS, REPLAY_OWNER_PG_OPTIONS)
+    // Deleted or no longer a cloud app: nothing to attribute the answer to.
+    if (!owner.value) {
+      if (owner.lookupFailed)
+        throw new Error('snippet edge replay owner lookup failed')
+      return c.json(BRES)
+    }
+    c.set('deviceDataCollection', parseDeviceDataCollection(owner.value.device_data_collection))
+    await sendStatsAndDevice(c, makeDevice(body, owner.value.allow_device_custom_id), [{ action: 'getChannel' }])
+    return c.json(BRES)
+  }
+  finally {
+    await lazyClient.close()
+  }
 }
 
 async function deleteOverride(c: Context, drizzleClient: ReturnType<typeof getDrizzleClient>, body: DeviceLink, cachedAppStatus: AppStatusResult, edgeCache = false): Promise<Response> {
@@ -629,19 +639,12 @@ async function listCompatibleChannels(c: Context, drizzleClient: ReturnType<type
     : await getListAppOwnerPg(c, app_id, drizzleClient as ReturnType<typeof getDrizzleClient>)
 
   if (!appOwner) {
-    const blocked = await blockProviderInfrastructure(c, 'GET', true)
-    if (blocked)
-      return blocked
-
     // App doesn't exist in database - normalize response to avoid oracle
     return onPremiseAppResponse(c)
   }
   const device = makeDevice(body, appOwner?.allow_device_custom_id)
   c.set('deviceDataCollection', parseDeviceDataCollection(appOwner?.device_data_collection ?? cachedAppStatus.device_data_collection))
   const blockProviderInfraRequests = appOwner?.block_provider_infra_requests ?? cachedAppStatus.block_provider_infra_requests
-  const blocked = await blockProviderInfrastructure(c, 'GET', blockProviderInfraRequests)
-  if (blocked)
-    return blocked
 
   const ownerRes = await assertChannelSelfAppOwnerPlanValid(c, drizzleClient, appOwner, app_id, device, 'GET', blockProviderInfraRequests)
   if ('response' in ownerRes) {
@@ -869,9 +872,6 @@ app.post('/', async (c) => {
   }
 
   const appStatus = await getAppStatus(c, bodyParsed.app_id)
-  const blocked = appStatus.cacheHit ? await blockProviderInfrastructure(c, 'POST', appStatus.block_provider_infra_requests) : null
-  if (blocked)
-    return blocked
 
   // Rate limit: max 10 set per second per device+app, and same set max once per 1 second
   return await runChannelSelfDeviceOperation(
@@ -887,15 +887,14 @@ app.post('/', async (c) => {
 app.put('/', async (c) => {
   // TODO: Used as get, should be refactor with query param instead
   const body = await parseBody<DeviceLink>(c)
+  if (getSnippetEdgeReplay(c)?.endpoint === 'channel_self')
+    return recordSnippetChannelSelf(c, parsePluginBody<DeviceLink>(c, body, channelSelfRequestSchema))
   const parsed = await parseChannelSelfPluginRequest(c, body, 'put body', channelSelfRequestSchema)
   if ('response' in parsed) {
     return parsed.response
   }
   const { bodyParsed } = parsed
   const appStatus = await getAppStatus(c, bodyParsed.app_id)
-  const blocked = appStatus.cacheHit ? await blockProviderInfrastructure(c, 'PUT', appStatus.block_provider_infra_requests) : null
-  if (blocked)
-    return blocked
 
   // Rate limit: max 10 get per second per device+app
   return await runChannelSelfDeviceOperation(
@@ -915,9 +914,6 @@ app.delete('/', async (c) => {
   }
   const { bodyParsed } = parsed
   const appStatus = await getAppStatus(c, bodyParsed.app_id)
-  const blocked = appStatus.cacheHit ? await blockProviderInfrastructure(c, 'DELETE', appStatus.block_provider_infra_requests) : null
-  if (blocked)
-    return blocked
 
   // Rate limit: max 10 delete per second per device+app
   return await runChannelSelfDeviceOperation(
@@ -937,9 +933,6 @@ app.get('/', async (c) => {
   }
   const { body: bodyRaw, bodyParsed } = parsed
   const appStatus = await getAppStatus(c, bodyParsed.app_id)
-  const blocked = appStatus.cacheHit ? await blockProviderInfrastructure(c, 'GET', appStatus.block_provider_infra_requests) : null
-  if (blocked)
-    return blocked
 
   // Rate limit: max 10 list per second per device+app (if device_id is provided)
   if (bodyRaw.device_id) {

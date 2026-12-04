@@ -156,9 +156,12 @@ describe('plugin state prewarm (regional worker)', () => {
     await publishApp(publish)
     await onRegionalHost(env, c => prewarmPluginStateApp(c, APP_ID))
     cache.put.mockClear()
+    env.PLUGIN_STATE.get.mockClear()
 
     expect(await onRegionalHost(env, c => prewarmPluginStateApp(c, APP_ID))).toMatchObject({ revision: '5', cached: 0 })
     expect(cache.put).not.toHaveBeenCalled()
+    // Already-warm entries skip KV reads completely.
+    expect(env.PLUGIN_STATE.get).not.toHaveBeenCalled()
 
     // A new publication replaces only what changed.
     await publish(await pluginStateAppKey(APP_ID), '6', { ...appDoc(), built_at: 2 })
@@ -1160,6 +1163,7 @@ describe('plugin state prewarm fan-out (API worker)', () => {
       lease_token: 'lease-1',
       apps: [
         { app_id: 'com.example.snapshot', scope: 'plugin_state', initial: true },
+        { app_id: 'com.example.snippet-only', scope: 'plugin_state_snippet', initial: false },
         { app_id: 'com.example.db', scope: 'app', initial: true },
       ],
       has_more: false,
@@ -1348,6 +1352,7 @@ describe('plugin state prewarm forwarding (purge drain without regions)', () => 
       lease_token: 'lease-1',
       apps: [
         { app_id: 'com.example.snapshot', scope: 'plugin_state', initial: true },
+        { app_id: 'com.example.snippet-only', scope: 'plugin_state_snippet', initial: false },
         { app_id: 'com.example.db', scope: 'app', initial: true },
       ],
       has_more: false,

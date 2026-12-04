@@ -4,7 +4,7 @@ import type { PluginNotificationQueueItem } from '../utils/plugin_notification_q
 import { Hono } from 'hono/tiny'
 import { BRES, middlewareAPISecret, parseBody, quickError, simpleError } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
-import { sendNotifOrg } from '../utils/notifications.ts'
+import { sendNotifOrgWithResult } from '../utils/notifications.ts'
 import { sendNotifToOrgMembersOnceWithResult } from '../utils/org_email_notifications.ts'
 import { closeClient, getDrizzleClient, getPgClient } from '../utils/pg.ts'
 
@@ -28,14 +28,25 @@ function isValidPluginNotificationItem(item: unknown): item is PluginNotificatio
   return false
 }
 
-type PluginNotificationSendResult = boolean | { sent: false, lastSendAt: string } | { settled: true }
-export type PluginNotificationItemResult = { status: 'delivered' } | { status: 'failed' } | { status: 'settled' } | { lastSendAt: string, status: 'throttled' }
+export type PluginNotificationSettledReason = 'already_claimed' | 'no_recipients' | 'org_not_found'
+type PluginNotificationSendResult
+  = | boolean
+    | { lastSendAt: string, sent: true }
+    | { lastSendAt?: string, sent: false }
+    | { reason: PluginNotificationSettledReason, settled: true }
+export type PluginNotificationItemResult
+  = | { lastSendAt?: string, status: 'delivered' }
+    | { status: 'failed' }
+    | { reason: PluginNotificationSettledReason, status: 'settled' }
+    | { lastSendAt: string, status: 'throttled' }
 
 function getPluginNotificationItemResult(result: PluginNotificationSendResult): PluginNotificationItemResult {
   if (result === true)
     return { status: 'delivered' }
   if (typeof result === 'object' && 'settled' in result)
-    return { status: 'settled' }
+    return { status: 'settled', reason: result.reason }
+  if (typeof result === 'object' && result.sent === true)
+    return { status: 'delivered', lastSendAt: result.lastSendAt }
   if (typeof result === 'object' && result.sent === false && result.lastSendAt)
     return { status: 'throttled', lastSendAt: result.lastSendAt }
   return { status: 'failed' }
@@ -43,7 +54,7 @@ function getPluginNotificationItemResult(result: PluginNotificationSendResult): 
 
 async function sendQueuedPluginNotification(c: Context, item: PluginNotificationQueueItem, drizzleClient: ReturnType<typeof getDrizzleClient>): Promise<PluginNotificationSendResult> {
   if (item.type === 'org')
-    return await sendNotifOrg(c, item.eventName, item.eventData, item.orgId, item.uniqId, item.cron, item.managementEmail, drizzleClient)
+    return await sendNotifOrgWithResult(c, item.eventName, item.eventData, item.orgId, item.uniqId, item.cron, item.managementEmail, drizzleClient)
 
   const result = await sendNotifToOrgMembersOnceWithResult(c, item.eventName, item.preferenceKey, item.eventData, item.orgId, item.uniqId, drizzleClient, item.audience)
   if (result === 'sent')
@@ -52,7 +63,7 @@ async function sendQueuedPluginNotification(c: Context, item: PluginNotification
   // delivered by a retry; treating them as failures kept them in the KV queue
   // forever and starved every newer item behind them.
   if (result === 'already_claimed' || result === 'no_recipients' || result === 'org_not_found')
-    return { settled: true }
+    return { settled: true, reason: result }
   return false
 }
 

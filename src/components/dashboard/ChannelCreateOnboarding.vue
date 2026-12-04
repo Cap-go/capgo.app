@@ -507,13 +507,14 @@ defineExpose({ isSubmitting })
           </div>
 
           <label for="onboarding-channel-name" class="mt-5 block text-sm font-semibold text-slate-800 dark:text-slate-100">
-            {{ t('channel-name') }}
+            {{ t('channel-name') }} <span class="text-red-500" aria-hidden="true">*</span>
           </label>
           <div class="relative mt-2">
             <IconGitBranch class="pointer-events-none absolute left-3.5 top-1/2 z-10 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               id="onboarding-channel-name"
               v-model="channelName"
+              aria-required="true"
               type="text"
               autocomplete="off"
               class="d-input h-12 w-full border-slate-300 bg-white pl-10 font-mono text-sm text-slate-950 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/20 dark:border-white/15 dark:bg-slate-950 dark:text-white"
@@ -560,7 +561,10 @@ defineExpose({ isSubmitting })
           </p>
         </div>
 
-        <button type="submit" class="d-btn mt-5 min-h-12 w-full d-btn-primary disabled:bg-slate-300 disabled:text-slate-500 dark:disabled:bg-slate-700 dark:disabled:text-slate-400" data-test="channel-create-submit" :disabled="!canSubmit">
+        <p class="mt-5 text-xs leading-5 text-slate-500 dark:text-slate-400" data-test="onboarding-required-legend">
+          <span class="text-red-500" aria-hidden="true">*</span> {{ t('onboarding-required-legend') }}
+        </p>
+        <button type="submit" class="d-btn mt-3 min-h-12 w-full d-btn-primary disabled:bg-slate-300 disabled:text-slate-500 dark:disabled:bg-slate-700 dark:disabled:text-slate-400" data-test="channel-create-submit" :disabled="!canSubmit">
           <IconLoader v-if="isSubmitting" class="h-4 w-4 animate-spin" />
           <template v-else>
             {{ t('channel-create-onboarding-submit') }}

@@ -88,7 +88,7 @@ async function deleteAccount() {
     title: t('are-u-sure'),
     buttons: [
       {
-        text: t('button-remove'),
+        text: t('delete-account'),
         role: 'danger',
         handler: async () => {
           const capgoClient = useConsole()
@@ -309,7 +309,7 @@ onMounted (() => {
           <div class="flex justify-end">
             <router-link
               to="/forgot_password"
-              class="text-sm font-medium text-orange-500 transition-all duration-200 hover:text-orange-600 hover:underline focus:text-orange-600"
+              class="text-sm font-medium text-orange-500 transition-colors duration-200 hover:text-orange-600 hover:underline focus:text-orange-600"
             >
               {{ t('forgot-password') }}
             </router-link>

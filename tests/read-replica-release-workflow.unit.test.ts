@@ -89,11 +89,14 @@ describe('production read-replica release gate', () => {
         'deploy_translation_worker',
         'deploy_files',
         'deploy_plugin_regions',
+        'deploy_terminal_worker',
       ]) {
         expect(workflow).toMatch(
-          new RegExp(`\\n  ${job}:\\n    needs: \\[changes, supabase_deploy\\]`),
+          new RegExp(`\\n  ${job}:\\n    needs: \\[changes, supabase_deploy(?:, deploy_terminal_worker)?\\]`),
         )
       }
+      // The API binds the terminal worker's TerminalInternal entrypoint, so it deploys after it.
+      expect(workflow).toMatch(/\n  deploy_api:\n    needs: \[changes, supabase_deploy, deploy_terminal_worker\]/)
       // Subscription refresh stays a visible release step but must not gate worker deploys.
       expect(workflow).toContain('read_replica_subscription:')
       const refreshJob = workflow.slice(
@@ -151,7 +154,7 @@ describe('production read-replica release gate', () => {
       expect(refreshDef?.steps?.some(step => step.run?.includes('sync-read-replica-schema.ts --refresh-subscription'))).toBe(true)
       const workerJobs = ['deploy_api', 'deploy_files', 'deploy_plugin_regions', 'deploy_translation_worker'] as const
       const expectedIf: Record<typeof workerJobs[number], string> = {
-        deploy_api: githubExpression('always() && needs.changes.result == \'success\' && needs.changes.outputs.api == \'true\' && (needs.supabase_deploy.result == \'success\' || needs.supabase_deploy.result == \'skipped\')'),
+        deploy_api: githubExpression('always() && needs.changes.result == \'success\' && needs.changes.outputs.api == \'true\' && (needs.supabase_deploy.result == \'success\' || needs.supabase_deploy.result == \'skipped\') && (needs.deploy_terminal_worker.result == \'success\' || needs.deploy_terminal_worker.result == \'skipped\')'),
         deploy_translation_worker: githubExpression('always() && needs.changes.result == \'success\' && needs.changes.outputs.translation == \'true\' && (needs.supabase_deploy.result == \'success\' || (needs.supabase_deploy.result == \'skipped\' && needs.changes.outputs.supabase != \'true\'))'),
         deploy_files: githubExpression('always() && needs.changes.result == \'success\' && needs.changes.outputs.files == \'true\' && (needs.supabase_deploy.result == \'success\' || needs.supabase_deploy.result == \'skipped\')'),
         deploy_plugin_regions: githubExpression('always() && needs.changes.result == \'success\' && needs.changes.outputs.plugins == \'true\' && (needs.supabase_deploy.result == \'success\' || needs.supabase_deploy.result == \'skipped\')'),

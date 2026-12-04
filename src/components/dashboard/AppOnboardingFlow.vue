@@ -89,7 +89,7 @@ import {
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
 import { withOnboardingChannelOrigin } from '~/utils/onboardingChannelAnalytics'
 import { onboardingPlanStops } from '~/utils/onboardingPlanStops'
-import { canEditInitialOnboardingName, consumeProfileOnboardingHandoff, initialProfileOnboardingProgressSteps, initialProfileOnboardingSteps, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readOnboardingCompanyName } from '~/utils/onboardingProfile'
+import { canEditInitialOnboardingName, consumeProfileOnboardingHandoff, initialProfileOnboardingProgressSteps, initialProfileOnboardingSteps, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readOnboardingCompanyName, readProfileDevelopmentEnvironment } from '~/utils/onboardingProfile'
 import {
   createOnboardingDetailsFieldDebouncer,
   createOnboardingProgressTracker,
@@ -244,7 +244,7 @@ const appIdSuggestions = ref<string[]>([])
 const appIdFeedback = ref('')
 const hasEditedAppId = ref(false)
 const storeAppIdLookupFailed = ref(false)
-const selectedDevelopmentEnvironment = ref<OnboardingDevelopmentEnvironment | null>(null)
+const selectedDevelopmentEnvironment = ref<OnboardingDevelopmentEnvironment | null>(readProfileDevelopmentEnvironment(main.user?.onboarding))
 const skippedPublishAppQuestion = ref(false)
 const billingAccount = ref<'ee' | 'us' | undefined>()
 const selectedIntent = ref<OnboardingIntent | null>(null)
@@ -2192,7 +2192,7 @@ function trackChannelStageTransition(nextStage: OnboardingChannelStage | 'setup'
   )
 }
 
-const previousSetupStage: Partial<Record<SetupStage, OnboardingChannelStage>> = {
+const previousSetupStage: Partial<Record<SetupStage, Exclude<OnboardingChannelStage, 'channel-select'>>> = {
   'channel-self-assign': 'channel-routing',
   'channel-console-assign': 'channel-self-assign',
   'channel-create': 'channel-console-assign',
@@ -3028,11 +3028,12 @@ defineExpose({
                 </div>
 
                 <div v-if="appDetailsStep === 'name'" class="mb-6">
-                  <label for="app-onboarding-name" class="text-sm font-medium text-slate-800 dark:text-slate-200">{{ t('app-name') }}</label>
+                  <label for="app-onboarding-name" class="text-sm font-medium text-slate-800 dark:text-slate-200">{{ t('app-name') }} <span class="text-red-500" aria-hidden="true">*</span></label>
                   <input
                     id="app-onboarding-name"
                     v-model="appName"
                     data-test="app-onboarding-name"
+                    required
                     class="mt-2 min-h-12 w-full rounded-xl border border-slate-300 bg-white px-4 text-sm text-slate-950 outline-none transition placeholder:text-slate-400 focus:border-primary-500 focus:ring-2 focus:ring-primary-500/10 dark:border-white/20 dark:bg-slate-950/90 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-primary-500 dark:focus:ring-primary-500/30"
                     :placeholder="t('app-onboarding-name-placeholder')"
                     maxlength="100"
@@ -3241,6 +3242,10 @@ defineExpose({
                   </div>
                 </div>
 
+                <p v-if="appDetailsStep === 'name'" class="mb-6 text-xs leading-5 text-slate-500 dark:text-slate-400" data-test="onboarding-required-legend">
+                  <span class="text-red-500" aria-hidden="true">*</span> {{ t('onboarding-required-legend') }}
+                </p>
+
                 <div class="flex flex-col-reverse gap-3 border-t border-slate-200 pt-6 sm:flex-row sm:items-center sm:justify-between onboarding-details-actions dark:border-white/15">
                   <button
                     type="button"
@@ -3307,7 +3312,7 @@ defineExpose({
               </div>
               <div v-else>
                 <label for="onboarding-org-name-input" class="text-sm font-medium text-slate-800 dark:text-slate-200">
-                  {{ t('company-name') }}
+                  {{ t('company-name') }} <span class="text-red-500" aria-hidden="true">*</span>
                 </label>
                 <input
                   id="onboarding-org-name-input"
@@ -3315,6 +3320,7 @@ defineExpose({
                   type="text"
                   :placeholder="t('company-name')"
                   data-test="onboarding-org-name"
+                  required
                   autocomplete="organization"
                   autofocus
                   class="d-input mt-2 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-base text-slate-950 outline-none transition placeholder:text-slate-400 focus:border-primary-500 focus:ring-2 focus:ring-primary-500/10 sm:text-sm dark:border-white/20 dark:bg-slate-950/90 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-primary-500 dark:focus:ring-primary-500/30"
@@ -3423,7 +3429,7 @@ defineExpose({
               <div v-if="existingApp === true">
                 <p id="estimated-users-label" class="flex items-center gap-2 text-sm font-medium text-slate-800 dark:text-slate-200">
                   <IconUsers class="h-4 w-4 text-primary-500" />
-                  {{ t('organization-onboarding-existing-users-label') }}
+                  <span>{{ t('organization-onboarding-existing-users-label') }} <span class="text-red-500" aria-hidden="true">*</span></span>
                 </p>
                 <p id="estimated-users-help" class="mt-1 text-sm leading-6 text-slate-500 dark:text-slate-400">
                   {{ t('organization-onboarding-existing-users-helper') }}
@@ -3433,6 +3439,7 @@ defineExpose({
                   id="estimated-users"
                   class="mt-3 grid gap-2 sm:grid-cols-2"
                   role="radiogroup"
+                  aria-required="true"
                   aria-labelledby="estimated-users-label"
                   aria-describedby="estimated-users-help"
                   data-test="onboarding-estimated-users"
@@ -3502,6 +3509,10 @@ defineExpose({
                   </a>
                 </div>
               </div>
+
+              <p class="text-xs leading-5 text-slate-500 dark:text-slate-400" data-test="onboarding-required-legend">
+                <span class="text-red-500" aria-hidden="true">*</span> {{ t('onboarding-required-legend') }}
+              </p>
 
               <div class="flex flex-col-reverse gap-3 border-t border-slate-200 pt-6 sm:flex-row sm:items-center sm:justify-between dark:border-white/15">
                 <button type="button" class="d-btn min-h-12" :class="whiteCardSecondaryButtonClass()" @click="viewPreviousStep('details')">

@@ -1,3 +1,4 @@
+import { bodyLimit } from 'hono/body-limit'
 import type { Database } from '../../utils/supabase.types.ts'
 import type { RequestBuildBody } from './request.ts'
 import type { BuildStatusParams } from './status.ts'
@@ -11,7 +12,7 @@ import {
   TUS_VERSION,
 } from '../../files/util.ts'
 import { recordCicdDeploy } from '../../utils/cicdDetection.ts'
-import { getBodyOrQuery, honoFactory, simpleError } from '../../utils/hono.ts'
+import { getBodyOrQuery, honoFactory, quickError, simpleError } from '../../utils/hono.ts'
 import { middlewareAuth as middlewareSession } from '../../utils/hono_jwt.ts'
 import { middlewareAuth, middlewareKey } from '../../utils/hono_middleware.ts'
 import { assertJwtMfaAssurance } from '../../utils/jwt_mfa_assurance.ts'
@@ -32,6 +33,7 @@ import { getBuildLogsToken } from './logs_token.ts'
 import { requestBuild } from './request.ts'
 import { commandSimulator, readSimulator, startSimulator, stopSimulator, type SimulatorBody } from './simulator.ts'
 import { startBuild } from './start.ts'
+import { runTerminalTool, startTerminal, stopTerminal, TERMINAL_REQUEST_MAX_BYTES, type TerminalBody } from './terminal.ts'
 import { getBuildStatus } from './status.ts'
 import { uploadSupportLogs } from './support_logs.ts'
 import { tusProxy } from './upload.ts'
@@ -72,6 +74,43 @@ app.post('/simulator/:id/command', middlewareKey(['all', 'write']), async (c) =>
   return commandSimulator(c, c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
 })
 
+// Terminal routes read at most TERMINAL_REQUEST_MAX_BYTES (counted while streaming) before the handler buffers the body.
+const terminalBodyLimit = bodyLimit({
+  maxSize: TERMINAL_REQUEST_MAX_BYTES,
+  onError: () => quickError(413, 'body_too_large', 'The request is too large. Files written through the API are limited to 1 MiB.'),
+})
+
+// POST /build/terminal - Start a cloud terminal (sandboxed Linux workspace) for an app. Billed per minute, ends after 10 idle minutes or 60 minutes.
+app.post('/terminal', terminalBodyLimit, middlewareKey(['all', 'write']), async (c) => {
+  const body = await getBodyOrQuery<TerminalBody>(c)
+  const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
+  return startTerminal(c, body, apikey.user_id, Number(apikey.id), apikeyPrincipal(c, apikey.key))
+})
+
+app.post('/terminal/:id/command', terminalBodyLimit, middlewareKey(['all', 'write']), async (c) => {
+  const body = await getBodyOrQuery<TerminalBody>(c)
+  const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
+  return runTerminalTool(c, 'run_command', c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
+})
+
+app.post('/terminal/:id/read', terminalBodyLimit, middlewareKey(['all', 'write']), async (c) => {
+  const body = await getBodyOrQuery<TerminalBody>(c)
+  const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
+  return runTerminalTool(c, 'read_file', c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
+})
+
+app.post('/terminal/:id/write', terminalBodyLimit, middlewareKey(['all', 'write']), async (c) => {
+  const body = await getBodyOrQuery<TerminalBody>(c)
+  const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
+  return runTerminalTool(c, 'write_file', c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
+})
+
+app.post('/terminal/:id/stop', terminalBodyLimit, middlewareKey(['all', 'write']), async (c) => {
+  const body = await getBodyOrQuery<TerminalBody>(c)
+  const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
+  return stopTerminal(c, c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
+})
+
 // POST /build/request - Request a new native build
 app.post('/request', middlewareKey(['all', 'write']), async (c) => {
   const body = await getBodyOrQuery<RequestBuildBody>(c)
@@ -88,7 +127,7 @@ app.post('/start/:jobId', middlewareKey(['all', 'write']), async (c) => {
   const jobId = c.req.param('jobId')
   const body = await getBodyOrQuery<{ app_id: string }>(c)
   if (!body.app_id) {
-    throw new Error('app_id is required in request body')
+    throw simpleError('missing_parameter', 'app_id is required in request body')
   }
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return startBuild(c, jobId, body.app_id, apikey)
@@ -97,6 +136,9 @@ app.post('/start/:jobId', middlewareKey(['all', 'write']), async (c) => {
 // GET /build/status - Get build status and record billing
 app.get('/status', middlewareKey(['all', 'read']), async (c) => {
   const params = await getBodyOrQuery<BuildStatusParams>(c)
+  if (!params.app_id || !params.job_id) {
+    throw simpleError('missing_parameter', 'app_id and job_id are required')
+  }
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return getBuildStatus(c, params, apikey)
 })
@@ -106,7 +148,7 @@ app.get('/logs/:jobId', middlewareKey(['all', 'read']), async (c) => {
   const jobId = c.req.param('jobId')
   const appId = c.req.query('app_id')
   if (!appId) {
-    throw new Error('app_id query parameter is required')
+    throw simpleError('missing_parameter', 'app_id query parameter is required')
   }
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return streamBuildLogs(c, jobId, appId, apikey, c.req.query('snapshot') === 'true')
@@ -123,7 +165,7 @@ app.post('/cancel/:jobId', middlewareKey(['all', 'write']), async (c) => {
   const jobId = c.req.param('jobId')
   const body = await getBodyOrQuery<{ app_id: string }>(c)
   if (!body.app_id) {
-    throw new Error('app_id is required in request body')
+    throw simpleError('missing_parameter', 'app_id is required in request body')
   }
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return cancelBuild(c, jobId, body.app_id, apikey)

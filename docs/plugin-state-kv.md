@@ -114,20 +114,27 @@ only devices inside it read the KV entry (one more cache read, no Worker
 call). Without a database answer in that data center the KV cohort reaches the
 Worker; at 100% use `PLUGIN_STATE_KV_AUTHORITATIVE` (below). Entries are never
 merged, so a purge of one cohort cannot be undone by the other's fill. A KV
-fill carries the plugin-state tag, so a publication evicts only the KV entry,
-and it lasts at most 30 seconds (`PLUGIN_STATE_FILL_MAX_TTL_SECONDS`), the
-window a document read racing a publication can land the old snapshot.
-Database purges evict both entries through the app tags.
+fill carries the plugin-state tag, so a publication evicts only the KV entry;
+canary (non-shared) KV fills last at most 30 seconds
+(`PLUGIN_STATE_FILL_MAX_TTL_SECONDS`). Database purges evict both entries
+through the app tags.
 
 A KV-marked Worker response may only fill the KV entry, and the snippet still
 refuses on-prem/plan-response learning from it. KV answers become shared only
-when both conditions hold: `PLUGIN_STATE_KV_AUTHORITATIVE=true` and
-`PLUGIN_STATE_KV` at 100% (`on`). Authoritative mode with a partial share keeps
-the cohort split. Shared fills are ordinary answers (`ks: 0`, plugin-state tag
-kept, at most 30 seconds). The Worker then marks pure KV responses
-(`X-Plugin-State: kv`, never `kv-escaped`) with `X-Plugin-State-Shared: 1`, so
-the snippet learns on-prem/plan answers again, tagged with the plugin-state
-tag and cached for at most 30 seconds.
+when both conditions hold: `PLUGIN_STATE_KV_AUTHORITATIVE` is not `false`
+(default `true`) and `PLUGIN_STATE_KV` is at 100% (`on`). Authoritative mode
+with a partial share keeps the cohort split. Shared fills are ordinary answers (`ks: 0`, tagged with both
+`capgo-plugin-state-<app>` and `capgo-plugin-state-<app>:snippet`, normal fill
+TTL — including v6 override-exclusion fills, since every `channel_devices`
+write republishes the app doc and purges the plugin-state tags). Every
+`plugin_state` publication schedules snippet-only follow-up purges
+(`plugin_state_snippet` at +3s, +10s, and +30s) so an in-flight worker response
+that raced the initial purge cannot leave a stale snippet answer behind without
+re-evicting the worker's newly prewarmed document cache. The Worker then marks
+pure KV responses (`X-Plugin-State: kv`, never `kv-escaped`) with
+`X-Plugin-State-Shared: 1`, so the snippet learns on-prem/plan answers again,
+tagged with both plugin-state tags and cached for the response's
+`Cache-Control` TTL.
 
 Read failures, invalid documents, missing bundle-name keys, and missing manifest
 keys use the existing replica path, including in authoritative app mode.
@@ -321,7 +328,7 @@ region's data center and result.
 | --------------------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `CAPGO_PLUGIN_STATE_SYNC_ENABLED` | `private.settings`    | Disabled. Set to `true` to enqueue changes and run backfill.                                                                                                   |
 | `PLUGIN_STATE_KV`                 | Plugin Worker runtime | Off. Accepts `off`, `on`, or a percentage such as `1%`. Sampling is stable by app and device across endpoints.                                                 |
-| `PLUGIN_STATE_KV_AUTHORITATIVE`   | Plugin Worker runtime | False. Trust published app-deletion pointers only after verifying complete coverage. Unpublished app pointers always use replicas. Leave false during rollout. |
+| `PLUGIN_STATE_KV_AUTHORITATIVE`   | Plugin Worker runtime | True. Trusts published app-deletion pointers and lets full-KV (`on`) regions share snippet edge answers. Unpublished app pointers always use replicas. Set `false` to opt out during a canary/rollout. |
 | `PLUGIN_STATE_KV_STRICT`          | Plugin Worker runtime | False. Tests enable it to reject database reads that escape a KV session.                                                                                      |
 | `PLUGIN_STATE_TIMING`             | Plugin Worker runtime | Off. Accepts the same percentage syntax and samples both response paths.                                                                                       |
 

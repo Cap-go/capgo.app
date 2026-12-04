@@ -127,6 +127,13 @@ function planFeatures(plan: Plan) {
   const nativeBuildConcurrencyFeature = plan.native_build_concurrency
     ? planFeature(t('plan-native-build-concurrency', { count: formatNumberValue(plan.native_build_concurrency) }))
     : null
+  const terminalMinutes = Math.floor((plan.terminal_time_unit || 0) / 60)
+  const terminalFeature = terminalMinutes > 0
+    ? planFeature(t('plan-terminal-minutes', {
+        count: formatNumberValue(terminalMinutes),
+        sessions: formatNumberValue(plan.terminal_concurrency || 1),
+      }, terminalMinutes), true)
+    : null
   const nativeBuildQueuePriorityFeature = plan.native_build_queue_priority
     ? planFeature(t('plan-native-build-queue-priority', { tier: formatNativeBuildQueueTierLabel(plan.native_build_queue_priority) }))
     : null
@@ -143,6 +150,7 @@ function planFeatures(plan: Plan) {
     buildTimeFeature,
     nativeBuildConcurrencyFeature,
     nativeBuildQueuePriorityFeature,
+    terminalFeature,
     ...extraFeatures,
   ].filter((feature): feature is PlanFeature => !!feature)
 }
@@ -825,7 +833,7 @@ function buttonStyle(p: Plan) {
           <div class="flex items-center p-1 bg-gray-200 rounded-lg dark:bg-base-200">
             <button
               type="button"
-              class="py-1.5 px-4 text-sm font-medium rounded-md transition-all duration-200"
+              class="py-1.5 px-4 text-sm font-medium rounded-md transition-[color,background-color,box-shadow] duration-200"
               :class="segmentVal === 'm' ? 'bg-white dark:bg-base-100 text-gray-900 dark:text-white shadow-sm' : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'"
               :aria-pressed="segmentVal === 'm'"
               data-test="billing-monthly"
@@ -835,7 +843,7 @@ function buttonStyle(p: Plan) {
             </button>
             <button
               type="button"
-              class="flex gap-2 items-center py-1.5 px-4 text-sm font-medium rounded-md transition-all duration-200"
+              class="flex gap-2 items-center py-1.5 px-4 text-sm font-medium rounded-md transition-[color,background-color,box-shadow] duration-200"
               :class="segmentVal === 'y' ? 'bg-white dark:bg-base-100 text-gray-900 dark:text-white shadow-sm' : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'"
               :aria-pressed="segmentVal === 'y'"
               data-test="billing-yearly"
@@ -892,7 +900,7 @@ function buttonStyle(p: Plan) {
           :key="p.price_m"
           data-test="plan-card"
           :data-plan-name="p.name"
-          class="relative flex flex-col p-5 overflow-hidden transition-all duration-200 bg-gray-100 border rounded-2xl group dark:bg-base-200"
+          class="relative flex flex-col p-5 overflow-hidden transition-colors duration-200 bg-gray-100 border rounded-2xl group dark:bg-base-200"
           :class="[
             // Don't highlight the plan card for credits-only orgs — they are not actually
             // on any plan, and highlighting Solo (the fallback) would be misleading.
@@ -1014,7 +1022,7 @@ function buttonStyle(p: Plan) {
             type="button"
             data-test="plan-action-button"
             :class="[buttonStyle(p), showBankTransfer(p) ? 'mb-2' : 'mb-6']"
-            class="flex items-center justify-center w-full gap-2 px-4 py-2 text-sm font-semibold transition-all duration-200 rounded-lg shadow-sm shrink-0"
+            class="flex items-center justify-center w-full gap-2 px-4 py-2 text-sm font-semibold transition-colors duration-200 rounded-lg shadow-sm shrink-0"
             :disabled="isDisabled(p) || isSubscribeLoading[index]"
             @click="openChangePlan(p, index)"
           >

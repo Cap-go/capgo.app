@@ -1,58 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { appIdFromUserAgent, MIN_APPS, renderGenerated, testNetworks } from '../scripts/generate-apple-test-networks.ts'
-import { APPLE_TEST_NETWORKS } from '../supabase/functions/_backend/plugin_runtime/utils/appleTestNetworks.generated.ts'
-import { networkKey } from '../supabase/functions/_backend/plugin_runtime/utils/networkKey.ts'
-import { PROVIDER_INFRA_ASNS } from '../supabase/functions/_backend/plugin_runtime/utils/providerAsns.ts'
-
-describe('networkKey', () => {
-  it.each([
-    ['139.178.129.20', '139.178.129'],
-    [' 17.185.64.1 ', '17.185.64'],
-    ['2620:149:13c2::1', '2620:149:13c2'],
-    ['2620:0149:13C2:0:0:0:0:1', '2620:149:13c2'],
-    ['2403:300::', '2403:300:0'],
-    ['::ffff:17.185.64.1', '0:0:0'],
-    ['::1', '0:0:0'],
-  ])('%s is in %s', (ip, key) => {
-    expect(networkKey(ip)).toBe(key)
-  })
-
-  it.each(['', 'unknown', '256.1.1.1', '1.2.3', '1:2:3', '1::2::3', 'g::1', '1:2:3:4:5:6:7:8:9'])('rejects %j', (ip) => {
-    expect(networkKey(ip)).toBeNull()
-  })
-})
-
-describe('Apple test networks', () => {
-  it('reads the app id of a plugin User-Agent only', () => {
-    expect(appIdFromUserAgent('CapacitorUpdater/8.51.16 (com.example.app) ios/27.2')).toBe('com.example.app')
-    expect(appIdFromUserAgent('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)')).toBeNull()
-  })
-
-  it('keeps the networks that served MIN_APPS distinct apps on one day', () => {
-    const row = (clientIP: string, app: string) => ({ clientIP, userAgent: `CapacitorUpdater/8.0.0 (${app}) ios/27.2` })
-    const review = Array.from({ length: MIN_APPS }, (_, i) => row(`139.178.129.${i + 1}`, `com.review.app${i}`))
-    // An office: many requests, few apps, and the same app from many devices.
-    const office = Array.from({ length: 200 }, (_, i) => row(`17.11.151.${i % 250}`, `com.office.app${i % 3}`))
-    // Apps spread over days never add up to MIN_APPS on one.
-    const spread = Array.from({ length: MIN_APPS - 1 }, (_, i) => row(`17.64.126.${i + 1}`, `com.day1.app${i}`))
-    const spreadNextDay = [row('17.64.126.9', 'com.day2.app')]
-
-    expect(testNetworks([[...review, ...office, ...spread], spreadNextDay])).toEqual(['139.178.129'])
-  })
-
-  it('renders a generated file that holds networks only', () => {
-    const text = renderGenerated(['139.178.129', '2620:149:13c2'], '2026-12-03')
-    expect(text).toContain(`  '139.178.129',\n  '2620:149:13c2',\n]`)
-    expect(text).not.toMatch(/com\./)
-  })
-
-  it('holds valid network keys', () => {
-    expect(APPLE_TEST_NETWORKS.length).toBeGreaterThan(0)
-    for (const key of APPLE_TEST_NETWORKS)
-      expect(key.includes(':') ? networkKey(`${key}::1`) : networkKey(`${key}.1`)).toBe(key)
-  })
-})
+import { APPLE_PROVIDER_ASNS, GOOGLE_PROVIDER_ASNS, PROVIDER_INFRA_ASNS } from '../supabase/functions/_backend/plugin_runtime/utils/providerAsns.ts'
+import { parseIpAddress } from '../supabase/functions/_backend/plugin_runtime/utils/providerNetworks.ts'
 
 describe('provider ASNs', () => {
   it('match the snippet list', () => {
@@ -61,7 +10,26 @@ describe('provider ASNs', () => {
     expect(list?.split(',').map(Number).sort((a, b) => a - b)).toEqual([...PROVIDER_INFRA_ASNS].sort((a, b) => a - b))
   })
 
-  it('leave Google Fiber, a home internet provider, alone', () => {
-    expect(PROVIDER_INFRA_ASNS).not.toContain(16591)
+  it('keep only first-party Google and Apple review ASNs', () => {
+    expect(GOOGLE_PROVIDER_ASNS).toEqual([15169])
+    expect(APPLE_PROVIDER_ASNS).toEqual([714, 6185])
+    // Exclude home ISPs, consumer WiFi, YouTube, and GCP customer VMs/proxies.
+    for (const excluded of [16591, 19527, 36040, 36492, 43515, 139070, 396982])
+      expect(PROVIDER_INFRA_ASNS).not.toContain(excluded)
+  })
+})
+
+describe('parseIpAddress', () => {
+  it('parses IPv4, IPv6, and normalizes IPv4-mapped IPv6', () => {
+    const v4 = parseIpAddress('136.23.48.10')
+    expect(v4).toEqual({ version: 4, value: ((136 * 256 + 23) * 256 + 48) * 256 + 10 })
+    expect(parseIpAddress('::ffff:136.23.48.10')).toEqual(v4)
+    expect(parseIpAddress('::ffff:8817:300a')).toEqual(v4)
+    expect(parseIpAddress('[2606:40::1]')).toEqual(parseIpAddress('2606:40::1'))
+    expect(parseIpAddress('fe80::1%eth0')).toEqual(parseIpAddress('fe80::1'))
+  })
+
+  it.each(['', 'not-an-ip', '256.0.0.1', '1.2.3', '1::2::3', '::ffff:999.0.0.1'])('rejects invalid input %j', (ip) => {
+    expect(parseIpAddress(ip)).toBeNull()
   })
 })

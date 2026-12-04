@@ -147,7 +147,7 @@ describe('snippet release deployment', () => {
     expect(job.if).toContain("needs.changes.result == 'success'")
     expect(job.if).toContain("!contains(needs.*.result, 'failure')")
     expect(job.if).toContain("!contains(needs.*.result, 'cancelled')")
-    expect(job.needs).toEqual(expect.arrayContaining(['deploy_api', 'deploy_files', 'deploy_plugin_regions', 'deploy_gotrue_worker', 'supabase_deploy']))
+    expect(job.needs).toEqual(expect.arrayContaining(['deploy_api', 'deploy_files', 'deploy_plugin_regions', 'deploy_gotrue_worker', 'deploy_terminal_worker', 'supabase_deploy']))
     const step = job.steps.find((step: { run?: string }) => step.run === 'bun run deploy:snippets')
     // eslint-disable-next-line no-template-curly-in-string
     expect(step.env.CLOUDFLARE_API_TOKEN).toBe('${{ secrets.CLOUDFLARE_API_TOKEN }}')
@@ -304,9 +304,9 @@ describe('catalog routing rules', () => {
     expect(f.fetcher).not.toHaveBeenCalled()
   })
 
-  it.concurrent('sets the legacy CLI rule from the catalog, keeping its RPC branch and adding the old Edge Function paths', () => {
+  it.concurrent('sets the legacy CLI rule from the catalog: every PostgREST path and the old Edge Function paths', () => {
     const legacy = SNIPPETS.find(snippet => snippet.name === 'legacy_cli_manifest_warning')
-    expect(legacy?.rule?.expression).toMatch(/^\(http\.host eq "sb\.capgo\.app" and http\.request\.method eq "POST" and http\.request\.uri\.path eq "[^"]*\/rpc\/get_organization_cli_warnings"\) or /)
+    expect(legacy?.rule?.expression).toMatch(/^\(http\.host eq "sb\.capgo\.app" and starts_with\(http\.request\.uri\.path, "\/rest\/v1\/"\)\) or /)
     for (const path of ['http.request.uri.path eq "/functions/v1/bundle"', 'starts_with(http.request.uri.path, "/functions/v1/files/")', 'starts_with(http.request.uri.path, "/functions/v1/private/")'])
       expect(legacy?.rule?.expression).toContain(path)
     expect(legacy?.rule?.expression).toContain('(http.host eq "sb.capgo.app" and starts_with(http.request.uri.path, "/auth/v1/"))')
