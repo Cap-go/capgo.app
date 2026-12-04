@@ -556,11 +556,8 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
       await page.reload()
       const introduction = page.locator('[data-test="builder-introduction"]')
       if (process.env.VISUAL_DIFF_PHASE === 'after') {
+        // Signing credentials moved to the Builds > Credentials sub-tab.
         await introduction.waitFor({ state: 'visible' })
-        const signing = page.locator('summary').filter({ hasText: 'Build signing credentials' })
-        await signing.getByText('Beta', { exact: true }).waitFor({ state: 'visible' })
-        await signing.click()
-        await page.getByLabel('Distribution certificate (.p12)').waitFor({ state: 'visible' })
         return
       }
       // The base can already include the introduction after the Builder PR merges.
@@ -569,9 +566,11 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
     },
   },
   {
-    slug: 'builds-ota-key-vault',
+    // Signing credentials and the OTA key vault, reached through the Builds > Credentials sub-tab.
+    slug: 'builds-credentials',
     path: '/app/com.demo.app/builds',
     auth: true,
+    rendersPaths: ['/app/com.demo.app/builds/credentials'],
     prepare: async (page) => {
       await routeConsoleQuery(page, 'build_requests', route => route.fulfill(consoleQueryJson([], 0)))
       await page.route('**/app/com.demo.app/onboarding/builder', route => route.fulfill({ json: { canEnable: true } }))
@@ -580,18 +579,19 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
       }))
       await page.reload()
       const introduction = page.locator('[data-test="builder-introduction"]')
+      await introduction.waitFor({ state: 'visible' })
       if (process.env.VISUAL_DIFF_PHASE === 'after') {
-        await introduction.waitFor({ state: 'visible' })
-        const vault = page.locator('[data-test="ota-key-vault"]')
-        await vault.locator('summary').getByText('Beta', { exact: true }).waitFor({ state: 'visible' })
-        await vault.locator('summary').click()
-        await vault.getByText('Stored (revision 42)').waitFor({ state: 'visible' })
-        await page.evaluate(() => document.querySelector('[data-test="ota-key-vault"]')?.scrollIntoView({ block: 'start' }))
+        await page.getByRole('button', { name: 'Credentials', exact: true }).first().click()
+        await page.waitForURL('**/app/com.demo.app/builds/credentials')
+        await page.getByLabel('Distribution certificate (.p12)').waitFor({ state: 'visible' })
+        await page.locator('[data-test="ota-key-vault"]').getByText('Stored (revision 42)').waitFor({ state: 'visible' })
         return
       }
-      // The base has no key vault card: capture the same page.
-      await page.getByRole('heading', { name: 'Start a native build', exact: true })
-        .or(introduction).waitFor({ state: 'visible' })
+      // The base shows both as collapsed cards above the build history: open them.
+      for (const name of ['Build signing credentials', 'OTA encryption key vault'])
+        await page.locator('summary').filter({ hasText: name }).click()
+      await page.getByLabel('Distribution certificate (.p12)').waitFor({ state: 'visible' })
+      await page.locator('[data-test="ota-key-vault"]').getByText('Stored (revision 42)').waitFor({ state: 'visible' })
     },
   },
   ...[
