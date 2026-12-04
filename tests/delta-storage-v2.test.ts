@@ -1019,6 +1019,32 @@ describe('delta storage v2 expired version pruning', () => {
       expect(rediscovered).toContain(ORG_ID)
       const synced = await client.query<{ known_orgs_synced: boolean }>('SELECT known_orgs_synced FROM public.delta_gc_state WHERE app_id = $1', [APP_ID])
       expect(synced.rows[0].known_orgs_synced).toBe(true)
+
+      // 5. Cross-app shared delta_files entry is still protected by stage-2
+      // global GIN check when the owning app's expired version is pruned.
+      const peerApp = `com.delta.storage.peer.${id}`
+      await client.query(`INSERT INTO public.apps (app_id, owner_org, name, icon_url) VALUES ($1, $2, 'peer', '')`, [peerApp, ORG_ID])
+      const [{ id: peerVersion }] = (await client.query<{ id: string }>(
+        `INSERT INTO public.app_versions (app_id, name, owner_org, user_id, storage_provider, checksum)
+         VALUES ($1, '1.0.0', $2, $3, 'r2', 'peer-c') RETURNING id`,
+        [peerApp, ORG_ID, USER_ID],
+      )).rows
+      const crossExpired = await insertVersion(client, { deleted: true, deletedAt: new Date(Date.now() - 9 * 86400_000).toISOString() })
+      const crossSharedPath = deltaPath('cross-app-shared.js')
+      await client.query(
+        `INSERT INTO public.manifest (app_version_id, file_name, file_hash, s3_path, file_size)
+         VALUES ($1, 'cross-app-shared.js', 'h-cross', $2, 10)`,
+        [crossExpired, crossSharedPath],
+      )
+      const [{ id: crossFileId }] = (await client.query<{ id: string }>(
+        `UPDATE public.delta_files SET created_at = now() - interval '2 hours' WHERE path_key = public.delta_path_key($1) RETURNING id`,
+        [crossSharedPath],
+      )).rows
+      await client.query(`INSERT INTO public.version_files (app_version_id, file_ids) VALUES ($1, ARRAY[$2::bigint])`, [peerVersion, crossFileId])
+      await client.query(`UPDATE public.delta_version_prune_queue SET prune_after = '-infinity' WHERE app_version_id = $1`, [crossExpired])
+      await client.query('SELECT * FROM public.delta_prune_expired_versions(10, 2500)')
+      expect((await client.query('SELECT 1 FROM public.version_files WHERE app_version_id = $1', [crossExpired])).rows).toEqual([])
+      expect((await client.query('SELECT 1 FROM public.delta_files WHERE id = $1', [crossFileId])).rows).toHaveLength(1)
     })
   })
 
