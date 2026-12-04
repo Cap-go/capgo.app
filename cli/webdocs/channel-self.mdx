@@ -1,31 +1,40 @@
 ---
-title: channel-self
+title: 🔹 channel-self
 description: "Upgrade @capgo/capacitor-updater off the legacy channel override without changing its major version."
 sidebar_label: channel-self
 sidebar:
-  order: 40
+  order: 5
 ---
 
-Upgrade `@capgo/capacitor-updater` off the legacy channel override without changing its major version.
+Upgrade @capgo/capacitor-updater off the legacy channel override without changing its major version.
 
-A Capacitor 5 app stays on updater 5. The command installs `^5.34.0`, `^6.34.0`, or `^7.34.0` for the major already in the project. It does not move the app to a newer Capacitor major.
-
+A Capacitor 5 app stays on updater 5. The command installs ^5.34.0, ^6.34.0, or ^7.34.0 for the major already in the project. It does not move the app to a newer Capacitor major.
 After the install, ship a new store build. A live update cannot change the native plugin.
 
+**Example:**
+
 ```bash
 npx @capgo/cli@latest channel-self upgrade
 ```
 
-## <a id="upgrade"></a> channel-self upgrade
+### <a id="channel-self-upgrade"></a> 🔹 **Upgrade**
 
 ```bash
 npx @capgo/cli@latest channel-self upgrade
-npx @capgo/cli@latest channel-self upgrade --dry-run
 ```
 
-## <a id="options-channel-self-upgrade"></a> Options
+Install the current channel-override release of the same major.
 
-| Param | Type | Description |
-| ----- | ---- | ----------- |
+**Example:**
+
+```bash
+npx @capgo/cli@latest channel-self upgrade
+```
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
 | **--package-json** | <code>string</code> | Paths to package.json files for monorepos (comma-separated) |
 | **--dry-run** | <code>boolean</code> | Print the install command and do not run it |
+

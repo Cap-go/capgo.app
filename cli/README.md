@@ -142,6 +142,8 @@ Capgo continues to load the root config while writing only the selected source. 
   - [Device](#run-device)
 - 🔹 [Star](#star)
 - 🔹 [Star-all](#star-all)
+- 🔹 [Channel-self](#channel-self)
+  - [Upgrade](#channel-self-upgrade)
 - 👨‍⚕️ [Doctor](#doctor)
 - 🔑 [Login](#login)
 - 🔹 [Get-qr](#get-qr)
@@ -333,6 +335,40 @@ If you do not pass repositories, this defaults to all Cap-go repositories whose 
 | **--min-delay-ms** | <code>string</code> | Minimum delay in ms between each star action (default: 20) |
 | **--max-delay-ms** | <code>string</code> | Maximum delay in ms between each star action (default: 180) |
 | **--max-concurrency** | <code>string</code> | Maximum number of star requests running in parallel (default: 4) |
+
+
+## <a id="channel-self"></a> 🔹 **Channel-self**
+
+Upgrade @capgo/capacitor-updater off the legacy channel override without changing its major version.
+A Capacitor 5 app stays on updater 5. The command installs ^5.34.0, ^6.34.0, or ^7.34.0 for the major already in the project. It does not move the app to a newer Capacitor major.
+After the install, ship a new store build. A live update cannot change the native plugin.
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest channel-self upgrade
+```
+
+### <a id="channel-self-upgrade"></a> 🔹 **Upgrade**
+
+```bash
+npx @capgo/cli@latest channel-self upgrade
+```
+
+Install the current channel-override release of the same major.
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest channel-self upgrade
+```
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
+| **--package-json** | <code>string</code> | Paths to package.json files for monorepos (comma-separated) |
+| **--dry-run** | <code>boolean</code> | Print the install command and do not run it |
 
 
 ## <a id="doctor"></a> 👨‍⚕️ **Doctor**
