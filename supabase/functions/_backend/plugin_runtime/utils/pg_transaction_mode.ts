@@ -35,7 +35,7 @@ export function isLeakedReadOnlyTransactionError(error: unknown): boolean {
 }
 
 function isPlainPromiseQuery(args: unknown[]): boolean {
-  if (args.length === 0 || typeof args[args.length - 1] === 'function')
+  if (args.length === 0 || typeof args.at(-1) === 'function')
     return false
   const first = args[0]
   return !(first && typeof first === 'object' && 'submit' in first)
@@ -58,6 +58,7 @@ async function runStandaloneWriteRecovery<T>(
     // On a true standby replica, BEGIN READ WRITE fails with 0A000; preserve the original 25006 error.
     if (readErrorField(beginError, 'code') === FEATURE_NOT_SUPPORTED_CODE)
       throw originalError
+    onBroken?.()
     throw beginError
   }
 

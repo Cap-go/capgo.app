@@ -152,7 +152,8 @@ function leaseHyperdriveClient(
 ): Client {
   const lease: HyperdriveLease = { client, key, request: c, revoked: false }
   const recoveryOptions = buildHyperdriveRecoveryOptions(c, key, dbName)
-  const activeQuery = !readOnly && typeof client.query === 'function'
+  const originalQuery = client.query
+  const activeQuery = !readOnly && typeof originalQuery === 'function'
     ? wrapClientReadWriteQuery(client, connect, recoveryOptions)
     : null
   const detachedQuery = buildDetachedHyperdriveQuery(lease, connect, readOnly, recoveryOptions)
@@ -161,7 +162,7 @@ function leaseHyperdriveClient(
       if (prop === 'query') {
         if (lease.revoked)
           return detachedQuery
-        if (activeQuery && target.query === client.query)
+        if (activeQuery && target.query === originalQuery)
           return activeQuery
         if (!readOnly && typeof target.query === 'function')
           return wrapClientReadWriteQuery(target, connect, recoveryOptions)

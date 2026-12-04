@@ -538,6 +538,20 @@ function isHyperdriveConnectionString(c: Context, dbUrl: string): boolean {
   return false
 }
 
+function finalizePluginPgClient<T extends Client | Pool>(
+  client: T,
+  readOnly: boolean,
+  readAbortSignal: AbortSignal | undefined,
+): PluginPgClient {
+  const withMode = setPgAccessMode(client, readOnly)
+  if (readAbortSignal && readOnly) {
+    const wrapped = wrapPluginReadOnlyClientForRequestSignal(withMode, readAbortSignal, skipEndClients.has(withMode))
+    inheritPgAccessMode(withMode, wrapped)
+    return wrapped
+  }
+  return withMode
+}
+
 /**
  * Create a DB client for this request.
  *
@@ -596,13 +610,7 @@ export async function getPgClient(c: Context, readOnly = false, preferredReadReg
         }),
       })
     }
-    const withMode = setPgAccessMode(client, readOnly)
-    if (readAbortSignal && readOnly) {
-      const wrapped = wrapPluginReadOnlyClientForRequestSignal(withMode, readAbortSignal, skipEndClients.has(withMode))
-      inheritPgAccessMode(withMode, wrapped)
-      return wrapped
-    }
-    return withMode
+    return finalizePluginPgClient(client, readOnly, readAbortSignal)
   }
 
   const pool = new Pool({
@@ -636,7 +644,6 @@ export async function getPgClient(c: Context, readOnly = false, preferredReadReg
   })
 
   pgClientSources.set(pool, dbName)
-  const withMode = setPgAccessMode(pool, readOnly)
   if (!readOnly) {
     wrapPoolReadWriteQuery(pool, () => cloudlogErr({
       requestId,
@@ -644,12 +651,7 @@ export async function getPgClient(c: Context, readOnly = false, preferredReadReg
       databaseSource: dbName,
     }))
   }
-  if (readAbortSignal && readOnly) {
-    const wrapped = wrapPluginReadOnlyClientForRequestSignal(withMode, readAbortSignal, skipEndClients.has(withMode))
-    inheritPgAccessMode(withMode, wrapped)
-    return wrapped
-  }
-  return withMode
+  return finalizePluginPgClient(pool, readOnly, readAbortSignal)
 }
 
 /**
