@@ -358,6 +358,28 @@ async function onCheckoutComplete() {
     organizationStore.setCurrentOrganization(orgId)
 }
 
+function handlePlanCheckoutSession(
+  plan: Plan,
+  checkoutIsYearly: boolean,
+  session: Awaited<ReturnType<typeof startPlanCheckout>>,
+) {
+  if (!session) {
+    if (!checkoutAmountLimit.value)
+      toast.error(t('billing-checkout-error'))
+    return
+  }
+  if (session.kind === 'embedded') {
+    embeddedCheckout.value = { ...session, planName: plan.name }
+    trackPlanCheckoutStarted(plan, checkoutIsYearly, 'embedded')
+    return
+  }
+  if (session.kind === 'hosted') {
+    // Local Stripe emulator only serves hosted pages.
+    trackPlanCheckoutStarted(plan, checkoutIsYearly, 'hosted')
+    globalThis.location.href = session.url
+  }
+}
+
 async function openChangePlan(plan: Plan, index: number) {
   if (isSubscribeLoading.value[index])
     return
@@ -374,26 +396,12 @@ async function openChangePlan(plan: Plan, index: number) {
       showAdminModal.value = true
       return
     }
-    if (currentOrganization.value?.gid !== orgId)
+    if (currentOrganization.value?.gid !== orgId || !plan.stripe_id)
       return
 
-    if (plan.stripe_id) {
-      const checkoutIsYearly = isCheckoutYearly(plan)
-      const session = await startPlanCheckout(plan, checkoutIsYearly)
-      if (!session) {
-        if (!checkoutAmountLimit.value)
-          toast.error(t('billing-checkout-error'))
-      }
-      else if (session.kind === 'embedded') {
-        embeddedCheckout.value = { ...session, planName: plan.name }
-        trackPlanCheckoutStarted(plan, checkoutIsYearly, 'embedded')
-      }
-      else if (session.kind === 'hosted') {
-        // Local Stripe emulator only serves hosted pages.
-        trackPlanCheckoutStarted(plan, checkoutIsYearly, 'hosted')
-        globalThis.location.href = session.url
-      }
-    }
+    const checkoutIsYearly = isCheckoutYearly(plan)
+    const session = await startPlanCheckout(plan, checkoutIsYearly)
+    handlePlanCheckoutSession(plan, checkoutIsYearly, session)
   }
   catch (error) {
     if (!(error instanceof CheckoutAmountLimitError)) {

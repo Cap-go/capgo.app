@@ -40,6 +40,45 @@ async function encodeFile(file: File) {
   return btoa(binary)
 }
 
+const SAVE_ERROR_FEEDBACK: Record<string, string> = {
+  'incomplete-profile': 'signing-profile-required',
+  'empty-credentials': 'signing-empty',
+  'file-size': 'signing-file-too-large',
+}
+
+async function buildCredentialsPayload(values: FormData, currentPlatform: keyof typeof fields) {
+  const credentials: Record<string, string> = {}
+  await Promise.all(fields[currentPlatform].map(async ([key, type]) => {
+    const value = values.get(key)
+    if (value instanceof File && value.size) {
+      credentials[key] = await encodeFile(value)
+    }
+    else if (typeof value === 'string') {
+      const normalized = type === 'password' ? value : value.trim()
+      if (normalized)
+        credentials[key] = normalized
+    }
+  }))
+  // A new certificate replaces its password too: an empty field means "no password", and the
+  // explicit empty value clears a password stored for the previous certificate (merge mode).
+  if (credentials.BUILD_CERTIFICATE_BASE64 && !credentials.P12_PASSWORD)
+    credentials.P12_PASSWORD = ''
+  if (credentials.profile || credentials.profileName || credentials.profileBundleId) {
+    const bundleId = credentials.profileBundleId?.trim()
+    if (!credentials.profile || !credentials.profileName || !bundleId)
+      throw new Error('incomplete-profile')
+    credentials.CAPGO_IOS_PROVISIONING_MAP = JSON.stringify({
+      [bundleId]: { profile: credentials.profile, name: credentials.profileName },
+    })
+    delete credentials.profile
+    delete credentials.profileBundleId
+    delete credentials.profileName
+  }
+  if (Object.keys(credentials).length === 0)
+    throw new Error('empty-credentials')
+  return credentials
+}
+
 async function save(event: SubmitEvent) {
   if (busy.value)
     return
@@ -49,35 +88,7 @@ async function save(event: SubmitEvent) {
   feedback.value = ''
   feedbackIsError.value = false
   try {
-    const credentials: Record<string, string> = {}
-    await Promise.all(fields[platform.value].map(async ([key, type]) => {
-      const value = values.get(key)
-      if (value instanceof File && value.size) {
-        credentials[key] = await encodeFile(value)
-      }
-      else if (typeof value === 'string') {
-        const normalized = type === 'password' ? value : value.trim()
-        if (normalized)
-          credentials[key] = normalized
-      }
-    }))
-    // A new certificate replaces its password too: an empty field means "no password", and the
-    // explicit empty value clears a password stored for the previous certificate (merge mode).
-    if (credentials.BUILD_CERTIFICATE_BASE64 && !credentials.P12_PASSWORD)
-      credentials.P12_PASSWORD = ''
-    if (credentials.profile || credentials.profileName || credentials.profileBundleId) {
-      const bundleId = credentials.profileBundleId?.trim()
-      if (!credentials.profile || !credentials.profileName || !bundleId)
-        throw new Error('incomplete-profile')
-      credentials.CAPGO_IOS_PROVISIONING_MAP = JSON.stringify({
-        [bundleId]: { profile: credentials.profile, name: credentials.profileName },
-      })
-      delete credentials.profile
-      delete credentials.profileBundleId
-      delete credentials.profileName
-    }
-    if (Object.keys(credentials).length === 0)
-      throw new Error('empty-credentials')
+    const credentials = await buildCredentialsPayload(values, platform.value)
     const { error } = await invokeCapgoApi('build/credentials/session', {
       method: 'PUT',
       retries: 0,
@@ -91,14 +102,8 @@ async function save(event: SubmitEvent) {
   }
   catch (error) {
     feedbackIsError.value = true
-    if (error instanceof Error && error.message === 'incomplete-profile')
-      feedback.value = 'signing-profile-required'
-    else if (error instanceof Error && error.message === 'empty-credentials')
-      feedback.value = 'signing-empty'
-    else if (error instanceof Error && error.message === 'file-size')
-      feedback.value = 'signing-file-too-large'
-    else
-      feedback.value = 'signing-save-failed'
+    const message = error instanceof Error ? error.message : ''
+    feedback.value = SAVE_ERROR_FEEDBACK[message] ?? 'signing-save-failed'
   }
   finally {
     busy.value = false

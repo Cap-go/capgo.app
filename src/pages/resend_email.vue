@@ -183,25 +183,33 @@ function startOtpSendCooldown(seconds: number) {
   }, 1000)
 }
 
+function getResendErrorMessage(error: unknown) {
+  return error instanceof Error && error.message ? error.message : t('confirm-email-send-failed')
+}
+
+async function submitCaptchaFallback(email: string) {
+  isLoading.value = true
+  try {
+    const { error } = await requestConsoleCaptchaFallbackEmail(email, 'resend_signup')
+    if (error)
+      showResendError(t('confirm-email-send-failed'))
+    else
+      toast.success(t('confirm-email-sent'))
+  }
+  catch (error) {
+    showResendError(getResendErrorMessage(error))
+  }
+  finally {
+    isLoading.value = false
+  }
+}
+
 async function submit(form: { email: string }) {
   if (isLoading.value)
     return
 
   if (resendCaptchaStatus.value === 'unavailable') {
-    isLoading.value = true
-    try {
-      const { error } = await requestConsoleCaptchaFallbackEmail(form.email, 'resend_signup')
-      if (error)
-        showResendError(t('confirm-email-send-failed'))
-      else
-        toast.success(t('confirm-email-sent'))
-    }
-    catch (error) {
-      showResendError(error instanceof Error && error.message ? error.message : t('confirm-email-send-failed'))
-    }
-    finally {
-      isLoading.value = false
-    }
+    await submitCaptchaFallback(form.email)
     return
   }
 
@@ -222,7 +230,7 @@ async function submit(form: { email: string }) {
     else toast.success(t('confirm-email-sent'))
   }
   catch (error) {
-    showResendError(error instanceof Error && error.message ? error.message : t('confirm-email-send-failed'))
+    showResendError(getResendErrorMessage(error))
   }
   finally {
     isLoading.value = false

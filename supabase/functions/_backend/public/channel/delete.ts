@@ -93,18 +93,19 @@ async function loadPreviewAppForUpdate(dbClient: PgQueryClient, appId: string) {
 }
 
 async function lockPreviewBundleLifecycle(dbClient: PgQueryClient, versionIds: number[]) {
+  const orderedVersionIds = [...new Set(versionIds)].sort((left, right) => left - right)
+  if (orderedVersionIds.length === 0)
+    return
   // Match public.lock_channel_bundle_lifecycle: lock app_versions FOR UPDATE in id order
   // before taking pg_advisory_xact_lock so preview deletion cannot deadlock with promotions.
-  for (const versionId of [...versionIds].sort((left, right) => left - right)) {
-    await dbClient.query(
-      'SELECT 1 FROM public.app_versions WHERE id = $1 FOR UPDATE',
-      [versionId],
-    )
-    await dbClient.query(
-      'SELECT pg_catalog.pg_advisory_xact_lock($1::bigint)',
-      [versionId],
-    )
-  }
+  await dbClient.query(
+    'SELECT id FROM public.app_versions WHERE id = ANY($1::bigint[]) ORDER BY id FOR UPDATE',
+    [orderedVersionIds],
+  )
+  await dbClient.query(
+    'SELECT pg_catalog.pg_advisory_xact_lock(version_id) FROM unnest($1::bigint[]) AS version_id ORDER BY version_id',
+    [orderedVersionIds],
+  )
 }
 
 async function assertPreviewChannelDeletePermission(
