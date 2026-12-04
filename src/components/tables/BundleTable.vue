@@ -643,7 +643,15 @@ const isEmptyApp = computed(() => totalAllBundles.value === 0 && !search.value)
 // hidden only when one count says the app has no bundle at all, deleted or not (and that filter is off).
 const hideTable = computed(() => isEmptyApp.value && totalAnyBundles.value === 0 && !filters.value.deleted)
 
+let lastAppId = props.appId
 watch(props, async () => {
+  if (props.appId !== lastAppId) {
+    // The previous app's counts must not drive this app's empty state; unknown keeps the table shown.
+    lastAppId = props.appId
+    overallCountRequest++
+    totalAllBundles.value = null
+    totalAnyBundles.value = null
+  }
   await refreshData()
 })
 </script>
