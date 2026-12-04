@@ -45,8 +45,9 @@ const router = useRouter()
 const bundleUploadedEvent = useEventBus<string>('bundle-uploaded')
 const total = ref(0)
 const totalAllBundles = ref<number | null>(null)
-// null until a count succeeds: an unknown number of deleted bundles must not hide the table.
-const totalDeletedBundles = ref<number | null>(null)
+// Every bundle the app has, active or soft-deleted, from one count (one snapshot).
+// null while unknown (not loaded yet, or the count failed): only a known zero may hide the table.
+const totalAnyBundles = ref<number | null>(null)
 const search = ref('')
 const columns: Ref<TableColumn[]> = ref<TableColumn[]>([])
 const elements = ref<Element[]>([])
@@ -601,34 +602,46 @@ async function openOne(one: Element) {
   router.push(`/app/${props.appId}/bundle/${one.id}`)
 }
 
+let overallCountRequest = 0
+
 async function updateOverallBundlesCount() {
+  const request = ++overallCountRequest
   try {
-    const countBundles = (deleted: boolean) => capgo
-      .from('app_versions')
-      .select('id', { count: 'exact', head: true })
-      .eq('app_id', props.appId)
-      .eq('deleted', deleted)
-      .neq('storage_provider', 'revert_to_builtin')
-    const [active, deleted] = await Promise.all([countBundles(false), countBundles(true)])
-    // A failed count is unknown, not zero: keep the previous value so the table is not hidden by mistake.
+    const countBundles = (deleted?: boolean) => {
+      let query = capgo
+        .from('app_versions')
+        .select('id', { count: 'exact', head: true })
+        .eq('app_id', props.appId)
+        .neq('storage_provider', 'revert_to_builtin')
+      if (deleted !== undefined)
+        query = query.eq('deleted', deleted)
+      return query
+    }
+    const [active, any] = await Promise.all([countBundles(false), countBundles()])
+    // A newer count started after this one: its answer is the current one.
+    if (request !== overallCountRequest)
+      return
+    // A failed count is unknown, not zero.
     if (active.error)
       console.error(active.error)
-    else
-      totalAllBundles.value = active.count ?? 0
-    if (deleted.error)
-      console.error(deleted.error)
-    else
-      totalDeletedBundles.value = deleted.count ?? 0
+    if (any.error)
+      console.error(any.error)
+    totalAllBundles.value = active.error ? null : (active.count ?? 0)
+    totalAnyBundles.value = any.error ? null : (any.count ?? 0)
   }
   catch (error) {
     console.error(error)
+    if (request === overallCountRequest) {
+      totalAllBundles.value = null
+      totalAnyBundles.value = null
+    }
   }
 }
 
 const isEmptyApp = computed(() => totalAllBundles.value === 0 && !search.value)
-// Soft-deleted bundles are only reachable through the table's "deleted" filter, so keep the
-// table under the empty card while any exist (or that filter is on).
-const hideTable = computed(() => isEmptyApp.value && totalDeletedBundles.value === 0 && !filters.value.deleted)
+// Soft-deleted bundles are only reachable through the table's "deleted" filter, so the table is
+// hidden only when one count says the app has no bundle at all, deleted or not (and that filter is off).
+const hideTable = computed(() => isEmptyApp.value && totalAnyBundles.value === 0 && !filters.value.deleted)
 
 watch(props, async () => {
   await refreshData()
