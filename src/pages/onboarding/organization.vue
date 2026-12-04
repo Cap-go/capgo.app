@@ -790,15 +790,15 @@ onUnmounted(() => {
         <div v-if="step === 'details'" class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 dark:border-white/15 dark:bg-slate-900/95">
           <div class="space-y-6">
             <div>
-              <h2 class="text-lg font-semibold text-slate-950 dark:text-white">
-                {{ t('organization-onboarding-intent-question') }} <span class="text-red-500" aria-hidden="true">*</span>
+              <h2 id="organization-intent-label" class="text-lg font-semibold text-slate-950 dark:text-white">
+                {{ t('organization-onboarding-intent-question') }} <span class="text-red-500" aria-hidden="true">*</span><span class="sr-only"> ({{ t('onboarding-required-legend') }})</span>
               </h2>
               <p class="mt-1 text-sm leading-6 text-slate-600 dark:text-slate-300">
                 {{ t('organization-onboarding-intent-hint') }}
               </p>
             </div>
 
-            <div class="grid gap-3 sm:grid-cols-2">
+            <div class="grid gap-3 sm:grid-cols-2" role="group" aria-labelledby="organization-intent-label">
               <button
                 v-for="option in intentOptions"
                 :key="option.value"
