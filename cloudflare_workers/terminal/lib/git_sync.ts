@@ -173,15 +173,17 @@ export interface GitSyncResult {
 
 export function summarizeGitSync(action: GitSyncAction, exitCode: number, rawOutput: string, token: string): GitSyncResult {
   const output = scrubGitOutput(rawOutput, token)
-  const commit = /CAPGO_GIT_COMMIT=([0-9a-f]{7,64})/.exec(output)?.[1]
-  const clean = output.split('\n').filter(line => !line.startsWith('CAPGO_GIT_')).join('\n').trim()
-  if (output.includes('CAPGO_GIT_REMOTE_EMPTY'))
+  const lines = output.split('\n')
+  const hasMarker = (marker: string) => lines.some(line => line.trim() === marker)
+  const commit = lines.map(line => /^CAPGO_GIT_COMMIT=([0-9a-f]{7,64})$/.exec(line.trim())?.[1]).find(Boolean)
+  const clean = lines.filter(line => !line.startsWith('CAPGO_GIT_')).join('\n').trim()
+  if (exitCode === 0 && hasMarker('CAPGO_GIT_REMOTE_EMPTY'))
     return { ok: true, action, status: 'remote_empty', output: clean }
-  if (output.includes('CAPGO_GIT_BRANCH_MISSING'))
+  if (hasMarker('CAPGO_GIT_BRANCH_MISSING'))
     return { ok: false, action, status: 'branch_missing', output: clean || 'The repository has no branch with this name. Push to create it, or save another branch in the Capgo console.' }
-  if (output.includes('CAPGO_GIT_PUSH_REJECTED'))
+  if (hasMarker('CAPGO_GIT_PUSH_REJECTED'))
     return { ok: false, action, status: 'push_rejected', output: clean }
-  if (output.includes('CAPGO_GIT_MERGE_CONFLICT'))
+  if (hasMarker('CAPGO_GIT_MERGE_CONFLICT'))
     return { ok: false, action, status: 'merge_conflict', output: clean }
   if (exitCode !== 0)
     return { ok: false, action, status: 'failed', output: clean }

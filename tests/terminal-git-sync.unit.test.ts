@@ -56,6 +56,9 @@ describe('terminal git sync request', () => {
     expect(summarizeGitSync('push', 0, 'CAPGO_GIT_COMMIT=abc1234\n', TOKEN)).toMatchObject({ ok: true, status: 'pushed', commit: 'abc1234' })
     expect(summarizeGitSync('push', 1, 'rejected\nCAPGO_GIT_PUSH_REJECTED', TOKEN)).toMatchObject({ ok: false, status: 'push_rejected', output: 'rejected' })
     expect(summarizeGitSync('pull', 0, 'CAPGO_GIT_REMOTE_EMPTY', TOKEN)).toMatchObject({ ok: true, status: 'remote_empty' })
+    // A repository URL or error containing the marker string with a non-zero exit must still fail.
+    expect(summarizeGitSync('pull', 128, 'fatal: repository \'https://github.com/octo/CAPGO_GIT_REMOTE_EMPTY.git\' not found', TOKEN)).toMatchObject({ ok: false, status: 'failed' })
+    expect(summarizeGitSync('pull', 1, 'CAPGO_GIT_REMOTE_EMPTY', TOKEN)).toMatchObject({ ok: false, status: 'failed' })
     expect(summarizeGitSync('pull', 1, 'CAPGO_GIT_MERGE_CONFLICT', TOKEN)).toMatchObject({ ok: false, status: 'merge_conflict' })
     expect(summarizeGitSync('pull', 1, 'CAPGO_GIT_BRANCH_MISSING', TOKEN)).toMatchObject({ ok: false, status: 'branch_missing' })
     expect(summarizeGitSync('pull', 128, 'fatal', TOKEN)).toMatchObject({ ok: false, status: 'failed' })

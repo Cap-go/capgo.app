@@ -179,6 +179,41 @@ describe('iOS signing setup', () => {
     expect(profileDeviceIds).toEqual(['NEW_TEAM_DEV'])
     expect(result.registered_devices).toBe(1)
   })
+
+  it('retries saving a newly created certificate after an unrelated merge conflict without losing it', async () => {
+    let created = 0
+    let conflictsLeft = 1
+    state.onStore = (input) => {
+      if (input.onlyIfKeyAbsent === 'BUILD_CERTIFICATE_BASE64' && conflictsLeft > 0) {
+        conflictsLeft--
+        const err = new Error('conflict') as Error & { status: number, cause: { error: string } }
+        err.status = 409
+        err.cause = { error: 'build_credentials_conflict' }
+        throw err
+      }
+    }
+    const fetchImpl = async (url: string, init?: RequestInit) => {
+      const path = url.replace('https://api.appstoreconnect.apple.com/v1', '')
+      const method = init?.method ?? 'GET'
+      if (method === 'POST' && path === '/certificates') {
+        created++
+        const certificateContent = issueCertificate(JSON.parse(init!.body as string).data.attributes.csrContent)
+        return Response.json({ data: { id: 'C_RETRY', attributes: { certificateContent, expirationDate: '2027-12-01' } } }, { status: 201 })
+      }
+      if (path.startsWith('/bundleIds?'))
+        return Response.json({ data: [{ id: 'B1', attributes: { identifier: 'com.example.app' } }] })
+      if (path.startsWith('/profiles?'))
+        return Response.json({ data: [] })
+      if (method === 'POST' && path === '/profiles')
+        return Response.json({ data: { id: 'P1', attributes: { name: 'Capgo com.example.app AppStore', profileContent: 'PROFILE', expirationDate: '2027-12-01' } } }, { status: 201 })
+      return new Response('{}', { status: 404 })
+    }
+
+    const result = await setupIosSigning(c, { appId: 'com.example.app', actor, distribution: 'app_store', fetchImpl })
+    expect(created).toBe(1)
+    expect(result.certificate).toMatchObject({ id: 'C_RETRY', created: true })
+    expect(state.stored.BUILD_CERTIFICATE_BASE64).toBeTruthy()
+  })
 })
 
 describe('Android signing atomic initialization', () => {

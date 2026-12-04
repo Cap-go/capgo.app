@@ -237,40 +237,62 @@ export async function setupIosSigning(c: Context, input: {
       created = true
       // Save the new certificate and its private key right away: if a later step fails, a retry
       // reuses it instead of creating another one (Apple limits distribution certificates).
-      // Guard with onlyIfKeyAbsent so overlapping signing setups never overwrite each other's key.
+      // Guard with onlyIfKeyAbsent so overlapping signing setups never overwrite each other's key,
+      // and retry once on an unrelated concurrent credential update before revoking the unused cert.
       const certificateIncoming: Record<string, string> = { BUILD_CERTIFICATE_BASE64: p12, P12_PASSWORD: password }
       const newTeamId = teamIdFromCertificate(cert.content)
       if (newTeamId)
         certificateIncoming.APP_STORE_CONNECT_TEAM_ID = newTeamId
-      try {
-        await storeBuildCredentials(c, { appId, platform: 'ios', mode: 'merge', onlyIfKeyAbsent: 'BUILD_CERTIFICATE_BASE64', incoming: certificateIncoming, actor })
-      }
-      catch (saveError) {
-        if (!isCredentialsRaceError(saveError))
-          throw saveError
-        const latest = await loadStoredBuildCredentials(c, appId, 'ios')
-        if (!latest?.BUILD_CERTIFICATE_BASE64)
-          throw saveError
-        // Another concurrent setup won the certificate slot: revoke our unused duplicate and reuse the winner.
-        await deleteCertificate(asc, cert.id).catch(() => {})
-        p12 = latest.BUILD_CERTIFICATE_BASE64
-        password = latest.P12_PASSWORD ?? ''
-        certificateContent = certificateFromP12(p12, password)
-        const fingerprint = await certificateFingerprint(certificateContent)
-        const certs = await listDistributionCertificates(asc)
-        let match: (typeof certs)[number] | undefined
-        for (const candidate of certs) {
-          if (candidate.content && await certificateFingerprint(candidate.content) === fingerprint) {
-            match = candidate
+      let savedNewCert = false
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          await storeBuildCredentials(c, { appId, platform: 'ios', mode: 'merge', onlyIfKeyAbsent: 'BUILD_CERTIFICATE_BASE64', incoming: certificateIncoming, actor })
+          savedNewCert = true
+          break
+        }
+        catch (saveError) {
+          if (!isCredentialsRaceError(saveError)) {
+            await deleteCertificate(asc, cert.id).catch(revokeError =>
+              cloudlogErr({ requestId: c.get('requestId'), message: 'Failed to revoke unsaved iOS distribution certificate', app_id: appId, certificate_id: cert.id, error: revokeError instanceof Error ? revokeError.message : String(revokeError) }),
+            )
+            throw saveError
+          }
+          const latest = await loadStoredBuildCredentials(c, appId, 'ios')
+          if (latest?.BUILD_CERTIFICATE_BASE64) {
+            // Another concurrent setup won the certificate slot: revoke our unused duplicate and reuse the winner.
+            await deleteCertificate(asc, cert.id).catch(revokeError =>
+              cloudlogErr({ requestId: c.get('requestId'), message: 'Failed to revoke duplicate iOS distribution certificate', app_id: appId, certificate_id: cert.id, error: revokeError instanceof Error ? revokeError.message : String(revokeError) }),
+            )
+            p12 = latest.BUILD_CERTIFICATE_BASE64
+            password = latest.P12_PASSWORD ?? ''
+            certificateContent = certificateFromP12(p12, password)
+            const fingerprint = await certificateFingerprint(certificateContent)
+            const certs = await listDistributionCertificates(asc)
+            let match: (typeof certs)[number] | undefined
+            for (const candidate of certs) {
+              if (candidate.content && await certificateFingerprint(candidate.content) === fingerprint) {
+                match = candidate
+                break
+              }
+            }
+            if (!match)
+              failSigning(409, 'certificate_not_in_team', 'The stored certificate is not a distribution certificate of the Apple team of this App Store Connect key (or it was revoked). Delete the stored certificate so Capgo creates a new one, or save a certificate of this team.', { app_id: appId })
+            certificateId = match.id
+            certificateExpires = match.expirationDate
+            created = false
+            savedNewCert = true
             break
           }
+          if (attempt === 1) {
+            await deleteCertificate(asc, cert.id).catch(revokeError =>
+              cloudlogErr({ requestId: c.get('requestId'), message: 'Failed to revoke unsaved iOS distribution certificate after conflict', app_id: appId, certificate_id: cert.id, error: revokeError instanceof Error ? revokeError.message : String(revokeError) }),
+            )
+            throw saveError
+          }
         }
-        if (!match)
-          failSigning(409, 'certificate_not_in_team', 'The stored certificate is not a distribution certificate of the Apple team of this App Store Connect key (or it was revoked). Delete the stored certificate so Capgo creates a new one, or save a certificate of this team.', { app_id: appId })
-        certificateId = match.id
-        certificateExpires = match.expirationDate
-        created = false
       }
+      if (!savedNewCert)
+        throw new Error('unreachable')
     }
     const teamId = teamIdFromCertificate(certificateContent) || stored?.APP_STORE_CONNECT_TEAM_ID || ''
 
