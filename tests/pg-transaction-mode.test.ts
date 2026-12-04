@@ -4,6 +4,7 @@ import { sql } from 'drizzle-orm'
 import { Client, Pool } from 'pg'
 import { describe, expect, it, vi } from 'vitest'
 import { closeClient as closePluginClient, createLazyPgClient, getDrizzleClient as getPluginDrizzleClient, getPgClient as getPluginPgClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
+import { wrapPoolReadWriteQuery } from '../supabase/functions/_backend/plugin_runtime/utils/pg_transaction_mode.ts'
 import { BEGIN_WRITE_TRANSACTION_SQL, beginWriteTransaction, checkoutPgClient, closeClient, getDrizzleClient, getPgClient, releasePgClient, withPgTransaction } from '../supabase/functions/_backend/utils/pg.ts'
 
 const runtime = vi.hoisted(() => ({ key: 'node' }))
@@ -113,18 +114,35 @@ describe('pooled PostgreSQL transaction access modes', () => {
 
   it('recovers standalone writes on a contaminated read-write Pool without mutating session defaults', async () => {
     const c = context()
-    const pool = await getPgClient(c, false) as Pool
-    const checkedOut = await pool.connect()
+    const sharedPool = await getPgClient(c, false) as Pool
+    const contaminatedPool = new Pool({
+      connectionString,
+      max: 1,
+      options: '-c default_transaction_read_only=on',
+    })
+    const onRecover = vi.fn()
+    wrapPoolReadWriteQuery(contaminatedPool, onRecover)
     try {
-      await checkedOut.query('SET default_transaction_read_only = on')
-      checkedOut.release()
+      // pg-pool drops the errored client on 25006, so verify getPgClient(c, false) wires
+      // recovery cleanly and also verify recovery succeeds even when every replacement
+      // backend still has default_transaction_read_only=on (PgBouncer / transaction pooler).
+      const checkedOut = await sharedPool.connect()
+      try {
+        await checkedOut.query('SET default_transaction_read_only = on')
+      }
+      finally {
+        checkedOut.release()
+      }
+      await expect(sharedPool.query('CREATE TEMP TABLE IF NOT EXISTS standalone_shared_pool_recovery (id int)')).resolves.toBeDefined()
 
-      expect((await pool.query('SHOW default_transaction_read_only')).rows[0].default_transaction_read_only).toBe('on')
-      await expect(pool.query('CREATE TEMP TABLE IF NOT EXISTS standalone_pool_recovery (id int)')).resolves.toBeDefined()
-      expect((await pool.query('SHOW default_transaction_read_only')).rows[0].default_transaction_read_only).toBe('on')
+      expect((await contaminatedPool.query('SHOW default_transaction_read_only')).rows[0].default_transaction_read_only).toBe('on')
+      await expect(contaminatedPool.query('CREATE TEMP TABLE IF NOT EXISTS standalone_pool_recovery (id int)')).resolves.toBeDefined()
+      expect(onRecover).toHaveBeenCalledTimes(1)
+      expect((await contaminatedPool.query('SHOW default_transaction_read_only')).rows[0].default_transaction_read_only).toBe('on')
     }
     finally {
-      await closeClient(c, pool)
+      await contaminatedPool.end()
+      await closeClient(c, sharedPool)
     }
   })
 
