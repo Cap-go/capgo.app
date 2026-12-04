@@ -23,6 +23,7 @@ const OnboardingExploreReminder = defineAsyncComponent(() => import('~/component
 const PastDueBanner = defineAsyncComponent(() => import('~/components/dashboard/PastDueBanner.vue'))
 const TrialCardPrompt = defineAsyncComponent(() => import('~/components/dashboard/TrialCardPrompt.vue'))
 const ConsoleUpdatePrompt = defineAsyncComponent(() => import('~/components/changelog/ConsoleUpdatePrompt.vue'))
+const LegacyChannelSelfModal = defineAsyncComponent(() => import('~/components/dashboard/LegacyChannelSelfModal.vue'))
 
 const sidebarOpen = ref(false)
 const sidebarCollapsedPreference = useLocalStorage('capgo-sidebar-collapsed', false)
@@ -148,6 +149,7 @@ useEdgeSwipeBack(contentShell, {
     </div>
     <LogAsDialogField />
     <TrialCardPrompt />
+    <LegacyChannelSelfModal />
   </div>
   <!-- Below lg the sidebar is an overlay drawer, so the safe areas take the content color instead of the sidebar color. -->
   <div v-else class="flex h-full overflow-hidden bg-slate-100 dark:bg-slate-900 lg:bg-slate-800 lg:dark:bg-slate-800 pt-safe safe-areas">
@@ -185,6 +187,7 @@ useEdgeSwipeBack(contentShell, {
     </div>
     <AssistantChat />
     <TrialCardPrompt />
+    <LegacyChannelSelfModal />
     <!-- Web only: the native app receives console updates through Capgo live updates. -->
     <ConsoleUpdatePrompt />
   </div>
