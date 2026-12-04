@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { psqlFailure } from '../scripts/local-db'
-import { GOTRUE_ROLE_MIGRATION, goTruePasswordSql, readPhase, readSetupUrls, scramSha256Verifier } from '../scripts/selfhost-setup'
+import { checkInitEnv, GOTRUE_ROLE_MIGRATION, goTruePasswordSql, INIT_SQL, readPhase, readSetupUrls, scramSha256Verifier } from '../scripts/selfhost-setup'
 
 const DATABASE_URL = 'postgresql://postgres:secret@db:5432/postgres'
 const SUPABASE_ADMIN_URL = 'postgres://supabase_admin:secret@db:5432/postgres'
@@ -69,6 +69,33 @@ describe('gotrue_cf password', () => {
     // U+1680: SASLprep maps it to a space, so GoTrue's login would not match the verifier.
     expect(() => goTruePasswordSql({ GOTRUE_DB_PASSWORD: 'pass word' })).toThrow('printable ASCII')
     expect(() => goTruePasswordSql({ GOTRUE_DB_PASSWORD: 'pass\nword' })).toThrow('printable ASCII')
+  })
+})
+
+describe('checkInitEnv', () => {
+  const env = { CAPGO_INTERNAL_URL: 'http://proxy', API_SECRET: 'secret' }
+
+  it('accepts an origin and a secret', () => {
+    expect(() => checkInitEnv(env)).not.toThrow()
+    expect(() => checkInitEnv({ ...env, CAPGO_INTERNAL_URL: 'https://capgo.example.com:8443' })).not.toThrow()
+  })
+
+  it('names the missing variable', () => {
+    expect(() => checkInitEnv({ API_SECRET: 'secret' })).toThrow('CAPGO_INTERNAL_URL is not set')
+    expect(() => checkInitEnv({ CAPGO_INTERNAL_URL: 'http://proxy' })).toThrow('API_SECRET is not set')
+  })
+
+  it('refuses anything that is not an origin', () => {
+    for (const value of ['proxy', 'ftp://proxy', 'http://proxy/', 'http://proxy/api'])
+      expect(() => checkInitEnv({ ...env, CAPGO_INTERNAL_URL: value })).toThrow('must be an origin')
+  })
+})
+
+describe('INIT_SQL', () => {
+  it('reads the secret from the environment and leaves an existing plan alone', () => {
+    expect(INIT_SQL).toContain('\\getenv apikey API_SECRET')
+    expect(INIT_SQL).toContain('9007199254740991')
+    expect(INIT_SQL).toContain('WHERE NOT EXISTS (SELECT 1 FROM public.plans WHERE name = \'Solo\')')
   })
 })
 

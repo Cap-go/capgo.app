@@ -30,6 +30,7 @@ const setupMatchers = [
   /^selfhost\/capgo-setup\//,
   /^scripts\/(selfhost-setup|local-db|supabase-worktree-config)\.ts$/,
   /^supabase\/bootstrap\.sql$/,
+  /^supabase\/reference\//,
   /^supabase\/migrations\//,
 ]
 
