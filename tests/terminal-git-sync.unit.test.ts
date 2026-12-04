@@ -360,5 +360,28 @@ describe.runIf(hasGit)('terminal git sync script', () => {
     const freshPull = run('pull', fresh, undefined, ignRemote)
     expect(freshPull).toMatchObject({ ok: false, status: 'failed' })
     expect(readFileSync(join(fresh, 'config.local'), 'utf8')).toBe('FRESH_LOCAL_SECRET')
+
+    // Returning to a cached branch whose tracked file `z` collides with an ignored `z/keep`
+    // aborts cleanly without leaving stray files from the target branch in the active branch.
+    const dirCollisionRemote = join(root, 'dir-collision.git')
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', dirCollisionRemote])
+    const mainSeed = mkdtempSync(join(root, 'dc-main-'))
+    writeFileSync(join(mainSeed, 'a'), 'from main a')
+    writeFileSync(join(mainSeed, 'z'), 'from main z')
+    expect(run('push', mainSeed, 'main', dirCollisionRemote, 'main')).toMatchObject({ ok: true, status: 'pushed' })
+    const relSeed = mkdtempSync(join(root, 'dc-rel-'))
+    writeFileSync(join(relSeed, '.gitignore'), 'z/\n')
+    writeFileSync(join(relSeed, 'rel.txt'), 'release')
+    expect(run('push', relSeed, 'release', dirCollisionRemote, 'release')).toMatchObject({ ok: true, status: 'pushed' })
+
+    const dcWs = mkdtempSync(join(root, 'dc-ws-'))
+    expect(run('pull', dcWs, undefined, dirCollisionRemote, 'main')).toMatchObject({ ok: true, status: 'pulled' })
+    expect(run('pull', dcWs, undefined, dirCollisionRemote, 'release')).toMatchObject({ ok: true, status: 'pulled' })
+    execFileSync('mkdir', ['-p', join(dcWs, 'z')])
+    writeFileSync(join(dcWs, 'z/keep'), 'KEEP_ME')
+    expect(run('pull', dcWs, undefined, dirCollisionRemote, 'main')).toMatchObject({ ok: false, status: 'failed' })
+    expect(readFileSync(join(dcWs, 'z/keep'), 'utf8')).toBe('KEEP_ME')
+    expect(readFileSync(join(dcWs, 'rel.txt'), 'utf8')).toBe('release')
+    expect(spawnSync('test', ['-e', join(dcWs, 'a')]).status).not.toBe(0)
   })
 })

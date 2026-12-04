@@ -173,11 +173,12 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     'printf "%s\\n" "$heads" | cut -f2 | grep -qxF "refs/heads/$CAPGO_GIT_BRANCH" || { echo "CAPGO_GIT_BRANCH_MISSING"; exit 1; }',
     // Fetch the exact branch ref verified above (never a same-named tag).
     'g fetch -q --no-tags origin "+refs/heads/$CAPGO_GIT_BRANCH:refs/remotes/origin/$CAPGO_GIT_BRANCH" 2>&1 || exit 1',
-    // Never overwrite untracked ignored local files (e.g. config.local) when HEAD or FETCH_HEAD tracks the same path.
-    '{ g ls-files --others --ignored --exclude-standard 2>/dev/null || true; if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then GIT_DIR="$PREV_DIR" g ls-files --others --ignored --exclude-standard 2>/dev/null || true; fi; } | sort -u > "$GIT_DIR/.capgo-ignored"',
+    // Never overwrite untracked ignored local files (including file/directory ancestor/descendant collisions
+    // such as a tracked file `z` vs an ignored `z/keep`) when HEAD or FETCH_HEAD tracks a colliding path.
+    '{ g -c core.quotepath=false ls-files --others --ignored --exclude-standard 2>/dev/null || true; if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then GIT_DIR="$PREV_DIR" g -c core.quotepath=false ls-files --others --ignored --exclude-standard 2>/dev/null || true; fi; } | sort -u > "$GIT_DIR/.capgo-ignored"',
     'if [ -s "$GIT_DIR/.capgo-ignored" ]; then',
-    '  { g ls-tree -r --name-only FETCH_HEAD 2>/dev/null || true; if g rev-parse -q --verify HEAD >/dev/null 2>&1; then g ls-tree -r --name-only HEAD 2>/dev/null || true; fi; } | sort -u > "$GIT_DIR/.capgo-target-files"',
-    '  collisions=$(grep -Fxf "$GIT_DIR/.capgo-ignored" "$GIT_DIR/.capgo-target-files" || true)',
+    '  { g -c core.quotepath=false ls-tree -r --name-only FETCH_HEAD 2>/dev/null || true; if g rev-parse -q --verify HEAD >/dev/null 2>&1; then g -c core.quotepath=false ls-tree -r --name-only HEAD 2>/dev/null || true; fi; } | sort -u > "$GIT_DIR/.capgo-target-files"',
+    String.raw`  collisions=$(awk 'NR==FNR{sub(/\/+$/,""); if($0=="") next; ign[$0]=1; p=$0; while(sub(/\/[^\/]+$/,"",p)) ign_anc[p]=1; next} {if($0 in ign || $0 in ign_anc){print $0; next} p=$0; while(sub(/\/[^\/]+$/,"",p)) if(p in ign){print $0; next}}' "$GIT_DIR/.capgo-ignored" "$GIT_DIR/.capgo-target-files" || true)`,
     '  rm -f "$GIT_DIR/.capgo-ignored" "$GIT_DIR/.capgo-target-files"',
     '  if [ -n "$collisions" ]; then echo "Pull aborted to avoid overwriting ignored local files:"; printf "%s\\n" "$collisions"; exit 1; fi',
     'else',
@@ -185,18 +186,29 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     'fi',
     // Transitioning cleanly from a previously active scope: remove its clean tracked files and prune
     // any parent directories left empty (without touching untracked/ignored files) only after fetch
-    // and ignored-collision checks passed. Restore the previous scope if target checkout fails.
-    'if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then',
-    '  GIT_DIR="$PREV_DIR" g ls-files -z | xargs -0 rm -f -- 2>/dev/null || true',
-    '  GIT_DIR="$PREV_DIR" g -c core.quotepath=false ls-files | while IFS= read -r p; do',
+    // and ignored-collision checks passed. Roll back any partial target checkout and restore the
+    // previous scope if target checkout fails.
+    'prune_paths() {',
+    '  while IFS= read -r p; do',
+    '    [ -n "$p" ] || continue',
+    '    [ -d "$p" ] || rm -f -- "$p" 2>/dev/null || true',
     '    d=$(dirname -- "$p")',
     '    while [ "$d" != "." ] && [ "$d" != "/" ]; do',
     '      rmdir -- "$d" 2>/dev/null || break',
     '      d=$(dirname -- "$d")',
     '    done',
     '  done',
+    '}',
+    'if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then',
+    '  GIT_DIR="$PREV_DIR" g ls-files -z | xargs -0 rm -f -- 2>/dev/null || true',
+    '  GIT_DIR="$PREV_DIR" g -c core.quotepath=false ls-files | prune_paths',
     'fi',
-    'restore_prev() { if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then GIT_DIR="$PREV_DIR" g checkout-index -a 2>/dev/null || true; fi; }',
+    'restore_prev() {',
+    '  if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then',
+    '    if g rev-parse -q --verify HEAD >/dev/null 2>&1; then g -c core.quotepath=false ls-tree -r --name-only HEAD 2>/dev/null | prune_paths; fi',
+    '    GIT_DIR="$PREV_DIR" g checkout-index -a 2>/dev/null || true',
+    '  fi',
+    '}',
     'if g rev-parse -q --verify HEAD >/dev/null; then',
     '  if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then g read-tree HEAD && g checkout-index -a || { restore_prev; exit 1; }; fi',
     // --allow-unrelated-histories lets a fresh workspace that committed before pulling merge with a repo initialized with a README.
