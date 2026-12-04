@@ -720,4 +720,59 @@ describe('organization store eviction and fallback selection', () => {
     expect(store.currentOrganization?.gid).toBe(orgA.gid)
     expect(store.selectionVersion).toBe(initialVersion + 1)
   })
+
+  it('applies the first concurrent fetchOrganizations response while a second is pending and ignores out-of-order older responses', async () => {
+    const { createDeferredPromise } = await import('../src/utils/promise.ts')
+    const firstFetch = createDeferredPromise<{ data: Array<Record<string, unknown>>, error: null }>()
+    const secondFetch = createDeferredPromise<{ data: Array<Record<string, unknown>> | null, error: Error | null }>()
+
+    mockRpc
+      .mockReturnValueOnce(firstFetch.promise)
+      .mockReturnValueOnce(secondFetch.promise)
+    mockIn.mockResolvedValue({ data: [], error: null })
+
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(createPinia())
+
+    const firstPending = store.fetchOrganizations({ loadImages: false })
+    const secondPending = store.fetchOrganizations({ loadImages: false })
+
+    // First response arrives while the second is still in flight -> must populate store immediately.
+    firstFetch.resolve({
+      data: [{ gid: 'org-first', created_by: 'owner-first', role: 'org_admin', is_invite: false, app_count: 0, name: 'First Org', logo: null }],
+      error: null,
+    })
+    await firstPending
+    expect(store.getAllOrgs().has('org-first')).toBe(true)
+
+    // Even if the second request fails, the initialized state from the first response remains intact.
+    secondFetch.resolve({ data: null, error: new Error('network failed') })
+    await expect(secondPending).rejects.toThrow('network failed')
+    expect(store.getAllOrgs().has('org-first')).toBe(true)
+
+    // Out-of-order: a slower older request resolving after a newer request must not overwrite newer data.
+    const olderFetch = createDeferredPromise<{ data: Array<Record<string, unknown>>, error: null }>()
+    const newerFetch = createDeferredPromise<{ data: Array<Record<string, unknown>>, error: null }>()
+    mockRpc
+      .mockReturnValueOnce(olderFetch.promise)
+      .mockReturnValueOnce(newerFetch.promise)
+
+    const olderPending = store.fetchOrganizations({ loadImages: false })
+    const newerPending = store.fetchOrganizations({ loadImages: false })
+
+    newerFetch.resolve({
+      data: [{ gid: 'org-newer', created_by: 'owner-newer', role: 'org_super_admin', is_invite: false, app_count: 0, name: 'Newer Org', logo: null }],
+      error: null,
+    })
+    await newerPending
+    expect(store.getAllOrgs().has('org-newer')).toBe(true)
+
+    olderFetch.resolve({
+      data: [{ gid: 'org-older', created_by: 'owner-older', role: 'org_member', is_invite: false, app_count: 0, name: 'Older Org', logo: null }],
+      error: null,
+    })
+    await olderPending
+    expect(store.getAllOrgs().has('org-newer')).toBe(true)
+    expect(store.getAllOrgs().has('org-older')).toBe(false)
+  })
 })

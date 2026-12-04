@@ -202,7 +202,8 @@ export const useOrganizationStore = defineStore('organization', () => {
   // catalog request is in flight must not discard its response.
   let organizationAppCatalogLoadRun = 0
   let organizationListFetchRun = 0
-  let organizationEvictionVersion = 0
+  let lastAppliedOrganizationListFetchRun = 0
+  let organizationInvalidationVersion = 0
 
   const getMemberImageKey = (member: { uid?: string | null, id?: number | string | null, email?: string | null }) => {
     return String(member.uid ?? member.id ?? member.email ?? '')
@@ -796,7 +797,8 @@ export const useOrganizationStore = defineStore('organization', () => {
           _appsCatalogLoadedAt.value = 0
           appsCatalogOrgAppCounts = new Map()
           organizationAppCatalogLoadRun += 1
-          organizationListFetchRun += 1
+          organizationInvalidationVersion += 1
+          lastAppliedOrganizationListFetchRun = organizationListFetchRun
           _initialLoadPromise.value = createDeferredPromise<boolean>()
           currentOrganization.value = undefined
           currentRole.value = null
@@ -807,7 +809,7 @@ export const useOrganizationStore = defineStore('organization', () => {
     }
 
     const fetchRun = ++organizationListFetchRun
-    const evictionVersion = organizationEvictionVersion
+    const invalidationVersion = organizationInvalidationVersion
 
     // We have RLS that ensure that we only select rows where we are member or owner
     // Using get_orgs_v7 which includes 2FA and password policy fields
@@ -816,13 +818,15 @@ export const useOrganizationStore = defineStore('organization', () => {
 
     if (error) {
       console.error('Cannot get orgs!', error)
-      if (fetchRun === organizationListFetchRun && evictionVersion === organizationEvictionVersion)
+      if (invalidationVersion === organizationInvalidationVersion && fetchRun > lastAppliedOrganizationListFetchRun)
         clearWebsitePaidUserCookie()
       throw error
     }
 
-    if (fetchRun !== organizationListFetchRun || evictionVersion !== organizationEvictionVersion)
+    if (invalidationVersion !== organizationInvalidationVersion || fetchRun < lastAppliedOrganizationListFetchRun)
       return
+
+    lastAppliedOrganizationListFetchRun = fetchRun
 
     const logoLoadRun = ++organizationLogoLoadRun
     const mappedData = data.map((item, id) => {
@@ -983,7 +987,7 @@ export const useOrganizationStore = defineStore('organization', () => {
   }
 
   const evictOrganization = (orgId: string) => {
-    organizationEvictionVersion += 1
+    organizationInvalidationVersion += 1
     const nextOrganizations = new Map(_organizations.value)
     nextOrganizations.delete(orgId)
     _organizations.value = nextOrganizations
