@@ -5,7 +5,7 @@ import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlogErr, serializeError } from '../utils/logging.ts'
 import { closeClient, getDrizzleClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { isLegacyChannelSelfStorePluginVersion } from '../utils/plugin_compatibility.ts'
-import { checkPermission } from '../utils/rbac.ts'
+import { checkPermission, checkPermissionsBatch } from '../utils/rbac.ts'
 import { version } from '../utils/version.ts'
 
 // One console open. The walk uses idx_devices_app_id_plugin_version_production
@@ -89,35 +89,42 @@ app.post('/', middlewareAuth, async (c) => {
         return [{ app_id: appId, name: name || null, channel_name: channelName }]
       })
       const appIds = [...new Set(channelRows.map(row => row.app_id))].slice(0, MAX_APPS)
-      if (!appIds.length)
-        return { channelRows, versionRows: [] as VersionRow[] }
+      const allowed = await checkPermissionsBatch(c, appIds.map(appId => ({
+        permission: 'app.read_devices' as const,
+        scope: { orgId, appId },
+      })))
+      const readableAppIds = appIds.filter((_, index) => allowed[index])
+      const readableChannels = channelRows.filter(row => readableAppIds.includes(row.app_id))
+      if (!readableAppIds.length)
+        return { channelRows: readableChannels, versionRows: [] as VersionRow[] }
 
-      // Postgres rejects a recursive CTE referenced from a subquery, so each
-      // step is its own index seek on (app_id, plugin_version).
+      // One grouped index read for every readable app. The partial index is
+      // (app_id, plugin_version) WHERE is_prod AND is_emulator IS NOT TRUE.
+      const idList = sql.join(readableAppIds.map(appId => sql`${appId}`), sql`, `)
+      const versions = await drizzle.execute(sql`
+        SELECT d.app_id, d.plugin_version
+        FROM public.devices d
+        WHERE d.app_id IN (${idList})
+          AND d.is_prod IS TRUE
+          AND d.is_emulator IS NOT TRUE
+          AND d.plugin_version <> ''
+          AND d.plugin_version <> '0.0.0'
+        GROUP BY d.app_id, d.plugin_version
+      `)
       const versionRows: VersionRow[] = []
-      for (const appId of appIds) {
-        let previous = ''
-        for (let step = 0; step < MAX_VERSIONS_PER_APP; step++) {
-          const next = await drizzle.execute(sql`
-            SELECT ${appId}::varchar AS app_id, d.plugin_version
-            FROM public.devices d
-            WHERE d.app_id = ${appId}
-              AND d.is_prod IS TRUE
-              AND d.is_emulator IS NOT TRUE
-              AND d.plugin_version <> ''
-              AND d.plugin_version <> '0.0.0'
-              AND d.plugin_version > ${previous}
-            ORDER BY d.plugin_version
-            LIMIT 1
-          `)
-          const pluginVersion = text(next.rows?.[0] ?? {}, 'plugin_version')
-          if (!pluginVersion)
-            break
-          versionRows.push({ app_id: appId, plugin_version: pluginVersion })
-          previous = pluginVersion
-        }
+      const seen = new Map<string, number>()
+      for (const row of versions.rows ?? []) {
+        const appId = text(row, 'app_id')
+        const pluginVersion = text(row, 'plugin_version')
+        if (!appId || !pluginVersion)
+          continue
+        const count = seen.get(appId) ?? 0
+        if (count >= MAX_VERSIONS_PER_APP)
+          continue
+        seen.set(appId, count + 1)
+        versionRows.push({ app_id: appId, plugin_version: pluginVersion })
       }
-      return { channelRows, versionRows }
+      return { channelRows: readableChannels, versionRows }
     })
 
     const byApp = new Map<string, LegacyChannelSelfNoticeApp>()

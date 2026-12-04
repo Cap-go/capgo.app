@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
-import { channelSelfInstallSpec, planChannelSelfUpgrade } from '../src/channel/self-upgrade.ts'
+import { dirname, resolve } from 'node:path'
+import { channelSelfInstallSpec, listPackageJsonPaths, packageJsonInstallDir, planChannelSelfUpgrade } from '../src/channel/self-upgrade.ts'
 
 const current = planChannelSelfUpgrade('5.34.0')
 assert.equal(current.kind, 'current')
@@ -32,5 +33,11 @@ assert.equal(oldMajor.kind, 'major-required')
 
 assert.equal(planChannelSelfUpgrade(null).kind, 'missing')
 assert.equal(planChannelSelfUpgrade('not-a-version').kind, 'unparsed')
+
+assert.deepEqual(
+  listPackageJsonPaths('apps/one/package.json, apps/two/package.json'),
+  ['apps/one/package.json', 'apps/two/package.json'],
+)
+assert.equal(packageJsonInstallDir('apps/one/package.json', '/repo'), dirname(resolve('/repo', 'apps/one/package.json')))
 
 console.log('channel-self upgrade plan ok')

@@ -5,8 +5,8 @@ describe('legacy channel self notice', () => {
   it('keeps apps that still have a self-set channel and an old plugin', () => {
     const apps = pickLegacyChannelSelfApps([
       {
-        app_id: 'pro.payit.freight',
-        name: 'SuperFrete',
+        app_id: 'com.example.legacy',
+        name: 'Legacy App',
         channels: ['production', 'canary'],
         plugin_versions: ['5.9.5', '8.40.0', '0.0.0'],
       },
@@ -20,8 +20,8 @@ describe('legacy channel self notice', () => {
 
     expect(apps).toEqual([
       {
-        app_id: 'pro.payit.freight',
-        name: 'SuperFrete',
+        app_id: 'com.example.legacy',
+        name: 'Legacy App',
         channels: ['production', 'canary'],
         plugin_versions: ['5.9.5'],
       },
