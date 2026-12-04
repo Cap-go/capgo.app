@@ -27,7 +27,7 @@ export interface ManifestUploadRequest {
 export interface ManifestUploadResponse {
   protocol_version: 1
   version_id: number
-  default_action: 'upload_if_doesnt_exist'
+  default_action: 'upload_if_doesnt_exist' | 'upload'
   default_s3_path_prefix: string
   default_upload_target: 'capgo_tus_v1'
   upload_targets: Array<{
@@ -47,12 +47,20 @@ export interface ManifestUploadResponse {
     s3_path_suffix: string
     /** Absent for `reuse` entries: the object already exists, nothing is uploaded. */
     upload_token?: string
-    /** Only set to `reuse`; every other entry follows `default_action`. */
-    action?: 'reuse'
+    /** Set when an entry diverges from `default_action` (`reuse`, or `upload` when proven missing). */
+    action?: 'reuse' | 'upload'
     /** Signed size receipt for a `reuse` entry, same format the files read route returns. */
     file_size_receipt?: string
   }>
 }
+
+export type ManifestUploadReuseResult
+  = | Map<string, string>
+    | {
+      receipts: Map<string, string>
+      checkedMissing?: ReadonlySet<string>
+      allMissingProven?: boolean
+    }
 
 export interface ManifestUploadCapabilityOptions {
   ownerOrg: string
@@ -65,10 +73,15 @@ export interface ManifestUploadCapabilityOptions {
   concurrency?: number
   /**
    * Optional server-side existence check. Returns a size receipt for each exact
-   * path that already exists; those entries become `reuse`. Failures are ignored
-   * so the client falls back to its own existence check.
+   * path that already exists (those entries become `reuse`) and optionally which
+   * paths were proven absent (those skip the CLI's fallback HEAD probe via `upload`).
+   * Failures are ignored so the client falls back to its own existence check.
    */
-  resolveReuseReceipts?: (prefix: string, paths: string[]) => Promise<Map<string, string>>
+  resolveReuseReceipts?: (
+    prefix: string,
+    paths: string[],
+    options?: { preferList?: boolean },
+  ) => Promise<ManifestUploadReuseResult>
 }
 
 const TOP_LEVEL_FIELDS = new Set([
@@ -295,23 +308,39 @@ export async function createManifestUploadResponse(
     return path
   })
   let reuseReceipts = new Map<string, string>()
+  let checkedMissing: ReadonlySet<string> = new Set<string>()
+  let allMissingProven = false
   if (options.resolveReuseReceipts) {
-    reuseReceipts = await options.resolveReuseReceipts(defaultS3PathPrefix, paths)
-      .catch(() => new Map<string, string>())
+    const resolvedReuse = await options.resolveReuseReceipts(
+      defaultS3PathPrefix,
+      paths,
+      { preferList: request.delta_encryption.enabled },
+    ).catch(() => new Map<string, string>())
+    if (resolvedReuse instanceof Map) {
+      reuseReceipts = resolvedReuse
+    }
+    else {
+      reuseReceipts = resolvedReuse.receipts
+      checkedMissing = resolvedReuse.checkedMissing ?? new Set<string>()
+      allMissingProven = resolvedReuse.allMissingProven === true
+    }
   }
+  const defaultAction: 'upload_if_doesnt_exist' | 'upload' = allMissingProven ? 'upload' : 'upload_if_doesnt_exist'
   const entries = await mapWithConcurrency(suffixes, DEFAULT_CRYPTO_CONCURRENCY, async (suffix, index) => {
     const path = paths[index]!
     const receipt = reuseReceipts.get(path)
     if (receipt)
       return { id: request.entries[index].id, s3_path_suffix: suffix, action: 'reuse' as const, file_size_receipt: receipt }
     const capability = await capabilitySigner.create(path)
+    if (defaultAction === 'upload_if_doesnt_exist' && checkedMissing.has(path))
+      return { id: request.entries[index].id, s3_path_suffix: suffix, action: 'upload' as const, upload_token: capability.uploadToken }
     return { id: request.entries[index].id, s3_path_suffix: suffix, upload_token: capability.uploadToken }
   })
 
   return {
     protocol_version: 1,
     version_id: request.version_id,
-    default_action: 'upload_if_doesnt_exist',
+    default_action: defaultAction,
     default_s3_path_prefix: defaultS3PathPrefix,
     default_upload_target: 'capgo_tus_v1',
     upload_targets: [{

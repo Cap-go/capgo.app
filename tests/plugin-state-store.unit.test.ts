@@ -3,24 +3,42 @@ import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { CacheHelper, canonicalCacheHostname } from '../supabase/functions/_backend/plugin_runtime/utils/cache.ts'
 import { resetPluginStateMemory, startPluginStateRequest } from '../supabase/functions/_backend/plugin_runtime/utils/pluginState.ts'
-import { pluginStateAppKey, pluginStateImmutableKey } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
+import { pluginStateAppKey, pluginStateImmutableKey, pluginStateManifestKey } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
 import { PluginStateMiss } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateRegistry.ts'
-import { LATE_READ_TIMEOUT_MS, R2_POINTER_TIMEOUT_MS, readPublishedPluginState, startPluginStateReadMetrics } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts'
+import { buildPointerCacheRequest, LATE_READ_TIMEOUT_MS, POINTER_CACHE_PATH, R2_POINTER_TIMEOUT_MS, readPublishedPluginState, startPluginStateReadMetrics } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts'
+import { pluginStateAppCacheTag } from '../supabase/functions/_backend/plugin_runtime/utils/updatesCacheTag.ts'
 
 const KEY = 'ps1:a:com.example.publication'
 
-/** Shared Cache API stand-in that records each stored publication revision. */
+const isPointerUrl = (url: string) => new URL(url).pathname === POINTER_CACHE_PATH
+
+/** Shared Cache API stand-in that tracks document and pointer entries separately. */
 function memoryCache() {
   const entries = new Map<string, { body: string, headers: Headers }>()
+  const put = vi.fn(async (request: Request, response: Response) => { entries.set(request.url, { body: await response.text(), headers: new Headers(response.headers) }) })
+  const del = vi.fn(async (request: Request) => entries.delete(request.url))
   return {
+    entries,
     match: async (request: Request) => {
       const entry = entries.get(request.url)
       return entry ? new Response(entry.body, { headers: entry.headers }) : undefined
     },
-    put: vi.fn(async (request: Request, response: Response) => { entries.set(request.url, { body: await response.text(), headers: new Headers(response.headers) }) }),
-    delete: vi.fn(async (request: Request) => entries.delete(request.url)),
-    revisions: () => [...entries.values()].map(entry => entry.headers.get('X-Plugin-State-Revision')),
+    put,
+    delete: del,
+    revisions: () => [...entries.entries()].filter(([url]) => !isPointerUrl(url)).map(([, entry]) => entry.headers.get('X-Plugin-State-Revision')),
+    docPuts: () => put.mock.calls.filter(([request]) => !isPointerUrl((request as Request).url)),
+    pointerPuts: () => put.mock.calls.filter(([request]) => isPointerUrl((request as Request).url)),
+    docDeletes: () => del.mock.calls.filter(([request]) => !isPointerUrl((request as Request).url)),
+    pointerDeletes: () => del.mock.calls.filter(([request]) => isPointerUrl((request as Request).url)),
+    purgeTag: (tag: string) => {
+      for (const [url, entry] of entries) {
+        const tags = (entry.headers.get('Cache-Tag') ?? '').split(',').map(value => value.trim())
+        if (tags.includes(tag))
+          entries.delete(url)
+      }
+    },
   }
 }
 
@@ -168,7 +186,8 @@ describe('published plugin state reader', () => {
     // The cold read, then the check after caching the miss; later requests read the cache.
     expect(getPointer).toHaveBeenCalledTimes(2)
     expect(getValue).not.toHaveBeenCalled()
-    expect(cache.put).toHaveBeenCalledOnce()
+    // Stores both the document miss and the pointer miss once.
+    expect(cache.put).toHaveBeenCalledTimes(2)
   })
 
   it.each(['true', 'false'])('preserves cold and cached deletion-pointer behavior with authoritative mode %s', async (authoritative) => {
@@ -298,7 +317,8 @@ describe('published plugin state reader', () => {
     expect(await response.json()).toMatchObject({ fallback: true, metrics: { r2_pointer_reads: 1, kv_value_reads: 1, kv_value_timeouts: 1 } })
     expect(cache.put).not.toHaveBeenCalled()
     pending.resolve({ f: 1, app_id: appId, exists: false, built_at: Date.now() })
-    await vi.waitFor(() => expect(cache.put).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(cache.docPuts()).toHaveLength(1))
+    expect(cache.pointerPuts()).toHaveLength(1)
     expect(cache.revisions()).toEqual(['2'])
     const warm = await app.request('/', undefined, bindings)
     expect(warm.headers.get('X-Plugin-State')).toBeNull()
@@ -337,7 +357,8 @@ describe('published plugin state reader', () => {
     expect(getPointer).toHaveBeenCalledOnce()
     pointer.resolve({ json: async () => ({ f: 1, generation: '3', kvKey: key }) })
     await vi.advanceTimersByTimeAsync(0)
-    await vi.waitFor(() => expect(cache.put).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(cache.docPuts()).toHaveLength(1))
+    expect(cache.pointerPuts()).toHaveLength(1)
     expect(getValue).toHaveBeenCalledExactlyOnceWith(key, { type: 'json', cacheTtl: 30 })
     const warm = await app.request('/', undefined, bindings)
     expect(await warm.json()).toEqual({ source: 'kv' })
@@ -404,7 +425,8 @@ describe('published plugin state reader', () => {
     expect((await request).headers.get('X-Plugin-State')).toBe('cold')
     await vi.advanceTimersByTimeAsync(150)
     await vi.waitFor(() => expect(refillLogs(log)).toHaveLength(1))
-    expect(cache.put).toHaveBeenCalledOnce()
+    expect(cache.docPuts()).toHaveLength(1)
+    expect(cache.pointerPuts()).toHaveLength(1)
     expect(refillLogs(log)[0]).toMatchObject({ outcome: 'cached', duration_ms: 300 })
   })
 
@@ -523,8 +545,9 @@ describe('published plugin state reader', () => {
       return c.json({ blocked: session?.doc.owner?.block_provider_infra_requests })
     })
     expect(await (await app.request('/', undefined, env)).json()).toEqual({ blocked: false })
-    expect(entries.size).toBe(1)
-    const url = [...entries.keys()][0]
+    const docUrls = [...entries.keys()].filter(url => !isPointerUrl(url))
+    expect(docUrls).toHaveLength(1)
+    const url = docUrls[0]
     // Another isolate refills the shared cache after a purge. Its document
     // has the same timestamp but a distinct publication generation.
     entries.set(url, {
@@ -635,12 +658,14 @@ describe('cache fill publication check', () => {
     const getPointer = vi.fn().mockResolvedValueOnce(pointer('1')).mockResolvedValue(pointer('2'))
     const bindings = { PLUGIN_STATE: { get: getValue }, PLUGIN_STATE_POINTERS: { get: getPointer } }
     await app.request('/', undefined, bindings)
-    expect(cache.delete).toHaveBeenCalledOnce()
+    expect(cache.docDeletes()).toHaveLength(1)
+    expect(cache.pointerDeletes()).toHaveLength(1)
     expect(cache.revisions()).toEqual([])
     await app.request('/', undefined, bindings)
     expect(cache.revisions()).toEqual(['2'])
     expect(getValue).toHaveBeenCalledTimes(2)
-    expect(cache.delete).toHaveBeenCalledOnce()
+    expect(cache.docDeletes()).toHaveLength(1)
+    expect(cache.pointerDeletes()).toHaveLength(1)
   })
 
   it('removes a cached miss once the key is published', async () => {
@@ -652,9 +677,12 @@ describe('cache fill publication check', () => {
     const getPointer = vi.fn().mockResolvedValueOnce(pointer(null)).mockResolvedValue(pointer('1'))
     const response = await app.request('/', undefined, { PLUGIN_STATE: { get: getValue }, PLUGIN_STATE_POINTERS: { get: getPointer } })
     expect(response.headers.get('X-Plugin-State')).toBe('miss')
-    expect(cache.put).toHaveBeenCalledOnce()
-    expect(cache.delete).toHaveBeenCalledOnce()
+    expect(cache.docPuts()).toHaveLength(1)
+    expect(cache.pointerPuts()).toHaveLength(1)
+    expect(cache.docDeletes()).toHaveLength(1)
+    expect(cache.pointerDeletes()).toHaveLength(1)
     expect(cache.revisions()).toEqual([])
+    expect(cache.entries.size).toBe(0)
   })
 
   it('removes a fill whose check cannot read the pointer, without failing the request', async () => {
@@ -667,8 +695,10 @@ describe('cache fill publication check', () => {
     const response = await app.request('/', undefined, { PLUGIN_STATE: { get: getValue }, PLUGIN_STATE_POINTERS: { get: getPointer } })
     expect(response.status).toBe(200)
     expect(response.headers.get('X-Plugin-State')).toBeNull()
-    expect(cache.delete).toHaveBeenCalledOnce()
+    expect(cache.docDeletes()).toHaveLength(1)
+    expect(cache.pointerDeletes()).toHaveLength(1)
     expect(cache.revisions()).toEqual([])
+    expect(cache.entries.size).toBe(0)
   })
 
   it('retries a failed removal of a superseded fill', async () => {
@@ -682,8 +712,11 @@ describe('cache fill publication check', () => {
     const { pointer, getValue, app } = await fixture('com.example.retried-removal')
     const getPointer = vi.fn().mockResolvedValueOnce(pointer('1')).mockResolvedValue(pointer('2'))
     await app.request('/', undefined, { PLUGIN_STATE: { get: getValue }, PLUGIN_STATE_POINTERS: { get: getPointer } })
-    expect(cache.delete).toHaveBeenCalledTimes(2)
+    // Pointer delete retried once (2 calls), then doc delete succeeded (1 call).
+    expect(cache.pointerDeletes()).toHaveLength(2)
+    expect(cache.docDeletes()).toHaveLength(1)
     expect(cache.revisions()).toEqual([])
+    expect(cache.entries.size).toBe(0)
   })
 
   it('reports a superseded fill it cannot remove as stale, with an error, after bounded attempts', async () => {
@@ -705,9 +738,11 @@ describe('cache fill publication check', () => {
     expect((await request).headers.get('X-Plugin-State')).toBe('cold')
     await vi.waitFor(() => expect(refillLogs(log)).toHaveLength(1))
     expect(refillLogs(log)[0]).toMatchObject({ outcome: 'stale' })
-    expect(cache.delete).toHaveBeenCalledTimes(3)
+    expect(cache.pointerDeletes()).toHaveLength(3)
+    expect(cache.docDeletes()).toHaveLength(3)
     expect(cache.revisions()).toEqual(['1'])
     expect(errors.mock.calls.flat()).toContain('plugin state cache entry not removed after its publication check')
+    expect(errors.mock.calls.flat()).toContain('plugin state pointer cache entry not removed after its publication check')
   })
 
   it('logs a late refill that a publication superseded', async () => {
@@ -823,7 +858,7 @@ describe('sampled pointer phase diagnostics', () => {
     expect(metrics).toMatchObject({ r2_pointer_reads: 2, kv_value_reads: 0, r2_pointer_first_failure: 'headers_error' })
     expect(JSON.stringify(metrics)).not.toContain('private-error-sentinel')
     expect(metrics).toEqual({
-      r2_pointer_reads: 2, r2_pointer_ms: expect.any(Number), r2_pointer_timeouts: 0,
+      r2_pointer_reads: 2, r2_pointer_cache_hits: 0, r2_pointer_ms: expect.any(Number), r2_pointer_timeouts: 0,
       r2_pointer_headers_ms: expect.any(Number), r2_pointer_body_ms: expect.any(Number),
       r2_pointer_headers_timeouts: 0, r2_pointer_body_timeouts: 0, r2_pointer_first_failure: 'headers_error',
       kv_value_reads: 0, kv_value_ms: 0, kv_value_timeouts: 0,
@@ -876,8 +911,9 @@ describe('sampled pointer phase diagnostics', () => {
     // No pointer: a miss, refilled after the request fell back.
     pointer.resolve(null)
     await vi.advanceTimersByTimeAsync(0)
-    await vi.waitFor(() => expect(cache.put).toHaveBeenCalledOnce())
-    const [, stored] = cache.put.mock.calls[0] as unknown as [Request, Response]
+    await vi.waitFor(() => expect(cache.docPuts()).toHaveLength(1))
+    expect(cache.pointerPuts()).toHaveLength(1)
+    const [, stored] = cache.docPuts()[0] as unknown as [Request, Response]
     // Misses live as long as documents: the next publication purges both.
     expect(stored.headers.get('Cache-Control')).toBe('public, s-maxage=86400')
   })
@@ -954,5 +990,363 @@ describe('sampled pointer phase diagnostics', () => {
     finally {
       clock.mockRestore()
     }
+  })
+})
+
+describe('pointer Cache API layer and hostname canonicalization', () => {
+  it('serves a document eviction from the cached R2 pointer with zero R2 GETs on both read and reconcile', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
+    const cache = memoryCache()
+    vi.stubGlobal('caches', { open: async () => cache })
+    const appId = 'com.example.pointer-cache-hit'
+    const appKey = await pluginStateAppKey(appId)
+    const kvKey = await pluginStateImmutableKey(appKey, '5')
+    const getPointer = vi.fn(async () => ({ json: async () => ({ f: 1, generation: '5', kvKey }) }))
+    const getValue = vi.fn(async () => ({ f: 1, app_id: appId, built_at: 5, exists: false }))
+    const app = new Hono()
+    app.get('/', async (c) => {
+      const metrics = startPluginStateReadMetrics(c)
+      const session = await startPluginStateRequest(c, appId, 'device')
+      return c.json({ builtAt: session?.doc.built_at, metrics })
+    })
+    const bindings = { PLUGIN_STATE: { get: getValue }, PLUGIN_STATE_POINTERS: { get: getPointer } }
+
+    // Cold fill: reads R2 once, caches doc + pointer, reconciles once (2 R2 GETs).
+    const cold = await (await app.request('https://plugin.eu.capgo.app/', undefined, bindings)).json()
+    expect(cold).toMatchObject({ builtAt: 5, metrics: { r2_pointer_reads: 1, r2_pointer_cache_hits: 0, kv_value_reads: 1 } })
+    expect(getPointer).toHaveBeenCalledTimes(2)
+    expect(cache.docPuts()).toHaveLength(1)
+    expect(cache.pointerPuts()).toHaveLength(1)
+    const [, pointerResp] = cache.pointerPuts()[0] as unknown as [Request, Response]
+    expect(pointerResp.headers.get('Cache-Control')).toBe('public, s-maxage=86400')
+    expect(pointerResp.headers.get('Cache-Tag')).toBe(pluginStateAppCacheTag(appId))
+
+    // Evict ONLY the document entry (e.g. large manifest/app eviction) and isolate memory.
+    for (const url of [...cache.entries.keys()]) {
+      if (!isPointerUrl(url))
+        cache.entries.delete(url)
+    }
+    resetPluginStateMemory()
+    getPointer.mockClear()
+
+    // Document misses, pointer cache hits: 0 R2 GETs on read AND 0 R2 GETs on reconcile.
+    const refilled = await (await app.request('https://plugin.eu.capgo.app/', undefined, bindings)).json()
+    expect(refilled).toMatchObject({ builtAt: 5, metrics: { r2_pointer_reads: 0, r2_pointer_cache_hits: 1, kv_value_reads: 1 } })
+    expect(getPointer).not.toHaveBeenCalled()
+    expect(cache.revisions()).toEqual(['5'])
+  })
+
+  it.each([false, true])('serves evicted absent/tombstone doc from cached pointer with zero R2 and zero KV GETs (deleted=%s)', async (deleted) => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    vi.stubEnv('PLUGIN_STATE_KV_AUTHORITATIVE', 'true')
+    vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
+    const cache = memoryCache()
+    vi.stubGlobal('caches', { open: async () => cache })
+    const appId = `com.example.pointer-null-${deleted}`
+    const getPointer = vi.fn(async () => deleted ? { json: async () => ({ f: 1, generation: '2', kvKey: null }) } : null)
+    const getValue = vi.fn()
+    const app = new Hono()
+    app.get('/', async (c) => {
+      const metrics = startPluginStateReadMetrics(c)
+      const session = await startPluginStateRequest(c, appId, 'device')
+      return c.json({ source: session ? 'kv' : 'db', metrics })
+    })
+    const bindings = { PLUGIN_STATE: { get: getValue }, PLUGIN_STATE_POINTERS: { get: getPointer } }
+
+    await app.request('https://plugin.eu.capgo.app/', undefined, bindings)
+    expect(getPointer).toHaveBeenCalledTimes(2)
+
+    // Evict only the doc entry; keep the pointer cache entry.
+    for (const url of [...cache.entries.keys()]) {
+      if (!isPointerUrl(url))
+        cache.entries.delete(url)
+    }
+    getPointer.mockClear()
+
+    const after = await (await app.request('https://plugin.eu.capgo.app/', undefined, bindings)).json()
+    expect(after).toMatchObject({
+      source: deleted ? 'kv' : 'db',
+      metrics: { r2_pointer_reads: 0, r2_pointer_cache_hits: 1, kv_value_reads: 0 },
+    })
+    expect(getPointer).not.toHaveBeenCalled()
+    expect(getValue).not.toHaveBeenCalled()
+  })
+
+  it('invalidates both cached document and cached pointer when the app tag is purged on publish', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
+    const cache = memoryCache()
+    vi.stubGlobal('caches', { open: async () => cache })
+    const appId = 'com.example.publish-purge'
+    const appKey = await pluginStateAppKey(appId)
+    const kvKey1 = await pluginStateImmutableKey(appKey, '1')
+    const kvKey2 = await pluginStateImmutableKey(appKey, '2')
+    let gen = '1'
+    const getPointer = vi.fn(async () => ({ json: async () => ({ f: 1, generation: gen, kvKey: gen === '1' ? kvKey1 : kvKey2 }) }))
+    const getValue = vi.fn(async (key: string) => ({ f: 1, app_id: appId, built_at: key === kvKey2 ? 2 : 1, exists: false }))
+    const app = new Hono()
+    app.get('/', async (c) => {
+      const session = await startPluginStateRequest(c, appId, 'device')
+      return c.json({ builtAt: session?.doc.built_at })
+    })
+    const bindings = { PLUGIN_STATE: { get: getValue }, PLUGIN_STATE_POINTERS: { get: getPointer } }
+
+    expect(await (await app.request('https://plugin.eu.capgo.app/', undefined, bindings)).json()).toEqual({ builtAt: 1 })
+    expect(cache.entries.size).toBe(2)
+
+    // Publish gen 2 and purge the app's plugin-state tag.
+    gen = '2'
+    cache.purgeTag(pluginStateAppCacheTag(appId))
+    expect(cache.entries.size).toBe(0)
+
+    expect(await (await app.request('https://plugin.eu.capgo.app/', undefined, bindings)).json()).toEqual({ builtAt: 2 })
+    expect(cache.revisions()).toEqual(['2'])
+  })
+
+  it('falls back to R2 and deletes a stale doc when a tag purge evicts the cached pointer mid-fill', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
+    const cache = memoryCache()
+    vi.stubGlobal('caches', { open: async () => cache })
+    const appId = 'com.example.mid-fill-purge'
+    const appKey = await pluginStateAppKey(appId)
+    const kvKey1 = await pluginStateImmutableKey(appKey, '1')
+    const kvKey2 = await pluginStateImmutableKey(appKey, '2')
+    let gen = '1'
+    const getPointer = vi.fn(async () => ({ json: async () => ({ f: 1, generation: gen, kvKey: gen === '1' ? kvKey1 : kvKey2 }) }))
+    let purgeOnKvRead = false
+    const getValue = vi.fn(async (key: string) => {
+      if (purgeOnKvRead) {
+        purgeOnKvRead = false
+        // Publication 2 lands and purges the tag after we read the cached gen-1 pointer.
+        gen = '2'
+        cache.purgeTag(pluginStateAppCacheTag(appId))
+      }
+      return { f: 1, app_id: appId, built_at: key === kvKey2 ? 2 : 1, exists: false }
+    })
+    const app = new Hono()
+    app.get('/', async (c) => {
+      const session = await startPluginStateRequest(c, appId, 'device')
+      return c.json({ builtAt: session?.doc.built_at })
+    })
+    const bindings = { PLUGIN_STATE: { get: getValue }, PLUGIN_STATE_POINTERS: { get: getPointer } }
+
+    // Initial warm of gen 1 (both doc + pointer cached).
+    await app.request('https://plugin.eu.capgo.app/', undefined, bindings)
+    // Evict doc only so next request uses pointer cache HIT.
+    for (const url of [...cache.entries.keys()]) {
+      if (!isPointerUrl(url))
+        cache.entries.delete(url)
+    }
+    resetPluginStateMemory()
+    getPointer.mockClear()
+    purgeOnKvRead = true
+
+    // Request reads cached pointer (gen 1), KV read triggers gen-2 publish + purge,
+    // reconcile sees pointer missing from cache, checks R2 (gen 2), and deletes stale gen-1 doc.
+    await app.request('https://plugin.eu.capgo.app/', undefined, bindings)
+    expect(getPointer).toHaveBeenCalledOnce()
+    expect(cache.revisions()).toEqual([])
+
+    // Next request immediately sees gen 2.
+    expect(await (await app.request('https://plugin.eu.capgo.app/', undefined, bindings)).json()).toEqual({ builtAt: 2 })
+    expect(cache.revisions()).toEqual(['2'])
+  })
+
+  it('deletes the pointer cache entry strictly before the document entry when a cold fill is superseded', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
+    const cache = memoryCache()
+    const deleteOrder: string[] = []
+    const rawDelete = cache.delete.getMockImplementation()!
+    cache.delete.mockImplementation(async (request: Request) => {
+      deleteOrder.push(isPointerUrl(request.url) ? 'pointer' : 'doc')
+      return rawDelete(request)
+    })
+    vi.stubGlobal('caches', { open: async () => cache })
+    const appId = 'com.example.delete-order'
+    const appKey = await pluginStateAppKey(appId)
+    const kvKey1 = await pluginStateImmutableKey(appKey, '1')
+    const kvKey2 = await pluginStateImmutableKey(appKey, '2')
+    const getPointer = vi.fn()
+      .mockResolvedValueOnce({ json: async () => ({ f: 1, generation: '1', kvKey: kvKey1 }) })
+      .mockResolvedValue({ json: async () => ({ f: 1, generation: '2', kvKey: kvKey2 }) })
+    const getValue = vi.fn(async () => ({ f: 1, app_id: appId, built_at: 1, exists: false }))
+    const app = new Hono()
+    app.get('/', async c => c.json({ ok: Boolean(await startPluginStateRequest(c, appId, 'device')) }))
+
+    await app.request('https://plugin.eu.capgo.app/', undefined, { PLUGIN_STATE: { get: getValue }, PLUGIN_STATE_POINTERS: { get: getPointer } })
+    expect(deleteOrder).toEqual(['pointer', 'doc'])
+  })
+
+  it('evicts a stale cached pointer when its immutable KV value is missing (e.g. GCd after lost purge)', async () => {
+    vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
+    const cache = memoryCache()
+    vi.stubGlobal('caches', { open: async () => cache })
+    const appId = 'com.example.gc-evict'
+    const tag = pluginStateAppCacheTag(appId)
+    const kvKey1 = await pluginStateImmutableKey(KEY, '1')
+    const kvKey2 = await pluginStateImmutableKey(KEY, '2')
+    const getPointer = vi.fn(async () => ({ json: async () => ({ f: 1, generation: '2', kvKey: kvKey2 }) }))
+    const getValue = vi.fn(async (key: string) => key === kvKey2 ? { ok: true } : null)
+    const app = new Hono<{ Bindings: { PLUGIN_STATE: KVNamespace } }>()
+    app.get('/seed', async (c) => {
+      const helper = new CacheHelper(c)
+      await helper.putJson(buildPointerCacheRequest(helper, KEY, [tag]), { p: { f: 1, generation: '1', kvKey: kvKey1 } }, 86400, { tags: [tag] })
+      return c.json({ seeded: true })
+    })
+    app.get('/read', async (c) => {
+      try {
+        return c.json({ result: await readPublishedPluginState(c, c.env.PLUGIN_STATE, KEY, undefined, { cacheTags: [tag] }) })
+      }
+      catch {
+        return c.json({ miss: true })
+      }
+    })
+    const env = { PLUGIN_STATE: { get: getValue }, PLUGIN_STATE_POINTERS: { get: getPointer } }
+    await app.request('https://plugin.eu.capgo.app/seed', undefined, env)
+    expect(cache.entries.size).toBe(1)
+
+    // First read hits stale cached pointer -> KV returns null -> deletes stale pointer from cache.
+    expect(await (await app.request('https://plugin.eu.capgo.app/read', undefined, env)).json()).toEqual({ miss: true })
+    expect(getPointer).not.toHaveBeenCalled()
+    expect(cache.entries.size).toBe(0)
+
+    // Next read misses pointer cache -> reads fresh gen-2 pointer from R2 -> succeeds.
+    expect(await (await app.request('https://plugin.eu.capgo.app/read', undefined, env)).json()).toEqual({ result: { value: { ok: true }, revision: '2' } })
+    expect(getPointer).toHaveBeenCalledOnce()
+  })
+
+  it('scopes manifest pointer cache keys by app tag so different apps cannot collide', async () => {
+    const app = new Hono()
+    app.get('/', (c) => {
+      const helper = new CacheHelper(c)
+      const manifestKey = pluginStateManifestKey(42)
+      return c.json({
+        a: buildPointerCacheRequest(helper, manifestKey, [pluginStateAppCacheTag('com.example.a')]).url,
+        b: buildPointerCacheRequest(helper, manifestKey, [pluginStateAppCacheTag('com.example.b')]).url,
+      })
+    })
+    const { a, b } = await (await app.request('https://plugin.eu.capgo.app/')).json() as { a: string, b: string }
+    expect(a).not.toBe(b)
+  })
+
+  it('deduplicates concurrent cold putDocument + reconcileDocument calls for the same revision in one isolate', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
+    const cache = memoryCache()
+    const putGate = Promise.withResolvers<void>()
+    const rawPut = cache.put.getMockImplementation()!
+    let gatedDocPut = false
+    let gatedPointerPut = false
+    cache.put.mockImplementation(async (request: Request, response: Response) => {
+      if (!isPointerUrl(request.url) && !gatedDocPut) {
+        gatedDocPut = true
+        await putGate.promise
+      }
+      else if (isPointerUrl(request.url) && !gatedPointerPut) {
+        gatedPointerPut = true
+        await putGate.promise
+      }
+      return rawPut(request, response)
+    })
+    vi.stubGlobal('caches', { open: async () => cache })
+    const appId = 'com.example.concurrent-dedup'
+    const appKey = await pluginStateAppKey(appId)
+    const kvKey = await pluginStateImmutableKey(appKey, '1')
+    const getPointer = vi.fn(async () => ({ json: async () => ({ f: 1, generation: '1', kvKey }) }))
+    const getValue = vi.fn(async () => ({ f: 1, app_id: appId, built_at: 1, exists: false }))
+    const app = new Hono()
+    app.get('/', async c => c.json({ ok: Boolean(await startPluginStateRequest(c, appId, 'device')) }))
+    const bindings = { PLUGIN_STATE: { get: getValue }, PLUGIN_STATE_POINTERS: { get: getPointer } }
+
+    // Two concurrent cold requests arrive before the first doc/pointer puts land.
+    const req1 = app.request('https://plugin.eu.capgo.app/', undefined, bindings)
+    await vi.waitFor(() => expect(gatedDocPut && gatedPointerPut).toBe(true))
+    const req2 = app.request('https://plugin.eu.capgo.app/', undefined, bindings)
+    expect(await (await req2).json()).toEqual({ ok: true })
+    putGate.resolve()
+    expect(await (await req1).json()).toEqual({ ok: true })
+
+    // Only one doc put + one pointer put + one reconcile R2 read (2 initial reads + 1 reconcile = 3, not 4).
+    expect(cache.docPuts()).toHaveLength(1)
+    expect(cache.pointerPuts()).toHaveLength(1)
+    expect(getPointer).toHaveBeenCalledTimes(3)
+  })
+
+  it('serves a concurrent reader from the tiny pointer cache while a large document write is still in flight', async () => {
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
+    const cache = memoryCache()
+    const docPutGate = Promise.withResolvers<void>()
+    const rawPut = cache.put.getMockImplementation()!
+    let gatedDocPut = false
+    cache.put.mockImplementation(async (request: Request, response: Response) => {
+      if (!isPointerUrl(request.url) && !gatedDocPut) {
+        gatedDocPut = true
+        await docPutGate.promise
+      }
+      return rawPut(request, response)
+    })
+    vi.stubGlobal('caches', { open: async () => cache })
+    const appId = 'com.example.fast-pointer-put'
+    const appKey = await pluginStateAppKey(appId)
+    const kvKey = await pluginStateImmutableKey(appKey, '1')
+    const getPointer = vi.fn(async () => ({ json: async () => ({ f: 1, generation: '1', kvKey }) }))
+    const getValue = vi.fn(async () => ({ f: 1, app_id: appId, built_at: 1, exists: false }))
+    const app = new Hono()
+    app.get('/', async c => c.json({ ok: Boolean(await startPluginStateRequest(c, appId, 'device')) }))
+    const bindings = { PLUGIN_STATE: { get: getValue }, PLUGIN_STATE_POINTERS: { get: getPointer } }
+
+    const req1 = app.request('https://plugin.eu.capgo.app/', undefined, bindings)
+    await vi.waitFor(() => expect(gatedDocPut && cache.entries.size === 1).toBe(true))
+    const req2 = app.request('https://plugin.eu.capgo.app/', undefined, bindings)
+    expect(await (await req2).json()).toEqual({ ok: true })
+    docPutGate.resolve()
+    expect(await (await req1).json()).toEqual({ ok: true })
+
+    // req1 read R2 once and reconciled once; req2 hit the pointer cache (0 R2 GETs) and skipped duplicate put.
+    expect(getPointer).toHaveBeenCalledTimes(2)
+    expect(cache.docPuts()).toHaveLength(1)
+    expect(cache.pointerPuts()).toHaveLength(1)
+  })
+
+  it('normalizes EU alias hosts onto plugin.eu.capgo.app so api.capgo.app, plugin.capgo.app and China hosts share persisted prewarmed entries', async () => {
+    expect(canonicalCacheHostname('api.capgo.app')).toBe('plugin.eu.capgo.app')
+    expect(canonicalCacheHostname('plugin.capgo.app')).toBe('plugin.eu.capgo.app')
+    expect(canonicalCacheHostname('api.capgo.com.cn')).toBe('plugin.eu.capgo.app')
+    expect(canonicalCacheHostname('updater.capgo.com.cn')).toBe('plugin.eu.capgo.app')
+    // Regional, preprod/dev, local and self-hosted domains stay untouched.
+    expect(canonicalCacheHostname('plugin.eu.capgo.app')).toBe('plugin.eu.capgo.app')
+    expect(canonicalCacheHostname('plugin.na.capgo.app')).toBe('plugin.na.capgo.app')
+    expect(canonicalCacheHostname('plugin.preprod.capgo.app')).toBe('plugin.preprod.capgo.app')
+    expect(canonicalCacheHostname('localhost')).toBe('localhost')
+    expect(canonicalCacheHostname('updates.selfhosted.example')).toBe('updates.selfhosted.example')
+
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
+    const cache = memoryCache()
+    vi.stubGlobal('caches', { open: async () => cache })
+    const appId = 'com.example.shared-host'
+    const appKey = await pluginStateAppKey(appId)
+    const kvKey = await pluginStateImmutableKey(appKey, '9')
+    const getPointer = vi.fn(async () => ({ json: async () => ({ f: 1, generation: '9', kvKey }) }))
+    const getValue = vi.fn(async () => ({ f: 1, app_id: appId, built_at: 9, exists: false }))
+    const app = new Hono()
+    app.get('/', async c => c.json({ builtAt: (await startPluginStateRequest(c, appId, 'device'))?.doc.built_at }))
+    const bindings = { PLUGIN_STATE: { get: getValue }, PLUGIN_STATE_POINTERS: { get: getPointer } }
+
+    // Warm via plugin.eu.capgo.app (as snippet forward / prewarm does).
+    expect(await (await app.request('https://plugin.eu.capgo.app/', undefined, bindings)).json()).toEqual({ builtAt: 9 })
+    getPointer.mockClear()
+    getValue.mockClear()
+
+    // Requests arriving on api.capgo.app, plugin.capgo.app (snippetEdgeReplay), api.capgo.com.cn,
+    // and updater.capgo.com.cn all hit the exact same cached entry with 0 R2 and 0 KV reads.
+    for (const host of ['api.capgo.app', 'plugin.capgo.app', 'api.capgo.com.cn', 'updater.capgo.com.cn'])
+      expect(await (await app.request(`https://${host}/`, undefined, bindings)).json()).toEqual({ builtAt: 9 })
+    expect(getPointer).not.toHaveBeenCalled()
+    expect(getValue).not.toHaveBeenCalled()
   })
 })

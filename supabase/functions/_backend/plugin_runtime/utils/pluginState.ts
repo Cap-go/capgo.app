@@ -3,7 +3,7 @@ import type { KVNamespace } from '@cloudflare/workers-types'
 import type { Context } from 'hono'
 import type { PluginStateAppDoc, PluginStateDeviceDoc, PluginStateManifestDoc, PluginStateManifestFallbackDoc, PluginStateVersionDoc } from './pluginStateFormat.ts'
 import type { PluginStateQueries } from './pluginStateRegistry.ts'
-import type { PluginStatePublication } from './pluginStateStore.ts'
+import type { PluginStatePublication, PointerReadInfo } from './pluginStateStore.ts'
 import { CacheHelper } from './cache.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { createLazyPgClient, getDrizzleClient } from './pg.ts'
@@ -29,7 +29,7 @@ import {
 import { PLUGIN_STATE_FORMAT, pluginStateAppKey, pluginStateDeviceKey, pluginStateManifestKey, pluginStateVersionKey } from './pluginStateFormat.ts'
 import { withPluginStateDocument } from './pluginStateReadBudget.ts'
 import { bindPluginStateQueries, PluginStateColdMiss, PluginStateMiss } from './pluginStateRegistry.ts'
-import { LATE_READ_TIMEOUT_MS, readPublishedGeneration, readPublishedPluginState } from './pluginStateStore.ts'
+import { deleteCachedPointer, LATE_READ_TIMEOUT_MS, matchCachedPointer, putCachedPointer, readPublishedGeneration, readPublishedPluginState } from './pluginStateStore.ts'
 import { isPluginStateAuthoritative, isPluginStateStrict, markPluginStateCohort, markPluginStateServed, parsePluginStateShareBps, pluginStateBucket, unmarkPluginStateServed } from './pluginStateSwitch.ts'
 import { parsePluginStateApp, parsePluginStateDevice, parsePluginStateManifestStorage, parsePluginStateVersion } from './pluginStateValidation.ts'
 import { pluginStateAppCacheTag } from './updatesCacheTag.ts'
@@ -135,6 +135,12 @@ const memory = new Map<string, CachedDoc<unknown> & { estimatedBytes: number }>(
 let memoryBytes = 0
 /** Background refills by Cache API URL: one provider read per document and isolate. */
 const refills = new Map<string, Promise<void>>()
+/**
+ * In-flight cache writes by Cache API URL (stores only the revision string,
+ * never an I/O Promise): skips redundant concurrent put + reconcile pairs for
+ * the same or older revision in this isolate.
+ */
+const inflightPuts = new Map<string, { revision: string | null }>()
 
 function rememberDoc(url: string, entry: CachedDoc<unknown>) {
   const previous = memory.get(url)
@@ -160,6 +166,7 @@ export function resetPluginStateMemory() {
   memory.clear()
   memoryBytes = 0
   refills.clear()
+  inflightPuts.clear()
 }
 
 interface DocLoadOptions<T> {
@@ -252,25 +259,35 @@ async function loadDocument<T>(c: AnyContext, store: KVNamespace, options: DocLo
   // A concurrent request is already finishing this document's late read.
   if (refills.has(request.url))
     throw new PluginStateColdMiss('document refill in progress')
-  // Assigned by the store callback; the cast keeps TypeScript from narrowing it to undefined.
+  // Assigned by the store callbacks; casts keep TypeScript from narrowing them to undefined.
   let late = undefined as { publication: Promise<PluginStatePublication>, sampledSince: number | null } | undefined
+  let pointerInfo = undefined as PointerReadInfo | undefined
   let value: T | null
   let revision: string | null
   try {
-    const published = await readPublishedPluginState(c, store, options.kvKey, (publication, sampledSince) => { late = { publication, sampledSince } })
+    const published = await readPublishedPluginState(
+      c,
+      store,
+      options.kvKey,
+      (publication, sampledSince) => { late = { publication, sampledSince } },
+      {
+        cacheTags: options.tags,
+        onPointer: (info) => { pointerInfo = info },
+      },
+    )
     value = published.value === null ? null : options.parse(published.value)
     revision = published.revision
   }
   catch {
     if (late) {
-      refillDocument(c, helper, request, options, late.publication, late.sampledSince)
+      refillDocument(c, helper, request, options, late.publication, late.sampledSince, () => pointerInfo)
       throw new PluginStateColdMiss('document still loading')
     }
     throw new PluginStateMiss('document unavailable or invalid')
   }
   if (options.reuseParsed && revision)
     rememberDoc(request.url, { revision, value })
-  await backgroundTask(c, putDocument(c, helper, request, options, value, revision))
+  await schedulePutDocument(c, helper, request, options, value, revision, pointerInfo)
   return { revision, value }
 }
 
@@ -284,19 +301,61 @@ type DocumentWrite = 'cached' | 'not_cached' | 'superseded' | 'stale'
 const UNTRUSTED_ENTRY_DELETE_ATTEMPTS = 3
 
 /**
- * Store a document (or a miss) and check it is still the published one. It
- * runs in the background, so it waits for the real write: a put that timed
- * out could still land later, after the check.
+ * Schedule a background fill unless this isolate is already writing the same
+ * or a newer revision for this URL.
  */
-async function putDocument<T>(c: AnyContext, helper: CacheHelper, request: Request, options: DocLoadOptions<T>, value: T | null, revision: string | null): Promise<DocumentWrite> {
-  const stored = await helper.putJson(request, { v: value }, options.ttlSeconds, {
-    tags: options.tags,
-    headers: revision ? { [REVISION_HEADER]: revision } : undefined,
-  })
-  if (!stored)
+function schedulePutDocument<T>(
+  c: AnyContext,
+  helper: CacheHelper,
+  request: Request,
+  options: DocLoadOptions<T>,
+  value: T | null,
+  revision: string | null,
+  pointerInfo: PointerReadInfo | undefined,
+): Promise<void> {
+  const active = inflightPuts.get(request.url)
+  if (active && isCurrentRevision(revision, active.revision))
+    return Promise.resolve()
+  const marker = { revision }
+  inflightPuts.set(request.url, marker)
+  const write = putDocument(c, helper, request, options, value, revision, pointerInfo)
+    .finally(() => {
+      if (inflightPuts.get(request.url) === marker)
+        inflightPuts.delete(request.url)
+    })
+  return backgroundTask(c, write)
+}
+
+/**
+ * Store a document (or a miss) and, on a fresh R2 read, its pointer cache
+ * entry, then verify they are still the published generation. Runs in the
+ * background so it waits for the real writes before checking.
+ */
+async function putDocument<T>(
+  c: AnyContext,
+  helper: CacheHelper,
+  request: Request,
+  options: DocLoadOptions<T>,
+  value: T | null,
+  revision: string | null,
+  pointerInfo?: PointerReadInfo,
+): Promise<DocumentWrite> {
+  const fromPointerCache = pointerInfo?.source === 'cache'
+  const shouldWritePointer = !fromPointerCache && pointerInfo !== undefined && options.tags.length > 0
+  const [docStored, pointerStored] = await Promise.all([
+    helper.putJson(request, { v: value }, options.ttlSeconds, {
+      tags: options.tags,
+      headers: revision ? { [REVISION_HEADER]: revision } : undefined,
+    }),
+    shouldWritePointer
+      ? putCachedPointer(helper, options.kvKey, options.tags, pointerInfo.pointer)
+      : Promise.resolve(false),
+  ])
+  if (!docStored && !pointerStored)
     return 'not_cached'
   // Never rejects: the request that filled the cache must not fail on its check.
-  return await reconcileDocument(c, helper, request, options.kvKey, revision).catch((): DocumentWrite => 'stale')
+  return await reconcileDocument(c, helper, request, options, revision, pointerStored, fromPointerCache, docStored)
+    .catch((): DocumentWrite => (docStored ? 'stale' : 'not_cached'))
 }
 
 /** True when the generation published now is the stored one, or older. */
@@ -306,26 +365,67 @@ function isCurrentRevision(published: string | null, stored: string | null) {
   return published !== null && stored !== null && BigInt(published) <= BigInt(stored)
 }
 
+async function deleteWithRetries(remove: () => Promise<boolean>): Promise<boolean> {
+  for (let attempt = 0; attempt < UNTRUSTED_ENTRY_DELETE_ATTEMPTS; attempt++) {
+    if (await remove())
+      return true
+  }
+  return false
+}
+
 /**
  * A fill that read the pointer just before a publication can land after that
- * publication's purge, and entries now outlive it. So after each write, read
- * the pointer again: R2 is strongly consistent, and the purge only follows a
- * pointer that is already visible. When the pointer moved past the stored
- * revision, or cannot be read, delete the entry: a cold miss is safe, a stale
- * entry is not. A failed delete is retried a bounded number of times, then
- * logged as an error: the entry then lives until the next purge or the TTL.
+ * publication's purge, and entries now outlive it.
+ *
+ * When the pointer came from a Cache API hit (same purge tag, verified against
+ * R2 when written), confirming the pointer entry is still present at the same
+ * generation proves no purge ran in between (0 R2 GETs). Otherwise, read the
+ * strongly consistent R2 pointer once to validate both the pointer entry and
+ * the document entry. On superseded or unreadable R2, delete the pointer entry
+ * FIRST and the document entry SECOND so no concurrent pointer-cache reader can
+ * observe the old pointer after the old document is deleted.
  */
-async function reconcileDocument(c: AnyContext, helper: CacheHelper, request: Request, kvKey: string, revision: string | null): Promise<DocumentWrite> {
+async function reconcileDocument<T>(
+  c: AnyContext,
+  helper: CacheHelper,
+  request: Request,
+  options: DocLoadOptions<T>,
+  revision: string | null,
+  pointerStored: boolean,
+  fromPointerCache: boolean,
+  docStored: boolean,
+): Promise<DocumentWrite> {
+  if (fromPointerCache && docStored && options.tags.length > 0) {
+    const cached = await matchCachedPointer(helper, options.kvKey, options.tags)
+    if (cached.hit && (cached.pointer?.generation ?? null) === revision)
+      return 'cached'
+  }
   const published = await Promise.resolve()
-    .then(() => readPublishedGeneration(c, kvKey))
+    .then(() => readPublishedGeneration(c, options.kvKey))
     .then(generation => ({ generation }), () => null)
   if (published && isCurrentRevision(published.generation, revision))
-    return 'cached'
-  // Parsed memory is only reused for the revision the cache entry holds, so it needs no cleanup.
-  for (let attempt = 0; attempt < UNTRUSTED_ENTRY_DELETE_ATTEMPTS; attempt++) {
-    if (await helper.delete(request))
-      return 'superseded'
+    return docStored ? 'cached' : 'not_cached'
+  // Delete the pointer entry strictly before the document entry so any
+  // concurrent pointer-cache reader either finishes before our document delete
+  // or observes the pointer missing and falls back to R2.
+  if (pointerStored) {
+    const pointerDeleted = await deleteWithRetries(() => deleteCachedPointer(helper, options.kvKey, options.tags))
+    if (!pointerDeleted) {
+      cloudlogErr({
+        requestId: c.get('requestId'),
+        message: 'plugin state pointer cache entry not removed after its publication check',
+        document: new URL(request.url).pathname,
+        stored_revision: revision,
+        published_revision: published ? published.generation : 'unreadable',
+        attempts: UNTRUSTED_ENTRY_DELETE_ATTEMPTS,
+      })
+    }
   }
+  if (!docStored)
+    return 'not_cached'
+  // Parsed memory is only reused for the revision the cache entry holds, so it needs no cleanup.
+  if (await deleteWithRetries(() => helper.delete(request)))
+    return 'superseded'
   cloudlogErr({
     requestId: c.get('requestId'),
     message: 'plugin state cache entry not removed after its publication check',
@@ -341,7 +441,15 @@ async function reconcileDocument(c: AnyContext, helper: CacheHelper, request: Re
  * Finish a read that missed the request deadline and cache it like an
  * on-time read. The request has already fallen back; this never delays it.
  */
-function refillDocument<T>(c: AnyContext, helper: CacheHelper, request: Request, options: DocLoadOptions<T>, publication: Promise<PluginStatePublication>, sampledSince: number | null) {
+function refillDocument<T>(
+  c: AnyContext,
+  helper: CacheHelper,
+  request: Request,
+  options: DocLoadOptions<T>,
+  publication: Promise<PluginStatePublication>,
+  sampledSince: number | null,
+  getPointerInfo: () => PointerReadInfo | undefined,
+) {
   // Another request of this isolate registered a refill during this read.
   if (refills.has(request.url)) {
     void publication.catch(() => undefined)
@@ -371,7 +479,7 @@ function refillDocument<T>(c: AnyContext, helper: CacheHelper, request: Request,
       const value = published.value === null ? null : options.parse(published.value)
       if (options.reuseParsed && published.revision)
         rememberDoc(request.url, { revision: published.revision, value })
-      const write = putDocument(c, helper, request, options, value, published.revision)
+      const write = putDocument(c, helper, request, options, value, published.revision, getPointerInfo())
       // Keep the write and its publication check alive past this wait: they may finish after it.
       void backgroundTask(c, write)
       let timer: ReturnType<typeof setTimeout> | undefined

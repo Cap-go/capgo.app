@@ -85,9 +85,10 @@ export class RetryBucket {
     value: (ArrayBuffer | ArrayBufferView) | string | Blob,
     checksum?: string | ArrayBuffer,
     httpMetadata?: R2HTTPMetadata,
+    customMetadata?: Record<string, string>,
   ): ReturnType<R2Bucket['put']> {
     return retry(
-      () => this.bucket.put(key, value as any, { sha256: checksum, httpMetadata }),
+      () => this.bucket.put(key, value as any, { sha256: checksum, httpMetadata, customMetadata }),
       {
         params: this.params,
         shouldRetry: error => !isR2ChecksumError(error),
@@ -96,7 +97,7 @@ export class RetryBucket {
   }
 
   async createMultipartUpload(...parameters: Parameters<R2Bucket['createMultipartUpload']>): Promise<RetryMultipartUpload> {
-    return new RetryMultipartUpload(await this.bucket.createMultipartUpload(...parameters), this.params)
+    return new RetryMultipartUpload(await retry(() => this.bucket.createMultipartUpload(...parameters), { params: this.params }), this.params)
   }
 
   resumeMultipartUpload(...parameters: Parameters<R2Bucket['resumeMultipartUpload']>): RetryMultipartUpload {
