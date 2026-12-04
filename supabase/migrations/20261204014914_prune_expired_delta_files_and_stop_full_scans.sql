@@ -185,7 +185,8 @@ BEGIN
   ),
   -- Organizations to list, computed once at the start of each pass from
   -- apps.owner_org and delta_gc_state.known_orgs (maintained by triggers)
-  -- without scanning delta_files.
+  -- without scanning delta_files. Only falls back to delta_files when
+  -- known_orgs is empty (e.g. an uninitialized or manually reset state row).
   pass_orgs AS MATERIALIZED (
     SELECT checked.app_id, ARRAY(
       SELECT org FROM (
@@ -193,6 +194,16 @@ BEGIN
         FROM public.apps WHERE apps.app_id = checked.app_id
         UNION
         SELECT pg_catalog.unnest(s.known_orgs)
+        UNION
+        SELECT pg_catalog.split_part(df.s3_path, '/', 2)
+        FROM public.delta_files AS df
+        WHERE COALESCE(pg_catalog.cardinality(s.known_orgs), 0) = 0
+          AND df.app_id = checked.app_id AND df.s3_path LIKE 'orgs/%'
+        UNION
+        SELECT df.path_org::text
+        FROM public.delta_files AS df
+        WHERE COALESCE(pg_catalog.cardinality(s.known_orgs), 0) = 0
+          AND df.app_id = checked.app_id AND df.path_org IS NOT NULL
       ) AS orgs
       WHERE org <> ''
       ORDER BY org
