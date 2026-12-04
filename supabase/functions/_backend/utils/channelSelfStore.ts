@@ -108,7 +108,7 @@ export function shouldSyncChannelSelfOverrideForPluginVersion(pluginVersion: str
   return isLegacyChannelSelfStorePluginVersion(pluginVersion)
 }
 
-export function shouldReadChannelSelfOverrideForPluginVersion(pluginVersion: string | null | undefined) {
+function shouldDeleteChannelSelfOverrideForPluginVersion(pluginVersion: string | null | undefined) {
   if (!pluginVersion)
     return true
   if (pluginVersion === CHANNEL_SELF_STORE_PLACEHOLDER_PLUGIN_VERSION)
@@ -126,10 +126,6 @@ export function shouldReadChannelSelfOverrideForPluginVersion(pluginVersion: str
   catch {
     return true
   }
-}
-
-function shouldDeleteChannelSelfOverrideForPluginVersion(pluginVersion: string | null | undefined) {
-  return shouldReadChannelSelfOverrideForPluginVersion(pluginVersion)
 }
 
 // Read as the caller (RLS), like the supabase-js client this replaced.
