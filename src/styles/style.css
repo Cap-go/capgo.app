@@ -60,16 +60,6 @@ html {
   }
 }
 
-/* iOS Safari zooms the page into any field under 16px and never zooms back.
-   Unlayered so it wins over text-xs/text-sm utilities, and only on touch. */
-@media (pointer: coarse) {
-  input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="button"], [type="submit"], [type="reset"]),
-  textarea,
-  select {
-    font-size: 16px;
-  }
-}
-
 .no-scrollbar {
   scrollbar-width: none;
   -ms-overflow-style: none;
