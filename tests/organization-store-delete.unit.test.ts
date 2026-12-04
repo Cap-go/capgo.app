@@ -606,4 +606,45 @@ describe('organization store eviction and fallback selection', () => {
     expect(store.currentOrganization).toBeUndefined()
     expect(store.getAllOrgs().has(pendingInvite.gid)).toBe(true)
   })
+
+  it('does not restore an evicted organization when an in-flight app catalog load resolves later', async () => {
+    const evictedOrgId = 'org-evicted-inflight'
+    const keptOrgId = 'org-kept-inflight'
+    const { createDeferredPromise } = await import('../src/utils/promise.ts')
+    const catalogLoad = createDeferredPromise<{ data: Array<Record<string, unknown>>, error: null }>()
+
+    mockRpc.mockResolvedValueOnce({
+      data: [
+        { gid: evictedOrgId, created_by: 'owner-evicted', role: 'org_super_admin', is_invite: false, app_count: 1, name: 'Evicted Org', logo: null },
+        { gid: keptOrgId, created_by: 'owner-kept', role: 'org_member', is_invite: false, app_count: 1, name: 'Kept Org', logo: null },
+      ],
+      error: null,
+    })
+    mockIn.mockReturnValueOnce(catalogLoad.promise)
+
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(createPinia())
+    await store.fetchOrganizations({ loadImages: false })
+
+    // Evict while the initial app catalog query is still pending.
+    store.evictOrganization(evictedOrgId)
+
+    catalogLoad.resolve({
+      data: [
+        { app_id: 'com.example.evicted-inflight', name: 'Evicted App', owner_org: evictedOrgId, need_onboarding: false, icon_url: null, onboarding: {} },
+        { app_id: 'com.example.kept-inflight', name: 'Kept App', owner_org: keptOrgId, need_onboarding: false, icon_url: null, onboarding: {} },
+      ],
+      error: null,
+    })
+    await store.awaitInitialLoad()
+
+    expect(store.getOrgByAppId('com.example.evicted-inflight')).toBeUndefined()
+    expect(store.getAppByAppId('com.example.evicted-inflight')).toBeUndefined()
+    expect(store.getAppsByOrgId(evictedOrgId)).toEqual([])
+    expect(store.getFreshOrgApps(evictedOrgId)).toBeUndefined()
+
+    expect(store.getOrgByAppId('com.example.kept-inflight')?.gid).toBe(keptOrgId)
+    expect(store.getAppByAppId('com.example.kept-inflight')?.app_id).toBe('com.example.kept-inflight')
+    expect(store.getAppsByOrgId(keptOrgId).map(app => app.app_id)).toEqual(['com.example.kept-inflight'])
+  })
 })

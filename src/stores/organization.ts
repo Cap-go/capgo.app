@@ -192,6 +192,8 @@ export const useOrganizationStore = defineStore('organization', () => {
   const currentOrganization = ref<Organization | undefined>(undefined)
   const currentOrganizationFailed = ref(false)
   const currentRole = ref<OrganizationRole | null>(null)
+  const selectionVersion = ref(0)
+  const lastSelectedOrgId = ref<string | null>(null)
 
   const STORAGE_KEY = 'capgo_current_org_id'
   let organizationLogoLoadRun = 0
@@ -473,6 +475,10 @@ export const useOrganizationStore = defineStore('organization', () => {
       return
     const appIconLoadRun = ++organizationAppIconLoadRun
 
+    const requestedOrganizationsById = new Map(selectableOrganizations.map(org => [org.gid, org]))
+    const activeOrganizations = selectableOrganizations.filter(org => _organizations.value.has(org.gid))
+    const activeOrganizationsById = new Map(activeOrganizations.map(org => [org.gid, org]))
+
     const organizationsByAppId = new Map<string, Organization>()
     const appsByOrgId = new Map<string, OrganizationApp[]>()
     const appsByAppId = new Map<string, OrganizationApp>()
@@ -480,12 +486,14 @@ export const useOrganizationStore = defineStore('organization', () => {
     for (const app of allAppsByOwner) {
       // For each app find the org_id that owns said app
       // This is needed for the "banner"
-      const org = selectableOrganizations.find(org => org.gid === app.owner_org)
-      if (!org) {
+      if (!requestedOrganizationsById.has(app.owner_org)) {
         console.error(`Cannot find organization for app`, app)
         _initialLoadPromise.value.reject(`Cannot find organization for app ${app}`)
         return
       }
+      const org = activeOrganizationsById.get(app.owner_org)
+      if (!org)
+        continue
 
       organizationsByAppId.set(app.app_id, org)
 
@@ -503,8 +511,8 @@ export const useOrganizationStore = defineStore('organization', () => {
     _organizationsByAppId.value = organizationsByAppId
     _appsByOrgId.value = appsByOrgId
     _appsByAppId.value = appsByAppId
-    appsCatalogOrgAppCounts = new Map(selectableOrganizations.map(org => [org.gid, org.app_count ?? 0]))
-    _appsCatalogLoadedAt.value = Date.now()
+    appsCatalogOrgAppCounts = new Map(activeOrganizations.map(org => [org.gid, org.app_count ?? 0]))
+    _appsCatalogLoadedAt.value = activeOrganizations.length > 0 ? Date.now() : 0
     if (loadImages)
       void loadOrganizationAppIcons(Array.from(appsByAppId.values()), appIconLoadRun)
     _initialLoadPromise.value.resolve(true)
@@ -700,6 +708,10 @@ export const useOrganizationStore = defineStore('organization', () => {
       console.error(`setCurrentOrganization: no organization with id "${id}" in the user's org list; keeping the current organization`)
       return
     }
+    if (currentOrganization.value?.gid !== organization.gid) {
+      selectionVersion.value += 1
+      lastSelectedOrgId.value = organization.gid
+    }
     currentOrganization.value = organization
   }
 
@@ -781,9 +793,11 @@ export const useOrganizationStore = defineStore('organization', () => {
           _appsByAppId.value = new Map()
           _appsCatalogLoadedAt.value = 0
           appsCatalogOrgAppCounts = new Map()
+          organizationAppCatalogLoadRun += 1
           _initialLoadPromise.value = createDeferredPromise<boolean>()
           currentOrganization.value = undefined
           currentRole.value = null
+          lastSelectedOrgId.value = null
         }
       })
       _initialized.value = true
@@ -1044,6 +1058,8 @@ export const useOrganizationStore = defineStore('organization', () => {
     currentOrganization,
     currentOrganizationFailed,
     currentRole,
+    selectionVersion,
+    lastSelectedOrgId,
     setCurrentOrganization,
     setCurrentOrganizationToMain,
     setCurrentOrganizationToFirst,

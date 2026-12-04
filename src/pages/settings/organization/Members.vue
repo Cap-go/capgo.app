@@ -921,9 +921,13 @@ async function refreshAfterMemberDeletion(member: OrganizationMemberRow, removed
   }
 
   const wasCurrentOrg = !removedOrgId || currentOrganization.value?.gid === removedOrgId
+  const selectionVersionBeforeRefresh = organizationStore.selectionVersion
   try {
     await organizationStore.fetchOrganizations()
-    if (wasCurrentOrg) {
+    const userSwitchedOrg = organizationStore.selectionVersion !== selectionVersionBeforeRefresh
+      && currentOrganization.value?.gid === organizationStore.lastSelectedOrgId
+      && currentOrganization.value?.gid !== removedOrgId
+    if (wasCurrentOrg && !userSwitchedOrg) {
       try {
         organizationStore.setCurrentOrganizationToMain()
       }
