@@ -1,8 +1,8 @@
-import { spawnSync } from 'node:child_process'
 import { dirname, resolve } from 'node:path'
 import { cwd } from 'node:process'
 import { log, outro } from '@clack/prompts'
 import { canParse, lessThan, parse } from '@std/semver'
+import { spawnCommandSync } from '../init/command-execution'
 import { CliUserError } from '../shared/cli-user-error'
 import { formatError, getInstalledVersion, getPMAndCommand } from '../utils'
 
@@ -103,7 +103,7 @@ export async function channelSelfUpgradeCommand(options: ChannelSelfUpgradeOptio
       continue
     }
     log.info(`Installing ${spec} in ${where}. Staying on major ${plan.from.split('.')[0]}.`)
-    const result = spawnSync(command, [...args, spec], {
+    const result = spawnCommandSync(command, [...args, spec], {
       cwd: where,
       stdio: 'inherit',
     })
