@@ -3,7 +3,7 @@ import { ALLOWED_STATS_ACTIONS } from '../plugins/stats_actions.ts'
 import { isPluginStateServed, isPluginStateShared, PLUGIN_STATE_FILL_MAX_TTL_SECONDS, pluginStateShareBps } from './pluginStateSwitch.ts'
 import { PROVIDER_INFRA_ASNS } from './providerAsns.ts'
 import { edgeCacheTtlForReplicaLag } from './replicaFreshness.ts'
-import { pluginStateAppCacheTag, updatesAppCacheTag, updatesVersionsCacheTag } from './updatesCacheTag.ts'
+import { pluginStateAppCacheTag, pluginStateSnippetAppCacheTag, updatesAppCacheTag, updatesVersionsCacheTag } from './updatesCacheTag.ts'
 import { hasUpdatesPurgeTarget, parseEdgeShareBps } from './updatesEdgeCache.ts'
 import { getEnv, isListedLimitedApp } from './utils.ts'
 
@@ -302,10 +302,12 @@ async function fillBase(c: Context, appId: string, blockProviderInfraRequests: b
     ttl = planTtl
   // Both scopes: the answer depends on the channel (main tag) and on the
   // served bundle row (versions tag: deleted, key_id). A KV answer also
-  // leaves with its snapshot: publications purge only the plugin-state tag.
+  // leaves with its snapshot (plugin_state initial purge) and with its
+  // snippet-only follow-up re-purges (+3s/+10s/+30s) in case an in-flight
+  // worker read raced the initial purge.
   const tags = [updatesAppCacheTag(appId), updatesVersionsCacheTag(appId), SNIPPET_EDGE_ANSWERS_TAG]
   if (kvServed)
-    tags.push(pluginStateAppCacheTag(appId))
+    tags.push(pluginStateAppCacheTag(appId), pluginStateSnippetAppCacheTag(appId))
   const base: SnippetFillBase = {
     v: 2,
     bps,

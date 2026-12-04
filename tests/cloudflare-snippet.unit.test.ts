@@ -1366,9 +1366,10 @@ describe('cloudflare snippet on-prem fallback', () => {
     const first = await snippet.fetch(onPremRequest({ app_id: 'com.example.shared' }))
     expect(first.status).toBe(429)
     expect(edgeCachePuts(cache).length).toBeGreaterThan(0)
-    // A snapshot publication purges only the plugin-state tag: it must evict this answer.
+    // A snapshot publication purges the plugin-state tag initially and the :snippet companion on follow-ups.
     const tags = [...cache.store.values()].map(response => response.headers.get('Cache-Tag') ?? '')
     expect(tags.some(tag => tag.split(',').includes('capgo-plugin-state-com.example.shared'))).toBe(true)
+    expect(tags.some(tag => tag.split(',').includes('capgo-plugin-state-com.example.shared:snippet'))).toBe(true)
     // Shared authoritative KV answers honor the worker's Cache-Control TTL rather than clamping to 30 s.
     const ttls = [...cache.store.values()].map(response => response.headers.get('Cache-Control') ?? '')
     expect(ttls).toContain(cacheControl)

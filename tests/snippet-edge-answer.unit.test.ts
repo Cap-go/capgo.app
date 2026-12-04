@@ -138,6 +138,7 @@ describe('snippet edge answer fills', () => {
     const sharedKvExcluded = readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'true' }, canary))
     expect(sharedKvExcluded).toMatchObject({ v: 6, ks: 0, ttl: 900, n: '1.2.3' })
     expect(sharedKvExcluded.tags.split(',')).toContain('capgo-plugin-state-com.edge.app')
+    expect(sharedKvExcluded.tags.split(',')).toContain('capgo-plugin-state-com.edge.app:snippet')
   })
 
   it('never teach a KV canary cohort an already-on-builtin answer', async () => {
@@ -747,6 +748,7 @@ describe('snippet fills from KV-served answers', () => {
     expect(fill.ks).toBe(0)
     expect(fill.ttl).toBe(900)
     expect(fill.tags.split(',')).toContain('capgo-plugin-state-com.example.app')
+    expect(fill.tags.split(',')).toContain('capgo-plugin-state-com.example.app:snippet')
     // Respects custom SNIPPET_EDGE_ANSWER_TTL_SECONDS and is not capped by replica lag.
     try {
       setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_OC', { status: 'lagging', max_lag_seconds: 2400 })

@@ -1160,6 +1160,7 @@ describe('plugin state prewarm fan-out (API worker)', () => {
       lease_token: 'lease-1',
       apps: [
         { app_id: 'com.example.snapshot', scope: 'plugin_state', initial: true },
+        { app_id: 'com.example.snippet-only', scope: 'plugin_state_snippet', initial: false },
         { app_id: 'com.example.db', scope: 'app', initial: true },
       ],
       has_more: false,
@@ -1348,6 +1349,7 @@ describe('plugin state prewarm forwarding (purge drain without regions)', () => 
       lease_token: 'lease-1',
       apps: [
         { app_id: 'com.example.snapshot', scope: 'plugin_state', initial: true },
+        { app_id: 'com.example.snippet-only', scope: 'plugin_state_snippet', initial: false },
         { app_id: 'com.example.db', scope: 'app', initial: true },
       ],
       has_more: false,

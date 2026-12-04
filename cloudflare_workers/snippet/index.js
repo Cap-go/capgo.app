@@ -536,12 +536,20 @@ function pluginStateAppCacheTag(appId) {
   return `capgo-plugin-state-${appId.toLowerCase().replace(/[^a-z0-9._-]/g, '_')}`
 }
 
+/** Same tag as the worker's pluginStateSnippetAppCacheTag (follow-up re-purges). */
+function pluginStateSnippetAppCacheTag(appId) {
+  return `${pluginStateAppCacheTag(appId)}:snippet`
+}
+
 /**
- * A shared KV answer (X-Plugin-State-Shared) must leave with its snapshot:
- * a publication purges only the plugin-state tag.
+ * A shared KV answer (X-Plugin-State-Shared) must leave with its snapshot
+ * (initial plugin_state purge) and with the snippet-only follow-up re-purges
+ * (+3s/+10s/+30s) in case an in-flight worker read raced the initial purge.
  */
 function cacheTagFor(tag, appId, responseHeaders) {
-  const tags = responseHeaders?.get('X-Plugin-State-Shared') === '1' ? `${tag},${pluginStateAppCacheTag(appId)}` : tag
+  const tags = responseHeaders?.get('X-Plugin-State-Shared') === '1'
+    ? `${tag},${pluginStateAppCacheTag(appId)},${pluginStateSnippetAppCacheTag(appId)}`
+    : tag
   // On-prem / plan answers sit at the policy's edge key and are served before
   // any region check: a policy publication (app main tag) must evict them too.
   return servingRegionReaderEpoch ? `${tags},${updatesAppCacheTag(appId)}` : tags

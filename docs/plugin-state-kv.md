@@ -123,13 +123,18 @@ A KV-marked Worker response may only fill the KV entry, and the snippet still
 refuses on-prem/plan-response learning from it. KV answers become shared only
 when both conditions hold: `PLUGIN_STATE_KV_AUTHORITATIVE=true` and
 `PLUGIN_STATE_KV` at 100% (`on`). Authoritative mode with a partial share keeps
-the cohort split. Shared fills are ordinary answers (`ks: 0`, plugin-state tag
-kept, normal fill TTL — including v6 override-exclusion fills, since every
-`channel_devices` write republishes the app doc and purges the plugin-state
-tag). The Worker then marks pure KV responses (`X-Plugin-State: kv`, never
-`kv-escaped`) with `X-Plugin-State-Shared: 1`, so the snippet learns
-on-prem/plan answers again, tagged with the plugin-state tag and cached for the
-response's `Cache-Control` TTL.
+the cohort split. Shared fills are ordinary answers (`ks: 0`, tagged with both
+`capgo-plugin-state-<app>` and `capgo-plugin-state-<app>:snippet`, normal fill
+TTL — including v6 override-exclusion fills, since every `channel_devices`
+write republishes the app doc and purges the plugin-state tags). Every
+`plugin_state` publication schedules snippet-only follow-up purges
+(`plugin_state_snippet` at +3s, +10s, and +30s) so an in-flight worker response
+that raced the initial purge cannot leave a stale snippet answer behind without
+re-evicting the worker's newly prewarmed document cache. The Worker then marks
+pure KV responses (`X-Plugin-State: kv`, never `kv-escaped`) with
+`X-Plugin-State-Shared: 1`, so the snippet learns on-prem/plan answers again,
+tagged with both plugin-state tags and cached for the response's
+`Cache-Control` TTL.
 
 Read failures, invalid documents, missing bundle-name keys, and missing manifest
 keys use the existing replica path, including in authoritative app mode.

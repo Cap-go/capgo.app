@@ -13,7 +13,7 @@ const VERSIONS_TAG_SUFFIX = ':versions'
  * - `versions`: bundle-name lookups, purged on any app_versions identity
  *   change so uploads never evict the main tag
  */
-export type UpdatesCachePurgeScope = 'app' | 'versions' | 'plugin_state'
+export type UpdatesCachePurgeScope = 'app' | 'versions' | 'plugin_state' | 'plugin_state_snippet' | 'files'
 
 function sanitizeAppId(appId: string) {
   return appId.toLowerCase().replace(/[^a-z0-9._-]/g, '_')
@@ -38,6 +38,16 @@ export function pluginStateAppCacheTag(appId: string) {
   return `capgo-plugin-state-${sanitizeAppId(appId)}`
 }
 
+/**
+ * Snippet-only companion of `pluginStateAppCacheTag`: purged on follow-up
+ * re-purges (+3s / +10s / +30s) after a publication so an in-flight worker
+ * response that raced the initial purge cannot leave a stale snippet answer
+ * cached, without re-evicting the worker's newly prewarmed document cache.
+ */
+export function pluginStateSnippetAppCacheTag(appId: string) {
+  return `capgo-plugin-state-${sanitizeAppId(appId)}:snippet`
+}
+
 /** Every files snippet copy carries this tag: one purge drops them all. */
 export const FILES_EDGE_CACHE_TAG = 'capgo-files-v1'
 
@@ -50,6 +60,8 @@ export function filesEdgeAppCacheTag(appId: string) {
 export function updatesCacheTagForScope(appId: string, scope: string | null | undefined) {
   if (scope === 'plugin_state')
     return pluginStateAppCacheTag(appId)
+  if (scope === 'plugin_state_snippet')
+    return pluginStateSnippetAppCacheTag(appId)
   if (scope === 'files')
     return filesEdgeAppCacheTag(appId)
   return scope === 'versions' ? updatesVersionsCacheTag(appId) : updatesAppCacheTag(appId)
