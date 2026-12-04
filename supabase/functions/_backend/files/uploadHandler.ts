@@ -258,7 +258,8 @@ export class UploadHandler extends DurableObject {
       r2Key,
     })
 
-    const { offset: existingUploadOffset } = await this.getStoredUploadState()
+    const { offset: existingUploadOffset, info: existingUploadInfo } = await this.getStoredUploadState()
+    const hasExistingState = existingUploadOffset != null || existingUploadInfo != null
     if (existingUploadOffset != null && existingUploadOffset > 0) {
       cloudlog({
         requestId: c.get('requestId'),
@@ -368,6 +369,7 @@ export class UploadHandler extends DurableObject {
       r2Key,
       uploadLength,
       hasContent,
+      hasExistingState,
     }
   }
 
@@ -392,7 +394,7 @@ export class UploadHandler extends DurableObject {
       checksum,
     })
 
-    const { r2Key, uploadLength, hasContent } = await this.initCreate(c, uploadMetadata)
+    const { r2Key, uploadLength, hasContent, hasExistingState } = await this.initCreate(c, uploadMetadata)
     cloudlog({
       requestId: c.get('requestId'),
       message: 'TUS create - initialized',
@@ -425,7 +427,7 @@ export class UploadHandler extends DurableObject {
     const canDeferPersistence = (!hasContent && uploadLength === 0)
       || (hasContent && !Number.isNaN(uploadLength) && uploadLength <= BUFFER_SIZE)
 
-    this.persistedToStorage = false
+    this.persistedToStorage = hasExistingState
     this.hasTempObjectInMemory = false
     if (!canDeferPersistence) {
       await this.ensureAlarm(expiration.getTime())

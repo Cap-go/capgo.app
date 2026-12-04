@@ -954,6 +954,66 @@ describe('UploadHandler DO storage and R2 cleanup optimizations', () => {
     expect(headRes.headers.get('Upload-Length')).toBe(String(replacement.byteLength))
     expect(headRes.headers.get('X-Capgo-Manifest-Size-Receipt')).toBeTruthy()
   })
+
+  it('clears stale zero-offset DO state when a subsequent creation-with-upload completes in one shot', async () => {
+    const { AttachmentUploadHandler } = await import('../supabase/functions/_backend/files/uploadHandler.ts')
+    const { TUS_VERSION } = await import('../supabase/functions/_backend/files/util.ts')
+    const bucket = createFakeBucket()
+    const storageMap = new Map<string, any>()
+    const state = {
+      id: { toString: () => 'do-clear-zero-offset' },
+      storage: {
+        get: vi.fn(async (key: string) => storageMap.get(key)),
+        put: vi.fn(async (key: string, value: any) => { storageMap.set(key, value) }),
+        delete: vi.fn(async (key: string) => { storageMap.delete(key) }),
+        deleteAll: vi.fn(async () => { storageMap.clear() }),
+        getAlarm: vi.fn(async () => null),
+        setAlarm: vi.fn(async () => {}),
+        deleteAlarm: vi.fn(async () => {}),
+      },
+    }
+    const handler = new AttachmentUploadHandler(state as any, {
+      ENV_NAME: 'capgo_files-prod',
+      ATTACHMENT_BUCKET: bucket,
+    } as any)
+
+    // 1. Empty POST persists zero-offset state in the DO.
+    const emptyPost = await handler.fetch(new Request('http://localhost/files/upload/attachments', {
+      method: 'POST',
+      headers: {
+        'Tus-Resumable': TUS_VERSION,
+        'Upload-Length': '50',
+        'Upload-Metadata': encodeUploadMetadata(ZIP_PATH, 'application/zip'),
+      },
+    }))
+    expect(emptyPost.status).toBe(201)
+    expect(storageMap.size).toBeGreaterThan(0)
+
+    // 2. Subsequent single-part creation-with-upload POST completes and clears the stale DO state.
+    const body = new TextEncoder().encode('fresh-complete-body')
+    const cwuPost = await handler.fetch(new Request('http://localhost/files/upload/attachments', {
+      method: 'POST',
+      headers: {
+        'Tus-Resumable': TUS_VERSION,
+        'Content-Type': 'application/offset+octet-stream',
+        'Content-Length': String(body.byteLength),
+        'Upload-Length': String(body.byteLength),
+        'Upload-Metadata': encodeUploadMetadata(ZIP_PATH, 'application/zip'),
+      },
+      body,
+    }))
+    expect(cwuPost.status).toBe(201)
+    expect(storageMap.size).toBe(0)
+
+    // 3. HEAD now reports the completed R2 object rather than stale offset 0 / length 50.
+    const headRes = await handler.fetch(new Request(`http://localhost/files/upload/attachments/${ZIP_PATH}`, {
+      method: 'HEAD',
+      headers: { 'Tus-Resumable': TUS_VERSION },
+    }))
+    expect(headRes.status).toBe(200)
+    expect(headRes.headers.get('Upload-Offset')).toBe(String(body.byteLength))
+    expect(headRes.headers.get('Upload-Length')).toBe(String(body.byteLength))
+  })
 })
 
 describe('files_edge_cache snippet miss avoids duplicate caches.default entries', () => {
