@@ -359,12 +359,8 @@ async function onCheckoutComplete() {
 }
 
 async function openChangePlan(plan: Plan, index: number) {
-  // Show the permission modal instead of blocking when the user can't manage billing.
-  const orgId = currentOrganization.value?.gid
-  if (!orgId || !(await checkPermissions('org.update_billing', { orgId }))) {
-    showAdminModal.value = true
+  if (isSubscribeLoading.value[index])
     return
-  }
 
   // Above the allowance the quote must be loaded, or checkout would skip the credits.
   if (isEnterprisePlan(plan) && enterpriseMauIndex.value > 0 && !enterpriseQuote.value)
@@ -372,6 +368,15 @@ async function openChangePlan(plan: Plan, index: number) {
 
   isSubscribeLoading.value[index] = true
   try {
+    // Show the permission modal instead of blocking when the user can't manage billing.
+    const orgId = currentOrganization.value?.gid
+    if (!orgId || !(await checkPermissions('org.update_billing', { orgId }))) {
+      showAdminModal.value = true
+      return
+    }
+    if (currentOrganization.value?.gid !== orgId)
+      return
+
     if (plan.stripe_id) {
       const checkoutIsYearly = isCheckoutYearly(plan)
       const session = await startPlanCheckout(plan, checkoutIsYearly)
@@ -388,6 +393,12 @@ async function openChangePlan(plan: Plan, index: number) {
         trackPlanCheckoutStarted(plan, checkoutIsYearly, 'hosted')
         globalThis.location.href = session.url
       }
+    }
+  }
+  catch (error) {
+    if (!(error instanceof CheckoutAmountLimitError)) {
+      console.error('Failed to start plan checkout', error)
+      toast.error(t('billing-checkout-error'))
     }
   }
   finally {
@@ -423,19 +434,22 @@ function bankTransferErrorMessage(code: string) {
 }
 
 async function openBankTransfer(plan: Plan, index: number) {
-  const orgId = currentOrganization.value?.gid
-  if (!orgId || !(await checkPermissions('org.update_billing', { orgId }))) {
-    showAdminModal.value = true
-    return
-  }
-  // The organization can change while the permission check runs.
-  if (currentOrganization.value?.gid !== orgId)
+  if (isSubscribeLoading.value[index])
     return
   if (isBankTransferDisabled(plan))
     return
 
   isSubscribeLoading.value[index] = true
   try {
+    const orgId = currentOrganization.value?.gid
+    if (!orgId || !(await checkPermissions('org.update_billing', { orgId }))) {
+      showAdminModal.value = true
+      return
+    }
+    // The organization can change while the permission check runs.
+    if (currentOrganization.value?.gid !== orgId)
+      return
+
     const session = await startPlanCheckout(plan, true, 'bank_transfer')
     if (!session) {
       if (!checkoutAmountLimit.value)

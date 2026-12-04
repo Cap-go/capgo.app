@@ -277,6 +277,8 @@ export async function takePhoto(onError: PhotoErrorTarget, isLoading: Ref<boolea
   }
   catch (e) {
     console.error(e)
+  }
+  finally {
     isLoading.value = false
   }
 }
@@ -324,6 +326,8 @@ export async function pickPhoto(onError: PhotoErrorTarget, isLoading: Ref<boolea
   }
   catch (e) {
     console.error(e)
+  }
+  finally {
     isLoading.value = false
   }
 }

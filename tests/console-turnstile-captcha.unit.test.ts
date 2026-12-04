@@ -35,4 +35,21 @@ describe('consoleTurnstileCaptcha', () => {
     await expect(pending).resolves.toBe('fresh-token')
     vi.useRealTimers()
   })
+
+  it('clears the polling interval and rejects if getToken throws', async () => {
+    vi.useFakeTimers()
+    let calls = 0
+    const pending = waitForTurnstileToken(() => {
+      calls += 1
+      if (calls === 1)
+        return ''
+      throw new Error('widget torn down')
+    }, 1000)
+    const rejection = expect(pending).rejects.toThrow('widget torn down')
+    await vi.advanceTimersByTimeAsync(50)
+    await rejection
+    await vi.advanceTimersByTimeAsync(250)
+    expect(calls).toBe(2)
+    vi.useRealTimers()
+  })
 })

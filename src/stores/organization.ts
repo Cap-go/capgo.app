@@ -978,10 +978,22 @@ export const useOrganizationStore = defineStore('organization', () => {
     const { data, error } = await capgo.from('orgs')
       .delete()
       .eq('id', orgId)
+      .select('id')
 
     if (error) {
       console.error('Organization deletion failed:', error.message)
       return { data, error }
+    }
+
+    if (!data?.length) {
+      const notDeletedError = new Error('Organization could not be deleted')
+      console.error('Organization deletion affected zero rows:', orgId)
+      return { data: null, error: notDeletedError }
+    }
+
+    _organizations.value.delete(orgId)
+    if (currentOrganization.value?.gid === orgId) {
+      currentOrganization.value = undefined
     }
 
     return { data, error: null }

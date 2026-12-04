@@ -32,6 +32,8 @@
   "signing-profile-bundle-id": "Form label for the native iOS bundle identifier associated with the selected Apple provisioning profile.",
   "signing-profile-name": "Name of the selected Apple provisioning profile.",
   "signing-profile-required": "Validation message when the profile file, profile name or native bundle identifier is missing.",
+  "signing-empty": "Validation message shown when the user submits the build signing credentials form without entering any value or selecting any file.",
+  "signing-file-too-large": "Error message shown when a selected build signing credential file is larger than 7 MB.",
   "signing-provision-profile": "File picker for the Apple provisioning profile.",
   "signing-save-failed": "Error message after an unsuccessful credential upload.",
   "signing-saved": "Confirmation after the credential upload succeeds.",

@@ -64,7 +64,8 @@ async function fetchVersionName(dbClient: PgQueryClient, body: SetChannelBody) {
      FROM public.app_versions
      WHERE id = $1
        AND app_id = $2
-       AND deleted = false`,
+       AND deleted = false
+     FOR UPDATE`,
     [body.version_id, body.app_id],
   )
 
@@ -123,13 +124,13 @@ export async function setChannelInTransaction(
   const channel = await fetchTargetChannel(dbClient, body)
   await assertCanPromoteChannelInTransaction(c, body, apikey, dbClient, channel === null)
 
-  // The preview-delete route takes this same transaction-scoped lock before
-  // checking references and soft-deleting the bundle.
+  // Lock app_versions FOR UPDATE before pg_advisory_xact_lock to match
+  // public.lock_channel_bundle_lifecycle and prevent AB-BA deadlocks with deletes/cleanup.
+  const versionName = await fetchVersionName(dbClient, body)
   await dbClient.query(
     'SELECT pg_catalog.pg_advisory_xact_lock($1::bigint)',
     [body.version_id],
   )
-  const versionName = await fetchVersionName(dbClient, body)
 
   if (!channel) {
     throw simpleError('cannot_find_channel', 'Cannot find channel')

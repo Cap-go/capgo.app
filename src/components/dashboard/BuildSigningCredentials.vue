@@ -8,6 +8,7 @@ const { t } = useI18n()
 const platform = ref<'ios' | 'android'>('ios')
 const busy = ref(false)
 const feedback = ref('')
+const feedbackIsError = ref(false)
 const fields = {
   ios: [
     ['BUILD_CERTIFICATE_BASE64', '.p12', 'signing-certificate'],
@@ -46,14 +47,19 @@ async function save(event: SubmitEvent) {
   const values = new FormData(form)
   busy.value = true
   feedback.value = ''
+  feedbackIsError.value = false
   try {
     const credentials: Record<string, string> = {}
-    await Promise.all(fields[platform.value].map(async ([key]) => {
+    await Promise.all(fields[platform.value].map(async ([key, type]) => {
       const value = values.get(key)
-      if (value instanceof File && value.size)
+      if (value instanceof File && value.size) {
         credentials[key] = await encodeFile(value)
-      else if (typeof value === 'string' && value)
-        credentials[key] = value
+      }
+      else if (typeof value === 'string') {
+        const normalized = type === 'password' ? value : value.trim()
+        if (normalized)
+          credentials[key] = normalized
+      }
     }))
     // A new certificate replaces its password too: an empty field means "no password", and the
     // explicit empty value clears a password stored for the previous certificate (merge mode).
@@ -70,6 +76,8 @@ async function save(event: SubmitEvent) {
       delete credentials.profileBundleId
       delete credentials.profileName
     }
+    if (Object.keys(credentials).length === 0)
+      throw new Error('empty-credentials')
     const { error } = await invokeCapgoApi('build/credentials/session', {
       method: 'PUT',
       retries: 0,
@@ -78,10 +86,19 @@ async function save(event: SubmitEvent) {
     if (error)
       throw error
     form.reset()
+    feedbackIsError.value = false
     feedback.value = 'signing-saved'
   }
   catch (error) {
-    feedback.value = error instanceof Error && error.message === 'incomplete-profile' ? 'signing-profile-required' : 'signing-save-failed'
+    feedbackIsError.value = true
+    if (error instanceof Error && error.message === 'incomplete-profile')
+      feedback.value = 'signing-profile-required'
+    else if (error instanceof Error && error.message === 'empty-credentials')
+      feedback.value = 'signing-empty'
+    else if (error instanceof Error && error.message === 'file-size')
+      feedback.value = 'signing-file-too-large'
+    else
+      feedback.value = 'signing-save-failed'
   }
   finally {
     busy.value = false
@@ -110,12 +127,18 @@ async function save(event: SubmitEvent) {
           <input v-else :name="key" :type="type" class="d-input d-input-bordered">
           <span v-if="key === 'P12_PASSWORD'" class="text-xs text-gray-500 dark:text-gray-400">{{ t('signing-certificate-password-hint') }}</span>
         </label>
-        <button type="submit" class="d-btn d-btn-primary justify-self-start">
+        <button type="submit" class="d-btn d-btn-primary justify-self-start" :aria-busy="busy ? 'true' : 'false'">
+          <span v-if="busy" class="d-loading d-loading-spinner d-loading-xs" aria-hidden="true" />
           {{ t('save') }}
         </button>
       </fieldset>
     </form>
-    <output v-if="feedback">
+    <output
+      v-if="feedback"
+      :role="feedbackIsError ? 'alert' : 'status'"
+      class="mt-2 block text-sm"
+      :class="feedbackIsError ? 'text-rose-700 dark:text-rose-300' : 'text-emerald-700 dark:text-emerald-300'"
+    >
       {{ t(feedback) }}
     </output>
   </details>

@@ -45,7 +45,7 @@ const resendEmail = ref('')
 const resendSubmitted = ref(false)
 const resendFormErrors = ref<string[]>([])
 const otpSubmitted = ref(false)
-const resendEmailErrors = computed(() => validateField(resendEmail.value, [rules.required(t('email'), { trim: true })]))
+const resendEmailErrors = computed(() => validateField(resendEmail.value, [rules.required(t('email'), { trim: true }), rules.email()]))
 const otpCodeErrors = computed(() => validateField(otpVerificationCode.value, [
   rules.required(t('email-otp-code-required'), { trim: true }),
   rules.length(t('email-otp-code-required'), 6),
@@ -196,6 +196,9 @@ async function submit(form: { email: string }) {
       else
         toast.success(t('confirm-email-sent'))
     }
+    catch (error) {
+      showResendError(error instanceof Error && error.message ? error.message : t('confirm-email-send-failed'))
+    }
     finally {
       isLoading.value = false
     }
@@ -233,7 +236,7 @@ function onResendSubmit() {
   resendFormErrors.value = []
   if (resendEmailErrors.value.length)
     return
-  return submit({ email: resendEmail.value })
+  return submit({ email: resendEmail.value.trim() })
 }
 
 async function loadEmailVerificationState() {

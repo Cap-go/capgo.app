@@ -551,12 +551,30 @@ app.get('/', async (c) => {
       }
       else {
         const replicaDrizzle = getDrizzleClient(replicaPgClient)
-        const [subscriptionResult, canaryResult] = await Promise.all([
+        const [subscriptionSettled, canarySettled] = await Promise.allSettled([
           querySubscriptionHealth(replicaDrizzle, thresholdSeconds),
           getCachedDataCanary(c, drizzleClient, replicaDrizzle, replicaSource),
         ])
-        subscription = subscriptionResult
-        dataCanary = canaryResult
+        if (subscriptionSettled.status === 'fulfilled') {
+          subscription = subscriptionSettled.value
+        }
+        else {
+          cloudlogErr({ requestId: c.get('requestId'), message: 'replication_subscription_check_failed', error: subscriptionSettled.reason })
+          subscription = {
+            ...skippedSubscription('replica_check_failed'),
+            status: 'ko',
+          }
+        }
+        if (canarySettled.status === 'fulfilled') {
+          dataCanary = canarySettled.value
+        }
+        else {
+          cloudlogErr({ requestId: c.get('requestId'), message: 'replication_canary_check_failed', error: canarySettled.reason })
+          dataCanary = {
+            ...skippedDataCanary('replica_check_failed'),
+            status: 'ko',
+          }
+        }
       }
     }
     catch (error) {

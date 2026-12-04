@@ -33,15 +33,21 @@ export function waitForTurnstileToken(
   return new Promise((resolve, reject) => {
     const started = Date.now()
     const interval = globalThis.setInterval(() => {
-      const token = getToken().trim()
-      if (token) {
-        globalThis.clearInterval(interval)
-        resolve(token)
-        return
+      try {
+        const token = getToken().trim()
+        if (token) {
+          globalThis.clearInterval(interval)
+          resolve(token)
+          return
+        }
+        if (Date.now() - started >= timeoutMs) {
+          globalThis.clearInterval(interval)
+          reject(new Error('turnstile_token_timeout'))
+        }
       }
-      if (Date.now() - started >= timeoutMs) {
+      catch (error) {
         globalThis.clearInterval(interval)
-        reject(new Error('turnstile_token_timeout'))
+        reject(error)
       }
     }, 50)
   })

@@ -763,17 +763,19 @@ async function ensureUpdateBillingAccess() {
 }
 
 async function handleBuyCredits() {
-  if (!(await ensureUpdateBillingAccess()))
-    return
-  const orgId = currentOrganization.value?.gid
-  if (!orgId)
+  if (isStartingCheckout.value)
     return
   if (!isTopUpQuantityValid.value || topUpQuantity.value === null) {
     toast.error(t('credits-top-up-quantity-invalid'))
     return
   }
+  isStartingCheckout.value = true
   try {
-    isStartingCheckout.value = true
+    if (!(await ensureUpdateBillingAccess()))
+      return
+    const orgId = currentOrganization.value?.gid
+    if (!orgId)
+      return
     const session = await startCreditTopUp(orgId, topUpQuantity.value)
     if (session.kind === 'embedded')
       embeddedCheckout.value = session
@@ -782,6 +784,7 @@ async function handleBuyCredits() {
   }
   catch (error) {
     console.error('Failed to initiate credit checkout', error)
+    toast.error(t('billing-checkout-error'))
   }
   finally {
     isStartingCheckout.value = false

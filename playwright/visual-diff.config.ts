@@ -1579,6 +1579,26 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
       await page.locator('[data-test="confirm-button"]').waitFor({ state: 'visible', timeout: 30_000 })
     },
   },
+  {
+    // The set-password submit button uses a specific password action label.
+    slug: 'onboarding-set-password',
+    path: '/onboarding/set_password#refresh_token=visual-diff-token',
+    auth: false,
+    prepare: async (page) => {
+      await page.route('**/auth/v1/token**', route => route.fulfill({
+        status: 200,
+        json: {
+          access_token: 'visual-diff',
+          refresh_token: 'visual-diff-token',
+          expires_in: 3600,
+          token_type: 'bearer',
+          user: { id: '00000000-0000-0000-0000-000000000000' },
+        },
+      }))
+      await page.reload()
+      await page.locator('#set-password').waitFor({ state: 'visible', timeout: 30_000 })
+    },
+  },
 ]
 
 export const visualDiffViewport = {

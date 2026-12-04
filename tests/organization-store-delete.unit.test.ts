@@ -2,7 +2,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, ref, watch } from 'vue'
 
-const mockEq = vi.fn()
+const mockDeleteSelect = vi.fn()
+const mockEq = vi.fn(() => ({ select: mockDeleteSelect }))
 const mockDelete = vi.fn(() => ({ eq: mockEq }))
 const mockIn = vi.fn()
 // The app catalog is read in pages (.in().order().range()); other app reads
@@ -97,7 +98,8 @@ describe('organization store deleteOrganization', () => {
     mainStore.auth = { id: 'auth-user-123' }
     mainStore.user = { id: 'user-123' }
     mainStore.isAdmin = false
-    mockEq.mockResolvedValue({ data: null, error: null })
+    mockEq.mockReturnValue({ select: mockDeleteSelect })
+    mockDeleteSelect.mockResolvedValue({ data: [{ id: 'org-rbac-super-admin' }], error: null })
     mockIn.mockResolvedValue({ data: [], error: null })
     vi.stubGlobal('localStorage', {
       getItem: vi.fn(),
@@ -121,6 +123,25 @@ describe('organization store deleteOrganization', () => {
     expect(result.error).toBeNull()
     expect(mockFrom).toHaveBeenCalledWith('orgs')
     expect(mockEq).toHaveBeenCalledWith('id', orgId)
+    expect(mockDeleteSelect).toHaveBeenCalledWith('id')
+    expect(store.getAllOrgs().has(orgId)).toBe(false)
+  })
+
+  it('fails and keeps local org state when deletion affects zero rows', async () => {
+    mockDeleteSelect.mockResolvedValueOnce({ data: [], error: null })
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore()
+    const orgId = 'org-rls-blocked'
+
+    store.getAllOrgs().set(orgId, {
+      gid: orgId,
+      role: 'org_super_admin',
+    } as any)
+
+    const result = await store.deleteOrganization(orgId)
+
+    expect(result.error).toBeInstanceOf(Error)
+    expect(store.getAllOrgs().has(orgId)).toBe(true)
   })
 
   it('rejects org deletion for lower org roles', async () => {

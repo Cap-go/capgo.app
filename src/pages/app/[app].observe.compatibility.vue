@@ -338,8 +338,10 @@ async function loadAppInfo() {
 }
 
 const COMPATIBILITY_EVENTS_LIMIT = 500
+const eventsLoadFailed = ref(false)
 
 async function loadEvents() {
+  eventsLoadFailed.value = false
   try {
     // Newest events only: older ones are history, and every row also drives
     // channel and bundle lookups below.
@@ -352,7 +354,9 @@ async function loadEvents() {
 
     if (error) {
       console.error('[Compatibility] Error loading events:', error)
+      eventsLoadFailed.value = true
       events.value = []
+      toast.error(t('something-went-wrong-try-again-later'))
       return
     }
 
@@ -360,7 +364,9 @@ async function loadEvents() {
   }
   catch (error) {
     console.error('[Compatibility] Error loading events:', error)
+    eventsLoadFailed.value = true
     events.value = []
+    toast.error(t('something-went-wrong-try-again-later'))
   }
 }
 
@@ -771,9 +777,23 @@ watchEffect(async () => {
               </div>
             </section>
 
+            <!-- Load error state -->
+            <div
+              v-if="compatibilityView === 'events' && !isLoading && eventsLoadFailed"
+              role="alert"
+              class="flex flex-col items-center justify-center gap-3 py-16 text-center border rounded-xl border-rose-200 bg-white shadow-sm dark:border-rose-900/60 dark:bg-slate-800/60"
+            >
+              <p class="text-base font-semibold text-slate-900 dark:text-white">
+                {{ t('something-went-wrong-try-again-later') }}
+              </p>
+              <button type="button" class="d-btn d-btn-sm d-btn-primary" @click="loadEvents">
+                {{ t('retry') }}
+              </button>
+            </div>
+
             <!-- Empty state -->
             <div
-              v-if="compatibilityView === 'events' && !isLoading && visibleGroups.length === 0"
+              v-else-if="compatibilityView === 'events' && !isLoading && visibleGroups.length === 0"
               class="flex flex-col items-center justify-center py-16 text-center border rounded-xl border-slate-200 bg-white shadow-sm dark:border-white/10 dark:bg-slate-800/60"
             >
               <IconCheckCircle class="w-12 h-12 mb-4 text-emerald-500" />

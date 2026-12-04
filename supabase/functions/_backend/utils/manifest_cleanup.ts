@@ -14,10 +14,12 @@ export async function deleteVersionManifestBatch(database: ReturnType<typeof get
   return database.transaction(async (tx) => {
     await tx.execute(sql`SET LOCAL statement_timeout = '15s'`)
     await tx.execute(sql`SET LOCAL lock_timeout = '2s'`)
-    await tx.execute(sql`SELECT pg_catalog.pg_advisory_xact_lock(${versionId}::bigint)`)
+    // Lock app_versions FOR UPDATE before pg_advisory_xact_lock to match
+    // public.lock_channel_bundle_lifecycle and prevent AB-BA deadlocks.
     const version = await tx.execute<{ deleted: boolean, deleted_at: string | null }>(sql`
       SELECT deleted, deleted_at FROM public.app_versions WHERE id = ${versionId} FOR UPDATE
     `)
+    await tx.execute(sql`SELECT pg_catalog.pg_advisory_xact_lock(${versionId}::bigint)`)
     if (!version.rows[0] || (!version.rows[0].deleted && !version.rows[0].deleted_at))
       return { deleted: 0, complete: true }
 

@@ -5,6 +5,7 @@ import { Capacitor } from '@capacitor/core'
 import { computed, h, ref, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
+import { toast } from 'vue-sonner'
 import IconSettings from '~icons/heroicons/cog-8-tooth'
 import { useConsole } from '~/services/console'
 import { formatDate } from '~/services/date'
@@ -226,14 +227,20 @@ function openPackage(app: Database['public']['Tables']['apps']['Row']) {
 async function openOneVersion(app: Database['public']['Tables']['apps']['Row']) {
   if (!app.last_version)
     return
-  const { data: versionData } = await capgo
+  const { data: versionData, error } = await capgo
     .from('app_versions')
     .select('id')
     .eq('app_id', app.app_id)
     .eq('name', app.last_version)
     .single()
 
-  router.push(`/app/${app.app_id}/bundle/${versionData?.id}`)
+  if (error || !versionData?.id) {
+    console.error('Failed to find bundle version:', error)
+    toast.error(t('cannot-find-version'))
+    return
+  }
+
+  router.push(`/app/${app.app_id}/bundle/${versionData.id}`)
 }
 
 type SortableApp = Record<string, any>

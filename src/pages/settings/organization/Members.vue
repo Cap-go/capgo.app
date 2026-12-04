@@ -236,10 +236,10 @@ function updateInviteNewUserButton() {
 }
 
 const filteredMembers = computed(() => {
-  if (!search.value)
+  const searchLower = search.value.trim().toLowerCase()
+  if (!searchLower)
     return members.value
 
-  const searchLower = search.value.toLowerCase()
   return members.value.filter((member) => {
     const emailMatch = member.email.toLowerCase().includes(searchLower)
     return emailMatch
@@ -808,7 +808,7 @@ async function cannotDeleteOwner() {
                 text: t('delegate'),
                 role: 'primary',
                 id: 'confirm-button',
-                handler: () => {
+                handler: async () => {
                   if (!selectedUserToDelegateAdmin.value) {
                     toast.error(t('please-select-user'))
                     return false
@@ -821,11 +821,16 @@ async function cannotDeleteOwner() {
                     return false
                   }
 
-                  _changeMemberPermission(selectedUser, 'org_super_admin')
+                  const promoted = await _changeMemberPermission(selectedUser, 'org_super_admin')
+                  if (!promoted)
+                    return false
+
+                  const deleted = await _deleteMember(currentMember)
+                  if (!deleted)
+                    return false
+
                   selectedUserToDelegateAdmin.value = null
-                  _deleteMember(currentMember)
-                  // redirect to /app
-                  router.push('/apps')
+                  await router.push('/apps')
 
                   return true
                 },
@@ -918,25 +923,27 @@ async function refreshAfterMemberDeletion(member: OrganizationMemberRow) {
   }
 }
 
-async function _deleteMember(member: OrganizationMemberRow) {
+async function _deleteMember(member: OrganizationMemberRow): Promise<boolean> {
   isLoading.value = true
 
   try {
     if (member.is_tmp) {
       await rescindInvitation(member.email)
-      return
+      return true
     }
 
     const deleted = await deletePersistedMember(member)
     if (!deleted)
-      return
+      return false
 
     toast.success(t('member-deleted'))
     await refreshAfterMemberDeletion(member)
+    return true
   }
   catch (error) {
     console.error('Deletion failed:', error)
     toast.error(t('deletion-failed'))
+    return false
   }
   finally {
     isLoading.value = false
@@ -1001,7 +1008,7 @@ function handleRbacInviteUpdateError(error: { message?: string }, options: { toa
   return toastMessage
 }
 
-async function updateRbacMemberRole(member: OrganizationMemberRow, perm: string) {
+async function updateRbacMemberRole(member: OrganizationMemberRow, perm: string): Promise<boolean> {
   const { data, error } = await capgo.rpc('update_org_member_role', {
     p_org_id: currentOrganization.value?.gid ?? '',
     p_user_id: member.uid,
@@ -1011,20 +1018,24 @@ async function updateRbacMemberRole(member: OrganizationMemberRow, perm: string)
   if (error) {
     console.error('Error updating RBAC role:', error)
     handleRbacRoleUpdateError(error)
-    return
+    return false
   }
 
   if (data === 'OK') {
     toast.success(t('permission-changed'))
     await reloadData()
+    return true
   }
+
+  toast.error(t('cannot-change-permission'))
+  return false
 }
 
-async function updateRbacInviteRole(member: OrganizationMemberRow, perm: string) {
+async function updateRbacInviteRole(member: OrganizationMemberRow, perm: string): Promise<boolean> {
   const orgId = currentOrganization.value?.gid ?? ''
   if (!orgId) {
     toast.error(t('cannot-change-permission'))
-    return
+    return false
   }
 
   const { data, error } = member.is_tmp
@@ -1042,13 +1053,13 @@ async function updateRbacInviteRole(member: OrganizationMemberRow, perm: string)
   if (error) {
     console.error('Error updating RBAC invite role:', error)
     handleRbacInviteUpdateError(error)
-    return
+    return false
   }
 
   if (data === 'OK') {
     toast.success(t('permission-changed'))
     await reloadData()
-    return
+    return true
   }
 
   if (data) {
@@ -1057,26 +1068,28 @@ async function updateRbacInviteRole(member: OrganizationMemberRow, perm: string)
     const toastMessage = handleRbacInviteUpdateError({ message: responseMessage }, { toast: false })
     toast.error(toastMessage)
   }
+  return false
 }
 
-async function _changeMemberPermission(member: OrganizationMemberRow, perm: string) {
+async function _changeMemberPermission(member: OrganizationMemberRow, perm: string): Promise<boolean> {
   isLoading.value = true
   try {
     if (!currentOrganization.value) {
       toast.error(t('no-permission'))
-      return
+      return false
     }
 
     if (isInviteMember(member)) {
-      await updateRbacInviteRole(member, perm as string)
+      return await updateRbacInviteRole(member, perm as string)
     }
     else {
-      await updateRbacMemberRole(member, perm as string)
+      return await updateRbacMemberRole(member, perm as string)
     }
   }
   catch (error) {
     console.error('Permission change failed:', error)
     toast.error(t('permission-change-failed'))
+    return false
   }
   finally {
     isLoading.value = false
