@@ -293,9 +293,13 @@ async function fillBase(c: Context, appId: string, blockProviderInfraRequests: b
   // (reconciled against R2 on fill and purged via pluginStateAppCacheTag on
   // every publication), not a read replica, so they keep the normal fill TTL.
   // Partial/non-authoritative KV canary fills stay tightly bounded.
-  const ttl = kvServed
-    ? (kvCanary ? Math.min(planTtl, PLUGIN_STATE_FILL_MAX_TTL_SECONDS) : planTtl)
-    : await edgeCacheTtlForReplicaLag(c, planTtl, replicaSource ?? undefined)
+  let ttl: number
+  if (!kvServed)
+    ttl = await edgeCacheTtlForReplicaLag(c, planTtl, replicaSource ?? undefined)
+  else if (kvCanary)
+    ttl = Math.min(planTtl, PLUGIN_STATE_FILL_MAX_TTL_SECONDS)
+  else
+    ttl = planTtl
   // Both scopes: the answer depends on the channel (main tag) and on the
   // served bundle row (versions tag: deleted, key_id). A KV answer also
   // leaves with its snapshot: publications purge only the plugin-state tag.
