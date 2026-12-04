@@ -140,6 +140,9 @@ describe('createOnboardingAppFromDraft', () => {
       existingAppSetup: 'manual',
       storeUrl: '',
       importedStoreAppId: '',
+      iconDataUrl: null,
+      storeIconDataUrl: null,
+      storeScreenshotUrl: null,
     }, 'Example')).rejects.toBeInstanceOf(OnboardingAppIdConflictError)
 
     expect(mocks.invokeCapgoApi).toHaveBeenCalledTimes(1)
