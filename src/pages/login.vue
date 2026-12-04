@@ -260,7 +260,9 @@ async function logoutFromProfileRecovery() {
 async function checkMfa() {
   const { data: mfaFactors, error: mfaError } = await capgo.auth.mfa.listFactors()
   if (mfaError) {
-    formErrors.value = ['See browser console']
+    // End the spinner too, or the sign-in button stays disabled with no way to retry.
+    isLoading.value = false
+    formErrors.value = [t('something-went-wrong-try-again-later')]
     console.error('Cannot get MFA factors', mfaError)
     return false
   }
@@ -283,7 +285,7 @@ async function checkMfa() {
     const { data: challenge, error: errorChallenge } = await capgo.auth.mfa.challenge({ factorId: mfaFactor.id })
     if (errorChallenge) {
       isLoading.value = false
-      formErrors.value = ['See browser console']
+      formErrors.value = [t('something-went-wrong-try-again-later')]
       console.error('Cannot challenge mfa', errorChallenge)
       return false
     }
@@ -630,7 +632,7 @@ async function checkAuthUser() {
   if (mfaData.currentLevel === 'aal1' && mfaData.nextLevel === 'aal2') {
     const { data: mfaFactors, error } = await capgo.auth.mfa.listFactors()
     if (error) {
-      formErrors.value = ['See browser console']
+      formErrors.value = [t('something-went-wrong-try-again-later')]
       console.error('Cannot get MFA factors', error)
       isLoading.value = false
       return
@@ -640,7 +642,7 @@ async function checkAuthUser() {
 
     const { data: challenge, error: errorChallenge } = await capgo.auth.mfa.challenge({ factorId: mfaFactor!.id })
     if (errorChallenge) {
-      formErrors.value = ['See browser console']
+      formErrors.value = [t('something-went-wrong-try-again-later')]
       console.error('Cannot challenge mfa', errorChallenge)
       isLoading.value = false
       return

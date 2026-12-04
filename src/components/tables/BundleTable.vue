@@ -165,11 +165,11 @@ async function showUnlinkDialog(message: string): Promise<boolean> {
     description: message,
     buttons: [
       {
-        text: t('no'),
+        text: t('keep-bundle'),
         role: 'cancel',
       },
       {
-        text: t('yes'),
+        text: t('unlink-channels'),
         role: 'primary',
         handler: () => {
           shouldUnlink = true
@@ -369,20 +369,23 @@ async function deleteOne(one: Element) {
       return
     }
 
-    const { error: delAppError } = await (didCancelRes === 'normal'
+    const { data: deletedRows, error: delAppError } = await (didCancelRes === 'normal'
       ? capgo
           .from('app_versions')
           .update({ deleted: true })
           .eq('app_id', one.app_id)
           .eq('id', one.id)
+          .select('id')
       : capgo
           .from('app_versions')
           .delete()
           .eq('app_id', one.app_id)
           .eq('id', one.id)
+          .select('id')
     )
 
-    if (delAppError) {
+    // Zero changed rows is not a success, even without an error.
+    if (delAppError || !deletedRows?.length) {
       toast.error(t('cannot-delete-bundle'))
       return
     }
@@ -555,20 +558,24 @@ async function massDelete() {
     return
   }
 
-  const { error: delAppError } = await (didCancelRes === 'normal'
+  const selectedIds = (selectedElements.value as any).map((val: Element) => val.id)
+  const { data: deletedRows, error: delAppError } = await (didCancelRes === 'normal'
     ? capgo
         .from('app_versions')
         .update({ deleted: true })
         .eq('app_id', props.appId)
-        .in('id', (selectedElements.value as any).map((val: Element) => val.id))
+        .in('id', selectedIds)
+        .select('id')
     : capgo
         .from('app_versions')
         .delete()
         .eq('app_id', props.appId)
-        .in('id', (selectedElements.value as any).map((val: Element) => val.id))
+        .in('id', selectedIds)
+        .select('id')
   )
 
-  if (delAppError) {
+  // Zero changed rows is not a success, even without an error.
+  if (delAppError || !deletedRows?.length) {
     toast.error(t('cannot-delete-bundles'))
   }
   else {

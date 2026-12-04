@@ -88,7 +88,7 @@ async function deleteAccount() {
     title: t('are-u-sure'),
     buttons: [
       {
-        text: t('button-remove'),
+        text: t('delete-account'),
         role: 'danger',
         handler: async () => {
           const capgoClient = useConsole()

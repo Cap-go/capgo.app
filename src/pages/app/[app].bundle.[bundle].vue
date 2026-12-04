@@ -839,11 +839,11 @@ async function deleteBundle() {
         }),
         buttons: [
           {
-            text: t('no'),
+            text: t('keep-bundle'),
             role: 'cancel',
           },
           {
-            text: t('yes'),
+            text: t('unlink-channels'),
             role: 'primary',
             handler: () => {
               shouldUnlink = true

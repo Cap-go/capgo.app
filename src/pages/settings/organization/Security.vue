@@ -1005,6 +1005,8 @@ async function handleSettingChange() {
 async function saveApikeyPolicy() {
   if (!currentOrganization.value || !hasOrgPerm.value) {
     toast.error(t('no-permission'))
+    // The checkbox already flipped: put the saved value back.
+    loadApikeyPolicyFromOrg()
     return
   }
 
