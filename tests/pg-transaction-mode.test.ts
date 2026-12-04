@@ -135,7 +135,7 @@ describe('pooled PostgreSQL transaction access modes', () => {
       // Explicit read-only transactions on a read-write client must still reject writes.
       await expect(getDrizzleClient(writer, { logger: false }).transaction(async (tx) => {
         await tx.execute(sql`CREATE TEMP TABLE forbidden_ro_tx_write (id int)`)
-      }, { accessMode: 'read only' })).rejects.toThrow(/read-only transaction/)
+      }, { accessMode: 'read only' })).rejects.toMatchObject({ cause: { code: '25006' } })
     }
     finally {
       await close(c, writer)

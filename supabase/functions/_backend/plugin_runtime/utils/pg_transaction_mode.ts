@@ -126,6 +126,7 @@ function isClientWithTxStatus(value: unknown): value is ClientWithTxStatus {
 function isPoolWithConnectEvent(value: unknown): value is PoolWithConnectEvent {
   return typeof value === 'object'
     && value !== null
+    && !isClientWithTxStatus(value)
     && typeof (value as { connect?: unknown }).connect === 'function'
     && typeof (value as { on?: unknown }).on === 'function'
 }
@@ -287,19 +288,17 @@ export function setPgAccessMode<T extends PgHandle>(db: T, readOnly: boolean): T
   // WRITE and resetting the poisoned backend session.
   accessModes.set(db, readOnly ? 'read only' : 'read write')
   if (!readOnly) {
-    if (isPoolWithConnectEvent(db)) {
-      if (!wrappedPools.has(db)) {
-        wrappedPools.add(db)
-        db.on('connect', (client: unknown) => {
-          if (isClientWithTxStatus(client)) {
-            accessModes.set(client, 'read write')
-            installClientReadWriteRecovery(client)
-          }
-        })
-      }
-    }
-    else if (isClientWithTxStatus(db)) {
+    if (isClientWithTxStatus(db)) {
       installClientReadWriteRecovery(db)
+    }
+    else if (isPoolWithConnectEvent(db) && !wrappedPools.has(db)) {
+      wrappedPools.add(db)
+      db.on('connect', (client: unknown) => {
+        if (isClientWithTxStatus(client)) {
+          accessModes.set(client, 'read write')
+          installClientReadWriteRecovery(client)
+        }
+      })
     }
   }
   return db

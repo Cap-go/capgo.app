@@ -34,13 +34,14 @@ function createFakeClient(handler: (sql: string, values?: unknown[]) => Promise<
       throw error
     }
   })
-  const client = {
+  const client = Object.assign(new EventEmitter(), {
+    connect: vi.fn(),
     query: rawQuery,
     getTransactionStatus: () => txStatus,
     setTxStatus: (status: string | null) => { txStatus = status },
     queries,
     rawQuery,
-  }
+  })
   return client
 }
 
