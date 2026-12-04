@@ -18701,6 +18701,34 @@ $$;
 ALTER FUNCTION "public"."plugin_state_sync_tick"() OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."postgrest_pre_request"() RETURNS "void"
+    LANGUAGE "plpgsql" STABLE
+    SET "search_path" TO ''
+    AS $$
+BEGIN
+  IF current_user NOT IN ('anon', 'authenticated') THEN
+    RETURN;
+  END IF;
+
+  RAISE SQLSTATE 'PGRST' USING
+    message = json_build_object(
+      'code', '42501',
+      'message', 'This API is not public. Upgrade to the latest CLI by running the same command with npx @capgo/cli@latest.',
+      'details', NULL,
+      'hint', NULL
+    )::text,
+    detail = json_build_object('status', 403, 'headers', json_build_object())::text;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."postgrest_pre_request"() OWNER TO "postgres";
+
+
+COMMENT ON FUNCTION "public"."postgrest_pre_request"() IS 'PostgREST db_pre_request of the Capgo cloud (set by scripts/close-public-postgrest.sh): refuses anon and authenticated. Rollback: ALTER ROLE authenticator RESET pgrst.db_pre_request; NOTIFY pgrst, ''reload config'';';
+
+
+
 CREATE OR REPLACE FUNCTION "public"."prepare_plugin_state_inventory"("p_kind" "text") RETURNS "jsonb"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -40394,6 +40422,13 @@ GRANT ALL ON FUNCTION "public"."plugin_state_sync_enabled"() TO "service_role";
 
 REVOKE ALL ON FUNCTION "public"."plugin_state_sync_tick"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."plugin_state_sync_tick"() TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."postgrest_pre_request"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."postgrest_pre_request"() TO "service_role";
+GRANT ALL ON FUNCTION "public"."postgrest_pre_request"() TO "anon";
+GRANT ALL ON FUNCTION "public"."postgrest_pre_request"() TO "authenticated";
 
 
 

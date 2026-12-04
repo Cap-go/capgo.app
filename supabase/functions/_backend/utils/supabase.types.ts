@@ -7042,6 +7042,10 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: undefined
       }
+      postgrest_pre_request: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
       prepare_plugin_state_inventory: {
         Args: { p_kind: string }
         Returns: Json
