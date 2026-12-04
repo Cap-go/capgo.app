@@ -528,12 +528,27 @@ export async function tryStatelessTusCreate(
   const retryBucket = new RetryBucket(config.bucket, DEFAULT_RETRY_PARAMS)
 
   if (!hasContent && uploadLength === 0) {
+    const sid = crypto.randomUUID()
     const putResult = await putOrReuseSinglePart(c, retryBucket, r2Key, new Uint8Array(0), {
       checksum,
       contentType: uploadMetadata.filetype,
       checkExistingDelta: !usedCapabilityAuth,
+      tusSessionId: sid,
     })
     const receipt = await mintCompletedReceipt(c, retryBucket, config.receiptSecret, config.receiptBucket, r2Key, 0, putResult)
+    if (putResult.deduplicated)
+      await recordStatelessSessionCompleted(sid, expirationMs)
+    const token = await signStatelessTusToken(config.receiptSecret, {
+      v: 1,
+      k: r2Key,
+      l: 0,
+      exp: expirationMs,
+      sid,
+      ...(uploadMetadata.filetype ? { ct: uploadMetadata.filetype } : {}),
+      ...(checksum ? { cs: toBase64(checksum) } : {}),
+      ...(usedCapabilityAuth ? { cap: 1 } : {}),
+    })
+    baseLocation.searchParams.set(STATELESS_TUS_TOKEN_PARAM, token)
     return new Response(null, {
       status: 201,
       headers: buildTusHeaders({
@@ -567,12 +582,27 @@ export async function tryStatelessTusCreate(
       )
     }
 
+    const sid = crypto.randomUUID()
     const putResult = await putOrReuseSinglePart(c, retryBucket, r2Key, readResult.bytes, {
       checksum,
       contentType: uploadMetadata.filetype,
       checkExistingDelta: !usedCapabilityAuth,
+      tusSessionId: sid,
     })
     const receipt = await mintCompletedReceipt(c, retryBucket, config.receiptSecret, config.receiptBucket, r2Key, uploadLength, putResult)
+    if (putResult.deduplicated)
+      await recordStatelessSessionCompleted(sid, expirationMs)
+    const token = await signStatelessTusToken(config.receiptSecret, {
+      v: 1,
+      k: r2Key,
+      l: uploadLength,
+      exp: expirationMs,
+      sid,
+      ...(uploadMetadata.filetype ? { ct: uploadMetadata.filetype } : {}),
+      ...(checksum ? { cs: toBase64(checksum) } : {}),
+      ...(usedCapabilityAuth ? { cap: 1 } : {}),
+    })
+    baseLocation.searchParams.set(STATELESS_TUS_TOKEN_PARAM, token)
     return new Response(null, {
       status: 201,
       headers: buildTusHeaders({

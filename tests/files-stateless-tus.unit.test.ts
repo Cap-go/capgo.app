@@ -876,6 +876,84 @@ describe('UploadHandler DO storage and R2 cleanup optimizations', () => {
     expect(headRes.headers.get('X-Capgo-Manifest-Size-Receipt')).toBeTruthy()
     expect(doFetchMock).not.toHaveBeenCalled()
   })
+
+  it('binds creation-with-upload completions to a signed session so HEAD ignores older partial DO state', async () => {
+    const { AttachmentUploadHandler } = await import('../supabase/functions/_backend/files/uploadHandler.ts')
+    const { TUS_VERSION } = await import('../supabase/functions/_backend/files/util.ts')
+    const bucket = createFakeBucket()
+    const storageMap = new Map<string, any>()
+    const state = {
+      id: { toString: () => 'do-cwu-session' },
+      storage: {
+        get: vi.fn(async (key: string) => storageMap.get(key)),
+        put: vi.fn(async (key: string, value: any) => { storageMap.set(key, value) }),
+        delete: vi.fn(async (key: string) => { storageMap.delete(key) }),
+        deleteAll: vi.fn(async () => { storageMap.clear() }),
+        getAlarm: vi.fn(async () => null),
+        setAlarm: vi.fn(async () => {}),
+        deleteAlarm: vi.fn(async () => {}),
+      },
+    }
+    const doEnv = {
+      ENV_NAME: 'capgo_files-prod',
+      ATTACHMENT_BUCKET: bucket,
+      MANIFEST_SIZE_RECEIPT_SECRET: RECEIPT_SECRET,
+    }
+    const handler = new AttachmentUploadHandler(state as any, doEnv as any)
+    doFetchMock.mockImplementation((req: Request) => handler.fetch(req))
+
+    // Seed an older, partially uploaded DO session at ZIP_PATH (offset 4 of 10).
+    await handler.fetch(new Request('http://localhost/files/upload/attachments', {
+      method: 'POST',
+      headers: {
+        'Tus-Resumable': TUS_VERSION,
+        'Upload-Length': '10',
+        'Upload-Metadata': encodeUploadMetadata(ZIP_PATH, 'application/zip'),
+      },
+    }))
+    await handler.fetch(new Request(`http://localhost/files/upload/attachments/${ZIP_PATH}`, {
+      method: 'PATCH',
+      headers: {
+        'Tus-Resumable': TUS_VERSION,
+        'Content-Type': 'application/offset+octet-stream',
+        'Upload-Offset': '0',
+      },
+      body: new Uint8Array([1, 2, 3, 4]),
+    }))
+
+    // Complete a new creation-with-upload POST for ZIP_PATH.
+    const app = await createFilesApp()
+    const env = buildEnv(bucket)
+    const replacement = new TextEncoder().encode('complete-replacement-body')
+    const createRes = await app.fetch(new Request('https://files.capgo.app/files/upload/attachments', {
+      method: 'POST',
+      headers: {
+        'Authorization': 'legacy-api-key',
+        'Tus-Resumable': TUS_VERSION,
+        'Content-Type': 'application/offset+octet-stream',
+        'Content-Length': String(replacement.byteLength),
+        'Upload-Length': String(replacement.byteLength),
+        'Upload-Metadata': encodeUploadMetadata(ZIP_PATH, 'application/zip'),
+      },
+      body: replacement,
+    }), env, { waitUntil: () => {} } as any)
+    expect(createRes.status).toBe(201)
+    const location = createRes.headers.get('Location')!
+    expect(location).toContain('?t=')
+
+    // Subsequent HEAD on Location must ignore the older partial DO state and report the completed replacement.
+    const headRes = await app.fetch(new Request(location, {
+      method: 'HEAD',
+      headers: {
+        'Authorization': 'legacy-api-key',
+        'Tus-Resumable': TUS_VERSION,
+      },
+    }), env, { waitUntil: () => {} } as any)
+    expect(headRes.status).toBe(200)
+    expect(headRes.headers.get('Upload-Offset')).toBe(String(replacement.byteLength))
+    expect(headRes.headers.get('Upload-Length')).toBe(String(replacement.byteLength))
+    expect(headRes.headers.get('X-Capgo-Manifest-Size-Receipt')).toBeTruthy()
+  })
 })
 
 describe('files_edge_cache snippet miss avoids duplicate caches.default entries', () => {
