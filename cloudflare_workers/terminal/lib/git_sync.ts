@@ -123,9 +123,11 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     'if [ -n "$PREV_KEY" ] && [ "$PREV_KEY" != "$SCOPE_KEY" ] && [ -d "$GIT_BASE/scopes/$PREV_KEY" ]; then',
     '  PREV_DIR="$GIT_BASE/scopes/$PREV_KEY"',
     '  if [ -f "$PREV_DIR/MERGE_HEAD" ]; then echo "A merge is already in progress on $PREV_BRANCH. Finish resolving the conflicted files and push before switching."; echo "CAPGO_GIT_PENDING_MERGE"; exit 1; fi',
-    '  if [ "$PREV_URL" = "$CAPGO_GIT_REPOSITORY_URL" ] && [ -f "$PREV_DIR/HEAD" ]; then',
+    '  if [ -f "$PREV_DIR/HEAD" ]; then',
     '    dirty=$(GIT_DIR="$PREV_DIR" g status --porcelain 2>/dev/null || true)',
-    '    if [ -n "$dirty" ]; then echo "The workspace has uncommitted changes from branch $PREV_BRANCH. Push or clean them before switching to $CAPGO_GIT_BRANCH."; exit 1; fi',
+    action === 'pull'
+      ? '    if [ -n "$dirty" ]; then echo "The workspace has uncommitted changes from branch $PREV_BRANCH. Push or clean them before switching to $CAPGO_GIT_BRANCH."; exit 1; fi'
+      : '    if [ -n "$dirty" ] && [ "$PREV_URL" = "$CAPGO_GIT_REPOSITORY_URL" ]; then echo "The workspace has uncommitted changes from branch $PREV_BRANCH. Push or clean them before switching to $CAPGO_GIT_BRANCH."; exit 1; fi',
     '  fi',
     'fi',
     'ensure_repo() {',
@@ -148,6 +150,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
   if (action === 'push') {
     return [
       ...common,
+      'if [ -n "$PREV_DIR" ] && [ "$PREV_URL" = "$CAPGO_GIT_REPOSITORY_URL" ]; then echo "The workspace is currently on branch $PREV_BRANCH. Pull $CAPGO_GIT_BRANCH first before pushing to it."; exit 1; fi',
       'ensure_repo || exit 1',
       'sync_local_exclude || exit 1',
       'g add -A || exit 1',
@@ -170,23 +173,25 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     'printf "%s\\n" "$heads" | cut -f2 | grep -qxF "refs/heads/$CAPGO_GIT_BRANCH" || { echo "CAPGO_GIT_BRANCH_MISSING"; exit 1; }',
     // Fetch the exact branch ref verified above (never a same-named tag).
     'g fetch -q --no-tags origin "+refs/heads/$CAPGO_GIT_BRANCH:refs/remotes/origin/$CAPGO_GIT_BRANCH" 2>&1 || exit 1',
-    // Never overwrite untracked ignored local files (e.g. config.local) when FETCH_HEAD tracks the same path.
-    'g ls-files --others --ignored --exclude-standard > "$GIT_DIR/.capgo-ignored" 2>/dev/null || : > "$GIT_DIR/.capgo-ignored"',
+    // Never overwrite untracked ignored local files (e.g. config.local) when HEAD or FETCH_HEAD tracks the same path.
+    '{ g ls-files --others --ignored --exclude-standard 2>/dev/null || true; if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then GIT_DIR="$PREV_DIR" g ls-files --others --ignored --exclude-standard 2>/dev/null || true; fi; } | sort -u > "$GIT_DIR/.capgo-ignored"',
     'if [ -s "$GIT_DIR/.capgo-ignored" ]; then',
-    '  g ls-tree -r --name-only FETCH_HEAD > "$GIT_DIR/.capgo-fetch-files" 2>/dev/null || : > "$GIT_DIR/.capgo-fetch-files"',
-    '  collisions=$(grep -Fxf "$GIT_DIR/.capgo-ignored" "$GIT_DIR/.capgo-fetch-files" || true)',
-    '  rm -f "$GIT_DIR/.capgo-ignored" "$GIT_DIR/.capgo-fetch-files"',
+    '  { g ls-tree -r --name-only FETCH_HEAD 2>/dev/null || true; if g rev-parse -q --verify HEAD >/dev/null 2>&1; then g ls-tree -r --name-only HEAD 2>/dev/null || true; fi; } | sort -u > "$GIT_DIR/.capgo-target-files"',
+    '  collisions=$(grep -Fxf "$GIT_DIR/.capgo-ignored" "$GIT_DIR/.capgo-target-files" || true)',
+    '  rm -f "$GIT_DIR/.capgo-ignored" "$GIT_DIR/.capgo-target-files"',
     '  if [ -n "$collisions" ]; then echo "Pull aborted to avoid overwriting ignored local files:"; printf "%s\\n" "$collisions"; exit 1; fi',
     'else',
     '  rm -f "$GIT_DIR/.capgo-ignored"',
     'fi',
+    // Transitioning cleanly from a previously active scope: remove its clean tracked files only after
+    // fetch and ignored-collision checks passed, and when returning to an existing target scope, restore
+    // that scope's HEAD working tree (preserving unpublished commits) before merging FETCH_HEAD.
+    'if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then GIT_DIR="$PREV_DIR" g ls-files -z | xargs -0 rm -f -- 2>/dev/null || true; fi',
     'if g rev-parse -q --verify HEAD >/dev/null; then',
+    '  if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then g read-tree HEAD && g checkout-index -a || exit 1; fi',
     // --allow-unrelated-histories lets a fresh workspace that committed before pulling merge with a repo initialized with a README.
     '  g merge --no-edit --allow-unrelated-histories FETCH_HEAD 2>&1 || { if [ -f "$GIT_DIR/MERGE_HEAD" ]; then mark_active; echo "Conflicted files:"; g diff --name-only --diff-filter=U; echo "CAPGO_GIT_MERGE_CONFLICT"; fi; exit 1; }',
     'else',
-    // Switching cleanly between branches of the same repository: remove the previous branch's clean tracked files
-    // only after fetch + ignored-collision checks passed, leaving untracked/ignored files intact.
-    '  if [ -n "$PREV_DIR" ] && [ "$PREV_URL" = "$CAPGO_GIT_REPOSITORY_URL" ] && [ -f "$PREV_DIR/HEAD" ]; then GIT_DIR="$PREV_DIR" g ls-files -z | xargs -0 rm -f -- 2>/dev/null || true; fi',
     // A fresh sandbox: check out the branch without -f and with --no-overwrite-ignore so local files are never overwritten.
     '  g checkout -q --no-overwrite-ignore -B "$CAPGO_GIT_BRANCH" FETCH_HEAD 2>&1 || exit 1',
     'fi',

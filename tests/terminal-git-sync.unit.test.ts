@@ -307,6 +307,19 @@ describe.runIf(hasGit)('terminal git sync script', () => {
     const releaseFiles = execFileSync('git', ['--git-dir', branchRemote, 'ls-tree', '-r', '--name-only', 'release'], { encoding: 'utf8' })
     expect(releaseFiles).not.toContain('main-only.txt')
     expect(releaseFiles).toContain('release-next.txt')
+
+    // Pushing directly to main while the workspace holds release's files is rejected.
+    expect(run('push', ws, 'wrong branch push', branchRemote, 'main')).toMatchObject({ ok: false, status: 'failed' })
+
+    // Returning to the cached main scope restores main's files and removes release's files.
+    expect(run('pull', ws, undefined, branchRemote, 'main')).toMatchObject({ ok: true, status: 'pulled' })
+    expect(readFileSync(join(ws, 'main-only.txt'), 'utf8')).toBe('dirty edit')
+    expect(spawnSync('test', ['-e', join(ws, 'release-only.txt')]).status).not.toBe(0)
+    expect(spawnSync('test', ['-e', join(ws, 'release-next.txt')]).status).not.toBe(0)
+    expect(run('push', ws, 'still main', branchRemote, 'main')).toMatchObject({ ok: true, status: 'pushed' })
+    const mainFiles = execFileSync('git', ['--git-dir', branchRemote, 'ls-tree', '-r', '--name-only', 'main'], { encoding: 'utf8' })
+    expect(mainFiles).toContain('main-only.txt')
+    expect(mainFiles).not.toContain('release-only.txt')
   })
 
   it('preserves ignored local files on pull during both fresh checkout and merge', () => {
