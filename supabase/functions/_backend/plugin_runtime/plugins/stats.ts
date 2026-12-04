@@ -6,6 +6,7 @@ import type { AppStats, StatsActions } from '../utils/types.ts'
 import { greaterOrEqual, parse, tryParse } from '@std/semver'
 import { Hono } from 'hono/tiny'
 import { getAppStatus, setAppStatus } from '../utils/appStatus.ts'
+import { shouldReadChannelSelfOverrideForPluginVersion } from '../utils/channelSelfStore.ts'
 import { mauPlatformForCollection, mauVersionBuildForCollection, parseDeviceDataCollection } from '../utils/deviceDataCollection.ts'
 import { BRES, simpleError, simpleError200, simpleRateLimit } from '../utils/hono.ts'
 import { cloudlog } from '../utils/logging.ts'
@@ -123,7 +124,6 @@ export interface BatchStatsResult {
 }
 
 interface SnippetStatsFillInput {
-  blockProviderInfraRequests: boolean
   planValidUntil: number | null
 }
 
@@ -133,7 +133,6 @@ function mergeSnippetStatsFill(current: SnippetStatsFillInput | null, next: Snip
     return null
   const until = [current.planValidUntil, next.planValidUntil].filter((value): value is number => value !== null)
   return {
-    blockProviderInfraRequests: current.blockProviderInfraRequests || next.blockProviderInfraRequests,
     planValidUntil: until.length > 0 ? Math.min(...until) : null,
   }
 }
@@ -212,7 +211,6 @@ async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClien
   const device = makeDevice(body, allowDeviceCustomId)
   const deviceDataCollection = parseDeviceDataCollection(appOwner?.device_data_collection ?? cachedAppStatus.device_data_collection)
   c.set('deviceDataCollection', deviceDataCollection)
-  const blockProviderInfraRequests = appOwner?.block_provider_infra_requests ?? cachedAppStatus.block_provider_infra_requests
 
   if (!appOwner) {
     await setAppStatus(c, app_id, 'onprem', true, cachedAppStatus.block_provider_infra_requests, deviceDataCollection)
@@ -250,7 +248,7 @@ async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClien
     // when there was no update to download, so skip version validation too.
     await backgroundTask(c, createStatsMau(c, device.device_id, app_id, appOwner.owner_org, mauPlatformForCollection(device.platform, deviceDataCollection), mauVersionBuildForCollection(device.version_build, deviceDataCollection)))
     await sendStatsAndDevice(c, device, statsActions, !isRunningVersionAction(action), deviceDataCollection)
-    return { success: true, snippetFill: { blockProviderInfraRequests: Boolean(blockProviderInfraRequests), planValidUntil: planValidUntilMs(appOwner) } }
+    return { success: true, snippetFill: { planValidUntil: planValidUntilMs(appOwner) } }
   }
 
   // Client body.channel is ignored for version_usage; only defaultChannel and
@@ -259,10 +257,11 @@ async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClien
   const getEffectiveStatsChannel = () => {
     const defaultChannel = normalizeStatsChannelName(device.default_channel)
     const platform = device.platform ?? ''
+    const usesLegacyChannelSelfStore = shouldReadChannelSelfOverrideForPluginVersion(plugin_version)
     effectiveStatsChannelPromise ??= memoizeRead(
       reads.channels,
-      JSON.stringify([app_id, device.device_id, defaultChannel, platform]),
-      () => getEffectiveDeviceChannelNamePostgres(c, app_id, device.device_id, defaultChannel, platform, appOwner.channel_device_count > 0, drizzleClient as ReturnType<typeof getDrizzleClient>, { edgeCache }),
+      JSON.stringify([app_id, device.device_id, defaultChannel, platform, usesLegacyChannelSelfStore]),
+      () => getEffectiveDeviceChannelNamePostgres(c, app_id, device.device_id, defaultChannel, platform, appOwner.channel_device_count > 0, drizzleClient as ReturnType<typeof getDrizzleClient>, { edgeCache, pluginVersion: plugin_version }),
     )
     return effectiveStatsChannelPromise
   }
@@ -323,7 +322,7 @@ async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClien
 
   await backgroundTask(c, createStatsMau(c, device.device_id, app_id, appOwner.owner_org, mauPlatformForCollection(device.platform, deviceDataCollection), mauVersionBuildForCollection(device.version_build, deviceDataCollection)))
   await sendStatsAndDevice(c, device, statsActions, !isRunningVersionAction(action), deviceDataCollection)
-  return { success: true, snippetFill: { blockProviderInfraRequests: Boolean(blockProviderInfraRequests), planValidUntil: planValidUntilMs(appOwner) } }
+  return { success: true, snippetFill: { planValidUntil: planValidUntilMs(appOwner) } }
 }
 
 // Plugin endpoints are intentionally public device endpoints: their responses are
@@ -576,7 +575,7 @@ async function processStatsEvents(
 
   // For batch, collect results and handle errors per event
   const results: BatchStatsResult[] = []
-  let snippetFill: SnippetStatsFillInput | null = { blockProviderInfraRequests: false, planValidUntil: null }
+  let snippetFill: SnippetStatsFillInput | null = { planValidUntil: null }
 
   for (let i = 0; i < events.length; i++) {
     const event = events[i]

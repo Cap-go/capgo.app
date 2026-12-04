@@ -13,7 +13,7 @@ export { BEGIN_WRITE_TRANSACTION_SQL, TRANSACTION_IDLE_TIMEOUT_MS } from '../plu
 import { serializePostgresError } from '../plugin_runtime/utils/postgres_error.ts'
 import { backgroundTask, existInEnv, getEnv } from '../utils/utils.ts'
 import { CacheHelper } from './cache.ts'
-import { getChannelSelfOverride, isChannelSelfStoreEnabled } from './channelSelfStore.ts'
+import { getChannelSelfOverride, isChannelSelfStoreEnabled, shouldReadChannelSelfOverrideForPluginVersion } from './channelSelfStore.ts'
 import { getDoRequestScope } from './do_request_scope.ts'
 import { CapgoDrizzleQueryLogger } from './drizzle_query_logger.ts'
 import { getClientDbRegionSB } from './geolocation.ts'
@@ -926,6 +926,7 @@ export async function getEffectiveDeviceChannelNamePostgres(
   platform: string,
   hasChannelDeviceOverrides: boolean,
   drizzleClient: ReturnType<typeof getDrizzleClient>,
+  options: { pluginVersion?: string | null } = {},
 ) {
   const fallback = typeof fallbackChannelName === 'string' && fallbackChannelName.trim() !== ''
     ? fallbackChannelName.trim()
@@ -953,7 +954,7 @@ export async function getEffectiveDeviceChannelNamePostgres(
     return channel?.name ? channel : null
   }
 
-  if (isChannelSelfStoreEnabled(c as any)) {
+  if (shouldReadChannelSelfOverrideForPluginVersion(options.pluginVersion) && isChannelSelfStoreEnabled(c as any)) {
     const storedOverride = await getChannelSelfOverride(c as any, app_id, device_id.toLowerCase())
     if (storedOverride?.channel_id.id) {
       const channel = await getChannelById(storedOverride.channel_id.id)

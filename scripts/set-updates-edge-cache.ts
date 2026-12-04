@@ -28,7 +28,8 @@
  *   bun run snippet-edge-answer:purge
  *
  * PUT /channel_self answers have their own switch (SNIPPET_EDGE_CHANNEL_SELF,
- * default off), on only once the Logpush job ships /channel_self:
+ * default on and bounded by SNIPPET_EDGE_ANSWER; set off or N% to throttle;
+ * requires the Logpush job to ship /channel_self):
  *
  *   bun run snippet-edge-channel-self:set on
  *

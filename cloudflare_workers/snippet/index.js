@@ -61,18 +61,15 @@ const SERVING_POLICY_TTL_SECONDS = 86400
 // purges the stored ones.
 const EDGE_ANSWERS_ENABLED = true
 // /stats needs no learned fill: the replay runs the full handler (plan,
-// on-prem, provider networks, LIMITED_APPS, unknown actions), so the device
-// answer is all the worker would add. Requests without a fill still reach the
-// worker at STATS_LEARN_BPS, so it can teach the answers that change what
-// the device does: on-prem / plan-upgrade 429s (the plugin backs off on
-// Retry-After) and the provider networks the worker must check itself.
+// on-prem, LIMITED_APPS, unknown actions), so the device answer is all the
+// worker would add. Requests without a fill still reach the worker at
+// STATS_LEARN_BPS, so it can teach the answers that change what the device
+// does: on-prem / plan-upgrade 429s (the plugin backs off on Retry-After).
 // Installs and failures always reach the worker: rollout auto-pause sums
 // their version usage, and the replay delivers at least once.
-// false: back to fill-only answers (sampled devices).
-const STATS_ANSWER_ALL = true
 // Basis points of devices per minute (FNV bucket of app, device and minute,
-// so every device takes its turn).
-const STATS_LEARN_BPS = 500
+// so every device takes its turn). 100 = 1%.
+const STATS_LEARN_BPS = 100
 const STATS_ACTION_RE = /^\w{1,64}$/
 // PROVIDER_INFRA_ASNS (plugin_runtime/utils/providerAsns.ts): first-party
 // Google (AS15169) and Apple (AS714, AS6185) networks whose /updates requests
@@ -923,17 +920,15 @@ function isSemver(version) {
 
 /**
  * The stats request schema and an answerable action, never an install or a
- * failure. With `actions` (a fill answer) only the actions the worker lists;
- * without (STATS_ANSWER_ALL) any other action: the replay rejects the actions
- * it does not know.
+ * failure: the replay rejects any action it does not know.
  */
-function isAnswerableStatsAction(action, actions) {
+function isAnswerableStatsAction(action) {
   if (typeof action !== 'string' || action === 'set' || action.endsWith('_fail'))
     return false
-  return actions ? actions.includes(action) : STATS_ACTION_RE.test(action)
+  return STATS_ACTION_RE.test(action)
 }
 
-function isAnswerableStatsEvent(event, appId, actions) {
+function isAnswerableStatsEvent(event, appId) {
   return isPlainObject(event)
     && event.app_id === appId
     && typeof event.device_id === 'string' && DEVICE_ID_RE.test(event.device_id)
@@ -941,7 +936,7 @@ function isAnswerableStatsEvent(event, appId, actions) {
     && typeof event.version_name === 'string'
     && typeof event.version_os === 'string'
     && typeof event.is_emulator === 'boolean' && typeof event.is_prod === 'boolean'
-    && isAnswerableStatsAction(event.action, actions)
+    && isAnswerableStatsAction(event.action)
     && ['defaultChannel', 'channel', 'old_version_name', 'version_code', 'plugin_version'].every(key => isOptionalString(event[key]))
     && isAnswerableStatsVersionBuild(event.version_build)
     && isOptionalString(event.install_source, 64)
@@ -957,7 +952,6 @@ function isAnswerableStatsEvent(event, appId, actions) {
  */
 function isProviderNetwork(request, fill) {
   const asn = request.cf?.asn
-  // No fill (STATS_ANSWER_ALL): any provider network could be blocked.
   if (!isPlainObject(fill))
     return typeof asn !== 'number' || PROVIDER_ASNS.has(asn)
   if (fill.pa === undefined)
@@ -1036,13 +1030,7 @@ async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBod
   if (endpoint === 'stats') {
     if (events.length === 0)
       return null
-    let actions
-    if (!STATS_ANSWER_ALL) {
-      if (!isLiveEdgeFill(fill, appId, events[0]?.device_id) || !Array.isArray(fill.actions))
-        return null
-      actions = fill.actions
-    }
-    if (!events.every(event => isAnswerableStatsEvent(event, appId, actions)))
+    if (!events.every(event => isAnswerableStatsEvent(event, appId)))
       return null
     const statHeader = edgeStatHeader({ e: 'stats', b: rawBody })
     if (!statHeader)
@@ -1306,7 +1294,7 @@ export default {
         }
         // Nothing learned for this app here yet: answer /stats anyway, except
         // the share left to the worker to learn from.
-        else if (entry.miss && STATS_ANSWER_ALL && endpoint === 'stats' && method === 'POST' && !isStatsLearnSample(appId, body)) {
+        else if (entry.miss && endpoint === 'stats' && method === 'POST' && !isStatsLearnSample(appId, body)) {
           const answer = await tryEdgeAnswer(budget, request, url, endpoint, appId, body, new TextDecoder().decode(requestBody), {})
           if (answer)
             return answer

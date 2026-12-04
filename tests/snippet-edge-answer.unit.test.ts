@@ -41,7 +41,7 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/logging.ts', () => 
 }))
 
 const ANSWER = { versionName: '1.2.3', keyId: null, planValidUntil: null }
-const STATS_FILL = { blockProviderInfraRequests: false, planValidUntil: null }
+const STATS_FILL = { planValidUntil: null }
 const ENABLED_ENV = { SNIPPET_EDGE_ANSWER: 'on', CF_CACHE_PURGE_TOKEN: 'token' }
 
 function encodeStat(value: unknown) {
@@ -149,8 +149,9 @@ describe('snippet edge answer fills', () => {
       await setSnippetBuiltinFill(c, 'com.edge.app', builtin, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, rule })
     }
     expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: '25%' }, fromKv))).toBeNull()
-    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on' }, fromKv))).toBeNull()
-    // Shared KV answers serve every device at the normal fill TTL (purged by pluginStateAppCacheTag).
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'false' }, fromKv))).toBeNull()
+    // Shared KV answers serve every device at the normal fill TTL (authoritative defaults on at 100%).
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on' }, fromKv))).toMatchObject({ v: 5, ks: 0, ttl: 900, n: 'builtin' })
     expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'true' }, fromKv))).toMatchObject({ v: 5, ks: 0, ttl: 900, n: 'builtin' })
   })
 
@@ -215,32 +216,30 @@ describe('snippet edge answer fills', () => {
     expect(readFill(await fillFrom({ ...ENABLED_ENV, LIMITED_APPS: JSON.stringify([{ id: 'com.edge.app', ignore: 0.5 }]) }, write))).toBeNull()
   })
 
-  it('hand the provider networks to the snippet on /updates only (never /stats)', async () => {
+  it('hand the provider networks to the snippet on /updates only (never /stats or /channel_self)', async () => {
     const updates = readFill(await fillFrom(ENABLED_ENV, c => setSnippetUpdatesFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: true, legacyChannelSelfStore: false })))
     expect(updates).toMatchObject({ v: 3, pa: PROVIDER_INFRA_ASNS })
     expect(updates.pa).toEqual(expect.arrayContaining([15169, 714, 6185]))
 
-    const stats = readFill(await fillFrom(ENABLED_ENV, c => setSnippetStatsFill(c, 'com.edge.app', { ...STATS_FILL, blockProviderInfraRequests: true })))
+    const stats = readFill(await fillFrom(ENABLED_ENV, c => setSnippetStatsFill(c, 'com.edge.app', { planValidUntil: STATS_FILL.planValidUntil })))
     expect(stats.v).toBe(2)
     expect(stats.pa).toBeUndefined()
 
-    const open = readFill(await fillFrom(ENABLED_ENV, c => setSnippetStatsFill(c, 'com.edge.app', STATS_FILL)))
-    expect(open.v).toBe(2)
-    expect(open.pa).toBeUndefined()
+    const channelSelf = readFill(await fillFrom(ENABLED_ENV, c => setSnippetChannelSelfFill(c, 'com.edge.app', { planValidUntil: STATS_FILL.planValidUntil })))
+    expect(channelSelf.v).toBe(8)
+    expect(channelSelf.pa).toBeUndefined()
   })
 
-  it('describe a get channel answer as a v8 fill only once its own switch is on', async () => {
-    const write = (c: any) => setSnippetChannelSelfFill(c, 'com.edge.app', STATS_FILL)
-    // Off until the Logpush job ships /channel_self.
-    expect(readFill(await fillFrom(ENABLED_ENV, write))).toBeNull()
+  it('describe a get channel answer as a v8 fill by default and allow opting out or throttling via SNIPPET_EDGE_CHANNEL_SELF', async () => {
+    const write = (c: any) => setSnippetChannelSelfFill(c, 'com.edge.app', { planValidUntil: STATS_FILL.planValidUntil })
+    // Defaults to `on` (bounded by SNIPPET_EDGE_ANSWER).
+    const defaultFill = readFill(await fillFrom(ENABLED_ENV, write))
+    expect(defaultFill).toMatchObject({ v: 8, e: 'channel_self', ks: 0, bps: 10000, ttl: 900 })
+    expect(defaultFill.tags.split(',')).toEqual(['capgo-updates-com.edge.app', 'capgo-updates-com.edge.app:versions', SNIPPET_EDGE_ANSWERS_TAG])
     expect(readFill(await fillFrom({ ...ENABLED_ENV, SNIPPET_EDGE_CHANNEL_SELF: 'off' }, write))).toBeNull()
     expect(readFill(await fillFrom({ SNIPPET_EDGE_CHANNEL_SELF: 'on', SNIPPET_EDGE_ANSWER: 'off', CF_CACHE_PURGE_TOKEN: 'token' }, write))).toBeNull()
-    const fill = readFill(await fillFrom({ ...ENABLED_ENV, SNIPPET_EDGE_CHANNEL_SELF: '25%' }, write))
-    expect(fill).toMatchObject({ v: 8, e: 'channel_self', ks: 0, bps: 2500, ttl: 900 })
-    expect(fill.tags.split(',')).toEqual(['capgo-updates-com.edge.app', 'capgo-updates-com.edge.app:versions', SNIPPET_EDGE_ANSWERS_TAG])
-    const blocking = readFill(await fillFrom({ ...ENABLED_ENV, SNIPPET_EDGE_CHANNEL_SELF: 'on' }, c => setSnippetChannelSelfFill(c, 'com.edge.app', { ...STATS_FILL, blockProviderInfraRequests: true })))
-    expect(blocking).toMatchObject({ v: 8, e: 'channel_self', ks: 0 })
-    expect(blocking.pa).toBeUndefined()
+    const throttled = readFill(await fillFrom({ ...ENABLED_ENV, SNIPPET_EDGE_CHANNEL_SELF: '25%' }, write))
+    expect(throttled).toMatchObject({ v: 8, e: 'channel_self', ks: 0, bps: 2500, ttl: 900 })
     expect(readFill(await fillFrom({ ...ENABLED_ENV, SNIPPET_EDGE_CHANNEL_SELF: 'on', LIMITED_APPS: JSON.stringify([{ id: 'com.edge.app', ignore: 0.5 }]) }, write))).toBeNull()
   })
 

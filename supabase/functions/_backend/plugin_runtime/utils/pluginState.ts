@@ -50,8 +50,9 @@ import { backgroundTask, getEnv } from './utils.ts'
  *
  * Rollout: worker secret `PLUGIN_STATE_KV` (off | on | N% of devices), one
  * stable decision per device. Unpublished apps always use the replica.
- * `PLUGIN_STATE_KV_AUTHORITATIVE=true` additionally trusts published deletion
- * pointers as missing apps; it never treats an absent pointer as a deletion.
+ * Authoritative mode is on by default (set `PLUGIN_STATE_KV_AUTHORITATIVE=false`
+ * to opt out) and trusts published deletion pointers as missing apps; it never
+ * treats an absent pointer as a deletion.
  * `PLUGIN_STATE_KV_STRICT=true` (tests) fails any database access of a
  * request served from the state.
  */

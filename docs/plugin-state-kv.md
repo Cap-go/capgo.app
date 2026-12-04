@@ -121,9 +121,9 @@ through the app tags.
 
 A KV-marked Worker response may only fill the KV entry, and the snippet still
 refuses on-prem/plan-response learning from it. KV answers become shared only
-when both conditions hold: `PLUGIN_STATE_KV_AUTHORITATIVE=true` and
-`PLUGIN_STATE_KV` at 100% (`on`). Authoritative mode with a partial share keeps
-the cohort split. Shared fills are ordinary answers (`ks: 0`, tagged with both
+when both conditions hold: `PLUGIN_STATE_KV_AUTHORITATIVE` is not `false`
+(default `true`) and `PLUGIN_STATE_KV` is at 100% (`on`). Authoritative mode
+with a partial share keeps the cohort split. Shared fills are ordinary answers (`ks: 0`, tagged with both
 `capgo-plugin-state-<app>` and `capgo-plugin-state-<app>:snippet`, normal fill
 TTL — including v6 override-exclusion fills, since every `channel_devices`
 write republishes the app doc and purges the plugin-state tags). Every
@@ -328,7 +328,7 @@ region's data center and result.
 | --------------------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `CAPGO_PLUGIN_STATE_SYNC_ENABLED` | `private.settings`    | Disabled. Set to `true` to enqueue changes and run backfill.                                                                                                   |
 | `PLUGIN_STATE_KV`                 | Plugin Worker runtime | Off. Accepts `off`, `on`, or a percentage such as `1%`. Sampling is stable by app and device across endpoints.                                                 |
-| `PLUGIN_STATE_KV_AUTHORITATIVE`   | Plugin Worker runtime | False. Trust published app-deletion pointers only after verifying complete coverage. Unpublished app pointers always use replicas. Leave false during rollout. |
+| `PLUGIN_STATE_KV_AUTHORITATIVE`   | Plugin Worker runtime | True. Trusts published app-deletion pointers and lets full-KV (`on`) regions share snippet edge answers. Unpublished app pointers always use replicas. Set `false` to opt out during a canary/rollout. |
 | `PLUGIN_STATE_KV_STRICT`          | Plugin Worker runtime | False. Tests enable it to reject database reads that escape a KV session.                                                                                      |
 | `PLUGIN_STATE_TIMING`             | Plugin Worker runtime | Off. Accepts the same percentage syntax and samples both response paths.                                                                                       |
 
