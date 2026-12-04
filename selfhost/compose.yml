@@ -1,11 +1,13 @@
 # Self-hosted Capgo on one domain. Copy .env.example to .env, fill it in, then:
 #
-#   docker compose --env-file .env up -d
+#   docker compose --env-file .env up -d --build
 #
+# Capgo's images (proxy, workers, setup, GoTrue) are built from this checkout's Dockerfiles;
+# nothing is published. Postgres, RustFS and curl are pulled from their public images.
 # Only `proxy` is published (80, 443). Everything else talks on the stack's network.
 # Start order: db -> setup-db -> auth -> setup -> db-settings -> workers -> proxy.
 # The one-shot services (setup-db, setup, db-settings, storage-init) exit when done and are
-# safe to run again: `docker compose up -d` after an upgrade applies only what is new.
+# safe to run again: `docker compose up -d --build` after a `git pull` applies only what is new.
 #
 # Every variable: .env.example. Check: selfhost/test/e2e.sh.
 
@@ -22,7 +24,10 @@ x-psql: &psql
 services:
   proxy:
     <<: *restart
-    image: ${CAPGO_PROXY_IMAGE:-ghcr.io/cap-go/capgo-proxy:latest}
+    image: capgo-proxy:local
+    build:
+      context: ..
+      dockerfile: selfhost/capgo-proxy/Dockerfile
     depends_on:
       workers:
         condition: service_healthy
@@ -52,7 +57,10 @@ services:
   # (docs/selfhost-workers.md).
   workers:
     <<: *restart
-    image: ${CAPGO_WORKERS_IMAGE:-ghcr.io/cap-go/capgo-workers:latest}
+    image: capgo-workers:local
+    build:
+      context: ..
+      dockerfile: selfhost/capgo-workers/Dockerfile
     depends_on:
       db-settings:
         condition: service_completed_successfully
@@ -111,8 +119,7 @@ services:
   # `setup-db` creates both before it starts; `setup` runs the other migrations after it.
   auth:
     <<: *restart
-    image: ${CAPGO_AUTH_IMAGE:-ghcr.io/cap-go/capgo-auth:latest}
-    # The image is not published yet: compose builds it from this checkout when it is missing.
+    image: capgo-auth:local
     build:
       context: ../cloudflare_workers/gotrue
     depends_on:
@@ -232,7 +239,10 @@ services:
   # `up`, so a changed GOTRUE_DB_PASSWORD takes effect: the role gets it here, and `auth`,
   # which reads the same variable, is recreated after this succeeded.
   setup-db:
-    image: ${CAPGO_SETUP_IMAGE:-ghcr.io/cap-go/capgo-setup:latest}
+    image: capgo-setup:local
+    build:
+      context: ..
+      dockerfile: selfhost/capgo-setup/Dockerfile
     restart: "no"
     command: ["setup-db"]
     depends_on:
@@ -247,7 +257,10 @@ services:
   # what a new install needs and no migration creates: where the database calls Capgo and with
   # which secret, one plan without limits, and the RBAC catalog.
   setup:
-    image: ${CAPGO_SETUP_IMAGE:-ghcr.io/cap-go/capgo-setup:latest}
+    image: capgo-setup:local
+    build:
+      context: ..
+      dockerfile: selfhost/capgo-setup/Dockerfile
     restart: "no"
     depends_on:
       auth:

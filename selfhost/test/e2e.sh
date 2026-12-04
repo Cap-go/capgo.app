@@ -3,14 +3,14 @@
 #
 #   selfhost/test/e2e.sh
 #
-# Builds the four Capgo images at this checkout, starts the stack with generated secrets on
+# Builds the Capgo images at this checkout (docker compose build), starts the stack with generated secrets on
 # this machine's IPv4 address (plain HTTP), then does what a new install does, with no seed: sign up in the
 # console's API, create an API key, upload a bundle with the CLI, and ask the plugin endpoint
 # for it. Needs docker (compose v2), bun, curl and openssl. Everything it starts runs without a
 # restart policy and is removed on exit, volumes included.
 #
 #   E2E_HOST=<IPv4>     address the stack is reached on (default: this machine's first address)
-#   E2E_SKIP_BUILD=1    reuse the capgo-*:e2e images and the CLI build of a previous run
+#   E2E_SKIP_BUILD=1    reuse the capgo-*:local images and the CLI build of a previous run
 #   E2E_KEEP=1          leave the stack running on exit (debugging); remove it with
 #                       `docker compose -p <project> down -v`
 set -euo pipefail
@@ -64,23 +64,10 @@ jwt() {
   printf '%s.%s.%s' "$header" "$payload" "$signature"
 }
 
-build() {
-  local name="$1" context="$2" dockerfile="$3"
-  echo "Building $name"
-  docker build -q -t "$name" -f "$dockerfile" "$context" >/dev/null
-}
-
 HOST="$(host_ip)"
 [ -n "$HOST" ] || fail "could not find this machine's IPv4 address: set E2E_HOST"
 # Plain HTTP on purpose: an IPv4 address cannot get a certificate, and nothing leaves this machine.
 PUBLIC_URL="http://$HOST" # NOSONAR
-
-if [ -z "${E2E_SKIP_BUILD:-}" ]; then
-  build capgo-setup:e2e "$ROOT" "$ROOT/selfhost/capgo-setup/Dockerfile"
-  build capgo-workers:e2e "$ROOT" "$ROOT/selfhost/capgo-workers/Dockerfile"
-  build capgo-auth:e2e "$ROOT/cloudflare_workers/gotrue" "$ROOT/cloudflare_workers/gotrue/Dockerfile"
-  build capgo-proxy:e2e "$ROOT" "$ROOT/selfhost/capgo-proxy/Dockerfile"
-fi
 
 JWT_SECRET="$(openssl rand -hex 32)"
 cat > "$ENV_FILE" <<EOF
@@ -102,11 +89,12 @@ MANIFEST_UPLOAD_CAPABILITY_KEY_ID=e2e-1
 WEBHOOK_SECRET=$(openssl rand -hex 32)
 CAPGO_PASSKEYS_ENABLED=false
 CAPGO_RESTART=no
-CAPGO_PROXY_IMAGE=capgo-proxy:e2e
-CAPGO_WORKERS_IMAGE=capgo-workers:e2e
-CAPGO_SETUP_IMAGE=capgo-setup:e2e
-CAPGO_AUTH_IMAGE=capgo-auth:e2e
 EOF
+
+if [ -z "${E2E_SKIP_BUILD:-}" ]; then
+  echo "Building the Capgo images"
+  compose build --quiet || fail "the images did not build"
+fi
 
 echo "Starting the stack on $PUBLIC_URL (project $PROJECT)" # NOSONAR: local stack, plain HTTP on purpose
 compose up -d --wait --wait-timeout 600 || fail "the stack did not start"
