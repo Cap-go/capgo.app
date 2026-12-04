@@ -81,9 +81,10 @@ function validTerminalResult(result: Record<string, unknown>, tool: unknown, pat
 }
 
 async function callTerminal(c: Context, path: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const binding = terminalBinding(c)
   let response: Response
   try {
-    response = await terminalBinding(c).fetch(`${TERMINAL_INTERNAL_ORIGIN}${path}`, {
+    response = await binding.fetch(`${TERMINAL_INTERNAL_ORIGIN}${path}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

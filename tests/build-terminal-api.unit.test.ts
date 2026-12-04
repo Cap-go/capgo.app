@@ -47,6 +47,7 @@ async function expectHttpError(promise: Promise<unknown>, status: number, code: 
   expect(error).toBeInstanceOf(HTTPException)
   expect((error as HTTPException).status).toBe(status)
   expect(JSON.stringify((error as HTTPException).cause)).toContain(code)
+  return error as HTTPException
 }
 
 beforeEach(() => {
@@ -86,7 +87,8 @@ describe('/build/terminal', () => {
   it('returns 503 when the terminal binding is missing', async () => {
     const { startTerminal } = await api()
     const { c } = fakeContext()
-    await expectHttpError(startTerminal(c, { app_id: 'a' }, 'u', 1, principal), 503, 'terminal_unavailable')
+    const error = await expectHttpError(startTerminal(c, { app_id: 'a' }, 'u', 1, principal), 503, 'terminal_unavailable')
+    expect(JSON.stringify(error.cause)).toContain('The cloud terminal is not available in this environment.')
   })
 
   it('runs a command in the session of the caller app org', async () => {

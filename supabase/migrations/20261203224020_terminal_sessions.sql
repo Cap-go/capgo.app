@@ -255,7 +255,10 @@ BEGIN
   INTO v_used
   FROM public.terminal_sessions t
   WHERE t.owner_org = p_org_id AND t.status = 'active'
-    AND t.started_at + t.max_duration_minutes * interval '1 minute' <= v_now;
+    -- Teardown retries for two minutes and then hourly for seven days after expiry.
+    AND t.started_at >= v_now - interval '7 days 122 minutes'
+    AND t.started_at + t.max_duration_minutes * interval '1 minute'
+      BETWEEN v_now - interval '7 days 2 minutes' AND v_now;
 
   -- Past the included minutes, credits pay; without credits, no new session. This reads
   -- the usage itself instead of stripe_info.terminal_time_exceeded, which the stats cron

@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(61);
+SELECT plan(62);
 
 INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
 VALUES (
@@ -367,6 +367,14 @@ SELECT is(
    WHERE owner_org = '046a36ac-e03c-4590-9257-bd6c9dba9ee8' AND status = 'ended'
      AND billed_at >= (SELECT cycle_start FROM public.get_org_billing_cycle('046a36ac-e03c-4590-9257-bd6c9dba9ee8'))),
   'expired unfinished reservation counts toward admission usage'
+);
+UPDATE public.terminal_sessions SET started_at = now() - interval '8 days' WHERE session_key = 'pending-finish-test';
+SELECT is(
+  (public.terminal_org_limits('046a36ac-e03c-4590-9257-bd6c9dba9ee8')->>'used_seconds')::bigint,
+  (SELECT COALESCE(SUM(billed_minutes), 0)::bigint * 60 FROM public.terminal_sessions
+   WHERE owner_org = '046a36ac-e03c-4590-9257-bd6c9dba9ee8' AND status = 'ended'
+     AND billed_at >= (SELECT cycle_start FROM public.get_org_billing_cycle('046a36ac-e03c-4590-9257-bd6c9dba9ee8'))),
+  'unfinished reservation beyond the retry window releases its usage'
 );
 DELETE FROM public.terminal_sessions WHERE session_key = 'pending-finish-test';
 
