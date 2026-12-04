@@ -112,7 +112,12 @@
           "entrypoint": "CliUsageIngest"
         },
         { "binding": "API_SELF", "service": "capgo_api-prod" },
-        { "binding": "GOTRUE", "service": "capgo_gotrue-prod" }
+        { "binding": "GOTRUE", "service": "capgo_gotrue-prod" },
+        {
+          "binding": "TERMINAL",
+          "service": "capgo_terminal-prod",
+          "entrypoint": "TerminalInternal"
+        }
       ],
       "d1_databases": [
         {
@@ -161,6 +166,11 @@
         }
       ],
       "r2_buckets": [
+        {
+          "binding": "ATTACHMENT_BUCKET",
+          "bucket_name": "capgo",
+          "preview_bucket_name": "capgo"
+        },
         {
           "binding": "PLUGIN_STATE_POINTERS",
           "bucket_name": "capgo-plugin-state-pointers-prod-20261114-recovery"
@@ -280,6 +290,11 @@
         }
       ],
       "r2_buckets": [
+        {
+          "binding": "ATTACHMENT_BUCKET",
+          "bucket_name": "capgo-preprod",
+          "preview_bucket_name": "capgo-preprod"
+        },
         {
           "binding": "PLUGIN_STATE_POINTERS",
           "bucket_name": "capgo-plugin-state-pointers-preprod"
@@ -403,6 +418,11 @@
         }
       ],
       "r2_buckets": [
+        {
+          "binding": "ATTACHMENT_BUCKET",
+          "bucket_name": "capgo-alpha",
+          "preview_bucket_name": "capgo-alpha"
+        },
         {
           "binding": "PLUGIN_STATE_POINTERS",
           "bucket_name": "capgo-plugin-state-pointers-alpha"

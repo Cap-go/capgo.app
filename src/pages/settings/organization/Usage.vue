@@ -9,7 +9,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import CreditsCta from '~/components/CreditsCta.vue'
 import PageLoader from '~/components/PageLoader.vue'
-import { calculateCreditCost, getCreditPricingSteps, getCurrentPlanNameOrg, getOrgStorageUsage, getPlans, getPlanUsagePercent, getUsageCreditDeductions } from '~/services/console'
+import { calculateCreditCost, getCreditPricingSteps, getCurrentPlanNameOrg, getOrgStorageUsage, getOrgTerminalTimeUnit, getPlans, getPlanUsagePercent, getUsageCreditDeductions } from '~/services/console'
 import { bytesToGb } from '~/services/conversion'
 import { formatLocalDate, formatLocalDateTime, formatUtcDateTimeAsLocal } from '~/services/date'
 import { formatMau, getOrgExtraMau, quoteEnterpriseScale } from '~/services/enterpriseScale'
@@ -49,8 +49,20 @@ watchEffect(async () => {
   }
 })
 
-type UsageTotals = Record<'mau' | 'bandwidth' | 'storage' | 'build_time', number>
+type UsageTotals = Record<'mau' | 'bandwidth' | 'storage' | 'build_time' | 'terminal_time', number>
 type UsageOrganization = typeof organizationStore.currentOrganization
+
+/** A running trial gets at most 1 hour of cloud terminal (terminal_org_limits); credit-only orgs get none. */
+const TRIAL_TERMINAL_TIME_SECONDS = 60 * 60
+
+function includedTerminalTime(org: UsageOrganization, plan: Plan) {
+  if (isCreditsOnlyOrg(org))
+    return 0
+  const planSeconds = plan.terminal_time_unit ?? 0
+  if (!org?.paying && (org?.trial_left ?? 0) > 0)
+    return Math.min(planSeconds, TRIAL_TERMINAL_TIME_SECONDS)
+  return planSeconds
+}
 
 async function estimateOverageCost(orgId: string, org: UsageOrganization, plan: Plan, usage: UsageTotals) {
   // Credit-only orgs have no plan allowance: billing prices all usage
@@ -60,6 +72,7 @@ async function estimateOverageCost(orgId: string, org: UsageOrganization, plan: 
     mau: creditsOnly ? 0 : plan.mau,
     storage: creditsOnly ? 0 : Math.round(plan.storage * 1073741824),
     build_time: creditsOnly ? 0 : plan.build_time_unit,
+    terminal_time: includedTerminalTime(org, plan),
   }
   try {
     const overageCost = await calculateCreditCost({
@@ -69,6 +82,7 @@ async function estimateOverageCost(orgId: string, org: UsageOrganization, plan: 
       bandwidth: 0,
       storage: Math.max(usage.storage - included.storage, 0),
       build_time: Math.max(usage.build_time - included.build_time, 0),
+      terminal_time: Math.max(usage.terminal_time - included.terminal_time, 0),
       included,
     })
     return roundNumber(overageCost.total_cost)
@@ -179,6 +193,12 @@ async function getUsage(orgId: string, org: UsageOrganization) {
   const totalStorage = bytesToGb(totalStorageByteHours, 2)
   const includedStorage = currentPlan ? includedStorageGbHours(currentPlan.storage, cycleStart, cycleEnd) : 0
   const totalBuildTime = relevantUsage.reduce((acc, entry) => acc + (entry.build_time_seconds ?? 0), 0)
+  // null = the usage read failed: shown as unknown, never as 0m, and no estimate is built on it.
+  const totalTerminalTime: number | null = await getOrgTerminalTimeUnit(orgId, cycleStart, cycleEnd).catch((error) => {
+    console.error('Error loading cloud terminal usage:', error)
+    return null
+  })
+  const terminalTimeIncluded = currentPlan ? includedTerminalTime(org, currentPlan) : 0
 
   detailPlanUsage = maybeDeriveMissingUsagePercents({
     detailPlanUsage,
@@ -198,12 +218,13 @@ async function getUsage(orgId: string, org: UsageOrganization) {
       : null
   }
 
-  const estimatedUsagePrice = currentPlan
+  const estimatedUsagePrice = currentPlan && totalTerminalTime !== null
     ? await estimateOverageCost(orgId, org, currentPlan, {
         mau: totalMau,
         bandwidth: totalBandwidthBytes,
         storage: totalStorageBytes,
         build_time: totalBuildTime,
+        terminal_time: totalTerminalTime,
       })
     : null
 
@@ -225,6 +246,11 @@ async function getUsage(orgId: string, org: UsageOrganization) {
     totalStorage,
     includedStorage,
     totalBuildTime,
+    totalTerminalTime,
+    terminalTimeIncluded,
+    terminalTimePercent: totalTerminalTime === null
+      ? null
+      : terminalTimeIncluded > 0 ? Math.round((totalTerminalTime / terminalTimeIncluded) * 100) : 0,
     detailPlanUsage,
     cycle: {
       subscription_anchor_start: formatLocalDate(org?.subscription_start) || t('unknown'),
@@ -664,6 +690,39 @@ function nextRunDate() {
           </div>
           <p class="mt-3 text-xs text-gray-500 dark:text-gray-400">
             {{ t('build-time-includes-simulators') }}
+          </p>
+        </div>
+
+        <!-- Cloud terminal -->
+        <div class="p-5 transition-shadow border border-slate-200 shadow-sm bg-slate-50 rounded-xl dark:bg-white/[0.03] dark:border-white/10 hover:shadow-md">
+          <div class="flex items-start justify-between mb-4">
+            <div class="text-sm font-medium text-gray-500 dark:text-gray-400">
+              {{ t('terminal-time') }}
+            </div>
+            <div class="text-lg font-bold" :class="usageTextClass(planUsage?.terminalTimePercent)">
+              <template v-if="planUsage?.totalTerminalTime === null">
+                {{ t('unknown') }}
+              </template>
+              <template v-else>
+                {{ formatPercentValue(planUsage?.terminalTimePercent) }}%
+              </template>
+            </div>
+          </div>
+          <div class="w-full h-2 mb-4 overflow-hidden bg-gray-100 rounded-full dark:bg-gray-700">
+            <div class="h-full transition-all duration-500 rounded-full" :class="usageBarClass(planUsage?.terminalTimePercent, 'bg-teal-500')" :style="{ width: `${Math.min(planUsage?.terminalTimePercent || 0, 100)}%` }" />
+          </div>
+          <div class="space-y-1 text-sm">
+            <div class="flex justify-between text-gray-600 dark:text-gray-400">
+              <span>{{ t('used-in-period') }}</span>
+              <span class="font-medium text-gray-900 dark:text-white">{{ planUsage?.totalTerminalTime === null ? t('unknown') : formatBuildTime(planUsage?.totalTerminalTime || 0) }}</span>
+            </div>
+            <div class="flex justify-between text-gray-600 dark:text-gray-400">
+              <span>{{ t('included-in-plan') }}</span>
+              <span>{{ formatBuildTime(planUsage?.terminalTimeIncluded || 0) }}</span>
+            </div>
+          </div>
+          <p class="mt-3 text-xs text-gray-500 dark:text-gray-400">
+            {{ t('terminal-time-note') }}
           </p>
         </div>
 

@@ -2026,6 +2026,7 @@ export type Database = {
         Row: {
           app_id: string
           known_orgs: string[]
+          known_orgs_synced: boolean
           last_error: string | null
           last_run_at: string | null
           lease_until: string | null
@@ -2038,6 +2039,7 @@ export type Database = {
         Insert: {
           app_id: string
           known_orgs?: string[]
+          known_orgs_synced?: boolean
           last_error?: string | null
           last_run_at?: string | null
           lease_until?: string | null
@@ -2049,6 +2051,7 @@ export type Database = {
         Update: {
           app_id?: string
           known_orgs?: string[]
+          known_orgs_synced?: boolean
           last_error?: string | null
           last_run_at?: string | null
           lease_until?: string | null
@@ -2113,6 +2116,33 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "apps"
             referencedColumns: ["app_id"]
+          },
+        ]
+      }
+      delta_version_prune_queue: {
+        Row: {
+          app_id: string
+          app_version_id: number
+          prune_after: string
+        }
+        ComputedFields: never
+        Insert: {
+          app_id: string
+          app_version_id: number
+          prune_after: string
+        }
+        Update: {
+          app_id?: string
+          app_version_id?: number
+          prune_after?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "delta_version_prune_queue_app_version_id_fkey"
+            columns: ["app_version_id"]
+            isOneToOne: true
+            referencedRelation: "app_versions"
+            referencedColumns: ["id"]
           },
         ]
       }
@@ -3389,6 +3419,9 @@ export type Database = {
           storage: number
           stripe_id: string
           stripe_id_us: string | null
+          terminal_concurrency: number
+          terminal_max_session_minutes: number
+          terminal_time_unit: number
           updated_at: string
         }
         ComputedFields: never
@@ -3419,6 +3452,9 @@ export type Database = {
           storage: number
           stripe_id?: string
           stripe_id_us?: string | null
+          terminal_concurrency?: number
+          terminal_max_session_minutes?: number
+          terminal_time_unit?: number
           updated_at?: string
         }
         Update: {
@@ -3448,6 +3484,9 @@ export type Database = {
           storage?: number
           stripe_id?: string
           stripe_id_us?: string | null
+          terminal_concurrency?: number
+          terminal_max_session_minutes?: number
+          terminal_time_unit?: number
           updated_at?: string
         }
         Relationships: []
@@ -4204,6 +4243,7 @@ export type Database = {
           subscription_anchor_end: string
           subscription_anchor_start: string
           subscription_id: string | null
+          terminal_time_exceeded: boolean | null
           trial_at: string
           updated_at: string
           upgraded_at: string | null
@@ -4237,6 +4277,7 @@ export type Database = {
           subscription_anchor_end?: string
           subscription_anchor_start?: string
           subscription_id?: string | null
+          terminal_time_exceeded?: boolean | null
           trial_at?: string
           updated_at?: string
           upgraded_at?: string | null
@@ -4269,11 +4310,85 @@ export type Database = {
           subscription_anchor_end?: string
           subscription_anchor_start?: string
           subscription_id?: string | null
+          terminal_time_exceeded?: boolean | null
           trial_at?: string
           updated_at?: string
           upgraded_at?: string | null
         }
         Relationships: []
+      }
+      terminal_sessions: {
+        Row: {
+          apikey_id: number | null
+          app_id: string
+          billed_at: string | null
+          billed_minutes: number
+          created_at: string
+          ended_at: string | null
+          max_duration_minutes: number
+          owner_org: string
+          reserved_included_seconds: number | null
+          session_key: string
+          started_at: string
+          status: string
+          teardown_reason: string | null
+          updated_at: string
+          ws_connect_token_expires_at: string | null
+          ws_connect_token_hash: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          apikey_id?: number | null
+          app_id: string
+          billed_at?: string | null
+          billed_minutes?: number
+          created_at?: string
+          ended_at?: string | null
+          max_duration_minutes?: number
+          owner_org: string
+          reserved_included_seconds?: number | null
+          session_key: string
+          started_at?: string
+          status?: string
+          teardown_reason?: string | null
+          updated_at?: string
+          ws_connect_token_expires_at?: string | null
+          ws_connect_token_hash?: string | null
+        }
+        Update: {
+          apikey_id?: number | null
+          app_id?: string
+          billed_at?: string | null
+          billed_minutes?: number
+          created_at?: string
+          ended_at?: string | null
+          max_duration_minutes?: number
+          owner_org?: string
+          reserved_included_seconds?: number | null
+          session_key?: string
+          started_at?: string
+          status?: string
+          teardown_reason?: string | null
+          updated_at?: string
+          ws_connect_token_expires_at?: string | null
+          ws_connect_token_hash?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "terminal_sessions_apikey_id_fkey"
+            columns: ["apikey_id"]
+            isOneToOne: false
+            referencedRelation: "apikeys"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "terminal_sessions_owner_org_fkey"
+            columns: ["owner_org"]
+            isOneToOne: false
+            referencedRelation: "orgs"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       tmp_users: {
         Row: {
@@ -5790,6 +5905,13 @@ export type Database = {
         Returns: string[]
       }
       delta_path_key: { Args: { p_s3_path: string }; Returns: string }
+      delta_prune_expired_versions: {
+        Args: { p_max_files?: number; p_max_versions?: number }
+        Returns: {
+          files_pruned: number
+          versions_pruned: number
+        }[]
+      }
       delta_sessions_attach: { Args: { p_ids: number[] }; Returns: number }
       delta_sessions_move: { Args: { p_batch_size?: number }; Returns: number }
       delta_storage_gc_enabled: {
@@ -6292,6 +6414,10 @@ export type Database = {
           cycle_hours: number
           storage_byte_hours: number
         }[]
+      }
+      get_org_terminal_time_unit: {
+        Args: { p_end_date: string; p_org_id: string; p_start_date: string }
+        Returns: number
       }
       get_org_user_access_rbac: {
         Args: { p_org_id: string; p_user_id: string }
@@ -7733,6 +7859,41 @@ export type Database = {
         Args: { p_batch_size?: number }
         Returns: number
       }
+      terminal_count_active_sessions: {
+        Args: { p_now: string; p_org_id: string }
+        Returns: number
+      }
+      terminal_org_limits: {
+        Args: { p_now?: string; p_org_id: string }
+        Returns: Json
+      }
+      terminal_session_consume_ws_token: {
+        Args: { p_session_key: string; p_token_hash: string }
+        Returns: number
+      }
+      terminal_session_finish: {
+        Args: { p_ended_at?: string; p_reason?: string; p_session_key: string }
+        Returns: number
+      }
+      terminal_session_reserve: {
+        Args: {
+          p_apikey_id: number
+          p_app_id: string
+          p_max_concurrency?: number
+          p_max_duration_minutes?: number
+          p_org_id: string
+          p_session_key: string
+        }
+        Returns: Json
+      }
+      terminal_session_set_ws_token: {
+        Args: {
+          p_session_key: string
+          p_token_hash: string
+          p_ttl_seconds?: number
+        }
+        Returns: boolean
+      }
       top_up_usage_credits: {
         Args: {
           p_amount: number
@@ -7874,7 +8035,12 @@ export type Database = {
         | "delta"
         | "zip_from_builtin"
         | "delta_from_builtin"
-      credit_metric_type: "mau" | "bandwidth" | "storage" | "build_time"
+      credit_metric_type:
+        | "mau"
+        | "bandwidth"
+        | "storage"
+        | "build_time"
+        | "terminal_time"
       credit_transaction_type:
         | "grant"
         | "purchase"
@@ -8156,7 +8322,13 @@ export const Constants = {
         "zip_from_builtin",
         "delta_from_builtin",
       ],
-      credit_metric_type: ["mau", "bandwidth", "storage", "build_time"],
+      credit_metric_type: [
+        "mau",
+        "bandwidth",
+        "storage",
+        "build_time",
+        "terminal_time",
+      ],
       credit_transaction_type: [
         "grant",
         "purchase",

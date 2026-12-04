@@ -226,7 +226,11 @@ async function rollbackNotificationClaim(
   }
 }
 
-export async function sendNotifOrg(
+export type SendNotifOrgResult
+  = | { sent: true, lastSendAt: string }
+    | { sent: false, lastSendAt?: string }
+
+export async function sendNotifOrgWithResult(
   c: Context,
   eventName: string,
   eventData: EventData,
@@ -235,17 +239,17 @@ export async function sendNotifOrg(
   cron: string,
   managementEmail: string,
   drizzleClient: ReturnType<typeof getDrizzleClient>,
-): Promise<boolean | { sent: false, lastSendAt: string }> {
+): Promise<SendNotifOrgResult> {
   if (shouldSkipSupabaseNotificationWrites(c)) {
     logSkippedSupabaseWrite(c, 'sendNotifOrg')
-    return false
+    return { sent: false }
   }
 
   // Check if notification has already been sent (read from replica)
   const notif = await getNotification(c, drizzleClient, orgId, eventName, uniqId)
   if (notif === undefined) {
     cloudlog({ requestId: c.get('requestId'), message: 'notif lookup failed', event: eventName, orgId, uniqId })
-    return false
+    return { sent: false }
   }
 
   // Create write-capable drizzle client for mutations
@@ -266,7 +270,7 @@ export async function sendNotifOrg(
       shouldSend = await insertNotificationClaim(writeClient, eventName, orgId, uniqId, claimedAt)
       if (!shouldSend) {
         cloudlog({ requestId: c.get('requestId'), message: 'notif insert race lost', event: eventName, orgId })
-        return false
+        return { sent: false }
       }
       claimRollback = { kind: 'insert', claimedAt }
     }
@@ -298,7 +302,7 @@ export async function sendNotifOrg(
       shouldSend = updated.length > 0
       if (!shouldSend) {
         cloudlog({ requestId: c.get('requestId'), message: 'notif update race lost', event: eventName, orgId })
-        return false
+        return { sent: false }
       }
       claimRollback = { kind: 'update', claimedAt, previousLastSendAtExact: notif.last_send_at_exact, previousTotalSend: notif.total_send }
     }
@@ -310,24 +314,40 @@ export async function sendNotifOrg(
       if (!res) {
         const rollbackSucceeded = await rollbackNotificationClaim(c, writeClient, eventName, orgId, uniqId, claimRollback!)
         cloudlog({ requestId: c.get('requestId'), message: 'trackEvent failed', eventName, email: managementEmail, eventData, rollbackSucceeded })
-        return false
+        return { sent: false }
       }
 
       cloudlog({ requestId: c.get('requestId'), message: 'send notif done', eventName, email: managementEmail })
-      return true
+      return { sent: true, lastSendAt: claimRollback!.claimedAt.toISOString() }
     }
 
-    return false
+    return { sent: false }
   }
   catch (e: unknown) {
     if (claimRollback)
       await rollbackNotificationClaim(c, writeClient, eventName, orgId, uniqId, claimRollback)
     logPgError(c, 'sendNotifOrg', e)
-    return false
+    return { sent: false }
   }
   finally {
     await closeClient(c, pgClient)
   }
+}
+
+export async function sendNotifOrg(
+  c: Context,
+  eventName: string,
+  eventData: EventData,
+  orgId: string,
+  uniqId: string,
+  cron: string,
+  managementEmail: string,
+  drizzleClient: ReturnType<typeof getDrizzleClient>,
+): Promise<boolean | { sent: false, lastSendAt: string }> {
+  const result = await sendNotifOrgWithResult(c, eventName, eventData, orgId, uniqId, cron, managementEmail, drizzleClient)
+  if (result.sent)
+    return true
+  return result.lastSendAt ? { sent: false, lastSendAt: result.lastSendAt } : false
 }
 
 export async function claimNotifOrgOnce(

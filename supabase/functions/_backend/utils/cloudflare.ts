@@ -67,6 +67,8 @@ export type Bindings = {
   NOTIFICATION_EVENTS?: AnalyticsEngineDataset
   // Workers RPC binding to the admin dashboard's CliUsageIngest entrypoint (prod only).
   ADMIN_CLI_USAGE?: { record: (event: unknown) => Promise<unknown> }
+  // Service binding to the cloud terminal worker's TerminalInternal entrypoint (prod only).
+  TERMINAL?: Fetcher
   POSTHOG_QUEUE?: Queue
   POSTHOG_DLQ?: Queue
   POSTHOG_API_KEY?: string

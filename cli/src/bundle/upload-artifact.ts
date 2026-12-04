@@ -139,7 +139,7 @@ export async function prepareBundleArtifact(path: string, options: BundleArtifac
       const keyFile = readFileSync(privateKey)
       keyDataV2 = keyFile.toString()
     }
-    // V4 for updater 9+, V3 for 5.30.0+, 6.30.0+, 7.30.0+ and 8, V2 for older updaters
+    // V4 for updater 9+ and 5.55.0+, 6.55.0+, 7.55.0+, 8.55.0+; V3 for older 5.30.0+, 6.30.0+, 7.30.0+ and 8; V2 for older updaters
     const signatureFormat = resolveChecksumSignatureFormat(coerced, updaterPackageName)
     log.info(`Encrypting your bundle with ${signatureFormat.toUpperCase()}`)
     const { sessionKey: sKey, ivSessionKey: ivKey } = generateSessionKey(keyDataV2)
@@ -250,7 +250,7 @@ export async function resolveDeltaEncryptionSettings(options: OptionsUpload, enc
     }
 
     if (resolvedUpdater && updaterVersion && coerced) {
-      // Hex checksum is supported in versions >= 5.30.0, 6.30.0, 7.30.0; updater 9 signs the encrypted bytes too (V4).
+      // Hex checksum is supported in versions >= 5.30.0, 6.30.0, 7.30.0; updater 9+ and 5.55.0+, 6.55.0+, 7.55.0+, 8.55.0+ sign the encrypted bytes too (V4).
       checksumSignatureFormat = resolveChecksumSignatureFormat(coerced, resolvedUpdater.packageName)
 
       if (options.verbose && checksumSignatureFormat !== 'v2')

@@ -40,7 +40,7 @@ export type IsAncestor = (base: string, head: string) => boolean
 export function keysForEnvironment(environment: Environment): string[] {
   return environment === 'alpha'
     ? ['supabase', 'api', 'translation', 'files', 'plugins_alpha']
-    : ['supabase', 'api', 'translation', 'files', 'gotrue', ...pluginRegions.map(({ region }) => `plugins_${region}`)]
+    : ['supabase', 'api', 'translation', 'files', 'gotrue', 'terminal', ...pluginRegions.map(({ region }) => `plugins_${region}`)]
 }
 
 export function pluginMatrix(environment: Environment) {
@@ -114,6 +114,7 @@ export function completedDeploymentKeys(jobs: DeploymentJob[], environment: Envi
     ['translation', 'deploy_translation_worker', 'Deploy CF Worker Translation'],
     ['files', 'deploy_files', 'Deploy CF Worker Files'],
     ['gotrue', 'deploy_gotrue_worker', 'Deploy CF Worker GoTrue'],
+    ['terminal', 'deploy_terminal_worker', 'Deploy CF Worker Terminal'],
   ]) {
     if (keysForEnvironment(environment).includes(key) && succeeded(name, step))
       keys.push(key)

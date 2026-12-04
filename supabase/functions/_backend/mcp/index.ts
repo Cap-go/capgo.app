@@ -20,6 +20,7 @@ import { isModernRequest, modernErrorStatus, record, validateModernHttpRequest }
 import { getProtectedResourceMetadataUrl, MCP_PATH, app as oauthApp } from './oauth.ts'
 import { withPg } from './oauth_shared.ts'
 import { handleJsonRpcMessage, JSON_RPC_ERRORS, jsonRpcError } from './protocol.ts'
+import { TERMINAL_REQUEST_MAX_BYTES } from '../public/build/terminal.ts'
 import { MCP_TOOLS_BY_NAME } from './tools.ts'
 
 /**
@@ -34,7 +35,9 @@ import { MCP_TOOLS_BY_NAME } from './tools.ts'
 
 export type McpDispatch = (request: Request, c: Context<MiddlewareKeyVariables>) => Response | Promise<Response>
 
-const MAX_BODY_BYTES = 1024 * 1024
+// capgo_terminal_write_file accepts 1 MiB of UTF-8 content; JSON escaping can grow it up
+// to 6x (\u00XX control characters), so the envelope uses the same budget as /build/terminal.
+export const MAX_BODY_BYTES = TERMINAL_REQUEST_MAX_BYTES
 // Batching was removed in MCP 2025-06-18; keep legacy batches small so one request cannot fan out.
 const MAX_BATCH_MESSAGES = 20
 // Messages of one batch run at most this many at a time, so a batch cannot open 20 DB connections at once.
@@ -65,6 +68,40 @@ function unauthorized(c: Context<MiddlewareKeyVariables>, description: string, i
     params.unshift('error="invalid_token"', `error_description="${description}"`)
   c.header('WWW-Authenticate', `Bearer ${params.join(', ')}`)
   return c.json(transportError(c, -32001, description), 401)
+}
+
+/**
+ * Reads a request body as UTF-8 text, or returns null once it passes maxBytes. A declared
+ * Content-Length over the limit is refused without reading; otherwise every chunk is counted,
+ * whatever the header says, and reading stops at the first byte past the limit.
+ */
+export async function readBodyWithinBytes(request: Request, maxBytes: number): Promise<string | null> {
+  const declared = Number(request.headers.get('content-length'))
+  if (Number.isFinite(declared) && declared > maxBytes)
+    return null
+  if (!request.body)
+    return ''
+  const reader = request.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done)
+      break
+    total += value.byteLength
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {})
+      return null
+    }
+    chunks.push(value)
+  }
+  const bytes = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return new TextDecoder().decode(bytes)
 }
 
 function transportError(c: Context, code: number, message: string): JsonRpcResponse {
@@ -302,9 +339,10 @@ export function createMcpApp(dispatch: McpDispatch) {
     c.set('parentApikey', apikey)
     c.set('capgkey', token)
 
-    const raw = await c.req.text()
-    if (raw.length > MAX_BODY_BYTES)
-      return c.json(transportError(c, JSON_RPC_ERRORS.invalidRequest, 'Request body too large (max 1 MB). Send files through the signed upload URL tools (capgo_prepare_bundle_upload, capgo_request_build) instead of inline.'), 413)
+    // Read only after authentication, counting UTF-8 bytes as they stream in.
+    const raw = await readBodyWithinBytes(c.req.raw, MAX_BODY_BYTES)
+    if (raw === null)
+      return c.json(transportError(c, JSON_RPC_ERRORS.invalidRequest, 'Request body too large (max 6 MiB; capgo_terminal_write_file content is limited to 1 MiB). Send files through the signed upload URL tools (capgo_prepare_bundle_upload, capgo_request_build) instead of inline.'), 413)
     let payload: unknown
     try {
       payload = JSON.parse(raw)
