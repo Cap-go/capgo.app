@@ -547,7 +547,7 @@ function cacheTagFor(tag, appId, responseHeaders) {
   return servingRegionReaderEpoch ? `${tags},${updatesAppCacheTag(appId)}` : tags
 }
 
-async function setEdgeRateLimitCache(budget, edgeKey, appId, endpoint, method, responseBody, status, responseHeaders, config) {
+async function setEdgeRateLimitCache(budget, edgeKey, config, { appId, endpoint, method, responseBody, status, responseHeaders }) {
   const cacheTtl = getCacheTtlSeconds(responseHeaders, responseBody)
   if (!cacheTtl) {
     console.log(`${config.label} cache SKIP for ${appId}/${endpoint}/${method} (missing cache TTL)`)
@@ -575,10 +575,6 @@ async function setEdgeRateLimitCache(budget, edgeKey, appId, endpoint, method, r
 const ONPREM_CACHE_CONFIG = { label: 'On-prem', tagPrefix: 'app-onprem-v2', headerPrefix: 'X-Onprem', kind: 'onprem' }
 const PLAN_UPGRADE_CACHE_CONFIG = { label: 'Plan-upgrade', tagPrefix: 'app-plan-v2', headerPrefix: 'X-Plan-Upgrade', kind: 'plan' }
 
-function setOnPremCache(budget, edgeKey, appId, endpoint, method, responseBody, status, responseHeaders) {
-  return setEdgeRateLimitCache(budget, edgeKey, appId, endpoint, method, responseBody, status, responseHeaders, ONPREM_CACHE_CONFIG)
-}
-
 function isOnPremResponse(status, responseBody) {
   // Check for 429 with on_premise_app error (from /updates)
   if (status === 429 && responseBody?.error === 'on_premise_app')
@@ -603,10 +599,6 @@ function buildOnPremResponse(appId, responseBody, status, responseHeaders) {
     status,
     headers: newHeaders,
   })
-}
-
-function setPlanUpgradeCache(budget, edgeKey, appId, endpoint, method, responseBody, status, responseHeaders) {
-  return setEdgeRateLimitCache(budget, edgeKey, appId, endpoint, method, responseBody, status, responseHeaders, PLAN_UPGRADE_CACHE_CONFIG)
 }
 
 function parseJsonBody(requestBody) {
@@ -1463,7 +1455,7 @@ export default {
             if (isOnPremResponse(response.status, responseBody) && !response.headers.has(EDGE_IP_LIMIT_HEADER)) {
               console.log(`On-prem detected by ${workerUrl} for ${appId}${fallbackFailure ? ' (after fallback failure, not caching)' : ''}`)
               if (!fallbackFailure && edgeKey && canCacheWorkerAnswer)
-                await setOnPremCache(budget, edgeKey, appId, endpoint, method, responseBody, response.status, response.headers)
+                await setEdgeRateLimitCache(budget, edgeKey, ONPREM_CACHE_CONFIG, { appId, endpoint, method, responseBody, status: response.status, responseHeaders: response.headers })
               return buildOnPremResponse(appId, responseBody, response.status, response.headers)
             }
 
@@ -1471,7 +1463,7 @@ export default {
             if (endpoint === 'stats' && isOnPremBatchResponse(response.status, responseBody) && !fallbackFailure && edgeKey && canCacheWorkerAnswer) {
               const retryAfterSeconds = getCacheTtlSeconds(response.headers, null)
               const moreInfo = retryAfterSeconds ? { rateLimitResetAt: Date.now() + retryAfterSeconds * 1000, retryAfterSeconds } : {}
-              await setOnPremCache(budget, edgeKey, appId, endpoint, method, { error: ON_PREMISE_ERROR, message: ON_PREMISE_MESSAGE, moreInfo }, 429, response.headers)
+              await setEdgeRateLimitCache(budget, edgeKey, ONPREM_CACHE_CONFIG, { appId, endpoint, method, responseBody: { error: ON_PREMISE_ERROR, message: ON_PREMISE_MESSAGE, moreInfo }, status: 429, responseHeaders: response.headers })
               return new Response(JSON.stringify(responseBody), { status: response.status, statusText: response.statusText, headers: response.headers })
             }
 
@@ -1484,7 +1476,7 @@ export default {
             if (isPlanUpgradeResponse(response.status, responseBody)) {
               // Cache plan-upgrade responses for a short TTL to reduce burst traffic
               if (edgeKey && canCacheWorkerAnswer)
-                await setPlanUpgradeCache(budget, edgeKey, appId, endpoint, method, responseBody, response.status, response.headers)
+                await setEdgeRateLimitCache(budget, edgeKey, PLAN_UPGRADE_CACHE_CONFIG, { appId, endpoint, method, responseBody, status: response.status, responseHeaders: response.headers })
 
               const newHeaders = new Headers(response.headers)
               newHeaders.set('Content-Type', 'application/json')
