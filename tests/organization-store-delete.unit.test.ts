@@ -535,3 +535,75 @@ describe('organization store onboarding refresh', () => {
     expect(store.getAppByAppId('com.example.refresh-2')?.onboarding).toEqual({ cicd: { marked_done_at: 'local-write' } })
   })
 })
+
+describe('organization store eviction and fallback selection', () => {
+  it('clears evicted organization app indexes while preserving other organizations', async () => {
+    const evictedOrgId = 'org-evicted'
+    const keptOrgId = 'org-kept'
+    mockRpc.mockResolvedValueOnce({
+      data: [
+        { gid: evictedOrgId, created_by: 'owner-evicted', role: 'org_super_admin', is_invite: false, app_count: 1, name: 'Evicted Org', logo: null },
+        { gid: keptOrgId, created_by: 'owner-kept', role: 'org_member', is_invite: false, app_count: 1, name: 'Kept Org', logo: null },
+      ],
+      error: null,
+    })
+    mockIn.mockResolvedValueOnce({
+      data: [
+        { app_id: 'com.example.evicted', name: 'Evicted App', owner_org: evictedOrgId, need_onboarding: false, icon_url: null, onboarding: {} },
+        { app_id: 'com.example.kept', name: 'Kept App', owner_org: keptOrgId, need_onboarding: false, icon_url: null, onboarding: {} },
+      ],
+      error: null,
+    })
+
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(createPinia())
+    await store.fetchOrganizations({ loadImages: false })
+    await store.awaitInitialLoad()
+
+    expect(store.getOrgByAppId('com.example.evicted')?.gid).toBe(evictedOrgId)
+    expect(store.hasPermissionsInRole('org_super_admin', [], undefined, 'com.example.evicted')).toBe(true)
+
+    store.evictOrganization(evictedOrgId)
+    await nextTick()
+
+    expect(store.getAllOrgs().has(evictedOrgId)).toBe(false)
+    expect(store.getOrgByAppId('com.example.evicted')).toBeUndefined()
+    expect(store.getAppByAppId('com.example.evicted')).toBeUndefined()
+    expect(store.getAppsByOrgId(evictedOrgId)).toEqual([])
+    expect(store.hasPermissionsInRole('org_super_admin', [], undefined, 'com.example.evicted')).toBe(false)
+
+    expect(store.getOrgByAppId('com.example.kept')?.gid).toBe(keptOrgId)
+    expect(store.getAppByAppId('com.example.kept')?.app_id).toBe('com.example.kept')
+    expect(store.getAppsByOrgId(keptOrgId).map(app => app.app_id)).toEqual(['com.example.kept'])
+    expect(store.currentOrganization?.gid).toBe(keptOrgId)
+  })
+
+  it('skips pending invitations in setCurrentOrganizationToFirst and clears currentOrganization when none are selectable', async () => {
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(createPinia())
+    const pendingInvite = {
+      gid: 'org-invite',
+      created_by: 'owner-invite',
+      role: 'invite_admin',
+      is_invite: true,
+      name: 'Pending Invite',
+    } as any
+    const joinedOrg = {
+      gid: 'org-joined',
+      created_by: 'owner-joined',
+      role: 'org_member',
+      is_invite: false,
+      name: 'Joined Org',
+    } as any
+
+    store.getAllOrgs().set(pendingInvite.gid, pendingInvite)
+    store.getAllOrgs().set(joinedOrg.gid, joinedOrg)
+
+    store.setCurrentOrganizationToFirst()
+    expect(store.currentOrganization?.gid).toBe(joinedOrg.gid)
+
+    store.evictOrganization(joinedOrg.gid)
+    expect(store.currentOrganization).toBeUndefined()
+    expect(store.getAllOrgs().has(pendingInvite.gid)).toBe(true)
+  })
+})

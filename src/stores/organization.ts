@@ -704,16 +704,18 @@ export const useOrganizationStore = defineStore('organization', () => {
   }
 
   const setCurrentOrganizationToMain = () => {
-    const organization = organizations.value.find(org => org.role === 'owner')
+    const organization = organizations.value.find(org => isSelectableOrganization(org) && org.role === 'owner')
     if (!organization)
       throw new Error('User has no main organization')
 
     setCurrentOrganization(organization.gid)
   }
   const setCurrentOrganizationToFirst = () => {
-    if (organizations.value.length === 0)
+    const organization = organizations.value.find(org => isSelectableOrganization(org))
+    if (!organization) {
+      currentOrganization.value = undefined
       return
-    const organization = organizations.value[0]
+    }
     setCurrentOrganization(organization.gid)
   }
 
@@ -957,7 +959,31 @@ export const useOrganizationStore = defineStore('organization', () => {
   }
 
   const evictOrganization = (orgId: string) => {
-    _organizations.value.delete(orgId)
+    const nextOrganizations = new Map(_organizations.value)
+    nextOrganizations.delete(orgId)
+    _organizations.value = nextOrganizations
+
+    const nextAppsByOrgId = new Map(_appsByOrgId.value)
+    nextAppsByOrgId.delete(orgId)
+    _appsByOrgId.value = nextAppsByOrgId
+
+    const nextOrganizationsByAppId = new Map(_organizationsByAppId.value)
+    for (const [appId, org] of nextOrganizationsByAppId) {
+      if (org.gid === orgId)
+        nextOrganizationsByAppId.delete(appId)
+    }
+    _organizationsByAppId.value = nextOrganizationsByAppId
+
+    const nextAppsByAppId = new Map(_appsByAppId.value)
+    for (const [appId, app] of nextAppsByAppId) {
+      if (app.owner_org === orgId)
+        nextAppsByAppId.delete(appId)
+    }
+    _appsByAppId.value = nextAppsByAppId
+
+    appsCatalogOrgAppCounts.delete(orgId)
+    invalidatePermissionCache()
+
     if (currentOrganization.value?.gid !== orgId)
       return
     try {

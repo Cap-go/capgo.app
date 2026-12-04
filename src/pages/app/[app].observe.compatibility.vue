@@ -343,7 +343,6 @@ let latestEventsRequestId = 0
 
 async function loadEvents() {
   const requestId = ++latestEventsRequestId
-  eventsLoadFailed.value = false
   try {
     // Newest events only: older ones are history, and every row also drives
     // channel and bundle lookups below.
@@ -805,6 +804,16 @@ watchEffect(async () => {
               <button type="button" class="d-btn d-btn-sm d-btn-primary" @click="refreshData">
                 {{ t('retry') }}
               </button>
+            </div>
+
+            <!-- Loading state (plugins view before app loads) -->
+            <div
+              v-else-if="compatibilityView === 'plugins' && !app && isLoading"
+              role="status"
+              class="flex items-center justify-center gap-2 py-16 text-sm text-slate-500 border rounded-xl border-slate-200 bg-white shadow-sm dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-400"
+            >
+              <span class="d-loading d-loading-spinner d-loading-sm" aria-hidden="true" />
+              <span>{{ t('loading') }}</span>
             </div>
 
             <!-- Empty state -->
