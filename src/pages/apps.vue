@@ -158,7 +158,8 @@ const appsQuery = useQuery({
 // Skeleton rows before the first result; later loads keep the current rows and show the table's own loading state.
 const isLoading = computed(() => !lacksSecurityAccess.value && !!currentOrganization.value?.gid && appsQuery.data.value === undefined && appsQuery.error.value === null)
 const isTableLoading = computed(() => appsQuery.isLoading.value)
-const showEmptyState = computed(() => !isLoading.value && totalApps.value === 0 && !searchQuery.value)
+// A failed request is not an empty organization: keep the table (with its Reload) instead of the welcome card.
+const showEmptyState = computed(() => !isLoading.value && !appsQuery.error.value && totalApps.value === 0 && !searchQuery.value)
 
 watch(() => appsQuery.data.value, (page) => {
   const currentRun = ++appIconLoadRun

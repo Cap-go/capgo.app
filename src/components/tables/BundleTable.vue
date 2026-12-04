@@ -608,9 +608,16 @@ async function updateOverallBundlesCount() {
       .eq('app_id', props.appId)
       .eq('deleted', deleted)
       .neq('storage_provider', 'revert_to_builtin')
-    const [{ count }, { count: deletedCount }] = await Promise.all([countBundles(false), countBundles(true)])
-    totalAllBundles.value = count ?? 0
-    totalDeletedBundles.value = deletedCount ?? 0
+    const [active, deleted] = await Promise.all([countBundles(false), countBundles(true)])
+    // A failed count is unknown, not zero: keep the previous value so the table is not hidden by mistake.
+    if (active.error)
+      console.error(active.error)
+    else
+      totalAllBundles.value = active.count ?? 0
+    if (deleted.error)
+      console.error(deleted.error)
+    else
+      totalDeletedBundles.value = deleted.count ?? 0
   }
   catch (error) {
     console.error(error)
@@ -643,9 +650,15 @@ watch(props, async () => {
         {{ t('bundles-empty-description') }}
       </p>
       <code class="block mt-4 w-fit max-w-full overflow-x-auto px-4 py-2 font-mono text-sm rounded-lg bg-slate-100 text-slate-800 dark:bg-slate-900 dark:text-slate-200">npx @capgo/cli@latest bundle upload</code>
-      <button type="button" class="mt-6 d-btn d-btn-primary" @click="addOne()">
-        {{ t('bundles-empty-cta') }}
-      </button>
+      <div class="flex flex-wrap items-center gap-4 mt-6">
+        <button type="button" class="d-btn d-btn-primary" @click="addOne()">
+          {{ t('bundles-empty-cta') }}
+        </button>
+        <!-- Without the table there is no Reload control; keep a quiet one for uploads made from the CLI. -->
+        <button v-if="hideTable" type="button" class="d-btn d-btn-ghost" data-test="bundles-empty-reload" @click="reload()">
+          {{ t('reload') }}
+        </button>
+      </div>
     </div>
 
     <div v-if="!hideTable" class="flex overflow-hidden overflow-y-auto flex-col bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
