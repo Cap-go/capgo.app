@@ -71,7 +71,7 @@ const stepProgress = computed(() => `${props.steps.length ? ((currentStepIndex.v
           </li>
         </ol>
         <div class="mt-3 h-1 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800" aria-hidden="true">
-          <div class="h-full rounded-full bg-primary-500 transition-all duration-300" :style="{ width: stepProgress }" />
+          <div class="h-full rounded-full bg-primary-500 transition-[width] duration-300 ease-out" :style="{ width: stepProgress }" />
         </div>
       </nav>
     </template>

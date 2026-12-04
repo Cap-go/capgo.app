@@ -1390,7 +1390,7 @@ async function goBack() {
             </div>
             <div class="h-1.5 overflow-hidden rounded-full bg-white/10">
               <div
-                class="h-full rounded-full bg-azure-500 transition-all duration-300 ease-out"
+                class="h-full rounded-full bg-azure-500 transition-[width] duration-300 ease-out"
                 :style="{ width: `${downloadProgress}%` }"
               />
             </div>

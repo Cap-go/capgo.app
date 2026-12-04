@@ -603,7 +603,7 @@ function nextRunDate() {
             </div>
           </div>
           <div class="w-full h-2 mb-4 overflow-hidden bg-gray-100 rounded-full dark:bg-gray-700">
-            <div class="h-full transition-all duration-500 rounded-full" :class="usageBarClass(planUsage?.detailPlanUsage?.mau_percent, 'bg-blue-500')" :style="{ width: `${Math.min(planUsage?.detailPlanUsage?.mau_percent || 0, 100)}%` }" />
+            <div class="h-full transition-[width] duration-300 ease-out rounded-full" :class="usageBarClass(planUsage?.detailPlanUsage?.mau_percent, 'bg-blue-500')" :style="{ width: `${Math.min(planUsage?.detailPlanUsage?.mau_percent || 0, 100)}%` }" />
           </div>
           <div class="space-y-1 text-sm">
             <div class="flex justify-between text-gray-600 dark:text-gray-400">
@@ -628,7 +628,7 @@ function nextRunDate() {
             </div>
           </div>
           <div class="w-full h-2 mb-4 overflow-hidden bg-gray-100 rounded-full dark:bg-gray-700">
-            <div class="h-full transition-all duration-500 rounded-full" :class="usageBarClass(planUsage?.detailPlanUsage?.storage_percent, 'bg-purple-500')" :style="{ width: `${Math.min(planUsage?.detailPlanUsage?.storage_percent || 0, 100)}%` }" />
+            <div class="h-full transition-[width] duration-300 ease-out rounded-full" :class="usageBarClass(planUsage?.detailPlanUsage?.storage_percent, 'bg-purple-500')" :style="{ width: `${Math.min(planUsage?.detailPlanUsage?.storage_percent || 0, 100)}%` }" />
           </div>
           <div class="space-y-1 text-sm">
             <div class="flex justify-between text-gray-600 dark:text-gray-400">
@@ -676,7 +676,7 @@ function nextRunDate() {
             </div>
           </div>
           <div class="w-full h-2 mb-4 overflow-hidden bg-gray-100 rounded-full dark:bg-gray-700">
-            <div class="h-full transition-all duration-500 rounded-full" :class="usageBarClass(planUsage?.detailPlanUsage?.build_time_percent, 'bg-orange-500')" :style="{ width: `${Math.min(planUsage?.detailPlanUsage?.build_time_percent || 0, 100)}%` }" />
+            <div class="h-full transition-[width] duration-300 ease-out rounded-full" :class="usageBarClass(planUsage?.detailPlanUsage?.build_time_percent, 'bg-orange-500')" :style="{ width: `${Math.min(planUsage?.detailPlanUsage?.build_time_percent || 0, 100)}%` }" />
           </div>
           <div class="space-y-1 text-sm">
             <div class="flex justify-between text-gray-600 dark:text-gray-400">
@@ -709,7 +709,7 @@ function nextRunDate() {
             </div>
           </div>
           <div class="w-full h-2 mb-4 overflow-hidden bg-gray-100 rounded-full dark:bg-gray-700">
-            <div class="h-full transition-all duration-500 rounded-full" :class="usageBarClass(planUsage?.terminalTimePercent, 'bg-teal-500')" :style="{ width: `${Math.min(planUsage?.terminalTimePercent || 0, 100)}%` }" />
+            <div class="h-full transition-[width] duration-300 ease-out rounded-full" :class="usageBarClass(planUsage?.terminalTimePercent, 'bg-teal-500')" :style="{ width: `${Math.min(planUsage?.terminalTimePercent || 0, 100)}%` }" />
           </div>
           <div class="space-y-1 text-sm">
             <div class="flex justify-between text-gray-600 dark:text-gray-400">

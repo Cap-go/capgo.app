@@ -5,7 +5,7 @@
   <meta charset="UTF-8">
   <meta name="color-scheme" content="light dark" />
   <meta name="viewport"
-    content="viewport-fit=cover, width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    content="viewport-fit=cover, width=device-width, initial-scale=1.0" />
   <meta name="format-detection" content="telephone=no" />
   <meta name="msapplication-tap-highlight" content="no" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -14,7 +14,9 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="mask-icon" href="/safari-pinned-tab.svg" color="#00aba9">
   <meta name="msapplication-TileColor" content="#00aba9">
-  <meta name="theme-color" content="#ffffff">
+  <!-- Browser chrome and status bar follow the top bar: slate-100 light, slate-900 dark. -->
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f1f5f9">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f172a">
   <meta name="description" content="webapp to manage your OTA updates for capacitor">
   <meta name="title" content="Capgo app">
   <title>Capgo app</title>

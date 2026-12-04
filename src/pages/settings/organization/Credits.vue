@@ -945,7 +945,7 @@ watch(() => currentOrganization.value?.gid, async (newOrgId: string | undefined,
             </div>
             <div class="h-2 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
               <div
-                class="h-full rounded-full bg-gradient-to-r from-emerald-500 to-emerald-600 transition-all duration-300"
+                class="h-full rounded-full bg-gradient-to-r from-emerald-500 to-emerald-600 transition-[width] duration-300 ease-out"
                 :style="{ width: `${creditUsagePercent}%` }"
               />
             </div>
@@ -1035,7 +1035,7 @@ watch(() => currentOrganization.value?.gid, async (newOrgId: string | undefined,
                 data-test="credits-top-up-submit"
                 :disabled="isProcessingCheckout || !isTopUpQuantityValid || !creditQuote"
                 :class="{ 'opacity-75 pointer-events-none': isProcessingCheckout || !isTopUpQuantityValid || !creditQuote }"
-                class="inline-flex w-full justify-center items-center py-2 px-3 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 text-white text-sm font-semibold rounded-lg transition-all duration-200 shadow-md hover:shadow-lg transform hover:-translate-y-0.5 disabled:opacity-60 disabled:cursor-not-allowed sm:w-auto"
+                class="inline-flex w-full justify-center items-center py-2 px-3 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 text-white text-sm font-semibold rounded-lg transition-[box-shadow,translate] duration-200 ease-out shadow-md hover:shadow-lg hover:-translate-y-0.5 active:translate-y-0 disabled:opacity-60 disabled:cursor-not-allowed sm:w-auto"
               >
                 <Spinner v-if="isProcessingCheckout" size="w-4 h-4" class="mr-2" color="white" />
                 <span>{{ t('buy-credits') }}</span>
