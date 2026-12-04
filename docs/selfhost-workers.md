@@ -88,6 +88,7 @@ Optional:
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_TLS`, `EMAIL_FROM`                                                                                                                                 | Email delivery ([email-delivery.md](email-delivery.md)). Without them, auth and invitation emails fail.      |
 | `JWT_SECRET`, `BUILD_CREDENTIALS_ENCRYPTION_KEY`, `BUNDLE_UPLOAD_SESSION_SECRET`, `MANIFEST_SIZE_RECEIPT_SECRET`, `MANIFEST_UPLOAD_CAPABILITY_SECRET`, `MANIFEST_UPLOAD_CAPABILITY_KEY_ID`, `WEBHOOK_SECRET` | Signing secrets, as on Cloud. Use long random values (`BUILD_CREDENTIALS_ENCRYPTION_KEY`: 32 bytes or more). |
 | `CAPTCHA_SECRET_KEY`, `CLOUDFLARE_TURNSTILE_SECRET_KEY`                                                                                                                                                      | Turnstile for the auth relay.                                                                                |
+| `NEW_ORG_TRIAL_DAYS`                                                                                                                                                                                         | Trial of a new organization, in days (1 to 36500). Unset or invalid: 15, as on Cloud. 36500 is 100 years.    |
 
 Other Capgo settings, such as Cloud integrations (Stripe, PostHog, Bento), are not passed to
 the Workers. `S3_BUCKET` is fixed to `capgo`.

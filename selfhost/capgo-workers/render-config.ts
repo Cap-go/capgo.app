@@ -110,6 +110,7 @@ export const OPTIONAL_ENV = [
   'EMAIL_FROM',
   'CAPTCHA_SECRET_KEY',
   'CLOUDFLARE_TURNSTILE_SECRET_KEY',
+  'NEW_ORG_TRIAL_DAYS',
 ] as const
 
 /** Where the final image keeps things. The template's embed and disk paths point there. */
