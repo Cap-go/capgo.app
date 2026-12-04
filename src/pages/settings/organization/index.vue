@@ -201,8 +201,8 @@ async function saveChanges(form: { orgName: string, email: string }) {
       .eq('id', gid)
 
     if (error) {
-      // TODO: INFORM USER THAT HE IS NOT ORG OWNER
-      console.log(`Cannot save changes: ${error}`)
+      console.error('Cannot save organization changes', error)
+      toast.error(t('cannot-save-org-changes'))
       return
     }
     nameSaved = true
@@ -239,7 +239,7 @@ async function onSubmit() {
     return
   isSaving = true
   try {
-    await saveChanges({ orgName: formOrgName.value, email: formEmail.value })
+    await saveChanges({ orgName: formOrgName.value.trim(), email: formEmail.value.trim() })
   }
   catch (error) {
     console.error('Cannot save organization settings', error)

@@ -88,7 +88,7 @@ app.post('/start/:jobId', middlewareKey(['all', 'write']), async (c) => {
   const jobId = c.req.param('jobId')
   const body = await getBodyOrQuery<{ app_id: string }>(c)
   if (!body.app_id) {
-    throw new Error('app_id is required in request body')
+    throw simpleError('missing_parameter', 'app_id is required in request body')
   }
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return startBuild(c, jobId, body.app_id, apikey)
@@ -97,6 +97,9 @@ app.post('/start/:jobId', middlewareKey(['all', 'write']), async (c) => {
 // GET /build/status - Get build status and record billing
 app.get('/status', middlewareKey(['all', 'read']), async (c) => {
   const params = await getBodyOrQuery<BuildStatusParams>(c)
+  if (!params.app_id || !params.job_id) {
+    throw simpleError('missing_parameter', 'app_id and job_id are required')
+  }
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return getBuildStatus(c, params, apikey)
 })
@@ -106,7 +109,7 @@ app.get('/logs/:jobId', middlewareKey(['all', 'read']), async (c) => {
   const jobId = c.req.param('jobId')
   const appId = c.req.query('app_id')
   if (!appId) {
-    throw new Error('app_id query parameter is required')
+    throw simpleError('missing_parameter', 'app_id query parameter is required')
   }
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return streamBuildLogs(c, jobId, appId, apikey, c.req.query('snapshot') === 'true')
@@ -123,7 +126,7 @@ app.post('/cancel/:jobId', middlewareKey(['all', 'write']), async (c) => {
   const jobId = c.req.param('jobId')
   const body = await getBodyOrQuery<{ app_id: string }>(c)
   if (!body.app_id) {
-    throw new Error('app_id is required in request body')
+    throw simpleError('missing_parameter', 'app_id is required in request body')
   }
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return cancelBuild(c, jobId, body.app_id, apikey)

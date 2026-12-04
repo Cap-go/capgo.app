@@ -193,9 +193,15 @@ interface InvalidIpInfo {
   provider: 'google' | 'apple' | null
 }
 
-let loadInvalidIpInfo: Promise<((ip: string, context?: Context) => Promise<InvalidIpInfo>)> | null = null
+interface ProviderBlockContext {
+  platform?: string
+  versionName?: string
+  versionBuild?: string
+}
 
-function getInvalidIpInfo(): Promise<(ip: string, context?: Context) => Promise<InvalidIpInfo>> {
+let loadInvalidIpInfo: Promise<((ip: string, context?: Context, options?: { platform?: string }) => Promise<InvalidIpInfo>)> | null = null
+
+function getInvalidIpInfo(): Promise<(ip: string, context?: Context, options?: { platform?: string }) => Promise<InvalidIpInfo>> {
   loadInvalidIpInfo ??= import('./invalids_ip.ts').then(module => module.invalidIpInfo)
   return loadInvalidIpInfo
 }
@@ -207,16 +213,22 @@ function updateError200(c: Context, errorCode: string, message: string, moreInfo
   })
 }
 
-async function getProviderInfrastructureInfo(c: Context) {
+async function getProviderInfrastructureInfo(c: Context, target: ProviderBlockContext) {
   // The snippet answered only devices outside the provider networks.
   if (getSnippetEdgeReplay(c))
+    return null
+  // Store reviewers always launch the submitted store binary (builtin). Once
+  // blocked on builtin they never receive an OTA bundle, so a device already
+  // running an OTA bundle is a real user (e.g. an employee on corporate Wi-Fi)
+  // and should keep getting updates.
+  if (target.versionName && target.versionBuild && !isOnBuiltinVersion(target.versionName, target.versionBuild))
     return null
   const requestIp = getClientIP(c)
   if (requestIp === 'unknown')
     return null
 
   const invalidIpInfo = await getInvalidIpInfo()
-  const providerInfo = await invalidIpInfo(requestIp, c)
+  const providerInfo = await invalidIpInfo(requestIp, c, { platform: target.platform })
   return { requestIp, providerInfo }
 }
 
@@ -232,19 +244,19 @@ function providerInfrastructureBlockedResponse(c: Context, requestIp: string, pr
   })
 }
 
-async function providerInfrastructureBlockResponse(c: Context, blockProviderInfraRequests: boolean, knownProviderInfo?: Awaited<ReturnType<typeof getProviderInfrastructureInfo>>) {
+async function providerInfrastructureBlockResponse(c: Context, blockProviderInfraRequests: boolean, target: ProviderBlockContext, knownProviderInfo?: Awaited<ReturnType<typeof getProviderInfrastructureInfo>>) {
   if (!blockProviderInfraRequests)
     return null
 
-  const providerInfo = knownProviderInfo ?? await getProviderInfrastructureInfo(c)
+  const providerInfo = knownProviderInfo ?? await getProviderInfrastructureInfo(c, target)
   if (!providerInfo?.providerInfo.blocked)
     return null
 
   return providerInfrastructureBlockedResponse(c, providerInfo.requestIp, providerInfo.providerInfo)
 }
 
-async function providerInfrastructureColdCacheBlockResponse(c: Context, appId: string, drizzleClient: ReturnType<typeof getDrizzleClient>) {
-  const providerInfo = await getProviderInfrastructureInfo(c)
+async function providerInfrastructureColdCacheBlockResponse(c: Context, appId: string, target: ProviderBlockContext, drizzleClient: ReturnType<typeof getDrizzleClient>) {
+  const providerInfo = await getProviderInfrastructureInfo(c, target)
   if (!providerInfo?.providerInfo.blocked)
     return null
 
@@ -353,8 +365,13 @@ export async function updateWithPG(
   if (existingUpdateEnumerationLimit.limited)
     return updateEnumerationLimitedResponse(c, existingUpdateEnumerationLimit.resetAt)
 
+  const providerTarget: ProviderBlockContext = {
+    platform,
+    versionName: version_name,
+    versionBuild: version_build,
+  }
   if (!cachedAppStatus.cacheHit) {
-    const providerBlockedResponse = await providerInfrastructureColdCacheBlockResponse(c, app_id, drizzleClient)
+    const providerBlockedResponse = await providerInfrastructureColdCacheBlockResponse(c, app_id, providerTarget, drizzleClient)
     if (providerBlockedResponse)
       return providerBlockedResponse
   }
@@ -441,7 +458,7 @@ export async function updateWithPG(
     await setAppStatus(c, app_id, 'onprem', true, cachedAppStatus.block_provider_infra_requests, deviceDataCollection)
     return onPremStats(c, app_id, 'get', device)
   }
-  const providerBlockedResponse = await providerInfrastructureBlockResponse(c, appOwner.block_provider_infra_requests)
+  const providerBlockedResponse = await providerInfrastructureBlockResponse(c, appOwner.block_provider_infra_requests, providerTarget)
   if (providerBlockedResponse)
     return providerBlockedResponse
 
@@ -1161,7 +1178,11 @@ export async function update(c: Context, body: AppInfos) {
   const appStatus = await getAppStatus(c, body.app_id)
   const appStatusMs = Math.round(performance.now() - startUpdate)
   if (appStatus.cacheHit) {
-    const providerBlockedResponse = await providerInfrastructureBlockResponse(c, appStatus.block_provider_infra_requests)
+    const providerBlockedResponse = await providerInfrastructureBlockResponse(c, appStatus.block_provider_infra_requests, {
+      platform: body.platform,
+      versionName: body.version_name,
+      versionBuild: body.version_build,
+    })
     if (providerBlockedResponse)
       return providerBlockedResponse
   }

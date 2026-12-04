@@ -412,9 +412,12 @@ export async function setSnippetBlockedFill(c: Context, appId: string, answer: S
 /**
  * Call on an all-ok /stats answer of a cloud app with a valid plan.
  * `replicaSource`: as for setSnippetUpdatesFill (edge cache hits read no database).
+ * Provider infrastructure blocking only applies to `/updates` (preventing
+ * store reviewers from receiving OTA bundles), so `/stats` fills never restrict
+ * provider ASNs.
  */
-export async function setSnippetStatsFill(c: Context, appId: string, opts: { blockProviderInfraRequests: boolean, planValidUntil: number | null, replicaSource?: string | null }) {
-  const base = await fillBase(c, appId, opts.blockProviderInfraRequests, opts.planValidUntil, opts.replicaSource)
+export async function setSnippetStatsFill(c: Context, appId: string, opts: { blockProviderInfraRequests?: boolean, planValidUntil: number | null, replicaSource?: string | null }) {
+  const base = await fillBase(c, appId, false, opts.planValidUntil, opts.replicaSource)
   if (!base)
     return
   setFillHeader(c, { ...base, e: 'stats', actions: SNIPPET_EDGE_STATS_ACTIONS })
