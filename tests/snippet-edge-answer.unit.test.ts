@@ -205,13 +205,15 @@ describe('snippet edge answer fills', () => {
     expect(readFill(await fillFrom({ ...ENABLED_ENV, LIMITED_APPS: JSON.stringify([{ id: 'com.edge.app', ignore: 0.5 }]) }, write))).toBeNull()
   })
 
-  it('hand the provider networks to the snippet for apps that block provider infrastructure', async () => {
+  it('hand the provider networks to the snippet on /updates only (never /stats)', async () => {
     const updates = readFill(await fillFrom(ENABLED_ENV, c => setSnippetUpdatesFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: true, legacyChannelSelfStore: false })))
+    expect(updates).toMatchObject({ v: 3, pa: PROVIDER_INFRA_ASNS })
+    expect(updates.pa).toEqual(expect.arrayContaining([15169, 714, 6185]))
+
     const stats = readFill(await fillFrom(ENABLED_ENV, c => setSnippetStatsFill(c, 'com.edge.app', { ...STATS_FILL, blockProviderInfraRequests: true })))
-    for (const fill of [updates, stats]) {
-      expect(fill).toMatchObject({ v: 3, pa: PROVIDER_INFRA_ASNS })
-      expect(fill.pa).toEqual(expect.arrayContaining([15169, 714]))
-    }
+    expect(stats.v).toBe(2)
+    expect(stats.pa).toBeUndefined()
+
     const open = readFill(await fillFrom(ENABLED_ENV, c => setSnippetStatsFill(c, 'com.edge.app', STATS_FILL)))
     expect(open.v).toBe(2)
     expect(open.pa).toBeUndefined()

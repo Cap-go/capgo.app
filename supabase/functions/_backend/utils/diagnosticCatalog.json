@@ -9,7 +9,7 @@
   },
   "provider_infrastructure_request_blocked": {
     "classification": "policy",
-    "meaning": "Your app is configured to block requests from known Google and Apple datacenter IP ranges. The protection applies to update checks, stats, and channel-self requests, so cloud-hosted probes and provider runners can receive this response even when the app configuration is otherwise valid.",
+    "meaning": "Your app is configured to block OTA update checks from Apple App Review and Google Play Review networks while running the store builtin binary, so store reviewers can inspect the submitted binary without receiving an update mid-review. Consumer phone VPNs (iCloud Private Relay, VPN by Google, Google Fi VPN) and third-party cloud proxies are not blocked.",
     "next_steps": [
       "Retry from a physical device on a normal user network. If the provider-originated traffic is intentional, temporarily disable **Block provider infrastructure requests** in the app's **Information** tab, then enable it again after the test. New apps enable this setting by default; existing apps retain their previous disabled setting until changed."
     ],
