@@ -112,6 +112,9 @@ services:
   auth:
     <<: *restart
     image: ${CAPGO_AUTH_IMAGE:-ghcr.io/cap-go/capgo-auth:latest}
+    # The image is not published yet: compose builds it from this checkout when it is missing.
+    build:
+      context: ../cloudflare_workers/gotrue
     depends_on:
       setup-db:
         condition: service_completed_successfully

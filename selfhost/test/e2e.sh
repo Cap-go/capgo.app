@@ -10,7 +10,7 @@
 # restart policy and is removed on exit, volumes included.
 #
 #   E2E_HOST=<IPv4>     address the stack is reached on (default: this machine's first address)
-#   E2E_SKIP_BUILD=1    reuse the capgo-*:e2e images of a previous run
+#   E2E_SKIP_BUILD=1    reuse the capgo-*:e2e images and the CLI build of a previous run
 #   E2E_KEEP=1          leave the stack running on exit (debugging); remove it with
 #                       `docker compose -p <project> down -v`
 set -euo pipefail
@@ -112,7 +112,10 @@ echo "Starting the stack on $PUBLIC_URL (project $PROJECT)" # NOSONAR: local sta
 compose up -d --wait --wait-timeout 600 || fail "the stack did not start"
 echo "ok: every service is up, the one-shot services exited 0"
 
-[ -f "$ROOT/cli/dist/index.js" ] || (cd "$ROOT" && bun run cli:build >/dev/null) || fail "the CLI did not build"
+# The CLI of this checkout, like the images (E2E_SKIP_BUILD reuses the last build).
+if [ -z "${E2E_SKIP_BUILD:-}" ] || [ ! -f "$ROOT/cli/dist/index.js" ]; then
+  (cd "$ROOT" && bun run cli:build >/dev/null) || fail "the CLI did not build"
+fi
 E2E_PUBLIC_URL="$PUBLIC_URL" E2E_CLI_URL="http://127.0.0.1" E2E_WORK="$WORK" bun "$HERE/e2e-flow.ts" # NOSONAR: plain HTTP to loopback, nothing leaves this machine
 
 # A changed password in .env must take effect on the next `up`: the role gets the new password
