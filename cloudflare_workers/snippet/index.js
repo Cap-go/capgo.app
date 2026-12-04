@@ -513,52 +513,52 @@ function pluginStateAppCacheTag(appId) {
   return `capgo-plugin-state-${appId.toLowerCase().replace(/[^a-z0-9._-]/g, '_')}`
 }
 
+/** Same tag as the worker's pluginStateSnippetAppCacheTag (follow-up re-purges). */
+function pluginStateSnippetAppCacheTag(appId) {
+  return `${pluginStateAppCacheTag(appId)}:snippet`
+}
+
 /**
- * A shared KV answer (X-Plugin-State-Shared) must leave with its snapshot:
- * a publication purges only the plugin-state tag.
+ * A shared KV answer (X-Plugin-State-Shared) must leave with its snapshot
+ * (initial plugin_state purge) and with the snippet-only follow-up re-purges
+ * (+3s/+10s/+30s) in case an in-flight worker read raced the initial purge.
  */
 function cacheTagFor(tag, appId, responseHeaders) {
-  const tags = responseHeaders?.get('X-Plugin-State-Shared') === '1' ? `${tag},${pluginStateAppCacheTag(appId)}` : tag
+  const tags = responseHeaders?.get('X-Plugin-State-Shared') === '1'
+    ? `${tag},${pluginStateAppCacheTag(appId)},${pluginStateSnippetAppCacheTag(appId)}`
+    : tag
   // On-prem / plan answers sit at the policy's edge key and are served before
   // any region check: a policy publication (app main tag) must evict them too.
   return servingRegionReaderEpoch ? `${tags},${updatesAppCacheTag(appId)}` : tags
 }
 
-/**
- * Same bound as the worker's KV fills (PLUGIN_STATE_FILL_MAX_TTL_SECONDS): a
- * read racing a publication purge can land the old snapshot for 30 s, and an
- * entry written after that purge is not evicted by it.
- */
-const SHARED_KV_MAX_TTL_SECONDS = 30
-
-function boundSharedKvTtl(responseHeaders, ttl) {
-  return ttl && responseHeaders?.get('X-Plugin-State-Shared') === '1' ? Math.min(ttl, SHARED_KV_MAX_TTL_SECONDS) : ttl
-}
-
-async function setOnPremCache(budget, edgeKey, appId, endpoint, method, responseBody, status, responseHeaders) {
-  const cacheTtl = boundSharedKvTtl(responseHeaders, getCacheTtlSeconds(responseHeaders, responseBody))
+async function setEdgeRateLimitCache(budget, edgeKey, config, { appId, endpoint, method, responseBody, status, responseHeaders }) {
+  const cacheTtl = getCacheTtlSeconds(responseHeaders, responseBody)
   if (!cacheTtl) {
-    console.log(`On-prem cache SKIP for ${appId}/${endpoint}/${method} (missing cache TTL)`)
+    console.log(`${config.label} cache SKIP for ${appId}/${endpoint}/${method} (missing cache TTL)`)
     return
   }
   if (!canSpend(budget)) {
-    console.log(`On-prem cache SKIP for ${appId}/${endpoint}/${method} (subrequest budget)`)
+    console.log(`${config.label} cache SKIP for ${appId}/${endpoint}/${method} (subrequest budget)`)
     return
   }
 
   const headers = new Headers(responseHeaders)
   headers.set('Content-Type', 'application/json')
-  headers.set('Cache-Tag', cacheTagFor(`app-onprem-v2:${appId}`, appId, responseHeaders))
-  headers.set('X-Onprem-Cached', 'true')
-  headers.set('X-Onprem-App-Id', appId)
-  headers.set('X-Onprem-Ttl', String(cacheTtl))
-  headers.set(EDGE_KIND_HEADER, 'onprem')
+  headers.set('Cache-Tag', cacheTagFor(`${config.tagPrefix}:${appId}`, appId, responseHeaders))
+  headers.set(`${config.headerPrefix}-Cached`, 'true')
+  headers.set(`${config.headerPrefix}-App-Id`, appId)
+  headers.set(`${config.headerPrefix}-Ttl`, String(cacheTtl))
+  headers.set(EDGE_KIND_HEADER, config.kind)
   applyEdgeRateLimitCacheHeaders(headers, responseBody, cacheTtl)
 
   const response = new Response(JSON.stringify(responseBody), { status, headers })
   if (await cachePut(budget, edgeKey, response))
-    console.log(`On-prem cache SET for ${appId}/${endpoint}/${method} (${cacheTtl}s TTL)`)
+    console.log(`${config.label} cache SET for ${appId}/${endpoint}/${method} (${cacheTtl}s TTL)`)
 }
+
+const ONPREM_CACHE_CONFIG = { label: 'On-prem', tagPrefix: 'app-onprem-v2', headerPrefix: 'X-Onprem', kind: 'onprem' }
+const PLAN_UPGRADE_CACHE_CONFIG = { label: 'Plan-upgrade', tagPrefix: 'app-plan-v2', headerPrefix: 'X-Plan-Upgrade', kind: 'plan' }
 
 function isOnPremResponse(status, responseBody) {
   // Check for 429 with on_premise_app error (from /updates)
@@ -584,30 +584,6 @@ function buildOnPremResponse(appId, responseBody, status, responseHeaders) {
     status,
     headers: newHeaders,
   })
-}
-
-async function setPlanUpgradeCache(budget, edgeKey, appId, endpoint, method, responseBody, status, responseHeaders) {
-  const cacheTtl = boundSharedKvTtl(responseHeaders, getCacheTtlSeconds(responseHeaders, responseBody))
-  if (!cacheTtl) {
-    console.log(`Plan-upgrade cache SKIP for ${appId}/${endpoint}/${method} (missing cache TTL)`)
-    return
-  }
-  if (!canSpend(budget)) {
-    console.log(`Plan-upgrade cache SKIP for ${appId}/${endpoint}/${method} (subrequest budget)`)
-    return
-  }
-
-  const headers = new Headers(responseHeaders)
-  headers.set('Content-Type', 'application/json')
-  headers.set('Cache-Tag', cacheTagFor(`app-plan-v2:${appId}`, appId, responseHeaders))
-  headers.set('X-Plan-Upgrade-Cached', 'true')
-  headers.set('X-Plan-Upgrade-App-Id', appId)
-  headers.set('X-Plan-Upgrade-Ttl', String(cacheTtl))
-  headers.set(EDGE_KIND_HEADER, 'plan')
-  applyEdgeRateLimitCacheHeaders(headers, responseBody, cacheTtl)
-  const response = new Response(JSON.stringify(responseBody), { status, headers })
-  if (await cachePut(budget, edgeKey, response))
-    console.log(`Plan-upgrade cache SET for ${appId}/${endpoint}/${method} (${cacheTtl}s TTL)`)
 }
 
 function parseJsonBody(requestBody) {
@@ -1450,7 +1426,7 @@ export default {
             if (isOnPremResponse(response.status, responseBody) && !response.headers.has(EDGE_IP_LIMIT_HEADER)) {
               console.log(`On-prem detected by ${workerUrl} for ${appId}${fallbackFailure ? ' (after fallback failure, not caching)' : ''}`)
               if (!fallbackFailure && edgeKey && canCacheWorkerAnswer)
-                await setOnPremCache(budget, edgeKey, appId, endpoint, method, responseBody, response.status, response.headers)
+                await setEdgeRateLimitCache(budget, edgeKey, ONPREM_CACHE_CONFIG, { appId, endpoint, method, responseBody, status: response.status, responseHeaders: response.headers })
               return buildOnPremResponse(appId, responseBody, response.status, response.headers)
             }
 
@@ -1458,14 +1434,14 @@ export default {
             if (endpoint === 'stats' && isOnPremBatchResponse(response.status, responseBody) && !fallbackFailure && edgeKey && canCacheWorkerAnswer) {
               const retryAfterSeconds = getCacheTtlSeconds(response.headers, null)
               const moreInfo = retryAfterSeconds ? { rateLimitResetAt: Date.now() + retryAfterSeconds * 1000, retryAfterSeconds } : {}
-              await setOnPremCache(budget, edgeKey, appId, endpoint, method, { error: ON_PREMISE_ERROR, message: ON_PREMISE_MESSAGE, moreInfo }, 429, response.headers)
+              await setEdgeRateLimitCache(budget, edgeKey, ONPREM_CACHE_CONFIG, { appId, endpoint, method, responseBody: { error: ON_PREMISE_ERROR, message: ON_PREMISE_MESSAGE, moreInfo }, status: 429, responseHeaders: response.headers })
               return new Response(JSON.stringify(responseBody), { status: response.status, statusText: response.statusText, headers: response.headers })
             }
 
             if (isPlanUpgradeResponse(response.status, responseBody)) {
               // Cache plan-upgrade responses for a short TTL to reduce burst traffic
               if (edgeKey && canCacheWorkerAnswer)
-                await setPlanUpgradeCache(budget, edgeKey, appId, endpoint, method, responseBody, response.status, response.headers)
+                await setEdgeRateLimitCache(budget, edgeKey, PLAN_UPGRADE_CACHE_CONFIG, { appId, endpoint, method, responseBody, status: response.status, responseHeaders: response.headers })
 
               const newHeaders = new Headers(response.headers)
               newHeaders.set('Content-Type', 'application/json')

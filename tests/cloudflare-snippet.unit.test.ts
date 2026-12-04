@@ -1323,22 +1323,25 @@ describe('cloudflare snippet on-prem fallback', () => {
     expect(edgeCachePuts(cache)).toEqual([])
   })
 
-  it('learns a KV-sourced on-prem answer once the worker marks KV authoritative', async () => {
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ error: 'on_premise_app' }), {
+  it.each([
+    ['on-prem', { error: 'on_premise_app' }, 'public, max-age=3600'],
+    ['plan-upgrade', { error: 'need_plan_upgrade' }, 'public, max-age=60'],
+  ])('learns a KV-sourced %s answer with its full Cache-Control TTL once the worker marks KV authoritative', async (_kind, responseBody, cacheControl) => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(responseBody), {
       status: 429,
-      headers: { 'X-Plugin-State': 'kv', 'X-Plugin-State-Shared': '1', 'Cache-Control': 'public, max-age=60' },
+      headers: { 'X-Plugin-State': 'kv', 'X-Plugin-State-Shared': '1', 'Cache-Control': cacheControl },
     }))
     installFetch(fetchMock)
     const first = await snippet.fetch(onPremRequest({ app_id: 'com.example.shared' }))
     expect(first.status).toBe(429)
     expect(edgeCachePuts(cache).length).toBeGreaterThan(0)
-    // A snapshot publication purges only the plugin-state tag: it must evict this answer.
+    // A snapshot publication purges the plugin-state tag initially and the :snippet companion on follow-ups.
     const tags = [...cache.store.values()].map(response => response.headers.get('Cache-Tag') ?? '')
     expect(tags.some(tag => tag.split(',').includes('capgo-plugin-state-com.example.shared'))).toBe(true)
-    // A read racing a publication purge may be stale: no longer than the KV document window.
+    expect(tags.some(tag => tag.split(',').includes('capgo-plugin-state-com.example.shared:snippet'))).toBe(true)
+    // Shared authoritative KV answers honor the worker's Cache-Control TTL rather than clamping to 30 s.
     const ttls = [...cache.store.values()].map(response => response.headers.get('Cache-Control') ?? '')
-    expect(ttls).toContain('public, max-age=30')
-    expect(ttls).not.toContain('public, max-age=60')
+    expect(ttls).toContain(cacheControl)
   })
 
   it('returns on-prem from a fallback worker without caching when the primary fails', async () => {

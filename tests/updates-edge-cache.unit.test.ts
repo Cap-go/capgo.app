@@ -55,6 +55,9 @@ describe('updates edge cache', () => {
     // App ids may end with "-versions": scopes of different apps never share a tag.
     expect(updatesAppCacheTag('com.example.app-versions')).not.toBe(updatesVersionsCacheTag('com.example.app'))
     expect(updatesCacheTagForScope('com.example.app', 'app')).toBe('capgo-updates-com.example.app')
+    expect(updatesCacheTagForScope('com.example.app', 'plugin_state')).toBe('capgo-plugin-state-com.example.app')
+    expect(updatesCacheTagForScope('com.example.app', 'plugin_state_snippet')).toBe('capgo-plugin-state-com.example.app:snippet')
+    expect(updatesCacheTagForScope('com.example.app-snippet', 'plugin_state')).not.toBe(updatesCacheTagForScope('com.example.app', 'plugin_state_snippet'))
     // Rows claimed before the scope column existed purge the main tag.
     expect(updatesCacheTagForScope('com.example.app', undefined)).toBe('capgo-updates-com.example.app')
     expect(updatesCacheTagForScope('com.example.app', 'unknown')).toBe('capgo-updates-com.example.app')

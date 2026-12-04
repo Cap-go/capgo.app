@@ -134,6 +134,11 @@ describe('snippet edge answer fills', () => {
       await setSnippetUpdatesFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, excludedDevices })
     }
     expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: '25%' }, canary))).toBeNull()
+    // Shared authoritative KV answers keep the full fill TTL: every channel_devices write purges pluginStateAppCacheTag.
+    const sharedKvExcluded = readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'true' }, canary))
+    expect(sharedKvExcluded).toMatchObject({ v: 6, ks: 0, ttl: 900, n: '1.2.3' })
+    expect(sharedKvExcluded.tags.split(',')).toContain('capgo-plugin-state-com.edge.app')
+    expect(sharedKvExcluded.tags.split(',')).toContain('capgo-plugin-state-com.edge.app:snippet')
   })
 
   it('never teach a KV canary cohort an already-on-builtin answer', async () => {
@@ -145,8 +150,8 @@ describe('snippet edge answer fills', () => {
     }
     expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: '25%' }, fromKv))).toBeNull()
     expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on' }, fromKv))).toBeNull()
-    // Shared KV answers serve every device: the fill is taught like a database one.
-    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'true' }, fromKv))).toMatchObject({ v: 5, ks: 0, n: 'builtin' })
+    // Shared KV answers serve every device at the normal fill TTL (purged by pluginStateAppCacheTag).
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'true' }, fromKv))).toMatchObject({ v: 5, ks: 0, ttl: 900, n: 'builtin' })
   })
 
   it('describe an auto-update strategy block as a v7 fill keyed on the device values it depends on', async () => {
@@ -157,13 +162,18 @@ describe('snippet edge answer fills', () => {
     // A few overrides: listed, short TTL, still v7.
     const listed = readFill(await fillFrom(ENABLED_ENV, c => setSnippetBlockedFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, rule, excludedDevices: ['00000000-0000-4000-8000-0000000000AA'] })))
     expect(listed).toMatchObject({ v: 7, ttl: 60, xd: [snippetDeviceHash('com.edge.app', '00000000-0000-4000-8000-0000000000AA')], bl: rule })
-    // A KV canary cohort teaches nothing; shared KV answers do, at the KV TTL.
+    // A KV canary cohort teaches nothing; shared KV answers do, at the full fill TTL.
     const fromKv = async (c: any) => {
       markPluginStateServed(c)
       await setSnippetBlockedFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, rule })
     }
     expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: '25%' }, fromKv))).toBeNull()
-    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'true' }, fromKv))).toMatchObject({ v: 7, ks: 0, ttl: 30 })
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'true' }, fromKv))).toMatchObject({ v: 7, ks: 0, ttl: 900 })
+    const fromKvExcluded = async (c: any) => {
+      markPluginStateServed(c)
+      await setSnippetBlockedFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, rule, excludedDevices: ['00000000-0000-4000-8000-0000000000AA'] })
+    }
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'true' }, fromKvExcluded))).toMatchObject({ v: 7, ks: 0, ttl: 900, xd: [snippetDeviceHash('com.edge.app', '00000000-0000-4000-8000-0000000000AA')] })
     expect(readFill(await fillFrom({}, c => setSnippetBlockedFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, rule })))).toBeNull()
   })
 
@@ -733,13 +743,26 @@ describe('snippet fills from KV-served answers', () => {
     expect(fill).toMatchObject({ v: 4, kv: true, ks: 2500 })
   })
 
-  it('shares KV answers with every device once KV is authoritative at 100%', async () => {
+  it('shares KV answers with every device at the normal fill TTL once KV is authoritative at 100%', async () => {
     const fill = readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'true' }, fromKv))
     expect(fill.v).toBe(2)
     expect(fill.kv).toBeUndefined()
     expect(fill.ks).toBe(0)
-    expect(fill.ttl).toBe(30)
+    expect(fill.ttl).toBe(900)
     expect(fill.tags.split(',')).toContain('capgo-plugin-state-com.example.app')
+    expect(fill.tags.split(',')).toContain('capgo-plugin-state-com.example.app:snippet')
+    // Respects custom SNIPPET_EDGE_ANSWER_TTL_SECONDS and is not capped by replica lag.
+    try {
+      setReplicationLagMemoryEntry('HYPERDRIVE_CAPGO_READ_OC', { status: 'lagging', max_lag_seconds: 2400 })
+      const customTtl = readFill(await fillFrom({ ...ENABLED_ENV, SNIPPET_EDGE_ANSWER_TTL_SECONDS: '3600', PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'true' }, async (c) => {
+        markPluginStateServed(c)
+        await setSnippetUpdatesFill(c, 'com.example.app', ANSWER, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, replicaSource: 'HYPERDRIVE_CAPGO_READ_OC' })
+      }))
+      expect(customTtl.ttl).toBe(3600)
+    }
+    finally {
+      resetReplicationLagMemory()
+    }
   })
 
   it('tells the snippet the KV share on database answers', async () => {
