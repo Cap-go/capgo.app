@@ -5,11 +5,13 @@ import { sealBuildCredentials } from '../supabase/functions/_backend/utils/build
 
 const state = vi.hoisted(() => ({
   stored: {} as Record<string, string>,
+  updatedAt: '2026-12-04T00:00:00.000Z' as string | null,
+  versionSeq: 0,
   stores: [] as Array<Record<string, string>>,
   devices: [] as Array<{ id: string, udid: string, name: string, status: string, apple_device_id: string | null }>,
   queries: [] as Array<{ sql: string, params?: unknown[] }>,
   buildRow: null as { platform: string, status: string, name: string | null } | null,
-  onStore: null as null | ((input: { incoming: Record<string, string>, onlyIfKeyAbsent?: string }) => void),
+  onStore: null as null | ((input: { incoming: Record<string, string>, onlyIfKeyAbsent?: string, expectedUpdatedAt?: string | null }) => void),
   onLoad: null as null | (() => void),
 }))
 
@@ -18,7 +20,11 @@ vi.mock('../supabase/functions/_backend/public/build/credentials.ts', () => ({
     state.onLoad?.()
     return Object.keys(state.stored).length ? { ...state.stored } : null
   },
-  storeBuildCredentials: async (_c: unknown, input: { incoming: Record<string, string>, onlyIfKeyAbsent?: string }) => {
+  loadStoredBuildCredentialsWithVersion: async () => {
+    state.onLoad?.()
+    return Object.keys(state.stored).length ? { credentials: { ...state.stored }, updatedAt: state.updatedAt ?? '2026-12-04T00:00:00.000Z' } : null
+  },
+  storeBuildCredentials: async (_c: unknown, input: { incoming: Record<string, string>, onlyIfKeyAbsent?: string, expectedUpdatedAt?: string | null }) => {
     state.onStore?.(input)
     if (input.onlyIfKeyAbsent && state.stored[input.onlyIfKeyAbsent]) {
       const err = new Error('key exists') as Error & { status: number, cause: { error: string } }
@@ -26,8 +32,18 @@ vi.mock('../supabase/functions/_backend/public/build/credentials.ts', () => ({
       err.cause = { error: 'build_credentials_key_exists' }
       throw err
     }
+    const currentVersion = Object.keys(state.stored).length ? state.updatedAt : null
+    if (input.expectedUpdatedAt !== undefined && currentVersion !== input.expectedUpdatedAt) {
+      const err = new Error('conflict') as Error & { status: number, cause: { error: string } }
+      err.status = 409
+      err.cause = { error: 'build_credentials_conflict' }
+      throw err
+    }
     state.stores.push({ ...input.incoming })
     Object.assign(state.stored, input.incoming)
+    state.versionSeq++
+    state.updatedAt = `2026-12-04T00:00:${String(state.versionSeq).padStart(2, '0')}.000Z`
+    return { updated_at: state.updatedAt }
   },
   requireAppPermission: async () => {},
   getAppOwnerOrg: async () => 'org-1',
@@ -93,6 +109,8 @@ describe('iOS signing setup', () => {
   beforeEach(async () => {
     const { privateKey } = await generateKeyPair('ES256', { extractable: true })
     state.stored = { APPLE_KEY_ID: 'KEY123', APPLE_ISSUER_ID: 'issuer', APPLE_KEY_CONTENT: btoa(await exportPKCS8(privateKey)) }
+    state.updatedAt = '2026-12-04T00:00:00.000Z'
+    state.versionSeq = 0
     state.stores = []
     state.devices = []
     state.queries = []
@@ -250,6 +268,66 @@ describe('iOS signing setup', () => {
 
     await expect(setupIosSigning(c, { appId: 'com.example.app', actor, distribution: 'app_store', fetchImpl })).rejects.toThrow('database unavailable')
     expect(deleted).toEqual(['/certificates/C_ORPHAN'])
+  })
+
+  it('never overwrites a newer two-device profile with an older one-device snapshot', async () => {
+    const { csrPem, privateKeyPem } = await (await import('../supabase/functions/_backend/public/build/apple_connect.ts')).generateSigningKey()
+    const certContent = issueCertificate(csrPem)
+    const p12 = (await import('../supabase/functions/_backend/public/build/apple_connect.ts')).createP12(certContent, privateKeyPem, 'pw')
+    state.stored.BUILD_CERTIFICATE_BASE64 = p12
+    state.stored.P12_PASSWORD = 'pw'
+    state.stored.CAPGO_IOS_DISTRIBUTION = 'ad_hoc'
+    state.devices = [{ id: 'row-1', udid: '00008110-000A1B2C3D4E5F61', name: 'Phone 1', status: 'registered', apple_device_id: 'D1' }]
+
+    let firstProfileAttempt = true
+    let releaseFirst!: () => void
+    const firstPaused = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    let firstStartedProfile!: () => void
+    const firstReachedProfile = new Promise<void>((resolve) => {
+      firstStartedProfile = resolve
+    })
+
+    const fetchImpl = async (url: string, init?: RequestInit) => {
+      const path = url.replace('https://api.appstoreconnect.apple.com/v1', '')
+      const method = init?.method ?? 'GET'
+      if (method === 'GET' && path.startsWith('/devices?filter[platform]=IOS')) {
+        return Response.json({
+          data: state.devices.map(d => ({ id: d.apple_device_id, attributes: { udid: d.udid, name: d.name, status: 'ENABLED' } })),
+        })
+      }
+      if (path.startsWith('/certificates?'))
+        return Response.json({ data: [{ id: 'C1', attributes: { certificateContent: certContent, expirationDate: '2027-12-01', certificateType: 'DISTRIBUTION' } }] })
+      if (path.startsWith('/bundleIds?'))
+        return Response.json({ data: [{ id: 'B1', attributes: { identifier: 'com.example.app' } }] })
+      if (path.startsWith('/profiles?'))
+        return Response.json({ data: [] })
+      if (method === 'POST' && path === '/profiles') {
+        const deviceIds = JSON.parse(init!.body as string).data.relationships.devices.data.map((d: { id: string }) => d.id)
+        if (firstProfileAttempt && deviceIds.length === 1) {
+          firstProfileAttempt = false
+          firstStartedProfile()
+          await firstPaused
+        }
+        return Response.json({ data: { id: `P_${deviceIds.join('_')}`, attributes: { name: 'Capgo com.example.app AdHoc', profileContent: `PROFILE_${deviceIds.join('_')}`, expirationDate: '2027-12-01' } } }, { status: 201 })
+      }
+      return new Response('{}', { status: 404 })
+    }
+
+    const firstRun = setupIosSigning(c, { appId: 'com.example.app', actor, distribution: 'ad_hoc', fetchImpl })
+    await firstReachedProfile
+
+    // Second iPhone enrolls and finishes signing first, saving a 2-device profile.
+    state.devices.push({ id: 'row-2', udid: '00008110-000A1B2C3D4E5F62', name: 'Phone 2', status: 'registered', apple_device_id: 'D2' })
+    const secondResult = await setupIosSigning(c, { appId: 'com.example.app', actor, distribution: 'ad_hoc', fetchImpl })
+    expect(secondResult.registered_devices).toBe(2)
+
+    // First run resumes with its stale 1-device profile: CAS + device check forces regeneration with both devices.
+    releaseFirst()
+    const firstResult = await firstRun
+    expect(firstResult.registered_devices).toBe(2)
+    expect(JSON.parse(state.stored.CAPGO_IOS_PROVISIONING_MAP)['com.example.app'].profile).toBe('PROFILE_D1_D2')
   })
 })
 

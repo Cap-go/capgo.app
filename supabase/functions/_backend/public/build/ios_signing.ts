@@ -23,7 +23,7 @@ import {
   replaceProfile,
   teamIdFromCertificate,
 } from './apple_connect.ts'
-import { loadStoredBuildCredentials, requireAppPermission, storeBuildCredentials, withAdminPg } from './credentials.ts'
+import { loadStoredBuildCredentialsWithVersion, requireAppPermission, storeBuildCredentials, withAdminPg } from './credentials.ts'
 
 /**
  * iOS signing without a Mac: with only the App Store Connect API key saved for the app, Capgo
@@ -174,7 +174,9 @@ export async function setupIosSigning(c: Context, input: {
   fetchImpl?: AscFetch
 }): Promise<IosSigningResult> {
   const { appId, actor } = input
-  const stored = await loadStoredBuildCredentials(c, appId, 'ios')
+  const initialLoaded = await loadStoredBuildCredentialsWithVersion(c, appId, 'ios')
+  let stored = initialLoaded?.credentials ?? null
+  let expectedUpdatedAt: string | null = initialLoaded?.updatedAt ?? null
   const key = storedAscKey(stored)
   if (!key) {
     const setupUrl = signingCredentialsSetupUrl(c, appId)
@@ -253,18 +255,22 @@ export async function setupIosSigning(c: Context, input: {
       try {
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            await storeBuildCredentials(c, { appId, platform: 'ios', mode: 'merge', onlyIfKeyAbsent: 'BUILD_CERTIFICATE_BASE64', incoming: certificateIncoming, actor })
+            const saved = await storeBuildCredentials(c, { appId, platform: 'ios', mode: 'merge', onlyIfKeyAbsent: 'BUILD_CERTIFICATE_BASE64', incoming: certificateIncoming, actor })
+            expectedUpdatedAt = saved?.updated_at ?? expectedUpdatedAt
             certHandled = true
             break
           }
           catch (saveError) {
             if (!isCredentialsRaceError(saveError))
               throw saveError
-            const latest = await loadStoredBuildCredentials(c, appId, 'ios')
+            const reloaded = await loadStoredBuildCredentialsWithVersion(c, appId, 'ios')
+            const latest = reloaded?.credentials ?? null
             if (latest?.BUILD_CERTIFICATE_BASE64) {
               // Another concurrent setup won the certificate slot: revoke our unused duplicate and reuse the winner.
               await revokeUnusedCert('Failed to revoke duplicate iOS distribution certificate')
               certHandled = true
+              stored = latest
+              expectedUpdatedAt = reloaded?.updatedAt ?? expectedUpdatedAt
               p12 = latest.BUILD_CERTIFICATE_BASE64
               password = latest.P12_PASSWORD ?? ''
               certificateContent = certificateFromP12(p12, password)
@@ -297,27 +303,67 @@ export async function setupIosSigning(c: Context, input: {
     }
     const teamId = teamIdFromCertificate(certificateContent) || stored?.APP_STORE_CONNECT_TEAM_ID || ''
 
-    // Every target already in the provisioning map (app extensions included) gets a profile.
-    const map = provisioningMap(stored?.CAPGO_IOS_PROVISIONING_MAP)
-    const bundleIds = new Set(Object.keys(map))
-    if (input.bundleId || bundleIds.size === 0)
-      bundleIds.add(input.bundleId ?? appId)
+    // Generate profiles and save with optimistic CAS (`expectedUpdatedAt`) + device-set check so
+    // an older concurrent setup (e.g. two iPhones registering together) can never overwrite a newer
+    // profile that already includes more devices.
     const type = distribution === 'ad_hoc' ? 'IOS_APP_ADHOC' as const : 'IOS_APP_STORE' as const
-    const profiles: IosSigningResult['profiles'] = []
-    for (const bundleId of bundleIds) {
-      const bundleIdResourceId = await ensureBundleId(asc, bundleId)
-      const profile = await replaceProfile(asc, { bundleIdResourceId, bundleId, certificateId, type, deviceIds })
-      map[bundleId] = { profile: profile.content, name: profile.name }
-      profiles.push({ bundle_id: bundleId, name: profile.name, type, expires_at: profile.expirationDate, device_count: deviceIds.length })
-    }
+    const maxProfileAttempts = 3
+    let profiles: IosSigningResult['profiles'] = []
+    for (let attempt = 0; attempt < maxProfileAttempts; attempt++) {
+      if (attempt > 0) {
+        const reloaded = await loadStoredBuildCredentialsWithVersion(c, appId, 'ios')
+        stored = reloaded?.credentials ?? stored
+        expectedUpdatedAt = reloaded?.updatedAt ?? null
+        if (distribution === 'ad_hoc') {
+          const devices = await registerEnrolledDevices(c, asc, appId)
+          deviceIds = devices.registered.map(device => device.apple_device_id!)
+          failed = devices.failed
+          if (deviceIds.length === 0) {
+            failSigning(409, 'no_registered_devices', 'Ad Hoc builds install only on registered iPhones, and none is registered for this app yet. Get a registration link with capgo_get_ios_device_registration_link (POST /build/ios/devices/link), open it on each iPhone, then run the signing setup again.', { app_id: appId, failed_devices: failed })
+          }
+        }
+      }
 
-    const incoming: Record<string, string> = {
-      CAPGO_IOS_PROVISIONING_MAP: JSON.stringify(map),
-      CAPGO_IOS_DISTRIBUTION: distribution,
+      // Every target already in the provisioning map (app extensions included) gets a profile.
+      const map = provisioningMap(stored?.CAPGO_IOS_PROVISIONING_MAP)
+      const bundleIds = new Set(Object.keys(map))
+      if (input.bundleId || bundleIds.size === 0)
+        bundleIds.add(input.bundleId ?? appId)
+      const generatedProfiles: IosSigningResult['profiles'] = []
+      for (const bundleId of bundleIds) {
+        const bundleIdResourceId = await ensureBundleId(asc, bundleId)
+        const profile = await replaceProfile(asc, { bundleIdResourceId, bundleId, certificateId, type, deviceIds })
+        map[bundleId] = { profile: profile.content, name: profile.name }
+        generatedProfiles.push({ bundle_id: bundleId, name: profile.name, type, expires_at: profile.expirationDate, device_count: deviceIds.length })
+      }
+
+      // If another iPhone enrolled while Apple was generating profiles, regenerate before saving
+      // so the saved profile includes every enrolled device.
+      if (distribution === 'ad_hoc' && attempt < maxProfileAttempts - 1) {
+        const currentRows = await loadDevices(c, appId)
+        const included = new Set(deviceIds)
+        const hasNewDevice = currentRows.some(row => row.status === 'pending' || (row.apple_device_id && !included.has(row.apple_device_id)))
+        if (hasNewDevice)
+          continue
+      }
+
+      const incoming: Record<string, string> = {
+        CAPGO_IOS_PROVISIONING_MAP: JSON.stringify(map),
+        CAPGO_IOS_DISTRIBUTION: distribution,
+      }
+      if (teamId)
+        incoming.APP_STORE_CONNECT_TEAM_ID = teamId
+      try {
+        await storeBuildCredentials(c, { appId, platform: 'ios', mode: 'merge', expectedUpdatedAt, incoming, actor })
+        profiles = generatedProfiles
+        break
+      }
+      catch (saveError) {
+        if (isCredentialsRaceError(saveError) && attempt < maxProfileAttempts - 1)
+          continue
+        throw saveError
+      }
     }
-    if (teamId)
-      incoming.APP_STORE_CONNECT_TEAM_ID = teamId
-    await storeBuildCredentials(c, { appId, platform: 'ios', mode: 'merge', incoming, actor })
     cloudlog({ requestId: c.get('requestId'), message: 'iOS signing set up from App Store Connect key', app_id: appId, distribution, certificate_created: created, profiles: profiles.length, devices: deviceIds.length })
     return {
       app_id: appId,

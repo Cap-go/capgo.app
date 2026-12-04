@@ -235,10 +235,9 @@ async function resealWithCurrentKey(c: Context, secret: string, appId: string, p
 }
 
 /**
- * Decrypts the stored credentials for one app/platform; null when none are stored.
- * Used by /build/request (use_stored_credentials). Caller must have checked permission.
+ * Decrypts the stored credentials and row version (`updatedAt`) for one app/platform; null when none are stored.
  */
-export async function loadStoredBuildCredentials(c: Context, appId: string, platform: BuildPlatform): Promise<CredentialRecord | null> {
+export async function loadStoredBuildCredentialsWithVersion(c: Context, appId: string, platform: BuildPlatform): Promise<{ credentials: CredentialRecord, updatedAt: string } | null> {
   const [row] = await loadStoredRows(c, appId, platform)
   if (!row)
     return null
@@ -247,13 +246,21 @@ export async function loadStoredBuildCredentials(c: Context, appId: string, plat
     const { credentials, needsReseal } = await openBuildCredentials({ keyring, appId, platform, ciphertext: row.ciphertext, keyVersion: row.key_version })
     if (needsReseal)
       await resealWithCurrentKey(c, keyring.current, appId, platform, row, credentials)
-    return credentials
+    return { credentials, updatedAt: row.updated_at }
   }
   catch (error) {
     // Message only: never serialize the ciphertext or plaintext.
     cloudlogErr({ requestId: c.get('requestId'), message: 'Stored build credentials cannot be decrypted', app_id: appId, platform, key_version: row.key_version, error: (error as Error)?.message })
     quickError(500, 'build_credentials_decrypt_failed', 'Stored build credentials cannot be decrypted. Save them again with `npx @capgo/cli@latest build credentials push`.', { app_id: appId, platform })
   }
+}
+
+/**
+ * Decrypts the stored credentials for one app/platform; null when none are stored.
+ * Used by /build/request (use_stored_credentials). Caller must have checked permission.
+ */
+export async function loadStoredBuildCredentials(c: Context, appId: string, platform: BuildPlatform): Promise<CredentialRecord | null> {
+  return (await loadStoredBuildCredentialsWithVersion(c, appId, platform))?.credentials ?? null
 }
 
 export interface AuditActor {
@@ -312,6 +319,16 @@ function preserveExtensionProfiles(actor: AuditActor, base: CredentialRecord, in
   }
 }
 
+function sameUpdatedAt(a: string | null | undefined, b: string | null | undefined): boolean {
+  if ((a ?? null) === (b ?? null))
+    return true
+  if (!a || !b)
+    return false
+  const parsedA = Date.parse(a)
+  const parsedB = Date.parse(b)
+  return Number.isFinite(parsedA) && parsedA === parsedB
+}
+
 /** Validate + encrypt + upsert. Shared by the API-key PUT and the token upload PUT. */
 export async function storeBuildCredentials(c: Context, input: {
   appId: string
@@ -321,6 +338,8 @@ export async function storeBuildCredentials(c: Context, input: {
   actor: AuditActor
   /** Merge guard: abort with 409 build_credentials_key_exists when this key is already stored. */
   onlyIfKeyAbsent?: string
+  /** Optimistic CAS guard against the row version read before slow external work. */
+  expectedUpdatedAt?: string | null
   /** Runs after validation, right before the write (single-use upload token burn). */
   beforeWrite?: () => Promise<void>
 }): Promise<BuildCredentialsWriteResponse> {
@@ -337,6 +356,10 @@ export async function storeBuildCredentials(c: Context, input: {
   const keyring = getBuildCredentialsKeyring(c)
   const ownerOrg = await getAppOwnerOrg(c, appId)
   const [existing] = await loadStoredRows(c, appId, platform)
+
+  if (mode === 'merge' && input.expectedUpdatedAt !== undefined && !sameUpdatedAt(existing?.updated_at ?? null, input.expectedUpdatedAt)) {
+    quickError(409, 'build_credentials_conflict', 'The stored credentials changed while merging; retry the merge.', { app_id: appId, platform }, undefined, { alert: false })
+  }
 
   let base: CredentialRecord = {}
   if (mode === 'merge' && existing) {
