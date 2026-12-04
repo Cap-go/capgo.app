@@ -53,6 +53,7 @@ import { currentBundle } from './channel/currentBundle'
 import { deleteChannel } from './channel/delete'
 import { listChannels } from './channel/list'
 import { promoteChannel } from './channel/promote'
+import { channelSelfUpgradeCommand } from './channel/self-upgrade'
 import { setChannel } from './channel/set'
 import { getConfigWriteTarget, resolveCapacitorConfigTargetPath, setConfigWriteTarget } from './config'
 import { generateDocs } from './docs'
@@ -214,6 +215,26 @@ If you do not pass repositories, this defaults to all Cap-go repositories whose 
   .option('--max-delay-ms <ms>', 'Maximum delay in ms between each star action (default: 180)')
   .option('--max-concurrency <count>', 'Maximum number of star requests running in parallel (default: 4)')
   .action(starAllRepositoriesCommand)
+
+const channelSelf = program
+  .command('channel-self')
+  .description(`Upgrade @capgo/capacitor-updater off the legacy channel override without changing its major version.
+
+A Capacitor 5 app stays on updater 5. The command installs ^5.34.0, ^6.34.0, or ^7.34.0 for the major already in the project. It does not move the app to a newer Capacitor major.
+After the install, ship a new store build. A live update cannot change the native plugin.
+
+Example: npx @capgo/cli@latest channel-self upgrade`)
+
+channelSelf
+  .command('upgrade')
+  .description(`Install the current channel-override release of the same major.
+
+Example: npx @capgo/cli@latest channel-self upgrade`)
+  .option('--package-json <packageJson>', optionDescriptions.packageJson)
+  .option('--dry-run', 'Print the install command and do not run it')
+  .action(async (options: { packageJson?: string, dryRun?: boolean }) => {
+    await channelSelfUpgradeCommand(options)
+  })
 
 program
   .command('doctor')

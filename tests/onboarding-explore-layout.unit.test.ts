@@ -41,6 +41,7 @@ vi.mock('~/components/dashboard/OnboardingExploreBanner.vue', () => ({
 vi.mock('~/components/dashboard/OnboardingExploreReminder.vue', () => ({ __esModule: true, default: { render: () => null } }))
 vi.mock('~/components/dashboard/PastDueBanner.vue', () => ({ __esModule: true, default: { render: () => null } }))
 vi.mock('~/components/dashboard/TrialCardPrompt.vue', () => ({ __esModule: true, default: { render: () => null } }))
+vi.mock('~/components/dashboard/LegacyChannelSelfModal.vue', () => ({ __esModule: true, default: { render: () => null } }))
 vi.mock('~/components/assistant/AssistantChat.vue', () => ({ __esModule: true, default: { render: () => null } }))
 vi.mock('~/components/LogAsDialogField.vue', () => ({ default: { render: () => null } }))
 vi.mock('~/components/Navbar.vue', () => ({ default: { render: () => null } }))

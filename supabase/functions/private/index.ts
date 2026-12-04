@@ -24,6 +24,7 @@ import { app as groups } from '../_backend/private/groups.ts'
 import { app as invite_existing_user_to_org } from '../_backend/private/invite_existing_user_to_org.ts'
 import { app as invite_new_user_to_org } from '../_backend/private/invite_new_user_to_org.ts'
 import { app as latency } from '../_backend/private/latency.ts'
+import { app as legacy_channel_self } from '../_backend/private/legacy_channel_self.ts'
 import { app as log_as } from '../_backend/private/log_as.ts'
 import { app as agent_identity } from '../_backend/private/agent_identity.ts'
 import { app as mcp_oauth } from '../_backend/private/mcp_oauth.ts'
@@ -101,6 +102,7 @@ appGlobal.route('/notification_self_proof', notification_self_proof)
 appGlobal.route('/org_notification_stats', org_notification_stats)
 appGlobal.route('/organization_invitation', organization_invitation)
 appGlobal.route('/download_link', download_link)
+appGlobal.route('/legacy_channel_self', legacy_channel_self)
 appGlobal.route('/log_as', log_as)
 appGlobal.route('/mcp_oauth', mcp_oauth)
 appGlobal.route('/agent_identity', agent_identity)
