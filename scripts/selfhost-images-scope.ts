@@ -1,11 +1,9 @@
 // Which self-host images a change affects, for .github/workflows/selfhost_images.yml:
 //
-//   bun scripts/selfhost-images-scope.ts <base sha> <head sha>   pull request: the images its files affect
-//   bun scripts/selfhost-images-scope.ts --all                   capgo-* tag: every image
+//   bun scripts/selfhost-images-scope.ts <base sha> <head sha>   the images a pull request's files affect
 //
 // Prints GitHub step outputs: `<key>=true|false` per image and `build_matrix`, the arm64 builds
-// to run. Each image's test job builds (and on a tag pushes) amd64 itself, so the matrix only
-// adds arm64. A tag always takes every image: compose pins all of them to the same version.
+// to run. Each image's test job builds amd64 itself, so the matrix only adds arm64.
 
 import { execFileSync } from 'node:child_process'
 import { deployMatchers } from './deploy-scope.ts'
@@ -13,7 +11,7 @@ import { deployMatchers } from './deploy-scope.ts'
 export interface SelfhostImage {
   /** Step output name and workflow `if:` key. */
   key: 'setup' | 'workers' | 'proxy'
-  /** ghcr.io/cap-go/<name>, built from selfhost/<name>/Dockerfile. */
+  /** Image name, built from selfhost/<name>/Dockerfile. */
   name: string
   matchers: RegExp[]
 }
@@ -121,16 +119,11 @@ function changedFiles(base: string, head: string): string[] {
 
 function main(argv: string[]): number {
   try {
-    const keys = argv[0] === '--all'
-      ? new Set(SELFHOST_IMAGES.map(image => image.key))
-      : argv.length === 2
-        ? imagesForFiles(changedFiles(argv[0], argv[1]))
-        : null
-    if (!keys) {
-      console.error('usage: bun scripts/selfhost-images-scope.ts <base sha> <head sha> | --all')
+    if (argv.length !== 2) {
+      console.error('usage: bun scripts/selfhost-images-scope.ts <base sha> <head sha>')
       return 2
     }
-    console.log(scopeOutputs(keys).join('\n'))
+    console.log(scopeOutputs(imagesForFiles(changedFiles(argv[0], argv[1]))).join('\n'))
     return 0
   }
   catch (error) {
