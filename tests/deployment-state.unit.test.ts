@@ -105,6 +105,7 @@ describe('cumulative deployment scope with real git history', () => {
     ['files', 'cloudflare_workers/files/index.ts'],
     ['plugins', 'cloudflare_workers/plugin/index.ts'],
     ['gotrue', 'cloudflare_workers/gotrue/index.ts'],
+    ['terminal', 'cloudflare_workers/terminal/index.ts'],
   ] as const)('preserves %s matching for deleted files', (target, file) => {
     const repo = repository()
     const base = repo.commit(file, 'remove this deployed source')

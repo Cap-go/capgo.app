@@ -287,12 +287,12 @@ async function lookupAttachmentVersionDeleted(c: Context, fileId: string): Promi
 }
 
 export async function isAttachmentVersionDeleted(c: Context, fileId: string): Promise<boolean> {
-  if (await hasDeletedFileMarker(fileId))
-    return true
-
-  // app_versions.r2_path only tracks bundle zip objects, not arbitrary attachment uploads.
+  // app_versions.r2_path only tracks bundle zip objects, not arbitrary delta attachment uploads.
   if (!fileId.endsWith('.zip'))
     return false
+
+  if (await hasDeletedFileMarker(fileId))
+    return true
 
   let perRequest = attachmentDeletedLookupByRequest.get(c)
   if (!perRequest) {

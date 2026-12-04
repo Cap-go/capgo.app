@@ -511,6 +511,7 @@ CREATE TABLE public.stripe_info (
     billing_account text DEFAULT 'ee'::text NOT NULL,
     billing_address jsonb,
     billing_currency text,
+    terminal_time_exceeded boolean DEFAULT false,
     CONSTRAINT stripe_info_billing_account_check CHECK ((billing_account = ANY (ARRAY['ee'::text, 'us'::text]))),
     CONSTRAINT stripe_info_billing_currency_check CHECK ((billing_currency ~ '^[a-z]{3}$'::text))
 );

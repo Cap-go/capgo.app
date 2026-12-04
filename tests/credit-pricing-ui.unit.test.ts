@@ -6,6 +6,7 @@ import { useMainStore } from '../src/stores/main'
 const messages: Record<string, string> = {
   'minutes-short': '{minutes}m',
   'credits-pricing-price': '{price} {unit}',
+  'credits-pricing-tier-all': 'Any amount',
   'credits-pricing-tier-first': 'Up to {to}',
   'credits-pricing-tier-range': 'From {from} to {to}',
   'credits-pricing-tier-over': 'Over {from}',
@@ -60,6 +61,15 @@ describe('credit pricing UI helpers', () => {
     }, t)).toBe('Up to 100m')
 
     expect(formatCreditPricingPrice('build_time', 0.08, t)).toBe(`${formatUsd('en-GB', 0.08)} per minute`)
+  })
+
+  it('labels a single unbounded tier without printing the bigint ceiling', () => {
+    expect(formatCreditPricingTierLabel({
+      type: 'terminal_time',
+      step_min: 0,
+      step_max: 9223372036854775807,
+      unit_factor: 60,
+    }, t)).toBe('Any amount')
   })
 
   it('formats prices from the selected account convention', () => {

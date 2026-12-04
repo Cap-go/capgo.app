@@ -27,6 +27,11 @@
  *
  *   bun run snippet-edge-answer:purge
  *
+ * PUT /channel_self answers have their own switch (SNIPPET_EDGE_CHANNEL_SELF,
+ * default off), on only once the Logpush job ships /channel_self:
+ *
+ *   bun run snippet-edge-channel-self:set on
+ *
  * Plugin-state reads and timing are regional controls and require explicit
  * environments. Keep them out of shared bulk env files:
  *
@@ -43,7 +48,9 @@ import process from 'node:process'
 import { parse as parseEnv } from 'dotenv'
 import { parseJsonc, WRANGLER_PATH as WRANGLER_CONFIG } from './generate-plugin-route-hosts.ts'
 
-const SECRET_NAMES = ['UPDATES_EDGE_CACHE', 'SNIPPET_EDGE_ANSWER', 'PLUGIN_STATE_KV', 'PLUGIN_STATE_TIMING'] as const
+const SECRET_NAMES = ['UPDATES_EDGE_CACHE', 'SNIPPET_EDGE_ANSWER', 'SNIPPET_EDGE_CHANNEL_SELF', 'PLUGIN_STATE_KV', 'PLUGIN_STATE_TIMING'] as const
+/** Secrets whose change also purges the stored snippet answers (they only stop new fills). */
+const SNIPPET_SECRETS: readonly string[] = ['SNIPPET_EDGE_ANSWER', 'SNIPPET_EDGE_CHANNEL_SELF']
 /** SNIPPET_EDGE_ANSWERS_TAG in plugin_runtime/utils/snippetEdgeAnswer.ts. */
 export const SNIPPET_EDGE_ANSWERS_TAG = 'capgo-snippet-edge-answers'
 
@@ -156,7 +163,7 @@ async function main() {
   const envs = resolveTargetEnvs(requestedEnvs, pluginEnvs(parseJsonc(readFileSync(WRANGLER_CONFIG, 'utf8'))), SECRET_NAME)
   console.log(`${SECRET_NAME}=${value} -> ${envs.join(', ')}${dryRun ? ' (dry run)' : ''}`)
   if (dryRun) {
-    if (SECRET_NAME === 'SNIPPET_EDGE_ANSWER')
+    if (SNIPPET_SECRETS.includes(SECRET_NAME))
       await purgeFromEnv(true)
     return
   }
@@ -176,7 +183,7 @@ async function main() {
     process.exit(1)
   }
   console.log(`Done: ${envs.length} plugin worker(s) now use ${SECRET_NAME}=${value}`)
-  if (SECRET_NAME === 'SNIPPET_EDGE_ANSWER' && !await purgeFromEnv(false))
+  if (SNIPPET_SECRETS.includes(SECRET_NAME) && !await purgeFromEnv(false))
     process.exit(1)
 }
 

@@ -203,24 +203,26 @@ await t('bundle zip --delta-pack writes the delta upload entries and bytes', asy
   }
 })
 
-await t('bundle zip --for-upload signs the encrypted bytes too for updater 9 (V4)', async () => {
-  const { root, keys } = makeWebProject({ withKey: true, updaterVersion: '9.0.0' })
-  try {
-    await inDir(root, async () => {
-      const result = await zipBundleInternal('', { path: 'dist', name: 'upload.zip', forUpload: true, key: true }, true)
-      assert.equal(result.encryption_method, 'v2')
-      const encrypted = readFileSync('upload.zip')
-      const plain = decryptSource(encrypted, result.session_key, keys.publicKey)
-      assert.deepEqual(decryptChecksumV4(result.checksum, keys.publicKey), {
-        plainSha256Hex: await getChecksum(plain, 'sha256'),
-        ciphertextSha256Hex: sha256(encrypted),
+for (const updaterVersion of ['9.0.0', '8.55.0', '5.55.0']) {
+  await t(`bundle zip --for-upload signs the encrypted bytes too for updater ${updaterVersion} (V4)`, async () => {
+    const { root, keys } = makeWebProject({ withKey: true, updaterVersion })
+    try {
+      await inDir(root, async () => {
+        const result = await zipBundleInternal('', { path: 'dist', name: 'upload.zip', forUpload: true, key: true }, true)
+        assert.equal(result.encryption_method, 'v2')
+        const encrypted = readFileSync('upload.zip')
+        const plain = decryptSource(encrypted, result.session_key, keys.publicKey)
+        assert.deepEqual(decryptChecksumV4(result.checksum, keys.publicKey), {
+          plainSha256Hex: await getChecksum(plain, 'sha256'),
+          ciphertextSha256Hex: sha256(encrypted),
+        })
       })
-    })
-  }
-  finally {
-    rmSync(root, { recursive: true, force: true })
-  }
-})
+    }
+    finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+}
 
 await t('bundle zip --delta-pack signs each uploaded file for updater 9 (V4)', async () => {
   const { root, keys } = makeWebProject({ withKey: true, updaterVersion: '9.0.0' })

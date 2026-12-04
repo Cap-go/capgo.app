@@ -14,6 +14,7 @@ import {
   getInitUpdaterPluginConfig,
   getMissingMainFileRecoveryOptions,
   getSplashScreenVersionToInstall,
+  getUpdaterVersionToInstall,
   getResumedOnboardingAccessError,
   getNativePlatformAvailability,
   injectInitCode,
@@ -338,7 +339,18 @@ t('init updater config downloads from the channel selected during onboarding', (
 
 t('instant updates install splash-screen matching Capacitor major', () => {
   assert.equal(getSplashScreenVersionToInstall('7.4.0'), '^7.0.0')
-  assert.equal(getSplashScreenVersionToInstall('8.0.0'), 'latest')
+  // splash-screen latest is v9 now, so a Capacitor 8 app must stay on v8.
+  assert.equal(getSplashScreenVersionToInstall('8.6.0'), '^8.0.0')
+  assert.equal(getSplashScreenVersionToInstall('9.0.0'), 'latest')
+  assert.equal(getSplashScreenVersionToInstall('10.0.0'), 'latest')
+})
+
+t('updater install matches the Capacitor major and only the newest uses latest', () => {
+  assert.deepEqual(getUpdaterVersionToInstall('5.7.0', false), { versionToInstall: '^5.0.0', shouldOfferDirectInstall: false })
+  assert.deepEqual(getUpdaterVersionToInstall('6.2.0', false), { versionToInstall: '^6.0.0', shouldOfferDirectInstall: false })
+  assert.deepEqual(getUpdaterVersionToInstall('7.4.0', false), { versionToInstall: '^7.0.0', shouldOfferDirectInstall: false })
+  assert.deepEqual(getUpdaterVersionToInstall('8.6.0', false), { versionToInstall: '^8.0.0', shouldOfferDirectInstall: true })
+  assert.deepEqual(getUpdaterVersionToInstall('9.0.0', false), { versionToInstall: 'latest', shouldOfferDirectInstall: true })
 })
 
 t('instant update detection supports new autoUpdate modes and legacy directUpdate', () => {

@@ -6,6 +6,31 @@ import { servingCachePartition } from './servingPolicyAdmission.ts'
 
 const CACHE_METHOD = 'GET'
 
+/**
+ * Alias hosts routed to `capgo_plugin-eu-prod` (and `capgo_files-prod` on the
+ * `capgo.app` zone) share `plugin.eu.capgo.app` for Cache API keys:
+ * - Cache API entries keyed on `api.capgo.app` never persist in Cloudflare
+ *   (measured in production 2026-12-02; see cloudflare_workers/snippet/index.js).
+ * - `snippetEdgeReplay.ts` replays edge-answered `/updates` and `/stats`
+ *   events against `plugin.capgo.app`, while live snippet forwards and
+ *   `pluginStatePrewarm.ts` use `plugin.eu.capgo.app` in the same placement colo.
+ * - `api.capgo.com.cn` and `updater.capgo.com.cn` route to `capgo_plugin-eu-prod`
+ *   under the `capgo.app` zone as well.
+ * Regional hosts (`plugin.na.capgo.app`, ...), preprod/dev, localhost, and
+ * self-hosted domains keep their own hostname unchanged.
+ */
+const CANONICAL_CACHE_HOSTS: Readonly<Record<string, string>> = {
+  'api.capgo.app': 'plugin.eu.capgo.app',
+  'plugin.capgo.app': 'plugin.eu.capgo.app',
+  'api.capgo.com.cn': 'plugin.eu.capgo.app',
+  'updater.capgo.com.cn': 'plugin.eu.capgo.app',
+}
+
+/** Normalize known non-persisting or alias EU plugin hostnames onto their canonical Cache API host. */
+export function canonicalCacheHostname(hostname: string): string {
+  return CANONICAL_CACHE_HOSTS[hostname.toLowerCase()] ?? hostname
+}
+
 /** Hot-path Cache API reads must not block /updates P999 when CF Cache stalls. */
 export const CACHE_MATCH_TIMEOUT_MS = 20
 /** Cache puts also run under waitUntil and inflate Workers Wall Time charts. */
@@ -130,6 +155,7 @@ export class CacheHelper {
 
   buildRequest(path: string, params: CacheKeyParams = {}) {
     const url = new URL(this.context.req.url)
+    url.hostname = canonicalCacheHostname(url.hostname)
     url.pathname = path
     url.search = ''
     const servingPartition = servingCachePartition(this.context)

@@ -178,6 +178,7 @@ const STRIPE_INFO_TRANSACTION_COLUMNS = [
   'subscription_anchor_end',
   'subscription_anchor_start',
   'subscription_id',
+  'terminal_time_exceeded',
   'trial_at',
   'upgraded_at',
 ] as const

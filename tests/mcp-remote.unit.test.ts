@@ -16,7 +16,7 @@ import {
   sanitizeClientName,
   verifyPkceS256,
 } from '../supabase/functions/_backend/mcp/oauth_utils.ts'
-import { hostedMcpToolEvent } from '../supabase/functions/_backend/mcp/index.ts'
+import { hostedMcpToolEvent, MAX_BODY_BYTES as MCP_MAX_BODY_BYTES, readBodyWithinBytes } from '../supabase/functions/_backend/mcp/index.ts'
 import { LATEST_LEGACY_PROTOCOL_VERSION } from '../supabase/functions/_backend/mcp/metadata.ts'
 import { handleJsonRpcMessage, LATEST_PROTOCOL_VERSION, listTools, SERVER_INSTRUCTIONS } from '../supabase/functions/_backend/mcp/protocol.ts'
 import { MCP_TOOLS } from '../supabase/functions/_backend/mcp/tools.ts'
@@ -893,5 +893,103 @@ describe('hosted simulator MCP', () => {
       path: `/build/simulator/${sessionId}/stop`,
       body: { app_id: 'ee.forgr.capgo' },
     })
+  })
+})
+
+describe('hosted cloud terminal MCP', () => {
+  const sessionId = '22222222-2222-4222-8222-222222222222'
+
+  it('starts a terminal and unwraps the session', async () => {
+    const tool = MCP_TOOLS.find(entry => entry.name === 'capgo_start_terminal')
+    const start = fakeContext({ data: { session_id: sessionId, app_id: 'ee.forgr.capgo', status: 'active', workspace: '/workspace/project', started_at: 's', expires_at: 'e', max_duration_minutes: 60, idle_timeout_minutes: 10 } })
+    const result = await tool!.run({ appId: 'ee.forgr.capgo' }, start.ctx)
+    expect(start.calls[0]).toMatchObject({ method: 'POST', path: '/build/terminal', body: { app_id: 'ee.forgr.capgo' } })
+    expect(result.structuredContent).toMatchObject({ data: { session_id: sessionId, status: 'active' } })
+  })
+
+  it('maps each terminal tool to its public API route', async () => {
+    const cases = [
+      { name: 'capgo_terminal_run_command', input: { command: 'npm -v' }, path: 'command', body: { command: 'npm -v' } },
+      { name: 'capgo_terminal_read_file', input: { path: 'a.txt' }, path: 'read', body: { path: 'a.txt' } },
+      { name: 'capgo_terminal_write_file', input: { path: 'a.txt', content: 'hi' }, path: 'write', body: { path: 'a.txt', content: 'hi' } },
+      { name: 'capgo_stop_terminal', input: {}, path: 'stop', body: {} },
+    ]
+    for (const entry of cases) {
+      const tool = MCP_TOOLS.find(candidate => candidate.name === entry.name)
+      const ctx = fakeContext({ data: {} })
+      await tool!.run({ appId: 'ee.forgr.capgo', session_id: sessionId, ...entry.input }, ctx.ctx)
+      expect(ctx.calls[0], entry.name).toMatchObject({
+        method: 'POST',
+        path: `/build/terminal/${sessionId}/${entry.path}`,
+        body: { app_id: 'ee.forgr.capgo', ...entry.body },
+      })
+    }
+  })
+  it('trims large command output to its tail instead of failing the result', async () => {
+    const tool = MCP_TOOLS.find(entry => entry.name === 'capgo_terminal_run_command')
+    const stdout = `${'"line"\n'.repeat(60_000)}END-OF-OUTPUT`
+    const ctx = fakeContext({ data: { session_id: sessionId, tool: 'run_command', exitCode: 1, stdout, truncated: false } })
+    const result = await tool!.run({ appId: 'ee.forgr.capgo', session_id: sessionId, command: 'npm run build' }, ctx.ctx)
+    expect(result.isError).toBeFalsy()
+    const data = (result.structuredContent as { data: { stdout: string, truncated: boolean, exitCode: number } }).data
+    expect(data.truncated).toBe(true)
+    expect(data.exitCode).toBe(1)
+    expect(data.stdout.endsWith('END-OF-OUTPUT')).toBe(true)
+    expect(result.content[0].text.length).toBeLessThanOrEqual(100_000)
+  })
+
+  it('fits the JSON-RPC envelope of any write_file content under 1 MiB', () => {
+    const envelope = (content: string) => JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'capgo_terminal_write_file', arguments: { appId: 'ee.forgr.capgo', session_id: sessionId, path: 'src/a.ts', content } },
+    }).length
+    // Ordinary source with quotes and newlines (about 16% escaping overhead).
+    expect(envelope('const x = "hello";\n'.repeat(55_000))).toBeLessThanOrEqual(MCP_MAX_BODY_BYTES)
+    // Worst case: control characters escape to \u00XX, 6 bytes each.
+    expect(envelope('\u0001'.repeat(1024 * 1024))).toBeLessThanOrEqual(MCP_MAX_BODY_BYTES)
+  })
+
+  it('trims large file reads to their head', async () => {
+    const tool = MCP_TOOLS.find(entry => entry.name === 'capgo_terminal_read_file')
+    const content = `START${'x'.repeat(200_000)}`
+    const ctx = fakeContext({ data: { session_id: sessionId, tool: 'read_file', content, truncated: false } })
+    const result = await tool!.run({ appId: 'ee.forgr.capgo', session_id: sessionId, path: 'big.txt' }, ctx.ctx)
+    const data = (result.structuredContent as { data: { content: string, truncated: boolean } }).data
+    expect(data.truncated).toBe(true)
+    expect(data.content.startsWith('START')).toBe(true)
+  })
+})
+
+describe('hosted MCP body byte limit', () => {
+  function streamed(chunks: Uint8Array[], headers: Record<string, string> = {}) {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks)
+          controller.enqueue(chunk)
+        controller.close()
+      },
+    })
+    return new Request('https://api.capgo.app/mcp', { method: 'POST', body, headers, duplex: 'half' } as RequestInit)
+  }
+
+  it('counts UTF-8 bytes of a chunked body, not string length', async () => {
+    // 6 x 'é' is 6 UTF-16 units but 12 bytes.
+    const bytes = new TextEncoder().encode('é'.repeat(6))
+    expect(await readBodyWithinBytes(streamed([bytes.slice(0, 5), bytes.slice(5)]), 11)).toBeNull()
+    // A multibyte character split across chunks still decodes.
+    expect(await readBodyWithinBytes(streamed([bytes.slice(0, 5), bytes.slice(5)]), 12)).toBe('é'.repeat(6))
+  })
+
+  it('counts the streamed bytes even when Content-Length claims a small body', async () => {
+    const bytes = new TextEncoder().encode('x'.repeat(100))
+    expect(await readBodyWithinBytes(streamed([bytes], { 'content-length': '10' }), 50)).toBeNull()
+  })
+
+  it('refuses a declared Content-Length over the limit without reading', async () => {
+    const request = new Request('https://api.capgo.app/mcp', { method: 'POST', body: '{}', headers: { 'content-length': '999' } })
+    expect(await readBodyWithinBytes(request, 100)).toBeNull()
+    expect(request.bodyUsed).toBe(false)
   })
 })

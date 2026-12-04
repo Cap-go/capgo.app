@@ -650,7 +650,7 @@ export async function getPgClient(c: Context, access: boolean | 'eu-replica' = f
       client.on('end', () => brokenHyperdriveClients.add(client))
       await client.connect()
       skipEndClients.add(client)
-      return client
+      return setPgAccessMode(client, readOnly)
     }
     const client = takeIdleHyperdriveClient(c, sharedPoolKey) ?? await connect()
     return setPgAccessMode(leaseHyperdriveClient(c, sharedPoolKey, client, connect), readOnly)

@@ -266,7 +266,7 @@ export interface PartialEncryptionOptions {
   sessionKey: Buffer
   ivSessionKey: string
   /**
-   * RSA private key for V4 file hashes (updater 9+). When set, each manifest hash must still be the
+   * RSA private key for V4 file hashes (updater 9+ and 5.55.0+, 6.55.0+, 7.55.0+, 8.55.0+). When set, each manifest hash must still be the
    * plain SHA-256 and is replaced by a signature over that digest and the SHA-256 of the uploaded bytes.
    */
   checksumV4PrivateKey?: string

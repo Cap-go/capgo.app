@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { z } from 'zod'
 import { keysForEnvironment } from './deployment-state.ts'
 
-export type DeployTarget = 'supabase' | 'api' | 'translation' | 'files' | 'plugins' | 'gotrue'
+export type DeployTarget = 'supabase' | 'api' | 'translation' | 'files' | 'plugins' | 'gotrue' | 'terminal'
 export type DeployScope = Record<DeployTarget, boolean>
 type GitRunner = (args: string[]) => string
 
@@ -14,7 +14,7 @@ export interface DeployScopeResult {
   scope: DeployScope
 }
 
-const deployTargets = ['supabase', 'api', 'translation', 'files', 'plugins', 'gotrue'] as const satisfies readonly DeployTarget[]
+const deployTargets = ['supabase', 'api', 'translation', 'files', 'plugins', 'gotrue', 'terminal'] as const satisfies readonly DeployTarget[]
 const deployTargetSchema = z.enum(deployTargets)
 
 const workerDependencyMatchers = [
@@ -93,6 +93,12 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
   gotrue: [
     /^cloudflare_workers\/gotrue\//,
   ],
+  // Every rollout restarts running sandboxes, but the worker bundles root dependencies
+  // (agents, @cloudflare/sandbox, pg), so root manifest changes deploy it like the other workers.
+  terminal: [
+    ...workerDependencyMatchers,
+    /^cloudflare_workers\/terminal\//,
+  ],
 }
 
 function runGit(args: string[]): string {
@@ -133,7 +139,7 @@ export function resolveDeployScopeFromGit(
   run: GitRunner = runGit,
 ): DeployScopeResult {
   const comparableHead = getComparableDeployHead(head, run)
-  const scope: DeployScope = { supabase: false, api: false, translation: false, files: false, plugins: false, gotrue: false }
+  const scope: DeployScope = { supabase: false, api: false, translation: false, files: false, plugins: false, gotrue: false, terminal: false }
   const changed = new Set<string>()
   let unknownSupabase = false
   for (const key of keysForEnvironment(state.environment)) {

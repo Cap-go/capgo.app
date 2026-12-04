@@ -2061,6 +2061,16 @@
       "type": "text"
     },
     {
+      "default": "false",
+      "generated": "",
+      "identity": "",
+      "name": "terminal_time_exceeded",
+      "notNull": false,
+      "position": 31,
+      "table": "stripe_info",
+      "type": "boolean"
+    },
+    {
       "default": null,
       "generated": "",
       "identity": "",

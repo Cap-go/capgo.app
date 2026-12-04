@@ -9,6 +9,7 @@ import { toast } from 'vue-sonner'
 import ArchiveBoxIcon from '~icons/heroicons/archive-box'
 import BanknotesIcon from '~icons/heroicons/banknotes'
 import ChevronDownIcon from '~icons/heroicons/chevron-down'
+import CommandLineIcon from '~icons/heroicons/command-line'
 import ScaleIcon from '~icons/heroicons/scale'
 import UserGroupIcon from '~icons/heroicons/user-group'
 import CardFormModal from '~/components/billing/CardFormModal.vue'
@@ -208,6 +209,12 @@ const creditPricingSectionsMeta: Record<CreditPricedMetricType, {
     subtitleKey: 'credits-pricing-build-subtitle',
     accentClass: 'bg-sky-100 text-sky-600 dark:bg-sky-900/40 dark:text-sky-300',
   },
+  terminal_time: {
+    icon: CommandLineIcon,
+    titleKey: 'credits-pricing-terminal-title',
+    subtitleKey: 'credits-pricing-terminal-subtitle',
+    accentClass: 'bg-teal-100 text-teal-600 dark:bg-teal-900/40 dark:text-teal-300',
+  },
 }
 
 const creditPricingSections = computed(() =>
@@ -256,7 +263,8 @@ function formatMetricAmount(metric: Database['public']['Enums']['credit_metric_t
       const gib = Math.ceil(ceiledValue / 1073741824)
       return `${formatNumberValue(gib, { maximumFractionDigits: 0 })} GiB`
     }
-    case 'build_time': {
+    case 'build_time':
+    case 'terminal_time': {
       // ceiledValue is in seconds: computeUsageFromCredits inverts the SQL pricing
       // formula (credits = ceil(seconds / unit_factor) * price_per_unit) where
       // unit_factor = 60, so the inverse hands back raw seconds. Convert to hours
@@ -306,6 +314,8 @@ function metricLabel(metric: Database['public']['Enums']['credit_metric_type']) 
       return t('Storage') || 'Storage'
     case 'build_time':
       return t('build-time') || 'Build time'
+    case 'terminal_time':
+      return t('terminal-time') || 'Cloud terminal'
     default:
       return metric
   }

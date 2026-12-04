@@ -1365,6 +1365,122 @@ const simulatorTools: McpTool[] = [
   },
 ]
 
+const terminalSessionId = z.string().uuid().describe('Terminal session id returned by capgo_start_terminal.')
+const TERMINAL_LIMITS = 'Sessions end after 10 minutes without a call or at the plan\'s longest session (30 to 120 minutes; data.expires_at), and their files are deleted when they end.'
+
+function terminalResult(response: McpApiResponse): McpToolResult {
+  if (!response.ok)
+    return apiResult(response)
+  const body = response.data && typeof response.data === 'object' ? response.data as { data?: unknown } : {}
+  return textResult({ data: fitTerminalOutput(body.data ?? response.data) })
+}
+
+const TERMINAL_RESULT_BUDGET = MAX_RESULT_CHARS - 2_000
+
+/**
+ * Keeps terminal results under the MCP size limit instead of failing with result_too_large:
+ * command output keeps its tail (where errors are), file content keeps its head, and truncated is set.
+ */
+export function fitTerminalOutput(data: unknown): unknown {
+  if (!data || typeof data !== 'object' || Array.isArray(data))
+    return data
+  const record = data as Record<string, unknown>
+  const field = typeof record.stdout === 'string' ? 'stdout' : typeof record.content === 'string' ? 'content' : null
+  if (!field)
+    return data
+  let text = record[field] as string
+  let size = JSON.stringify(record, null, 1).length
+  if (size <= TERMINAL_RESULT_BUDGET)
+    return data
+  while (size > TERMINAL_RESULT_BUDGET && text.length > 0) {
+    const keep = Math.max(0, Math.floor(text.length * TERMINAL_RESULT_BUDGET / size) - 64)
+    text = field === 'stdout' ? text.slice(text.length - keep) : text.slice(0, keep)
+    size = JSON.stringify({ ...record, [field]: text, truncated: true }, null, 1).length
+  }
+  return { ...record, [field]: text, truncated: true }
+}
+
+function terminalTool(spec: {
+  name: McpToolName
+  title: string
+  description: string
+  input: z.ZodRawShape
+  annotations: McpToolAnnotations
+  path: (input: Record<string, unknown>) => string
+  body: (input: Record<string, unknown>) => Record<string, unknown>
+}): McpTool {
+  return {
+    name: spec.name,
+    title: spec.title,
+    description: spec.description,
+    outputSchema: MCP_OUTPUT_SCHEMAS[spec.name],
+    inputSchema: z.object(spec.input) as unknown as z.ZodObject<z.ZodRawShape>,
+    annotations: { title: spec.title, ...spec.annotations },
+    run: async (input, ctx) => terminalResult(await ctx.call({ method: 'POST', path: spec.path(input), body: spec.body(input) })),
+  }
+}
+
+const terminalTools: McpTool[] = [
+  terminalTool({
+    name: 'capgo_start_terminal',
+    title: 'Start cloud terminal',
+    description: `Start a cloud terminal: a sandboxed Linux workspace (Node 24, npm and git) for an app, so you can create, install, edit and build a web or Capacitor project without the user's computer. Requires app.build_native on the app and an organization with a plan, a running trial or usage credits. Each plan includes terminal minutes; later minutes are paid from usage credits. ${TERMINAL_LIMITS} Returns data.session_id; pass it to capgo_terminal_run_command, capgo_terminal_read_file and capgo_terminal_write_file, and stop the session with capgo_stop_terminal when done. Network access is limited to the npm registry, GitHub and the signed Capgo upload URLs. To ship from it: run npx @capgo/cli@latest bundle zip <appId> --for-upload --json in the terminal, pass its JSON to capgo_prepare_bundle_upload, PUT the zip to the returned URL with curl from the terminal, then call capgo_complete_bundle_upload. Native builds work the same way with build zip, capgo_request_build, capgo_get_build_upload_url and capgo_start_build.`,
+    input: { appId },
+    annotations: WRITE,
+    path: () => '/build/terminal',
+    body: input => ({ app_id: input.appId }),
+  }),
+  terminalTool({
+    name: 'capgo_terminal_run_command',
+    title: 'Run terminal command',
+    description: `Run one shell command in a running cloud terminal, in /workspace/project (sh -c, as an unprivileged user). Returns data.exitCode, data.stdout (stdout and stderr combined; data.truncated when cut, keeping the last part of the output) for the command. Commands stop after 120 seconds, so run long installs or builds in steps. sudo and similar commands are blocked. ${TERMINAL_LIMITS}`,
+    input: {
+      appId,
+      session_id: terminalSessionId,
+      command: z.string().min(1).max(8192).describe('Shell command to run, for example "npm create vite@latest web -- --template vanilla" or "cd web && npm install". At most 8 KiB; for longer scripts write a file with capgo_terminal_write_file and run it.'),
+    },
+    annotations: WRITE,
+    path: input => `/build/terminal/${enc(String(input.session_id))}/command`,
+    body: input => ({ app_id: input.appId, command: input.command }),
+  }),
+  terminalTool({
+    name: 'capgo_terminal_read_file',
+    title: 'Read terminal file',
+    description: 'Read a text file from a running cloud terminal. Returns data.content (the start of the file) and data.truncated when the file is larger than the read limit. Use capgo_terminal_run_command with ls or find to list files.',
+    input: {
+      appId,
+      session_id: terminalSessionId,
+      path: z.string().min(1).max(1024).describe('File path relative to /workspace/project, such as "web/src/main.js". ".." is not allowed.'),
+    },
+    annotations: READ,
+    path: input => `/build/terminal/${enc(String(input.session_id))}/read`,
+    body: input => ({ app_id: input.appId, path: input.path }),
+  }),
+  terminalTool({
+    name: 'capgo_terminal_write_file',
+    title: 'Write terminal file',
+    description: 'Create or replace a text file in a running cloud terminal, creating parent folders as needed. Returns data.ok and data.path (the absolute path in the sandbox). Content is limited to 1 MiB.',
+    input: {
+      appId,
+      session_id: terminalSessionId,
+      path: z.string().min(1).max(1024).describe('File path relative to /workspace/project, such as "web/index.html". ".." is not allowed.'),
+      content: z.string().refine(value => new TextEncoder().encode(value).byteLength <= 1_048_576, { message: 'content is larger than 1 MiB in UTF-8' }).describe('Full text content of the file, at most 1 MiB in UTF-8. Replaces any existing file at this path.'),
+    },
+    annotations: DESTRUCTIVE,
+    path: input => `/build/terminal/${enc(String(input.session_id))}/write`,
+    body: input => ({ app_id: input.appId, path: input.path, content: input.content }),
+  }),
+  terminalTool({
+    name: 'capgo_stop_terminal',
+    title: 'Stop cloud terminal',
+    description: 'Stop a cloud terminal session: billing stops, the sandbox is destroyed and its files are deleted. Returns data.session_id and data.status "ended". Stopping a session that already ended also succeeds.',
+    input: { appId, session_id: terminalSessionId },
+    annotations: DESTRUCTIVE,
+    path: input => `/build/terminal/${enc(String(input.session_id))}/stop`,
+    body: input => ({ app_id: input.appId }),
+  }),
+]
+
 const buildTools: McpTool[] = [
   requestBuildTool,
   apiTool({
@@ -1930,6 +2046,7 @@ export const MCP_TOOLS: readonly McpTool[] = [
   ...statsTools,
   ...buildTools,
   ...simulatorTools,
+  ...terminalTools,
   ...webhookTools,
   ...mcpEventTools,
   ...notificationTools,

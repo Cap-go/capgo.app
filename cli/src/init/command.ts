@@ -53,7 +53,7 @@ import { appendInitStreamingLine, clearInitStreamingOutput, INIT_CANCEL, pushIni
 import { createInitTelemetry, mergeInitProgressTelemetry, parseInitProgressTelemetry } from './telemetry'
 import { formatInitResumeMessage, initOnboardingSteps, renderInitOnboardingComplete, renderInitOnboardingFrame, renderInitOnboardingWelcome } from './ui'
 import { formatBundleUploadRunnerCommand, getBundleUploadFailureRecoveryOptions, mergeMonorepoRootUploadPaths, MONOREPO_ROOT_PATHS_NOTE } from './upload-recovery'
-import { CAPACITOR_SPLASH_SCREEN_PACKAGE, CAPGO_UPDATER_PACKAGE, getSplashScreenInstallState, getUpdaterInstallState } from './updater'
+import { CAPACITOR_SPLASH_SCREEN_PACKAGE, CAPGO_UPDATER_PACKAGE, getSplashScreenInstallState, getUpdaterInstallState, LATEST_CAPACITOR_MAJOR } from './updater'
 
 interface SuperOptions extends Options {
   analytics?: boolean
@@ -2795,6 +2795,7 @@ const urlMigrateV5 = 'https://capacitorjs.com/docs/updating/5-0'
 const urlMigrateV6 = 'https://capacitorjs.com/docs/updating/6-0'
 const urlMigrateV7 = 'https://capacitorjs.com/docs/updating/7-0'
 const urlMigrateV8 = 'https://capacitorjs.com/docs/updating/8-0'
+const urlMigrateV9 = 'https://capacitorjs.com/docs/updating/9-0'
 
 function getUpdaterInstallBlocker(dependencies: Map<string, string>, packageManager: ReturnType<typeof getPMAndCommand>): string | undefined {
   if (!dependencies.has('@capacitor/core'))
@@ -2814,46 +2815,51 @@ function getUpdaterInstallBlocker(dependencies: Map<string, string>, packageMana
   return undefined
 }
 
-function getUpdaterVersionToInstall(coreVersion: string, logSelection = true): { versionToInstall: string, shouldOfferDirectInstall: boolean } {
-  if (lessThan(parse(coreVersion), parse('6.0.0'))) {
-    if (logSelection) {
-      pLog.info(`@capacitor/core version is ${coreVersion}, installing compatible capacitor-updater v5`)
-      pLog.warn(`Consider upgrading to Capacitor v6 or higher to support the latest mobile OS features: ${urlMigrateV6}`)
-    }
-    return { versionToInstall: '^5.0.0', shouldOfferDirectInstall: false }
-  }
-  if (lessThan(parse(coreVersion), parse('7.0.0'))) {
-    if (logSelection) {
-      pLog.info(`@capacitor/core version is ${coreVersion}, installing compatible capacitor-updater v6`)
-      pLog.warn(`Consider upgrading to Capacitor v7 or higher to support the latest mobile OS features: ${urlMigrateV7}`)
-    }
-    return { versionToInstall: '^6.0.0', shouldOfferDirectInstall: false }
-  }
-  if (lessThan(parse(coreVersion), parse('8.0.0'))) {
-    if (logSelection) {
-      pLog.info(`@capacitor/core version is ${coreVersion}, installing compatible capacitor-updater v7`)
-      pLog.warn(`Consider upgrading to Capacitor v8 to support the latest mobile OS features: ${urlMigrateV8}`)
-    }
-    return { versionToInstall: '^7.0.0', shouldOfferDirectInstall: false }
-  }
-
-  if (logSelection)
-    pLog.info(`@capacitor/core version is ${coreVersion}, installing latest capacitor-updater`)
-  return { versionToInstall: 'latest', shouldOfferDirectInstall: true }
+const capacitorMigrationUrls: Record<number, string> = {
+  6: urlMigrateV6,
+  7: urlMigrateV7,
+  8: urlMigrateV8,
+  9: urlMigrateV9,
 }
 
-function getPackageInstallCommand(pm: PackageManagerInfo, packageName: string, versionToInstall: string, force = false): string {
+/**
+ * Updater release line for the project's Capacitor major. Capgo publishes one
+ * updater major per Capacitor major, so an older Capacitor gets `^<major>.0.0`
+ * and only the newest supported Capacitor gets `latest`.
+ */
+export function getUpdaterVersionToInstall(coreVersion: string, logSelection = true): { versionToInstall: string, shouldOfferDirectInstall: boolean } {
+  const major = parse(coreVersion).major
+  if (major >= LATEST_CAPACITOR_MAJOR) {
+    if (logSelection)
+      pLog.info(`@capacitor/core version is ${coreVersion}, installing latest capacitor-updater`)
+    return { versionToInstall: 'latest', shouldOfferDirectInstall: true }
+  }
+
+  if (logSelection) {
+    pLog.info(`@capacitor/core version is ${coreVersion}, installing compatible capacitor-updater v${major}`)
+    const nextMajor = major + 1
+    const upgradeTarget = nextMajor >= LATEST_CAPACITOR_MAJOR ? `v${nextMajor}` : `v${nextMajor} or higher`
+    pLog.warn(`Consider upgrading to Capacitor ${upgradeTarget} to support the latest mobile OS features: ${capacitorMigrationUrls[nextMajor] ?? urlMigrateV9}`)
+  }
+  // Instant updates are offered from Capacitor 8 on, matching the previous `latest`-only behavior.
+  return { versionToInstall: `^${major}.0.0`, shouldOfferDirectInstall: major >= 8 }
+}
+
+// npm fails with ERESOLVE when the updater's peer range lags a new Capacitor major; the
+// automatic install already passes --force, so the manual command must too.
+function getPackageInstallCommand(pm: PackageManagerInfo, packageName: string, versionToInstall: string, force = pm.pm === 'npm' && packageName === CAPGO_UPDATER_PACKAGE): string {
   const forceFlag = force ? ' --force' : ''
   return `${pm.installCommand}${forceFlag} ${packageName}@${versionToInstall}`
 }
 
-function getUpdaterInstallCommand(pm: PackageManagerInfo, versionToInstall: string, force = false): string {
-  return getPackageInstallCommand(pm, CAPGO_UPDATER_PACKAGE, versionToInstall, force)
+function getUpdaterInstallCommand(pm: PackageManagerInfo, versionToInstall: string): string {
+  return getPackageInstallCommand(pm, CAPGO_UPDATER_PACKAGE, versionToInstall)
 }
 
 export function getSplashScreenVersionToInstall(coreVersion: string): string {
-  if (lessThan(parse(coreVersion), parse('8.0.0')))
-    return `^${parse(coreVersion).major}.0.0`
+  const major = parse(coreVersion).major
+  if (major < LATEST_CAPACITOR_MAJOR)
+    return `^${major}.0.0`
   return 'latest'
 }
 
