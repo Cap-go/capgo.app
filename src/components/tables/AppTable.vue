@@ -2,7 +2,7 @@
 import type { TableColumn } from '~/components/comp_def'
 import type { Database } from '~/types/database.types'
 import { Capacitor } from '@capacitor/core'
-import { computed, h, ref, watchEffect } from 'vue'
+import { computed, h, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import IconSettings from '~icons/heroicons/cog-8-tooth'
@@ -37,6 +37,11 @@ const capgo = useConsole()
 const router = useRouter()
 const internalSearch = ref(props.search || '')
 const internalCurrentPage = ref(props.currentPage || 1)
+// The parent can move the page itself (e.g. back to page 1 when a later page comes back empty).
+watch(() => props.currentPage, (page) => {
+  if (page && page !== internalCurrentPage.value)
+    internalCurrentPage.value = page
+})
 const filters = ref({})
 const main = useMainStore()
 const organizationStore = useOrganizationStore()
