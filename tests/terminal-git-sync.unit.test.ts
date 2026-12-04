@@ -173,6 +173,18 @@ describe.runIf(hasGit)('terminal git sync script', () => {
     expect(run('push', a, 'merge', conflictRemote)).toMatchObject({ ok: true, status: 'pushed' })
     const parents = execFileSync('git', ['--git-dir', conflictRemote, 'rev-list', '--parents', '-n', '1', 'main'], { encoding: 'utf8' }).trim().split(' ')
     expect(parents).toHaveLength(3)
+
+    // Resolving a conflict by keeping the local version (tree identical to HEAD) must still create the merge commit.
+    expect(run('pull', b, undefined, conflictRemote)).toMatchObject({ ok: true, status: 'pulled' })
+    writeFileSync(join(b, 'page.html'), 'from b2')
+    expect(run('push', b, 'b2', conflictRemote)).toMatchObject({ ok: true, status: 'pushed' })
+    writeFileSync(join(a, 'page.html'), 'keep local')
+    expect(run('push', a, 'a2', conflictRemote)).toMatchObject({ ok: false, status: 'push_rejected' })
+    expect(run('pull', a, undefined, conflictRemote)).toMatchObject({ ok: false, status: 'merge_conflict' })
+    writeFileSync(join(a, 'page.html'), 'keep local')
+    expect(run('push', a, 'keep local merge', conflictRemote)).toMatchObject({ ok: true, status: 'pushed' })
+    const keepLocalParents = execFileSync('git', ['--git-dir', conflictRemote, 'rev-list', '--parents', '-n', '1', 'main'], { encoding: 'utf8' }).trim().split(' ')
+    expect(keepLocalParents).toHaveLength(3)
   })
 
   it('never reads git metadata planted in the workspace', () => {

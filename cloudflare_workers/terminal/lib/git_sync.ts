@@ -121,7 +121,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
       // Check -L too so a dangling symlink cannot redirect this root write outside the workspace.
       String.raw`[ -e .gitignore ] || [ -L .gitignore ] || printf 'node_modules/\n.DS_Store\n' > .gitignore`,
       'g add -A || exit 1',
-      'if g diff --cached --quiet 2>/dev/null && g rev-parse -q --verify HEAD >/dev/null; then echo "No changes to commit."; else g commit -q -m "$CAPGO_GIT_MESSAGE" || exit 1; fi',
+      'if [ ! -f "$GIT_DIR/MERGE_HEAD" ] && g diff --cached --quiet 2>/dev/null && g rev-parse -q --verify HEAD >/dev/null; then echo "No changes to commit."; else g commit -q -m "$CAPGO_GIT_MESSAGE" || exit 1; fi',
       'push_out=$(g push -u origin "HEAD:refs/heads/$CAPGO_GIT_BRANCH" 2>&1) || { printf "%s\\n" "$push_out"; if printf "%s\\n" "$push_out" | grep -qE "\\[rejected\\]|non-fast-forward|fetch first"; then echo "CAPGO_GIT_PUSH_REJECTED"; fi; exit 1; }',
       'printf "%s\\n" "$push_out"',
       'echo "CAPGO_GIT_COMMIT=$(g rev-parse HEAD)"',
