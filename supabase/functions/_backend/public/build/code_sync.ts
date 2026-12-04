@@ -256,7 +256,9 @@ export async function deleteCodeSync(c: Context, userId: string, appIdInput: unk
     quickError(400, 'missing_parameter', 'app_id is required', {}, undefined, { alert: false })
   await requireAppPermission(c, 'app.update_settings', appId)
   const deleted = await withAdminPg(c, async pg => (await pg.query<{ owner_org: string, repository: string, branch: string }>(
-    'DELETE FROM public.app_code_sync WHERE app_id = $1 RETURNING owner_org, repository, branch',
+    // Audited under the app's current organization: owner_org on the row is not updated by app transfers.
+    `DELETE FROM public.app_code_sync AS cs WHERE cs.app_id = $1
+     RETURNING COALESCE((SELECT a.owner_org FROM public.apps AS a WHERE a.app_id = cs.app_id), cs.owner_org) AS owner_org, cs.repository, cs.branch`,
     [appId],
   )).rows[0])
   if (!deleted)

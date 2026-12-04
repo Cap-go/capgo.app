@@ -27,8 +27,9 @@ CREATE TABLE "public"."build_ios_devices" (
   CONSTRAINT "build_ios_devices_app_udid_key" UNIQUE ("app_id", "udid"),
   CONSTRAINT "build_ios_devices_status_check" CHECK ("status" IN ('pending', 'registered', 'failed')),
   CONSTRAINT "build_ios_devices_udid_check" CHECK ("udid" ~ '^[A-Fa-f0-9-]{24,64}$'),
-  CONSTRAINT "build_ios_devices_app_id_fkey" FOREIGN KEY ("app_id") REFERENCES "public"."apps"("app_id") ON DELETE CASCADE,
-  CONSTRAINT "build_ios_devices_owner_org_fkey" FOREIGN KEY ("owner_org") REFERENCES "public"."orgs"("id") ON DELETE CASCADE
+  -- App-bound lifecycle (same as app_build_credentials): no FK on orgs, so deleting a
+  -- transferred app's former organization cannot erase the destination org's devices.
+  CONSTRAINT "build_ios_devices_app_id_fkey" FOREIGN KEY ("app_id") REFERENCES "public"."apps"("app_id") ON DELETE CASCADE
 );
 ALTER TABLE "public"."build_ios_devices" OWNER TO "postgres";
 COMMENT ON TABLE "public"."build_ios_devices" IS 'iPhones registered for Ad Hoc installs of an app, from the phone (registration profile). Service role only.';
@@ -65,8 +66,9 @@ CREATE TABLE "public"."app_code_sync" (
   CONSTRAINT "app_code_sync_pkey" PRIMARY KEY ("app_id"),
   CONSTRAINT "app_code_sync_provider_check" CHECK ("provider" IN ('github')),
   CONSTRAINT "app_code_sync_repository_check" CHECK ("repository" ~ '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'),
+  -- App-bound lifecycle (same as app_build_credentials): no FK on orgs, so deleting a
+  -- transferred app's former organization cannot erase the destination org's code sync.
   CONSTRAINT "app_code_sync_app_id_fkey" FOREIGN KEY ("app_id") REFERENCES "public"."apps"("app_id") ON DELETE CASCADE,
-  CONSTRAINT "app_code_sync_owner_org_fkey" FOREIGN KEY ("owner_org") REFERENCES "public"."orgs"("id") ON DELETE CASCADE,
   CONSTRAINT "app_code_sync_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "public"."users"("id") ON DELETE SET NULL,
   CONSTRAINT "app_code_sync_updated_by_fkey" FOREIGN KEY ("updated_by") REFERENCES "public"."users"("id") ON DELETE SET NULL
 );

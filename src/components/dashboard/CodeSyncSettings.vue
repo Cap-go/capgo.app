@@ -95,11 +95,19 @@ async function remove() {
     const { error } = await invokeCapgoApi(`build/code-sync?app_id=${encodeURIComponent(props.appId)}`, { method: 'DELETE', retries: 0 })
     if (error)
       throw error
+  }
+  catch (error) {
+    feedback.value = 'code-sync-remove-failed'
+    errorDetail.value = await apiErrorDetail(error)
+    busy.value = false
+    return
+  }
+  try {
     await load()
     feedback.value = 'code-sync-removed'
   }
   catch (error) {
-    feedback.value = 'code-sync-remove-failed'
+    feedback.value = 'code-sync-load-failed'
     errorDetail.value = await apiErrorDetail(error)
   }
   finally {

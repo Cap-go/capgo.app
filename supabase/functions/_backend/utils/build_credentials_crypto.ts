@@ -8,8 +8,10 @@
  * - key_version is a fingerprint of the secret that sealed the row. Rotation: set the new
  *   secret in BUILD_CREDENTIALS_ENCRYPTION_KEY and the old one in
  *   BUILD_CREDENTIALS_ENCRYPTION_KEY_PREVIOUS (API_SECRET is the implicit previous key, so
- *   moving off the fallback needs nothing else); rows are re-sealed with the current key on
- *   their next write and on read, via needsReseal.
+ *   moving off the fallback needs nothing else); rows in both app_build_credentials and
+ *   app_code_sync are re-sealed with the current key on their next write and on read, via
+ *   needsReseal. Before dropping BUILD_CREDENTIALS_ENCRYPTION_KEY_PREVIOUS, verify no rows
+ *   in app_build_credentials or app_code_sync still hold the retired key_version.
  * - Upload tokens are HMAC-SHA-256 capabilities signed with BUILD_CREDENTIALS_UPLOAD_SECRET
  *   (falls back to API_SECRET, same pattern as notification secrets). They are single use:
  *   the signed nonce is recorded in build_credentials_upload_token_uses on first upload.
