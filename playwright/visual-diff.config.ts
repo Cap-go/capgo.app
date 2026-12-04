@@ -1584,8 +1584,8 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
     slug: 'onboarding-set-password',
     path: '/onboarding/set_password#refresh_token=visual-diff-token',
     auth: false,
-    prepare: async (page) => {
-      await page.route('**/auth/v1/token**', route => route.fulfill({
+    beforeNavigate: async (page) => {
+      await page.route('**/private/console/auth/token**', route => route.fulfill({
         status: 200,
         json: {
           access_token: 'visual-diff',
@@ -1595,7 +1595,8 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
           user: { id: '00000000-0000-0000-0000-000000000000' },
         },
       }))
-      await page.reload()
+    },
+    prepare: async (page) => {
       await page.locator('#set-password').waitFor({ state: 'visible', timeout: 30_000 })
     },
   },
