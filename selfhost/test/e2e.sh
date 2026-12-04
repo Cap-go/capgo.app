@@ -108,7 +108,7 @@ CAPGO_SETUP_IMAGE=capgo-setup:e2e
 CAPGO_AUTH_IMAGE=capgo-auth:e2e
 EOF
 
-echo "Starting the stack on $PUBLIC_URL (project $PROJECT)"
+echo "Starting the stack on $PUBLIC_URL (project $PROJECT)" # NOSONAR: local stack, plain HTTP on purpose
 compose up -d --wait --wait-timeout 600 || fail "the stack did not start"
 echo "ok: every service is up, the one-shot services exited 0"
 
@@ -129,8 +129,8 @@ gotrue_login "$old_password" || fail "gotrue_cf cannot log in with the password 
 sed -i.bak "s/^GOTRUE_DB_PASSWORD=.*/GOTRUE_DB_PASSWORD=$(openssl rand -hex 16)/" "$ENV_FILE"
 compose up -d --wait --wait-timeout 300 || fail "the stack did not start again after the password change"
 [ "$(compose ps -q auth)" != "$auth_before" ] || fail "auth was not recreated after its database password changed"
-status="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$PUBLIC_URL/auth/v1/token?grant_type=password" \
-  -H 'content-type: application/json' --data @"$WORK/sign-in.json")"
+# The local stack, plain HTTP on purpose (an IPv4 address gets no certificate).
+status="$(curl -s -o /dev/null -w '%{http_code}' -H 'content-type: application/json' --data @"$WORK/sign-in.json" -X POST "$PUBLIC_URL/auth/v1/token?grant_type=password")" # NOSONAR
 [ "$status" = 200 ] || fail "sign in after the password change answered $status"
 if gotrue_login "$old_password"; then fail "gotrue_cf still logs in with the old password"; fi
 gotrue_login "$(sed -n 's/^GOTRUE_DB_PASSWORD=//p' "$ENV_FILE")" || fail "gotrue_cf cannot log in with the new password"
