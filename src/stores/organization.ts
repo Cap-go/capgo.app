@@ -767,6 +767,60 @@ export const useOrganizationStore = defineStore('organization', () => {
     return mappedMembers
   }
 
+  const ensureSignOutListener = () => {
+    if (_initialized.value)
+      return
+
+    const listener = capgo.auth.onAuthStateChange((event: AuthChangeEvent) => {
+      if (event !== 'SIGNED_OUT')
+        return
+
+      listener.data.subscription.unsubscribe()
+      clearSimulatorSessions()
+      clearWebsitePaidUserCookie()
+      invalidatePermissionCache()
+      // Remove all from orgs
+      _organizations.value = new Map()
+      _organizationsByAppId.value = new Map()
+      _appsByOrgId.value = new Map()
+      _appsByAppId.value = new Map()
+      _appsCatalogLoadedAt.value = 0
+      appsCatalogOrgAppCounts = new Map()
+      organizationAppCatalogLoadRun += 1
+      organizationInvalidationVersion += 1
+      lastAppliedOrganizationListFetchRun = organizationListFetchRun
+      _initialLoadPromise.value = createDeferredPromise<boolean>()
+      currentOrganization.value = undefined
+      currentRole.value = null
+      lastSelectedOrgId.value = null
+    })
+    _initialized.value = true
+  }
+
+  const selectOrganizationFromList = (selectableOrganizations: Organization[]): Organization => {
+    const currentId = currentOrganization.value?.gid
+    const currentMatch = currentId
+      ? selectableOrganizations.find(org => org.gid === currentId)
+      : undefined
+    if (currentMatch)
+      return currentMatch
+
+    const storedOrgId = localStorage.getItem(STORAGE_KEY)
+    const storedMatch = storedOrgId
+      ? selectableOrganizations.find(org => org.gid === storedOrgId)
+      : undefined
+    return storedMatch ?? selectableOrganizations[0]!
+  }
+
+  const computeOrganizationFailed = (org: Organization | undefined): boolean => {
+    // Don't mark as failed if user lacks 2FA or password access - the data is redacted and unreliable
+    const lacks2FAAccess = org?.enforcing_2fa === true && org?.['2fa_has_access'] === false
+    const lacksPasswordAccess = Boolean(org?.password_policy_config?.enabled && org?.password_has_access === false)
+    if (lacks2FAAccess || lacksPasswordAccess)
+      return false
+    return !(Boolean(org?.paying) || (org?.trial_left ?? 0) > 0 || Boolean(org?.can_use_more))
+  }
+
   const fetchOrganizations = async (options: OrganizationFetchOptions = {}) => {
     const main = useMainStore()
     const loadImages = options.loadImages ?? true
@@ -782,31 +836,7 @@ export const useOrganizationStore = defineStore('organization', () => {
         console.error('Failed to resolve platform admin status:', error)
       })
 
-    if (!_initialized.value) {
-      const listener = capgo.auth.onAuthStateChange((event: AuthChangeEvent) => {
-        if (event === 'SIGNED_OUT') {
-          listener.data.subscription.unsubscribe()
-          clearSimulatorSessions()
-          clearWebsitePaidUserCookie()
-          invalidatePermissionCache()
-          // Remove all from orgs
-          _organizations.value = new Map()
-          _organizationsByAppId.value = new Map()
-          _appsByOrgId.value = new Map()
-          _appsByAppId.value = new Map()
-          _appsCatalogLoadedAt.value = 0
-          appsCatalogOrgAppCounts = new Map()
-          organizationAppCatalogLoadRun += 1
-          organizationInvalidationVersion += 1
-          lastAppliedOrganizationListFetchRun = organizationListFetchRun
-          _initialLoadPromise.value = createDeferredPromise<boolean>()
-          currentOrganization.value = undefined
-          currentRole.value = null
-          lastSelectedOrgId.value = null
-        }
-      })
-      _initialized.value = true
-    }
+    ensureSignOutListener()
 
     const fetchRun = ++organizationListFetchRun
     const invalidationVersion = organizationInvalidationVersion
@@ -856,8 +886,7 @@ export const useOrganizationStore = defineStore('organization', () => {
     if (_organizationsByAppId.value.size === 0 || isAppsCatalogOutOfDate(selectableOrganizations))
       void loadOrganizationApps(selectableOrganizations, loadImages)
 
-    const organization = selectableOrganizations[0]
-    if (!organization) {
+    if (selectableOrganizations.length === 0) {
       // Keep invitation-only organizations available so invite deep links
       // can still open the accept-invite dialog before the user joins.
       currentOrganization.value = undefined
@@ -870,30 +899,16 @@ export const useOrganizationStore = defineStore('organization', () => {
       return
     }
 
-    let selectedOrganization = currentOrganization.value
-      ? selectableOrganizations.find(org => org.gid === currentOrganization.value?.gid)
-      : undefined
-    if (!selectedOrganization) {
-      const storedOrgId = localStorage.getItem(STORAGE_KEY)
-      if (storedOrgId)
-        selectedOrganization = selectableOrganizations.find(org => org.gid === storedOrgId)
-    }
-    currentOrganization.value = selectedOrganization ?? organization
-    // Don't mark as failed if user lacks 2FA or password access - the data is redacted and unreliable
-    const lacks2FAAccess = currentOrganization.value?.enforcing_2fa === true && currentOrganization.value?.['2fa_has_access'] === false
-    const lacksPasswordAccess = currentOrganization.value?.password_policy_config?.enabled && currentOrganization.value?.password_has_access === false
-    if (lacks2FAAccess || lacksPasswordAccess) {
-      currentOrganizationFailed.value = false
-    }
-    else {
-      currentOrganizationFailed.value = !(!!currentOrganization.value?.paying || (currentOrganization.value?.trial_left ?? 0) > 0 || !!currentOrganization.value?.can_use_more)
-    }
+    currentOrganization.value = selectOrganizationFromList(selectableOrganizations)
+    currentOrganizationFailed.value = computeOrganizationFailed(currentOrganization.value)
   }
 
   const refreshOrganizationLogos = async () => {
     if (_organizations.value.size === 0)
       return
 
+    const invalidationVersion = organizationInvalidationVersion
+    const appliedFetchRun = lastAppliedOrganizationListFetchRun
     const nextOrganizations = new Map(_organizations.value)
     let updated = false
 
@@ -904,6 +919,8 @@ export const useOrganizationStore = defineStore('organization', () => {
 
       const logoStoragePath = resolveImagePath(logoSource).normalized
       const refreshedLogo = await createSignedImageUrl(logoStoragePath || org.logo, { forceRefresh: true })
+      if (invalidationVersion !== organizationInvalidationVersion || appliedFetchRun !== lastAppliedOrganizationListFetchRun)
+        return
       if (!refreshedLogo || refreshedLogo === org.logo)
         continue
 
@@ -916,7 +933,7 @@ export const useOrganizationStore = defineStore('organization', () => {
       updated = true
     }
 
-    if (!updated)
+    if (!updated || invalidationVersion !== organizationInvalidationVersion || appliedFetchRun !== lastAppliedOrganizationListFetchRun)
       return
 
     _organizations.value = nextOrganizations

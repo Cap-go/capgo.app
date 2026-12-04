@@ -775,4 +775,45 @@ describe('organization store eviction and fallback selection', () => {
     expect(store.getAllOrgs().has('org-newer')).toBe(true)
     expect(store.getAllOrgs().has('org-older')).toBe(false)
   })
+
+  it('does not restore an evicted organization when refreshOrganizationLogos finishes after eviction', async () => {
+    const { createDeferredPromise } = await import('../src/utils/promise.ts')
+    const logoSign = createDeferredPromise<string>()
+    mockCreateSignedImageUrl.mockReturnValueOnce(logoSign.promise)
+
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(createPinia())
+    const evictedOrg = {
+      gid: 'org-logo-evicted',
+      created_by: 'owner-evicted',
+      role: 'org_super_admin',
+      is_invite: false,
+      logo: 'https://signed.example.com/old.png',
+      logo_storage_path: 'org/org-logo-evicted/logo/current.png',
+      name: 'Evicted Logo Org',
+    } as any
+    const keptOrg = {
+      gid: 'org-logo-kept',
+      created_by: 'owner-kept',
+      role: 'org_member',
+      is_invite: false,
+      logo: null,
+      logo_storage_path: null,
+      name: 'Kept Logo Org',
+    } as any
+
+    store.getAllOrgs().set(evictedOrg.gid, evictedOrg)
+    store.getAllOrgs().set(keptOrg.gid, keptOrg)
+    store.currentOrganization = evictedOrg
+
+    const pendingRefresh = store.refreshOrganizationLogos()
+    store.evictOrganization(evictedOrg.gid)
+
+    logoSign.resolve('https://signed.example.com/refreshed.png')
+    await pendingRefresh
+
+    expect(store.getAllOrgs().has(evictedOrg.gid)).toBe(false)
+    expect(store.getAllOrgs().has(keptOrg.gid)).toBe(true)
+    expect(store.currentOrganization?.gid).toBe(keptOrg.gid)
+  })
 })
