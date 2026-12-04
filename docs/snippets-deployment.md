@@ -60,7 +60,7 @@ key (`service_role`). Two layers enforce it:
   PostgREST-shaped 403 that tells the user to upgrade the CLI.
 - On the raw `xvwzpoazmxkqosrdewyv.supabase.co` host, PostgREST's
   `db_pre_request` is `public.postgrest_pre_request()` (migration
-  `20261203234912_close_public_postgrest.sql`), which refuses `anon` and
+  `20261204021703_close_public_postgrest.sql`), which refuses `anon` and
   `authenticated` with the same 403. The production release turns it on with
   `scripts/close-public-postgrest.sh`, in the `deploy_snippets` job right after
   the snippet deploy, so old CLIs are already routed to the API. Self-hosted
