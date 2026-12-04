@@ -509,17 +509,23 @@ async function loadLookups() {
   await Promise.all([loadExistingChannels(), loadExistingVersions(), loadMemberEmails(), loadExpectedEvents()])
 }
 
+let latestRefreshId = 0
+
 async function refreshData() {
+  const refreshId = ++latestRefreshId
   isLoading.value = true
   try {
     await Promise.all([loadAppInfo(), loadEvents()])
+    if (refreshId !== latestRefreshId)
+      return
     await loadLookups()
   }
   catch (error) {
     console.error(error)
   }
   finally {
-    isLoading.value = false
+    if (refreshId === latestRefreshId)
+      isLoading.value = false
   }
 }
 
@@ -789,7 +795,7 @@ watchEffect(async () => {
 
             <!-- Load error state -->
             <div
-              v-if="compatibilityView === 'events' && !isLoading && eventsLoadFailed"
+              v-if="(compatibilityView === 'events' || !app) && !isLoading && eventsLoadFailed"
               role="alert"
               class="flex flex-col items-center justify-center gap-3 py-16 text-center border rounded-xl border-rose-200 bg-white shadow-sm dark:border-rose-900/60 dark:bg-slate-800/60"
             >

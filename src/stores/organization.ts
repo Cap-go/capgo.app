@@ -956,6 +956,23 @@ export const useOrganizationStore = defineStore('organization', () => {
     return hasPermissionsInRole('org_super_admin', ['org_super_admin'], orgId)
   }
 
+  const evictOrganization = (orgId: string) => {
+    _organizations.value.delete(orgId)
+    if (currentOrganization.value?.gid !== orgId)
+      return
+    try {
+      setCurrentOrganizationToMain()
+    }
+    catch {
+      try {
+        setCurrentOrganizationToFirst()
+      }
+      catch {
+        currentOrganization.value = undefined
+      }
+    }
+  }
+
   const deleteOrganization = async (orgId: string) => {
     // Validate input
     if (!orgId || typeof orgId !== 'string' || orgId.trim() === '') {
@@ -991,10 +1008,7 @@ export const useOrganizationStore = defineStore('organization', () => {
       return { data: null, error: notDeletedError }
     }
 
-    _organizations.value.delete(orgId)
-    if (currentOrganization.value?.gid === orgId) {
-      currentOrganization.value = undefined
-    }
+    evictOrganization(orgId)
 
     return { data, error: null }
   }
@@ -1024,6 +1038,7 @@ export const useOrganizationStore = defineStore('organization', () => {
     updateAppNeedOnboarding,
     refreshAppsOnboarding,
     deleteOrganization,
+    evictOrganization,
     canDeleteOrganization,
     checkPasswordPolicyImpact,
     hasOrganizations,

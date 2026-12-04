@@ -908,23 +908,31 @@ async function deletePersistedMember(member: OrganizationMemberRow) {
   return await deleteRbacMember(member)
 }
 
-async function refreshAfterMemberDeletion(member: OrganizationMemberRow) {
+async function refreshAfterMemberDeletion(member: OrganizationMemberRow, removedOrgId?: string) {
   if (member.uid !== main.user?.id) {
     await reloadData()
     return
   }
 
-  await organizationStore.fetchOrganizations()
   try {
-    organizationStore.setCurrentOrganizationToMain()
+    await organizationStore.fetchOrganizations()
+    try {
+      organizationStore.setCurrentOrganizationToMain()
+    }
+    catch {
+      organizationStore.setCurrentOrganizationToFirst()
+    }
   }
-  catch {
-    organizationStore.setCurrentOrganizationToFirst()
+  catch (refreshError) {
+    console.error('Failed to refresh organizations after self-deletion:', refreshError)
+    if (removedOrgId)
+      organizationStore.evictOrganization(removedOrgId)
   }
 }
 
 async function _deleteMember(member: OrganizationMemberRow): Promise<boolean> {
   isLoading.value = true
+  const orgId = currentOrganization.value?.gid
 
   try {
     if (member.is_tmp) {
@@ -938,7 +946,7 @@ async function _deleteMember(member: OrganizationMemberRow): Promise<boolean> {
 
     toast.success(t('member-deleted'))
     try {
-      await refreshAfterMemberDeletion(member)
+      await refreshAfterMemberDeletion(member, orgId)
     }
     catch (refreshError) {
       console.error('Failed to refresh after member deletion:', refreshError)
