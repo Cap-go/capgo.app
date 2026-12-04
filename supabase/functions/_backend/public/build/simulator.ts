@@ -558,17 +558,20 @@ export async function commandSimulator(c: Context, sessionId: string, body: Simu
     'The simulator could not be reached. Retry in a moment.',
   )
   let payload: { result?: { data?: unknown }, error?: { message?: string } } | undefined
+  let bodyTimeout: unknown
   try {
     payload = await response.json() as { result?: { data?: unknown }, error?: { message?: string } }
   }
   catch (error) {
     if (isSimulatorTimeoutError(error))
-      throw quickError(504, 'simulator_timeout', SIMULATOR_COMMAND_TIMEOUT_MESSAGE, { app_id: appId }, error, { alert: false })
+      bodyTimeout = error
     payload = undefined
   }
   // 409: the host already ended this session, most often after a few minutes without input.
   if (response.status === 409 && await settleIfDeviceStopped(c, orgId, row, await runningDevice(c, row)))
     throw simpleError('invalid_request', SIMULATOR_STOPPED_MESSAGE)
+  if (bodyTimeout)
+    throw quickError(504, 'simulator_timeout', SIMULATOR_COMMAND_TIMEOUT_MESSAGE, { app_id: appId }, bodyTimeout, { alert: false })
   if (!response.ok || !payload || typeof payload !== 'object' || payload.error || !('result' in payload)) {
     throw quickError(502, 'simulator_unavailable', (payload && typeof payload === 'object' ? payload.error?.message : undefined) || `Simulator request failed (${response.status})`, { app_id: appId }, undefined, { alert: false })
   }

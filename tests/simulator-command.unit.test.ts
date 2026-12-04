@@ -1,17 +1,28 @@
 import { HTTPException } from 'hono/http-exception'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { commandSimulator, isSimulatorTimeoutError } from '../supabase/functions/_backend/public/build/simulator.ts'
+import { commandSimulator, isSimulatorTimeoutError, SIMULATOR_STOPPED_MESSAGE } from '../supabase/functions/_backend/public/build/simulator.ts'
 
 const {
   mockEnsureBuildPermission,
+  mockExpireSimulatorSessions,
   mockGetBuildOwnerOrg,
+  mockPostEmulator,
   mockQueryRead,
+  mockRememberDeviceStop,
   mockSimulatorConfig,
 } = vi.hoisted(() => ({
   mockEnsureBuildPermission: vi.fn(),
+  mockExpireSimulatorSessions: vi.fn(),
   mockGetBuildOwnerOrg: vi.fn(),
+  mockPostEmulator: vi.fn(),
   mockQueryRead: vi.fn(),
+  mockRememberDeviceStop: vi.fn(),
   mockSimulatorConfig: vi.fn(),
+}))
+
+vi.mock('../supabase/functions/_backend/public/build/concurrency.ts', () => ({
+  expireSimulatorSessions: mockExpireSimulatorSessions,
+  reserveSimulatorSlot: vi.fn(),
 }))
 
 vi.mock('../supabase/functions/_backend/public/build/request.ts', () => ({
@@ -24,7 +35,9 @@ vi.mock('../supabase/functions/_backend/public/build/simulator_host.ts', async (
   const actual = await importOriginal<typeof import('../supabase/functions/_backend/public/build/simulator_host.ts')>()
   return {
     ...actual,
+    postEmulator: mockPostEmulator,
     queryRead: mockQueryRead,
+    rememberDeviceStop: mockRememberDeviceStop,
     simulatorConfig: mockSimulatorConfig,
   }
 })
@@ -212,6 +225,36 @@ describe('commandSimulator upstream timeout and network handling', () => {
       originalCause: networkError,
       suppressDiscordAlert: true,
     })
+  })
+
+  it('still settles a stopped device on 409 even when reading the 409 response body times out', async () => {
+    const timeoutError = new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+    const stoppedAt = '2026-12-04T12:05:00.000Z'
+    mockPostEmulator.mockResolvedValue({
+      status: 200,
+      data: { id: sessionId, url: sessionUrl, status: 'stopped', finishedAt: stoppedAt },
+    })
+    mockRememberDeviceStop.mockResolvedValue(stoppedAt)
+    mockExpireSimulatorSessions.mockResolvedValue(undefined)
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: false,
+      status: 409,
+      json: async () => {
+        throw timeoutError
+      },
+    })))
+
+    const exception = await catchHttpException(() =>
+      commandSimulator(makeContext(), sessionId, { app_id: appId, command: 'devices' }, userId, principal),
+    )
+
+    expect(exception.status).toBe(400)
+    expect(exception.cause).toMatchObject({
+      error: 'invalid_request',
+      message: SIMULATOR_STOPPED_MESSAGE,
+    })
+    expect(mockRememberDeviceStop).toHaveBeenCalledWith(expect.anything(), sessionId, stoppedAt)
+    expect(mockExpireSimulatorSessions).toHaveBeenCalledWith(expect.anything(), orgId)
   })
 
   it('returns the command result and screenshot bytes when both simulator requests succeed', async () => {
