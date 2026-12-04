@@ -807,14 +807,13 @@ watchEffect(async () => {
             </div>
 
             <!-- Loading state (plugins view before app loads) -->
-            <div
+            <output
               v-else-if="compatibilityView === 'plugins' && !app && isLoading"
-              role="status"
               class="flex items-center justify-center gap-2 py-16 text-sm text-slate-500 border rounded-xl border-slate-200 bg-white shadow-sm dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-400"
             >
               <span class="d-loading d-loading-spinner d-loading-sm" aria-hidden="true" />
               <span>{{ t('loading') }}</span>
-            </div>
+            </output>
 
             <!-- Empty state -->
             <div

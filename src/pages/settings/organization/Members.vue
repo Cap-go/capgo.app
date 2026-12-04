@@ -989,7 +989,7 @@ async function deleteMember(member: OrganizationMemberRow) {
     return
   }
 
-  _deleteMember(member, targetOrgId)
+  await _deleteMember(member, targetOrgId)
 }
 
 function handleRbacRoleUpdateError(error: { message?: string }) {
@@ -1135,7 +1135,7 @@ async function changeMemberPermission(member: OrganizationMemberRow) {
   if (!perm)
     return
 
-  _changeMemberPermission(member, perm, targetOrgId)
+  await _changeMemberPermission(member, perm, targetOrgId)
 }
 
 function acronym(email: string) {
