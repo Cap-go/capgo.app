@@ -142,8 +142,9 @@ export async function verifyGithubAccess(input: { token: string, repository: str
 }
 
 async function loadRow(c: Context, appId: string): Promise<CodeSyncRow | null> {
+  // Cast updated_at::text so node-postgres does not truncate PostgreSQL microseconds into a JS Date.
   return withAdminPg(c, async pg => (await pg.query<CodeSyncRow>(
-    'SELECT app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, updated_at FROM public.app_code_sync WHERE app_id = $1',
+    'SELECT app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, updated_at::text AS updated_at FROM public.app_code_sync WHERE app_id = $1',
     [appId],
   )).rows[0] ?? null)
 }
@@ -248,7 +249,7 @@ export async function putCodeSync(c: Context, userId: string, body: Record<strin
       `UPDATE public.app_code_sync
        SET branch = $6, account_login = $7, updated_by = $8, updated_at = now()
        WHERE app_id = $1 AND owner_org = $2 AND repository = $3 AND ciphertext = $4 AND updated_at = $5::timestamptz
-       RETURNING app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, updated_at`,
+       RETURNING app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, updated_at::text AS updated_at`,
       [appId, ownerOrg, repository, existing.ciphertext, existing.updated_at, branch, access.login, userId],
     )).rows[0] ?? null)
     if (!updated)
@@ -263,7 +264,7 @@ export async function putCodeSync(c: Context, userId: string, body: Record<strin
        ON CONFLICT (app_id) DO UPDATE SET owner_org = EXCLUDED.owner_org, repository = EXCLUDED.repository, branch = EXCLUDED.branch,
          ciphertext = EXCLUDED.ciphertext, key_version = EXCLUDED.key_version, account_login = EXCLUDED.account_login,
          updated_by = EXCLUDED.updated_by, updated_at = now()
-       RETURNING app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, updated_at`,
+       RETURNING app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, updated_at::text AS updated_at`,
       [appId, ownerOrg, repository, branch, sealed.ciphertext, sealed.keyVersion, access.login, userId],
     )).rows[0]!)
   }

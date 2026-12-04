@@ -11,6 +11,10 @@ const state = vi.hoisted(() => ({
   ownerOrg: 'org-1',
   codeSyncRow: null as Record<string, unknown> | null,
   codeSyncUpdateMatches: true,
+  poolConnects: 0,
+  poolReleases: 0,
+  poolDirectQueries: 0,
+  txQueries: [] as Array<{ sql: string, params?: unknown[] }>,
   stores: [] as Array<Record<string, string>>,
   devices: [] as Array<{ id: string, udid: string, name: string, status: string, apple_device_id: string | null }>,
   queries: [] as Array<{ sql: string, params?: unknown[] }>,
@@ -61,24 +65,58 @@ vi.mock('../supabase/functions/_backend/public/build/credentials.ts', () => ({
   storeBuildCredentialsWithVersion: mockStoreWithVersion,
   requireAppPermission: async () => {},
   getAppOwnerOrg: async () => state.ownerOrg,
-  withAdminPg: async (_c: unknown, fn: (pg: { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }> }) => unknown) =>
-    fn({
-      query: async (sql: string, params?: unknown[]) => {
-        state.queries.push({ sql, params })
-        if (sql.includes('FROM public.build_requests'))
-          return { rows: state.buildRow ? [state.buildRow] : [] }
-        if (sql.includes('FROM public.app_code_sync'))
-          return { rows: state.codeSyncRow ? [state.codeSyncRow] : [] }
-        if (sql.includes('UPDATE public.app_code_sync') && sql.includes('RETURNING'))
-          return { rows: state.codeSyncUpdateMatches && state.codeSyncRow ? [{ ...state.codeSyncRow, branch: params?.[5] }] : [] }
-        return { rows: sql.startsWith('SELECT') ? state.devices : [] }
+  withAdminPg: async (_c: unknown, fn: (pg: {
+    query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>
+    connect: () => Promise<{ query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>, release: () => void }>
+  }) => unknown) => {
+    const runQuery = async (sql: string, params?: unknown[], fromClient = false) => {
+      state.queries.push({ sql, params })
+      if (fromClient)
+        state.txQueries.push({ sql, params })
+      else
+        state.poolDirectQueries++
+      if (sql.includes('FROM public.build_requests'))
+        return { rows: state.buildRow ? [state.buildRow] : [] }
+      if (sql.includes('FROM public.apps') && sql.includes('FOR UPDATE'))
+        return { rows: state.ownerOrg ? [{ owner_org: state.ownerOrg }] : [] }
+      if (sql.includes('FROM public.app_code_sync'))
+        return { rows: state.codeSyncRow ? [state.codeSyncRow] : [] }
+      if (sql.includes('UPDATE public.app_code_sync') && sql.includes('RETURNING'))
+        return { rows: state.codeSyncUpdateMatches && state.codeSyncRow ? [{ ...state.codeSyncRow, branch: params?.[5] }] : [] }
+      if (sql.includes('INSERT INTO public.build_ios_devices'))
+        return { rows: [{ inserted: true }] }
+      return { rows: sql.startsWith('SELECT') ? state.devices : [] }
+    }
+    return fn({
+      query: (sql: string, params?: unknown[]) => runQuery(sql, params, false),
+      connect: async () => {
+        state.poolConnects++
+        return {
+          query: (sql: string, params?: unknown[]) => runQuery(sql, params, true),
+          release: () => {
+            state.poolReleases++
+          },
+        }
       },
-    }),
+    })
+  },
 }))
 
+vi.mock('../supabase/functions/_backend/public/build/stored_credentials_access.ts', () => ({
+  ensureStoredCredentialsPermission: async () => {},
+}))
+
+vi.mock('../supabase/functions/_backend/public/build/terminal.ts', () => ({
+  requireSessionId: (id: string | undefined) => id ?? 'sess-1',
+  resolveTerminalApp: async () => ({ appId: 'com.example.app', orgId: state.ownerOrg }),
+  callTerminal: async () => ({ ok: true, status: 'pushed', commit: 'abc1234', output: '' }),
+}))
+
+const { createSignedLinkToken } = await import('../supabase/functions/_backend/utils/signed_link.ts')
 const { keystoreSha256FromStored, setupAndroidSigning } = await import('../supabase/functions/_backend/public/build/android_signing.ts')
-const { getCodeSync, openCodeSyncToken, putCodeSync } = await import('../supabase/functions/_backend/public/build/code_sync.ts')
+const { getCodeSync, openCodeSyncToken, putCodeSync, terminalGitSync } = await import('../supabase/functions/_backend/public/build/code_sync.ts')
 const { createInstallLink } = await import('../supabase/functions/_backend/public/build/install.ts')
+const { iosRegistrationCallback } = await import('../supabase/functions/_backend/public/build/ios_devices.ts')
 const { setupIosSigning } = await import('../supabase/functions/_backend/public/build/ios_signing.ts')
 
 const envMap: Record<string, string> = {
@@ -643,8 +681,9 @@ describe('code sync key rotation', () => {
     expect(update!.params?.[3]).not.toBe(oldSealed.keyVersion)
   })
 
-  it('hides former-org code sync after transfer, returns 409 for unreadable branch-only saves, and rejects stale branch-only overwrites', async () => {
+  it('hides former-org code sync after transfer, blocks terminal sync and blank-token reuse, preserves microsecond updated_at on branch-only save, and rejects stale overwrites', async () => {
     const token = 'github_pat_11AAAAAAA0abcdefghijklmnopqrstuvwxyz0123456789'
+    const microTimestamp = '2026-12-04 05:19:00.123456+00'
     const sealed = await sealBuildCredentials({
       secret: envMap.BUILD_CREDENTIALS_ENCRYPTION_KEY,
       appId: 'com.example.app',
@@ -660,11 +699,19 @@ describe('code sync key rotation', () => {
       ciphertext: sealed.ciphertext,
       key_version: sealed.keyVersion,
       account_login: 'octo',
-      updated_at: '2026-12-04T00:00:00.000Z',
+      updated_at: microTimestamp,
     }
     state.ownerOrg = 'new-org'
     const statusRes = await getCodeSync(c, 'com.example.app')
     expect(await statusRes.json()).toMatchObject({ configured: false, repository: null })
+
+    // Blank-token save after transfer cannot reuse the former org's saved token.
+    await expect(putCodeSync(c, 'user-1', { app_id: 'com.example.app', repository: 'octo/app', branch: 'dev', token: '' }))
+      .rejects.toMatchObject({ status: 400, cause: { error: 'invalid_token' } })
+
+    // Terminal git sync after transfer rejects the former org's token with 409 code_sync_owner_changed.
+    await expect(terminalGitSync(c, 'push', 'sess-1', { app_id: 'com.example.app' }, 'user-1', { authType: 'jwt', userId: 'user-1' } as never))
+      .rejects.toMatchObject({ status: 409, cause: { error: 'code_sync_owner_changed' } })
 
     // Same org, unreadable saved ciphertext on blank-token save returns actionable 409 instead of 500.
     state.ownerOrg = 'old-org'
@@ -672,14 +719,80 @@ describe('code sync key rotation', () => {
     await expect(putCodeSync(c, 'user-1', { app_id: 'com.example.app', repository: 'octo/app', branch: 'dev', token: '' }))
       .rejects.toMatchObject({ status: 409, cause: { error: 'code_sync_token_unreadable' } })
 
-    // Same org, valid token, but row changed concurrently while GitHub verified -> 409 code_sync_conflict (no stale token write-back).
+    // Same org, unchanged row with microsecond updated_at::text passes verbatim to conditional UPDATE and succeeds.
+    state.queries = []
     state.codeSyncRow = { ...state.codeSyncRow, ciphertext: sealed.ciphertext }
-    state.codeSyncUpdateMatches = false
+    state.codeSyncUpdateMatches = true
     const ghFetch = async (url: string) => url.endsWith('/user')
       ? Response.json({ login: 'octo' })
       : Response.json({ permissions: { push: true }, default_branch: 'main' })
+    const branchRes = await putCodeSync(c, 'user-1', { app_id: 'com.example.app', repository: 'octo/app', branch: 'dev', token: '' }, ghFetch)
+    expect(branchRes.status).toBe(200)
+    expect(state.queries.find(q => q.sql.includes('FROM public.app_code_sync'))?.sql).toContain('updated_at::text AS updated_at')
+    const branchUpdate = state.queries.find(q => q.sql.startsWith('UPDATE public.app_code_sync'))
+    expect(branchUpdate?.params?.[4]).toBe(microTimestamp)
+
+    // Same org, valid token, but row changed concurrently while GitHub verified -> 409 code_sync_conflict (no stale token write-back).
+    state.codeSyncUpdateMatches = false
     await expect(putCodeSync(c, 'user-1', { app_id: 'com.example.app', repository: 'octo/app', branch: 'dev', token: '' }, ghFetch))
       .rejects.toMatchObject({ status: 409, cause: { error: 'code_sync_conflict' } })
+  })
+})
+
+describe('iOS device registration pooled transaction', () => {
+  beforeEach(() => {
+    stubTestEnv()
+    state.queries = []
+    state.txQueries = []
+    state.poolConnects = 0
+    state.poolReleases = 0
+    state.poolDirectQueries = 0
+    state.ownerOrg = 'org-1'
+  })
+
+  it('pins the FOR UPDATE owner check and enrollment write to one pooled client and rejects after transfer', async () => {
+    const exp = Math.floor(Date.now() / 1000) + 3600
+    const token = await createSignedLinkToken(envMap.BUILD_CREDENTIALS_UPLOAD_SECRET, 'ios_device_registration', {
+      app_id: 'com.example.app',
+      owner_org: 'org-1',
+      user_id: 'user-1',
+      apikey_id: null,
+    }, exp)
+    const plistBody = `<?xml version="1.0" encoding="UTF-8"?><plist><dict><key>UDID</key><string>00008110-000A1B2C3D4E5F60</string><key>PRODUCT</key><string>iPhone16,1</string><key>VERSION</key><string>18.0</string></dict></plist>`
+    const makeCtx = () => ({
+      env: envMap,
+      get: () => 'request-id',
+      req: {
+        url: `https://api.capgo.app/build/ios/register/${token}/callback`,
+        header: () => undefined,
+        raw: { body: new ReadableStream({ start(ctrl) { ctrl.enqueue(new TextEncoder().encode(plistBody)); ctrl.close() } }) },
+      },
+      redirect: (location: string, status = 302) => new Response(null, { status, headers: { location } }),
+      executionCtx: { waitUntil: () => {} },
+    }) as never
+
+    // Transfer committed before callback locked the row: rejected with 410, never inserted, pinned to 1 checked-out client.
+    state.ownerOrg = 'org-2'
+    const transferRes = await iosRegistrationCallback(makeCtx(), token)
+    expect(transferRes.status).toBe(410)
+    expect(state.poolConnects).toBe(1)
+    expect(state.poolReleases).toBe(1)
+    expect(state.poolDirectQueries).toBe(0)
+    expect(state.txQueries[0]?.sql).toMatch(/^BEGIN\b/)
+    expect(state.txQueries.some(q => q.sql.includes('SELECT owner_org FROM public.apps WHERE app_id = $1 FOR UPDATE'))).toBe(true)
+    expect(state.txQueries.some(q => q.sql.includes('INSERT INTO public.build_ios_devices'))).toBe(false)
+    expect(state.txQueries.at(-1)?.sql).toBe('COMMIT')
+
+    // Matching owner: runs FOR UPDATE + INSERT on the same pinned client and redirects to /done.
+    state.txQueries = []
+    state.ownerOrg = 'org-1'
+    const okRes = await iosRegistrationCallback(makeCtx(), token)
+    expect(okRes.status).toBe(301)
+    expect(okRes.headers.get('location')).toMatch(/\/done$/)
+    expect(state.poolConnects).toBe(2)
+    expect(state.poolReleases).toBe(2)
+    expect(state.poolDirectQueries).toBe(0)
+    expect(state.txQueries.some(q => q.sql.includes('INSERT INTO public.build_ios_devices'))).toBe(true)
   })
 })
 
