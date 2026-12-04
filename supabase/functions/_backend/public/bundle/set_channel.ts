@@ -125,7 +125,7 @@ export async function setChannelInTransaction(
   await assertCanPromoteChannelInTransaction(c, body, apikey, dbClient, channel === null)
 
   // Lock app_versions FOR UPDATE before pg_advisory_xact_lock to match
-  // public.lock_channel_bundle_lifecycle and prevent AB-BA deadlocks with deletes/cleanup.
+  // public.lock_channel_bundle_lifecycle and prevent lock-order deadlocks with deletes/cleanup.
   const versionName = await fetchVersionName(dbClient, body)
   await dbClient.query(
     'SELECT pg_catalog.pg_advisory_xact_lock($1::bigint)',

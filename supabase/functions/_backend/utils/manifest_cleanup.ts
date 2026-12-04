@@ -15,7 +15,7 @@ export async function deleteVersionManifestBatch(database: ReturnType<typeof get
     await tx.execute(sql`SET LOCAL statement_timeout = '15s'`)
     await tx.execute(sql`SET LOCAL lock_timeout = '2s'`)
     // Lock app_versions FOR UPDATE before pg_advisory_xact_lock to match
-    // public.lock_channel_bundle_lifecycle and prevent AB-BA deadlocks.
+    // public.lock_channel_bundle_lifecycle and prevent lock-order deadlocks.
     const version = await tx.execute<{ deleted: boolean, deleted_at: string | null }>(sql`
       SELECT deleted, deleted_at FROM public.app_versions WHERE id = ${versionId} FOR UPDATE
     `)
