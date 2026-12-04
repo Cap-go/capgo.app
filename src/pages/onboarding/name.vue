@@ -106,7 +106,16 @@ async function continueAfterName() {
       return
     let confirmed = false
     try {
-      confirmed = await persistProfileProgress({ profile_completed_at: new Date().toISOString(), profile_development_environment: developmentEnvironment.value })
+      // Keep the wizard's saved answer in sync, or resuming the wizard restores the previous one.
+      confirmed = await persistProfileProgress((current) => {
+        const { development_environment: _previous, ...rest } = current && typeof current === 'object' && !Array.isArray(current) ? current : {}
+        return {
+          ...rest,
+          profile_completed_at: new Date().toISOString(),
+          profile_development_environment: developmentEnvironment.value,
+          ...(developmentEnvironment.value ? { development_environment: developmentEnvironment.value } : {}),
+        }
+      })
     }
     catch (error) {
       console.warn('Cannot confirm profile onboarding', error)

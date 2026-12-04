@@ -30,7 +30,7 @@ import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
 import { clearOnboardingAppDraft, loadOnboardingAppDraft } from '~/utils/onboardingAppDraft'
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
-import { readOnboardingCompanyName } from '~/utils/onboardingProfile'
+import { readOnboardingCompanyName, readProfileDevelopmentEnvironment } from '~/utils/onboardingProfile'
 import { validateRedirectPath } from '~/utils/safeRedirect'
 
 type OnboardingStep = 'details' | 'logo' | 'invite'
@@ -444,7 +444,7 @@ async function createOrganization() {
         estimatedMau: selectedUserCountStop.value.value,
         website: normalizedWebsite,
         intent: selectedIntent.value,
-        developmentEnvironment: 'skipped',
+        developmentEnvironment: readProfileDevelopmentEnvironment(main.user?.onboarding) ?? 'skipped',
         billingAccount: billingAccount.value,
       },
     })
@@ -791,7 +791,7 @@ onUnmounted(() => {
           <div class="space-y-6">
             <div>
               <h2 class="text-lg font-semibold text-slate-950 dark:text-white">
-                {{ t('organization-onboarding-intent-question') }}
+                {{ t('organization-onboarding-intent-question') }} <span class="text-red-500" aria-hidden="true">*</span>
               </h2>
               <p class="mt-1 text-sm leading-6 text-slate-600 dark:text-slate-300">
                 {{ t('organization-onboarding-intent-hint') }}

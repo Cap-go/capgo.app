@@ -514,6 +514,7 @@ defineExpose({ isSubmitting })
             <input
               id="onboarding-channel-name"
               v-model="channelName"
+              aria-required="true"
               type="text"
               autocomplete="off"
               class="d-input h-12 w-full border-slate-300 bg-white pl-10 font-mono text-sm text-slate-950 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/20 dark:border-white/15 dark:bg-slate-950 dark:text-white"
