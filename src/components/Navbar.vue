@@ -56,7 +56,7 @@ const mobileTitle = computed(() => {
 </script>
 
 <template>
-  <header class="relative z-40 bg-slate-100 backdrop-blur-xl dark:bg-slate-900">
+  <header class="relative z-40 bg-slate-100 dark:bg-slate-900">
     <div class="px-2 sm:px-4 lg:px-6">
       <div class="relative flex items-center justify-between h-16 -mb-px">
         <!-- Header: Left side -->

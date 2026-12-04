@@ -276,7 +276,7 @@ function handleSecondaryTab(key: string) {
       @update:secondary-active-tab="handleSecondaryTab"
       @update:tertiary-active-tab="handleTertiaryTab"
     />
-    <main class="relative flex flex-1 w-full min-h-0 mt-0 overflow-hidden bg-blue-50 dark:bg-slate-800/40">
+    <main class="relative flex flex-1 w-full min-h-0 mt-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40">
       <div v-if="showUnpaidState" data-native-scroll class="flex-1 w-full min-h-0 mx-auto overflow-y-auto">
         <UnpaidState />
       </div>
