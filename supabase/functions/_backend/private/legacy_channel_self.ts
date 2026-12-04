@@ -39,7 +39,11 @@ function text(row: Record<string, unknown>, key: string): string {
 }
 
 function channelId(value: unknown): number | null {
-  const parsed = typeof value === 'bigint' ? Number(value) : typeof value === 'number' ? value : typeof value === 'string' && /^[1-9]\d*$/.test(value) ? Number(value) : Number.NaN
+  let parsed = Number.NaN
+  if (typeof value === 'bigint' || typeof value === 'number')
+    parsed = Number(value)
+  else if (typeof value === 'string' && /^[1-9]\d*$/.test(value))
+    parsed = Number(value)
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null
 }
 
