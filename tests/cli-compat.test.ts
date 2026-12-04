@@ -15,14 +15,16 @@ const execFileAsync = promisify(execFile)
 // rest of the host to Supabase; this proxy does the same for the local stack.
 async function startSbCapgoProxy(supabaseUrl: string) {
   const restPaths: string[] = []
+  const legacyRestBase = new URL(getEndpointUrl('/private/legacy_cli'))
+  const supabaseBase = new URL(supabaseUrl)
   const server = createServer(async (req, res) => {
-    const path = req.url ?? '/'
-    const isRest = path.startsWith('/rest/v1/')
+    // Only a path and query from the local CLI; the origin is always one of ours.
+    const { pathname, search } = new URL(req.url ?? '/', 'http://127.0.0.1')
+    const isRest = pathname.startsWith('/rest/v1/')
     if (isRest)
-      restPaths.push(path.split('?')[0])
-    const target = isRest
-      ? `${getEndpointUrl('/private/legacy_cli')}${path}`
-      : `${supabaseUrl}${path}`
+      restPaths.push(pathname)
+    const target = new URL(isRest ? `${legacyRestBase.pathname}${pathname}` : pathname, isRest ? legacyRestBase : supabaseBase)
+    target.search = search
     const chunks: Buffer[] = []
     for await (const chunk of req)
       chunks.push(chunk as Buffer)

@@ -3,25 +3,9 @@
 -- the tables and RPCs they need through the sb.capgo.app snippet and
 -- /private/legacy_cli/rest, which runs SQL over Hyperdrive, not PostgREST.
 --
--- The block starts one hour after this migration applies. Migrations run before
--- the API and snippet deploys of the same release, and those deploys are what
--- move the old CLI calls off PostgREST.
-DO $migration$
-BEGIN
-  EXECUTE format(
-    $function$
-      CREATE OR REPLACE FUNCTION public.postgrest_public_closed_at()
-      RETURNS timestamptz
-      LANGUAGE sql
-      IMMUTABLE
-      SET search_path = ''
-      AS $body$ SELECT %L::timestamptz $body$
-    $function$,
-    now() + interval '1 hour'
-  );
-END
-$migration$;
-
+-- This only defines the check. The production release turns it on
+-- (scripts/close-public-postgrest.sh, after the snippet deploy), so self-hosted
+-- installs, which have no snippet in front of PostgREST, keep their PostgREST.
 CREATE OR REPLACE FUNCTION public.postgrest_pre_request()
 RETURNS void
 LANGUAGE plpgsql
@@ -29,7 +13,7 @@ STABLE
 SET search_path = ''
 AS $$
 BEGIN
-  IF current_user NOT IN ('anon', 'authenticated') OR now() < public.postgrest_public_closed_at() THEN
+  IF current_user NOT IN ('anon', 'authenticated') THEN
     RETURN;
   END IF;
 
@@ -45,13 +29,8 @@ END;
 $$;
 
 COMMENT ON FUNCTION public.postgrest_pre_request() IS
-  'PostgREST db_pre_request: refuses anon and authenticated requests once postgrest_public_closed_at() has passed. Rollback: ALTER ROLE authenticator RESET pgrst.db_pre_request; NOTIFY pgrst, ''reload config'';';
+  'PostgREST db_pre_request of the Capgo cloud (set by scripts/close-public-postgrest.sh): refuses anon and authenticated. Rollback: ALTER ROLE authenticator RESET pgrst.db_pre_request; NOTIFY pgrst, ''reload config'';';
 
 -- PostgREST calls the pre-request function as the request role.
-REVOKE ALL ON FUNCTION public.postgrest_public_closed_at() FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.postgrest_pre_request() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.postgrest_public_closed_at() TO anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.postgrest_pre_request() TO anon, authenticated, service_role;
-
-ALTER ROLE authenticator SET pgrst.db_pre_request TO 'public.postgrest_pre_request';
-NOTIFY pgrst, 'reload config';

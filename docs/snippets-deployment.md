@@ -58,11 +58,14 @@ key (`service_role`). Two layers enforce it:
   API key in `capgkey` and no separate user bearer) go to
   `https://api.capgo.app/private/legacy_cli/rest/v1/...`. Anything else gets a
   PostgREST-shaped 403 that tells the user to upgrade the CLI.
-- On the raw `xvwzpoazmxkqosrdewyv.supabase.co` host, the
-  `public.postgrest_pre_request()` db_pre_request (migration
-  `20261203234912_close_public_postgrest.sql`) refuses `anon` and
-  `authenticated` with the same 403, one hour after the migration applies (the
-  API and snippet deploys of that release run after the migrations).
+- On the raw `xvwzpoazmxkqosrdewyv.supabase.co` host, PostgREST's
+  `db_pre_request` is `public.postgrest_pre_request()` (migration
+  `20261203234912_close_public_postgrest.sql`), which refuses `anon` and
+  `authenticated` with the same 403. The production release turns it on with
+  `scripts/close-public-postgrest.sh`, in the `deploy_snippets` job right after
+  the snippet deploy, so old CLIs are already routed to the API. Self-hosted
+  installs only get the function, not the setting: they have no snippet in front
+  of PostgREST.
 
 The API route turns each PostgREST request into a console query, runs it as
 `anon` with the CLI's `capgkey` header in `request.headers` (as PostgREST did),
