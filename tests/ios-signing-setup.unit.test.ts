@@ -82,7 +82,7 @@ vi.mock('../supabase/functions/_backend/public/build/credentials.ts', () => ({
       if (sql.includes('FROM public.app_code_sync'))
         return { rows: state.codeSyncRow ? [state.codeSyncRow] : [] }
       if (sql.includes('UPDATE public.app_code_sync') && sql.includes('RETURNING'))
-        return { rows: state.codeSyncUpdateMatches && state.codeSyncRow ? [{ ...state.codeSyncRow, branch: params?.[5] }] : [] }
+        return { rows: state.codeSyncUpdateMatches && state.codeSyncRow ? [{ ...state.codeSyncRow, branch: params?.[4] }] : [] }
       if (sql.includes('INSERT INTO public.build_ios_devices'))
         return { rows: [{ inserted: true }] }
       return { rows: sql.startsWith('SELECT') ? state.devices : [] }
@@ -730,7 +730,8 @@ describe('code sync key rotation', () => {
     expect(branchRes.status).toBe(200)
     expect(state.queries.find(q => q.sql.includes('FROM public.app_code_sync'))?.sql).toContain('updated_at::text AS updated_at')
     const branchUpdate = state.queries.find(q => q.sql.startsWith('UPDATE public.app_code_sync'))
-    expect(branchUpdate?.params?.[4]).toBe(microTimestamp)
+    expect(branchUpdate?.params?.[3]).toBe(microTimestamp)
+    expect(branchUpdate?.sql).not.toContain('ciphertext =')
 
     // Same org, valid token, but row changed concurrently while GitHub verified -> 409 code_sync_conflict (no stale token write-back).
     state.codeSyncUpdateMatches = false

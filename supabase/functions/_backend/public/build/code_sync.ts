@@ -244,13 +244,16 @@ export async function putCodeSync(c: Context, userId: string, body: Record<strin
   const access = await verifyGithubAccess({ token, repository, create: body.create === true, fetchImpl })
   let row: CodeSyncRow
   if (branchOnlySave && existing) {
-    // Update only the branch when the verified row is still unchanged so a concurrent token rotation or disconnect is never overwritten or resurrected.
+    // Update only the branch when the verified settings revision (`updated_at`) is unchanged.
+    // Key-rotation reseals update `ciphertext` without touching `updated_at`, while any settings
+    // write (including same-microsecond replacements) strictly advances `updated_at`.
     const updated = await withAdminPg(c, async pg => (await pg.query<CodeSyncRow>(
       `UPDATE public.app_code_sync
-       SET branch = $6, account_login = $7, updated_by = $8, updated_at = now()
-       WHERE app_id = $1 AND owner_org = $2 AND repository = $3 AND ciphertext = $4 AND updated_at = $5::timestamptz
+       SET branch = $5, account_login = $6, updated_by = $7,
+         updated_at = GREATEST(now(), public.app_code_sync.updated_at + interval '1 microsecond')
+       WHERE app_id = $1 AND owner_org = $2 AND repository = $3 AND updated_at = $4::timestamptz
        RETURNING app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, updated_at::text AS updated_at`,
-      [appId, ownerOrg, repository, existing.ciphertext, existing.updated_at, branch, access.login, userId],
+      [appId, ownerOrg, repository, existing.updated_at, branch, access.login, userId],
     )).rows[0] ?? null)
     if (!updated)
       quickError(409, 'code_sync_conflict', 'Code sync settings changed while saving the branch; reload and try again.', { app_id: appId }, undefined, { alert: false })
@@ -263,7 +266,8 @@ export async function putCodeSync(c: Context, userId: string, body: Record<strin
        VALUES ($1, $2, 'github', $3, $4, $5, $6, $7, $8, $8)
        ON CONFLICT (app_id) DO UPDATE SET owner_org = EXCLUDED.owner_org, repository = EXCLUDED.repository, branch = EXCLUDED.branch,
          ciphertext = EXCLUDED.ciphertext, key_version = EXCLUDED.key_version, account_login = EXCLUDED.account_login,
-         updated_by = EXCLUDED.updated_by, updated_at = now()
+         updated_by = EXCLUDED.updated_by,
+         updated_at = GREATEST(now(), public.app_code_sync.updated_at + interval '1 microsecond')
        RETURNING app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, updated_at::text AS updated_at`,
       [appId, ownerOrg, repository, branch, sealed.ciphertext, sealed.keyVersion, access.login, userId],
     )).rows[0]!)
@@ -314,7 +318,7 @@ async function authorFor(c: Context, userId: string): Promise<{ name?: string, e
 const GIT_STATUS_MESSAGES: Record<string, string> = {
   push_rejected: 'GitHub refused the push: the repository has commits this workspace does not have. Run capgo_terminal_git_pull (merges them), fix any conflict, then push again.',
   merge_conflict: 'The repository changes conflict with the workspace. The output lists the conflicted files: edit each one to remove the <<<<<<< / ======= / >>>>>>> markers, then call capgo_terminal_git_push, which commits the merge.',
-  pending_merge: 'A merge is already in progress in this terminal workspace. Call capgo_terminal_git_push to commit the resolved merge, or abort it before pulling again.',
+  pending_merge: 'A merge is already in progress in this terminal workspace. Finish resolving the conflicted files, then call capgo_terminal_git_push to commit the merge.',
   branch_missing: 'The repository has no branch with this name. Push first (capgo_terminal_git_push creates it), or save another branch in the Capgo console.',
   failed: 'git failed; see output. If the repository cannot be read, the saved token may be revoked or expired: save a new one in the Capgo console.',
 }

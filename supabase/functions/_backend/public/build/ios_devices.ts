@@ -75,9 +75,14 @@ export async function createIosRegistrationLink(c: Context, apikey: ApikeyRow, a
   const appId = typeof appIdInput === 'string' ? appIdInput.trim() : ''
   if (!appId)
     quickError(400, 'missing_parameter', 'app_id is required', {}, undefined, { alert: false })
-  await requireAppPermission(c, 'app.update_settings', appId)
-  const actor = actorFromApikey(c, apikey)
+  // Read owner_org before and after checking permission so a concurrent app transfer
+  // cannot issue a registration link carrying a new owner the caller was never authorized for.
   const ownerOrg = await getAppOwnerOrg(c, appId)
+  await requireAppPermission(c, 'app.update_settings', appId)
+  const currentOwnerOrg = await getAppOwnerOrg(c, appId)
+  if (currentOwnerOrg !== ownerOrg)
+    quickError(409, 'app_owner_changed', 'This app moved to a different organization while creating the registration link; retry the request.', { app_id: appId }, undefined, { alert: false })
+  const actor = actorFromApikey(c, apikey)
   const exp = Math.floor(Date.now() / 1000) + IOS_REGISTRATION_LINK_TTL_SECONDS
   const token = await createSignedLinkToken<RegistrationClaims>(signedLinkSecret(c), 'ios_device_registration', {
     app_id: appId,

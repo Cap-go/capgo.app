@@ -381,13 +381,17 @@ export async function setupIosSigning(c: Context, input: {
       }
 
       // If another iPhone enrolled while Apple was generating profiles, regenerate before saving
-      // so the saved profile includes every enrolled device.
-      if (distribution === 'ad_hoc' && attempt < maxProfileAttempts - 1) {
+      // so the saved profile includes every enrolled device (and abort with 409 on the final attempt
+      // rather than saving an incomplete profile).
+      if (distribution === 'ad_hoc') {
         const currentRows = await loadDevices(c, appId)
         const included = new Set(deviceIds)
         const hasNewDevice = currentRows.some(row => row.status === 'pending' || (row.apple_device_id && !included.has(row.apple_device_id)))
-        if (hasNewDevice)
+        if (hasNewDevice) {
+          if (attempt === maxProfileAttempts - 1)
+            failSigning(409, 'build_credentials_conflict', 'An iPhone enrolled while the iOS signing setup was running; retry the signing setup.', { app_id: appId })
           continue
+        }
       }
 
       const incoming: Record<string, string> = {

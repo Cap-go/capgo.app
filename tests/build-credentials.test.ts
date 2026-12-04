@@ -5,6 +5,7 @@ import { Hono } from 'hono/tiny'
 import { Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { putCodeSync } from '../supabase/functions/_backend/public/build/code_sync.ts'
+import { sealBuildCredentials } from '../supabase/functions/_backend/utils/build_credentials_crypto.ts'
 import { BASE_URL, createDirectApiKeyWithBindings, getAuthHeaders, getAuthHeadersForCredentials, getSupabaseClient, POSTGRES_URL, resetAndSeedAppData, resetAppData, USER_ID_2, USER_PASSWORD } from './test-utils.ts'
 
 // Dedicated app/org per run: these tests write stored credentials for their own app only.
@@ -312,8 +313,18 @@ describe('/build/credentials stored native build credentials', () => {
         [appId, '2026-12-04 05:19:00.123456+00'],
       )
 
-      // 2. Unchanged row with microsecond precision (.123456) succeeds on a branch-only save.
-      const branchOnly = await runPut({ app_id: appId, repository: 'octo/app', branch: 'release', token: '' }, okGithub)
+      // 2. Unchanged row with microsecond precision (.123456) succeeds on a branch-only save,
+      // even if a concurrent key-rotation reseal rewrites ciphertext without changing updated_at.
+      let resealedOnce = false
+      const resealDuringVerify = async (url: string) => {
+        if (!resealedOnce && url.endsWith('/user')) {
+          resealedOnce = true
+          const resealed = await sealBuildCredentials({ secret: testKey, appId, platform: 'code_sync', credentials: { token: initialToken } })
+          await pool.query('UPDATE public.app_code_sync SET ciphertext = $2, key_version = $3 WHERE app_id = $1', [appId, resealed.ciphertext, resealed.keyVersion])
+        }
+        return okGithub(url)
+      }
+      const branchOnly = await runPut({ app_id: appId, repository: 'octo/app', branch: 'release', token: '' }, resealDuringVerify)
       expect(branchOnly.status).toBe(200)
       expect(await branchOnly.json()).toMatchObject({ configured: true, repository: 'octo/app', branch: 'release' })
 

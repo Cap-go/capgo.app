@@ -37,7 +37,7 @@ describe('terminal git sync request', () => {
       const script = buildGitSyncScript(action)
       expect(script).not.toContain(TOKEN)
       expect(script).toContain('core.hooksPath=/dev/null')
-      expect(script).toContain('GIT_DIR="${CAPGO_GIT_DIR:-/var/lib/capgo-git/repo}"')
+      expect(script).toContain('GIT_BASE="${CAPGO_GIT_DIR:-/var/lib/capgo-git/repo}"')
       expect(script).toContain('chown -R -h -P 1000:1000 .')
     }
     expect(buildRepairWorkspaceOwnershipScript()).toContain('[ ! -L /workspace/project ]')
@@ -76,6 +76,7 @@ describe.runIf(hasGit)('terminal git sync script', () => {
 
   // Stands in for the root-only metadata folder of each sandbox (TERMINAL_GIT_DIR).
   const gitDir = (workspace: string) => `${workspace}.gitdir`
+  const activeScopeDir = (workspace: string) => join(gitDir(workspace), 'scopes', readFileSync(join(gitDir(workspace), '.active-key'), 'utf8').trim())
   function run(action: 'push' | 'pull', workspace: string, message?: string, repository = remote, branch = 'main') {
     const env = { ...process.env, ...gitSyncEnv({ action, repository: 'octo/app', branch, token: TOKEN, message }), CAPGO_GIT_REPOSITORY_URL: repository, CAPGO_GIT_DIR: gitDir(workspace) }
     const script = buildGitSyncScript(action).replaceAll(TERMINAL_WORKSPACE_ROOT, `'${workspace}'`)
@@ -94,13 +95,13 @@ describe.runIf(hasGit)('terminal git sync script', () => {
     const pushed = run('push', first, 'First version')
     expect(pushed).toMatchObject({ ok: true, status: 'pushed' })
     expect(spawnSync('test', ['-e', join(first, '.gitignore')]).status).not.toBe(0)
-    expect(readFileSync(join(gitDir(first), 'info/exclude'), 'utf8')).toContain('node_modules/')
+    expect(readFileSync(join(activeScopeDir(first), 'info/exclude'), 'utf8')).toContain('node_modules/')
 
     const second = mkdtempSync(join(root, 'second-'))
     const pulled = run('pull', second)
     expect(pulled).toMatchObject({ ok: true, status: 'pulled', commit: pushed.commit })
     expect(readFileSync(join(second, 'index.html'), 'utf8')).toBe('<h1>v1</h1>')
-    const files = execFileSync('git', ['--git-dir', gitDir(second), 'ls-files'], { encoding: 'utf8' })
+    const files = execFileSync('git', ['--git-dir', activeScopeDir(second), 'ls-files'], { encoding: 'utf8' })
     expect(files).not.toContain('node_modules')
 
     // second pushes v2; first is behind: its push is rejected until it pulls (merge).
@@ -253,5 +254,93 @@ describe.runIf(hasGit)('terminal git sync script', () => {
     const allFilesEverInB = execFileSync('git', ['--git-dir', repoB, 'log', '--all', '--name-only', '--pretty=format:'], { encoding: 'utf8' })
     expect(allFilesEverInB).not.toContain('secret-from-a.txt')
     expect(allFilesEverInB).toContain('app.txt')
+  })
+
+  it('keeps unpublished commits in isolated scope metadata when switching to an unreachable repository fails', () => {
+    const repoA = join(root, 'keep-a.git')
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', repoA])
+    const workspace = mkdtempSync(join(root, 'keep-commits-'))
+    writeFileSync(join(workspace, 'v1.txt'), 'v1')
+    expect(run('push', workspace, 'v1', repoA)).toMatchObject({ ok: true, status: 'pushed' })
+
+    // Create a second commit locally while repo A is temporarily unreadable (push fails after local commit).
+    const repoAPaused = join(root, 'keep-a-paused.git')
+    execFileSync('mv', [repoA, repoAPaused])
+    writeFileSync(join(workspace, 'v2.txt'), 'v2 unpublished')
+    expect(run('push', workspace, 'v2 unpublished', repoA)).toMatchObject({ ok: false, status: 'failed' })
+
+    // Attempt to sync to an unreachable repo B: must NOT delete repo A's isolated gitdir.
+    const missingB = join(root, 'unreachable-b.git')
+    expect(run('pull', workspace, undefined, missingB)).toMatchObject({ ok: false, status: 'failed' })
+
+    // Restore repo A and push again: v2's unpublished commit is preserved and pushes cleanly.
+    execFileSync('mv', [repoAPaused, repoA])
+    expect(run('push', workspace, 'retry', repoA)).toMatchObject({ ok: true, status: 'pushed' })
+    const logA = execFileSync('git', ['--git-dir', repoA, 'log', '--format=%s', 'main'], { encoding: 'utf8' })
+    expect(logA).toContain('v2 unpublished')
+  })
+
+  it('binds workspace state to the configured branch and blocks branch switch while dirty', () => {
+    const branchRemote = join(root, 'branch-switch.git')
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', branchRemote])
+    const seedMain = mkdtempSync(join(root, 'seed-main-'))
+    writeFileSync(join(seedMain, 'main-only.txt'), 'from main')
+    expect(run('push', seedMain, 'main commit', branchRemote, 'main')).toMatchObject({ ok: true, status: 'pushed' })
+    const seedRelease = mkdtempSync(join(root, 'seed-release-'))
+    writeFileSync(join(seedRelease, 'release-only.txt'), 'from release')
+    expect(run('push', seedRelease, 'release commit', branchRemote, 'release')).toMatchObject({ ok: true, status: 'pushed' })
+
+    const ws = mkdtempSync(join(root, 'branch-ws-'))
+    expect(run('pull', ws, undefined, branchRemote, 'main')).toMatchObject({ ok: true, status: 'pulled' })
+
+    // Uncommitted local change blocks switching from main to release.
+    writeFileSync(join(ws, 'main-only.txt'), 'dirty edit')
+    expect(run('pull', ws, undefined, branchRemote, 'release')).toMatchObject({ ok: false, status: 'failed' })
+    expect(readFileSync(join(ws, 'main-only.txt'), 'utf8')).toBe('dirty edit')
+
+    // After pushing main (clean workspace), switching to release checks out release without merging main's history.
+    expect(run('push', ws, 'save dirty', branchRemote, 'main')).toMatchObject({ ok: true, status: 'pushed' })
+    expect(run('pull', ws, undefined, branchRemote, 'release')).toMatchObject({ ok: true, status: 'pulled' })
+    expect(readFileSync(join(ws, 'release-only.txt'), 'utf8')).toBe('from release')
+    writeFileSync(join(ws, 'release-next.txt'), 'next')
+    expect(run('push', ws, 'release next', branchRemote, 'release')).toMatchObject({ ok: true, status: 'pushed' })
+    const releaseFiles = execFileSync('git', ['--git-dir', branchRemote, 'ls-tree', '-r', '--name-only', 'release'], { encoding: 'utf8' })
+    expect(releaseFiles).not.toContain('main-only.txt')
+    expect(releaseFiles).toContain('release-next.txt')
+  })
+
+  it('preserves ignored local files on pull during both fresh checkout and merge', () => {
+    const ignRemote = join(root, 'ignored-remote.git')
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', ignRemote])
+    const seed = mkdtempSync(join(root, 'ign-seed-'))
+    writeFileSync(join(seed, '.gitignore'), 'config.local\n')
+    writeFileSync(join(seed, 'app.txt'), 'v1')
+    expect(run('push', seed, 'base', ignRemote)).toMatchObject({ ok: true, status: 'pushed' })
+
+    // Existing workspace pulls base, creates ignored config.local.
+    const ws = mkdtempSync(join(root, 'ign-ws-'))
+    expect(run('pull', ws, undefined, ignRemote)).toMatchObject({ ok: true, status: 'pulled' })
+    writeFileSync(join(ws, 'config.local'), 'LOCAL_SECRET=keep')
+
+    // Another contributor force-adds config.local to the remote branch.
+    const other = mkdtempSync(join(root, 'ign-other-'))
+    expect(run('pull', other, undefined, ignRemote)).toMatchObject({ ok: true, status: 'pulled' })
+    writeFileSync(join(other, 'config.local'), 'REMOTE_OVERWRITE')
+    execFileSync('git', ['--git-dir', activeScopeDir(other), '--work-tree', other, 'add', '-f', 'config.local'])
+    expect(run('push', other, 'add tracked config.local', ignRemote)).toMatchObject({ ok: true, status: 'pushed' })
+
+    // Merge pull refuses to overwrite ignored local file.
+    const mergePull = run('pull', ws, undefined, ignRemote)
+    expect(mergePull).toMatchObject({ ok: false, status: 'failed' })
+    expect(mergePull.output).toContain('config.local')
+    expect(readFileSync(join(ws, 'config.local'), 'utf8')).toBe('LOCAL_SECRET=keep')
+
+    // Fresh checkout pull also refuses to overwrite ignored local file.
+    const fresh = mkdtempSync(join(root, 'ign-fresh-'))
+    writeFileSync(join(fresh, '.gitignore'), 'config.local\n')
+    writeFileSync(join(fresh, 'config.local'), 'FRESH_LOCAL_SECRET')
+    const freshPull = run('pull', fresh, undefined, ignRemote)
+    expect(freshPull).toMatchObject({ ok: false, status: 'failed' })
+    expect(readFileSync(join(fresh, 'config.local'), 'utf8')).toBe('FRESH_LOCAL_SECRET')
   })
 })
