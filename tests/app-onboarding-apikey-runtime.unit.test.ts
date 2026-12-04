@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick } from 'vue'
+import { createApp, nextTick, reactive } from 'vue'
 import AppOnboardingFlow from '../src/components/dashboard/AppOnboardingFlow.vue'
 import { maskBuilderCommand } from '../src/services/builderOnboardingChecklist'
 import { clearOnboardingAppDraft } from '../src/utils/onboardingAppDraft'
@@ -38,22 +38,28 @@ const runtimeMocks = vi.hoisted(() => {
     })),
     createDefaultApiKey: vi.fn(),
     findUsablePlainApiKey: vi.fn(async (): Promise<string | null> => 'runtime-api-key'),
+    invokeCapgoApi: vi.fn(async () => ({ data: { id: 'org-preorg-created' }, error: null })),
     main: {
-      auth: { id: 'user-runtime-onboarding' },
+      auth: { id: 'user-runtime-onboarding', email: 'dev@example.com' },
       awaitInitialLoad: vi.fn(async () => undefined),
       isAdmin: false,
       plans: [],
-      user: { id: 'user-runtime-onboarding', onboarding: {} } as { id: string, onboarding: Record<string, unknown> } | null,
+      user: {
+        id: 'user-runtime-onboarding',
+        onboarding: {},
+      } as { id: string, first_name?: string, last_name?: string, onboarding: Record<string, unknown> } | null,
     },
     organizationStore: {
+      fetchOrganizations: vi.fn(async () => undefined),
       getOrgByAppId: vi.fn(() => ({ gid: 'org-runtime-onboarding', name: 'Runtime organization' })),
       setCurrentOrganization: vi.fn(),
       awaitInitialLoad: vi.fn(async () => undefined),
       currentOrganization: { gid: 'org-runtime-onboarding', name: 'Runtime organization' },
-      organizations: [],
+      organizations: [] as Array<{ gid: string, name: string }>,
       updateAppOnboarding: vi.fn(),
       upsertOrganizationApp: vi.fn(),
     },
+    sendOnboardingEvent: vi.fn(),
     query: {} as Record<string, string>,
     router: {
       push: vi.fn(),
@@ -82,7 +88,14 @@ vi.mock('~/services/apikeys', async (importOriginal) => {
     findUsablePlainApiKey: runtimeMocks.findUsablePlainApiKey,
   }
 })
-vi.mock('~/services/onboardingTracking', () => ({ sendOnboardingEvent: vi.fn() }))
+vi.mock('~/services/capgoApi', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/services/capgoApi')>()
+  return {
+    ...actual,
+    invokeCapgoApi: runtimeMocks.invokeCapgoApi,
+  }
+})
+vi.mock('~/services/onboardingTracking', () => ({ sendOnboardingEvent: runtimeMocks.sendOnboardingEvent }))
 const setupMethodMocks = vi.hoisted(() => ({ manualFirst: { value: false } }))
 vi.mock('~/composables/useSetupMethodPreference', () => ({
   useSetupMethodPreference: () => ({
@@ -129,7 +142,11 @@ vi.mock('~/stores/dialogv2', () => ({
   }),
 }))
 vi.mock('~/stores/main', () => ({ useMainStore: () => runtimeMocks.main }))
-vi.mock('~/stores/organization', () => ({ useOrganizationStore: () => runtimeMocks.organizationStore }))
+vi.mock('~/stores/organization', () => {
+  const store = reactive(runtimeMocks.organizationStore)
+  runtimeMocks.organizationStore = store
+  return { useOrganizationStore: () => store }
+})
 vi.mock('~/utils/onboardingAppCreateHelpers', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/utils/onboardingAppCreateHelpers')>()
   return { ...actual, createOnboardingAppWithFallbackIds: runtimeMocks.createApp }
@@ -155,6 +172,7 @@ async function mountFlow(
   query: Record<string, string> = {},
   props: {
     onboarding?: boolean
+    preOrg?: boolean
     setupAppId?: string
     showChecklist?: boolean
     initialChecklistPath?: 'ota' | 'builder'
@@ -198,6 +216,8 @@ async function reachIconStep(container: Element) {
 beforeEach(() => {
   runtimeMocks.query = {}
   runtimeMocks.createApp.mockClear()
+  runtimeMocks.invokeCapgoApi.mockClear()
+  runtimeMocks.sendOnboardingEvent.mockClear()
   runtimeMocks.router.push.mockClear()
   runtimeMocks.router.replace.mockClear()
   runtimeMocks.createDefaultApiKey.mockReset()
@@ -206,6 +226,9 @@ beforeEach(() => {
   runtimeMocks.findUsablePlainApiKey.mockResolvedValue('runtime-api-key')
   runtimeMocks.main.awaitInitialLoad.mockClear()
   runtimeMocks.main.user = { id: runtimeMocks.main.auth.id, onboarding: {} }
+  runtimeMocks.organizationStore.currentOrganization = { gid: 'org-runtime-onboarding', name: 'Runtime organization' }
+  runtimeMocks.organizationStore.fetchOrganizations.mockClear()
+  runtimeMocks.organizationStore.setCurrentOrganization.mockReset()
   runtimeMocks.organizationStore.awaitInitialLoad.mockClear()
   runtimeMocks.organizationStore.updateAppOnboarding.mockClear()
   Object.defineProperty(window, 'matchMedia', {
@@ -424,6 +447,70 @@ describe('app onboarding API key runtime loading', () => {
     }
     finally {
       clearOnboardingAppDraft(runtimeMocks.main.auth.id)
+    }
+  })
+
+  it('keeps the confirmed generated App ID in preOrg onboarding even when the organization name changes afterward', async () => {
+    const previousOrg = runtimeMocks.organizationStore.currentOrganization
+    runtimeMocks.main.user = {
+      id: runtimeMocks.main.auth.id,
+      first_name: 'Example',
+      last_name: 'User',
+      onboarding: { profile_completed_at: '2026-10-20T10:00:00.000Z' },
+    }
+    ;(runtimeMocks.organizationStore as { currentOrganization: { gid: string, name: string } | null }).currentOrganization = null
+    runtimeMocks.organizationStore.setCurrentOrganization.mockImplementation((gid: string) => {
+      runtimeMocks.organizationStore.currentOrganization = { gid, name: 'Other' }
+    })
+
+    try {
+      const { container } = await mountFlow({}, { onboarding: true, preOrg: true })
+      await vi.waitFor(() => expect(container.querySelector('[data-test="onboarding-intent-ota"]')).not.toBeNull())
+
+      await click(container, '[data-test="onboarding-intent-ota"]')
+      await click(container, '[data-test="app-onboarding-continue-intent"]')
+
+      await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-name"]')).not.toBeNull())
+      const nameInput = element<HTMLInputElement>(container, '[data-test="app-onboarding-name"]')
+      nameInput.value = 'Acme'
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      expect(element<HTMLInputElement>(container, '#app-onboarding-app-id').placeholder).toBe('com.acme.app')
+
+      await click(container, '[data-test="app-onboarding-continue"]')
+      await vi.waitFor(() => expect(container.textContent).toContain('app-onboarding-icon-step-title'))
+      await click(container, '[data-test="app-onboarding-continue"]')
+
+      await vi.waitFor(() => expect(container.querySelector('[data-test="onboarding-org-name"]')).not.toBeNull())
+      const orgInput = element<HTMLInputElement>(container, '[data-test="onboarding-org-name"]')
+      orgInput.value = 'Other'
+      orgInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+
+      element<HTMLInputElement>(container, '[data-test="onboarding-estimated-users-option"] input')
+        .dispatchEvent(new Event('change', { bubbles: true }))
+      await nextTick()
+
+      await click(container, '[data-test="onboarding-create-org"]')
+      await vi.waitFor(() => expect(runtimeMocks.createApp).toHaveBeenCalledTimes(1))
+
+      expect(runtimeMocks.createApp).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          baseAppId: 'com.acme.app',
+          fallbackBaseId: 'com.acme.app',
+        }),
+        expect.anything(),
+      )
+      expect(runtimeMocks.sendOnboardingEvent).toHaveBeenCalledWith(
+        'onboarding_app_creation_succeeded',
+        expect.objectContaining({
+          app_id_source: 'generated',
+        }),
+      )
+    }
+    finally {
+      runtimeMocks.organizationStore.currentOrganization = previousOrg
     }
   })
 })

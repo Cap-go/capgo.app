@@ -241,6 +241,7 @@ const storeUrl = ref('')
 const iconStoreUrl = ref('')
 const importedStoreAppId = ref('')
 const manualAppId = ref('')
+const confirmedGeneratedAppId = ref('')
 const appIdSuggestions = ref<string[]>([])
 const appIdFeedback = ref('')
 const hasEditedAppId = ref(false)
@@ -503,7 +504,8 @@ const suggestedAppId = computed(() => {
   const appSlug = slugifyOnboardingSegment(appName.value || 'mobile-app')
   return orgSlug === appSlug ? `com.${orgSlug}.app` : `com.${orgSlug}.${appSlug}`
 })
-const generatedAppId = computed(() => createdApp.value?.app_id || manualAppId.value.trim() || suggestedAppId.value)
+const displaySuggestedAppId = computed(() => confirmedGeneratedAppId.value || suggestedAppId.value)
+const generatedAppId = computed(() => createdApp.value?.app_id || manualAppId.value.trim() || confirmedGeneratedAppId.value || suggestedAppId.value)
 const appDetailsPrimaryActionLabel = computed(() => {
   if (appDetailsStep.value === 'icon')
     return iconPreview.value ? t('app-onboarding-continue') : t('app-onboarding-skip-icon')
@@ -666,11 +668,11 @@ function trackChannelEvent(name: OnboardingChannelEvent, details: OnboardingChan
   const preferredStep: OnboardingAnalyticsStep = enrichedDetails.channel_flow_origin === 'todo_list' || flowStep.value === 'setup'
     ? 'setup'
     : 'channel'
-  const step: OnboardingAnalyticsStep = trackedAnalyticsSteps.includes(preferredStep)
-    ? preferredStep
-    : trackedAnalyticsSteps.includes('channel')
-      ? 'channel'
-      : 'setup'
+  let step: OnboardingAnalyticsStep = 'setup'
+  if (trackedAnalyticsSteps.includes(preferredStep))
+    step = preferredStep
+  else if (trackedAnalyticsSteps.includes('channel'))
+    step = 'channel'
   progressTracker?.trackStepEvent(name, step, {
     ...enrichedDetails,
     app_id: createdApp.value?.app_id,
@@ -916,6 +918,7 @@ async function resetOnboardingForm() {
   existingAppSetup.value = 'manual'
   appName.value = ''
   manualAppId.value = ''
+  confirmedGeneratedAppId.value = ''
   hasEditedAppId.value = false
   orgNameInput.value = ''
   hasEditedOrgName.value = false
@@ -947,6 +950,8 @@ async function resetOnboardingForm() {
 function applyOnboardingProgress(progress: ReturnType<typeof parseUserOnboardingProgress>) {
   if (!progress)
     return
+
+  confirmedGeneratedAppId.value = ''
 
   const flow = props.preOrg ? 'pre_org' : 'existing_org'
   const resumableStep = resumableOnboardingFlowStep(progress, flow)
@@ -1416,6 +1421,7 @@ async function importStoreMetadata() {
     storeAppIdLookupFailed.value = appIdLookupFailed
     importedStoreAppId.value = importedAppId
     if (importedAppId && manualAppId.value === manualAppIdAtRequest) {
+      confirmedGeneratedAppId.value = ''
       manualAppId.value = importedAppId
       hasEditedAppId.value = false
       appIdFeedback.value = ''
@@ -1649,10 +1655,12 @@ function onIconPickerClosedWithoutSelection() {
 }
 
 function onAppNameInput(event: Event) {
+  confirmedGeneratedAppId.value = ''
   detailsFieldTracker.schedule('onboarding_app_name_entered', 'app_name', 'app_name', (event.target as HTMLInputElement).value)
 }
 
 function onAppIdInput(event: Event) {
+  confirmedGeneratedAppId.value = ''
   hasEditedAppId.value = true
   manualAppId.value = (event.target as HTMLInputElement).value
   appIdFeedback.value = ''
@@ -1684,6 +1692,7 @@ function openAppIdHelp() {
 }
 
 function applyAppIdSuggestion(suggestion: string) {
+  confirmedGeneratedAppId.value = ''
   hasEditedAppId.value = true
   manualAppId.value = suggestion
   appIdFeedback.value = ''
@@ -1712,6 +1721,7 @@ function continueFromAppName() {
   if (!ensureValidAppId())
     return
 
+  confirmedGeneratedAppId.value = manualAppId.value.trim() ? '' : suggestedAppId.value
   completeAndViewAppDetailsStep('icon', { appId: generatedAppId.value, appName: appName.value.trim() })
 }
 
@@ -1849,6 +1859,7 @@ function restoreDraftState() {
   appName.value = draft.appName
   if (!hasEditedOrgName.value)
     orgNameInput.value = draft.appName.trim()
+  confirmedGeneratedAppId.value = ''
   manualAppId.value = draft.appId
   hasEditedAppId.value = true
   existingApp.value = draft.existingApp
@@ -2024,6 +2035,9 @@ function continuePreOrgDetails() {
 
   if (!ensureValidAppId())
     return
+
+  if (!confirmedGeneratedAppId.value && !manualAppId.value.trim())
+    confirmedGeneratedAppId.value = suggestedAppId.value
 
   // Store publication is unrelated to whether the user already has a mobile project.
   existingApp.value = true
@@ -2268,7 +2282,7 @@ async function createAppRecord(options?: { nextStep?: 'organization' }): Promise
       iosStoreUrl: normalizedStoreUrls.iosStoreUrl,
       androidStoreUrl: normalizedStoreUrls.androidStoreUrl,
       orgName: currentOrg.value?.name,
-      fallbackBaseId: suggestedAppId.value,
+      fallbackBaseId: displaySuggestedAppId.value,
     }, {
       defaultMessage: t('app-onboarding-toast-create-error'),
       statusMessage: status => t('app-onboarding-toast-create-error-status', { status }),
@@ -3056,13 +3070,13 @@ defineExpose({
                       :value="manualAppId"
                       data-test="app-onboarding-app-id"
                       class="onboarding-app-id-input mt-2 min-h-12 w-full rounded-xl border border-slate-300 bg-white px-4 font-mono text-sm text-slate-950 outline-none transition placeholder:text-slate-400 focus:border-primary-500 focus:ring-2 focus:ring-primary-500/10 dark:border-white/20 dark:bg-slate-950/90 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-primary-500 dark:focus:ring-primary-500/30"
-                      :placeholder="suggestedAppId"
+                      :placeholder="displaySuggestedAppId"
                       @input="onAppIdInput"
                     >
                     <div class="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm leading-6 text-slate-500 dark:text-slate-400">
                       <i18n-t keypath="app-onboarding-app-id-visible-helper" tag="span">
                         <template #appId>
-                          <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs font-medium text-slate-700 dark:bg-white/10 dark:text-slate-200">{{ suggestedAppId }}</code>
+                          <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs font-medium text-slate-700 dark:bg-white/10 dark:text-slate-200">{{ displaySuggestedAppId }}</code>
                         </template>
                       </i18n-t>
                       <button

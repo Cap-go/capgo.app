@@ -1,10 +1,12 @@
 // @vitest-environment happy-dom
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick } from 'vue'
+import { createApp, defineComponent, nextTick, ref } from 'vue'
 import ChannelCreateOnboarding from '../src/components/dashboard/ChannelCreateOnboarding.vue'
+import ChannelSetupOnboardingDialog from '../src/components/dashboard/ChannelSetupOnboardingDialog.vue'
 
 const mocks = vi.hoisted(() => ({
+  channelsList: vi.fn(async () => ({ data: [{ name: 'production', public: true }], error: null })),
   insert: vi.fn(),
   lookup: vi.fn(),
   permission: vi.fn(async () => true),
@@ -23,7 +25,11 @@ vi.mock('~/services/console', () => ({
     const query = {
       select: () => query,
       eq: () => query,
-      order: () => query,
+      order: () => ({
+        limit: () => query,
+        then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
+          mocks.channelsList().then(resolve, reject),
+      }),
       limit: () => query,
       maybeSingle: mocks.lookup,
       insert: mocks.insert,
@@ -113,5 +119,34 @@ describe('channel creation lifecycle', () => {
     await submit(container)
     await vi.waitFor(() => expect(container.querySelector('[data-test="channel-create-success"]')).not.toBeNull())
     expect(mocks.insert).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('channel setup dialog reactivity', () => {
+  it('switches from channel-create to channel-select when defaultChannels flips true after mount', async () => {
+    mocks.lookup.mockResolvedValue({ data: null, error: null })
+    mocks.channelsList.mockResolvedValue({ data: [{ name: 'production', public: true }], error: null })
+    HTMLDialogElement.prototype.showModal = vi.fn()
+    HTMLDialogElement.prototype.close = vi.fn()
+
+    const defaultChannels = ref(false)
+    const Wrapper = defineComponent({
+      setup: () => ({ defaultChannels }),
+      components: { ChannelSetupOnboardingDialog },
+      template: '<ChannelSetupOnboardingDialog app-id="com.example.channel-state" :default-channels="defaultChannels" />',
+    })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp(Wrapper)
+    app.mount(container)
+    apps.push(app)
+
+    await vi.waitFor(() => expect(document.body.querySelector('form')).not.toBeNull())
+    expect(mocks.channelsList).not.toHaveBeenCalled()
+
+    defaultChannels.value = true
+    await vi.waitFor(() => expect(mocks.channelsList).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(document.body.querySelector('[data-test="channel-select-onboarding"]')).not.toBeNull())
+    expect(document.body.querySelector('[data-test="channel-create-name"]')).toBeNull()
   })
 })

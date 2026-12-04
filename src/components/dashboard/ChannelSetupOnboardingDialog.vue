@@ -29,7 +29,9 @@ const capgo = useConsole()
 // Apps in new orgs start with a default channel: pick it instead of creating one.
 // null while loading; an empty list falls back to creation.
 const existingChannels = ref<Array<{ name: string, public: boolean }> | null>(null)
-const stage = ref<'channel-select' | 'channel-create'>(props.defaultChannels ? 'channel-select' : 'channel-create')
+const stage = computed<'channel-select' | 'channel-create'>(() => (
+  props.defaultChannels ? 'channel-select' : 'channel-create'
+))
 const activeStage = computed<OnboardingChannelStage>(() => (
   stage.value === 'channel-select' && existingChannels.value !== null && existingChannels.value.length === 0
     ? 'channel-create'
