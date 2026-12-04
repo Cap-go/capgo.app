@@ -1389,6 +1389,7 @@ async function regenrateKey(apikey: Database['public']['Tables']['apikeys']['Row
 
   if (!userId) {
     console.log('Not logged in, cannot regenerate API key')
+    toast.error(t('failed-to-regenerate-api-key'))
     return
   }
 
@@ -1427,13 +1428,19 @@ async function deleteKey(key: Database['public']['Tables']['apikeys']['Row']) {
   if (!await confirmApiKeyDeletion(dialogStore, t))
     return
 
-  const { error } = await capgo
+  const { data: deleted, error } = await capgo
     .from('apikeys')
     .delete()
     .eq('id', key.id)
+    .select('id')
 
-  if (error)
-    throw error
+  // No error but no deleted row means nothing was removed (for example no access):
+  // never report success for zero rows.
+  if (error || !deleted?.length) {
+    console.error('Cannot delete API key', error)
+    toast.error(t('cannot-delete-apikey'))
+    return
+  }
 
   toast.success(t('removed-apikey'))
   keys.value = keys.value?.filter(filterKey => filterKey.id !== key.id)

@@ -3059,7 +3059,7 @@
   "register": "Register",
   "registered-at": "Registered at",
   "register-heading": "Registration",
-  "register-next": "Register",
+  "register-next": "Create account",
   "register-terms-disclaimer": "By registering, you accept the terms and services.",
   "release-status": "Release status",
   "released": "Released",
@@ -4886,5 +4886,15 @@
   "plan-usage-metric-build_time": "build minutes",
   "account-notification-update-failed": "Couldn't save your notification preference. Try again.",
   "account-notification-updated": "Notification preference saved",
-  "cannot-create-channel": "Couldn't create the channel. Check the name and try again."
+  "cannot-create-channel": "Couldn't create the channel. Check the name and try again.",
+  "cannot-save-org-changes": "Couldn't save the organization. Check that you can edit it and try again.",
+  "cannot-delete-apikey": "Couldn't delete the API key. Try again; if it keeps happening, contact support.",
+  "channel-unlink-fail": "Couldn't remove the channel override. Try again.",
+  "channel-override-removed": "Channel override removed",
+  "keep-bundle": "Keep bundle",
+  "unlink-channels": "Unlink channels",
+  "save-webhook": "Save webhook",
+  "register-failed": "Couldn't create your account. Try again; if it keeps happening, contact support.",
+  "register-email-exists": "An account already exists for this email. Log in or reset your password.",
+  "register-too-many-requests": "Too many sign-up attempts. Wait a minute and try again."
 }

@@ -691,7 +691,7 @@ test.describe('Registration', () => {
     await page.fill('[data-test="email"]', 'test@capgo.app')
     await page.fill('[data-test="password"]', 'Password123!')
     await page.click('[data-test="submit"]')
-    await expect(page.locator('[data-test="form-error"]')).toContainText('User already registered')
+    await expect(page.locator('[data-test="form-error"]')).toContainText('An account already exists for this email. Log in or reset your password.')
   })
 
   test('should show error for deleted account email', async ({ page }) => {
