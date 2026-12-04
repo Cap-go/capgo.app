@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import IconPassword from '~icons/heroicons/key'
 import FormField from '~/components/forms/FormField.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
-import { invokeCapgoApi } from '~/services/capgoApi'
+import { orgNeedsPasswordVerification, usePasswordPolicy } from '~/composables/usePasswordPolicy'
 import { useConsole } from '~/services/console'
-import { FunctionsHttpError } from '~/services/consoleClient'
 import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
@@ -18,7 +18,6 @@ import { safeResetTurnstile } from '~/utils/turnstile'
 // tabs handled by settings layout
 
 const isLoading = ref(false)
-const isVerifying = ref(false)
 const dialogStore = useDialogV2Store()
 const displayStore = useDisplayStore()
 const capgo = useConsole()
@@ -29,37 +28,14 @@ const turnstileToken = ref('')
 const captchaKey = ref(getRuntimeConfig().captchaKey)
 const captchaComponent = ref<InstanceType<typeof VueTurnstile> | null>(null)
 const { t } = useI18n()
-const AUTH_MAX_PASSWORD_LENGTH = 72
+const router = useRouter()
+const { passwordPolicy, helpText } = usePasswordPolicy()
 
 function resetCaptcha() {
   safeResetTurnstile(captchaComponent.value)
   turnstileToken.value = ''
 }
 displayStore.NavTitle = t('password')
-
-// Check if user needs to verify password for current org
-const needsPasswordVerification = computed(() => {
-  const org = organizationStore.currentOrganization
-  return org?.password_policy_config?.enabled && org?.password_has_access === false
-})
-
-// Get current org's password policy (use defaults if no policy)
-const passwordPolicy = computed(() => {
-  const org = organizationStore.currentOrganization
-  if (org?.password_policy_config?.enabled) {
-    return {
-      ...org.password_policy_config,
-      min_length: Math.min(org.password_policy_config.min_length, AUTH_MAX_PASSWORD_LENGTH),
-    }
-  }
-  // Default policy
-  return {
-    min_length: 6,
-    require_uppercase: true,
-    require_number: true,
-    require_special: true,
-  }
-})
 
 // Build dynamic validation rules based on org's password policy
 const passwordRules = computed(() => {
@@ -79,12 +55,6 @@ const passwordRules = computed(() => {
   return fieldRules
 })
 
-// Verify password form
-const verifyCurrentPassword = ref('')
-const verifySubmitted = ref(false)
-const verifyFormErrors = ref<string[]>([])
-const verifyCurrentPasswordErrors = computed(() => validateField(verifyCurrentPassword.value, [rules.required(t('current-password'))]))
-
 // Change password form
 const currentPasswordInput = ref('')
 const newPassword = ref('')
@@ -96,96 +66,6 @@ const passwordConfirmErrors = computed(() => validateField(passwordConfirm.value
   rules.required(t('password-confirmatio')),
   rules.confirm(t('password-confirmatio'), () => newPassword.value),
 ]))
-
-// Build dynamic help text based on org's password policy
-const helpText = computed(() => {
-  const requirements = []
-  requirements.push(`${passwordPolicy.value.min_length} ${t('characters-minimum')}`)
-  if (passwordPolicy.value.require_uppercase)
-    requirements.push(t('one-uppercase'))
-  if (passwordPolicy.value.require_number)
-    requirements.push(t('one-number'))
-  if (passwordPolicy.value.require_special)
-    requirements.push(t('one-special-character'))
-
-  return requirements.join(', ')
-})
-
-// Verify existing password meets org requirements (no password change needed)
-async function onVerifySubmit() {
-  verifySubmitted.value = true
-  if (verifyCurrentPasswordErrors.value.length)
-    return
-  if (isVerifying.value)
-    return
-  verifyFormErrors.value = []
-  await verifyPassword({ current_password: verifyCurrentPassword.value })
-}
-
-async function verifyPassword(form: { current_password: string }) {
-  if (isVerifying.value)
-    return
-  isVerifying.value = true
-
-  try {
-    const user = mainStore.user
-    if (!user?.email) {
-      verifyFormErrors.value = [t('user-not-found')]
-      return
-    }
-
-    const orgId = organizationStore.currentOrganization?.gid
-    if (!orgId) {
-      verifyFormErrors.value = [t('no-organization-selected')]
-      return
-    }
-
-    // Call the backend to validate password compliance
-    const { data: compliancePayload, error: complianceInvokeError } = await invokeCapgoApi<{ error?: string, message?: string }>('private/validate_password_compliance', {
-      body: {
-        email: user.email,
-        password: form.current_password,
-        org_id: orgId,
-        ...(turnstileToken.value ? { captcha_token: turnstileToken.value } : {}),
-      },
-    })
-
-    let result: { error?: string, message?: string } = compliancePayload ?? {}
-    if (complianceInvokeError instanceof FunctionsHttpError && complianceInvokeError.context instanceof Response) {
-      result = await complianceInvokeError.context.json().catch(() => result) as { error?: string, message?: string }
-    }
-
-    if (complianceInvokeError) {
-      if (result.error === 'captcha_failed') {
-        toast.error(t('captcha-fail'))
-        resetCaptcha()
-      }
-      else if (result.error === 'invalid_credentials') {
-        verifyFormErrors.value = [t('invalid-password')]
-        resetCaptcha()
-      }
-      else if (result.error === 'password_does_not_meet_policy') {
-        verifyFormErrors.value = [t('password-does-not-meet-requirements')]
-      }
-      else {
-        verifyFormErrors.value = [result.message || t('verification-failed')]
-      }
-      return
-    }
-
-    toast.success(t('password-verified-successfully'))
-    resetCaptcha()
-
-    // Refresh org data to update access status
-    await organizationStore.fetchOrganizations()
-
-    verifyCurrentPassword.value = ''
-    verifySubmitted.value = false
-  }
-  finally {
-    isVerifying.value = false
-  }
-}
 
 async function runMfaChallenge() {
   const { data: mfaFactors, error: mfaError } = await capgo.auth.mfa.listFactors()
@@ -352,6 +232,9 @@ async function submit(form: { current_password: string, password: string, passwo
     newPassword.value = ''
     passwordConfirm.value = ''
     currentPasswordInput.value = ''
+    // An org policy may still ask to verify the new password: that happens on the Security page.
+    if (organizationStore.organizations.some(org => !org.is_invite && orgNeedsPasswordVerification(org)))
+      await router.push('/settings/account/security')
   }
   finally {
     isLoading.value = false
@@ -362,92 +245,6 @@ async function submit(form: { current_password: string, password: string, passwo
 <template>
   <div>
     <div class="flex flex-col h-full pb-8 overflow-hidden overflow-y-auto bg-white border shadow-sm md:pb-0 max-h-fit grow md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-      <!-- Password Verification Section (shown when user needs to verify) -->
-      <div v-if="needsPasswordVerification" class="p-6 space-y-6 border-b border-slate-300 dark:border-slate-700">
-        <!-- Info banner with requirements -->
-        <div class="p-4 text-[#BB4D00] bg-[#FFFBEC] rounded-lg border border-orange-200">
-          <h3 class="mb-3 text-lg font-semibold text-[#973C00]">
-            {{ t('password-action-required') }}
-          </h3>
-
-          <!-- Password requirements list -->
-          <div class="mb-4 p-3 bg-[#FFFBEC] rounded-md">
-            <p class="text-sm font-medium text-[#973C00] mb-2">
-              {{ t('password-must-meet') }}
-            </p>
-            <ul class="text-sm space-y-1">
-              <li class="flex items-center gap-2">
-                <svg class="w-4 h-4 shrink-0" viewBox="0 0 20 20" fill="currentColor">
-                  <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd" />
-                </svg>
-                {{ passwordPolicy.min_length }} {{ t('characters-minimum') }}
-              </li>
-              <li v-if="passwordPolicy.require_uppercase" class="flex items-center gap-2">
-                <svg class="w-4 h-4 shrink-0" viewBox="0 0 20 20" fill="currentColor">
-                  <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd" />
-                </svg>
-                {{ t('one-uppercase') }}
-              </li>
-              <li v-if="passwordPolicy.require_number" class="flex items-center gap-2">
-                <svg class="w-4 h-4 shrink-0" viewBox="0 0 20 20" fill="currentColor">
-                  <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd" />
-                </svg>
-                {{ t('one-number') }}
-              </li>
-              <li v-if="passwordPolicy.require_special" class="flex items-center gap-2">
-                <svg class="w-4 h-4 shrink-0" viewBox="0 0 20 20" fill="currentColor">
-                  <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd" />
-                </svg>
-                {{ t('one-special-character') }}
-              </li>
-            </ul>
-          </div>
-
-          <!-- Instructions -->
-          <div class="text-sm space-y-2">
-            <p>
-              <strong>{{ t('password-if-meets') }}</strong> {{ t('auth-verify-access-hint') }}
-            </p>
-            <p>
-              <strong>{{ t('password-if-not-meets') }}</strong> {{ t('password-change-then-verify') }}
-            </p>
-          </div>
-        </div>
-
-        <form id="verify-password" novalidate @submit.prevent="onVerifySubmit">
-          <section>
-            <h2 class="mb-4 text-xl font-bold dark:text-white text-slate-800">
-              {{ t('verify-current-password') }}
-            </h2>
-            <div class="space-y-4">
-              <FormField
-                v-model="verifyCurrentPassword"
-                type="password"
-                name="current_password"
-                :prefix-icon="IconPassword"
-                autocomplete="current-password"
-                outer-class="sm:w-1/2"
-                :label="t('current-password')"
-                :help="helpText"
-                :errors="verifyCurrentPasswordErrors"
-                :submitted="verifySubmitted"
-              />
-            </div>
-            <ul v-if="verifyFormErrors.length" role="alert" class="mb-1.5">
-              <li v-for="e in verifyFormErrors" :key="e" class="text-xs text-red-600 dark:text-red-400">
-                {{ e }}
-              </li>
-            </ul>
-          </section>
-          <footer class="py-5">
-            <button class="d-btn d-btn-primary min-w-20" type="submit" :disabled="isVerifying">
-              <Spinner v-if="isVerifying" size="w-4 h-4" color="fill-gray-100 text-gray-200 dark:text-gray-600" />
-              <span v-else>{{ t('verify-password') }}</span>
-            </button>
-          </footer>
-        </form>
-      </div>
-
       <!-- Change Password Section -->
       <form id="change-pass" novalidate @submit.prevent="onChangeSubmit">
         <!-- Panel body -->

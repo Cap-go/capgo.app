@@ -570,9 +570,9 @@ async function logOut() {
 }
 
 onMounted(async () => {
-  // Auto-redirect to Manage 2FA page if setup2fa query param is present
+  // Auto-redirect to the Security page (2FA setup) if setup2fa query param is present
   if (route.query.setup2fa === 'true') {
-    router.replace('/settings/account/manage-2fa?setup2fa=true')
+    router.replace('/settings/account/security?setup2fa=true')
   }
 })
 </script>

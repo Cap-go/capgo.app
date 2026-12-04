@@ -44,7 +44,7 @@ export class AuthError extends Error {
   }
 }
 
-async function gotrue(key: string, method: string, path: string, body?: unknown, jwt?: string) {
+export async function gotrue(key: string, method: string, path: string, body?: unknown, jwt?: string) {
   const response = await fetch(`${localSupabaseUrl}/auth/v1/${path}`, {
     method,
     headers: {

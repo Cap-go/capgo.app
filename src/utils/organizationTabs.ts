@@ -16,10 +16,14 @@ function pathMatchesKey(path: string, key: string): boolean {
   return normalizedPath === normalizedKey || normalizedPath.startsWith(`${normalizedKey}/`)
 }
 
+function leafMatchesPath(tab: Tab, path: string): boolean {
+  return [tab.key, ...(tab.aliases ?? [])].some(key => pathMatchesKey(path, key))
+}
+
 export function pathMatchesTab(tab: Tab, path: string): boolean {
   if (tab.children?.length)
     return tab.children.some(child => pathMatchesTab(child, path))
-  return pathMatchesKey(path, tab.key)
+  return leafMatchesPath(tab, path)
 }
 
 export function findActiveTabKey(tabs: Tab[], path: string): string | undefined {
@@ -30,7 +34,7 @@ export function findActiveTabKey(tabs: Tab[], path: string): string | undefined 
   const leaves = tabs.filter(tab => !tab.children?.length)
   const match = [...leaves]
     .sort((a, b) => b.key.length - a.key.length)
-    .find(tab => pathMatchesKey(path, tab.key))
+    .find(tab => leafMatchesPath(tab, path))
 
   return match?.key ?? tabs[0]?.key
 }

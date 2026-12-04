@@ -15,12 +15,16 @@ import IconScanQrCode from '~icons/lucide/scan-qr-code'
 import IconEmail from '~icons/oui/email'
 import IconPassword from '~icons/ph/key'
 import IconMfa from '~icons/simple-icons/2fas'
+import CaptchaVerifyingNotice from '~/components/auth/CaptchaVerifyingNotice.vue'
+import PasskeyLoginIcon from '~/components/auth/PasskeyLoginIcon.vue'
+import SmoothReveal from '~/components/auth/SmoothReveal.vue'
 import FormField from '~/components/forms/FormField.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
 import { useConsoleTurnstileCaptcha } from '~/composables/useConsoleTurnstileCaptcha'
 import { autoAuth, getConsoleApiHost, hashEmail, useConsole } from '~/services/console'
 import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
 import { hideLoader } from '~/services/loader'
+import { passkeyErrorKey, passkeysSupportedHere, passkeysTurnedOff } from '~/services/passkeys'
 import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { openSupport } from '~/services/support'
 import { isCapgoDomainReferrer, isDirectLoginLanding } from '~/utils/capgoReferrer'
@@ -83,6 +87,16 @@ let domainCheckSeq = 0
 
 const version = import.meta.env.VITE_APP_VERSION
 const isLoginStep = computed(() => statusAuth.value === 'login')
+// Offered from the first paint where the browser and host support passkeys; hidden only
+// once the auth provider answers that they are turned off.
+const passkeyLoginAvailable = ref(passkeysSupportedHere())
+// Set once a passkey sign-in is accepted: the button's fingerprint turns into a check mark
+// (PasskeyLoginIcon.vue, 1s) and the redirect waits for it.
+const passkeyAccepted = ref(false)
+const passkeyAcceptedAnimationMs = 1100
+const passkeyAcceptedReducedMotionMs = 400
+// Passkey sign-in needs no email; hide it only once the typed domain is known to enforce SSO.
+const showPasskeyLogin = computed(() => passkeyLoginAvailable.value && isLoginStep.value && !enforceSso.value && !useCaptchaFallback())
 const loginActionVisibility = computed(() => getLoginActionVisibility(statusAuth.value, passwordPathReady.value))
 const mfaRegex = /^(?:\d{6}|\d{3} \d{3})$/
 const loginPassword = ref('')
@@ -107,6 +121,10 @@ const autofillPreserveHiddenStyle = {
 } as const
 const shouldBlockForCaptchaComputed = computed(() => shouldBlockForCaptcha())
 const showCaptchaVerifying = computed(() => shouldBlockForCaptchaComputed.value && !useCaptchaFallback())
+// The check usually ends before anyone types. Explain it only once it holds the user up:
+// an email is in the field, or a passkey sign-in is waiting for the token.
+const passkeyWaitingForCaptcha = ref(false)
+const showCaptchaNotice = computed(() => showCaptchaVerifying.value && (emailForLogin.value.trim() !== '' || passkeyWaitingForCaptcha.value))
 const loginHeroChips = computed(() => [
   t('login-chip-live-updates'),
   t('login-chip-release-analytics'),
@@ -235,7 +253,14 @@ async function nextLogin() {
   await router.replace(redirectTarget)
   setTimeout(async () => {
     isLoading.value = false
+    passkeyAccepted.value = false
   }, 500)
+}
+
+async function playPasskeyAccepted() {
+  passkeyAccepted.value = true
+  const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  await new Promise(resolve => setTimeout(resolve, reducedMotion ? passkeyAcceptedReducedMotionMs : passkeyAcceptedAnimationMs))
 }
 
 async function logoutFromProfileRecovery() {
@@ -257,7 +282,8 @@ async function logoutFromProfileRecovery() {
   }
 }
 
-async function checkMfa() {
+// `beforeRedirect` runs only when the login is complete (no TOTP step left).
+async function checkMfa(beforeRedirect?: () => Promise<void>) {
   const { data: mfaFactors, error: mfaError } = await capgo.auth.mfa.listFactors()
   if (mfaError) {
     // End the spinner too, or the sign-in button stays disabled with no way to retry.
@@ -298,6 +324,7 @@ async function checkMfa() {
       await handleMfaSubmit({ code: mfaCode.value })
   }
   else {
+    await beforeRedirect?.()
     await nextLogin()
   }
   return true
@@ -393,6 +420,84 @@ async function login(form: { email: string, password: string }) {
   }
 
   await checkMfa()
+}
+
+async function signInWithPasskeyOnce() {
+  return await capgo.auth.signInWithPasskey({ captchaToken: turnstileToken.value })
+}
+
+// Same path as a password login after the credential check: TOTP step if enrolled, then redirect.
+// The pre-login checks do not apply: there is no email to probe before the prompt, and
+// the auth provider refuses banned, unconfirmed and deleted users itself.
+async function loginWithPasskey() {
+  if (isLoading.value)
+    return
+  submitted.value = false
+  formErrors.value = []
+  isLoading.value = true
+
+  // The auth provider wants the Turnstile token before it hands out the passkey challenge,
+  // so a click made while the check is still running waits for it instead of being refused.
+  if (shouldBlockForCaptchaComputed.value) {
+    passkeyWaitingForCaptcha.value = true
+    try {
+      // Also stop waiting when Turnstile gives up: the fallback panel replaces this button.
+      await waitForTurnstileToken(() => turnstileToken.value || (useCaptchaFallback() ? 'unavailable' : ''))
+    }
+    catch {
+      isLoading.value = false
+      toast.error(t('captcha-fail'))
+      formErrors.value = [t('captcha-fail')]
+      return
+    }
+    finally {
+      passkeyWaitingForCaptcha.value = false
+    }
+    if (useCaptchaFallback()) {
+      isLoading.value = false
+      return
+    }
+  }
+
+  let { error } = await signInWithPasskeyOnce()
+  if (error?.code === 'captcha_failed' && !captchaLoginRetried.value) {
+    captchaLoginRetried.value = true
+    resetCaptchaWidget()
+    try {
+      await waitForTurnstileToken(() => turnstileToken.value)
+      ;({ error } = await signInWithPasskeyOnce())
+    }
+    catch {
+      isLoading.value = false
+      toast.error(t('captcha-fail'))
+      formErrors.value = [t('captcha-fail')]
+      return
+    }
+  }
+
+  if (error) {
+    isLoading.value = false
+    // The options call spent the Turnstile token, even when the prompt was then closed.
+    resetCaptchaWidget()
+    const key = passkeyErrorKey(error, 'login-passkey-failed')
+    if (!key)
+      return
+    if (error.code !== 'captcha_failed')
+      console.error('Passkey login failed', error)
+    formErrors.value = [t(key)]
+    toast.error(t(key))
+    return
+  }
+
+  captchaLoginRetried.value = false
+  // Our GoTrue makes a passkey sign-in aal2 (password and 2FA in one): no TOTP step.
+  const { data: assurance } = await capgo.auth.mfa.getAuthenticatorAssuranceLevel()
+  if (assurance?.currentLevel === 'aal2') {
+    await playPasskeyAccepted()
+    await nextLogin()
+    return
+  }
+  await checkMfa(playPasskeyAccepted)
 }
 
 async function checkDomain(email: string): Promise<{ has_sso: boolean, enforce_sso?: boolean, provider_id?: string, org_id?: string }> {
@@ -862,6 +967,10 @@ async function goback() {
   focusLoginEmailInput()
 }
 onMounted(checkLogin)
+onMounted(async () => {
+  if (passkeyLoginAvailable.value && await passkeysTurnedOff(capgo))
+    passkeyLoginAvailable.value = false
+})
 </script>
 
 <template>
@@ -1057,8 +1166,9 @@ onMounted(checkLogin)
                         Keep password in the form from first paint so password managers can fill
                         it with the email. Reveal it after the domain is known not to enforce SSO.
                       -->
-                      <div
-                        :style="passwordPathReady ? undefined : autofillPreserveHiddenStyle"
+                      <SmoothReveal
+                        :open="passwordPathReady"
+                        keep-rendered
                         :data-password-ready="passwordPathReady ? 'true' : 'false'"
                       >
                         <FormField
@@ -1071,19 +1181,18 @@ onMounted(checkLogin)
                           :prefix-icon="IconPassword"
                           :errors="passwordErrors"
                           :submitted="submitted"
+                          outer-class="mb-5!"
                           enterkeyhint="send"
                           autocomplete="current-password"
                           data-test="password"
                         />
-                      </div>
+                      </SmoothReveal>
 
-                      <p
-                        v-if="showCaptchaVerifying"
-                        role="status"
-                        class="text-sm text-slate-600 dark:text-slate-300"
-                        data-test="login-captcha-verifying"
-                      >
-                        {{ t('login-captcha-verifying') }}
+                      <SmoothReveal :open="showCaptchaNotice">
+                        <CaptchaVerifyingNotice class="mb-5" data-test="login-captcha-verifying" />
+                      </SmoothReveal>
+                      <p class="sr-only" role="status">
+                        {{ showCaptchaNotice ? t('login-captcha-verifying-human') : '' }}
                       </p>
 
                       <div v-if="!!captchaKey && !useCaptchaFallback()">
@@ -1147,8 +1256,8 @@ onMounted(checkLogin)
                       </li>
                     </ul>
 
-                    <div v-show="loginActionVisibility.login">
-                      <div class="inline-flex justify-center items-center w-full">
+                    <SmoothReveal :open="loginActionVisibility.login">
+                      <div class="inline-flex justify-center items-center w-full mb-5">
                         <button
                           type="submit"
                           data-test="submit"
@@ -1169,6 +1278,27 @@ onMounted(checkLogin)
                           {{ t('log-in') }}
                         </button>
                       </div>
+                      <div v-if="showPasskeyLogin" class="mb-5 flex items-center gap-3 text-xs font-semibold tracking-[0.18em] text-slate-400 uppercase dark:text-slate-500" aria-hidden="true">
+                        <span class="h-px flex-1 bg-slate-200 dark:bg-slate-700" />
+                        {{ t('login-or') }}
+                        <span class="h-px flex-1 bg-slate-200 dark:bg-slate-700" />
+                      </div>
+                    </SmoothReveal>
+
+                    <div v-if="showPasskeyLogin" data-test="passkey-login">
+                      <button
+                        type="button"
+                        data-test="passkey-login-button"
+                        :disabled="!passkeyAccepted && (isLoading || isCheckingSavedSession)"
+                        :aria-busy="isLoading ? 'true' : 'false'"
+                        :class="[authSecondaryButtonClass, passkeyAccepted ? 'pointer-events-none' : '']"
+                        :data-passkey-accepted="passkeyAccepted ? 'true' : undefined"
+                        class="gap-2"
+                        @click="loginWithPasskey"
+                      >
+                        <PasskeyLoginIcon class="h-5 w-5" :accepted="passkeyAccepted" />
+                        {{ t('login-with-passkey') }}
+                      </button>
                     </div>
 
                     <div v-show="loginActionVisibility.verify">

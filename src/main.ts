@@ -200,6 +200,8 @@ const router = createRouter({
     { path: '/settings/change-password', redirect: '/settings/account/change-password' },
     { path: '/settings/changepassword', redirect: '/settings/account/change-password' },
     { path: '/settings/notifications', redirect: '/settings/account/notifications' },
+    // The 2FA page is now part of the Security page; keep the query (?setup2fa=true).
+    { path: '/settings/account/manage-2fa', redirect: to => ({ path: '/settings/account/security', query: to.query }) },
     { path: '/dashboard/settings/organization/plans', redirect: '/settings/organization/plans' },
     { path: '/dashboard/settings/organization/usage', redirect: '/settings/organization/usage' },
     { path: '/p/:package', redirect: to => `/app/${(to.params as { package: string }).package}` },

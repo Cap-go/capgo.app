@@ -52,6 +52,8 @@ export interface Tab<T = TableRow> {
   label: string
   icon?: FunctionalComponent | ShallowRef<FunctionalComponent>
   key: string
+  /** Other pages this tab stays active on (pages reached from it without a tab of their own). */
+  aliases?: string[]
   badge?: string
   /** i18n key for a one-line, plain-language explanation of the destination. */
   description?: string

@@ -27,6 +27,7 @@
   "onboarding-cicd-guide.spec.ts": 53,
   "onboarding-dual-setup.spec.ts": 12,
   "onboarding-setup.spec.ts": 47,
+  "passkeys.spec.ts": 30,
   "pr-3280-security-screenshots.spec.ts": 1,
   "register.spec.ts": 39,
   "security-updates-ui-screenshots.spec.ts": 1,

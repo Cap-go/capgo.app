@@ -97,6 +97,7 @@ declare global {
   const onUnmounted: typeof import('vue').onUnmounted
   const onUpdated: typeof import('vue').onUpdated
   const onWatcherCleanup: typeof import('vue').onWatcherCleanup
+  const orgNeedsPasswordVerification: typeof import('./composables/usePasswordPolicy').orgNeedsPasswordVerification
   const pausableWatch: typeof import('@vueuse/core').pausableWatch
   const provide: typeof import('vue').provide
   const provideLocal: typeof import('@vueuse/core').provideLocal
@@ -274,6 +275,7 @@ declare global {
   const usePageLeave: typeof import('@vueuse/core').usePageLeave
   const useParallax: typeof import('@vueuse/core').useParallax
   const useParentElement: typeof import('@vueuse/core').useParentElement
+  const usePasswordPolicy: typeof import('./composables/usePasswordPolicy').usePasswordPolicy
   const usePerformanceObserver: typeof import('@vueuse/core').usePerformanceObserver
   const usePeriodDaysQuery: typeof import('./composables/usePeriodDaysQuery').usePeriodDaysQuery
   const usePermission: typeof import('@vueuse/core').usePermission
@@ -503,6 +505,7 @@ declare module 'vue' {
     readonly onUnmounted: UnwrapRef<typeof import('vue')['onUnmounted']>
     readonly onUpdated: UnwrapRef<typeof import('vue')['onUpdated']>
     readonly onWatcherCleanup: UnwrapRef<typeof import('vue')['onWatcherCleanup']>
+    readonly orgNeedsPasswordVerification: UnwrapRef<typeof import('./composables/usePasswordPolicy')['orgNeedsPasswordVerification']>
     readonly pausableWatch: UnwrapRef<typeof import('@vueuse/core')['pausableWatch']>
     readonly provide: UnwrapRef<typeof import('vue')['provide']>
     readonly provideLocal: UnwrapRef<typeof import('@vueuse/core')['provideLocal']>
@@ -678,6 +681,7 @@ declare module 'vue' {
     readonly usePageLeave: UnwrapRef<typeof import('@vueuse/core')['usePageLeave']>
     readonly useParallax: UnwrapRef<typeof import('@vueuse/core')['useParallax']>
     readonly useParentElement: UnwrapRef<typeof import('@vueuse/core')['useParentElement']>
+    readonly usePasswordPolicy: UnwrapRef<typeof import('./composables/usePasswordPolicy')['usePasswordPolicy']>
     readonly usePerformanceObserver: UnwrapRef<typeof import('@vueuse/core')['usePerformanceObserver']>
     readonly usePeriodDaysQuery: UnwrapRef<typeof import('./composables/usePeriodDaysQuery')['usePeriodDaysQuery']>
     readonly usePermission: UnwrapRef<typeof import('@vueuse/core')['usePermission']>
