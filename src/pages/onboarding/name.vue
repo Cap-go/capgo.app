@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Json } from '~/types/database.types'
+import type { OnboardingDevelopmentEnvironment } from '~/utils/onboardingProgressAnalytics'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -8,6 +9,8 @@ import IconArrowRight from '~icons/lucide/arrow-right'
 import IconLoader from '~icons/lucide/loader-2'
 import AppOnboardingHeader from '~/components/dashboard/AppOnboardingHeader.vue'
 import AppOnboardingPageFrame from '~/components/dashboard/AppOnboardingPageFrame.vue'
+import { developmentEnvironmentOptions } from '~/components/dashboard/onboardingDevelopmentEnvironmentOptions'
+import OnboardingToolPattern from '~/components/dashboard/OnboardingToolPattern.vue'
 import OnboardingProfile from '~/components/OnboardingProfile.vue'
 import { getLocalConfig } from '~/services/console'
 import { mergeUserOnboardingProgress, replaceUserOnboardingWithRetry, serializeUserOnboardingWrite } from '~/services/userOnboardingWriteQueue'
@@ -15,7 +18,7 @@ import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
 import { onboardingPrimaryButtonClass } from '~/utils/onboardingButtonClasses'
-import { canEditInitialOnboardingName, consumeProfileOnboardingHandoff, initialProfileOnboardingProgressSteps, initialProfileOnboardingSteps, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY } from '~/utils/onboardingProfile'
+import { canEditInitialOnboardingName, consumeProfileOnboardingHandoff, initialProfileOnboardingProgressSteps, initialProfileOnboardingSteps, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readProfileDevelopmentEnvironment } from '~/utils/onboardingProfile'
 import { createOnboardingDetailsFieldDebouncer, createOnboardingProgressTracker, createOnboardingTelemetryIdentity, PROFILE_ONBOARDING_ANALYTICS_VERSION } from '~/utils/onboardingProgressAnalytics'
 import { openOnboardingResumeDialog } from '~/utils/onboardingResumeDialog'
 import { initialOnboardingSetupScreen } from '~/utils/onboardingSetupMode'
@@ -35,6 +38,7 @@ const isLoggingOut = ref(false)
 const onboarding = main.user?.onboarding
 const savedOnboarding = onboarding && typeof onboarding === 'object' && !Array.isArray(onboarding) ? onboarding : {}
 const savedDraft = savedOnboarding.profile_draft
+const developmentEnvironment = ref(readProfileDevelopmentEnvironment(savedOnboarding))
 const isEditingProfile = computed(() => route.query.edit === '1' && canEditInitialOnboardingName(main.user, organizationStore.hasOrganizations))
 const hasSavedDraft = Boolean(savedDraft && typeof savedDraft === 'object' && !Array.isArray(savedDraft))
 const targetPath = computed(() => validateRedirectPath(typeof route.query.to === 'string' ? route.query.to : '', '/onboarding/app', { blockedPrefixes: ['/onboarding/name'] }))
@@ -63,6 +67,12 @@ const fields = createOnboardingDetailsFieldDebouncer((event, step, properties) =
 
 function trackField(field: 'first_name' | 'last_name' | 'company_name', value: string) {
   fields.schedule(`onboarding_${field}_entered`, field, 'name', value)
+}
+
+function toggleDevelopmentEnvironment(value: OnboardingDevelopmentEnvironment) {
+  developmentEnvironment.value = developmentEnvironment.value === value ? null : value
+  if (developmentEnvironment.value)
+    tracker?.trackStepEvent('onboarding_development_environment_selected', 'name', { development_environment: value })
 }
 
 async function persistProfileProgress(patch: Record<string, Json> | ((current: Json) => Json)) {
@@ -96,7 +106,7 @@ async function continueAfterName() {
       return
     let confirmed = false
     try {
-      confirmed = await persistProfileProgress({ profile_completed_at: new Date().toISOString() })
+      confirmed = await persistProfileProgress({ profile_completed_at: new Date().toISOString(), profile_development_environment: developmentEnvironment.value })
     }
     catch (error) {
       console.warn('Cannot confirm profile onboarding', error)
@@ -108,7 +118,7 @@ async function continueAfterName() {
     }
     fields.dispose()
     tracker?.trackStepEvent('onboarding_profile_saved', 'name')
-    tracker?.completeStep('name', { nextStep: targetPath.value.startsWith('/onboarding/organization') ? 'organization' : 'intent' })
+    tracker?.completeStep('name', { developmentEnvironment: developmentEnvironment.value ?? 'skipped', nextStep: targetPath.value.startsWith('/onboarding/organization') ? 'organization' : 'intent' })
     const destination = router.resolve(targetPath.value)
     await router.replace({ path: destination.path, query: destination.query, hash: destination.hash, state: { [PROFILE_ONBOARDING_HANDOFF_KEY]: { attemptId: identity.attemptId, runId: identity.runId } } })
   }
@@ -229,8 +239,23 @@ onBeforeUnmount(() => {
               </p>
             </div>
             <OnboardingProfile ref="profileForm" initial :disabled="isSaving" @field-input="trackField" @save-failed="tracker?.trackStepEvent('onboarding_profile_save_failed', 'name')" />
-            <p class="text-sm leading-6 text-slate-500 dark:text-slate-400">
-              {{ t('onboarding-name-required') }}
+            <fieldset :disabled="isSaving" data-test="onboarding-name-development-environment">
+              <legend class="text-sm font-medium text-slate-800 dark:text-slate-200">
+                {{ t('organization-onboarding-development-environment-question') }}
+                <span class="font-normal text-slate-500 dark:text-slate-400">({{ t('optional').toLowerCase() }})</span>
+              </legend>
+              <div class="mt-2 grid gap-3 sm:grid-cols-2">
+                <button v-for="option in developmentEnvironmentOptions" :key="option.value" type="button" class="d-btn d-btn-ghost group relative h-auto min-h-20 w-full items-end justify-start overflow-hidden whitespace-normal rounded-xl border p-3 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-slate-900" :class="developmentEnvironment === option.value ? 'border-primary-500 bg-slate-100 text-slate-950 ring-2 ring-primary-500/15 hover:border-primary-500 hover:bg-slate-100 dark:border-primary-500/80 dark:bg-primary-500/25 dark:text-white dark:ring-primary-500/30 dark:hover:bg-primary-500/30' : 'border-slate-200 bg-white text-slate-700 hover:border-primary-500/40 hover:bg-slate-50 hover:text-slate-950 dark:border-white/15 dark:bg-slate-950/90 dark:text-slate-200 dark:hover:border-white/30 dark:hover:bg-slate-900 dark:hover:text-white'" :data-test="`onboarding-name-development-environment-${option.value}`" :aria-pressed="developmentEnvironment === option.value" @click="toggleDevelopmentEnvironment(option.value)">
+                  <OnboardingToolPattern v-if="option.icons.length" :icons="option.icons" :muted="option.muted" />
+                  <span class="relative z-10 min-w-0">
+                    <span class="block text-sm font-semibold text-slate-950 dark:text-white">{{ t(`organization-onboarding-development-environment-option-${option.value}-label`) }}</span>
+                    <span v-if="option.hasDescription" class="mt-1 block text-xs leading-5 text-slate-600 dark:text-slate-300">{{ t(`organization-onboarding-development-environment-option-${option.value}-desc`) }}</span>
+                  </span>
+                </button>
+              </div>
+            </fieldset>
+            <p class="text-xs leading-5 text-slate-500 dark:text-slate-400" data-test="onboarding-required-legend">
+              <span class="text-red-500" aria-hidden="true">*</span> {{ t('onboarding-required-legend') }}
             </p>
             <div class="onboarding-details-actions flex flex-col-reverse gap-3 border-t border-slate-200 pt-6 sm:flex-row sm:items-center sm:justify-end dark:border-white/15">
               <button type="submit" class="d-btn min-h-12" :class="onboardingPrimaryButtonClass" :disabled="!profileForm?.isValid || isSaving" data-test="onboarding-name-continue">

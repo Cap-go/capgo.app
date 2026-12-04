@@ -1,6 +1,7 @@
 import type { Json } from '~/types/database.types'
-import type { OnboardingAnalyticsStep } from '~/utils/onboardingProgressAnalytics'
+import type { OnboardingAnalyticsStep, OnboardingDevelopmentEnvironment } from '~/utils/onboardingProgressAnalytics'
 import { hasNewChannelTreatment, hasWebNativeDevelopmentEnvironmentTreatment } from '~/utils/onboardingABTests'
+import { USER_ONBOARDING_DEVELOPMENT_ENVIRONMENTS } from '~/utils/userOnboardingProgress'
 
 interface OnboardingProfileUser {
   first_name?: string | null
@@ -15,6 +16,14 @@ export function readOnboardingCompanyName(onboarding: Json | undefined): string 
   if (!onboarding || typeof onboarding !== 'object' || Array.isArray(onboarding))
     return ''
   return typeof onboarding.org_name === 'string' ? onboarding.org_name.trim() : ''
+}
+
+// Optional answer from About you. Kept outside the wizard progress fields, which each
+// wizard write replaces.
+export function readProfileDevelopmentEnvironment(onboarding: Json | undefined): OnboardingDevelopmentEnvironment | null {
+  if (!onboarding || typeof onboarding !== 'object' || Array.isArray(onboarding))
+    return null
+  return USER_ONBOARDING_DEVELOPMENT_ENVIRONMENTS.find(value => value !== 'skipped' && value === onboarding.profile_development_environment) ?? null
 }
 
 export function canEditInitialOnboardingName(user: OnboardingProfileUser | null | undefined, hasOrganizations = false): boolean {
