@@ -216,14 +216,16 @@ async function loadStoredRows(c: Context, appId: string, platform?: BuildPlatfor
  * BUILD_CREDENTIALS_ENCRYPTION_KEY_PREVIOUS can be dropped. Best effort: guarded by the
  * key version read, so a concurrent write is never overwritten.
  */
-async function resealWithCurrentKey(c: Context, secret: string, appId: string, platform: BuildPlatform, row: StoredRow, credentials: CredentialRecord) {
+async function resealWithCurrentKey(c: Context, secret: string, appId: string, platform: BuildPlatform, row: StoredRow, credentials: CredentialRecord): Promise<string> {
   try {
     const sealed = await sealBuildCredentials({ secret, appId, platform, credentials })
     try {
-      await withAdminPg(c, pg => pg.query(
-        'UPDATE public.app_build_credentials SET ciphertext = $3, key_version = $4 WHERE id = $1 AND key_version = $2',
-        [row.id, row.key_version, sealed.ciphertext, sealed.keyVersion],
+      const updated = await withAdminPg(c, pg => pg.query<{ ciphertext: string }>(
+        'UPDATE public.app_build_credentials SET ciphertext = $3, key_version = $4 WHERE id = $1 AND key_version = $2 AND ciphertext = $5 RETURNING ciphertext',
+        [row.id, row.key_version, sealed.ciphertext, sealed.keyVersion, row.ciphertext],
       ))
+      if (updated.rows.length > 0)
+        return sealed.ciphertext
     }
     catch (error) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'Build credentials reseal failed', app_id: appId, platform, error })
@@ -232,21 +234,24 @@ async function resealWithCurrentKey(c: Context, secret: string, appId: string, p
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Build credentials reseal failed', app_id: appId, platform, error: (error as Error)?.message })
   }
+  return row.ciphertext
 }
 
 /**
- * Decrypts the stored credentials and row version (`updatedAt`) for one app/platform; null when none are stored.
+ * Decrypts the stored credentials and opaque row version (`ciphertext`, unique per write via random IV)
+ * for one app/platform; null when none are stored.
  */
-export async function loadStoredBuildCredentialsWithVersion(c: Context, appId: string, platform: BuildPlatform): Promise<{ credentials: CredentialRecord, updatedAt: string } | null> {
+export async function loadStoredBuildCredentialsWithVersion(c: Context, appId: string, platform: BuildPlatform): Promise<{ credentials: CredentialRecord, updatedAt: string, version: string } | null> {
   const [row] = await loadStoredRows(c, appId, platform)
   if (!row)
     return null
   const keyring = getBuildCredentialsKeyring(c)
   try {
     const { credentials, needsReseal } = await openBuildCredentials({ keyring, appId, platform, ciphertext: row.ciphertext, keyVersion: row.key_version })
-    if (needsReseal)
-      await resealWithCurrentKey(c, keyring.current, appId, platform, row, credentials)
-    return { credentials, updatedAt: row.updated_at }
+    const version = needsReseal
+      ? await resealWithCurrentKey(c, keyring.current, appId, platform, row, credentials)
+      : row.ciphertext
+    return { credentials, updatedAt: row.updated_at, version }
   }
   catch (error) {
     // Message only: never serialize the ciphertext or plaintext.
@@ -319,18 +324,7 @@ function preserveExtensionProfiles(actor: AuditActor, base: CredentialRecord, in
   }
 }
 
-function sameUpdatedAt(a: string | null | undefined, b: string | null | undefined): boolean {
-  if ((a ?? null) === (b ?? null))
-    return true
-  if (!a || !b)
-    return false
-  const parsedA = Date.parse(a)
-  const parsedB = Date.parse(b)
-  return Number.isFinite(parsedA) && parsedA === parsedB
-}
-
-/** Validate + encrypt + upsert. Shared by the API-key PUT and the token upload PUT. */
-export async function storeBuildCredentials(c: Context, input: {
+export interface StoreBuildCredentialsInput {
   appId: string
   platform: BuildPlatform
   mode: BuildCredentialsWriteMode
@@ -338,11 +332,14 @@ export async function storeBuildCredentials(c: Context, input: {
   actor: AuditActor
   /** Merge guard: abort with 409 build_credentials_key_exists when this key is already stored. */
   onlyIfKeyAbsent?: string
-  /** Optimistic CAS guard against the row version read before slow external work. */
-  expectedUpdatedAt?: string | null
+  /** Optimistic CAS guard against the opaque row version (unique ciphertext) read before slow external work. */
+  expectedVersion?: string | null
   /** Runs after validation, right before the write (single-use upload token burn). */
   beforeWrite?: () => Promise<void>
-}): Promise<BuildCredentialsWriteResponse> {
+}
+
+/** Internal write returning the merged credentials snapshot and new opaque version alongside the public response. */
+export async function storeBuildCredentialsWithVersion(c: Context, input: StoreBuildCredentialsInput): Promise<{ response: BuildCredentialsWriteResponse, version: string, credentials: CredentialRecord }> {
   const { appId, platform, mode, actor } = input
   let incoming: CredentialRecord
   try {
@@ -357,7 +354,7 @@ export async function storeBuildCredentials(c: Context, input: {
   const ownerOrg = await getAppOwnerOrg(c, appId)
   const [existing] = await loadStoredRows(c, appId, platform)
 
-  if (mode === 'merge' && input.expectedUpdatedAt !== undefined && !sameUpdatedAt(existing?.updated_at ?? null, input.expectedUpdatedAt)) {
+  if (mode === 'merge' && input.expectedVersion !== undefined && (existing?.ciphertext ?? null) !== input.expectedVersion) {
     quickError(409, 'build_credentials_conflict', 'The stored credentials changed while merging; retry the merge.', { app_id: appId, platform }, undefined, { alert: false })
   }
 
@@ -405,8 +402,8 @@ export async function storeBuildCredentials(c: Context, input: {
     updated_by: actor.userId,
     updated_at: now,
   }
-  // A merge is built on the row it read: write it only if that row is unchanged, so two
-  // overlapping merges cannot silently drop each other's keys.
+  // A merge is built on the exact row version it read (unique ciphertext + updated_at): write it
+  // only if that exact row is unchanged, so even same-millisecond replacements cannot slip past.
   // A first merge (nothing read) inserts only, so a concurrent first write is a conflict, not lost.
   const params = [
     values.app_id,
@@ -440,8 +437,8 @@ export async function storeBuildCredentials(c: Context, input: {
         ? queryJson<{ id: string, updated_at: string }>(pg, `UPDATE public.app_build_credentials SET
           app_id = $1, owner_org = $2, platform = $3, ciphertext = $4, key_version = $5,
           summary = $6::jsonb, created_by = $7, updated_by = $8, updated_at = $9
-        WHERE id = $10 AND updated_at = $11::timestamptz
-        RETURNING id, updated_at`, [...params, existing.id, existing.updated_at])
+        WHERE id = $10 AND updated_at = $11::timestamptz AND ciphertext = $12
+        RETURNING id, updated_at`, [...params, existing.id, existing.updated_at, existing.ciphertext])
         : queryJson<{ id: string, updated_at: string }>(pg, `${insertSql} RETURNING id, updated_at`, params))
     row = rows[0] ?? null
   }
@@ -467,7 +464,16 @@ export async function storeBuildCredentials(c: Context, input: {
     newSummary: summary as unknown as Json,
   })
 
-  return { app_id: appId, platform, mode, updated_at: row.updated_at, summary }
+  return {
+    response: { app_id: appId, platform, mode, updated_at: row.updated_at, summary },
+    version: sealed.ciphertext,
+    credentials: normalized,
+  }
+}
+
+/** Validate + encrypt + upsert. Shared by the API-key PUT and the token upload PUT. */
+export async function storeBuildCredentials(c: Context, input: StoreBuildCredentialsInput): Promise<BuildCredentialsWriteResponse> {
+  return (await storeBuildCredentialsWithVersion(c, input)).response
 }
 
 export function actorFromApikey(c: Context, apikey: ApikeyRow): AuditActor {

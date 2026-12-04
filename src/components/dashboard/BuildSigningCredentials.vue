@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { invokeCapgoApi } from '~/services/capgoApi'
@@ -11,6 +11,10 @@ const platform = ref<'ios' | 'android'>('ios')
 const busy = ref(false)
 const feedback = ref('')
 const open = ref(route.hash === '#signing-credentials')
+watch(() => route.hash, (hash) => {
+  if (hash === '#signing-credentials')
+    open.value = true
+})
 const fields = {
   ios: [
     ['BUILD_CERTIFICATE_BASE64', '.p12', 'signing-certificate'],

@@ -23,7 +23,7 @@ import {
   replaceProfile,
   teamIdFromCertificate,
 } from './apple_connect.ts'
-import { loadStoredBuildCredentialsWithVersion, requireAppPermission, storeBuildCredentials, withAdminPg } from './credentials.ts'
+import { loadStoredBuildCredentialsWithVersion, requireAppPermission, storeBuildCredentialsWithVersion, withAdminPg } from './credentials.ts'
 
 /**
  * iOS signing without a Mac: with only the App Store Connect API key saved for the app, Capgo
@@ -190,11 +190,11 @@ export async function setupIosSigning(c: Context, input: {
   const { appId, actor } = input
   const initialLoaded = await loadStoredBuildCredentialsWithVersion(c, appId, 'ios')
   let stored = initialLoaded?.credentials ?? null
-  let expectedUpdatedAt: string | null = initialLoaded?.updatedAt ?? null
+  let expectedVersion: string | null = initialLoaded?.version ?? null
   const key = storedAscKey(stored)
   if (!key) {
     const setupUrl = signingCredentialsSetupUrl(c, appId)
-    failSigning(409, 'missing_app_store_connect_key', `Save an App Store Connect API key for this app first (APPLE_KEY_ID, APPLE_ISSUER_ID and the .p8 file as APPLE_KEY_CONTENT). From a phone: create the key in App Store Connect (Users and Access > Integrations > App Store Connect API, Admin or App Manager role), download the .p8, then save it at ${setupUrl}. Never paste it in chat.`, { app_id: appId, setup_url: setupUrl })
+    failSigning(409, 'missing_app_store_connect_key', `Save an App Store Connect API key for this app first (APPLE_KEY_ID, APPLE_ISSUER_ID and the .p8 file as APPLE_KEY_CONTENT). From a phone: ask an Apple account admin to create a team API key with the Admin role in App Store Connect (Users and Access > Integrations > App Store Connect API), download the .p8, then save it at ${setupUrl}. Never paste it in chat.`, { app_id: appId, setup_url: setupUrl })
   }
   const distribution: IosDistribution = input.distribution
     ?? (stored?.CAPGO_IOS_DISTRIBUTION === 'app_store' ? 'app_store' : 'ad_hoc')
@@ -271,9 +271,10 @@ export async function setupIosSigning(c: Context, input: {
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
             writeOutcomeUncertain = true
-            const saved = await storeBuildCredentials(c, { appId, platform: 'ios', mode: 'merge', onlyIfKeyAbsent: 'BUILD_CERTIFICATE_BASE64', incoming: certificateIncoming, actor })
+            const saved = await storeBuildCredentialsWithVersion(c, { appId, platform: 'ios', mode: 'merge', onlyIfKeyAbsent: 'BUILD_CERTIFICATE_BASE64', expectedVersion, incoming: certificateIncoming, actor })
             writeOutcomeUncertain = false
-            expectedUpdatedAt = saved?.updated_at ?? expectedUpdatedAt
+            stored = saved.credentials
+            expectedVersion = saved.version
             certHandled = true
             break
           }
@@ -286,12 +287,12 @@ export async function setupIosSigning(c: Context, input: {
             const latest = reloaded?.credentials ?? null
             if (!sameAscKey(key, storedAscKey(latest)))
               failSigning(409, 'build_credentials_conflict', 'The stored App Store Connect key changed while setting up signing; retry the signing setup.', { app_id: appId })
+            stored = latest
+            expectedVersion = reloaded?.version ?? null
             if (latest?.BUILD_CERTIFICATE_BASE64) {
               // Another concurrent setup won the certificate slot: revoke our unused duplicate and reuse the winner.
               await revokeUnusedCert('Failed to revoke duplicate iOS distribution certificate')
               certHandled = true
-              stored = latest
-              expectedUpdatedAt = reloaded?.updatedAt ?? expectedUpdatedAt
               p12 = latest.BUILD_CERTIFICATE_BASE64
               password = latest.P12_PASSWORD ?? ''
               certificateContent = certificateFromP12(p12, password)
@@ -339,7 +340,7 @@ export async function setupIosSigning(c: Context, input: {
     }
     const teamId = teamIdFromCertificate(certificateContent) || stored?.APP_STORE_CONNECT_TEAM_ID || ''
 
-    // Generate profiles and save with optimistic CAS (`expectedUpdatedAt`) + device-set check so
+    // Generate profiles and save with optimistic CAS (`expectedVersion`) + device-set check so
     // an older concurrent setup (e.g. two iPhones registering together) can never overwrite a newer
     // profile that already includes more devices.
     const type = distribution === 'ad_hoc' ? 'IOS_APP_ADHOC' as const : 'IOS_APP_STORE' as const
@@ -355,7 +356,7 @@ export async function setupIosSigning(c: Context, input: {
           failSigning(409, 'build_credentials_conflict', 'The stored iOS signing certificate or App Store Connect key changed while setting up signing; retry the signing setup.', { app_id: appId })
         }
         stored = latest
-        expectedUpdatedAt = reloaded?.updatedAt ?? null
+        expectedVersion = reloaded?.version ?? null
         if (distribution === 'ad_hoc') {
           const devices = await registerEnrolledDevices(c, asc, appId)
           deviceIds = devices.registered.map(device => device.apple_device_id!)
@@ -396,7 +397,7 @@ export async function setupIosSigning(c: Context, input: {
       if (teamId)
         incoming.APP_STORE_CONNECT_TEAM_ID = teamId
       try {
-        await storeBuildCredentials(c, { appId, platform: 'ios', mode: 'merge', expectedUpdatedAt, incoming, actor })
+        await storeBuildCredentialsWithVersion(c, { appId, platform: 'ios', mode: 'merge', expectedVersion, incoming, actor })
         profiles = generatedProfiles
         break
       }

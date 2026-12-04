@@ -216,8 +216,16 @@ export async function replaceProfile(asc: AscClient, input: {
   const name = capgoProfileName(input.bundleId, input.type)
   const existing = await asc.request(`/profiles?filter[name]=${encodeURIComponent(name)}&limit=200`)
   for (const profile of existing?.data ?? []) {
-    if (profile.attributes?.name === name)
-      await asc.request(`/profiles/${encodeURIComponent(profile.id)}`, { method: 'DELETE' })
+    if (profile.attributes?.name === name) {
+      try {
+        await asc.request(`/profiles/${encodeURIComponent(profile.id)}`, { method: 'DELETE' })
+      }
+      catch (error) {
+        // Another concurrent signing setup may have already deleted the same profile.
+        if (!(error instanceof AscError && error.status === 404))
+          throw error
+      }
+    }
   }
   const relationships: Record<string, unknown> = {
     bundleId: { data: { type: 'bundleIds', id: input.bundleIdResourceId } },

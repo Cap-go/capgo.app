@@ -28,7 +28,53 @@ function fingerprint(cert: forge.pki.Certificate): string {
   return md.digest().toHex().toUpperCase().match(/../g)!.join(':')
 }
 
-/** Best-effort SHA-256 fingerprint of a stored PKCS#12 keystore (null for JKS or unreadable stores). */
+function bagFriendlyNames(bag: forge.pkcs12.Bag): string[] {
+  const names = bag.attributes?.friendlyName
+  return Array.isArray(names) ? names.filter((n): n is string => typeof n === 'string') : []
+}
+
+function bagLocalKeyIds(bag: forge.pkcs12.Bag): string[] {
+  const ids = bag.attributes?.localKeyId
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : []
+}
+
+function selectCertForAlias(p12: forge.pkcs12.Pkcs12Pfx, alias: string | undefined): forge.pki.Certificate | null {
+  const certBags = (p12.getBags({ bagType: forge.pki.oids.certBag! })[forge.pki.oids.certBag!] ?? []).filter(bag => bag.cert)
+  if (certBags.length === 0)
+    return null
+  const normalizedAlias = alias?.trim().toLowerCase()
+  if (!normalizedAlias)
+    return certBags.length === 1 ? certBags[0]!.cert! : null
+
+  const byName = certBags.filter(bag => bagFriendlyNames(bag).some(name => name.toLowerCase() === normalizedAlias))
+  if (byName.length === 1)
+    return byName[0]!.cert!
+  if (byName.length > 1)
+    return null
+
+  const keyBags = [
+    ...(p12.getBags({ bagType: forge.pki.oids.pkcs8ShroudedKeyBag! })[forge.pki.oids.pkcs8ShroudedKeyBag!] ?? []),
+    ...(p12.getBags({ bagType: forge.pki.oids.keyBag! })[forge.pki.oids.keyBag!] ?? []),
+  ]
+  const matchingKeys = keyBags.filter(bag => bagFriendlyNames(bag).some(name => name.toLowerCase() === normalizedAlias))
+  if (matchingKeys.length === 1) {
+    const keyIds = new Set(bagLocalKeyIds(matchingKeys[0]!))
+    if (keyIds.size > 0) {
+      const byKeyId = certBags.filter(bag => bagLocalKeyIds(bag).some(id => keyIds.has(id)))
+      if (byKeyId.length === 1)
+        return byKeyId[0]!.cert!
+      if (byKeyId.length > 1)
+        return null
+    }
+  }
+
+  // Only fall back when the store has a single unnamed certificate and no named keys.
+  if (certBags.length === 1 && bagFriendlyNames(certBags[0]!).length === 0 && keyBags.every(bag => bagFriendlyNames(bag).length === 0))
+    return certBags[0]!.cert!
+  return null
+}
+
+/** Best-effort SHA-256 fingerprint of the configured alias in a stored PKCS#12 keystore (null when JKS, unreadable, or ambiguous). */
 export function keystoreSha256FromStored(stored: Record<string, string> | null | undefined): string | null {
   const raw = stored?.ANDROID_KEYSTORE_FILE
   if (!raw)
@@ -37,10 +83,10 @@ export function keystoreSha256FromStored(stored: Record<string, string> | null |
   for (const password of new Set(passwords)) {
     try {
       const p12 = forge.pkcs12.pkcs12FromAsn1(forge.asn1.fromDer(forge.util.decode64(raw)), false, password)
-      const bags = p12.getBags({ bagType: forge.pki.oids.certBag! })[forge.pki.oids.certBag!] ?? []
-      const cert = bags.find(bag => bag.cert)?.cert
+      const cert = selectCertForAlias(p12, stored.KEYSTORE_KEY_ALIAS)
       if (cert)
         return fingerprint(cert)
+      return null
     }
     catch {
       // Try next password or fall back to null.

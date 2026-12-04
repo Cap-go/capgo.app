@@ -189,11 +189,11 @@ async function resealCodeSyncRow(c: Context, secret: string, row: Pick<CodeSyncR
 }
 
 /** Opens a stored code-sync token and re-seals it under the current key when rotated. */
-export async function openCodeSyncToken(c: Context, row: Pick<CodeSyncRow, 'app_id' | 'ciphertext' | 'key_version'>): Promise<string | undefined> {
+export async function openCodeSyncToken(c: Context, row: Pick<CodeSyncRow, 'app_id' | 'ciphertext' | 'key_version'>, options: { reseal?: boolean } = {}): Promise<string | undefined> {
   const keyring = getBuildCredentialsKeyring(c)
   const opened = await openBuildCredentials({ keyring, appId: row.app_id, platform: 'code_sync', ciphertext: row.ciphertext, keyVersion: row.key_version })
   const token = opened.credentials.token
-  if (opened.needsReseal && token)
+  if (options.reseal !== false && opened.needsReseal && token)
     await resealCodeSyncRow(c, keyring.current, row, token)
   return token
 }
@@ -203,7 +203,10 @@ export async function getCodeSync(c: Context, appIdInput: unknown): Promise<Resp
   if (!appId)
     quickError(400, 'missing_parameter', 'app_id is required', {}, undefined, { alert: false })
   await requireAppPermission(c, 'app.build_native', appId)
-  return c.json(publicStatus(c, appId, await loadRow(c, appId)))
+  const [ownerOrg, row] = await Promise.all([getAppOwnerOrg(c, appId), loadRow(c, appId)])
+  // After an app transfer, the previous organization's token is deactivated until the new owner saves its own.
+  const activeRow = row && row.owner_org === ownerOrg ? row : null
+  return c.json(publicStatus(c, appId, activeRow))
 }
 
 export async function putCodeSync(c: Context, userId: string, body: Record<string, unknown>, fetchImpl?: GithubFetch): Promise<Response> {
@@ -217,27 +220,53 @@ export async function putCodeSync(c: Context, userId: string, body: Record<strin
   const branch = parseBranch(body.branch)
   if (!branch)
     quickError(400, 'invalid_branch', 'branch is not a valid git branch name.', {}, undefined, { alert: false })
+  const ownerOrg = await getAppOwnerOrg(c, appId)
   const existing = await loadRow(c, appId)
   const keyring = getBuildCredentialsKeyring(c)
-  let token = typeof body.token === 'string' ? body.token.trim() : ''
-  if (!token && existing?.repository === repository) {
-    // Changing only the branch keeps the saved token.
-    token = (await openCodeSyncToken(c, existing)) ?? ''
+  const tokenInput = typeof body.token === 'string' ? body.token.trim() : ''
+  const branchOnlySave = !tokenInput && existing?.repository === repository && existing.owner_org === ownerOrg
+  let token = tokenInput
+  if (branchOnlySave && existing) {
+    // Changing only the branch keeps the saved token without rewriting it.
+    try {
+      token = (await openCodeSyncToken(c, existing, { reseal: false })) ?? ''
+    }
+    catch (error) {
+      cloudlogErr({ requestId: c.get('requestId'), message: 'Code sync token cannot be decrypted', app_id: appId, error: (error as Error)?.message })
+      quickError(409, 'code_sync_token_unreadable', `The saved GitHub token cannot be read. Enter a new token and save again at ${codeSyncSetupUrl(c, appId)}.`, { app_id: appId }, undefined, { alert: false })
+    }
+    if (!token)
+      quickError(409, 'code_sync_token_unreadable', `The saved GitHub token cannot be read. Enter a new token and save again at ${codeSyncSetupUrl(c, appId)}.`, { app_id: appId }, undefined, { alert: false })
   }
   if (!TOKEN_RE.test(token))
     quickError(400, 'invalid_token', 'token must be a GitHub personal access token (fine-grained "github_pat_..." or classic "ghp_...").', {}, undefined, { alert: false })
   const access = await verifyGithubAccess({ token, repository, create: body.create === true, fetchImpl })
-  const sealed = await sealBuildCredentials({ secret: keyring.current, appId, platform: 'code_sync', credentials: { token } })
-  const ownerOrg = await getAppOwnerOrg(c, appId)
-  const row = await withAdminPg(c, async pg => (await pg.query<CodeSyncRow>(
-    `INSERT INTO public.app_code_sync (app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, created_by, updated_by)
-     VALUES ($1, $2, 'github', $3, $4, $5, $6, $7, $8, $8)
-     ON CONFLICT (app_id) DO UPDATE SET owner_org = EXCLUDED.owner_org, repository = EXCLUDED.repository, branch = EXCLUDED.branch,
-       ciphertext = EXCLUDED.ciphertext, key_version = EXCLUDED.key_version, account_login = EXCLUDED.account_login,
-       updated_by = EXCLUDED.updated_by, updated_at = now()
-     RETURNING app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, updated_at`,
-    [appId, ownerOrg, repository, branch, sealed.ciphertext, sealed.keyVersion, access.login, userId],
-  )).rows[0]!)
+  let row: CodeSyncRow
+  if (branchOnlySave && existing) {
+    // Update only the branch when the verified row is still unchanged so a concurrent token rotation or disconnect is never overwritten or resurrected.
+    const updated = await withAdminPg(c, async pg => (await pg.query<CodeSyncRow>(
+      `UPDATE public.app_code_sync
+       SET branch = $6, account_login = $7, updated_by = $8, updated_at = now()
+       WHERE app_id = $1 AND owner_org = $2 AND repository = $3 AND ciphertext = $4 AND updated_at = $5::timestamptz
+       RETURNING app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, updated_at`,
+      [appId, ownerOrg, repository, existing.ciphertext, existing.updated_at, branch, access.login, userId],
+    )).rows[0] ?? null)
+    if (!updated)
+      quickError(409, 'code_sync_conflict', 'Code sync settings changed while saving the branch; reload and try again.', { app_id: appId }, undefined, { alert: false })
+    row = updated
+  }
+  else {
+    const sealed = await sealBuildCredentials({ secret: keyring.current, appId, platform: 'code_sync', credentials: { token } })
+    row = await withAdminPg(c, async pg => (await pg.query<CodeSyncRow>(
+      `INSERT INTO public.app_code_sync (app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, created_by, updated_by)
+       VALUES ($1, $2, 'github', $3, $4, $5, $6, $7, $8, $8)
+       ON CONFLICT (app_id) DO UPDATE SET owner_org = EXCLUDED.owner_org, repository = EXCLUDED.repository, branch = EXCLUDED.branch,
+         ciphertext = EXCLUDED.ciphertext, key_version = EXCLUDED.key_version, account_login = EXCLUDED.account_login,
+         updated_by = EXCLUDED.updated_by, updated_at = now()
+       RETURNING app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, updated_at`,
+      [appId, ownerOrg, repository, branch, sealed.ciphertext, sealed.keyVersion, access.login, userId],
+    )).rows[0]!)
+  }
   await writeAudit(c, {
     orgId: ownerOrg,
     appId,
@@ -284,6 +313,7 @@ async function authorFor(c: Context, userId: string): Promise<{ name?: string, e
 const GIT_STATUS_MESSAGES: Record<string, string> = {
   push_rejected: 'GitHub refused the push: the repository has commits this workspace does not have. Run capgo_terminal_git_pull (merges them), fix any conflict, then push again.',
   merge_conflict: 'The repository changes conflict with the workspace. The output lists the conflicted files: edit each one to remove the <<<<<<< / ======= / >>>>>>> markers, then call capgo_terminal_git_push, which commits the merge.',
+  pending_merge: 'A merge is already in progress in this terminal workspace. Call capgo_terminal_git_push to commit the resolved merge, or abort it before pulling again.',
   branch_missing: 'The repository has no branch with this name. Push first (capgo_terminal_git_push creates it), or save another branch in the Capgo console.',
   failed: 'git failed; see output. If the repository cannot be read, the saved token may be revoked or expired: save a new one in the Capgo console.',
 }
@@ -297,6 +327,9 @@ export async function terminalGitSync(c: Context, action: 'push' | 'pull', rawSe
   const row = await loadRow(c, appId)
   if (!row) {
     quickError(409, 'code_sync_not_configured', `No GitHub repository is saved for this app. Open ${codeSyncSetupUrl(c, appId)} on the phone (or any browser), signed in to Capgo, and save a repository and a GitHub token under "Code sync". Never paste the token in chat.`, { app_id: appId, setup_url: codeSyncSetupUrl(c, appId) }, undefined, { alert: false })
+  }
+  if (row.owner_org !== orgId) {
+    quickError(409, 'code_sync_owner_changed', `This app moved to a different organization, so the previous organization's GitHub token is disabled. Save a repository and GitHub token under the current organization at ${codeSyncSetupUrl(c, appId)}.`, { app_id: appId, setup_url: codeSyncSetupUrl(c, appId) }, undefined, { alert: false })
   }
   let token: string | undefined
   try {

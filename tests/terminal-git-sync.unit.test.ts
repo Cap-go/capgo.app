@@ -60,6 +60,7 @@ describe('terminal git sync request', () => {
     expect(summarizeGitSync('pull', 128, 'fatal: repository \'https://github.com/octo/CAPGO_GIT_REMOTE_EMPTY.git\' not found', TOKEN)).toMatchObject({ ok: false, status: 'failed' })
     expect(summarizeGitSync('pull', 1, 'CAPGO_GIT_REMOTE_EMPTY', TOKEN)).toMatchObject({ ok: false, status: 'failed' })
     expect(summarizeGitSync('pull', 1, 'CAPGO_GIT_MERGE_CONFLICT', TOKEN)).toMatchObject({ ok: false, status: 'merge_conflict' })
+    expect(summarizeGitSync('pull', 1, 'CAPGO_GIT_PENDING_MERGE', TOKEN)).toMatchObject({ ok: false, status: 'pending_merge' })
     expect(summarizeGitSync('pull', 1, 'CAPGO_GIT_BRANCH_MISSING', TOKEN)).toMatchObject({ ok: false, status: 'branch_missing' })
     expect(summarizeGitSync('pull', 128, 'fatal', TOKEN)).toMatchObject({ ok: false, status: 'failed' })
   })
@@ -92,7 +93,8 @@ describe.runIf(hasGit)('terminal git sync script', () => {
     writeFileSync(join(first, 'node_modules/x/big.js'), 'x')
     const pushed = run('push', first, 'First version')
     expect(pushed).toMatchObject({ ok: true, status: 'pushed' })
-    expect(readFileSync(join(first, '.gitignore'), 'utf8')).toContain('node_modules/')
+    expect(spawnSync('test', ['-e', join(first, '.gitignore')]).status).not.toBe(0)
+    expect(readFileSync(join(gitDir(first), 'info/exclude'), 'utf8')).toContain('node_modules/')
 
     const second = mkdtempSync(join(root, 'second-'))
     const pulled = run('pull', second)
@@ -169,7 +171,9 @@ describe.runIf(hasGit)('terminal git sync script', () => {
     const conflict = run('pull', a, undefined, conflictRemote)
     expect(conflict).toMatchObject({ ok: false, status: 'merge_conflict' })
     expect(conflict.output).toContain('page.html')
+    // Calling pull again while a merge is pending reports pending_merge instead of a new conflict.
     writeFileSync(join(a, 'page.html'), 'merged')
+    expect(run('pull', a, undefined, conflictRemote)).toMatchObject({ ok: false, status: 'pending_merge' })
     expect(run('push', a, 'merge', conflictRemote)).toMatchObject({ ok: true, status: 'pushed' })
     const parents = execFileSync('git', ['--git-dir', conflictRemote, 'rev-list', '--parents', '-n', '1', 'main'], { encoding: 'utf8' }).trim().split(' ')
     expect(parents).toHaveLength(3)
@@ -209,5 +213,45 @@ describe.runIf(hasGit)('terminal git sync script', () => {
     const files = execFileSync('git', ['--git-dir', plantedRemote, 'ls-tree', '-r', '--name-only', 'main'], { encoding: 'utf8' })
     expect(files).not.toContain('.git/')
     expect(files).toContain('b.txt')
+  })
+
+  it('fetches refs/heads/<branch> even when a same-named tag points to a different commit', () => {
+    const tagRemote = join(root, 'tag-remote.git')
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', tagRemote])
+    const writer = mkdtempSync(join(root, 'tag-writer-'))
+    writeFileSync(join(writer, 'version.txt'), 'v1-tagged')
+    const firstPush = run('push', writer, 'v1', tagRemote)
+    expect(firstPush).toMatchObject({ ok: true, status: 'pushed' })
+    // Create a tag named "main" pointing to v1 while advancing refs/heads/main to v2.
+    execFileSync('git', ['--git-dir', tagRemote, 'update-ref', 'refs/tags/main', firstPush.commit!])
+    writeFileSync(join(writer, 'version.txt'), 'v2-branch')
+    const secondPush = run('push', writer, 'v2', tagRemote)
+    expect(secondPush).toMatchObject({ ok: true, status: 'pushed' })
+
+    const reader = mkdtempSync(join(root, 'tag-reader-'))
+    const pulled = run('pull', reader, undefined, tagRemote, 'main')
+    expect(pulled).toMatchObject({ ok: true, status: 'pulled', commit: secondPush.commit })
+    expect(readFileSync(join(reader, 'version.txt'), 'utf8')).toBe('v2-branch')
+  })
+
+  it('resets git metadata when syncing to a different repository so old history is never pushed', () => {
+    const repoA = join(root, 'repo-a.git')
+    const repoB = join(root, 'repo-b.git')
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', repoA])
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', repoB])
+    const workspace = mkdtempSync(join(root, 'switch-repo-'))
+    writeFileSync(join(workspace, 'secret-from-a.txt'), 'old history secret')
+    expect(run('push', workspace, 'commit 1 in A', repoA)).toMatchObject({ ok: true, status: 'pushed' })
+    rmSync(join(workspace, 'secret-from-a.txt'))
+    writeFileSync(join(workspace, 'app.txt'), 'clean file for B')
+    expect(run('push', workspace, 'commit 2 in A', repoA)).toMatchObject({ ok: true, status: 'pushed' })
+
+    // Switching the session to a new empty repository B must not push repo A's earlier commits.
+    expect(run('push', workspace, 'initial B', repoB)).toMatchObject({ ok: true, status: 'pushed' })
+    const logB = execFileSync('git', ['--git-dir', repoB, 'rev-list', '--count', 'main'], { encoding: 'utf8' }).trim()
+    expect(logB).toBe('1')
+    const allFilesEverInB = execFileSync('git', ['--git-dir', repoB, 'log', '--all', '--name-only', '--pretty=format:'], { encoding: 'utf8' })
+    expect(allFilesEverInB).not.toContain('secret-from-a.txt')
+    expect(allFilesEverInB).toContain('app.txt')
   })
 })

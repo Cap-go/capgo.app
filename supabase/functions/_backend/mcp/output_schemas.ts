@@ -2503,7 +2503,7 @@ export const MCP_OUTPUT_SCHEMAS = {
       session_id: z.string().describe('Terminal session id.'),
       action: z.string().describe('pull.'),
       ok: z.boolean().describe('True when the workspace now has the repository code.'),
-      status: z.string().describe('pulled, remote_empty (nothing pushed yet), branch_missing, merge_conflict or failed (also when the repository cannot be read).'),
+      status: z.string().describe('pulled, remote_empty (nothing pushed yet), branch_missing, merge_conflict, pending_merge or failed (also when the repository cannot be read).'),
       repository: z.string().describe('GitHub repository as owner/name.'),
       repository_url: z.string().describe('Web URL of the repository.'),
       branch: z.string().describe('Branch that was restored.'),

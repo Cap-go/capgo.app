@@ -125,6 +125,8 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
 
   private files: Files | null = null
   private containerSetup: Promise<void> | null = null
+  /** Serializes /terminal/git operations for this session so fetch/merge/push never race on GIT_DIR. */
+  private gitSyncQueue: Promise<void> = Promise.resolve()
   /** Set when a setup failed and cleanup did not stop the container; forces setup again. */
   private containerNeedsSetup = false
 
@@ -302,6 +304,21 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
    * so the repository token, only in git's environment, is unreadable by sandbox commands.
    */
   async runGitSync(request: GitSyncRequest): Promise<GitSyncResult> {
+    const previous = this.gitSyncQueue
+    let release!: () => void
+    this.gitSyncQueue = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await previous
+    try {
+      return await this.runGitSyncExclusive(request)
+    }
+    finally {
+      release()
+    }
+  }
+
+  private async runGitSyncExclusive(request: GitSyncRequest): Promise<GitSyncResult> {
     this.assertActive()
     await this.bumpSessionAlarm()
     await this.ensureContainer()

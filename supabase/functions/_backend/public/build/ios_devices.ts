@@ -302,22 +302,47 @@ export async function iosRegistrationCallback(c: Context, token: string): Promis
   if (!device)
     return new Response('invalid device attributes', { status: 400 })
   const { claims } = verified
-  const ownerOrg = await getAppOwnerOrg(c, claims.app_id)
-  if (claims.owner_org && ownerOrg !== claims.owner_org)
+  const enrollment = await withAdminPg(c, async (pg) => {
+    await pg.query('BEGIN')
+    try {
+      // Lock the app row so concurrent app transfers and concurrent device enrollments serialize on the same app.
+      const appRow = (await pg.query<{ owner_org: string }>(
+        'SELECT owner_org FROM public.apps WHERE app_id = $1 FOR UPDATE',
+        [claims.app_id],
+      )).rows[0]
+      if (!appRow) {
+        await pg.query('ROLLBACK')
+        return { status: 'not_found' as const }
+      }
+      if (claims.owner_org && appRow.owner_org !== claims.owner_org) {
+        await pg.query('ROLLBACK')
+        return { status: 'owner_mismatch' as const }
+      }
+      const inserted = (await pg.query<{ inserted: boolean }>(
+        `WITH current AS (SELECT count(*)::int AS n FROM public.build_ios_devices WHERE app_id = $1)
+         INSERT INTO public.build_ios_devices (app_id, owner_org, udid, name, product, os_version)
+         SELECT $1, $2, $3, $4, $5, $6
+         WHERE (SELECT n FROM current) < $7
+            OR EXISTS (SELECT 1 FROM public.build_ios_devices WHERE app_id = $1 AND udid = $3)
+         ON CONFLICT (app_id, udid) DO UPDATE SET
+           name = EXCLUDED.name, product = EXCLUDED.product, os_version = EXCLUDED.os_version, owner_org = EXCLUDED.owner_org, updated_at = now()
+         RETURNING true AS inserted`,
+        [claims.app_id, appRow.owner_org, device.udid, device.deviceName, device.product, device.version, MAX_IOS_DEVICES_PER_APP],
+      )).rows
+      await pg.query('COMMIT')
+      return inserted.length > 0 ? { status: 'ok' as const } : { status: 'full' as const }
+    }
+    catch (error) {
+      await pg.query('ROLLBACK').catch(() => {})
+      throw error
+    }
+  })
+  if (enrollment.status === 'not_found')
+    return new Response('app not found', { status: 404 })
+  if (enrollment.status === 'owner_mismatch')
     return new Response('registration link no longer valid', { status: 410 })
-  const result = await withAdminPg(c, async pg => (await pg.query<{ inserted: boolean } | { full: boolean }>(
-    `WITH current AS (SELECT count(*)::int AS n FROM public.build_ios_devices WHERE app_id = $1)
-     INSERT INTO public.build_ios_devices (app_id, owner_org, udid, name, product, os_version)
-     SELECT $1, $2, $3, $4, $5, $6
-     WHERE (SELECT n FROM current) < $7
-        OR EXISTS (SELECT 1 FROM public.build_ios_devices WHERE app_id = $1 AND udid = $3)
-     ON CONFLICT (app_id, udid) DO UPDATE SET
-       name = EXCLUDED.name, product = EXCLUDED.product, os_version = EXCLUDED.os_version, owner_org = EXCLUDED.owner_org, updated_at = now()
-     RETURNING true AS inserted`,
-    [claims.app_id, ownerOrg, device.udid, device.deviceName, device.product, device.version, MAX_IOS_DEVICES_PER_APP],
-  )).rows)
   const base = registrationBase(c, token)
-  if (result.length === 0) {
+  if (enrollment.status === 'full') {
     cloudlog({ requestId: c.get('requestId'), message: 'iPhone registration refused: device limit', app_id: claims.app_id })
     return c.redirect(`${base}/done?status=full`, 301)
   }

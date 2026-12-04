@@ -6,14 +6,45 @@ import { sealBuildCredentials } from '../supabase/functions/_backend/utils/build
 const state = vi.hoisted(() => ({
   stored: {} as Record<string, string>,
   updatedAt: '2026-12-04T00:00:00.000Z' as string | null,
+  version: 'v0' as string | null,
   versionSeq: 0,
+  ownerOrg: 'org-1',
+  codeSyncRow: null as Record<string, unknown> | null,
+  codeSyncUpdateMatches: true,
   stores: [] as Array<Record<string, string>>,
   devices: [] as Array<{ id: string, udid: string, name: string, status: string, apple_device_id: string | null }>,
   queries: [] as Array<{ sql: string, params?: unknown[] }>,
   buildRow: null as { platform: string, status: string, name: string | null } | null,
-  onStore: null as null | ((input: { incoming: Record<string, string>, onlyIfKeyAbsent?: string, expectedUpdatedAt?: string | null }) => void),
+  onStore: null as null | ((input: { incoming: Record<string, string>, onlyIfKeyAbsent?: string, expectedVersion?: string | null }) => void),
   onLoad: null as null | (() => void),
 }))
+
+async function mockStoreWithVersion(_c: unknown, input: { incoming: Record<string, string>, onlyIfKeyAbsent?: string, expectedVersion?: string | null }) {
+  state.onStore?.(input)
+  if (input.onlyIfKeyAbsent && state.stored[input.onlyIfKeyAbsent]) {
+    const err = new Error('key exists') as Error & { status: number, cause: { error: string } }
+    err.status = 409
+    err.cause = { error: 'build_credentials_key_exists' }
+    throw err
+  }
+  const currentVersion = Object.keys(state.stored).length ? state.version : null
+  if (input.expectedVersion !== undefined && currentVersion !== input.expectedVersion) {
+    const err = new Error('conflict') as Error & { status: number, cause: { error: string } }
+    err.status = 409
+    err.cause = { error: 'build_credentials_conflict' }
+    throw err
+  }
+  state.stores.push({ ...input.incoming })
+  Object.assign(state.stored, input.incoming)
+  state.versionSeq++
+  state.updatedAt = `2026-12-04T00:00:${String(state.versionSeq).padStart(2, '0')}.000Z`
+  state.version = `v${state.versionSeq}`
+  return {
+    response: { updated_at: state.updatedAt },
+    version: state.version,
+    credentials: { ...state.stored },
+  }
+}
 
 vi.mock('../supabase/functions/_backend/public/build/credentials.ts', () => ({
   loadStoredBuildCredentials: async () => {
@@ -22,44 +53,31 @@ vi.mock('../supabase/functions/_backend/public/build/credentials.ts', () => ({
   },
   loadStoredBuildCredentialsWithVersion: async () => {
     state.onLoad?.()
-    return Object.keys(state.stored).length ? { credentials: { ...state.stored }, updatedAt: state.updatedAt ?? '2026-12-04T00:00:00.000Z' } : null
+    return Object.keys(state.stored).length
+      ? { credentials: { ...state.stored }, updatedAt: state.updatedAt ?? '2026-12-04T00:00:00.000Z', version: state.version ?? 'v0' }
+      : null
   },
-  storeBuildCredentials: async (_c: unknown, input: { incoming: Record<string, string>, onlyIfKeyAbsent?: string, expectedUpdatedAt?: string | null }) => {
-    state.onStore?.(input)
-    if (input.onlyIfKeyAbsent && state.stored[input.onlyIfKeyAbsent]) {
-      const err = new Error('key exists') as Error & { status: number, cause: { error: string } }
-      err.status = 409
-      err.cause = { error: 'build_credentials_key_exists' }
-      throw err
-    }
-    const currentVersion = Object.keys(state.stored).length ? state.updatedAt : null
-    if (input.expectedUpdatedAt !== undefined && currentVersion !== input.expectedUpdatedAt) {
-      const err = new Error('conflict') as Error & { status: number, cause: { error: string } }
-      err.status = 409
-      err.cause = { error: 'build_credentials_conflict' }
-      throw err
-    }
-    state.stores.push({ ...input.incoming })
-    Object.assign(state.stored, input.incoming)
-    state.versionSeq++
-    state.updatedAt = `2026-12-04T00:00:${String(state.versionSeq).padStart(2, '0')}.000Z`
-    return { updated_at: state.updatedAt }
-  },
+  storeBuildCredentials: async (c: unknown, input: { incoming: Record<string, string>, onlyIfKeyAbsent?: string, expectedVersion?: string | null }) => (await mockStoreWithVersion(c, input)).response,
+  storeBuildCredentialsWithVersion: mockStoreWithVersion,
   requireAppPermission: async () => {},
-  getAppOwnerOrg: async () => 'org-1',
+  getAppOwnerOrg: async () => state.ownerOrg,
   withAdminPg: async (_c: unknown, fn: (pg: { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }> }) => unknown) =>
     fn({
       query: async (sql: string, params?: unknown[]) => {
         state.queries.push({ sql, params })
         if (sql.includes('FROM public.build_requests'))
           return { rows: state.buildRow ? [state.buildRow] : [] }
+        if (sql.includes('FROM public.app_code_sync'))
+          return { rows: state.codeSyncRow ? [state.codeSyncRow] : [] }
+        if (sql.includes('UPDATE public.app_code_sync') && sql.includes('RETURNING'))
+          return { rows: state.codeSyncUpdateMatches && state.codeSyncRow ? [{ ...state.codeSyncRow, branch: params?.[5] }] : [] }
         return { rows: sql.startsWith('SELECT') ? state.devices : [] }
       },
     }),
 }))
 
-const { setupAndroidSigning } = await import('../supabase/functions/_backend/public/build/android_signing.ts')
-const { openCodeSyncToken } = await import('../supabase/functions/_backend/public/build/code_sync.ts')
+const { keystoreSha256FromStored, setupAndroidSigning } = await import('../supabase/functions/_backend/public/build/android_signing.ts')
+const { getCodeSync, openCodeSyncToken, putCodeSync } = await import('../supabase/functions/_backend/public/build/code_sync.ts')
 const { createInstallLink } = await import('../supabase/functions/_backend/public/build/install.ts')
 const { setupIosSigning } = await import('../supabase/functions/_backend/public/build/ios_signing.ts')
 
@@ -110,7 +128,11 @@ describe('iOS signing setup', () => {
     const { privateKey } = await generateKeyPair('ES256', { extractable: true })
     state.stored = { APPLE_KEY_ID: 'KEY123', APPLE_ISSUER_ID: 'issuer', APPLE_KEY_CONTENT: btoa(await exportPKCS8(privateKey)) }
     state.updatedAt = '2026-12-04T00:00:00.000Z'
+    state.version = 'v0'
     state.versionSeq = 0
+    state.ownerOrg = 'org-1'
+    state.codeSyncRow = null
+    state.codeSyncUpdateMatches = true
     state.stores = []
     state.devices = []
     state.queries = []
@@ -406,18 +428,34 @@ describe('iOS signing setup', () => {
     }
 
     const firstRun = setupIosSigning(c, { appId: 'com.example.app', actor, distribution: 'ad_hoc', fetchImpl })
-    await firstReachedProfile
+    try {
+      await Promise.race([
+        firstReachedProfile,
+        firstRun.then(
+          () => {
+            throw new Error('firstRun completed before reaching profile creation')
+          },
+          (error) => {
+            throw error
+          },
+        ),
+      ])
 
-    // Second iPhone enrolls and finishes signing first, saving a 2-device profile.
-    state.devices.push({ id: 'row-2', udid: '00008110-000A1B2C3D4E5F62', name: 'Phone 2', status: 'registered', apple_device_id: 'D2' })
-    const secondResult = await setupIosSigning(c, { appId: 'com.example.app', actor, distribution: 'ad_hoc', fetchImpl })
-    expect(secondResult.registered_devices).toBe(2)
+      // Second iPhone enrolls and finishes signing first, saving a 2-device profile.
+      state.devices.push({ id: 'row-2', udid: '00008110-000A1B2C3D4E5F62', name: 'Phone 2', status: 'registered', apple_device_id: 'D2' })
+      const secondResult = await setupIosSigning(c, { appId: 'com.example.app', actor, distribution: 'ad_hoc', fetchImpl })
+      expect(secondResult.registered_devices).toBe(2)
 
-    // First run resumes with its stale 1-device profile: CAS + device check forces regeneration with both devices.
-    releaseFirst()
-    const firstResult = await firstRun
-    expect(firstResult.registered_devices).toBe(2)
-    expect(JSON.parse(state.stored.CAPGO_IOS_PROVISIONING_MAP)['com.example.app'].profile).toBe('PROFILE_D1_D2')
+      // First run resumes with its stale 1-device profile: CAS + device check forces regeneration with both devices.
+      releaseFirst()
+      const firstResult = await firstRun
+      expect(firstResult.registered_devices).toBe(2)
+      expect(JSON.parse(state.stored.CAPGO_IOS_PROVISIONING_MAP)['com.example.app'].profile).toBe('PROFILE_D1_D2')
+    }
+    finally {
+      releaseFirst()
+      await firstRun.catch(() => {})
+    }
   })
 
   it('rejects profile retry when the signing certificate was replaced mid-setup instead of saving a mismatched profile', async () => {
@@ -442,7 +480,7 @@ describe('iOS signing setup', () => {
         // Admin replaces the stored certificate while Apple is creating the profile for CERT_A.
         state.stored.BUILD_CERTIFICATE_BASE64 = 'REPLACED_CERT_B_P12'
         state.stored.P12_PASSWORD = 'pw-b'
-        state.updatedAt = '2026-12-04T01:00:00.000Z'
+        state.version = 'v-replaced-same-ms'
         return Response.json({ data: { id: 'P_CERT_A', attributes: { name: 'Capgo com.example.app AppStore', profileContent: 'PROFILE_FOR_CERT_A', expirationDate: '2027-12-01' } } }, { status: 201 })
       }
       return new Response('{}', { status: 404 })
@@ -453,6 +491,67 @@ describe('iOS signing setup', () => {
     expect(profileCalls).toBe(1)
     expect(state.stored.CAPGO_IOS_PROVISIONING_MAP).toBeUndefined()
     expect(state.stored.BUILD_CERTIFICATE_BASE64).toBe('REPLACED_CERT_B_P12')
+  })
+
+  it('rejects and revokes a newly created certificate if the App Store Connect key changed while creating it, and preserves widget profiles added concurrently', async () => {
+    const deleted: string[] = []
+    let swapTeamOnCertCreate = true
+    let addWidgetOnCertCreate = false
+    const fetchImpl = async (url: string, init?: RequestInit) => {
+      const path = url.replace('https://api.appstoreconnect.apple.com/v1', '')
+      const method = init?.method ?? 'GET'
+      if (method === 'POST' && path === '/certificates') {
+        const certificateContent = issueCertificate(JSON.parse(init!.body as string).data.attributes.csrContent)
+        if (swapTeamOnCertCreate) {
+          swapTeamOnCertCreate = false
+          state.stored.APPLE_KEY_ID = 'TEAM_B_KEY'
+          state.version = 'v-team-b'
+          return Response.json({ data: { id: 'C_TEAM_A', attributes: { certificateContent, expirationDate: '2027-12-01' } } }, { status: 201 })
+        }
+        if (addWidgetOnCertCreate) {
+          addWidgetOnCertCreate = false
+          state.stored.CAPGO_IOS_PROVISIONING_MAP = JSON.stringify({
+            'com.example.app': { profile: 'OLD_MAIN', name: 'Old' },
+            'com.example.app.widget': { profile: 'OLD_WIDGET', name: 'Old Widget' },
+          })
+          state.version = 'v-widget-added'
+        }
+        return Response.json({ data: { id: 'C_TEAM_B', attributes: { certificateContent, expirationDate: '2027-12-01' } } }, { status: 201 })
+      }
+      if (method === 'DELETE' && path.startsWith('/certificates/')) {
+        deleted.push(path)
+        return new Response(null, { status: 204 })
+      }
+      if (method === 'DELETE' && path.startsWith('/profiles/')) {
+        // Simulate a concurrent request having already deleted the old profile (404 should not abort).
+        return new Response('{}', { status: 404 })
+      }
+      if (path.startsWith('/bundleIds?')) {
+        const id = new URL(url).searchParams.get('filter[identifier]')!
+        return Response.json({ data: [{ id: `B_${id}`, attributes: { identifier: id } }] })
+      }
+      if (path.startsWith('/profiles?')) {
+        const name = new URL(url).searchParams.get('filter[name]')!
+        return Response.json({ data: [{ id: 'P_ALREADY_DELETED', attributes: { name } }] })
+      }
+      if (method === 'POST' && path === '/profiles') {
+        const body = JSON.parse(init!.body as string)
+        return Response.json({ data: { id: `P_${body.data.attributes.name}`, attributes: { name: body.data.attributes.name, profileContent: `NEW_${body.data.attributes.name}`, expirationDate: '2027-12-01' } } }, { status: 201 })
+      }
+      return new Response('{}', { status: 404 })
+    }
+
+    // 1. Key swapped to Team B while Team A cert was being created: rejected & Team A cert revoked.
+    await expect(setupIosSigning(c, { appId: 'com.example.app', actor, distribution: 'app_store', fetchImpl }))
+      .rejects.toMatchObject({ status: 409, cause: { error: 'build_credentials_conflict' } })
+    expect(deleted).toEqual(['/certificates/C_TEAM_A'])
+    expect(state.stored.BUILD_CERTIFICATE_BASE64).toBeUndefined()
+
+    // 2. Unrelated widget profile added concurrently: cert merge retries cleanly, keeps widget profile, and ignores 404 on profile cleanup DELETE.
+    addWidgetOnCertCreate = true
+    const result = await setupIosSigning(c, { appId: 'com.example.app', actor, distribution: 'app_store', fetchImpl })
+    expect(result.profiles.map(p => p.bundle_id).sort()).toEqual(['com.example.app', 'com.example.app.widget'])
+    expect(Object.keys(JSON.parse(state.stored.CAPGO_IOS_PROVISIONING_MAP)).sort()).toEqual(['com.example.app', 'com.example.app.widget'])
   })
 })
 
@@ -481,12 +580,46 @@ describe('Android signing atomic initialization', () => {
     expect(second).toEqual({ app_id: 'com.example.app', created: false, alias: first.alias, sha256: first.sha256 })
     expect(state.stored.ANDROID_KEYSTORE_FILE).toBe(winningStored.ANDROID_KEYSTORE_FILE)
   })
+
+  it('selects the SHA-256 fingerprint matching KEYSTORE_KEY_ALIAS in a multi-entry PKCS#12 and returns null when ambiguous', () => {
+    const makeCert = (cn: string, serial: string) => {
+      const keys = forge.pki.rsa.generateKeyPair(1024)
+      const cert = forge.pki.createCertificate()
+      cert.publicKey = keys.publicKey
+      cert.serialNumber = serial
+      cert.validity.notBefore = new Date(0)
+      cert.validity.notAfter = new Date(4_000_000_000_000)
+      cert.setSubject([{ name: 'commonName', value: cn }])
+      cert.setIssuer([{ name: 'commonName', value: cn }])
+      cert.sign(keys.privateKey, forge.md.sha256.create())
+      const der = forge.asn1.toDer(forge.pki.certificateToAsn1(cert)).getBytes()
+      const sha256 = forge.md.sha256.create().update(der).digest().toHex().toUpperCase().match(/../g)!.join(':')
+      return { keys, cert, sha256 }
+    }
+    const oldEntry = makeCert('old', '01')
+    const releaseEntry = makeCert('release', '02')
+    const p12Old = forge.pkcs12.toPkcs12Asn1(oldEntry.keys.privateKey, [oldEntry.cert], 'pw', { friendlyName: 'old', useMac: false, algorithm: '3des' })
+    const p12Release = forge.pkcs12.toPkcs12Asn1(releaseEntry.keys.privateKey, [releaseEntry.cert], 'pw', { friendlyName: 'release', useMac: false, algorithm: '3des' })
+    const authSafeOld = forge.asn1.fromDer((((p12Old.value as forge.asn1.Asn1[])[1]!.value as forge.asn1.Asn1[])[1]!.value as forge.asn1.Asn1[])[0]!.value as string)
+    const authSafeRelease = forge.asn1.fromDer((((p12Release.value as forge.asn1.Asn1[])[1]!.value as forge.asn1.Asn1[])[1]!.value as forge.asn1.Asn1[])[0]!.value as string)
+    ;(authSafeOld.value as forge.asn1.Asn1[]).push(...(authSafeRelease.value as forge.asn1.Asn1[]))
+    ;((((p12Old.value as forge.asn1.Asn1[])[1]!.value as forge.asn1.Asn1[])[1]!.value as forge.asn1.Asn1[])[0]!).value = forge.asn1.toDer(authSafeOld).getBytes()
+    const multiBase64 = forge.util.encode64(forge.asn1.toDer(p12Old).getBytes())
+
+    expect(keystoreSha256FromStored({ ANDROID_KEYSTORE_FILE: multiBase64, KEYSTORE_STORE_PASSWORD: 'pw', KEYSTORE_KEY_ALIAS: 'release' })).toBe(releaseEntry.sha256)
+    expect(keystoreSha256FromStored({ ANDROID_KEYSTORE_FILE: multiBase64, KEYSTORE_STORE_PASSWORD: 'pw', KEYSTORE_KEY_ALIAS: 'old' })).toBe(oldEntry.sha256)
+    expect(keystoreSha256FromStored({ ANDROID_KEYSTORE_FILE: multiBase64, KEYSTORE_STORE_PASSWORD: 'pw', KEYSTORE_KEY_ALIAS: 'missing' })).toBeNull()
+    expect(keystoreSha256FromStored({ ANDROID_KEYSTORE_FILE: multiBase64, KEYSTORE_STORE_PASSWORD: 'pw' })).toBeNull()
+  })
 })
 
 describe('code sync key rotation', () => {
   beforeEach(() => {
     stubTestEnv()
     state.queries = []
+    state.ownerOrg = 'org-1'
+    state.codeSyncRow = null
+    state.codeSyncUpdateMatches = true
   })
 
   it('re-seals a row opened with the previous key under the current key', async () => {
@@ -508,6 +641,45 @@ describe('code sync key rotation', () => {
     expect(update!.params?.[0]).toBe('com.example.app')
     expect(update!.params?.[1]).toBe(oldSealed.keyVersion)
     expect(update!.params?.[3]).not.toBe(oldSealed.keyVersion)
+  })
+
+  it('hides former-org code sync after transfer, returns 409 for unreadable branch-only saves, and rejects stale branch-only overwrites', async () => {
+    const token = 'github_pat_11AAAAAAA0abcdefghijklmnopqrstuvwxyz0123456789'
+    const sealed = await sealBuildCredentials({
+      secret: envMap.BUILD_CREDENTIALS_ENCRYPTION_KEY,
+      appId: 'com.example.app',
+      platform: 'code_sync',
+      credentials: { token },
+    })
+    state.codeSyncRow = {
+      app_id: 'com.example.app',
+      owner_org: 'old-org',
+      provider: 'github',
+      repository: 'octo/app',
+      branch: 'main',
+      ciphertext: sealed.ciphertext,
+      key_version: sealed.keyVersion,
+      account_login: 'octo',
+      updated_at: '2026-12-04T00:00:00.000Z',
+    }
+    state.ownerOrg = 'new-org'
+    const statusRes = await getCodeSync(c, 'com.example.app')
+    expect(await statusRes.json()).toMatchObject({ configured: false, repository: null })
+
+    // Same org, unreadable saved ciphertext on blank-token save returns actionable 409 instead of 500.
+    state.ownerOrg = 'old-org'
+    state.codeSyncRow = { ...state.codeSyncRow, ciphertext: 'corrupt-ciphertext' }
+    await expect(putCodeSync(c, 'user-1', { app_id: 'com.example.app', repository: 'octo/app', branch: 'dev', token: '' }))
+      .rejects.toMatchObject({ status: 409, cause: { error: 'code_sync_token_unreadable' } })
+
+    // Same org, valid token, but row changed concurrently while GitHub verified -> 409 code_sync_conflict (no stale token write-back).
+    state.codeSyncRow = { ...state.codeSyncRow, ciphertext: sealed.ciphertext }
+    state.codeSyncUpdateMatches = false
+    const ghFetch = async (url: string) => url.endsWith('/user')
+      ? Response.json({ login: 'octo' })
+      : Response.json({ permissions: { push: true }, default_branch: 'main' })
+    await expect(putCodeSync(c, 'user-1', { app_id: 'com.example.app', repository: 'octo/app', branch: 'dev', token: '' }, ghFetch))
+      .rejects.toMatchObject({ status: 409, cause: { error: 'code_sync_conflict' } })
   })
 })
 

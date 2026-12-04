@@ -106,20 +106,32 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     // commondir or gitdir file it plants is ever read by this root git process. A `.git` the
     // sandbox user creates in the workspace is ignored by git (paths named .git are never added).
     `GIT_DIR="\${CAPGO_GIT_DIR:-${TERMINAL_GIT_DIR}}"; GIT_WORK_TREE="$PWD"; export GIT_DIR GIT_WORK_TREE`,
+    // Serialize git sync operations on this GIT_DIR (kernel releases fd 9 on exit or SIGKILL).
+    'mkdir -p "$(dirname "$GIT_DIR")" || exit 1',
+    'if command -v flock >/dev/null 2>&1; then exec 9>"${GIT_DIR}.lock" && flock 9 || exit 1; fi',
     'g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false -c protocol.ext.allow=never -c user.name="$CAPGO_GIT_AUTHOR_NAME" -c user.email="$CAPGO_GIT_AUTHOR_EMAIL" "$@"; }',
     'ensure_repo() {',
     '  mkdir -p "$GIT_DIR" && chmod 700 "$GIT_DIR" || return 1',
+    '  if [ -f "$GIT_DIR/HEAD" ]; then',
+    '    prev_url=$(cat "$GIT_DIR/.capgo-repo-url" 2>/dev/null || g remote get-url origin 2>/dev/null || true)',
+    '    if [ -n "$prev_url" ] && [ "$prev_url" != "$CAPGO_GIT_REPOSITORY_URL" ]; then',
+    // Never push or merge commit history from a previous repository into a different repository.
+    '      rm -rf "$GIT_DIR" && mkdir -p "$GIT_DIR" && chmod 700 "$GIT_DIR" || return 1',
+    '    fi',
+    '  fi',
     '  [ -f "$GIT_DIR/HEAD" ] || g init -q -b "$CAPGO_GIT_BRANCH" || return 1',
     '  if g remote get-url origin >/dev/null 2>&1; then g remote set-url origin "$CAPGO_GIT_REPOSITORY_URL"; else g remote add origin "$CAPGO_GIT_REPOSITORY_URL"; fi',
+    '  printf "%s\\n" "$CAPGO_GIT_REPOSITORY_URL" > "$GIT_DIR/.capgo-repo-url"',
     '}',
   ]
   if (action === 'push') {
     return [
       ...common,
       'ensure_repo || exit 1',
-      // A new project would otherwise push node_modules: ignore dependencies when the project has no .gitignore.
-      // Check -L too so a dangling symlink cannot redirect this root write outside the workspace.
-      String.raw`[ -e .gitignore ] || [ -L .gitignore ] || printf 'node_modules/\n.DS_Store\n' > .gitignore`,
+      // A new project would otherwise push node_modules: seed default ignores in root-owned GIT_DIR/info/exclude
+      // (never writing a file as root inside the writable workspace) while preserving any project .gitignore.
+      'mkdir -p "$GIT_DIR/info" || exit 1',
+      String.raw`if [ -e .gitignore ] || [ -L .gitignore ]; then : > "$GIT_DIR/info/exclude"; else printf 'node_modules/\n.DS_Store\n' > "$GIT_DIR/info/exclude"; fi`,
       'g add -A || exit 1',
       'if [ ! -f "$GIT_DIR/MERGE_HEAD" ] && g diff --cached --quiet 2>/dev/null && g rev-parse -q --verify HEAD >/dev/null; then echo "No changes to commit."; else g commit -q -m "$CAPGO_GIT_MESSAGE" || exit 1; fi',
       'push_out=$(g push -u origin "HEAD:refs/heads/$CAPGO_GIT_BRANCH" 2>&1) || { printf "%s\\n" "$push_out"; if printf "%s\\n" "$push_out" | grep -qE "\\[rejected\\]|non-fast-forward|fetch first"; then echo "CAPGO_GIT_PUSH_REJECTED"; fi; exit 1; }',
@@ -130,12 +142,14 @@ export function buildGitSyncScript(action: GitSyncAction): string {
   return [
     ...common,
     'ensure_repo || exit 1',
+    'if [ -f "$GIT_DIR/MERGE_HEAD" ]; then echo "A merge is already in progress. Finish resolving it and push, or abort it before pulling again."; echo "CAPGO_GIT_PENDING_MERGE"; exit 1; fi',
     // ls-remote tells an unreachable or unauthorized repository (failure) from a repository with
     // nothing pushed yet (no branches at all) and from a repository without this branch.
     'heads=$(g ls-remote --heads origin 2>&1) || { echo "$heads"; echo "Could not read the repository: check that the saved token can still read it."; exit 1; }',
     'if [ -z "$heads" ]; then echo "CAPGO_GIT_REMOTE_EMPTY"; exit 0; fi',
     'printf "%s\\n" "$heads" | cut -f2 | grep -qxF "refs/heads/$CAPGO_GIT_BRANCH" || { echo "CAPGO_GIT_BRANCH_MISSING"; exit 1; }',
-    'g fetch -q origin "$CAPGO_GIT_BRANCH" 2>&1 || exit 1',
+    // Fetch the exact branch ref verified above (never a same-named tag).
+    'g fetch -q --no-tags origin "+refs/heads/$CAPGO_GIT_BRANCH:refs/remotes/origin/$CAPGO_GIT_BRANCH" 2>&1 || exit 1',
     'if g rev-parse -q --verify HEAD >/dev/null; then',
     // --allow-unrelated-histories lets a fresh workspace that committed before pulling merge with a repo initialized with a README.
     '  g merge --no-edit --allow-unrelated-histories FETCH_HEAD 2>&1 || { if [ -f "$GIT_DIR/MERGE_HEAD" ]; then echo "Conflicted files:"; g diff --name-only --diff-filter=U; echo "CAPGO_GIT_MERGE_CONFLICT"; fi; exit 1; }',
@@ -167,7 +181,7 @@ export interface GitSyncResult {
   ok: boolean
   action: GitSyncAction
   commit?: string
-  status: 'pushed' | 'pulled' | 'remote_empty' | 'branch_missing' | 'push_rejected' | 'merge_conflict' | 'failed'
+  status: 'pushed' | 'pulled' | 'remote_empty' | 'branch_missing' | 'push_rejected' | 'merge_conflict' | 'pending_merge' | 'failed'
   output: string
 }
 
@@ -183,6 +197,8 @@ export function summarizeGitSync(action: GitSyncAction, exitCode: number, rawOut
     return { ok: false, action, status: 'branch_missing', output: clean || 'The repository has no branch with this name. Push to create it, or save another branch in the Capgo console.' }
   if (hasMarker('CAPGO_GIT_PUSH_REJECTED'))
     return { ok: false, action, status: 'push_rejected', output: clean }
+  if (hasMarker('CAPGO_GIT_PENDING_MERGE'))
+    return { ok: false, action, status: 'pending_merge', output: clean }
   if (hasMarker('CAPGO_GIT_MERGE_CONFLICT'))
     return { ok: false, action, status: 'merge_conflict', output: clean }
   if (exitCode !== 0)

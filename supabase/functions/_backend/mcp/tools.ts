@@ -1442,7 +1442,7 @@ const phoneInstallTools: McpTool[] = [
     outputSchema: MCP_OUTPUT_SCHEMAS.capgo_setup_ios_signing,
     title: 'Set up iOS signing without a Mac',
     description: 'Create the iOS signing files on Capgo\'s servers from the App Store Connect API key saved for the app, so iOS builds need no Mac: reuses the stored distribution certificate or creates one, registers the iPhones enrolled with capgo_get_ios_device_registration_link, registers the bundle id, and creates the Ad Hoc (install from a link on registered iPhones) or App Store (TestFlight / store) provisioning profiles, then saves them as the app\'s stored iOS credentials. '
-      + 'Requires app admin rights (app.update_settings) and APPLE_KEY_ID, APPLE_ISSUER_ID and APPLE_KEY_CONTENT stored for iOS: the user creates the key in App Store Connect (Users and Access > Integrations, Admin or App Manager) and saves the .p8 in the Capgo console (app > Builds > Signing credentials); never ask for it in chat. '
+      + 'Requires app admin rights (app.update_settings) and APPLE_KEY_ID, APPLE_ISSUER_ID and APPLE_KEY_CONTENT stored for iOS: an Apple account admin creates a team API key with the Admin role in App Store Connect (Users and Access > Integrations) and saves the .p8 in the Capgo console (app > Builds > Signing credentials); never ask for it in chat. '
       + 'Ad Hoc needs at least one registered iPhone (error no_registered_devices). Run it again after new iPhones register. Creating a certificate uses one of the team\'s limited distribution certificates. '
       + 'Returns distribution, team_id, certificate, profiles, registered_devices and failed_devices. Then build with use_stored_credentials and build_options {"iosDistribution":"ad_hoc","outputUploadEnabled":true}.',
     input: {
@@ -1572,7 +1572,7 @@ const terminalTools: McpTool[] = [
   terminalTool({
     name: 'capgo_terminal_git_pull',
     title: 'Restore terminal code from GitHub',
-    description: `Restore the app's code from its saved GitHub repository into the cloud terminal: in a new session it checks out the saved branch in /workspace/project; in a session that already has commits it merges the repository's new commits. Call it right after capgo_start_terminal to continue earlier work, then run npm install. Requires app admin rights (app.update_settings) and a repository saved in the Capgo console (see capgo_get_code_sync). Returns data.status pulled, remote_empty (nothing pushed yet), branch_missing, merge_conflict or failed (also when the repository cannot be read), and data.commit. ${TERMINAL_LIMITS}`,
+    description: `Restore the app's code from its saved GitHub repository into the cloud terminal: in a new session it checks out the saved branch in /workspace/project; in a session that already has commits it merges the repository's new commits. Call it right after capgo_start_terminal to continue earlier work, then run npm install. Requires app admin rights (app.update_settings) and a repository saved in the Capgo console (see capgo_get_code_sync). Returns data.status pulled, remote_empty (nothing pushed yet), branch_missing, merge_conflict, pending_merge or failed (also when the repository cannot be read), and data.commit. ${TERMINAL_LIMITS}`,
     input: { appId, session_id: terminalSessionId },
     annotations: WRITE,
     path: input => `/build/terminal/${enc(String(input.session_id))}/git/pull`,
