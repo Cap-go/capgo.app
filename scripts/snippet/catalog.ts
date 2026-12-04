@@ -16,9 +16,11 @@ export const SNIPPETS: readonly { name: string, source: string, rule?: SnippetRu
     name: 'legacy_cli_manifest_warning',
     source: 'cloudflare_workers/legacy_cli_manifest_warning/index.js',
     rule: {
-      name: 'sb.capgo.app: legacy CLI calls, and Auth relayed to our GoTrue',
+      name: 'sb.capgo.app: legacy CLI calls, PostgREST closed to the public, and Auth relayed to our GoTrue',
       expression: [
-        '(http.host eq "sb.capgo.app" and http.request.method eq "POST" and http.request.uri.path eq "/rest/v1/rpc/get_organization_cli_warnings")',
+        // Every PostgREST call: old CLIs go to /private/legacy_cli/rest, the secret key
+        // passes, anything else gets a 403.
+        '(http.host eq "sb.capgo.app" and starts_with(http.request.uri.path, "/rest/v1/"))',
         'or (http.host eq "sb.capgo.app" and (http.request.uri.path eq "/functions/v1/bundle"',
         'or starts_with(http.request.uri.path, "/functions/v1/files/")',
         'or starts_with(http.request.uri.path, "/functions/v1/private/")))',

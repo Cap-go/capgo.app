@@ -17,6 +17,7 @@ import { app as channel_stats } from '../../supabase/functions/_backend/private/
 import { app as config } from '../../supabase/functions/_backend/private/config.ts'
 import { app as configBuilder } from '../../supabase/functions/_backend/private/config_builder.ts'
 import { app as console_data } from '../../supabase/functions/_backend/private/console_data.ts'
+import { app as legacy_cli_rest } from '../../supabase/functions/_backend/private/legacy_cli_rest.ts'
 import { app as create_device } from '../../supabase/functions/_backend/private/create_device.ts'
 import { app as credits } from '../../supabase/functions/_backend/private/credits.ts'
 import { app as customDomains } from '../../supabase/functions/_backend/private/custom_domains.ts'
@@ -186,6 +187,7 @@ appPrivate.route('/plan_prices', plan_prices)
 appPrivate.route('/changelog', changelog)
 appPrivate.route('/config', config)
 appPrivate.route('/console', console_data)
+appPrivate.route('/legacy_cli/rest', legacy_cli_rest)
 appPrivate.route('/assistant', assistant)
 appPrivate.route('/config/builder', configBuilder)
 appPrivate.route('/custom_domains', customDomains)
