@@ -13,7 +13,7 @@ vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/notifications.ts', () => ({
-  sendNotifOrg: sendNotifOrgMock,
+  sendNotifOrgWithResult: sendNotifOrgMock,
 }))
 
 vi.mock('../supabase/functions/_backend/utils/org_email_notifications.ts', () => ({
@@ -85,7 +85,7 @@ describe('plugin notification trigger', () => {
   })
 
   it('returns non-2xx when a queued org notification is not delivered', async () => {
-    sendNotifOrgMock.mockResolvedValue(false)
+    sendNotifOrgMock.mockResolvedValue({ sent: false })
 
     const response = await requestPluginNotifications([orgQueueItem()])
     const body = await response.text()
@@ -108,14 +108,27 @@ describe('plugin notification trigger', () => {
     expect(body.results).toEqual([{ status: 'throttled', lastSendAt }])
   })
 
+  it('returns persisted claim lastSendAt when a queued org notification is delivered', async () => {
+    const claimedAt = '2026-06-07T23:59:59.000Z'
+    sendNotifOrgMock.mockResolvedValue({ sent: true, lastSendAt: claimedAt })
+
+    const response = await requestPluginNotifications([orgQueueItem()])
+    const body = await response.json() as { failed: number, processed: number, results: Array<{ lastSendAt?: string, status: string }>, throttled: number }
+
+    expect(response.status).toBe(200)
+    expect(body).toMatchObject({ processed: 1, failed: 0, throttled: 0 })
+    expect(body.results).toEqual([{ status: 'delivered', lastSendAt: claimedAt }])
+  })
+
   it('accepts delivered org member notifications after durable per-recipient delivery', async () => {
     sendNotifToOrgMembersOnceMock.mockResolvedValue('sent')
 
     const response = await requestPluginNotifications([orgMembersQueueItem()])
-    const body = await response.json() as { processed: number, failed: number }
+    const body = await response.json() as { failed: number, processed: number, results: Array<{ reason?: string, status: string }> }
 
     expect(response.status).toBe(200)
     expect(body).toMatchObject({ processed: 1, failed: 0 })
+    expect(body.results).toEqual([{ status: 'delivered' }])
     expect(sendNotifToOrgMembersOnceMock).toHaveBeenCalledTimes(1)
     expect(sendNotifToOrgMembersOnceMock).toHaveBeenCalledWith(
       expect.anything(),
@@ -133,11 +146,11 @@ describe('plugin notification trigger', () => {
     sendNotifToOrgMembersOnceMock.mockResolvedValue(outcome)
 
     const response = await requestPluginNotifications([orgMembersQueueItem()])
-    const body = await response.json() as { processed: number, failed: number, results: Array<{ status: string }> }
+    const body = await response.json() as { failed: number, processed: number, results: Array<{ reason?: string, status: string }> }
 
     expect(response.status).toBe(200)
     expect(body).toMatchObject({ processed: 1, failed: 0 })
-    expect(body.results).toEqual([{ status: 'settled' }])
+    expect(body.results).toEqual([{ status: 'settled', reason: outcome }])
   })
 
   it('keeps transient org member notification failures retryable', async () => {

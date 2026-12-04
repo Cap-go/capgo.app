@@ -1,6 +1,8 @@
+import { parseCronExpression } from 'cron-schedule'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { queuePluginOrgMembersNotification as queueRuntimePluginOrgMembersNotification, queuePluginOrgNotification as queueRuntimePluginOrgNotification } from '../supabase/functions/_backend/plugin_runtime/utils/plugin_notification_queue.ts'
 import { flushQueuedPluginNotifications } from '../supabase/functions/_backend/utils/plugin_notification_flush.ts'
-import { PLUGIN_NOTIFICATION_QUEUE_PREFIX } from '../supabase/functions/_backend/utils/plugin_notification_queue.ts'
+import { buildPluginNotificationThrottleKey, PLUGIN_NOTIFICATION_QUEUE_PREFIX, PLUGIN_NOTIFICATION_THROTTLE_PREFIX, queuePluginOrgMembersNotification, queuePluginOrgNotification } from '../supabase/functions/_backend/utils/plugin_notification_queue.ts'
 
 const deliverMock = vi.hoisted(() => vi.fn())
 vi.mock('../supabase/functions/_backend/triggers/plugin_notifications.ts', () => ({
@@ -66,9 +68,24 @@ function queueItem(eventName: string) {
   })
 }
 
+function orgMembersQueueItem(eventName: string) {
+  return JSON.stringify({
+    type: 'org_members',
+    eventName,
+    preferenceKey: 'device_error',
+    eventData: { app_id: 'com.test.app' },
+    orgId: 'org-1',
+    uniqId: `uniq-${eventName}`,
+    cron: '0 0 * * 0',
+    audience: 'admins',
+    enqueuedAt: new Date().toISOString(),
+  })
+}
+
 describe('plugin notification flush', () => {
   afterEach(() => {
     deliverMock.mockReset()
+    vi.useRealTimers()
     vi.unstubAllGlobals()
     if (originalApiSecret === undefined)
       delete process.env.API_SECRET
@@ -172,7 +189,7 @@ describe('plugin notification flush', () => {
       failed: 0,
       throttled: 0,
       invalid: 0,
-      results: [{ status: 'delivered' }],
+      results: [{ status: 'delivered', lastSendAt: new Date().toISOString() }],
     })
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
@@ -183,8 +200,227 @@ describe('plugin notification flush', () => {
 
     expect(result).toMatchObject({ scanned: 1, transferred: 1, deleted: 1, failed: 0 })
     expect(store.values.has(successKey)).toBe(false)
+    const throttlePut = store.puts.find(({ key }) => key === buildPluginNotificationThrottleKey(successKey))
+    expect(throttlePut?.options?.expirationTtl).toBeGreaterThanOrEqual(60)
+    expect(throttlePut?.options?.expirationTtl).toBeLessThanOrEqual(7 * 24 * 60 * 60)
     expect(deliverMock).toHaveBeenCalledTimes(1)
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('suppresses delivered org notifications using the persisted claim timestamp', async () => {
+    vi.useFakeTimers()
+    const claimedAt = new Date('2026-06-03T11:59:55.000Z')
+    const completedAt = new Date('2026-06-03T12:00:00.000Z')
+    vi.setSystemTime(completedAt)
+    const expectedTtl = Math.ceil((parseCronExpression('0 0 * * 1').getNextDate(claimedAt).getTime() - completedAt.getTime()) / 1000)
+
+    const key = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org:org-1:org%3Amissing_payment:hash`
+    const store = createStore({ [key]: queueItem('org:missing_payment') })
+    deliverMock.mockResolvedValue({
+      processed: 1,
+      failed: 0,
+      throttled: 0,
+      invalid: 0,
+      results: [{ status: 'delivered', lastSendAt: claimedAt.toISOString() }],
+    })
+
+    const result = await flushQueuedPluginNotifications(createContext({
+      PLUGIN_NOTIFICATION_QUEUE: store,
+    }, true))
+
+    expect(result).toMatchObject({ scanned: 1, transferred: 1, deleted: 1, failed: 0 })
+    expect(store.values.has(key)).toBe(false)
+    const throttlePut = store.puts.find(({ key: putKey }) => putKey === buildPluginNotificationThrottleKey(key))
+    expect(throttlePut?.options?.expirationTtl).toBe(expectedTtl)
+  })
+
+  it('does not skip the next cron window when an org delivery straddles a cron boundary', async () => {
+    vi.useFakeTimers()
+    // Claimed 1s before the Monday 00:00 cron boundary, finished 1s after.
+    const boundary = parseCronExpression('0 0 * * 1').getNextDate(new Date('2026-06-03T12:00:00.000Z'))
+    const claimedAt = new Date(boundary.getTime() - 1000)
+    const completedAt = new Date(boundary.getTime() + 1000)
+    vi.setSystemTime(completedAt)
+
+    const key = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org:org-1:org%3Amissing_payment:hash`
+    const store = createStore({ [key]: queueItem('org:missing_payment') })
+    deliverMock.mockResolvedValue({
+      processed: 1,
+      failed: 0,
+      throttled: 0,
+      invalid: 0,
+      results: [{ status: 'delivered', lastSendAt: claimedAt.toISOString() }],
+    })
+
+    const result = await flushQueuedPluginNotifications(createContext({
+      PLUGIN_NOTIFICATION_QUEUE: store,
+    }, true))
+
+    expect(result).toMatchObject({ scanned: 1, transferred: 1, deleted: 1, failed: 0 })
+    expect(store.values.has(key)).toBe(false)
+    expect(store.puts.filter(({ key: putKey }) => putKey.startsWith(PLUGIN_NOTIFICATION_THROTTLE_PREFIX))).toEqual([])
+  })
+
+  it.each([
+    { label: 'delivered (sent)', itemResult: { status: 'delivered' as const }, expectedTtl: 7 * 24 * 60 * 60 },
+    { label: 'settled already_claimed', itemResult: { status: 'settled' as const, reason: 'already_claimed' as const }, expectedTtl: 7 * 24 * 60 * 60 },
+    { label: 'settled org_not_found', itemResult: { status: 'settled' as const, reason: 'org_not_found' as const }, expectedTtl: 7 * 24 * 60 * 60 },
+    { label: 'settled no_recipients', itemResult: { status: 'settled' as const, reason: 'no_recipients' as const }, expectedTtl: 24 * 60 * 60 },
+  ])('suppresses org_members in-process outcome: $label', async ({ itemResult, expectedTtl }) => {
+    const key = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org_members:org-1:device%3Aupgrade_blocked:hash`
+    const store = createStore({ [key]: orgMembersQueueItem('device:upgrade_blocked') })
+    deliverMock.mockResolvedValue({
+      processed: 1,
+      failed: 0,
+      throttled: 0,
+      invalid: 0,
+      results: [itemResult],
+    })
+
+    const result = await flushQueuedPluginNotifications(createContext({
+      PLUGIN_NOTIFICATION_QUEUE: store,
+    }, true))
+
+    expect(result).toMatchObject({ scanned: 1, transferred: 1, deleted: 1, failed: 0 })
+    expect(store.values.has(key)).toBe(false)
+    const throttlePut = store.puts.find(({ key: putKey }) => putKey === buildPluginNotificationThrottleKey(key))
+    expect(throttlePut?.options?.expirationTtl).toBe(expectedTtl)
+    expect(store.deletes).toEqual([key])
+  })
+
+  it.each([
+    { label: 'delivered', responseResult: { status: 'delivered' }, expectedTtl: 7 * 24 * 60 * 60 },
+    { label: 'settled already_claimed', responseResult: { status: 'settled', reason: 'already_claimed' }, expectedTtl: 7 * 24 * 60 * 60 },
+    { label: 'settled org_not_found', responseResult: { status: 'settled', reason: 'org_not_found' }, expectedTtl: 7 * 24 * 60 * 60 },
+    { label: 'settled no_recipients', responseResult: { status: 'settled', reason: 'no_recipients' }, expectedTtl: 24 * 60 * 60 },
+    { label: 'settled without reason (legacy trigger)', responseResult: { status: 'settled' }, expectedTtl: 24 * 60 * 60 },
+  ])('suppresses org_members HTTP trigger outcome: $label', async ({ responseResult, expectedTtl }) => {
+    const key = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org_members:org-1:device%3Adowngrade_blocked:hash`
+    const store = createStore({ [key]: orgMembersQueueItem('device:downgrade_blocked') })
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      failed: 0,
+      processed: 1,
+      results: [responseResult],
+      throttled: 0,
+    }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    process.env.API_SECRET = 'secret'
+    process.env.CLOUDFLARE_FUNCTION_URL = 'https://api.capgo.test'
+
+    const result = await flushQueuedPluginNotifications(createContext({
+      PLUGIN_NOTIFICATION_QUEUE: store,
+    }))
+
+    expect(result).toMatchObject({ scanned: 1, transferred: 1, deleted: 1, failed: 0 })
+    expect(store.values.has(key)).toBe(false)
+    const throttlePut = store.puts.find(({ key: putKey }) => putKey === buildPluginNotificationThrottleKey(key))
+    expect(throttlePut?.options?.expirationTtl).toBe(expectedTtl)
+    expect(store.deletes).toEqual([key])
+  })
+
+  it('does not suppress retryable org_members failures (in-process failed or thrown)', async () => {
+    const failedKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org_members:org-1:failed:hash`
+    const thrownKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org_members:org-1:thrown:hash`
+    const store = createStore({
+      [failedKey]: orgMembersQueueItem('failed'),
+      [thrownKey]: orgMembersQueueItem('thrown'),
+    })
+    deliverMock
+      .mockResolvedValueOnce({
+        processed: 0,
+        failed: 1,
+        throttled: 0,
+        invalid: 0,
+        results: [{ status: 'failed' }],
+      })
+      .mockRejectedValueOnce(new Error('transient db outage'))
+
+    const result = await flushQueuedPluginNotifications(createContext({
+      PLUGIN_NOTIFICATION_QUEUE: store,
+    }, true))
+
+    expect(result).toMatchObject({ scanned: 2, transferred: 0, deleted: 0, failed: 2 })
+    expect(store.values.has(failedKey)).toBe(true)
+    expect(store.values.has(thrownKey)).toBe(true)
+    expect(store.puts.filter(({ key }) => key.startsWith(PLUGIN_NOTIFICATION_THROTTLE_PREFIX))).toEqual([])
+    expect(store.deletes).toEqual([
+      'plugin:notif:processing:v1:org_members:org-1:failed:hash',
+      'plugin:notif:processing:v1:org_members:org-1:thrown:hash',
+    ])
+  })
+
+  it('caches queued and throttled lookups for 3600s in both backend and plugin_runtime queue helpers', async () => {
+    const cases = [
+      {
+        name: 'backend org',
+        enqueue: (c: any) => queuePluginOrgNotification(c, 'org:missing_payment', { app_id: 'com.test.app' }, 'org-1', 'com.test.app', '0 0 * * 1', 'owner@example.com'),
+      },
+      {
+        name: 'backend org_members',
+        enqueue: (c: any) => queuePluginOrgMembersNotification(c, {
+          eventName: 'device:upgrade_blocked',
+          preferenceKey: 'device_error',
+          eventData: { app_id: 'com.test.app' },
+          orgId: 'org-1',
+          uniqId: 'com.test.app',
+          cron: '0 0 * * 0',
+          audience: 'admins',
+        }),
+      },
+      {
+        name: 'plugin_runtime org',
+        enqueue: (c: any) => queueRuntimePluginOrgNotification(c, 'org:missing_payment', { app_id: 'com.test.app' }, 'org-1', 'com.test.app', '0 0 * * 1', 'owner@example.com'),
+      },
+      {
+        name: 'plugin_runtime org_members',
+        enqueue: (c: any) => queueRuntimePluginOrgMembersNotification(c, {
+          eventName: 'device:upgrade_blocked',
+          preferenceKey: 'device_error',
+          eventData: { app_id: 'com.test.app' },
+          orgId: 'org-1',
+          uniqId: 'com.test.app',
+          cron: '0 0 * * 0',
+          audience: 'admins',
+        }),
+      },
+    ]
+
+    for (const testCase of cases) {
+      const cacheEntries = new Map<string, Response>()
+      const cachePutHeaders: string[] = []
+      const fakeCache = {
+        async match(req: Request) {
+          return cacheEntries.get(req.url)?.clone()
+        },
+        async put(req: Request, res: Response) {
+          cachePutHeaders.push(res.headers.get('Cache-Control') ?? '')
+          cacheEntries.set(req.url, res.clone())
+        },
+        async delete(req: Request) {
+          return cacheEntries.delete(req.url)
+        },
+      }
+      vi.stubGlobal('caches', { open: vi.fn(async () => fakeCache) })
+
+      const kvGet = vi.fn(async (key: string) => key.startsWith(PLUGIN_NOTIFICATION_THROTTLE_PREFIX) ? '2026-06-03T00:00:00.000Z' : null)
+      const kvPut = vi.fn(async () => undefined)
+      const c = {
+        env: { PLUGIN_NOTIFICATION_QUEUE: { get: kvGet, put: kvPut } },
+        get: () => 'request-id',
+        req: { url: 'https://plugin.capgo.test/updates', raw: { cf: {}, headers: new Headers() } },
+      }
+
+      // First call misses edge cache, sees throttle key in KV, and populates edge cache with 3600s TTL.
+      await expect(testCase.enqueue(c)).resolves.toBe(true)
+      expect(kvGet, testCase.name).toHaveBeenCalledTimes(1)
+      expect(kvPut, testCase.name).not.toHaveBeenCalled()
+      expect(cachePutHeaders, testCase.name).toEqual(['public, s-maxage=3600'])
+
+      // Second call hits edge cache and makes zero KV reads or writes.
+      await expect(testCase.enqueue(c)).resolves.toBe(true)
+      expect(kvGet, testCase.name).toHaveBeenCalledTimes(1)
+      expect(kvPut, testCase.name).not.toHaveBeenCalled()
+    }
   })
 
   it('logs the trigger URL when HTTP transfer fails', async () => {
