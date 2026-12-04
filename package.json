@@ -156,6 +156,7 @@
     "plugin-state:set": "bun scripts/set-updates-edge-cache.ts --secret=PLUGIN_STATE_KV",
     "plugin-state:timing": "bun scripts/set-updates-edge-cache.ts --secret=PLUGIN_STATE_TIMING",
     "snippet-edge-answer:set": "bun scripts/set-updates-edge-cache.ts --secret=SNIPPET_EDGE_ANSWER",
+    "snippet-edge-channel-self:set": "bun scripts/set-updates-edge-cache.ts --secret=SNIPPET_EDGE_CHANNEL_SELF",
     "snippet-edge-answer:purge": "bun scripts/set-updates-edge-cache.ts --secret=SNIPPET_EDGE_ANSWER --purge-only",
     "snippet-edge-stats:setup": "bun scripts/setup-snippet-edge-stats.ts",
     "types:dev": "BRANCH=development bun ./scripts/getTypes.mjs",

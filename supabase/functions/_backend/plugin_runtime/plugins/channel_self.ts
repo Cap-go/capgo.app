@@ -23,8 +23,9 @@ import { channelSelfGetRequestSchema, channelSelfRequestSchema, isDevicePlatform
 import { getAppOwnerWithEdgeCache, getChannelByNameWithEdgeCache, getCompatibleChannelsWithEdgeCache } from '../utils/pluginEdgeCacheReads.ts'
 import { abandonPluginStateRequest, createPluginStateDatabase, isPluginStateMiss, markPluginStateResponse, startPluginStateRequest } from '../utils/pluginState.ts'
 import { buildRateLimitInfo, onPremiseAppResponse } from '../utils/rateLimitInfo.ts'
+import { getSnippetEdgeReplay, setSnippetChannelSelfFill } from '../utils/snippetEdgeAnswer.ts'
 import { logSkippedSupabaseWrite, shouldSkipChannelSelfPostgresFallback } from '../utils/supabase_write_guard.ts'
-import { shouldUseUpdatesEdgeCache } from '../utils/updatesEdgeCache.ts'
+import { planValidUntilMs, shouldUseUpdatesEdgeCache } from '../utils/updatesEdgeCache.ts'
 import { backgroundTask, isDeprecatedPluginVersion, isLimited } from '../utils/utils.ts'
 
 // Minimum versions for local channel storage behavior
@@ -34,6 +35,8 @@ const CHANNEL_SELF_MIN_V7 = '7.34.0'
 const CHANNEL_SELF_MIN_V8 = '8.0.0'
 
 const PLAN_MAU_ACTIONS: Array<'mau'> = ['mau']
+/** A failed owner read must fail the replay (retried), never read as a deleted app. */
+const REPLAY_OWNER_PG_OPTIONS = { rethrowReadOnlyConnectionErrors: true }
 const LEGACY_PLUGIN_UPGRADE_EVENT = 'plugin:legacy_channel_upgrade'
 const LEGACY_PLUGIN_UPGRADE_CRON = '0 0 * * *'
 
@@ -441,7 +444,7 @@ async function put(c: Context, drizzleClient: ReturnType<typeof getDrizzleClient
   if ('response' in requestContext) {
     return requestContext.response
   }
-  const { device } = requestContext
+  const { appOwner, device } = requestContext
 
   const isNewVersion = isChannelSelfLocalChannelStorageVersion(c, body, 'PUT')
 
@@ -449,6 +452,10 @@ async function put(c: Context, drizzleClient: ReturnType<typeof getDrizzleClient
   if (isNewVersion) {
     cloudlog({ requestId: c.get('requestId'), message: 'Plugin vX.34.0+ detected in getChannel, using channel from request body' })
     const channelOverride = body.channel
+    // The answer echoes the body: the snippet may build it (snippetEdgeAnswer.ts, v8 fill).
+    await setSnippetChannelSelfFill(c, app_id, {
+      planValidUntil: planValidUntilMs(appOwner),
+    })
 
     if (channelOverride) {
       // Return the channel they sent (it's stored locally)
@@ -504,6 +511,36 @@ async function put(c: Context, drizzleClient: ReturnType<typeof getDrizzleClient
     channel: finalChannel.name,
     status: 'default',
   })
+}
+
+/**
+ * Stats of a PUT /channel_self the Cloudflare Snippet answered without a
+ * worker (v8 fill), replayed from Logpush: the `getChannel` stat and device
+ * row the worker writes for a plugin x.34.0+ answer. The decision was made by
+ * the snippet and is not recomputed; the owner comes from the owner cache.
+ */
+export async function recordSnippetChannelSelf(c: Context, body: DeviceLink) {
+  await enforceServingPolicy(c, body.app_id)
+  const pluginState = await startPluginStateRequest(c, body.app_id, body.device_id ?? '')
+  const stateDatabase = pluginState ? createPluginStateDatabase(c, pluginState) : null
+  const lazyClient = stateDatabase ? stateDatabase.lazy : createLazyPgClient(c, true)
+  try {
+    const owner = stateDatabase
+      ? { value: await getAppOwnerPostgres(c, body.app_id, stateDatabase.drizzle, PLAN_MAU_ACTIONS, REPLAY_OWNER_PG_OPTIONS), lookupFailed: false }
+      : await getAppOwnerWithEdgeCache(c, body.app_id, getDrizzleClient(lazyClient.client, { logger: false }), PLAN_MAU_ACTIONS, REPLAY_OWNER_PG_OPTIONS)
+    // Deleted or no longer a cloud app: nothing to attribute the answer to.
+    if (!owner.value) {
+      if (owner.lookupFailed)
+        throw new Error('snippet edge replay owner lookup failed')
+      return c.json(BRES)
+    }
+    c.set('deviceDataCollection', parseDeviceDataCollection(owner.value.device_data_collection))
+    await sendStatsAndDevice(c, makeDevice(body, owner.value.allow_device_custom_id), [{ action: 'getChannel' }])
+    return c.json(BRES)
+  }
+  finally {
+    await lazyClient.close()
+  }
 }
 
 async function deleteOverride(c: Context, drizzleClient: ReturnType<typeof getDrizzleClient>, body: DeviceLink, cachedAppStatus: AppStatusResult, edgeCache = false): Promise<Response> {
@@ -850,6 +887,8 @@ app.post('/', async (c) => {
 app.put('/', async (c) => {
   // TODO: Used as get, should be refactor with query param instead
   const body = await parseBody<DeviceLink>(c)
+  if (getSnippetEdgeReplay(c)?.endpoint === 'channel_self')
+    return recordSnippetChannelSelf(c, parsePluginBody<DeviceLink>(c, body, channelSelfRequestSchema))
   const parsed = await parseChannelSelfPluginRequest(c, body, 'put body', channelSelfRequestSchema)
   if ('response' in parsed) {
     return parsed.response
