@@ -14,12 +14,12 @@ export interface CreditPricingStep {
 
 type Translate = (key: string, values?: Record<string, string | number>) => string
 
-export const creditPricingMetricOrder: CreditMetricType[] = ['mau', 'bandwidth', 'storage', 'build_time']
+export const creditPricingMetricOrder: CreditMetricType[] = ['mau', 'bandwidth', 'storage', 'build_time', 'terminal_time']
 
 /** Bandwidth is unlimited on every plan: it is never priced in credits. */
 export type CreditPricedMetricType = Exclude<CreditMetricType, 'bandwidth'>
 
-export const creditPricedMetrics: CreditPricedMetricType[] = ['mau', 'storage', 'build_time']
+export const creditPricedMetrics: CreditPricedMetricType[] = ['mau', 'storage', 'build_time', 'terminal_time']
 
 export function isCreditPricedMetric(metric: CreditMetricType): metric is CreditPricedMetricType {
   return metric !== 'bandwidth'
@@ -30,6 +30,7 @@ const creditPricingUnitLabelKeys: Record<CreditMetricType, string> = {
   bandwidth: 'credits-pricing-unit-per-gib',
   storage: 'credits-pricing-unit-per-gib',
   build_time: 'credits-pricing-unit-per-minute',
+  terminal_time: 'credits-pricing-unit-per-minute',
 }
 
 function getMetricOrder(metric: CreditMetricType) {
@@ -59,7 +60,7 @@ function formatCreditTierAmount(metric: CreditMetricType, billedUnits: number, t
   if (metric === 'bandwidth' || metric === 'storage')
     return `${formattedAmount} GiB`
 
-  if (metric === 'build_time')
+  if (metric === 'build_time' || metric === 'terminal_time')
     return t('minutes-short', { minutes: formattedAmount })
 
   return formattedAmount
@@ -119,6 +120,10 @@ export function formatCreditPricingTierLabel(
   const minUnits = step.type === 'mau' ? step.step_min : toBilledUnits(step, step.step_min)
   const maxUnits = step.type === 'mau' ? step.step_max : toBilledUnits(step, step.step_max)
   const openEnded = isOpenEndedTier(step)
+
+  // A single unbounded tier (one flat price) has no upper limit to show.
+  if (step.step_min === 0 && openEnded)
+    return t('credits-pricing-tier-all')
 
   if (step.step_min === 0) {
     return t('credits-pricing-tier-first', {

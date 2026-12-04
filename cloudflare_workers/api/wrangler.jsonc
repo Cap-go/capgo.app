@@ -112,7 +112,12 @@
           "entrypoint": "CliUsageIngest"
         },
         { "binding": "API_SELF", "service": "capgo_api-prod" },
-        { "binding": "GOTRUE", "service": "capgo_gotrue-prod" }
+        { "binding": "GOTRUE", "service": "capgo_gotrue-prod" },
+        {
+          "binding": "TERMINAL",
+          "service": "capgo_terminal-prod",
+          "entrypoint": "TerminalInternal"
+        }
       ],
       "d1_databases": [
         {

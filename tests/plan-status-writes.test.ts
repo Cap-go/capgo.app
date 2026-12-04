@@ -43,6 +43,7 @@ describe('conditional plan status writes', () => {
           build_time_exceeded: true,
           mau_exceeded: true,
           storage_exceeded: false,
+          terminal_time_exceeded: false,
         },
         finalIsGoodPlan: false,
       }
@@ -121,6 +122,7 @@ describe('conditional plan status writes', () => {
           build_time_exceeded: false,
           mau_exceeded: false,
           storage_exceeded: false,
+          terminal_time_exceeded: false,
         },
         finalIsGoodPlan: true,
       }

@@ -30,6 +30,7 @@ jobs:
       api: ${{ steps.scope.outputs.api }}
       files: ${{ steps.scope.outputs.files }}
       gotrue: ${{ steps.scope.outputs.gotrue }}
+      terminal: ${{ steps.scope.outputs.terminal }}
       plugins: ${{ steps.scope.outputs.plugins }}
       supabase: ${{ steps.scope.outputs.supabase }}
       translation: ${{ steps.scope.outputs.translation }}
@@ -462,9 +463,42 @@ jobs:
           tag_name: ${{ needs.changes.outputs.deploy_tag }}
           prerelease: ${{ needs.changes.outputs.is_alpha == 'true' }}
 
-  deploy_api:
+  # The cloud terminal worker is deployed before the API, which binds its TerminalInternal
+  # entrypoint. It reads terminal_sessions, so it waits for the migrations. Production only:
+  # alpha has no terminal worker and its API has no TERMINAL binding.
+  deploy_terminal_worker:
     needs: [changes, supabase_deploy]
-    if: ${{ always() && needs.changes.result == 'success' && needs.changes.outputs.api == 'true' && (needs.supabase_deploy.result == 'success' || needs.supabase_deploy.result == 'skipped') }}
+    if: ${{ always() && needs.changes.result == 'success' && needs.changes.outputs.terminal == 'true' && needs.changes.outputs.is_alpha != 'true' && (needs.supabase_deploy.result == 'success' || needs.supabase_deploy.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.changes.outputs.deploy_sha }}
+          # Only the target commit: a full blobless history cost a few seconds per job.
+          fetch-depth: 1
+      - name: Setup bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Reject stale deployment retry
+        if: ${{ github.run_attempt > 1 }}
+        run: |
+          bash .github/scripts/fetch-deploy-tags.sh
+          bun scripts/resolve-deploy-tag.ts --assert-current "${{ needs.changes.outputs.deploy_tag }}"
+      - name: Install dependencies
+        run: bun install
+      # wrangler builds the sandbox container image with the runner's Docker and pushes it.
+      - name: Deploy CF Worker Terminal
+        run: bun run deploy:cloudflare:terminal:prod
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+  deploy_api:
+    needs: [changes, supabase_deploy, deploy_terminal_worker]
+    if: ${{ always() && needs.changes.result == 'success' && needs.changes.outputs.api == 'true' && (needs.supabase_deploy.result == 'success' || needs.supabase_deploy.result == 'skipped') && (needs.deploy_terminal_worker.result == 'success' || needs.deploy_terminal_worker.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -698,7 +732,7 @@ jobs:
   # Reconcile every stable release so a missed/failed snippet rollout is retried
   # even when the next release only changes another component.
   deploy_snippets:
-    needs: [changes, supabase_deploy, read_replica_subscription, deploy_api, deploy_files, deploy_plugin_regions, deploy_gotrue_worker]
+    needs: [changes, supabase_deploy, read_replica_subscription, deploy_api, deploy_files, deploy_plugin_regions, deploy_gotrue_worker, deploy_terminal_worker]
     if: ${{ always() && needs.changes.result == 'success' && needs.changes.outputs.is_alpha != 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -844,7 +878,7 @@ jobs:
         run: bunx @capgo/cli@latest build request --platform android --path . --sync-android-version --ai-analytics
 
   record_deployments:
-    needs: [changes, supabase_deploy, read_replica_subscription, deploy_api, deploy_translation_worker, deploy_files, deploy_gotrue_worker, deploy_plugin_regions]
+    needs: [changes, supabase_deploy, read_replica_subscription, deploy_api, deploy_translation_worker, deploy_files, deploy_gotrue_worker, deploy_terminal_worker, deploy_plugin_regions]
     if: ${{ always() && needs.changes.result == 'success' }}
     name: Record completed deployment operations
     runs-on: ubuntu-latest

@@ -43,10 +43,11 @@ interface CostCalculationRequest {
   bandwidth: number | string // in bytes
   storage: number | string // in bytes
   build_time?: number | string // in seconds
+  terminal_time?: number | string // cloud terminal, in seconds
   org_id?: string
   // Usage already included in the plan, per metric. Tiers follow total
   // usage, so the overage above is priced from this point of the ladder.
-  included?: Partial<Record<'mau' | 'bandwidth' | 'storage' | 'build_time', number>>
+  included?: Partial<Record<'mau' | 'bandwidth' | 'storage' | 'build_time' | 'terminal_time', number>>
 }
 
 interface CostCalculationResponse {
@@ -56,12 +57,14 @@ interface CostCalculationResponse {
     bandwidth: MetricBreakdown
     storage: MetricBreakdown
     build_time: MetricBreakdown
+    terminal_time: MetricBreakdown
   }
   usage: {
     mau: number
     bandwidth: number
     storage: number
     build_time: number
+    terminal_time: number
   }
 }
 
@@ -503,6 +506,7 @@ app.get('/', async (c) => {
 app.post('/', async (c) => {
   const body = await parseBody<CostCalculationRequest>(c)
   const buildTime = Number(body.build_time ?? 0)
+  const terminalTime = Number(body.terminal_time ?? 0)
   const orgId = body.org_id
 
   // Validate inputs
@@ -511,6 +515,8 @@ app.post('/', async (c) => {
   }
   if (!Number.isFinite(buildTime) || buildTime < 0)
     throw simpleError('invalid_build_time', 'build_time must be a non-negative number')
+  if (!Number.isFinite(terminalTime) || terminalTime < 0)
+    throw simpleError('invalid_terminal_time', 'terminal_time must be a non-negative number')
 
   // Clients (the website calculator) send numeric strings: coerce once here.
   const mau = parseUsageAmount(body.mau)
@@ -531,8 +537,9 @@ app.post('/', async (c) => {
   const bandwidthResult: MetricBreakdown = { cost: 0, tiers: [] }
   const storageResult = calculateMetricCost(storage, 'storage', Number(included.storage ?? 0))
   const buildTimeResult = calculateMetricCost(buildTime, 'build_time', Number(included.build_time ?? 0))
+  const terminalTimeResult = calculateMetricCost(terminalTime, 'terminal_time', Number(included.terminal_time ?? 0))
 
-  const totalCost = mauResult.cost + bandwidthResult.cost + storageResult.cost + buildTimeResult.cost
+  const totalCost = mauResult.cost + bandwidthResult.cost + storageResult.cost + buildTimeResult.cost + terminalTimeResult.cost
 
   const response: CostCalculationResponse = {
     total_cost: totalCost,
@@ -541,12 +548,14 @@ app.post('/', async (c) => {
       bandwidth: bandwidthResult,
       storage: storageResult,
       build_time: buildTimeResult,
+      terminal_time: terminalTimeResult,
     },
     usage: {
       mau,
       bandwidth,
       storage,
       build_time: buildTime,
+      terminal_time: terminalTime,
     },
   }
 
