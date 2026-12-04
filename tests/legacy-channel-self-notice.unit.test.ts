@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pickLegacyChannelSelfApps } from '../supabase/functions/_backend/private/legacy_channel_self.ts'
+import { pickLegacyChannelSelfApps, readableLegacyChannels } from '../supabase/functions/_backend/private/legacy_channel_self.ts'
 
 describe('legacy channel self notice', () => {
   it('keeps apps that still have a self-set channel and an old plugin', () => {
@@ -46,5 +46,15 @@ describe('legacy channel self notice', () => {
 
     expect(apps.map(app => app.app_id)).toEqual(['com.example.six'])
     expect(apps[0]?.plugin_versions).toEqual(['6.10.0'])
+  })
+
+  it('drops a self-set channel the caller cannot read', () => {
+    const rows = readableLegacyChannels([
+      { app_id: 'com.example.legacy', channel_id: 1, channel_name: 'production' },
+      { app_id: 'com.example.legacy', channel_id: 2, channel_name: 'hidden' },
+      { app_id: 'com.example.other', channel_id: 3, channel_name: 'production' },
+    ], new Set(['com.example.legacy']), new Set([1]))
+
+    expect(rows.map(row => row.channel_name)).toEqual(['production'])
   })
 })

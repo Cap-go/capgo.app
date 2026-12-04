@@ -24,6 +24,7 @@ export interface LegacyChannelSelfNoticeApp {
 interface ChannelRow {
   app_id: string
   name: string | null
+  channel_id: number
   channel_name: string
 }
 
@@ -35,6 +36,19 @@ interface VersionRow {
 function text(row: Record<string, unknown>, key: string): string {
   const value = row[key]
   return typeof value === 'string' ? value : ''
+}
+
+function channelId(value: unknown): number | null {
+  const parsed = typeof value === 'bigint' ? Number(value) : typeof value === 'number' ? value : typeof value === 'string' && /^[1-9]\d*$/.test(value) ? Number(value) : Number.NaN
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null
+}
+
+export function readableLegacyChannels<T extends { app_id: string, channel_id: number }>(
+  rows: T[],
+  allowedApps: ReadonlySet<string>,
+  allowedChannelIds: ReadonlySet<number>,
+): T[] {
+  return rows.filter(row => allowedApps.has(row.app_id) && allowedChannelIds.has(row.channel_id))
 }
 
 export function pickLegacyChannelSelfApps(apps: LegacyChannelSelfNoticeApp[]): LegacyChannelSelfNoticeApp[] {
@@ -73,7 +87,7 @@ app.post('/', middlewareAuth, async (c) => {
     const rows = await withPgTransaction(pg, async (client) => {
       const drizzle = getDrizzleClient(client, { logger: false })
       const channels = await drizzle.execute(sql`
-        SELECT a.app_id, a.name, c.name AS channel_name
+        SELECT a.app_id, a.name, c.id AS channel_id, c.name AS channel_name
         FROM public.apps a
         JOIN public.channels c ON c.app_id = a.app_id AND c.allow_device_self_set
         WHERE a.owner_org = ${orgId}
@@ -83,18 +97,30 @@ app.post('/', middlewareAuth, async (c) => {
       const channelRows: ChannelRow[] = (channels.rows ?? []).flatMap((row) => {
         const appId = text(row, 'app_id')
         const channelName = text(row, 'channel_name')
-        if (!appId || !channelName)
+        const id = channelId(row.channel_id)
+        if (!appId || !channelName || id === null)
           return []
         const name = text(row, 'name')
-        return [{ app_id: appId, name: name || null, channel_name: channelName }]
+        return [{ app_id: appId, name: name || null, channel_id: id, channel_name: channelName }]
       })
       const appIds = [...new Set(channelRows.map(row => row.app_id))].slice(0, MAX_APPS)
-      const allowed = await checkPermissionsBatch(c, appIds.map(appId => ({
-        permission: 'app.read_devices' as const,
-        scope: { orgId, appId },
-      })))
-      const readableAppIds = appIds.filter((_, index) => allowed[index])
-      const readableChannels = channelRows.filter(row => readableAppIds.includes(row.app_id))
+      const candidateChannels = channelRows.filter(row => appIds.includes(row.app_id))
+      const allowed = await checkPermissionsBatch(c, [
+        ...appIds.map(appId => ({
+          permission: 'app.read_devices' as const,
+          scope: { orgId, appId },
+        })),
+        ...candidateChannels.map(row => ({
+          permission: 'channel.read' as const,
+          scope: { orgId, appId: row.app_id, channelId: row.channel_id },
+        })),
+      ])
+      const allowedApps = new Set(appIds.filter((_, index) => allowed[index]))
+      const allowedChannelIds = new Set(candidateChannels.flatMap((row, index) =>
+        allowed[appIds.length + index] ? [row.channel_id] : [],
+      ))
+      const readableChannels = readableLegacyChannels(candidateChannels, allowedApps, allowedChannelIds)
+      const readableAppIds = [...new Set(readableChannels.map(row => row.app_id))]
       if (!readableAppIds.length)
         return { channelRows: readableChannels, versionRows: [] as VersionRow[] }
 
