@@ -243,10 +243,21 @@ export function consoleEventsAuthorization(authorization: string | undefined, pr
   return token ? `Bearer ${token.slice(BEARER_PROTOCOL_PREFIX.length)}` : undefined
 }
 
+export function isTransientConsoleEventsError(error: unknown): boolean {
+  if (!error || typeof error !== 'object')
+    return false
+  if ((error as { retryable?: unknown }).retryable === true)
+    return true
+  const message = 'message' in error && typeof (error as { message?: unknown }).message === 'string'
+    ? (error as { message: string }).message
+    : ''
+  return /network connection lost|durable object.*reset|storage operation exceeded timeout/i.test(message)
+}
+
 app.get('/events', async (c) => {
   const events = (c.env as { CONSOLE_EVENTS?: DurableObjectNamespace } | undefined)?.CONSOLE_EVENTS
   if (!events || c.req.header('upgrade')?.toLowerCase() !== 'websocket')
-    return quickError(503, 'events_unavailable', 'Console events are unavailable')
+    return quickError(503, 'events_unavailable', 'Console events are unavailable', {}, undefined, { alert: false })
   const orgId = z.uuid().safeParse(c.req.query('org_id'))
   if (!orgId.success)
     return quickError(400, 'invalid_org', 'Invalid organization')
@@ -265,7 +276,15 @@ app.get('/events', async (c) => {
   const headers: Record<string, string> = { Upgrade: 'websocket' }
   if (typeof claims.exp === 'number')
     headers['x-session-expires-at'] = String(claims.exp * 1000)
-  const response = await events.get(events.idFromName(orgId.data)).fetch('https://console-events/subscribe', { headers })
+  let response: Awaited<ReturnType<ReturnType<DurableObjectNamespace['get']>['fetch']>>
+  try {
+    response = await events.get(events.idFromName(orgId.data)).fetch('https://console-events/subscribe', { headers })
+  }
+  catch (error) {
+    if (isTransientConsoleEventsError(error))
+      return quickError(503, 'events_retryable', 'Console events temporarily unavailable', { retryAfterSeconds: 1 }, error, { alert: false })
+    throw error
+  }
   const webSocket = (response as unknown as { webSocket?: WebSocket | null }).webSocket
   if (response.status !== 101 || !webSocket)
     return new Response(response.body as unknown as ReadableStream, { headers: Array.from(response.headers.entries()), status: response.status })

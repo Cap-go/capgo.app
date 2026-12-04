@@ -12,8 +12,7 @@ import { getAppStatus, setAppStatus } from '../utils/appStatus.ts'
 import { checkChannelSelfIPRateLimit, isChannelSelfRateLimited, recordChannelSelfIPRequest, recordChannelSelfRequest } from '../utils/channelSelfRateLimit.ts'
 import { deleteChannelSelfOverride, getChannelSelfOverride, isChannelSelfStoreEnabled, setChannelSelfOverride } from '../utils/channelSelfStore.ts'
 import { parseDeviceDataCollection } from '../utils/deviceDataCollection.ts'
-import { BRES, parseBody, quickError, simpleError200, simpleRateLimit } from '../utils/hono.ts'
-import { invalidIpInfo } from '../utils/invalids_ip.ts'
+import { BRES, parseBody, simpleError200, simpleRateLimit } from '../utils/hono.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { sendNotifOrgCached } from '../utils/notifications.ts'
 import { sendNotifToOrgMembersCached } from '../utils/org_email_notifications.ts'
@@ -23,7 +22,6 @@ import { sendStatsAndDevice } from '../utils/plugin_stats.ts'
 import { channelSelfGetRequestSchema, channelSelfRequestSchema, isDevicePlatform } from '../utils/plugin_validation.ts'
 import { getAppOwnerWithEdgeCache, getChannelByNameWithEdgeCache, getCompatibleChannelsWithEdgeCache } from '../utils/pluginEdgeCacheReads.ts'
 import { abandonPluginStateRequest, createPluginStateDatabase, isPluginStateMiss, markPluginStateResponse, startPluginStateRequest } from '../utils/pluginState.ts'
-import { getClientIP } from '../utils/rate_limit.ts'
 import { buildRateLimitInfo, onPremiseAppResponse } from '../utils/rateLimitInfo.ts'
 import { logSkippedSupabaseWrite, shouldSkipChannelSelfPostgresFallback } from '../utils/supabase_write_guard.ts'
 import { shouldUseUpdatesEdgeCache } from '../utils/updatesEdgeCache.ts'
@@ -63,28 +61,6 @@ function notifyLegacyPluginSetChannel(
     LEGACY_PLUGIN_UPGRADE_CRON,
     drizzleClient,
   ))
-}
-
-async function blockProviderInfrastructure(c: Context, route: string, shouldBlockProviderInfrastructure: boolean) {
-  if (!shouldBlockProviderInfrastructure)
-    return null
-
-  const requestIp = getClientIP(c)
-  if (requestIp === 'unknown')
-    return null
-
-  const providerInfo = await invalidIpInfo(requestIp, c)
-  if (!providerInfo.blocked)
-    return null
-
-  cloudlog({
-    requestId: c.get('requestId'),
-    message: 'Blocking /channel_self request from provider infrastructure IP',
-    ip: requestIp,
-    provider: providerInfo.provider,
-    route,
-  })
-  return quickError(429, 'provider_infrastructure_request_blocked', 'Provider infrastructure requests are blocked')
 }
 
 async function assertChannelSelfIPRateLimit(c: Context, appId: string) {
@@ -310,9 +286,6 @@ async function prepareChannelSelfDeviceRequest(
   const device = makeDevice(body, appOwner?.allow_device_custom_id)
   c.set('deviceDataCollection', parseDeviceDataCollection(appOwner?.device_data_collection ?? cachedAppStatus.device_data_collection))
   const blockProviderInfraRequests = appOwner?.block_provider_infra_requests ?? cachedAppStatus.block_provider_infra_requests
-  const blocked = await blockProviderInfrastructure(c, operationLabel, blockProviderInfraRequests)
-  if (blocked)
-    return { response: blocked }
 
   const ownerRes = await assertChannelSelfAppOwnerPlanValid(c, drizzleClient, appOwner, app_id, device, operationLabel, blockProviderInfraRequests, device_id)
   if ('response' in ownerRes) {
@@ -629,19 +602,12 @@ async function listCompatibleChannels(c: Context, drizzleClient: ReturnType<type
     : await getListAppOwnerPg(c, app_id, drizzleClient as ReturnType<typeof getDrizzleClient>)
 
   if (!appOwner) {
-    const blocked = await blockProviderInfrastructure(c, 'GET', true)
-    if (blocked)
-      return blocked
-
     // App doesn't exist in database - normalize response to avoid oracle
     return onPremiseAppResponse(c)
   }
   const device = makeDevice(body, appOwner?.allow_device_custom_id)
   c.set('deviceDataCollection', parseDeviceDataCollection(appOwner?.device_data_collection ?? cachedAppStatus.device_data_collection))
   const blockProviderInfraRequests = appOwner?.block_provider_infra_requests ?? cachedAppStatus.block_provider_infra_requests
-  const blocked = await blockProviderInfrastructure(c, 'GET', blockProviderInfraRequests)
-  if (blocked)
-    return blocked
 
   const ownerRes = await assertChannelSelfAppOwnerPlanValid(c, drizzleClient, appOwner, app_id, device, 'GET', blockProviderInfraRequests)
   if ('response' in ownerRes) {
@@ -869,9 +835,6 @@ app.post('/', async (c) => {
   }
 
   const appStatus = await getAppStatus(c, bodyParsed.app_id)
-  const blocked = appStatus.cacheHit ? await blockProviderInfrastructure(c, 'POST', appStatus.block_provider_infra_requests) : null
-  if (blocked)
-    return blocked
 
   // Rate limit: max 10 set per second per device+app, and same set max once per 1 second
   return await runChannelSelfDeviceOperation(
@@ -893,9 +856,6 @@ app.put('/', async (c) => {
   }
   const { bodyParsed } = parsed
   const appStatus = await getAppStatus(c, bodyParsed.app_id)
-  const blocked = appStatus.cacheHit ? await blockProviderInfrastructure(c, 'PUT', appStatus.block_provider_infra_requests) : null
-  if (blocked)
-    return blocked
 
   // Rate limit: max 10 get per second per device+app
   return await runChannelSelfDeviceOperation(
@@ -915,9 +875,6 @@ app.delete('/', async (c) => {
   }
   const { bodyParsed } = parsed
   const appStatus = await getAppStatus(c, bodyParsed.app_id)
-  const blocked = appStatus.cacheHit ? await blockProviderInfrastructure(c, 'DELETE', appStatus.block_provider_infra_requests) : null
-  if (blocked)
-    return blocked
 
   // Rate limit: max 10 delete per second per device+app
   return await runChannelSelfDeviceOperation(
@@ -937,9 +894,6 @@ app.get('/', async (c) => {
   }
   const { body: bodyRaw, bodyParsed } = parsed
   const appStatus = await getAppStatus(c, bodyParsed.app_id)
-  const blocked = appStatus.cacheHit ? await blockProviderInfrastructure(c, 'GET', appStatus.block_provider_infra_requests) : null
-  if (blocked)
-    return blocked
 
   // Rate limit: max 10 list per second per device+app (if device_id is provided)
   if (bodyRaw.device_id) {

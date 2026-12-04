@@ -532,7 +532,7 @@ async function getHandler(c: Context): Promise<Response> {
           cloudlog({ requestId: c.get('requestId'), message: 'Restored cached file to R2', fileId })
           await sendDiscordAlert(c, {
             content: `🛠️ Restored cached file to R2\nFile: ${fileId}\nRequest ID: ${c.get('requestId') ?? 'unknown'}`,
-          })
+          }, { notifyAgent: false })
         }
         catch (err) {
           cloudlog({ requestId: c.get('requestId'), message: 'Failed to restore cached file to R2', fileId, error: String(err) })
