@@ -1,0 +1,296 @@
+import type { Context } from 'hono'
+import type { RlsPrincipal } from '../../utils/pg_rls.ts'
+import { getBuildCredentialsKeyring, openBuildCredentials, sealBuildCredentials } from '../../utils/build_credentials_crypto.ts'
+import { quickError, simpleError } from '../../utils/hono.ts'
+import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
+import { getEnv } from '../../utils/utils.ts'
+import { getAppOwnerOrg, requireAppPermission, withAdminPg } from './credentials.ts'
+import { ensureStoredCredentialsPermission } from './stored_credentials_access.ts'
+import { callTerminal, requireSessionId, resolveTerminalApp } from './terminal.ts'
+
+/**
+ * Code sync: the GitHub repository an app's cloud terminal pushes its code to and restores it
+ * from, so a project built from a chat survives the end of a sandbox and lands in the user's
+ * own repository.
+ *
+ * GET    /build/code-sync?app_id=         -> repository, branch, account (never the token)   (app.build_native)
+ * PUT    /build/code-sync/session         -> save repository + token from the console        (app.update_settings, signed-in user)
+ * DELETE /build/code-sync                 -> forget the repository and token                 (app.update_settings)
+ * POST   /build/terminal/:id/git/push     -> commit the workspace and push it                (app.update_settings)
+ * POST   /build/terminal/:id/git/pull     -> restore the workspace from the repository       (app.update_settings)
+ *
+ * The token is entered only in the Capgo console (never in chat or MCP arguments), stored
+ * encrypted (AES-256-GCM, build credentials keyring, AAD bound to the app) and only ever sent
+ * to the terminal worker, which gives it to git as root so sandbox commands cannot read it.
+ */
+
+const GITHUB_API = 'https://api.github.com'
+const GITHUB_TIMEOUT_MS = 15_000
+const REPOSITORY_RE = /^[\w.-]{1,100}\/[\w.-]{1,100}$/
+const BRANCH_RE = /^(?!-)(?!.*\.\.)(?!.*\.lock$)(?!.*\/$)[\w./-]{1,200}$/
+const TOKEN_RE = /^[\w-]{20,255}$/
+
+export interface CodeSyncRow {
+  app_id: string
+  owner_org: string
+  provider: string
+  repository: string
+  branch: string
+  ciphertext: string
+  key_version: string
+  account_login: string | null
+  updated_at: string
+}
+
+export function codeSyncSetupUrl(c: Context, appId: string): string {
+  const base = (getEnv(c, 'WEBAPP_URL') || 'https://console.capgo.app').replace(/\/+$/, '')
+  return `${base}/app/${encodeURIComponent(appId)}/builds#code-sync`
+}
+
+/** Accepts `owner/name`, `https://github.com/owner/name(.git)` and `git@github.com:owner/name.git`. */
+export function parseRepository(input: unknown): string | null {
+  if (typeof input !== 'string')
+    return null
+  let value = input.trim()
+  value = value.replace(/^git@github\.com:/i, '').replace(/^https?:\/\/(www\.)?github\.com\//i, '').replace(/\.git$/i, '').replace(/\/+$/, '')
+  if (!REPOSITORY_RE.test(value) || value.split('/').some(part => part === '.' || part === '..'))
+    return null
+  return value
+}
+
+export function parseBranch(input: unknown): string | null {
+  if (input === undefined || input === null || input === '')
+    return 'main'
+  return typeof input === 'string' && BRANCH_RE.test(input.trim()) ? input.trim() : null
+}
+
+type GithubFetch = (input: string, init?: RequestInit) => Promise<Response>
+
+async function github(fetchImpl: GithubFetch, token: string, path: string, init?: RequestInit): Promise<{ status: number, body: any }> {
+  const response = await fetchImpl(`${GITHUB_API}${path}`, {
+    ...init,
+    headers: {
+      'Accept': 'application/vnd.github+json',
+      'Authorization': `Bearer ${token}`,
+      'User-Agent': 'capgo-code-sync',
+      'X-GitHub-Api-Version': '2022-11-28',
+      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+    },
+    signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
+  })
+  const text = await response.text()
+  let body: any = null
+  try {
+    body = text ? JSON.parse(text) : null
+  }
+  catch {
+    body = null
+  }
+  return { status: response.status, body }
+}
+
+/**
+ * Checks the token can push to the repository, creating it (private) when asked and missing.
+ * Returns the GitHub login of the token and whether the repository was created.
+ */
+export async function verifyGithubAccess(input: { token: string, repository: string, create: boolean, fetchImpl?: GithubFetch }): Promise<{ login: string, created: boolean, defaultBranch?: string }> {
+  const fetchImpl = input.fetchImpl ?? fetch
+  const user = await github(fetchImpl, input.token, '/user')
+  if (user.status === 401)
+    quickError(400, 'github_token_invalid', 'GitHub rejected this token (expired, revoked or mistyped). Create a new token and save it again.', {}, undefined, { alert: false })
+  if (user.status !== 200 || typeof user.body?.login !== 'string')
+    quickError(502, 'github_unavailable', `GitHub did not confirm the token (HTTP ${user.status}). Try again in a moment.`, {}, undefined, { alert: false })
+  const login = user.body.login as string
+  const [owner, name] = input.repository.split('/') as [string, string]
+  const repo = await github(fetchImpl, input.token, `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`)
+  if (repo.status === 200) {
+    if (repo.body?.permissions && repo.body.permissions.push !== true)
+      quickError(400, 'github_no_push_access', `This token cannot push to ${input.repository}. Give it "Contents: Read and write" on this repository (fine-grained token) or the "repo" scope (classic token).`, {}, undefined, { alert: false })
+    return { login, created: false, defaultBranch: typeof repo.body?.default_branch === 'string' ? repo.body.default_branch : undefined }
+  }
+  if (repo.status !== 404)
+    quickError(502, 'github_unavailable', `GitHub did not answer for ${input.repository} (HTTP ${repo.status}). Try again in a moment.`, {}, undefined, { alert: false })
+  if (!input.create)
+    quickError(404, 'github_repository_not_found', `${input.repository} does not exist or this token cannot see it. Create it on GitHub, give the token access to it, or tick "Create the repository".`, {}, undefined, { alert: false })
+  const isUser = owner.toLowerCase() === login.toLowerCase()
+  const created = await github(fetchImpl, input.token, isUser ? '/user/repos' : `/orgs/${encodeURIComponent(owner)}/repos`, {
+    method: 'POST',
+    body: JSON.stringify({ name, private: true, auto_init: false, description: 'App built with Capgo' }),
+  })
+  if (created.status !== 201)
+    quickError(400, 'github_create_failed', `GitHub could not create ${input.repository} (HTTP ${created.status}${created.body?.message ? `: ${created.body.message}` : ''}). Create it on GitHub, or give the token permission to create repositories ("Administration: Read and write" for fine-grained tokens, "repo" scope for classic tokens).`, {}, undefined, { alert: false })
+  return { login, created: true }
+}
+
+async function loadRow(c: Context, appId: string): Promise<CodeSyncRow | null> {
+  return withAdminPg(c, async pg => (await pg.query<CodeSyncRow>(
+    'SELECT app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, updated_at FROM public.app_code_sync WHERE app_id = $1',
+    [appId],
+  )).rows[0] ?? null)
+}
+
+async function writeAudit(c: Context, input: { orgId: string, appId: string, userId: string, operation: 'INSERT' | 'UPDATE' | 'DELETE', oldRecord: Record<string, unknown> | null, newRecord: Record<string, unknown> | null }) {
+  try {
+    await withAdminPg(c, pg => pg.query(
+      `INSERT INTO public.audit_logs (table_name, record_id, operation, org_id, user_id, actor_type, actor_user_id, old_record, new_record)
+       VALUES ('app_code_sync', $1, $2, $3, $4, 'user', $4, $5::jsonb, $6::jsonb)`,
+      [input.appId, input.operation, input.orgId, input.userId, input.oldRecord ? JSON.stringify(input.oldRecord) : null, input.newRecord ? JSON.stringify(input.newRecord) : null],
+    ))
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Code sync audit log insert failed', app_id: input.appId, error })
+  }
+}
+
+function publicStatus(c: Context, appId: string, row: CodeSyncRow | null) {
+  return {
+    app_id: appId,
+    configured: !!row,
+    provider: row?.provider ?? 'github',
+    repository: row?.repository ?? null,
+    repository_url: row ? `https://github.com/${row.repository}` : null,
+    branch: row?.branch ?? null,
+    account_login: row?.account_login ?? null,
+    updated_at: row?.updated_at ?? null,
+    setup_url: codeSyncSetupUrl(c, appId),
+  }
+}
+
+export async function getCodeSync(c: Context, appIdInput: unknown): Promise<Response> {
+  const appId = typeof appIdInput === 'string' ? appIdInput.trim() : ''
+  if (!appId)
+    quickError(400, 'missing_parameter', 'app_id is required', {}, undefined, { alert: false })
+  await requireAppPermission(c, 'app.build_native', appId)
+  return c.json(publicStatus(c, appId, await loadRow(c, appId)))
+}
+
+export async function putCodeSync(c: Context, userId: string, body: Record<string, unknown>, fetchImpl?: GithubFetch): Promise<Response> {
+  const appId = typeof body.app_id === 'string' ? body.app_id.trim() : ''
+  if (!appId)
+    quickError(400, 'missing_parameter', 'app_id is required', {}, undefined, { alert: false })
+  await requireAppPermission(c, 'app.update_settings', appId)
+  const repository = parseRepository(body.repository)
+  if (!repository)
+    quickError(400, 'invalid_repository', 'repository must be a GitHub repository: owner/name or its https://github.com/owner/name URL.', {}, undefined, { alert: false })
+  const branch = parseBranch(body.branch)
+  if (!branch)
+    quickError(400, 'invalid_branch', 'branch is not a valid git branch name.', {}, undefined, { alert: false })
+  const existing = await loadRow(c, appId)
+  const keyring = getBuildCredentialsKeyring(c)
+  let token = typeof body.token === 'string' ? body.token.trim() : ''
+  if (!token && existing && existing.repository === repository) {
+    // Changing only the branch keeps the saved token.
+    token = (await openBuildCredentials({ keyring, appId, platform: 'code_sync', ciphertext: existing.ciphertext, keyVersion: existing.key_version })).credentials.token ?? ''
+  }
+  if (!TOKEN_RE.test(token))
+    quickError(400, 'invalid_token', 'token must be a GitHub personal access token (fine-grained "github_pat_..." or classic "ghp_...").', {}, undefined, { alert: false })
+  const access = await verifyGithubAccess({ token, repository, create: body.create === true, fetchImpl })
+  const sealed = await sealBuildCredentials({ secret: keyring.current, appId, platform: 'code_sync', credentials: { token } })
+  const ownerOrg = await getAppOwnerOrg(c, appId)
+  const row = await withAdminPg(c, async pg => (await pg.query<CodeSyncRow>(
+    `INSERT INTO public.app_code_sync (app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, created_by, updated_by)
+     VALUES ($1, $2, 'github', $3, $4, $5, $6, $7, $8, $8)
+     ON CONFLICT (app_id) DO UPDATE SET owner_org = EXCLUDED.owner_org, repository = EXCLUDED.repository, branch = EXCLUDED.branch,
+       ciphertext = EXCLUDED.ciphertext, key_version = EXCLUDED.key_version, account_login = EXCLUDED.account_login,
+       updated_by = EXCLUDED.updated_by, updated_at = now()
+     RETURNING app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, updated_at`,
+    [appId, ownerOrg, repository, branch, sealed.ciphertext, sealed.keyVersion, access.login, userId],
+  )).rows[0]!)
+  await writeAudit(c, {
+    orgId: ownerOrg,
+    appId,
+    userId,
+    operation: existing ? 'UPDATE' : 'INSERT',
+    oldRecord: existing ? { repository: existing.repository, branch: existing.branch, account_login: existing.account_login } : null,
+    newRecord: { repository, branch, account_login: access.login },
+  })
+  cloudlog({ requestId: c.get('requestId'), message: 'Code sync saved', app_id: appId, created_repository: access.created })
+  return c.json({ ...publicStatus(c, appId, row), created_repository: access.created })
+}
+
+export async function deleteCodeSync(c: Context, userId: string, appIdInput: unknown): Promise<Response> {
+  const appId = typeof appIdInput === 'string' ? appIdInput.trim() : ''
+  if (!appId)
+    quickError(400, 'missing_parameter', 'app_id is required', {}, undefined, { alert: false })
+  await requireAppPermission(c, 'app.update_settings', appId)
+  const deleted = await withAdminPg(c, async pg => (await pg.query<{ owner_org: string, repository: string, branch: string }>(
+    'DELETE FROM public.app_code_sync WHERE app_id = $1 RETURNING owner_org, repository, branch',
+    [appId],
+  )).rows[0])
+  if (!deleted)
+    quickError(404, 'code_sync_not_found', 'No repository is saved for this app.', { app_id: appId }, undefined, { alert: false })
+  await writeAudit(c, { orgId: deleted.owner_org, appId, userId, operation: 'DELETE', oldRecord: { repository: deleted.repository, branch: deleted.branch }, newRecord: null })
+  return c.json({ app_id: appId, deleted: true })
+}
+
+async function authorFor(c: Context, userId: string): Promise<{ name?: string, email?: string }> {
+  try {
+    const row = await withAdminPg(c, async pg => (await pg.query<{ first_name: string | null, last_name: string | null, email: string | null }>(
+      'SELECT first_name, last_name, email FROM public.users WHERE id = $1',
+      [userId],
+    )).rows[0])
+    const name = [row?.first_name, row?.last_name].filter(Boolean).join(' ').trim()
+    return { name: name || undefined, email: row?.email || undefined }
+  }
+  catch {
+    return {}
+  }
+}
+
+const GIT_STATUS_MESSAGES: Record<string, string> = {
+  push_rejected: 'GitHub refused the push: the repository has commits this workspace does not have. Run capgo_terminal_git_pull (merges them), fix any conflict, then push again.',
+  merge_conflict: 'The repository changes conflict with the workspace. Fix the conflicted files (git status lists them), commit with capgo_terminal_run_command, then push.',
+  failed: 'git failed; see output.',
+}
+
+/** POST /build/terminal/:id/git/push and /git/pull. */
+export async function terminalGitSync(c: Context, action: 'push' | 'pull', rawSessionId: string | undefined, body: { app_id?: string, message?: string }, userId: string, principal: RlsPrincipal): Promise<Response> {
+  const sessionId = requireSessionId(rawSessionId)
+  const { appId, orgId } = await resolveTerminalApp(c, body, userId, principal)
+  // The token pushes with the rights of whoever saved it: same rule as stored signing secrets.
+  await ensureStoredCredentialsPermission(c, appId, userId)
+  const row = await loadRow(c, appId)
+  if (!row) {
+    quickError(409, 'code_sync_not_configured', `No GitHub repository is saved for this app. Open ${codeSyncSetupUrl(c, appId)} on the phone (or any browser), signed in to Capgo, and save a repository and a GitHub token under "Code sync". Never paste the token in chat.`, { app_id: appId, setup_url: codeSyncSetupUrl(c, appId) }, undefined, { alert: false })
+  }
+  let token: string | undefined
+  try {
+    token = (await openBuildCredentials({ keyring: getBuildCredentialsKeyring(c), appId, platform: 'code_sync', ciphertext: row.ciphertext, keyVersion: row.key_version })).credentials.token
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Code sync token cannot be decrypted', app_id: appId, error: (error as Error)?.message })
+  }
+  if (!token)
+    quickError(409, 'code_sync_token_unreadable', `The saved GitHub token cannot be read. Save it again at ${codeSyncSetupUrl(c, appId)}.`, { app_id: appId }, undefined, { alert: false })
+  if (body.message !== undefined && (typeof body.message !== 'string' || body.message.length > 2000))
+    throw simpleError('invalid_request', 'message must be a string of at most 2000 characters.')
+  const author = await authorFor(c, userId)
+  const result = await callTerminal(c, '/internal/git', {
+    org_id: orgId,
+    app_id: appId,
+    session_id: sessionId,
+    action,
+    repository: row.repository,
+    branch: row.branch,
+    token,
+    message: body.message,
+    authorName: author.name,
+    authorEmail: author.email,
+  })
+  const status = typeof result.status === 'string' ? result.status : 'failed'
+  cloudlog({ requestId: c.get('requestId'), message: 'Terminal code sync', app_id: appId, action, status })
+  return c.json({
+    data: {
+      session_id: sessionId,
+      action,
+      ok: result.ok === true,
+      status,
+      repository: row.repository,
+      repository_url: `https://github.com/${row.repository}`,
+      branch: row.branch,
+      commit: typeof result.commit === 'string' ? result.commit : null,
+      output: typeof result.output === 'string' ? result.output.slice(-8000) : '',
+      ...(GIT_STATUS_MESSAGES[status] && result.ok !== true ? { hint: GIT_STATUS_MESSAGES[status] } : {}),
+    },
+  })
+}

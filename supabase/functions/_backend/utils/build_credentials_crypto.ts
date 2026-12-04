@@ -79,7 +79,10 @@ async function deriveAesKey(secret: string): Promise<CryptoKey> {
   )
 }
 
-function buildAad(appId: string, platform: BuildPlatform): Uint8Array<ArrayBuffer> {
+/** `code_sync` seals the app's repository token (app_code_sync) with the same keyring. */
+export type SealScope = BuildPlatform | 'code_sync'
+
+function buildAad(appId: string, platform: SealScope): Uint8Array<ArrayBuffer> {
   return new Uint8Array(encoder.encode(`capgo-build-credentials:${ENVELOPE_VERSION}\n${appId}\n${platform}`))
 }
 
@@ -91,7 +94,7 @@ export interface SealedBuildCredentials {
 export async function sealBuildCredentials(input: {
   secret: string
   appId: string
-  platform: BuildPlatform
+  platform: SealScope
   credentials: Record<string, string>
 }): Promise<SealedBuildCredentials> {
   const iv = crypto.getRandomValues(new Uint8Array(12))
@@ -119,7 +122,7 @@ export interface BuildCredentialsKeyring {
 export async function openBuildCredentials(input: {
   keyring: BuildCredentialsKeyring
   appId: string
-  platform: BuildPlatform
+  platform: SealScope
   ciphertext: string
   keyVersion: string
 }): Promise<{ credentials: Record<string, string>, needsReseal: boolean }> {

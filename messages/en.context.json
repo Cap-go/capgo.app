@@ -5157,5 +5157,17 @@
   "save-webhook": "Primary button that saves changes to an existing webhook.",
   "register-failed": "Generic sign-up error shown above the register form.",
   "register-email-exists": "Sign-up error when the email already has an account.",
-  "register-too-many-requests": "Sign-up error when the user hit the rate limit."
+  "register-too-many-requests": "Sign-up error when the user hit the rate limit.",
+  "code-sync": "Heading of the console section that connects an app to a GitHub repository for the cloud terminal. Keep GitHub unchanged.",
+  "code-sync-intro": "Explains what code sync does and that the token stays private. Keep Capgo and GitHub unchanged.",
+  "code-sync-connected": "Label before the connected repository name, e.g. 'Syncing with owner/app (main)'.",
+  "code-sync-repository": "Form label for the GitHub repository field.",
+  "code-sync-branch": "Form label for the git branch field.",
+  "code-sync-token": "Form label for the GitHub token field. Keep GitHub unchanged.",
+  "code-sync-token-hint": "Help text under the token field; 'Contents: Read and write' and 'Administration' are GitHub permission names, keep them in English.",
+  "code-sync-create": "Checkbox label: create a private GitHub repository when missing.",
+  "code-sync-remove": "Button that removes the saved repository and token.",
+  "code-sync-saved": "Confirmation after saving the repository.",
+  "code-sync-removed": "Confirmation after removing the repository.",
+  "code-sync-save-failed": "Error shown when saving or removing fails; the server's reason follows it."
 }

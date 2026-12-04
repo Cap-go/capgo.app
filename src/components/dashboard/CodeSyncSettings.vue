@@ -1,0 +1,140 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
+import { invokeCapgoApi } from '~/services/capgoApi'
+
+interface CodeSyncStatus {
+  configured: boolean
+  repository: string | null
+  repository_url: string | null
+  branch: string | null
+  account_login: string | null
+}
+
+const props = defineProps<{ appId: string }>()
+const { t } = useI18n()
+const route = useRoute()
+const status = ref<CodeSyncStatus | null>(null)
+const busy = ref(false)
+const feedback = ref('')
+const errorDetail = ref('')
+const open = ref(route.hash === '#code-sync')
+
+async function load() {
+  const { data } = await invokeCapgoApi<CodeSyncStatus>(`build/code-sync?app_id=${encodeURIComponent(props.appId)}`, { method: 'GET' })
+  status.value = data
+}
+
+async function save(event: SubmitEvent) {
+  if (busy.value)
+    return
+  const form = event.currentTarget as HTMLFormElement
+  const values = new FormData(form)
+  busy.value = true
+  feedback.value = ''
+  errorDetail.value = ''
+  try {
+    const { data, error } = await invokeCapgoApi<CodeSyncStatus>('build/code-sync/session', {
+      method: 'PUT',
+      retries: 0,
+      body: {
+        app_id: props.appId,
+        repository: String(values.get('repository') ?? ''),
+        branch: String(values.get('branch') ?? '') || undefined,
+        token: String(values.get('token') ?? ''),
+        create: values.get('create') === 'on',
+      },
+    })
+    if (error)
+      throw error
+    status.value = data
+    form.reset()
+    feedback.value = 'code-sync-saved'
+  }
+  catch (error) {
+    feedback.value = 'code-sync-save-failed'
+    errorDetail.value = error instanceof Error ? error.message : ''
+  }
+  finally {
+    busy.value = false
+  }
+}
+
+async function remove() {
+  if (busy.value)
+    return
+  busy.value = true
+  feedback.value = ''
+  errorDetail.value = ''
+  try {
+    const { error } = await invokeCapgoApi(`build/code-sync?app_id=${encodeURIComponent(props.appId)}`, { method: 'DELETE', retries: 0 })
+    if (error)
+      throw error
+    await load()
+    feedback.value = 'code-sync-removed'
+  }
+  catch (error) {
+    feedback.value = 'code-sync-save-failed'
+    errorDetail.value = error instanceof Error ? error.message : ''
+  }
+  finally {
+    busy.value = false
+  }
+}
+
+onMounted(load)
+</script>
+
+<template>
+  <details id="code-sync" :open="open" class="mb-6 rounded-lg border border-gray-200 p-4 dark:border-gray-700">
+    <summary class="cursor-pointer font-medium">
+      {{ t('code-sync') }}
+      <span class="px-2 py-0.5 text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>
+    </summary>
+    <p class="mt-3 text-sm text-gray-600 dark:text-gray-300">
+      {{ t('code-sync-intro') }}
+    </p>
+    <p v-if="status?.configured" class="mt-3 text-sm" data-test="code-sync-status">
+      {{ t('code-sync-connected') }}
+      <a :href="status.repository_url ?? undefined" target="_blank" rel="noopener noreferrer" class="font-medium underline">{{ status.repository }}</a>
+      ({{ status.branch }}<template v-if="status.account_login">
+        , {{ status.account_login }}
+      </template>)
+    </p>
+    <form autocomplete="off" @submit.prevent="save">
+      <fieldset :disabled="busy" class="grid gap-3 py-4">
+        <label class="grid gap-1">
+          {{ t('code-sync-repository') }}
+          <input name="repository" type="text" required :placeholder="status?.repository ?? 'owner/my-app'" :value="status?.repository ?? ''" class="d-input d-input-bordered">
+        </label>
+        <label class="grid gap-1">
+          {{ t('code-sync-branch') }}
+          <input name="branch" type="text" :placeholder="status?.branch ?? 'main'" :value="status?.branch ?? ''" class="d-input d-input-bordered">
+        </label>
+        <label class="grid gap-1">
+          {{ t('code-sync-token') }}
+          <input name="token" type="password" :required="!status?.configured" class="d-input d-input-bordered">
+          <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('code-sync-token-hint') }}</span>
+        </label>
+        <label class="flex items-center gap-2">
+          <input name="create" type="checkbox" class="d-checkbox">
+          {{ t('code-sync-create') }}
+        </label>
+        <div class="flex flex-wrap gap-2">
+          <button type="submit" class="d-btn d-btn-primary">
+            {{ t('save') }}
+          </button>
+          <button v-if="status?.configured" type="button" class="d-btn d-btn-outline" @click="remove">
+            {{ t('code-sync-remove') }}
+          </button>
+        </div>
+      </fieldset>
+    </form>
+    <output v-if="feedback">
+      {{ t(feedback) }}<template v-if="errorDetail">
+        {{ errorDetail }}
+      </template>
+    </output>
+  </details>
+</template>

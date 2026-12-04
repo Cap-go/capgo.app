@@ -478,6 +478,26 @@ async function prepareBuildsWithResults(page: Page, open: 'table' | 'detail' | '
   await target.scrollIntoViewIfNeeded()
 }
 
+async function prepareBuildsCodeSync(page: Page, width = 1440) {
+  await page.route('**/build/code-sync?app_id=**', route => route.fulfill({ json: {
+    app_id: 'com.demo.app',
+    configured: true,
+    provider: 'github',
+    repository: 'demo-org/demo-app',
+    repository_url: 'https://github.com/demo-org/demo-app',
+    branch: 'main',
+    account_login: 'demo-user',
+    updated_at: '2026-12-01T00:00:00.000Z',
+    setup_url: 'https://console.capgo.app/app/com.demo.app/builds#code-sync',
+  } }))
+  await prepareBuildsWithResults(page, 'table', width)
+  const section = page.locator('#code-sync')
+  if (await section.count()) {
+    await section.evaluate(element => (element as HTMLDetailsElement).open = true)
+    await section.scrollIntoViewIfNeeded()
+  }
+}
+
 async function mockAvailableServingRegions(page: Page) {
   await page.route('**/serving_policy/**', route => route.fulfill({
     json: {
@@ -495,6 +515,9 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
   { slug: 'builds-detail', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'detail') },
   { slug: 'builds-next-steps', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'next-steps') },
   { slug: 'builds-table-mobile', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'table', 390) },
+  // Code sync (GitHub) section, opened from the setup link the hosted MCP gives (#code-sync).
+  { slug: 'builds-code-sync', path: '/app/com.demo.app/builds#code-sync', auth: true, prepare: page => prepareBuildsCodeSync(page) },
+  { slug: 'builds-code-sync-mobile', path: '/app/com.demo.app/builds#code-sync', auth: true, prepare: page => prepareBuildsCodeSync(page, 390) },
   { slug: 'builds-detail-mobile', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'detail', 390) },
   { slug: 'builds-next-steps-mobile', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'next-steps', 390) },
   {

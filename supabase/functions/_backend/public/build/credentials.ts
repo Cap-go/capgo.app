@@ -152,14 +152,14 @@ async function readJsonBody(c: Context): Promise<Record<string, unknown>> {
   return parsed as Record<string, unknown>
 }
 
-async function requireAppPermission(c: Context, permission: typeof READ_PERMISSION | typeof WRITE_PERMISSION, appId: string) {
+export async function requireAppPermission(c: Context, permission: typeof READ_PERMISSION | typeof WRITE_PERMISSION, appId: string) {
   if (!(await checkPermission(c, permission, { appId }))) {
     cloudlog({ requestId: c.get('requestId'), message: 'Build credentials permission denied', app_id: appId, permission })
     quickError(403, 'permission_denied', `Capgo permission denied: you do not have ${permission} for this app.`, { app_id: appId, permission }, undefined, { alert: false })
   }
 }
 
-async function withAdminPg<T>(c: Context, run: (pg: Awaited<ReturnType<typeof getPgClient>>) => Promise<T>): Promise<T> {
+export async function withAdminPg<T>(c: Context, run: (pg: Awaited<ReturnType<typeof getPgClient>>) => Promise<T>): Promise<T> {
   const pg = await getPgClient(c)
   try {
     return await run(pg)
@@ -169,7 +169,7 @@ async function withAdminPg<T>(c: Context, run: (pg: Awaited<ReturnType<typeof ge
   }
 }
 
-async function getAppOwnerOrg(c: Context, appId: string): Promise<string> {
+export async function getAppOwnerOrg(c: Context, appId: string): Promise<string> {
   let data: { owner_org: string } | null = null
   let error: unknown = null
   try {
@@ -256,7 +256,7 @@ export async function loadStoredBuildCredentials(c: Context, appId: string, plat
   }
 }
 
-interface AuditActor {
+export interface AuditActor {
   userId: string
   apikeyId: number | null
   apikeyName: string | null
@@ -313,7 +313,7 @@ function preserveExtensionProfiles(actor: AuditActor, base: CredentialRecord, in
 }
 
 /** Validate + encrypt + upsert. Shared by the API-key PUT and the token upload PUT. */
-async function storeBuildCredentials(c: Context, input: {
+export async function storeBuildCredentials(c: Context, input: {
   appId: string
   platform: BuildPlatform
   mode: BuildCredentialsWriteMode
@@ -441,7 +441,7 @@ async function storeBuildCredentials(c: Context, input: {
   return { app_id: appId, platform, mode, updated_at: row.updated_at, summary }
 }
 
-function actorFromApikey(c: Context, apikey: ApikeyRow): AuditActor {
+export function actorFromApikey(c: Context, apikey: ApikeyRow): AuditActor {
   const authKey = (c.get('auth')?.apikey as ApikeyRow | undefined) ?? apikey
   return { userId: apikey.user_id, apikeyId: authKey?.id ?? null, apikeyName: authKey?.name ?? null }
 }

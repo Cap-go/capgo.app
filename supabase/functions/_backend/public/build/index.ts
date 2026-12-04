@@ -22,12 +22,18 @@ import { aiAnalyzeStreamBuild } from './ai_analyze_stream.ts'
 import { cancelBuild } from './cancel.ts'
 import { reportBuilderCapacity } from './capacity.ts'
 import {
+  actorFromApikey,
   createBuildCredentialsUploadUrl,
   deleteBuildCredentials,
   getBuildCredentialsStatus,
   putBuildCredentials,
   uploadBuildCredentialsWithToken,
 } from './credentials.ts'
+import { deleteCodeSync, getCodeSync, putCodeSync, terminalGitSync } from './code_sync.ts'
+import { setupAndroidSigningRoute } from './android_signing.ts'
+import { createInstallLink, installFile, installManifest, installPage } from './install.ts'
+import { createIosRegistrationLink, iosRegistrationCallback, iosRegistrationDone, iosRegistrationPage, iosRegistrationProfile, listIosDevices } from './ios_devices.ts'
+import { setupIosSigningRoute } from './ios_signing.ts'
 import { streamBuildLogs } from './logs.ts'
 import { getBuildLogsToken } from './logs_token.ts'
 import { requestBuild } from './request.ts'
@@ -110,6 +116,74 @@ app.post('/terminal/:id/stop', terminalBodyLimit, middlewareKey(['all', 'write']
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return stopTerminal(c, c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
 })
+
+app.post('/terminal/:id/git/push', terminalBodyLimit, middlewareKey(['all', 'write']), async (c) => {
+  const body = await getBodyOrQuery<{ app_id?: string, message?: string }>(c)
+  const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
+  return terminalGitSync(c, 'push', c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
+})
+
+app.post('/terminal/:id/git/pull', terminalBodyLimit, middlewareKey(['all', 'write']), async (c) => {
+  const body = await getBodyOrQuery<{ app_id?: string }>(c)
+  const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
+  return terminalGitSync(c, 'pull', c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
+})
+
+// Code sync (GitHub repository of the cloud terminal). The token is saved only from the
+// signed-in console, never through an API key (so never through an agent). See code_sync.ts.
+app.get('/code-sync', middlewareAuth(), async c => getCodeSync(c, c.req.query('app_id')))
+
+app.put('/code-sync/session', middlewareSession, async (c) => {
+  const auth = c.get('auth')
+  if (!auth || auth.authType !== 'jwt' || !auth.userId)
+    throw simpleError('invalid_jwt', 'Invalid JWT')
+  await assertJwtMfaAssurance(c, auth)
+  const body = await getBodyOrQuery<Record<string, unknown>>(c)
+  return putCodeSync(c, auth.userId, body)
+})
+
+app.delete('/code-sync', middlewareAuth(), async (c) => {
+  const auth = c.get('auth')
+  if (!auth?.userId)
+    throw simpleError('invalid_jwt', 'Invalid JWT')
+  return deleteCodeSync(c, auth.userId, c.req.query('app_id'))
+})
+
+// iOS without a Mac: iPhone registration from the phone and signing from the App Store Connect key.
+app.post('/ios/devices/link', middlewareKey(['all', 'write']), async (c) => {
+  const body = await getBodyOrQuery<{ app_id?: string }>(c)
+  const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
+  return createIosRegistrationLink(c, apikey, body.app_id)
+})
+
+app.get('/ios/devices', middlewareKey(['all', 'write', 'read']), async c => listIosDevices(c, c.req.query('app_id')))
+
+app.post('/ios/signing', middlewareKey(['all', 'write']), async (c) => {
+  const body = await getBodyOrQuery<Record<string, unknown>>(c)
+  const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
+  return setupIosSigningRoute(c, actorFromApikey(c, apikey), body)
+})
+
+app.post('/android/signing', middlewareKey(['all', 'write']), async (c) => {
+  const body = await getBodyOrQuery<Record<string, unknown>>(c)
+  const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
+  return setupAndroidSigningRoute(c, actorFromApikey(c, apikey), body)
+})
+
+// Pages opened on the iPhone itself; auth is the signed link (7 days).
+app.get('/ios/register/:token', async c => iosRegistrationPage(c, c.req.param('token')))
+app.get('/ios/register/:token/profile', async c => iosRegistrationProfile(c, c.req.param('token')))
+app.post('/ios/register/:token/callback', async c => iosRegistrationCallback(c, c.req.param('token')))
+app.get('/ios/register/:token/done', async c => iosRegistrationDone(c, c.req.param('token')))
+
+// Install page of a finished build; auth is the signed link (lives as long as the saved app).
+app.post('/install/link', middlewareKey(['all', 'write', 'read']), async (c) => {
+  const body = await getBodyOrQuery<{ app_id?: string, job_id?: string }>(c)
+  return createInstallLink(c, body)
+})
+app.get('/install/:token', async c => installPage(c, c.req.param('token')))
+app.get('/install/:token/manifest.plist', async c => installManifest(c, c.req.param('token')))
+app.get('/install/:token/file', async c => installFile(c, c.req.param('token')))
 
 // POST /build/request - Request a new native build
 app.post('/request', middlewareKey(['all', 'write']), async (c) => {

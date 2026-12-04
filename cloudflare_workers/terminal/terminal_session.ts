@@ -11,6 +11,7 @@ import {
 } from './lib/constants.ts'
 import { finalizeTerminalSession, parseSessionMinutes } from './lib/apikey.ts'
 import { TERMINAL_INTERNAL_MCP_BRIDGE } from './lib/mcp_bridge.ts'
+import { buildGitSyncScript, gitSyncEnv, type GitSyncRequest, type GitSyncResult, parseGitSyncRequest, summarizeGitSync } from './lib/git_sync.ts'
 import { buildRunCommandScript, buildTrustEgressCaScript } from './lib/run_command.ts'
 import { parseTerminalToolCall, TERMINAL_TOOL_INPUT_SCHEMAS, terminalToolErrorResponse } from './lib/tool_call.ts'
 import {
@@ -249,6 +250,8 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     }
     if (path === '/terminal/tool' && request.method === 'POST')
       return this.handleToolRequest(request)
+    if (path === '/terminal/git' && request.method === 'POST')
+      return this.handleGitRequest(request)
     return super.onRequest(request)
   }
 
@@ -291,6 +294,26 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     await this.ensureContainer()
     // teardown() may have run while the container was being set up.
     this.assertActive()
+    return this.execCapped(buildRunCommandScript(command, TERMINAL_COMMAND_TIMEOUT_MS), { user: '1000', env: TERMINAL_COMMAND_ENV })
+  }
+
+  /**
+   * Pushes the workspace to, or restores it from, the app's GitHub repository. Runs as root
+   * so the repository token, only in git's environment, is unreadable by sandbox commands.
+   */
+  async runGitSync(request: GitSyncRequest): Promise<GitSyncResult> {
+    this.assertActive()
+    await this.bumpSessionAlarm()
+    await this.ensureContainer()
+    this.assertActive()
+    const result = await this.execCapped(
+      buildRunCommandScript(buildGitSyncScript(request.action), TERMINAL_COMMAND_TIMEOUT_MS),
+      { user: '0', env: { ...TERMINAL_COMMAND_ENV, ...gitSyncEnv(request) }, broadcast: false },
+    )
+    return summarizeGitSync(request.action, result.exitCode, result.stdout, request.token)
+  }
+
+  private async execCapped(script: string, options: { user: string, env: Record<string, string>, broadcast?: boolean }): Promise<{ exitCode: number, stdout: string, truncated: boolean }> {
     const container = this.ctx.container!
     const controller = new AbortController()
     const deadline = setTimeout(() => controller.abort(), TERMINAL_COMMAND_TIMEOUT_MS)
@@ -299,10 +322,10 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     let truncated = false
     let exitCode = -1
     try {
-      const proc = await container.exec(['sh', '-c', buildRunCommandScript(command, TERMINAL_COMMAND_TIMEOUT_MS)], {
+      const proc = await container.exec(['sh', '-c', script], {
         cwd: TERMINAL_WORKSPACE_ROOT,
-        user: '1000',
-        env: TERMINAL_COMMAND_ENV,
+        user: options.user,
+        env: options.env,
         stdout: 'pipe',
         stderr: 'combined',
         signal: controller.signal,
@@ -320,7 +343,8 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
           truncated = truncated || capped.truncated
           if (capped.text) {
             combined += capped.text
-            this.broadcast(JSON.stringify({ type: 'stdout', chunk: capped.text, truncated }))
+            if (options.broadcast !== false)
+              this.broadcast(JSON.stringify({ type: 'stdout', chunk: capped.text, truncated }))
           }
         }
         try {
@@ -385,6 +409,26 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       this.files = new Files(this.ctx.container)
     }
     return this.files
+  }
+
+  /** Code sync for the hosted Capgo MCP and the public API (TerminalInternal only). */
+  private async handleGitRequest(request: Request): Promise<Response> {
+    let body: unknown
+    try {
+      body = await request.json()
+    }
+    catch {
+      return Response.json({ error: 'invalid_json' }, { status: 400 })
+    }
+    const parsed = parseGitSyncRequest(body)
+    if (!parsed.ok)
+      return Response.json({ error: 'invalid_git_request', message: parsed.message }, { status: 400 })
+    try {
+      return Response.json(await this.runGitSync(parsed.request))
+    }
+    catch (error) {
+      return terminalToolErrorResponse(error)
+    }
   }
 
   /**

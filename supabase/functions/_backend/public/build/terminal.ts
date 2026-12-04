@@ -65,13 +65,15 @@ function requireAppId(body: TerminalBody): string {
   return appId
 }
 
-function requireSessionId(sessionId: string | undefined): string {
+export function requireSessionId(sessionId: string | undefined): string {
   if (!sessionId || !SESSION_ID_RE.test(sessionId))
     throw simpleError('invalid_request', 'The terminal session id must be the UUID returned when the session started.')
   return sessionId
 }
 
 function validTerminalResult(result: Record<string, unknown>, tool: unknown, path: string): boolean {
+  if (path === '/internal/git')
+    return typeof result.ok === 'boolean' && typeof result.status === 'string' && typeof result.output === 'string'
   switch (tool) {
     case 'run_command': return Number.isInteger(result.exitCode) && typeof result.stdout === 'string' && typeof result.truncated === 'boolean'
     case 'read_file': return typeof result.content === 'string' && typeof result.truncated === 'boolean'
@@ -80,7 +82,7 @@ function validTerminalResult(result: Record<string, unknown>, tool: unknown, pat
   }
 }
 
-async function callTerminal(c: Context, path: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+export async function callTerminal(c: Context, path: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
   const binding = terminalBinding(c)
   let response: Response
   try {
@@ -120,7 +122,7 @@ async function callTerminal(c: Context, path: string, payload: Record<string, un
   quickError(502, 'terminal_failed', 'The cloud terminal failed to answer this request. A command or file write may still have completed: check its result before repeating it. If it keeps failing, start a new session.')
 }
 
-async function resolveTerminalApp(c: Context, body: TerminalBody, userId: string, principal: RlsPrincipal) {
+export async function resolveTerminalApp(c: Context, body: TerminalBody, userId: string, principal: RlsPrincipal) {
   const appId = requireAppId(body)
   await ensureBuildPermission(c, appId, userId)
   const orgId = await getBuildOwnerOrg(c, principal, appId)

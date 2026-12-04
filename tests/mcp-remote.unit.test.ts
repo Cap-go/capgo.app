@@ -896,6 +896,28 @@ describe('hosted simulator MCP', () => {
   })
 })
 
+describe('hosted phone install MCP', () => {
+  it('maps the phone install tools to their public API routes, without secrets in arguments', async () => {
+    const cases = [
+      { name: 'capgo_get_code_sync', input: {}, expected: { method: 'GET', path: '/build/code-sync', query: { app_id: 'ee.forgr.capgo' } } },
+      { name: 'capgo_setup_ios_signing', input: { distribution: 'ad_hoc' }, expected: { method: 'POST', path: '/build/ios/signing', body: { app_id: 'ee.forgr.capgo', distribution: 'ad_hoc' } } },
+      { name: 'capgo_setup_android_signing', input: {}, expected: { method: 'POST', path: '/build/android/signing', body: { app_id: 'ee.forgr.capgo' } } },
+      { name: 'capgo_get_ios_device_registration_link', input: {}, expected: { method: 'POST', path: '/build/ios/devices/link', body: { app_id: 'ee.forgr.capgo' } } },
+      { name: 'capgo_list_ios_devices', input: {}, expected: { method: 'GET', path: '/build/ios/devices', query: { app_id: 'ee.forgr.capgo' } } },
+      { name: 'capgo_get_build_install_link', input: { job_id: 'job_1' }, expected: { method: 'POST', path: '/build/install/link', body: { app_id: 'ee.forgr.capgo', job_id: 'job_1' } } },
+    ]
+    for (const entry of cases) {
+      const tool = MCP_TOOLS.find(candidate => candidate.name === entry.name)
+      expect(tool, entry.name).toBeDefined()
+      const shape = Object.keys((tool!.inputSchema as unknown as { shape: Record<string, unknown> }).shape)
+      expect(shape.some(key => /token|password|secret|p8|key_content/i.test(key)), entry.name).toBe(false)
+      const ctx = fakeContext({})
+      await tool!.run({ appId: 'ee.forgr.capgo', ...entry.input }, ctx.ctx)
+      expect(ctx.calls[0], entry.name).toMatchObject(entry.expected)
+    }
+  })
+})
+
 describe('hosted cloud terminal MCP', () => {
   const sessionId = '22222222-2222-4222-8222-222222222222'
 
@@ -913,6 +935,8 @@ describe('hosted cloud terminal MCP', () => {
       { name: 'capgo_terminal_read_file', input: { path: 'a.txt' }, path: 'read', body: { path: 'a.txt' } },
       { name: 'capgo_terminal_write_file', input: { path: 'a.txt', content: 'hi' }, path: 'write', body: { path: 'a.txt', content: 'hi' } },
       { name: 'capgo_stop_terminal', input: {}, path: 'stop', body: {} },
+      { name: 'capgo_terminal_git_push', input: { message: 'Add login' }, path: 'git/push', body: { message: 'Add login' } },
+      { name: 'capgo_terminal_git_pull', input: {}, path: 'git/pull', body: {} },
     ]
     for (const entry of cases) {
       const tool = MCP_TOOLS.find(candidate => candidate.name === entry.name)
