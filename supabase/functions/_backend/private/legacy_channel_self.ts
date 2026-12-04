@@ -32,6 +32,11 @@ interface VersionRow {
   plugin_version: string
 }
 
+function text(row: Record<string, unknown>, key: string): string {
+  const value = row[key]
+  return typeof value === 'string' ? value : ''
+}
+
 export function pickLegacyChannelSelfApps(apps: LegacyChannelSelfNoticeApp[]): LegacyChannelSelfNoticeApp[] {
   return apps.flatMap((app) => {
     const pluginVersions = [...new Set(app.plugin_versions.filter(pluginVersion =>
@@ -75,7 +80,14 @@ app.post('/', middlewareAuth, async (c) => {
         ORDER BY a.app_id, c.name
         LIMIT ${MAX_APPS * 20}
       `)
-      const channelRows = (channels.rows ?? []) as ChannelRow[]
+      const channelRows: ChannelRow[] = (channels.rows ?? []).flatMap((row) => {
+        const appId = text(row, 'app_id')
+        const channelName = text(row, 'channel_name')
+        if (!appId || !channelName)
+          return []
+        const name = text(row, 'name')
+        return [{ app_id: appId, name: name || null, channel_name: channelName }]
+      })
       const appIds = [...new Set(channelRows.map(row => row.app_id))].slice(0, MAX_APPS)
       if (!appIds.length)
         return { channelRows, versionRows: [] as VersionRow[] }
@@ -98,11 +110,11 @@ app.post('/', middlewareAuth, async (c) => {
             ORDER BY d.plugin_version
             LIMIT 1
           `)
-          const row = (next.rows?.[0] ?? null) as VersionRow | null
-          if (!row?.plugin_version)
+          const pluginVersion = text(next.rows?.[0] ?? {}, 'plugin_version')
+          if (!pluginVersion)
             break
-          versionRows.push({ app_id: appId, plugin_version: row.plugin_version })
-          previous = row.plugin_version
+          versionRows.push({ app_id: appId, plugin_version: pluginVersion })
+          previous = pluginVersion
         }
       }
       return { channelRows, versionRows }
