@@ -8,10 +8,10 @@ import { isLegacyChannelSelfStorePluginVersion } from '../utils/plugin_compatibi
 import { checkPermission, checkPermissionsBatch } from '../utils/rbac.ts'
 import { version } from '../utils/version.ts'
 
-// One console open. The walk uses idx_devices_app_id_plugin_version_production
-// and stops after this many distinct versions per app. Text order puts 5.x
-// before 6/7/8, so an old plugin shows up before a long tail of new majors.
-const MAX_VERSIONS_PER_APP = 80
+// Majors whose channel self-store cutoff is x.34.0. Each seek is one index
+// range on (app_id, plugin_version) and stops at the first matching row.
+const LEGACY_MAJORS = [5, 6, 7] as const
+const LEGACY_MINOR_LIMIT = 34
 const MAX_APPS = 100
 
 export interface LegacyChannelSelfNoticeApp {
@@ -98,30 +98,37 @@ app.post('/', middlewareAuth, async (c) => {
       if (!readableAppIds.length)
         return { channelRows: readableChannels, versionRows: [] as VersionRow[] }
 
-      // One grouped index read for every readable app. The partial index is
-      // (app_id, plugin_version) WHERE is_prod AND is_emulator IS NOT TRUE.
+      // One bounded index seek per app and legacy minor. Minors 0–33 are below
+      // the x.34.0 cutoff, so a current 5.40.x fleet is never scanned.
       const idList = sql.join(readableAppIds.map(appId => sql`${appId}`), sql`, `)
+      const rangeList = sql.join(
+        LEGACY_MAJORS.flatMap(major =>
+          Array.from({ length: LEGACY_MINOR_LIMIT }, (_, minor) => sql`(${major}::int, ${minor}::int)`),
+        ),
+        sql`, `,
+      )
       const versions = await drizzle.execute(sql`
-        SELECT d.app_id, d.plugin_version
-        FROM public.devices d
-        WHERE d.app_id IN (${idList})
-          AND d.is_prod IS TRUE
-          AND d.is_emulator IS NOT TRUE
-          AND d.plugin_version <> ''
-          AND d.plugin_version <> '0.0.0'
-        GROUP BY d.app_id, d.plugin_version
+        SELECT target.app_id, hit.plugin_version
+        FROM unnest(ARRAY[${idList}]::varchar[]) AS target(app_id)
+        CROSS JOIN (VALUES ${rangeList}) AS ranges(major, minor)
+        CROSS JOIN LATERAL (
+          SELECT d.plugin_version
+          FROM public.devices d
+          WHERE d.app_id = target.app_id
+            AND d.is_prod IS TRUE
+            AND d.is_emulator IS NOT TRUE
+            AND d.plugin_version >= (ranges.major::text || '.' || ranges.minor::text)
+            AND d.plugin_version < (ranges.major::text || '.' || ranges.minor::text || '/')
+          ORDER BY d.plugin_version
+          LIMIT 1
+        ) hit
       `)
       const versionRows: VersionRow[] = []
-      const seen = new Map<string, number>()
       for (const row of versions.rows ?? []) {
         const appId = text(row, 'app_id')
         const pluginVersion = text(row, 'plugin_version')
         if (!appId || !pluginVersion)
           continue
-        const count = seen.get(appId) ?? 0
-        if (count >= MAX_VERSIONS_PER_APP)
-          continue
-        seen.set(appId, count + 1)
         versionRows.push({ app_id: appId, plugin_version: pluginVersion })
       }
       return { channelRows: readableChannels, versionRows }
