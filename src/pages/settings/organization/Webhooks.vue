@@ -41,6 +41,10 @@ const editingWebhook = ref<Webhook | null>(null)
 const showDeliveryLog = ref(false)
 const selectedWebhookForLog = ref<Webhook | null>(null)
 const testingWebhookId = ref<string | null>(null)
+// Webhook ids with a toggle request in flight, one entry per row.
+const togglingWebhookIds = ref(new Set<string>())
+// Blocks a second create or update while the first one is still saving.
+const isSubmittingForm = ref(false)
 const expandedWebhookId = ref<string | null>(null)
 
 const canManageWebhooks = computedAsync(async () => {
@@ -61,6 +65,10 @@ watch(() => organizationIdentityKey(currentOrganization.value), async () => {
 })
 
 function openCreateForm() {
+  // The open form keeps the values it was opened with: switching its target (during a save or after a failed
+  // one) could send those values to another webhook. Close it first.
+  if (showForm.value)
+    return
   if (!canManageWebhooks.value) {
     toast.error(t('no-permission'))
     return
@@ -70,6 +78,10 @@ function openCreateForm() {
 }
 
 function openEditForm(webhook: Webhook) {
+  // The open form keeps the values it was opened with: switching its target (during a save or after a failed
+  // one) could send those values to another webhook. Close it first.
+  if (showForm.value)
+    return
   if (!canManageWebhooks.value) {
     toast.error(t('no-permission'))
     return
@@ -79,6 +91,18 @@ function openEditForm(webhook: Webhook) {
 }
 
 async function handleFormSubmit(data: { name: string, url: string, events: string[], enabled: boolean, deliveryVersion: 'legacy' | 'standard' }) {
+  if (isSubmittingForm.value)
+    return
+  isSubmittingForm.value = true
+  try {
+    await submitWebhookForm(data)
+  }
+  finally {
+    isSubmittingForm.value = false
+  }
+}
+
+async function submitWebhookForm(data: { name: string, url: string, events: string[], enabled: boolean, deliveryVersion: 'legacy' | 'standard' }) {
   if (editingWebhook.value) {
     // When editing, pass all fields including enabled
     const result = await webhooksStore.updateWebhook(editingWebhook.value.id, data)
@@ -159,7 +183,16 @@ async function toggleWebhook(webhook: Webhook) {
     return
   }
 
-  const result = await webhooksStore.toggleWebhook(webhook.id)
+  if (togglingWebhookIds.value.has(webhook.id))
+    return
+  togglingWebhookIds.value.add(webhook.id)
+  let result: Awaited<ReturnType<typeof webhooksStore.toggleWebhook>>
+  try {
+    result = await webhooksStore.toggleWebhook(webhook.id)
+  }
+  finally {
+    togglingWebhookIds.value.delete(webhook.id)
+  }
   if (result.success) {
     // After toggle, the webhook's enabled state is now the opposite
     toast.success(!webhook.enabled ? t('webhook-enabled') : t('webhook-disabled'))
@@ -537,6 +570,8 @@ function getWebhookDetailsId(webhookId: string) {
                   v-if="canManageWebhooks && !isMcpWebhook(webhook)"
                   type="button"
                   class="flex items-center gap-1 px-3 py-1.5 min-h-11 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-700"
+                  :disabled="togglingWebhookIds.has(webhook.id)"
+                  :aria-busy="togglingWebhookIds.has(webhook.id) || undefined"
                   @click.stop="toggleWebhook(webhook)"
                 >
                   <IconCheck v-if="!webhook.enabled" class="w-4 h-4" />
@@ -572,6 +607,7 @@ function getWebhookDetailsId(webhookId: string) {
     <WebhookForm
       v-if="showForm"
       :webhook="editingWebhook"
+      :submitting="isSubmittingForm"
       @submit="handleFormSubmit"
       @close="showForm = false"
     />

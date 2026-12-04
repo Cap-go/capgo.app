@@ -181,6 +181,53 @@ describe('updates cache purge scopes', () => {
     })
   })
 
+  it('schedules snippet-only follow-up purges (+3s/+10s/+30s) when acknowledging a plugin_state purge, without looping', async () => {
+    await inTransaction(async () => {
+      await client.query(`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('updates_cache_purge_claim'))`)
+      await client.query('DELETE FROM public.updates_cache_purge_pending')
+      await client.query(`UPDATE public.updates_cache_purge_state SET last_claim_at = '-infinity'`)
+      await client.query(
+        `INSERT INTO public.updates_cache_purge_pending (app_id, scope, due_at, initial)
+         VALUES ($1, 'plugin_state', clock_timestamp(), false)`,
+        [APP_ID],
+      )
+
+      const { rows: [{ claim }] } = await client.query<{ claim: { status: string, lease_token: string, apps: { app_id: string, scope: string, initial: boolean }[] } }>(
+        'SELECT public.claim_updates_cache_purge(100) AS claim',
+      )
+      expect(claim.status).toBe('ok')
+      expect(claim.apps.filter(app => app.app_id === APP_ID)).toEqual([{ app_id: APP_ID, scope: 'plugin_state', initial: false }])
+
+      await client.query('SELECT public.ack_updates_cache_purge($1, true, 5)', [claim.lease_token])
+      const { rows } = await client.query<{ scope: string, initial: boolean, delay: number }>(
+        `SELECT scope, initial, extract(epoch FROM due_at - clock_timestamp())::float8 AS delay
+         FROM public.updates_cache_purge_pending WHERE app_id = $1 ORDER BY due_at`,
+        [APP_ID],
+      )
+      expect(rows.map(row => [row.scope, row.initial])).toEqual([
+        ['plugin_state_snippet', false],
+        ['plugin_state_snippet', false],
+        ['plugin_state_snippet', false],
+      ])
+      const expected = [3, 10, 30]
+      rows.forEach((row, index) => {
+        expect(row.delay).toBeLessThanOrEqual(expected[index])
+        expect(row.delay).toBeGreaterThan(expected[index] - 1)
+      })
+
+      // Acknowledging the snippet-only follow-ups does not schedule further rows.
+      await client.query(`UPDATE public.updates_cache_purge_pending SET due_at = clock_timestamp() - interval '1 second' WHERE app_id = $1`, [APP_ID])
+      await client.query(`UPDATE public.updates_cache_purge_state SET last_claim_at = '-infinity'`)
+      const { rows: [{ claim: followUp }] } = await client.query<{ claim: { status: string, lease_token: string, apps: { app_id: string, scope: string, initial: boolean }[] } }>(
+        'SELECT public.claim_updates_cache_purge(100) AS claim',
+      )
+      expect(followUp.status).toBe('ok')
+      expect(followUp.apps.filter(app => app.app_id === APP_ID)).toEqual([{ app_id: APP_ID, scope: 'plugin_state_snippet', initial: false }])
+      await client.query('SELECT public.ack_updates_cache_purge($1, true, 5)', [followUp.lease_token])
+      expect(await pending()).toEqual([])
+    })
+  })
+
   it('queues nothing while the purge switch is off', async () => {
     await inTransaction(async () => {
       await clearPending()
