@@ -15,7 +15,7 @@ import { gotrueAdmin } from './gotrue_admin.ts'
 import { quickError, simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgClient, releasePgClient, withPgTransaction } from './pg.ts'
-import { isTransientPgError } from './pg_errors.ts'
+import { isFreshPgClientRetryError, isTransientPgError } from './pg_errors.ts'
 import { authPrincipal, queryJson, withRlsContext } from './pg_rls.ts'
 import { getPlanPriceInterval } from './plan_price_interval.ts'
 import { devicesOffsetClause } from './devicesPageOffset.ts'
@@ -407,34 +407,43 @@ export async function updateOrCreateChannelDevice(c: Context, update: Database['
     return Promise.resolve({ error: new Error('missing device_id, channel_id, or app_id') })
   }
   const { device_id, channel_id, app_id } = update
-  try {
-    return await withAdminPg(c, async (pg) => {
-      // Lookup failures (like .single() with no row) just mean "no existing row": upsert anyway.
-      const existingChannelDevice = await queryJson<Database['public']['Tables']['channel_devices']['Row']>(
-        pg,
-        'SELECT * FROM public.channel_devices WHERE device_id = $1 AND channel_id = $2 AND app_id = $3',
-        [device_id, channel_id, app_id],
-      ).then(rows => rows.length === 1 ? rows[0] : null, () => null)
-
-      if (existingChannelDevice) {
-        const fieldsDiffer = Object.keys(update).some(key =>
-          (update as any)[key] !== (existingChannelDevice as any)[key] && key !== 'created_at' && key !== 'updated_at',
+  let lastError: unknown
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await withAdminPg(c, async (pg) => {
+        const rows = await queryJson<Database['public']['Tables']['channel_devices']['Row']>(
+          pg,
+          'SELECT * FROM public.channel_devices WHERE device_id = $1 AND channel_id = $2 AND app_id = $3',
+          [device_id, channel_id, app_id],
         )
-        if (!fieldsDiffer) {
-          cloudlog({ requestId: c.get('requestId'), message: 'No fields differ, no update needed' })
-          return { error: null }
-        }
-      }
+        const existingChannelDevice = rows.length === 1 ? rows[0] : null
 
-      const upsert = buildUpsertSql('public.channel_devices', update, ['app_id', 'device_id'])
-      await pg.query(upsert.text, upsert.values)
-      return { error: null }
-    })
+        if (existingChannelDevice) {
+          const fieldsDiffer = Object.keys(update).some(key =>
+            (update as any)[key] !== (existingChannelDevice as any)[key] && key !== 'created_at' && key !== 'updated_at',
+          )
+          if (!fieldsDiffer) {
+            cloudlog({ requestId: c.get('requestId'), message: 'No fields differ, no update needed' })
+            return { error: null }
+          }
+        }
+
+        const upsert = buildUpsertSql('public.channel_devices', update, ['app_id', 'device_id'])
+        await pg.query(upsert.text, upsert.values)
+        return { error: null }
+      })
+    }
+    catch (error) {
+      lastError = error
+      if (attempt === 0 && isFreshPgClientRetryError(error)) {
+        cloudlogErr({ requestId: c.get('requestId'), message: 'updateOrCreateChannelDevice retrying on fresh pg client', error })
+        continue
+      }
+      cloudlogErr({ requestId: c.get('requestId'), message: 'updateOrCreateChannelDevice error', error })
+      return { error }
+    }
   }
-  catch (error) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'updateOrCreateChannelDevice error', error })
-    return { error }
-  }
+  return { error: lastError }
 }
 
 export async function checkAppOwner(c: Context, userId: string | undefined, appId: string | undefined): Promise<boolean> {

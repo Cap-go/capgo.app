@@ -7,6 +7,8 @@ import { safeParseSchema } from '../utils/schema_validation.ts'
 import { syncLegacyChannelSelfOverrideDeleteForDevice, syncLegacyChannelSelfOverrideForDevice } from '../utils/channelSelfStore.ts'
 import { BRES, parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
+import { cloudlogErr } from '../utils/logging.ts'
+import { isTransientDatabaseError, readPgErrorCode } from '../utils/pg_errors.ts'
 import { authPrincipal, queryJsonOne, withRlsContext } from '../utils/pg_rls.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { isValidAppId } from '../utils/utils.ts'
@@ -86,8 +88,12 @@ async function getWritableChannel(c: Context<MiddlewareKeyVariables>, body: SetC
     error = channelError
   }
 
+  if (error && isTransientDatabaseError(error)) {
+    quickError(500, 'channel_lookup_error', 'Error loading channel', {}, error)
+  }
+
   if (error || !channel) {
-    quickError(404, 'channel_not_found', 'Cannot find channel', { appId: body.app_id, channelId: body.channel_id, error })
+    quickError(404, 'channel_not_found', 'Cannot find channel', { appId: body.app_id, channelId: body.channel_id })
   }
 
   if (channel.public) {
@@ -108,7 +114,8 @@ async function getExistingChannelDeviceOverride(c: Context<MiddlewareKeyVariable
     ))
   }
   catch (error) {
-    quickError(500, 'channel_device_error', 'Error loading channel override', { error })
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Error loading channel override', error })
+    quickError(500, 'channel_device_error', 'Error loading channel override', {}, error)
   }
 }
 
@@ -139,7 +146,10 @@ export async function setChannelDeviceOverride(c: Context<MiddlewareKeyVariables
     ))
   }
   catch (error) {
-    quickError(500, 'channel_device_error', 'Error setting channel override', { error })
+    if (readPgErrorCode(error) === '23503')
+      quickError(404, 'channel_not_found', 'Cannot find channel', { appId: body.app_id, channelId: body.channel_id })
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Error setting channel override', error })
+    quickError(500, 'channel_device_error', 'Error setting channel override', {}, error)
   }
 
   if (!(await syncLegacyChannelSelfOverrideForDevice(c, authPrincipal(c, requireAuth(c)), override))) {
@@ -163,7 +173,8 @@ export async function deleteChannelDeviceOverride(c: Context<MiddlewareKeyVariab
     ))
   }
   catch (error) {
-    quickError(500, 'channel_device_error', 'Error deleting channel override', { error })
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Error deleting channel override', error })
+    quickError(500, 'channel_device_error', 'Error deleting channel override', {}, error)
   }
 
   if (!(await syncLegacyChannelSelfOverrideDeleteForDevice(c, authPrincipal(c, requireAuth(c)), body.app_id, body.device_id))) {
