@@ -1240,6 +1240,53 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
     },
   },
   { slug: 'app-overview', path: '/app/com.demo.app', auth: true },
+  {
+    slug: 'apps-mobile',
+    path: '/apps',
+    auth: true,
+    prepare: async (page) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+    },
+  },
+  {
+    slug: 'apps-empty',
+    path: '/apps',
+    auth: true,
+    prepare: async (page) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await routeConsoleQuery(page, 'get_org_apps_with_last_upload', route => route.fulfill(consoleQueryJson([])))
+      await page.reload()
+      await page.getByRole('button', { name: 'Start onboarding' }).waitFor({ state: 'visible' })
+    },
+  },
+  {
+    // First load of the apps list: the page shape while the list query is still in flight.
+    slug: 'apps-loading',
+    path: '/apps',
+    auth: true,
+    prepare: async (page) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await routeConsoleQuery(page, 'get_org_apps_with_last_upload', () => new Promise(() => {}))
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await page.waitForTimeout(3000)
+    },
+  },
+  {
+    slug: 'bundles',
+    path: '/app/com.demo.app/bundles',
+    auth: true,
+  },
+  {
+    slug: 'bundles-empty',
+    path: '/app/com.demo.app/bundles',
+    auth: true,
+    prepare: async (page) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await routeConsoleQuery(page, 'app_versions', route => route.fulfill(consoleQueryJson([], 0)))
+      await page.reload()
+      await page.getByRole('heading', { name: 'No bundles yet' }).waitFor({ state: 'visible' })
+    },
+  },
   { slug: 'app-settings-usage', path: '/app/com.demo.app/settings/usage', auth: true },
   { slug: 'app-dashboard-native', path: '/app/com.demo.app/native', auth: true },
   { slug: 'app-dashboard-installs', path: '/app/com.demo.app/installs', auth: true },

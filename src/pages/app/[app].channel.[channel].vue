@@ -1570,7 +1570,7 @@ async function copyCurlCommand() {
               </span>
               <span
                 v-if="isDefaultUploadChannel"
-                class="px-2 py-1 rounded-md bg-violet-100 text-violet-800 dark:bg-violet-900/40 dark:text-violet-200"
+                class="px-2 py-1 rounded-md bg-slate-100 text-slate-700 dark:bg-slate-900 dark:text-slate-200"
                 :title="t('channel-default-upload-badge-hint')"
               >
                 {{ t('channel-summary-default-upload') }}
@@ -2067,7 +2067,7 @@ async function copyCurlCommand() {
                 <span
                   class="inline-flex items-center px-2 py-1 text-xs font-semibold rounded-md"
                   :class="isDefaultUploadChannel
-                    ? 'bg-violet-100 text-violet-800 dark:bg-violet-900/40 dark:text-violet-200'
+                    ? 'bg-azure-500/10 text-blue-700 ring-1 ring-azure-500/30 dark:text-azure-300'
                     : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200'"
                 >
                   {{ isDefaultUploadChannel ? t('channel-default-upload-active') : t('channel-default-upload-inactive') }}

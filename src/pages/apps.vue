@@ -155,9 +155,10 @@ const appsQuery = useQuery({
   placeholderData: (previous, previousEntry) => previousEntry?.key[2] === currentOrganization.value?.gid ? previous : undefined,
 })
 
-// Full-page loader only before the first result; later loads keep the table and show its own spinner.
+// Skeleton rows before the first result; later loads keep the current rows and show the table's own loading state.
 const isLoading = computed(() => !lacksSecurityAccess.value && !!currentOrganization.value?.gid && appsQuery.data.value === undefined && appsQuery.error.value === null)
 const isTableLoading = computed(() => appsQuery.isLoading.value)
+const showEmptyState = computed(() => !isLoading.value && totalApps.value === 0 && !searchQuery.value)
 
 watch(() => appsQuery.data.value, (page) => {
   const currentRun = ++appIconLoadRun
@@ -205,39 +206,38 @@ displayStore.defaultBack = '/apps'
     <div v-if="lacksSecurityAccess" class="w-full h-full px-0 pt-0 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-8 lg:px-8 max-w-9xl max-h-fit">
       <FailedCard />
     </div>
-    <div v-else-if="!isLoading">
+    <div v-else>
       <div class="relative h-full pb-4 overflow-hidden">
         <div class="w-full h-full px-0 pt-6 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-8 lg:px-8 max-w-9xl max-h-fit">
-          <SectionIntro v-if="totalApps > 0 || searchQuery" section="apps" />
+          <SectionIntro v-if="!isLoading && (totalApps > 0 || searchQuery)" section="apps" />
+          <!-- No apps yet: this card is the page. One heading, one sentence, one action. -->
           <div
-            v-if="totalApps === 0 && !searchQuery"
-            class="relative p-8 mb-6 overflow-hidden bg-white border shadow-lg rounded-2xl border-violet-200/70 dark:border-slate-900 dark:bg-gray-900"
+            v-if="showEmptyState"
+            class="px-4 py-8 bg-white border md:px-8 md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10"
+            data-test="apps-empty-state"
           >
-            <span class="inline-flex rounded-full bg-violet-50 px-3 py-1 text-[11px] font-semibold tracking-[0.08em] text-violet-700 dark:bg-violet-900/30 dark:text-violet-200 dark:border-violet-800">
-              {{ t('get-started') }}
-            </span>
-            <h2 class="mt-4 text-2xl font-semibold md:text-3xl text-slate-900 dark:text-slate-50">
-              {{ t('start-using-capgo') }} Capgo !
+            <h2 class="text-2xl font-semibold text-slate-900 dark:text-white">
+              {{ t('apps-empty-title') }}
             </h2>
-            <p class="max-w-2xl mt-3 text-slate-700 dark:text-slate-200">
-              {{ t('add-your-first-app-t') }}
+            <p class="max-w-2xl mt-2 text-slate-600 dark:text-slate-300">
+              {{ t('apps-empty-description') }}
             </p>
-            <div class="flex flex-col gap-3 mt-5 sm:flex-row sm:items-center">
+            <div class="flex flex-col gap-4 mt-6 sm:flex-row sm:items-center">
               <button
                 type="button"
                 :aria-describedby="!canCreateApp ? 'cannot-add-app-no-permission' : undefined"
                 :aria-disabled="!canCreateApp"
                 :title="!canCreateApp ? t('cannot-add-app-no-permission') : undefined"
-                class="d-btn d-btn-primary aria-disabled:cursor-not-allowed aria-disabled:border-gray-300 aria-disabled:bg-gray-200 aria-disabled:text-gray-500 dark:aria-disabled:border-gray-700 dark:aria-disabled:bg-gray-700 dark:aria-disabled:text-gray-400"
+                class="d-btn d-btn-primary aria-disabled:cursor-not-allowed aria-disabled:border-slate-200 aria-disabled:bg-slate-200 aria-disabled:text-slate-500 dark:aria-disabled:border-transparent dark:aria-disabled:bg-white/10 dark:aria-disabled:text-slate-400"
                 @click="canCreateApp && router.push('/app/new')"
               >
                 {{ t('start-onboarding') }}
               </button>
-              <span v-if="!canCreateApp" id="cannot-add-app-no-permission" class="sr-only">{{ t('cannot-add-app-no-permission') }}</span>
+              <span v-if="!canCreateApp" id="cannot-add-app-no-permission" class="text-sm text-slate-600 dark:text-slate-300">{{ t('cannot-add-app-no-permission') }}</span>
             </div>
           </div>
-          <!-- App table - always visible even when payment failed -->
-          <div class="flex flex-col overflow-hidden overflow-y-auto bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+          <!-- App table: skeleton rows on first load instead of a full-page spinner; always visible even when payment failed -->
+          <div v-else class="flex flex-col overflow-hidden overflow-y-auto bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
             <AppTable
               :current-page="currentPage"
               :search="searchQuery"
@@ -246,7 +246,7 @@ displayStore.defaultBack = '/apps'
               :offset="pageSize"
               :delete-button="!organizationStore.currentOrganizationFailed"
               :server-side-pagination="true"
-              :is-loading="isTableLoading"
+              :is-loading="isLoading || isTableLoading"
               :add-disabled="!canCreateApp"
               :add-tooltip="t('cannot-add-app-no-permission')"
               @add-app="router.push('/app/new')"
@@ -259,6 +259,5 @@ displayStore.defaultBack = '/apps'
         </div>
       </div>
     </div>
-    <PageLoader v-else />
   </div>
 </template>

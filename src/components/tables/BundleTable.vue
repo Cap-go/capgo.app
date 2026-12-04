@@ -614,6 +614,8 @@ async function updateOverallBundlesCount() {
   }
 }
 
+const isEmptyApp = computed(() => totalAllBundles.value === 0 && !search.value)
+
 watch(props, async () => {
   await refreshData()
 })
@@ -621,23 +623,25 @@ watch(props, async () => {
 
 <template>
   <div>
+    <!-- No bundles at all: this card is the whole page. An empty table under it would repeat "nothing here" and a second Add button. -->
     <div
-      v-if="totalAllBundles !== null && totalAllBundles === 0 && !search"
-      class="p-6 mb-6 bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10"
+      v-if="isEmptyApp"
+      class="px-4 py-8 bg-white border md:px-8 md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10"
+      data-test="bundles-empty-state"
     >
-      <h2 class="text-xl font-semibold text-slate-900 dark:text-slate-50">
+      <h2 class="text-xl font-semibold text-slate-900 dark:text-white">
         {{ t('bundles-empty-title') }}
       </h2>
-      <p class="mt-2 max-w-2xl text-slate-600 dark:text-slate-200">
+      <p class="mt-2 max-w-2xl text-slate-600 dark:text-slate-300">
         {{ t('bundles-empty-description') }}
       </p>
-      <code class="block mt-4 w-fit max-w-full overflow-x-auto px-3 py-2 font-mono text-sm rounded-md bg-slate-100 text-slate-800 dark:bg-slate-900 dark:text-slate-200">npx @capgo/cli@latest bundle upload</code>
-      <button type="button" class="mt-4 d-btn d-btn-primary" @click="addOne()">
+      <code class="block mt-4 w-fit max-w-full overflow-x-auto px-4 py-2 font-mono text-sm rounded-lg bg-slate-100 text-slate-800 dark:bg-slate-900 dark:text-slate-200">npx @capgo/cli@latest bundle upload</code>
+      <button type="button" class="mt-6 d-btn d-btn-primary" @click="addOne()">
         {{ t('bundles-empty-cta') }}
       </button>
     </div>
 
-    <div class="flex overflow-hidden overflow-y-auto flex-col bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+    <div v-else class="flex overflow-hidden overflow-y-auto flex-col bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
       <DataTable
         v-model:filters="filters" v-model:columns="columns" v-model:current-page="currentPage" v-model:search="search"
         :total="total"
