@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-11-06T18:54:26.178Z",
-  "gitHead": "061283e278ec7b7aa0791a0c78755bd85f5abf47",
-  "note": "Committed CF plugin worker size budget (wrangler dry-run --minify, env=local). Update with: bun run check:plugin-worker-size -- --update-baseline",
-  "uploadBytes": 509286,
-  "gzipBytes": 152105
+  "generatedAt": "2026-12-04T02:08:54.000Z",
+  "gitHead": "2e0e81434dad910875cfa707902bad8decb1a2aa",
+  "note": "CI wrangler dry-run --minify env=local for the merge with main at 43a36e9 (plugin provider-network lists). Gzip was already +12.7% versus the November baseline before this PR; that merge crossed +15%. This PR adds no plugin worker code. Update with: bun run check:plugin-worker-size -- --update-baseline",
+  "uploadBytes": 572826,
+  "gzipBytes": 174930
 }
