@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdtempSync, mkdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import assert from 'node:assert/strict'
@@ -738,6 +739,118 @@ await t('generated build zip rejects ambiguous pnpm workspace package versions',
       }),
       /Multiple pnpm store entries found for @capacitor-community\/keep-awake/,
     )
+  }
+  finally {
+    rmSync(testRoot, { recursive: true, force: true })
+  }
+})
+
+await t('generated build zip preserves internal XCFramework symlinks while following package-level symlinks', async () => {
+  const testRoot = mkdtempSync(join(tmpdir(), 'capgo-build-zip-symlinks-'))
+  const zipPath = join(testRoot, 'build.zip')
+
+  try {
+    writeFile(
+      join(testRoot, 'package.json'),
+      JSON.stringify({ name: 'symlink-test', version: '1.0.0' }, null, 2),
+    )
+    writeFile(
+      join(testRoot, 'capacitor.config.json'),
+      JSON.stringify({ appId: 'com.example.symlinks', appName: 'Symlinks', webDir: 'www' }, null, 2),
+    )
+    writeFile(
+      join(testRoot, 'ios', 'App', 'Podfile'),
+      "platform :ios, '14.0'\npod 'MyPlugin', :path => '../../node_modules/@scope/my-plugin'\n",
+    )
+
+    // Simulated signed XCFramework slice with Mac Catalyst versioned framework symlinks under ios/App/Pods
+    const fwRoot = join(
+      testRoot,
+      'ios',
+      'App',
+      'Pods',
+      'BrazeKit',
+      'BrazeKit.xcframework',
+      'ios-arm64_x86_64-maccatalyst',
+      'BrazeKit.framework',
+    )
+    writeFile(join(fwRoot, 'Versions', 'A', 'BrazeKit'), 'binary-payload')
+    writeFile(join(fwRoot, 'Versions', 'A', 'Headers', 'BrazeKit.h'), '// header\n')
+    writeFile(join(fwRoot, 'Versions', 'A', 'Resources', 'Info.plist'), '<plist></plist>\n')
+    symlinkSync('A', join(fwRoot, 'Versions', 'Current'))
+    symlinkSync('Versions/Current/Headers', join(fwRoot, 'Headers'))
+    symlinkSync('Versions/Current/Resources', join(fwRoot, 'Resources'))
+    symlinkSync('Versions/Current/BrazeKit', join(fwRoot, 'BrazeKit'))
+
+    // pnpm-style package symlink at node_modules/@scope/my-plugin MUST be followed,
+    // while internal symlinks inside the plugin's ios/ XCFramework MUST be preserved.
+    const realPkgDir = join(testRoot, 'node_modules', '.pnpm', '@scope+my-plugin@1.0.0', 'node_modules', '@scope', 'my-plugin')
+    writeFile(join(realPkgDir, 'package.json'), JSON.stringify({ name: '@scope/my-plugin', version: '1.0.0' }))
+    writeFile(join(realPkgDir, 'MyPlugin.podspec'), "Pod::Spec.new do |s|\n  s.name = 'MyPlugin'\nend\n")
+    const pluginFwRoot = join(realPkgDir, 'ios', 'Vendor.xcframework', 'macos-arm64', 'Vendor.framework')
+    writeFile(join(pluginFwRoot, 'Versions', 'A', 'Vendor'), 'vendor-binary')
+    symlinkSync('A', join(pluginFwRoot, 'Versions', 'Current'))
+    symlinkSync('Versions/Current/Vendor', join(pluginFwRoot, 'Vendor'))
+
+    mkdirSync(join(testRoot, 'node_modules', '@scope'), { recursive: true })
+    symlinkSync(
+      '../.pnpm/@scope+my-plugin@1.0.0/node_modules/@scope/my-plugin',
+      join(testRoot, 'node_modules', '@scope', 'my-plugin'),
+    )
+
+    // External relative symlink escaping ios/ must NOT be stored as a zip symlink.
+    writeFile(join(testRoot, 'external-note.txt'), 'copied-not-linked')
+    symlinkSync('../../external-note.txt', join(testRoot, 'ios', 'App', 'escaped-link.txt'))
+
+    await zipDirectory(testRoot, zipPath, 'ios', { ios: { path: 'ios' } })
+
+    const zip = new AdmZip(zipPath)
+    const entryNames = zip.getEntries().map(entry => entry.entryName)
+
+    const assertZipSymlink = (entryName, expectedTarget) => {
+      const entry = zip.getEntry(entryName)
+      assert.ok(entry, `missing symlink entry ${entryName}`)
+      assert.equal(entry.header.made >>> 8, 3, `${entryName} should use UNIX made-by`)
+      assert.equal((entry.header.attr >>> 16) & 0o170000, 0o120000, `${entryName} should have UNIX symlink mode`)
+      assert.equal(entry.getData().toString('utf-8'), expectedTarget)
+    }
+
+    const base = 'ios/App/Pods/BrazeKit/BrazeKit.xcframework/ios-arm64_x86_64-maccatalyst/BrazeKit.framework'
+    assertZipSymlink(`${base}/Versions/Current`, 'A')
+    assertZipSymlink(`${base}/Headers`, 'Versions/Current/Headers')
+    assertZipSymlink(`${base}/Resources`, 'Versions/Current/Resources')
+    assertZipSymlink(`${base}/BrazeKit`, 'Versions/Current/BrazeKit')
+    // Must not duplicate files under dereferenced symlink paths.
+    assert.ok(!entryNames.includes(`${base}/Headers/BrazeKit.h`), 'symlinked Headers directory should not be flattened')
+    assert.ok(!entryNames.includes(`${base}/Versions/Current/BrazeKit`), 'symlinked Versions/Current should not be flattened')
+
+    // Top-level pnpm package symlink followed, inner XCFramework symlinks preserved.
+    assert.ok(entryNames.includes('node_modules/@scope/my-plugin/package.json'), 'package symlink should be followed')
+    assert.ok(entryNames.includes('node_modules/@scope/my-plugin/MyPlugin.podspec'), 'package podspec should be included')
+    const pluginBase = 'node_modules/@scope/my-plugin/ios/Vendor.xcframework/macos-arm64/Vendor.framework'
+    assertZipSymlink(`${pluginBase}/Versions/Current`, 'A')
+    assertZipSymlink(`${pluginBase}/Vendor`, 'Versions/Current/Vendor')
+
+    // Escaping symlink must be materialized as a regular file, not a zip symlink.
+    const escaped = zip.getEntry('ios/App/escaped-link.txt')
+    assert.ok(escaped, 'escaped link target should still be included as regular file')
+    assert.notEqual((escaped.header.attr >>> 16) & 0o170000, 0o120000, 'escaping symlink must not be stored as zip symlink')
+    assert.equal(escaped.getData().toString('utf-8'), 'copied-not-linked')
+
+    // Verify system `unzip` restores real symlinks when available (macOS/Linux).
+    const unzipCheck = spawnSync('unzip', ['-v'], { encoding: 'utf8' })
+    if (unzipCheck.status === 0) {
+      const extracted = join(testRoot, 'extracted')
+      mkdirSync(extracted, { recursive: true })
+      const res = spawnSync('unzip', ['-q', zipPath, '-d', extracted], { encoding: 'utf8' })
+      assert.equal(res.status, 0, res.stderr || res.stdout)
+      const currentLink = join(extracted, base, 'Versions', 'Current')
+      assert.ok(lstatSync(currentLink).isSymbolicLink(), 'unzipped Versions/Current should be a symlink')
+      assert.equal(readlinkSync(currentLink), 'A')
+      const headersLink = join(extracted, base, 'Headers')
+      assert.ok(lstatSync(headersLink).isSymbolicLink(), 'unzipped Headers should be a symlink')
+      assert.equal(readlinkSync(headersLink), 'Versions/Current/Headers')
+    }
   }
   finally {
     rmSync(testRoot, { recursive: true, force: true })

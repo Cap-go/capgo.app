@@ -6,11 +6,12 @@
  * it through a signed URL). Everything here is local: no API key, no network.
  */
 
+import type { Stats } from 'node:fs'
 import type { BuildOptionsPayload } from '../schemas/build'
 import { Buffer } from 'node:buffer'
-import { existsSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readlinkSync, statSync } from 'node:fs'
 import { readFile as readFileAsync, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { join, posix, resolve } from 'node:path'
 import AdmZip from 'adm-zip'
 import { getPlatformDirFromCapacitorConfig, normalizeNativeDependencyPathsInText } from './platform-paths'
 import { syncAndroidVersion } from './android-version'
@@ -238,6 +239,102 @@ export function shouldIncludeFile(filePath: string, platform: 'ios' | 'android',
   return false
 }
 
+const UNIX_MADE_BY = 3
+const UNIX_SYMLINK_TYPE = 0o120000
+const UNIX_FILE_TYPE_MASK = 0o170000
+
+/**
+ * Determine the containment root inside the zip archive for a candidate symlink.
+ * Returns undefined for paths where symlinks must be followed instead of preserved
+ * (for example top-level pnpm/workspace package symlinks at `node_modules/@scope/pkg`).
+ */
+function getSymlinkContainmentRoot(normalizedZipPath: string, normalizedPlatformDir: string): string | undefined {
+  if (normalizedZipPath.startsWith(`${normalizedPlatformDir}/`)) {
+    return normalizedPlatformDir
+  }
+
+  if (normalizedZipPath.startsWith('node_modules/')) {
+    const rest = normalizedZipPath.slice('node_modules/'.length)
+    const parts = rest.split('/')
+    if (parts[0]?.startsWith('@')) {
+      if (parts.length <= 2)
+        return undefined
+      return `node_modules/${parts[0]}/${parts[1]}`
+    }
+    if (parts.length <= 1)
+      return undefined
+    return `node_modules/${parts[0]}`
+  }
+
+  return undefined
+}
+
+/**
+ * Preserve a symlink as a real POSIX zip symlink only when it is a safe internal
+ * relative link whose target stays inside the archived subtree (for example macOS/
+ * Mac Catalyst framework links like `Versions/Current -> A` inside signed
+ * `.xcframework` bundles). External, absolute, or pnpm/bun store symlinks are
+ * dereferenced instead so their contents travel with the archive.
+ */
+function shouldPreserveZipSymlink(
+  itemZipPath: string,
+  linkTarget: string,
+  platform: 'ios' | 'android',
+  nativeDeps: NativeDependencies,
+  platformDir: string,
+): boolean {
+  const normalizedTarget = linkTarget.replace(/\\/g, '/')
+  if (!normalizedTarget || normalizedTarget.startsWith('/') || /^[a-z]:/i.test(normalizedTarget))
+    return false
+
+  if (
+    normalizedTarget.includes('/.pnpm/')
+    || normalizedTarget.startsWith('.pnpm/')
+    || normalizedTarget.includes('/.bun/')
+    || normalizedTarget.startsWith('.bun/')
+  ) {
+    return false
+  }
+
+  const normalizedZipPath = itemZipPath.replace(/\\/g, '/')
+  const normalizedPlatformDir = platformDir.replace(/\\/g, '/').replace(/\/+$/, '')
+  const containmentRoot = getSymlinkContainmentRoot(normalizedZipPath, normalizedPlatformDir)
+  if (!containmentRoot)
+    return false
+
+  const resolvedTarget = posix.normalize(posix.join(posix.dirname(normalizedZipPath), normalizedTarget))
+  if (resolvedTarget === '..' || resolvedTarget.startsWith('../'))
+    return false
+
+  const withinRoot = resolvedTarget === containmentRoot || resolvedTarget.startsWith(`${containmentRoot}/`)
+  if (!withinRoot)
+    return false
+
+  return shouldIncludeFile(resolvedTarget, platform, nativeDeps, platformDir)
+    || shouldIncludeFile(`${resolvedTarget}/`, platform, nativeDeps, platformDir)
+}
+
+function addSymlinkToZip(zip: AdmZip, zipEntryPath: string, linkTarget: string, mode: number) {
+  const normalizedEntryPath = zipEntryPath.replace(/\\/g, '/')
+  if (zip.getEntry(normalizedEntryPath))
+    return
+
+  const normalizedTarget = linkTarget.replace(/\\/g, '/')
+  zip.addFile(normalizedEntryPath, Buffer.from(normalizedTarget, 'utf-8'))
+  const entry = zip.getEntry(normalizedEntryPath)
+  if (entry) {
+    const unixMode = UNIX_SYMLINK_TYPE | ((mode & 0o777) || 0o755)
+    entry.header.made = (UNIX_MADE_BY << 8) | (entry.header.made & 0xff)
+    entry.header.attr = ((unixMode & 0xffff) << 16) >>> 0
+  }
+}
+
+function isSymlinkZipEntry(entry: AdmZip.IZipEntry): boolean {
+  const madeBy = entry.header.made >>> 8
+  const unixMode = (entry.header.attr >>> 16) & UNIX_FILE_TYPE_MASK
+  return madeBy === UNIX_MADE_BY && unixMode === UNIX_SYMLINK_TYPE
+}
+
 /**
  * Recursively add directory to zip with filtering
  */
@@ -254,7 +351,32 @@ function addDirectoryToZip(
   for (const item of items) {
     const itemPath = join(dirPath, item)
     const itemZipPath = zipPath ? `${zipPath}/${item}` : item
-    const stats = statSync(itemPath)
+    const lstats = lstatSync(itemPath)
+
+    if (lstats.isSymbolicLink()) {
+      const linkTarget = readlinkSync(itemPath)
+      if (shouldPreserveZipSymlink(itemZipPath, linkTarget, platform, nativeDeps, platformDir)) {
+        if (item !== '.DS_Store' && !item.endsWith('.log') && shouldIncludeFile(itemZipPath, platform, nativeDeps, platformDir)) {
+          addSymlinkToZip(zip, itemZipPath, linkTarget, lstats.mode)
+        }
+        continue
+      }
+    }
+
+    let stats: Stats
+    if (lstats.isSymbolicLink()) {
+      try {
+        stats = statSync(itemPath)
+      }
+      catch (err: any) {
+        if (err?.code === 'ENOENT')
+          continue
+        throw err
+      }
+    }
+    else {
+      stats = lstats
+    }
 
     if (stats.isDirectory()) {
       // Skip excluded directories
@@ -443,13 +565,17 @@ export async function zipDirectory(projectDir: string, outputPath: string, platf
     '.yml',
   ])
   for (const entry of zip.getEntries()) {
-    if (entry.isDirectory)
+    if (entry.isDirectory || isSymlinkZipEntry(entry))
       continue
     const ext = entry.entryName.includes('.') ? `.${entry.entryName.split('.').pop()}` : ''
     const basename = entry.entryName.split('/').pop() || ''
     if (!textExtensions.has(ext) && basename !== 'Podfile')
       continue
-    const original = entry.getData().toString('utf-8')
+    const raw = entry.getData()
+    // Skip binary property lists so UTF-8 decoding cannot corrupt them.
+    if (ext === '.plist' && raw.subarray(0, 8).toString('ascii') === 'bplist00')
+      continue
+    const original = raw.toString('utf-8')
     let rewritten = normalizeNativeDependencyPathsInText(original)
     rewritten = rewritten.replace(pnpmPathPattern, 'node_modules/').replace(bunPathPattern, 'node_modules/')
 
