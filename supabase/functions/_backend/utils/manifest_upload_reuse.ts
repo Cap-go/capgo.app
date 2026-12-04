@@ -41,14 +41,16 @@ export interface FindExistingManifestObjectsOptions {
   listPageBudget?: number
   headConcurrency?: number
   deadlineMs?: number
+  /** Prefer listing the prefix even for small manifests (e.g., per-version encrypted prefixes). */
+  preferList?: boolean
   now?: () => number
 }
 
 // Workers allow 10k subrequests per request; stay well under it so the rest of
 // the request (Postgres, logging) always fits.
-export const MANIFEST_REUSE_SUBREQUEST_BUDGET = 1_000
-export const MANIFEST_REUSE_LIST_PAGE_BUDGET = 20
-export const MANIFEST_REUSE_HEAD_CONCURRENCY = 32
+export const MANIFEST_REUSE_SUBREQUEST_BUDGET = 2_000
+export const MANIFEST_REUSE_LIST_PAGE_BUDGET = 50
+export const MANIFEST_REUSE_HEAD_CONCURRENCY = 48
 export const MANIFEST_REUSE_DEADLINE_MS = 10_000
 // Up to this many entries, HEADs are cheaper than listing a shared prefix.
 export const MANIFEST_REUSE_HEAD_ONLY_MAX_ENTRIES = 256
@@ -57,6 +59,7 @@ async function headPaths(
   reader: ManifestUploadObjectReader,
   paths: string[],
   found: Map<string, FoundManifestObject>,
+  checkedMissing: Set<string>,
   concurrency: number,
   deadline: number,
   now: () => number,
@@ -71,6 +74,8 @@ async function headPaths(
         const object = await reader.head(path)
         if (object)
           found.set(path, { object, readStartedAt })
+        else
+          checkedMissing.add(path)
       }
       catch {
         failures++
@@ -82,15 +87,22 @@ async function headPaths(
 }
 
 /**
- * Returns the objects that exist at exactly these keys. Entries that cannot be
- * proven within the budget are left out, never guessed.
+ * Returns the objects that exist at exactly these keys, plus which keys were proven absent.
+ * Entries that cannot be proven within the budget are left out, never guessed.
  */
 export async function findExistingManifestObjects(
   reader: ManifestUploadObjectReader,
   prefix: string,
   paths: string[],
   options: FindExistingManifestObjectsOptions = {},
-): Promise<{ found: Map<string, FoundManifestObject>, listPages: number, heads: number, failures: number }> {
+): Promise<{
+  found: Map<string, FoundManifestObject>
+  checkedMissing: Set<string>
+  allMissingProven: boolean
+  listPages: number
+  heads: number
+  failures: number
+}> {
   const now = options.now ?? Date.now
   const deadlineMs = options.deadlineMs ?? MANIFEST_REUSE_DEADLINE_MS
   const deadline = now() + deadlineMs
@@ -98,11 +110,18 @@ export async function findExistingManifestObjects(
   const listPageBudget = Math.min(budget, Math.max(0, options.listPageBudget ?? MANIFEST_REUSE_LIST_PAGE_BUDGET))
   const concurrency = Math.max(1, options.headConcurrency ?? MANIFEST_REUSE_HEAD_CONCURRENCY)
   const found = new Map<string, FoundManifestObject>()
+  const checkedMissing = new Set<string>()
   const wanted = new Set(paths.filter(path => path.startsWith(prefix)))
   const stats = { listPages: 0, heads: 0, failures: 0 }
+  let workExhaustive = false
 
   const work = (async () => {
-    if (wanted.size > MANIFEST_REUSE_HEAD_ONLY_MAX_ENTRIES) {
+    if (wanted.size === 0) {
+      workExhaustive = true
+      return
+    }
+    const shouldList = listPageBudget > 0 && (options.preferList || wanted.size > MANIFEST_REUSE_HEAD_ONLY_MAX_ENTRIES)
+    if (shouldList) {
       let token: string | null = null
       let complete = false
       try {
@@ -124,14 +143,31 @@ export async function findExistingManifestObjects(
       catch {
         stats.failures++
       }
-      // A complete listing already answered every key; absent keys stay uploads.
-      if (complete)
+      // A complete listing with no failures already answered every key; absent keys are proven missing.
+      if (complete) {
+        if (stats.failures === 0) {
+          for (const path of wanted) {
+            if (!found.has(path))
+              checkedMissing.add(path)
+          }
+          workExhaustive = true
+        }
         return
+      }
     }
 
-    const remaining = [...wanted].filter(path => !found.has(path)).slice(0, Math.max(0, budget - stats.listPages))
+    const unchecked = [...wanted].filter(path => !found.has(path))
+    const headBudget = Math.max(0, budget - stats.listPages)
+    const remaining = unchecked.slice(0, headBudget)
     stats.heads = remaining.length
-    stats.failures += await headPaths(reader, remaining, found, concurrency, deadline, now)
+    stats.failures += await headPaths(reader, remaining, found, checkedMissing, concurrency, deadline, now)
+    if (
+      remaining.length === unchecked.length
+      && stats.failures === 0
+      && found.size + checkedMissing.size === wanted.size
+    ) {
+      workExhaustive = true
+    }
   })()
 
   // The deadline also bounds storage calls already in flight: a stalled listing or HEAD must not
@@ -141,15 +177,21 @@ export async function findExistingManifestObjects(
   const expired = new Promise<'expired'>((resolve) => {
     timer = setTimeout(resolve, Math.max(0, deadlineMs), 'expired')
   })
+  let timedOut = false
   try {
-    if (await Promise.race([work.then(() => 'done' as const), expired]) === 'expired')
+    if (await Promise.race([work.then(() => 'done' as const), expired]) === 'expired') {
+      timedOut = true
       work.catch(() => undefined)
+    }
   }
   finally {
     clearTimeout(timer)
   }
-  // Snapshot: calls still in flight after the deadline must not change the returned set.
-  return { found: new Map(found), ...stats }
+  // Snapshot: calls still in flight after the deadline must not change the returned sets.
+  const foundSnapshot = new Map(found)
+  const missingSnapshot = new Set(checkedMissing)
+  const allMissingProven = !timedOut && workExhaustive && stats.failures === 0 && paths.every(path => foundSnapshot.has(path) || missingSnapshot.has(path))
+  return { found: foundSnapshot, checkedMissing: missingSnapshot, allMissingProven, ...stats }
 }
 
 export function manifestSizeReceiptEvidenceFromStoredObject(object: StoredManifestObject, readStartedAt: number): ManifestSizeReceiptEvidence {
@@ -162,7 +204,7 @@ export function manifestSizeReceiptEvidenceFromStoredObject(object: StoredManife
   }
 }
 
-/** Receipts for every path proven to exist, keyed by exact path. */
+/** Receipts for every path proven to exist, plus paths proven absent. */
 export async function createManifestReuseReceipts(
   reader: ManifestUploadObjectReader,
   secret: string,
@@ -170,21 +212,74 @@ export async function createManifestReuseReceipts(
   prefix: string,
   paths: string[],
   options: FindExistingManifestObjectsOptions = {},
-): Promise<{ receipts: Map<string, string>, listPages: number, heads: number, failures: number }> {
+): Promise<{
+  receipts: Map<string, string>
+  checkedMissing: Set<string>
+  allMissingProven: boolean
+  listPages: number
+  heads: number
+  failures: number
+}> {
   const receipts = new Map<string, string>()
   if (!secret || !bucket || paths.length === 0)
-    return { receipts, listPages: 0, heads: 0, failures: 0 }
+    return { receipts, checkedMissing: new Set(), allMissingProven: false, listPages: 0, heads: 0, failures: 0 }
   const result = await findExistingManifestObjects(reader, prefix, paths, options)
   let failures = result.failures
+  let receiptFailures = 0
   for (const [path, { object, readStartedAt }] of result.found) {
     try {
       receipts.set(path, await createManifestSizeReceipt(secret, bucket, path, manifestSizeReceiptEvidenceFromStoredObject(object, readStartedAt)))
     }
     catch {
       failures++
+      receiptFailures++
     }
   }
-  return { receipts, listPages: result.listPages, heads: result.heads, failures }
+  // If any existing object failed receipt signing, it must fall back to upload_if_doesnt_exist (not 'upload').
+  const allMissingProven = result.allMissingProven && receiptFailures === 0
+  return {
+    receipts,
+    checkedMissing: result.checkedMissing,
+    allMissingProven,
+    listPages: result.listPages,
+    heads: result.heads,
+    failures,
+  }
+}
+
+export function createR2ManifestObjectReader(bucket: R2Bucket): ManifestUploadObjectReader {
+  return {
+    head: async (key) => {
+      const object = await bucket.head(key)
+      if (!object)
+        return null
+      const lastModified = object.uploaded instanceof Date && Number.isFinite(object.uploaded.getTime())
+        ? object.uploaded.getTime()
+        : null
+      return {
+        size: object.size,
+        etag: object.etag?.replaceAll('"', '') || null,
+        lastModified,
+      }
+    },
+    listPage: async (prefix, token) => {
+      const listed = await bucket.list({ prefix, limit: 1_000, cursor: token ?? undefined })
+      return {
+        objects: listed.objects.map((object) => {
+          const lastModified = object.uploaded instanceof Date && Number.isFinite(object.uploaded.getTime())
+            ? object.uploaded.getTime()
+            : null
+          return {
+            key: object.key,
+            size: object.size,
+            etag: object.etag?.replaceAll('"', '') || null,
+            lastModified,
+          }
+        }),
+        nextToken: listed.truncated ? listed.cursor : null,
+      }
+    },
+  }
 }
 
 export function createStorageManifestObjectReader(c: Context): ManifestUploadObjectReader {
@@ -195,27 +290,49 @@ export function createStorageManifestObjectReader(c: Context): ManifestUploadObj
 }
 
 /**
- * Wiring for the endpoint: null when this deployment cannot sign receipts or
+ * Wiring for the endpoint: undefined when this deployment cannot sign receipts or
  * reach storage, so every entry keeps the client-side existence check.
  */
-export function manifestReuseResolver(c: Context): ((prefix: string, paths: string[]) => Promise<Map<string, string>>) | undefined {
+export function manifestReuseResolver(c: Context): ((
+  prefix: string,
+  paths: string[],
+  options?: { preferList?: boolean },
+) => Promise<{
+  receipts: Map<string, string>
+  checkedMissing: Set<string>
+  allMissingProven: boolean
+}>) | undefined {
   const secret = getEnv(c, 'MANIFEST_SIZE_RECEIPT_SECRET')
-  if (!secret || !getEnv(c, 'S3_ACCESS_KEY_ID') || !getEnv(c, 'S3_SECRET_ACCESS_KEY') || !getEnv(c, 'S3_BUCKET'))
+  if (!secret)
+    return undefined
+  const r2Bucket = c.env?.ATTACHMENT_BUCKET as R2Bucket | undefined
+  const hasS3Credentials = Boolean(getEnv(c, 'S3_ACCESS_KEY_ID') && getEnv(c, 'S3_SECRET_ACCESS_KEY') && getEnv(c, 'S3_BUCKET'))
+  if (!r2Bucket && !hasS3Credentials)
     return undefined
   const bucket = getManifestReceiptBucket(getEnv(c, 'ENV_NAME'))
-  return async (prefix, paths) => {
+  return async (prefix, paths, options) => {
     const startedAt = Date.now()
-    const result = await createManifestReuseReceipts(createStorageManifestObjectReader(c), secret, bucket, prefix, paths)
+    const reader = r2Bucket ? createR2ManifestObjectReader(r2Bucket) : createStorageManifestObjectReader(c)
+    const result = await createManifestReuseReceipts(reader, secret, bucket, prefix, paths, {
+      preferList: options?.preferList,
+    })
     cloudlog({
       requestId: c.get('requestId'),
       message: 'request_manifest_upload reuse check',
+      reader: r2Bucket ? 'r2_binding' : 's3_http',
       entry_count: paths.length,
       reuse_count: result.receipts.size,
+      missing_proven_count: result.checkedMissing.size,
+      all_missing_proven: result.allMissingProven,
       list_pages: result.listPages,
       heads: result.heads,
       failures: result.failures,
       elapsed_ms: Date.now() - startedAt,
     })
-    return result.receipts
+    return {
+      receipts: result.receipts,
+      checkedMissing: result.checkedMissing,
+      allMissingProven: result.allMissingProven,
+    }
   }
 }

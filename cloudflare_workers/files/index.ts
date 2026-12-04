@@ -83,7 +83,7 @@ ingress.all('*', async (c) => {
     await enforcePreviewServingPolicy(c)
   if (fileId)
     await enforceFileServingPolicy(c, fileId)
-  if (fileId && await hasDeletedFileMarker(fileId)) {
+  if (fileId && fileId.endsWith('.zip') && await hasDeletedFileMarker(fileId)) {
     return withPreviewHostHeaders(request, new Response(JSON.stringify({ error: 'not_found', message: 'Not found' }), {
       status: 404,
       headers: { 'Content-Type': 'application/json' },
