@@ -45,6 +45,7 @@ const router = useRouter()
 const bundleUploadedEvent = useEventBus<string>('bundle-uploaded')
 const total = ref(0)
 const totalAllBundles = ref<number | null>(null)
+const totalDeletedBundles = ref(0)
 const search = ref('')
 const columns: Ref<TableColumn[]> = ref<TableColumn[]>([])
 const elements = ref<Element[]>([])
@@ -601,13 +602,15 @@ async function openOne(one: Element) {
 
 async function updateOverallBundlesCount() {
   try {
-    const { count } = await capgo
+    const countBundles = (deleted: boolean) => capgo
       .from('app_versions')
       .select('id', { count: 'exact', head: true })
       .eq('app_id', props.appId)
-      .eq('deleted', false)
+      .eq('deleted', deleted)
       .neq('storage_provider', 'revert_to_builtin')
+    const [{ count }, { count: deletedCount }] = await Promise.all([countBundles(false), countBundles(true)])
     totalAllBundles.value = count ?? 0
+    totalDeletedBundles.value = deletedCount ?? 0
   }
   catch (error) {
     console.error(error)
@@ -615,6 +618,9 @@ async function updateOverallBundlesCount() {
 }
 
 const isEmptyApp = computed(() => totalAllBundles.value === 0 && !search.value)
+// Soft-deleted bundles are only reachable through the table's "deleted" filter, so keep the
+// table under the empty card while any exist (or that filter is on).
+const hideTable = computed(() => isEmptyApp.value && totalDeletedBundles.value === 0 && !filters.value.deleted)
 
 watch(props, async () => {
   await refreshData()
@@ -623,10 +629,11 @@ watch(props, async () => {
 
 <template>
   <div>
-    <!-- No bundles at all: this card is the whole page. An empty table under it would repeat "nothing here" and a second Add button. -->
+    <!-- No bundles yet: lead with this card. With nothing to list, the table under it would only repeat "nothing here" and a second Add button. -->
     <div
       v-if="isEmptyApp"
       class="px-4 py-8 bg-white border md:px-8 md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10"
+      :class="{ 'mb-6': !hideTable }"
       data-test="bundles-empty-state"
     >
       <h2 class="text-xl font-semibold text-slate-900 dark:text-white">
@@ -641,7 +648,7 @@ watch(props, async () => {
       </button>
     </div>
 
-    <div v-else class="flex overflow-hidden overflow-y-auto flex-col bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+    <div v-if="!hideTable" class="flex overflow-hidden overflow-y-auto flex-col bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
       <DataTable
         v-model:filters="filters" v-model:columns="columns" v-model:current-page="currentPage" v-model:search="search"
         :total="total"
