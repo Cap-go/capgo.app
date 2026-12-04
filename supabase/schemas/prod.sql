@@ -9209,8 +9209,7 @@ BEGIN
 
   IF COALESCE(pg_catalog.cardinality(v_candidate_ids), 0) > 0 THEN
     -- Stage 1: filter out IDs still referenced by remaining versions of this
-    -- app via app_versions + version_files_pkey (O(N), avoids quadratic
-    -- arrayoverlap Recheck Cond on hundreds of matching version_files rows).
+    -- app via app_versions + version_files_pkey (O(N)).
     WITH candidates (id) AS MATERIALIZED (
       SELECT x.id FROM pg_catalog.unnest(v_candidate_ids) AS x (id)
     ),
@@ -9231,8 +9230,9 @@ BEGIN
 
     IF COALESCE(pg_catalog.cardinality(v_locally_unref_ids), 0) > 0 THEN
       -- Stage 2: verify no other app still references any locally-unreferenced
-      -- ID. Because same-app references are already removed, GIN normally
-      -- matches 0 version_files rows (zero arrayoverlap recheck).
+      -- ID. Passing the array through an InitPlan subquery prevents custom-plan
+      -- selectivity inflation from switching to a Parallel Seq Scan on
+      -- version_files, keeping the GIN Bitmap Index Scan (~14 ms).
       WITH candidates (id) AS MATERIALIZED (
         SELECT x.id FROM pg_catalog.unnest(v_locally_unref_ids) AS x (id)
       ),
@@ -9241,7 +9241,7 @@ BEGIN
         FROM public.version_files AS vf
         CROSS JOIN LATERAL pg_catalog.unnest(vf.file_ids) AS u (id)
         INNER JOIN candidates AS c ON c.id = u.id
-        WHERE vf.file_ids && v_locally_unref_ids
+        WHERE vf.file_ids && (SELECT pg_catalog.array_agg(cand.id) FROM candidates AS cand)
       )
       SELECT ARRAY(
         SELECT c.id
