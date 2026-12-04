@@ -111,7 +111,7 @@ export interface OnboardingStepCompletionProperties {
 
 export interface OnboardingDetailsEventProperties {
   app_id_source?: 'generated' | 'manual' | 'store'
-  failure_reason?: 'all_conflicts' | 'request_error'
+  failure_reason?: 'conflict' | 'all_conflicts' | 'request_error'
   field_length?: number
   has_icon?: boolean
   icon_source?: 'file' | 'none' | 'store'

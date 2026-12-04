@@ -66,14 +66,23 @@ async function submit(container: Element) {
 }
 
 describe('channel creation lifecycle', () => {
-  it('preserves submitted settings during a pending insert and continues only once', async () => {
+  it('prefills production by default, requires non-empty name, preserves submitted settings during insert, and continues once', async () => {
     mocks.lookup.mockResolvedValue({ data: null, error: null })
     let finishInsert = () => {}
     mocks.insert.mockImplementation(() => new Promise((resolve) => {
       finishInsert = () => resolve({ error: null })
     }))
     const { container, continued } = mount()
-    await vi.waitFor(() => expect(element<HTMLButtonElement>(container, '[data-test="channel-create-submit"]').disabled).toBe(true))
+    await vi.waitFor(() => expect(container.querySelector('form')).not.toBeNull())
+    const input = element<HTMLInputElement>(container, '[data-test="channel-create-name"]')
+    expect(input.value).toBe('production')
+    expect(element<HTMLButtonElement>(container, '[data-test="channel-create-submit"]').disabled).toBe(false)
+
+    input.value = ''
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    expect(element<HTMLButtonElement>(container, '[data-test="channel-create-submit"]').disabled).toBe(true)
+
     await submit(container)
     await vi.waitFor(() => expect(mocks.insert).toHaveBeenCalledOnce())
     const checkbox = element<HTMLInputElement>(container, 'input[type="checkbox"]')

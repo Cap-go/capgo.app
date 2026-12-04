@@ -8,10 +8,6 @@ import IconCircleCheck from '~icons/lucide/circle-check-big'
 import IconGitBranch from '~icons/lucide/git-branch'
 import IconGlobe from '~icons/lucide/globe-2'
 import IconLoader from '~icons/lucide/loader-2'
-import IconServer from '~icons/lucide/server'
-import IconSmartphone from '~icons/lucide/smartphone'
-import IconSparkles from '~icons/lucide/sparkles'
-import IconUsers from '~icons/lucide/users-round'
 import { useConsole } from '~/services/console'
 import { checkPermissions } from '~/services/permissions'
 import { useMainStore } from '~/stores/main'
@@ -46,7 +42,7 @@ const { t } = useI18n()
 const capgo = useConsole()
 const main = useMainStore()
 const organizationStore = useOrganizationStore()
-const channelName = ref('')
+const channelName = ref('production')
 const allowSelfAssign = ref(true)
 
 const state = ref<ChannelCreationState>({ kind: 'loading' })
@@ -57,11 +53,10 @@ const completedChannel = computed(() => state.value.kind === 'ready' || state.va
 const createdInOnboarding = computed(() => (state.value.kind === 'ready' || state.value.kind === 'continued') && state.value.createdInOnboarding)
 const showNameError = ref(false)
 const submitError = ref('')
-const channelNameSource = ref<'manual' | 'suggestion'>('manual')
+const channelNameSource = ref<'manual' | 'suggestion'>('suggestion')
 const lastTrackedChannelName = ref('')
 const currentOrganization = computed(() => organizationStore.currentOrganization)
 const normalizedChannelName = computed(() => channelName.value.trim())
-const channelPreviewName = computed(() => normalizedChannelName.value || t('channel-create-onboarding-preview-placeholder'))
 const channelNameError = computed(() => {
   if (!normalizedChannelName.value)
     return t('channel-create-onboarding-name-required')
@@ -435,143 +430,87 @@ defineExpose({ isSubmitting })
       </div>
     </div>
 
-    <div v-else class="grid min-h-[25rem] lg:grid-cols-[1.05fr_0.95fr]">
-      <aside class="relative isolate overflow-hidden border-b border-slate-200 bg-slate-50 px-6 py-7 sm:px-8 lg:border-b-0 lg:border-r dark:border-white/10 dark:bg-slate-950 dark:text-white">
-        <div class="absolute inset-0 -z-10 opacity-70" aria-hidden="true">
-          <div class="absolute right-[-6rem] top-[-7rem] h-72 w-72 rounded-full bg-primary-500/15 blur-3xl dark:bg-primary-500/25" />
-          <div class="absolute bottom-[-8rem] left-[-4rem] h-72 w-72 rounded-full bg-sky-400/10 blur-3xl" />
+    <form v-else class="space-y-5 px-5 py-6 sm:px-7" @submit.prevent="createChannel">
+      <div>
+        <label for="onboarding-channel-name" class="block text-sm font-semibold text-slate-800 dark:text-slate-100">
+          {{ t('channel-name') }} <span class="text-red-500" aria-hidden="true">*</span>
+        </label>
+        <div class="relative mt-2">
+          <IconGitBranch class="pointer-events-none absolute left-3.5 top-1/2 z-10 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+          <input
+            id="onboarding-channel-name"
+            v-model="channelName"
+            aria-required="true"
+            type="text"
+            autocomplete="off"
+            class="d-input h-12 w-full border-slate-300 bg-white pl-10 font-mono text-sm text-slate-950 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/20 dark:border-white/15 dark:bg-slate-950 dark:text-white"
+            :class="showNameError && channelNameError ? 'border-red-400 focus:border-red-500 focus:ring-red-500/15' : ''"
+            :placeholder="t('channel-create-onboarding-name-placeholder')"
+            :aria-invalid="showNameError && Boolean(channelNameError)"
+            aria-describedby="onboarding-channel-name-help"
+            data-test="channel-create-name"
+            @input="handleChannelNameInput"
+            @blur="handleChannelNameBlur"
+          >
         </div>
-        <p class="text-xs font-bold uppercase tracking-[0.18em] text-primary-500 dark:text-sky-300">
-          {{ t('channel-create-onboarding-preview-label') }}
+        <p id="onboarding-channel-name-help" class="mt-2 min-h-5 text-xs" :class="showNameError && channelNameError ? 'text-red-600 dark:text-red-300' : 'text-slate-500 dark:text-slate-400'">
+          {{ showNameError && channelNameError ? channelNameError : t('channel-create-onboarding-name-help') }}
         </p>
-        <div class="mt-5 grid grid-cols-[2.75rem_1fr_3rem_1fr_7rem] items-center gap-2" aria-hidden="true">
-          <span class="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 bg-white text-sky-600 dark:border-white/10 dark:bg-white/10 dark:text-sky-200">
-            <IconSmartphone class="h-5 w-5" />
-          </span>
-          <span class="h-px bg-gradient-to-r from-sky-400/40 to-sky-400" />
-          <span class="flex h-12 w-12 items-center justify-center justify-self-center rounded-xl bg-primary-500 text-white shadow-lg shadow-primary-500/25">
-            <IconServer class="h-5 w-5" />
-          </span>
-          <span class="h-px bg-gradient-to-r from-primary-500 to-emerald-400" />
-          <span class="flex h-11 w-11 items-center justify-center justify-self-center rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-600 dark:border-emerald-300/30 dark:bg-emerald-400/15 dark:text-emerald-200">
-            <IconGitBranch class="h-5 w-5 shrink-0" />
-          </span>
+
+        <div class="mt-3 flex flex-wrap gap-2">
+          <button
+            v-for="name in suggestedNames"
+            :key="name"
+            type="button"
+            class="rounded-full border px-3 py-1.5 font-mono text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+            :class="normalizedChannelName === name ? 'border-primary-500 bg-primary-500 text-white' : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300 hover:text-slate-950 dark:border-white/10 dark:bg-slate-950 dark:text-slate-300 dark:hover:border-white/20 dark:hover:text-white'"
+            @click="selectSuggestedName(name)"
+          >
+            {{ name }}
+            <span v-if="name === 'production'" class="ml-1 opacity-70">· {{ t('recommended') }}</span>
+          </button>
         </div>
-        <div class="mt-3 grid grid-cols-[2.75rem_1fr_3rem_1fr_7rem] items-start gap-2 text-center text-[0.68rem] font-medium text-slate-500 dark:text-slate-400">
-          <span>{{ t('device') }}</span>
-          <span />
-          <span>{{ t('channel-create-onboarding-capgo') }}</span>
-          <span />
-          <span class="truncate font-mono text-emerald-600 dark:text-emerald-300">{{ channelPreviewName }}</span>
-        </div>
+      </div>
 
-        <div class="mt-7 space-y-3">
-          <div class="flex gap-3 rounded-xl border border-slate-200 bg-white p-3.5 dark:border-white/10 dark:bg-white/[0.06]">
-            <span class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-50 text-sky-600 dark:bg-sky-400/15 dark:text-sky-300">
-              <IconGlobe class="h-4 w-4" />
-            </span>
-            <div>
-              <p class="text-sm font-semibold text-slate-900 dark:text-white">
-                {{ t('channel-create-onboarding-default-title') }}
-              </p>
-              <p class="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">
-                {{ t('channel-create-onboarding-default-description') }}
-              </p>
-            </div>
-            <IconCheck class="ml-auto mt-1 h-4 w-4 shrink-0 text-emerald-500 dark:text-emerald-300" />
-          </div>
-          <div class="flex gap-3 rounded-xl border border-slate-200 bg-white p-3.5 dark:border-white/10 dark:bg-white/[0.06]">
-            <span class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-violet-50 text-violet-600 dark:bg-violet-400/15 dark:text-violet-300">
-              <IconUsers class="h-4 w-4" />
-            </span>
-            <div>
-              <p class="text-sm font-semibold text-slate-900 dark:text-white">
-                {{ t(allowSelfAssign ? 'channel-create-onboarding-self-assign-title' : 'channel-create-onboarding-self-assign-disallow-title') }}
-              </p>
-              <p class="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">
-                {{ t(allowSelfAssign ? 'channel-create-onboarding-self-assign-description' : 'channel-create-onboarding-self-assign-disallow-description') }}
-              </p>
-            </div>
-            <IconCheck v-if="allowSelfAssign" class="ml-auto mt-1 h-4 w-4 shrink-0 text-emerald-500 dark:text-emerald-300" />
-          </div>
-        </div>
-      </aside>
+      <label class="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 transition hover:border-violet-300 dark:border-white/10 dark:bg-slate-950/70 dark:hover:border-violet-400/40">
+        <input v-model="allowSelfAssign" type="checkbox" class="d-checkbox d-checkbox-primary mt-0.5 h-4.5 w-4.5 shrink-0" @change="handleSelfAssignChange">
+        <span>
+          <span class="block text-sm font-semibold text-slate-900 dark:text-white">{{ t(allowSelfAssign ? 'channel-create-onboarding-self-assign-title' : 'channel-create-onboarding-self-assign-disallow-title') }}</span>
+          <span class="mt-1 block text-xs leading-5 text-slate-500 dark:text-slate-400">{{ t(allowSelfAssign ? 'channel-create-onboarding-toggle-description' : 'channel-create-onboarding-self-assign-disallow-description') }}</span>
+        </span>
+      </label>
 
-      <form class="flex flex-col justify-center px-6 py-7 sm:px-8" @submit.prevent="createChannel">
-        <div>
-          <div class="flex items-center gap-2 text-sm font-semibold text-slate-950 dark:text-white">
-            <span class="flex h-8 w-8 items-center justify-center rounded-lg bg-primary-500/10 text-primary-500 dark:bg-primary-500/15 dark:text-slate-300">
-              <IconSparkles class="h-4 w-4" />
-            </span>
-            {{ t('channel-create-onboarding-form-title') }}
-          </div>
+      <p class="flex items-start gap-2.5 rounded-xl bg-slate-50 px-3.5 py-2.5 text-xs leading-5 text-slate-600 dark:bg-slate-950/60 dark:text-slate-300">
+        <IconGlobe class="mt-0.5 h-4 w-4 shrink-0 text-sky-600 dark:text-sky-300" aria-hidden="true" />
+        <span>
+          <strong class="font-semibold text-slate-900 dark:text-white">{{ t('channel-create-onboarding-default-title') }}:</strong>
+          {{ t('channel-create-onboarding-default-description') }}
+          <a
+            href="https://capgo.app/docs/live-updates/channels/"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="ml-1 font-medium text-primary-500 underline-offset-2 hover:underline"
+          >{{ t('learn-more') }}</a>
+        </span>
+      </p>
 
-          <label for="onboarding-channel-name" class="mt-5 block text-sm font-semibold text-slate-800 dark:text-slate-100">
-            {{ t('channel-name') }} <span class="text-red-500" aria-hidden="true">*</span>
-          </label>
-          <div class="relative mt-2">
-            <IconGitBranch class="pointer-events-none absolute left-3.5 top-1/2 z-10 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input
-              id="onboarding-channel-name"
-              v-model="channelName"
-              aria-required="true"
-              type="text"
-              autocomplete="off"
-              class="d-input h-12 w-full border-slate-300 bg-white pl-10 font-mono text-sm text-slate-950 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/20 dark:border-white/15 dark:bg-slate-950 dark:text-white"
-              :class="showNameError && channelNameError ? 'border-red-400 focus:border-red-500 focus:ring-red-500/15' : ''"
-              :placeholder="t('channel-create-onboarding-name-placeholder')"
-              :aria-invalid="showNameError && Boolean(channelNameError)"
-              aria-describedby="onboarding-channel-name-help"
-              data-test="channel-create-name"
-              @input="handleChannelNameInput"
-              @blur="handleChannelNameBlur"
-            >
-          </div>
-          <p id="onboarding-channel-name-help" class="mt-2 min-h-5 text-xs" :class="showNameError && channelNameError ? 'text-red-600 dark:text-red-300' : 'text-slate-500 dark:text-slate-400'">
-            {{ showNameError && channelNameError ? channelNameError : t('channel-create-onboarding-name-help') }}
-          </p>
+      <p v-if="submitError" class="rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-sm text-red-700 dark:border-red-400/20 dark:bg-red-400/10 dark:text-red-200" role="alert">
+        {{ submitError }}
+      </p>
+      <p v-else-if="!hasRequiredPermissions" class="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-sm text-amber-800 dark:border-amber-400/20 dark:bg-amber-400/10 dark:text-amber-200" role="alert">
+        {{ t('no-permission') }}
+      </p>
 
-          <div class="mt-3 flex flex-wrap gap-2">
-            <button
-              v-for="name in suggestedNames"
-              :key="name"
-              type="button"
-              class="rounded-full border px-3 py-1.5 font-mono text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
-              :class="normalizedChannelName === name ? 'border-primary-500 bg-primary-500 text-white' : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300 hover:text-slate-950 dark:border-white/10 dark:bg-slate-950 dark:text-slate-300 dark:hover:border-white/20 dark:hover:text-white'"
-              @click="selectSuggestedName(name)"
-            >
-              {{ name }}
-              <span v-if="name === 'production'" class="ml-1 opacity-70">· {{ t('recommended') }}</span>
-            </button>
-          </div>
-
-          <label class="mt-5 flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 transition hover:border-violet-300 dark:border-white/10 dark:bg-slate-950/70 dark:hover:border-violet-400/40">
-            <input v-model="allowSelfAssign" type="checkbox" class="d-checkbox d-checkbox-primary mt-0.5 h-4.5 w-4.5 shrink-0" @change="handleSelfAssignChange">
-            <span>
-              <span class="block text-sm font-semibold text-slate-900 dark:text-white">{{ t(allowSelfAssign ? 'channel-create-onboarding-self-assign-title' : 'channel-create-onboarding-self-assign-disallow-title') }}</span>
-              <span class="mt-1 block min-h-10 text-xs leading-5 text-slate-500 dark:text-slate-400">{{ t(allowSelfAssign ? 'channel-create-onboarding-toggle-description' : 'channel-create-onboarding-self-assign-disallow-description') }}</span>
-            </span>
-          </label>
-
-          <p v-if="submitError" class="mt-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-sm text-red-700 dark:border-red-400/20 dark:bg-red-400/10 dark:text-red-200" role="alert">
-            {{ submitError }}
-          </p>
-          <p v-else-if="!hasRequiredPermissions" class="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-sm text-amber-800 dark:border-amber-400/20 dark:bg-amber-400/10 dark:text-amber-200" role="alert">
-            {{ t('no-permission') }}
-          </p>
-        </div>
-
-        <p class="mt-5 text-xs leading-5 text-slate-500 dark:text-slate-400" data-test="onboarding-required-legend">
-          <span class="text-red-500" aria-hidden="true">*</span> {{ t('onboarding-required-legend') }}
-        </p>
-        <button type="submit" class="d-btn mt-3 min-h-12 w-full d-btn-primary disabled:bg-slate-300 disabled:text-slate-500 dark:disabled:bg-slate-700 dark:disabled:text-slate-400" data-test="channel-create-submit" :disabled="!canSubmit">
-          <IconLoader v-if="isSubmitting" class="h-4 w-4 animate-spin" />
-          <template v-else>
-            {{ t('channel-create-onboarding-submit') }}
-            <IconArrowRight class="h-4 w-4" />
-          </template>
-        </button>
-      </form>
-    </div>
+      <p class="text-xs leading-5 text-slate-500 dark:text-slate-400" data-test="onboarding-required-legend">
+        <span class="text-red-500" aria-hidden="true">*</span> {{ t('onboarding-required-legend') }}
+      </p>
+      <button type="submit" class="d-btn min-h-12 w-full d-btn-primary disabled:bg-slate-300 disabled:text-slate-500 dark:disabled:bg-slate-700 dark:disabled:text-slate-400" data-test="channel-create-submit" :disabled="!canSubmit">
+        <IconLoader v-if="isSubmitting" class="h-4 w-4 animate-spin" />
+        <template v-else>
+          {{ t('channel-create-onboarding-submit') }}
+          <IconArrowRight class="h-4 w-4" />
+        </template>
+      </button>
+    </form>
   </section>
 </template>

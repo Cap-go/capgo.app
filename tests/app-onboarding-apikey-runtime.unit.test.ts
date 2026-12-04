@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick } from 'vue'
 import AppOnboardingFlow from '../src/components/dashboard/AppOnboardingFlow.vue'
 import { maskBuilderCommand } from '../src/services/builderOnboardingChecklist'
+import { clearOnboardingAppDraft } from '../src/utils/onboardingAppDraft'
 import { buildInitCliCommand } from '../src/utils/onboardingSetupMode'
 
 const runtimeMocks = vi.hoisted(() => {
@@ -354,5 +355,75 @@ describe('app onboarding API key runtime loading', () => {
 
     finishLookup?.(null)
     await vi.waitFor(() => expect(runtimeMocks.createDefaultApiKey).toHaveBeenCalledTimes(1))
+  })
+
+  it('shows app ID immediately on the first details step, avoids com.x.x defaults, and returns with suggestions on conflict', async () => {
+    const previousOrg = runtimeMocks.organizationStore.currentOrganization
+    runtimeMocks.organizationStore.currentOrganization = { gid: 'org-acme', name: 'Acme' }
+    runtimeMocks.createApp.mockResolvedValueOnce({
+      ok: false as const,
+      reason: 'conflict' as const,
+      originalAppId: 'com.acme.app',
+      suggestions: ['com.acme.app.mobile', 'com.acme.app.capgo'],
+    } as any)
+
+    try {
+      const { container } = await mountFlow()
+      await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-name"]')).not.toBeNull())
+
+      const idInput = element<HTMLInputElement>(container, '#app-onboarding-app-id')
+      expect(container.querySelector('[data-test="app-onboarding-toggle-app-id-advanced"]')).toBeNull()
+
+      const nameInput = element<HTMLInputElement>(container, '[data-test="app-onboarding-name"]')
+      nameInput.value = 'Acme'
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      expect(idInput.placeholder).toBe('com.acme.app')
+
+      await click(container, '[data-test="app-onboarding-continue"]')
+      await vi.waitFor(() => expect(container.textContent).toContain('app-onboarding-icon-step-title'))
+      expect(container.querySelector('#app-onboarding-app-id')).toBeNull()
+
+      await click(container, '[data-test="app-onboarding-continue"]')
+      await vi.waitFor(() => expect(runtimeMocks.createApp).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() => expect(container.querySelector('output[for="app-onboarding-app-id"]')).not.toBeNull())
+
+      expect(container.querySelector('output[for="app-onboarding-app-id"]')?.textContent).toContain('app-onboarding-appid-taken-pick-another')
+      expect(container.textContent).toContain('com.acme.app.mobile')
+      expect(container.textContent).toContain('com.acme.app.capgo')
+    }
+    finally {
+      runtimeMocks.organizationStore.currentOrganization = previousOrg
+      runtimeMocks.createApp.mockReset()
+    }
+  })
+
+  it('restores the saved onboarding draft with conflict suggestions when redirected with appIdConflict=1', async () => {
+    window.sessionStorage.setItem(`capgo:onboarding-app-draft:${runtimeMocks.main.auth.id}`, JSON.stringify({
+      appName: 'Draft App',
+      appId: 'com.acme.taken',
+      existingApp: true,
+      existingAppSetup: 'manual',
+      storeUrl: '',
+      importedStoreAppId: '',
+      iosStoreUrl: null,
+      androidStoreUrl: null,
+      iconDataUrl: null,
+      storeIconDataUrl: null,
+      storeScreenshotUrl: null,
+    }))
+
+    try {
+      const { container } = await mountFlow({ mode: 'manual', appIdConflict: '1' })
+      await vi.waitFor(() => expect(container.querySelector('output[for="app-onboarding-app-id"]')).not.toBeNull())
+
+      expect(element<HTMLInputElement>(container, '[data-test="app-onboarding-name"]').value).toBe('Draft App')
+      expect(element<HTMLInputElement>(container, '#app-onboarding-app-id').value).toBe('com.acme.taken')
+      expect(container.querySelector('output[for="app-onboarding-app-id"]')?.textContent).toContain('app-onboarding-appid-taken-pick-another')
+      expect(container.textContent).toContain('com.acme.taken.app')
+    }
+    finally {
+      clearOnboardingAppDraft(runtimeMocks.main.auth.id)
+    }
   })
 })
