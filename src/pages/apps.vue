@@ -159,7 +159,9 @@ const appsQuery = useQuery({
 const isLoading = computed(() => !lacksSecurityAccess.value && !!currentOrganization.value?.gid && appsQuery.data.value === undefined && appsQuery.error.value === null)
 const isTableLoading = computed(() => appsQuery.isLoading.value)
 // A failed request is not an empty organization: keep the table (with its Reload) instead of the welcome card.
-const showEmptyState = computed(() => !isLoading.value && !appsQuery.error.value && totalApps.value === 0 && !searchQuery.value)
+// The total comes from the returned rows, so an empty later page says nothing about the organization:
+// only page 1 can show the welcome card, and an emptied later page goes back to page 1 (watcher below).
+const showEmptyState = computed(() => !isLoading.value && !appsQuery.error.value && totalApps.value === 0 && !searchQuery.value && currentPage.value === 1)
 
 watch(() => appsQuery.data.value, (page) => {
   const currentRun = ++appIconLoadRun
@@ -179,6 +181,11 @@ watch(() => appsQuery.error.value, (error) => {
     return
   apps.value = []
   totalApps.value = 0
+})
+
+watch(() => appsQuery.data.value, (page) => {
+  if (page && page.rows.length === 0 && currentPage.value > 1)
+    currentPage.value = 1
 })
 
 function reloadApps() {
@@ -233,6 +240,9 @@ displayStore.defaultBack = '/apps'
                 @click="canCreateApp && router.push('/app/new')"
               >
                 {{ t('start-onboarding') }}
+              </button>
+              <button type="button" class="d-btn d-btn-ghost" data-test="apps-empty-reload" @click="reloadApps()">
+                {{ t('reload') }}
               </button>
               <span v-if="!canCreateApp" id="cannot-add-app-no-permission" class="sr-only">{{ t('cannot-add-app-no-permission') }}</span>
             </div>
