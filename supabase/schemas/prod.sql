@@ -9055,17 +9055,18 @@ $$;
 ALTER FUNCTION "public"."delta_path_key"("p_s3_path" "text") OWNER TO "postgres";
 
 
-CREATE OR REPLACE FUNCTION "public"."delta_prune_expired_versions"("p_max_versions" integer DEFAULT 15, "p_max_files" integer DEFAULT 6000) RETURNS TABLE("versions_pruned" integer, "files_pruned" integer)
+CREATE OR REPLACE FUNCTION "public"."delta_prune_expired_versions"("p_max_versions" integer DEFAULT 10, "p_max_files" integer DEFAULT 2500) RETURNS TABLE("versions_pruned" integer, "files_pruned" integer)
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
-  v_max_versions integer := GREATEST(COALESCE(p_max_versions, 15), 1);
-  v_max_files integer := GREATEST(COALESCE(p_max_files, 6000), 1);
+  v_max_versions integer := GREATEST(COALESCE(p_max_versions, 10), 1);
+  v_max_files integer := GREATEST(COALESCE(p_max_files, 2500), 1);
   v_candidate_app character varying;
   v_app_id character varying;
   v_version_ids bigint[];
   v_candidate_ids bigint[];
+  v_locally_unref_ids bigint[];
   v_unreferenced_ids bigint[];
   v_versions_pruned integer := 0;
   v_files_pruned integer := 0;
@@ -9207,24 +9208,48 @@ BEGIN
   FROM deleted_vf;
 
   IF COALESCE(pg_catalog.cardinality(v_candidate_ids), 0) > 0 THEN
-    -- Single GIN overlap check across all remaining version_files rows,
-    -- joining back to candidates immediately so hash memory stays bounded.
-    WITH candidates (id) AS (
+    -- Stage 1: filter out IDs still referenced by remaining versions of this
+    -- app via app_versions + version_files_pkey (O(N), avoids quadratic
+    -- arrayoverlap Recheck Cond on hundreds of matching version_files rows).
+    WITH candidates (id) AS MATERIALIZED (
       SELECT x.id FROM pg_catalog.unnest(v_candidate_ids) AS x (id)
     ),
-    still_ref AS (
+    same_app_ref (id) AS MATERIALIZED (
       SELECT DISTINCT u.id
-      FROM public.version_files AS vf
+      FROM public.app_versions AS av
+      INNER JOIN public.version_files AS vf ON vf.app_version_id = av.id
       CROSS JOIN LATERAL pg_catalog.unnest(vf.file_ids) AS u (id)
       INNER JOIN candidates AS c ON c.id = u.id
-      WHERE vf.file_ids && v_candidate_ids
+      WHERE av.app_id = v_app_id
     )
     SELECT ARRAY(
       SELECT c.id
       FROM candidates AS c
-      WHERE NOT EXISTS (SELECT 1 FROM still_ref AS s WHERE s.id = c.id)
+      WHERE NOT EXISTS (SELECT 1 FROM same_app_ref AS s WHERE s.id = c.id)
     )
-    INTO v_unreferenced_ids;
+    INTO v_locally_unref_ids;
+
+    IF COALESCE(pg_catalog.cardinality(v_locally_unref_ids), 0) > 0 THEN
+      -- Stage 2: verify no other app still references any locally-unreferenced
+      -- ID. Because same-app references are already removed, GIN normally
+      -- matches 0 version_files rows (zero arrayoverlap recheck).
+      WITH candidates (id) AS MATERIALIZED (
+        SELECT x.id FROM pg_catalog.unnest(v_locally_unref_ids) AS x (id)
+      ),
+      other_app_ref (id) AS MATERIALIZED (
+        SELECT DISTINCT u.id
+        FROM public.version_files AS vf
+        CROSS JOIN LATERAL pg_catalog.unnest(vf.file_ids) AS u (id)
+        INNER JOIN candidates AS c ON c.id = u.id
+        WHERE vf.file_ids && v_locally_unref_ids
+      )
+      SELECT ARRAY(
+        SELECT c.id
+        FROM candidates AS c
+        WHERE NOT EXISTS (SELECT 1 FROM other_app_ref AS o WHERE o.id = c.id)
+      )
+      INTO v_unreferenced_ids;
+    END IF;
 
     IF COALESCE(pg_catalog.cardinality(v_unreferenced_ids), 0) > 0 THEN
       -- Preserve former-owner org prefixes before removing delta_files rows.
