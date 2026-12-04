@@ -103,9 +103,7 @@ onMounted(load)
     <p v-if="status?.configured" class="mt-3 text-sm" data-test="code-sync-status">
       {{ t('code-sync-connected') }}
       <a :href="status.repository_url ?? undefined" target="_blank" rel="noopener noreferrer" class="font-medium underline">{{ status.repository }}</a>
-      ({{ status.branch }}<template v-if="status.account_login">
-        , {{ status.account_login }}
-      </template>)
+      ({{ [status.branch, status.account_login].filter(Boolean).join(', ') }})
     </p>
     <form autocomplete="off" @submit.prevent="save">
       <fieldset :disabled="busy" class="grid gap-3 py-4">
