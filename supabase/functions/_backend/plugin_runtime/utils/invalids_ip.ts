@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
+import type { ParsedIp } from './providerNetworks.ts'
 
 import { APPLE_PROVIDER_ASNS, GOOGLE_PROVIDER_ASNS } from './providerAsns.ts'
-import type { ParsedIp } from './providerNetworks.ts'
 import {
   isAppleFirstPartyFallbackIp,
   isGoogleCloudCustomerIp,
@@ -51,9 +51,40 @@ function connectingAsn(context: Context | undefined) {
 function platformMatchesProvider(provider: Provider, platform: string | undefined): boolean {
   if (!platform)
     return true
-  if (provider === 'apple')
-    return platform === 'ios'
-  return platform === 'android'
+  return provider === 'apple' ? platform === 'ios' : platform === 'android'
+}
+
+function resultForProvider(provider: Provider, platform: string | undefined): InvalidIpInfo {
+  return platformMatchesProvider(provider, platform)
+    ? { blocked: true, provider }
+    : { ...NOT_BLOCKED }
+}
+
+function classifyByAsn(asn: number, parsed: ParsedIp | null, platform: string | undefined): InvalidIpInfo {
+  // Apple App Review (worldwide: US, Ireland, APAC, unseen blocks): AS714 / AS6185.
+  if (APPLE_ASN_NUMBERS.has(asn))
+    return resultForProvider('apple', platform)
+
+  // Google Play Review / Play Pre-Launch Report / Firebase Test Lab: AS15169
+  // excluding consumer phone VPNs (VPN by Google, Google Fi VPN) and GCP
+  // customer VMs/proxies (`cloud.json`).
+  if (!GOOGLE_ASN_NUMBERS.has(asn))
+    return { ...NOT_BLOCKED }
+
+  if (parsed && (isGoogleConsumerVpnIp(parsed) || isGoogleCloudCustomerIp(parsed)))
+    return { ...NOT_BLOCKED }
+
+  return resultForProvider('google', platform)
+}
+
+function classifyByFallbackIp(parsed: ParsedIp | null, platform: string | undefined): InvalidIpInfo {
+  if (!parsed)
+    return { ...NOT_BLOCKED }
+  if (isAppleFirstPartyFallbackIp(parsed))
+    return resultForProvider('apple', platform)
+  if (isGoogleFirstPartyFallbackIp(parsed))
+    return resultForProvider('google', platform)
+  return { ...NOT_BLOCKED }
 }
 
 /**
@@ -78,62 +109,25 @@ export function classifyProviderIp(ip: string, context?: Context, options?: Inva
   const parsed = parseIpAddress(ip)
   if (parsed && isPrivateParsedIp(parsed))
     return { ...NOT_BLOCKED }
-  const platform = options?.platform
+
   const asn = connectingAsn(context)
-
-  if (asn !== null) {
-    // Apple App Review (worldwide: US, Ireland, APAC, unseen blocks): AS714 / AS6185.
-    if (APPLE_ASN_NUMBERS.has(asn)) {
-      return platformMatchesProvider('apple', platform)
-        ? { blocked: true, provider: 'apple' }
-        : { ...NOT_BLOCKED }
-    }
-
-    // Google Play Review / Play Pre-Launch Report / Firebase Test Lab: AS15169
-    // excluding consumer phone VPNs (VPN by Google, Google Fi VPN) and GCP
-    // customer VMs/proxies (`cloud.json`).
-    if (GOOGLE_ASN_NUMBERS.has(asn)) {
-      if (!platformMatchesProvider('google', platform))
-        return { ...NOT_BLOCKED }
-      if (parsed && (isGoogleConsumerVpnIp(parsed) || isGoogleCloudCustomerIp(parsed)))
-        return { ...NOT_BLOCKED }
-      return { blocked: true, provider: 'google' }
-    }
-
-    return { ...NOT_BLOCKED }
-  }
-
-  // Fallback when request.cf.asn is absent (non-Cloudflare runtimes / tests).
-  if (!parsed)
-    return { ...NOT_BLOCKED }
-
-  if (isAppleFirstPartyFallbackIp(parsed)) {
-    return platformMatchesProvider('apple', platform)
-      ? { blocked: true, provider: 'apple' }
-      : { ...NOT_BLOCKED }
-  }
-
-  if (isGoogleFirstPartyFallbackIp(parsed)) {
-    return platformMatchesProvider('google', platform)
-      ? { blocked: true, provider: 'google' }
-      : { ...NOT_BLOCKED }
-  }
-
-  return { ...NOT_BLOCKED }
+  return asn !== null
+    ? classifyByAsn(asn, parsed, options?.platform)
+    : classifyByFallbackIp(parsed, options?.platform)
 }
 
-export async function invalidIpInfo(ip: string, context?: Context, options?: InvalidIpOptions): Promise<InvalidIpInfo> {
-  return classifyProviderIp(ip, context, options)
+export function invalidIpInfo(ip: string, context?: Context, options?: InvalidIpOptions): Promise<InvalidIpInfo> {
+  return Promise.resolve(classifyProviderIp(ip, context, options))
 }
 
-export async function invalidIp(ip: string, context?: Context, options?: InvalidIpOptions) {
-  return classifyProviderIp(ip, context, options).blocked
+export function invalidIp(ip: string, context?: Context, options?: InvalidIpOptions): Promise<boolean> {
+  return Promise.resolve(classifyProviderIp(ip, context, options).blocked)
 }
 
-export async function invalidIps(ips: string[], context?: Context, options?: InvalidIpOptions) {
+export function invalidIps(ips: string[], context?: Context, options?: InvalidIpOptions): Promise<boolean> {
   for (const ip of ips) {
     if (classifyProviderIp(ip, context, options).blocked)
-      return true
+      return Promise.resolve(true)
   }
-  return false
+  return Promise.resolve(false)
 }
