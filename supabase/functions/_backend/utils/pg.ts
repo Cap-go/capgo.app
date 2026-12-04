@@ -8,7 +8,7 @@ import { getRuntimeKey } from 'hono/adapter'
 // @ts-types="npm:@types/pg"
 import { Client, Pool } from 'pg'
 import { replicationLagSecondsFromQueryRow } from '../plugin_runtime/utils/replicaFreshness.ts'
-import { BEGIN_WRITE_TRANSACTION_SQL, configureTransactionAccessMode, getPgAccessMode, inheritPgAccessMode, readOnlyStartupOptions, setPgAccessMode, TRANSACTION_IDLE_TIMEOUT_MS } from '../plugin_runtime/utils/pg_transaction_mode.ts'
+import { BEGIN_WRITE_TRANSACTION_SQL, configureTransactionAccessMode, getPgAccessMode, inheritPgAccessMode, readOnlyStartupOptions, setPgAccessMode, TRANSACTION_IDLE_TIMEOUT_MS, wrapClientReadWriteQuery, wrapPoolReadWriteQuery } from '../plugin_runtime/utils/pg_transaction_mode.ts'
 export { BEGIN_WRITE_TRANSACTION_SQL, TRANSACTION_IDLE_TIMEOUT_MS } from '../plugin_runtime/utils/pg_transaction_mode.ts'
 import { serializePostgresError } from '../plugin_runtime/utils/postgres_error.ts'
 import { backgroundTask, existInEnv, getEnv } from '../utils/utils.ts'
@@ -97,17 +97,74 @@ function takeIdleHyperdriveClient(c: Context, key: string): Client | null {
   return null
 }
 
-function leaseHyperdriveClient(c: Context, key: string, client: Client, connect: () => Promise<Client>): Client {
+function returnIdleHyperdriveClient(request: object, key: string, client: Client): void {
+  if (!isReusableHyperdriveClient(client))
+    return
+  let byKey = idleHyperdriveClients.get(request)
+  if (!byKey) {
+    byKey = new Map()
+    idleHyperdriveClients.set(request, byKey)
+  }
+  const idle = byKey.get(key) ?? []
+  idle.push(client)
+  byKey.set(key, idle)
+}
+
+function buildHyperdriveRecoveryOptions(c: Context, key: string, dbName: string) {
+  return {
+    onRecover: () => cloudlogErr({
+      requestId: c.get('requestId'),
+      message: 'Retrying standalone write after leaked read-only session',
+      databaseSource: dbName,
+    }),
+    onRetryClientDone: (retryClient: Client, broken: boolean) => {
+      if (broken)
+        brokenHyperdriveClients.add(retryClient)
+      else
+        returnIdleHyperdriveClient(c, key, retryClient)
+    },
+  }
+}
+
+function buildDetachedHyperdriveQuery(
+  lease: HyperdriveLease,
+  connect: () => Promise<Client>,
+  readOnly: boolean,
+  recoveryOptions: ReturnType<typeof buildHyperdriveRecoveryOptions>,
+) {
+  return async (...args: unknown[]) => {
+    lease.detached ??= connect()
+    const detached = await lease.detached
+    const queryFn = !readOnly && typeof detached.query === 'function'
+      ? wrapClientReadWriteQuery(detached, connect, recoveryOptions)
+      : detached.query.bind(detached)
+    return (queryFn as (...queryArgs: unknown[]) => unknown)(...args)
+  }
+}
+
+function leaseHyperdriveClient(
+  c: Context,
+  key: string,
+  client: Client,
+  connect: () => Promise<Client>,
+  readOnly: boolean,
+  dbName: string,
+): Client {
   const lease: HyperdriveLease = { client, key, request: c, revoked: false }
+  const recoveryOptions = buildHyperdriveRecoveryOptions(c, key, dbName)
+  const activeQuery = !readOnly && typeof client.query === 'function'
+    ? wrapClientReadWriteQuery(client, connect, recoveryOptions)
+    : null
+  const detachedQuery = buildDetachedHyperdriveQuery(lease, connect, readOnly, recoveryOptions)
   const handle = new Proxy(client, {
     get(target, prop) {
-      if (lease.revoked && prop === 'query') {
-        // Use after closeClient: never touch the Client another holder may now own.
-        return async (...args: unknown[]) => {
-          lease.detached ??= connect()
-          const detached = await lease.detached
-          return (detached.query as (...queryArgs: unknown[]) => unknown).apply(detached, args)
-        }
+      if (prop === 'query') {
+        if (lease.revoked)
+          return detachedQuery
+        if (activeQuery && target.query === client.query)
+          return activeQuery
+        if (!readOnly && typeof target.query === 'function')
+          return wrapClientReadWriteQuery(target, connect, recoveryOptions)
       }
       // Methods run with the handle as `this`; pg.Client has no private fields and every
       // property read or write goes through these traps to the Client.
@@ -130,16 +187,7 @@ function releaseHyperdriveLease(db: PgClient): boolean {
   if (lease.revoked)
     return true
   lease.revoked = true
-  if (!isReusableHyperdriveClient(lease.client))
-    return true
-  let byKey = idleHyperdriveClients.get(lease.request)
-  if (!byKey) {
-    byKey = new Map()
-    idleHyperdriveClients.set(lease.request, byKey)
-  }
-  const idle = byKey.get(lease.key) ?? []
-  idle.push(lease.client)
-  byKey.set(lease.key, idle)
+  returnIdleHyperdriveClient(lease.request, lease.key, lease.client)
   return true
 }
 
@@ -653,7 +701,7 @@ export async function getPgClient(c: Context, access: boolean | 'eu-replica' = f
       return client
     }
     const client = takeIdleHyperdriveClient(c, sharedPoolKey) ?? await connect()
-    return setPgAccessMode(leaseHyperdriveClient(c, sharedPoolKey, client, connect), readOnly)
+    return setPgAccessMode(leaseHyperdriveClient(c, sharedPoolKey, client, connect, readOnly, dbName), readOnly)
   }
 
   if (!isWorkerd) {
@@ -697,6 +745,13 @@ export async function getPgClient(c: Context, access: boolean | 'eu-replica' = f
   })
 
   const modedPool = setPgAccessMode(pool, readOnly)
+  if (!readOnly) {
+    wrapPoolReadWriteQuery(pool, () => cloudlogErr({
+      requestId,
+      message: 'Retrying standalone write after leaked read-only session',
+      databaseSource: dbName,
+    }))
+  }
   if (!isWorkerd) {
     retryPoolConnectOnTooManyConnections(pool)
     registerSharedPool(c, sharedPoolKey, modedPool)

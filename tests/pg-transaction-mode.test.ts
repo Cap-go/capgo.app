@@ -111,6 +111,50 @@ describe('pooled PostgreSQL transaction access modes', () => {
     }
   })
 
+  it('recovers standalone writes on a contaminated read-write Pool without mutating session defaults', async () => {
+    const c = context()
+    const pool = await getPgClient(c, false) as Pool
+    const checkedOut = await pool.connect()
+    try {
+      await checkedOut.query('SET default_transaction_read_only = on')
+      checkedOut.release()
+
+      expect((await pool.query('SHOW default_transaction_read_only')).rows[0].default_transaction_read_only).toBe('on')
+      await expect(pool.query('CREATE TEMP TABLE IF NOT EXISTS standalone_pool_recovery (id int)')).resolves.toBeDefined()
+      expect((await pool.query('SHOW default_transaction_read_only')).rows[0].default_transaction_read_only).toBe('on')
+    }
+    finally {
+      await closeClient(c, pool)
+    }
+  })
+
+  it('recovers standalone writes on a contaminated workerd Hyperdrive read-write client without overriding explicit READ ONLY transactions', async () => {
+    runtime.key = 'workerd'
+    const c = context()
+    const { DoRequestScope } = await import('../supabase/functions/_backend/utils/do_request_scope.ts')
+    const scope = new DoRequestScope()
+    ;(c as unknown as { executionCtx: unknown }).executionCtx = scope
+    const writer = await getPgClient(c, false) as Client
+    try {
+      await writer.query('SET default_transaction_read_only = on')
+      expect((await writer.query('SHOW default_transaction_read_only')).rows[0].default_transaction_read_only).toBe('on')
+
+      // Standalone write on the contaminated client recovers via an isolated BEGIN READ WRITE transaction.
+      await expect(writer.query('CREATE TEMP TABLE standalone_client_recovery (id int)')).resolves.toBeDefined()
+      expect((await writer.query('SHOW default_transaction_read_only')).rows[0].default_transaction_read_only).toBe('on')
+
+      // Explicit READ ONLY transaction must still fail with 25006.
+      await writer.query('BEGIN READ ONLY')
+      await expect(writer.query('CREATE TEMP TABLE explicit_ro_must_fail (id int)')).rejects.toMatchObject({ code: '25006' })
+      await writer.query('ROLLBACK')
+    }
+    finally {
+      await closeClient(c, writer)
+      await scope.settle()
+      runtime.key = 'node'
+    }
+  })
+
   it('bounds idle time inside Drizzle transactions without leaking to the session', async () => {
     const client = new Client({ connectionString })
     await client.connect()

@@ -16,7 +16,7 @@ import { getClientDbRegionSB } from './geolocation.ts'
 import { freshQueryArgs } from './hyperdriveFreshRead.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { isDatabaseOriginError, isReadOnlyPgConnectionRetryError } from './pg_errors.ts'
-import { configureTransactionAccessMode, inheritPgAccessMode, readOnlyStartupOptions, setPgAccessMode } from './pg_transaction_mode.ts'
+import { configureTransactionAccessMode, inheritPgAccessMode, readOnlyStartupOptions, setPgAccessMode, wrapClientReadWriteQuery, wrapPoolReadWriteQuery } from './pg_transaction_mode.ts'
 import { serializePostgresError, serializePostgresLogValue } from './postgres_error.ts'
 import * as schema from './postgres_schema.ts'
 import { isPluginStateMiss, PluginStateMiss, pluginStateQueriesFor } from './pluginStateRegistry.ts'
@@ -570,19 +570,32 @@ export async function getPgClient(c: Context, readOnly = false, preferredReadReg
   const useHyperdriveClient = isWorkerd && isHyperdriveConnectionString(c, dbUrl)
 
   if (useHyperdriveClient) {
-    const client = new Client({
-      connectionString: dbUrl,
-      application_name: `${appName}-${dbName}`,
-      connectionTimeoutMillis: 10000,
-      // PgBouncer/Supabase pooler doesn't support the 'options' startup parameter
-      options: readOnlyOptions,
-    })
-    client.on('error', (err: Error) => {
-      cloudlogErr({ requestId, message: 'PG Client Error', databaseSource: dbName, error: serializePostgresError(err) })
-    })
-    await client.connect()
-    skipEndClients.add(client)
-    pgClientSources.set(client, dbName)
+    const connect = async () => {
+      const nextClient = new Client({
+        connectionString: dbUrl,
+        application_name: `${appName}-${dbName}`,
+        connectionTimeoutMillis: 10000,
+        // PgBouncer/Supabase pooler doesn't support the 'options' startup parameter
+        options: readOnlyOptions,
+      })
+      nextClient.on('error', (err: Error) => {
+        cloudlogErr({ requestId, message: 'PG Client Error', databaseSource: dbName, error: serializePostgresError(err) })
+      })
+      await nextClient.connect()
+      skipEndClients.add(nextClient)
+      pgClientSources.set(nextClient, dbName)
+      return nextClient
+    }
+    const client = await connect()
+    if (!readOnly && typeof client.query === 'function') {
+      client.query = wrapClientReadWriteQuery(client, connect, {
+        onRecover: () => cloudlogErr({
+          requestId,
+          message: 'Retrying standalone write after leaked read-only session',
+          databaseSource: dbName,
+        }),
+      })
+    }
     const withMode = setPgAccessMode(client, readOnly)
     if (readAbortSignal && readOnly) {
       const wrapped = wrapPluginReadOnlyClientForRequestSignal(withMode, readAbortSignal, skipEndClients.has(withMode))
@@ -624,6 +637,13 @@ export async function getPgClient(c: Context, readOnly = false, preferredReadReg
 
   pgClientSources.set(pool, dbName)
   const withMode = setPgAccessMode(pool, readOnly)
+  if (!readOnly) {
+    wrapPoolReadWriteQuery(pool, () => cloudlogErr({
+      requestId,
+      message: 'Retrying standalone write after leaked read-only session',
+      databaseSource: dbName,
+    }))
+  }
   if (readAbortSignal && readOnly) {
     const wrapped = wrapPluginReadOnlyClientForRequestSignal(withMode, readAbortSignal, skipEndClients.has(withMode))
     inheritPgAccessMode(withMode, wrapped)
