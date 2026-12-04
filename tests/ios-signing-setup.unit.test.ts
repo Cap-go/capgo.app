@@ -419,6 +419,41 @@ describe('iOS signing setup', () => {
     expect(firstResult.registered_devices).toBe(2)
     expect(JSON.parse(state.stored.CAPGO_IOS_PROVISIONING_MAP)['com.example.app'].profile).toBe('PROFILE_D1_D2')
   })
+
+  it('rejects profile retry when the signing certificate was replaced mid-setup instead of saving a mismatched profile', async () => {
+    const { csrPem, privateKeyPem } = await (await import('../supabase/functions/_backend/public/build/apple_connect.ts')).generateSigningKey()
+    const certContent = issueCertificate(csrPem)
+    const p12A = (await import('../supabase/functions/_backend/public/build/apple_connect.ts')).createP12(certContent, privateKeyPem, 'pw-a')
+    state.stored.BUILD_CERTIFICATE_BASE64 = p12A
+    state.stored.P12_PASSWORD = 'pw-a'
+
+    let profileCalls = 0
+    const fetchImpl = async (url: string, init?: RequestInit) => {
+      const path = url.replace('https://api.appstoreconnect.apple.com/v1', '')
+      const method = init?.method ?? 'GET'
+      if (path.startsWith('/certificates?'))
+        return Response.json({ data: [{ id: 'CERT_A', attributes: { certificateContent: certContent, expirationDate: '2027-12-01', certificateType: 'DISTRIBUTION' } }] })
+      if (path.startsWith('/bundleIds?'))
+        return Response.json({ data: [{ id: 'B1', attributes: { identifier: 'com.example.app' } }] })
+      if (path.startsWith('/profiles?'))
+        return Response.json({ data: [] })
+      if (method === 'POST' && path === '/profiles') {
+        profileCalls++
+        // Admin replaces the stored certificate while Apple is creating the profile for CERT_A.
+        state.stored.BUILD_CERTIFICATE_BASE64 = 'REPLACED_CERT_B_P12'
+        state.stored.P12_PASSWORD = 'pw-b'
+        state.updatedAt = '2026-12-04T01:00:00.000Z'
+        return Response.json({ data: { id: 'P_CERT_A', attributes: { name: 'Capgo com.example.app AppStore', profileContent: 'PROFILE_FOR_CERT_A', expirationDate: '2027-12-01' } } }, { status: 201 })
+      }
+      return new Response('{}', { status: 404 })
+    }
+
+    await expect(setupIosSigning(c, { appId: 'com.example.app', actor, distribution: 'app_store', fetchImpl }))
+      .rejects.toMatchObject({ status: 409, cause: { error: 'build_credentials_conflict' } })
+    expect(profileCalls).toBe(1)
+    expect(state.stored.CAPGO_IOS_PROVISIONING_MAP).toBeUndefined()
+    expect(state.stored.BUILD_CERTIFICATE_BASE64).toBe('REPLACED_CERT_B_P12')
+  })
 })
 
 describe('Android signing atomic initialization', () => {

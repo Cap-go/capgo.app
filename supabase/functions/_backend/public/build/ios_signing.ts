@@ -76,6 +76,13 @@ function signingCredentialsSetupUrl(c: Context, appId: string): string {
   return `${base}/app/${encodeURIComponent(appId)}/builds#signing-credentials`
 }
 
+function sameAscKey(
+  a: { keyId: string, issuerId: string, keyContent: string },
+  b: { keyId: string, issuerId: string, keyContent: string } | null,
+): boolean {
+  return !!b && a.keyId === b.keyId && a.issuerId === b.issuerId && a.keyContent === b.keyContent
+}
+
 function isCredentialsRaceError(error: unknown): boolean {
   if (!error || typeof error !== 'object')
     return false
@@ -277,6 +284,8 @@ export async function setupIosSigning(c: Context, input: {
               throw saveError
             const reloaded = await loadStoredBuildCredentialsWithVersion(c, appId, 'ios')
             const latest = reloaded?.credentials ?? null
+            if (!sameAscKey(key, storedAscKey(latest)))
+              failSigning(409, 'build_credentials_conflict', 'The stored App Store Connect key changed while setting up signing; retry the signing setup.', { app_id: appId })
             if (latest?.BUILD_CERTIFICATE_BASE64) {
               // Another concurrent setup won the certificate slot: revoke our unused duplicate and reuse the winner.
               await revokeUnusedCert('Failed to revoke duplicate iOS distribution certificate')
@@ -339,7 +348,13 @@ export async function setupIosSigning(c: Context, input: {
     for (let attempt = 0; attempt < maxProfileAttempts; attempt++) {
       if (attempt > 0) {
         const reloaded = await loadStoredBuildCredentialsWithVersion(c, appId, 'ios')
-        stored = reloaded?.credentials ?? stored
+        const latest = reloaded?.credentials ?? null
+        const ascKeyChanged = !sameAscKey(key, storedAscKey(latest))
+        const certChanged = latest?.BUILD_CERTIFICATE_BASE64 !== p12 || (latest?.P12_PASSWORD ?? '') !== password
+        if (ascKeyChanged || certChanged) {
+          failSigning(409, 'build_credentials_conflict', 'The stored iOS signing certificate or App Store Connect key changed while setting up signing; retry the signing setup.', { app_id: appId })
+        }
+        stored = latest
         expectedUpdatedAt = reloaded?.updatedAt ?? null
         if (distribution === 'ad_hoc') {
           const devices = await registerEnrolledDevices(c, asc, appId)
