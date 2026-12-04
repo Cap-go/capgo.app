@@ -127,6 +127,18 @@ export async function setupIosSigning(c: Context, input: {
   try {
     const asc = ascClient(await ascToken(key), input.fetchImpl)
 
+    // Devices first: an Ad Hoc setup without any registered iPhone fails before a certificate is created.
+    let deviceIds: string[] = []
+    let failed: IosSigningResult['failed_devices'] = []
+    if (distribution === 'ad_hoc') {
+      const devices = await registerEnrolledDevices(c, asc, appId)
+      deviceIds = devices.registered.map(device => device.apple_device_id!)
+      failed = devices.failed
+      if (deviceIds.length === 0) {
+        failSigning(409, 'no_registered_devices', 'Ad Hoc builds install only on registered iPhones, and none is registered for this app yet. Get a registration link with capgo_get_ios_device_registration_link (POST /build/ios/devices/link), open it on each iPhone, then run the signing setup again.', { app_id: appId, failed_devices: failed })
+      }
+    }
+
     // Certificate: reuse the stored one (it must belong to this key's team) or create one.
     let p12 = stored?.BUILD_CERTIFICATE_BASE64
     let password = stored?.P12_PASSWORD ?? ''
@@ -164,19 +176,15 @@ export async function setupIosSigning(c: Context, input: {
       certificateId = cert.id
       certificateExpires = cert.expirationDate
       created = true
+      // Save the new certificate and its private key right away: if a later step fails, a retry
+      // reuses it instead of creating another one (Apple limits distribution certificates).
+      const certificateIncoming: Record<string, string> = { BUILD_CERTIFICATE_BASE64: p12, P12_PASSWORD: password }
+      const newTeamId = teamIdFromCertificate(cert.content)
+      if (newTeamId)
+        certificateIncoming.APP_STORE_CONNECT_TEAM_ID = newTeamId
+      await storeBuildCredentials(c, { appId, platform: 'ios', mode: 'merge', incoming: certificateIncoming, actor })
     }
     const teamId = teamIdFromCertificate(certificateContent) || stored?.APP_STORE_CONNECT_TEAM_ID || ''
-
-    let deviceIds: string[] = []
-    let failed: IosSigningResult['failed_devices'] = []
-    if (distribution === 'ad_hoc') {
-      const devices = await registerEnrolledDevices(c, asc, appId)
-      deviceIds = devices.registered.map(device => device.apple_device_id!)
-      failed = devices.failed
-      if (deviceIds.length === 0) {
-        failSigning(409, 'no_registered_devices', 'Ad Hoc builds install only on registered iPhones, and none is registered for this app yet. Get a registration link with capgo_get_ios_device_registration_link (POST /build/ios/devices/link), open it on each iPhone, then run the signing setup again.', { app_id: appId, failed_devices: failed })
-      }
-    }
 
     // Every target already in the provisioning map (app extensions included) gets a profile.
     const map = provisioningMap(stored?.CAPGO_IOS_PROVISIONING_MAP)
@@ -198,10 +206,6 @@ export async function setupIosSigning(c: Context, input: {
     }
     if (teamId)
       incoming.APP_STORE_CONNECT_TEAM_ID = teamId
-    if (created) {
-      incoming.BUILD_CERTIFICATE_BASE64 = p12
-      incoming.P12_PASSWORD = password
-    }
     await storeBuildCredentials(c, { appId, platform: 'ios', mode: 'merge', incoming, actor })
     cloudlog({ requestId: c.get('requestId'), message: 'iOS signing set up from App Store Connect key', app_id: appId, distribution, certificate_created: created, profiles: profiles.length, devices: deviceIds.length })
     return {

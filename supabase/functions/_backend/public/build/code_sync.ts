@@ -249,8 +249,9 @@ async function authorFor(c: Context, userId: string): Promise<{ name?: string, e
 
 const GIT_STATUS_MESSAGES: Record<string, string> = {
   push_rejected: 'GitHub refused the push: the repository has commits this workspace does not have. Run capgo_terminal_git_pull (merges them), fix any conflict, then push again.',
-  merge_conflict: 'The repository changes conflict with the workspace. Fix the conflicted files (git status lists them), commit with capgo_terminal_run_command, then push.',
-  failed: 'git failed; see output.',
+  merge_conflict: 'The repository changes conflict with the workspace. The output lists the conflicted files: edit each one to remove the <<<<<<< / ======= / >>>>>>> markers, then call capgo_terminal_git_push, which commits the merge.',
+  branch_missing: 'The repository has no branch with this name. Push first (capgo_terminal_git_push creates it), or save another branch in the Capgo console.',
+  failed: 'git failed; see output. If the repository cannot be read, the saved token may be revoked or expired: save a new one in the Capgo console.',
 }
 
 /** POST /build/terminal/:id/git/push and /git/pull. */

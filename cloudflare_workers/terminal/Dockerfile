@@ -12,6 +12,8 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl git \
   && rm -rf /var/lib/apt/lists/* \
   && mkdir -p /workspace/project /usr/local/share/ca-certificates \
+  # Code sync metadata (GIT_DIR): root only, outside anything the sandbox user can write.
+  && mkdir -p -m 700 /var/lib/capgo-git \
   && chown -R 1000:1000 /workspace
 
 ENV NODE_EXTRA_CA_CERTS=/etc/cloudflare/certs/cloudflare-containers-ca.crt

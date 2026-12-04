@@ -6,8 +6,13 @@ import { TERMINAL_WORKSPACE_ROOT } from './constants.ts'
  * The API worker loads the repository token (stored encrypted, never sent by the agent) and
  * passes it here. The git process runs as root with the token only in its environment
  * (GIT_CONFIG_* sets an Authorization header for github.com), so commands of the sandbox user
- * (uid 1000) cannot read it from /proc, the command line or any file. Nothing is written to
- * .git/config except the token-less remote URL, and the token is scrubbed from the output.
+ * (uid 1000) cannot read it from /proc, the command line or any file. The token is scrubbed from
+ * the output.
+ *
+ * The repository metadata (GIT_DIR) lives outside the workspace, in a folder only root can
+ * write (TERMINAL_GIT_DIR), with the workspace as its work tree. Git never reads a `.git` the
+ * sandbox user controls (no hooks, config, commondir or gitdir indirection), so nothing the
+ * sandbox writes can make the root git process run a command or read the token.
  */
 
 export type GitSyncAction = 'push' | 'pull'
@@ -22,6 +27,9 @@ export interface GitSyncRequest {
   authorName?: string
   authorEmail?: string
 }
+
+/** Root-only folder holding the repository metadata (created in the image, mode 700). */
+export const TERMINAL_GIT_DIR = '/var/lib/capgo-git/repo'
 
 const REPOSITORY_RE = /^[\w.-]{1,100}\/[\w.-]{1,100}$/
 // Git ref names: no spaces, `..`, `~^:?*[\`, control characters, leading `-` or trailing `.lock`.
@@ -84,14 +92,14 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     `cd ${TERMINAL_WORKSPACE_ROOT} || exit 1`,
     'finish() { rc=$?; chown -R 1000:1000 . 2>/dev/null; exit $rc; }',
     'trap finish EXIT',
-    // Hooks and repository config are written by the sandbox user, and git runs as root here:
-    // hooks are disabled and .git/config is recreated by git init, so no config key
-    // (core.fsmonitor, filter drivers, credential helpers, ...) can run a command as root.
+    // Metadata outside the workspace: the sandbox user cannot write it, so no hook, config key,
+    // commondir or gitdir file it plants is ever read by this root git process. A `.git` the
+    // sandbox user creates in the workspace is ignored by git (paths named .git are never added).
+    `GIT_DIR="\${CAPGO_GIT_DIR:-${TERMINAL_GIT_DIR}}"; GIT_WORK_TREE="$PWD"; export GIT_DIR GIT_WORK_TREE`,
     'g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c user.name="$CAPGO_GIT_AUTHOR_NAME" -c user.email="$CAPGO_GIT_AUTHOR_EMAIL" "$@"; }',
     'ensure_repo() {',
-    '  if [ -L .git ] || [ -f .git ]; then echo "The workspace .git must be a folder."; return 1; fi',
-    '  rm -f .git/config',
-    '  g init -q -b "$CAPGO_GIT_BRANCH" || return 1',
+    '  mkdir -p "$GIT_DIR" && chmod 700 "$GIT_DIR" || return 1',
+    '  [ -f "$GIT_DIR/HEAD" ] || g init -q -b "$CAPGO_GIT_BRANCH" || return 1',
     '  if g remote get-url origin >/dev/null 2>&1; then g remote set-url origin "$CAPGO_GIT_REPOSITORY_URL"; else g remote add origin "$CAPGO_GIT_REPOSITORY_URL"; fi',
     '}',
   ]
@@ -100,7 +108,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
       ...common,
       'ensure_repo || exit 1',
       // A new project would otherwise push node_modules: ignore dependencies when the project has no .gitignore.
-      '[ -e .gitignore ] || printf \'node_modules/\\n.DS_Store\\n\' > .gitignore',
+      String.raw`[ -e .gitignore ] || printf 'node_modules/\n.DS_Store\n' > .gitignore`,
       'g add -A || exit 1',
       'if g diff --cached --quiet 2>/dev/null && g rev-parse -q --verify HEAD >/dev/null; then echo "No changes to commit."; else g commit -q -m "$CAPGO_GIT_MESSAGE" || exit 1; fi',
       'g push -u origin "HEAD:refs/heads/$CAPGO_GIT_BRANCH" 2>&1 || { echo "CAPGO_GIT_PUSH_REJECTED"; exit 1; }',
@@ -109,11 +117,15 @@ export function buildGitSyncScript(action: GitSyncAction): string {
   }
   return [
     ...common,
-    'had_repo=0; [ -d .git ] && had_repo=1',
     'ensure_repo || exit 1',
-    'if ! g fetch -q origin "$CAPGO_GIT_BRANCH" 2>&1; then echo "CAPGO_GIT_REMOTE_EMPTY"; exit 0; fi',
-    'if [ "$had_repo" = 1 ] && g rev-parse -q --verify HEAD >/dev/null; then',
-    '  g merge --no-edit FETCH_HEAD 2>&1 || { echo "CAPGO_GIT_MERGE_CONFLICT"; exit 1; }',
+    // ls-remote tells an unreachable or unauthorized repository (failure) from a repository with
+    // nothing pushed yet (no branches at all) and from a repository without this branch.
+    'heads=$(g ls-remote --heads origin 2>&1) || { echo "$heads"; echo "Could not read the repository: check that the saved token can still read it."; exit 1; }',
+    'if [ -z "$heads" ]; then echo "CAPGO_GIT_REMOTE_EMPTY"; exit 0; fi',
+    'printf "%s\\n" "$heads" | cut -f2 | grep -qxF "refs/heads/$CAPGO_GIT_BRANCH" || { echo "CAPGO_GIT_BRANCH_MISSING"; exit 1; }',
+    'g fetch -q origin "$CAPGO_GIT_BRANCH" 2>&1 || exit 1',
+    'if g rev-parse -q --verify HEAD >/dev/null; then',
+    '  g merge --no-edit FETCH_HEAD 2>&1 || { echo "Conflicted files:"; g diff --name-only --diff-filter=U; echo "CAPGO_GIT_MERGE_CONFLICT"; exit 1; }',
     'else',
     // A fresh sandbox: take the branch as it is in the repository (local untracked files are kept).
     '  g checkout -q -f -B "$CAPGO_GIT_BRANCH" FETCH_HEAD || exit 1',
@@ -137,7 +149,7 @@ export interface GitSyncResult {
   ok: boolean
   action: GitSyncAction
   commit?: string
-  status: 'pushed' | 'pulled' | 'remote_empty' | 'push_rejected' | 'merge_conflict' | 'failed'
+  status: 'pushed' | 'pulled' | 'remote_empty' | 'branch_missing' | 'push_rejected' | 'merge_conflict' | 'failed'
   output: string
 }
 
@@ -147,6 +159,8 @@ export function summarizeGitSync(action: GitSyncAction, exitCode: number, rawOut
   const clean = output.split('\n').filter(line => !line.startsWith('CAPGO_GIT_')).join('\n').trim()
   if (output.includes('CAPGO_GIT_REMOTE_EMPTY'))
     return { ok: true, action, status: 'remote_empty', output: clean }
+  if (output.includes('CAPGO_GIT_BRANCH_MISSING'))
+    return { ok: false, action, status: 'branch_missing', output: clean || 'The repository has no branch with this name. Push to create it, or save another branch in the Capgo console.' }
   if (output.includes('CAPGO_GIT_PUSH_REJECTED'))
     return { ok: false, action, status: 'push_rejected', output: clean }
   if (output.includes('CAPGO_GIT_MERGE_CONFLICT'))

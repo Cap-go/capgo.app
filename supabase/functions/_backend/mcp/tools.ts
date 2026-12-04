@@ -1560,7 +1560,7 @@ const terminalTools: McpTool[] = [
   terminalTool({
     name: 'capgo_terminal_git_pull',
     title: 'Restore terminal code from GitHub',
-    description: `Restore the app's code from its saved GitHub repository into the cloud terminal: in a new session it checks out the saved branch in /workspace/project; in a session that already has commits it merges the repository's new commits. Call it right after capgo_start_terminal to continue earlier work, then run npm install. Requires app admin rights (app.update_settings) and a repository saved in the Capgo console (see capgo_get_code_sync). Returns data.status pulled, remote_empty (nothing pushed yet), merge_conflict or failed, and data.commit. ${TERMINAL_LIMITS}`,
+    description: `Restore the app's code from its saved GitHub repository into the cloud terminal: in a new session it checks out the saved branch in /workspace/project; in a session that already has commits it merges the repository's new commits. Call it right after capgo_start_terminal to continue earlier work, then run npm install. Requires app admin rights (app.update_settings) and a repository saved in the Capgo console (see capgo_get_code_sync). Returns data.status pulled, remote_empty (nothing pushed yet), branch_missing, merge_conflict or failed (also when the repository cannot be read), and data.commit. ${TERMINAL_LIMITS}`,
     input: { appId, session_id: terminalSessionId },
     annotations: WRITE,
     path: input => `/build/terminal/${enc(String(input.session_id))}/git/pull`,

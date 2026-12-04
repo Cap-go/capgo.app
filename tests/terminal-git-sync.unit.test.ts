@@ -31,7 +31,7 @@ describe('terminal git sync request', () => {
       const script = buildGitSyncScript(action)
       expect(script).not.toContain(TOKEN)
       expect(script).toContain('core.hooksPath=/dev/null')
-      expect(script).toContain('rm -f .git/config')
+      expect(script).toContain('GIT_DIR="${CAPGO_GIT_DIR:-/var/lib/capgo-git/repo}"')
     }
     const env = gitSyncEnv(request)
     expect(env.GIT_CONFIG_KEY_0).toBe('http.https://github.com/.extraheader')
@@ -48,6 +48,7 @@ describe('terminal git sync request', () => {
     expect(summarizeGitSync('push', 1, 'rejected\nCAPGO_GIT_PUSH_REJECTED', TOKEN)).toMatchObject({ ok: false, status: 'push_rejected', output: 'rejected' })
     expect(summarizeGitSync('pull', 0, 'CAPGO_GIT_REMOTE_EMPTY', TOKEN)).toMatchObject({ ok: true, status: 'remote_empty' })
     expect(summarizeGitSync('pull', 1, 'CAPGO_GIT_MERGE_CONFLICT', TOKEN)).toMatchObject({ ok: false, status: 'merge_conflict' })
+    expect(summarizeGitSync('pull', 1, 'CAPGO_GIT_BRANCH_MISSING', TOKEN)).toMatchObject({ ok: false, status: 'branch_missing' })
     expect(summarizeGitSync('pull', 128, 'fatal', TOKEN)).toMatchObject({ ok: false, status: 'failed' })
   })
 })
@@ -60,8 +61,10 @@ describe.runIf(hasGit)('terminal git sync script', () => {
   const remote = join(root, 'remote.git')
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote])
 
-  function run(action: 'push' | 'pull', workspace: string, message?: string, repository = remote) {
-    const env = { ...process.env, ...gitSyncEnv({ action, repository: 'octo/app', branch: 'main', token: TOKEN, message }), CAPGO_GIT_REPOSITORY_URL: repository }
+  // Stands in for the root-only metadata folder of each sandbox (TERMINAL_GIT_DIR).
+  const gitDir = (workspace: string) => `${workspace}.gitdir`
+  function run(action: 'push' | 'pull', workspace: string, message?: string, repository = remote, branch = 'main') {
+    const env = { ...process.env, ...gitSyncEnv({ action, repository: 'octo/app', branch, token: TOKEN, message }), CAPGO_GIT_REPOSITORY_URL: repository, CAPGO_GIT_DIR: gitDir(workspace) }
     const script = buildGitSyncScript(action).replace(`cd ${TERMINAL_WORKSPACE_ROOT}`, `cd '${workspace}'`)
     const result = spawnSync('sh', ['-c', script], { env, encoding: 'utf8' })
     return summarizeGitSync(action, result.status ?? -1, `${result.stdout}${result.stderr}`, TOKEN)
@@ -83,7 +86,7 @@ describe.runIf(hasGit)('terminal git sync script', () => {
     const pulled = run('pull', second)
     expect(pulled).toMatchObject({ ok: true, status: 'pulled', commit: pushed.commit })
     expect(readFileSync(join(second, 'index.html'), 'utf8')).toBe('<h1>v1</h1>')
-    const files = execFileSync('git', ['-C', second, 'ls-files'], { encoding: 'utf8' })
+    const files = execFileSync('git', ['--git-dir', gitDir(second), 'ls-files'], { encoding: 'utf8' })
     expect(files).not.toContain('node_modules')
 
     // second pushes v2; first is behind: its push is rejected until it pulls (merge).
@@ -96,18 +99,54 @@ describe.runIf(hasGit)('terminal git sync script', () => {
     expect(run('push', first, 'about')).toMatchObject({ ok: true, status: 'pushed' })
   })
 
-  it('ignores hooks and config keys written in the workspace', () => {
-    const hooksRemote = join(root, 'hooks-remote.git')
-    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', hooksRemote])
-    const workspace = mkdtempSync(join(root, 'hooks-'))
+  it('reports an unreadable repository and a missing branch as failures', () => {
+    const workspace = mkdtempSync(join(root, 'unreadable-'))
+    expect(run('pull', workspace, undefined, join(root, 'does-not-exist.git'))).toMatchObject({ ok: false, status: 'failed' })
+    expect(run('pull', workspace, undefined, remote, 'feature/missing')).toMatchObject({ ok: false, status: 'branch_missing' })
+  })
+
+  it('lists conflicted files and commits the merge on the next push', () => {
+    const conflictRemote = join(root, 'conflict-remote.git')
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', conflictRemote])
+    const a = mkdtempSync(join(root, 'conflict-a-'))
+    writeFileSync(join(a, 'page.html'), 'base')
+    expect(run('push', a, 'base', conflictRemote)).toMatchObject({ ok: true })
+    const b = mkdtempSync(join(root, 'conflict-b-'))
+    expect(run('pull', b, undefined, conflictRemote)).toMatchObject({ ok: true, status: 'pulled' })
+    writeFileSync(join(b, 'page.html'), 'from b')
+    expect(run('push', b, 'b', conflictRemote)).toMatchObject({ ok: true })
+    writeFileSync(join(a, 'page.html'), 'from a')
+    expect(run('push', a, 'a', conflictRemote)).toMatchObject({ ok: false, status: 'push_rejected' })
+    const conflict = run('pull', a, undefined, conflictRemote)
+    expect(conflict).toMatchObject({ ok: false, status: 'merge_conflict' })
+    expect(conflict.output).toContain('page.html')
+    writeFileSync(join(a, 'page.html'), 'merged')
+    expect(run('push', a, 'merge', conflictRemote)).toMatchObject({ ok: true, status: 'pushed' })
+    const parents = execFileSync('git', ['--git-dir', conflictRemote, 'rev-list', '--parents', '-n', '1', 'main'], { encoding: 'utf8' }).trim().split(' ')
+    expect(parents).toHaveLength(3)
+  })
+
+  it('never reads git metadata planted in the workspace', () => {
+    const plantedRemote = join(root, 'planted-remote.git')
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', plantedRemote])
+    const workspace = mkdtempSync(join(root, 'planted-'))
     writeFileSync(join(workspace, 'a.txt'), 'a')
-    expect(run('push', workspace, 'a', hooksRemote)).toMatchObject({ ok: true })
-    const marker = join(root, 'hook-ran')
+    const marker = join(root, 'planted-ran')
+    // A workspace .git with a hook, a config running commands, and a commondir pointing at
+    // another config: none of it may be used by the root git process.
+    const evil = join(root, 'evil-common')
+    execFileSync('mkdir', ['-p', join(workspace, '.git/hooks'), evil])
     writeFileSync(join(workspace, '.git/hooks/pre-commit'), `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 })
-    execFileSync('git', ['-C', workspace, 'config', 'core.fsmonitor', `touch '${marker}' #`])
+    writeFileSync(join(workspace, '.git/config'), `[core]\n\tfsmonitor = touch '${marker}' #\n[filter "x"]\n\tclean = touch '${marker}' #\n`)
+    writeFileSync(join(workspace, '.git/commondir'), evil)
+    writeFileSync(join(evil, 'config'), `[filter "x"]\n\tclean = touch '${marker}' #\n`)
+    writeFileSync(join(workspace, '.gitattributes'), '* filter=x\n')
+    expect(run('push', workspace, 'a', plantedRemote)).toMatchObject({ ok: true, status: 'pushed' })
     writeFileSync(join(workspace, 'b.txt'), 'b')
-    expect(run('push', workspace, 'b', hooksRemote)).toMatchObject({ ok: true })
+    expect(run('push', workspace, 'b', plantedRemote)).toMatchObject({ ok: true, status: 'pushed' })
     expect(spawnSync('test', ['-e', marker]).status).not.toBe(0)
-    expect(readFileSync(join(workspace, '.git/config'), 'utf8')).not.toContain('fsmonitor')
+    const files = execFileSync('git', ['--git-dir', plantedRemote, 'ls-tree', '-r', '--name-only', 'main'], { encoding: 'utf8' })
+    expect(files).not.toContain('.git/')
+    expect(files).toContain('b.txt')
   })
 })
