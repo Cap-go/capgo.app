@@ -1471,8 +1471,8 @@ describe('[POST] /apikey hashed key with expiration', () => {
     expect(data).toHaveProperty('key')
     expect(data).toHaveProperty('key_hash')
     expect(data).toHaveProperty('expires_at')
-    // Key should be UUID format
-    expect(data.key).toMatch(/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i)
+    // Key should be capgo_ followed by a UUID
+    expect(data.key).toMatch(/^capgo_[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i)
     // key_hash should be SHA-256 hex (64 chars)
     expect(data.key_hash).toMatch(/^[\da-f]{64}$/i)
     // expires_at should match what we sent
