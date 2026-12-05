@@ -423,32 +423,50 @@ describe('plugin notification flush', () => {
     }
   })
 
-  it('aborts trigger HTTP transfer at the queue-consumer timeout ceiling', async () => {
-    const failedKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org:org-1:failed:hash`
-    const store = createStore({
-      [failedKey]: queueItem('failed'),
+  it('aborts a pending trigger HTTP transfer at PLUGIN_NOTIFICATION_TRIGGER_TIMEOUT_MS', async () => {
+    vi.useFakeTimers()
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      const controller = new AbortController()
+      setTimeout(() => {
+        controller.abort(new DOMException('TimeoutError', 'TimeoutError'))
+      }, ms)
+      return controller.signal
     })
-    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+    const queueKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org:org-1:pending:hash`
+    const store = createStore({
+      [queueKey]: queueItem('pending'),
+    })
+    let abortObserved = false
+    const fetchMock = vi.fn((_url: string, init: RequestInit) => {
       const signal = init.signal
-      expect(signal).toBeInstanceOf(AbortSignal)
-      expect((signal as AbortSignal).reason).toBeUndefined()
-      return new Response('{}', { status: 200 })
+      if (!signal) {
+        return Promise.reject(new Error('missing AbortSignal'))
+      }
+      return new Promise<Response>((_resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          abortObserved = true
+          reject(signal.reason ?? new Error('aborted'))
+        }, { once: true })
+      })
     })
     vi.stubGlobal('fetch', fetchMock)
     process.env.API_SECRET = 'secret'
     process.env.CLOUDFLARE_FUNCTION_URL = 'https://api.capgo.test'
 
-    await flushQueuedPluginNotifications(createContext({
+    const flushPromise = flushQueuedPluginNotifications(createContext({
       PLUGIN_NOTIFICATION_QUEUE: store,
     }))
 
-    expect(fetchMock).toHaveBeenCalledWith(
-      'https://api.capgo.test/triggers/plugin_notifications',
-      expect.objectContaining({
-        signal: expect.any(AbortSignal),
-      }),
-    )
-    expect(PLUGIN_NOTIFICATION_TRIGGER_TIMEOUT_MS).toBe(15_000)
+    await vi.advanceTimersByTimeAsync(PLUGIN_NOTIFICATION_TRIGGER_TIMEOUT_MS)
+    const result = await flushPromise
+
+    expect(timeoutSpy).toHaveBeenCalledWith(PLUGIN_NOTIFICATION_TRIGGER_TIMEOUT_MS)
+    expect(abortObserved).toBe(true)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(result).toMatchObject({ scanned: 1, transferred: 0, deleted: 0, failed: 1 })
+    expect(store.values.has(queueKey)).toBe(true)
+    expect(store.deletes).not.toContain(queueKey)
+    timeoutSpy.mockRestore()
   })
 
   it('logs the trigger URL when HTTP transfer fails', async () => {

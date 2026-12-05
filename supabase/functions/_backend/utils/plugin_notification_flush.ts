@@ -7,7 +7,7 @@ import { parsePluginNotificationQueueItem, PLUGIN_NOTIFICATION_QUEUE_PREFIX, sup
 import { getEnv } from './utils.ts'
 
 const PLUGIN_NOTIFICATION_FLUSH_LIMIT = 100
-/** Matches queue consumer trigger HTTP timeout so flush work cannot outlive its caller. */
+/** Per HTTP transfer timeout only, not the whole flush. Scheduled API flush delivers in-process without this signal. Aborting the request does not prove server-side work stopped. */
 export const PLUGIN_NOTIFICATION_TRIGGER_TIMEOUT_MS = 15_000
 const PLUGIN_NOTIFICATION_PROCESSING_PREFIX = 'plugin:notif:processing:v1:'
 const PLUGIN_NOTIFICATION_PROCESSING_TTL_SECONDS = 120
