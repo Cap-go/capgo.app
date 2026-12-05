@@ -358,13 +358,13 @@ function lint(cfg: LocalDbConfig): number {
     CREATE EXTENSION IF NOT EXISTS plpgsql_check WITH SCHEMA extensions;
     SELECT
       p.oid::regprocedure::text AS fn,
-      (chk).level AS level,
-      COALESCE((chk).lineno::text, '') AS lineno,
-      (chk).message AS message
+      chk.level AS level,
+      COALESCE(chk.lineno::text, '') AS lineno,
+      chk.message AS message
     FROM pg_catalog.pg_proc p
     JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
     JOIN pg_catalog.pg_language l ON l.oid = p.prolang
-    CROSS JOIN LATERAL extensions.plpgsql_check_function(p.oid) AS chk
+    CROSS JOIN LATERAL extensions.plpgsql_check_function_tb(p.oid) AS chk
     WHERE n.nspname = 'public'
       AND l.lanname = 'plpgsql'
       AND p.prokind = 'f'

@@ -91,7 +91,7 @@ async function createBillingOrgFixture(withReadOnlyMember: boolean): Promise<Bil
 }
 
 async function postBilling(path: string, body: Record<string, unknown>, headers: Record<string, string>) {
-  return fetchTestRequest(`${getEndpointUrl('private')}/stripe_billing${path}`, {
+  return fetchTestRequest(`${getEndpointUrl('/private')}/stripe_billing${path}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...headers },
     body: JSON.stringify(body),
@@ -103,9 +103,13 @@ describe('private/stripe_billing HTTP authentication, RLS, and RBAC enforcement'
   let sharedOrg: BillingOrgFixture
 
   beforeAll(async () => {
-    await warmEdgeEndpoint('private')
     ownerHeaders = await getAuthHeaders()
     secondUserHeaders = await getAuthHeadersForCredentials('test2@capgo.app', USER_PASSWORD)
+    await warmEdgeEndpoint(getEndpointUrl('/private/stripe_billing/overview'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...ownerHeaders },
+      body: '{}',
+    })
     privateOrg = await createBillingOrgFixture(false)
     sharedOrg = await createBillingOrgFixture(true)
   })
