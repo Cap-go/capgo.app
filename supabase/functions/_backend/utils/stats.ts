@@ -613,10 +613,10 @@ export async function readDevices(c: Context, params: ReadDevicesParams, customI
   }
 
   // Enrich returned rows' updated_at with daily device_usage.last_seen so the
-  // Devices UI stays current with DEVICE_INFO's 7-day unchanged refresh TTL.
-  // Skip when bounded by updated_at_lte so rows never exceed the caller's cap.
-  if (useAnalyticsEngine && data.length > 0 && !params.updated_at_lte)
-    await enrichDevicesUpdatedAtFromUsageCF(c, params.app_id, data)
+  // Devices UI stays current with DEVICE_INFO's 7-day unchanged refresh TTL
+  // (including bounded UI date-range requests, capped at params.updated_at_lte).
+  if (useAnalyticsEngine && data.length > 0)
+    await enrichDevicesUpdatedAtFromUsageCF(c, params.app_id, data, params.updated_at_lte)
 
   return { data, nextCursor, hasMore }
 }

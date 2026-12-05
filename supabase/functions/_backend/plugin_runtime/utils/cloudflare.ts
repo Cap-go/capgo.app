@@ -7,11 +7,10 @@ import type { Database } from './supabase.types.ts'
 import type { ChannelDeviceOverrideIds, ChannelDevicePlatform, DeviceRes, DeviceWithoutCreatedAt, NativeVersionUsage, ReadDevicesParams, ReadStatsInsightsParams, ReadStatsParams, StatsInsightsResult, StatsMetadata, VersionUsage, VersionUsageChannel } from './types.ts'
 import { allowManifestFileFailLog, ANALYTICS_CACHE_TIMEOUT_MS, dedupeDeviceInfoWrite, dedupeDeviceUsageWrite } from './analyticsWriteDedup.ts'
 import {
-  APP_LOG_EVENT_COUNT_SQL,
-  APP_LOG_OWN_EVENT_COUNT_SQL,
+  buildStatsInsightsCFQueries,
   keepAppLogVolumeSample,
+  mergeStatsInsightsDeviceCounts,
   resolveAppLogSampleRate,
-  scaleCohortDeviceCount,
 } from './appLogSampling.ts'
 import { CacheHelper } from './cache.ts'
 import { canSkipDeviceInfoWrite, DEVICE_INFO_REFRESH_TTL_SECONDS, toComparableDevice } from './deviceComparison.ts'
@@ -1322,87 +1321,25 @@ export async function readStatsInsightsCF(c: Context, params: ReadStatsInsightsP
     AND timestamp < toDateTime('${periodEnd}')
     ${actionFilter}`
 
-  const summaryQuery = `SELECT
-    ${APP_LOG_EVENT_COUNT_SQL} AS total,
-    COUNT(DISTINCT blob1) AS device_count,
-    min(if(double2 > 1, double2, 1.0)) AS sample_rate_min,
-    max(if(double2 > 1, double2, 1.0)) AS sample_rate_max,
-    COUNT(DISTINCT blob2) AS action_count
-  FROM app_log
-  WHERE ${baseWhere}`
-
-  const actionsQuery = `SELECT
-    blob2 AS action,
-    ${APP_LOG_EVENT_COUNT_SQL} AS total,
-    COUNT(DISTINCT blob1) AS device_count,
-    min(if(double2 > 1, double2, 1.0)) AS sample_rate_min,
-    max(if(double2 > 1, double2, 1.0)) AS sample_rate_max,
-    COUNT(DISTINCT blob3) AS version_count,
-    min(timestamp) AS first_seen,
-    max(timestamp) AS last_seen,
-    argMax(blob3, timestamp) AS latest_version_name,
-    argMax(blob1, timestamp) AS latest_device_id
-  FROM app_log
-  WHERE ${baseWhere}
-  GROUP BY action
-  ORDER BY total DESC
-  LIMIT 20`
-
-  const dailyQuery = `SELECT
-    formatDateTime(toStartOfInterval(timestamp, INTERVAL '1' DAY), '%Y-%m-%d') AS date,
-    blob2 AS action,
-    ${APP_LOG_EVENT_COUNT_SQL} AS total
-  FROM app_log
-  WHERE ${baseWhere}
-  GROUP BY date, action
-  ORDER BY date ASC, total DESC`
-
-  const versionsQuery = `SELECT
-    blob2 AS action,
-    blob3 AS version_name,
-    ${APP_LOG_EVENT_COUNT_SQL} AS total,
-    COUNT(DISTINCT blob1) AS device_count,
-    min(if(double2 > 1, double2, 1.0)) AS sample_rate_min,
-    max(if(double2 > 1, double2, 1.0)) AS sample_rate_max,
-    max(timestamp) AS last_seen
-  FROM app_log
-  WHERE ${baseWhere}
-  GROUP BY action, version_name
-  ORDER BY total DESC
-  LIMIT 30`
-
-  const devicesQuery = `SELECT
-    blob2 AS action,
-    blob1 AS device_id,
-    ${APP_LOG_OWN_EVENT_COUNT_SQL} AS total,
-    argMax(blob3, timestamp) AS version_name,
-    max(timestamp) AS last_seen
-  FROM app_log
-  WHERE ${baseWhere}
-  GROUP BY action, device_id
-  ORDER BY total DESC
-  LIMIT 30`
+  const queries = buildStatsInsightsCFQueries(baseWhere)
 
   cloudlog({ requestId: c.get('requestId'), message: 'readStatsInsightsCF queries', appId: params.app_id, start: params.start_date, end: params.end_date, actions: params.actions })
 
   try {
-    const [summaryRows, actionRows, dailyRows, versionRows, deviceRows] = await Promise.all([
-      runQueryToCFA<StatsInsightRawSummary>(c, summaryQuery),
-      runQueryToCFA<StatsInsightRawAction>(c, actionsQuery),
-      runQueryToCFA<StatsInsightRawDaily>(c, dailyQuery),
-      runQueryToCFA<StatsInsightRawVersion>(c, versionsQuery),
-      runQueryToCFA<StatsInsightRawDevice>(c, devicesQuery),
+    const [summaryRows, summaryDeviceRows, actionRows, actionDeviceRows, dailyRows, versionRows, deviceRows] = await Promise.all([
+      runQueryToCFA<StatsInsightRawSummary>(c, queries.summaryQuery),
+      runQueryToCFA<{ device_count?: number | string }>(c, queries.summaryDevicesQuery),
+      runQueryToCFA<StatsInsightRawAction>(c, queries.actionsQuery),
+      runQueryToCFA<{ action: string, device_count?: number | string }>(c, queries.actionDevicesQuery),
+      runQueryToCFA<StatsInsightRawDaily>(c, queries.dailyQuery),
+      runQueryToCFA<StatsInsightRawVersion>(c, queries.versionsQuery),
+      runQueryToCFA<StatsInsightRawDevice>(c, queries.devicesQuery),
     ])
 
-    if (summaryRows[0])
-      scaleCohortDeviceCount(summaryRows[0])
-    for (const row of actionRows)
-      scaleCohortDeviceCount(row)
-    for (const row of versionRows)
-      scaleCohortDeviceCount(row)
+    const summary = mergeStatsInsightsDeviceCounts(summaryRows, summaryDeviceRows, actionRows, actionDeviceRows)
 
     return normalizeStatsInsightsResult({
-      summary: summaryRows[0],
+      summary,
       actions: actionRows,
       daily: dailyRows,
       versions: versionRows,
@@ -1410,7 +1347,7 @@ export async function readStatsInsightsCF(c: Context, params: ReadStatsInsightsP
     })
   }
   catch (e) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading stats insights', error: serializeError(e), queries: { summaryQuery, actionsQuery, dailyQuery, versionsQuery, devicesQuery } })
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading stats insights', error: serializeError(e), queries })
     return emptyResult
   }
 }

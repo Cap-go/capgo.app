@@ -305,6 +305,11 @@ describe('buildReadDevicesCFQuery', () => {
     expect(lintAnalyticsEngineSql(query)).toEqual([])
     expect(query).toContain('FROM device_usage')
     expect(query).toContain(`blob1 IN ('dev-a', 'dev-b')`)
+    expect(query).not.toContain('timestamp <=')
+
+    const boundedQuery = buildDeviceLastSeenFromUsageCFQuery('com.example.app', ['dev-a'], '2026-04-05T23:59:59Z')
+    expect(lintAnalyticsEngineSql(boundedQuery)).toEqual([])
+    expect(boundedQuery).toContain(`AND timestamp <= toDateTime('2026-04-05 23:59:59')`)
 
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({
       meta: [
@@ -392,15 +397,19 @@ describe('buildReadDevicesCFQuery', () => {
     // Returned row displays fresh device_usage.last_seen.
     expect(res.data[0]?.updated_at).toBe('2026-04-09 22:10:00')
 
-    // When bounded by updated_at_lte, skip device_usage enrichment so rows never exceed the cap.
+    // When bounded by updated_at_lte (as Devices UI always sends), enrich from
+    // device_usage capped at the same upper timestamp so rows stay fresh within the window.
     fetchMock.mockClear()
     const bounded = await readDevices(ctx as unknown as Context, {
       app_id: 'com.example.app',
       limit: 1,
       updated_at_lte: '2026-04-05T00:00:00Z',
     }, false)
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(bounded.data[0]?.updated_at).toBe('2026-04-04 03:05:59')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    const usageBody = String(fetchMock.mock.calls[1]?.[1]?.body ?? '')
+    expect(usageBody).toContain('FROM device_usage')
+    expect(usageBody).toContain(`AND timestamp <= toDateTime('2026-04-05 00:00:00')`)
+    expect(bounded.data[0]?.updated_at).toBe('2026-04-09 22:10:00')
   })
 })
 

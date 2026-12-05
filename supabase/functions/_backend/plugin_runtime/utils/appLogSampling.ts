@@ -38,16 +38,116 @@ const APP_LOG_ACTION_SAMPLE_RATE_MAP: ReadonlyMap<string, number> = new Map(Obje
 // when the query is grouped by device id.
 export const APP_LOG_EVENT_COUNT_SQL = 'sum(_sample_interval * if(double2 > 0, double2, 1.0))'
 export const APP_LOG_OWN_EVENT_COUNT_SQL = 'sum(_sample_interval)'
+// Per-device cohort weight: because higher-rate cohorts (1-in-10) are strict
+// hash-prefix subsets of lower-rate cohorts (1-in-5) and unsampled rows (1),
+// aggregating each device's minimum observed rate first and summing those
+// weights gives an unbiased population estimate even across 1x/5x/10x transitions.
+export const APP_LOG_DEVICE_WEIGHT_SQL = 'min(if(double2 > 1, double2, 1.0))'
 
-export function scaleCohortDeviceCount(row: { device_count?: unknown, sample_rate_min?: unknown, sample_rate_max?: unknown }) {
-  const min = Number(row.sample_rate_min)
-  const seen = Number(row.device_count)
-  // Mixed windows containing unsampled rows have sample_rate_min = 1 and stay
-  // unscaled. When every row in the group is cohort-sampled (min > 1), cohorts
-  // are nested hash prefixes, so scaling by the smallest active rate (min) is
-  // exact for single-rate groups and safe across 5x/10x transitions.
-  if (Number.isFinite(min) && min > 1 && Number.isFinite(seen))
-    row.device_count = seen * min
+export function buildStatsInsightsCFQueries(baseWhere: string) {
+  return {
+    summaryQuery: `SELECT
+    ${APP_LOG_EVENT_COUNT_SQL} AS total,
+    COUNT(DISTINCT blob2) AS action_count
+  FROM app_log
+  WHERE ${baseWhere}`,
+    summaryDevicesQuery: `SELECT
+    sum(device_weight) AS device_count
+  FROM (
+    SELECT
+      blob1 AS device_id,
+      ${APP_LOG_DEVICE_WEIGHT_SQL} AS device_weight
+    FROM app_log
+    WHERE ${baseWhere}
+    GROUP BY device_id
+  )`,
+    actionsQuery: `SELECT
+    blob2 AS action,
+    ${APP_LOG_EVENT_COUNT_SQL} AS total,
+    COUNT(DISTINCT blob3) AS version_count,
+    min(timestamp) AS first_seen,
+    max(timestamp) AS last_seen,
+    argMax(blob3, timestamp) AS latest_version_name,
+    argMax(blob1, timestamp) AS latest_device_id
+  FROM app_log
+  WHERE ${baseWhere}
+  GROUP BY action
+  ORDER BY total DESC
+  LIMIT 20`,
+    actionDevicesQuery: `SELECT
+    action,
+    sum(device_weight) AS device_count
+  FROM (
+    SELECT
+      blob2 AS action,
+      blob1 AS device_id,
+      ${APP_LOG_DEVICE_WEIGHT_SQL} AS device_weight
+    FROM app_log
+    WHERE ${baseWhere}
+    GROUP BY action, device_id
+  )
+  GROUP BY action`,
+    dailyQuery: `SELECT
+    formatDateTime(toStartOfInterval(timestamp, INTERVAL '1' DAY), '%Y-%m-%d') AS date,
+    blob2 AS action,
+    ${APP_LOG_EVENT_COUNT_SQL} AS total
+  FROM app_log
+  WHERE ${baseWhere}
+  GROUP BY date, action
+  ORDER BY date ASC, total DESC`,
+    versionsQuery: `SELECT
+    action,
+    version_name,
+    sum(device_total) AS total,
+    sum(device_weight) AS device_count,
+    max(last_seen) AS last_seen
+  FROM (
+    SELECT
+      blob2 AS action,
+      blob3 AS version_name,
+      blob1 AS device_id,
+      ${APP_LOG_EVENT_COUNT_SQL} AS device_total,
+      ${APP_LOG_DEVICE_WEIGHT_SQL} AS device_weight,
+      max(timestamp) AS last_seen
+    FROM app_log
+    WHERE ${baseWhere}
+    GROUP BY action, version_name, device_id
+  )
+  GROUP BY action, version_name
+  ORDER BY total DESC
+  LIMIT 30`,
+    devicesQuery: `SELECT
+    blob2 AS action,
+    blob1 AS device_id,
+    ${APP_LOG_OWN_EVENT_COUNT_SQL} AS total,
+    argMax(blob3, timestamp) AS version_name,
+    max(timestamp) AS last_seen
+  FROM app_log
+  WHERE ${baseWhere}
+  GROUP BY action, device_id
+  ORDER BY total DESC
+  LIMIT 30`,
+  }
+}
+
+export function mergeStatsInsightsDeviceCounts<
+  TSummary extends { device_count?: unknown },
+  TAction extends { action?: unknown, device_count?: unknown },
+>(
+  summaryRows: TSummary[],
+  summaryDeviceRows: { device_count?: unknown }[],
+  actionRows: TAction[],
+  actionDeviceRows: { action?: unknown, device_count?: unknown }[],
+) {
+  const actionDeviceCounts = new Map<string, unknown>(
+    actionDeviceRows.map(row => [String(row.action ?? ''), row.device_count ?? 0]),
+  )
+  const summary = summaryRows[0]
+    ? { ...summaryRows[0], device_count: summaryDeviceRows[0]?.device_count ?? 0 }
+    : undefined
+  for (const row of actionRows)
+    row.device_count = actionDeviceCounts.get(String(row.action ?? '')) ?? 0
+  return summary
 }
 
 function appLogDeviceHash(deviceId: string) {
