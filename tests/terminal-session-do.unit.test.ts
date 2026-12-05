@@ -674,13 +674,83 @@ describe('TerminalSession durable object', () => {
     expect(data.has('terminal_boat_sandbox_id')).toBe(false)
   })
 
-  it('leaves no timer behind when the command transport fails', async () => {
+  it('passes a command transport failure on to the caller', async () => {
     const { session, data } = await newSession()
     data.set('terminal_creator_apikey_id', CREATOR_KEY)
     session.props = SESSION
     boatMock.streamBoatCommand.mockRejectedValueOnce(new Error('exec failed'))
     await expect(session.runCommand('ls', CREATOR_KEY)).rejects.toThrow('exec failed')
-    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('a reused start only confirms the creator; it never becomes the creator', async () => {
+    const { session, data } = await newSession()
+    const arm = (body: object) => session.onRequest(new Request('https://do/terminal/arm', { method: 'POST', body: JSON.stringify({ ...SESSION, ...body }) }))
+    const early = await arm({ creatorKeyId: '22', capgoApikey: 'key-b', reuse: true })
+    expect(early.status).toBe(409)
+    expect(data.get('terminal_creator_apikey_id')).toBeUndefined()
+    expect(data.get('terminal_capgo_apikey')).toBeUndefined()
+    expect((await arm({ creatorKeyId: '11', capgoApikey: 'key-a' })).status).toBe(200)
+    expect((await arm({ creatorKeyId: '11', capgoApikey: 'key-a', reuse: true })).status).toBe(200)
+    expect((await arm({ creatorKeyId: '22', capgoApikey: 'key-b', reuse: true })).status).toBe(403)
+    expect(data.get('terminal_capgo_apikey')).toBe('key-a')
+  })
+
+  it('only the creating key can stop the session', async () => {
+    const { session, data } = await newSession()
+    session.props = SESSION
+    data.set('terminal_creator_apikey_id', '11')
+    finalizeMock.mockResolvedValue({ billedMinutes: 0, finalized: true })
+    const end = (body?: object) => session.onRequest(new Request('https://do/terminal/end', { method: 'POST', ...(body ? { body: JSON.stringify(body) } : {}) }))
+    expect((await end({ caller_key_id: '22' })).status).toBe(403)
+    expect((await end()).status).toBe(403)
+    expect(session.state.ended).toBe(false)
+    const owner = (id: string) => session.onRequest(new Request('https://do/terminal/owner', { method: 'POST', body: JSON.stringify({ caller_key_id: id }) }))
+    expect((await owner('22')).status).toBe(403)
+    expect((await owner('11')).status).toBe(200)
+    expect((await end({ caller_key_id: '11' })).status).toBe(200)
+    expect(session.state.ended).toBe(true)
+  })
+
+  it('an arm that resumes after teardown started does not write the credential back', async () => {
+    const { session, data } = await newSession()
+    session.props = SESSION
+    session.setState({ ...session.state, ended: true })
+    const remember = (session as unknown as { rememberCreator: (body: object) => Promise<boolean> }).rememberCreator.bind(session)
+    await expect(remember({ creatorKeyId: '11', capgoApikey: 'key-a' })).resolves.toBe(false)
+    expect(data.get('terminal_capgo_apikey')).toBeUndefined()
+    expect(data.get('terminal_creator_apikey_id')).toBeUndefined()
+  })
+
+  it('reads a command to its exit after the output cap, so the exit code is real', async () => {
+    vi.useRealTimers()
+    const { session, data } = await newSession()
+    session.props = SESSION
+    data.set('terminal_creator_apikey_id', CREATOR_KEY)
+    const keptReading: boolean[] = []
+    boatMock.streamBoatCommand.mockImplementationOnce(async (_env, _id, _params, onOutput: (chunk: string) => boolean) => {
+      keptReading.push(onOutput('x'.repeat(300 * 1024)))
+      keptReading.push(onOutput('more'))
+      return { exitCode: 0, timedOut: false, stopped: false }
+    })
+    const result = await session.runCommand('big', CREATOR_KEY)
+    expect(keptReading).toEqual([true, true])
+    expect(result).toMatchObject({ exitCode: 0, truncated: true })
+    expect(result.stdout).not.toContain('more')
+  })
+
+  it('teardown keeps a VM stored during its deletes, so a retry deletes it', async () => {
+    vi.useRealTimers()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { session, data } = await newSession()
+    session.props = SESSION
+    data.set('terminal_boat_sandbox_id', SANDBOX_ID)
+    boatMock.deleteBoatSandbox.mockImplementationOnce(async () => {
+      // A create stores a replacement while the first delete is in flight.
+      data.set('terminal_boat_sandbox_id', 'bx_test0009')
+    })
+    finalizeMock.mockResolvedValue({ billedMinutes: 0, finalized: true })
+    await session.teardown('client_end')
+    expect(data.get('terminal_boat_sandbox_id')).toBe('bx_test0009')
   })
 
   it('issues the storage clear and the ended marker in one synchronous batch', async () => {

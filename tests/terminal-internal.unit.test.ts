@@ -172,13 +172,16 @@ describe('session alarm and error wrapping', () => {
     log.mockRestore()
   })
 
-  it('keeps a reused session when arming fails, since its own start armed it', async () => {
+  it('answers 503 and keeps the reservation when a reused session cannot confirm its owner', async () => {
     mocks.reserve.mockResolvedValue({ ok: true, reused: true, created: false, startedAtMs: 5_000 })
     mocks.agentFetch.mockRejectedValueOnce(new Error('do unavailable')).mockRejectedValueOnce(new Error('do unavailable'))
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     const response = await call('/internal/sessions', { org_id: ORG, app_id: 'com.example.app', session_id: SESSION, apikey_id: 42 })
-    expect(response.status).toBe(200)
+    expect(response.status).toBe(503)
+    // The reservation belongs to the start that created it; this one does not release it.
     expect(mocks.finish).not.toHaveBeenCalled()
+    // A reuse may only confirm the creator, never record one.
+    expect(await (mocks.agentFetch.mock.calls[0]![0] as Request).json()).toMatchObject({ creatorKeyId: '42', reuse: true })
     log.mockRestore()
   })
 
@@ -311,6 +314,13 @@ describe('public end route', () => {
     expect(await response.json()).toEqual({ status: 'ok' })
   })
 
+  it('sends the stopping key so the session can refuse any key but its creator', async () => {
+    mocks.agentFetch.mockResolvedValueOnce(Response.json({ error: 'session_forbidden' }, { status: 403 }))
+    const response = await end()
+    expect(response.status).toBe(403)
+    expect(await (mocks.agentFetch.mock.calls[0]![0] as Request).json()).toEqual({ caller_key_id: '7' })
+  })
+
   it('keeps other startup failures as errors', async () => {
     mocks.getAgentByName.mockRejectedValueOnce(new Error('do unavailable'))
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -363,6 +373,16 @@ describe('standalone MCP route methods', () => {
     expect(response.status).toBe(404)
     expect(await response.json()).toEqual({ error: 'session_not_found' })
     expect(mocks.reserve).not.toHaveBeenCalled()
+  })
+
+  it('refuses DELETE from a key that did not create the session, before forwarding it', async () => {
+    mocks.validateKey.mockResolvedValue({ apikeyId: 7 })
+    mocks.startedAt.mockResolvedValueOnce({ startedAtMs: 1_000, maxDurationMinutes: 30 })
+    mocks.agentFetch.mockResolvedValueOnce(Response.json({ error: 'session_forbidden' }, { status: 403 }))
+    const response = await mcpFetch('DELETE')
+    expect(response.status).toBe(403)
+    expect(new URL((mocks.agentFetch.mock.calls[0]![0] as Request).url).pathname).toBe('/terminal/owner')
+    expect(mocks.mcpActive).not.toHaveBeenCalled()
   })
 
   const initBody = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '1' } } })

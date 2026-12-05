@@ -194,7 +194,8 @@ export async function stopTerminal(c: Context, rawSessionId: string | undefined,
   const sessionId = requireSessionId(rawSessionId)
   const { appId, orgId } = await resolveTerminalApp(c, body, userId, principal)
   try {
-    await callTerminal(c, '/internal/end', { org_id: orgId, app_id: appId, session_id: sessionId })
+    // Only the key that started the session may stop it.
+    await callTerminal(c, '/internal/end', { org_id: orgId, app_id: appId, session_id: sessionId, apikey_id: callerApikeyId(c) })
   }
   catch (error) {
     // Stopping a session that already ended is a success for the caller.

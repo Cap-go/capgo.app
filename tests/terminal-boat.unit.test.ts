@@ -130,10 +130,15 @@ describe('Boat client', () => {
         .mockResolvedValueOnce(ndjson([{ type: 'exit', exitCode: 0 }]))
         .mockResolvedValueOnce(Response.json({ code: 'boom' }, { status: 500 }))
         .mockResolvedValueOnce(new Response(null, { status: 202 }))
+        .mockRejectedValueOnce(new TypeError('network down'))
+        .mockRejectedValueOnce(new TypeError('network down'))
       await execBoatCommand(env, 'bx_abc12345', { command: 'ls', user: 'capgo', timeoutSeconds: 30 }, fetchImpl)
       await streamBoatCommand(env, 'bx_abc12345', { command: 'ls', user: 'capgo', timeoutSeconds: 30 }, () => true, fetchImpl)
       await expect(execBoatCommand(env, 'bx_abc12345', { command: 'ls', user: 'capgo', timeoutSeconds: 30 }, fetchImpl)).rejects.toBeInstanceOf(BoatApiError)
       await deleteBoatSandbox(env, 'bx_abc12345', fetchImpl)
+      // Transport failures, after the helper armed its timer.
+      await expect(execBoatCommand(env, 'bx_abc12345', { command: 'ls', user: 'capgo', timeoutSeconds: 30 }, fetchImpl)).rejects.toThrow('network down')
+      await expect(streamBoatCommand(env, 'bx_abc12345', { command: 'ls', user: 'capgo', timeoutSeconds: 30 }, () => true, fetchImpl)).rejects.toThrow('network down')
       expect(vi.getTimerCount()).toBe(0)
     }
     finally {

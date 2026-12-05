@@ -168,6 +168,12 @@ export interface TerminalArmBody extends TerminalProps {
   creatorKeyId?: string
   /** Raw Capgo API key of the caller who started the session (never stored in props). */
   capgoApikey?: string
+  /**
+   * Set when the start reused an existing reservation. Such an arm may only confirm the
+   * recorded creator; it never records one, so only the request that created the
+   * reservation can own the session.
+   */
+  reuse?: boolean
 }
 
 export interface TerminalAgentState {
@@ -298,7 +304,17 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
 
   async onRequest(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname
+    if (path === '/terminal/owner' && request.method === 'POST') {
+      const body = request.body ? await request.json().catch(() => undefined) : undefined
+      return await this.isOwner(callerKeyIdOf(body))
+        ? Response.json({ status: 'ok' })
+        : Response.json({ error: 'session_forbidden' }, { status: 403 })
+    }
     if (path === '/terminal/end' && request.method === 'POST') {
+      // Only the creating key may stop a session it holds a credential for.
+      const body = request.body ? await request.json().catch(() => undefined) : undefined
+      if (!await this.isOwner(callerKeyIdOf(body)))
+        return Response.json({ error: 'session_forbidden' }, { status: 403 })
       // A finish retry keeps its original reason and teardown time, so a later end call
       // cannot move the billed end. An already ended session is not torn down again.
       const pending = await readPendingFinish(this.ctx.storage)
@@ -316,7 +332,11 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       // A start with another API key must not reuse (or stream the output of) this session.
       if (await this.armedByAnotherKey(reservation))
         return Response.json({ error: 'session_forbidden' }, { status: 403 })
-      await this.rememberCreator(reservation)
+      // A reuse that arrives before the creating start recorded its key cannot be confirmed.
+      if (reservation?.reuse === true && !await this.ctx.storage.get<string>(CREATOR_STORAGE))
+        return Response.json({ error: 'session_not_ready' }, { status: 409 })
+      if (!await this.rememberCreator(reservation))
+        return Response.json({ error: 'session_ended' }, { status: 410 })
       this.setState({
         ...this.state,
         startedAtMs: resolveSessionStartedAtMs(reservation?.startedAtMs, this.state.startedAtMs, Date.now()),
@@ -373,13 +393,35 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     return Boolean(keyId && creator && keyId !== creator)
   }
 
-  private async rememberCreator(reservation: TerminalArmBody | undefined): Promise<void> {
+  /**
+   * Records the creating key and its credential once. Every read happens first; the ended
+   * check and the writes then run with no await in between, so a teardown that started
+   * while this arm was waiting can never get the credential written back. False when the
+   * session ended meanwhile.
+   */
+  private async rememberCreator(reservation: TerminalArmBody | undefined): Promise<boolean> {
     const keyId = typeof reservation?.creatorKeyId === 'string' ? reservation.creatorKeyId.trim() : ''
-    if (keyId && !await this.ctx.storage.get<string>(CREATOR_STORAGE))
-      await this.ctx.storage.put(CREATOR_STORAGE, keyId)
     const apikey = typeof reservation?.capgoApikey === 'string' ? reservation.capgoApikey.trim() : ''
-    if (apikey && apikey.length <= 512 && !await this.ctx.storage.get<string>(CREDENTIAL_STORAGE))
-      await this.ctx.storage.put(CREDENTIAL_STORAGE, apikey)
+    const [storedCreator, storedKey] = await Promise.all([
+      this.ctx.storage.get<string>(CREATOR_STORAGE),
+      this.ctx.storage.get<string>(CREDENTIAL_STORAGE),
+    ])
+    if (this.state.ended)
+      return false
+    const writes: Promise<void>[] = []
+    if (reservation?.reuse !== true && keyId && !storedCreator)
+      writes.push(this.ctx.storage.put(CREATOR_STORAGE, keyId))
+    // Only the creator's own key is stored, and only once.
+    if (apikey && apikey.length <= 512 && !storedKey && keyId && (storedCreator ?? keyId) === keyId)
+      writes.push(this.ctx.storage.put(CREDENTIAL_STORAGE, apikey))
+    await Promise.all(writes)
+    return true
+  }
+
+  /** True only for the recorded creating key. A session with no creator yet has no owner key to protect. */
+  private async isOwner(callerKeyId: string | undefined): Promise<boolean> {
+    const creator = await this.ctx.storage.get<string>(CREATOR_STORAGE)
+    return !creator || creator === callerKeyId
   }
 
   /**
@@ -429,8 +471,8 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
         combined += capped.text
         this.broadcast(JSON.stringify({ type: 'stdout', chunk: capped.text, truncated }))
       }
-      // Stop reading at the cap; the in-sandbox watchdog still ends the command.
-      return !truncated
+      // Past the cap output is dropped, but the stream is read to the end for the real exit code.
+      return true
     }))
     return { exitCode: result.exitCode ?? -1, stdout: combined, truncated }
   }
@@ -635,6 +677,9 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       console.error(JSON.stringify({ event: 'terminal_sandbox_bootstrap_failed', exit_code: bootstrap.exitCode, output: `${bootstrap.stdout}${bootstrap.stderr}`.slice(-500) }))
       throw new Error('boat_sandbox_bootstrap_failed')
     }
+    // A teardown that ran during the bootstrap already deleted (or retries) this VM.
+    if (this.state.ended)
+      throw new Error('session_ended')
     await this.ctx.storage.put(SANDBOX_READY_STORAGE, sandboxId)
     return sandboxId
   }
@@ -826,10 +871,19 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
             destroy: async () => {
               for (const orphan of orphans)
                 await deleteBoatSandbox(this.env, orphan)
-              await this.ctx.storage.delete(ORPHAN_SANDBOXES_STORAGE)
               if (isValidBoatSandboxId(sandboxId))
                 await deleteBoatSandbox(this.env, sandboxId)
-              await this.ctx.storage.delete([SANDBOX_ID_STORAGE, SANDBOX_READY_STORAGE])
+              // Clear only what this cleanup deleted: a VM or orphan recorded during the
+              // awaits above stays stored, so the next retry deletes it.
+              const remaining = ((await this.ctx.storage.get<string[]>(ORPHAN_SANDBOXES_STORAGE)) ?? []).filter(id => !orphans.includes(id))
+              if (remaining.length > 0)
+                await this.ctx.storage.put(ORPHAN_SANDBOXES_STORAGE, remaining)
+              else
+                await this.ctx.storage.delete(ORPHAN_SANDBOXES_STORAGE)
+              if (await this.ctx.storage.get<string>(SANDBOX_ID_STORAGE) === sandboxId)
+                await this.ctx.storage.delete([SANDBOX_ID_STORAGE, SANDBOX_READY_STORAGE])
+              else if ((await this.ctx.storage.get<string>(SANDBOX_ID_STORAGE)) !== undefined)
+                throw new Error('boat_sandbox_replaced_during_teardown')
             },
           }
         : undefined,
