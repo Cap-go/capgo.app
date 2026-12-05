@@ -19,6 +19,7 @@ const capgoRootMatchers = [
   /^bunfig\.toml$/,
   /^tsconfig\.json$/,
   /^vitest\.config\.ts$/,
+  /^vitest\.config\.unit\.ts$/,
   /^vitest\.config\.cloudflare\.ts$/,
   /^vitest\.config\.cloudflare-plugin\.ts$/,
 ]

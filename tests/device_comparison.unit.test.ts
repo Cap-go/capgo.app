@@ -318,10 +318,16 @@ describe('replica write/read cycle', () => {
   })
 
   it('stores NOT NULL replica columns as empty strings and default_channel as null', () => {
-    const stored = simulateReplicaStorage(device({ plugin_version: null, os_version: null, default_channel: null, is_prod: true }))
-    expect(stored.plugin_version).toBe('')
-    expect(stored.os_version).toBe('')
-    expect(stored.default_channel).toBe(null)
+    const stored = simulateReplicaStorage(device({
+      plugin_version: null as unknown as string,
+      os_version: null as unknown as string,
+      default_channel: null,
+      is_prod: true,
+    }))
+    expect(stored).not.toBeNull()
+    expect(stored!.plugin_version).toBe('')
+    expect(stored!.os_version).toBe('')
+    expect(stored!.default_channel).toBe(null)
   })
 })
 
@@ -415,11 +421,13 @@ describe('canSkipDeviceInfoWrite (trackDevicesCF colo cache)', () => {
   })
 
   it('keeps the plugin_runtime copy in sync', () => {
+    type RuntimeCachePayload = Parameters<typeof pluginRuntimeDeviceComparison.canSkipDeviceInfoWrite>[0]
+    type RuntimeDevice = Parameters<typeof pluginRuntimeDeviceComparison.canSkipDeviceInfoWrite>[1]
     expect(pluginRuntimeDeviceComparison.DEVICE_INFO_REFRESH_TTL_SECONDS).toBe(DEVICE_INFO_REFRESH_TTL_SECONDS)
     expect(pluginRuntimeDeviceComparison.COUNTRY_CODE_ONLY_REFRESH_TTL_SECONDS).toBe(COUNTRY_CODE_ONLY_REFRESH_TTL_SECONDS)
-    expect(pluginRuntimeDeviceComparison.canSkipDeviceInfoWrite(cachedAt(60_000), cachedDevice, nowMs)).toBe(true)
-    expect(pluginRuntimeDeviceComparison.canSkipDeviceInfoWrite(cachedAt(ttlMs + 1), cachedDevice, nowMs)).toBe(false)
-    expect(pluginRuntimeDeviceComparison.canSkipDeviceInfoWrite(cachedAt(60_000, { country_code: 'US' }), { ...cachedDevice, country_code: 'FR' }, nowMs)).toBe(true)
-    expect(pluginRuntimeDeviceComparison.canSkipDeviceInfoWrite(cachedAt(10_000), { ...cachedDevice, version_name: '1.0.0' }, nowMs, DEVICE_INFO_REFRESH_TTL_SECONDS, nowMs - 120_000)).toBe(true)
+    expect(pluginRuntimeDeviceComparison.canSkipDeviceInfoWrite(cachedAt(60_000) as RuntimeCachePayload, cachedDevice as RuntimeDevice, nowMs)).toBe(true)
+    expect(pluginRuntimeDeviceComparison.canSkipDeviceInfoWrite(cachedAt(ttlMs + 1) as RuntimeCachePayload, cachedDevice as RuntimeDevice, nowMs)).toBe(false)
+    expect(pluginRuntimeDeviceComparison.canSkipDeviceInfoWrite(cachedAt(60_000, { country_code: 'US' }) as RuntimeCachePayload, { ...cachedDevice, country_code: 'FR' } as RuntimeDevice, nowMs)).toBe(true)
+    expect(pluginRuntimeDeviceComparison.canSkipDeviceInfoWrite(cachedAt(10_000) as RuntimeCachePayload, { ...cachedDevice, version_name: '1.0.0' } as RuntimeDevice, nowMs, DEVICE_INFO_REFRESH_TTL_SECONDS, nowMs - 120_000)).toBe(true)
   })
 })
