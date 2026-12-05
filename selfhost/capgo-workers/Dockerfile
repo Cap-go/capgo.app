@@ -26,10 +26,7 @@ COPY package.json bun.lock bunfig.toml ./
 COPY patches/ patches/
 COPY cli/package.json cli/
 COPY packages/ packages/
-# Not --frozen-lockfile: the main CI and deploys install with plain `bun install`, so a pull
-# request whose bun.lock is slightly stale passes everywhere else. Failing only here sent
-# unrelated pull requests red on self-host checks; lockfile drift is not a self-host problem.
-RUN bun install --ignore-scripts
+RUN bun install --frozen-lockfile --ignore-scripts
 COPY cloudflare_workers/ cloudflare_workers/
 COPY supabase/functions/ supabase/functions/
 COPY messages/ messages/
