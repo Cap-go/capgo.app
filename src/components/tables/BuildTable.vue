@@ -93,7 +93,18 @@ let reloadSequence = 0
 let dataSequence = 0
 const platformBuildCounts = ref<Record<Platform, number>>({ ios: 0, android: 0 })
 const organizationStore = useOrganizationStore()
-const hasBuilderChecklist = computed(() => hasSupportedBuilderTodoList(organizationStore.getAppByAppId(props.appId)?.onboarding))
+const activatedBuilderOnboarding = ref<Record<string, unknown>>({})
+const hasBuilderChecklist = computed(() =>
+  hasSupportedBuilderTodoList(organizationStore.getAppByAppId(props.appId)?.onboarding)
+  || hasSupportedBuilderTodoList(activatedBuilderOnboarding.value[props.appId]),
+)
+
+function onBuilderStarted(onboarding: unknown) {
+  activatedBuilderOnboarding.value = {
+    ...activatedBuilderOnboarding.value,
+    [props.appId]: onboarding,
+  }
+}
 const showSetupFlow = computed(() => showSteps.value || (totalAllBuilds.value === 0 && (hasBuilderChecklist.value || builderAccessReady.value)))
 const isTableLoading = computed(() => isLoading.value || (elements.value.length === 0 && !buildCountsReady.value) || (totalAllBuilds.value === 0 && !builderAccessReady.value))
 const AppOnboardingFlow = defineAsyncComponent(() => import('~/components/dashboard/AppOnboardingFlow.vue'))
@@ -789,6 +800,7 @@ watch(() => showSetupFlow.value || !!openedBuild.value, (newValue) => {
       :key="props.appId"
       :app-id="props.appId"
       :entitlement="builderEntitlement"
+      @started="onBuilderStarted"
     />
     <StepsBuild
       v-else-if="showSetupFlow"
