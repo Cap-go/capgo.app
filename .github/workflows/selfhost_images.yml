@@ -94,6 +94,16 @@ jobs:
           else
             bun scripts/selfhost-images-scope.ts "$BASE_SHA" "$HEAD_SHA" | tee -a "$GITHUB_OUTPUT"
           fi
+      # The image builds install with --frozen-lockfile. Check bun.lock once here so a stale lockfile
+      # gives one clear error with the fix, instead of failing every image build with buildx noise.
+      - name: Check bun.lock is up to date
+        if: steps.scope.outputs.any == 'true'
+        shell: bash
+        run: |
+          if ! bun install --frozen-lockfile --ignore-scripts; then
+            echo "::error file=bun.lock::bun.lock does not match package.json. Run 'bash scripts/setup-bun.sh && bun install' (Bun $(bun --version)) and commit bun.lock."
+            exit 1
+          fi
 
   # Applies every migration to an empty database and checks that a second run is a no-op.
   test_setup:
