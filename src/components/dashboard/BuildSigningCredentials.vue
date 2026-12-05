@@ -1,14 +1,67 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import type { TableColumn } from '~/components/comp_def'
+import { computed, h, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { toast } from 'vue-sonner'
+import IconTrash from '~icons/heroicons/trash'
+import IconX from '~icons/lucide/x'
 import { invokeCapgoApi } from '~/services/capgoApi'
+import { formatDate } from '~/services/date'
+import { checkPermissions } from '~/services/permissions'
+import { useDialogV2Store } from '~/stores/dialogv2'
+
+type Platform = 'ios' | 'android'
+
+interface ProvisioningProfileSummary {
+  bundle_id: string
+  name: string
+  expires_at: string | null
+}
+
+interface CredentialsSummary {
+  platform: Platform
+  keys: string[]
+  missing: string[]
+  ios_distribution?: string
+  app_store_connect_team_id?: string
+  ios_upload_auth?: 'app_store_connect_api_key' | 'app_specific_password' | 'none'
+  provisioning_profiles?: ProvisioningProfileSummary[]
+  play_store_upload?: boolean
+}
+
+interface PlatformStatus {
+  platform: Platform
+  configured: boolean
+  created_at?: string
+  updated_at?: string
+  summary?: CredentialsSummary
+}
+
+interface StoredRow {
+  platform: Platform
+  updated_at: string
+  summary: CredentialsSummary
+}
 
 const props = defineProps<{ appId: string }>()
 const { t } = useI18n()
-const platform = ref<'ios' | 'android'>('ios')
+const dialogStore = useDialogV2Store()
+
+const PLATFORM_LABELS: Record<Platform, string> = { ios: 'iOS', android: 'Android' }
+const PLATFORM_ORDER: Platform[] = ['ios', 'android']
+const EXPIRY_WARNING_MS = 30 * 24 * 60 * 60 * 1000
+
+const rows = ref<StoredRow[]>([])
+const loading = ref(true)
+const loadError = ref(false)
+const canManage = ref(false)
+const search = ref('')
+const currentPage = ref(1)
+const showForm = ref(false)
+
+const platform = ref<Platform>('ios')
 const busy = ref(false)
 const feedback = ref('')
-const feedbackIsError = ref(false)
 const fields = {
   ios: [
     ['BUILD_CERTIFICATE_BASE64', '.p12', 'signing-certificate'],
@@ -28,6 +81,179 @@ const fields = {
     ['KEYSTORE_STORE_PASSWORD', 'password', 'signing-store-password'],
     ['PLAY_CONFIG_JSON', '.json', 'signing-play-account'],
   ],
+}
+
+const visibleRows = computed(() => {
+  const query = search.value.trim().toLowerCase()
+  if (!query)
+    return rows.value
+  return rows.value.filter(row => PLATFORM_LABELS[row.platform].toLowerCase().includes(query)
+    || row.summary.keys.some(key => key.toLowerCase().includes(query)))
+})
+
+async function loadCredentials() {
+  loading.value = true
+  loadError.value = false
+  try {
+    const { data, error } = await invokeCapgoApi<{ platforms: PlatformStatus[] }>(`build/credentials/session?app_id=${encodeURIComponent(props.appId)}`, { method: 'GET' })
+    if (error || !data)
+      throw error ?? new Error('empty-response')
+    rows.value = data.platforms
+      .filter((status): status is PlatformStatus & { summary: CredentialsSummary, updated_at: string } => status.configured && !!status.summary && !!status.updated_at)
+      .map(status => ({ platform: status.platform, updated_at: status.updated_at, summary: status.summary }))
+  }
+  catch (error) {
+    console.error('Cannot load stored signing credentials', error)
+    rows.value = []
+    loadError.value = true
+  }
+  finally {
+    loading.value = false
+  }
+}
+
+function profileExpiryClass(expiresAt: string | null) {
+  if (!expiresAt)
+    return 'text-slate-500 dark:text-slate-400'
+  const remaining = new Date(expiresAt).getTime() - Date.now()
+  if (remaining <= 0)
+    return 'text-rose-700 dark:text-rose-300 font-semibold'
+  if (remaining <= EXPIRY_WARNING_MS)
+    return 'text-amber-700 dark:text-amber-300 font-semibold'
+  return 'text-slate-500 dark:text-slate-400'
+}
+
+function profileExpiryText(expiresAt: string | null) {
+  if (!expiresAt)
+    return t('signing-profile-expiry-unknown')
+  const date = formatDate(expiresAt)
+  return new Date(expiresAt).getTime() <= Date.now()
+    ? t('signing-profile-expired', { date })
+    : t('signing-profile-expires', { date })
+}
+
+function uploadText(summary: CredentialsSummary) {
+  if (summary.platform === 'android')
+    return summary.play_store_upload ? t('signing-play-upload-on') : t('signing-play-upload-off')
+  if (summary.ios_upload_auth === 'app_store_connect_api_key')
+    return t('signing-upload-api-key')
+  if (summary.ios_upload_auth === 'app_specific_password')
+    return t('signing-upload-app-password')
+  return t('signing-upload-none')
+}
+
+function platformCell(row: StoredRow) {
+  const summary = row.summary
+  const lines: string[] = []
+  if (summary.ios_distribution)
+    lines.push(t('signing-distribution', { value: summary.ios_distribution }))
+  if (summary.app_store_connect_team_id)
+    lines.push(t('signing-team', { value: summary.app_store_connect_team_id }))
+  lines.push(uploadText(summary))
+  lines.push(t('signing-updated', { date: formatDate(row.updated_at) }))
+  return h('div', { class: 'flex flex-col gap-0.5 md:min-w-32 md:max-w-56 whitespace-normal' }, [
+    h('span', { class: 'font-semibold text-slate-900 dark:text-white' }, PLATFORM_LABELS[row.platform]),
+    // Details stay on wider screens; phones keep the row to platform, status and delete.
+    ...lines.map(line => h('span', { class: 'hidden md:block text-xs text-slate-500 dark:text-slate-400' }, line)),
+  ])
+}
+
+function profilesCell(row: StoredRow) {
+  const profiles = row.summary.provisioning_profiles ?? []
+  if (!profiles.length)
+    return h('span', { class: 'text-slate-400 dark:text-slate-500' }, '-')
+  return h('ul', { 'class': 'flex flex-col gap-1 text-sm whitespace-normal', 'data-test': 'signing-profiles' }, profiles.map(profile => h('li', { title: profile.name }, [
+    h('span', { class: 'font-mono' }, profile.bundle_id),
+    h('span', { class: ['block text-xs', profileExpiryClass(profile.expires_at)] }, profileExpiryText(profile.expires_at)),
+  ])))
+}
+
+function keysCell(row: StoredRow) {
+  return h('div', { 'class': 'flex flex-wrap gap-1 w-60 whitespace-normal', 'data-test': 'signing-keys' }, row.summary.keys.map(key => h('code', {
+    class: 'px-1.5 py-0.5 text-[11px] leading-4 rounded bg-slate-100 text-slate-700 dark:bg-white/10 dark:text-slate-200',
+  }, key)))
+}
+
+/** Profiles that expired or expire within 30 days: surfaced in the status column, which stays visible on mobile. */
+function expiringProfiles(row: StoredRow) {
+  return (row.summary.provisioning_profiles ?? []).filter(profile => profile.expires_at && new Date(profile.expires_at).getTime() - Date.now() <= EXPIRY_WARNING_MS)
+}
+
+function statusCell(row: StoredRow) {
+  const status = row.summary.missing.length
+    ? h('span', { class: 'text-sm text-amber-700 dark:text-amber-300 break-words' }, t('signing-missing', { keys: row.summary.missing.join(', ') }))
+    : h('span', { class: 'font-semibold text-emerald-700 dark:text-emerald-300 whitespace-nowrap' }, t('signing-ready'))
+  // Phones hide the profiles column, so the expiry warning repeats here below md.
+  const warnings = expiringProfiles(row).map(profile => h('span', { class: ['block md:hidden text-xs', profileExpiryClass(profile.expires_at)] }, t('signing-profile-expiring', { bundle: profile.bundle_id, expiry: profileExpiryText(profile.expires_at) })))
+  return h('div', { 'class': 'flex flex-col gap-0.5 max-w-36 md:max-w-48 whitespace-normal', 'data-test': 'signing-status' }, [status, ...warnings])
+}
+
+const columns = computed<TableColumn<StoredRow>[]>(() => [
+  { label: t('platform'), key: 'platform', mobile: true, head: true, renderFunction: platformCell },
+  { label: t('signing-build-status'), key: 'status', mobile: true, renderFunction: statusCell },
+  { label: t('signing-profiles'), key: 'profiles', renderFunction: profilesCell },
+  { label: t('signing-stored-keys'), key: 'keys', renderFunction: keysCell },
+  {
+    label: t('action'),
+    key: 'action',
+    mobile: true,
+    actions: [
+      {
+        icon: IconTrash,
+        title: row => t('signing-delete-title', { platform: PLATFORM_LABELS[row.platform] }),
+        testId: row => `signing-delete-${row.platform}`,
+        visible: () => canManage.value,
+        onClick: row => deleteCredentials(row.platform),
+      },
+    ],
+  },
+])
+
+async function deleteCredentials(target: Platform) {
+  const label = PLATFORM_LABELS[target]
+  dialogStore.openDialog({
+    title: t('alert-confirm-delete'),
+    description: t('signing-delete-confirm', { platform: label }),
+    buttons: [
+      { text: t('button-cancel'), role: 'cancel' },
+      {
+        text: t('button-delete'),
+        role: 'danger',
+        handler: async () => {
+          const { error } = await invokeCapgoApi('build/credentials/session', {
+            method: 'DELETE',
+            retries: 0,
+            body: { app_id: props.appId, platform: target },
+          })
+          if (error) {
+            console.error('Cannot delete stored signing credentials', error)
+            toast.error(t('signing-delete-failed', { platform: label }))
+            return
+          }
+          rows.value = rows.value.filter(row => row.platform !== target)
+          toast.success(t('signing-deleted', { platform: label }))
+        },
+      },
+    ],
+  })
+  return dialogStore.onDialogDismiss()
+}
+
+function openForm() {
+  // Start on a platform that has nothing stored yet; otherwise keep the current choice.
+  const stored = new Set(rows.value.map(row => row.platform))
+  if (stored.has(platform.value)) {
+    const empty = PLATFORM_ORDER.find(candidate => !stored.has(candidate))
+    if (empty)
+      platform.value = empty
+  }
+  feedback.value = ''
+  showForm.value = true
+}
+
+function closeForm() {
+  showForm.value = false
+  feedback.value = ''
 }
 
 async function encodeFile(file: File) {
@@ -87,22 +313,24 @@ async function save(event: SubmitEvent) {
   const values = new FormData(form)
   busy.value = true
   feedback.value = ''
-  feedbackIsError.value = false
   try {
     const credentials = await buildCredentialsPayload(values, platform.value)
-    const { error } = await invokeCapgoApi('build/credentials/session', {
+    const { data, error } = await invokeCapgoApi<{ platform: Platform, updated_at: string, summary: CredentialsSummary }>('build/credentials/session', {
       method: 'PUT',
       retries: 0,
       body: { app_id: props.appId, platform: platform.value, mode: 'merge', credentials },
     })
-    if (error)
-      throw error
+    if (error || !data)
+      throw error ?? new Error('empty-response')
+    // The write returns the stored summary: show it without waiting for another read.
+    const saved: StoredRow = { platform: data.platform, updated_at: data.updated_at, summary: data.summary }
+    rows.value = [...rows.value.filter(row => row.platform !== saved.platform), saved]
+      .sort((a, b) => PLATFORM_ORDER.indexOf(a.platform) - PLATFORM_ORDER.indexOf(b.platform))
     form.reset()
-    feedbackIsError.value = false
-    feedback.value = 'signing-saved'
+    closeForm()
+    toast.success(t('signing-saved'))
   }
   catch (error) {
-    feedbackIsError.value = true
     const message = error instanceof Error ? error.message : ''
     feedback.value = SAVE_ERROR_FEEDBACK[message] ?? 'signing-save-failed'
   }
@@ -110,42 +338,103 @@ async function save(event: SubmitEvent) {
     busy.value = false
   }
 }
+
+async function init() {
+  showForm.value = false
+  canManage.value = await checkPermissions('app.update_settings', { appId: props.appId })
+  await loadCredentials()
+}
+
+onMounted(init)
+watch(() => props.appId, init)
 </script>
 
 <template>
-  <section class="mb-6 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6 dark:border-white/10 dark:bg-slate-800/60" data-test="signing-credentials">
-    <h2 class="text-lg font-semibold">
-      {{ t('signing-credentials') }}
-      <span class="ml-2 px-2 py-0.5 align-middle text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>
-    </h2>
-    <label class="mt-4 block">
-      {{ t('platform') }}
-      <select v-model="platform" class="d-select d-select-bordered" :disabled="busy" @change="feedback = ''">
-        <option value="ios">iOS</option>
-        <option value="android">Android</option>
-      </select>
-    </label>
-    <form :key="platform" autocomplete="off" @submit.prevent="save">
-      <fieldset :disabled="busy" class="grid gap-3 py-4">
-        <label v-for="[key, type, label] in fields[platform]" :key="key" class="grid gap-1">
-          {{ t(label) }}
-          <input v-if="type.startsWith('.')" :name="key" type="file" :accept="type" class="d-file-input d-file-input-bordered">
-          <input v-else :name="key" :type="type" class="d-input d-input-bordered">
-          <span v-if="key === 'P12_PASSWORD'" class="text-xs text-gray-500 dark:text-gray-400">{{ t('signing-certificate-password-hint') }}</span>
-        </label>
-        <button type="submit" class="d-btn d-btn-primary justify-self-start" :aria-busy="busy ? 'true' : 'false'">
-          <span v-if="busy" class="d-loading d-loading-spinner d-loading-xs" aria-hidden="true" />
-          {{ t('save') }}
-        </button>
-      </fieldset>
-    </form>
-    <output
-      v-if="feedback"
-      :role="feedbackIsError ? 'alert' : 'status'"
-      class="mt-2 block text-sm"
-      :class="feedbackIsError ? 'text-rose-700 dark:text-rose-300' : 'text-emerald-700 dark:text-emerald-300'"
+  <section class="mb-6" data-test="signing-credentials">
+    <div class="mb-3">
+      <h2 class="text-lg font-semibold">
+        {{ t('signing-credentials') }}
+        <span class="ml-2 px-2 py-0.5 align-middle text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>
+      </h2>
+      <p class="mt-1 text-sm text-slate-600 dark:text-slate-300">
+        {{ t('signing-credentials-description') }}
+      </p>
+    </div>
+
+    <div v-if="loadError" role="alert" class="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200" data-test="signing-load-error">
+      {{ t('signing-load-failed') }}
+      <button type="button" class="ml-2 underline" @click="loadCredentials">
+        {{ t('retry') }}
+      </button>
+    </div>
+
+    <div class="flex flex-col overflow-hidden bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10" data-test="signing-credentials-table">
+      <DataTable
+        v-model:search="search"
+        v-model:current-page="currentPage"
+        :columns="columns"
+        :element-list="visibleRows"
+        :is-loading="loading"
+        :auto-reload="false"
+        :total="visibleRows.length"
+        :offset="10"
+        :show-add="canManage && !showForm"
+        add-button-test-id="signing-add"
+        :search-placeholder="t('search-signing-credentials')"
+        :empty-description="t('signing-empty-state')"
+        @add="openForm"
+        @reload="loadCredentials"
+        @reset="loadCredentials"
+      />
+    </div>
+
+    <div
+      v-if="showForm"
+      class="mt-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6 dark:border-white/10 dark:bg-slate-800/60"
+      data-test="signing-add-form"
     >
-      {{ t(feedback) }}
-    </output>
+      <div class="flex items-start justify-between gap-4">
+        <div>
+          <h3 class="text-base font-semibold">
+            {{ t('signing-add-title') }}
+          </h3>
+          <p class="mt-1 text-sm text-slate-600 dark:text-slate-300">
+            {{ t('signing-add-hint') }}
+          </p>
+        </div>
+        <button type="button" class="d-btn d-btn-ghost d-btn-sm d-btn-square" :aria-label="t('close')" :disabled="busy" @click="closeForm">
+          <IconX class="w-4 h-4" />
+        </button>
+      </div>
+      <label class="mt-4 block">
+        {{ t('platform') }}
+        <select v-model="platform" class="d-select d-select-bordered" :disabled="busy" @change="feedback = ''">
+          <option value="ios">iOS</option>
+          <option value="android">Android</option>
+        </select>
+      </label>
+      <form :key="platform" autocomplete="off" @submit.prevent="save">
+        <fieldset :disabled="busy" class="grid gap-3 py-4">
+          <label v-for="[key, type, label] in fields[platform]" :key="key" class="grid gap-1">
+            {{ t(label) }}
+            <input v-if="type.startsWith('.')" :name="key" type="file" :accept="type" class="d-file-input d-file-input-bordered">
+            <input v-else :name="key" :type="type" class="d-input d-input-bordered">
+            <span v-if="key === 'P12_PASSWORD'" class="text-xs text-gray-500 dark:text-gray-400">{{ t('signing-certificate-password-hint') }}</span>
+          </label>
+          <div class="flex gap-2">
+            <button type="submit" class="d-btn d-btn-primary" :aria-busy="busy ? 'true' : 'false'">
+              <span v-if="busy" class="d-loading d-loading-spinner d-loading-xs" aria-hidden="true" />
+              {{ t('save') }}
+            </button>
+            <button type="button" class="d-btn d-btn-ghost" @click="closeForm">
+              {{ t('cancel') }}
+            </button>
+          </div>
+        </fieldset>
+      </form>
+      <output v-if="feedback" role="alert" class="mt-2 block text-sm text-rose-700 dark:text-rose-300">
+        {{ t(feedback) }}
+      </output>
+    </div>
   </section>
 </template>
