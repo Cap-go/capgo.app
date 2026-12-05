@@ -33,7 +33,14 @@ On upload, the CLI compares the native packages in `node_modules` with those rec
 | Plugin version range or native checksum changed | Incompatible | New methods reject with `UNIMPLEMENTED`. Changed behavior or options silently differ. Safe if version-gated. |
 | JS-only package | Not checked | None. |
 
-The CLI cannot see your guards. Once the code below is in place, upload with `--accept-incompatible`: it still checks and prints the table, then uploads and skips the crash-warning email. Without guards, do not use it; ship a native build first (Capgo Build, or your own) and use `--auto-min-update-version` or a `metadata` channel policy so old binaries never receive the bundle.
+The CLI cannot see your guards. Once the code below is in place, upload with `--accept-incompatible`: it still checks and prints the table, then uploads and skips the crash-warning email. Without guards, do not use it. Ship a native build first (Capgo Build, or your own), then block old binaries with **both** settings:
+
+```bash
+npx @capgo/cli@latest channel set production --disable-auto-update metadata
+npx @capgo/cli@latest bundle upload --channel production --auto-min-update-version   # or --min-update-version <first-native-version>
+```
+
+The minimum update version is enforced only on a `metadata` channel. With the default `major` policy, old binaries of the same major version still receive the bundle, and a `metadata` channel without a minimum version rejects the upload.
 
 ## Procedure
 
@@ -142,6 +149,6 @@ Also check the channel's `disable_auto_update` policy: the default `major` block
 | `isPluginAvailable` always false | Used the npm name; use the `registerPlugin` name |
 | `isPluginAvailable` true on web but calls fail | Plugin has a partial web implementation; also check `Capacitor.isNativePlatform()` |
 | Feature works on new binary only after restart | Expected for a newly installed binary; nothing to fix |
-| Upload says `Bundle NOT compatible` | Guard the flagged plugins, then `--accept-incompatible`; or ship native first and use `--auto-min-update-version` |
+| Upload says `Bundle NOT compatible` | Guard the flagged plugins, then `--accept-incompatible`; or ship native first, set the channel to `metadata`, and upload with `--auto-min-update-version` |
 | `getPluginVersion` rejects with `UNIMPLEMENTED` | Native plugin predates the method; treat as too old |
-| Change needs a new permission or entitlement | Cannot be guarded; ship a store release first and target the bundle with a min update version |
+| Change needs a new permission or entitlement | Cannot be guarded; ship a store release first, then use a `metadata` channel and a min update version |
