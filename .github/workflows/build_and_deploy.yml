@@ -172,7 +172,7 @@ jobs:
             echo "Capgo cloud function allowlist is empty; refusing to deploy all functions" >&2
             exit 1
           fi
-          supabase functions deploy --remote="${{ env.SUPABASE_PROJECT_ID }}" --use-api --jobs "${#FUNCTIONS[@]}" "${FUNCTIONS[@]}"
+          supabase functions deploy --remote="${{ env.SUPABASE_PROJECT_ID }}" --yes --use-api --jobs "${#FUNCTIONS[@]}" "${FUNCTIONS[@]}"
           # Remove Capgo-cloud-only functions that are no longer allowlisted.
           # Self-host installs are unaffected (they deploy every local function).
           # Delete only the ones still deployed: one call per skipped function cost ~19s.
@@ -185,7 +185,7 @@ jobs:
             if ! grep -qxF -- "$fn" <<< "$deployed"; then
               continue
             fi
-            if ! out=$(supabase functions delete --remote="${{ env.SUPABASE_PROJECT_ID }}" "$fn" 2>&1); then
+            if ! out=$(supabase functions delete --remote="${{ env.SUPABASE_PROJECT_ID }}" --yes "$fn" 2>&1); then
               if echo "$out" | grep -qiE 'not found|does not exist|404|Function not found'; then
                 continue
               fi
