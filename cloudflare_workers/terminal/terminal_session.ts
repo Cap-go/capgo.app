@@ -160,6 +160,16 @@ export interface TerminalAgentState {
   ended: boolean
 }
 
+/** Boat no longer knows the VM: it was deleted or expired outside teardown. */
+function isBoatSandboxGone(error: unknown): boolean {
+  return error instanceof BoatApiError && (error.status === 404 || error.status === 410)
+}
+
+/** The VM reached a state it never leaves (see BOAT_TERMINAL_STATES in lib/boat.ts). */
+function isBoatSandboxDead(error: unknown): boolean {
+  return error instanceof Error && /^boat_sandbox_(?:error|cancelled|archiving|archived|deleted|stopped)$/.test(error.message)
+}
+
 export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, TerminalProps> {
   server = new McpServer({ name: 'Capgo Cloud Terminal', version: '1.0.0' })
 
@@ -571,12 +581,27 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
         throw new Error('session_ended')
       }
     }
-    await waitForBoatSandboxReady(this.env, sandboxId)
-    const bootstrap = await execBoatCommand(this.env, sandboxId, {
-      command: buildSandboxBootstrapScript(),
-      user: 'root',
-      timeoutSeconds: SANDBOX_BOOTSTRAP_TIMEOUT_SECONDS,
-    })
+    let bootstrap: Awaited<ReturnType<typeof execBoatCommand>>
+    try {
+      await waitForBoatSandboxReady(this.env, sandboxId)
+      bootstrap = await execBoatCommand(this.env, sandboxId, {
+        command: buildSandboxBootstrapScript(),
+        user: 'root',
+        timeoutSeconds: SANDBOX_BOOTSTRAP_TIMEOUT_SECONDS,
+      })
+    }
+    catch (error) {
+      // A VM that Boat lost, or that reached a state it never comes back from, is replaced
+      // on the next call instead of being retried until the session ends.
+      if (isBoatSandboxGone(error)) {
+        await this.forgetSandbox()
+      }
+      else if (isBoatSandboxDead(error)) {
+        await deleteBoatSandbox(this.env, sandboxId).catch(() => {})
+        await this.forgetSandbox()
+      }
+      throw error
+    }
     if (bootstrap.exitCode !== 0) {
       console.error(JSON.stringify({ event: 'terminal_sandbox_bootstrap_failed', exit_code: bootstrap.exitCode, output: `${bootstrap.stdout}${bootstrap.stderr}`.slice(-500) }))
       throw new Error('boat_sandbox_bootstrap_failed')
@@ -595,13 +620,17 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       return await run(sandboxId)
     }
     catch (error) {
-      if (error instanceof BoatApiError && (error.status === 404 || error.status === 410)) {
-        const generation = (await this.ctx.storage.get<number>(SANDBOX_GENERATION_STORAGE)) ?? 0
-        await this.ctx.storage.delete([SANDBOX_ID_STORAGE, SANDBOX_READY_STORAGE])
-        await this.ctx.storage.put(SANDBOX_GENERATION_STORAGE, generation + 1)
-      }
+      if (isBoatSandboxGone(error))
+        await this.forgetSandbox()
       throw error
     }
+  }
+
+  /** Drops the stored VM and moves to a new idempotency key, so the next call creates a VM. */
+  private async forgetSandbox() {
+    const generation = (await this.ctx.storage.get<number>(SANDBOX_GENERATION_STORAGE)) ?? 0
+    await this.ctx.storage.delete([SANDBOX_ID_STORAGE, SANDBOX_READY_STORAGE])
+    await this.ctx.storage.put(SANDBOX_GENERATION_STORAGE, generation + 1)
   }
 
   async alarm() {

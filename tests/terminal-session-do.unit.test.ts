@@ -304,6 +304,31 @@ describe('TerminalSession durable object', () => {
     expect(boatMock.streamBoatCommand.mock.calls[1]![1]).toBe('bx_test0002')
   })
 
+  it('replaces a VM that Boat lost, or that died, before its setup finished', async () => {
+    vi.useRealTimers()
+    const { BoatApiError } = await import('../cloudflare_workers/terminal/lib/boat.ts')
+    const { session, data } = await newSession()
+    session.props = SESSION
+    // Lost while waiting for ready: forgotten, nothing to delete.
+    boatMock.waitForBoatSandboxReady.mockRejectedValueOnce(new BoatApiError('gone', 404))
+    await expect(session.ensureSandbox()).rejects.toThrow('gone')
+    expect(data.get('terminal_boat_sandbox_id')).toBeUndefined()
+    expect(data.get('terminal_boat_sandbox_generation')).toBe(1)
+    expect(boatMock.deleteBoatSandbox).not.toHaveBeenCalled()
+
+    // Failed for good: deleted, then forgotten.
+    boatMock.createBoatSandbox.mockResolvedValueOnce({ id: 'bx_test0002', state: 'provisioned' })
+    boatMock.waitForBoatSandboxReady.mockRejectedValueOnce(new Error('boat_sandbox_error'))
+    await expect(session.ensureSandbox()).rejects.toThrow('boat_sandbox_error')
+    expect(boatMock.deleteBoatSandbox).toHaveBeenCalledWith(expect.anything(), 'bx_test0002')
+    expect(data.get('terminal_boat_sandbox_generation')).toBe(2)
+
+    // The next call gets a fresh VM under a new create key.
+    boatMock.createBoatSandbox.mockResolvedValueOnce({ id: 'bx_test0003', state: 'provisioned' })
+    await expect(session.ensureSandbox()).resolves.toBe('bx_test0003')
+    expect((boatMock.createBoatSandbox.mock.calls[2]![1] as { idempotencyKey: string }).idempotencyKey).toMatch(/:2$/)
+  })
+
   it('runs commands as the capgo user with the creator\'s Capgo key, and only for the creating key', async () => {
     vi.useRealTimers()
     const { session, data } = await newSession()
