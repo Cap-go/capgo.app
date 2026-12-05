@@ -1,7 +1,7 @@
 import { parseCronExpression } from 'cron-schedule'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { queuePluginOrgMembersNotification as queueRuntimePluginOrgMembersNotification, queuePluginOrgNotification as queueRuntimePluginOrgNotification } from '../supabase/functions/_backend/plugin_runtime/utils/plugin_notification_queue.ts'
-import { flushQueuedPluginNotifications } from '../supabase/functions/_backend/utils/plugin_notification_flush.ts'
+import { flushQueuedPluginNotifications, PLUGIN_NOTIFICATION_TRIGGER_TIMEOUT_MS } from '../supabase/functions/_backend/utils/plugin_notification_flush.ts'
 import { buildPluginNotificationThrottleKey, PLUGIN_NOTIFICATION_QUEUE_PREFIX, PLUGIN_NOTIFICATION_THROTTLE_PREFIX, queuePluginOrgMembersNotification, queuePluginOrgNotification } from '../supabase/functions/_backend/utils/plugin_notification_queue.ts'
 
 const deliverMock = vi.hoisted(() => vi.fn())
@@ -421,6 +421,34 @@ describe('plugin notification flush', () => {
       expect(kvGet, testCase.name).toHaveBeenCalledTimes(1)
       expect(kvPut, testCase.name).not.toHaveBeenCalled()
     }
+  })
+
+  it('aborts trigger HTTP transfer at the queue-consumer timeout ceiling', async () => {
+    const failedKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org:org-1:failed:hash`
+    const store = createStore({
+      [failedKey]: queueItem('failed'),
+    })
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const signal = init.signal
+      expect(signal).toBeInstanceOf(AbortSignal)
+      expect((signal as AbortSignal).reason).toBeUndefined()
+      return new Response('{}', { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    process.env.API_SECRET = 'secret'
+    process.env.CLOUDFLARE_FUNCTION_URL = 'https://api.capgo.test'
+
+    await flushQueuedPluginNotifications(createContext({
+      PLUGIN_NOTIFICATION_QUEUE: store,
+    }))
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.capgo.test/triggers/plugin_notifications',
+      expect.objectContaining({
+        signal: expect.any(AbortSignal),
+      }),
+    )
+    expect(PLUGIN_NOTIFICATION_TRIGGER_TIMEOUT_MS).toBe(15_000)
   })
 
   it('logs the trigger URL when HTTP transfer fails', async () => {
