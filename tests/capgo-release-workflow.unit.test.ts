@@ -318,4 +318,26 @@ describe('native-aware Capgo release workflow', () => {
     for (const request of androidRequests)
       expect(request).toContain('--sync-android-version')
   })
+
+  it.concurrent('deploys Supabase migrations and functions with CLI v3 without supabase link', async () => {
+    const [deploySource, pushScript] = await Promise.all([
+      readWorkflow(workflowPaths.deploy),
+      readFile(new URL('../scripts/push-release-migrations.sh', import.meta.url), 'utf8'),
+    ])
+    const deploy = parseWorkflow(deploySource)
+    const supabaseSteps = (deploy.jobs?.supabase_deploy?.steps ?? []).flatMap(step => [step, ...((step as { parallel?: WorkflowStep[] }).parallel ?? [])])
+    const setupCli = supabaseSteps.find(step => step.name === 'Install Supabase CLI')
+    const updateFunctions = supabaseSteps.find(step => step.name === 'Update functions')
+
+    expect(setupCli?.uses).toBe('supabase/setup-cli@v3')
+    expect(setupCli?.with?.version).toBe('3.x')
+    expect(supabaseSteps.map(step => step.run ?? '').join('\n')).not.toContain('supabase link')
+    expect(updateFunctions?.run).toContain('supabase functions deploy --remote="${{ env.SUPABASE_PROJECT_ID }}" --use-api')
+    expect(updateFunctions?.run).toContain('supabase functions list --remote="${{ env.SUPABASE_PROJECT_ID }}" -o json')
+    expect(updateFunctions?.run).toContain('supabase functions delete --remote="${{ env.SUPABASE_PROJECT_ID }}" "$fn"')
+    expect(pushScript).toContain('supabase db push --remote="$DATABASE_URL" --dry-run')
+    expect(pushScript).toContain('supabase db push --remote="$DATABASE_URL" --yes')
+    expect(pushScript).toContain('supabase db push --remote="$DATABASE_URL" --include-all --yes')
+    expect(pushScript).not.toContain('--db-url')
+  })
 })
