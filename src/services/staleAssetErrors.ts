@@ -208,3 +208,26 @@ function isSuppressibleNoiseErrorMessage(message: string | undefined): boolean {
     || isKnownCrawlerNoiseErrorMessage(message)
     || isTransientNetworkErrorMessage(message)
 }
+
+const CHUNK_RELOAD_TOAST_KEY = 'capgo_chunk_reload_toast'
+
+export function setChunkReloadToastPending(): void {
+  try {
+    sessionStorage.setItem(CHUNK_RELOAD_TOAST_KEY, 'true')
+  }
+  catch {
+    // Ignore storage access failures and still let the reload happen.
+  }
+}
+
+export function consumeChunkReloadToastPending(): boolean {
+  try {
+    if (sessionStorage.getItem(CHUNK_RELOAD_TOAST_KEY) !== 'true')
+      return false
+    sessionStorage.removeItem(CHUNK_RELOAD_TOAST_KEY)
+    return true
+  }
+  catch {
+    return false
+  }
+}

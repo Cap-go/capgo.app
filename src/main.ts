@@ -13,7 +13,7 @@ import { isDocumentNavigationPending, replaceDocument } from '~/services/documen
 import { getNativeExternalPurchaseRedirect, isNativeAppStoreContext, isNativeExternalPurchaseRestrictedPath } from '~/services/nativeCompliance'
 import { posthogLoader } from '~/services/posthog'
 import { captureConsoleAttributionFromLocation } from '~/services/signupAttribution'
-import { getErrorMessage, isComponentResolutionErrorMessage, isKnownCrawlerNoiseErrorMessage, isStaleAssetErrorMessage } from '~/services/staleAssetErrors'
+import { getErrorMessage, isComponentResolutionErrorMessage, isKnownCrawlerNoiseErrorMessage, isStaleAssetErrorMessage, setChunkReloadToastPending } from '~/services/staleAssetErrors'
 import { installConsoleImageFallback } from '~/services/storage'
 import { getAllowedConfirmationHosts, resolveConfirmationUrl } from '~/utils/safeRedirect'
 import App from './App.vue'
@@ -26,7 +26,6 @@ import './styles/style.css'
 // Handle chunk load errors (stale chunks after deployment)
 // When a new version is deployed, old chunk URLs return 404/HTML instead of JS
 const CHUNK_RELOAD_TIMESTAMP_KEY = 'capgo_chunk_reload_timestamp'
-const CHUNK_RELOAD_TOAST_KEY = 'capgo_chunk_reload_toast'
 const CHUNK_RELOAD_COOLDOWN_MS = 30_000
 
 function getChunkReloadTimestamp(): number | null {
@@ -49,33 +48,6 @@ function setChunkReloadTimestamp(): void {
   }
   catch {
     // Ignore storage access failures and still let the reload happen.
-  }
-}
-
-function hasChunkReloadToastPending(): boolean {
-  try {
-    return sessionStorage.getItem(CHUNK_RELOAD_TOAST_KEY) === 'true'
-  }
-  catch {
-    return false
-  }
-}
-
-function setChunkReloadToastPending(): void {
-  try {
-    sessionStorage.setItem(CHUNK_RELOAD_TOAST_KEY, 'true')
-  }
-  catch {
-    // Ignore storage access failures and still let the reload happen.
-  }
-}
-
-function clearChunkReloadToastPending(): void {
-  try {
-    sessionStorage.removeItem(CHUNK_RELOAD_TOAST_KEY)
-  }
-  catch {
-    // Ignore storage access failures during cleanup.
   }
 }
 
@@ -347,24 +319,9 @@ const moduleSetup = Promise.allSettled(Object.values(import.meta.glob<{ install:
 app.use(router)
 void installDeepLinkHandler(router)
 
-void Promise.all([router.isReady(), moduleSetup]).then(async () => {
+void Promise.all([router.isReady(), moduleSetup]).then(() => {
   if (isDocumentNavigationPending())
     return
 
   app.mount('#app')
-
-  // Wait for vue-sonner component to be mounted
-  setTimeout(async () => {
-    if (isDocumentNavigationPending())
-      return
-
-    const key = hasChunkReloadToastPending()
-    console.log('Checking for chunk reload toast...', key)
-    // Show toast if we just reloaded due to chunk error
-    if (key) {
-      clearChunkReloadToastPending()
-      const { toast } = await import('vue-sonner')
-      toast.info('App updated! Page was refreshed to load the latest version.')
-    }
-  }, 500)
 })

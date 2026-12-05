@@ -117,11 +117,12 @@ test.describe('Auth email confirmation redirects', () => {
       body: '<p>Old asset removed</p>',
     }))
     const reload = page.waitForRequest(request => request.isNavigationRequest() && new URL(request.url()).pathname === '/confirm-signup')
+    const loaded = page.waitForEvent('load')
     await page.evaluate(() => {
       const modulePath = '/missing-background-import.js'
       void import(modulePath)
     })
-    await reload
+    await Promise.all([reload, loaded])
     await expect(page.getByText('Invalid confirmation URL. Please check your email link.')).toBeVisible()
     await expect(page.getByText('App updated! Page was refreshed to load the latest version.')).toBeVisible()
   })

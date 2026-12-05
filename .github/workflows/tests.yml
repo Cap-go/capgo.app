@@ -927,7 +927,7 @@ jobs:
           SKIP_STRIPE_EMULATOR_START: 'true'
           SKIP_BACKEND_START: 'true'
           SKIP_FRONTEND_START: 'true'
-          PLAYWRIGHT_WORKERS: '4'
+          PLAYWRIGHT_WORKERS: '3'
           PLAYWRIGHT_FULLY_PARALLEL: 'true'
         run: |
           specs="$(bun scripts/playwright-shard-files.ts 1/1 --mode=static)"
