@@ -28,8 +28,12 @@ import { checkKey, checkKeyById } from './supabase.ts'
 // It throws an error if the apikey is invalid and the subkey is invalid
 // It throws an error if no apikey or subkey is provided
 
-function isUUID(str: string) {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str)
+/**
+ * API keys are a UUID, optionally prefixed with `capgo_` (every key generated since the prefix
+ * was introduced). Older keys stay bare UUIDs and must keep working.
+ */
+function isApiKeyFormat(str: string) {
+  return /^(?:capgo_)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str)
 }
 
 function maskSecret(value?: string | null) {
@@ -625,7 +629,7 @@ async function applyValidatedSubkeyContext(
 }
 
 /**
- * API keys are UUIDs. OAuth clients send them as `Authorization: Bearer <key>` (the MCP OAuth
+ * API keys are (optionally `capgo_`-prefixed) UUIDs. OAuth clients send them as `Authorization: Bearer <key>` (the MCP OAuth
  * access token is a Capgo API key), so accept that form wherever a raw key is accepted.
  */
 function readAuthorizationHeader(c: Context) {
@@ -633,14 +637,14 @@ function readAuthorizationHeader(c: Context) {
   if (!value)
     return value
   const bearer = /^Bearer\s+(\S+)$/i.exec(value)
-  return bearer && isUUID(bearer[1]) ? bearer[1] : value
+  return bearer && isApiKeyFormat(bearer[1]) ? bearer[1] : value
 }
 
 function resolveAuthHeaders(c: Context) {
   let jwt = readAuthorizationHeader(c)
   let capgkey = c.req.header('capgkey') ?? c.req.header('x-api-key')
 
-  if (jwt && isUUID(jwt)) {
+  if (jwt && isApiKeyFormat(jwt)) {
     cloudlog({ requestId: c.get('requestId'), message: 'Setting apikey in capgkey_string', jwtPrefix: maskSecret(jwt) })
     capgkey = jwt
     jwt = undefined
