@@ -89,6 +89,7 @@ const id = ref('')
 const lastPath = ref('')
 const isLoading = ref(false)
 const insightsLoading = ref(false)
+const insightsFailed = ref(false)
 const { days: selectedDays } = usePeriodDaysQuery()
 const selectedVersionName = ref('')
 const bundleNames = ref<string[]>([])
@@ -321,6 +322,8 @@ async function fetchInsights() {
       const errorData = await response.json().catch(() => ({}))
       if (requestId !== latestInsightsRequest)
         return
+      insights.value = null
+      insightsFailed.value = true
       console.error('Failed to fetch log insights:', errorData)
       toast.error(t('failed-to-fetch-log-insights'))
       return
@@ -329,11 +332,14 @@ async function fetchInsights() {
     const payload = await response.json() as LogInsightsResponse
     if (requestId !== latestInsightsRequest)
       return
+    insightsFailed.value = false
     insights.value = payload
   }
   catch (error) {
     if (requestId !== latestInsightsRequest)
       return
+    insights.value = null
+    insightsFailed.value = true
     console.error(error)
     toast.error(t('failed-to-fetch-log-insights'))
   }
@@ -459,8 +465,11 @@ watch(() => [
               <IconDownload class="w-4 h-4" />
               {{ t('errors-in-period') }}
             </div>
-            <div class="mt-1 text-xl font-semibold" :class="totalErrors > 0 ? 'text-slate-900 dark:text-white' : 'text-emerald-600 dark:text-emerald-400'">
-              {{ formatCount(totalErrors) }}
+            <div
+              class="mt-1 text-xl font-semibold"
+              :class="insightsFailed ? 'text-slate-400 dark:text-slate-500' : totalErrors > 0 ? 'text-slate-900 dark:text-white' : 'text-emerald-600 dark:text-emerald-400'"
+            >
+              {{ insightsFailed ? '-' : formatCount(totalErrors) }}
             </div>
           </div>
           <div class="px-4 py-3 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
@@ -468,8 +477,11 @@ watch(() => [
               <IconSmartphone class="w-4 h-4" />
               {{ t('affected-devices') }}
             </div>
-            <div class="mt-1 text-xl font-semibold text-slate-900 dark:text-white">
-              {{ formatCount(insights?.summary.device_count) }}
+            <div
+              class="mt-1 text-xl font-semibold"
+              :class="insightsFailed ? 'text-slate-400 dark:text-slate-500' : 'text-slate-900 dark:text-white'"
+            >
+              {{ insightsFailed ? '-' : formatCount(insights?.summary.device_count) }}
             </div>
           </div>
           <div class="px-4 py-3 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
@@ -477,8 +489,11 @@ watch(() => [
               <IconLayers class="w-4 h-4" />
               {{ t('action-count') }}
             </div>
-            <div class="mt-1 text-xl font-semibold text-slate-900 dark:text-white">
-              {{ formatCount(insights?.summary.action_count) }}
+            <div
+              class="mt-1 text-xl font-semibold"
+              :class="insightsFailed ? 'text-slate-400 dark:text-slate-500' : 'text-slate-900 dark:text-white'"
+            >
+              {{ insightsFailed ? '-' : formatCount(insights?.summary.action_count) }}
             </div>
           </div>
           <div class="px-4 py-3 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10" :title="topPriorityMessage">
@@ -498,6 +513,16 @@ watch(() => [
 
         <div v-if="insightsLoading" class="flex items-center justify-center h-64 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
           <Spinner size="w-12 h-12" />
+        </div>
+
+        <div v-else-if="insightsFailed" role="alert" class="flex flex-col items-center justify-center gap-3 h-48 px-4 text-center bg-white border rounded-xl shadow-sm text-slate-600 dark:bg-slate-800/60 dark:text-slate-300 border-rose-200 dark:border-rose-900/60">
+          <IconAlertTriangle class="w-9 h-9 text-rose-500" />
+          <p class="font-medium text-slate-900 dark:text-white">
+            {{ t('failed-to-fetch-log-insights') }}
+          </p>
+          <button type="button" class="d-btn d-btn-sm d-btn-primary" @click="fetchInsights">
+            {{ t('retry') }}
+          </button>
         </div>
 
         <div v-else-if="!insights || totalErrors === 0" class="flex flex-col items-center justify-center h-48 bg-white border rounded-xl shadow-sm text-slate-500 dark:bg-slate-800/60 dark:text-slate-400 border-slate-200 dark:border-white/10">

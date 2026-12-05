@@ -36,6 +36,8 @@
   "signing-key-password": "Key password",
   "signing-store-password": "Keystore password",
   "signing-saved": "Signing credentials saved.",
+  "signing-empty": "Enter at least one credential or choose a file before saving.",
+  "signing-file-too-large": "Selected credential file exceeds the 7 MB limit.",
   "signing-save-failed": "Could not save signing credentials. Check your app permissions and file sizes.",
   "billing-invoice-download-failed": "Could not download the invoice. Please try again.",
   "$schema": "https://inlang.com/schema/inlang-message-format",

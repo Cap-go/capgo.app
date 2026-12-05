@@ -190,19 +190,31 @@ export function createOnboardingDetailsFieldDebouncer(
     const event = { name, step, properties: { field_length: normalizedValue.length } }
     pending.set(field, event)
     timers.set(field, setTimeout(() => {
-      emit(event.name, event.step, event.properties)
       timers.delete(field)
       pending.delete(field)
+      try {
+        emit(event.name, event.step, event.properties)
+      }
+      catch {
+        // Analytics must never interrupt onboarding.
+      }
     }, delayMs))
   }
 
   function dispose() {
+    const eventsToFlush = [...pending.values()]
     for (const timer of timers.values())
       clearTimeout(timer)
-    for (const event of pending.values())
-      emit(event.name, event.step, event.properties)
     timers.clear()
     pending.clear()
+    for (const event of eventsToFlush) {
+      try {
+        emit(event.name, event.step, event.properties)
+      }
+      catch {
+        // Analytics must never interrupt onboarding or unmount cleanup.
+      }
+    }
   }
 
   return { dispose, schedule }

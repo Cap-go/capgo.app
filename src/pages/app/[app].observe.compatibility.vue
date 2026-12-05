@@ -338,8 +338,11 @@ async function loadAppInfo() {
 }
 
 const COMPATIBILITY_EVENTS_LIMIT = 500
+const eventsLoadFailed = ref(false)
+let latestEventsRequestId = 0
 
 async function loadEvents() {
+  const requestId = ++latestEventsRequestId
   try {
     // Newest events only: older ones are history, and every row also drives
     // channel and bundle lookups below.
@@ -350,17 +353,27 @@ async function loadEvents() {
       .order('created_at', { ascending: false })
       .limit(COMPATIBILITY_EVENTS_LIMIT)
 
+    if (requestId !== latestEventsRequestId)
+      return
+
     if (error) {
       console.error('[Compatibility] Error loading events:', error)
+      eventsLoadFailed.value = true
       events.value = []
+      toast.error(t('something-went-wrong-try-again-later'))
       return
     }
 
+    eventsLoadFailed.value = false
     events.value = (data ?? []) as CompatibilityEventRow[]
   }
   catch (error) {
+    if (requestId !== latestEventsRequestId)
+      return
     console.error('[Compatibility] Error loading events:', error)
+    eventsLoadFailed.value = true
     events.value = []
+    toast.error(t('something-went-wrong-try-again-later'))
   }
 }
 
@@ -495,16 +508,24 @@ async function loadLookups() {
   await Promise.all([loadExistingChannels(), loadExistingVersions(), loadMemberEmails(), loadExpectedEvents()])
 }
 
+let latestRefreshId = 0
+
 async function refreshData() {
+  const refreshId = ++latestRefreshId
   isLoading.value = true
   try {
     await Promise.all([loadAppInfo(), loadEvents()])
+    if (refreshId !== latestRefreshId)
+      return
     await loadLookups()
   }
   catch (error) {
     console.error(error)
   }
-  isLoading.value = false
+  finally {
+    if (refreshId === latestRefreshId)
+      isLoading.value = false
+  }
 }
 
 function bundleLabel(name: string | null | undefined): string {
@@ -645,7 +666,7 @@ watchEffect(async () => {
 
 <template>
   <div>
-    <div v-if="app || isLoading">
+    <div v-if="app || isLoading || eventsLoadFailed">
       <div>
         <div class="w-full h-full px-4 pt-4 mx-auto mb-8 overflow-y-auto sm:px-6 lg:px-8 max-w-9xl max-h-fit">
           <div class="flex flex-col gap-4">
@@ -771,9 +792,32 @@ watchEffect(async () => {
               </div>
             </section>
 
+            <!-- Load error state -->
+            <div
+              v-if="(compatibilityView === 'events' || !app) && !isLoading && eventsLoadFailed"
+              role="alert"
+              class="flex flex-col items-center justify-center gap-3 py-16 text-center border rounded-xl border-rose-200 bg-white shadow-sm dark:border-rose-900/60 dark:bg-slate-800/60"
+            >
+              <p class="text-base font-semibold text-slate-900 dark:text-white">
+                {{ t('something-went-wrong-try-again-later') }}
+              </p>
+              <button type="button" class="d-btn d-btn-sm d-btn-primary" @click="refreshData">
+                {{ t('retry') }}
+              </button>
+            </div>
+
+            <!-- Loading state (plugins view before app loads) -->
+            <output
+              v-else-if="compatibilityView === 'plugins' && !app && isLoading"
+              class="flex items-center justify-center gap-2 py-16 text-sm text-slate-500 border rounded-xl border-slate-200 bg-white shadow-sm dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-400"
+            >
+              <span class="d-loading d-loading-spinner d-loading-sm" aria-hidden="true" />
+              <span>{{ t('loading') }}</span>
+            </output>
+
             <!-- Empty state -->
             <div
-              v-if="compatibilityView === 'events' && !isLoading && visibleGroups.length === 0"
+              v-else-if="compatibilityView === 'events' && !isLoading && visibleGroups.length === 0"
               class="flex flex-col items-center justify-center py-16 text-center border rounded-xl border-slate-200 bg-white shadow-sm dark:border-white/10 dark:bg-slate-800/60"
             >
               <IconCheckCircle class="w-12 h-12 mb-4 text-emerald-500" />

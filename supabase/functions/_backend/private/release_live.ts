@@ -492,6 +492,7 @@ GROUP BY bucket
 ORDER BY bucket`,
         [appId, versionName, start, end, bucketMinutes, channel.id ?? null, channel.name ?? null],
       ),
+      // Optional breakdown: never fail the whole view on it, matching readActivityCF.
       db.query<RawFailureRow>(
         `SELECT s.action::text AS action, count(*) AS count
 FROM public.stats s
@@ -510,7 +511,10 @@ GROUP BY s.action
 ORDER BY count DESC
 LIMIT ${MAX_FAILURE_ACTIONS}`,
         [appId, versionName, start, end, channel.name ?? ''],
-      ),
+      ).catch((error) => {
+        logPgError(c, 'release_live failures', error)
+        return { rows: [] as RawFailureRow[] }
+      }),
       // Optional breakdown: never fail the whole view on it. Only failures are
       // channel scoped, matching the Analytics Engine query.
       db.query<RawFailedDevicesRow>(

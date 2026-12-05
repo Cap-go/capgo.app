@@ -55,36 +55,54 @@ const hasOrgPerm = computedAsync(async () => {
 }, false)
 
 async function toggleEmailPref(key: EmailPreferenceKey) {
+  if (isLoading.value)
+    return
   if (!currentOrganization.value?.gid || !hasOrgPerm.value) {
     toast.error(t('no-permission'))
     return
   }
 
+  const org = currentOrganization.value as any
+  const orgId = currentOrganization.value.gid
+  const previousPrefs = { ...emailPrefs.value }
+  const newValue = !(previousPrefs[key] ?? true)
+  const updatedPrefs = { ...previousPrefs, [key]: newValue }
+
+  // Optimistically flip so reverting on error changes the reactive prop and resets the checkbox DOM.
+  org.email_preferences = updatedPrefs
   isLoading.value = true
-  const currentPrefs = emailPrefs.value
-  const newValue = !(currentPrefs[key] ?? true)
-  const updatedPrefs = { ...currentPrefs, [key]: newValue }
+  try {
+    const { data, error } = await capgo
+      .from('orgs')
+      .update({
+        email_preferences: updatedPrefs,
+      } as any)
+      .eq('id', orgId)
+      .select('id')
 
-  const { data, error } = await capgo
-    .from('orgs')
-    .update({
-      email_preferences: updatedPrefs,
-    } as any)
-    .eq('id', currentOrganization.value.gid)
-    .select()
-    .single()
+    if (error || !data?.length) {
+      org.email_preferences = previousPrefs
+      if (currentOrganization.value?.gid === orgId)
+        (currentOrganization.value as any).email_preferences = previousPrefs
+      toast.error(t('org-notification-update-failed'))
+      console.error('Failed to update org email preferences:', error ?? 'zero rows updated')
+      return
+    }
 
-  if (error) {
-    toast.error(t('org-notification-update-failed'))
-    console.error('Failed to update org email preferences:', error)
-  }
-  else if (data) {
-    if (currentOrganization.value)
+    if (currentOrganization.value?.gid === orgId)
       (currentOrganization.value as any).email_preferences = updatedPrefs
     toast.success(t('org-notification-updated'))
   }
-
-  isLoading.value = false
+  catch (error) {
+    org.email_preferences = previousPrefs
+    if (currentOrganization.value?.gid === orgId)
+      (currentOrganization.value as any).email_preferences = previousPrefs
+    toast.error(t('org-notification-update-failed'))
+    console.error('Failed to update org email preferences:', error)
+  }
+  finally {
+    isLoading.value = false
+  }
 }
 </script>
 

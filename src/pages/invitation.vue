@@ -77,45 +77,55 @@ const organizationInitials = computed(() => {
     .join('')
 })
 
+function resetInviteCaptcha() {
+  turnstileToken.value = ''
+  safeResetTurnstile(captchaComponent.value)
+}
+
 onMounted(async () => {
-  const capgo = useConsole()
-  // Sign out any existing session before the form is usable so a later
-  // sign-out cannot wipe the session established after invite accept.
-  const { data: claimsData } = await capgo.auth.getClaims()
-  if (claimsData?.claims?.sub)
-    await capgo.auth.signOut()
+  try {
+    const capgo = useConsole()
+    // Sign out any existing session before the form is usable so a later
+    // sign-out cannot wipe the session established after invite accept.
+    const { data: claimsData } = await capgo.auth.getClaims()
+    if (claimsData?.claims?.sub)
+      await capgo.auth.signOut()
 
-  if (route.query.invite_magic_string) {
-    inviteMagicString.value = route.query.invite_magic_string as string
-    const { data, error } = await invokeCapgoApi<Database['public']['Functions']['get_invite_by_magic_lookup']['Returns'][number]>(
-      'private/organization_invitation/magic-lookup',
-      {
-        allowAnonymous: true,
-        body: {
-          magic_invite_string: inviteMagicString.value,
+    if (route.query.invite_magic_string) {
+      inviteMagicString.value = route.query.invite_magic_string as string
+      const { data, error } = await invokeCapgoApi<Database['public']['Functions']['get_invite_by_magic_lookup']['Returns'][number]>(
+        'private/organization_invitation/magic-lookup',
+        {
+          allowAnonymous: true,
+          body: {
+            magic_invite_string: inviteMagicString.value,
+          },
         },
-      },
-    )
+      )
 
-    if (error || !data) {
-      safeResetTurnstile(captchaComponent.value)
-      console.error('Error fetching invite:', error)
-      isError.value = error?.message ?? t('invitation-failed')
-      isFetchingInvite.value = false
-    }
-    else {
-      inviteRow.value = data
-      isFetchingInvite.value = false
+      if (error || !data) {
+        resetInviteCaptcha()
+        console.error('Error fetching invite:', error)
+        isError.value = error?.message ?? t('invitation-failed')
+      }
+      else {
+        inviteRow.value = data
+      }
     }
   }
-  else {
+  catch (error: unknown) {
+    resetInviteCaptcha()
+    console.error('Error initializing invitation page:', error)
+    isError.value = error instanceof Error ? error.message : t('invitation-failed')
+  }
+  finally {
     isFetchingInvite.value = false
   }
 })
 
 // Submit function
 async function submitForm() {
-  if (!isPasswordValid.value)
+  if (isLoading.value || !isPasswordValid.value)
     return
 
   // Check if terms are accepted
@@ -125,6 +135,7 @@ async function submitForm() {
   }
 
   showTermsError.value = false
+  isError.value = null
 
   try {
     // Show loading indicator
@@ -142,7 +153,7 @@ async function submitForm() {
     })
 
     if (error) {
-      safeResetTurnstile(captchaComponent.value)
+      resetInviteCaptcha()
       throw new Error(error.message || 'Failed to accept invitation')
     }
 
@@ -159,12 +170,12 @@ async function submitForm() {
       await router.replace('/login')
     }
     else {
-      safeResetTurnstile(captchaComponent.value)
+      resetInviteCaptcha()
       throw new Error('No tokens received from server')
     }
   }
   catch (error: unknown) {
-    safeResetTurnstile(captchaComponent.value)
+    resetInviteCaptcha()
     console.error('Error accepting invitation:', error)
     isError.value = error instanceof Error ? error.message : String(error)
   }
@@ -277,6 +288,10 @@ function openPrivacy() {
 
       <div v-if="captchaKey" class="overflow-hidden">
         <VueTurnstile ref="captchaComponent" v-model="turnstileToken" size="flexible" :site-key="captchaKey" />
+      </div>
+
+      <div v-if="isError" role="alert" class="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-900/70 dark:bg-rose-950/30 dark:text-rose-200">
+        {{ isError }}
       </div>
 
       <button
