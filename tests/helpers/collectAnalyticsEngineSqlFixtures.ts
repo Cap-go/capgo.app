@@ -26,6 +26,7 @@ import { getPublicLiveUpdateMetricsCF } from '../../supabase/functions/_backend/
 import {
   buildNotificationStatsQuery,
 } from '../../supabase/functions/_backend/utils/nativeNotifications.ts'
+import { releaseLiveTestUtils } from '../../supabase/functions/_backend/private/release_live.ts'
 
 export interface AnalyticsEngineSqlFixture {
   name: string
@@ -221,6 +222,37 @@ export async function collectAnalyticsEngineSqlFixtures(): Promise<AnalyticsEngi
       { appId: SAMPLE_APP_ID, channel: { id: 43, name: 'beta' }, versionName: '2.0.0', start: '2026-06-30 12:00:00' },
     ]
     const staticFixtures: AnalyticsEngineSqlFixture[] = [
+      {
+        name: 'releaseLive.buildSeriesQueryCF.channel',
+        query: releaseLiveTestUtils.buildSeriesQueryCF(
+          SAMPLE_APP_ID,
+          '1.2.3',
+          Date.parse('2026-06-30T22:00:00.000Z'),
+          Date.parse('2026-07-01T00:00:00.000Z'),
+          5,
+          { id: 42, name: 'production' },
+        ),
+      },
+      {
+        name: 'releaseLive.buildFailuresQueryCF.channel',
+        query: releaseLiveTestUtils.buildFailuresQueryCF(
+          SAMPLE_APP_ID,
+          '1.2.3',
+          Date.parse('2026-06-30T22:00:00.000Z'),
+          Date.parse('2026-07-01T00:00:00.000Z'),
+          { id: 42, name: 'production' },
+        ),
+      },
+      {
+        name: 'releaseLive.buildFailedDevicesQueryCF.channel',
+        query: releaseLiveTestUtils.buildFailedDevicesQueryCF(
+          SAMPLE_APP_ID,
+          '1.2.3',
+          Date.parse('2026-06-30T22:00:00.000Z'),
+          Date.parse('2026-07-01T00:00:00.000Z'),
+          { id: 42, name: 'production' },
+        ),
+      },
       { name: 'buildRolloutVersionTotalsCFQuery.channels', query: buildRolloutVersionTotalsCFQuery(rolloutWindows, SAMPLE_END) },
       { name: 'buildRolloutLegacyFailsCFQuery.channels', query: buildRolloutLegacyFailsCFQuery(rolloutWindows, SAMPLE_END) },
       {

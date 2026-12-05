@@ -40,7 +40,7 @@ describe('cross-request in-flight dedup', () => {
     vi.stubGlobal('caches', undefined)
     const { fetchMock, releaseAll } = deferredIpApiFetch()
     vi.stubGlobal('fetch', fetchMock)
-    const ip = `203.0.113.${Math.floor(Math.random() * 200) + 1}`
+    const ip = '203.0.113.10'
     const requestA = requestContext('request-a')
     const requestB = requestContext('request-b')
 
@@ -58,7 +58,7 @@ describe('cross-request in-flight dedup', () => {
   it('plugin runtime IP classification performs no external I/O across requests', async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
-    const ip = `203.0.113.${Math.floor(Math.random() * 200) + 1}`
+    const ip = '203.0.113.20'
     const results = await Promise.all([
       pluginInvalidIpInfo(ip, requestContext('request-a')),
       pluginInvalidIpInfo(ip, requestContext('request-b')),

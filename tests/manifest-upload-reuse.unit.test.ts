@@ -98,16 +98,19 @@ describe('server-side manifest existence check', () => {
 
   it('returns at the deadline even while a storage call is still in flight', async () => {
     const wanted = paths(MANIFEST_REUSE_HEAD_ONLY_MAX_ENTRIES + 1)
+    let listResolved = false
     let releaseList: () => void = () => {}
     const reader: ManifestUploadObjectReader = {
       head: async () => storedObject(1),
       listPage: () => new Promise((resolve) => {
-        releaseList = () => resolve({ objects: wanted.map(key => ({ key, ...storedObject(1) })), nextToken: null })
+        releaseList = () => {
+          listResolved = true
+          resolve({ objects: wanted.map(key => ({ key, ...storedObject(1) })), nextToken: null })
+        }
       }),
     }
-    const startedAt = Date.now()
     const result = await findExistingManifestObjects(reader, PREFIX, wanted, { deadlineMs: 20 })
-    expect(Date.now() - startedAt).toBeLessThan(1_000)
+    expect(listResolved).toBe(false)
     expect(result.found.size).toBe(0)
     // A late answer must not change the set already returned.
     releaseList()

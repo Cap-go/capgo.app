@@ -1,8 +1,14 @@
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { cwd } from 'node:process'
 import { loadEnv } from 'vite'
 import { defineConfig } from 'vitest/config'
 import { cloudflareWorkerUrl } from './scripts/cloudflare-test-config.ts'
+
+const localDbSqlTests = readFileSync(path.resolve(cwd(), 'tests/local-db-sql-tests.txt'), 'utf8')
+  .split('\n')
+  .map(line => line.trim())
+  .filter(line => line.length > 0 && !line.startsWith('#'))
 
 export default defineConfig(({ mode }) => ({
   resolve: {
@@ -15,30 +21,22 @@ export default defineConfig(({ mode }) => ({
   },
   test: {
     include: ['tests/*.test.ts'],
-    // These raw PostgreSQL DDL/RBAC and direct PostgREST tests belong to the backend suite, not concurrent Worker integration tests.
+    // Exclude local-DB SQL suites (run by scripts/test-local-db-sql.sh) and hot
+    // plugin paths (/updates, /stats, /channel_self, run by vitest.config.cloudflare-plugin.ts)
+    // so direct `test:cloudflare:*` commands match the CI shard lane.
     exclude: [
-      'tests/read-replica-schema-catalog.test.ts',
-      'tests/cicd-encryption-policy.test.ts',
-      'tests/rbac-permissions.test.ts',
-      'tests/private-role-bindings.test.ts',
-      'tests/public-rest-unfiltered-rls.test.ts',
-      // Raw Postgres / queue / auth-trigger suites do not need workerd; keep them on
-      // backend so Cloudflare shards stay light enough for concurrency.
-      'tests/cleanup_swap_memory.test.ts',
-      'tests/file-read-cache-deleted-lookup.test.ts',
-      'tests/manifest-deletion.test.ts',
-      'tests/hashed-apikey-rls.test.ts',
-      'tests/mfa-email-otp-trigger.test.ts',
-      'tests/org-invitation-email.test.ts',
-      'tests/plugin-kv-state-sync.test.ts',
-      'tests/queue_big_job_archive.test.ts',
-      'tests/queue_cron_stat_org_function.test.ts',
+      ...localDbSqlTests,
       // Hot plugin paths (/updates, /stats, /channel_self) overload workerd under shard
       // parallelism. Run them serially via vitest.config.cloudflare-plugin.ts.
-      'tests/updates*.test.ts',
-      'tests/stats*.test.ts',
-      'tests/channel_self*.test.ts',
+      // stats-export.test.ts hits the API worker (/private/stats/export) so it stays here.
+      'tests/updates.test.ts',
+      'tests/updates-manifest.test.ts',
+      'tests/stats.test.ts',
+      'tests/stats-download.test.ts',
+      'tests/channel_self.test.ts',
+      'tests/channel_self_channel_deletion.test.ts',
       'tests/channel-rate-limit.test.ts',
+      'tests/plugin-kv-state.test.ts',
     ],
     environment: 'node',
     watch: false,
