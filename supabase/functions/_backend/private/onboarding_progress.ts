@@ -28,6 +28,7 @@ const skipStepBodySchema = z.object({
   // Asked on every explicit skip so the team can review why steps get skipped.
   reason: z.string().trim().min(3).max(500),
 })
+const selectChannelBodySchema = z.object({ appId: appIdSchema, channel: z.string().trim().min(1).max(255) })
 type Observations = Partial<Record<'login_cli_mcp' | 'add_channel' | 'run_device' | 'upload_bundle' | 'test_update', boolean>>
 // Runs one statement as the caller (their JWT, else their API key), with RLS.
 interface CallerDb { pg: PgClient, principal: RlsPrincipal }
@@ -70,6 +71,21 @@ async function readBilling(c: Context<MiddlewareKeyVariables>, principal: RlsPri
 
 async function hasRow(db: CallerDb, text: string, values: unknown[]) {
   return withRlsTransaction(db.pg, db.principal, async client => (await client.query(text, values)).rows.length > 0)
+}
+
+// Default channels (orgs.default_channels_enabled) exist from app creation, so
+// only a channel serving a bundle proves the step there; the dashboard marks it
+// done when the user picks a channel. `observed` undefined = no proof yet.
+async function observeChannel(db: CallerDb, appId: string): Promise<{ observed: boolean | undefined, defaultChannels: boolean }> {
+  const row = await withRlsTransaction(db.pg, db.principal, async client => (await client.query<{ proof: boolean, preset: boolean }>(
+    `SELECT (o.default_channels_enabled IS NOT TRUE OR ch.version IS NOT NULL) AS proof, o.default_channels_enabled IS TRUE AS preset
+    FROM public.channels ch LEFT JOIN public.orgs o ON o.id = ch.owner_org
+    WHERE ch.app_id = $1 ORDER BY 1 DESC LIMIT 1`,
+    [appId],
+  )).rows[0])
+  if (!row)
+    return { observed: false, defaultChannels: false }
+  return { observed: row.proof === false ? undefined : true, defaultChannels: row.preset === true }
 }
 
 async function hasPublishedBundle(db: CallerDb, appId: string) {
@@ -220,7 +236,8 @@ async function readProgress(c: Context<MiddlewareKeyVariables>, db: CallerDb, ap
   if (hasSupportedOtaTodoList(current) && c.get('auth')?.authType === 'apikey')
     observations.login_cli_mcp = true
   const due = (slot: number) => initial || N % 5 === slot
-  async function check(id: keyof Observations, permission: Permission, action: () => Promise<boolean>) {
+  let defaultChannels = false
+  async function check(id: keyof Observations, permission: Permission, action: () => Promise<boolean | undefined>) {
     try {
       // The route already authorized app.read for this app in the current request.
       if (permission !== 'app.read' && !(await checkPermission(c, permission, { appId })))
@@ -234,7 +251,9 @@ async function readProgress(c: Context<MiddlewareKeyVariables>, db: CallerDb, ap
   }
   if (due(0)) {
     await check('add_channel', 'app.read', async () => {
-      return hasRow(db, 'SELECT id FROM public.channels WHERE app_id = $1 LIMIT 1', [appId])
+      const result = await observeChannel(db, appId)
+      defaultChannels = result.defaultChannels
+      return result.observed
     })
   }
   const observeMilestones = hasSupportedOtaTodoList(current) && current.outcome !== 'skipped'
@@ -258,7 +277,7 @@ async function readProgress(c: Context<MiddlewareKeyVariables>, db: CallerDb, ap
     ? await persistObservedProgress(c, appId, observations) ?? row.onboarding
     : row.onboarding
   c.header('Cache-Control', 'no-store')
-  return c.json({ onboarding, ...(observations.add_channel !== undefined ? { hasChannel: observations.add_channel } : {}), checkErrors, ...(billing ? { billing: await billing } : {}) })
+  return c.json({ onboarding, ...(observations.add_channel !== undefined ? { hasChannel: observations.add_channel } : {}), ...(defaultChannels ? { defaultChannels } : {}), checkErrors, ...(billing ? { billing: await billing } : {}) })
 }
 
 app.post('/skip_step', middlewareAuth({ preferApiKey: true }), async (c) => {
@@ -283,4 +302,41 @@ app.post('/skip_step', middlewareAuth({ preferApiKey: true }), async (c) => {
   await emitCommittedAppOnboardingHistory(c, [result], { skipReason: reason })
   c.header('Cache-Control', 'no-store')
   return c.json({ onboarding: result.onboarding })
+})
+
+// Apps with default channels: picking one in the dashboard completes add_channel.
+app.post('/select_channel', middlewareAuth({ preferApiKey: true }), async (c) => {
+  const parsed = selectChannelBodySchema.safeParse(await parseBody(c))
+  if (!parsed.success)
+    throw quickError(400, 'invalid_body', 'Invalid body')
+  const { appId, channel } = parsed.data
+  if (!(await checkPermission(c, 'app.read', { appId })))
+    throw quickError(403, 'app_access_denied', 'You cannot access this app')
+  if (!(await canWriteOnboarding(c, appId)))
+    throw quickError(403, 'app_access_denied', 'You cannot update this app onboarding')
+  const pg = await getPgClient(c)
+  let exists = false
+  try {
+    exists = await hasRow({ pg, principal: authPrincipal(c, c.get('auth')!) }, 'SELECT id FROM public.channels WHERE app_id = $1 AND name = $2 LIMIT 1', [appId, channel])
+  }
+  finally {
+    closeClient(c, pg)
+  }
+  if (!exists)
+    throw quickError(404, 'channel_not_found', 'Channel not found')
+  const result = await persistAuthorizedOnboardingMutation(c, appId, {
+    requestedSteps: ['ota.add_channel'],
+    buildPatch: ({ current, allowedSteps, at }) => allowedSteps.has('ota.add_channel')
+      && hasSupportedOtaTodoList(current)
+      && current.outcome !== 'skipped'
+      && isOpenOnboardingStepStatus(current.steps.add_channel?.status)
+      ? { steps: { add_channel: { status: 'done', at } } }
+      : null,
+    afterPersist: tryCompletePendingAppOnboarding,
+  })
+  if (result)
+    await emitCommittedAppOnboardingHistory(c, [result])
+  c.header('Cache-Control', 'no-store')
+  // Already done (e.g. CLI uploaded meanwhile): nothing to change, still a success.
+  return c.json({ onboarding: result?.onboarding })
 })

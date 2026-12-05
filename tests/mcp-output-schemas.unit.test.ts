@@ -495,7 +495,7 @@ const payloads = {
     branch: 'main',
     account_login: 'octo',
     updated_at: stamp,
-    setup_url: `https://console.capgo.app/app/${appId}/builds#code-sync`,
+    setup_url: `https://console.capgo.app/app/${appId}/builds/credentials#code-sync`,
   },
   capgo_setup_ios_signing: {
     app_id: appId,

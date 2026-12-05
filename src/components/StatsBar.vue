@@ -19,11 +19,11 @@ const refStats = toRef(() => props.stats)
         'p-5 sm:px-7 lg:px-6 lg:py-4': props.mini,
       }"
     >
-      <span class="text-center duration-100 ease-in scale-100" :class="{ 'group-hover:scale-125': s.link && (s.hoverLabel || s.link) }">
+      <span class="text-center transition-transform duration-150 ease-out motion-reduce:transition-none" :class="{ 'group-hover:scale-110': s.link && (s.hoverLabel || s.link) }">
         <p
           v-if="!!s.value"
           id="stats-val"
-          class="font-bold lg:order-1 lg:mt-3 dark:text-white font-pj"
+          class="font-bold tabular-nums lg:order-1 lg:mt-3 dark:text-white font-pj"
           :class="{
             'text-5xl group-hover:hidden': !props.mini && (s.link && (s.hoverLabel || s.link)),
             'text-3xl group-hover:hidden': props.mini && (s.link && (s.hoverLabel || s.link)),

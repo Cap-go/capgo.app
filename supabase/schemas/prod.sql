@@ -245,7 +245,8 @@ CREATE TYPE "public"."credit_metric_type" AS ENUM (
     'mau',
     'bandwidth',
     'storage',
-    'build_time'
+    'build_time',
+    'terminal_time'
 );
 
 
@@ -1278,9 +1279,15 @@ BEGIN
     )
     INSERT INTO public.updates_cache_purge_pending (app_id, scope, due_at, initial)
     SELECT pairs.app_id, pairs.scope, v_now + delays.delay, false
-    FROM (SELECT DISTINCT app_id, scope FROM done WHERE initial) AS pairs
+    FROM (SELECT DISTINCT app_id, scope FROM done WHERE initial AND scope <> 'plugin_state') AS pairs
     CROSS JOIN (VALUES
       (interval '3 seconds'), (interval '10 seconds'), (interval '60 seconds'), (interval '180 seconds')
+    ) AS delays (delay)
+    UNION ALL
+    SELECT pairs.app_id, 'plugin_state_snippet', v_now + delays.delay, false
+    FROM (SELECT DISTINCT app_id FROM done WHERE scope = 'plugin_state') AS pairs
+    CROSS JOIN (VALUES
+      (interval '3 seconds'), (interval '10 seconds'), (interval '30 seconds')
     ) AS delays (delay);
   ELSE
     UPDATE public.updates_cache_purge_pending
@@ -8074,6 +8081,31 @@ $$;
 ALTER FUNCTION "public"."delta_canonical_path"("p_s3_path" "text") OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."delta_enqueue_deleted_version_files_prune"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+BEGIN
+  INSERT INTO public.delta_version_prune_queue (app_version_id, app_id, prune_after)
+  SELECT
+    n.app_version_id,
+    av.app_id,
+    COALESCE(av.deleted_at, av.updated_at, pg_catalog.now()) + interval '7 days'
+  FROM new_rows AS n
+  INNER JOIN public.app_versions AS av ON av.id = n.app_version_id
+  WHERE av.deleted = true
+  ON CONFLICT (app_version_id) DO UPDATE
+  SET app_id = EXCLUDED.app_id,
+      prune_after = EXCLUDED.prune_after;
+
+  RETURN NULL;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."delta_enqueue_deleted_version_files_prune"() OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."delta_entry_key"("p_s3_path" "text", "p_file_name" "text", "p_file_hash" "text") RETURNS "bytea"
     LANGUAGE "plpgsql" IMMUTABLE PARALLEL SAFE
     SET "search_path" TO ''
@@ -8533,7 +8565,7 @@ BEGIN
   WITH due AS (
     SELECT s.app_id
     FROM public.delta_gc_state AS s
-    WHERE s.next_run_at <= now()
+    WHERE s.next_run_at <= pg_catalog.now()
     ORDER BY s.next_run_at
     LIMIT GREATEST(COALESCE(p_limit, 5), 1)
     FOR UPDATE SKIP LOCKED
@@ -8542,7 +8574,11 @@ BEGIN
     SELECT due.app_id, public.delta_app_has_unconverted_references(due.app_id) AS has_legacy_rows
     FROM due
   ),
-  -- Organizations to list, computed once at the start of each pass.
+  -- Organizations to list, computed once at the start of each pass from
+  -- apps.owner_org and delta_gc_state.known_orgs (maintained by triggers)
+  -- without scanning delta_files once known_orgs_synced is true. Only falls
+  -- back to delta_files once per pre-existing app (known_orgs_synced = false)
+  -- or when known_orgs is empty (e.g. a manually reset state row).
   pass_orgs AS MATERIALIZED (
     SELECT checked.app_id, ARRAY(
       SELECT org FROM (
@@ -8553,11 +8589,13 @@ BEGIN
         UNION
         SELECT pg_catalog.split_part(df.s3_path, '/', 2)
         FROM public.delta_files AS df
-        WHERE df.app_id = checked.app_id AND df.s3_path LIKE 'orgs/%'
+        WHERE (NOT s.known_orgs_synced OR COALESCE(pg_catalog.cardinality(s.known_orgs), 0) = 0)
+          AND df.app_id = checked.app_id AND df.s3_path LIKE 'orgs/%'
         UNION
         SELECT df.path_org::text
         FROM public.delta_files AS df
-        WHERE df.app_id = checked.app_id AND df.path_org IS NOT NULL
+        WHERE (NOT s.known_orgs_synced OR COALESCE(pg_catalog.cardinality(s.known_orgs), 0) = 0)
+          AND df.app_id = checked.app_id AND df.path_org IS NOT NULL
       ) AS orgs
       WHERE org <> ''
       ORDER BY org
@@ -8569,10 +8607,11 @@ BEGIN
   claimed AS (
     UPDATE public.delta_gc_state AS s
     -- A crashed run is retried after 15 minutes; legacy apps wait for the converter.
-    SET next_run_at = now() + CASE WHEN checked.has_legacy_rows THEN interval '1 day' ELSE interval '15 minutes' END,
+    SET next_run_at = pg_catalog.now() + CASE WHEN checked.has_legacy_rows THEN interval '1 day' ELSE interval '15 minutes' END,
         list_org = CASE WHEN pass_orgs.app_id IS NULL THEN s.list_org ELSE pass_orgs.orgs[1] END,
         pending_orgs = CASE WHEN pass_orgs.app_id IS NULL THEN s.pending_orgs ELSE pass_orgs.orgs[2:] END,
-        known_orgs = CASE WHEN pass_orgs.app_id IS NULL THEN s.known_orgs ELSE pass_orgs.orgs END
+        known_orgs = CASE WHEN pass_orgs.app_id IS NULL THEN s.known_orgs ELSE pass_orgs.orgs END,
+        known_orgs_synced = CASE WHEN pass_orgs.app_id IS NULL THEN s.known_orgs_synced ELSE true END
     FROM checked
     LEFT JOIN pass_orgs ON pass_orgs.app_id = checked.app_id
     WHERE s.app_id = checked.app_id
@@ -8767,6 +8806,48 @@ $$;
 ALTER FUNCTION "public"."delta_gc_lock_key"("p_app_id" "text") OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."delta_gc_record_known_orgs"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+BEGIN
+  WITH inserted_orgs AS (
+    SELECT DISTINCT
+      n.app_id,
+      CASE
+        WHEN n.path_org IS NOT NULL THEN n.path_org::text
+        WHEN n.s3_path LIKE 'orgs/%' THEN pg_catalog.split_part(n.s3_path, '/', 2)
+        ELSE ''
+      END AS org
+    FROM new_rows AS n
+  ),
+  per_app AS (
+    SELECT
+      io.app_id,
+      pg_catalog.array_agg(DISTINCT io.org ORDER BY io.org) AS orgs
+    FROM inserted_orgs AS io
+    WHERE io.org <> ''
+    GROUP BY io.app_id
+  )
+  UPDATE public.delta_gc_state AS s
+  SET known_orgs = ARRAY(
+    SELECT DISTINCT o
+    FROM pg_catalog.unnest(COALESCE(s.known_orgs, '{}'::text[]) || per_app.orgs) AS o
+    WHERE o <> ''
+    ORDER BY o
+  )
+  FROM per_app
+  WHERE s.app_id = per_app.app_id
+    AND NOT (COALESCE(s.known_orgs, '{}'::text[]) @> per_app.orgs);
+
+  RETURN NULL;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."delta_gc_record_known_orgs"() OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."delta_gc_record_orphan_prefixes"() RETURNS "trigger"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -8813,12 +8894,35 @@ CREATE OR REPLACE FUNCTION "public"."delta_gc_retire_orphan_prefixes"() RETURNS 
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
+DECLARE
+  v_orgs text[];
 BEGIN
   -- A row whose delete lease is active stays until the lease ends: its
   -- lease is what makes this app's first uploads wait for those deletes.
   DELETE FROM public.delta_gc_orphan_prefixes
   WHERE app_id = NEW.app_id AND org = NEW.owner_org::text
     AND (lease_until IS NULL OR lease_until <= pg_catalog.clock_timestamp());
+
+  IF TG_OP = 'UPDATE' AND OLD.owner_org IS DISTINCT FROM NEW.owner_org THEN
+    v_orgs := ARRAY(
+      SELECT DISTINCT o
+      FROM pg_catalog.unnest(ARRAY[OLD.owner_org::text, NEW.owner_org::text]) AS o
+      WHERE o IS NOT NULL AND o <> ''
+      ORDER BY o
+    );
+    IF COALESCE(pg_catalog.cardinality(v_orgs), 0) > 0 THEN
+      UPDATE public.delta_gc_state AS s
+      SET known_orgs = ARRAY(
+        SELECT DISTINCT o
+        FROM pg_catalog.unnest(COALESCE(s.known_orgs, '{}'::text[]) || v_orgs) AS o
+        WHERE o <> ''
+        ORDER BY o
+      )
+      WHERE s.app_id = NEW.app_id
+        AND NOT (COALESCE(s.known_orgs, '{}'::text[]) @> v_orgs);
+    END IF;
+  END IF;
+
   RETURN NULL;
 END;
 $$;
@@ -8832,10 +8936,21 @@ CREATE OR REPLACE FUNCTION "public"."delta_gc_schedule_after_delete"() RETURNS "
     SET "search_path" TO ''
     AS $$
 BEGIN
-  INSERT INTO public.delta_gc_state AS state (app_id, next_run_at)
-  VALUES (NEW.app_id, now() + interval '7 days 1 hour')
-  ON CONFLICT (app_id) DO UPDATE
-  SET next_run_at = LEAST(state.next_run_at, EXCLUDED.next_run_at);
+  IF NOT OLD.deleted THEN
+    INSERT INTO public.delta_gc_state AS state (app_id, next_run_at)
+    VALUES (NEW.app_id, pg_catalog.now() + interval '7 days 1 hour')
+    ON CONFLICT (app_id) DO UPDATE
+    SET next_run_at = LEAST(state.next_run_at, EXCLUDED.next_run_at);
+  END IF;
+
+  IF EXISTS (SELECT 1 FROM public.version_files AS vf WHERE vf.app_version_id = NEW.id) THEN
+    INSERT INTO public.delta_version_prune_queue (app_version_id, app_id, prune_after)
+    VALUES (NEW.id, NEW.app_id, COALESCE(NEW.deleted_at, NEW.updated_at, pg_catalog.now()) + interval '7 days')
+    ON CONFLICT (app_version_id) DO UPDATE
+    SET app_id = EXCLUDED.app_id,
+        prune_after = EXCLUDED.prune_after;
+  END IF;
+
   RETURN NULL;
 END;
 $$;
@@ -8849,8 +8964,8 @@ CREATE OR REPLACE FUNCTION "public"."delta_gc_schedule_new_app"() RETURNS "trigg
     SET "search_path" TO ''
     AS $$
 BEGIN
-  INSERT INTO public.delta_gc_state (app_id, next_run_at)
-  VALUES (NEW.app_id, now() + interval '7 days')
+  INSERT INTO public.delta_gc_state (app_id, next_run_at, known_orgs_synced)
+  VALUES (NEW.app_id, pg_catalog.now() + interval '7 days', true)
   ON CONFLICT (app_id) DO NOTHING;
   RETURN NULL;
 END;
@@ -8940,6 +9055,249 @@ $$;
 ALTER FUNCTION "public"."delta_path_key"("p_s3_path" "text") OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."delta_prune_expired_versions"("p_max_versions" integer DEFAULT 10, "p_max_files" integer DEFAULT 2500) RETURNS TABLE("versions_pruned" integer, "files_pruned" integer)
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+DECLARE
+  v_max_versions integer := GREATEST(COALESCE(p_max_versions, 10), 1);
+  v_max_files integer := GREATEST(COALESCE(p_max_files, 2500), 1);
+  v_candidate_app character varying;
+  v_app_id character varying;
+  v_version_ids bigint[];
+  v_candidate_ids bigint[];
+  v_locally_unref_ids bigint[];
+  v_unreferenced_ids bigint[];
+  v_versions_pruned integer := 0;
+  v_files_pruned integer := 0;
+BEGIN
+  IF NOT public.delta_storage_gc_enabled() THEN
+    RETURN QUERY SELECT 0, 0;
+    RETURN;
+  END IF;
+
+  -- Pick one due app without blocking live uploads.
+  FOR v_candidate_app IN
+    SELECT due.app_id
+    FROM (
+      SELECT q.app_id, q.prune_after
+      FROM public.delta_version_prune_queue AS q
+      WHERE q.prune_after <= pg_catalog.now()
+      ORDER BY q.prune_after, q.app_version_id
+      LIMIT 200
+    ) AS due
+    GROUP BY due.app_id
+    ORDER BY pg_catalog.min(due.prune_after)
+    LIMIT 10
+  LOOP
+    IF public.delta_app_has_upload_in_progress(v_candidate_app) THEN
+      -- Defer due rows for this busy app so it cannot head-of-line block
+      -- other apps in the queue.
+      UPDATE public.delta_version_prune_queue AS q
+      SET prune_after = pg_catalog.now() + interval '10 minutes'
+      WHERE q.app_id = v_candidate_app
+        AND q.prune_after <= pg_catalog.now();
+      CONTINUE;
+    END IF;
+
+    IF pg_catalog.pg_try_advisory_xact_lock(
+      pg_catalog.hashtext('delta_gc'),
+      public.delta_gc_lock_key(v_candidate_app)
+    ) THEN
+      v_app_id := v_candidate_app;
+      EXIT;
+    END IF;
+  END LOOP;
+
+  IF v_app_id IS NULL THEN
+    RETURN QUERY SELECT 0, 0;
+    RETURN;
+  END IF;
+
+  -- Re-check after acquiring the exclusive per-app lock in case an upload
+  -- started before we acquired it.
+  IF public.delta_app_has_upload_in_progress(v_app_id) THEN
+    RETURN QUERY SELECT 0, 0;
+    RETURN;
+  END IF;
+
+  -- Reconcile stale/postponed queue entries for this app and select eligible
+  -- expired versions within the version and file-count budget.
+  WITH locked_due AS MATERIALIZED (
+    SELECT q.app_version_id, q.prune_after
+    FROM public.delta_version_prune_queue AS q
+    WHERE q.app_id = v_app_id
+      AND q.prune_after <= pg_catalog.now()
+    ORDER BY q.prune_after, q.app_version_id
+    LIMIT v_max_versions * 4
+    FOR UPDATE OF q SKIP LOCKED
+  ),
+  inspected AS MATERIALIZED (
+    SELECT
+      ld.app_version_id,
+      ld.prune_after,
+      av.deleted,
+      av.deleted_at,
+      av.updated_at,
+      av.manifest_count,
+      av.manifest IS NOT NULL AS has_inline_manifest,
+      vf.app_version_id IS NOT NULL AS has_vf,
+      COALESCE(pg_catalog.cardinality(vf.file_ids), 0) AS file_count,
+      public.delta_version_keeps_files(av.deleted, av.deleted_at, av.updated_at) AS keeps_files
+    FROM locked_due AS ld
+    INNER JOIN public.app_versions AS av ON av.id = ld.app_version_id
+    LEFT JOIN public.version_files AS vf ON vf.app_version_id = ld.app_version_id
+  ),
+  drop_stale AS (
+    DELETE FROM public.delta_version_prune_queue AS q
+    USING inspected AS i
+    WHERE q.app_version_id = i.app_version_id
+      AND (NOT i.deleted OR NOT i.has_vf)
+  ),
+  postpone_kept AS (
+    UPDATE public.delta_version_prune_queue AS q
+    SET prune_after = CASE
+      WHEN i.keeps_files THEN COALESCE(i.deleted_at, i.updated_at, pg_catalog.now()) + interval '7 days'
+      ELSE pg_catalog.now() + interval '15 minutes'
+    END
+    FROM inspected AS i
+    WHERE q.app_version_id = i.app_version_id
+      AND i.deleted
+      AND i.has_vf
+      AND (i.keeps_files OR COALESCE(i.manifest_count, 0) > 0 OR i.has_inline_manifest)
+  ),
+  eligible AS (
+    SELECT
+      i.app_version_id,
+      row_number() OVER (ORDER BY i.prune_after, i.app_version_id) AS rn,
+      SUM(i.file_count) OVER (ORDER BY i.prune_after, i.app_version_id) AS running_files
+    FROM inspected AS i
+    WHERE i.deleted
+      AND i.has_vf
+      AND NOT i.keeps_files
+      AND COALESCE(i.manifest_count, 0) = 0
+      AND NOT i.has_inline_manifest
+  )
+  SELECT pg_catalog.array_agg(e.app_version_id ORDER BY e.rn)
+  INTO v_version_ids
+  FROM eligible AS e
+  WHERE e.rn <= v_max_versions
+    AND (e.rn = 1 OR e.running_files <= v_max_files);
+
+  IF COALESCE(pg_catalog.cardinality(v_version_ids), 0) = 0 THEN
+    RETURN QUERY SELECT 0, 0;
+    RETURN;
+  END IF;
+
+  WITH deleted_vf AS (
+    DELETE FROM public.version_files AS vf
+    WHERE vf.app_version_id = ANY (v_version_ids)
+    RETURNING vf.app_version_id, vf.file_ids
+  ),
+  removed_queue AS (
+    DELETE FROM public.delta_version_prune_queue AS q
+    WHERE q.app_version_id = ANY (v_version_ids)
+  )
+  SELECT
+    pg_catalog.count(*)::integer,
+    ARRAY(
+      SELECT DISTINCT u.id
+      FROM deleted_vf, pg_catalog.unnest(deleted_vf.file_ids) AS u (id)
+    )
+  INTO v_versions_pruned, v_candidate_ids
+  FROM deleted_vf;
+
+  IF COALESCE(pg_catalog.cardinality(v_candidate_ids), 0) > 0 THEN
+    -- Stage 1: filter out IDs still referenced by remaining versions of this
+    -- app via app_versions + version_files_pkey (O(N)).
+    WITH candidates (id) AS MATERIALIZED (
+      SELECT x.id FROM pg_catalog.unnest(v_candidate_ids) AS x (id)
+    ),
+    same_app_ref (id) AS MATERIALIZED (
+      SELECT DISTINCT u.id
+      FROM public.app_versions AS av
+      INNER JOIN public.version_files AS vf ON vf.app_version_id = av.id
+      CROSS JOIN LATERAL pg_catalog.unnest(vf.file_ids) AS u (id)
+      INNER JOIN candidates AS c ON c.id = u.id
+      WHERE av.app_id = v_app_id
+    )
+    SELECT ARRAY(
+      SELECT c.id
+      FROM candidates AS c
+      WHERE NOT EXISTS (SELECT 1 FROM same_app_ref AS s WHERE s.id = c.id)
+    )
+    INTO v_locally_unref_ids;
+
+    IF COALESCE(pg_catalog.cardinality(v_locally_unref_ids), 0) > 0 THEN
+      -- Stage 2: verify no other app still references any locally-unreferenced
+      -- ID. Passing the array through an InitPlan subquery prevents custom-plan
+      -- selectivity inflation from switching to a Parallel Seq Scan on
+      -- version_files, keeping the GIN Bitmap Index Scan (~14 ms).
+      WITH candidates (id) AS MATERIALIZED (
+        SELECT x.id FROM pg_catalog.unnest(v_locally_unref_ids) AS x (id)
+      ),
+      other_app_ref (id) AS MATERIALIZED (
+        SELECT DISTINCT u.id
+        FROM public.version_files AS vf
+        CROSS JOIN LATERAL pg_catalog.unnest(vf.file_ids) AS u (id)
+        INNER JOIN candidates AS c ON c.id = u.id
+        WHERE vf.file_ids && (SELECT pg_catalog.array_agg(cand.id) FROM candidates AS cand)
+      )
+      SELECT ARRAY(
+        SELECT c.id
+        FROM candidates AS c
+        WHERE NOT EXISTS (SELECT 1 FROM other_app_ref AS o WHERE o.id = c.id)
+      )
+      INTO v_unreferenced_ids;
+    END IF;
+
+    IF COALESCE(pg_catalog.cardinality(v_unreferenced_ids), 0) > 0 THEN
+      -- Preserve former-owner org prefixes before removing delta_files rows.
+      WITH doomed_orgs AS (
+        SELECT DISTINCT
+          CASE
+            WHEN df.path_org IS NOT NULL THEN df.path_org::text
+            WHEN df.s3_path LIKE 'orgs/%' THEN pg_catalog.split_part(df.s3_path, '/', 2)
+            ELSE ''
+          END AS org
+        FROM public.delta_files AS df
+        WHERE df.id = ANY (v_unreferenced_ids)
+          AND df.app_id = v_app_id
+          AND df.created_at < pg_catalog.now() - interval '1 hour'
+      ),
+      org_list AS (
+        SELECT pg_catalog.array_agg(DISTINCT org ORDER BY org) AS orgs
+        FROM doomed_orgs
+        WHERE org <> ''
+      )
+      UPDATE public.delta_gc_state AS s
+      SET known_orgs = ARRAY(
+        SELECT DISTINCT o
+        FROM pg_catalog.unnest(COALESCE(s.known_orgs, '{}'::text[]) || ol.orgs) AS o
+        WHERE o <> ''
+        ORDER BY o
+      )
+      FROM org_list AS ol
+      WHERE s.app_id = v_app_id
+        AND ol.orgs IS NOT NULL
+        AND NOT (COALESCE(s.known_orgs, '{}'::text[]) @> ol.orgs);
+
+      DELETE FROM public.delta_files AS df
+      WHERE df.id = ANY (v_unreferenced_ids)
+        AND df.app_id = v_app_id
+        AND df.created_at < pg_catalog.now() - interval '1 hour';
+      GET DIAGNOSTICS v_files_pruned = ROW_COUNT;
+    END IF;
+  END IF;
+
+  RETURN QUERY SELECT v_versions_pruned, v_files_pruned;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."delta_prune_expired_versions"("p_max_versions" integer, "p_max_files" integer) OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."delta_restore_version_manifest_count"() RETURNS "trigger"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -8947,13 +9305,16 @@ CREATE OR REPLACE FUNCTION "public"."delta_restore_version_manifest_count"() RET
 DECLARE
   v_count integer;
 BEGIN
+  DELETE FROM public.delta_version_prune_queue
+  WHERE app_version_id = NEW.id;
+
   SELECT pg_catalog.cardinality(vf.file_ids) INTO v_count
   FROM public.version_files AS vf
   WHERE vf.app_version_id = NEW.id;
   IF COALESCE(v_count, 0) > 0 AND COALESCE(NEW.manifest_count, 0) = 0 THEN
     NEW.manifest_count := v_count;
     UPDATE public.apps
-    SET manifest_bundle_count = manifest_bundle_count + 1, updated_at = now()
+    SET manifest_bundle_count = manifest_bundle_count + 1, updated_at = pg_catalog.now()
     WHERE app_id = NEW.app_id;
   END IF;
   -- Deleted versions queue no size lookups when converted: a restored one
@@ -12892,6 +13253,41 @@ $$;
 
 
 ALTER FUNCTION "public"."get_org_storage_usage"("orgid" "uuid") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."get_org_terminal_time_unit"("p_org_id" "uuid", "p_start_date" timestamp with time zone, "p_end_date" timestamp with time zone) RETURNS bigint
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+BEGIN
+  IF NOT public.is_internal_request_role(public.current_request_role())
+    AND NOT public.rbac_check_permission_request(
+      public.rbac_perm_org_read_billing(),
+      p_org_id,
+      NULL::character varying,
+      NULL::bigint
+    )
+  THEN
+    RETURN NULL;
+  END IF;
+
+  RETURN (
+    SELECT COALESCE(SUM(t.billed_minutes), 0)::bigint * 60
+    FROM public.terminal_sessions t
+    WHERE t.owner_org = p_org_id
+      AND t.status = 'ended'
+      AND t.billed_at >= p_start_date
+      AND t.billed_at < p_end_date
+  );
+END;
+$$;
+
+
+ALTER FUNCTION "public"."get_org_terminal_time_unit"("p_org_id" "uuid", "p_start_date" timestamp with time zone, "p_end_date" timestamp with time zone) OWNER TO "postgres";
+
+
+COMMENT ON FUNCTION "public"."get_org_terminal_time_unit"("p_org_id" "uuid", "p_start_date" timestamp with time zone, "p_end_date" timestamp with time zone) IS 'Cloud terminal seconds billed to an org between two times (ended sessions, by billed_at). Needs org billing read, or an internal role.';
+
 
 
 CREATE OR REPLACE FUNCTION "public"."get_org_user_access_rbac"("p_user_id" "uuid", "p_org_id" "uuid") RETURNS TABLE("id" "uuid", "principal_type" "text", "principal_id" "uuid", "role_id" "uuid", "role_name" "text", "role_description" "text", "scope_type" "text", "org_id" "uuid", "app_id" "uuid", "channel_id" "uuid", "granted_at" timestamp with time zone, "granted_by" "uuid", "expires_at" timestamp with time zone, "reason" "text", "is_direct" boolean, "principal_name" "text", "user_email" "text", "group_name" "text")
@@ -18305,6 +18701,34 @@ $$;
 ALTER FUNCTION "public"."plugin_state_sync_tick"() OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."postgrest_pre_request"() RETURNS "void"
+    LANGUAGE "plpgsql" STABLE
+    SET "search_path" TO ''
+    AS $$
+BEGIN
+  IF current_user NOT IN ('anon', 'authenticated') THEN
+    RETURN;
+  END IF;
+
+  RAISE SQLSTATE 'PGRST' USING
+    message = json_build_object(
+      'code', '42501',
+      'message', 'This API is not public. Upgrade to the latest CLI by running the same command with npx @capgo/cli@latest.',
+      'details', NULL,
+      'hint', NULL
+    )::text,
+    detail = json_build_object('status', 403, 'headers', json_build_object())::text;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."postgrest_pre_request"() OWNER TO "postgres";
+
+
+COMMENT ON FUNCTION "public"."postgrest_pre_request"() IS 'PostgREST db_pre_request of the Capgo cloud (set by scripts/close-public-postgrest.sh): refuses anon and authenticated. Rollback: ALTER ROLE authenticator RESET pgrst.db_pre_request; NOTIFY pgrst, ''reload config'';';
+
+
+
 CREATE OR REPLACE FUNCTION "public"."prepare_plugin_state_inventory"("p_kind" "text") RETURNS "jsonb"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -19501,6 +19925,7 @@ DECLARE
   v_queue_app_ids character varying[];
   v_queue_org_ids uuid[];
   v_slot record;
+  v_terminal_org record;
 BEGIN
   WITH active_apps AS (
     SELECT DISTINCT av.app_id
@@ -19532,6 +19957,20 @@ BEGIN
     SELECT DISTINCT bt.app_id
     FROM public.daily_build_time bt
     WHERE bt.date >= (pg_catalog.now() - INTERVAL '30 days')::date
+
+    UNION
+
+    -- Cloud terminal minutes are billable usage: an app used only through the
+    -- terminal must still refresh its org's plan status and terminal overage.
+    -- Only while the app still belongs to the org the minutes are billed to;
+    -- otherwise the org is refreshed directly below.
+    SELECT DISTINCT ts.app_id
+    FROM public.terminal_sessions ts
+    INNER JOIN public.apps terminal_app
+      ON terminal_app.app_id = ts.app_id
+      AND terminal_app.owner_org = ts.owner_org
+    WHERE ts.status = 'ended'
+      AND ts.billed_at >= pg_catalog.now() - INTERVAL '30 days'
 
     UNION
 
@@ -19596,6 +20035,27 @@ BEGIN
   INTO v_app_ids, v_org_ids
   FROM active_apps
   INNER JOIN public.apps a ON a.app_id = active_apps.app_id;
+
+  -- Terminal minutes of an app that was deleted or moved to another org stay billed to the
+  -- session's org (terminal_sessions.owner_org), which the app jobs above no longer reach:
+  -- refresh that org's plan status and terminal overage with an org job.
+  FOR v_terminal_org IN
+    SELECT DISTINCT ts.owner_org, o.customer_id
+    FROM public.terminal_sessions ts
+    INNER JOIN public.orgs o ON o.id = ts.owner_org
+    LEFT JOIN public.org_stats_refresh_state org_state ON org_state.org_id = ts.owner_org
+    WHERE ts.status = 'ended'
+      AND ts.billed_at >= pg_catalog.now() - INTERVAL '30 days'
+      AND NOT EXISTS (
+        SELECT 1 FROM public.apps a
+        WHERE a.app_id = ts.app_id
+          AND a.owner_org = ts.owner_org
+      )
+      AND (org_state.stats_updated_at IS NULL OR org_state.stats_updated_at < v_now_utc - v_refresh_ttl)
+      AND (org_state.stats_refresh_requested_at IS NULL OR org_state.stats_refresh_requested_at < v_now_utc - v_refresh_ttl)
+  LOOP
+    PERFORM public.queue_cron_stat_org_for_org(v_terminal_org.owner_org, v_terminal_org.customer_id);
+  END LOOP;
 
   IF v_app_ids IS NULL THEN
     RETURN;
@@ -25731,6 +26191,432 @@ $$;
 ALTER FUNCTION "public"."sync_org_has_usage_credits_from_grants"() OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."terminal_count_active_sessions"("p_org_id" "uuid", "p_now" timestamp with time zone) RETURNS integer
+    LANGUAGE "sql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+  -- p_now is sampled once by the caller after it holds the org lock (the transaction
+  -- start time can be stale after a lock wait). As a parameter it is a plain value, so
+  -- the lower bound is an index condition on (owner_org, started_at); max_duration_minutes
+  -- is at most 120 (table CHECK), so older rows can never be active.
+  SELECT COUNT(*)::integer
+  FROM public.terminal_sessions
+  WHERE owner_org = p_org_id
+    AND status = 'active'
+    AND started_at > p_now - interval '120 minutes'
+    AND started_at + make_interval(mins => max_duration_minutes) > p_now;
+$$;
+
+
+ALTER FUNCTION "public"."terminal_count_active_sessions"("p_org_id" "uuid", "p_now" timestamp with time zone) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."terminal_org_limits"("p_org_id" "uuid", "p_now" timestamp with time zone DEFAULT NULL::timestamp with time zone) RETURNS "jsonb"
+    LANGUAGE "plpgsql" STABLE SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+DECLARE
+  v_has_credits boolean;
+  v_trial_running boolean := false;
+  v_paying boolean := false;
+  v_plan public.plans%ROWTYPE;
+  v_has_plan boolean := false;
+  v_concurrency integer;
+  v_max_minutes integer;
+  v_included bigint;
+  v_used bigint;
+  v_cycle_start timestamptz;
+  v_cycle_end timestamptz;
+  -- The reservation passes the time it sampled after the org lock: now() is the transaction
+  -- start, which can be in the previous cycle or trial day after a lock wait.
+  v_now timestamptz := COALESCE(p_now, clock_timestamp());
+BEGIN
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.usage_credit_balances ucb
+    WHERE ucb.org_id = p_org_id
+      AND COALESCE(ucb.available_credits, 0) > 0
+  ) INTO v_has_credits;
+
+  -- Trial running by calendar date, the same cutoff as every other plan gate.
+  SELECT
+    COALESCE((si.trial_at AT TIME ZONE 'UTC')::date - (v_now AT TIME ZONE 'UTC')::date > 0, false),
+    COALESCE(si.status = 'succeeded' AND (si.subscription_anchor_end IS NULL OR si.subscription_anchor_end > v_now), false)
+  INTO v_trial_running, v_paying
+  FROM public.orgs o
+  JOIN public.stripe_info si ON si.customer_id = o.customer_id
+  WHERE o.id = p_org_id
+  LIMIT 1;
+
+  IF NOT (COALESCE(v_paying, false) OR COALESCE(v_trial_running, false) OR v_has_credits) THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'terminal_not_entitled');
+  END IF;
+
+  SELECT p.*
+  INTO v_plan
+  FROM public.orgs o
+  JOIN public.stripe_info si ON si.customer_id = o.customer_id
+  JOIN public.plans p ON si.product_id IN (p.stripe_id, p.stripe_id_us)
+  WHERE o.id = p_org_id
+  LIMIT 1;
+  v_has_plan := FOUND;
+
+  IF v_paying AND v_has_plan THEN
+    v_concurrency := v_plan.terminal_concurrency;
+    v_max_minutes := v_plan.terminal_max_session_minutes;
+    v_included := v_plan.terminal_time_unit;
+  ELSIF v_trial_running AND v_has_plan THEN
+    v_concurrency := LEAST(v_plan.terminal_concurrency, 1);
+    v_max_minutes := LEAST(v_plan.terminal_max_session_minutes, 30);
+    v_included := LEAST(v_plan.terminal_time_unit, 60 * 60);
+  ELSE
+    -- Credit-only org: every minute is paid from credits.
+    v_concurrency := 1;
+    v_max_minutes := 30;
+    v_included := 0;
+  END IF;
+
+  -- get_org_billing_cycle at v_now instead of the transaction start.
+  SELECT cycle.cycle_start, cycle.cycle_end
+  INTO v_cycle_start, v_cycle_end
+  FROM (SELECT 1) AS single_row
+  LEFT JOIN public.orgs o ON o.id = p_org_id
+  LEFT JOIN public.stripe_info si ON si.customer_id = o.customer_id
+  CROSS JOIN LATERAL public.billing_cycle_for_anchor(
+    si.subscription_anchor_start,
+    si.subscription_anchor_end,
+    v_now
+  ) AS cycle
+  LIMIT 1;
+
+  SELECT COALESCE(SUM(t.billed_minutes), 0)::bigint * 60
+  INTO v_used
+  FROM public.terminal_sessions t
+  WHERE t.owner_org = p_org_id
+    AND t.status = 'ended'
+    AND t.billed_at >= v_cycle_start
+    AND t.billed_at < v_cycle_end;
+
+  SELECT v_used + COALESCE(SUM(t.max_duration_minutes), 0)::bigint * 60
+  INTO v_used
+  FROM public.terminal_sessions t
+  WHERE t.owner_org = p_org_id AND t.status = 'active'
+    -- Teardown retries for two minutes and then hourly for seven days after expiry.
+    AND t.started_at >= v_now - interval '7 days 122 minutes'
+    AND t.started_at + t.max_duration_minutes * interval '1 minute'
+      BETWEEN v_now - interval '7 days 2 minutes' AND v_now;
+
+  -- Past the included minutes, credits pay; without credits, no new session. This reads
+  -- the usage itself instead of stripe_info.terminal_time_exceeded, which the stats cron
+  -- sets later and clears only after the cycle rolls over.
+  IF NOT v_has_credits AND v_used >= v_included THEN
+    RETURN jsonb_build_object(
+      'ok', false, 'error', 'terminal_time_exceeded',
+      'included_seconds', v_included, 'used_seconds', v_used
+    );
+  END IF;
+
+  RETURN jsonb_build_object(
+    'ok', true,
+    'concurrency', v_concurrency,
+    'max_session_minutes', v_max_minutes,
+    'included_seconds', v_included,
+    'used_seconds', v_used,
+    'has_credits', v_has_credits
+  );
+END;
+$$;
+
+
+ALTER FUNCTION "public"."terminal_org_limits"("p_org_id" "uuid", "p_now" timestamp with time zone) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."terminal_session_consume_ws_token"("p_session_key" "text", "p_token_hash" "text") RETURNS bigint
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+DECLARE
+  v_row public.terminal_sessions%ROWTYPE;
+  v_now timestamptz;
+BEGIN
+  SELECT *
+  INTO v_row
+  FROM public.terminal_sessions
+  WHERE session_key = p_session_key
+  FOR UPDATE;
+
+  -- Read the clock after the row lock: now() is the transaction start and can be
+  -- before a token or session expiry that happened while this call waited.
+  v_now := clock_timestamp();
+  IF NOT FOUND
+    OR v_row.status <> 'active'
+    OR v_row.ws_connect_token_hash IS DISTINCT FROM p_token_hash
+    OR v_row.ws_connect_token_expires_at IS NULL
+    OR v_row.ws_connect_token_expires_at <= v_now
+    OR v_row.started_at + make_interval(mins => v_row.max_duration_minutes) <= v_now
+  THEN
+    RETURN NULL;
+  END IF;
+
+  -- Under the row lock: a valid token is consumed exactly once.
+  UPDATE public.terminal_sessions
+  SET ws_connect_token_hash = NULL,
+      ws_connect_token_expires_at = NULL,
+      updated_at = v_now
+  WHERE session_key = p_session_key;
+  RETURN floor(extract(epoch FROM v_row.started_at) * 1000)::bigint;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."terminal_session_consume_ws_token"("p_session_key" "text", "p_token_hash" "text") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."terminal_session_finish"("p_session_key" "text", "p_reason" "text" DEFAULT 'normal'::"text", "p_ended_at" timestamp with time zone DEFAULT NULL::timestamp with time zone) RETURNS integer
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+DECLARE
+  v_row public.terminal_sessions%ROWTYPE;
+  v_owner_org uuid;
+  v_cycle_start timestamptz;
+  v_cycle_end timestamptz;
+  v_included bigint;
+  v_used bigint;
+  v_minutes integer;
+  v_ended_at timestamptz;
+  v_now timestamptz;
+BEGIN
+  SELECT t.owner_org
+  INTO v_owner_org
+  FROM public.terminal_sessions t
+  WHERE t.session_key = p_session_key;
+
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+
+  -- The per-org session-accounting lock shared with terminal_session_reserve, taken before the session row: a reservation
+  -- reads usage and the active count under it, so a finish cannot commit between the two
+  -- reads (the session would be in neither).
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('terminal_session_accounting:' || v_owner_org::text, 0));
+
+  SELECT *
+  INTO v_row
+  FROM public.terminal_sessions
+  WHERE session_key = p_session_key
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+  IF v_row.status <> 'active' THEN
+    RETURN 0;
+  END IF;
+
+  v_now := clock_timestamp();
+  -- p_ended_at is the original teardown time, so a finish retried after a DB
+  -- outage bills up to the teardown, not up to the retry. It is clamped to
+  -- [started_at, v_now]; NULL means v_now.
+  v_ended_at := LEAST(v_now, GREATEST(v_row.started_at, coalesce(p_ended_at, v_now)));
+
+  IF p_reason = 'ws_token_failed' THEN
+    v_minutes := 0;
+  ELSE
+    -- Billing policy: whole elapsed minutes, rounded down, with a 1 minute
+    -- minimum and capped at max_duration_minutes. Partial minutes beyond the
+    -- first are intentionally not billed.
+    v_minutes := LEAST(
+      v_row.max_duration_minutes,
+      GREATEST(1, floor(extract(epoch FROM (v_ended_at - v_row.started_at)) / 60)::integer)
+    );
+  END IF;
+
+  UPDATE public.terminal_sessions
+  SET status = 'ended',
+      ended_at = v_ended_at,
+      billed_at = v_now,
+      updated_at = v_now,
+      billed_minutes = v_minutes,
+      teardown_reason = left(coalesce(p_reason, 'normal'), 120)
+  WHERE session_key = p_session_key;
+
+  -- Settle against the cycle containing billed_at in the same commit as the finish.
+  -- The credit ledger reconciles cumulative cycle usage, including later cron replays.
+  IF v_minutes > 0 THEN
+    SELECT cycle.cycle_start, cycle.cycle_end,
+      CASE
+        WHEN p.id IS NOT NULL AND si.status = 'succeeded' AND (si.subscription_anchor_end IS NULL OR si.subscription_anchor_end > v_now)
+          THEN p.terminal_time_unit
+        WHEN p.id IS NOT NULL AND (si.trial_at AT TIME ZONE 'UTC')::date > (v_now AT TIME ZONE 'UTC')::date
+          THEN LEAST(p.terminal_time_unit, 3600)
+        WHEN EXISTS (SELECT 1 FROM public.usage_credit_balances b WHERE b.org_id = o.id AND b.available_credits > 0) THEN 0
+        ELSE COALESCE(v_row.reserved_included_seconds, p.terminal_time_unit)
+      END
+    INTO v_cycle_start, v_cycle_end, v_included
+    FROM public.orgs o
+    LEFT JOIN public.stripe_info si ON si.customer_id = o.customer_id
+    LEFT JOIN public.plans p ON si.product_id IN (p.stripe_id, p.stripe_id_us)
+    CROSS JOIN LATERAL public.billing_cycle_for_anchor(si.subscription_anchor_start, si.subscription_anchor_end, v_now) cycle
+    WHERE o.id = v_owner_org
+    LIMIT 1;
+
+    IF v_included IS NOT NULL THEN
+      SELECT COALESCE(SUM(t.billed_minutes), 0)::bigint * 60 INTO v_used
+      FROM public.terminal_sessions t
+      WHERE t.owner_org = v_owner_org AND t.status = 'ended'
+        AND t.billed_at >= v_cycle_start AND t.billed_at < v_cycle_end;
+      IF v_used > v_included THEN
+        PERFORM public.apply_usage_overage(v_owner_org, 'terminal_time', v_used - v_included,
+          v_cycle_start, v_cycle_end, NULL, v_included);
+      END IF;
+    END IF;
+  END IF;
+
+  RETURN v_minutes;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."terminal_session_finish"("p_session_key" "text", "p_reason" "text", "p_ended_at" timestamp with time zone) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."terminal_session_reserve"("p_session_key" "text", "p_org_id" "uuid", "p_app_id" "text", "p_apikey_id" bigint, "p_max_duration_minutes" integer DEFAULT 120, "p_max_concurrency" integer DEFAULT 10) RETURNS "jsonb"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+DECLARE
+  v_active integer;
+  v_started_at timestamptz;
+  v_max_minutes integer;
+  v_now timestamptz;
+  v_limits jsonb;
+  v_concurrency integer;
+BEGIN
+  IF p_session_key IS NULL OR length(trim(p_session_key)) = 0 THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'invalid_session_key');
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM public.apps a WHERE a.app_id = p_app_id AND a.owner_org = p_org_id
+  ) THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'invalid_app');
+  END IF;
+
+  SELECT t.started_at, t.max_duration_minutes
+  INTO v_started_at, v_max_minutes
+  FROM public.terminal_sessions t
+  WHERE t.session_key = p_session_key
+    AND t.status = 'active'
+    AND t.started_at + make_interval(mins => t.max_duration_minutes) > clock_timestamp();
+  IF FOUND THEN
+    RETURN jsonb_build_object(
+      'ok', true, 'session_key', p_session_key, 'reused', true, 'created', false,
+      'started_at_ms', floor(extract(epoch FROM v_started_at) * 1000)::bigint,
+      'max_duration_minutes', v_max_minutes
+    );
+  END IF;
+
+  -- Credit settlement may later update the org row. Serialize terminal accounting independently.
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('terminal_session_accounting:' || p_org_id::text, 0));
+
+  -- One time for the reuse check, the quota and the new row, read after the lock
+  -- wait, so a session cannot expire between the checks of one reservation.
+  v_now := clock_timestamp();
+
+  SELECT t.started_at, t.max_duration_minutes
+  INTO v_started_at, v_max_minutes
+  FROM public.terminal_sessions t
+  WHERE t.session_key = p_session_key
+    AND t.status = 'active'
+    AND t.started_at + make_interval(mins => t.max_duration_minutes) > v_now;
+  IF FOUND THEN
+    RETURN jsonb_build_object(
+      'ok', true, 'session_key', p_session_key, 'reused', true, 'created', false,
+      'started_at_ms', floor(extract(epoch FROM v_started_at) * 1000)::bigint,
+      'max_duration_minutes', v_max_minutes
+    );
+  END IF;
+
+  -- A key that exists but is not reusable is over for good; report that
+  -- before the quota so a client never retries an ended session.
+  IF EXISTS (
+    SELECT 1 FROM public.terminal_sessions t WHERE t.session_key = p_session_key
+  ) THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'session_ended');
+  END IF;
+
+  -- The plan decides only new sessions, read under the org lock: a running session keeps
+  -- its limits, and a session that ended while this call waited counts in the usage.
+  v_limits := public.terminal_org_limits(p_org_id, v_now);
+  IF NOT (v_limits->>'ok')::boolean THEN
+    RETURN v_limits;
+  END IF;
+  v_concurrency := LEAST(p_max_concurrency, (v_limits->>'concurrency')::integer);
+  v_max_minutes := LEAST(p_max_duration_minutes, (v_limits->>'max_session_minutes')::integer);
+
+  SELECT public.terminal_count_active_sessions(p_org_id, v_now) INTO v_active;
+  IF v_active >= v_concurrency THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'concurrency_limit', 'active', v_active, 'limit', v_concurrency);
+  END IF;
+
+  INSERT INTO public.terminal_sessions (
+    session_key, owner_org, app_id, apikey_id, status, max_duration_minutes, started_at, reserved_included_seconds
+  )
+  VALUES (
+    p_session_key, p_org_id, p_app_id, p_apikey_id, 'active', v_max_minutes, v_now, (v_limits->>'included_seconds')::bigint
+  )
+  RETURNING started_at INTO v_started_at;
+
+  RETURN jsonb_build_object(
+    'ok', true, 'session_key', p_session_key, 'created', true, 'reused', false,
+    'started_at_ms', floor(extract(epoch FROM v_started_at) * 1000)::bigint,
+    'max_duration_minutes', v_max_minutes
+  );
+END;
+$$;
+
+
+ALTER FUNCTION "public"."terminal_session_reserve"("p_session_key" "text", "p_org_id" "uuid", "p_app_id" "text", "p_apikey_id" bigint, "p_max_duration_minutes" integer, "p_max_concurrency" integer) OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."terminal_session_set_ws_token"("p_session_key" "text", "p_token_hash" "text", "p_ttl_seconds" integer DEFAULT 300) RETURNS boolean
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+DECLARE
+  v_row public.terminal_sessions%ROWTYPE;
+  v_now timestamptz;
+BEGIN
+  SELECT *
+  INTO v_row
+  FROM public.terminal_sessions
+  WHERE session_key = p_session_key
+  FOR UPDATE;
+
+  -- Read the clock after the row lock: now() is the transaction start and can be
+  -- before an expiry that happened while this call waited.
+  v_now := clock_timestamp();
+  IF NOT FOUND
+    OR v_row.status <> 'active'
+    OR v_row.started_at + make_interval(mins => v_row.max_duration_minutes) <= v_now
+  THEN
+    RETURN false;
+  END IF;
+
+  UPDATE public.terminal_sessions
+  SET ws_connect_token_hash = p_token_hash,
+      ws_connect_token_expires_at = v_now + make_interval(secs => p_ttl_seconds),
+      updated_at = v_now
+  WHERE session_key = p_session_key;
+  RETURN true;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."terminal_session_set_ws_token"("p_session_key" "text", "p_token_hash" "text", "p_ttl_seconds" integer) OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."tombstone_deleted_org_id"() RETURNS "trigger"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -29912,7 +30798,8 @@ CREATE TABLE IF NOT EXISTS "public"."delta_gc_state" (
     "known_orgs" "text"[] DEFAULT '{}'::"text"[] NOT NULL,
     "list_cursor" "text",
     "last_run_at" timestamp with time zone,
-    "last_error" "text"
+    "last_error" "text",
+    "known_orgs_synced" boolean DEFAULT false NOT NULL
 );
 
 
@@ -29952,6 +30839,20 @@ ALTER TABLE "public"."delta_sessions" ALTER COLUMN "id" ADD GENERATED BY DEFAULT
     NO MAXVALUE
     CACHE 1
 );
+
+
+
+CREATE TABLE IF NOT EXISTS "public"."delta_version_prune_queue" (
+    "app_version_id" bigint NOT NULL,
+    "app_id" character varying NOT NULL,
+    "prune_after" timestamp with time zone NOT NULL
+);
+
+
+ALTER TABLE "public"."delta_version_prune_queue" OWNER TO "postgres";
+
+
+COMMENT ON TABLE "public"."delta_version_prune_queue" IS 'Soft-deleted versions whose version_files row can be pruned once past the 7-day delta_version_keeps_files window. Not in the read-replica publication.';
 
 
 
@@ -30725,10 +31626,16 @@ CREATE TABLE IF NOT EXISTS "public"."plans" (
     "native_build_queue_priority" integer DEFAULT 10 NOT NULL,
     "observe_events" bigint DEFAULT 0 NOT NULL,
     "price_amounts" "jsonb" DEFAULT '{}'::"jsonb" NOT NULL,
+    "terminal_time_unit" bigint DEFAULT 0 NOT NULL,
+    "terminal_concurrency" integer DEFAULT 1 NOT NULL,
+    "terminal_max_session_minutes" integer DEFAULT 60 NOT NULL,
     CONSTRAINT "plans_native_build_concurrency_positive" CHECK (("native_build_concurrency" > 0)),
     CONSTRAINT "plans_native_build_queue_priority_positive" CHECK (("native_build_queue_priority" > 0)),
     CONSTRAINT "plans_price_amounts_object" CHECK (("jsonb_typeof"("price_amounts") = 'object'::"text")),
-    CONSTRAINT "plans_regional_price_ids_object" CHECK (("jsonb_typeof"("regional_price_ids") = 'object'::"text"))
+    CONSTRAINT "plans_regional_price_ids_object" CHECK (("jsonb_typeof"("regional_price_ids") = 'object'::"text")),
+    CONSTRAINT "plans_terminal_concurrency_positive" CHECK (("terminal_concurrency" > 0)),
+    CONSTRAINT "plans_terminal_max_session_minutes_range" CHECK ((("terminal_max_session_minutes" >= 1) AND ("terminal_max_session_minutes" <= 120))),
+    CONSTRAINT "plans_terminal_time_unit_nonnegative" CHECK (("terminal_time_unit" >= 0))
 );
 
 ALTER TABLE ONLY "public"."plans" REPLICA IDENTITY FULL;
@@ -30786,6 +31693,18 @@ COMMENT ON COLUMN "public"."plans"."observe_events" IS 'Included Capgo Observe e
 
 
 COMMENT ON COLUMN "public"."plans"."price_amounts" IS 'USD amount (cents per billing interval) a Stripe price bills, keyed by price ID, for prices that are not the plan price times their tier share: regional prices (rounded per tier) and replaced prices still billed on existing subscriptions. Revenue tracking uses it before the plan price.';
+
+
+
+COMMENT ON COLUMN "public"."plans"."terminal_time_unit" IS 'Cloud terminal seconds included per billing cycle; usage past it is charged from usage credits.';
+
+
+
+COMMENT ON COLUMN "public"."plans"."terminal_concurrency" IS 'Cloud terminal sessions an org on this plan can run at once.';
+
+
+
+COMMENT ON COLUMN "public"."plans"."terminal_max_session_minutes" IS 'Longest cloud terminal session on this plan, in minutes.';
 
 
 
@@ -31242,6 +32161,7 @@ CREATE TABLE IF NOT EXISTS "public"."stripe_info" (
     "billing_account" "text" DEFAULT 'ee'::"text" NOT NULL,
     "billing_address" "jsonb",
     "billing_currency" "text",
+    "terminal_time_exceeded" boolean DEFAULT false,
     CONSTRAINT "stripe_info_billing_account_check" CHECK (("billing_account" = ANY (ARRAY['ee'::"text", 'us'::"text"]))),
     CONSTRAINT "stripe_info_billing_currency_check" CHECK (("billing_currency" ~ '^[a-z]{3}$'::"text"))
 );
@@ -31304,6 +32224,10 @@ COMMENT ON COLUMN "public"."stripe_info"."billing_currency" IS 'Selected billing
 
 
 
+COMMENT ON COLUMN "public"."stripe_info"."terminal_time_exceeded" IS 'Cloud terminal minutes are past the plan and usage credits did not cover them. Blocks new terminal sessions only; it does not affect is_good_plan.';
+
+
+
 CREATE SEQUENCE IF NOT EXISTS "public"."stripe_info_id_seq"
     AS integer
     START WITH 1
@@ -31317,6 +32241,37 @@ ALTER SEQUENCE "public"."stripe_info_id_seq" OWNER TO "postgres";
 
 
 ALTER SEQUENCE "public"."stripe_info_id_seq" OWNED BY "public"."stripe_info"."id";
+
+
+
+CREATE TABLE IF NOT EXISTS "public"."terminal_sessions" (
+    "session_key" "text" NOT NULL,
+    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "updated_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "owner_org" "uuid" NOT NULL,
+    "app_id" "text" NOT NULL,
+    "apikey_id" bigint,
+    "status" "text" DEFAULT 'active'::"text" NOT NULL,
+    "started_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "ended_at" timestamp with time zone,
+    "billed_at" timestamp with time zone,
+    "reserved_included_seconds" bigint,
+    "billed_minutes" integer DEFAULT 0 NOT NULL,
+    "max_duration_minutes" integer DEFAULT 60 NOT NULL,
+    "teardown_reason" "text",
+    "ws_connect_token_hash" "text",
+    "ws_connect_token_expires_at" timestamp with time zone,
+    CONSTRAINT "terminal_sessions_billed_minutes_check" CHECK (("billed_minutes" >= 0)),
+    CONSTRAINT "terminal_sessions_max_duration_minutes_check" CHECK ((("max_duration_minutes" >= 1) AND ("max_duration_minutes" <= 120))),
+    CONSTRAINT "terminal_sessions_reserved_included_seconds_check" CHECK (("reserved_included_seconds" >= 0)),
+    CONSTRAINT "terminal_sessions_status_check" CHECK (("status" = ANY (ARRAY['active'::"text", 'sleeping'::"text", 'ended'::"text", 'teardown'::"text"])))
+);
+
+
+ALTER TABLE "public"."terminal_sessions" OWNER TO "postgres";
+
+
+COMMENT ON TABLE "public"."terminal_sessions" IS 'Metered cloud terminal sandboxes. Active rows count against the plan''s concurrency; billed_minutes of ended rows are the org''s terminal_time usage.';
 
 
 
@@ -31395,7 +32350,7 @@ CREATE TABLE IF NOT EXISTS "public"."updates_cache_purge_pending" (
     "lease_token" "uuid",
     "leased_until" timestamp with time zone,
     "scope" "text" DEFAULT 'app'::"text" NOT NULL,
-    CONSTRAINT "updates_cache_purge_pending_scope_check" CHECK (("scope" = ANY (ARRAY['app'::"text", 'versions'::"text", 'plugin_state'::"text", 'files'::"text"])))
+    CONSTRAINT "updates_cache_purge_pending_scope_check" CHECK (("scope" = ANY (ARRAY['app'::"text", 'versions'::"text", 'plugin_state'::"text", 'plugin_state_snippet'::"text", 'files'::"text"])))
 );
 
 
@@ -32411,6 +33366,11 @@ ALTER TABLE ONLY "public"."delta_sessions"
 
 
 
+ALTER TABLE ONLY "public"."delta_version_prune_queue"
+    ADD CONSTRAINT "delta_version_prune_queue_pkey" PRIMARY KEY ("app_version_id");
+
+
+
 ALTER TABLE ONLY "public"."deploy_history"
     ADD CONSTRAINT "deploy_history_pkey" PRIMARY KEY ("id");
 
@@ -32753,6 +33713,11 @@ ALTER TABLE ONLY "public"."storage_usage"
 
 ALTER TABLE ONLY "public"."stripe_info"
     ADD CONSTRAINT "stripe_info_pkey" PRIMARY KEY ("customer_id");
+
+
+
+ALTER TABLE ONLY "public"."terminal_sessions"
+    ADD CONSTRAINT "terminal_sessions_pkey" PRIMARY KEY ("session_key");
 
 
 
@@ -33330,6 +34295,14 @@ CREATE INDEX "delta_gc_state_next_run_at_idx" ON "public"."delta_gc_state" USING
 
 
 CREATE UNIQUE INDEX "delta_sessions_app_id_session_idx" ON "public"."delta_sessions" USING "btree" ("app_id", "session");
+
+
+
+CREATE INDEX "delta_version_prune_queue_app_due_idx" ON "public"."delta_version_prune_queue" USING "btree" ("app_id", "prune_after", "app_version_id");
+
+
+
+CREATE INDEX "delta_version_prune_queue_due_idx" ON "public"."delta_version_prune_queue" USING "btree" ("prune_after", "app_version_id");
 
 
 
@@ -34005,6 +34978,26 @@ CREATE INDEX "stripe_info_paid_at_idx" ON "public"."stripe_info" USING "btree" (
 
 
 
+CREATE INDEX "terminal_sessions_apikey_idx" ON "public"."terminal_sessions" USING "btree" ("apikey_id") WHERE ("apikey_id" IS NOT NULL);
+
+
+
+CREATE INDEX "terminal_sessions_app_active_idx" ON "public"."terminal_sessions" USING "btree" ("app_id") WHERE ("status" = 'active'::"text");
+
+
+
+CREATE INDEX "terminal_sessions_billed_idx" ON "public"."terminal_sessions" USING "btree" ("billed_at") WHERE ("status" = 'ended'::"text");
+
+
+
+CREATE INDEX "terminal_sessions_owner_active_idx" ON "public"."terminal_sessions" USING "btree" ("owner_org", "started_at") WHERE ("status" = 'active'::"text");
+
+
+
+CREATE INDEX "terminal_sessions_owner_billed_idx" ON "public"."terminal_sessions" USING "btree" ("owner_org", "billed_at") WHERE ("status" = 'ended'::"text");
+
+
+
 CREATE INDEX "tmp_users_invite_magic_string_idx" ON "public"."tmp_users" USING "btree" ("invite_magic_string");
 
 
@@ -34197,7 +35190,15 @@ CREATE OR REPLACE TRIGGER "credit_usage_posthog_on_transactions" AFTER INSERT ON
 
 
 
+CREATE OR REPLACE TRIGGER "delta_enqueue_deleted_version_files_prune" AFTER INSERT ON "public"."version_files" REFERENCING NEW TABLE AS "new_rows" FOR EACH STATEMENT EXECUTE FUNCTION "public"."delta_enqueue_deleted_version_files_prune"();
+
+
+
 CREATE OR REPLACE TRIGGER "delta_files_compact_on_insert" BEFORE INSERT ON "public"."delta_files" FOR EACH ROW EXECUTE FUNCTION "public"."delta_files_compact_on_insert"();
+
+
+
+CREATE OR REPLACE TRIGGER "delta_gc_record_known_orgs" AFTER INSERT ON "public"."delta_files" REFERENCING NEW TABLE AS "new_rows" FOR EACH STATEMENT EXECUTE FUNCTION "public"."delta_gc_record_known_orgs"();
 
 
 
@@ -34209,7 +35210,7 @@ CREATE OR REPLACE TRIGGER "delta_gc_retire_orphan_prefixes" AFTER INSERT OR UPDA
 
 
 
-CREATE OR REPLACE TRIGGER "delta_gc_schedule_after_delete" AFTER UPDATE OF "deleted" ON "public"."app_versions" FOR EACH ROW WHEN (("new"."deleted" AND (NOT "old"."deleted"))) EXECUTE FUNCTION "public"."delta_gc_schedule_after_delete"();
+CREATE OR REPLACE TRIGGER "delta_gc_schedule_after_delete" AFTER UPDATE OF "deleted", "deleted_at" ON "public"."app_versions" FOR EACH ROW WHEN ("new"."deleted") EXECUTE FUNCTION "public"."delta_gc_schedule_after_delete"();
 
 
 
@@ -35135,6 +36136,11 @@ ALTER TABLE ONLY "public"."delta_sessions"
 
 
 
+ALTER TABLE ONLY "public"."delta_version_prune_queue"
+    ADD CONSTRAINT "delta_version_prune_queue_app_version_id_fkey" FOREIGN KEY ("app_version_id") REFERENCES "public"."app_versions"("id") ON DELETE CASCADE;
+
+
+
 ALTER TABLE ONLY "public"."deploy_history"
     ADD CONSTRAINT "deploy_history_app_id_fkey" FOREIGN KEY ("app_id") REFERENCES "public"."apps"("app_id") ON DELETE CASCADE;
 
@@ -35427,6 +36433,16 @@ ALTER TABLE ONLY "public"."sso_provider_org_links"
 
 ALTER TABLE ONLY "public"."sso_providers"
     ADD CONSTRAINT "sso_providers_org_id_fkey" FOREIGN KEY ("org_id") REFERENCES "public"."orgs"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "public"."terminal_sessions"
+    ADD CONSTRAINT "terminal_sessions_apikey_id_fkey" FOREIGN KEY ("apikey_id") REFERENCES "public"."apikeys"("id") ON DELETE SET NULL;
+
+
+
+ALTER TABLE ONLY "public"."terminal_sessions"
+    ADD CONSTRAINT "terminal_sessions_owner_org_fkey" FOREIGN KEY ("owner_org") REFERENCES "public"."orgs"("id") ON DELETE CASCADE;
 
 
 
@@ -35926,6 +36942,10 @@ CREATE POLICY "Deny all direct access" ON "public"."delta_gc_unsettled_deletes" 
 
 
 
+CREATE POLICY "Deny all direct access" ON "public"."delta_version_prune_queue" AS RESTRICTIVE USING (false) WITH CHECK (false);
+
+
+
 CREATE POLICY "Deny all direct access" ON "public"."http_dispatch_outbox" AS RESTRICTIVE USING (false) WITH CHECK (false);
 
 
@@ -35995,6 +37015,10 @@ CREATE POLICY "Deny all direct access" ON "public"."updates_cache_purge_pending"
 
 
 CREATE POLICY "Deny all direct access" ON "public"."updates_cache_purge_state" AS RESTRICTIVE USING (false) WITH CHECK (false);
+
+
+
+CREATE POLICY "Deny all direct access on terminal_sessions" ON "public"."terminal_sessions" AS RESTRICTIVE USING (false) WITH CHECK (false);
 
 
 
@@ -36496,6 +37520,9 @@ CREATE POLICY "delta_sessions_read" ON "public"."delta_sessions" FOR SELECT TO "
 
 
 
+ALTER TABLE "public"."delta_version_prune_queue" ENABLE ROW LEVEL SECURITY;
+
+
 CREATE POLICY "deny_all_access" ON "public"."deleted_apps" USING (false) WITH CHECK (false);
 
 
@@ -36835,6 +37862,9 @@ ALTER TABLE "public"."storage_usage" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "public"."stripe_info" ENABLE ROW LEVEL SECURITY;
+
+
+ALTER TABLE "public"."terminal_sessions" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "public"."tmp_users" ENABLE ROW LEVEL SECURITY;
@@ -38004,6 +39034,10 @@ GRANT ALL ON FUNCTION "public"."delta_canonical_path"("p_s3_path" "text") TO "se
 
 
 
+REVOKE ALL ON FUNCTION "public"."delta_enqueue_deleted_version_files_prune"() FROM PUBLIC;
+
+
+
 REVOKE ALL ON FUNCTION "public"."delta_entry_key"("p_s3_path" "text", "p_file_name" "text", "p_file_hash" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."delta_entry_key"("p_s3_path" "text", "p_file_name" "text", "p_file_hash" "text") TO "service_role";
 
@@ -38087,6 +39121,10 @@ GRANT ALL ON FUNCTION "public"."delta_gc_lock_key"("p_app_id" "text") TO "servic
 
 
 
+REVOKE ALL ON FUNCTION "public"."delta_gc_record_known_orgs"() FROM PUBLIC;
+
+
+
 REVOKE ALL ON FUNCTION "public"."delta_gc_record_orphan_prefixes"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."delta_gc_record_orphan_prefixes"() TO "service_role";
 
@@ -38124,6 +39162,11 @@ GRANT ALL ON FUNCTION "public"."delta_gc_wait_for_lease"() TO "service_role";
 
 REVOKE ALL ON FUNCTION "public"."delta_path_key"("p_s3_path" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."delta_path_key"("p_s3_path" "text") TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."delta_prune_expired_versions"("p_max_versions" integer, "p_max_files" integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."delta_prune_expired_versions"("p_max_versions" integer, "p_max_files" integer) TO "service_role";
 
 
 
@@ -38592,6 +39635,12 @@ GRANT ALL ON FUNCTION "public"."get_org_storage_billable_bytes"("p_org_id" "uuid
 REVOKE ALL ON FUNCTION "public"."get_org_storage_usage"("orgid" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."get_org_storage_usage"("orgid" "uuid") TO "service_role";
 GRANT ALL ON FUNCTION "public"."get_org_storage_usage"("orgid" "uuid") TO "authenticated";
+
+
+
+REVOKE ALL ON FUNCTION "public"."get_org_terminal_time_unit"("p_org_id" "uuid", "p_start_date" timestamp with time zone, "p_end_date" timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."get_org_terminal_time_unit"("p_org_id" "uuid", "p_start_date" timestamp with time zone, "p_end_date" timestamp with time zone) TO "service_role";
+GRANT ALL ON FUNCTION "public"."get_org_terminal_time_unit"("p_org_id" "uuid", "p_start_date" timestamp with time zone, "p_end_date" timestamp with time zone) TO "authenticated";
 
 
 
@@ -39373,6 +40422,13 @@ GRANT ALL ON FUNCTION "public"."plugin_state_sync_enabled"() TO "service_role";
 
 REVOKE ALL ON FUNCTION "public"."plugin_state_sync_tick"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."plugin_state_sync_tick"() TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."postgrest_pre_request"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."postgrest_pre_request"() TO "service_role";
+GRANT ALL ON FUNCTION "public"."postgrest_pre_request"() TO "anon";
+GRANT ALL ON FUNCTION "public"."postgrest_pre_request"() TO "authenticated";
 
 
 
@@ -40435,6 +41491,36 @@ GRANT ALL ON FUNCTION "public"."sync_org_has_usage_credits_from_grants"() TO "se
 
 
 
+REVOKE ALL ON FUNCTION "public"."terminal_count_active_sessions"("p_org_id" "uuid", "p_now" timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."terminal_count_active_sessions"("p_org_id" "uuid", "p_now" timestamp with time zone) TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."terminal_org_limits"("p_org_id" "uuid", "p_now" timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."terminal_org_limits"("p_org_id" "uuid", "p_now" timestamp with time zone) TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."terminal_session_consume_ws_token"("p_session_key" "text", "p_token_hash" "text") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."terminal_session_consume_ws_token"("p_session_key" "text", "p_token_hash" "text") TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."terminal_session_finish"("p_session_key" "text", "p_reason" "text", "p_ended_at" timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."terminal_session_finish"("p_session_key" "text", "p_reason" "text", "p_ended_at" timestamp with time zone) TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."terminal_session_reserve"("p_session_key" "text", "p_org_id" "uuid", "p_app_id" "text", "p_apikey_id" bigint, "p_max_duration_minutes" integer, "p_max_concurrency" integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."terminal_session_reserve"("p_session_key" "text", "p_org_id" "uuid", "p_app_id" "text", "p_apikey_id" bigint, "p_max_duration_minutes" integer, "p_max_concurrency" integer) TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."terminal_session_set_ws_token"("p_session_key" "text", "p_token_hash" "text", "p_ttl_seconds" integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."terminal_session_set_ws_token"("p_session_key" "text", "p_token_hash" "text", "p_ttl_seconds" integer) TO "service_role";
+
+
+
 REVOKE ALL ON FUNCTION "public"."tombstone_deleted_org_id"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."tombstone_deleted_org_id"() TO "service_role";
 
@@ -41374,6 +42460,10 @@ GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public".
 GRANT ALL ON SEQUENCE "public"."stripe_info_id_seq" TO "anon";
 GRANT ALL ON SEQUENCE "public"."stripe_info_id_seq" TO "authenticated";
 GRANT ALL ON SEQUENCE "public"."stripe_info_id_seq" TO "service_role";
+
+
+
+GRANT ALL ON TABLE "public"."terminal_sessions" TO "service_role";
 
 
 

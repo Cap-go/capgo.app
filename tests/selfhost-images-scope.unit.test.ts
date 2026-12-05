@@ -9,6 +9,7 @@ const keys = (files: string[]) => [...imagesForFiles(files)].sort()
 const REPRESENTATIVE_FILES = [
   'supabase/migrations/20261203000000_example.sql',
   'supabase/bootstrap.sql',
+  'supabase/reference/rbac.sql',
   'supabase/seed.sql',
   'scripts/selfhost-setup.ts',
   'selfhost/capgo-setup/Dockerfile',

@@ -260,32 +260,24 @@ test.describe('Actionable onboarding setup checklist', () => {
     await page.screenshot({ path: '.context/onboarding-design/task-guides-mobile.png' })
   })
 
-  test('creates a channel through the existing animated flow and tags every milestone as todo-list activity', async ({ page }) => {
+  test('creates a channel directly with production prefilled and tags every milestone as todo-list activity', async ({ page }) => {
     await page.setViewportSize({ width: 1190, height: 1322 })
     await openTask(page, 'add_channel')
     await expect(page.locator(instructions)).toContainText('Waiting for a channel to be created')
-    await page.screenshot({ path: '.context/onboarding-design/setup-channel-action.png', fullPage: true })
     await page.locator('[data-test="setup-checklist-create-channel"]').click()
     const dialog = page.getByRole('dialog', { name: 'Create a channel', exact: true })
     await expect(dialog).toBeVisible()
-    await expect(dialog.locator('[data-test="channel-default-routing-animation"]')).toBeVisible()
-    await expect.poll(() => page.evaluate(() => (window as any).onboardingSetupPreview.channelEvents.map((event: any) => event.event))).toContain('onboarding_channel_animation_started')
-    await dialog.getByRole('button', { name: /replay/i }).click()
-    await page.screenshot({ path: '.context/onboarding-design/setup-channel-flow-routing.png', fullPage: true })
-    await dialog.locator('[data-test="channel-default-routing-continue"]').click()
-    await expect(dialog.locator('[data-test="channel-self-assign-stage"]')).toBeVisible()
-    await dialog.locator('[data-test="channel-self-assign-back"]').click()
-    await expect(dialog.locator('[data-test="channel-default-routing-animation"]')).toBeVisible()
-    await dialog.locator('[data-test="channel-default-routing-continue"]').click()
-    await dialog.locator('[data-test="channel-self-assign-continue"]').click()
-    await expect(dialog.locator('[data-test="channel-console-assign-stage"]')).toBeVisible()
-    await dialog.locator('[data-test="channel-console-assign-continue"]').click()
+    await expect(dialog.locator('[data-test="setup-checklist-channel-learn-more"]')).toHaveAttribute('href', 'https://capgo.app/docs/live-updates/channels/')
+    await expect(dialog.locator('[data-test="channel-default-routing-animation"]')).toHaveCount(0)
     await expect(dialog.locator('[data-test="channel-create-name"]')).toBeVisible()
-    await expect(dialog.locator('[data-test="channel-create-submit"]')).toBeDisabled()
+    await expect(dialog.locator('[data-test="channel-create-name"]')).toHaveValue('production')
+    await expect(dialog.locator('[data-test="channel-create-submit"]')).toBeEnabled()
     await dialog.locator('[data-test="channel-create-name"]').fill('bad channel')
     await dialog.locator('[data-test="channel-create-name"]').blur()
     await expect(dialog).toContainText('Use only letters, numbers, dots, dashes, or underscores.')
+    await expect(dialog.locator('[data-test="channel-create-submit"]')).toBeDisabled()
     await dialog.getByRole('button', { name: /production.*recommended/i }).click()
+    await expect(dialog.locator('[data-test="channel-create-submit"]')).toBeEnabled()
     await page.evaluate(() => {
       (window as any).onboardingSetupPreview.state.channelInsertError = true
     })
@@ -297,7 +289,6 @@ test.describe('Actionable onboarding setup checklist', () => {
       state.channelInsertError = false
       state.channelInsertDelayMs = 1000
     })
-    await page.screenshot({ path: '.context/onboarding-design/setup-channel-flow-create.png', fullPage: true })
     await dialog.locator('[data-test="channel-create-submit"]').click()
     await expect(dialog.locator('[data-test="setup-checklist-channel-close"]')).toBeDisabled()
     await page.keyboard.press('Escape')
@@ -321,25 +312,61 @@ test.describe('Actionable onboarding setup checklist', () => {
       created_by: '00000000-0000-4000-8000-000000000001',
     })
     expect(result.events.every((event: any) => event.properties.channel_flow_origin === 'todo_list')).toBe(true)
-    for (const event of ['onboarding_channel_flow_opened', 'onboarding_channel_animation_replayed', 'onboarding_channel_stage_backed', 'onboarding_channel_name_validation_failed', 'onboarding_channel_create_failed', 'onboarding_channel_create_submitted', 'onboarding_channel_create_succeeded', 'onboarding_channel_create_continued'])
+    for (const event of ['onboarding_channel_flow_opened', 'onboarding_channel_name_validation_failed', 'onboarding_channel_create_failed', 'onboarding_channel_create_submitted', 'onboarding_channel_create_succeeded', 'onboarding_channel_create_continued'])
       expect(result.events.map((entry: any) => entry.event)).toContain(event)
     expect(result.events.at(-1)).toMatchObject({ event: 'onboarding_channel_flow_closed', properties: { flow_exit_action: 'completed' } })
   })
 
-  test('returns to the selected task on Escape and preserves origin on animation disposal', async ({ page }) => {
+  test('confirms the default production channel instead of creating one when the app starts with it', async ({ page }) => {
+    await page.goto(`${fixture}?presetChannels=1&otaProgress=1`)
+    await page.setViewportSize({ width: 1190, height: 1322 })
+    await openTask(page, 'add_channel')
+    // Bundle-less default channels do not complete the task by themselves.
+    await expect(page.locator('[data-test="app-onboarding-cli-step-add_channel"]')).toHaveAttribute('data-status', 'pending')
+    await expect(page.locator(instructions).getByRole('heading', { name: 'Pick your channel' })).toBeVisible()
+    await expect(page.locator(instructions)).toContainText('Waiting for you to pick a channel')
+    await page.locator('[data-test="setup-checklist-create-channel"]').click()
+    const dialog = page.getByRole('dialog', { name: 'Pick your channel', exact: true })
+    await expect(dialog).toBeVisible()
+    const picker = dialog.locator('[data-test="channel-select-onboarding"]')
+    await expect(picker).toBeVisible()
+    await expect(dialog.locator('[data-test="channel-create-name"]')).toHaveCount(0)
+    await expect(picker.getByRole('radio')).toHaveCount(1)
+    await expect(picker.getByRole('radio', { name: /^production/ })).toBeChecked()
+    await dialog.locator('[data-test="channel-select-continue"]').click()
+    await expect(dialog).toHaveCount(0)
+    await expect(page.locator('[data-test="app-onboarding-cli-step-add_channel"]')).toHaveAttribute('data-status', 'done')
+    const result = await page.evaluate(() => {
+      const preview = (window as any).onboardingSetupPreview
+      return { events: preview.channelEvents, picks: preview.state.channelPicks, inserts: preview.state.channelInserts }
+    })
+    expect(result.picks).toEqual(['production'])
+    expect(result.inserts).toEqual([])
+    const events = result.events.map((entry: any) => entry.event)
+    expect(events).toContain('onboarding_channel_stage_viewed')
+    expect(events).not.toContain('onboarding_channel_select_changed')
+    expect(result.events.find((entry: any) => entry.event === 'onboarding_channel_select_continued')?.properties).toMatchObject({
+      channel_flow_origin: 'todo_list',
+      channel_stage: 'channel-select',
+      kept_default_selection: true,
+      selected_channel: 'production',
+      selection_change_count: 0,
+    })
+  })
+
+  test('returns to the selected task on Escape and preserves todo-list origin on close', async ({ page }) => {
     await openTask(page, 'add_channel')
     const create = page.locator('[data-test="setup-checklist-create-channel"]')
     await create.click()
     await expect(page.locator('[data-test="setup-checklist-channel-dialog"]')).toBeVisible()
-    await expect.poll(() => page.evaluate(() => (window as any).onboardingSetupPreview.channelEvents.map((event: any) => event.event))).toContain('onboarding_channel_animation_started')
+    await expect(page.locator('[data-test="channel-create-name"]')).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(page.getByRole('dialog')).toHaveCount(0)
     await expect(create).toBeFocused()
     await expect(page.locator(instructions).getByRole('heading', { name: 'Create a channel' })).toBeVisible()
     await expect(page.locator('[data-test="setup-checklist-progress"]')).toHaveText('0 of 7 complete')
-    await expect.poll(() => page.evaluate(() => (window as any).onboardingSetupPreview.channelEvents.map((event: any) => event.event))).toContain('onboarding_channel_animation_interrupted')
     await create.click()
-    await expect(page.locator('[data-test="channel-default-routing-animation"]')).toBeVisible()
+    await expect(page.locator('[data-test="channel-create-name"]')).toBeVisible()
     await page.locator('[data-test="setup-checklist-channel-close"]').click()
     const events = await page.evaluate(() => (window as any).onboardingSetupPreview.channelEvents)
     expect(events.filter((entry: any) => entry.event === 'onboarding_channel_flow_opened')).toHaveLength(2)
@@ -347,49 +374,15 @@ test.describe('Actionable onboarding setup checklist', () => {
     expect(events.every((entry: any) => entry.properties.channel_flow_origin === 'todo_list')).toBe(true)
   })
 
-  test('supports reduced motion on mobile and respects channel creation permissions', async ({ page }) => {
+  test('fits cleanly on mobile and respects channel creation permissions', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.emulateMedia({ colorScheme: 'dark' })
     await page.evaluate(() => {
       (window as any).onboardingSetupPreview.state.channelPermissions = false
     })
     await openTask(page, 'add_channel')
     await page.locator('[data-test="setup-checklist-create-channel"]').click()
-    await page.screenshot({ path: '.context/onboarding-design/setup-channel-flow-mobile.png', fullPage: true })
-    const routingBounds = await page.locator('[data-test="channel-default-routing-animation"]').evaluate((stage) => {
-      const bounds = stage.getBoundingClientRect()
-      return Array.from(stage.querySelectorAll('.cr-channel-card, .cr-capgo-state')).every((element) => {
-        const rect = element.getBoundingClientRect()
-        return rect.left >= bounds.left && rect.right <= bounds.right
-      })
-    })
-    expect(routingBounds).toBe(true)
-    for (const stage of ['default-routing', 'self-assign', 'console-assign']) {
-      if (stage !== 'default-routing') {
-        await page.screenshot({ path: `.context/onboarding-design/setup-channel-flow-mobile-${stage}.png`, fullPage: true })
-        if (stage === 'self-assign') {
-          const bounds = await page.locator('[data-test="channel-self-assign-stage"]').evaluate((stage) => {
-            const bounds = stage.getBoundingClientRect()
-            return Array.from(stage.querySelectorAll('.csa-routing-channel-card, .csa-capgo-state')).every((element) => {
-              const rect = element.getBoundingClientRect()
-              return rect.left >= bounds.left && rect.right <= bounds.right
-            })
-          })
-          expect(bounds).toBe(true)
-          const spacing = await page.locator('[data-test="channel-self-assign-stage"]').evaluate((stage) => {
-            const label = stage.querySelector('.csa-channels-label')!.getBoundingClientRect()
-            const cards = Array.from(stage.querySelectorAll('.csa-routing-channel-card')).map(element => element.getBoundingClientRect())
-            const validation = stage.querySelector('.csa-validation-check')!.getBoundingClientRect()
-            return { labelTop: label.top, labelBottom: label.bottom, firstCardTop: Math.min(...cards.map(card => card.top)), validationBottom: validation.bottom }
-          })
-          expect(spacing.firstCardTop).toBeGreaterThanOrEqual(spacing.labelBottom)
-          expect(spacing.labelTop).toBeGreaterThanOrEqual(spacing.validationBottom)
-        }
-      }
-      await page.locator(`[data-test="channel-${stage}-continue"]`).click()
-    }
     await expect(page.locator('[data-test="channel-create-name"]')).toBeVisible()
-    await page.locator('[data-test="channel-create-name"]').fill('production')
     await expect(page.locator('[data-test="channel-create-submit"]')).toBeDisabled()
     const result = await page.evaluate(() => ({
       events: (window as any).onboardingSetupPreview.channelEvents,
@@ -398,24 +391,18 @@ test.describe('Actionable onboarding setup checklist', () => {
     }))
     expect(result.overflow).toBe(false)
     expect(result.inserts).toEqual([])
-    expect(result.events.filter((entry: any) => entry.event === 'onboarding_channel_reduced_motion_shown')).toHaveLength(3)
     expect(result.events).toContainEqual(expect.objectContaining({ event: 'onboarding_channel_create_loaded', properties: expect.objectContaining({ permission_state: 'denied', channel_flow_origin: 'todo_list' }) }))
-    await page.emulateMedia({ colorScheme: 'dark' })
-    await page.locator('[data-test="channel-create-submit"]').scrollIntoViewIfNeeded()
-    await page.screenshot({ path: '.context/onboarding-design/setup-channel-flow-mobile-dark.png', fullPage: true })
   })
 
-  test('reuses a channel created while explanations are open without inserting another one in either checklist version', async ({ page }) => {
+  test('reuses an existing channel without inserting another one in either checklist version', async ({ page }) => {
     for (const version of [1, 2]) {
       await page.goto(`${fixture}?version=${version}`)
-      await openTask(page, 'add_channel')
-      await page.locator('[data-test="setup-checklist-create-channel"]').click()
       await page.evaluate(() => {
         const preview = (window as any).onboardingSetupPreview
         preview.state.channels = [{ id: 9, app_id: preview.appId.value, name: 'existing', public: true, allow_device_self_set: false }]
       })
-      for (const stage of ['default-routing', 'self-assign', 'console-assign'])
-        await page.locator(`[data-test="channel-${stage}-continue"]`).click()
+      await openTask(page, 'add_channel')
+      await page.locator('[data-test="setup-checklist-create-channel"]').click()
       await expect(page.locator('[data-test="channel-create-success"]')).toBeVisible()
       await expect(page.locator('[data-test="channel-create-success"]')).toContainText('existing')
       await page.locator('[data-test="channel-create-continue"]').click()

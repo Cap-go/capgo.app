@@ -42,6 +42,8 @@ interface Props {
   addDisabled?: boolean
   addTooltip?: string
   addButtonTestId?: string
+  /** One line under the empty-state title: what shows up here and how it gets here. */
+  emptyDescription?: string
   exportable?: boolean
   exportLoading?: boolean
   search?: string
@@ -647,7 +649,7 @@ const paginationClass = computed(() => props.mobileFixedPagination
           >
             <div
               v-if="filterActivated"
-              class="absolute inline-flex items-center justify-center min-w-5 h-5 px-1 text-[10px] font-bold text-white bg-blue-600 border-2 border-white rounded-full -top-2 -right-2 dark:border-slate-900"
+              class="absolute inline-flex items-center justify-center min-w-5 h-5 px-1 text-xs font-semibold text-white bg-blue-600 border-2 border-white rounded-full -top-2 -right-2 dark:border-slate-900"
             >
               {{ filterActivated }}
             </div>
@@ -740,7 +742,7 @@ const paginationClass = computed(() => props.mobileFixedPagination
     <slot name="table-notice" />
     <div class="block">
       <table id="custom_table" class="native-table-pad w-full text-sm text-left text-slate-600 pb-14 md:pb-0 dark:text-slate-300">
-        <thead class="text-[11px] font-semibold tracking-wider uppercase border-y border-slate-200 text-slate-500 bg-slate-50 dark:border-white/10 dark:text-slate-400 dark:bg-white/[0.03]">
+        <thead class="text-xs font-semibold tracking-wide uppercase border-y border-slate-200 text-slate-500 bg-slate-50 dark:border-white/10 dark:text-slate-400 dark:bg-white/[0.03]">
           <tr>
             <th v-if="props.massSelect" class="px-4 md:px-6" />
             <th
@@ -808,7 +810,7 @@ const paginationClass = computed(() => props.mobileFixedPagination
                             :disabled="isActionDisabled(action, elem)"
                             :aria-label="getActionTitle(action, elem)"
                             :data-test="action.testId ? (typeof action.testId === 'function' ? action.testId(elem) : action.testId) : undefined"
-                            class="inline-flex items-center justify-center size-8 text-slate-400 rounded-md cursor-pointer transition-colors hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-slate-400"
+                            class="inline-flex items-center justify-center size-8 text-slate-500 rounded-md cursor-pointer transition-colors duration-150 ease-out hover:text-slate-900 hover:bg-slate-100 active:bg-slate-200 dark:text-slate-400 dark:hover:bg-white/10 dark:active:bg-white/15 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-slate-400"
                             @click.stop="action.onClick(elem)"
                           >
                             <component :is="action.icon" />
@@ -826,7 +828,7 @@ const paginationClass = computed(() => props.mobileFixedPagination
                     <template v-else-if="col.icon">
                       <button
                         type="button"
-                        class="inline-flex items-center justify-center size-8 text-slate-400 rounded-md cursor-pointer transition-colors hover:text-slate-900 hover:bg-slate-100 dark:hover:bg-white/10 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500"
+                        class="inline-flex items-center justify-center size-8 text-slate-500 rounded-md cursor-pointer transition-colors duration-150 ease-out hover:text-slate-900 hover:bg-slate-100 active:bg-slate-200 dark:text-slate-400 dark:hover:bg-white/10 dark:active:bg-white/15 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500"
                         :aria-label="col.label"
                         @click.stop="col.onClick ? col.onClick(elem) : () => { }"
                       >
@@ -858,14 +860,42 @@ const paginationClass = computed(() => props.mobileFixedPagination
           <tr>
             <td
               :colspan="columns.length + (props.massSelect ? 1 : 0)"
-              class="px-4 py-10 text-center text-slate-500 md:px-6 dark:text-slate-400"
+              class="px-4 py-10 text-center text-slate-600 md:px-6 dark:text-slate-300"
             >
               <slot
                 name="empty-state"
                 :clear-filters="clearViewFilters"
                 :has-active-filters="hasActiveViewFilters"
               >
-                {{ t("no_elements_found") }}
+                <div class="flex flex-col items-center mx-auto max-w-md" data-test="data-table-empty-state">
+                  <p class="text-base font-semibold text-slate-900 dark:text-white">
+                    {{ t("no_elements_found") }}
+                  </p>
+                  <p v-if="hasActiveViewFilters" class="mt-2 text-sm">
+                    {{ t('data-table-empty-filtered') }}
+                  </p>
+                  <p v-else-if="emptyDescription" class="mt-2 text-sm">
+                    {{ emptyDescription }}
+                  </p>
+                  <button
+                    v-if="hasActiveViewFilters"
+                    type="button"
+                    class="mt-4 d-btn d-btn-outline d-btn-sm rounded-lg"
+                    data-test="data-table-empty-clear"
+                    @click="clearViewFilters"
+                  >
+                    {{ t('clear-filters') }}
+                  </button>
+                  <button
+                    v-else-if="showAdd && !addDisabled"
+                    type="button"
+                    class="mt-4 d-btn d-btn-primary d-btn-sm rounded-lg"
+                    data-test="data-table-empty-add"
+                    @click="handleAddClick"
+                  >
+                    {{ t('add-one') }}
+                  </button>
+                </div>
               </slot>
             </td>
           </tr>
@@ -907,13 +937,13 @@ const paginationClass = computed(() => props.mobileFixedPagination
       </span>
       <ul class="inline-flex items-center gap-1">
         <li>
-          <button type="button" class="inline-flex items-center justify-center size-8 rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors dark:border-white/10 dark:bg-white/5 dark:text-slate-300 enabled:hover:bg-slate-50 enabled:hover:text-slate-900 dark:enabled:hover:bg-white/10 dark:enabled:hover:text-white disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500" :disabled="!canPrev()" @click="fastBackward">
+          <button type="button" class="inline-flex items-center justify-center size-8 rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors duration-150 ease-out dark:border-white/10 dark:bg-white/5 dark:text-slate-300 enabled:hover:bg-slate-50 enabled:hover:text-slate-900 enabled:active:bg-slate-100 dark:enabled:hover:bg-white/10 dark:enabled:hover:text-white dark:enabled:active:bg-white/15 disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500" :disabled="!canPrev()" @click="fastBackward">
             <span class="sr-only">{{ t("fast-backward") }}</span>
             <IconFastBackward class="w-4 h-4" />
           </button>
         </li>
         <li>
-          <button type="button" class="inline-flex items-center justify-center size-8 rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors dark:border-white/10 dark:bg-white/5 dark:text-slate-300 enabled:hover:bg-slate-50 enabled:hover:text-slate-900 dark:enabled:hover:bg-white/10 dark:enabled:hover:text-white disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500" :disabled="!canPrev()" @click="prev">
+          <button type="button" class="inline-flex items-center justify-center size-8 rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors duration-150 ease-out dark:border-white/10 dark:bg-white/5 dark:text-slate-300 enabled:hover:bg-slate-50 enabled:hover:text-slate-900 enabled:active:bg-slate-100 dark:enabled:hover:bg-white/10 dark:enabled:hover:text-white dark:enabled:active:bg-white/15 disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500" :disabled="!canPrev()" @click="prev">
             <span class="sr-only">{{ t("previous") }}</span>
             <IconPrev class="w-4 h-4" />
           </button>
@@ -927,13 +957,13 @@ const paginationClass = computed(() => props.mobileFixedPagination
           </span>
         </li>
         <li>
-          <button type="button" class="inline-flex items-center justify-center size-8 rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors dark:border-white/10 dark:bg-white/5 dark:text-slate-300 enabled:hover:bg-slate-50 enabled:hover:text-slate-900 dark:enabled:hover:bg-white/10 dark:enabled:hover:text-white disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500" :disabled="!canNext()" @click="next">
+          <button type="button" class="inline-flex items-center justify-center size-8 rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors duration-150 ease-out dark:border-white/10 dark:bg-white/5 dark:text-slate-300 enabled:hover:bg-slate-50 enabled:hover:text-slate-900 enabled:active:bg-slate-100 dark:enabled:hover:bg-white/10 dark:enabled:hover:text-white dark:enabled:active:bg-white/15 disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500" :disabled="!canNext()" @click="next">
             <span class="sr-only">{{ t("next") }}</span>
             <IconNext class="w-4 h-4" />
           </button>
         </li>
         <li>
-          <button type="button" class="inline-flex items-center justify-center size-8 rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors dark:border-white/10 dark:bg-white/5 dark:text-slate-300 enabled:hover:bg-slate-50 enabled:hover:text-slate-900 dark:enabled:hover:bg-white/10 dark:enabled:hover:text-white disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500" :disabled="!canNext()" @click="fastForward">
+          <button type="button" class="inline-flex items-center justify-center size-8 rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors duration-150 ease-out dark:border-white/10 dark:bg-white/5 dark:text-slate-300 enabled:hover:bg-slate-50 enabled:hover:text-slate-900 enabled:active:bg-slate-100 dark:enabled:hover:bg-white/10 dark:enabled:hover:text-white dark:enabled:active:bg-white/15 disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500" :disabled="!canNext()" @click="fastForward">
             <span class="sr-only"> {{ t("fast-forward") }} </span>
             <IconFastForward class="w-4 h-4" />
           </button>

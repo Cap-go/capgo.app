@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import type { App } from 'vue'
+import { PiniaColada, useQueryCache } from '@pinia/colada'
 import { createPinia } from 'pinia'
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, createApp, nextTick, reactive, ref, watch } from 'vue'
@@ -76,6 +77,17 @@ async function mountSettings() {
   await catalog.fetchApps()
   mounted = createApp({ ...AppSetting, render: () => null }, { appId: 'com.example.deleting' })
   mounted.use(pinia)
+  mounted.use(PiniaColada)
+  const queryCache = useQueryCache(pinia)
+  const appsPageEntry = queryCache.ensure({
+    key: ['apps-page', 'user-1', 'org-example', 1, ''],
+    query: async () => ({ rows: mocks.apps, total: mocks.apps.length, canCreateApp: true }),
+  })
+  queryCache.setEntryState(appsPageEntry, {
+    status: 'success',
+    data: { rows: mocks.apps, total: mocks.apps.length, canCreateApp: true },
+    error: null,
+  })
   mounted.use(createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false, messages: { en: {} } }))
   const instance = mounted.mount(document.createElement('div'))
   await nextTick()
@@ -83,15 +95,17 @@ async function mountSettings() {
   assert(settings && typeof settings === 'object')
   assert('deletionConfirmation' in settings && 'deleteApp' in settings && typeof settings.deleteApp === 'function')
   settings.deletionConfirmation = 'com.example.deleting'
-  return { catalog, deleteApp: settings.deleteApp, settings }
+  return { catalog, deleteApp: settings.deleteApp, queryCache, settings }
 }
 
 describe('app settings catalog invalidation', () => {
-  it('revalidates the shared dashboard catalog after deleting the last app', async () => {
-    const { catalog, deleteApp } = await mountSettings()
+  it('revalidates the shared dashboard catalog and removes apps-page cache after deleting the last app', async () => {
+    const { catalog, deleteApp, queryCache } = await mountSettings()
+    expect(queryCache.getEntries({ key: ['apps-page'] })).toHaveLength(1)
     await deleteApp()
     await catalog.fetchApps()
 
+    expect(queryCache.getEntries({ key: ['apps-page'] })).toHaveLength(0)
     expect(catalog.apps).toEqual([])
     expect(catalog.isLoaded).toBe(true)
     expect(mocks.push).toHaveBeenCalledWith('/apps')
@@ -100,11 +114,12 @@ describe('app settings catalog invalidation', () => {
     expect(vi.mocked(invokeCapgoApi).mock.invocationCallOrder[0]).toBeLessThan(mocks.deleteApp.mock.invocationCallOrder[0]!)
   })
 
-  it('keeps the shared catalog if the app deletion fails', async () => {
-    const { catalog, deleteApp } = await mountSettings()
+  it('keeps the shared catalog and apps-page cache if the app deletion fails', async () => {
+    const { catalog, deleteApp, queryCache } = await mountSettings()
     mocks.deleteApp.mockResolvedValueOnce({ error: { message: 'Deletion failed' } })
     await deleteApp()
 
+    expect(queryCache.getEntries({ key: ['apps-page'] })).toHaveLength(1)
     expect(catalog.appIds).toEqual(['com.example.deleting'])
     expect(catalog.isLoaded).toBe(true)
     expect(mocks.deleteApp).toHaveBeenCalledOnce()

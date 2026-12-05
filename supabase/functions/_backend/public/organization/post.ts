@@ -229,9 +229,10 @@ async function insertOrgForApiKey(
          created_by,
          management_email,
          website,
-         onboarding
+         onboarding,
+         default_channels_enabled
        )
-       VALUES ($1::uuid, $2::varchar, $3::uuid, $4::varchar, $5::varchar, $6::jsonb)`,
+       VALUES ($1::uuid, $2::varchar, $3::uuid, $4::varchar, $5::varchar, $6::jsonb, true)`,
       [org.id, org.name, org.created_by, org.management_email, org.website, JSON.stringify(org.onboarding)],
     )
 
@@ -340,8 +341,8 @@ export async function post(
         const principal = authPrincipal(c, auth)
         try {
           await withRlsContext(c, principal, client => client.query(
-            `INSERT INTO public.orgs (id, name, created_by, management_email, website, onboarding)
-             VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+            `INSERT INTO public.orgs (id, name, created_by, management_email, website, onboarding, default_channels_enabled)
+             VALUES ($1, $2, $3, $4, $5, $6::jsonb, true)`,
             [id, name, created_by, management_email, orgWebsite, JSON.stringify(orgOnboarding)],
           ))
         }

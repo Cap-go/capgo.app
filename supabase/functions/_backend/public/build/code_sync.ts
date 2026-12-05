@@ -51,7 +51,7 @@ function trimTrailingSlashes(value: string): string {
 
 export function codeSyncSetupUrl(c: Context, appId: string): string {
   const base = trimTrailingSlashes(getEnv(c, 'WEBAPP_URL') || 'https://console.capgo.app')
-  return `${base}/app/${encodeURIComponent(appId)}/builds#code-sync`
+  return `${base}/app/${encodeURIComponent(appId)}/builds/credentials#code-sync`
 }
 
 /** Accepts `owner/name`, `https://github.com/owner/name(.git)` and `git@github.com:owner/name.git`. */

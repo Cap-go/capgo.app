@@ -24,7 +24,7 @@ import type { UserOnboardingProgress, UserOnboardingSetupStage, UserOnboardingSt
 import mime from 'mime'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import IconCopy from '~icons/ion/copy-outline'
 import IconArrowRight from '~icons/lucide/arrow-right'
@@ -89,7 +89,7 @@ import {
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
 import { withOnboardingChannelOrigin } from '~/utils/onboardingChannelAnalytics'
 import { onboardingPlanStops } from '~/utils/onboardingPlanStops'
-import { canEditInitialOnboardingName, consumeProfileOnboardingHandoff, initialProfileOnboardingProgressSteps, initialProfileOnboardingSteps, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readOnboardingCompanyName } from '~/utils/onboardingProfile'
+import { canEditInitialOnboardingName, consumeProfileOnboardingHandoff, initialProfileOnboardingProgressSteps, initialProfileOnboardingSteps, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readOnboardingCompanyName, readProfileDevelopmentEnvironment } from '~/utils/onboardingProfile'
 import {
   createOnboardingDetailsFieldDebouncer,
   createOnboardingProgressTracker,
@@ -150,6 +150,7 @@ const props = defineProps<{
   newOrganization?: boolean
 }>()
 
+const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
 const capgo = useConsole()
@@ -240,11 +241,12 @@ const storeUrl = ref('')
 const iconStoreUrl = ref('')
 const importedStoreAppId = ref('')
 const manualAppId = ref('')
+const confirmedGeneratedAppId = ref('')
 const appIdSuggestions = ref<string[]>([])
 const appIdFeedback = ref('')
 const hasEditedAppId = ref(false)
 const storeAppIdLookupFailed = ref(false)
-const selectedDevelopmentEnvironment = ref<OnboardingDevelopmentEnvironment | null>(null)
+const selectedDevelopmentEnvironment = ref<OnboardingDevelopmentEnvironment | null>(readProfileDevelopmentEnvironment(main.user?.onboarding))
 const skippedPublishAppQuestion = ref(false)
 const billingAccount = ref<'ee' | 'us' | undefined>()
 const selectedIntent = ref<OnboardingIntent | null>(null)
@@ -270,7 +272,7 @@ const orgNameInput = ref(profileCompanyName.value)
 const hasEditedOrgName = ref(!!profileCompanyName.value)
 const estimatedUsersIndex = ref<number | null>(null)
 const isStoreImportOpen = ref(false)
-const isAppIdAdvancedOpen = ref(false)
+const appIdInput = ref<HTMLInputElement | null>(null)
 const isStoreIconImportOpen = ref(false)
 const isAppDetailsNavigationPending = computed(() => (
   isSubmitting.value || isImportingStore.value || isImportingStoreIcon.value
@@ -497,12 +499,13 @@ const suggestedAppId = computed(() => {
     return storeAppId
 
   const orgSlug = props.preOrg
-    ? slugifyOnboardingSegment(appName.value || 'mobile-app')
+    ? slugifyOnboardingSegment(orgNameInput.value.trim() || appName.value || 'mobile-app')
     : slugifyOnboardingSegment(currentOrg.value?.name || 'capgo')
   const appSlug = slugifyOnboardingSegment(appName.value || 'mobile-app')
-  return `com.${orgSlug}.${appSlug}`
+  return orgSlug === appSlug ? `com.${orgSlug}.app` : `com.${orgSlug}.${appSlug}`
 })
-const generatedAppId = computed(() => createdApp.value?.app_id || manualAppId.value.trim() || suggestedAppId.value)
+const displaySuggestedAppId = computed(() => confirmedGeneratedAppId.value || suggestedAppId.value)
+const generatedAppId = computed(() => createdApp.value?.app_id || manualAppId.value.trim() || confirmedGeneratedAppId.value || suggestedAppId.value)
 const appDetailsPrimaryActionLabel = computed(() => {
   if (appDetailsStep.value === 'icon')
     return iconPreview.value ? t('app-onboarding-continue') : t('app-onboarding-skip-icon')
@@ -661,8 +664,17 @@ function trackOrganizationEvent(
 }
 
 function trackChannelEvent(name: OnboardingChannelEvent, details: OnboardingChannelEventProperties) {
-  progressTracker?.trackStepEvent(name, 'channel', {
-    ...withOnboardingChannelOrigin(details),
+  const enrichedDetails = withOnboardingChannelOrigin(details)
+  const preferredStep: OnboardingAnalyticsStep = enrichedDetails.channel_flow_origin === 'todo_list' || flowStep.value === 'setup'
+    ? 'setup'
+    : 'channel'
+  let step: OnboardingAnalyticsStep = 'setup'
+  if (trackedAnalyticsSteps.includes(preferredStep))
+    step = preferredStep
+  else if (trackedAnalyticsSteps.includes('channel'))
+    step = 'channel'
+  progressTracker?.trackStepEvent(name, step, {
+    ...enrichedDetails,
     app_id: createdApp.value?.app_id,
     existing_app: existingApp.value ?? undefined,
     intent: selectedIntent.value ?? undefined,
@@ -796,6 +808,7 @@ function snapshotOnboardingProgress(status: UserOnboardingStatus = 'in_progress'
     setupStage: flowStep.value === 'channel' ? setupStage.value : flowStep.value === 'setup' ? 'cli' : undefined,
     appName: appName.value,
     appId: createdApp.value?.app_id ?? (selectedAppIdSource.value === 'generated' ? '' : generatedAppId.value),
+    generatedAppId: !createdApp.value && selectedAppIdSource.value === 'generated' ? confirmedGeneratedAppId.value : '',
     existingApp: existingApp.value,
     existingAppSetup: existingAppSetup.value,
     storeUrl: storeUrl.value,
@@ -906,12 +919,12 @@ async function resetOnboardingForm() {
   existingAppSetup.value = 'manual'
   appName.value = ''
   manualAppId.value = ''
+  confirmedGeneratedAppId.value = ''
   hasEditedAppId.value = false
   orgNameInput.value = ''
   hasEditedOrgName.value = false
   estimatedUsersIndex.value = null
   isStoreImportOpen.value = false
-  isAppIdAdvancedOpen.value = false
   isStoreIconImportOpen.value = false
   createdApp.value = null
   preOrgCreatedOrganizationId.value = null
@@ -946,8 +959,7 @@ function applyOnboardingProgress(progress: ReturnType<typeof parseUserOnboarding
     : resumableStep
   setupStage.value = resolveSetupStage(progress)
   if (progress.details_step === 'app_id') {
-    appDetailsStep.value = 'icon'
-    isAppIdAdvancedOpen.value = true
+    appDetailsStep.value = 'name'
   }
   else if (progress.details_step) {
     appDetailsStep.value = progress.details_step
@@ -971,6 +983,10 @@ function applyOnboardingProgress(progress: ReturnType<typeof parseUserOnboarding
   if (progress.app_id) {
     manualAppId.value = progress.app_id
     hasEditedAppId.value = true
+    confirmedGeneratedAppId.value = ''
+  }
+  else {
+    confirmedGeneratedAppId.value = progress.generated_app_id ?? ''
   }
   if (progress.store_url)
     storeUrl.value = progress.store_url
@@ -1408,6 +1424,7 @@ async function importStoreMetadata() {
     storeAppIdLookupFailed.value = appIdLookupFailed
     importedStoreAppId.value = importedAppId
     if (importedAppId && manualAppId.value === manualAppIdAtRequest) {
+      confirmedGeneratedAppId.value = ''
       manualAppId.value = importedAppId
       hasEditedAppId.value = false
       appIdFeedback.value = ''
@@ -1641,20 +1658,22 @@ function onIconPickerClosedWithoutSelection() {
 }
 
 function onAppNameInput(event: Event) {
+  confirmedGeneratedAppId.value = ''
   detailsFieldTracker.schedule('onboarding_app_name_entered', 'app_name', 'app_name', (event.target as HTMLInputElement).value)
 }
 
 function onAppIdInput(event: Event) {
+  confirmedGeneratedAppId.value = ''
   hasEditedAppId.value = true
   manualAppId.value = (event.target as HTMLInputElement).value
   appIdFeedback.value = ''
   appIdSuggestions.value = []
-  detailsFieldTracker.schedule('onboarding_app_id_entered', 'app_id', 'app_icon', manualAppId.value)
+  detailsFieldTracker.schedule('onboarding_app_id_entered', 'app_id', 'app_name', manualAppId.value)
 }
 
 function onStoreUrlInput(event: Event) {
   storeAppIdLookupFailed.value = false
-  detailsFieldTracker.schedule('onboarding_store_url_entered', 'store_url', 'app_icon', (event.target as HTMLInputElement).value)
+  detailsFieldTracker.schedule('onboarding_store_url_entered', 'store_url', 'app_name', (event.target as HTMLInputElement).value)
 }
 
 function onIconStoreUrlInput(event: Event) {
@@ -1676,6 +1695,7 @@ function openAppIdHelp() {
 }
 
 function applyAppIdSuggestion(suggestion: string) {
+  confirmedGeneratedAppId.value = ''
   hasEditedAppId.value = true
   manualAppId.value = suggestion
   appIdFeedback.value = ''
@@ -1701,13 +1721,11 @@ function continueFromAppName() {
     toast.error(t('app-onboarding-toast-existing-required'))
     return
   }
+  if (!ensureValidAppId())
+    return
 
+  confirmedGeneratedAppId.value = manualAppId.value.trim() ? '' : displaySuggestedAppId.value
   completeAndViewAppDetailsStep('icon', { appId: generatedAppId.value, appName: appName.value.trim() })
-}
-
-function toggleAppIdAdvanced() {
-  isAppIdAdvancedOpen.value = !isAppIdAdvancedOpen.value
-  trackDetailsEvent(isAppIdAdvancedOpen.value ? 'onboarding_app_id_advanced_shown' : 'onboarding_app_id_advanced_hidden')
 }
 
 function continueFromCurrentAppDetailsStep() {
@@ -1740,10 +1758,12 @@ function finishAppDetails() {
 function returnToAppIdAfterConflict() {
   const previousAnalyticsStep = analyticsStepFor(flowStep.value)
   flowStep.value = 'details'
-  appDetailsStep.value = 'icon'
-  isAppIdAdvancedOpen.value = true
-  progressTracker?.viewStep('app_icon', previousAnalyticsStep)
+  appDetailsStep.value = 'name'
+  progressTracker?.viewStep('app_name', previousAnalyticsStep)
   schedulePersistOnboardingProgress()
+  void nextTick(() => {
+    appIdInput.value?.focus()
+  })
 }
 
 async function uploadIcon(appId: string, iconSourceUrl?: string) {
@@ -1842,6 +1862,7 @@ function restoreDraftState() {
   appName.value = draft.appName
   if (!hasEditedOrgName.value)
     orgNameInput.value = draft.appName.trim()
+  confirmedGeneratedAppId.value = ''
   manualAppId.value = draft.appId
   hasEditedAppId.value = true
   existingApp.value = draft.existingApp
@@ -2018,6 +2039,9 @@ function continuePreOrgDetails() {
   if (!ensureValidAppId())
     return
 
+  if (!confirmedGeneratedAppId.value && !manualAppId.value.trim())
+    confirmedGeneratedAppId.value = displaySuggestedAppId.value
+
   // Store publication is unrelated to whether the user already has a mobile project.
   existingApp.value = true
 
@@ -2192,7 +2216,7 @@ function trackChannelStageTransition(nextStage: OnboardingChannelStage | 'setup'
   )
 }
 
-const previousSetupStage: Partial<Record<SetupStage, OnboardingChannelStage>> = {
+const previousSetupStage: Partial<Record<SetupStage, Exclude<OnboardingChannelStage, 'channel-select'>>> = {
   'channel-self-assign': 'channel-routing',
   'channel-console-assign': 'channel-self-assign',
   'channel-create': 'channel-console-assign',
@@ -2261,18 +2285,18 @@ async function createAppRecord(options?: { nextStep?: 'organization' }): Promise
       iosStoreUrl: normalizedStoreUrls.iosStoreUrl,
       androidStoreUrl: normalizedStoreUrls.androidStoreUrl,
       orgName: currentOrg.value?.name,
-      fallbackBaseId: suggestedAppId.value,
+      fallbackBaseId: displaySuggestedAppId.value,
     }, {
       defaultMessage: t('app-onboarding-toast-create-error'),
       statusMessage: status => t('app-onboarding-toast-create-error-status', { status }),
     })
 
     if (createResult.ok === false) {
-      if (createResult.reason === 'all_conflicts') {
+      if (createResult.reason === 'conflict') {
         creationFailureTracked = true
         trackDetailsEvent('onboarding_app_creation_failed', {
           app_id_source: creationAppIdSource,
-          failure_reason: 'all_conflicts',
+          failure_reason: 'conflict',
           has_icon: creationIconSource !== 'none',
           icon_source: creationIconSource,
         })
@@ -2300,21 +2324,8 @@ async function createAppRecord(options?: { nextStep?: 'organization' }): Promise
     const responseData = createResult.app
     appId = createResult.usedAppId
     manualAppId.value = createResult.usedAppId
-    if (createResult.wasRetried) {
-      appIdFeedback.value = t('app-onboarding-appid-taken-switched', {
-        original: createResult.originalAppId,
-        replacement: createResult.usedAppId,
-      })
-      appIdSuggestions.value = buildAlternativeAppIds(createResult.originalAppId, {
-        orgName: currentOrg.value?.name,
-        fallbackBaseId: suggestedAppId.value,
-      })
-      toast.info(appIdFeedback.value)
-    }
-    else {
-      appIdFeedback.value = ''
-      appIdSuggestions.value = []
-    }
+    appIdFeedback.value = ''
+    appIdSuggestions.value = []
 
     const restoredLocalIconSource = localIconPreview.value.startsWith('data:image/') ? localIconPreview.value : ''
     const importedIconSource = canUseStoreImportPreview.value ? storeIconPreview.value : ''
@@ -2737,6 +2748,14 @@ onMounted(async () => {
       appDetailsStep.value = 'name'
       existingApp.value = true
       existingAppSetup.value = 'manual'
+      if (
+        (route.query?.appIdConflict ?? router.currentRoute?.value?.query?.appIdConflict) === '1'
+        && restoreDraftState()
+        && manualAppId.value.trim()
+      ) {
+        appIdFeedback.value = t('app-onboarding-appid-taken-pick-another', { appId: manualAppId.value.trim() })
+        appIdSuggestions.value = buildAlternativeAppIds(manualAppId.value.trim(), { orgName: currentOrg.value?.name })
+      }
     }
     else if (await leaveSplashIfAlreadySetup()) {
       onboardingProgressPersistence.abort()
@@ -2748,6 +2767,7 @@ onMounted(async () => {
     startApiKeyLoading()
   }
   finally {
+    await nextTick()
     isHydratingOnboarding.value = false
     let onboardingPersistResult: OnboardingPersistResult = 'skipped'
     if (!onboardingFlowDisposed && !onboardingProgressPersistence.isAborted()) {
@@ -2828,7 +2848,7 @@ watch(appName, (value) => {
   schedulePersistOnboardingProgress()
 }, { immediate: true })
 
-watch([orgNameInput, storeUrl, selectedDevelopmentEnvironment, selectedIntent, existingAppSetup, estimatedUsersIndex, manualAppId, importedStoreAppId], () => {
+watch([orgNameInput, storeUrl, selectedDevelopmentEnvironment, selectedIntent, existingAppSetup, estimatedUsersIndex, manualAppId, confirmedGeneratedAppId, importedStoreAppId], () => {
   schedulePersistOnboardingProgress()
 })
 
@@ -3008,6 +3028,9 @@ defineExpose({
                 <p class="mt-3 max-w-full truncate text-base font-semibold text-slate-950 dark:text-white">
                   {{ appName.trim() || t('app-onboarding-preview-placeholder') }}
                 </p>
+                <p class="mt-0.5 max-w-full truncate font-mono text-xs text-slate-500 dark:text-slate-400">
+                  {{ generatedAppId }}
+                </p>
               </div>
 
               <div class="contents">
@@ -3027,17 +3050,108 @@ defineExpose({
                   </div>
                 </div>
 
-                <div v-if="appDetailsStep === 'name'" class="mb-6">
-                  <label for="app-onboarding-name" class="text-sm font-medium text-slate-800 dark:text-slate-200">{{ t('app-name') }}</label>
-                  <input
-                    id="app-onboarding-name"
-                    v-model="appName"
-                    data-test="app-onboarding-name"
-                    class="mt-2 min-h-12 w-full rounded-xl border border-slate-300 bg-white px-4 text-sm text-slate-950 outline-none transition placeholder:text-slate-400 focus:border-primary-500 focus:ring-2 focus:ring-primary-500/10 dark:border-white/20 dark:bg-slate-950/90 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-primary-500 dark:focus:ring-primary-500/30"
-                    :placeholder="t('app-onboarding-name-placeholder')"
-                    maxlength="100"
-                    @input="onAppNameInput"
-                  >
+                <div v-if="appDetailsStep === 'name'" class="mb-6 space-y-5">
+                  <div>
+                    <label for="app-onboarding-name" class="text-sm font-medium text-slate-800 dark:text-slate-200">{{ t('app-name') }} <span class="text-red-500" aria-hidden="true">*</span></label>
+                    <input
+                      id="app-onboarding-name"
+                      v-model="appName"
+                      data-test="app-onboarding-name"
+                      required
+                      class="mt-2 min-h-12 w-full rounded-xl border border-slate-300 bg-white px-4 text-sm text-slate-950 outline-none transition placeholder:text-slate-400 focus:border-primary-500 focus:ring-2 focus:ring-primary-500/10 dark:border-white/20 dark:bg-slate-950/90 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-primary-500 dark:focus:ring-primary-500/30"
+                      :placeholder="t('app-onboarding-name-placeholder')"
+                      maxlength="100"
+                      @input="onAppNameInput"
+                    >
+                  </div>
+
+                  <div>
+                    <label for="app-onboarding-app-id" class="text-sm font-medium text-slate-800 dark:text-slate-200">{{ t('app-id') }}</label>
+                    <input
+                      id="app-onboarding-app-id"
+                      ref="appIdInput"
+                      :value="manualAppId"
+                      data-test="app-onboarding-app-id"
+                      class="onboarding-app-id-input mt-2 min-h-12 w-full rounded-xl border border-slate-300 bg-white px-4 font-mono text-sm text-slate-950 outline-none transition placeholder:text-slate-400 focus:border-primary-500 focus:ring-2 focus:ring-primary-500/10 dark:border-white/20 dark:bg-slate-950/90 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-primary-500 dark:focus:ring-primary-500/30"
+                      :placeholder="displaySuggestedAppId"
+                      @input="onAppIdInput"
+                    >
+                    <div class="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm leading-6 text-slate-500 dark:text-slate-400">
+                      <i18n-t keypath="app-onboarding-app-id-visible-helper" tag="span">
+                        <template #appId>
+                          <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs font-medium text-slate-700 dark:bg-white/10 dark:text-slate-200">{{ displaySuggestedAppId }}</code>
+                        </template>
+                      </i18n-t>
+                      <button
+                        type="button"
+                        class="text-sm font-medium text-primary-500 underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+                        data-test="app-onboarding-appid-learn-more"
+                        @click="openAppIdHelp()"
+                      >
+                        {{ t('app-onboarding-app-id-learn-more') }}
+                      </button>
+                    </div>
+                    <output v-if="appIdFeedback" class="mt-2 block text-sm font-medium text-amber-700 dark:text-amber-300" for="app-onboarding-app-id">
+                      {{ appIdFeedback }}
+                    </output>
+                    <div v-if="appIdSuggestions.length > 0" class="mt-3 flex flex-wrap gap-2">
+                      <button
+                        v-for="suggestion in appIdSuggestions"
+                        :key="suggestion"
+                        type="button"
+                        class="min-h-9 rounded-full border border-slate-300 bg-white px-3 py-1 font-mono text-xs text-slate-700 transition hover:border-primary-500/40 hover:text-primary-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 dark:border-white/20 dark:bg-slate-950/90 dark:text-slate-200 dark:hover:border-white/30 dark:hover:text-white"
+                        @click="applyAppIdSuggestion(suggestion)"
+                      >
+                        {{ suggestion }}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="onboarding-store-import overflow-hidden rounded-xl border border-slate-200 bg-slate-50 dark:border-white/15 dark:bg-slate-950/60">
+                    <button
+                      type="button"
+                      class="flex min-h-12 w-full items-center justify-between gap-3 px-4 py-3 text-left text-sm font-semibold text-slate-800 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500 dark:text-slate-200 dark:hover:bg-slate-900"
+                      data-test="app-onboarding-toggle-store-import"
+                      :aria-expanded="isStoreImportOpen"
+                      aria-controls="app-onboarding-store-import-panel"
+                      @click="toggleStoreImport"
+                    >
+                      <span class="flex items-center gap-2">
+                        <IconStore class="h-4 w-4" />
+                        {{ t('app-onboarding-v2-store-import-toggle') }}
+                      </span>
+                      <IconChevronUp v-if="isStoreImportOpen" class="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
+                      <IconChevronDown v-else class="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
+                    </button>
+
+                    <div v-if="isStoreImportOpen" id="app-onboarding-store-import-panel" class="space-y-3 border-t border-slate-200 p-4 dark:border-white/15">
+                      <label for="app-onboarding-v2-store-url" class="text-sm font-medium text-slate-800 dark:text-slate-200">
+                        {{ t('app-onboarding-store-link-label') }}
+                      </label>
+                      <div class="space-y-3">
+                        <input
+                          id="app-onboarding-v2-store-url"
+                          v-model="storeUrl"
+                          class="min-h-12 w-full rounded-xl border border-slate-300 bg-white px-4 text-sm text-slate-950 outline-none transition placeholder:text-slate-400 focus:border-primary-500 focus:ring-2 focus:ring-primary-500/10 dark:border-white/20 dark:bg-slate-950/90 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-primary-500 dark:focus:ring-primary-500/30"
+                          :placeholder="t('app-onboarding-store-link-placeholder')"
+                          type="url"
+                          @input="onStoreUrlInput"
+                        >
+                        <button type="button" class="d-btn min-h-11 w-full sm:w-auto" :class="whiteCardSecondaryButtonClass()" :disabled="isImportingStore || !storeUrl.trim()" @click="importStoreMetadata()">
+                          <IconLoader v-if="isImportingStore" class="h-4 w-4 animate-spin" />
+                          <IconSparkles v-else class="h-4 w-4" />
+                          <span>{{ t('app-onboarding-store-import-button') }}</span>
+                        </button>
+                      </div>
+                      <p class="mt-2 text-sm leading-6 text-slate-500 dark:text-slate-400" aria-live="polite">
+                        {{ shouldShowStoreAppIdLookupWarning
+                          ? t('app-onboarding-store-imported-missing-app-id')
+                          : hasImportedStoreMetadata
+                            ? t('app-onboarding-store-imported-help')
+                            : t('app-onboarding-v2-store-import-help') }}
+                      </p>
+                    </div>
+                  </div>
                 </div>
 
                 <div v-if="appDetailsStep === 'icon'">
@@ -3138,108 +3252,9 @@ defineExpose({
                   </div>
                 </div>
 
-                <div v-if="appDetailsStep === 'icon'" class="onboarding-app-id-advanced mb-6 overflow-hidden rounded-xl border border-slate-200 bg-slate-50 dark:border-white/15 dark:bg-slate-950/60">
-                  <button
-                    type="button"
-                    class="flex min-h-12 w-full items-center justify-between gap-3 px-4 py-3 text-left text-sm font-semibold text-slate-800 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500 dark:text-slate-200 dark:hover:bg-slate-900"
-                    data-test="app-onboarding-toggle-app-id-advanced"
-                    :aria-expanded="isAppIdAdvancedOpen"
-                    aria-controls="app-onboarding-app-id-advanced-panel"
-                    @click="toggleAppIdAdvanced"
-                  >
-                    <span>{{ t('app-onboarding-app-id-advanced-toggle') }}</span>
-                    <IconChevronUp v-if="isAppIdAdvancedOpen" class="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
-                    <IconChevronDown v-else class="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
-                  </button>
-
-                  <div v-if="isAppIdAdvancedOpen" id="app-onboarding-app-id-advanced-panel" class="border-t border-slate-200 p-4 dark:border-white/15">
-                    <div>
-                      <label for="app-onboarding-app-id" class="text-sm font-medium text-slate-800 dark:text-slate-200">{{ t('app-id') }}</label>
-                      <input
-                        id="app-onboarding-app-id"
-                        :value="manualAppId"
-                        class="onboarding-app-id-input mt-2 min-h-12 w-full rounded-xl border border-slate-300 bg-white px-4 font-mono text-sm text-slate-950 outline-none transition placeholder:text-slate-400 focus:border-primary-500 focus:ring-2 focus:ring-primary-500/10 dark:border-white/20 dark:bg-slate-950/90 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-primary-500 dark:focus:ring-primary-500/30"
-                        :placeholder="suggestedAppId"
-                        @input="onAppIdInput"
-                      >
-                      <div class="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm leading-6 text-slate-500 dark:text-slate-400">
-                        <i18n-t keypath="app-onboarding-app-id-generated-helper" tag="span">
-                          <template #appId>
-                            <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs font-medium text-slate-700 dark:bg-white/10 dark:text-slate-200">{{ suggestedAppId }}</code>
-                          </template>
-                        </i18n-t>
-                        <button
-                          type="button"
-                          class="text-sm font-medium text-primary-500 underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
-                          data-test="app-onboarding-appid-learn-more"
-                          @click="openAppIdHelp()"
-                        >
-                          {{ t('app-onboarding-app-id-learn-more') }}
-                        </button>
-                      </div>
-                      <output v-if="appIdFeedback" class="mt-2 block text-sm font-medium text-amber-700 dark:text-amber-300" for="app-onboarding-app-id">
-                        {{ appIdFeedback }}
-                      </output>
-                      <div v-if="appIdSuggestions.length > 0" class="mt-3 flex flex-wrap gap-2">
-                        <button
-                          v-for="suggestion in appIdSuggestions"
-                          :key="suggestion"
-                          type="button"
-                          class="min-h-9 rounded-full border border-slate-300 bg-white px-3 py-1 font-mono text-xs text-slate-700 transition hover:border-primary-500/40 hover:text-primary-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 dark:border-white/20 dark:bg-slate-950/90 dark:text-slate-200 dark:hover:border-white/30 dark:hover:text-white"
-                          @click="applyAppIdSuggestion(suggestion)"
-                        >
-                          {{ suggestion }}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div class="onboarding-store-import mt-4 overflow-hidden rounded-xl border border-slate-200 bg-slate-50 dark:border-white/15 dark:bg-slate-950/60">
-                      <button
-                        type="button"
-                        class="flex min-h-12 w-full items-center justify-between gap-3 px-4 py-3 text-left text-sm font-semibold text-slate-800 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500 dark:text-slate-200 dark:hover:bg-slate-900"
-                        data-test="app-onboarding-toggle-store-import"
-                        :aria-expanded="isStoreImportOpen"
-                        aria-controls="app-onboarding-store-import-panel"
-                        @click="toggleStoreImport"
-                      >
-                        <span class="flex items-center gap-2">
-                          <IconStore class="h-4 w-4" />
-                          {{ t('app-onboarding-v2-store-import-toggle') }}
-                        </span>
-                        <IconChevronUp v-if="isStoreImportOpen" class="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
-                        <IconChevronDown v-else class="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
-                      </button>
-
-                      <div v-if="isStoreImportOpen" id="app-onboarding-store-import-panel" class="space-y-3 border-t border-slate-200 p-4 dark:border-white/15">
-                        <label for="app-onboarding-v2-store-url" class="text-sm font-medium text-slate-800 dark:text-slate-200">
-                          {{ t('app-onboarding-store-link-label') }}
-                        </label>
-                        <div class="space-y-3">
-                          <input
-                            id="app-onboarding-v2-store-url"
-                            v-model="storeUrl"
-                            class="min-h-12 w-full rounded-xl border border-slate-300 bg-white px-4 text-sm text-slate-950 outline-none transition placeholder:text-slate-400 focus:border-primary-500 focus:ring-2 focus:ring-primary-500/10 dark:border-white/20 dark:bg-slate-950/90 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-primary-500 dark:focus:ring-primary-500/30"
-                            :placeholder="t('app-onboarding-store-link-placeholder')"
-                            type="url"
-                            @input="onStoreUrlInput"
-                          >
-                          <button type="button" class="d-btn min-h-11 w-full sm:w-auto" :class="whiteCardSecondaryButtonClass()" :disabled="isImportingStore || !storeUrl.trim()" @click="importStoreMetadata()">
-                            <IconLoader v-if="isImportingStore" class="h-4 w-4 animate-spin" />
-                            <IconSparkles v-else class="h-4 w-4" />
-                            <span>{{ t('app-onboarding-store-import-button') }}</span>
-                          </button>
-                        </div>
-                        <p class="mt-2 text-sm leading-6 text-slate-500 dark:text-slate-400" aria-live="polite">
-                          {{ shouldShowStoreAppIdLookupWarning
-                            ? t('app-onboarding-store-imported-missing-app-id')
-                            : hasImportedStoreMetadata
-                              ? t('app-onboarding-store-imported-help')
-                              : t('app-onboarding-v2-store-import-help') }}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                </div>
+                <p v-if="appDetailsStep === 'name'" class="mb-6 text-xs leading-5 text-slate-500 dark:text-slate-400" data-test="onboarding-required-legend">
+                  <span class="text-red-500" aria-hidden="true">*</span> {{ t('onboarding-required-legend') }}
+                </p>
 
                 <div class="flex flex-col-reverse gap-3 border-t border-slate-200 pt-6 sm:flex-row sm:items-center sm:justify-between onboarding-details-actions dark:border-white/15">
                   <button
@@ -3307,7 +3322,7 @@ defineExpose({
               </div>
               <div v-else>
                 <label for="onboarding-org-name-input" class="text-sm font-medium text-slate-800 dark:text-slate-200">
-                  {{ t('company-name') }}
+                  {{ t('company-name') }} <span class="text-red-500" aria-hidden="true">*</span>
                 </label>
                 <input
                   id="onboarding-org-name-input"
@@ -3315,6 +3330,7 @@ defineExpose({
                   type="text"
                   :placeholder="t('company-name')"
                   data-test="onboarding-org-name"
+                  required
                   autocomplete="organization"
                   autofocus
                   class="d-input mt-2 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-base text-slate-950 outline-none transition placeholder:text-slate-400 focus:border-primary-500 focus:ring-2 focus:ring-primary-500/10 sm:text-sm dark:border-white/20 dark:bg-slate-950/90 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-primary-500 dark:focus:ring-primary-500/30"
@@ -3423,7 +3439,7 @@ defineExpose({
               <div v-if="existingApp === true">
                 <p id="estimated-users-label" class="flex items-center gap-2 text-sm font-medium text-slate-800 dark:text-slate-200">
                   <IconUsers class="h-4 w-4 text-primary-500" />
-                  {{ t('organization-onboarding-existing-users-label') }}
+                  <span>{{ t('organization-onboarding-existing-users-label') }} <span class="text-red-500" aria-hidden="true">*</span></span>
                 </p>
                 <p id="estimated-users-help" class="mt-1 text-sm leading-6 text-slate-500 dark:text-slate-400">
                   {{ t('organization-onboarding-existing-users-helper') }}
@@ -3433,6 +3449,7 @@ defineExpose({
                   id="estimated-users"
                   class="mt-3 grid gap-2 sm:grid-cols-2"
                   role="radiogroup"
+                  aria-required="true"
                   aria-labelledby="estimated-users-label"
                   aria-describedby="estimated-users-help"
                   data-test="onboarding-estimated-users"
@@ -3502,6 +3519,10 @@ defineExpose({
                   </a>
                 </div>
               </div>
+
+              <p class="text-xs leading-5 text-slate-500 dark:text-slate-400" data-test="onboarding-required-legend">
+                <span class="text-red-500" aria-hidden="true">*</span> {{ t('onboarding-required-legend') }}
+              </p>
 
               <div class="flex flex-col-reverse gap-3 border-t border-slate-200 pt-6 sm:flex-row sm:items-center sm:justify-between dark:border-white/15">
                 <button type="button" class="d-btn min-h-12" :class="whiteCardSecondaryButtonClass()" @click="viewPreviousStep('details')">

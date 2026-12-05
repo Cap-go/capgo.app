@@ -61,18 +61,15 @@ const SERVING_POLICY_TTL_SECONDS = 86400
 // purges the stored ones.
 const EDGE_ANSWERS_ENABLED = true
 // /stats needs no learned fill: the replay runs the full handler (plan,
-// on-prem, provider networks, LIMITED_APPS, unknown actions), so the device
-// answer is all the worker would add. Requests without a fill still reach the
-// worker at STATS_LEARN_BPS, so it can teach the answers that change what
-// the device does: on-prem / plan-upgrade 429s (the plugin backs off on
-// Retry-After) and the provider networks the worker must check itself.
+// on-prem, LIMITED_APPS, unknown actions), so the device answer is all the
+// worker would add. Requests without a fill still reach the worker at
+// STATS_LEARN_BPS, so it can teach the answers that change what the device
+// does: on-prem / plan-upgrade 429s (the plugin backs off on Retry-After).
 // Installs and failures always reach the worker: rollout auto-pause sums
 // their version usage, and the replay delivers at least once.
-// false: back to fill-only answers (sampled devices).
-const STATS_ANSWER_ALL = true
 // Basis points of devices per minute (FNV bucket of app, device and minute,
-// so every device takes its turn).
-const STATS_LEARN_BPS = 500
+// so every device takes its turn). 100 = 1%.
+const STATS_LEARN_BPS = 100
 const STATS_ACTION_RE = /^\w{1,64}$/
 // PROVIDER_INFRA_ASNS (plugin_runtime/utils/providerAsns.ts): first-party
 // Google (AS15169) and Apple (AS714, AS6185) networks whose /updates requests
@@ -88,7 +85,9 @@ const EDGE_KIND_HEADER = 'X-Edge-Kind'
 // worker refuses stop reaching it.
 const EDGE_INVALID_HEADER = 'X-Capgo-Edge-Invalid'
 // Paths Logpush ships (setup-snippet-edge-stats.ts): only those are answered.
-const EDGE_ANSWER_PATHS = new Set(['/updates', '/stats'])
+// /channel_self: PUT (get channel) only, and only with a v8 fill, which the
+// worker teaches once SNIPPET_EDGE_CHANNEL_SELF is on (after Logpush ships it).
+const EDGE_ANSWER_PATHS = new Set(['/updates', '/stats', '/channel_self'])
 // Hosts that reach the same workers keep their Cache API entries (edge
 // answers, on-prem, IP limits, circuit breakers) under plugin.capgo.app: keys
 // on another hostname of the zone work in snippets (snippet-edge-probe), and
@@ -840,6 +839,25 @@ function isAnswerableUpdatesBody(body, appId, fill) {
     && (!body.key_id || !fill.k || body.key_id === fill.k)
 }
 
+/**
+ * The worker's PUT /channel_self of a plugin keeping its override locally
+ * (x.34.0+): channelSelfRequestSchema, a version_build the parser keeps, and
+ * an answer that only echoes the body.
+ */
+function isAnswerableChannelSelfBody(body, appId) {
+  return isPlainObject(body)
+    && body.app_id === appId
+    && typeof body.device_id === 'string' && DEVICE_ID_RE.test(body.device_id)
+    && DEVICE_PLATFORMS.has(body.platform)
+    && typeof body.version_name === 'string'
+    && typeof body.version_build === 'string' && isAnswerableStatsVersionBuild(body.version_build)
+    && typeof body.is_emulator === 'boolean' && typeof body.is_prod === 'boolean'
+    && isAnswerablePluginVersion(body.plugin_version, true)
+    && ['defaultChannel', 'channel', 'custom_id', 'version_os'].every(key => isOptionalString(body[key]))
+    && isOptionalString(body.install_source, 64)
+    && isOptionalString(body.key_id, 20)
+}
+
 function isValidStatsMetadata(metadata) {
   if (metadata === undefined)
     return true
@@ -902,17 +920,15 @@ function isSemver(version) {
 
 /**
  * The stats request schema and an answerable action, never an install or a
- * failure. With `actions` (a fill answer) only the actions the worker lists;
- * without (STATS_ANSWER_ALL) any other action: the replay rejects the actions
- * it does not know.
+ * failure: the replay rejects any action it does not know.
  */
-function isAnswerableStatsAction(action, actions) {
+function isAnswerableStatsAction(action) {
   if (typeof action !== 'string' || action === 'set' || action.endsWith('_fail'))
     return false
-  return actions ? actions.includes(action) : STATS_ACTION_RE.test(action)
+  return STATS_ACTION_RE.test(action)
 }
 
-function isAnswerableStatsEvent(event, appId, actions) {
+function isAnswerableStatsEvent(event, appId) {
   return isPlainObject(event)
     && event.app_id === appId
     && typeof event.device_id === 'string' && DEVICE_ID_RE.test(event.device_id)
@@ -920,7 +936,7 @@ function isAnswerableStatsEvent(event, appId, actions) {
     && typeof event.version_name === 'string'
     && typeof event.version_os === 'string'
     && typeof event.is_emulator === 'boolean' && typeof event.is_prod === 'boolean'
-    && isAnswerableStatsAction(event.action, actions)
+    && isAnswerableStatsAction(event.action)
     && ['defaultChannel', 'channel', 'old_version_name', 'version_code', 'plugin_version'].every(key => isOptionalString(event[key]))
     && isAnswerableStatsVersionBuild(event.version_build)
     && isOptionalString(event.install_source, 64)
@@ -936,7 +952,6 @@ function isAnswerableStatsEvent(event, appId, actions) {
  */
 function isProviderNetwork(request, fill) {
   const asn = request.cf?.asn
-  // No fill (STATS_ANSWER_ALL): any provider network could be blocked.
   if (!isPlainObject(fill))
     return typeof asn !== 'number' || PROVIDER_ASNS.has(asn)
   if (fill.pa === undefined)
@@ -991,8 +1006,8 @@ async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBod
     return null
   const events = Array.isArray(body) ? body : [body]
   const fill = edgeFillFor(doc, appId, events[0]?.device_id)
-  // /stats never blocks provider networks (only /updates blocks store
-  // reviewers from getting OTA updates), so /stats answers on every network.
+  // /stats and /channel_self never block provider networks (only /updates
+  // blocks store reviewers from getting OTA updates), so they answer on every network.
   if (endpoint === 'updates' && isProviderNetwork(request, fill ?? doc.fill ?? doc.kvFill))
     return null
 
@@ -1015,13 +1030,7 @@ async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBod
   if (endpoint === 'stats') {
     if (events.length === 0)
       return null
-    let actions
-    if (!STATS_ANSWER_ALL) {
-      if (!isLiveEdgeFill(fill, appId, events[0]?.device_id) || !Array.isArray(fill.actions))
-        return null
-      actions = fill.actions
-    }
-    if (!events.every(event => isAnswerableStatsEvent(event, appId, actions)))
+    if (!events.every(event => isAnswerableStatsEvent(event, appId)))
       return null
     const statHeader = edgeStatHeader({ e: 'stats', b: rawBody })
     if (!statHeader)
@@ -1029,6 +1038,19 @@ async function tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBod
     const answer = Array.isArray(body)
       ? { status: 'ok', results: events.map((_, index) => ({ status: 'ok', index })) }
       : { status: 'ok' }
+    return edgeAnswerResponse(JSON.stringify(answer), statHeader)
+  }
+
+  if (endpoint === 'channel_self') {
+    if (request.method !== 'PUT' || fill?.v !== 8 || !isLiveEdgeFill(fill, appId, body?.device_id) || !isAnswerableChannelSelfBody(body, appId))
+      return null
+    const statHeader = edgeStatHeader({ e: 'channel_self', b: rawBody })
+    if (!statHeader)
+      return null
+    // The worker's answer, key order included.
+    const answer = body.channel
+      ? { channel: body.channel, status: 'override', allowSet: true }
+      : { channel: body.defaultChannel || 'production', status: 'default' }
     return edgeAnswerResponse(JSON.stringify(answer), statHeader)
   }
 
@@ -1043,7 +1065,8 @@ function parseEdgeFill(value, endpoint) {
     // v5: already_on_builtin answer (b: channel switches), pa optional, never kv.
     // v6: /updates answer of an app with a few overrides (xd), pa and b optional, never kv.
     // v7: /updates auto-update strategy block (bl), pa and xd optional, never kv or b.
-    if (!isPlainObject(fill) || ![2, 3, 4, 5, 6, 7].includes(fill.v) || fill.e !== endpoint || typeof fill.tags !== 'string')
+    // v8: PUT /channel_self answer, never kv, b, xd or bl.
+    if (!isPlainObject(fill) || ![2, 3, 4, 5, 6, 7, 8].includes(fill.v) || fill.e !== endpoint || typeof fill.tags !== 'string')
       return null
     if ((fill.v === 2 && fill.pa !== undefined) || (fill.v === 3 && fill.pa === undefined))
       return null
@@ -1058,6 +1081,8 @@ function parseEdgeFill(value, endpoint) {
     if (fill.xd !== undefined && (endpoint !== 'updates' || !Array.isArray(fill.xd) || fill.xd.length > MAX_EDGE_EXCLUDED_DEVICES || !fill.xd.every(hash => typeof hash === 'string' && DEVICE_HASH_RE.test(hash))))
       return null
     if ((fill.v === 7) !== (fill.bl !== undefined))
+      return null
+    if ((fill.v === 8) !== (endpoint === 'channel_self'))
       return null
     if (fill.bl !== undefined && (endpoint !== 'updates' || fill.n === 'builtin' || !isBlockedRule(fill.bl)))
       return null
@@ -1250,7 +1275,7 @@ export default {
           return entry.response
         }
         // A restricted app is only answered by the worker (its document holds no fill).
-        if (edgeDoc && method === 'POST' && !servingRegions) {
+        if (edgeDoc && (method === 'POST' || (method === 'PUT' && endpoint === 'channel_self')) && !servingRegions) {
           const rawBody = new TextDecoder().decode(requestBody)
           const answer = await tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBody, edgeDoc)
           if (answer)
@@ -1269,7 +1294,7 @@ export default {
         }
         // Nothing learned for this app here yet: answer /stats anyway, except
         // the share left to the worker to learn from.
-        else if (entry.miss && STATS_ANSWER_ALL && endpoint === 'stats' && method === 'POST' && !isStatsLearnSample(appId, body)) {
+        else if (entry.miss && endpoint === 'stats' && method === 'POST' && !isStatsLearnSample(appId, body)) {
           const answer = await tryEdgeAnswer(budget, request, url, endpoint, appId, body, new TextDecoder().decode(requestBody), {})
           if (answer)
             return answer

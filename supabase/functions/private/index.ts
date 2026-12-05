@@ -11,6 +11,7 @@ import { app as channel_impact } from '../_backend/private/channel_impact.ts'
 import { app as channel_stats } from '../_backend/private/channel_stats.ts'
 import { app as config } from '../_backend/private/config.ts'
 import { app as console_data } from '../_backend/private/console_data.ts'
+import { app as legacy_cli_rest } from '../_backend/private/legacy_cli_rest.ts'
 import { app as configBuilder } from '../_backend/private/config_builder.ts'
 import { app as create_device } from '../_backend/private/create_device.ts'
 import { app as credits } from '../_backend/private/credits.ts'
@@ -24,6 +25,7 @@ import { app as groups } from '../_backend/private/groups.ts'
 import { app as invite_existing_user_to_org } from '../_backend/private/invite_existing_user_to_org.ts'
 import { app as invite_new_user_to_org } from '../_backend/private/invite_new_user_to_org.ts'
 import { app as latency } from '../_backend/private/latency.ts'
+import { app as legacy_channel_self } from '../_backend/private/legacy_channel_self.ts'
 import { app as log_as } from '../_backend/private/log_as.ts'
 import { app as agent_identity } from '../_backend/private/agent_identity.ts'
 import { app as mcp_oauth } from '../_backend/private/mcp_oauth.ts'
@@ -75,6 +77,7 @@ const appGlobal = createHono(functionName, version)
 
 appGlobal.route('/plans', plans)
 appGlobal.route('/console', console_data)
+appGlobal.route('/legacy_cli/rest', legacy_cli_rest)
 appGlobal.route('/assistant', assistant)
 appGlobal.route('/custom_domains', customDomains)
 appGlobal.route('/credits', credits)
@@ -101,6 +104,7 @@ appGlobal.route('/notification_self_proof', notification_self_proof)
 appGlobal.route('/org_notification_stats', org_notification_stats)
 appGlobal.route('/organization_invitation', organization_invitation)
 appGlobal.route('/download_link', download_link)
+appGlobal.route('/legacy_channel_self', legacy_channel_self)
 appGlobal.route('/log_as', log_as)
 appGlobal.route('/mcp_oauth', mcp_oauth)
 appGlobal.route('/agent_identity', agent_identity)

@@ -6,6 +6,13 @@ import process from 'node:process'
 export const CAPGO_UPDATER_PACKAGE = '@capgo/capacitor-updater'
 export const CAPACITOR_SPLASH_SCREEN_PACKAGE = '@capacitor/splash-screen'
 
+/**
+ * Newest Capacitor major the CLI targets by default. Projects on an older major
+ * get plugin releases pinned to their own major (`^<major>.0.0`) so `latest`
+ * never pulls a plugin built for a newer Capacitor into an older project.
+ */
+export const LATEST_CAPACITOR_MAJOR = 9
+
 type DependencySection = 'dependencies' | 'devDependencies' | 'optionalDependencies'
 
 export interface PackageInstallState {

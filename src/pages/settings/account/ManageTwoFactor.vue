@@ -30,6 +30,8 @@ const router = useRouter()
 displayStore.NavTitle = t('manage-2fa')
 
 const isLoading = ref(true)
+const loadError = ref(false)
+const isDisabling = ref(false)
 const mfaEnabled = ref(false)
 const mfaFactorId = ref('')
 const mfaSetupDate = ref<string | null>(null)
@@ -130,36 +132,48 @@ async function sendOtpVerification() {
 
   otpSending.value = true
   otpSendError.value = ''
-  const { error } = await sendEmailOtpVerification(
-    capgo,
-    otpEmail.value,
-    savedCaptchaToken.value || undefined,
-    'setup_2fa',
-  )
-  otpSending.value = false
-  resetCaptchaWidget()
+  try {
+    const { error } = await sendEmailOtpVerification(
+      capgo,
+      otpEmail.value,
+      savedCaptchaToken.value || undefined,
+      'setup_2fa',
+    )
+    resetCaptchaWidget()
 
-  if (error) {
-    const parsed = parseEmailOtpSendError(error)
-    const message = parsed
-      ? getEmailOtpSendErrorMessage(parsed, t)
-      : t('email-otp-send-failed')
-    otpSendError.value = message
-    toast.error(message)
-    console.error('Cannot send email OTP', error)
+    if (error) {
+      const parsed = parseEmailOtpSendError(error)
+      const message = parsed
+        ? getEmailOtpSendErrorMessage(parsed, t)
+        : t('email-otp-send-failed')
+      otpSendError.value = message
+      toast.error(message)
+      console.error('Cannot send email OTP', error)
 
-    if (parsed?.kind === 'rate_limit') {
-      startOtpSendCooldown(parsed.waitSeconds ?? 60)
+      if (parsed?.kind === 'rate_limit') {
+        startOtpSendCooldown(parsed.waitSeconds ?? 60)
+        return
+      }
+
+      currentStep.value = 1
       return
     }
 
-    currentStep.value = 1
-    return
+    otpVerificationCode.value = ''
+    toast.success(t('email-otp-sent'))
+    currentStep.value = 3
   }
-
-  otpVerificationCode.value = ''
-  toast.success(t('email-otp-sent'))
-  currentStep.value = 3
+  catch (error) {
+    resetCaptchaWidget()
+    const message = t('email-otp-send-failed')
+    otpSendError.value = message
+    toast.error(message)
+    console.error('Cannot send email OTP', error)
+    currentStep.value = 1
+  }
+  finally {
+    otpSending.value = false
+  }
 }
 
 async function verifyOtpForMfa() {
@@ -175,17 +189,25 @@ async function verifyOtpForMfa() {
     return
 
   otpVerificationLoading.value = true
-  const { data, error: verifyError } = await verifyEmailOtp(capgo, token)
-  otpVerificationLoading.value = false
+  try {
+    const { data, error: verifyError } = await verifyEmailOtp(capgo, token)
 
-  if (verifyError || !data?.verified_at) {
-    toast.error(t('verification-failed'))
-    console.error('Cannot verify email OTP', verifyError)
-    return
+    if (verifyError || !data?.verified_at) {
+      toast.error(t('verification-failed'))
+      console.error('Cannot verify email OTP', verifyError)
+      return
+    }
+
+    toast.success(t('email-otp-verified'))
+    await enrollTotp()
   }
-
-  toast.success(t('email-otp-verified'))
-  await enrollTotp()
+  catch (error) {
+    toast.error(t('verification-failed'))
+    console.error('Cannot verify email OTP', error)
+  }
+  finally {
+    otpVerificationLoading.value = false
+  }
 }
 
 async function enrollTotp() {
@@ -216,39 +238,47 @@ async function verifyAndEnable() {
   }
 
   mfaVerifying.value = true
+  try {
+    const { data: challenge, error: challengeError } = await capgo.auth.mfa.challenge({
+      factorId: enrolledFactorId.value,
+    })
 
-  const { data: challenge, error: challengeError } = await capgo.auth.mfa.challenge({
-    factorId: enrolledFactorId.value,
-  })
+    if (challengeError) {
+      toast.error(t('mfa-fail'))
+      console.error('Cannot create MFA challenge', challengeError)
+      return
+    }
 
-  if (challengeError) {
+    const { error: verifyError } = await capgo.auth.mfa.verify({
+      factorId: enrolledFactorId.value,
+      challengeId: challenge.id,
+      code,
+    })
+
+    if (verifyError) {
+      toast.error(t('mfa-invalid-code'))
+      return
+    }
+
+    toast.success(t('mfa-enabled'))
+    mfaEnabled.value = true
+    mfaFactorId.value = enrolledFactorId.value
+    mfaSetupDate.value = new Date().toISOString()
+    resetWizard()
+  }
+  catch (error) {
     toast.error(t('mfa-fail'))
-    console.error('Cannot create MFA challenge', challengeError)
+    console.error('Cannot verify MFA factor', error)
+  }
+  finally {
     mfaVerifying.value = false
-    return
   }
-
-  const { error: verifyError } = await capgo.auth.mfa.verify({
-    factorId: enrolledFactorId.value,
-    challengeId: challenge.id,
-    code,
-  })
-
-  mfaVerifying.value = false
-
-  if (verifyError) {
-    toast.error(t('mfa-invalid-code'))
-    return
-  }
-
-  toast.success(t('mfa-enabled'))
-  mfaEnabled.value = true
-  mfaFactorId.value = enrolledFactorId.value
-  mfaSetupDate.value = new Date().toISOString()
-  resetWizard()
 }
 
 async function disableMfa() {
+  if (isDisabling.value)
+    return
+
   dialogStore.openDialog({
     title: t('alert-2fa-disable'),
     description: t('alert-disable-2fa-confirm'),
@@ -268,17 +298,27 @@ async function disableMfa() {
     return
   }
 
-  const { error: unregisterError } = await capgo.auth.mfa.unenroll({ factorId })
-  if (unregisterError) {
-    toast.error(t('mfa-fail'))
-    console.error('Cannot unregister MFA', unregisterError)
-    return
-  }
+  isDisabling.value = true
+  try {
+    const { error: unregisterError } = await capgo.auth.mfa.unenroll({ factorId })
+    if (unregisterError) {
+      toast.error(t('mfa-fail'))
+      console.error('Cannot unregister MFA', unregisterError)
+      return
+    }
 
-  mfaFactorId.value = ''
-  mfaEnabled.value = false
-  mfaSetupDate.value = null
-  toast.success(t('2fa-disabled'))
+    mfaFactorId.value = ''
+    mfaEnabled.value = false
+    mfaSetupDate.value = null
+    toast.success(t('2fa-disabled'))
+  }
+  catch (error) {
+    toast.error(t('mfa-fail'))
+    console.error('Cannot unregister MFA', error)
+  }
+  finally {
+    isDisabling.value = false
+  }
 }
 
 function restartFromCaptcha() {
@@ -325,40 +365,57 @@ async function loadOtpVerificationStatus() {
   return dayjs().isBefore(verifiedUntil)
 }
 
-onMounted(async () => {
-  const [{ data: mfaFactors, error }, otpValid] = await Promise.all([
-    capgo.auth.mfa.listFactors(),
-    loadOtpVerificationStatus(),
-  ])
+async function loadMfaStatus() {
+  isLoading.value = true
+  loadError.value = false
+  let shouldEnrollTotp = false
+  try {
+    const [{ data: mfaFactors, error }, otpValid] = await Promise.all([
+      capgo.auth.mfa.listFactors(),
+      loadOtpVerificationStatus().catch(() => false),
+    ])
 
-  if (error) {
-    console.error('Cannot get MFA factors', error)
+    if (error || !mfaFactors) {
+      console.error('Cannot get MFA factors', error)
+      loadError.value = true
+      return
+    }
+
+    await cleanupUnverifiedFactors(mfaFactors.all).catch((cleanupError) => {
+      console.error('Cannot clean up unverified MFA factors', cleanupError)
+    })
+
+    const verifiedFactor = mfaFactors.all.find(f => f.status === 'verified')
+    mfaEnabled.value = !!verifiedFactor
+
+    if (verifiedFactor) {
+      mfaFactorId.value = verifiedFactor.id
+      mfaSetupDate.value = verifiedFactor.created_at ?? verifiedFactor.updated_at ?? null
+    }
+
+    if (!mfaEnabled.value && otpValid) {
+      otpAlreadyVerified.value = true
+      shouldEnrollTotp = true
+    }
+
+    if (route.query.setup2fa === 'true' && !mfaEnabled.value) {
+      await router.replace({ query: {} })
+      await nextTick()
+    }
+  }
+  catch (error) {
+    console.error('Cannot load MFA status', error)
+    loadError.value = true
+  }
+  finally {
     isLoading.value = false
-    return
   }
 
-  await cleanupUnverifiedFactors(mfaFactors.all)
-
-  const verifiedFactor = mfaFactors.all.find(f => f.status === 'verified')
-  mfaEnabled.value = !!verifiedFactor
-
-  if (verifiedFactor) {
-    mfaFactorId.value = verifiedFactor.id
-    mfaSetupDate.value = verifiedFactor.created_at ?? verifiedFactor.updated_at ?? null
-  }
-
-  isLoading.value = false
-
-  if (!mfaEnabled.value && otpValid) {
-    otpAlreadyVerified.value = true
+  if (shouldEnrollTotp)
     await enrollTotp()
-  }
+}
 
-  if (route.query.setup2fa === 'true' && !mfaEnabled.value) {
-    await router.replace({ query: {} })
-    await nextTick()
-  }
-})
+onMounted(loadMfaStatus)
 
 onBeforeUnmount(async () => {
   clearOtpSendCooldownTimer()
@@ -379,6 +436,20 @@ onBeforeUnmount(async () => {
         <!-- Loading -->
         <div v-if="isLoading" class="flex items-center justify-center py-12">
           <Spinner size="w-10 h-10" color="fill-blue-500 text-gray-200 dark:text-gray-600" />
+        </div>
+
+        <!-- Load Error View -->
+        <div v-else-if="loadError" role="alert" class="flex flex-col items-center py-8 space-y-4 text-center">
+          <p class="text-sm text-rose-700 dark:text-rose-300">
+            {{ t('mfa-fail') }}
+          </p>
+          <button
+            type="button"
+            class="d-btn d-btn-primary d-btn-sm"
+            @click="loadMfaStatus"
+          >
+            {{ t('retry') }}
+          </button>
         </div>
 
         <!-- 2FA Enabled View -->
@@ -404,8 +475,11 @@ onBeforeUnmount(async () => {
           <button
             type="button"
             class="d-btn d-btn-outline d-btn-error d-btn-sm"
+            :disabled="isDisabling"
+            :aria-busy="isDisabling ? 'true' : 'false'"
             @click="disableMfa"
           >
+            <Spinner v-if="isDisabling" size="w-4 h-4" class="mr-2" color="fill-current text-rose-300" />
             {{ t('disable') }}
           </button>
         </div>
@@ -576,8 +650,8 @@ onBeforeUnmount(async () => {
                 <button
                   type="button"
                   class="d-btn d-btn-primary d-btn-sm"
-                  :class="{ 'opacity-50 cursor-not-allowed': otpVerificationLoading || !otpVerificationCode }"
-                  :disabled="otpVerificationLoading || !otpVerificationCode"
+                  :class="{ 'opacity-50 cursor-not-allowed': otpVerificationLoading || !otpVerificationCode.trim() }"
+                  :disabled="otpVerificationLoading || !otpVerificationCode.trim()"
                   @click="verifyOtpForMfa"
                 >
                   <Spinner v-if="otpVerificationLoading" size="w-4 h-4" class="mr-2" color="fill-white text-blue-300" />
@@ -641,8 +715,8 @@ onBeforeUnmount(async () => {
               <button
                 type="button"
                 class="d-btn d-btn-primary d-btn-sm"
-                :class="{ 'opacity-50 cursor-not-allowed': mfaVerifying || !mfaVerificationCode }"
-                :disabled="mfaVerifying || !mfaVerificationCode"
+                :class="{ 'opacity-50 cursor-not-allowed': mfaVerifying || !mfaVerificationCode.trim() }"
+                :disabled="mfaVerifying || !mfaVerificationCode.trim()"
                 @click="verifyAndEnable"
               >
                 <Spinner v-if="mfaVerifying" size="w-4 h-4" class="mr-2" color="fill-white text-blue-300" />

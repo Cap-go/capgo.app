@@ -85,7 +85,7 @@ function handleTab(key: string) {
       @update:active-tab="handleTab"
     />
 
-    <main class="relative flex flex-1 w-full min-h-0 mt-0 overflow-hidden bg-blue-50 dark:bg-slate-800/40">
+    <main class="relative flex flex-1 w-full min-h-0 mt-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40">
       <div
         ref="scrollContainer"
         data-native-scroll
@@ -130,20 +130,19 @@ function handleTab(key: string) {
 
         <div
           v-if="hasNoApps"
-          class="flex absolute inset-0 z-10 flex-col justify-center items-center bg-white/60 dark:bg-gray-900/60"
+          class="flex absolute inset-0 z-10 flex-col justify-center items-center px-4 bg-slate-50/80 dark:bg-slate-900/70"
         >
-          <div class="p-8 text-center bg-white rounded-xl border shadow-sm dark:bg-slate-800/60 dark:border-white/10">
-            <h2 class="mb-2 text-2xl font-bold text-gray-900 dark:text-white">
+          <div class="max-w-md p-8 text-center bg-white rounded-xl border border-slate-200 shadow-sm dark:bg-slate-800 dark:border-white/10">
+            <h2 class="text-2xl font-semibold text-slate-900 dark:text-white">
               {{ t('no-apps-yet') }}
             </h2>
-            <p class="mb-6 text-gray-600 dark:text-gray-400">
+            <p class="mt-2 text-slate-600 dark:text-slate-300">
               {{ t('add-your-first-app-to-see-dashboard') }}
             </p>
             <router-link
               to="/app/new"
-              class="d-btn d-btn-primary gap-2"
+              class="mt-6 d-btn d-btn-primary"
             >
-              <span class="i-heroicons-plus-circle text-xl" />
               {{ t('add-app') }}
             </router-link>
           </div>

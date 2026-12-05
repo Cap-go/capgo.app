@@ -1,8 +1,21 @@
 import type { Context } from 'hono'
 import { closeClient, getPgClient } from './pg.ts'
 
+// Internal monitoring apps upload and deploy a bundle every few minutes.
+// Their releases must never email the org (Capgo staff got one per run).
+const NOTIFICATION_SILENT_APP_IDS = new Set([
+  // automations/replication-probe: uploads a candidate bundle every 15 minutes.
+  'com.capgo.e2e.automations.db.replication.test',
+])
+
+export function isNotificationSilentApp(appId: string): boolean {
+  return NOTIFICATION_SILENT_APP_IDS.has(appId)
+}
+
 /** Check the exact queued entity, independently of the app's onboarding state. */
 export async function shouldSkipVersionNotifications(c: Context, appId: string, versionId: number, deploymentId?: number): Promise<boolean> {
+  if (isNotificationSilentApp(appId))
+    return true
   // Read the primary: replica lag must not make a newly created version look absent.
   const client = await getPgClient(c)
   try {

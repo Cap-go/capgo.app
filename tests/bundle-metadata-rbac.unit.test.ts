@@ -41,8 +41,8 @@ describe('bundle metadata RBAC guard', () => {
     vi.clearAllMocks()
     checkPermissionMock.mockResolvedValue(true)
     queryMock.mockImplementation(async (text: string) => text.startsWith('SELECT')
-      ? { rows: [{ id: 123 }] }
-      : { rows: [] })
+      ? { rows: [{ id: 123 }], rowCount: 1 }
+      : { rows: [], rowCount: 1 })
   })
 
   it('rejects metadata writes when upload permission is denied', async () => {
@@ -77,5 +77,20 @@ describe('bundle metadata RBAC guard', () => {
       'UPDATE public.app_versions SET comment = $3 WHERE app_id = $1 AND id = $2',
       ['com.example.app', 123, 'allowed update'],
     )
+  })
+
+  it('fails when the RLS-scoped update modifies zero rows', async () => {
+    queryMock.mockImplementation(async (text: string) => text.startsWith('SELECT')
+      ? { rows: [{ id: 123 }], rowCount: 1 }
+      : { rows: [], rowCount: 0 })
+
+    const response = await app.request(postJson({
+      app_id: 'com.example.app',
+      version_id: 123,
+      comment: 'blocked by rls',
+    }))
+
+    expect(response.status).toBe(400)
+    expect(await response.text()).toContain('Cannot update version metadata')
   })
 })

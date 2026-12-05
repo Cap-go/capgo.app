@@ -210,13 +210,18 @@ async function addChannelRole() {
 }
 
 async function updateChannelRole(binding: ChannelRoleBinding, event: Event) {
-  if (!props.editable)
+  const select = event.target as HTMLSelectElement
+  if (!props.editable) {
+    select.value = binding.role_name
     return
+  }
 
-  const roleName = (event.target as HTMLSelectElement).value
+  const roleName = select.value
   const role = channelRoles.value.find(item => item.name === roleName)
-  if (!role || role.id === binding.role_id)
+  if (!role || role.id === binding.role_id) {
+    select.value = binding.role_name
     return
+  }
 
   isSaving.value = true
   try {
@@ -233,6 +238,7 @@ async function updateChannelRole(binding: ChannelRoleBinding, event: Event) {
     emit('changed')
   }
   catch (error) {
+    select.value = binding.role_name
     console.error('Error updating channel role:', error)
     toast.error(t('error-assigning-role'))
   }

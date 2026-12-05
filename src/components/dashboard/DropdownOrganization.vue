@@ -710,12 +710,12 @@ watch(
         </div>
       </Teleport>
     </details>
-    <div v-else-if="canCreateOrganizationInContext" class="p-px rounded-lg from-cyan-500 to-purple-500 bg-linear-to-r">
-      <button type="button" class="block w-full text-white d-btn d-btn-outline bg-slate-800 d-btn-sm" @click="createNewOrg">
+    <div v-else-if="canCreateOrganizationInContext">
+      <button type="button" class="block w-full d-btn d-btn-sm rounded-lg border-slate-600 bg-slate-800 text-white hover:bg-slate-700 hover:border-slate-500 active:bg-slate-700" @click="createNewOrg">
         {{ t('create-new-org') }}
       </button>
     </div>
-    <div v-else class="rounded-lg border border-gray-700 bg-[#1a1d24] px-3 py-2 text-sm text-slate-300">
+    <div v-else class="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-300">
       {{ t('select-organization') }}
     </div>
   </div>

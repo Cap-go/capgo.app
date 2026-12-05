@@ -26,11 +26,17 @@ import { getEnv, isListedLimitedApp } from './utils.ts'
  *   notification still comes from the worker answers that teach the snippet
  * - the /updates `semver_error` 400 of a native version the parser refuses,
  *   per app and version (`X-Capgo-Edge-Invalid`): nothing to replay
- * - /stats of any app (snippet STATS_ANSWER_ALL): the replay runs the full
- *   handler, so plan, on-prem, provider network and LIMITED_APPS checks
- *   still apply. A share of the requests without a fill keeps reaching the
- *   worker, so on-prem / plan-upgrade 429s and the provider networks of a
- *   stats fill are still learned.
+ * - PUT /channel_self (get channel) of plugins x.34.0+ (v8 fill): the worker
+ *   answer only echoes the request body (the plugin keeps its override
+ *   locally), so the snippet builds it itself; its replay writes the
+ *   `getChannel` stat (recordSnippetChannelSelf). Separate worker switch
+ *   `SNIPPET_EDGE_CHANNEL_SELF` (default on, bounded by `SNIPPET_EDGE_ANSWER`;
+ *   set `off` or `N%` to throttle). Requires the Logpush job to ship
+ *   `/channel_self` (`setup-snippet-edge-stats.ts` `PLUGIN_PATHS`)
+ * - /stats of any app: the replay runs the full handler, so plan, on-prem,
+ *   provider network and LIMITED_APPS checks still apply. A 1% learning share
+ *   of requests without a fill keeps reaching the worker, so on-prem /
+ *   plan-upgrade 429s and stats fills are still learned.
  *
  * The worker teaches the snippet. An answer the snippet may repeat carries
  * `X-Capgo-Edge-Fill`; the snippet stores it in the cache of its own data
@@ -128,8 +134,10 @@ interface SnippetFillBase {
    * overridden device.
    * 7: auto-update strategy block (`bl`), with or without `pa` / `xd`, never
    * `kv` or `b`; older snippets reject it, so they never store it.
+   * 8: /channel_self get answer, with or without `pa`, never `kv`, `b`, `xd`
+   * or `bl`; older snippets reject it, so they never store it.
    */
-  v: 2 | 3 | 4 | 5 | 6 | 7
+  v: 2 | 3 | 4 | 5 | 6 | 7 | 8
   /**
    * Share of devices the worker serves from KV (PLUGIN_STATE_KV), basis
    * points. The snippet gives a database answer only to devices outside it
@@ -224,6 +232,11 @@ export interface SnippetStatsFill extends SnippetFillBase {
   actions: string[]
 }
 
+export interface SnippetChannelSelfFill extends SnippetFillBase {
+  v: 8
+  e: 'channel_self'
+}
+
 export interface SnippetUpdatesAnswer {
   versionName: string
   keyId: string | null
@@ -235,7 +248,7 @@ export interface SnippetUpdatesAnswer {
 
 /** Stats replay of a snippet-answered request (see snippetEdgeReplay.ts). */
 export interface SnippetEdgeReplay {
-  endpoint: 'updates' | 'stats'
+  endpoint: 'updates' | 'stats' | 'channel_self'
   /** `action`: a v7 blocked answer's stat; absent for an up-to-date one. */
   updates?: { versionName: string, action?: SnippetBlockedAction }
   /** Unix ms of the snippet answer (Logpush EdgeStartTimestamp). */
@@ -329,7 +342,7 @@ async function fillBase(c: Context, appId: string, blockProviderInfraRequests: b
   return base
 }
 
-function setFillHeader(c: Context, fill: SnippetUpdatesFill | SnippetStatsFill) {
+function setFillHeader(c: Context, fill: SnippetUpdatesFill | SnippetStatsFill | SnippetChannelSelfFill) {
   // Version names are free text: keep the header value ASCII.
   c.header(SNIPPET_EDGE_FILL_HEADER, encodeURIComponent(JSON.stringify(fill)))
 }
@@ -416,11 +429,42 @@ export async function setSnippetBlockedFill(c: Context, appId: string, answer: S
  * store reviewers from receiving OTA bundles), so `/stats` fills never restrict
  * provider ASNs.
  */
-export async function setSnippetStatsFill(c: Context, appId: string, opts: { blockProviderInfraRequests?: boolean, planValidUntil: number | null, replicaSource?: string | null }) {
+export async function setSnippetStatsFill(c: Context, appId: string, opts: { planValidUntil: number | null, replicaSource?: string | null }) {
   const base = await fillBase(c, appId, false, opts.planValidUntil, opts.replicaSource)
   if (!base)
     return
   setFillHeader(c, { ...base, e: 'stats', actions: SNIPPET_EDGE_STATS_ACTIONS })
+}
+
+/**
+ * Share of devices whose PUT /channel_self the snippet may answer (worker
+ * secret SNIPPET_EDGE_CHANNEL_SELF, same values as SNIPPET_EDGE_ANSWER).
+ * Defaults to `on` now that Logpush ships `/channel_self`, bounded by
+ * SNIPPET_EDGE_ANSWER (`Math.min(base.bps, channelSelfBps)`). Set to `off`
+ * or `N%` to roll back or throttle independently.
+ */
+export function getSnippetEdgeChannelSelfBps(c: Context) {
+  return parseEdgeShareBps(getEnv(c, 'SNIPPET_EDGE_CHANNEL_SELF').trim() || 'on')
+}
+
+/**
+ * Call right before returning the PUT /channel_self answer of a plugin that
+ * keeps its channel override locally (x.34.0+): the answer echoes the request
+ * body and only depends on the app being a cloud app with a valid plan (not
+ * LIMITED_APPS), which the purge tags cover. Provider infrastructure blocking
+ * only applies to `/updates` (preventing store reviewers from receiving OTA
+ * bundles), so `/channel_self` fills never restrict provider ASNs. Every
+ * device reads it alike, so no KV cohort (`ks` 0) and a KV canary answer
+ * teaches nothing.
+ */
+export async function setSnippetChannelSelfFill(c: Context, appId: string, opts: { planValidUntil: number | null }) {
+  const channelSelfBps = getSnippetEdgeChannelSelfBps(c)
+  if (channelSelfBps <= 0)
+    return
+  const base = await fillBase(c, appId, false, opts.planValidUntil)
+  if (!base || base.kv)
+    return
+  setFillHeader(c, { ...base, v: 8, ks: 0, bps: Math.min(base.bps, channelSelfBps), e: 'channel_self' })
 }
 
 /** Replayed answers older than this skip device state: a newer live write may exist. */

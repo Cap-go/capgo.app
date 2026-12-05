@@ -132,10 +132,10 @@ export async function encryptZipInternal(
       coerced = undefined
     }
 
-    // V4 for updater 9+, V3 for 5.30.0+, 6.30.0+, 7.30.0+ and 8, V2 for older updaters
+    // V4 for updater 9+ and 5.55.0+, 6.55.0+, 7.55.0+, 8.55.0+; V3 for older 5.30.0+, 6.30.0+, 7.30.0+ and 8; V2 for older updaters
     const signatureFormat = resolveChecksumSignatureFormat(coerced)
     if (signatureFormat === 'v4' && !/^[0-9a-f]{64}$/i.test(checksum))
-      throw new CliUserError('@capgo/capacitor-updater 9+ needs the SHA-256 checksum of the zip to sign encrypted bundles. Create the zip with a SHA-256 checksum (not CRC32).')
+      throw new CliUserError('@capgo/capacitor-updater 9+ (5.55.0+, 6.55.0+, 7.55.0+, 8.55.0+) needs the SHA-256 checksum of the zip to sign encrypted bundles. Create the zip with a SHA-256 checksum (not CRC32).')
 
     const encodedChecksum = signatureFormat === 'v4'
       ? encryptChecksumV4(checksum, sha256Hex(encryptedData), privateKey)

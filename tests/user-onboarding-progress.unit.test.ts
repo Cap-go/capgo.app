@@ -324,4 +324,29 @@ describe('user onboarding progress', () => {
     })
     expect(new TextEncoder().encode(JSON.stringify(progress)).length).toBeLessThanOrEqual(USER_ONBOARDING_MAX_JSON_BYTES)
   })
+
+  it.concurrent('round-trips generated_app_id when set and omits it when blank', () => {
+    const withGenerated = buildUserOnboardingProgress({
+      status: 'in_progress',
+      step: 'organization',
+      flow: 'pre_org',
+      appName: 'Acme',
+      generatedAppId: 'com.acme.app',
+      orgName: 'Other',
+      updatedAt: '2026-08-15T00:00:00.000Z',
+    })
+    expect(withGenerated.generated_app_id).toBe('com.acme.app')
+    expect(withGenerated).not.toHaveProperty('app_id')
+    expect(parseUserOnboardingProgress(withGenerated)?.generated_app_id).toBe('com.acme.app')
+
+    const withoutGenerated = buildUserOnboardingProgress({
+      status: 'in_progress',
+      step: 'organization',
+      flow: 'pre_org',
+      appName: 'Acme',
+      generatedAppId: '   ',
+      updatedAt: '2026-08-15T00:00:00.000Z',
+    })
+    expect(withoutGenerated).not.toHaveProperty('generated_app_id')
+  })
 })

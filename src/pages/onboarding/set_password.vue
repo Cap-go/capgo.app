@@ -41,31 +41,46 @@ async function signInUser() {
     router.push('/login')
     return
   }
-  await capgo.auth.refreshSession({
+  const { error: refreshError } = await capgo.auth.refreshSession({
     refresh_token: refresh_token ?? '',
   })
+  if (refreshError) {
+    console.error('Failed to refresh password reset session', refreshError)
+    formErrors.value = [refreshError.message || t('account-password-error')]
+  }
 }
 
 async function submit(form: { password: string }) {
+  if (isLoading.value)
+    return
   isLoading.value = true
+  try {
+    const { error: updateError } = await capgo.auth.updateUser({ password: form.password })
+    if (updateError) {
+      formErrors.value = [updateError.message || t('account-password-error')]
+      return
+    }
 
-  const { error: updateError } = await capgo.auth.updateUser({ password: form.password })
-  isLoading.value = false
-  if (updateError) {
-    formErrors.value = [updateError.message]
-    return
-  }
+    // Best-effort: password already changed; do not block the redirect if revoking other sessions fails.
+    const { error: signOutError } = await capgo.auth.signOut({ scope: 'others' })
+    if (signOutError)
+      console.error('Failed to sign out other sessions after setting password', signOutError)
 
-  const { error: signOutError } = await capgo.auth.signOut({ scope: 'others' })
-  if (signOutError) {
-    formErrors.value = [signOutError.message]
-    return
+    toast.success(t('changed-password-suc'))
+    await router.replace('/dashboard')
   }
-  toast.success(t('changed-password-suc'))
-  router.replace('/dashboard')
+  catch (error) {
+    console.error('Failed to set password', error)
+    formErrors.value = [error instanceof Error && error.message ? error.message : t('account-password-error')]
+  }
+  finally {
+    isLoading.value = false
+  }
 }
 
 function onSubmit() {
+  if (isLoading.value)
+    return
   submitted.value = true
   formErrors.value = []
   if (passwordErrors.value.length || passwordConfirmErrors.value.length)
@@ -135,7 +150,7 @@ watchEffect(async () => {
               />
               <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
             </svg>
-            {{ t('validate') }}
+            {{ t('change-password') }}
           </button>
         </div>
 

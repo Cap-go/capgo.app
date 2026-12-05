@@ -2,7 +2,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, ref, watch } from 'vue'
 
-const mockEq = vi.fn()
+const mockDeleteSelect = vi.fn()
+const mockEq = vi.fn(() => ({ select: mockDeleteSelect }))
 const mockDelete = vi.fn(() => ({ eq: mockEq }))
 const mockIn = vi.fn()
 // The app catalog is read in pages (.in().order().range()); other app reads
@@ -97,7 +98,8 @@ describe('organization store deleteOrganization', () => {
     mainStore.auth = { id: 'auth-user-123' }
     mainStore.user = { id: 'user-123' }
     mainStore.isAdmin = false
-    mockEq.mockResolvedValue({ data: null, error: null })
+    mockEq.mockReturnValue({ select: mockDeleteSelect })
+    mockDeleteSelect.mockResolvedValue({ data: [{ id: 'org-rbac-super-admin' }], error: null })
     mockIn.mockResolvedValue({ data: [], error: null })
     vi.stubGlobal('localStorage', {
       getItem: vi.fn(),
@@ -121,6 +123,25 @@ describe('organization store deleteOrganization', () => {
     expect(result.error).toBeNull()
     expect(mockFrom).toHaveBeenCalledWith('orgs')
     expect(mockEq).toHaveBeenCalledWith('id', orgId)
+    expect(mockDeleteSelect).toHaveBeenCalledWith('id')
+    expect(store.getAllOrgs().has(orgId)).toBe(false)
+  })
+
+  it('fails and keeps local org state when deletion affects zero rows', async () => {
+    mockDeleteSelect.mockResolvedValueOnce({ data: [], error: null })
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore()
+    const orgId = 'org-rls-blocked'
+
+    store.getAllOrgs().set(orgId, {
+      gid: orgId,
+      role: 'org_super_admin',
+    } as any)
+
+    const result = await store.deleteOrganization(orgId)
+
+    expect(result.error).toBeInstanceOf(Error)
+    expect(store.getAllOrgs().has(orgId)).toBe(true)
   })
 
   it('rejects org deletion for lower org roles', async () => {
@@ -512,5 +533,287 @@ describe('organization store onboarding refresh', () => {
     expect(store.getAppByAppId(firstId)?.onboarding).toEqual({ cicd: { marked_done_at: 'newer-response' } })
     expect(store.getAppByAppId('com.example.refresh-1')?.onboarding).toEqual({ cicd: { marked_done_at: 'older-response' } })
     expect(store.getAppByAppId('com.example.refresh-2')?.onboarding).toEqual({ cicd: { marked_done_at: 'local-write' } })
+  })
+})
+
+describe('organization store eviction and fallback selection', () => {
+  it('clears evicted organization app indexes while preserving other organizations', async () => {
+    const evictedOrgId = 'org-evicted'
+    const keptOrgId = 'org-kept'
+    mockRpc.mockResolvedValueOnce({
+      data: [
+        { gid: evictedOrgId, created_by: 'owner-evicted', role: 'org_super_admin', is_invite: false, app_count: 1, name: 'Evicted Org', logo: null },
+        { gid: keptOrgId, created_by: 'owner-kept', role: 'org_member', is_invite: false, app_count: 1, name: 'Kept Org', logo: null },
+      ],
+      error: null,
+    })
+    mockIn.mockResolvedValueOnce({
+      data: [
+        { app_id: 'com.example.evicted', name: 'Evicted App', owner_org: evictedOrgId, need_onboarding: false, icon_url: null, onboarding: {} },
+        { app_id: 'com.example.kept', name: 'Kept App', owner_org: keptOrgId, need_onboarding: false, icon_url: null, onboarding: {} },
+      ],
+      error: null,
+    })
+
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(createPinia())
+    await store.fetchOrganizations({ loadImages: false })
+    await store.awaitInitialLoad()
+
+    expect(store.getOrgByAppId('com.example.evicted')?.gid).toBe(evictedOrgId)
+    expect(store.hasPermissionsInRole('org_super_admin', [], undefined, 'com.example.evicted')).toBe(true)
+
+    store.evictOrganization(evictedOrgId)
+    await nextTick()
+
+    expect(store.getAllOrgs().has(evictedOrgId)).toBe(false)
+    expect(store.getOrgByAppId('com.example.evicted')).toBeUndefined()
+    expect(store.getAppByAppId('com.example.evicted')).toBeUndefined()
+    expect(store.getAppsByOrgId(evictedOrgId)).toEqual([])
+    expect(store.hasPermissionsInRole('org_super_admin', [], undefined, 'com.example.evicted')).toBe(false)
+
+    expect(store.getOrgByAppId('com.example.kept')?.gid).toBe(keptOrgId)
+    expect(store.getAppByAppId('com.example.kept')?.app_id).toBe('com.example.kept')
+    expect(store.getAppsByOrgId(keptOrgId).map(app => app.app_id)).toEqual(['com.example.kept'])
+    expect(store.currentOrganization?.gid).toBe(keptOrgId)
+  })
+
+  it('skips pending invitations in setCurrentOrganizationToFirst and clears currentOrganization when none are selectable', async () => {
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(createPinia())
+    const pendingInvite = {
+      gid: 'org-invite',
+      created_by: 'owner-invite',
+      role: 'invite_admin',
+      is_invite: true,
+      name: 'Pending Invite',
+    } as any
+    const joinedOrg = {
+      gid: 'org-joined',
+      created_by: 'owner-joined',
+      role: 'org_member',
+      is_invite: false,
+      name: 'Joined Org',
+    } as any
+
+    store.getAllOrgs().set(pendingInvite.gid, pendingInvite)
+    store.getAllOrgs().set(joinedOrg.gid, joinedOrg)
+
+    store.setCurrentOrganizationToFirst()
+    expect(store.currentOrganization?.gid).toBe(joinedOrg.gid)
+
+    store.evictOrganization(joinedOrg.gid)
+    expect(store.currentOrganization).toBeUndefined()
+    expect(store.getAllOrgs().has(pendingInvite.gid)).toBe(true)
+  })
+
+  it('does not restore an evicted organization when an in-flight app catalog load resolves later', async () => {
+    const evictedOrgId = 'org-evicted-inflight'
+    const keptOrgId = 'org-kept-inflight'
+    const { createDeferredPromise } = await import('../src/utils/promise.ts')
+    const catalogLoad = createDeferredPromise<{ data: Array<Record<string, unknown>>, error: null }>()
+
+    mockRpc.mockResolvedValueOnce({
+      data: [
+        { gid: evictedOrgId, created_by: 'owner-evicted', role: 'org_super_admin', is_invite: false, app_count: 1, name: 'Evicted Org', logo: null },
+        { gid: keptOrgId, created_by: 'owner-kept', role: 'org_member', is_invite: false, app_count: 1, name: 'Kept Org', logo: null },
+      ],
+      error: null,
+    })
+    mockIn.mockReturnValueOnce(catalogLoad.promise)
+
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(createPinia())
+    await store.fetchOrganizations({ loadImages: false })
+
+    // Evict while the initial app catalog query is still pending.
+    store.evictOrganization(evictedOrgId)
+
+    catalogLoad.resolve({
+      data: [
+        { app_id: 'com.example.evicted-inflight', name: 'Evicted App', owner_org: evictedOrgId, need_onboarding: false, icon_url: null, onboarding: {} },
+        { app_id: 'com.example.kept-inflight', name: 'Kept App', owner_org: keptOrgId, need_onboarding: false, icon_url: null, onboarding: {} },
+      ],
+      error: null,
+    })
+    await store.awaitInitialLoad()
+
+    expect(store.getOrgByAppId('com.example.evicted-inflight')).toBeUndefined()
+    expect(store.getAppByAppId('com.example.evicted-inflight')).toBeUndefined()
+    expect(store.getAppsByOrgId(evictedOrgId)).toEqual([])
+    expect(store.getFreshOrgApps(evictedOrgId)).toBeUndefined()
+
+    expect(store.getOrgByAppId('com.example.kept-inflight')?.gid).toBe(keptOrgId)
+    expect(store.getAppByAppId('com.example.kept-inflight')?.app_id).toBe('com.example.kept-inflight')
+    expect(store.getAppsByOrgId(keptOrgId).map(app => app.app_id)).toEqual(['com.example.kept-inflight'])
+  })
+
+  it('discards an in-flight fetchOrganizations response started before eviction', async () => {
+    const evictedOrgId = 'org-evicted-during-fetch'
+    const keptOrgId = 'org-kept-during-fetch'
+    const { createDeferredPromise } = await import('../src/utils/promise.ts')
+    const staleListFetch = createDeferredPromise<{ data: Array<Record<string, unknown>>, error: null }>()
+
+    mockRpc.mockResolvedValueOnce({
+      data: [
+        { gid: evictedOrgId, created_by: 'owner-evicted', role: 'org_super_admin', is_invite: false, app_count: 1, name: 'Evicted Org', logo: null },
+        { gid: keptOrgId, created_by: 'owner-kept', role: 'org_member', is_invite: false, app_count: 1, name: 'Kept Org', logo: null },
+      ],
+      error: null,
+    })
+    mockIn.mockResolvedValueOnce({
+      data: [
+        { app_id: 'com.example.evicted-list', name: 'Evicted App', owner_org: evictedOrgId, need_onboarding: false, icon_url: null, onboarding: {} },
+        { app_id: 'com.example.kept-list', name: 'Kept App', owner_org: keptOrgId, need_onboarding: false, icon_url: null, onboarding: {} },
+      ],
+      error: null,
+    })
+
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(createPinia())
+    await store.fetchOrganizations({ loadImages: false })
+    await store.awaitInitialLoad()
+    mockIn.mockClear()
+
+    // Start a slower organization-list refresh, then evict while it is still pending.
+    mockRpc.mockReturnValueOnce(staleListFetch.promise)
+    const pendingRefresh = store.fetchOrganizations({ loadImages: false })
+    store.evictOrganization(evictedOrgId)
+
+    // The slow response still includes the evicted organization.
+    staleListFetch.resolve({
+      data: [
+        { gid: evictedOrgId, created_by: 'owner-evicted', role: 'org_super_admin', is_invite: false, app_count: 1, name: 'Evicted Org', logo: null },
+        { gid: keptOrgId, created_by: 'owner-kept', role: 'org_member', is_invite: false, app_count: 1, name: 'Kept Org', logo: null },
+      ],
+      error: null,
+    })
+    await pendingRefresh
+
+    expect(store.getAllOrgs().has(evictedOrgId)).toBe(false)
+    expect(store.getOrgByAppId('com.example.evicted-list')).toBeUndefined()
+    expect(store.getAllOrgs().has(keptOrgId)).toBe(true)
+    expect(store.currentOrganization?.gid).toBe(keptOrgId)
+    expect(mockIn).not.toHaveBeenCalled()
+  })
+
+  it('tracks explicit org switches separately from automatic fallback selection', async () => {
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(createPinia())
+    const orgA = { gid: 'org-a', created_by: 'owner-a', role: 'owner', is_invite: false, name: 'Org A' } as any
+    const orgB = { gid: 'org-b', created_by: 'owner-b', role: 'org_member', is_invite: false, name: 'Org B' } as any
+
+    store.getAllOrgs().set(orgA.gid, orgA)
+    store.getAllOrgs().set(orgB.gid, orgB)
+
+    const initialVersion = store.selectionVersion
+    store.setCurrentOrganizationToFirst()
+    expect(store.currentOrganization?.gid).toBe(orgA.gid)
+    expect(store.selectionVersion).toBe(initialVersion)
+
+    store.setCurrentOrganization(orgB.gid)
+    expect(store.currentOrganization?.gid).toBe(orgB.gid)
+    expect(store.selectionVersion).toBe(initialVersion + 1)
+    expect(store.lastSelectedOrgId).toBe(orgB.gid)
+
+    store.setCurrentOrganizationToMain()
+    expect(store.currentOrganization?.gid).toBe(orgA.gid)
+    expect(store.selectionVersion).toBe(initialVersion + 1)
+  })
+
+  it('applies the first concurrent fetchOrganizations response while a second is pending and ignores out-of-order older responses', async () => {
+    const { createDeferredPromise } = await import('../src/utils/promise.ts')
+    const firstFetch = createDeferredPromise<{ data: Array<Record<string, unknown>>, error: null }>()
+    const secondFetch = createDeferredPromise<{ data: Array<Record<string, unknown>> | null, error: Error | null }>()
+
+    mockRpc
+      .mockReturnValueOnce(firstFetch.promise)
+      .mockReturnValueOnce(secondFetch.promise)
+    mockIn.mockResolvedValue({ data: [], error: null })
+
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(createPinia())
+
+    const firstPending = store.fetchOrganizations({ loadImages: false })
+    const secondPending = store.fetchOrganizations({ loadImages: false })
+
+    // First response arrives while the second is still in flight -> must populate store immediately.
+    firstFetch.resolve({
+      data: [{ gid: 'org-first', created_by: 'owner-first', role: 'org_admin', is_invite: false, app_count: 0, name: 'First Org', logo: null }],
+      error: null,
+    })
+    await firstPending
+    expect(store.getAllOrgs().has('org-first')).toBe(true)
+
+    // Even if the second request fails, the initialized state from the first response remains intact.
+    secondFetch.resolve({ data: null, error: new Error('network failed') })
+    await expect(secondPending).rejects.toThrow('network failed')
+    expect(store.getAllOrgs().has('org-first')).toBe(true)
+
+    // Out-of-order: a slower older request resolving after a newer request must not overwrite newer data.
+    const olderFetch = createDeferredPromise<{ data: Array<Record<string, unknown>>, error: null }>()
+    const newerFetch = createDeferredPromise<{ data: Array<Record<string, unknown>>, error: null }>()
+    mockRpc
+      .mockReturnValueOnce(olderFetch.promise)
+      .mockReturnValueOnce(newerFetch.promise)
+
+    const olderPending = store.fetchOrganizations({ loadImages: false })
+    const newerPending = store.fetchOrganizations({ loadImages: false })
+
+    newerFetch.resolve({
+      data: [{ gid: 'org-newer', created_by: 'owner-newer', role: 'org_super_admin', is_invite: false, app_count: 0, name: 'Newer Org', logo: null }],
+      error: null,
+    })
+    await newerPending
+    expect(store.getAllOrgs().has('org-newer')).toBe(true)
+
+    olderFetch.resolve({
+      data: [{ gid: 'org-older', created_by: 'owner-older', role: 'org_member', is_invite: false, app_count: 0, name: 'Older Org', logo: null }],
+      error: null,
+    })
+    await olderPending
+    expect(store.getAllOrgs().has('org-newer')).toBe(true)
+    expect(store.getAllOrgs().has('org-older')).toBe(false)
+  })
+
+  it('does not restore an evicted organization when refreshOrganizationLogos finishes after eviction', async () => {
+    const { createDeferredPromise } = await import('../src/utils/promise.ts')
+    const logoSign = createDeferredPromise<string>()
+    mockCreateSignedImageUrl.mockReturnValueOnce(logoSign.promise)
+
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(createPinia())
+    const evictedOrg = {
+      gid: 'org-logo-evicted',
+      created_by: 'owner-evicted',
+      role: 'org_super_admin',
+      is_invite: false,
+      logo: 'https://signed.example.com/old.png',
+      logo_storage_path: 'org/org-logo-evicted/logo/current.png',
+      name: 'Evicted Logo Org',
+    } as any
+    const keptOrg = {
+      gid: 'org-logo-kept',
+      created_by: 'owner-kept',
+      role: 'org_member',
+      is_invite: false,
+      logo: null,
+      logo_storage_path: null,
+      name: 'Kept Logo Org',
+    } as any
+
+    store.getAllOrgs().set(evictedOrg.gid, evictedOrg)
+    store.getAllOrgs().set(keptOrg.gid, keptOrg)
+    store.currentOrganization = evictedOrg
+
+    const pendingRefresh = store.refreshOrganizationLogos()
+    store.evictOrganization(evictedOrg.gid)
+
+    logoSign.resolve('https://signed.example.com/refreshed.png')
+    await pendingRefresh
+
+    expect(store.getAllOrgs().has(evictedOrg.gid)).toBe(false)
+    expect(store.getAllOrgs().has(keptOrg.gid)).toBe(true)
+    expect(store.currentOrganization?.gid).toBe(keptOrg.gid)
   })
 })

@@ -57,14 +57,19 @@ app.post('/', middlewareKey(), async (c) => {
       throw simpleError('no_fields_to_update', 'No fields to update')
     }
 
+    let updatedRows = 0
     try {
-      await client.query(
+      const updateResult = await client.query(
         `UPDATE public.app_versions SET ${columns.map((column, i) => `${column} = $${i + 3}`).join(', ')} WHERE app_id = $1 AND id = $2`,
         [body.app_id, body.version_id, ...columns.map(column => updateData[column])],
       )
+      updatedRows = updateResult.rowCount ?? 0
     }
     catch (updateError) {
       throw simpleError('cannot_update_version_metadata', 'Cannot update version metadata', { supabaseError: updateError })
+    }
+    if (updatedRows !== 1) {
+      throw simpleError('cannot_update_version_metadata', 'Cannot update version metadata', { supabaseError: null })
     }
   })
 

@@ -366,13 +366,31 @@ async function onCheckoutComplete() {
     organizationStore.setCurrentOrganization(orgId)
 }
 
-async function openChangePlan(plan: Plan, index: number) {
-  // Show the permission modal instead of blocking when the user can't manage billing.
-  const orgId = currentOrganization.value?.gid
-  if (!orgId || !(await checkPermissions('org.update_billing', { orgId }))) {
-    showAdminModal.value = true
+function handlePlanCheckoutSession(
+  plan: Plan,
+  checkoutIsYearly: boolean,
+  session: Awaited<ReturnType<typeof startPlanCheckout>>,
+) {
+  if (!session) {
+    if (!checkoutAmountLimit.value)
+      toast.error(t('billing-checkout-error'))
     return
   }
+  if (session.kind === 'embedded') {
+    embeddedCheckout.value = { ...session, planName: plan.name }
+    trackPlanCheckoutStarted(plan, checkoutIsYearly, 'embedded')
+    return
+  }
+  if (session.kind === 'hosted') {
+    // Local Stripe emulator only serves hosted pages.
+    trackPlanCheckoutStarted(plan, checkoutIsYearly, 'hosted')
+    globalThis.location.href = session.url
+  }
+}
+
+async function openChangePlan(plan: Plan, index: number) {
+  if (isSubscribeLoading.value[index])
+    return
 
   // Above the allowance the quote must be loaded, or checkout would skip the credits.
   if (isEnterprisePlan(plan) && enterpriseMauIndex.value > 0 && !enterpriseQuote.value)
@@ -380,22 +398,23 @@ async function openChangePlan(plan: Plan, index: number) {
 
   isSubscribeLoading.value[index] = true
   try {
-    if (plan.stripe_id) {
-      const checkoutIsYearly = isCheckoutYearly(plan)
-      const session = await startPlanCheckout(plan, checkoutIsYearly)
-      if (!session) {
-        if (!checkoutAmountLimit.value)
-          toast.error(t('billing-checkout-error'))
-      }
-      else if (session.kind === 'embedded') {
-        embeddedCheckout.value = { ...session, planName: plan.name }
-        trackPlanCheckoutStarted(plan, checkoutIsYearly, 'embedded')
-      }
-      else if (session.kind === 'hosted') {
-        // Local Stripe emulator only serves hosted pages.
-        trackPlanCheckoutStarted(plan, checkoutIsYearly, 'hosted')
-        globalThis.location.href = session.url
-      }
+    // Show the permission modal instead of blocking when the user can't manage billing.
+    const orgId = currentOrganization.value?.gid
+    if (!orgId || !(await checkPermissions('org.update_billing', { orgId }))) {
+      showAdminModal.value = true
+      return
+    }
+    if (currentOrganization.value?.gid !== orgId || !plan.stripe_id)
+      return
+
+    const checkoutIsYearly = isCheckoutYearly(plan)
+    const session = await startPlanCheckout(plan, checkoutIsYearly)
+    handlePlanCheckoutSession(plan, checkoutIsYearly, session)
+  }
+  catch (error) {
+    if (!(error instanceof CheckoutAmountLimitError)) {
+      console.error('Failed to start plan checkout', error)
+      toast.error(t('billing-checkout-error'))
     }
   }
   finally {
@@ -431,19 +450,22 @@ function bankTransferErrorMessage(code: string) {
 }
 
 async function openBankTransfer(plan: Plan, index: number) {
-  const orgId = currentOrganization.value?.gid
-  if (!orgId || !(await checkPermissions('org.update_billing', { orgId }))) {
-    showAdminModal.value = true
-    return
-  }
-  // The organization can change while the permission check runs.
-  if (currentOrganization.value?.gid !== orgId)
+  if (isSubscribeLoading.value[index])
     return
   if (isBankTransferDisabled(plan))
     return
 
   isSubscribeLoading.value[index] = true
   try {
+    const orgId = currentOrganization.value?.gid
+    if (!orgId || !(await checkPermissions('org.update_billing', { orgId }))) {
+      showAdminModal.value = true
+      return
+    }
+    // The organization can change while the permission check runs.
+    if (currentOrganization.value?.gid !== orgId)
+      return
+
     const session = await startPlanCheckout(plan, true, 'bank_transfer')
     if (!session) {
       if (!checkoutAmountLimit.value)
@@ -833,7 +855,7 @@ function buttonStyle(p: Plan) {
           <div class="flex items-center p-1 bg-gray-200 rounded-lg dark:bg-base-200">
             <button
               type="button"
-              class="py-1.5 px-4 text-sm font-medium rounded-md transition-all duration-200"
+              class="py-1.5 px-4 text-sm font-medium rounded-md transition-[color,background-color,box-shadow] duration-200"
               :class="segmentVal === 'm' ? 'bg-white dark:bg-base-100 text-gray-900 dark:text-white shadow-sm' : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'"
               :aria-pressed="segmentVal === 'm'"
               data-test="billing-monthly"
@@ -843,7 +865,7 @@ function buttonStyle(p: Plan) {
             </button>
             <button
               type="button"
-              class="flex gap-2 items-center py-1.5 px-4 text-sm font-medium rounded-md transition-all duration-200"
+              class="flex gap-2 items-center py-1.5 px-4 text-sm font-medium rounded-md transition-[color,background-color,box-shadow] duration-200"
               :class="segmentVal === 'y' ? 'bg-white dark:bg-base-100 text-gray-900 dark:text-white shadow-sm' : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'"
               :aria-pressed="segmentVal === 'y'"
               data-test="billing-yearly"
@@ -900,7 +922,7 @@ function buttonStyle(p: Plan) {
           :key="p.price_m"
           data-test="plan-card"
           :data-plan-name="p.name"
-          class="relative flex flex-col p-5 overflow-hidden transition-all duration-200 bg-gray-100 border rounded-2xl group dark:bg-base-200"
+          class="relative flex flex-col p-5 overflow-hidden transition-colors duration-200 bg-gray-100 border rounded-2xl group dark:bg-base-200"
           :class="[
             // Don't highlight the plan card for credits-only orgs — they are not actually
             // on any plan, and highlighting Solo (the fallback) would be misleading.
@@ -1022,7 +1044,7 @@ function buttonStyle(p: Plan) {
             type="button"
             data-test="plan-action-button"
             :class="[buttonStyle(p), showBankTransfer(p) ? 'mb-2' : 'mb-6']"
-            class="flex items-center justify-center w-full gap-2 px-4 py-2 text-sm font-semibold transition-all duration-200 rounded-lg shadow-sm shrink-0"
+            class="flex items-center justify-center w-full gap-2 px-4 py-2 text-sm font-semibold transition-colors duration-200 rounded-lg shadow-sm shrink-0"
             :disabled="isDisabled(p) || isSubscribeLoading[index]"
             @click="openChangePlan(p, index)"
           >

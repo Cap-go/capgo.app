@@ -74,6 +74,7 @@ wait_for RustFS 60 curl -s -o /dev/null "http://127.0.0.1:$S3_PORT/"
 echo "Preparing the database (bootstrap, migrations, seed)"
 DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:$DB_PORT/postgres" \
   SUPABASE_ADMIN_URL="postgresql://supabase_admin:postgres@127.0.0.1:$DB_PORT/postgres" \
+  CAPGO_INTERNAL_URL=http://127.0.0.1 API_SECRET=smoke-setup \
   bun "$ROOT/scripts/selfhost-setup.ts"
 psql_db() { PGPASSWORD=postgres psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$DB_PORT" -U postgres -d postgres "$@"; }
 psql_db --single-transaction -f "$ROOT/supabase/seed.sql" >/dev/null

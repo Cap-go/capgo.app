@@ -30,7 +30,7 @@ import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
 import { clearOnboardingAppDraft, loadOnboardingAppDraft } from '~/utils/onboardingAppDraft'
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
-import { readOnboardingCompanyName } from '~/utils/onboardingProfile'
+import { readOnboardingCompanyName, readProfileDevelopmentEnvironment } from '~/utils/onboardingProfile'
 import { validateRedirectPath } from '~/utils/safeRedirect'
 
 type OnboardingStep = 'details' | 'logo' | 'invite'
@@ -444,7 +444,7 @@ async function createOrganization() {
         estimatedMau: selectedUserCountStop.value.value,
         website: normalizedWebsite,
         intent: selectedIntent.value,
-        developmentEnvironment: 'skipped',
+        developmentEnvironment: readProfileDevelopmentEnvironment(main.user?.onboarding) ?? 'skipped',
         billingAccount: billingAccount.value,
       },
     })
@@ -618,6 +618,11 @@ async function finishOnboarding() {
     }
     catch (error) {
       console.error('Failed to create app from onboarding draft', error)
+      if (error instanceof Error && error.name === 'OnboardingAppIdConflictError') {
+        toast.error(t('app-onboarding-appid-taken-pick-another', { appId: draft.appId }))
+        await router.push({ path: '/app/new', query: { mode: 'manual', appIdConflict: '1' } })
+        return
+      }
       toast.error(t('app-onboarding-toast-create-error'))
       return
     }
@@ -782,7 +787,7 @@ onUnmounted(() => {
               </li>
             </ol>
             <div class="mt-3 h-1 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800" aria-hidden="true">
-              <div class="h-full rounded-full bg-primary-500 transition-all duration-300" :style="{ width: stepProgress }" />
+              <div class="h-full rounded-full bg-primary-500 transition-[width] duration-300 ease-out" :style="{ width: stepProgress }" />
             </div>
           </nav>
         </header>
@@ -790,15 +795,15 @@ onUnmounted(() => {
         <div v-if="step === 'details'" class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 dark:border-white/15 dark:bg-slate-900/95">
           <div class="space-y-6">
             <div>
-              <h2 class="text-lg font-semibold text-slate-950 dark:text-white">
-                {{ t('organization-onboarding-intent-question') }}
+              <h2 id="organization-intent-label" class="text-lg font-semibold text-slate-950 dark:text-white">
+                {{ t('organization-onboarding-intent-question') }} <span class="text-red-500" aria-hidden="true">*</span><span class="sr-only"> ({{ t('onboarding-required-legend') }})</span>
               </h2>
               <p class="mt-1 text-sm leading-6 text-slate-600 dark:text-slate-300">
                 {{ t('organization-onboarding-intent-hint') }}
               </p>
             </div>
 
-            <div class="grid gap-3 sm:grid-cols-2">
+            <div class="grid gap-3 sm:grid-cols-2" role="group" aria-labelledby="organization-intent-label">
               <button
                 v-for="option in intentOptions"
                 :key="option.value"
@@ -965,7 +970,7 @@ onUnmounted(() => {
 
                 <div v-if="!profileCompanyName">
                   <label for="onboarding-org-name-input" class="text-sm font-medium text-slate-800 dark:text-slate-200">
-                    {{ t('company-name') }}
+                    {{ t('company-name') }} <span class="text-red-500" aria-hidden="true">*</span>
                   </label>
                   <input
                     id="onboarding-org-name-input"
@@ -973,6 +978,7 @@ onUnmounted(() => {
                     type="text"
                     :placeholder="t('company-name')"
                     data-test="onboarding-org-name"
+                    required
                     class="mt-2 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-base text-slate-950 outline-none transition placeholder:text-slate-400 focus:border-primary-500 focus:ring-2 focus:ring-primary-500/10 sm:text-sm dark:border-white/20 dark:bg-slate-950/90 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-primary-500 dark:focus:ring-primary-500/30"
                   >
                   <p v-if="mode === 'website'" class="mt-2 text-sm leading-6 text-slate-500 dark:text-slate-400">
@@ -985,7 +991,7 @@ onUnmounted(() => {
                 <div>
                   <p id="estimated-users-label" class="flex items-center gap-2 text-sm font-medium text-slate-800 dark:text-slate-200">
                     <IconUsers class="h-4 w-4 text-primary-500" />
-                    {{ t('organization-onboarding-existing-users-label') }}
+                    <span>{{ t('organization-onboarding-existing-users-label') }} <span class="text-red-500" aria-hidden="true">*</span></span>
                   </p>
                   <p id="estimated-users-help" class="mt-1 text-sm leading-6 text-slate-500 dark:text-slate-400">
                     {{ t('organization-onboarding-existing-users-helper') }}
@@ -995,6 +1001,7 @@ onUnmounted(() => {
                     id="estimated-users"
                     class="mt-3 grid gap-2 sm:grid-cols-2"
                     role="radiogroup"
+                    aria-required="true"
                     aria-labelledby="estimated-users-label"
                     aria-describedby="estimated-users-help"
                     data-test="onboarding-estimated-users"
@@ -1043,6 +1050,10 @@ onUnmounted(() => {
                 <BillingRegionChoice v-model="billingAccount" />
 
                 <OnboardingSupportUsernames v-model:discord-username="discordUsername" :is-new-user-onboarding="!isAdditionalOrgFlow" />
+
+                <p class="text-xs leading-5 text-slate-500 dark:text-slate-400" data-test="onboarding-required-legend">
+                  <span class="text-red-500" aria-hidden="true">*</span> {{ t('onboarding-required-legend') }}
+                </p>
 
                 <div class="flex flex-col-reverse gap-3 border-t border-slate-200 pt-4 sm:flex-row sm:justify-between dark:border-white/15">
                   <button type="button" class="d-btn min-h-11" :class="whiteCardSecondaryButtonClass()" @click="goBack">

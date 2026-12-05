@@ -798,13 +798,20 @@ async function getApiKeyAppsNormalStats(c: Context, appIds: string[], from: Date
     if (group.orgRead) {
       const { data, error } = await fetchAppMetricsRows(c, db, { orgId, startDate, endDate })
       if (error)
-        return { appIds: group.appIds, rows: [] as AppMetricRow[], error }
+        return { appIds: group.appIds, rows: [] as AppMetricRow[], errorsByAppId: new Map(group.appIds.map(appId => [appId, error])) }
       const wanted = new Set(group.appIds)
-      return { appIds: group.appIds, rows: (data ?? []).filter(row => wanted.has(row.app_id)), error: null }
+      return { appIds: group.appIds, rows: (data ?? []).filter(row => wanted.has(row.app_id)), errorsByAppId: new Map<string, unknown>() }
     }
-    const results = await Promise.all(group.appIds.map(appId => fetchAppMetricsRows(c, db, { orgId, appId, startDate, endDate })))
-    const error = results.find(result => result.error)?.error ?? null
-    return { appIds: group.appIds, rows: results.flatMap(result => result.data ?? []), error }
+    const results = await Promise.all(group.appIds.map(async appId => ({
+      appId,
+      ...(await fetchAppMetricsRows(c, db, { orgId, appId, startDate, endDate })),
+    })))
+    const errorsByAppId = new Map<string, unknown>()
+    for (const result of results) {
+      if (result.error)
+        errorsByAppId.set(result.appId, result.error)
+    }
+    return { appIds: group.appIds, rows: results.flatMap(result => (result.error ? [] : result.data ?? [])), errorsByAppId }
   }))
 
   const metricGroups = await metricsTask
@@ -813,8 +820,9 @@ async function getApiKeyAppsNormalStats(c: Context, appIds: string[], from: Date
   const metricsErrorByAppId = new Map<string, unknown>()
   for (const group of metricGroups) {
     for (const appId of group.appIds) {
-      if (group.error)
-        metricsErrorByAppId.set(appId, group.error)
+      const appError = group.errorsByAppId.get(appId)
+      if (appError)
+        metricsErrorByAppId.set(appId, appError)
       metricsByAppId.set(appId, [])
     }
     for (const row of group.rows)

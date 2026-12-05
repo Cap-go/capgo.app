@@ -158,13 +158,15 @@ export async function persistVersionManifestEntries(
       // Shared side of the per-app delta GC lock: GC cannot decide to delete
       // while references are added, and sees this version as in progress.
       await tx.execute(sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtext('delta_gc'), public.delta_gc_lock_key(${record.app_id}))`)
-      await tx.execute(sql`SELECT pg_catalog.pg_advisory_xact_lock(${record.id})`)
+      // Acquire app_versions FOR UPDATE before pg_advisory_xact_lock(id) to match
+      // public.lock_channel_bundle_lifecycle and prevent lock-order deadlocks.
       // upload_in_progress mirrors delta_app_has_upload_in_progress (GC's view).
       const version = await tx.execute<{ deleted: boolean, deleted_at: string | null, storage_provider: string, upload_in_progress: boolean }>(sql`
         SELECT deleted, deleted_at, storage_provider,
           GREATEST(created_at, updated_at) > now() - interval '1 day' AS upload_in_progress
         FROM public.app_versions WHERE id = ${record.id} FOR UPDATE
       `)
+      await tx.execute(sql`SELECT pg_catalog.pg_advisory_xact_lock(${record.id})`)
       // An upload may have passed its route check before deletion started.
       // Serialize with cleanup and recheck before inserting any references.
       if (!version.rows[0] || version.rows[0].deleted || version.rows[0].deleted_at)

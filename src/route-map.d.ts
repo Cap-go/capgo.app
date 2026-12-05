@@ -73,6 +73,13 @@ declare module 'vue-router/auto-routes' {
       { app: ParamValue<false> },
       | never
     >,
+    '/app/[app].builds.credentials': RouteRecordInfo<
+      '/app/[app].builds.credentials',
+      '/app/:app/builds/credentials',
+      { app: ParamValue<true> },
+      { app: ParamValue<false> },
+      | never
+    >,
     '/app/[app].bundle.[bundle]': RouteRecordInfo<
       '/app/[app].bundle.[bundle]',
       '/app/:app/bundle/:bundle',
@@ -675,6 +682,14 @@ declare module 'vue-router/auto-routes' {
     'src/pages/app/[app].builds.vue': {
       routes:
         | '/app/[app].builds'
+      views:
+        | never
+      pathParamNames:
+        | 'app'
+    }
+    'src/pages/app/[app].builds.credentials.vue': {
+      routes:
+        | '/app/[app].builds.credentials'
       views:
         | never
       pathParamNames:

@@ -18,7 +18,8 @@ import { isSnippetBlockedAction, markSnippetEdgeReplay } from './snippetEdgeAnsw
  * 2. replays every chunk in its own invocation through the plugin app, in
  *    process: /stats runs its normal handler, /updates only writes the stats
  *    of the up-to-date or auto-update blocked answer the snippet gave
- *    (recordSnippetUpToDate)
+ *    (recordSnippetUpToDate), PUT /channel_self only writes its `getChannel`
+ *    stat (recordSnippetChannelSelf)
  *
  * Both steps run in the worker's placement data center: queue invocations are
  * not placed, so the queue handler relays each message (each chunk of a packed
@@ -57,8 +58,8 @@ export const MAX_REPLAY_ATTEMPTS = 3
 const POINTS_PER_EVENT = 4
 
 export interface SnippetEdgeStatRecord {
-  /** 'updates' | 'stats' */
-  e: 'updates' | 'stats'
+  /** 'updates' | 'stats' | 'channel_self' (PUT, get channel) */
+  e: 'updates' | 'stats' | 'channel_self'
   /** Raw request body. */
   b: string
   /** /updates answer: the bundle the snippet said is current. */
@@ -85,7 +86,7 @@ function base64UrlDecode(value: string) {
 export function decodeSnippetEdgeStat(value: string): SnippetEdgeStatRecord | null {
   try {
     const parsed = JSON.parse(base64UrlDecode(value)) as Partial<SnippetEdgeStatRecord>
-    if ((parsed.e !== 'updates' && parsed.e !== 'stats') || typeof parsed.b !== 'string')
+    if ((parsed.e !== 'updates' && parsed.e !== 'stats' && parsed.e !== 'channel_self') || typeof parsed.b !== 'string')
       return null
     if (parsed.e === 'updates' && typeof parsed.n !== 'string')
       return null
@@ -269,7 +270,7 @@ export async function* readLogpushRecords(stream: ReadableStream<Uint8Array>, st
 }
 
 function estimatePoints(record: SnippetEdgeStatRecord) {
-  if (record.e === 'updates')
+  if (record.e !== 'stats')
     return POINTS_PER_EVENT
   // Snippet answers single events and batches; a batch body starts with '['.
   if (!record.b.trimStart().startsWith('['))
@@ -488,7 +489,8 @@ export function buildReplayRequest(record: SnippetEdgeStatRecord) {
   // Stats read the device country and network from request.cf: workerd takes it from the init.
   const cf = { country: record.country, asn: record.asn, colo: record.colo }
   const request = new Request(`https://plugin.capgo.app/${record.e}`, {
-    method: 'POST',
+    // The snippet answers the get channel request (PUT) of /channel_self only.
+    method: record.e === 'channel_self' ? 'PUT' : 'POST',
     headers,
     body: record.b,
     cf,
@@ -497,7 +499,7 @@ export function buildReplayRequest(record: SnippetEdgeStatRecord) {
     Object.defineProperty(request, 'cf', { value: cf, configurable: true })
   const replay: SnippetEdgeReplay = record.e === 'updates'
     ? { endpoint: 'updates', updates: { versionName: record.n!, ...(isSnippetBlockedAction(record.a) ? { action: record.a } : {}) }, eventTime: record.t }
-    : { endpoint: 'stats', eventTime: record.t }
+    : { endpoint: record.e, eventTime: record.t }
   markSnippetEdgeReplay(request, replay)
   return request
 }

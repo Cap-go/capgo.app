@@ -6,6 +6,7 @@ import type { ConsoleQueryRequest, ConsoleQueryResult, QueryCatalog, QueryColumn
 import { sql } from 'drizzle-orm'
 import { escapeLiteral } from 'pg'
 import { CONSOLE_RPCS } from '../utils/console_query_allowlist.ts'
+import { LEGACY_CLI_REST_RPCS } from '../utils/legacy_cli_rest_allowlist.ts'
 import { cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getDrizzleClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { readPgErrorField } from '../utils/pg_errors.ts'
@@ -13,7 +14,9 @@ import { compileConsoleQuery, ConsoleQueryError, consoleQueryFailure, functionFr
 
 // Console reads and writes stay on the primary. RLS calls auth.uid() and other
 // functions that logical replicas do not have.
-export type ConsoleQuerySession = { role: 'authenticated', claims: JWTClaims } | { role: 'anon' }
+// An anon session may carry the request headers PostgREST would expose to SQL.
+// Legacy CLIs authenticate with the `capgkey` header, which get_apikey_header() reads.
+export type ConsoleQuerySession = { role: 'authenticated', claims: JWTClaims } | { role: 'anon', headers?: Record<string, string> }
 
 interface FunctionRow {
   name: string
@@ -126,7 +129,7 @@ export function catalogFromPayload(row: CatalogQueryRow): QueryCatalog {
 }
 
 async function readCatalog(client: PgQueryClient): Promise<QueryCatalog> {
-  const result = await client.query<CatalogQueryRow>(CATALOG_SQL, [[...CONSOLE_RPCS]])
+  const result = await client.query<CatalogQueryRow>(CATALOG_SQL, [[...new Set([...CONSOLE_RPCS, ...LEGACY_CLI_REST_RPCS])]])
   const row = result.rows[0]
   if (!row)
     throw new Error('console catalog query returned no row')
@@ -306,13 +309,14 @@ export function consoleRoleSetupSql(session: ConsoleQuerySession): string {
     ? { ...session.claims, sub: session.claims.sub, role: 'authenticated' }
     : { role: 'anon' }
   const role = session.role === 'anon' ? 'anon' : 'authenticated'
+  const headers = session.role === 'anon' ? session.headers ?? {} : {}
   return `SELECT
     pg_catalog.set_config('request.jwt.claims', ${escapeLiteral(JSON.stringify(claims))}, true),
     pg_catalog.set_config('request.jwt.claim.sub', ${escapeLiteral(session.role === 'authenticated' ? session.claims.sub : '')}, true),
     pg_catalog.set_config('request.jwt.claim.role', ${escapeLiteral(role)}, true),
     pg_catalog.set_config('request.jwt.claim.email', ${escapeLiteral(session.role === 'authenticated' ? session.claims.email ?? '' : '')}, true),
     pg_catalog.set_config('request.jwt.claim.aal', ${escapeLiteral(session.role === 'authenticated' ? session.claims.aal ?? '' : '')}, true),
-    pg_catalog.set_config('request.headers', ${escapeLiteral('{}')}, true);
+    pg_catalog.set_config('request.headers', ${escapeLiteral(JSON.stringify(headers))}, true);
 SET LOCAL ROLE ${role};
 SET LOCAL row_security = on`
 }

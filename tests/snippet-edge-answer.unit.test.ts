@@ -9,7 +9,7 @@ import { resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../supa
 import { markPluginStateServed } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
 import { simpleError } from '../supabase/functions/_backend/plugin_runtime/utils/hono.ts'
 import { onError } from '../supabase/functions/_backend/plugin_runtime/utils/on_error.ts'
-import { isStaleSnippetEdgeReplay, markSnippetEdgeReplay, setSnippetBlockedFill, setSnippetBuiltinFill, setSnippetInvalidVersionHint, setSnippetIpLimitHeader, setSnippetStatsFill, setSnippetUpdatesFill, SNIPPET_EDGE_ANSWERS_TAG, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES, snippetDeviceHash, SNIPPET_EDGE_FILL_HEADER, SNIPPET_EDGE_INVALID_HEADER, SNIPPET_EDGE_IP_LIMIT_HEADER, SNIPPET_EDGE_STATS_ACTIONS } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
+import { isStaleSnippetEdgeReplay, markSnippetEdgeReplay, setSnippetBlockedFill, setSnippetBuiltinFill, setSnippetChannelSelfFill, setSnippetInvalidVersionHint, setSnippetIpLimitHeader, setSnippetStatsFill, setSnippetUpdatesFill, SNIPPET_EDGE_ANSWERS_TAG, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES, snippetDeviceHash, SNIPPET_EDGE_FILL_HEADER, SNIPPET_EDGE_INVALID_HEADER, SNIPPET_EDGE_IP_LIMIT_HEADER, SNIPPET_EDGE_STATS_ACTIONS } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
 import { buildReplayRequest, chunkSnippetEdgeRecords, consumeSnippetEdgeStatsMessage, decodeSnippetEdgeStat, getR2NotificationObjectKey, groupForSendBatch, groupPackedChunks, groupPackedForSendBatch, handleSnippetEdgeStatsMessage, isSnippetEdgeFileResumeMessage, isSnippetEdgePackedReplayMessage, isSnippetEdgeReplayMessage, packSnippetEdgeChunk, unpackSnippetEdgeChunk, parseLogpushLine, readLogpushRecords, recordSize, replaySnippetEdgeRecords } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 
 (globalThis as any).EdgeRuntime = undefined
@@ -41,14 +41,14 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/logging.ts', () => 
 }))
 
 const ANSWER = { versionName: '1.2.3', keyId: null, planValidUntil: null }
-const STATS_FILL = { blockProviderInfraRequests: false, planValidUntil: null }
+const STATS_FILL = { planValidUntil: null }
 const ENABLED_ENV = { SNIPPET_EDGE_ANSWER: 'on', CF_CACHE_PURGE_TOKEN: 'token' }
 
 function encodeStat(value: unknown) {
   return Buffer.from(JSON.stringify(value)).toString('base64url')
 }
 
-const ENV_KEYS = ['PLUGIN_STATE_KV', 'PLUGIN_STATE_KV_AUTHORITATIVE', 'SNIPPET_EDGE_ANSWER', 'SNIPPET_EDGE_ANSWER_TTL_SECONDS', 'CF_CACHE_PURGE_TOKEN', 'CF_ANALYTICS_TOKEN', 'UPDATES_CACHE_LOCAL_PURGE_URL', 'LIMITED_APPS']
+const ENV_KEYS = ['PLUGIN_STATE_KV', 'PLUGIN_STATE_KV_AUTHORITATIVE', 'SNIPPET_EDGE_ANSWER', 'SNIPPET_EDGE_CHANNEL_SELF', 'SNIPPET_EDGE_ANSWER_TTL_SECONDS', 'CF_CACHE_PURGE_TOKEN', 'CF_ANALYTICS_TOKEN', 'UPDATES_CACHE_LOCAL_PURGE_URL', 'LIMITED_APPS']
 
 // Outside workerd, getEnv reads process.env.
 async function fillFrom(env: Record<string, string>, handler: (c: any) => unknown) {
@@ -149,8 +149,9 @@ describe('snippet edge answer fills', () => {
       await setSnippetBuiltinFill(c, 'com.edge.app', builtin, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, rule })
     }
     expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: '25%' }, fromKv))).toBeNull()
-    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on' }, fromKv))).toBeNull()
-    // Shared KV answers serve every device at the normal fill TTL (purged by pluginStateAppCacheTag).
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'false' }, fromKv))).toBeNull()
+    // Shared KV answers serve every device at the normal fill TTL (authoritative defaults on at 100%).
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on' }, fromKv))).toMatchObject({ v: 5, ks: 0, ttl: 900, n: 'builtin' })
     expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'true' }, fromKv))).toMatchObject({ v: 5, ks: 0, ttl: 900, n: 'builtin' })
   })
 
@@ -215,18 +216,31 @@ describe('snippet edge answer fills', () => {
     expect(readFill(await fillFrom({ ...ENABLED_ENV, LIMITED_APPS: JSON.stringify([{ id: 'com.edge.app', ignore: 0.5 }]) }, write))).toBeNull()
   })
 
-  it('hand the provider networks to the snippet on /updates only (never /stats)', async () => {
+  it('hand the provider networks to the snippet on /updates only (never /stats or /channel_self)', async () => {
     const updates = readFill(await fillFrom(ENABLED_ENV, c => setSnippetUpdatesFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: true, legacyChannelSelfStore: false })))
     expect(updates).toMatchObject({ v: 3, pa: PROVIDER_INFRA_ASNS })
     expect(updates.pa).toEqual(expect.arrayContaining([15169, 714, 6185]))
 
-    const stats = readFill(await fillFrom(ENABLED_ENV, c => setSnippetStatsFill(c, 'com.edge.app', { ...STATS_FILL, blockProviderInfraRequests: true })))
+    const stats = readFill(await fillFrom(ENABLED_ENV, c => setSnippetStatsFill(c, 'com.edge.app', { planValidUntil: STATS_FILL.planValidUntil })))
     expect(stats.v).toBe(2)
     expect(stats.pa).toBeUndefined()
 
-    const open = readFill(await fillFrom(ENABLED_ENV, c => setSnippetStatsFill(c, 'com.edge.app', STATS_FILL)))
-    expect(open.v).toBe(2)
-    expect(open.pa).toBeUndefined()
+    const channelSelf = readFill(await fillFrom(ENABLED_ENV, c => setSnippetChannelSelfFill(c, 'com.edge.app', { planValidUntil: STATS_FILL.planValidUntil })))
+    expect(channelSelf.v).toBe(8)
+    expect(channelSelf.pa).toBeUndefined()
+  })
+
+  it('describe a get channel answer as a v8 fill by default and allow opting out or throttling via SNIPPET_EDGE_CHANNEL_SELF', async () => {
+    const write = (c: any) => setSnippetChannelSelfFill(c, 'com.edge.app', { planValidUntil: STATS_FILL.planValidUntil })
+    // Defaults to `on` (bounded by SNIPPET_EDGE_ANSWER).
+    const defaultFill = readFill(await fillFrom(ENABLED_ENV, write))
+    expect(defaultFill).toMatchObject({ v: 8, e: 'channel_self', ks: 0, bps: 10000, ttl: 900 })
+    expect(defaultFill.tags.split(',')).toEqual(['capgo-updates-com.edge.app', 'capgo-updates-com.edge.app:versions', SNIPPET_EDGE_ANSWERS_TAG])
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, SNIPPET_EDGE_CHANNEL_SELF: 'off' }, write))).toBeNull()
+    expect(readFill(await fillFrom({ SNIPPET_EDGE_CHANNEL_SELF: 'on', SNIPPET_EDGE_ANSWER: 'off', CF_CACHE_PURGE_TOKEN: 'token' }, write))).toBeNull()
+    const throttled = readFill(await fillFrom({ ...ENABLED_ENV, SNIPPET_EDGE_CHANNEL_SELF: '25%' }, write))
+    expect(throttled).toMatchObject({ v: 8, e: 'channel_self', ks: 0, bps: 2500, ttl: 900 })
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, SNIPPET_EDGE_CHANNEL_SELF: 'on', LIMITED_APPS: JSON.stringify([{ id: 'com.edge.app', ignore: 0.5 }]) }, write))).toBeNull()
   })
 
   it('answer 10% of devices while the switch is unset', async () => {
@@ -393,6 +407,42 @@ describe('snippet edge stats replay', () => {
     expect(createStatsMau).toHaveBeenCalledWith(expect.anything(), body.device_id.toLowerCase(), 'com.edge.app', 'org-1', 'ios', '0.9.317-native.0.0.5')
     // The stat updateWithPG writes for this block, against the channel's bundle.
     expect(sendStatsAndDevice).toHaveBeenCalledWith(expect.anything(), expect.anything(), [{ action: 'disableAutoUpdateMetadata', versionName: '1.2.3' }], false, expect.anything())
+  })
+
+  it('replays a get channel answer as the getChannel stat the worker writes', async () => {
+    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/channel_self.ts')
+    const outer = new Hono()
+    outer.route('/channel_self', app)
+    const body = { app_id: 'com.edge.app', device_id: '00000000-0000-4000-8000-00000000000E', platform: 'android', version_name: '1.2.3', version_build: '2.0', plugin_version: '7.40.0', is_emulator: false, is_prod: true, channel: 'beta' }
+    const request = buildReplayRequest({ e: 'channel_self', b: JSON.stringify(body) })
+    expect(request.method).toBe('PUT')
+    expect(new URL(request.url).pathname).toBe('/channel_self')
+    expect(decodeSnippetEdgeStat(encodeStat({ e: 'channel_self', b: '{}' }))).toEqual({ e: 'channel_self', b: '{}' })
+    expect(decodeSnippetEdgeStat(encodeStat({ e: 'channel_self', b: '{}', a: 'disableAutoUpdateMetadata' }))).toBeNull()
+    createStatsMau.mockClear()
+    sendStatsAndDevice.mockClear()
+    getAppOwnerWithEdgeCache.mockClear()
+    expect(await replaySnippetEdgeRecords([{ e: 'channel_self', b: JSON.stringify(body) }], replayRequest => outer.fetch(replayRequest))).toEqual({ replayed: 1, failed: [], rejected: 0 })
+    expect(getAppOwnerWithEdgeCache).toHaveBeenCalledWith(expect.anything(), 'com.edge.app', expect.anything(), ['mau'], { rethrowReadOnlyConnectionErrors: true })
+    expect(sendStatsAndDevice).toHaveBeenCalledTimes(1)
+    expect(sendStatsAndDevice).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ device_id: body.device_id.toLowerCase(), app_id: 'com.edge.app', version_build: '2.0.0' }), [{ action: 'getChannel' }])
+    // The worker writes no MAU for a get channel answer.
+    expect(createStatsMau).not.toHaveBeenCalled()
+  })
+
+  it('skips the get channel replay of a deleted app and retries a failed owner read', async () => {
+    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/channel_self.ts')
+    const outer = new Hono()
+    outer.route('/channel_self', app)
+    const body = { app_id: 'com.edge.app', device_id: '00000000-0000-4000-8000-00000000000F', platform: 'ios', version_name: '1.2.3', version_build: '2.0', plugin_version: '8.1.0', is_emulator: false, is_prod: true }
+    sendStatsAndDevice.mockClear()
+    getAppOwnerWithEdgeCache.mockResolvedValueOnce({ value: null, hit: false })
+    expect(await replaySnippetEdgeRecords([{ e: 'channel_self', b: JSON.stringify(body) }], replayRequest => outer.fetch(replayRequest))).toEqual({ replayed: 1, failed: [], rejected: 0 })
+    expect(sendStatsAndDevice).not.toHaveBeenCalled()
+    getAppOwnerWithEdgeCache.mockResolvedValueOnce({ value: null, hit: false, lookupFailed: true } as any)
+    const failed = await replaySnippetEdgeRecords([{ e: 'channel_self', b: JSON.stringify(body) }], replayRequest => outer.fetch(replayRequest))
+    expect(failed.failed).toHaveLength(1)
+    expect(sendStatsAndDevice).not.toHaveBeenCalled()
   })
 
   it('skips an up-to-date answer of a deleted app', async () => {

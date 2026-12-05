@@ -111,6 +111,40 @@ describe('pooled PostgreSQL transaction access modes', () => {
     }
   })
 
+  it.each([
+    ['API', 'node', getPgClient, closeClient],
+    ['API', 'workerd', getPgClient, closeClient],
+    ['plugin', 'node', getPluginPgClient, closePluginClient],
+    ['plugin', 'workerd', getPluginPgClient, closePluginClient],
+  ] as const)('recovers autocommit writes and heals a contaminated backend for %s writers in %s', async (_name, runtimeKey, create, close) => {
+    runtime.key = runtimeKey
+    const c = context()
+    const writer = await create(c, false)
+    try {
+      await writer.query('SET default_transaction_read_only = on')
+      expect((await writer.query('SHOW default_transaction_read_only')).rows[0].default_transaction_read_only).toBe('on')
+
+      // Autocommit write (both raw pg.query and Drizzle execute) must succeed and heal the session.
+      await writer.query('CREATE TEMP TABLE autocommit_writer_raw (id int)')
+      expect((await writer.query('SHOW default_transaction_read_only')).rows[0].default_transaction_read_only).toBe('off')
+
+      await writer.query('SET default_transaction_read_only = on')
+      await getDrizzleClient(writer, { logger: false }).execute(sql`CREATE TEMP TABLE autocommit_writer_drizzle (id int)`)
+      expect((await writer.query('SHOW default_transaction_read_only')).rows[0].default_transaction_read_only).toBe('off')
+
+      // Explicit read-only transactions on a read-write client must still reject writes.
+      await expect(getDrizzleClient(writer, { logger: false }).transaction(async (tx) => {
+        await tx.execute(sql`CREATE TEMP TABLE forbidden_ro_tx_write (id int)`)
+      }, { accessMode: 'read only' })).rejects.toMatchObject({ cause: { code: '25006' } })
+    }
+    finally {
+      await close(c, writer)
+      if (runtimeKey === 'workerd')
+        await writer.end()
+      runtime.key = 'node'
+    }
+  })
+
   it('bounds idle time inside Drizzle transactions without leaking to the session', async () => {
     const client = new Client({ connectionString })
     await client.connect()

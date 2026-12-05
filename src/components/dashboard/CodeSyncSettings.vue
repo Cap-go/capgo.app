@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute } from 'vue-router'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { FunctionsHttpError } from '~/services/consoleClient'
 
@@ -15,12 +14,11 @@ interface CodeSyncStatus {
 
 const props = defineProps<{ appId: string }>()
 const { t } = useI18n()
-const route = useRoute()
 const status = ref<CodeSyncStatus | null>(null)
 const busy = ref(false)
 const feedback = ref('')
+const feedbackIsError = ref(false)
 const errorDetail = ref('')
-const open = ref(route.hash === '#code-sync')
 
 function formText(values: FormData, name: string): string {
   const value = values.get(name)
@@ -52,6 +50,7 @@ async function save(event: SubmitEvent) {
   const values = new FormData(form)
   busy.value = true
   feedback.value = ''
+  feedbackIsError.value = false
   errorDetail.value = ''
   try {
     const { data, error } = await invokeCapgoApi<CodeSyncStatus>('build/code-sync/session', {
@@ -74,9 +73,11 @@ async function save(event: SubmitEvent) {
     const createInput = form.elements.namedItem('create')
     if (createInput instanceof HTMLInputElement)
       createInput.checked = false
+    feedbackIsError.value = false
     feedback.value = 'code-sync-saved'
   }
   catch (error) {
+    feedbackIsError.value = true
     feedback.value = 'code-sync-save-failed'
     errorDetail.value = await apiErrorDetail(error)
   }
@@ -90,6 +91,7 @@ async function remove() {
     return
   busy.value = true
   feedback.value = ''
+  feedbackIsError.value = false
   errorDetail.value = ''
   try {
     const { error } = await invokeCapgoApi(`build/code-sync?app_id=${encodeURIComponent(props.appId)}`, { method: 'DELETE', retries: 0 })
@@ -97,6 +99,7 @@ async function remove() {
       throw error
   }
   catch (error) {
+    feedbackIsError.value = true
     feedback.value = 'code-sync-remove-failed'
     errorDetail.value = await apiErrorDetail(error)
     busy.value = false
@@ -104,9 +107,11 @@ async function remove() {
   }
   try {
     await load()
+    feedbackIsError.value = false
     feedback.value = 'code-sync-removed'
   }
   catch (error) {
+    feedbackIsError.value = true
     feedback.value = 'code-sync-load-failed'
     errorDetail.value = await apiErrorDetail(error)
   }
@@ -117,6 +122,7 @@ async function remove() {
 
 onMounted(() => {
   void load().catch(async (error) => {
+    feedbackIsError.value = true
     feedback.value = 'code-sync-load-failed'
     errorDetail.value = await apiErrorDetail(error)
   })
@@ -124,11 +130,11 @@ onMounted(() => {
 </script>
 
 <template>
-  <details id="code-sync" :open="open" class="mb-6 rounded-lg border border-gray-200 p-4 dark:border-gray-700">
-    <summary class="cursor-pointer font-medium">
+  <section id="code-sync" data-test="code-sync" class="mb-6 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6 dark:border-white/10 dark:bg-slate-800/60">
+    <h2 class="text-lg font-semibold">
       {{ t('code-sync') }}
-      <span class="px-2 py-0.5 text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>
-    </summary>
+      <span class="ml-2 px-2 py-0.5 align-middle text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>
+    </h2>
     <p class="mt-3 text-sm text-gray-600 dark:text-gray-300">
       {{ t('code-sync-intro') }}
     </p>
@@ -157,7 +163,8 @@ onMounted(() => {
           {{ t('code-sync-create') }}
         </label>
         <div class="flex flex-wrap gap-2">
-          <button type="submit" class="d-btn d-btn-primary">
+          <button type="submit" class="d-btn d-btn-primary" :aria-busy="busy ? 'true' : 'false'">
+            <span v-if="busy" class="d-loading d-loading-spinner d-loading-xs" aria-hidden="true" />
             {{ t('save') }}
           </button>
           <button v-if="status?.configured" type="button" class="d-btn d-btn-outline" @click="remove">
@@ -166,10 +173,15 @@ onMounted(() => {
         </div>
       </fieldset>
     </form>
-    <output v-if="feedback">
+    <output
+      v-if="feedback"
+      :role="feedbackIsError ? 'alert' : 'status'"
+      class="mt-2 block text-sm"
+      :class="feedbackIsError ? 'text-rose-700 dark:text-rose-300' : 'text-emerald-700 dark:text-emerald-300'"
+    >
       {{ t(feedback) }}<template v-if="errorDetail">
         {{ errorDetail }}
       </template>
     </output>
-  </details>
+  </section>
 </template>

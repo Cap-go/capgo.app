@@ -182,6 +182,12 @@ async function verifyPassword(form: { current_password: string }) {
     verifyCurrentPassword.value = ''
     verifySubmitted.value = false
   }
+  catch (error) {
+    console.error('Failed to verify password compliance', error)
+    const message = t('verification-failed')
+    verifyFormErrors.value = [message]
+    toast.error(message)
+  }
   finally {
     isVerifying.value = false
   }
@@ -218,6 +224,10 @@ async function runMfaChallenge() {
     preventAccidentalClose: true,
     buttons: [
       {
+        text: t('button-cancel'),
+        role: 'cancel',
+      },
+      {
         text: t('button-confirm'),
         role: 'primary',
         handler: async () => {
@@ -234,13 +244,18 @@ async function runMfaChallenge() {
       },
     ],
   })
-  await dialogStore.onDialogDismiss()
-  return true
+  const canceled = await dialogStore.onDialogDismiss()
+  return !canceled
 }
 
 async function ensureMfaIfNeeded() {
   const aal = await capgo.auth.mfa.getAuthenticatorAssuranceLevel()
-  const { currentLevel, nextLevel } = aal.data!
+  if (aal.error || !aal.data) {
+    console.error('Cannot check MFA assurance level', aal.error)
+    reportPasswordUpdateError(aal.error?.message || t('account-password-error'))
+    return false
+  }
+  const { currentLevel, nextLevel } = aal.data
   if (nextLevel !== currentLevel)
     return await runMfaChallenge()
   return true
@@ -352,6 +367,10 @@ async function submit(form: { current_password: string, password: string, passwo
     newPassword.value = ''
     passwordConfirm.value = ''
     currentPasswordInput.value = ''
+  }
+  catch (error) {
+    console.error('Failed to change password', error)
+    reportPasswordUpdateError(t('account-password-error'))
   }
   finally {
     isLoading.value = false

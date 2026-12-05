@@ -288,6 +288,7 @@ export function onError(functionName: string) {
       return c.json(upstreamUnavailableResponse, 503)
     }
     if (isDrizzleError) {
+      const suppressQueueRetryAlert = shouldSuppressQueueRetryAlert(c)
       cloudlogErr({
         requestId: c.get('requestId'),
         functionName,
@@ -300,13 +301,15 @@ export function onError(functionName: string) {
           drizzleErrorCause: serializeError((e as Error).cause),
         },
       })
-      await backgroundTask(c, sendDiscordAlert500(c, functionName, body, e))
-      void backgroundTask(c, capturePosthogException(c, {
-        error: e,
-        functionName,
-        kind: 'drizzle_error',
-        status: 500,
-      }))
+      if (!suppressQueueRetryAlert) {
+        await backgroundTask(c, sendDiscordAlert500(c, functionName, body, e))
+        void backgroundTask(c, capturePosthogException(c, {
+          error: e,
+          functionName,
+          kind: 'drizzle_error',
+          status: 500,
+        }))
+      }
       return c.json(defaultResponse, 500)
     }
     // Non-HTTP errors: log with stack and return 500

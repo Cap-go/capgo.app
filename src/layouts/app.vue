@@ -7,6 +7,7 @@ import Tabs from '~/components/Tabs.vue'
 import UnpaidState from '~/components/UnpaidState.vue'
 import { appSettingsTabs } from '~/constants/appSettingsTabs'
 import { appTabs as baseAppTabs } from '~/constants/appTabs'
+import { buildTabs } from '~/constants/buildTabs'
 import { bundleTabs } from '~/constants/bundleTabs'
 import { channelTabs } from '~/constants/channelTabs'
 import { deviceTabs } from '~/constants/deviceTabs'
@@ -139,6 +140,8 @@ const appSectionType = computed(() => {
     return 'observe'
   if (/^\/app\/[^/]+\/settings(?:\/|$)/.test(route.path))
     return 'settings'
+  if (/^\/app\/[^/]+\/builds(?:\/|$)/.test(route.path))
+    return 'builds'
   return null
 })
 
@@ -153,6 +156,8 @@ const secondaryTabBasePath = computed(() => {
     return `/app/${appRouteSegment.value}`
   if (secondaryTabType.value === 'settings')
     return `/app/${appRouteSegment.value}/settings`
+  if (secondaryTabType.value === 'builds')
+    return `/app/${appRouteSegment.value}/builds`
   return ''
 })
 
@@ -163,6 +168,7 @@ const tabsConfig: Record<string, Tab[]> = {
   bundle: bundleTabs,
   observe: observeTabs,
   settings: appSettingsTabs,
+  builds: buildTabs,
 }
 
 // Generate secondary tabs with full paths for the current resource or app section
@@ -276,7 +282,7 @@ function handleSecondaryTab(key: string) {
       @update:secondary-active-tab="handleSecondaryTab"
       @update:tertiary-active-tab="handleTertiaryTab"
     />
-    <main class="relative flex flex-1 w-full min-h-0 mt-0 overflow-hidden bg-blue-50 dark:bg-slate-800/40">
+    <main class="relative flex flex-1 w-full min-h-0 mt-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40">
       <div v-if="showUnpaidState" data-native-scroll class="flex-1 w-full min-h-0 mx-auto overflow-y-auto">
         <UnpaidState />
       </div>

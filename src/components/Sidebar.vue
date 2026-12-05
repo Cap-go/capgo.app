@@ -87,7 +87,7 @@ const navGroups = computed(() => [
             aria-label="Capgo - Go to dashboard"
           >
             <span class="flex w-12 h-11 shrink-0 items-center justify-center">
-              <img src="/capgo.webp" alt="Capgo logo" class="w-8 h-8 shrink-0 transition-transform duration-300 ease-[cubic-bezier(0.3,1.6,0.5,1)] group-hover:rotate-90 group-hover:scale-105 motion-reduce:transition-none">
+              <img src="/capgo.webp" alt="Capgo logo" class="w-8 h-8 shrink-0">
             </span>
             <!-- The rail is 48px wide: hide the wordmark so its first letter does not peek past the logo. -->
             <CapgoWordtype
@@ -121,7 +121,7 @@ const navGroups = computed(() => [
             />
             <!-- Collapse the heading's height in the rail so icons don't float under an invisible label. -->
             <h3
-              class="overflow-hidden pl-12 pr-3 font-mono text-[11px] leading-4 font-semibold tracking-widest uppercase whitespace-nowrap text-slate-500 transition-[opacity,height,margin] duration-300 ease-in-out motion-reduce:!transition-none"
+              class="overflow-hidden pl-12 pr-3 text-xs leading-4 font-semibold tracking-wide uppercase whitespace-nowrap text-slate-400 transition-[opacity,height,margin] duration-300 ease-in-out motion-reduce:!transition-none"
               :class="isRail ? 'h-0 mb-0 opacity-0' : 'h-4 mb-2 opacity-100'"
             >
               {{ t(group.label) }}
@@ -130,7 +130,7 @@ const navGroups = computed(() => [
               <li v-for="tab, i in group.tabs" :key="i">
                 <button
                   type="button"
-                  class="relative d-btn d-btn-ghost flex justify-start items-center w-full h-auto p-0 rounded-md border-none shadow-none transition-colors duration-150 cursor-pointer lg:rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-azure-500 text-slate-200 lg:text-slate-200 lg:hover:bg-slate-700/50 hover:bg-slate-700/50"
+                  class="group relative d-btn d-btn-ghost flex justify-start items-center w-full h-auto p-0 rounded-md border-none shadow-none transition-colors duration-150 ease-out cursor-pointer lg:rounded-lg active:bg-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-azure-500 text-slate-200 lg:text-slate-200 lg:hover:bg-slate-700/50 hover:bg-slate-700/50"
                   :class="{
                     'min-h-11': !tab.redirect,
                     'min-h-10': tab.redirect,
@@ -152,13 +152,12 @@ const navGroups = computed(() => [
                   />
                   <span class="flex w-12 h-10 shrink-0 items-center justify-center">
                     <Spinner v-if="isSpoofTab(tab) && spoofLoading" size="w-5 h-5" />
-                    <component :is="tab.icon" v-else class="w-5 h-5 transition-colors duration-150 shrink-0" :class="{ 'text-blue-500 lg:text-blue-500': isTabActive(tab.key), 'text-slate-400 group-hover:text-slate-300 lg:text-slate-400 lg:group-hover:text-slate-300': !isTabActive(tab.key) }" />
+                    <component :is="tab.icon" v-else class="w-5 h-5 transition-colors duration-150 shrink-0" :class="{ 'text-azure-500': isTabActive(tab.key), 'text-slate-400 group-hover:text-slate-300 lg:text-slate-400 lg:group-hover:text-slate-300': !isTabActive(tab.key) }" />
                   </span>
                   <span
-                    class="flex items-center pr-3 font-medium capitalize whitespace-nowrap"
+                    class="flex items-center pr-3 font-medium capitalize whitespace-nowrap text-sm"
                     :class="[
-                      isTabActive(tab.key) ? 'text-blue-500 lg:text-blue-500' : 'text-slate-400 group-hover:text-slate-300 lg:text-slate-400 lg:group-hover:text-slate-300',
-                      tab.redirect ? 'text-[13px]' : 'text-sm',
+                      isTabActive(tab.key) ? 'text-white' : 'text-slate-300 group-hover:text-white',
                     ]"
                   >
                     {{ isSpoofTab(tab) && spoofLoading ? t('loading') : tabLabel(tab) }}

@@ -37,7 +37,7 @@ describe('plugin state canary cache isolation', () => {
         await setSnippetUpdatesFill(c, APP_ID, answer, { blockProviderInfraRequests: false, legacyChannelSelfStore: false })
       }
       else {
-        await setSnippetStatsFill(c, APP_ID, { blockProviderInfraRequests: false, planValidUntil: null })
+        await setSnippetStatsFill(c, APP_ID, { planValidUntil: null })
       }
       return c.json({ status: 'ok' })
     })

@@ -423,7 +423,7 @@ function back(): void {
           <button
             type="button"
             :disabled="!canGenerate"
-            class="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-br from-[#244366] to-azure-500 px-4 py-3.5 text-base font-semibold text-white shadow-md transition-all hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-50"
+            class="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-br from-[#244366] to-azure-500 px-4 py-3.5 text-base font-semibold text-white shadow-md transition-[filter,opacity] hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-50"
             @click="generate"
           >
             <IconKey class="h-5 w-5" />

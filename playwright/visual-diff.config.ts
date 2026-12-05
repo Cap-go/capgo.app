@@ -478,7 +478,7 @@ async function prepareBuildsWithResults(page: Page, open: 'table' | 'detail' | '
   await target.scrollIntoViewIfNeeded()
 }
 
-async function prepareBuildsCodeSync(page: Page, width = 1440) {
+async function mockCodeSyncConfigured(page: Page) {
   await page.route('**/build/code-sync?app_id=**', route => route.fulfill({ json: {
     app_id: 'com.demo.app',
     configured: true,
@@ -488,14 +488,22 @@ async function prepareBuildsCodeSync(page: Page, width = 1440) {
     branch: 'main',
     account_login: 'demo-user',
     updated_at: '2026-12-01T00:00:00.000Z',
-    setup_url: 'https://console.capgo.app/app/com.demo.app/builds#code-sync',
+    setup_url: 'https://console.capgo.app/app/com.demo.app/builds/credentials#code-sync',
   } }))
-  await prepareBuildsWithResults(page, 'table', width)
+}
+
+async function prepareBuildsCodeSync(page: Page, width = 1440) {
+  await page.setViewportSize({ width, height: 900 })
+  await mockCodeSyncConfigured(page)
+  await page.route('**/app/com.demo.app/ota-key-vault*', route => route.fulfill({
+    json: { app_id: 'com.demo.app', configured: false, revision: 0, public_key_sha256: null, updated_at: null, envelope_access: true },
+  }))
+  await page.reload()
+  await page.locator('[data-test="signing-credentials"]').waitFor({ state: 'visible', timeout: 120_000 })
   const section = page.locator('#code-sync')
-  if (process.env.VISUAL_DIFF_PHASE === 'after')
-    await section.waitFor({ state: 'attached', timeout: 120_000 })
-  if (await section.count()) {
-    await section.evaluate(element => (element as HTMLDetailsElement).open = true)
+  if (process.env.VISUAL_DIFF_PHASE === 'after') {
+    await section.waitFor({ state: 'visible', timeout: 120_000 })
+    await section.locator('[data-test="code-sync-status"]').waitFor({ state: 'visible', timeout: 120_000 })
     await section.scrollIntoViewIfNeeded()
   }
 }
@@ -517,9 +525,9 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
   { slug: 'builds-detail', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'detail') },
   { slug: 'builds-next-steps', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'next-steps') },
   { slug: 'builds-table-mobile', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'table', 390) },
-  // Code sync (GitHub) section, opened from the setup link the hosted MCP gives (#code-sync).
-  { slug: 'builds-code-sync', path: '/app/com.demo.app/builds#code-sync', auth: true, prepare: page => prepareBuildsCodeSync(page) },
-  { slug: 'builds-code-sync-mobile', path: '/app/com.demo.app/builds#code-sync', auth: true, prepare: page => prepareBuildsCodeSync(page, 390) },
+  // Code sync (GitHub) section on Builds > Credentials (#code-sync).
+  { slug: 'builds-code-sync', path: '/app/com.demo.app/builds/credentials#code-sync', auth: true, prepare: page => prepareBuildsCodeSync(page) },
+  { slug: 'builds-code-sync-mobile', path: '/app/com.demo.app/builds/credentials#code-sync', auth: true, prepare: page => prepareBuildsCodeSync(page, 390) },
   { slug: 'builds-detail-mobile', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'detail', 390) },
   { slug: 'builds-next-steps-mobile', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'next-steps', 390) },
   {
@@ -581,11 +589,8 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
       await page.reload()
       const introduction = page.locator('[data-test="builder-introduction"]')
       if (process.env.VISUAL_DIFF_PHASE === 'after') {
+        // Signing credentials moved to the Builds > Credentials sub-tab.
         await introduction.waitFor({ state: 'visible' })
-        const signing = page.locator('summary').filter({ hasText: 'Build signing credentials' })
-        await signing.getByText('Beta', { exact: true }).waitFor({ state: 'visible' })
-        await signing.click()
-        await page.getByLabel('Distribution certificate (.p12)').waitFor({ state: 'visible' })
         return
       }
       // The base can already include the introduction after the Builder PR merges.
@@ -594,10 +599,13 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
     },
   },
   {
-    slug: 'builds-ota-key-vault',
+    // Signing credentials and the OTA key vault, reached through the Builds > Credentials sub-tab.
+    slug: 'builds-credentials',
     path: '/app/com.demo.app/builds',
     auth: true,
+    rendersPaths: ['/app/com.demo.app/builds/credentials'],
     prepare: async (page) => {
+      await mockCodeSyncConfigured(page)
       await routeConsoleQuery(page, 'build_requests', route => route.fulfill(consoleQueryJson([], 0)))
       await page.route('**/app/com.demo.app/onboarding/builder', route => route.fulfill({ json: { canEnable: true } }))
       await page.route('**/app/com.demo.app/ota-key-vault*', route => route.fulfill({
@@ -605,18 +613,23 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
       }))
       await page.reload()
       const introduction = page.locator('[data-test="builder-introduction"]')
-      if (process.env.VISUAL_DIFF_PHASE === 'after') {
-        await introduction.waitFor({ state: 'visible' })
-        const vault = page.locator('[data-test="ota-key-vault"]')
-        await vault.locator('summary').getByText('Beta', { exact: true }).waitFor({ state: 'visible' })
-        await vault.locator('summary').click()
-        await vault.getByText('Stored (revision 42)').waitFor({ state: 'visible' })
-        await page.evaluate(() => document.querySelector('[data-test="ota-key-vault"]')?.scrollIntoView({ block: 'start' }))
-        return
+      await introduction.waitFor({ state: 'visible' })
+      const credentialsTab = page.getByRole('button', { name: 'Credentials', exact: true }).first()
+      const legacySigningSummary = page.locator('summary').filter({ hasText: 'Build signing credentials' })
+      await credentialsTab.or(legacySigningSummary).waitFor({ state: 'visible' })
+      if (await credentialsTab.isVisible()) {
+        await credentialsTab.click()
+        await page.waitForURL('**/app/com.demo.app/builds/credentials')
       }
-      // The base has no key vault card: capture the same page.
-      await page.getByRole('heading', { name: 'Start a native build', exact: true })
-        .or(introduction).waitFor({ state: 'visible' })
+      else {
+        // Older bases before Builds > Credentials show both as collapsed cards above the build history.
+        for (const name of ['Build signing credentials', 'OTA encryption key vault'])
+          await page.locator('summary').filter({ hasText: name }).click()
+      }
+      await page.getByLabel('Distribution certificate (.p12)').waitFor({ state: 'visible' })
+      await page.locator('[data-test="ota-key-vault"]').getByText('Stored (revision 42)').waitFor({ state: 'visible' })
+      if (process.env.VISUAL_DIFF_PHASE === 'after')
+        await page.locator('[data-test="code-sync-status"]').waitFor({ state: 'visible' })
     },
   },
   ...[
@@ -1265,6 +1278,53 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
     },
   },
   { slug: 'app-overview', path: '/app/com.demo.app', auth: true },
+  {
+    slug: 'apps-mobile',
+    path: '/apps',
+    auth: true,
+    prepare: async (page) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+    },
+  },
+  {
+    slug: 'apps-empty',
+    path: '/apps',
+    auth: true,
+    prepare: async (page) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await routeConsoleQuery(page, 'get_org_apps_with_last_upload', route => route.fulfill(consoleQueryJson([])))
+      await page.reload()
+      await page.getByRole('button', { name: 'Start onboarding' }).waitFor({ state: 'visible' })
+    },
+  },
+  {
+    // First load of the apps list: the page shape while the list query is still in flight.
+    slug: 'apps-loading',
+    path: '/apps',
+    auth: true,
+    prepare: async (page) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await routeConsoleQuery(page, 'get_org_apps_with_last_upload', () => new Promise(() => {}))
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await page.waitForTimeout(3000)
+    },
+  },
+  {
+    slug: 'bundles',
+    path: '/app/com.demo.app/bundles',
+    auth: true,
+  },
+  {
+    slug: 'bundles-empty',
+    path: '/app/com.demo.app/bundles',
+    auth: true,
+    prepare: async (page) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await routeConsoleQuery(page, 'app_versions', route => route.fulfill(consoleQueryJson([], 0)))
+      await page.reload()
+      await page.getByRole('heading', { name: 'No bundles yet' }).waitFor({ state: 'visible' })
+    },
+  },
   { slug: 'app-settings-usage', path: '/app/com.demo.app/settings/usage', auth: true },
   { slug: 'app-dashboard-native', path: '/app/com.demo.app/native', auth: true },
   { slug: 'app-dashboard-installs', path: '/app/com.demo.app/installs', auth: true },
@@ -1649,6 +1709,27 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
       await dismissRemindMeLater(page)
       await page.getByRole('button', { name: 'Delete organization', exact: true }).last().click()
       await page.locator('[data-test="confirm-button"]').waitFor({ state: 'visible', timeout: 30_000 })
+    },
+  },
+  {
+    // The set-password submit button uses a specific password action label.
+    slug: 'onboarding-set-password',
+    path: '/onboarding/set_password#refresh_token=visual-diff-token',
+    auth: false,
+    beforeNavigate: async (page) => {
+      await page.route('**/private/console/auth/token**', route => route.fulfill({
+        status: 200,
+        json: {
+          access_token: 'visual-diff',
+          refresh_token: 'visual-diff-token',
+          expires_in: 3600,
+          token_type: 'bearer',
+          user: { id: '00000000-0000-0000-0000-000000000000' },
+        },
+      }))
+    },
+    prepare: async (page) => {
+      await page.locator('#set-password').waitFor({ state: 'visible', timeout: 30_000 })
     },
   },
 ]

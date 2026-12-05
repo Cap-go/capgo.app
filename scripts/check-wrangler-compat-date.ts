@@ -69,26 +69,43 @@ export function findWranglerConfigFiles(rootDir: string): string[] {
   return files.sort()
 }
 
-export function checkWranglerCompatibilityDates(rootDir: string, maxInclusive: string): CompatViolation[] {
+export interface CompatAuditResult {
+  filesChecked: number
+  datesChecked: number
+  violations: CompatViolation[]
+}
+
+export function auditWranglerCompatibilityDates(rootDir: string, maxInclusive: string): CompatAuditResult {
+  const files = findWranglerConfigFiles(rootDir)
   const violations: CompatViolation[] = []
-  for (const file of findWranglerConfigFiles(rootDir)) {
+  let datesChecked = 0
+  for (const file of files) {
     const content = readFileSync(file, 'utf8')
     for (const date of compatibilityDatesFromWranglerFile(file, content)) {
+      datesChecked++
       if (isCompatibilityDateAfter(date, maxInclusive))
         violations.push({ file, date })
     }
   }
-  return violations
+  return { filesChecked: files.length, datesChecked, violations }
+}
+
+export function checkWranglerCompatibilityDates(rootDir: string, maxInclusive: string): CompatViolation[] {
+  return auditWranglerCompatibilityDates(rootDir, maxInclusive).violations
 }
 
 if (import.meta.main) {
   const root = resolve(fileURLToPath(new URL('.', import.meta.url)), '..')
   const max = process.env.WRANGLER_COMPAT_CHECK_MAX_DATE ?? todayUtcIsoDate()
-  const violations = checkWranglerCompatibilityDates(root, max)
+  const { filesChecked, datesChecked, violations } = auditWranglerCompatibilityDates(root, max)
+  if (filesChecked === 0 || datesChecked === 0) {
+    console.error(`wrangler compatibility_date check scanned 0 targets (${filesChecked} file(s), ${datesChecked} date(s))`)
+    process.exit(1)
+  }
   if (violations.length) {
     for (const violation of violations)
       console.error(`${violation.file}: compatibility_date ${violation.date} is after ${max} (UTC)`)
     process.exit(1)
   }
-  console.log(`wrangler compatibility_date OK (max ${max} UTC, ${findWranglerConfigFiles(root).length} file(s))`)
+  console.log(`wrangler compatibility_date OK (max ${max} UTC, ${filesChecked} file(s), ${datesChecked} date(s))`)
 }

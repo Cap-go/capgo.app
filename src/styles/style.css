@@ -24,6 +24,42 @@
   padding-top: max(var(--safe-area-top), 0px);
 }
 
+/* Inter swaps in after first paint (font-display: swap). A local fallback
+   with Inter's metrics (computed with @capsizecss/metrics) keeps text from
+   reflowing when it does. */
+@font-face {
+  font-family: "Inter Fallback";
+  src: local("Arial"), local("ArialMT"), local("Helvetica");
+  ascent-override: 90.4365%;
+  descent-override: 22.518%;
+  line-gap-override: 0%;
+  size-adjust: 107.1194%;
+}
+
+/* Touch baseline: no gray tap flash (controls carry their own :active state),
+   no landscape font inflation, no 300ms double-tap wait on controls, and no
+   long-press text selection on button labels. Content text stays selectable. */
+html {
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+@layer base {
+  button,
+  a,
+  [role="button"],
+  label,
+  summary {
+    touch-action: manipulation;
+  }
+
+  button {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+
 .no-scrollbar {
   scrollbar-width: none;
   -ms-overflow-style: none;
@@ -115,7 +151,7 @@
 }
 
 @theme {
-  --font-sans: 'Inter Variable', Inter, 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif;
+  --font-sans: 'Inter Variable', Inter, 'Inter Fallback', 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif;
   --font-serif: ui-serif, Georgia, Cambria, "Times New Roman", Times, serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   
@@ -335,10 +371,12 @@ html {
   border-color: #cbd5e1;
 }
 
-[data-theme="capgolight"] .d-btn-outline:not(.d-btn-error, .d-btn-warning, .d-btn-success):hover {
-  --btn-color: #475569;
-  border-color: #94a3b8;
-  background-color: #f1f5f9;
+@media (hover: hover) {
+  [data-theme="capgolight"] .d-btn-outline:not(.d-btn-error, .d-btn-warning, .d-btn-success):hover {
+    --btn-color: #475569;
+    border-color: #94a3b8;
+    background-color: #f1f5f9;
+  }
 }
 
 /* Colored outline buttons: daisyUI fills them with the theme color on hover and

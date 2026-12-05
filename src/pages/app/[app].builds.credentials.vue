@@ -1,0 +1,31 @@
+<script setup lang="ts">
+import { useI18n } from 'vue-i18n'
+import AppPageFrame from '~/components/dashboard/AppPageFrame.vue'
+import BuildSigningCredentials from '~/components/dashboard/BuildSigningCredentials.vue'
+import CodeSyncSettings from '~/components/dashboard/CodeSyncSettings.vue'
+import OtaKeyVault from '~/components/dashboard/OtaKeyVault.vue'
+import { useAppPage } from '~/composables/useAppPage'
+
+// Signing credentials and the OTA key vault live on their own Builds sub-tab
+// so the build history page stays about builds.
+const { t } = useI18n()
+const { id, app, isLoading } = useAppPage({
+  routeName: '/app/[app].builds.credentials',
+  navTitle: t('build-credentials-tab'),
+})
+</script>
+
+<template>
+  <AppPageFrame :found="!!app" :loading="isLoading">
+    <div v-if="app && id" class="px-4 sm:px-0">
+      <BuildSigningCredentials :key="`credentials-${id}`" :app-id="id" />
+      <OtaKeyVault :key="`ota-key-vault-${id}`" :app-id="id" />
+      <CodeSyncSettings :key="`code-sync-${id}`" :app-id="id" />
+    </div>
+  </AppPageFrame>
+</template>
+
+<route lang="yaml">
+meta:
+  layout: app
+</route>

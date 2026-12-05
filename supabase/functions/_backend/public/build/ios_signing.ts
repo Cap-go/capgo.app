@@ -73,7 +73,7 @@ async function loadDevices(c: Context, appId: string): Promise<DeviceRow[]> {
 
 function signingCredentialsSetupUrl(c: Context, appId: string): string {
   const base = (getEnv(c, 'WEBAPP_URL') || 'https://console.capgo.app').replace(/\/+$/, '')
-  return `${base}/app/${encodeURIComponent(appId)}/builds#signing-credentials`
+  return `${base}/app/${encodeURIComponent(appId)}/builds/credentials#signing-credentials`
 }
 
 function sameAscKey(

@@ -13,7 +13,7 @@ function stubOrigin(response: Response | object) {
 function warningsRequest(cliVersion: string) {
   return new Request(WARNINGS_URL, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', 'capgkey': 'key', 'apikey': 'sb_publishable_x', 'authorization': 'Bearer sb_publishable_x' },
     body: JSON.stringify({ orgid: 'org', cli_version: cliVersion }),
   })
 }
@@ -45,7 +45,7 @@ describe('legacy_cli_manifest_warning snippet marker', () => {
   it('marks error responses from the origin', async () => {
     stubOrigin(new Response('{"message":"no"}', { status: 401 }))
 
-    const response = await snippet.fetch(new Request('https://sb.capgo.app/rest/v1/apps'))
+    const response = await snippet.fetch(new Request('https://sb.capgo.app/storage/v1/object/images/a.png'))
 
     expect(response.status).toBe(401)
     expect(response.headers.get(MARKER)).toBe('legacy')
@@ -175,15 +175,12 @@ describe('legacy_cli_manifest_warning snippet: auth relay to our GoTrue', () => 
     expect(response.status).toBe(302)
   })
 
-  it('leaves auth paths on other hosts and the rest of sb.capgo.app alone', async () => {
+  it('leaves auth paths on other hosts alone', async () => {
     const origin = stubOrigin(new Response('ok'))
     const other = new Request('https://example.supabase.co/auth/v1/health')
-    const rest = new Request('https://sb.capgo.app/rest/v1/apps')
 
     await snippet.fetch(other)
-    await snippet.fetch(rest)
 
-    expect(origin).toHaveBeenNthCalledWith(1, other)
-    expect(origin).toHaveBeenNthCalledWith(2, rest)
+    expect(origin).toHaveBeenCalledWith(other)
   })
 })
