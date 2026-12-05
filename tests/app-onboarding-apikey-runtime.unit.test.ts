@@ -37,6 +37,11 @@ const runtimeMocks = vi.hoisted(() => {
       wasRetried: false,
     })),
     createDefaultApiKey: vi.fn(),
+    dialog: {
+      lastButtonRole: null as string | null,
+      onDialogDismiss: vi.fn(async () => undefined),
+      openDialog: vi.fn(),
+    },
     findUsablePlainApiKey: vi.fn(async (): Promise<string | null> => 'runtime-api-key'),
     invokeCapgoApi: vi.fn(async () => ({ data: { id: 'org-preorg-created' }, error: null })),
     main: {
@@ -135,11 +140,7 @@ vi.mock('~/services/console', () => ({
 }))
 vi.mock('~/stores/dashboardApps', () => ({ useDashboardAppsStore: () => ({ upsertApp: vi.fn() }) }))
 vi.mock('~/stores/dialogv2', () => ({
-  useDialogV2Store: () => ({
-    lastButtonRole: null,
-    onDialogDismiss: vi.fn(async () => undefined),
-    openDialog: vi.fn(),
-  }),
+  useDialogV2Store: () => runtimeMocks.dialog,
 }))
 vi.mock('~/stores/main', () => ({ useMainStore: () => runtimeMocks.main }))
 vi.mock('~/stores/organization', () => {
@@ -215,6 +216,8 @@ async function reachIconStep(container: Element) {
 
 beforeEach(() => {
   runtimeMocks.query = {}
+  runtimeMocks.dialog.lastButtonRole = null
+  runtimeMocks.dialog.openDialog.mockClear()
   runtimeMocks.createApp.mockClear()
   runtimeMocks.invokeCapgoApi.mockClear()
   runtimeMocks.sendOnboardingEvent.mockClear()
@@ -507,6 +510,112 @@ describe('app onboarding API key runtime loading', () => {
         expect.objectContaining({
           app_id_source: 'generated',
         }),
+      )
+    }
+    finally {
+      runtimeMocks.organizationStore.currentOrganization = previousOrg
+    }
+  })
+
+  it('keeps the confirmed generated App ID when navigating back through name after editing organization name or resuming onboarding', async () => {
+    const previousOrg = runtimeMocks.organizationStore.currentOrganization
+    runtimeMocks.main.user = {
+      id: runtimeMocks.main.auth.id,
+      first_name: 'Example',
+      last_name: 'User',
+      onboarding: { profile_completed_at: '2026-10-20T10:00:00.000Z' },
+    }
+    ;(runtimeMocks.organizationStore as { currentOrganization: { gid: string, name: string } | null }).currentOrganization = null
+    runtimeMocks.organizationStore.setCurrentOrganization.mockImplementation((gid: string) => {
+      runtimeMocks.organizationStore.currentOrganization = { gid, name: 'Other' }
+    })
+
+    try {
+      // Path 1: Change organization name, navigate back through the name step, and continue without editing App ID.
+      const { container } = await mountFlow({}, { onboarding: true, preOrg: true })
+      await vi.waitFor(() => expect(container.querySelector('[data-test="onboarding-intent-ota"]')).not.toBeNull())
+      await click(container, '[data-test="onboarding-intent-ota"]')
+      await click(container, '[data-test="app-onboarding-continue-intent"]')
+
+      await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-name"]')).not.toBeNull())
+      const nameInput = element<HTMLInputElement>(container, '[data-test="app-onboarding-name"]')
+      nameInput.value = 'Acme'
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      await click(container, '[data-test="app-onboarding-continue"]')
+      await vi.waitFor(() => expect(container.textContent).toContain('app-onboarding-icon-step-title'))
+      await click(container, '[data-test="app-onboarding-continue"]')
+
+      await vi.waitFor(() => expect(container.querySelector('[data-test="onboarding-org-name"]')).not.toBeNull())
+      const orgInput = element<HTMLInputElement>(container, '[data-test="onboarding-org-name"]')
+      orgInput.value = 'Other'
+      orgInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+
+      // Return from organization -> icon -> name -> icon -> organization.
+      const orgBackButton = Array.from(container.querySelectorAll('button')).find(btn => btn.textContent?.includes('button-back'))
+      orgBackButton!.click()
+      await nextTick()
+      await vi.waitFor(() => expect(container.textContent).toContain('app-onboarding-icon-step-title'))
+      const iconBackButton = Array.from(container.querySelectorAll('button')).find(btn => btn.textContent?.includes('button-back'))
+      iconBackButton!.click()
+      await nextTick()
+      await vi.waitFor(() => expect(container.querySelector('#app-onboarding-app-id')).not.toBeNull())
+      expect(element<HTMLInputElement>(container, '#app-onboarding-app-id').placeholder).toBe('com.acme.app')
+
+      await click(container, '[data-test="app-onboarding-continue"]')
+      await vi.waitFor(() => expect(container.textContent).toContain('app-onboarding-icon-step-title'))
+      await click(container, '[data-test="app-onboarding-continue"]')
+      await vi.waitFor(() => expect(container.querySelector('[data-test="onboarding-org-name"]')).not.toBeNull())
+
+      element<HTMLInputElement>(container, '[data-test="onboarding-estimated-users-option"] input')
+        .dispatchEvent(new Event('change', { bubbles: true }))
+      await nextTick()
+      await click(container, '[data-test="onboarding-create-org"]')
+      await vi.waitFor(() => expect(runtimeMocks.createApp).toHaveBeenCalledTimes(1))
+      expect(runtimeMocks.createApp).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ baseAppId: 'com.acme.app', fallbackBaseId: 'com.acme.app' }),
+        expect.anything(),
+      )
+
+      // Path 2: Resume saved preOrg onboarding on the organization step after org_name was persisted.
+      runtimeMocks.createApp.mockClear()
+      runtimeMocks.sendOnboardingEvent.mockClear()
+      ;(runtimeMocks.organizationStore as { currentOrganization: { gid: string, name: string } | null }).currentOrganization = null
+      runtimeMocks.dialog.lastButtonRole = 'onboarding-resume-continue'
+      runtimeMocks.main.user = {
+        id: runtimeMocks.main.auth.id,
+        first_name: 'Example',
+        last_name: 'User',
+        onboarding: {
+          profile_completed_at: '2026-10-20T10:00:00.000Z',
+          status: 'in_progress',
+          flow: 'pre_org',
+          step: 'organization',
+          intent: 'ota',
+          details_step: 'icon',
+          existing_app: true,
+          app_name: 'Acme',
+          generated_app_id: 'com.acme.app',
+          org_name: 'Other',
+        },
+      }
+      const resumed = await mountFlow({}, { onboarding: true, preOrg: true })
+      await vi.waitFor(() => expect(resumed.container.querySelector('[data-test="onboarding-company-name-summary"]')).not.toBeNull())
+      resumed.container.querySelector<HTMLInputElement>('[data-test="onboarding-estimated-users-option"] input')!
+        .dispatchEvent(new Event('change', { bubbles: true }))
+      await nextTick()
+      await click(resumed.container, '[data-test="onboarding-create-org"]')
+      await vi.waitFor(() => expect(runtimeMocks.createApp).toHaveBeenCalledTimes(1))
+      expect(runtimeMocks.createApp).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ baseAppId: 'com.acme.app', fallbackBaseId: 'com.acme.app' }),
+        expect.anything(),
+      )
+      expect(runtimeMocks.sendOnboardingEvent).toHaveBeenCalledWith(
+        'onboarding_app_creation_succeeded',
+        expect.objectContaining({ app_id_source: 'generated' }),
       )
     }
     finally {

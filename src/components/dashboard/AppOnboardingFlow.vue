@@ -808,6 +808,7 @@ function snapshotOnboardingProgress(status: UserOnboardingStatus = 'in_progress'
     setupStage: flowStep.value === 'channel' ? setupStage.value : flowStep.value === 'setup' ? 'cli' : undefined,
     appName: appName.value,
     appId: createdApp.value?.app_id ?? (selectedAppIdSource.value === 'generated' ? '' : generatedAppId.value),
+    generatedAppId: !createdApp.value && selectedAppIdSource.value === 'generated' ? confirmedGeneratedAppId.value : '',
     existingApp: existingApp.value,
     existingAppSetup: existingAppSetup.value,
     storeUrl: storeUrl.value,
@@ -951,8 +952,6 @@ function applyOnboardingProgress(progress: ReturnType<typeof parseUserOnboarding
   if (!progress)
     return
 
-  confirmedGeneratedAppId.value = ''
-
   const flow = props.preOrg ? 'pre_org' : 'existing_org'
   const resumableStep = resumableOnboardingFlowStep(progress, flow)
   flowStep.value = (resumableStep === 'channel' && !newChannelTreatment.value) || resumableStep === 'choice' || resumableStep === 'install'
@@ -984,6 +983,10 @@ function applyOnboardingProgress(progress: ReturnType<typeof parseUserOnboarding
   if (progress.app_id) {
     manualAppId.value = progress.app_id
     hasEditedAppId.value = true
+    confirmedGeneratedAppId.value = ''
+  }
+  else {
+    confirmedGeneratedAppId.value = progress.generated_app_id ?? ''
   }
   if (progress.store_url)
     storeUrl.value = progress.store_url
@@ -1721,7 +1724,7 @@ function continueFromAppName() {
   if (!ensureValidAppId())
     return
 
-  confirmedGeneratedAppId.value = manualAppId.value.trim() ? '' : suggestedAppId.value
+  confirmedGeneratedAppId.value = manualAppId.value.trim() ? '' : displaySuggestedAppId.value
   completeAndViewAppDetailsStep('icon', { appId: generatedAppId.value, appName: appName.value.trim() })
 }
 
@@ -2037,7 +2040,7 @@ function continuePreOrgDetails() {
     return
 
   if (!confirmedGeneratedAppId.value && !manualAppId.value.trim())
-    confirmedGeneratedAppId.value = suggestedAppId.value
+    confirmedGeneratedAppId.value = displaySuggestedAppId.value
 
   // Store publication is unrelated to whether the user already has a mobile project.
   existingApp.value = true
@@ -2845,7 +2848,7 @@ watch(appName, (value) => {
   schedulePersistOnboardingProgress()
 }, { immediate: true })
 
-watch([orgNameInput, storeUrl, selectedDevelopmentEnvironment, selectedIntent, existingAppSetup, estimatedUsersIndex, manualAppId, importedStoreAppId], () => {
+watch([orgNameInput, storeUrl, selectedDevelopmentEnvironment, selectedIntent, existingAppSetup, estimatedUsersIndex, manualAppId, confirmedGeneratedAppId, importedStoreAppId], () => {
   schedulePersistOnboardingProgress()
 })
 

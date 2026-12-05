@@ -29,6 +29,7 @@ export interface UserOnboardingProgress {
   setup_stage?: UserOnboardingSetupStage
   app_name?: string
   app_id?: string
+  generated_app_id?: string
   existing_app?: boolean | null
   existing_app_setup?: 'import' | 'manual' | null
   store_url?: string
@@ -52,6 +53,7 @@ export const USER_ONBOARDING_PROGRESS_FIELDS = {
   existing_app: true,
   existing_app_setup: true,
   flow: true,
+  generated_app_id: true,
   imported_store_app_id: true,
   intent: true,
   last_run_id: true,
@@ -77,6 +79,7 @@ export interface UserOnboardingProgressInput {
   setupStage?: UserOnboardingSetupStage
   appName?: string
   appId?: string
+  generatedAppId?: string
   existingApp?: boolean | null
   existingAppSetup?: 'import' | 'manual' | null
   storeUrl?: string
@@ -95,7 +98,7 @@ function isOneOf<T extends string>(value: unknown, allowed: readonly T[]): value
 
 // Leave headroom: PostgreSQL jsonb::text is slightly larger than JSON.stringify.
 export const USER_ONBOARDING_MAX_JSON_BYTES = 8000
-const OPTIONAL_STRING_KEYS = ['store_url', 'org_name', 'app_name', 'app_id', 'imported_store_app_id'] as const
+const OPTIONAL_STRING_KEYS = ['store_url', 'org_name', 'app_name', 'app_id', 'generated_app_id', 'imported_store_app_id'] as const
 const onboardingAttemptIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const onboardingRunIdPattern = /^ir_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
@@ -180,6 +183,10 @@ function applyOptionalUserOnboardingFields(
   const appId = optionalTrimmedString(raw.app_id)
   if (appId)
     progress.app_id = appId
+
+  const generatedAppId = optionalTrimmedString(raw.generated_app_id)
+  if (generatedAppId)
+    progress.generated_app_id = generatedAppId
 
   const existingApp = optionalBoolean(raw.existing_app)
   if (existingApp !== undefined)
@@ -276,6 +283,10 @@ export function buildUserOnboardingProgress(input: UserOnboardingProgressInput):
   const appId = optionalTrimmedString(input.appId)
   if (appId)
     progress.app_id = appId
+
+  const generatedAppId = optionalTrimmedString(input.generatedAppId)
+  if (generatedAppId)
+    progress.generated_app_id = generatedAppId
 
   if (input.existingApp !== undefined)
     progress.existing_app = input.existingApp

@@ -859,8 +859,10 @@ describe('app onboarding progress analytics integration', () => {
       expect(container.querySelector('[data-test="onboarding-org-name"]')).toBeNull()
       await vi.waitFor(() => expect(writerMocks.main.user.onboarding).toMatchObject({
         app_name: 'Different App',
+        generated_app_id: 'com.saved.company.different.app',
         org_name: 'Saved Company',
       }))
+      expect(writerMocks.main.user.onboarding).not.toHaveProperty('app_id')
     }
     finally {
       app.unmount()
