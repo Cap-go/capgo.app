@@ -134,6 +134,14 @@ Use `--accept-incompatible` only after Steps 3-5 cover every row the CLI flags. 
 
 Also check the channel's `disable_auto_update` policy: the default `major` blocks a bundle whose major version is higher than the binary's. Do not bump the bundle's major version for a guarded release.
 
+On a `metadata` channel, every upload needs a minimum version, and the guarded bundle must keep the oldest binary it supports:
+
+```bash
+npx @capgo/cli@latest bundle upload --channel production --accept-incompatible --min-update-version <oldest-supported-native-version>
+```
+
+Do not use `--auto-min-update-version` for a guarded release. When native packages changed, it raises the minimum to the new bundle's version, which excludes the older binaries the guards are meant to keep supporting.
+
 ## Verification
 
 1. Build the **previous** store binary (or install it from TestFlight / internal testing) on a device.
