@@ -89,22 +89,22 @@ describe('Bento templates', () => {
     expect(subject).toBe('Your Capgo trial reached a plan limit')
     expect(html).toContain('new native builds are paused')
     expect(html).not.toMatch(/live updates are paused|uploads are paused|409/)
-    expect(html).toContain('Everything else keeps working')
   })
 
-  // An MAU overage blocks every update check (plugin_runtime/utils/update.ts), not only new devices.
-  it.concurrent('says an MAU overage pauses live updates for every user', async () => {
+  // An MAU overage blocks every update check (plugin_runtime/utils/update.ts) and
+  // bundle uploads (files/files.ts, private/request_manifest_upload.ts).
+  it.concurrent('says an MAU overage pauses live updates for every user and uploads', async () => {
     const limit = await render(43125, [], { is_trial: 'false', plan_name: 'Maker', mau_exceeded: 'true' })
-    expect(limit.html).toContain('live updates are paused for all your users')
+    expect(limit.html).toContain('live updates are paused for all your users, and new bundle uploads are blocked')
     const alert = await render(43124, [], { threshold: 90, metric: 'mau' })
-    expect(alert.html).toContain('only live updates for all your users will pause')
+    expect(alert.html).toContain('live updates for all your users and new bundle uploads will pause')
     for (const { html } of [limit, alert])
-      expect(html).not.toContain('new devices')
+      expect(html).not.toMatch(/new devices|Everything else keeps working/)
   })
 
   it.concurrent('does not claim every action is blocked when the exceeded limit is unknown', async () => {
     const { html } = await render(43125, [], { is_trial: 'false', plan_name: 'Maker', best_name: 'Team' })
-    expect(html).toContain('Only the action tied to the exceeded limit is paused')
+    expect(html).toContain('What is paused depends on the limit')
     expect(html).not.toContain('<ul>')
   })
 })

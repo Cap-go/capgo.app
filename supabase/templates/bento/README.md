@@ -29,7 +29,7 @@ listed in `templates.json`.
 - Never state a fact the event does not carry. For example, the plan limit
   email (43125) names only the limits flagged by `build_time_exceeded`,
   `mau_exceeded` and `storage_exceeded`, because each limit only pauses its
-  own action.
+  own actions (an MAU overage pauses live updates and uploads).
 
 `store_release_validation_needed.html` has no live Bento template and no sender
 yet, so it is not in `templates.json`.
