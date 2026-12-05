@@ -369,7 +369,11 @@ async function init() {
 }
 
 onMounted(init)
-onUnmounted(() => toast.dismiss(LOAD_FAILED_TOAST))
+onUnmounted(() => {
+  // Drop any pending load so it cannot raise the sticky failure toast after the tab is gone.
+  rowsVersion++
+  toast.dismiss(LOAD_FAILED_TOAST)
+})
 watch(() => props.appId, init)
 </script>
 
