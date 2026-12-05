@@ -518,6 +518,29 @@ async function mockAvailableServingRegions(page: Page) {
   }))
 }
 
+// Sign-in and authorization pages must stay free of popups. The seeded user has no
+// support usernames, which used to open the "support usernames" prompt over these pages.
+async function prepareAuthFlowWithoutPopups(page: Page, ready: (page: Page) => Promise<void>) {
+  await ready(page)
+  // The support usernames prompt opens 2.5 s after the page settles: wait past it.
+  await page.waitForTimeout(4_000)
+  if (process.env.VISUAL_DIFF_PHASE === 'after') {
+    const popups = page.locator('[data-test="support-usernames-prompt"], [data-test="legacy-channel-self-modal"], dialog[open]')
+    if (await popups.count() > 0)
+      throw new Error('A popup opened on top of a sign-in or authorization page')
+  }
+}
+
+async function withoutSupportUsernames(page: Page) {
+  await routeConsoleQuery(page, 'users', async (route, query) => {
+    if (consoleQueryMethod(query) !== 'GET')
+      return route.fallback()
+    await forwardConsoleQuery(route, (row: any) => ({ ...row, discord_username: null, github_username: null }))
+  })
+}
+
+const MCP_OAUTH_VISUAL_REQUEST = '5b1f6c2e-8f0a-4d2b-9c41-6a7e3d2f1b90'
+
 export const visualDiffRoutes: VisualDiffRoute[] = [
   { slug: 'serving-regions-desktop', path: '/app/com.demo.app/settings', auth: true, beforeNavigate: mockAvailableServingRegions, prepare: page => prepareServingRegions(page, 1280) },
   { slug: 'serving-regions-mobile', path: '/app/com.demo.app/settings', auth: true, beforeNavigate: mockAvailableServingRegions, prepare: page => prepareServingRegions(page, 390) },
@@ -1731,6 +1754,35 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
     prepare: async (page) => {
       await page.locator('#set-password').waitFor({ state: 'visible', timeout: 30_000 })
     },
+  },
+  {
+    slug: 'mcp-oauth-authorize-no-popups',
+    path: `/oauth/authorize?request=${MCP_OAUTH_VISUAL_REQUEST}`,
+    auth: true,
+    beforeNavigate: async (page) => {
+      await withoutSupportUsernames(page)
+      await page.route('**/private/mcp_oauth?**', route => route.fulfill({
+        json: {
+          request: MCP_OAUTH_VISUAL_REQUEST,
+          client_id: 'visual-client',
+          client_name: 'Claude',
+          redirect_host: 'claude.ai',
+          expires_at: '2999-01-01T00:00:00Z',
+        },
+      }))
+    },
+    prepare: page => prepareAuthFlowWithoutPopups(page, async (page) => {
+      await page.getByText('Claude').first().waitFor({ state: 'visible', timeout: 30_000 })
+    }),
+  },
+  {
+    slug: 'connect-no-popups',
+    path: '/connect',
+    auth: true,
+    beforeNavigate: withoutSupportUsernames,
+    prepare: page => prepareAuthFlowWithoutPopups(page, async (page) => {
+      await page.waitForLoadState('networkidle', { timeout: 30_000 }).catch(() => {})
+    }),
   },
 ]
 
