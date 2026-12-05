@@ -698,6 +698,9 @@ describe('TerminalSession durable object', () => {
   it('only the creating key can stop the session', async () => {
     const { session, data } = await newSession()
     session.props = SESSION
+    // Before the creating start recorded its key, nobody can stop it.
+    const early = await session.onRequest(new Request('https://do/terminal/end', { method: 'POST', body: JSON.stringify({ caller_key_id: '22' }) }))
+    expect(early.status).toBe(403)
     data.set('terminal_creator_apikey_id', '11')
     finalizeMock.mockResolvedValue({ billedMinutes: 0, finalized: true })
     const end = (body?: object) => session.onRequest(new Request('https://do/terminal/end', { method: 'POST', ...(body ? { body: JSON.stringify(body) } : {}) }))
@@ -712,11 +715,26 @@ describe('TerminalSession durable object', () => {
   })
 
   it('an arm that resumes after teardown started does not write the credential back', async () => {
+    vi.useRealTimers()
     const { session, data } = await newSession()
     session.props = SESSION
-    session.setState({ ...session.state, ended: true })
-    const remember = (session as unknown as { rememberCreator: (body: object) => Promise<boolean> }).rememberCreator.bind(session)
-    await expect(remember({ creatorKeyId: '11', capgoApikey: 'key-a' })).resolves.toBe(false)
+    finalizeMock.mockResolvedValue({ billedMinutes: 0, finalized: true })
+    // The arm passes its active check, then waits on its request body.
+    let sendBody!: () => void
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        sendBody = () => {
+          controller.enqueue(new TextEncoder().encode(JSON.stringify({ ...SESSION, creatorKeyId: '11', capgoApikey: 'key-a' })))
+          controller.close()
+        }
+      },
+    })
+    const arm = session.onRequest(new Request('https://do/terminal/arm', { method: 'POST', body, duplex: 'half' } as RequestInit))
+    // Teardown runs while the arm is paused.
+    await session.teardown('client_end')
+    sendBody()
+    const response = await arm
+    expect(response.status).toBe(410)
     expect(data.get('terminal_capgo_apikey')).toBeUndefined()
     expect(data.get('terminal_creator_apikey_id')).toBeUndefined()
   })
@@ -788,7 +806,12 @@ describe('TerminalSession durable object', () => {
     expect(alarms.length).toBeGreaterThan(0)
     finalizeMock.mockResolvedValueOnce({ billedMinutes: 0, finalized: true, sessionExists: false })
 
-    const response = await session.onRequest(new Request('https://do/terminal/end', { method: 'POST' }))
+    // Nobody recorded a creator, so the stop is refused and changes nothing.
+    const refused = await session.onRequest(new Request('https://do/terminal/end', { method: 'POST' }))
+    expect(refused.status).toBe(403)
+    expect(finalizeMock).not.toHaveBeenCalled()
+    data.set('terminal_creator_apikey_id', CREATOR_KEY)
+    const response = await session.onRequest(new Request('https://do/terminal/end', { method: 'POST', body: JSON.stringify({ caller_key_id: CREATOR_KEY }) }))
 
     expect(response.status).toBe(200)
     expect(data.has('terminal_session_ended')).toBe(false)

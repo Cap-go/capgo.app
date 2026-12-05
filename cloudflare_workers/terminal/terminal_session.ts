@@ -311,9 +311,10 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
         : Response.json({ error: 'session_forbidden' }, { status: 403 })
     }
     if (path === '/terminal/end' && request.method === 'POST') {
-      // Only the creating key may stop a session it holds a credential for.
+      // Only the creating key may stop a live session. An ended one only retries its own
+      // pending finish (same reason and time), which any caller may trigger.
       const body = request.body ? await request.json().catch(() => undefined) : undefined
-      if (!await this.isOwner(callerKeyIdOf(body)))
+      if (!this.state.ended && !await this.isOwner(callerKeyIdOf(body)))
         return Response.json({ error: 'session_forbidden' }, { status: 403 })
       // A finish retry keeps its original reason and teardown time, so a later end call
       // cannot move the billed end. An already ended session is not torn down again.
@@ -418,10 +419,14 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     return true
   }
 
-  /** True only for the recorded creating key. A session with no creator yet has no owner key to protect. */
+  /**
+   * True only for the recorded creating key. Like tool calls, a stop is refused until the
+   * creating start recorded its key; an unarmed reservation is released by its own start or
+   * ends at its max duration.
+   */
   private async isOwner(callerKeyId: string | undefined): Promise<boolean> {
     const creator = await this.ctx.storage.get<string>(CREATOR_STORAGE)
-    return !creator || creator === callerKeyId
+    return Boolean(creator) && creator === callerKeyId
   }
 
   /**
