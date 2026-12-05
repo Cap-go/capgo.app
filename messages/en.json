@@ -150,6 +150,7 @@
   "assistant-title": "Capgo Assistant",
   "badge": "Badge",
   "Current": "Current",
+  "chunk-load-failed-clear-cache": "This page could not load because your browser kept a broken copy of it. Clear cached images and files for this site in your browser settings, then reload.",
   "configured": "Configured",
   "Filters": "Filters",
   "MAU": "MAU",

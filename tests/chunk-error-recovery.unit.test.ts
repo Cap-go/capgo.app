@@ -1,0 +1,302 @@
+import { describe, expect, it, vi } from 'vitest'
+import {
+  CHUNK_FAILED_TOAST_KEY,
+  CHUNK_RELOAD_COOLDOWN_MS,
+  CHUNK_RELOAD_TIMESTAMP_KEY,
+  CHUNK_RELOAD_TOAST_KEY,
+  createChunkErrorRecovery,
+  showToastSafely,
+} from '../src/services/chunkErrorRecovery'
+
+const CHUNK_ERROR = 'Failed to fetch dynamically imported module: https://console.capgo.app/assets/settings-BrJDYl1d.js'
+
+function memoryStorage(initial: Record<string, string> = {}) {
+  const values = new Map(Object.entries(initial))
+  return {
+    values,
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value) },
+    removeItem: (key: string) => { values.delete(key) },
+  }
+}
+
+function setup({ now = 1_000_000, mounted = true, storage = memoryStorage() } = {}) {
+  const deps = {
+    storage: () => storage,
+    now: () => now,
+    assign: vi.fn(),
+    reload: vi.fn(),
+    isDocumentNavigationPending: () => false,
+    isAppMounted: () => mounted,
+    notifyRepeatedFailure: vi.fn(),
+    leaveBrokenPage: vi.fn(),
+    warn: vi.fn(),
+  }
+  return { deps, storage, recovery: createChunkErrorRecovery(deps) }
+}
+
+describe('chunk error recovery', () => {
+  it('reloads into the route being navigated to when the preload error carries no target', () => {
+    const { deps, recovery, storage } = setup()
+    recovery.setPendingNavigationTarget('/settings/account')
+
+    // vite:preloadError only knows the failing chunk, not the route.
+    recovery.handleChunkError(CHUNK_ERROR)
+
+    expect(deps.assign).toHaveBeenCalledWith('/settings/account')
+    expect(deps.reload).not.toHaveBeenCalled()
+    expect(storage.values.get(CHUNK_RELOAD_TIMESTAMP_KEY)).toBe('1000000')
+    expect(storage.values.get(CHUNK_RELOAD_TOAST_KEY)).toBe('true')
+  })
+
+  it('prefers the explicit router target and reloads in place when no navigation is pending', () => {
+    const first = setup()
+    first.recovery.setPendingNavigationTarget('/settings/account')
+    first.recovery.handleChunkError(CHUNK_ERROR, '/settings/organization')
+    expect(first.deps.assign).toHaveBeenCalledWith('/settings/organization')
+
+    const second = setup()
+    second.recovery.setPendingNavigationTarget('/settings/account')
+    second.recovery.setPendingNavigationTarget(undefined)
+    second.recovery.handleChunkError(CHUNK_ERROR)
+    expect(second.deps.assign).not.toHaveBeenCalled()
+    expect(second.deps.reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('starts one navigation per page even when the same failure is reported twice', () => {
+    const { deps, recovery } = setup()
+    recovery.setPendingNavigationTarget('/settings/account')
+
+    recovery.handleChunkError(CHUNK_ERROR)
+    recovery.handleChunkError(CHUNK_ERROR, '/settings/account')
+
+    expect(deps.assign).toHaveBeenCalledTimes(1)
+    expect(deps.notifyRepeatedFailure).not.toHaveBeenCalled()
+  })
+
+  it('tells the user to clear cached files when the chunk fails again inside the cooldown', () => {
+    const now = 2_000_000
+    const storage = memoryStorage({ [CHUNK_RELOAD_TIMESTAMP_KEY]: String(now - 5_000) })
+    const { deps, recovery } = setup({ now, storage })
+    recovery.setPendingNavigationTarget('/settings/account')
+
+    recovery.handleChunkError(CHUNK_ERROR)
+
+    expect(deps.notifyRepeatedFailure).toHaveBeenCalledWith(CHUNK_ERROR)
+    expect(deps.assign).not.toHaveBeenCalled()
+    expect(deps.reload).not.toHaveBeenCalled()
+  })
+
+  it('reloads again once the cooldown has passed', () => {
+    const now = 2_000_000
+    const storage = memoryStorage({ [CHUNK_RELOAD_TIMESTAMP_KEY]: String(now - CHUNK_RELOAD_COOLDOWN_MS - 1) })
+    const { deps, recovery } = setup({ now, storage })
+    recovery.setPendingNavigationTarget('/settings/account')
+
+    recovery.handleChunkError(CHUNK_ERROR)
+
+    expect(deps.assign).toHaveBeenCalledWith('/settings/account')
+    expect(deps.notifyRepeatedFailure).not.toHaveBeenCalled()
+  })
+
+  it('leaves a page that cannot render and shows the toast once on the next mounted page', () => {
+    const now = 3_000_000
+    const storage = memoryStorage({ [CHUNK_RELOAD_TIMESTAMP_KEY]: String(now - 2_000), [CHUNK_RELOAD_TOAST_KEY]: 'true' })
+    const broken = setup({ now, mounted: false, storage })
+
+    broken.recovery.handleChunkError(CHUNK_ERROR, '/settings/account')
+
+    expect(broken.deps.leaveBrokenPage).toHaveBeenCalledTimes(1)
+    expect(broken.deps.notifyRepeatedFailure).not.toHaveBeenCalled()
+    expect(storage.values.has(CHUNK_RELOAD_TOAST_KEY)).toBe(false)
+
+    const next = setup({ now: now + 1_000, storage })
+    expect(next.recovery.consumeFailedToastPending()).toBe(true)
+    expect(next.recovery.consumeFailedToastPending()).toBe(false)
+  })
+
+  it('does not bounce between pages when the page it went back to is broken too', () => {
+    const now = 4_000_000
+    const storage = memoryStorage({ [CHUNK_RELOAD_TIMESTAMP_KEY]: String(now - 2_000), [CHUNK_FAILED_TOAST_KEY]: String(now - 1_000) })
+    const { deps, recovery } = setup({ now, mounted: false, storage })
+
+    recovery.handleChunkError(CHUNK_ERROR)
+
+    expect(deps.leaveBrokenPage).not.toHaveBeenCalled()
+    expect(deps.assign).not.toHaveBeenCalled()
+    expect(deps.reload).not.toHaveBeenCalled()
+  })
+
+  it('ignores a stale failed toast flag left from an earlier session', () => {
+    const now = 5_000_000
+    const storage = memoryStorage({ [CHUNK_FAILED_TOAST_KEY]: String(now - CHUNK_RELOAD_COOLDOWN_MS - 1) })
+    const { recovery } = setup({ now, storage })
+
+    expect(recovery.consumeFailedToastPending()).toBe(false)
+    expect(storage.values.has(CHUNK_FAILED_TOAST_KEY)).toBe(false)
+  })
+
+  it('does nothing while a document navigation is already under way', () => {
+    const { deps, recovery } = setup()
+    const pending = createChunkErrorRecovery({ ...deps, isDocumentNavigationPending: () => true })
+    recovery.setPendingNavigationTarget('/settings/account')
+
+    pending.handleChunkError(CHUNK_ERROR, '/settings/account')
+
+    expect(deps.assign).not.toHaveBeenCalled()
+    expect(deps.reload).not.toHaveBeenCalled()
+  })
+})
+
+describe('chunk error recovery across navigations and page restores', () => {
+  it('keeps the newer target when an older cancelled navigation settles later', () => {
+    const { deps, recovery } = setup()
+    const older = { fullPath: '/settings/account' }
+    const newer = { fullPath: '/settings/organization' }
+    recovery.setPendingNavigationTarget(older.fullPath, older)
+    recovery.setPendingNavigationTarget(newer.fullPath, newer)
+
+    // The cancelled older navigation settles after the newer one started.
+    recovery.clearPendingNavigationTarget(older)
+    recovery.handleChunkError(CHUNK_ERROR)
+
+    expect(deps.assign).toHaveBeenCalledWith('/settings/organization')
+  })
+
+  it('keeps the newer target when both navigations go to the same path', () => {
+    const { deps, recovery } = setup()
+    const older = { fullPath: '/settings/account' }
+    const newer = { fullPath: '/settings/account' }
+    recovery.setPendingNavigationTarget(older.fullPath, older)
+    recovery.setPendingNavigationTarget(newer.fullPath, newer)
+
+    recovery.clearPendingNavigationTarget(older)
+    recovery.handleChunkError(CHUNK_ERROR)
+
+    expect(deps.assign).toHaveBeenCalledWith('/settings/account')
+    expect(deps.reload).not.toHaveBeenCalled()
+  })
+
+  it('clears the target once its own navigation settles', () => {
+    const { deps, recovery } = setup()
+    const navigation = { fullPath: '/settings/account' }
+    recovery.setPendingNavigationTarget(navigation.fullPath, navigation)
+    recovery.clearPendingNavigationTarget(navigation)
+
+    recovery.handleChunkError(CHUNK_ERROR)
+
+    expect(deps.assign).not.toHaveBeenCalled()
+    expect(deps.reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('recovers again after the page is restored from the back/forward cache', () => {
+    let now = 6_000_000
+    const storage = memoryStorage()
+    const deps = {
+      storage: () => storage,
+      now: () => now,
+      assign: vi.fn(),
+      reload: vi.fn(),
+      isDocumentNavigationPending: () => false,
+      isAppMounted: () => true,
+      notifyRepeatedFailure: vi.fn(),
+      leaveBrokenPage: vi.fn(),
+      warn: vi.fn(),
+    }
+    const recovery = createChunkErrorRecovery(deps)
+    recovery.setPendingNavigationTarget('/settings/account')
+    recovery.handleChunkError(CHUNK_ERROR)
+    expect(deps.assign).toHaveBeenCalledTimes(1)
+
+    // Restored from bfcache inside the cooldown: the repeat failure must reach the user.
+    now += 5_000
+    recovery.resetAfterPageRestore()
+    recovery.handleChunkError(CHUNK_ERROR)
+    expect(deps.notifyRepeatedFailure).toHaveBeenCalledWith(CHUNK_ERROR)
+  })
+
+  it('drops the target of the navigation left behind when the page is restored', () => {
+    const { deps, recovery } = setup()
+    recovery.setPendingNavigationTarget('/settings/account', { fullPath: '/settings/account' })
+
+    recovery.resetAfterPageRestore()
+    recovery.handleChunkError(CHUNK_ERROR)
+
+    expect(deps.assign).not.toHaveBeenCalled()
+    expect(deps.reload).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('chunk error recovery without site storage', () => {
+  function blockedStorage() {
+    return {
+      getItem: () => null,
+      setItem: () => { throw new Error('SecurityError: storage is disabled') },
+      removeItem: () => {},
+    }
+  }
+
+  it('never navigates when the cooldown timestamp cannot be stored', () => {
+    const storage = blockedStorage()
+    const { deps, recovery } = setup({ storage: storage as unknown as ReturnType<typeof memoryStorage> })
+    recovery.setPendingNavigationTarget('/settings/account', { fullPath: '/settings/account' })
+
+    recovery.handleChunkError(CHUNK_ERROR)
+
+    expect(deps.assign).not.toHaveBeenCalled()
+    expect(deps.reload).not.toHaveBeenCalled()
+    expect(deps.notifyRepeatedFailure).toHaveBeenCalledWith(CHUNK_ERROR)
+  })
+
+  it('never navigates when a write is silently dropped', () => {
+    const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} }
+    const { deps, recovery } = setup({ mounted: false, storage: storage as unknown as ReturnType<typeof memoryStorage> })
+
+    recovery.handleChunkError(CHUNK_ERROR, '/settings/account')
+
+    expect(deps.assign).not.toHaveBeenCalled()
+    expect(deps.reload).not.toHaveBeenCalled()
+    expect(deps.notifyRepeatedFailure).not.toHaveBeenCalled()
+  })
+})
+
+describe('chunk load toast with a broken toast chunk', () => {
+  it('resolves and only warns when the toast chunk fails to load', async () => {
+    const warn = vi.fn()
+
+    await expect(showToastSafely(() => Promise.reject(new Error(CHUNK_ERROR)), warn)).resolves.toBeUndefined()
+
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not feed a failed toast import back into recovery', async () => {
+    const storage = memoryStorage({ [CHUNK_RELOAD_TIMESTAMP_KEY]: String(1_000_000 - 1_000) })
+    const loadToast = vi.fn(() => Promise.reject(new Error(CHUNK_ERROR)))
+    const warn = vi.fn()
+    let recovery: ReturnType<typeof createChunkErrorRecovery>
+    // Stands in for the window unhandledrejection listener in main.ts, which
+    // sends any chunk error rejection back into handleChunkError.
+    const notifyRepeatedFailure = vi.fn(() => {
+      showToastSafely(loadToast, warn).catch(error => recovery.handleChunkError(String(error)))
+    })
+    recovery = createChunkErrorRecovery({
+      storage: () => storage,
+      now: () => 1_000_000,
+      assign: vi.fn(),
+      reload: vi.fn(),
+      isDocumentNavigationPending: () => false,
+      isAppMounted: () => true,
+      notifyRepeatedFailure,
+      leaveBrokenPage: vi.fn(),
+      warn: vi.fn(),
+    })
+
+    recovery.handleChunkError(CHUNK_ERROR)
+    for (let i = 0; i < 5; i++)
+      await Promise.resolve()
+
+    expect(notifyRepeatedFailure).toHaveBeenCalledTimes(1)
+    expect(loadToast).toHaveBeenCalledTimes(1)
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+})
