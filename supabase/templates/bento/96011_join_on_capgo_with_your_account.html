@@ -1,0 +1,6 @@
+{% comment %}Do not edit this template, it is managed by code in https://github.com/Cap-go/capgo{% endcomment %}
+<p>Hi {{ event.details.invited_first_name | default: "there" | escape }}{% if event.details.invited_last_name != blank %} {{ event.details.invited_last_name | escape }}{% endif %},</p>
+<p>{{ event.details.org_admin_name | default: "A teammate" | escape }} invited you to join the <strong>{{ event.details.org_name | escape }}</strong> organization on Capgo. Sign in to your Capgo account if needed, then accept with the button below.</p>
+<p><a href="{{ event.details.invite_link }}" style="display: inline-block; padding: 12px 20px; background-color: #2563eb; border-radius: 6px; color: #ffffff; text-decoration: none; font-weight: bold;">Accept the invitation</a></p>
+<p><small>If the button does not work, copy this link into your browser: {{ event.details.invite_link }}</small></p>
+<p>If you did not expect this invitation, you can safely ignore this email.</p>

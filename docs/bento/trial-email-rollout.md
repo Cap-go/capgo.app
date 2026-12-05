@@ -55,7 +55,7 @@ If rollback is needed, restore only these node conditions from the backup.
 ## Template changes
 
 The HTML and exact subjects are versioned in
-`supabase/templates/bento/lifecycle-copy.json`. Upload each referenced HTML and
+`supabase/templates/bento/templates.json`. Upload each referenced HTML and
 subject together using Bento's template update tool, then fetch it again and
 compare. These edits affect future renders only; they cannot change sent mail.
 
