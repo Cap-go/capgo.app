@@ -501,6 +501,19 @@ anti-fraud behaviors documented in
 [docs/billing-usage-retention.md](docs/billing-usage-retention.md). Do not
 change them without a product decision.
 
+## Reuse console UI before building new (HARD RULE)
+
+Before writing any console UI, find the screen that already does the same job and copy its components and pattern. Build something new only when nothing fits, and say why in the PR.
+
+- **Lists of records:** `DataTable` (`src/components/DataTable.vue`), set up like `src/components/tables/*Table.vue`: columns typed with `TableColumn`, `renderFunction` for rich cells, `actions` for row buttons, the built-in search/reload/**Add** toolbar and empty state. No hand-made `<table>` or card lists.
+- **Confirm, delete and small create forms:** `useDialogV2Store().openDialog` (see `deleteOne` in `ChannelTable.vue`), with content teleported to `#dialog-v2-content` when the dialog needs fields. No custom modals.
+- **Feedback:** `toast` from `vue-sonner` for success and failure, as the tables do. No ad hoc alert boxes.
+- **Page shells and headers:** `AppPageFrame`, `SectionIntro`, `PageHeader`, `EmptyState`, `PageLoader` / `Spinner`.
+- **Controls:** DaisyUI `d-` classes (`d-btn`, `d-input`, `d-select`, `d-file-input`) and the colors and rules in `DESIGN.md`. No new color families, radii or one-off component styles.
+- **API calls:** `invokeCapgoApi` and `checkPermissions`, never raw `fetch` or role checks.
+
+If a shared component lacks something you need, extend it (a prop or a slot) for every caller instead of forking a local copy.
+
 ## PR screenshot files (HARD RULE)
 
 Never commit pull-request screenshots or demo videos to this repository (enforced by `tests/pr-screenshot-dir.unit.test.ts` and the `Repository weight` check). Store them in [Cap-go/pr-screenshots](https://github.com/Cap-go/pr-screenshots) under `capgo.app/<pr-number>/<file>`, upload with `bun scripts/upload-pr-screenshots.ts <pr-number> <files...>`, and embed the SHA-pinned URL `https://raw.githubusercontent.com/Cap-go/pr-screenshots/<commit-sha>/capgo.app/<pr-number>/<file>`. Use fictional data only, never overwrite an embedded file, and keep local captures in `.context/pr-screenshots/`.

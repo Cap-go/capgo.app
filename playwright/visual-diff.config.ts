@@ -608,6 +608,13 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
       await mockCodeSyncConfigured(page)
       await routeConsoleQuery(page, 'build_requests', route => route.fulfill(consoleQueryJson([], 0)))
       await page.route('**/app/com.demo.app/onboarding/builder', route => route.fulfill({ json: { canEnable: true } }))
+      // Fictional stored credentials so the stored-credentials table renders rows (ignored by bases without it).
+      await page.route('**/build/credentials/session*', route => route.request().method() === 'GET'
+        ? route.fulfill({ json: { app_id: 'com.demo.app', platforms: [
+            { platform: 'ios', configured: true, updated_at: '2026-11-28T12:00:00.000Z', summary: { platform: 'ios', keys: ['BUILD_CERTIFICATE_BASE64', 'P12_PASSWORD', 'CAPGO_IOS_PROVISIONING_MAP', 'APP_STORE_CONNECT_TEAM_ID'], missing: [], ios_distribution: 'app_store', app_store_connect_team_id: 'DEMO123456', ios_upload_auth: 'none', provisioning_profiles: [{ bundle_id: 'com.demo.app', name: 'Demo App Store', expires_at: '2030-01-01T00:00:00.000Z' }], play_store_upload: false, custom_build_env_keys: [] } },
+            { platform: 'android', configured: false, updated_at: null, summary: null },
+          ] } })
+        : route.fallback())
       await page.route('**/app/com.demo.app/ota-key-vault*', route => route.fulfill({
         json: { app_id: 'com.demo.app', configured: true, revision: 42, public_key_sha256: '3f1c9a7e5b2d4c6f8a0e1b3d5f7a9c2e4b6d8f0a1c3e5b7d9f2a4c6e8b0d1f3a', updated_at: '2026-11-28T12:00:00.000Z', envelope_access: true },
       }))
@@ -626,7 +633,8 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
         for (const name of ['Build signing credentials', 'OTA encryption key vault'])
           await page.locator('summary').filter({ hasText: name }).click()
       }
-      await page.getByLabel('Distribution certificate (.p12)').waitFor({ state: 'visible' })
+      // Older bases show the add form inline; newer ones list stored credentials in a table first.
+      await page.getByLabel('Distribution certificate (.p12)').or(page.locator('[data-test="signing-keys"]')).first().waitFor({ state: 'visible' })
       await page.locator('[data-test="ota-key-vault"]').getByText('Stored (revision 42)').waitFor({ state: 'visible' })
       if (process.env.VISUAL_DIFF_PHASE === 'after')
         await page.locator('[data-test="code-sync-status"]').waitFor({ state: 'visible' })
