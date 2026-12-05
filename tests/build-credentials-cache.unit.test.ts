@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
  * so a build started within the next minute got that cached miss while the status route
  * (other params) already reported the credentials as configured.
  *
- * The fake client below caches SELECTs the same way (never inside a transaction, never
+ * The fake client below caches SELECT queries the same way (never inside a transaction, never
  * data-modifying statements) over an in-memory app_build_credentials table.
  */
 interface Row {
