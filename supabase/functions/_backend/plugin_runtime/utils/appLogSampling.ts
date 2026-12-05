@@ -20,7 +20,7 @@ export const APP_LOG_HIGH_VOLUME_SAMPLE_RATE = 20
  */
 export const VERSION_USAGE_GET_SAMPLE_RATE = 10
 const VERSION_USAGE_GET_SAMPLE_THRESHOLD = Math.floor(0x100000000 / VERSION_USAGE_GET_SAMPLE_RATE)
-export const VERSION_USAGE_GET_COUNT_SQL = `sum(if(blob3 = 'get', _sample_interval * if(double1 > 0, double1, 1.0), 0))`
+export const VERSION_USAGE_GET_COUNT_SQL = `sum(if(blob3 = 'get', _sample_interval * if(double1 > 0, double1, 1.0), 0.0))`
 
 export function shouldSampleVersionUsageWrite(action: string): { keep: boolean, sampleRate: number } {
   if (action !== 'get')
