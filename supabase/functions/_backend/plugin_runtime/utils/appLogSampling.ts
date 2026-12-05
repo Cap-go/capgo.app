@@ -1,13 +1,54 @@
-// Measured 2026-11-18 (app_log ~120.5M/day) and 2026-12-04/05 (~28.9M/day after
-// Wave 1). Foreground, background, noNew and getChannel are not used by failure
-// insights or native observe and are not stored.
+// Measured 2026-11-18 (app_log ~120.5M/day), 2026-12-04/05 (~28.9M/day after
+// Wave 1, ~12.0M/day after Wave 2). Foreground, background, noNew and getChannel
+// are not used by failure insights or native observe and are not stored.
 // Cohort-sampled actions keep a deterministic device hash prefix in full (never
 // a per-event coin flip) and store their rate in double2 so population totals
-// and cohort device counts scale back. Higher-rate cohorts (1-in-10) are strict
-// subsets of 1-in-5 cohorts. Real crashes, installs, update checks (`get`), and
-// update/download failures stay 100% unsampled.
+// and cohort device counts scale back. Higher-rate cohorts (1-in-10, 1-in-20)
+// are strict subsets of lower-rate cohorts (1-in-5). Real crashes, installs
+// (`set`), rollbacks (`reset`), update offers (`get`), bundle completion
+// outcomes (`download_zip_complete`, `download_manifest_complete`), and
+// update/download failures stay 100% unsampled so public live update metrics
+// and release failure diagnostics remain exact.
 export const APP_LOG_VOLUME_SAMPLE_RATE = 5
 export const APP_LOG_TELEMETRY_SAMPLE_RATE = 10
+export const APP_LOG_HIGH_VOLUME_SAMPLE_RATE = 20
+
+/**
+ * Sample rate for `version_usage` `get` rows (stored in double1 so
+ * readStatsVersionCF / release_live scale totals back up). `install`,
+ * `uninstall`, and `fail` stay 100% unsampled for exact rollout auto-pause.
+ */
+export const VERSION_USAGE_GET_SAMPLE_RATE = 10
+export const VERSION_USAGE_GET_COUNT_SQL = `sum(if(blob3 = 'get', _sample_interval * if(double1 > 0, double1, 1.0), 0))`
+
+export function shouldSampleVersionUsageWrite(action: string): { keep: boolean, sampleRate: number } {
+  if (action !== 'get')
+    return { keep: true, sampleRate: 0 }
+  const keep = crypto.getRandomValues(new Uint32Array(1))[0]! % VERSION_USAGE_GET_SAMPLE_RATE === 0
+  return { keep, sampleRate: VERSION_USAGE_GET_SAMPLE_RATE }
+}
+
+export function writeVersionUsageDataPoint(
+  dataset: { writeDataPoint: (point: { blobs: string[], doubles?: number[], indexes: string[] }) => void } | undefined,
+  versionName: string,
+  appId: string,
+  action: string,
+  channel?: { id?: number | null, name?: string | null } | string | null,
+) {
+  if (!dataset)
+    return Promise.resolve()
+  const { keep, sampleRate } = shouldSampleVersionUsageWrite(action)
+  if (!keep)
+    return Promise.resolve()
+  const channelName = typeof channel === 'string' ? channel : channel?.name
+  const channelId = typeof channel === 'object' && channel?.id ? String(channel.id) : ''
+  dataset.writeDataPoint({
+    blobs: [appId, versionName, action, channelName ?? '', channelId],
+    ...(sampleRate > 0 ? { doubles: [sampleRate] } : {}),
+    indexes: [appId],
+  })
+  return Promise.resolve()
+}
 
 export const APP_LOG_DROPPED_ACTIONS = [
   'app_moved_to_background',
@@ -18,15 +59,26 @@ export const APP_LOG_DROPPED_ACTIONS = [
 
 export const APP_LOG_ACTION_SAMPLE_RATES = {
   app_killed_low_memory: APP_LOG_VOLUME_SAMPLE_RATE,
-  app_launch_ready: APP_LOG_VOLUME_SAMPLE_RATE,
-  app_launch_start: APP_LOG_TELEMETRY_SAMPLE_RATE,
+  app_launch_ready: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
+  app_launch_start: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
   delete: APP_LOG_VOLUME_SAMPLE_RATE,
-  disableAutoUpdateMetadata: APP_LOG_TELEMETRY_SAMPLE_RATE,
-  disableAutoUpdateUnderNative: APP_LOG_TELEMETRY_SAMPLE_RATE,
-  webview_dom_content_loaded: APP_LOG_TELEMETRY_SAMPLE_RATE,
-  webview_page_loaded: APP_LOG_TELEMETRY_SAMPLE_RATE,
-  webview_resource_error: APP_LOG_VOLUME_SAMPLE_RATE,
-  webview_unclean_restart: APP_LOG_VOLUME_SAMPLE_RATE,
+  disableAutoUpdateMetadata: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
+  disableAutoUpdateToMajor: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
+  disableAutoUpdateToMinor: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
+  disableAutoUpdateToPatch: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
+  disableAutoUpdateUnderNative: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
+  download_0: APP_LOG_TELEMETRY_SAMPLE_RATE,
+  download_complete: APP_LOG_TELEMETRY_SAMPLE_RATE,
+  download_manifest_start: APP_LOG_TELEMETRY_SAMPLE_RATE,
+  download_zip_start: APP_LOG_TELEMETRY_SAMPLE_RATE,
+  native_app_version_changed: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
+  setChannel: APP_LOG_TELEMETRY_SAMPLE_RATE,
+  set_next: APP_LOG_TELEMETRY_SAMPLE_RATE,
+  webview_dom_content_loaded: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
+  webview_javascript_error: APP_LOG_VOLUME_SAMPLE_RATE,
+  webview_page_loaded: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
+  webview_resource_error: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
+  webview_unclean_restart: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
 } as const
 
 export const APP_LOG_VOLUME_SAMPLED_ACTIONS = Object.keys(APP_LOG_ACTION_SAMPLE_RATES) as (keyof typeof APP_LOG_ACTION_SAMPLE_RATES)[]

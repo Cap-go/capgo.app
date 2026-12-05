@@ -15,7 +15,7 @@ import {
   tryParse,
 } from '@std/semver'
 import { getRuntimeKey } from 'hono/adapter'
-import { getAppStatus, setAppStatus } from './appStatus.ts'
+import { defaultAppStatusMiss, getAppStatus, setAppStatus } from './appStatus.ts'
 import { mauPlatformForCollection, mauVersionBuildForCollection, parseDeviceDataCollection } from './deviceDataCollection.ts'
 import { getBundleUrl, getManifestUrl, servingDownloadGrant } from './downloadUrl.ts'
 import { BRES, simpleError200 } from './hono.ts'
@@ -455,7 +455,7 @@ export async function updateWithPG(
     if (updateEnumerationLimit.limited)
       return updateEnumerationLimitedResponse(c, updateEnumerationLimit.resetAt)
 
-    await setAppStatus(c, app_id, 'onprem', true, cachedAppStatus.block_provider_infra_requests, deviceDataCollection)
+    await setAppStatus(c, app_id, 'onprem', true, cachedAppStatus.block_provider_infra_requests, deviceDataCollection, cachedAppStatus)
     return onPremStats(c, app_id, 'get', device)
   }
   const providerBlockedResponse = await providerInfrastructureBlockResponse(c, appOwner.block_provider_infra_requests, providerTarget)
@@ -463,7 +463,7 @@ export async function updateWithPG(
     return providerBlockedResponse
 
   if (!appOwner.plan_valid) {
-    await setAppStatus(c, app_id, 'cancelled', appOwner.allow_device_custom_id, appOwner.block_provider_infra_requests, deviceDataCollection)
+    await setAppStatus(c, app_id, 'cancelled', appOwner.allow_device_custom_id, appOwner.block_provider_infra_requests, deviceDataCollection, cachedAppStatus)
     cloudlog({ requestId: c.get('requestId'), message: 'Cannot update, upgrade plan to continue to update', id: app_id })
     await sendStatsAndDevice(c, device, [{ action: 'needPlanUpgrade' }])
     // Send weekly notification about missing payment (not configurable - payment related)
@@ -481,6 +481,7 @@ export async function updateWithPG(
     appOwner.allow_device_custom_id,
     appOwner.block_provider_infra_requests,
     deviceDataCollection,
+    cachedAppStatus,
   )
   const pluginVersion = parse(plugin_version)
   const shouldUseChannelSelfStore = usesLegacyChannelSelfStoreVersion(pluginVersion) && hasChannelSelfStoreBinding(c)
@@ -689,7 +690,7 @@ export async function updateWithPG(
 
   // Devices off the bundle may get a strategy block (v7 fill): tells the
   // snippet to look for one. Changing the strategy purges the app's entries.
-  const autoUpdateStrategy = Boolean(channelData && channelData.channels.disable_auto_update !== 'none')
+  const autoUpdateStrategy = Boolean(channelData && (channelData.channels.disable_auto_update !== 'none' || channelData.channels.disable_auto_update_under_native))
   // Do not write while an override or rollout is already active.
   // A change created after this write shows up within the 60s TTL.
   const readCachePayload = (
@@ -929,6 +930,10 @@ export async function updateWithPG(
       cloudlog({ requestId: c.get('requestId'), message: 'Cannot revert under native version', id: device_id, date: new Date().toISOString() })
       await sendStatsAndDevice(c, device, [{ action: 'disableAutoUpdateUnderNative', versionName: version.name }])
       await notifyVersionBlocked('downgrade', 'under_native')
+      // For store-binary devices (`ob: true`), `old` equals `version_build`, so
+      // the snippet's v7 answer is byte-for-byte identical for every matching device.
+      if (isOnBuiltinVersion(version_name, version_build))
+        await teachBlocked('disableAutoUpdateUnderNative')
       return updateError200(c, 'disable_auto_update_under_native', 'Cannot revert under native version', {
         version: version.name,
         old: version_name,
@@ -1175,8 +1180,18 @@ export async function recordSnippetUpToDate(c: Context, body: AppInfos, answer: 
 export async function update(c: Context, body: AppInfos) {
   await enforceServingPolicy(c, body.app_id)
   const startUpdate = performance.now()
+  const usePluginState = shouldUsePluginState(c, body.app_id, body.device_id ?? '')
+  if (usePluginState) {
+    const pluginState = await startPluginStateRequest(c, body.app_id, body.device_id ?? '')
+    if (pluginState) {
+      const stateResponse = await updateWithPluginState(c, body, defaultAppStatusMiss(), pluginState, startUpdate)
+      if (stateResponse)
+        return stateResponse
+    }
+  }
+  const startAppStatus = performance.now()
   const appStatus = await getAppStatus(c, body.app_id)
-  const appStatusMs = Math.round(performance.now() - startUpdate)
+  const appStatusMs = Math.round(performance.now() - startAppStatus)
   if (appStatus.cacheHit) {
     const providerBlockedResponse = await providerInfrastructureBlockResponse(c, appStatus.block_provider_infra_requests, {
       platform: body.platform,
@@ -1186,16 +1201,10 @@ export async function update(c: Context, body: AppInfos) {
     if (providerBlockedResponse)
       return providerBlockedResponse
   }
-  if (appStatus.cacheHit && appStatus.status === 'cloud' && !shouldUsePluginState(c, body.app_id, body.device_id ?? '')) {
+  if (appStatus.cacheHit && appStatus.status === 'cloud' && !usePluginState) {
     const upToDateResponse = await upToDateFromReadCache(c, body, appStatus)
     if (upToDateResponse)
       return upToDateResponse
-  }
-  const pluginState = await startPluginStateRequest(c, body.app_id, body.device_id ?? '')
-  if (pluginState) {
-    const stateResponse = await updateWithPluginState(c, body, appStatus, pluginState, startUpdate)
-    if (stateResponse)
-      return stateResponse
   }
   return updateWithDatabase(c, body, appStatus, startUpdate, appStatusMs)
 }

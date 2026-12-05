@@ -138,7 +138,7 @@ describe('KV stats batch sink writes', () => {
     const response = await statsApp.request('/', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(Array.from({ length: 100 }, (_, i) => ({
-        app_id: appId, device_id: '00000000-0000-4000-8000-000000000012', action: 'get',
+        app_id: appId, device_id: '00000000-0000-4000-8000-000000000012', action: 'set',
         platform: 'android', version_build: '1.0.0', version_name: `1.2.${i}`,
         plugin_version: '8.53.0', version_os: '17', is_emulator: false, is_prod: true,
       }))),
@@ -154,5 +154,42 @@ describe('KV stats batch sink writes', () => {
     expect(replica.mock.calls[0][1]).toBe(true)
     expect(get).toHaveBeenCalledExactlyOnceWith(appKey, { type: 'json', cacheTtl: 30 })
     expect(sink).not.toHaveBeenCalled()
+  })
+
+  it('skips version and override reads for non-install/non-failure stats batches so they stay on plugin state', async () => {
+    vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
+    vi.stubEnv('PLUGIN_STATE_KV', 'on')
+    vi.stubEnv('PLUGIN_STATE_KV_AUTHORITATIVE', 'true')
+    vi.stubGlobal('caches', undefined)
+    const replica = vi.spyOn(postgres, 'getPgClient').mockRejectedValue(new Error('replica should not be called'))
+    const appId = 'com.example.kvstatsnoversion'
+    const appKey = await pluginStateAppKey(appId)
+    const appDoc: PluginStateAppDoc = {
+      f: 1, app_id: appId, built_at: Date.now(), exists: true,
+      owner: { owner_org: '00000000-0000-4000-8000-000000000007', block_provider_infra_requests: false, channel_device_count: 50 },
+      plan: { customer_id: null, has_credits: false, stripe: null }, channels: [], overrides: null,
+    }
+    const get = vi.fn(async (key: string) => {
+      if (key === appKey)
+        return appDoc
+      throw new Error(`unexpected state key read: ${key}`)
+    })
+    const sink = vi.fn()
+    const response = await statsApp.request('/', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(Array.from({ length: 100 }, (_, i) => ({
+        app_id: appId, device_id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`, action: 'app_launch_ready',
+        platform: 'android', version_build: '1.0.0', version_name: `1.2.${i}`,
+        plugin_version: '8.53.0', version_os: '17', is_emulator: false, is_prod: true,
+      }))),
+    }, {
+      PLUGIN_STATE: { get }, PLUGIN_STATE_KV: 'on', CAPGO_PREVENT_BACKGROUND_FUNCTIONS: 'true',
+      APP_LOG: { writeDataPoint: sink }, VERSION_USAGE: { writeDataPoint: sink },
+      DEVICE_INFO: { writeDataPoint: sink }, DEVICE_USAGE: { writeDataPoint: sink },
+    })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('X-Plugin-State')).toBe('kv')
+    expect(replica).not.toHaveBeenCalled()
+    expect(get).toHaveBeenCalledExactlyOnceWith(appKey, { type: 'json', cacheTtl: 30 })
   })
 })
