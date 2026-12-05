@@ -1,0 +1,294 @@
+# Self-hosted Capgo on one domain. Copy .env.example to .env, fill it in, then:
+#
+#   docker compose --env-file .env up -d --build
+#
+# Capgo's images (proxy, workers, setup, GoTrue) are built from this checkout's Dockerfiles;
+# nothing is published. Postgres, RustFS and curl are pulled from their public images.
+# Only `proxy` is published (80, 443). Everything else talks on the stack's network.
+# Start order: db -> setup-db -> auth -> setup -> db-settings -> workers -> proxy.
+# The one-shot services (setup-db, setup, db-settings, storage-init) exit when done and are
+# safe to run again: `docker compose up -d --build` after a `git pull` applies only what is new.
+#
+# Every variable: .env.example. Check: selfhost/test/e2e.sh.
+
+name: capgo
+
+x-restart: &restart
+  restart: ${CAPGO_RESTART:-unless-stopped}
+
+x-psql: &psql
+  image: ${CAPGO_DB_IMAGE:-supabase/postgres:17.6.1.143}
+  restart: "no"
+  entrypoint: ["sh", "-ec"]
+
+services:
+  proxy:
+    <<: *restart
+    image: capgo-proxy:local
+    build:
+      context: ..
+      dockerfile: selfhost/capgo-proxy/Dockerfile
+    depends_on:
+      workers:
+        condition: service_healthy
+    ports:
+      - "${CAPGO_HTTP_PORT:-80}:80"
+      - "${CAPGO_HTTPS_PORT:-443}:443"
+      - "${CAPGO_HTTPS_PORT:-443}:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+      CAPGO_PUBLIC_URL: ${CAPGO_PUBLIC_URL:?set CAPGO_PUBLIC_URL in .env}
+      CAPGO_CAPTCHA_KEY: ${CAPGO_CAPTCHA_KEY:-}
+      CAPGO_API_UPSTREAM: workers:8787
+      CAPGO_PLUGIN_UPSTREAM: workers:8788
+      CAPGO_FILES_UPSTREAM: workers:8789
+    volumes:
+      - proxy-data:/data
+      - proxy-config:/config
+    networks:
+      default:
+        # The Workers call the stack's public URL (queue wakeups, plugin-state sync): inside the
+        # network the domain resolves straight to the proxy, whatever the host's DNS or NAT does.
+        aliases:
+          - ${DOMAIN}
+
+  # The api (8787), plugin (8788) and files (8789) Workers in one workerd process
+  # (docs/selfhost-workers.md).
+  workers:
+    <<: *restart
+    image: capgo-workers:local
+    build:
+      context: ..
+      dockerfile: selfhost/capgo-workers/Dockerfile
+    depends_on:
+      db-settings:
+        condition: service_completed_successfully
+      storage-init:
+        condition: service_completed_successfully
+      auth:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/postgres
+      GOTRUE_ADDRESS: auth:9999
+      API_SECRET: ${API_SECRET:?set API_SECRET in .env}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      SUPABASE_URL: ${CAPGO_PUBLIC_URL}
+      SUPABASE_ANON_KEY: ${ANON_KEY:?set ANON_KEY in .env}
+      SUPABASE_SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY:?set SERVICE_ROLE_KEY in .env}
+      WEBAPP_URL: ${CAPGO_PUBLIC_URL}
+      CORS_ALLOWED_ORIGINS: ${CAPGO_PUBLIC_URL}
+      CLOUDFLARE_FUNCTION_URL: ${CAPGO_PUBLIC_URL}/api
+      FILES_PUBLIC_URL: ${CAPGO_PUBLIC_URL}
+      PLUGIN_FILE_DOWNLOAD_BASE_URL: ${CAPGO_PUBLIC_URL}/files/read/attachments/
+      # The S3 server stays internal, so presigned upload URLs are not reachable by clients:
+      # the CLI has to upload with --tus (through the files Worker).
+      S3_ENDPOINT: http://storage:9000
+      S3_SSL: "false"
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?set S3_ACCESS_KEY_ID in .env}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY in .env}
+      BUILD_CREDENTIALS_ENCRYPTION_KEY: ${BUILD_CREDENTIALS_ENCRYPTION_KEY:-}
+      BUNDLE_UPLOAD_SESSION_SECRET: ${BUNDLE_UPLOAD_SESSION_SECRET:-}
+      MANIFEST_SIZE_RECEIPT_SECRET: ${MANIFEST_SIZE_RECEIPT_SECRET:-}
+      MANIFEST_UPLOAD_CAPABILITY_SECRET: ${MANIFEST_UPLOAD_CAPABILITY_SECRET:-}
+      MANIFEST_UPLOAD_CAPABILITY_KEY_ID: ${MANIFEST_UPLOAD_CAPABILITY_KEY_ID:-}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
+      # Email (docs/email-delivery.md). Without SMTP_HOST, auth and invitation emails fail.
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_TLS: ${SMTP_TLS:-}
+      EMAIL_FROM: ${EMAIL_FROM:-}
+      # Turnstile for the auth relay: set with CAPGO_CAPTCHA_KEY and CAPGO_CAPTCHA_ENABLED, or not at all.
+      CAPTCHA_SECRET_KEY: ${CAPTCHA_SECRET_KEY:-}
+      CLOUDFLARE_TURNSTILE_SECRET_KEY: ${CAPTCHA_SECRET_KEY:-}
+    volumes:
+      - workers-data:/data
+    healthcheck:
+      # The image has no curl: a TCP check on the three ports.
+      test: ["CMD", "bash", "-c", ": </dev/tcp/127.0.0.1/8787 && : </dev/tcp/127.0.0.1/8788 && : </dev/tcp/127.0.0.1/8789"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  # Our GoTrue (cloudflare_workers/gotrue/Dockerfile: Cap-go/auth, v2.199.0 plus the passkey
+  # patch). Internal: clients reach it through the API Worker's relay at /auth/v1.
+  # Same layout as Capgo Cloud: it connects as gotrue_cf and keeps its tables in auth_cf.
+  # `setup-db` creates both before it starts; `setup` runs the other migrations after it.
+  auth:
+    <<: *restart
+    image: capgo-auth:local
+    build:
+      context: ../cloudflare_workers/gotrue
+    depends_on:
+      setup-db:
+        condition: service_completed_successfully
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      PORT: "9999"
+      GOTRUE_DB_DRIVER: postgres
+      DATABASE_URL: postgresql://gotrue_cf:${GOTRUE_DB_PASSWORD:?set GOTRUE_DB_PASSWORD in .env}@db:5432/postgres
+      DB_NAMESPACE: auth_cf
+      GOTRUE_DB_MAX_POOL_SIZE: "10"
+      API_EXTERNAL_URL: ${CAPGO_PUBLIC_URL}/auth/v1
+      GOTRUE_SITE_URL: ${CAPGO_PUBLIC_URL}
+      GOTRUE_URI_ALLOW_LIST: ${CAPGO_PUBLIC_URL}/**
+      GOTRUE_JWT_SECRET: ${JWT_SECRET}
+      GOTRUE_JWT_ISSUER: ${CAPGO_PUBLIC_URL}/auth/v1
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+      GOTRUE_JWT_EXP: "604800"
+      GOTRUE_DISABLE_SIGNUP: ${CAPGO_DISABLE_SIGNUP:-false}
+      GOTRUE_SESSIONS_SINGLE_PER_USER: "true"
+      GOTRUE_SECURITY_REFRESH_TOKEN_REUSE_INTERVAL: "10"
+      GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION: "true"
+      GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_CURRENT_PASSWORD: "true"
+      # The API Worker's relay sets X-Forwarded-For; clients cannot reach GoTrue directly.
+      GOTRUE_RATE_LIMIT_HEADER: X-Forwarded-For
+      GOTRUE_RATE_LIMIT_EMAIL_SENT: "2"
+      GOTRUE_PASSWORD_MIN_LENGTH: "6"
+      # Capgo confirms email addresses itself; auth emails go out through the Send Email hook.
+      GOTRUE_MAILER_AUTOCONFIRM: "true"
+      GOTRUE_MAILER_OTP_EXP: "3600"
+      GOTRUE_MAILER_OTP_LENGTH: "6"
+      GOTRUE_MAILER_NOTIFICATIONS_PASSWORD_CHANGED_ENABLED: "true"
+      GOTRUE_MAILER_NOTIFICATIONS_EMAIL_CHANGED_ENABLED: "true"
+      GOTRUE_MAILER_NOTIFICATIONS_MFA_FACTOR_ENROLLED_ENABLED: "true"
+      GOTRUE_MAILER_NOTIFICATIONS_MFA_FACTOR_UNENROLLED_ENABLED: "true"
+      # Passkeys are bound to the RP ID (the domain) for good: changing DOMAIN later makes
+      # every registered passkey unusable. They need a real domain, not an IP address.
+      GOTRUE_PASSKEY_ENABLED: ${CAPGO_PASSKEYS_ENABLED:-true}
+      # Turnstile: GoTrue is what verifies the token the console sends.
+      GOTRUE_SECURITY_CAPTCHA_ENABLED: ${CAPGO_CAPTCHA_ENABLED:-false}
+      GOTRUE_SECURITY_CAPTCHA_PROVIDER: turnstile
+      GOTRUE_SECURITY_CAPTCHA_SECRET: ${CAPTCHA_SECRET_KEY:-}
+      GOTRUE_WEBAUTHN_RP_ID: ${DOMAIN}
+      GOTRUE_WEBAUTHN_RP_DISPLAY_NAME: Capgo
+      GOTRUE_WEBAUTHN_RP_ORIGINS: ${CAPGO_PUBLIC_URL}
+      GOTRUE_HOOK_SEND_EMAIL_ENABLED: "true"
+      GOTRUE_HOOK_SEND_EMAIL_URI: pg-functions://postgres/public/hook_send_email
+      GOTRUE_HOOK_BEFORE_USER_CREATED_ENABLED: "true"
+      GOTRUE_HOOK_BEFORE_USER_CREATED_URI: pg-functions://postgres/public/hook_before_user_created
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9999/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  # S3 storage for bundles and attachments (the server the R2 shim is tested against:
+  # selfhost/r2-shim/README.md).
+  storage:
+    <<: *restart
+    image: ${CAPGO_STORAGE_IMAGE:-rustfs/rustfs:1.0.7}
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_ACCESS_KEY}
+    volumes:
+      - storage-data:/data
+
+  # Creates the two buckets the Workers use. Waits for the S3 server; 409 = already there.
+  storage-init:
+    image: curlimages/curl:8.11.1
+    restart: "no"
+    depends_on:
+      - storage
+    environment:
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY}
+    entrypoint: ["sh", "-ec"]
+    command:
+      - |
+        for bucket in capgo capgo-plugin-state-pointers; do
+          attempt=0
+          while :; do
+            code="$$(curl -s -o /dev/null -w '%{http_code}' -X PUT --aws-sigv4 "aws:amz:$$S3_REGION:s3" \
+              --user "$$S3_ACCESS_KEY_ID:$$S3_SECRET_ACCESS_KEY" "http://storage:9000/$$bucket" || true)"
+            case "$$code" in
+              200 | 409) echo "bucket $$bucket: ok"; break ;;
+            esac
+            attempt=$$((attempt + 1))
+            if [ "$$attempt" -ge 30 ]; then
+              echo "bucket $$bucket: the S3 server answered $$code" >&2
+              exit 1
+            fi
+            sleep 2
+          done
+        done
+
+  # Internal only (until Postgres can be external: CAP-18).
+  db:
+    <<: *restart
+    image: ${CAPGO_DB_IMAGE:-supabase/postgres:17.6.1.143}
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      # TCP: during first start the init server only listens on the socket.
+      test: ["CMD", "pg_isready", "-U", "postgres", "-h", "127.0.0.1"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+
+  # First setup run: bootstrap and the migrations up to the one that creates GoTrue's role
+  # (gotrue_cf) and schema (auth_cf), then sets that role's password. It runs on every
+  # `up`, so a changed GOTRUE_DB_PASSWORD takes effect: the role gets it here, and `auth`,
+  # which reads the same variable, is recreated after this succeeded.
+  setup-db:
+    image: capgo-setup:local
+    build:
+      context: ..
+      dockerfile: selfhost/capgo-setup/Dockerfile
+    restart: "no"
+    command: ["setup-db"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/postgres
+      SUPABASE_ADMIN_URL: postgresql://supabase_admin:${POSTGRES_PASSWORD}@db:5432/postgres
+      GOTRUE_DB_PASSWORD: ${GOTRUE_DB_PASSWORD}
+
+  # Second setup run: every other migration, after GoTrue created its tables in auth_cf, then
+  # what a new install needs and no migration creates: where the database calls Capgo and with
+  # which secret, one plan without limits, and the RBAC catalog.
+  setup:
+    image: capgo-setup:local
+    build:
+      context: ..
+      dockerfile: selfhost/capgo-setup/Dockerfile
+    restart: "no"
+    depends_on:
+      auth:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/postgres
+      SUPABASE_ADMIN_URL: postgresql://supabase_admin:${POSTGRES_PASSWORD}@db:5432/postgres
+      # The public URL also works from inside the stack: the proxy answers to ${DOMAIN} there.
+      CAPGO_INTERNAL_URL: ${CAPGO_PUBLIC_URL}
+      API_SECRET: ${API_SECRET}
+
+  # Sends every queue wakeup through the proxy to the Workers' QueueDispatcher (no pg_net).
+  db-settings:
+    <<: *psql
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    command:
+      - |
+        psql -X -q -v ON_ERROR_STOP=1 -h db -U postgres -d postgres <<'SQL'
+        INSERT INTO public.http_dispatch_targets (target) VALUES ('*') ON CONFLICT DO NOTHING;
+        SQL
+
+volumes:
+  proxy-data:
+  proxy-config:
+  workers-data:
+  storage-data:
+  db-data:
