@@ -225,4 +225,34 @@ describe('channel setup dialog reactivity', () => {
     await vi.waitFor(() => expect(document.body.querySelector('[data-test="channel-create-success"]')).not.toBeNull())
     expect(mocks.insert).toHaveBeenCalledTimes(2)
   })
+
+  it('keeps ChannelCreateOnboarding mounted and preserves edited values when defaultChannels turns true before submit', async () => {
+    mocks.lookup.mockResolvedValue({ data: null, error: null })
+    mocks.channelsList.mockResolvedValue({ data: [{ name: 'production', public: true }], error: null })
+    HTMLDialogElement.prototype.showModal = vi.fn()
+    HTMLDialogElement.prototype.close = vi.fn()
+
+    const defaultChannels = ref(false)
+    const Wrapper = defineComponent({
+      setup: () => ({ defaultChannels }),
+      components: { ChannelSetupOnboardingDialog },
+      template: '<ChannelSetupOnboardingDialog app-id="com.example.channel-state" :default-channels="defaultChannels" />',
+    })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp(Wrapper)
+    app.mount(container)
+    apps.push(app)
+
+    await vi.waitFor(() => expect(document.body.querySelector('form')).not.toBeNull())
+    const input = element<HTMLInputElement>(document.body, '[data-test="channel-create-name"]')
+    input.value = 'staging'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+
+    defaultChannels.value = true
+    await nextTick()
+    expect(document.body.querySelector('[data-test="channel-select-onboarding"]')).toBeNull()
+    expect(element<HTMLInputElement>(document.body, '[data-test="channel-create-name"]').value).toBe('staging')
+  })
 })

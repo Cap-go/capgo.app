@@ -46,6 +46,7 @@ const channelName = ref('production')
 const allowSelfAssign = ref(true)
 
 const state = ref<ChannelCreationState>({ kind: 'loading' })
+const hasEditedForm = ref(false)
 const hasSubmitted = ref(false)
 const isInitializing = computed(() => state.value.kind === 'loading')
 const isSubmitting = computed(() => state.value.kind === 'submitting')
@@ -54,7 +55,7 @@ const completedChannel = computed(() => state.value.kind === 'ready' || state.va
 const createdInOnboarding = computed(() => (state.value.kind === 'ready' || state.value.kind === 'continued') && state.value.createdInOnboarding)
 const keepCreatorMounted = computed(() => (
   state.value.kind === 'submitting'
-  || (hasSubmitted.value && !(state.value.kind === 'ready' && !createdInOnboarding.value))
+  || ((hasEditedForm.value || hasSubmitted.value) && !(state.value.kind === 'ready' && !createdInOnboarding.value))
 ))
 const showNameError = ref(false)
 const submitError = ref('')
@@ -75,6 +76,7 @@ const canSubmit = computed(() => (
 ))
 
 function selectSuggestedName(name: typeof suggestedNames[number]) {
+  hasEditedForm.value = true
   channelName.value = name
   channelNameSource.value = 'suggestion'
   showNameError.value = false
@@ -94,6 +96,7 @@ function track(event: OnboardingChannelEvent, properties: Omit<OnboardingChannel
 }
 
 function handleChannelNameInput() {
+  hasEditedForm.value = true
   channelNameSource.value = 'manual'
   submitError.value = ''
 }
@@ -119,6 +122,7 @@ function handleChannelNameBlur() {
 }
 
 function handleSelfAssignChange() {
+  hasEditedForm.value = true
   track('onboarding_channel_self_assign_toggled', {
     allow_device_self_set: allowSelfAssign.value,
   })
