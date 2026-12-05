@@ -47,7 +47,11 @@ export type DeviceExistingRowLike = {
   country_code?: string | null
 } | null | undefined
 
-export function toComparableDevice(device: DeviceWithoutCreatedAt): DeviceComparable {
+export type DeviceComparisonInput = Omit<DeviceWithoutCreatedAt, 'platform'> & {
+  platform?: DeviceWithoutCreatedAt['platform']
+}
+
+export function toComparableDevice(device: DeviceComparisonInput): DeviceComparable {
   // Apply DB schema defaults/constraints to ensure consistency between writes and comparisons
   // Schema has NOT NULL constraints on many fields that require handling
   const normalizedVersionName = normalizeOptionalString(device.version_name)
@@ -124,7 +128,7 @@ export function toComparableExisting(existing: DeviceExistingRowLike): DeviceCom
   return comparable
 }
 
-export function hasComparableDeviceChanged(existing: DeviceExistingRowLike, device: DeviceWithoutCreatedAt) {
+export function hasComparableDeviceChanged(existing: DeviceExistingRowLike, device: DeviceComparisonInput) {
   const comparableExisting = toComparableExisting(existing)
   const comparableDevice = toComparableDevice(device)
 
@@ -133,7 +137,7 @@ export function hasComparableDeviceChanged(existing: DeviceExistingRowLike, devi
     return existingValue !== value
   })
 }
-export function buildNormalizedDeviceForWrite(device: DeviceWithoutCreatedAt) {
+export function buildNormalizedDeviceForWrite(device: DeviceComparisonInput) {
   const comparableDevice = toComparableDevice(device)
 
   return {
@@ -187,7 +191,7 @@ export interface DeviceInfoWriteCachePayload extends DeviceComparable {
  */
 export function canSkipDeviceInfoWrite(
   cached: DeviceInfoWriteCachePayload | null | undefined,
-  device: DeviceWithoutCreatedAt,
+  device: DeviceComparisonInput,
   nowMs: number = Date.now(),
   refreshTtlSeconds: number = DEVICE_INFO_REFRESH_TTL_SECONDS,
   replayEventTimeMs?: number,

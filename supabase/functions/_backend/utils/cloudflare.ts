@@ -6,6 +6,13 @@ import type { StatsInsightRawAction, StatsInsightRawDaily, StatsInsightRawDevice
 import type { Database } from './supabase.types.ts'
 import type { ChannelDeviceOverrideIds, ChannelDevicePlatform, DeviceRes, DeviceWithoutCreatedAt, NativeActiveDevicesByPlatformRow, NativeVersionUsage, ReadDevicesParams, ReadStatsInsightsParams, ReadStatsParams, StatsInsightsResult, StatsMetadata, VersionUsage, VersionUsageChannel } from './types.ts'
 import { allowManifestFileFailLog, ANALYTICS_CACHE_TIMEOUT_MS, dedupeDeviceInfoWrite, dedupeDeviceUsageWrite } from '../plugin_runtime/utils/analyticsWriteDedup.ts'
+import {
+  APP_LOG_EVENT_COUNT_SQL,
+  APP_LOG_OWN_EVENT_COUNT_SQL,
+  keepAppLogVolumeSample,
+  resolveAppLogSampleRate,
+  scaleCohortDeviceCount,
+} from '../plugin_runtime/utils/appLogSampling.ts'
 import { getSnippetEdgeReplay } from '../plugin_runtime/utils/snippetEdgeAnswer.ts'
 import { CacheHelper } from './cache.ts'
 import { canSkipDeviceInfoWrite, DEVICE_INFO_REFRESH_TTL_SECONDS, toComparableDevice } from './deviceComparison.ts'
@@ -286,90 +293,17 @@ function appLogDimensionBlobs(dimensions?: AppLogDimensions) {
   ]
 }
 
-// Measured 2026-11-18 (app_log ~120.5M/day) and 2026-12-04/05 (~28.9M/day after
-// Wave 1). Foreground, background, noNew and getChannel are not used by failure
-// insights or native observe and are not stored.
-// Cohort-sampled actions keep a deterministic device hash prefix in full (never
-// a per-event coin flip) and store their rate in double2 so population totals
-// and cohort device counts scale back. Higher-rate cohorts (1-in-10) are strict
-// subsets of 1-in-5 cohorts. Real crashes, installs, update checks (`get`), and
-// update/download failures stay 100% unsampled.
-export const APP_LOG_VOLUME_SAMPLE_RATE = 5
-export const APP_LOG_TELEMETRY_SAMPLE_RATE = 10
-
-export const APP_LOG_DROPPED_ACTIONS = [
-  'app_moved_to_background',
-  'app_moved_to_foreground',
-  'getChannel',
-  'noNew',
-] as const
-
-export const APP_LOG_ACTION_SAMPLE_RATES = {
-  app_killed_low_memory: APP_LOG_VOLUME_SAMPLE_RATE,
-  app_launch_ready: APP_LOG_VOLUME_SAMPLE_RATE,
-  app_launch_start: APP_LOG_TELEMETRY_SAMPLE_RATE,
-  delete: APP_LOG_VOLUME_SAMPLE_RATE,
-  disableAutoUpdateMetadata: APP_LOG_TELEMETRY_SAMPLE_RATE,
-  disableAutoUpdateUnderNative: APP_LOG_TELEMETRY_SAMPLE_RATE,
-  webview_dom_content_loaded: APP_LOG_TELEMETRY_SAMPLE_RATE,
-  webview_page_loaded: APP_LOG_TELEMETRY_SAMPLE_RATE,
-  webview_resource_error: APP_LOG_VOLUME_SAMPLE_RATE,
-  webview_unclean_restart: APP_LOG_VOLUME_SAMPLE_RATE,
-} as const
-
-export const APP_LOG_VOLUME_SAMPLED_ACTIONS = Object.keys(APP_LOG_ACTION_SAMPLE_RATES) as (keyof typeof APP_LOG_ACTION_SAMPLE_RATES)[]
-
-const APP_LOG_DROPPED_ACTION_SET: ReadonlySet<string> = new Set(APP_LOG_DROPPED_ACTIONS)
-const APP_LOG_ACTION_SAMPLE_RATE_MAP: ReadonlyMap<string, number> = new Map(Object.entries(APP_LOG_ACTION_SAMPLE_RATES))
-
-// Population totals. A single device's own rows are complete, so do not use this
-// when the query is grouped by device id.
-const APP_LOG_EVENT_COUNT_SQL = 'sum(_sample_interval * if(double2 > 0, double2, 1.0))'
-const APP_LOG_OWN_EVENT_COUNT_SQL = 'sum(_sample_interval)'
-
-function scaleCohortDeviceCount(row: { device_count?: unknown, sample_rate_min?: unknown, sample_rate_max?: unknown }) {
-  const min = Number(row.sample_rate_min)
-  const seen = Number(row.device_count)
-  // Mixed windows containing unsampled rows have sample_rate_min = 1 and stay
-  // unscaled. When every row in the group is cohort-sampled (min > 1), cohorts
-  // are nested hash prefixes, so scaling by the smallest active rate (min) is
-  // exact for single-rate groups and safe across 5x/10x transitions.
-  if (Number.isFinite(min) && min > 1 && Number.isFinite(seen))
-    row.device_count = seen * min
-}
-
-function appLogDeviceHash(deviceId: string) {
-  let hash = 2166136261
-  for (let i = 0; i < deviceId.length; i++)
-    hash = Math.imul(hash ^ deviceId.charCodeAt(i), 16777619)
-  return hash >>> 0
-}
-
-export function appLogVolumeSampleRate(action: string): number {
-  return APP_LOG_ACTION_SAMPLE_RATE_MAP.get(action) ?? 1
-}
-
-export function appLogDeviceKept(deviceId: string, sampleRate: number = APP_LOG_VOLUME_SAMPLE_RATE) {
-  if (sampleRate <= 1)
-    return true
-  const limit = Math.floor((2 ** 32) / sampleRate)
-  return appLogDeviceHash(deviceId) < limit
-}
-
-function keepAppLogVolumeSample(action: string, deviceId: string) {
-  if (APP_LOG_DROPPED_ACTION_SET.has(action))
-    return false
-  const rate = appLogVolumeSampleRate(action)
-  if (rate <= 1)
-    return true
-  return appLogDeviceKept(deviceId, rate)
-}
-
-export const DOWNLOAD_PROGRESS_SAMPLE_RATE = 1000
-
-export function isIntermediateDownloadProgress(action: string) {
-  return /^download_[1-9]0$/.test(action)
-}
+export {
+  APP_LOG_ACTION_SAMPLE_RATES,
+  APP_LOG_DROPPED_ACTIONS,
+  APP_LOG_TELEMETRY_SAMPLE_RATE,
+  APP_LOG_VOLUME_SAMPLE_RATE,
+  APP_LOG_VOLUME_SAMPLED_ACTIONS,
+  appLogDeviceKept,
+  appLogVolumeSampleRate,
+  DOWNLOAD_PROGRESS_SAMPLE_RATE,
+  isIntermediateDownloadProgress,
+} from '../plugin_runtime/utils/appLogSampling.ts'
 
 export function trackLogsCF(c: Context, app_id: string, device_id: string, action: string, version_name: string, metadata?: StatsMetadata, dimensions?: AppLogDimensions) {
   if (!c.env.APP_LOG)
@@ -380,13 +314,12 @@ export function trackLogsCF(c: Context, app_id: string, device_id: string, actio
     return Promise.resolve()
 
   const durationMs = parseStatsDurationMs(metadata)
-  const volumeRate = appLogVolumeSampleRate(action)
-  const sampleRate = isIntermediateDownloadProgress(action)
-    ? DOWNLOAD_PROGRESS_SAMPLE_RATE
-    : (volumeRate > 1 ? volumeRate : 0)
-  const doubles = sampleRate
-    ? [durationMs ?? 0, sampleRate]
-    : (durationMs !== null ? [durationMs] : null)
+  const sampleRate = resolveAppLogSampleRate(action)
+  let doubles: number[] | null = null
+  if (sampleRate > 0)
+    doubles = [durationMs ?? 0, sampleRate]
+  else if (durationMs !== null)
+    doubles = [durationMs]
   c.env.APP_LOG.writeDataPoint({
     blobs: [device_id, action, version_name, serializeStatsMetadata(metadata), ...appLogDimensionBlobs(dimensions)],
     ...(doubles ? { doubles } : {}),
@@ -1656,11 +1589,37 @@ export async function readDevicesCF(c: Context, params: ReadDevicesParams, custo
 const DEVICE_PLATFORM_CHANNEL_LOOKUP_CHUNK = 200
 const DEVICE_PLATFORM_CHANNEL_LOOKUP_CONCURRENCY = 4
 
+async function runChunkedLookups<T>(
+  items: T[],
+  chunkSize: number,
+  concurrency: number,
+  runChunk: (chunk: T[]) => Promise<void>,
+): Promise<void> {
+  const chunks: T[][] = []
+  for (let i = 0; i < items.length; i += chunkSize)
+    chunks.push(items.slice(i, i + chunkSize))
+  if (!chunks.length)
+    return
+
+  let cursor = 0
+  const drain = async (): Promise<void> => {
+    const chunk = chunks[cursor++]
+    if (!chunk)
+      return
+    await runChunk(chunk)
+    await drain()
+  }
+
+  const workerCount = Math.min(concurrency, chunks.length)
+  await Promise.all(Array.from({ length: workerCount }, () => drain()))
+}
+
 export function buildDeviceLastSeenFromUsageCFQuery(appId: string, deviceIds: string[]) {
   const safeAppId = escapeSqlString(appId)
+  const quotedIds = deviceIds.map(id => `'${escapeSqlString(id)}'`).join(', ')
   const deviceCondition = deviceIds.length === 1
-    ? `blob1 = '${escapeSqlString(deviceIds[0]!)}'`
-    : `blob1 IN (${deviceIds.map(id => `'${escapeSqlString(id)}'`).join(', ')})`
+    ? `blob1 = ${quotedIds}`
+    : `blob1 IN (${quotedIds})`
   return `SELECT
   blob1 AS device_id,
   max(timestamp) AS last_seen
@@ -1688,13 +1647,8 @@ export async function enrichDevicesUpdatedAtFromUsageCF(
   if (!uniqueIds.length)
     return
 
-  const chunks: string[][] = []
-  for (let i = 0; i < uniqueIds.length; i += DEVICE_PLATFORM_CHANNEL_LOOKUP_CHUNK)
-    chunks.push(uniqueIds.slice(i, i + DEVICE_PLATFORM_CHANNEL_LOOKUP_CHUNK))
-
   const lastSeenByDevice = new Map<string, string>()
-  let chunkCursor = 0
-  async function lookupChunk(chunk: string[]) {
+  await runChunkedLookups(uniqueIds, DEVICE_PLATFORM_CHANNEL_LOOKUP_CHUNK, DEVICE_PLATFORM_CHANNEL_LOOKUP_CONCURRENCY, async (chunk) => {
     const query = buildDeviceLastSeenFromUsageCFQuery(appId, chunk)
     try {
       const rows = await runQueryToCFA<{ device_id: string, last_seen: string }>(c, query)
@@ -1707,17 +1661,7 @@ export async function enrichDevicesUpdatedAtFromUsageCF(
     catch (e) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'Error enriching device updated_at from device_usage', error: serializeError(e), query })
     }
-  }
-
-  async function lookupWorker() {
-    while (chunkCursor < chunks.length) {
-      const chunk = chunks[chunkCursor++]!
-      await lookupChunk(chunk)
-    }
-  }
-
-  const workerCount = Math.min(DEVICE_PLATFORM_CHANNEL_LOOKUP_CONCURRENCY, chunks.length)
-  await Promise.all(Array.from({ length: workerCount }, () => lookupWorker()))
+  })
 
   for (const device of devices) {
     const lastSeen = lastSeenByDevice.get(device.device_id)
@@ -1750,15 +1694,7 @@ export async function readDevicePlatformChannelByIdsCF(
     return result
 
   const uniqueIds = [...new Set(deviceIds.filter(Boolean))]
-  const chunks: string[][] = []
-  for (let i = 0; i < uniqueIds.length; i += DEVICE_PLATFORM_CHANNEL_LOOKUP_CHUNK)
-    chunks.push(uniqueIds.slice(i, i + DEVICE_PLATFORM_CHANNEL_LOOKUP_CHUNK))
-
-  if (!chunks.length)
-    return result
-
-  let chunkCursor = 0
-  async function lookupChunk(chunk: string[]) {
+  await runChunkedLookups(uniqueIds, DEVICE_PLATFORM_CHANNEL_LOOKUP_CHUNK, DEVICE_PLATFORM_CHANNEL_LOOKUP_CONCURRENCY, async (chunk) => {
     const devicesList = chunk.map(id => `'${escapeSqlString(id)}'`).join(', ')
     const query = `SELECT
   device_id,
@@ -1788,17 +1724,7 @@ FROM (
     catch (e) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading device platform/channel map', error: serializeError(e), query })
     }
-  }
-
-  async function lookupWorker() {
-    while (chunkCursor < chunks.length) {
-      const chunk = chunks[chunkCursor++]!
-      await lookupChunk(chunk)
-    }
-  }
-
-  const workerCount = Math.min(DEVICE_PLATFORM_CHANNEL_LOOKUP_CONCURRENCY, chunks.length)
-  await Promise.all(Array.from({ length: workerCount }, () => lookupWorker()))
+  })
 
   return result
 }

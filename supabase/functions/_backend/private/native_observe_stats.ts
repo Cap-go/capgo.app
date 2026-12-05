@@ -474,7 +474,7 @@ function emptyCohort(): CohortDevices {
  * device gives an unbiased population estimate across mixed 1x/5x/10x actions.
  */
 function noteCohortDevice(cohort: CohortDevices, deviceId: string, weight: number) {
-  const normalized = weight > 1 ? weight : 1
+  const normalized = Math.max(weight, 1)
   const existing = cohort.get(deviceId)
   if (existing === undefined || normalized < existing)
     cohort.set(deviceId, normalized)
