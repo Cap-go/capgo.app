@@ -1163,7 +1163,6 @@
   "builder-intro-name": "Capgo Builder",
   "builder-intro-start-error": "Could not start Builder setup. Please try again or check your app permissions.",
   "builder-intro-start-first-build": "Get started with my first build",
-  "builder-intro-starting": "Starting Builder setup...",
   "builder-promo-banner-title": "Two native platforms. One build workflow.",
   "builder-promo-banner-subtitle": "Build, sign, and submit iOS and Android apps with the CLI or an AI agent through Capgo MCP. Build minutes are included in your plan.",
   "builder-promo-close": "Close",

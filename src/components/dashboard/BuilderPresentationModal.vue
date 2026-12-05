@@ -15,6 +15,7 @@ import { gsap } from 'gsap'
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
+import IconLoader from '~icons/lucide/loader-2'
 import { getLocalConfig } from '~/services/console'
 import { pushEvent } from '~/services/posthog'
 import { sanitizeHtml } from '~/utils/sanitize'
@@ -720,7 +721,8 @@ onUnmounted(() => {
                 </p>
                 <div>
                   <button type="button" class="bp-cta" :disabled="starting || startAction === 'none'" :aria-busy="starting || undefined" @click="startBuild">
-                    {{ starting ? t('builder-intro-starting') : t('builder-promo-s5-cta') }}
+                    <IconLoader v-if="starting" class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
+                    {{ t('builder-promo-s5-cta') }}
                     <svg v-if="!starting" viewBox="0 0 24 24" fill="none"><path d="M5 12h14M13 6l6 6-6 6" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
                   </button>
                 </div>
@@ -735,8 +737,9 @@ onUnmounted(() => {
             ← {{ t('builder-promo-back') }}
           </button>
           <div class="bp-actions">
-            <button v-if="embedded && startAction === 'emit' && !isLast" type="button" class="bp-ghost bp-start" :disabled="starting" :aria-busy="starting || undefined" @click="startBuild">
-              {{ starting ? t('builder-intro-starting') : t('builder-intro-start-first-build') }}
+            <button v-if="embedded && startAction === 'emit' && !isLast" type="button" class="bp-ghost bp-start inline-flex items-center gap-2" :disabled="starting" :aria-busy="starting || undefined" @click="startBuild">
+              <IconLoader v-if="starting" class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
+              {{ t('builder-intro-start-first-build') }}
             </button>
             <button v-if="!isLast" type="button" class="bp-next" @click="next">
               {{ t('builder-promo-next') }} →

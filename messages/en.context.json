@@ -5190,7 +5190,6 @@
   "ai-onboarding-stalled-desc": "Troubleshooting guidance shown on the AI onboarding page if no agent connects after copying the prompt.",
   "ai-onboarding-stalled-title": "Heading for the stalled-connection help box on the AI onboarding page.",
   "app-onboarding-command-apikey-error": "Inline error message shown in onboarding checklists when creating or loading the API key fails.",
-  "builder-intro-starting": "Loading label shown on the Builder introduction start button while activating Builder setup.",
   "cicd-guide-copied": "Short confirmation label shown briefly on CI/CD guide copy buttons after copying.",
   "cicd-guide-encrypted-disabled-loading": "Tooltip shown on the disabled encryption checkbox in the CI/CD guide while encryption settings are still loading.",
   "setup-checklist-ai-copied": "Short confirmation label shown briefly on the Copy AI prompt button after copying.",
