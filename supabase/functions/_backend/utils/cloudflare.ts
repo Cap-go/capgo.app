@@ -5,7 +5,8 @@ import type { LegacyDownloadFailLogRow } from './legacyDownloadFail.ts'
 import type { StatsInsightRawAction, StatsInsightRawDaily, StatsInsightRawDevice, StatsInsightRawSummary, StatsInsightRawVersion } from './statsInsights.ts'
 import type { Database } from './supabase.types.ts'
 import type { ChannelDeviceOverrideIds, ChannelDevicePlatform, DeviceRes, DeviceWithoutCreatedAt, NativeActiveDevicesByPlatformRow, NativeVersionUsage, ReadDevicesParams, ReadStatsInsightsParams, ReadStatsParams, StatsInsightsResult, StatsMetadata, VersionUsage, VersionUsageChannel } from './types.ts'
-import { CACHE_PUT_TIMEOUT_MS, CacheHelper } from './cache.ts'
+import { ANALYTICS_CACHE_TIMEOUT_MS, dedupeDeviceInfoWrite, dedupeDeviceUsageWrite } from '../plugin_runtime/utils/analyticsWriteDedup.ts'
+import { CacheHelper } from './cache.ts'
 import { canSkipDeviceInfoWrite, DEVICE_INFO_REFRESH_TTL_SECONDS, toComparableDevice } from './deviceComparison.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { devicesOffsetClause } from './devicesPageOffset.ts'
@@ -149,24 +150,28 @@ export async function trackDeviceUsageCF(c: Context, device_id: string, app_id: 
       version_build: normalizedVersionBuild,
     })
 
-    // Always await matchJson (resolves Cache API); .available is sync-racy.
-    const cachedUsage = await usageCache.matchJson<{ t: number }>(usageCacheRequest)
-    if (cachedUsage) {
-      // Device/version already tracked for this day, skip write
-      return
-    }
+    await dedupeDeviceUsageWrite(usageCacheRequest.url, async (rememberWritten) => {
+      // Always await matchJson (resolves Cache API); .available is sync-racy.
+      const cachedUsage = await usageCache.matchJson<{ t: number }>(usageCacheRequest, { timeoutMs: ANALYTICS_CACHE_TIMEOUT_MS })
+      if (cachedUsage) {
+        // Device/version already tracked for this day, skip write
+        rememberWritten()
+        return
+      }
 
-    const platformValue = getUsagePlatformValue(normalizedPlatform)
+      const platformValue = getUsagePlatformValue(normalizedPlatform)
 
-    // Write to Analytics Engine
-    c.env.DEVICE_USAGE.writeDataPoint({
-      blobs: [device_id, org_id, normalizedVersionBuild, normalizedPlatform],
-      doubles: [platformValue],
-      indexes: [app_id],
+      // Write to Analytics Engine
+      c.env.DEVICE_USAGE.writeDataPoint({
+        blobs: [device_id, org_id, normalizedVersionBuild, normalizedPlatform],
+        doubles: [platformValue],
+        indexes: [app_id],
+      })
+      rememberWritten()
+
+      // Cache the write for this native version during the current day (put timed out).
+      await usageCache.putJson(usageCacheRequest, { t: Date.now() }, TRACK_DEVICE_USAGE_CACHE_MAX_AGE_SECONDS, { timeoutMs: ANALYTICS_CACHE_TIMEOUT_MS })
     })
-
-    // Cache the write for this native version during the current day (put timed out).
-    await usageCache.putJson(usageCacheRequest, { t: Date.now() }, TRACK_DEVICE_USAGE_CACHE_MAX_AGE_SECONDS, { timeoutMs: CACHE_PUT_TIMEOUT_MS })
   }
   catch {
     const platformValue = getUsagePlatformValue(normalizedPlatform)
@@ -280,13 +285,13 @@ function appLogDimensionBlobs(dimensions?: AppLogDimensions) {
   ]
 }
 
-// Measured 2026-11-18, app_log ~120.5M points that day.
-// Foreground, background, noNew and getChannel were 58.5% and are not used by
-// failure insights or native observe. They are not stored.
-// Launch start, dom loaded, page loaded and under-native were 20.4%. One device
-// in 5 is kept in full (stable hash, not a per-event coin flip) and double2
-// holds 5 so population totals scale back. Launch-ready, failures, installs
-// and crashes stay complete. That mix removes ~75% of the day's writes.
+// Measured 2026-11-18 (app_log ~120.5M/day) and 2026-12-04 (disableAutoUpdateMetadata ~10.8M/day).
+// Foreground, background, noNew and getChannel are not used by failure insights
+// or native observe and are not stored.
+// Launch start, dom loaded, page loaded, disableAutoUpdateUnderNative, and
+// disableAutoUpdateMetadata keep 1 device in 5 in full (stable hash, not a
+// per-event coin flip) and store 5 in double2 so population totals scale back.
+// Launch-ready, failures, installs and crashes stay complete.
 export const APP_LOG_VOLUME_SAMPLE_RATE = 5
 
 export const APP_LOG_DROPPED_ACTIONS = [
@@ -298,6 +303,7 @@ export const APP_LOG_DROPPED_ACTIONS = [
 
 export const APP_LOG_VOLUME_SAMPLED_ACTIONS = [
   'app_launch_start',
+  'disableAutoUpdateMetadata',
   'disableAutoUpdateUnderNative',
   'webview_dom_content_loaded',
   'webview_page_loaded',
@@ -421,56 +427,59 @@ export async function trackDevicesCF(c: Context, device: DeviceWithoutCreatedAt)
       app_id: device.app_id,
       device_id: device.device_id,
     })
-    // Do not gate on helper.available — it is sync-racy before ensureCache resolves.
-    const cachedDevice = await trackDeviceCache.matchJson<DeviceInfoWriteCachePayload>(trackDeviceCacheRequest)
-    if (canSkipDeviceInfoWrite(cachedDevice, device)) {
-      outcome = 'cache_hit'
-      cloudlog({
-        requestId: c.get('requestId'),
-        message: 'Cache hit – device unchanged, skipping write',
-        context: {
-          device_id: device.device_id,
-          app_id: device.app_id,
-        },
+
+    outcome = await dedupeDeviceInfoWrite(trackDeviceCacheRequest.url, device, async () => {
+      // Do not gate on helper.available — it is sync-racy before ensureCache resolves.
+      const cachedDevice = await trackDeviceCache.matchJson<DeviceInfoWriteCachePayload>(trackDeviceCacheRequest, { timeoutMs: ANALYTICS_CACHE_TIMEOUT_MS })
+      if (canSkipDeviceInfoWrite(cachedDevice, device)) {
+        cloudlog({
+          requestId: c.get('requestId'),
+          message: 'Cache hit – device unchanged, skipping write',
+          context: {
+            device_id: device.device_id,
+            app_id: device.app_id,
+          },
+        })
+        return 'cache_hit'
+      }
+
+      const comparableDevice = toComparableDevice(device)
+
+      // Write to Analytics Engine - this is the primary store now (sync; needs no waitUntil)
+      cloudlog({ requestId: c.get('requestId'), message: 'Writing to Analytics Engine DEVICE_INFO' })
+      // Platform: 0 = android, 1 = ios, 2 = electron
+      const platformLower = comparableDevice.platform?.toLowerCase()
+      const platformValue = platformLower === 'ios' ? 1 : platformLower === 'electron' ? 2 : platformLower === 'android' ? 0 : -1
+      c.env.DEVICE_INFO.writeDataPoint({
+        blobs: [
+          device.device_id,
+          comparableDevice.version_name ?? '',
+          comparableDevice.plugin_version ?? '',
+          comparableDevice.os_version ?? '',
+          comparableDevice.custom_id ?? '',
+          comparableDevice.version_build ?? '',
+          comparableDevice.default_channel ?? '',
+          comparableDevice.key_id ?? '',
+          comparableDevice.install_source ?? '',
+          comparableDevice.country_code ?? '',
+        ],
+        doubles: [
+          platformValue,
+          comparableDevice.is_prod == null ? -1 : comparableDevice.is_prod ? 1 : 0,
+          comparableDevice.is_emulator == null ? -1 : comparableDevice.is_emulator ? 1 : 0,
+        ],
+        indexes: [device.app_id],
       })
-      return
-    }
 
-    const comparableDevice = toComparableDevice(device)
-
-    // Write to Analytics Engine - this is the primary store now (sync; needs no waitUntil)
-    cloudlog({ requestId: c.get('requestId'), message: 'Writing to Analytics Engine DEVICE_INFO' })
-    // Platform: 0 = android, 1 = ios, 2 = electron
-    const platformLower = comparableDevice.platform?.toLowerCase()
-    const platformValue = platformLower === 'ios' ? 1 : platformLower === 'electron' ? 2 : platformLower === 'android' ? 0 : -1
-    c.env.DEVICE_INFO.writeDataPoint({
-      blobs: [
-        device.device_id,
-        comparableDevice.version_name ?? '',
-        comparableDevice.plugin_version ?? '',
-        comparableDevice.os_version ?? '',
-        comparableDevice.custom_id ?? '',
-        comparableDevice.version_build ?? '',
-        comparableDevice.default_channel ?? '',
-        comparableDevice.key_id ?? '',
-        comparableDevice.install_source ?? '',
-        comparableDevice.country_code ?? '',
-      ],
-      doubles: [
-        platformValue,
-        comparableDevice.is_prod == null ? -1 : comparableDevice.is_prod ? 1 : 0,
-        comparableDevice.is_emulator == null ? -1 : comparableDevice.is_emulator ? 1 : 0,
-      ],
-      indexes: [device.app_id],
+      const cachePayload: DeviceInfoWriteCachePayload = {
+        ...comparableDevice,
+        app_id: device.app_id,
+        device_id: device.device_id,
+        cached_at: new Date().toISOString(),
+      }
+      await trackDeviceCache.putJson(trackDeviceCacheRequest, cachePayload, TRACK_DEVICE_CACHE_MAX_AGE_SECONDS, { timeoutMs: ANALYTICS_CACHE_TIMEOUT_MS })
+      return 'wrote'
     })
-
-    const cachePayload: DeviceInfoWriteCachePayload = {
-      ...comparableDevice,
-      app_id: device.app_id,
-      device_id: device.device_id,
-      cached_at: new Date().toISOString(),
-    }
-    await trackDeviceCache.putJson(trackDeviceCacheRequest, cachePayload, TRACK_DEVICE_CACHE_MAX_AGE_SECONDS, { timeoutMs: CACHE_PUT_TIMEOUT_MS })
   }
   catch (e) {
     outcome = 'error'

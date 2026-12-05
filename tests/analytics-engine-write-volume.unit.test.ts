@@ -48,7 +48,10 @@ function mockRandomUint32(value: number) {
   }) as typeof crypto.getRandomValues)
 }
 
-afterEach(() => {
+afterEach(async () => {
+  const { resetAnalyticsWriteDedupForTests } = await import('../supabase/functions/_backend/plugin_runtime/utils/analyticsWriteDedup.ts')
+  resetAnalyticsWriteDedupForTests()
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
@@ -101,14 +104,18 @@ describe('analytics engine write volume', () => {
     expect(writeDataPoint).not.toHaveBeenCalled()
 
     await trackLogsCF(c, 'com.example.app', skipped, 'webview_page_loaded', '1.0.0', { duration_ms: '15' })
-    await trackLogsCF(c, 'com.example.app', skipped, 'webview_page_loaded', '1.0.0', { duration_ms: '15' })
+    await trackLogsCF(c, 'com.example.app', skipped, 'disableAutoUpdateMetadata', '1.0.0')
     expect(writeDataPoint).not.toHaveBeenCalled()
 
     await trackLogsCF(c, 'com.example.app', kept, 'webview_page_loaded', '1.0.0', { duration_ms: '15' })
-    await trackLogsCF(c, 'com.example.app', kept, 'webview_page_loaded', '1.0.0', { duration_ms: '15' })
+    await trackLogsCF(c, 'com.example.app', kept, 'disableAutoUpdateMetadata', '1.0.0')
     expect(writeDataPoint).toHaveBeenCalledTimes(2)
     expect(writeDataPoint).toHaveBeenCalledWith(expect.objectContaining({
       doubles: [15, APP_LOG_VOLUME_SAMPLE_RATE],
+    }))
+    expect(writeDataPoint).toHaveBeenCalledWith(expect.objectContaining({
+      blobs: expect.arrayContaining([kept, 'disableAutoUpdateMetadata']),
+      doubles: [0, APP_LOG_VOLUME_SAMPLE_RATE],
     }))
   })
 
@@ -323,5 +330,93 @@ describe('analytics engine write volume', () => {
     await expect(countUpdatesFromLogsExternalCF(c)).resolves.toBe(1237)
     const body = String(fetchMock.mock.calls[0][1]?.body)
     expect(body).toContain('SUM(_sample_interval * if(double2 > 0, double2, 1.0))')
+  })
+
+  it('coalesces concurrent trackDeviceUsageCF calls and skips repeat writes in isolate memory', async () => {
+    const { trackDeviceUsageCF } = await import('../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts')
+    const store = new Map<string, Response>()
+    const match = vi.fn(async (req: Request) => {
+      await new Promise(resolve => setTimeout(resolve, 35))
+      return store.get(req.url)?.clone()
+    })
+    const put = vi.fn(async (req: Request, res: Response) => {
+      await new Promise(resolve => setTimeout(resolve, 35))
+      store.set(req.url, res.clone())
+    })
+    vi.stubGlobal('caches', { open: async () => ({ match, put, delete: vi.fn() }) })
+
+    const writeDataPoint = vi.fn()
+    const c = createContext({ DEVICE_USAGE: { writeDataPoint } })
+
+    // 10 concurrent calls (same batch / replay chunk) collapse to 1 Cache lookup and 1 AE write.
+    await Promise.all(
+      Array.from({ length: 10 }, () => trackDeviceUsageCF(c, 'device-concurrent', 'com.example.app', 'org-1', 'ios', '1.0.0')),
+    )
+    expect(writeDataPoint).toHaveBeenCalledTimes(1)
+    expect(match).toHaveBeenCalledTimes(1)
+    expect(put).toHaveBeenCalledTimes(1)
+
+    // Subsequent call hits isolate memory synchronously without touching Cache API or AE.
+    await trackDeviceUsageCF(c, 'device-concurrent', 'com.example.app', 'org-1', 'ios', '1.0.0')
+    expect(writeDataPoint).toHaveBeenCalledTimes(1)
+    expect(match).toHaveBeenCalledTimes(1)
+
+    // Different version_build still writes a distinct data point.
+    await trackDeviceUsageCF(c, 'device-concurrent', 'com.example.app', 'org-1', 'ios', '2.0.0')
+    expect(writeDataPoint).toHaveBeenCalledTimes(2)
+  })
+
+  it('coalesces identical concurrent trackDevicesCF calls while preserving concurrent state changes', async () => {
+    const { trackDevicesCF } = await import('../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts')
+    const store = new Map<string, Response>()
+    const match = vi.fn(async (req: Request) => {
+      await new Promise(resolve => setTimeout(resolve, 35))
+      return store.get(req.url)?.clone()
+    })
+    const put = vi.fn(async (req: Request, res: Response) => {
+      await new Promise(resolve => setTimeout(resolve, 35))
+      store.set(req.url, res.clone())
+    })
+    vi.stubGlobal('caches', { open: async () => ({ match, put, delete: vi.fn() }) })
+
+    const writeDataPoint = vi.fn()
+    const c = createContext({ DEVICE_INFO: { writeDataPoint } })
+    const v1 = {
+      app_id: 'com.example.app',
+      device_id: 'device-info-race',
+      version_name: '1.0.0',
+      platform: 'ios',
+      plugin_version: '8.0.0',
+      os_version: '18.0',
+      version_build: '1.0.0',
+      custom_id: '',
+      default_channel: 'production',
+      key_id: null,
+      is_prod: true,
+      is_emulator: false,
+      install_source: 'app_store',
+      country_code: 'US',
+    } as any
+    const v2 = { ...v1, version_name: '1.1.0' }
+
+    // 8 identical v1 calls + 2 v2 calls arriving concurrently: 1 write for v1, then 1 write for v2.
+    await Promise.all([
+      ...Array.from({ length: 8 }, () => trackDevicesCF(c, v1)),
+      trackDevicesCF(c, v2),
+      trackDevicesCF(c, v2),
+    ])
+    expect(writeDataPoint).toHaveBeenCalledTimes(2)
+    expect(writeDataPoint.mock.calls.map(([point]) => point.blobs[1])).toEqual(['1.0.0', '1.1.0'])
+
+    // Subsequent identical v2 call revalidates against shared Cache API (35ms > old 20ms timeout) and skips writing.
+    const matchesBefore = match.mock.calls.length
+    await trackDevicesCF(c, v2)
+    expect(writeDataPoint).toHaveBeenCalledTimes(2)
+    expect(match).toHaveBeenCalledTimes(matchesBefore + 1)
+
+    // Cross-isolate rollback: another isolate updated shared Cache API to v2, then v1 arrives here -> must write v1!
+    await trackDevicesCF(c, v1)
+    expect(writeDataPoint).toHaveBeenCalledTimes(3)
+    expect(writeDataPoint.mock.calls.map(([point]) => point.blobs[1])).toEqual(['1.0.0', '1.1.0', '1.0.0'])
   })
 })
