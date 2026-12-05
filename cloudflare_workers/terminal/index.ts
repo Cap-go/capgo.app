@@ -180,7 +180,10 @@ type ArmProps = { sessionKey: string, orgId: string, appId: string, startedAtMs?
  */
 export type SessionCreator = { keyId: string, capgoApikey: string }
 
-async function armSessionAlarm(env: TerminalEnv, props: ArmProps, creator?: SessionCreator): Promise<boolean> {
+/** `forbidden`: the session was started with another API key and refuses this one. */
+type ArmResult = 'ok' | 'forbidden' | 'failed'
+
+async function armSessionAlarm(env: TerminalEnv, props: ArmProps, creator?: SessionCreator): Promise<ArmResult> {
   try {
     const agent = await getAgentByName(env.TERMINAL_SESSION, await terminalDurableObjectName(props.sessionKey), { props })
     // The key travels only in this request body; it is never part of the stored props.
@@ -188,9 +191,11 @@ async function armSessionAlarm(env: TerminalEnv, props: ArmProps, creator?: Sess
     const response = await agent.fetch(new Request('https://do/terminal/arm', { method: 'POST', body: JSON.stringify(body) }))
     await response.body?.cancel()
     if (response.ok)
-      return true
+      return 'ok'
+    if (response.status === 403)
+      return 'forbidden'
     console.error(JSON.stringify({ event: 'terminal_arm_failed', session_key: props.sessionKey, status: response.status }))
-    return false
+    return 'failed'
   }
   catch (error) {
     console.error(JSON.stringify({
@@ -198,7 +203,7 @@ async function armSessionAlarm(env: TerminalEnv, props: ArmProps, creator?: Sess
       session_key: props.sessionKey,
       message: error instanceof Error ? error.message : String(error),
     }))
-    return false
+    return 'failed'
   }
 }
 
@@ -232,8 +237,12 @@ async function armOrReleaseNewSession(
 ): Promise<Response | null> {
   // The wake is idempotent, so a transient failure gets one more try.
   for (let attempt = 1; attempt <= ARM_ATTEMPTS; attempt++) {
-    if (await armSessionAlarm(env, props, creator))
+    const armed = await armSessionAlarm(env, props, creator)
+    if (armed === 'ok')
       return null
+    // Only a reused session has a recorded creator, so there is nothing to release here.
+    if (armed === 'forbidden')
+      return Response.json({ error: 'session_forbidden' }, { status: 403 })
   }
   if (!created)
     return null
@@ -375,6 +384,15 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
         return reserved
       const sessionOwnedThisRequest = reserved.created
 
+      const creator: SessionCreator = { keyId: String(key.apikeyId), capgoApikey: apiKey }
+      const armProps = { sessionKey, orgId, appId, startedAtMs: reserved.startedAtMs, maxDurationMinutes: reserved.maxDurationMinutes }
+      // A reused session must belong to this key before it gets an output stream token.
+      if (!sessionOwnedThisRequest) {
+        const refused = await armOrReleaseNewSession(env, armProps, false, creator)
+        if (refused)
+          return refused
+      }
+
       const wsToken = mintWsConnectToken()
       const wsTokenHash = await sha256Hex(wsToken)
       let tokenStored = false
@@ -405,9 +423,11 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
         return Response.json({ error: 'ws_token_failed' }, { status: 500 })
       }
 
-      const armFailed = await armOrReleaseNewSession(env, { sessionKey, orgId, appId, startedAtMs: reserved.startedAtMs, maxDurationMinutes: reserved.maxDurationMinutes }, sessionOwnedThisRequest, { keyId: String(key.apikeyId), capgoApikey: apiKey })
-      if (armFailed)
-        return armFailed
+      if (sessionOwnedThisRequest) {
+        const armFailed = await armOrReleaseNewSession(env, armProps, true, creator)
+        if (armFailed)
+          return armFailed
+      }
       const mcpQuery = `session_key=${encodeURIComponent(sessionKey)}`
       const wsQuery = `ws_token=${encodeURIComponent(wsToken)}`
       return Response.json({
@@ -546,7 +566,7 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
         return reserved
       sessionOwnedThisRequest = reserved.created
       // A new session records its creator and credential before the first tool call can run.
-      if (sessionOwnedThisRequest && !await armSessionAlarm(env, { sessionKey, orgId, appId, startedAtMs: reserved.startedAtMs, maxDurationMinutes: reserved.maxDurationMinutes }, { keyId: String(key.apikeyId), capgoApikey: apiKey })) {
+      if (sessionOwnedThisRequest && await armSessionAlarm(env, { sessionKey, orgId, appId, startedAtMs: reserved.startedAtMs, maxDurationMinutes: reserved.maxDurationMinutes }, { keyId: String(key.apikeyId), capgoApikey: apiKey }) !== 'ok') {
         sessionOwnedThisRequest = false
         await releaseRefusedMcpSession(env, sessionKey)
         return Response.json({ error: 'terminal_unavailable' }, { status: 503 })

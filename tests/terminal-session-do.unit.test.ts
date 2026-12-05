@@ -468,6 +468,18 @@ describe('TerminalSession durable object', () => {
     expect(response.status).toBe(200)
   })
 
+  it('the arm route refuses a start with another API key and keeps the creator\'s credential', async () => {
+    const { session, data } = await newSession()
+    const arm = (body: object) => session.onRequest(new Request('https://do/terminal/arm', { method: 'POST', body: JSON.stringify({ ...SESSION, ...body }) }))
+    expect((await arm({ creatorKeyId: '11', capgoApikey: 'key-a' })).status).toBe(200)
+    const refused = await arm({ creatorKeyId: '22', capgoApikey: 'key-b' })
+    expect(refused.status).toBe(403)
+    expect(await refused.json()).toEqual({ error: 'session_forbidden' })
+    expect((await arm({ creatorKeyId: '11', capgoApikey: 'key-a' })).status).toBe(200)
+    expect(data.get('terminal_creator_apikey_id')).toBe('11')
+    expect(data.get('terminal_capgo_apikey')).toBe('key-a')
+  })
+
   it('a successful arm through the startup path leaves the session alarm armed', async () => {
     const startedAt = Date.UTC(2026, 10, 27, 12, 0, 0)
     vi.setSystemTime(startedAt + 60_000)

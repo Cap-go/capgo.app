@@ -234,6 +234,17 @@ describe('public session start', () => {
     expect(await response.json()).toEqual({ error: 'session_ended' })
   })
 
+  it('refuses another key a running session before issuing it an output stream token', async () => {
+    mocks.agentFetch.mockImplementation(async () => Response.json({ error: 'session_forbidden' }, { status: 403 }))
+    const response = await start()
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: 'session_forbidden' })
+    expect(mocks.setWsToken).not.toHaveBeenCalled()
+    expect(mocks.finish).not.toHaveBeenCalled()
+    const armed = await (mocks.agentFetch.mock.calls[0]![0] as Request).json()
+    expect(armed).toMatchObject({ creatorKeyId: '7', capgoApikey: 'k' })
+  })
+
   it('keeps 500 ws_token_failed for a database failure', async () => {
     mocks.setWsToken.mockRejectedValueOnce(new Error('db down'))
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})

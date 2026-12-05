@@ -296,6 +296,9 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     if (path === '/terminal/arm' && request.method === 'POST') {
       this.assertActive()
       const reservation = request.body ? await request.json() as TerminalArmBody : this.props as TerminalArmBody | undefined
+      // A start with another API key must not reuse (or stream the output of) this session.
+      if (await this.armedByAnotherKey(reservation))
+        return Response.json({ error: 'session_forbidden' }, { status: 403 })
       await this.rememberCreator(reservation)
       this.setState({
         ...this.state,
@@ -347,6 +350,12 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
    * Stores the session's creator (API key id and value) the first time a start arms the
    * session. A later start that reuses the session never replaces them.
    */
+  private async armedByAnotherKey(reservation: TerminalArmBody | undefined): Promise<boolean> {
+    const keyId = typeof reservation?.creatorKeyId === 'string' ? reservation.creatorKeyId.trim() : ''
+    const creator = await this.ctx.storage.get<string>(CREATOR_STORAGE)
+    return Boolean(keyId && creator && keyId !== creator)
+  }
+
   private async rememberCreator(reservation: TerminalArmBody | undefined): Promise<void> {
     const keyId = typeof reservation?.creatorKeyId === 'string' ? reservation.creatorKeyId.trim() : ''
     if (keyId && !await this.ctx.storage.get<string>(CREATOR_STORAGE))
