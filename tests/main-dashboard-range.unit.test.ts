@@ -111,6 +111,21 @@ describe('main store dashboard range normalization', () => {
     expect(mockFindBestPlan).toHaveBeenCalledWith(expect.objectContaining({ storage: 2 * 1024 ** 3 }))
   })
 
+  it('sizes the plan suggestion for MAU and build time at the given pace', async () => {
+    const { useMainStore } = await import('../src/stores/main.ts')
+    const store = useMainStore()
+
+    await store.updateDashboard('org-trial-pace', undefined, undefined, 4)
+
+    const { mau, build_time_seconds } = store.totalStats
+    expect(mau).toBeGreaterThan(0)
+    expect(mockFindBestPlan).toHaveBeenCalledWith({
+      mau: mau * 4,
+      storage: store.totalStats.storage,
+      build_time_unit: build_time_seconds * 4,
+    })
+  })
+
   it('coalesces concurrent global dashboard statistics requests but still allows a later refresh', async () => {
     const { useMainStore } = await import('../src/stores/main.ts')
     const store = useMainStore()

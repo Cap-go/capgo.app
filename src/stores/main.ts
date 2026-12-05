@@ -18,9 +18,8 @@ import { reset } from '~/services/posthog'
 import { clearSimulatorSessions } from '~/services/simulatorSessions'
 import { billableStorageBytes } from '~/services/storageUsage'
 import { setWebsitePaidUserCookie } from '~/services/websiteAuthCookie'
-import { atCyclePace, cycleUsagePaceFactor } from '../../supabase/functions/shared/plan-usage-pace'
+import { atCyclePace } from '../../supabase/functions/shared/plan-usage-pace'
 import { createDeferredPromise } from '../utils/promise'
-import { useOrganizationStore } from './organization'
 
 interface TotalStats {
   mau: number
@@ -147,16 +146,11 @@ export const useMainStore = defineStore('main', () => {
     return (getDaysBetweenDates(startDate, currentDate) % daysInMonth || daysInMonth) - 1
   }
 
-  // A trial that used its plan early in the cycle needs a plan sized for the
-  // whole cycle at that pace, not the plan it picked at signup.
-  const trialPaceFactor = (orgId: string) => {
-    const org = useOrganizationStore().getAllOrgs().get(orgId)
-    if (!org || org.paying || (org.trial_left ?? 0) <= 0)
-      return 1
-    return cycleUsagePaceFactor(org.subscription_start, org.subscription_end)
-  }
-
-  const updateDashboard = async (currentOrgId: string, rangeStart?: string, rangeEnd?: string) => {
+  /**
+   * `planPaceFactor` scales MAU and build time before the plan suggestion (see
+   * trialUsagePaceFactor): a trial is sized for its whole cycle at its pace.
+   */
+  const updateDashboard = async (currentOrgId: string, rangeStart?: string, rangeEnd?: string, planPaceFactor = 1) => {
     const { start, end } = normalizeDashboardDateRange(rangeStart, rangeEnd)
     const generation = authGeneration.value
     if (dashboardRequest?.orgId === currentOrgId && dashboardRequest.start === start && dashboardRequest.end === end && dashboardRequest.generation === generation)
@@ -185,11 +179,10 @@ export const useMainStore = defineStore('main', () => {
         const storageByteHours = dashboard.value.reduce((acc, cur) => acc + (cur.storage_byte_hours ?? 0), 0)
         totalStats.value = { ...getTotalStats(), storage: billableStorageBytes(storageByteHours, start, end) }
 
-        const paceFactor = trialPaceFactor(currentOrgId)
         const plan = await findBestPlan({
-          mau: atCyclePace(totalStats.value.mau, paceFactor),
+          mau: atCyclePace(totalStats.value.mau, planPaceFactor),
           storage: totalStats.value.storage,
-          build_time_unit: atCyclePace(totalStats.value.build_time_seconds, paceFactor),
+          build_time_unit: atCyclePace(totalStats.value.build_time_seconds, planPaceFactor),
         })
         if (!isCurrent())
           return
