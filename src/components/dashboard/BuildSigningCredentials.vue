@@ -19,7 +19,7 @@ const fields = {
     ['APP_STORE_CONNECT_TEAM_ID', 'text', 'signing-team-id'],
     ['APPLE_KEY_ID', 'text', 'signing-apple-key-id'],
     ['APPLE_ISSUER_ID', 'text', 'signing-apple-issuer-id'],
-    ['APPLE_KEY_CONTENT', '.p8', 'signing-apple-upload-key'],
+    ['APPLE_KEY_CONTENT', '.p8,text/plain,application/octet-stream', 'signing-apple-upload-key'],
   ],
   android: [
     ['ANDROID_KEYSTORE_FILE', '.jks,.keystore', 'signing-keystore'],
@@ -113,7 +113,7 @@ async function save(event: SubmitEvent) {
 </script>
 
 <template>
-  <section class="mb-6 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6 dark:border-white/10 dark:bg-slate-800/60" data-test="signing-credentials">
+  <section id="signing-credentials" class="mb-6 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6 dark:border-white/10 dark:bg-slate-800/60" data-test="signing-credentials">
     <h2 class="text-lg font-semibold">
       {{ t('signing-credentials') }}
       <span class="ml-2 px-2 py-0.5 align-middle text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>

@@ -4949,5 +4949,19 @@
   "save-webhook": "Save webhook",
   "register-failed": "Couldn't create your account. Try again; if it keeps happening, contact support.",
   "register-email-exists": "An account already exists for this email. Log in or reset your password.",
-  "register-too-many-requests": "Too many sign-up attempts. Wait a minute and try again."
+  "register-too-many-requests": "Too many sign-up attempts. Wait a minute and try again.",
+  "code-sync": "Code sync (GitHub)",
+  "code-sync-intro": "The cloud terminal pushes this app's code to this GitHub repository when you run capgo_terminal_git_push and restores it in a new session when you run capgo_terminal_git_pull. Ending a session deletes unsaved workspace files, so push before finishing. The token stays encrypted in Capgo; your assistant never sees it.",
+  "code-sync-connected": "Syncing with",
+  "code-sync-repository": "Repository (owner/name or GitHub URL)",
+  "code-sync-branch": "Branch",
+  "code-sync-token": "GitHub personal access token",
+  "code-sync-token-hint": "Fine-grained token with Contents: Read and write on this repository (add Administration to let Capgo create it). Leave empty to keep the saved token.",
+  "code-sync-create": "Create the repository (private) if it does not exist",
+  "code-sync-remove": "Disconnect",
+  "code-sync-saved": "Repository saved.",
+  "code-sync-removed": "Repository disconnected.",
+  "code-sync-save-failed": "Could not save the repository.",
+  "code-sync-remove-failed": "Could not disconnect the repository.",
+  "code-sync-load-failed": "Could not load code sync settings."
 }

@@ -99,6 +99,7 @@ declare module 'vue' {
     ChinaConsoleSuggestion: typeof import('./components/ChinaConsoleSuggestion.vue')['default']
     CiCdSetupGuide: typeof import('./components/dashboard/CiCdSetupGuide.vue')['default']
     CliLoginSkippedOrganizations: typeof import('./components/CliLoginSkippedOrganizations.vue')['default']
+    CodeSyncSettings: typeof import('./components/dashboard/CodeSyncSettings.vue')['default']
     CompatibilityBanner: typeof import('./components/dashboard/CompatibilityBanner.vue')['default']
     ConnectAppPicker: typeof import('./components/connect/ConnectAppPicker.vue')['default']
     ConsoleUpdatePrompt: typeof import('./components/changelog/ConsoleUpdatePrompt.vue')['default']
