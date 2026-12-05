@@ -3,7 +3,7 @@ import { Liquid } from 'liquidjs'
 import { describe, expect, it } from 'vitest'
 
 const base = new URL('../supabase/templates/bento/', import.meta.url)
-const templates = JSON.parse(readFileSync(new URL('templates.json', base), 'utf8')) as { id: number, workflow: string, file: string, subject: string }[]
+const templates = JSON.parse(readFileSync(new URL('templates.json', base), 'utf8')) as { id: number, workflow: string, file: string, subject: string, inbox_snippet?: string }[]
 const engine = new Liquid()
 const read = (file: string) => readFileSync(new URL(file, base), 'utf8')
 
@@ -27,10 +27,12 @@ describe('Bento templates', () => {
 
   // Bento's layout already adds the signature, the unsubscribe and preference
   // links and the postal address after every template: never repeat them.
-  it.concurrent.each(templates)('template $id ($file) renders without layout duplicates or dashes', async ({ id, file, subject }) => {
+  it.concurrent.each(templates)('template $id ($file) renders without layout duplicates or dashes', async ({ id, file, subject, inbox_snippet: snippet = '' }) => {
     const source = read(file)
     expect(source).not.toMatch(/[—–]/)
     expect(subject).not.toMatch(/[—–]/)
+    expect(snippet).not.toMatch(/[—–]|\p{Extended_Pictographic}/u)
+    expect(await engine.parseAndRender(snippet, { visitor: { tags: [] }, event: { details: {} } })).not.toMatch(/\{[{%]/)
     expect(source).not.toContain('unsubscribe_url')
     expect(source).not.toMatch(/>\s*Unsubscribe\s*</i)
     expect(source).not.toMatch(/Founder|^\s*<p[^>]*>\s*(?:-\s*)?Martin\b/im)
