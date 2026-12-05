@@ -3,7 +3,7 @@ import type { SnippetBlockedAction, SnippetEdgeReplay } from './snippetEdgeAnswe
 import { isRunningVersionAction } from '../plugins/stats_actions.ts'
 import { APP_LOG_DROPPED_ACTIONS } from './appLogSampling.ts'
 import { cloudlog } from './logging.ts'
-import { isSnippetBlockedAction, markSnippetEdgeReplay } from './snippetEdgeAnswer.ts'
+import { isSnippetBlockedAction, markSnippetEdgeReplay, SNIPPET_EDGE_REPLAY_DEVICE_MAX_AGE_MS } from './snippetEdgeAnswer.ts'
 
 /**
  * Stats of the requests the Cloudflare Snippet answered without a worker
@@ -60,6 +60,13 @@ export const MAX_REPLAY_ATTEMPTS = 3
 const POINTS_PER_EVENT = 4
 const DROPPED_APP_LOG_ACTIONS: ReadonlySet<string> = new Set(APP_LOG_DROPPED_ACTIONS)
 const MAX_MANIFEST_FILE_FAIL_PER_FILE = 3
+/** Reserve half the stale-replay window for queue transit before letting an older record suppress a newer one. */
+const COALESCING_FRESH_DEVICE_MAX_AGE_MS = SNIPPET_EDGE_REPLAY_DEVICE_MAX_AGE_MS / 2
+
+interface TrackedDeviceState {
+  sig: string
+  eventTime?: number
+}
 
 export interface SnippetEdgeStatRecord {
   /** 'updates' | 'stats' | 'channel_self' (PUT, get channel) */
@@ -430,7 +437,34 @@ function isDroppedActionRecord(record: SnippetEdgeStatRecord, body: Record<strin
     && stringField(body, 'custom_id').trim() === ''
 }
 
-function recordPersistsDeviceState(record: SnippetEdgeStatRecord, body: Record<string, unknown>): boolean {
+function isReplayDeviceStateStale(eventTime: number | undefined, nowMs: number): boolean {
+  return typeof eventTime === 'number' && nowMs - eventTime > SNIPPET_EDGE_REPLAY_DEVICE_MAX_AGE_MS
+}
+
+function canSuppressDeviceState(
+  previous: TrackedDeviceState | undefined,
+  stateSig: string,
+  currentEventTime: number | undefined,
+  nowMs: number,
+): boolean {
+  if (!previous || previous.sig !== stateSig)
+    return false
+  if (isReplayDeviceStateStale(previous.eventTime, nowMs))
+    return false
+  // If the current record is newer than the retained one, require queue-transit
+  // headroom so the older record cannot expire past the 10m stale-replay cutoff
+  // while the newer record would still have persisted DEVICE_INFO.
+  if (typeof previous.eventTime === 'number'
+    && (currentEventTime === undefined || currentEventTime > previous.eventTime)
+    && nowMs - previous.eventTime > COALESCING_FRESH_DEVICE_MAX_AGE_MS) {
+    return false
+  }
+  return true
+}
+
+function recordPersistsDeviceState(record: SnippetEdgeStatRecord, body: Record<string, unknown>, nowMs: number): boolean {
+  if (isReplayDeviceStateStale(record.t, nowMs))
+    return false
   if (record.e === 'updates' && record.n === 'builtin')
     return false
   if (record.e === 'stats')
@@ -441,21 +475,22 @@ function recordPersistsDeviceState(record: SnippetEdgeStatRecord, body: Record<s
 function trackDeviceStateFromObject(
   record: SnippetEdgeStatRecord,
   body: Record<string, unknown>,
-  lastDeviceState: Map<string, string>,
+  lastDeviceState: Map<string, TrackedDeviceState>,
   seenDeviceMau: Set<string>,
+  nowMs: number,
 ): void {
   const id = recordDeviceIdentity(body)
   if (!id)
     return
   if (record.e !== 'channel_self')
     seenDeviceMau.add(id.mauKey)
-  if (recordPersistsDeviceState(record, body))
-    lastDeviceState.set(id.deviceKey, persistedDeviceStateSignature(body, record.country))
+  if (recordPersistsDeviceState(record, body, nowMs))
+    lastDeviceState.set(id.deviceKey, { sig: persistedDeviceStateSignature(body, record.country), eventTime: record.t })
 }
 
 function invalidateBatchDeviceStates(
   events: unknown[],
-  lastDeviceState: Map<string, string>,
+  lastDeviceState: Map<string, TrackedDeviceState>,
 ): void {
   // A batch can abort early (mixed_app_ids, need_plan_upgrade, validation error)
   // or update DEVICE_INFO across its events, so clear cached state rather than
@@ -487,14 +522,16 @@ function isRedundantDroppedRecord(
   body: Record<string, unknown>,
   id: { deviceKey: string, mauKey: string },
   stateSig: string,
-  lastDeviceState: Map<string, string>,
+  lastDeviceState: Map<string, TrackedDeviceState>,
   seenDeviceMau: Set<string>,
+  nowMs: number,
 ): boolean {
-  if (!recordPersistsDeviceState(record, body))
-    return seenDeviceMau.has(id.mauKey)
   if (record.e === 'channel_self')
-    return lastDeviceState.get(id.deviceKey) === stateSig
-  return lastDeviceState.get(id.deviceKey) === stateSig && seenDeviceMau.has(id.mauKey)
+    return canSuppressDeviceState(lastDeviceState.get(id.deviceKey), stateSig, record.t, nowMs)
+  if (!recordPersistsDeviceState(record, body, nowMs))
+    return seenDeviceMau.has(id.mauKey)
+  return canSuppressDeviceState(lastDeviceState.get(id.deviceKey), stateSig, record.t, nowMs)
+    && seenDeviceMau.has(id.mauKey)
 }
 
 /**
@@ -508,8 +545,8 @@ function isRedundantDroppedRecord(
  * - Caps `download_manifest_file_fail` bursts to 3 files per
  *   `(app_id, device_id, bundleVersion)` per pass.
  */
-function createSnippetEdgeRecordFilter(): (record: SnippetEdgeStatRecord) => boolean {
-  const lastDeviceState = new Map<string, string>()
+function createSnippetEdgeRecordFilter(nowMs = Date.now()): (record: SnippetEdgeStatRecord) => boolean {
+  const lastDeviceState = new Map<string, TrackedDeviceState>()
   const seenDeviceMau = new Set<string>()
   const manifestFailCounts = new Map<string, number>()
   return (record: SnippetEdgeStatRecord) => {
@@ -526,9 +563,9 @@ function createSnippetEdgeRecordFilter(): (record: SnippetEdgeStatRecord) => boo
       if (!id)
         return true
       const stateSig = persistedDeviceStateSignature(body, record.country)
-      if (isRedundantDroppedRecord(record, body, id, stateSig, lastDeviceState, seenDeviceMau))
+      if (isRedundantDroppedRecord(record, body, id, stateSig, lastDeviceState, seenDeviceMau, nowMs))
         return false
-      trackDeviceStateFromObject(record, body, lastDeviceState, seenDeviceMau)
+      trackDeviceStateFromObject(record, body, lastDeviceState, seenDeviceMau, nowMs)
       return true
     }
     const failKey = manifestFileFailBudgetKey(record, body)
@@ -538,13 +575,13 @@ function createSnippetEdgeRecordFilter(): (record: SnippetEdgeStatRecord) => boo
         return false
       manifestFailCounts.set(failKey, count + 1)
     }
-    trackDeviceStateFromObject(record, body, lastDeviceState, seenDeviceMau)
+    trackDeviceStateFromObject(record, body, lastDeviceState, seenDeviceMau, nowMs)
     return true
   }
 }
 
-export function coalesceSnippetEdgeLogpushRecords(records: SnippetEdgeStatRecord[]): SnippetEdgeStatRecord[] {
-  const keep = createSnippetEdgeRecordFilter()
+export function coalesceSnippetEdgeLogpushRecords(records: SnippetEdgeStatRecord[], nowMs = Date.now()): SnippetEdgeStatRecord[] {
+  const keep = createSnippetEdgeRecordFilter(nowMs)
   return records.filter(keep)
 }
 

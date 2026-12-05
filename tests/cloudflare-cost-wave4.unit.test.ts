@@ -298,6 +298,22 @@ describe('wave 4 Cloudflare cost optimizations', () => {
     expect(afterCappedFail).toHaveLength(4)
     expect(afterCappedFail.at(-1)).toBe(builtinBuildB)
 
+    // Stale (>10m) and near-cutoff (>5m) replays must not suppress newer fresh DEVICE_INFO writes.
+    const nowMs = 1_700_000_000_000
+    const staleChannel = { ...repeatedChannel, b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd-stale', version_name: '1.2.3', version_build: '1.0.0' }), t: nowMs - 11 * 60_000 }
+    const freshChannel = { ...staleChannel, t: nowMs - 9 * 60_000 }
+    const newerFreshChannel = { ...staleChannel, t: nowMs - 60_000 }
+    const duplicateFreshChannel = { ...staleChannel, t: nowMs - 30_000 }
+    expect(coalesceSnippetEdgeLogpushRecords([staleChannel, freshChannel, newerFreshChannel, duplicateFreshChannel], nowMs)).toEqual([
+      staleChannel,
+      freshChannel,
+      newerFreshChannel,
+    ])
+
+    const staleNoNew = { e: 'updates' as const, n: '1.2.3', b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd-stale-up', version_name: '1.2.3', version_build: '1.0.0' }), t: nowMs - 11 * 60_000 }
+    const freshNoNew = { ...staleNoNew, t: nowMs - 9 * 60_000 }
+    expect(coalesceSnippetEdgeLogpushRecords([staleNoNew, freshNoNew], nowMs)).toEqual([staleNoNew, freshNoNew])
+
     // Legacy group checkpoints preserve the historical 4-points-per-event chunk boundaries.
     const legacyChannelRecords = Array.from({ length: 1200 }, (_, index) => ({
       e: 'channel_self' as const,

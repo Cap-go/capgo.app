@@ -468,7 +468,7 @@ export async function setSnippetChannelSelfFill(c: Context, appId: string, opts:
 }
 
 /** Replayed answers older than this skip device state: a newer live write may exist. */
-const SNIPPET_EDGE_REPLAY_DEVICE_MAX_AGE_MS = 10 * 60 * 1000
+export const SNIPPET_EDGE_REPLAY_DEVICE_MAX_AGE_MS = 10 * 60 * 1000
 
 /**
  * Analytics Engine stamps rows at write time, so a replayed device row looks
