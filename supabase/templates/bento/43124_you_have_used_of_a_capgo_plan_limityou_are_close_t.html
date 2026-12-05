@@ -1,5 +1,5 @@
 {% assign metric_label = 'usage' %}{% assign blocked_label = 'the action tied to that limit' %}
-{% case event.details.metric %}{% when 'mau' %}{% assign metric_label = 'monthly active users' %}{% assign blocked_label = 'live updates to new devices' %}{% when 'build_time' %}{% assign metric_label = 'build time' %}{% assign blocked_label = 'new native builds' %}{% when 'storage' %}{% assign metric_label = 'storage' %}{% assign blocked_label = 'new bundle uploads' %}{% endcase %}
+{% case event.details.metric %}{% when 'mau' %}{% assign metric_label = 'monthly active users' %}{% assign blocked_label = 'live updates for all your users' %}{% when 'build_time' %}{% assign metric_label = 'build time' %}{% assign blocked_label = 'new native builds' %}{% when 'storage' %}{% assign metric_label = 'storage' %}{% assign blocked_label = 'new bundle uploads' %}{% endcase %}
 <p>Hi {{ visitor.first_name | default: "there" | escape }},</p>
 <p>Your organization has used {% if event.details.threshold %}{{ event.details.threshold }}%{% else %}most{% endif %} of the {{ metric_label }} included in its {% if event.details.is_trial == 'true' %}trial{% else %}plan{% endif %}.</p>
 <p>If you reach the limit, only {{ blocked_label }} will pause. Everything else keeps working. To avoid the pause, choose a larger plan or add usage credits.</p>

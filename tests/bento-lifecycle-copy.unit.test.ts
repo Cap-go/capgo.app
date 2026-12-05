@@ -88,8 +88,18 @@ describe('Bento templates', () => {
     const { html, subject } = await render(43125, [], { is_trial: 'true', plan_name: 'Solo', best_name: 'Team', trial_days_left: 409, build_time_exceeded: 'true', mau_exceeded: 'false', storage_exceeded: 'false' })
     expect(subject).toBe('Your Capgo trial reached a plan limit')
     expect(html).toContain('new native builds are paused')
-    expect(html).not.toMatch(/live updates do not reach|uploads are paused|409/)
+    expect(html).not.toMatch(/live updates are paused|uploads are paused|409/)
     expect(html).toContain('Everything else keeps working')
+  })
+
+  // An MAU overage blocks every update check (plugin_runtime/utils/update.ts), not only new devices.
+  it.concurrent('says an MAU overage pauses live updates for every user', async () => {
+    const limit = await render(43125, [], { is_trial: 'false', plan_name: 'Maker', mau_exceeded: 'true' })
+    expect(limit.html).toContain('live updates are paused for all your users')
+    const alert = await render(43124, [], { threshold: 90, metric: 'mau' })
+    expect(alert.html).toContain('only live updates for all your users will pause')
+    for (const { html } of [limit, alert])
+      expect(html).not.toContain('new devices')
   })
 
   it.concurrent('does not claim every action is blocked when the exceeded limit is unknown', async () => {
