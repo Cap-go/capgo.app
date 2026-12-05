@@ -380,20 +380,6 @@ export async function setupIosSigning(c: Context, input: {
         generatedProfiles.push({ bundle_id: bundleId, name: profile.name, type, expires_at: profile.expirationDate, device_count: deviceIds.length })
       }
 
-      // If another iPhone enrolled while Apple was generating profiles, regenerate before saving
-      // so the saved profile includes every enrolled device (and abort with 409 on the final attempt
-      // rather than saving an incomplete profile).
-      if (distribution === 'ad_hoc') {
-        const currentRows = await loadDevices(c, appId)
-        const included = new Set(deviceIds)
-        const hasNewDevice = currentRows.some(row => row.status === 'pending' || (row.apple_device_id && !included.has(row.apple_device_id)))
-        if (hasNewDevice) {
-          if (attempt === maxProfileAttempts - 1)
-            failSigning(409, 'build_credentials_conflict', 'An iPhone enrolled while the iOS signing setup was running; retry the signing setup.', { app_id: appId })
-          continue
-        }
-      }
-
       const incoming: Record<string, string> = {
         CAPGO_IOS_PROVISIONING_MAP: JSON.stringify(map),
         CAPGO_IOS_DISTRIBUTION: distribution,
@@ -401,7 +387,31 @@ export async function setupIosSigning(c: Context, input: {
       if (teamId)
         incoming.APP_STORE_CONNECT_TEAM_ID = teamId
       try {
-        await storeBuildCredentialsWithVersion(c, { appId, platform: 'ios', mode: 'merge', expectedVersion, incoming, actor })
+        // Bind the device-set recheck to the credential save under the same `apps FOR UPDATE` lock
+        // used by iPhone enrollment, so a concurrent enrollment either forces regeneration before
+        // saving or sees the committed `CAPGO_IOS_DISTRIBUTION = 'ad_hoc'` right after.
+        await storeBuildCredentialsWithVersion(c, {
+          appId,
+          platform: 'ios',
+          mode: 'merge',
+          expectedVersion,
+          incoming,
+          actor,
+          verifyInTx: distribution === 'ad_hoc'
+            ? async (client) => {
+                const currentRows = (await client.query<{ status: string, apple_device_id: string | null }>(
+                  'SELECT status, apple_device_id FROM public.build_ios_devices WHERE app_id = $1',
+                  [appId],
+                )).rows
+                const included = new Set(deviceIds)
+                // Only treat pending rows or newly registered rows as new devices; failed rows that
+                // retain an older team's apple_device_id must not block saving the remaining devices' profile.
+                const hasNewDevice = currentRows.some(row => row.status === 'pending' || (row.status === 'registered' && Boolean(row.apple_device_id) && !included.has(row.apple_device_id!)))
+                if (hasNewDevice)
+                  failSigning(409, 'build_credentials_conflict', 'An iPhone enrolled while the iOS signing setup was running; retry the signing setup.', { app_id: appId })
+              }
+            : undefined,
+        })
         profiles = generatedProfiles
         break
       }

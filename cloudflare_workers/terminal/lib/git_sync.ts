@@ -92,6 +92,35 @@ export function gitSyncEnv(request: GitSyncRequest): Record<string, string> {
   }
 }
 
+const PRUNE_NUL_HELPER = [
+  'prune_nul() {',
+  '  node -e \'const fs=require("fs"),path=require("path");for(const p of fs.readFileSync(0,"utf8").split("\\0")){if(!p)continue;try{if(!fs.lstatSync(p).isDirectory())fs.rmSync(p,{force:true})}catch{}for(let d=path.dirname(p);d!=="."&&d!=="/";d=path.dirname(d)){try{fs.rmdirSync(d)}catch{break}}}\'',
+  '}',
+  'prune_scope_checked_out() {',
+  '  scope_dir="$1"',
+  '  (GIT_DIR="$scope_dir" g ls-files -z 2>/dev/null || true) > "$GIT_BASE/.capgo-prune-all"',
+  '  (GIT_DIR="$scope_dir" g diff-files -z --name-only 2>/dev/null || true) > "$GIT_BASE/.capgo-prune-skip"',
+  '  node -e \'const fs=require("fs"),path=require("path");const skip=new Set(fs.readFileSync(process.argv[2],"utf8").split("\\0").filter(Boolean));for(const p of fs.readFileSync(process.argv[1],"utf8").split("\\0")){if(!p||skip.has(p))continue;try{if(!fs.lstatSync(p).isDirectory())fs.rmSync(p,{force:true})}catch{}for(let d=path.dirname(p);d!=="."&&d!=="/";d=path.dirname(d)){try{fs.rmdirSync(d)}catch{break}}}\' "$GIT_BASE/.capgo-prune-all" "$GIT_BASE/.capgo-prune-skip"',
+  '  rm -f "$GIT_BASE/.capgo-prune-all" "$GIT_BASE/.capgo-prune-skip"',
+  '}',
+].join('\n')
+
+const IGNORED_COLLISION_NODE = 'const fs=require("fs");const read=p=>fs.readFileSync(p,"utf8").split("\\0").map(s=>s.replace(/\\/+$/,"")).filter(Boolean);const ignored=new Set(),parents=new Set();for(const p of read(process.argv[1])){ignored.add(p);for(let i=p.lastIndexOf("/");i>0;i=p.lastIndexOf("/",i-1))parents.add(p.slice(0,i))}const seen=new Set();for(const t of read(process.argv[2])){if(seen.has(t))continue;let hit=ignored.has(t)||parents.has(t);if(!hit){for(let i=t.lastIndexOf("/");i>0;i=t.lastIndexOf("/",i-1)){if(ignored.has(t.slice(0,i))){hit=true;break}}}if(hit){seen.add(t);console.log(t)}}'
+
+const RECOVER_INTERRUPTED_SWITCH_LINES = [
+  'if [ -f "$GIT_BASE/.switch-in-progress" ]; then',
+  '  switch_prev=$(sed -n "1p" "$GIT_BASE/.switch-in-progress" 2>/dev/null || true)',
+  '  switch_target=$(sed -n "2p" "$GIT_BASE/.switch-in-progress" 2>/dev/null || true)',
+  '  if [ -n "$switch_target" ] && [ -d "$GIT_BASE/scopes/$switch_target" ]; then',
+  '    prune_scope_checked_out "$GIT_BASE/scopes/$switch_target"',
+  '  fi',
+  '  if [ -n "$switch_prev" ] && [ -d "$GIT_BASE/scopes/$switch_prev" ] && [ -f "$GIT_BASE/scopes/$switch_prev/HEAD" ]; then',
+  '    (GIT_DIR="$GIT_BASE/scopes/$switch_prev" g checkout-index -a 2>/dev/null) || { echo "A previous branch switch was interrupted and could not be restored."; exit 1; }',
+  '  fi',
+  '  rm -f "$GIT_BASE/.switch-in-progress"',
+  'fi',
+]
+
 /**
  * Shell script for one sync. Values come from the environment (gitSyncEnv), never from string
  * interpolation, so a branch or message cannot inject shell code. It always gives the workspace
@@ -116,18 +145,21 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     '[ -n "$SCOPE_KEY" ] || exit 1',
     'GIT_DIR="$GIT_BASE/scopes/$SCOPE_KEY"; export GIT_DIR',
     'g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false -c protocol.ext.allow=never -c user.name="$CAPGO_GIT_AUTHOR_NAME" -c user.email="$CAPGO_GIT_AUTHOR_EMAIL" "$@"; }',
+    PRUNE_NUL_HELPER,
+    ...RECOVER_INTERRUPTED_SWITCH_LINES,
     'PREV_KEY=$(cat "$GIT_BASE/.active-key" 2>/dev/null || true)',
     'PREV_URL=$(cat "$GIT_BASE/.active-url" 2>/dev/null || true)',
     'PREV_BRANCH=$(cat "$GIT_BASE/.active-branch" 2>/dev/null || true)',
     'PREV_DIR=""',
+    'PREV_DIRTY=""',
     'if [ -n "$PREV_KEY" ] && [ "$PREV_KEY" != "$SCOPE_KEY" ] && [ -d "$GIT_BASE/scopes/$PREV_KEY" ]; then',
     '  PREV_DIR="$GIT_BASE/scopes/$PREV_KEY"',
     '  if [ -f "$PREV_DIR/MERGE_HEAD" ]; then echo "A merge is already in progress on $PREV_BRANCH. Finish resolving the conflicted files and push before switching."; echo "CAPGO_GIT_PENDING_MERGE"; exit 1; fi',
     '  if [ -f "$PREV_DIR/HEAD" ]; then',
-    '    dirty=$(GIT_DIR="$PREV_DIR" g status --porcelain 2>/dev/null || true)',
-    action === 'pull'
-      ? '    if [ -n "$dirty" ]; then echo "The workspace has uncommitted changes from branch $PREV_BRANCH. Push or clean them before switching to $CAPGO_GIT_BRANCH."; exit 1; fi'
-      : '    if [ -n "$dirty" ] && [ "$PREV_URL" = "$CAPGO_GIT_REPOSITORY_URL" ]; then echo "The workspace has uncommitted changes from branch $PREV_BRANCH. Push or clean them before switching to $CAPGO_GIT_BRANCH."; exit 1; fi',
+    '    PREV_DIRTY=$(GIT_DIR="$PREV_DIR" g status --porcelain 2>/dev/null || true)',
+    ...(action === 'pull'
+      ? ['    if [ -n "$PREV_DIRTY" ]; then echo "The workspace has uncommitted changes from branch $PREV_BRANCH. Push or clean them before switching to $CAPGO_GIT_BRANCH."; exit 1; fi']
+      : []),
     '  fi',
     'fi',
     'ensure_repo() {',
@@ -139,6 +171,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     '  printf "%s" "$SCOPE_KEY" > "$GIT_BASE/.active-key"',
     '  printf "%s" "$CAPGO_GIT_REPOSITORY_URL" > "$GIT_BASE/.active-url"',
     '  printf "%s" "$CAPGO_GIT_BRANCH" > "$GIT_BASE/.active-branch"',
+    '  rm -f "$GIT_BASE/.switch-in-progress"',
     '}',
     'sync_local_exclude() {',
     // Seed default ignores in root-owned GIT_DIR/info/exclude (never writing .gitignore as root
@@ -150,12 +183,34 @@ export function buildGitSyncScript(action: GitSyncAction): string {
   if (action === 'push') {
     return [
       ...common,
-      'if [ -n "$PREV_DIR" ] && [ "$PREV_URL" = "$CAPGO_GIT_REPOSITORY_URL" ]; then echo "The workspace is currently on branch $PREV_BRANCH. Pull $CAPGO_GIT_BRANCH first before pushing to it."; exit 1; fi',
-      'ensure_repo || exit 1',
-      'sync_local_exclude || exit 1',
-      'g add -A || exit 1',
-      'if [ ! -f "$GIT_DIR/MERGE_HEAD" ] && g diff --cached --quiet 2>/dev/null && g rev-parse -q --verify HEAD >/dev/null; then echo "No changes to commit."; else g commit -q -m "$CAPGO_GIT_MESSAGE" || exit 1; fi',
-      'push_out=$(g push -u origin "HEAD:refs/heads/$CAPGO_GIT_BRANCH" 2>&1) || { printf "%s\\n" "$push_out"; if printf "%s\\n" "$push_out" | grep -qE "\\[rejected\\]|non-fast-forward|fetch first"; then echo "CAPGO_GIT_PUSH_REJECTED"; fi; exit 1; }',
+      'CREATED_FROM_PREV=0',
+      'if [ -n "$PREV_DIR" ] && [ "$PREV_URL" = "$CAPGO_GIT_REPOSITORY_URL" ]; then',
+      // Only allow creating a brand-new branch on the remote from the active workspace.
+      // Existing remote branches must be pulled first so one branch's files are never pushed onto another.
+      '  heads=$(unset GIT_DIR GIT_WORK_TREE; g ls-remote --heads "$CAPGO_GIT_REPOSITORY_URL" 2>&1) || { echo "$heads"; echo "Could not read the repository: check that the saved token can still read it."; exit 1; }',
+      '  if printf "%s\\n" "$heads" | cut -f2 | grep -qxF "refs/heads/$CAPGO_GIT_BRANCH"; then',
+      '    if [ -n "$PREV_DIRTY" ]; then echo "The workspace has uncommitted changes from branch $PREV_BRANCH. Push or clean them before switching to $CAPGO_GIT_BRANCH."; exit 1; fi',
+      '    echo "The workspace is currently on branch $PREV_BRANCH. Pull $CAPGO_GIT_BRANCH first before pushing to it."; exit 1',
+      '  fi',
+      '  if [ -f "$GIT_DIR/HEAD" ] && g rev-parse -q --verify HEAD >/dev/null 2>&1; then',
+      '    echo "The workspace is currently on branch $PREV_BRANCH and this session already has local history for $CAPGO_GIT_BRANCH. Choose a new branch name or restore $CAPGO_GIT_BRANCH on the remote first."; exit 1',
+      '  fi',
+      '  CREATED_FROM_PREV=1',
+      'elif [ -n "$PREV_DIR" ] && [ -f "$GIT_DIR/HEAD" ] && g rev-parse -q --verify HEAD >/dev/null 2>&1; then',
+      // Returning to a previously synced repository requires pulling it first so files from another
+      // repository are never committed onto this repository's cached HEAD.
+      '  echo "The workspace currently holds files from another repository. Pull $CAPGO_GIT_BRANCH first before pushing to this cached repository."; exit 1',
+      'fi',
+      'cleanup_created() { if [ "$CREATED_FROM_PREV" = "1" ]; then rm -rf "$GIT_DIR"; fi; }',
+      'ensure_repo || { cleanup_created; exit 1; }',
+      'if [ "$CREATED_FROM_PREV" = "1" ] && [ -f "$PREV_DIR/HEAD" ] && (GIT_DIR="$PREV_DIR" g rev-parse -q --verify HEAD >/dev/null 2>&1); then',
+      // Seed the new branch from the active branch's HEAD so it shares history instead of creating an orphan commit.
+      '  g fetch -q --no-tags "$PREV_DIR" HEAD && g update-ref "refs/heads/$CAPGO_GIT_BRANCH" FETCH_HEAD && g read-tree HEAD || { cleanup_created; exit 1; }',
+      'fi',
+      'sync_local_exclude || { cleanup_created; exit 1; }',
+      'g add -A || { cleanup_created; exit 1; }',
+      'if [ ! -f "$GIT_DIR/MERGE_HEAD" ] && g diff --cached --quiet 2>/dev/null && g rev-parse -q --verify HEAD >/dev/null; then echo "No changes to commit."; else g commit -q -m "$CAPGO_GIT_MESSAGE" || { cleanup_created; exit 1; }; fi',
+      'push_out=$(g push -u origin "HEAD:refs/heads/$CAPGO_GIT_BRANCH" 2>&1) || { printf "%s\\n" "$push_out"; if printf "%s\\n" "$push_out" | grep -qE "\\[rejected\\]|non-fast-forward|fetch first"; then echo "CAPGO_GIT_PUSH_REJECTED"; fi; cleanup_created; exit 1; }',
       'mark_active',
       'printf "%s\\n" "$push_out"',
       'echo "CAPGO_GIT_COMMIT=$(g rev-parse HEAD)"',
@@ -174,45 +229,34 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     // Fetch the exact branch ref verified above (never a same-named tag).
     'g fetch -q --no-tags origin "+refs/heads/$CAPGO_GIT_BRANCH:refs/remotes/origin/$CAPGO_GIT_BRANCH" 2>&1 || exit 1',
     // Never overwrite untracked ignored local files (including file/directory ancestor/descendant collisions
-    // such as a tracked file `z` vs an ignored `z/keep`) when HEAD or FETCH_HEAD tracks a colliding path.
-    '{ g -c core.quotepath=false ls-files --others --ignored --exclude-standard 2>/dev/null || true; if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then GIT_DIR="$PREV_DIR" g -c core.quotepath=false ls-files --others --ignored --exclude-standard 2>/dev/null || true; fi; } | sort -u > "$GIT_DIR/.capgo-ignored"',
+    // and filenames with quotes or special characters) by comparing NUL-delimited Git path lists directly.
+    '{ g ls-files -z --others --ignored --exclude-standard 2>/dev/null || true; if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then (GIT_DIR="$PREV_DIR" g ls-files -z --others --ignored --exclude-standard 2>/dev/null || true); fi; } > "$GIT_DIR/.capgo-ignored"',
     'if [ -s "$GIT_DIR/.capgo-ignored" ]; then',
-    '  { g -c core.quotepath=false ls-tree -r --name-only FETCH_HEAD 2>/dev/null || true; if g rev-parse -q --verify HEAD >/dev/null 2>&1; then g -c core.quotepath=false ls-tree -r --name-only HEAD 2>/dev/null || true; fi; } | sort -u > "$GIT_DIR/.capgo-target-files"',
-    String.raw`  collisions=$(awk 'NR==FNR{sub(/\/+$/,""); if($0=="") next; ignored[$0]=1; p=$0; while(sub(/\/[^\/]+$/,"",p)) ignored_parents[p]=1; next} {if($0 in ignored || $0 in ignored_parents){print $0; next} p=$0; while(sub(/\/[^\/]+$/,"",p)) if(p in ignored){print $0; next}}' "$GIT_DIR/.capgo-ignored" "$GIT_DIR/.capgo-target-files" || true)`,
+    '  { g ls-tree -z -r --name-only FETCH_HEAD 2>/dev/null || true; if g rev-parse -q --verify HEAD >/dev/null 2>&1; then g ls-tree -z -r --name-only HEAD 2>/dev/null || true; fi; } > "$GIT_DIR/.capgo-target-files"',
+    `  collisions=$(node -e '${IGNORED_COLLISION_NODE}' "$GIT_DIR/.capgo-ignored" "$GIT_DIR/.capgo-target-files" || true)`,
     '  rm -f "$GIT_DIR/.capgo-ignored" "$GIT_DIR/.capgo-target-files"',
     '  if [ -n "$collisions" ]; then echo "Pull aborted to avoid overwriting ignored local files:"; printf "%s\\n" "$collisions"; exit 1; fi',
     'else',
     '  rm -f "$GIT_DIR/.capgo-ignored"',
     'fi',
-    // Transitioning cleanly from a previously active scope: remove its clean tracked files and prune
-    // any parent directories left empty (without touching untracked/ignored files) only after fetch
-    // and ignored-collision checks passed. Roll back any partial target checkout and restore the
-    // previous scope if target checkout fails.
-    'prune_paths() {',
-    '  while IFS= read -r p; do',
-    '    [ -n "$p" ] || continue',
-    '    [ -d "$p" ] || rm -f -- "$p" 2>/dev/null || true',
-    '    d=$(dirname -- "$p")',
-    '    while [ "$d" != "." ] && [ "$d" != "/" ]; do',
-    '      rmdir -- "$d" 2>/dev/null || break',
-    '      d=$(dirname -- "$d")',
-    '    done',
-    '  done',
-    '}',
+    // Transitioning cleanly from a previously active scope: persist a switch marker first so even
+    // a SIGKILL mid-switch can restore the previous scope on the next repair/sync without relying
+    // on the EXIT trap.
     'if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then',
-    '  GIT_DIR="$PREV_DIR" g ls-files -z | xargs -0 rm -f -- 2>/dev/null || true',
-    '  GIT_DIR="$PREV_DIR" g -c core.quotepath=false ls-files | prune_paths',
+    '  printf "%s\\n%s\\n" "$PREV_KEY" "$SCOPE_KEY" > "$GIT_BASE/.switch-in-progress"',
+    '  (GIT_DIR="$PREV_DIR" g ls-files -z 2>/dev/null || true) | prune_nul',
     'fi',
     'restore_prev() {',
     '  if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then',
-    '    if g rev-parse -q --verify HEAD >/dev/null 2>&1; then g -c core.quotepath=false ls-tree -r --name-only HEAD 2>/dev/null | prune_paths; fi',
-    '    GIT_DIR="$PREV_DIR" g checkout-index -a 2>/dev/null || true',
+    '    prune_scope_checked_out "$GIT_DIR"',
+    '    (GIT_DIR="$PREV_DIR" g checkout-index -a 2>/dev/null || true)',
     '  fi',
+    '  rm -f "$GIT_BASE/.switch-in-progress"',
     '}',
     'if g rev-parse -q --verify HEAD >/dev/null; then',
     '  if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then g read-tree HEAD && g checkout-index -a || { restore_prev; exit 1; }; fi',
     // --allow-unrelated-histories lets a fresh workspace that committed before pulling merge with a repo initialized with a README.
-    '  g merge --no-edit --allow-unrelated-histories FETCH_HEAD 2>&1 || { if [ -f "$GIT_DIR/MERGE_HEAD" ]; then mark_active; echo "Conflicted files:"; g diff --name-only --diff-filter=U; echo "CAPGO_GIT_MERGE_CONFLICT"; fi; exit 1; }',
+    '  g merge --no-edit --allow-unrelated-histories FETCH_HEAD 2>&1 || { if [ -f "$GIT_DIR/MERGE_HEAD" ]; then mark_active; echo "Conflicted files:"; g diff --name-only --diff-filter=U; echo "CAPGO_GIT_MERGE_CONFLICT"; else restore_prev; fi; exit 1; }',
     'else',
     // A fresh sandbox: check out the branch without -f and with --no-overwrite-ignore so local files are never overwritten.
     '  g checkout -q --no-overwrite-ignore -B "$CAPGO_GIT_BRANCH" FETCH_HEAD 2>&1 || { restore_prev; exit 1; }',
@@ -223,9 +267,22 @@ export function buildGitSyncScript(action: GitSyncAction): string {
   ].join('\n')
 }
 
-/** Restores sandbox user ownership after a sync that was killed by timeout/truncation before its EXIT trap ran. */
+/**
+ * Restores any scope switch interrupted by SIGKILL/timeout and restores sandbox user ownership
+ * when the sync script's EXIT trap could not run.
+ */
 export function buildRepairWorkspaceOwnershipScript(): string {
-  return `[ ! -L ${TERMINAL_WORKSPACE_ROOT} ] && [ -d ${TERMINAL_WORKSPACE_ROOT} ] && chown -R -h -P 1000:1000 ${TERMINAL_WORKSPACE_ROOT} 2>/dev/null || true`
+  return [
+    `[ ! -L ${TERMINAL_WORKSPACE_ROOT} ] && [ -d ${TERMINAL_WORKSPACE_ROOT} ] && cd ${TERMINAL_WORKSPACE_ROOT} || exit 0`,
+    `GIT_BASE="\${CAPGO_GIT_DIR:-${TERMINAL_GIT_DIR}}"; GIT_WORK_TREE="$PWD"; export GIT_WORK_TREE`,
+    'if [ -f "$GIT_BASE/.switch-in-progress" ]; then',
+    '  if command -v flock >/dev/null 2>&1; then exec 9>"${GIT_BASE}.lock" && flock 9 || exit 1; fi',
+    '  g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false -c protocol.ext.allow=never "$@"; }',
+    PRUNE_NUL_HELPER,
+    ...RECOVER_INTERRUPTED_SWITCH_LINES,
+    'fi',
+    `chown -R -h -P 1000:1000 ${TERMINAL_WORKSPACE_ROOT} 2>/dev/null || true`,
+  ].join('\n')
 }
 
 /** Removes the token (raw and in the Authorization header form) from git output. */

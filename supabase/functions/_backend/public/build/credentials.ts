@@ -12,6 +12,7 @@
  * re-read and forward them; nothing here logs credential values.
  */
 import type { Context } from 'hono'
+import type { PgClient, PgQueryClient } from '../../utils/pg.ts'
 import type { BuildCredentialsUploadClaims, BuildCredentialsWriteMode } from '../../utils/build_credentials_crypto.ts'
 import type { BuildCredentialsSummary, BuildPlatform, CredentialRecord } from '../../utils/build_credentials_validation.ts'
 import type { Database, Json } from '../../utils/supabase.types.ts'
@@ -35,7 +36,7 @@ import {
 } from '../../utils/build_credentials_validation.ts'
 import { quickError } from '../../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../../utils/pg.ts'
+import { closeClient, getDrizzleClient, getPgClient, withPgTransaction } from '../../utils/pg.ts'
 import { queryJson } from '../../utils/pg_rls.ts'
 import { getPublicApiUrl } from '../../utils/publicApiUrl.ts'
 import { checkPermission } from '../../utils/rbac.ts'
@@ -336,6 +337,12 @@ export interface StoreBuildCredentialsInput {
   expectedVersion?: string | null
   /** Runs after validation, right before the write (single-use upload token burn). */
   beforeWrite?: () => Promise<void>
+  /**
+   * Optional transactional invariant check run inside the same transaction as the credential write,
+   * after locking `public.apps` FOR UPDATE for `appId` (e.g. re-checking enrolled Ad Hoc devices
+   * atomically against concurrent enrollments).
+   */
+  verifyInTx?: (client: PgQueryClient) => Promise<void>
 }
 
 /** Internal write returning the merged credentials snapshot and new opaque version alongside the public response. */
@@ -422,8 +429,9 @@ export async function storeBuildCredentialsWithVersion(c: Context, input: StoreB
   let row: { id: string, updated_at: string } | null = null
   let error: { code?: string } | null = null
   try {
-    const rows = await withAdminPg(c, pg => mode !== 'merge'
-      ? queryJson<{ id: string, updated_at: string }>(pg, `${insertSql}
+    const executeWrite = async (queryClient: PgClient | PgQueryClient) => {
+      return mode !== 'merge'
+        ? queryJson<{ id: string, updated_at: string }>(queryClient, `${insertSql}
       ON CONFLICT (app_id, platform) DO UPDATE SET
         owner_org = EXCLUDED.owner_org,
         ciphertext = EXCLUDED.ciphertext,
@@ -433,16 +441,26 @@ export async function storeBuildCredentialsWithVersion(c: Context, input: StoreB
         updated_by = EXCLUDED.updated_by,
         updated_at = EXCLUDED.updated_at
       RETURNING id, updated_at`, params)
-      : existing
-        ? queryJson<{ id: string, updated_at: string }>(pg, `UPDATE public.app_build_credentials SET
+        : existing
+          ? queryJson<{ id: string, updated_at: string }>(queryClient, `UPDATE public.app_build_credentials SET
           app_id = $1, owner_org = $2, platform = $3, ciphertext = $4, key_version = $5,
           summary = $6::jsonb, created_by = $7, updated_by = $8, updated_at = $9
         WHERE id = $10 AND updated_at = $11::timestamptz AND ciphertext = $12
         RETURNING id, updated_at`, [...params, existing.id, existing.updated_at, existing.ciphertext])
-        : queryJson<{ id: string, updated_at: string }>(pg, `${insertSql} RETURNING id, updated_at`, params))
+          : queryJson<{ id: string, updated_at: string }>(queryClient, `${insertSql} RETURNING id, updated_at`, params)
+    }
+    const rows = await withAdminPg(c, pg => input.verifyInTx
+      ? withPgTransaction(pg, async (txClient) => {
+          await txClient.query('SELECT owner_org FROM public.apps WHERE app_id = $1 FOR UPDATE', [appId])
+          await input.verifyInTx!(txClient)
+          return executeWrite(txClient)
+        })
+      : executeWrite(pg))
     row = rows[0] ?? null
   }
   catch (err) {
+    if (err && typeof err === 'object' && 'status' in err)
+      throw err
     error = err as { code?: string }
   }
   if (mode === 'merge' && ((!error && !row) || error?.code === '23505'))

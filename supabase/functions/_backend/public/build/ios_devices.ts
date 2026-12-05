@@ -358,10 +358,19 @@ export async function iosRegistrationDone(c: Context, token: string): Promise<Re
       tone: 'error',
     })
   }
+  let hasAppleKey = false
+  try {
+    hasAppleKey = storedAscKey(await loadStoredBuildCredentials(c, verified.claims.app_id, 'ios')) !== null
+  }
+  catch {
+    hasAppleKey = false
+  }
   return phonePageResponse({
     title: 'iPhone registered',
     heading: 'This iPhone is registered',
-    intro: 'Go back to your assistant and ask for a new iOS build: the install link it gives will work on this iPhone.',
+    intro: hasAppleKey
+      ? 'Go back to your assistant, run iOS signing setup (Ad Hoc), and ask for a new iOS build: the install link it gives will work on this iPhone.'
+      : 'This iPhone is saved for the app. Before an Ad Hoc build can include it, the app owner must save an App Store Connect API key in Capgo (Builds > Credentials) and run iOS signing setup.',
     tone: 'success',
     note: 'iOS 16 and later: the first time you open the app, turn on Settings > Privacy & Security > Developer Mode, then restart the iPhone when asked.',
   })

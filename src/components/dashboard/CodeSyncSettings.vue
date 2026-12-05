@@ -15,6 +15,7 @@ interface CodeSyncStatus {
 const props = defineProps<{ appId: string }>()
 const { t } = useI18n()
 const status = ref<CodeSyncStatus | null>(null)
+const loading = ref(true)
 const busy = ref(false)
 const feedback = ref('')
 const feedbackIsError = ref(false)
@@ -44,7 +45,7 @@ async function load() {
 }
 
 async function save(event: SubmitEvent) {
-  if (busy.value)
+  if (busy.value || loading.value)
     return
   const form = event.currentTarget as HTMLFormElement
   const values = new FormData(form)
@@ -87,7 +88,7 @@ async function save(event: SubmitEvent) {
 }
 
 async function remove() {
-  if (busy.value)
+  if (busy.value || loading.value)
     return
   busy.value = true
   feedback.value = ''
@@ -121,11 +122,15 @@ async function remove() {
 }
 
 onMounted(() => {
-  void load().catch(async (error) => {
-    feedbackIsError.value = true
-    feedback.value = 'code-sync-load-failed'
-    errorDetail.value = await apiErrorDetail(error)
-  })
+  void load()
+    .catch(async (error) => {
+      feedbackIsError.value = true
+      feedback.value = 'code-sync-load-failed'
+      errorDetail.value = await apiErrorDetail(error)
+    })
+    .finally(() => {
+      loading.value = false
+    })
 })
 </script>
 
@@ -144,7 +149,7 @@ onMounted(() => {
       ({{ [status.branch, status.account_login].filter(Boolean).join(', ') }})
     </p>
     <form autocomplete="off" @submit.prevent="save">
-      <fieldset :disabled="busy" class="grid gap-3 py-4">
+      <fieldset :disabled="busy || loading" class="grid gap-3 py-4">
         <label class="grid gap-1">
           {{ t('code-sync-repository') }}
           <input name="repository" type="text" required :placeholder="status?.repository ?? 'owner/my-app'" :value="status?.repository ?? ''" class="d-input d-input-bordered">

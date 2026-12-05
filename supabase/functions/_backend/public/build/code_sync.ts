@@ -3,6 +3,7 @@ import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import { getBuildCredentialsKeyring, openBuildCredentials, sealBuildCredentials } from '../../utils/build_credentials_crypto.ts'
 import { quickError, simpleError } from '../../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
+import { withPgTransaction } from '../../utils/pg.ts'
 import { getEnv } from '../../utils/utils.ts'
 import { getAppOwnerOrg, requireAppPermission, withAdminPg } from './credentials.ts'
 import { ensureStoredCredentialsPermission } from './stored_credentials_access.ts'
@@ -244,40 +245,62 @@ export async function putCodeSync(c: Context, userId: string, body: Record<strin
   const access = await verifyGithubAccess({ token, repository, create: body.create === true, fetchImpl })
   let row: CodeSyncRow
   if (branchOnlySave && existing) {
-    // Update only the branch when the verified settings revision (`updated_at`) is unchanged.
-    // Key-rotation reseals update `ciphertext` without touching `updated_at`, while any settings
-    // write (including same-microsecond replacements) strictly advances `updated_at`.
-    const updated = await withAdminPg(c, async pg => (await pg.query<CodeSyncRow>(
-      `UPDATE public.app_code_sync
-       SET branch = $5, account_login = $6, updated_by = $7,
-         updated_at = GREATEST(now(), public.app_code_sync.updated_at + interval '1 microsecond')
-       WHERE app_id = $1 AND owner_org = $2 AND repository = $3 AND updated_at = $4::timestamptz
-       RETURNING app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, updated_at::text AS updated_at`,
-      [appId, ownerOrg, repository, existing.updated_at, branch, access.login, userId],
-    )).rows[0] ?? null)
+    // Update only the branch when the app owner and verified settings revision (`updated_at`) are
+    // unchanged. Locking the app row serializes against concurrent app transfers.
+    const updated = await withAdminPg(c, pg => withPgTransaction(pg, async (client) => {
+      const appRow = (await client.query<{ owner_org: string }>(
+        'SELECT owner_org FROM public.apps WHERE app_id = $1 FOR UPDATE',
+        [appId],
+      )).rows[0]
+      if (!appRow || appRow.owner_org !== ownerOrg)
+        return null
+      return (await client.query<CodeSyncRow>(
+        `UPDATE public.app_code_sync
+         SET branch = $5, account_login = $6, updated_by = $7,
+           updated_at = GREATEST(now(), public.app_code_sync.updated_at + interval '1 microsecond')
+         WHERE app_id = $1 AND owner_org = $2 AND repository = $3 AND updated_at = $4::timestamptz
+         RETURNING app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, updated_at::text AS updated_at`,
+        [appId, ownerOrg, repository, existing.updated_at, branch, access.login, userId],
+      )).rows[0] ?? null
+    }))
     if (!updated)
       quickError(409, 'code_sync_conflict', 'Code sync settings changed while saving the branch; reload and try again.', { app_id: appId }, undefined, { alert: false })
     row = updated
   }
   else {
     const sealed = await sealBuildCredentials({ secret: keyring.current, appId, platform: 'code_sync', credentials: { token } })
-    row = await withAdminPg(c, async pg => (await pg.query<CodeSyncRow>(
-      `INSERT INTO public.app_code_sync (app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, created_by, updated_by)
-       VALUES ($1, $2, 'github', $3, $4, $5, $6, $7, $8, $8)
-       ON CONFLICT (app_id) DO UPDATE SET owner_org = EXCLUDED.owner_org, repository = EXCLUDED.repository, branch = EXCLUDED.branch,
-         ciphertext = EXCLUDED.ciphertext, key_version = EXCLUDED.key_version, account_login = EXCLUDED.account_login,
-         updated_by = EXCLUDED.updated_by,
-         updated_at = GREATEST(now(), public.app_code_sync.updated_at + interval '1 microsecond')
-       RETURNING app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, updated_at::text AS updated_at`,
-      [appId, ownerOrg, repository, branch, sealed.ciphertext, sealed.keyVersion, access.login, userId],
-    )).rows[0]!)
+    // Lock the app row and recheck its owner inside the same transaction as the upsert so a save
+    // that paused during GitHub verification before an app transfer cannot overwrite the new owner's row.
+    const saved = await withAdminPg(c, pg => withPgTransaction(pg, async (client) => {
+      const appRow = (await client.query<{ owner_org: string }>(
+        'SELECT owner_org FROM public.apps WHERE app_id = $1 FOR UPDATE',
+        [appId],
+      )).rows[0]
+      if (!appRow || appRow.owner_org !== ownerOrg)
+        return null
+      return (await client.query<CodeSyncRow>(
+        `INSERT INTO public.app_code_sync (app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, created_by, updated_by)
+         VALUES ($1, $2, 'github', $3, $4, $5, $6, $7, $8, $8)
+         ON CONFLICT (app_id) DO UPDATE SET owner_org = EXCLUDED.owner_org, repository = EXCLUDED.repository, branch = EXCLUDED.branch,
+           ciphertext = EXCLUDED.ciphertext, key_version = EXCLUDED.key_version, account_login = EXCLUDED.account_login,
+           updated_by = EXCLUDED.updated_by,
+           updated_at = GREATEST(now(), public.app_code_sync.updated_at + interval '1 microsecond')
+         RETURNING app_id, owner_org, provider, repository, branch, ciphertext, key_version, account_login, updated_at::text AS updated_at`,
+        [appId, ownerOrg, repository, branch, sealed.ciphertext, sealed.keyVersion, access.login, userId],
+      )).rows[0] ?? null
+    }))
+    if (!saved)
+      quickError(409, 'code_sync_conflict', 'App ownership changed while saving code sync settings; reload and try again.', { app_id: appId }, undefined, { alert: false })
+    row = saved
   }
+  // Never copy a former organization's repository/branch/login metadata into the destination org's audit log.
+  const sameOwnerExisting = existing && existing.owner_org === ownerOrg ? existing : null
   await writeAudit(c, {
     orgId: ownerOrg,
     appId,
     userId,
-    operation: existing ? 'UPDATE' : 'INSERT',
-    oldRecord: existing ? { repository: existing.repository, branch: existing.branch, account_login: existing.account_login } : null,
+    operation: sameOwnerExisting ? 'UPDATE' : 'INSERT',
+    oldRecord: sameOwnerExisting ? { repository: sameOwnerExisting.repository, branch: sameOwnerExisting.branch, account_login: sameOwnerExisting.account_login } : null,
     newRecord: { repository, branch, account_login: access.login },
   })
   cloudlog({ requestId: c.get('requestId'), message: 'Code sync saved', app_id: appId, created_repository: access.created })
@@ -289,15 +312,25 @@ export async function deleteCodeSync(c: Context, userId: string, appIdInput: unk
   if (!appId)
     quickError(400, 'missing_parameter', 'app_id is required', {}, undefined, { alert: false })
   await requireAppPermission(c, 'app.update_settings', appId)
-  const deleted = await withAdminPg(c, async pg => (await pg.query<{ owner_org: string, repository: string, branch: string }>(
+  const deleted = await withAdminPg(c, async pg => (await pg.query<{ row_owner_org: string, current_owner_org: string, repository: string, branch: string }>(
     // Audited under the app's current organization: owner_org on the row is not updated by app transfers.
     `DELETE FROM public.app_code_sync AS cs WHERE cs.app_id = $1
-     RETURNING COALESCE((SELECT a.owner_org FROM public.apps AS a WHERE a.app_id = cs.app_id), cs.owner_org) AS owner_org, cs.repository, cs.branch`,
+     RETURNING cs.owner_org AS row_owner_org,
+       COALESCE((SELECT a.owner_org FROM public.apps AS a WHERE a.app_id = cs.app_id), cs.owner_org) AS current_owner_org,
+       cs.repository, cs.branch`,
     [appId],
   )).rows[0])
   if (!deleted)
     quickError(404, 'code_sync_not_found', 'No repository is saved for this app.', { app_id: appId }, undefined, { alert: false })
-  await writeAudit(c, { orgId: deleted.owner_org, appId, userId, operation: 'DELETE', oldRecord: { repository: deleted.repository, branch: deleted.branch }, newRecord: null })
+  const sameOwner = deleted.row_owner_org === deleted.current_owner_org
+  await writeAudit(c, {
+    orgId: deleted.current_owner_org,
+    appId,
+    userId,
+    operation: 'DELETE',
+    oldRecord: sameOwner ? { repository: deleted.repository, branch: deleted.branch } : null,
+    newRecord: null,
+  })
   return c.json({ app_id: appId, deleted: true })
 }
 

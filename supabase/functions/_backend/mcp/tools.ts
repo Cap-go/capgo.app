@@ -1444,7 +1444,7 @@ const phoneInstallTools: McpTool[] = [
     description: 'Create the iOS signing files on Capgo\'s servers from the App Store Connect API key saved for the app, so iOS builds need no Mac: reuses the stored distribution certificate or creates one, registers the iPhones enrolled with capgo_get_ios_device_registration_link, registers the bundle id, and creates the Ad Hoc (install from a link on registered iPhones) or App Store (TestFlight / store) provisioning profiles, then saves them as the app\'s stored iOS credentials. '
       + 'Requires app admin rights (app.update_settings) and APPLE_KEY_ID, APPLE_ISSUER_ID and APPLE_KEY_CONTENT stored for iOS: an Apple account admin creates a team API key with the Admin role in App Store Connect (Users and Access > Integrations) and saves the .p8 in the Capgo console (app > Builds > Credentials); never ask for it in chat. '
       + 'Ad Hoc needs at least one registered iPhone (error no_registered_devices). Run it again after new iPhones register. Creating a certificate uses one of the team\'s limited distribution certificates. '
-      + 'Returns distribution, team_id, certificate, profiles, registered_devices and failed_devices. Then build with use_stored_credentials and build_options {"iosDistribution":"ad_hoc","outputUploadEnabled":true}.',
+      + 'Returns distribution, team_id, certificate, profiles, registered_devices and failed_devices. Then build with use_stored_credentials: for ad_hoc use build_options {"iosDistribution":"ad_hoc","outputUploadEnabled":true} and share capgo_get_build_install_link; for app_store keep the App Store distribution (omit iosDistribution or pass "app_store").',
     input: {
       appId,
       distribution: z.enum(['ad_hoc', 'app_store']).optional().describe('ad_hoc: install from a link on registered iPhones, no TestFlight. app_store: TestFlight and App Store. Omit to keep the stored mode (ad_hoc when none).'),
@@ -1470,7 +1470,7 @@ const phoneInstallTools: McpTool[] = [
     title: 'iPhone registration link',
     description: 'Create a link that registers an iPhone for Ad Hoc installs of the app, from the iPhone itself (no computer, no cable): the person opens it in Safari, installs a small registration profile in Settings, and Capgo receives the device UDID and registers it with Apple through the saved App Store Connect key. '
       + 'Requires app admin rights (app.update_settings). The link works for 7 days and for several iPhones (at most 100 per app); share it only with people who should install the app. '
-      + 'Returns url, expires_at, apple_key_saved and steps. After iPhones register, run capgo_setup_ios_signing (ad_hoc) or simply build again if the app already builds Ad Hoc, then give the install link from capgo_get_build_install_link.',
+      + 'Returns url, expires_at, apple_key_saved and steps. After iPhones register, run capgo_setup_ios_signing (ad_hoc), then build again, then give the install link from capgo_get_build_install_link.',
     input: { appId },
     annotations: WRITE,
     request: input => ({ method: 'POST', path: '/build/ios/devices/link', body: { app_id: input.appId } }),

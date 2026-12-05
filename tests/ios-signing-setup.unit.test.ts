@@ -23,7 +23,12 @@ const state = vi.hoisted(() => ({
   onLoad: null as null | (() => void),
 }))
 
-async function mockStoreWithVersion(_c: unknown, input: { incoming: Record<string, string>, onlyIfKeyAbsent?: string, expectedVersion?: string | null }) {
+async function mockStoreWithVersion(_c: unknown, input: {
+  incoming: Record<string, string>
+  onlyIfKeyAbsent?: string
+  expectedVersion?: string | null
+  verifyInTx?: (client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }> }) => Promise<void>
+}) {
   state.onStore?.(input)
   if (input.onlyIfKeyAbsent && state.stored[input.onlyIfKeyAbsent]) {
     const err = new Error('key exists') as Error & { status: number, cause: { error: string } }
@@ -37,6 +42,15 @@ async function mockStoreWithVersion(_c: unknown, input: { incoming: Record<strin
     err.status = 409
     err.cause = { error: 'build_credentials_conflict' }
     throw err
+  }
+  if (input.verifyInTx) {
+    await input.verifyInTx({
+      query: async (sql: string, params?: unknown[]) => {
+        state.queries.push({ sql, params })
+        state.txQueries.push({ sql, params })
+        return { rows: sql.startsWith('SELECT') ? state.devices : [] }
+      },
+    })
   }
   state.stores.push({ ...input.incoming })
   Object.assign(state.stored, input.incoming)
@@ -79,6 +93,33 @@ vi.mock('../supabase/functions/_backend/public/build/credentials.ts', () => ({
         return { rows: state.buildRow ? [state.buildRow] : [] }
       if (sql.includes('FROM public.apps') && sql.includes('FOR UPDATE'))
         return { rows: state.ownerOrg ? [{ owner_org: state.ownerOrg }] : [] }
+      if (sql.includes('DELETE FROM public.app_code_sync')) {
+        return {
+          rows: state.codeSyncRow
+            ? [{
+                row_owner_org: state.codeSyncRow.owner_org,
+                current_owner_org: state.ownerOrg,
+                repository: state.codeSyncRow.repository,
+                branch: state.codeSyncRow.branch,
+              }]
+            : [],
+        }
+      }
+      if (sql.includes('INSERT INTO public.app_code_sync')) {
+        return {
+          rows: [{
+            app_id: params?.[0],
+            owner_org: params?.[1],
+            provider: 'github',
+            repository: params?.[2],
+            branch: params?.[3],
+            ciphertext: params?.[4],
+            key_version: params?.[5],
+            account_login: params?.[6],
+            updated_at: '2026-12-05T00:00:00.000Z',
+          }],
+        }
+      }
       if (sql.includes('FROM public.app_code_sync'))
         return { rows: state.codeSyncRow ? [state.codeSyncRow] : [] }
       if (sql.includes('UPDATE public.app_code_sync') && sql.includes('RETURNING'))
@@ -114,9 +155,9 @@ vi.mock('../supabase/functions/_backend/public/build/terminal.ts', () => ({
 
 const { createSignedLinkToken } = await import('../supabase/functions/_backend/utils/signed_link.ts')
 const { keystoreSha256FromStored, setupAndroidSigning } = await import('../supabase/functions/_backend/public/build/android_signing.ts')
-const { getCodeSync, openCodeSyncToken, putCodeSync, terminalGitSync } = await import('../supabase/functions/_backend/public/build/code_sync.ts')
+const { deleteCodeSync, getCodeSync, openCodeSyncToken, putCodeSync, terminalGitSync } = await import('../supabase/functions/_backend/public/build/code_sync.ts')
 const { createInstallLink } = await import('../supabase/functions/_backend/public/build/install.ts')
-const { iosRegistrationCallback } = await import('../supabase/functions/_backend/public/build/ios_devices.ts')
+const { iosRegistrationCallback, iosRegistrationDone } = await import('../supabase/functions/_backend/public/build/ios_devices.ts')
 const { setupIosSigning } = await import('../supabase/functions/_backend/public/build/ios_signing.ts')
 
 const envMap: Record<string, string> = {
@@ -737,12 +778,138 @@ describe('code sync key rotation', () => {
     state.codeSyncUpdateMatches = false
     await expect(putCodeSync(c, 'user-1', { app_id: 'com.example.app', repository: 'octo/app', branch: 'dev', token: '' }, ghFetch))
       .rejects.toMatchObject({ status: 409, cause: { error: 'code_sync_conflict' } })
+
+    // Full save that pauses during GitHub verification while app transfers to org-2 must fail with 409
+    // instead of overwriting org-2's row with owner_org = org-1.
+    state.ownerOrg = 'org-1'
+    state.queries = []
+    state.txQueries = []
+    const ghFetchDuringTransfer = async (url: string) => {
+      state.ownerOrg = 'org-2'
+      return url.endsWith('/user')
+        ? Response.json({ login: 'octo' })
+        : Response.json({ permissions: { push: true }, default_branch: 'main' })
+    }
+    const ghToken = 'github_pat_11AAAAAAA0abcdefghijklmnopqrstuvwxyz0123456789'
+    await expect(putCodeSync(c, 'user-1', { app_id: 'com.example.app', repository: 'octo/app', branch: 'main', token: ghToken }, ghFetchDuringTransfer))
+      .rejects.toMatchObject({ status: 409, cause: { error: 'code_sync_conflict' } })
+    expect(state.txQueries.some(q => q.sql.includes('SELECT owner_org FROM public.apps WHERE app_id = $1 FOR UPDATE'))).toBe(true)
+    expect(state.txQueries.some(q => q.sql.includes('INSERT INTO public.app_code_sync'))).toBe(false)
+
+    // Saving over or deleting a former org's row after transfer must NOT leak the former org's repo in destination audit logs.
+    state.ownerOrg = 'org-2'
+    state.codeSyncRow = {
+      app_id: 'com.example.app',
+      owner_org: 'org-1',
+      provider: 'github',
+      repository: 'secret-former-org/private-repo',
+      branch: 'secret-branch',
+      ciphertext: sealed.ciphertext,
+      key_version: sealed.keyVersion,
+      account_login: 'former-user',
+      updated_at: microTimestamp,
+    }
+    state.queries = []
+    const saveAfterTransfer = await putCodeSync(c, 'user-2', { app_id: 'com.example.app', repository: 'org2/app', branch: 'main', token: ghToken }, ghFetch)
+    expect(saveAfterTransfer.status).toBe(200)
+    const saveAudit = state.queries.find(q => q.sql.includes('INSERT INTO public.audit_logs'))
+    expect(saveAudit?.params?.[1]).toBe('INSERT')
+    expect(saveAudit?.params?.[2]).toBe('org-2')
+    expect(saveAudit?.params?.[4]).toBeNull()
+
+    state.queries = []
+    const delAfterTransfer = await deleteCodeSync(c, 'user-2', 'com.example.app')
+    expect(delAfterTransfer.status).toBe(200)
+    const delAudit = state.queries.find(q => q.sql.includes('INSERT INTO public.audit_logs'))
+    expect(delAudit?.params?.[1]).toBe('DELETE')
+    expect(delAudit?.params?.[2]).toBe('org-2')
+    expect(delAudit?.params?.[4]).toBeNull()
+  })
+})
+
+describe('iOS registration done page & failed-device signing setup', () => {
+  beforeEach(() => {
+    stubTestEnv()
+    state.stored = {}
+    state.devices = []
+    state.stores = []
+    state.queries = []
+    state.txQueries = []
+    state.ownerOrg = 'org-1'
+    state.onStore = null
+    state.onLoad = null
+  })
+
+  it('does not promise Ad Hoc install works when no Apple key is saved on the done page', async () => {
+    const exp = Math.floor(Date.now() / 1000) + 3600
+    const token = await createSignedLinkToken(envMap.BUILD_CREDENTIALS_UPLOAD_SECRET, 'ios_device_registration', {
+      app_id: 'com.example.app',
+      owner_org: 'org-1',
+      user_id: 'user-1',
+      apikey_id: null,
+    }, exp)
+    const makeDoneCtx = () => ({
+      env: envMap,
+      get: () => 'request-id',
+      req: { query: () => undefined },
+    }) as never
+
+    const noKeyHtml = await (await iosRegistrationDone(makeDoneCtx(), token)).text()
+    expect(noKeyHtml).toContain('This iPhone is registered')
+    expect(noKeyHtml).toContain('App Store Connect API key')
+    expect(noKeyHtml).not.toContain('the install link it gives will work')
+
+    state.stored = { APPLE_KEY_ID: 'K1', APPLE_ISSUER_ID: 'I1', APPLE_KEY_CONTENT: 'KEY' }
+    const withKeyHtml = await (await iosRegistrationDone(makeDoneCtx(), token)).text()
+    expect(withKeyHtml).toContain('run iOS signing setup (Ad Hoc)')
+  })
+
+  it('ignores retained apple_device_id on failed devices instead of failing with 409', async () => {
+    const p8 = await exportPKCS8((await generateKeyPair('ES256', { extractable: true })).privateKey)
+    state.stored = { APPLE_KEY_ID: 'KEY123', APPLE_ISSUER_ID: 'ISS456', APPLE_KEY_CONTENT: p8 }
+    state.devices = [
+      { id: 'd1', udid: '00008110-0001111111111111', name: 'Good iPhone', status: 'pending', apple_device_id: null },
+      // Device from an earlier team that retains an old apple_device_id and fails on the current team.
+      { id: 'd2', udid: '00008110-0002222222222222', name: 'Bad iPhone', status: 'failed', apple_device_id: 'OLD_TEAM_DEV_ID' },
+    ]
+    const fetchMock = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (url.includes('/v1/certificates') && method === 'GET')
+        return Response.json({ data: [] })
+      if (url.includes('/v1/certificates') && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as { data: { attributes: { csrContent: string } } }
+        return Response.json({ data: { id: 'CERT1', attributes: { certificateContent: issueCertificate(body.data.attributes.csrContent), expirationDate: '2027-12-04T00:00:00Z' } } })
+      }
+      if (url.includes('/v1/devices') && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as { data: { attributes: { udid: string } } }
+        if (body.data.attributes.udid === '00008110-0002222222222222')
+          return Response.json({ errors: [{ status: '409', code: 'ENTITY_ERROR', detail: 'Device already registered on another team' }] }, { status: 409 })
+        state.devices[0]!.status = 'registered'
+        state.devices[0]!.apple_device_id = 'DEV1'
+        return Response.json({ data: { id: 'DEV1', attributes: { udid: body.data.attributes.udid, status: 'ENABLED' } } })
+      }
+      if (url.includes('/v1/devices') && method === 'GET')
+        return Response.json({ data: [] })
+      if (url.includes('/v1/bundleIds') && method === 'GET')
+        return Response.json({ data: [{ id: 'BID1', attributes: { identifier: 'com.example.app' } }] })
+      if (url.includes('/v1/profiles') && method === 'GET')
+        return Response.json({ data: [] })
+      if (url.includes('/v1/profiles') && method === 'POST')
+        return Response.json({ data: { id: 'PROF1', attributes: { name: 'Capgo com.example.app AdHoc', profileContent: btoa('prof'), expirationDate: '2027-12-04T00:00:00Z' } } })
+      return Response.json({ data: [] })
+    }
+    const result = await setupIosSigning(c, { appId: 'com.example.app', distribution: 'ad_hoc', actor: { userId: 'u1', apikeyId: null, apikeyName: null }, fetchImpl: fetchMock })
+    expect(result.registered_devices).toBe(1)
+    expect(result.failed_devices).toHaveLength(1)
+    expect(result.failed_devices[0]?.name).toBe('Bad iPhone')
   })
 })
 
 describe('iOS device registration pooled transaction', () => {
   beforeEach(() => {
     stubTestEnv()
+    state.stored = {}
     state.queries = []
     state.txQueries = []
     state.poolConnects = 0
