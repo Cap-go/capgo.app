@@ -196,9 +196,7 @@ describe.each(['new', 'existing'] as const)('%s-account invitation delivery with
       expect(responses.map(response => response.status)).toEqual(Array.from({ length: 8 }).fill(200))
       expect(fixture.send).toHaveBeenCalledOnce()
       const content = fixture.send.mock.calls[0]![0] as { subject: string, html: string, text: string }
-      expect(content.subject).toBe(kind === 'new'
-        ? `[Capgo]: Join ${fixture.orgName} org & create account`
-        : `[Capgo]: Join ${fixture.orgName} with your account`)
+      expect(content.subject).toBe(`Join ${fixture.orgName} on Capgo`)
       expect(content.text).toContain(kind === 'new'
         ? `/invitation?invite_magic_string=token-${fixture.orgId}`
         : `/dashboard?invite_org=${fixture.orgId}`)

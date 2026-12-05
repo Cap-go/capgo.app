@@ -1,0 +1,27 @@
+{%- assign strategy = event.details.disable_auto_update | default: '' | strip | downcase -%}
+{%- assign channel = event.details.channel | default: 'release' | escape -%}
+{%- assign new_name = event.details.version_new_name | default: 'the new bundle' | escape -%}
+{%- assign old_name = event.details.version_old_name | default: 'the previous bundle' | escape -%}
+{%- assign min_version = event.details.min_update_version | default: '' | escape -%}
+{%- assign new_core = event.details.version_new_name | default: '' | split: '-' | first | split: '+' | first -%}
+{%- assign new_parts = new_core | split: '.' -%}
+{%- assign new_major = new_parts[0] -%}
+{%- assign new_minor = new_parts[1] -%}
+{%- assign new_patch = new_parts[2] -%}
+<p>Hi {{ visitor.first_name | default: 'there' | escape }},</p>
+<p>Your bundle <strong>{{ new_name }}</strong> for <strong>{{ event.details.app_name | default: event.details.app_id | default: 'your app' | escape }}</strong> uses different native dependencies from <strong>{{ old_name }}</strong>, the bundle the <strong>{{ channel }}</strong> channel served before.</p>
+<p><strong>Devices on the older store build won't get it.</strong>
+{%- if strategy == 'major' and new_major != blank %} The channel uses the <strong>major</strong> update strategy: store builds below <strong>{{ new_major }}.0.0</strong> keep their current bundle. Only devices that install store build {{ new_major }}.0.0 or newer get {{ new_name }}.
+{%- elsif strategy == 'minor' and new_minor != blank %} The channel uses the <strong>minor</strong> update strategy: only devices on store builds <strong>{{ new_major }}.{{ new_minor }}.x</strong> get {{ new_name }}. Other store builds keep their current bundle.
+{%- elsif strategy == 'patch' and new_patch != blank %} The channel uses the <strong>patch</strong> update strategy: only devices on store build <strong>{{ new_major }}.{{ new_minor }}.{{ new_patch }}</strong> get {{ new_name }}. Other store builds keep their current bundle.
+{%- elsif strategy == 'version_number' and min_version != blank %} The channel uses the <strong>minimum update version</strong> strategy: store builds below <strong>{{ min_version }}</strong> keep their current bundle. Only devices on store build {{ min_version }} or newer get {{ new_name }}.
+{%- else %} The channel's update strategy keeps this bundle away from store builds that still have the native code of {{ old_name }}.
+{%- endif %}</p>
+<p>So only some of your users get this update for now: those on a store build with the matching native code (new installs and users who updated from the store). Everyone else safely stays on their current bundle until they install that store build. There is nothing to roll back.</p>
+<p>If you haven't yet, publish the native build with the matching dependencies to the App Store / Play Store (or build it with <a href="https://capgo.app/native-build/">Capgo Builder</a>) so the rest of your users can get it. The console shows how many active devices each channel change reaches before you confirm it.</p>
+{% if event.details.app_id != blank and event.details.version_new_id != blank %}
+<p><a href="https://console.capgo.app/app/{{ event.details.app_id | url_encode }}/bundle/{{ event.details.version_new_id | url_encode }}/dependencies{% if event.details.version_old_id != blank %}?compare={{ event.details.version_old_id | url_encode }}{% endif %}" style="display: inline-block; padding: 12px 20px; background-color: #2563eb; border-radius: 6px; color: #ffffff; text-decoration: none; font-weight: bold;">Review native dependency changes</a></p>
+{% else %}
+<p><a href="https://console.capgo.app/apps" style="display: inline-block; padding: 12px 20px; background-color: #2563eb; border-radius: 6px; color: #ffffff; text-decoration: none; font-weight: bold;">Review your app in Capgo</a></p>
+{% endif %}
+<p>Need help? Reply to this email.</p>
