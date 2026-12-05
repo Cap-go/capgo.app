@@ -8,6 +8,7 @@ import {
   lookupStoredCredentials,
   prescanChecksSplitWithStored,
   resolveCredentialLayers,
+  splitStoredFallback,
 } from '../src/build/credentials-source'
 
 // Placeholder values only: they stand in for secrets and must never show up in summaries.
@@ -208,6 +209,22 @@ describe('stored credentials lookup', () => {
     }
     expect((await lookupStoredCredentials('ios', { canUseStored: async () => true, getStatus: failing })).status).toBe('error')
     expect((await lookupStoredCredentials('ios', { canUseStored: failing, getStatus: status(true) })).status).toBe('error')
+  })
+})
+
+describe('stored-mode fallback layer', () => {
+  it('sends local saved file keys as fallback, below the stored set, and flags/env as overrides', async () => {
+    const result = await resolve({
+      useStoredCredentials: true,
+      cli: { CAPGO_STORE_SUBMIT_REVIEW: 'true' },
+      env: { APPLE_ISSUER_ID: 'env-issuer' },
+      saved: { ...LOCAL_IOS, PLAY_CONFIG_JSON: 'local-play' },
+      lookup: { status: 'available', keys: STORED_IOS_KEYS },
+    })
+    const { sent, fallback } = splitStoredFallback(result.credentials, result.sources)
+    expect(sent).toEqual({ CAPGO_STORE_SUBMIT_REVIEW: 'true', APPLE_ISSUER_ID: 'env-issuer' })
+    // Never in the override layer, so a key stored after the lookup still wins on Capgo.
+    expect(fallback).toEqual({ CAPGO_IOS_SCHEME: 'LocalOnlyScheme', PLAY_CONFIG_JSON: 'local-play' })
   })
 })
 

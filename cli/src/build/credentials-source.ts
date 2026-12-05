@@ -159,8 +159,10 @@ export interface ResolvedCredentials {
  * Merge the credential layers for the chosen mode.
  * - local:  local file < env < flags (the historical behavior)
  * - stored: local file (only keys Capgo does not store) < stored < env < flags.
- *           `storedKeys` null means unknown: the local file is then not sent at all,
- *           so it can never shadow a stored key.
+ *           `storedKeys` null means unknown: the local file is then not used at all.
+ *           request.ts sends the local-file keys as `fallback_credentials` (see splitStoredFallback),
+ *           which Capgo merges under the stored set, so a stale `storedKeys` snapshot never lets
+ *           the file shadow a key stored after the lookup.
  */
 export function resolveCredentialLayers(input: {
   platform: CredentialsPlatform
@@ -225,6 +227,28 @@ export function prescanChecksSplitWithStored(sources: Record<string, CredentialS
   if (sentLocally('ANDROID_KEYSTORE_FILE') && ['KEYSTORE_KEY_ALIAS', 'KEYSTORE_KEY_PASSWORD', 'KEYSTORE_STORE_PASSWORD'].some(stored))
     skip.push('android/keystore-opens', 'android/keystore-expiry')
   return skip
+}
+
+/**
+ * Stored mode: split the merged set into what overrides the stored credentials (flags, env,
+ * project-derived values) and the local saved file values Capgo merges UNDER the stored set
+ * (`fallback_credentials`), so a key stored after the CLI's lookup still wins.
+ */
+export function splitStoredFallback(
+  credentials: Record<string, string | undefined>,
+  sources: Record<string, CredentialSource>,
+): { sent: Record<string, string>, fallback: Record<string, string> } {
+  const sent: Record<string, string> = {}
+  const fallback: Record<string, string> = {}
+  for (const [key, value] of Object.entries(credentials)) {
+    if (value === undefined)
+      continue
+    if (sources[key] === 'local-file')
+      fallback[key] = value
+    else
+      sent[key] = value
+  }
+  return { sent, fallback }
 }
 
 const SOURCE_LABELS: Record<CredentialSource, string> = {

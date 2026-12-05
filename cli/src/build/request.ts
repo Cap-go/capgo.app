@@ -77,7 +77,7 @@ import { createBuildCancellationSignalHandler, requestBuildCancellation } from '
 import { loadCredentialsFromEnv, loadSavedPlatformCredentialsWithPath, MIN_OUTPUT_RETENTION_SECONDS, parseAndroidPlayStoreReleaseStatus, parseAndroidPlayStoreTrack, parseInAppUpdatePriority, parseOptionalBoolean, parseOutputRetentionSeconds } from './credentials'
 import { buildProvisioningMap } from './credentials-command'
 import { fetchRemoteCredentialsStatus } from './credentials-remote'
-import { applyStoredLookup, decideCredentialsMode, formatCredentialSources, hasProvidedSigningCredentials, lookupStoredCredentials, prescanChecksSplitWithStored, resolveCredentialLayers, STORED_CREDENTIALS_LOOKUP_TIMEOUT_MS } from './credentials-source'
+import { applyStoredLookup, decideCredentialsMode, formatCredentialSources, hasProvidedSigningCredentials, lookupStoredCredentials, prescanChecksSplitWithStored, resolveCredentialLayers, splitStoredFallback, STORED_CREDENTIALS_LOOKUP_TIMEOUT_MS } from './credentials-source'
 import { withCwd } from './cwd'
 import { parseDebugSymbolsUrl, writeBuildOutputRecord } from './output-record'
 import { promptXcodeVersion } from './variants'
@@ -1290,6 +1290,8 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
     const buildEnv = parseBuildEnv(options.buildEnv)
     if (mergedCredentials && Object.keys(buildEnv).length > 0) {
       Object.assign(mergedCredentials, buildEnv)
+      for (const key of Object.keys(buildEnv))
+        resolvedCredentials.sources[key] = 'flag'
       log.info(`ℹ️  Build env: ${Object.keys(buildEnv).join(', ')}`)
     }
     // --no-playstore-upload: null out PLAY_CONFIG_JSON so it never reaches the builder
@@ -1308,8 +1310,13 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
     })
 
     const nativeProjectDir = getPlatformDirFromCapacitorConfig(config?.config, platform)
-    if (mergedCredentials && nativeProjectDir)
-      Object.assign(mergedCredentials, nativeProjectDirCredentials(platform, nativeProjectDir))
+    if (mergedCredentials && nativeProjectDir) {
+      const projectDirCredentials = nativeProjectDirCredentials(platform, nativeProjectDir)
+      Object.assign(mergedCredentials, projectDirCredentials)
+      // Derived from the project, not the saved file: never a lower-priority fallback.
+      for (const key of Object.keys(projectDirCredentials))
+        delete resolvedCredentials.sources[key]
+    }
 
     // No Xcode pinned (flag, env or saved credentials): in a terminal, offer the variants the
     // builder has right now. Stored credentials may carry their own pin, so leave those alone.
@@ -1555,8 +1562,13 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
       log.info('ℹ️  --skip-marketing-version-bump not specified, marketing version will be auto-bumped when already released (default)')
     }
 
+    // Stored mode: local saved file values go in fallback_credentials, which Capgo merges UNDER
+    // the stored set. A key stored after the lookup above therefore still wins over the file.
+    const { sent: sentCredentials, fallback: fallbackCredentials } = useStoredCredentials
+      ? splitStoredFallback(mergedCredentials, resolvedCredentials.sources)
+      : { sent: mergedCredentials, fallback: {} }
     const { buildOptions: buildOptionsPayload, buildCredentials: buildCredentialsPayload } = splitPayload(
-      mergedCredentials,
+      sentCredentials,
       platform,
       options.buildMode || 'release',
       pack.version,
@@ -1571,9 +1583,10 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
       app_id: appId,
       platform,
       build_mode: options.buildMode || 'release',
-      build_options: useStoredCredentials ? explicitBuildOptions(buildOptionsPayload, mergedCredentials) : buildOptionsPayload,
+      build_options: useStoredCredentials ? explicitBuildOptions(buildOptionsPayload, sentCredentials) : buildOptionsPayload,
       build_credentials: buildCredentialsPayload,
       ...(useStoredCredentials ? { use_stored_credentials: true } : {}),
+      ...(useStoredCredentials && Object.keys(fallbackCredentials).length > 0 ? { fallback_credentials: fallbackCredentials } : {}),
       ...(useStoredCredentials && options.playstoreUpload === false ? { playstore_upload: false } : {}),
       ...(iosDependencyManager ? { ios_dependency_manager: iosDependencyManager } : {}),
       ...buildJobCachePayload({ cache: options.cache, cacheKey: options.cacheKey }),
