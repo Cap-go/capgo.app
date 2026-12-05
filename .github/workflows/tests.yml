@@ -142,6 +142,7 @@ jobs:
             capgo:
               - 'skills/**'
               - 'cli/skills/**'
+              - 'vendor/capgo-skills/**'
               - 'cli/src/mcp/skill-catalog.ts'
               - 'cli/src/mcp/skills.generated.json'
               - 'aliproxy/**'

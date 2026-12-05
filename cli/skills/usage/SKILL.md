@@ -17,7 +17,7 @@ TanStack Intent skills should stay focused and under the validator line limit, s
 
 ## MCP skill discovery
 
-Both MCP servers advertise five workflow guides: `check-update-health`, `ship-live-update`, `native-builds`, `organization-management`, and `usage`. The detailed CLI guides remain available through `resources/list` and `capgo_get_skill` at `skill://capgo/observe/SKILL.md` and `skill://capgo/release-management/SKILL.md`. Read the appropriate guide before using its commands.
+Both MCP servers advertise five workflow guides: `check-update-health`, `ship-live-update`, `native-builds`, `organization-management`, and `usage`. The detailed CLI guides remain available through `resources/list` and `capgo_get_skill` at `skill://capgo/observe/SKILL.md` and `skill://capgo/release-management/SKILL.md`. The full public Capacitor and Capgo skill library from `Cap-go/capgo-skills` is returned in the `library` field of `capgo_list_skills` (pass `query` to filter it) and is readable with `capgo_get_skill`. Read the appropriate guide before using its commands.
 
 ## Shared invocation rules
 

@@ -1,0 +1,25 @@
+{
+  "version": "1.2.0",
+  "organization": "Capgo",
+  "date": "October 2026",
+  "abstract": "Set up and use Tailwind CSS v4 in Capacitor apps: CSS-first config with @import, @theme, @utility and @custom-variant, Vite/PostCSS plugins, v3 upgrade, WebView browser floor, safe-area and platform variants, dark mode, and touch-friendly patterns.",
+  "triggers": [
+    "tailwind",
+    "tailwind v4",
+    "tailwindcss capacitor",
+    "@tailwindcss/vite",
+    "@tailwindcss/postcss",
+    "tailwind.config.js",
+    "@theme",
+    "tailwind upgrade",
+    "tailwind safe area",
+    "tailwind dark mode"
+  ],
+  "references": [
+    "https://tailwindcss.com/docs/installation/using-vite",
+    "https://tailwindcss.com/docs/upgrade-guide",
+    "https://tailwindcss.com/docs/theme",
+    "https://tailwindcss.com/docs/compatibility",
+    "https://tailwindcss.com/docs/dark-mode"
+  ]
+}
