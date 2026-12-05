@@ -53,7 +53,6 @@ const EXPIRY_WARNING_MS = 30 * 24 * 60 * 60 * 1000
 
 const rows = ref<StoredRow[]>([])
 const loading = ref(true)
-const loadError = ref(false)
 const canManage = ref(false)
 const search = ref('')
 const currentPage = ref(1)
@@ -93,7 +92,6 @@ const visibleRows = computed(() => {
 
 async function loadCredentials() {
   loading.value = true
-  loadError.value = false
   try {
     const { data, error } = await invokeCapgoApi<{ platforms: PlatformStatus[] }>(`build/credentials/session?app_id=${encodeURIComponent(props.appId)}`, { method: 'GET' })
     if (error || !data)
@@ -105,7 +103,7 @@ async function loadCredentials() {
   catch (error) {
     console.error('Cannot load stored signing credentials', error)
     rows.value = []
-    loadError.value = true
+    toast.error(t('signing-load-failed'))
   }
   finally {
     loading.value = false
@@ -359,13 +357,6 @@ watch(() => props.appId, init)
       <p class="mt-1 text-sm text-slate-600 dark:text-slate-300">
         {{ t('signing-credentials-description') }}
       </p>
-    </div>
-
-    <div v-if="loadError" role="alert" class="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200" data-test="signing-load-error">
-      {{ t('signing-load-failed') }}
-      <button type="button" class="ml-2 underline" @click="loadCredentials">
-        {{ t('retry') }}
-      </button>
     </div>
 
     <div class="flex flex-col overflow-hidden bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10" data-test="signing-credentials-table">
