@@ -168,6 +168,8 @@ Capgo uses a hybrid of tonal layering and light structural shadows. The default 
 
 ## 5. Components
 
+For the full mapping of which Vue component in `src/components/` to use for each role — and the rule to extend existing components to be more composable rather than creating duplicates — see [docs/frontend-ui-components.md](docs/frontend-ui-components.md).
+
 ### Buttons
 - **Shape:** Gently rounded rectangles (8px) for most actions, circles only for icon-only affordances.
 - **Primary:** DaisyUI primary uses Dusk Control with white text. Direct route actions also use azure or Tailwind blue when selection/action continuity matters.

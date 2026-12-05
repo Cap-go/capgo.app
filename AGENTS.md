@@ -386,6 +386,52 @@ indexed parent that provides the app or org scope.
 - Generated database types live in `src/types/database.types.ts` (copied to
   the backend by `scripts/getTypes.mjs`).
 
+## Frontend UI Components & Reuse
+
+Before creating a new `.vue` component in `src/components/`, read
+**[docs/frontend-ui-components.md](docs/frontend-ui-components.md)** and
+**[DESIGN.md](DESIGN.md)**.
+
+- **Never create a component that duplicates an existing one.** Check
+  `src/components/` and `src/composables/` first (`unplugin-vue-components`
+  auto-registers components in `src/components/`).
+- **Make existing components more composable instead of cloning them.** If an
+  existing component almost fits, extend it with backward-compatible optional
+  props, named slots (`header`, `actions`, `footer`, `prefix`, `suffix`),
+  variants/density options, or a shared composable rather than adding a parallel
+  near-duplicate.
+- **Do not hand-roll base primitives inside feature files.** Avoid new bespoke
+  `<Teleport to="body"><dialog>` or `fixed inset-0` modals, manual
+  `getBoundingClientRect()` popovers, raw inline `<svg>` spinners, custom
+  toasts, or repeated clipboard/toolbar boilerplate.
+- **Use the canonical component for each role:**
+  - **App page wrapper / not-found**: `AppPageFrame.vue` + `useAppPage.ts` (and
+    `AppPageNotFound.vue`), `AuthPageShell.vue` for auth pages
+  - **Headers, intros & tabs**: `PageHeader.vue`, `SectionIntro.vue`, `Tabs.vue`
+  - **Dialogs & modals**: `useDialogV2Store()` + `DialogV2.vue` for
+    confirmations/prompts/single-step dialogs; `BillingModal.vue` (or a
+    generalized shared `ModalDialog.vue`) for declarative slot-based modals;
+    `FilterModal.vue` for table filters
+  - **Popovers**: `InfoPopover.vue` for inline info hints; `useAnchorPopover.ts`
+    for teleported viewport-clamped popovers
+  - **Tables & key-value rows**: `DataTable.vue` (paginated/searchable/sortable
+    data), `TableLog.vue` (date-range log tables), `InfoRow.vue`
+    (settings/detail rows)
+  - **Forms & controls**: `FormField.vue`, `FormCheckbox.vue`, `Toggle.vue`,
+    `SearchInput.vue`, `RoleSelect.vue`, `DateRangePicker.vue`,
+    `VueTurnstile.vue`, and DaisyUI `d-btn` / `d-select` / `d-badge`
+  - **Loaders & states**: `PageLoader.vue` / `CapgoLoader.vue` (page/card
+    waits), `Spinner.vue` (inline/button waits), `EmptyState.vue`,
+    `FailedCard.vue`, `UnpaidState.vue`
+  - **Charts & analytics**: `ChartCard.vue`, `ChartLegend.vue`, `lazyCharts.ts`,
+    `PeriodDaySelector.vue`, `BuildChartControls.vue`,
+    `NativeDeviceMetricCard.vue`, `useDashboardRequestState.ts`
+  - **Toasts & billing banner**: `vue-sonner` (`toast.*` via `Toast.vue`),
+    `Banner.vue`
+- When touching duplicated areas listed in
+  [docs/frontend-ui-components.md](docs/frontend-ui-components.md#known-mutualization-opportunities-refactor-backlog),
+  converge onto the shared primitive rather than adding another copy.
+
 
 ### Replica Data Contract (CRITICAL)
 

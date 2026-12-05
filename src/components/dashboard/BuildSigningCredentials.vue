@@ -72,7 +72,7 @@ const fields = {
     ['APP_STORE_CONNECT_TEAM_ID', 'text', 'signing-team-id'],
     ['APPLE_KEY_ID', 'text', 'signing-apple-key-id'],
     ['APPLE_ISSUER_ID', 'text', 'signing-apple-issuer-id'],
-    ['APPLE_KEY_CONTENT', '.p8', 'signing-apple-upload-key'],
+    ['APPLE_KEY_CONTENT', '.p8,text/plain,application/octet-stream', 'signing-apple-upload-key'],
   ],
   android: [
     ['ANDROID_KEYSTORE_FILE', '.jks,.keystore', 'signing-keystore'],
@@ -374,7 +374,7 @@ watch(() => props.appId, init)
 </script>
 
 <template>
-  <section class="mb-6" data-test="signing-credentials">
+  <section id="signing-credentials" class="mb-6" data-test="signing-credentials">
     <div class="mb-3">
       <h2 class="text-lg font-semibold">
         {{ t('signing-credentials') }}

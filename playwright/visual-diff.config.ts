@@ -478,6 +478,36 @@ async function prepareBuildsWithResults(page: Page, open: 'table' | 'detail' | '
   await target.scrollIntoViewIfNeeded()
 }
 
+async function mockCodeSyncConfigured(page: Page) {
+  await page.route('**/build/code-sync?app_id=**', route => route.fulfill({ json: {
+    app_id: 'com.demo.app',
+    configured: true,
+    provider: 'github',
+    repository: 'demo-org/demo-app',
+    repository_url: 'https://github.com/demo-org/demo-app',
+    branch: 'main',
+    account_login: 'demo-user',
+    updated_at: '2026-12-01T00:00:00.000Z',
+    setup_url: 'https://console.capgo.app/app/com.demo.app/builds/credentials#code-sync',
+  } }))
+}
+
+async function prepareBuildsCodeSync(page: Page, width = 1440) {
+  await page.setViewportSize({ width, height: 900 })
+  await mockCodeSyncConfigured(page)
+  await page.route('**/app/com.demo.app/ota-key-vault*', route => route.fulfill({
+    json: { app_id: 'com.demo.app', configured: false, revision: 0, public_key_sha256: null, updated_at: null, envelope_access: true },
+  }))
+  await page.reload()
+  await page.locator('[data-test="signing-credentials"]').waitFor({ state: 'visible', timeout: 120_000 })
+  const section = page.locator('#code-sync')
+  if (process.env.VISUAL_DIFF_PHASE === 'after') {
+    await section.waitFor({ state: 'visible', timeout: 120_000 })
+    await section.locator('[data-test="code-sync-status"]').waitFor({ state: 'visible', timeout: 120_000 })
+    await section.scrollIntoViewIfNeeded()
+  }
+}
+
 async function mockAvailableServingRegions(page: Page) {
   await page.route('**/serving_policy/**', route => route.fulfill({
     json: {
@@ -495,6 +525,9 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
   { slug: 'builds-detail', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'detail') },
   { slug: 'builds-next-steps', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'next-steps') },
   { slug: 'builds-table-mobile', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'table', 390) },
+  // Code sync (GitHub) section on Builds > Credentials (#code-sync).
+  { slug: 'builds-code-sync', path: '/app/com.demo.app/builds/credentials#code-sync', auth: true, prepare: page => prepareBuildsCodeSync(page) },
+  { slug: 'builds-code-sync-mobile', path: '/app/com.demo.app/builds/credentials#code-sync', auth: true, prepare: page => prepareBuildsCodeSync(page, 390) },
   { slug: 'builds-detail-mobile', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'detail', 390) },
   { slug: 'builds-next-steps-mobile', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'next-steps', 390) },
   {
@@ -572,6 +605,7 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
     auth: true,
     rendersPaths: ['/app/com.demo.app/builds/credentials'],
     prepare: async (page) => {
+      await mockCodeSyncConfigured(page)
       await routeConsoleQuery(page, 'build_requests', route => route.fulfill(consoleQueryJson([], 0)))
       await page.route('**/app/com.demo.app/onboarding/builder', route => route.fulfill({ json: { canEnable: true } }))
       // Fictional stored credentials so the stored-credentials table renders rows (ignored by bases without it).
@@ -602,6 +636,8 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
       // Older bases show the add form inline; newer ones list stored credentials in a table first.
       await page.getByLabel('Distribution certificate (.p12)').or(page.locator('[data-test="signing-keys"]')).first().waitFor({ state: 'visible' })
       await page.locator('[data-test="ota-key-vault"]').getByText('Stored (revision 42)').waitFor({ state: 'visible' })
+      if (process.env.VISUAL_DIFF_PHASE === 'after')
+        await page.locator('[data-test="code-sync-status"]').waitFor({ state: 'visible' })
     },
   },
   ...[

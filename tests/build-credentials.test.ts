@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto'
+import process from 'node:process'
+import { HTTPException } from 'hono/http-exception'
+import { Hono } from 'hono/tiny'
+import { Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { BASE_URL, createDirectApiKeyWithBindings, getAuthHeaders, getAuthHeadersForCredentials, getSupabaseClient, resetAndSeedAppData, resetAppData, USER_ID_2, USER_PASSWORD } from './test-utils.ts'
+import { putCodeSync } from '../supabase/functions/_backend/public/build/code_sync.ts'
+import { sealBuildCredentials } from '../supabase/functions/_backend/utils/build_credentials_crypto.ts'
+import { BASE_URL, createDirectApiKeyWithBindings, getAuthHeaders, getAuthHeadersForCredentials, getSupabaseClient, POSTGRES_URL, resetAndSeedAppData, resetAppData, USER_ID_2, USER_PASSWORD } from './test-utils.ts'
 
 // Dedicated app/org per run: these tests write stored credentials for their own app only.
 describe('/build/credentials stored native build credentials', () => {
@@ -299,5 +305,106 @@ describe('/build/credentials stored native build credentials', () => {
     expect(body.error).toBe('invalid_build_credentials')
     expect(body.message).toContain('--submit-to-store-review on iOS requires --ios-distribution app_store')
     expect(body.message).not.toContain(certSecret)
+  })
+
+  it('preserves microsecond updated_at on branch-only code sync saves and rejects concurrent updates or deletions in PostgreSQL', async () => {
+    const previousDbUrl = process.env.SUPABASE_DB_URL
+    const previousKey = process.env.BUILD_CREDENTIALS_ENCRYPTION_KEY
+    const testKey = previousKey || 'test-code-sync-key-0123456789abcdef0123456789'
+    process.env.SUPABASE_DB_URL = POSTGRES_URL
+    process.env.BUILD_CREDENTIALS_ENCRYPTION_KEY = testKey
+    const pool = new Pool({ connectionString: POSTGRES_URL })
+    const initialToken = 'github_pat_11AAAAAAA0abcdefghijklmnopqrstuvwxyz0123456789'
+    const rotatedToken = 'github_pat_11BBBBBBB0abcdefghijklmnopqrstuvwxyz0123456789'
+    const runPut = async (body: Record<string, unknown>, fetchImpl: (url: string) => Promise<Response>) => {
+      const app = new Hono()
+      app.onError((err, c) => {
+        if (err instanceof HTTPException)
+          return c.json(err.cause ?? { error: err.message }, err.status)
+        return c.json({ error: err.message }, 500)
+      })
+      app.post('/code-sync', (c) => {
+        c.set('requestId' as never, `test-${id}` as never)
+        c.set('auth' as never, { authType: 'jwt', userId } as never)
+        return putCodeSync(c, userId, body, fetchImpl)
+      })
+      return app.request('http://local/code-sync', { method: 'POST' }, {
+        SUPABASE_DB_URL: POSTGRES_URL,
+        BUILD_CREDENTIALS_ENCRYPTION_KEY: testKey,
+      })
+    }
+    const okGithub = async (url: string) => url.endsWith('/user')
+      ? Response.json({ login: 'octo' })
+      : Response.json({ permissions: { push: true }, default_branch: 'main' })
+
+    try {
+      // 1. Create the initial app_code_sync row and force a sub-millisecond updated_at in PostgreSQL.
+      const created = await runPut({ app_id: appId, repository: 'octo/app', branch: 'main', token: initialToken }, okGithub)
+      expect(created.status).toBe(200)
+      await pool.query(
+        'UPDATE public.app_code_sync SET updated_at = $2::timestamptz WHERE app_id = $1',
+        [appId, '2026-12-04 05:19:00.123456+00'],
+      )
+
+      // 2. Unchanged row with microsecond precision (.123456) succeeds on a branch-only save,
+      // even if a concurrent key-rotation reseal rewrites ciphertext without changing updated_at.
+      let resealedOnce = false
+      const resealDuringVerify = async (url: string) => {
+        if (!resealedOnce && url.endsWith('/user')) {
+          resealedOnce = true
+          const resealed = await sealBuildCredentials({ secret: testKey, appId, platform: 'code_sync', credentials: { token: initialToken } })
+          await pool.query('UPDATE public.app_code_sync SET ciphertext = $2, key_version = $3 WHERE app_id = $1', [appId, resealed.ciphertext, resealed.keyVersion])
+        }
+        return okGithub(url)
+      }
+      const branchOnly = await runPut({ app_id: appId, repository: 'octo/app', branch: 'release', token: '' }, resealDuringVerify)
+      expect(branchOnly.status).toBe(200)
+      expect(await branchOnly.json()).toMatchObject({ configured: true, repository: 'octo/app', branch: 'release' })
+
+      // 3. Concurrent token rotation during GitHub verification returns 409 without restoring the stale token.
+      let rotatedCiphertext = ''
+      let rotatedOnce = false
+      const rotateDuringVerify = async (url: string) => {
+        if (!rotatedOnce && url.endsWith('/user')) {
+          rotatedOnce = true
+          const rot = await runPut({ app_id: appId, repository: 'octo/app', branch: 'release', token: rotatedToken }, okGithub)
+          expect(rot.status).toBe(200)
+          rotatedCiphertext = (await pool.query<{ ciphertext: string }>('SELECT ciphertext FROM public.app_code_sync WHERE app_id = $1', [appId])).rows[0]!.ciphertext
+        }
+        return okGithub(url)
+      }
+      const conflictUpdate = await runPut({ app_id: appId, repository: 'octo/app', branch: 'stale-branch', token: '' }, rotateDuringVerify)
+      expect(conflictUpdate.status).toBe(409)
+      expect(await conflictUpdate.json()).toMatchObject({ error: 'code_sync_conflict' })
+      const afterRotation = (await pool.query<{ branch: string, ciphertext: string }>('SELECT branch, ciphertext FROM public.app_code_sync WHERE app_id = $1', [appId])).rows[0]!
+      expect(afterRotation).toEqual({ branch: 'release', ciphertext: rotatedCiphertext })
+
+      // 4. Concurrent disconnect during GitHub verification returns 409 without resurrecting the deleted row.
+      let deletedOnce = false
+      const deleteDuringVerify = async (url: string) => {
+        if (!deletedOnce && url.endsWith('/user')) {
+          deletedOnce = true
+          await pool.query('DELETE FROM public.app_code_sync WHERE app_id = $1', [appId])
+        }
+        return okGithub(url)
+      }
+      const conflictDelete = await runPut({ app_id: appId, repository: 'octo/app', branch: 'after-delete', token: '' }, deleteDuringVerify)
+      expect(conflictDelete.status).toBe(409)
+      expect(await conflictDelete.json()).toMatchObject({ error: 'code_sync_conflict' })
+      const afterDelete = await pool.query('SELECT 1 FROM public.app_code_sync WHERE app_id = $1', [appId])
+      expect(afterDelete.rows).toHaveLength(0)
+    }
+    finally {
+      await pool.query('DELETE FROM public.app_code_sync WHERE app_id = $1', [appId]).catch(() => {})
+      await pool.end()
+      if (previousDbUrl === undefined)
+        delete process.env.SUPABASE_DB_URL
+      else
+        process.env.SUPABASE_DB_URL = previousDbUrl
+      if (previousKey === undefined)
+        delete process.env.BUILD_CREDENTIALS_ENCRYPTION_KEY
+      else
+        process.env.BUILD_CREDENTIALS_ENCRYPTION_KEY = previousKey
+    }
   })
 })

@@ -7,6 +7,8 @@ import IconCopy from '~icons/lucide/copy'
 import AppOnboardingAiButton from './AppOnboardingAiButton.vue'
 import { builderSetupAssistants } from './onboardingDevelopmentEnvironmentOptions'
 
+defineProps<{ copied?: boolean }>()
+
 const emit = defineEmits(['copy'])
 const { t } = useI18n()
 const selectedClient = ref<string>('codex')
@@ -87,7 +89,7 @@ async function copyInstallCommand() {
         <p class="mt-4 text-sm leading-6 text-slate-600 dark:text-slate-300">
           {{ t('builder-checklist-ai-description') }}
         </p>
-        <AppOnboardingAiButton prominent class="mt-4" data-test="builder-checklist-copy-ai" @copy="emit('copy')">
+        <AppOnboardingAiButton prominent :copied="copied" class="mt-4" data-test="builder-checklist-copy-ai" @copy="emit('copy')">
           {{ t('builder-checklist-ai-copy') }}
         </AppOnboardingAiButton>
         <p class="mt-3 text-xs leading-5 text-slate-500 dark:text-slate-400">
