@@ -15,7 +15,10 @@ FROM oven/bun:1.3.11-alpine AS console
 
 WORKDIR /app
 COPY . .
-RUN bun install --frozen-lockfile --ignore-scripts
+# Not --frozen-lockfile: the main CI and deploys install with plain `bun install`, so a pull
+# request whose bun.lock is slightly stale passes everywhere else. Failing only here sent
+# unrelated pull requests red on self-host checks; lockfile drift is not a self-host problem.
+RUN bun install --ignore-scripts
 # Build-time defaults point at a reserved .invalid domain, never at capgo.app: the real values come
 # from /config.js at runtime.
 ENV BRANCH=selfhost \
