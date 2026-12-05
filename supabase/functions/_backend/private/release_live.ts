@@ -5,7 +5,7 @@ import type { VersionUsageChannel } from '../utils/types.ts'
 import { HTTPException } from 'hono/http-exception'
 import { Hono } from 'hono/tiny'
 import { CacheHelper } from '../utils/cache.ts'
-import { buildAppLogFailureChannelFilterCF, buildVersionUsageChannelFilterCF, escapeSqlString, formatDateCF, PUBLIC_FAILURE_ACTIONS, readLegacyCheckFailuresCF, readLegacyDownloadFailsCF, runQueryToCFA } from '../utils/cloudflare.ts'
+import { buildAppLogFailureChannelFilterCF, buildVersionUsageChannelFilterCF, escapeSqlString, formatDateCF, PUBLIC_FAILURE_ACTIONS, readLegacyCheckFailuresCF, readLegacyDownloadFailsCF, runQueryToCFA, VERSION_USAGE_GET_COUNT_SQL } from '../utils/cloudflare.ts'
 import { parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
@@ -315,7 +315,7 @@ function buildSeriesQueryCF(appId: string, versionName: string, startMs: number,
   const channelFilter = buildVersionUsageChannelFilterCF(channel, { includeUnattributedGets: true })
   return `SELECT
   ${seriesBucketCF(bucketMinutes)} AS bucket,
-  sum(if(blob3 = 'get', _sample_interval, 0)) AS get,
+  ${VERSION_USAGE_GET_COUNT_SQL} AS get,
   sum(if(blob3 = 'install', _sample_interval, 0)) AS install,
   sum(if(blob3 = 'fail', _sample_interval, 0)) AS fail
 FROM version_usage

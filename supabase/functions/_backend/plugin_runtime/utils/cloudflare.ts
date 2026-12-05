@@ -11,6 +11,8 @@ import {
   keepAppLogVolumeSample,
   mergeStatsInsightsDeviceCounts,
   resolveAppLogSampleRate,
+  VERSION_USAGE_GET_COUNT_SQL,
+  writeVersionUsageDataPoint,
 } from './appLogSampling.ts'
 import { CacheHelper } from './cache.ts'
 import { canSkipDeviceInfoWrite, DEVICE_INFO_REFRESH_TTL_SECONDS, toComparableDevice } from './deviceComparison.ts'
@@ -189,18 +191,7 @@ export function trackBandwidthUsageCF(c: Context, device_id: string, app_id: str
 }
 
 export function trackVersionUsageCF(c: Context, version_name: string, app_id: string, action: string, channel?: VersionUsageChannel | string | null) {
-  if (!c.env.VERSION_USAGE)
-    return Promise.resolve()
-
-  const channelName = typeof channel === 'string' ? channel : channel?.name
-  const channelId = typeof channel === 'object' && channel?.id ? String(channel.id) : ''
-
-  c.env.VERSION_USAGE.writeDataPoint({
-    blobs: [app_id, version_name, action, channelName ?? '', channelId],
-    indexes: [app_id],
-  })
-
-  return Promise.resolve()
+  return writeVersionUsageDataPoint(c.env.VERSION_USAGE, version_name, app_id, action, channel)
 }
 
 const MAX_STATS_DURATION_MS = 7_200_000
@@ -282,6 +273,7 @@ function appLogDimensionBlobs(dimensions?: AppLogDimensions) {
 export {
   APP_LOG_ACTION_SAMPLE_RATES,
   APP_LOG_DROPPED_ACTIONS,
+  APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
   APP_LOG_TELEMETRY_SAMPLE_RATE,
   APP_LOG_VOLUME_SAMPLE_RATE,
   APP_LOG_VOLUME_SAMPLED_ACTIONS,
@@ -289,6 +281,8 @@ export {
   appLogVolumeSampleRate,
   DOWNLOAD_PROGRESS_SAMPLE_RATE,
   isIntermediateDownloadProgress,
+  VERSION_USAGE_GET_COUNT_SQL,
+  VERSION_USAGE_GET_SAMPLE_RATE,
 } from './appLogSampling.ts'
 
 export function trackLogsCF(c: Context, app_id: string, device_id: string, action: string, version_name: string, metadata?: StatsMetadata, dimensions?: AppLogDimensions) {
@@ -739,7 +733,7 @@ export async function readStatsVersionCF(c: Context, app_id: string, period_star
   blob1 as app_id,
   blob2 as version_name,
   formatDateTime(toStartOfInterval(timestamp, INTERVAL '1' DAY), '%Y-%m-%d') AS date,
-  sum(if(blob3 = 'get', _sample_interval, 0)) AS get,
+  ${VERSION_USAGE_GET_COUNT_SQL} AS get,
   sum(if(blob3 = 'fail', _sample_interval, 0)) AS fail,
   sum(if(blob3 = 'install', _sample_interval, 0)) AS install,
   sum(if(blob3 = 'uninstall', _sample_interval, 0)) AS uninstall
@@ -1377,12 +1371,12 @@ export async function getAppsFromCF(c: Context, referenceDate?: Date): Promise<{
 
 export async function countUpdatesFromLogsCF(c: Context, referenceDate?: Date): Promise<number> {
   const endFilter = referenceDate ? ` AND timestamp < toDateTime('${formatDateCF(referenceDate)}')` : ''
-  const query = `SELECT SUM(_sample_interval) AS count FROM app_log WHERE blob2 = 'get'${endFilter}`
+  const query = `SELECT SUM(_sample_interval * if(double2 > 0, double2, 1.0)) AS count FROM app_log WHERE blob2 = 'get'${endFilter}`
 
   cloudlog({ requestId: c.get('requestId'), message: 'countUpdatesFromLogsCF query', query })
   try {
     const readAnalytics = await runQueryToCFA<{ count: number }>(c, query)
-    return readAnalytics[0].count
+    return Math.round(Number(readAnalytics[0].count))
   }
   catch (e) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error counting updates from logs', error: serializeError(e) })

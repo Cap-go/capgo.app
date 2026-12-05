@@ -9,6 +9,47 @@ const PLUGIN_NOTIFICATION_QUEUE_TTL_SECONDS = 7 * 24 * 60 * 60
 const PLUGIN_NOTIFICATION_QUEUE_MIN_TTL_SECONDS = 60
 const PLUGIN_NOTIFICATION_QUEUE_CACHE_PATH = '/.plugin-notification-queue'
 const PLUGIN_NOTIFICATION_QUEUE_CACHE_TTL_SECONDS = 3600
+/**
+ * Short in-isolate LRU in front of Cache API + SHA-256 hashing.
+ * Stays well inside PLUGIN_NOTIFICATION_QUEUE_CACHE_TTL_SECONDS (1h) so
+ * repeat blocked-device notifications avoid tens of millions of monthly
+ * Cache API lookups and WebCrypto digests per isolate.
+ */
+const PLUGIN_NOTIFICATION_MEMORY_TTL_MS = 10 * 60 * 1000
+const PLUGIN_NOTIFICATION_MEMORY_MAX_ENTRIES = 4096
+const queuedNotificationMemory = new Map<string, number>()
+
+function buildMemoryQueueKey(item: PluginNotificationQueueInput) {
+  return `${item.type}\0${item.orgId}\0${item.eventName}\0${item.uniqId}`
+}
+
+function isQueuedInMemory(memoryKey: string, nowMs = Date.now()): boolean {
+  const expiresAt = queuedNotificationMemory.get(memoryKey)
+  if (expiresAt === undefined)
+    return false
+  if (nowMs >= expiresAt) {
+    queuedNotificationMemory.delete(memoryKey)
+    return false
+  }
+  queuedNotificationMemory.delete(memoryKey)
+  queuedNotificationMemory.set(memoryKey, expiresAt)
+  return true
+}
+
+function rememberQueuedInMemory(memoryKey: string, nowMs = Date.now()) {
+  queuedNotificationMemory.delete(memoryKey)
+  queuedNotificationMemory.set(memoryKey, nowMs + PLUGIN_NOTIFICATION_MEMORY_TTL_MS)
+  if (queuedNotificationMemory.size > PLUGIN_NOTIFICATION_MEMORY_MAX_ENTRIES) {
+    const oldest = queuedNotificationMemory.keys().next().value
+    if (oldest !== undefined)
+      queuedNotificationMemory.delete(oldest)
+  }
+}
+
+/** Clear in-isolate notification queue dedup cache (unit tests only). */
+export function resetPluginNotificationQueueMemoryForTests() {
+  queuedNotificationMemory.clear()
+}
 export interface PluginOrgNotificationQueueItem {
   type: 'org'
   eventName: string
@@ -83,9 +124,14 @@ async function enqueuePluginNotification(c: Context, item: PluginNotificationQue
     return false
   }
 
+  const memoryKey = buildMemoryQueueKey(item)
+  if (isQueuedInMemory(memoryKey))
+    return true
+
   const key = await buildQueueKey(item)
   const queueCache = await getQueueCache(c, key)
   if (queueCache.hit) {
+    rememberQueuedInMemory(memoryKey)
     cloudlog({ requestId: c.get('requestId'), message: 'Plugin notification queue cache hit', key, type: item.type, eventName: item.eventName, orgId: item.orgId })
     return true
   }
@@ -94,6 +140,7 @@ async function enqueuePluginNotification(c: Context, item: PluginNotificationQue
     const throttled = await store.get(buildPluginNotificationThrottleKey(key))
     if (throttled) {
       await queueCache.markQueued()
+      rememberQueuedInMemory(memoryKey)
       cloudlog({ requestId: c.get('requestId'), message: 'Plugin notification queue throttle hit', key, type: item.type, eventName: item.eventName, orgId: item.orgId })
       return true
     }
@@ -101,6 +148,7 @@ async function enqueuePluginNotification(c: Context, item: PluginNotificationQue
     const existing = await store.get(key)
     if (existing) {
       await queueCache.markQueued()
+      rememberQueuedInMemory(memoryKey)
       cloudlog({ requestId: c.get('requestId'), message: 'Plugin notification already queued', key, type: item.type, eventName: item.eventName, orgId: item.orgId })
       return true
     }
@@ -111,6 +159,7 @@ async function enqueuePluginNotification(c: Context, item: PluginNotificationQue
     }
     await store.put(key, JSON.stringify(payload), { expirationTtl: PLUGIN_NOTIFICATION_QUEUE_TTL_SECONDS })
     await queueCache.markQueued()
+    rememberQueuedInMemory(memoryKey)
     cloudlog({ requestId: c.get('requestId'), message: 'Plugin notification queued', key, type: item.type, eventName: item.eventName, orgId: item.orgId })
     return true
   }

@@ -145,15 +145,16 @@ async function assertChannelSelfAppOwnerPlanValid(
   operationLabel: string,
   cachedBlockProviderInfraRequests: boolean,
   deviceId?: string,
+  cachedAppStatus?: AppStatusResult,
 ): Promise<{ response: Response } | { appOwner: NonNullable<AppOwnerResult> }> {
   if (!appOwner) {
     cloudlog({ requestId: c.get('requestId'), message: `On-premise app detected in channel_self ${operationLabel}, returning 429`, app_id: appId })
-    await setAppStatus(c, appId, 'onprem', true, cachedBlockProviderInfraRequests)
+    await setAppStatus(c, appId, 'onprem', true, cachedBlockProviderInfraRequests, undefined, cachedAppStatus)
     return { response: onPremiseAppResponse(c) }
   }
 
   if (!appOwner.plan_valid) {
-    await setAppStatus(c, appId, 'cancelled', appOwner.allow_device_custom_id, appOwner.block_provider_infra_requests, parseDeviceDataCollection(appOwner.device_data_collection))
+    await setAppStatus(c, appId, 'cancelled', appOwner.allow_device_custom_id, appOwner.block_provider_infra_requests, parseDeviceDataCollection(appOwner.device_data_collection), cachedAppStatus)
     cloudlog({ requestId: c.get('requestId'), message: 'Cannot update, upgrade plan to continue to update', id: appId })
     await sendStatsAndDevice(c, device, [{ action: 'needPlanUpgrade' }])
 
@@ -175,7 +176,7 @@ async function assertChannelSelfAppOwnerPlanValid(
     return { response: onPremiseAppResponse(c) }
   }
 
-  await setAppStatus(c, appId, 'cloud', appOwner.allow_device_custom_id, appOwner.block_provider_infra_requests, parseDeviceDataCollection(appOwner.device_data_collection))
+  await setAppStatus(c, appId, 'cloud', appOwner.allow_device_custom_id, appOwner.block_provider_infra_requests, parseDeviceDataCollection(appOwner.device_data_collection), cachedAppStatus)
   return { appOwner }
 }
 
@@ -290,7 +291,7 @@ async function prepareChannelSelfDeviceRequest(
   c.set('deviceDataCollection', parseDeviceDataCollection(appOwner?.device_data_collection ?? cachedAppStatus.device_data_collection))
   const blockProviderInfraRequests = appOwner?.block_provider_infra_requests ?? cachedAppStatus.block_provider_infra_requests
 
-  const ownerRes = await assertChannelSelfAppOwnerPlanValid(c, drizzleClient, appOwner, app_id, device, operationLabel, blockProviderInfraRequests, device_id)
+  const ownerRes = await assertChannelSelfAppOwnerPlanValid(c, drizzleClient, appOwner, app_id, device, operationLabel, blockProviderInfraRequests, device_id, cachedAppStatus)
   if ('response' in ownerRes) {
     return { response: ownerRes.response }
   }
@@ -646,7 +647,7 @@ async function listCompatibleChannels(c: Context, drizzleClient: ReturnType<type
   c.set('deviceDataCollection', parseDeviceDataCollection(appOwner?.device_data_collection ?? cachedAppStatus.device_data_collection))
   const blockProviderInfraRequests = appOwner?.block_provider_infra_requests ?? cachedAppStatus.block_provider_infra_requests
 
-  const ownerRes = await assertChannelSelfAppOwnerPlanValid(c, drizzleClient, appOwner, app_id, device, 'GET', blockProviderInfraRequests)
+  const ownerRes = await assertChannelSelfAppOwnerPlanValid(c, drizzleClient, appOwner, app_id, device, 'GET', blockProviderInfraRequests, undefined, cachedAppStatus)
   if ('response' in ownerRes) {
     return ownerRes.response
   }
