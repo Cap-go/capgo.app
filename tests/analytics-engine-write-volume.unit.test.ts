@@ -408,17 +408,15 @@ describe('analytics engine write volume', () => {
     expect(writeDataPoint).toHaveBeenCalledTimes(2)
     expect(writeDataPoint.mock.calls.map(([point]) => point.blobs[1])).toEqual(['1.0.0', '1.1.0'])
 
-    // Subsequent identical v2 call hits isolate memory with zero extra Cache API or AE calls.
+    // Subsequent identical v2 call revalidates against shared Cache API (35ms > old 20ms timeout) and skips writing.
     const matchesBefore = match.mock.calls.length
     await trackDevicesCF(c, v2)
     expect(writeDataPoint).toHaveBeenCalledTimes(2)
-    expect(match).toHaveBeenCalledTimes(matchesBefore)
-
-    // After isolate memory resets, a slow Cache API hit (35ms > old 20ms timeout) still skips writing.
-    const { resetAnalyticsWriteDedupForTests } = await import('../supabase/functions/_backend/plugin_runtime/utils/analyticsWriteDedup.ts')
-    resetAnalyticsWriteDedupForTests()
-    await trackDevicesCF(c, v2)
-    expect(writeDataPoint).toHaveBeenCalledTimes(2)
     expect(match).toHaveBeenCalledTimes(matchesBefore + 1)
+
+    // Cross-isolate rollback: another isolate updated shared Cache API to v2, then v1 arrives here -> must write v1!
+    await trackDevicesCF(c, v1)
+    expect(writeDataPoint).toHaveBeenCalledTimes(3)
+    expect(writeDataPoint.mock.calls.map(([point]) => point.blobs[1])).toEqual(['1.0.0', '1.1.0', '1.0.0'])
   })
 })

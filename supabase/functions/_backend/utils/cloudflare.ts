@@ -428,12 +428,10 @@ export async function trackDevicesCF(c: Context, device: DeviceWithoutCreatedAt)
       device_id: device.device_id,
     })
 
-    outcome = await dedupeDeviceInfoWrite(trackDeviceCacheRequest.url, device, async (rememberWritten) => {
+    outcome = await dedupeDeviceInfoWrite(trackDeviceCacheRequest.url, device, async () => {
       // Do not gate on helper.available — it is sync-racy before ensureCache resolves.
       const cachedDevice = await trackDeviceCache.matchJson<DeviceInfoWriteCachePayload>(trackDeviceCacheRequest, { timeoutMs: ANALYTICS_CACHE_TIMEOUT_MS })
       if (canSkipDeviceInfoWrite(cachedDevice, device)) {
-        if (cachedDevice)
-          rememberWritten(cachedDevice)
         cloudlog({
           requestId: c.get('requestId'),
           message: 'Cache hit – device unchanged, skipping write',
@@ -479,7 +477,6 @@ export async function trackDevicesCF(c: Context, device: DeviceWithoutCreatedAt)
         device_id: device.device_id,
         cached_at: new Date().toISOString(),
       }
-      rememberWritten(cachePayload)
       await trackDeviceCache.putJson(trackDeviceCacheRequest, cachePayload, TRACK_DEVICE_CACHE_MAX_AGE_SECONDS, { timeoutMs: ANALYTICS_CACHE_TIMEOUT_MS })
       return 'wrote'
     })
