@@ -264,7 +264,7 @@ async function resolveStoredBuildCredentials(c: Context, input: {
 }): Promise<{ buildOptions: Record<string, unknown>, buildCredentials: Record<string, string> }> {
   const stored = await loadStoredBuildCredentials(c, input.appId, input.platform)
   if (!stored) {
-    throw quickError(400, 'build_credentials_not_found', `No stored ${input.platform} build credentials for this app. Save them first: npx @capgo/cli@latest build credentials push --platform ${input.platform}`, {
+    throw quickError(400, 'build_credentials_not_found', `No stored ${input.platform} build credentials for this app. Save them first: npx @capgo/cli@latest build credentials push --platform ${input.platform}. If a build request in the last minute already got this error before you saved them, retry in a minute.`, {
       app_id: input.appId,
       platform: input.platform,
     }, undefined, { alert: false })

@@ -190,16 +190,34 @@ export async function getAppOwnerOrg(c: Context, appId: string): Promise<string>
 
 type StoredRow = Pick<Database['public']['Tables']['app_build_credentials']['Row'], 'id' | 'platform' | 'ciphertext' | 'key_version' | 'summary' | 'created_at' | 'updated_at' | 'created_by'>
 
-async function loadStoredRows(c: Context, appId: string, platform?: BuildPlatform): Promise<StoredRow[]> {
+/**
+ * Hyperdrive caches every SELECT by (query text, params) for about 60s, and the AGENTS.md hard rule
+ * forbids bypassing that cache. Reads that run right before a credentials write (the write itself,
+ * the signing setups) therefore use their own query text: the pre-write state they see (often "no
+ * row yet") must never be cached under the key that /build/request, the install link and the status
+ * route read, or a build started right after `build credentials push` gets that stale "not found".
+ */
+const STORED_ROWS_SQL = `SELECT id, platform, ciphertext, key_version, summary, created_at, updated_at, created_by
+      FROM public.app_build_credentials
+      WHERE app_id = $1 AND ($2::text IS NULL OR platform = $2)`
+const STORED_ROWS_BEFORE_WRITE_SQL = `SELECT id, platform, ciphertext, key_version, summary, created_at, updated_at, created_by
+      FROM public.app_build_credentials
+      WHERE app_id = $1 AND platform = $2`
+
+interface LoadStoredBuildCredentialsOptions {
+  /** True when the caller reads to decide what to write next: uses the write path's cache key. */
+  beforeWrite?: boolean
+}
+
+async function loadStoredRows(c: Context, appId: string, platform?: BuildPlatform, options: LoadStoredBuildCredentialsOptions = {}): Promise<StoredRow[]> {
   let data: StoredRow[] | null = null
   let error: unknown = null
+  const beforeWrite = options.beforeWrite === true && platform !== undefined
   try {
     data = await withAdminPg(c, pg => queryJson<StoredRow>(
       pg,
-      `SELECT id, platform, ciphertext, key_version, summary, created_at, updated_at, created_by
-      FROM public.app_build_credentials
-      WHERE app_id = $1 AND ($2::text IS NULL OR platform = $2)`,
-      [appId, platform ?? null],
+      beforeWrite ? STORED_ROWS_BEFORE_WRITE_SQL : STORED_ROWS_SQL,
+      beforeWrite ? [appId, platform] : [appId, platform ?? null],
     ))
   }
   catch (err) {
@@ -242,8 +260,8 @@ async function resealWithCurrentKey(c: Context, secret: string, appId: string, p
  * Decrypts the stored credentials and opaque row version (`ciphertext`, unique per write via random IV)
  * for one app/platform; null when none are stored.
  */
-export async function loadStoredBuildCredentialsWithVersion(c: Context, appId: string, platform: BuildPlatform): Promise<{ credentials: CredentialRecord, updatedAt: string, version: string } | null> {
-  const [row] = await loadStoredRows(c, appId, platform)
+export async function loadStoredBuildCredentialsWithVersion(c: Context, appId: string, platform: BuildPlatform, options: LoadStoredBuildCredentialsOptions = {}): Promise<{ credentials: CredentialRecord, updatedAt: string, version: string } | null> {
+  const [row] = await loadStoredRows(c, appId, platform, options)
   if (!row)
     return null
   const keyring = getBuildCredentialsKeyring(c)
@@ -265,8 +283,8 @@ export async function loadStoredBuildCredentialsWithVersion(c: Context, appId: s
  * Decrypts the stored credentials for one app/platform; null when none are stored.
  * Used by /build/request (use_stored_credentials). Caller must have checked permission.
  */
-export async function loadStoredBuildCredentials(c: Context, appId: string, platform: BuildPlatform): Promise<CredentialRecord | null> {
-  return (await loadStoredBuildCredentialsWithVersion(c, appId, platform))?.credentials ?? null
+export async function loadStoredBuildCredentials(c: Context, appId: string, platform: BuildPlatform, options: LoadStoredBuildCredentialsOptions = {}): Promise<CredentialRecord | null> {
+  return (await loadStoredBuildCredentialsWithVersion(c, appId, platform, options))?.credentials ?? null
 }
 
 export interface AuditActor {
@@ -359,7 +377,8 @@ export async function storeBuildCredentialsWithVersion(c: Context, input: StoreB
 
   const keyring = getBuildCredentialsKeyring(c)
   const ownerOrg = await getAppOwnerOrg(c, appId)
-  const [existing] = await loadStoredRows(c, appId, platform)
+  // Write-path cache key: never seeds the "not found yet" read that /build/request would reuse.
+  const [existing] = await loadStoredRows(c, appId, platform, { beforeWrite: true })
 
   if (mode === 'merge' && input.expectedVersion !== undefined && (existing?.ciphertext ?? null) !== input.expectedVersion) {
     quickError(409, 'build_credentials_conflict', 'The stored credentials changed while merging; retry the merge.', { app_id: appId, platform }, undefined, { alert: false })
@@ -426,28 +445,31 @@ export async function storeBuildCredentialsWithVersion(c: Context, input: StoreB
   const insertSql = `INSERT INTO public.app_build_credentials
       (app_id, owner_org, platform, ciphertext, key_version, summary, created_by, updated_by, updated_at)
       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9)`
-  let row: { id: string, updated_at: string } | null = null
+  // `inserted` comes from the write itself (xmax = 0 only on a fresh insert), so the audit
+  // operation stays right even when the cached pre-read above is up to 60s old.
+  const returning = 'RETURNING id, updated_at, (xmax = 0) AS inserted'
+  let row: { id: string, updated_at: string, inserted: boolean } | null = null
   let error: { code?: string } | null = null
   try {
     const executeWrite = async (queryClient: PgClient | PgQueryClient) => {
       return mode !== 'merge'
-        ? queryJson<{ id: string, updated_at: string }>(queryClient, `${insertSql}
+        // created_by is kept from the stored row on conflict (the pre-read may be stale).
+        ? queryJson<{ id: string, updated_at: string, inserted: boolean }>(queryClient, `${insertSql}
       ON CONFLICT (app_id, platform) DO UPDATE SET
         owner_org = EXCLUDED.owner_org,
         ciphertext = EXCLUDED.ciphertext,
         key_version = EXCLUDED.key_version,
         summary = EXCLUDED.summary,
-        created_by = EXCLUDED.created_by,
         updated_by = EXCLUDED.updated_by,
         updated_at = EXCLUDED.updated_at
-      RETURNING id, updated_at`, params)
+      ${returning}`, params)
         : existing
-          ? queryJson<{ id: string, updated_at: string }>(queryClient, `UPDATE public.app_build_credentials SET
+          ? queryJson<{ id: string, updated_at: string, inserted: boolean }>(queryClient, `UPDATE public.app_build_credentials SET
           app_id = $1, owner_org = $2, platform = $3, ciphertext = $4, key_version = $5,
           summary = $6::jsonb, created_by = $7, updated_by = $8, updated_at = $9
         WHERE id = $10 AND updated_at = $11::timestamptz AND ciphertext = $12
-        RETURNING id, updated_at`, [...params, existing.id, existing.updated_at, existing.ciphertext])
-          : queryJson<{ id: string, updated_at: string }>(queryClient, `${insertSql} RETURNING id, updated_at`, params)
+        ${returning}`, [...params, existing.id, existing.updated_at, existing.ciphertext])
+          : queryJson<{ id: string, updated_at: string, inserted: boolean }>(queryClient, `${insertSql} ${returning}`, params)
     }
     const rows = await withAdminPg(c, pg => input.verifyInTx
       ? withPgTransaction(pg, async (txClient) => {
@@ -476,11 +498,11 @@ export async function storeBuildCredentialsWithVersion(c: Context, input: StoreB
   await writeAuditLog(c, {
     orgId: ownerOrg,
     recordId: row.id,
-    operation: existing ? 'UPDATE' : 'INSERT',
+    operation: row.inserted ? 'INSERT' : 'UPDATE',
     actor,
     appId,
     platform,
-    oldSummary: existing ? existing.summary : null,
+    oldSummary: !row.inserted && existing ? existing.summary : null,
     newSummary: summary as unknown as Json,
   })
 

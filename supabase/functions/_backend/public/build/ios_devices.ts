@@ -272,7 +272,8 @@ async function readBody(c: Context): Promise<Uint8Array | null> {
 /** Registers the new iPhone with Apple and refreshes the Ad Hoc profile (best effort, in the background). */
 async function registerWithApple(c: Context, claims: RegistrationClaims, device: DeviceAttributes) {
   try {
-    const stored = await loadStoredBuildCredentials(c, claims.app_id, 'ios')
+    // Leads into setupIosSigning (a credentials write): read with the write-path cache key.
+    const stored = await loadStoredBuildCredentials(c, claims.app_id, 'ios', { beforeWrite: true })
     const key = storedAscKey(stored)
     if (!key)
       return

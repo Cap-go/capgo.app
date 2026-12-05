@@ -188,7 +188,7 @@ export async function setupIosSigning(c: Context, input: {
   fetchImpl?: AscFetch
 }): Promise<IosSigningResult> {
   const { appId, actor } = input
-  const initialLoaded = await loadStoredBuildCredentialsWithVersion(c, appId, 'ios')
+  const initialLoaded = await loadStoredBuildCredentialsWithVersion(c, appId, 'ios', { beforeWrite: true })
   let stored = initialLoaded?.credentials ?? null
   let expectedVersion: string | null = initialLoaded?.version ?? null
   const key = storedAscKey(stored)
@@ -283,7 +283,7 @@ export async function setupIosSigning(c: Context, input: {
               writeOutcomeUncertain = false
             if (!isCredentialsRaceError(saveError))
               throw saveError
-            const reloaded = await loadStoredBuildCredentialsWithVersion(c, appId, 'ios')
+            const reloaded = await loadStoredBuildCredentialsWithVersion(c, appId, 'ios', { beforeWrite: true })
             const latest = reloaded?.credentials ?? null
             if (!sameAscKey(key, storedAscKey(latest)))
               failSigning(409, 'build_credentials_conflict', 'The stored App Store Connect key changed while setting up signing; retry the signing setup.', { app_id: appId })
@@ -322,7 +322,7 @@ export async function setupIosSigning(c: Context, input: {
           let shouldRevoke = !writeOutcomeUncertain
           if (writeOutcomeUncertain) {
             try {
-              const reconciled = await loadStoredBuildCredentialsWithVersion(c, appId, 'ios')
+              const reconciled = await loadStoredBuildCredentialsWithVersion(c, appId, 'ios', { beforeWrite: true })
               shouldRevoke = reconciled?.credentials?.BUILD_CERTIFICATE_BASE64 !== p12
             }
             catch (reconcileError) {
@@ -348,7 +348,7 @@ export async function setupIosSigning(c: Context, input: {
     let profiles: IosSigningResult['profiles'] = []
     for (let attempt = 0; attempt < maxProfileAttempts; attempt++) {
       if (attempt > 0) {
-        const reloaded = await loadStoredBuildCredentialsWithVersion(c, appId, 'ios')
+        const reloaded = await loadStoredBuildCredentialsWithVersion(c, appId, 'ios', { beforeWrite: true })
         const latest = reloaded?.credentials ?? null
         const ascKeyChanged = !sameAscKey(key, storedAscKey(latest))
         const certChanged = latest?.BUILD_CERTIFICATE_BASE64 !== p12 || (latest?.P12_PASSWORD ?? '') !== password
