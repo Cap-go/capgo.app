@@ -94,9 +94,21 @@ const visibleRows = computed(() => {
 const LOAD_FAILED_TOAST = 'signing-load-failed'
 // Bumped by every load and every successful write, so a stale read never overwrites newer rows.
 let rowsVersion = 0
+// The newest load owns the loading flag, so an older reload finishing late cannot clear it.
+let activeLoad = 0
+let unmounted = false
+
+/** After a write: drop pending reads, and re-read if one was running (it may hold platforms not shown yet). */
+function afterWrite() {
+  const readPending = loading.value
+  rowsVersion++
+  if (readPending && !unmounted)
+    void loadCredentials()
+}
 
 async function loadCredentials() {
   const version = ++rowsVersion
+  activeLoad = version
   loading.value = true
   try {
     const { data, error } = await invokeCapgoApi<{ platforms: PlatformStatus[] }>(`build/credentials/session?app_id=${encodeURIComponent(props.appId)}`, { method: 'GET' })
@@ -120,7 +132,8 @@ async function loadCredentials() {
     toast.error(t('signing-load-failed'), { id: LOAD_FAILED_TOAST, duration: Number.POSITIVE_INFINITY, dismissible: false, closeButton: false })
   }
   finally {
-    loading.value = false
+    if (activeLoad === version)
+      loading.value = false
   }
 }
 
@@ -247,8 +260,8 @@ async function deleteCredentials(target: Platform) {
               toast.error(t('signing-delete-failed', { platform: label }))
               return
             }
-            rowsVersion++
             rows.value = rows.value.filter(row => row.platform !== target)
+            afterWrite()
             toast.success(t('signing-deleted', { platform: label }))
           }
           finally {
@@ -345,10 +358,10 @@ async function save(event: SubmitEvent) {
     if (error || !data)
       throw error ?? new Error('empty-response')
     // The write returns the stored summary: show it without waiting for another read.
-    rowsVersion++
     const saved: StoredRow = { platform: data.platform, updated_at: data.updated_at, summary: data.summary }
     rows.value = [...rows.value.filter(row => row.platform !== saved.platform), saved]
       .sort((a, b) => PLATFORM_ORDER.indexOf(a.platform) - PLATFORM_ORDER.indexOf(b.platform))
+    afterWrite()
     form.reset()
     closeForm()
     toast.success(t('signing-saved'))
@@ -364,13 +377,17 @@ async function save(event: SubmitEvent) {
 
 async function init() {
   showForm.value = false
-  canManage.value = await checkPermissions('app.update_settings', { appId: props.appId })
+  const allowed = await checkPermissions('app.update_settings', { appId: props.appId })
+  if (unmounted)
+    return
+  canManage.value = allowed
   await loadCredentials()
 }
 
 onMounted(init)
 onUnmounted(() => {
   // Drop any pending load so it cannot raise the sticky failure toast after the tab is gone.
+  unmounted = true
   rowsVersion++
   toast.dismiss(LOAD_FAILED_TOAST)
 })
