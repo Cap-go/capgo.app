@@ -160,8 +160,12 @@ export function getInitSnapshot() {
 export function ensureInitInkSession() {
   if (started)
     return
-  if (!process.stdin.isTTY || !process.stdout.isTTY)
-    throw new Error('`capgo init` requires an interactive terminal. It cannot run in CI, pipes, or non-TTY environments.')
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    throw new Error(
+      '`capgo init` requires an interactive terminal and cannot run in CI, pipes, or non-TTY environments. '
+      + 'Use non-interactive commands instead (for example `npx @capgo/cli@latest app add`, `npx @capgo/cli@latest bundle upload`, or `npx @capgo/cli@latest mcp` for AI agents).',
+    )
+  }
 
   started = true
   inkApp = render(React.createElement(InitInkApp, {

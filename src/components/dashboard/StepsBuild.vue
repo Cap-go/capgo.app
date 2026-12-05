@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { toast } from 'vue-sonner'
 import IconArrowLeft from '~icons/lucide/arrow-left'
+import IconCheck from '~icons/lucide/check'
 import IconCheckCircle from '~icons/lucide/check-circle-2'
 import IconClipboard from '~icons/lucide/clipboard'
 import IconExternalLink from '~icons/lucide/external-link'
@@ -65,11 +66,15 @@ const props = withDefaults(defineProps<{
 })
 const emit = defineEmits(['done', 'closeStep'])
 const isLoading = ref(false)
+const apiKeyError = ref(false)
+const copiedStep = ref<number | null>(null)
+let copiedStepTimer: ReturnType<typeof setTimeout> | undefined
 const step = ref(0)
 const clicked = ref(0)
 const buildId = ref<string>()
 const realtimeListener = ref(false)
 const pollTimer = ref<number | null>(null)
+let isPolling = false
 const initialCount = ref<number | null>(null)
 const selectedPlatform = ref<Platform>('ios')
 // Dev-only scripted build: `?buildDemo=success|store|failure[&platform=android]`.
@@ -78,6 +83,7 @@ const buildDemo = import.meta.env.DEV && typeof route.query.buildDemo === 'strin
 // The build being followed on the live page, once the CLI created it.
 const liveBuild = ref<{ id: string, platform: Platform } | null>(buildDemo ? { id: '', platform: route.query.platform === 'android' ? 'android' : 'ios' } : null)
 const apiKey = ref('[APIKEY]')
+const apiKeyReady = computed(() => !isLoading.value && !apiKeyError.value && !!apiKey.value && apiKey.value !== '[APIKEY]')
 const capgo = useConsole()
 const main = useMainStore()
 const { t } = useI18n()
@@ -273,14 +279,21 @@ function scrollToElement(id: string) {
   }
 }
 
-async function copyToast(allowed: boolean, id: string, text?: string) {
-  if (!allowed || !text)
+async function copyToast(stepIndex: number, id: string, text?: string) {
+  if (stepIndex > step.value || !text || !apiKeyReady.value)
     return
   if (step.value === 0)
     void rememberSetupMethod('manual')
   try {
     await navigator.clipboard.writeText(text)
     toast.success(t('copied-to-clipboard'))
+    copiedStep.value = stepIndex
+    if (copiedStepTimer)
+      clearTimeout(copiedStepTimer)
+    copiedStepTimer = setTimeout(() => {
+      if (copiedStep.value === stepIndex)
+        copiedStep.value = null
+    }, 2000)
   }
   catch (err) {
     console.error('Failed to copy: ', err)
@@ -296,6 +309,8 @@ async function copyToast(allowed: boolean, id: string, text?: string) {
     })
     await dialogStore.onDialogDismiss()
   }
+  if (stepIndex !== step.value)
+    return
   clicked.value += 1
   if (!realtimeListener.value || clicked.value === 3) {
     step.value += 1
@@ -328,18 +343,33 @@ async function addNewApiKey() {
 
 async function getKey(retry = true): Promise<void> {
   isLoading.value = true
-  if (!main?.user?.id)
-    return
+  apiKeyError.value = false
+  try {
+    if (!main?.user?.id)
+      return
 
-  const existingKey = await findUsablePlainApiKey(capgo, main.user.id, organizationStore.currentOrganization?.gid, props.appId)
-  if (existingKey) {
-    apiKey.value = existingKey
+    const existingKey = await findUsablePlainApiKey(capgo, main.user.id, organizationStore.currentOrganization?.gid, props.appId)
+    if (existingKey) {
+      apiKey.value = existingKey
+    }
+    else if (retry) {
+      const createdKey = await addNewApiKey()
+      if (createdKey)
+        apiKey.value = createdKey
+      else
+        apiKeyError.value = true
+    }
+    else {
+      apiKeyError.value = true
+    }
   }
-  else if (retry) {
-    apiKey.value = await addNewApiKey() ?? '[APIKEY]'
+  catch (error) {
+    console.error('Cannot load API key for build steps', error)
+    apiKeyError.value = true
   }
-
-  isLoading.value = false
+  finally {
+    isLoading.value = false
+  }
 }
 
 async function getBuildRequestsCount(platform: Platform): Promise<number> {
@@ -402,6 +432,9 @@ watchEffect(async () => {
     clearWatchers()
 
     pollTimer.value = window.setInterval(async () => {
+      if (isPolling)
+        return
+      isPolling = true
       try {
         const current = await getBuildRequestsCount(platform)
         if (gen !== flowGen || !realtimeListener.value)
@@ -426,6 +459,9 @@ watchEffect(async () => {
       catch (e) {
         console.warn('Polling build_requests failed', e)
       }
+      finally {
+        isPolling = false
+      }
     }, 2000)
   }
 })
@@ -436,6 +472,8 @@ watchEffect(async () => {
 
 onUnmounted(() => {
   clearWatchers()
+  if (copiedStepTimer)
+    clearTimeout(copiedStepTimer)
 })
 </script>
 
@@ -575,18 +613,30 @@ onUnmounted(() => {
                 </span>
               </div>
 
+              <div v-if="s.command && apiKeyError" role="alert" class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-400/40 dark:bg-amber-500/10 dark:text-amber-200" data-test="steps-build-apikey-error">
+                <span>{{ t('app-onboarding-command-apikey-error') }}</span>
+                <button type="button" class="d-btn d-btn-sm min-h-9 border-amber-400 bg-white text-amber-900 hover:bg-amber-100 dark:border-amber-400/40 dark:bg-slate-900 dark:text-amber-200" data-test="steps-build-apikey-retry" @click="getKey()">
+                  {{ t('retry') }}
+                </button>
+              </div>
+              <output v-else-if="s.command && !apiKeyReady" class="mt-4 flex items-center gap-2 rounded-lg bg-slate-950 p-4 text-sm text-slate-300">
+                <IconLoader class="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+                {{ t('app-onboarding-command-apikey-loading') }}
+              </output>
               <button
-                v-if="s.command"
+                v-else-if="s.command"
                 type="button"
                 class="mt-4 flex w-full items-start gap-3 rounded-lg bg-slate-950 p-4 text-left text-sm text-orange-300 transition-colors hover:bg-slate-900 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-slate-950 dark:hover:bg-slate-900 sm:text-base"
-                :disabled="step !== i"
+                :disabled="i > step"
                 :aria-label="t('copy-command')"
-                @click="copyToast(step === i, `build_step_${i}`, s.command)"
+                :data-test="`steps-build-copy-${i}`"
+                @click="copyToast(i, `build_step_${i}`, s.command)"
               >
                 <code class="min-w-0 flex-1 whitespace-pre-wrap break-all font-mono leading-6">
                   {{ s.command }}
                 </code>
-                <IconClipboard class="mt-0.5 h-5 w-5 shrink-0 text-slate-300" />
+                <IconCheck v-if="copiedStep === i" class="mt-0.5 h-5 w-5 shrink-0 text-emerald-400" aria-hidden="true" />
+                <IconClipboard v-else class="mt-0.5 h-5 w-5 shrink-0 text-slate-300" aria-hidden="true" />
               </button>
             </div>
           </div>

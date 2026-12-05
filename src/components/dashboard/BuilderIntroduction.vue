@@ -2,7 +2,10 @@
 import type { Json } from '~/types/database.types'
 import { onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { toast } from 'vue-sonner'
 import { invokeCapgoApi } from '~/services/capgoApi'
+import { getLocalConfig } from '~/services/console'
+import { pushEvent } from '~/services/posthog'
 import { useOrganizationStore } from '~/stores/organization'
 import BuilderPresentationModal from './BuilderPresentationModal.vue'
 
@@ -11,7 +14,12 @@ const props = defineProps<{
   entitlement?: 'plan' | 'trial' | null
 }>()
 
+const emit = defineEmits<{
+  started: [onboarding: Json]
+}>()
+
 const { t } = useI18n()
+const config = getLocalConfig()
 const organizationStore = useOrganizationStore()
 const starting = ref(false)
 const failed = ref(false)
@@ -29,10 +37,17 @@ async function startBuilder() {
     if (error || !data?.onboarding)
       throw error ?? new Error('Missing Builder checklist')
     organizationStore.updateAppOnboarding(appId, data.onboarding)
+    if (organizationStore.getAppByAppId && !organizationStore.getAppByAppId(appId))
+      void organizationStore.fetchOrganizations?.().catch(() => {})
+    if (!disposed)
+      emit('started', data.onboarding)
   }
   catch {
-    if (!disposed)
+    pushEvent('builder_intro_start_failed', config.apiHost, { app_id: appId })
+    if (!disposed) {
       failed.value = true
+      toast.error(t('builder-intro-start-error'))
+    }
   }
   finally {
     starting.value = false

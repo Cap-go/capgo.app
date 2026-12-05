@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { onUnmounted, ref, watchEffect } from 'vue'
+import { computed, onUnmounted, ref, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import arrowBack from '~icons/ion/arrow-back?width=2em&height=2em'
+import IconCopy from '~icons/ion/copy-outline'
+import IconCheck from '~icons/lucide/check'
 import IconLoader from '~icons/lucide/loader-2'
 import AiAgentTaskCard from '~/components/dashboard/AiAgentTaskCard.vue'
 import InviteTeammateModal from '~/components/dashboard/InviteTeammateModal.vue'
@@ -24,11 +26,16 @@ const props = defineProps<{
 const emit = defineEmits(['done', 'closeStep'])
 const displayStore = useDisplayStore()
 const isLoading = ref(false)
+const apiKeyError = ref(false)
+const apiKey = ref<string | null>(null)
+const copiedStep = ref<number | null>(null)
+let copiedStepTimer: ReturnType<typeof setTimeout> | undefined
 const step = ref(0)
 const clicked = ref(0)
 const latestBundleId = ref<string>()
 const realtimeListener = ref(false)
 const pollTimer = ref<number | null>(null)
+let isPolling = false
 const initialCount = ref<number | null>(null)
 const capgo = useConsole()
 const main = useMainStore()
@@ -45,10 +52,11 @@ interface Step {
 }
 
 const localCommand = buildChinaConsoleCliApiHostArg()
-const steps = ref<Step[]>([
+const apiKeyReady = computed(() => !isLoading.value && !apiKeyError.value && !!apiKey.value)
+const steps = computed<Step[]>(() => [
   {
     title: t('add-another-bundle'),
-    command: `bunx @capgo/cli@latest bundle upload -a [APIKEY]${localCommand}`,
+    command: apiKey.value ? `bunx @capgo/cli@latest bundle upload -a ${apiKey.value}${localCommand}` : '',
     subtitle: t('onboarding-bundle-cli-why'),
   },
   {
@@ -109,8 +117,8 @@ function scrollToElement(id: string) {
   }
 }
 
-async function copyToast(allowed: boolean, id: string, text?: string) {
-  if (!allowed || !text)
+async function copyToast(stepIndex: number, id: string, text?: string) {
+  if (stepIndex > step.value || !text || !apiKeyReady.value)
     return
   if (step.value === 0)
     void rememberSetupMethod('manual')
@@ -118,6 +126,13 @@ async function copyToast(allowed: boolean, id: string, text?: string) {
     await navigator.clipboard.writeText(text)
     console.log('displayStore.messageToast', displayStore.messageToast)
     toast.success(t('copied-to-clipboard'))
+    copiedStep.value = stepIndex
+    if (copiedStepTimer)
+      clearTimeout(copiedStepTimer)
+    copiedStepTimer = setTimeout(() => {
+      if (copiedStep.value === stepIndex)
+        copiedStep.value = null
+    }, 2000)
   }
   catch (err) {
     console.error('Failed to copy: ', err)
@@ -134,6 +149,8 @@ async function copyToast(allowed: boolean, id: string, text?: string) {
     })
     await dialogStore.onDialogDismiss()
   }
+  if (stepIndex !== step.value)
+    return
   clicked.value += 1
   if (!realtimeListener.value || clicked.value === 3) {
     step.value += 1
@@ -166,22 +183,33 @@ async function addNewApiKey() {
 
 async function getKey(retry = true): Promise<void> {
   isLoading.value = true
-  if (!main?.user?.id)
-    return
+  apiKeyError.value = false
+  try {
+    if (!main?.user?.id)
+      return
 
-  const existingKey = await findUsablePlainApiKey(capgo, main.user.id, organizationStore.currentOrganization?.gid, props.appId)
-  if (existingKey) {
-    steps.value[0].command = steps.value[0].command?.replace('[APIKEY]', existingKey)
+    const existingKey = await findUsablePlainApiKey(capgo, main.user.id, organizationStore.currentOrganization?.gid, props.appId)
+    if (existingKey) {
+      apiKey.value = existingKey
+    }
+    else if (retry) {
+      const createdKey = await addNewApiKey()
+      if (createdKey)
+        apiKey.value = createdKey
+      else
+        await getKey(false)
+    }
+    else {
+      apiKeyError.value = true
+    }
   }
-  else if (retry) {
-    const createdKey = await addNewApiKey()
-    if (createdKey)
-      steps.value[0].command = steps.value[0].command?.replace('[APIKEY]', createdKey)
-    else
-      return getKey(false)
+  catch (error) {
+    console.error('Cannot load API key for bundle steps', error)
+    apiKeyError.value = true
   }
-
-  isLoading.value = false
+  finally {
+    isLoading.value = false
+  }
 }
 
 async function getVersionsCount(): Promise<number> {
@@ -250,6 +278,9 @@ watchEffect(async () => {
     clearWatchers()
 
     pollTimer.value = window.setInterval(async () => {
+      if (isPolling)
+        return
+      isPolling = true
       try {
         const current = await getVersionsCount()
         if (initialCount.value !== null && current > initialCount.value) {
@@ -261,10 +292,14 @@ watchEffect(async () => {
             return
           step.value += 1
           latestBundleId.value = latestId ?? ''
+          setLog()
         }
       }
       catch (e) {
         console.warn('Polling app_versions failed', e)
+      }
+      finally {
+        isPolling = false
       }
     }, 2000)
   }
@@ -276,6 +311,8 @@ watchEffect(async () => {
 
 onUnmounted(() => {
   clearWatchers()
+  if (copiedStepTimer)
+    clearTimeout(copiedStepTimer)
 })
 </script>
 
@@ -309,7 +346,7 @@ onUnmounted(() => {
         <template v-for="(s, i) in steps" :key="i">
           <div v-if="i > 0" class="mx-auto w-1 h-10 bg-gray-200" :class="[step !== i ? 'opacity-30' : '']" />
 
-          <div :class="[step !== i ? 'opacity-30' : '']" class="overflow-hidden relative p-5 bg-white rounded-2xl dark:border dark:border-gray-200">
+          <div :id="`step_card_${i}`" :class="[step !== i ? 'opacity-60' : '']" class="overflow-hidden relative p-5 bg-white rounded-2xl dark:border dark:border-gray-200">
             <div class="flex gap-6 items-start">
               <div class="inline-flex justify-center items-center w-14 h-14 text-xl font-bold text-white rounded-xl shrink-0 font-pj bg-muted-blue-800">
                 <template v-if="i + 1 !== steps.length">
@@ -329,13 +366,32 @@ onUnmounted(() => {
                   {{ s.title }}<br>
                   <span class="text-sm">{{ s.subtitle }}</span>
                 </div>
-                <div v-if="s.command" class="relative p-5 pr-16 mt-4 bg-black rounded-lg cursor-pointer group" @click="copyToast(step === i, `step_command_${i}`, s.command)">
+                <div v-if="i === 0 && apiKeyError" role="alert" class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900" data-test="steps-bundle-apikey-error">
+                  <span>{{ t('app-onboarding-command-apikey-error') }}</span>
+                  <button type="button" class="d-btn d-btn-sm min-h-9 border-amber-400 bg-white text-amber-900 hover:bg-amber-100" data-test="steps-bundle-apikey-retry" @click="getKey()">
+                    {{ t('retry') }}
+                  </button>
+                </div>
+                <output v-else-if="i === 0 && !apiKeyReady" class="mt-4 flex items-center gap-2 rounded-lg bg-black p-5 text-sm text-slate-300">
+                  <IconLoader class="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+                  {{ t('app-onboarding-command-apikey-loading') }}
+                </output>
+                <button
+                  v-else-if="s.command"
+                  type="button"
+                  class="relative block w-full p-5 pr-16 mt-4 text-left bg-black rounded-lg cursor-pointer group focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-azure-500 disabled:cursor-not-allowed disabled:opacity-60"
+                  :disabled="i > step"
+                  :aria-label="t('copy-command')"
+                  :data-test="`steps-bundle-copy-${i}`"
+                  @click="copyToast(i, `step_card_${i + 1}`, s.command)"
+                >
                   <code :id="`step_command_${i}`" class="block text-xl whitespace-pre-wrap break-all text-pumpkin-orange-700">
                     {{ s.command }}
                   </code>
-                  <i-ion-copy-outline class="absolute top-5 right-5 w-6 h-6 text-muted-blue-300" />
-                </div>
-                <br v-if="s.command">
+                  <IconCheck v-if="copiedStep === i" class="absolute top-5 right-5 w-6 h-6 text-emerald-400" aria-hidden="true" />
+                  <IconCopy v-else class="absolute top-5 right-5 w-6 h-6 text-muted-blue-300 group-hover:text-white" aria-hidden="true" />
+                </button>
+                <br v-if="i === 0">
               </div>
             </div>
             <div v-if="i === 0" class="pt-6 border-t border-gray-200">
