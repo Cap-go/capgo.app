@@ -290,7 +290,7 @@ function stringField(record: Record<string, unknown>, key: string): string {
 function persistedDeviceStateSignature(body: Record<string, unknown>, country?: string): string {
   return JSON.stringify([
     stringField(body, 'version_name'),
-    stringField(body, 'platform').toLowerCase(),
+    stringField(body, 'platform'),
     stringField(body, 'plugin_version'),
     stringField(body, 'version_os'),
     stringField(body, 'custom_id'),
@@ -316,7 +316,7 @@ function estimateBatchEventPoints(
   if (typeof event.action !== 'string' || typeof event.device_id !== 'string' || typeof event.app_id !== 'string')
     return POINTS_PER_EVENT
   const deviceKey = `${event.app_id}\0${event.device_id.toLowerCase()}`
-  const mauKey = `${deviceKey}\0${stringField(event, 'platform').trim().toLowerCase()}\0${stringField(event, 'version_build')}`
+  const mauKey = `${deviceKey}\0${stringField(event, 'platform')}\0${stringField(event, 'version_build')}`
   let points = 0
   if (!seenMau.has(mauKey)) {
     seenMau.add(mauKey)
@@ -424,7 +424,7 @@ function recordDeviceIdentity(body: Record<string, unknown>): { deviceKey: strin
   if (!appId || !deviceId)
     return null
   const deviceKey = `${appId}\0${deviceId}`
-  const mauKey = `${deviceKey}\0${stringField(body, 'platform').trim().toLowerCase()}\0${stringField(body, 'version_build')}`
+  const mauKey = `${deviceKey}\0${stringField(body, 'platform')}\0${stringField(body, 'version_build')}`
   return { deviceKey, mauKey }
 }
 

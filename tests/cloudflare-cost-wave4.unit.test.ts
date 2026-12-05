@@ -314,6 +314,16 @@ describe('wave 4 Cloudflare cost optimizations', () => {
     }
     expect(coalesceSnippetEdgeLogpushRecords([fgBatchA, batchDownloadCompleteB, fgBatchB])).toHaveLength(3)
 
+    // Alternating platform case counts every DEVICE_INFO transition (case-sensitive comparison).
+    expect(estimateSnippetEdgeRecordPoints({
+      e: 'stats',
+      b: JSON.stringify([
+        { app_id: 'com.example.app', device_id: 'd-case', action: 'app_moved_to_foreground', version_name: '1.0.0', version_build: '1.0.0', platform: 'ios' },
+        { app_id: 'com.example.app', device_id: 'd-case', action: 'app_moved_to_foreground', version_name: '1.0.0', version_build: '1.0.0', platform: 'IOS' },
+        { app_id: 'com.example.app', device_id: 'd-case', action: 'app_moved_to_foreground', version_name: '1.0.0', version_build: '1.0.0', platform: 'ios' },
+      ]),
+    })).toBe(5) // 2 MAU keys (ios, IOS) + 3 DEVICE_INFO transitions (ios -> IOS -> ios)
+
     // Batch point estimation also ignores non-running actions for DEVICE_INFO state tracking.
     expect(estimateSnippetEdgeRecordPoints({
       e: 'stats',
