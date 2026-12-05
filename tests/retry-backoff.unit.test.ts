@@ -27,7 +27,7 @@ describe('retry backoff helpers', () => {
       if (typeof handler === 'function')
         handler()
       return 0 as unknown as ReturnType<typeof setTimeout>
-    }) as typeof setTimeout)
+    }) as unknown as typeof setTimeout)
 
     let runs = 0
     const outcome = await retryWithBackoff(async () => {
