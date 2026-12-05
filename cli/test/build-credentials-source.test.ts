@@ -6,6 +6,7 @@ import {
   formatCredentialSources,
   hasProvidedSigningCredentials,
   lookupStoredCredentials,
+  prescanChecksSplitWithStored,
   resolveCredentialLayers,
 } from '../src/build/credentials-source'
 
@@ -161,6 +162,11 @@ describe('build request credential precedence', () => {
     expect(result.credentials).toEqual({})
   })
 
+  it('keeps a saved empty Xcode version (any machine) so the Xcode prompt stays skipped', async () => {
+    const result = await resolve({ saved: { ...LOCAL_IOS, CAPGO_IOS_XCODE_VERSION: '' }, lookup: { status: 'none' } })
+    expect(result.credentials.CAPGO_IOS_XCODE_VERSION).toBe('')
+  })
+
   it('mirrors a single Android password unless the other one is stored', () => {
     const local = resolveCredentialLayers({ platform: 'android', mode: 'local', cli: { KEYSTORE_KEY_PASSWORD: 'pw' } })
     expect(local.credentials.KEYSTORE_STORE_PASSWORD).toBe('pw')
@@ -188,12 +194,37 @@ describe('stored credentials lookup', () => {
     expect((await lookupStoredCredentials('ios', { canUseStored: async () => true, getStatus: status(false) })).status).toBe('none')
   })
 
+  it('falls back with an error when the API does not answer in time', async () => {
+    const hang = () => new Promise<never>(() => {})
+    const lookup = await lookupStoredCredentials('ios', { canUseStored: async () => true, getStatus: hang }, 20)
+    expect(lookup.status).toBe('error')
+    expect(applyStoredLookup(decideCredentialsMode({ providedSigning: false }), lookup).mode).toBe('local')
+    expect((await lookupStoredCredentials('ios', { canUseStored: hang, getStatus: status(true) }, 20)).status).toBe('error')
+  })
+
   it('never throws on API errors', async () => {
     const failing = async () => {
       throw new Error('Capgo API 403 permission_denied')
     }
     expect((await lookupStoredCredentials('ios', { canUseStored: async () => true, getStatus: failing })).status).toBe('error')
     expect((await lookupStoredCredentials('ios', { canUseStored: failing, getStatus: status(true) })).status).toBe('error')
+  })
+})
+
+describe('prescan checks split between the CLI and Capgo', () => {
+  it('skips the P12 checks when the certificate is local and its password is stored', () => {
+    expect(prescanChecksSplitWithStored({ BUILD_CERTIFICATE_BASE64: 'local-file', P12_PASSWORD: 'stored' }))
+      .toEqual(['ios/p12-opens', 'ios/p12-expiry', 'ios/cert-profile-pairing'])
+  })
+
+  it('skips the keystore checks when the keystore is local and a password or alias is stored', () => {
+    expect(prescanChecksSplitWithStored({ ANDROID_KEYSTORE_FILE: 'flag', KEYSTORE_STORE_PASSWORD: 'stored' }))
+      .toEqual(['android/keystore-opens', 'android/keystore-expiry'])
+  })
+
+  it('keeps the checks when the pair is entirely local or entirely stored', () => {
+    expect(prescanChecksSplitWithStored({ BUILD_CERTIFICATE_BASE64: 'local-file', P12_PASSWORD: 'local-file' })).toEqual([])
+    expect(prescanChecksSplitWithStored({ BUILD_CERTIFICATE_BASE64: 'stored', P12_PASSWORD: 'stored', ANDROID_KEYSTORE_FILE: 'stored', KEYSTORE_KEY_PASSWORD: 'stored' })).toEqual([])
   })
 })
 

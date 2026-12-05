@@ -77,7 +77,7 @@ import { createBuildCancellationSignalHandler, requestBuildCancellation } from '
 import { loadCredentialsFromEnv, loadSavedPlatformCredentialsWithPath, MIN_OUTPUT_RETENTION_SECONDS, parseAndroidPlayStoreReleaseStatus, parseAndroidPlayStoreTrack, parseInAppUpdatePriority, parseOptionalBoolean, parseOutputRetentionSeconds } from './credentials'
 import { buildProvisioningMap } from './credentials-command'
 import { fetchRemoteCredentialsStatus } from './credentials-remote'
-import { applyStoredLookup, decideCredentialsMode, formatCredentialSources, hasProvidedSigningCredentials, lookupStoredCredentials, resolveCredentialLayers } from './credentials-source'
+import { applyStoredLookup, decideCredentialsMode, formatCredentialSources, hasProvidedSigningCredentials, lookupStoredCredentials, prescanChecksSplitWithStored, resolveCredentialLayers, STORED_CREDENTIALS_LOOKUP_TIMEOUT_MS } from './credentials-source'
 import { withCwd } from './cwd'
 import { parseDebugSymbolsUrl, writeBuildOutputRecord } from './output-record'
 import { promptXcodeVersion } from './variants'
@@ -1243,7 +1243,8 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
           const permissions = await fetchCliPermissions(client, ['app.update_settings'], { appId })
           return permissions['app.update_settings'] === true
         },
-        getStatus: () => fetchRemoteCredentialsStatus(appId, { apikey: options.apikey, apiHost: options.apiHost }),
+        // Abort the request (fetch + body) at the lookup deadline so it never outlives the fallback.
+        getStatus: () => fetchRemoteCredentialsStatus(appId, { apikey: options.apikey, apiHost: options.apiHost }, AbortSignal.timeout(STORED_CREDENTIALS_LOOKUP_TIMEOUT_MS)),
       })
       if (lookup.status === 'available')
         storedKeys = lookup.keys
@@ -1272,13 +1273,6 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
       log.info(`   They are used only during build and deleted after`)
     }
     log.info(`   Build outputs can optionally be uploaded for time-limited download links\n`)
-    const credentialSourceLines = formatCredentialSources({
-      platform,
-      mode: credentialsDecision.mode,
-      sources: resolvedCredentials.sources,
-      reason: credentialsDecision.reason,
-      savedFilePath: savedCredentials ? displayHomePath(savedCredentials.path) : undefined,
-    })
     // Without stored credentials the CLI is the only source of the distribution default;
     // with them, Capgo applies it after merging the stored values.
     if (mergedCredentials && platform === 'ios' && !useStoredCredentials && !mergedCredentials.CAPGO_IOS_DISTRIBUTION)
@@ -1301,8 +1295,17 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
     // --no-playstore-upload: null out PLAY_CONFIG_JSON so it never reaches the builder
     if (options.playstoreUpload === false && mergedCredentials) {
       delete mergedCredentials.PLAY_CONFIG_JSON
+      if (resolvedCredentials.sources.PLAY_CONFIG_JSON !== 'stored')
+        delete resolvedCredentials.sources.PLAY_CONFIG_JSON
       log.info('ℹ️  --no-playstore-upload specified, Play Store upload disabled for this build')
     }
+    const credentialSourceLines = formatCredentialSources({
+      platform,
+      mode: credentialsDecision.mode,
+      sources: resolvedCredentials.sources,
+      reason: credentialsDecision.reason,
+      savedFilePath: savedCredentials ? displayHomePath(savedCredentials.path) : undefined,
+    })
 
     const nativeProjectDir = getPlatformDirFromCapacitorConfig(config?.config, platform)
     if (mergedCredentials && nativeProjectDir)
@@ -1632,8 +1635,9 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
           iosDist: options.iosDistribution,
           // Stored credentials live on Capgo and are validated there with the merged set,
           // so the local "credentials saved" check would fail on an empty local file.
+          // Checks whose secret pair is split between the CLI and Capgo are left to Capgo too.
           skip: useStoredCredentials
-            ? [...[options.prescanSkip ?? []].flat(), 'shared/credentials-saved']
+            ? [...[options.prescanSkip ?? []].flat(), 'shared/credentials-saved', ...prescanChecksSplitWithStored(resolvedCredentials.sources)]
             : options.prescanSkip,
           warn: options.prescanWarn,
           apiHost: options.apiHost,

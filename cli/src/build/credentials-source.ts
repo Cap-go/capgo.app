@@ -73,9 +73,27 @@ export interface StoredCredentialsLookupDeps {
   getStatus: () => Promise<{ platforms: StoredCredentialsStatusEntry[] }>
 }
 
-/** Never throws: a failed lookup is reported as `error` so the build can fall back to the local file. */
-export async function lookupStoredCredentials(platform: CredentialsPlatform, deps: StoredCredentialsLookupDeps): Promise<StoredCredentialsLookup> {
-  const [permission, status] = await Promise.allSettled([deps.canUseStored(), deps.getStatus()])
+/** Upper bound for the automatic lookup, so a slow API never blocks the local-file fallback. */
+export const STORED_CREDENTIALS_LOOKUP_TIMEOUT_MS = 10_000
+
+function withDeadline<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms} ms`)), ms)
+  })
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer))
+}
+
+/** Never throws: a failed or slow lookup is reported as `error` so the build can fall back to the local file. */
+export async function lookupStoredCredentials(
+  platform: CredentialsPlatform,
+  deps: StoredCredentialsLookupDeps,
+  timeoutMs = STORED_CREDENTIALS_LOOKUP_TIMEOUT_MS,
+): Promise<StoredCredentialsLookup> {
+  const [permission, status] = await Promise.allSettled([
+    withDeadline(deps.canUseStored(), timeoutMs, 'permission check'),
+    withDeadline(deps.getStatus(), timeoutMs, 'stored credentials status'),
+  ])
   if (permission.status === 'fulfilled' && permission.value === false)
     return { status: 'denied' }
   if (status.status === 'rejected')
@@ -158,7 +176,8 @@ export function resolveCredentialLayers(input: {
     if (!record)
       return
     for (const [key, value] of Object.entries(record)) {
-      if (value === undefined || value === '' || !allow(key))
+      // Keep '' values: a saved empty CAPGO_IOS_XCODE_VERSION means "any machine".
+      if (value === undefined || !allow(key))
         continue
       credentials[key] = String(value)
       sources[key] = source
@@ -191,6 +210,21 @@ export function resolveCredentialLayers(input: {
     }
   }
   return { credentials, sources }
+}
+
+/**
+ * Prescan checks that need a secret pair (file + password) that is split between the
+ * CLI and Capgo: the local part alone would fail them, so let Capgo validate the merged set.
+ */
+export function prescanChecksSplitWithStored(sources: Record<string, CredentialSource>): string[] {
+  const sentLocally = (key: string) => sources[key] !== undefined && sources[key] !== 'stored'
+  const stored = (key: string) => sources[key] === 'stored'
+  const skip: string[] = []
+  if (sentLocally('BUILD_CERTIFICATE_BASE64') && stored('P12_PASSWORD'))
+    skip.push('ios/p12-opens', 'ios/p12-expiry', 'ios/cert-profile-pairing')
+  if (sentLocally('ANDROID_KEYSTORE_FILE') && ['KEYSTORE_KEY_ALIAS', 'KEYSTORE_KEY_PASSWORD', 'KEYSTORE_STORE_PASSWORD'].some(stored))
+    skip.push('android/keystore-opens', 'android/keystore-expiry')
+  return skip
 }
 
 const SOURCE_LABELS: Record<CredentialSource, string> = {
