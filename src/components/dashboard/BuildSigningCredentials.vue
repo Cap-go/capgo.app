@@ -60,6 +60,7 @@ const showForm = ref(false)
 
 const platform = ref<Platform>('ios')
 const busy = ref(false)
+const loadFailed = ref(false)
 const feedback = ref('')
 const fields = {
   ios: [
@@ -90,19 +91,29 @@ const visibleRows = computed(() => {
     || row.summary.keys.some(key => key.toLowerCase().includes(query)))
 })
 
+// Bumped by every load and every successful write, so a stale read never overwrites newer rows.
+let rowsVersion = 0
+
 async function loadCredentials() {
+  const version = ++rowsVersion
   loading.value = true
   try {
     const { data, error } = await invokeCapgoApi<{ platforms: PlatformStatus[] }>(`build/credentials/session?app_id=${encodeURIComponent(props.appId)}`, { method: 'GET' })
+    if (version !== rowsVersion)
+      return
     if (error || !data)
       throw error ?? new Error('empty-response')
+    loadFailed.value = false
     rows.value = data.platforms
       .filter((status): status is PlatformStatus & { summary: CredentialsSummary, updated_at: string } => status.configured && !!status.summary && !!status.updated_at)
       .map(status => ({ platform: status.platform, updated_at: status.updated_at, summary: status.summary }))
   }
   catch (error) {
+    if (version !== rowsVersion)
+      return
     console.error('Cannot load stored signing credentials', error)
-    rows.value = []
+    // Keep any rows already shown; the empty state then says the load failed, not that nothing is stored.
+    loadFailed.value = true
     toast.error(t('signing-load-failed'))
   }
   finally {
@@ -218,18 +229,28 @@ async function deleteCredentials(target: Platform) {
         text: t('button-delete'),
         role: 'danger',
         handler: async () => {
-          const { error } = await invokeCapgoApi('build/credentials/session', {
-            method: 'DELETE',
-            retries: 0,
-            body: { app_id: props.appId, platform: target },
-          })
-          if (error) {
-            console.error('Cannot delete stored signing credentials', error)
-            toast.error(t('signing-delete-failed', { platform: label }))
+          // Save and delete share one lock so their responses cannot land out of order.
+          if (busy.value)
             return
+          busy.value = true
+          try {
+            const { error } = await invokeCapgoApi('build/credentials/session', {
+              method: 'DELETE',
+              retries: 0,
+              body: { app_id: props.appId, platform: target },
+            })
+            if (error) {
+              console.error('Cannot delete stored signing credentials', error)
+              toast.error(t('signing-delete-failed', { platform: label }))
+              return
+            }
+            rowsVersion++
+            rows.value = rows.value.filter(row => row.platform !== target)
+            toast.success(t('signing-deleted', { platform: label }))
           }
-          rows.value = rows.value.filter(row => row.platform !== target)
-          toast.success(t('signing-deleted', { platform: label }))
+          finally {
+            busy.value = false
+          }
         },
       },
     ],
@@ -321,6 +342,7 @@ async function save(event: SubmitEvent) {
     if (error || !data)
       throw error ?? new Error('empty-response')
     // The write returns the stored summary: show it without waiting for another read.
+    rowsVersion++
     const saved: StoredRow = { platform: data.platform, updated_at: data.updated_at, summary: data.summary }
     rows.value = [...rows.value.filter(row => row.platform !== saved.platform), saved]
       .sort((a, b) => PLATFORM_ORDER.indexOf(a.platform) - PLATFORM_ORDER.indexOf(b.platform))
@@ -372,7 +394,7 @@ watch(() => props.appId, init)
         :show-add="canManage && !showForm"
         add-button-test-id="signing-add"
         :search-placeholder="t('search-signing-credentials')"
-        :empty-description="t('signing-empty-state')"
+        :empty-description="loadFailed ? t('signing-load-failed') : t('signing-empty-state')"
         @add="openForm"
         @reload="loadCredentials"
         @reset="loadCredentials"
