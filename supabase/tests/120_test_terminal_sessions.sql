@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(62);
+SELECT plan(63);
 
 INSERT INTO public.apps (owner_org, app_id, icon_url, name, user_id)
 VALUES (
@@ -278,6 +278,25 @@ SELECT is(
   )->>'started_at_ms')::bigint,
   floor(extract(epoch FROM now() - interval '7 minutes') * 1000)::bigint,
   'reused reserve returns the original started_at_ms'
+);
+
+-- A reused reservation returns the key it was made with, so only that key can take over a
+-- session whose first arm was lost.
+UPDATE public.terminal_sessions
+SET apikey_id = (SELECT min(id) FROM public.apikeys)
+WHERE session_key = '046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s8';
+
+SELECT is(
+  (public.terminal_session_reserve(
+    '046a36ac-e03c-4590-9257-bd6c9dba9ee8:com.test.terminal.session:s8',
+    '046a36ac-e03c-4590-9257-bd6c9dba9ee8',
+    'com.test.terminal.session',
+    NULL::bigint,
+    60,
+    2
+  )->>'apikey_id')::bigint,
+  (SELECT min(id) FROM public.apikeys),
+  'reused reserve returns the apikey_id the reservation was made with'
 );
 
 SELECT is(

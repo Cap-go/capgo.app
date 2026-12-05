@@ -207,14 +207,13 @@ export async function reserveTerminalSession(
   const client = new Client({ connectionString: hyperdrive.connectionString, connectionTimeoutMillis: 5000 })
   await client.connect()
   try {
-    // The key id recorded on a reused reservation (read in the same write transaction, so
-    // never from a cache) tells the session which key may still become its creator.
-    const result = await queryInWriteTransaction<{ result: { ok: boolean, error?: string, reused?: boolean, created?: boolean, started_at_ms?: number | string, max_duration_minutes?: number }, reserved_apikey_id?: string | number | null }>(
+    // A reused reservation returns the key id it was made with, from the write itself, so
+    // the session knows which key may still become its creator.
+    const result = await queryInWriteTransaction<{ result: { ok: boolean, error?: string, reused?: boolean, created?: boolean, started_at_ms?: number | string, max_duration_minutes?: number, apikey_id?: number | string | null } }>(
       client,
       `SELECT public.terminal_session_reserve(
       $1::text, $2::uuid, $3::text, $4::bigint, $5::integer, $6::integer
-    ) AS result,
-    (SELECT t.apikey_id FROM public.terminal_sessions t WHERE t.session_key = $1::text) AS reserved_apikey_id`,
+    ) AS result`,
       [
         input.sessionKey,
         input.orgId,
@@ -233,7 +232,7 @@ export async function reserveTerminalSession(
       created: payload.created === true,
       startedAtMs: parseEpochMs(payload.started_at_ms),
       maxDurationMinutes: parseSessionMinutes(payload.max_duration_minutes),
-      ...(reservedKeyIdOf(result.rows[0]?.reserved_apikey_id) ? { reservedKeyId: reservedKeyIdOf(result.rows[0]?.reserved_apikey_id) } : {}),
+      ...(reservedKeyIdOf(payload.apikey_id) ? { reservedKeyId: reservedKeyIdOf(payload.apikey_id) } : {}),
     }
   }
   finally {
