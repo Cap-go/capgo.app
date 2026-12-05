@@ -17,6 +17,7 @@ if [ "${1:-}" != "--force" ] && [ -f "$STAMP_FILE" ] && [ "$(cat "$STAMP_FILE")"
 fi
 
 echo "🧹 Cleaning up old fixtures..."
+rm -f "$STAMP_FILE"
 rm -rf "$FIXTURES_DIR/npm-project"
 rm -rf "$FIXTURES_DIR/yarn-project"
 rm -rf "$FIXTURES_DIR/pnpm-project"

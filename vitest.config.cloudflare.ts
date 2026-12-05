@@ -1,8 +1,14 @@
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { cwd } from 'node:process'
 import { loadEnv } from 'vite'
 import { defineConfig } from 'vitest/config'
 import { cloudflareWorkerUrl } from './scripts/cloudflare-test-config.ts'
+
+const localDbSqlTests = readFileSync(path.resolve(cwd(), 'tests/local-db-sql-tests.txt'), 'utf8')
+  .split('\n')
+  .map(line => line.trim())
+  .filter(line => line.length > 0 && !line.startsWith('#'))
 
 export default defineConfig(({ mode }) => ({
   resolve: {
@@ -15,9 +21,11 @@ export default defineConfig(({ mode }) => ({
   },
   test: {
     include: ['tests/*.test.ts'],
-    // Keep raw-DB/SQL files in tests/local-db-sql-tests.txt and hot plugin paths
-    // (/updates, /stats, /channel_self) in vitest.config.cloudflare-plugin.ts.
+    // Exclude local-DB SQL suites (run by scripts/test-local-db-sql.sh) and hot
+    // plugin paths (/updates, /stats, /channel_self, run by vitest.config.cloudflare-plugin.ts)
+    // so direct `test:cloudflare:*` commands match the CI shard lane.
     exclude: [
+      ...localDbSqlTests,
       // Hot plugin paths (/updates, /stats, /channel_self) overload workerd under shard
       // parallelism. Run them serially via vitest.config.cloudflare-plugin.ts.
       // stats-export.test.ts hits the API worker (/private/stats/export) so it stays here.

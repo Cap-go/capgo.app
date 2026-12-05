@@ -374,25 +374,27 @@ function lint(cfg: LocalDbConfig): number {
   `
   const out = psql(cfg, 'postgres', sql, 'db lint', ['-A', '-t', '-F', '\t']).trim()
   const rows = out ? out.split('\n').filter(Boolean) : []
-  const errors: string[] = []
-  let warnings = 0
+  const failing: string[] = []
+  let otherDiagnostics = 0
   for (const row of rows) {
     const [fn, level, lineno, ...rest] = row.split('\t')
     const message = rest.join('\t')
-    if (level === 'error') {
-      errors.push(`${fn}:${lineno || '?'} [error] ${message}`)
+    // Match `supabase db lint -s public --fail-on warning`: fail on error and warning,
+    // while keeping non-blocking extra warnings / notices informational.
+    if (level === 'error' || level === 'warning') {
+      failing.push(`${fn}:${lineno || '?'} [${level}] ${message}`)
     }
     else {
-      warnings++
+      otherDiagnostics++
     }
   }
-  if (errors.length > 0) {
-    console.error(`SQL lint found ${errors.length} error(s):`)
-    for (const err of errors)
-      console.error(`  ${err}`)
+  if (failing.length > 0) {
+    console.error(`SQL lint found ${failing.length} error/warning diagnostic(s):`)
+    for (const item of failing)
+      console.error(`  ${item}`)
     return 1
   }
-  console.log(`SQL lint passed (0 errors, ${warnings} warnings).`)
+  console.log(`SQL lint passed (0 errors/warnings, ${otherDiagnostics} extra diagnostics).`)
   return 0
 }
 

@@ -92,6 +92,7 @@ jobs:
       pull-requests: read
     outputs:
       run_capgo: ${{ steps.set.outputs.capgo }}
+      run_capgo_full: ${{ steps.set.outputs.capgo_full }}
       run_unit: ${{ steps.set.outputs.unit }}
       run_db: ${{ steps.set.outputs.db }}
       run_backend: ${{ steps.set.outputs.backend }}
@@ -109,7 +110,7 @@ jobs:
         with:
           node-version: 24.x
       - name: Checkout repository
-        if: github.event_name != 'workflow_call'
+        if: github.event_name != 'workflow_call' && format('{0}', inputs.run_capgo) == '' && format('{0}', inputs.run_cli) == '' && format('{0}', inputs.run_notifications) == ''
         uses: actions/checkout@v6 # v6
         with:
           # Keep a stable merge base for paths-filter on long-lived branches.
@@ -122,10 +123,11 @@ jobs:
         run: echo "value=$(node scripts/release-test-fingerprint.ts)" >> "$GITHUB_OUTPUT"
 
       - name: Detect changed paths
-        if: github.event_name != 'workflow_call'
+        if: github.event_name != 'workflow_call' && format('{0}', inputs.run_capgo) == '' && format('{0}', inputs.run_cli) == '' && format('{0}', inputs.run_notifications) == ''
         id: filter
         uses: dorny/paths-filter@v4
         with:
+          predicate-quantifier: 'some-with-excludes'
           filters: |
             shared:
               - '.github/workflows/**'
@@ -260,28 +262,33 @@ jobs:
           FILTER_CLI_INT: ${{ steps.filter.outputs.cli_integration_tests }}
           FILTER_TESTS_UNIT: ${{ steps.filter.outputs.tests_unit }}
         run: |
-          # Release/merge-group/manual runs exercise every sub-scope of capgo.
-          if [ "$EVENT_NAME" = "workflow_call" ]; then
-            echo "capgo=$INPUT_RUN_CAPGO" >> "$GITHUB_OUTPUT"
-            echo "unit=$INPUT_RUN_CAPGO" >> "$GITHUB_OUTPUT"
-            echo "db=$INPUT_RUN_CAPGO" >> "$GITHUB_OUTPUT"
-            echo "backend=$INPUT_RUN_CAPGO" >> "$GITHUB_OUTPUT"
-            echo "plugin=$INPUT_RUN_CAPGO" >> "$GITHUB_OUTPUT"
-            echo "frontend=$INPUT_RUN_CAPGO" >> "$GITHUB_OUTPUT"
-            echo "playwright_e2e=$INPUT_RUN_CAPGO" >> "$GITHUB_OUTPUT"
-            echo "deno_smoke=$INPUT_RUN_CAPGO" >> "$GITHUB_OUTPUT"
-            echo "cli=$INPUT_RUN_CLI" >> "$GITHUB_OUTPUT"
+          # Release/reusable calls pass inputs.* even when triggered by push (e.g. bump_version.yml).
+          # Honor explicit caller inputs regardless of github.event_name.
+          if [ "$EVENT_NAME" = "workflow_call" ] || [ -n "$INPUT_RUN_CAPGO" ] || [ -n "$INPUT_RUN_CLI" ] || [ -n "$INPUT_RUN_NOTIFICATIONS" ]; then
+            run_capgo="${INPUT_RUN_CAPGO:-false}"
+            run_cli="${INPUT_RUN_CLI:-false}"
+            run_notifications="${INPUT_RUN_NOTIFICATIONS:-false}"
+            echo "capgo=$run_capgo" >> "$GITHUB_OUTPUT"
+            echo "capgo_full=$run_capgo" >> "$GITHUB_OUTPUT"
+            echo "unit=$run_capgo" >> "$GITHUB_OUTPUT"
+            echo "db=$run_capgo" >> "$GITHUB_OUTPUT"
+            echo "backend=$run_capgo" >> "$GITHUB_OUTPUT"
+            echo "plugin=$run_capgo" >> "$GITHUB_OUTPUT"
+            echo "frontend=$run_capgo" >> "$GITHUB_OUTPUT"
+            echo "playwright_e2e=$run_capgo" >> "$GITHUB_OUTPUT"
+            echo "deno_smoke=$run_capgo" >> "$GITHUB_OUTPUT"
+            echo "cli=$run_cli" >> "$GITHUB_OUTPUT"
             cli_int=false
-            if [ "$INPUT_RUN_CLI" = "true" ] || [ "$INPUT_RUN_CAPGO" = "true" ]; then
+            if [ "$run_cli" = "true" ] || [ "$run_capgo" = "true" ]; then
               cli_int=true
             fi
             echo "cli_integration=$cli_int" >> "$GITHUB_OUTPUT"
-            echo "notifications=$INPUT_RUN_NOTIFICATIONS" >> "$GITHUB_OUTPUT"
+            echo "notifications=$run_notifications" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           if [ "$EVENT_NAME" = "merge_group" ] || [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            for out in capgo unit db backend plugin frontend playwright_e2e deno_smoke cli cli_integration notifications; do
+            for out in capgo capgo_full unit db backend plugin frontend playwright_e2e deno_smoke cli cli_integration notifications; do
               echo "${out}=true" >> "$GITHUB_OUTPUT"
             done
             exit 0
@@ -334,7 +341,13 @@ jobs:
             run_notifications=true
           fi
 
+          run_capgo_full=false
+          if is_true "$run_unit" && is_true "$run_db" && is_true "$run_backend" && is_true "$run_plugin" && is_true "$run_frontend" && is_true "$run_playwright_e2e" && is_true "$run_deno_smoke" && is_true "$run_cli_integration"; then
+            run_capgo_full=true
+          fi
+
           echo "capgo=$run_capgo" >> "$GITHUB_OUTPUT"
+          echo "capgo_full=$run_capgo_full" >> "$GITHUB_OUTPUT"
           echo "unit=$run_unit" >> "$GITHUB_OUTPUT"
           echo "db=$run_db" >> "$GITHUB_OUTPUT"
           echo "backend=$run_backend" >> "$GITHUB_OUTPUT"
@@ -1459,19 +1472,66 @@ jobs:
     steps:
       - name: Write tested scopes
         env:
-          RUN_CAPGO: ${{ needs.changes.outputs.run_capgo }}
+          RUN_CAPGO_FULL: ${{ needs.changes.outputs.run_capgo_full }}
           RUN_CLI: ${{ needs.changes.outputs.run_cli }}
           RUN_NOTIFICATIONS: ${{ needs.changes.outputs.run_notifications }}
+          RES_DEAD_CODE: ${{ needs.dead_code.result }}
+          RES_LINT_TYPECHECK: ${{ needs.lint_typecheck.result }}
+          RES_UNIT: ${{ needs.test_unit.result }}
+          RES_LOCAL_DB: ${{ needs.test_local_db.result }}
+          RES_CLOUDFLARE: ${{ needs.test_cloudflare.result }}
+          RES_CLOUDFLARE_PLUGIN: ${{ needs.test_cloudflare_plugin.result }}
+          RES_DENO_SMOKE: ${{ needs.test_deno_smoke.result }}
+          RES_PLAYWRIGHT_STATIC: ${{ needs.test_playwright_static.result }}
+          RES_PLAYWRIGHT: ${{ needs.test_playwright.result }}
+          RES_CLI_TESTS: ${{ needs.cli_tests.result }}
+          RES_CLI_WIN: ${{ needs.cli_check_posix_paths_windows.result }}
+          RES_CLI_UNIX: ${{ needs.cli_check_posix_paths_unix.result }}
+          RES_CLI_MACOS: ${{ needs.cli_check_posix_paths_macos.result }}
+          RES_CLI_INT: ${{ needs.cli_capgo_integration.result }}
+          RES_NOTIFICATIONS: ${{ needs.notifications_package.result }}
         run: |
           mkdir -p release-tests
-          for scope in capgo cli notifications; do
-            var="RUN_${scope^^}"
-            if [ "${!var}" = "true" ]; then
-              touch "release-tests/$scope"
-            fi
-          done
+          capgo_ok=false
+          if [ "$RUN_CAPGO_FULL" = "true" ] \
+            && [ "$RES_DEAD_CODE" = "success" ] \
+            && [ "$RES_LINT_TYPECHECK" = "success" ] \
+            && [ "$RES_UNIT" = "success" ] \
+            && [ "$RES_LOCAL_DB" = "success" ] \
+            && [ "$RES_CLOUDFLARE" = "success" ] \
+            && [ "$RES_CLOUDFLARE_PLUGIN" = "success" ] \
+            && [ "$RES_DENO_SMOKE" = "success" ] \
+            && [ "$RES_PLAYWRIGHT_STATIC" = "success" ] \
+            && [ "$RES_PLAYWRIGHT" = "success" ] \
+            && [ "$RES_CLI_INT" = "success" ]; then
+            capgo_ok=true
+            touch release-tests/capgo
+          fi
+          cli_ok=false
+          if [ "$RUN_CLI" = "true" ] \
+            && [ "$RES_DEAD_CODE" = "success" ] \
+            && [ "$RES_LINT_TYPECHECK" = "success" ] \
+            && [ "$RES_CLI_TESTS" = "success" ] \
+            && [ "$RES_CLI_WIN" = "success" ] \
+            && [ "$RES_CLI_UNIX" = "success" ] \
+            && [ "$RES_CLI_MACOS" = "success" ] \
+            && [ "$RES_CLI_INT" = "success" ]; then
+            cli_ok=true
+            touch release-tests/cli
+          fi
+          notif_ok=false
+          if [ "$RUN_NOTIFICATIONS" = "true" ] \
+            && [ "$RES_DEAD_CODE" = "success" ] \
+            && [ "$RES_NOTIFICATIONS" = "success" ]; then
+            notif_ok=true
+            touch release-tests/notifications
+          fi
+          echo "capgo=$capgo_ok" >> "$GITHUB_OUTPUT"
+          echo "cli=$cli_ok" >> "$GITHUB_OUTPUT"
+          echo "notifications=$notif_ok" >> "$GITHUB_OUTPUT"
+        id: scopes
       - name: Upload Capgo scope result
-        if: needs.changes.outputs.run_capgo == 'true'
+        if: steps.scopes.outputs.capgo == 'true'
         uses: actions/upload-artifact@v6
         with:
           name: release-tests-capgo-${{ needs.changes.outputs.release_fingerprint }}
@@ -1479,7 +1539,7 @@ jobs:
           retention-days: 7
           overwrite: true
       - name: Upload CLI scope result
-        if: needs.changes.outputs.run_cli == 'true'
+        if: steps.scopes.outputs.cli == 'true'
         uses: actions/upload-artifact@v6
         with:
           name: release-tests-cli-${{ needs.changes.outputs.release_fingerprint }}
@@ -1487,7 +1547,7 @@ jobs:
           retention-days: 7
           overwrite: true
       - name: Upload notifications scope result
-        if: needs.changes.outputs.run_notifications == 'true'
+        if: steps.scopes.outputs.notifications == 'true'
         uses: actions/upload-artifact@v6
         with:
           name: release-tests-notifications-${{ needs.changes.outputs.release_fingerprint }}

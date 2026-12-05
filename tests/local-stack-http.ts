@@ -105,7 +105,6 @@ export interface LocalStackOptions {
 const LOCAL_DB_NO_API_BASE = 'http://127.0.0.1:9'
 let localAuthPool: Pool | null = null
 let localAuthPoolUrl = ''
-const localAuthPasswords = new Map<string, string>()
 
 function getLocalAuthPool(): Pool {
   const url = (process.env.SUPABASE_DB_URL ?? process.env.DB_URL ?? 'postgresql://postgres:postgres@127.0.0.1:54322/postgres')
@@ -202,7 +201,6 @@ function createLocalDbAuth() {
          RETURNING id, email, email_confirmed_at::text, raw_user_meta_data, raw_app_meta_data, created_at::text, updated_at::text`,
         [id, email, password, confirmedAt, JSON.stringify(appMeta), JSON.stringify(userMeta)],
       )
-      localAuthPasswords.set(email, password)
       return { data: { user: buildLocalGotrueUser(rows[0]!) }, error: null }
     }
     catch (error) {
@@ -233,8 +231,7 @@ function createLocalDbAuth() {
       [email, input.password],
     )
     const row = rows[0]
-    const cachedOk = localAuthPasswords.get(email) === input.password
-    if (!row || (!cachedOk && !row.password_ok)) {
+    if (!row || !row.password_ok) {
       return { data: { user: null, session: null }, error: new LocalStackError('AuthApiError', 'Invalid login credentials', 400, 'invalid_credentials') }
     }
     const user = buildLocalGotrueUser(row)

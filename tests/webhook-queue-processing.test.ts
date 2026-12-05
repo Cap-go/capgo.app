@@ -13,6 +13,8 @@ import {
   USER_ID,
 } from './test-utils.ts'
 
+const USE_CLOUDFLARE = process.env.USE_CLOUDFLARE_WORKERS === 'true'
+
 const BASE_URL_TRIGGER = `${BASE_URL}/triggers`
 const pool = new Pool({
   connectionString: POSTGRES_URL,
@@ -87,16 +89,25 @@ async function getDeliveryAttempt(deliveryId: string) {
 
 describe('webhook queue processing', () => {
   beforeAll(async () => {
-    webhookServer = createServer((_req, res) => {
-      res.statusCode = 405
-      res.setHeader('Content-Type', 'text/plain')
-      res.end('Method Not Allowed')
-    })
-    await new Promise<void>((resolve) => {
-      webhookServer!.listen(0, '127.0.0.1', () => resolve())
-    })
-    const { port } = webhookServer.address() as AddressInfo
-    webhookUrl = `http://127.0.0.1:${port}/webhook`
+    if (USE_CLOUDFLARE) {
+      // Host-local Cloudflare worker sets CAPGO_ALLOW_LOCAL_WEBHOOK_URLS=true
+      // and can reach 127.0.0.1 directly for deterministic HTTP 405 delivery.
+      webhookServer = createServer((_req, res) => {
+        res.statusCode = 405
+        res.setHeader('Content-Type', 'text/plain')
+        res.end('Method Not Allowed')
+      })
+      await new Promise<void>((resolve) => {
+        webhookServer!.listen(0, '127.0.0.1', () => resolve())
+      })
+      const { port } = webhookServer.address() as AddressInfo
+      webhookUrl = `http://127.0.0.1:${port}/webhook`
+    }
+    else {
+      // Legacy Dockerized Supabase Edge Functions cannot reach host 127.0.0.1
+      // and do not enable CAPGO_ALLOW_LOCAL_WEBHOOK_URLS.
+      webhookUrl = 'https://example.com/webhook'
+    }
 
     await pool.query('SELECT pgmq.create($1)', [dispatcherQueueName])
     await pool.query('SELECT pgmq.create($1)', [deliveryQueueName])
@@ -141,28 +152,32 @@ describe('webhook queue processing', () => {
   })
 
   afterAll(async () => {
-    if (createdWebhookId) {
-      await (getSupabaseClient() as any).from('webhook_deliveries').delete().eq('webhook_id', createdWebhookId)
-      await (getSupabaseClient() as any).from('webhooks').delete().eq('id', createdWebhookId)
-    }
+    try {
+      if (createdWebhookId) {
+        await (getSupabaseClient() as any).from('webhook_deliveries').delete().eq('webhook_id', createdWebhookId)
+        await (getSupabaseClient() as any).from('webhooks').delete().eq('id', createdWebhookId)
+      }
 
-    await getSupabaseClient().from('orgs').delete().eq('id', WEBHOOK_QUEUE_TEST_ORG_ID)
-    await getSupabaseClient().from('stripe_info').delete().eq('customer_id', customerId)
-    if (createdWebhookId) {
-      await pool.query(`DELETE FROM pgmq.q_webhook_delivery WHERE message->'payload'->>'webhook_id' = $1`, [createdWebhookId])
-      await pool.query(`DELETE FROM pgmq.a_webhook_delivery WHERE message->'payload'->>'webhook_id' = $1`, [createdWebhookId])
-    }
+      await getSupabaseClient().from('orgs').delete().eq('id', WEBHOOK_QUEUE_TEST_ORG_ID)
+      await getSupabaseClient().from('stripe_info').delete().eq('customer_id', customerId)
+      if (createdWebhookId) {
+        await pool.query(`DELETE FROM pgmq.q_webhook_delivery WHERE message->'payload'->>'webhook_id' = $1`, [createdWebhookId])
+        await pool.query(`DELETE FROM pgmq.a_webhook_delivery WHERE message->'payload'->>'webhook_id' = $1`, [createdWebhookId])
+      }
 
-    for (const queueName of [dispatcherQueueName, deliveryQueueName]) {
-      await pool.query(`DELETE FROM pgmq.q_${queueName}`)
-      await pool.query(`DELETE FROM pgmq.a_${queueName}`)
-      await pool.query('SELECT pgmq.drop_queue($1)', [queueName])
+      for (const queueName of [dispatcherQueueName, deliveryQueueName]) {
+        await pool.query(`DELETE FROM pgmq.q_${queueName}`).catch(() => {})
+        await pool.query(`DELETE FROM pgmq.a_${queueName}`).catch(() => {})
+        await pool.query('SELECT pgmq.drop_queue($1)', [queueName]).catch(() => {})
+      }
     }
-    if (webhookServer) {
-      await new Promise<void>(resolve => webhookServer!.close(() => resolve()))
-      webhookServer = null
+    finally {
+      if (webhookServer) {
+        await new Promise<void>(resolve => webhookServer!.close(() => resolve()))
+        webhookServer = null
+      }
+      await pool.end()
     }
-    await pool.end()
   })
 
   it('dispatches and delivers webhook queue messages end to end', async () => {

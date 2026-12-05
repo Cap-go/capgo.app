@@ -25,8 +25,15 @@ export const test = base.extend({
         }, { authKey: CONSOLE_AUTH_STORAGE_KEY, authValue: cachedDemoAuthPayload, userId: DEMO_USER_ID })
         await page.goto('/apps', { waitUntil: 'domcontentloaded' })
         try {
-          await page.waitForURL(targetUrl, { timeout: 10000 })
-          return
+          // Wait for both the target URL and an authenticated shell element so
+          // an async auth-guard redirect to /login/ cannot slip past waitForURL.
+          await Promise.all([
+            page.waitForURL(targetUrl, { timeout: 10000 }),
+            page.locator('[data-test="dashboard-shell"], [data-test="sidebar-account"]').first().waitFor({ state: 'visible', timeout: 10000 }),
+          ])
+          if (!/\/login\/?$/.test(new URL(page.url()).pathname))
+            return
+          cachedDemoAuthPayload = null
         }
         catch {
           // Cached token expired or rejected; fall through to real UI login.
