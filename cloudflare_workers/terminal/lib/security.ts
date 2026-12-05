@@ -2,8 +2,8 @@ import { TERMINAL_COMMAND_MAX_BYTES, TERMINAL_OUTPUT_MAX_BYTES, TERMINAL_WORKSPA
 import { sha256Hex } from './crypto.ts'
 
 /**
- * Best-effort guard, not a security boundary: the container runs as uid 1000 with no
- * internet except the egress allowlist, and that is what limits privileges. The denylist
+ * Best-effort guard, not a security boundary: commands run as the unprivileged `capgo` user
+ * (no sudo, no docker group) in a per-session Boat VM, and that is what limits privileges. The denylist
  * only rejects obvious privilege tools in command position (start of the command or after
  * `;`, `&`, `|`, `(`, a backtick, `$(` or a newline, optionally after `VAR=value` prefixes
  * or a path such as `/usr/bin/`). Separators inside quotes are arguments, so

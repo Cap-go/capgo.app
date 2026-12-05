@@ -154,4 +154,23 @@ describe('terminal mcp streamable http', () => {
     const body = await response.text()
     expect(body).toContain('"result":{"protocolVersion":"2025-11-25"')
   })
+
+  it('sends the Durable Object the key validated for this request, never a client copy', async () => {
+    const agent = makeAgent()
+    const sessionKey = buildSessionKey('00000000-0000-4000-8000-000000000001', 'com.test.app', 'sess')
+    const terminalNs = await mockStreamableNamespace(agent, sessionKey)
+    const { handleTerminalMcpRequest } = await import('../cloudflare_workers/terminal/lib/mcp_serve.ts')
+    await handleTerminalMcpRequest(
+      new Request('https://api.capgo.app/terminal/mcp', {
+        method: 'POST',
+        headers: { ...mcpHeaders(), 'x-capgo-terminal-caller-key': '99' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'vitest', version: '1' } } }),
+      }),
+      { TERMINAL_SESSION: terminalNs as never, HYPERDRIVE_CAPGO_DIRECT_EU: { connectionString: 'x' } },
+      { sessionKey, orgId: '00000000-0000-4000-8000-000000000001', appId: 'com.test.app', callerKeyId: '42' },
+      noopExecutionContext,
+    )
+    const forwarded = (agent.fetch.mock.calls as unknown as [Request][])[0]![0]
+    expect(forwarded.headers.get('x-capgo-terminal-caller-key')).toBe('42')
+  })
 })
