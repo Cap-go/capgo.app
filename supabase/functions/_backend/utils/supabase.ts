@@ -52,23 +52,25 @@ async function runAdminAuthPgLookup<T>(
   run: (pg: PgClient) => Promise<T>,
   logContext: Record<string, unknown> = {},
 ): Promise<T> {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      return await withAdminPg(c, run)
-    }
-    catch (error) {
-      if (!isFreshPgClientRetryError(error))
-        throw error
-      if (attempt === 0) {
-        cloudlogErr({ requestId: c.get('requestId'), message: `${source} retrying on fresh pg client`, ...logContext, error })
-        await waitAuthPgRetryJitter()
-        continue
-      }
-      cloudlogErr({ requestId: c.get('requestId'), message: `${source} upstream failure`, ...logContext, error })
-      throwDatabaseUnavailable(c, source, error)
-    }
+  try {
+    return await withAdminPg(c, run)
   }
-  throwDatabaseUnavailable(c, source, new Error(`${source} exhausted retries`))
+  catch (firstError) {
+    if (!isFreshPgClientRetryError(firstError))
+      throw firstError
+    cloudlogErr({ requestId: c.get('requestId'), message: `${source} retrying on fresh pg client`, ...logContext, error: firstError })
+    await waitAuthPgRetryJitter()
+  }
+
+  try {
+    return await withAdminPg(c, run)
+  }
+  catch (secondError) {
+    if (!isFreshPgClientRetryError(secondError))
+      throw secondError
+    cloudlogErr({ requestId: c.get('requestId'), message: `${source} upstream failure`, ...logContext, error: secondError })
+    throwDatabaseUnavailable(c, source, secondError)
+  }
 }
 
 const SQL_IDENTIFIER_RE = /^[a-z_][a-z0-9_]*$/
