@@ -118,7 +118,6 @@ async function loadApiKey() {
   if (!userId || !orgId || isRetryingKey.value)
     return
   isRetryingKey.value = true
-  loadFailed.value = false
   try {
     // Right after signup the backend is still processing the new user and organization, and the
     // key insert can lose a database deadlock against that work. One retry covers it.
@@ -127,8 +126,7 @@ async function loadApiKey() {
       await new Promise(resolve => setTimeout(resolve, 1000))
       return load()
     })
-    if (!apiKey.value)
-      loadFailed.value = true
+    loadFailed.value = !apiKey.value
   }
   catch (error) {
     console.error('Cannot prepare API key for AI onboarding', error)

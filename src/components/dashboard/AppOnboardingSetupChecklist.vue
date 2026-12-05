@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { OnboardingChannelEvent, OnboardingChannelEventProperties } from '~/utils/onboardingChannelAnalytics'
 import type { ChecklistTaskListMode } from '~/utils/onboardingSetupMode'
-import { computed, onUnmounted, ref, useId, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import IconCopy from '~icons/ion/copy-outline'
@@ -30,6 +30,8 @@ const props = withDefaults(defineProps<{
   initialOnboarding?: unknown
   command: string
   commandError?: boolean
+  commandCopied?: boolean
+  aiCopied?: boolean
   hiding: boolean
   leaving: boolean
   active?: boolean
@@ -75,28 +77,11 @@ const isSelectedCurrent = computed(() => selectedStep.value.id === currentStep.v
 // v3/v4 live-update checklist: any open step can be skipped with a reason.
 const canSkipSelected = computed(() => hasSupportedOtaTodoList(onboarding.value) && isOpenOnboardingStepStatus(selectedStep.value.status))
 const skipping = ref(false)
-const commandCopied = ref(false)
-let commandCopiedTimer: ReturnType<typeof setTimeout> | undefined
 const isFirstStep = computed(() => selectedStep.value.index === 0)
 const showTestUpdateHelp = computed(() => selectedStep.value.id === 'test_update' && isOpenOnboardingStepStatus(selectedStep.value.status))
 const deviceAlreadyConnected = computed(() => onboarding.value.steps.run_device?.status === 'done')
 const bundlesPath = computed(() => `/app/${encodeURIComponent(props.appId)}/bundles`)
 const channelsPath = computed(() => `/app/${encodeURIComponent(props.appId)}/channels`)
-
-function handleCopyCommand() {
-  emit('copyCommand')
-  commandCopied.value = true
-  if (commandCopiedTimer)
-    clearTimeout(commandCopiedTimer)
-  commandCopiedTimer = setTimeout(() => {
-    commandCopied.value = false
-  }, 2000)
-}
-
-onUnmounted(() => {
-  if (commandCopiedTimer)
-    clearTimeout(commandCopiedTimer)
-})
 const guideHref = computed(() => APP_ONBOARDING_STEP_GUIDES[selectedStep.value.id])
 const cicdGuidePath = computed(() => `/app/${encodeURIComponent(props.appId)}/ci-cd?product=ota`)
 const guideLabel = computed(() => isFirstStep.value ? t('setup-checklist-manual-guide') : t('setup-checklist-task-guide', { task: selectedStep.value.title }))
@@ -303,7 +288,7 @@ function statusLabel(status: string | undefined) {
               class="d-btn group relative mt-3 h-auto min-h-0 w-full justify-start whitespace-normal rounded-xl border-0 bg-slate-950 p-3 pr-12 text-left font-normal hover:bg-slate-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-azure-500"
               data-test="app-onboarding-command-copy"
               :aria-label="t('app-onboarding-command-copy')"
-              @click="handleCopyCommand"
+              @click="emit('copyCommand')"
             >
               <code class="block whitespace-pre-wrap break-all text-sm leading-6 text-sky-200">{{ command }}</code>
               <IconCheck v-if="commandCopied" class="absolute right-3 top-3 h-4 w-4 text-emerald-400" aria-hidden="true" />
@@ -319,7 +304,7 @@ function statusLabel(status: string | undefined) {
               {{ t('app-onboarding-command-apikey-loading') }}
             </output>
             <div class="mt-3 flex flex-wrap gap-2" data-test="setup-checklist-start-actions">
-              <button type="button" class="d-btn h-auto min-h-11 d-btn-primary px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2" data-test="setup-checklist-copy-command" :disabled="!command" @click="handleCopyCommand">
+              <button type="button" class="d-btn h-auto min-h-11 d-btn-primary px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2" data-test="setup-checklist-copy-command" :disabled="!command" @click="emit('copyCommand')">
                 <IconCheck v-if="commandCopied" class="h-4 w-4 shrink-0" aria-hidden="true" />
                 <IconCopy v-else class="h-4 w-4 shrink-0" aria-hidden="true" />
                 {{ commandCopied ? t('setup-checklist-command-copied') : t('setup-checklist-copy-command') }}
@@ -374,7 +359,7 @@ function statusLabel(status: string | undefined) {
           <AppOnboardingSkipStep v-if="canSkipSelected" :key="selectedStep.id" test-id="setup-checklist" :skipping="skipping" @skip="skipSelectedStep" />
 
           <div class="mt-3 flex flex-wrap items-stretch gap-2" data-test="setup-checklist-task-actions">
-            <AppOnboardingAiButton @copy="emit('copyAi', isFirstStep ? undefined : 'checklist')" />
+            <AppOnboardingAiButton :copied="aiCopied" @copy="emit('copyAi', isFirstStep ? undefined : 'checklist')" />
             <button v-if="!isSelectedCurrent && currentStep" type="button" class="d-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg border-slate-200 bg-transparent px-3 py-2 text-sm font-medium text-slate-600 shadow-none hover:border-slate-300 hover:bg-slate-100 hover:text-slate-950 focus-visible:ring-2 focus-visible:ring-azure-500 focus-visible:ring-offset-2 dark:border-white/15 dark:text-slate-300 dark:hover:border-white/25 dark:hover:bg-white/5 dark:hover:text-white dark:focus-visible:ring-offset-slate-900 min-w-0 max-w-full shrink whitespace-normal" @click="selectStep(currentStep.id)">
               {{ t('setup-checklist-return-current') }}
             </button>

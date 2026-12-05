@@ -151,10 +151,10 @@ async function copyToast(stepIndex: number, id: string, text?: string) {
   }
 }
 
-async function getVersionsCount(): Promise<number> {
+async function getVersionsCount(): Promise<number | null> {
   const orgId = organizationStore.currentOrganization?.gid
   if (!orgId || !props.appId)
-    return 0
+    return null
   const { count, error } = await capgo
     .from('app_versions')
     .select('id', { count: 'exact', head: true })
@@ -162,9 +162,9 @@ async function getVersionsCount(): Promise<number> {
     .eq('app_id', props.appId)
     .eq('deleted', false)
 
-  if (error)
-    return 0
-  return count ?? 0
+  if (error || count === null)
+    return null
+  return count
 }
 
 async function getLatestVersionId(): Promise<string | undefined> {
@@ -211,7 +211,7 @@ watchEffect(async () => {
       initialCount.value = await getVersionsCount()
     }
     catch {
-      initialCount.value = 0
+      initialCount.value = null
     }
 
     clearWatchers()
@@ -222,7 +222,13 @@ watchEffect(async () => {
       isPolling = true
       try {
         const current = await getVersionsCount()
-        if (initialCount.value !== null && current > initialCount.value) {
+        if (current === null)
+          return
+        if (initialCount.value === null) {
+          initialCount.value = current
+          return
+        }
+        if (current > initialCount.value) {
           // Stop polling once the upload is seen, so the step advances exactly once.
           initialCount.value = current
           clearWatchers()

@@ -126,6 +126,17 @@ const encryptionEvidence = computed(() => ciProductionEncryptionEvidence(product
 const encryptionDetected = computed(() => encryptionEvidence.value === 'encrypted')
 const encryptionStatus = ref<LoadStatus>('loading')
 const encryptionDisabled = computed(() => encryptionRequired.value || channelStatus.value !== 'ready' || encryptionStatus.value !== 'ready')
+const encryptionDisabledTitle = computed(() => {
+  if (!encryptionDisabled.value)
+    return undefined
+  if (encryptionRequired.value)
+    return t('cicd-guide-encrypted-required')
+  if (encryptionStatus.value === 'error')
+    return t('cicd-guide-encryption-error')
+  if (channelStatus.value === 'error')
+    return t('cicd-guide-channels-error')
+  return t('cicd-guide-encrypted-disabled-loading')
+})
 const encryptedChoice = ref<boolean | null>(null)
 const encrypted = computed(() => encryptionRequired.value || (encryptedChoice.value ?? encryptionDetected.value))
 const encryptionChoiceRequired = computed(() => product.value === 'ota' && channelStatus.value === 'ready' && encryptionStatus.value === 'ready'
@@ -271,20 +282,24 @@ function togglePlatform(platform: CiPlatform, event: Event) {
     event.target.checked = true
 }
 
-const copiedFeedbackId = ref<string | null>(null)
+const copiedFeedback = ref<{ id: string, text: string } | null>(null)
 let copiedFeedbackTimer: ReturnType<typeof setTimeout> | undefined
+
+function isCopied(id: string, text: string) {
+  return copiedFeedback.value?.id === id && copiedFeedback.value.text === text
+}
 
 async function copy(text: string, event?: string, feedbackId?: string) {
   try {
     await navigator.clipboard.writeText(text)
     toast.success(t('copied-to-clipboard'))
     if (feedbackId) {
-      copiedFeedbackId.value = feedbackId
+      copiedFeedback.value = { id: feedbackId, text }
       if (copiedFeedbackTimer)
         clearTimeout(copiedFeedbackTimer)
       copiedFeedbackTimer = setTimeout(() => {
-        if (copiedFeedbackId.value === feedbackId)
-          copiedFeedbackId.value = null
+        if (copiedFeedback.value?.id === feedbackId && copiedFeedback.value.text === text)
+          copiedFeedback.value = null
       }, 2000)
     }
     if (event)
@@ -751,7 +766,7 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
         <label
           class="inline-flex min-h-11 items-center gap-2 rounded-lg border px-3 text-sm font-medium text-slate-800 dark:text-slate-100"
           :class="[choiceClass(encrypted), encryptionDisabled ? 'cursor-not-allowed opacity-70' : 'cursor-pointer']"
-          :title="encryptionDisabled ? t(encryptionRequired ? 'cicd-guide-encrypted-required' : 'cicd-guide-encrypted-disabled-loading') : undefined"
+          :title="encryptionDisabledTitle"
         >
           <input type="checkbox" class="d-checkbox d-checkbox-sm" :checked="encrypted" :disabled="encryptionDisabled" data-test="cicd-encrypted" @change="encryptedChoice = ($event.target as HTMLInputElement).checked">
           {{ t('cicd-guide-encrypted') }}
@@ -978,7 +993,7 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
                 @click="copy(builderCredentialsPushCommand(appId, platform), 'onboarding_cicd_credentials_copied', `cred-${platform}`)"
               >
                 <code class="min-w-0 break-all font-mono text-sm leading-6 text-sky-200">{{ builderCredentialsPushCommand(appId, platform) }}</code>
-                <IconCheck v-if="copiedFeedbackId === `cred-${platform}`" class="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                <IconCheck v-if="isCopied(`cred-${platform}`, builderCredentialsPushCommand(appId, platform))" class="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
                 <IconCopy v-else class="h-4 w-4 shrink-0 text-slate-400 group-hover:text-white" aria-hidden="true" />
               </button>
             </div>
@@ -1019,7 +1034,7 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
                 <template v-if="createdKeys[keySlot(spec)]">
                   <button type="button" class="mt-3" :class="[commandClass]" :aria-label="t('cicd-guide-key-copy')" :data-test="`cicd-key-value-${spec.secret}`" @click="copy(createdKeys[keySlot(spec)]!, 'onboarding_cicd_key_copied', `key-${spec.secret}`)">
                     <code class="min-w-0 break-all font-mono text-sm leading-6 text-sky-200">{{ createdKeys[keySlot(spec)] }}</code>
-                    <IconCheck v-if="copiedFeedbackId === `key-${spec.secret}`" class="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                    <IconCheck v-if="isCopied(`key-${spec.secret}`, createdKeys[keySlot(spec)]!)" class="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
                     <IconCopy v-else class="h-4 w-4 shrink-0 text-slate-400 group-hover:text-white" aria-hidden="true" />
                   </button>
                   <output class="mt-2 flex items-start gap-2 text-sm font-medium text-amber-700 dark:text-amber-400">
@@ -1085,12 +1100,12 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
                 {{ t('cicd-guide-secret-encryption', { secret: CI_ENCRYPTION_SECRET }) }}
                 <button type="button" class="mt-2" :class="commandClass" :aria-label="`${t('copy')}: ${encryptionSecretCommand(provider === 'github' ? 'github' : 'other')}`" @click="copy(encryptionSecretCommand(provider === 'github' ? 'github' : 'other'), undefined, 'enc-main')">
                   <code class="min-w-0 break-all font-mono text-sm leading-6 text-sky-200">{{ encryptionSecretCommand(provider === 'github' ? 'github' : 'other') }}</code>
-                  <IconCheck v-if="copiedFeedbackId === 'enc-main'" class="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                  <IconCheck v-if="isCopied('enc-main', encryptionSecretCommand(provider === 'github' ? 'github' : 'other'))" class="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
                   <IconCopy v-else class="h-4 w-4 shrink-0 text-slate-400 group-hover:text-white" aria-hidden="true" />
                 </button>
                 <button v-if="provider === 'github' && strategy === 'pull_request'" type="button" class="mt-2" :class="commandClass" :aria-label="`${t('copy')}: ${encryptionSecretCommand('github', 'preview')}`" @click="copy(encryptionSecretCommand('github', 'preview'), undefined, 'enc-preview')">
                   <code class="min-w-0 break-all font-mono text-sm leading-6 text-sky-200">{{ encryptionSecretCommand('github', 'preview') }}</code>
-                  <IconCheck v-if="copiedFeedbackId === 'enc-preview'" class="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                  <IconCheck v-if="isCopied('enc-preview', encryptionSecretCommand('github', 'preview'))" class="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
                   <IconCopy v-else class="h-4 w-4 shrink-0 text-slate-400 group-hover:text-white" aria-hidden="true" />
                 </button>
                 <p v-if="provider === 'github' && strategy === 'pull_request'" class="mt-2">
@@ -1150,7 +1165,7 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
                   @click="copy(githubSecretCommand(spec.secret, spec.purpose, product, encrypted), undefined, `gh-${spec.secret}`)"
                 >
                   <code class="min-w-0 break-all font-mono text-sm leading-6 text-sky-200">{{ githubSecretCommand(spec.secret, spec.purpose, product, encrypted) }}</code>
-                  <IconCheck v-if="copiedFeedbackId === `gh-${spec.secret}`" class="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                  <IconCheck v-if="isCopied(`gh-${spec.secret}`, githubSecretCommand(spec.secret, spec.purpose, product, encrypted))" class="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
                   <IconCopy v-else class="h-4 w-4 shrink-0 text-slate-400 group-hover:text-white" aria-hidden="true" />
                 </button>
               </div>
@@ -1183,9 +1198,9 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
                   <code class="break-all" data-test="cicd-pipeline-file">{{ pipeline.file ?? 'shell' }}</code>
                 </span>
                 <button type="button" class="d-btn d-btn-sm min-h-9 shrink-0 border-white/15 bg-white/10 text-sm text-white hover:border-white/25 hover:bg-white/20" :aria-label="t(pipeline.file ? 'cicd-guide-copy-file' : 'cicd-guide-copy-commands')" data-test="cicd-copy-pipeline" @click="copy(pipeline.content, 'onboarding_cicd_pipeline_copied', 'pipeline')">
-                  <IconCheck v-if="copiedFeedbackId === 'pipeline'" class="h-4 w-4 text-emerald-400" aria-hidden="true" />
+                  <IconCheck v-if="isCopied('pipeline', pipeline.content)" class="h-4 w-4 text-emerald-400" aria-hidden="true" />
                   <IconCopy v-else class="h-4 w-4" aria-hidden="true" />
-                  <span class="hidden sm:inline" aria-hidden="true">{{ copiedFeedbackId === 'pipeline' ? t('cicd-guide-copied') : t(pipeline.file ? 'cicd-guide-copy-file' : 'cicd-guide-copy-commands') }}</span>
+                  <span class="hidden sm:inline" aria-hidden="true">{{ isCopied('pipeline', pipeline.content) ? t('cicd-guide-copied') : t(pipeline.file ? 'cicd-guide-copy-file' : 'cicd-guide-copy-commands') }}</span>
                 </button>
               </div>
               <pre class="max-h-[28rem] overflow-auto p-4 text-[13px] leading-6 text-sky-100"><code data-test="cicd-pipeline-content">{{ pipeline.content }}</code></pre>

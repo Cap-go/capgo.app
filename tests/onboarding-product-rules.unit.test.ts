@@ -41,6 +41,8 @@ const mocks = vi.hoisted(() => ({
   },
   builderRefreshShouldReject: false,
   versionsCount: 0,
+  versionsCountError: false,
+  encryptionPolicyError: false,
   latestVersionId: 'ver-1',
   writeText: vi.fn(),
 }))
@@ -101,7 +103,9 @@ vi.mock('../src/services/console', () => ({
   useConsole: () => ({
     auth: { getClaims: async () => ({ data: { claims: { sub: 'user-1' } } }) },
     rpc: () => ({
-      single: async () => ({ data: { owner_org: 'org-1', enforce_encrypted_bundles: true }, error: null }),
+      single: async () => mocks.encryptionPolicyError
+        ? { data: null, error: { message: 'policy unavailable' } }
+        : { data: { owner_org: 'org-1', enforce_encrypted_bundles: true }, error: null },
     }),
     from: (table: string) => {
       const chain: any = {
@@ -116,7 +120,9 @@ vi.mock('../src/services/console', () => ({
         },
         then: (resolve: (value: unknown) => void, reject: (error: unknown) => void) => {
           if (table === 'app_versions')
-            return Promise.resolve({ count: mocks.versionsCount, data: [{ id: mocks.latestVersionId }], error: null }).then(resolve, reject)
+            return Promise.resolve(mocks.versionsCountError
+              ? { count: null, data: null, error: { message: 'temporary timeout' } }
+              : { count: mocks.versionsCount, data: [{ id: mocks.latestVersionId }], error: null }).then(resolve, reject)
           if (table === 'channels')
             return Promise.resolve({ data: [{ name: 'production', public: true, ios: true, android: true, electron: false, current_version: null, rollout_bundle: null }], error: null }).then(resolve, reject)
           return Promise.resolve({ count: 0, data: [], error: null }).then(resolve, reject)
@@ -154,6 +160,8 @@ beforeEach(() => {
   vi.resetAllMocks()
   mocks.builderRefreshShouldReject = false
   mocks.versionsCount = 0
+  mocks.versionsCountError = false
+  mocks.encryptionPolicyError = false
   mocks.latestVersionId = 'ver-1'
   mocks.sendEvent.mockResolvedValue(undefined)
   mocks.invokeCapgoApi.mockResolvedValue({ data: { variants: [] }, error: null })
@@ -327,6 +335,33 @@ describe('StepsBundle dead-end and error fixes', () => {
     await vi.advanceTimersByTimeAsync(2100)
     expect(onDone).toHaveBeenCalledOnce()
   })
+
+  it('requires a verified baseline before emitting done after an initial count failure', async () => {
+    vi.useFakeTimers()
+    mocks.findUsablePlainApiKey.mockResolvedValue('capgo_real_key')
+    mocks.versionsCountError = true
+    mocks.versionsCount = 5
+    const onDone = vi.fn()
+    const host = mount(StepsBundle, { onboarding: true, appId: 'com.example.bundle', onDone })
+
+    await vi.waitFor(() => {
+      expect(host.querySelector('[data-test="steps-bundle-copy-0"]')).not.toBeNull()
+    })
+
+    ;(host.querySelector('[data-test="steps-bundle-copy-0"]') as HTMLButtonElement).click()
+    await Promise.resolve()
+    await nextTick()
+
+    // First successful poll after an initial failure establishes baseline=5 without emitting done.
+    mocks.versionsCountError = false
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(onDone).not.toHaveBeenCalled()
+
+    // Only a genuine upload above the verified baseline emits done.
+    mocks.versionsCount = 6
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(onDone).toHaveBeenCalledOnce()
+  })
 })
 
 describe('StepsBuild error recovery and re-copying', () => {
@@ -396,5 +431,32 @@ describe('CiCdSetupGuide product-rule improvements', () => {
     expect(preprodInput.getAttribute('aria-invalid')).toBe('false')
     const aiCopy = host.querySelector('[data-test="cicd-copy-ai"]') as HTMLButtonElement
     expect(aiCopy.disabled).toBe(false)
+
+    // Switch to manual setup, copy the pipeline, and verify switching strategy clears stale feedback immediately.
+    ;(host.querySelector('[data-test="cicd-setup-manual"]') as HTMLButtonElement).click()
+    await nextTick()
+    const copyPipeline = host.querySelector('[data-test="cicd-copy-pipeline"]') as HTMLButtonElement
+    copyPipeline.click()
+    await Promise.resolve()
+    await nextTick()
+    expect(copyPipeline.textContent).toContain('cicd-guide-copied')
+
+    ;(host.querySelector('[data-test="cicd-strategy-pull_request"]') as HTMLButtonElement).click()
+    await nextTick()
+    expect(copyPipeline.textContent).not.toContain('cicd-guide-copied')
+  })
+
+  it('uses an error title on the disabled encryption checkbox when the policy request fails', async () => {
+    mocks.encryptionPolicyError = true
+    const host = mount(CiCdSetupGuide, {
+      appId: 'com.example.cicd',
+      ownerOrgId: 'org-1',
+      initialProduct: 'ota',
+    })
+
+    await vi.waitFor(() => {
+      const label = host.querySelector('[data-test="cicd-encryption"] label')
+      expect(label?.getAttribute('title')).toBe('cicd-guide-encryption-error')
+    })
   })
 })

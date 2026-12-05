@@ -221,6 +221,10 @@ const isHidingSplash = ref(false)
 const isHandingOff = ref(false)
 const apiKey = ref<string | null>(null)
 const apiKeyError = ref(false)
+const cliCommandCopied = ref(false)
+const builderCommandCopied = ref(false)
+const aiInstructionsCopied = ref(false)
+const copyFeedbackTimers = new Map<'cli' | 'builder' | 'ai', ReturnType<typeof setTimeout>>()
 const createdApp = ref<AppRow | null>(null)
 const preOrgCreatedOrganizationId = ref<string | null>(null)
 const preOrgShouldInvite = ref(false)
@@ -2474,13 +2478,26 @@ function trackSuccessfulCopy(event: OnboardingCopyEvent, placement?: OnboardingC
   })
 }
 
+function flashCopiedFeedback(target: 'cli' | 'builder' | 'ai', state: typeof cliCommandCopied) {
+  state.value = true
+  const existing = copyFeedbackTimers.get(target)
+  if (existing)
+    clearTimeout(existing)
+  copyFeedbackTimers.set(target, setTimeout(() => {
+    state.value = false
+    copyFeedbackTimers.delete(target)
+  }, 2000))
+}
+
 async function copyCliCommand() {
   if (!apiKey.value)
     return
 
   const copied = await copyText(cliCommand.value)
-  if (copied)
+  if (copied) {
+    flashCopiedFeedback('cli', cliCommandCopied)
     trackSuccessfulCopy('onboarding_cli_command_copied')
+  }
 }
 
 async function copyManualCliCommand() {
@@ -2494,8 +2511,10 @@ async function copyBuilderCliCommand() {
 
   // The CLI detects the platform in the project and asks only when both exist.
   const copied = await copyText(builderCliCommand.value)
-  if (copied)
+  if (copied) {
+    flashCopiedFeedback('builder', builderCommandCopied)
     trackSuccessfulCopy('onboarding_cli_command_copied')
+  }
 }
 
 function trackBuilderMethodSelected(method: BuilderSetupMethod) {
@@ -2546,6 +2565,7 @@ async function copyAiInstructions(placement?: unknown) {
 
   const copied = await copyText(createAiHelpPrompt())
   if (copied) {
+    flashCopiedFeedback('ai', aiInstructionsCopied)
     trackSuccessfulCopy('onboarding_ai_instructions_copied', placement === 'checklist' ? 'checklist' : 'start')
     await reportOnboardingPatch({ source: 'ai' })
   }
@@ -2813,6 +2833,9 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   onboardingFlowDisposed = true
+  for (const timer of copyFeedbackTimers.values())
+    clearTimeout(timer)
+  copyFeedbackTimers.clear()
   clearScheduledOnboardingProgress()
   window.removeEventListener(ONBOARDING_DASHBOARD_EXPLORED_EVENT, trackDashboardExplored)
   document.removeEventListener('visibilitychange', trackOnboardingVisibilityChange)
@@ -3579,6 +3602,8 @@ defineExpose({
               :initial-onboarding="createdApp.onboarding"
               :command="apiKey ? `npx @capgo/cli@latest i ${apiKey}${localCommand}` : ''"
               :command-error="apiKeyError"
+              :command-copied="cliCommandCopied"
+              :ai-copied="aiInstructionsCopied"
               :active="panel.active"
               :completion-action="panel.completionAction"
               :hiding="isHidingSplash"
@@ -3601,6 +3626,8 @@ defineExpose({
               :initial-onboarding="createdApp.onboarding"
               :command="builderCliCommand"
               :command-error="apiKeyError"
+              :command-copied="builderCommandCopied"
+              :ai-copied="aiInstructionsCopied"
               :active="panel.active"
               :initial-platform="panel.platform"
               preserve-selection
@@ -3627,6 +3654,8 @@ defineExpose({
           :initial-onboarding="createdApp.onboarding"
           :command="builderCliCommand"
           :command-error="apiKeyError"
+          :command-copied="builderCommandCopied"
+          :ai-copied="aiInstructionsCopied"
           :hide-footer="hideFooter"
           :hiding="isHidingSplash"
           :leaving="isHandingOff"
@@ -3647,6 +3676,8 @@ defineExpose({
           :initial-onboarding="createdApp.onboarding"
           :command="cliCommand"
           :command-error="apiKeyError"
+          :command-copied="cliCommandCopied"
+          :ai-copied="aiInstructionsCopied"
           :hide-footer="hideFooter"
           :hiding="isHidingSplash"
           :leaving="isHandingOff"

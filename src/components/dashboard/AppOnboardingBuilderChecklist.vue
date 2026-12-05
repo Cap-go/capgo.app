@@ -37,6 +37,8 @@ const props = withDefaults(defineProps<{
   initialOnboarding?: unknown
   command: string
   commandError?: boolean
+  commandCopied?: boolean
+  aiCopied?: boolean
   hiding: boolean
   leaving: boolean
   active?: boolean
@@ -81,8 +83,6 @@ const selectedId = computed({
   },
 })
 const refreshError = ref(false)
-const commandCopied = ref(false)
-let commandCopiedTimer: ReturnType<typeof setTimeout> | undefined
 let refreshTimer: ReturnType<typeof setInterval> | undefined
 // Bumped by writes so an older in-flight poll cannot overwrite their snapshot.
 let refreshGeneration = 0
@@ -215,16 +215,6 @@ async function refreshOnboarding() {
   }
 }
 
-function handleCopyCommand() {
-  emit('copyCommand')
-  commandCopied.value = true
-  if (commandCopiedTimer)
-    clearTimeout(commandCopiedTimer)
-  commandCopiedTimer = setTimeout(() => {
-    commandCopied.value = false
-  }, 2000)
-}
-
 async function refreshLatestBuild() {
   const platform = viewedPlatform.value
   const appId = props.appId
@@ -276,8 +266,6 @@ watch(viewedPlatform, (platform) => {
 onUnmounted(() => {
   if (refreshTimer)
     clearInterval(refreshTimer)
-  if (commandCopiedTimer)
-    clearTimeout(commandCopiedTimer)
 })
 
 watch(() => props.active, (active) => {
@@ -402,7 +390,7 @@ function statusLabel(status: BuilderStepStatus) {
           </button>
         </div>
 
-        <AppOnboardingBuilderAiSetup v-if="method === 'ai'" @copy="emit('copyAi', 'checklist')" />
+        <AppOnboardingBuilderAiSetup v-if="method === 'ai'" :copied="aiCopied" @copy="emit('copyAi', 'checklist')" />
 
         <section v-else class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-white/15 dark:bg-slate-900" :aria-labelledby="`${panelId}-terminal-title`" data-test="builder-checklist-terminal">
           <h2 :id="`${panelId}-terminal-title`" class="flex items-center gap-3 text-base font-semibold text-slate-950 dark:text-white">
@@ -416,7 +404,7 @@ function statusLabel(status: BuilderStepStatus) {
               <IconEye v-else class="h-4 w-4 shrink-0" aria-hidden="true" />
               {{ showApiKey ? t('builder-checklist-hide-key') : t('builder-checklist-show-key') }}
             </button>
-            <button type="button" class="d-btn d-btn-ghost h-auto min-h-11 gap-2 px-3 py-2 text-xs text-slate-200 hover:bg-white/10" data-test="builder-checklist-command-copy" @click="handleCopyCommand">
+            <button type="button" class="d-btn d-btn-ghost h-auto min-h-11 gap-2 px-3 py-2 text-xs text-slate-200 hover:bg-white/10" data-test="builder-checklist-command-copy" @click="emit('copyCommand')">
               <IconCheck v-if="commandCopied" class="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
               <IconCopy v-else class="h-4 w-4 shrink-0" aria-hidden="true" />
               {{ commandCopied ? t('setup-checklist-command-copied') : t('builder-checklist-copy-command') }}

@@ -267,6 +267,7 @@ declare global {
   const useObjectUrl: typeof import('@vueuse/core').useObjectUrl
   const useOffsetPagination: typeof import('@vueuse/core').useOffsetPagination
   const useOnboardingChannelAnimation: typeof import('./composables/useOnboardingChannelAnimation').useOnboardingChannelAnimation
+  const useOnboardingStepApiKey: typeof import('./composables/useOnboardingStepApiKey').useOnboardingStepApiKey
   const useOnline: typeof import('@vueuse/core').useOnline
   const useOrgBillingCycleChart: typeof import('./composables/useOrgBillingCycleChart').useOrgBillingCycleChart
   const useOrgPlanUsage: typeof import('./composables/useOrgPlanUsage').useOrgPlanUsage
@@ -671,6 +672,7 @@ declare module 'vue' {
     readonly useObjectUrl: UnwrapRef<typeof import('@vueuse/core')['useObjectUrl']>
     readonly useOffsetPagination: UnwrapRef<typeof import('@vueuse/core')['useOffsetPagination']>
     readonly useOnboardingChannelAnimation: UnwrapRef<typeof import('./composables/useOnboardingChannelAnimation')['useOnboardingChannelAnimation']>
+    readonly useOnboardingStepApiKey: UnwrapRef<typeof import('./composables/useOnboardingStepApiKey')['useOnboardingStepApiKey']>
     readonly useOnline: UnwrapRef<typeof import('@vueuse/core')['useOnline']>
     readonly useOrgBillingCycleChart: UnwrapRef<typeof import('./composables/useOrgBillingCycleChart')['useOrgBillingCycleChart']>
     readonly useOrgPlanUsage: UnwrapRef<typeof import('./composables/useOrgPlanUsage')['useOrgPlanUsage']>
