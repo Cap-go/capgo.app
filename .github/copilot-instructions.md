@@ -158,6 +158,12 @@ Use `aliasV2()` for self-joins or multiple table references in same query.
 
 ## Frontend Conventions
 
+### Component Reuse & Composability
+
+Before creating any new component in `src/components/`, check **`docs/frontend-ui-components.md`** and **`AGENTS.md` → “Frontend UI Components & Reuse”**:
+- Reuse existing primitives (`AppPageFrame`, `PageHeader`, `SectionIntro`, `Tabs`, `DialogV2`, `BillingModal`, `InfoPopover`, `useAnchorPopover`, `DataTable`, `InfoRow`, `FormField`, `FormCheckbox`, `Toggle`, `SearchInput`, `PageLoader`, `Spinner`, `EmptyState`, `ChartCard`, `PeriodDaySelector`, `Toast`).
+- Make an existing component more composable (backward-compatible props, slots, variants, or composables) instead of creating a similar component for no reason.
+
 ### Vue 3 Composition API
 
 Use `<script setup>` syntax exclusively:
