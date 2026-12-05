@@ -196,7 +196,7 @@ export interface SnippetUpdatesFill extends SnippetFillBase {
 }
 
 /** Stats actions of the auto-update strategy blocks the snippet may repeat. */
-export const SNIPPET_EDGE_BLOCKED_ACTIONS = ['disableAutoUpdateToMajor', 'disableAutoUpdateToMinor', 'disableAutoUpdateToPatch', 'disableAutoUpdateMetadata'] as const
+export const SNIPPET_EDGE_BLOCKED_ACTIONS = ['disableAutoUpdateToMajor', 'disableAutoUpdateToMinor', 'disableAutoUpdateToPatch', 'disableAutoUpdateMetadata', 'disableAutoUpdateUnderNative'] as const
 export type SnippetBlockedAction = typeof SNIPPET_EDGE_BLOCKED_ACTIONS[number]
 
 export function isSnippetBlockedAction(value: unknown): value is SnippetBlockedAction {

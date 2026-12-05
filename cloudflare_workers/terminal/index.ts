@@ -285,6 +285,21 @@ export async function handleTerminalInternalFetch(request: Request, env: Termina
       }))
     }
 
+    if (path === '/internal/git') {
+      const active = await activeTerminalSession(env.HYPERDRIVE_CAPGO_DIRECT_EU, sessionKey)
+      if (active === null)
+        return Response.json({ error: 'session_ended' }, { status: 410 })
+      const agent = await getAgentByName(env.TERMINAL_SESSION, await terminalDurableObjectName(sessionKey), {
+        props: { ...props, ...active },
+      })
+      const { org_id: _org, app_id: _app, session_id: _session, ...git } = body.raw
+      return await agent.fetch(new Request('https://do/terminal/git', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(git),
+      }))
+    }
+
     if (path === '/internal/end') {
       const agent = await getAgentByName(env.TERMINAL_SESSION, await terminalDurableObjectName(sessionKey), { props })
       const ended = await agent.fetch(new Request('https://do/terminal/end', { method: 'POST' }))

@@ -220,6 +220,11 @@ const isResumeIconLoading = ref(false)
 const isHidingSplash = ref(false)
 const isHandingOff = ref(false)
 const apiKey = ref<string | null>(null)
+const apiKeyError = ref(false)
+const cliCommandCopied = ref(false)
+const builderCommandCopied = ref(false)
+const aiInstructionsCopied = ref(false)
+const copyFeedbackTimers = new Map<'cli' | 'builder' | 'ai', ReturnType<typeof setTimeout>>()
 const createdApp = ref<AppRow | null>(null)
 const preOrgCreatedOrganizationId = ref<string | null>(null)
 const preOrgShouldInvite = ref(false)
@@ -1248,18 +1253,29 @@ async function ensureApiKey(userId: string, orgId?: string | null, appId?: strin
 }
 
 function loadApiKey() {
-  if (apiKey.value)
+  if (apiKey.value) {
+    apiKeyError.value = false
     return Promise.resolve()
+  }
 
   const userId = main.user?.id ?? main.auth?.id
   if (!userId)
     return Promise.resolve()
 
+  apiKeyError.value = false
   const orgId = currentOrg.value?.gid
   const appId = createdApp.value?.app_id
   return shareInFlightApiKeyLoad({ userId, orgId, appId }, () => ensureApiKey(userId, orgId, appId)).then((key) => {
-    if (key)
+    if (key) {
       apiKey.value = key
+      apiKeyError.value = false
+    }
+    else {
+      apiKeyError.value = true
+    }
+  }).catch((error) => {
+    apiKeyError.value = true
+    throw error
   })
 }
 
@@ -2462,13 +2478,26 @@ function trackSuccessfulCopy(event: OnboardingCopyEvent, placement?: OnboardingC
   })
 }
 
+function flashCopiedFeedback(target: 'cli' | 'builder' | 'ai', state: typeof cliCommandCopied) {
+  state.value = true
+  const existing = copyFeedbackTimers.get(target)
+  if (existing)
+    clearTimeout(existing)
+  copyFeedbackTimers.set(target, setTimeout(() => {
+    state.value = false
+    copyFeedbackTimers.delete(target)
+  }, 2000))
+}
+
 async function copyCliCommand() {
   if (!apiKey.value)
     return
 
   const copied = await copyText(cliCommand.value)
-  if (copied)
+  if (copied) {
+    flashCopiedFeedback('cli', cliCommandCopied)
     trackSuccessfulCopy('onboarding_cli_command_copied')
+  }
 }
 
 async function copyManualCliCommand() {
@@ -2482,8 +2511,10 @@ async function copyBuilderCliCommand() {
 
   // The CLI detects the platform in the project and asks only when both exist.
   const copied = await copyText(builderCliCommand.value)
-  if (copied)
+  if (copied) {
+    flashCopiedFeedback('builder', builderCommandCopied)
     trackSuccessfulCopy('onboarding_cli_command_copied')
+  }
 }
 
 function trackBuilderMethodSelected(method: BuilderSetupMethod) {
@@ -2534,6 +2565,7 @@ async function copyAiInstructions(placement?: unknown) {
 
   const copied = await copyText(createAiHelpPrompt())
   if (copied) {
+    flashCopiedFeedback('ai', aiInstructionsCopied)
     trackSuccessfulCopy('onboarding_ai_instructions_copied', placement === 'checklist' ? 'checklist' : 'start')
     await reportOnboardingPatch({ source: 'ai' })
   }
@@ -2801,6 +2833,9 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   onboardingFlowDisposed = true
+  for (const timer of copyFeedbackTimers.values())
+    clearTimeout(timer)
+  copyFeedbackTimers.clear()
   clearScheduledOnboardingProgress()
   window.removeEventListener(ONBOARDING_DASHBOARD_EXPLORED_EVENT, trackDashboardExplored)
   document.removeEventListener('visibilitychange', trackOnboardingVisibilityChange)
@@ -3566,6 +3601,9 @@ defineExpose({
               :app-id="createdApp.app_id"
               :initial-onboarding="createdApp.onboarding"
               :command="apiKey ? `npx @capgo/cli@latest i ${apiKey}${localCommand}` : ''"
+              :command-error="apiKeyError"
+              :command-copied="cliCommandCopied"
+              :ai-copied="aiInstructionsCopied"
               :active="panel.active"
               :completion-action="panel.completionAction"
               :hiding="isHidingSplash"
@@ -3573,6 +3611,7 @@ defineExpose({
               hide-footer
               @snapshot="panel.snapshot"
               @copy-command="copyCliCommand"
+              @retry-command="startApiKeyLoading"
               @copy-ai="copyAiInstructions"
               @complete="panel.complete"
               @invite-opened="onTechnicalInviteOpened"
@@ -3586,6 +3625,9 @@ defineExpose({
               :app-id="createdApp.app_id"
               :initial-onboarding="createdApp.onboarding"
               :command="builderCliCommand"
+              :command-error="apiKeyError"
+              :command-copied="builderCommandCopied"
+              :ai-copied="aiInstructionsCopied"
               :active="panel.active"
               :initial-platform="panel.platform"
               preserve-selection
@@ -3596,6 +3638,7 @@ defineExpose({
               @snapshot="panel.snapshot"
               @platform-changed="panel.selectPlatform"
               @copy-command="copyBuilderCliCommand"
+              @retry-command="startApiKeyLoading"
               @method-selected="trackBuilderMethodSelected"
               @copy-ai="copyAiInstructions"
               @complete="panel.complete"
@@ -3610,10 +3653,14 @@ defineExpose({
           :app-id="createdApp.app_id"
           :initial-onboarding="createdApp.onboarding"
           :command="builderCliCommand"
+          :command-error="apiKeyError"
+          :command-copied="builderCommandCopied"
+          :ai-copied="aiInstructionsCopied"
           :hide-footer="hideFooter"
           :hiding="isHidingSplash"
           :leaving="isHandingOff"
           @copy-command="copyBuilderCliCommand"
+          @retry-command="startApiKeyLoading"
           @method-selected="trackBuilderMethodSelected"
           @copy-ai="copyAiInstructions"
           @hide="skipOnboardingSplash"
@@ -3628,10 +3675,14 @@ defineExpose({
           :app-id="createdApp.app_id"
           :initial-onboarding="createdApp.onboarding"
           :command="cliCommand"
+          :command-error="apiKeyError"
+          :command-copied="cliCommandCopied"
+          :ai-copied="aiInstructionsCopied"
           :hide-footer="hideFooter"
           :hiding="isHidingSplash"
           :leaving="isHandingOff"
           @copy-command="copyCliCommand"
+          @retry-command="startApiKeyLoading"
           @copy-ai="copyAiInstructions"
           @hide="skipOnboardingSplash"
           @explore="openDashboard"
@@ -3704,6 +3755,12 @@ defineExpose({
                 </code>
                 <IconCopy class="absolute right-4 top-4 h-5 w-5 text-muted-blue-300 transition group-hover:text-white" />
               </button>
+              <div v-else-if="apiKeyError" role="alert" class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-5 text-sm text-amber-900 dark:border-amber-400/40 dark:bg-amber-500/10 dark:text-amber-200" data-test="app-onboarding-command-error">
+                <span>{{ t('app-onboarding-command-apikey-error') }}</span>
+                <button type="button" class="d-btn d-btn-sm min-h-9 border-amber-400 bg-white text-amber-900 hover:bg-amber-100 dark:border-amber-400/40 dark:bg-slate-900 dark:text-amber-200" data-test="app-onboarding-command-retry" @click="startApiKeyLoading">
+                  {{ t('retry') }}
+                </button>
+              </div>
               <div v-else class="rounded-2xl bg-slate-950 p-5 pr-14 ring-1 ring-white/10" role="status">
                 <div class="flex min-h-6 items-center gap-3 text-sm text-slate-300">
                   <Spinner size="w-5 h-5" />
