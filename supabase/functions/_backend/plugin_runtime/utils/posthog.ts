@@ -1,5 +1,6 @@
 import type { Context } from 'hono'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
+import { takePosthogExceptionSlot } from './posthog_exception_throttle.ts'
 import { drizzleErrorFingerprintSegment, readPgErrorCauseMessage, readPgErrorCode } from './pg_errors.ts'
 import { existInEnv, getEnv, trimTrailingSlashes } from './utils.ts'
 
@@ -295,6 +296,9 @@ export async function capturePosthogException(c: Context, payload: {
   const exceptionValue = pgErrorCauseMessage && payload.kind === 'drizzle_error'
     ? `${serializedError.message} (${pgErrorCauseMessage})`
     : serializedError.message
+  const suppressedCount = takePosthogExceptionSlot(`${fingerprint}:${exceptionValue}`)
+  if (suppressedCount === null)
+    return false
 
   const body = {
     token: apiKey,
@@ -322,6 +326,7 @@ export async function capturePosthogException(c: Context, payload: {
       url_path: requestPath,
       ...(pgErrorCode ? { pg_error_code: pgErrorCode } : {}),
       ...(pgErrorCauseMessage ? { pg_error_cause_message: pgErrorCauseMessage } : {}),
+      ...(suppressedCount ? { exception_suppressed_count: suppressedCount } : {}),
     },
     timestamp: new Date().toISOString(),
   }
