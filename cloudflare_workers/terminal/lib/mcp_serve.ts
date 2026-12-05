@@ -22,6 +22,8 @@ export type TerminalMcpSession = {
   startedAtMs?: number
   /** Session length the plan gave at reservation, in minutes. */
   maxDurationMinutes?: number
+  /** Capgo user making the request; the session refuses tool calls from anyone but its creator. */
+  userId?: string
 }
 
 export { mcpRequestIncludesInitialize } from './mcp_rpc.ts'
@@ -131,6 +133,7 @@ function mcpServeContext(session: TerminalMcpSession, ctx: ExecutionContext): Te
       appId: session.appId,
       ...(session.startedAtMs !== undefined ? { startedAtMs: session.startedAtMs } : {}),
       ...(session.maxDurationMinutes !== undefined ? { maxDurationMinutes: session.maxDurationMinutes } : {}),
+      ...(session.userId ? { userId: session.userId } : {}),
     },
   } as TerminalMcpServeContext
 }

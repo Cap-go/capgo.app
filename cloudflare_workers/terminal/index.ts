@@ -2,7 +2,6 @@ import { getAgentByName } from './lib/agent_routing.ts'
 import { TERMINAL_DEFAULT_SESSION_MINUTES, TERMINAL_IDLE_MS, TERMINAL_INTERNAL_BODY_MAX_BYTES, TERMINAL_MAX_CONCURRENCY_PER_ORG, TERMINAL_MAX_SESSION_MINUTES } from './lib/constants.ts'
 import { allowedTerminalCorsOrigin, terminalPreflightResponse, withTerminalCors } from './lib/cors.ts'
 import { authErrorResponse } from './lib/errors.ts'
-import { handleTerminalEgress } from './lib/egress_proxy.ts'
 import {
   extractApiKey,
   normalizeTerminalPath,
@@ -123,6 +122,19 @@ function mintWsConnectToken(): string {
 
 const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+function callerUserId(raw: Record<string, unknown>): string | undefined {
+  return typeof raw.user_id === 'string' && raw.user_id.trim() ? raw.user_id.trim() : undefined
+}
+
+/** `user_id` and `capgo_apikey` the API worker sends with a start (the caller's own key). */
+export function parseSessionCreator(raw: Record<string, unknown>): SessionCreator | undefined {
+  const userId = callerUserId(raw)
+  const capgoApikey = typeof raw.capgo_apikey === 'string' ? raw.capgo_apikey.trim() : ''
+  if (!userId || !capgoApikey || capgoApikey.length > 512)
+    return undefined
+  return { userId, capgoApikey }
+}
+
 type InternalSessionBody = { orgId: string, appId: string, sessionId: string, raw: Record<string, unknown> }
 
 async function readInternalBody(request: Request): Promise<InternalSessionBody | Response> {
@@ -158,12 +170,17 @@ function sessionTimes(startedAtMs: number | undefined, maxDurationMinutes: numbe
  * max-duration alarm runs even when the client never connects. It does not start the
  * container. Returns false when the wake throws or answers non-2xx.
  */
-type ArmProps = { sessionKey: string, orgId: string, appId: string, startedAtMs?: number, maxDurationMinutes?: number }
+type ArmProps = { sessionKey: string, orgId: string, appId: string, startedAtMs?: number, maxDurationMinutes?: number, userId?: string }
 
-async function armSessionAlarm(env: TerminalEnv, props: ArmProps): Promise<boolean> {
+/** The starting caller's credential, given to the session once so its sandbox commands act as that caller. */
+export type SessionCreator = { userId: string, capgoApikey: string }
+
+async function armSessionAlarm(env: TerminalEnv, props: ArmProps, creator?: SessionCreator): Promise<boolean> {
   try {
     const agent = await getAgentByName(env.TERMINAL_SESSION, await terminalDurableObjectName(props.sessionKey), { props })
-    const response = await agent.fetch(new Request('https://do/terminal/arm', { method: 'POST', body: JSON.stringify(props) }))
+    // The key travels only in this request body; it is never part of the stored props.
+    const body = creator ? { ...props, userId: creator.userId, capgoApikey: creator.capgoApikey } : props
+    const response = await agent.fetch(new Request('https://do/terminal/arm', { method: 'POST', body: JSON.stringify(body) }))
     await response.body?.cancel()
     if (response.ok)
       return true
@@ -206,10 +223,11 @@ async function armOrReleaseNewSession(
   env: TerminalEnv,
   props: ArmProps,
   created: boolean,
+  creator?: SessionCreator,
 ): Promise<Response | null> {
   // The wake is idempotent, so a transient failure gets one more try.
   for (let attempt = 1; attempt <= ARM_ATTEMPTS; attempt++) {
-    if (await armSessionAlarm(env, props))
+    if (await armSessionAlarm(env, props, creator))
       return null
   }
   if (!created)
@@ -265,7 +283,7 @@ export async function handleTerminalInternalFetch(request: Request, env: Termina
       })
       if (reserved instanceof Response)
         return reserved
-      const armFailed = await armOrReleaseNewSession(env, { ...props, startedAtMs: reserved.startedAtMs, maxDurationMinutes: reserved.maxDurationMinutes }, reserved.created)
+      const armFailed = await armOrReleaseNewSession(env, { ...props, startedAtMs: reserved.startedAtMs, maxDurationMinutes: reserved.maxDurationMinutes }, reserved.created, parseSessionCreator(body.raw))
       if (armFailed)
         return armFailed
       return Response.json({ session_id: sessionId, status: 'active', ...sessionTimes(reserved.startedAtMs, reserved.maxDurationMinutes) })
@@ -281,7 +299,7 @@ export async function handleTerminalInternalFetch(request: Request, env: Termina
       return await agent.fetch(new Request('https://do/terminal/tool', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tool: body.raw.tool, arguments: body.raw.arguments }),
+        body: JSON.stringify({ tool: body.raw.tool, arguments: body.raw.arguments, caller_user_id: callerUserId(body.raw) }),
       }))
     }
 
@@ -292,11 +310,11 @@ export async function handleTerminalInternalFetch(request: Request, env: Termina
       const agent = await getAgentByName(env.TERMINAL_SESSION, await terminalDurableObjectName(sessionKey), {
         props: { ...props, ...active },
       })
-      const { org_id: _org, app_id: _app, session_id: _session, ...git } = body.raw
+      const { org_id: _org, app_id: _app, session_id: _session, user_id: _user, ...git } = body.raw
       return await agent.fetch(new Request('https://do/terminal/git', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(git),
+        body: JSON.stringify({ ...git, caller_user_id: callerUserId(body.raw) }),
       }))
     }
 
@@ -382,7 +400,7 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
         return Response.json({ error: 'ws_token_failed' }, { status: 500 })
       }
 
-      const armFailed = await armOrReleaseNewSession(env, { sessionKey, orgId, appId, startedAtMs: reserved.startedAtMs, maxDurationMinutes: reserved.maxDurationMinutes }, sessionOwnedThisRequest)
+      const armFailed = await armOrReleaseNewSession(env, { sessionKey, orgId, appId, startedAtMs: reserved.startedAtMs, maxDurationMinutes: reserved.maxDurationMinutes }, sessionOwnedThisRequest, { userId: key.userId, capgoApikey: apiKey })
       if (armFailed)
         return armFailed
       const mcpQuery = `session_key=${encodeURIComponent(sessionKey)}`
@@ -508,7 +526,7 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
         const active = await activeTerminalSession(env.HYPERDRIVE_CAPGO_DIRECT_EU, sessionKey)
         if (active === null)
           return Response.json({ error: 'session_not_found' }, { status: 404 })
-        return await handleTerminalMcpRequest(request, env, { sessionKey, orgId, appId, ...active }, ctx, precheckedPost)
+        return await handleTerminalMcpRequest(request, env, { sessionKey, orgId, appId, userId: key.userId, ...active }, ctx, precheckedPost)
       }
 
       const reserved = await ensureReserved(env.HYPERDRIVE_CAPGO_DIRECT_EU, {
@@ -522,12 +540,19 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
       if (reserved instanceof Response)
         return reserved
       sessionOwnedThisRequest = reserved.created
+      // A new session records its creator and credential before the first tool call can run.
+      if (sessionOwnedThisRequest && !await armSessionAlarm(env, { sessionKey, orgId, appId, startedAtMs: reserved.startedAtMs, maxDurationMinutes: reserved.maxDurationMinutes }, { userId: key.userId, capgoApikey: apiKey })) {
+        sessionOwnedThisRequest = false
+        await releaseRefusedMcpSession(env, sessionKey)
+        return Response.json({ error: 'terminal_unavailable' }, { status: 503 })
+      }
       // The reservation is a write, so it already proves the session is live; no cached
       // status read runs here.
       const response = await handleTerminalMcpRequest(request, env, {
         sessionKey,
         orgId,
         appId,
+        userId: key.userId,
         startedAtMs: reserved.startedAtMs,
         maxDurationMinutes: reserved.maxDurationMinutes,
       }, ctx, precheckedPost)
@@ -578,7 +603,3 @@ export { TerminalSession }
 export const TerminalInternal = {
   fetch: handleTerminalInternalFetch,
 } satisfies ExportedHandler<TerminalEnv>
-
-export const TerminalEgress = {
-  fetch: handleTerminalEgress,
-} satisfies ExportedHandler

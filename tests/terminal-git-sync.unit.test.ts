@@ -38,10 +38,10 @@ describe('terminal git sync request', () => {
       expect(script).not.toContain(TOKEN)
       expect(script).toContain('core.hooksPath=/dev/null')
       expect(script).toContain('GIT_BASE="${CAPGO_GIT_DIR:-/var/lib/capgo-git/repo}"')
-      expect(script).toContain('chown -R -h -P 1000:1000 .')
+      expect(script).toContain('chown -R -h -P capgo:capgo .')
     }
     expect(buildRepairWorkspaceOwnershipScript()).toContain('[ ! -L /workspace/project ]')
-    expect(buildRepairWorkspaceOwnershipScript()).toContain('chown -R -h -P 1000:1000 /workspace/project')
+    expect(buildRepairWorkspaceOwnershipScript()).toContain('chown -R -h -P capgo:capgo /workspace/project')
     const env = gitSyncEnv(request)
     expect(env.GIT_CONFIG_KEY_0).toBe('http.https://github.com/.extraheader')
     expect(env.GIT_CONFIG_VALUE_0).toBe(`AUTHORIZATION: basic ${btoa(`x-access-token:${TOKEN}`)}`)

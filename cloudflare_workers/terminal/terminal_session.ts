@@ -1,18 +1,19 @@
-import { Files } from '@cloudflare/sandbox'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { McpAgent } from 'agents/mcp'
 import { z } from 'zod/v3'
 import {
   TERMINAL_COMMAND_TIMEOUT_MS,
   TERMINAL_IDLE_MS,
-  TERMINAL_EGRESS_CA_PATH,
   TERMINAL_DEFAULT_SESSION_MINUTES,
+  TERMINAL_SANDBOX_TTL_GRACE_SECONDS,
+  TERMINAL_SANDBOX_USER,
   TERMINAL_WORKSPACE_ROOT,
 } from './lib/constants.ts'
-import { finalizeTerminalSession, parseSessionMinutes } from './lib/apikey.ts'
+import { finalizeTerminalSession, parseSessionMinutes, sha256Hex } from './lib/apikey.ts'
+import { BoatApiError, type BoatEnv, createBoatSandbox, deleteBoatSandbox, execBoatCommand, isValidBoatSandboxId, streamBoatCommand, waitForBoatSandboxReady } from './lib/boat.ts'
 import { TERMINAL_INTERNAL_MCP_BRIDGE } from './lib/mcp_bridge.ts'
 import { buildGitSyncScript, buildRepairWorkspaceOwnershipScript, gitSyncEnv, type GitSyncRequest, type GitSyncResult, parseGitSyncRequest, summarizeGitSync } from './lib/git_sync.ts'
-import { buildRunCommandScript, buildTrustEgressCaScript } from './lib/run_command.ts'
+import { buildReadFileScript, buildRunCommandScript, buildSandboxBootstrapScript, buildWriteFileScript, FILE_SCRIPT_ERRORS, sandboxCommandEnv, shScriptCommand, TERMINAL_SANDBOX_PATH } from './lib/run_command.ts'
 import { parseTerminalToolCall, TERMINAL_TOOL_INPUT_SCHEMAS, terminalToolErrorResponse } from './lib/tool_call.ts'
 import {
   clearPendingDestroy,
@@ -62,19 +63,52 @@ const TEARDOWN_STARTED_STORAGE = 'terminal_teardown_started'
  * `deleteAll()`: that would also drop the agents SDK's own SQL tables (cf_agents_state), which
  * the SDK assumes still exist for the life of the instance, so a later setState would fail.
  */
+/** Boat VM of this session, stored as soon as Boat returns it so teardown can always delete it. */
+const SANDBOX_ID_STORAGE = 'terminal_boat_sandbox_id'
+/** Set once the VM answered and the bootstrap script (capgo user, workspace, Node 24) ran. */
+const SANDBOX_READY_STORAGE = 'terminal_boat_sandbox_ready'
+/** Bumped when a VM is lost mid-session, so the replacement gets a new create idempotency key. */
+const SANDBOX_GENERATION_STORAGE = 'terminal_boat_sandbox_generation'
+/**
+ * Capgo API key of the caller who started the session. Every sandbox command gets it as
+ * CAPGO_TOKEN, so the Capgo CLI in the terminal acts with that caller's own access. Deleted
+ * first at teardown.
+ */
+const CREDENTIAL_STORAGE = 'terminal_capgo_apikey'
+/** User who started the session; tool calls from any other user are refused. */
+const CREATOR_STORAGE = 'terminal_creator_user_id'
 const SESSION_OWNED_STORAGE_KEYS = [
   SESSION_KEY_STORAGE,
   SESSION_PROPS_STORAGE,
   TEARDOWN_STARTED_STORAGE,
+  SANDBOX_ID_STORAGE,
+  SANDBOX_READY_STORAGE,
+  SANDBOX_GENERATION_STORAGE,
+  CREDENTIAL_STORAGE,
+  CREATOR_STORAGE,
   ...TEARDOWN_RETRY_STORAGE_KEYS,
 ]
-/** Node does not read the system trust store; point it at the egress interception CA. */
-// basic: 1/4 vCPU, 1 GiB memory, 4 GB disk. Enough for npm install and a web build of a
-// typical app; terminal_time is priced from this size. The installed workers-types predates
-// "basic" in the instance union (newer releases list it), hence the cast.
-const TERMINAL_CONTAINER_INSTANCE = 'basic' as unknown as ContainerStartupOptions['instance']
-// Node sizes its default heap from the 1 GiB limit (about half); builds get 768 MiB instead.
-const TERMINAL_COMMAND_ENV = { NODE_EXTRA_CA_CERTS: TERMINAL_EGRESS_CA_PATH, NODE_OPTIONS: '--max-old-space-size=768' }
+/** Boat's command timeout covers the in-sandbox watchdog plus transport slack. */
+const BOAT_COMMAND_TIMEOUT_SECONDS = Math.ceil(TERMINAL_COMMAND_TIMEOUT_MS / 1000) + 15
+const SANDBOX_BOOTSTRAP_TIMEOUT_SECONDS = 180
+const FILE_COMMAND_TIMEOUT_SECONDS = 60
+
+/** A failed read/write script, shaped like the errors `terminalToolErrorResponse` maps to fixed messages. */
+function sandboxFileError(exitCode: number | null, operation: 'read' | 'write'): Error {
+  const error = new Error(`file ${operation} failed (${exitCode ?? 'no exit code'})`) as Error & { code: string, operation: string }
+  error.name = 'SandboxFileError'
+  error.code = (exitCode !== null && FILE_SCRIPT_ERRORS[exitCode]) || 'UNKNOWN'
+  error.operation = operation
+  return error
+}
+
+function base64ToBytes(value: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(value.trim())
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++)
+    bytes[i] = binary.charCodeAt(i)
+  return bytes
+}
 
 function registerMcpTool(
   server: McpServer,
@@ -91,10 +125,9 @@ function registerMcpTool(
   register(name, { description, inputSchema }, handler)
 }
 
-export interface TerminalEnv {
+export interface TerminalEnv extends BoatEnv {
   TERMINAL_SESSION: DurableObjectNamespace<TerminalSession>
   HYPERDRIVE_CAPGO_DIRECT_EU: { connectionString: string }
-  TERMINAL_EGRESS?: Fetcher
 }
 
 export interface TerminalProps extends Record<string, unknown> {
@@ -105,6 +138,14 @@ export interface TerminalProps extends Record<string, unknown> {
   startedAtMs?: number
   /** DB `terminal_sessions.max_duration_minutes` from the reservation (set by the org's plan). */
   maxDurationMinutes?: number
+  /** Capgo user making this MCP request; compared with the session's creator. */
+  userId?: string
+}
+
+/** Body of `/terminal/arm`: the reservation plus, from the start call only, the creator's credential. */
+export interface TerminalArmBody extends TerminalProps {
+  /** Raw Capgo API key of the caller who started the session (never stored in props). */
+  capgoApikey?: string
 }
 
 export interface TerminalAgentState {
@@ -123,12 +164,10 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     ended: false,
   }
 
-  private files: Files | null = null
-  private containerSetup: Promise<void> | null = null
+  /** In-flight VM create + bootstrap; concurrent calls share it. */
+  private sandboxSetup: Promise<string> | null = null
   /** Serializes /terminal/git operations for this session so fetch/merge/push never race on GIT_DIR. */
   private gitSyncQueue: Promise<void> = Promise.resolve()
-  /** Set when a setup failed and cleanup did not stop the container; forces setup again. */
-  private containerNeedsSetup = false
 
   shouldConnectionBeReadonly(_connection: unknown, _ctx: unknown): boolean {
     return true
@@ -154,7 +193,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     if (!this.state.ended && await this.ctx.storage.get(ENDED_TOMBSTONE_STORAGE))
       this.setState({ ...this.state, ended: true })
     if (this.state.ended) {
-      // An ended session with a pending DB finish or container destroy must still wake for the retry alarm.
+      // An ended session with a pending DB finish or VM delete must still wake for the retry alarm.
       if (await readPendingFinish(this.ctx.storage) || await readPendingDestroy(this.ctx.storage))
         return
       throw new Error('session_ended')
@@ -241,7 +280,8 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     // max-duration alarm even if the client never makes a call.
     if (path === '/terminal/arm' && request.method === 'POST') {
       this.assertActive()
-      const reservation = request.body ? await request.json() as TerminalProps : this.props
+      const reservation = request.body ? await request.json() as TerminalArmBody : this.props as TerminalArmBody | undefined
+      await this.rememberCreator(reservation)
       this.setState({
         ...this.state,
         startedAtMs: resolveSessionStartedAtMs(reservation?.startedAtMs, this.state.startedAtMs, Date.now()),
@@ -263,7 +303,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       'run_command',
       'Run a shell command in the session workspace. Output is streamed to connected WebSocket clients.',
       TERMINAL_TOOL_INPUT_SCHEMAS.run_command,
-      async args => mcpJson(await this.runCommand(args.command!)),
+      async args => mcpJson(await this.runCommand(args.command!, this.props?.userId)),
     )
 
     registerMcpTool(
@@ -271,7 +311,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       'read_file',
       'Read a file under /workspace/project.',
       TERMINAL_TOOL_INPUT_SCHEMAS.read_file,
-      async args => mcpJson(await this.readFile(args.path!)),
+      async args => mcpJson(await this.readFile(args.path!, this.props?.userId)),
     )
 
     registerMcpTool(
@@ -279,7 +319,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       'write_file',
       'Create or replace a UTF-8 text file under /workspace/project. The whole MCP request, JSON escaping included, must stay under 64 KiB, so write a larger file in parts (append each part with run_command) or fetch it with run_command (curl, git).',
       TERMINAL_TOOL_INPUT_SCHEMAS.write_file,
-      async args => mcpJson(await this.writeFile(args.path!, args.content!)),
+      async args => mcpJson(await this.writeFile(args.path!, args.content!, this.props?.userId)),
     )
 
     const startedAt = this.state.startedAtMs || Date.now()
@@ -288,22 +328,78 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     await this.bumpSessionAlarm()
   }
 
+  /**
+   * Stores the session's creator (user id and Capgo API key) the first time a start arms the
+   * session. A later start that reuses the session never replaces them.
+   */
+  private async rememberCreator(reservation: TerminalArmBody | undefined): Promise<void> {
+    const userId = typeof reservation?.userId === 'string' ? reservation.userId.trim() : ''
+    if (userId && !await this.ctx.storage.get<string>(CREATOR_STORAGE))
+      await this.ctx.storage.put(CREATOR_STORAGE, userId)
+    const apikey = typeof reservation?.capgoApikey === 'string' ? reservation.capgoApikey.trim() : ''
+    if (apikey && apikey.length <= 512 && !await this.ctx.storage.get<string>(CREDENTIAL_STORAGE))
+      await this.ctx.storage.put(CREDENTIAL_STORAGE, apikey)
+  }
+
+  /**
+   * The sandbox holds its creator's Capgo key, so only that user may run tools in it. Calls
+   * without a caller id (none of the routes send one without authenticating) and sessions
+   * without a recorded creator are not restricted.
+   */
+  private async assertCaller(callerUserId: string | undefined): Promise<void> {
+    if (!callerUserId)
+      return
+    const creator = await this.ctx.storage.get<string>(CREATOR_STORAGE)
+    if (creator && creator !== callerUserId)
+      throw new Error('session_forbidden')
+  }
+
   /** Runs one shell command in the workspace and returns its exit code and capped output. */
-  async runCommand(command: string): Promise<{ exitCode: number, stdout: string, truncated: boolean }> {
+  async runCommand(command: string, callerUserId?: string): Promise<{ exitCode: number, stdout: string, truncated: boolean }> {
     this.assertActive()
     assertSafeCommand(command)
+    await this.assertCaller(callerUserId)
     await this.bumpSessionAlarm()
-    await this.ensureContainer()
-    // teardown() may have run while the container was being set up.
+    await this.ensureSandbox()
+    // teardown() may have run while the sandbox was being set up.
     this.assertActive()
-    return this.execCapped(buildRunCommandScript(command, TERMINAL_COMMAND_TIMEOUT_MS), { user: '1000', env: TERMINAL_COMMAND_ENV })
+    const apikey = await this.ctx.storage.get<string>(CREDENTIAL_STORAGE)
+    const script = [
+      `export PATH='${TERMINAL_SANDBOX_PATH}'`,
+      `cd ${TERMINAL_WORKSPACE_ROOT} || exit 1`,
+      // One stream: stdout and stderr combined in order.
+      'exec 2>&1',
+      buildRunCommandScript(command, TERMINAL_COMMAND_TIMEOUT_MS),
+    ].join('\n')
+    let bytes = 0
+    let combined = ''
+    let truncated = false
+    const shell = shScriptCommand(script)
+    const result = await this.withSandbox(sandboxId => streamBoatCommand(this.env, sandboxId, {
+      command: shell.command,
+      user: TERMINAL_SANDBOX_USER,
+      env: { ...sandboxCommandEnv(apikey), ...shell.env },
+      timeoutSeconds: BOAT_COMMAND_TIMEOUT_SECONDS,
+    }, (chunk) => {
+      const capped = capOutputBytes(chunk, bytes)
+      bytes = capped.total
+      truncated = truncated || capped.truncated
+      if (capped.text) {
+        combined += capped.text
+        this.broadcast(JSON.stringify({ type: 'stdout', chunk: capped.text, truncated }))
+      }
+      // Stop reading at the cap; the in-sandbox watchdog still ends the command.
+      return !truncated
+    }))
+    return { exitCode: result.exitCode ?? -1, stdout: combined, truncated }
   }
 
   /**
    * Pushes the workspace to, or restores it from, the app's GitHub repository. Runs as root
    * so the repository token, only in git's environment, is unreadable by sandbox commands.
    */
-  async runGitSync(request: GitSyncRequest): Promise<GitSyncResult> {
+  async runGitSync(request: GitSyncRequest, callerUserId?: string): Promise<GitSyncResult> {
+    await this.assertCaller(callerUserId)
     const previous = this.gitSyncQueue
     let release!: () => void
     this.gitSyncQueue = new Promise<void>((resolve) => {
@@ -321,14 +417,17 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
   private async runGitSyncExclusive(request: GitSyncRequest): Promise<GitSyncResult> {
     this.assertActive()
     await this.bumpSessionAlarm()
-    await this.ensureContainer()
+    await this.ensureSandbox()
     this.assertActive()
     try {
-      const result = await this.execCapped(
-        buildRunCommandScript(buildGitSyncScript(request.action), TERMINAL_COMMAND_TIMEOUT_MS),
-        { user: '0', env: { ...TERMINAL_COMMAND_ENV, ...gitSyncEnv(request) }, broadcast: false },
-      )
-      return summarizeGitSync(request.action, result.exitCode, result.stdout, request.token)
+      const shell = shScriptCommand(`exec 2>&1\n${buildRunCommandScript(buildGitSyncScript(request.action), TERMINAL_COMMAND_TIMEOUT_MS)}`)
+      const result = await this.withSandbox(sandboxId => execBoatCommand(this.env, sandboxId, {
+        command: shell.command,
+        user: 'root',
+        env: { PATH: TERMINAL_SANDBOX_PATH, ...gitSyncEnv(request), ...shell.env },
+        timeoutSeconds: BOAT_COMMAND_TIMEOUT_SECONDS,
+      }))
+      return summarizeGitSync(request.action, result.exitCode ?? -1, `${result.stdout}${result.stderr}`, request.token)
     }
     finally {
       // If the watchdog SIGKILLed the process group on timeout, its EXIT trap could not run.
@@ -337,114 +436,55 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
   }
 
   private async repairWorkspaceOwnership(): Promise<void> {
-    const container = this.ctx.container
-    if (!container?.running)
+    const sandboxId = await this.ctx.storage.get<string>(SANDBOX_READY_STORAGE)
+    if (!isValidBoatSandboxId(sandboxId))
       return
     try {
-      const proc = await container.exec(['sh', '-c', buildRepairWorkspaceOwnershipScript()], { user: '0' })
-      await proc.exitCode
+      await execBoatCommand(this.env, sandboxId, { command: buildRepairWorkspaceOwnershipScript(), user: 'root', timeoutSeconds: FILE_COMMAND_TIMEOUT_SECONDS })
     }
     catch {
       // Best-effort recovery; do not mask the sync result.
     }
   }
 
-  private async execCapped(script: string, options: { user: string, env: Record<string, string>, broadcast?: boolean }): Promise<{ exitCode: number, stdout: string, truncated: boolean }> {
-    const container = this.ctx.container!
-    const controller = new AbortController()
-    const deadline = setTimeout(() => controller.abort(), TERMINAL_COMMAND_TIMEOUT_MS)
-    let bytes = 0
-    let combined = ''
-    let truncated = false
-    let exitCode = -1
-    try {
-      const proc = await container.exec(['sh', '-c', script], {
-        cwd: TERMINAL_WORKSPACE_ROOT,
-        user: options.user,
-        env: options.env,
-        stdout: 'pipe',
-        stderr: 'combined',
-        signal: controller.signal,
-      })
-      if (proc.stdout) {
-        const reader = proc.stdout.getReader()
-        const decoder = new TextDecoder()
-        // Stop reading as soon as the deadline fires, even if something still holds the pipe.
-        controller.signal.addEventListener('abort', () => {
-          void reader.cancel().catch(() => {})
-        }, { once: true })
-        const emit = (text: string) => {
-          const capped = capOutputBytes(text, bytes)
-          bytes = capped.total
-          truncated = truncated || capped.truncated
-          if (capped.text) {
-            combined += capped.text
-            if (options.broadcast !== false)
-              this.broadcast(JSON.stringify({ type: 'stdout', chunk: capped.text, truncated }))
-          }
-        }
-        try {
-          while (true) {
-            const { done, value } = await reader.read()
-            if (done)
-              break
-            emit(decoder.decode(value, { stream: true }))
-            if (truncated) {
-              void proc.kill?.()
-              break
-            }
-          }
-          const tail = decoder.decode()
-          if (tail)
-            emit(tail)
-        }
-        finally {
-          reader.releaseLock()
-        }
-      }
-      try {
-        exitCode = await proc.exitCode
-      }
-      catch {
-        exitCode = -1
-      }
-    }
-    finally {
-      clearTimeout(deadline)
-    }
-    return { exitCode, stdout: combined, truncated }
-  }
-
   /** Reads a text file under the workspace, capped in size. */
-  async readFile(path: string): Promise<{ content: string, truncated: boolean }> {
+  async readFile(path: string, callerUserId?: string): Promise<{ content: string, truncated: boolean }> {
     this.assertActive()
+    await this.assertCaller(callerUserId)
     await this.bumpSessionAlarm()
     const fullPath = resolveWorkspacePath(path)
-    await this.ensureContainer()
+    await this.ensureSandbox()
     this.assertActive()
-    const response = await this.workspaceFiles().readFile(fullPath)
-    const { text, truncated } = await readTextWithByteCap(response)
+    const result = await this.withSandbox(sandboxId => execBoatCommand(this.env, sandboxId, {
+      command: buildReadFileScript(),
+      user: TERMINAL_SANDBOX_USER,
+      env: { CAPGO_FILE: fullPath },
+      timeoutSeconds: FILE_COMMAND_TIMEOUT_SECONDS,
+    }))
+    if (result.exitCode !== 0)
+      throw sandboxFileError(result.exitCode, 'read')
+    const { text, truncated } = await readTextWithByteCap(new Response(base64ToBytes(result.stdout) as Uint8Array<ArrayBuffer>))
     return { content: text, truncated }
   }
 
   /** Writes a text file under the workspace. */
-  async writeFile(path: string, content: string): Promise<{ ok: true, path: string }> {
+  async writeFile(path: string, content: string, callerUserId?: string): Promise<{ ok: true, path: string }> {
     this.assertActive()
+    await this.assertCaller(callerUserId)
     await this.bumpSessionAlarm()
     const fullPath = resolveWorkspacePath(path)
-    await this.ensureContainer()
+    await this.ensureSandbox()
     this.assertActive()
-    await this.workspaceFiles().writeFile(fullPath, content)
+    const result = await this.withSandbox(sandboxId => execBoatCommand(this.env, sandboxId, {
+      command: buildWriteFileScript(),
+      user: TERMINAL_SANDBOX_USER,
+      env: { CAPGO_FILE: fullPath },
+      stdin: content,
+      timeoutSeconds: FILE_COMMAND_TIMEOUT_SECONDS,
+    }))
+    if (result.exitCode !== 0)
+      throw sandboxFileError(result.exitCode, 'write')
     return { ok: true, path: fullPath }
-  }
-
-  private workspaceFiles(): Files {
-    if (!this.files) {
-      if (!this.ctx.container)
-        throw new Error('container_not_configured')
-      this.files = new Files(this.ctx.container)
-    }
-    return this.files
   }
 
   /** Code sync for the hosted Capgo MCP and the public API (TerminalInternal only). */
@@ -460,7 +500,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     if (!parsed.ok)
       return Response.json({ error: 'invalid_git_request', message: parsed.message }, { status: 400 })
     try {
-      return Response.json(await this.runGitSync(parsed.request))
+      return Response.json(await this.runGitSync(parsed.request, callerUserIdOf(body)))
     }
     catch (error) {
       return terminalToolErrorResponse(error)
@@ -484,82 +524,82 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       return Response.json({ error: 'invalid_tool_call', message: parsed.message }, { status: 400 })
     try {
       const call = parsed.call
+      const caller = callerUserIdOf(body)
       if (call.tool === 'run_command')
-        return Response.json(await this.runCommand(call.arguments.command))
+        return Response.json(await this.runCommand(call.arguments.command, caller))
       if (call.tool === 'read_file')
-        return Response.json(await this.readFile(call.arguments.path))
-      return Response.json(await this.writeFile(call.arguments.path, call.arguments.content))
+        return Response.json(await this.readFile(call.arguments.path, caller))
+      return Response.json(await this.writeFile(call.arguments.path, call.arguments.content, caller))
     }
     catch (error) {
       return terminalToolErrorResponse(error)
     }
   }
 
-  async ensureContainer() {
-    const container = this.ctx.container
-    if (!container)
-      throw new Error('container_not_configured')
-    // Serialize setup: a concurrent call must not exec before egress interception is registered.
-    if (this.containerSetup) {
-      await this.containerSetup
-    }
-    else if (!container.running || this.containerNeedsSetup) {
-      this.containerSetup = this.startContainer(container).finally(() => {
-        this.containerSetup = null
+  /** Returns the session's ready Boat VM, creating and bootstrapping it on first use. */
+  async ensureSandbox(): Promise<string> {
+    // Assigned synchronously, so a concurrent call joins this setup instead of starting another.
+    this.sandboxSetup ??= this.resolveSandbox().finally(() => {
+      this.sandboxSetup = null
+    })
+    return this.sandboxSetup
+  }
+
+  private async resolveSandbox(): Promise<string> {
+    const ready = await this.ctx.storage.get<string>(SANDBOX_READY_STORAGE)
+    if (isValidBoatSandboxId(ready))
+      return ready
+    let sandboxId = await this.ctx.storage.get<string>(SANDBOX_ID_STORAGE)
+    if (!isValidBoatSandboxId(sandboxId)) {
+      const sessionKey = await this.sessionKeyForTeardown() ?? this.ctx.id.toString()
+      const sessionHash = (await sha256Hex(sessionKey)).slice(0, 32)
+      const generation = (await this.ctx.storage.get<number>(SANDBOX_GENERATION_STORAGE)) ?? 0
+      const sandbox = await createBoatSandbox(this.env, {
+        name: `capgo-terminal-${sessionHash.slice(0, 16)}`,
+        // Safety net only: teardown deletes the VM when the session ends.
+        ttlSeconds: this.sessionMaxMinutes() * 60 + TERMINAL_SANDBOX_TTL_GRACE_SECONDS,
+        labels: { app: 'capgo-terminal', session: sessionHash },
+        idempotencyKey: `capgo-terminal:${sessionHash}:${generation}`,
       })
-      await this.containerSetup
+      sandboxId = sandbox.id
+      await this.ctx.storage.put(SANDBOX_ID_STORAGE, sandboxId)
+      // A teardown that ran during the create could not see this VM; delete it now.
+      if (this.state.ended) {
+        await this.destroySandbox()
+        throw new Error('session_ended')
+      }
     }
-    await container.setInactivityTimeout(TERMINAL_IDLE_MS)
+    await waitForBoatSandboxReady(this.env, sandboxId)
+    const bootstrap = await execBoatCommand(this.env, sandboxId, {
+      command: buildSandboxBootstrapScript(),
+      user: 'root',
+      timeoutSeconds: SANDBOX_BOOTSTRAP_TIMEOUT_SECONDS,
+    })
+    if (bootstrap.exitCode !== 0) {
+      console.error(JSON.stringify({ event: 'terminal_sandbox_bootstrap_failed', exit_code: bootstrap.exitCode, output: `${bootstrap.stdout}${bootstrap.stderr}`.slice(-500) }))
+      throw new Error('boat_sandbox_bootstrap_failed')
+    }
+    await this.ctx.storage.put(SANDBOX_READY_STORAGE, sandboxId)
+    return sandboxId
   }
 
   /**
-   * Starts the container, then checks the CA cert and registers egress interception. If any
-   * step fails the container is destroyed, so the next call sees it stopped and repeats the
-   * full setup instead of running commands without interception. If the destroy also fails,
-   * `containerNeedsSetup` stays set and every later call repeats setup until one succeeds.
+   * Runs one call against the session's VM. When Boat no longer knows the VM (deleted or
+   * expired outside teardown), the stored id is dropped so the next call starts a new one.
    */
-  private async startContainer(container: NonNullable<DurableObjectState['container']>) {
-    this.containerNeedsSetup = true
+  private async withSandbox<T>(run: (sandboxId: string) => Promise<T>): Promise<T> {
+    const sandboxId = await this.ensureSandbox()
     try {
-      await this.setupContainer(container)
-      this.containerNeedsSetup = false
+      return await run(sandboxId)
     }
     catch (error) {
-      try {
-        if (container.running)
-          await container.destroy()
-        if (!container.running)
-          this.containerNeedsSetup = false
-      }
-      catch (destroyError) {
-        console.error(JSON.stringify({
-          event: 'terminal_container_destroy_failed',
-          message: destroyError instanceof Error ? destroyError.message : String(destroyError),
-        }))
+      if (error instanceof BoatApiError && (error.status === 404 || error.status === 410)) {
+        const generation = (await this.ctx.storage.get<number>(SANDBOX_GENERATION_STORAGE)) ?? 0
+        await this.ctx.storage.delete([SANDBOX_ID_STORAGE, SANDBOX_READY_STORAGE])
+        await this.ctx.storage.put(SANDBOX_GENERATION_STORAGE, generation + 1)
       }
       throw error
     }
-  }
-
-  private async setupContainer(container: NonNullable<DurableObjectState['container']>) {
-    if (!container.running) {
-      container.start({
-        image: container.images.sandbox,
-        instance: TERMINAL_CONTAINER_INSTANCE,
-        enableInternet: false,
-      })
-    }
-    // Without an egress interceptor the container has no network and no interception CA.
-    if (!this.env.TERMINAL_EGRESS)
-      return
-    await container.interceptAllOutboundHttp(this.env.TERMINAL_EGRESS)
-    await container.interceptOutboundHttps('*', this.env.TERMINAL_EGRESS)
-    // Cloudflare writes the interception CA into the container at runtime, after HTTPS
-    // interception is registered; it is not in any image. Trust it system-wide (curl, git)
-    // before any command runs; Node gets it through NODE_EXTRA_CA_CERTS on each exec.
-    const trustCa = await container.exec(['sh', '-c', buildTrustEgressCaScript()], { user: '0' })
-    if (await trustCa.exitCode !== 0)
-      throw new Error('container_ca_cert_unavailable')
   }
 
   async alarm() {
@@ -570,10 +610,10 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
         await this.teardown(pending.reason, pending.endedAtMs)
         return
       }
-      // The alarm woke for a container destroy retry; the finish keeps its own backoff and
+      // The alarm woke for a VM delete retry; the finish keeps its own backoff and
       // its attempt budget is not spent here.
       if (await readPendingDestroy(this.ctx.storage))
-        await this.destroyContainer()
+        await this.destroySandbox()
       await scheduleTeardownRetryAlarm(this.ctx.storage as unknown as TeardownStorage, Date.now())
       return
     }
@@ -581,8 +621,8 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     // exhausted record stays in storage with the original teardown time for an operator.
     const finishExhausted = (await readPendingFinishState(this.ctx.storage))?.exhausted === true
     if (this.state.ended && await readPendingDestroy(this.ctx.storage)) {
-      // The DB row is already final (or its finish retries are exhausted); only the container destroy is left.
-      if (await this.destroyContainer()) {
+      // The DB row is already final (or its finish retries are exhausted); only the VM delete is left.
+      if (await this.destroySandbox()) {
         if (finishExhausted)
           await clearPendingDestroy(this.ctx.storage as unknown as TeardownStorage)
         else
@@ -623,6 +663,8 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       await this.ctx.storage.put(TEARDOWN_STARTED_STORAGE, { reason, endedAtMs })
     }
     this.setState({ ...this.state, ended: true })
+    // The creator's Capgo key must not outlive the session, whatever else is still pending.
+    await this.ctx.storage.delete(CREDENTIAL_STORAGE)
     this.closeClientSockets()
     await this.restoreSessionIdentityFromStorage()
     const key = await this.sessionKeyForTeardown()
@@ -660,8 +702,8 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
         },
       })
     }
-    const destroyed = await this.destroyContainer()
-    // Keep the session state until both the DB row is final and the container is gone,
+    const destroyed = await this.destroySandbox()
+    // Keep the session state until both the DB row is final and the VM is gone,
     // so a failed step is retried by the alarm instead of being forgotten.
     if (dbFinalized && destroyed) {
       if (noSuchSession) {
@@ -701,18 +743,34 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     }
   }
 
-  private async destroyContainer(): Promise<boolean> {
+  /** Deletes the session's Boat VM; on failure the teardown retry alarm tries again. */
+  private async destroySandbox(): Promise<boolean> {
+    const sandboxId = await this.ctx.storage.get<string>(SANDBOX_ID_STORAGE)
     return destroyContainerOrScheduleRetry({
       storage: this.ctx.storage as unknown as TeardownStorage,
-      container: this.ctx.container ?? undefined,
+      container: isValidBoatSandboxId(sandboxId)
+        ? {
+            running: true,
+            destroy: async () => {
+              await deleteBoatSandbox(this.env, sandboxId)
+              await this.ctx.storage.delete([SANDBOX_ID_STORAGE, SANDBOX_READY_STORAGE])
+            },
+          }
+        : undefined,
       nowMs: () => Date.now(),
       onError: (error) => {
         console.error(JSON.stringify({
-          event: 'terminal_container_destroy_failed',
+          event: 'terminal_sandbox_destroy_failed',
           session_key: this.props?.sessionKey,
           message: error instanceof Error ? error.message : String(error),
         }))
       },
     })
   }
+}
+
+/** Caller user id the API worker adds to tool and git bodies. */
+function callerUserIdOf(body: unknown): string | undefined {
+  const value = body && typeof body === 'object' ? (body as Record<string, unknown>).caller_user_id : undefined
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined
 }

@@ -63,7 +63,8 @@ describe('/build/terminal', () => {
     const response = await startTerminal(c, { app_id: 'com.example.app' }, 'user-1', 7, principal)
     expect(mocks.ensureBuildPermission).toHaveBeenCalledWith(c, 'com.example.app', 'user-1')
     expect(sent[0]?.url).toBe('https://terminal.capgo.internal/internal/sessions')
-    expect(sent[0]?.body).toMatchObject({ org_id: ORG, app_id: 'com.example.app', apikey_id: 7 })
+    // The caller's own key and user go to the session, so the sandbox CLI acts as this caller.
+    expect(sent[0]?.body).toMatchObject({ org_id: ORG, app_id: 'com.example.app', apikey_id: 7, user_id: 'user-1', capgo_apikey: principal.apikey })
     const sessionId = sent[0]?.body.session_id
     expect(sessionId).toMatch(/^[0-9a-f-]{36}$/)
     const json = await response.json() as { data: Record<string, unknown> }
@@ -97,7 +98,7 @@ describe('/build/terminal', () => {
     const response = await runTerminalTool(c, 'run_command', SESSION, { app_id: 'a', command: 'node -v' }, 'u', principal)
     expect(sent[0]).toEqual({
       url: 'https://terminal.capgo.internal/internal/tool',
-      body: { org_id: ORG, app_id: 'a', session_id: SESSION, tool: 'run_command', arguments: { command: 'node -v' } },
+      body: { org_id: ORG, app_id: 'a', session_id: SESSION, user_id: 'u', tool: 'run_command', arguments: { command: 'node -v' } },
     })
     expect(await response.json()).toEqual({ data: { session_id: SESSION, tool: 'run_command', exitCode: 0, stdout: 'v24\n', truncated: false } })
   })

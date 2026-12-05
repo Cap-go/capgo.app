@@ -115,6 +115,24 @@ describe('session alarm and error wrapping', () => {
     expect(new URL((mocks.agentFetch.mock.calls[0]![0] as Request).url).pathname).toBe('/terminal/arm')
   })
 
+  it('hands the starting caller\'s user and API key to the session only in the arm body', async () => {
+    mocks.reserve.mockResolvedValue({ ok: true, created: true, startedAtMs: 5_000 })
+    mocks.agentFetch.mockResolvedValueOnce(Response.json({ status: 'ok' }))
+    const response = await call('/internal/sessions', { org_id: ORG, app_id: 'com.example.app', session_id: SESSION, apikey_id: 42, user_id: 'user-1', capgo_apikey: 'raw-key' })
+    expect(response.status).toBe(200)
+    // Never in the props the agents SDK stores.
+    expect(JSON.stringify(mocks.getAgentByName.mock.calls[0]?.[2])).not.toContain('raw-key')
+    const armed = await (mocks.agentFetch.mock.calls[0]![0] as Request).json()
+    expect(armed).toMatchObject({ sessionKey: `${ORG}:com.example.app:${SESSION}`, userId: 'user-1', capgoApikey: 'raw-key' })
+  })
+
+  it('forwards the calling user with tool calls so the session can refuse other users', async () => {
+    mocks.startedAt.mockResolvedValueOnce({ startedAtMs: 1_000, maxDurationMinutes: 30 })
+    mocks.agentFetch.mockResolvedValueOnce(Response.json({ exitCode: 0, stdout: '', truncated: false }))
+    await call('/internal/tool', { org_id: ORG, app_id: 'a', session_id: SESSION, user_id: 'user-2', tool: 'run_command', arguments: { command: 'ls' } })
+    expect(await (mocks.agentFetch.mock.calls[0]![0] as Request).json()).toEqual({ tool: 'run_command', arguments: { command: 'ls' }, caller_user_id: 'user-2' })
+  })
+
   it.each([
     ['throws', () => mocks.agentFetch.mockRejectedValueOnce(new Error('do unavailable')).mockRejectedValueOnce(new Error('do unavailable'))],
     ['answers non-2xx', () => mocks.agentFetch

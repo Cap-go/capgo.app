@@ -388,6 +388,7 @@ export async function terminalGitSync(c: Context, action: 'push' | 'pull', rawSe
     org_id: orgId,
     app_id: appId,
     session_id: sessionId,
+    user_id: userId,
     action,
     repository: row.repository,
     branch: row.branch,
