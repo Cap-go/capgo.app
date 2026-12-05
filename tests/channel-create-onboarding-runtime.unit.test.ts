@@ -149,4 +149,80 @@ describe('channel setup dialog reactivity', () => {
     await vi.waitFor(() => expect(document.body.querySelector('[data-test="channel-select-onboarding"]')).not.toBeNull())
     expect(document.body.querySelector('[data-test="channel-create-name"]')).toBeNull()
   })
+
+  it('keeps ChannelCreateOnboarding mounted while submitting and shows success even if defaultChannels becomes true mid-flight', async () => {
+    mocks.lookup.mockResolvedValue({ data: null, error: null })
+    let finishInsert = () => {}
+    mocks.insert.mockImplementation(() => new Promise((resolve) => {
+      finishInsert = () => resolve({ error: null })
+    }))
+    mocks.channelsList.mockResolvedValue({ data: [{ name: 'production', public: true }], error: null })
+    HTMLDialogElement.prototype.showModal = vi.fn()
+    HTMLDialogElement.prototype.close = vi.fn()
+
+    const defaultChannels = ref(false)
+    const Wrapper = defineComponent({
+      setup: () => ({ defaultChannels }),
+      components: { ChannelSetupOnboardingDialog },
+      template: '<ChannelSetupOnboardingDialog app-id="com.example.channel-state" :default-channels="defaultChannels" />',
+    })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp(Wrapper)
+    app.mount(container)
+    apps.push(app)
+
+    await vi.waitFor(() => expect(document.body.querySelector('form')).not.toBeNull())
+    await submit(document.body)
+    await vi.waitFor(() => expect(mocks.insert).toHaveBeenCalledOnce())
+
+    defaultChannels.value = true
+    await nextTick()
+    expect(document.body.querySelector('[data-test="channel-select-onboarding"]')).toBeNull()
+    expect(document.body.querySelector('[data-test="channel-create-onboarding"]')).not.toBeNull()
+
+    finishInsert()
+    await vi.waitFor(() => expect(document.body.querySelector('[data-test="channel-create-success"]')).not.toBeNull())
+    expect(document.body.querySelector('[data-test="channel-select-onboarding"]')).toBeNull()
+  })
+
+  it('keeps ChannelCreateOnboarding mounted with retry state when a pending insert fails after defaultChannels flips true', async () => {
+    mocks.lookup.mockResolvedValue({ data: null, error: null })
+    let failInsert = () => {}
+    mocks.insert
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        failInsert = () => resolve({ error: new Error('mid-flight failure') })
+      }))
+      .mockResolvedValueOnce({ error: null })
+    mocks.channelsList.mockResolvedValue({ data: [{ name: 'production', public: true }], error: null })
+    HTMLDialogElement.prototype.showModal = vi.fn()
+    HTMLDialogElement.prototype.close = vi.fn()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const defaultChannels = ref(false)
+    const Wrapper = defineComponent({
+      setup: () => ({ defaultChannels }),
+      components: { ChannelSetupOnboardingDialog },
+      template: '<ChannelSetupOnboardingDialog app-id="com.example.channel-state" :default-channels="defaultChannels" />',
+    })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp(Wrapper)
+    app.mount(container)
+    apps.push(app)
+
+    await vi.waitFor(() => expect(document.body.querySelector('form')).not.toBeNull())
+    await submit(document.body)
+    await vi.waitFor(() => expect(mocks.insert).toHaveBeenCalledOnce())
+
+    defaultChannels.value = true
+    await nextTick()
+    failInsert()
+    await vi.waitFor(() => expect(document.body.textContent).toContain('channel-create-onboarding-submit-error'))
+    expect(document.body.querySelector('[data-test="channel-select-onboarding"]')).toBeNull()
+
+    await submit(document.body)
+    await vi.waitFor(() => expect(document.body.querySelector('[data-test="channel-create-success"]')).not.toBeNull())
+    expect(mocks.insert).toHaveBeenCalledTimes(2)
+  })
 })

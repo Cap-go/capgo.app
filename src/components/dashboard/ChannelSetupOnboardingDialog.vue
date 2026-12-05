@@ -30,7 +30,9 @@ const capgo = useConsole()
 // null while loading; an empty list falls back to creation.
 const existingChannels = ref<Array<{ name: string, public: boolean }> | null>(null)
 const stage = computed<'channel-select' | 'channel-create'>(() => (
-  props.defaultChannels ? 'channel-select' : 'channel-create'
+  props.defaultChannels && !channelCreate.value?.keepCreatorMounted
+    ? 'channel-select'
+    : 'channel-create'
 ))
 const activeStage = computed<OnboardingChannelStage>(() => (
   stage.value === 'channel-select' && existingChannels.value !== null && existingChannels.value.length === 0
@@ -106,7 +108,7 @@ onBeforeUnmount(() => {
     >
       <header class="mb-4 flex flex-wrap items-center justify-between gap-3">
         <h2 :id="titleId" class="text-lg font-semibold">
-          {{ t(defaultChannels ? 'setup-checklist-step-select_channel' : 'setup-checklist-step-add_channel') }}
+          {{ t(stage === 'channel-select' ? 'setup-checklist-step-select_channel' : 'setup-checklist-step-add_channel') }}
         </h2>
         <div class="flex flex-wrap items-center gap-2">
           <a

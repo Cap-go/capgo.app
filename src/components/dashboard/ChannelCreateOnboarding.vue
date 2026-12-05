@@ -46,11 +46,16 @@ const channelName = ref('production')
 const allowSelfAssign = ref(true)
 
 const state = ref<ChannelCreationState>({ kind: 'loading' })
+const hasSubmitted = ref(false)
 const isInitializing = computed(() => state.value.kind === 'loading')
 const isSubmitting = computed(() => state.value.kind === 'submitting')
 const hasRequiredPermissions = computed(() => state.value.kind === 'editing' || state.value.kind === 'submitting')
 const completedChannel = computed(() => state.value.kind === 'ready' || state.value.kind === 'continued' ? state.value.channel : null)
 const createdInOnboarding = computed(() => (state.value.kind === 'ready' || state.value.kind === 'continued') && state.value.createdInOnboarding)
+const keepCreatorMounted = computed(() => (
+  state.value.kind === 'submitting'
+  || (hasSubmitted.value && !(state.value.kind === 'ready' && !createdInOnboarding.value))
+))
 const showNameError = ref(false)
 const submitError = ref('')
 const channelNameSource = ref<'manual' | 'suggestion'>('suggestion')
@@ -232,6 +237,7 @@ async function createChannel() {
   }
 
   const submittedSelfAssign = allowSelfAssign.value
+  hasSubmitted.value = true
   state.value = { kind: 'submitting' }
   let failurePhase: NonNullable<OnboardingChannelEventProperties['failure_phase']> = 'existing_channel_lookup'
   try {
@@ -336,7 +342,7 @@ onMounted(() => {
   void initialize()
 })
 
-defineExpose({ isSubmitting })
+defineExpose({ isSubmitting, keepCreatorMounted })
 </script>
 
 <template>
