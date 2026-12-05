@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { dashboardPlanFit, findPlanLimitUsage, isCreditsOnlyOrg, orgBillingStatusLabelKey, resolveOrgBillingStatus, trialUsagePaceFactor } from '~/utils/organizationBilling'
+import { dashboardPlanFit, findPlanLimitUsage, planFitBillingKey, isCreditsOnlyOrg, orgBillingStatusLabelKey, resolveOrgBillingStatus, trialUsagePaceFactor } from '~/utils/organizationBilling'
 
 const visibleOptions = {
   stripeEnabled: true,
@@ -197,5 +197,19 @@ describe('dashboardPlanFit', () => {
     const org = { paying: false, trial_left: 8, subscription_start: '2026-12-01T00:00:00Z', subscription_end: '2026-12-31T00:00:00Z' }
     expect(dashboardPlanFit(org)).toEqual({ cycleStart: org.subscription_start, paceFactor: trialUsagePaceFactor(org) })
     expect(dashboardPlanFit(undefined)).toEqual({ cycleStart: null, paceFactor: 1 })
+  })
+})
+
+describe('planFitBillingKey', () => {
+  const cycle = { subscription_start: '2026-12-01T00:00:00Z', subscription_end: '2026-12-31T00:00:00Z' }
+
+  it('keeps the key while trial days count down', () => {
+    expect(planFitBillingKey({ paying: false, trial_left: 8, ...cycle })).toBe(planFitBillingKey({ paying: false, trial_left: 7, ...cycle }))
+  })
+
+  it('changes the key when the trial starts paying or the cycle moves', () => {
+    const trial = planFitBillingKey({ paying: false, trial_left: 8, ...cycle })
+    expect(planFitBillingKey({ paying: true, trial_left: 8, ...cycle })).not.toBe(trial)
+    expect(planFitBillingKey({ paying: false, trial_left: 8, ...cycle, subscription_start: '2026-12-31T00:00:00Z' })).not.toBe(trial)
   })
 })

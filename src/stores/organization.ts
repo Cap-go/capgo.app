@@ -10,7 +10,7 @@ import { invalidatePermissionCache } from '~/services/permissions'
 import { clearSimulatorSessions } from '~/services/simulatorSessions'
 import { createSignedImageUrl, getImmediateImageUrl, resolveImagePath } from '~/services/storage'
 import { clearWebsitePaidUserCookie, syncWebsitePaidUserCookieFromOrganizations } from '~/services/websiteAuthCookie'
-import { dashboardPlanFit } from '~/utils/organizationBilling'
+import { dashboardPlanFit, planFitBillingKey } from '~/utils/organizationBilling'
 import { createDeferredPromise } from '../utils/promise'
 import { useDashboardAppsStore } from './dashboardApps'
 import { useDisplayStore } from './display'
@@ -411,7 +411,9 @@ export const useOrganizationStore = defineStore('organization', () => {
 
   // Requests: only when the selected organization (or the Stripe flag) actually
   // changes, not when a settings save or a signed logo replaces the object.
-  watch([() => currentOrganization.value?.gid, stripeEnabled], async ([currentOrganizationId], [previousOrganizationId]) => {
+  // The plan suggestion also follows the billing inputs that size it (a trial
+  // that starts paying, a new cycle), so those reload the dashboard too.
+  watch([() => currentOrganization.value?.gid, stripeEnabled, () => planFitBillingKey(currentOrganization.value)], async ([currentOrganizationId], [previousOrganizationId]) => {
     if (!currentOrganizationId) {
       useDashboardAppsStore().reset()
       localStorage.removeItem(STORAGE_KEY)

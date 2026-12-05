@@ -133,6 +133,23 @@ describe('main store dashboard range normalization', () => {
     expect(mockFindBestPlan).toHaveBeenCalledWith({ mau: 500 * 4, storage: 0, build_time_unit: 3000 * 4 })
   })
 
+  it('does not reuse a pending request sized for other billing inputs', async () => {
+    const { useMainStore } = await import('../src/stores/main.ts')
+    const store = useMainStore()
+
+    await Promise.all([
+      store.updateDashboard('org-trial-to-paying', undefined, undefined, { cycleStart: null, paceFactor: 4 }),
+      store.updateDashboard('org-trial-to-paying', undefined, undefined, { cycleStart: null, paceFactor: 1 }),
+      store.updateDashboard('org-trial-to-paying', undefined, undefined, { cycleStart: null, paceFactor: 1 }),
+    ])
+
+    // The paying request is fetched on its own (the third call reuses it), and
+    // only it publishes a plan: the trial-sized request is superseded.
+    expect(mockGetAllDashboard).toHaveBeenCalledTimes(2)
+    expect(mockFindBestPlan).toHaveBeenCalledTimes(1)
+    expect(mockFindBestPlan).toHaveBeenCalledWith(expect.objectContaining({ mau: store.totalStats.mau }))
+  })
+
   it('counts every day of the range when the cycle start is unknown', async () => {
     const { planUsageInCycle } = await import('../src/stores/main.ts')
     const days = [

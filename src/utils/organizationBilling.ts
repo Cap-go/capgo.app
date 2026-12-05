@@ -27,6 +27,15 @@ export function trialUsagePaceFactor(org: {
   return cycleUsagePaceFactor(org.subscription_start, org.subscription_end, nowMs)
 }
 
+/**
+ * The billing inputs dashboardPlanFit depends on, as a key that changes only when
+ * they do: trial days counting down keep the same key, starting to pay does not.
+ */
+export function planFitBillingKey(org: Parameters<typeof trialUsagePaceFactor>[0]): string {
+  const inTrial = !!org && !org.paying && (org.trial_left ?? 0) > 0
+  return `${inTrial}|${org?.subscription_start ?? ''}|${org?.subscription_end ?? ''}`
+}
+
 /** How the dashboard sizes the plan suggestion for an org: its current cycle, at the trial's pace. */
 export function dashboardPlanFit(org: Parameters<typeof trialUsagePaceFactor>[0]) {
   return { cycleStart: org?.subscription_start ?? null, paceFactor: trialUsagePaceFactor(org) }

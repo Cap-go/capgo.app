@@ -77,7 +77,7 @@ export const useMainStore = defineStore('main', () => {
   const dashboardFetched = ref<boolean>(false)
   const _initialLoadPromise = ref(createDeferredPromise<boolean>())
   let dashboardLoadId = 0
-  let dashboardRequest: { orgId: string, start: string, end: string, generation: number, promise: Promise<void> } | undefined
+  let dashboardRequest: { orgId: string, start: string, end: string, planFitKey: string, generation: number, promise: Promise<void> } | undefined
 
   const totalDownload = ref<number>(0)
 
@@ -174,7 +174,9 @@ export const useMainStore = defineStore('main', () => {
   const updateDashboard = async (currentOrgId: string, rangeStart?: string, rangeEnd?: string, planFit: DashboardPlanFit = {}) => {
     const { start, end } = normalizeDashboardDateRange(rangeStart, rangeEnd)
     const generation = authGeneration.value
-    if (dashboardRequest?.orgId === currentOrgId && dashboardRequest.start === start && dashboardRequest.end === end && dashboardRequest.generation === generation)
+    // A request sized for other billing inputs (a trial that just started paying) is not reused.
+    const planFitKey = `${planFit.cycleStart ?? ''}|${planFit.paceFactor ?? 1}`
+    if (dashboardRequest?.orgId === currentOrgId && dashboardRequest.start === start && dashboardRequest.end === end && dashboardRequest.planFitKey === planFitKey && dashboardRequest.generation === generation)
       return dashboardRequest.promise
 
     if (dashboardOrgId.value !== currentOrgId)
@@ -225,7 +227,7 @@ export const useMainStore = defineStore('main', () => {
         dashboardRequest = undefined
     })
 
-    dashboardRequest = { orgId: currentOrgId, start, end, generation, promise: request }
+    dashboardRequest = { orgId: currentOrgId, start, end, planFitKey, generation, promise: request }
     return request
   }
 
