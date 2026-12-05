@@ -45,6 +45,18 @@ html {
   text-size-adjust: 100%;
 }
 
+/* The document never scrolls (#app and inner containers do), so the root must
+   not bounce or trigger the browser's pull-to-refresh. Inner scrollers keep
+   their own platform bounce. */
+html,
+body {
+  overscroll-behavior: none;
+}
+
+img {
+  -webkit-user-drag: none;
+}
+
 @layer base {
   button,
   a,
@@ -54,9 +66,11 @@ html {
     touch-action: manipulation;
   }
 
-  button {
+  button,
+  [role="button"] {
     -webkit-user-select: none;
     user-select: none;
+    -webkit-touch-callout: none;
   }
 }
 
@@ -345,6 +359,7 @@ html {
   left: 0;
   right: 0;
   overflow: auto;
+  overscroll-behavior: contain;
 }
 
 #confirm-button {
