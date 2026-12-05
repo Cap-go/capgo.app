@@ -99,6 +99,7 @@ function isOneOf<T extends string>(value: unknown, allowed: readonly T[]): value
 // Leave headroom: PostgreSQL jsonb::text is slightly larger than JSON.stringify.
 export const USER_ONBOARDING_MAX_JSON_BYTES = 8000
 const OPTIONAL_STRING_KEYS = ['store_url', 'org_name', 'app_name', 'app_id', 'generated_app_id', 'imported_store_app_id'] as const
+const PARSED_OPTIONAL_STRING_KEYS = [...OPTIONAL_STRING_KEYS, 'completed_at'] as const
 const onboardingAttemptIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const onboardingRunIdPattern = /^ir_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
@@ -154,6 +155,17 @@ function optionalIndex(value: unknown): number | null | undefined {
   return undefined
 }
 
+function applyOptionalTrimmedStrings(
+  progress: UserOnboardingProgress,
+  raw: Record<string, unknown>,
+): void {
+  for (const key of PARSED_OPTIONAL_STRING_KEYS) {
+    const value = optionalTrimmedString(raw[key])
+    if (value)
+      progress[key] = value
+  }
+}
+
 function applyOptionalUserOnboardingFields(
   progress: UserOnboardingProgress,
   raw: Record<string, unknown>,
@@ -176,17 +188,7 @@ function applyOptionalUserOnboardingFields(
   if (isOneOf(raw.setup_stage, USER_ONBOARDING_SETUP_STAGES))
     progress.setup_stage = raw.setup_stage
 
-  const appName = optionalTrimmedString(raw.app_name)
-  if (appName)
-    progress.app_name = appName
-
-  const appId = optionalTrimmedString(raw.app_id)
-  if (appId)
-    progress.app_id = appId
-
-  const generatedAppId = optionalTrimmedString(raw.generated_app_id)
-  if (generatedAppId)
-    progress.generated_app_id = generatedAppId
+  applyOptionalTrimmedStrings(progress, raw)
 
   const existingApp = optionalBoolean(raw.existing_app)
   if (existingApp !== undefined)
@@ -195,25 +197,9 @@ function applyOptionalUserOnboardingFields(
   if (raw.existing_app_setup === 'import' || raw.existing_app_setup === 'manual' || raw.existing_app_setup === null)
     progress.existing_app_setup = raw.existing_app_setup
 
-  const storeUrl = optionalTrimmedString(raw.store_url)
-  if (storeUrl)
-    progress.store_url = storeUrl
-
-  const importedStoreAppId = optionalTrimmedString(raw.imported_store_app_id)
-  if (importedStoreAppId)
-    progress.imported_store_app_id = importedStoreAppId
-
-  const orgName = optionalTrimmedString(raw.org_name)
-  if (orgName)
-    progress.org_name = orgName
-
   const estimatedUsersIndex = optionalIndex(raw.estimated_users_index)
   if (estimatedUsersIndex !== undefined)
     progress.estimated_users_index = estimatedUsersIndex
-
-  const completedAt = optionalTrimmedString(raw.completed_at)
-  if (completedAt)
-    progress.completed_at = completedAt
 
   return progress
 }
