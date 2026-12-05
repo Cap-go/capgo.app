@@ -27,9 +27,11 @@ The card, `server/discover` and legacy `initialize` share the server identity `a
 
 The hosted server advertises five workflow skills: `check-update-health`, `ship-live-update`, `native-builds`, `organization-management` and `usage`. The detailed `observe` and `release-management` guides remain readable resources, without adding names to the skill discovery catalog.
 
+Every skill from the public [Cap-go/capgo-skills](https://github.com/Cap-go/capgo-skills) library (Capacitor plugins, upgrades, migrations, live updates across native plugin changes, UI, debugging, security and more) is also published. Because platform discovery accepts at most five names, these library skills are not in `skills/list`; they are returned in the `library` field of `capgo_list_skills` and in `resources/list`, and `skills/get`, `resources/read` and `capgo_get_skill` read them like any other skill.
+
 For clients using ordinary MCP tools:
 
-1. Call `capgo_list_skills` to get names, descriptions, skill URIs and file manifests without loading the instructions.
+1. Call `capgo_list_skills` to get the five workflow guides (names, descriptions, skill URIs and file manifests) and the `library` entries (URI, name and a short summary), without loading the instructions. Pass `query` to filter the library by words in a skill's name or description; matching entries carry their full description.
 2. Call `capgo_get_skill` with a returned `uri` to read its `SKILL.md`. To read a supporting file, also pass its `resourceUri` from that skill's manifest.
 
 Both tools return text and matching structured content with an output schema. The same files are available through `resources/list` and `resources/read` on legacy clients. CLI guides require a local shell and project files; the hosted server does not execute their commands. Reading a guide does not grant permission to perform its actions, and existing confirmation and access controls still apply. Whether a client automatically discovers and activates skills depends on its own support.
@@ -51,9 +53,11 @@ Existing clients keep the `initialize` flow and their original response shapes. 
 
 ### Maintaining the catalog
 
-`scripts/generate-mcp-skills.ts` explicitly lists the published directories under `skills/` and `cli/skills/`. It includes all files in each selected directory, refuses symlinks, preserves UTF-8 content and frontmatter, and hashes the original bytes. It never scans a user's installed skills or the CLI's `_artifacts` folder. Review every file in a directory before adding it to the public catalog.
+`scripts/generate-mcp-skills.ts` explicitly lists the published directories under `skills/` and `cli/skills/`, then adds every directory under `vendor/capgo-skills/skills/`. It includes all files in each selected directory, refuses symlinks, preserves UTF-8 content and frontmatter, and hashes the original bytes. It never scans a user's installed skills or the CLI's `_artifacts` folder. Review every file in a directory before adding it to the public catalog.
 
 After editing a published skill, run `bun run generate:mcp-skills` and commit `cli/src/mcp/skills.generated.json`. Run `bun run check:mcp-skills` to check for drift. The unit suite also compares the generated artifact against the source files. The CLI MCP bundles this same catalog at release time and exposes the same skills methods, resources and compatibility tools. Runtime reads use only the bundled catalog, with no network or database access. CLI users receive catalog updates in a new CLI release.
+
+`vendor/capgo-skills/` is a verbatim copy of the `skills/` folder of [Cap-go/capgo-skills](https://github.com/Cap-go/capgo-skills), with its MIT license and the source commit in `source.json`. Do not edit it here: change the skill upstream, then run `bun scripts/sync-capgo-skills.ts` (clones the default branch; pass a local checkout path or `--ref <branch>` instead), review the diff, run `bun run generate:mcp-skills`, and commit the vendored files with the regenerated catalog. Typos checks skip this folder because its bytes must match upstream.
 
 ## Login flow (MCP authorization spec 2025-11-25)
 

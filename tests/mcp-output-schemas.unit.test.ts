@@ -10,6 +10,7 @@ import {
 } from '../supabase/functions/_backend/mcp/protocol.ts'
 import {
   getSkill,
+  listLibrarySkills,
   listSkills,
   readSkillResource,
 } from '../supabase/functions/_backend/mcp/skills.ts'
@@ -424,7 +425,7 @@ const payloads = {
     data: [{ id: 'example-campaign', app_id: appId, owner_org: orgId, name: null, kind: 'alert', status: 'queued', audience: { broadcast: true }, payload: { title: 'Example alert' }, counters: {}, created_at: stamp, updated_at: stamp, scheduled_at: null, queued_at: stamp, completed_at: null }],
   },
   capgo_get_notification_stats: { data: [{ event: 'delivered', count: 1 }] },
-  capgo_list_skills: { skills: listSkills() },
+  capgo_list_skills: { skills: listSkills(), library: listLibrarySkills() },
   capgo_get_skill: { skill: getSkill(uri), contents: [readSkillResource(uri)] },
   capgo_search_docs: { results: [docsPage] },
   capgo_start_simulator: {

@@ -6,12 +6,12 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { buildMcpSkillCatalog, MCP_SKILL_SOURCES } from '../scripts/generate-mcp-skills.ts'
+import { buildMcpSkillCatalog, listMcpSkillSources, MCP_SKILL_SOURCES } from '../scripts/generate-mcp-skills.ts'
 import { LATEST_LEGACY_PROTOCOL_VERSION, LATEST_PROTOCOL_VERSION } from '../supabase/functions/_backend/mcp/metadata.ts'
 import { CLIENT_CAPABILITIES_META, PROTOCOL_VERSION_META } from '../supabase/functions/_backend/mcp/modern_protocol.ts'
 import { handleJsonRpcMessage, listTools } from '../supabase/functions/_backend/mcp/protocol.ts'
 import catalog from '../cli/src/mcp/skills.generated.json'
-import { getSkill, listSkills, readSkillResource, skillSchema, SKILLS_EXTENSION } from '../supabase/functions/_backend/mcp/skills.ts'
+import { getSkill, listLibrarySkills, listSkills, readSkillResource, skillSchema, SKILLS_EXTENSION } from '../supabase/functions/_backend/mcp/skills.ts'
 import { MCP_TOOLS_BY_NAME } from '../supabase/functions/_backend/mcp/tools.ts'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
@@ -33,8 +33,35 @@ describe('published skill catalog', () => {
     expect(listSkills()).toHaveLength(5)
   })
 
+  it('publishes every vendored capgo-skills skill in the library', async () => {
+    const sources = await listMcpSkillSources(root)
+    const vendored = sources.filter(source => !(MCP_SKILL_SOURCES as readonly string[]).includes(source))
+    expect(vendored.length).toBeGreaterThan(50)
+    expect(catalog.skills).toHaveLength(sources.length)
+    const library = listLibrarySkills()
+    expect(library.map(entry => entry.name).sort()).toEqual(catalog.skills.map(skill => skill.frontmatter.name).filter(name => !listSkills().some(skill => skill.frontmatter.name === name)).sort())
+    for (const entry of library) {
+      expect(getSkill(entry.uri)?.frontmatter.name).toBe(entry.name)
+      expect(entry.description.length).toBeLessThanOrEqual(240)
+    }
+    const matches = listLibrarySkills('native plugin live updates')
+    expect(matches.map(entry => entry.name)).toContain('capgo-ota-native-compatibility')
+    expect(matches.find(entry => entry.name === 'capgo-ota-native-compatibility')?.description).toBe(getSkill('skill://capgo/capgo-ota-native-compatibility/SKILL.md')?.frontmatter.description)
+    expect(listLibrarySkills('zzzz-no-such-skill')).toEqual([])
+  })
+
+  it('returns every published file through capgo_get_skill within the hosted result limit', async () => {
+    const tool = MCP_TOOLS_BY_NAME.get('capgo_get_skill')!
+    for (const skill of catalog.skills) {
+      for (const file of skill.resources) {
+        const result = await tool.run({ uri: skill.uri, resourceUri: file.uri }, context())
+        expect(result.isError, `${file.uri} must fit in one capgo_get_skill result`).toBeFalsy()
+      }
+    }
+  })
+
   it.concurrent.each(catalog.skills)('serves exact source bytes and digests for $frontmatter.name', async (skill) => {
-    const source = MCP_SKILL_SOURCES.find(path => path.endsWith(`/${skill.frontmatter.name}`))!
+    const source = (await listMcpSkillSources(root)).find(path => path.endsWith(`/${skill.frontmatter.name}`))!
     const sourceBytes = await readFile(join(root, source, 'SKILL.md'))
     expect(readSkillResource(skill.uri)?.text).toBe(Buffer.from(sourceBytes).toString('utf8'))
     for (const file of skill.resources) {
@@ -119,7 +146,7 @@ describe('skills over MCP', () => {
     expect(init?.result).not.toHaveProperty('capabilities.extensions')
     expect((await rpc('initialize', { protocolVersion: LATEST_PROTOCOL_VERSION }, false))?.result).toMatchObject({ protocolVersion: LATEST_LEGACY_PROTOCOL_VERSION })
     const listing = await rpc('resources/list', {}, false)
-    expect(listing?.result).toHaveProperty('resources.length', 7)
+    expect(listing?.result).toHaveProperty('resources.length', catalog.skills.length)
     const content = (await rpc('resources/read', { uri: skillUri }, false))?.result
     expect(content).toEqual({ contents: [readSkillResource(skillUri)] })
     expect((await rpc('prompts/list', {}, false))?.result).toEqual({ prompts: [] })
