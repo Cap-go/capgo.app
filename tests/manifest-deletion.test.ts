@@ -324,6 +324,10 @@ describe('manifest deletion Postgres effects', () => {
     const blocker = await pool.connect()
     try {
       await blocker.query('BEGIN')
+      // Match production lock order (app_versions FOR UPDATE before
+      // pg_advisory_xact_lock) so blocker and persistVersionManifestEntries
+      // cannot AB-BA deadlock when persistence reaches FOR UPDATE first.
+      await blocker.query('SELECT id FROM public.app_versions WHERE id = 1 FOR UPDATE')
       await blocker.query('SELECT pg_catalog.pg_advisory_xact_lock(1::bigint)')
       const pending = persistVersionManifestEntries(c, record(1), upload, { trustFileSizes: true })
       // Yield through a database round-trip while persistence waits for the lock.
