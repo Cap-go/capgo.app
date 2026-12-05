@@ -73,6 +73,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
 
 const {
   createStripeCustomer,
+  ensureOrgStripeCustomerId,
   finalizePendingStripeCustomer,
   isLocalStripeCustomerId,
   isPendingStripeCustomerId,
@@ -556,5 +557,66 @@ describe('finalizePendingStripeCustomer', () => {
     expect(planName).toBe('Solo')
     expect(createCustomerMock).toHaveBeenCalledTimes(1)
     expect(stripeInfoDeleteEq).toHaveBeenCalledWith('customer_id', PENDING_ID)
+  })
+})
+
+describe('ensureOrgStripeCustomerId', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    getDefaultPlanMock.mockResolvedValue(SOLO_PLAN)
+    getStripeCustomerMock.mockResolvedValue({
+      product_id: SOLO_PLAN.stripe_id,
+      billing_account: 'ee',
+    })
+    createCustomerMock.mockResolvedValue({ id: CUSTOMER_ID })
+  })
+
+  it('returns null when customer_id is missing without querying Stripe or DB', async () => {
+    expect(await ensureOrgStripeCustomerId(createContext(), ORG_ID, null)).toBeNull()
+    expect(await ensureOrgStripeCustomerId(createContext(), ORG_ID, undefined)).toBeNull()
+    expect(await ensureOrgStripeCustomerId(createContext(), ORG_ID, '')).toBeNull()
+    expect(createCustomerMock).not.toHaveBeenCalled()
+    expect(supabaseAdminMock).not.toHaveBeenCalled()
+  })
+
+  it('returns provisioned or local customer IDs directly without querying Stripe or DB', async () => {
+    expect(await ensureOrgStripeCustomerId(createContext(), ORG_ID, CUSTOMER_ID)).toBe(CUSTOMER_ID)
+    expect(await ensureOrgStripeCustomerId(createContext(), ORG_ID, LOCAL_ID)).toBe(LOCAL_ID)
+    expect(createCustomerMock).not.toHaveBeenCalled()
+    expect(supabaseAdminMock).not.toHaveBeenCalled()
+  })
+
+  it('finalizes a pending customer id on demand and returns the provisioned Stripe customer id', async () => {
+    const { orgState, stripeInfoDeleteEq } = mockSupabase({ orgCustomerId: PENDING_ID })
+
+    const resolved = await ensureOrgStripeCustomerId(createContext(), ORG_ID, PENDING_ID)
+
+    expect(resolved).toBe(CUSTOMER_ID)
+    expect(orgState.customer_id).toBe(CUSTOMER_ID)
+    expect(createCustomerMock).toHaveBeenCalledTimes(1)
+    expect(stripeInfoDeleteEq).toHaveBeenCalledWith('customer_id', PENDING_ID)
+  })
+
+  it('returns the existing Stripe customer id if another worker finalized the pending org concurrently', async () => {
+    const { stripeInfoDeleteEq } = mockSupabase({ orgCustomerId: CUSTOMER_ID })
+
+    const resolved = await ensureOrgStripeCustomerId(createContext(), ORG_ID, PENDING_ID)
+
+    expect(resolved).toBe(CUSTOMER_ID)
+    expect(createCustomerMock).not.toHaveBeenCalled()
+    expect(stripeInfoDeleteEq).toHaveBeenCalledWith('customer_id', PENDING_ID)
+  })
+
+  it('returns null instead of a pending id when finalization cannot update orgs.customer_id', async () => {
+    const { orgState, stripeInfoDeleteEq } = mockSupabase({
+      orgCustomerId: PENDING_ID,
+      updateError: { message: 'database unavailable' },
+    })
+
+    const resolved = await ensureOrgStripeCustomerId(createContext(), ORG_ID, PENDING_ID)
+
+    expect(resolved).toBeNull()
+    expect(orgState.customer_id).toBe(PENDING_ID)
+    expect(stripeInfoDeleteEq).not.toHaveBeenCalledWith('customer_id', PENDING_ID)
   })
 })
