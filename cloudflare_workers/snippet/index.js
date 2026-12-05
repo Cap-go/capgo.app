@@ -68,8 +68,8 @@ const EDGE_ANSWERS_ENABLED = true
 // Installs and failures always reach the worker: rollout auto-pause sums
 // their version usage, and the replay delivers at least once.
 // Basis points of devices per minute (FNV bucket of app, device and minute,
-// so every device takes its turn). 100 = 1%.
-const STATS_LEARN_BPS = 100
+// so every device takes its turn). 50 = 0.5%.
+const STATS_LEARN_BPS = 50
 const STATS_ACTION_RE = /^\w{1,64}$/
 // PROVIDER_INFRA_ASNS (plugin_runtime/utils/providerAsns.ts): first-party
 // Google (AS15169) and Apple (AS714, AS6185) networks whose /updates requests

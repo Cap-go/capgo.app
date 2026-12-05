@@ -81,7 +81,7 @@ describe('snippet edge answer fills', () => {
     expect(readFill(headers)).toEqual({
       v: 2,
       bps: 10000,
-      ttl: 900,
+      ttl: 3600,
       ks: 0,
       tags: 'capgo-updates-com.edge.app,capgo-updates-com.edge.app:versions,capgo-snippet-edge-answers',
       e: 'updates',
@@ -99,7 +99,7 @@ describe('snippet edge answer fills', () => {
     expect(fill).toEqual({
       v: 5,
       bps: 10000,
-      ttl: 900,
+      ttl: 3600,
       ks: 0,
       tags: 'capgo-updates-com.edge.app,capgo-updates-com.edge.app:versions,capgo-snippet-edge-answers',
       e: 'updates',
@@ -136,7 +136,7 @@ describe('snippet edge answer fills', () => {
     expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: '25%' }, canary))).toBeNull()
     // Shared authoritative KV answers keep the full fill TTL: every channel_devices write purges pluginStateAppCacheTag.
     const sharedKvExcluded = readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'true' }, canary))
-    expect(sharedKvExcluded).toMatchObject({ v: 6, ks: 0, ttl: 900, n: '1.2.3' })
+    expect(sharedKvExcluded).toMatchObject({ v: 6, ks: 0, ttl: 3600, n: '1.2.3' })
     expect(sharedKvExcluded.tags.split(',')).toContain('capgo-plugin-state-com.edge.app')
     expect(sharedKvExcluded.tags.split(',')).toContain('capgo-plugin-state-com.edge.app:snippet')
   })
@@ -151,14 +151,14 @@ describe('snippet edge answer fills', () => {
     expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: '25%' }, fromKv))).toBeNull()
     expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'false' }, fromKv))).toBeNull()
     // Shared KV answers serve every device at the normal fill TTL (authoritative defaults on at 100%).
-    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on' }, fromKv))).toMatchObject({ v: 5, ks: 0, ttl: 900, n: 'builtin' })
-    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'true' }, fromKv))).toMatchObject({ v: 5, ks: 0, ttl: 900, n: 'builtin' })
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on' }, fromKv))).toMatchObject({ v: 5, ks: 0, ttl: 3600, n: 'builtin' })
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'true' }, fromKv))).toMatchObject({ v: 5, ks: 0, ttl: 3600, n: 'builtin' })
   })
 
   it('describe an auto-update strategy block as a v7 fill keyed on the device values it depends on', async () => {
     const rule = { a: 'disableAutoUpdateMetadata' as const, vb: '0.9.317-native.0.0.5', pv: '7.40.0', ob: false }
     const fill = readFill(await fillFrom(ENABLED_ENV, c => setSnippetBlockedFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: true, legacyChannelSelfStore: false, rule })))
-    expect(fill).toMatchObject({ v: 7, e: 'updates', n: '1.2.3', k: null, cs: false, ttl: 900, pa: PROVIDER_INFRA_ASNS, bl: rule })
+    expect(fill).toMatchObject({ v: 7, e: 'updates', n: '1.2.3', k: null, cs: false, ttl: 3600, pa: PROVIDER_INFRA_ASNS, bl: rule })
     expect(fill.tags.split(',')).toEqual(['capgo-updates-com.edge.app', 'capgo-updates-com.edge.app:versions', SNIPPET_EDGE_ANSWERS_TAG])
     // A few overrides: listed, short TTL, still v7.
     const listed = readFill(await fillFrom(ENABLED_ENV, c => setSnippetBlockedFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, rule, excludedDevices: ['00000000-0000-4000-8000-0000000000AA'] })))
@@ -169,12 +169,12 @@ describe('snippet edge answer fills', () => {
       await setSnippetBlockedFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, rule })
     }
     expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: '25%' }, fromKv))).toBeNull()
-    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'true' }, fromKv))).toMatchObject({ v: 7, ks: 0, ttl: 900 })
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'true' }, fromKv))).toMatchObject({ v: 7, ks: 0, ttl: 3600 })
     const fromKvExcluded = async (c: any) => {
       markPluginStateServed(c)
       await setSnippetBlockedFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, rule, excludedDevices: ['00000000-0000-4000-8000-0000000000AA'] })
     }
-    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'true' }, fromKvExcluded))).toMatchObject({ v: 7, ks: 0, ttl: 900, xd: [snippetDeviceHash('com.edge.app', '00000000-0000-4000-8000-0000000000AA')] })
+    expect(readFill(await fillFrom({ ...ENABLED_ENV, PLUGIN_STATE_KV: 'on', PLUGIN_STATE_KV_AUTHORITATIVE: 'true' }, fromKvExcluded))).toMatchObject({ v: 7, ks: 0, ttl: 3600, xd: [snippetDeviceHash('com.edge.app', '00000000-0000-4000-8000-0000000000AA')] })
     expect(readFill(await fillFrom({}, c => setSnippetBlockedFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, rule })))).toBeNull()
   })
 
@@ -202,7 +202,7 @@ describe('snippet edge answer fills', () => {
       expect(lagging.ttl).toBe(30)
       // Same answer from a replica with no lag figure keeps the TTL (fail open).
       const unmeasured = readFill(await fillFrom(ENABLED_ENV, c => setSnippetUpdatesFill(c, 'com.edge.app', ANSWER, { blockProviderInfraRequests: false, legacyChannelSelfStore: false, replicaSource: 'HYPERDRIVE_CAPGO_READ_HK' })))
-      expect(unmeasured.ttl).toBe(900)
+      expect(unmeasured.ttl).toBe(3600)
     }
     finally {
       resetReplicationLagMemory()
@@ -234,12 +234,12 @@ describe('snippet edge answer fills', () => {
     const write = (c: any) => setSnippetChannelSelfFill(c, 'com.edge.app', { planValidUntil: STATS_FILL.planValidUntil })
     // Defaults to `on` (bounded by SNIPPET_EDGE_ANSWER).
     const defaultFill = readFill(await fillFrom(ENABLED_ENV, write))
-    expect(defaultFill).toMatchObject({ v: 8, e: 'channel_self', ks: 0, bps: 10000, ttl: 900 })
+    expect(defaultFill).toMatchObject({ v: 8, e: 'channel_self', ks: 0, bps: 10000, ttl: 3600 })
     expect(defaultFill.tags.split(',')).toEqual(['capgo-updates-com.edge.app', 'capgo-updates-com.edge.app:versions', SNIPPET_EDGE_ANSWERS_TAG])
     expect(readFill(await fillFrom({ ...ENABLED_ENV, SNIPPET_EDGE_CHANNEL_SELF: 'off' }, write))).toBeNull()
     expect(readFill(await fillFrom({ SNIPPET_EDGE_CHANNEL_SELF: 'on', SNIPPET_EDGE_ANSWER: 'off', CF_CACHE_PURGE_TOKEN: 'token' }, write))).toBeNull()
     const throttled = readFill(await fillFrom({ ...ENABLED_ENV, SNIPPET_EDGE_CHANNEL_SELF: '25%' }, write))
-    expect(throttled).toMatchObject({ v: 8, e: 'channel_self', ks: 0, bps: 2500, ttl: 900 })
+    expect(throttled).toMatchObject({ v: 8, e: 'channel_self', ks: 0, bps: 2500, ttl: 3600 })
     expect(readFill(await fillFrom({ ...ENABLED_ENV, SNIPPET_EDGE_CHANNEL_SELF: 'on', LIMITED_APPS: JSON.stringify([{ id: 'com.edge.app', ignore: 0.5 }]) }, write))).toBeNull()
   })
 
@@ -301,7 +301,7 @@ describe('snippet edge stats replay', () => {
   it('chunks records under the Analytics Engine and queue limits', () => {
     const many = Array.from({ length: 120 }, () => ({ e: 'updates' as const, b: '{}', n: '1' }))
     const chunks = chunkSnippetEdgeRecords(many)
-    expect(chunks.map(chunk => chunk.length)).toEqual([50, 50, 20])
+    expect(chunks.map(chunk => chunk.length)).toEqual([100, 20])
 
     const batch = { e: 'stats' as const, b: JSON.stringify(Array.from({ length: 30 }, () => ({}))) }
     expect(chunkSnippetEdgeRecords([batch, batch]).map(chunk => chunk.length)).toEqual([1, 1])
@@ -553,11 +553,11 @@ describe('snippet edge stats queue', () => {
   it('packs many chunks into one v8 message under one 64 KB billing unit', async () => {
     const { env, objects, sent, sendRequests } = buildEnv(logFile(1200))
     await handleSnippetEdgeStatsMessage(env, 'm1', notification, vi.fn())
-    // 1200 records = 24 chunks of 50: one packed message instead of 24.
+    // 1200 up-to-date records (2 AE points each) = 12 chunks of 100: one packed message instead of 12.
     expect(sent).toHaveLength(1)
     expect(sendRequests[0]!.contentType).toBe('v8')
     const parts = (sent[0] as any).snippetEdgeStatsPacked as Uint8Array[]
-    expect(parts).toHaveLength(24)
+    expect(parts).toHaveLength(12)
     expect(parts.reduce((total, part) => total + part.byteLength, 0)).toBeLessThan(64 * 1024)
     const records = await recordsOf(sent)
     expect(records.map(record => record.b)).toEqual(Array.from({ length: 1200 }, (_, index) => stat(index).b))
@@ -633,7 +633,7 @@ describe('snippet edge stats queue', () => {
     await handleSnippetEdgeStatsMessage(env, 'm-legacy', { snippetEdgeStatsFile: '20261014/a.log', fromGroup: 1 }, vi.fn())
     const all = chunkSnippetEdgeRecords(Array.from({ length: 6000 }, (_, index) => stat(index)))
     const skipped = groupForSendBatch(all)[0]!.length
-    expect(await recordsOf(sent)).toHaveLength(6000 - skipped * 50)
+    expect(await recordsOf(sent)).toHaveLength(all.slice(skipped).flat().length)
   })
 
   it('resumes a file from the record whose send failed, without sending earlier records again', async () => {
@@ -782,7 +782,7 @@ describe('snippet fills from KV-served answers', () => {
   it('teaches the KV canary cohort its own answer, purged with the snapshot', async () => {
     const fill = readFill(await fillFrom(CANARY, fromKv))
     expect(fill).toMatchObject({ v: 4, kv: true, ks: 2500 })
-    // Bounded by the document freshness window, not the 900 s default.
+    // Bounded by the document freshness window, not the 3600 s default.
     expect(fill.ttl).toBe(30)
     expect(fill.tags.split(',')).toContain('capgo-plugin-state-com.example.app')
     expect(fill.tags.split(',')).toContain('capgo-updates-com.example.app')
@@ -798,7 +798,7 @@ describe('snippet fills from KV-served answers', () => {
     expect(fill.v).toBe(2)
     expect(fill.kv).toBeUndefined()
     expect(fill.ks).toBe(0)
-    expect(fill.ttl).toBe(900)
+    expect(fill.ttl).toBe(3600)
     expect(fill.tags.split(',')).toContain('capgo-plugin-state-com.example.app')
     expect(fill.tags.split(',')).toContain('capgo-plugin-state-com.example.app:snippet')
     // Respects custom SNIPPET_EDGE_ANSWER_TTL_SECONDS and is not capped by replica lag.
@@ -817,7 +817,7 @@ describe('snippet fills from KV-served answers', () => {
 
   it('tells the snippet the KV share on database answers', async () => {
     const fill = readFill(await fillFrom(CANARY, update))
-    expect(fill).toMatchObject({ v: 2, ks: 2500, ttl: 900 })
+    expect(fill).toMatchObject({ v: 2, ks: 2500, ttl: 3600 })
     expect(fill.kv).toBeUndefined()
     expect(fill.tags.split(',')).not.toContain('capgo-plugin-state-com.example.app')
   })

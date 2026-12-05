@@ -26,9 +26,32 @@ const CANONICAL_CACHE_HOSTS: Readonly<Record<string, string>> = {
   'updater.capgo.com.cn': 'plugin.eu.capgo.app',
 }
 
-/** Normalize known non-persisting or alias EU plugin hostnames onto their canonical Cache API host. */
-export function canonicalCacheHostname(hostname: string): string {
-  return CANONICAL_CACHE_HOSTS[hostname.toLowerCase()] ?? hostname
+const PROD_PLUGIN_ENV_RE = /^capgo_plugin-([a-z]{2})-prod$/
+
+function isLocalOrPreprodHostname(lower: string): boolean {
+  return lower === 'localhost'
+    || lower === '127.0.0.1'
+    || lower === '::1'
+    || lower.endsWith('.localhost')
+    || lower.includes('.preprod.')
+}
+
+/**
+ * Normalize known non-persisting or alias plugin hostnames (and custom domains
+ * routed to a regional production plugin worker) onto their canonical Cache API
+ * host so live requests and snippet replays share one cache namespace.
+ */
+export function canonicalCacheHostname(hostname: string, envName?: string): string {
+  const lower = hostname.toLowerCase()
+  const mapped = CANONICAL_CACHE_HOSTS[lower]
+  if (mapped)
+    return mapped
+  if (envName && !isLocalOrPreprodHostname(lower)) {
+    const match = PROD_PLUGIN_ENV_RE.exec(envName)
+    if (match)
+      return `plugin.${match[1]}.capgo.app`
+  }
+  return hostname
 }
 
 /** Hot-path Cache API reads must not block /updates P999 when CF Cache stalls. */
@@ -155,7 +178,8 @@ export class CacheHelper {
 
   buildRequest(path: string, params: CacheKeyParams = {}) {
     const url = new URL(this.context.req.url)
-    url.hostname = canonicalCacheHostname(url.hostname)
+    const rawEnvName = (this.context.env as Record<string, unknown> | undefined)?.ENV_NAME
+    url.hostname = canonicalCacheHostname(url.hostname, typeof rawEnvName === 'string' ? rawEnvName : undefined)
     url.pathname = path
     url.search = ''
     const servingPartition = servingCachePartition(this.context)

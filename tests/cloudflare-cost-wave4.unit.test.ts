@@ -1,0 +1,222 @@
+import { Hono } from 'hono/tiny'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import snippet from '../cloudflare_workers/snippet/index.js'
+import {
+  APP_LOG_ACTION_SAMPLE_RATES,
+  APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
+  APP_LOG_TELEMETRY_SAMPLE_RATE,
+  APP_LOG_VOLUME_SAMPLE_RATE,
+  appLogDeviceKept,
+} from '../supabase/functions/_backend/plugin_runtime/utils/appLogSampling.ts'
+import { CacheHelper, canonicalCacheHostname } from '../supabase/functions/_backend/plugin_runtime/utils/cache.ts'
+import {
+  SNIPPET_EDGE_ANSWER_DEFAULT_TTL_SECONDS,
+  SNIPPET_EDGE_ANSWERS_TAG,
+} from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
+import {
+  coalesceSnippetEdgeLogpushRecords,
+  estimateSnippetEdgeRecordPoints,
+} from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+import {
+  recordUpdateEnumerationMiss,
+  resetUpdateEnumerationMemoryForTests,
+} from '../supabase/functions/_backend/plugin_runtime/utils/updateOracleGuard.ts'
+
+function createMemoryCache() {
+  const store = new Map<string, Response>()
+  const stats = { matches: 0, puts: 0 }
+  const cache = {
+    async match(key: Request | string) {
+      stats.matches++
+      const url = typeof key === 'string' ? key : key.url
+      return store.get(url)?.clone()
+    },
+    async put(key: Request | string, response: Response) {
+      stats.puts++
+      const url = typeof key === 'string' ? key : key.url
+      store.set(url, response.clone())
+    },
+    async delete(key: Request | string) {
+      const url = typeof key === 'string' ? key : key.url
+      return store.delete(url)
+    },
+  }
+  return { cache, store, stats }
+}
+
+describe('wave 4 Cloudflare cost optimizations', () => {
+  const originalCaches = (globalThis as { caches?: unknown }).caches
+  const originalFetch = globalThis.fetch
+
+  beforeEach(() => {
+    resetUpdateEnumerationMemoryForTests()
+  })
+
+  afterEach(() => {
+    ;(globalThis as { caches?: unknown }).caches = originalCaches
+    globalThis.fetch = originalFetch
+    delete process.env.RATE_LIMIT_UPDATE_ENUMERATION_MISSES
+    delete process.env.RATE_LIMIT_UPDATE_ENUMERATION_HASH_SECRET
+    vi.restoreAllMocks()
+  })
+
+  it('uses a 1-hour default snippet edge answer TTL and answers /stats at the edge', async () => {
+    expect(SNIPPET_EDGE_ANSWER_DEFAULT_TTL_SECONDS).toBe(3600)
+
+    const mem = createMemoryCache()
+    ;(globalThis as { caches?: unknown }).caches = { default: mem.cache }
+    const statsKey = 'https://plugin.capgo.app/__internal__/edge-v4/com.edge.app/stats/POST'
+    const fill = { v: 2, e: 'stats', actions: ['ping'], ks: 0, bps: 10000, ttl: 3600, tags: SNIPPET_EDGE_ANSWERS_TAG, exp: Date.now() + 3_600_000 }
+    await mem.cache.put(statsKey, new Response(JSON.stringify({ fill }), { headers: { 'X-Edge-Kind': 'answers' } }))
+
+    const workerFetch = vi.fn(async () => new Response(JSON.stringify({ status: 'ok' }), { status: 200 }))
+    globalThis.fetch = workerFetch as unknown as typeof fetch
+
+    const req = new Request('https://plugin.capgo.app/stats', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        app_id: 'com.edge.app',
+        device_id: '00000000-0000-4000-8000-000000000009',
+        platform: 'ios',
+        version_name: '1.0.0',
+        version_build: '1.0.0',
+        version_os: '18.0',
+        plugin_version: '8.54.2',
+        action: 'ping',
+        is_prod: true,
+        is_emulator: false,
+      }),
+    })
+    Object.defineProperty(req, 'cf', { value: { colo: 'AMS', asn: 12345 }, configurable: true })
+
+    const res = await snippet.fetch(req)
+    expect(res.status).toBe(200)
+    expect(res.headers.get('X-Capgo-Edge')).toBe('answer')
+    expect(workerFetch).not.toHaveBeenCalled()
+  })
+
+  it('unifies custom domain Cache API keys onto the regional production plugin worker hostname', () => {
+    expect(canonicalCacheHostname('updates.customer-domain.example', 'capgo_plugin-eu-prod')).toBe('plugin.eu.capgo.app')
+    expect(canonicalCacheHostname('updates.customer-domain.example', 'capgo_plugin-na-prod')).toBe('plugin.na.capgo.app')
+    expect(canonicalCacheHostname('updates.customer-domain.example')).toBe('updates.customer-domain.example')
+    expect(canonicalCacheHostname('localhost', 'capgo_plugin-eu-prod')).toBe('localhost')
+    expect(canonicalCacheHostname('plugin.preprod.capgo.app', 'capgo_plugin-eu-prod')).toBe('plugin.preprod.capgo.app')
+    expect(canonicalCacheHostname('updates.customer-domain.example', 'capgo_plugin-eu-preprod')).toBe('updates.customer-domain.example')
+
+    const helper = new CacheHelper({
+      req: { url: 'https://updates.customer-domain.example/updates' },
+      env: { ENV_NAME: 'capgo_plugin-eu-prod' },
+    } as any)
+    expect(new URL(helper.buildRequest('/.track-device-usage-cache', { app_id: 'com.example.app' }).url).hostname).toBe('plugin.eu.capgo.app')
+  })
+
+  it('skips repeated 20-slot Cache API scans for the same (ip, slot) while still enforcing bans', async () => {
+    const mem = createMemoryCache()
+    ;(globalThis as { caches?: unknown }).caches = { open: async () => mem.cache }
+    process.env.RATE_LIMIT_UPDATE_ENUMERATION_MISSES = '2'
+    process.env.RATE_LIMIT_UPDATE_ENUMERATION_HASH_SECRET = 'wave4-secret'
+
+    const app = new Hono()
+    app.post('/updates', async (c) => {
+      const body = await c.req.json<{ app_id: string }>()
+      const res = await recordUpdateEnumerationMiss(c, body.app_id)
+      return c.json(res, res.limited ? 429 : 200)
+    })
+
+    const headers = { 'Content-Type': 'application/json', 'cf-connecting-ip': '198.51.100.7' }
+    const first = await app.fetch(new Request('http://localhost/updates', { method: 'POST', headers, body: JSON.stringify({ app_id: 'com.onprem.one' }) }))
+    expect(first.status).toBe(200)
+    const matchesAfterFirst = mem.stats.matches
+    const putsAfterFirst = mem.stats.puts
+
+    // Repeat miss for the exact same on-prem app checks only limitRequest (1 match, 0 puts, 0 slot fan-out).
+    const repeat = await app.fetch(new Request('http://localhost/updates', { method: 'POST', headers, body: JSON.stringify({ app_id: 'com.onprem.one' }) }))
+    expect(repeat.status).toBe(200)
+    expect(mem.stats.matches).toBe(matchesAfterFirst + 1)
+    expect(mem.stats.puts).toBe(putsAfterFirst)
+
+    // A second distinct app hashes to another slot, writes it, scans slots, and bans the IP.
+    const second = await app.fetch(new Request('http://localhost/updates', { method: 'POST', headers, body: JSON.stringify({ app_id: 'com.onprem.two' }) }))
+    expect(second.status).toBe(429)
+
+    // Even retrying the first app now sees the IP ban immediately via limitRequest.
+    const afterBan = await app.fetch(new Request('http://localhost/updates', { method: 'POST', headers, body: JSON.stringify({ app_id: 'com.onprem.one' }) }))
+    expect(afterBan.status).toBe(429)
+  })
+
+  it('tightly bounds replay Analytics Engine point estimates and coalesces Logpush bursts', () => {
+    expect(estimateSnippetEdgeRecordPoints({ e: 'channel_self', b: '{}' })).toBe(1)
+    expect(estimateSnippetEdgeRecordPoints({ e: 'updates', b: '{}', n: 'builtin' })).toBe(1)
+    expect(estimateSnippetEdgeRecordPoints({ e: 'updates', b: '{}', n: '1.2.3' })).toBe(2)
+    expect(estimateSnippetEdgeRecordPoints({ e: 'updates', b: '{}', n: '1.2.3', a: 'disableAutoUpdateUnderNative' })).toBe(3)
+    expect(estimateSnippetEdgeRecordPoints({
+      e: 'stats',
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd1', action: 'app_moved_to_foreground' }),
+    })).toBe(2)
+    expect(estimateSnippetEdgeRecordPoints({
+      e: 'stats',
+      b: JSON.stringify([
+        { app_id: 'com.example.app', device_id: 'd1', action: 'app_moved_to_foreground' },
+        { app_id: 'com.example.app', device_id: 'd1', action: 'app_launch_ready' },
+        { app_id: 'com.example.app', device_id: 'd1', action: 'webview_page_loaded' },
+      ]),
+    })).toBe(4)
+
+    const repeatedNoNew = {
+      e: 'updates' as const,
+      n: '1.2.3',
+      country: 'US',
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd1', version_name: '1.2.3', version_build: '1.0.0', defaultChannel: 'prod' }),
+    }
+    const repeatedChannel = {
+      e: 'channel_self' as const,
+      country: 'US',
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd1', version_name: '1.2.3', version_build: '1.0.0', defaultChannel: 'prod' }),
+    }
+    const fileFails = ['a.js', 'b.js', 'c.js', 'd.js', 'e.js'].map(file => ({
+      e: 'stats' as const,
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd1', action: 'download_manifest_file_fail', version_name: `1.3.0:${file}` }),
+    }))
+    const crash = {
+      e: 'stats' as const,
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd1', action: 'app_crash', version_name: '1.2.3' }),
+    }
+
+    const coalesced = coalesceSnippetEdgeLogpushRecords([
+      repeatedNoNew,
+      repeatedNoNew,
+      repeatedChannel,
+      repeatedChannel,
+      ...fileFails,
+      crash,
+      crash,
+    ])
+    // 1 noNew + 1 channel_self + 3 capped file fails + 2 untouched crashes = 7 records.
+    expect(coalesced).toHaveLength(7)
+    expect(coalesced.filter(r => r.e === 'updates')).toHaveLength(1)
+    expect(coalesced.filter(r => r.e === 'channel_self')).toHaveLength(1)
+    expect(coalesced.filter(r => r.b.includes('download_manifest_file_fail'))).toHaveLength(3)
+    expect(coalesced.filter(r => r.b.includes('app_crash'))).toHaveLength(2)
+  })
+
+  it('samples additional high-volume diagnostic actions while keeping live-update and crash metrics unsampled', () => {
+    expect(APP_LOG_ACTION_SAMPLE_RATES.needPlanUpgrade).toBe(APP_LOG_HIGH_VOLUME_SAMPLE_RATE)
+    expect(APP_LOG_ACTION_SAMPLE_RATES.webview_security_policy_violation).toBe(APP_LOG_HIGH_VOLUME_SAMPLE_RATE)
+    expect(APP_LOG_ACTION_SAMPLE_RATES.app_memory_warning).toBe(APP_LOG_HIGH_VOLUME_SAMPLE_RATE)
+    expect(APP_LOG_ACTION_SAMPLE_RATES.update_check_error).toBe(APP_LOG_TELEMETRY_SAMPLE_RATE)
+    expect(APP_LOG_ACTION_SAMPLE_RATES.NoChannelOrOverride).toBe(APP_LOG_TELEMETRY_SAMPLE_RATE)
+    expect(APP_LOG_ACTION_SAMPLE_RATES.webview_unhandled_rejection).toBe(APP_LOG_VOLUME_SAMPLE_RATE)
+
+    for (const action of ['get', 'set', 'set_next', 'reset', 'uninstall', 'download_0', 'download_complete', 'download_manifest_start', 'download_manifest_complete', 'download_zip_start', 'download_zip_complete', 'download_fail', 'set_fail', 'update_fail', 'app_crash', 'app_crash_native', 'app_anr', 'app_launch_timeout', 'app_initialization_failure', 'customIdBlocked'])
+      expect((APP_LOG_ACTION_SAMPLE_RATES as Record<string, number>)[action]).toBeUndefined()
+
+    for (let i = 0; i < 500; i++) {
+      const id = `device-wave4-${i}`
+      if (appLogDeviceKept(id, APP_LOG_HIGH_VOLUME_SAMPLE_RATE))
+        expect(appLogDeviceKept(id, APP_LOG_TELEMETRY_SAMPLE_RATE)).toBe(true)
+      if (appLogDeviceKept(id, APP_LOG_TELEMETRY_SAMPLE_RATE))
+        expect(appLogDeviceKept(id, APP_LOG_VOLUME_SAMPLE_RATE)).toBe(true)
+    }
+  })
+})

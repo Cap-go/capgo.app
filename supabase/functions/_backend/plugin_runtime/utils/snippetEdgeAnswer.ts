@@ -62,7 +62,7 @@ export const SNIPPET_EDGE_FILL_HEADER = 'X-Capgo-Edge-Fill'
 export const SNIPPET_EDGE_IP_LIMIT_HEADER = 'X-Capgo-Edge-Ip-Limit'
 /** On a /updates `semver_error` 400 the snippet may repeat: `{ v: 1, ttl, tags }`. */
 export const SNIPPET_EDGE_INVALID_HEADER = 'X-Capgo-Edge-Invalid'
-export const SNIPPET_EDGE_ANSWER_DEFAULT_TTL_SECONDS = 900
+export const SNIPPET_EDGE_ANSWER_DEFAULT_TTL_SECONDS = 3600
 /** Share of devices answered by the snippet when the secret is unset. */
 export const SNIPPET_EDGE_ANSWER_DEFAULT_SHARE = '10%'
 const SNIPPET_EDGE_ANSWER_MIN_TTL_SECONDS = 10
