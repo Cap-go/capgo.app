@@ -10,7 +10,7 @@ import { markPluginStateServed } from '../supabase/functions/_backend/plugin_run
 import { simpleError } from '../supabase/functions/_backend/plugin_runtime/utils/hono.ts'
 import { onError } from '../supabase/functions/_backend/plugin_runtime/utils/on_error.ts'
 import { isStaleSnippetEdgeReplay, markSnippetEdgeReplay, setSnippetBlockedFill, setSnippetBuiltinFill, setSnippetChannelSelfFill, setSnippetInvalidVersionHint, setSnippetIpLimitHeader, setSnippetStatsFill, setSnippetUpdatesFill, SNIPPET_EDGE_ANSWERS_TAG, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES, snippetDeviceHash, SNIPPET_EDGE_FILL_HEADER, SNIPPET_EDGE_INVALID_HEADER, SNIPPET_EDGE_IP_LIMIT_HEADER, SNIPPET_EDGE_STATS_ACTIONS } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
-import { buildReplayRequest, chunkSnippetEdgeRecords, consumeSnippetEdgeStatsMessage, decodeSnippetEdgeStat, getR2NotificationObjectKey, groupForSendBatch, groupPackedChunks, groupPackedForSendBatch, handleSnippetEdgeStatsMessage, isSnippetEdgeFileResumeMessage, isSnippetEdgePackedReplayMessage, isSnippetEdgeReplayMessage, packSnippetEdgeChunk, unpackSnippetEdgeChunk, parseLogpushLine, readLogpushRecords, recordSize, replaySnippetEdgeRecords } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+import { buildReplayRequest, chunkSnippetEdgeRecords, consumeSnippetEdgeStatsMessage, decodeSnippetEdgeStat, getR2NotificationObjectKey, groupForSendBatch, groupPackedChunks, groupPackedForSendBatch, handleSnippetEdgeStatsMessage, isSnippetEdgeFileResumeMessage, isSnippetEdgePackedReplayMessage, isSnippetEdgeReplayMessage, packSnippetEdgeChunk, parseLogpushLine, readLogpushRecords, recordIndexOfLegacyGroup, recordSize, replaySnippetEdgeRecords, unpackSnippetEdgeChunk } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 
 (globalThis as any).EdgeRuntime = undefined
 
@@ -621,19 +621,20 @@ describe('snippet edge stats queue', () => {
     const { env, objects, sent } = buildEnv(logFile(6000))
     objects.set('.snippet-edge-progress/20261014/a.log', JSON.stringify({ groupsSent: 1 }))
     await handleSnippetEdgeStatsMessage(env, 'm-legacy', notification, vi.fn())
-    const all = chunkSnippetEdgeRecords(Array.from({ length: 6000 }, (_, index) => stat(index)))
-    const skipped = groupForSendBatch(all)[0]!.length
-    expect(skipped).toBeGreaterThan(0)
-    expect((await recordsOf(sent)).map(record => record.b)).toEqual(all.slice(skipped).flat().map(record => record.b))
+    const allRecords = Array.from({ length: 6000 }, (_, index) => stat(index))
+    const skippedRecords = recordIndexOfLegacyGroup(allRecords, 1)
+    expect(skippedRecords).toBeGreaterThan(0)
+    expect(skippedRecords % 50).toBe(0)
+    expect((await recordsOf(sent)).map(record => record.b)).toEqual(allRecords.slice(skippedRecords).map(record => record.b))
     expect(objects.size).toBe(0)
   })
 
   it('resumes a legacy fromGroup message from the first chunk of that group', async () => {
     const { env, sent } = buildEnv(logFile(6000))
     await handleSnippetEdgeStatsMessage(env, 'm-legacy', { snippetEdgeStatsFile: '20261014/a.log', fromGroup: 1 }, vi.fn())
-    const all = chunkSnippetEdgeRecords(Array.from({ length: 6000 }, (_, index) => stat(index)))
-    const skipped = groupForSendBatch(all)[0]!.length
-    expect(await recordsOf(sent)).toHaveLength(all.slice(skipped).flat().length)
+    const allRecords = Array.from({ length: 6000 }, (_, index) => stat(index))
+    const skippedRecords = recordIndexOfLegacyGroup(allRecords, 1)
+    expect(await recordsOf(sent)).toHaveLength(6000 - skippedRecords)
   })
 
   it('resumes a file from the record whose send failed, without sending earlier records again', async () => {

@@ -371,37 +371,81 @@ export function estimateSnippetEdgeRecordPoints(record: SnippetEdgeStatRecord): 
   }
 }
 
-function parseJsonObjectSafe(raw: string): Record<string, unknown> | null {
+function estimateLegacyRecordPoints(record: SnippetEdgeStatRecord): number {
+  if (record.e !== 'stats' || !record.b.trimStart().startsWith('['))
+    return POINTS_PER_EVENT
   try {
-    const parsed = JSON.parse(raw) as unknown
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null
+    const events = JSON.parse(record.b) as unknown
+    return Math.max(1, Array.isArray(events) ? events.length : 1) * POINTS_PER_EVENT
+  }
+  catch {
+    return POINTS_PER_EVENT
+  }
+}
+
+function parseJsonSafe(raw: string): unknown {
+  try {
+    return JSON.parse(raw) as unknown
   }
   catch {
     return null
   }
 }
 
-function droppedRecordDeviceKey(record: SnippetEdgeStatRecord, body: Record<string, unknown>): { deviceKey: string, stateSig: string } | null {
-  const appId = typeof body.app_id === 'string' ? body.app_id : ''
-  const deviceId = typeof body.device_id === 'string' ? body.device_id.toLowerCase() : ''
+function recordDeviceIdentity(body: Record<string, unknown>): { deviceKey: string, mauKey: string } | null {
+  const appId = stringField(body, 'app_id')
+  const deviceId = stringField(body, 'device_id').toLowerCase()
   if (!appId || !deviceId)
     return null
-  const stateSig = persistedDeviceStateSignature(body, record.country)
+  const deviceKey = `${appId}\0${deviceId}`
+  const mauKey = `${deviceKey}\0${stringField(body, 'platform').trim().toLowerCase()}\0${stringField(body, 'version_build')}`
+  return { deviceKey, mauKey }
+}
+
+function isDroppedActionRecord(record: SnippetEdgeStatRecord, body: Record<string, unknown>): boolean {
   if (record.e === 'channel_self')
-    return { deviceKey: `ch\0${appId}\0${deviceId}`, stateSig }
-  if (record.e === 'updates' && !record.a)
-    return { deviceKey: `up\0${record.n ?? ''}\0${appId}\0${deviceId}`, stateSig }
-  if (record.e === 'stats' && typeof body.action === 'string' && DROPPED_APP_LOG_ACTIONS.has(body.action))
-    return { deviceKey: `st\0${appId}\0${deviceId}`, stateSig }
-  return null
+    return true
+  if (record.e === 'updates')
+    return !record.a
+  // A dropped-action /stats event with a custom_id can still emit customIdBlocked.
+  return typeof body.action === 'string'
+    && DROPPED_APP_LOG_ACTIONS.has(body.action)
+    && stringField(body, 'custom_id').trim() === ''
+}
+
+function trackDeviceStateFromObject(
+  record: SnippetEdgeStatRecord,
+  body: Record<string, unknown>,
+  lastDeviceState: Map<string, string>,
+  seenDeviceMau: Set<string>,
+): void {
+  const id = recordDeviceIdentity(body)
+  if (!id)
+    return
+  if (record.e !== 'channel_self')
+    seenDeviceMau.add(id.mauKey)
+  if (!(record.e === 'updates' && record.n === 'builtin'))
+    lastDeviceState.set(id.deviceKey, persistedDeviceStateSignature(body, record.country))
+}
+
+function trackBatchDeviceStates(
+  record: SnippetEdgeStatRecord,
+  events: unknown[],
+  lastDeviceState: Map<string, string>,
+  seenDeviceMau: Set<string>,
+): void {
+  for (const item of events) {
+    if (item && typeof item === 'object' && !Array.isArray(item))
+      trackDeviceStateFromObject(record, item as Record<string, unknown>, lastDeviceState, seenDeviceMau)
+  }
 }
 
 function manifestFileFailBudgetKey(record: SnippetEdgeStatRecord, body: Record<string, unknown>): string | null {
   if (record.e !== 'stats' || body.action !== 'download_manifest_file_fail')
     return null
-  const appId = typeof body.app_id === 'string' ? body.app_id : ''
-  const deviceId = typeof body.device_id === 'string' ? body.device_id.toLowerCase() : ''
-  const versionName = typeof body.version_name === 'string' ? body.version_name : ''
+  const appId = stringField(body, 'app_id')
+  const deviceId = stringField(body, 'device_id').toLowerCase()
+  const versionName = stringField(body, 'version_name')
   if (!appId || !deviceId || !versionName)
     return null
   const colonIdx = versionName.indexOf(':')
@@ -409,29 +453,55 @@ function manifestFileFailBudgetKey(record: SnippetEdgeStatRecord, body: Record<s
   return `${appId}\0${deviceId}\0${bundleVersion}`
 }
 
+function isRedundantDroppedRecord(
+  record: SnippetEdgeStatRecord,
+  id: { deviceKey: string, mauKey: string },
+  stateSig: string,
+  lastDeviceState: Map<string, string>,
+  seenDeviceMau: Set<string>,
+): boolean {
+  if (record.e === 'updates' && record.n === 'builtin')
+    return seenDeviceMau.has(id.mauKey)
+  if (record.e === 'channel_self')
+    return lastDeviceState.get(id.deviceKey) === stateSig
+  return lastDeviceState.get(id.deviceKey) === stateSig && seenDeviceMau.has(id.mauKey)
+}
+
 /**
  * Stateful deterministic per-file filter used while chunking Logpush records:
- * - Drops consecutive identical `noNew` / `getChannel` / dropped-action `/stats`
- *   records only when ALL persisted device fields are unchanged from the last
- *   record for that `(endpoint, app, device)`, preserving every state change
- *   and rollback.
+ * - Tracks the latest persisted DEVICE_INFO state and MAU key across ALL
+ *   records (including non-dropped /stats, batches, and other endpoints) so
+ *   intervening state changes or rollbacks invalidate coalescing.
+ * - Drops a dropped-action record (`channel_self`, `updates` `noNew`/`builtin`,
+ *   or dropped `/stats` without `custom_id`) only when it would produce no new
+ *   DEVICE_INFO state and no new DEVICE_USAGE MAU key.
  * - Caps `download_manifest_file_fail` bursts to 3 files per
  *   `(app_id, device_id, bundleVersion)` per pass.
  */
 function createSnippetEdgeRecordFilter(): (record: SnippetEdgeStatRecord) => boolean {
-  const lastDroppedState = new Map<string, string>()
+  const lastDeviceState = new Map<string, string>()
+  const seenDeviceMau = new Set<string>()
   const manifestFailCounts = new Map<string, number>()
   return (record: SnippetEdgeStatRecord) => {
-    const body = parseJsonObjectSafe(record.b)
-    if (!body)
-      return true
-    const dropped = droppedRecordDeviceKey(record, body)
-    if (dropped !== null) {
-      if (lastDroppedState.get(dropped.deviceKey) === dropped.stateSig)
-        return false
-      lastDroppedState.set(dropped.deviceKey, dropped.stateSig)
+    const parsed = parseJsonSafe(record.b)
+    if (Array.isArray(parsed)) {
+      trackBatchDeviceStates(record, parsed, lastDeviceState, seenDeviceMau)
       return true
     }
+    if (!parsed || typeof parsed !== 'object')
+      return true
+    const body = parsed as Record<string, unknown>
+    if (isDroppedActionRecord(record, body)) {
+      const id = recordDeviceIdentity(body)
+      if (!id)
+        return true
+      const stateSig = persistedDeviceStateSignature(body, record.country)
+      if (isRedundantDroppedRecord(record, id, stateSig, lastDeviceState, seenDeviceMau))
+        return false
+      trackDeviceStateFromObject(record, body, lastDeviceState, seenDeviceMau)
+      return true
+    }
+    trackDeviceStateFromObject(record, body, lastDeviceState, seenDeviceMau)
     const failKey = manifestFileFailBudgetKey(record, body)
     if (failKey !== null) {
       const count = manifestFailCounts.get(failKey) ?? 0
@@ -465,6 +535,7 @@ export function chunkSnippetEdgeRecordsWithEnds(
   records: SnippetEdgeStatRecord[],
   maxBytes = MAX_BYTES_PER_CHUNK,
   shouldKeep?: (record: SnippetEdgeStatRecord) => boolean,
+  estimatePoints: (record: SnippetEdgeStatRecord) => number = estimateSnippetEdgeRecordPoints,
 ) {
   const chunks: SnippetEdgeStatRecord[][] = []
   const ends: number[] = []
@@ -475,7 +546,7 @@ export function chunkSnippetEdgeRecordsWithEnds(
     const record = records[index]!
     if (shouldKeep && !shouldKeep(record))
       continue
-    const recordPoints = estimateSnippetEdgeRecordPoints(record)
+    const recordPoints = estimatePoints(record)
     const size = recordSize(record)
     // A record bigger than a whole chunk cannot be replayed within the limits.
     if (recordPoints > MAX_POINTS_PER_CHUNK || size > MAX_BYTES_PER_CHUNK)
@@ -637,7 +708,7 @@ export function isSnippetEdgeFileResumeMessage(body: unknown): body is SnippetEd
 export function recordIndexOfLegacyGroup(records: SnippetEdgeStatRecord[], group: number) {
   if (group <= 0)
     return 0
-  const { chunks, ends } = chunkSnippetEdgeRecordsWithEnds(records)
+  const { chunks, ends } = chunkSnippetEdgeRecordsWithEnds(records, MAX_BYTES_PER_CHUNK, undefined, estimateLegacyRecordPoints)
   const sentChunks = groupForSendBatch(chunks).slice(0, group).reduce((total, current) => total + current.length, 0)
   return sentChunks > 0 ? ends[sentChunks - 1]! : 0
 }

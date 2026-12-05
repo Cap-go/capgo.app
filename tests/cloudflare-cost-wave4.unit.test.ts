@@ -18,6 +18,7 @@ import {
   coalesceSnippetEdgeLogpushRecords,
   enqueueSnippetEdgeStatsFile,
   estimateSnippetEdgeRecordPoints,
+  recordIndexOfLegacyGroup,
   unpackSnippetEdgeChunk,
 } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 import {
@@ -225,6 +226,28 @@ describe('wave 4 Cloudflare cost optimizations', () => {
     expect(coalesced.filter(r => r.e === 'channel_self')).toHaveLength(2)
     expect(coalesced.filter(r => r.b.includes('download_manifest_file_fail'))).toHaveLength(3)
     expect(coalesced.filter(r => r.b.includes('app_crash'))).toHaveLength(2)
+
+    // Intervening non-dropped /stats state change invalidates coalescing for a later dropped record.
+    const fgA = {
+      e: 'stats' as const,
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd-intervene', action: 'app_moved_to_foreground', version_name: '1.0.0', version_build: '1.0.0', platform: 'ios' }),
+    }
+    const launchB = {
+      e: 'stats' as const,
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd-intervene', action: 'app_launch_ready', version_name: '1.1.0', version_build: '1.0.0', platform: 'ios' }),
+    }
+    const intervened = coalesceSnippetEdgeLogpushRecords([fgA, launchB, fgA])
+    expect(intervened).toHaveLength(3)
+
+    // Legacy group checkpoints preserve the historical 4-points-per-event chunk boundaries.
+    const legacyChannelRecords = Array.from({ length: 1200 }, (_, index) => ({
+      e: 'channel_self' as const,
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: `dev-${String(index).padStart(4, '0')}`, pad: 'x'.repeat(160) }),
+    }))
+    // With 245-byte records, 50-record chunks are ~12.5 KB -> 19 chunks fit in 240 KB = 950 records in group 1.
+    const legacyOffset = recordIndexOfLegacyGroup(legacyChannelRecords, 1)
+    expect(legacyOffset).toBeGreaterThan(800)
+    expect(legacyOffset % 50).toBe(0)
 
     // chunkSnippetEdgeRecordsWithEnds keeps `ends` in original uncoalesced record coordinates.
     const { chunks, ends } = chunkSnippetEdgeRecordsWithEnds(
