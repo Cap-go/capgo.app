@@ -117,7 +117,7 @@ async function loadCredentials() {
     // Keep any rows already shown; the empty state then says the load failed, not that nothing is stored.
     loadFailed.value = true
     // A sticky shared toast stays visible next to stale rows or a filtered view until a reload succeeds.
-    toast.error(t('signing-load-failed'), { id: LOAD_FAILED_TOAST, duration: Number.POSITIVE_INFINITY })
+    toast.error(t('signing-load-failed'), { id: LOAD_FAILED_TOAST, duration: Number.POSITIVE_INFINITY, dismissible: false, closeButton: false })
   }
   finally {
     loading.value = false
