@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const {
   createStripeCustomerMock,
   finalizePendingStripeCustomerMock,
+  resolveTrialPlanNameForCustomerMock,
   backgroundTaskMock,
   gotrueAdminMock,
   syncOrgOnboardingIntentForOrgMock,
@@ -18,6 +19,7 @@ const {
   creatorMetadata: { value: {} as Record<string, unknown> | Error },
   createStripeCustomerMock: vi.fn(async () => 'Solo'),
   finalizePendingStripeCustomerMock: vi.fn(async () => 'Solo'),
+  resolveTrialPlanNameForCustomerMock: vi.fn(async () => 'Solo'),
   backgroundTaskMock: vi.fn(async (c: unknown, task: unknown) => task),
   gotrueAdminMock: vi.fn(),
   syncOrgOnboardingIntentForOrgMock: vi.fn(async () => undefined),
@@ -32,6 +34,7 @@ vi.mock('../supabase/functions/_backend/utils/stripe_org.ts', () => ({
   createStripeCustomer: createStripeCustomerMock,
   finalizePendingStripeCustomer: finalizePendingStripeCustomerMock,
   isPendingStripeCustomerId: (customerId: string | null | undefined) => Boolean(customerId?.startsWith('pending_')),
+  resolveTrialPlanNameForCustomer: resolveTrialPlanNameForCustomerMock,
 }))
 
 vi.mock('../supabase/functions/_backend/utils/gotrue_admin.ts', () => ({
@@ -125,6 +128,7 @@ describe('on_organization_create stripe bootstrap', () => {
     backgroundTaskMock.mockImplementation(async (_c: unknown, task: unknown) => task)
     createStripeCustomerMock.mockResolvedValue('Solo')
     finalizePendingStripeCustomerMock.mockResolvedValue('Solo')
+    resolveTrialPlanNameForCustomerMock.mockResolvedValue('Solo')
     resolveSignupAttributionForUserMock.mockResolvedValue({})
     resolveSignupAttributionForOrgMock.mockResolvedValue({})
     creatorMetadata.value = {}
@@ -277,7 +281,7 @@ describe('on_organization_create stripe bootstrap', () => {
     expect(sendEventToTrackingMock).not.toHaveBeenCalled()
   })
 
-  it('does not create a Stripe customer when reload finds a real customer_id', async () => {
+  it('does not create a Stripe customer when reload finds a real customer_id, and preserves trial-plan Bento tagging', async () => {
     mockOrgReload('cus_already_linked')
     const { app } = await import('../supabase/functions/_backend/triggers/on_organization_create.ts')
 
@@ -294,6 +298,12 @@ describe('on_organization_create stripe bootstrap', () => {
     expect(response.status).toBe(200)
     expect(createStripeCustomerMock).not.toHaveBeenCalled()
     expect(finalizePendingStripeCustomerMock).not.toHaveBeenCalled()
+    expect(resolveTrialPlanNameForCustomerMock).toHaveBeenCalledWith(expect.anything(), 'cus_already_linked')
+    expect(syncBentoSubscriberTagsMock).toHaveBeenCalledWith(expect.anything(), {
+      email: 'owner@example.com',
+      segments: ['trial-plan:Solo'],
+      deleteSegments: [],
+    })
   })
 
   it('finalizes a pending customer_id from the reloaded org row', async () => {

@@ -133,7 +133,7 @@ export interface AndroidSigningResult {
 
 /** Ensures the app has an Android keystore without letting concurrent initializations overwrite each other. */
 export async function setupAndroidSigning(c: Context, appId: string, actor: AuditActor): Promise<AndroidSigningResult> {
-  const stored = await loadStoredBuildCredentials(c, appId, 'android')
+  const stored = await loadStoredBuildCredentials(c, appId, 'android', { beforeWrite: true })
   if (stored?.ANDROID_KEYSTORE_FILE) {
     return {
       app_id: appId,
@@ -166,7 +166,7 @@ export async function setupAndroidSigning(c: Context, appId: string, actor: Audi
     catch (error) {
       if (!isCredentialsRaceError(error))
         throw error
-      const latest = await loadStoredBuildCredentials(c, appId, 'android')
+      const latest = await loadStoredBuildCredentials(c, appId, 'android', { beforeWrite: true })
       if (latest?.ANDROID_KEYSTORE_FILE) {
         return {
           app_id: appId,

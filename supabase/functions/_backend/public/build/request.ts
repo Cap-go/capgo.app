@@ -94,6 +94,13 @@ function throwBuilderUnavailable(message: string, moreInfo: Record<string, unkno
 }
 
 /**
+ * cliVersion sent when build_options has none. The builder requires it (a minimum-version gate on
+ * the archive format) and only the CLI's own `build request` sets it; archives uploaded through the
+ * hosted MCP or the API come from `build zip`, which first shipped in @capgo/cli 8.97.3.
+ */
+export const BUILD_ZIP_MIN_CLI_VERSION = '8.97.3'
+
+/**
  * Construct the JSON body forwarded to the builder's POST /jobs endpoint.
  * Extracted for testability — the handler calls this, and unit tests assert the shape.
  */
@@ -111,6 +118,8 @@ export function buildBuilderPayload(input: {
 }) {
   const buildOptions = { ...input.buildOptions }
   delete buildOptions.timeoutSeconds
+  if (typeof buildOptions.cliVersion !== 'string' || !buildOptions.cliVersion.trim())
+    buildOptions.cliVersion = BUILD_ZIP_MIN_CLI_VERSION
 
   const trimmedCacheKey = input.cacheKey?.trim()
 
@@ -139,7 +148,7 @@ export function buildBuilderPayload(input: {
 }
 
 /** Exported for unit tests — follows bundleUsageTestUtils pattern. */
-export const builderPayloadTestUtils = { buildBuilderPayload, normalizeIosDependencyManager, parseMachineVersionUnavailable }
+export const builderPayloadTestUtils = { buildBuilderPayload, normalizeIosDependencyManager, parseBuilderRejection, parseMachineVersionUnavailable }
 
 function hasLegacyCredentials(body: RequestBuildBody): boolean {
   const credentials = Reflect.get(body, 'credentials')
@@ -264,7 +273,7 @@ async function resolveStoredBuildCredentials(c: Context, input: {
 }): Promise<{ buildOptions: Record<string, unknown>, buildCredentials: Record<string, string> }> {
   const stored = await loadStoredBuildCredentials(c, input.appId, input.platform)
   if (!stored) {
-    throw quickError(400, 'build_credentials_not_found', `No stored ${input.platform} build credentials for this app. Save them first: npx @capgo/cli@latest build credentials push --platform ${input.platform}`, {
+    throw quickError(400, 'build_credentials_not_found', `No stored ${input.platform} build credentials for this app. Save them first: npx @capgo/cli@latest build credentials push --platform ${input.platform}. If a build request in the last minute already got this error before you saved them, retry in a minute.`, {
       app_id: input.appId,
       platform: input.platform,
     }, undefined, { alert: false })
@@ -404,6 +413,32 @@ function parseMachineVersionUnavailable(status: number, body: string): string | 
   }
 }
 
+const MAX_BUILDER_REJECTION_CHARS = 1_000
+
+/**
+ * A builder 4xx means it rejected this request (not that it is down): returns the status and a
+ * message to pass to the caller. 401/403/404 stay "unavailable": they mean our builder URL or key
+ * is wrong, which the caller cannot fix. The builder's error and zod detail name fields, not values.
+ */
+function parseBuilderRejection(status: number, body: string): { status: 400 | 409 | 422 | 429, message: string } | null {
+  if (status < 400 || status >= 500 || status === 401 || status === 403 || status === 404)
+    return null
+  let reason = ''
+  try {
+    const parsed = JSON.parse(body) as { error?: unknown, detail?: unknown }
+    reason = [parsed.error, parsed.detail].filter(part => typeof part === 'string' && part.length > 0).join(': ')
+  }
+  catch {
+    reason = ''
+  }
+  if (reason.length > MAX_BUILDER_REJECTION_CHARS)
+    reason = `${reason.slice(0, MAX_BUILDER_REJECTION_CHARS)}…`
+  return {
+    status: status === 409 || status === 422 || status === 429 ? status : 400,
+    message: `Capgo Build rejected this build request${reason ? `: ${reason}` : ` (HTTP ${status})`}`,
+  }
+}
+
 async function createBuilderJob(c: Context, input: {
   builderUrl: string
   builderApiKey: string
@@ -486,6 +521,15 @@ async function createBuilderJob(c: Context, input: {
         platform,
       }, undefined, { alert: false })
     }
+    // Any other 4xx is a rejection of this request: report it as such, not as an outage.
+    const rejection = parseBuilderRejection(builderResponse.status, errorText)
+    if (rejection) {
+      throw quickError(rejection.status, 'build_request_rejected', rejection.message, {
+        app_id: appId,
+        platform,
+        builder_status: builderResponse.status,
+      }, undefined, { alert: false })
+    }
     throwBuilderUnavailable('Build service unavailable (builder error)', {
       status: builderResponse.status,
       statusText: builderResponse.statusText,
@@ -493,7 +537,7 @@ async function createBuilderJob(c: Context, input: {
   }
   catch (error) {
     const status = error && typeof error === 'object' && 'status' in error ? (error as { status?: unknown }).status : undefined
-    if (status === 503 || status === 400) {
+    if (status === 503 || status === 400 || status === 409 || status === 422 || status === 429) {
       throw error
     }
     cloudlogErr({
