@@ -1,9 +1,13 @@
 # Bento email templates
 
 Every live Bento email template is versioned here. `templates.json` maps each
-Bento template id to its workflow, file and subject. Bento is not updated from
+Bento template id to its workflow, file, subject and inbox preview line
+(`inbox_snippet`). Bento is not updated from
 this folder automatically: after a change, upload the HTML and subject with the
 Bento MCP `update_email_template` tool, fetch the template again and compare.
+That tool cannot set the inbox preview line: update `inbox_snippet` with a
+`PATCH /api/v1/fetch/emails/templates/<id>?site_uuid=<site_uuid>` call to the Bento API
+(`{"email_template": {"inbox_snippet": "..."}}`).
 When you edit a template in the Bento editor, copy it back here in the same
 change so the two never drift.
 
