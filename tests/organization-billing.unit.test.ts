@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { findPlanLimitUsage, isCreditsOnlyOrg, orgBillingStatusLabelKey, resolveOrgBillingStatus, trialUsagePaceFactor } from '~/utils/organizationBilling'
+import { dashboardPlanFit, findPlanLimitUsage, isCreditsOnlyOrg, orgBillingStatusLabelKey, resolveOrgBillingStatus, trialUsagePaceFactor } from '~/utils/organizationBilling'
 
 const visibleOptions = {
   stripeEnabled: true,
@@ -189,5 +189,13 @@ describe('trialUsagePaceFactor', () => {
 
   it('keeps usage as is without an org', () => {
     expect(trialUsagePaceFactor(undefined, day7)).toBe(1)
+  })
+})
+
+describe('dashboardPlanFit', () => {
+  it('sizes the plan from the org cycle at the trial pace', () => {
+    const org = { paying: false, trial_left: 8, subscription_start: '2026-12-01T00:00:00Z', subscription_end: '2026-12-31T00:00:00Z' }
+    expect(dashboardPlanFit(org)).toEqual({ cycleStart: org.subscription_start, paceFactor: trialUsagePaceFactor(org) })
+    expect(dashboardPlanFit(undefined)).toEqual({ cycleStart: null, paceFactor: 1 })
   })
 })

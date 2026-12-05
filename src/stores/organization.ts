@@ -10,7 +10,7 @@ import { invalidatePermissionCache } from '~/services/permissions'
 import { clearSimulatorSessions } from '~/services/simulatorSessions'
 import { createSignedImageUrl, getImmediateImageUrl, resolveImagePath } from '~/services/storage'
 import { clearWebsitePaidUserCookie, syncWebsitePaidUserCookieFromOrganizations } from '~/services/websiteAuthCookie'
-import { trialUsagePaceFactor } from '~/utils/organizationBilling'
+import { dashboardPlanFit } from '~/utils/organizationBilling'
 import { createDeferredPromise } from '../utils/promise'
 import { useDashboardAppsStore } from './dashboardApps'
 import { useDisplayStore } from './display'
@@ -435,7 +435,7 @@ export const useOrganizationStore = defineStore('organization', () => {
     const last30DaysEnd = addUtcDays(todayUtc, 1)
     const last30DaysStart = addUtcDays(todayUtc, -29)
     try {
-      await main.updateDashboard(currentOrganizationId, last30DaysStart.toISOString(), last30DaysEnd.toISOString(), trialUsagePaceFactor(currentOrganization.value))
+      await main.updateDashboard(currentOrganizationId, last30DaysStart.toISOString(), last30DaysEnd.toISOString(), dashboardPlanFit(currentOrganization.value))
     }
     catch (error) {
       // Silently catch dashboard errors - they're logged elsewhere and shouldn't block UI

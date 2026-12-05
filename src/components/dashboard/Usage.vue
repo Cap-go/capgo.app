@@ -32,7 +32,7 @@ import { useDashboardAppsStore } from '~/stores/dashboardApps'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
-import { trialUsagePaceFactor } from '~/utils/organizationBilling'
+import { dashboardPlanFit } from '~/utils/organizationBilling'
 import DeploymentStatsCard from './DeploymentStatsCard.vue'
 import UpdateStatsCard from './UpdateStatsCard.vue'
 import UsageCard from './UsageCard.vue'
@@ -419,7 +419,7 @@ async function reloadAllCharts(options: { refreshAppCatalog?: boolean } = {}) {
         if (!disposed && scopeKey === currentScopeKey.value)
           reloadTrigger.value++
       }),
-      orgId ? main.updateDashboard(orgId, last30DaysStart.toISOString(), last30DaysEnd.toISOString(), trialUsagePaceFactor(effectiveOrganization.value)) : Promise.resolve(),
+      orgId ? main.updateDashboard(orgId, last30DaysStart.toISOString(), last30DaysEnd.toISOString(), dashboardPlanFit(effectiveOrganization.value)) : Promise.resolve(),
     ])
     if (request.isCurrent())
       await loadData(true)
@@ -780,7 +780,7 @@ async function ensureDashboard() {
   const scopeKey = currentScopeKey.value
   const request = usageLoading.start()
   try {
-    await main.updateDashboard(orgId, undefined, undefined, trialUsagePaceFactor(effectiveOrganization.value))
+    await main.updateDashboard(orgId, undefined, undefined, dashboardPlanFit(effectiveOrganization.value))
   }
   catch (error) {
     if (!disposed && scopeKey === currentScopeKey.value && !props.forceDemo) {

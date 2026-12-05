@@ -28,6 +28,26 @@ interface TotalStats {
   build_time_seconds: number
 }
 
+interface DashboardPlanFit {
+  /** Start of the org's billing cycle; usage before it does not count toward plan fit. */
+  cycleStart?: string | null
+  /** Pace factor for MAU and build time (1 = usage so far). */
+  paceFactor?: number
+}
+
+/** MAU and build time of the days from the cycle start (all days when it is unknown). */
+export function planUsageInCycle(days: readonly Pick<AppUsageGlobal, 'date' | 'mau' | 'build_time_seconds'>[], cycleStart?: string | null) {
+  const startMs = cycleStart ? Date.parse(cycleStart) : Number.NaN
+  const startDate = Number.isFinite(startMs) ? new Date(startMs).toISOString().slice(0, 10) : null
+  return days.reduce((acc, day) => {
+    if (startDate && day.date.slice(0, 10) < startDate)
+      return acc
+    acc.mau += day.mau
+    acc.build_time_seconds += day.build_time_seconds
+    return acc
+  }, { mau: 0, build_time_seconds: 0 })
+}
+
 export const useMainStore = defineStore('main', () => {
   const auth = ref<User | undefined>()
   const authGeneration = ref(0)
@@ -147,10 +167,11 @@ export const useMainStore = defineStore('main', () => {
   }
 
   /**
-   * `planPaceFactor` scales MAU and build time before the plan suggestion (see
-   * trialUsagePaceFactor): a trial is sized for its whole cycle at its pace.
+   * `planFit` sizes the plan suggestion (see dashboardPlanFit): MAU and build time
+   * count only the days from `cycleStart` (the range also covers the previous
+   * cycle), then scale by `paceFactor` so a trial is sized for its whole cycle.
    */
-  const updateDashboard = async (currentOrgId: string, rangeStart?: string, rangeEnd?: string, planPaceFactor = 1) => {
+  const updateDashboard = async (currentOrgId: string, rangeStart?: string, rangeEnd?: string, planFit: DashboardPlanFit = {}) => {
     const { start, end } = normalizeDashboardDateRange(rangeStart, rangeEnd)
     const generation = authGeneration.value
     if (dashboardRequest?.orgId === currentOrgId && dashboardRequest.start === start && dashboardRequest.end === end && dashboardRequest.generation === generation)
@@ -179,10 +200,12 @@ export const useMainStore = defineStore('main', () => {
         const storageByteHours = dashboard.value.reduce((acc, cur) => acc + (cur.storage_byte_hours ?? 0), 0)
         totalStats.value = { ...getTotalStats(), storage: billableStorageBytes(storageByteHours, start, end) }
 
+        const cycleUsage = planUsageInCycle(dashboard.value, planFit.cycleStart)
+        const paceFactor = planFit.paceFactor ?? 1
         const plan = await findBestPlan({
-          mau: atCyclePace(totalStats.value.mau, planPaceFactor),
+          mau: atCyclePace(cycleUsage.mau, paceFactor),
           storage: totalStats.value.storage,
-          build_time_unit: atCyclePace(totalStats.value.build_time_seconds, planPaceFactor),
+          build_time_unit: atCyclePace(cycleUsage.build_time_seconds, paceFactor),
         })
         if (!isCurrent())
           return

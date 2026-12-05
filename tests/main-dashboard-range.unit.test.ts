@@ -111,19 +111,37 @@ describe('main store dashboard range normalization', () => {
     expect(mockFindBestPlan).toHaveBeenCalledWith(expect.objectContaining({ storage: 2 * 1024 ** 3 }))
   })
 
-  it('sizes the plan suggestion for MAU and build time at the given pace', async () => {
+  it('sizes the plan suggestion from the current cycle only, at the given pace', async () => {
+    // Ten days of 100 MAU and 600 build seconds: five before the cycle, five in it.
+    mockGetAllDashboard.mockResolvedValueOnce({
+      byApp: [],
+      global: Array.from({ length: 10 }, (_, index) => ({
+        bandwidth: 0,
+        build_time_seconds: 600,
+        date: `2026-04-${String(index + 1).padStart(2, '0')}`,
+        get: 0,
+        mau: 100,
+        storage: 0,
+        storage_byte_hours: 0,
+      })),
+    })
     const { useMainStore } = await import('../src/stores/main.ts')
     const store = useMainStore()
 
-    await store.updateDashboard('org-trial-pace', undefined, undefined, 4)
+    await store.updateDashboard('org-trial-pace', undefined, undefined, { cycleStart: '2026-04-06T09:30:00Z', paceFactor: 4 })
 
-    const { mau, build_time_seconds } = store.totalStats
-    expect(mau).toBeGreaterThan(0)
-    expect(mockFindBestPlan).toHaveBeenCalledWith({
-      mau: mau * 4,
-      storage: store.totalStats.storage,
-      build_time_unit: build_time_seconds * 4,
-    })
+    expect(mockFindBestPlan).toHaveBeenCalledWith({ mau: 500 * 4, storage: 0, build_time_unit: 3000 * 4 })
+  })
+
+  it('counts every day of the range when the cycle start is unknown', async () => {
+    const { planUsageInCycle } = await import('../src/stores/main.ts')
+    const days = [
+      { date: '2026-04-01', mau: 10, build_time_seconds: 60 },
+      { date: '2026-04-02', mau: 20, build_time_seconds: 120 },
+    ]
+    expect(planUsageInCycle(days, null)).toEqual({ mau: 30, build_time_seconds: 180 })
+    expect(planUsageInCycle(days, 'not a date')).toEqual({ mau: 30, build_time_seconds: 180 })
+    expect(planUsageInCycle(days, '2026-04-02T00:00:00Z')).toEqual({ mau: 20, build_time_seconds: 120 })
   })
 
   it('coalesces concurrent global dashboard statistics requests but still allows a later refresh', async () => {
