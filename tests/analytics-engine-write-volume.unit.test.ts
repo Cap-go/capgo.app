@@ -523,5 +523,26 @@ describe('analytics engine write volume', () => {
     })
     await trackDevicesCF(replayContext, { ...liveDevice, version_name: '2.27.0' })
     expect(writeDataPoint).toHaveBeenCalledTimes(1)
+
+    // Chronologically ordered replays on a fresh device: 12:02 replay processed at 12:04
+    // must NOT suppress a subsequent 12:03 replay carrying a newer bundle version.
+    const now = Date.now()
+    const replayDevice = { ...liveDevice, device_id: 'device-ordered-replays', version_name: '2.27.0' }
+    const replay1Ctx = createContext({ DEVICE_INFO: { writeDataPoint } })
+    markSnippetEdgeReplay(replay1Ctx.req.raw, { endpoint: 'updates', eventTime: now - 120_000 })
+    await trackDevicesCF(replay1Ctx, replayDevice)
+    expect(writeDataPoint).toHaveBeenCalledTimes(2)
+
+    const replay2Ctx = createContext({ DEVICE_INFO: { writeDataPoint } })
+    markSnippetEdgeReplay(replay2Ctx.req.raw, { endpoint: 'updates', eventTime: now - 60_000 })
+    await trackDevicesCF(replay2Ctx, { ...replayDevice, version_name: '2.28.0' })
+    expect(writeDataPoint).toHaveBeenCalledTimes(3)
+    expect(writeDataPoint.mock.calls[2][0].blobs[1]).toBe('2.28.0')
+
+    // An out-of-order replay from before replay2 (now - 90s) is skipped.
+    const staleReplayCtx = createContext({ DEVICE_INFO: { writeDataPoint } })
+    markSnippetEdgeReplay(staleReplayCtx.req.raw, { endpoint: 'updates', eventTime: now - 90_000 })
+    await trackDevicesCF(staleReplayCtx, { ...replayDevice, version_name: '2.27.0' })
+    expect(writeDataPoint).toHaveBeenCalledTimes(3)
   })
 })

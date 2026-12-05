@@ -52,8 +52,8 @@ export function scaleCohortDeviceCount(row: { device_count?: unknown, sample_rat
 
 function appLogDeviceHash(deviceId: string) {
   let hash = 2166136261
-  for (let i = 0; i < deviceId.length; i++)
-    hash = Math.imul(hash ^ deviceId.charCodeAt(i), 16777619)
+  for (const char of deviceId)
+    hash = Math.imul(hash ^ (char.codePointAt(0) ?? 0), 16777619)
   return hash >>> 0
 }
 

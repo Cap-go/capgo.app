@@ -386,13 +386,22 @@ describe('canSkipDeviceInfoWrite (trackDevicesCF colo cache)', () => {
     expect(canSkipDeviceInfoWrite(cachedAt(60_000, { country_code: 'US', version_name: '1.0.0' }), withCountry, nowMs)).toBe(false)
   })
 
-  it('skips stale snippet edge replays whose eventTime predates cached_at', () => {
+  it('skips stale snippet edge replays whose eventTime predates the cached event time', () => {
     // Live write happened 10s ago with v2.0.0; replay from 2m ago still carried v1.0.0.
     const cached = cachedAt(10_000)
     const staleReplayDevice = { ...cachedDevice, version_name: '1.0.0' }
     expect(canSkipDeviceInfoWrite(cached, staleReplayDevice, nowMs, DEVICE_INFO_REFRESH_TTL_SECONDS, nowMs - 120_000)).toBe(true)
     // A replay newer than cached_at still writes the state change.
     expect(canSkipDeviceInfoWrite(cached, staleReplayDevice, nowMs, DEVICE_INFO_REFRESH_TTL_SECONDS, nowMs - 5_000)).toBe(false)
+    // Chronologically ordered replays: event at T-2m processed at T-1s (cached_at = T-1s,
+    // event_time_ms = T-2m) must NOT suppress a subsequent replay of a T-1m event.
+    const cachedFromEarlierReplay: DeviceInfoWriteCachePayload = {
+      ...cachedAt(1_000, { version_name: '1.0.0' }),
+      event_time_ms: nowMs - 120_000,
+    }
+    expect(canSkipDeviceInfoWrite(cachedFromEarlierReplay, cachedDevice, nowMs, DEVICE_INFO_REFRESH_TTL_SECONDS, nowMs - 60_000)).toBe(false)
+    // An even older replay (T-3m) arriving after the T-2m replay is still skipped.
+    expect(canSkipDeviceInfoWrite(cachedFromEarlierReplay, cachedDevice, nowMs, DEVICE_INFO_REFRESH_TTL_SECONDS, nowMs - 180_000)).toBe(true)
     // Clock-skewed future cached_at is never trusted to suppress a replay.
     const futureCached = { ...cached, cached_at: new Date(nowMs + 60_000).toISOString() }
     expect(canSkipDeviceInfoWrite(futureCached, staleReplayDevice, nowMs, DEVICE_INFO_REFRESH_TTL_SECONDS, nowMs - 120_000)).toBe(false)

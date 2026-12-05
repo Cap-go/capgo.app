@@ -179,14 +179,16 @@ export const COUNTRY_CODE_ONLY_REFRESH_TTL_SECONDS = 3600
 export interface DeviceInfoWriteCachePayload extends DeviceComparable {
   app_id: string
   device_id: string
-  /** ISO timestamp of the last DEVICE_INFO write this entry represents. */
+  /** ISO timestamp of when the last DEVICE_INFO write was processed (used for refresh TTL). */
   cached_at: string
+  /** Original event time in unix ms (replay `eventTime` for replays, write time for live requests). */
+  event_time_ms?: number
 }
 
 /**
  * True when the colo cache proves a DEVICE_INFO write can be skipped:
  * - unchanged device within `refreshTtlSeconds` (7 days),
- * - stale snippet edge replay whose original event predates `cached_at`, or
+ * - stale snippet edge replay whose original event predates the cached event time, or
  * - `country_code`-only flip (from one known country to another) within 1 hour.
  */
 export function canSkipDeviceInfoWrite(
@@ -206,10 +208,14 @@ export function canSkipDeviceInfoWrite(
   // A future timestamp (clock skew) is treated as stale rather than trusted.
   if (ageMs < 0 || ageMs >= refreshTtlSeconds * 1000)
     return false
-  // A delayed Logpush replay older than the cached live write must never
-  // overwrite newer state (e.g. a 2-min-old replay carrying the old bundle
-  // version after the device already installed a new bundle live).
-  if (typeof replayEventTimeMs === 'number' && Number.isFinite(replayEventTimeMs) && replayEventTimeMs < cachedAtMs)
+  // A delayed Logpush replay older than the cached row's original event time
+  // must never overwrite newer state (e.g. a 2-min-old replay carrying the old
+  // bundle version after the device already installed a new bundle live), while
+  // chronologically newer replays after an earlier replay still write.
+  const cachedEventTimeMs = typeof cached.event_time_ms === 'number' && Number.isFinite(cached.event_time_ms)
+    ? cached.event_time_ms
+    : cachedAtMs
+  if (typeof replayEventTimeMs === 'number' && Number.isFinite(replayEventTimeMs) && replayEventTimeMs < cachedEventTimeMs)
     return true
 
   const comparableExisting = toComparableExisting(cached)

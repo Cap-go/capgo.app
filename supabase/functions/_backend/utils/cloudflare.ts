@@ -425,11 +425,13 @@ export async function trackDevicesCF(c: Context, device: DeviceWithoutCreatedAt)
         indexes: [device.app_id],
       })
 
+      const writtenAtMs = Date.now()
       const cachePayload: DeviceInfoWriteCachePayload = {
         ...comparableDevice,
         app_id: device.app_id,
         device_id: device.device_id,
-        cached_at: new Date().toISOString(),
+        cached_at: new Date(writtenAtMs).toISOString(),
+        event_time_ms: typeof replayEventTime === 'number' && Number.isFinite(replayEventTime) ? replayEventTime : writtenAtMs,
       }
       await trackDeviceCache.putJson(trackDeviceCacheRequest, cachePayload, TRACK_DEVICE_CACHE_MAX_AGE_SECONDS, { timeoutMs: ANALYTICS_CACHE_TIMEOUT_MS })
       return 'wrote'
