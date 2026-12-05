@@ -1,17 +1,14 @@
 name: Self-host images
 
-# Images for the self-host stack, published to ghcr.io/cap-go/<name>. Capgo Cloud does not use
-# them, so this workflow is separate from build_and_deploy.yml and can never block a deploy.
+# Builds and tests the images of the self-host stack. Nothing is published: self-hosters build
+# them from these Dockerfiles. Capgo Cloud does not use them, so this workflow is separate from
+# build_and_deploy.yml and can never block a deploy.
 # - capgo-setup (selfhost/capgo-setup/Dockerfile): applies the migrations.
 # - capgo-workers (selfhost/capgo-workers/Dockerfile): the api, plugin and files Workers on workerd.
 # - capgo-proxy (selfhost/capgo-proxy/Dockerfile): Caddy on one domain, console + routes to the Workers.
 #
-# Pull request: `changes` picks the images its files affect (scripts/selfhost-images-scope.ts);
-# only those are tested and built, and nothing is pushed.
-# capgo-* tag: every image is tested and built at that commit. `publish` runs only if all of it
-# passed, then tags every image together (versions first, `latest` last), so the published images
-# always come from one tested commit.
-# Each image's test job builds amd64 once and, on a tag, pushes that tested build; the matrix
+# `changes` picks the images the pull request's files affect (scripts/selfhost-images-scope.ts);
+# only those are built and tested. Each image's test job builds and tests amd64; the matrix
 # builds arm64.
 
 on:
@@ -40,20 +37,16 @@ on:
       - .npmrc
       - deno-env.d.ts
       - patches/**
-  push:
-    tags:
-      - "capgo-[0-9]*"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 permissions: {}
 
 env:
   # Same database image as supabase/local-db.compose.yml (Docker Hub: no pull limit on hosted runners).
   POSTGRES_IMAGE: supabase/postgres:17.6.1.143
-  PUSH: ${{ github.event_name == 'push' }}
 
 jobs:
   changes:
@@ -85,15 +78,9 @@ jobs:
         # bash -eo pipefail: a failing scope script must fail the step, not leave empty outputs.
         shell: bash
         env:
-          EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          if [ "$EVENT_NAME" = "push" ]; then
-            bun scripts/selfhost-images-scope.ts --all | tee -a "$GITHUB_OUTPUT"
-          else
-            bun scripts/selfhost-images-scope.ts "$BASE_SHA" "$HEAD_SHA" | tee -a "$GITHUB_OUTPUT"
-          fi
+        run: bun scripts/selfhost-images-scope.ts "$BASE_SHA" "$HEAD_SHA" | tee -a "$GITHUB_OUTPUT"
 
   # Applies every migration to an empty database and checks that a second run is a no-op.
   test_setup:
@@ -104,9 +91,6 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
-      packages: write
-    env:
-      IMAGE: ghcr.io/cap-go/capgo-setup
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -125,38 +109,6 @@ jobs:
       # Empty database, setup-db, GoTrue on auth_cf, the other migrations, then both phases again.
       - name: Run both setup phases around GoTrue, then again (must apply nothing)
         run: selfhost/capgo-setup/test/two-phase.sh capgo-setup:test
-      - name: Log in to GHCR
-        if: env.PUSH == 'true'
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      # The tested build again, from this builder's cache: same layers, pushed by digest only.
-      - name: Push the tested build by digest
-        id: push
-        if: env.PUSH == 'true'
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: selfhost/capgo-setup/Dockerfile
-          platforms: linux/amd64
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-      - name: Save digest
-        if: env.PUSH == 'true'
-        env:
-          DIGEST: ${{ steps.push.outputs.digest }}
-        run: |
-          mkdir -p digests
-          touch "digests/${DIGEST#sha256:}"
-      - name: Upload digest
-        if: env.PUSH == 'true'
-        uses: actions/upload-artifact@v6
-        with:
-          name: capgo-setup-digest-amd64
-          path: digests/*
-          if-no-files-found: error
-          retention-days: 1
 
   # Runs the image against Postgres and an S3 server (selfhost/capgo-workers/test/smoke.sh).
   smoke_workers:
@@ -167,9 +119,6 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      packages: write
-    env:
-      IMAGE: ghcr.io/cap-go/capgo-workers
     steps:
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -178,7 +127,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
         with:
-          # The job holds a packages: write token and runs dependency code (bun install).
           persist-credentials: false
       - name: Setup bun
         run: bash scripts/setup-bun.sh
@@ -196,38 +144,6 @@ jobs:
           tags: capgo-workers:test
       - name: Smoke test
         run: selfhost/capgo-workers/test/smoke.sh capgo-workers:test
-      - name: Log in to GHCR
-        if: env.PUSH == 'true'
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      # The tested build again, from this builder's cache: same layers, pushed by digest only.
-      - name: Push the tested build by digest
-        id: push
-        if: env.PUSH == 'true'
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: selfhost/capgo-workers/Dockerfile
-          platforms: linux/amd64
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-      - name: Save digest
-        if: env.PUSH == 'true'
-        env:
-          DIGEST: ${{ steps.push.outputs.digest }}
-        run: |
-          mkdir -p digests
-          touch "digests/${DIGEST#sha256:}"
-      - name: Upload digest
-        if: env.PUSH == 'true'
-        uses: actions/upload-artifact@v6
-        with:
-          name: capgo-workers-digest-amd64
-          path: digests/*
-          if-no-files-found: error
-          retention-days: 1
 
   # Every route of selfhost/capgo-proxy/Caddyfile, in plain-HTTP mode, against three stub Workers
   # that echo what they receive (selfhost/capgo-proxy/test/).
@@ -239,9 +155,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      packages: write
     env:
-      IMAGE: ghcr.io/cap-go/capgo-proxy
       # Same Bun version as scripts/setup-bun.sh; runs the stub Workers and the route checks.
       BUN_IMAGE: oven/bun:1.3.11-alpine
       # Quotes and </script> must come out of the /config.js template intact.
@@ -291,40 +205,8 @@ jobs:
             docker logs "$name" || true
             echo "::endgroup::"
           done
-      - name: Log in to GHCR
-        if: env.PUSH == 'true'
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      # The tested build again, from this builder's cache: same layers, pushed by digest only.
-      - name: Push the tested build by digest
-        id: push
-        if: env.PUSH == 'true'
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: selfhost/capgo-proxy/Dockerfile
-          platforms: linux/amd64
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-      - name: Save digest
-        if: env.PUSH == 'true'
-        env:
-          DIGEST: ${{ steps.push.outputs.digest }}
-        run: |
-          mkdir -p digests
-          touch "digests/${DIGEST#sha256:}"
-      - name: Upload digest
-        if: env.PUSH == 'true'
-        uses: actions/upload-artifact@v6
-        with:
-          name: capgo-proxy-digest-amd64
-          path: digests/*
-          if-no-files-found: error
-          retention-days: 1
 
-  # arm64 builds of the images in scope (amd64 comes from each test job). Pushed by digest on a tag.
+  # arm64 builds of the images in scope (amd64 comes from each test job). Build only.
   build_arm64:
     needs: changes
     if: needs.changes.outputs.any == 'true'
@@ -333,12 +215,9 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      packages: write
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.build_matrix) }}
-    env:
-      IMAGE: ghcr.io/cap-go/${{ matrix.image }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -346,128 +225,9 @@ jobs:
           persist-credentials: false
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
-      - name: Log in to GHCR
-        if: env.PUSH == 'true'
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build (and push by digest on tags)
-        id: build
+      - name: Build
         uses: docker/build-push-action@v6
         with:
           context: .
           file: selfhost/${{ matrix.image }}/Dockerfile
           platforms: linux/${{ matrix.arch }}
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=${{ env.PUSH }}
-      - name: Save digest
-        if: env.PUSH == 'true'
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-        run: |
-          mkdir -p digests
-          touch "digests/${DIGEST#sha256:}"
-      - name: Upload digest
-        if: env.PUSH == 'true'
-        uses: actions/upload-artifact@v6
-        with:
-          name: ${{ matrix.image }}-digest-${{ matrix.arch }}
-          path: digests/*
-          if-no-files-found: error
-          retention-days: 1
-
-  # Runs only when every test and build above succeeded, so no image is published without the
-  # others. capgo-1.2.3 -> 1.2.3, then 1 and latest. capgo-1.2.3-alpha.4 -> alpha only.
-  # Releases can finish out of order, so only the newest release tag of its kind moves the shared
-  # tags (major, latest, alpha); an older one still gets its exact version tag.
-  # Registry tags are separate writes: if one fails midway, rerun this job. Every write is
-  # idempotent, so the rerun completes the set. Exception: if a newer release tag exists by then,
-  # the rerun writes only the exact version tags, and the shared tags stay split until the newer
-  # release publishes.
-  publish:
-    if: github.event_name == 'push'
-    needs: [changes, test_setup, smoke_workers, test_proxy, build_arm64]
-    name: Publish every image
-    # One publish at a time across releases, so two never interleave their shared tags. GitHub
-    # keeps one pending run per group: a third release cancels the one waiting, and that release
-    # needs a rerun to get its version tags.
-    concurrency:
-      group: selfhost-images-publish
-      cancel-in-progress: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      packages: write
-    steps:
-      - name: Download digests
-        uses: actions/download-artifact@v6
-        with:
-          pattern: "*-digest-*"
-          path: digests
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Tag every image, versions first and latest last
-        # bash -eo pipefail: a failing tag lookup must fail the job, not skip the shared tags.
-        shell: bash
-        env:
-          TAG: ${{ github.ref_name }}
-          MATRIX: ${{ needs.changes.outputs.build_matrix }}
-          REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
-        run: |
-          version="${TAG#capgo-}"
-          if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]]; then
-            exact_tags=()
-            shared_tags=(alpha)
-            kind='^capgo-[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$'
-          elif [[ "$version" =~ ^([0-9]+)\.[0-9]+\.[0-9]+$ ]]; then
-            exact_tags=("$version")
-            shared_tags=("${BASH_REMATCH[1]}" latest)
-            kind='^capgo-[0-9]+\.[0-9]+\.[0-9]+$'
-          else
-            echo "::error::Unexpected release tag: $TAG"
-            exit 1
-          fi
-          newest="$(git ls-remote --tags --refs "$REPOSITORY_URL" 'capgo-*' | sed 's#.*refs/tags/##' | grep -E "$kind" | sort -V | tail -n 1)"
-          if [ "$newest" != "$TAG" ]; then
-            echo "::notice::$TAG is not the newest release ($newest): the shared tags stay where they are."
-            shared_tags=()
-          fi
-          mapfile -t images < <(jq -r '.include[].image' <<<"$MATRIX")
-          # Both architectures of every image must exist before any tag moves.
-          declare -A refs
-          for image in "${images[@]}"; do
-            list=()
-            for arch in amd64 arm64; do
-              files=(digests/"$image-digest-$arch"/*)
-              if [ "${#files[@]}" -ne 1 ] || [ ! -e "${files[0]}" ]; then
-                echo "::error::Missing the $arch build of $image"
-                exit 1
-              fi
-              list+=("ghcr.io/cap-go/$image@sha256:$(basename "${files[0]}")")
-            done
-            refs[$image]="${list[*]}"
-          done
-          tag() {
-            local image="$1"; shift
-            local args=()
-            for t in "$@"; do args+=(-t "ghcr.io/cap-go/$image:$t"); done
-            # shellcheck disable=SC2086 # refs holds two space-separated digest references.
-            docker buildx imagetools create "${args[@]}" ${refs[$image]}
-          }
-          if [ "${#exact_tags[@]}" -gt 0 ]; then
-            for image in "${images[@]}"; do tag "$image" "${exact_tags[@]}"; done
-          fi
-          if [ "${#shared_tags[@]}" -gt 0 ]; then
-            for image in "${images[@]}"; do tag "$image" "${shared_tags[@]}"; done
-          fi
-          shown="${exact_tags[0]:-${shared_tags[0]:-}}"
-          if [ -n "$shown" ]; then
-            for image in "${images[@]}"; do docker buildx imagetools inspect "ghcr.io/cap-go/$image:$shown"; done
-          fi

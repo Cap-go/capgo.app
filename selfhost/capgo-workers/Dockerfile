@@ -3,15 +3,15 @@
 #
 #   docker run -d -v capgo-workers:/data -p 8787:8787 -p 8788:8788 -p 8789:8789 \
 #     -e DATABASE_URL=postgresql://postgres:<password>@<host>:5432/postgres \
-#     -e API_SECRET=... -e SUPABASE_URL=https://<domain> ... ghcr.io/cap-go/capgo-workers
+#     -e API_SECRET=... -e SUPABASE_URL=https://<domain> ... capgo-workers
 #
 # The build writes workerd's config template (render-config.ts); at start entrypoint.sh (plain
 # sh) checks the environment and keeps the bindings of the settings that are set (variables:
 # docs/selfhost-workers.md). /data holds the Durable Object, KV, queue and cron state.
 # The final image is Debian slim, workerd and the bundles: no Node, no bun.
 #
-# Build from the repository root: docker build -f selfhost/capgo-workers/Dockerfile .
-# Built, smoke-tested and published by .github/workflows/selfhost_images.yml.
+# Build from the repository root: docker build -t capgo-workers -f selfhost/capgo-workers/Dockerfile .
+# Built and smoke-tested by .github/workflows/selfhost_images.yml (nothing is published).
 
 # Same Bun version as scripts/setup-bun.sh.
 FROM oven/bun:1.3.11-slim AS bun
