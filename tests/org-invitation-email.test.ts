@@ -11,6 +11,38 @@ vi.mock('../supabase/functions/_backend/utils/utils.ts', async () => ({
   existInEnv: (c: Context, key: string) => c.env[key] !== undefined,
 }))
 
+let activeTransactionIdleOverrideMs: number | null = null
+let activeTransactionClient: { query: (sql: string) => Promise<{ rows: Array<Record<string, string>> }> } | null = null
+
+vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => {
+  const actual = await vi.importActual<typeof import('../supabase/functions/_backend/utils/pg.ts')>('../supabase/functions/_backend/utils/pg.ts')
+  return {
+    ...actual,
+    withPgTransaction: async <T>(
+      pgPool: Parameters<typeof actual.withPgTransaction<T>>[0],
+      run: Parameters<typeof actual.withPgTransaction<T>>[1],
+      options?: Parameters<typeof actual.withPgTransaction<T>>[2],
+    ) => {
+      if (activeTransactionIdleOverrideMs === null)
+        return actual.withPgTransaction(pgPool, run, options)
+      const overrideMs = activeTransactionIdleOverrideMs
+      return actual.withPgTransaction(pgPool, async (client) => {
+        // Lower the transaction-local idle cutoff right after BEGIN so the test
+        // exercises sendOrgInvitationEmail's SET LOCAL 60_000 ms override in
+        // 300 ms instead of sleeping past the 15 s production default.
+        await client.query(`SET LOCAL idle_in_transaction_session_timeout = ${overrideMs}`)
+        activeTransactionClient = client as unknown as typeof activeTransactionClient
+        try {
+          return await run(client)
+        }
+        finally {
+          activeTransactionClient = null
+        }
+      }, options)
+    },
+  }
+})
+
 const { app } = await import('../cloudflare_workers/api/triggers/send_email.ts')
 type Kind = 'new' | 'existing'
 interface BentoEvent { type: string, email: string, details?: Record<string, string>, fields?: Record<string, string> }
@@ -72,13 +104,13 @@ async function createFixture(kind: Kind, recipientEmail?: string) {
     return row
   }
   const send = vi.fn(async (_email: unknown) => ({ messageId: `message-${orgId}` }))
-  const request = (body: unknown, dbUrl = POSTGRES_URL) => app.request('http://local/', {
+  const request = (body: unknown) => app.request('http://local/', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'apisecret': 'invitation-test-secret' },
     body: JSON.stringify(body),
   }, {
     API_SECRET: 'invitation-test-secret',
-    SUPABASE_DB_URL: dbUrl,
+    SUPABASE_DB_URL: POSTGRES_URL,
     WEBAPP_URL: 'https://console.capgo.app',
     AUTH_EMAIL: { send },
     BENTO_PUBLISHABLE_KEY: 'invitation-test-publishable',
@@ -96,7 +128,7 @@ async function createFixture(kind: Kind, recipientEmail?: string) {
     column,
     state,
     send,
-    post: (id: string, dbUrl?: string) => request({ org_invitation_id: id }, dbUrl),
+    post: (id: string) => request({ org_invitation_id: id }),
     sync: () => request({ org_invitation_bento_sync: { email } }),
     inviteSentEvents,
     cleanup: async () => {
@@ -311,24 +343,27 @@ it('keeps both invitation kinds in one normalized subscriber field across concur
 
 it('records a delayed provider acceptance after the shared transaction idle cutoff', async () => {
   const fixture = await createFixture('new')
-  // Use a tight session-level idle-in-transaction cutoff (150ms) so this test
-  // proves SET LOCAL idle_in_transaction_session_timeout = 60000 overrides it
-  // in 300ms instead of sleeping 16s in CI.
-  const tightIdleDbUrl = new URL(POSTGRES_URL)
-  tightIdleDbUrl.searchParams.set('options', '-c idle_in_transaction_session_timeout=150')
+  let effectiveIdleTimeout: string | undefined
+  activeTransactionIdleOverrideMs = 150
   try {
     fixture.send.mockImplementationOnce(async () => {
+      const result = await activeTransactionClient!.query('SHOW idle_in_transaction_session_timeout')
+      effectiveIdleTimeout = result.rows[0]?.idle_in_transaction_session_timeout
+      // Stay idle in transaction longer than the lowered 150 ms cutoff to prove
+      // Postgres did not abort the transaction once the 60 s override applied.
       await new Promise(resolve => setTimeout(resolve, 300))
       return { messageId: 'delayed-message' }
     })
     const queued = await fixture.state()
-    expect((await fixture.post(queued.id, tightIdleDbUrl.toString())).status).toBe(200)
+    expect((await fixture.post(queued.id)).status).toBe(200)
+    expect(effectiveIdleTimeout).toBe('1min')
     expect(await fixture.state()).toMatchObject({ id: queued.id, message_id: 'delayed-message' })
     expect((await fixture.state()).sent_at).not.toBeNull()
-    expect((await fixture.post(queued.id, tightIdleDbUrl.toString())).status).toBe(200)
+    expect((await fixture.post(queued.id)).status).toBe(200)
     expect(fixture.send).toHaveBeenCalledOnce()
   }
   finally {
+    activeTransactionIdleOverrideMs = null
     await fixture.cleanup()
   }
 })
