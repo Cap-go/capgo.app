@@ -461,32 +461,29 @@ function toNativeObserveEventSamples(events: UpdateDeliveryTimingEventCF[]): Nat
   return samples
 }
 
-interface CohortDevices {
-  devices: Set<string>
-  /** Devices that still have an unsampled row. They count as themselves. */
-  fullDevices: Set<string>
-  /** Rate on sampled-only devices. 1 when this cohort was not sampled. */
-  sampleRate: number
-}
+type CohortDevices = Map<string, number>
 
 function emptyCohort(): CohortDevices {
-  return { devices: new Set(), fullDevices: new Set(), sampleRate: 1 }
+  return new Map()
 }
 
+/**
+ * Record a device in a cohort bucket using its smallest observed sample weight.
+ * Because higher-rate cohorts (`1-in-10`) are strict hash-prefix subsets of
+ * lower-rate cohorts (`1-in-5`) and unsampled rows (`1`), taking `min` per
+ * device gives an unbiased population estimate across mixed 1x/5x/10x actions.
+ */
 function noteCohortDevice(cohort: CohortDevices, deviceId: string, weight: number) {
-  cohort.devices.add(deviceId)
-  if (weight <= 1)
-    cohort.fullDevices.add(deviceId)
-  else if (weight > cohort.sampleRate)
-    cohort.sampleRate = weight
+  const normalized = Math.max(weight, 1)
+  const existing = cohort.get(deviceId)
+  if (existing === undefined || normalized < existing)
+    cohort.set(deviceId, normalized)
 }
 
 function cohortDeviceCount(cohort: CohortDevices) {
-  if (cohort.sampleRate <= 1)
-    return cohort.devices.size
   let estimated = 0
-  for (const id of cohort.devices)
-    estimated += cohort.fullDevices.has(id) ? 1 : cohort.sampleRate
+  for (const weight of cohort.values())
+    estimated += weight
   return estimated
 }
 
@@ -495,7 +492,7 @@ interface NativeObserveVersionBucket {
   platform: string | null
   channel_name: string | null
   devices: CohortDevices
-  issueDevices: Set<string>
+  issueDevices: CohortDevices
   events: number
   issueCount: number
   launchDurations: WeightedDuration[]
@@ -508,7 +505,7 @@ interface NativeObserveAggregateState {
   versionMap: Map<string, NativeObserveVersionBucket>
   versionGroup: NativeObserveVersionGroup
   allDevices: CohortDevices
-  issueDevices: Set<string>
+  issueDevices: CohortDevices
   issueCount: number
   launchTimeoutCount: number
   launchDurations: WeightedDuration[]
@@ -528,7 +525,7 @@ function createNativeObserveAggregateState(
     versionMap: new Map(),
     versionGroup,
     allDevices: emptyCohort(),
-    issueDevices: new Set(),
+    issueDevices: emptyCohort(),
     issueCount: 0,
     launchTimeoutCount: 0,
     launchDurations: [],
@@ -570,7 +567,7 @@ function foldOverviewCounters(state: NativeObserveAggregateState, sample: Native
   noteCohortDevice(state.allDevices, sample.device_id, weight)
   if (issueActionSet.has(sample.action)) {
     state.issueCount += weight
-    state.issueDevices.add(sample.device_id)
+    noteCohortDevice(state.issueDevices, sample.device_id, weight)
   }
   if (sample.action === 'app_launch_timeout')
     state.launchTimeoutCount += weight
@@ -595,7 +592,7 @@ function foldVersionBucket(state: NativeObserveAggregateState, sample: NativeObs
     platform,
     channel_name: channelName,
     devices: emptyCohort(),
-    issueDevices: new Set<string>(),
+    issueDevices: emptyCohort(),
     events: 0,
     issueCount: 0,
     launchDurations: [],
@@ -606,7 +603,7 @@ function foldVersionBucket(state: NativeObserveAggregateState, sample: NativeObs
   noteCohortDevice(version.devices, sample.device_id, weight)
   if (issueActionSet.has(sample.action)) {
     version.issueCount += weight
-    version.issueDevices.add(sample.device_id)
+    noteCohortDevice(version.issueDevices, sample.device_id, weight)
   }
   pushTimedActionDuration(sample.action, sample.duration_ms, weight, version.launchDurations, version.webviewDurations)
   state.versionMap.set(key, version)
@@ -668,7 +665,7 @@ function finalizeNativeObserveAggregate(state: NativeObserveAggregateState): {
         events: value.events,
         devices: cohortDeviceCount(value.devices),
         issue_count: value.issueCount,
-        affected_devices: value.issueDevices.size,
+        affected_devices: cohortDeviceCount(value.issueDevices),
         launch_p90_ms: launchMetrics.p90_ms,
         webview_load_p90_ms: webviewMetrics.p90_ms,
       }
@@ -698,7 +695,7 @@ function finalizeNativeObserveAggregate(state: NativeObserveAggregateState): {
       events: state.events,
       devices: cohortDeviceCount(state.allDevices),
       issue_count: state.issueCount,
-      affected_devices: state.issueDevices.size,
+      affected_devices: cohortDeviceCount(state.issueDevices),
       launch_timeout_count: state.launchTimeoutCount,
       launch_p50_ms: launchMetrics.p50_ms,
       launch_p90_ms: launchMetrics.p90_ms,
@@ -767,7 +764,7 @@ function buildNativeObserveResponse(input: BuildNativeObserveResponseInput) {
     webview_load_p90_ms: null,
   }
   const totalDevices = toCount(overview.devices)
-  const affectedDevices = toCount(overview.affected_devices)
+  const affectedDevices = Math.min(toCount(overview.affected_devices), totalDevices)
   const issueFreeRate = totalDevices > 0
     ? toMetric(((totalDevices - affectedDevices) / totalDevices) * 100, 1) ?? 0
     : null
@@ -812,20 +809,24 @@ function buildNativeObserveResponse(input: BuildNativeObserveResponseInput) {
       p99_ms: toMetric(row.p99_ms),
       is_issue: issueActionSet.has(row.action),
     })),
-    versions: input.versionRows.map(row => ({
-      version_name: row.version_name,
-      platform: row.platform ?? null,
-      channel_name: row.channel_name ?? null,
-      events: toCount(row.events),
-      devices: toCount(row.devices),
-      issue_count: toCount(row.issue_count),
-      affected_devices: toCount(row.affected_devices),
-      issue_free_rate: toCount(row.devices) > 0
-        ? toMetric(((toCount(row.devices) - toCount(row.affected_devices)) / toCount(row.devices)) * 100, 1) ?? 0
-        : null,
-      launch_p90_ms: toMetric(row.launch_p90_ms),
-      webview_load_p90_ms: toMetric(row.webview_load_p90_ms),
-    })),
+    versions: input.versionRows.map((row) => {
+      const devices = toCount(row.devices)
+      const affected = Math.min(toCount(row.affected_devices), devices)
+      return {
+        version_name: row.version_name,
+        platform: row.platform ?? null,
+        channel_name: row.channel_name ?? null,
+        events: toCount(row.events),
+        devices,
+        issue_count: toCount(row.issue_count),
+        affected_devices: affected,
+        issue_free_rate: devices > 0
+          ? toMetric(((devices - affected) / devices) * 100, 1) ?? 0
+          : null,
+        launch_p90_ms: toMetric(row.launch_p90_ms),
+        webview_load_p90_ms: toMetric(row.webview_load_p90_ms),
+      }
+    }),
     releaseMarkers: input.releaseMarkers,
   }
 }
