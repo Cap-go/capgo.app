@@ -108,7 +108,7 @@ onBeforeUnmount(() => {
     >
       <header class="mb-4 flex flex-wrap items-center justify-between gap-3">
         <h2 :id="titleId" class="text-lg font-semibold">
-          {{ t(stage === 'channel-select' ? 'setup-checklist-step-select_channel' : 'setup-checklist-step-add_channel') }}
+          {{ t(activeStage === 'channel-select' ? 'setup-checklist-step-select_channel' : 'setup-checklist-step-add_channel') }}
         </h2>
         <div class="flex flex-wrap items-center gap-2">
           <a

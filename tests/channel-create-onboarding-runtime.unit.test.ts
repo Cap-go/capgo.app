@@ -255,4 +255,26 @@ describe('channel setup dialog reactivity', () => {
     expect(document.body.querySelector('[data-test="channel-select-onboarding"]')).toBeNull()
     expect(element<HTMLInputElement>(document.body, '[data-test="channel-create-name"]').value).toBe('staging')
   })
+
+  it('uses the add-channel heading when defaultChannels is true and channels lookup returns empty', async () => {
+    mocks.lookup.mockResolvedValue({ data: null, error: null })
+    mocks.channelsList.mockResolvedValue({ data: [], error: null })
+    HTMLDialogElement.prototype.showModal = vi.fn()
+    HTMLDialogElement.prototype.close = vi.fn()
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp(ChannelSetupOnboardingDialog, {
+      appId: 'com.example.channel-state',
+      defaultChannels: true,
+    })
+    app.mount(container)
+    apps.push(app)
+
+    await vi.waitFor(() => expect(mocks.channelsList).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(document.body.querySelector('form')).not.toBeNull())
+    expect(document.body.querySelector('[data-test="channel-select-onboarding"]')).toBeNull()
+    const heading = element<HTMLHeadingElement>(document.body, '[data-test="setup-checklist-channel-dialog"] h2')
+    expect(heading.textContent?.trim()).toBe('setup-checklist-step-add_channel')
+  })
 })
