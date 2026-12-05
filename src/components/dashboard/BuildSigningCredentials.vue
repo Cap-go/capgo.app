@@ -398,7 +398,19 @@ watch(() => props.appId, init)
         @add="openForm"
         @reload="loadCredentials"
         @reset="loadCredentials"
-      />
+      >
+        <!-- Rows kept from an earlier load stay visible, so the failure needs its own notice. -->
+        <template #table-notice>
+          <div
+            v-if="!loading && loadFailed && rows.length"
+            role="alert"
+            class="mx-3 mb-3 rounded-md border border-rose-200 bg-rose-50 px-3 py-2.5 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
+            data-test="signing-load-failed"
+          >
+            {{ t('signing-load-failed') }}
+          </div>
+        </template>
+      </DataTable>
     </div>
 
     <div
