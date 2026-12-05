@@ -177,11 +177,11 @@ describe('wave 3 Cloudflare cost optimizations', () => {
       expect(APP_LOG_ACTION_SAMPLE_RATES.app_launch_ready).toBe(APP_LOG_HIGH_VOLUME_SAMPLE_RATE)
       expect(APP_LOG_ACTION_SAMPLE_RATES.native_app_version_changed).toBe(APP_LOG_HIGH_VOLUME_SAMPLE_RATE)
       expect(APP_LOG_ACTION_SAMPLE_RATES.disableAutoUpdateUnderNative).toBe(APP_LOG_HIGH_VOLUME_SAMPLE_RATE)
-      expect(APP_LOG_ACTION_SAMPLE_RATES.download_complete).toBe(APP_LOG_TELEMETRY_SAMPLE_RATE)
+      expect(APP_LOG_ACTION_SAMPLE_RATES.setChannel).toBe(APP_LOG_TELEMETRY_SAMPLE_RATE)
       expect(APP_LOG_ACTION_SAMPLE_RATES.webview_javascript_error).toBe(APP_LOG_VOLUME_SAMPLE_RATE)
 
-      // Critical actions for public live update metrics and failure insights remain 100% unsampled.
-      for (const action of ['get', 'set', 'reset', 'uninstall', 'app_crash', 'download_fail', 'set_fail', 'download_manifest_complete', 'download_zip_complete'])
+      // Critical actions for public live update metrics, delivery stats, and failure insights remain 100% unsampled.
+      for (const action of ['get', 'set', 'set_next', 'reset', 'uninstall', 'app_crash', 'download_0', 'download_complete', 'download_manifest_start', 'download_zip_start', 'download_fail', 'set_fail', 'download_manifest_complete', 'download_zip_complete'])
         expect((APP_LOG_ACTION_SAMPLE_RATES as Record<string, number>)[action]).toBeUndefined()
 
       // Verify nested cohort subset invariant: 1-in-20 ⊂ 1-in-10 ⊂ 1-in-5.
@@ -225,7 +225,7 @@ describe('wave 3 Cloudflare cost optimizations', () => {
       expect(points[3]?.doubles).toEqual([VERSION_USAGE_GET_SAMPLE_RATE])
 
       getRandomSpy.mockImplementationOnce((arr: any) => {
-        arr[0] = 1
+        arr[0] = 0xFFFFFFFF
         return arr
       })
       await writeVersionUsageDataPoint(dataset, '1.2.3', 'com.example.app', 'get', { id: 1, name: 'prod' })

@@ -482,7 +482,7 @@ app.post('/', async (c) => {
   const drizzleClient = getDrizzleClient(pgClient!, { logger: false })
 
   try {
-    return await processStatsEvents(c, drizzleClient, events, isBatch, appStatus, appStatusByAppId, false)
+    return await processStatsEvents(c, drizzleClient, events, { isBatch, appStatus, appStatusByAppId, edgeCache: false })
   }
   finally {
     if (pgClient)
@@ -544,7 +544,7 @@ async function statsWithPluginState(
         ...[...devices].map(id => pluginState.overrideChannelId(id)),
       ])
     }
-    const response = await processStatsEvents(c, drizzle, events, isBatch, appStatus, appStatusByAppId, false, parsedEvents)
+    const response = await processStatsEvents(c, drizzle, events, { isBatch, appStatus, appStatusByAppId, edgeCache: false, parsedEvents })
     markPluginStateResponse(response, lazy.isConnected() ? 'kv-escaped' : 'kv')
     return response
   }
@@ -576,7 +576,7 @@ async function statsWithEdgeCache(
   const lazyClient = createLazyPgClient(c, true)
   try {
     const drizzleClient = getDrizzleClient(lazyClient.client, { logger: false })
-    const response = await processStatsEvents(c, drizzleClient, events, isBatch, appStatus, appStatusByAppId, true)
+    const response = await processStatsEvents(c, drizzleClient, events, { isBatch, appStatus, appStatusByAppId, edgeCache: true })
     const dbQueries = getLazyPgQueryCount(c)
     try {
       response.headers.set('X-Updates-Cache', dbQueries === 0 ? 'hit' : 'miss')
@@ -612,16 +612,21 @@ function resolveParsedStatsEvent(c: Context, event: AppStats, preParsed: PrePars
   return preParsed.value
 }
 
+interface ProcessStatsEventsOptions {
+  isBatch: boolean
+  appStatus: AppStatusResult
+  appStatusByAppId: Map<string, AppStatusResult>
+  edgeCache: boolean
+  parsedEvents?: PreParsedStatsEvent[]
+}
+
 async function processStatsEvents(
   c: Context,
   drizzleClient: ReturnType<typeof getDrizzleClient>,
   events: AppStats[],
-  isBatch: boolean,
-  appStatus: AppStatusResult,
-  appStatusByAppId: Map<string, AppStatusResult>,
-  edgeCache: boolean,
-  parsedEvents?: PreParsedStatsEvent[],
+  options: ProcessStatsEventsOptions,
 ): Promise<Response> {
+  const { isBatch, appStatus, appStatusByAppId, edgeCache, parsedEvents } = options
   const reads = createStatsBatchReads()
   // For single event, process directly and let errors propagate for proper status codes
   if (!isBatch) {

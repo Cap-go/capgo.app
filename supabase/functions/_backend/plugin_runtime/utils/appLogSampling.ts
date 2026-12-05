@@ -19,12 +19,15 @@ export const APP_LOG_HIGH_VOLUME_SAMPLE_RATE = 20
  * `uninstall`, and `fail` stay 100% unsampled for exact rollout auto-pause.
  */
 export const VERSION_USAGE_GET_SAMPLE_RATE = 10
+const VERSION_USAGE_GET_SAMPLE_THRESHOLD = Math.floor(0x100000000 / VERSION_USAGE_GET_SAMPLE_RATE)
 export const VERSION_USAGE_GET_COUNT_SQL = `sum(if(blob3 = 'get', _sample_interval * if(double1 > 0, double1, 1.0), 0))`
 
 export function shouldSampleVersionUsageWrite(action: string): { keep: boolean, sampleRate: number } {
   if (action !== 'get')
     return { keep: true, sampleRate: 0 }
-  const keep = crypto.getRandomValues(new Uint32Array(1))[0]! % VERSION_USAGE_GET_SAMPLE_RATE === 0
+  // Compare against a 32-bit threshold instead of modulo so sampling avoids
+  // biased-random modulo patterns while keeping an exact ~1-in-N rate.
+  const keep = crypto.getRandomValues(new Uint32Array(1))[0]! < VERSION_USAGE_GET_SAMPLE_THRESHOLD
   return { keep, sampleRate: VERSION_USAGE_GET_SAMPLE_RATE }
 }
 
@@ -67,13 +70,8 @@ export const APP_LOG_ACTION_SAMPLE_RATES = {
   disableAutoUpdateToMinor: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
   disableAutoUpdateToPatch: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
   disableAutoUpdateUnderNative: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
-  download_0: APP_LOG_TELEMETRY_SAMPLE_RATE,
-  download_complete: APP_LOG_TELEMETRY_SAMPLE_RATE,
-  download_manifest_start: APP_LOG_TELEMETRY_SAMPLE_RATE,
-  download_zip_start: APP_LOG_TELEMETRY_SAMPLE_RATE,
   native_app_version_changed: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
   setChannel: APP_LOG_TELEMETRY_SAMPLE_RATE,
-  set_next: APP_LOG_TELEMETRY_SAMPLE_RATE,
   webview_dom_content_loaded: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
   webview_javascript_error: APP_LOG_VOLUME_SAMPLE_RATE,
   webview_page_loaded: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
