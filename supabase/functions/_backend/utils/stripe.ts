@@ -39,6 +39,7 @@ export {
   getPlanProductId,
   getStripeWebhookSecret,
   isStripeConfiguredForAccount,
+  isStripeProductId,
   normalizeBillingAccount,
   planProductIdOrFilter,
   resolvePlanCreditProductId,
