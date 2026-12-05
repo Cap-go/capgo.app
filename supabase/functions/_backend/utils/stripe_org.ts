@@ -136,8 +136,11 @@ async function resolveBillingAccountForCreate(c: Context, org: OrgRow): Promise<
   return 'ee'
 }
 
-async function trialPlanNameForCustomer(c: Context, customerId: string, fallbackPlanName?: string | null) {
-  const stripeInfo = await getStripeCustomer(c, customerId)
+async function resolvePlanNameFromStripeInfo(
+  c: Context,
+  stripeInfo: Awaited<ReturnType<typeof getStripeCustomer>>,
+  fallbackPlanName?: string | null,
+) {
   if (stripeInfo?.product_id) {
     const productId = stripeInfo.product_id
     // An invalid product id threw before; only lookup errors fall through to the fallback.
@@ -150,6 +153,24 @@ async function trialPlanNameForCustomer(c: Context, customerId: string, fallback
     return fallbackPlanName
   const plan = await getDefaultPlan(c)
   return plan?.name ?? null
+}
+
+async function trialPlanNameForCustomer(c: Context, customerId: string, fallbackPlanName?: string | null) {
+  const stripeInfo = await getStripeCustomer(c, customerId)
+  return await resolvePlanNameFromStripeInfo(c, stripeInfo, fallbackPlanName)
+}
+
+/**
+ * Resolves the initial trial plan name when an org's Stripe customer was already
+ * provisioned before `on_organization_create` ran (for example via on-demand
+ * provisioning on a billing route). Returns `null` if the customer has already
+ * moved past initial trial state so delayed events never apply stale trial tags.
+ */
+export async function resolveTrialPlanNameForCustomer(c: Context, customerId: string) {
+  const stripeInfo = await getStripeCustomer(c, customerId)
+  if (stripeInfo?.paid_at || stripeInfo?.status)
+    return null
+  return await resolvePlanNameFromStripeInfo(c, stripeInfo)
 }
 
 export async function createStripeCustomer(c: Context, org: Pick<OrgRow, 'id'>) {

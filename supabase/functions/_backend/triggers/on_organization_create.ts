@@ -15,7 +15,7 @@ import { closeClient, getPgClient } from '../utils/pg.ts'
 import { queryJsonOne } from '../utils/pg_rls.ts'
 import { groupIdentifyPosthog } from '../utils/posthog.ts'
 import { resolveSignupAttributionForOrg, resolveSignupAttributionForUser } from '../utils/signup_attribution.ts'
-import { createStripeCustomer, finalizePendingStripeCustomer, isPendingStripeCustomerId } from '../utils/stripe_org.ts'
+import { createStripeCustomer, finalizePendingStripeCustomer, isPendingStripeCustomerId, resolveTrialPlanNameForCustomer } from '../utils/stripe_org.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
 import { backgroundTask } from '../utils/utils.ts'
 
@@ -104,6 +104,9 @@ async function processOrgCreate(c: Context<MiddlewareKeyVariables>, pg: PgClient
   }
   else if (isPendingStripeCustomerId(org.customer_id)) {
     trialPlanName = await finalizePendingStripeCustomer(c, org)
+  }
+  else {
+    trialPlanName = await resolveTrialPlanNameForCustomer(c, org.customer_id)
   }
 
   // Direct-offer (paid ads) creators never had a trial: tag offer=direct, no trial tags.
