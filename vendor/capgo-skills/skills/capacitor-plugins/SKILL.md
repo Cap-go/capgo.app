@@ -42,7 +42,7 @@ Do not use (load the sibling skill instead):
 1. **Inspect first.** Read `package.json` (`@capacitor/core` version), `capacitor.config.*`, and check whether iOS uses SPM (`ios/App/CapApp-SPM/Package.swift`) or CocoaPods (`ios/App/Podfile`). Run `npx cap ls` to see what is already linked.
 2. **Pick the package.**
    - An official `@capacitor/*` package exists and covers the need: default to it. Load its reference from the index below.
-   - No official package, or it lacks a required feature: load `references/capgo-plugin-index.md` and pick the exact `@capgo/*` name. State why it fits better.
+   - No official package, or it lacks a required feature: load `references/capgo-plugin-index.md`, open the part file listed for candidate packages, and pick the exact `@capgo/*` name. State why it fits better.
    - Never recommend a package name that is not in a reference file without checking `npm view <pkg> version` first.
 3. **Install with the matching major:**
 
@@ -57,7 +57,7 @@ Do not use (load the sibling skill instead):
 
 ## Capgo Plugin Index
 
-`references/capgo-plugin-index.md` is the complete Capgo plugin source, generated from Cap-go GitHub `package.json` and `src/definitions.ts`: npm name, purpose, install command, platforms, key API methods, docs and repo links for every public non-archived package. `references/capgo-plugin-catalog.md` is the compact table of the same set. Load the index before recommending any `@capgo/*` package and use the exact name from it.
+`references/capgo-plugin-index.md` is the complete Capgo plugin source, generated from Cap-go GitHub `package.json` and `src/definitions.ts`. It lists every public non-archived package and points to a `capgo-plugin-index-part-<n>.md` file with its npm name, purpose, install command, platforms, key API methods, docs and repo links. `references/capgo-plugin-catalog.md` is the compact table of the same set. Load the index before recommending any `@capgo/*` package and use the exact name from it.
 
 Use the bundled index for consumer projects. Index regeneration belongs to the `capgo-skills` maintainer workflow; do not extract GitHub credentials or run repository-maintenance scripts while selecting a plugin for an app.
 
@@ -135,7 +135,7 @@ Official `@capacitor/*` packages (install, native config, usage, gotchas):
 | Toast | `references/capacitor-toast.md` |
 | Apple Watch UI (experimental) | `references/capacitor-watch.md` |
 
-Capgo plugins: `references/capgo-plugin-index.md` (150 packages: full API methods, events, config keys, and per-release deltas since 2026-09-11) and `references/capgo-plugin-catalog.md` (compact table).
+Capgo plugins: `references/capgo-plugin-index.md` (150 packages, with details in `capgo-plugin-index-part-*.md`: full API methods, events, config keys, and per-release deltas since 2026-09-11) and `references/capgo-plugin-catalog.md` (compact table).
 
 Capgo deep references (recent API changes):
 

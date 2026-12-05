@@ -50,6 +50,16 @@ describe('published skill catalog', () => {
     expect(listLibrarySkills('zzzz-no-such-skill')).toEqual([])
   })
 
+  it('returns every published file through capgo_get_skill within the hosted result limit', async () => {
+    const tool = MCP_TOOLS_BY_NAME.get('capgo_get_skill')!
+    for (const skill of catalog.skills) {
+      for (const file of skill.resources) {
+        const result = await tool.run({ uri: skill.uri, resourceUri: file.uri }, context())
+        expect(result.isError, `${file.uri} must fit in one capgo_get_skill result`).toBeFalsy()
+      }
+    }
+  })
+
   it.concurrent.each(catalog.skills)('serves exact source bytes and digests for $frontmatter.name', async (skill) => {
     const source = (await listMcpSkillSources(root)).find(path => path.endsWith(`/${skill.frontmatter.name}`))!
     const sourceBytes = await readFile(join(root, source, 'SKILL.md'))

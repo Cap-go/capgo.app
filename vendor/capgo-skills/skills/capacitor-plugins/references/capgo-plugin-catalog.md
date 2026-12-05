@@ -2,7 +2,7 @@
 
 Complete catalog of canonical Capgo Capacitor plugin packages from the [Cap-go](https://github.com/Cap-go) GitHub organization and [capgo.app/plugins](https://capgo.app/plugins/). Excludes archived repositories.
 
-For install commands, platforms, key API methods, and documentation links, use `capgo-plugin-index.md` in this folder.
+For install commands, platforms, key API methods, and documentation links, use `capgo-plugin-index.md` in this folder (it points to the part file holding each package).
 
 ```bash
 npm install <exact-package-name>
