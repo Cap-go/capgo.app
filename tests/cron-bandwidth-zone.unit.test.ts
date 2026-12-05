@@ -22,7 +22,7 @@ const ZONE = '7fe39404d772c5a0b4444f5a0475a586'
 const ZONE_B = 'df17bdd2be16ca09f5232058ce5790ce'
 const ORG = '046a36ac-e03c-4590-9257-bd6c9dba9ee8'
 const ORG_B = '9d3c3b1a-1111-4222-8333-444455556666'
-const DATE = new Date().toISOString().slice(0, 10)
+const DATE = '2026-11-02'
 
 const group = (count: number, edgeResponseBytes: number) => ({ count, sum: { edgeResponseBytes }, dimensions: { date: DATE } })
 const settings = { data: { viewer: { zones: [{ settings: { httpRequestsAdaptiveGroups: { maxDuration: 2_764_800, notOlderThan: 7_776_000 } } }] } }, errors: null }
@@ -35,6 +35,8 @@ describe('cron_bandwidth_zone', () => {
   let fetchMock: ReturnType<typeof vi.fn>
 
   beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(`${DATE}T12:00:00Z`))
     vi.clearAllMocks()
     resetZoneBandwidthCaches()
     mocks.query.mockResolvedValue({ rows: [] })
@@ -55,6 +57,7 @@ describe('cron_bandwidth_zone', () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     vi.unstubAllEnvs()
     vi.unstubAllGlobals()
   })

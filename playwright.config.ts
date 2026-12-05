@@ -72,8 +72,8 @@ else {
  */
 export default defineConfig({
   testDir: './playwright/e2e',
-  /* Keep browser runs serial to avoid edge runtime CPU cancellations. */
-  fullyParallel: false,
+  /* Keep full-stack browser runs serial to avoid shared-DB/edge races; static fixture jobs opt in. */
+  fullyParallel: env.PLAYWRIGHT_FULLY_PARALLEL === 'true',
   /* Fail the build on CI if you accidentally left test.only in the source code. */
   forbidOnly: !!env.CI,
   /* Never retry, the entire thing is stateful and retries will never succeed because of the modifications to supabase in the previous attempt */
