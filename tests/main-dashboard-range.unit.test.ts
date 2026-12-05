@@ -111,6 +111,56 @@ describe('main store dashboard range normalization', () => {
     expect(mockFindBestPlan).toHaveBeenCalledWith(expect.objectContaining({ storage: 2 * 1024 ** 3 }))
   })
 
+  it('sizes the plan suggestion from the current cycle only, at the given pace', async () => {
+    // Ten days of 100 MAU and 600 build seconds: five before the cycle, five in it.
+    mockGetAllDashboard.mockResolvedValueOnce({
+      byApp: [],
+      global: Array.from({ length: 10 }, (_, index) => ({
+        bandwidth: 0,
+        build_time_seconds: 600,
+        date: `2026-04-${String(index + 1).padStart(2, '0')}`,
+        get: 0,
+        mau: 100,
+        storage: 0,
+        storage_byte_hours: 0,
+      })),
+    })
+    const { useMainStore } = await import('../src/stores/main.ts')
+    const store = useMainStore()
+
+    await store.updateDashboard('org-trial-pace', undefined, undefined, { cycleStart: '2026-04-06T09:30:00Z', paceFactor: 4 })
+
+    expect(mockFindBestPlan).toHaveBeenCalledWith({ mau: 500 * 4, storage: 0, build_time_unit: 3000 * 4 })
+  })
+
+  it('does not reuse a pending request sized for other billing inputs', async () => {
+    const { useMainStore } = await import('../src/stores/main.ts')
+    const store = useMainStore()
+
+    await Promise.all([
+      store.updateDashboard('org-trial-to-paying', undefined, undefined, { cycleStart: null, paceFactor: 4 }),
+      store.updateDashboard('org-trial-to-paying', undefined, undefined, { cycleStart: null, paceFactor: 1 }),
+      store.updateDashboard('org-trial-to-paying', undefined, undefined, { cycleStart: null, paceFactor: 1 }),
+    ])
+
+    // The paying request is fetched on its own (the third call reuses it), and
+    // only it publishes a plan: the trial-sized request is superseded.
+    expect(mockGetAllDashboard).toHaveBeenCalledTimes(2)
+    expect(mockFindBestPlan).toHaveBeenCalledTimes(1)
+    expect(mockFindBestPlan).toHaveBeenCalledWith(expect.objectContaining({ mau: store.totalStats.mau }))
+  })
+
+  it('counts every day of the range when the cycle start is unknown', async () => {
+    const { planUsageInCycle } = await import('../src/stores/main.ts')
+    const days = [
+      { date: '2026-04-01', mau: 10, build_time_seconds: 60 },
+      { date: '2026-04-02', mau: 20, build_time_seconds: 120 },
+    ]
+    expect(planUsageInCycle(days, null)).toEqual({ mau: 30, build_time_seconds: 180 })
+    expect(planUsageInCycle(days, 'not a date')).toEqual({ mau: 30, build_time_seconds: 180 })
+    expect(planUsageInCycle(days, '2026-04-02T00:00:00Z')).toEqual({ mau: 20, build_time_seconds: 120 })
+  })
+
   it('coalesces concurrent global dashboard statistics requests but still allows a later refresh', async () => {
     const { useMainStore } = await import('../src/stores/main.ts')
     const store = useMainStore()

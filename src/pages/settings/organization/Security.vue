@@ -1346,7 +1346,7 @@ onMounted(async () => {
             </div>
 
             <!-- Policy Configuration (shown when enabled) -->
-            <div v-if="policyEnabled" class="pl-4 space-y-4 border-l-2 border-blue-500">
+            <div v-if="policyEnabled" class="p-4 space-y-4 border border-gray-200 rounded-lg dark:border-gray-700">
               <!-- Minimum Length -->
               <div class="flex items-center justify-between">
                 <label for="password-policy-min-length" class="dark:text-white text-slate-800">{{ t('minimum-length') }}</label>
@@ -1589,7 +1589,7 @@ onMounted(async () => {
               </div>
 
               <!-- Max expiration days (shown when require expiration is enabled) -->
-              <div v-if="requireApikeyExpiration" class="pl-4 border-l-2 border-blue-500">
+              <div v-if="requireApikeyExpiration" class="p-4 border border-gray-200 rounded-lg dark:border-gray-700">
                 <div class="flex items-center justify-between">
                   <div>
                     <label for="max-apikey-expiration-days" class="dark:text-white text-slate-800">{{ t('max-apikey-expiration-days') }}</label>

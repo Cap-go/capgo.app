@@ -18,6 +18,7 @@ import { reset } from '~/services/posthog'
 import { clearSimulatorSessions } from '~/services/simulatorSessions'
 import { billableStorageBytes } from '~/services/storageUsage'
 import { setWebsitePaidUserCookie } from '~/services/websiteAuthCookie'
+import { atCyclePace } from '../../supabase/functions/shared/plan-usage-pace'
 import { createDeferredPromise } from '../utils/promise'
 
 interface TotalStats {
@@ -25,6 +26,26 @@ interface TotalStats {
   storage: number
   bandwidth: number
   build_time_seconds: number
+}
+
+interface DashboardPlanFit {
+  /** Start of the org's billing cycle; usage before it does not count toward plan fit. */
+  cycleStart?: string | null
+  /** Pace factor for MAU and build time (1 = usage so far). */
+  paceFactor?: number
+}
+
+/** MAU and build time of the days from the cycle start (all days when it is unknown). */
+export function planUsageInCycle(days: readonly Pick<AppUsageGlobal, 'date' | 'mau' | 'build_time_seconds'>[], cycleStart?: string | null) {
+  const startMs = cycleStart ? Date.parse(cycleStart) : Number.NaN
+  const startDate = Number.isFinite(startMs) ? new Date(startMs).toISOString().slice(0, 10) : null
+  return days.reduce((acc, day) => {
+    if (startDate && day.date.slice(0, 10) < startDate)
+      return acc
+    acc.mau += day.mau
+    acc.build_time_seconds += day.build_time_seconds
+    return acc
+  }, { mau: 0, build_time_seconds: 0 })
 }
 
 export const useMainStore = defineStore('main', () => {
@@ -56,7 +77,7 @@ export const useMainStore = defineStore('main', () => {
   const dashboardFetched = ref<boolean>(false)
   const _initialLoadPromise = ref(createDeferredPromise<boolean>())
   let dashboardLoadId = 0
-  let dashboardRequest: { orgId: string, start: string, end: string, generation: number, promise: Promise<void> } | undefined
+  let dashboardRequest: { orgId: string, start: string, end: string, planFitKey: string, generation: number, promise: Promise<void> } | undefined
 
   const totalDownload = ref<number>(0)
 
@@ -145,10 +166,17 @@ export const useMainStore = defineStore('main', () => {
     return (getDaysBetweenDates(startDate, currentDate) % daysInMonth || daysInMonth) - 1
   }
 
-  const updateDashboard = async (currentOrgId: string, rangeStart?: string, rangeEnd?: string) => {
+  /**
+   * `planFit` sizes the plan suggestion (see dashboardPlanFit): MAU and build time
+   * count only the days from `cycleStart` (the range also covers the previous
+   * cycle), then scale by `paceFactor` so a trial is sized for its whole cycle.
+   */
+  const updateDashboard = async (currentOrgId: string, rangeStart?: string, rangeEnd?: string, planFit: DashboardPlanFit = {}) => {
     const { start, end } = normalizeDashboardDateRange(rangeStart, rangeEnd)
     const generation = authGeneration.value
-    if (dashboardRequest?.orgId === currentOrgId && dashboardRequest.start === start && dashboardRequest.end === end && dashboardRequest.generation === generation)
+    // A request sized for other billing inputs (a trial that just started paying) is not reused.
+    const planFitKey = `${planFit.cycleStart ?? ''}|${planFit.paceFactor ?? 1}`
+    if (dashboardRequest?.orgId === currentOrgId && dashboardRequest.start === start && dashboardRequest.end === end && dashboardRequest.planFitKey === planFitKey && dashboardRequest.generation === generation)
       return dashboardRequest.promise
 
     if (dashboardOrgId.value !== currentOrgId)
@@ -174,7 +202,13 @@ export const useMainStore = defineStore('main', () => {
         const storageByteHours = dashboard.value.reduce((acc, cur) => acc + (cur.storage_byte_hours ?? 0), 0)
         totalStats.value = { ...getTotalStats(), storage: billableStorageBytes(storageByteHours, start, end) }
 
-        const plan = await findBestPlan(totalStats.value)
+        const cycleUsage = planUsageInCycle(dashboard.value, planFit.cycleStart)
+        const paceFactor = planFit.paceFactor ?? 1
+        const plan = await findBestPlan({
+          mau: atCyclePace(cycleUsage.mau, paceFactor),
+          storage: totalStats.value.storage,
+          build_time_unit: atCyclePace(cycleUsage.build_time_seconds, paceFactor),
+        })
         if (!isCurrent())
           return
         bestPlan.value = plan
@@ -193,7 +227,7 @@ export const useMainStore = defineStore('main', () => {
         dashboardRequest = undefined
     })
 
-    dashboardRequest = { orgId: currentOrgId, start, end, generation, promise: request }
+    dashboardRequest = { orgId: currentOrgId, start, end, planFitKey, generation, promise: request }
     return request
   }
 

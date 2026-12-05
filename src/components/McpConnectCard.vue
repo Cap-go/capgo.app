@@ -37,8 +37,6 @@ async function copyHostedUrl() {
     data-test="mcp-connect-card"
     class="relative overflow-hidden rounded-xl border border-primary-500/20 bg-white px-5 py-5 shadow-sm md:px-6 dark:border-primary-500/40 dark:bg-slate-800/60"
   >
-    <div class="absolute inset-y-0 left-0 w-1 bg-primary-500" />
-
     <div class="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
       <div class="flex min-w-0 gap-4">
         <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary-500/10 text-primary-500 ring-1 ring-primary-500/15 dark:bg-primary-500/25 dark:text-slate-300 dark:ring-primary-500/30">

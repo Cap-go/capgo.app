@@ -1,3 +1,5 @@
+import { cycleUsagePaceFactor } from '../../supabase/functions/shared/plan-usage-pace'
+
 /** Org with credits but no active paid plan and no trial left. */
 export function isCreditsOnlyOrg(org: {
   paying?: boolean | null
@@ -7,6 +9,36 @@ export function isCreditsOnlyOrg(org: {
   if (!org)
     return false
   return !org.paying && (org.trial_left ?? 0) <= 0 && Number(org.credit_available ?? 0) > 0
+}
+
+/**
+ * Pace factor for sizing a trial's plan: a trial that used its plan early in the
+ * cycle needs a plan sized for the whole cycle at that pace, not the plan it
+ * picked at signup. 1 for any org that is not in a running trial.
+ */
+export function trialUsagePaceFactor(org: {
+  paying?: boolean | null
+  trial_left?: number | null
+  subscription_start?: string | null
+  subscription_end?: string | null
+} | null | undefined, nowMs = Date.now()): number {
+  if (!org || org.paying || (org.trial_left ?? 0) <= 0)
+    return 1
+  return cycleUsagePaceFactor(org.subscription_start, org.subscription_end, nowMs)
+}
+
+/**
+ * The billing inputs dashboardPlanFit depends on, as a key that changes only when
+ * they do: trial days counting down keep the same key, starting to pay does not.
+ */
+export function planFitBillingKey(org: Parameters<typeof trialUsagePaceFactor>[0]): string {
+  const inTrial = !!org && !org.paying && (org.trial_left ?? 0) > 0
+  return `${inTrial}|${org?.subscription_start ?? ''}|${org?.subscription_end ?? ''}`
+}
+
+/** How the dashboard sizes the plan suggestion for an org: its current cycle, at the trial's pace. */
+export function dashboardPlanFit(org: Parameters<typeof trialUsagePaceFactor>[0]) {
+  return { cycleStart: org?.subscription_start ?? null, paceFactor: trialUsagePaceFactor(org) }
 }
 
 export type OrgBillingStatusKind

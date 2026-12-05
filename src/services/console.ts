@@ -715,13 +715,14 @@ export async function getCurrentPlanNameOrg(orgId?: string): Promise<string> {
   return data ?? DEFAULT_PLAN_NAME
 }
 
-/** Smallest plan that fits MAU and storage. Bandwidth is unlimited on every plan, so it never counts. */
-export async function findBestPlan(stats: Pick<Database['public']['Functions']['find_best_plan_v3']['Args'], 'mau' | 'storage'>): Promise<string> {
+/** Smallest plan that fits MAU, storage and build time. Bandwidth is unlimited on every plan, so it never counts. */
+export async function findBestPlan(stats: Pick<Database['public']['Functions']['find_best_plan_v3']['Args'], 'mau' | 'storage' | 'build_time_unit'>): Promise<string> {
   const { data, error } = await useConsole()
     .rpc('find_best_plan_v3', {
       mau: stats.mau ?? 0,
       bandwidth: 0,
       storage: stats.storage,
+      build_time_unit: stats.build_time_unit ?? 0,
     })
     .single()
   if (error)

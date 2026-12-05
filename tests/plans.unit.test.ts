@@ -933,6 +933,29 @@ describe('userAbovePlan overage billing cycle', () => {
     )
   })
 
+  it.each([
+    { label: 'a trial sizes the plan for the whole cycle at its pace', trial: true, mau: 6000 },
+    { label: 'a paying org sizes the plan for its usage so far', trial: false, mau: 1500 },
+  ])('$label', async ({ trial, mau }) => {
+    const orgId = `org-upgrade-pace-${trial ? 'trial' : 'paying'}`
+    // Day 7 of a 28-day cycle: 1,500 MAU so far is 6,000 MAU by the end at this pace.
+    const cycleStart = new Date(Math.floor(Date.now() / 86_400_000) * 86_400_000 - 6 * 86_400_000)
+    const cycleEnd = new Date(cycleStart.getTime() + 28 * 86_400_000)
+    rpcMock.mockImplementation((name: string) => ({
+      single: vi.fn(async () => ({ data: name === 'get_cycle_info_org'
+        ? { subscription_anchor_start: cycleStart.toISOString(), subscription_anchor_end: cycleEnd.toISOString() }
+        : name === 'find_best_plan_v3' ? 'Maker' : { overage_unpaid: 500 }, error: null })),
+    }))
+    const org = payingOrg()
+    if (trial) {
+      org.stripe_info.status = 'canceled' as any
+      org.stripe_info.trial_at = new Date(Date.now() + 8 * 86_400_000).toISOString() as any
+    }
+    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    await handleOrgNotificationsAndEvents(createContext(), org, orgId, false, ZERO_USAGE, replayDrizzle as any)
+    expect(rpcMock).toHaveBeenCalledWith('find_best_plan_v3', { mau, bandwidth: 0, storage: 0, build_time_unit: 0 })
+  })
+
   it('warns paying build-only orgs that never uploaded a bundle', async () => {
     // "onboarding" in the id makes isOnboardedOrg false, like an org with native builds but no bundle.
     const orgId = 'org-onboarding-build-only-paying'

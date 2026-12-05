@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import type { PlanUsage } from './supabase.ts'
 import type { Database } from './supabase.types.ts'
 import { sql } from 'drizzle-orm'
+import { atCyclePace, cycleUsagePaceFactor } from '../../shared/plan-usage-pace.ts'
 import { maybeAutoTopUpCredits } from './credit_auto_top_up.ts'
 import { closeClient, getDrizzleClient, getPgClient } from './pg.ts'
 import { quickError } from './hono.ts'
@@ -529,10 +530,15 @@ async function userAbovePlan(c: Context, org: {
     return { exceededFlags, needsUpgrade: true }
   }
 
+  // A trial that ran out of its plan early in the cycle needs a plan sized for a
+  // whole month at that pace, not the plan it picked at signup.
+  const paceFactor = getTrialEmailDetails(org.stripe_info).is_trial === 'true'
+    ? cycleUsagePaceFactor(billingCycle?.subscription_anchor_start, billingCycle?.subscription_anchor_end)
+    : 1
   const bestPlan = await findBestPlan(c, {
-    mau: totalStats.mau,
+    mau: atCyclePace(Number(totalStats.mau ?? 0), paceFactor),
     storage: totalStats.storage,
-    build_time_unit: totalStats.build_time_unit,
+    build_time_unit: atCyclePace(Number(totalStats.build_time_unit ?? 0), paceFactor),
   })
 
   // If the calculated best plan ranks lower than the current one, the org is over-provisioned, so skip upgrade nudges.
