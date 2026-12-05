@@ -37,7 +37,7 @@ describe('Bento templates', () => {
     expect(renderedSnippet).not.toMatch(/\{[{%]/)
     // Gated templates render an empty subject until their gate passes; every
     // other template must keep a preview line for unknown or missing data.
-    if (snippet && (await engine.parseAndRender(subject, emptyContext)).trim())
+    if ((await engine.parseAndRender(subject, emptyContext)).trim())
       expect(renderedSnippet.trim()).not.toBe('')
     expect(source).not.toContain('unsubscribe_url')
     expect(source).not.toMatch(/>\s*Unsubscribe\s*</i)
