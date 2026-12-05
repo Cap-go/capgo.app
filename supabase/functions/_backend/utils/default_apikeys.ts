@@ -35,7 +35,7 @@ inserted AS (
   )
   SELECT
     $1::uuid,
-    gen_random_uuid()::text,
+    'capgo_' || gen_random_uuid()::text,
     NULL,
     default_key.name
   FROM default_keys AS default_key
