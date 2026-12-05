@@ -42,6 +42,8 @@ npx @capgo/cli@latest bundle upload --channel production --min-update-version <f
 
 The minimum update version is enforced only on a `metadata` channel. With the default `major` policy, old binaries of the same major version still receive the bundle, and a `metadata` channel without a minimum version rejects the upload. Pass the first native version that ships the change explicitly: `--auto-min-update-version` keeps the channel's previous minimum when the native package list looks unchanged (for example a permission or entitlement change), so old binaries would stay eligible.
 
+The minimum is compared with the native version each device reports to Capgo: the app version, or `plugins.CapacitorUpdater.version` when that is set in `capacitor.config`. Before relying on it, check in the Capgo dashboard (Devices) that binaries without the change report a lower version than the first binary with it. If an old binary already reports that version or higher (for example a hard-coded `CapacitorUpdater.version` that does not follow the store version), the minimum does not exclude it: keep the runtime guard instead.
+
 ## Procedure
 
 ### Step 1: List native changes since the oldest supported binary
