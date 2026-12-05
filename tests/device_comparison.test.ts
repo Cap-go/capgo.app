@@ -5,6 +5,7 @@ import * as pluginRuntimeDeviceComparison from '../supabase/functions/_backend/p
 import {
   buildNormalizedDeviceForWrite,
   canSkipDeviceInfoWrite,
+  COUNTRY_CODE_ONLY_REFRESH_TTL_SECONDS,
   DEVICE_INFO_REFRESH_TTL_SECONDS,
   hasComparableDeviceChanged,
   normalizeDeviceCountryCode,
@@ -359,15 +360,42 @@ describe('canSkipDeviceInfoWrite (trackDevicesCF colo cache)', () => {
     expect(canSkipDeviceInfoWrite(undefined, cachedDevice, nowMs)).toBe(false)
   })
 
-  it('forces a refresh once the last write is older than the one-day TTL, even if unchanged', () => {
+  it('forces a refresh once the last write is older than the seven-day TTL, even if unchanged', () => {
+    expect(DEVICE_INFO_REFRESH_TTL_SECONDS).toBe(7 * 86400)
+    expect(canSkipDeviceInfoWrite(cachedAt(24 * 60 * 60 * 1000), cachedDevice, nowMs)).toBe(true)
     expect(canSkipDeviceInfoWrite(cachedAt(ttlMs), cachedDevice, nowMs)).toBe(false)
-    expect(canSkipDeviceInfoWrite(cachedAt(24 * 60 * 60 * 1000), cachedDevice, nowMs)).toBe(false)
     // Entries written under the previous one-year cache max-age.
     expect(canSkipDeviceInfoWrite(cachedAt(200 * 24 * 60 * 60 * 1000), cachedDevice, nowMs)).toBe(false)
   })
 
   it('forces a write when the device changed (for example a rollback)', () => {
     expect(canSkipDeviceInfoWrite(cachedAt(60_000, { version_name: '1.0.0' }), cachedDevice, nowMs)).toBe(false)
+  })
+
+  it('throttles country_code-only flips to one hour while allowing first country and real field changes immediately', () => {
+    const withCountry = { ...cachedDevice, country_code: 'DE' }
+    const countryTtlMs = COUNTRY_CODE_ONLY_REFRESH_TTL_SECONDS * 1000
+    // Known country -> different country within 1h is skipped (synthetic multi-region probes).
+    expect(canSkipDeviceInfoWrite(cachedAt(60_000, { country_code: 'US' }), withCountry, nowMs)).toBe(true)
+    expect(canSkipDeviceInfoWrite(cachedAt(countryTtlMs - 1, { country_code: 'US' }), withCountry, nowMs)).toBe(true)
+    // Once 1h passes, real travelers update their country.
+    expect(canSkipDeviceInfoWrite(cachedAt(countryTtlMs, { country_code: 'US' }), withCountry, nowMs)).toBe(false)
+    // First known country (cached had no country_code) writes immediately.
+    expect(canSkipDeviceInfoWrite(cachedAt(60_000), withCountry, nowMs)).toBe(false)
+    // Country + another field changing together writes immediately.
+    expect(canSkipDeviceInfoWrite(cachedAt(60_000, { country_code: 'US', version_name: '1.0.0' }), withCountry, nowMs)).toBe(false)
+  })
+
+  it('skips stale snippet edge replays whose eventTime predates cached_at', () => {
+    // Live write happened 10s ago with v2.0.0; replay from 2m ago still carried v1.0.0.
+    const cached = cachedAt(10_000)
+    const staleReplayDevice = { ...cachedDevice, version_name: '1.0.0' }
+    expect(canSkipDeviceInfoWrite(cached, staleReplayDevice, nowMs, DEVICE_INFO_REFRESH_TTL_SECONDS, nowMs - 120_000)).toBe(true)
+    // A replay newer than cached_at still writes the state change.
+    expect(canSkipDeviceInfoWrite(cached, staleReplayDevice, nowMs, DEVICE_INFO_REFRESH_TTL_SECONDS, nowMs - 5_000)).toBe(false)
+    // Clock-skewed future cached_at is never trusted to suppress a replay.
+    const futureCached = { ...cached, cached_at: new Date(nowMs + 60_000).toISOString() }
+    expect(canSkipDeviceInfoWrite(futureCached, staleReplayDevice, nowMs, DEVICE_INFO_REFRESH_TTL_SECONDS, nowMs - 120_000)).toBe(false)
   })
 
   it('forces a write for missing, invalid or future write timestamps', () => {
@@ -379,7 +407,10 @@ describe('canSkipDeviceInfoWrite (trackDevicesCF colo cache)', () => {
 
   it('keeps the plugin_runtime copy in sync', () => {
     expect(pluginRuntimeDeviceComparison.DEVICE_INFO_REFRESH_TTL_SECONDS).toBe(DEVICE_INFO_REFRESH_TTL_SECONDS)
+    expect(pluginRuntimeDeviceComparison.COUNTRY_CODE_ONLY_REFRESH_TTL_SECONDS).toBe(COUNTRY_CODE_ONLY_REFRESH_TTL_SECONDS)
     expect(pluginRuntimeDeviceComparison.canSkipDeviceInfoWrite(cachedAt(60_000), cachedDevice, nowMs)).toBe(true)
     expect(pluginRuntimeDeviceComparison.canSkipDeviceInfoWrite(cachedAt(ttlMs + 1), cachedDevice, nowMs)).toBe(false)
+    expect(pluginRuntimeDeviceComparison.canSkipDeviceInfoWrite(cachedAt(60_000, { country_code: 'US' }), { ...cachedDevice, country_code: 'FR' }, nowMs)).toBe(true)
+    expect(pluginRuntimeDeviceComparison.canSkipDeviceInfoWrite(cachedAt(10_000), { ...cachedDevice, version_name: '1.0.0' }, nowMs, DEVICE_INFO_REFRESH_TTL_SECONDS, nowMs - 120_000)).toBe(true)
   })
 })

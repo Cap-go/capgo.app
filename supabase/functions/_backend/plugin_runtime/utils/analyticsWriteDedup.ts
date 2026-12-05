@@ -18,8 +18,13 @@ export const ANALYTICS_CACHE_TIMEOUT_MS = 150
 const DEVICE_USAGE_MEMORY_MAX_ENTRIES = 50_000
 const DEVICE_USAGE_MEMORY_TTL_MS = 24 * 60 * 60 * 1000
 
+const MANIFEST_FILE_FAIL_MAX_PER_WINDOW = 3
+const MANIFEST_FILE_FAIL_WINDOW_MS = 5 * 60 * 1000
+const MANIFEST_FILE_FAIL_MEMORY_MAX_ENTRIES = 20_000
+
 const deviceUsageMemory = new Map<string, number>()
 const deviceUsageInFlight = new Map<string, Promise<void>>()
+const manifestFileFailCounts = new Map<string, { count: number, windowStartMs: number }>()
 
 // DEVICE_INFO intentionally coalesces only concurrent in-flight writes per
 // isolate (no long-lived isolate-local snapshot), so non-concurrent calls always
@@ -123,9 +128,36 @@ export function dedupeDeviceInfoWrite(
   return work.then(() => outcome)
 }
 
+/**
+ * Cap per-file `download_manifest_file_fail` bursts in-isolate to the first 3
+ * failures per `(app_id, device_id, bundle_version)` per 5-minute window.
+ * Preserves affected-device counts and initial failing file diagnostics while
+ * stopping 50-500x retry storms from a single broken manifest download.
+ */
+export function allowManifestFileFailLog(
+  appId: string,
+  deviceId: string,
+  versionName: string,
+  nowMs = Date.now(),
+): boolean {
+  const colonIdx = versionName.indexOf(':')
+  const bundleVersion = colonIdx > 0 ? versionName.slice(0, colonIdx) : versionName
+  const key = `${appId}\0${deviceId.toLowerCase()}\0${bundleVersion}`
+  const existing = getLru(manifestFileFailCounts, key)
+  if (!existing || nowMs - existing.windowStartMs >= MANIFEST_FILE_FAIL_WINDOW_MS) {
+    setLru(manifestFileFailCounts, key, { count: 1, windowStartMs: nowMs }, MANIFEST_FILE_FAIL_MEMORY_MAX_ENTRIES)
+    return true
+  }
+  if (existing.count >= MANIFEST_FILE_FAIL_MAX_PER_WINDOW)
+    return false
+  existing.count += 1
+  return true
+}
+
 /** Clear in-isolate Analytics Engine dedup state (unit tests only). */
 export function resetAnalyticsWriteDedupForTests() {
   deviceUsageMemory.clear()
   deviceUsageInFlight.clear()
   deviceInfoInFlight.clear()
+  manifestFileFailCounts.clear()
 }

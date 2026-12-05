@@ -2,12 +2,23 @@ import type { Context } from 'hono'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildReadBandwidthUsageQuery as buildPluginReadBandwidthUsageQuery, buildReadDevicesCFQuery as buildPluginReadDevicesCFQuery, trackBandwidthUsageCF as trackPluginBandwidthUsageCF } from '../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts'
 import { lintAnalyticsEngineSql } from '../supabase/functions/_backend/utils/analyticsEngineSqlLint.ts'
-import { BANDWIDTH_EVENT_TIME_SQL, buildDeviceIdsByInstallSourcesQuery, buildReadBandwidthUsageQuery, buildReadDevicesCFQuery, countDevicesCF, countInstallSourcesCF, formatDateCF, readBandwidthUsageCF, readDeviceUsageCF, readDevicesCF, readStatsVersionCF, trackBandwidthUsageCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
+import { BANDWIDTH_EVENT_TIME_SQL, buildDeviceIdsByInstallSourcesQuery, buildDeviceLastSeenFromUsageCFQuery, buildReadBandwidthUsageQuery, buildReadDevicesCFQuery, countDevicesCF, countInstallSourcesCF, enrichDevicesUpdatedAtFromUsageCF, formatDateCF, readBandwidthUsageCF, readDeviceUsageCF, readDevicesCF, readStatsVersionCF, trackBandwidthUsageCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
+import { readDevices } from '../supabase/functions/_backend/utils/stats.ts'
 import { readDevicesSB, readStatsVersionSB } from '../supabase/functions/_backend/utils/supabase.ts'
 
 const pgMocks = vi.hoisted(() => ({
   getPgClient: vi.fn(),
+  runtimeKey: 'node',
 }))
+
+vi.mock('hono/adapter', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('hono/adapter')>()
+  return {
+    ...actual,
+    getRuntimeKey: () => pgMocks.runtimeKey,
+    env: (c: any, runtime?: any) => (pgMocks.runtimeKey === 'workerd' ? c?.env ?? {} : actual.env(c, runtime)),
+  }
+})
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
@@ -31,6 +42,7 @@ function createContextMock() {
 
 beforeEach(() => {
   pgMocks.getPgClient.mockReset()
+  pgMocks.runtimeKey = 'node'
   vi.unstubAllGlobals()
 })
 
@@ -286,6 +298,109 @@ describe('buildReadDevicesCFQuery', () => {
     expect(query).toContain(installSourceArgMax)
     expect(devices).toHaveLength(1)
     expect(devices[0]?.install_source).toBe('app_store')
+  })
+
+  it('builds a valid device_usage last_seen lookup query and enriches device updated_at', async () => {
+    const query = buildDeviceLastSeenFromUsageCFQuery('com.example.app', ['dev-a', 'dev-b'])
+    expect(lintAnalyticsEngineSql(query)).toEqual([])
+    expect(query).toContain('FROM device_usage')
+    expect(query).toContain(`blob1 IN ('dev-a', 'dev-b')`)
+
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      meta: [
+        { name: 'device_id', type: 'String' },
+        { name: 'last_seen', type: 'DateTime' },
+      ],
+      data: [
+        { device_id: 'dev-a', last_seen: '2026-04-10T12:00:00Z' },
+        { device_id: 'dev-b', last_seen: '2026-04-01T08:00:00Z' },
+      ],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const ctx = createContextMock()
+    ;(ctx.env as any).DEVICE_USAGE = {}
+    const devices = [
+      { device_id: 'dev-a', updated_at: '2026-04-04 03:05:59' },
+      { device_id: 'dev-b', updated_at: '2026-04-08 10:00:00' },
+    ] as any[]
+
+    await enrichDevicesUpdatedAtFromUsageCF(ctx as unknown as Context, 'com.example.app', devices)
+    expect(devices[0].updated_at).toBe('2026-04-10 12:00:00')
+    // Never moves updated_at backward when device_info is already newer than device_usage.
+    expect(devices[1].updated_at).toBe('2026-04-08 10:00:00')
+  })
+
+  it('fails open to device_info updated_at when device_usage lookup errors', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('boom', { status: 500 })))
+    const ctx = createContextMock()
+    ;(ctx.env as any).DEVICE_USAGE = {}
+    const devices = [{ device_id: 'dev-a', updated_at: '2026-04-04 03:05:59' }] as any[]
+
+    await enrichDevicesUpdatedAtFromUsageCF(ctx as unknown as Context, 'com.example.app', devices)
+    expect(devices[0].updated_at).toBe('2026-04-04 03:05:59')
+  })
+
+  it('preserves raw device_info cursor before enriching returned page with device_usage last_seen', async () => {
+    pgMocks.runtimeKey = 'workerd'
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = String(init?.body ?? '')
+      if (body.includes('FROM device_info')) {
+        return new Response(JSON.stringify({
+          meta: [
+            { name: 'device_id', type: 'String' },
+            { name: 'version_name', type: 'String' },
+            { name: 'plugin_version', type: 'String' },
+            { name: 'os_version', type: 'String' },
+            { name: 'custom_id', type: 'String' },
+            { name: 'version_build', type: 'String' },
+            { name: 'default_channel', type: 'String' },
+            { name: 'key_id', type: 'String' },
+            { name: 'install_source', type: 'String' },
+            { name: 'platform', type: 'Float64' },
+            { name: 'is_prod', type: 'Float64' },
+            { name: 'is_emulator', type: 'Float64' },
+            { name: 'updated_at', type: 'DateTime' },
+          ],
+          data: [
+            { device_id: 'dev-1', version_name: '1.0.0', plugin_version: '8.0.0', os_version: '18.0', custom_id: '', version_build: '1', default_channel: 'production', key_id: '', install_source: '', platform: 1, is_prod: 1, is_emulator: 0, updated_at: '2026-04-04T03:05:59Z' },
+            { device_id: 'dev-2', version_name: '1.0.0', plugin_version: '8.0.0', os_version: '18.0', custom_id: '', version_build: '1', default_channel: 'production', key_id: '', install_source: '', platform: 1, is_prod: 1, is_emulator: 0, updated_at: '2026-04-03T01:00:00Z' },
+          ],
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({
+        meta: [
+          { name: 'device_id', type: 'String' },
+          { name: 'last_seen', type: 'DateTime' },
+        ],
+        data: [{ device_id: 'dev-1', last_seen: '2026-04-09T22:10:00Z' }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const ctx = createContextMock()
+    ;(ctx.env as any).DEVICE_INFO = {}
+    ;(ctx.env as any).DEVICE_USAGE = {}
+    const res = await readDevices(ctx as unknown as Context, {
+      app_id: 'com.example.app',
+      limit: 1,
+    }, false)
+
+    expect(res.hasMore).toBe(true)
+    // Cursor uses raw device_info.updated_at so pagination stays consistent.
+    expect(res.nextCursor).toBe('2026-04-04 03:05:59|dev-1')
+    // Returned row displays fresh device_usage.last_seen.
+    expect(res.data[0]?.updated_at).toBe('2026-04-09 22:10:00')
+
+    // When bounded by updated_at_lte, skip device_usage enrichment so rows never exceed the cap.
+    fetchMock.mockClear()
+    const bounded = await readDevices(ctx as unknown as Context, {
+      app_id: 'com.example.app',
+      limit: 1,
+      updated_at_lte: '2026-04-05T00:00:00Z',
+    }, false)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(bounded.data[0]?.updated_at).toBe('2026-04-04 03:05:59')
   })
 })
 

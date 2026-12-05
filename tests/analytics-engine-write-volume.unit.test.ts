@@ -83,43 +83,76 @@ describe('analytics engine write volume', () => {
     expect(writeDataPoint).toHaveBeenCalledTimes(1)
   })
 
-  it('drops heartbeat logs and keeps one device cohort for sampled actions', async () => {
-    const { APP_LOG_VOLUME_SAMPLE_RATE, appLogDeviceKept, trackLogsCF } = await import('../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts')
+  it('drops heartbeat logs and keeps nested device cohorts for 1-in-5 and 1-in-10 sampled actions', async () => {
+    const {
+      APP_LOG_TELEMETRY_SAMPLE_RATE,
+      APP_LOG_VOLUME_SAMPLE_RATE,
+      appLogDeviceKept,
+      trackLogsCF,
+    } = await import('../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts')
     const writeDataPoint = vi.fn()
     const c = createContext({ APP_LOG: { writeDataPoint } })
-    let kept = ''
+    let kept10 = ''
+    let kept5Only = ''
     let skipped = ''
-    for (let i = 0; i < 200 && (!kept || !skipped); i++) {
+    for (let i = 0; i < 400 && (!kept10 || !kept5Only || !skipped); i++) {
       const id = `device-${i}`
-      if (appLogDeviceKept(id))
-        kept = kept || id
+      const in5 = appLogDeviceKept(id, APP_LOG_VOLUME_SAMPLE_RATE)
+      const in10 = appLogDeviceKept(id, APP_LOG_TELEMETRY_SAMPLE_RATE)
+      // Nested cohort invariant: every 1-in-10 device must also be in the 1-in-5 cohort.
+      if (in10)
+        expect(in5).toBe(true)
+      if (in10)
+        kept10 = kept10 || id
+      else if (in5)
+        kept5Only = kept5Only || id
       else
         skipped = skipped || id
     }
-    expect(kept).not.toBe('')
+    expect(kept10).not.toBe('')
+    expect(kept5Only).not.toBe('')
     expect(skipped).not.toBe('')
 
     for (const action of ['noNew', 'app_moved_to_foreground', 'getChannel'] as const)
-      await trackLogsCF(c, 'com.example.app', kept, action, '1.0.0')
+      await trackLogsCF(c, 'com.example.app', kept10, action, '1.0.0')
     expect(writeDataPoint).not.toHaveBeenCalled()
 
-    await trackLogsCF(c, 'com.example.app', skipped, 'webview_page_loaded', '1.0.0', { duration_ms: '15' })
-    await trackLogsCF(c, 'com.example.app', skipped, 'disableAutoUpdateMetadata', '1.0.0')
+    // Skipped device drops both 1-in-5 and 1-in-10 sampled actions.
+    for (const action of ['app_launch_ready', 'webview_unclean_restart', 'webview_resource_error', 'app_killed_low_memory', 'delete', 'webview_page_loaded', 'disableAutoUpdateMetadata'] as const)
+      await trackLogsCF(c, 'com.example.app', skipped, action, '1.0.0', { duration_ms: '15' })
     expect(writeDataPoint).not.toHaveBeenCalled()
 
-    await trackLogsCF(c, 'com.example.app', kept, 'webview_page_loaded', '1.0.0', { duration_ms: '15' })
-    await trackLogsCF(c, 'com.example.app', kept, 'disableAutoUpdateMetadata', '1.0.0')
-    expect(writeDataPoint).toHaveBeenCalledTimes(2)
+    // 1-in-5-only device keeps 1-in-5 actions (double2 = 5) and drops 1-in-10 actions.
+    await trackLogsCF(c, 'com.example.app', kept5Only, 'app_launch_ready', '1.0.0', { duration_ms: '250' })
+    await trackLogsCF(c, 'com.example.app', kept5Only, 'webview_unclean_restart', '1.0.0')
+    await trackLogsCF(c, 'com.example.app', kept5Only, 'delete', '1.0.0')
+    await trackLogsCF(c, 'com.example.app', kept5Only, 'webview_page_loaded', '1.0.0', { duration_ms: '15' })
+    await trackLogsCF(c, 'com.example.app', kept5Only, 'disableAutoUpdateMetadata', '1.0.0')
+    expect(writeDataPoint).toHaveBeenCalledTimes(3)
     expect(writeDataPoint).toHaveBeenCalledWith(expect.objectContaining({
-      doubles: [15, APP_LOG_VOLUME_SAMPLE_RATE],
+      blobs: expect.arrayContaining([kept5Only, 'app_launch_ready']),
+      doubles: [250, APP_LOG_VOLUME_SAMPLE_RATE],
     }))
     expect(writeDataPoint).toHaveBeenCalledWith(expect.objectContaining({
-      blobs: expect.arrayContaining([kept, 'disableAutoUpdateMetadata']),
+      blobs: expect.arrayContaining([kept5Only, 'webview_unclean_restart']),
       doubles: [0, APP_LOG_VOLUME_SAMPLE_RATE],
+    }))
+
+    // 1-in-10 device keeps 1-in-10 telemetry actions with double2 = 10.
+    writeDataPoint.mockClear()
+    await trackLogsCF(c, 'com.example.app', kept10, 'webview_page_loaded', '1.0.0', { duration_ms: '15' })
+    await trackLogsCF(c, 'com.example.app', kept10, 'disableAutoUpdateMetadata', '1.0.0')
+    expect(writeDataPoint).toHaveBeenCalledTimes(2)
+    expect(writeDataPoint).toHaveBeenCalledWith(expect.objectContaining({
+      doubles: [15, APP_LOG_TELEMETRY_SAMPLE_RATE],
+    }))
+    expect(writeDataPoint).toHaveBeenCalledWith(expect.objectContaining({
+      blobs: expect.arrayContaining([kept10, 'disableAutoUpdateMetadata']),
+      doubles: [0, APP_LOG_TELEMETRY_SAMPLE_RATE],
     }))
   })
 
-  it('keeps launch, install and failure logs out of the volume sample', async () => {
+  it('keeps crashes, installs, checks, and update failures out of the volume sample', async () => {
     const { appLogDeviceKept, trackLogsCF } = await import('../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts')
     const writeDataPoint = vi.fn()
     const c = createContext({ APP_LOG: { writeDataPoint } })
@@ -130,40 +163,67 @@ describe('analytics engine write volume', () => {
         break
       }
     }
-    for (const action of ['app_launch_ready', 'set', 'get', 'download_fail', 'app_crash'] as const)
+    const unsampledActions = ['set', 'get', 'download_0', 'download_fail', 'update_fail', 'app_crash', 'app_crash_native', 'app_anr', 'app_launch_timeout'] as const
+    for (const action of unsampledActions)
       await trackLogsCF(c, 'com.example.app', skipped, action, '1.0.0')
-    expect(writeDataPoint).toHaveBeenCalledTimes(5)
+    expect(writeDataPoint).toHaveBeenCalledTimes(unsampledActions.length)
     for (const [point] of writeDataPoint.mock.calls)
       expect(point.doubles).toBeUndefined()
+  })
+
+  it('rate-limits download_manifest_file_fail bursts to 3 files per device/version per 5-minute window', async () => {
+    const { trackLogsCF } = await import('../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts')
+    const writeDataPoint = vi.fn()
+    const c = createContext({ APP_LOG: { writeDataPoint } })
+
+    for (const file of ['main.js', 'vendor.js', 'styles.css', 'chunk-4.js', 'chunk-5.js'])
+      await trackLogsCF(c, 'com.example.app', 'device-burst', 'download_manifest_file_fail', `1.2.0:${file}`)
+    expect(writeDataPoint).toHaveBeenCalledTimes(3)
+    expect(writeDataPoint.mock.calls.map(([point]) => point.blobs[2])).toEqual([
+      '1.2.0:main.js',
+      '1.2.0:vendor.js',
+      '1.2.0:styles.css',
+    ])
+
+    // Different bundle version on the same device still gets its own 3-file diagnostic budget.
+    await trackLogsCF(c, 'com.example.app', 'device-burst', 'download_manifest_file_fail', '1.3.0:main.js')
+    expect(writeDataPoint).toHaveBeenCalledTimes(4)
   })
 
   it('uses the same app_log volume sample on the plugin and API paths', async () => {
     const plugin = await import('../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts')
     const api = await import('../supabase/functions/_backend/utils/cloudflare.ts')
+    const { resetAnalyticsWriteDedupForTests } = await import('../supabase/functions/_backend/plugin_runtime/utils/analyticsWriteDedup.ts')
     expect(plugin.APP_LOG_VOLUME_SAMPLE_RATE).toBe(api.APP_LOG_VOLUME_SAMPLE_RATE)
+    expect(plugin.APP_LOG_TELEMETRY_SAMPLE_RATE).toBe(api.APP_LOG_TELEMETRY_SAMPLE_RATE)
+    expect(plugin.APP_LOG_ACTION_SAMPLE_RATES).toEqual(api.APP_LOG_ACTION_SAMPLE_RATES)
     expect([...plugin.APP_LOG_DROPPED_ACTIONS]).toEqual([...api.APP_LOG_DROPPED_ACTIONS])
     expect([...plugin.APP_LOG_VOLUME_SAMPLED_ACTIONS]).toEqual([...api.APP_LOG_VOLUME_SAMPLED_ACTIONS])
 
     let kept = ''
     let skipped = ''
-    for (let i = 0; i < 200 && (!kept || !skipped); i++) {
+    for (let i = 0; i < 400 && (!kept || !skipped); i++) {
       const id = `parity-device-${i}`
-      if (plugin.appLogDeviceKept(id) !== api.appLogDeviceKept(id))
+      if (plugin.appLogDeviceKept(id, plugin.APP_LOG_TELEMETRY_SAMPLE_RATE) !== api.appLogDeviceKept(id, api.APP_LOG_TELEMETRY_SAMPLE_RATE))
         throw new Error(`sample decision diverged for ${id}`)
-      if (plugin.appLogDeviceKept(id))
+      if (plugin.appLogDeviceKept(id, plugin.APP_LOG_TELEMETRY_SAMPLE_RATE))
         kept = kept || id
-      else
+      else if (!plugin.appLogDeviceKept(id, plugin.APP_LOG_VOLUME_SAMPLE_RATE))
         skipped = skipped || id
     }
 
     async function written(track: typeof plugin.trackLogsCF) {
+      resetAnalyticsWriteDedupForTests()
       const writeDataPoint = vi.fn()
       const c = createContext({ APP_LOG: { writeDataPoint } })
       await track(c, 'com.example.app', kept, 'webview_page_loaded', '1.0.0', { duration_ms: '15' })
-      await track(c, 'com.example.app', kept, 'webview_page_loaded', '1.0.0', { duration_ms: '15' })
       await track(c, 'com.example.app', skipped, 'webview_page_loaded', '1.0.0', { duration_ms: '15' })
+      await track(c, 'com.example.app', kept, 'app_launch_ready', '1.0.0', { duration_ms: '400' })
+      await track(c, 'com.example.app', skipped, 'app_launch_ready', '1.0.0', { duration_ms: '400' })
       await track(c, 'com.example.app', kept, 'noNew', '1.0.0')
-      await track(c, 'com.example.app', skipped, 'app_launch_ready', '1.0.0')
+      await track(c, 'com.example.app', skipped, 'app_crash', '1.0.0')
+      for (const file of ['a.js', 'b.js', 'c.js', 'd.js'])
+        await track(c, 'com.example.app', skipped, 'download_manifest_file_fail', `1.0.0:${file}`)
       return writeDataPoint.mock.calls.map(([point]) => point)
     }
 
@@ -418,5 +478,50 @@ describe('analytics engine write volume', () => {
     await trackDevicesCF(c, v1)
     expect(writeDataPoint).toHaveBeenCalledTimes(3)
     expect(writeDataPoint.mock.calls.map(([point]) => point.blobs[1])).toEqual(['1.0.0', '1.1.0', '1.0.0'])
+  })
+
+  it('skips stale snippet edge replay writes in trackDevicesCF when replay eventTime predates cached_at', async () => {
+    const { trackDevicesCF } = await import('../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts')
+    const { markSnippetEdgeReplay } = await import('../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts')
+    const store = new Map<string, Response>()
+    vi.stubGlobal('caches', {
+      open: async () => ({
+        match: vi.fn(async (req: Request) => store.get(req.url)?.clone()),
+        put: vi.fn(async (req: Request, res: Response) => { store.set(req.url, res.clone()) }),
+        delete: vi.fn(),
+      }),
+    })
+
+    const writeDataPoint = vi.fn()
+    const liveContext = createContext({ DEVICE_INFO: { writeDataPoint } })
+    const liveDevice = {
+      app_id: 'com.example.app',
+      device_id: 'device-replay-guard',
+      version_name: '2.28.0',
+      platform: 'ios',
+      plugin_version: '8.0.0',
+      os_version: '18.0',
+      version_build: '1.0.0',
+      custom_id: '',
+      default_channel: 'production',
+      key_id: null,
+      is_prod: true,
+      is_emulator: false,
+      install_source: 'app_store',
+      country_code: 'US',
+    } as any
+
+    // Live install writes v2.28.0 and populates colo cache with cached_at = now.
+    await trackDevicesCF(liveContext, liveDevice)
+    expect(writeDataPoint).toHaveBeenCalledTimes(1)
+
+    // Delayed Logpush replay from 2 minutes earlier still carrying v2.27.0 must NOT overwrite v2.28.0.
+    const replayContext = createContext({ DEVICE_INFO: { writeDataPoint } })
+    markSnippetEdgeReplay(replayContext.req.raw, {
+      endpoint: 'updates',
+      eventTime: Date.now() - 120_000,
+    })
+    await trackDevicesCF(replayContext, { ...liveDevice, version_name: '2.27.0' })
+    expect(writeDataPoint).toHaveBeenCalledTimes(1)
   })
 })

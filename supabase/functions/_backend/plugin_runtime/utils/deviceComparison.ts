@@ -158,13 +158,19 @@ export function buildNormalizedDeviceForWrite(device: DeviceWithoutCreatedAt) {
  *
  * Analytics Engine keeps ~90 days of data and device lists / version counts read
  * the latest row per device, so an unchanged device must be re-written well
- * inside that window or it ages out. The colo cache can also hold a stale
- * version for a device that later moved (for example rolled back) while routed
- * through another colo; re-writing daily bounds that staleness to one day. One
- * day means at most one extra AE write per active, unchanged device per colo
- * per day.
+ * inside that window or it ages out. Seven days is 12x inside the 90-day
+ * retention window while cutting unchanged DEVICE_INFO refreshes by ~85%
+ * (real state changes still write immediately; Devices list `updated_at` is
+ * enriched from daily `device_usage`).
  */
-export const DEVICE_INFO_REFRESH_TTL_SECONDS = 86400
+export const DEVICE_INFO_REFRESH_TTL_SECONDS = 7 * 86400
+
+/**
+ * Min interval between `country_code`-only DEVICE_INFO rewrites. Stops
+ * multi-region synthetic probes from rewriting DEVICE_INFO every minute when
+ * nothing else changed while still letting real travelers update within an hour.
+ */
+export const COUNTRY_CODE_ONLY_REFRESH_TTL_SECONDS = 3600
 
 export interface DeviceInfoWriteCachePayload extends DeviceComparable {
   app_id: string
@@ -174,14 +180,17 @@ export interface DeviceInfoWriteCachePayload extends DeviceComparable {
 }
 
 /**
- * True when the colo cache proves an identical DEVICE_INFO row was written
- * recently enough that this write can be skipped.
+ * True when the colo cache proves a DEVICE_INFO write can be skipped:
+ * - unchanged device within `refreshTtlSeconds` (7 days),
+ * - stale snippet edge replay whose original event predates `cached_at`, or
+ * - `country_code`-only flip (from one known country to another) within 1 hour.
  */
 export function canSkipDeviceInfoWrite(
   cached: DeviceInfoWriteCachePayload | null | undefined,
   device: DeviceWithoutCreatedAt,
   nowMs: number = Date.now(),
   refreshTtlSeconds: number = DEVICE_INFO_REFRESH_TTL_SECONDS,
+  replayEventTimeMs?: number,
 ) {
   if (!cached)
     return false
@@ -193,7 +202,28 @@ export function canSkipDeviceInfoWrite(
   // A future timestamp (clock skew) is treated as stale rather than trusted.
   if (ageMs < 0 || ageMs >= refreshTtlSeconds * 1000)
     return false
-  return !hasComparableDeviceChanged(cached, device)
+  // A delayed Logpush replay older than the cached live write must never
+  // overwrite newer state (e.g. a 2-min-old replay carrying the old bundle
+  // version after the device already installed a new bundle live).
+  if (typeof replayEventTimeMs === 'number' && Number.isFinite(replayEventTimeMs) && replayEventTimeMs < cachedAtMs)
+    return true
+
+  const comparableExisting = toComparableExisting(cached)
+  const comparableDevice = toComparableDevice(device)
+  let countryCodeChanged = false
+  for (const [key, value] of Object.entries(comparableDevice)) {
+    const existingValue = comparableExisting[key as keyof DeviceComparable]
+    if (existingValue === value)
+      continue
+    if (key === 'country_code' && existingValue !== undefined) {
+      countryCodeChanged = true
+      continue
+    }
+    return false
+  }
+  if (!countryCodeChanged)
+    return true
+  return ageMs < COUNTRY_CODE_ONLY_REFRESH_TTL_SECONDS * 1000
 }
 
 export { normalizeOptionalString as nullableString }

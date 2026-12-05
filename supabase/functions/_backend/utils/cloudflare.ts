@@ -5,7 +5,8 @@ import type { LegacyDownloadFailLogRow } from './legacyDownloadFail.ts'
 import type { StatsInsightRawAction, StatsInsightRawDaily, StatsInsightRawDevice, StatsInsightRawSummary, StatsInsightRawVersion } from './statsInsights.ts'
 import type { Database } from './supabase.types.ts'
 import type { ChannelDeviceOverrideIds, ChannelDevicePlatform, DeviceRes, DeviceWithoutCreatedAt, NativeActiveDevicesByPlatformRow, NativeVersionUsage, ReadDevicesParams, ReadStatsInsightsParams, ReadStatsParams, StatsInsightsResult, StatsMetadata, VersionUsage, VersionUsageChannel } from './types.ts'
-import { ANALYTICS_CACHE_TIMEOUT_MS, dedupeDeviceInfoWrite, dedupeDeviceUsageWrite } from '../plugin_runtime/utils/analyticsWriteDedup.ts'
+import { allowManifestFileFailLog, ANALYTICS_CACHE_TIMEOUT_MS, dedupeDeviceInfoWrite, dedupeDeviceUsageWrite } from '../plugin_runtime/utils/analyticsWriteDedup.ts'
+import { getSnippetEdgeReplay } from '../plugin_runtime/utils/snippetEdgeAnswer.ts'
 import { CacheHelper } from './cache.ts'
 import { canSkipDeviceInfoWrite, DEVICE_INFO_REFRESH_TTL_SECONDS, toComparableDevice } from './deviceComparison.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
@@ -285,14 +286,16 @@ function appLogDimensionBlobs(dimensions?: AppLogDimensions) {
   ]
 }
 
-// Measured 2026-11-18 (app_log ~120.5M/day) and 2026-12-04 (disableAutoUpdateMetadata ~10.8M/day).
-// Foreground, background, noNew and getChannel are not used by failure insights
-// or native observe and are not stored.
-// Launch start, dom loaded, page loaded, disableAutoUpdateUnderNative, and
-// disableAutoUpdateMetadata keep 1 device in 5 in full (stable hash, not a
-// per-event coin flip) and store 5 in double2 so population totals scale back.
-// Launch-ready, failures, installs and crashes stay complete.
+// Measured 2026-11-18 (app_log ~120.5M/day) and 2026-12-04/05 (~28.9M/day after
+// Wave 1). Foreground, background, noNew and getChannel are not used by failure
+// insights or native observe and are not stored.
+// Cohort-sampled actions keep a deterministic device hash prefix in full (never
+// a per-event coin flip) and store their rate in double2 so population totals
+// and cohort device counts scale back. Higher-rate cohorts (1-in-10) are strict
+// subsets of 1-in-5 cohorts. Real crashes, installs, update checks (`get`), and
+// update/download failures stay 100% unsampled.
 export const APP_LOG_VOLUME_SAMPLE_RATE = 5
+export const APP_LOG_TELEMETRY_SAMPLE_RATE = 10
 
 export const APP_LOG_DROPPED_ACTIONS = [
   'app_moved_to_background',
@@ -301,16 +304,23 @@ export const APP_LOG_DROPPED_ACTIONS = [
   'noNew',
 ] as const
 
-export const APP_LOG_VOLUME_SAMPLED_ACTIONS = [
-  'app_launch_start',
-  'disableAutoUpdateMetadata',
-  'disableAutoUpdateUnderNative',
-  'webview_dom_content_loaded',
-  'webview_page_loaded',
-] as const
+export const APP_LOG_ACTION_SAMPLE_RATES = {
+  app_killed_low_memory: APP_LOG_VOLUME_SAMPLE_RATE,
+  app_launch_ready: APP_LOG_VOLUME_SAMPLE_RATE,
+  app_launch_start: APP_LOG_TELEMETRY_SAMPLE_RATE,
+  delete: APP_LOG_VOLUME_SAMPLE_RATE,
+  disableAutoUpdateMetadata: APP_LOG_TELEMETRY_SAMPLE_RATE,
+  disableAutoUpdateUnderNative: APP_LOG_TELEMETRY_SAMPLE_RATE,
+  webview_dom_content_loaded: APP_LOG_TELEMETRY_SAMPLE_RATE,
+  webview_page_loaded: APP_LOG_TELEMETRY_SAMPLE_RATE,
+  webview_resource_error: APP_LOG_VOLUME_SAMPLE_RATE,
+  webview_unclean_restart: APP_LOG_VOLUME_SAMPLE_RATE,
+} as const
+
+export const APP_LOG_VOLUME_SAMPLED_ACTIONS = Object.keys(APP_LOG_ACTION_SAMPLE_RATES) as (keyof typeof APP_LOG_ACTION_SAMPLE_RATES)[]
 
 const APP_LOG_DROPPED_ACTION_SET: ReadonlySet<string> = new Set(APP_LOG_DROPPED_ACTIONS)
-const APP_LOG_VOLUME_SAMPLED_ACTION_SET: ReadonlySet<string> = new Set(APP_LOG_VOLUME_SAMPLED_ACTIONS)
+const APP_LOG_ACTION_SAMPLE_RATE_MAP: ReadonlyMap<string, number> = new Map(Object.entries(APP_LOG_ACTION_SAMPLE_RATES))
 
 // Population totals. A single device's own rows are complete, so do not use this
 // when the query is grouped by device id.
@@ -319,13 +329,13 @@ const APP_LOG_OWN_EVENT_COUNT_SQL = 'sum(_sample_interval)'
 
 function scaleCohortDeviceCount(row: { device_count?: unknown, sample_rate_min?: unknown, sample_rate_max?: unknown }) {
   const min = Number(row.sample_rate_min)
-  const max = Number(row.sample_rate_max)
   const seen = Number(row.device_count)
-  // Mixed windows still contain unsampled history (double2 = 0). Scaling those
-  // would multiply every historical device. Only scale when the whole group
-  // was written at one rate.
-  if (Number.isFinite(min) && Number.isFinite(max) && max > 1 && min === max && Number.isFinite(seen))
-    row.device_count = seen * max
+  // Mixed windows containing unsampled rows have sample_rate_min = 1 and stay
+  // unscaled. When every row in the group is cohort-sampled (min > 1), cohorts
+  // are nested hash prefixes, so scaling by the smallest active rate (min) is
+  // exact for single-rate groups and safe across 5x/10x transitions.
+  if (Number.isFinite(min) && min > 1 && Number.isFinite(seen))
+    row.device_count = seen * min
 }
 
 function appLogDeviceHash(deviceId: string) {
@@ -335,17 +345,24 @@ function appLogDeviceHash(deviceId: string) {
   return hash >>> 0
 }
 
-export function appLogDeviceKept(deviceId: string) {
-  const limit = Math.floor((2 ** 32) / APP_LOG_VOLUME_SAMPLE_RATE)
+export function appLogVolumeSampleRate(action: string): number {
+  return APP_LOG_ACTION_SAMPLE_RATE_MAP.get(action) ?? 1
+}
+
+export function appLogDeviceKept(deviceId: string, sampleRate: number = APP_LOG_VOLUME_SAMPLE_RATE) {
+  if (sampleRate <= 1)
+    return true
+  const limit = Math.floor((2 ** 32) / sampleRate)
   return appLogDeviceHash(deviceId) < limit
 }
 
 function keepAppLogVolumeSample(action: string, deviceId: string) {
   if (APP_LOG_DROPPED_ACTION_SET.has(action))
     return false
-  if (!APP_LOG_VOLUME_SAMPLED_ACTION_SET.has(action))
+  const rate = appLogVolumeSampleRate(action)
+  if (rate <= 1)
     return true
-  return appLogDeviceKept(deviceId)
+  return appLogDeviceKept(deviceId, rate)
 }
 
 export const DOWNLOAD_PROGRESS_SAMPLE_RATE = 1000
@@ -359,11 +376,14 @@ export function trackLogsCF(c: Context, app_id: string, device_id: string, actio
     return Promise.resolve()
   if (!keepAppLogVolumeSample(action, device_id))
     return Promise.resolve()
+  if (action === 'download_manifest_file_fail' && !allowManifestFileFailLog(app_id, device_id, version_name))
+    return Promise.resolve()
 
   const durationMs = parseStatsDurationMs(metadata)
+  const volumeRate = appLogVolumeSampleRate(action)
   const sampleRate = isIntermediateDownloadProgress(action)
     ? DOWNLOAD_PROGRESS_SAMPLE_RATE
-    : APP_LOG_VOLUME_SAMPLED_ACTION_SET.has(action) && APP_LOG_VOLUME_SAMPLE_RATE
+    : (volumeRate > 1 ? volumeRate : 0)
   const doubles = sampleRate
     ? [durationMs ?? 0, sampleRate]
     : (durationMs !== null ? [durationMs] : null)
@@ -431,7 +451,8 @@ export async function trackDevicesCF(c: Context, device: DeviceWithoutCreatedAt)
     outcome = await dedupeDeviceInfoWrite(trackDeviceCacheRequest.url, device, async () => {
       // Do not gate on helper.available — it is sync-racy before ensureCache resolves.
       const cachedDevice = await trackDeviceCache.matchJson<DeviceInfoWriteCachePayload>(trackDeviceCacheRequest, { timeoutMs: ANALYTICS_CACHE_TIMEOUT_MS })
-      if (canSkipDeviceInfoWrite(cachedDevice, device)) {
+      const replayEventTime = getSnippetEdgeReplay(c)?.eventTime
+      if (canSkipDeviceInfoWrite(cachedDevice, device, Date.now(), DEVICE_INFO_REFRESH_TTL_SECONDS, replayEventTime)) {
         cloudlog({
           requestId: c.get('requestId'),
           message: 'Cache hit – device unchanged, skipping write',
@@ -1634,6 +1655,76 @@ export async function readDevicesCF(c: Context, params: ReadDevicesParams, custo
 
 const DEVICE_PLATFORM_CHANNEL_LOOKUP_CHUNK = 200
 const DEVICE_PLATFORM_CHANNEL_LOOKUP_CONCURRENCY = 4
+
+export function buildDeviceLastSeenFromUsageCFQuery(appId: string, deviceIds: string[]) {
+  const safeAppId = escapeSqlString(appId)
+  const deviceCondition = deviceIds.length === 1
+    ? `blob1 = '${escapeSqlString(deviceIds[0]!)}'`
+    : `blob1 IN (${deviceIds.map(id => `'${escapeSqlString(id)}'`).join(', ')})`
+  return `SELECT
+  blob1 AS device_id,
+  max(timestamp) AS last_seen
+FROM device_usage
+WHERE index1 = '${safeAppId}'
+  AND ${deviceCondition}
+GROUP BY blob1`
+}
+
+/**
+ * Enrich `updated_at` on a returned page of devices using daily `device_usage`
+ * rows (`GREATEST(device_info.updated_at, device_usage.last_seen)`). Keeps the
+ * Devices UI fresh to today even when unchanged `DEVICE_INFO` refreshes are
+ * spaced out to 7 days. Fails open to `device_info.updated_at` on any error.
+ */
+export async function enrichDevicesUpdatedAtFromUsageCF(
+  c: Context,
+  appId: string,
+  devices: DeviceRes[],
+): Promise<void> {
+  if (!c.env.DEVICE_USAGE || !devices.length)
+    return
+
+  const uniqueIds = [...new Set(devices.map(d => d.device_id).filter(Boolean))]
+  if (!uniqueIds.length)
+    return
+
+  const chunks: string[][] = []
+  for (let i = 0; i < uniqueIds.length; i += DEVICE_PLATFORM_CHANNEL_LOOKUP_CHUNK)
+    chunks.push(uniqueIds.slice(i, i + DEVICE_PLATFORM_CHANNEL_LOOKUP_CHUNK))
+
+  const lastSeenByDevice = new Map<string, string>()
+  let chunkCursor = 0
+  async function lookupChunk(chunk: string[]) {
+    const query = buildDeviceLastSeenFromUsageCFQuery(appId, chunk)
+    try {
+      const rows = await runQueryToCFA<{ device_id: string, last_seen: string }>(c, query)
+      for (const row of rows) {
+        const formatted = formatDateCF(row.last_seen)
+        if (formatted !== 'Invalid Date')
+          lastSeenByDevice.set(row.device_id, formatted)
+      }
+    }
+    catch (e) {
+      cloudlogErr({ requestId: c.get('requestId'), message: 'Error enriching device updated_at from device_usage', error: serializeError(e), query })
+    }
+  }
+
+  async function lookupWorker() {
+    while (chunkCursor < chunks.length) {
+      const chunk = chunks[chunkCursor++]!
+      await lookupChunk(chunk)
+    }
+  }
+
+  const workerCount = Math.min(DEVICE_PLATFORM_CHANNEL_LOOKUP_CONCURRENCY, chunks.length)
+  await Promise.all(Array.from({ length: workerCount }, () => lookupWorker()))
+
+  for (const device of devices) {
+    const lastSeen = lastSeenByDevice.get(device.device_id)
+    if (lastSeen && (!device.updated_at || device.updated_at === 'Invalid Date' || lastSeen > device.updated_at))
+      device.updated_at = lastSeen
+  }
+}
 
 function platformOsFromCFDouble(platform: number | null | undefined): string {
   if (platform === 1)
