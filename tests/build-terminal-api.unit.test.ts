@@ -32,7 +32,7 @@ function fakeContext(terminal?: (url: string, init?: RequestInit) => Promise<Res
     : undefined
   const c = {
     env: binding ? { TERMINAL: binding } : {},
-    get: () => 'request-id',
+    get: (key: string) => key === 'apikey' ? { id: 9 } : 'request-id',
     json: (value: unknown, status = 200) => Response.json(value, { status }),
   }
   return { c: c as never, sent }
@@ -64,7 +64,7 @@ describe('/build/terminal', () => {
     expect(mocks.ensureBuildPermission).toHaveBeenCalledWith(c, 'com.example.app', 'user-1')
     expect(sent[0]?.url).toBe('https://terminal.capgo.internal/internal/sessions')
     // The caller's own key and user go to the session, so the sandbox CLI acts as this caller.
-    expect(sent[0]?.body).toMatchObject({ org_id: ORG, app_id: 'com.example.app', apikey_id: 7, user_id: 'user-1', capgo_apikey: principal.apikey })
+    expect(sent[0]?.body).toMatchObject({ org_id: ORG, app_id: 'com.example.app', apikey_id: 7, capgo_apikey: principal.apikey })
     const sessionId = sent[0]?.body.session_id
     expect(sessionId).toMatch(/^[0-9a-f-]{36}$/)
     const json = await response.json() as { data: Record<string, unknown> }
@@ -98,7 +98,7 @@ describe('/build/terminal', () => {
     const response = await runTerminalTool(c, 'run_command', SESSION, { app_id: 'a', command: 'node -v' }, 'u', principal)
     expect(sent[0]).toEqual({
       url: 'https://terminal.capgo.internal/internal/tool',
-      body: { org_id: ORG, app_id: 'a', session_id: SESSION, user_id: 'u', tool: 'run_command', arguments: { command: 'node -v' } },
+      body: { org_id: ORG, app_id: 'a', session_id: SESSION, apikey_id: 9, tool: 'run_command', arguments: { command: 'node -v' } },
     })
     expect(await response.json()).toEqual({ data: { session_id: SESSION, tool: 'run_command', exitCode: 0, stdout: 'v24\n', truncated: false } })
   })

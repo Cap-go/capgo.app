@@ -99,34 +99,49 @@ function describeBoatError(text: string): { code?: string, message: string } {
   }
 }
 
-async function boatFetch(
+/**
+ * Sends one Boat request and hands the successful response to `consume`. The request timeout
+ * is a cancellable timer cleared once `consume` finishes (or the request fails): these calls
+ * run inside the session Durable Object, which must not keep a pending timer after a call
+ * (`AbortSignal.timeout` would keep it until it fires).
+ */
+async function boatRequest<T>(
   env: BoatEnv,
   method: string,
   path: string,
   options: { body?: unknown, headers?: Record<string, string>, timeoutMs: number, fetchImpl?: typeof fetch },
-): Promise<Response> {
+  consume: (response: Response) => Promise<T>,
+): Promise<T> {
   const fetchFn = options.fetchImpl ?? fetch
-  const response = await fetchFn(`${boatApiBaseUrl(env)}${path}`, {
-    method,
-    headers: {
-      'Authorization': `Bearer ${apiKey(env)}`,
-      ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-      ...options.headers,
-    },
-    ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
-    signal: AbortSignal.timeout(options.timeoutMs),
-  })
-  if (!response.ok) {
-    const { code, message } = describeBoatError(await response.text().catch(() => ''))
-    throw new BoatApiError(`Boat API ${method} ${path.split('?')[0]} failed (${response.status}${code ? ` ${code}` : ''}): ${message}`, response.status, code)
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(new Error('boat_request_timeout')), options.timeoutMs)
+  try {
+    const response = await fetchFn(`${boatApiBaseUrl(env)}${path}`, {
+      method,
+      headers: {
+        'Authorization': `Bearer ${apiKey(env)}`,
+        ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...options.headers,
+      },
+      ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+      signal: controller.signal,
+    })
+    if (!response.ok) {
+      const { code, message } = describeBoatError(await response.text().catch(() => ''))
+      throw new BoatApiError(`Boat API ${method} ${path.split('?')[0]} failed (${response.status}${code ? ` ${code}` : ''}): ${message}`, response.status, code)
+    }
+    return await consume(response)
   }
-  return response
+  finally {
+    clearTimeout(timer)
+  }
 }
 
-async function boatJson<T>(env: BoatEnv, method: string, path: string, options: Parameters<typeof boatFetch>[3]): Promise<T> {
-  const response = await boatFetch(env, method, path, options)
-  const text = await response.text()
-  return (text ? JSON.parse(text) : {}) as T
+async function boatJson<T>(env: BoatEnv, method: string, path: string, options: Parameters<typeof boatRequest>[3]): Promise<T> {
+  return boatRequest(env, method, path, options, async (response) => {
+    const text = await response.text()
+    return (text ? JSON.parse(text) : {}) as T
+  })
 }
 
 export async function createBoatSandbox(
@@ -225,11 +240,17 @@ export async function streamBoatCommand(
   onOutput: (chunk: string) => boolean,
   fetchImpl?: typeof fetch,
 ): Promise<{ exitCode: number | null, timedOut: boolean, stopped: boolean }> {
-  const response = await boatFetch(env, 'POST', `/sandboxes/${encodeURIComponent(sandboxId)}/commands`, {
+  return boatRequest(env, 'POST', `/sandboxes/${encodeURIComponent(sandboxId)}/commands`, {
     body: commandBody(params, true),
     timeoutMs: clampBoatCommandTimeout(params.timeoutSeconds) * 1000 + 20_000,
     fetchImpl,
-  })
+  }, response => readCommandStream(response, onOutput))
+}
+
+async function readCommandStream(
+  response: Response,
+  onOutput: (chunk: string) => boolean,
+): Promise<{ exitCode: number | null, timedOut: boolean, stopped: boolean }> {
   if (!response.body)
     throw new Error('boat_stream_missing_body')
   const reader = response.body.getReader()
@@ -296,12 +317,13 @@ export async function deleteBoatSandbox(env: BoatEnv, sandboxId: string, fetchIm
   if (!isValidBoatSandboxId(sandboxId))
     return
   try {
-    const response = await boatFetch(env, 'DELETE', `/sandboxes/${encodeURIComponent(sandboxId)}`, {
+    await boatRequest(env, 'DELETE', `/sandboxes/${encodeURIComponent(sandboxId)}`, {
       headers: { 'X-Ascii-Confirm-Delete': sandboxId },
       timeoutMs: 20_000,
       fetchImpl,
+    }, async (response) => {
+      await response.body?.cancel()
     })
-    await response.body?.cancel()
   }
   catch (error) {
     if (error instanceof BoatApiError && (error.status === 404 || error.status === 409))

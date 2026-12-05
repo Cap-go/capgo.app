@@ -304,18 +304,18 @@ describe('TerminalSession durable object', () => {
     expect(boatMock.streamBoatCommand.mock.calls[1]![1]).toBe('bx_test0002')
   })
 
-  it('runs commands as the capgo user with the creator\'s Capgo key, and only for the creator', async () => {
+  it('runs commands as the capgo user with the creator\'s Capgo key, and only for the creating key', async () => {
     vi.useRealTimers()
     const { session, data } = await newSession()
     await session.onStart(SESSION)
     await session.onRequest(new Request('https://do/terminal/arm', {
       method: 'POST',
-      body: JSON.stringify({ ...SESSION, startedAtMs: Date.now(), userId: 'user-a', capgoApikey: 'key-of-user-a' }),
+      body: JSON.stringify({ ...SESSION, startedAtMs: Date.now(), creatorKeyId: '11', capgoApikey: 'key-of-user-a' }),
     }))
     // A later start reusing the session never replaces the creator or the key.
     await session.onRequest(new Request('https://do/terminal/arm', {
       method: 'POST',
-      body: JSON.stringify({ ...SESSION, startedAtMs: Date.now(), userId: 'user-b', capgoApikey: 'key-of-user-b' }),
+      body: JSON.stringify({ ...SESSION, startedAtMs: Date.now(), creatorKeyId: '22', capgoApikey: 'key-of-user-b' }),
     }))
     expect(data.get('terminal_capgo_apikey')).toBe('key-of-user-a')
     boatMock.streamBoatCommand.mockImplementationOnce(async (_env, _id, _params, onOutput: (chunk: string) => boolean) => {
@@ -323,7 +323,7 @@ describe('TerminalSession durable object', () => {
       return { exitCode: 0, timedOut: false, stopped: false }
     })
 
-    await expect(session.runCommand('echo hello', 'user-a')).resolves.toEqual({ exitCode: 0, stdout: 'hello\n', truncated: false })
+    await expect(session.runCommand('echo hello', '11')).resolves.toEqual({ exitCode: 0, stdout: 'hello\n', truncated: false })
     const params = boatMock.streamBoatCommand.mock.calls[0]![2] as { user: string, env: Record<string, string>, command: string }
     expect(params.user).toBe('capgo')
     expect(params.env.CAPGO_TOKEN).toBe('key-of-user-a')
@@ -331,9 +331,11 @@ describe('TerminalSession durable object', () => {
     expect(params.command).toBe('exec sh -c "$CAPGO_SCRIPT"')
     expect(params.env.CAPGO_SCRIPT).toContain('cd /workspace/project')
 
-    await expect(session.runCommand('ls', 'user-b')).rejects.toThrow('session_forbidden')
-    await expect(session.readFile('a.txt', 'user-b')).rejects.toThrow('session_forbidden')
-    await expect(session.writeFile('a.txt', 'x', 'user-b')).rejects.toThrow('session_forbidden')
+    // Any other key, even one of the same user, and a call naming no key are refused.
+    await expect(session.runCommand('ls', '22')).rejects.toThrow('session_forbidden')
+    await expect(session.runCommand('ls')).rejects.toThrow('session_forbidden')
+    await expect(session.readFile('a.txt', '22')).rejects.toThrow('session_forbidden')
+    await expect(session.writeFile('a.txt', 'x', '22')).rejects.toThrow('session_forbidden')
     expect(boatMock.streamBoatCommand).toHaveBeenCalledTimes(1)
   })
 

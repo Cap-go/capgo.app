@@ -122,6 +122,25 @@ describe('Boat client', () => {
     await expect(waitForBoatSandboxReady(env, 'bx_abc12345', { fetchImpl, sleep })).rejects.toThrow('boat_sandbox_error')
   })
 
+  it('leaves no request timeout timer behind once a call finishes', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetchImpl = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json({ exitCode: 0, stdout: '', stderr: '' }))
+        .mockResolvedValueOnce(ndjson([{ type: 'exit', exitCode: 0 }]))
+        .mockResolvedValueOnce(Response.json({ code: 'boom' }, { status: 500 }))
+        .mockResolvedValueOnce(new Response(null, { status: 202 }))
+      await execBoatCommand(env, 'bx_abc12345', { command: 'ls', user: 'capgo', timeoutSeconds: 30 }, fetchImpl)
+      await streamBoatCommand(env, 'bx_abc12345', { command: 'ls', user: 'capgo', timeoutSeconds: 30 }, () => true, fetchImpl)
+      await expect(execBoatCommand(env, 'bx_abc12345', { command: 'ls', user: 'capgo', timeoutSeconds: 30 }, fetchImpl)).rejects.toBeInstanceOf(BoatApiError)
+      await deleteBoatSandbox(env, 'bx_abc12345', fetchImpl)
+      expect(vi.getTimerCount()).toBe(0)
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('validates ids, sizes and timeouts', () => {
     expect(isValidBoatSandboxId('bx_7mv8u9f3')).toBe(true)
     expect(isValidBoatSandboxId('bx_../x')).toBe(false)

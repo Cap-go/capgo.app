@@ -122,17 +122,19 @@ function mintWsConnectToken(): string {
 
 const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-function callerUserId(raw: Record<string, unknown>): string | undefined {
-  return typeof raw.user_id === 'string' && raw.user_id.trim() ? raw.user_id.trim() : undefined
+/** Id of the API key making an internal call (the API worker sends it on every call). */
+function callerKeyId(raw: Record<string, unknown>): string | undefined {
+  const id = Number(raw.apikey_id)
+  return Number.isSafeInteger(id) && id > 0 ? String(id) : undefined
 }
 
-/** `user_id` and `capgo_apikey` the API worker sends with a start (the caller's own key). */
+/** `apikey_id` and `capgo_apikey` the API worker sends with a start (the caller's own key). */
 export function parseSessionCreator(raw: Record<string, unknown>): SessionCreator | undefined {
-  const userId = callerUserId(raw)
+  const keyId = callerKeyId(raw)
   const capgoApikey = typeof raw.capgo_apikey === 'string' ? raw.capgo_apikey.trim() : ''
-  if (!userId || !capgoApikey || capgoApikey.length > 512)
+  if (!keyId || !capgoApikey || capgoApikey.length > 512)
     return undefined
-  return { userId, capgoApikey }
+  return { keyId, capgoApikey }
 }
 
 type InternalSessionBody = { orgId: string, appId: string, sessionId: string, raw: Record<string, unknown> }
@@ -170,16 +172,19 @@ function sessionTimes(startedAtMs: number | undefined, maxDurationMinutes: numbe
  * max-duration alarm runs even when the client never connects. It does not start the
  * container. Returns false when the wake throws or answers non-2xx.
  */
-type ArmProps = { sessionKey: string, orgId: string, appId: string, startedAtMs?: number, maxDurationMinutes?: number, userId?: string }
+type ArmProps = { sessionKey: string, orgId: string, appId: string, startedAtMs?: number, maxDurationMinutes?: number }
 
-/** The starting caller's credential, given to the session once so its sandbox commands act as that caller. */
-export type SessionCreator = { userId: string, capgoApikey: string }
+/**
+ * The starting caller's API key (id and value), given to the session once so its sandbox
+ * commands act as that key. The session then only serves calls made with that same key.
+ */
+export type SessionCreator = { keyId: string, capgoApikey: string }
 
 async function armSessionAlarm(env: TerminalEnv, props: ArmProps, creator?: SessionCreator): Promise<boolean> {
   try {
     const agent = await getAgentByName(env.TERMINAL_SESSION, await terminalDurableObjectName(props.sessionKey), { props })
     // The key travels only in this request body; it is never part of the stored props.
-    const body = creator ? { ...props, userId: creator.userId, capgoApikey: creator.capgoApikey } : props
+    const body = creator ? { ...props, creatorKeyId: creator.keyId, capgoApikey: creator.capgoApikey } : props
     const response = await agent.fetch(new Request('https://do/terminal/arm', { method: 'POST', body: JSON.stringify(body) }))
     await response.body?.cancel()
     if (response.ok)
@@ -299,7 +304,7 @@ export async function handleTerminalInternalFetch(request: Request, env: Termina
       return await agent.fetch(new Request('https://do/terminal/tool', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tool: body.raw.tool, arguments: body.raw.arguments, caller_user_id: callerUserId(body.raw) }),
+        body: JSON.stringify({ tool: body.raw.tool, arguments: body.raw.arguments, caller_key_id: callerKeyId(body.raw) }),
       }))
     }
 
@@ -310,11 +315,11 @@ export async function handleTerminalInternalFetch(request: Request, env: Termina
       const agent = await getAgentByName(env.TERMINAL_SESSION, await terminalDurableObjectName(sessionKey), {
         props: { ...props, ...active },
       })
-      const { org_id: _org, app_id: _app, session_id: _session, user_id: _user, ...git } = body.raw
+      const { org_id: _org, app_id: _app, session_id: _session, apikey_id: _key, ...git } = body.raw
       return await agent.fetch(new Request('https://do/terminal/git', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...git, caller_user_id: callerUserId(body.raw) }),
+        body: JSON.stringify({ ...git, caller_key_id: callerKeyId(body.raw) }),
       }))
     }
 
@@ -400,7 +405,7 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
         return Response.json({ error: 'ws_token_failed' }, { status: 500 })
       }
 
-      const armFailed = await armOrReleaseNewSession(env, { sessionKey, orgId, appId, startedAtMs: reserved.startedAtMs, maxDurationMinutes: reserved.maxDurationMinutes }, sessionOwnedThisRequest, { userId: key.userId, capgoApikey: apiKey })
+      const armFailed = await armOrReleaseNewSession(env, { sessionKey, orgId, appId, startedAtMs: reserved.startedAtMs, maxDurationMinutes: reserved.maxDurationMinutes }, sessionOwnedThisRequest, { keyId: String(key.apikeyId), capgoApikey: apiKey })
       if (armFailed)
         return armFailed
       const mcpQuery = `session_key=${encodeURIComponent(sessionKey)}`
@@ -526,7 +531,7 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
         const active = await activeTerminalSession(env.HYPERDRIVE_CAPGO_DIRECT_EU, sessionKey)
         if (active === null)
           return Response.json({ error: 'session_not_found' }, { status: 404 })
-        return await handleTerminalMcpRequest(request, env, { sessionKey, orgId, appId, userId: key.userId, ...active }, ctx, precheckedPost)
+        return await handleTerminalMcpRequest(request, env, { sessionKey, orgId, appId, callerKeyId: String(key.apikeyId), ...active }, ctx, precheckedPost)
       }
 
       const reserved = await ensureReserved(env.HYPERDRIVE_CAPGO_DIRECT_EU, {
@@ -541,7 +546,7 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
         return reserved
       sessionOwnedThisRequest = reserved.created
       // A new session records its creator and credential before the first tool call can run.
-      if (sessionOwnedThisRequest && !await armSessionAlarm(env, { sessionKey, orgId, appId, startedAtMs: reserved.startedAtMs, maxDurationMinutes: reserved.maxDurationMinutes }, { userId: key.userId, capgoApikey: apiKey })) {
+      if (sessionOwnedThisRequest && !await armSessionAlarm(env, { sessionKey, orgId, appId, startedAtMs: reserved.startedAtMs, maxDurationMinutes: reserved.maxDurationMinutes }, { keyId: String(key.apikeyId), capgoApikey: apiKey })) {
         sessionOwnedThisRequest = false
         await releaseRefusedMcpSession(env, sessionKey)
         return Response.json({ error: 'terminal_unavailable' }, { status: 503 })
@@ -552,7 +557,7 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
         sessionKey,
         orgId,
         appId,
-        userId: key.userId,
+        callerKeyId: String(key.apikeyId),
         startedAtMs: reserved.startedAtMs,
         maxDurationMinutes: reserved.maxDurationMinutes,
       }, ctx, precheckedPost)

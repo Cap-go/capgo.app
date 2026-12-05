@@ -75,8 +75,11 @@ const SANDBOX_GENERATION_STORAGE = 'terminal_boat_sandbox_generation'
  * first at teardown.
  */
 const CREDENTIAL_STORAGE = 'terminal_capgo_apikey'
-/** User who started the session; tool calls from any other user are refused. */
-const CREATOR_STORAGE = 'terminal_creator_user_id'
+/**
+ * Id of the API key that started the session. The sandbox holds that key, so only calls made
+ * with that same key are served: another key, even of the same user, may have less access.
+ */
+const CREATOR_STORAGE = 'terminal_creator_apikey_id'
 const SESSION_OWNED_STORAGE_KEYS = [
   SESSION_KEY_STORAGE,
   SESSION_PROPS_STORAGE,
@@ -138,12 +141,14 @@ export interface TerminalProps extends Record<string, unknown> {
   startedAtMs?: number
   /** DB `terminal_sessions.max_duration_minutes` from the reservation (set by the org's plan). */
   maxDurationMinutes?: number
-  /** Capgo user making this MCP request; compared with the session's creator. */
-  userId?: string
+  /** Id of the API key making this MCP request; compared with the session's creator. */
+  callerKeyId?: string
 }
 
 /** Body of `/terminal/arm`: the reservation plus, from the start call only, the creator's credential. */
 export interface TerminalArmBody extends TerminalProps {
+  /** Id of the API key that started the session. */
+  creatorKeyId?: string
   /** Raw Capgo API key of the caller who started the session (never stored in props). */
   capgoApikey?: string
 }
@@ -303,7 +308,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       'run_command',
       'Run a shell command in the session workspace. Output is streamed to connected WebSocket clients.',
       TERMINAL_TOOL_INPUT_SCHEMAS.run_command,
-      async args => mcpJson(await this.runCommand(args.command!, this.props?.userId)),
+      async args => mcpJson(await this.runCommand(args.command!, this.props?.callerKeyId)),
     )
 
     registerMcpTool(
@@ -311,7 +316,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       'read_file',
       'Read a file under /workspace/project.',
       TERMINAL_TOOL_INPUT_SCHEMAS.read_file,
-      async args => mcpJson(await this.readFile(args.path!, this.props?.userId)),
+      async args => mcpJson(await this.readFile(args.path!, this.props?.callerKeyId)),
     )
 
     registerMcpTool(
@@ -319,7 +324,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       'write_file',
       'Create or replace a UTF-8 text file under /workspace/project. The whole MCP request, JSON escaping included, must stay under 64 KiB, so write a larger file in parts (append each part with run_command) or fetch it with run_command (curl, git).',
       TERMINAL_TOOL_INPUT_SCHEMAS.write_file,
-      async args => mcpJson(await this.writeFile(args.path!, args.content!, this.props?.userId)),
+      async args => mcpJson(await this.writeFile(args.path!, args.content!, this.props?.callerKeyId)),
     )
 
     const startedAt = this.state.startedAtMs || Date.now()
@@ -329,36 +334,33 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
   }
 
   /**
-   * Stores the session's creator (user id and Capgo API key) the first time a start arms the
+   * Stores the session's creator (API key id and value) the first time a start arms the
    * session. A later start that reuses the session never replaces them.
    */
   private async rememberCreator(reservation: TerminalArmBody | undefined): Promise<void> {
-    const userId = typeof reservation?.userId === 'string' ? reservation.userId.trim() : ''
-    if (userId && !await this.ctx.storage.get<string>(CREATOR_STORAGE))
-      await this.ctx.storage.put(CREATOR_STORAGE, userId)
+    const keyId = typeof reservation?.creatorKeyId === 'string' ? reservation.creatorKeyId.trim() : ''
+    if (keyId && !await this.ctx.storage.get<string>(CREATOR_STORAGE))
+      await this.ctx.storage.put(CREATOR_STORAGE, keyId)
     const apikey = typeof reservation?.capgoApikey === 'string' ? reservation.capgoApikey.trim() : ''
     if (apikey && apikey.length <= 512 && !await this.ctx.storage.get<string>(CREDENTIAL_STORAGE))
       await this.ctx.storage.put(CREDENTIAL_STORAGE, apikey)
   }
 
   /**
-   * The sandbox holds its creator's Capgo key, so only that user may run tools in it. Calls
-   * without a caller id (none of the routes send one without authenticating) and sessions
-   * without a recorded creator are not restricted.
+   * The sandbox holds its creator's Capgo key, so only calls made with that same key may run
+   * tools in it. Once a creator is recorded, a call that names no key is refused too.
    */
-  private async assertCaller(callerUserId: string | undefined): Promise<void> {
-    if (!callerUserId)
-      return
+  private async assertCaller(callerKeyId: string | undefined): Promise<void> {
     const creator = await this.ctx.storage.get<string>(CREATOR_STORAGE)
-    if (creator && creator !== callerUserId)
+    if (creator && creator !== callerKeyId)
       throw new Error('session_forbidden')
   }
 
   /** Runs one shell command in the workspace and returns its exit code and capped output. */
-  async runCommand(command: string, callerUserId?: string): Promise<{ exitCode: number, stdout: string, truncated: boolean }> {
+  async runCommand(command: string, callerKeyId?: string): Promise<{ exitCode: number, stdout: string, truncated: boolean }> {
     this.assertActive()
     assertSafeCommand(command)
-    await this.assertCaller(callerUserId)
+    await this.assertCaller(callerKeyId)
     await this.bumpSessionAlarm()
     await this.ensureSandbox()
     // teardown() may have run while the sandbox was being set up.
@@ -398,8 +400,8 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
    * Pushes the workspace to, or restores it from, the app's GitHub repository. Runs as root
    * so the repository token, only in git's environment, is unreadable by sandbox commands.
    */
-  async runGitSync(request: GitSyncRequest, callerUserId?: string): Promise<GitSyncResult> {
-    await this.assertCaller(callerUserId)
+  async runGitSync(request: GitSyncRequest, callerKeyId?: string): Promise<GitSyncResult> {
+    await this.assertCaller(callerKeyId)
     const previous = this.gitSyncQueue
     let release!: () => void
     this.gitSyncQueue = new Promise<void>((resolve) => {
@@ -448,9 +450,9 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
   }
 
   /** Reads a text file under the workspace, capped in size. */
-  async readFile(path: string, callerUserId?: string): Promise<{ content: string, truncated: boolean }> {
+  async readFile(path: string, callerKeyId?: string): Promise<{ content: string, truncated: boolean }> {
     this.assertActive()
-    await this.assertCaller(callerUserId)
+    await this.assertCaller(callerKeyId)
     await this.bumpSessionAlarm()
     const fullPath = resolveWorkspacePath(path)
     await this.ensureSandbox()
@@ -468,9 +470,9 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
   }
 
   /** Writes a text file under the workspace. */
-  async writeFile(path: string, content: string, callerUserId?: string): Promise<{ ok: true, path: string }> {
+  async writeFile(path: string, content: string, callerKeyId?: string): Promise<{ ok: true, path: string }> {
     this.assertActive()
-    await this.assertCaller(callerUserId)
+    await this.assertCaller(callerKeyId)
     await this.bumpSessionAlarm()
     const fullPath = resolveWorkspacePath(path)
     await this.ensureSandbox()
@@ -500,7 +502,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     if (!parsed.ok)
       return Response.json({ error: 'invalid_git_request', message: parsed.message }, { status: 400 })
     try {
-      return Response.json(await this.runGitSync(parsed.request, callerUserIdOf(body)))
+      return Response.json(await this.runGitSync(parsed.request, callerKeyIdOf(body)))
     }
     catch (error) {
       return terminalToolErrorResponse(error)
@@ -524,7 +526,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       return Response.json({ error: 'invalid_tool_call', message: parsed.message }, { status: 400 })
     try {
       const call = parsed.call
-      const caller = callerUserIdOf(body)
+      const caller = callerKeyIdOf(body)
       if (call.tool === 'run_command')
         return Response.json(await this.runCommand(call.arguments.command, caller))
       if (call.tool === 'read_file')
@@ -769,8 +771,8 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
   }
 }
 
-/** Caller user id the API worker adds to tool and git bodies. */
-function callerUserIdOf(body: unknown): string | undefined {
-  const value = body && typeof body === 'object' ? (body as Record<string, unknown>).caller_user_id : undefined
+/** Caller API key id the terminal worker adds to tool and git bodies. */
+function callerKeyIdOf(body: unknown): string | undefined {
+  const value = body && typeof body === 'object' ? (body as Record<string, unknown>).caller_key_id : undefined
   return typeof value === 'string' && value.trim() ? value.trim() : undefined
 }
