@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, createApp, defineComponent, h, nextTick, ref } from 'vue'
-import { ensureInitInkSession } from '../cli/src/init/runtime.tsx'
 import AppOnboardingBuilderChecklist from '../src/components/dashboard/AppOnboardingBuilderChecklist.vue'
 import AppOnboardingSetupChecklist from '../src/components/dashboard/AppOnboardingSetupChecklist.vue'
 import AppOnboardingSkipStep from '../src/components/dashboard/AppOnboardingSkipStep.vue'
@@ -397,21 +396,5 @@ describe('CiCdSetupGuide product-rule improvements', () => {
     expect(preprodInput.getAttribute('aria-invalid')).toBe('false')
     const aiCopy = host.querySelector('[data-test="cicd-copy-ai"]') as HTMLButtonElement
     expect(aiCopy.disabled).toBe(false)
-  })
-})
-
-describe('CLI init non-TTY guidance', () => {
-  it('points non-interactive callers to non-interactive CLI and MCP commands', () => {
-    const origIn = process.stdin.isTTY
-    const origOut = process.stdout.isTTY
-    Object.defineProperty(process.stdin, 'isTTY', { value: false, configurable: true })
-    Object.defineProperty(process.stdout, 'isTTY', { value: false, configurable: true })
-    try {
-      expect(() => ensureInitInkSession()).toThrow(/app add.*bundle upload.*mcp/)
-    }
-    finally {
-      Object.defineProperty(process.stdin, 'isTTY', { value: origIn, configurable: true })
-      Object.defineProperty(process.stdout, 'isTTY', { value: origOut, configurable: true })
-    }
   })
 })

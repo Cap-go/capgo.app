@@ -585,6 +585,21 @@ await tAsync('inherited child output flows through parent streams for replay cap
   }
 })
 
+await tAsync('non-TTY init session points callers to non-interactive CLI and MCP commands', async () => {
+  const { ensureInitInkSession } = await import('../src/init/runtime.tsx')
+  const origIn = process.stdin.isTTY
+  const origOut = process.stdout.isTTY
+  Object.defineProperty(process.stdin, 'isTTY', { value: false, configurable: true })
+  Object.defineProperty(process.stdout, 'isTTY', { value: false, configurable: true })
+  try {
+    assert.throws(() => ensureInitInkSession(), /app add.*bundle upload.*mcp/)
+  }
+  finally {
+    Object.defineProperty(process.stdin, 'isTTY', { value: origIn, configurable: true })
+    Object.defineProperty(process.stdout, 'isTTY', { value: origOut, configurable: true })
+  }
+})
+
 if (failures > 0) {
   console.error(`\n❌ ${failures} init guardrail test(s) failed`)
   process.exit(1)
