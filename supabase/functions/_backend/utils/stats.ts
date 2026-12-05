@@ -9,7 +9,7 @@ import type { ChannelDevicePopulation } from './channel_impact_population.ts'
 import type { ChannelDeviceOverrideIds, DeviceRes, DeviceWithoutCreatedAt, NativeActiveDevicesByPlatformRow, NativeVersionUsage, ReadDevicesParams, ReadDevicesResponse, ReadStatsInsightsParams, ReadStatsParams, StatsActions, StatsInsightAction, StatsInsightDaily, StatsInsightDevice, StatsInsightsResult, StatsInsightVersion, StatsMetadata, VersionCompareFilter, VersionUsage, VersionUsageChannel } from './types.ts'
 import { getRuntimeKey } from 'hono/adapter'
 import { readChannelDevicePopulationCF, readChannelDevicePopulationSB } from './channel_impact_population.ts'
-import { countDevicesCF, countInstallSourcesCF, countUpdatesFromLogsCF, countUpdatesFromLogsExternalCF, enrichDevicesUpdatedAtFromUsageCF, getAppsFromCF, readBandwidthUsageCF, readDevicesCF, readDeviceUsageCF, readDeviceVersionCountsCF, readNativeActiveDevicesSummaryCF, readNativeDailyPlatformActiveCF, readNativeVersionUsageCF, readStatsCF, readStatsInsightsCF, readStatsVersionCF, trackDevicesCF } from './cloudflare.ts'
+import { countDevicesCF, countInstallSourcesCF, countUpdatesFromLogsCF, countUpdatesFromLogsExternalCF, getAppsFromCF, readBandwidthUsageCF, readDevicesCF, readDeviceUsageCF, readDeviceVersionCountsCF, readNativeActiveDevicesSummaryCF, readNativeDailyPlatformActiveCF, readNativeVersionUsageCF, readStatsCF, readStatsInsightsCF, readStatsVersionCF, trackDevicesCF } from './cloudflare.ts'
 import { isDemoApp } from './demo.ts'
 import { normalizeDeviceCountryCode } from './deviceComparison.ts'
 import { applyDeviceDataCollectionToDevice, applyDeviceDataCollectionToLogDimensions, DEFAULT_DEVICE_DATA_COLLECTION } from './deviceDataCollection.ts'
@@ -591,11 +591,10 @@ export function countInstallSources(c: Context, app_id: string) {
 
 export async function readDevices(c: Context, params: ReadDevicesParams, customIdMode: boolean): Promise<ReadDevicesResponse> {
   let results: DeviceRes[]
-  const useAnalyticsEngine = shouldUseAnalyticsEngine(c)
   // Use Analytics Engine DEVICE_INFO when available in Cloudflare Workers.
   // In local Cloudflare testing these bindings are often absent, so fall back
   // to the Postgres/Supabase path.
-  if (useAnalyticsEngine)
+  if (shouldUseAnalyticsEngine(c))
     results = await readDevicesCF(c, params, customIdMode)
   else
     results = await readDevicesSB(c, params, customIdMode)
@@ -604,19 +603,12 @@ export async function readDevices(c: Context, params: ReadDevicesParams, customI
   const hasMore = results.length > limit
   const data = hasMore ? results.slice(0, limit) : results
 
-  // Build next cursor from raw device_info.updated_at BEFORE enriching from
-  // device_usage so cursor pagination against device_info stays consistent.
+  // Build next cursor from last item
   let nextCursor: string | undefined
   if (hasMore && data.length > 0) {
     const lastItem = data.at(-1)!
     nextCursor = `${lastItem.updated_at}|${lastItem.device_id}`
   }
-
-  // Enrich returned rows' updated_at with daily device_usage.last_seen so the
-  // Devices UI stays current with DEVICE_INFO's 7-day unchanged refresh TTL
-  // (including bounded UI date-range requests, capped at params.updated_at_lte).
-  if (useAnalyticsEngine && data.length > 0)
-    await enrichDevicesUpdatedAtFromUsageCF(c, params.app_id, data, params.updated_at_lte)
 
   return { data, nextCursor, hasMore }
 }

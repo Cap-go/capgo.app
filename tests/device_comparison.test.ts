@@ -360,10 +360,10 @@ describe('canSkipDeviceInfoWrite (trackDevicesCF colo cache)', () => {
     expect(canSkipDeviceInfoWrite(undefined, cachedDevice, nowMs)).toBe(false)
   })
 
-  it('forces a refresh once the last write is older than the seven-day TTL, even if unchanged', () => {
-    expect(DEVICE_INFO_REFRESH_TTL_SECONDS).toBe(7 * 86400)
-    expect(canSkipDeviceInfoWrite(cachedAt(24 * 60 * 60 * 1000), cachedDevice, nowMs)).toBe(true)
+  it('forces a refresh once the last write is older than the one-day TTL, even if unchanged', () => {
+    expect(DEVICE_INFO_REFRESH_TTL_SECONDS).toBe(86400)
     expect(canSkipDeviceInfoWrite(cachedAt(ttlMs), cachedDevice, nowMs)).toBe(false)
+    expect(canSkipDeviceInfoWrite(cachedAt(24 * 60 * 60 * 1000), cachedDevice, nowMs)).toBe(false)
     // Entries written under the previous one-year cache max-age.
     expect(canSkipDeviceInfoWrite(cachedAt(200 * 24 * 60 * 60 * 1000), cachedDevice, nowMs)).toBe(false)
   })

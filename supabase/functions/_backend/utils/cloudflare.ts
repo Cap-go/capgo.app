@@ -1616,68 +1616,6 @@ async function runChunkedLookups<T>(
   await Promise.all(Array.from({ length: workerCount }, () => drain()))
 }
 
-export function buildDeviceLastSeenFromUsageCFQuery(appId: string, deviceIds: string[], updatedAtLte?: string) {
-  const safeAppId = escapeSqlString(appId)
-  const quotedIds = deviceIds.map(id => `'${escapeSqlString(id)}'`).join(', ')
-  const deviceCondition = deviceIds.length === 1
-    ? `blob1 = ${quotedIds}`
-    : `blob1 IN (${quotedIds})`
-  const formattedLte = updatedAtLte ? formatDateCF(updatedAtLte) : null
-  const upperBoundClause = formattedLte && formattedLte !== 'Invalid Date'
-    ? `\n  AND timestamp <= toDateTime('${escapeSqlString(formattedLte)}')`
-    : ''
-  return `SELECT
-  blob1 AS device_id,
-  max(timestamp) AS last_seen
-FROM device_usage
-WHERE index1 = '${safeAppId}'
-  AND ${deviceCondition}${upperBoundClause}
-GROUP BY blob1`
-}
-
-/**
- * Enrich `updated_at` on a returned page of devices using daily `device_usage`
- * rows (`GREATEST(device_info.updated_at, device_usage.last_seen)`). Keeps the
- * Devices UI fresh to today even when unchanged `DEVICE_INFO` refreshes are
- * spaced out to 7 days. Respects `updatedAtLte` when provided and fails open
- * to `device_info.updated_at` on any error.
- */
-export async function enrichDevicesUpdatedAtFromUsageCF(
-  c: Context,
-  appId: string,
-  devices: DeviceRes[],
-  updatedAtLte?: string,
-): Promise<void> {
-  if (!c.env.DEVICE_USAGE || !devices.length)
-    return
-
-  const uniqueIds = [...new Set(devices.map(d => d.device_id).filter(Boolean))]
-  if (!uniqueIds.length)
-    return
-
-  const lastSeenByDevice = new Map<string, string>()
-  await runChunkedLookups(uniqueIds, DEVICE_PLATFORM_CHANNEL_LOOKUP_CHUNK, DEVICE_PLATFORM_CHANNEL_LOOKUP_CONCURRENCY, async (chunk) => {
-    const query = buildDeviceLastSeenFromUsageCFQuery(appId, chunk, updatedAtLte)
-    try {
-      const rows = await runQueryToCFA<{ device_id: string, last_seen: string }>(c, query)
-      for (const row of rows) {
-        const formatted = formatDateCF(row.last_seen)
-        if (formatted !== 'Invalid Date')
-          lastSeenByDevice.set(row.device_id, formatted)
-      }
-    }
-    catch (e) {
-      cloudlogErr({ requestId: c.get('requestId'), message: 'Error enriching device updated_at from device_usage', error: serializeError(e), query })
-    }
-  })
-
-  for (const device of devices) {
-    const lastSeen = lastSeenByDevice.get(device.device_id)
-    if (lastSeen && (!device.updated_at || device.updated_at === 'Invalid Date' || lastSeen > device.updated_at))
-      device.updated_at = lastSeen
-  }
-}
-
 function platformOsFromCFDouble(platform: number | null | undefined): string {
   if (platform === 1)
     return 'ios'

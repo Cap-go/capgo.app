@@ -162,12 +162,11 @@ export function buildNormalizedDeviceForWrite(device: DeviceComparisonInput) {
  *
  * Analytics Engine keeps ~90 days of data and device lists / version counts read
  * the latest row per device, so an unchanged device must be re-written well
- * inside that window or it ages out. Seven days is 12x inside the 90-day
- * retention window while cutting unchanged DEVICE_INFO refreshes by ~85%
- * (real state changes still write immediately; Devices list `updated_at` is
- * enriched from daily `device_usage`).
+ * inside that window or it ages out. Keeping this at one day also ensures
+ * 24-hour and 3-day Devices UI date-range filters and counts still include
+ * every active device without cross-dataset joins.
  */
-export const DEVICE_INFO_REFRESH_TTL_SECONDS = 7 * 86400
+export const DEVICE_INFO_REFRESH_TTL_SECONDS = 86400
 
 /**
  * Min interval between `country_code`-only DEVICE_INFO rewrites. Stops
