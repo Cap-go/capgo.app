@@ -519,15 +519,31 @@ describe.runIf(hasGit)('terminal git sync script', () => {
     expect(readFileSync(join(gitDir(qWs), '.active-key'), 'utf8').trim()).toBe(activeKey)
     expect(spawnSync('test', ['-e', join(gitDir(qWs), '.switch-committed')]).status).not.toBe(0)
 
-    // 5. Blocked rollback keeps .switch-in-progress and does not overwrite the obstructing local file.
-    writeFileSync(join(qWs, 'rel.txt'), 'USER_OBSTRUCTION')
-    writeFileSync(join(gitDir(qWs), '.switch-in-progress'), `${activeKey}\nnonexistent-target\n${quoteRemote}\nrelease\n`)
-    expect(runRepair(qWs).status).not.toBe(0)
-    expect(readFileSync(join(qWs, 'rel.txt'), 'utf8')).toBe('USER_OBSTRUCTION')
-    expect(spawnSync('test', ['-e', join(gitDir(qWs), '.switch-in-progress')]).status).toBe(0)
-    rmSync(join(qWs, 'rel.txt'))
-    expect(runRepair(qWs).status).toBe(0)
-    expect(readFileSync(join(qWs, 'rel.txt'), 'utf8')).toBe('release')
+    // 5. Blocked rollback on a multi-file scope restores unblocked files, keeps .switch-in-progress,
+    // protects the obstructing file, and succeeds cleanly on retry once the obstruction is removed.
+    const retryRemote = join(root, 'retry-recovery.git')
+    runGit(['init', '-q', '--bare', '-b', 'main', retryRemote])
+    const retrySeed = mkdtempSync(join(root, 'rr-seed-'))
+    writeFileSync(join(retrySeed, 'a.txt'), 'file-a')
+    writeFileSync(join(retrySeed, 'b.txt'), 'file-b')
+    expect(run('push', retrySeed, 'two files', retryRemote, 'main')).toMatchObject({ ok: true, status: 'pushed' })
+    const rrWs = mkdtempSync(join(root, 'rr-ws-'))
+    expect(run('pull', rrWs, undefined, retryRemote, 'main')).toMatchObject({ ok: true, status: 'pulled' })
+    const rrKey = readFileSync(join(gitDir(rrWs), '.active-key'), 'utf8').trim()
+    rmSync(join(rrWs, 'a.txt'))
+    writeFileSync(join(rrWs, 'b.txt'), 'USER_OBSTRUCTION')
+    writeFileSync(join(gitDir(rrWs), '.switch-in-progress'), `${rrKey}\nnonexistent-target\n${retryRemote}\nmain\n`)
+    // Attempt 1: restores a.txt, refuses to overwrite b.txt, keeps .switch-in-progress.
+    expect(runRepair(rrWs).status).not.toBe(0)
+    expect(readFileSync(join(rrWs, 'a.txt'), 'utf8')).toBe('file-a')
+    expect(readFileSync(join(rrWs, 'b.txt'), 'utf8')).toBe('USER_OBSTRUCTION')
+    expect(spawnSync('test', ['-e', join(gitDir(rrWs), '.switch-in-progress')]).status).toBe(0)
+    // Attempt 2 after removing b.txt: recognizes already-restored a.txt, restores b.txt, clears marker!
+    rmSync(join(rrWs, 'b.txt'))
+    expect(runRepair(rrWs).status).toBe(0)
+    expect(readFileSync(join(rrWs, 'a.txt'), 'utf8')).toBe('file-a')
+    expect(readFileSync(join(rrWs, 'b.txt'), 'utf8')).toBe('file-b')
+    expect(spawnSync('test', ['-e', join(gitDir(rrWs), '.switch-in-progress')]).status).not.toBe(0)
 
     // 6. Preflight ls-remote on branch creation runs from root-owned GIT_BASE (ignores planted workspace .git)
     // and uses an empty-ref --force-with-lease guard; cached-scope merge refusal calls restore_prev.

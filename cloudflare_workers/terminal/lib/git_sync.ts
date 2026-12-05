@@ -134,10 +134,19 @@ const PRUNE_NUL_HELPER = [
   '}',
   'prune_scope_checked_out() {',
   '  scope_dir="$1"',
+  '  (GIT_DIR="$scope_dir" g update-index -q --refresh 2>/dev/null || true)',
   '  (GIT_DIR="$scope_dir" g ls-files -z 2>/dev/null || true) > "$GIT_BASE/.capgo-prune-all"',
   '  (GIT_DIR="$scope_dir" g diff-files -z --name-only 2>/dev/null || true) > "$GIT_BASE/.capgo-prune-skip"',
   `  node -e '${PRUNE_NODE_CORE}const skip=new Set(split(fs.readFileSync(process.argv[2]),0).map(b=>b.toString("hex")));for(const p of split(fs.readFileSync(process.argv[1]),0)){if(!skip.has(p.toString("hex")))pruneOne(p)}fs.closeSync(rootFd)' "$GIT_BASE/.capgo-prune-all" "$GIT_BASE/.capgo-prune-skip"`,
   '  rm -f "$GIT_BASE/.capgo-prune-all" "$GIT_BASE/.capgo-prune-skip"',
+  '}',
+  'restore_scope_files() {',
+  '  scope_dir="$1"',
+  // Restore any missing files without overwriting existing ones, refresh the stat cache, then
+  // verify every tracked file matches the scope index (makes retries idempotent after partial restore).
+  '  (GIT_DIR="$scope_dir" g checkout-index -a 2>/dev/null || true)',
+  '  (GIT_DIR="$scope_dir" g update-index -q --refresh 2>/dev/null || true)',
+  '  (GIT_DIR="$scope_dir" g diff-files --quiet 2>/dev/null)',
   '}',
 ].join('\n')
 
@@ -177,7 +186,7 @@ const RECOVER_INTERRUPTED_SWITCH_LINES = [
   '    prune_scope_checked_out "$GIT_BASE/scopes/$switch_target"',
   '  fi',
   '  if [ -n "$switch_prev" ] && [ -d "$GIT_BASE/scopes/$switch_prev" ] && [ -f "$GIT_BASE/scopes/$switch_prev/HEAD" ]; then',
-  '    (GIT_DIR="$GIT_BASE/scopes/$switch_prev" g checkout-index -a 2>/dev/null) || { echo "A previous branch switch was interrupted and could not be restored automatically."; exit 1; }',
+  '    restore_scope_files "$GIT_BASE/scopes/$switch_prev" || { echo "A previous branch switch was interrupted and could not be restored automatically."; exit 1; }',
   '    printf "%s" "$switch_prev" > "$GIT_BASE/.active-key"',
   '    [ -n "$switch_prev_url" ] && printf "%s" "$switch_prev_url" > "$GIT_BASE/.active-url"',
   '    [ -n "$switch_prev_branch" ] && printf "%s" "$switch_prev_branch" > "$GIT_BASE/.active-branch"',
@@ -322,7 +331,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     'restore_prev() {',
     '  if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then',
     '    prune_scope_checked_out "$GIT_DIR"',
-    '    if (GIT_DIR="$PREV_DIR" g checkout-index -a 2>/dev/null); then',
+    '    if restore_scope_files "$PREV_DIR"; then',
     '      printf "%s" "$PREV_KEY" > "$GIT_BASE/.active-key"',
     '      printf "%s" "$PREV_URL" > "$GIT_BASE/.active-url"',
     '      printf "%s" "$PREV_BRANCH" > "$GIT_BASE/.active-branch"',
