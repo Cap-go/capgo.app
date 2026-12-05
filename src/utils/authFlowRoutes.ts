@@ -20,8 +20,10 @@ const AUTH_FLOW_PATHS = [
 ]
 
 function normalizePath(path: string) {
-  const trimmed = path.replace(/\/+$/, '')
-  return trimmed === '' ? '/' : trimmed
+  let end = path.length
+  while (end > 1 && path[end - 1] === '/')
+    end--
+  return path.slice(0, end)
 }
 
 export function isAuthFlowPath(path: string): boolean {
