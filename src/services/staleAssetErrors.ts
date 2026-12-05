@@ -211,6 +211,15 @@ function isSuppressibleNoiseErrorMessage(message: string | undefined): boolean {
 
 const CHUNK_RELOAD_TOAST_KEY = 'capgo_chunk_reload_toast'
 
+export function hasChunkReloadToastPending(): boolean {
+  try {
+    return sessionStorage.getItem(CHUNK_RELOAD_TOAST_KEY) === 'true'
+  }
+  catch {
+    return false
+  }
+}
+
 export function setChunkReloadToastPending(): void {
   try {
     sessionStorage.setItem(CHUNK_RELOAD_TOAST_KEY, 'true')

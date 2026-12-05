@@ -13,7 +13,7 @@ import { isDocumentNavigationPending, replaceDocument } from '~/services/documen
 import { getNativeExternalPurchaseRedirect, isNativeAppStoreContext, isNativeExternalPurchaseRestrictedPath } from '~/services/nativeCompliance'
 import { posthogLoader } from '~/services/posthog'
 import { captureConsoleAttributionFromLocation } from '~/services/signupAttribution'
-import { getErrorMessage, isComponentResolutionErrorMessage, isKnownCrawlerNoiseErrorMessage, isStaleAssetErrorMessage, setChunkReloadToastPending } from '~/services/staleAssetErrors'
+import { consumeChunkReloadToastPending, getErrorMessage, hasChunkReloadToastPending, isComponentResolutionErrorMessage, isKnownCrawlerNoiseErrorMessage, isStaleAssetErrorMessage, setChunkReloadToastPending } from '~/services/staleAssetErrors'
 import { installConsoleImageFallback } from '~/services/storage'
 import { getAllowedConfirmationHosts, resolveConfirmationUrl } from '~/utils/safeRedirect'
 import App from './App.vue'
@@ -324,4 +324,32 @@ void Promise.all([router.isReady(), moduleSetup]).then(() => {
     return
 
   app.mount('#app')
+
+  if (!hasChunkReloadToastPending())
+    return
+
+  // Toast.vue is loaded via defineAsyncComponent; wait until vue-sonner's
+  // Toaster element is in the DOM instead of using a fixed 500ms timeout
+  // that can fire before Toaster subscribes under slow CPU/network load.
+  const deadline = Date.now() + 10_000
+  const flushChunkReloadToast = async () => {
+    if (isDocumentNavigationPending())
+      return
+    const toasterMounted = Boolean(
+      document.querySelector('[data-test="toast"], section[aria-label^="Notifications"]'),
+    )
+    if (!toasterMounted && Date.now() < deadline) {
+      setTimeout(() => {
+        void flushChunkReloadToast()
+      }, 100)
+      return
+    }
+    if (!consumeChunkReloadToastPending())
+      return
+    const { toast } = await import('vue-sonner')
+    toast.info('App updated! Page was refreshed to load the latest version.')
+  }
+  setTimeout(() => {
+    void flushChunkReloadToast()
+  }, 50)
 })
