@@ -1,4 +1,4 @@
-import type { DurableObjectNamespace, DurableObjectState } from '@cloudflare/workers-types'
+import type { DurableObjectNamespace, DurableObjectState, RequestInit as CfRequestInit } from '@cloudflare/workers-types'
 import type { HttpDispatchRequest, HttpDispatchRow, QueueDoRun } from '../../supabase/functions/_backend/utils/http_dispatch.ts'
 import { buildHttpDispatchRequests, dispatchAllowedOrigins, splitQueueDoRows } from '../../supabase/functions/_backend/utils/http_dispatch.ts'
 
@@ -178,10 +178,17 @@ export class QueueDispatcher {
   // connections. Not awaited and no timeout, like pg_net: the Queue DO bounds
   // its own run with the per-message timeouts.
   private async runQueueDo(run: QueueDoRun) {
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), run.timeoutMs)
     try {
       const namespace = this.env.QUEUE_CONSUMER!
       const stub = namespace.get(namespace.idFromName(run.queueName))
-      const response = await stub.fetch(QUEUE_CONSUMER_RUN_URL, { method: 'POST', body: JSON.stringify(run) })
+      const init: CfRequestInit = {
+        method: 'POST',
+        body: JSON.stringify(run),
+        signal: controller.signal as CfRequestInit['signal'],
+      }
+      const response = await stub.fetch(QUEUE_CONSUMER_RUN_URL, init)
       await response.arrayBuffer()
       if (!response.ok)
         log('queue_dispatcher_queue_do_failed', { target: run.queueName, status: response.status })
@@ -189,6 +196,9 @@ export class QueueDispatcher {
     catch (error) {
       // Unprocessed messages become readable again in pgmq, as after a lost HTTP call.
       logError('queue_dispatcher_queue_do_error', error, { target: run.queueName })
+    }
+    finally {
+      clearTimeout(timeoutId)
     }
   }
 
