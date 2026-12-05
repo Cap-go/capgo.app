@@ -345,9 +345,50 @@ function test(cfg: LocalDbConfig): number {
   return failed.length > 0 ? 1 : 0
 }
 
+// Matches the noisy Postgres 17 / plpgsql_check volatility warning class that
+// `scripts/supabase-worktree.ts` previously bypassed by rewriting `--fail-on warning`
+// to `--fail-on error` (intentional STABLE/IMMUTABLE helpers calling auth.uid() or
+// request-header / text helpers). Keep failing on errors and all other warnings.
+const NON_BLOCKING_VOLATILITY_WARNINGS = new Set([
+  'routine is marked as STABLE, but expression is VOLATILE',
+  'routine is marked as IMMUTABLE, but expression is STABLE',
+])
+
+export interface PlpgsqlLintSummary {
+  failing: string[]
+  nonBlockingWarnings: number
+  otherDiagnostics: number
+}
+
+export function classifyPlpgsqlCheckDiagnostics(output: string): PlpgsqlLintSummary {
+  const rows = output.trim() ? output.trim().split('\n').filter(Boolean) : []
+  const failing: string[] = []
+  let nonBlockingWarnings = 0
+  let otherDiagnostics = 0
+  for (const row of rows) {
+    const [fn, level, lineno, ...rest] = row.split('\t')
+    const message = rest.join('\t').trim()
+    if (level === 'error') {
+      failing.push(`${fn}:${lineno || '?'} [${level}] ${message}`)
+    }
+    else if (level === 'warning') {
+      if (NON_BLOCKING_VOLATILITY_WARNINGS.has(message))
+        nonBlockingWarnings++
+      else
+        failing.push(`${fn}:${lineno || '?'} [${level}] ${message}`)
+    }
+    else {
+      otherDiagnostics++
+    }
+  }
+  return { failing, nonBlockingWarnings, otherDiagnostics }
+}
+
 /**
  * Runs plpgsql_check across every PL/pgSQL function in `public`, matching
- * `supabase db lint -s public --fail-on error` without booting the Supabase stack.
+ * `supabase db lint -s public` without booting the Supabase stack. Fails on
+ * every `error` and every `warning` except the known non-blocking volatility
+ * warnings that `scripts/supabase-worktree.ts` previously exempted.
  */
 function lint(cfg: LocalDbConfig): number {
   if (!isRunning(cfg)) {
@@ -372,29 +413,17 @@ function lint(cfg: LocalDbConfig): number {
       AND p.prorettype <> 'pg_catalog.event_trigger'::regtype
     ORDER BY fn, lineno;
   `
-  const out = psql(cfg, 'postgres', sql, 'db lint', ['-A', '-t', '-F', '\t']).trim()
-  const rows = out ? out.split('\n').filter(Boolean) : []
-  const failing: string[] = []
-  let otherDiagnostics = 0
-  for (const row of rows) {
-    const [fn, level, lineno, ...rest] = row.split('\t')
-    const message = rest.join('\t')
-    // Match `supabase db lint -s public --fail-on warning`: fail on error and warning,
-    // while keeping non-blocking extra warnings / notices informational.
-    if (level === 'error' || level === 'warning') {
-      failing.push(`${fn}:${lineno || '?'} [${level}] ${message}`)
-    }
-    else {
-      otherDiagnostics++
-    }
-  }
+  const out = psql(cfg, 'postgres', sql, 'db lint', ['-A', '-t', '-F', '\t'])
+  const { failing, nonBlockingWarnings, otherDiagnostics } = classifyPlpgsqlCheckDiagnostics(out)
   if (failing.length > 0) {
     console.error(`SQL lint found ${failing.length} error/warning diagnostic(s):`)
     for (const item of failing)
       console.error(`  ${item}`)
     return 1
   }
-  console.log(`SQL lint passed (0 errors/warnings, ${otherDiagnostics} extra diagnostics).`)
+  console.log(
+    `SQL lint passed (0 errors/blocking warnings, ${nonBlockingWarnings} volatility warnings, ${otherDiagnostics} extra diagnostics).`,
+  )
   return 0
 }
 
