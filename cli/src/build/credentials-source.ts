@@ -108,7 +108,7 @@ export function decideCredentialsMode(input: {
   providedSigning: boolean
 }): CredentialsModeDecision {
   if (input.useStoredCredentials === false)
-    return { mode: 'local', reason: 'stored credentials disabled (--use-local-credentials)', needsLookup: false, required: false }
+    return { mode: 'local', reason: 'local credentials requested', needsLookup: false, required: false }
   if (input.useStoredCredentials === true)
     return { mode: 'stored', reason: '--use-stored-credentials', needsLookup: true, required: true }
   if (input.providedSigning)
@@ -217,13 +217,15 @@ export function formatCredentialSources(input: {
   for (const keys of Object.values(byKind))
     keys.sort((a, b) => a.localeCompare(b))
 
-  const fileLabel = input.savedFilePath ? `local saved file (${input.savedFilePath})` : SOURCE_LABELS['local-file']
   const primary: CredentialSource[] = input.mode === 'stored'
     ? ['stored']
     : byKind['local-file'].length > 0 ? ['local-file'] : (['env', 'flag'] as CredentialSource[]).filter(kind => byKind[kind].length > 0)
-  const label = (kind: CredentialSource) => kind === 'local-file' ? fileLabel : SOURCE_LABELS[kind]
-  const head = primary.length > 0 ? primary.map(label).join(' + ') : 'none'
-  const lines = [`✓ Using credentials (${input.platform}): ${head}${input.reason ? ` — ${input.reason}` : ''}`]
+  const head = primary.length > 0 ? primary.map(kind => SOURCE_LABELS[kind]).join(' + ') : 'none'
+  const lines = [`✓ Using credentials (${input.platform}): ${head}`]
+  if (input.reason)
+    lines.push(`   why: ${input.reason}`)
+  if (input.savedFilePath && byKind['local-file'].length > 0)
+    lines.push(`   saved file: ${input.savedFilePath}`)
   const order: CredentialSource[] = ['flag', 'env', 'stored', 'local-file']
   for (const kind of order) {
     if (byKind[kind].length === 0)
@@ -233,7 +235,7 @@ export function formatCredentialSources(input: {
       : input.mode === 'stored' && (kind === 'flag' || kind === 'env')
         ? ' (override the stored values)'
         : ''
-    lines.push(`   ${label(kind)}${suffix}: ${byKind[kind].join(', ')}`)
+    lines.push(`   ${SOURCE_LABELS[kind]}${suffix}: ${byKind[kind].join(', ')}`)
   }
   return lines
 }

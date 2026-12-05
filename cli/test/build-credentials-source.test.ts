@@ -211,11 +211,12 @@ describe('credential source summary', () => {
       reason: result.decision.reason,
       savedFilePath: '~/.capgo-credentials/credentials.json',
     })
-    expect(lines[0]).toStartWith('✓ Using credentials (ios): Capgo stored')
+    expect(lines[0]).toBe('✓ Using credentials (ios): Capgo stored')
     const text = lines.join('\n')
     expect(text).toContain('Capgo stored: APPLE_ISSUER_ID, APPLE_KEY_CONTENT')
     expect(text).toContain('command flags (override the stored values): CAPGO_STORE_SUBMIT_REVIEW')
-    expect(text).toContain('local saved file (~/.capgo-credentials/credentials.json) (only keys not stored on Capgo): CAPGO_IOS_SCHEME')
+    expect(text).toContain('saved file: ~/.capgo-credentials/credentials.json')
+    expect(text).toContain('local saved file (only keys not stored on Capgo): CAPGO_IOS_SCHEME')
     for (const value of Object.values(LOCAL_IOS))
       expect(text).not.toContain(value)
   })
@@ -228,6 +229,11 @@ describe('credential source summary', () => {
       reason: 'no credentials stored on Capgo for this platform',
       savedFilePath: '.capgo-credentials.json',
     })
-    expect(lines[0]).toBe('✓ Using credentials (android): local saved file (.capgo-credentials.json) — no credentials stored on Capgo for this platform')
+    expect(lines).toEqual([
+      '✓ Using credentials (android): local saved file',
+      '   why: no credentials stored on Capgo for this platform',
+      '   saved file: .capgo-credentials.json',
+      '   local saved file: KEYSTORE_KEY_ALIAS',
+    ])
   })
 })
