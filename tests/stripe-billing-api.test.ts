@@ -60,6 +60,15 @@ async function createBillingOrgFixture(withReadOnlyMember: boolean): Promise<Bil
   if (orgError)
     throw orgError
 
+  // Clear any auto-provisioned customer_id from org insert triggers so RBAC
+  // checks deterministically reach `no_customer` without touching Stripe.
+  const { error: clearCustomerError } = await supabase
+    .from('orgs')
+    .update({ customer_id: null })
+    .eq('id', orgId)
+  if (clearCustomerError)
+    throw clearCustomerError
+
   const { error: ownerMemberError } = await supabase.from('org_users').insert({
     org_id: orgId,
     user_id: USER_ID,
@@ -140,11 +149,18 @@ describe('private/stripe_billing HTTP authentication, RLS, and RBAC enforcement'
     const missingOffer = await postBilling('/cancel-offer/accept', { orgId: privateOrg.orgId }, ownerHeaders)
     expect(missingOffer.status).toBe(400)
     expect((await missingOffer.json() as { error: string }).error).toBe('invalid_offer_id')
+
+    const missingCancelReason = await postBilling('/cancel', { orgId: privateOrg.orgId }, ownerHeaders)
+    expect(missingCancelReason.status).toBe(400)
+    expect((await missingCancelReason.json() as { error: string }).error).toBe('invalid_cancel_reason')
   })
 
   it('blocks non-members across read and write billing endpoints via RLS', async () => {
     for (const path of ['/overview', '/profile', '/profile/update', '/discounts', '/currency', '/cancel']) {
-      const res = await postBilling(path, { orgId: privateOrg.orgId }, secondUserHeaders)
+      const body = path === '/cancel'
+        ? { orgId: privateOrg.orgId, reason: 'other' }
+        : { orgId: privateOrg.orgId }
+      const res = await postBilling(path, body, secondUserHeaders)
       expect(res.status, `${path} should reject non-member`).toBe(400)
       expect((await res.json() as { error: string }).error, `${path} error code`).toBe('not_authorized')
     }
@@ -160,7 +176,10 @@ describe('private/stripe_billing HTTP authentication, RLS, and RBAC enforcement'
 
     // org_member lacks org.update_billing: must be blocked with not_authorized BEFORE customer check.
     for (const writePath of ['/profile/update', '/tax-id/add', '/trial-plan', '/cancel', '/resume', '/currency/update']) {
-      const res = await postBilling(writePath, { orgId: sharedOrg.orgId }, secondUserHeaders)
+      const body = writePath === '/cancel'
+        ? { orgId: sharedOrg.orgId, reason: 'other' }
+        : { orgId: sharedOrg.orgId }
+      const res = await postBilling(writePath, body, secondUserHeaders)
       expect(res.status, `${writePath} should reject org_member`).toBe(400)
       expect((await res.json() as { error: string }).error, `${writePath} should fail RBAC`).toBe('not_authorized')
     }
@@ -168,7 +187,10 @@ describe('private/stripe_billing HTTP authentication, RLS, and RBAC enforcement'
 
   it('allows org_super_admin to pass org.update_billing RBAC and reach customer resolution', async () => {
     for (const writePath of ['/profile/update', '/trial-plan', '/cancel']) {
-      const res = await postBilling(writePath, { orgId: sharedOrg.orgId }, ownerHeaders)
+      const body = writePath === '/cancel'
+        ? { orgId: sharedOrg.orgId, reason: 'other' }
+        : { orgId: sharedOrg.orgId }
+      const res = await postBilling(writePath, body, ownerHeaders)
       expect(res.status, `${writePath} should pass RBAC for owner`).toBe(400)
       expect((await res.json() as { error: string }).error, `${writePath} should reach no_customer`).toBe('no_customer')
     }
