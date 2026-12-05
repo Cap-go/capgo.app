@@ -618,6 +618,11 @@ async function finishOnboarding() {
     }
     catch (error) {
       console.error('Failed to create app from onboarding draft', error)
+      if (error instanceof Error && error.name === 'OnboardingAppIdConflictError') {
+        toast.error(t('app-onboarding-appid-taken-pick-another', { appId: draft.appId }))
+        await router.push({ path: '/app/new', query: { mode: 'manual', appIdConflict: '1' } })
+        return
+      }
       toast.error(t('app-onboarding-toast-create-error'))
       return
     }

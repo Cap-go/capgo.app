@@ -282,7 +282,7 @@ test.describe('Registration', () => {
     await expect(page.locator('[data-test="app-onboarding-existing-yes"]')).toHaveCount(0)
     await expect(page.locator('[data-test="app-onboarding-existing-no"]')).toHaveCount(0)
     await expect(page.locator('[data-test="app-onboarding-name"]')).toBeVisible()
-    await expect(page.locator('#app-onboarding-app-id')).toHaveCount(0)
+    await expect(page.locator('#app-onboarding-app-id')).toBeVisible()
     const appNameInput = page.locator('[data-test="app-onboarding-name"]')
     const continueButton = page.locator('[data-test="app-onboarding-continue"]')
     await expect(continueButton).toBeVisible()

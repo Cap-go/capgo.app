@@ -859,8 +859,10 @@ describe('app onboarding progress analytics integration', () => {
       expect(container.querySelector('[data-test="onboarding-org-name"]')).toBeNull()
       await vi.waitFor(() => expect(writerMocks.main.user.onboarding).toMatchObject({
         app_name: 'Different App',
+        generated_app_id: 'com.saved.company.different.app',
         org_name: 'Saved Company',
       }))
+      expect(writerMocks.main.user.onboarding).not.toHaveProperty('app_id')
     }
     finally {
       app.unmount()
@@ -966,6 +968,109 @@ describe('app onboarding progress analytics integration', () => {
         Object.defineProperty(navigator, 'clipboard', clipboardDescriptor)
       else
         Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
+
+  it('tracks todo_list channel dialog events under setup when new_channel treatment is inactive', async () => {
+    const previousUser = writerMocks.main.user
+    const previousRouteQuery = writerMocks.route.query
+    const previousOrganization = writerMocks.organization.currentOrganization
+    const previousAssignments = writerMocks.abTestAssignments
+    const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+    const showModalOriginal = HTMLDialogElement.prototype.showModal
+    const closeOriginal = HTMLDialogElement.prototype.close
+    HTMLDialogElement.prototype.showModal = function showModalMock() {
+      this.setAttribute('open', '')
+    }
+    HTMLDialogElement.prototype.close = function closeMock() {
+      this.removeAttribute('open')
+    }
+
+    writerMocks.abTestAssignments = {}
+    writerMocks.route.query = {}
+    writerMocks.organization.currentOrganization = { gid: 'test-org', name: 'Test Org' }
+    writerMocks.main.user = {
+      id: 'user-todo-channel-analytics',
+      image_url: 'avatar.png',
+      first_name: 'Example',
+      last_name: 'User',
+      onboarding: {
+        profile_completed_at: '2026-10-20T10:00:00.000Z',
+        app_id: 'com.example.todo-channel',
+        final_step: 'setup',
+        flow: 'existing_org',
+        setup_stage: 'cli',
+        status: 'in_progress',
+        step: 'setup',
+        updated_at: '2026-09-21T00:00:00.000Z',
+      },
+    }
+    writerMocks.loadApp.mockReset()
+    writerMocks.loadApp.mockResolvedValue({
+      data: {
+        android_store_url: null,
+        app_id: 'com.example.todo-channel',
+        existing_app: true,
+        icon_url: null,
+        ios_store_url: null,
+        name: 'Todo Channel App',
+        need_onboarding: true,
+        onboarding: { setup: { todo_list_version: 3, steps: {} } },
+        owner_org: 'test-org',
+      },
+      error: null,
+    })
+    writerMocks.replaceUserOnboardingIfUnchanged.mockReset()
+    writerMocks.replaceUserOnboardingIfUnchanged.mockImplementation(async (_userId, _expectedOnboarding, onboarding) => ({
+      data: { ...writerMocks.main.user, onboarding },
+      error: null,
+    }))
+    writerMocks.sendOnboardingEvent.mockClear()
+    Object.defineProperty(window, 'matchMedia', { configurable: true, value: vi.fn(() => ({ matches: false })) })
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg: false, setupAppId: 'com.example.todo-channel' })
+    app.config.warnHandler = () => undefined
+
+    try {
+      app.mount(container)
+      await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-cli-step-add_channel"] button')).not.toBeNull())
+      container.querySelector<HTMLButtonElement>('[data-test="app-onboarding-cli-step-add_channel"] button')!.click()
+      await nextTick()
+      await vi.waitFor(() => expect(container.querySelector('[data-test="setup-checklist-create-channel"]')).not.toBeNull())
+      container.querySelector<HTMLButtonElement>('[data-test="setup-checklist-create-channel"]')!.click()
+      await vi.waitFor(() => expect(document.body.querySelector('[data-test="resumed-channel-create"]')).not.toBeNull())
+      document.body.querySelector<HTMLButtonElement>('[data-test="resumed-channel-create"]')!.click()
+      await nextTick()
+
+      const channelCalls = writerMocks.sendOnboardingEvent.mock.calls.filter(([event]) => event.startsWith('onboarding_channel_'))
+      expect(channelCalls.map(([event]) => event)).toEqual([
+        'onboarding_channel_flow_opened',
+        'onboarding_channel_stage_continued',
+        'onboarding_channel_flow_closed',
+      ])
+      for (const [, properties] of channelCalls) {
+        expect(properties).toMatchObject({
+          channel_flow_origin: 'todo_list',
+          step: 'setup',
+          app_id: 'com.example.todo-channel',
+        })
+      }
+    }
+    finally {
+      app.unmount()
+      container.remove()
+      HTMLDialogElement.prototype.showModal = showModalOriginal
+      HTMLDialogElement.prototype.close = closeOriginal
+      writerMocks.main.user = previousUser
+      writerMocks.route.query = previousRouteQuery
+      writerMocks.organization.currentOrganization = previousOrganization
+      writerMocks.abTestAssignments = previousAssignments
+      if (matchMediaDescriptor)
+        Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+      else
+        Reflect.deleteProperty(window, 'matchMedia')
     }
   })
 })

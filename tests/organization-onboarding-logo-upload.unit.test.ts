@@ -5,21 +5,26 @@ import { createApp, nextTick, reactive, ref, toRef } from 'vue'
 import OrganizationOnboarding from '../src/pages/onboarding/organization.vue'
 
 const mocks = vi.hoisted(() => ({
+  clearOnboardingAppDraft: vi.fn(),
+  createOnboardingAppFromDraft: vi.fn(),
   invokeCapgoApi: vi.fn(async (path: string) => path === 'private/website_preview'
     ? { data: { hostname: 'example.com', name: 'Example', icon: 'data:image/png;base64,AA==', website: 'https://example.com' }, error: null }
     : { data: { id: 'org-created' }, error: null }),
+  organizationStore: null as { organizations: Array<{ gid: string, name: string, role: string }> } | null,
+  push: vi.fn(async () => undefined),
+  toastError: vi.fn(),
   uploadOrgLogoFile: vi.fn().mockRejectedValue(new Error('storage failed')),
   replace: vi.fn(async () => undefined),
 }))
 
 vi.mock('pinia', () => ({ storeToRefs: (store: any) => ({ currentOrganization: toRef(store, 'currentOrganization') }) }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
-vi.mock('vue-sonner', () => ({ toast: { error: vi.fn(), info: vi.fn(), success: vi.fn() } }))
+vi.mock('vue-sonner', () => ({ toast: { error: mocks.toastError, info: vi.fn(), success: vi.fn() } }))
 vi.mock('~/components/dashboard/InviteTeammateModal.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('~/components/dashboard/OnboardingSupportUsernames.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('~/services/capgoApi', () => ({ getCapgoApiErrorCode: vi.fn(), invokeCapgoApi: mocks.invokeCapgoApi }))
 vi.mock('~/services/formatLocale', () => ({ formatNumberValue: (value: number) => String(value) }))
-vi.mock('~/services/onboardingAppCreate', () => ({ createOnboardingAppFromDraft: vi.fn() }))
+vi.mock('~/services/onboardingAppCreate', () => ({ createOnboardingAppFromDraft: mocks.createOnboardingAppFromDraft }))
 vi.mock('~/services/photos', () => ({ uploadOrgLogoFile: mocks.uploadOrgLogoFile }))
 vi.mock('~/services/posthog', () => ({ pushEvent: vi.fn() }))
 vi.mock('~/services/console', () => ({
@@ -36,12 +41,13 @@ vi.mock('~/stores/main', () => ({
   }),
 }))
 vi.mock('~/stores/organization', () => {
-  const store = reactive({ currentOrganization: null, organizations: [], fetchOrganizations: vi.fn(), setCurrentOrganization: vi.fn() })
+  const store = reactive({ currentOrganization: null as { gid: string, name: string, role: string } | null, organizations: [] as Array<{ gid: string, name: string, role: string }>, fetchOrganizations: vi.fn(), setCurrentOrganization: vi.fn() })
+  mocks.organizationStore = store
   return { useOrganizationStore: () => store }
 })
 vi.mock('~/utils/onboardingAppDraft', () => ({
-  clearOnboardingAppDraft: vi.fn(),
-  loadOnboardingAppDraft: () => ({ appName: 'Example App', appId: 'com.example.app' }),
+  clearOnboardingAppDraft: mocks.clearOnboardingAppDraft,
+  loadOnboardingAppDraft: () => ({ appName: 'Example App', appId: 'com.example.app', existingApp: true, existingAppSetup: 'manual', storeUrl: '', importedStoreAppId: '' }),
 }))
 
 afterEach(() => vi.unstubAllGlobals())
@@ -83,6 +89,36 @@ describe('organization onboarding logo import', () => {
     expect(mocks.uploadOrgLogoFile).toHaveBeenCalledOnce()
     expect(mocks.replace).toHaveBeenCalledWith(expect.objectContaining({ query: expect.objectContaining({ org: 'org-created', step: 'logo' }) }))
     expect(container.querySelector('[data-test="onboarding-upload-logo"]')).not.toBeNull()
+    app.unmount()
+  })
+
+  it('redirects back to manual app creation with draft intact when draft app ID conflicts', async () => {
+    mocks.clearOnboardingAppDraft.mockClear()
+    mocks.push.mockClear()
+    mocks.toastError.mockClear()
+    const conflictError = new Error('App ID com.example.app is already used.')
+    conflictError.name = 'OnboardingAppIdConflictError'
+    mocks.createOnboardingAppFromDraft.mockRejectedValueOnce(conflictError)
+    mocks.organizationStore!.organizations = [{ gid: 'org-created', name: 'Example Org', role: 'owner' }]
+
+    vi.stubGlobal('useRoute', () => ({ query: { org: 'org-created', step: 'invite' } }))
+    vi.stubGlobal('useRouter', () => ({ back: vi.fn(), push: mocks.push, replace: mocks.replace }))
+    vi.stubGlobal('useTemplateRef', () => ref(null))
+    const container = document.createElement('div')
+    const app = createApp(OrganizationOnboarding)
+    app.config.warnHandler = () => undefined
+    app.mount(container)
+    await flushPromises()
+
+    container.querySelector<HTMLElement>('[data-test="onboarding-finish"]')!.click()
+    await flushPromises()
+
+    expect(mocks.toastError).toHaveBeenCalledWith('app-onboarding-appid-taken-pick-another')
+    expect(mocks.clearOnboardingAppDraft).not.toHaveBeenCalled()
+    expect(mocks.push).toHaveBeenCalledWith({
+      path: '/app/new',
+      query: { mode: 'manual', appIdConflict: '1' },
+    })
     app.unmount()
   })
 })

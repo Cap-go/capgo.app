@@ -49,34 +49,52 @@ const organizationStore = useOrganizationStore()
 const appRoleByAppId = ref<Map<string, string>>(new Map())
 const appRoleLoaded = ref(false)
 
-// Create enriched apps with MAU data
-const appsWithMau = ref<any[]>([])
+// Create enriched apps with MAU data directly from props.apps so removals and empty states never render stale rows.
 const mauDataLoaded = ref(false)
+let mauLoadPromise: Promise<void> | null = null
 
-async function loadMauNumbers() {
-// Wait for dashboard data to be loaded
-  await main.awaitInitialLoad()
+function ensureMauLoaded() {
+  if (mauDataLoaded.value)
+    return Promise.resolve()
+  if (mauLoadPromise)
+    return mauLoadPromise
 
-  // Map apps with their MAU values from the dashboard (last 30 days)
-  appsWithMau.value = props.apps.map((app: any) => {
-    // Get the app's dashboard data
-    const appDashboard = main.dashboardByapp.filter(d => d.app_id === app.app_id)
-
-    // Accumulate MAU values for the last 30 days (same default as usage charts)
-    const mau = appDashboard.reduce((acc, entry) => acc + (entry.mau ?? 0), 0)
-
-    return {
-      ...app,
-      mau,
-    }
+  mauLoadPromise = (async () => {
+    await main.awaitInitialLoad()
+    mauDataLoaded.value = true
+  })().finally(() => {
+    mauLoadPromise = null
   })
 
-  mauDataLoaded.value = true
+  return mauLoadPromise
 }
 
-watchEffect(async () => {
-  if (props.apps.length > 0)
-    await loadMauNumbers()
+watchEffect(() => {
+  if (props.apps.length > 0 && !mauDataLoaded.value)
+    void ensureMauLoaded()
+})
+
+const mauByAppId = computed(() => {
+  const totals = new Map<string, number>()
+  if (!mauDataLoaded.value)
+    return totals
+
+  for (const entry of main.dashboardByapp) {
+    if (!entry.app_id)
+      continue
+    totals.set(entry.app_id, (totals.get(entry.app_id) ?? 0) + (entry.mau ?? 0))
+  }
+  return totals
+})
+
+const appsWithMau = computed(() => {
+  if (!mauDataLoaded.value)
+    return props.apps as any[]
+
+  return props.apps.map((app: any) => ({
+    ...app,
+    mau: mauByAppId.value.get(app.app_id) ?? 0,
+  }))
 })
 
 async function loadAppRoles() {
@@ -116,8 +134,12 @@ async function loadAppRoles() {
 }
 
 watchEffect(async () => {
-  if (props.apps.length > 0)
+  if (props.apps.length > 0) {
     await loadAppRoles()
+  }
+  else {
+    appRoleByAppId.value = new Map()
+  }
 })
 
 function renderAvatar(item: any) {
@@ -145,7 +167,7 @@ function renderAvatar(item: any) {
     ])
   }
 
-  return h('div', { class: 'p-2 mr-2 text-xl bg-gray-700 d-mask d-mask-squircle' }, [
+  return h('div', { class: 'p-2 mr-2 text-xl bg-gray-700 rounded-sm shrink-0 sm:mr-3 d-mask d-mask-squircle' }, [
     h('span', { class: 'font-medium text-gray-300' }, (appName?.slice(0, 2).toUpperCase() || 'AP')),
   ])
 }
@@ -160,10 +182,17 @@ const columns = ref<TableColumn[]>([
     onClick: item => openPackage(item),
     renderFunction: (item) => {
       const avatar = renderAvatar(item)
+      const displayName = item.name || item.app_id
+      const showSubtitle = Boolean(item.app_id && item.name && item.name !== item.app_id)
 
-      return h('div', { class: 'flex flex-wrap items-center text-slate-800 dark:text-white' }, [
+      return h('div', { class: 'flex items-center text-slate-800 dark:text-white' }, [
         avatar,
-        h('div', { class: 'max-w-max' }, item.name),
+        h('div', { class: 'min-w-0 max-w-[13rem]' }, [
+          h('div', { class: 'truncate font-medium', title: displayName }, displayName),
+          showSubtitle
+            ? h('div', { 'class': 'truncate font-mono text-xs text-slate-500 dark:text-slate-400', 'data-test': 'app-table-app-id', 'title': item.app_id }, item.app_id)
+            : null,
+        ]),
       ])
     },
   },
@@ -342,3 +371,14 @@ const filteredApps = computed(() => {
     </div>
   </div>
 </template>
+
+<style scoped>
+@media (min-width: 768px) {
+  .native-table-pad :deep(#custom_table thead th),
+  .native-table-pad :deep(#custom_table tbody th),
+  .native-table-pad :deep(#custom_table tbody td) {
+    padding-left: 1rem;
+    padding-right: 1rem;
+  }
+}
+</style>

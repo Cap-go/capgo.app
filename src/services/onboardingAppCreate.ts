@@ -8,6 +8,18 @@ import { isSafeImageFetchUrl } from '~/utils/urlSafety'
 
 type AppRow = Database['public']['Tables']['apps']['Row']
 
+export class OnboardingAppIdConflictError extends Error {
+  appId: string
+  suggestions: string[]
+
+  constructor(appId: string, suggestions: string[]) {
+    super(`App ID ${appId} is already used.`)
+    this.name = 'OnboardingAppIdConflictError'
+    this.appId = appId
+    this.suggestions = suggestions
+  }
+}
+
 interface CreateOnboardingAppResult {
   app: AppRow
   appIdFeedback?: string
@@ -85,8 +97,8 @@ export async function createOnboardingAppFromDraft(
   })
 
   if (createResult.ok === false) {
-    if (createResult.reason === 'all_conflicts')
-      throw new Error(`App ID ${createResult.originalAppId} is already used.`)
+    if (createResult.reason === 'conflict')
+      throw new OnboardingAppIdConflictError(createResult.originalAppId, createResult.suggestions)
 
     throw new Error(createResult.message)
   }

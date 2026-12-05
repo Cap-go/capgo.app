@@ -5182,5 +5182,8 @@
   "save-webhook": "Primary button that saves changes to an existing webhook.",
   "register-failed": "Generic sign-up error shown above the register form.",
   "register-email-exists": "Sign-up error when the email already has an account.",
-  "register-too-many-requests": "Sign-up error when the user hit the rate limit."
+  "register-too-many-requests": "Sign-up error when the user hit the rate limit.",
+  "app-onboarding-app-id-visible-helper": "Helper text under the visible App ID input in app onboarding. Keep {appId} placeholder unchanged.",
+  "channel-intro-override-title": "Heading for the per-device channel override summary on the empty Channels page.",
+  "channel-intro-override-description": "Short explanation of per-device channel overrides on the empty Channels page."
 }
