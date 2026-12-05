@@ -67,7 +67,10 @@ function submit() {
       <label :for="fieldId" class="block text-sm font-medium text-slate-800 dark:text-slate-200">
         {{ t('setup-checklist-skip-reason-label') }}
       </label>
-      <div class="mt-2 flex flex-wrap gap-2" role="group" :aria-label="t('setup-checklist-skip-presets-label')" :data-test="`${testId}-skip-presets`">
+      <fieldset class="mt-2 flex flex-wrap gap-2" :data-test="`${testId}-skip-presets`">
+        <legend class="sr-only">
+          {{ t('setup-checklist-skip-presets-label') }}
+        </legend>
         <button
           v-for="preset in presetReasons"
           :key="preset.id"
@@ -80,7 +83,7 @@ function submit() {
         >
           {{ preset.label }}
         </button>
-      </div>
+      </fieldset>
       <textarea
         :id="fieldId"
         ref="input"

@@ -181,6 +181,19 @@ watch([viewedPlatform, () => currentStep.value?.id], ([platform, id], [previousP
     selectedId.value = id ?? null
 }, { immediate: true })
 
+function applyRefreshedOnboarding(rawOnboarding: unknown) {
+  onboarding.value = parseBuilderOnboarding(rawOnboarding)
+  if (props.preserveSelection && !hasLoadedPlatform) {
+    if (!hasInteractedWithPlatform)
+      viewedPlatform.value = resolveDualChecklistResume(rawOnboarding, { platform: props.initialPlatform ?? undefined }).platform
+    if (viewedPlatform.value)
+      emit('platformChanged', viewedPlatform.value)
+  }
+  hasLoadedPlatform = true
+  viewedPlatform.value ??= onboarding.value.selectedPlatform
+  emit('snapshot', rawOnboarding)
+}
+
 async function refreshOnboarding() {
   if (props.active === false)
     return
@@ -191,18 +204,8 @@ async function refreshOnboarding() {
     if (appId !== props.appId || generation !== refreshGeneration)
       return
     refreshError.value = !!error
-    if (!error && data) {
-      onboarding.value = parseBuilderOnboarding(data.onboarding)
-      if (props.preserveSelection && !hasLoadedPlatform) {
-        if (!hasInteractedWithPlatform)
-          viewedPlatform.value = resolveDualChecklistResume(data.onboarding, { platform: props.initialPlatform ?? undefined }).platform
-        if (viewedPlatform.value)
-          emit('platformChanged', viewedPlatform.value)
-      }
-      hasLoadedPlatform = true
-      viewedPlatform.value ??= onboarding.value.selectedPlatform
-      emit('snapshot', data.onboarding)
-    }
+    if (!error && data)
+      applyRefreshedOnboarding(data.onboarding)
   }
   catch (error) {
     if (appId !== props.appId || generation !== refreshGeneration)

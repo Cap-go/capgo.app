@@ -424,11 +424,16 @@ onBeforeUnmount(() => {
 
               <div v-else class="group relative">
                 <pre
-                  class="max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded-xl border border-slate-200 bg-slate-950 p-4 font-mono text-xs leading-5 text-slate-200 transition dark:border-white/10"
+                  class="max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded-xl border border-slate-200 bg-slate-950 p-4 font-mono text-xs leading-5 text-slate-200 transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-azure-500 dark:border-white/10"
                   :class="revealKey ? 'select-all' : 'cursor-pointer hover:border-azure-500/60'"
+                  :role="!revealKey && prompt ? 'button' : undefined"
+                  :tabindex="!revealKey && prompt ? 0 : undefined"
+                  :aria-label="!revealKey && prompt ? t('ai-onboarding-click-to-copy') : undefined"
                   :title="!revealKey && prompt ? t('ai-onboarding-click-to-copy') : undefined"
                   data-test="onboarding-ai-prompt"
                   @click="handlePromptPreviewClick"
+                  @keydown.enter.prevent="handlePromptPreviewClick"
+                  @keydown.space.prevent="handlePromptPreviewClick"
                 >{{ promptPreview || '…' }}</pre>
                 <span v-if="!revealKey && prompt" class="pointer-events-none absolute right-3 top-3 rounded-md bg-slate-900/90 px-2 py-1 text-[11px] font-medium text-slate-300 opacity-0 ring-1 ring-white/10 transition group-hover:opacity-100">
                   {{ copied ? t('ai-onboarding-prompt-copied') : t('ai-onboarding-click-to-copy') }}
