@@ -15,6 +15,7 @@ import { API_SECRET, CLOUDFLARE_API_URL, createAppVersions, executeSQL, insertMa
 
 describe.skipIf(process.env.PLUGIN_STATE_KV_TESTS !== 'true')('KV and replica plugin response parity', () => {
   let fixture: PluginStateFixture
+  let fixtureDirty = false
 
   beforeAll(async () => {
     fixture = await createPluginStateFixture()
@@ -22,9 +23,11 @@ describe.skipIf(process.env.PLUGIN_STATE_KV_TESTS !== 'true')('KV and replica pl
   }, 120_000)
 
   beforeEach(async () => {
-    // Each mutation test starts from the same published channel, independently
-    // of a previous propagation/rollout test or an assertion failure.
+    // Each test gets a fresh device_id; only reset and republish the shared
+    // fixture when a previous test actually mutated it.
     fixture.base.device_id = crypto.randomUUID()
+    if (!fixtureDirty)
+      return
     await executeSQL(`UPDATE public.channels SET version = $2::bigint, update_package = 'all',
       rollout_enabled = false, rollout_version = NULL, rollout_percentage_bps = 0,
       rollout_paused_at = NULL, ios = true, android = true, allow_device_self_set = true
@@ -32,6 +35,7 @@ describe.skipIf(process.env.PLUGIN_STATE_KV_TESTS !== 'true')('KV and replica pl
     // A semantic no-op still rewrites PostgreSQL heap rows and can change
     // unordered list scan order. Republish this fixture for an exact pair.
     await syncPluginState([fixture.appId])
+    fixtureDirty = false
   }, 60_000)
 
   afterAll(async () => {
@@ -109,6 +113,7 @@ describe.skipIf(process.env.PLUGIN_STATE_KV_TESTS !== 'true')('KV and replica pl
   })
 
   it('returns a complete 5,000-file delta bundle with identical order and sizes', async () => {
+    fixtureDirty = true
     const version = await createAppVersions('1.3.0', fixture.appId, { checksum: 'large-delta-checksum' })
     const files = Array.from({ length: 5000 }, (_, index) => ({
       app_version_id: version.id,
@@ -174,6 +179,7 @@ describe.skipIf(process.env.PLUGIN_STATE_KV_TESTS !== 'true')('KV and replica pl
   }, 120_000)
 
   it('preserves zero/full rollout decisions and disabled channel behavior', async () => {
+    fixtureDirty = true
     try {
       for (const share of [0, 10_000]) {
         await executeSQL(`UPDATE public.channels SET rollout_version = $2::bigint,
@@ -197,7 +203,8 @@ describe.skipIf(process.env.PLUGIN_STATE_KV_TESTS !== 'true')('KV and replica pl
   }, 60_000)
 
   it('publishes channel changes while the writer and local purge run concurrently with reads', async () => {
-    await setTimeout(1100)
+    fixtureDirty = true
+    await executeSQL('DELETE FROM public.plugin_state_sync_cooldowns WHERE app_id = $1', [fixture.appId])
     const result = await measurePluginStatePropagation(fixture, fixture.next)
     expect(result.db.requests).toBeGreaterThan(0)
     expect(result.kv.requests).toBeGreaterThan(0)
@@ -206,6 +213,7 @@ describe.skipIf(process.env.PLUGIN_STATE_KV_TESTS !== 'true')('KV and replica pl
   }, 30_000)
 
   it('mirrors app setting changes and preserves plan rejection responses', async () => {
+    fixtureDirty = true
     await executeSQL('UPDATE public.apps SET block_provider_infra_requests = false WHERE app_id = $1', [fixture.appId])
     await syncPluginState()
     await comparePluginState(fixture.updateProbe())

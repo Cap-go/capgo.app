@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
@@ -25,6 +27,8 @@ const dispatcherQueueName = `webhook_dispatcher_${randomUUID().replace(/-/g, '')
 const deliveryQueueName = `webhook_delivery_${randomUUID().replace(/-/g, '').slice(0, 12)}`
 
 let createdWebhookId: string | null = null
+let webhookServer: ReturnType<typeof createServer> | null = null
+let webhookUrl = ''
 
 async function fetchQueueSync(queueName: string) {
   const response = await fetch(`${BASE_URL_TRIGGER}/queue_consumer/sync`, {
@@ -83,6 +87,17 @@ async function getDeliveryAttempt(deliveryId: string) {
 
 describe('webhook queue processing', () => {
   beforeAll(async () => {
+    webhookServer = createServer((_req, res) => {
+      res.statusCode = 405
+      res.setHeader('Content-Type', 'text/plain')
+      res.end('Method Not Allowed')
+    })
+    await new Promise<void>((resolve) => {
+      webhookServer!.listen(0, '127.0.0.1', () => resolve())
+    })
+    const { port } = webhookServer.address() as AddressInfo
+    webhookUrl = `http://127.0.0.1:${port}/webhook`
+
     await pool.query('SELECT pgmq.create($1)', [dispatcherQueueName])
     await pool.query('SELECT pgmq.create($1)', [deliveryQueueName])
     const { error: stripeError } = await getSupabaseClient().from('stripe_info').insert({
@@ -111,7 +126,7 @@ describe('webhook queue processing', () => {
       .insert({
         org_id: WEBHOOK_QUEUE_TEST_ORG_ID,
         name: webhookName,
-        url: 'https://example.com/webhook',
+        url: webhookUrl,
         events: ['apps'],
         enabled: true,
         created_by: USER_ID,
@@ -142,6 +157,10 @@ describe('webhook queue processing', () => {
       await pool.query(`DELETE FROM pgmq.q_${queueName}`)
       await pool.query(`DELETE FROM pgmq.a_${queueName}`)
       await pool.query('SELECT pgmq.drop_queue($1)', [queueName])
+    }
+    if (webhookServer) {
+      await new Promise<void>(resolve => webhookServer!.close(() => resolve()))
+      webhookServer = null
     }
     await pool.end()
   })

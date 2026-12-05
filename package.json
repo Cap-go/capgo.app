@@ -114,7 +114,7 @@
     "test:backend": "bun run supabase:with-env -- bunx vitest run --exclude=tests/cli*",
     "test:plugin": "bun run supabase:with-env -- bunx vitest run tests/updates*.test.ts tests/stats*.test.ts tests/channel_self*.test.ts",
     "test:api": "bun run supabase:with-env -- bunx vitest run --exclude=tests/cli* --exclude=tests/updates* --exclude=tests/stats* --exclude=tests/channel_self* --exclude=tests/channel-rate-limit.test.ts",
-    "test:channel_devices": "bun run supabase:with-env -- bunx vitest run tests/channel_devices/*.test.ts",
+    "test:channel_devices": "bun run supabase:with-env -- bunx vitest run tests/channel_self_channel_deletion.test.ts",
     "test:cli": "bun run cli:build && bun run supabase:with-env -- bunx vitest run tests/cli*",
     "test:cli:local": "bun run test:cli",
     "test:cloudflare:all": "vitest run tests/* --config vitest.config.cloudflare.ts",

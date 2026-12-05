@@ -72,13 +72,13 @@ async function createFixture(kind: Kind, recipientEmail?: string) {
     return row
   }
   const send = vi.fn(async (_email: unknown) => ({ messageId: `message-${orgId}` }))
-  const request = (body: unknown) => app.request('http://local/', {
+  const request = (body: unknown, dbUrl = POSTGRES_URL) => app.request('http://local/', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'apisecret': 'invitation-test-secret' },
     body: JSON.stringify(body),
   }, {
     API_SECRET: 'invitation-test-secret',
-    SUPABASE_DB_URL: POSTGRES_URL,
+    SUPABASE_DB_URL: dbUrl,
     WEBAPP_URL: 'https://console.capgo.app',
     AUTH_EMAIL: { send },
     BENTO_PUBLISHABLE_KEY: 'invitation-test-publishable',
@@ -96,7 +96,7 @@ async function createFixture(kind: Kind, recipientEmail?: string) {
     column,
     state,
     send,
-    post: (id: string) => request({ org_invitation_id: id }),
+    post: (id: string, dbUrl?: string) => request({ org_invitation_id: id }, dbUrl),
     sync: () => request({ org_invitation_bento_sync: { email } }),
     inviteSentEvents,
     cleanup: async () => {
@@ -311,19 +311,24 @@ it('keeps both invitation kinds in one normalized subscriber field across concur
 
 it('records a delayed provider acceptance after the shared transaction idle cutoff', async () => {
   const fixture = await createFixture('new')
+  // Use a tight session-level idle-in-transaction cutoff (150ms) so this test
+  // proves SET LOCAL idle_in_transaction_session_timeout = 60000 overrides it
+  // in 300ms instead of sleeping 16s in CI.
+  const tightIdleDbUrl = new URL(POSTGRES_URL)
+  tightIdleDbUrl.searchParams.set('options', '-c idle_in_transaction_session_timeout=150')
   try {
     fixture.send.mockImplementationOnce(async () => {
-      await new Promise(resolve => setTimeout(resolve, 16_000))
+      await new Promise(resolve => setTimeout(resolve, 300))
       return { messageId: 'delayed-message' }
     })
     const queued = await fixture.state()
-    expect((await fixture.post(queued.id)).status).toBe(200)
+    expect((await fixture.post(queued.id, tightIdleDbUrl.toString())).status).toBe(200)
     expect(await fixture.state()).toMatchObject({ id: queued.id, message_id: 'delayed-message' })
     expect((await fixture.state()).sent_at).not.toBeNull()
-    expect((await fixture.post(queued.id)).status).toBe(200)
+    expect((await fixture.post(queued.id, tightIdleDbUrl.toString())).status).toBe(200)
     expect(fixture.send).toHaveBeenCalledOnce()
   }
   finally {
     await fixture.cleanup()
   }
-}, 25_000)
+})
