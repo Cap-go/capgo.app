@@ -13,6 +13,9 @@ describe('isAuthFlowPath', () => {
     '/register',
     '/sso-callback',
     '/confirm-signup',
+    '/CONNECT',
+    '/OAuth/Authorize',
+    '/accountdisabled',
   ])('treats %s as a sign-in or authorization page', (path) => {
     expect(isAuthFlowPath(path)).toBe(true)
   })

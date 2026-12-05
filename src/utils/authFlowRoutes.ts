@@ -26,7 +26,10 @@ function normalizePath(path: string) {
   return path.slice(0, end)
 }
 
+// Vue Router matches paths case-insensitively, so /CONNECT renders /connect.
+const AUTH_FLOW_PATHS_LOWER = AUTH_FLOW_PATHS.map(prefix => prefix.toLowerCase())
+
 export function isAuthFlowPath(path: string): boolean {
-  const normalized = normalizePath(path)
-  return AUTH_FLOW_PATHS.some(prefix => normalized === prefix || normalized.startsWith(`${prefix}/`))
+  const normalized = normalizePath(path).toLowerCase()
+  return AUTH_FLOW_PATHS_LOWER.some(prefix => normalized === prefix || normalized.startsWith(`${prefix}/`))
 }

@@ -95,6 +95,11 @@ async function openUpdateDialog(version: string) {
     globalThis.location.reload()
     return
   }
+  // Entering a sign-in or authorization page closes this dialog without an answer: keep the update for later.
+  if (isAuthFlowPath(route.path)) {
+    pendingVersion.value = version
+    return
+  }
   rememberDismissed(version)
   if (choice === 'console-update-changelog')
     await router.push(changelogLocation('console', { since: runningVersion }))

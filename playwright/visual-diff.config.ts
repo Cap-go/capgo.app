@@ -69,6 +69,11 @@ export interface VisualDiffRoute {
   auth?: boolean
   /** Override default visual-diff login credentials. */
   authCredentials?: { email: string, password: string }
+  /**
+   * Keep the support usernames prompt eligible after login and never auto-dismiss it, for
+   * routes that assert no popup opens on top of them.
+   */
+  keepSupportPrompt?: boolean
   /** Install deterministic fixtures before login or route navigation starts. */
   beforeNavigate?: (page: Page) => Promise<void>
   /** Optional deterministic UI setup before the screenshot is captured. */
@@ -1757,6 +1762,7 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
   },
   {
     slug: 'mcp-oauth-authorize-no-popups',
+    keepSupportPrompt: true,
     path: `/oauth/authorize?request=${MCP_OAUTH_VISUAL_REQUEST}`,
     auth: true,
     beforeNavigate: async (page) => {
@@ -1777,6 +1783,7 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
   },
   {
     slug: 'connect-no-popups',
+    keepSupportPrompt: true,
     path: '/connect',
     auth: true,
     beforeNavigate: withoutSupportUsernames,
