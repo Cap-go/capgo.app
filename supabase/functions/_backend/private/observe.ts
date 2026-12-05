@@ -317,6 +317,12 @@ app.post('/', middlewareAuth(), async (c) => {
     ignored.push('channelId')
   if (body.source && !['logs', 'errors', 'device'].includes(view))
     ignored.push('source')
+  if (view === 'release' && body.days !== undefined)
+    ignored.push('days')
+  if (['release', 'summary', 'versions'].includes(view) && body.action !== undefined)
+    ignored.push('action')
+  if (['release', 'summary', 'versions', 'events'].includes(view) && deviceId !== undefined)
+    ignored.push('deviceId')
   const source = ignored.includes('source') ? undefined : body.source
   const withIgnored = async (res: Response) => ignored.length
     ? c.json({ ...(await res.json() as Record<string, unknown>), ignored_params: ignored })

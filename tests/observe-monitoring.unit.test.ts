@@ -57,6 +57,8 @@ describe('Observe monitoring API', () => {
   it.each([
     [{ view: 'logs', channelId: 1 }, ['channelId']],
     [{ view: 'release', source: 'native' }, ['source']],
+    [{ view: 'release', days: 7, action: 'update_fail' }, ['days', 'action']],
+    [{ view: 'events', deviceId: '00000000-0000-0000-0000-000000000001' }, ['deviceId']],
   ])('ignores parameters the view does not use %j', async (query, ignored) => {
     const response = await post(query)
     expect(response.status).toBe(200)
