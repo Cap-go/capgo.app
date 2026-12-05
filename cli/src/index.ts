@@ -1275,6 +1275,16 @@ The project is zipped and uploaded for a remote native build. The finished artif
 
 Credentials are uploaded only for the build. Their temporary server copies are deleted after it finishes.
 
+Credential precedence, per key (highest first):
+  1. command flags
+  2. environment variables
+  3. credentials stored on Capgo ("build credentials push")
+  4. the local saved file (.capgo-credentials.json, then ~/.capgo-credentials/credentials.json)
+Stored credentials are used automatically when no signing credential is given by flag or env
+var, they exist for the platform, and the API key has app admin rights; otherwise the build
+falls back to the local saved file. --use-stored-credentials requires them,
+--use-local-credentials never uses them. The output names the source of each key (never values).
+
 Before your first build:
   npx @capgo/cli@latest build init
 
@@ -1320,7 +1330,8 @@ Examples:
   .option('--ios-target <target>', 'iOS: Xcode target for reading build settings (default: same as scheme)')
   .option('--xcode-version <version>', 'iOS: build on a machine with this Xcode version (e.g. 26, 26.0.1, 27). A major version accepts any minor. Default: any machine. Precedence: CLI > env (CAPGO_IOS_XCODE_VERSION) > saved credentials')
   .addOption(new Option('--ios-distribution <mode>', 'iOS: Distribution mode. app_store (default) uploads to TestFlight/App Store; ad_hoc skips store upload and builds an Ad Hoc IPA for device install. Use ad_hoc with --output-upload when the App Store app does not exist yet or you only need an IPA download.').choices(['app_store', 'ad_hoc']))
-  .option('--use-stored-credentials', 'Use the signing credentials stored on Capgo for this app (see "build credentials push"). Requires app admin rights (app settings permission) on the app. Credentials given by flags, env or a local saved file still take precedence; Capgo validates the merged set.')
+  .option('--use-stored-credentials', 'Require the signing credentials stored on Capgo for this app (see "build credentials push"); fails if none are stored or you lack app admin rights (app settings permission). Without this flag they are already used automatically when the command gives no signing credential by flag or env var. Precedence per key: flags > env vars > Capgo stored > local saved file.')
+  .option('--use-local-credentials', 'Never use the credentials stored on Capgo: sign with flags, env vars and the local saved file only (the behavior before stored credentials became the default)')
   .option('--ios-provisioning-profile <mapping>', 'iOS: Provisioning profile path or bundleId=path mapping (repeatable)', collect, [])
   .option('--no-cache', 'Disable Xcode compilation cache for this build (default: cache enabled)')
   .option('--cache-key <key>', 'Custom compilation cache key for this build (e.g. rc, prod, feature-branch). Use to share or isolate cache between environments. Precedence over the default appId-only key; ignored when --no-cache is set.')
@@ -1725,8 +1736,9 @@ buildCredentials
   .summary('Store saved credentials encrypted on Capgo')
   .description(`Store this machine's saved build credentials for one platform on Capgo, encrypted.
 
-Builds can then use them without sending secrets (build request --use-stored-credentials,
-or the hosted Capgo MCP). Requires app settings permission (app admin) on the app, and so
+Builds then use them without sending secrets: build request picks them up automatically
+when the command gives no signing credential (or always with --use-stored-credentials), and
+so does the hosted Capgo MCP. Requires app settings permission (app admin) on the app, and so
 do builds that use the stored credentials. Custom env names that load code into every
 build (NODE_OPTIONS, JAVA_TOOL_OPTIONS, GRADLE_OPTS, LD_PRELOAD, PATH, ...) cannot be stored.
 Only key names are printed; values never are.

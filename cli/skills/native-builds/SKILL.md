@@ -117,9 +117,15 @@ interface BuildLogger {
 - Notes:
   - Zips the current project directory and uploads it to Capgo for building.
   - Builds are processed for store distribution.
-  - Credentials are never stored permanently on Capgo servers.
+  - Credentials sent with a request are used only for that build; credentials stored with `build credentials push` stay encrypted on Capgo until deleted.
   - Build outputs can be uploaded for time-limited download links.
-  - Before requesting a build, save credentials with `build credentials save`.
+  - Before requesting a build, save credentials with `build credentials save` (and optionally `build credentials push`).
+- Credential precedence, per key (highest first): command flags > env vars > credentials stored on Capgo > local saved file (`.capgo-credentials.json`, then `~/.capgo-credentials/credentials.json`).
+  - Stored credentials are used automatically, with no flag, when the command gives no signing credential by flag or env var, the platform has stored credentials, and the API key has app admin rights (`app.update_settings`). Non-signing flags such as `--submit-to-store-review` or release notes do not turn this off.
+  - Otherwise (no permission, nothing stored, lookup failed, or signing values given by flags/env) the build uses the local saved file as before, and fails on missing keys.
+  - `--use-stored-credentials`: require the stored credentials (fails instead of falling back).
+  - `--use-local-credentials`: never use the stored credentials (local saved file, env and flags only).
+  - The output prints the source of each key, for example `✓ Using credentials (ios): Capgo stored`, followed by the keys taken from flags, env or the local file. Values are never printed.
 - Core options:
   - `--path <path>`
   - `--node-modules <nodeModules>`: paths to `node_modules` directories for monorepos, comma-separated.
@@ -141,7 +147,7 @@ interface BuildLogger {
 - `--app-store-connect-team-id <id>`
 - `--ios-scheme <scheme>`
 - `--ios-target <target>`
-- `--xcode-version <version>`: build on a machine with this Xcode (e.g. `26`, `26.0.1`, `27`; a major accepts any minor). Env `CAPGO_IOS_XCODE_VERSION`. Fails fast with the available versions when no machine matches. List the versions with `build variants`. In an interactive terminal, an iOS `build request` with no Xcode version set (flag, env or saved credentials) and without `--use-stored-credentials` offers that list; the first choice, "Any available machine", keeps the build unpinned. CI and non-TTY runs never prompt, and a failed lookup never blocks the build.
+- `--xcode-version <version>`: build on a machine with this Xcode (e.g. `26`, `26.0.1`, `27`; a major accepts any minor). Env `CAPGO_IOS_XCODE_VERSION`. Fails fast with the available versions when no machine matches. List the versions with `build variants`. In an interactive terminal, an iOS `build request` with no Xcode version set (flag, env or saved credentials) and not using stored credentials offers that list; the first choice, "Any available machine", keeps the build unpinned. CI and non-TTY runs never prompt, and a failed lookup never blocks the build.
 - `--ios-distribution <mode>`: `app_store` (default, uploads to TestFlight) or `ad_hoc` (skips store upload; use with `--output-upload` for IPA-only when the App Store app does not exist yet)
 - `--ios-provisioning-profile <mapping>`: repeatable path or `bundleId=path`
 
@@ -280,7 +286,7 @@ npx @capgo/cli@latest build credentials save --platform android \
 
 ### `build credentials push` / `remote-status` / `remote-delete`
 
-Store the locally saved credentials for one platform on Capgo, encrypted (AES-256-GCM, bound to the app and platform), so builds can use them without sending secrets each time (for example from the hosted Capgo MCP). Writing or deleting requires app settings permission (app admin), and so does building with them (`build request --use-stored-credentials` or the MCP `capgo_request_build`), because build scripts can read the secrets; reading the summary requires native build permission. Env names that load code into every build (`NODE_OPTIONS`, `JAVA_TOOL_OPTIONS`, `GRADLE_OPTS`, `LD_PRELOAD`, `DYLD_*`, `PATH`, ...) cannot be stored; pass them per build with `--build-env`. Only key names and non-secret facts (iOS distribution, team id, provisioning profile names and expiry, what is still missing) are ever shown.
+Store the locally saved credentials for one platform on Capgo, encrypted (AES-256-GCM, bound to the app and platform), so builds can use them without sending secrets each time (for example from the hosted Capgo MCP). Writing or deleting requires app settings permission (app admin), and so does building with them (`build request`, which uses them by default when the command gives no signing credential, or the MCP `capgo_request_build`), because build scripts can read the secrets; reading the summary requires native build permission. Env names that load code into every build (`NODE_OPTIONS`, `JAVA_TOOL_OPTIONS`, `GRADLE_OPTS`, `LD_PRELOAD`, `DYLD_*`, `PATH`, ...) cannot be stored; pass them per build with `--build-env`. Only key names and non-secret facts (iOS distribution, team id, provisioning profile names and expiry, what is still missing) are ever shown.
 
 - Examples:
   - `npx @capgo/cli@latest build credentials push com.example.app --platform ios`

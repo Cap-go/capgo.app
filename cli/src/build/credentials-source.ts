@@ -1,0 +1,239 @@
+/**
+ * Decides where `build request` takes its signing credentials from and merges them.
+ *
+ * Precedence, per key (highest first):
+ *   1. command flags
+ *   2. environment variables
+ *   3. credentials stored on Capgo (`build credentials push`)
+ *   4. the local saved file (`.capgo-credentials.json` or `~/.capgo-credentials/credentials.json`)
+ *
+ * Stored credentials are used automatically when the command gives no signing credential
+ * (no signing flag, no signing env var), the app has stored credentials for the platform and
+ * the API key may build with them (app admin). Otherwise the local file is used as before.
+ * `useStoredCredentials: true` requires them; `useStoredCredentials: false` (CLI
+ * `--use-local-credentials`) never uses them.
+ *
+ * Only key names are ever reported: never put credential values in a summary or log.
+ */
+import type { BuildCredentials } from '../schemas/build'
+
+export type CredentialsPlatform = 'ios' | 'android'
+export type CredentialSource = 'flag' | 'env' | 'stored' | 'local-file'
+export type CredentialsMode = 'stored' | 'local'
+
+/** Keys that sign or upload the app. Giving any of them on the command opts out of the automatic stored lookup. */
+export const SIGNING_CREDENTIAL_KEYS: ReadonlySet<string> = new Set([
+  'BUILD_CERTIFICATE_BASE64',
+  'P12_PASSWORD',
+  'APPLE_KEY_ID',
+  'APPLE_ISSUER_ID',
+  'APPLE_KEY_CONTENT',
+  'APP_STORE_CONNECT_TEAM_ID',
+  'FASTLANE_USER',
+  'FASTLANE_APPLE_APPLICATION_SPECIFIC_PASSWORD',
+  'APPLE_APP_ID',
+  'CAPGO_IOS_PROVISIONING_MAP',
+  'BUILD_PROVISION_PROFILE_BASE64',
+  'ANDROID_KEYSTORE_FILE',
+  'KEYSTORE_KEY_ALIAS',
+  'KEYSTORE_KEY_PASSWORD',
+  'KEYSTORE_STORE_PASSWORD',
+  'PLAY_CONFIG_JSON',
+])
+
+type CredentialRecord = Partial<BuildCredentials> | Record<string, string | undefined>
+
+function definedKeys(record: CredentialRecord | null | undefined): string[] {
+  if (!record)
+    return []
+  return Object.entries(record).filter(([, value]) => value !== undefined && value !== '').map(([key]) => key)
+}
+
+/** True when the command itself (flags or env) gives at least one signing credential. */
+export function hasProvidedSigningCredentials(cli: CredentialRecord | undefined, env: CredentialRecord | undefined): boolean {
+  return [...definedKeys(cli), ...definedKeys(env)].some(key => SIGNING_CREDENTIAL_KEYS.has(key))
+}
+
+export type StoredCredentialsLookup
+  = | { status: 'available', keys: string[] }
+    | { status: 'none' }
+    | { status: 'denied' }
+    | { status: 'error', message: string }
+
+export interface StoredCredentialsStatusEntry {
+  platform: string
+  configured: boolean
+  summary?: { keys?: string[] }
+}
+
+export interface StoredCredentialsLookupDeps {
+  /** Whether the API key has app.update_settings on the app (needed to build with stored credentials). */
+  canUseStored: () => Promise<boolean>
+  /** GET /build/credentials: which platforms have stored credentials and their key names. */
+  getStatus: () => Promise<{ platforms: StoredCredentialsStatusEntry[] }>
+}
+
+/** Never throws: a failed lookup is reported as `error` so the build can fall back to the local file. */
+export async function lookupStoredCredentials(platform: CredentialsPlatform, deps: StoredCredentialsLookupDeps): Promise<StoredCredentialsLookup> {
+  const [permission, status] = await Promise.allSettled([deps.canUseStored(), deps.getStatus()])
+  if (permission.status === 'fulfilled' && permission.value === false)
+    return { status: 'denied' }
+  if (status.status === 'rejected')
+    return { status: 'error', message: status.reason instanceof Error ? status.reason.message : String(status.reason) }
+  const entry = status.value.platforms?.find(item => item.platform === platform)
+  if (!entry?.configured)
+    return { status: 'none' }
+  if (permission.status === 'rejected')
+    return { status: 'error', message: permission.reason instanceof Error ? permission.reason.message : String(permission.reason) }
+  return { status: 'available', keys: [...(entry.summary?.keys ?? [])] }
+}
+
+export interface CredentialsModeDecision {
+  mode: CredentialsMode
+  /** Human-readable reason, without any value. */
+  reason: string
+  /** True when the stored lookup must run before the mode is known. */
+  needsLookup: boolean
+  /** Explicit --use-stored-credentials: a missing/forbidden stored set is an error, not a fallback. */
+  required: boolean
+}
+
+/**
+ * First step: decide whether stored credentials are wanted at all, before any network call.
+ * `useStoredCredentials` is the tri-state from the flags: true = required, false = local only,
+ * undefined = automatic.
+ */
+export function decideCredentialsMode(input: {
+  useStoredCredentials?: boolean
+  providedSigning: boolean
+}): CredentialsModeDecision {
+  if (input.useStoredCredentials === false)
+    return { mode: 'local', reason: 'stored credentials disabled (--use-local-credentials)', needsLookup: false, required: false }
+  if (input.useStoredCredentials === true)
+    return { mode: 'stored', reason: '--use-stored-credentials', needsLookup: true, required: true }
+  if (input.providedSigning)
+    return { mode: 'local', reason: 'signing credentials given by flags or env vars', needsLookup: false, required: false }
+  return { mode: 'stored', reason: 'no signing credentials given by flags or env vars', needsLookup: true, required: false }
+}
+
+/** Second step, after the lookup: the automatic mode falls back to the local file when stored ones cannot be used. */
+export function applyStoredLookup(decision: CredentialsModeDecision, lookup: StoredCredentialsLookup | undefined): CredentialsModeDecision {
+  if (!decision.needsLookup || decision.required)
+    return decision
+  if (lookup?.status === 'available')
+    return decision
+  const why = lookup?.status === 'denied'
+    ? 'this API key lacks app admin rights (app.update_settings) to build with the credentials stored on Capgo'
+    : lookup?.status === 'none'
+      ? 'no credentials stored on Capgo for this platform'
+      : `could not check the credentials stored on Capgo${lookup?.status === 'error' ? ` (${lookup.message})` : ''}`
+  return { mode: 'local', reason: why, needsLookup: false, required: false }
+}
+
+export interface ResolvedCredentials {
+  /** Credentials the CLI sends. In stored mode Capgo merges the stored set under them. */
+  credentials: Record<string, string>
+  /** Where each key comes from, stored keys included. Key names only. */
+  sources: Record<string, CredentialSource>
+}
+
+/**
+ * Merge the credential layers for the chosen mode.
+ * - local:  local file < env < flags (the historical behavior)
+ * - stored: local file (only keys Capgo does not store) < stored < env < flags.
+ *           `storedKeys` null means unknown: the local file is then not sent at all,
+ *           so it can never shadow a stored key.
+ */
+export function resolveCredentialLayers(input: {
+  platform: CredentialsPlatform
+  mode: CredentialsMode
+  cli?: CredentialRecord
+  env?: CredentialRecord
+  saved?: CredentialRecord | null
+  storedKeys?: string[] | null
+}): ResolvedCredentials {
+  const credentials: Record<string, string> = {}
+  const sources: Record<string, CredentialSource> = {}
+  const put = (record: CredentialRecord | null | undefined, source: CredentialSource, allow: (key: string) => boolean = () => true) => {
+    if (!record)
+      return
+    for (const [key, value] of Object.entries(record)) {
+      if (value === undefined || value === '' || !allow(key))
+        continue
+      credentials[key] = String(value)
+      sources[key] = source
+    }
+  }
+
+  const storedKeys = input.mode === 'stored' ? new Set(input.storedKeys ?? []) : new Set<string>()
+  if (input.mode === 'local') {
+    put(input.saved, 'local-file')
+  }
+  else if (input.storedKeys) {
+    put(input.saved, 'local-file', key => !storedKeys.has(key))
+  }
+  for (const key of storedKeys)
+    sources[key] = 'stored'
+  put(input.env, 'env')
+  put(input.cli, 'flag')
+
+  // Android: one password given for both key and store (unless the other one is stored on Capgo).
+  if (input.platform === 'android') {
+    const hasKey = credentials.KEYSTORE_KEY_PASSWORD !== undefined
+    const hasStore = credentials.KEYSTORE_STORE_PASSWORD !== undefined
+    if (hasKey && !hasStore && !storedKeys.has('KEYSTORE_STORE_PASSWORD')) {
+      credentials.KEYSTORE_STORE_PASSWORD = credentials.KEYSTORE_KEY_PASSWORD
+      sources.KEYSTORE_STORE_PASSWORD = sources.KEYSTORE_KEY_PASSWORD
+    }
+    else if (!hasKey && hasStore && !storedKeys.has('KEYSTORE_KEY_PASSWORD')) {
+      credentials.KEYSTORE_KEY_PASSWORD = credentials.KEYSTORE_STORE_PASSWORD
+      sources.KEYSTORE_KEY_PASSWORD = sources.KEYSTORE_STORE_PASSWORD
+    }
+  }
+  return { credentials, sources }
+}
+
+const SOURCE_LABELS: Record<CredentialSource, string> = {
+  'flag': 'command flags',
+  'env': 'env vars',
+  'stored': 'Capgo stored',
+  'local-file': 'local saved file',
+}
+
+/**
+ * Lines telling the user which source each credential came from (key names only, never values).
+ * Example: "Using credentials (ios): Capgo stored", then "  command flags: P12_PASSWORD".
+ */
+export function formatCredentialSources(input: {
+  platform: CredentialsPlatform
+  mode: CredentialsMode
+  sources: Record<string, CredentialSource>
+  reason?: string
+  savedFilePath?: string
+}): string[] {
+  const byKind: Record<CredentialSource, string[]> = { 'flag': [], 'env': [], 'stored': [], 'local-file': [] }
+  for (const [key, source] of Object.entries(input.sources))
+    byKind[source].push(key)
+  for (const keys of Object.values(byKind))
+    keys.sort((a, b) => a.localeCompare(b))
+
+  const fileLabel = input.savedFilePath ? `local saved file (${input.savedFilePath})` : SOURCE_LABELS['local-file']
+  const primary: CredentialSource[] = input.mode === 'stored'
+    ? ['stored']
+    : byKind['local-file'].length > 0 ? ['local-file'] : (['env', 'flag'] as CredentialSource[]).filter(kind => byKind[kind].length > 0)
+  const label = (kind: CredentialSource) => kind === 'local-file' ? fileLabel : SOURCE_LABELS[kind]
+  const head = primary.length > 0 ? primary.map(label).join(' + ') : 'none'
+  const lines = [`✓ Using credentials (${input.platform}): ${head}${input.reason ? ` — ${input.reason}` : ''}`]
+  const order: CredentialSource[] = ['flag', 'env', 'stored', 'local-file']
+  for (const kind of order) {
+    if (byKind[kind].length === 0)
+      continue
+    const suffix = input.mode === 'stored' && kind === 'local-file'
+      ? ' (only keys not stored on Capgo)'
+      : input.mode === 'stored' && (kind === 'flag' || kind === 'env')
+        ? ' (override the stored values)'
+        : ''
+    lines.push(`   ${label(kind)}${suffix}: ${byKind[kind].join(', ')}`)
+  }
+  return lines
+}
