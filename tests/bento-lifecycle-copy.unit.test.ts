@@ -31,8 +31,14 @@ describe('Bento templates', () => {
     const source = read(file)
     expect(source).not.toMatch(/[—–]/)
     expect(subject).not.toMatch(/[—–]/)
-    expect(snippet).not.toMatch(/[—–]|\p{Extended_Pictographic}/u)
-    expect(await engine.parseAndRender(snippet, { visitor: { tags: [] }, event: { details: {} } })).not.toMatch(/\{[{%]/)
+    expect(snippet).not.toMatch(/[—–]|\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20E3/u)
+    const emptyContext = { visitor: { tags: [] }, event: { details: {} } }
+    const renderedSnippet = await engine.parseAndRender(snippet, emptyContext)
+    expect(renderedSnippet).not.toMatch(/\{[{%]/)
+    // Gated templates render an empty subject until their gate passes; every
+    // other template must keep a preview line for unknown or missing data.
+    if (snippet && (await engine.parseAndRender(subject, emptyContext)).trim())
+      expect(renderedSnippet.trim()).not.toBe('')
     expect(source).not.toContain('unsubscribe_url')
     expect(source).not.toMatch(/>\s*Unsubscribe\s*</i)
     expect(source).not.toMatch(/Founder|^\s*<p[^>]*>\s*(?:-\s*)?Martin\b/im)
