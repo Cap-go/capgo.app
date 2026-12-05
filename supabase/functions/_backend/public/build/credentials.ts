@@ -353,6 +353,12 @@ export interface StoreBuildCredentialsInput {
   onlyIfKeyAbsent?: string
   /** Optimistic CAS guard against the opaque row version (unique ciphertext) read before slow external work. */
   expectedVersion?: string | null
+  /**
+   * The credentials the caller holds at `expectedVersion` (e.g. returned by its previous save).
+   * With both set, a merge builds on this snapshot and the write itself enforces the version, so a
+   * pre-read served from the read cache (up to 60s old) cannot reject the caller's own next save.
+   */
+  expectedCredentials?: CredentialRecord
   /** Runs after validation, right before the write (single-use upload token burn). */
   beforeWrite?: () => Promise<void>
   /**
@@ -379,13 +385,19 @@ export async function storeBuildCredentialsWithVersion(c: Context, input: StoreB
   const ownerOrg = await getAppOwnerOrg(c, appId)
   // Write-path cache key: never seeds the "not found yet" read that /build/request would reuse.
   const [existing] = await loadStoredRows(c, appId, platform, { beforeWrite: true })
+  const known = mode === 'merge' && typeof input.expectedVersion === 'string' && input.expectedCredentials
+    ? { version: input.expectedVersion, credentials: input.expectedCredentials }
+    : null
 
-  if (mode === 'merge' && input.expectedVersion !== undefined && (existing?.ciphertext ?? null) !== input.expectedVersion) {
+  if (!known && mode === 'merge' && input.expectedVersion !== undefined && (existing?.ciphertext ?? null) !== input.expectedVersion) {
     quickError(409, 'build_credentials_conflict', 'The stored credentials changed while merging; retry the merge.', { app_id: appId, platform }, undefined, { alert: false })
   }
 
   let base: CredentialRecord = {}
-  if (mode === 'merge' && existing) {
+  if (known) {
+    base = withoutStoredReservedEnvKeys(known.credentials)
+  }
+  else if (mode === 'merge' && existing) {
     try {
       base = withoutStoredReservedEnvKeys((await openBuildCredentials({ keyring, appId, platform, ciphertext: existing.ciphertext, keyVersion: existing.key_version })).credentials)
     }
@@ -428,9 +440,11 @@ export async function storeBuildCredentialsWithVersion(c: Context, input: StoreB
     updated_by: actor.userId,
     updated_at: now,
   }
-  // A merge is built on the exact row version it read (unique ciphertext + updated_at): write it
-  // only if that exact row is unchanged, so even same-millisecond replacements cannot slip past.
-  // A first merge (nothing read) inserts only, so a concurrent first write is a conflict, not lost.
+  // A merge is built on one exact row version (the caller's known one, else the one read): write it
+  // only if the stored ciphertext, unique per write, is still that version. Nothing else can slip
+  // past, and a stale cached read can only fail safely as a conflict. A first merge (no version)
+  // inserts only, so a concurrent first write is a conflict, not lost.
+  const casVersion = known ? known.version : (existing?.ciphertext ?? null)
   const params = [
     values.app_id,
     values.owner_org,
@@ -466,12 +480,12 @@ export async function storeBuildCredentialsWithVersion(c: Context, input: StoreB
         updated_by = EXCLUDED.updated_by,
         updated_at = EXCLUDED.updated_at
       ${returning}`, params)
-        : existing
+        : casVersion
           ? queryJson<{ id: string, updated_at: string, inserted: boolean }>(queryClient, `UPDATE public.app_build_credentials SET
-          app_id = $1, owner_org = $2, platform = $3, ciphertext = $4, key_version = $5,
-          summary = $6::jsonb, created_by = $7, updated_by = $8, updated_at = $9
-        WHERE id = $10 AND updated_at = $11::timestamptz AND ciphertext = $12
-        ${returningUpdated}`, [...params, existing.id, existing.updated_at, existing.ciphertext])
+          owner_org = $2, ciphertext = $4, key_version = $5, summary = $6::jsonb,
+          created_by = COALESCE(created_by, $7::uuid), updated_by = $8, updated_at = $9
+        WHERE app_id = $1 AND platform = $3 AND ciphertext = $10
+        ${returningUpdated}`, [...params, casVersion])
           : queryJson<{ id: string, updated_at: string, inserted: boolean }>(queryClient, `${insertSql} ${returningInserted}`, params)
     }
     const rows = await withAdminPg(c, pg => input.verifyInTx
@@ -505,7 +519,11 @@ export async function storeBuildCredentialsWithVersion(c: Context, input: StoreB
     actor,
     appId,
     platform,
-    oldSummary: !row.inserted && existing ? existing.summary : null,
+    oldSummary: row.inserted
+      ? null
+      : known
+        ? summarizeCredentials(platform, known.credentials) as unknown as Json
+        : (existing?.summary ?? null),
     newSummary: summary as unknown as Json,
   })
 

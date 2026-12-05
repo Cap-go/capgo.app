@@ -271,7 +271,7 @@ export async function setupIosSigning(c: Context, input: {
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
             writeOutcomeUncertain = true
-            const saved = await storeBuildCredentialsWithVersion(c, { appId, platform: 'ios', mode: 'merge', onlyIfKeyAbsent: 'BUILD_CERTIFICATE_BASE64', expectedVersion, incoming: certificateIncoming, actor })
+            const saved = await storeBuildCredentialsWithVersion(c, { appId, platform: 'ios', mode: 'merge', onlyIfKeyAbsent: 'BUILD_CERTIFICATE_BASE64', expectedVersion, expectedCredentials: stored ?? undefined, incoming: certificateIncoming, actor })
             writeOutcomeUncertain = false
             stored = saved.credentials
             expectedVersion = saved.version
@@ -395,6 +395,9 @@ export async function setupIosSigning(c: Context, input: {
           platform: 'ios',
           mode: 'merge',
           expectedVersion,
+          // The snapshot at expectedVersion (just saved or reloaded): the write enforces the version,
+          // so the cached pre-read from before the certificate save cannot reject this save.
+          expectedCredentials: stored ?? undefined,
           incoming,
           actor,
           verifyInTx: distribution === 'ad_hoc'
