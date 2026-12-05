@@ -174,6 +174,20 @@ export function getTrialEmailDetails(stripeInfo: { status?: string | null, trial
   return { is_trial: 'true', trial_days_left: daysLeft }
 }
 
+/**
+ * Which limits are actually blocked, for the above-plan email. Each limit only
+ * blocks its own action (builds, new-device live updates, uploads), so the
+ * email must name the exceeded ones instead of listing all of them.
+ * Strings, not booleans: Bento Liquid compares them as `== 'true'`.
+ */
+export function getExceededEmailDetails(flags: PlanExceededFlags | null | undefined) {
+  return {
+    mau_exceeded: String(flags?.mau_exceeded === true),
+    storage_exceeded: String(flags?.storage_exceeded === true),
+    build_time_exceeded: String(flags?.build_time_exceeded === true),
+  }
+}
+
 function isActivePlanStatus(status: string | null | undefined): boolean {
   return status === 'succeeded'
 }
@@ -553,6 +567,7 @@ async function userAbovePlan(c: Context, org: {
       plan_name: currentPlanName,
       plans_url: getConsolePlansUrl(c, orgId),
       ...getTrialEmailDetails(org.stripe_info),
+      ...getExceededEmailDetails(exceededFlags),
     },
     orgId,
     orgId,

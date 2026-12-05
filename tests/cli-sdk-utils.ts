@@ -10,12 +10,9 @@ import { CapgoSDK } from '@capgo/cli/sdk'
 import AdmZip from 'adm-zip'
 import { getChannelsToAssignByChecksum, parseUploadChannels } from '../cli/src/bundle/upload-channels'
 import { BASE_DEPENDENCIES, BASE_DEPENDENCIES_OLD, BASE_PACKAGE_JSON, TEMP_DIR_NAME } from './cli-utils'
-import { APIKEY_TEST_ORG_SUPER_ADMIN, getSupabaseClient, USER_ID } from './test-utils'
+import { APIKEY_TEST_ORG_SUPER_ADMIN, BASE_URL, getSupabaseClient, USER_ID } from './test-utils'
 
 const ROOT_DIR = cwd()
-
-// Path to the project's capacitor.config.ts that the SDK modifies during key generation
-const CAPACITOR_CONFIG_PATH = join(ROOT_DIR, 'capacitor.config.ts')
 
 // Supabase base URL (not including /functions/v1)
 const SUPABASE_URL = env.SUPABASE_URL || 'http://localhost:54321'
@@ -28,9 +25,6 @@ const SUPABASE_URL = env.SUPABASE_URL || 'http://localhost:54321'
 // Cache for prepared apps to avoid repeated setup
 const preparedApps = new Set<string>()
 const knownApps = new Map<string, { app_id: string, owner_org: string | null, user_id: string | null }>()
-
-// Key generation mutates repo-level files, so keep those operations serialized.
-let keyGenerationQueue = Promise.resolve()
 
 // Uploads temporarily change cwd, so serialize them within the current process.
 let sdkCwdQueue = Promise.resolve()
@@ -1067,121 +1061,88 @@ export async function uploadBundleSDK(
  * 2. Restore it at the end of each queued operation (in finally block)
  * This ensures each test sees a clean config file.
  */
+const cliSdkEntry = join(ROOT_DIR, 'cli', 'src', 'sdk.ts')
+
+/**
+ * Generates encryption keys inside the isolated per-app test folder so concurrent
+ * tests never mutate the repository's root capacitor.config.ts.
+ */
 export async function generateEncryptionKeysSDK(appId: string, force = true) {
-  const { existsSync, renameSync, readFileSync, writeFileSync } = await import('node:fs')
-
-  // Queue this operation to run after previous key generations complete.
-  let operationComplete: () => void
-  const previousOperation = keyGenerationQueue
-  keyGenerationQueue = new Promise(resolve => operationComplete = resolve)
-
-  await previousOperation
-
-  // Backup the capacitor.config.ts content AFTER waiting for the queue
-  // This ensures we get a clean config (either original or restored by previous operation)
-  let configBackup: string | null = null
-  if (existsSync(CAPACITOR_CONFIG_PATH)) {
-    configBackup = readFileSync(CAPACITOR_CONFIG_PATH, 'utf-8')
+  const { existsSync, mkdirSync, writeFileSync } = await import('node:fs')
+  const folderPath = tempFileFolder(appId)
+  mkdirSync(folderPath, { recursive: true })
+  const localCapConfig = join(folderPath, 'capacitor.config.json')
+  if (!existsSync(localCapConfig)) {
+    writeFileSync(localCapConfig, JSON.stringify({
+      appId,
+      appName: 'Test App',
+      webDir: 'dist',
+      plugins: { CapacitorUpdater: {} },
+    }, null, 2))
   }
 
-  try {
-    const folderPath = tempFileFolder(appId)
-    const result = await new Promise<{ success: boolean, error?: string }>((resolve) => {
-      const script = `
-        import { CapgoSDK } from '@capgo/cli/sdk'
+  const result = await new Promise<{ success: boolean, error?: string }>((resolve) => {
+    const script = `
+      import { CapgoSDK } from ${JSON.stringify(cliSdkEntry)}
 
-        const sdk = new CapgoSDK({
-          apiHost: ${JSON.stringify(`${SUPABASE_URL}/functions/v1`)},
-        })
-
-        const result = await sdk.generateEncryptionKeys({ force: ${force ? 'true' : 'false'} })
-        console.log(JSON.stringify(result))
-        process.exit(result.success ? 0 : 1)
-      `
-
-      execFile('bun', ['-e', script], { cwd: ROOT_DIR }, (error, stdout, stderr) => {
-        const output = `${stdout}\n${stderr}`.trim()
-        if (error) {
-          resolve({
-            success: false,
-            error: output || error.message,
-          })
-          return
-        }
-
-        const lines = output
-          .split('\n')
-          .map(line => line.trim())
-          .filter(Boolean)
-        const jsonLine = [...lines].reverse().find(line => line.startsWith('{') && line.endsWith('}'))
-
-        if (!jsonLine) {
-          resolve({
-            success: false,
-            error: output || 'generateEncryptionKeys returned no result',
-          })
-          return
-        }
-
-        try {
-          resolve(JSON.parse(jsonLine))
-        }
-        catch {
-          resolve({
-            success: false,
-            error: output || 'generateEncryptionKeys returned invalid JSON',
-          })
-        }
+      const sdk = new CapgoSDK({
+        apiHost: ${JSON.stringify(BASE_URL)},
       })
-    })
 
-    if (!result.success) {
-      return result
-    }
+      const result = await sdk.generateEncryptionKeys({ force: ${force ? 'true' : 'false'} })
+      console.log(JSON.stringify(result))
+      process.exit(result.success ? 0 : 1)
+    `
 
-    // Find where the keys were actually created and move them to the test folder
-    const privateKeySource = join(ROOT_DIR, '.capgo_key_v2')
-    const publicKeySource = join(ROOT_DIR, '.capgo_key_v2.pub')
-    const privateKeyDest = join(folderPath, '.capgo_key_v2')
-    const publicKeyDest = join(folderPath, '.capgo_key_v2.pub')
-
-    // Check if keys exist in project root
-    if (existsSync(privateKeySource) && existsSync(publicKeySource)) {
-      renameSync(privateKeySource, privateKeyDest)
-      renameSync(publicKeySource, publicKeyDest)
-    }
-    else {
-      // Keys might have been created in the test folder already
-      // Check if they exist there
-      if (!existsSync(privateKeyDest) || !existsSync(publicKeyDest)) {
-        return {
+    execFile('bun', ['-e', script], { cwd: folderPath }, (error, stdout, stderr) => {
+      const output = `${stdout}\n${stderr}`.trim()
+      if (error) {
+        resolve({
           success: false,
-          error: `Keys not found in expected locations. Checked:\n- ${privateKeySource}\n- ${privateKeyDest}`,
-        }
+          error: output || error.message,
+        })
+        return
       }
-    }
 
-    return result
-  }
-  finally {
-    // Add a small delay to allow any async SDK operations to complete
-    // The SDK may be writing to the config file asynchronously
-    await new Promise(resolve => setTimeout(resolve, 100))
+      const lines = output
+        .split('\n')
+        .map(line => line.trim())
+        .filter(Boolean)
+      const jsonLine = [...lines].reverse().find(line => line.startsWith('{') && line.endsWith('}'))
 
-    // Restore the capacitor.config.ts from our backup (SDK modified it with the public key)
-    if (configBackup !== null) {
+      if (!jsonLine) {
+        resolve({
+          success: false,
+          error: output || 'generateEncryptionKeys returned no result',
+        })
+        return
+      }
+
       try {
-        writeFileSync(CAPACITOR_CONFIG_PATH, configBackup)
+        resolve(JSON.parse(jsonLine))
       }
       catch {
-        // Best effort cleanup - don't fail the test if restore fails
-        console.warn('Warning: Failed to restore capacitor.config.ts from backup')
+        resolve({
+          success: false,
+          error: output || 'generateEncryptionKeys returned invalid JSON',
+        })
       }
-    }
+    })
+  })
 
-    // Signal that this operation is complete
-    operationComplete!()
+  if (!result.success)
+    return result
+
+  const privateKeyDest = join(folderPath, '.capgo_key_v2')
+  const publicKeyDest = join(folderPath, '.capgo_key_v2.pub')
+  if (!existsSync(privateKeyDest) || !existsSync(publicKeyDest)) {
+    return {
+      success: false,
+      error: `Keys not found in expected location: ${folderPath}`,
+    }
   }
+
+  return result
 }
 
 // Export BASE_DEPENDENCIES for compatibility

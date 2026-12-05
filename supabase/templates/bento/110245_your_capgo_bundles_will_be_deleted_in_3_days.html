@@ -1,0 +1,9 @@
+<p>Hi {{ visitor.first_name | default: "there" | escape }},</p>
+<p>The plan for <strong>{{ event.details.org_name | default: "your Capgo organization" | escape }}</strong> is unpaid or canceled. <strong>We will delete its Capgo bundles in 3 days.</strong></p>
+<p>After deletion, those bundles can no longer be served as live updates, and channels linked to them will be unlinked. Devices keep what they already have until you reactivate and upload again.</p>
+{% if event.details.app_count and event.details.app_count != 0 %}
+<p>Affected apps: <strong>{{ event.details.app_count }}</strong>{% if event.details.app_ids %} ({{ event.details.app_ids | join: ", " | escape }}){% endif %}</p>
+{% endif %}
+<p>Reactivate your plan to stop the deletion.</p>
+<p><a href="https://console.capgo.app/settings/organization/plans/" style="display: inline-block; padding: 12px 20px; background-color: #2563eb; border-radius: 6px; color: #ffffff; text-decoration: none; font-weight: bold;">Reactivate Capgo access</a></p>
+<p>If you already reactivated, you can ignore this email.</p>
