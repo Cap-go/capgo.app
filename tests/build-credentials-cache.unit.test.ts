@@ -50,6 +50,15 @@ function execute(sql: string, params: unknown[] = []): unknown[] {
       .filter(r => r.app_id === params[0] && (params[1] === null || r.platform === params[1]))
       .map(r => ({ ...r }))
   }
+  if (text.startsWith('UPDATE public.app_build_credentials')) {
+    const [, ownerOrg, , ciphertext, keyVersion, summary, , updatedBy, updatedAt, id, , expectedCiphertext] = params as string[]
+    const existing = db.rows.find(r => r.id === id && r.ciphertext === expectedCiphertext)
+    if (!existing)
+      return []
+    Object.assign(existing, { owner_org: ownerOrg, ciphertext, key_version: keyVersion, summary: JSON.parse(summary!), updated_by: updatedBy, updated_at: updatedAt })
+    // Postgres leaves xmax = 0 on the new version of a plain UPDATE: only an explicit flag is right.
+    return [{ id: existing.id, updated_at: existing.updated_at, inserted: text.includes('(xmax = 0) AS inserted') }]
+  }
   if (text.startsWith('INSERT INTO public.app_build_credentials')) {
     const [appId, ownerOrg, platform, ciphertext, keyVersion, summary, createdBy, updatedBy, updatedAt] = params as string[]
     const existing = db.rows.find(r => r.app_id === appId && r.platform === platform)
@@ -173,6 +182,20 @@ describe('stored build credentials under the Hyperdrive read cache', () => {
     }
     expect(db.rows).toHaveLength(1)
     expect(db.rows[0]!.created_by).toBe(apikey.user_id)
+    expect(db.audit.map(a => a.operation)).toEqual(['INSERT', 'UPDATE'])
+  })
+
+  it('audits a merge into an existing row as an update', async () => {
+    const hono = app()
+    for (const [mode, credentials] of [['replace', androidCredentials], ['merge', { KEYSTORE_KEY_ALIAS: 'renamed' }]] as const) {
+      db.cache.clear() // past the cache window: the merge reads the stored row
+      const put = await hono.request('/build/credentials', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ app_id: APP_ID, platform: 'android', mode, credentials }),
+      }, ENV)
+      expect(put.status).toBe(200)
+    }
     expect(db.audit.map(a => a.operation)).toEqual(['INSERT', 'UPDATE'])
   })
 })

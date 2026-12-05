@@ -445,9 +445,12 @@ export async function storeBuildCredentialsWithVersion(c: Context, input: StoreB
   const insertSql = `INSERT INTO public.app_build_credentials
       (app_id, owner_org, platform, ciphertext, key_version, summary, created_by, updated_by, updated_at)
       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9)`
-  // `inserted` comes from the write itself (xmax = 0 only on a fresh insert), so the audit
-  // operation stays right even when the cached pre-read above is up to 60s old.
+  // `inserted` comes from the write itself, so the audit operation stays right even when the
+  // cached pre-read above is up to 60s old. xmax = 0 tells an upsert's insert from its conflict
+  // update; a plain UPDATE also leaves xmax = 0 on the new row, so the merge paths state it.
   const returning = 'RETURNING id, updated_at, (xmax = 0) AS inserted'
+  const returningUpdated = 'RETURNING id, updated_at, false AS inserted'
+  const returningInserted = 'RETURNING id, updated_at, true AS inserted'
   let row: { id: string, updated_at: string, inserted: boolean } | null = null
   let error: { code?: string } | null = null
   try {
@@ -468,8 +471,8 @@ export async function storeBuildCredentialsWithVersion(c: Context, input: StoreB
           app_id = $1, owner_org = $2, platform = $3, ciphertext = $4, key_version = $5,
           summary = $6::jsonb, created_by = $7, updated_by = $8, updated_at = $9
         WHERE id = $10 AND updated_at = $11::timestamptz AND ciphertext = $12
-        ${returning}`, [...params, existing.id, existing.updated_at, existing.ciphertext])
-          : queryJson<{ id: string, updated_at: string, inserted: boolean }>(queryClient, `${insertSql} ${returning}`, params)
+        ${returningUpdated}`, [...params, existing.id, existing.updated_at, existing.ciphertext])
+          : queryJson<{ id: string, updated_at: string, inserted: boolean }>(queryClient, `${insertSql} ${returningInserted}`, params)
     }
     const rows = await withAdminPg(c, pg => input.verifyInTx
       ? withPgTransaction(pg, async (txClient) => {
