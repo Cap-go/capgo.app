@@ -1,13 +1,15 @@
 import { enforceServingPolicy } from '../utils/servingPolicy.ts'
 import type { Context } from 'hono'
+import type { DeviceComparable } from '../utils/deviceComparison.ts'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { Database } from '../utils/supabase.types.ts'
-import type { AppStats, StatsActions } from '../utils/types.ts'
+import type { AppStats, DeviceWithoutCreatedAt, StatsActions } from '../utils/types.ts'
 import { greaterOrEqual, parse, tryParse } from '@std/semver'
 import { Hono } from 'hono/tiny'
 import { getAppStatus, setAppStatus } from '../utils/appStatus.ts'
 import { shouldReadChannelSelfOverrideForPluginVersion } from '../utils/channelSelfStore.ts'
-import { mauPlatformForCollection, mauVersionBuildForCollection, parseDeviceDataCollection } from '../utils/deviceDataCollection.ts'
+import { hasComparableDeviceChanged, toComparableDevice } from '../utils/deviceComparison.ts'
+import { applyDeviceDataCollectionToDevice, mauPlatformForCollection, mauVersionBuildForCollection, parseDeviceDataCollection } from '../utils/deviceDataCollection.ts'
 import { BRES, simpleError, simpleError200, simpleRateLimit } from '../utils/hono.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { sendNotifOrgCached } from '../utils/notifications.ts'
@@ -53,10 +55,37 @@ interface StatsBatchReads {
   owners: Map<string, Promise<AppOwner>>
   versions: Map<string, Promise<AppVersionLookup>>
   channels: Map<string, Promise<EffectiveChannel>>
+  mauKeys: Set<string>
+  deviceStates: Map<string, DeviceComparable>
 }
 
 function createStatsBatchReads(): StatsBatchReads {
-  return { owners: new Map(), versions: new Map(), channels: new Map() }
+  return { owners: new Map(), versions: new Map(), channels: new Map(), mauKeys: new Set(), deviceStates: new Map() }
+}
+
+function shouldScheduleBatchMau(reads: StatsBatchReads, appId: string, deviceId: string, ownerOrg: string, platform: string, versionBuild?: string | null) {
+  const key = JSON.stringify([appId, deviceId, ownerOrg, platform, versionBuild ?? ''])
+  if (reads.mauKeys.has(key))
+    return false
+  reads.mauKeys.add(key)
+  return true
+}
+
+function shouldSkipBatchDeviceInfo(
+  reads: StatsBatchReads,
+  device: DeviceWithoutCreatedAt,
+  isRunningAction: boolean,
+  collection: ReturnType<typeof parseDeviceDataCollection>,
+) {
+  if (!isRunningAction)
+    return true
+  const storedDevice = applyDeviceDataCollectionToDevice(device, collection) as DeviceWithoutCreatedAt
+  const key = JSON.stringify([device.app_id, device.device_id])
+  const previous = reads.deviceStates.get(key)
+  if (previous && !hasComparableDeviceChanged(previous, storedDevice))
+    return true
+  reads.deviceStates.set(key, toComparableDevice(storedDevice))
+  return false
 }
 
 function memoizeRead<T>(cache: Map<string, Promise<T>>, key: string, read: () => Promise<T>, keep: (value: T) => boolean = () => true): Promise<T> {
@@ -246,8 +275,12 @@ async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClien
   if (!shouldRecordAction) {
     // Legacy plugins can report download_fail for a non-existent target version
     // when there was no update to download, so skip version validation too.
-    await backgroundTask(c, createStatsMau(c, device.device_id, app_id, appOwner.owner_org, mauPlatformForCollection(device.platform, deviceDataCollection), mauVersionBuildForCollection(device.version_build, deviceDataCollection)))
-    await sendStatsAndDevice(c, device, statsActions, !isRunningVersionAction(action), deviceDataCollection)
+    const mauPlatform = mauPlatformForCollection(device.platform, deviceDataCollection)
+    const mauVersionBuild = mauVersionBuildForCollection(device.version_build, deviceDataCollection)
+    if (shouldScheduleBatchMau(reads, app_id, device.device_id, appOwner.owner_org, mauPlatform, mauVersionBuild))
+      await backgroundTask(c, createStatsMau(c, device.device_id, app_id, appOwner.owner_org, mauPlatform, mauVersionBuild))
+    const skipDeviceInfo = shouldSkipBatchDeviceInfo(reads, device, isRunningVersionAction(action), deviceDataCollection)
+    await sendStatsAndDevice(c, device, statsActions, skipDeviceInfo, deviceDataCollection)
     return { success: true, snippetFill: { planValidUntil: planValidUntilMs(appOwner) } }
   }
 
@@ -320,8 +353,12 @@ async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClien
     statsActions.push({ action: action as Database['public']['Enums']['stats_action'], metadata, channel: failureChannel, ...(countsAsVersionFailure ? {} : { uncountedFailure: true }) })
   }
 
-  await backgroundTask(c, createStatsMau(c, device.device_id, app_id, appOwner.owner_org, mauPlatformForCollection(device.platform, deviceDataCollection), mauVersionBuildForCollection(device.version_build, deviceDataCollection)))
-  await sendStatsAndDevice(c, device, statsActions, !isRunningVersionAction(action), deviceDataCollection)
+  const mauPlatform = mauPlatformForCollection(device.platform, deviceDataCollection)
+  const mauVersionBuild = mauVersionBuildForCollection(device.version_build, deviceDataCollection)
+  if (shouldScheduleBatchMau(reads, app_id, device.device_id, appOwner.owner_org, mauPlatform, mauVersionBuild))
+    await backgroundTask(c, createStatsMau(c, device.device_id, app_id, appOwner.owner_org, mauPlatform, mauVersionBuild))
+  const skipDeviceInfo = shouldSkipBatchDeviceInfo(reads, device, isRunningVersionAction(action), deviceDataCollection)
+  await sendStatsAndDevice(c, device, statsActions, skipDeviceInfo, deviceDataCollection)
   return { success: true, snippetFill: { planValidUntil: planValidUntilMs(appOwner) } }
 }
 
