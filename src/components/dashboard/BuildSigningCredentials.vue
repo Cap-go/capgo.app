@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { TableColumn } from '~/components/comp_def'
-import { computed, h, onMounted, ref, watch } from 'vue'
+import { computed, h, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import IconTrash from '~icons/heroicons/trash'
@@ -91,6 +91,7 @@ const visibleRows = computed(() => {
     || row.summary.keys.some(key => key.toLowerCase().includes(query)))
 })
 
+const LOAD_FAILED_TOAST = 'signing-load-failed'
 // Bumped by every load and every successful write, so a stale read never overwrites newer rows.
 let rowsVersion = 0
 
@@ -104,6 +105,7 @@ async function loadCredentials() {
     if (error || !data)
       throw error ?? new Error('empty-response')
     loadFailed.value = false
+    toast.dismiss(LOAD_FAILED_TOAST)
     rows.value = data.platforms
       .filter((status): status is PlatformStatus & { summary: CredentialsSummary, updated_at: string } => status.configured && !!status.summary && !!status.updated_at)
       .map(status => ({ platform: status.platform, updated_at: status.updated_at, summary: status.summary }))
@@ -114,7 +116,8 @@ async function loadCredentials() {
     console.error('Cannot load stored signing credentials', error)
     // Keep any rows already shown; the empty state then says the load failed, not that nothing is stored.
     loadFailed.value = true
-    toast.error(t('signing-load-failed'))
+    // A sticky shared toast stays visible next to stale rows or a filtered view until a reload succeeds.
+    toast.error(t('signing-load-failed'), { id: LOAD_FAILED_TOAST, duration: Number.POSITIVE_INFINITY })
   }
   finally {
     loading.value = false
@@ -366,6 +369,7 @@ async function init() {
 }
 
 onMounted(init)
+onUnmounted(() => toast.dismiss(LOAD_FAILED_TOAST))
 watch(() => props.appId, init)
 </script>
 
@@ -398,19 +402,7 @@ watch(() => props.appId, init)
         @add="openForm"
         @reload="loadCredentials"
         @reset="loadCredentials"
-      >
-        <!-- Rows kept from an earlier load stay visible, so the failure needs its own notice. -->
-        <template #table-notice>
-          <div
-            v-if="!loading && loadFailed && rows.length"
-            role="alert"
-            class="mx-3 mb-3 rounded-md border border-rose-200 bg-rose-50 px-3 py-2.5 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
-            data-test="signing-load-failed"
-          >
-            {{ t('signing-load-failed') }}
-          </div>
-        </template>
-      </DataTable>
+      />
     </div>
 
     <div
