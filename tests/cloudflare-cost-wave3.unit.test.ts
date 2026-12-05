@@ -204,7 +204,7 @@ describe('wave 3 Cloudflare cost optimizations', () => {
     })
 
     it('samples version_usage get writes at 1-in-10 with double1 weight while keeping install/uninstall/fail unsampled', async () => {
-      expect(VERSION_USAGE_GET_COUNT_SQL).toContain('if(double1 > 0, double1, 1.0)')
+      expect(VERSION_USAGE_GET_COUNT_SQL).toBe(`sum(if(blob3 = 'get', _sample_interval * if(double1 > 0, double1, 1.0), 0.0))`)
       const points: Array<{ blobs: string[], doubles?: number[], indexes: string[] }> = []
       const dataset = { writeDataPoint: (point: { blobs: string[], doubles?: number[], indexes: string[] }) => points.push(point) }
 
