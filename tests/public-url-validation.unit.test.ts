@@ -32,6 +32,15 @@ describe('public outbound URL validation', () => {
     expect(getPublicUrlSyntaxValidationError('http://example.com/webhook', { messages })).toBe('https')
   })
 
+  it.concurrent('limits allowLocalUrls to loopback IP callbacks over http/https', () => {
+    expect(getPublicUrlSyntaxValidationError('http://127.0.0.1:4321/webhook', { messages, allowLocalUrls: true })).toBeNull()
+    expect(getPublicUrlSyntaxValidationError('http://[::1]:4321/webhook', { messages, allowLocalUrls: true })).toBeNull()
+    expect(getPublicUrlSyntaxValidationError('http://example.com/webhook', { messages, allowLocalUrls: true })).toBe('https')
+    expect(getPublicUrlSyntaxValidationError('http://localhost:3000/webhook', { messages, allowLocalUrls: true })).toBe('public host')
+    expect(getPublicUrlSyntaxValidationError('http://169.254.169.254/latest', { messages, allowLocalUrls: true })).toBe('ip literal')
+    expect(getPublicUrlSyntaxValidationError('ftp://127.0.0.1/webhook', { messages, allowLocalUrls: true })).toBe('ip literal')
+  })
+
   it('blocks hosts that resolve to private IPv4 or IPv6 addresses', async () => {
     vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
       const url = new URL(String(input))

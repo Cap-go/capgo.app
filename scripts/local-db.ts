@@ -260,7 +260,12 @@ function provision(cfg: LocalDbConfig): number {
 // Lines worth showing for a failed file: failed tests, pgTAP diagnostics and SQL errors.
 const FAILURE_DETAIL = /^(not ok|#)|ERROR|DETAIL|HINT|CONTEXT|LINE \d/
 
-/** Runs every supabase/tests/*.sql file, in name order, like `supabase test db`. */
+/**
+ * Runs every supabase/tests/*.sql file, in name order, inside ONE container
+ * shell invocation so we avoid spawning 129 separate `docker compose exec`
+ * processes (~22s of pure Docker CLI overhead). Each file still runs in its
+ * own `psql` session with identical `summarizeTap` validation.
+ */
 function test(cfg: LocalDbConfig): number {
   if (!isRunning(cfg)) {
     console.error('Local Postgres is not running. Start it with `bun run db:up && bun run db:provision`.')
@@ -270,11 +275,60 @@ function test(cfg: LocalDbConfig): number {
 
   const testsDir = resolve(cfg.repoRoot, 'supabase/tests')
   const files = readdirSync(testsDir).filter(file => file.endsWith('.sql')).sort()
+
+  const tar = spawnSync('tar', ['-cf', '-', '-C', testsDir, ...files], {
+    maxBuffer: 64 * 1024 * 1024,
+  })
+  if (tar.status !== 0) {
+    const stderrText = typeof tar.stderr === 'string' ? tar.stderr : new TextDecoder().decode(tar.stderr ?? new Uint8Array())
+    console.error(`Failed to archive supabase/tests: ${stderrText}`)
+    return 1
+  }
+
+  const markerPrefix = '__CAPGO_PGTAP_FILE__'
+  const exitPrefix = '__CAPGO_PGTAP_EXIT__'
+  const runnerScript = [
+    'set -u',
+    'dir=$(mktemp -d)',
+    'trap "rm -rf \\"$dir\\"" EXIT',
+    'tar -xf - -C "$dir"',
+    'for f in $(LC_ALL=C ls "$dir"/*.sql | sort); do',
+    '  base=$(basename "$f")',
+    `  printf '${markerPrefix}%s\\n' "$base"`,
+    '  psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d postgres -A -t -f "$f" 2>&1',
+    '  code=$?',
+    `  printf '\\n${exitPrefix}%s\\n' "$code"`,
+    'done',
+  ].join('\n')
+
+  const execRes = spawnSync(
+    'docker',
+    ['compose', '-p', cfg.project, '-f', resolve(cfg.repoRoot, 'supabase/local-db.compose.yml'), 'exec', '-T', 'db', 'sh', '-c', runnerScript],
+    {
+      cwd: cfg.repoRoot,
+      env: { ...process.env, CAPGO_LOCAL_DB_PORT: String(cfg.port) },
+      input: tar.stdout,
+      encoding: 'utf8',
+      maxBuffer: 256 * 1024 * 1024,
+    },
+  )
+  const combined = `${execRes.stdout ?? ''}\n${execRes.stderr ?? ''}`
+  const sections = combined.split(markerPrefix).slice(1)
+  if (sections.length !== files.length) {
+    console.error(`pgTAP batch runner returned ${sections.length} results for ${files.length} files:\n${combined.slice(-2000)}`)
+    return 1
+  }
+
   const failed: string[] = []
   let assertions = 0
-  for (const file of files) {
-    const res = runPsql(cfg, 'postgres', readFileSync(resolve(testsDir, file), 'utf8'), file, ['-A', '-t'])
-    const summary = summarizeTap(res.stdout || '', res.status ?? 1)
+  for (const section of sections) {
+    const firstNewline = section.indexOf('\n')
+    const file = firstNewline >= 0 ? section.slice(0, firstNewline).trim() : section.trim()
+    const body = firstNewline >= 0 ? section.slice(firstNewline + 1) : ''
+    const exitIdx = body.lastIndexOf(exitPrefix)
+    const output = exitIdx >= 0 ? body.slice(0, exitIdx) : body
+    const exitCode = exitIdx >= 0 ? Number(body.slice(exitIdx + exitPrefix.length).trim()) : 1
+    const summary = summarizeTap(output, Number.isFinite(exitCode) ? exitCode : 1)
     assertions += summary.ok
     if (summary.failure === null) {
       console.log(`ok   ${file} (${summary.ok})`)
@@ -282,7 +336,7 @@ function test(cfg: LocalDbConfig): number {
     }
     failed.push(file)
     console.log(`FAIL ${file}: ${summary.failure}`)
-    const detail = `${res.stdout || ''}\n${res.stderr || ''}`.split('\n').filter(line => FAILURE_DETAIL.test(line))
+    const detail = output.split('\n').filter(line => FAILURE_DETAIL.test(line))
     console.log(detail.slice(0, 30).map(line => `     ${line}`).join('\n'))
   }
   console.log(`pgTAP: ${files.length - failed.length}/${files.length} files passed, ${assertions} ok.`)
@@ -291,7 +345,89 @@ function test(cfg: LocalDbConfig): number {
   return failed.length > 0 ? 1 : 0
 }
 
-const USAGE = 'Usage: bun scripts/local-db.ts <up|provision|test|url|down>'
+// Matches the noisy Postgres 17 / plpgsql_check volatility warning class that
+// `scripts/supabase-worktree.ts` previously bypassed by rewriting `--fail-on warning`
+// to `--fail-on error` (intentional STABLE/IMMUTABLE helpers calling auth.uid() or
+// request-header / text helpers). Keep failing on errors and all other warnings.
+const NON_BLOCKING_VOLATILITY_WARNINGS = new Set([
+  'routine is marked as STABLE, but expression is VOLATILE',
+  'routine is marked as IMMUTABLE, but expression is STABLE',
+])
+
+export interface PlpgsqlLintSummary {
+  failing: string[]
+  nonBlockingWarnings: number
+  otherDiagnostics: number
+}
+
+export function classifyPlpgsqlCheckDiagnostics(output: string): PlpgsqlLintSummary {
+  const rows = output.trim() ? output.trim().split('\n').filter(Boolean) : []
+  const failing: string[] = []
+  let nonBlockingWarnings = 0
+  let otherDiagnostics = 0
+  for (const row of rows) {
+    const [fn, level, lineno, ...rest] = row.split('\t')
+    const message = rest.join('\t').trim()
+    if (level === 'error') {
+      failing.push(`${fn}:${lineno || '?'} [${level}] ${message}`)
+    }
+    else if (level === 'warning') {
+      if (NON_BLOCKING_VOLATILITY_WARNINGS.has(message))
+        nonBlockingWarnings++
+      else
+        failing.push(`${fn}:${lineno || '?'} [${level}] ${message}`)
+    }
+    else {
+      otherDiagnostics++
+    }
+  }
+  return { failing, nonBlockingWarnings, otherDiagnostics }
+}
+
+/**
+ * Runs plpgsql_check across every PL/pgSQL function in `public`, matching
+ * `supabase db lint -s public` without booting the Supabase stack. Fails on
+ * every `error` and every `warning` except the known non-blocking volatility
+ * warnings that `scripts/supabase-worktree.ts` previously exempted.
+ */
+function lint(cfg: LocalDbConfig): number {
+  if (!isRunning(cfg)) {
+    console.error('Local Postgres is not running. Start it with `bun run db:up && bun run db:provision`.')
+    return 1
+  }
+  const sql = `
+    CREATE EXTENSION IF NOT EXISTS plpgsql_check WITH SCHEMA extensions;
+    SELECT
+      p.oid::regprocedure::text AS fn,
+      chk.level AS level,
+      COALESCE(chk.lineno::text, '') AS lineno,
+      chk.message AS message
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    JOIN pg_catalog.pg_language l ON l.oid = p.prolang
+    CROSS JOIN LATERAL extensions.plpgsql_check_function_tb(p.oid) AS chk
+    WHERE n.nspname = 'public'
+      AND l.lanname = 'plpgsql'
+      AND p.prokind = 'f'
+      AND p.prorettype <> 'pg_catalog.trigger'::regtype
+      AND p.prorettype <> 'pg_catalog.event_trigger'::regtype
+    ORDER BY fn, lineno;
+  `
+  const out = psql(cfg, 'postgres', sql, 'db lint', ['-A', '-t', '-F', '\t'])
+  const { failing, nonBlockingWarnings, otherDiagnostics } = classifyPlpgsqlCheckDiagnostics(out)
+  if (failing.length > 0) {
+    console.error(`SQL lint found ${failing.length} error/warning diagnostic(s):`)
+    for (const item of failing)
+      console.error(`  ${item}`)
+    return 1
+  }
+  console.log(
+    `SQL lint passed (0 errors/blocking warnings, ${nonBlockingWarnings} volatility warnings, ${otherDiagnostics} extra diagnostics).`,
+  )
+  return 0
+}
+
+const USAGE = 'Usage: bun scripts/local-db.ts <up|provision|test|lint|url|down>'
 
 function main(): number {
   try {
@@ -303,6 +439,8 @@ function main(): number {
         return provision(cfg)
       case 'test':
         return test(cfg)
+      case 'lint':
+        return lint(cfg)
       case 'url':
         console.log(localDbUrl(cfg))
         return 0

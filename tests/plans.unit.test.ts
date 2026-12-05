@@ -512,6 +512,17 @@ describe('getTrialEmailDetails', () => {
   })
 })
 
+describe('getExceededEmailDetails', () => {
+  it.concurrent.each([
+    ['only build time', { bandwidth_exceeded: false, build_time_exceeded: true, mau_exceeded: false, storage_exceeded: false, terminal_time_exceeded: false }, { mau_exceeded: 'false', storage_exceeded: 'false', build_time_exceeded: 'true' }],
+    ['MAU and storage', { bandwidth_exceeded: false, build_time_exceeded: false, mau_exceeded: true, storage_exceeded: true, terminal_time_exceeded: true }, { mau_exceeded: 'true', storage_exceeded: 'true', build_time_exceeded: 'false' }],
+    ['no flags', null, { mau_exceeded: 'false', storage_exceeded: 'false', build_time_exceeded: 'false' }],
+  ])('for %s', async (_label, flags, expected) => {
+    const { getExceededEmailDetails } = await import('../supabase/functions/_backend/utils/plans.ts')
+    expect(getExceededEmailDetails(flags)).toEqual(expected)
+  })
+})
+
 describe('checkPlanStatusOnly failures', () => {
   it('rethrows when both fresh and fallback plan calculation fail', async () => {
     const calculationError = new Error('plan calculation failed')
@@ -928,7 +939,7 @@ describe('userAbovePlan overage billing cycle', () => {
     await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayDrizzle as any)
     expect(sendNotifToOrgMembersMock).toHaveBeenCalledWith(
       expect.anything(), 'user:upgrade_to_maker', 'usage_limit',
-      { best_plan: 'maker', best_name: 'Maker', plan_name: 'Solo', plans_url: `https://console.capgo.app/settings/organization/plans?oid=${orgId}`, is_trial: 'false', trial_days_left: 0 },
+      { best_plan: 'maker', best_name: 'Maker', plan_name: 'Solo', plans_url: `https://console.capgo.app/settings/organization/plans?oid=${orgId}`, is_trial: 'false', trial_days_left: 0, mau_exceeded: 'true', storage_exceeded: 'false', build_time_exceeded: 'false' },
       orgId, orgId, '0 0 * * 1', expect.anything(), 'admins_and_billing',
     )
   })

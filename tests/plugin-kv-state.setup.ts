@@ -22,36 +22,48 @@ const responseStates = new Map<string, number>()
 
 const originalFetch = globalThis.fetch.bind(globalThis)
 let draining: Promise<void> | null = null
+let setupPool: Pool | null = null
+
+function getSetupPool(): Pool {
+  setupPool ??= new Pool({ connectionString: POSTGRES_URL, max: 1 })
+  return setupPool
+}
+
+async function hasPendingPluginStateSync(pool: Pool): Promise<boolean> {
+  const { rows } = await pool.query<{ pending: boolean }>(`SELECT EXISTS (SELECT 1 FROM public.plugin_state_sync_pending)
+    OR EXISTS (SELECT 1 FROM public.plugin_state_sync_state WHERE id AND backfill_done_at IS NULL) AS pending`)
+  return Boolean(rows[0]?.pending)
+}
 
 async function drainOnce() {
+  const pool = getSetupPool()
+  // Fast path: when no DB writes enqueued sync work since the last request,
+  // skip marker updates, cooldown clearing, and the HTTP drain round-trip.
+  if (!(await hasPendingPluginStateSync(pool)))
+    return
+
   const deadline = Date.now() + DRAIN_TIMEOUT_MS
-  const pool = new Pool({ connectionString: POSTGRES_URL, max: 1 })
-  try {
-    while (Date.now() < deadline) {
-      // CI quiesces the scheduler. Advance the local fixture's real marker
-      // explicitly; claims still have to defer until a later committed marker.
-      await pool.query('SELECT public.touch_read_replica_commit_marker()')
-      const response = await originalFetch(`${CLOUDFLARE_API_URL}/triggers/plugin_state_sync`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'apisecret': API_SECRET },
-        body: JSON.stringify({ drain: true }),
-      })
-      const body = await response.json().catch(() => null) as { claims?: number, failed?: number } | null
-      if (!response.ok)
-        throw new Error(`plugin state sync drain failed: ${response.status} ${JSON.stringify(body)}`)
-      if (body?.failed)
-        throw new Error(`plugin state sync failed for ${body.failed} app(s)`)
-      // A claim can be empty during the per-app KV write cooldown. Only an
-      // empty pending queue proves that the writer has caught up with fixtures.
-      const { rows } = await pool.query<{ pending: boolean }>(`SELECT EXISTS (SELECT 1 FROM public.plugin_state_sync_pending)
-        OR EXISTS (SELECT 1 FROM public.plugin_state_sync_state WHERE id AND backfill_done_at IS NULL) AS pending`)
-      if (!rows[0].pending)
-        return
-      await new Promise(resolve => setTimeout(resolve, 250))
-    }
-  }
-  finally {
-    await pool.end()
+  while (Date.now() < deadline) {
+    // Local SQLite KV has no 1-write/sec rate limit; clear test cooldowns so
+    // back-to-back mutations in the same test file drain immediately.
+    await pool.query('DELETE FROM public.plugin_state_sync_cooldowns')
+    // CI quiesces the scheduler. Advance the local fixture's real marker
+    // explicitly; claims still have to defer until a later committed marker.
+    await pool.query('SELECT public.touch_read_replica_commit_marker()')
+    const response = await originalFetch(`${CLOUDFLARE_API_URL}/triggers/plugin_state_sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'apisecret': API_SECRET },
+      body: JSON.stringify({ drain: true }),
+    })
+    const body = await response.json().catch(() => null) as { claims?: number, failed?: number } | null
+    if (!response.ok)
+      throw new Error(`plugin state sync drain failed: ${response.status} ${JSON.stringify(body)}`)
+    if (body?.failed)
+      throw new Error(`plugin state sync failed for ${body.failed} app(s)`)
+    // Only an empty pending queue proves that the writer has caught up with fixtures.
+    if (!(await hasPendingPluginStateSync(pool)))
+      return
+    await new Promise(resolve => setTimeout(resolve, 50))
   }
   throw new Error('plugin state sync did not settle')
 }
@@ -87,16 +99,11 @@ async function assertUnpublishedAppMiss(input: Parameters<typeof fetch>[0], init
   }
   if (typeof appId !== 'string' || !appId)
     throw new Error('Cannot verify unpublished-app fallback without an app id')
-  const pool = new Pool({ connectionString: POSTGRES_URL, max: 1 })
-  try {
-    const { rows } = await pool.query<{ exists: boolean }>(
-      'SELECT EXISTS (SELECT 1 FROM public.apps WHERE app_id = $1) AS exists', [appId],
-    )
-    expect(rows[0].exists, 'A published fixture app must be served by KV after the setup drain').toBe(false)
-  }
-  finally {
-    await pool.end()
-  }
+  const pool = getSetupPool()
+  const { rows } = await pool.query<{ exists: boolean }>(
+    'SELECT EXISTS (SELECT 1 FROM public.apps WHERE app_id = $1) AS exists', [appId],
+  )
+  expect(rows[0].exists, 'A published fixture app must be served by KV after the setup drain').toBe(false)
 }
 
 globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
@@ -114,22 +121,22 @@ globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters
 }) as typeof fetch
 
 beforeAll(async () => {
-  const pool = new Pool({ connectionString: POSTGRES_URL, max: 1 })
-  try {
-    await pool.query(`
-      INSERT INTO private.settings (name, value) VALUES ('CAPGO_PLUGIN_STATE_SYNC_ENABLED', 'true')
-      ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value`)
-    await pool.query('SELECT public.enqueue_plugin_state_full_sync(NULL)')
-  }
-  finally {
-    await pool.end()
-  }
+  const pool = getSetupPool()
+  await pool.query(`
+    INSERT INTO private.settings (name, value) VALUES ('CAPGO_PLUGIN_STATE_SYNC_ENABLED', 'true')
+    ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value`)
+  await pool.query('SELECT public.enqueue_plugin_state_full_sync(NULL)')
   await drainPluginStateSync()
 }, 120_000)
 
-afterAll(() => {
+afterAll(async () => {
   const summary = Object.fromEntries(responseStates)
   console.info('[plugin-kv-state] plugin responses by X-Plugin-State', summary)
+  if (setupPool) {
+    const pool = setupPool
+    setupPool = null
+    await pool.end()
+  }
   // Published fixture apps must use KV; verified nonexistent apps use replicas.
   expect([...responseStates.keys()].filter(state => FAILED_STATES.has(state))).toEqual([])
 })
