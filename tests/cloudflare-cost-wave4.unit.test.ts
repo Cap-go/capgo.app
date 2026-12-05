@@ -14,8 +14,11 @@ import {
   SNIPPET_EDGE_ANSWERS_TAG,
 } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
 import {
+  chunkSnippetEdgeRecordsWithEnds,
   coalesceSnippetEdgeLogpushRecords,
+  enqueueSnippetEdgeStatsFile,
   estimateSnippetEdgeRecordPoints,
+  unpackSnippetEdgeChunk,
 } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 import {
   recordUpdateEnumerationMiss,
@@ -157,22 +160,43 @@ describe('wave 4 Cloudflare cost optimizations', () => {
     expect(estimateSnippetEdgeRecordPoints({
       e: 'stats',
       b: JSON.stringify([
-        { app_id: 'com.example.app', device_id: 'd1', action: 'app_moved_to_foreground' },
-        { app_id: 'com.example.app', device_id: 'd1', action: 'app_launch_ready' },
-        { app_id: 'com.example.app', device_id: 'd1', action: 'webview_page_loaded' },
+        { app_id: 'com.example.app', device_id: 'd1', action: 'app_moved_to_foreground', platform: 'ios', version_build: '1.0.0' },
+        { app_id: 'com.example.app', device_id: 'd1', action: 'app_launch_ready', platform: 'ios', version_build: '1.0.0' },
+        { app_id: 'com.example.app', device_id: 'd1', action: 'webview_page_loaded', platform: 'ios', version_build: '1.0.0' },
       ]),
     })).toBe(4)
+
+    // Distinct device states in a single batch account for every MAU + DEVICE_INFO transition.
+    expect(estimateSnippetEdgeRecordPoints({
+      e: 'stats',
+      b: JSON.stringify(Array.from({ length: 15 }, (_, index) => ({
+        app_id: 'com.example.app',
+        device_id: 'd1',
+        action: 'app_moved_to_foreground',
+        platform: 'ios',
+        version_build: `1.0.${index}`,
+      }))),
+    })).toBe(30)
 
     const repeatedNoNew = {
       e: 'updates' as const,
       n: '1.2.3',
       country: 'US',
-      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd1', version_name: '1.2.3', version_build: '1.0.0', defaultChannel: 'prod' }),
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd1', version_name: '1.2.3', version_build: '1.0.0', defaultChannel: 'prod', custom_id: 'cid-1', plugin_version: '8.50.0', version_os: '18.0', key_id: 'k1', is_prod: true, is_emulator: false }),
+    }
+    const changedCustomIdNoNew = {
+      ...repeatedNoNew,
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd1', version_name: '1.2.3', version_build: '1.0.0', defaultChannel: 'prod', custom_id: 'cid-2', plugin_version: '8.50.0', version_os: '18.0', key_id: 'k1', is_prod: true, is_emulator: false }),
     }
     const repeatedChannel = {
       e: 'channel_self' as const,
       country: 'US',
-      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd1', version_name: '1.2.3', version_build: '1.0.0', defaultChannel: 'prod' }),
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd1', version_name: '1.2.3', version_build: '1.0.0', defaultChannel: 'prod', plugin_version: '8.50.0' }),
+    }
+    const upgradedChannel = {
+      e: 'channel_self' as const,
+      country: 'US',
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd1', version_name: '1.2.3', version_build: '1.0.0', defaultChannel: 'prod', plugin_version: '8.51.0' }),
     }
     const fileFails = ['a.js', 'b.js', 'c.js', 'd.js', 'e.js'].map(file => ({
       e: 'stats' as const,
@@ -186,18 +210,74 @@ describe('wave 4 Cloudflare cost optimizations', () => {
     const coalesced = coalesceSnippetEdgeLogpushRecords([
       repeatedNoNew,
       repeatedNoNew,
+      changedCustomIdNoNew,
+      repeatedNoNew, // rollback back to cid-1 is preserved
       repeatedChannel,
       repeatedChannel,
+      upgradedChannel,
       ...fileFails,
       crash,
       crash,
     ])
-    // 1 noNew + 1 channel_self + 3 capped file fails + 2 untouched crashes = 7 records.
-    expect(coalesced).toHaveLength(7)
-    expect(coalesced.filter(r => r.e === 'updates')).toHaveLength(1)
-    expect(coalesced.filter(r => r.e === 'channel_self')).toHaveLength(1)
+    // 3 noNew (cid-1, cid-2, rollback cid-1) + 2 channel_self (8.50.0, 8.51.0) + 3 capped file fails + 2 crashes = 10 records.
+    expect(coalesced).toHaveLength(10)
+    expect(coalesced.filter(r => r.e === 'updates')).toHaveLength(3)
+    expect(coalesced.filter(r => r.e === 'channel_self')).toHaveLength(2)
     expect(coalesced.filter(r => r.b.includes('download_manifest_file_fail'))).toHaveLength(3)
     expect(coalesced.filter(r => r.b.includes('app_crash'))).toHaveLength(2)
+
+    // chunkSnippetEdgeRecordsWithEnds keeps `ends` in original uncoalesced record coordinates.
+    const { chunks, ends } = chunkSnippetEdgeRecordsWithEnds(
+      [repeatedNoNew, repeatedNoNew, changedCustomIdNoNew],
+      100_000,
+      record => record !== repeatedNoNew,
+    )
+    expect(chunks).toHaveLength(1)
+    expect(ends).toEqual([3])
+  })
+
+  it('preserves pre-deploy uncoalesced fromRecord resume offsets when enqueueing a Logpush file', async () => {
+    const duplicate = {
+      e: 'updates' as const,
+      n: '1.2.3',
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd1', version_name: '1.2.3', version_build: '1.0.0' }),
+    }
+    const tail = {
+      e: 'updates' as const,
+      n: '1.2.3',
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd2', version_name: '1.2.3', version_build: '1.0.0' }),
+    }
+    const toLine = (record: typeof duplicate) => JSON.stringify({
+      ResponseHeaders: {
+        'x-capgo-edge-stat': Buffer.from(JSON.stringify(record)).toString('base64url'),
+      },
+    })
+    // 4 identical records followed by 1 distinct record at uncoalesced index 4.
+    const payload = [duplicate, duplicate, duplicate, duplicate, tail].map(toLine).join('\n')
+    const sent: Uint8Array[][] = []
+    const env = {
+      SNIPPET_EDGE_STATS_LOGS: {
+        get: async (key: string) => key === '20261205/file.log' ? { body: new Response(payload).body } : null,
+        put: vi.fn(async () => undefined),
+        delete: vi.fn(async () => undefined),
+      },
+      SNIPPET_EDGE_STATS_REPLAY: {
+        sendBatch: vi.fn(async (batch: Array<{ body: { snippetEdgeStatsPacked: Uint8Array[] } }>) => {
+          for (const item of batch)
+            sent.push(item.body.snippetEdgeStatsPacked)
+        }),
+        send: vi.fn(async () => undefined),
+      },
+    }
+
+    // Resuming from uncoalesced offset 4 must still emit `tail` (not skip it after shrinking the prefix).
+    const res = await enqueueSnippetEdgeStatsFile(env as any, '20261205/file.log', { fromRecord: 4 })
+    expect(res.records).toBe(5)
+    expect(res.chunks).toBe(1)
+    expect(sent).toHaveLength(1)
+    const unpacked = await unpackSnippetEdgeChunk(sent[0]![0]!)
+    expect(unpacked).toHaveLength(1)
+    expect(JSON.parse(unpacked[0]!.b).device_id).toBe('d2')
   })
 
   it('samples additional high-volume diagnostic actions while keeping live-update and crash metrics unsampled', () => {
