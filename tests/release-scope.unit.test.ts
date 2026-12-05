@@ -37,7 +37,7 @@ describe('release scope matching', () => {
       'scripts/sync-notifications-package-version.ts',
       'tests/release-scope.test.ts',
     ], null],
-    ['root package and test inputs', ['package.json', 'bun.lock', 'tsconfig.json', 'vitest.config.ts'], 'capgo'],
+    ['root package and test inputs', ['package.json', 'bun.lock', 'tsconfig.json', 'vitest.config.ts', 'vitest.config.unit.ts'], 'capgo'],
     ['read-replica schema sync scripts', ['scripts/sync-read-replica-schema.ts', 'scripts/check-read-replica-hyperdrive-schema.sh'], 'capgo'],
     ['capgo deploy workflow', ['.github/workflows/build_and_deploy.yml', 'scripts/deploy-scope.ts', 'scripts/deploy-state.ts', 'scripts/deployment-state.ts', 'scripts/resolve-deploy-tag.ts', 'scripts/release-scope.ts', 'scripts/push-release-migrations.sh'], 'capgo'],
     ['inventory queue provisioning', ['scripts/ensure-r2-inventory-queues.ts'], 'capgo'],

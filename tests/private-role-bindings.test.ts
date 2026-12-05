@@ -242,9 +242,6 @@ async function createUserOrgBinding(orgId: string, userId: string, roleName: str
 }
 
 beforeAll(async () => {
-  if (USE_CLOUDFLARE)
-    return
-
   authHeaders = await getAuthHeaders()
   user2AuthHeaders = await getAuthHeadersForCredentials('test2@capgo.app', USER_PASSWORD)
   await warmEdgeEndpoint(getEndpointUrl('/private/role_bindings'), {

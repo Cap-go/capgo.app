@@ -280,7 +280,8 @@ function test(cfg: LocalDbConfig): number {
     maxBuffer: 64 * 1024 * 1024,
   })
   if (tar.status !== 0) {
-    console.error(`Failed to archive supabase/tests: ${tar.stderr?.toString('utf8') ?? ''}`)
+    const stderrText = typeof tar.stderr === 'string' ? tar.stderr : new TextDecoder().decode(tar.stderr ?? new Uint8Array())
+    console.error(`Failed to archive supabase/tests: ${stderrText}`)
     return 1
   }
 
@@ -307,10 +308,11 @@ function test(cfg: LocalDbConfig): number {
       cwd: cfg.repoRoot,
       env: { ...process.env, CAPGO_LOCAL_DB_PORT: String(cfg.port) },
       input: tar.stdout,
+      encoding: 'utf8',
       maxBuffer: 256 * 1024 * 1024,
     },
   )
-  const combined = `${execRes.stdout?.toString('utf8') ?? ''}\n${execRes.stderr?.toString('utf8') ?? ''}`
+  const combined = `${execRes.stdout ?? ''}\n${execRes.stderr ?? ''}`
   const sections = combined.split(markerPrefix).slice(1)
   if (sections.length !== files.length) {
     console.error(`pgTAP batch runner returned ${sections.length} results for ${files.length} files:\n${combined.slice(-2000)}`)

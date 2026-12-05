@@ -1,5 +1,4 @@
 import type { PluginStateFixture } from '../scripts/benchmark-plugin-state.ts'
-import { setTimeout } from 'node:timers/promises'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import {
