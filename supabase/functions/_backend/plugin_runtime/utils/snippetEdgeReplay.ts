@@ -1,5 +1,6 @@
 import type { Fetcher, Queue, R2Bucket } from '@cloudflare/workers-types'
 import type { SnippetBlockedAction, SnippetEdgeReplay } from './snippetEdgeAnswer.ts'
+import { isRunningVersionAction } from '../plugins/stats_actions.ts'
 import { APP_LOG_DROPPED_ACTIONS } from './appLogSampling.ts'
 import { cloudlog } from './logging.ts'
 import { isSnippetBlockedAction, markSnippetEdgeReplay } from './snippetEdgeAnswer.ts'
@@ -312,10 +313,17 @@ function estimateBatchEventPoints(
     seenMau.add(mauKey)
     points += 1 // DEVICE_USAGE deduped by (app_id, device_id, platform, version_build)
   }
-  const stateSig = persistedDeviceStateSignature(event, country)
-  if (lastDeviceState.get(deviceKey) !== stateSig) {
-    lastDeviceState.set(deviceKey, stateSig)
-    points += 1 // DEVICE_INFO writes whenever persisted device state changes
+  if (isRunningVersionAction(event.action)) {
+    const stateSig = persistedDeviceStateSignature(event, country)
+    if (lastDeviceState.get(deviceKey) !== stateSig) {
+      lastDeviceState.set(deviceKey, stateSig)
+      points += 1 // DEVICE_INFO writes only for running-version actions when persisted device state changes
+    }
+    if (event.action === 'set')
+      points += 3 // install + uninstall VERSION_USAGE and uninstall APP_LOG
+  }
+  else if (event.action.endsWith('_fail')) {
+    points += 1 // bundle-level failures can write VERSION_USAGE
   }
   if (!DROPPED_APP_LOG_ACTIONS.has(event.action))
     points += 1
@@ -413,6 +421,14 @@ function isDroppedActionRecord(record: SnippetEdgeStatRecord, body: Record<strin
     && stringField(body, 'custom_id').trim() === ''
 }
 
+function recordPersistsDeviceState(record: SnippetEdgeStatRecord, body: Record<string, unknown>): boolean {
+  if (record.e === 'updates' && record.n === 'builtin')
+    return false
+  if (record.e === 'stats')
+    return typeof body.action === 'string' && isRunningVersionAction(body.action)
+  return true
+}
+
 function trackDeviceStateFromObject(
   record: SnippetEdgeStatRecord,
   body: Record<string, unknown>,
@@ -424,7 +440,7 @@ function trackDeviceStateFromObject(
     return
   if (record.e !== 'channel_self')
     seenDeviceMau.add(id.mauKey)
-  if (!(record.e === 'updates' && record.n === 'builtin'))
+  if (recordPersistsDeviceState(record, body))
     lastDeviceState.set(id.deviceKey, persistedDeviceStateSignature(body, record.country))
 }
 
@@ -455,12 +471,13 @@ function manifestFileFailBudgetKey(record: SnippetEdgeStatRecord, body: Record<s
 
 function isRedundantDroppedRecord(
   record: SnippetEdgeStatRecord,
+  body: Record<string, unknown>,
   id: { deviceKey: string, mauKey: string },
   stateSig: string,
   lastDeviceState: Map<string, string>,
   seenDeviceMau: Set<string>,
 ): boolean {
-  if (record.e === 'updates' && record.n === 'builtin')
+  if (!recordPersistsDeviceState(record, body))
     return seenDeviceMau.has(id.mauKey)
   if (record.e === 'channel_self')
     return lastDeviceState.get(id.deviceKey) === stateSig
@@ -496,7 +513,7 @@ function createSnippetEdgeRecordFilter(): (record: SnippetEdgeStatRecord) => boo
       if (!id)
         return true
       const stateSig = persistedDeviceStateSignature(body, record.country)
-      if (isRedundantDroppedRecord(record, id, stateSig, lastDeviceState, seenDeviceMau))
+      if (isRedundantDroppedRecord(record, body, id, stateSig, lastDeviceState, seenDeviceMau))
         return false
       trackDeviceStateFromObject(record, body, lastDeviceState, seenDeviceMau)
       return true

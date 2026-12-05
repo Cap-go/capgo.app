@@ -239,6 +239,47 @@ describe('wave 4 Cloudflare cost optimizations', () => {
     const intervened = coalesceSnippetEdgeLogpushRecords([fgA, launchB, fgA])
     expect(intervened).toHaveLength(3)
 
+    // Non-running target-version actions (like download_complete) do not persist DEVICE_INFO,
+    // so a subsequent foreground on the downloaded bundle must not be dropped as redundant.
+    const downloadCompleteB = {
+      e: 'stats' as const,
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd-target', action: 'download_complete', version_name: '1.1.0', version_build: '1.0.0', platform: 'ios' }),
+    }
+    const fgTargetA = {
+      e: 'stats' as const,
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd-target', action: 'app_moved_to_foreground', version_name: '1.0.0', version_build: '1.0.0', platform: 'ios' }),
+    }
+    const fgTargetB = {
+      e: 'stats' as const,
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd-target', action: 'app_moved_to_foreground', version_name: '1.1.0', version_build: '1.0.0', platform: 'ios' }),
+    }
+    expect(coalesceSnippetEdgeLogpushRecords([fgTargetA, downloadCompleteB, fgTargetB])).toHaveLength(3)
+
+    // Same invariant when download_complete arrives inside a /stats batch.
+    const batchDownloadCompleteB = {
+      e: 'stats' as const,
+      b: JSON.stringify([{ app_id: 'com.example.app', device_id: 'd-target-batch', action: 'download_complete', version_name: '1.1.0', version_build: '1.0.0', platform: 'ios' }]),
+    }
+    const fgBatchA = {
+      e: 'stats' as const,
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd-target-batch', action: 'app_moved_to_foreground', version_name: '1.0.0', version_build: '1.0.0', platform: 'ios' }),
+    }
+    const fgBatchB = {
+      e: 'stats' as const,
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd-target-batch', action: 'app_moved_to_foreground', version_name: '1.1.0', version_build: '1.0.0', platform: 'ios' }),
+    }
+    expect(coalesceSnippetEdgeLogpushRecords([fgBatchA, batchDownloadCompleteB, fgBatchB])).toHaveLength(3)
+
+    // Batch point estimation also ignores non-running actions for DEVICE_INFO state tracking.
+    expect(estimateSnippetEdgeRecordPoints({
+      e: 'stats',
+      b: JSON.stringify([
+        { app_id: 'com.example.app', device_id: 'd-batch-est', action: 'app_moved_to_foreground', version_name: '1.0.0', version_build: '1.0.0', platform: 'ios' },
+        { app_id: 'com.example.app', device_id: 'd-batch-est', action: 'download_complete', version_name: '1.1.0', version_build: '1.0.0', platform: 'ios' },
+        { app_id: 'com.example.app', device_id: 'd-batch-est', action: 'app_moved_to_foreground', version_name: '1.1.0', version_build: '1.0.0', platform: 'ios' },
+      ]),
+    })).toBe(4)
+
     // Legacy group checkpoints preserve the historical 4-points-per-event chunk boundaries.
     const legacyChannelRecords = Array.from({ length: 1200 }, (_, index) => ({
       e: 'channel_self' as const,
