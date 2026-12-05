@@ -1,7 +1,11 @@
 import type { Fetcher, Queue, R2Bucket } from '@cloudflare/workers-types'
 import type { SnippetBlockedAction, SnippetEdgeReplay } from './snippetEdgeAnswer.ts'
+import { isRunningVersionAction } from '../plugins/stats_actions.ts'
+import { APP_LOG_DROPPED_ACTIONS } from './appLogSampling.ts'
 import { cloudlog } from './logging.ts'
-import { isSnippetBlockedAction, markSnippetEdgeReplay } from './snippetEdgeAnswer.ts'
+import { channelSelfRequestSchema, updateRequestSchema } from './plugin_validation.ts'
+import { safeParseSchema } from './schema_validation.ts'
+import { isSnippetBlockedAction, markSnippetEdgeReplay, SNIPPET_EDGE_REPLAY_DEVICE_MAX_AGE_MS } from './snippetEdgeAnswer.ts'
 
 /**
  * Stats of the requests the Cloudflare Snippet answered without a worker
@@ -54,8 +58,17 @@ const MAX_CHUNKS_PER_PACKED = 24
 const REPLAY_CONCURRENCY = 8
 /** Replays of a record that failed (5xx or a throw), including the first one. */
 export const MAX_REPLAY_ATTEMPTS = 3
-/** Analytics Engine points one replayed event can write: APP_LOG (twice with customIdBlocked), DEVICE_USAGE, DEVICE_INFO. Installs and failures are never replayed. */
+/** Fallback worst-case Analytics Engine points per unparsed event: APP_LOG (twice with customIdBlocked), DEVICE_USAGE, DEVICE_INFO. */
 const POINTS_PER_EVENT = 4
+const DROPPED_APP_LOG_ACTIONS: ReadonlySet<string> = new Set(APP_LOG_DROPPED_ACTIONS)
+const MAX_MANIFEST_FILE_FAIL_PER_FILE = 3
+/** Reserve half the stale-replay window for queue transit before letting an older record suppress a newer one. */
+const COALESCING_FRESH_DEVICE_MAX_AGE_MS = SNIPPET_EDGE_REPLAY_DEVICE_MAX_AGE_MS / 2
+
+interface TrackedDeviceState {
+  sig: string
+  eventTime?: number
+}
 
 export interface SnippetEdgeStatRecord {
   /** 'updates' | 'stats' | 'channel_self' (PUT, get channel) */
@@ -269,19 +282,309 @@ export async function* readLogpushRecords(stream: ReadableStream<Uint8Array>, st
     yield record
 }
 
-function estimatePoints(record: SnippetEdgeStatRecord) {
-  if (record.e !== 'stats')
+function stringField(record: Record<string, unknown>, key: string): string {
+  const value = record[key]
+  return typeof value === 'string' ? value : ''
+}
+
+function persistedDeviceStateSignature(body: Record<string, unknown>, country?: string): string {
+  return JSON.stringify([
+    stringField(body, 'version_name'),
+    stringField(body, 'platform'),
+    stringField(body, 'plugin_version'),
+    stringField(body, 'version_os'),
+    stringField(body, 'custom_id'),
+    stringField(body, 'version_build'),
+    stringField(body, 'defaultChannel'),
+    stringField(body, 'key_id'),
+    stringField(body, 'install_source'),
+    body.is_prod === undefined ? null : Boolean(body.is_prod),
+    body.is_emulator === undefined ? null : Boolean(body.is_emulator),
+    country ?? '',
+  ])
+}
+
+function estimateBatchEventPoints(
+  item: unknown,
+  seenMau: Set<string>,
+  lastDeviceState: Map<string, string>,
+  country?: string,
+): number {
+  if (!item || typeof item !== 'object' || Array.isArray(item))
     return POINTS_PER_EVENT
-  // Snippet answers single events and batches; a batch body starts with '['.
-  if (!record.b.trimStart().startsWith('['))
+  const event = item as Record<string, unknown>
+  if (typeof event.action !== 'string' || typeof event.device_id !== 'string' || typeof event.app_id !== 'string')
+    return POINTS_PER_EVENT
+  const deviceKey = `${event.app_id}\0${event.device_id.toLowerCase()}`
+  const mauKey = `${deviceKey}\0${stringField(event, 'platform')}\0${stringField(event, 'version_build')}`
+  let points = 0
+  if (!seenMau.has(mauKey)) {
+    seenMau.add(mauKey)
+    points += 1 // DEVICE_USAGE deduped by (app_id, device_id, platform, version_build)
+  }
+  if (isRunningVersionAction(event.action)) {
+    const stateSig = persistedDeviceStateSignature(event, country)
+    if (lastDeviceState.get(deviceKey) !== stateSig) {
+      lastDeviceState.set(deviceKey, stateSig)
+      points += 1 // DEVICE_INFO writes only for running-version actions when persisted device state changes
+    }
+    if (event.action === 'set')
+      points += 3 // install + uninstall VERSION_USAGE and uninstall APP_LOG
+  }
+  else if (event.action.endsWith('_fail')) {
+    points += 1 // bundle-level failures can write VERSION_USAGE
+  }
+  if (!DROPPED_APP_LOG_ACTIONS.has(event.action))
+    points += 1
+  if (stringField(event, 'custom_id').trim() !== '')
+    points += 1
+  return points
+}
+
+function estimateStatsEventPoints(event: unknown): number {
+  if (!event || typeof event !== 'object' || Array.isArray(event))
+    return POINTS_PER_EVENT
+  const record = event as Record<string, unknown>
+  if (typeof record.action !== 'string' || typeof record.device_id !== 'string' || typeof record.app_id !== 'string')
+    return POINTS_PER_EVENT
+  const appLogPoints = DROPPED_APP_LOG_ACTIONS.has(record.action) ? 0 : 1
+  const customIdPoints = stringField(record, 'custom_id').trim() !== '' ? 1 : 0
+  // DEVICE_USAGE (1) + DEVICE_INFO (1) + APP_LOG (0 or 1) + customIdBlocked (0 or 1)
+  return 2 + appLogPoints + customIdPoints
+}
+
+function estimateStatsBatchPoints(events: unknown[], country?: string): number {
+  if (events.length === 0)
+    return 1
+  const seenMau = new Set<string>()
+  const lastDeviceState = new Map<string, string>()
+  let points = 0
+  let hasCustomId = false
+  for (const item of events) {
+    if (item && typeof item === 'object' && !Array.isArray(item) && stringField(item as Record<string, unknown>, 'custom_id').trim() !== '')
+      hasCustomId = true
+    points += estimateBatchEventPoints(item, seenMau, lastDeviceState, country)
+  }
+  // All events in a batch share one app_id (plugins/stats.ts:447-449) and
+  // processStatsEvents returns immediately on the first `need_plan_upgrade`
+  // (plugins/stats.ts:684-686), so a cancelled app emits at most one
+  // needPlanUpgrade APP_LOG + one DEVICE_INFO (+ one customIdBlocked) per batch.
+  const planRejectionFloor = hasCustomId ? 3 : 2
+  return Math.max(planRejectionFloor, points)
+}
+
+/**
+ * Tight worst-case upper bound on Analytics Engine `writeDataPoint` calls a
+ * replayed record can emit, so chunks pack safely under Cloudflare's 250-point
+ * per-invocation limit without under-packing `noNew` / `channel_self` / batches.
+ */
+export function estimateSnippetEdgeRecordPoints(record: SnippetEdgeStatRecord): number {
+  if (record.e === 'channel_self')
+    return 1 // getChannel is dropped from APP_LOG and writes DEVICE_INFO only
+  if (record.e === 'updates') {
+    if (record.n === 'builtin')
+      return 1 // already_on_builtin writes DEVICE_USAGE only
+    return record.a ? 3 : 2 // blocked: APP_LOG + DEVICE_USAGE + DEVICE_INFO; noNew: DEVICE_USAGE + DEVICE_INFO
+  }
+  try {
+    const parsed = JSON.parse(record.b) as unknown
+    if (Array.isArray(parsed))
+      return estimateStatsBatchPoints(parsed, record.country)
+    return estimateStatsEventPoints(parsed)
+  }
+  catch {
+    return POINTS_PER_EVENT
+  }
+}
+
+function estimateLegacyRecordPoints(record: SnippetEdgeStatRecord): number {
+  if (record.e !== 'stats' || !record.b.trimStart().startsWith('['))
     return POINTS_PER_EVENT
   try {
-    const events = JSON.parse(record.b)
+    const events = JSON.parse(record.b) as unknown
     return Math.max(1, Array.isArray(events) ? events.length : 1) * POINTS_PER_EVENT
   }
   catch {
     return POINTS_PER_EVENT
   }
+}
+
+function parseJsonSafe(raw: string): unknown {
+  try {
+    return JSON.parse(raw) as unknown
+  }
+  catch {
+    return null
+  }
+}
+
+function recordDeviceIdentity(body: Record<string, unknown>): { deviceKey: string, mauKey: string } | null {
+  const appId = stringField(body, 'app_id')
+  const deviceId = stringField(body, 'device_id').toLowerCase()
+  if (!appId || !deviceId)
+    return null
+  const deviceKey = `${appId}\0${deviceId}`
+  const mauKey = `${deviceKey}\0${stringField(body, 'platform')}\0${stringField(body, 'version_build')}`
+  return { deviceKey, mauKey }
+}
+
+function isCoalescableRecord(record: SnippetEdgeStatRecord): boolean {
+  if (record.e === 'channel_self')
+    return true
+  return record.e === 'updates' && !record.a
+}
+
+function isValidCoalescableBody(record: SnippetEdgeStatRecord, body: Record<string, unknown>): boolean {
+  if (record.e === 'updates')
+    return safeParseSchema(updateRequestSchema, body).success
+  if (record.e === 'channel_self')
+    return safeParseSchema(channelSelfRequestSchema, body).success
+  return false
+}
+
+function isReplayDeviceStateStale(eventTime: number | undefined, nowMs: number): boolean {
+  return typeof eventTime === 'number' && nowMs - eventTime > SNIPPET_EDGE_REPLAY_DEVICE_MAX_AGE_MS
+}
+
+function canSuppressDeviceState(
+  previous: TrackedDeviceState | undefined,
+  stateSig: string,
+  currentEventTime: number | undefined,
+  nowMs: number,
+): boolean {
+  if (!previous || previous.sig !== stateSig)
+    return false
+  if (isReplayDeviceStateStale(previous.eventTime, nowMs))
+    return false
+  // If the current record is newer than the retained one, require queue-transit
+  // headroom so the older record cannot expire past the 10m stale-replay cutoff
+  // while the newer record would still have persisted DEVICE_INFO.
+  if (typeof previous.eventTime === 'number'
+    && (currentEventTime === undefined || currentEventTime > previous.eventTime)
+    && nowMs - previous.eventTime > COALESCING_FRESH_DEVICE_MAX_AGE_MS) {
+    return false
+  }
+  return true
+}
+
+function recordPersistsDeviceState(record: SnippetEdgeStatRecord, nowMs: number): boolean {
+  if (isReplayDeviceStateStale(record.t, nowMs))
+    return false
+  return !(record.e === 'updates' && record.n === 'builtin')
+}
+
+function trackCoalescableState(
+  record: SnippetEdgeStatRecord,
+  body: Record<string, unknown>,
+  id: { deviceKey: string, mauKey: string },
+  lastDeviceState: Map<string, TrackedDeviceState>,
+  seenDeviceMau: Set<string>,
+  nowMs: number,
+): void {
+  if (record.e === 'updates')
+    seenDeviceMau.add(id.mauKey)
+  if (recordPersistsDeviceState(record, nowMs))
+    lastDeviceState.set(id.deviceKey, { sig: persistedDeviceStateSignature(body, record.country), eventTime: record.t })
+}
+
+function invalidateDeviceStatesFromBatch(
+  events: unknown[],
+  lastDeviceState: Map<string, TrackedDeviceState>,
+): void {
+  for (const item of events) {
+    if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const id = recordDeviceIdentity(item as Record<string, unknown>)
+      if (id)
+        lastDeviceState.delete(id.deviceKey)
+    }
+  }
+}
+
+function manifestFileFailBudgetKey(record: SnippetEdgeStatRecord, body: Record<string, unknown>): string | null {
+  if (record.e !== 'stats' || body.action !== 'download_manifest_file_fail')
+    return null
+  const appId = stringField(body, 'app_id')
+  const deviceId = stringField(body, 'device_id').toLowerCase()
+  const versionName = stringField(body, 'version_name')
+  if (!appId || !deviceId || !versionName)
+    return null
+  const colonIdx = versionName.indexOf(':')
+  const bundleVersion = colonIdx > 0 ? versionName.slice(0, colonIdx) : versionName
+  return `${appId}\0${deviceId}\0${bundleVersion}`
+}
+
+function isRedundantCoalescableRecord(
+  record: SnippetEdgeStatRecord,
+  id: { deviceKey: string, mauKey: string },
+  stateSig: string,
+  lastDeviceState: Map<string, TrackedDeviceState>,
+  seenDeviceMau: Set<string>,
+  nowMs: number,
+): boolean {
+  if (record.e === 'channel_self')
+    return canSuppressDeviceState(lastDeviceState.get(id.deviceKey), stateSig, record.t, nowMs)
+  if (!recordPersistsDeviceState(record, nowMs))
+    return seenDeviceMau.has(id.mauKey)
+  return canSuppressDeviceState(lastDeviceState.get(id.deviceKey), stateSig, record.t, nowMs)
+    && seenDeviceMau.has(id.mauKey)
+}
+
+/**
+ * Stateful deterministic per-file filter used while chunking Logpush records:
+ * - Coalesces validated duplicate `channel_self` and unblocked `updates`
+ *   (`noNew`/`builtin`) records that would produce no new DEVICE_INFO state
+ *   (accounting for the 10m stale-replay cutoff) and no new DEVICE_USAGE MAU key.
+ * - Any intervening `/stats` record, batch, blocked `/updates` record, or
+ *   schema-invalid record is never used to suppress later writes and clears
+ *   cached DEVICE_INFO state so state transitions and rollbacks are preserved.
+ * - Caps `download_manifest_file_fail` bursts to 3 files per
+ *   `(app_id, device_id, bundleVersion)` per pass.
+ */
+function createSnippetEdgeRecordFilter(nowMs = Date.now()): (record: SnippetEdgeStatRecord) => boolean {
+  const lastDeviceState = new Map<string, TrackedDeviceState>()
+  const seenDeviceMau = new Set<string>()
+  const manifestFailCounts = new Map<string, number>()
+  return (record: SnippetEdgeStatRecord) => {
+    const parsed = parseJsonSafe(record.b)
+    if (Array.isArray(parsed)) {
+      invalidateDeviceStatesFromBatch(parsed, lastDeviceState)
+      return true
+    }
+    if (!parsed || typeof parsed !== 'object')
+      return true
+    const body = parsed as Record<string, unknown>
+    const id = recordDeviceIdentity(body)
+    if (isCoalescableRecord(record)) {
+      if (!id || !isValidCoalescableBody(record, body)) {
+        if (id)
+          lastDeviceState.delete(id.deviceKey)
+        return true
+      }
+      const stateSig = persistedDeviceStateSignature(body, record.country)
+      if (isRedundantCoalescableRecord(record, id, stateSig, lastDeviceState, seenDeviceMau, nowMs))
+        return false
+      trackCoalescableState(record, body, id, lastDeviceState, seenDeviceMau, nowMs)
+      return true
+    }
+    const failKey = manifestFileFailBudgetKey(record, body)
+    if (failKey !== null) {
+      const count = manifestFailCounts.get(failKey) ?? 0
+      if (count >= MAX_MANIFEST_FILE_FAIL_PER_FILE)
+        return false
+      manifestFailCounts.set(failKey, count + 1)
+    }
+    // Non-coalescable records (/stats, blocked /updates) never populate
+    // suppression state (they may fail validation, skip DEVICE_INFO, or take
+    // cancelled/on-prem paths) and invalidate cached DEVICE_INFO state.
+    if (id)
+      lastDeviceState.delete(id.deviceKey)
+    return true
+  }
+}
+
+export function coalesceSnippetEdgeLogpushRecords(records: SnippetEdgeStatRecord[], nowMs = Date.now()): SnippetEdgeStatRecord[] {
+  const keep = createSnippetEdgeRecordFilter(nowMs)
+  return records.filter(keep)
 }
 
 const utf8 = new TextEncoder()
@@ -297,7 +600,12 @@ export function recordSize(record: SnippetEdgeStatRecord) {
  * right after chunk i (records too big for any chunk are skipped but counted),
  * so file progress can be kept in records whatever the chunk size.
  */
-export function chunkSnippetEdgeRecordsWithEnds(records: SnippetEdgeStatRecord[], maxBytes = MAX_BYTES_PER_CHUNK) {
+export function chunkSnippetEdgeRecordsWithEnds(
+  records: SnippetEdgeStatRecord[],
+  maxBytes = MAX_BYTES_PER_CHUNK,
+  shouldKeep?: (record: SnippetEdgeStatRecord) => boolean,
+  estimatePoints: (record: SnippetEdgeStatRecord) => number = estimateSnippetEdgeRecordPoints,
+) {
   const chunks: SnippetEdgeStatRecord[][] = []
   const ends: number[] = []
   let current: SnippetEdgeStatRecord[] = []
@@ -305,6 +613,8 @@ export function chunkSnippetEdgeRecordsWithEnds(records: SnippetEdgeStatRecord[]
   let bytes = 0
   for (let index = 0; index < records.length; index++) {
     const record = records[index]!
+    if (shouldKeep && !shouldKeep(record))
+      continue
     const recordPoints = estimatePoints(record)
     const size = recordSize(record)
     // A record bigger than a whole chunk cannot be replayed within the limits.
@@ -467,7 +777,7 @@ export function isSnippetEdgeFileResumeMessage(body: unknown): body is SnippetEd
 export function recordIndexOfLegacyGroup(records: SnippetEdgeStatRecord[], group: number) {
   if (group <= 0)
     return 0
-  const { chunks, ends } = chunkSnippetEdgeRecordsWithEnds(records)
+  const { chunks, ends } = chunkSnippetEdgeRecordsWithEnds(records, MAX_BYTES_PER_CHUNK, undefined, estimateLegacyRecordPoints)
   const sentChunks = groupForSendBatch(chunks).slice(0, group).reduce((total, current) => total + current.length, 0)
   return sentChunks > 0 ? ends[sentChunks - 1]! : 0
 }
@@ -684,7 +994,7 @@ export async function enqueueSnippetEdgeStatsFile(env: SnippetEdgeStatsEnv, key:
   const requested = resume.fromRecord ?? recordIndexOfLegacyGroup(records, resume.fromGroup ?? 0)
   const progress = await readSnippetEdgeFileProgress(env, key, records)
   const startRecord = Math.max(requested, progress.record)
-  const { chunks, ends } = chunkSnippetEdgeRecordsWithEnds(records.slice(startRecord), MAX_RAW_BYTES_PER_PACKED_CHUNK)
+  const { chunks, ends } = chunkSnippetEdgeRecordsWithEnds(records.slice(startRecord), MAX_RAW_BYTES_PER_PACKED_CHUNK, createSnippetEdgeRecordFilter())
   const packed = await Promise.all(chunks.map(chunk => packSnippetEdgeChunk(chunk)))
   const groups = groupPackedForSendBatch(groupPackedChunks(packed))
   let sentChunks = 0

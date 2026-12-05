@@ -1,7 +1,7 @@
 Hi,
 
-You have requested to change the email address associated with your Capgo.app account. This request is to update your email from {{ email }} to {{ new_email }}.
+Confirm that you want to change the email of your Capgo account from {{ email }} to {{ new_email }}.
 
-To confirm this change, please click on the following link:
+Confirm email change: {{ confirmation_link }}
 
-{{ confirmation_link }}
+If you did not ask for this, ignore this email. Your email stays the same.
