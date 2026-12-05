@@ -614,11 +614,20 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
       if (reserved instanceof Response)
         return reserved
       sessionOwnedThisRequest = reserved.created
+      const mcpCreator: SessionCreator = { keyId: String(key.apikeyId), capgoApikey: apiKey }
+      const mcpArmProps = { sessionKey, orgId, appId, startedAtMs: reserved.startedAtMs, maxDurationMinutes: reserved.maxDurationMinutes }
       // A new session records its creator and credential before the first tool call can run.
-      if (sessionOwnedThisRequest && await armSessionAlarm(env, { sessionKey, orgId, appId, startedAtMs: reserved.startedAtMs, maxDurationMinutes: reserved.maxDurationMinutes }, { keyId: String(key.apikeyId), capgoApikey: apiKey }) !== 'ok') {
+      if (sessionOwnedThisRequest && await armSessionAlarm(env, mcpArmProps, mcpCreator) !== 'ok') {
         sessionOwnedThisRequest = false
         await releaseRefusedMcpSession(env, sessionKey)
         return Response.json({ error: 'terminal_unavailable' }, { status: 503 })
+      }
+      // The reserving key retrying after its first initialize lost the arm: let it record
+      // itself now. The reservation is not this request's, so it is never released here.
+      if (!sessionOwnedThisRequest && mayCreateSession(reserved, mcpCreator.keyId)) {
+        const refused = await confirmSessionOwner(env, mcpArmProps, mcpCreator, true)
+        if (refused)
+          return refused
       }
       // The reservation is a write, so it already proves the session is live; no cached
       // status read runs here.

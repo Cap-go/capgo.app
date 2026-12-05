@@ -450,6 +450,26 @@ describe('standalone MCP route methods', () => {
     expect(mocks.finish).not.toHaveBeenCalled()
   })
 
+  it('lets the reserving key record itself when it retries an initialize whose arm was lost', async () => {
+    mocks.validateKey.mockResolvedValue({ apikeyId: 7 })
+    mocks.reserve.mockResolvedValue({ ok: true, created: false, reused: true, startedAtMs: 5_000, reservedKeyId: '7' })
+    mocks.mcpActive.mockResolvedValueOnce(new Response('ok', { status: 200 }))
+    const response = await mcpPost()
+    expect(response.status).toBe(200)
+    const armed = await (mocks.agentFetch.mock.calls[0]![0] as Request).json()
+    expect(armed).toMatchObject({ creatorKeyId: '7', capgoApikey: 'k' })
+    expect(armed).not.toHaveProperty('reuse')
+    expect(mocks.finish).not.toHaveBeenCalled()
+  })
+
+  it('does not arm a reused initialize from another key; its tool calls stay refused', async () => {
+    mocks.validateKey.mockResolvedValue({ apikeyId: 9 })
+    mocks.reserve.mockResolvedValue({ ok: true, created: false, reused: true, startedAtMs: 5_000, reservedKeyId: '7' })
+    mocks.mcpActive.mockResolvedValueOnce(new Response('ok', { status: 200 }))
+    await mcpPost()
+    expect(mocks.agentFetch).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['a non-initialize POST', () => mcpRequest('POST', JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }))],
     ['a GET stream', () => mcpRequest('GET')],
