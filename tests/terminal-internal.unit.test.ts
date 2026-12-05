@@ -245,6 +245,15 @@ describe('public session start', () => {
     expect(armed).toMatchObject({ creatorKeyId: '7', capgoApikey: 'k' })
   })
 
+  it('issues no output stream token when the reused session cannot confirm its owner', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    mocks.agentFetch.mockImplementation(async () => new Response('down', { status: 500 }))
+    const response = await start()
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({ error: 'terminal_unavailable' })
+    expect(mocks.setWsToken).not.toHaveBeenCalled()
+  })
+
   it('keeps 500 ws_token_failed for a database failure', async () => {
     mocks.setWsToken.mockRejectedValueOnce(new Error('db down'))
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})

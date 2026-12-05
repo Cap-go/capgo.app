@@ -2,7 +2,7 @@ import type { ExecutionContext } from '@cloudflare/workers-types'
 import { TerminalSession, type TerminalEnv, type TerminalProps } from '../terminal_session.ts'
 import { wrapMcpStreamableNamespace } from './agent_routing.ts'
 import { terminalMcpSessionHeaderId } from './security.ts'
-import { TERMINAL_CLIENT_MCP_HEADERS } from './ws.ts'
+import { TERMINAL_CALLER_KEY_HEADER, TERMINAL_CLIENT_MCP_HEADERS } from './ws.ts'
 import { mcpRequestIncludesInitialize } from './mcp_rpc.ts'
 import { readBodyTextWithinLimit } from './http.ts'
 import { InitializeRequestSchema, JSONRPCMessageSchema, SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/sdk/types.js'
@@ -133,9 +133,15 @@ function mcpServeContext(session: TerminalMcpSession, ctx: ExecutionContext): Te
       appId: session.appId,
       ...(session.startedAtMs !== undefined ? { startedAtMs: session.startedAtMs } : {}),
       ...(session.maxDurationMinutes !== undefined ? { maxDurationMinutes: session.maxDurationMinutes } : {}),
-      ...(session.callerKeyId ? { callerKeyId: session.callerKeyId } : {}),
     },
   } as TerminalMcpServeContext
+}
+
+/** The validated key of this request, the only identity a tool call is checked against. */
+function setCallerKeyHeader(headers: Headers, session: TerminalMcpSession) {
+  headers.delete(TERMINAL_CALLER_KEY_HEADER)
+  if (session.callerKeyId)
+    headers.set(TERMINAL_CALLER_KEY_HEADER, session.callerKeyId)
 }
 
 export async function handleTerminalMcpRequest(
@@ -154,6 +160,7 @@ export async function handleTerminalMcpRequest(
     const headers = new Headers(request.headers)
     for (const name of TERMINAL_CLIENT_MCP_HEADERS)
       headers.delete(name)
+    setCallerKeyHeader(headers, session)
     headers.set('mcp-session-id', pinned)
     const cleaned = new Request(canonicalMcpUrl(request.url), { method: request.method, headers })
     return terminalMcpHttpHandler().fetch(cleaned, terminalEnv, mcpServeContext(session, ctx))
@@ -176,6 +183,7 @@ export async function handleTerminalMcpRequest(
   const headers = new Headers(request.headers)
   for (const name of TERMINAL_CLIENT_MCP_HEADERS)
     headers.delete(name)
+  setCallerKeyHeader(headers, session)
   if (mcpRequestIncludesInitialize(rawBody))
     headers.delete('mcp-session-id')
   else

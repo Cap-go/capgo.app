@@ -101,6 +101,9 @@ async function newSession() {
   return { session: new Ctor(fake.ctx, env), ...fake }
 }
 
+/** Key id recorded as the creator in tests that are not about the creator check. */
+const CREATOR_KEY = '7'
+
 const SESSION = {
   sessionKey: '00000000-0000-4000-8000-000000000001:com.test.do:s1',
   orgId: '00000000-0000-4000-8000-000000000001',
@@ -291,15 +294,16 @@ describe('TerminalSession durable object', () => {
     vi.useRealTimers()
     const { BoatApiError } = await import('../cloudflare_workers/terminal/lib/boat.ts')
     const { session, data } = await newSession()
+    data.set('terminal_creator_apikey_id', CREATOR_KEY)
     session.props = SESSION
     boatMock.streamBoatCommand.mockRejectedValueOnce(new BoatApiError('gone', 404))
 
-    await expect(session.runCommand('ls')).rejects.toThrow('gone')
+    await expect(session.runCommand('ls', CREATOR_KEY)).rejects.toThrow('gone')
     expect(data.get('terminal_boat_sandbox_id')).toBeUndefined()
     expect(data.get('terminal_boat_sandbox_generation')).toBe(1)
 
     boatMock.createBoatSandbox.mockResolvedValueOnce({ id: 'bx_test0002', state: 'provisioned' })
-    await expect(session.runCommand('ls')).resolves.toMatchObject({ exitCode: 0 })
+    await expect(session.runCommand('ls', CREATOR_KEY)).resolves.toMatchObject({ exitCode: 0 })
     expect((boatMock.createBoatSandbox.mock.calls[1]![1] as { idempotencyKey: string }).idempotencyKey).toMatch(/:1$/)
     expect(boatMock.streamBoatCommand.mock.calls[1]![1]).toBe('bx_test0002')
   })
@@ -327,6 +331,61 @@ describe('TerminalSession durable object', () => {
     boatMock.createBoatSandbox.mockResolvedValueOnce({ id: 'bx_test0003', state: 'provisioned' })
     await expect(session.ensureSandbox()).resolves.toBe('bx_test0003')
     expect((boatMock.createBoatSandbox.mock.calls[2]![1] as { idempotencyKey: string }).idempotencyKey).toMatch(/:2$/)
+  })
+
+  it('a late 404 from a replaced VM keeps the replacement, and a dead VM that cannot be deleted is deleted at teardown', async () => {
+    vi.useRealTimers()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { BoatApiError } = await import('../cloudflare_workers/terminal/lib/boat.ts')
+    const { session, data } = await newSession()
+    session.props = SESSION
+    data.set('terminal_creator_apikey_id', CREATOR_KEY)
+    // A call still holding the first VM id fails after that VM was already replaced.
+    await session.ensureSandbox()
+    data.set('terminal_boat_sandbox_id', 'bx_test0002')
+    data.set('terminal_boat_sandbox_ready', 'bx_test0002')
+    boatMock.streamBoatCommand.mockImplementationOnce(async (_env, sandboxId) => {
+      // The replacement shows up while this call, made on the first VM, is still running.
+      expect(sandboxId).toBe('bx_test0002')
+      data.set('terminal_boat_sandbox_id', 'bx_test0004')
+      data.set('terminal_boat_sandbox_ready', 'bx_test0004')
+      throw new BoatApiError('gone', 404)
+    })
+    await expect(session.runCommand('ls', CREATOR_KEY)).rejects.toThrow('gone')
+    expect(data.get('terminal_boat_sandbox_id')).toBe('bx_test0004')
+    expect(data.get('terminal_boat_sandbox_generation')).toBeUndefined()
+
+    // A VM that died during setup and could not be deleted stays listed for teardown.
+    data.delete('terminal_boat_sandbox_id')
+    data.delete('terminal_boat_sandbox_ready')
+    boatMock.createBoatSandbox.mockResolvedValueOnce({ id: 'bx_test0003', state: 'provisioned' })
+    boatMock.waitForBoatSandboxReady.mockRejectedValueOnce(new Error('boat_sandbox_stopped'))
+    boatMock.deleteBoatSandbox.mockRejectedValueOnce(new Error('delete failed'))
+    await expect(session.ensureSandbox()).rejects.toThrow('boat_sandbox_stopped')
+    expect(data.get('terminal_boat_orphan_sandbox_ids')).toEqual(['bx_test0003'])
+    boatMock.deleteBoatSandbox.mockClear()
+    finalizeMock.mockResolvedValue({ billedMinutes: 0, finalized: true })
+    await session.teardown('client_end')
+    expect(boatMock.deleteBoatSandbox).toHaveBeenCalledWith(expect.anything(), 'bx_test0003')
+  })
+
+  it('refuses every tool call until the start records a creator', async () => {
+    vi.useRealTimers()
+    const { session, data } = await newSession()
+    session.props = SESSION
+    await expect(session.runCommand('ls', '7')).rejects.toThrow('session_forbidden')
+    await expect(session.readFile('a.txt', '7')).rejects.toThrow('session_forbidden')
+    expect(boatMock.createBoatSandbox).not.toHaveBeenCalled()
+    data.set('terminal_creator_apikey_id', '7')
+    await expect(session.runCommand('ls', '7')).resolves.toMatchObject({ exitCode: 0 })
+  })
+
+  it('MCP tools read the caller key from each request, not from startup props', async () => {
+    const { mcpCallerKeyId } = await import('../cloudflare_workers/terminal/terminal_session.ts')
+    expect(mcpCallerKeyId({ requestInfo: { headers: { 'x-capgo-terminal-caller-key': '42' } } })).toBe('42')
+    expect(mcpCallerKeyId({ requestInfo: { headers: { 'x-capgo-terminal-caller-key': 'abc' } } })).toBeUndefined()
+    expect(mcpCallerKeyId({})).toBeUndefined()
+    expect(mcpCallerKeyId(undefined)).toBeUndefined()
   })
 
   it('runs commands as the capgo user with the creator\'s Capgo key, and only for the creating key', async () => {
@@ -366,18 +425,19 @@ describe('TerminalSession durable object', () => {
 
   it('reads and writes files as the capgo user and maps script failures to file errors', async () => {
     vi.useRealTimers()
-    const { session } = await newSession()
+    const { session, data } = await newSession()
+    data.set('terminal_creator_apikey_id', CREATOR_KEY)
     session.props = SESSION
     await session.ensureSandbox()
     boatMock.execBoatCommand.mockResolvedValueOnce({ exitCode: 0, stdout: btoa('hello'), stderr: '', timedOut: false })
-    await expect(session.readFile('src/a.txt')).resolves.toEqual({ content: 'hello', truncated: false })
+    await expect(session.readFile('src/a.txt', CREATOR_KEY)).resolves.toEqual({ content: 'hello', truncated: false })
     expect(boatMock.execBoatCommand.mock.calls[1]![2]).toMatchObject({ user: 'capgo', env: { CAPGO_FILE: '/workspace/project/src/a.txt' } })
 
-    await expect(session.writeFile('src/b.txt', 'content')).resolves.toEqual({ ok: true, path: '/workspace/project/src/b.txt' })
+    await expect(session.writeFile('src/b.txt', 'content', CREATOR_KEY)).resolves.toEqual({ ok: true, path: '/workspace/project/src/b.txt' })
     expect(boatMock.execBoatCommand.mock.calls[2]![2]).toMatchObject({ user: 'capgo', stdin: 'content', env: { CAPGO_FILE: '/workspace/project/src/b.txt' } })
 
     boatMock.execBoatCommand.mockResolvedValueOnce({ exitCode: 2, stdout: '', stderr: '', timedOut: false })
-    await expect(session.readFile('missing.txt')).rejects.toMatchObject({ name: 'SandboxFileError', code: 'ENOENT' })
+    await expect(session.readFile('missing.txt', CREATOR_KEY)).rejects.toMatchObject({ name: 'SandboxFileError', code: 'ENOENT' })
   })
 
   it('drops the creator\'s key at teardown even when the VM delete must be retried', async () => {
@@ -438,26 +498,27 @@ describe('TerminalSession durable object', () => {
   })
 
   it('the internal tool route validates the call, refuses ended sessions and blocked commands', async () => {
-    const { session } = await newSession()
+    const { session, data } = await newSession()
+    data.set('terminal_creator_apikey_id', CREATOR_KEY)
     const call = (body: unknown) => session.onRequest(new Request('https://do/terminal/tool', { method: 'POST', body: JSON.stringify(body) }))
 
-    const unknownTool = await call({ tool: 'rm_rf', arguments: {} })
+    const unknownTool = await call({ caller_key_id: CREATOR_KEY, tool: 'rm_rf', arguments: {} })
     expect(unknownTool.status).toBe(400)
     expect(await unknownTool.json()).toMatchObject({ error: 'invalid_tool_call' })
 
-    const extraArg = await call({ tool: 'read_file', arguments: { path: 'a.txt', other: 1 } })
+    const extraArg = await call({ caller_key_id: CREATOR_KEY, tool: 'read_file', arguments: { path: 'a.txt', other: 1 } })
     expect(extraArg.status).toBe(400)
 
-    const denied = await call({ tool: 'run_command', arguments: { command: 'sudo id' } })
+    const denied = await call({ caller_key_id: CREATOR_KEY, tool: 'run_command', arguments: { command: 'sudo id' } })
     expect(denied.status).toBe(400)
     expect(await denied.json()).toEqual({ error: 'command_denied' })
 
-    const outside = await call({ tool: 'read_file', arguments: { path: '../etc/passwd' } })
+    const outside = await call({ caller_key_id: CREATOR_KEY, tool: 'read_file', arguments: { path: '../etc/passwd' } })
     expect(outside.status).toBe(400)
     expect(await outside.json()).toEqual({ error: 'path_outside_workspace' })
 
     session.setState({ ...session.state, ended: true })
-    const ended = await call({ tool: 'run_command', arguments: { command: 'ls' } })
+    const ended = await call({ caller_key_id: CREATOR_KEY, tool: 'run_command', arguments: { command: 'ls' } })
     expect(ended.status).toBe(410)
     expect(await ended.json()).toEqual({ error: 'session_ended' })
   })
@@ -546,9 +607,10 @@ describe('TerminalSession durable object', () => {
 
   it('tool activity does not push back the alarm once an MCP DELETE scheduled teardown', async () => {
     const { session, alarms, data } = await newSession()
+    data.set('terminal_creator_apikey_id', CREATOR_KEY)
     session.props = SESSION
     data.set('cf_agents_destroy_pending', true)
-    await session.readFile('a.txt')
+    await session.readFile('a.txt', CREATOR_KEY)
     expect(alarms).toEqual([])
   })
 
@@ -600,22 +662,24 @@ describe('TerminalSession durable object', () => {
 
   it('deletes the VM and refuses the command when the session ended while the VM was being created', async () => {
     const { session, data } = await newSession()
+    data.set('terminal_creator_apikey_id', CREATOR_KEY)
     session.props = SESSION
     boatMock.createBoatSandbox.mockImplementationOnce(async () => {
       session.setState({ ...session.state, ended: true })
       return { id: SANDBOX_ID, state: 'provisioned' }
     })
-    await expect(session.runCommand('ls')).rejects.toThrow('session_ended')
+    await expect(session.runCommand('ls', CREATOR_KEY)).rejects.toThrow('session_ended')
     expect(boatMock.deleteBoatSandbox).toHaveBeenCalledWith(expect.anything(), SANDBOX_ID)
     expect(boatMock.streamBoatCommand).not.toHaveBeenCalled()
     expect(data.has('terminal_boat_sandbox_id')).toBe(false)
   })
 
   it('leaves no timer behind when the command transport fails', async () => {
-    const { session } = await newSession()
+    const { session, data } = await newSession()
+    data.set('terminal_creator_apikey_id', CREATOR_KEY)
     session.props = SESSION
     boatMock.streamBoatCommand.mockRejectedValueOnce(new Error('exec failed'))
-    await expect(session.runCommand('ls')).rejects.toThrow('exec failed')
+    await expect(session.runCommand('ls', CREATOR_KEY)).rejects.toThrow('exec failed')
     expect(vi.getTimerCount()).toBe(0)
   })
 

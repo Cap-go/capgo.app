@@ -12,6 +12,7 @@ import {
 import { finalizeTerminalSession, parseSessionMinutes, sha256Hex } from './lib/apikey.ts'
 import { BoatApiError, type BoatEnv, createBoatSandbox, deleteBoatSandbox, execBoatCommand, isValidBoatSandboxId, streamBoatCommand, waitForBoatSandboxReady } from './lib/boat.ts'
 import { TERMINAL_INTERNAL_MCP_BRIDGE } from './lib/mcp_bridge.ts'
+import { TERMINAL_CALLER_KEY_HEADER } from './lib/ws.ts'
 import { buildGitSyncScript, buildRepairWorkspaceOwnershipScript, gitSyncEnv, type GitSyncRequest, type GitSyncResult, parseGitSyncRequest, summarizeGitSync } from './lib/git_sync.ts'
 import { buildReadFileScript, buildRunCommandScript, buildSandboxBootstrapScript, buildWriteFileScript, FILE_SCRIPT_ERRORS, sandboxCommandEnv, shScriptCommand, TERMINAL_SANDBOX_PATH } from './lib/run_command.ts'
 import { parseTerminalToolCall, TERMINAL_TOOL_INPUT_SCHEMAS, terminalToolErrorResponse } from './lib/tool_call.ts'
@@ -80,6 +81,8 @@ const CREDENTIAL_STORAGE = 'terminal_capgo_apikey'
  * with that same key are served: another key, even of the same user, may have less access.
  */
 const CREATOR_STORAGE = 'terminal_creator_apikey_id'
+/** VMs this session dropped but could not delete yet; teardown deletes them. */
+const ORPHAN_SANDBOXES_STORAGE = 'terminal_boat_orphan_sandbox_ids'
 const SESSION_OWNED_STORAGE_KEYS = [
   SESSION_KEY_STORAGE,
   SESSION_PROPS_STORAGE,
@@ -89,6 +92,7 @@ const SESSION_OWNED_STORAGE_KEYS = [
   SANDBOX_GENERATION_STORAGE,
   CREDENTIAL_STORAGE,
   CREATOR_STORAGE,
+  ORPHAN_SANDBOXES_STORAGE,
   ...TEARDOWN_RETRY_STORAGE_KEYS,
 ]
 /** Boat's command timeout covers the in-sandbox watchdog plus transport slack. */
@@ -113,17 +117,30 @@ function base64ToBytes(value: string): Uint8Array<ArrayBuffer> {
   return bytes
 }
 
+type McpToolExtra = { requestInfo?: { headers?: Record<string, string | string[] | undefined> } }
+
+/**
+ * Key id of the MCP request running this tool. The terminal worker sets the header on every
+ * request after validating that request's own API key (clients cannot send it). Startup props
+ * are not used: a warm Durable Object keeps the props of whichever request started it.
+ */
+export function mcpCallerKeyId(extra: McpToolExtra | undefined): string | undefined {
+  const value = extra?.requestInfo?.headers?.[TERMINAL_CALLER_KEY_HEADER]
+  const id = Array.isArray(value) ? value[0] : value
+  return typeof id === 'string' && /^\d{1,19}$/.test(id) ? id : undefined
+}
+
 function registerMcpTool(
   server: McpServer,
   name: string,
   description: string,
   inputSchema: Record<string, z.ZodTypeAny>,
-  handler: (args: Record<string, string>) => Promise<McpTextResult>,
+  handler: (args: Record<string, string>, extra: McpToolExtra) => Promise<McpTextResult>,
 ) {
   const register = server.registerTool.bind(server) as (
     toolName: string,
     config: { description: string, inputSchema: Record<string, z.ZodTypeAny> },
-    cb: (args: Record<string, string>) => Promise<McpTextResult>,
+    cb: (args: Record<string, string>, extra: McpToolExtra) => Promise<McpTextResult>,
   ) => void
   register(name, { description, inputSchema }, handler)
 }
@@ -321,7 +338,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       'run_command',
       'Run a shell command in the session workspace. Output is streamed to connected WebSocket clients.',
       TERMINAL_TOOL_INPUT_SCHEMAS.run_command,
-      async args => mcpJson(await this.runCommand(args.command!, this.props?.callerKeyId)),
+      async (args, extra) => mcpJson(await this.runCommand(args.command!, mcpCallerKeyId(extra))),
     )
 
     registerMcpTool(
@@ -329,7 +346,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       'read_file',
       'Read a file under /workspace/project.',
       TERMINAL_TOOL_INPUT_SCHEMAS.read_file,
-      async args => mcpJson(await this.readFile(args.path!, this.props?.callerKeyId)),
+      async (args, extra) => mcpJson(await this.readFile(args.path!, mcpCallerKeyId(extra))),
     )
 
     registerMcpTool(
@@ -337,7 +354,7 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       'write_file',
       'Create or replace a UTF-8 text file under /workspace/project. The whole MCP request, JSON escaping included, must stay under 64 KiB, so write a larger file in parts (append each part with run_command) or fetch it with run_command (curl, git).',
       TERMINAL_TOOL_INPUT_SCHEMAS.write_file,
-      async args => mcpJson(await this.writeFile(args.path!, args.content!, this.props?.callerKeyId)),
+      async (args, extra) => mcpJson(await this.writeFile(args.path!, args.content!, mcpCallerKeyId(extra))),
     )
 
     const startedAt = this.state.startedAtMs || Date.now()
@@ -367,11 +384,12 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
 
   /**
    * The sandbox holds its creator's Capgo key, so only calls made with that same key may run
-   * tools in it. Once a creator is recorded, a call that names no key is refused too.
+   * tools in it. Until the start records a creator, every call is refused: a call racing the
+   * first arm must not end up running with the creator's key.
    */
   private async assertCaller(callerKeyId: string | undefined): Promise<void> {
     const creator = await this.ctx.storage.get<string>(CREATOR_STORAGE)
-    if (creator && creator !== callerKeyId)
+    if (!creator || creator !== callerKeyId)
       throw new Error('session_forbidden')
   }
 
@@ -385,6 +403,8 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     // teardown() may have run while the sandbox was being set up.
     this.assertActive()
     const apikey = await this.ctx.storage.get<string>(CREDENTIAL_STORAGE)
+    // Checked again next to the key read, after every await above.
+    await this.assertCaller(callerKeyId)
     const script = [
       `export PATH='${TERMINAL_SANDBOX_PATH}'`,
       `cd ${TERMINAL_WORKSPACE_ROOT} || exit 1`,
@@ -603,11 +623,11 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
       // A VM that Boat lost, or that reached a state it never comes back from, is replaced
       // on the next call instead of being retried until the session ends.
       if (isBoatSandboxGone(error)) {
-        await this.forgetSandbox()
+        await this.forgetSandbox(sandboxId)
       }
       else if (isBoatSandboxDead(error)) {
-        await deleteBoatSandbox(this.env, sandboxId).catch(() => {})
-        await this.forgetSandbox()
+        const deleted = await deleteBoatSandbox(this.env, sandboxId).then(() => true, () => false)
+        await this.forgetSandbox(sandboxId, { orphan: !deleted })
       }
       throw error
     }
@@ -630,13 +650,24 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     }
     catch (error) {
       if (isBoatSandboxGone(error))
-        await this.forgetSandbox()
+        await this.forgetSandbox(sandboxId)
       throw error
     }
   }
 
-  /** Drops the stored VM and moves to a new idempotency key, so the next call creates a VM. */
-  private async forgetSandbox() {
+  /**
+   * Drops the stored VM and moves to a new idempotency key, so the next call creates a VM.
+   * Only when `sandboxId` is still the stored one: a late failure from a VM that was already
+   * replaced must not drop its replacement. An `orphan` VM is kept for teardown to delete.
+   */
+  private async forgetSandbox(sandboxId: string, options: { orphan?: boolean } = {}) {
+    if (await this.ctx.storage.get<string>(SANDBOX_ID_STORAGE) !== sandboxId)
+      return
+    if (options.orphan) {
+      const orphans = (await this.ctx.storage.get<string[]>(ORPHAN_SANDBOXES_STORAGE)) ?? []
+      if (!orphans.includes(sandboxId))
+        await this.ctx.storage.put(ORPHAN_SANDBOXES_STORAGE, [...orphans, sandboxId])
+    }
     const generation = (await this.ctx.storage.get<number>(SANDBOX_GENERATION_STORAGE)) ?? 0
     await this.ctx.storage.delete([SANDBOX_ID_STORAGE, SANDBOX_READY_STORAGE])
     await this.ctx.storage.put(SANDBOX_GENERATION_STORAGE, generation + 1)
@@ -786,13 +817,18 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
   /** Deletes the session's Boat VM; on failure the teardown retry alarm tries again. */
   private async destroySandbox(): Promise<boolean> {
     const sandboxId = await this.ctx.storage.get<string>(SANDBOX_ID_STORAGE)
+    const orphans = ((await this.ctx.storage.get<string[]>(ORPHAN_SANDBOXES_STORAGE)) ?? []).filter(isValidBoatSandboxId)
     return destroyContainerOrScheduleRetry({
       storage: this.ctx.storage as unknown as TeardownStorage,
-      container: isValidBoatSandboxId(sandboxId)
+      container: isValidBoatSandboxId(sandboxId) || orphans.length > 0
         ? {
             running: true,
             destroy: async () => {
-              await deleteBoatSandbox(this.env, sandboxId)
+              for (const orphan of orphans)
+                await deleteBoatSandbox(this.env, orphan)
+              await this.ctx.storage.delete(ORPHAN_SANDBOXES_STORAGE)
+              if (isValidBoatSandboxId(sandboxId))
+                await deleteBoatSandbox(this.env, sandboxId)
               await this.ctx.storage.delete([SANDBOX_ID_STORAGE, SANDBOX_READY_STORAGE])
             },
           }

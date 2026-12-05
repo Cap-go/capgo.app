@@ -131,10 +131,11 @@ function callerKeyId(raw: Record<string, unknown>): string | undefined {
 /** `apikey_id` and `capgo_apikey` the API worker sends with a start (the caller's own key). */
 export function parseSessionCreator(raw: Record<string, unknown>): SessionCreator | undefined {
   const keyId = callerKeyId(raw)
-  const capgoApikey = typeof raw.capgo_apikey === 'string' ? raw.capgo_apikey.trim() : ''
-  if (!keyId || !capgoApikey || capgoApikey.length > 512)
+  if (!keyId)
     return undefined
-  return { keyId, capgoApikey }
+  // The key id alone still binds the session; without the key the CLI is just not logged in.
+  const capgoApikey = typeof raw.capgo_apikey === 'string' ? raw.capgo_apikey.trim() : ''
+  return capgoApikey && capgoApikey.length <= 512 ? { keyId, capgoApikey } : { keyId }
 }
 
 type InternalSessionBody = { orgId: string, appId: string, sessionId: string, raw: Record<string, unknown> }
@@ -178,7 +179,7 @@ type ArmProps = { sessionKey: string, orgId: string, appId: string, startedAtMs?
  * The starting caller's API key (id and value), given to the session once so its sandbox
  * commands act as that key. The session then only serves calls made with that same key.
  */
-export type SessionCreator = { keyId: string, capgoApikey: string }
+export type SessionCreator = { keyId: string, capgoApikey?: string }
 
 /** `forbidden`: the session was started with another API key and refuses this one. */
 type ArmResult = 'ok' | 'forbidden' | 'failed'
@@ -187,7 +188,7 @@ async function armSessionAlarm(env: TerminalEnv, props: ArmProps, creator?: Sess
   try {
     const agent = await getAgentByName(env.TERMINAL_SESSION, await terminalDurableObjectName(props.sessionKey), { props })
     // The key travels only in this request body; it is never part of the stored props.
-    const body = creator ? { ...props, creatorKeyId: creator.keyId, capgoApikey: creator.capgoApikey } : props
+    const body = creator ? { ...props, creatorKeyId: creator.keyId, ...(creator.capgoApikey ? { capgoApikey: creator.capgoApikey } : {}) } : props
     const response = await agent.fetch(new Request('https://do/terminal/arm', { method: 'POST', body: JSON.stringify(body) }))
     await response.body?.cancel()
     if (response.ok)
@@ -221,6 +222,18 @@ async function releaseRefusedMcpSession(env: TerminalEnv, sessionKey: string) {
 }
 
 const ARM_ATTEMPTS = 2
+
+/** Arms a reused session with the caller's key and answers null only on an explicit ok. */
+async function confirmSessionOwner(env: TerminalEnv, props: ArmProps, creator: SessionCreator): Promise<Response | null> {
+  for (let attempt = 1; attempt <= ARM_ATTEMPTS; attempt++) {
+    const armed = await armSessionAlarm(env, props, creator)
+    if (armed === 'ok')
+      return null
+    if (armed === 'forbidden')
+      return Response.json({ error: 'session_forbidden' }, { status: 403 })
+  }
+  return Response.json({ error: 'terminal_unavailable' }, { status: 503 })
+}
 const ARM_RELEASE_ATTEMPTS = 3
 
 /**
@@ -386,9 +399,10 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
 
       const creator: SessionCreator = { keyId: String(key.apikeyId), capgoApikey: apiKey }
       const armProps = { sessionKey, orgId, appId, startedAtMs: reserved.startedAtMs, maxDurationMinutes: reserved.maxDurationMinutes }
-      // A reused session must belong to this key before it gets an output stream token.
+      // A reused session must confirm it belongs to this key before it gets an output stream
+      // token; when that cannot be confirmed, no token is issued.
       if (!sessionOwnedThisRequest) {
-        const refused = await armOrReleaseNewSession(env, armProps, false, creator)
+        const refused = await confirmSessionOwner(env, armProps, creator)
         if (refused)
           return refused
       }
