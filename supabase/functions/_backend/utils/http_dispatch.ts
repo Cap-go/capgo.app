@@ -87,6 +87,7 @@ function dispatchCallCount(row: HttpDispatchRow): number {
 export interface QueueDoRun {
   queueName: string
   batchSize?: number
+  timeoutMs: number
 }
 
 /**
@@ -104,8 +105,11 @@ export function splitQueueDoRows(rows: readonly HttpDispatchRow[]): { runs: Queu
       continue
     }
     const batchSize = typeof body.batch_size === 'number' && body.batch_size > 0 ? body.batch_size : undefined
-    for (let i = 0; i < dispatchCallCount(row); i++)
-      runs.push(batchSize === undefined ? { queueName: row.target } : { queueName: row.target, batchSize })
+    for (let i = 0; i < dispatchCallCount(row); i++) {
+      runs.push(batchSize === undefined
+        ? { queueName: row.target, timeoutMs: row.timeout_ms }
+        : { queueName: row.target, batchSize, timeoutMs: row.timeout_ms })
+    }
   }
   return { runs, http }
 }

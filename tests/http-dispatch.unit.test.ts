@@ -228,7 +228,7 @@ describe('queue Durable Object rows', () => {
   it.concurrent('turns a switched queue wakeup into one run per call', () => {
     const { runs, http } = splitQueueDoRows([row({ queue_do: true, calls: 3 })])
     expect(http).toEqual([])
-    expect(runs).toEqual(Array.from({ length: 3 }, () => ({ queueName: 'on_app_update', batchSize: 100 })))
+    expect(runs).toEqual(Array.from({ length: 3 }, () => ({ queueName: 'on_app_update', batchSize: 100, timeoutMs: 8000 })))
   })
 
   it.concurrent('caps runs per row and coalesces identical wakeups like HTTP calls', () => {
@@ -238,7 +238,7 @@ describe('queue Durable Object rows', () => {
 
   it.concurrent('leaves batch size to the Queue DO when the wakeup has none', () => {
     const { runs } = splitQueueDoRows([row({ queue_do: true, body: { queue_name: 'on_app_update' } })])
-    expect(runs).toEqual([{ queueName: 'on_app_update' }])
+    expect(runs).toEqual([{ queueName: 'on_app_update', timeoutMs: 8000 }])
   })
 
   it.concurrent('keeps every other row an HTTP wakeup', () => {
@@ -278,21 +278,23 @@ describe('QueueDispatcher queue Durable Object routing', () => {
     await dispatcher.alarm()
     await vi.waitFor(() => expect(calls).toHaveLength(2))
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    await vi.waitFor(async () => {
+      const status = await (await dispatcher.fetch(new Request('https://queue-dispatcher.capgo.internal/ensure'))).json() as { active: number, pending: number }
+      expect(status).toMatchObject({ active: 0, pending: 0 })
+    })
 
     expect(namespace.idFromName).toHaveBeenCalledWith('cron_email')
     for (const call of calls) {
       expect(call.name).toBe('cron_email')
       expect(new URL(call.url).pathname).toBe('/run')
       expect(call.init.method).toBe('POST')
-      expect(JSON.parse(call.init.body as string)).toEqual({ queueName: 'cron_email', batchSize: 50 })
+      expect(JSON.parse(call.init.body as string)).toEqual({ queueName: 'cron_email', batchSize: 50, timeoutMs: 8000 })
+      expect(call.init.signal).toBeInstanceOf(AbortSignal)
     }
     // Only the queue that is not switched goes over HTTP.
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
     expect(url).toBe(CONSUMER_URL)
     expect(JSON.parse(init.body as string).queue_name).toBe('on_app_update')
-    // Queue DO calls do not take the HTTP connection slots.
-    const status = await (await dispatcher.fetch(new Request('https://queue-dispatcher.capgo.internal/ensure'))).json()
-    expect(status).toMatchObject({ active: 0, pending: 0 })
   })
 
   it.each([

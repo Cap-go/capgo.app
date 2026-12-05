@@ -181,7 +181,11 @@ export class QueueDispatcher {
     try {
       const namespace = this.env.QUEUE_CONSUMER!
       const stub = namespace.get(namespace.idFromName(run.queueName))
-      const response = await stub.fetch(QUEUE_CONSUMER_RUN_URL, { method: 'POST', body: JSON.stringify(run) })
+      const response = await stub.fetch(QUEUE_CONSUMER_RUN_URL, {
+        method: 'POST',
+        body: JSON.stringify(run),
+        signal: AbortSignal.timeout(run.timeoutMs),
+      })
       await response.arrayBuffer()
       if (!response.ok)
         log('queue_dispatcher_queue_do_failed', { target: run.queueName, status: response.status })
