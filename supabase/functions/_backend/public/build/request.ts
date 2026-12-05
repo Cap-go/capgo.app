@@ -41,6 +41,11 @@ export interface RequestBuildBody {
   use_stored_credentials?: boolean
   /** With use_stored_credentials: false drops PLAY_CONFIG_JSON (CLI --no-playstore-upload). */
   playstore_upload?: boolean
+  /**
+   * With use_stored_credentials: values merged UNDER the stored set (CLI local saved file),
+   * so they only fill keys Capgo does not store. Ignored otherwise.
+   */
+  fallback_credentials?: Record<string, string>
 }
 
 type IosDependencyManager = 'cocoapods' | 'spm'
@@ -87,6 +92,7 @@ interface ValidBuildRequestBody {
   ios_dependency_manager: IosDependencyManager | null
   use_stored_credentials: boolean
   playstore_upload?: boolean
+  fallback_credentials: Record<string, string>
 }
 
 function throwBuilderUnavailable(message: string, moreInfo: Record<string, unknown> = {}, cause?: unknown): never {
@@ -159,6 +165,7 @@ function validateBuildRequestBody(c: Context, body: RequestBuildBody, userId: st
     ios_dependency_manager,
     use_stored_credentials,
     playstore_upload,
+    fallback_credentials,
   } = body
 
   cloudlog({
@@ -234,6 +241,8 @@ function validateBuildRequestBody(c: Context, body: RequestBuildBody, userId: st
       throw simpleError('invalid_parameter', 'build_options must be an object')
     if (!build_credentials || typeof build_credentials !== 'object' || Array.isArray(build_credentials))
       throw simpleError('invalid_parameter', 'build_credentials must be an object')
+    if (fallback_credentials !== undefined && (!fallback_credentials || typeof fallback_credentials !== 'object' || Array.isArray(fallback_credentials)))
+      throw simpleError('invalid_parameter', 'fallback_credentials must be an object')
   }
 
   return {
@@ -248,11 +257,13 @@ function validateBuildRequestBody(c: Context, body: RequestBuildBody, userId: st
     ios_dependency_manager: normalizeIosDependencyManager(platform, ios_dependency_manager),
     use_stored_credentials: use_stored_credentials === true,
     playstore_upload,
+    fallback_credentials: use_stored_credentials === true ? (fallback_credentials ?? {}) : {},
   }
 }
 
 /**
- * use_stored_credentials: stored (lowest) < request build_credentials < request build_options,
+ * use_stored_credentials: request fallback_credentials (lowest) < stored < request build_credentials
+ * < request build_options,
  * validated with the CLI matrix. Only called on the opt-in path so published CLIs are unaffected.
  */
 async function resolveStoredBuildCredentials(c: Context, input: {
@@ -260,6 +271,7 @@ async function resolveStoredBuildCredentials(c: Context, input: {
   platform: BuildPlatform
   buildOptions: Record<string, unknown>
   buildCredentials: Record<string, string>
+  fallbackCredentials: Record<string, string>
   playstoreUpload?: boolean
 }): Promise<{ buildOptions: Record<string, unknown>, buildCredentials: Record<string, string> }> {
   const stored = await loadStoredBuildCredentials(c, input.appId, input.platform)
@@ -273,6 +285,7 @@ async function resolveStoredBuildCredentials(c: Context, input: {
     const result = mergeStoredCredentialsForBuild({
       platform: input.platform,
       stored,
+      fallbackCredentials: parseCredentialRecord(input.fallbackCredentials, 'fallback_credentials'),
       requestCredentials: parseCredentialRecord(input.buildCredentials, 'build_credentials'),
       requestBuildOptions: input.buildOptions,
       playstoreUpload: input.playstoreUpload,
@@ -284,6 +297,7 @@ async function resolveStoredBuildCredentials(c: Context, input: {
       platform: input.platform,
       stored_key_count: Object.keys(stored).length,
       request_key_count: Object.keys(input.buildCredentials).length,
+      fallback_key_count: Object.keys(input.fallbackCredentials).length,
     })
     return result
   }
@@ -657,6 +671,7 @@ export async function requestBuild(
     ios_dependency_manager,
     use_stored_credentials,
     playstore_upload,
+    fallback_credentials,
   } = validateBuildRequestBody(c, body, apikey.user_id)
 
   await ensureBuildPermission(c, app_id, apikey.user_id)
@@ -670,6 +685,7 @@ export async function requestBuild(
         platform,
         buildOptions: requested_build_options,
         buildCredentials: requested_build_credentials,
+        fallbackCredentials: fallback_credentials,
         playstoreUpload: playstore_upload,
       })
     : { buildOptions: requested_build_options, buildCredentials: requested_build_credentials }

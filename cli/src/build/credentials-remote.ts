@@ -2,8 +2,8 @@
  * Server-side stored build credentials (Capgo API /build/credentials).
  *
  * `build credentials push` reads the locally saved credentials for one app/platform
- * and stores them encrypted on Capgo, so builds (CLI `--use-stored-credentials` or the
- * hosted MCP) can use them without sending secrets each time. Only key names and
+ * and stores them encrypted on Capgo, so builds (CLI `build request`, automatically when no signing
+ * credential is given on the command, or the hosted MCP) can use them without sending secrets each time. Only key names and
  * non-secret facts are ever printed.
  */
 import process, { stdin } from 'node:process'
@@ -94,13 +94,14 @@ async function resolveAppId(appIdArg: string | undefined): Promise<string> {
   return appId
 }
 
-async function callCredentialsApi<T>(options: RemoteCredentialsBaseOptions, method: 'GET' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T> {
+async function callCredentialsApi<T>(options: RemoteCredentialsBaseOptions, method: 'GET' | 'PUT' | 'DELETE', path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const apikey = options.apikey || findSavedKey(true)
   const client = await createCapgoClient(apikey, options.apiHost, true)
   const response = await fetch(`${client.apiHost}${path}`, {
     method,
     headers: buildCliRequestHeaders({ 'authorization': client.apikey, 'content-type': 'application/json' }),
     body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
   })
   const text = await response.text()
   let parsed: unknown
@@ -115,6 +116,14 @@ async function callCredentialsApi<T>(options: RemoteCredentialsBaseOptions, meth
     throw new CliUserError(`Capgo API ${response.status}${error.error ? ` ${error.error}` : ''}: ${error.message ?? 'request failed'}`)
   }
   return parsed as T
+}
+
+/**
+ * Quiet GET /build/credentials for one app (no logging): used by `build request` to decide
+ * whether the stored credentials can be used. Throws on any API error or when `signal` aborts.
+ */
+export async function fetchRemoteCredentialsStatus(appId: string, options: RemoteCredentialsBaseOptions, signal?: AbortSignal): Promise<RemoteCredentialsStatus> {
+  return callCredentialsApi<RemoteCredentialsStatus>(options, 'GET', `/build/credentials?app_id=${encodeURIComponent(appId)}`, undefined, signal)
 }
 
 function logSummary(summary: RemoteCredentialsSummary | undefined) {

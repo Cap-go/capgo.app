@@ -90,6 +90,8 @@ export function resolveCapgoBuildSpawnCommand(
       '--platform',
       platform,
       '--output-upload',
+      // Onboarding just saved fresh local credentials: build with them, not older stored ones.
+      '--use-local-credentials',
       '--output-record',
       recordPath,
     ],
@@ -152,6 +154,7 @@ export function buildJobDeps(
         '--platform',
         platform,
         '--output-upload',
+        '--use-local-credentials',
         '--output-record',
         recordPath,
       ])
