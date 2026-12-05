@@ -8,8 +8,8 @@ import IconCheck from '~icons/lucide/check'
 import IconLoader from '~icons/lucide/loader-2'
 import AiAgentTaskCard from '~/components/dashboard/AiAgentTaskCard.vue'
 import InviteTeammateModal from '~/components/dashboard/InviteTeammateModal.vue'
+import { useOnboardingStepApiKey } from '~/composables/useOnboardingStepApiKey'
 import { useSetupMethodPreference } from '~/composables/useSetupMethodPreference'
-import { createDefaultApiKey, findUsablePlainApiKey } from '~/services/apikeys'
 import { useConsole } from '~/services/console'
 import { buildChinaConsoleCliApiHostArg } from '~/services/consoleApiHost'
 import { sendOnboardingEvent } from '~/services/onboardingTracking'
@@ -25,11 +25,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits(['done', 'closeStep'])
 const displayStore = useDisplayStore()
-const isLoading = ref(false)
-const apiKeyError = ref(false)
-const apiKey = ref<string | null>(null)
-const copiedStep = ref<number | null>(null)
-let copiedStepTimer: ReturnType<typeof setTimeout> | undefined
+const { apiKey, apiKeyReady, apiKeyError, copiedStep, getKey, markCopiedStep } = useOnboardingStepApiKey(() => props.appId)
 const step = ref(0)
 const clicked = ref(0)
 const latestBundleId = ref<string>()
@@ -52,7 +48,6 @@ interface Step {
 }
 
 const localCommand = buildChinaConsoleCliApiHostArg()
-const apiKeyReady = computed(() => !isLoading.value && !apiKeyError.value && !!apiKey.value)
 const steps = computed<Step[]>(() => [
   {
     title: t('add-another-bundle'),
@@ -126,13 +121,7 @@ async function copyToast(stepIndex: number, id: string, text?: string) {
     await navigator.clipboard.writeText(text)
     console.log('displayStore.messageToast', displayStore.messageToast)
     toast.success(t('copied-to-clipboard'))
-    copiedStep.value = stepIndex
-    if (copiedStepTimer)
-      clearTimeout(copiedStepTimer)
-    copiedStepTimer = setTimeout(() => {
-      if (copiedStep.value === stepIndex)
-        copiedStep.value = null
-    }, 2000)
+    markCopiedStep(stepIndex)
   }
   catch (err) {
     console.error('Failed to copy: ', err)
@@ -159,56 +148,6 @@ async function copyToast(stepIndex: number, id: string, text?: string) {
     clearWatchers()
     scrollToElement(id)
     setLog()
-  }
-}
-
-async function addNewApiKey() {
-  const { data: claimsData } = await capgo.auth.getClaims()
-  const userId = claimsData?.claims?.sub
-
-  if (!userId) {
-    console.log('Not logged in, cannot regenerate API key')
-    return null
-  }
-  const { data, error } = await createDefaultApiKey(capgo, t('api-key'), {
-    orgId: organizationStore.currentOrganization?.gid,
-    appId: props.appId,
-  })
-
-  if (error)
-    throw error
-
-  return typeof data?.key === 'string' ? data.key : null
-}
-
-async function getKey(retry = true): Promise<void> {
-  isLoading.value = true
-  apiKeyError.value = false
-  try {
-    if (!main?.user?.id)
-      return
-
-    const existingKey = await findUsablePlainApiKey(capgo, main.user.id, organizationStore.currentOrganization?.gid, props.appId)
-    if (existingKey) {
-      apiKey.value = existingKey
-    }
-    else if (retry) {
-      const createdKey = await addNewApiKey()
-      if (createdKey)
-        apiKey.value = createdKey
-      else
-        await getKey(false)
-    }
-    else {
-      apiKeyError.value = true
-    }
-  }
-  catch (error) {
-    console.error('Cannot load API key for bundle steps', error)
-    apiKeyError.value = true
-  }
-  finally {
-    isLoading.value = false
   }
 }
 
@@ -311,8 +250,6 @@ watchEffect(async () => {
 
 onUnmounted(() => {
   clearWatchers()
-  if (copiedStepTimer)
-    clearTimeout(copiedStepTimer)
 })
 </script>
 

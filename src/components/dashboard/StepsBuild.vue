@@ -18,8 +18,8 @@ import IconApple from '~icons/mdi/apple'
 import AiAgentTaskCard from '~/components/dashboard/AiAgentTaskCard.vue'
 import BuildLiveProgress from '~/components/dashboard/BuildLiveProgress.vue'
 import TechnicalTeammateInviteCard from '~/components/dashboard/TechnicalTeammateInviteCard.vue'
+import { useOnboardingStepApiKey } from '~/composables/useOnboardingStepApiKey'
 import { useSetupMethodPreference } from '~/composables/useSetupMethodPreference'
-import { createDefaultApiKey, findUsablePlainApiKey } from '~/services/apikeys'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
 import { buildChinaConsoleCliApiHostArg } from '~/services/consoleApiHost'
@@ -65,10 +65,7 @@ const props = withDefaults(defineProps<{
   platformBuildCounts: () => ({ ios: 0, android: 0 }),
 })
 const emit = defineEmits(['done', 'closeStep'])
-const isLoading = ref(false)
-const apiKeyError = ref(false)
-const copiedStep = ref<number | null>(null)
-let copiedStepTimer: ReturnType<typeof setTimeout> | undefined
+const { apiKey, apiKeyReady, apiKeyError, copiedStep, getKey, markCopiedStep } = useOnboardingStepApiKey(() => props.appId, { placeholder: '[APIKEY]' })
 const step = ref(0)
 const clicked = ref(0)
 const buildId = ref<string>()
@@ -82,8 +79,6 @@ const route = useRoute()
 const buildDemo = import.meta.env.DEV && typeof route.query.buildDemo === 'string' ? route.query.buildDemo : undefined
 // The build being followed on the live page, once the CLI created it.
 const liveBuild = ref<{ id: string, platform: Platform } | null>(buildDemo ? { id: '', platform: route.query.platform === 'android' ? 'android' : 'ios' } : null)
-const apiKey = ref('[APIKEY]')
-const apiKeyReady = computed(() => !isLoading.value && !apiKeyError.value && !!apiKey.value && apiKey.value !== '[APIKEY]')
 const capgo = useConsole()
 const main = useMainStore()
 const { t } = useI18n()
@@ -287,13 +282,7 @@ async function copyToast(stepIndex: number, id: string, text?: string) {
   try {
     await navigator.clipboard.writeText(text)
     toast.success(t('copied-to-clipboard'))
-    copiedStep.value = stepIndex
-    if (copiedStepTimer)
-      clearTimeout(copiedStepTimer)
-    copiedStepTimer = setTimeout(() => {
-      if (copiedStep.value === stepIndex)
-        copiedStep.value = null
-    }, 2000)
+    markCopiedStep(stepIndex)
   }
   catch (err) {
     console.error('Failed to copy: ', err)
@@ -319,56 +308,6 @@ async function copyToast(stepIndex: number, id: string, text?: string) {
     clearWatchers()
     scrollToElement(id)
     setLog()
-  }
-}
-
-async function addNewApiKey() {
-  const { data: claimsData } = await capgo.auth.getClaims()
-  const userId = claimsData?.claims?.sub
-
-  if (!userId) {
-    console.log('Not logged in, cannot regenerate API key')
-    return null
-  }
-  const { data, error } = await createDefaultApiKey(capgo, t('api-key'), {
-    orgId: organizationStore.currentOrganization?.gid,
-    appId: props.appId,
-  })
-
-  if (error)
-    throw error
-
-  return typeof data?.key === 'string' ? data.key : null
-}
-
-async function getKey(retry = true): Promise<void> {
-  isLoading.value = true
-  apiKeyError.value = false
-  try {
-    if (!main?.user?.id)
-      return
-
-    const existingKey = await findUsablePlainApiKey(capgo, main.user.id, organizationStore.currentOrganization?.gid, props.appId)
-    if (existingKey) {
-      apiKey.value = existingKey
-    }
-    else if (retry) {
-      const createdKey = await addNewApiKey()
-      if (createdKey)
-        apiKey.value = createdKey
-      else
-        apiKeyError.value = true
-    }
-    else {
-      apiKeyError.value = true
-    }
-  }
-  catch (error) {
-    console.error('Cannot load API key for build steps', error)
-    apiKeyError.value = true
-  }
-  finally {
-    isLoading.value = false
   }
 }
 
@@ -472,8 +411,6 @@ watchEffect(async () => {
 
 onUnmounted(() => {
   clearWatchers()
-  if (copiedStepTimer)
-    clearTimeout(copiedStepTimer)
 })
 </script>
 
