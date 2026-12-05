@@ -188,6 +188,11 @@ function parseEpochMs(value: unknown): number | undefined {
   return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? ms : undefined
 }
 
+function reservedKeyIdOf(value: unknown): string | undefined {
+  const id = Number(value)
+  return value !== null && value !== undefined && Number.isSafeInteger(id) && id > 0 ? String(id) : undefined
+}
+
 export async function reserveTerminalSession(
   hyperdrive: PostgresHyperdrive,
   input: {
@@ -198,15 +203,18 @@ export async function reserveTerminalSession(
     maxDurationMinutes: number
     maxConcurrency: number
   },
-): Promise<{ ok: boolean, error?: string, reused?: boolean, created?: boolean, startedAtMs?: number, maxDurationMinutes?: number }> {
+): Promise<{ ok: boolean, error?: string, reused?: boolean, created?: boolean, startedAtMs?: number, maxDurationMinutes?: number, reservedKeyId?: string }> {
   const client = new Client({ connectionString: hyperdrive.connectionString, connectionTimeoutMillis: 5000 })
   await client.connect()
   try {
-    const result = await queryInWriteTransaction<{ result: { ok: boolean, error?: string, reused?: boolean, created?: boolean, started_at_ms?: number | string, max_duration_minutes?: number } }>(
+    // The key id recorded on a reused reservation (read in the same write transaction, so
+    // never from a cache) tells the session which key may still become its creator.
+    const result = await queryInWriteTransaction<{ result: { ok: boolean, error?: string, reused?: boolean, created?: boolean, started_at_ms?: number | string, max_duration_minutes?: number }, reserved_apikey_id?: string | number | null }>(
       client,
       `SELECT public.terminal_session_reserve(
       $1::text, $2::uuid, $3::text, $4::bigint, $5::integer, $6::integer
-    ) AS result`,
+    ) AS result,
+    (SELECT t.apikey_id FROM public.terminal_sessions t WHERE t.session_key = $1::text) AS reserved_apikey_id`,
       [
         input.sessionKey,
         input.orgId,
@@ -225,6 +233,7 @@ export async function reserveTerminalSession(
       created: payload.created === true,
       startedAtMs: parseEpochMs(payload.started_at_ms),
       maxDurationMinutes: parseSessionMinutes(payload.max_duration_minutes),
+      ...(reservedKeyIdOf(result.rows[0]?.reserved_apikey_id) ? { reservedKeyId: reservedKeyIdOf(result.rows[0]?.reserved_apikey_id) } : {}),
     }
   }
   finally {

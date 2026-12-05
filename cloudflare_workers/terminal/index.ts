@@ -99,7 +99,7 @@ function reserveStatus(error: string | undefined): number {
 async function ensureReserved(
   hyperdrive: TerminalEnv['HYPERDRIVE_CAPGO_DIRECT_EU'],
   input: Parameters<typeof reserveTerminalSession>[1],
-): Promise<Response | { reused: boolean, created: boolean, startedAtMs?: number, maxDurationMinutes?: number }> {
+): Promise<Response | { reused: boolean, created: boolean, startedAtMs?: number, maxDurationMinutes?: number, reservedKeyId?: string }> {
   const reserved = await reserveTerminalSession(hyperdrive, input)
   if (!reserved.ok)
     return Response.json({ error: reserved.error ?? 'reserve_failed' }, { status: reserveStatus(reserved.error) })
@@ -108,7 +108,16 @@ async function ensureReserved(
     created: reserved.created === true,
     startedAtMs: reserved.startedAtMs,
     maxDurationMinutes: reserved.maxDurationMinutes,
+    reservedKeyId: reserved.reservedKeyId,
   }
+}
+
+/**
+ * Whether a start may record its key as the session's creator: the request that created the
+ * reservation, or a retry by the key the reservation was made with (its first arm was lost).
+ */
+function mayCreateSession(reserved: { created: boolean, reservedKeyId?: string }, keyId: string): boolean {
+  return reserved.created || reserved.reservedKeyId === keyId
 }
 
 function mintWsConnectToken(): string {
@@ -241,9 +250,9 @@ async function isSessionOwner(env: TerminalEnv, props: ArmProps, keyId: string):
 }
 
 /** Arms a reused session with the caller's key and answers null only on an explicit ok. */
-async function confirmSessionOwner(env: TerminalEnv, props: ArmProps, creator: SessionCreator): Promise<Response | null> {
+async function confirmSessionOwner(env: TerminalEnv, props: ArmProps, creator: SessionCreator, mayCreate: boolean): Promise<Response | null> {
   for (let attempt = 1; attempt <= ARM_ATTEMPTS; attempt++) {
-    const armed = await armSessionAlarm(env, props, creator, { reuse: true })
+    const armed = await armSessionAlarm(env, props, creator, { reuse: !mayCreate })
     if (armed === 'ok')
       return null
     if (armed === 'forbidden')
@@ -264,11 +273,13 @@ async function armOrReleaseNewSession(
   props: ArmProps,
   created: boolean,
   creator?: SessionCreator,
+  mayCreate: boolean = created,
 ): Promise<Response | null> {
   // The wake is idempotent, so a transient failure gets one more try.
   for (let attempt = 1; attempt <= ARM_ATTEMPTS; attempt++) {
-    // A reused reservation may confirm, never record, the creating key.
-    const armed = await armSessionAlarm(env, props, creator, { reuse: !created })
+    // A reused reservation may only confirm the creator, unless this is the reserving key
+    // retrying after its first arm was lost.
+    const armed = await armSessionAlarm(env, props, creator, { reuse: !mayCreate })
     if (armed === 'ok')
       return null
     // Only a reused session has a recorded creator, so there is nothing to release here.
@@ -329,7 +340,8 @@ export async function handleTerminalInternalFetch(request: Request, env: Termina
       })
       if (reserved instanceof Response)
         return reserved
-      const armFailed = await armOrReleaseNewSession(env, { ...props, startedAtMs: reserved.startedAtMs, maxDurationMinutes: reserved.maxDurationMinutes }, reserved.created, parseSessionCreator(body.raw))
+      const creator = parseSessionCreator(body.raw)
+      const armFailed = await armOrReleaseNewSession(env, { ...props, startedAtMs: reserved.startedAtMs, maxDurationMinutes: reserved.maxDurationMinutes }, reserved.created, creator, creator ? mayCreateSession(reserved, creator.keyId) : reserved.created)
       if (armFailed)
         return armFailed
       return Response.json({ session_id: sessionId, status: 'active', ...sessionTimes(reserved.startedAtMs, reserved.maxDurationMinutes) })
@@ -421,7 +433,7 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
       // A reused session must confirm it belongs to this key before it gets an output stream
       // token; when that cannot be confirmed, no token is issued.
       if (!sessionOwnedThisRequest) {
-        const refused = await confirmSessionOwner(env, armProps, creator)
+        const refused = await confirmSessionOwner(env, armProps, creator, mayCreateSession(reserved, creator.keyId))
         if (refused)
           return refused
       }

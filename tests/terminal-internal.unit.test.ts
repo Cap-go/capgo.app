@@ -172,6 +172,20 @@ describe('session alarm and error wrapping', () => {
     log.mockRestore()
   })
 
+  it('lets the key that made the reservation record itself on a retry, but no other key', async () => {
+    // The first start reserved with key 42 and lost its arm; key 42 retries.
+    mocks.reserve.mockResolvedValue({ ok: true, reused: true, created: false, startedAtMs: 5_000, reservedKeyId: '42' })
+    const retry = await call('/internal/sessions', { org_id: ORG, app_id: 'com.example.app', session_id: SESSION, apikey_id: 42, capgo_apikey: 'raw-key' })
+    expect(retry.status).toBe(200)
+    const armed = await (mocks.agentFetch.mock.calls[0]![0] as Request).json()
+    expect(armed).toMatchObject({ creatorKeyId: '42', capgoApikey: 'raw-key' })
+    expect(armed).not.toHaveProperty('reuse')
+
+    mocks.agentFetch.mockClear()
+    await call('/internal/sessions', { org_id: ORG, app_id: 'com.example.app', session_id: SESSION, apikey_id: 9, capgo_apikey: 'other-key' })
+    expect(await (mocks.agentFetch.mock.calls[0]![0] as Request).json()).toMatchObject({ creatorKeyId: '9', reuse: true })
+  })
+
   it('answers 503 and keeps the reservation when a reused session cannot confirm its owner', async () => {
     mocks.reserve.mockResolvedValue({ ok: true, reused: true, created: false, startedAtMs: 5_000 })
     mocks.agentFetch.mockRejectedValueOnce(new Error('do unavailable')).mockRejectedValueOnce(new Error('do unavailable'))
