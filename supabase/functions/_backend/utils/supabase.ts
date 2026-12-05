@@ -12,10 +12,12 @@ import { buildNormalizedDeviceForWrite, hasComparableDeviceChanged, nullableStri
 import { CREATE_DEFAULT_API_KEYS_SQL } from './default_apikeys.ts'
 import { getDirectOfferStatus } from './direct_offer.ts'
 import { gotrueAdmin } from './gotrue_admin.ts'
-import { quickError, simpleError } from './hono.ts'
+import { simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgClient, releasePgClient, withPgTransaction } from './pg.ts'
-import { isFreshPgClientRetryError, isTransientPgError } from './pg_errors.ts'
+import { throwDatabaseUnavailable } from './pg_auth_lookup.ts'
+import { waitAuthPgRetryJitter } from './pg_auth_retry.ts'
+import { isFreshPgClientRetryError } from './pg_errors.ts'
 import { authPrincipal, queryJson, withRlsContext } from './pg_rls.ts'
 import { getPlanPriceInterval } from './plan_price_interval.ts'
 import { devicesOffsetClause } from './devicesPageOffset.ts'
@@ -34,9 +36,39 @@ async function withAdminPg<T>(c: Context, run: (pg: PgClient) => Promise<T>): Pr
   try {
     return await run(pg)
   }
+  catch (error) {
+    if (isFreshPgClientRetryError(error))
+      releasePgClient(pg, pg, error instanceof Error ? error : true)
+    throw error
+  }
   finally {
     closeClient(c, pg)
   }
+}
+
+async function runAdminAuthPgLookup<T>(
+  c: Context,
+  source: string,
+  run: (pg: PgClient) => Promise<T>,
+  logContext: Record<string, unknown> = {},
+): Promise<T> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await withAdminPg(c, run)
+    }
+    catch (error) {
+      if (!isFreshPgClientRetryError(error))
+        throw error
+      if (attempt === 0) {
+        cloudlogErr({ requestId: c.get('requestId'), message: `${source} retrying on fresh pg client`, ...logContext, error })
+        await waitAuthPgRetryJitter()
+        continue
+      }
+      cloudlogErr({ requestId: c.get('requestId'), message: `${source} upstream failure`, ...logContext, error })
+      throwDatabaseUnavailable(c, source, error)
+    }
+  }
+  throwDatabaseUnavailable(c, source, new Error(`${source} exhausted retries`))
 }
 
 const SQL_IDENTIFIER_RE = /^[a-z_][a-z0-9_]*$/
@@ -1975,36 +2007,38 @@ export async function checkKey(c: Context, authorization: string | undefined): P
   if (!authorization)
     return null
 
+  const authorizationPrefix = authorization.substring(0, 8)
   try {
     // Use find_apikey_by_value SQL function to look up both plain-text and hashed keys
     let rows: Database['public']['Tables']['apikeys']['Row'][]
     try {
-      rows = await withAdminPg(c, pg => queryJson<Database['public']['Tables']['apikeys']['Row']>(
-        pg,
-        'SELECT * FROM public.find_apikey_by_value(key_value => $1::text)',
-        [authorization],
-      ))
+      rows = await runAdminAuthPgLookup(
+        c,
+        'checkKey',
+        pg => queryJson<Database['public']['Tables']['apikeys']['Row']>(
+          pg,
+          'SELECT * FROM public.find_apikey_by_value(key_value => $1::text)',
+          [authorization],
+        ),
+        { authorizationPrefix },
+      )
     }
     catch (error) {
-      // Database overload/connection loss must not look like a bad key (flaky 401s in CI).
-      if (isTransientPgError(error)) {
-        const message = error instanceof Error ? error.message : String(error)
-        cloudlog({ requestId: c.get('requestId'), message: 'Apikey lookup upstream failure', authorizationPrefix: authorization?.substring(0, 8), error })
-        throw quickError(503, 'upstream_unavailable', 'Upstream unavailable', { error: message })
-      }
-      cloudlog({ requestId: c.get('requestId'), message: 'Invalid apikey', authorizationPrefix: authorization?.substring(0, 8), error })
+      if (error instanceof HTTPException)
+        throw error
+      cloudlog({ requestId: c.get('requestId'), message: 'Invalid apikey', authorizationPrefix, error })
       return null
     }
     // Mirrors `.single()`: anything but exactly one match is an invalid key.
     const data = rows.length === 1 ? rows[0]! : null
     if (!data) {
-      cloudlog({ requestId: c.get('requestId'), message: 'Invalid apikey', authorizationPrefix: authorization?.substring(0, 8) })
+      cloudlog({ requestId: c.get('requestId'), message: 'Invalid apikey', authorizationPrefix })
       return null
     }
 
     // Check if key is expired
     if (data.expires_at && new Date(data.expires_at) < new Date()) {
-      cloudlog({ requestId: c.get('requestId'), message: 'Apikey expired', authorizationPrefix: authorization?.substring(0, 8) })
+      cloudlog({ requestId: c.get('requestId'), message: 'Apikey expired', authorizationPrefix })
       return null
     }
 
@@ -2037,14 +2071,20 @@ export async function checkKeyById(
       values.push(userId)
       userFilter = ' AND user_id = $2'
     }
-    const rows = await withAdminPg(c, pg => queryJson<Database['public']['Tables']['apikeys']['Row']>(
-      pg,
-      `SELECT * FROM public.apikeys WHERE id = $1 AND (expires_at IS NULL OR expires_at > now())${userFilter}`,
-      values,
-    ))
+    const rows = await runAdminAuthPgLookup(
+      c,
+      'checkKeyById',
+      pg => queryJson<Database['public']['Tables']['apikeys']['Row']>(
+        pg,
+        `SELECT * FROM public.apikeys WHERE id = $1 AND (expires_at IS NULL OR expires_at > now())${userFilter}`,
+        values,
+      ),
+    )
     return rows.length === 1 ? rows[0]! : null
   }
   catch (error) {
+    if (error instanceof HTTPException)
+      throw error
     cloudlog({ requestId: c.get('requestId'), message: 'checkKeyById error', error })
     return null
   }
