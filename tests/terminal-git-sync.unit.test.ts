@@ -499,15 +499,68 @@ describe.runIf(hasGit)('terminal git sync script', () => {
     expect(readFileSync(join(qWs, 'z/a"b'), 'utf8')).toBe('KEEP_QUOTED')
 
     // 3. Simulated SIGKILL mid-switch (.switch-in-progress present, tracked files removed):
-    // buildRepairWorkspaceOwnershipScript() restores the active scope's files and clears the marker.
+    // buildRepairWorkspaceOwnershipScript() restores both the active scope's files AND its active metadata.
     const activeKey = readFileSync(join(gitDir(qWs), '.active-key'), 'utf8').trim()
     rmSync(join(qWs, 'rel.txt'))
-    writeFileSync(join(gitDir(qWs), '.switch-in-progress'), `${activeKey}\nnonexistent-target\n`)
+    writeFileSync(join(gitDir(qWs), '.active-key'), 'stale-target-key')
+    writeFileSync(join(gitDir(qWs), '.switch-in-progress'), `${activeKey}\nnonexistent-target\n${quoteRemote}\nrelease\n`)
     expect(spawnSync('test', ['-e', join(qWs, 'rel.txt')]).status).not.toBe(0)
     expect(runRepair(qWs).status).toBe(0)
     expect(readFileSync(join(qWs, 'rel.txt'), 'utf8')).toBe('release')
+    expect(readFileSync(join(gitDir(qWs), '.active-key'), 'utf8').trim()).toBe(activeKey)
     expect(spawnSync('test', ['-e', join(gitDir(qWs), '.switch-in-progress')]).status).not.toBe(0)
-    // Also verify cached-scope merge refusal calls restore_prev when MERGE_HEAD is absent.
+
+    // 4. Committed switch journal (.switch-committed present) rolls forward active metadata instead of rolling back files.
+    writeFileSync(join(gitDir(qWs), '.switch-in-progress'), `some-old-key\n${activeKey}\n${quoteRemote}\nmain\n`)
+    writeFileSync(join(gitDir(qWs), '.switch-committed'), `${activeKey}\n${quoteRemote}\nrelease\n`)
+    writeFileSync(join(gitDir(qWs), '.active-key'), 'some-old-key')
+    expect(runRepair(qWs).status).toBe(0)
+    expect(readFileSync(join(qWs, 'rel.txt'), 'utf8')).toBe('release')
+    expect(readFileSync(join(gitDir(qWs), '.active-key'), 'utf8').trim()).toBe(activeKey)
+    expect(spawnSync('test', ['-e', join(gitDir(qWs), '.switch-committed')]).status).not.toBe(0)
+
+    // 5. Blocked rollback keeps .switch-in-progress and does not overwrite the obstructing local file.
+    writeFileSync(join(qWs, 'rel.txt'), 'USER_OBSTRUCTION')
+    writeFileSync(join(gitDir(qWs), '.switch-in-progress'), `${activeKey}\nnonexistent-target\n${quoteRemote}\nrelease\n`)
+    expect(runRepair(qWs).status).not.toBe(0)
+    expect(readFileSync(join(qWs, 'rel.txt'), 'utf8')).toBe('USER_OBSTRUCTION')
+    expect(spawnSync('test', ['-e', join(gitDir(qWs), '.switch-in-progress')]).status).toBe(0)
+    rmSync(join(qWs, 'rel.txt'))
+    expect(runRepair(qWs).status).toBe(0)
+    expect(readFileSync(join(qWs, 'rel.txt'), 'utf8')).toBe('release')
+
+    // 6. Preflight ls-remote on branch creation runs from root-owned GIT_BASE (ignores planted workspace .git)
+    // and uses an empty-ref --force-with-lease guard; cached-scope merge refusal calls restore_prev.
+    const plantedMarker = join(root, 'preflight-planted-ran')
+    execFileSync('mkdir', ['-p', join(qWs, '.git')])
+    writeFileSync(join(qWs, '.git/config'), `[core]\n\trepositoryformatversion = 0\n[credential]\n\thelper = !touch '${plantedMarker}'\n`)
+    expect(run('push', qWs, 'branch with planted git', quoteRemote, 'feature-from-release')).toMatchObject({ ok: true, status: 'pushed' })
+    expect(spawnSync('test', ['-e', plantedMarker]).status).not.toBe(0)
+    expect(buildGitSyncScript('push')).toContain('cd "$GIT_BASE" && unset GIT_DIR GIT_WORK_TREE && g ls-remote')
+    expect(buildGitSyncScript('push')).toContain('--force-with-lease=refs/heads/$CAPGO_GIT_BRANCH:')
     expect(buildGitSyncScript('pull')).toContain('echo "CAPGO_GIT_MERGE_CONFLICT"; else restore_prev; fi; exit 1')
+
+    // 7. Confined pruning refuses to follow a symlinked directory out of the workspace.
+    const outsideDir = mkdtempSync(join(root, 'outside-target-'))
+    const outsideFile = join(outsideDir, 'precious.txt')
+    writeFileSync(outsideFile, 'DO_NOT_DELETE')
+    const symPruneRemote = join(root, 'sym-prune.git')
+    runGit(['init', '-q', '--bare', '-b', 'main', symPruneRemote])
+    const spSeedA = mkdtempSync(join(root, 'sp-a-'))
+    execFileSync('mkdir', ['-p', join(spSeedA, 'sub')])
+    writeFileSync(join(spSeedA, 'sub/precious.txt'), 'tracked in sub')
+    expect(run('push', spSeedA, 'a', symPruneRemote, 'main')).toMatchObject({ ok: true, status: 'pushed' })
+    const spSeedB = mkdtempSync(join(root, 'sp-b-'))
+    writeFileSync(join(spSeedB, 'other.txt'), 'b')
+    expect(run('push', spSeedB, 'b', symPruneRemote, 'other')).toMatchObject({ ok: true, status: 'pushed' })
+    const spWs = mkdtempSync(join(root, 'sp-ws-'))
+    expect(run('pull', spWs, undefined, symPruneRemote, 'main')).toMatchObject({ ok: true, status: 'pulled' })
+    // Replace tracked directory `sub` with a symlink to `outsideDir`, simulate interrupted switch pruning `main`.
+    rmSync(join(spWs, 'sub'), { recursive: true, force: true })
+    symlinkSync(outsideDir, join(spWs, 'sub'))
+    const spActive = readFileSync(join(gitDir(spWs), '.active-key'), 'utf8').trim()
+    writeFileSync(join(gitDir(spWs), '.switch-in-progress'), `nonexistent-prev\n${spActive}\n${symPruneRemote}\nother\n`)
+    runRepair(spWs)
+    expect(readFileSync(outsideFile, 'utf8')).toBe('DO_NOT_DELETE')
   })
 })

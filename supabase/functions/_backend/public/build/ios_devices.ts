@@ -326,7 +326,10 @@ export async function iosRegistrationCallback(c: Context, token: string): Promis
        WHERE (SELECT n FROM current) < $7
           OR EXISTS (SELECT 1 FROM public.build_ios_devices WHERE app_id = $1 AND udid = $3)
        ON CONFLICT (app_id, udid) DO UPDATE SET
-         name = EXCLUDED.name, product = EXCLUDED.product, os_version = EXCLUDED.os_version, owner_org = EXCLUDED.owner_org, updated_at = now()
+         name = EXCLUDED.name, product = EXCLUDED.product, os_version = EXCLUDED.os_version, owner_org = EXCLUDED.owner_org,
+         status = CASE WHEN public.build_ios_devices.status = 'registered' THEN 'registered' ELSE 'pending' END,
+         last_error = CASE WHEN public.build_ios_devices.status = 'registered' THEN public.build_ios_devices.last_error ELSE NULL END,
+         updated_at = now()
        RETURNING true AS inserted`,
       [claims.app_id, appRow.owner_org, device.udid, device.deviceName, device.product, device.version, MAX_IOS_DEVICES_PER_APP],
     )).rows

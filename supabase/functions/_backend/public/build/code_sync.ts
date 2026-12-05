@@ -223,6 +223,9 @@ export async function putCodeSync(c: Context, userId: string, body: Record<strin
   if (!branch)
     quickError(400, 'invalid_branch', 'branch is not a valid git branch name.', {}, undefined, { alert: false })
   const ownerOrg = await getAppOwnerOrg(c, appId)
+  // Bind the permission check directly to the exact ownerOrg captured for the locked write so a
+  // transfer between the initial check and getAppOwnerOrg cannot authorize a write under the new owner.
+  await requireAppPermission(c, 'app.update_settings', appId, ownerOrg)
   const existing = await loadRow(c, appId)
   const keyring = getBuildCredentialsKeyring(c)
   const tokenInput = typeof body.token === 'string' ? body.token.trim() : ''
@@ -294,7 +297,7 @@ export async function putCodeSync(c: Context, userId: string, body: Record<strin
     row = saved
   }
   // Never copy a former organization's repository/branch/login metadata into the destination org's audit log.
-  const sameOwnerExisting = existing && existing.owner_org === ownerOrg ? existing : null
+  const sameOwnerExisting = existing?.owner_org === ownerOrg ? existing : null
   await writeAudit(c, {
     orgId: ownerOrg,
     appId,

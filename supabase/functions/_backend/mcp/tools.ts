@@ -1470,7 +1470,7 @@ const phoneInstallTools: McpTool[] = [
     title: 'iPhone registration link',
     description: 'Create a link that registers an iPhone for Ad Hoc installs of the app, from the iPhone itself (no computer, no cable): the person opens it in Safari, installs a small registration profile in Settings, and Capgo receives the device UDID and registers it with Apple through the saved App Store Connect key. '
       + 'Requires app admin rights (app.update_settings). The link works for 7 days and for several iPhones (at most 100 per app); share it only with people who should install the app. '
-      + 'Returns url, expires_at, apple_key_saved and steps. After iPhones register, run capgo_setup_ios_signing (ad_hoc), then build again, then give the install link from capgo_get_build_install_link.',
+      + 'Returns url, expires_at, apple_key_saved and steps. After iPhones register, run capgo_setup_ios_signing (ad_hoc), check failed_devices (resolve any failures for the intended iPhones and rerun setup), then build again and give the install link from capgo_get_build_install_link.',
     input: { appId },
     annotations: WRITE,
     request: input => ({ method: 'POST', path: '/build/ios/devices/link', body: { app_id: input.appId } }),

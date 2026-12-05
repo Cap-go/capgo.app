@@ -153,8 +153,8 @@ async function readJsonBody(c: Context): Promise<Record<string, unknown>> {
   return parsed as Record<string, unknown>
 }
 
-export async function requireAppPermission(c: Context, permission: typeof READ_PERMISSION | typeof WRITE_PERMISSION, appId: string) {
-  if (!(await checkPermission(c, permission, { appId }))) {
+export async function requireAppPermission(c: Context, permission: typeof READ_PERMISSION | typeof WRITE_PERMISSION, appId: string, orgId?: string) {
+  if (!(await checkPermission(c, permission, orgId ? { orgId, appId } : { appId }))) {
     cloudlog({ requestId: c.get('requestId'), message: 'Build credentials permission denied', app_id: appId, permission })
     quickError(403, 'permission_denied', `Capgo permission denied: you do not have ${permission} for this app.`, { app_id: appId, permission }, undefined, { alert: false })
   }
@@ -451,7 +451,9 @@ export async function storeBuildCredentialsWithVersion(c: Context, input: StoreB
     }
     const rows = await withAdminPg(c, pg => input.verifyInTx
       ? withPgTransaction(pg, async (txClient) => {
-          await txClient.query('SELECT owner_org FROM public.apps WHERE app_id = $1 FOR UPDATE', [appId])
+          const locked = await txClient.query<{ owner_org: string }>('SELECT owner_org FROM public.apps WHERE app_id = $1 FOR UPDATE', [appId])
+          if (locked.rows[0]?.owner_org !== ownerOrg)
+            quickError(409, 'build_credentials_conflict', 'The app moved to another organization while its credentials were saving; retry the save.', { app_id: appId, platform }, undefined, { alert: false })
           await input.verifyInTx!(txClient)
           return executeWrite(txClient)
         })
