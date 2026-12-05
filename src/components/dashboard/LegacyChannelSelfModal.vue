@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
 import IconCopy from '~icons/lucide/copy'
 import IconAlert from '~icons/lucide/triangle-alert'
 import IconX from '~icons/lucide/x'
 import { getConsoleApiHost, useConsole } from '../../services/console'
 import { useOrganizationStore } from '../../stores/organization'
+import { isAuthFlowPath } from '../../utils/authFlowRoutes'
 
 interface LegacyChannelSelfApp {
   app_id: string
@@ -17,6 +19,7 @@ interface LegacyChannelSelfApp {
 const COMMAND = 'npx @capgo/cli@latest channel-self upgrade'
 
 const { t } = useI18n()
+const route = useRoute()
 const organizationStore = useOrganizationStore()
 const orgId = computed(() => organizationStore.currentOrganization?.gid ?? '')
 const apps = ref<LegacyChannelSelfApp[]>([])
@@ -25,7 +28,8 @@ const copied = ref(false)
 const dialogEl = ref<HTMLDialogElement | null>(null)
 let requestId = 0
 
-const open = computed(() => apps.value.length > 0 && dismissedOrgId.value !== orgId.value && orgId.value !== '')
+// Never on top of a sign-in or authorization page (CLI login, MCP connect).
+const open = computed(() => apps.value.length > 0 && dismissedOrgId.value !== orgId.value && orgId.value !== '' && !isAuthFlowPath(route.path))
 
 watch(orgId, (next) => {
   apps.value = []
