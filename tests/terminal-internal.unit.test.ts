@@ -115,6 +115,24 @@ describe('session alarm and error wrapping', () => {
     expect(new URL((mocks.agentFetch.mock.calls[0]![0] as Request).url).pathname).toBe('/terminal/arm')
   })
 
+  it('hands the starting caller\'s API key and its id to the session only in the arm body', async () => {
+    mocks.reserve.mockResolvedValue({ ok: true, created: true, startedAtMs: 5_000 })
+    mocks.agentFetch.mockResolvedValueOnce(Response.json({ status: 'ok' }))
+    const response = await call('/internal/sessions', { org_id: ORG, app_id: 'com.example.app', session_id: SESSION, apikey_id: 42, capgo_apikey: 'raw-key' })
+    expect(response.status).toBe(200)
+    // Never in the props the agents SDK stores.
+    expect(JSON.stringify(mocks.getAgentByName.mock.calls[0]?.[2])).not.toContain('raw-key')
+    const armed = await (mocks.agentFetch.mock.calls[0]![0] as Request).json()
+    expect(armed).toMatchObject({ sessionKey: `${ORG}:com.example.app:${SESSION}`, creatorKeyId: '42', capgoApikey: 'raw-key' })
+  })
+
+  it('forwards the calling key id with tool calls so the session can refuse other keys', async () => {
+    mocks.startedAt.mockResolvedValueOnce({ startedAtMs: 1_000, maxDurationMinutes: 30 })
+    mocks.agentFetch.mockResolvedValueOnce(Response.json({ exitCode: 0, stdout: '', truncated: false }))
+    await call('/internal/tool', { org_id: ORG, app_id: 'a', session_id: SESSION, apikey_id: 7, tool: 'run_command', arguments: { command: 'ls' } })
+    expect(await (mocks.agentFetch.mock.calls[0]![0] as Request).json()).toEqual({ tool: 'run_command', arguments: { command: 'ls' }, caller_key_id: '7' })
+  })
+
   it.each([
     ['throws', () => mocks.agentFetch.mockRejectedValueOnce(new Error('do unavailable')).mockRejectedValueOnce(new Error('do unavailable'))],
     ['answers non-2xx', () => mocks.agentFetch
@@ -154,13 +172,30 @@ describe('session alarm and error wrapping', () => {
     log.mockRestore()
   })
 
-  it('keeps a reused session when arming fails, since its own start armed it', async () => {
+  it('lets the key that made the reservation record itself on a retry, but no other key', async () => {
+    // The first start reserved with key 42 and lost its arm; key 42 retries.
+    mocks.reserve.mockResolvedValue({ ok: true, reused: true, created: false, startedAtMs: 5_000, reservedKeyId: '42' })
+    const retry = await call('/internal/sessions', { org_id: ORG, app_id: 'com.example.app', session_id: SESSION, apikey_id: 42, capgo_apikey: 'raw-key' })
+    expect(retry.status).toBe(200)
+    const armed = await (mocks.agentFetch.mock.calls[0]![0] as Request).json()
+    expect(armed).toMatchObject({ creatorKeyId: '42', capgoApikey: 'raw-key' })
+    expect(armed).not.toHaveProperty('reuse')
+
+    mocks.agentFetch.mockClear()
+    await call('/internal/sessions', { org_id: ORG, app_id: 'com.example.app', session_id: SESSION, apikey_id: 9, capgo_apikey: 'other-key' })
+    expect(await (mocks.agentFetch.mock.calls[0]![0] as Request).json()).toMatchObject({ creatorKeyId: '9', reuse: true })
+  })
+
+  it('answers 503 and keeps the reservation when a reused session cannot confirm its owner', async () => {
     mocks.reserve.mockResolvedValue({ ok: true, reused: true, created: false, startedAtMs: 5_000 })
     mocks.agentFetch.mockRejectedValueOnce(new Error('do unavailable')).mockRejectedValueOnce(new Error('do unavailable'))
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     const response = await call('/internal/sessions', { org_id: ORG, app_id: 'com.example.app', session_id: SESSION, apikey_id: 42 })
-    expect(response.status).toBe(200)
+    expect(response.status).toBe(503)
+    // The reservation belongs to the start that created it; this one does not release it.
     expect(mocks.finish).not.toHaveBeenCalled()
+    // A reuse may only confirm the creator, never record one.
+    expect(await (mocks.agentFetch.mock.calls[0]![0] as Request).json()).toMatchObject({ creatorKeyId: '42', reuse: true })
     log.mockRestore()
   })
 
@@ -214,6 +249,26 @@ describe('public session start', () => {
     const response = await start()
     expect(response.status).toBe(410)
     expect(await response.json()).toEqual({ error: 'session_ended' })
+  })
+
+  it('refuses another key a running session before issuing it an output stream token', async () => {
+    mocks.agentFetch.mockImplementation(async () => Response.json({ error: 'session_forbidden' }, { status: 403 }))
+    const response = await start()
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: 'session_forbidden' })
+    expect(mocks.setWsToken).not.toHaveBeenCalled()
+    expect(mocks.finish).not.toHaveBeenCalled()
+    const armed = await (mocks.agentFetch.mock.calls[0]![0] as Request).json()
+    expect(armed).toMatchObject({ creatorKeyId: '7', capgoApikey: 'k' })
+  })
+
+  it('issues no output stream token when the reused session cannot confirm its owner', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    mocks.agentFetch.mockImplementation(async () => new Response('down', { status: 500 }))
+    const response = await start()
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({ error: 'terminal_unavailable' })
+    expect(mocks.setWsToken).not.toHaveBeenCalled()
   })
 
   it('keeps 500 ws_token_failed for a database failure', async () => {
@@ -273,6 +328,13 @@ describe('public end route', () => {
     expect(await response.json()).toEqual({ status: 'ok' })
   })
 
+  it('sends the stopping key so the session can refuse any key but its creator', async () => {
+    mocks.agentFetch.mockResolvedValueOnce(Response.json({ error: 'session_forbidden' }, { status: 403 }))
+    const response = await end()
+    expect(response.status).toBe(403)
+    expect(await (mocks.agentFetch.mock.calls[0]![0] as Request).json()).toEqual({ caller_key_id: '7' })
+  })
+
   it('keeps other startup failures as errors', async () => {
     mocks.getAgentByName.mockRejectedValueOnce(new Error('do unavailable'))
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -327,6 +389,16 @@ describe('standalone MCP route methods', () => {
     expect(mocks.reserve).not.toHaveBeenCalled()
   })
 
+  it('refuses DELETE from a key that did not create the session, before forwarding it', async () => {
+    mocks.validateKey.mockResolvedValue({ apikeyId: 7 })
+    mocks.startedAt.mockResolvedValueOnce({ startedAtMs: 1_000, maxDurationMinutes: 30 })
+    mocks.agentFetch.mockResolvedValueOnce(Response.json({ error: 'session_forbidden' }, { status: 403 }))
+    const response = await mcpFetch('DELETE')
+    expect(response.status).toBe(403)
+    expect(new URL((mocks.agentFetch.mock.calls[0]![0] as Request).url).pathname).toBe('/terminal/owner')
+    expect(mocks.mcpActive).not.toHaveBeenCalled()
+  })
+
   const initBody = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '1' } } })
   const mcpRequest = async (method: 'POST' | 'GET', body?: string, extraHeaders?: Record<string, string>) => {
     const { default: worker } = await import('../cloudflare_workers/terminal/index.ts')
@@ -376,6 +448,26 @@ describe('standalone MCP route methods', () => {
     expect(mocks.startedAt).not.toHaveBeenCalled()
     expect(mocks.mcpActive.mock.calls[0]?.[2]).toMatchObject({ sessionKey: `${ORG}:com.example.app:${SESSION}`, startedAtMs: 5_000 })
     expect(mocks.finish).not.toHaveBeenCalled()
+  })
+
+  it('lets the reserving key record itself when it retries an initialize whose arm was lost', async () => {
+    mocks.validateKey.mockResolvedValue({ apikeyId: 7 })
+    mocks.reserve.mockResolvedValue({ ok: true, created: false, reused: true, startedAtMs: 5_000, reservedKeyId: '7' })
+    mocks.mcpActive.mockResolvedValueOnce(new Response('ok', { status: 200 }))
+    const response = await mcpPost()
+    expect(response.status).toBe(200)
+    const armed = await (mocks.agentFetch.mock.calls[0]![0] as Request).json()
+    expect(armed).toMatchObject({ creatorKeyId: '7', capgoApikey: 'k' })
+    expect(armed).not.toHaveProperty('reuse')
+    expect(mocks.finish).not.toHaveBeenCalled()
+  })
+
+  it('does not arm a reused initialize from another key; its tool calls stay refused', async () => {
+    mocks.validateKey.mockResolvedValue({ apikeyId: 9 })
+    mocks.reserve.mockResolvedValue({ ok: true, created: false, reused: true, startedAtMs: 5_000, reservedKeyId: '7' })
+    mocks.mcpActive.mockResolvedValueOnce(new Response('ok', { status: 200 }))
+    await mcpPost()
+    expect(mocks.agentFetch).not.toHaveBeenCalled()
   })
 
   it.each([

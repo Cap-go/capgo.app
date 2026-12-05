@@ -93,8 +93,8 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
   gotrue: [
     /^cloudflare_workers\/gotrue\//,
   ],
-  // Every rollout restarts running sandboxes, but the worker bundles root dependencies
-  // (agents, @cloudflare/sandbox, pg), so root manifest changes deploy it like the other workers.
+  // The worker bundles root dependencies (agents, pg), so root manifest changes deploy it
+  // like the other workers.
   terminal: [
     ...workerDependencyMatchers,
     /^cloudflare_workers\/terminal\//,

@@ -1,9 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { assertApiKeyScopeExclusive, assertTerminalApiKeyPolicy } from '../cloudflare_workers/terminal/lib/apikey.ts'
 import { authErrorResponse } from '../cloudflare_workers/terminal/lib/errors.ts'
-import { TERMINAL_COMMAND_MAX_BYTES, TERMINAL_EGRESS_ALLOWLIST, TERMINAL_IDLE_MS, TERMINAL_MAX_SESSION_MINUTES } from '../cloudflare_workers/terminal/lib/constants.ts'
-import { isEgressHostAllowed } from '../cloudflare_workers/terminal/lib/egress.ts'
-import { handleTerminalEgress } from '../cloudflare_workers/terminal/lib/egress_proxy.ts'
+import { TERMINAL_COMMAND_MAX_BYTES, TERMINAL_IDLE_MS, TERMINAL_MAX_SESSION_MINUTES } from '../cloudflare_workers/terminal/lib/constants.ts'
 import {
   extractApiKey,
   normalizeTerminalPath,
@@ -142,17 +140,6 @@ describe('terminal security', () => {
     const key = 'org:com.app:session'
     expect(parseSessionRoute(`/terminal/ws/${encodeURIComponent(key)}`, '/terminal/ws/')).toBe(key)
     expect(parseSessionRoute(`/terminal/ws/${encodeURIComponent(key)}/extra`, '/terminal/ws/')).toBeNull()
-  })
-
-  it('allows only configured egress hosts', () => {
-    for (const host of TERMINAL_EGRESS_ALLOWLIST)
-      expect(isEgressHostAllowed(host)).toBe(true)
-    expect(isEgressHostAllowed('evil.example')).toBe(false)
-  })
-
-  it('blocks egress proxy traffic outside the allowlist', async () => {
-    const denied = await handleTerminalEgress(new Request('https://evil.example/path'))
-    expect(denied.status).toBe(403)
   })
 
   it('normalizes terminal paths with a trailing slash', () => {

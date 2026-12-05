@@ -1,4 +1,4 @@
-import { TERMINAL_WORKSPACE_ROOT } from './constants.ts'
+import { TERMINAL_SANDBOX_USER, TERMINAL_WORKSPACE_ROOT } from './constants.ts'
 
 /**
  * Code sync between the cloud terminal workspace and the app's GitHub repository.
@@ -6,7 +6,7 @@ import { TERMINAL_WORKSPACE_ROOT } from './constants.ts'
  * The API worker loads the repository token (stored encrypted, never sent by the agent) and
  * passes it here. The git process runs as root with the token only in its environment
  * (GIT_CONFIG_* sets an Authorization header for github.com), so commands of the sandbox user
- * (uid 1000) cannot read it from /proc, the command line or any file. The token is scrubbed from
+ * (`capgo`) cannot read it from /proc, the command line or any file. The token is scrubbed from
  * the output.
  *
  * The repository metadata (GIT_DIR) lives outside the workspace, in a folder only root can
@@ -203,7 +203,7 @@ const RECOVER_INTERRUPTED_SWITCH_LINES = [
 export function buildGitSyncScript(action: GitSyncAction): string {
   const common = [
     `[ ! -L ${TERMINAL_WORKSPACE_ROOT} ] && [ -d ${TERMINAL_WORKSPACE_ROOT} ] && cd ${TERMINAL_WORKSPACE_ROOT} || exit 1`,
-    'finish() { rc=$?; chown -R -h -P 1000:1000 . 2>/dev/null; exit $rc; }',
+    `finish() { rc=$?; chown -R -h -P ${TERMINAL_SANDBOX_USER}:${TERMINAL_SANDBOX_USER} . 2>/dev/null; exit $rc; }`,
     'trap finish EXIT',
     // Metadata outside the workspace: the sandbox user cannot write it, so no hook, config key,
     // commondir or gitdir file it plants is ever read by this root git process. A `.git` the
@@ -364,7 +364,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
 export function buildRepairWorkspaceOwnershipScript(): string {
   return [
     `[ ! -L ${TERMINAL_WORKSPACE_ROOT} ] && [ -d ${TERMINAL_WORKSPACE_ROOT} ] && cd ${TERMINAL_WORKSPACE_ROOT} || exit 0`,
-    `finish() { rc=$?; chown -R -h -P 1000:1000 ${TERMINAL_WORKSPACE_ROOT} 2>/dev/null || true; exit $rc; }`,
+    `finish() { rc=$?; chown -R -h -P ${TERMINAL_SANDBOX_USER}:${TERMINAL_SANDBOX_USER} ${TERMINAL_WORKSPACE_ROOT} 2>/dev/null || true; exit $rc; }`,
     'trap finish EXIT',
     `GIT_BASE="\${CAPGO_GIT_DIR:-${TERMINAL_GIT_DIR}}"; GIT_WORK_TREE="$PWD"; export GIT_WORK_TREE`,
     'if [ -f "$GIT_BASE/.switch-committed" ] || [ -f "$GIT_BASE/.switch-in-progress" ]; then',

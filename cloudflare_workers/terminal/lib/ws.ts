@@ -1,5 +1,11 @@
 export const TERMINAL_CLIENT_MCP_HEADERS = ['cf-mcp-method', 'cf-mcp-message'] as const
 
+/**
+ * Id of the API key of one MCP request, set by the worker after it validated that key.
+ * A client's own copy is always removed first.
+ */
+export const TERMINAL_CALLER_KEY_HEADER = 'x-capgo-terminal-caller-key'
+
 export function requestHasClientMcpHeaders(request: Request): boolean {
   return TERMINAL_CLIENT_MCP_HEADERS.some(name => request.headers.has(name))
 }
