@@ -350,9 +350,18 @@ function estimateStatsBatchPoints(events: unknown[], country?: string): number {
   const seenMau = new Set<string>()
   const lastDeviceState = new Map<string, string>()
   let points = 0
-  for (const item of events)
+  let hasCustomId = false
+  for (const item of events) {
+    if (item && typeof item === 'object' && !Array.isArray(item) && stringField(item as Record<string, unknown>, 'custom_id').trim() !== '')
+      hasCustomId = true
     points += estimateBatchEventPoints(item, seenMau, lastDeviceState, country)
-  return Math.max(1, points)
+  }
+  // All events in a batch share one app_id (plugins/stats.ts:447-449) and
+  // processStatsEvents returns immediately on the first `need_plan_upgrade`
+  // (plugins/stats.ts:684-686), so a cancelled app emits at most one
+  // needPlanUpgrade APP_LOG + one DEVICE_INFO (+ one customIdBlocked) per batch.
+  const planRejectionFloor = hasCustomId ? 3 : 2
+  return Math.max(planRejectionFloor, points)
 }
 
 /**
@@ -444,15 +453,19 @@ function trackDeviceStateFromObject(
     lastDeviceState.set(id.deviceKey, persistedDeviceStateSignature(body, record.country))
 }
 
-function trackBatchDeviceStates(
-  record: SnippetEdgeStatRecord,
+function invalidateBatchDeviceStates(
   events: unknown[],
   lastDeviceState: Map<string, string>,
-  seenDeviceMau: Set<string>,
 ): void {
+  // A batch can abort early (mixed_app_ids, need_plan_upgrade, validation error)
+  // or update DEVICE_INFO across its events, so clear cached state rather than
+  // assuming every item persisted.
   for (const item of events) {
-    if (item && typeof item === 'object' && !Array.isArray(item))
-      trackDeviceStateFromObject(record, item as Record<string, unknown>, lastDeviceState, seenDeviceMau)
+    if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const id = recordDeviceIdentity(item as Record<string, unknown>)
+      if (id)
+        lastDeviceState.delete(id.deviceKey)
+    }
   }
 }
 
@@ -502,7 +515,7 @@ function createSnippetEdgeRecordFilter(): (record: SnippetEdgeStatRecord) => boo
   return (record: SnippetEdgeStatRecord) => {
     const parsed = parseJsonSafe(record.b)
     if (Array.isArray(parsed)) {
-      trackBatchDeviceStates(record, parsed, lastDeviceState, seenDeviceMau)
+      invalidateBatchDeviceStates(parsed, lastDeviceState)
       return true
     }
     if (!parsed || typeof parsed !== 'object')
@@ -518,7 +531,6 @@ function createSnippetEdgeRecordFilter(): (record: SnippetEdgeStatRecord) => boo
       trackDeviceStateFromObject(record, body, lastDeviceState, seenDeviceMau)
       return true
     }
-    trackDeviceStateFromObject(record, body, lastDeviceState, seenDeviceMau)
     const failKey = manifestFileFailBudgetKey(record, body)
     if (failKey !== null) {
       const count = manifestFailCounts.get(failKey) ?? 0
@@ -526,6 +538,7 @@ function createSnippetEdgeRecordFilter(): (record: SnippetEdgeStatRecord) => boo
         return false
       manifestFailCounts.set(failKey, count + 1)
     }
+    trackDeviceStateFromObject(record, body, lastDeviceState, seenDeviceMau)
     return true
   }
 }

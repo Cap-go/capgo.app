@@ -280,6 +280,24 @@ describe('wave 4 Cloudflare cost optimizations', () => {
       ]),
     })).toBe(4)
 
+    // Capped 4th+ manifest-file failures must not record a new MAU key before being discarded.
+    const cappedBuildAFails = ['1.js', '2.js', '3.js'].map(file => ({
+      e: 'stats' as const,
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd-cap-mau', action: 'download_manifest_file_fail', version_name: `1.4.0:${file}`, version_build: '1.0.0', platform: 'ios' }),
+    }))
+    const cappedBuildBFail = {
+      e: 'stats' as const,
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd-cap-mau', action: 'download_manifest_file_fail', version_name: '1.4.0:4.js', version_build: '2.0.0', platform: 'ios' }),
+    }
+    const builtinBuildB = {
+      e: 'updates' as const,
+      n: 'builtin',
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd-cap-mau', version_name: 'builtin', version_build: '2.0.0', platform: 'ios' }),
+    }
+    const afterCappedFail = coalesceSnippetEdgeLogpushRecords([...cappedBuildAFails, cappedBuildBFail, builtinBuildB])
+    expect(afterCappedFail).toHaveLength(4)
+    expect(afterCappedFail.at(-1)).toBe(builtinBuildB)
+
     // Legacy group checkpoints preserve the historical 4-points-per-event chunk boundaries.
     const legacyChannelRecords = Array.from({ length: 1200 }, (_, index) => ({
       e: 'channel_self' as const,
