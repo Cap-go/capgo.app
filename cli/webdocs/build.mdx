@@ -81,8 +81,8 @@ Credential precedence, per key (highest first):
   2. environment variables
   3. credentials stored on Capgo ("build credentials push")
   4. the local saved file (.capgo-credentials.json, then ~/.capgo-credentials/credentials.json)
-Stored credentials are used automatically when no signing credential is given by flag or env
-var, they exist for the platform, and the API key has app admin rights; otherwise the build
+Stored credentials are used automatically when no signing credential for the build platform is
+given by flag or env var, they exist for the platform, and the API key has app admin rights; otherwise the build
 falls back to the local saved file. --use-stored-credentials requires them,
 --use-local-credentials never uses them. The output names the source of each key (never values).
 Before your first build:

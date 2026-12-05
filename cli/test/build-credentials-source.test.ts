@@ -32,7 +32,7 @@ async function resolve(input: {
 }) {
   let decision = decideCredentialsMode({
     useStoredCredentials: input.useStoredCredentials,
-    providedSigning: hasProvidedSigningCredentials(input.cli, input.env),
+    providedSigning: hasProvidedSigningCredentials(input.platform ?? 'ios', input.cli, input.env),
   })
   let lookedUp = false
   let storedKeys: string[] | null = null
@@ -108,6 +108,17 @@ describe('build request credential precedence', () => {
     expect(result.credentials.APPLE_KEY_ID).toBe('flag-key')
     expect(result.credentials.APPLE_ISSUER_ID).toBe('env-issuer')
     expect(result.sources.APPLE_ISSUER_ID).toBe('env')
+  })
+
+  it('ignores the other platform\'s signing env vars (CI exporting both)', async () => {
+    const result = await resolve({
+      platform: 'android',
+      env: { APPLE_KEY_ID: 'env-key-id', P12_PASSWORD: 'env-p12' },
+      saved: null,
+      lookup: { status: 'available', keys: ['ANDROID_KEYSTORE_FILE', 'KEYSTORE_KEY_ALIAS', 'KEYSTORE_KEY_PASSWORD'] },
+    })
+    expect(result.lookedUp).toBe(true)
+    expect(result.decision.mode).toBe('stored')
   })
 
   it('keeps the legacy local merge when signing credentials come from flags or env vars', async () => {

@@ -121,7 +121,7 @@ interface BuildLogger {
   - Build outputs can be uploaded for time-limited download links.
   - Before requesting a build, save credentials with `build credentials save` (and optionally `build credentials push`).
 - Credential precedence, per key (highest first): command flags > env vars > credentials stored on Capgo > local saved file (`.capgo-credentials.json`, then `~/.capgo-credentials/credentials.json`).
-  - Stored credentials are used automatically, with no flag, when the command gives no signing credential by flag or env var, the platform has stored credentials, and the API key has app admin rights (`app.update_settings`). Non-signing flags such as `--submit-to-store-review` or release notes do not turn this off.
+  - Stored credentials are used automatically, with no flag, when the command gives no signing credential for the build platform by flag or env var (the other platform's env vars do not count), the platform has stored credentials, and the API key has app admin rights (`app.update_settings`). Non-signing flags such as `--submit-to-store-review` or release notes do not turn this off.
   - Otherwise (no permission, nothing stored, lookup failed, or signing values given by flags/env) the build uses the local saved file as before, and fails on missing keys.
   - `--use-stored-credentials`: require the stored credentials (fails instead of falling back).
   - `--use-local-credentials`: never use the stored credentials (local saved file, env and flags only).

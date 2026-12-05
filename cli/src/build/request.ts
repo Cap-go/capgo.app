@@ -1234,7 +1234,7 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
     const savedCredentials = await loadSavedPlatformCredentialsWithPath(appId, platform)
     let credentialsDecision = decideCredentialsMode({
       useStoredCredentials: options.useLocalCredentials === true ? false : options.useStoredCredentials,
-      providedSigning: hasProvidedSigningCredentials(cliCredentials, envCredentials),
+      providedSigning: hasProvidedSigningCredentials(platform, cliCredentials, envCredentials),
     })
     let storedKeys: string[] | null = null
     if (credentialsDecision.needsLookup) {

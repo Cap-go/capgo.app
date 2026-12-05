@@ -21,8 +21,7 @@ export type CredentialsPlatform = 'ios' | 'android'
 export type CredentialSource = 'flag' | 'env' | 'stored' | 'local-file'
 export type CredentialsMode = 'stored' | 'local'
 
-/** Keys that sign or upload the app. Giving any of them on the command opts out of the automatic stored lookup. */
-export const SIGNING_CREDENTIAL_KEYS: ReadonlySet<string> = new Set([
+const IOS_SIGNING_CREDENTIAL_KEYS = [
   'BUILD_CERTIFICATE_BASE64',
   'P12_PASSWORD',
   'APPLE_KEY_ID',
@@ -34,12 +33,24 @@ export const SIGNING_CREDENTIAL_KEYS: ReadonlySet<string> = new Set([
   'APPLE_APP_ID',
   'CAPGO_IOS_PROVISIONING_MAP',
   'BUILD_PROVISION_PROFILE_BASE64',
+] as const
+const ANDROID_SIGNING_CREDENTIAL_KEYS = [
   'ANDROID_KEYSTORE_FILE',
   'KEYSTORE_KEY_ALIAS',
   'KEYSTORE_KEY_PASSWORD',
   'KEYSTORE_STORE_PASSWORD',
   'PLAY_CONFIG_JSON',
-])
+] as const
+
+/**
+ * Keys that sign or upload the app, per platform. Giving any of them for the build's platform
+ * on the command opts out of the automatic stored lookup; the other platform's keys (CI
+ * often exports both) do not.
+ */
+export const SIGNING_CREDENTIAL_KEYS: Readonly<Record<CredentialsPlatform, ReadonlySet<string>>> = {
+  ios: new Set(IOS_SIGNING_CREDENTIAL_KEYS),
+  android: new Set(ANDROID_SIGNING_CREDENTIAL_KEYS),
+}
 
 type CredentialRecord = Partial<BuildCredentials> | Record<string, string | undefined>
 
@@ -49,9 +60,10 @@ function definedKeys(record: CredentialRecord | null | undefined): string[] {
   return Object.entries(record).filter(([, value]) => value !== undefined && value !== '').map(([key]) => key)
 }
 
-/** True when the command itself (flags or env) gives at least one signing credential. */
-export function hasProvidedSigningCredentials(cli: CredentialRecord | undefined, env: CredentialRecord | undefined): boolean {
-  return [...definedKeys(cli), ...definedKeys(env)].some(key => SIGNING_CREDENTIAL_KEYS.has(key))
+/** True when the command itself (flags or env) gives at least one signing credential for this platform. */
+export function hasProvidedSigningCredentials(platform: CredentialsPlatform, cli: CredentialRecord | undefined, env: CredentialRecord | undefined): boolean {
+  const signingKeys = SIGNING_CREDENTIAL_KEYS[platform]
+  return [...definedKeys(cli), ...definedKeys(env)].some(key => signingKeys.has(key))
 }
 
 export type StoredCredentialsLookup
