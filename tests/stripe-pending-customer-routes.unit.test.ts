@@ -1,0 +1,236 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mocks = vi.hoisted(() => ({
+  checkPermission: vi.fn(),
+  closeClient: vi.fn(),
+  ensureOrgStripeCustomerId: vi.fn(),
+  getBillingAccountForCustomer: vi.fn(),
+  getCustomerBilling: vi.fn(),
+  getInAppBillingContext: vi.fn(),
+  getPgClient: vi.fn(),
+  getSavedCards: vi.fn(),
+  getStripe: vi.fn(),
+  getSubscriptionSummary: vi.fn(),
+  getTrialPlanSummary: vi.fn(),
+  isStripeConfiguredForAccount: vi.fn(),
+  listInvoices: vi.fn(),
+  getOpenInvoiceSummary: vi.fn(),
+  queryJson: vi.fn(),
+  queryJsonOne: vi.fn(),
+  syncBillingBentoTagsFromStoredStripeInfo: vi.fn(),
+  updateCustomerEmail: vi.fn(),
+}))
+
+vi.mock('../supabase/functions/_backend/utils/hono_jwt.ts', () => ({
+  middlewareAuth: async (c: { set: (key: string, value: unknown) => void }, next: () => Promise<void>) => {
+    c.set('authorization', 'Bearer test-jwt')
+    c.set('auth', { userId: 'user-test-123', authType: 'jwt' })
+    await next()
+  },
+}))
+
+vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
+  middlewareAuth: () => async (c: { set: (key: string, value: unknown) => void }, next: () => Promise<void>) => {
+    c.set('authorization', 'Bearer test-jwt')
+    c.set('auth', { userId: 'user-test-123', authType: 'jwt' })
+    await next()
+  },
+}))
+
+vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+  authPrincipal: vi.fn(() => ({ kind: 'auth' })),
+  queryJson: mocks.queryJson,
+  queryJsonOne: mocks.queryJsonOne,
+  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run({}),
+}))
+
+vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+  closeClient: mocks.closeClient,
+  getPgClient: mocks.getPgClient,
+}))
+
+vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+  checkPermission: mocks.checkPermission,
+}))
+
+vi.mock('../supabase/functions/_backend/utils/stripe_org.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe_org.ts')>()
+  return {
+    ...actual,
+    ensureOrgStripeCustomerId: mocks.ensureOrgStripeCustomerId,
+  }
+})
+
+vi.mock('../supabase/functions/_backend/utils/stripe_in_app.ts', () => ({
+  getInAppBillingContext: mocks.getInAppBillingContext,
+  getOpenInvoiceSummary: mocks.getOpenInvoiceSummary,
+  getSavedCards: mocks.getSavedCards,
+  getSubscriptionSummary: mocks.getSubscriptionSummary,
+  listInvoices: mocks.listInvoices,
+}))
+
+vi.mock('../supabase/functions/_backend/utils/stripe_trial_plan.ts', () => ({
+  getTrialPlanSummary: mocks.getTrialPlanSummary,
+}))
+
+vi.mock('../supabase/functions/_backend/utils/stripe_billing_profile.ts', () => ({}))
+vi.mock('../supabase/functions/_backend/utils/stripe_billing_profile_sync.ts', () => ({ syncBillingProfile: vi.fn() }))
+vi.mock('../supabase/functions/_backend/utils/stripe_billing_currency.ts', () => ({}))
+vi.mock('../supabase/functions/_backend/utils/stripe_billing_discounts.ts', () => ({}))
+vi.mock('../supabase/functions/_backend/utils/cancel_save_offer.ts', () => ({}))
+vi.mock('../supabase/functions/_backend/utils/invoice_document.ts', () => ({}))
+vi.mock('../supabase/functions/_backend/utils/invoice_email.ts', () => ({}))
+
+vi.mock('../supabase/functions/_backend/triggers/stripe_event.ts', () => ({
+  syncBillingBentoTagsFromStoredStripeInfo: mocks.syncBillingBentoTagsFromStoredStripeInfo,
+}))
+
+vi.mock('../supabase/functions/_backend/utils/stripe.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe.ts')>()
+  return {
+    ...actual,
+    getStripe: mocks.getStripe,
+    updateCustomerEmail: mocks.updateCustomerEmail,
+  }
+})
+
+vi.mock('../supabase/functions/_backend/utils/stripe_billing.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe_billing.ts')>()
+  return {
+    ...actual,
+    getBillingAccountForCustomer: mocks.getBillingAccountForCustomer,
+    getRequestCountry: vi.fn(() => null),
+    isStripeConfiguredForAccount: mocks.isStripeConfiguredForAccount,
+  }
+})
+
+vi.mock('../supabase/functions/_backend/utils/regional_price.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/regional_price.ts')>()
+  return {
+    ...actual,
+    getCustomerBilling: mocks.getCustomerBilling,
+  }
+})
+
+const { app: stripeBillingApp } = await import('../supabase/functions/_backend/private/stripe_billing.ts')
+const { app: setOrgEmailApp } = await import('../supabase/functions/_backend/private/set_org_email.ts')
+const { app: planPricesApp } = await import('../supabase/functions/_backend/private/plan_prices.ts')
+const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+
+stripeBillingApp.onError(onError('stripe_billing'))
+setOrgEmailApp.onError(onError('set_org_email'))
+planPricesApp.onError(onError('plan_prices'))
+
+const ORG_ID = '00000000-0000-4000-8000-000000000001'
+const PENDING_CUSTOMER_ID = `pending_${ORG_ID}`
+
+describe('pending_ customer_id handling across private billing routes', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.checkPermission.mockResolvedValue(true)
+    mocks.ensureOrgStripeCustomerId.mockResolvedValue('cus_finalized_123')
+    mocks.getInAppBillingContext.mockResolvedValue({
+      customerId: 'cus_finalized_123',
+      billingAccount: 'ee',
+      stripe: {},
+      publishableKey: 'pk_test_123',
+    })
+    mocks.getSavedCards.mockResolvedValue({ card: null, backupCard: null })
+    mocks.getSubscriptionSummary.mockResolvedValue(null)
+    mocks.listInvoices.mockResolvedValue([])
+    mocks.getOpenInvoiceSummary.mockResolvedValue(null)
+    mocks.getTrialPlanSummary.mockResolvedValue(null)
+    mocks.getPgClient.mockResolvedValue({
+      query: vi.fn().mockResolvedValue({ rows: [{ id: ORG_ID }] }),
+    })
+    mocks.getBillingAccountForCustomer.mockResolvedValue('ee')
+    mocks.isStripeConfiguredForAccount.mockReturnValue(true)
+    mocks.queryJson.mockResolvedValue([])
+  })
+
+  it('finalizes a pending customer id in /private/stripe_billing/overview before building billing context', async () => {
+    mocks.queryJsonOne.mockResolvedValue({ customer_id: PENDING_CUSTOMER_ID })
+
+    const response = await stripeBillingApp.request('http://localhost/overview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orgId: ORG_ID }),
+    })
+
+    expect(response.status).toBe(200)
+    expect(mocks.ensureOrgStripeCustomerId).toHaveBeenCalledWith(expect.anything(), ORG_ID, PENDING_CUSTOMER_ID)
+    expect(mocks.getInAppBillingContext).toHaveBeenCalledWith(expect.anything(), 'cus_finalized_123')
+  })
+
+  it('returns 503 customer_provisioning in /private/stripe_billing/overview when finalization fails', async () => {
+    mocks.queryJsonOne.mockResolvedValue({ customer_id: PENDING_CUSTOMER_ID })
+    mocks.ensureOrgStripeCustomerId.mockResolvedValue(null)
+
+    const response = await stripeBillingApp.request('http://localhost/overview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orgId: ORG_ID }),
+    })
+
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('5')
+    expect(await response.json()).toMatchObject({ error: 'customer_provisioning' })
+    expect(mocks.getInAppBillingContext).not.toHaveBeenCalled()
+  })
+
+  it('finalizes a pending customer id in /private/set_org_email before calling Stripe', async () => {
+    mocks.queryJsonOne.mockResolvedValue({
+      customer_id: PENDING_CUSTOMER_ID,
+      management_email: 'old@example.com',
+      created_by: 'user-test-123',
+      name: 'Example Org',
+    })
+
+    const response = await setOrgEmailApp.request('http://localhost/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ org_id: ORG_ID, email: 'new@example.com' }),
+    })
+
+    expect(response.status).toBe(200)
+    expect(mocks.ensureOrgStripeCustomerId).toHaveBeenCalledWith(expect.anything(), ORG_ID, PENDING_CUSTOMER_ID)
+    expect(mocks.updateCustomerEmail).toHaveBeenCalledWith(expect.anything(), 'cus_finalized_123', 'new@example.com')
+    expect(mocks.syncBillingBentoTagsFromStoredStripeInfo).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ customer_id: 'cus_finalized_123' }),
+      'cus_finalized_123',
+    )
+  })
+
+  it('checks org.update_billing before finalizing a pending customer in /private/set_org_email', async () => {
+    mocks.queryJsonOne.mockResolvedValue({
+      customer_id: PENDING_CUSTOMER_ID,
+      management_email: 'old@example.com',
+      created_by: 'user-test-123',
+      name: 'Example Org',
+    })
+    mocks.checkPermission.mockResolvedValue(false)
+
+    const response = await setOrgEmailApp.request('http://localhost/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ org_id: ORG_ID, email: 'new@example.com' }),
+    })
+
+    expect(response.status).toBe(401)
+    expect(mocks.ensureOrgStripeCustomerId).not.toHaveBeenCalled()
+    expect(mocks.updateCustomerEmail).not.toHaveBeenCalled()
+  })
+
+  it('skips Stripe customer retrieval in GET /private/plan_prices when customer_id is pending_', async () => {
+    mocks.queryJsonOne.mockResolvedValue({ customer_id: PENDING_CUSTOMER_ID })
+
+    const response = await planPricesApp.request(`http://localhost/?orgId=${ORG_ID}`, {
+      method: 'GET',
+    })
+
+    expect(response.status).toBe(200)
+    expect(mocks.getCustomerBilling).not.toHaveBeenCalled()
+    expect(mocks.getStripe).not.toHaveBeenCalled()
+  })
+})

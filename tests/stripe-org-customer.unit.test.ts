@@ -73,10 +73,12 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
 
 const {
   createStripeCustomer,
+  ensureOrgStripeCustomerId,
   finalizePendingStripeCustomer,
   isLocalStripeCustomerId,
   isPendingStripeCustomerId,
   isProvisionedStripeCustomerId,
+  resolveTrialPlanNameForCustomer,
 } = await import('../supabase/functions/_backend/utils/stripe_org.ts')
 
 const ORG_ID = 'b0dfb856-7ed2-4420-bfca-64d67fe65a4e'
@@ -556,5 +558,103 @@ describe('finalizePendingStripeCustomer', () => {
     expect(planName).toBe('Solo')
     expect(createCustomerMock).toHaveBeenCalledTimes(1)
     expect(stripeInfoDeleteEq).toHaveBeenCalledWith('customer_id', PENDING_ID)
+  })
+})
+
+describe('ensureOrgStripeCustomerId', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    getDefaultPlanMock.mockResolvedValue(SOLO_PLAN)
+    getStripeCustomerMock.mockResolvedValue({
+      product_id: SOLO_PLAN.stripe_id,
+      billing_account: 'ee',
+    })
+    createCustomerMock.mockResolvedValue({ id: CUSTOMER_ID })
+  })
+
+  it('returns null when customer_id is missing without querying Stripe or DB', async () => {
+    expect(await ensureOrgStripeCustomerId(createContext(), ORG_ID, null)).toBeNull()
+    expect(await ensureOrgStripeCustomerId(createContext(), ORG_ID, undefined)).toBeNull()
+    expect(await ensureOrgStripeCustomerId(createContext(), ORG_ID, '')).toBeNull()
+    expect(createCustomerMock).not.toHaveBeenCalled()
+    expect(supabaseAdminMock).not.toHaveBeenCalled()
+  })
+
+  it('returns provisioned or local customer IDs directly without querying Stripe or DB', async () => {
+    expect(await ensureOrgStripeCustomerId(createContext(), ORG_ID, CUSTOMER_ID)).toBe(CUSTOMER_ID)
+    expect(await ensureOrgStripeCustomerId(createContext(), ORG_ID, LOCAL_ID)).toBe(LOCAL_ID)
+    expect(createCustomerMock).not.toHaveBeenCalled()
+    expect(supabaseAdminMock).not.toHaveBeenCalled()
+  })
+
+  it('finalizes a pending customer id on demand and returns the provisioned Stripe customer id', async () => {
+    const { orgState, stripeInfoDeleteEq } = mockSupabase({ orgCustomerId: PENDING_ID })
+
+    const resolved = await ensureOrgStripeCustomerId(createContext(), ORG_ID, PENDING_ID)
+
+    expect(resolved).toBe(CUSTOMER_ID)
+    expect(orgState.customer_id).toBe(CUSTOMER_ID)
+    expect(createCustomerMock).toHaveBeenCalledTimes(1)
+    expect(stripeInfoDeleteEq).toHaveBeenCalledWith('customer_id', PENDING_ID)
+  })
+
+  it('returns the existing Stripe customer id if another worker finalized the pending org concurrently', async () => {
+    const { stripeInfoDeleteEq } = mockSupabase({ orgCustomerId: CUSTOMER_ID })
+
+    const resolved = await ensureOrgStripeCustomerId(createContext(), ORG_ID, PENDING_ID)
+
+    expect(resolved).toBe(CUSTOMER_ID)
+    expect(createCustomerMock).not.toHaveBeenCalled()
+    expect(stripeInfoDeleteEq).toHaveBeenCalledWith('customer_id', PENDING_ID)
+  })
+
+  it('returns null instead of a pending id when finalization cannot update orgs.customer_id', async () => {
+    const { orgState, stripeInfoDeleteEq } = mockSupabase({
+      orgCustomerId: PENDING_ID,
+      updateError: { message: 'database unavailable' },
+    })
+
+    const resolved = await ensureOrgStripeCustomerId(createContext(), ORG_ID, PENDING_ID)
+
+    expect(resolved).toBeNull()
+    expect(orgState.customer_id).toBe(PENDING_ID)
+    expect(stripeInfoDeleteEq).not.toHaveBeenCalledWith('customer_id', PENDING_ID)
+  })
+})
+
+describe('resolveTrialPlanNameForCustomer', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    getDefaultPlanMock.mockResolvedValue(SOLO_PLAN)
+    getStripeCustomerMock.mockResolvedValue({
+      product_id: SOLO_PLAN.stripe_id,
+      billing_account: 'ee',
+      status: null,
+      paid_at: null,
+    })
+  })
+
+  it('resolves the trial plan name for an already-provisioned org still in trial', async () => {
+    mockSupabase({ orgCustomerId: CUSTOMER_ID })
+
+    expect(await resolveTrialPlanNameForCustomer(createContext(), CUSTOMER_ID)).toBe('Solo')
+  })
+
+  it('returns null when the customer already has a settled subscription status or paid_at', async () => {
+    getStripeCustomerMock.mockResolvedValueOnce({
+      product_id: SOLO_PLAN.stripe_id,
+      billing_account: 'ee',
+      status: 'succeeded',
+      paid_at: '2026-12-05T00:00:00.000Z',
+    })
+    expect(await resolveTrialPlanNameForCustomer(createContext(), CUSTOMER_ID)).toBeNull()
+
+    getStripeCustomerMock.mockResolvedValueOnce({
+      product_id: SOLO_PLAN.stripe_id,
+      billing_account: 'ee',
+      status: null,
+      paid_at: '2026-12-05T00:00:00.000Z',
+    })
+    expect(await resolveTrialPlanNameForCustomer(createContext(), CUSTOMER_ID)).toBeNull()
   })
 })

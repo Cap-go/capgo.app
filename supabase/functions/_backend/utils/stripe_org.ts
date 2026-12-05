@@ -136,8 +136,11 @@ async function resolveBillingAccountForCreate(c: Context, org: OrgRow): Promise<
   return 'ee'
 }
 
-async function trialPlanNameForCustomer(c: Context, customerId: string, fallbackPlanName?: string | null) {
-  const stripeInfo = await getStripeCustomer(c, customerId)
+async function resolvePlanNameFromStripeInfo(
+  c: Context,
+  stripeInfo: Awaited<ReturnType<typeof getStripeCustomer>>,
+  fallbackPlanName?: string | null,
+) {
   if (stripeInfo?.product_id) {
     const productId = stripeInfo.product_id
     // An invalid product id threw before; only lookup errors fall through to the fallback.
@@ -152,7 +155,25 @@ async function trialPlanNameForCustomer(c: Context, customerId: string, fallback
   return plan?.name ?? null
 }
 
-export async function createStripeCustomer(c: Context, org: OrgRow) {
+async function trialPlanNameForCustomer(c: Context, customerId: string, fallbackPlanName?: string | null) {
+  const stripeInfo = await getStripeCustomer(c, customerId)
+  return await resolvePlanNameFromStripeInfo(c, stripeInfo, fallbackPlanName)
+}
+
+/**
+ * Resolves the initial trial plan name when an org's Stripe customer was already
+ * provisioned before `on_organization_create` ran (for example via on-demand
+ * provisioning on a billing route). Returns `null` if the customer has already
+ * moved past initial trial state so delayed events never apply stale trial tags.
+ */
+export async function resolveTrialPlanNameForCustomer(c: Context, customerId: string) {
+  const stripeInfo = await getStripeCustomer(c, customerId)
+  if (stripeInfo?.paid_at || stripeInfo?.status)
+    return null
+  return await resolvePlanNameFromStripeInfo(c, stripeInfo)
+}
+
+export async function createStripeCustomer(c: Context, org: Pick<OrgRow, 'id'>) {
   const current = await requireOrg(c, org.id)
 
   if (isProvisionedStripeCustomerId(current.customer_id)) {
@@ -228,11 +249,14 @@ export async function createStripeCustomer(c: Context, org: OrgRow) {
   throw new Error('createStripeCustomer customer_id link raced')
 }
 
-export async function finalizePendingStripeCustomer(c: Context, org: OrgRow) {
+async function finalizePendingStripeCustomerInternal(
+  c: Context,
+  org: Pick<OrgRow, 'id' | 'customer_id'>,
+): Promise<{ trialPlanName: string | null | undefined, customerId: string | null }> {
   const pendingCustomerId = org.customer_id
   if (!pendingCustomerId || !isPendingStripeCustomerId(pendingCustomerId)) {
     cloudlog({ requestId: c.get('requestId'), message: 'finalizePendingStripeCustomer: not a pending customer_id', pendingCustomerId })
-    return
+    return { trialPlanName: undefined, customerId: pendingCustomerId ?? null }
   }
 
   const trialPlanName = await createStripeCustomer(c, org)
@@ -240,19 +264,47 @@ export async function finalizePendingStripeCustomer(c: Context, org: OrgRow) {
   const updatedOrg = await adminQuery(c, client => client.query<{ customer_id: string | null }>('SELECT customer_id FROM public.orgs WHERE id = $1', [org.id]))
     .then(result => result.rows[0] ?? null, () => null)
 
-  const linkedCustomerId = updatedOrg?.customer_id
+  const linkedCustomerId = updatedOrg?.customer_id ?? null
   if (!isProvisionedStripeCustomerId(linkedCustomerId) && !isLocalStripeCustomerId(linkedCustomerId)) {
     cloudlogErr({
       requestId: c.get('requestId'),
       message: 'finalizePendingStripeCustomer: org customer_id not finalized, skipping delete',
       linkedCustomerId,
     })
-    return
+    return { trialPlanName: undefined, customerId: null }
   }
 
   const deleteError = await deleteStripeInfo(c, pendingCustomerId)
   if (deleteError)
     cloudlogErr({ requestId: c.get('requestId'), message: 'finalizePendingStripeCustomer: orphan pending stripe_info', deleteError })
 
+  return { trialPlanName, customerId: linkedCustomerId }
+}
+
+export async function finalizePendingStripeCustomer(c: Context, org: OrgRow) {
+  const { trialPlanName } = await finalizePendingStripeCustomerInternal(c, org)
   return trialPlanName
+}
+
+/**
+ * Ensures an already-authorized organization has a usable Stripe customer ID.
+ * If `orgs.customer_id` is still a `pending_<orgId>` placeholder (async org
+ * creation queue has not finished or failed earlier), finalizes it on demand
+ * via the idempotent Stripe customer provisioning path so callers never pass
+ * `pending_*` IDs to Stripe.
+ */
+export async function ensureOrgStripeCustomerId(
+  c: Context,
+  orgId: string,
+  customerId: string | null | undefined,
+): Promise<string | null> {
+  if (!customerId)
+    return null
+  if (!isPendingStripeCustomerId(customerId))
+    return customerId
+  const { customerId: finalizedCustomerId } = await finalizePendingStripeCustomerInternal(c, {
+    id: orgId,
+    customer_id: customerId,
+  })
+  return finalizedCustomerId
 }

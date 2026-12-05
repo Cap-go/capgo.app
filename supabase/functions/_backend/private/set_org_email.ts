@@ -7,6 +7,7 @@ import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
 import { updateCustomerEmail } from '../utils/stripe.ts'
+import { ensureOrgStripeCustomerId } from '../utils/stripe_org.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { authPrincipal, queryJsonOne, withRlsContext } from '../utils/pg_rls.ts'
 
@@ -52,15 +53,20 @@ app.post('/', middlewareAuth(), async (c) => {
     throw simpleError('org_not_found', 'Organization not found', { orgId: safeBody.org_id })
   }
 
-  if (!organization.customer_id) {
-    throw simpleError('org_does_not_have_customer', 'Organization does not have a customer id', { orgId: safeBody.org_id })
-  }
-
   if (!(await checkPermission(c, 'org.update_billing', { orgId: safeBody.org_id }))) {
     return quickError(401, 'not_authorized', 'Not authorized', { userId: auth.userId, orgId: safeBody.org_id })
   }
 
-  await updateCustomerEmail(c, organization.customer_id, safeBody.email)
+  if (!organization.customer_id) {
+    throw simpleError('org_does_not_have_customer', 'Organization does not have a customer id', { orgId: safeBody.org_id })
+  }
+
+  const customerId = await ensureOrgStripeCustomerId(c, safeBody.org_id, organization.customer_id)
+  if (!customerId) {
+    return quickError(503, 'customer_provisioning', 'Billing account setup is still in progress. Please try again in a moment.', { retryAfterSeconds: 5 })
+  }
+
+  await updateCustomerEmail(c, customerId, safeBody.email)
 
   // Update supabase
   let updatedOrg: { id: string } | undefined
@@ -79,7 +85,7 @@ app.post('/', middlewareAuth(), async (c) => {
 
   if (updateOrgErr || !updatedOrg) {
     // revert stripe
-    await updateCustomerEmail(c, organization.customer_id, organization.management_email)
+    await updateCustomerEmail(c, customerId, organization.management_email)
     throw simpleError('critical_error', 'Critical error', { updateOrgErr, orgId: safeBody.org_id })
   }
 
@@ -88,8 +94,8 @@ app.post('/', middlewareAuth(), async (c) => {
     name: organization.name,
     management_email: safeBody.email,
     created_by: organization.created_by,
-    customer_id: organization.customer_id,
-  }, organization.customer_id)
+    customer_id: customerId,
+  }, customerId)
 
   return c.json(BRES)
 })
