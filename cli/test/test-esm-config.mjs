@@ -38,16 +38,15 @@ try {
   ].join('\n'))
 
   const out = execFileSync(process.execPath, [cli, 'bundle', 'zip', '--path', 'dist', '--json', '--no-code-check'], { cwd: dir, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] })
-  if (!out.includes('com.example.esmconfig_1.0.0.zip')) {
-    console.error('❌ appId from ES module capacitor.config.ts was not used:\n', out)
-    process.exit(1)
-  }
+  if (!out.includes('com.example.esmconfig_1.0.0.zip'))
+    throw new Error(`appId from ES module capacitor.config.ts was not used:\n${out}`)
   console.log('✅ ES module capacitor.config.ts loaded')
 }
 catch (err) {
   console.error('❌ Failed to load ES module capacitor.config.ts')
   console.error(err.stderr || err)
-  process.exit(1)
+  // exitCode instead of exit() so `finally` still removes the temp project.
+  process.exitCode = 1
 }
 finally {
   rmSync(dir, { recursive: true, force: true })
