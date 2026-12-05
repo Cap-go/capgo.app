@@ -3,6 +3,8 @@ import type { SnippetBlockedAction, SnippetEdgeReplay } from './snippetEdgeAnswe
 import { isRunningVersionAction } from '../plugins/stats_actions.ts'
 import { APP_LOG_DROPPED_ACTIONS } from './appLogSampling.ts'
 import { cloudlog } from './logging.ts'
+import { channelSelfRequestSchema, updateRequestSchema } from './plugin_validation.ts'
+import { safeParseSchema } from './schema_validation.ts'
 import { isSnippetBlockedAction, markSnippetEdgeReplay, SNIPPET_EDGE_REPLAY_DEVICE_MAX_AGE_MS } from './snippetEdgeAnswer.ts'
 
 /**
@@ -426,15 +428,18 @@ function recordDeviceIdentity(body: Record<string, unknown>): { deviceKey: strin
   return { deviceKey, mauKey }
 }
 
-function isDroppedActionRecord(record: SnippetEdgeStatRecord, body: Record<string, unknown>): boolean {
+function isCoalescableRecord(record: SnippetEdgeStatRecord): boolean {
   if (record.e === 'channel_self')
     return true
+  return record.e === 'updates' && !record.a
+}
+
+function isValidCoalescableBody(record: SnippetEdgeStatRecord, body: Record<string, unknown>): boolean {
   if (record.e === 'updates')
-    return !record.a
-  // A dropped-action /stats event with a custom_id can still emit customIdBlocked.
-  return typeof body.action === 'string'
-    && DROPPED_APP_LOG_ACTIONS.has(body.action)
-    && stringField(body, 'custom_id').trim() === ''
+    return safeParseSchema(updateRequestSchema, body).success
+  if (record.e === 'channel_self')
+    return safeParseSchema(channelSelfRequestSchema, body).success
+  return false
 }
 
 function isReplayDeviceStateStale(eventTime: number | undefined, nowMs: number): boolean {
@@ -462,39 +467,30 @@ function canSuppressDeviceState(
   return true
 }
 
-function recordPersistsDeviceState(record: SnippetEdgeStatRecord, body: Record<string, unknown>, nowMs: number): boolean {
+function recordPersistsDeviceState(record: SnippetEdgeStatRecord, nowMs: number): boolean {
   if (isReplayDeviceStateStale(record.t, nowMs))
     return false
-  if (record.e === 'updates' && record.n === 'builtin')
-    return false
-  if (record.e === 'stats')
-    return typeof body.action === 'string' && isRunningVersionAction(body.action)
-  return true
+  return !(record.e === 'updates' && record.n === 'builtin')
 }
 
-function trackDeviceStateFromObject(
+function trackCoalescableState(
   record: SnippetEdgeStatRecord,
   body: Record<string, unknown>,
+  id: { deviceKey: string, mauKey: string },
   lastDeviceState: Map<string, TrackedDeviceState>,
   seenDeviceMau: Set<string>,
   nowMs: number,
 ): void {
-  const id = recordDeviceIdentity(body)
-  if (!id)
-    return
-  if (record.e !== 'channel_self')
+  if (record.e === 'updates')
     seenDeviceMau.add(id.mauKey)
-  if (recordPersistsDeviceState(record, body, nowMs))
+  if (recordPersistsDeviceState(record, nowMs))
     lastDeviceState.set(id.deviceKey, { sig: persistedDeviceStateSignature(body, record.country), eventTime: record.t })
 }
 
-function invalidateBatchDeviceStates(
+function invalidateDeviceStatesFromBatch(
   events: unknown[],
   lastDeviceState: Map<string, TrackedDeviceState>,
 ): void {
-  // A batch can abort early (mixed_app_ids, need_plan_upgrade, validation error)
-  // or update DEVICE_INFO across its events, so clear cached state rather than
-  // assuming every item persisted.
   for (const item of events) {
     if (item && typeof item === 'object' && !Array.isArray(item)) {
       const id = recordDeviceIdentity(item as Record<string, unknown>)
@@ -517,9 +513,8 @@ function manifestFileFailBudgetKey(record: SnippetEdgeStatRecord, body: Record<s
   return `${appId}\0${deviceId}\0${bundleVersion}`
 }
 
-function isRedundantDroppedRecord(
+function isRedundantCoalescableRecord(
   record: SnippetEdgeStatRecord,
-  body: Record<string, unknown>,
   id: { deviceKey: string, mauKey: string },
   stateSig: string,
   lastDeviceState: Map<string, TrackedDeviceState>,
@@ -528,7 +523,7 @@ function isRedundantDroppedRecord(
 ): boolean {
   if (record.e === 'channel_self')
     return canSuppressDeviceState(lastDeviceState.get(id.deviceKey), stateSig, record.t, nowMs)
-  if (!recordPersistsDeviceState(record, body, nowMs))
+  if (!recordPersistsDeviceState(record, nowMs))
     return seenDeviceMau.has(id.mauKey)
   return canSuppressDeviceState(lastDeviceState.get(id.deviceKey), stateSig, record.t, nowMs)
     && seenDeviceMau.has(id.mauKey)
@@ -536,12 +531,12 @@ function isRedundantDroppedRecord(
 
 /**
  * Stateful deterministic per-file filter used while chunking Logpush records:
- * - Tracks the latest persisted DEVICE_INFO state and MAU key across ALL
- *   records (including non-dropped /stats, batches, and other endpoints) so
- *   intervening state changes or rollbacks invalidate coalescing.
- * - Drops a dropped-action record (`channel_self`, `updates` `noNew`/`builtin`,
- *   or dropped `/stats` without `custom_id`) only when it would produce no new
- *   DEVICE_INFO state and no new DEVICE_USAGE MAU key.
+ * - Coalesces validated duplicate `channel_self` and unblocked `updates`
+ *   (`noNew`/`builtin`) records that would produce no new DEVICE_INFO state
+ *   (accounting for the 10m stale-replay cutoff) and no new DEVICE_USAGE MAU key.
+ * - Any intervening `/stats` record, batch, blocked `/updates` record, or
+ *   schema-invalid record is never used to suppress later writes and clears
+ *   cached DEVICE_INFO state so state transitions and rollbacks are preserved.
  * - Caps `download_manifest_file_fail` bursts to 3 files per
  *   `(app_id, device_id, bundleVersion)` per pass.
  */
@@ -552,20 +547,23 @@ function createSnippetEdgeRecordFilter(nowMs = Date.now()): (record: SnippetEdge
   return (record: SnippetEdgeStatRecord) => {
     const parsed = parseJsonSafe(record.b)
     if (Array.isArray(parsed)) {
-      invalidateBatchDeviceStates(parsed, lastDeviceState)
+      invalidateDeviceStatesFromBatch(parsed, lastDeviceState)
       return true
     }
     if (!parsed || typeof parsed !== 'object')
       return true
     const body = parsed as Record<string, unknown>
-    if (isDroppedActionRecord(record, body)) {
-      const id = recordDeviceIdentity(body)
-      if (!id)
+    const id = recordDeviceIdentity(body)
+    if (isCoalescableRecord(record)) {
+      if (!id || !isValidCoalescableBody(record, body)) {
+        if (id)
+          lastDeviceState.delete(id.deviceKey)
         return true
+      }
       const stateSig = persistedDeviceStateSignature(body, record.country)
-      if (isRedundantDroppedRecord(record, body, id, stateSig, lastDeviceState, seenDeviceMau, nowMs))
+      if (isRedundantCoalescableRecord(record, id, stateSig, lastDeviceState, seenDeviceMau, nowMs))
         return false
-      trackDeviceStateFromObject(record, body, lastDeviceState, seenDeviceMau, nowMs)
+      trackCoalescableState(record, body, id, lastDeviceState, seenDeviceMau, nowMs)
       return true
     }
     const failKey = manifestFileFailBudgetKey(record, body)
@@ -575,7 +573,11 @@ function createSnippetEdgeRecordFilter(nowMs = Date.now()): (record: SnippetEdge
         return false
       manifestFailCounts.set(failKey, count + 1)
     }
-    trackDeviceStateFromObject(record, body, lastDeviceState, seenDeviceMau, nowMs)
+    // Non-coalescable records (/stats, blocked /updates) never populate
+    // suppression state (they may fail validation, skip DEVICE_INFO, or take
+    // cancelled/on-prem paths) and invalidate cached DEVICE_INFO state.
+    if (id)
+      lastDeviceState.delete(id.deviceKey)
     return true
   }
 }

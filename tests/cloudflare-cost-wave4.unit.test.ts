@@ -179,33 +179,53 @@ describe('wave 4 Cloudflare cost optimizations', () => {
       }))),
     })).toBe(30)
 
+    const dev1 = '00000000-0000-4000-8000-000000000001'
+    const dev2 = '00000000-0000-4000-8000-000000000002'
+    const devIntervene = '00000000-0000-4000-8000-000000000003'
+    const devInvalid = '00000000-0000-4000-8000-000000000004'
+    const devStale = '00000000-0000-4000-8000-000000000005'
+    const devStaleUp = '00000000-0000-4000-8000-000000000006'
+    const baseUpdateBody = {
+      app_id: 'com.example.app',
+      device_id: dev1,
+      version_name: '1.2.3',
+      version_build: '1.0.0',
+      platform: 'ios',
+      defaultChannel: 'prod',
+      custom_id: 'cid-1',
+      plugin_version: '8.50.0',
+      version_os: '18.0',
+      key_id: 'k1',
+      is_prod: true,
+      is_emulator: false,
+    }
     const repeatedNoNew = {
       e: 'updates' as const,
       n: '1.2.3',
       country: 'US',
-      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd1', version_name: '1.2.3', version_build: '1.0.0', defaultChannel: 'prod', custom_id: 'cid-1', plugin_version: '8.50.0', version_os: '18.0', key_id: 'k1', is_prod: true, is_emulator: false }),
+      b: JSON.stringify(baseUpdateBody),
     }
     const changedCustomIdNoNew = {
       ...repeatedNoNew,
-      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd1', version_name: '1.2.3', version_build: '1.0.0', defaultChannel: 'prod', custom_id: 'cid-2', plugin_version: '8.50.0', version_os: '18.0', key_id: 'k1', is_prod: true, is_emulator: false }),
+      b: JSON.stringify({ ...baseUpdateBody, custom_id: 'cid-2' }),
     }
     const repeatedChannel = {
       e: 'channel_self' as const,
       country: 'US',
-      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd1', version_name: '1.2.3', version_build: '1.0.0', defaultChannel: 'prod', plugin_version: '8.50.0' }),
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: dev1, version_name: '1.2.3', version_build: '1.0.0', platform: 'ios', defaultChannel: 'prod', plugin_version: '8.50.0', is_prod: true, is_emulator: false }),
     }
     const upgradedChannel = {
       e: 'channel_self' as const,
       country: 'US',
-      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd1', version_name: '1.2.3', version_build: '1.0.0', defaultChannel: 'prod', plugin_version: '8.51.0' }),
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: dev1, version_name: '1.2.3', version_build: '1.0.0', platform: 'ios', defaultChannel: 'prod', plugin_version: '8.51.0', is_prod: true, is_emulator: false }),
     }
     const fileFails = ['a.js', 'b.js', 'c.js', 'd.js', 'e.js'].map(file => ({
       e: 'stats' as const,
-      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd1', action: 'download_manifest_file_fail', version_name: `1.3.0:${file}` }),
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: dev1, action: 'download_manifest_file_fail', version_name: `1.3.0:${file}` }),
     }))
     const crash = {
       e: 'stats' as const,
-      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd1', action: 'app_crash', version_name: '1.2.3' }),
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: dev1, action: 'app_crash', version_name: '1.2.3' }),
     }
 
     const coalesced = coalesceSnippetEdgeLogpushRecords([
@@ -227,17 +247,41 @@ describe('wave 4 Cloudflare cost optimizations', () => {
     expect(coalesced.filter(r => r.b.includes('download_manifest_file_fail'))).toHaveLength(3)
     expect(coalesced.filter(r => r.b.includes('app_crash'))).toHaveLength(2)
 
-    // Intervening non-dropped /stats state change invalidates coalescing for a later dropped record.
-    const fgA = {
-      e: 'stats' as const,
-      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd-intervene', action: 'app_moved_to_foreground', version_name: '1.0.0', version_build: '1.0.0', platform: 'ios' }),
+    // Intervening /stats record invalidates coalescing for a later /updates record,
+    // and unknown /stats actions never suppress valid /stats or /updates writes.
+    const updatesInterveneA = {
+      e: 'updates' as const,
+      n: '1.0.0',
+      b: JSON.stringify({ ...baseUpdateBody, device_id: devIntervene, version_name: '1.0.0' }),
     }
     const launchB = {
       e: 'stats' as const,
-      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd-intervene', action: 'app_launch_ready', version_name: '1.1.0', version_build: '1.0.0', platform: 'ios' }),
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: devIntervene, action: 'app_launch_ready', version_name: '1.1.0', version_build: '1.0.0', platform: 'ios', version_os: '18.0', is_prod: true, is_emulator: false }),
     }
-    const intervened = coalesceSnippetEdgeLogpushRecords([fgA, launchB, fgA])
-    expect(intervened).toHaveLength(3)
+    expect(coalesceSnippetEdgeLogpushRecords([updatesInterveneA, launchB, updatesInterveneA])).toHaveLength(3)
+
+    const futureAction = {
+      e: 'stats' as const,
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: dev2, action: 'future_action', version_name: '1.0.0', version_build: '1.0.0', platform: 'ios', version_os: '18.0', is_prod: true, is_emulator: false }),
+    }
+    const fgAfterUnknown = {
+      e: 'stats' as const,
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: dev2, action: 'app_moved_to_foreground', version_name: '1.0.0', version_build: '1.0.0', platform: 'ios', version_os: '18.0', is_prod: true, is_emulator: false }),
+    }
+    expect(coalesceSnippetEdgeLogpushRecords([futureAction, fgAfterUnknown])).toHaveLength(2)
+
+    // Schema-invalid /updates payloads never populate coalescing state for subsequent valid records.
+    const invalidUpdates = {
+      e: 'updates' as const,
+      n: '1.2.3',
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: devInvalid, version_name: '1.2.3', version_build: '1.0.0' }),
+    }
+    const validUpdates = {
+      e: 'updates' as const,
+      n: '1.2.3',
+      b: JSON.stringify({ ...baseUpdateBody, device_id: devInvalid }),
+    }
+    expect(coalesceSnippetEdgeLogpushRecords([invalidUpdates, validUpdates])).toEqual([invalidUpdates, validUpdates])
 
     // Non-running target-version actions (like download_complete) do not persist DEVICE_INFO,
     // so a subsequent foreground on the downloaded bundle must not be dropped as redundant.
@@ -300,7 +344,7 @@ describe('wave 4 Cloudflare cost optimizations', () => {
 
     // Stale (>10m) and near-cutoff (>5m) replays must not suppress newer fresh DEVICE_INFO writes.
     const nowMs = 1_700_000_000_000
-    const staleChannel = { ...repeatedChannel, b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd-stale', version_name: '1.2.3', version_build: '1.0.0' }), t: nowMs - 11 * 60_000 }
+    const staleChannel = { ...repeatedChannel, b: JSON.stringify({ app_id: 'com.example.app', device_id: devStale, version_name: '1.2.3', version_build: '1.0.0', platform: 'ios', is_prod: true, is_emulator: false }), t: nowMs - 11 * 60_000 }
     const freshChannel = { ...staleChannel, t: nowMs - 9 * 60_000 }
     const newerFreshChannel = { ...staleChannel, t: nowMs - 60_000 }
     const duplicateFreshChannel = { ...staleChannel, t: nowMs - 30_000 }
@@ -310,7 +354,7 @@ describe('wave 4 Cloudflare cost optimizations', () => {
       newerFreshChannel,
     ])
 
-    const staleNoNew = { e: 'updates' as const, n: '1.2.3', b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd-stale-up', version_name: '1.2.3', version_build: '1.0.0' }), t: nowMs - 11 * 60_000 }
+    const staleNoNew = { e: 'updates' as const, n: '1.2.3', b: JSON.stringify({ ...baseUpdateBody, device_id: devStaleUp }), t: nowMs - 11 * 60_000 }
     const freshNoNew = { ...staleNoNew, t: nowMs - 9 * 60_000 }
     expect(coalesceSnippetEdgeLogpushRecords([staleNoNew, freshNoNew], nowMs)).toEqual([staleNoNew, freshNoNew])
 
@@ -338,12 +382,12 @@ describe('wave 4 Cloudflare cost optimizations', () => {
     const duplicate = {
       e: 'updates' as const,
       n: '1.2.3',
-      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd1', version_name: '1.2.3', version_build: '1.0.0' }),
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: '00000000-0000-4000-8000-000000000011', version_name: '1.2.3', version_build: '1.0.0', platform: 'ios', plugin_version: '8.50.0', is_prod: true, is_emulator: false }),
     }
     const tail = {
       e: 'updates' as const,
       n: '1.2.3',
-      b: JSON.stringify({ app_id: 'com.example.app', device_id: 'd2', version_name: '1.2.3', version_build: '1.0.0' }),
+      b: JSON.stringify({ app_id: 'com.example.app', device_id: '00000000-0000-4000-8000-000000000012', version_name: '1.2.3', version_build: '1.0.0', platform: 'ios', plugin_version: '8.50.0', is_prod: true, is_emulator: false }),
     }
     const toLine = (record: typeof duplicate) => JSON.stringify({
       ResponseHeaders: {
@@ -375,7 +419,7 @@ describe('wave 4 Cloudflare cost optimizations', () => {
     expect(sent).toHaveLength(1)
     const unpacked = await unpackSnippetEdgeChunk(sent[0]![0]!)
     expect(unpacked).toHaveLength(1)
-    expect(JSON.parse(unpacked[0]!.b).device_id).toBe('d2')
+    expect(JSON.parse(unpacked[0]!.b).device_id).toBe('00000000-0000-4000-8000-000000000012')
   })
 
   it('samples additional high-volume diagnostic actions while keeping live-update and crash metrics unsampled', () => {
