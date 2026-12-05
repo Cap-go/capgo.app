@@ -1,6 +1,6 @@
 ---
 name: capgo-ota-native-compatibility
-description: Keeps a Capacitor app shippable with Capgo live updates when native plugins are added, removed, or upgraded, instead of treating every native dependency change as a breaking change that needs a store release first. Covers runtime feature detection (Capacitor.isPluginAvailable, native method headers, UNIMPLEMENTED errors), native plugin version gates with getPluginVersion and getBuiltinVersion, hiding or degrading features on older binaries, removing plugins safely, the Capgo CLI compatibility check (Bundle NOT compatible, new_plugin, --accept-incompatible, --fail-on-incompatible, --auto-min-update-version), and when a store release is truly required. Do not use for first-time Capgo setup (capgo-live-updates), channel and rollout design (capgo-release-workflows), or Capacitor major version upgrades (capacitor-app-upgrades).
+description: Keeps a Capacitor app shippable with Capgo live updates when native plugins are added, removed, or upgraded, instead of treating every native dependency change as a breaking change that needs a store release first. Covers runtime feature detection (Capacitor.isPluginAvailable, native method headers, UNIMPLEMENTED errors), native plugin version gates with getPluginVersion and getBuiltinVersion, hiding or degrading features on older binaries, removing plugins safely, the Capgo CLI compatibility check (Bundle NOT compatible, new_plugin, --accept-incompatible, --fail-on-incompatible, --min-update-version), and when a store release is truly required. Do not use for first-time Capgo setup (capgo-live-updates), channel and rollout design (capgo-release-workflows), or Capacitor major version upgrades (capacitor-app-upgrades).
 ---
 
 # Capgo OTA Native Compatibility
@@ -37,10 +37,10 @@ The CLI cannot see your guards. Once the code below is in place, upload with `--
 
 ```bash
 npx @capgo/cli@latest channel set production --disable-auto-update metadata
-npx @capgo/cli@latest bundle upload --channel production --auto-min-update-version   # or --min-update-version <first-native-version>
+npx @capgo/cli@latest bundle upload --channel production --min-update-version <first-native-version>
 ```
 
-The minimum update version is enforced only on a `metadata` channel. With the default `major` policy, old binaries of the same major version still receive the bundle, and a `metadata` channel without a minimum version rejects the upload.
+The minimum update version is enforced only on a `metadata` channel. With the default `major` policy, old binaries of the same major version still receive the bundle, and a `metadata` channel without a minimum version rejects the upload. Pass the first native version that ships the change explicitly: `--auto-min-update-version` keeps the channel's previous minimum when the native package list looks unchanged (for example a permission or entitlement change), so old binaries would stay eligible.
 
 ## Procedure
 
@@ -82,7 +82,7 @@ import { Capacitor } from '@capacitor/core';
 export const hasPlugin = (name: string) => Capacitor.isPluginAvailable(name);
 
 export function hasNativeMethod(plugin: string, method: string): boolean {
-  if (!Capacitor.isNativePlatform()) return Capacitor.isPluginAvailable(plugin);
+  if (!Capacitor.isNativePlatform()) return false; // native-only check; web needs its own capability test
   const headers = (Capacitor as unknown as { PluginHeaders?: { name: string; methods: { name: string }[] }[] }).PluginHeaders ?? [];
   return headers.some((h) => h.name === plugin && h.methods.some((m) => m.name === method));
 }
@@ -98,7 +98,10 @@ Most Capgo plugins expose `getPluginVersion()`, which returns the **native** ver
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
 import { nativePluginAtLeast } from './native-capabilities';
 
-if (await nativePluginAtLeast(() => CapacitorUpdater.getPluginVersion(), '7.10.0')) {
+// Declare once at module scope: the function reference is the per-launch cache key.
+const updaterVersion = () => CapacitorUpdater.getPluginVersion();
+
+if (await nativePluginAtLeast(updaterVersion, '7.10.0')) {
   // use the new option
 } else {
   // old path
@@ -149,6 +152,6 @@ Also check the channel's `disable_auto_update` policy: the default `major` block
 | `isPluginAvailable` always false | Used the npm name; use the `registerPlugin` name |
 | `isPluginAvailable` true on web but calls fail | Plugin has a partial web implementation; also check `Capacitor.isNativePlatform()` |
 | Feature works on new binary only after restart | Expected for a newly installed binary; nothing to fix |
-| Upload says `Bundle NOT compatible` | Guard the flagged plugins, then `--accept-incompatible`; or ship native first, set the channel to `metadata`, and upload with `--auto-min-update-version` |
+| Upload says `Bundle NOT compatible` | Guard the flagged plugins, then `--accept-incompatible`; or ship native first, set the channel to `metadata`, and upload with `--min-update-version <first-native-version>` |
 | `getPluginVersion` rejects with `UNIMPLEMENTED` | Native plugin predates the method; treat as too old |
 | Change needs a new permission or entitlement | Cannot be guarded; ship a store release first, then use a `metadata` channel and a min update version |

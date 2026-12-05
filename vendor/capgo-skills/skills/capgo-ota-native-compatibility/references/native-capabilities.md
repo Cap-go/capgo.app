@@ -12,9 +12,12 @@ export function hasPlugin(name: string): boolean {
   return Capacitor.isPluginAvailable(name);
 }
 
-/** True when the installed binary exposes this native method. Uses the header Capacitor injects at startup. */
+/**
+ * True when the installed binary exposes this native method. Uses the header Capacitor injects at startup.
+ * Always false on web: a registered web class does not prove the method is implemented there.
+ */
 export function hasNativeMethod(plugin: string, method: string): boolean {
-  if (!Capacitor.isNativePlatform()) return Capacitor.isPluginAvailable(plugin);
+  if (!Capacitor.isNativePlatform()) return false;
   const headers = (Capacitor as unknown as { PluginHeaders?: PluginHeader[] }).PluginHeaders ?? [];
   return headers.some((h) => h.name === plugin && h.methods.some((m) => m.name === method));
 }
@@ -49,7 +52,10 @@ export async function nativePluginAtLeast(
   if (!versionCache.has(getVersion)) {
     versionCache.set(
       getVersion,
-      getVersion().then((r) => r.version).catch(() => null),
+      Promise.resolve()
+        .then(getVersion)
+        .then((r) => r.version)
+        .catch(() => null),
     );
   }
   const version = await versionCache.get(getVersion)!;
@@ -65,9 +71,12 @@ New plugin:
 
 ```ts
 import { NativeBiometric } from '@capgo/capacitor-native-biometric';
+import { Capacitor } from '@capacitor/core';
 import { hasPlugin } from './native-capabilities';
 
-export const canUseBiometrics = () => hasPlugin('NativeBiometric');
+// The plugin's web implementation does not authenticate, so require a native platform.
+// Browsers need a separate, real authentication path.
+export const canUseBiometrics = () => Capacitor.isNativePlatform() && hasPlugin('NativeBiometric');
 
 // In the UI: render the "Unlock with Face ID" button only when canUseBiometrics() is true.
 export async function unlock() {
