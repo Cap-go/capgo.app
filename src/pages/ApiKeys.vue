@@ -2,9 +2,9 @@
 import type { TableColumn } from '~/components/comp_def'
 import type { Database } from '~/types/database.types'
 import { VueDatePicker } from '@vuepic/vue-datepicker'
-import { useDark, useEventListener, useNow } from '@vueuse/core'
+import { useDark, useNow } from '@vueuse/core'
 import dayjs from 'dayjs'
-import { computed, h, nextTick, ref, watch } from 'vue'
+import { computed, h, nextTick, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import IconArrowPath from '~icons/heroicons/arrow-path'
@@ -20,6 +20,7 @@ import ApiKeyHiddenScopeNotice from '~/components/ApiKeyHiddenScopeNotice.vue'
 import FormField from '~/components/forms/FormField.vue'
 import RoleCapabilitiesHint from '~/components/forms/RoleCapabilitiesHint.vue'
 import ChannelPermissionOverridesPanel from '~/components/permissions/ChannelPermissionOverridesPanel.vue'
+import { useAnchorPopover } from '~/composables/useAnchorPopover'
 import {
   clearApiKeyScopeFilters,
   confirmApiKeyDeletion,
@@ -42,7 +43,6 @@ import { useMainStore } from '~/stores/main'
 import { getRbacRoleI18nKey, useOrganizationStore } from '~/stores/organization'
 import { rules, validateField } from '~/utils/formValidation'
 import { buildLoginCliCommand } from '~/utils/onboardingSetupMode'
-import { OVERLAY_INSETS_CHANGE, overlayBounds } from '~/utils/overlayBounds'
 import '@vuepic/vue-datepicker/dist/main.css'
 
 interface Role {
@@ -73,10 +73,7 @@ interface ScopeBadgeItem {
 interface ScopePickerState {
   title: string
   items: ScopeBadgeItem[]
-  x: number
-  y: number
   width: number
-  maxHeight: number
 }
 
 interface ApiKeyBindingInput {
@@ -112,8 +109,17 @@ const hasUserChangedScopeFilters = ref(false)
 const hasInitialScopeFilterInUrl = new URLSearchParams(window.location.search).has('filter')
 const defaultScopeFilterKey = ref<string | null>(null)
 const scopePicker = ref<ScopePickerState | null>(null)
-const scopePickerPanel = ref<HTMLElement | null>(null)
-let scopePickerTrigger: HTMLElement | null = null
+const scopePickerPanel = shallowRef<HTMLElement | null>(null)
+const scopePickerTrigger = shallowRef<HTMLButtonElement | null>(null)
+// Shared anchored-panel behavior: placement between the native bars and keyboard,
+// outside click, Escape, and repositioning on scroll, resize and keyboard changes.
+const {
+  isOpen: scopePickerOpen,
+  popoverStyle: scopePickerStyle,
+  openPanel: openScopePanel,
+  closePanel: closeScopePanel,
+  updatePopoverPosition: placeScopePicker,
+} = useAnchorPopover({ triggerRef: scopePickerTrigger, popoverRef: scopePickerPanel, defaultWidth: 340 })
 const scopePickerQuery = ref('')
 const capgo = useConsole()
 const keys = ref<ApiKeyRow[]>([])
@@ -372,7 +378,7 @@ function isScopeItemActive(item: ScopeBadgeItem) {
 }
 
 function closeScopePicker() {
-  scopePickerTrigger = null
+  closeScopePanel()
   scopePicker.value = null
   scopePickerQuery.value = ''
 }
@@ -385,55 +391,24 @@ function selectScopeItem(item: ScopeBadgeItem) {
   closeScopePicker()
 }
 
-// Fit the picker in the band between the native bars and the keyboard. The cap is
-// set on the rendered panel before measuring it, so its real height drives placement.
-function placeScopePicker() {
-  const picker = scopePicker.value
-  if (!picker || !scopePickerTrigger?.isConnected)
-    return
-  const rect = scopePickerTrigger.getBoundingClientRect()
-  const bounds = overlayBounds()
-  const minY = bounds.top + 16
-  const maxBottom = bounds.bottom - 16
-  const maxHeight = Math.max(0, maxBottom - minY)
-  const panel = scopePickerPanel.value
-  if (panel)
-    panel.style.maxHeight = `${Math.round(maxHeight)}px`
-  const estimate = 76 + picker.items.length * 44
-  const height = Math.min(panel?.offsetHeight || estimate, maxHeight)
-  const belowY = rect.bottom + 8
-  picker.y = belowY + height <= maxBottom
-    ? belowY
-    : Math.max(minY, Math.min(rect.top - height - 8, maxBottom - height))
-  picker.maxHeight = maxHeight
-}
-
 function openScopePicker(event: MouseEvent, label: string, items: ScopeBadgeItem[]) {
-  scopePickerTrigger = event.currentTarget as HTMLElement
-  const rect = scopePickerTrigger.getBoundingClientRect()
-  const width = Math.min(340, window.innerWidth - 32)
-  const x = Math.min(Math.max(16, rect.left), window.innerWidth - width - 16)
-
+  scopePickerTrigger.value = event.currentTarget as HTMLButtonElement
   scopePicker.value = {
     title: `${capitalizeLabel(label)} (${items.length})`,
     items,
-    x,
-    y: rect.bottom + 8,
-    width,
-    maxHeight: 0,
+    width: Math.min(340, window.innerWidth - 32),
   }
   scopePickerQuery.value = ''
-  placeScopePicker()
-  void nextTick(placeScopePicker)
+  void openScopePanel()
 }
 
-function onScopePickerViewportChange() {
-  if (scopePicker.value)
-    placeScopePicker()
-}
-
-useEventListener(window, 'resize', onScopePickerViewportChange)
-useEventListener(window, OVERLAY_INSETS_CHANGE, onScopePickerViewportChange)
+// Outside click or Escape closed the panel: drop the picker state too.
+watch(scopePickerOpen, (open) => {
+  if (!open) {
+    scopePicker.value = null
+    scopePickerQuery.value = ''
+  }
+})
 
 const filteredScopePickerItems = computed(() => {
   if (!scopePicker.value)
@@ -1895,15 +1870,15 @@ getKeys()
 
       <Teleport to="body">
         <div
-          v-if="scopePicker"
+          v-if="scopePicker && scopePickerOpen"
           class="fixed inset-0 z-40"
           @click="closeScopePicker"
         />
         <div
-          v-if="scopePicker"
+          v-if="scopePicker && scopePickerOpen"
           ref="scopePickerPanel"
           class="fixed z-50 flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-800"
-          :style="{ left: `${scopePicker.x}px`, top: `${scopePicker.y}px`, width: `${scopePicker.width}px`, maxHeight: scopePicker.maxHeight ? `${Math.round(scopePicker.maxHeight)}px` : undefined }"
+          :style="{ ...scopePickerStyle, width: `${scopePicker.width}px` }"
           role="dialog"
           :aria-label="scopePicker.title"
         >
