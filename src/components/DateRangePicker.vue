@@ -501,18 +501,21 @@ function presetButtonClass(active: boolean, disabled: boolean) {
   color: var(--drp-text);
 }
 
-.date-range-trigger:hover {
-  filter: brightness(1.05);
-}
-
 .date-range-trigger-icon,
 .date-range-trigger-chevron {
   color: var(--drp-text-muted);
 }
 
-.date-range-trigger:hover .date-range-trigger-icon,
-.date-range-trigger:hover .date-range-trigger-chevron {
-  color: var(--drp-text);
+/* Touch screens keep :hover after a tap; only mouse pointers get it. */
+@media (hover: hover) and (pointer: fine) {
+  .date-range-trigger:hover {
+    filter: brightness(1.05);
+  }
+
+  .date-range-trigger:hover .date-range-trigger-icon,
+  .date-range-trigger:hover .date-range-trigger-chevron {
+    color: var(--drp-text);
+  }
 }
 
 .date-range-popover {
