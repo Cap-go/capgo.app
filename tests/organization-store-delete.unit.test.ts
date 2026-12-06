@@ -831,6 +831,13 @@ describe('organization store eviction and fallback selection', () => {
     const countSharedCalls = () => mockUpdateDashboard.mock.calls.filter(([orgId]) => orgId === 'org-shared').length
 
     try {
+      // Setting auth before an organization is selected must not wipe the persisted org ID.
+      mainStore.auth = undefined
+      await nextTick()
+      mainStore.auth = { id: 'auth-user-initial' }
+      await nextTick()
+      expect(localStorage.removeItem).not.toHaveBeenCalled()
+
       store.getAllOrgs().set(org.gid, org)
       store.currentOrganization = org
       await nextTick()

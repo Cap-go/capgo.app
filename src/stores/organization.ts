@@ -414,8 +414,10 @@ export const useOrganizationStore = defineStore('organization', () => {
   // changes (not when a settings save or a signed logo replaces the object).
   watch([() => currentOrganization.value?.gid, stripeEnabled, () => main.auth?.id], async ([currentOrganizationId, , currentAuthId], [previousOrganizationId, , previousAuthId]) => {
     if (!currentOrganizationId) {
-      useDashboardAppsStore().reset()
-      localStorage.removeItem(STORAGE_KEY)
+      if (previousOrganizationId) {
+        useDashboardAppsStore().reset()
+        localStorage.removeItem(STORAGE_KEY)
+      }
       return
     }
     if (previousAuthId !== currentAuthId && !currentAuthId)
