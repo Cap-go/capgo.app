@@ -131,7 +131,6 @@ declare module 'vue' {
     GitHubProfileDialog: typeof import('./components/dashboard/GitHubProfileDialog.vue')['default']
     GroupsRbacManager: typeof import('./components/organization/GroupsRbacManager.vue')['default']
     HistoryTable: typeof import('./components/tables/HistoryTable.vue')['default']
-    IIonCopyOutline: typeof import('~icons/ion/copy-outline')['default']
     InfoPopover: typeof import('./components/InfoPopover.vue')['default']
     InfoRow: typeof import('./components/package/InfoRow.vue')['default']
     InviteTeammateModal: typeof import('./components/dashboard/InviteTeammateModal.vue')['default']
