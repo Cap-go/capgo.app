@@ -39,13 +39,10 @@ async function drainOnce() {
   const pool = getSetupPool()
   // Fast path: when no DB writes enqueued sync work since the last request,
   // skip marker updates, cooldown clearing, and the HTTP drain round-trip.
-  const deadline = Date.now() + DRAIN_TIMEOUT_MS
-  if (!(await hasPendingPluginStateSync(pool))) {
-    // A QueueDispatcher-driven sync drain may still have left a cache purge queued.
-    await drainUpdatesCachePurge(pool, deadline)
+  if (!(await hasPendingPluginStateSync(pool)))
     return
-  }
 
+  const deadline = Date.now() + DRAIN_TIMEOUT_MS
   while (Date.now() < deadline) {
     // Local SQLite KV has no 1-write/sec rate limit; clear test cooldowns so
     // back-to-back mutations in the same test file drain immediately.
@@ -64,37 +61,11 @@ async function drainOnce() {
     if (body?.failed)
       throw new Error(`plugin state sync failed for ${body.failed} app(s)`)
     // Only an empty pending queue proves that the writer has caught up with fixtures.
-    if (!(await hasPendingPluginStateSync(pool))) {
-      await drainUpdatesCachePurge(pool, deadline)
+    if (!(await hasPendingPluginStateSync(pool)))
       return
-    }
     await new Promise(resolve => setTimeout(resolve, 50))
   }
   throw new Error('plugin state sync did not settle')
-}
-
-/**
- * The local QueueDispatcher also runs sync drains from database wakeups. Those
- * leave the plugin cache purge to the purge queue instead of purging inline,
- * so an empty sync queue alone does not mean /updates answers from the new
- * state: drain the purge queue too.
- */
-async function drainUpdatesCachePurge(pool: Pool, deadline: number) {
-  while (Date.now() < deadline) {
-    const { rows } = await pool.query<{ pending: boolean }>('SELECT EXISTS (SELECT 1 FROM public.updates_cache_purge_pending) AS pending')
-    if (!rows[0].pending)
-      return
-    const response = await originalFetch(`${CLOUDFLARE_API_URL}/triggers/updates_cache_purge`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'apisecret': API_SECRET },
-      body: JSON.stringify({ wake: true }),
-    })
-    await response.body?.cancel()
-    if (!response.ok)
-      throw new Error(`updates cache purge drain failed: ${response.status}`)
-    await new Promise(resolve => setTimeout(resolve, 250))
-  }
-  throw new Error('updates cache purge did not settle')
 }
 
 /** Drains the sync queue; concurrent callers share one drain. */
