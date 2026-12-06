@@ -60,6 +60,7 @@ export function trackKeyboardInset(events: KeyboardInsetEvents) {
   const root = document.documentElement
   let keyboardHeight = 0
   let baselineHeight = window.innerHeight
+  let baselineWidth = window.innerWidth
   let overlap = 0
   let revealFrame = 0
 
@@ -88,8 +89,13 @@ export function trackKeyboardInset(events: KeyboardInsetEvents) {
     apply()
   })
   window.addEventListener('resize', () => {
-    if (keyboardHeight === 0)
+    // A width change is a rotation, not the keyboard: the old baseline no longer applies.
+    // If the WebView is also shrunk for the keyboard at that moment, the overlap overshoots
+    // until the keyboard closes, which leaves extra space rather than hiding fields.
+    if (keyboardHeight === 0 || window.innerWidth !== baselineWidth) {
       baselineHeight = window.innerHeight
+      baselineWidth = window.innerWidth
+    }
     apply()
     scheduleReveal()
   })
