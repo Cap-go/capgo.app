@@ -43,6 +43,7 @@ import { getRbacRoleI18nKey, useOrganizationStore } from '~/stores/organization'
 import { rules, validateField } from '~/utils/formValidation'
 import { buildLoginCliCommand } from '~/utils/onboardingSetupMode'
 import '@vuepic/vue-datepicker/dist/main.css'
+import { overlayBounds } from '~/utils/overlayBounds'
 
 interface Role {
   id: string
@@ -386,10 +387,11 @@ function openScopePicker(event: MouseEvent, label: string, items: ScopeBadgeItem
   const width = Math.min(340, window.innerWidth - 32)
   const estimatedHeight = Math.min(384, 76 + items.length * 44)
   const x = Math.min(Math.max(16, rect.left), window.innerWidth - width - 16)
+  const bounds = overlayBounds()
   const belowY = rect.bottom + 8
-  const y = belowY + estimatedHeight <= window.innerHeight
+  const y = belowY + estimatedHeight <= bounds.bottom - 16
     ? belowY
-    : Math.max(16, rect.top - estimatedHeight - 8)
+    : Math.max(bounds.top + 16, rect.top - estimatedHeight - 8)
 
   scopePicker.value = {
     title: `${capitalizeLabel(label)} (${items.length})`,

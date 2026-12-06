@@ -15,6 +15,7 @@ import { resolveImagePath } from '~/services/storage'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
+import { overlayBounds } from '~/utils/overlayBounds'
 
 type OrganizationInvitationTarget = Pick<Organization, 'gid' | 'name' | 'role' | 'is_invite'>
 
@@ -107,9 +108,10 @@ function placeCompactMenu() {
   const menuWidth = Math.max(menu.value?.offsetWidth || 288, 288)
   const menuHeight = menu.value?.offsetHeight || 0
   const left = Math.max(8, Math.min(rect.right + 8, window.innerWidth - menuWidth - 8))
+  const bounds = overlayBounds()
   let top = trigger.getBoundingClientRect().top
-  if (menuHeight && top + menuHeight > window.innerHeight - 8) {
-    top = Math.max(8, window.innerHeight - menuHeight - 8)
+  if (menuHeight && top + menuHeight > bounds.bottom - 8) {
+    top = Math.max(bounds.top + 8, bounds.bottom - menuHeight - 8)
   }
   compactMenuStyle.value = {
     top: `${Math.round(top)}px`,

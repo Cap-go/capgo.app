@@ -4,6 +4,7 @@ import { nextTick, onUnmounted, ref, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import IconExternalLink from '~icons/heroicons/arrow-top-right-on-square'
 import IconInformationCircle from '~icons/heroicons/information-circle'
+import { overlayBounds } from '~/utils/overlayBounds'
 
 withDefaults(defineProps<{
   /** Optional visible label next to the icon. */
@@ -64,16 +65,18 @@ function placePanel() {
 
   const gap = 8
   const panelHeight = panel.value?.offsetHeight || 220
-  const spaceBelow = window.innerHeight - rect.bottom - gap
-  const spaceAbove = rect.top - gap
+  const bounds = overlayBounds()
+  const spaceBelow = bounds.bottom - rect.bottom - gap
+  const spaceAbove = rect.top - bounds.top - gap
   const placeAbove = spaceBelow < panelHeight && spaceAbove > spaceBelow
 
   let top = placeAbove
     ? Math.round(rect.top - gap - panelHeight)
     : Math.round(rect.bottom + gap)
 
-  const maxTop = Math.max(8, window.innerHeight - panelHeight - 8)
-  top = Math.max(8, Math.min(top, maxTop))
+  const minTop = bounds.top + 8
+  const maxTop = Math.max(minTop, bounds.bottom - panelHeight - 8)
+  top = Math.max(minTop, Math.min(top, maxTop))
 
   panelPos.value = { top, left }
 }

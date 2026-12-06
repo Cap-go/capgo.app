@@ -15,6 +15,7 @@ import {
   getDateRangeForPreset,
 } from '~/services/dateRange'
 import '@vuepic/vue-datepicker/dist/main.css'
+import { overlayBounds } from '~/utils/overlayBounds'
 
 const props = withDefaults(defineProps<{
   modelValue?: [Date, Date] | null
@@ -152,9 +153,12 @@ function updatePopoverPosition() {
   const height = popoverRef.value?.offsetHeight || 0
   // Right-align with the trigger, but never spill past either viewport edge.
   const left = Math.min(Math.max(margin, rect.right - width), window.innerWidth - width - margin)
+  const bounds = overlayBounds()
+  const minTop = bounds.top + margin
+  const maxBottom = bounds.bottom - margin
   let top = rect.bottom + 8
-  if (height && top + height > window.innerHeight - margin)
-    top = Math.max(margin, Math.min(rect.top - height - 8, window.innerHeight - height - margin))
+  if (height && top + height > maxBottom)
+    top = Math.max(minTop, Math.min(rect.top - height - 8, maxBottom - height))
   popoverStyle.value = {
     top: `${Math.round(top)}px`,
     left: `${Math.round(Math.max(margin, left))}px`,

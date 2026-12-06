@@ -1,6 +1,7 @@
 import type { Ref, ShallowRef } from 'vue'
 import { onClickOutside, onKeyStroke } from '@vueuse/core'
 import { nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { overlayBounds } from '~/utils/overlayBounds'
 
 export interface UseAnchorPopoverOptions {
   triggerRef: Readonly<ShallowRef<HTMLButtonElement | null>>
@@ -33,8 +34,10 @@ export function useAnchorPopover(options: UseAnchorPopoverOptions) {
     const margin = 12
     const gap = 8
     const viewportW = window.innerWidth
-    const viewportH = window.innerHeight
-    const maxHeight = Math.max(160, viewportH - margin * 2)
+    const bounds = overlayBounds()
+    const minTop = bounds.top + margin
+    const maxBottom = bounds.bottom - margin
+    const maxHeight = Math.max(160, maxBottom - minTop)
     const panel = popoverRef.value
     const panelWidth = Math.min(panel?.offsetWidth || defaultWidth, viewportW - margin * 2)
     const panelHeight = Math.min(panel?.offsetHeight || 0, maxHeight)
@@ -44,9 +47,9 @@ export function useAnchorPopover(options: UseAnchorPopoverOptions) {
     left = Math.max(margin, left)
 
     let top = rect.bottom + gap
-    if (panelHeight && top + panelHeight > viewportH - margin)
+    if (panelHeight && top + panelHeight > maxBottom)
       top = rect.top - panelHeight - gap
-    top = Math.min(Math.max(margin, top), viewportH - margin - (panelHeight || 0))
+    top = Math.max(minTop, Math.min(top, maxBottom - (panelHeight || 0)))
 
     popoverStyle.value = {
       top: `${Math.round(top)}px`,
