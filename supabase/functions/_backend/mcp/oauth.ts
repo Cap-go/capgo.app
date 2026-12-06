@@ -441,7 +441,7 @@ async function handleRefreshGrant(c: McpContext, params: Record<string, string>)
        JOIN public.apikeys a ON a.id = r.apikey_id
        WHERE r.refresh_token_hash = $1 AND r.refresh_expires_at > now() AND r.encrypted_refresh_token IS NOT NULL
          AND a.expires_at IS NOT NULL AND a.expires_at + make_interval(secs => $2) > now()
-       FOR UPDATE OF r`,
+       FOR UPDATE OF r, a`,
       [refreshHash, REFRESH_TOKEN_GRACE_SECONDS],
     )
     const row = rows[0]
@@ -458,6 +458,7 @@ async function handleRefreshGrant(c: McpContext, params: Record<string, string>)
     if (!await tokenIsCurrentKey(row.key, row.key_hash, accessToken))
       return null
     const encrypted = await encryptWithCode(accessToken, nextRefreshToken)
+    // Key row is locked above, so a concurrent expiry edit or regeneration cannot land between the checks and this write.
     // Stay within the strictest max key lifetime of the orgs this key is bound to (enforced by a trigger too).
     const { rows: keyRows } = await tx.query<{ expires_at: string }>(
       `UPDATE public.apikeys a
@@ -467,9 +468,9 @@ async function handleRefreshGrant(c: McpContext, params: Record<string, string>)
          JOIN public.orgs o ON o.id = rb.org_id
          WHERE rb.principal_type = public.rbac_principal_apikey() AND rb.principal_id = a.rbac_id
        ), $2::integer)))
-       WHERE a.id = $1
+       WHERE a.id = $1 AND a.expires_at IS NOT NULL AND a.expires_at + make_interval(secs => $3) > now()
        RETURNING a.expires_at`,
-      [row.apikey_id, row.apikey_lifetime_seconds],
+      [row.apikey_id, row.apikey_lifetime_seconds, REFRESH_TOKEN_GRACE_SECONDS],
     )
     const apikeyExpiresAt = keyRows[0]?.expires_at ?? null
     if (!apikeyExpiresAt)
@@ -581,14 +582,14 @@ app.post(`${MCP_OAUTH_PATH}/revoke`, async (c) => {
   try {
     const tokenHash = await sha256Hex(token)
     await withPg(c, pg => withPgTransaction(pg, async (tx) => {
-      // Lock the grant rows before deleting the key, in the same order as the refresh grant (request row, then key),
-      // so a concurrent refresh waits instead of deadlocking.
+      // Lock the grant and key rows before deleting the key, like the refresh grant does, so a concurrent refresh,
+      // expiry edit or regeneration waits instead of deadlocking or slipping in between the check and the delete.
       const { rows: refreshRows } = await tx.query<{ apikey_id: number, encrypted_refresh_token: string | null, key: string | null, key_hash: string | null }>(
         `SELECT r.apikey_id, r.encrypted_refresh_token, a.key, a.key_hash
          FROM public.mcp_oauth_requests r
          JOIN public.apikeys a ON a.id = r.apikey_id
          WHERE r.refresh_token_hash = $1
-         FOR UPDATE OF r`,
+         FOR UPDATE OF r, a`,
         [tokenHash],
       )
       const refreshGrant = refreshRows[0]
@@ -604,7 +605,7 @@ app.post(`${MCP_OAUTH_PATH}/revoke`, async (c) => {
         `SELECT r.id FROM public.mcp_oauth_requests r
          JOIN public.apikeys a ON a.id = r.apikey_id
          WHERE a.key = $1 OR a.key_hash = $2
-         FOR UPDATE OF r`,
+         FOR UPDATE OF r, a`,
         [token, tokenHash],
       )
       await tx.query(
