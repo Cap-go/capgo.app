@@ -3,6 +3,105 @@ import { onClickOutside, onKeyStroke } from '@vueuse/core'
 import { nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { OVERLAY_INSETS_CHANGE, overlayBounds } from '~/utils/overlayBounds'
 
+export interface UseAnchorPlacementOptions {
+  /** Element the panel is placed against. */
+  anchor: () => HTMLElement | null | undefined
+  panelRef: Readonly<Ref<HTMLElement | null>>
+  /** Whether the panel is shown; listeners only reposition while it is. */
+  active: () => boolean
+  /** Fallback panel width before first layout measure. */
+  defaultWidth?: number
+  /** `below`: under the anchor (flips above when it does not fit). `end`: beside its right edge. */
+  side?: 'below' | 'end'
+  /** Horizontal alignment for `below` placement. */
+  align?: 'start' | 'end'
+  /** Element whose right edge `end` placement starts from (defaults to the anchor). */
+  sideAnchor?: () => HTMLElement | null | undefined
+  /** Distance kept from the viewport and native-bar edges. */
+  margin?: number
+  /** Extra height cap in px (e.g. a design max); the band between the native bars always applies. */
+  maxHeight?: () => number
+}
+
+/**
+ * Shared placement for teleported, viewport-fixed panels: keeps them between
+ * the native navbar/tabbar and the keyboard (overlayBounds), hard-caps their
+ * height to that band, and repositions on scroll, resize and keyboard changes.
+ */
+export function useAnchorPlacement(options: UseAnchorPlacementOptions) {
+  const defaultWidth = options.defaultWidth ?? 280
+  const side = options.side ?? 'below'
+  const align = options.align ?? 'start'
+  const margin = options.margin ?? 12
+  const gap = 8
+  const style = ref<Record<string, string>>({})
+
+  function update() {
+    const anchor = options.anchor()
+    if (!anchor)
+      return
+    const rect = anchor.getBoundingClientRect()
+    const viewportW = window.innerWidth
+    const bounds = overlayBounds()
+    const minTop = bounds.top + margin
+    const maxBottom = bounds.bottom - margin
+    // Hard cap: the band between the native bars. Set it on the element before
+    // measuring so a cap that just grew (keyboard closed) is the one measured.
+    const maxHeight = Math.max(0, Math.min(maxBottom - minTop, options.maxHeight?.() ?? Number.POSITIVE_INFINITY))
+    const panel = options.panelRef.value
+    if (panel)
+      panel.style.maxHeight = `${Math.round(maxHeight)}px`
+    const panelWidth = Math.min(panel?.offsetWidth || defaultWidth, viewportW - margin * 2)
+    const panelHeight = Math.min(panel?.offsetHeight || 0, maxHeight)
+
+    let left: number
+    let top: number
+    if (side === 'end') {
+      const sideRect = (options.sideAnchor?.() ?? anchor).getBoundingClientRect()
+      left = sideRect.right + gap
+      top = rect.top
+    }
+    else {
+      left = align === 'end' ? rect.right - panelWidth : rect.left
+      top = rect.bottom + gap
+      if (panelHeight && top + panelHeight > maxBottom)
+        top = rect.top - panelHeight - gap
+    }
+    left = Math.max(margin, Math.min(left, viewportW - margin - panelWidth))
+    top = Math.max(minTop, Math.min(top, maxBottom - (panelHeight || 0)))
+
+    style.value = {
+      top: `${Math.round(top)}px`,
+      left: `${Math.round(left)}px`,
+      maxHeight: `${Math.round(maxHeight)}px`,
+    }
+  }
+
+  function onViewportChange(event?: Event) {
+    if (!options.active())
+      return
+    // Scrolling inside the panel itself does not move it.
+    const target = event?.target
+    if (event?.type === 'scroll' && target instanceof Node && options.panelRef.value?.contains(target))
+      return
+    update()
+  }
+
+  onMounted(() => {
+    window.addEventListener('resize', onViewportChange)
+    window.addEventListener(OVERLAY_INSETS_CHANGE, onViewportChange)
+    window.addEventListener('scroll', onViewportChange, true)
+  })
+
+  onUnmounted(() => {
+    window.removeEventListener('resize', onViewportChange)
+    window.removeEventListener(OVERLAY_INSETS_CHANGE, onViewportChange)
+    window.removeEventListener('scroll', onViewportChange, true)
+  })
+
+  return { style, update }
+}
+
 export interface UseAnchorPopoverOptions {
   triggerRef: Readonly<ShallowRef<HTMLButtonElement | null>>
   popoverRef: Readonly<ShallowRef<HTMLElement | null>>
@@ -15,54 +114,24 @@ export interface UseAnchorPopoverOptions {
 }
 
 /**
- * Shared floating-panel behavior for table-cell popovers (positioning,
- * hover/click open, outside click, Escape, viewport reposition).
+ * Shared floating-panel behavior for table-cell popovers (positioning via
+ * useAnchorPlacement, hover/click open, outside click, Escape).
  */
 export function useAnchorPopover(options: UseAnchorPopoverOptions) {
-  const defaultWidth = options.defaultWidth ?? 280
-  const align = options.align ?? 'start'
   const { triggerRef, popoverRef } = options
 
   const isOpen = ref(false)
-  const popoverStyle = ref<Record<string, string>>({})
   const finePointer = ref(false)
   let closeTimer: ReturnType<typeof setTimeout> | undefined
 
-  function updatePopoverPosition() {
-    const anchor = triggerRef.value
-    if (!anchor)
-      return
-    const rect = anchor.getBoundingClientRect()
-    const margin = 12
-    const gap = 8
-    const viewportW = window.innerWidth
-    const bounds = overlayBounds()
-    const minTop = bounds.top + margin
-    const maxBottom = bounds.bottom - margin
-    // Hard cap: the band between the native bars. Set it on the element before
-    // measuring so a cap that just grew (keyboard closed) is the one measured.
-    const maxHeight = Math.max(0, Math.min(maxBottom - minTop, options.maxHeight?.() ?? Number.POSITIVE_INFINITY))
-    const panel = popoverRef.value
-    if (panel)
-      panel.style.maxHeight = `${Math.round(maxHeight)}px`
-    const panelWidth = Math.min(panel?.offsetWidth || defaultWidth, viewportW - margin * 2)
-    const panelHeight = Math.min(panel?.offsetHeight || 0, maxHeight)
-
-    let left = align === 'end' ? rect.right - panelWidth : rect.left
-    left = Math.min(left, viewportW - margin - panelWidth)
-    left = Math.max(margin, left)
-
-    let top = rect.bottom + gap
-    if (panelHeight && top + panelHeight > maxBottom)
-      top = rect.top - panelHeight - gap
-    top = Math.max(minTop, Math.min(top, maxBottom - (panelHeight || 0)))
-
-    popoverStyle.value = {
-      top: `${Math.round(top)}px`,
-      left: `${Math.round(left)}px`,
-      maxHeight: `${Math.round(maxHeight)}px`,
-    }
-  }
+  const { style: popoverStyle, update: updatePopoverPosition } = useAnchorPlacement({
+    anchor: () => triggerRef.value,
+    panelRef: popoverRef,
+    active: () => isOpen.value,
+    defaultWidth: options.defaultWidth,
+    align: options.align,
+    maxHeight: options.maxHeight,
+  })
 
   function cancelClose() {
     if (closeTimer !== undefined) {
@@ -102,11 +171,6 @@ export function useAnchorPopover(options: UseAnchorPopoverOptions) {
     }, 150)
   }
 
-  function onViewportChange() {
-    if (isOpen.value)
-      updatePopoverPosition()
-  }
-
   onClickOutside(popoverRef as Ref<HTMLElement | null>, (event) => {
     const target = event.target as Node | null
     if (target && triggerRef.value?.contains(target))
@@ -124,16 +188,10 @@ export function useAnchorPopover(options: UseAnchorPopoverOptions) {
 
   onMounted(() => {
     finePointer.value = window.matchMedia('(hover: hover) and (pointer: fine)').matches
-    window.addEventListener('resize', onViewportChange)
-    window.addEventListener(OVERLAY_INSETS_CHANGE, onViewportChange)
-    window.addEventListener('scroll', onViewportChange, true)
   })
 
   onUnmounted(() => {
     cancelClose()
-    window.removeEventListener('resize', onViewportChange)
-    window.removeEventListener(OVERLAY_INSETS_CHANGE, onViewportChange)
-    window.removeEventListener('scroll', onViewportChange, true)
   })
 
   return {
