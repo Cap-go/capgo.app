@@ -7,6 +7,8 @@ import { parsePluginNotificationQueueItem, PLUGIN_NOTIFICATION_QUEUE_PREFIX, sup
 import { getEnv } from './utils.ts'
 
 const PLUGIN_NOTIFICATION_FLUSH_LIMIT = 100
+/** Per HTTP transfer timeout only, not the whole flush. Scheduled API flush delivers in-process without this signal. Aborting the request does not prove server-side work stopped. */
+export const PLUGIN_NOTIFICATION_TRIGGER_TIMEOUT_MS = 15_000
 const PLUGIN_NOTIFICATION_PROCESSING_PREFIX = 'plugin:notif:processing:v1:'
 const PLUGIN_NOTIFICATION_PROCESSING_TTL_SECONDS = 120
 const PLUGIN_NOTIFICATION_THROTTLE_FALLBACK_TTL_SECONDS = 60
@@ -136,6 +138,7 @@ async function postPluginNotificationBatch(c: Context, items: PluginNotification
       'apisecret': apiSecret,
     },
     body: JSON.stringify({ items }),
+    signal: AbortSignal.timeout(PLUGIN_NOTIFICATION_TRIGGER_TIMEOUT_MS),
   })
 
   if (response.ok) {

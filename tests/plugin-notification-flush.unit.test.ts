@@ -1,7 +1,7 @@
 import { parseCronExpression } from 'cron-schedule'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { queuePluginOrgMembersNotification as queueRuntimePluginOrgMembersNotification, queuePluginOrgNotification as queueRuntimePluginOrgNotification } from '../supabase/functions/_backend/plugin_runtime/utils/plugin_notification_queue.ts'
-import { flushQueuedPluginNotifications } from '../supabase/functions/_backend/utils/plugin_notification_flush.ts'
+import { flushQueuedPluginNotifications, PLUGIN_NOTIFICATION_TRIGGER_TIMEOUT_MS } from '../supabase/functions/_backend/utils/plugin_notification_flush.ts'
 import { buildPluginNotificationThrottleKey, PLUGIN_NOTIFICATION_QUEUE_PREFIX, PLUGIN_NOTIFICATION_THROTTLE_PREFIX, queuePluginOrgMembersNotification, queuePluginOrgNotification } from '../supabase/functions/_backend/utils/plugin_notification_queue.ts'
 
 const deliverMock = vi.hoisted(() => vi.fn())
@@ -421,6 +421,52 @@ describe('plugin notification flush', () => {
       expect(kvGet, testCase.name).toHaveBeenCalledTimes(1)
       expect(kvPut, testCase.name).not.toHaveBeenCalled()
     }
+  })
+
+  it('aborts a pending trigger HTTP transfer at PLUGIN_NOTIFICATION_TRIGGER_TIMEOUT_MS', async () => {
+    vi.useFakeTimers()
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      const controller = new AbortController()
+      setTimeout(() => {
+        controller.abort(new DOMException('TimeoutError', 'TimeoutError'))
+      }, ms)
+      return controller.signal
+    })
+    const queueKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org:org-1:pending:hash`
+    const store = createStore({
+      [queueKey]: queueItem('pending'),
+    })
+    let abortObserved = false
+    const fetchMock = vi.fn((_url: string, init: RequestInit) => {
+      const signal = init.signal
+      if (!signal) {
+        return Promise.reject(new Error('missing AbortSignal'))
+      }
+      return new Promise<Response>((_resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          abortObserved = true
+          reject(signal.reason ?? new Error('aborted'))
+        }, { once: true })
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    process.env.API_SECRET = 'secret'
+    process.env.CLOUDFLARE_FUNCTION_URL = 'https://api.capgo.test'
+
+    const flushPromise = flushQueuedPluginNotifications(createContext({
+      PLUGIN_NOTIFICATION_QUEUE: store,
+    }))
+
+    await vi.advanceTimersByTimeAsync(PLUGIN_NOTIFICATION_TRIGGER_TIMEOUT_MS)
+    const result = await flushPromise
+
+    expect(timeoutSpy).toHaveBeenCalledWith(PLUGIN_NOTIFICATION_TRIGGER_TIMEOUT_MS)
+    expect(abortObserved).toBe(true)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(result).toMatchObject({ scanned: 1, transferred: 0, deleted: 0, failed: 1 })
+    expect(store.values.has(queueKey)).toBe(true)
+    expect(store.deletes).not.toContain(queueKey)
+    timeoutSpy.mockRestore()
   })
 
   it('logs the trigger URL when HTTP transfer fails', async () => {
