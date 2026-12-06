@@ -480,7 +480,7 @@ export const useOrganizationStore = defineStore('organization', () => {
       .select('app_id, name, owner_org, need_onboarding, icon_url, onboarding')
       .in('owner_org', orgIds)
       .order('app_id')
-      .range(from, to))
+      .range(from, to)).catch(err => ({ data: null, error: err }))
     const allAppsByOwner = data ?? []
 
     if (error) {

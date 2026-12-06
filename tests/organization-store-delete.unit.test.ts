@@ -871,7 +871,7 @@ describe('organization store eviction and fallback selection', () => {
       error: null,
     })
     mockIn
-      .mockResolvedValueOnce({ data: null, error: new Error('catalog timeout') })
+      .mockRejectedValueOnce(new Error('catalog timeout'))
       .mockResolvedValueOnce({
         data: [{ app_id: 'com.retry.app', name: 'Retry App', owner_org: 'org-retry', need_onboarding: false, icon_url: null, onboarding: {} }],
         error: null,
