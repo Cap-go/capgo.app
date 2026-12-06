@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import type { McpTool, McpToolContext, McpToolResult } from './tools.ts'
 import { z } from 'zod'
 import { LLM_MODEL_ARGUMENT, withModelArgument, withoutModelArgument } from './analytics.ts'
+import { aliasSnakeCaseArguments } from './argument_aliases.ts'
 import { handleEventsList, handleEventsSubscribe, handleEventsUnsubscribe } from './events_rpc.ts'
 import { GUIDANCE_KEY, guidanceForError } from './error_guidance.ts'
 import { LATEST_LEGACY_PROTOCOL_VERSION, LEGACY_PROTOCOL_VERSIONS, MCP_SERVER_INFO, SUPPORTED_PROTOCOL_VERSIONS } from './metadata.ts'
@@ -63,10 +64,20 @@ export function jsonRpcResult(id: JsonRpcId, result: unknown): JsonRpcResponse {
 }
 
 const toolListCache = new Map<string, unknown>()
+const toolInputSchemaCache = new Map<string, Record<string, unknown>>()
 
 function toolJsonSchema(schemaObject: McpTool['inputSchema'], io: 'input' | 'output'): Record<string, unknown> {
   const schema = z.toJSONSchema(schemaObject, { io, unrepresentable: 'any' }) as Record<string, unknown>
   delete schema.$schema
+  return schema
+}
+
+function toolInputJsonSchema(tool: McpTool): Record<string, unknown> {
+  let schema = toolInputSchemaCache.get(tool.name)
+  if (!schema) {
+    schema = toolJsonSchema(tool.inputSchema, 'input')
+    toolInputSchemaCache.set(tool.name, schema)
+  }
   return schema
 }
 
@@ -79,7 +90,7 @@ export function listTools(): unknown[] {
         title: tool.title,
         description: tool.description,
         // Optional `llm_model` lets PostHog MCP Analytics compare tool quality by model (see analytics.ts).
-        inputSchema: withModelArgument(toolJsonSchema(tool.inputSchema, 'input')),
+        inputSchema: withModelArgument(toolInputJsonSchema(tool)),
         outputSchema: toolJsonSchema(tool.outputSchema, 'output'),
         annotations: tool.annotations,
       }
@@ -139,8 +150,10 @@ async function callTool(params: Record<string, unknown>, ctx: McpToolContext, mo
   if (!tool)
     return { code: JSON_RPC_ERRORS.invalidParams, message: `Unknown tool: ${name}. Call tools/list to see the available Capgo tools (all start with capgo_), then call one of those.` }
 
+  // Some clients send camelCase properties in snake_case (app_id for appId): accept both spellings.
+  const args = aliasSnakeCaseArguments(withoutModelArgument(params.arguments ?? {}), toolInputJsonSchema(tool))
   // Legacy clients receive tool errors; 2026-07-28 classifies argument validation as InvalidParams.
-  const parsed = tool.inputSchema.safeParse(withoutModelArgument(params.arguments ?? {}))
+  const parsed = tool.inputSchema.safeParse(args)
   if (!parsed.success) {
     if (modern)
       return { code: JSON_RPC_ERRORS.invalidParams, message: `Invalid arguments for ${name}: ${z.prettifyError(parsed.error)}` }
