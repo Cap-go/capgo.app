@@ -150,6 +150,16 @@ const newRoutes = routes.map((route) => {
     route.meta ??= {}
     route.meta.middleware = 'auth'
   }
+  // A page folder (src/pages/oauth/, src/pages/agent/) becomes a parent route with no
+  // component, and setupLayouts wraps that parent in the default dashboard layout. A child's
+  // `layout: naked` then renders inside the dashboard shell, with its sidebar, trial offer and
+  // update dialog on top of the MCP consent page. Give the folder the layout its pages declare.
+  const children = route.children ?? []
+  if (!route.meta.layout && !route.component && children.length > 0 && children.every(child => child.meta?.layout === 'naked')) {
+    route.meta.layout = 'naked'
+    for (const child of children)
+      delete child.meta!.layout
+  }
   return route
 })
 const router = createRouter({

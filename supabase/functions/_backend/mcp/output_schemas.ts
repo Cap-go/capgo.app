@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { skillContentSchema, skillSchema } from './skills.ts'
+import { librarySkillSchema, skillContentSchema, skillSchema } from './skills.ts'
 import { mobileChecklistOutputSchema, mobileReadinessOutputSchema, planMobileAppOutputSchema, recommendPluginsOutputSchema } from './mobile_app_schemas.ts'
 
 const text = (description: string) => z.string().describe(description)
@@ -2387,7 +2387,12 @@ export const MCP_OUTPUT_SCHEMAS = {
     skills: z
       .array(skillSchema)
       .describe(
-        'Workflow guide catalog, including read URIs, summaries and supporting file manifests.',
+        'Core workflow guide catalog, including read URIs, summaries and supporting file manifests.',
+      ),
+    library: z
+      .array(librarySkillSchema)
+      .describe(
+        'Public Capacitor and Capgo skill library (plugins, upgrades, migrations, live-update compatibility, UI, debugging and more). Read an entry with capgo_get_skill.',
       ),
   }),
   capgo_get_skill: z.object({

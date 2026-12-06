@@ -407,6 +407,7 @@ describe('[POST] /apikey operations', () => {
     expect(data).toHaveProperty('key')
     expect(data).toHaveProperty('id')
     expect(typeof data.key).toBe('string')
+    expect(data.key).toMatch(/^capgo_[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i)
     expect(typeof data.id).toBe('number')
 
     // Verify the created key
@@ -1179,6 +1180,7 @@ describe('[PUT] /apikey/:id operations', () => {
     expect(regenerateResponse.status).toBe(200)
     expect(regenerateData.id).toBe(createData.id)
     expect(typeof regenerateData.key).toBe('string')
+    expect(regenerateData.key).toMatch(/^capgo_[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i)
     expect(regenerateData.key).not.toBe(oldKey)
 
     // Old key must no longer authenticate.
@@ -1211,6 +1213,7 @@ describe('[PUT] /apikey/:id operations', () => {
     const regenerateData = await regenerateResponse.json<{ id: number, key: string, key_hash: string }>()
     expect(regenerateResponse.status).toBe(200)
     expect(regenerateData.id).toBe(createData.id)
+    expect(regenerateData.key).toMatch(/^capgo_[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i)
     expect(regenerateData.key).not.toBe(oldKey)
     expect(regenerateData.key_hash).not.toBe(oldHash)
 
@@ -1333,8 +1336,8 @@ describe('[POST] /apikey hashed key operations', () => {
     expect(data).toHaveProperty('id')
     expect(typeof data.key).toBe('string')
     expect(typeof data.key_hash).toBe('string')
-    // The key should be a UUID format
-    expect(data.key).toMatch(/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i)
+    // The key should be capgo_ followed by a UUID
+    expect(data.key).toMatch(/^capgo_[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i)
     // The key_hash should be a SHA-256 hex string (64 characters)
     expect(data.key_hash).toMatch(/^[\da-f]{64}$/i)
 
@@ -1468,8 +1471,8 @@ describe('[POST] /apikey hashed key with expiration', () => {
     expect(data).toHaveProperty('key')
     expect(data).toHaveProperty('key_hash')
     expect(data).toHaveProperty('expires_at')
-    // Key should be UUID format
-    expect(data.key).toMatch(/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i)
+    // Key should be capgo_ followed by a UUID
+    expect(data.key).toMatch(/^capgo_[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i)
     // key_hash should be SHA-256 hex (64 chars)
     expect(data.key_hash).toMatch(/^[\da-f]{64}$/i)
     // expires_at should match what we sent

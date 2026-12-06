@@ -218,6 +218,7 @@ jobs:
               - 'shared/**'
               - 'scripts/**'
               - 'skills/**'
+              - 'vendor/capgo-skills/**'
               - 'cli/src/mcp/skill-catalog.ts'
               - 'cli/src/mcp/skills.generated.json'
               - 'deno-env.d.ts'

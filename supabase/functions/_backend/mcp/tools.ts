@@ -11,7 +11,7 @@ import { apikeyRbacId, handleCapgoListEventSubscriptions, mcpSubscribeInputFromT
 import { MCP_OUTPUT_SCHEMAS } from './output_schemas.ts'
 import type { McpToolName } from './output_schemas.ts'
 import { guidanceForError } from './error_guidance.ts'
-import { getSkill, listSkills, readSkillResource } from './skills.ts'
+import { getSkill, listLibrarySkills, listSkills, readSkillResource } from './skills.ts'
 import { buildChecklist, buildPlan, checkReadiness, latestCapacitorRelease, recommendPlugins } from './mobile_app.ts'
 import type { PlanInput, ReadinessInput } from './mobile_app.ts'
 import { mobileChecklistInputSchema, mobileReadinessInputSchema, planMobileAppInputSchema, recommendPluginsInputSchema } from './mobile_app_schemas.ts'
@@ -2019,12 +2019,15 @@ const docsTools: McpTool[] = [
   {
     name: 'capgo_list_skills',
     title: 'List Capgo skills',
-    description: 'Discover public Capgo workflow guides for releases, update health, native builds, organizations and CLI usage. Returns skill URIs, frontmatter and file manifests with SHA-256 digests; does not load the instructions. Read the relevant guide with capgo_get_skill before using its workflow. Some guides require a local CLI or project filesystem.',
-    inputSchema: z.object({}),
+    description: 'Discover public Capgo skills without loading their instructions. skills lists the core workflow guides for releases, update health, native builds, organizations and CLI usage, with file manifests and SHA-256 digests. library lists the full Capacitor and Capgo skill library (plugins, Capacitor upgrades, migrations, live updates across native plugin changes, UI, debugging, security and more); pass query to filter it. Read the relevant guide with capgo_get_skill before using its workflow. Some guides require a local CLI or project filesystem.',
+    inputSchema: z.object({
+      query: z.string().trim().max(200).optional().describe('Optional words to filter the skill library by name and description, such as "live update plugin" or "ios upgrade". Omit to list every library skill with a short summary.'),
+    }),
     outputSchema: MCP_OUTPUT_SCHEMAS.capgo_list_skills,
     annotations: { title: 'List Capgo skills', ...READ },
-    run: async () => {
-      const result = { skills: listSkills() }
+    run: async (input) => {
+      const { query } = input as { query?: string }
+      const result = { skills: listSkills(), library: listLibrarySkills(query) }
       return { ...textResult(result), structuredContent: result }
     },
   },

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { Capacitor } from '@capacitor/core'
+import { Haptics, ImpactStyle } from '@capacitor/haptics'
+
 const props = defineProps({
   value: { type: Boolean, default: false },
   disabled: { type: Boolean, default: false },
@@ -8,6 +11,9 @@ const emit = defineEmits(['update:value', 'change'])
 function onChange(event: Event) {
   const target = event.target as HTMLInputElement | null
   const nextValue = target ? target.checked : !props.value
+  // Native switches tick under the finger. Ignored where the plugin is missing.
+  if (Capacitor.isNativePlatform())
+    Haptics.impact({ style: ImpactStyle.Light }).catch(() => {})
   emit('update:value', nextValue)
   emit('change', nextValue)
 }

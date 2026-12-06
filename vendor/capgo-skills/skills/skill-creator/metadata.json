@@ -1,0 +1,24 @@
+{
+  "version": "1.1.1",
+  "organization": "Capgo",
+  "date": "October 2026",
+  "abstract": "Guide for authoring and validating agent skills: trigger and negative-trigger design, lean SKILL.md with a when-to-load reference index, traps, verification and error-handling sections, version tagging, subagent-oriented skills, explicit project inspection, skillgrade evals, and this repo's canonical skills/ to plugins/ mirroring (bun run sync-skills) and registration.",
+  "triggers": [
+    "create a skill",
+    "skill authoring",
+    "improve skill description",
+    "skill triggers",
+    "split skill into references",
+    "agent skill best practices",
+    "validate a skill",
+    "lint-skills",
+    "sync-skills",
+    "skillgrade"
+  ],
+  "references": [
+    "https://agentskills.io",
+    "https://github.com/mgechev/skillgrade",
+    "https://docs.claude.com/en/docs/claude-code/skills",
+    "https://github.com/Cap-go/capgo-skills"
+  ]
+}

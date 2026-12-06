@@ -422,6 +422,10 @@ watchEffect(() => {
           class="w-full d-input"
           maxlength="6"
           inputmode="numeric"
+          autocomplete="one-time-code"
+          autocapitalize="none"
+          autocorrect="off"
+          enterkeyhint="done"
         >
         <div class="text-sm text-gray-500">
           {{ t('enter-the-6-digit-code-from-your-authenticator-app') }}

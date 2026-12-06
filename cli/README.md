@@ -1913,6 +1913,15 @@ npx @capgo/cli@latest build request
 Request a native build from Capgo Cloud.
 The project is zipped and uploaded for a remote native build. The finished artifact can be sent to the app store, uploaded to Capgo for a time-limited download, or both.
 Credentials are uploaded only for the build. Their temporary server copies are deleted after it finishes.
+Credential precedence, per key (highest first):
+  1. command flags
+  2. environment variables
+  3. credentials stored on Capgo ("build credentials push")
+  4. the local saved file (.capgo-credentials.json, then ~/.capgo-credentials/credentials.json)
+Stored credentials are used automatically when no signing credential for the build platform is
+given by flag or env var, they exist for the platform, and the API key has app admin rights; otherwise the build
+falls back to the local saved file. --use-stored-credentials requires them,
+--use-local-credentials never uses them. The output names the source of each key (never values).
 Before your first build:
   npx @capgo/cli@latest build init
 
@@ -1961,7 +1970,8 @@ npx @capgo/cli@latest build request com.example.app \
 | **--ios-target** | <code>string</code> | iOS: Xcode target for reading build settings (default: same as scheme) |
 | **--xcode-version** | <code>string</code> | iOS: build on a machine with this Xcode version (e.g. 26, 26.0.1, 27). A major version accepts any minor. Default: any machine. Precedence: CLI > env (CAPGO_IOS_XCODE_VERSION) > saved credentials |
 | **--ios-distribution** | <code>string</code> | iOS: Distribution mode. app_store (default) uploads to TestFlight/App Store; ad_hoc skips store upload and builds an Ad Hoc IPA for device install. Use ad_hoc with --output-upload when the App Store app does not exist yet or you only need an IPA download. |
-| **--use-stored-credentials** | <code>boolean</code> | Use the signing credentials stored on Capgo for this app (see "build credentials push"). Requires app admin rights (app settings permission) on the app. Credentials given by flags, env or a local saved file still take precedence; Capgo validates the merged set. |
+| **--use-stored-credentials** | <code>boolean</code> | Require the signing credentials stored on Capgo for this app (see "build credentials push"); fails if none are stored or you lack app admin rights (app settings permission). Without this flag they are already used automatically when the command gives no signing credential by flag or env var. Precedence per key: flags > env vars > Capgo stored > local saved file. |
+| **--use-local-credentials** | <code>boolean</code> | Never use the credentials stored on Capgo: sign with flags, env vars and the local saved file only (the behavior before stored credentials became the default) |
 | **--ios-provisioning-profile** | <code>string</code> | iOS: Provisioning profile path or bundleId=path mapping (repeatable) |
 | **--no-cache** | <code>boolean</code> | Disable Xcode compilation cache for this build (default: cache enabled) |
 | **--cache-key** | <code>string</code> | Custom compilation cache key for this build (e.g. rc, prod, feature-branch). Use to share or isolate cache between environments. Precedence over the default appId-only key; ignored when --no-cache is set. |
@@ -2471,8 +2481,9 @@ npx @capgo/cli@latest build credentials push
 ```
 
 Store this machine's saved build credentials for one platform on Capgo, encrypted.
-Builds can then use them without sending secrets (build request --use-stored-credentials,
-or the hosted Capgo MCP). Requires app settings permission (app admin) on the app, and so
+Builds then use them without sending secrets: build request picks them up automatically
+when the command gives no signing credential (or always with --use-stored-credentials), and
+so does the hosted Capgo MCP. Requires app settings permission (app admin) on the app, and so
 do builds that use the stored credentials. Custom env names that load code into every
 build (NODE_OPTIONS, JAVA_TOOL_OPTIONS, GRADLE_OPTS, LD_PRELOAD, PATH, ...) cannot be stored.
 Only key names are printed; values never are.
@@ -2865,7 +2876,7 @@ Selected tools exposed via MCP:
   - capgo_search_docs, capgo_set_project_dir
   - capgo_list_skills, capgo_get_skill
 Hosted account tools all publish outputSchema. Successful HTTP API results are also returned as structuredContent.data; the text content preserves the original API JSON for older clients. Non-HTTP tools return the object described by their own outputSchema. Errors use isError=true with guidance, and oversized results require pagination or narrower filters.
-The CLI bundles the same public skills catalog as the hosted MCP at release time. Use capgo_list_skills to discover workflow guides and capgo_get_skill to read one; resourceUri selects a supporting file from its manifest. These reads work offline without login or a selected project. MCP 2026-07-28 clients can use the skills extension (skills/list and skills/get); both modern and legacy clients can use resources/list and resources/read. Reading a skill does not run it or authorize its actions. Update the CLI to receive newer skill content.
+The CLI bundles the same public skills catalog as the hosted MCP at release time. Use capgo_list_skills to discover workflow guides and the full Capacitor and Capgo skill library (library field, filter with query), and capgo_get_skill to read one; resourceUri selects a supporting file from its manifest. These reads work offline without login or a selected project. MCP 2026-07-28 clients can use the skills extension (skills/list and skills/get); both modern and legacy clients can use resources/list and resources/read. Reading a skill does not run it or authorize its actions. Update the CLI to receive newer skill content.
 The project directory follows the client's MCP roots (the agent's workspace), so a global
 install works from any folder. Clients without roots can call capgo_set_project_dir.
 Workspace roots with exactly one Capacitor app automatically select that app, including

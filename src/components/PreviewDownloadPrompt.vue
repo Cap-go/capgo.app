@@ -65,7 +65,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="flex min-h-screen flex-col items-center justify-center gap-4 bg-slate-950 px-6 py-8 text-center text-white">
+  <div class="flex min-h-dvh flex-col items-center justify-center gap-4 bg-slate-950 px-6 py-8 text-center text-white">
     <IconSmartphone class="h-14 w-14 text-blue-400" />
     <h1 class="text-xl font-semibold">
       {{ t('preview-download-title') }}
