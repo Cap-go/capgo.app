@@ -112,8 +112,9 @@ let unmounted = false
 const RECENT_WRITE_MS = 90_000
 const recentWrites = new Map<Platform, { row: StoredRow | null, at: number }>()
 
-function rememberWrite(target: Platform, row: StoredRow | null) {
-  recentWrites.set(target, { row, at: Date.now() })
+/** `at` for a delete is when it was sent: rows written after it (by another client) are kept. */
+function rememberWrite(target: Platform, row: StoredRow | null, at = Date.now()) {
+  recentWrites.set(target, { row, at })
 }
 
 function withRecentWrites(fetched: StoredRow[]) {
@@ -125,8 +126,11 @@ function withRecentWrites(fetched: StoredRow[]) {
       continue
     }
     const current = merged.get(target)
-    if (!write.row)
-      merged.delete(target)
+    if (!write.row) {
+      // Hide only rows the delete removed; one recreated after it is newer than the cutoff.
+      if (current && Date.parse(current.updated_at) <= write.at)
+        merged.delete(target)
+    }
     else if (!current || Date.parse(current.updated_at) < Date.parse(write.row.updated_at))
       merged.set(target, write.row)
   }
@@ -282,7 +286,11 @@ async function deleteCredentials(target: Platform) {
         text: t('button-delete'),
         role: 'danger',
         handler: async () => {
-          await removeCredentials(target, label)
+          if (!await removeCredentials(target, label)) {
+            // Another save or delete holds the lock: nothing was deleted, so keep the confirmation open.
+            toast.info(t('signing-busy'))
+            return false
+          }
           return ownsDialog(DELETE_DIALOG_ID, seq)
         },
       },
@@ -291,11 +299,13 @@ async function deleteCredentials(target: Platform) {
   return dialogStore.onDialogDismiss()
 }
 
+/** Returns false when another mutation holds the lock and nothing was attempted. */
 async function removeCredentials(target: Platform, label: string) {
   // Save and delete share one lock so their responses cannot land out of order.
   if (busy.value)
-    return
+    return false
   busy.value = true
+  const deletedAt = Date.now()
   try {
     const { error } = await invokeCapgoApi('build/credentials/session', {
       method: 'DELETE',
@@ -305,22 +315,24 @@ async function removeCredentials(target: Platform, label: string) {
     if (error) {
       console.error('Cannot delete stored signing credentials', error)
       toast.error(t('signing-delete-failed', { platform: label }))
-      return
+      return true
     }
     rows.value = rows.value.filter(row => row.platform !== target)
-    rememberWrite(target, null)
+    rememberWrite(target, null, deletedAt)
     afterWrite()
     toast.success(t('signing-deleted', { platform: label }))
   }
   finally {
     busy.value = false
   }
+  return true
 }
 
 function openForm() {
   // Start on a platform that has nothing stored yet; otherwise keep the current choice.
   const stored = new Set(rows.value.map(row => row.platform))
-  if (stored.has(platform.value)) {
+  // A pending save owns the platform choice until it finishes.
+  if (!busy.value && stored.has(platform.value)) {
     const empty = PLATFORM_ORDER.find(candidate => !stored.has(candidate))
     if (empty)
       platform.value = empty
@@ -413,14 +425,16 @@ async function save(): Promise<boolean> {
   if (busy.value || !form)
     return false
   const values = new FormData(form)
+  // Fixed before any await: the dialog can be dismissed and reopened on another platform meanwhile.
+  const target = platform.value
   busy.value = true
   feedback.value = ''
   try {
-    const credentials = await buildCredentialsPayload(values, platform.value)
+    const credentials = await buildCredentialsPayload(values, target)
     const { data, error } = await invokeCapgoApi<{ platform: Platform, updated_at: string, summary: CredentialsSummary }>('build/credentials/session', {
       method: 'PUT',
       retries: 0,
-      body: { app_id: props.appId, platform: platform.value, mode: 'merge', credentials },
+      body: { app_id: props.appId, platform: target, mode: 'merge', credentials },
     })
     if (error || !data)
       throw error ?? new Error('empty-response')

@@ -65,6 +65,7 @@
   "signing-delete-title": "Tooltip of the delete button on a stored credentials row. Keep {platform}.",
   "signing-delete-confirm": "Body of the delete confirmation dialog. Keep {platform}.",
   "signing-deleted": "Confirmation after stored credentials are deleted. Keep {platform}.",
+  "signing-busy": "Toast on Builds > Credentials when the user confirms deleting signing credentials while a previous save or delete is still in progress; nothing was deleted.",
   "signing-delete-failed": "Error after deleting stored credentials fails. Keep {platform}.",
   "signing-add-title": "Heading of the collapsible form for uploading signing credentials.",
   "signing-add-hint": "Explains that the form merges into stored credentials instead of replacing them.",

@@ -63,6 +63,7 @@
   "signing-delete-title": "Delete {platform} credentials",
   "signing-delete-confirm": "Delete the stored {platform} signing credentials? Builds that use stored credentials for {platform} will fail until you add them again.",
   "signing-deleted": "{platform} signing credentials deleted.",
+  "signing-busy": "Another credentials change is still saving. Try again in a moment.",
   "signing-delete-failed": "Could not delete the {platform} signing credentials. Check your app permissions.",
   "signing-add-title": "Add or update signing credentials",
   "signing-add-hint": "Only the fields you fill in are changed. Other stored values are kept.",
