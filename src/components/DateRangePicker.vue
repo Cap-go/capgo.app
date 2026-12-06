@@ -149,21 +149,25 @@ function updatePopoverPosition() {
     return
   const rect = anchor.getBoundingClientRect()
   const margin = 12
-  const width = popoverRef.value?.offsetWidth || Math.min(552, window.innerWidth - margin * 2)
-  const height = popoverRef.value?.offsetHeight || 0
-  // Right-align with the trigger, but never spill past either viewport edge.
-  const left = Math.min(Math.max(margin, rect.right - width), window.innerWidth - width - margin)
   const bounds = overlayBounds()
   const minTop = bounds.top + margin
   const maxBottom = bounds.bottom - margin
+  // Hard cap: the band between the native bars, set before measuring so the footer
+  // (Apply) stays reachable by scrolling and a cap that just grew is the one measured.
+  const maxHeight = Math.max(0, maxBottom - minTop)
+  if (popoverRef.value)
+    popoverRef.value.style.maxHeight = `${Math.round(maxHeight)}px`
+  const width = popoverRef.value?.offsetWidth || Math.min(552, window.innerWidth - margin * 2)
+  const height = Math.min(popoverRef.value?.offsetHeight || 0, maxHeight)
+  // Right-align with the trigger, but never spill past either viewport edge.
+  const left = Math.min(Math.max(margin, rect.right - width), window.innerWidth - width - margin)
   let top = rect.bottom + 8
   if (height && top + height > maxBottom)
     top = Math.max(minTop, Math.min(rect.top - height - 8, maxBottom - height))
   popoverStyle.value = {
     top: `${Math.round(top)}px`,
     left: `${Math.round(Math.max(margin, left))}px`,
-    // Shrink to the band between the native bars so the footer (Apply) stays reachable by scrolling.
-    maxHeight: `${Math.round(Math.max(160, maxBottom - minTop))}px`,
+    maxHeight: `${Math.round(maxHeight)}px`,
   }
 }
 

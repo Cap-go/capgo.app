@@ -76,6 +76,7 @@ interface ScopePickerState {
   x: number
   y: number
   width: number
+  maxHeight: number
 }
 
 interface ApiKeyBindingInput {
@@ -385,13 +386,17 @@ function openScopePicker(event: MouseEvent, label: string, items: ScopeBadgeItem
   const trigger = event.currentTarget as HTMLElement
   const rect = trigger.getBoundingClientRect()
   const width = Math.min(340, window.innerWidth - 32)
-  const estimatedHeight = Math.min(384, 76 + items.length * 44)
   const x = Math.min(Math.max(16, rect.left), window.innerWidth - width - 16)
+  // Hard cap: the band between the native bars (and keyboard); the item list shrinks and scrolls.
   const bounds = overlayBounds()
+  const minY = bounds.top + 16
+  const maxBottom = bounds.bottom - 16
+  const maxHeight = Math.max(0, maxBottom - minY)
+  const estimatedHeight = Math.min(384, 76 + items.length * 44, maxHeight)
   const belowY = rect.bottom + 8
-  const y = belowY + estimatedHeight <= bounds.bottom - 16
+  const y = belowY + estimatedHeight <= maxBottom
     ? belowY
-    : Math.max(bounds.top + 16, rect.top - estimatedHeight - 8)
+    : Math.max(minY, Math.min(rect.top - estimatedHeight - 8, maxBottom - estimatedHeight))
 
   scopePicker.value = {
     title: `${capitalizeLabel(label)} (${items.length})`,
@@ -399,6 +404,7 @@ function openScopePicker(event: MouseEvent, label: string, items: ScopeBadgeItem
     x,
     y,
     width,
+    maxHeight,
   }
   scopePickerQuery.value = ''
 }
@@ -1863,12 +1869,12 @@ getKeys()
         />
         <div
           v-if="scopePicker"
-          class="fixed z-50 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-800"
-          :style="{ left: `${scopePicker.x}px`, top: `${scopePicker.y}px`, width: `${scopePicker.width}px` }"
+          class="fixed z-50 flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-800"
+          :style="{ left: `${scopePicker.x}px`, top: `${scopePicker.y}px`, width: `${scopePicker.width}px`, maxHeight: `${Math.round(scopePicker.maxHeight)}px` }"
           role="dialog"
           :aria-label="scopePicker.title"
         >
-          <div class="flex items-center justify-between gap-3 border-b border-slate-200 px-3 py-2 dark:border-slate-700">
+          <div class="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 px-3 py-2 dark:border-slate-700">
             <h2 class="min-w-0 truncate text-sm font-semibold text-slate-800 dark:text-slate-100">
               {{ scopePicker.title }}
             </h2>
@@ -1881,7 +1887,7 @@ getKeys()
               <IconXMark class="size-4" />
             </button>
           </div>
-          <div v-if="scopePicker.items.length > 8" class="border-b border-slate-200 p-2 dark:border-slate-700">
+          <div v-if="scopePicker.items.length > 8" class="shrink-0 border-b border-slate-200 p-2 dark:border-slate-700">
             <label for="scope-picker-search" class="sr-only">{{ t('search-scope-items') }}</label>
             <input
               id="scope-picker-search"
@@ -1892,7 +1898,7 @@ getKeys()
               :aria-label="t('search-scope-items')"
             >
           </div>
-          <ul class="max-h-80 overflow-y-auto p-2">
+          <ul class="max-h-80 min-h-0 overflow-y-auto p-2">
             <li v-for="item in filteredScopePickerItems" :key="`${item.type ?? 'item'}-${item.id}`">
               <button
                 type="button"

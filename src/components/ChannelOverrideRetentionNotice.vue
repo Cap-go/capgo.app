@@ -64,8 +64,12 @@ function placePanel() {
   left = Math.max(8, Math.min(left, window.innerWidth - width - 8))
 
   const gap = 8
-  const panelHeight = panel.value?.offsetHeight || 220
   const bounds = overlayBounds()
+  // Hard cap: the band between the native bars, set before measuring; the panel scrolls.
+  const maxHeight = Math.max(0, bounds.bottom - bounds.top - 16)
+  if (panel.value)
+    panel.value.style.maxHeight = `min(70vh, 24rem, ${Math.round(maxHeight)}px)`
+  const panelHeight = Math.min(panel.value?.offsetHeight || 220, maxHeight)
   const spaceBelow = bounds.bottom - rect.bottom - gap
   const spaceAbove = rect.top - bounds.top - gap
   const placeAbove = spaceBelow < panelHeight && spaceAbove > spaceBelow

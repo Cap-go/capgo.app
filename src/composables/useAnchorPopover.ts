@@ -37,8 +37,12 @@ export function useAnchorPopover(options: UseAnchorPopoverOptions) {
     const bounds = overlayBounds()
     const minTop = bounds.top + margin
     const maxBottom = bounds.bottom - margin
-    const maxHeight = Math.max(160, maxBottom - minTop)
+    // Hard cap: the band between the native bars. Set it on the element before
+    // measuring so a cap that just grew (keyboard closed) is the one measured.
+    const maxHeight = Math.max(0, maxBottom - minTop)
     const panel = popoverRef.value
+    if (panel)
+      panel.style.maxHeight = `${Math.round(maxHeight)}px`
     const panelWidth = Math.min(panel?.offsetWidth || defaultWidth, viewportW - margin * 2)
     const panelHeight = Math.min(panel?.offsetHeight || 0, maxHeight)
 
