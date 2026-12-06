@@ -110,11 +110,14 @@ let unmounted = false
 // after a save or delete can return the older snapshot. Remember our own writes long enough for
 // that cache to expire and lay them over what a reload returns. null marks a deleted platform.
 const RECENT_WRITE_MS = 90_000
-const recentWrites = new Map<Platform, { row: StoredRow | null, at: number }>()
+const recentWrites = new Map<Platform, { row: StoredRow | null, at: number, deletedVersion?: string }>()
 
-/** `at` for a delete is when it was sent: rows written after it (by another client) are kept. */
-function rememberWrite(target: Platform, row: StoredRow | null, at = Date.now()) {
-  recentWrites.set(target, { row, at })
+/**
+ * A delete is remembered with the deleted row's `updated_at` (server clock, from the DELETE
+ * response): cached copies up to that version stay hidden, a row written after it is shown.
+ */
+function rememberWrite(target: Platform, row: StoredRow | null, deletedVersion?: string) {
+  recentWrites.set(target, { row, at: Date.now(), deletedVersion })
 }
 
 function withRecentWrites(fetched: StoredRow[]) {
@@ -126,13 +129,14 @@ function withRecentWrites(fetched: StoredRow[]) {
       continue
     }
     const current = merged.get(target)
-    if (!write.row) {
-      // Hide only rows the delete removed; one recreated after it is newer than the cutoff.
-      if (current && Date.parse(current.updated_at) <= write.at)
-        merged.delete(target)
+    if (write.row) {
+      if (!current || Date.parse(current.updated_at) < Date.parse(write.row.updated_at))
+        merged.set(target, write.row)
     }
-    else if (!current || Date.parse(current.updated_at) < Date.parse(write.row.updated_at))
-      merged.set(target, write.row)
+    else if (current && (!write.deletedVersion || Date.parse(current.updated_at) <= Date.parse(write.deletedVersion))) {
+      // Hide only the version the delete removed (or older); one recreated after it is newer.
+      merged.delete(target)
+    }
   }
   return [...merged.values()].sort((a, b) => PLATFORM_ORDER.indexOf(a.platform) - PLATFORM_ORDER.indexOf(b.platform))
 }
@@ -305,9 +309,8 @@ async function removeCredentials(target: Platform, label: string) {
   if (busy.value)
     return false
   busy.value = true
-  const deletedAt = Date.now()
   try {
-    const { error } = await invokeCapgoApi('build/credentials/session', {
+    const { data, error } = await invokeCapgoApi<{ deleted_updated_at?: string }>('build/credentials/session', {
       method: 'DELETE',
       retries: 0,
       body: { app_id: props.appId, platform: target },
@@ -318,7 +321,7 @@ async function removeCredentials(target: Platform, label: string) {
       return true
     }
     rows.value = rows.value.filter(row => row.platform !== target)
-    rememberWrite(target, null, deletedAt)
+    rememberWrite(target, null, data?.deleted_updated_at)
     afterWrite()
     toast.success(t('signing-deleted', { platform: label }))
   }

@@ -597,7 +597,7 @@ export async function deleteBuildCredentials(c: Context, apikey?: ApikeyRow): Pr
   await requireAppPermission(c, WRITE_PERMISSION, appId)
   const actor = resolveWriteActor(c, apikey)
 
-  type DeletedRow = Pick<Database['public']['Tables']['app_build_credentials']['Row'], 'id' | 'owner_org' | 'summary'>
+  type DeletedRow = Pick<Database['public']['Tables']['app_build_credentials']['Row'], 'id' | 'owner_org' | 'summary' | 'updated_at'>
   let data: DeletedRow[] | null = null
   let error: unknown = null
   try {
@@ -605,7 +605,7 @@ export async function deleteBuildCredentials(c: Context, apikey?: ApikeyRow): Pr
       pg,
       // Audited under the app's current organization: owner_org on the row is not updated by app transfers.
       `DELETE FROM public.app_build_credentials AS cred WHERE cred.app_id = $1 AND cred.platform = $2
-       RETURNING cred.id, COALESCE((SELECT a.owner_org FROM public.apps AS a WHERE a.app_id = cred.app_id), cred.owner_org) AS owner_org, cred.summary`,
+       RETURNING cred.id, COALESCE((SELECT a.owner_org FROM public.apps AS a WHERE a.app_id = cred.app_id), cred.owner_org) AS owner_org, cred.summary, cred.updated_at`,
       [appId, platform],
     ))
   }
@@ -631,7 +631,8 @@ export async function deleteBuildCredentials(c: Context, apikey?: ApikeyRow): Pr
     oldSummary: deleted.summary,
     newSummary: null,
   })
-  return c.json({ status: 'ok', app_id: appId, platform, deleted: true })
+  // The deleted row's version (server clock): clients hide cached copies up to it, not rows written after.
+  return c.json({ status: 'ok', app_id: appId, platform, deleted: true, deleted_updated_at: deleted.updated_at })
 }
 
 export async function createBuildCredentialsUploadUrl(c: Context, apikey: ApikeyRow): Promise<Response> {
