@@ -162,6 +162,8 @@ function updatePopoverPosition() {
   popoverStyle.value = {
     top: `${Math.round(top)}px`,
     left: `${Math.round(Math.max(margin, left))}px`,
+    // Shrink to the band between the native bars so the footer (Apply) stays reachable by scrolling.
+    maxHeight: `${Math.round(Math.max(160, maxBottom - minTop))}px`,
   }
 }
 
