@@ -10,9 +10,9 @@
         "attempt": 1
       },
       "pending": {
-        "tag": "capgo-24.22.0",
-        "sha": "08d75e7c7fb049b4a390d0473633e9711daa7398",
-        "runId": "47600024601",
+        "tag": "capgo-24.22.1",
+        "sha": "200963e92455a7a5108d1cc699e855b0ba0e2046",
+        "runId": "47615309603",
         "attempt": 1
       }
     },
@@ -24,9 +24,9 @@
         "attempt": 1
       },
       "pending": {
-        "tag": "capgo-24.22.0",
-        "sha": "08d75e7c7fb049b4a390d0473633e9711daa7398",
-        "runId": "47600024601",
+        "tag": "capgo-24.22.1",
+        "sha": "200963e92455a7a5108d1cc699e855b0ba0e2046",
+        "runId": "47615309603",
         "attempt": 1
       }
     },
@@ -38,9 +38,9 @@
         "attempt": 1
       },
       "pending": {
-        "tag": "capgo-24.22.0",
-        "sha": "08d75e7c7fb049b4a390d0473633e9711daa7398",
-        "runId": "47600024601",
+        "tag": "capgo-24.22.1",
+        "sha": "200963e92455a7a5108d1cc699e855b0ba0e2046",
+        "runId": "47615309603",
         "attempt": 1
       }
     },
@@ -52,9 +52,9 @@
         "attempt": 1
       },
       "pending": {
-        "tag": "capgo-24.22.0",
-        "sha": "08d75e7c7fb049b4a390d0473633e9711daa7398",
-        "runId": "47600024601",
+        "tag": "capgo-24.22.1",
+        "sha": "200963e92455a7a5108d1cc699e855b0ba0e2046",
+        "runId": "47615309603",
         "attempt": 1
       }
     },
@@ -65,7 +65,12 @@
         "runId": "47595945404",
         "attempt": 1
       },
-      "pending": null
+      "pending": {
+        "tag": "capgo-24.22.1",
+        "sha": "200963e92455a7a5108d1cc699e855b0ba0e2046",
+        "runId": "47615309603",
+        "attempt": 1
+      }
     },
     "plugins_as": {
       "success": {
@@ -74,7 +79,12 @@
         "runId": "47595945404",
         "attempt": 1
       },
-      "pending": null
+      "pending": {
+        "tag": "capgo-24.22.1",
+        "sha": "200963e92455a7a5108d1cc699e855b0ba0e2046",
+        "runId": "47615309603",
+        "attempt": 1
+      }
     },
     "plugins_us": {
       "success": {
@@ -83,7 +93,12 @@
         "runId": "47595945404",
         "attempt": 1
       },
-      "pending": null
+      "pending": {
+        "tag": "capgo-24.22.1",
+        "sha": "200963e92455a7a5108d1cc699e855b0ba0e2046",
+        "runId": "47615309603",
+        "attempt": 1
+      }
     },
     "plugins_sa": {
       "success": {
@@ -92,7 +107,12 @@
         "runId": "47595945404",
         "attempt": 1
       },
-      "pending": null
+      "pending": {
+        "tag": "capgo-24.22.1",
+        "sha": "200963e92455a7a5108d1cc699e855b0ba0e2046",
+        "runId": "47615309603",
+        "attempt": 1
+      }
     },
     "plugins_oc": {
       "success": {
@@ -101,7 +121,12 @@
         "runId": "47595945404",
         "attempt": 1
       },
-      "pending": null
+      "pending": {
+        "tag": "capgo-24.22.1",
+        "sha": "200963e92455a7a5108d1cc699e855b0ba0e2046",
+        "runId": "47615309603",
+        "attempt": 1
+      }
     },
     "plugins_af": {
       "success": {
@@ -110,7 +135,12 @@
         "runId": "47595945404",
         "attempt": 1
       },
-      "pending": null
+      "pending": {
+        "tag": "capgo-24.22.1",
+        "sha": "200963e92455a7a5108d1cc699e855b0ba0e2046",
+        "runId": "47615309603",
+        "attempt": 1
+      }
     },
     "plugins_me": {
       "success": {
@@ -119,7 +149,12 @@
         "runId": "47595945404",
         "attempt": 1
       },
-      "pending": null
+      "pending": {
+        "tag": "capgo-24.22.1",
+        "sha": "200963e92455a7a5108d1cc699e855b0ba0e2046",
+        "runId": "47615309603",
+        "attempt": 1
+      }
     },
     "plugins_hk": {
       "success": {
@@ -128,7 +163,12 @@
         "runId": "47595945404",
         "attempt": 1
       },
-      "pending": null
+      "pending": {
+        "tag": "capgo-24.22.1",
+        "sha": "200963e92455a7a5108d1cc699e855b0ba0e2046",
+        "runId": "47615309603",
+        "attempt": 1
+      }
     },
     "plugins_jp": {
       "success": {
@@ -137,7 +177,12 @@
         "runId": "47595945404",
         "attempt": 1
       },
-      "pending": null
+      "pending": {
+        "tag": "capgo-24.22.1",
+        "sha": "200963e92455a7a5108d1cc699e855b0ba0e2046",
+        "runId": "47615309603",
+        "attempt": 1
+      }
     },
     "gotrue": {
       "success": {
@@ -156,9 +201,9 @@
         "attempt": 1
       },
       "pending": {
-        "tag": "capgo-24.22.0",
-        "sha": "08d75e7c7fb049b4a390d0473633e9711daa7398",
-        "runId": "47600024601",
+        "tag": "capgo-24.22.1",
+        "sha": "200963e92455a7a5108d1cc699e855b0ba0e2046",
+        "runId": "47615309603",
         "attempt": 1
       }
     }
