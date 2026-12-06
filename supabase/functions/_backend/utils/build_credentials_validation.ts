@@ -598,7 +598,12 @@ function flatToOptionValue(kind: OptionKind, value: string): unknown {
 
 export interface MergeStoredCredentialsInput {
   platform: BuildPlatform
-  /** Decrypted stored credentials (lowest priority). */
+  /**
+   * Request body fallback_credentials (CLI local saved file): lowest priority, below stored,
+   * so a key stored after the CLI looked up the stored set still wins.
+   */
+  fallbackCredentials?: CredentialRecord
+  /** Decrypted stored credentials (above fallback). */
   stored: CredentialRecord
   /** Request body build_credentials (overrides stored). */
   requestCredentials: CredentialRecord
@@ -627,8 +632,9 @@ const IOS_STORE_UPLOAD_CREDENTIAL_KEYS: ReadonlySet<string> = new Set([
  * Merge stored credentials under the request's values, validate the merged set with the
  * CLI matrix and split it back into build_options / build_credentials (CLI splitPayload).
  *
- * Precedence, lowest to highest (same as CLI saved < env < flags):
- *   stored credentials < request build_credentials < request build_options fields that are present.
+ * Precedence, lowest to highest (CLI: local saved file < stored < env < flags):
+ *   request fallback_credentials < stored credentials < request build_credentials
+ *   < request build_options fields that are present.
  * Stored non-secret option keys (CAPGO_IOS_DISTRIBUTION, BUILD_OUTPUT_UPLOAD_ENABLED, ...) fill
  * build_options fields the request left undefined; they never reach build_credentials.
  *
@@ -637,7 +643,12 @@ const IOS_STORE_UPLOAD_CREDENTIAL_KEYS: ReadonlySet<string> = new Set([
 export function mergeStoredCredentialsForBuild(input: MergeStoredCredentialsInput): MergeStoredCredentialsResult {
   const { platform, requestBuildOptions } = input
   // Stored values never carry loader/interpreter env names; request values (--build-env) may.
-  const flat: CredentialRecord = { ...withoutStoredReservedEnvKeys(input.stored), ...input.requestCredentials }
+  // Fallback values come from the user's local saved file, which never holds them either.
+  const flat: CredentialRecord = {
+    ...withoutStoredReservedEnvKeys(input.fallbackCredentials ?? {}),
+    ...withoutStoredReservedEnvKeys(input.stored),
+    ...input.requestCredentials,
+  }
   for (const [option, key, kind] of OPTION_KEY_MAP) {
     const value = optionToFlatValue(kind, requestBuildOptions[option])
     if (value !== undefined)

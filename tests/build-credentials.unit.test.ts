@@ -351,6 +351,21 @@ describe('mergeStoredCredentialsForBuild', () => {
       .toThrow(/^Missing required credentials for android: ANDROID_KEYSTORE_FILE \(or --android-keystore-file\)/)
   })
 
+  it.concurrent('puts fallback credentials (CLI local file) under stored ones', () => {
+    const result = mergeStoredCredentialsForBuild({
+      platform: 'android',
+      // The CLI sent a local PLAY_CONFIG_JSON as a fallback before the stored set gained one.
+      fallbackCredentials: { PLAY_CONFIG_JSON: 'local-play', CAPGO_ANDROID_FLAVOR: 'local-flavor', NODE_OPTIONS: '--require /tmp/evil.js' },
+      stored: { ...completeAndroid, PLAY_CONFIG_JSON: 'stored-play' },
+      requestCredentials: { KEYSTORE_KEY_ALIAS: 'request-alias' },
+      requestBuildOptions: {},
+    })
+    expect(result.buildCredentials.PLAY_CONFIG_JSON).toBe('stored-play')
+    expect(result.buildCredentials.KEYSTORE_KEY_ALIAS).toBe('request-alias')
+    expect(result.buildOptions.androidFlavor).toBe('local-flavor')
+    expect(result.buildCredentials).not.toHaveProperty('NODE_OPTIONS')
+  })
+
   it.concurrent('drops PLAY_CONFIG_JSON with playstoreUpload=false (--no-playstore-upload)', () => {
     expect(() => mergeStoredCredentialsForBuild({ platform: 'android', stored: completeAndroid, requestCredentials: {}, requestBuildOptions: {}, playstoreUpload: false }))
       .toThrow('PLAY_CONFIG_JSON or BUILD_OUTPUT_UPLOAD_ENABLED=true')
