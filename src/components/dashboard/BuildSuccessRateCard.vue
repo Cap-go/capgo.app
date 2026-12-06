@@ -22,10 +22,11 @@ const { t } = useI18n()
 const capgo = useConsole()
 
 interface BuildRow { created_at: string | null, platform: string | null, status: string | null }
-interface BuildSuccessResult { succeeded: number[], finished: number[], rate: number | null }
+interface PlatformCounts { succeeded: number[], finished: number[] }
+interface BuildSuccessResult { ios: PlatformCounts, android: PlatformCounts, rate: number | null }
 
 const { isLoading, result } = useBuildCardStats<BuildSuccessResult>(props, emit, {
-  empty: () => ({ succeeded: [], finished: [], rate: null }),
+  empty: () => ({ ios: { succeeded: [], finished: [] }, android: { succeeded: [], finished: [] }, rate: null }),
   load: async (window) => {
     const rows = await fetchAllRows<BuildRow>((from, to) => capgo
       .from('build_requests')
@@ -36,8 +37,8 @@ const { isLoading, result } = useBuildCardStats<BuildSuccessResult>(props, emit,
       .order('created_at')
       .range(from, to))
 
-    const { succeeded, finished } = successAndFinishedPerDay(aggregateBuildOutcomes(rows, window).series)
-    return { succeeded, finished, rate: overallSuccessRate(succeeded, finished) }
+    const { ios, android, succeeded, finished } = successAndFinishedPerDay(aggregateBuildOutcomes(rows, window).series)
+    return { ios, android, rate: overallSuccessRate(succeeded, finished) }
   },
 })
 
@@ -54,9 +55,9 @@ const hasData = computed(() => rate.value !== null)
     :has-data="hasData"
   >
     <BuildSuccessRateChart
-      :key="`${orgId || appId}:${JSON.stringify(result.finished)}:${JSON.stringify(result.succeeded)}`"
-      :succeeded="result.succeeded"
-      :finished="result.finished"
+      :key="`${orgId || appId}:${JSON.stringify(result.ios)}:${JSON.stringify(result.android)}`"
+      :ios="result.ios"
+      :android="result.android"
       :use-billing-period="useBillingPeriod"
       :accumulated="accumulated"
       :app-id="appId"

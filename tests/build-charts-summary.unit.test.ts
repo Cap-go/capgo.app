@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { aggregateBuildOutcomes, computeSuccessRateSeries, emptyBuildSeries, formatBuildDuration, overallSuccessRate, successAndFinishedPerDay, summarizeBuilds } from '../src/services/buildCharts'
+import { aggregateBuildOutcomes, computeSuccessRateSeries, emptyBuildSeries, formatBuildDuration, overallSuccessRate, successAndFinishedPerDay, successRateAxisMin, summarizeBuilds } from '../src/services/buildCharts'
 
 function row(overrides: Partial<Parameters<typeof summarizeBuilds>[0][number]> = {}) {
   return {
@@ -73,7 +73,19 @@ describe('build success rate', () => {
     series.android_succeeded = [2, 1]
     series.ios_failed = [1, 0]
     series.android_failed = [0, 1]
-    expect(successAndFinishedPerDay(series)).toEqual({ succeeded: [3, 1], finished: [4, 2] })
+    expect(successAndFinishedPerDay(series)).toEqual({
+      ios: { succeeded: [1, 0], finished: [2, 0] },
+      android: { succeeded: [2, 1], finished: [2, 2] },
+      succeeded: [3, 1],
+      finished: [4, 2],
+    })
+  })
+
+  it('zooms the axis to the lowest rate on a 10% step', () => {
+    expect(successRateAxisMin([null, 56, 90, null])).toBe(50)
+    expect(successRateAxisMin([100, 100])).toBe(90)
+    expect(successRateAxisMin([3])).toBe(0)
+    expect(successRateAxisMin([null])).toBe(0)
   })
 
   it('has no overall rate until a build finished', () => {

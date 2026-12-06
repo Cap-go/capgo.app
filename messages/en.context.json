@@ -5224,5 +5224,8 @@
   "simulator-ran-column": "Used in Capgo web console areas: components/dashboard. Role: table column header: how long a simulator session ran. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "simulator-counted-column": "Used in Capgo web console areas: components/dashboard. Role: table column header: build time a simulator session counted against the plan (iOS counts double). Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "simulator-empty": "Used in Capgo web console areas: components/dashboard. Role: empty state of the simulator sessions table. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
-  "simulator-search": "Used in Capgo web console areas: components/dashboard. Role: search field placeholder in the simulator sessions table. Translate for UI; keep Capgo product names, code, and placeholders unchanged."
+  "simulator-search": "Used in Capgo web console areas: components/dashboard. Role: search field placeholder in the simulator sessions table. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "build-overview-tab": "Sub-tab label under Builds for the page with build charts (statistics, success rate, build time).",
+  "build-history-tab": "Sub-tab label under Builds for the page listing every native build (build history table).",
+  "build-finished-builds": "Used in Capgo web console areas: components/dashboard. Role: tooltip label: number of finished (succeeded or failed) builds behind a success rate. Translate for UI; keep Capgo product names, code, and placeholders unchanged."
 }

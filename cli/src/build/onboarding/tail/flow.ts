@@ -1100,7 +1100,7 @@ export async function runTailEffect<P extends TailEffectProgress>(
           return { progress }
 
         if (result.success) {
-          const url = consoleWebUrl(`/app/${progress.appId}/builds`)
+          const url = consoleWebUrl(`/app/${progress.appId}/builds/history`)
           // Blank line + queued line — parity with setBuildOutput([..., '', queued]).
           deps.onBuildOutput?.('')
           deps.onBuildOutput?.(`✔ Build queued — ${url}`)

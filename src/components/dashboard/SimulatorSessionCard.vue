@@ -30,8 +30,9 @@ const search = ref('')
 
 // Every listed session, plus any this tab started that the (cached) list does not show yet.
 const rows = computed<SimulatorRow[]>(() => {
-  const running = new Set(sessions.value.map(session => session.id))
-  const listed: SimulatorRow[] = recent.value.map(item => ({ ...item, running: running.has(item.id) }))
+  const running = new Map(sessions.value.map(session => [session.id, session.url]))
+  // A listed session can lack its URL while this tab still knows it from the start answer.
+  const listed: SimulatorRow[] = recent.value.map(item => ({ ...item, url: item.url || running.get(item.id) || null, running: running.has(item.id) }))
   const unlisted: SimulatorRow[] = sessions.value
     .filter(session => !recent.value.some(item => item.id === session.id))
     .map(session => ({ id: session.id, platform: '' as SimulatorSummary['platform'], status: 'in-progress', url: session.url, started_at: null, finished_at: null, build_time_seconds: null, billable_seconds: null, running: true }))

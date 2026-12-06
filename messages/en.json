@@ -4970,5 +4970,8 @@
   "simulator-ran-column": "Ran for",
   "simulator-counted-column": "Counted build time",
   "simulator-empty": "No simulator sessions yet. Start one above.",
-  "simulator-search": "Search simulators"
+  "simulator-search": "Search simulators",
+  "build-overview-tab": "Overview",
+  "build-history-tab": "History",
+  "build-finished-builds": "Finished builds"
 }

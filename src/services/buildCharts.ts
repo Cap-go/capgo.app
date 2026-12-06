@@ -181,12 +181,33 @@ export function aggregateBuildOutcomes(rows: Array<{ created_at: string | null, 
   return { series, dailyTriggered }
 }
 
-// Succeeded and finished (succeeded + failed) builds per day, all platforms.
+// Succeeded and finished (succeeded + failed) builds per day, per platform and in all.
 export function successAndFinishedPerDay(series: BuildSeriesData) {
   const length = series.ios_succeeded.length
-  const succeeded = Array.from({ length }, (_, index) => series.ios_succeeded[index] + series.android_succeeded[index])
-  const finished = Array.from({ length }, (_, index) => succeeded[index] + series.ios_failed[index] + series.android_failed[index])
-  return { succeeded, finished }
+  const range = (pick: (index: number) => number) => Array.from({ length }, (_, index) => pick(index))
+  const ios = {
+    succeeded: range(index => series.ios_succeeded[index]),
+    finished: range(index => series.ios_succeeded[index] + series.ios_failed[index]),
+  }
+  const android = {
+    succeeded: range(index => series.android_succeeded[index]),
+    finished: range(index => series.android_succeeded[index] + series.android_failed[index]),
+  }
+  return {
+    ios,
+    android,
+    succeeded: range(index => ios.succeeded[index] + android.succeeded[index]),
+    finished: range(index => ios.finished[index] + android.finished[index]),
+  }
+}
+
+// Lowest y-axis bound that keeps every rate visible with some headroom, on a
+// 10% step (like the public builder-data chart, which zooms to the data).
+export function successRateAxisMin(rates: Array<number | null>): number {
+  const values = rates.filter((rate): rate is number => typeof rate === 'number')
+  if (!values.length)
+    return 0
+  return Math.max(0, Math.floor((Math.min(...values) - 5) / 10) * 10)
 }
 
 // Success rate (0-100) per rendered day, daily or cumulative since the window

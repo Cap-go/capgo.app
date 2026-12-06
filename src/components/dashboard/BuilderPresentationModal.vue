@@ -384,7 +384,7 @@ function startBuild() {
     return
   }
   const dest = props.appId
-    ? `/app/${encodeURIComponent(props.appId)}/builds?page=1&sort_created_at=desc`
+    ? `/app/${encodeURIComponent(props.appId)}/builds/history?page=1&sort_created_at=desc`
     : '/apps'
   if (reduce) {
     close()

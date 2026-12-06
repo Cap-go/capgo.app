@@ -3838,7 +3838,7 @@ async function enterTailAfterBuild(
   rec: BuildOutputRecord,
 ): Promise<NextStepResult | null> {
   try {
-    const buildUrl = consoleWebUrl(`/app/${appId}/builds`)
+    const buildUrl = consoleWebUrl(`/app/${appId}/builds/history`)
     if (platform === 'ios') {
       if (!deps.iosEffectDeps?.detectCiSecretTargets || !deps.iosEffectDeps.saveProgress)
         return null
