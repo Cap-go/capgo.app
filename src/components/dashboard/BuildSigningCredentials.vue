@@ -57,8 +57,13 @@ const search = ref('')
 const currentPage = ref(1)
 const ADD_DIALOG_ID = 'signing-add'
 const SAVE_BUTTON_ID = 'signing-save'
-// Bumped on every Add open, so a Save that finishes late only closes the dialog that started it.
-let addDialogSeq = 0
+const DELETE_DIALOG_ID = 'signing-delete'
+// Bumped on every dialog this component opens, so a Save or delete that finishes late
+// only closes the dialog that started it, never one opened after it was dismissed.
+let dialogSeq = 0
+function ownsDialog(id: string, seq: number) {
+  return seq === dialogSeq && dialogStore.showDialog && dialogStore.dialogOptions?.id === id
+}
 const addForm = ref<HTMLFormElement>()
 
 const platform = ref<Platform>('ios')
@@ -239,7 +244,9 @@ const columns = computed<TableColumn<StoredRow>[]>(() => [
 
 async function deleteCredentials(target: Platform) {
   const label = PLATFORM_LABELS[target]
+  const seq = ++dialogSeq
   dialogStore.openDialog({
+    id: DELETE_DIALOG_ID,
     title: t('alert-confirm-delete'),
     description: t('signing-delete-confirm', { platform: label }),
     buttons: [
@@ -248,33 +255,38 @@ async function deleteCredentials(target: Platform) {
         text: t('button-delete'),
         role: 'danger',
         handler: async () => {
-          // Save and delete share one lock so their responses cannot land out of order.
-          if (busy.value)
-            return
-          busy.value = true
-          try {
-            const { error } = await invokeCapgoApi('build/credentials/session', {
-              method: 'DELETE',
-              retries: 0,
-              body: { app_id: props.appId, platform: target },
-            })
-            if (error) {
-              console.error('Cannot delete stored signing credentials', error)
-              toast.error(t('signing-delete-failed', { platform: label }))
-              return
-            }
-            rows.value = rows.value.filter(row => row.platform !== target)
-            afterWrite()
-            toast.success(t('signing-deleted', { platform: label }))
-          }
-          finally {
-            busy.value = false
-          }
+          await removeCredentials(target, label)
+          return ownsDialog(DELETE_DIALOG_ID, seq)
         },
       },
     ],
   })
   return dialogStore.onDialogDismiss()
+}
+
+async function removeCredentials(target: Platform, label: string) {
+  // Save and delete share one lock so their responses cannot land out of order.
+  if (busy.value)
+    return
+  busy.value = true
+  try {
+    const { error } = await invokeCapgoApi('build/credentials/session', {
+      method: 'DELETE',
+      retries: 0,
+      body: { app_id: props.appId, platform: target },
+    })
+    if (error) {
+      console.error('Cannot delete stored signing credentials', error)
+      toast.error(t('signing-delete-failed', { platform: label }))
+      return
+    }
+    rows.value = rows.value.filter(row => row.platform !== target)
+    afterWrite()
+    toast.success(t('signing-deleted', { platform: label }))
+  }
+  finally {
+    busy.value = false
+  }
 }
 
 function openForm() {
@@ -287,7 +299,7 @@ function openForm() {
   }
   feedback.value = ''
   // Same pattern as "Add channel": the form lives in DialogV2, never inline under the table.
-  const seq = ++addDialogSeq
+  const seq = ++dialogSeq
   dialogStore.openDialog({
     id: ADD_DIALOG_ID,
     title: t('signing-add-title'),
@@ -303,7 +315,7 @@ function openForm() {
         // If it was dismissed while saving, do not close whatever dialog is open now.
         handler: async () => {
           const saved = await save()
-          return saved && seq === addDialogSeq && dialogStore.showDialog && dialogStore.dialogOptions?.id === ADD_DIALOG_ID
+          return saved && ownsDialog(ADD_DIALOG_ID, seq)
         },
       },
     ],
