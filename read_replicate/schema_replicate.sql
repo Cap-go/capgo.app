@@ -1013,6 +1013,13 @@ CREATE UNIQUE INDEX idx_apps_owner_org_app_id ON public.apps USING btree (owner_
 
 
 --
+-- Name: idx_channel_devices_owner_org; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_channel_devices_owner_org ON public.channel_devices USING btree (owner_org);
+
+
+--
 -- Name: idx_channels_app_id_name; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1052,6 +1059,13 @@ CREATE INDEX idx_channels_rollout_targets ON public.channels USING btree (app_id
 --
 
 CREATE INDEX idx_channels_rollout_version ON public.channels USING btree (rollout_version) WHERE (rollout_version IS NOT NULL);
+
+
+--
+-- Name: idx_onboarding_demo_data_owner_org; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_onboarding_demo_data_owner_org ON public.onboarding_demo_data USING btree (owner_org);
 
 
 --
