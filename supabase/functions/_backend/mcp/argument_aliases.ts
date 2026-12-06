@@ -9,13 +9,37 @@
 type JsonSchema = Record<string, unknown>
 
 const MAX_DEPTH = 32
+// Real property names are short; longer keys are passed through untouched.
+const MAX_ALIASED_KEY_LENGTH = 128
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/** `app_id` -> `appId`. Linear scan: an underscore run followed by [a-z0-9] collapses, any other run is kept. */
 export function snakeToCamel(key: string): string {
-  return key.replace(/_+([a-z0-9])/g, (_match, char: string) => char.toUpperCase())
+  let out = ''
+  let i = 0
+  while (i < key.length) {
+    if (key[i] !== '_') {
+      out += key[i]
+      i++
+      continue
+    }
+    let end = i
+    while (end < key.length && key[end] === '_')
+      end++
+    const next = key[end]
+    if (next !== undefined && /[a-z0-9]/.test(next)) {
+      out += next.toUpperCase()
+      i = end + 1
+    }
+    else {
+      out += key.slice(i, end)
+      i = end
+    }
+  }
+  return out
 }
 
 function resolveRef(schema: JsonSchema, root: JsonSchema): JsonSchema {
@@ -61,7 +85,8 @@ function aliasValue(value: unknown, schema: unknown, root: JsonSchema, depth: nu
   if (!isRecord(value))
     return value
 
-  const properties: Record<string, unknown[]> = {}
+  // Null prototype: argument keys such as `constructor` or `__proto__` never match inherited members.
+  const properties: Record<string, unknown[]> = Object.create(null)
   for (const candidate of candidates) {
     if (!isRecord(candidate.properties))
       continue
@@ -74,15 +99,17 @@ function aliasValue(value: unknown, schema: unknown, root: JsonSchema, depth: nu
   const result: Record<string, unknown> = {}
   for (const [key, entry] of Object.entries(value)) {
     let target = key
-    if (!(key in properties) && key.includes('_')) {
+    if (!(key in properties) && key.includes('_') && key.length <= MAX_ALIASED_KEY_LENGTH) {
       const camel = snakeToCamel(key)
-      if (camel !== key && camel in properties && !(camel in value))
+      if (camel !== key && camel in properties && !Object.hasOwn(value, camel))
         target = camel
     }
     const propertySchemas = properties[target]
-    result[target] = propertySchemas
+    const aliased = propertySchemas
       ? aliasValue(entry, propertySchemas.length === 1 ? propertySchemas[0] : { anyOf: propertySchemas }, root, depth + 1)
       : entry
+    // defineProperty keeps a `__proto__` argument an own property instead of changing the result's prototype.
+    Object.defineProperty(result, target, { value: aliased, enumerable: true, writable: true, configurable: true })
   }
   return result
 }

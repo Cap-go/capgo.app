@@ -51,6 +51,26 @@ describe('snake_case tool argument aliases', () => {
     })
   })
 
+  it.concurrent('converts in linear time and keeps underscore runs without a following letter', () => {
+    expect(snakeToCamel('a__b')).toBe('aB')
+    expect(snakeToCamel('trailing_')).toBe('trailing_')
+    expect(snakeToCamel('_A_b')).toBe('_AB')
+    const started = performance.now()
+    snakeToCamel('_'.repeat(200_000))
+    expect(performance.now() - started).toBeLessThan(500)
+  })
+
+  it.concurrent('never lets a __proto__ argument change the result prototype', () => {
+    const schema = { type: 'object', properties: { appId: { type: 'string' } } }
+    const args = JSON.parse('{"app_id":"com.example.app","__proto__":{"polluted":true},"constructor":"x"}') as Record<string, unknown>
+    const aliased = aliasSnakeCaseArguments(args, schema) as Record<string, unknown>
+    expect(Object.getPrototypeOf(aliased)).toBe(Object.prototype)
+    expect(aliased.polluted).toBeUndefined()
+    expect(Object.hasOwn(aliased, '__proto__')).toBe(true)
+    expect(aliased.appId).toBe('com.example.app')
+    expect(aliased.constructor).toBe('x')
+  })
+
   it.concurrent('keeps the camelCase value when both spellings are sent', () => {
     const schema = { type: 'object', properties: { appId: { type: 'string' } } }
     expect(aliasSnakeCaseArguments({ appId: 'camel', app_id: 'snake' }, schema)).toEqual({ appId: 'camel', app_id: 'snake' })

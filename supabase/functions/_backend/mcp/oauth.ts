@@ -394,6 +394,13 @@ async function issueRefreshToken(c: McpContext, requestId: string, accessToken: 
   }
 }
 
+/** True when `token` is still the key's current value (plain or SHA-256 hashed). False once the key was regenerated. */
+async function tokenIsCurrentKey(key: string | null, keyHash: string | null, token: string): Promise<boolean> {
+  if (key !== null && timingSafeEqual(key, token))
+    return true
+  return keyHash !== null && timingSafeEqual(keyHash, await sha256Hex(token))
+}
+
 interface RefreshedGrant {
   accessToken: string
   clientId: string
@@ -433,8 +440,9 @@ async function handleRefreshGrant(c: McpContext, params: Record<string, string>)
        FROM public.mcp_oauth_requests r
        JOIN public.apikeys a ON a.id = r.apikey_id
        WHERE r.refresh_token_hash = $1 AND r.refresh_expires_at > now() AND r.encrypted_refresh_token IS NOT NULL
+         AND a.expires_at IS NOT NULL AND a.expires_at + make_interval(secs => $2) > now()
        FOR UPDATE OF r`,
-      [refreshHash],
+      [refreshHash, REFRESH_TOKEN_GRACE_SECONDS],
     )
     const row = rows[0]
     if (!row)
@@ -447,8 +455,7 @@ async function handleRefreshGrant(c: McpContext, params: Record<string, string>)
     if (!accessToken)
       return null
     // A regenerated key keeps its row id but no longer accepts the old value: end the grant.
-    const accessTokenHash = await sha256Hex(accessToken)
-    if (!(row.key !== null && timingSafeEqual(row.key, accessToken)) && !(row.key_hash !== null && timingSafeEqual(row.key_hash, accessTokenHash)))
+    if (!await tokenIsCurrentKey(row.key, row.key_hash, accessToken))
       return null
     const encrypted = await encryptWithCode(accessToken, nextRefreshToken)
     // Stay within the strictest max key lifetime of the orgs this key is bound to (enforced by a trigger too).
@@ -571,22 +578,49 @@ app.post(`${MCP_OAUTH_PATH}/revoke`, async (c) => {
   if (!token)
     return oauthError(c, 400, 'invalid_request', 'token is required')
 
-  await withPg(c, async (pg) => {
+  try {
     const tokenHash = await sha256Hex(token)
-    // A refresh token revokes its whole grant: the API key it re-issues is deleted too.
-    await pg.query(
-      `DELETE FROM public.apikeys a
-       WHERE (
-           ((a.key = $1 OR a.key_hash = $2)
-             AND (EXISTS (SELECT 1 FROM public.mcp_oauth_requests r WHERE r.apikey_id = a.id)
-               OR EXISTS (SELECT 1 FROM public.agent_identity_registrations g WHERE g.apikey_id = a.id)))
-           OR a.id = (SELECT r.apikey_id FROM public.mcp_oauth_requests r WHERE r.refresh_token_hash = $2)
-         )`,
-      [token, tokenHash],
-    )
-  }).catch((error) => {
+    await withPg(c, pg => withPgTransaction(pg, async (tx) => {
+      // Lock the grant rows before deleting the key, in the same order as the refresh grant (request row, then key),
+      // so a concurrent refresh waits instead of deadlocking.
+      const { rows: refreshRows } = await tx.query<{ apikey_id: number, encrypted_refresh_token: string | null, key: string | null, key_hash: string | null }>(
+        `SELECT r.apikey_id, r.encrypted_refresh_token, a.key, a.key_hash
+         FROM public.mcp_oauth_requests r
+         JOIN public.apikeys a ON a.id = r.apikey_id
+         WHERE r.refresh_token_hash = $1
+         FOR UPDATE OF r`,
+        [tokenHash],
+      )
+      const refreshGrant = refreshRows[0]
+      if (refreshGrant) {
+        // A refresh token revokes its whole grant, but only while the key still holds the value it re-issues:
+        // after a regeneration the replacement key belongs to the user, not to this grant.
+        const accessToken = refreshGrant.encrypted_refresh_token ? await decryptWithCode(refreshGrant.encrypted_refresh_token, token) : null
+        if (accessToken && await tokenIsCurrentKey(refreshGrant.key, refreshGrant.key_hash, accessToken))
+          await tx.query(`DELETE FROM public.apikeys WHERE id = $1`, [refreshGrant.apikey_id])
+        return
+      }
+      await tx.query(
+        `SELECT r.id FROM public.mcp_oauth_requests r
+         JOIN public.apikeys a ON a.id = r.apikey_id
+         WHERE a.key = $1 OR a.key_hash = $2
+         FOR UPDATE OF r`,
+        [token, tokenHash],
+      )
+      await tx.query(
+        `DELETE FROM public.apikeys a
+         WHERE (a.key = $1 OR a.key_hash = $2)
+           AND (EXISTS (SELECT 1 FROM public.mcp_oauth_requests r WHERE r.apikey_id = a.id)
+             OR EXISTS (SELECT 1 FROM public.agent_identity_registrations g WHERE g.apikey_id = a.id))`,
+        [token, tokenHash],
+      )
+    }))
+  }
+  catch (error) {
+    // Never report success for a grant that may still be active. Unknown tokens still get a 200 above.
     cloudlogErr({ requestId: c.get('requestId'), message: 'mcp_oauth_revoke_failed', error })
-  })
+    return oauthError(c, 503, 'temporarily_unavailable', 'Could not revoke the token, try again')
+  }
   c.header('Cache-Control', 'no-store')
   return c.json({})
 })
