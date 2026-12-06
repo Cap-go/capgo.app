@@ -7,7 +7,6 @@ import type { ExistingChannel } from '../../utils/channel_insert.ts'
 import { buildChannelInsertOrExistingSql, ChannelAlreadyExistsError, resolveChannelInsert } from '../../utils/channel_insert.ts'
 import { throwIfChannelUpdatePackageMismatch } from '../../utils/channel_update_package.ts'
 import { BRES, simpleError } from '../../utils/hono.ts'
-import { cloudlogErr } from '../../utils/logging.ts'
 import type { PgClient } from '../../utils/pg.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getDrizzleClient, getPgClient, logPgError, releasePgClient } from '../../utils/pg.ts'
 import { queryJson, queryJsonOne, setRequestApikeyHeader } from '../../utils/pg_rls.ts'
@@ -119,7 +118,13 @@ function validateConfidence(value: number | undefined) {
   }
 }
 
-async function findActiveVersionId(pg: PgClient, appID: string, ownerOrg: string, filter: { name: string } | { id: number }) {
+async function findActiveVersionId(
+  c: Context,
+  pg: PgClient,
+  appID: string,
+  ownerOrg: string,
+  filter: { name: string } | { id: number },
+) {
   const rows = await queryJson<{ id: number }>(
     pg,
     `SELECT id
@@ -130,30 +135,25 @@ async function findActiveVersionId(pg: PgClient, appID: string, ownerOrg: string
        AND deleted = false
      LIMIT 2`,
     [appID, ownerOrg, 'name' in filter ? filter.name : filter.id],
-  )
+  ).catch((error: unknown) => {
+    logPgError(c, 'name' in filter ? 'channel_post_find_version' : 'channel_post_find_version_by_id', error)
+    throw error
+  })
   if (rows.length !== 1)
-    throw new Error('Cannot find version')
+    throw simpleError('cannot_find_version', 'Cannot find version')
   return rows[0].id
 }
 
 async function findVersion(c: Context, pg: PgClient, appID: string, version: string, ownerOrg: string) {
-  try {
-    return await findActiveVersionId(pg, appID, ownerOrg, { name: version })
-  }
-  catch (vError) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'Cannot find version', data: { appID, version, ownerOrg, vError } })
-    throw new Error((vError as Error)?.message ?? 'Cannot find version')
-  }
+  if (typeof version !== 'string')
+    throw simpleError('cannot_find_version', 'Cannot find version')
+  return findActiveVersionId(c, pg, appID, ownerOrg, { name: version })
 }
 
 async function findVersionId(c: Context, pg: PgClient, appID: string, versionId: number, ownerOrg: string) {
-  try {
-    return await findActiveVersionId(pg, appID, ownerOrg, { id: versionId })
-  }
-  catch (vError) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'Cannot find version by id', data: { appID, versionId, ownerOrg, vError } })
-    throw new Error((vError as Error)?.message ?? 'Cannot find version')
-  }
+  if (!Number.isSafeInteger(versionId) || versionId <= 0)
+    throw simpleError('cannot_find_version', 'Cannot find version')
+  return findActiveVersionId(c, pg, appID, ownerOrg, { id: versionId })
 }
 
 function resolveVersion(c: Context, pg: PgClient, appID: string, version: string | number, ownerOrg: string) {
@@ -259,6 +259,9 @@ async function insertChannelInTransaction(
 }
 
 async function findVersionInTransaction(dbClient: PgQueryClient, appId: string, version: string, ownerOrg: string) {
+  if (typeof version !== 'string') {
+    throw simpleError('cannot_find_version', 'Cannot find version')
+  }
   const result = await dbClient.query<{ id: number }>(
     `SELECT id
      FROM public.app_versions
