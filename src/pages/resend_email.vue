@@ -45,7 +45,7 @@ const resendEmail = ref('')
 const resendSubmitted = ref(false)
 const resendFormErrors = ref<string[]>([])
 const otpSubmitted = ref(false)
-const resendEmailErrors = computed(() => validateField(resendEmail.value, [rules.required(t('email'), { trim: true })]))
+const resendEmailErrors = computed(() => validateField(resendEmail.value, [rules.required(t('email'), { trim: true }), rules.email()]))
 const otpCodeErrors = computed(() => validateField(otpVerificationCode.value, [
   rules.required(t('email-otp-code-required'), { trim: true }),
   rules.length(t('email-otp-code-required'), 6),
@@ -183,22 +183,33 @@ function startOtpSendCooldown(seconds: number) {
   }, 1000)
 }
 
+function getResendErrorMessage(error: unknown) {
+  return error instanceof Error && error.message ? error.message : t('confirm-email-send-failed')
+}
+
+async function submitCaptchaFallback(email: string) {
+  isLoading.value = true
+  try {
+    const { error } = await requestConsoleCaptchaFallbackEmail(email, 'resend_signup')
+    if (error)
+      showResendError(t('confirm-email-send-failed'))
+    else
+      toast.success(t('confirm-email-sent'))
+  }
+  catch (error) {
+    showResendError(getResendErrorMessage(error))
+  }
+  finally {
+    isLoading.value = false
+  }
+}
+
 async function submit(form: { email: string }) {
   if (isLoading.value)
     return
 
   if (resendCaptchaStatus.value === 'unavailable') {
-    isLoading.value = true
-    try {
-      const { error } = await requestConsoleCaptchaFallbackEmail(form.email, 'resend_signup')
-      if (error)
-        showResendError(t('confirm-email-send-failed'))
-      else
-        toast.success(t('confirm-email-sent'))
-    }
-    finally {
-      isLoading.value = false
-    }
+    await submitCaptchaFallback(form.email)
     return
   }
 
@@ -219,7 +230,7 @@ async function submit(form: { email: string }) {
     else toast.success(t('confirm-email-sent'))
   }
   catch (error) {
-    showResendError(error instanceof Error && error.message ? error.message : t('confirm-email-send-failed'))
+    showResendError(getResendErrorMessage(error))
   }
   finally {
     isLoading.value = false
@@ -233,7 +244,7 @@ function onResendSubmit() {
   resendFormErrors.value = []
   if (resendEmailErrors.value.length)
     return
-  return submit({ email: resendEmail.value })
+  return submit({ email: resendEmail.value.trim() })
 }
 
 async function loadEmailVerificationState() {

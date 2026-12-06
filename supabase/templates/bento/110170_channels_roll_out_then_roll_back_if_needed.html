@@ -1,0 +1,9 @@
+<p>Hi {{ visitor.pretty_name.first | default: visitor.first_name | default: "there" | escape }},</p>
+<p>Capgo channels control which devices get which update in production. Three habits make releases safer:</p>
+<ul>
+<li><strong>Split environments.</strong> Use <code>staging</code> for testers and <code>production</code> for real users.</li>
+<li><strong>Roll out gradually.</strong> Start a channel on a small percentage of devices, then widen it once it is stable.</li>
+<li><strong>Roll back fast.</strong> Bad bundle? Point the channel back to the previous one. Users recover on next open, with no store review.</li>
+</ul>
+<p><a href="https://capgo.app/docs/getting-started/channel-list/" style="display: inline-block; padding: 12px 20px; background-color: #2563eb; border-radius: 6px; color: #ffffff; text-decoration: none; font-weight: bold;">Read the channel docs</a></p>
+<p>Reply with your app ID if you want the staging and production setup written for you.</p>

@@ -15,6 +15,7 @@ import { gsap } from 'gsap'
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
+import IconLoader from '~icons/lucide/loader-2'
 import { getLocalConfig } from '~/services/console'
 import { pushEvent } from '~/services/posthog'
 import { sanitizeHtml } from '~/utils/sanitize'
@@ -383,7 +384,7 @@ function startBuild() {
     return
   }
   const dest = props.appId
-    ? `/app/${encodeURIComponent(props.appId)}/builds?page=1&sort_created_at=desc`
+    ? `/app/${encodeURIComponent(props.appId)}/builds/history?page=1&sort_created_at=desc`
     : '/apps'
   if (reduce) {
     close()
@@ -472,7 +473,7 @@ onUnmounted(() => {
   <Transition name="bp-fade">
     <div
       v-if="open"
-      :class="embedded ? 'bp-embedded' : 'fixed inset-0 z-50 flex items-center justify-center p-4 bp-overlay'"
+      :class="embedded ? 'bp-embedded' : 'modal-overlay-insets fixed inset-0 z-50 flex items-center justify-center px-4 bp-overlay'"
       :role="embedded ? 'region' : 'dialog'"
       :aria-modal="embedded ? undefined : true"
       :aria-label="t('builder-intro-name')"
@@ -720,8 +721,9 @@ onUnmounted(() => {
                 </p>
                 <div>
                   <button type="button" class="bp-cta" :disabled="starting || startAction === 'none'" :aria-busy="starting || undefined" @click="startBuild">
+                    <IconLoader v-if="starting" class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
                     {{ t('builder-promo-s5-cta') }}
-                    <svg viewBox="0 0 24 24" fill="none"><path d="M5 12h14M13 6l6 6-6 6" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                    <svg v-if="!starting" aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M5 12h14M13 6l6 6-6 6" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
                   </button>
                 </div>
               </div>
@@ -735,7 +737,8 @@ onUnmounted(() => {
             ← {{ t('builder-promo-back') }}
           </button>
           <div class="bp-actions">
-            <button v-if="embedded && startAction === 'emit' && !isLast" type="button" class="bp-ghost bp-start" :disabled="starting" :aria-busy="starting || undefined" @click="startBuild">
+            <button v-if="embedded && startAction === 'emit' && !isLast" type="button" class="bp-ghost bp-start inline-flex items-center gap-2" :disabled="starting" :aria-busy="starting || undefined" @click="startBuild">
+              <IconLoader v-if="starting" class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
               {{ t('builder-intro-start-first-build') }}
             </button>
             <button v-if="!isLast" type="button" class="bp-next" @click="next">

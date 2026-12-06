@@ -188,6 +188,11 @@ function parseEpochMs(value: unknown): number | undefined {
   return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? ms : undefined
 }
 
+function reservedKeyIdOf(value: unknown): string | undefined {
+  const id = Number(value)
+  return value !== null && value !== undefined && Number.isSafeInteger(id) && id > 0 ? String(id) : undefined
+}
+
 export async function reserveTerminalSession(
   hyperdrive: PostgresHyperdrive,
   input: {
@@ -198,11 +203,13 @@ export async function reserveTerminalSession(
     maxDurationMinutes: number
     maxConcurrency: number
   },
-): Promise<{ ok: boolean, error?: string, reused?: boolean, created?: boolean, startedAtMs?: number, maxDurationMinutes?: number }> {
+): Promise<{ ok: boolean, error?: string, reused?: boolean, created?: boolean, startedAtMs?: number, maxDurationMinutes?: number, reservedKeyId?: string }> {
   const client = new Client({ connectionString: hyperdrive.connectionString, connectionTimeoutMillis: 5000 })
   await client.connect()
   try {
-    const result = await queryInWriteTransaction<{ result: { ok: boolean, error?: string, reused?: boolean, created?: boolean, started_at_ms?: number | string, max_duration_minutes?: number } }>(
+    // A reused reservation returns the key id it was made with, from the write itself, so
+    // the session knows which key may still become its creator.
+    const result = await queryInWriteTransaction<{ result: { ok: boolean, error?: string, reused?: boolean, created?: boolean, started_at_ms?: number | string, max_duration_minutes?: number, apikey_id?: number | string | null } }>(
       client,
       `SELECT public.terminal_session_reserve(
       $1::text, $2::uuid, $3::text, $4::bigint, $5::integer, $6::integer
@@ -225,6 +232,7 @@ export async function reserveTerminalSession(
       created: payload.created === true,
       startedAtMs: parseEpochMs(payload.started_at_ms),
       maxDurationMinutes: parseSessionMinutes(payload.max_duration_minutes),
+      ...(reservedKeyIdOf(payload.apikey_id) ? { reservedKeyId: reservedKeyIdOf(payload.apikey_id) } : {}),
     }
   }
   finally {

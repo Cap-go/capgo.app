@@ -247,7 +247,7 @@ function handleSecondary(val: string) {
         <template #primary-end>
           <RouterLink
             :to="isOrganizationSettings ? '/settings/account' : '/settings/organization'"
-            class="shrink-0 items-center gap-2 min-h-[38px] px-3 mt-1 mr-1 text-sm font-medium rounded-md text-slate-500 hover:text-blue-600 hover:bg-blue-100/70 dark:text-slate-400 dark:hover:text-blue-300 dark:hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            class="shrink-0 items-center gap-2 min-h-[38px] px-3 mt-1 mr-1 text-sm font-medium rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 active:bg-slate-200 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
             :class="isNativeChromeEnabled ? 'inline-flex' : 'hidden lg:inline-flex'"
             data-test="settings-switch-section"
           >
@@ -257,7 +257,7 @@ function handleSecondary(val: string) {
         </template>
       </Tabs>
     </div>
-    <main class="flex relative flex-1 w-full min-h-0 mt-0 overflow-hidden bg-blue-50 dark:bg-slate-800/40">
+    <main class="flex relative flex-1 w-full min-h-0 mt-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40">
       <div
         data-native-scroll
         class="flex-1 w-full min-h-0 px-0 pt-0 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-16 lg:px-8 max-w-9xl"

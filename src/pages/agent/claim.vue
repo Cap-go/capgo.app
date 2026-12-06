@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { CliLoginKeyDependencies, CliLoginOrganization, CliSkippedOrganization } from '~/services/cliLogin'
+import type { CliLoginOrganization, CliSkippedOrganization } from '~/services/cliLogin'
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
@@ -8,7 +8,7 @@ import IconExclamationTriangle from '~icons/heroicons/exclamation-triangle'
 import IconSparkles from '~icons/heroicons/sparkles'
 import CliLoginSkippedOrganizations from '~/components/CliLoginSkippedOrganizations.vue'
 import { getCapgoApiErrorCode, invokeCapgoApi } from '~/services/capgoApi'
-import { createCliLoginKeyDependencies, createMcpOAuthKey, mcpOAuthKeyName, resolveCliKeyEligibility } from '~/services/cliLogin'
+import { createCliLoginKeyDependencies, createMcpOAuthKey, createTrackedApiKeySession, mcpOAuthKeyName, resolveCliKeyEligibility } from '~/services/cliLogin'
 import { useConsole } from '~/services/console'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
@@ -40,6 +40,7 @@ const selected = ref<string[]>([])
 const userCode = ref('')
 const showSelectionError = ref(false)
 const codeError = ref('')
+const isDenying = ref(false)
 
 const attemptToken = computed(() => {
   const value = Array.isArray(route.query.claim_attempt_token) ? route.query.claim_attempt_token[0] : route.query.claim_attempt_token
@@ -96,32 +97,10 @@ async function load(): Promise<void> {
 }
 
 // The key is minted before approval; if approval fails, delete it so no unused credential stays behind.
-let createdKeyId: number | null = null
-
-const createTrackedKey: CliLoginKeyDependencies['createKey'] = async (input) => {
-  const { data, error } = await invokeCapgoApi<{ id?: number, key?: string | null }>('apikey', {
-    client: capgo,
-    method: 'POST',
-    body: input,
-  })
-  if (error)
-    throw error
-  createdKeyId = typeof data?.id === 'number' ? data.id : null
-  return { key: data?.key ?? null }
-}
-
-async function deleteUnusedKey(): Promise<void> {
-  if (createdKeyId === null)
-    return
-  const id = createdKeyId
-  createdKeyId = null
-  const { error } = await invokeCapgoApi(`apikey/${id}`, { client: capgo, method: 'DELETE' })
-  if (error)
-    console.error('Cannot delete the unused agent API key', error)
-}
+const trackedKey = createTrackedApiKeySession(capgo, 'Cannot delete the unused agent API key')
 
 async function approve(): Promise<void> {
-  if (!attemptToken.value || state.value !== 'ready')
+  if (!attemptToken.value || state.value !== 'ready' || isDenying.value)
     return
   const organizations = eligible.value.filter(organization => selected.value.includes(organization.gid))
   if (!organizations.length) {
@@ -150,37 +129,46 @@ async function approve(): Promise<void> {
       state.value = await stateForError(verify.error)
       return
     }
-    const apikey = await createMcpOAuthKey(organizations, { createKey: createTrackedKey }, AGENT_CLIENT_NAME)
+    const apikey = await createMcpOAuthKey(organizations, { createKey: trackedKey.createKey }, AGENT_CLIENT_NAME)
     const { error } = await invokeCapgoApi('private/agent_identity/approve', {
       client: capgo,
       method: 'POST',
       body: { claim_attempt_token: attemptToken.value, apikey },
     })
     if (error) {
-      await deleteUnusedKey()
+      await trackedKey.discard()
       state.value = await stateForError(error)
       return
     }
-    createdKeyId = null
+    trackedKey.commit()
     state.value = 'approved'
   }
   catch (error) {
     console.error('Cannot approve agent claim request', error)
-    await deleteUnusedKey()
+    await trackedKey.discard()
     state.value = 'error'
   }
 }
 
 async function deny(): Promise<void> {
-  if (!attemptToken.value)
+  if (!attemptToken.value || state.value === 'submitting' || isDenying.value)
     return
-  state.value = 'submitting'
-  const { error } = await invokeCapgoApi('private/agent_identity/deny', {
-    client: capgo,
-    method: 'POST',
-    body: { claim_attempt_token: attemptToken.value },
-  })
-  state.value = error ? await stateForError(error) : 'denied'
+  isDenying.value = true
+  try {
+    const { error } = await invokeCapgoApi('private/agent_identity/deny', {
+      client: capgo,
+      method: 'POST',
+      body: { claim_attempt_token: attemptToken.value },
+    })
+    state.value = error ? await stateForError(error) : 'denied'
+  }
+  catch (error) {
+    console.error('Cannot deny agent claim request', error)
+    state.value = 'error'
+  }
+  finally {
+    isDenying.value = false
+  }
 }
 
 onMounted(load)
@@ -229,7 +217,8 @@ onMounted(load)
           {{ t('mcp-oauth-no-eligible') }}
         </p>
         <CliLoginSkippedOrganizations v-if="skipped.length" :organizations="skipped" />
-        <button class="d-btn" type="button" @click="deny">
+        <button class="d-btn" type="button" :disabled="isDenying" @click="deny">
+          <span v-if="isDenying" class="d-loading d-loading-spinner d-loading-sm" aria-hidden="true" />
           {{ t('mcp-oauth-deny') }}
         </button>
       </div>
@@ -288,10 +277,11 @@ onMounted(load)
         </div>
 
         <div class="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
-          <button class="d-btn" type="button" :disabled="state === 'submitting'" @click="deny">
+          <button class="d-btn" type="button" :disabled="state === 'submitting' || isDenying" @click="deny">
+            <span v-if="isDenying" class="d-loading d-loading-spinner d-loading-sm" aria-hidden="true" />
             {{ t('mcp-oauth-deny') }}
           </button>
-          <button class="d-btn d-btn-primary" type="submit" :disabled="state === 'submitting'">
+          <button class="d-btn d-btn-primary" type="submit" :disabled="state === 'submitting' || isDenying">
             <span v-if="state === 'submitting'" class="d-loading d-loading-spinner d-loading-sm" aria-hidden="true" />
             {{ t('mcp-oauth-allow') }}
           </button>

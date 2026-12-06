@@ -248,6 +248,15 @@ describe('terminal session clock seeded from the DB reservation', () => {
     expect(reserved.startedAtMs).toBe(1_800_000_000_000)
   })
 
+  it('reserveTerminalSession passes on the key id a reused reservation was made with', async () => {
+    const { reserveTerminalSession } = await import('../cloudflare_workers/terminal/lib/apikey.ts')
+    const input = { sessionKey: 'k', orgId: 'o', appId: 'a', apikeyId: 1, maxDurationMinutes: TERMINAL_MAX_SESSION_MINUTES, maxConcurrency: 2 }
+    pgQueries.rows = [{ result: { ok: true, created: false, reused: true, started_at_ms: '1800000000000', apikey_id: 42 } }]
+    expect((await reserveTerminalSession({ connectionString: 'postgres://unused' }, input)).reservedKeyId).toBe('42')
+    pgQueries.rows = [{ result: { ok: true, created: false, reused: true, started_at_ms: '1800000000000', apikey_id: null } }]
+    expect((await reserveTerminalSession({ connectionString: 'postgres://unused' }, input)).reservedKeyId).toBeUndefined()
+  })
+
   it('activeTerminalSession returns started_at and the reserved length, null when inactive', async () => {
     const { activeTerminalSession } = await import('../cloudflare_workers/terminal/lib/apikey.ts')
     const startedAt = Date.now() - 5 * 60_000

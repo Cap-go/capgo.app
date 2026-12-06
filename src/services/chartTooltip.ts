@@ -48,11 +48,13 @@ function clearTooltipSelection(chart: Chart) {
   chart.update('none')
 }
 
-function formatTooltipValue(value: unknown) {
+// Whole counts (builds, uploads, devices) must render as integers ("4", not
+// "4.0"); only genuinely fractional values (percentages, GB) keep one decimal.
+export function formatTooltipValue(value: unknown) {
   if (typeof value !== 'number' || Number.isNaN(value))
     return '0'
 
-  return formatNumberValue(value, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+  return formatNumberValue(value, { minimumFractionDigits: 0, maximumFractionDigits: 1 })
 }
 
 /**

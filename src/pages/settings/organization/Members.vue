@@ -236,10 +236,10 @@ function updateInviteNewUserButton() {
 }
 
 const filteredMembers = computed(() => {
-  if (!search.value)
+  const searchLower = search.value.trim().toLowerCase()
+  if (!searchLower)
     return members.value
 
-  const searchLower = search.value.toLowerCase()
   return members.value.filter((member) => {
     const emailMatch = member.email.toLowerCase().includes(searchLower)
     return emailMatch
@@ -728,10 +728,11 @@ async function handleSendInvitationOutput(output: string, email: string, type: s
   }
 }
 
-async function rescindInvitation(email: string) {
+async function rescindInvitation(email: string, targetOrgId?: string) {
+  const orgId = targetOrgId ?? currentOrganization.value?.gid ?? ''
   const { data, error } = await capgo.rpc('rescind_invitation', {
     email,
-    org_id: currentOrganization.value?.gid ?? '',
+    org_id: orgId,
   })
 
   if (error) {
@@ -744,7 +745,8 @@ async function rescindInvitation(email: string) {
     // Handle different response codes from the rescind_invitation function
     if (data === 'OK') {
       toast.success(t('invitation-rescinded'))
-      await reloadData()
+      if (!orgId || currentOrganization.value?.gid === orgId)
+        await reloadData()
     }
     else {
       toast.warning(`${t('unexpected-rescind-response')}: ${data}`)
@@ -808,24 +810,35 @@ async function cannotDeleteOwner() {
                 text: t('delegate'),
                 role: 'primary',
                 id: 'confirm-button',
-                handler: () => {
+                handler: async () => {
                   if (!selectedUserToDelegateAdmin.value) {
                     toast.error(t('please-select-user'))
                     return false
                   }
 
+                  const targetOrgId = currentOrganization.value?.gid
                   const selectedUser = members.value.find(m => m.id === selectedUserToDelegateAdmin.value)
                   const currentMember = members.value.find(m => m.uid === main.user?.id)
-                  if (!selectedUser || !currentMember) {
+                  if (!targetOrgId || !selectedUser || !currentMember) {
                     toast.error(t('something-went-wrong-try-again-later'))
                     return false
                   }
 
-                  _changeMemberPermission(selectedUser, 'org_super_admin')
+                  const selectionVersionBeforeDelegation = organizationStore.selectionVersion
+                  const promoted = await _changeMemberPermission(selectedUser, 'org_super_admin', targetOrgId)
+                  if (!promoted)
+                    return false
+
+                  const deleted = await _deleteMember(currentMember, targetOrgId)
+                  if (!deleted)
+                    return false
+
                   selectedUserToDelegateAdmin.value = null
-                  _deleteMember(currentMember)
-                  // redirect to /app
-                  router.push('/apps')
+                  const userSwitchedOrg = organizationStore.selectionVersion !== selectionVersionBeforeDelegation
+                    && currentOrganization.value?.gid === organizationStore.lastSelectedOrgId
+                    && currentOrganization.value?.gid !== targetOrgId
+                  if (!userSwitchedOrg)
+                    await router.push('/apps')
 
                   return true
                 },
@@ -857,8 +870,8 @@ function handleDeleteMemberRoleError(error: { message: string }) {
   toast.error(`${t('cannot-delete-member')}: ${error.message}`)
 }
 
-async function deleteRbacMember(member: OrganizationMemberRow) {
-  const orgId = currentOrganization.value?.gid
+async function deleteRbacMember(member: OrganizationMemberRow, targetOrgId?: string) {
+  const orgId = targetOrgId ?? currentOrganization.value?.gid
   if (!orgId) {
     toast.error(t('cannot-delete-member'))
     return false
@@ -899,44 +912,67 @@ async function deleteRbacMember(member: OrganizationMemberRow) {
   return true
 }
 
-async function deletePersistedMember(member: OrganizationMemberRow) {
-  return await deleteRbacMember(member)
+async function deletePersistedMember(member: OrganizationMemberRow, targetOrgId?: string) {
+  return await deleteRbacMember(member, targetOrgId)
 }
 
-async function refreshAfterMemberDeletion(member: OrganizationMemberRow) {
+async function refreshAfterMemberDeletion(member: OrganizationMemberRow, removedOrgId?: string) {
   if (member.uid !== main.user?.id) {
-    await reloadData()
+    if (!removedOrgId || currentOrganization.value?.gid === removedOrgId)
+      await reloadData()
     return
   }
 
-  await organizationStore.fetchOrganizations()
+  const wasCurrentOrg = !removedOrgId || currentOrganization.value?.gid === removedOrgId
+  const selectionVersionBeforeRefresh = organizationStore.selectionVersion
   try {
-    organizationStore.setCurrentOrganizationToMain()
+    await organizationStore.fetchOrganizations()
+    const userSwitchedOrg = organizationStore.selectionVersion !== selectionVersionBeforeRefresh
+      && currentOrganization.value?.gid === organizationStore.lastSelectedOrgId
+      && currentOrganization.value?.gid !== removedOrgId
+    if (wasCurrentOrg && !userSwitchedOrg) {
+      try {
+        organizationStore.setCurrentOrganizationToMain()
+      }
+      catch {
+        organizationStore.setCurrentOrganizationToFirst()
+      }
+    }
   }
-  catch {
-    organizationStore.setCurrentOrganizationToFirst()
+  catch (refreshError) {
+    console.error('Failed to refresh organizations after self-deletion:', refreshError)
+    if (removedOrgId)
+      organizationStore.evictOrganization(removedOrgId)
   }
 }
 
-async function _deleteMember(member: OrganizationMemberRow) {
+async function _deleteMember(member: OrganizationMemberRow, targetOrgId?: string): Promise<boolean> {
   isLoading.value = true
+  const orgId = targetOrgId ?? currentOrganization.value?.gid
 
   try {
     if (member.is_tmp) {
-      await rescindInvitation(member.email)
-      return
+      await rescindInvitation(member.email, orgId)
+      return true
     }
 
-    const deleted = await deletePersistedMember(member)
+    const deleted = await deletePersistedMember(member, orgId)
     if (!deleted)
-      return
+      return false
 
     toast.success(t('member-deleted'))
-    await refreshAfterMemberDeletion(member)
+    try {
+      await refreshAfterMemberDeletion(member, orgId)
+    }
+    catch (refreshError) {
+      console.error('Failed to refresh after member deletion:', refreshError)
+    }
+    return true
   }
   catch (error) {
     console.error('Deletion failed:', error)
     toast.error(t('deletion-failed'))
+    return false
   }
   finally {
     isLoading.value = false
@@ -944,6 +980,7 @@ async function _deleteMember(member: OrganizationMemberRow) {
 }
 
 async function deleteMember(member: OrganizationMemberRow) {
+  const targetOrgId = currentOrganization.value?.gid
   const numberOfSuperAdmins = members.value.filter(m => !isInviteMember(m) && isSuperAdminRole(m.role)).length
   if (numberOfSuperAdmins === 1 && !isInviteMember(member) && isSuperAdminRole(member.role)) {
     await cannotDeleteOwner()
@@ -959,7 +996,7 @@ async function deleteMember(member: OrganizationMemberRow) {
     return
   }
 
-  _deleteMember(member)
+  await _deleteMember(member, targetOrgId)
 }
 
 function handleRbacRoleUpdateError(error: { message?: string }) {
@@ -1001,9 +1038,15 @@ function handleRbacInviteUpdateError(error: { message?: string }, options: { toa
   return toastMessage
 }
 
-async function updateRbacMemberRole(member: OrganizationMemberRow, perm: string) {
+async function updateRbacMemberRole(member: OrganizationMemberRow, perm: string, targetOrgId?: string): Promise<boolean> {
+  const orgId = targetOrgId ?? currentOrganization.value?.gid ?? ''
+  if (!orgId) {
+    toast.error(t('cannot-change-permission'))
+    return false
+  }
+
   const { data, error } = await capgo.rpc('update_org_member_role', {
-    p_org_id: currentOrganization.value?.gid ?? '',
+    p_org_id: orgId,
     p_user_id: member.uid,
     p_new_role_name: perm,
   })
@@ -1011,20 +1054,25 @@ async function updateRbacMemberRole(member: OrganizationMemberRow, perm: string)
   if (error) {
     console.error('Error updating RBAC role:', error)
     handleRbacRoleUpdateError(error)
-    return
+    return false
   }
 
   if (data === 'OK') {
     toast.success(t('permission-changed'))
-    await reloadData()
+    if (currentOrganization.value?.gid === orgId)
+      await reloadData()
+    return true
   }
+
+  toast.error(t('cannot-change-permission'))
+  return false
 }
 
-async function updateRbacInviteRole(member: OrganizationMemberRow, perm: string) {
-  const orgId = currentOrganization.value?.gid ?? ''
+async function updateRbacInviteRole(member: OrganizationMemberRow, perm: string, targetOrgId?: string): Promise<boolean> {
+  const orgId = targetOrgId ?? currentOrganization.value?.gid ?? ''
   if (!orgId) {
     toast.error(t('cannot-change-permission'))
-    return
+    return false
   }
 
   const { data, error } = member.is_tmp
@@ -1042,13 +1090,14 @@ async function updateRbacInviteRole(member: OrganizationMemberRow, perm: string)
   if (error) {
     console.error('Error updating RBAC invite role:', error)
     handleRbacInviteUpdateError(error)
-    return
+    return false
   }
 
   if (data === 'OK') {
     toast.success(t('permission-changed'))
-    await reloadData()
-    return
+    if (currentOrganization.value?.gid === orgId)
+      await reloadData()
+    return true
   }
 
   if (data) {
@@ -1057,39 +1106,43 @@ async function updateRbacInviteRole(member: OrganizationMemberRow, perm: string)
     const toastMessage = handleRbacInviteUpdateError({ message: responseMessage }, { toast: false })
     toast.error(toastMessage)
   }
+  return false
 }
 
-async function _changeMemberPermission(member: OrganizationMemberRow, perm: string) {
+async function _changeMemberPermission(member: OrganizationMemberRow, perm: string, targetOrgId?: string): Promise<boolean> {
   isLoading.value = true
+  const orgId = targetOrgId ?? currentOrganization.value?.gid
   try {
-    if (!currentOrganization.value) {
+    if (!orgId) {
       toast.error(t('no-permission'))
-      return
+      return false
     }
 
     if (isInviteMember(member)) {
-      await updateRbacInviteRole(member, perm as string)
+      return await updateRbacInviteRole(member, perm as string, orgId)
     }
     else {
-      await updateRbacMemberRole(member, perm as string)
+      return await updateRbacMemberRole(member, perm as string, orgId)
     }
   }
   catch (error) {
     console.error('Permission change failed:', error)
     toast.error(t('permission-change-failed'))
+    return false
   }
   finally {
     isLoading.value = false
   }
 }
 async function changeMemberPermission(member: OrganizationMemberRow) {
+  const targetOrgId = currentOrganization.value?.gid
   const isInvite = isInviteMember(member)
   const perm = await showPermModal(isInvite, undefined, member.role)
 
   if (!perm)
     return
 
-  _changeMemberPermission(member, perm)
+  await _changeMemberPermission(member, perm, targetOrgId)
 }
 
 function acronym(email: string) {

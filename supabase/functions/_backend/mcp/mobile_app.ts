@@ -786,9 +786,14 @@ function runOptions(input: PlanInput, platforms: readonly Platform[], appId: str
     title: 'Physical iPhone or Android phone',
     platforms: [...platforms],
     available: 'unknown',
-    requirements: ['iPhone: a Mac with Xcode, the device in Developer Mode and a signing team. Android: USB debugging enabled.', 'Or a Capgo Cloud Build delivered through TestFlight / Google Play internal testing (no Mac needed).'],
-    steps: ['npx cap run ios --target <device-udid> / npx cap run android --target <device-id> with the phone connected and unlocked.', 'Without a Mac: request a Capgo Cloud Build and install it from TestFlight or the Play internal testing track.'],
-    mcp_tools: ['capgo_request_build', 'capgo_start_build', 'capgo_get_build_status'],
+    requirements: ['With a computer: iPhone needs a Mac with Xcode, the device in Developer Mode and a signing team; Android needs USB debugging.', 'Without any computer (chat only): a Capgo Cloud Build installed from a link on the phone. iOS: an App Store Connect API key saved in the Capgo console and the iPhone registered from its registration link (Ad Hoc, at most 100 iPhones per Apple team per year). Android: a keystore, which capgo_setup_android_signing creates on Capgo when none is saved.'],
+    steps: [
+      'With a computer: npx cap run ios --target <device-udid> / npx cap run android --target <device-id> with the phone connected and unlocked.',
+      'Without a computer, iOS: capgo_get_ios_device_registration_link, open it on the iPhone; capgo_setup_ios_signing (ad_hoc); build with use_stored_credentials and build_options {"iosDistribution":"ad_hoc","outputUploadEnabled":true}; capgo_get_build_install_link and open it on the iPhone.',
+      'Without a computer, Android: capgo_setup_android_signing; build with build_options {"outputUploadEnabled":true}; capgo_get_build_install_link and open it on the phone.',
+      'Then ship web changes with live updates (capgo_prepare_bundle_upload) without rebuilding.',
+    ],
+    mcp_tools: ['capgo_get_ios_device_registration_link', 'capgo_setup_ios_signing', 'capgo_setup_android_signing', 'capgo_request_build', 'capgo_start_build', 'capgo_get_build_status', 'capgo_get_build_install_link'],
     cost: 'Free locally; cloud builds use build minutes.',
   })
   options.push({
@@ -872,7 +877,7 @@ export function buildPlan(input: PlanInput, release: CapacitorRelease) {
   if (!shell)
     warnings.push('The agent cannot run commands here. Prepare the code changes and a docs/mobile-release-handoff.md with the commands below; the user or CI runs them. Native builds can run in Capgo Cloud without a Mac.')
   if (platforms.includes('ios') && input.environment?.os && input.environment.os !== 'macos')
-    warnings.push('iOS builds need Xcode, which only runs on macOS. Use Capgo Cloud Build for iOS builds and TestFlight or the Capgo cloud simulator to run them.')
+    warnings.push('iOS builds need Xcode, which only runs on macOS. Use Capgo Cloud Build for iOS builds, and install them from a link on registered iPhones (capgo_get_build_install_link), TestFlight or the Capgo cloud simulator.')
   if (release.source === 'fallback')
     warnings.push(`npm did not answer, so the latest Capacitor version is the last known one (${release.latest}). Commands use @latest and stay correct.`)
 

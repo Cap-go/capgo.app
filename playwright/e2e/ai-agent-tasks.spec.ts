@@ -174,7 +174,7 @@ test.describe('AI agent alternatives to manual actions', () => {
     }).select('id').single()
     expect(error).toBeNull()
     try {
-      await page.goto('/app/com.demo.app/builds')
+      await page.goto('/app/com.demo.app/builds/history')
       await page.getByRole('button', { name: 'Add', exact: true }).first().click()
       const card = page.locator('[data-test="ai-task-request-build"]')
       await expect(card).toBeVisible()

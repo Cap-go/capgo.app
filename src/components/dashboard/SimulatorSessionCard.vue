@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import type { SimulatorSummary } from '../../services/simulatorSessions'
+import type { SimulatorRow } from './SimulatorSessionTable.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import IconSmartphone from '~icons/lucide/smartphone'
 import { getConsoleApiHost, useConsole } from '../../services/console'
-import { formatLocalDateTime } from '../../services/date'
-import { applySimulatorList, forgetSimulator, formatSimulatorDuration, noteSimulatorStartError, rememberSimulator, runningSimulators, sessionRemainsAfterLookup, simulatorConfigured, simulatorEpoch } from '../../services/simulatorSessions'
+import { applySimulatorList, forgetSimulator, noteSimulatorStartError, rememberSimulator, runningSimulators, sessionRemainsAfterLookup, simulatorConfigured, simulatorEpoch } from '../../services/simulatorSessions'
+import SimulatorSessionTable from './SimulatorSessionTable.vue'
 
 const props = defineProps<{ appId: string }>()
 const { t } = useI18n()
@@ -24,15 +25,19 @@ let timer: ReturnType<typeof setInterval> | undefined
 // Only the latest list request may update the card: an older answer can still say running.
 let listRequest = 0
 
-const finished = computed(() => recent.value.filter(item => item.status !== 'in-progress').slice(0, 5))
+const listing = ref(true)
+const search = ref('')
 
-function startedAt(id: string) {
-  return recent.value.find(item => item.id === id)?.started_at ?? null
-}
-
-function platformLabel(platform: string) {
-  return platform === 'android' ? t('platform-android') : t('platform-ios')
-}
+// Every listed session, plus any this tab started that the (cached) list does not show yet.
+const rows = computed<SimulatorRow[]>(() => {
+  const running = new Map(sessions.value.map(session => [session.id, session.url]))
+  // A listed session can lack its URL while this tab still knows it from the start answer.
+  const listed: SimulatorRow[] = recent.value.map(item => ({ ...item, url: item.url || running.get(item.id) || null, running: running.has(item.id) }))
+  const unlisted: SimulatorRow[] = sessions.value
+    .filter(session => !recent.value.some(item => item.id === session.id))
+    .map(session => ({ id: session.id, platform: '' as SimulatorSummary['platform'], status: 'in-progress', url: session.url, started_at: null, finished_at: null, build_time_seconds: null, billable_seconds: null, running: true }))
+  return [...unlisted, ...listed]
+})
 
 async function sessionToken() {
   const { data } = await capgo.auth.getSession()
@@ -87,7 +92,12 @@ async function refreshSessions(listed: boolean) {
 }
 
 async function refresh() {
-  await refreshSessions(await loadSessions())
+  try {
+    await refreshSessions(await loadSessions())
+  }
+  finally {
+    listing.value = false
+  }
 }
 
 // A session stopped here that the (cached) list still shows running: its build time is not listed yet.
@@ -183,61 +193,45 @@ async function stop(id: string) {
 </script>
 
 <template>
-  <section data-simulator-card class="p-4 mb-6 bg-white rounded-xl border border-slate-200 dark:bg-slate-900 dark:border-slate-700">
-    <div class="flex flex-wrap gap-3 items-center">
-      <span class="inline-flex gap-1 items-center px-2 py-1 text-xs font-medium text-white bg-slate-900 rounded-full dark:bg-white dark:text-slate-900">
-        <IconSmartphone class="w-3.5 h-3.5" />
-        {{ t('simulator') }}
-      </span>
-      <p class="text-sm text-slate-600 dark:text-slate-300">
-        {{ t('simulator-slot-minutes') }}
+  <div data-simulator-card>
+    <section class="p-4 mb-6 bg-white rounded-xl border border-slate-200 dark:bg-slate-900 dark:border-slate-700">
+      <div class="flex flex-wrap gap-3 items-center">
+        <span class="inline-flex gap-1 items-center px-2 py-1 text-xs font-medium text-white bg-slate-900 rounded-full dark:bg-white dark:text-slate-900">
+          <IconSmartphone class="w-3.5 h-3.5" />
+          {{ t('simulator') }}
+        </span>
+        <p class="text-sm text-slate-600 dark:text-slate-300">
+          {{ t('simulator-slot-minutes') }}
+        </p>
+      </div>
+      <p class="mt-2 text-sm font-medium text-amber-700 dark:text-amber-300">
+        {{ t('simulator-auto-stop', { idle: limits.idle, max: limits.max }) }}
       </p>
-    </div>
-    <p class="mt-2 text-sm font-medium text-amber-700 dark:text-amber-300">
-      {{ t('simulator-auto-stop', { idle: limits.idle, max: limits.max }) }}
-    </p>
-    <p v-if="simulatorConfigured === false" class="mt-4 text-sm text-slate-600 dark:text-slate-300" data-test="simulator-not-configured">
-      {{ t('simulator-not-configured-hint') }}
-    </p>
-    <div v-else class="flex flex-wrap gap-2 mt-4">
-      <button type="button" class="text-white d-btn d-btn-primary" :disabled="pending !== '' || stoppingId !== ''" @click="start('ios')">
-        {{ pending === 'ios' ? t('simulator-starting') : t('start-ios-simulator') }}
-      </button>
-      <button type="button" class="d-btn" :disabled="pending !== '' || stoppingId !== ''" @click="start('android')">
-        {{ pending === 'android' ? t('simulator-starting') : t('start-android-simulator') }}
-      </button>
-    </div>
-    <div v-for="session in sessions" :key="session.id" class="flex flex-wrap gap-3 items-center mt-3">
-      <span class="inline-flex gap-1.5 items-center text-sm font-medium text-emerald-700 dark:text-emerald-400">
-        <span class="w-2 h-2 bg-emerald-500 rounded-full" />
-        {{ t('simulator-running') }}
-      </span>
-      <span v-if="startedAt(session.id)" class="text-sm text-slate-600 dark:text-slate-300">
-        {{ t('simulator-started-at', { time: formatLocalDateTime(startedAt(session.id)) }) }}
-      </span>
-      <a v-if="session.url" class="text-white d-btn d-btn-primary d-btn-sm" :href="session.url" target="_blank" rel="noreferrer">
-        {{ t('simulator-open') }}
-      </a>
-      <button type="button" class="d-btn" :disabled="pending !== '' || stoppingId !== ''" @click="stop(session.id)">
-        {{ stoppingId === session.id ? t('simulator-stopping') : t('stop-simulator') }}
-      </button>
-    </div>
-    <div v-if="finished.length" class="pt-3 mt-4 border-t border-slate-200 dark:border-slate-700">
-      <p class="text-xs font-medium text-slate-500 uppercase dark:text-slate-400">
-        {{ t('simulator-recent') }}
+      <p v-if="simulatorConfigured === false" class="mt-4 text-sm text-slate-600 dark:text-slate-300" data-test="simulator-not-configured">
+        {{ t('simulator-not-configured-hint') }}
       </p>
-      <ul class="mt-2 space-y-1">
-        <li v-for="item in finished" :key="item.id" class="flex flex-wrap gap-x-3 text-sm text-slate-600 dark:text-slate-300">
-          <span class="font-medium text-slate-900 dark:text-white">{{ platformLabel(item.platform) }}</span>
-          <span>{{ formatLocalDateTime(item.started_at) }}</span>
-          <span v-if="item.build_time_seconds != null">
-            {{ t('simulator-ran-for', { duration: formatSimulatorDuration(item.build_time_seconds), counted: formatSimulatorDuration(item.billable_seconds ?? item.build_time_seconds) }) }}
-          </span>
-        </li>
-      </ul>
+      <div v-else class="flex flex-wrap gap-2 mt-4">
+        <button type="button" class="text-white d-btn d-btn-primary" :disabled="pending !== '' || stoppingId !== ''" @click="start('ios')">
+          {{ pending === 'ios' ? t('simulator-starting') : t('start-ios-simulator') }}
+        </button>
+        <button type="button" class="d-btn" :disabled="pending !== '' || stoppingId !== ''" @click="start('android')">
+          {{ pending === 'android' ? t('simulator-starting') : t('start-android-simulator') }}
+        </button>
+      </div>
+      <p v-if="error" class="mt-3 text-sm text-red-600 dark:text-red-400">
+        {{ error }}
+      </p>
+    </section>
+    <div class="flex overflow-hidden flex-col bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10" data-test="simulator-table">
+      <SimulatorSessionTable
+        v-model:search="search"
+        :rows="rows"
+        :is-loading="listing"
+        :busy="pending !== '' || stoppingId !== ''"
+        :stopping-id="stoppingId"
+        @stop="stop"
+        @reload="refresh"
+      />
     </div>
-    <p v-if="error" class="mt-3 text-sm text-red-600 dark:text-red-400">
-      {{ error }}
-    </p>
-  </section>
+  </div>
 </template>

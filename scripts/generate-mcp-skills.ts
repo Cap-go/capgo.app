@@ -15,18 +15,34 @@ export const MCP_SKILL_SOURCES = [
   'cli/skills/usage',
 ] as const
 
+// Public library vendored from https://github.com/Cap-go/capgo-skills by scripts/sync-capgo-skills.ts.
+// Each direct child directory is one reviewed skill.
+export const VENDORED_SKILLS_ROOT = 'vendor/capgo-skills/skills'
+
+export async function listMcpSkillSources(root: string): Promise<string[]> {
+  const vendored = await readdir(join(root, VENDORED_SKILLS_ROOT), { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT')
+      return []
+    throw error
+  })
+  return [
+    ...MCP_SKILL_SOURCES,
+    ...vendored.filter(entry => entry.isDirectory() || entry.isSymbolicLink()).map(entry => `${VENDORED_SKILLS_ROOT}/${entry.name}`).sort(),
+  ]
+}
+
 const output = 'cli/src/mcp/skills.generated.json'
 const mimeTypes: Record<string, string> = {
   '.md': 'text/markdown', '.txt': 'text/plain', '.json': 'application/json',
   '.yaml': 'application/yaml', '.yml': 'application/yaml', '.ts': 'text/plain',
-  '.js': 'text/javascript', '.py': 'text/x-python', '.sh': 'text/x-shellscript',
+  '.js': 'text/javascript', '.mjs': 'text/javascript', '.py': 'text/x-python', '.sh': 'text/x-shellscript',
 }
 
 export async function buildMcpSkillCatalog(root: string) {
   const skills = []
   const contents: Array<{ uri: string, mimeType: string, text?: string, blob?: string }> = []
   const names = new Set<string>()
-  for (const source of MCP_SKILL_SOURCES) {
+  for (const source of await listMcpSkillSources(root)) {
     const directory = join(root, source)
     let ancestor = root
     for (const segment of source.split('/')) {

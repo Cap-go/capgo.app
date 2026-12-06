@@ -16,6 +16,7 @@ interface AxisConfig {
     color: string
     maxRotation?: number
     autoSkip?: boolean
+    precision?: number
     callback?: (value: string | number) => string
   }
   beginAtZero?: boolean
@@ -72,6 +73,8 @@ export function createYAxisConfig(
     stacked?: boolean
     suggestedMax?: number
     max?: number
+    // Decimal places allowed on tick labels; 0 for whole-number counts.
+    precision?: number
     tickCallback?: (value: string | number) => string
   } = {},
 ) {
@@ -102,6 +105,10 @@ export function createYAxisConfig(
     config.max = options.max
   }
 
+  if (options.precision !== undefined) {
+    config.ticks!.precision = options.precision
+  }
+
   if (options.tickCallback) {
     config.ticks!.callback = options.tickCallback
   }
@@ -119,6 +126,7 @@ export function createChartScales(
     yStacked?: boolean
     suggestedMax?: number
     max?: number
+    yPrecision?: number
     yTickCallback?: (value: string | number) => string
   } = {},
 ) {
@@ -128,6 +136,7 @@ export function createChartScales(
       stacked: options.yStacked,
       suggestedMax: options.suggestedMax,
       max: options.max,
+      precision: options.yPrecision,
       tickCallback: options.yTickCallback,
     }),
   }
@@ -136,10 +145,11 @@ export function createChartScales(
 /**
  * Creates stacked chart scales with conditional stacking
  */
-export function createStackedChartScales(isDark: boolean, stacked: boolean) {
+export function createStackedChartScales(isDark: boolean, stacked: boolean, options: { yPrecision?: number } = {}) {
   return createChartScales(isDark, {
     xStacked: stacked,
     yStacked: stacked,
+    yPrecision: options.yPrecision,
   })
 }
 

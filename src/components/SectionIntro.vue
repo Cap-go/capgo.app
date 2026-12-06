@@ -111,7 +111,7 @@ function dismiss() {
       :class="[hideExplanation ? 'mt-3' : 'p-4 pr-12 rounded-xl bg-white ring-1 ring-slate-200 dark:bg-white/[0.03] dark:ring-white/10', { 'lg:mt-3': showHeading }]"
     >
       <div v-if="!hideExplanation" class="min-w-0">
-        <p class="font-mono text-[11px] font-semibold tracking-widest uppercase text-blue-700 dark:text-azure-400">
+        <p class="text-xs font-semibold tracking-wide uppercase text-slate-500 dark:text-slate-400">
           {{ t(config.group) }}
         </p>
         <p class="mt-1 text-sm max-w-2xl text-slate-600 dark:text-slate-300">
@@ -138,15 +138,15 @@ function dismiss() {
               class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-azure-500/10 text-blue-700 ring-1 ring-azure-500/30 dark:text-azure-300"
               aria-current="step"
             >
-              <span class="font-mono text-[10px] opacity-70">{{ i + 1 }}</span>
+              <span class="text-xs tabular-nums">{{ i + 1 }}</span>
               {{ t(step.label) }}
             </span>
             <router-link
               v-else
               :to="`/app/${appRouteSegment}${step.path}`"
-              class="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-white dark:hover:bg-white/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500"
+              class="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-slate-600 hover:text-slate-900 hover:bg-slate-100 active:bg-slate-200 dark:text-slate-400 dark:hover:text-white dark:hover:bg-white/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500"
             >
-              <span class="font-mono text-[10px] opacity-70">{{ i + 1 }}</span>
+              <span class="text-xs tabular-nums">{{ i + 1 }}</span>
               {{ t(step.label) }}
             </router-link>
           </li>
@@ -156,7 +156,7 @@ function dismiss() {
       <button
         v-if="!hideExplanation"
         type="button"
-        class="absolute flex items-center justify-center rounded-md top-2 right-2 size-8 text-slate-400 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-white/10 dark:hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500"
+        class="absolute flex items-center justify-center rounded-md top-2 right-2 size-8 text-slate-500 hover:bg-slate-100 hover:text-slate-900 active:bg-slate-200 dark:text-slate-400 dark:hover:bg-white/10 dark:active:bg-white/15 dark:hover:text-white transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500"
         :aria-label="t('section-intro-dismiss')"
         :title="t('section-intro-dismiss')"
         data-test="section-intro-dismiss"

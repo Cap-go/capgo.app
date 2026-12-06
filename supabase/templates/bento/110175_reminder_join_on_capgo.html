@@ -1,0 +1,5 @@
+<p>Hi {{ event.details.invited_first_name | default: "there" | escape }}{% if event.details.invited_last_name != blank %} {{ event.details.invited_last_name | escape }}{% endif %},</p>
+<p>{{ event.details.org_admin_name | default: "A teammate" | escape }} invited you to join <strong>{{ event.details.org_name | escape }}</strong> on Capgo. Create your account and accept the invitation with the button below.</p>
+<p><a href="{{ event.details.invite_link }}" style="display: inline-block; padding: 12px 20px; background-color: #2563eb; border-radius: 6px; color: #ffffff; text-decoration: none; font-weight: bold;">Accept the invitation</a></p>
+<p><small>If the button does not work, copy this link into your browser: {{ event.details.invite_link }}</small></p>
+<p>This invitation is valid for seven days. If you already joined, you can ignore this email.</p>

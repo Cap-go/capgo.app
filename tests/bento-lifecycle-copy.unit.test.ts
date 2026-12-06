@@ -3,8 +3,9 @@ import { Liquid } from 'liquidjs'
 import { describe, expect, it } from 'vitest'
 
 const base = new URL('../supabase/templates/bento/', import.meta.url)
-const templates = JSON.parse(readFileSync(new URL('lifecycle-copy.json', base), 'utf8')) as { id: number, file: string, subject: string }[]
+const templates = JSON.parse(readFileSync(new URL('templates.json', base), 'utf8')) as { id: number, workflow: string, file: string, subject: string, inbox_snippet?: string }[]
 const engine = new Liquid()
+const read = (file: string) => readFileSync(new URL(file, base), 'utf8')
 
 async function render(id: number, tags: string[] = [], details: Record<string, unknown> = {}) {
   const template = templates.find(template => template.id === id)!
@@ -13,23 +14,47 @@ async function render(id: number, tags: string[] = [], details: Record<string, u
     event: { details },
   }
   return {
-    html: await engine.parseAndRender(readFileSync(new URL(template.file, base), 'utf8'), context),
+    html: await engine.parseAndRender(read(template.file), context),
     subject: await engine.parseAndRender(template.subject, context),
   }
 }
 
-describe('Bento lifecycle copy', () => {
-  it.concurrent.each(templates)('renders template $id for both intents without raw Liquid or unescaped names', async ({ id }) => {
+describe('Bento templates', () => {
+  it('lists unique ids and files', () => {
+    expect(new Set(templates.map(t => t.id)).size).toBe(templates.length)
+    expect(new Set(templates.map(t => t.file)).size).toBe(templates.length)
+  })
+
+  // Bento's layout already adds the signature, the unsubscribe and preference
+  // links and the postal address after every template: never repeat them.
+  it.concurrent.each(templates)('template $id ($file) renders without layout duplicates or dashes', async ({ id, file, subject, inbox_snippet: snippet = '' }) => {
+    const source = read(file)
+    expect(source).not.toMatch(/[—–]/)
+    expect(subject).not.toMatch(/[—–]/)
+    expect(snippet).not.toMatch(/[—–]|\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20E3/u)
+    const emptyContext = { visitor: { tags: [] }, event: { details: {} } }
+    const renderedSnippet = await engine.parseAndRender(snippet, emptyContext)
+    expect(renderedSnippet).not.toMatch(/\{[{%]/)
+    // Gated templates render an empty subject until their gate passes; every
+    // other template must keep a preview line for unknown or missing data.
+    if ((await engine.parseAndRender(subject, emptyContext)).trim())
+      expect(renderedSnippet.trim()).not.toBe('')
+    expect(source).not.toContain('unsubscribe_url')
+    expect(source).not.toMatch(/>\s*Unsubscribe\s*</i)
+    expect(source).not.toMatch(/Founder|^\s*<p[^>]*>\s*(?:-\s*)?Martin\b/im)
+    expect(source).not.toMatch(/<p[^>]*>\s*<\/p>/)
     for (const tags of [[], ['onboarding_intent:builder']]) {
-      const { html, subject } = await render(id, tags)
+      const { html, subject: renderedSubject } = await render(id, tags)
       expect(html).not.toContain('{{')
       expect(html).not.toContain('{%')
-      expect(html).not.toContain('<img')
-      expect(html).toContain('&lt;img')
-      expect(html).toContain('https://example.com/unsubscribe')
-      expect(subject).not.toContain('{%')
-      expect(subject.trim()).not.toBe('')
+      expect(renderedSubject).not.toContain('{%')
     }
+  })
+
+  it.concurrent('escapes the visitor name in templates that greet by name', async () => {
+    const { html } = await render(85770)
+    expect(html).toContain('&lt;img')
+    expect(html).not.toContain('<img')
   })
 
   it.concurrent('offers setup help to direct-offer users without promising a trial or account closure', async () => {
@@ -65,5 +90,29 @@ describe('Bento lifecycle copy', () => {
     const { html } = await render(85770, [], details)
     expect(html).toContain('href="https://console.capgo.app/apps"')
     expect(html).not.toContain('/app/')
+  })
+
+  it.concurrent('names only the exceeded limit in the plan limit email', async () => {
+    const { html, subject } = await render(43125, [], { is_trial: 'true', plan_name: 'Solo', best_name: 'Team', trial_days_left: 409, build_time_exceeded: 'true', mau_exceeded: 'false', storage_exceeded: 'false' })
+    expect(subject).toBe('Your Capgo trial reached a plan limit')
+    expect(html).toContain('new native builds are paused')
+    expect(html).not.toMatch(/live updates are paused|uploads are paused|409/)
+  })
+
+  // An MAU overage blocks every update check (plugin_runtime/utils/update.ts) and
+  // bundle uploads (files/files.ts, private/request_manifest_upload.ts).
+  it.concurrent('says an MAU overage pauses live updates for every user and uploads', async () => {
+    const limit = await render(43125, [], { is_trial: 'false', plan_name: 'Maker', mau_exceeded: 'true' })
+    expect(limit.html).toContain('live updates are paused for all your users, and new bundle uploads are blocked')
+    const alert = await render(43124, [], { threshold: 90, metric: 'mau' })
+    expect(alert.html).toContain('live updates for all your users and new bundle uploads will pause')
+    for (const { html } of [limit, alert])
+      expect(html).not.toMatch(/new devices|Everything else keeps working/)
+  })
+
+  it.concurrent('does not claim every action is blocked when the exceeded limit is unknown', async () => {
+    const { html } = await render(43125, [], { is_trial: 'false', plan_name: 'Maker', best_name: 'Team' })
+    expect(html).toContain('What is paused depends on the limit')
+    expect(html).not.toContain('<ul>')
   })
 })

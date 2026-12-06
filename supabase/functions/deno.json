@@ -18,6 +18,7 @@
     "type/pg": "npm:@types/pg@8.20.0",
     "@std/semver": "jsr:@std/semver@1.0.8",
     "@bradenmacdonald/s3-lite-client": "jsr:@bradenmacdonald/s3-lite-client@0.9.6",
-    "discord-api-types/": "npm:/discord-api-types@^0.38.48/"
+    "discord-api-types/": "npm:/discord-api-types@^0.38.48/",
+    "node-forge": "npm:node-forge@1.4.0"
   }
 }

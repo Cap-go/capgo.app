@@ -18,7 +18,7 @@ import { reset } from '~/services/posthog'
 import { clearSimulatorSessions } from '~/services/simulatorSessions'
 import { billableStorageBytes } from '~/services/storageUsage'
 import { setWebsitePaidUserCookie } from '~/services/websiteAuthCookie'
-import { createDeferredPromise } from '../utils/promise'
+import { createResettableDeferred } from '../utils/promise'
 
 interface TotalStats {
   mau: number
@@ -54,7 +54,7 @@ export const useMainStore = defineStore('main', () => {
   const dashboardByapp = ref<AppUsageByApp[]>([])
   const totalDevices = ref<number>(0)
   const dashboardFetched = ref<boolean>(false)
-  const _initialLoadPromise = ref(createDeferredPromise<boolean>())
+  const initialLoad = createResettableDeferred<boolean>()
   let dashboardLoadId = 0
   let dashboardRequest: { orgId: string, start: string, end: string, generation: number, promise: Promise<void> } | undefined
 
@@ -101,8 +101,11 @@ export const useMainStore = defineStore('main', () => {
 
   watch(auth, (next, previous) => {
     authGeneration.value += 1
-    if (previous?.id !== next?.id)
+    if (previous?.id !== next?.id) {
       clearSimulatorSessions()
+      dashboardFetched.value = false
+      initialLoad.reset()
+    }
     dashboardOrgId.value = null
     dashboardPlanOrgId.value = null
     bestPlan.value = ''
@@ -116,6 +119,8 @@ export const useMainStore = defineStore('main', () => {
     auth.value = undefined
     user.value = undefined
     isAdmin.value = false
+    dashboardFetched.value = false
+    initialLoad.reset()
     reset(config.apiHost)
     clearSpoof()
     if (error)
@@ -151,6 +156,8 @@ export const useMainStore = defineStore('main', () => {
     if (dashboardRequest?.orgId === currentOrgId && dashboardRequest.start === start && dashboardRequest.end === end && dashboardRequest.generation === generation)
       return dashboardRequest.promise
 
+    initialLoad.resetIfRejected()
+
     if (dashboardOrgId.value !== currentOrgId)
       bestPlan.value = ''
     dashboardPlanOrgId.value = null
@@ -180,12 +187,12 @@ export const useMainStore = defineStore('main', () => {
         bestPlan.value = plan
         dashboardPlanOrgId.value = currentOrgId
         dashboardFetched.value = true
-        _initialLoadPromise.value.resolve(true)
+        initialLoad.resolve(true)
       }
       catch (error) {
         if (!isCurrent())
           return
-        _initialLoadPromise.value.reject(error)
+        initialLoad.reject(error)
         throw error
       }
     })().finally(() => {
@@ -229,7 +236,7 @@ export const useMainStore = defineStore('main', () => {
   }
 
   const awaitInitialLoad = () => {
-    return _initialLoadPromise.value.promise
+    return initialLoad.awaitCurrent()
   }
 
   return {

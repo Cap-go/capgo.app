@@ -28,7 +28,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const webhooksStore = useWebhooksStore()
-const { deliveries, deliveryPagination, isLoadingDeliveries } = storeToRefs(webhooksStore)
+const { deliveries, deliveryPagination, isLoadingDeliveries, deliveriesError } = storeToRefs(webhooksStore)
 
 const currentPage = ref(0)
 const statusFilter = ref<string | undefined>(undefined)
@@ -47,9 +47,25 @@ onMounted(async () => {
   await loadDeliveries()
 })
 
+watch(() => props.webhook.id, async () => {
+  expandedDeliveryId.value = null
+  const resetsFilterOrPage = currentPage.value !== 0 || statusFilter.value !== undefined
+  currentPage.value = 0
+  statusFilter.value = undefined
+  if (!resetsFilterOrPage)
+    await loadDeliveries()
+})
+
 watch([currentPage, statusFilter], async () => {
   await loadDeliveries()
 })
+
+function selectStatusFilter(value: string | undefined) {
+  if (statusFilter.value === value && currentPage.value === 0)
+    return
+  statusFilter.value = value
+  currentPage.value = 0
+}
 
 async function loadDeliveries() {
   await webhooksStore.fetchDeliveries(props.webhook.id, currentPage.value, statusFilter.value)
@@ -74,16 +90,26 @@ function getDeliveryDetailsId(deliveryId: string) {
 }
 
 async function retryDelivery(delivery: Database['public']['Tables']['webhook_deliveries']['Row']) {
+  if (retryingDeliveryId.value)
+    return
   retryingDeliveryId.value = delivery.id
-  const result = await webhooksStore.retryDelivery(delivery.id)
-  retryingDeliveryId.value = null
+  try {
+    const result = await webhooksStore.retryDelivery(delivery.id)
 
-  if (result.success) {
-    toast.success(t('delivery-retry-queued'))
-    await loadDeliveries()
+    if (result.success) {
+      toast.success(t('delivery-retry-queued'))
+      await loadDeliveries()
+    }
+    else {
+      toast.error(result.error || t('delivery-retry-failed'))
+    }
   }
-  else {
-    toast.error(result.error || t('delivery-retry-failed'))
+  catch (err) {
+    console.error('Failed to retry delivery:', err)
+    toast.error(t('delivery-retry-failed'))
+  }
+  finally {
+    retryingDeliveryId.value = null
   }
 }
 
@@ -139,12 +165,12 @@ function formatJson(data: any): string {
 <template>
   <dialog
     open
-    class="fixed inset-0 z-50 flex items-center justify-center w-full h-full max-w-none max-h-none p-0 m-0 border-0 bg-black/50"
+    class="modal-overlay-insets fixed inset-0 z-50 flex items-center justify-center w-full h-full max-w-none max-h-none px-0 m-0 border-0 bg-black/50"
     :aria-labelledby="modalTitleId"
     @click="handleBackdropClick"
     @keydown.esc.stop.prevent="handleClose"
   >
-    <div class="w-full max-w-4xl mx-4 overflow-hidden bg-white rounded-lg shadow-xl dark:bg-gray-800 max-h-[90dvh] flex flex-col">
+    <div class="w-full max-w-4xl mx-4 overflow-hidden bg-white rounded-lg shadow-xl dark:bg-gray-800 modal-overlay-panel sm:[--modal-panel-cap:90dvh] flex flex-col">
       <!-- Header -->
       <div class="flex items-center justify-between p-4 border-b border-gray-200 dark:border-gray-700 shrink-0">
         <div>
@@ -179,7 +205,7 @@ function formatJson(data: any): string {
                 : 'text-gray-600 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-700',
             ]"
             :aria-pressed="statusFilter === filter.value"
-            @click="statusFilter = filter.value"
+            @click="selectStatusFilter(filter.value)"
           >
             {{ filter.label }}
           </button>
@@ -200,6 +226,24 @@ function formatJson(data: any): string {
         <!-- Loading -->
         <div v-if="isLoadingDeliveries" class="flex items-center justify-center py-12">
           <Spinner size="w-8 h-8" />
+        </div>
+
+        <!-- Error -->
+        <div
+          v-else-if="deliveriesError"
+          role="alert"
+          data-test="webhook-deliveries-error"
+          class="m-4 flex flex-col items-center justify-center gap-3 rounded-lg border border-red-200 bg-red-50 p-6 text-center text-sm text-red-800 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200"
+        >
+          <p>{{ deliveriesError }}</p>
+          <button
+            type="button"
+            class="d-btn d-btn-sm d-btn-outline"
+            data-test="webhook-deliveries-retry"
+            @click="loadDeliveries"
+          >
+            {{ t('retry') }}
+          </button>
         </div>
 
         <!-- Empty -->
@@ -269,7 +313,7 @@ function formatJson(data: any): string {
                 v-if="delivery.status === 'failed'"
                 type="button"
                 class="flex items-center gap-1 px-3 py-1.5 min-h-11 text-xs font-medium text-blue-600 rounded hover:bg-blue-50 dark:hover:bg-blue-900/20 disabled:opacity-50 disabled:cursor-not-allowed"
-                :disabled="retryingDeliveryId === delivery.id"
+                :disabled="retryingDeliveryId !== null"
                 @click="retryDelivery(delivery)"
               >
                 <Spinner v-if="retryingDeliveryId === delivery.id" size="w-3 h-3" />
@@ -318,11 +362,13 @@ function formatJson(data: any): string {
 
       <!-- Pagination -->
       <div
-        v-if="deliveryPagination && deliveryPagination.total > 0"
+        v-if="!deliveriesError && deliveryPagination && ((deliveryPagination.total ?? 0) > 0 || currentPage > 0)"
         class="flex items-center justify-between p-4 border-t border-gray-200 dark:border-gray-700 shrink-0"
       >
         <span class="text-sm text-gray-500 dark:text-gray-400">
-          {{ t('showing-deliveries', { count: formatNumberValue(deliveries.length), total: formatNumberValue(deliveryPagination.total) }) }}
+          <template v-if="deliveryPagination.total !== null">
+            {{ t('showing-deliveries', { count: formatNumberValue(deliveries.length), total: deliveryPagination.total_is_estimated ? `${formatNumberValue(deliveryPagination.total)}+` : formatNumberValue(deliveryPagination.total) }) }}
+          </template>
         </span>
         <div class="flex gap-2">
           <button

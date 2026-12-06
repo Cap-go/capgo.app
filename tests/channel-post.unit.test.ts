@@ -75,8 +75,8 @@ function buildAdminChain(body: {
   existingRolloutVersion?: number | null
   existingChannelPublic?: boolean
   ownerOrg?: string
-  versionId?: number
-  versionError?: { message: string } | null
+  versionId?: number | null
+  versionError?: Error | { message: string } | null
   versionQueries?: Array<[string, unknown[]]>
   fromCalls?: string[]
 } = {}) {
@@ -102,8 +102,8 @@ function buildAdminChain(body: {
       body.fromCalls?.push('app_versions')
       body.versionQueries?.push([text, values])
       if (body.versionError)
-        throw new Error(body.versionError.message)
-      return jsonRows([{ id: body.versionId ?? 123 }])
+        throw body.versionError instanceof Error ? body.versionError : new Error(body.versionError.message)
+      return jsonRows(body.versionId === null ? [] : [{ id: body.versionId ?? 123 }])
     }
 
     throw new Error(`Unexpected admin query: ${text}`)
@@ -918,6 +918,109 @@ describe('public channel post', () => {
       cause: expect.objectContaining({ error: 'missing_stable_version' }),
     })
 
+    expect(updateOrCreateChannel).not.toHaveBeenCalled()
+  })
+
+  it('returns cannot_find_version when the requested version does not exist on an existing channel', async () => {
+    adminQuery.mockImplementation(buildAdminChain({
+      existingChannelId: 42,
+      existingChannelVersion: 123,
+      versionId: null,
+    }))
+    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+
+    await expect(post(context(), {
+      app_id: 'com.test.missing-version',
+      channel: 'production',
+      version: '9.9.9',
+    }, apiKey())).rejects.toMatchObject({
+      message: 'Cannot find version',
+      cause: expect.objectContaining({ error: 'cannot_find_version' }),
+    })
+
+    expect(logPgError).not.toHaveBeenCalled()
+    expect(updateOrCreateChannel).not.toHaveBeenCalled()
+  })
+
+  it('returns cannot_find_version when a rolloutVersion name or numeric id does not exist', async () => {
+    adminQuery.mockImplementation(buildAdminChain({
+      existingChannelId: 42,
+      existingChannelVersion: 123,
+      versionId: null,
+    }))
+    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+
+    await expect(post(context(), {
+      app_id: 'com.test.missing-rollout-name',
+      channel: 'production',
+      rolloutVersion: '9.9.9',
+    }, apiKey())).rejects.toMatchObject({
+      message: 'Cannot find version',
+      cause: expect.objectContaining({ error: 'cannot_find_version' }),
+    })
+
+    await expect(post(context(), {
+      app_id: 'com.test.missing-rollout-id',
+      channel: 'production',
+      rolloutVersion: 999999,
+    }, apiKey())).rejects.toMatchObject({
+      message: 'Cannot find version',
+      cause: expect.objectContaining({ error: 'cannot_find_version' }),
+    })
+
+    expect(logPgError).not.toHaveBeenCalled()
+    expect(updateOrCreateChannel).not.toHaveBeenCalled()
+  })
+
+  it('returns cannot_find_version without querying Postgres for invalid version inputs', async () => {
+    const versionQueries: Array<[string, unknown[]]> = []
+    adminQuery.mockImplementation(buildAdminChain({
+      existingChannelId: 42,
+      existingChannelVersion: 123,
+      versionQueries,
+    }))
+    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+
+    await expect(post(context(), {
+      app_id: 'com.test.invalid-rollout-id',
+      channel: 'production',
+      rolloutVersion: 1.5,
+    }, apiKey())).rejects.toMatchObject({
+      message: 'Cannot find version',
+      cause: expect.objectContaining({ error: 'cannot_find_version' }),
+    })
+
+    await expect(post(context(), {
+      app_id: 'com.test.invalid-version-type',
+      channel: 'production',
+      version: 123 as unknown as string,
+    }, apiKey())).rejects.toMatchObject({
+      message: 'Cannot find version',
+      cause: expect.objectContaining({ error: 'cannot_find_version' }),
+    })
+
+    expect(versionQueries).toHaveLength(0)
+    expect(logPgError).not.toHaveBeenCalled()
+    expect(updateOrCreateChannel).not.toHaveBeenCalled()
+  })
+
+  it('preserves database errors from version lookup instead of turning them into cannot_find_version', async () => {
+    const dbFailure = Object.assign(new Error('Connection terminated unexpectedly'), { code: '57P01' })
+    adminQuery.mockImplementation(buildAdminChain({
+      existingChannelId: 42,
+      existingChannelVersion: 123,
+      versionError: dbFailure,
+    }))
+    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const c = context()
+
+    await expect(post(c, {
+      app_id: 'com.test.version-db-failure',
+      channel: 'production',
+      version: '2.0.0',
+    }, apiKey())).rejects.toBe(dbFailure)
+
+    expect(logPgError).toHaveBeenCalledWith(c, 'channel_post_find_version', dbFailure)
     expect(updateOrCreateChannel).not.toHaveBeenCalled()
   })
 })

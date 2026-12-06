@@ -598,7 +598,12 @@ function flatToOptionValue(kind: OptionKind, value: string): unknown {
 
 export interface MergeStoredCredentialsInput {
   platform: BuildPlatform
-  /** Decrypted stored credentials (lowest priority). */
+  /**
+   * Request body fallback_credentials (CLI local saved file): lowest priority, below stored,
+   * so a key stored after the CLI looked up the stored set still wins.
+   */
+  fallbackCredentials?: CredentialRecord
+  /** Decrypted stored credentials (above fallback). */
   stored: CredentialRecord
   /** Request body build_credentials (overrides stored). */
   requestCredentials: CredentialRecord
@@ -613,12 +618,23 @@ export interface MergeStoredCredentialsResult {
   buildCredentials: CredentialRecord
 }
 
+/** Keys that trigger TestFlight upload in the builder; stripped on ad_hoc builds so stored ASC keys never trigger TestFlight. */
+const IOS_STORE_UPLOAD_CREDENTIAL_KEYS: ReadonlySet<string> = new Set([
+  'APPLE_KEY_ID',
+  'APPLE_ISSUER_ID',
+  'APPLE_KEY_CONTENT',
+  'FASTLANE_USER',
+  'FASTLANE_APPLE_APPLICATION_SPECIFIC_PASSWORD',
+  'APPLE_APP_ID',
+])
+
 /**
  * Merge stored credentials under the request's values, validate the merged set with the
  * CLI matrix and split it back into build_options / build_credentials (CLI splitPayload).
  *
- * Precedence, lowest to highest (same as CLI saved < env < flags):
- *   stored credentials < request build_credentials < request build_options fields that are present.
+ * Precedence, lowest to highest (CLI: local saved file < stored < env < flags):
+ *   request fallback_credentials < stored credentials < request build_credentials
+ *   < request build_options fields that are present.
  * Stored non-secret option keys (CAPGO_IOS_DISTRIBUTION, BUILD_OUTPUT_UPLOAD_ENABLED, ...) fill
  * build_options fields the request left undefined; they never reach build_credentials.
  *
@@ -627,7 +643,12 @@ export interface MergeStoredCredentialsResult {
 export function mergeStoredCredentialsForBuild(input: MergeStoredCredentialsInput): MergeStoredCredentialsResult {
   const { platform, requestBuildOptions } = input
   // Stored values never carry loader/interpreter env names; request values (--build-env) may.
-  const flat: CredentialRecord = { ...withoutStoredReservedEnvKeys(input.stored), ...input.requestCredentials }
+  // Fallback values come from the user's local saved file, which never holds them either.
+  const flat: CredentialRecord = {
+    ...withoutStoredReservedEnvKeys(input.fallbackCredentials ?? {}),
+    ...withoutStoredReservedEnvKeys(input.stored),
+    ...input.requestCredentials,
+  }
   for (const [option, key, kind] of OPTION_KEY_MAP) {
     const value = optionToFlatValue(kind, requestBuildOptions[option])
     if (value !== undefined)
@@ -663,10 +684,14 @@ export function mergeStoredCredentialsForBuild(input: MergeStoredCredentialsInpu
   if (buildOptions.platform === undefined)
     buildOptions.platform = platform
 
+  const stripIosStoreUploadAuth = platform === 'ios' && credentials.CAPGO_IOS_DISTRIBUTION === 'ad_hoc'
   const buildCredentials: CredentialRecord = {}
   for (const [key, value] of Object.entries(credentials)) {
-    if (!NON_CREDENTIAL_KEYS.has(key))
-      buildCredentials[key] = value
+    if (NON_CREDENTIAL_KEYS.has(key))
+      continue
+    if (stripIosStoreUploadAuth && IOS_STORE_UPLOAD_CREDENTIAL_KEYS.has(key))
+      continue
+    buildCredentials[key] = value
   }
   return { buildOptions, buildCredentials }
 }

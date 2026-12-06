@@ -17,8 +17,17 @@ const fieldId = useId()
 const asking = ref(false)
 const reason = ref('')
 const input = ref<HTMLTextAreaElement>()
+const presetReasons = computed(() => [
+  { id: 'ai-ci', label: t('setup-checklist-skip-preset-ai-ci') },
+  { id: 'existing', label: t('setup-checklist-skip-preset-existing') },
+  { id: 'later', label: t('setup-checklist-skip-preset-later') },
+])
 // Matches the backend minimum so the request cannot be rejected for length.
 const canSkip = computed(() => reason.value.trim().length >= 3)
+
+function pickPreset(label: string) {
+  reason.value = label
+}
 
 async function ask() {
   asking.value = true
@@ -58,6 +67,23 @@ function submit() {
       <label :for="fieldId" class="block text-sm font-medium text-slate-800 dark:text-slate-200">
         {{ t('setup-checklist-skip-reason-label') }}
       </label>
+      <fieldset class="mt-2 flex flex-wrap gap-2" :data-test="`${testId}-skip-presets`">
+        <legend class="sr-only">
+          {{ t('setup-checklist-skip-presets-label') }}
+        </legend>
+        <button
+          v-for="preset in presetReasons"
+          :key="preset.id"
+          type="button"
+          class="d-btn d-btn-sm h-auto min-h-9 rounded-full border px-3 py-1 text-xs font-medium shadow-none transition"
+          :class="reason.trim() === preset.label ? 'border-azure-500 bg-azure-500/10 text-sky-800 dark:border-azure-400 dark:text-azure-200' : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400 dark:border-white/15 dark:bg-slate-900 dark:text-slate-200'"
+          :aria-pressed="reason.trim() === preset.label"
+          :data-test="`${testId}-skip-preset-${preset.id}`"
+          @click="pickPreset(preset.label)"
+        >
+          {{ preset.label }}
+        </button>
+      </fieldset>
       <textarea
         :id="fieldId"
         ref="input"

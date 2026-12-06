@@ -1,0 +1,318 @@
+// @vitest-environment happy-dom
+import type { App } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, defineComponent, nextTick, ref } from 'vue'
+import { createI18n } from 'vue-i18n'
+import messages from '../messages/en.json'
+
+const mocks = vi.hoisted(() => ({
+  checkPermissions: vi.fn(),
+  getBillingOverview: vi.fn(),
+  payOpenInvoice: vi.fn(),
+  resumeSubscription: vi.fn(),
+  scheduleTrialPlan: vi.fn(),
+  cancelTrialPlan: vi.fn(),
+  removeBackupCard: vi.fn(),
+  awaitInitialLoad: vi.fn(),
+  fetchOrganizations: vi.fn(),
+  setCurrentOrganization: vi.fn(),
+  routerReplace: vi.fn(),
+  toastSuccess: vi.fn(),
+  toastError: vi.fn(),
+  toastInfo: vi.fn(),
+}))
+
+const currentOrganization = ref<{ gid: string, trial_left?: number } | null>({ gid: 'org-a', trial_left: 7 })
+const routeQuery = ref<Record<string, unknown>>({})
+
+vi.mock('vue-router', () => ({
+  useRoute: () => ({
+    get query() {
+      return routeQuery.value
+    },
+  }),
+  useRouter: () => ({
+    replace: mocks.routerReplace,
+  }),
+}))
+
+vi.mock('vue-sonner', () => ({
+  toast: {
+    success: mocks.toastSuccess,
+    error: mocks.toastError,
+    info: mocks.toastInfo,
+  },
+}))
+
+vi.mock('~/services/nativeCompliance', () => ({
+  isNativeAppStoreContext: () => false,
+}))
+
+vi.mock('~/services/permissions', () => ({
+  checkPermissions: mocks.checkPermissions,
+}))
+
+vi.mock('~/services/stripe', () => ({
+  cancelTrialPlan: mocks.cancelTrialPlan,
+  formatStripeAmount: (amount: number, currency: string) => `${currency.toUpperCase()} ${(amount / 100).toFixed(2)}`,
+  getBillingOverview: mocks.getBillingOverview,
+  payOpenInvoice: mocks.payOpenInvoice,
+  removeBackupCard: mocks.removeBackupCard,
+  resumeSubscription: mocks.resumeSubscription,
+  scheduleTrialPlan: mocks.scheduleTrialPlan,
+}))
+
+vi.mock('~/stores/display', () => ({
+  useDisplayStore: () => ({ NavTitle: '' }),
+}))
+
+vi.mock('~/stores/organization', () => ({
+  useOrganizationStore: () => ({
+    currentOrganization,
+    awaitInitialLoad: mocks.awaitInitialLoad,
+    fetchOrganizations: mocks.fetchOrganizations,
+    setCurrentOrganization: mocks.setCurrentOrganization,
+  }),
+}))
+
+const stubComponent = (name: string) => defineComponent({
+  name,
+  props: ['orgId', 'mode', 'permission'],
+  template: `<div :data-stub="name" :data-org-id="orgId" :data-mode="mode" :data-permission="permission" />`,
+  setup: () => ({ name }),
+})
+
+vi.mock('~/components/billing/BillingInvoiceEmails.vue', () => ({ default: stubComponent('BillingInvoiceEmails') }))
+vi.mock('~/components/billing/BillingInvoices.vue', () => ({ default: stubComponent('BillingInvoices') }))
+vi.mock('~/components/billing/BillingProfileSection.vue', () => ({ default: stubComponent('BillingProfileSection') }))
+vi.mock('~/components/billing/BillingSubscriptionDiscounts.vue', () => ({ default: stubComponent('BillingSubscriptionDiscounts') }))
+vi.mock('~/components/billing/CancelPlanModal.vue', () => ({ default: stubComponent('CancelPlanModal') }))
+vi.mock('~/components/billing/CardFormModal.vue', () => ({ default: stubComponent('CardFormModal') }))
+vi.mock('~/components/billing/TrialPlanOfferModal.vue', () => ({ default: stubComponent('TrialPlanOfferModal') }))
+vi.mock('~/components/billing/TrialPlanStartNowModal.vue', () => ({ default: stubComponent('TrialPlanStartNowModal') }))
+vi.mock('~/components/RbacPermissionOnlyModal.vue', () => ({ default: stubComponent('RbacPermissionOnlyModal') }))
+
+const { default: BillingPage } = await import('../src/pages/settings/organization/Billing.vue')
+
+let app: App | undefined
+
+async function settle() {
+  for (let i = 0; i < 12; i++) {
+    await Promise.resolve()
+    await nextTick()
+  }
+}
+
+function makeOverview(overrides: Record<string, unknown> = {}) {
+  return {
+    publishableKey: 'pk_test_123',
+    card: { id: 'pm_1', brand: 'visa', last4: '4242', expMonth: 4, expYear: 2030 },
+    backupCard: null,
+    subscription: {
+      status: 'active',
+      cancelAtPeriodEnd: true,
+      cancelAt: '2026-12-31T00:00:00.000Z',
+      currentPeriodEnd: '2026-12-31T00:00:00.000Z',
+    },
+    openInvoice: { id: 'in_1', amountDue: 5000, currency: 'usd', paymentProcessing: false },
+    invoices: [],
+    trialPlan: null,
+    ...overrides,
+  }
+}
+
+async function mountBilling() {
+  document.body.innerHTML = '<div id="app"></div>'
+  app = createApp(BillingPage)
+  app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
+  app.component('RouterLink', defineComponent({
+    props: ['to'],
+    template: '<a><slot /></a>',
+  }))
+  app.mount('#app')
+  await settle()
+}
+
+describe('billing page race guards and error recovery', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    currentOrganization.value = { gid: 'org-a', trial_left: 7 }
+    routeQuery.value = {}
+    mocks.awaitInitialLoad.mockResolvedValue(true)
+    mocks.checkPermissions.mockResolvedValue(true)
+    mocks.getBillingOverview.mockResolvedValue(makeOverview())
+    mocks.payOpenInvoice.mockResolvedValue({ status: 'paid' })
+    mocks.resumeSubscription.mockResolvedValue(undefined)
+    mocks.scheduleTrialPlan.mockResolvedValue({ plan: { planName: 'Solo', startsAt: '2026-12-31T00:00:00.000Z' } })
+    mocks.cancelTrialPlan.mockResolvedValue(undefined)
+    mocks.fetchOrganizations.mockResolvedValue(undefined)
+  })
+
+  afterEach(() => {
+    app?.unmount()
+    app = undefined
+    document.body.innerHTML = ''
+  })
+
+  it('locks payNow before async permission check and prevents double payment calls', async () => {
+    let resolvePerm!: (allowed: boolean) => void
+    mocks.checkPermissions
+      .mockResolvedValueOnce(true) // read_billing
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        resolvePerm = resolve
+      }))
+
+    await mountBilling()
+    const payBtn = document.querySelector<HTMLButtonElement>('[data-test="billing-pay-now"]')!
+    payBtn.click()
+    payBtn.click()
+    await settle()
+
+    expect(mocks.checkPermissions).toHaveBeenCalledTimes(2)
+    expect(mocks.checkPermissions).toHaveBeenLastCalledWith('org.update_billing', { orgId: 'org-a' })
+    expect(payBtn.disabled).toBe(true)
+
+    resolvePerm(true)
+    await settle()
+    expect(mocks.payOpenInvoice).toHaveBeenCalledTimes(1)
+    expect(mocks.payOpenInvoice).toHaveBeenCalledWith('org-a')
+  })
+
+  it('ignores stale permission denial and stale resume/trial mutations after switching organizations', async () => {
+    let resolvePerm!: (allowed: boolean) => void
+    mocks.checkPermissions
+      .mockResolvedValueOnce(true) // org-a read_billing
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        resolvePerm = resolve
+      })) // org-a resume update_billing
+      .mockResolvedValue(true) // org-b read_billing
+
+    await mountBilling()
+    document.querySelector<HTMLButtonElement>('[data-test="billing-resume"]')!.click()
+    await nextTick()
+
+    // Switch org while org-a permission check is still pending.
+    currentOrganization.value = { gid: 'org-b', trial_left: 7 }
+    await settle()
+
+    // Old permission denial for org-a must not open permission modal on org-b.
+    resolvePerm(false)
+    await settle()
+    expect(document.querySelector('[data-stub="RbacPermissionOnlyModal"]')).toBeNull()
+    expect(mocks.resumeSubscription).not.toHaveBeenCalled()
+
+    // Now start resume on org-b, resolve API after switching to org-c -> must not toast on org-c.
+    let resolveResume!: () => void
+    mocks.resumeSubscription.mockImplementationOnce(() => new Promise<void>((resolve) => {
+      resolveResume = resolve
+    }))
+    document.querySelector<HTMLButtonElement>('[data-test="billing-resume"]')!.click()
+    await settle()
+    expect(mocks.resumeSubscription).toHaveBeenCalledWith('org-b')
+
+    currentOrganization.value = { gid: 'org-c', trial_left: 7 }
+    await settle()
+    resolveResume()
+    await settle()
+    expect(mocks.toastSuccess).not.toHaveBeenCalled()
+  })
+
+  it('resets card and cancel modals when switching organizations and blocks stale modal opens', async () => {
+    mocks.getBillingOverview.mockResolvedValue(makeOverview({
+      subscription: { status: 'active', cancelAtPeriodEnd: false, cancelAt: null, currentPeriodEnd: '2026-12-31T00:00:00.000Z' },
+    }))
+    await mountBilling()
+
+    document.querySelector<HTMLButtonElement>('[data-test="billing-update-card"]')!.click()
+    await settle()
+    expect(document.querySelector('[data-stub="CardFormModal"]')).not.toBeNull()
+
+    // Switching organization closes the card modal.
+    currentOrganization.value = { gid: 'org-b', trial_left: 7 }
+    await settle()
+    expect(document.querySelector('[data-stub="CardFormModal"]')).toBeNull()
+
+    // Start openCancel, switch org before permission resolves -> modal must not open.
+    let resolveCancelPerm!: (allowed: boolean) => void
+    mocks.checkPermissions.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveCancelPerm = resolve
+    }))
+    document.querySelector<HTMLButtonElement>('[data-test="billing-cancel"]')!.click()
+    await nextTick()
+    currentOrganization.value = { gid: 'org-c', trial_left: 7 }
+    await settle()
+    resolveCancelPerm(true)
+    await settle()
+    expect(document.querySelector('[data-stub="CancelPlanModal"]')).toBeNull()
+  })
+
+  it('clears isLoading when no organization is selected and handles awaitInitialLoad rejection', async () => {
+    currentOrganization.value = null
+    await mountBilling()
+    expect(document.querySelector('.d-loading-spinner')).toBeNull()
+
+    app?.unmount()
+    app = undefined
+    mocks.awaitInitialLoad.mockRejectedValueOnce(new Error('org load failed'))
+    await mountBilling()
+    expect(document.querySelector('[data-test="billing-load-error"]')).not.toBeNull()
+    expect(document.querySelector('.d-loading-spinner')).toBeNull()
+  })
+
+  it('locks startTrialPlan and stopTrialPlan before permission check and pins target org', async () => {
+    mocks.getBillingOverview.mockResolvedValue(makeOverview({
+      subscription: null,
+      trialPlan: { planName: 'Solo', amount: 2900, currency: 'usd', startsAt: '2026-12-31T00:00:00.000Z', scheduled: false },
+    }))
+    let resolveStartPerm!: (allowed: boolean) => void
+    mocks.checkPermissions
+      .mockResolvedValueOnce(true) // read_billing
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        resolveStartPerm = resolve
+      }))
+
+    await mountBilling()
+    const startBtn = document.querySelector<HTMLButtonElement>('[data-test="billing-trial-plan-start"]')!
+    startBtn.click()
+    startBtn.click()
+    await nextTick()
+
+    expect(mocks.checkPermissions).toHaveBeenCalledTimes(2)
+    expect(startBtn.disabled).toBe(true)
+
+    resolveStartPerm(true)
+    await settle()
+    expect(mocks.scheduleTrialPlan).toHaveBeenCalledTimes(1)
+    expect(mocks.scheduleTrialPlan).toHaveBeenCalledWith('org-a')
+
+    // Now test stopTrialPlan with org switch while cancelTrialPlan is in flight.
+    app?.unmount()
+    app = undefined
+    vi.clearAllMocks()
+    currentOrganization.value = { gid: 'org-a', trial_left: 7 }
+    mocks.awaitInitialLoad.mockResolvedValue(true)
+    mocks.checkPermissions.mockResolvedValue(true)
+    mocks.getBillingOverview.mockResolvedValue(makeOverview({
+      subscription: null,
+      trialPlan: { planName: 'Solo', amount: 2900, currency: 'usd', startsAt: '2026-12-31T00:00:00.000Z', scheduled: true },
+    }))
+    let resolveCancel!: () => void
+    mocks.cancelTrialPlan.mockImplementationOnce(() => new Promise<void>((resolve) => {
+      resolveCancel = resolve
+    }))
+
+    await mountBilling()
+    const cancelBtn = document.querySelector<HTMLButtonElement>('[data-test="billing-trial-plan-cancel"]')!
+    cancelBtn.click()
+    cancelBtn.click()
+    await settle()
+    expect(mocks.cancelTrialPlan).toHaveBeenCalledTimes(1)
+    expect(mocks.cancelTrialPlan).toHaveBeenCalledWith('org-a')
+
+    currentOrganization.value = { gid: 'org-b', trial_left: 7 }
+    await settle()
+    resolveCancel()
+    await settle()
+    expect(mocks.toastSuccess).not.toHaveBeenCalled()
+  })
+})

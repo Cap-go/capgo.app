@@ -5,7 +5,7 @@ import type { VersionUsageChannel } from '../utils/types.ts'
 import { HTTPException } from 'hono/http-exception'
 import { Hono } from 'hono/tiny'
 import { CacheHelper } from '../utils/cache.ts'
-import { buildAppLogFailureChannelFilterCF, buildVersionUsageChannelFilterCF, escapeSqlString, formatDateCF, PUBLIC_FAILURE_ACTIONS, readLegacyCheckFailuresCF, readLegacyDownloadFailsCF, runQueryToCFA } from '../utils/cloudflare.ts'
+import { buildAppLogFailureChannelFilterCF, buildVersionUsageChannelFilterCF, escapeSqlString, formatDateCF, PUBLIC_FAILURE_ACTIONS, readLegacyCheckFailuresCF, readLegacyDownloadFailsCF, runQueryToCFA, VERSION_USAGE_GET_COUNT_SQL } from '../utils/cloudflare.ts'
 import { parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
@@ -315,7 +315,7 @@ function buildSeriesQueryCF(appId: string, versionName: string, startMs: number,
   const channelFilter = buildVersionUsageChannelFilterCF(channel, { includeUnattributedGets: true })
   return `SELECT
   ${seriesBucketCF(bucketMinutes)} AS bucket,
-  sum(if(blob3 = 'get', _sample_interval, 0)) AS get,
+  ${VERSION_USAGE_GET_COUNT_SQL} AS get,
   sum(if(blob3 = 'install', _sample_interval, 0)) AS install,
   sum(if(blob3 = 'fail', _sample_interval, 0)) AS fail
 FROM version_usage
@@ -492,6 +492,7 @@ GROUP BY bucket
 ORDER BY bucket`,
         [appId, versionName, start, end, bucketMinutes, channel.id ?? null, channel.name ?? null],
       ),
+      // Optional breakdown: never fail the whole view on it, matching readActivityCF.
       db.query<RawFailureRow>(
         `SELECT s.action::text AS action, count(*) AS count
 FROM public.stats s
@@ -510,7 +511,10 @@ GROUP BY s.action
 ORDER BY count DESC
 LIMIT ${MAX_FAILURE_ACTIONS}`,
         [appId, versionName, start, end, channel.name ?? ''],
-      ),
+      ).catch((error) => {
+        logPgError(c, 'release_live failures', error)
+        return { rows: [] as RawFailureRow[] }
+      }),
       // Optional breakdown: never fail the whole view on it. Only failures are
       // channel scoped, matching the Analytics Engine query.
       db.query<RawFailedDevicesRow>(

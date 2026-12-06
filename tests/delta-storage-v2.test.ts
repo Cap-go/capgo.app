@@ -196,6 +196,17 @@ describe('delta storage v2 GC guards', () => {
       [[deltaPath('live.js'), deltaPath('recent.js'), deltaPath('old.js'), deltaPath('orphan.js')]],
     )
     expect(result.rows[0].paths.sort()).toEqual([deltaPath('old.js'), deltaPath('orphan.js')].sort())
+
+    // Edge cases: empty array, NULL, and duplicate inputs.
+    const emptyRes = await pool.query<{ paths: string[] }>('SELECT public.delta_gc_unreferenced_paths($1::text[]) AS paths', [[]])
+    expect(emptyRes.rows[0].paths).toEqual([])
+    const nullRes = await pool.query<{ paths: string[] }>('SELECT public.delta_gc_unreferenced_paths(NULL::text[]) AS paths')
+    expect(nullRes.rows[0].paths).toEqual([])
+    const dupRes = await pool.query<{ paths: string[] }>(
+      'SELECT public.delta_gc_unreferenced_paths($1::text[]) AS paths',
+      [[deltaPath('orphan.js'), deltaPath('orphan.js'), deltaPath('live.js'), deltaPath('live.js')]],
+    )
+    expect(dupRes.rows[0].paths).toEqual([deltaPath('orphan.js')])
   })
 
   it('keeps an object referenced under any spelling /files/read accepts', async () => {

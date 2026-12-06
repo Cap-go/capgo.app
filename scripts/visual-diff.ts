@@ -10,7 +10,7 @@ import { chromium } from '@playwright/test'
 import pixelmatch from 'pixelmatch'
 import { PNG } from 'pngjs'
 import type { VisualDiffRoute } from '../playwright/visual-diff.config'
-import { dismissSupportPrompt } from '../playwright/support/dismissSupportPrompt'
+import { DEMO_USER_ID, dismissSupportPrompt } from '../playwright/support/dismissSupportPrompt'
 import { getSupabaseStatus } from './supabase-worktree-status'
 import { getPlaywrightStripeApiBaseUrl, getStripeEmulatorPort } from './playwright-stripe'
 import { getSupabaseWorktreeConfig } from './supabase-worktree-config'
@@ -592,13 +592,19 @@ async function captureRouteScreenshot(
       console.log(`[visual-diff] logging in for ${phase} ${route.slug}`)
       await login(page, route.authCredentials)
       console.log(`[visual-diff] logged in for ${phase} ${route.slug}`)
+      // Login hides the support prompt for a week; routes that check it never opens need it eligible.
+      if (route.keepSupportPrompt) {
+        await page.evaluate((id) => {
+          localStorage.removeItem(`capgo.supportUsernames.lastShown.${id}`)
+        }, DEMO_USER_ID)
+      }
     }
 
     console.log(`[visual-diff] navigating ${phase} ${route.slug}`)
     await page.goto(route.path, { waitUntil: 'domcontentloaded', timeout: visualDiffActionTimeoutMs })
     console.log(`[visual-diff] settling ${phase} ${route.slug}`)
     await settlePage(page)
-    if (route.auth)
+    if (route.auth && !route.keepSupportPrompt)
       await dismissSupportPrompt(page)
     if (route.prepare) {
       console.log(`[visual-diff] preparing ${phase} ${route.slug}`)

@@ -40,6 +40,6 @@ describe('push-release-migrations out-of-order allowlist', () => {
     const pushes = script.match(/supabase db push[^\n)]*/g) ?? []
     expect(pushes).toHaveLength(3)
     for (const push of pushes)
-      expect(push).toContain('--db-url "$DATABASE_URL"')
+      expect(push).toContain('--remote="$DATABASE_URL"')
   })
 })

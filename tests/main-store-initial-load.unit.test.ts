@@ -1,0 +1,147 @@
+import { createPinia, setActivePinia } from 'pinia'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mockFindBestPlan = vi.fn()
+const mockGetAllDashboard = vi.fn()
+const mockNormalizeDashboardDateRange = vi.fn()
+const mockSignOut = vi.fn()
+
+vi.mock('../src/services/posthog.ts', () => ({
+  reset: vi.fn(),
+}))
+
+vi.mock('~/services/console', () => ({
+  findBestPlan: mockFindBestPlan,
+  getAllDashboard: mockGetAllDashboard,
+  getLocalConfig: () => ({ apiHost: 'https://supabase.capgo.test' }),
+  isPlatformAdmin: vi.fn().mockResolvedValue(false),
+  normalizeDashboardDateRange: mockNormalizeDashboardDateRange,
+  clearSpoof: vi.fn(),
+  useConsole: () => ({
+    auth: {
+      signOut: mockSignOut,
+    },
+  }),
+}))
+
+vi.mock('~/services/websiteAuthCookie', () => ({
+  setWebsitePaidUserCookie: vi.fn(),
+}))
+
+function createDashboardResponse() {
+  return {
+    byApp: [],
+    global: Array.from({ length: 30 }, (_, index) => ({
+      bandwidth: 0,
+      build_time_seconds: 0,
+      date: `2026-04-${String(index + 1).padStart(2, '0')}`,
+      get: 10,
+      mau: 5,
+      storage: 0,
+      storage_byte_hours: 0,
+    })),
+  }
+}
+
+describe('main store initial load lifecycle', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    setActivePinia(createPinia())
+    mockNormalizeDashboardDateRange.mockReturnValue({
+      start: '2026-03-23T00:00:00.000Z',
+      end: '2026-04-22T00:00:00.000Z',
+    })
+    mockGetAllDashboard.mockResolvedValue(createDashboardResponse())
+    mockFindBestPlan.mockResolvedValue('team')
+    mockSignOut.mockResolvedValue({ error: null })
+  })
+
+  it('recovers awaitInitialLoad after an initial failure when updateDashboard is retried', async () => {
+    const { useMainStore } = await import('../src/stores/main.ts')
+    const store = useMainStore()
+
+    mockGetAllDashboard.mockRejectedValueOnce(new Error('network blip'))
+    const firstWait = store.awaitInitialLoad()
+    await expect(store.updateDashboard('org-1')).rejects.toThrow('network blip')
+    await expect(firstWait).rejects.toThrow('network blip')
+
+    const retryPromise = store.updateDashboard('org-1')
+    const secondWait = store.awaitInitialLoad()
+    await retryPromise
+    await expect(secondWait).resolves.toBe(true)
+  })
+
+  it('does not leave an unhandled rejection when initial failure has no awaiter', async () => {
+    const { useMainStore } = await import('../src/stores/main.ts')
+    const store = useMainStore()
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    try {
+      mockGetAllDashboard.mockRejectedValueOnce(new Error('initial outage'))
+      await expect(store.updateDashboard('org-1')).rejects.toThrow('initial outage')
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(unhandled).not.toHaveBeenCalled()
+    }
+    finally {
+      process.off('unhandledRejection', unhandled)
+    }
+  })
+
+  it('resets awaitInitialLoad on user change and logout', async () => {
+    const { useMainStore } = await import('../src/stores/main.ts')
+    const store = useMainStore()
+    store.auth = { id: 'user-a' } as any
+    await store.updateDashboard('org-a')
+    await expect(store.awaitInitialLoad()).resolves.toBe(true)
+
+    // Switching user creates a fresh pending initial-load promise.
+    store.auth = { id: 'user-b' } as any
+    let resolvedForUserB = false
+    const waitUserB = store.awaitInitialLoad().then(() => {
+      resolvedForUserB = true
+    })
+    await Promise.resolve()
+    expect(resolvedForUserB).toBe(false)
+
+    await store.updateDashboard('org-b')
+    await waitUserB
+    expect(resolvedForUserB).toBe(true)
+
+    // Logout also resets initial load to pending.
+    await store.logout()
+    let resolvedAfterLogout = false
+    const waitAfterLogout = store.awaitInitialLoad().then(() => {
+      resolvedAfterLogout = true
+    })
+    await Promise.resolve()
+    expect(resolvedAfterLogout).toBe(false)
+
+    await store.updateDashboard('org-c')
+    await waitAfterLogout
+    expect(resolvedAfterLogout).toBe(true)
+  })
+
+  it('does not reject an already-resolved initial load when a later refresh fails', async () => {
+    const { useMainStore } = await import('../src/stores/main.ts')
+    const store = useMainStore()
+    await store.updateDashboard('org-1')
+    await expect(store.awaitInitialLoad()).resolves.toBe(true)
+
+    mockGetAllDashboard.mockRejectedValueOnce(new Error('later refresh failed'))
+    await expect(store.updateDashboard('org-2')).rejects.toThrow('later refresh failed')
+    await expect(store.awaitInitialLoad()).resolves.toBe(true)
+  })
+
+  it('still resolves pending awaitInitialLoad waiters created before an auth identity change', async () => {
+    const { useMainStore } = await import('../src/stores/main.ts')
+    const store = useMainStore()
+
+    // Caller awaits initial load before auth is populated.
+    const earlyWait = store.awaitInitialLoad()
+    store.auth = { id: 'user-late' } as any
+    await store.updateDashboard('org-late')
+
+    await expect(earlyWait).resolves.toBe(true)
+    await expect(store.awaitInitialLoad()).resolves.toBe(true)
+  })
+})

@@ -99,12 +99,15 @@ describe('bundle set channel RBAC guard', () => {
 
     const queryTexts = queryMock.mock.calls.map(([text]) => String(text))
     const targetChannelQueryIndex = queryTexts.findIndex(text => text.includes('FROM public.channels'))
-    const bundleLockQueryIndex = queryTexts.findIndex(text => text.includes('pg_advisory_xact_lock'))
     const versionQueryIndex = queryTexts.findIndex(text => text.includes('FROM public.app_versions'))
+    const bundleLockQueryIndex = queryTexts.findIndex(text => text.includes('pg_advisory_xact_lock'))
+    const updateChannelQueryIndex = queryTexts.findIndex(text => text.includes('UPDATE public.channels'))
 
     expect(queryTexts[targetChannelQueryIndex]).toContain('FOR UPDATE')
-    expect(bundleLockQueryIndex).toBeGreaterThan(targetChannelQueryIndex)
-    expect(bundleLockQueryIndex).toBeLessThan(versionQueryIndex)
+    expect(queryTexts[versionQueryIndex]).toContain('FOR UPDATE')
+    expect(versionQueryIndex).toBeGreaterThan(targetChannelQueryIndex)
+    expect(bundleLockQueryIndex).toBeGreaterThan(versionQueryIndex)
+    expect(bundleLockQueryIndex).toBeLessThan(updateChannelQueryIndex)
     expect(queryMock).toHaveBeenCalledWith(
       'SELECT pg_catalog.pg_advisory_xact_lock($1::bigint)',
       [7],

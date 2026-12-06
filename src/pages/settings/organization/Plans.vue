@@ -366,13 +366,31 @@ async function onCheckoutComplete() {
     organizationStore.setCurrentOrganization(orgId)
 }
 
-async function openChangePlan(plan: Plan, index: number) {
-  // Show the permission modal instead of blocking when the user can't manage billing.
-  const orgId = currentOrganization.value?.gid
-  if (!orgId || !(await checkPermissions('org.update_billing', { orgId }))) {
-    showAdminModal.value = true
+function handlePlanCheckoutSession(
+  plan: Plan,
+  checkoutIsYearly: boolean,
+  session: Awaited<ReturnType<typeof startPlanCheckout>>,
+) {
+  if (!session) {
+    if (!checkoutAmountLimit.value)
+      toast.error(t('billing-checkout-error'))
     return
   }
+  if (session.kind === 'embedded') {
+    embeddedCheckout.value = { ...session, planName: plan.name }
+    trackPlanCheckoutStarted(plan, checkoutIsYearly, 'embedded')
+    return
+  }
+  if (session.kind === 'hosted') {
+    // Local Stripe emulator only serves hosted pages.
+    trackPlanCheckoutStarted(plan, checkoutIsYearly, 'hosted')
+    globalThis.location.href = session.url
+  }
+}
+
+async function openChangePlan(plan: Plan, index: number) {
+  if (isSubscribeLoading.value[index])
+    return
 
   // Above the allowance the quote must be loaded, or checkout would skip the credits.
   if (isEnterprisePlan(plan) && enterpriseMauIndex.value > 0 && !enterpriseQuote.value)
@@ -380,22 +398,23 @@ async function openChangePlan(plan: Plan, index: number) {
 
   isSubscribeLoading.value[index] = true
   try {
-    if (plan.stripe_id) {
-      const checkoutIsYearly = isCheckoutYearly(plan)
-      const session = await startPlanCheckout(plan, checkoutIsYearly)
-      if (!session) {
-        if (!checkoutAmountLimit.value)
-          toast.error(t('billing-checkout-error'))
-      }
-      else if (session.kind === 'embedded') {
-        embeddedCheckout.value = { ...session, planName: plan.name }
-        trackPlanCheckoutStarted(plan, checkoutIsYearly, 'embedded')
-      }
-      else if (session.kind === 'hosted') {
-        // Local Stripe emulator only serves hosted pages.
-        trackPlanCheckoutStarted(plan, checkoutIsYearly, 'hosted')
-        globalThis.location.href = session.url
-      }
+    // Show the permission modal instead of blocking when the user can't manage billing.
+    const orgId = currentOrganization.value?.gid
+    if (!orgId || !(await checkPermissions('org.update_billing', { orgId }))) {
+      showAdminModal.value = true
+      return
+    }
+    if (currentOrganization.value?.gid !== orgId || !plan.stripe_id)
+      return
+
+    const checkoutIsYearly = isCheckoutYearly(plan)
+    const session = await startPlanCheckout(plan, checkoutIsYearly)
+    handlePlanCheckoutSession(plan, checkoutIsYearly, session)
+  }
+  catch (error) {
+    if (!(error instanceof CheckoutAmountLimitError)) {
+      console.error('Failed to start plan checkout', error)
+      toast.error(t('billing-checkout-error'))
     }
   }
   finally {
@@ -431,19 +450,22 @@ function bankTransferErrorMessage(code: string) {
 }
 
 async function openBankTransfer(plan: Plan, index: number) {
-  const orgId = currentOrganization.value?.gid
-  if (!orgId || !(await checkPermissions('org.update_billing', { orgId }))) {
-    showAdminModal.value = true
-    return
-  }
-  // The organization can change while the permission check runs.
-  if (currentOrganization.value?.gid !== orgId)
+  if (isSubscribeLoading.value[index])
     return
   if (isBankTransferDisabled(plan))
     return
 
   isSubscribeLoading.value[index] = true
   try {
+    const orgId = currentOrganization.value?.gid
+    if (!orgId || !(await checkPermissions('org.update_billing', { orgId }))) {
+      showAdminModal.value = true
+      return
+    }
+    // The organization can change while the permission check runs.
+    if (currentOrganization.value?.gid !== orgId)
+      return
+
     const session = await startPlanCheckout(plan, true, 'bank_transfer')
     if (!session) {
       if (!checkoutAmountLimit.value)

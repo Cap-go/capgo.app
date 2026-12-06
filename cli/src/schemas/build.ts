@@ -105,7 +105,10 @@ export const buildRequestOptionsSchema = optionsBaseSchema.extend({
   syncIosVersion: z.boolean().optional(),
   syncAndroidVersion: z.boolean().optional(),
   playstoreUpload: z.boolean().optional(),
+  /** true: require the credentials stored on Capgo; false: never use them; unset: use them when the command gives no signing credential. */
   useStoredCredentials: z.boolean().optional(),
+  /** CLI --use-local-credentials: same as useStoredCredentials false. */
+  useLocalCredentials: z.boolean().optional(),
   submitToStoreReview: z.boolean().optional(),
   storeReleaseName: z.string().min(1).optional(),
   storeReleaseNotes: z.string().min(1).optional(),

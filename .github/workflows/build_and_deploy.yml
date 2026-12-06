@@ -128,9 +128,9 @@ jobs:
           - name: Install dependencies
             run: bun install
           - name: Install Supabase CLI
-            uses: supabase/setup-cli@v2.0.0
+            uses: supabase/setup-cli@v3
             with:
-              version: 2.109.1
+              version: 3.x
           - name: Authenticate Google Cloud CLI
             if: env.SUPA_ENV == 'PROD'
             env:
@@ -141,16 +141,11 @@ jobs:
               printf '%s' "$GOOGLE_SERVICE_ACCOUNT_BASE64" | base64 --decode > "$credentials_file"
               gcloud auth activate-service-account --key-file="$credentials_file"
               gcloud config set project capgo-394818
-      # The reconcile only talks to Cloud SQL through gcloud; linking is needed by the function
-      # deploy, not by it. Both finish before the migrations start.
-      - parallel:
-          - name: Prepare Supabase
-            run: supabase link --project-ref ${{ env.SUPABASE_PROJECT_ID }}
-            env:
-              SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_TOKEN }}
-          - name: Reconcile the Google subscriber through server-side Cloud SQL import
-            if: env.SUPA_ENV == 'PROD'
-            run: bun scripts/sync-read-replica-schema.ts --apply --allow-drop
+      # Reconcile the replica before migrations start. Function deploys target the project directly
+      # via `--remote`, so `supabase link` (and its `/rest/v1/` version probe) is not needed.
+      - name: Reconcile the Google subscriber through server-side Cloud SQL import
+        if: env.SUPA_ENV == 'PROD'
+        run: bun scripts/sync-read-replica-schema.ts --apply --allow-drop
       - name: Apply Supabase Migrations
         env:
           # Each secret is gated on its own env, so a missing PROD secret never falls back to ALPHA.
@@ -177,20 +172,20 @@ jobs:
             echo "Capgo cloud function allowlist is empty; refusing to deploy all functions" >&2
             exit 1
           fi
-          supabase functions deploy --use-api --jobs "${#FUNCTIONS[@]}" "${FUNCTIONS[@]}"
+          supabase functions deploy --remote="${{ env.SUPABASE_PROJECT_ID }}" --yes --use-api --jobs "${#FUNCTIONS[@]}" "${FUNCTIONS[@]}"
           # Remove Capgo-cloud-only functions that are no longer allowlisted.
           # Self-host installs are unaffected (they deploy every local function).
           # Delete only the ones still deployed: one call per skipped function cost ~19s.
           SKIPPED=($(bun scripts/supabase-cloud-functions.ts skip-list))
           # If the listing cannot be read, fall back to attempting every delete.
-          if ! deployed="$(supabase functions list -o json | jq -er '.[].slug')"; then
+          if ! deployed="$(supabase functions list --remote="${{ env.SUPABASE_PROJECT_ID }}" -o json | jq -er '.[].slug')"; then
             deployed="$(printf '%s\n' "${SKIPPED[@]}")"
           fi
           for fn in "${SKIPPED[@]}"; do
             if ! grep -qxF -- "$fn" <<< "$deployed"; then
               continue
             fi
-            if ! out=$(supabase functions delete "$fn" 2>&1); then
+            if ! out=$(supabase functions delete --remote="${{ env.SUPABASE_PROJECT_ID }}" --yes "$fn" 2>&1); then
               if echo "$out" | grep -qiE 'not found|does not exist|404|Function not found'; then
                 continue
               fi
@@ -489,7 +484,18 @@ jobs:
           bun scripts/resolve-deploy-tag.ts --assert-current "${{ needs.changes.outputs.deploy_tag }}"
       - name: Install dependencies
         run: bun install
-      # wrangler builds the sandbox container image with the runner's Docker and pushes it.
+      # Sessions run on Boat VMs; the worker needs the Boat API key before the new code serves.
+      - name: Sync Boat API key to the terminal worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          BOAT_API_KEY: ${{ secrets.BOAT_API_KEY }}
+        run: |
+          if [ -z "${BOAT_API_KEY:-}" ]; then
+            echo "::error::BOAT_API_KEY is not set; the cloud terminal cannot start sandboxes without it."
+            exit 1
+          fi
+          printf '%s' "$BOAT_API_KEY" | bunx wrangler secret put BOAT_API_KEY --config cloudflare_workers/terminal/wrangler.jsonc --env prod
       - name: Deploy CF Worker Terminal
         run: bun run deploy:cloudflare:terminal:prod
         env:

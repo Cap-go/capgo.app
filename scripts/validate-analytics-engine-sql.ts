@@ -15,6 +15,10 @@ if (!accountId || !token) {
 }
 
 const fixtures = await collectAnalyticsEngineSqlFixtures()
+if (fixtures.length === 0) {
+  console.error('No Analytics Engine SQL fixtures were collected to validate')
+  process.exit(1)
+}
 const lintFailures = fixtures.flatMap((fixture) => {
   return lintAnalyticsEngineSql(fixture.query).map(issue => `${fixture.name}: ${issue.rule} - ${issue.message}`)
 })
@@ -27,15 +31,22 @@ if (lintFailures.length > 0) {
 }
 
 const liveFailures: string[] = []
+let liveValidated = 0
 
 for (const fixture of fixtures) {
   const prepared = prepareAnalyticsEngineSqlForLiveValidation(fixture.query)
   if (!prepared)
     continue
 
+  liveValidated++
   const result = await validateAnalyticsEngineSqlLive(accountId, token, fixture.query, prepared)
   if (!result.ok)
     liveFailures.push(`${fixture.name} (${result.status}): ${result.body.trim()}`)
+}
+
+if (liveValidated === 0) {
+  console.error('No Analytics Engine SQL queries were prepared for live validation')
+  process.exit(1)
 }
 
 if (liveFailures.length > 0) {
@@ -45,4 +56,4 @@ if (liveFailures.length > 0) {
   process.exit(1)
 }
 
-console.log(`Validated ${fixtures.length} Analytics Engine SQL queries against Cloudflare`)
+console.log(`Validated ${liveValidated} Analytics Engine SQL queries against Cloudflare (${fixtures.length} linted)`)

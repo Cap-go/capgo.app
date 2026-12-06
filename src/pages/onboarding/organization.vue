@@ -618,6 +618,11 @@ async function finishOnboarding() {
     }
     catch (error) {
       console.error('Failed to create app from onboarding draft', error)
+      if (error instanceof Error && error.name === 'OnboardingAppIdConflictError') {
+        toast.error(t('app-onboarding-appid-taken-pick-another', { appId: draft.appId }))
+        await router.push({ path: '/app/new', query: { mode: 'manual', appIdConflict: '1' } })
+        return
+      }
       toast.error(t('app-onboarding-toast-create-error'))
       return
     }
@@ -703,7 +708,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="h-full min-h-0 overflow-y-auto bg-slate-50 px-4 py-4 text-slate-950 sm:px-5 sm:py-6 lg:px-6 dark:bg-slate-950 dark:text-slate-50">
+  <section data-native-scroll class="h-full min-h-0 overflow-y-auto bg-slate-50 px-4 py-4 text-slate-950 sm:px-5 sm:py-6 lg:px-6 dark:bg-slate-950 dark:text-slate-50">
     <div class="relative mx-auto flex w-full max-w-3xl flex-col gap-4">
       <input
         id="org-logo-input"

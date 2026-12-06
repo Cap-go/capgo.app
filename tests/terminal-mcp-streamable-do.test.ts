@@ -177,7 +177,12 @@ describe('terminal mcp agents.serve durable object', () => {
 
     const agentName = await terminalDurableObjectName(sessionKey)
     const agent = await getAgentByName(env.TERMINAL_SESSION, agentName, { props: session })
-    const endResponse = await agent.fetch(new Request('https://do/terminal/end', { method: 'POST' }))
+    // Only the key that created the session may end it: record a creator, then end as it.
+    const armResponse = await agent.fetch(new Request('https://do/terminal/arm', { method: 'POST', body: JSON.stringify({ ...session, creatorKeyId: '1' }) }))
+    expect(armResponse.status).toBe(200)
+    const refusedEnd = await agent.fetch(new Request('https://do/terminal/end', { method: 'POST', body: JSON.stringify({ caller_key_id: '2' }) }))
+    expect(refusedEnd.status).toBe(403)
+    const endResponse = await agent.fetch(new Request('https://do/terminal/end', { method: 'POST', body: JSON.stringify({ caller_key_id: '1' }) }))
     expect(endResponse.status).toBe(200)
 
     // The Worker route refuses ended sessions before this point (no live row); the Durable

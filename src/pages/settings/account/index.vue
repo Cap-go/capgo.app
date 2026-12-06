@@ -173,13 +173,31 @@ async function checkOrganizationImpact() {
   return { orgsToBeDeleted, paidOrgsToBeDeleted, canProceed: true }
 }
 
+const isPreparingDelete = ref(false)
+
 async function deleteAccount() {
-  if (!await ensureRecentEmailVerification()) {
+  if (isPreparingDelete.value)
+    return
+  isPreparingDelete.value = true
+  let orgsToBeDeleted: string[]
+  let paidOrgsToBeDeleted: Array<{ name: string, planName: string, orgId: string }>
+  let canProceed: boolean
+  try {
+    if (!await ensureRecentEmailVerification()) {
+      return
+    }
+
+    // First, check organization impact
+    ;({ orgsToBeDeleted, paidOrgsToBeDeleted, canProceed } = await checkOrganizationImpact())
+  }
+  catch (error) {
+    console.error('Failed to prepare account deletion', error)
+    toast.error(t('something-went-wrong-try-again-later'))
     return
   }
-
-  // First, check organization impact
-  const { orgsToBeDeleted, paidOrgsToBeDeleted, canProceed } = await checkOrganizationImpact()
+  finally {
+    isPreparingDelete.value = false
+  }
 
   if (!canProceed) {
     toast.error(t('something-went-wrong-try-again-later'))
@@ -464,11 +482,11 @@ async function onSubmit() {
     return
   accountFormErrors.value = []
   await submit({
-    first_name: firstName.value,
-    last_name: lastName.value,
-    email: accountEmail.value,
-    country: country.value,
-    discord_username: discordUsername.value,
+    first_name: firstName.value.trim(),
+    last_name: lastName.value.trim(),
+    email: accountEmail.value.trim(),
+    country: country.value.trim(),
+    discord_username: discordUsername.value.trim(),
     format_locale: formatLocaleValue.value,
   })
 }
@@ -649,6 +667,7 @@ onMounted(async () => {
                   type="email"
                   name="email"
                   :prefix-icon="IconEmail"
+                  :disabled="isLoading"
                   enterkeyhint="next"
                   :errors="accountEmailErrors"
                   :submitted="accountSubmitted"
@@ -795,7 +814,14 @@ onMounted(async () => {
             {{ t('delete-account-danger-description') }}
           </p>
         </div>
-        <button type="button" class="d-btn d-btn-error shrink-0" @click="deleteAccount()">
+        <button
+          type="button"
+          class="d-btn d-btn-error shrink-0"
+          :disabled="isPreparingDelete"
+          :aria-busy="isPreparingDelete ? 'true' : 'false'"
+          @click="deleteAccount()"
+        >
+          <span v-if="isPreparingDelete" class="d-loading d-loading-spinner d-loading-xs" aria-hidden="true" />
           {{ t('delete-account') }}
         </button>
       </div>

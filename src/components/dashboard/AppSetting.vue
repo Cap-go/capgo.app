@@ -3,8 +3,10 @@ import type { DeviceDataCollection } from '~/services/deviceDataCollection'
 import type { Database } from '~/types/database.types'
 import type { AppDeletionDetail, AppDeletionReason } from '~/utils/appDeletionFeedback'
 import { Camera } from '@capacitor/camera'
+import { useQueryCache } from '@pinia/colada'
 import { computedAsync } from '@vueuse/core'
 import mime from 'mime'
+import { getActivePinia } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import ArrowDownTray from '~icons/heroicons/arrow-down-tray'
@@ -47,6 +49,7 @@ const capgo = useConsole()
 const appRef = ref<Database['public']['Tables']['apps']['Row'] & { owner_org: Database['public']['Tables']['orgs']['Row'] } | null>(null)
 const { t } = useI18n()
 const dialogStore = useDialogV2Store()
+const queryCache = getActivePinia() ? useQueryCache() : null
 const forceBump = ref(0)
 const forceDownloadBump = ref(0)
 const organizationStore = useOrganizationStore()
@@ -250,6 +253,13 @@ async function settleSimulators() {
   }
 }
 
+function clearAppsPageCache() {
+  if (!queryCache)
+    return
+  for (const entry of queryCache.getEntries({ key: ['apps-page'] }))
+    queryCache.remove(entry)
+}
+
 async function deleteApp() {
   if (!isAppDeletionConfirmationValid(deletionConfirmation.value, props.appId) || isDeletingApp.value)
     return
@@ -275,6 +285,7 @@ async function deleteApp() {
     }
     else {
       useDashboardAppsStore().reset()
+      clearAppsPageCache()
       await organizationStore.fetchOrganizations()
       toast.success(t('app-deleted'))
       sendOnboardingEvent('app_deletion_completed', getDeletionEventProperties())
@@ -1435,6 +1446,7 @@ function confirmTransferAppOwnership(org: Organization) {
             console.error(error)
             return false
           }
+          clearAppsPageCache()
           toast.success(t('app-transferred'))
           setTimeout(() => {
             router.push('/apps')

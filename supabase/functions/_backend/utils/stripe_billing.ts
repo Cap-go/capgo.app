@@ -203,8 +203,12 @@ export function getPlanCreditProductId(plan: PlanStripeIds, account: BillingAcco
 // Stripe product ids: prod_ + alphanumeric/underscore/hyphen (see Stripe 2018-05-21 id rules).
 const STRIPE_PRODUCT_ID_REGEX = /^prod_[\w-]+$/
 
+export function isStripeProductId(productId: unknown): productId is string {
+  return typeof productId === 'string' && STRIPE_PRODUCT_ID_REGEX.test(productId)
+}
+
 export function planProductIdOrFilter(productId: string): string {
-  if (!STRIPE_PRODUCT_ID_REGEX.test(productId))
+  if (!isStripeProductId(productId))
     throw new Error('invalid_stripe_product_id')
 
   return `stripe_id.eq.${productId},stripe_id_us.eq.${productId}`

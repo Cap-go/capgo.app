@@ -13,6 +13,7 @@ import { checkPermission } from '../utils/rbac.ts'
 import { getCustomerBilling, isRegionalCurrency } from '../utils/regional_price.ts'
 import { getCheckoutPlanPrice, getPriceCurrencyAmounts, getStripe } from '../utils/stripe.ts'
 import { getBillingAccountForCustomer, getRequestCountry, isStripeConfiguredForAccount } from '../utils/stripe_billing.ts'
+import { isProvisionedStripeCustomerId } from '../utils/stripe_org.ts'
 import { authPrincipal, queryJson, queryJsonOne, withRlsContext } from '../utils/pg_rls.ts'
 
 const PLAN_PRICES_CACHE_PATH = '/private/plan_prices'
@@ -216,7 +217,10 @@ app.get('/', middlewareAuth, async (c) => {
     return c.json({ complete: true, currencies: [], currency: null, lockedCurrency: null, prices: {}, discount: null, regularPrices: {} })
 
   // Fail closed: an unknown customer currency must not unlock currencies checkout would reject.
-  const customerBilling = org.customer_id ? await getCustomerBilling(getStripe(c, billingAccount), org.customer_id) : { currency: null, countries: [] }
+  // Pending/local placeholder customer IDs do not exist in Stripe yet, so skip the Stripe lookup.
+  const customerBilling = isProvisionedStripeCustomerId(org.customer_id)
+    ? await getCustomerBilling(getStripe(c, billingAccount), org.customer_id!)
+    : { currency: null, countries: [] }
   const lockedCurrency = customerBilling.currency
   // Regional discount (Solo): exactly the tier checkout sells, from the visitor, billing address and card countries.
   const catalog = await buildPlanPrices(c, await listPlans(c, authorization), billingAccount, [getRequestCountry(c), ...customerBilling.countries], lockedCurrency)

@@ -239,6 +239,61 @@ describe('fresh plugin snapshot source transactions', () => {
     })
   })
 
+  it('short-circuits versions without version_files in a single query', async () => {
+    provider.execute.mockImplementation(async (client: Connection, query: SQL) => {
+      expect(client.inTransaction).toBe(true)
+      const statement = dialect.sqlToQuery(query)
+      if (statement.sql.includes('FROM public.app_versions av'))
+        return { rows: [{ id: 203, app_id: 'com.test.emptyversion', deleted: true, has_version_files: false }] }
+      throw new Error('delta_files should not be queried when version_files is absent')
+    })
+    await inContext(async (c) => {
+      const source = createPluginStateSourceReader(c, Date.now() + 10_000, barrier)
+      expect(await buildManifestDoc(source, 203)).toMatchObject({
+        f: 1, version_id: 203, app_id: 'com.test.emptyversion', deleted: true, entries: [], sizes: [],
+      })
+      expect(provider.execute).toHaveBeenCalledTimes(1)
+      expect(activeTransactions).toBe(0)
+    })
+  })
+
+  it('estimates bytes and loads manifest entries in a single materialized query', async () => {
+    provider.execute.mockImplementation(async (client: Connection, query: SQL) => {
+      expect(client.inTransaction).toBe(true)
+      const statement = dialect.sqlToQuery(query)
+      if (statement.sql.includes('AS estimated_bytes')) {
+        return {
+          rows: [
+            { estimated_bytes: 5120, file_name: 'index.html', file_hash: 'aaa', s3_path: 'orgs/o/apps/a/delta/index.html', file_size: 120, expected: 2 },
+            { estimated_bytes: 5120, file_name: 'app.js', file_hash: 'bbb', s3_path: 'orgs/o/apps/a/delta/app.js', file_size: null, expected: 2 },
+          ],
+        }
+      }
+      if (statement.sql.includes('FROM public.app_versions av'))
+        return { rows: [{ id: 204, app_id: 'com.test.singlequery', deleted: false, has_version_files: true }] }
+      throw new Error(`unexpected query: ${statement.sql}`)
+    })
+    await inContext(async (c) => {
+      const source = createPluginStateSourceReader(c, Date.now() + 10_000, barrier)
+      expect(await buildManifestDoc(source, 204)).toMatchObject({
+        f: 1,
+        version_id: 204,
+        app_id: 'com.test.singlequery',
+        deleted: false,
+        entries: [
+          { file_name: 'index.html', file_hash: 'aaa', s3_path: 'orgs/o/apps/a/delta/index.html' },
+          { file_name: 'app.js', file_hash: 'bbb', s3_path: 'orgs/o/apps/a/delta/app.js' },
+        ],
+        sizes: [
+          ['aaa', '120'],
+          ['bbb', null],
+        ],
+      })
+      expect(provider.execute).toHaveBeenCalledTimes(2)
+      expect(activeTransactions).toBe(0)
+    })
+  })
+
   it('releases the checked-out handle when a source snapshot fails', async () => {
     await inContext(async (c) => {
       const source = createPluginStateSourceReader(c, Date.now() + 10_000, barrier)

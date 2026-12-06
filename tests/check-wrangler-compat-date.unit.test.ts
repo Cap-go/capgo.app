@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { describe, expect, it } from 'vitest'
 import {
+  auditWranglerCompatibilityDates,
   checkWranglerCompatibilityDates,
   compatibilityDatesFromToml,
   compatibilityDatesFromWranglerFile,
@@ -59,6 +60,20 @@ compatibility_date = "2026-11-09"
         date: '2099-01-01',
       }])
       expect(checkWranglerCompatibilityDates(root, '2099-12-31')).toEqual([])
+    }
+    finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('reports zero checked targets for an empty directory', () => {
+    const root = mkdtempSync(join(tmpdir(), 'wrangler-compat-empty-'))
+    try {
+      expect(auditWranglerCompatibilityDates(root, '2026-11-10')).toEqual({
+        filesChecked: 0,
+        datesChecked: 0,
+        violations: [],
+      })
     }
     finally {
       rmSync(root, { recursive: true, force: true })
