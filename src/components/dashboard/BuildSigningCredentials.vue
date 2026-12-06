@@ -106,6 +106,33 @@ let rowsVersion = 0
 let activeLoad = 0
 let unmounted = false
 
+// Hyperdrive caches the stored-rows SELECT for about 60s and we never bypass it, so a reload right
+// after a save or delete can return the older snapshot. Remember our own writes long enough for
+// that cache to expire and lay them over what a reload returns. null marks a deleted platform.
+const RECENT_WRITE_MS = 90_000
+const recentWrites = new Map<Platform, { row: StoredRow | null, at: number }>()
+
+function rememberWrite(target: Platform, row: StoredRow | null) {
+  recentWrites.set(target, { row, at: Date.now() })
+}
+
+function withRecentWrites(fetched: StoredRow[]) {
+  const now = Date.now()
+  const merged = new Map(fetched.map(row => [row.platform, row]))
+  for (const [target, write] of recentWrites) {
+    if (now - write.at > RECENT_WRITE_MS) {
+      recentWrites.delete(target)
+      continue
+    }
+    const current = merged.get(target)
+    if (!write.row)
+      merged.delete(target)
+    else if (!current || Date.parse(current.updated_at) < Date.parse(write.row.updated_at))
+      merged.set(target, write.row)
+  }
+  return [...merged.values()].sort((a, b) => PLATFORM_ORDER.indexOf(a.platform) - PLATFORM_ORDER.indexOf(b.platform))
+}
+
 /** After a write: drop pending reads, and re-read if one was running (it may hold platforms not shown yet). */
 function afterWrite() {
   const readPending = loading.value
@@ -126,9 +153,9 @@ async function loadCredentials() {
       throw error ?? new Error('empty-response')
     loadFailed.value = false
     toast.dismiss(LOAD_FAILED_TOAST)
-    rows.value = data.platforms
+    rows.value = withRecentWrites(data.platforms
       .filter((status): status is PlatformStatus & { summary: CredentialsSummary, updated_at: string } => status.configured && !!status.summary && !!status.updated_at)
-      .map(status => ({ platform: status.platform, updated_at: status.updated_at, summary: status.summary }))
+      .map(status => ({ platform: status.platform, updated_at: status.updated_at, summary: status.summary })))
   }
   catch (error) {
     if (version !== rowsVersion)
@@ -281,6 +308,7 @@ async function removeCredentials(target: Platform, label: string) {
       return
     }
     rows.value = rows.value.filter(row => row.platform !== target)
+    rememberWrite(target, null)
     afterWrite()
     toast.success(t('signing-deleted', { platform: label }))
   }
@@ -398,6 +426,7 @@ async function save(): Promise<boolean> {
       throw error ?? new Error('empty-response')
     // The write returns the stored summary: show it without waiting for another read.
     const saved: StoredRow = { platform: data.platform, updated_at: data.updated_at, summary: data.summary }
+    rememberWrite(saved.platform, saved)
     rows.value = [...rows.value.filter(row => row.platform !== saved.platform), saved]
       .sort((a, b) => PLATFORM_ORDER.indexOf(a.platform) - PLATFORM_ORDER.indexOf(b.platform))
     afterWrite()
@@ -415,6 +444,8 @@ async function save(): Promise<boolean> {
 }
 
 async function init() {
+  // Remembered writes belong to the previous app.
+  recentWrites.clear()
   const allowed = await checkPermissions('app.update_settings', { appId: props.appId })
   if (unmounted)
     return
