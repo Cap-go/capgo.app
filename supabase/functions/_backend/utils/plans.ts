@@ -535,10 +535,12 @@ async function userAbovePlan(c: Context, org: {
   const paceFactor = getTrialEmailDetails(org.stripe_info).is_trial === 'true'
     ? cycleUsagePaceFactor(billingCycle?.subscription_anchor_start, billingCycle?.subscription_anchor_end)
     : 1
+  // Only metrics near or over their limit are projected (see atCyclePace).
+  const planLimit = (key: CreditMetric) => metrics.find(metric => metric.key === key)?.limit
   const bestPlan = await findBestPlan(c, {
-    mau: atCyclePace(Number(totalStats.mau ?? 0), paceFactor),
+    mau: atCyclePace(Number(totalStats.mau ?? 0), paceFactor, planLimit('mau')),
     storage: totalStats.storage,
-    build_time_unit: atCyclePace(Number(totalStats.build_time_unit ?? 0), paceFactor),
+    build_time_unit: atCyclePace(Number(totalStats.build_time_unit ?? 0), paceFactor, planLimit('build_time')),
   })
 
   // If the calculated best plan ranks lower than the current one, the org is over-provisioned, so skip upgrade nudges.

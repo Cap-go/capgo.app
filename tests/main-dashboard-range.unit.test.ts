@@ -2,6 +2,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mockFindBestPlan = vi.fn()
+const mockGetCurrentPlanNameOrg = vi.fn()
+const mockGetPlans = vi.fn()
 const mockGetAllDashboard = vi.fn()
 const mockIsPlatformAdmin = vi.fn()
 const mockNormalizeDashboardDateRange = vi.fn()
@@ -14,6 +16,8 @@ vi.mock('../src/services/posthog.ts', () => ({
 vi.mock('~/services/console', () => ({
   findBestPlan: mockFindBestPlan,
   getAllDashboard: mockGetAllDashboard,
+  getCurrentPlanNameOrg: mockGetCurrentPlanNameOrg,
+  getPlans: mockGetPlans,
   getLocalConfig: () => ({ apiHost: 'https://supabase.capgo.test' }),
   isPlatformAdmin: mockIsPlatformAdmin,
   normalizeDashboardDateRange: mockNormalizeDashboardDateRange,
@@ -128,9 +132,34 @@ describe('main store dashboard range normalization', () => {
     const { useMainStore } = await import('../src/stores/main.ts')
     const store = useMainStore()
 
+    // MAU is at its limit and gets projected; build time is at 30% and stays as is.
+    mockGetCurrentPlanNameOrg.mockResolvedValueOnce('Solo')
+    mockGetPlans.mockResolvedValueOnce([{ name: 'Solo', mau: 500, build_time_unit: 10_000 }])
+
     await store.updateDashboard('org-trial-pace', undefined, undefined, { cycleStart: '2026-04-06T09:30:00Z', paceFactor: 4 })
 
-    expect(mockFindBestPlan).toHaveBeenCalledWith({ mau: 500 * 4, storage: 0, build_time_unit: 3000 * 4 })
+    expect(mockGetCurrentPlanNameOrg).toHaveBeenCalledWith('org-trial-pace')
+    expect(mockFindBestPlan).toHaveBeenCalledWith({ mau: 500 * 4, storage: 0, build_time_unit: 3000 })
+  })
+
+  it('does not project usage when the current plan limits cannot be loaded', async () => {
+    const { useMainStore } = await import('../src/stores/main.ts')
+    const store = useMainStore()
+    mockGetCurrentPlanNameOrg.mockRejectedValueOnce(new Error('offline'))
+
+    await store.updateDashboard('org-trial-no-plan', undefined, undefined, { cycleStart: null, paceFactor: 4 })
+
+    expect(mockFindBestPlan).toHaveBeenCalledWith(expect.objectContaining({ mau: store.totalStats.mau }))
+  })
+
+  it('does not load plan limits for an org that is not in a trial', async () => {
+    const { useMainStore } = await import('../src/stores/main.ts')
+    const store = useMainStore()
+
+    await store.updateDashboard('org-paying', undefined, undefined, { cycleStart: null, paceFactor: 1 })
+
+    expect(mockGetCurrentPlanNameOrg).not.toHaveBeenCalled()
+    expect(mockGetPlans).not.toHaveBeenCalled()
   })
 
   it('does not reuse a pending request sized for other billing inputs', async () => {
