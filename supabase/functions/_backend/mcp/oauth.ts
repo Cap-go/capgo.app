@@ -7,10 +7,12 @@ import { isIPRateLimited, recordFailedAuth } from '../utils/rate_limit.ts'
 import { getEnv } from '../utils/utils.ts'
 import { agentAuthMetadata, app as agentIdentityApp, handleAgentClaimGrant } from './agent_identity.ts'
 import { AGENT_AUTH_CLAIM_GRANT } from './agent_identity_utils.ts'
+import { withPgTransaction } from '../utils/pg.ts'
 import { getApiOrigin, getClientIpHash, getIssuer, getRequestOrigin, getResourceUrl, insertWithIpLimit, MCP_OAUTH_PATH, MCP_PATH, oauthError, readParams, withPg } from './oauth_shared.ts'
 import {
   buildRedirectUrl,
   decryptWithCode,
+  encryptWithCode,
   getPinnedClientMetadata,
   isAllowedRedirectUri,
   isClientIdMetadataUrl,
@@ -21,6 +23,7 @@ import {
   redirectUriMatches,
   sanitizeClientName,
   sha256Hex,
+  timingSafeEqual,
   verifyPkceS256,
 } from './oauth_utils.ts'
 
@@ -51,7 +54,7 @@ function authorizationServerMetadata(c: Context) {
     scopes_supported: [MCP_OAUTH_SCOPE],
     response_types_supported: ['code'],
     response_modes_supported: ['query'],
-    grant_types_supported: ['authorization_code', AGENT_AUTH_CLAIM_GRANT],
+    grant_types_supported: ['authorization_code', 'refresh_token', AGENT_AUTH_CLAIM_GRANT],
     token_endpoint_auth_methods_supported: ['none'],
     revocation_endpoint_auth_methods_supported: ['none'],
     code_challenge_methods_supported: ['S256'],
@@ -75,6 +78,13 @@ function protectedResourceMetadata(c: Context) {
 }
 
 const METADATA_DOCUMENT_MAX_BYTES = 64 * 1024
+// Refresh tokens: each refresh extends the API key by the lifetime chosen at consent (1 hour to 90 days).
+const MIN_REFRESH_LIFETIME_SECONDS = 60 * 60
+const MAX_REFRESH_LIFETIME_SECONDS = 90 * 86_400
+// A refresh token keeps working this long after its access token expires, then the user signs in again.
+const REFRESH_TOKEN_GRACE_SECONDS = 30 * 86_400
+// Advertise expiry a little early so clients refresh while the key still validates everywhere.
+const ACCESS_TOKEN_EXPIRY_MARGIN_SECONDS = 5 * 60
 // Unauthenticated endpoints that insert rows: generous for real clients, tight enough to stop floods.
 const REGISTER_RATE_LIMIT = { limit: 20, windowSeconds: 60 * 60 }
 const AUTHORIZE_RATE_LIMIT = { limit: 60, windowSeconds: 60 * 10 }
@@ -232,9 +242,9 @@ app.post(`${MCP_OAUTH_PATH}/register`, async (c) => {
   if (!redirectUris.every(isAllowedRedirectUri))
     return oauthError(c, 400, 'invalid_redirect_uri', 'redirect_uris must be https, http on localhost, or a private-use scheme, without fragment')
 
-  const grantTypes = Array.isArray(body.grant_types) ? body.grant_types : ['authorization_code']
-  if (!grantTypes.includes('authorization_code'))
-    return oauthError(c, 400, 'invalid_client_metadata', 'Only the authorization_code grant is supported')
+  const grantTypes = Array.isArray(body.grant_types) ? body.grant_types : ['authorization_code', 'refresh_token']
+  if (!grantTypes.includes('authorization_code') || grantTypes.some(grant => grant !== 'authorization_code' && grant !== 'refresh_token'))
+    return oauthError(c, 400, 'invalid_client_metadata', 'Only the authorization_code and refresh_token grants are supported')
 
   const clientName = sanitizeClientName(body.client_name, 'MCP client')
   const clientUri = typeof body.client_uri === 'string' && body.client_uri.startsWith('https://') ? body.client_uri.slice(0, 2000) : null
@@ -264,7 +274,7 @@ app.post(`${MCP_OAUTH_PATH}/register`, async (c) => {
     client_uri: clientUri ?? undefined,
     logo_uri: logoUri ?? undefined,
     redirect_uris: redirectUris,
-    grant_types: ['authorization_code'],
+    grant_types: ['authorization_code', 'refresh_token'],
     response_types: ['code'],
     token_endpoint_auth_method: 'none',
     scope: MCP_OAUTH_SCOPE,
@@ -330,8 +340,174 @@ app.get(`${MCP_OAUTH_PATH}/authorize`, async (c) => {
   return c.redirect(`${webAppUrl}${CONSENT_PAGE_PATH}?request=${encodeURIComponent(requestId)}`, 302)
 })
 
+/** Seconds until the access token should be refreshed, a little before the key actually expires. */
+function accessTokenExpiresIn(apikeyExpiresAt: string | null): number | undefined {
+  if (!apikeyExpiresAt)
+    return undefined
+  const remaining = Math.floor((new Date(apikeyExpiresAt).getTime() - Date.now()) / 1000)
+  return Math.max(0, remaining > ACCESS_TOKEN_EXPIRY_MARGIN_SECONDS * 2 ? remaining - ACCESS_TOKEN_EXPIRY_MARGIN_SECONDS : remaining)
+}
+
+function tokenResponse(c: McpContext, accessToken: string, scope: string | null, apikeyExpiresAt: string | null, refreshToken: string | null) {
+  const expiresIn = accessTokenExpiresIn(apikeyExpiresAt)
+  c.header('Cache-Control', 'no-store')
+  c.header('Pragma', 'no-cache')
+  return c.json({
+    access_token: accessToken,
+    token_type: 'Bearer',
+    scope: scope ?? MCP_OAUTH_SCOPE,
+    ...(expiresIn !== undefined ? { expires_in: expiresIn } : {}),
+    ...(refreshToken ? { refresh_token: refreshToken } : {}),
+  })
+}
+
+/**
+ * Store a refresh token for an exchanged authorization request. Only keys with an expiry get one: the refresh
+ * extends that expiry by the lifetime the user picked at consent. Failure only means no refresh token.
+ */
+async function issueRefreshToken(c: McpContext, requestId: string, accessToken: string, apikeyCreatedAt: string | null, apikeyExpiresAt: string | null): Promise<string | null> {
+  if (!apikeyCreatedAt || !apikeyExpiresAt)
+    return null
+  const lifetime = Math.floor((new Date(apikeyExpiresAt).getTime() - new Date(apikeyCreatedAt).getTime()) / 1000)
+  if (!Number.isFinite(lifetime))
+    return null
+  const lifetimeSeconds = Math.min(MAX_REFRESH_LIFETIME_SECONDS, Math.max(MIN_REFRESH_LIFETIME_SECONDS, lifetime))
+  const refreshToken = randomToken(32)
+  try {
+    const refreshHash = await sha256Hex(refreshToken)
+    const encrypted = await encryptWithCode(accessToken, refreshToken)
+    const grantedKeyHash = await sha256Hex(accessToken)
+    const updated = await withPg(c, async (pg) => {
+      const { rowCount } = await pg.query(
+        `UPDATE public.mcp_oauth_requests
+         SET refresh_token_hash = $2, encrypted_refresh_token = $3, apikey_lifetime_seconds = $4,
+             refresh_expires_at = $5::timestamptz + make_interval(secs => $6), granted_key_hash = $7
+         WHERE id = $1 AND status = 'exchanged'`,
+        [requestId, refreshHash, encrypted, lifetimeSeconds, apikeyExpiresAt, REFRESH_TOKEN_GRACE_SECONDS, grantedKeyHash],
+      )
+      return (rowCount ?? 0) > 0
+    })
+    return updated ? refreshToken : null
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'mcp_oauth_refresh_token_issue_failed', error })
+    return null
+  }
+}
+
+/** True when `token` is still the key's current value (plain or SHA-256 hashed). False once the key was regenerated. */
+async function tokenIsCurrentKey(key: string | null, keyHash: string | null, token: string): Promise<boolean> {
+  if (key !== null && timingSafeEqual(key, token))
+    return true
+  return keyHash !== null && timingSafeEqual(keyHash, await sha256Hex(token))
+}
+
+/** True when the key's current value hashes to `expectedHash` (SHA-256 hex). */
+async function keyHasHash(key: string | null, keyHash: string | null, expectedHash: string): Promise<boolean> {
+  if (keyHash !== null && timingSafeEqual(keyHash, expectedHash))
+    return true
+  return key !== null && timingSafeEqual(await sha256Hex(key), expectedHash)
+}
+
+interface RefreshedGrant {
+  accessToken: string
+  clientId: string
+  scope: string | null
+  apikeyExpiresAt: string | null
+}
+
+/**
+ * RFC 6749 §6 refresh: hand back the same API key with its expiry extended, and rotate the refresh token
+ * (OAuth 2.1 §4.3.1 for public clients). A replayed or rotated-out refresh token finds no row.
+ */
+async function handleRefreshGrant(c: McpContext, params: Record<string, string>) {
+  const refreshToken = params.refresh_token ?? ''
+  if (!refreshToken || refreshToken.length > 512)
+    return oauthError(c, 400, 'invalid_request', 'refresh_token is required')
+  const requestedScopes = (params.scope ?? '').split(' ').filter(Boolean)
+  if (requestedScopes.some(scope => scope !== MCP_OAUTH_SCOPE))
+    return oauthError(c, 400, 'invalid_scope', `Supported scope: ${MCP_OAUTH_SCOPE}`)
+
+  const refreshHash = await sha256Hex(refreshToken)
+  const nextRefreshToken = randomToken(32)
+  const nextRefreshHash = await sha256Hex(nextRefreshToken)
+
+  let clientMismatch = false
+  const grant = await withPg(c, pg => withPgTransaction(pg, async (tx): Promise<RefreshedGrant | null> => {
+    const { rows } = await tx.query<{
+      id: string
+      client_id: string
+      scope: string | null
+      apikey_id: number
+      encrypted_refresh_token: string
+      apikey_lifetime_seconds: number
+      key: string | null
+      key_hash: string | null
+    }>(
+      `SELECT r.id, r.client_id, r.scope, r.apikey_id, r.encrypted_refresh_token, r.apikey_lifetime_seconds, a.key, a.key_hash
+       FROM public.mcp_oauth_requests r
+       JOIN public.apikeys a ON a.id = r.apikey_id
+       WHERE r.refresh_token_hash = $1 AND r.refresh_expires_at > now() AND r.encrypted_refresh_token IS NOT NULL
+         AND a.expires_at IS NOT NULL AND a.expires_at + make_interval(secs => $2) > now()
+       FOR UPDATE OF r, a`,
+      [refreshHash, REFRESH_TOKEN_GRACE_SECONDS],
+    )
+    const row = rows[0]
+    if (!row)
+      return null
+    if (params.client_id && params.client_id !== row.client_id) {
+      clientMismatch = true
+      return null
+    }
+    const accessToken = await decryptWithCode(row.encrypted_refresh_token, refreshToken)
+    if (!accessToken)
+      return null
+    // A regenerated key keeps its row id but no longer accepts the old value: end the grant.
+    if (!await tokenIsCurrentKey(row.key, row.key_hash, accessToken))
+      return null
+    const encrypted = await encryptWithCode(accessToken, nextRefreshToken)
+    // Key row is locked above, so a concurrent expiry edit or regeneration cannot land between the checks and this write.
+    // Stay within the strictest max key lifetime of the orgs this key is bound to (enforced by a trigger too).
+    const { rows: keyRows } = await tx.query<{ expires_at: string }>(
+      `UPDATE public.apikeys a
+       SET expires_at = now() + make_interval(secs => LEAST($2::integer, COALESCE((
+         SELECT min(o.max_apikey_expiration_days) * 86400
+         FROM public.role_bindings rb
+         JOIN public.orgs o ON o.id = rb.org_id
+         WHERE rb.principal_type = public.rbac_principal_apikey() AND rb.principal_id = a.rbac_id
+       ), $2::integer)))
+       WHERE a.id = $1 AND a.expires_at IS NOT NULL AND a.expires_at + make_interval(secs => $3) > now()
+       RETURNING a.expires_at`,
+      [row.apikey_id, row.apikey_lifetime_seconds, REFRESH_TOKEN_GRACE_SECONDS],
+    )
+    const apikeyExpiresAt = keyRows[0]?.expires_at ?? null
+    if (!apikeyExpiresAt)
+      return null
+    await tx.query(
+      `UPDATE public.mcp_oauth_requests
+       SET refresh_token_hash = $2, encrypted_refresh_token = $3, refreshed_at = now(),
+           refresh_expires_at = $4::timestamptz + make_interval(secs => $5), previous_refresh_token_hash = $6
+       WHERE id = $1`,
+      [row.id, nextRefreshHash, encrypted, apikeyExpiresAt, REFRESH_TOKEN_GRACE_SECONDS, refreshHash],
+    )
+    if (!isClientIdMetadataUrl(row.client_id))
+      await tx.query(`UPDATE public.mcp_oauth_clients SET last_used_at = now() WHERE client_id = $1`, [row.client_id])
+    return { accessToken, clientId: row.client_id, scope: row.scope, apikeyExpiresAt }
+  }))
+
+  if (clientMismatch)
+    return oauthError(c, 400, 'invalid_grant', 'client_id does not match the refresh token')
+  if (!grant) {
+    await recordFailedAuth(c)
+    return oauthError(c, 400, 'invalid_grant', 'Refresh token is invalid, expired or revoked. Sign in again.')
+  }
+  cloudlog({ requestId: c.get('requestId'), message: 'mcp_oauth_token_refreshed', clientId: grant.clientId })
+  return tokenResponse(c, grant.accessToken, grant.scope, grant.apikeyExpiresAt, nextRefreshToken)
+}
+
 // ---------------------------------------------------------------------------
-// Token endpoint: exchange a single-use code (PKCE S256) for the API key minted at consent.
+// Token endpoint: exchange a single-use code (PKCE S256) for the API key minted at consent,
+// or refresh an earlier grant.
 // ---------------------------------------------------------------------------
 app.post(`${MCP_OAUTH_PATH}/token`, async (c) => {
   const rateLimit = await isIPRateLimited(c)
@@ -341,8 +517,10 @@ app.post(`${MCP_OAUTH_PATH}/token`, async (c) => {
   const params = await readParams(c)
   if (params.grant_type === AGENT_AUTH_CLAIM_GRANT)
     return handleAgentClaimGrant(c, params)
+  if (params.grant_type === 'refresh_token')
+    return handleRefreshGrant(c, params)
   if (params.grant_type !== 'authorization_code')
-    return oauthError(c, 400, 'unsupported_grant_type', `Supported grant types: authorization_code, ${AGENT_AUTH_CLAIM_GRANT}`)
+    return oauthError(c, 400, 'unsupported_grant_type', `Supported grant types: authorization_code, refresh_token, ${AGENT_AUTH_CLAIM_GRANT}`)
   const code = params.code ?? ''
   const verifier = params.code_verifier ?? ''
   if (!code || !verifier)
@@ -352,17 +530,20 @@ app.post(`${MCP_OAUTH_PATH}/token`, async (c) => {
   const row = await withPg(c, async (pg) => {
     // Atomically consume the code: a replayed code finds no approved row.
     const { rows } = await pg.query<{
+      id: string
       client_id: string
       redirect_uri: string
       code_challenge: string
       encrypted_token: string | null
       scope: string | null
+      apikey_created_at: string | null
       apikey_expires_at: string | null
     }>(
       `UPDATE public.mcp_oauth_requests r
        SET status = 'exchanged', exchanged_at = now()
        WHERE r.code_hash = $1 AND r.status = 'approved' AND r.code_expires_at > now()
-       RETURNING r.client_id, r.redirect_uri, r.code_challenge, r.encrypted_token, r.scope,
+       RETURNING r.id, r.client_id, r.redirect_uri, r.code_challenge, r.encrypted_token, r.scope,
+         (SELECT a.created_at FROM public.apikeys a WHERE a.id = r.apikey_id) AS apikey_created_at,
          (SELECT a.expires_at FROM public.apikeys a WHERE a.id = r.apikey_id) AS apikey_expires_at`,
       [codeHash],
     )
@@ -391,18 +572,9 @@ app.post(`${MCP_OAUTH_PATH}/token`, async (c) => {
     return oauthError(c, 400, 'invalid_grant', 'Authorization code is invalid')
   }
 
-  const expiresIn = row.apikey_expires_at
-    ? Math.max(0, Math.floor((new Date(row.apikey_expires_at).getTime() - Date.now()) / 1000))
-    : undefined
-  cloudlog({ requestId: c.get('requestId'), message: 'mcp_oauth_token_issued', clientId: row.client_id })
-  c.header('Cache-Control', 'no-store')
-  c.header('Pragma', 'no-cache')
-  return c.json({
-    access_token: accessToken,
-    token_type: 'Bearer',
-    scope: row.scope ?? MCP_OAUTH_SCOPE,
-    ...(expiresIn !== undefined ? { expires_in: expiresIn } : {}),
-  })
+  const refreshToken = await issueRefreshToken(c, row.id, accessToken, row.apikey_created_at, row.apikey_expires_at)
+  cloudlog({ requestId: c.get('requestId'), message: 'mcp_oauth_token_issued', clientId: row.client_id, refreshToken: refreshToken !== null })
+  return tokenResponse(c, accessToken, row.scope, row.apikey_expires_at, refreshToken)
 })
 
 // ---------------------------------------------------------------------------
@@ -415,18 +587,50 @@ app.post(`${MCP_OAUTH_PATH}/revoke`, async (c) => {
   if (!token)
     return oauthError(c, 400, 'invalid_request', 'token is required')
 
-  await withPg(c, async (pg) => {
+  try {
     const tokenHash = await sha256Hex(token)
-    await pg.query(
-      `DELETE FROM public.apikeys a
-       WHERE (a.key = $1 OR a.key_hash = $2)
-         AND (EXISTS (SELECT 1 FROM public.mcp_oauth_requests r WHERE r.apikey_id = a.id)
-           OR EXISTS (SELECT 1 FROM public.agent_identity_registrations g WHERE g.apikey_id = a.id))`,
-      [token, tokenHash],
-    )
-  }).catch((error) => {
+    await withPg(c, pg => withPgTransaction(pg, async (tx) => {
+      // Lock the grant and key rows before deleting the key, like the refresh grant does, so a concurrent refresh,
+      // expiry edit or regeneration waits instead of deadlocking or slipping in between the check and the delete.
+      // The current refresh token, or the one a concurrent refresh just rotated out, revokes the whole grant.
+      const { rows: refreshRows } = await tx.query<{ apikey_id: number, granted_key_hash: string | null, key: string | null, key_hash: string | null }>(
+        `SELECT r.apikey_id, r.granted_key_hash, a.key, a.key_hash
+         FROM public.mcp_oauth_requests r
+         JOIN public.apikeys a ON a.id = r.apikey_id
+         WHERE r.refresh_token_hash = $1 OR r.previous_refresh_token_hash = $1
+         FOR UPDATE OF r, a`,
+        [tokenHash],
+      )
+      if (refreshRows.length > 0) {
+        for (const grant of refreshRows) {
+          // Delete the key only while it still has the value this grant re-issues: after a regeneration the
+          // replacement key belongs to the user, not to this grant.
+          if (grant.granted_key_hash && await keyHasHash(grant.key, grant.key_hash, grant.granted_key_hash))
+            await tx.query(`DELETE FROM public.apikeys WHERE id = $1`, [grant.apikey_id])
+        }
+        return
+      }
+      await tx.query(
+        `SELECT r.id FROM public.mcp_oauth_requests r
+         JOIN public.apikeys a ON a.id = r.apikey_id
+         WHERE a.key = $1 OR a.key_hash = $2
+         FOR UPDATE OF r, a`,
+        [token, tokenHash],
+      )
+      await tx.query(
+        `DELETE FROM public.apikeys a
+         WHERE (a.key = $1 OR a.key_hash = $2)
+           AND (EXISTS (SELECT 1 FROM public.mcp_oauth_requests r WHERE r.apikey_id = a.id)
+             OR EXISTS (SELECT 1 FROM public.agent_identity_registrations g WHERE g.apikey_id = a.id))`,
+        [token, tokenHash],
+      )
+    }))
+  }
+  catch (error) {
+    // Never report success for a grant that may still be active. Unknown tokens still get a 200 above.
     cloudlogErr({ requestId: c.get('requestId'), message: 'mcp_oauth_revoke_failed', error })
-  })
+    return oauthError(c, 503, 'temporarily_unavailable', 'Could not revoke the token, try again')
+  }
   c.header('Cache-Control', 'no-store')
   return c.json({})
 })

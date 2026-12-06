@@ -46,6 +46,10 @@ async function startAuthorization(clientId: string, challenge: string, state: st
 }
 
 async function createUserKey(): Promise<string> {
+  return (await createUserKeyWithId()).key
+}
+
+async function createUserKeyWithId(): Promise<{ id: number, key: string }> {
   const response = await fetchTestRequest(getEndpointUrl('/apikey'), {
     method: 'POST',
     headers: jwtHeaders,
@@ -57,8 +61,7 @@ async function createUserKey(): Promise<string> {
     }),
   })
   expect(response.status, await response.clone().text()).toBe(200)
-  const body = await response.json() as { key: string }
-  return body.key
+  return await response.json() as { id: number, key: string }
 }
 
 async function mcp(token: string, body: unknown): Promise<Response> {
@@ -72,6 +75,36 @@ async function mcp(token: string, body: unknown): Promise<Response> {
     },
     body: JSON.stringify(body),
   })
+}
+
+const FORM = { 'content-type': 'application/x-www-form-urlencoded' }
+
+function tokenRequest(params: Record<string, string>) {
+  return fetchTestRequest(getEndpointUrl('/mcp/oauth/token'), { method: 'POST', headers: FORM, body: new URLSearchParams(params).toString() })
+}
+
+function revokeRequest(token: string) {
+  return fetchTestRequest(getEndpointUrl('/mcp/oauth/revoke'), { method: 'POST', headers: FORM, body: new URLSearchParams({ token }).toString() })
+}
+
+/** Register, authorize, approve with a fresh key and exchange the code. */
+async function completeGrant() {
+  const clientId = await registerClient()
+  const { verifier, challenge } = pkcePair()
+  const requestId = await startAuthorization(clientId, challenge, randomUUID())
+  const { id, key } = await createUserKeyWithId()
+  const approve = await fetchTestRequest(getEndpointUrl('/private/mcp_oauth/approve'), {
+    method: 'POST',
+    headers: jwtHeaders,
+    body: JSON.stringify({ request: requestId, apikey: key }),
+  })
+  expect(approve.status, await approve.clone().text()).toBe(200)
+  const code = new URL((await approve.json() as { redirect_to: string }).redirect_to).searchParams.get('code')!
+  const token = await tokenRequest({ grant_type: 'authorization_code', code, code_verifier: verifier, client_id: clientId, redirect_uri: REDIRECT_URI })
+  expect(token.status, await token.clone().text()).toBe(200)
+  const { refresh_token: refreshToken } = await token.json() as { refresh_token: string }
+  expect(refreshToken).toBeTruthy()
+  return { clientId, id, key, refreshToken }
 }
 
 beforeAll(async () => {
@@ -110,8 +143,10 @@ describe.skipIf(!USE_CLOUDFLARE)('hosted MCP OAuth flow', () => {
       body: tokenBody.toString(),
     })
     expect(token.status, await token.clone().text()).toBe(200)
-    const tokenJson = await token.json() as { access_token: string, token_type: string }
+    const tokenJson = await token.json() as { access_token: string, token_type: string, expires_in: number, refresh_token: string }
     expect(tokenJson).toMatchObject({ access_token: apikey, token_type: 'Bearer' })
+    expect(tokenJson.refresh_token).toBeTruthy()
+    expect(tokenJson.expires_in).toBeGreaterThan(0)
 
     // Codes are single use.
     const replay = await fetchTestRequest(getEndpointUrl('/mcp/oauth/token'), {
@@ -134,15 +169,83 @@ describe.skipIf(!USE_CLOUDFLARE)('hosted MCP OAuth flow', () => {
     expect(orgsJson.result.isError).toBeUndefined()
     expect(orgsJson.result.content[0].text).toContain(ORG_ID)
 
-    const revoke = await fetchTestRequest(getEndpointUrl('/mcp/oauth/revoke'), {
+    // Refresh re-issues the same key and rotates the refresh token.
+    const refreshBody = (refreshToken: string) => ({
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ token: tokenJson.access_token }).toString(),
+      body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken, client_id: clientId }).toString(),
     })
+    const refreshed = await fetchTestRequest(getEndpointUrl('/mcp/oauth/token'), refreshBody(tokenJson.refresh_token))
+    expect(refreshed.status, await refreshed.clone().text()).toBe(200)
+    const refreshedJson = await refreshed.json() as { access_token: string, refresh_token: string, expires_in: number }
+    expect(refreshedJson.access_token).toBe(apikey)
+    expect(refreshedJson.expires_in).toBeGreaterThan(0)
+    expect(refreshedJson.refresh_token).toBeTruthy()
+    expect(refreshedJson.refresh_token).not.toBe(tokenJson.refresh_token)
+
+    const rotatedOut = await fetchTestRequest(getEndpointUrl('/mcp/oauth/token'), refreshBody(tokenJson.refresh_token))
+    expect(rotatedOut.status).toBe(400)
+    await expect(rotatedOut.json()).resolves.toMatchObject({ error: 'invalid_grant' })
+
+    // Revoking the refresh token ends the whole grant, including the access token.
+    const revoke = await revokeRequest(refreshedJson.refresh_token)
     expect(revoke.status).toBe(200)
-    const afterRevoke = await mcp(tokenJson.access_token, { jsonrpc: '2.0', id: 4, method: 'tools/list' })
+    const afterRefreshRevoke = await mcp(apikey, { jsonrpc: '2.0', id: 4, method: 'tools/list' })
+    expect(afterRefreshRevoke.status).toBe(401)
+    expect(afterRefreshRevoke.headers.get('www-authenticate')).toContain('invalid_token')
+    const refreshAfterRevoke = await fetchTestRequest(getEndpointUrl('/mcp/oauth/token'), refreshBody(refreshedJson.refresh_token))
+    expect(refreshAfterRevoke.status).toBe(400)
+  })
+
+  it('revokes a grant through its access token', async () => {
+    const { clientId, key, refreshToken } = await completeGrant()
+    const revoke = await revokeRequest(key)
+    expect(revoke.status).toBe(200)
+    const afterRevoke = await mcp(key, { jsonrpc: '2.0', id: 1, method: 'tools/list' })
     expect(afterRevoke.status).toBe(401)
-    expect(afterRevoke.headers.get('www-authenticate')).toContain('invalid_token')
+    const refreshed = await tokenRequest({ grant_type: 'refresh_token', refresh_token: refreshToken, client_id: clientId })
+    expect(refreshed.status).toBe(400)
+    await expect(refreshed.json()).resolves.toMatchObject({ error: 'invalid_grant' })
+  })
+
+  it('revokes the grant with a refresh token that a refresh just rotated out', async () => {
+    const { clientId, key, refreshToken } = await completeGrant()
+    const refreshed = await tokenRequest({ grant_type: 'refresh_token', refresh_token: refreshToken, client_id: clientId })
+    expect(refreshed.status, await refreshed.clone().text()).toBe(200)
+    const { refresh_token: rotated } = await refreshed.json() as { refresh_token: string }
+
+    const revoke = await revokeRequest(refreshToken)
+    expect(revoke.status).toBe(200)
+    const afterRevoke = await mcp(key, { jsonrpc: '2.0', id: 1, method: 'tools/list' })
+    expect(afterRevoke.status).toBe(401)
+    const refreshAfterRevoke = await tokenRequest({ grant_type: 'refresh_token', refresh_token: rotated, client_id: clientId })
+    expect(refreshAfterRevoke.status).toBe(400)
+  })
+
+  it('ends the refresh grant when the API key is regenerated', async () => {
+    const { clientId, id, refreshToken } = await completeGrant()
+
+    const regenerate = await fetchTestRequest(getEndpointUrl(`/apikey/${id}`), {
+      method: 'PUT',
+      headers: jwtHeaders,
+      body: JSON.stringify({ regenerate: true }),
+    })
+    expect(regenerate.status, await regenerate.clone().text()).toBe(200)
+    const { key: regeneratedKey } = await regenerate.json() as { key: string }
+    expect(regeneratedKey).toBeTruthy()
+
+    const refreshed = await tokenRequest({ grant_type: 'refresh_token', refresh_token: refreshToken, client_id: clientId })
+    expect(refreshed.status).toBe(400)
+    await expect(refreshed.json()).resolves.toMatchObject({ error: 'invalid_grant' })
+
+    // The old refresh token cannot delete the replacement key either.
+    const revoke = await revokeRequest(refreshToken)
+    expect(revoke.status).toBe(200)
+    const stillValid = await mcp(regeneratedKey, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'capgo_whoami', arguments: {} } })
+    expect(stillValid.status).toBe(200)
+    expect(JSON.stringify(await stillValid.json())).toContain(USER_ID)
+
+    await fetchTestRequest(getEndpointUrl(`/apikey/${id}`), { method: 'DELETE', headers: jwtHeaders })
   })
 
   it('returns access_denied to the client when the user denies', async () => {
