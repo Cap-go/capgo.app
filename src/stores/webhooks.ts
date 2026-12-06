@@ -9,7 +9,7 @@ import { useOrganizationStore } from './organization'
 export interface DeliveryPagination {
   page: number
   per_page: number
-  total: number
+  total: number | null
   total_is_estimated?: boolean
   has_more: boolean
 }

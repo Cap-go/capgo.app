@@ -88,10 +88,19 @@ export async function getDeliveries(c: Context<MiddlewareKeyVariables>, bodyRaw:
       .catch(() => null)
 
     const nextPageStart = (page + 1) * DELIVERIES_PER_PAGE
-    const fallbackTotal = from + deliveries.length + (hasMoreFromQuery ? 1 : 0)
+    const isEmptyOutOfRangePage = page > 0 && deliveries.length === 0
+    let totalCount: number | null
+    if (count !== null) {
+      totalCount = count
+    }
+    else if (isEmptyOutOfRangePage) {
+      totalCount = null
+    }
+    else {
+      totalCount = from + deliveries.length + (hasMoreFromQuery ? 1 : 0)
+    }
     const totalIsEstimated = count === null && hasMoreFromQuery
-    const totalCount = count ?? fallbackTotal
-    const hasMore = count === null ? hasMoreFromQuery : nextPageStart < totalCount
+    const hasMore = count === null ? hasMoreFromQuery : nextPageStart < count
 
     return c.json({
       deliveries,

@@ -1,6 +1,6 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { nextTick, ref, watch } from 'vue'
+import { nextTick, reactive, ref, watch } from 'vue'
 
 const mockDeleteSelect = vi.fn()
 const mockEq = vi.fn(() => ({ select: mockDeleteSelect }))
@@ -32,7 +32,7 @@ const mockResolveImagePath = vi.fn((raw?: string | null) => ({
 }))
 const mockUpdateDashboard = vi.fn()
 const mockResetDashboardApps = vi.fn()
-const mainStore: any = {
+const mainStore: any = reactive({
   auth: { id: 'auth-user-123' } as { id: string } | undefined,
   user: { id: 'user-123' } as { id: string } | undefined,
   isAdmin: false,
@@ -45,7 +45,7 @@ const mainStore: any = {
     return isAdmin
   }),
   updateDashboard: mockUpdateDashboard,
-}
+})
 
 vi.mock('~/services/console', () => ({
   isPlatformAdmin: mockIsPlatformAdmin,
@@ -815,5 +815,74 @@ describe('organization store eviction and fallback selection', () => {
     expect(store.getAllOrgs().has(evictedOrg.gid)).toBe(false)
     expect(store.getAllOrgs().has(keptOrg.gid)).toBe(true)
     expect(store.currentOrganization?.gid).toBe(keptOrg.gid)
+  })
+
+  it('restarts dashboard load on auth identity change even when selected org ID is unchanged', async () => {
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(createPinia())
+    const org = {
+      gid: 'org-shared',
+      created_by: 'owner-1',
+      role: 'org_member',
+      is_invite: false,
+      name: 'Shared Org',
+    } as any
+
+    const countSharedCalls = () => mockUpdateDashboard.mock.calls.filter(([orgId]) => orgId === 'org-shared').length
+
+    try {
+      store.getAllOrgs().set(org.gid, org)
+      store.currentOrganization = org
+      await nextTick()
+      expect(countSharedCalls()).toBe(1)
+
+      // Switch authenticated user without changing the selected organization ID.
+      mainStore.auth = { id: 'auth-user-456' }
+      await nextTick()
+      expect(countSharedCalls()).toBe(2)
+
+      // Clearing auth (logout) must not fire an unauthenticated dashboard request.
+      mainStore.auth = undefined
+      await nextTick()
+      expect(countSharedCalls()).toBe(2)
+    }
+    finally {
+      store.$dispose()
+    }
+  })
+
+  it('recovers awaitInitialLoad and increments appsCatalogVersion via retryAppsCatalogLoad after catalog failure', async () => {
+    mockRpc.mockResolvedValueOnce({
+      data: [{
+        gid: 'org-retry',
+        name: 'Retry Org',
+        created_by: 'owner-1',
+        role: 'owner',
+        is_invite: false,
+        app_count: 1,
+      }],
+      error: null,
+    })
+    mockIn
+      .mockResolvedValueOnce({ data: null, error: new Error('catalog timeout') })
+      .mockResolvedValueOnce({
+        data: [{ app_id: 'com.retry.app', name: 'Retry App', owner_org: 'org-retry', need_onboarding: false, icon_url: null, onboarding: {} }],
+        error: null,
+      })
+
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(createPinia())
+    const initialWait = store.awaitInitialLoad()
+    await store.fetchOrganizations()
+
+    await expect(initialWait).rejects.toThrow('catalog timeout')
+    expect(store.appsCatalogError).toBe('catalog timeout')
+    expect(store.appsCatalogVersion).toBe(0)
+
+    await store.retryAppsCatalogLoad()
+    await expect(store.awaitInitialLoad()).resolves.toBe(true)
+    expect(store.appsCatalogError).toBeNull()
+    expect(store.appsCatalogVersion).toBe(1)
+    expect(store.getOrgByAppId('com.retry.app')?.gid).toBe('org-retry')
   })
 })

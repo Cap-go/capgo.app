@@ -229,5 +229,15 @@ describe('webhooks store and delivery log', () => {
     expect(document.querySelector('[data-test="webhook-deliveries-error"]')).toBeNull()
     expect(document.body.textContent).toContain('apps.UPDATE')
     expect(document.body.textContent).toContain('51+')
+
+    // Empty out-of-range page with unknown total (null) keeps Previous enabled and omits fabricated total text.
+    mocks.invokeCapgoApi.mockResolvedValueOnce({
+      data: { deliveries: [], pagination: { page: 1, per_page: 50, total: null, total_is_estimated: false, has_more: false } },
+      error: null,
+    })
+    document.querySelector<HTMLButtonElement>('button[aria-label="Next"]')!.click()
+    await settle()
+    expect(document.body.textContent).not.toContain('of 50 deliveries')
+    expect(document.querySelector<HTMLButtonElement>('button[aria-label="Previous"]')?.disabled).toBe(false)
   })
 })

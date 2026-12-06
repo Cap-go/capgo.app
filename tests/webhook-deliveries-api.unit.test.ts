@@ -132,6 +132,27 @@ describe('webhook deliveries backend handlers', () => {
     })
   })
 
+  it('returns null total on an empty out-of-range page when count query fails', async () => {
+    mockQueryJson.mockResolvedValueOnce([])
+    mockQueryJsonOne.mockRejectedValueOnce(new Error('count unavailable'))
+
+    const response = await getDeliveries(createContext(), {
+      orgId: 'org-1',
+      webhookId: 'wh-1',
+      page: 5,
+    }, auth)
+
+    const body = await response.json() as { deliveries: unknown[], pagination: Record<string, unknown> }
+    expect(body.deliveries).toEqual([])
+    expect(body.pagination).toEqual({
+      page: 5,
+      per_page: 50,
+      total: null,
+      total_is_estimated: false,
+      has_more: false,
+    })
+  })
+
   it('uses exact count when count query succeeds', async () => {
     const fiftyOneRows = Array.from({ length: 51 }, (_, index) => ({ id: `del-${index}` }))
     mockQueryJson.mockResolvedValueOnce(fiftyOneRows)
