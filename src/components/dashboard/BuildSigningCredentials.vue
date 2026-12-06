@@ -56,6 +56,9 @@ const canManage = ref(false)
 const search = ref('')
 const currentPage = ref(1)
 const ADD_DIALOG_ID = 'signing-add'
+const SAVE_BUTTON_ID = 'signing-save'
+// Bumped on every Add open, so a Save that finishes late only closes the dialog that started it.
+let addDialogSeq = 0
 const addForm = ref<HTMLFormElement>()
 
 const platform = ref<Platform>('ios')
@@ -284,6 +287,7 @@ function openForm() {
   }
   feedback.value = ''
   // Same pattern as "Add channel": the form lives in DialogV2, never inline under the table.
+  const seq = ++addDialogSeq
   dialogStore.openDialog({
     id: ADD_DIALOG_ID,
     title: t('signing-add-title'),
@@ -293,14 +297,25 @@ function openForm() {
       { text: t('button-cancel'), role: 'cancel' },
       {
         text: t('save'),
-        id: 'signing-save',
+        id: SAVE_BUTTON_ID,
         role: 'primary',
         // Keep the dialog open on failure so the error shows and the fields can be fixed.
-        handler: () => save(),
+        // If it was dismissed while saving, do not close whatever dialog is open now.
+        handler: async () => {
+          const saved = await save()
+          return saved && seq === addDialogSeq && dialogStore.showDialog && dialogStore.dialogOptions?.id === ADD_DIALOG_ID
+        },
       },
     ],
   })
   return dialogStore.onDialogDismiss()
+}
+
+// Enter in a field runs the dialog's Save button, with its pending and disabled guards.
+function submitAddForm() {
+  const button = dialogStore.dialogOptions?.buttons?.find(candidate => candidate.id === SAVE_BUTTON_ID)
+  if (button)
+    void dialogStore.closeDialog(button)
 }
 
 async function encodeFile(file: File) {
@@ -446,7 +461,7 @@ watch(() => props.appId, init)
             <option value="android">Android</option>
           </select>
         </label>
-        <form ref="addForm" :key="platform" autocomplete="off" @submit.prevent>
+        <form ref="addForm" :key="platform" autocomplete="off" @submit.prevent="submitAddForm">
           <fieldset :disabled="busy" class="grid gap-3">
             <label v-for="[key, type, label] in fields[platform]" :key="key" class="grid gap-1">
               {{ t(label) }}
@@ -455,6 +470,8 @@ watch(() => props.appId, init)
               <span v-if="key === 'P12_PASSWORD'" class="text-xs text-gray-500 dark:text-gray-400">{{ t('signing-certificate-password-hint') }}</span>
             </label>
           </fieldset>
+          <!-- Enables Enter-to-submit; the visible Save lives in the dialog footer. -->
+          <button type="submit" class="sr-only" tabindex="-1" aria-hidden="true" />
         </form>
         <output v-if="feedback" role="alert" class="block text-sm text-rose-700 dark:text-rose-300">
           {{ t(feedback) }}
