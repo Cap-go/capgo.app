@@ -5,8 +5,8 @@ import { useRoute } from 'vue-router'
 import AppPageNotFound from '~/components/dashboard/AppPageNotFound.vue'
 import BuildChartControls from '~/components/dashboard/BuildChartControls.vue'
 import BuildStatsCard from '~/components/dashboard/BuildStatsCard.vue'
+import BuildSuccessRateCard from '~/components/dashboard/BuildSuccessRateCard.vue'
 import BuildTimeCard from '~/components/dashboard/BuildTimeCard.vue'
-import SimulatorSessionCard from '~/components/dashboard/SimulatorSessionCard.vue'
 import { useConsole } from '~/services/console'
 import { useDisplayStore } from '~/stores/display'
 
@@ -27,8 +27,9 @@ const accumulated = computed(() => useBillingPeriod.value && showCumulative.valu
 
 // Reload-button spinner reflects either chart card fetching.
 const statsLoading = ref(false)
+const successLoading = ref(false)
 const timeLoading = ref(false)
-const chartsRefreshing = computed(() => statsLoading.value || timeLoading.value)
+const chartsRefreshing = computed(() => statsLoading.value || successLoading.value || timeLoading.value)
 
 async function loadAppInfo() {
   try {
@@ -82,7 +83,7 @@ watchEffect(async () => {
             </template>
           </SectionIntro>
           <div v-if="!showingBuildSteps" class="mb-6">
-            <div class="grid grid-cols-1 gap-6 sm:grid-cols-2">
+            <div class="grid grid-cols-1 gap-6 sm:grid-cols-2 xl:grid-cols-3">
               <BuildStatsCard
                 :app-id="id"
                 :use-billing-period="useBillingPeriod"
@@ -90,6 +91,14 @@ watchEffect(async () => {
                 :reload-trigger="reloadTrigger"
                 class="sm:col-span-1"
                 @update:loading="statsLoading = $event"
+              />
+              <BuildSuccessRateCard
+                :app-id="id"
+                :use-billing-period="useBillingPeriod"
+                :accumulated="accumulated"
+                :reload-trigger="reloadTrigger"
+                class="sm:col-span-1"
+                @update:loading="successLoading = $event"
               />
               <BuildTimeCard
                 :app-id="id"
@@ -102,7 +111,6 @@ watchEffect(async () => {
             </div>
           </div>
 
-          <SimulatorSessionCard v-if="id" v-show="!showingBuildSteps" :key="id" :app-id="id" />
           <BuildTable :app-id="id" @update:showing-steps="showingBuildSteps = $event" />
         </div>
       </div>

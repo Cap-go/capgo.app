@@ -501,12 +501,12 @@ async function openSavedBuild(jobId: string) {
       }
       return
     }
-    // Stay on this page: the running session appears in the simulator card above with its Open link.
+    // The running session shows on the Simulators sub-tab with its Open link.
     // The user may have switched apps or stopped simulators while this one started.
     if (appId !== props.appId || epoch !== simulatorEpoch())
       return
     toast.success(t('saved-build-simulator-ready'))
-    document.querySelector('[data-simulator-card]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    void router.push(`/app/${encodeURIComponent(appId)}/builds/simulators`)
   }
   catch (error) {
     toast.error(error instanceof Error ? error.message : t('simulator-did-not-start'))

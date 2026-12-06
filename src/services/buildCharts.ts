@@ -161,6 +161,65 @@ export function transformSeries(source: number[], accumulated: boolean, labelCou
   return { display, base }
 }
 
+// Count terminal builds per day: the succeeded/failed series per platform and
+// every triggered build (in-flight ones included) for the headline total.
+export function aggregateBuildOutcomes(rows: Array<{ created_at: string | null, platform: string | null, status: string | null }>, window: BuildChartWindow) {
+  const series = emptyBuildSeries(window.dayCount)
+  const dailyTriggered = Array.from({ length: window.dayCount }).fill(0) as number[]
+  for (const row of rows) {
+    if (!row.created_at)
+      continue
+    const dayIndex = dayIndexInWindow(new Date(row.created_at), window.windowStart)
+    if (dayIndex < 0 || dayIndex >= window.dayCount)
+      continue
+    dailyTriggered[dayIndex] += 1
+    const outcome = bucketBuildStatus(row.status)
+    const key = outcome ? buildSeriesKey(row.platform, outcome) : null
+    if (key)
+      series[key][dayIndex] += 1
+  }
+  return { series, dailyTriggered }
+}
+
+// Succeeded and finished (succeeded + failed) builds per day, all platforms.
+export function successAndFinishedPerDay(series: BuildSeriesData) {
+  const length = series.ios_succeeded.length
+  const succeeded = Array.from({ length }, (_, index) => series.ios_succeeded[index] + series.android_succeeded[index])
+  const finished = Array.from({ length }, (_, index) => succeeded[index] + series.ios_failed[index] + series.android_failed[index])
+  return { succeeded, finished }
+}
+
+// Success rate (0-100) per rendered day, daily or cumulative since the window
+// start. Days without a finished build have no rate (null), so the line skips
+// them instead of dropping to 0%. `counts` holds the finished builds behind each
+// rate for the tooltip. Days after `limitIndex` stay empty.
+export function computeSuccessRateSeries(succeeded: number[], finished: number[], accumulated: boolean, labelCount: number, limitIndex: number) {
+  const rates: Array<number | null> = Array.from({ length: labelCount }).fill(null) as Array<number | null>
+  const counts: Array<number | null> = Array.from({ length: labelCount }).fill(null) as Array<number | null>
+  const safeLimit = Math.min(limitIndex, labelCount - 1)
+  let succeededTotal = 0
+  let finishedTotal = 0
+  for (let index = 0; index <= safeLimit; index++) {
+    const daySucceeded = succeeded[index] ?? 0
+    const dayFinished = finished[index] ?? 0
+    succeededTotal = accumulated ? succeededTotal + daySucceeded : daySucceeded
+    finishedTotal = accumulated ? finishedTotal + dayFinished : dayFinished
+    if (finishedTotal > 0) {
+      rates[index] = (succeededTotal / finishedTotal) * 100
+      counts[index] = finishedTotal
+    }
+  }
+  return { rates, counts }
+}
+
+// Overall success rate (0-100) of the window, or null when no build finished.
+export function overallSuccessRate(succeeded: number[], finished: number[]): number | null {
+  const finishedTotal = finished.reduce((sum, count) => sum + count, 0)
+  if (finishedTotal === 0)
+    return null
+  return (succeeded.reduce((sum, count) => sum + count, 0) / finishedTotal) * 100
+}
+
 export interface BuildSummaryRow {
   app_id: string
   status: string | null

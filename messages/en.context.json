@@ -4199,10 +4199,7 @@
   "simulator-stopping": "Used in Capgo web console areas: components/dashboard. Role: short UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "simulator-auto-stop": "Used in Capgo web console areas: components/dashboard. Role: UI sentence. Warns that a cloud simulator stops itself after {idle} minutes without input and after {max} minutes at most. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "simulator-running": "Used in Capgo web console areas: components/dashboard. Role: status label for a running cloud simulator. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
-  "simulator-started-at": "Used in Capgo web console areas: components/dashboard. Role: UI label; {time} is a formatted date and time. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "simulator-open": "Used in Capgo web console areas: components/dashboard. Role: link label that opens the running simulator. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
-  "simulator-recent": "Used in Capgo web console areas: components/dashboard. Role: section title for recently stopped simulators. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
-  "simulator-ran-for": "Used in Capgo web console areas: components/dashboard. Role: UI sentence; {duration} is how long the simulator ran and {counted} the build time it used. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "since-current-release-days": "Used in Capgo web console. Role: UI label about \"since current release days\". Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "since-current-release-one-day": "Used in Capgo web console. Role: UI label about \"since current release one day\". Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "since-paying": "Used in Capgo web console. Role: UI label about \"since paying\". Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
@@ -5217,5 +5214,15 @@
   "setup-checklist-test-update-help-title": "Expandable summary heading for the undelivered-update troubleshooting checklist on the Deliver an update step.",
   "setup-checklist-test-update-help-version": "Troubleshooting bullet in the Deliver an update step reminding users to check native version and platform compatibility.",
   "setup-checklist-test-update-open-bundles": "Link label inside the undelivered-update troubleshooting checklist that opens the app bundles page.",
-  "setup-checklist-test-update-open-channels": "Link label inside the undelivered-update troubleshooting checklist that opens the app channels page."
+  "setup-checklist-test-update-open-channels": "Link label inside the undelivered-update troubleshooting checklist that opens the app channels page.",
+  "build-success-rate": "Title of the Builds chart showing the share of finished native builds that succeeded, per day.",
+  "build-success-rate-unit": "Unit shown after the overall build success percentage number (e.g. '83 % succeeded'). Keep the % sign.",
+  "simulators-tab": "Sub-tab label under Builds for the page listing cloud iOS/Android simulator sessions.",
+  "simulator-status-stopped": "Used in Capgo web console areas: components/dashboard. Role: status badge for a cloud simulator session that has ended. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "simulator-status-errored": "Used in Capgo web console areas: components/dashboard. Role: status badge for a cloud simulator session that failed. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "simulator-started-column": "Used in Capgo web console areas: components/dashboard. Role: table column header: when a simulator session started. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "simulator-ran-column": "Used in Capgo web console areas: components/dashboard. Role: table column header: how long a simulator session ran. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "simulator-counted-column": "Used in Capgo web console areas: components/dashboard. Role: table column header: build time a simulator session counted against the plan (iOS counts double). Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "simulator-empty": "Used in Capgo web console areas: components/dashboard. Role: empty state of the simulator sessions table. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "simulator-search": "Used in Capgo web console areas: components/dashboard. Role: search field placeholder in the simulator sessions table. Translate for UI; keep Capgo product names, code, and placeholders unchanged."
 }
