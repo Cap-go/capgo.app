@@ -88,8 +88,9 @@ export async function getDeliveries(c: Context<MiddlewareKeyVariables>, bodyRaw:
       .catch(() => null)
 
     const nextPageStart = (page + 1) * DELIVERIES_PER_PAGE
-    const totalCount = count !== null ? count : from + deliveries.length + (hasMoreFromQuery ? 1 : 0)
-    const hasMore = count !== null ? nextPageStart < totalCount : hasMoreFromQuery
+    const fallbackTotal = from + deliveries.length + (hasMoreFromQuery ? 1 : 0)
+    const totalCount = count ?? fallbackTotal
+    const hasMore = count === null ? hasMoreFromQuery : nextPageStart < totalCount
 
     return c.json({
       deliveries,

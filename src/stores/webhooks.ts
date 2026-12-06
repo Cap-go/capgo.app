@@ -52,7 +52,26 @@ function getFunctionErrorMessage(error: unknown, fallback: string) {
   return errorMessage(error, fallback)
 }
 
+function validateWebhookUrl(url: string): string | null {
+  try {
+    const parsedUrl = new URL(url)
+    const isLocalhost = parsedUrl.hostname === 'localhost' || parsedUrl.hostname.endsWith('.localhost')
+    const isLoopback = parsedUrl.hostname === '127.0.0.1' || parsedUrl.hostname === '::1'
+    if (parsedUrl.protocol !== 'https:' && !isLocalhost && !isLoopback)
+      return 'Webhook URL must use HTTPS'
+    return null
+  }
+  catch {
+    return 'Invalid URL'
+  }
+}
+
 const VALID_WEBHOOK_EVENT_VALUES = new Set<string>(WEBHOOK_EVENT_TYPES.map(e => e.value))
+
+function validateWebhookEvents(events: string[]): string | null {
+  const invalidEvents = events.filter(e => !VALID_WEBHOOK_EVENT_VALUES.has(e))
+  return invalidEvents.length > 0 ? `Invalid event types: ${invalidEvents.join(', ')}` : null
+}
 
 export const useWebhooksStore = defineStore('webhooks', () => {
   const webhooks: Ref<Webhook[]> = ref([])
@@ -159,24 +178,13 @@ export const useWebhooksStore = defineStore('webhooks', () => {
       return { success: false, error: 'No organization selected' }
     }
 
-    // Validate URL is HTTPS (except localhost for testing)
-    try {
-      const parsedUrl = new URL(webhookData.url)
-      const isLocalhost = parsedUrl.hostname === 'localhost' || parsedUrl.hostname.endsWith('.localhost')
-      const isLoopback = parsedUrl.hostname === '127.0.0.1' || parsedUrl.hostname === '::1'
-      if (parsedUrl.protocol !== 'https:' && !isLocalhost && !isLoopback) {
-        return { success: false, error: 'Webhook URL must use HTTPS' }
-      }
-    }
-    catch {
-      return { success: false, error: 'Invalid URL' }
-    }
+    const urlError = validateWebhookUrl(webhookData.url)
+    if (urlError)
+      return { success: false, error: urlError }
 
-    // Validate events
-    const invalidEvents = webhookData.events.filter(e => !VALID_WEBHOOK_EVENT_VALUES.has(e))
-    if (invalidEvents.length > 0) {
-      return { success: false, error: `Invalid event types: ${invalidEvents.join(', ')}` }
-    }
+    const eventsError = validateWebhookEvents(webhookData.events)
+    if (eventsError)
+      return { success: false, error: eventsError }
 
     try {
       const { data, error } = await invokeCapgoApi('webhooks', {
@@ -228,27 +236,16 @@ export const useWebhooksStore = defineStore('webhooks', () => {
       return { success: false, error: 'No organization selected' }
     }
 
-    // Validate URL if provided
     if (webhookData.url) {
-      try {
-        const parsedUrl = new URL(webhookData.url)
-        const isLocalhost = parsedUrl.hostname === 'localhost' || parsedUrl.hostname.endsWith('.localhost')
-        const isLoopback = parsedUrl.hostname === '127.0.0.1' || parsedUrl.hostname === '::1'
-        if (parsedUrl.protocol !== 'https:' && !isLocalhost && !isLoopback) {
-          return { success: false, error: 'Webhook URL must use HTTPS' }
-        }
-      }
-      catch {
-        return { success: false, error: 'Invalid URL' }
-      }
+      const urlError = validateWebhookUrl(webhookData.url)
+      if (urlError)
+        return { success: false, error: urlError }
     }
 
-    // Validate events if provided
     if (webhookData.events) {
-      const invalidEvents = webhookData.events.filter(e => !VALID_WEBHOOK_EVENT_VALUES.has(e))
-      if (invalidEvents.length > 0) {
-        return { success: false, error: `Invalid event types: ${invalidEvents.join(', ')}` }
-      }
+      const eventsError = validateWebhookEvents(webhookData.events)
+      if (eventsError)
+        return { success: false, error: eventsError }
     }
 
     try {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { CliLoginKeyDependencies, CliLoginOrganization, CliSkippedOrganization } from '~/services/cliLogin'
+import type { CliLoginOrganization, CliSkippedOrganization } from '~/services/cliLogin'
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
@@ -8,7 +8,7 @@ import IconExclamationTriangle from '~icons/heroicons/exclamation-triangle'
 import IconSparkles from '~icons/heroicons/sparkles'
 import CliLoginSkippedOrganizations from '~/components/CliLoginSkippedOrganizations.vue'
 import { getCapgoApiErrorCode, invokeCapgoApi } from '~/services/capgoApi'
-import { createCliLoginKeyDependencies, createMcpOAuthKey, mcpOAuthKeyName, resolveCliKeyEligibility } from '~/services/cliLogin'
+import { createCliLoginKeyDependencies, createMcpOAuthKey, createTrackedApiKeySession, mcpOAuthKeyName, resolveCliKeyEligibility } from '~/services/cliLogin'
 import { useConsole } from '~/services/console'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
@@ -87,34 +87,7 @@ async function load(): Promise<void> {
 }
 
 // The key is minted before approval; if approval fails, delete it so no unused credential stays behind.
-let createdKeyId: number | null = null
-
-const createTrackedKey: CliLoginKeyDependencies['createKey'] = async (input) => {
-  const { data, error } = await invokeCapgoApi<{ id?: number, key?: string | null }>('apikey', {
-    client: capgo,
-    method: 'POST',
-    body: input,
-  })
-  if (error)
-    throw error
-  createdKeyId = typeof data?.id === 'number' ? data.id : null
-  return { key: data?.key ?? null }
-}
-
-async function deleteUnusedKey(): Promise<void> {
-  if (createdKeyId === null)
-    return
-  const id = createdKeyId
-  createdKeyId = null
-  try {
-    const { error } = await invokeCapgoApi(`apikey/${id}`, { client: capgo, method: 'DELETE' })
-    if (error)
-      console.error('Cannot delete the unused MCP OAuth API key', error)
-  }
-  catch (error) {
-    console.error('Cannot delete the unused MCP OAuth API key', error)
-  }
-}
+const trackedKey = createTrackedApiKeySession(capgo, 'Cannot delete the unused MCP OAuth API key')
 
 async function approve(): Promise<void> {
   if (!details.value || state.value !== 'ready' || isDenying.value)
@@ -126,24 +99,24 @@ async function approve(): Promise<void> {
   }
   state.value = 'submitting'
   try {
-    const apikey = await createMcpOAuthKey(organizations, { createKey: createTrackedKey }, details.value.client_name)
+    const apikey = await createMcpOAuthKey(organizations, { createKey: trackedKey.createKey }, details.value.client_name)
     const { data, error } = await invokeCapgoApi<{ redirect_to: string }>('private/mcp_oauth/approve', {
       client: capgo,
       method: 'POST',
       body: { request: details.value.request, apikey },
     })
     if (error || !data?.redirect_to) {
-      await deleteUnusedKey()
+      await trackedKey.discard()
       state.value = await stateForError(error)
       return
     }
-    createdKeyId = null
+    trackedKey.commit()
     state.value = 'redirecting'
     window.location.assign(data.redirect_to)
   }
   catch (error) {
     console.error('Cannot approve MCP authorization request', error)
-    await deleteUnusedKey()
+    await trackedKey.discard()
     state.value = 'error'
   }
 }
