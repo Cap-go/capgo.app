@@ -83,6 +83,29 @@ Org-perm / invite **oracle** RPCs (`invite_user_to_org_rbac`, `get_org_perm_for_
 CLI identity path (`get_user_id(text)` with a valid API key must keep working).
 
 
+## MUST NOT: ship an architecture change outside a major version
+
+Capgo is open source and people self-host it (the Docker Compose stack in
+`selfhost/`, and older installs on their own Supabase). They update by pulling
+the latest release, so a minor or patch release must keep their install working.
+
+An architecture change is a **breaking change**. Examples: removing or requiring
+a Postgres extension (pg_net, pg_cron, pgmq), removing a Supabase feature or an
+Edge Function, requiring a new service, Worker, binding or secret, changing what
+the compose stack runs, or changing how queue wakeups reach their consumers.
+
+### You MUST NOT
+
+- Merge such a change with a `feat:`/`fix:` title. Mark it breaking (`feat!:`,
+  `fix!:`, `revert!:`) so `scripts/release-scope.ts` cuts a new major version.
+- Leave out the `BREAKING CHANGE` section in the PR body: who is affected, what
+  they must do before updating, and that they can stay on the previous major.
+- Merge it without telling Martin and Jordan first.
+
+If you are not sure whether a change is breaking for self-hosters, ask before
+starting. Example: pg_net was dropped in a minor (#4227) and had to be restored
+(#4278); it was removed again only in a major.
+
 ## MUST NOT: leave a Durable Object running (runaway billing)
 
 **A Durable Object is billed for as long as anything in it is still pending:** a
@@ -176,7 +199,10 @@ backfill code, design for this scale:
   (`cloudflare_workers/api/queue_dispatcher.ts`) claims it every second via
   `POST /triggers/http_dispatch/claim` and sends the calls, so every install
   (prod, self-host, local, CI) needs the API worker. The pg_net extension was
-  dropped in `20261125134644_drop_pg_net`; do not add it back. Locally and in
+  removed in Capgo 25 (`20261206170000_drop_pg_net_major`); do not add it back.
+  The dispatcher still calls the consumers at `<db_url>/functions/v1/triggers/...`,
+  so `triggers` is the one Supabase Edge Function left (Capgo Cloud deploys only
+  it; the compose stack's proxy sends that path to the Workers). Locally and in
   CI, `scripts/start-cloudflare-workers.sh` starts the dispatcher and points
   `db_url` at the host Supabase URL. The dispatcher only sends to origins in
   `SUPABASE_URL` / `HTTP_DISPATCH_ALLOWED_ORIGINS`. Queues listed in
