@@ -31,7 +31,7 @@ async function createApiKeyRecord(
   db: DrizzleExecutor,
   params: CreateApiKeyRecordParams,
 ): Promise<ApiKeyRow> {
-  const plainKey = crypto.randomUUID()
+  const plainKey = `capgo_${crypto.randomUUID()}`
   const result = await db.execute<ApiKeyRow>(sql`INSERT INTO public.apikeys (
       user_id,
       key,

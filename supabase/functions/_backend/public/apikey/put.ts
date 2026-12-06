@@ -488,7 +488,7 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
     // key, but that trigger skips the postgres session user, so generate it the same way here.
     const { data: updatedData, error: updateError } = await runServiceQuery<ApiKeyRow>(c, pgClient => queryJsonOne<ApiKeyRow>(
       pgClient,
-      'UPDATE public.apikeys SET key = pg_catalog.gen_random_uuid()::text, key_hash = NULL WHERE id = $1 AND user_id = $2::uuid RETURNING *',
+      "UPDATE public.apikeys SET key = 'capgo_' || pg_catalog.gen_random_uuid()::text, key_hash = NULL WHERE id = $1 AND user_id = $2::uuid RETURNING *",
       [existingApikey.id, auth.userId],
     ))
 
