@@ -55,7 +55,13 @@ export const useMainStore = defineStore('main', () => {
   const totalDevices = ref<number>(0)
   const dashboardFetched = ref<boolean>(false)
   const _initialLoadPromise = ref(createDeferredPromise<boolean>())
+  let initialLoadState: 'pending' | 'resolved' | 'rejected' = 'pending'
   let dashboardLoadId = 0
+
+  const resetInitialLoadPromise = () => {
+    _initialLoadPromise.value = createDeferredPromise<boolean>()
+    initialLoadState = 'pending'
+  }
   let dashboardRequest: { orgId: string, start: string, end: string, generation: number, promise: Promise<void> } | undefined
 
   const totalDownload = ref<number>(0)
@@ -101,8 +107,11 @@ export const useMainStore = defineStore('main', () => {
 
   watch(auth, (next, previous) => {
     authGeneration.value += 1
-    if (previous?.id !== next?.id)
+    if (previous?.id !== next?.id) {
       clearSimulatorSessions()
+      dashboardFetched.value = false
+      resetInitialLoadPromise()
+    }
     dashboardOrgId.value = null
     dashboardPlanOrgId.value = null
     bestPlan.value = ''
@@ -116,6 +125,8 @@ export const useMainStore = defineStore('main', () => {
     auth.value = undefined
     user.value = undefined
     isAdmin.value = false
+    dashboardFetched.value = false
+    resetInitialLoadPromise()
     reset(config.apiHost)
     clearSpoof()
     if (error)
@@ -151,6 +162,9 @@ export const useMainStore = defineStore('main', () => {
     if (dashboardRequest?.orgId === currentOrgId && dashboardRequest.start === start && dashboardRequest.end === end && dashboardRequest.generation === generation)
       return dashboardRequest.promise
 
+    if (initialLoadState === 'rejected')
+      resetInitialLoadPromise()
+
     if (dashboardOrgId.value !== currentOrgId)
       bestPlan.value = ''
     dashboardPlanOrgId.value = null
@@ -180,12 +194,19 @@ export const useMainStore = defineStore('main', () => {
         bestPlan.value = plan
         dashboardPlanOrgId.value = currentOrgId
         dashboardFetched.value = true
-        _initialLoadPromise.value.resolve(true)
+        if (initialLoadState === 'pending') {
+          initialLoadState = 'resolved'
+          _initialLoadPromise.value.resolve(true)
+        }
       }
       catch (error) {
         if (!isCurrent())
           return
-        _initialLoadPromise.value.reject(error)
+        if (initialLoadState === 'pending') {
+          initialLoadState = 'rejected'
+          _initialLoadPromise.value.promise.catch(() => {})
+          _initialLoadPromise.value.reject(error)
+        }
         throw error
       }
     })().finally(() => {

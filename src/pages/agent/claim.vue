@@ -40,6 +40,7 @@ const selected = ref<string[]>([])
 const userCode = ref('')
 const showSelectionError = ref(false)
 const codeError = ref('')
+const isDenying = ref(false)
 
 const attemptToken = computed(() => {
   const value = Array.isArray(route.query.claim_attempt_token) ? route.query.claim_attempt_token[0] : route.query.claim_attempt_token
@@ -115,13 +116,18 @@ async function deleteUnusedKey(): Promise<void> {
     return
   const id = createdKeyId
   createdKeyId = null
-  const { error } = await invokeCapgoApi(`apikey/${id}`, { client: capgo, method: 'DELETE' })
-  if (error)
+  try {
+    const { error } = await invokeCapgoApi(`apikey/${id}`, { client: capgo, method: 'DELETE' })
+    if (error)
+      console.error('Cannot delete the unused agent API key', error)
+  }
+  catch (error) {
     console.error('Cannot delete the unused agent API key', error)
+  }
 }
 
 async function approve(): Promise<void> {
-  if (!attemptToken.value || state.value !== 'ready')
+  if (!attemptToken.value || state.value !== 'ready' || isDenying.value)
     return
   const organizations = eligible.value.filter(organization => selected.value.includes(organization.gid))
   if (!organizations.length) {
@@ -172,15 +178,24 @@ async function approve(): Promise<void> {
 }
 
 async function deny(): Promise<void> {
-  if (!attemptToken.value)
+  if (!attemptToken.value || state.value === 'submitting' || isDenying.value)
     return
-  state.value = 'submitting'
-  const { error } = await invokeCapgoApi('private/agent_identity/deny', {
-    client: capgo,
-    method: 'POST',
-    body: { claim_attempt_token: attemptToken.value },
-  })
-  state.value = error ? await stateForError(error) : 'denied'
+  isDenying.value = true
+  try {
+    const { error } = await invokeCapgoApi('private/agent_identity/deny', {
+      client: capgo,
+      method: 'POST',
+      body: { claim_attempt_token: attemptToken.value },
+    })
+    state.value = error ? await stateForError(error) : 'denied'
+  }
+  catch (error) {
+    console.error('Cannot deny agent claim request', error)
+    state.value = 'error'
+  }
+  finally {
+    isDenying.value = false
+  }
 }
 
 onMounted(load)
@@ -229,7 +244,8 @@ onMounted(load)
           {{ t('mcp-oauth-no-eligible') }}
         </p>
         <CliLoginSkippedOrganizations v-if="skipped.length" :organizations="skipped" />
-        <button class="d-btn" type="button" @click="deny">
+        <button class="d-btn" type="button" :disabled="isDenying" @click="deny">
+          <span v-if="isDenying" class="d-loading d-loading-spinner d-loading-sm" aria-hidden="true" />
           {{ t('mcp-oauth-deny') }}
         </button>
       </div>
@@ -288,10 +304,11 @@ onMounted(load)
         </div>
 
         <div class="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
-          <button class="d-btn" type="button" :disabled="state === 'submitting'" @click="deny">
+          <button class="d-btn" type="button" :disabled="state === 'submitting' || isDenying" @click="deny">
+            <span v-if="isDenying" class="d-loading d-loading-spinner d-loading-sm" aria-hidden="true" />
             {{ t('mcp-oauth-deny') }}
           </button>
-          <button class="d-btn d-btn-primary" type="submit" :disabled="state === 'submitting'">
+          <button class="d-btn d-btn-primary" type="submit" :disabled="state === 'submitting' || isDenying">
             <span v-if="state === 'submitting'" class="d-loading d-loading-spinner d-loading-sm" aria-hidden="true" />
             {{ t('mcp-oauth-allow') }}
           </button>

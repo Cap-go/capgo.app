@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { CliLoginOrganization, CliSkippedOrganization } from '~/services/cliLogin'
+import type { CliLoginKeyDependencies, CliLoginOrganization, CliSkippedOrganization } from '~/services/cliLogin'
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
@@ -37,6 +37,7 @@ const eligible = ref<CliLoginOrganization[]>([])
 const skipped = ref<CliSkippedOrganization[]>([])
 const selected = ref<string[]>([])
 const showSelectionError = ref(false)
+const isDenying = ref(false)
 
 const requestId = computed(() => {
   const value = Array.isArray(route.query.request) ? route.query.request[0] : route.query.request
@@ -85,8 +86,38 @@ async function load(): Promise<void> {
   }
 }
 
+// The key is minted before approval; if approval fails, delete it so no unused credential stays behind.
+let createdKeyId: number | null = null
+
+const createTrackedKey: CliLoginKeyDependencies['createKey'] = async (input) => {
+  const { data, error } = await invokeCapgoApi<{ id?: number, key?: string | null }>('apikey', {
+    client: capgo,
+    method: 'POST',
+    body: input,
+  })
+  if (error)
+    throw error
+  createdKeyId = typeof data?.id === 'number' ? data.id : null
+  return { key: data?.key ?? null }
+}
+
+async function deleteUnusedKey(): Promise<void> {
+  if (createdKeyId === null)
+    return
+  const id = createdKeyId
+  createdKeyId = null
+  try {
+    const { error } = await invokeCapgoApi(`apikey/${id}`, { client: capgo, method: 'DELETE' })
+    if (error)
+      console.error('Cannot delete the unused MCP OAuth API key', error)
+  }
+  catch (error) {
+    console.error('Cannot delete the unused MCP OAuth API key', error)
+  }
+}
+
 async function approve(): Promise<void> {
-  if (!details.value || state.value !== 'ready')
+  if (!details.value || state.value !== 'ready' || isDenying.value)
     return
   const organizations = eligible.value.filter(organization => selected.value.includes(organization.gid))
   if (!organizations.length) {
@@ -95,40 +126,52 @@ async function approve(): Promise<void> {
   }
   state.value = 'submitting'
   try {
-    const apikey = await createMcpOAuthKey(organizations, dependencies(), details.value.client_name)
+    const apikey = await createMcpOAuthKey(organizations, { createKey: createTrackedKey }, details.value.client_name)
     const { data, error } = await invokeCapgoApi<{ redirect_to: string }>('private/mcp_oauth/approve', {
       client: capgo,
       method: 'POST',
       body: { request: details.value.request, apikey },
     })
     if (error || !data?.redirect_to) {
+      await deleteUnusedKey()
       state.value = await stateForError(error)
       return
     }
+    createdKeyId = null
     state.value = 'redirecting'
     window.location.assign(data.redirect_to)
   }
   catch (error) {
     console.error('Cannot approve MCP authorization request', error)
+    await deleteUnusedKey()
     state.value = 'error'
   }
 }
 
 async function deny(): Promise<void> {
-  if (!details.value)
+  if (!details.value || state.value === 'submitting' || isDenying.value)
     return
-  state.value = 'submitting'
-  const { data, error } = await invokeCapgoApi<{ redirect_to: string }>('private/mcp_oauth/deny', {
-    client: capgo,
-    method: 'POST',
-    body: { request: details.value.request },
-  })
-  if (error || !data?.redirect_to) {
+  isDenying.value = true
+  try {
+    const { data, error } = await invokeCapgoApi<{ redirect_to: string }>('private/mcp_oauth/deny', {
+      client: capgo,
+      method: 'POST',
+      body: { request: details.value.request },
+    })
+    if (error || !data?.redirect_to) {
+      state.value = 'denied'
+      return
+    }
     state.value = 'denied'
-    return
+    window.location.assign(data.redirect_to)
   }
-  state.value = 'denied'
-  window.location.assign(data.redirect_to)
+  catch (error) {
+    console.error('Cannot deny MCP authorization request', error)
+    state.value = 'error'
+  }
+  finally {
+    isDenying.value = false
+  }
 }
 
 onMounted(load)
@@ -173,7 +216,8 @@ onMounted(load)
           {{ t('mcp-oauth-no-eligible') }}
         </p>
         <CliLoginSkippedOrganizations v-if="skipped.length" :organizations="skipped" />
-        <button class="d-btn" type="button" @click="deny">
+        <button class="d-btn" type="button" :disabled="isDenying" @click="deny">
+          <span v-if="isDenying" class="d-loading d-loading-spinner d-loading-sm" aria-hidden="true" />
           {{ t('mcp-oauth-deny') }}
         </button>
       </div>
@@ -212,10 +256,11 @@ onMounted(load)
         </div>
 
         <div class="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
-          <button class="d-btn" type="button" :disabled="state === 'submitting'" @click="deny">
+          <button class="d-btn" type="button" :disabled="state === 'submitting' || isDenying" @click="deny">
+            <span v-if="isDenying" class="d-loading d-loading-spinner d-loading-sm" aria-hidden="true" />
             {{ t('mcp-oauth-deny') }}
           </button>
-          <button class="d-btn d-btn-primary" type="submit" :disabled="state === 'submitting'">
+          <button class="d-btn d-btn-primary" type="submit" :disabled="state === 'submitting' || isDenying">
             <span v-if="state === 'submitting'" class="d-loading d-loading-spinner d-loading-sm" aria-hidden="true" />
             {{ t('mcp-oauth-allow') }}
           </button>

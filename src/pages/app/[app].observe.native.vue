@@ -101,7 +101,7 @@ const appRouteSegment = computed(() => route.path.match(/^\/app\/([^/]+)/)?.[1] 
 const { days } = usePeriodDaysQuery()
 const versionGroup = ref<VersionGroupOption>('version')
 const { collection } = useDeviceDataCollection(packageId)
-const { stats, statsLoading, fetchStats } = useNativeObserveStats<NativeObserveStatsResponse>(
+const { stats, statsLoading, statsError, fetchStats } = useNativeObserveStats<NativeObserveStatsResponse>(
   packageId,
   () => ({ days: days.value, version_group: versionGroup.value }),
   'native observe stats',
@@ -127,7 +127,7 @@ const PREVIEW_ROWS = 5
 const showAllVersions = ref(false)
 const showAllActions = ref(false)
 
-const hasData = computed(() => (stats.value?.overview.total_events ?? 0) > 0)
+const hasData = computed(() => !statsError.value && (stats.value?.overview.total_events ?? 0) > 0)
 const kpiTiles = computed(() => {
   const overview = stats.value?.overview
   const neutral = 'text-slate-950 dark:text-white'
@@ -478,7 +478,25 @@ watch([packageId, days, versionGroup], async () => {
               <Bar :data="eventChartData" :options="eventChartOptions" />
             </div>
           </div>
-          <div v-if="!hasData && !statsLoading" class="flex flex-col items-center justify-center h-[320px] bg-white border rounded-xl shadow-sm xl:col-span-2 dark:bg-slate-800/60 border-slate-200 dark:border-white/10 text-slate-500 dark:text-slate-400">
+          <div
+            v-if="statsError && !statsLoading"
+            role="alert"
+            data-test="native-observe-stats-error"
+            class="flex flex-col items-center justify-center gap-3 h-[320px] rounded-xl border border-red-200 bg-red-50 p-6 text-center text-sm text-red-800 xl:col-span-2 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200"
+          >
+            <p class="font-medium">
+              {{ statsError }}
+            </p>
+            <button
+              type="button"
+              class="d-btn d-btn-sm d-btn-outline"
+              data-test="native-observe-stats-retry"
+              @click="fetchStats"
+            >
+              {{ t('retry') }}
+            </button>
+          </div>
+          <div v-else-if="!hasData && !statsLoading" class="flex flex-col items-center justify-center h-[320px] bg-white border rounded-xl shadow-sm xl:col-span-2 dark:bg-slate-800/60 border-slate-200 dark:border-white/10 text-slate-500 dark:text-slate-400">
             <IconActivity class="w-12 h-12 mb-3" />
             <h2 class="text-lg font-semibold text-slate-800 dark:text-slate-100">
               {{ t('native-observe-no-data') }}

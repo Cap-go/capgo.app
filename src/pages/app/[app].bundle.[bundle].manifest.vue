@@ -42,9 +42,11 @@ const loading = ref(true)
 const tableLoading = ref(false)
 const version = ref<BundleSummaryRow>()
 const manifestEntries = ref<ManifestEntry[]>([])
+const manifestLoadError = ref<string | null>(null)
 const selectedCompareVersion = ref<VersionRow | null>(null)
 const compareManifestEntries = ref<ManifestEntry[]>([])
 const compareManifestCache = ref<Record<number, ManifestEntry[]>>({})
+const compareLoadError = ref<string | null>(null)
 const diffDownloadSize = ref<ManifestDownloadSizeResult | null>(null)
 const diffDownloadSizeLoading = ref(false)
 const diffDownloadSizeRequestId = ref(0)
@@ -117,12 +119,14 @@ const columns = ref<TableColumn[]>([
 const diffEntries = computed(() => {
   if (!compareVersionId.value)
     return manifestEntries.value
+  if (compareLoadError.value)
+    return []
   const compareMap = new Map(compareManifestEntries.value.map(entry => [entry.file_name, entry.file_hash]))
   return manifestEntries.value.filter(entry => compareMap.get(entry.file_name) !== entry.file_hash)
 })
 
 const unchangedEntries = computed(() => {
-  if (!compareVersionId.value)
+  if (!compareVersionId.value || compareLoadError.value)
     return []
   const compareMap = new Map(compareManifestEntries.value.map(entry => [entry.file_name, entry.file_hash]))
   return manifestEntries.value.filter(entry => compareMap.get(entry.file_name) === entry.file_hash)
@@ -191,7 +195,7 @@ const unchangedSizeLabel = computed(() => formatSizeLabel(unchangedEntries.value
 const totalBundleSizeLabel = computed(() => formatSizeLabel(manifestEntries.value))
 
 const compareStatusMessage = computed(() => {
-  if (!manifestEntries.value.length)
+  if (!manifestEntries.value.length || compareLoadError.value)
     return ''
   if (compareVersionId.value && tableLoading.value)
     return t('loading')
@@ -222,7 +226,7 @@ async function fetchManifestEntries(versionId: number) {
 
     if (error) {
       console.error('Failed to load manifest', error)
-      return []
+      throw error
     }
 
     const batch = (data ?? []) as ManifestEntry[]
@@ -311,29 +315,104 @@ async function getVersion() {
   }
 }
 
-async function loadManifest() {
+async function loadManifest(requestId?: number) {
   if (!id.value)
     return
-  manifestEntries.value = await fetchManifestEntries(id.value)
+  manifestLoadError.value = null
+  try {
+    const entries = await fetchManifestEntries(id.value)
+    if (requestId !== undefined && requestId !== pageLoadRequestId.value)
+      return
+    manifestEntries.value = entries
+  }
+  catch {
+    if (requestId !== undefined && requestId !== pageLoadRequestId.value)
+      return
+    manifestEntries.value = []
+    manifestLoadError.value = t('error-loading-data')
+  }
+}
+
+async function loadCompareManifest(versionId: number, options: { bypassCache?: boolean } = {}) {
+  const requestId = ++compareRequestId.value
+  compareLoadError.value = null
+
+  if (!options.bypassCache) {
+    const cached = compareManifestCache.value[versionId]
+    if (cached) {
+      compareManifestEntries.value = cached
+      tableLoading.value = false
+      return
+    }
+  }
+  else {
+    delete compareManifestCache.value[versionId]
+  }
+
+  compareManifestEntries.value = []
+  tableLoading.value = true
+  try {
+    const entries = await fetchManifestEntries(versionId)
+    if (requestId !== compareRequestId.value)
+      return
+    compareManifestCache.value[versionId] = entries
+    compareManifestEntries.value = entries
+  }
+  catch {
+    if (requestId !== compareRequestId.value)
+      return
+    compareManifestEntries.value = []
+    compareLoadError.value = t('error-loading-data')
+  }
+  finally {
+    if (requestId === compareRequestId.value)
+      tableLoading.value = false
+  }
+}
+
+async function retryCompareManifest() {
+  if (!compareVersionId.value)
+    return
+  await loadCompareManifest(compareVersionId.value, { bypassCache: true })
 }
 
 async function reloadManifest() {
   if (!id.value)
     return
   tableLoading.value = true
-  await loadManifest()
-  if (compareVersionId.value) {
-    const cached = compareManifestCache.value[compareVersionId.value]
-    compareManifestEntries.value = cached ?? await fetchManifestEntries(compareVersionId.value)
-    if (!cached)
-      compareManifestCache.value[compareVersionId.value] = compareManifestEntries.value
+  try {
+    await loadManifest()
+    if (compareVersionId.value) {
+      const compareId = compareVersionId.value
+      const requestId = ++compareRequestId.value
+      delete compareManifestCache.value[compareId]
+      compareLoadError.value = null
+      compareManifestEntries.value = []
+      try {
+        const entries = await fetchManifestEntries(compareId)
+        if (requestId !== compareRequestId.value)
+          return
+        compareManifestCache.value[compareId] = entries
+        compareManifestEntries.value = entries
+      }
+      catch {
+        if (requestId !== compareRequestId.value)
+          return
+        compareManifestEntries.value = []
+        compareLoadError.value = t('error-loading-data')
+      }
+    }
   }
-  tableLoading.value = false
+  finally {
+    tableLoading.value = false
+  }
 }
 
 function resetCompareSelection() {
+  compareRequestId.value += 1
   selectedCompareVersion.value = null
   compareManifestEntries.value = []
+  compareLoadError.value = null
   diffDownloadSize.value = null
   diffDownloadSizeLoading.value = false
   diffDownloadSizeRequestId.value += 1
@@ -341,34 +420,22 @@ function resetCompareSelection() {
 }
 
 watch(compareVersionId, async (value) => {
-  const requestId = ++compareRequestId.value
   currentPage.value = 1
   if (!value) {
+    compareRequestId.value += 1
+    compareLoadError.value = null
     compareManifestEntries.value = []
     tableLoading.value = false
     return
   }
 
-  const cached = compareManifestCache.value[value]
-  if (cached) {
-    compareManifestEntries.value = cached
-    tableLoading.value = false
-    return
-  }
-
-  tableLoading.value = true
-  const entries = await fetchManifestEntries(value)
-  if (requestId !== compareRequestId.value)
-    return
-  compareManifestCache.value[value] = entries
-  compareManifestEntries.value = entries
-  tableLoading.value = false
+  await loadCompareManifest(value)
 })
 
-watch([diffEntries, compareVersionId, tableLoading], async ([entries, compareId, isTableLoading]) => {
+watch([diffEntries, compareVersionId, tableLoading, compareLoadError], async ([entries, compareId, isTableLoading, isCompareError]) => {
   const requestId = ++diffDownloadSizeRequestId.value
   diffDownloadSize.value = null
-  if (!compareId || isTableLoading) {
+  if (!compareId || isTableLoading || isCompareError) {
     diffDownloadSizeLoading.value = false
     return
   }
@@ -408,8 +475,10 @@ watch(
     id.value = Number(getRouteParam(bundleParam))
     version.value = undefined
     manifestEntries.value = []
+    manifestLoadError.value = null
+    compareManifestCache.value = {}
     resetCompareSelection()
-    await Promise.all([getVersion(), loadManifest()])
+    await Promise.all([getVersion(), loadManifest(requestId)])
     if (requestId !== pageLoadRequestId.value)
       return
     loading.value = false
@@ -435,7 +504,24 @@ watch(
             </p>
           </div>
 
-          <div v-if="manifestEntries.length === 0" class="flex flex-col items-center justify-center px-4 py-12">
+          <div
+            v-if="manifestLoadError"
+            role="alert"
+            data-test="manifest-load-error"
+            class="m-4 flex flex-col items-center justify-center gap-3 rounded-lg border border-red-200 bg-red-50 p-6 text-center text-sm text-red-800 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200"
+          >
+            <p>{{ manifestLoadError }}</p>
+            <button
+              type="button"
+              class="d-btn d-btn-sm d-btn-outline"
+              data-test="manifest-load-retry"
+              @click="reloadManifest"
+            >
+              {{ t('retry') }}
+            </button>
+          </div>
+
+          <div v-else-if="manifestEntries.length === 0" class="flex flex-col items-center justify-center px-4 py-12">
             <IconAlertCircle class="w-16 h-16 mb-4 text-amber-500" />
             <h4 class="text-lg font-medium text-gray-900 dark:text-gray-100">
               {{ t('no-manifest-bundle') }}
@@ -503,7 +589,7 @@ watch(
                 </div>
 
                 <!-- Comparison mode: show download vs unchanged stats -->
-                <div v-else class="grid w-full grid-cols-2 gap-3 text-right md:w-auto md:grid-cols-4 md:text-left">
+                <div v-else-if="!compareLoadError" class="grid w-full grid-cols-2 gap-3 text-right md:w-auto md:grid-cols-4 md:text-left">
                   <!-- To download -->
                   <div class="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
                     <div class="uppercase tracking-wide">
@@ -539,15 +625,31 @@ watch(
                   </div>
                 </div>
               </div>
+              <div
+                v-if="compareVersionId && !tableLoading && compareLoadError"
+                role="alert"
+                data-test="manifest-compare-error"
+                class="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200"
+              >
+                <span>{{ compareLoadError }}</span>
+                <button
+                  type="button"
+                  class="d-btn d-btn-sm d-btn-outline"
+                  data-test="manifest-compare-retry"
+                  @click="retryCompareManifest"
+                >
+                  {{ t('retry') }}
+                </button>
+              </div>
               <p v-if="compareStatusMessage" class="mt-2 text-xs text-slate-500 dark:text-slate-400">
                 {{ compareStatusMessage }}
               </p>
-              <p v-if="selectedCompareVersion" class="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              <p v-if="selectedCompareVersion && !compareLoadError" class="mt-1 text-xs text-slate-500 dark:text-slate-400">
                 {{ t('manifest-download-estimate-note') }}
               </p>
             </div>
 
-            <div class="px-2 pb-2 relative">
+            <div v-if="!compareLoadError" class="px-2 pb-2 relative">
               <DataTable
                 v-model:search="search" v-model:current-page="currentPage" v-model:columns="columns"
                 :total="total" :element-list="sortedEntries"

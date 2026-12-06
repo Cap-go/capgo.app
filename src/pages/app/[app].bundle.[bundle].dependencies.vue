@@ -56,7 +56,9 @@ const version = ref<BundleSummaryWithNativePackages>()
 const selectedCompareVersion = ref<VersionRow | null>(null)
 const baselinePackages = ref<NativePackage[]>([])
 const baselinePackagesCache = ref<Record<number, NativePackage[]>>({})
+const compareLoadError = ref<string | null>(null)
 const compareRequestId = ref(0)
+const pageLoadRequestId = ref(0)
 const search = ref('')
 
 const nativePackages = computed<NativePackage[]>(() => {
@@ -70,7 +72,7 @@ const compareVersionId = computed(() => selectedCompareVersion.value?.id ?? null
 // The viewed bundle is the candidate (what would ship OTA); the picked bundle is
 // the installed baseline. This matches the CLI `bundle compatibility` direction.
 const comparisons = computed<PackageComparison[]>(() => {
-  if (!compareVersionId.value)
+  if (!compareVersionId.value || compareLoadError.value)
     return []
   return comparePackages(nativePackages.value, baselinePackages.value)
 })
@@ -144,7 +146,7 @@ const cliChecksumHint = computed(() => {
 })
 
 const compareStatusMessage = computed(() => {
-  if (!nativePackages.value.length)
+  if (!nativePackages.value.length || compareLoadError.value)
     return ''
   if (compareVersionId.value && tableLoading.value)
     return t('loading')
@@ -284,43 +286,52 @@ async function fetchBaselinePackages(versionId: number) {
 
   if (error) {
     console.error('Failed to load compare dependencies', error)
-    return []
+    throw error
   }
 
   return (data?.native_packages as unknown as NativePackage[]) ?? []
 }
 
-async function getVersion() {
-  if (!id.value)
-    return
+async function getVersion(requestId: number, app: string, bundleId: number): Promise<BundleSummaryWithNativePackages | undefined> {
+  if (!bundleId)
+    return undefined
 
   try {
     const { data, error } = await capgo
       .from('app_versions')
       .select(`${BUNDLE_SUMMARY_COLUMNS}, native_packages`)
-      .eq('app_id', packageId.value)
-      .eq('id', id.value)
+      .eq('app_id', app)
+      .eq('id', bundleId)
       .single()
+
+    if (requestId !== pageLoadRequestId.value)
+      return undefined
 
     if (error) {
       console.error('no version', error)
-      return
+      return undefined
     }
 
     version.value = data
 
-    if (version.value?.name)
-      displayStore.setBundleName(String(version.value.id), version.value.name)
-    displayStore.NavTitle = version.value?.name ?? t('bundle')
+    if (data?.name)
+      displayStore.setBundleName(String(data.id), data.name)
+    displayStore.NavTitle = data?.name ?? t('bundle')
+    return data
   }
   catch (error) {
+    if (requestId !== pageLoadRequestId.value)
+      return undefined
     console.error(error)
+    return undefined
   }
 }
 
 function resetCompareSelection() {
+  compareRequestId.value += 1
   selectedCompareVersion.value = null
   baselinePackages.value = []
+  compareLoadError.value = null
   tableLoading.value = false
 }
 
@@ -344,13 +355,13 @@ function replaceCompareParam(value: number | null) {
 
 // Pre-select a baseline from ?compare=<versionId> on load. Reads route.query
 // imperatively (never inside a tracked scope) so it cannot retrigger init.
-async function restoreCompareFromQuery() {
+async function restoreCompareFromQuery(requestId: number, app: string, bundleId: number) {
   const raw = route.query.compare
   if (raw == null)
     return
   const compareId = Number(Array.isArray(raw) ? raw[0] : raw)
   // Ignore a missing/self/invalid id and scrub it from the URL.
-  if (!compareId || Number.isNaN(compareId) || compareId === id.value) {
+  if (!compareId || Number.isNaN(compareId) || compareId === bundleId) {
     replaceCompareParam(null)
     return
   }
@@ -361,11 +372,13 @@ async function restoreCompareFromQuery() {
   const { data, error } = await capgo
     .from('app_versions')
     .select('id, name, created_at, manifest_count, app_id')
-    .eq('app_id', packageId.value)
+    .eq('app_id', app)
     .eq('id', compareId)
     .eq('deleted', false)
     .not('native_packages', 'is', null)
     .maybeSingle()
+  if (requestId !== pageLoadRequestId.value)
+    return
   if (error || !data) {
     replaceCompareParam(null)
     return
@@ -373,37 +386,67 @@ async function restoreCompareFromQuery() {
   selectedCompareVersion.value = data
 }
 
-watch(compareVersionId, async (value) => {
+async function loadBaselinePackages(versionId: number, options: { bypassCache?: boolean } = {}) {
   const requestId = ++compareRequestId.value
-  replaceCompareParam(value)
-  if (!value) {
-    baselinePackages.value = []
-    tableLoading.value = false
-    return
-  }
+  compareLoadError.value = null
 
-  const cached = baselinePackagesCache.value[value]
-  if (cached) {
-    baselinePackages.value = cached
-    tableLoading.value = false
-    return
+  if (!options.bypassCache) {
+    const cached = baselinePackagesCache.value[versionId]
+    if (cached) {
+      baselinePackages.value = cached
+      tableLoading.value = false
+      return
+    }
+  }
+  else {
+    delete baselinePackagesCache.value[versionId]
   }
 
   // Clear before the async gap so the summary cards / verdict never show the
   // previous baseline's counts while the new one loads.
   baselinePackages.value = []
   tableLoading.value = true
-  const packages = await fetchBaselinePackages(value)
-  if (requestId !== compareRequestId.value)
+  try {
+    const packages = await fetchBaselinePackages(versionId)
+    if (requestId !== compareRequestId.value)
+      return
+    baselinePackagesCache.value[versionId] = packages
+    baselinePackages.value = packages
+  }
+  catch {
+    if (requestId !== compareRequestId.value)
+      return
+    baselinePackages.value = []
+    compareLoadError.value = t('error-loading-data')
+  }
+  finally {
+    if (requestId === compareRequestId.value)
+      tableLoading.value = false
+  }
+}
+
+async function retryCompareLoad() {
+  if (!compareVersionId.value)
     return
-  baselinePackagesCache.value[value] = packages
-  baselinePackages.value = packages
-  tableLoading.value = false
+  await loadBaselinePackages(compareVersionId.value, { bypassCache: true })
+}
+
+watch(compareVersionId, async (value) => {
+  replaceCompareParam(value)
+  if (!value) {
+    compareRequestId.value += 1
+    compareLoadError.value = null
+    baselinePackages.value = []
+    tableLoading.value = false
+    return
+  }
+
+  await loadBaselinePackages(value)
 })
 
 // Init key derived ONLY from the path params (app + bundle). Watching this
-// instead of route.params/route.path means a query-only navigation — e.g. the
-// ?compare write below — never retriggers page init (which would reset the
+// instead of route.params/route.path means a query-only navigation, such as the
+// ?compare write below, never retriggers page init (which would reset the
 // selection and cause a flash/loop).
 const bundleRouteKey = computed(() => {
   if (!route.path.includes('/bundle/') || !route.path.includes('/dependencies'))
@@ -417,19 +460,26 @@ const bundleRouteKey = computed(() => {
 watch(bundleRouteKey, async (key) => {
   if (!key)
     return
+  const requestId = ++pageLoadRequestId.value
   const [app, bundle] = key.split('::')
+  const bundleId = Number(bundle)
   loading.value = true
   packageId.value = app
-  id.value = Number(bundle)
+  id.value = bundleId
+  version.value = undefined
   baselinePackagesCache.value = {}
   search.value = ''
   resetCompareSelection()
-  await getVersion()
+  const loadedVersion = await getVersion(requestId, app, bundleId)
+  if (requestId !== pageLoadRequestId.value)
+    return
   // Pre-select from ?compare only after the version loads.
-  if (version.value)
-    await restoreCompareFromQuery()
+  if (loadedVersion)
+    await restoreCompareFromQuery(requestId, app, bundleId)
+  if (requestId !== pageLoadRequestId.value)
+    return
   loading.value = false
-  if (!version.value?.name)
+  if (!loadedVersion?.name)
     displayStore.NavTitle = t('bundle')
   displayStore.defaultBack = `/app/${app}/bundles`
 }, { immediate: true })
@@ -488,7 +538,7 @@ watch(bundleRouteKey, async (key) => {
                   </div>
                 </div>
 
-                <div v-else-if="!tableLoading" class="grid w-full grid-cols-2 gap-3 text-right md:w-auto md:grid-cols-4 md:text-left">
+                <div v-else-if="!tableLoading && !compareLoadError" class="grid w-full grid-cols-2 gap-3 text-right md:w-auto md:grid-cols-4 md:text-left">
                   <div class="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-700 dark:border-blue-800 dark:bg-blue-950 dark:text-blue-300">
                     <div class="uppercase tracking-wide">
                       {{ t('dependencies-changed-packages') }}
@@ -524,9 +574,27 @@ watch(bundleRouteKey, async (key) => {
                 </div>
               </div>
 
+              <!-- Compare load error -->
+              <div
+                v-if="compareVersionId && !tableLoading && compareLoadError"
+                role="alert"
+                data-test="dependencies-compare-error"
+                class="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200"
+              >
+                <span>{{ compareLoadError }}</span>
+                <button
+                  type="button"
+                  class="d-btn d-btn-sm d-btn-outline"
+                  data-test="dependencies-compare-retry"
+                  @click="retryCompareLoad"
+                >
+                  {{ t('retry') }}
+                </button>
+              </div>
+
               <!-- Compatibility verdict (only meaningful with a baseline selected) -->
               <div
-                v-if="compareVersionId && !tableLoading && comparisons.length > 0"
+                v-if="compareVersionId && !tableLoading && !compareLoadError && comparisons.length > 0"
                 class="mt-3 rounded-lg border px-4 py-3"
                 :class="compatibilitySummary.compatible
                   ? 'border-emerald-300 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950'

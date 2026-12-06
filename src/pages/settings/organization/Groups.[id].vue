@@ -98,6 +98,7 @@ const canManage = computedAsync(async () => {
 const isLoading = ref(false)
 const isSubmitting = ref(false)
 const showAppDropdown = ref(false)
+let loadGeneration = 0
 
 const group = ref<Group | null>(null)
 const editName = ref('')
@@ -138,7 +139,7 @@ const appRoles = computed(() => roles.value.filter((role: Role) => role.scope_ty
 const appById = computed(() => new Map(apps.value.map((app: OrgApp) => [app.id, app])))
 
 const groupBindings = computed(() =>
-  roleBindings.value.filter((b: RoleBinding) => b.principal_type === 'group' && b.principal_id === groupId.value),
+  roleBindings.value.filter((b: RoleBinding) => b.principal_type === 'group' && b.principal_id === (group.value?.id ?? groupId.value)),
 )
 
 const groupOrgBinding = computed(() =>
@@ -225,18 +226,45 @@ watch(groupId, async (id: string) => {
   if (!id)
     return
   if (id === 'new') {
+    const generation = ++loadGeneration
     group.value = null
     editName.value = ''
     editDescription.value = ''
     selectedOrgRole.value = ''
     pendingAppBindings.value = {}
+    roleBindings.value = []
+    orgMembers.value = []
+    groupMembers.value = []
+    ssoManaged.value = new Map()
     displayStore.NavTitle = t('create-group')
-    await Promise.all([fetchRoles(), fetchApps()])
+    isLoading.value = true
+    try {
+      await organizationStore.awaitInitialLoad()
+      if (generation !== loadGeneration)
+        return
+      const orgId = currentOrganization.value?.gid
+      await Promise.all([
+        fetchRoles(generation),
+        fetchApps(orgId, generation),
+      ])
+    }
+    catch (error) {
+      if (generation !== loadGeneration)
+        return
+      console.error('Error loading group creation data:', error)
+      toast.error(t('error-loading-group-data'))
+    }
+    finally {
+      if (generation === loadGeneration)
+        isLoading.value = false
+    }
   }
   else if (UUID_REGEX.test(id)) {
-    await loadAll()
+    await loadAll(id)
   }
   else {
+    loadGeneration += 1
+    isLoading.value = false
     group.value = null
     editName.value = ''
     editDescription.value = ''
@@ -247,46 +275,74 @@ watch(groupId, async (id: string) => {
   }
 }, { immediate: true })
 
-async function loadAll() {
+async function loadAll(targetGroupId = groupId.value) {
+  const generation = ++loadGeneration
   isLoading.value = true
   try {
+    await organizationStore.awaitInitialLoad()
+    if (generation !== loadGeneration)
+      return
+
+    const loadedGroup = await fetchGroup(targetGroupId, generation)
+    if (generation !== loadGeneration)
+      return
+
+    const orgId = loadedGroup?.org_id ?? currentOrganization.value?.gid
     await Promise.all([
-      fetchGroup(),
-      fetchRoles(),
-      fetchRoleBindings(),
-      fetchApps(),
-      fetchOrgMembers(),
-      currentOrganization.value?.gid ? fetchSsoManagedAccess(currentOrganization.value.gid).then(managed => ssoManaged.value = managed) : undefined,
+      fetchRoles(generation),
+      fetchRoleBindings(orgId, targetGroupId, generation),
+      fetchApps(orgId, generation),
+      fetchOrgMembers(orgId, generation),
+      orgId
+        ? fetchSsoManagedAccess(orgId).then((managed) => {
+            if (generation === loadGeneration)
+              ssoManaged.value = managed
+          })
+        : Promise.resolve().then(() => {
+            if (generation === loadGeneration)
+              ssoManaged.value = new Map()
+          }),
     ])
+    if (generation !== loadGeneration)
+      return
+
     // fetchGroupMembers needs orgMembers loaded first to resolve emails
-    await fetchGroupMembers()
+    await fetchGroupMembers(loadedGroup?.id, generation)
   }
   catch (error) {
+    if (generation !== loadGeneration)
+      return
     console.error('Error loading group data:', error)
     toast.error(t('error-loading-group-data'))
   }
   finally {
-    isLoading.value = false
+    if (generation === loadGeneration)
+      isLoading.value = false
   }
 }
 
-async function fetchGroup() {
+async function fetchGroup(targetGroupId = groupId.value, generation?: number): Promise<Group | null> {
   const { data, error } = await capgo
     .from('groups')
     .select('id, org_id, name, description, created_at')
-    .eq('id', groupId.value)
+    .eq('id', targetGroupId)
     .single()
 
   if (error)
     throw error
 
-  group.value = data as Group
-  editName.value = data.name
-  editDescription.value = data.description ?? ''
-  displayStore.NavTitle = data.name
+  if (generation !== undefined && generation !== loadGeneration)
+    return null
+
+  const loadedGroup = data as Group
+  group.value = loadedGroup
+  editName.value = loadedGroup.name
+  editDescription.value = loadedGroup.description ?? ''
+  displayStore.NavTitle = loadedGroup.name
+  return loadedGroup
 }
 
-async function fetchRoles() {
+async function fetchRoles(generation?: number) {
   const { data, error } = await capgo
     .from('roles')
     .select('id, name, scope_type, description, priority_rank')
@@ -297,23 +353,29 @@ async function fetchRoles() {
   if (error)
     throw error
 
+  if (generation !== undefined && generation !== loadGeneration)
+    return
+
   roles.value = (data || []) as Role[]
 }
 
-async function fetchRoleBindings() {
-  if (!group.value?.org_id && !currentOrganization.value?.gid)
+async function fetchRoleBindings(explicitOrgId?: string, targetGroupId = group.value?.id ?? groupId.value, generation?: number) {
+  const orgId = explicitOrgId ?? group.value?.org_id ?? currentOrganization.value?.gid
+  if (!orgId || !targetGroupId)
     return
 
-  const orgId = group.value?.org_id ?? currentOrganization.value?.gid ?? ''
   const { data, error } = await capgo
     .from('role_bindings')
     .select('id, principal_type, principal_id, scope_type, app_id, role_id, roles(name)')
     .eq('org_id', orgId)
     .eq('principal_type', 'group')
-    .eq('principal_id', groupId.value)
+    .eq('principal_id', targetGroupId)
 
   if (error)
     throw error
+
+  if (generation !== undefined && generation !== loadGeneration)
+    return
 
   roleBindings.value = ((data || []) as any[]).map(row => ({
     id: row.id,
@@ -335,8 +397,8 @@ async function fetchRoleBindings() {
   pendingAppBindings.value = map
 }
 
-async function fetchApps() {
-  const orgId = group.value?.org_id ?? currentOrganization.value?.gid
+async function fetchApps(explicitOrgId?: string, generation?: number) {
+  const orgId = explicitOrgId ?? group.value?.org_id ?? currentOrganization.value?.gid
   if (!orgId)
     return
 
@@ -349,11 +411,14 @@ async function fetchApps() {
   if (error)
     throw error
 
+  if (generation !== undefined && generation !== loadGeneration)
+    return
+
   apps.value = (data || []).filter((app): app is OrgApp => !!app.id)
 }
 
-async function fetchOrgMembers() {
-  const orgId = group.value?.org_id ?? currentOrganization.value?.gid
+async function fetchOrgMembers(explicitOrgId?: string, generation?: number) {
+  const orgId = explicitOrgId ?? group.value?.org_id ?? currentOrganization.value?.gid
   if (!orgId)
     return
 
@@ -363,21 +428,26 @@ async function fetchOrgMembers() {
   if (error)
     throw error
 
+  if (generation !== undefined && generation !== loadGeneration)
+    return
+
   orgMembers.value = ((data || []) as OrgMember[]).filter((m: OrgMember) => !m.is_tmp)
 }
 
-async function fetchGroupMembers() {
-  const id = group.value?.id
-  if (!id)
+async function fetchGroupMembers(targetGroupId = group.value?.id, generation?: number) {
+  if (!targetGroupId)
     return
 
   const { data, error } = await capgo
     .from('group_members')
     .select('user_id')
-    .eq('group_id', id)
+    .eq('group_id', targetGroupId)
 
   if (error)
     throw error
+
+  if (generation !== undefined && generation !== loadGeneration)
+    return
 
   // users table RLS only allows selecting your own row, so we resolve
   // emails from the already-loaded orgMembers list instead of joining
@@ -422,6 +492,8 @@ function onAppRoleChange(appId: string, event: Event) {
 }
 
 async function createGroup() {
+  if (isSubmitting.value)
+    return
   if (!editName.value.trim()) {
     toast.error(t('please-enter-group-name'))
     return
@@ -487,6 +559,8 @@ async function createGroup() {
 }
 
 async function saveGroup() {
+  if (isSubmitting.value)
+    return
   if (!group.value || !editName.value.trim()) {
     toast.error(t('please-enter-group-name'))
     return
@@ -969,7 +1043,7 @@ async function removeMemberFromGroup(userId: string) {
               :search-placeholder="t('search-members')"
               :is-loading="isLoading"
               :auto-reload="false"
-              @reload="fetchGroupMembers"
+              @reload="() => fetchGroupMembers()"
               @add="openAddMembersModal"
             />
           </div>

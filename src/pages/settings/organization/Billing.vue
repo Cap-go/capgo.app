@@ -94,8 +94,10 @@ async function loadOverview() {
   const id = orgId.value
   overview.value = null
   loadFailed.value = false
-  if (!id)
+  if (!id) {
+    isLoading.value = false
     return
+  }
   isLoading.value = true
   if (!await checkPermissions('org.read_billing', { orgId: id })) {
     if (run === loadRun) {
@@ -120,15 +122,19 @@ async function loadOverview() {
   }
 }
 
-async function requireUpdateBilling() {
-  if (orgId.value && await checkPermissions('org.update_billing', { orgId: orgId.value }))
+async function requireUpdateBilling(targetOrgId = orgId.value) {
+  if (targetOrgId && await checkPermissions('org.update_billing', { orgId: targetOrgId }))
     return true
-  permissionModal.value = 'org.update_billing'
+  if (orgId.value === targetOrgId)
+    permissionModal.value = 'org.update_billing'
   return false
 }
 
 async function openCardForm(mode: 'setup' | 'backup' = 'setup') {
-  if (await requireUpdateBilling())
+  const id = orgId.value
+  if (!id)
+    return
+  if (await requireUpdateBilling(id) && orgId.value === id)
     showCardModal.value = mode
 }
 
@@ -141,7 +147,7 @@ async function removeBackup() {
   // Lock before the async permission check so double clicks send one request.
   isRemovingBackup.value = true
   try {
-    if (!await requireUpdateBilling())
+    if (!await requireUpdateBilling(id) || orgId.value !== id)
       return
     const cards = await removeBackupCard(id, backup.id)
     if (orgId.value !== id)
@@ -164,7 +170,10 @@ async function removeBackup() {
 }
 
 async function openCancel() {
-  if (await requireUpdateBilling())
+  const id = orgId.value
+  if (!id)
+    return
+  if (await requireUpdateBilling(id) && orgId.value === id)
     showCancelModal.value = true
 }
 
@@ -176,19 +185,24 @@ async function refreshOrganization() {
 }
 
 async function payNow() {
-  if (!await requireUpdateBilling() || isPaying.value)
+  const id = orgId.value
+  if (!id || isPaying.value)
     return
-  // No saved card: go straight to the card form.
-  if (!card.value) {
-    if (canEnterCard.value)
-      showCardModal.value = 'invoice'
-    else
-      toast.error(t('billing-payment-failed'))
-    return
-  }
   isPaying.value = true
   try {
-    const result = await payOpenInvoice(orgId.value)
+    if (!await requireUpdateBilling(id) || orgId.value !== id)
+      return
+    // No saved card: go straight to the card form.
+    if (!card.value) {
+      if (canEnterCard.value)
+        showCardModal.value = 'invoice'
+      else
+        toast.error(t('billing-payment-failed'))
+      return
+    }
+    const result = await payOpenInvoice(id)
+    if (orgId.value !== id)
+      return
     if (result.status === 'paid') {
       toast.success(t('billing-invoice-paid'))
       await Promise.all([loadOverview(), refreshOrganization()])
@@ -205,7 +219,8 @@ async function payNow() {
   }
   catch (error) {
     console.error('Cannot pay invoice', error)
-    toast.error(t('billing-payment-failed'))
+    if (orgId.value === id)
+      toast.error(t('billing-payment-failed'))
   }
   finally {
     isPaying.value = false
@@ -213,17 +228,23 @@ async function payNow() {
 }
 
 async function resume() {
-  if (!await requireUpdateBilling() || isResuming.value)
+  const id = orgId.value
+  if (!id || isResuming.value)
     return
   isResuming.value = true
   try {
-    await resumeSubscription(orgId.value)
+    if (!await requireUpdateBilling(id) || orgId.value !== id)
+      return
+    await resumeSubscription(id)
+    if (orgId.value !== id)
+      return
     toast.success(t('billing-resume-success'))
     await Promise.all([loadOverview(), refreshOrganization()])
   }
   catch (error) {
     console.error('Cannot resume subscription', error)
-    toast.error(t('billing-resume-error'))
+    if (orgId.value === id)
+      toast.error(t('billing-resume-error'))
   }
   finally {
     isResuming.value = false
@@ -234,23 +255,27 @@ async function resume() {
 // overview reload failed. id pins the org the user started from.
 async function startTrialPlan(options: { id?: string, cardSaved?: boolean } = {}) {
   const id = options.id ?? orgId.value
-  if (!id || !await requireUpdateBilling() || isUpdatingTrialPlan.value)
+  if (!id || isUpdatingTrialPlan.value)
     return
-  if (!card.value && !options.cardSaved) {
-    scheduleAfterCardSave = true
-    showCardModal.value = 'setup'
-    return
-  }
   isUpdatingTrialPlan.value = true
   try {
+    if (!await requireUpdateBilling(id) || orgId.value !== id)
+      return
+    if (!card.value && !options.cardSaved) {
+      scheduleAfterCardSave = true
+      showCardModal.value = 'setup'
+      return
+    }
     const { plan } = await scheduleTrialPlan(id)
+    if (orgId.value !== id)
+      return
     toast.success(t('trial-plan-scheduled', { plan: plan.planName, date: formatLocalDate(plan.startsAt) }))
-    if (id === orgId.value)
-      await loadOverview()
+    await loadOverview()
   }
   catch (error) {
     console.error('Cannot schedule trial plan', error)
-    toast.error(t('trial-plan-schedule-error'))
+    if (orgId.value === id)
+      toast.error(t('trial-plan-schedule-error'))
   }
   finally {
     isUpdatingTrialPlan.value = false
@@ -258,17 +283,23 @@ async function startTrialPlan(options: { id?: string, cardSaved?: boolean } = {}
 }
 
 async function stopTrialPlan() {
-  if (!await requireUpdateBilling() || isUpdatingTrialPlan.value)
+  const id = orgId.value
+  if (!id || isUpdatingTrialPlan.value)
     return
   isUpdatingTrialPlan.value = true
   try {
-    await cancelTrialPlan(orgId.value)
+    if (!await requireUpdateBilling(id) || orgId.value !== id)
+      return
+    await cancelTrialPlan(id)
+    if (orgId.value !== id)
+      return
     toast.success(t('trial-plan-canceled'))
     await loadOverview()
   }
   catch (error) {
     console.error('Cannot cancel trial plan', error)
-    toast.error(t('trial-plan-cancel-error'))
+    if (orgId.value === id)
+      toast.error(t('trial-plan-cancel-error'))
   }
   finally {
     isUpdatingTrialPlan.value = false
@@ -276,7 +307,10 @@ async function stopTrialPlan() {
 }
 
 async function openStartNow() {
-  if (!await requireUpdateBilling() || isUpdatingTrialPlan.value)
+  const id = orgId.value
+  if (!id || isUpdatingTrialPlan.value)
+    return
+  if (!await requireUpdateBilling(id) || orgId.value !== id || isUpdatingTrialPlan.value)
     return
   showStartNowModal.value = true
 }
@@ -329,6 +363,9 @@ watch(orgId, () => {
   permissionModal.value = null
   trialPlanOfferOrgId.value = null
   showStartNowModal.value = false
+  showCancelModal.value = false
+  showCardModal.value = null
+  scheduleAfterCardSave = false
   void loadOverview()
 })
 
@@ -337,7 +374,15 @@ onMounted(async () => {
     await router.replace('/settings/organization/usage')
     return
   }
-  await organizationStore.awaitInitialLoad()
+  try {
+    await organizationStore.awaitInitialLoad()
+  }
+  catch (error) {
+    console.error('Cannot load organizations for billing', error)
+    loadFailed.value = true
+    isLoading.value = false
+    return
+  }
   // `?oid=<org>` (billing emails): open that org's billing, then drop the param.
   const linkedOrgId = route.query.oid
   if (typeof linkedOrgId === 'string' && linkedOrgId) {

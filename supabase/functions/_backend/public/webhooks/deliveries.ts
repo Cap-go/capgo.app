@@ -2,7 +2,7 @@ import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { WebhookDeliveryPayload } from '../../utils/webhook.ts'
 import { z } from 'zod'
-import { numberLikeSchema, safeParseSchema } from '../../utils/schema_validation.ts'
+import { integerLikeSchema, safeParseSchema } from '../../utils/schema_validation.ts'
 import { simpleError } from '../../utils/hono.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
 import { queryJson, queryJsonOne } from '../../utils/pg_rls.ts'
@@ -15,10 +15,15 @@ import {
 } from '../../utils/webhook.ts'
 import { checkWebhookPermissionV2 } from './index.ts'
 
+const nonNegativePageSchema = integerLikeSchema.refine(
+  value => Number.isSafeInteger(value) && value >= 0,
+  { message: 'Page must be a non-negative integer' },
+)
+
 const getDeliveriesSchema = z.object({
   orgId: z.string(),
   webhookId: z.string(),
-  page: numberLikeSchema.optional(),
+  page: nonNegativePageSchema.optional(),
   status: z.string().optional(),
 })
 
@@ -62,33 +67,37 @@ export async function getDeliveries(c: Context<MiddlewareKeyVariables>, bodyRaw:
     const where = body.status ? 'webhook_id = $1 AND status = $2' : 'webhook_id = $1'
     const filterParams: unknown[] = body.status ? [body.webhookId, body.status] : [body.webhookId]
 
-    let data: unknown[]
+    let rows: unknown[]
     try {
-      data = await queryJson(
+      rows = await queryJson(
         pg,
         `SELECT * FROM public.webhook_deliveries WHERE ${where} ORDER BY created_at DESC LIMIT $${filterParams.length + 1} OFFSET $${filterParams.length + 2}`,
-        [...filterParams, DELIVERIES_PER_PAGE, from],
+        [...filterParams, DELIVERIES_PER_PAGE + 1, from],
       )
     }
     catch (error) {
       throw simpleError('cannot_get_deliveries', 'Cannot get deliveries', { error })
     }
 
+    const hasMoreFromQuery = rows.length > DELIVERIES_PER_PAGE
+    const deliveries = rows.slice(0, DELIVERIES_PER_PAGE)
+
     // Get total count for pagination (include status filter)
     const count = await queryJsonOne<{ count: number }>(pg, `SELECT count(*)::int AS count FROM public.webhook_deliveries WHERE ${where}`, filterParams)
       .then(row => row?.count ?? null)
       .catch(() => null)
 
-    const totalCount = count ?? 0
     const nextPageStart = (page + 1) * DELIVERIES_PER_PAGE
+    const totalCount = count !== null ? count : from + deliveries.length + (hasMoreFromQuery ? 1 : 0)
+    const hasMore = count !== null ? nextPageStart < totalCount : hasMoreFromQuery
 
     return c.json({
-      deliveries: data,
+      deliveries,
       pagination: {
         page,
         per_page: DELIVERIES_PER_PAGE,
         total: totalCount,
-        has_more: nextPageStart < totalCount,
+        has_more: hasMore,
       },
     })
   }
@@ -138,15 +147,18 @@ export async function retryDelivery(c: Context<MiddlewareKeyVariables>, bodyRaw:
   if (urlError)
     throw simpleError('invalid_url', urlError, { urlInfo: getWebhookLogUrlMetadata(webhook.url) })
 
-  // Reset delivery status and queue for retry
+  // Reset delivery status atomically so concurrent retries cannot double-enqueue.
   const pg = await getPgClient(c)
+  let updatedCount = 0
   try {
-    await pg.query(
+    const result = await pg.query<{ id: string }>(
       `UPDATE public.webhook_deliveries
        SET status = 'pending', attempt_count = 0, response_status = NULL, response_body = NULL, completed_at = NULL, duration_ms = NULL, next_retry_at = NULL
-       WHERE id = $1`,
-      [body.deliveryId],
+       WHERE id = $1 AND org_id = $2 AND status = 'failed'
+       RETURNING id`,
+      [body.deliveryId, body.orgId],
     )
+    updatedCount = result.rowCount ?? result.rows.length
   }
   catch (updateError) {
     throw simpleError('cannot_reset_delivery', 'Cannot reset delivery for retry', {
@@ -158,14 +170,51 @@ export async function retryDelivery(c: Context<MiddlewareKeyVariables>, bodyRaw:
     closeClient(c, pg)
   }
 
-  // Queue for immediate delivery
-  await queueWebhookDelivery(
-    c,
-    delivery.id,
-    webhook.id,
-    webhook.url,
-    delivery.request_payload as WebhookDeliveryPayload,
-  )
+  if (updatedCount === 0) {
+    throw simpleError('delivery_not_failed', 'Only failed deliveries can be retried', {
+      deliveryId: body.deliveryId,
+    })
+  }
+
+  // Queue for immediate delivery; roll back to failed if queueing throws so the row is not wedged in pending.
+  try {
+    await queueWebhookDelivery(
+      c,
+      delivery.id,
+      webhook.id,
+      webhook.url,
+      delivery.request_payload as WebhookDeliveryPayload,
+    )
+  }
+  catch (queueError) {
+    const rollbackPg = await getPgClient(c).catch(() => null)
+    if (rollbackPg) {
+      try {
+        await rollbackPg.query(
+          `UPDATE public.webhook_deliveries
+           SET status = 'failed', attempt_count = $3, response_status = $4, response_body = $5, completed_at = $6, duration_ms = $7, next_retry_at = $8
+           WHERE id = $1 AND org_id = $2 AND status = 'pending'`,
+          [
+            body.deliveryId,
+            body.orgId,
+            delivery.attempt_count,
+            delivery.response_status,
+            delivery.response_body,
+            delivery.completed_at,
+            delivery.duration_ms,
+            delivery.next_retry_at,
+          ],
+        )
+      }
+      catch {
+        // Best-effort rollback; preserve the original queue error.
+      }
+      finally {
+        closeClient(c, rollbackPg)
+      }
+    }
+    throw queueError
+  }
 
   return c.json({
     status: 'Delivery queued for retry',
