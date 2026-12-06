@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useId, useTemplateRef, watch } from 'vue'
+import { onMounted, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import IconExternalLink from '~icons/heroicons/arrow-top-right-on-square'
 import IconInformationCircle from '~icons/heroicons/information-circle'
@@ -47,6 +47,11 @@ watch(open, (value) => {
     void openPanel()
   else
     closePanel()
+})
+// v-model:open can start true: open once the trigger is in the DOM.
+onMounted(() => {
+  if (open.value && !isOpen.value)
+    void openPanel()
 })
 </script>
 
