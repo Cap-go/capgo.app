@@ -1,14 +1,75 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import type { TableColumn } from '~/components/comp_def'
+import { computed, h, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { toast } from 'vue-sonner'
+import IconTrash from '~icons/heroicons/trash'
 import { invokeCapgoApi } from '~/services/capgoApi'
+import { formatDate } from '~/services/date'
+import { checkPermissions } from '~/services/permissions'
+import { useDialogV2Store } from '~/stores/dialogv2'
+
+type Platform = 'ios' | 'android'
+
+interface ProvisioningProfileSummary {
+  bundle_id: string
+  name: string
+  expires_at: string | null
+}
+
+interface CredentialsSummary {
+  platform: Platform
+  keys: string[]
+  missing: string[]
+  ios_distribution?: string
+  app_store_connect_team_id?: string
+  ios_upload_auth?: 'app_store_connect_api_key' | 'app_specific_password' | 'none'
+  provisioning_profiles?: ProvisioningProfileSummary[]
+  play_store_upload?: boolean
+}
+
+interface PlatformStatus {
+  platform: Platform
+  configured: boolean
+  created_at?: string
+  updated_at?: string
+  summary?: CredentialsSummary
+}
+
+interface StoredRow {
+  platform: Platform
+  updated_at: string
+  summary: CredentialsSummary
+}
 
 const props = defineProps<{ appId: string }>()
 const { t } = useI18n()
-const platform = ref<'ios' | 'android'>('ios')
+const dialogStore = useDialogV2Store()
+
+const PLATFORM_LABELS: Record<Platform, string> = { ios: 'iOS', android: 'Android' }
+const PLATFORM_ORDER: Platform[] = ['ios', 'android']
+const EXPIRY_WARNING_MS = 30 * 24 * 60 * 60 * 1000
+
+const rows = ref<StoredRow[]>([])
+const loading = ref(true)
+const canManage = ref(false)
+const search = ref('')
+const currentPage = ref(1)
+const ADD_DIALOG_ID = 'signing-add'
+const SAVE_BUTTON_ID = 'signing-save'
+const DELETE_DIALOG_ID = 'signing-delete'
+// Bumped on every dialog this component opens, so a Save or delete that finishes late
+// only closes the dialog that started it, never one opened after it was dismissed.
+let dialogSeq = 0
+function ownsDialog(id: string, seq: number) {
+  return seq === dialogSeq && dialogStore.showDialog && dialogStore.dialogOptions?.id === id
+}
+const addForm = ref<HTMLFormElement>()
+
+const platform = ref<Platform>('ios')
 const busy = ref(false)
+const loadFailed = ref(false)
 const feedback = ref('')
-const feedbackIsError = ref(false)
 const fields = {
   ios: [
     ['BUILD_CERTIFICATE_BASE64', '.p12', 'signing-certificate'],
@@ -28,6 +89,288 @@ const fields = {
     ['KEYSTORE_STORE_PASSWORD', 'password', 'signing-store-password'],
     ['PLAY_CONFIG_JSON', '.json', 'signing-play-account'],
   ],
+}
+
+const visibleRows = computed(() => {
+  const query = search.value.trim().toLowerCase()
+  if (!query)
+    return rows.value
+  return rows.value.filter(row => PLATFORM_LABELS[row.platform].toLowerCase().includes(query)
+    || row.summary.keys.some(key => key.toLowerCase().includes(query)))
+})
+
+const LOAD_FAILED_TOAST = 'signing-load-failed'
+// Bumped by every load and every successful write, so a stale read never overwrites newer rows.
+let rowsVersion = 0
+// The newest load owns the loading flag, so an older reload finishing late cannot clear it.
+let activeLoad = 0
+let unmounted = false
+
+// Hyperdrive caches the stored-rows SELECT for about 60s and we never bypass it, so a reload right
+// after a save or delete can return the older snapshot. Remember our own writes long enough for
+// that cache to expire and lay them over what a reload returns. null marks a deleted platform.
+const RECENT_WRITE_MS = 90_000
+const recentWrites = new Map<Platform, { row: StoredRow | null, at: number, deletedVersion?: string }>()
+
+/**
+ * A delete is remembered with the deleted row's `updated_at` (server clock, from the DELETE
+ * response): cached copies up to that version stay hidden, a row written after it is shown.
+ */
+function rememberWrite(target: Platform, row: StoredRow | null, deletedVersion?: string) {
+  recentWrites.set(target, { row, at: Date.now(), deletedVersion })
+}
+
+function withRecentWrites(fetched: StoredRow[]) {
+  const now = Date.now()
+  const merged = new Map(fetched.map(row => [row.platform, row]))
+  for (const [target, write] of recentWrites) {
+    if (now - write.at > RECENT_WRITE_MS) {
+      recentWrites.delete(target)
+      continue
+    }
+    const current = merged.get(target)
+    if (write.row) {
+      if (!current || Date.parse(current.updated_at) < Date.parse(write.row.updated_at))
+        merged.set(target, write.row)
+    }
+    else if (current && (!write.deletedVersion || Date.parse(current.updated_at) <= Date.parse(write.deletedVersion))) {
+      // Hide only the version the delete removed (or older); one recreated after it is newer.
+      merged.delete(target)
+    }
+  }
+  return [...merged.values()].sort((a, b) => PLATFORM_ORDER.indexOf(a.platform) - PLATFORM_ORDER.indexOf(b.platform))
+}
+
+/** After a write: drop pending reads, and re-read if one was running (it may hold platforms not shown yet). */
+function afterWrite() {
+  const readPending = loading.value
+  rowsVersion++
+  if (readPending && !unmounted)
+    void loadCredentials()
+}
+
+async function loadCredentials() {
+  const version = ++rowsVersion
+  activeLoad = version
+  loading.value = true
+  try {
+    const { data, error } = await invokeCapgoApi<{ platforms: PlatformStatus[] }>(`build/credentials/session?app_id=${encodeURIComponent(props.appId)}`, { method: 'GET' })
+    if (version !== rowsVersion)
+      return
+    if (error || !data)
+      throw error ?? new Error('empty-response')
+    loadFailed.value = false
+    toast.dismiss(LOAD_FAILED_TOAST)
+    rows.value = withRecentWrites(data.platforms
+      .filter((status): status is PlatformStatus & { summary: CredentialsSummary, updated_at: string } => status.configured && !!status.summary && !!status.updated_at)
+      .map(status => ({ platform: status.platform, updated_at: status.updated_at, summary: status.summary })))
+  }
+  catch (error) {
+    if (version !== rowsVersion)
+      return
+    console.error('Cannot load stored signing credentials', error)
+    // Keep any rows already shown; the empty state then says the load failed, not that nothing is stored.
+    loadFailed.value = true
+    // A sticky shared toast stays visible next to stale rows or a filtered view until a reload succeeds.
+    toast.error(t('signing-load-failed'), { id: LOAD_FAILED_TOAST, duration: Number.POSITIVE_INFINITY, dismissible: false, closeButton: false })
+  }
+  finally {
+    if (activeLoad === version)
+      loading.value = false
+  }
+}
+
+function profileExpiryClass(expiresAt: string | null) {
+  if (!expiresAt)
+    return 'text-slate-500 dark:text-slate-400'
+  const remaining = new Date(expiresAt).getTime() - Date.now()
+  if (remaining <= 0)
+    return 'text-rose-700 dark:text-rose-300 font-semibold'
+  if (remaining <= EXPIRY_WARNING_MS)
+    return 'text-amber-700 dark:text-amber-300 font-semibold'
+  return 'text-slate-500 dark:text-slate-400'
+}
+
+function profileExpiryText(expiresAt: string | null) {
+  if (!expiresAt)
+    return t('signing-profile-expiry-unknown')
+  const date = formatDate(expiresAt)
+  return new Date(expiresAt).getTime() <= Date.now()
+    ? t('signing-profile-expired', { date })
+    : t('signing-profile-expires', { date })
+}
+
+function uploadText(summary: CredentialsSummary) {
+  if (summary.platform === 'android')
+    return summary.play_store_upload ? t('signing-play-upload-on') : t('signing-play-upload-off')
+  if (summary.ios_upload_auth === 'app_store_connect_api_key')
+    return t('signing-upload-api-key')
+  if (summary.ios_upload_auth === 'app_specific_password')
+    return t('signing-upload-app-password')
+  return t('signing-upload-none')
+}
+
+function platformCell(row: StoredRow) {
+  const summary = row.summary
+  const lines: string[] = []
+  if (summary.ios_distribution)
+    lines.push(t('signing-distribution', { value: summary.ios_distribution }))
+  if (summary.app_store_connect_team_id)
+    lines.push(t('signing-team', { value: summary.app_store_connect_team_id }))
+  lines.push(uploadText(summary))
+  lines.push(t('signing-updated', { date: formatDate(row.updated_at) }))
+  return h('div', { class: 'flex flex-col gap-0.5 md:min-w-32 md:max-w-56 whitespace-normal' }, [
+    h('span', { class: 'font-semibold text-slate-900 dark:text-white' }, PLATFORM_LABELS[row.platform]),
+    // Details stay on wider screens; phones keep the row to platform, status and delete.
+    ...lines.map(line => h('span', { class: 'hidden md:block text-xs text-slate-500 dark:text-slate-400' }, line)),
+  ])
+}
+
+function profilesCell(row: StoredRow) {
+  const profiles = row.summary.provisioning_profiles ?? []
+  if (!profiles.length)
+    return h('span', { class: 'text-slate-400 dark:text-slate-500' }, '-')
+  return h('ul', { 'class': 'flex flex-col gap-1 text-sm whitespace-normal', 'data-test': 'signing-profiles' }, profiles.map(profile => h('li', { title: profile.name }, [
+    h('span', { class: 'font-mono' }, profile.bundle_id),
+    h('span', { class: ['block text-xs', profileExpiryClass(profile.expires_at)] }, profileExpiryText(profile.expires_at)),
+  ])))
+}
+
+function keysCell(row: StoredRow) {
+  return h('div', { 'class': 'flex flex-wrap gap-1 w-60 whitespace-normal', 'data-test': 'signing-keys' }, row.summary.keys.map(key => h('code', {
+    class: 'px-1.5 py-0.5 text-[11px] leading-4 rounded bg-slate-100 text-slate-700 dark:bg-white/10 dark:text-slate-200',
+  }, key)))
+}
+
+/** Profiles that expired or expire within 30 days: surfaced in the status column, which stays visible on mobile. */
+function expiringProfiles(row: StoredRow) {
+  return (row.summary.provisioning_profiles ?? []).filter(profile => profile.expires_at && new Date(profile.expires_at).getTime() - Date.now() <= EXPIRY_WARNING_MS)
+}
+
+function statusCell(row: StoredRow) {
+  const status = row.summary.missing.length
+    ? h('span', { class: 'text-sm text-amber-700 dark:text-amber-300 break-words' }, t('signing-missing', { keys: row.summary.missing.join(', ') }))
+    : h('span', { class: 'font-semibold text-emerald-700 dark:text-emerald-300 whitespace-nowrap' }, t('signing-ready'))
+  // Phones hide the profiles column, so the expiry warning repeats here below md.
+  const warnings = expiringProfiles(row).map(profile => h('span', { class: ['block md:hidden text-xs', profileExpiryClass(profile.expires_at)] }, t('signing-profile-expiring', { bundle: profile.bundle_id, expiry: profileExpiryText(profile.expires_at) })))
+  return h('div', { 'class': 'flex flex-col gap-0.5 max-w-36 md:max-w-48 whitespace-normal', 'data-test': 'signing-status' }, [status, ...warnings])
+}
+
+const columns = computed<TableColumn<StoredRow>[]>(() => [
+  { label: t('platform'), key: 'platform', mobile: true, head: true, renderFunction: platformCell },
+  { label: t('signing-build-status'), key: 'status', mobile: true, renderFunction: statusCell },
+  { label: t('signing-profiles'), key: 'profiles', renderFunction: profilesCell },
+  { label: t('signing-stored-keys'), key: 'keys', renderFunction: keysCell },
+  {
+    label: t('action'),
+    key: 'action',
+    mobile: true,
+    actions: [
+      {
+        icon: IconTrash,
+        title: row => t('signing-delete-title', { platform: PLATFORM_LABELS[row.platform] }),
+        testId: row => `signing-delete-${row.platform}`,
+        visible: () => canManage.value,
+        onClick: row => deleteCredentials(row.platform),
+      },
+    ],
+  },
+])
+
+async function deleteCredentials(target: Platform) {
+  const label = PLATFORM_LABELS[target]
+  const seq = ++dialogSeq
+  dialogStore.openDialog({
+    id: DELETE_DIALOG_ID,
+    title: t('alert-confirm-delete'),
+    description: t('signing-delete-confirm', { platform: label }),
+    buttons: [
+      { text: t('button-cancel'), role: 'cancel' },
+      {
+        text: t('button-delete'),
+        role: 'danger',
+        handler: async () => {
+          if (!await removeCredentials(target, label)) {
+            // Another save or delete holds the lock: nothing was deleted, so keep the confirmation open.
+            toast.info(t('signing-busy'))
+            return false
+          }
+          return ownsDialog(DELETE_DIALOG_ID, seq)
+        },
+      },
+    ],
+  })
+  return dialogStore.onDialogDismiss()
+}
+
+/** Returns false when another mutation holds the lock and nothing was attempted. */
+async function removeCredentials(target: Platform, label: string) {
+  // Save and delete share one lock so their responses cannot land out of order.
+  if (busy.value)
+    return false
+  busy.value = true
+  try {
+    const { data, error } = await invokeCapgoApi<{ deleted_updated_at?: string }>('build/credentials/session', {
+      method: 'DELETE',
+      retries: 0,
+      body: { app_id: props.appId, platform: target },
+    })
+    if (error) {
+      console.error('Cannot delete stored signing credentials', error)
+      toast.error(t('signing-delete-failed', { platform: label }))
+      return true
+    }
+    rows.value = rows.value.filter(row => row.platform !== target)
+    rememberWrite(target, null, data?.deleted_updated_at)
+    afterWrite()
+    toast.success(t('signing-deleted', { platform: label }))
+  }
+  finally {
+    busy.value = false
+  }
+  return true
+}
+
+function openForm() {
+  // Start on a platform that has nothing stored yet; otherwise keep the current choice.
+  const stored = new Set(rows.value.map(row => row.platform))
+  // A pending save owns the platform choice until it finishes.
+  if (!busy.value && stored.has(platform.value)) {
+    const empty = PLATFORM_ORDER.find(candidate => !stored.has(candidate))
+    if (empty)
+      platform.value = empty
+  }
+  feedback.value = ''
+  // Same pattern as "Add channel": the form lives in DialogV2, never inline under the table.
+  const seq = ++dialogSeq
+  dialogStore.openDialog({
+    id: ADD_DIALOG_ID,
+    title: t('signing-add-title'),
+    description: t('signing-add-hint'),
+    size: 'lg',
+    buttons: [
+      { text: t('button-cancel'), role: 'cancel' },
+      {
+        text: t('save'),
+        id: SAVE_BUTTON_ID,
+        role: 'primary',
+        // Keep the dialog open on failure so the error shows and the fields can be fixed.
+        // If it was dismissed while saving, do not close whatever dialog is open now.
+        handler: async () => {
+          const saved = await save()
+          return saved && ownsDialog(ADD_DIALOG_ID, seq)
+        },
+      },
+    ],
+  })
+  return dialogStore.onDialogDismiss()
+}
+
+// Enter in a field runs the dialog's Save button, with its pending and disabled guards.
+function submitAddForm() {
+  const button = dialogStore.dialogOptions?.buttons?.find(candidate => candidate.id === SAVE_BUTTON_ID)
+  if (button)
+    void dialogStore.closeDialog(button)
 }
 
 async function encodeFile(file: File) {
@@ -80,72 +423,120 @@ async function buildCredentialsPayload(values: FormData, currentPlatform: keyof 
   return credentials
 }
 
-async function save(event: SubmitEvent) {
-  if (busy.value)
-    return
-  const form = event.currentTarget as HTMLFormElement
+async function save(): Promise<boolean> {
+  const form = addForm.value
+  if (busy.value || !form)
+    return false
   const values = new FormData(form)
+  // Fixed before any await: the dialog can be dismissed and reopened on another platform meanwhile.
+  const target = platform.value
   busy.value = true
   feedback.value = ''
-  feedbackIsError.value = false
   try {
-    const credentials = await buildCredentialsPayload(values, platform.value)
-    const { error } = await invokeCapgoApi('build/credentials/session', {
+    const credentials = await buildCredentialsPayload(values, target)
+    const { data, error } = await invokeCapgoApi<{ platform: Platform, updated_at: string, summary: CredentialsSummary }>('build/credentials/session', {
       method: 'PUT',
       retries: 0,
-      body: { app_id: props.appId, platform: platform.value, mode: 'merge', credentials },
+      body: { app_id: props.appId, platform: target, mode: 'merge', credentials },
     })
-    if (error)
-      throw error
-    form.reset()
-    feedbackIsError.value = false
-    feedback.value = 'signing-saved'
+    if (error || !data)
+      throw error ?? new Error('empty-response')
+    // The write returns the stored summary: show it without waiting for another read.
+    const saved: StoredRow = { platform: data.platform, updated_at: data.updated_at, summary: data.summary }
+    rememberWrite(saved.platform, saved)
+    rows.value = [...rows.value.filter(row => row.platform !== saved.platform), saved]
+      .sort((a, b) => PLATFORM_ORDER.indexOf(a.platform) - PLATFORM_ORDER.indexOf(b.platform))
+    afterWrite()
+    toast.success(t('signing-saved'))
+    return true
   }
   catch (error) {
-    feedbackIsError.value = true
     const message = error instanceof Error ? error.message : ''
     feedback.value = SAVE_ERROR_FEEDBACK[message] ?? 'signing-save-failed'
+    return false
   }
   finally {
     busy.value = false
   }
 }
+
+async function init() {
+  // Remembered writes belong to the previous app.
+  recentWrites.clear()
+  const allowed = await checkPermissions('app.update_settings', { appId: props.appId })
+  if (unmounted)
+    return
+  canManage.value = allowed
+  await loadCredentials()
+}
+
+onMounted(init)
+onUnmounted(() => {
+  // Drop any pending load so it cannot raise the sticky failure toast after the tab is gone.
+  unmounted = true
+  rowsVersion++
+  toast.dismiss(LOAD_FAILED_TOAST)
+})
+watch(() => props.appId, init)
 </script>
 
 <template>
-  <section id="signing-credentials" class="mb-6 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6 dark:border-white/10 dark:bg-slate-800/60" data-test="signing-credentials">
-    <h2 class="text-lg font-semibold">
-      {{ t('signing-credentials') }}
-      <span class="ml-2 px-2 py-0.5 align-middle text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>
-    </h2>
-    <label class="mt-4 block">
-      {{ t('platform') }}
-      <select v-model="platform" class="d-select d-select-bordered" :disabled="busy" @change="feedback = ''">
-        <option value="ios">iOS</option>
-        <option value="android">Android</option>
-      </select>
-    </label>
-    <form :key="platform" autocomplete="off" @submit.prevent="save">
-      <fieldset :disabled="busy" class="grid gap-3 py-4">
-        <label v-for="[key, type, label] in fields[platform]" :key="key" class="grid gap-1">
-          {{ t(label) }}
-          <input v-if="type.startsWith('.')" :name="key" type="file" :accept="type" class="d-file-input d-file-input-bordered">
-          <input v-else :name="key" :type="type" class="d-input d-input-bordered">
-          <span v-if="key === 'P12_PASSWORD'" class="text-xs text-gray-500 dark:text-gray-400">{{ t('signing-certificate-password-hint') }}</span>
+  <section id="signing-credentials" class="mb-6" data-test="signing-credentials">
+    <div class="mb-3">
+      <h2 class="text-lg font-semibold">
+        {{ t('signing-credentials') }}
+        <span class="ml-2 px-2 py-0.5 align-middle text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>
+      </h2>
+      <p class="mt-1 text-sm text-slate-600 dark:text-slate-300">
+        {{ t('signing-credentials-description') }}
+      </p>
+    </div>
+
+    <div class="flex flex-col overflow-hidden bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10" data-test="signing-credentials-table">
+      <DataTable
+        v-model:search="search"
+        v-model:current-page="currentPage"
+        :columns="columns"
+        :element-list="visibleRows"
+        :is-loading="loading"
+        :auto-reload="false"
+        :total="visibleRows.length"
+        :offset="10"
+        :show-add="canManage"
+        add-button-test-id="signing-add"
+        :search-placeholder="t('search-signing-credentials')"
+        :empty-description="loadFailed ? t('signing-load-failed') : t('signing-empty-state')"
+        @add="openForm"
+        @reload="loadCredentials"
+        @reset="loadCredentials"
+      />
+    </div>
+
+    <Teleport v-if="dialogStore.showDialog && dialogStore.dialogOptions?.id === ADD_DIALOG_ID" defer to="#dialog-v2-content">
+      <div class="space-y-4" data-test="signing-add-form">
+        <label class="block">
+          {{ t('platform') }}
+          <select v-model="platform" class="d-select d-select-bordered w-full" :disabled="busy" @change="feedback = ''">
+            <option value="ios">iOS</option>
+            <option value="android">Android</option>
+          </select>
         </label>
-        <button type="submit" class="d-btn d-btn-primary justify-self-start" :aria-busy="busy ? 'true' : 'false'">
-          <span v-if="busy" class="d-loading d-loading-spinner d-loading-xs" aria-hidden="true" />
-          {{ t('save') }}
-        </button>
-      </fieldset>
-    </form>
-    <output
-      v-if="feedback"
-      :role="feedbackIsError ? 'alert' : 'status'"
-      class="mt-2 block text-sm"
-      :class="feedbackIsError ? 'text-rose-700 dark:text-rose-300' : 'text-emerald-700 dark:text-emerald-300'"
-    >
-      {{ t(feedback) }}
-    </output>
+        <form ref="addForm" :key="platform" autocomplete="off" @submit.prevent="submitAddForm">
+          <fieldset :disabled="busy" class="grid gap-3">
+            <label v-for="[key, type, label] in fields[platform]" :key="key" class="grid gap-1">
+              {{ t(label) }}
+              <input v-if="type.startsWith('.')" :name="key" type="file" :accept="type" class="d-file-input d-file-input-bordered w-full">
+              <input v-else :name="key" :type="type" class="d-input d-input-bordered w-full">
+              <span v-if="key === 'P12_PASSWORD'" class="text-xs text-gray-500 dark:text-gray-400">{{ t('signing-certificate-password-hint') }}</span>
+            </label>
+          </fieldset>
+          <!-- Enables Enter-to-submit; the visible Save lives in the dialog footer. -->
+          <button type="submit" class="sr-only" tabindex="-1" aria-hidden="true" />
+        </form>
+        <output v-if="feedback" role="alert" class="block text-sm text-rose-700 dark:text-rose-300">
+          {{ t(feedback) }}
+        </output>
+      </div>
+    </Teleport>
   </section>
 </template>

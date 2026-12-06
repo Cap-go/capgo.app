@@ -194,6 +194,44 @@ describe('/build/credentials stored native build credentials', () => {
     expect(await response.text()).not.toContain('test-signing-alias')
   })
 
+  it('lists and deletes stored credentials for an authorized console session only', async () => {
+    const path = `${BASE_URL}/build/credentials/session`
+    const owner = await getAuthHeadersForCredentials('test2@capgo.app', USER_PASSWORD)
+    const outsider = await getAuthHeaders()
+    const stored = await fetch(path, {
+      method: 'PUT',
+      headers: owner,
+      body: JSON.stringify({ app_id: appId, platform: 'android', mode: 'replace', credentials: { ANDROID_KEYSTORE_FILE: Buffer.from(keystoreSecret).toString('base64'), KEYSTORE_KEY_ALIAS: 'session-alias', KEYSTORE_KEY_PASSWORD: keystoreSecret, KEYSTORE_STORE_PASSWORD: keystoreSecret, BUILD_OUTPUT_UPLOAD_ENABLED: 'true' } }),
+    })
+    expect(stored.status).toBe(200)
+
+    const list = (auth: HeadersInit) => fetch(`${path}?app_id=${encodeURIComponent(appId)}`, { method: 'GET', headers: auth })
+    expect((await list(outsider)).status).toBe(403)
+    expect((await list(headers(adminKey))).ok).toBe(false)
+    let response = await list(owner)
+    expect(response.status).toBe(200)
+    const text = await response.text()
+    expect(text).not.toContain(keystoreSecret)
+    expect(text).not.toContain('session-alias')
+    const status = JSON.parse(text) as { platforms: Array<{ platform: string, configured: boolean, updated_at?: string | null, summary?: { keys: string[] } }> }
+    expect(status.platforms.find(p => p.platform === 'android')).toMatchObject({ configured: true, summary: { keys: expect.arrayContaining(['ANDROID_KEYSTORE_FILE', 'KEYSTORE_KEY_ALIAS']) } })
+
+    const remove = (auth: HeadersInit) => fetch(path, { method: 'DELETE', headers: auth, body: JSON.stringify({ app_id: appId, platform: 'android' }) })
+    expect((await remove(outsider)).status).toBe(403)
+    expect((await remove(headers(adminKey))).ok).toBe(false)
+    response = await remove(owner)
+    expect(response.status).toBe(200)
+    // The deleted version lets the console hide cached copies of it without hiding a later re-upload.
+    const removed = await response.json() as { deleted: boolean, deleted_updated_at: string }
+    const storedAt = status.platforms.find(p => p.platform === 'android')?.updated_at
+    expect(removed.deleted).toBe(true)
+    expect(Date.parse(removed.deleted_updated_at)).toBe(Date.parse(storedAt ?? ''))
+    expect((await remove(owner)).status).toBe(404)
+
+    const { data: audits } = await getSupabaseClient().from('audit_logs').select('operation, actor_user_id, actor_apikey_id').eq('table_name', 'app_build_credentials').eq('org_id', orgId).eq('operation', 'DELETE').is('actor_apikey_id', null)
+    expect(audits?.some(audit => audit.actor_user_id === userId)).toBe(true)
+  })
+
   it('POST /build/request with use_stored_credentials requires app admin rights', async () => {
     // app_developer has app.build_native but not app.update_settings: build scripts in the
     // uploaded project could read the stored signing secrets, so the request is refused.

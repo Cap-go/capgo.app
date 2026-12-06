@@ -273,6 +273,21 @@ app.get('/credentials', middlewareKey(['all', 'write', 'read']), async (c) => {
   return getBuildCredentialsStatus(c)
 })
 
+// Console session routes: the same handlers, authorized by the signed-in user.
+app.get('/credentials/session', middlewareSession, async (c) => {
+  if (!c.get('auth'))
+    throw simpleError('invalid_jwt', 'Invalid JWT')
+  return getBuildCredentialsStatus(c)
+})
+
+app.delete('/credentials/session', middlewareSession, async (c) => {
+  const auth = c.get('auth')
+  if (!auth)
+    throw simpleError('invalid_jwt', 'Invalid JWT')
+  await assertJwtMfaAssurance(c, auth)
+  return deleteBuildCredentials(c)
+})
+
 app.put('/credentials/session', middlewareSession, async (c) => {
   const auth = c.get('auth')
   if (!auth)

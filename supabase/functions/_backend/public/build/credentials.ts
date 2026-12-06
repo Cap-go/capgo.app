@@ -6,6 +6,7 @@
  * DELETE /build/credentials                    -> delete one platform               (app.update_settings)
  * POST   /build/credentials/upload-url         -> 10 min signed upload capability   (app.update_settings)
  * PUT    /build/credentials/upload/:token      -> raw JSON credentials, token auth only; single use; permission re-checked
+ * GET|PUT|DELETE /build/credentials/session     -> the console's equivalents, authorized by the signed-in user
  *
  * Secrets never leave this module in clear except toward the builder in /build/request.
  * Request bodies are read from the raw stream (not cloned) so error reporters cannot
@@ -544,6 +545,16 @@ export function actorFromApikey(c: Context, apikey: ApikeyRow): AuditActor {
   return { userId: apikey.user_id, apikeyId: authKey?.id ?? null, apikeyName: authKey?.name ?? null }
 }
 
+/** API key callers are audited by key; console sessions must be a signed-in user. */
+function resolveWriteActor(c: Context, apikey?: ApikeyRow): AuditActor {
+  if (apikey)
+    return actorFromApikey(c, apikey)
+  const auth = c.get('auth')
+  if (auth?.authType !== 'jwt' || !auth.userId)
+    quickError(401, 'unauthorized', 'A signed-in user is required')
+  return { userId: auth.userId, apikeyId: null, apikeyName: null }
+}
+
 // ---------------------------------------------------------------------------
 // Handlers
 // ---------------------------------------------------------------------------
@@ -567,15 +578,12 @@ export async function putBuildCredentials(c: Context, apikey?: ApikeyRow): Promi
   const platform = parsePlatform(body.platform)
   const mode = parseMode(body.mode)
   await requireAppPermission(c, WRITE_PERMISSION, appId)
-  const auth = c.get('auth')
-  if (!apikey && (auth?.authType !== 'jwt' || !auth.userId))
-    throw quickError(401, 'unauthorized', 'A signed-in user is required')
-  const actor = apikey ? actorFromApikey(c, apikey) : { userId: auth.userId, apikeyId: null, apikeyName: null }
+  const actor = resolveWriteActor(c, apikey)
   const result = await storeBuildCredentials(c, { appId, platform, mode, incoming: body.credentials, actor })
   return c.json(result)
 }
 
-export async function deleteBuildCredentials(c: Context, apikey: ApikeyRow): Promise<Response> {
+export async function deleteBuildCredentials(c: Context, apikey?: ApikeyRow): Promise<Response> {
   let body: Record<string, unknown>
   try {
     body = await readJsonBody(c)
@@ -587,8 +595,9 @@ export async function deleteBuildCredentials(c: Context, apikey: ApikeyRow): Pro
   const appId = parseAppId(body.app_id ?? query.app_id)
   const platform = parsePlatform(body.platform ?? query.platform)
   await requireAppPermission(c, WRITE_PERMISSION, appId)
+  const actor = resolveWriteActor(c, apikey)
 
-  type DeletedRow = Pick<Database['public']['Tables']['app_build_credentials']['Row'], 'id' | 'owner_org' | 'summary'>
+  type DeletedRow = Pick<Database['public']['Tables']['app_build_credentials']['Row'], 'id' | 'owner_org' | 'summary' | 'updated_at'>
   let data: DeletedRow[] | null = null
   let error: unknown = null
   try {
@@ -596,7 +605,7 @@ export async function deleteBuildCredentials(c: Context, apikey: ApikeyRow): Pro
       pg,
       // Audited under the app's current organization: owner_org on the row is not updated by app transfers.
       `DELETE FROM public.app_build_credentials AS cred WHERE cred.app_id = $1 AND cred.platform = $2
-       RETURNING cred.id, COALESCE((SELECT a.owner_org FROM public.apps AS a WHERE a.app_id = cred.app_id), cred.owner_org) AS owner_org, cred.summary`,
+       RETURNING cred.id, COALESCE((SELECT a.owner_org FROM public.apps AS a WHERE a.app_id = cred.app_id), cred.owner_org) AS owner_org, cred.summary, cred.updated_at`,
       [appId, platform],
     ))
   }
@@ -616,13 +625,14 @@ export async function deleteBuildCredentials(c: Context, apikey: ApikeyRow): Pro
     orgId: deleted.owner_org,
     recordId: deleted.id,
     operation: 'DELETE',
-    actor: actorFromApikey(c, apikey),
+    actor,
     appId,
     platform,
     oldSummary: deleted.summary,
     newSummary: null,
   })
-  return c.json({ status: 'ok', app_id: appId, platform, deleted: true })
+  // The deleted row's version (server clock): clients hide cached copies up to it, not rows written after.
+  return c.json({ status: 'ok', app_id: appId, platform, deleted: true, deleted_updated_at: deleted.updated_at })
 }
 
 export async function createBuildCredentialsUploadUrl(c: Context, apikey: ApikeyRow): Promise<Response> {
