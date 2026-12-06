@@ -2,6 +2,9 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mockFindBestPlan = vi.fn()
+const mockGetCurrentPlanNameOrg = vi.fn()
+const mockGetPlans = vi.fn()
+const mockGetOrgExtraMau = vi.fn()
 const mockGetAllDashboard = vi.fn()
 const mockIsPlatformAdmin = vi.fn()
 const mockNormalizeDashboardDateRange = vi.fn()
@@ -14,6 +17,8 @@ vi.mock('../src/services/posthog.ts', () => ({
 vi.mock('~/services/console', () => ({
   findBestPlan: mockFindBestPlan,
   getAllDashboard: mockGetAllDashboard,
+  getCurrentPlanNameOrg: mockGetCurrentPlanNameOrg,
+  getPlans: mockGetPlans,
   getLocalConfig: () => ({ apiHost: 'https://supabase.capgo.test' }),
   isPlatformAdmin: mockIsPlatformAdmin,
   normalizeDashboardDateRange: mockNormalizeDashboardDateRange,
@@ -30,6 +35,10 @@ vi.mock('~/services/console', () => ({
       signOut: vi.fn(),
     },
   }),
+}))
+
+vi.mock('~/services/enterpriseScale', () => ({
+  getOrgExtraMau: mockGetOrgExtraMau,
 }))
 
 vi.mock('~/services/websiteAuthCookie', () => ({
@@ -77,6 +86,7 @@ describe('main store dashboard range normalization', () => {
       global,
     })
     mockFindBestPlan.mockResolvedValue('team')
+    mockGetOrgExtraMau.mockResolvedValue(0)
     mockIsPlatformAdmin.mockResolvedValue(false)
   })
 
@@ -109,6 +119,98 @@ describe('main store dashboard range normalization', () => {
     // 30 days of 2 GiB stored all day over a 30 day range average to 2 GiB.
     expect(store.totalStats.storage).toBe(2 * 1024 ** 3)
     expect(mockFindBestPlan).toHaveBeenCalledWith(expect.objectContaining({ storage: 2 * 1024 ** 3 }))
+  })
+
+  it('sizes the plan suggestion from the current cycle only, at the given pace', async () => {
+    // Ten days of 100 MAU and 600 build seconds: five before the cycle, five in it.
+    mockGetAllDashboard.mockResolvedValueOnce({
+      byApp: [],
+      global: Array.from({ length: 10 }, (_, index) => ({
+        bandwidth: 0,
+        build_time_seconds: 600,
+        date: `2026-04-${String(index + 1).padStart(2, '0')}`,
+        get: 0,
+        mau: 100,
+        storage: 0,
+        storage_byte_hours: 0,
+      })),
+    })
+    const { useMainStore } = await import('../src/stores/main.ts')
+    const store = useMainStore()
+
+    // MAU is at its limit and gets projected; build time is at 30% and stays as is.
+    mockGetCurrentPlanNameOrg.mockResolvedValueOnce('Solo')
+    mockGetPlans.mockResolvedValueOnce([{ name: 'Solo', mau: 500, build_time_unit: 10_000 }])
+
+    await store.updateDashboard('org-trial-pace', undefined, undefined, { cycleStart: '2026-04-06T09:30:00Z', paceFactor: 4 })
+
+    expect(mockGetCurrentPlanNameOrg).toHaveBeenCalledWith('org-trial-pace')
+    expect(mockFindBestPlan).toHaveBeenCalledWith({ mau: 500 * 4, storage: 0, build_time_unit: 3000 })
+  })
+
+  it('counts extra MAU in the plan limit, like the backend', async () => {
+    mockGetAllDashboard.mockResolvedValueOnce({
+      byApp: [],
+      global: [{ bandwidth: 0, build_time_seconds: 0, date: '2026-04-20', get: 0, mau: 1600, storage: 0, storage_byte_hours: 0 }],
+    })
+    const { useMainStore } = await import('../src/stores/main.ts')
+    const store = useMainStore()
+    // 1,600 MAU is 80% of the 2,000 MAU plan but only 16% of 2,000 + 8,000 extra MAU.
+    mockGetCurrentPlanNameOrg.mockResolvedValueOnce('Solo')
+    mockGetPlans.mockResolvedValueOnce([{ name: 'Solo', mau: 2000, build_time_unit: 10_000 }])
+    mockGetOrgExtraMau.mockResolvedValueOnce(8000)
+
+    await store.updateDashboard('org-trial-extra-mau', undefined, undefined, { cycleStart: null, paceFactor: 4 })
+
+    expect(mockFindBestPlan).toHaveBeenCalledWith(expect.objectContaining({ mau: 1600 }))
+  })
+
+  it('does not project usage when the current plan limits cannot be loaded', async () => {
+    const { useMainStore } = await import('../src/stores/main.ts')
+    const store = useMainStore()
+    mockGetCurrentPlanNameOrg.mockRejectedValueOnce(new Error('offline'))
+
+    await store.updateDashboard('org-trial-no-plan', undefined, undefined, { cycleStart: null, paceFactor: 4 })
+
+    expect(mockFindBestPlan).toHaveBeenCalledWith(expect.objectContaining({ mau: store.totalStats.mau }))
+  })
+
+  it('does not load plan limits for an org that is not in a trial', async () => {
+    const { useMainStore } = await import('../src/stores/main.ts')
+    const store = useMainStore()
+
+    await store.updateDashboard('org-paying', undefined, undefined, { cycleStart: null, paceFactor: 1 })
+
+    expect(mockGetCurrentPlanNameOrg).not.toHaveBeenCalled()
+    expect(mockGetPlans).not.toHaveBeenCalled()
+  })
+
+  it('does not reuse a pending request sized for other billing inputs', async () => {
+    const { useMainStore } = await import('../src/stores/main.ts')
+    const store = useMainStore()
+
+    await Promise.all([
+      store.updateDashboard('org-trial-to-paying', undefined, undefined, { cycleStart: null, paceFactor: 4 }),
+      store.updateDashboard('org-trial-to-paying', undefined, undefined, { cycleStart: null, paceFactor: 1 }),
+      store.updateDashboard('org-trial-to-paying', undefined, undefined, { cycleStart: null, paceFactor: 1 }),
+    ])
+
+    // The paying request is fetched on its own (the third call reuses it), and
+    // only it publishes a plan: the trial-sized request is superseded.
+    expect(mockGetAllDashboard).toHaveBeenCalledTimes(2)
+    expect(mockFindBestPlan).toHaveBeenCalledTimes(1)
+    expect(mockFindBestPlan).toHaveBeenCalledWith(expect.objectContaining({ mau: store.totalStats.mau }))
+  })
+
+  it('counts every day of the range when the cycle start is unknown', async () => {
+    const { planUsageInCycle } = await import('../src/stores/main.ts')
+    const days = [
+      { date: '2026-04-01', mau: 10, build_time_seconds: 60 },
+      { date: '2026-04-02', mau: 20, build_time_seconds: 120 },
+    ]
+    expect(planUsageInCycle(days, null)).toEqual({ mau: 30, build_time_seconds: 180 })
+    expect(planUsageInCycle(days, 'not a date')).toEqual({ mau: 30, build_time_seconds: 180 })
+    expect(planUsageInCycle(days, '2026-04-02T00:00:00Z')).toEqual({ mau: 20, build_time_seconds: 120 })
   })
 
   it('coalesces concurrent global dashboard statistics requests but still allows a later refresh', async () => {
