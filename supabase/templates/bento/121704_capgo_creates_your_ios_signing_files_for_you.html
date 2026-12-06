@@ -1,0 +1,9 @@
+<p>Hi {{ visitor.first_name | default: "there" | escape }},</p>
+<p>Shipping an iOS app usually means a Mac, Xcode and an afternoon lost to certificates and provisioning profiles. With Capgo Build, one command signs and builds your app in the cloud and creates the signing files for you.</p>
+<p><strong>iOS:</strong> you need an Apple Developer account. On a Mac, Capgo can create the App Store Connect API key, the distribution certificate and the provisioning profile. Not on a Mac? Create one App Store Connect API key (.p8) and paste it in when asked. Capgo makes the rest.</p>
+<p><strong>Android:</strong> sign in once with a Google account that can access your app in Play Console, and Capgo sets up Play access. No keystore yet? Capgo creates one. Already have one? Use it.</p>
+<p>Then run this from your Capacitor app folder:</p>
+<p><code>npx @capgo/cli@latest build init</code></p>
+<p><a href="https://capgo.app/docs/cli/cloud-build/getting-started/" style="display: inline-block; padding: 12px 20px; background-color: #2563eb; border-radius: 6px; color: #ffffff; text-decoration: none; font-weight: bold;">Open the setup guide</a></p>
+<p>Details: <a href="https://capgo.app/docs/cli/cloud-build/ios/">iOS guide</a> and <a href="https://capgo.app/docs/cli/cloud-build/android/">Android guide</a>.</p>
+<p>Stuck on a step? Reply with the platform and the step. Please leave keys and passwords out of the email.</p>

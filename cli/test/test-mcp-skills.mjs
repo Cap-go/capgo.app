@@ -79,6 +79,11 @@ async function checkCatalog(session, modern) {
   for (const skill of advertised)
     assert.deepEqual(skill, catalog.skills.find(entry => entry.uri === skill.uri))
   assert.deepEqual(JSON.parse(listed.content[0].text), listed.structuredContent)
+  const library = listed.structuredContent.library
+  assert.deepEqual(library.map(entry => entry.uri).sort(), catalog.skills.map(skill => skill.uri).filter(uri => !advertised.some(skill => skill.uri === uri)).sort())
+  const filtered = await rpc('tools/call', { name: 'capgo_list_skills', arguments: { query: 'native plugin live updates' } })
+  assert.ok(filtered.structuredContent.library.some(entry => entry.name === 'capgo-ota-native-compatibility'))
+  assert.ok(filtered.structuredContent.library.length < library.length)
   const resources = (await rpc('resources/list')).resources
   assert.deepEqual(resources.map(resource => resource.uri), catalog.skills.map(skill => skill.uri))
   if (modern)

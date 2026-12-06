@@ -1,0 +1,31 @@
+{
+  "version": "1.0.0",
+  "organization": "Capgo",
+  "date": "December 2026",
+  "abstract": "Make a Capacitor app feel installed instead of a website in a WebView: hover gated by capability queries, no tap highlight, 16px inputs to stop input zoom, page zoom kept off while system text size (Dynamic Type, Android font scale) is honored, press feedback on :active with actions on click, overscroll-behavior and ios.scrollEnabled for app shells, no long-press selection or link previews, touch-action for gestures, dvh layouts, SystemBars and backgroundColor instead of theme-color, and real-device testing with live reload. Adapted from Emil Kowalski's MIT-licensed mobile-native skill.",
+  "triggers": [
+    "feels like a website",
+    "native feel",
+    "sticky hover",
+    "tap highlight",
+    "input zoom ios",
+    "rubber band bounce",
+    "overscroll",
+    "long press selects text",
+    "link preview long press",
+    "touch-action",
+    "carousel scrolls page",
+    "100vh mobile",
+    "status bar color",
+    "white flash webview"
+  ],
+  "references": [
+    "https://capacitorjs.com/docs/config",
+    "https://capacitorjs.com/docs/apis/system-bars",
+    "https://capacitorjs.com/docs/apis/haptics",
+    "https://capacitorjs.com/docs/cli/commands/run",
+    "https://developer.mozilla.org/docs/Web/CSS/touch-action",
+    "https://developer.mozilla.org/docs/Web/CSS/overscroll-behavior",
+    "https://github.com/emilkowalski/skills/tree/main/skills/mobile-native"
+  ]
+}

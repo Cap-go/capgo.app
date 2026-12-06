@@ -384,7 +384,7 @@ function startBuild() {
     return
   }
   const dest = props.appId
-    ? `/app/${encodeURIComponent(props.appId)}/builds?page=1&sort_created_at=desc`
+    ? `/app/${encodeURIComponent(props.appId)}/builds/history?page=1&sort_created_at=desc`
     : '/apps'
   if (reduce) {
     close()
@@ -473,7 +473,7 @@ onUnmounted(() => {
   <Transition name="bp-fade">
     <div
       v-if="open"
-      :class="embedded ? 'bp-embedded' : 'fixed inset-0 z-50 flex items-center justify-center p-4 bp-overlay'"
+      :class="embedded ? 'bp-embedded' : 'modal-overlay-insets fixed inset-0 z-50 flex items-center justify-center px-4 bp-overlay'"
       :role="embedded ? 'region' : 'dialog'"
       :aria-modal="embedded ? undefined : true"
       :aria-label="t('builder-intro-name')"

@@ -1,0 +1,24 @@
+{% assign intent = event.details.onboarding_intent | default: visitor.preorg_intent | default: '' | strip | downcase %}{% if intent == 'publish' %}{% assign intent = 'exploring' %}{% endif %}
+<p>Hi {{ visitor.first_name | default: 'there' | escape }},</p>
+{% if intent == 'ota' %}
+<p>When a broken release reaches your users, a store fix is slow: a new build, a submission to Apple or Google, and a wait for review while users stay stuck.</p>
+<p>You created <strong>{{ event.details.app_name | default: 'your app' | escape }}</strong> in Capgo, but live update setup has not started. Set it up now so your next urgent JavaScript or HTML fix does not depend on a store review. From your Capacitor app folder, run:</p>
+<p><code>npx @capgo/cli@latest init</code></p>
+<p><a href="https://console.capgo.app/login-cli?ai=1&intent=ota" style="display: inline-block; padding: 12px 20px; background-color: #2563eb; border-radius: 6px; color: #ffffff; text-decoration: none; font-weight: bold;">Set up live updates for {{ event.details.app_name | default: 'your app' | escape }}</a></p>
+{% elsif intent == 'builder' %}
+<p>Releases often stall on signing: an expired certificate, signing that only works on one machine, or one person who knows the build process.</p>
+<p>You created <strong>{{ event.details.app_name | default: 'your app' | escape }}</strong> in Capgo, but Builder setup has not started. Set up credentials and signing now so your next iOS or Android build runs the same way in the cloud every time. From your Capacitor app folder, run:</p>
+<p><code>npx @capgo/cli@latest build init</code></p>
+<p><a href="https://console.capgo.app/login-cli?ai=1&intent=builder" style="display: inline-block; padding: 12px 20px; background-color: #2563eb; border-radius: 6px; color: #ffffff; text-decoration: none; font-weight: bold;">Set up cloud builds for {{ event.details.app_name | default: 'your app' | escape }}</a></p>
+{% elsif intent == 'both' %}
+<p>You created <strong>{{ event.details.app_name | default: 'your app' | escape }}</strong> in Capgo, but setup has not started. Live updates let you ship an urgent JavaScript or HTML fix without waiting for store review. Builder gives you signed native builds in the cloud.</p>
+<p>Start with live updates, then set up Builder. From your Capacitor app folder, run:</p>
+<p><code>npx @capgo/cli@latest init</code></p>
+<p><a href="https://console.capgo.app/login-cli?ai=1&intent=both" style="display: inline-block; padding: 12px 20px; background-color: #2563eb; border-radius: 6px; color: #ffffff; text-decoration: none; font-weight: bold;">Set up Capgo for {{ event.details.app_name | default: 'your app' | escape }}</a></p>
+{% else %}
+<p>You created <strong>{{ event.details.app_name | default: 'your app' | escape }}</strong> while exploring Capgo, but you have not tried it in your Capacitor project yet.</p>
+<p>Capgo helps with two common release problems: a fragile signing process before a build deadline, and users waiting on a store review for a fix. Trying the workflow now shows you which one matters for your app. From your Capacitor app folder, run:</p>
+<p><code>npx @capgo/cli@latest init</code></p>
+<p><a href="https://console.capgo.app/login-cli?ai=1&intent=exploring" style="display: inline-block; padding: 12px 20px; background-color: #2563eb; border-radius: 6px; color: #ffffff; text-decoration: none; font-weight: bold;">Explore Capgo with {{ event.details.app_name | default: 'your app' | escape }}</a></p>
+{% endif %}
+<p>If something is blocking you, reply to this email and I will help.</p>

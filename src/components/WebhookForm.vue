@@ -131,12 +131,12 @@ function handleDeliveryVersionChange() {
 <template>
   <dialog
     open
-    class="fixed inset-0 z-50 flex items-center justify-center w-full h-full max-w-none max-h-none p-4 m-0 overflow-y-auto border-0 bg-black/50"
+    class="modal-overlay-insets fixed inset-0 z-50 flex items-center justify-center w-full h-full max-w-none max-h-none px-4 m-0 overflow-y-auto border-0 bg-black/50"
     :aria-labelledby="modalTitleId"
     @click="handleBackdropClick"
     @keydown.esc.stop.prevent="handleClose"
   >
-    <div class="flex flex-col w-full max-w-lg max-h-[90dvh] overflow-hidden bg-white rounded-lg shadow-xl dark:bg-gray-800">
+    <div class="flex flex-col w-full max-w-lg modal-overlay-panel sm:[--modal-panel-cap:90dvh] overflow-hidden bg-white rounded-lg shadow-xl dark:bg-gray-800">
       <!-- Header -->
       <div class="flex items-center justify-between p-4 border-b border-gray-200 shrink-0 dark:border-gray-700">
         <h3 :id="modalTitleId" class="text-lg font-semibold text-gray-900 dark:text-white">

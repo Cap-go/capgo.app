@@ -11,7 +11,7 @@ import { apikeyRbacId, handleCapgoListEventSubscriptions, mcpSubscribeInputFromT
 import { MCP_OUTPUT_SCHEMAS } from './output_schemas.ts'
 import type { McpToolName } from './output_schemas.ts'
 import { guidanceForError } from './error_guidance.ts'
-import { getSkill, listSkills, readSkillResource } from './skills.ts'
+import { getSkill, listLibrarySkills, listSkills, readSkillResource } from './skills.ts'
 import { buildChecklist, buildPlan, checkReadiness, latestCapacitorRelease, recommendPlugins } from './mobile_app.ts'
 import type { PlanInput, ReadinessInput } from './mobile_app.ts'
 import { mobileChecklistInputSchema, mobileReadinessInputSchema, planMobileAppInputSchema, recommendPluginsInputSchema } from './mobile_app_schemas.ts'
@@ -1510,7 +1510,7 @@ const terminalTools: McpTool[] = [
   terminalTool({
     name: 'capgo_start_terminal',
     title: 'Start cloud terminal',
-    description: `Start a cloud terminal: a sandboxed Linux workspace (Node 24, npm and git) for an app, so you can create, install, edit and build a web or Capacitor project without the user's computer. Requires app.build_native on the app and an organization with a plan, a running trial or usage credits. Each plan includes terminal minutes; later minutes are paid from usage credits. ${TERMINAL_LIMITS} Returns data.session_id; pass it to capgo_terminal_run_command, capgo_terminal_read_file and capgo_terminal_write_file, and stop the session with capgo_stop_terminal when done. Network access is limited to the npm registry, GitHub and the signed Capgo upload URLs. To ship from it: run npx @capgo/cli@latest bundle zip <appId> --for-upload --json in the terminal, pass its JSON to capgo_prepare_bundle_upload, PUT the zip to the returned URL with curl from the terminal, then call capgo_complete_bundle_upload. Native builds work the same way with build zip, capgo_request_build, capgo_get_build_upload_url and capgo_start_build.`,
+    description: `Start a cloud terminal: a sandboxed Linux workspace (Node 24, npm and git) for an app, so you can create, install, edit and build a web or Capacitor project without the user's computer. Requires app.build_native on the app and an organization with a plan, a running trial or usage credits. Each plan includes terminal minutes; later minutes are paid from usage credits. ${TERMINAL_LIMITS} Returns data.session_id; pass it to capgo_terminal_run_command, capgo_terminal_read_file and capgo_terminal_write_file, and stop the session with capgo_stop_terminal when done. The terminal has internet access and the Capgo CLI there is already logged in as the user who started it (CAPGO_TOKEN holds that user's API key, with the same access), so npx @capgo/cli@latest commands such as bundle upload, channel set or build request work directly. Only calls made with the API key that started the session can use it.`,
     input: { appId },
     annotations: WRITE,
     path: () => '/build/terminal',
@@ -2019,12 +2019,15 @@ const docsTools: McpTool[] = [
   {
     name: 'capgo_list_skills',
     title: 'List Capgo skills',
-    description: 'Discover public Capgo workflow guides for releases, update health, native builds, organizations and CLI usage. Returns skill URIs, frontmatter and file manifests with SHA-256 digests; does not load the instructions. Read the relevant guide with capgo_get_skill before using its workflow. Some guides require a local CLI or project filesystem.',
-    inputSchema: z.object({}),
+    description: 'Discover public Capgo skills without loading their instructions. skills lists the core workflow guides for releases, update health, native builds, organizations and CLI usage, with file manifests and SHA-256 digests. library lists the full Capacitor and Capgo skill library (plugins, Capacitor upgrades, migrations, live updates across native plugin changes, UI, debugging, security and more); pass query to filter it. Read the relevant guide with capgo_get_skill before using its workflow. Some guides require a local CLI or project filesystem.',
+    inputSchema: z.object({
+      query: z.string().trim().max(200).optional().describe('Optional words to filter the skill library by name and description, such as "live update plugin" or "ios upgrade". Omit to list every library skill with a short summary.'),
+    }),
     outputSchema: MCP_OUTPUT_SCHEMAS.capgo_list_skills,
     annotations: { title: 'List Capgo skills', ...READ },
-    run: async () => {
-      const result = { skills: listSkills() }
+    run: async (input) => {
+      const { query } = input as { query?: string }
+      const result = { skills: listSkills(), library: listLibrarySkills(query) }
       return { ...textResult(result), structuredContent: result }
     },
   },

@@ -484,7 +484,18 @@ jobs:
           bun scripts/resolve-deploy-tag.ts --assert-current "${{ needs.changes.outputs.deploy_tag }}"
       - name: Install dependencies
         run: bun install
-      # wrangler builds the sandbox container image with the runner's Docker and pushes it.
+      # Sessions run on Boat VMs; the worker needs the Boat API key before the new code serves.
+      - name: Sync Boat API key to the terminal worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          BOAT_API_KEY: ${{ secrets.BOAT_API_KEY }}
+        run: |
+          if [ -z "${BOAT_API_KEY:-}" ]; then
+            echo "::error::BOAT_API_KEY is not set; the cloud terminal cannot start sandboxes without it."
+            exit 1
+          fi
+          printf '%s' "$BOAT_API_KEY" | bunx wrangler secret put BOAT_API_KEY --config cloudflare_workers/terminal/wrangler.jsonc --env prod
       - name: Deploy CF Worker Terminal
         run: bun run deploy:cloudflare:terminal:prod
         env:

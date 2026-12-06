@@ -1,0 +1,28 @@
+{
+  "version": "1.0.0",
+  "organization": "Capgo",
+  "date": "December 2026",
+  "abstract": "Add native-feeling iOS and Android page transitions to non-Ionic Capacitor apps with @capgo/capacitor-transitions: cap-router-outlet and cap-page web components, setDirection/setNavigation helpers for React, Vue, Svelte, Solid, Angular, Next.js, Nuxt, SvelteKit and TanStack routers, interactive iOS edge swipe-back, page caching, reduced-motion crossfade, focus management and optional View Transitions API.",
+  "triggers": [
+    "page transitions",
+    "capacitor transitions",
+    "@capgo/capacitor-transitions",
+    "cap-router-outlet",
+    "cap-page",
+    "ios push pop animation",
+    "swipe back gesture",
+    "native navigation animation",
+    "slide transition between pages",
+    "app feels like a website when navigating",
+    "setDirection",
+    "setNavigation root forward"
+  ],
+  "references": [
+    "https://capgo.app/docs/plugins/transitions/",
+    "https://github.com/Cap-go/capacitor-transitions",
+    "https://www.npmjs.com/package/@capgo/capacitor-transitions",
+    "https://developer.mozilla.org/en-US/docs/Web/API/Web_Animations_API",
+    "https://developer.mozilla.org/en-US/docs/Web/API/View_Transition_API",
+    "https://developer.mozilla.org/en-US/docs/Web/CSS/@media/prefers-reduced-motion"
+  ]
+}

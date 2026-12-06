@@ -208,7 +208,7 @@ onUnmounted(() => {
 
 <template>
   <Teleport to="body">
-    <div v-if="dialogStore.showDialog" class="fixed inset-0 z-50 flex items-end justify-center p-4 sm:items-center">
+    <div v-if="dialogStore.showDialog" class="modal-overlay-insets fixed inset-0 z-50 flex items-end justify-center px-4 sm:items-center">
       <!-- Backdrop -->
       <div
         class="dialog-v2-backdrop fixed inset-0 bg-slate-950/60"
@@ -224,7 +224,7 @@ onUnmounted(() => {
         tabindex="-1"
         aria-modal="true"
         :aria-labelledby="dialogStore.dialogOptions?.title ? titleId : undefined"
-        class="dialog-v2-panel relative m-0 flex w-full flex-col overflow-hidden rounded-xl border border-slate-200 bg-base-100 p-0 text-base-content shadow-2xl outline-none max-h-[calc(100dvh-2rem)] sm:max-h-[90vh] dark:border-slate-700"
+        class="dialog-v2-panel relative m-0 flex w-full flex-col overflow-hidden rounded-xl border border-slate-200 bg-base-100 p-0 text-base-content shadow-2xl outline-none modal-overlay-panel sm:[--modal-panel-cap:90vh] dark:border-slate-700"
         :class="[
           sizeClasses[dialogStore.dialogOptions?.size || 'md'],
         ]"

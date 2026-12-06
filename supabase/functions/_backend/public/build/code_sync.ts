@@ -7,7 +7,7 @@ import { withPgTransaction } from '../../utils/pg.ts'
 import { getEnv } from '../../utils/utils.ts'
 import { getAppOwnerOrg, requireAppPermission, withAdminPg } from './credentials.ts'
 import { ensureStoredCredentialsPermission } from './stored_credentials_access.ts'
-import { callTerminal, requireSessionId, resolveTerminalApp } from './terminal.ts'
+import { callerApikeyId, callTerminal, requireSessionId, resolveTerminalApp } from './terminal.ts'
 
 /**
  * Code sync: the GitHub repository an app's cloud terminal pushes its code to and restores it
@@ -388,6 +388,7 @@ export async function terminalGitSync(c: Context, action: 'push' | 'pull', rawSe
     org_id: orgId,
     app_id: appId,
     session_id: sessionId,
+    apikey_id: callerApikeyId(c),
     action,
     repository: row.repository,
     branch: row.branch,

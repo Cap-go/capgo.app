@@ -1,0 +1,1031 @@
+[
+  {
+    "id": 43116,
+    "workflow": "Stripe",
+    "file": "43116_your_capgo_plan_is_active.html",
+    "subject": "Your Capgo plan is active",
+    "inbox_snippet": "Welcome to Capgo. Here is how to ship your first live update."
+  },
+  {
+    "id": 43118,
+    "workflow": "Onboarding",
+    "file": "43118_ship_your_first_live_update_with_capgo.html",
+    "subject": "Ship your first live update with Capgo",
+    "inbox_snippet": "Start with one thing: ship a web update to your Capacitor app."
+  },
+  {
+    "id": 43119,
+    "workflow": "Billing",
+    "file": "43119_sorry_to_see_you_go_can_i_ask_why.html",
+    "subject": "Sorry to see you go. Can I ask why?",
+    "inbox_snippet": "Reply with honest feedback and I will give you one month free."
+  },
+  {
+    "id": 43121,
+    "workflow": "Support",
+    "file": "onboarding_help.html",
+    "subject": "What got in the way of getting started?",
+    "inbox_snippet": "Reply with a number and I will help with the next step."
+  },
+  {
+    "id": 43122,
+    "workflow": "Support",
+    "file": "43122_a_device_is_sending_an_invalid_version_number.html",
+    "subject": "A device is sending an invalid version number",
+    "inbox_snippet": "Capgo cannot update this device until its version number is fixed."
+  },
+  {
+    "id": 43123,
+    "workflow": "Stats",
+    "file": "weekly_stats.html",
+    "subject": "Weekly update activity for {{ event.details.app_id }}",
+    "inbox_snippet": "Update checks, installs and failures for the last 7 days."
+  },
+  {
+    "id": 43124,
+    "workflow": "Billing",
+    "file": "43124_you_have_used_of_a_capgo_plan_limityou_are_close_t.html",
+    "subject": "{% if event.details.threshold %}You have used {{ event.details.threshold }}% of a Capgo plan limit{% else %}You are close to a Capgo plan limit{% endif %}",
+    "inbox_snippet": "See which action would pause and how to avoid it."
+  },
+  {
+    "id": 43125,
+    "workflow": "Billing",
+    "file": "43125_your_capgo_trial_reached_a_plan_limityour_capgo_us.html",
+    "subject": "{% if event.details.is_trial == 'true' %}Your Capgo trial reached a plan limit{% else %}Your Capgo usage is over your plan{% endif %}",
+    "inbox_snippet": "See what is paused and how to lift it."
+  },
+  {
+    "id": 43129,
+    "workflow": "Support",
+    "file": "43129_a_device_could_not_download_your_update.html",
+    "subject": "A device could not download your update",
+    "inbox_snippet": "Start with the device logs to see what went wrong."
+  },
+  {
+    "id": 43134,
+    "workflow": "Onboarding",
+    "file": "43134_when_you_need_help_with_capgo_i_answer.html",
+    "subject": "When you need help with Capgo, I answer",
+    "inbox_snippet": "Reply to any email or ask in Discord. I answer myself."
+  },
+  {
+    "id": 43137,
+    "workflow": "Onboarding",
+    "file": "43137_native_builds_are_one_command_too.html",
+    "subject": "Native builds are one command too",
+    "inbox_snippet": "Build native iOS and Android apps in the cloud with one CLI command."
+  },
+  {
+    "id": 43138,
+    "workflow": "Onboarding",
+    "file": "43138_3_free_tools_for_designing_capacitor_apps.html",
+    "subject": "3 free tools for designing Capacitor apps",
+    "inbox_snippet": "Three free tools to design Capacitor apps faster."
+  },
+  {
+    "id": 43142,
+    "workflow": "Trial",
+    "file": "43142_review_your_capgo_plan.html",
+    "subject": "Review your Capgo plan",
+    "inbox_snippet": "See the plans and prices available for your organization."
+  },
+  {
+    "id": 43164,
+    "workflow": "Onboarding",
+    "file": "43164_150_free_capacitor_plugins_from_capgo.html",
+    "subject": "150+ free Capacitor plugins from Capgo",
+    "inbox_snippet": "Free, open source plugins maintained by the Capgo team."
+  },
+  {
+    "id": 43227,
+    "workflow": "Dunning",
+    "file": "43227_your_capgo_payment_failed.html",
+    "subject": "Your Capgo payment failed",
+    "inbox_snippet": "Update your payment details to keep your Capgo plan active."
+  },
+  {
+    "id": 43572,
+    "workflow": "Stripe",
+    "file": "43572_keep_dev_devices_out_of_your_capgo_mau.html",
+    "subject": "Keep dev devices out of your Capgo MAU",
+    "inbox_snippet": "Two channel settings stop emulators and dev builds from counting as users."
+  },
+  {
+    "id": 43726,
+    "workflow": "Support",
+    "file": "43726_your_capgo_updater_plugin_is_outdated.html",
+    "subject": "Your Capgo updater plugin is outdated",
+    "inbox_snippet": "It still works and this is not urgent, but an update is recommended."
+  },
+  {
+    "id": 44505,
+    "workflow": "Billing",
+    "file": "44505_thanks_for_upgrading_your_capgo_plan.html",
+    "subject": "Thanks for upgrading your Capgo plan",
+    "inbox_snippet": "Your subscription is updated. Here is what changes."
+  },
+  {
+    "id": 58209,
+    "workflow": "Stunning",
+    "file": "58209_your_refund_for_plan_name_has_been_processed.html",
+    "subject": "Your refund for ##plan_name## has been processed",
+    "inbox_snippet": "Your refund for ##plan_name## has been processed."
+  },
+  {
+    "id": 59043,
+    "workflow": "New Flow",
+    "file": "59043_quick_check_in_from_capgo.html",
+    "subject": "Quick check-in from Capgo",
+    "inbox_snippet": "How is Capgo working for you so far? Reply with any question."
+  },
+  {
+    "id": 62045,
+    "workflow": "Invite to org (legacy)",
+    "file": "62045_join_on_capgo.html",
+    "subject": "Join {{ event.details.org_name }} on Capgo",
+    "inbox_snippet": "{{ event.details.org_admin_name | default: 'A teammate' }} invited you to join {{ event.details.org_name }}."
+  },
+  {
+    "id": 62063,
+    "workflow": "Stats",
+    "file": "62063_your_capgo_activity_for.html",
+    "subject": "Your Capgo activity for {{ event.details.month_name }}",
+    "inbox_snippet": "Bundles and channels you created this month."
+  },
+  {
+    "id": 62185,
+    "workflow": "Trial",
+    "file": "62185_what_is_stopping_you_from_choosing_capgo.html",
+    "subject": "What is stopping you from choosing Capgo?",
+    "inbox_snippet": "Reply in your own words. It helps us improve Capgo."
+  },
+  {
+    "id": 63164,
+    "workflow": "Dunning",
+    "file": "63164_your_card_on_file_expires_in_about_30_days.html",
+    "subject": "Your card on file expires in about 30 days",
+    "inbox_snippet": "Add a new card when you get a chance so everything keeps running."
+  },
+  {
+    "id": 63167,
+    "workflow": "Dunning",
+    "file": "63167_your_card_on_file_expires_in_about_20_days.html",
+    "subject": "Your card on file expires in about 20 days",
+    "inbox_snippet": "Update your card so uploads and updates keep working."
+  },
+  {
+    "id": 63168,
+    "workflow": "Dunning",
+    "file": "63168_your_card_on_file_expires_in_10_days.html",
+    "subject": "Your card on file expires in 10 days",
+    "inbox_snippet": "Update your payment details to keep using Capgo without interruption."
+  },
+  {
+    "id": 63169,
+    "workflow": "Dunning",
+    "file": "63169_your_card_on_file_expires_in_5_days.html",
+    "subject": "Your card on file expires in 5 days",
+    "inbox_snippet": "Update your payment details now to avoid a disruption."
+  },
+  {
+    "id": 63170,
+    "workflow": "Dunning",
+    "file": "63170_your_card_on_file_expires_tomorrow.html",
+    "subject": "Your card on file expires tomorrow",
+    "inbox_snippet": "Update your card today to keep access to Capgo."
+  },
+  {
+    "id": 63172,
+    "workflow": "Dunning",
+    "file": "63172_your_plan_renews_in_7_days.html",
+    "subject": "Your {{ event.details.plan_name }} plan renews in 7 days",
+    "inbox_snippet": "No action needed. Here is what renews and when."
+  },
+  {
+    "id": 63173,
+    "workflow": "Dunning",
+    "file": "63173_your_capgo_payment_failed_again.html",
+    "subject": "Your Capgo payment failed again",
+    "inbox_snippet": "We will keep retrying. Update your card to avoid cancellation."
+  },
+  {
+    "id": 63174,
+    "workflow": "Dunning",
+    "file": "63174_one_week_left_to_fix_your_capgo_payment.html",
+    "subject": "One week left to fix your Capgo payment",
+    "inbox_snippet": "Several charges failed. Update your card to keep your plan."
+  },
+  {
+    "id": 63176,
+    "workflow": "Dunning",
+    "file": "63176_your_capgo_plan_will_be_canceled_tomorrow.html",
+    "subject": "Your Capgo plan will be canceled tomorrow",
+    "inbox_snippet": "Fix your payment today to keep bundle uploads and live updates."
+  },
+  {
+    "id": 63178,
+    "workflow": "Dunning",
+    "file": "63178_your_capgo_refund_has_been_processed.html",
+    "subject": "Your Capgo refund has been processed",
+    "inbox_snippet": "The refund should appear within a few business days."
+  },
+  {
+    "id": 63179,
+    "workflow": "Billing",
+    "file": "63179_add_a_backup_card_to_keep_capgo_running.html",
+    "subject": "Add a backup card to keep Capgo running",
+    "inbox_snippet": "A backup card keeps your app updates running if your main card fails."
+  },
+  {
+    "id": 64335,
+    "workflow": "Aha moment",
+    "file": "64335_your_first_capgo_app_is_ready_next_steps.html",
+    "subject": "Your first Capgo app is ready: next steps",
+    "inbox_snippet": "A few steps are left before live updates work. Start with one command."
+  },
+  {
+    "id": 64373,
+    "workflow": "Aha moment",
+    "file": "64373_you_uploaded_your_first_capgo_bundle.html",
+    "subject": "You uploaded your first Capgo bundle",
+    "inbox_snippet": "Next step: send your first bundle to your users."
+  },
+  {
+    "id": 64375,
+    "workflow": "Aha moment",
+    "file": "64375_next_step_upload_your_first_capgo_bundle.html",
+    "subject": "Next step: upload your first Capgo bundle",
+    "inbox_snippet": "Uploading a bundle makes your app ready for live updates."
+  },
+  {
+    "id": 64380,
+    "workflow": "Aha moment",
+    "file": "64380_your_first_capgo_update_reached_a_device.html",
+    "subject": "Your first Capgo update reached a device",
+    "inbox_snippet": "Use the device logs to see how updates perform."
+  },
+  {
+    "id": 64383,
+    "workflow": "Aha moment",
+    "file": "64383_your_first_capgo_update_has_not_finished_yet.html",
+    "subject": "Your first Capgo update has not finished yet",
+    "inbox_snippet": "Here are the most common causes and how to fix them."
+  },
+  {
+    "id": 65844,
+    "workflow": "Onboarding",
+    "file": "65844_could_you_star_capgo_on_github.html",
+    "subject": "Could you star Capgo on GitHub?",
+    "inbox_snippet": "One click helps the open source updater reach more developers."
+  },
+  {
+    "id": 65845,
+    "workflow": "Billing",
+    "file": "65845_got_20_seconds_leave_a_review_for_capgo.html",
+    "subject": "Got 20 seconds? Leave a review for Capgo",
+    "inbox_snippet": "A short review helps other developers trust Capgo."
+  },
+  {
+    "id": 84338,
+    "workflow": "Billing",
+    "file": "84338_your_capgo_usage_credits_are_used_upyou_have_used.html",
+    "subject": "{% assign credit_threshold = event.details.threshold | default: event.details.percent | plus: 0 %}{% if credit_threshold >= 100 %}Your Capgo usage credits are used up{% elsif credit_threshold > 0 %}You have used {{ credit_threshold }}% of your Capgo credits{% else %}Review your Capgo usage credits{% endif %}",
+    "inbox_snippet": "Add credits or upgrade to keep live updates available."
+  },
+  {
+    "id": 85723,
+    "workflow": "Support",
+    "file": "85723_a_device_could_not_set_its_own_channel.html",
+    "subject": "A device could not set its own channel",
+    "inbox_snippet": "The channel is public or does not allow self-assignment. Here is how to change it."
+  },
+  {
+    "id": 85726,
+    "workflow": "Stats",
+    "file": "deploy_report_24h.html",
+    "subject": "Your bundle’s first 24h report",
+    "inbox_snippet": "Install and failure events from the first day of your new bundle."
+  },
+  {
+    "id": 85770,
+    "workflow": "Stats",
+    "file": "bundle_uploaded.html",
+    "subject": "Your bundle was uploaded to Capgo",
+    "inbox_snippet": "Bundle {{ event.details.bundle_name | default: 'upload' }} is uploaded. Check its channel before users get it."
+  },
+  {
+    "id": 85774,
+    "workflow": "Billing",
+    "file": "85774_your_capgo_billing_stats_to.html",
+    "subject": "Your Capgo billing stats: {{ event.details.period_start | default: \"this period\" }} to {{ event.details.period_end | default: \"now\" }}",
+    "inbox_snippet": "Usage and billing for {{ event.details.org_name | default: 'your organization' }} this period."
+  },
+  {
+    "id": 86365,
+    "workflow": "Billing",
+    "file": "86365_billing_missing_for_a_device_on_capgo.html",
+    "subject": "Billing missing for a device on Capgo",
+    "inbox_snippet": "Set up billing so this device keeps receiving your updates."
+  },
+  {
+    "id": 96011,
+    "workflow": "Invite to org (legacy)",
+    "file": "96011_join_on_capgo_with_your_account.html",
+    "subject": "Join {{ event.details.org_name }} on Capgo with your account",
+    "inbox_snippet": "{{ event.details.org_admin_name | default: 'A teammate' }} invited you to join {{ event.details.org_name }} with your existing account."
+  },
+  {
+    "id": 101655,
+    "workflow": "Capgo builder onboarding",
+    "file": "101655_need_help_finishing_your_capgo_build_setup.html",
+    "subject": "Need help finishing your Capgo Build setup?",
+    "inbox_snippet": "The credentials step is where most people get stuck. Reply and I will help."
+  },
+  {
+    "id": 101751,
+    "workflow": "Compatibility",
+    "file": "101751_can_reach_devices_on_the_old_native_build.html",
+    "subject": "{{ event.details.app_name | default: 'Your app' }} {{ event.details.version_new_name }} can reach devices on the old native build",
+    "inbox_snippet": "Users still on the old native build can get this bundle. Here is what to check."
+  },
+  {
+    "id": 104796,
+    "workflow": "Dunning",
+    "file": "104796_your_payment_card_has_expired.html",
+    "subject": "Your payment card has expired",
+    "inbox_snippet": "Update your payment method to avoid a billing interruption later."
+  },
+  {
+    "id": 104797,
+    "workflow": "Dunning",
+    "file": "104797_your_capgo_plan_has_been_canceled.html",
+    "subject": "Your Capgo plan has been canceled",
+    "inbox_snippet": "Devices in this organization stopped receiving updates. Reactivate to restore them."
+  },
+  {
+    "id": 105098,
+    "workflow": "Billing",
+    "file": "105098_need_a_hand_finishing_checkout.html",
+    "subject": "Need a hand finishing checkout?",
+    "inbox_snippet": "Questions about the plan? Reply and we will help, or return to checkout."
+  },
+  {
+    "id": 106329,
+    "workflow": "Support",
+    "file": "106329_capgo_not_the_right_fit_try_web_native_app.html",
+    "subject": "Capgo not the right fit? Try Web Native App",
+    "inbox_snippet": "Web Native App handles the native build for you with one payment."
+  },
+  {
+    "id": 107617,
+    "workflow": "Support",
+    "file": "107617_capgo_held_back_an_update_users_cannot_run_yet.html",
+    "subject": "Capgo held back an update {{ event.details.app_id }} users cannot run yet",
+    "inbox_snippet": "A device got a bundle its native app could not run. Capgo held it back."
+  },
+  {
+    "id": 107618,
+    "workflow": "Support",
+    "file": "107618_capgo_kept_users_on_a_working_version.html",
+    "subject": "Capgo kept {{ event.details.app_id }} users on a working version",
+    "inbox_snippet": "Capgo stopped a device from going back to an older version."
+  },
+  {
+    "id": 109430,
+    "workflow": "Org not created recovery",
+    "file": "109430_your_capgo_setup_is_not_finished.html",
+    "subject": "Your Capgo setup is not finished",
+    "inbox_snippet": "Next step: create your first app. We guide you through the rest."
+  },
+  {
+    "id": 110148,
+    "workflow": "Org not created recovery",
+    "file": "110148_your_first_live_update_starts_here.html",
+    "subject": "Your first live update starts here",
+    "inbox_snippet": "Create your app to ship updates without another store review."
+  },
+  {
+    "id": 110162,
+    "workflow": "Aha moment",
+    "file": "110162_upload_your_first_capgo_update.html",
+    "subject": "Upload your first Capgo update",
+    "inbox_snippet": "Upload your first bundle, then test a live update on your device."
+  },
+  {
+    "id": 110164,
+    "workflow": "Aha moment",
+    "file": "110164_where_did_you_get_stuck_with_capgo.html",
+    "subject": "Where did you get stuck with Capgo?",
+    "inbox_snippet": "Reply with the step you reached and I will help you through it."
+  },
+  {
+    "id": 110166,
+    "workflow": "Aha moment",
+    "file": "110166_test_your_capgo_update_on_a_device.html",
+    "subject": "Test your Capgo update on a device",
+    "inbox_snippet": "Check that your update installs in your native app."
+  },
+  {
+    "id": 110168,
+    "workflow": "Aha moment",
+    "file": "110168_need_help_testing_your_capgo_update.html",
+    "subject": "Need help testing your Capgo update?",
+    "inbox_snippet": "Reply with what you saw and I will help you fix it."
+  },
+  {
+    "id": 110170,
+    "workflow": "Onboarding",
+    "file": "110170_channels_roll_out_then_roll_back_if_needed.html",
+    "subject": "Channels: roll out, then roll back if needed",
+    "inbox_snippet": "Three habits that make production releases safer."
+  },
+  {
+    "id": 110171,
+    "workflow": "Onboarding",
+    "file": "110171_device_logs_see_what_each_phone_really_got.html",
+    "subject": "Device logs: see what each phone really got",
+    "inbox_snippet": "Check, download, install, success or error for every device."
+  },
+  {
+    "id": 110172,
+    "workflow": "Onboarding",
+    "file": "110172_encryption_protect_capgo_updates_end_to_end.html",
+    "subject": "Encryption: protect Capgo updates end to end",
+    "inbox_snippet": "Bundles are encrypted before upload. Only your app can decrypt them."
+  },
+  {
+    "id": 110173,
+    "workflow": "Onboarding",
+    "file": "110173_observe_watch_release_health_after_you_ship.html",
+    "subject": "Observe: watch release health after you ship",
+    "inbox_snippet": "Compare release health by version, next to the channel and deploy date."
+  },
+  {
+    "id": 110174,
+    "workflow": "Onboarding",
+    "file": "110174_notifications_push_that_works_with_capgo.html",
+    "subject": "Notifications: push that works with Capgo",
+    "inbox_snippet": "Native push from the same console as your updates."
+  },
+  {
+    "id": 110175,
+    "workflow": "Invite to org (legacy)",
+    "file": "110175_reminder_join_on_capgo.html",
+    "subject": "Reminder: join {{ event.details.org_name }} on Capgo",
+    "inbox_snippet": "Your invitation is still waiting. It takes a minute to accept."
+  },
+  {
+    "id": 110176,
+    "workflow": "Invite to org (legacy)",
+    "file": "110176_last_reminder_is_waiting_on_capgo.html",
+    "subject": "Last reminder: {{ event.details.org_name }} is waiting on Capgo",
+    "inbox_snippet": "Your invite expires soon. It takes a minute to accept."
+  },
+  {
+    "id": 110177,
+    "workflow": "Invite to org (legacy)",
+    "file": "110177_reminder_accept_your_capgo_invite.html",
+    "subject": "Reminder: accept your {{ event.details.org_name }} Capgo invite",
+    "inbox_snippet": "Your invitation is still waiting. It takes a minute to accept."
+  },
+  {
+    "id": 110178,
+    "workflow": "Invite to org (legacy)",
+    "file": "110178_last_reminder_join_on_capgo.html",
+    "subject": "Last reminder: join {{ event.details.org_name }} on Capgo",
+    "inbox_snippet": "Your invite expires soon. It takes a minute to accept."
+  },
+  {
+    "id": 110237,
+    "workflow": "Delete not used",
+    "file": "110237_last_notice_apps_deleted_tomorrow.html",
+    "subject": "Last notice: your Capgo apps will be deleted tomorrow",
+    "inbox_snippet": "Reactivate your plan today to keep your apps."
+  },
+  {
+    "id": 110238,
+    "workflow": "Delete not used",
+    "file": "110238_last_notice_your_capgo_bundles_will_be_deleted_tom.html",
+    "subject": "Last notice: your Capgo bundles will be deleted tomorrow",
+    "inbox_snippet": "Reactivate your plan today to keep your bundles."
+  },
+  {
+    "id": 110242,
+    "workflow": "Delete not used",
+    "file": "110242_your_capgo_apps_will_be_deleted_in_3_days.html",
+    "subject": "Your Capgo apps will be deleted in 3 days",
+    "inbox_snippet": "The plan is unpaid or canceled. Reactivate it to keep your apps."
+  },
+  {
+    "id": 110243,
+    "workflow": "Delete not used",
+    "file": "110243_capgo_apps_deleted_restore_within_90_days.html",
+    "subject": "Capgo apps deleted: restore within 90 days",
+    "inbox_snippet": "Reactivate your plan to restore them."
+  },
+  {
+    "id": 110244,
+    "workflow": "Delete not used",
+    "file": "110244_capgo_bundles_deleted_restore_within_7_days.html",
+    "subject": "Capgo bundles deleted: restore within 7 days",
+    "inbox_snippet": "Reactivate your plan to restore them."
+  },
+  {
+    "id": 110245,
+    "workflow": "Delete not used",
+    "file": "110245_your_capgo_bundles_will_be_deleted_in_3_days.html",
+    "subject": "Your Capgo bundles will be deleted in 3 days",
+    "inbox_snippet": "The plan is unpaid or canceled. Reactivate it to keep your bundles."
+  },
+  {
+    "id": 110247,
+    "workflow": "Delete not used",
+    "file": "110247_capgo_bundles_deleted_restore_within_7_days.html",
+    "subject": "Capgo bundles deleted: restore within 7 days",
+    "inbox_snippet": "Reactivate your plan to restore them."
+  },
+  {
+    "id": 110248,
+    "workflow": "Delete not used",
+    "file": "110248_capgo_apps_deleted_restore_within_90_days.html",
+    "subject": "Capgo apps deleted: restore within 90 days",
+    "inbox_snippet": "Reactivate your plan to restore them."
+  },
+  {
+    "id": 110504,
+    "workflow": "Org not created recovery",
+    "file": "110504_finish_your_capgo_setup_add_your_first_app.html",
+    "subject": "Finish your Capgo setup: add your first app",
+    "inbox_snippet": "Next step: create your first app. We guide you through the rest."
+  },
+  {
+    "id": 110589,
+    "workflow": "Extra (not in a workflow)",
+    "file": "post_trial_value.html",
+    "subject": "{% if visitor.tags contains 'onboarding_intent:builder' %}Ready for your next native build?{% else %}Ready for your next live update?{% endif %}",
+    "inbox_snippet": "{% if visitor.tags contains 'onboarding_intent:builder' %}Build in the cloud and keep your release workflow in one place.{% else %}Test on a channel, then roll out to your users.{% endif %}"
+  },
+  {
+    "id": 110655,
+    "workflow": "Capgo builder onboarding",
+    "file": "110655_stuck_on_capgo_build_reply_and_i_will_help.html",
+    "subject": "Stuck on Capgo Build? Reply and I will help",
+    "inbox_snippet": "Reply with the number that fits and I will help you get unblocked."
+  },
+  {
+    "id": 110656,
+    "workflow": "Capgo builder onboarding",
+    "file": "110656_capgo_build_takes_native_builds_off_your_mac.html",
+    "subject": "Capgo Build takes native builds off your Mac",
+    "inbox_snippet": "No Mac to maintain, no local SDKs. Builds run in the cloud."
+  },
+  {
+    "id": 110998,
+    "workflow": "Onboarding AI (legacy, moved to AHA moment)",
+    "file": "110998_rotate_the_api_key_you_used_for_ai_onboarding.html",
+    "subject": "Rotate the API key you used for AI onboarding",
+    "inbox_snippet": "One security step: treat the onboarding key as temporary."
+  },
+  {
+    "id": 111329,
+    "workflow": "Mobile (phone) registration",
+    "file": "111329_a_simpler_way_to_ship_updates_for_your_web_app.html",
+    "subject": "A simpler way to ship updates for your web app",
+    "inbox_snippet": "Your web app stays the source of truth. No Mac needed."
+  },
+  {
+    "id": 111467,
+    "workflow": "Billing",
+    "file": "111467_join_the_capgo_affiliate_program.html",
+    "subject": "Join the Capgo affiliate program",
+    "inbox_snippet": "Turn your Capgo referrals into recurring earnings."
+  },
+  {
+    "id": 111881,
+    "workflow": "Big zip app",
+    "file": "111881_your_capgo_bundle_is_large_switch_to_delta_updates.html",
+    "subject": "Your Capgo bundle is large: switch to delta updates",
+    "inbox_snippet": "Smaller bundles and delta updates mean faster, more reliable installs."
+  },
+  {
+    "id": 111885,
+    "workflow": "Supabase Auth",
+    "file": "auth_mfa_factor_enrolled.html",
+    "subject": "MFA added to your Capgo.app account",
+    "inbox_snippet": "If you did not make this change, secure your account now."
+  },
+  {
+    "id": 111886,
+    "workflow": "Supabase Auth",
+    "file": "auth_email_changed.html",
+    "subject": "Your Capgo.app email was changed",
+    "inbox_snippet": "If you did not make this change, secure your account now."
+  },
+  {
+    "id": 111887,
+    "workflow": "Supabase Auth",
+    "file": "auth_signup.html",
+    "subject": "Confirm your Capgo.app email",
+    "inbox_snippet": "Confirm your email to finish creating your account."
+  },
+  {
+    "id": 111888,
+    "workflow": "Supabase Auth",
+    "file": "auth_invite.html",
+    "subject": "You're invited to Capgo.app",
+    "inbox_snippet": "Accept the invitation to finish setting up your account."
+  },
+  {
+    "id": 111889,
+    "workflow": "Supabase Auth",
+    "file": "auth_magiclink.html",
+    "subject": "Your Capgo.app sign-in link",
+    "inbox_snippet": "Use this link to sign in. It expires in 1 hour."
+  },
+  {
+    "id": 111890,
+    "workflow": "Supabase Auth",
+    "file": "auth_reauthentication.html",
+    "subject": "Your Capgo.app confirmation code",
+    "inbox_snippet": "Enter this code in Capgo to confirm it is you."
+  },
+  {
+    "id": 111891,
+    "workflow": "Supabase Auth",
+    "file": "auth_mfa_factor_unenrolled.html",
+    "subject": "MFA removed from your Capgo.app account",
+    "inbox_snippet": "If you did not make this change, secure your account now."
+  },
+  {
+    "id": 111892,
+    "workflow": "Supabase Auth",
+    "file": "auth_password_changed.html",
+    "subject": "Your Capgo.app password was changed",
+    "inbox_snippet": "If you did not make this change, reset your password now."
+  },
+  {
+    "id": 111893,
+    "workflow": "Supabase Auth",
+    "file": "auth_recovery.html",
+    "subject": "Reset your Capgo.app password",
+    "inbox_snippet": "Use this link to reset your password. It expires in 1 hour."
+  },
+  {
+    "id": 111894,
+    "workflow": "Supabase Auth",
+    "file": "auth_email_change.html",
+    "subject": "Confirm your Capgo.app email change",
+    "inbox_snippet": "Confirm the change to finish. Ignore this email if it was not you."
+  },
+  {
+    "id": 112290,
+    "workflow": "Aha moment",
+    "file": "112290_next_step_paste_the_capgo_prompt_into_your_agent.html",
+    "subject": "Next step: paste the Capgo prompt into your agent",
+    "inbox_snippet": "Paste the setup prompt into your coding agent and follow it step by step."
+  },
+  {
+    "id": 112317,
+    "workflow": "Aha moment",
+    "file": "112317_let_your_coding_agent_finish_your_capgo_setup.html",
+    "subject": "Let your coding agent finish your Capgo setup",
+    "inbox_snippet": "Your coding agent can run the CLI setup inside your project for you."
+  },
+  {
+    "id": 112320,
+    "workflow": "Aha moment",
+    "file": "112320_your_capgo_setup_is_not_finished_yet.html",
+    "subject": "Your Capgo setup is not finished yet",
+    "inbox_snippet": "Your app cannot receive updates until the CLI setup runs."
+  },
+  {
+    "id": 112394,
+    "workflow": "Org not created recovery",
+    "file": "112394_finish_setting_up.html",
+    "subject": "Finish setting up {{ visitor.preorg_app_name | default: \"your app\" }}",
+    "inbox_snippet": "Continue where you left off. You do not need to start over."
+  },
+  {
+    "id": 112397,
+    "workflow": "Org not created recovery",
+    "file": "112397_give_a_faster_recovery_path.html",
+    "subject": "Give {{ visitor.preorg_app_name | default: \"your app\" }} a faster recovery path",
+    "inbox_snippet": "Send your next fix in minutes, without a new store release."
+  },
+  {
+    "id": 112408,
+    "workflow": "Org not created recovery",
+    "file": "112408_build_in_the_cloud.html",
+    "subject": "Build {{ visitor.preorg_app_name | default: \"your app\" }} in the cloud",
+    "inbox_snippet": "Configure once, then create signed iOS and Android builds whenever you need."
+  },
+  {
+    "id": 112410,
+    "workflow": "Org not created recovery",
+    "file": "112410_build_and_update_faster.html",
+    "subject": "Build and update {{ visitor.preorg_app_name | default: \"your app\" }} faster",
+    "inbox_snippet": "Build in the cloud, then ship fixes without another store release."
+  },
+  {
+    "id": 112413,
+    "workflow": "Org not created recovery",
+    "file": "112413_see_what_capgo_can_do_for.html",
+    "subject": "See what Capgo can do for {{ visitor.preorg_app_name | default: \"your app\" }}",
+    "inbox_snippet": "Cloud builds and live updates: see which one fits your app."
+  },
+  {
+    "id": 112431,
+    "workflow": "Org not created recovery",
+    "file": "112431_if_breaks_how_fast_can_you_fix_it.html",
+    "subject": "If {{ visitor.preorg_app_name | default: \"your app\" }} breaks, how fast can you fix it?",
+    "inbox_snippet": "Set up live updates now, before a broken release forces a store resubmission."
+  },
+  {
+    "id": 112433,
+    "workflow": "Org not created recovery",
+    "file": "112433_skip_the_build_setup_for.html",
+    "subject": "Skip the build setup for {{ visitor.preorg_app_name | default: \"your app\" }}",
+    "inbox_snippet": "Capgo handles certificates and signing so builds do not eat your afternoon."
+  },
+  {
+    "id": 112434,
+    "workflow": "Org not created recovery",
+    "file": "112434_if_breaks_how_fast_can_you_respond.html",
+    "subject": "If {{ visitor.preorg_app_name | default: \"your app\" }} breaks, how fast can you respond?",
+    "inbox_snippet": "Fix production issues without waiting for a build and a store review."
+  },
+  {
+    "id": 112440,
+    "workflow": "Org not created recovery",
+    "file": "112440_what_could_slow_down_the_next_release_for.html",
+    "subject": "What could slow down the next release for {{ visitor.preorg_app_name | default: \"your app\" }}?",
+    "inbox_snippet": "Signing, builds and store reviews: see how Capgo removes each blocker."
+  },
+  {
+    "id": 113132,
+    "workflow": "_AI test posthog events",
+    "file": "113132_your_first_app_is_ready_here_s_what_to_do_next.html",
+    "subject": "Your first app is ready. Here’s what to do next",
+    "inbox_snippet": "{% assign intent = event.details.onboarding_intent | default: visitor.preorg_intent | default: '' | strip | downcase %}{% if intent == 'ota' %}Set up live updates for {{ event.details.app_name | default: 'your app' }} with one CLI command.{% elsif intent == 'builder' %}Start the cloud build setup for {{ event.details.app_name | default: 'your app' }}.{% elsif intent == 'both' %}Set up live updates first, then take your native builds to the cloud.{% else %}Try Capgo in your actual Capacitor project and see how the workflow feels.{% endif %}"
+  },
+  {
+    "id": 115597,
+    "workflow": "_AI test posthog events",
+    "file": "115597_your_capgo_setup_is_not_finished_yet.html",
+    "subject": "Your Capgo setup is not finished yet",
+    "inbox_snippet": "{% assign intent = event.details.onboarding_intent | default: visitor.preorg_intent | default: '' | strip | downcase %}{% assign ai_copied = false %}{% if visitor.tags contains 'onboarding:setup_ai_prompt_copied' or visitor.tags contains 'onboading:setup_ai_prompt_copied' %}{% assign ai_copied = true %}{% endif %}{% if intent == 'ota' %}{% if ai_copied %}Your coding agent can finish the live-update setup for {{ event.details.app_name | default: 'your app' }}.{% else %}Run one command, or let your coding agent set up live updates.{% endif %}{% elsif intent == 'builder' %}{% if ai_copied %}Your coding agent can continue the cloud-build setup for {{ event.details.app_name | default: 'your app' }}.{% else %}Run one command, or let your coding agent set up cloud builds.{% endif %}{% elsif intent == 'both' %}{% if ai_copied %}Your coding agent can continue the release setup for {{ event.details.app_name | default: 'your app' }}.{% else %}Start with live updates. Cloud builds come next.{% endif %}{% else %}{% if ai_copied %}Let your coding agent show you Capgo in {{ event.details.app_name | default: 'your app' }}.{% else %}Try Capgo in your project with one command.{% endif %}{% endif %}"
+  },
+  {
+    "id": 115598,
+    "workflow": "_AI test posthog events",
+    "file": "115598_set_up_live_updates_for_before_you_need_themget_re.html",
+    "subject": "{% assign intent = event.details.onboarding_intent | default: visitor.preorg_intent | default: '' | strip | downcase %}{% if intent == 'ota' %}Set up live updates for {{ event.details.app_name | default: 'your app' }} before you need them{% elsif intent == 'builder' %}Get {{ event.details.app_name | default: 'your app' }} ready for cloud builds{% elsif intent == 'both' %}Get {{ event.details.app_name | default: 'your app' }} ready to ship and fix fast{% elsif intent == 'exploring' %}Try Capgo with {{ event.details.app_name | default: 'your app' }} before your next release{% endif %}",
+    "inbox_snippet": "{% assign intent = event.details.onboarding_intent | default: visitor.preorg_intent | default: '' | strip | downcase %}{% if intent == 'ota' %}Ship fixes to your users in minutes, without waiting for a store review.{% elsif intent == 'builder' %}Set up cloud builds now so release day is not the day you debug signing.{% elsif intent == 'both' %}Cloud builds and live updates keep your releases on schedule.{% else %}See which release workflow fits your app before you need it.{% endif %}"
+  },
+  {
+    "id": 115731,
+    "workflow": "Aha moment",
+    "file": "115731_your_app_is_ready_in_capgo_next_steps.html",
+    "subject": "Your app is ready in Capgo: next steps",
+    "inbox_snippet": "{% assign intent = event.details.onboarding_intent | default: visitor.preorg_intent | default: '' | strip | downcase %}{% if intent == 'publish' %}{% assign intent = 'exploring' %}{% endif %}{% if intent == 'ota' %}Set up live updates for {{ event.details.app_name | default: 'your app' }} with one CLI command.{% elsif intent == 'builder' %}Start the cloud build setup for {{ event.details.app_name | default: 'your app' }}.{% elsif intent == 'both' %}Set up live updates first, then take your native builds to the cloud.{% else %}Try Capgo in your actual Capacitor project and see how the workflow feels.{% endif %}"
+  },
+  {
+    "id": 115733,
+    "workflow": "Aha moment",
+    "file": "115733_finish_setting_up_capgo_in_your_project.html",
+    "subject": "Finish setting up Capgo in your project",
+    "inbox_snippet": "{% assign intent = event.details.onboarding_intent | default: visitor.preorg_intent | default: '' | strip | downcase %}{% if intent == 'publish' %}{% assign intent = 'exploring' %}{% endif %}{% assign ai_copied = false %}{% if visitor.tags contains 'onboarding:setup_ai_prompt_copied' or visitor.tags contains 'onboading:setup_ai_prompt_copied' %}{% assign ai_copied = true %}{% endif %}{% if intent == 'ota' %}{% if ai_copied %}Your coding agent can finish the live-update setup for {{ event.details.app_name | default: 'your app' }}.{% else %}Run one command, or let your coding agent set up live updates.{% endif %}{% elsif intent == 'builder' %}{% if ai_copied %}Your coding agent can continue the cloud-build setup for {{ event.details.app_name | default: 'your app' }}.{% else %}Run one command, or let your coding agent set up cloud builds.{% endif %}{% elsif intent == 'both' %}{% if ai_copied %}Your coding agent can continue the release setup for {{ event.details.app_name | default: 'your app' }}.{% else %}Start with live updates. Cloud builds come next.{% endif %}{% else %}{% if ai_copied %}Let your coding agent show you Capgo in {{ event.details.app_name | default: 'your app' }}.{% else %}Try Capgo in your project with one command.{% endif %}{% endif %}"
+  },
+  {
+    "id": 115737,
+    "workflow": "Aha moment",
+    "file": "115737_prepare_for_urgent_fixesset_up_signed_cloud_builds.html",
+    "subject": "{% assign intent = event.details.onboarding_intent | default: visitor.preorg_intent | default: '' | strip | downcase %}{% if intent == 'publish' %}{% assign intent = 'exploring' %}{% endif %}{% if intent == 'ota' %}Prepare {{ event.details.app_name | default: 'your app' }} for urgent fixes{% elsif intent == 'builder' %}Set up signed cloud builds for {{ event.details.app_name | default: 'your app' }}{% elsif intent == 'both' %}Set up live updates and builds for {{ event.details.app_name | default: 'your app' }}{% else %}Try Capgo with {{ event.details.app_name | default: 'your app' }} before your next release{% endif %}",
+    "inbox_snippet": "{% assign intent = event.details.onboarding_intent | default: visitor.preorg_intent | default: '' | strip | downcase %}{% if intent == 'publish' %}{% assign intent = 'exploring' %}{% endif %}{% if intent == 'ota' %}Ship fixes to your users in minutes, without waiting for a store review.{% elsif intent == 'builder' %}Set up cloud builds now so release day is not the day you debug signing.{% elsif intent == 'both' %}Cloud builds and live updates keep your releases on schedule.{% else %}See which release workflow fits your app before you need it.{% endif %}"
+  },
+  {
+    "id": 117710,
+    "workflow": "Support",
+    "file": "117710_uses_the_old_channel_system.html",
+    "subject": "{{ event.details.app_id }} uses the old channel system",
+    "inbox_snippet": "Upgrade the updater plugin to use the current channel system."
+  },
+  {
+    "id": 119638,
+    "workflow": "Support",
+    "file": "119638_cocoapods_is_now_read_only_move_to_spm.html",
+    "subject": "CocoaPods is now read-only: move to SPM",
+    "inbox_snippet": "CocoaPods dependencies no longer get fixes, and iOS 27 builds need Swift Package Manager."
+  },
+  {
+    "id": 120285,
+    "workflow": "_AI JSON flow smoke test",
+    "file": "120285_draft_test_capgo_email_formatting_test.html",
+    "subject": "[DRAFT TEST] Capgo email formatting test",
+    "inbox_snippet": "Internal formatting test. You can ignore it."
+  },
+  {
+    "id": 120849,
+    "workflow": "Invite existing user reminder 2",
+    "file": "120849_last_reminder_join_on_capgo.html",
+    "subject": "Last reminder: join {{ event.details.org_name_subject }} on Capgo",
+    "inbox_snippet": "Your invite expires soon. It takes a minute to accept."
+  },
+  {
+    "id": 120850,
+    "workflow": "Invite new user reminder 2",
+    "file": "120850_reminder_join_on_capgo.html",
+    "subject": "Reminder: join {{ event.details.org_name_subject }} on Capgo",
+    "inbox_snippet": "Your invitation is still waiting. It takes a minute to accept."
+  },
+  {
+    "id": 120851,
+    "workflow": "Invite existing user reminder 1",
+    "file": "120851_last_reminder_join_on_capgo.html",
+    "subject": "Last reminder: join {{ event.details.org_name_subject }} on Capgo",
+    "inbox_snippet": "Your invite expires soon. It takes a minute to accept."
+  },
+  {
+    "id": 120852,
+    "workflow": "Invite new user reminder 1",
+    "file": "120852_reminder_accept_your_capgo_invite.html",
+    "subject": "Reminder: accept your {{ event.details.org_name_subject }} Capgo invite",
+    "inbox_snippet": "Your invitation is still waiting. It takes a minute to accept."
+  },
+  {
+    "id": 120887,
+    "workflow": "Capgo invitation reminders",
+    "file": "120887_reminder_accept_your_capgo_invite.html",
+    "subject": "Reminder: accept your {{ event.details.org_name_subject }} Capgo invite",
+    "inbox_snippet": "Your invitation is still waiting. It takes a minute to accept."
+  },
+  {
+    "id": 120888,
+    "workflow": "Capgo invitation reminders",
+    "file": "120888_last_reminder_is_waiting_on_capgo.html",
+    "subject": "Last reminder: {{ event.details.org_name_subject }} is waiting on Capgo",
+    "inbox_snippet": "Your invite expires soon. It takes a minute to accept."
+  },
+  {
+    "id": 120889,
+    "workflow": "Capgo invitation reminders",
+    "file": "120889_reminder_join_on_capgo.html",
+    "subject": "Reminder: join {{ event.details.org_name_subject }} on Capgo",
+    "inbox_snippet": "Your invitation is still waiting. It takes a minute to accept."
+  },
+  {
+    "id": 120890,
+    "workflow": "Capgo invitation reminders",
+    "file": "120890_your_capgo_invite_expires_soon.html",
+    "subject": "Your {{ event.details.org_name_subject }} Capgo invite expires soon",
+    "inbox_snippet": "Your invite expires soon. It takes a minute to accept."
+  },
+  {
+    "id": 121204,
+    "workflow": "Capgo organization lifecycle",
+    "file": "121204_truefalse.html",
+    "subject": "{%- capture lifecycle_response_ok -%}{%- assign response_email = visitor.lc_setup_24h_recipient_email | downcase -%}{%- assign member_email = visitor.email | downcase -%}{%- assign expires_s = visitor.lc_setup_24h_expires_at | date: '%s' | plus: 0 -%}{%- assign now_s = 'now' | date: '%s' | plus: 0 -%}{%- assign ttl_s = expires_s | minus: now_s -%}{%- assign ttl_abs = ttl_s | abs -%}{%- assign ttl_remaining = 3600 | minus: ttl_s -%}{%- assign ttl_remaining_abs = ttl_remaining | abs -%}{%- assign copy_supported = false -%}{%- if visitor.lc_setup_24h_product == 'ota' and visitor.lc_setup_24h_app_id != blank -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_setup_24h_product == 'ota' and visitor.lc_setup_24h_app_id == blank -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_setup_24h_product == 'builder' and visitor.lc_setup_24h_app_id != blank -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_setup_24h_product == 'builder' and visitor.lc_setup_24h_app_id == blank -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_setup_24h_response_version == 'capgo-connected-email-v1' and visitor.lc_setup_24h_eligible == 'true' and visitor.lc_setup_24h_org_id == event.details.org_id and visitor.lc_setup_24h_user_id == event.details.user_id and visitor.lc_setup_24h_journey_id == event.details.journey_id and visitor.lc_setup_24h_purpose == 'setup_24h' and response_email == member_email and member_email != blank and ttl_s != 0 and ttl_s == ttl_abs and ttl_remaining == ttl_remaining_abs and visitor.lc_setup_24h_setup_complete == 'false' and copy_supported == true -%}true{%- else -%}false{%- endif -%}{%- endcapture -%}{%- if lifecycle_response_ok == 'true' -%}{%- if visitor.lc_setup_24h_product == 'ota' and visitor.lc_setup_24h_app_id != blank -%}{{ visitor.lc_setup_24h_email_subject }}{%- elsif visitor.lc_setup_24h_product == 'ota' and visitor.lc_setup_24h_app_id == blank -%}{{ visitor.lc_setup_24h_email_subject }}{%- elsif visitor.lc_setup_24h_product == 'builder' and visitor.lc_setup_24h_app_id != blank -%}{{ visitor.lc_setup_24h_email_subject }}{%- elsif visitor.lc_setup_24h_product == 'builder' and visitor.lc_setup_24h_app_id == blank -%}{{ visitor.lc_setup_24h_email_subject }}{%- endif -%}{%- endif -%}",
+    "inbox_snippet": "{%- capture lifecycle_response_ok -%}{%- assign response_email = visitor.lc_setup_24h_recipient_email | downcase -%}{%- assign member_email = visitor.email | downcase -%}{%- assign expires_s = visitor.lc_setup_24h_expires_at | date: '%s' | plus: 0 -%}{%- assign now_s = 'now' | date: '%s' | plus: 0 -%}{%- assign ttl_s = expires_s | minus: now_s -%}{%- assign ttl_abs = ttl_s | abs -%}{%- assign ttl_remaining = 3600 | minus: ttl_s -%}{%- assign ttl_remaining_abs = ttl_remaining | abs -%}{%- assign copy_supported = false -%}{%- if visitor.lc_setup_24h_product == 'ota' and visitor.lc_setup_24h_app_id != blank -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_setup_24h_product == 'ota' and visitor.lc_setup_24h_app_id == blank -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_setup_24h_product == 'builder' and visitor.lc_setup_24h_app_id != blank -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_setup_24h_product == 'builder' and visitor.lc_setup_24h_app_id == blank -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_setup_24h_response_version == 'capgo-connected-email-v1' and visitor.lc_setup_24h_eligible == 'true' and visitor.lc_setup_24h_org_id == event.details.org_id and visitor.lc_setup_24h_user_id == event.details.user_id and visitor.lc_setup_24h_journey_id == event.details.journey_id and visitor.lc_setup_24h_purpose == 'setup_24h' and response_email == member_email and member_email != blank and ttl_s != 0 and ttl_s == ttl_abs and ttl_remaining == ttl_remaining_abs and visitor.lc_setup_24h_setup_complete == 'false' and copy_supported == true -%}true{%- else -%}false{%- endif -%}{%- endcapture -%}{%- if lifecycle_response_ok == 'true' -%}{%- if visitor.lc_setup_24h_product == 'ota' and visitor.lc_setup_24h_app_id != blank -%}{{ visitor.lc_setup_24h_email_snippet }}{%- elsif visitor.lc_setup_24h_product == 'ota' and visitor.lc_setup_24h_app_id == blank -%}{{ visitor.lc_setup_24h_email_snippet }}{%- elsif visitor.lc_setup_24h_product == 'builder' and visitor.lc_setup_24h_app_id != blank -%}{{ visitor.lc_setup_24h_email_snippet }}{%- elsif visitor.lc_setup_24h_product == 'builder' and visitor.lc_setup_24h_app_id == blank -%}{{ visitor.lc_setup_24h_email_snippet }}{%- endif -%}{%- endif -%}"
+  },
+  {
+    "id": 121205,
+    "workflow": "Capgo organization lifecycle",
+    "file": "121205_truefalse.html",
+    "subject": "{%- capture lifecycle_response_ok -%}{%- assign response_email = visitor.lc_setup_48h_recipient_email | downcase -%}{%- assign member_email = visitor.email | downcase -%}{%- assign expires_s = visitor.lc_setup_48h_expires_at | date: '%s' | plus: 0 -%}{%- assign now_s = 'now' | date: '%s' | plus: 0 -%}{%- assign ttl_s = expires_s | minus: now_s -%}{%- assign ttl_abs = ttl_s | abs -%}{%- assign ttl_remaining = 3600 | minus: ttl_s -%}{%- assign ttl_remaining_abs = ttl_remaining | abs -%}{%- assign copy_supported = false -%}{%- if visitor.lc_setup_48h_product == 'ota' and visitor.lc_setup_48h_app_id != blank -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_setup_48h_product == 'ota' and visitor.lc_setup_48h_app_id == blank -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_setup_48h_product == 'builder' and visitor.lc_setup_48h_app_id != blank -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_setup_48h_product == 'builder' and visitor.lc_setup_48h_app_id == blank -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_setup_48h_response_version == 'capgo-connected-email-v1' and visitor.lc_setup_48h_eligible == 'true' and visitor.lc_setup_48h_org_id == event.details.org_id and visitor.lc_setup_48h_user_id == event.details.user_id and visitor.lc_setup_48h_journey_id == event.details.journey_id and visitor.lc_setup_48h_purpose == 'setup_48h' and response_email == member_email and member_email != blank and ttl_s != 0 and ttl_s == ttl_abs and ttl_remaining == ttl_remaining_abs and visitor.lc_setup_48h_setup_complete == 'false' and copy_supported == true -%}true{%- else -%}false{%- endif -%}{%- endcapture -%}{%- if lifecycle_response_ok == 'true' -%}{%- if visitor.lc_setup_48h_product == 'ota' and visitor.lc_setup_48h_app_id != blank -%}{{ visitor.lc_setup_48h_email_subject }}{%- elsif visitor.lc_setup_48h_product == 'ota' and visitor.lc_setup_48h_app_id == blank -%}{{ visitor.lc_setup_48h_email_subject }}{%- elsif visitor.lc_setup_48h_product == 'builder' and visitor.lc_setup_48h_app_id != blank -%}{{ visitor.lc_setup_48h_email_subject }}{%- elsif visitor.lc_setup_48h_product == 'builder' and visitor.lc_setup_48h_app_id == blank -%}{{ visitor.lc_setup_48h_email_subject }}{%- endif -%}{%- endif -%}",
+    "inbox_snippet": "{%- capture lifecycle_response_ok -%}{%- assign response_email = visitor.lc_setup_48h_recipient_email | downcase -%}{%- assign member_email = visitor.email | downcase -%}{%- assign expires_s = visitor.lc_setup_48h_expires_at | date: '%s' | plus: 0 -%}{%- assign now_s = 'now' | date: '%s' | plus: 0 -%}{%- assign ttl_s = expires_s | minus: now_s -%}{%- assign ttl_abs = ttl_s | abs -%}{%- assign ttl_remaining = 3600 | minus: ttl_s -%}{%- assign ttl_remaining_abs = ttl_remaining | abs -%}{%- assign copy_supported = false -%}{%- if visitor.lc_setup_48h_product == 'ota' and visitor.lc_setup_48h_app_id != blank -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_setup_48h_product == 'ota' and visitor.lc_setup_48h_app_id == blank -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_setup_48h_product == 'builder' and visitor.lc_setup_48h_app_id != blank -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_setup_48h_product == 'builder' and visitor.lc_setup_48h_app_id == blank -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_setup_48h_response_version == 'capgo-connected-email-v1' and visitor.lc_setup_48h_eligible == 'true' and visitor.lc_setup_48h_org_id == event.details.org_id and visitor.lc_setup_48h_user_id == event.details.user_id and visitor.lc_setup_48h_journey_id == event.details.journey_id and visitor.lc_setup_48h_purpose == 'setup_48h' and response_email == member_email and member_email != blank and ttl_s != 0 and ttl_s == ttl_abs and ttl_remaining == ttl_remaining_abs and visitor.lc_setup_48h_setup_complete == 'false' and copy_supported == true -%}true{%- else -%}false{%- endif -%}{%- endcapture -%}{%- if lifecycle_response_ok == 'true' -%}{%- if visitor.lc_setup_48h_product == 'ota' and visitor.lc_setup_48h_app_id != blank -%}{{ visitor.lc_setup_48h_email_snippet }}{%- elsif visitor.lc_setup_48h_product == 'ota' and visitor.lc_setup_48h_app_id == blank -%}{{ visitor.lc_setup_48h_email_snippet }}{%- elsif visitor.lc_setup_48h_product == 'builder' and visitor.lc_setup_48h_app_id != blank -%}{{ visitor.lc_setup_48h_email_snippet }}{%- elsif visitor.lc_setup_48h_product == 'builder' and visitor.lc_setup_48h_app_id == blank -%}{{ visitor.lc_setup_48h_email_snippet }}{%- endif -%}{%- endif -%}"
+  },
+  {
+    "id": 121206,
+    "workflow": "Capgo organization lifecycle",
+    "file": "121206_truefalse.html",
+    "subject": "{%- capture lifecycle_response_ok -%}{%- assign response_email = visitor.lc_setup_final_5d_recipient_email | downcase -%}{%- assign member_email = visitor.email | downcase -%}{%- assign expires_s = visitor.lc_setup_final_5d_expires_at | date: '%s' | plus: 0 -%}{%- assign now_s = 'now' | date: '%s' | plus: 0 -%}{%- assign ttl_s = expires_s | minus: now_s -%}{%- assign ttl_abs = ttl_s | abs -%}{%- assign ttl_remaining = 3600 | minus: ttl_s -%}{%- assign ttl_remaining_abs = ttl_remaining | abs -%}{%- assign copy_supported = false -%}{%- if visitor.lc_setup_final_5d_product == 'ota' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_setup_final_5d_product == 'builder' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_setup_final_5d_response_version == 'capgo-connected-email-v1' and visitor.lc_setup_final_5d_eligible == 'true' and visitor.lc_setup_final_5d_org_id == event.details.org_id and visitor.lc_setup_final_5d_user_id == event.details.user_id and visitor.lc_setup_final_5d_journey_id == event.details.journey_id and visitor.lc_setup_final_5d_purpose == 'setup_final_5d' and response_email == member_email and member_email != blank and ttl_s != 0 and ttl_s == ttl_abs and ttl_remaining == ttl_remaining_abs and visitor.lc_setup_final_5d_setup_complete == 'false' and copy_supported == true -%}true{%- else -%}false{%- endif -%}{%- endcapture -%}{%- if lifecycle_response_ok == 'true' -%}{%- if visitor.lc_setup_final_5d_product == 'ota' -%}{{ visitor.lc_setup_final_5d_email_subject }}{%- elsif visitor.lc_setup_final_5d_product == 'builder' -%}{{ visitor.lc_setup_final_5d_email_subject }}{%- endif -%}{%- endif -%}",
+    "inbox_snippet": "{%- capture lifecycle_response_ok -%}{%- assign response_email = visitor.lc_setup_final_5d_recipient_email | downcase -%}{%- assign member_email = visitor.email | downcase -%}{%- assign expires_s = visitor.lc_setup_final_5d_expires_at | date: '%s' | plus: 0 -%}{%- assign now_s = 'now' | date: '%s' | plus: 0 -%}{%- assign ttl_s = expires_s | minus: now_s -%}{%- assign ttl_abs = ttl_s | abs -%}{%- assign ttl_remaining = 3600 | minus: ttl_s -%}{%- assign ttl_remaining_abs = ttl_remaining | abs -%}{%- assign copy_supported = false -%}{%- if visitor.lc_setup_final_5d_product == 'ota' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_setup_final_5d_product == 'builder' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_setup_final_5d_response_version == 'capgo-connected-email-v1' and visitor.lc_setup_final_5d_eligible == 'true' and visitor.lc_setup_final_5d_org_id == event.details.org_id and visitor.lc_setup_final_5d_user_id == event.details.user_id and visitor.lc_setup_final_5d_journey_id == event.details.journey_id and visitor.lc_setup_final_5d_purpose == 'setup_final_5d' and response_email == member_email and member_email != blank and ttl_s != 0 and ttl_s == ttl_abs and ttl_remaining == ttl_remaining_abs and visitor.lc_setup_final_5d_setup_complete == 'false' and copy_supported == true -%}true{%- else -%}false{%- endif -%}{%- endcapture -%}{%- if lifecycle_response_ok == 'true' -%}{%- if visitor.lc_setup_final_5d_product == 'ota' -%}{{ visitor.lc_setup_final_5d_email_snippet }}{%- elsif visitor.lc_setup_final_5d_product == 'builder' -%}{{ visitor.lc_setup_final_5d_email_snippet }}{%- endif -%}{%- endif -%}"
+  },
+  {
+    "id": 121207,
+    "workflow": "Capgo organization lifecycle",
+    "file": "121207_truefalsetest_capgo_live_updates_before_your_trial.html",
+    "subject": "{%- capture lifecycle_response_ok -%}{%- assign response_email = visitor.lc_trial7_recipient_email | downcase -%}{%- assign member_email = visitor.email | downcase -%}{%- assign expires_s = visitor.lc_trial7_expires_at | date: '%s' | plus: 0 -%}{%- assign now_s = 'now' | date: '%s' | plus: 0 -%}{%- assign ttl_s = expires_s | minus: now_s -%}{%- assign ttl_abs = ttl_s | abs -%}{%- assign ttl_remaining = 3600 | minus: ttl_s -%}{%- assign ttl_remaining_abs = ttl_remaining | abs -%}{%- assign copy_supported = false -%}{%- if visitor.lc_trial7_product == 'ota' and visitor.lc_trial7_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_trial7_product == 'ota' and visitor.lc_trial7_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_trial7_product == 'builder' and visitor.lc_trial7_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_trial7_product == 'builder' and visitor.lc_trial7_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_trial7_response_version == 'capgo-connected-email-v1' and visitor.lc_trial7_eligible == 'true' and visitor.lc_trial7_org_id == event.details.org_id and visitor.lc_trial7_user_id == event.details.user_id and visitor.lc_trial7_journey_id == event.details.journey_id and visitor.lc_trial7_purpose == 'trial7' and response_email == member_email and member_email != blank and ttl_s != 0 and ttl_s == ttl_abs and ttl_remaining == ttl_remaining_abs and visitor.lc_trial7_trial_revision == event.details.trial_revision and copy_supported == true -%}true{%- else -%}false{%- endif -%}{%- endcapture -%}{%- if lifecycle_response_ok == 'true' -%}{%- if visitor.lc_trial7_product == 'ota' and visitor.lc_trial7_setup_complete == 'false' -%}Test Capgo live updates before your trial ends{%- elsif visitor.lc_trial7_product == 'ota' and visitor.lc_trial7_setup_complete == 'true' -%}Your setup is done. Here’s the plan I’d choose{%- elsif visitor.lc_trial7_product == 'builder' and visitor.lc_trial7_setup_complete == 'false' -%}Test Capgo cloud builds before your trial ends{%- elsif visitor.lc_trial7_product == 'builder' and visitor.lc_trial7_setup_complete == 'true' -%}Your setup is done. Here’s the plan I’d choose{%- endif -%}{%- endif -%}",
+    "inbox_snippet": "{%- capture lifecycle_response_ok -%}{%- assign response_email = visitor.lc_trial7_recipient_email | downcase -%}{%- assign member_email = visitor.email | downcase -%}{%- assign expires_s = visitor.lc_trial7_expires_at | date: '%s' | plus: 0 -%}{%- assign now_s = 'now' | date: '%s' | plus: 0 -%}{%- assign ttl_s = expires_s | minus: now_s -%}{%- assign ttl_abs = ttl_s | abs -%}{%- assign ttl_remaining = 3600 | minus: ttl_s -%}{%- assign ttl_remaining_abs = ttl_remaining | abs -%}{%- assign copy_supported = false -%}{%- if visitor.lc_trial7_product == 'ota' and visitor.lc_trial7_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_trial7_product == 'ota' and visitor.lc_trial7_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_trial7_product == 'builder' and visitor.lc_trial7_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_trial7_product == 'builder' and visitor.lc_trial7_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_trial7_response_version == 'capgo-connected-email-v1' and visitor.lc_trial7_eligible == 'true' and visitor.lc_trial7_org_id == event.details.org_id and visitor.lc_trial7_user_id == event.details.user_id and visitor.lc_trial7_journey_id == event.details.journey_id and visitor.lc_trial7_purpose == 'trial7' and response_email == member_email and member_email != blank and ttl_s != 0 and ttl_s == ttl_abs and ttl_remaining == ttl_remaining_abs and visitor.lc_trial7_trial_revision == event.details.trial_revision and copy_supported == true -%}true{%- else -%}false{%- endif -%}{%- endcapture -%}{%- if lifecycle_response_ok == 'true' -%}{%- if visitor.lc_trial7_product == 'ota' and visitor.lc_trial7_setup_complete == 'false' -%}There’s still time to put live updates to the test.{%- elsif visitor.lc_trial7_product == 'ota' and visitor.lc_trial7_setup_complete == 'true' -%}Your setup work is done. Here’s the plan I’d choose.{%- elsif visitor.lc_trial7_product == 'builder' and visitor.lc_trial7_setup_complete == 'false' -%}Use the rest of the trial to test your native build workflow.{%- elsif visitor.lc_trial7_product == 'builder' and visitor.lc_trial7_setup_complete == 'true' -%}Your setup work is done. Here’s the plan I’d choose.{%- endif -%}{%- endif -%}"
+  },
+  {
+    "id": 121208,
+    "workflow": "Capgo organization lifecycle",
+    "file": "121208_truefalse3_days_left_to_test_capgo_live_updates3_d.html",
+    "subject": "{%- capture lifecycle_response_ok -%}{%- assign response_email = visitor.lc_trial3_recipient_email | downcase -%}{%- assign member_email = visitor.email | downcase -%}{%- assign expires_s = visitor.lc_trial3_expires_at | date: '%s' | plus: 0 -%}{%- assign now_s = 'now' | date: '%s' | plus: 0 -%}{%- assign ttl_s = expires_s | minus: now_s -%}{%- assign ttl_abs = ttl_s | abs -%}{%- assign ttl_remaining = 3600 | minus: ttl_s -%}{%- assign ttl_remaining_abs = ttl_remaining | abs -%}{%- assign copy_supported = false -%}{%- if visitor.lc_trial3_product == 'ota' and visitor.lc_trial3_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_trial3_product == 'ota' and visitor.lc_trial3_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_trial3_product == 'builder' and visitor.lc_trial3_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_trial3_product == 'builder' and visitor.lc_trial3_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_trial3_response_version == 'capgo-connected-email-v1' and visitor.lc_trial3_eligible == 'true' and visitor.lc_trial3_org_id == event.details.org_id and visitor.lc_trial3_user_id == event.details.user_id and visitor.lc_trial3_journey_id == event.details.journey_id and visitor.lc_trial3_purpose == 'trial3' and response_email == member_email and member_email != blank and ttl_s != 0 and ttl_s == ttl_abs and ttl_remaining == ttl_remaining_abs and visitor.lc_trial3_trial_revision == event.details.trial_revision and copy_supported == true -%}true{%- else -%}false{%- endif -%}{%- endcapture -%}{%- if lifecycle_response_ok == 'true' -%}{%- if visitor.lc_trial3_product == 'ota' and visitor.lc_trial3_setup_complete == 'false' -%}3 days left to test Capgo live updates{%- elsif visitor.lc_trial3_product == 'ota' and visitor.lc_trial3_setup_complete == 'true' -%}3 days left in your Capgo trial: pick a plan{%- elsif visitor.lc_trial3_product == 'builder' and visitor.lc_trial3_setup_complete == 'false' -%}3 days left to test Capgo cloud builds{%- elsif visitor.lc_trial3_product == 'builder' and visitor.lc_trial3_setup_complete == 'true' -%}3 days left in your Capgo trial: pick a plan{%- endif -%}{%- endif -%}",
+    "inbox_snippet": "{%- capture lifecycle_response_ok -%}{%- assign response_email = visitor.lc_trial3_recipient_email | downcase -%}{%- assign member_email = visitor.email | downcase -%}{%- assign expires_s = visitor.lc_trial3_expires_at | date: '%s' | plus: 0 -%}{%- assign now_s = 'now' | date: '%s' | plus: 0 -%}{%- assign ttl_s = expires_s | minus: now_s -%}{%- assign ttl_abs = ttl_s | abs -%}{%- assign ttl_remaining = 3600 | minus: ttl_s -%}{%- assign ttl_remaining_abs = ttl_remaining | abs -%}{%- assign copy_supported = false -%}{%- if visitor.lc_trial3_product == 'ota' and visitor.lc_trial3_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_trial3_product == 'ota' and visitor.lc_trial3_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_trial3_product == 'builder' and visitor.lc_trial3_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_trial3_product == 'builder' and visitor.lc_trial3_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_trial3_response_version == 'capgo-connected-email-v1' and visitor.lc_trial3_eligible == 'true' and visitor.lc_trial3_org_id == event.details.org_id and visitor.lc_trial3_user_id == event.details.user_id and visitor.lc_trial3_journey_id == event.details.journey_id and visitor.lc_trial3_purpose == 'trial3' and response_email == member_email and member_email != blank and ttl_s != 0 and ttl_s == ttl_abs and ttl_remaining == ttl_remaining_abs and visitor.lc_trial3_trial_revision == event.details.trial_revision and copy_supported == true -%}true{%- else -%}false{%- endif -%}{%- endcapture -%}{%- if lifecycle_response_ok == 'true' -%}{%- if visitor.lc_trial3_product == 'ota' and visitor.lc_trial3_setup_complete == 'false' -%}A small visible change is enough to put Capgo to the test.{%- elsif visitor.lc_trial3_product == 'ota' and visitor.lc_trial3_setup_complete == 'true' -%}Keep your live-update workflow moving with a plan that fits.{%- elsif visitor.lc_trial3_product == 'builder' and visitor.lc_trial3_setup_complete == 'false' -%}Finish the signing setup and put your build workflow to the test.{%- elsif visitor.lc_trial3_product == 'builder' and visitor.lc_trial3_setup_complete == 'true' -%}Keep your cloud-build workflow ready for the releases ahead.{%- endif -%}{%- endif -%}"
+  },
+  {
+    "id": 121209,
+    "workflow": "Capgo organization lifecycle",
+    "file": "121209_truefalseyour_capgo_trial_ends_on_your_capgo_trial.html",
+    "subject": "{%- capture lifecycle_response_ok -%}{%- assign response_email = visitor.lc_today_recipient_email | downcase -%}{%- assign member_email = visitor.email | downcase -%}{%- assign expires_s = visitor.lc_today_expires_at | date: '%s' | plus: 0 -%}{%- assign now_s = 'now' | date: '%s' | plus: 0 -%}{%- assign ttl_s = expires_s | minus: now_s -%}{%- assign ttl_abs = ttl_s | abs -%}{%- assign ttl_remaining = 3600 | minus: ttl_s -%}{%- assign ttl_remaining_abs = ttl_remaining | abs -%}{%- assign copy_supported = false -%}{%- if visitor.lc_today_product == 'ota' and visitor.lc_today_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_today_product == 'ota' and visitor.lc_today_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_today_product == 'builder' and visitor.lc_today_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_today_product == 'builder' and visitor.lc_today_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_today_response_version == 'capgo-connected-email-v1' and visitor.lc_today_eligible == 'true' and visitor.lc_today_org_id == event.details.org_id and visitor.lc_today_user_id == event.details.user_id and visitor.lc_today_journey_id == event.details.journey_id and visitor.lc_today_purpose == 'today' and response_email == member_email and member_email != blank and ttl_s != 0 and ttl_s == ttl_abs and ttl_remaining == ttl_remaining_abs and visitor.lc_today_trial_revision == event.details.trial_revision and copy_supported == true -%}true{%- else -%}false{%- endif -%}{%- endcapture -%}{%- if lifecycle_response_ok == 'true' -%}{%- if visitor.lc_today_product == 'ota' and visitor.lc_today_setup_complete == 'false' -%}Your Capgo trial ends on {{ visitor.lc_today_trial_deadline }}{%- elsif visitor.lc_today_product == 'ota' and visitor.lc_today_setup_complete == 'true' -%}Your Capgo trial ends on {{ visitor.lc_today_trial_deadline }}: pick a plan{%- elsif visitor.lc_today_product == 'builder' and visitor.lc_today_setup_complete == 'false' -%}Your Capgo trial ends on {{ visitor.lc_today_trial_deadline }}{%- elsif visitor.lc_today_product == 'builder' and visitor.lc_today_setup_complete == 'true' -%}Your Capgo trial ends on {{ visitor.lc_today_trial_deadline }}: pick a plan{%- endif -%}{%- endif -%}",
+    "inbox_snippet": "{%- capture lifecycle_response_ok -%}{%- assign response_email = visitor.lc_today_recipient_email | downcase -%}{%- assign member_email = visitor.email | downcase -%}{%- assign expires_s = visitor.lc_today_expires_at | date: '%s' | plus: 0 -%}{%- assign now_s = 'now' | date: '%s' | plus: 0 -%}{%- assign ttl_s = expires_s | minus: now_s -%}{%- assign ttl_abs = ttl_s | abs -%}{%- assign ttl_remaining = 3600 | minus: ttl_s -%}{%- assign ttl_remaining_abs = ttl_remaining | abs -%}{%- assign copy_supported = false -%}{%- if visitor.lc_today_product == 'ota' and visitor.lc_today_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_today_product == 'ota' and visitor.lc_today_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_today_product == 'builder' and visitor.lc_today_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_today_product == 'builder' and visitor.lc_today_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_today_response_version == 'capgo-connected-email-v1' and visitor.lc_today_eligible == 'true' and visitor.lc_today_org_id == event.details.org_id and visitor.lc_today_user_id == event.details.user_id and visitor.lc_today_journey_id == event.details.journey_id and visitor.lc_today_purpose == 'today' and response_email == member_email and member_email != blank and ttl_s != 0 and ttl_s == ttl_abs and ttl_remaining == ttl_remaining_abs and visitor.lc_today_trial_revision == event.details.trial_revision and copy_supported == true -%}true{%- else -%}false{%- endif -%}{%- endcapture -%}{%- if lifecycle_response_ok == 'true' -%}{%- if visitor.lc_today_product == 'ota' and visitor.lc_today_setup_complete == 'false' -%}Your trial deadline and the next useful step are inside.{%- elsif visitor.lc_today_product == 'ota' and visitor.lc_today_setup_complete == 'true' -%}Your trial deadline and the next useful step are inside.{%- elsif visitor.lc_today_product == 'builder' and visitor.lc_today_setup_complete == 'false' -%}Your trial deadline and the next useful step are inside.{%- elsif visitor.lc_today_product == 'builder' and visitor.lc_today_setup_complete == 'true' -%}Your trial deadline and the next useful step are inside.{%- endif -%}{%- endif -%}"
+  },
+  {
+    "id": 121210,
+    "workflow": "Capgo organization lifecycle",
+    "file": "121210_truefalseyour_trial_ended_let_s_get_live_updates_w.html",
+    "subject": "{%- capture lifecycle_response_ok -%}{%- assign response_email = visitor.lc_expired_recipient_email | downcase -%}{%- assign member_email = visitor.email | downcase -%}{%- assign expires_s = visitor.lc_expired_expires_at | date: '%s' | plus: 0 -%}{%- assign now_s = 'now' | date: '%s' | plus: 0 -%}{%- assign ttl_s = expires_s | minus: now_s -%}{%- assign ttl_abs = ttl_s | abs -%}{%- assign ttl_remaining = 3600 | minus: ttl_s -%}{%- assign ttl_remaining_abs = ttl_remaining | abs -%}{%- assign copy_supported = false -%}{%- if visitor.lc_expired_product == 'ota' and visitor.lc_expired_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_expired_product == 'ota' and visitor.lc_expired_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_expired_product == 'builder' and visitor.lc_expired_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_expired_product == 'builder' and visitor.lc_expired_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_expired_response_version == 'capgo-connected-email-v1' and visitor.lc_expired_eligible == 'true' and visitor.lc_expired_org_id == event.details.org_id and visitor.lc_expired_user_id == event.details.user_id and visitor.lc_expired_journey_id == event.details.journey_id and visitor.lc_expired_purpose == 'expired' and response_email == member_email and member_email != blank and ttl_s != 0 and ttl_s == ttl_abs and ttl_remaining == ttl_remaining_abs and visitor.lc_expired_trial_revision == event.details.trial_revision and copy_supported == true -%}true{%- else -%}false{%- endif -%}{%- endcapture -%}{%- if lifecycle_response_ok == 'true' -%}{%- if visitor.lc_expired_product == 'ota' and visitor.lc_expired_setup_complete == 'false' -%}Your trial ended. Let’s get live updates working{%- elsif visitor.lc_expired_product == 'ota' and visitor.lc_expired_setup_complete == 'true' -%}Your trial ended. Keep your next fix moving{%- elsif visitor.lc_expired_product == 'builder' and visitor.lc_expired_setup_complete == 'false' -%}Your trial ended. Let’s get your app building{%- elsif visitor.lc_expired_product == 'builder' and visitor.lc_expired_setup_complete == 'true' -%}Your trial ended. Keep your next build moving{%- endif -%}{%- endif -%}",
+    "inbox_snippet": "{%- capture lifecycle_response_ok -%}{%- assign response_email = visitor.lc_expired_recipient_email | downcase -%}{%- assign member_email = visitor.email | downcase -%}{%- assign expires_s = visitor.lc_expired_expires_at | date: '%s' | plus: 0 -%}{%- assign now_s = 'now' | date: '%s' | plus: 0 -%}{%- assign ttl_s = expires_s | minus: now_s -%}{%- assign ttl_abs = ttl_s | abs -%}{%- assign ttl_remaining = 3600 | minus: ttl_s -%}{%- assign ttl_remaining_abs = ttl_remaining | abs -%}{%- assign copy_supported = false -%}{%- if visitor.lc_expired_product == 'ota' and visitor.lc_expired_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_expired_product == 'ota' and visitor.lc_expired_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_expired_product == 'builder' and visitor.lc_expired_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_expired_product == 'builder' and visitor.lc_expired_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_expired_response_version == 'capgo-connected-email-v1' and visitor.lc_expired_eligible == 'true' and visitor.lc_expired_org_id == event.details.org_id and visitor.lc_expired_user_id == event.details.user_id and visitor.lc_expired_journey_id == event.details.journey_id and visitor.lc_expired_purpose == 'expired' and response_email == member_email and member_email != blank and ttl_s != 0 and ttl_s == ttl_abs and ttl_remaining == ttl_remaining_abs and visitor.lc_expired_trial_revision == event.details.trial_revision and copy_supported == true -%}true{%- else -%}false{%- endif -%}{%- endcapture -%}{%- if lifecycle_response_ok == 'true' -%}{%- if visitor.lc_expired_product == 'ota' and visitor.lc_expired_setup_complete == 'false' -%}Tell us where you got stuck, or ask for more testing time.{%- elsif visitor.lc_expired_product == 'ota' and visitor.lc_expired_setup_complete == 'true' -%}Choose a plan for the live-update workflow you prepared.{%- elsif visitor.lc_expired_product == 'builder' and visitor.lc_expired_setup_complete == 'false' -%}Tell us what stopped you, or ask for more testing time.{%- elsif visitor.lc_expired_product == 'builder' and visitor.lc_expired_setup_complete == 'true' -%}Choose a plan for the cloud-build workflow you prepared.{%- endif -%}{%- endif -%}"
+  },
+  {
+    "id": 121211,
+    "workflow": "Capgo organization lifecycle",
+    "file": "121211_truefalsestuck_after_your_trial_reply_extend_or_on.html",
+    "subject": "{%- capture lifecycle_response_ok -%}{%- assign response_email = visitor.lc_post_help_recipient_email | downcase -%}{%- assign member_email = visitor.email | downcase -%}{%- assign expires_s = visitor.lc_post_help_expires_at | date: '%s' | plus: 0 -%}{%- assign now_s = 'now' | date: '%s' | plus: 0 -%}{%- assign ttl_s = expires_s | minus: now_s -%}{%- assign ttl_abs = ttl_s | abs -%}{%- assign ttl_remaining = 3600 | minus: ttl_s -%}{%- assign ttl_remaining_abs = ttl_remaining | abs -%}{%- assign copy_supported = false -%}{%- if visitor.lc_post_help_product == 'ota' and visitor.lc_post_help_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_post_help_product == 'ota' and visitor.lc_post_help_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_post_help_product == 'builder' and visitor.lc_post_help_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_post_help_product == 'builder' and visitor.lc_post_help_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_post_help_response_version == 'capgo-connected-email-v1' and visitor.lc_post_help_eligible == 'true' and visitor.lc_post_help_org_id == event.details.org_id and visitor.lc_post_help_user_id == event.details.user_id and visitor.lc_post_help_journey_id == event.details.journey_id and visitor.lc_post_help_purpose == 'post_help' and response_email == member_email and member_email != blank and ttl_s != 0 and ttl_s == ttl_abs and ttl_remaining == ttl_remaining_abs and visitor.lc_post_help_trial_revision == event.details.trial_revision and copy_supported == true -%}true{%- else -%}false{%- endif -%}{%- endcapture -%}{%- if lifecycle_response_ok == 'true' -%}{%- if visitor.lc_post_help_product == 'ota' and visitor.lc_post_help_setup_complete == 'false' -%}Stuck after your trial? Reply EXTEND or ONBOARD{%- elsif visitor.lc_post_help_product == 'ota' and visitor.lc_post_help_setup_complete == 'true' -%}Your trial is over. Here’s the plan I’d choose{%- elsif visitor.lc_post_help_product == 'builder' and visitor.lc_post_help_setup_complete == 'false' -%}Stuck after your trial? Reply EXTEND or ONBOARD{%- elsif visitor.lc_post_help_product == 'builder' and visitor.lc_post_help_setup_complete == 'true' -%}Your trial is over. Here’s the plan for your builds{%- endif -%}{%- endif -%}",
+    "inbox_snippet": "{%- capture lifecycle_response_ok -%}{%- assign response_email = visitor.lc_post_help_recipient_email | downcase -%}{%- assign member_email = visitor.email | downcase -%}{%- assign expires_s = visitor.lc_post_help_expires_at | date: '%s' | plus: 0 -%}{%- assign now_s = 'now' | date: '%s' | plus: 0 -%}{%- assign ttl_s = expires_s | minus: now_s -%}{%- assign ttl_abs = ttl_s | abs -%}{%- assign ttl_remaining = 3600 | minus: ttl_s -%}{%- assign ttl_remaining_abs = ttl_remaining | abs -%}{%- assign copy_supported = false -%}{%- if visitor.lc_post_help_product == 'ota' and visitor.lc_post_help_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_post_help_product == 'ota' and visitor.lc_post_help_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_post_help_product == 'builder' and visitor.lc_post_help_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_post_help_product == 'builder' and visitor.lc_post_help_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_post_help_response_version == 'capgo-connected-email-v1' and visitor.lc_post_help_eligible == 'true' and visitor.lc_post_help_org_id == event.details.org_id and visitor.lc_post_help_user_id == event.details.user_id and visitor.lc_post_help_journey_id == event.details.journey_id and visitor.lc_post_help_purpose == 'post_help' and response_email == member_email and member_email != blank and ttl_s != 0 and ttl_s == ttl_abs and ttl_remaining == ttl_remaining_abs and visitor.lc_post_help_trial_revision == event.details.trial_revision and copy_supported == true -%}true{%- else -%}false{%- endif -%}{%- endcapture -%}{%- if lifecycle_response_ok == 'true' -%}{%- if visitor.lc_post_help_product == 'ota' and visitor.lc_post_help_setup_complete == 'false' -%}More time or help with setup. Tell us which would help.{%- elsif visitor.lc_post_help_product == 'ota' and visitor.lc_post_help_setup_complete == 'true' -%}A clear recommendation, with a person to talk it through.{%- elsif visitor.lc_post_help_product == 'builder' and visitor.lc_post_help_setup_complete == 'false' -%}Ask for more time or a person to work through build setup.{%- elsif visitor.lc_post_help_product == 'builder' and visitor.lc_post_help_setup_complete == 'true' -%}A clear recommendation, with a person to talk it through.{%- endif -%}{%- endif -%}"
+  },
+  {
+    "id": 121212,
+    "workflow": "Capgo organization lifecycle",
+    "file": "121212_truefalsedon_t_send_every_web_fix_back_through_the.html",
+    "subject": "{%- capture lifecycle_response_ok -%}{%- assign response_email = visitor.lc_post_value_recipient_email | downcase -%}{%- assign member_email = visitor.email | downcase -%}{%- assign expires_s = visitor.lc_post_value_expires_at | date: '%s' | plus: 0 -%}{%- assign now_s = 'now' | date: '%s' | plus: 0 -%}{%- assign ttl_s = expires_s | minus: now_s -%}{%- assign ttl_abs = ttl_s | abs -%}{%- assign ttl_remaining = 3600 | minus: ttl_s -%}{%- assign ttl_remaining_abs = ttl_remaining | abs -%}{%- assign copy_supported = false -%}{%- if visitor.lc_post_value_product == 'ota' and visitor.lc_post_value_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_post_value_product == 'ota' and visitor.lc_post_value_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_post_value_product == 'builder' and visitor.lc_post_value_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_post_value_product == 'builder' and visitor.lc_post_value_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_post_value_response_version == 'capgo-connected-email-v1' and visitor.lc_post_value_eligible == 'true' and visitor.lc_post_value_org_id == event.details.org_id and visitor.lc_post_value_user_id == event.details.user_id and visitor.lc_post_value_journey_id == event.details.journey_id and visitor.lc_post_value_purpose == 'post_value' and response_email == member_email and member_email != blank and ttl_s != 0 and ttl_s == ttl_abs and ttl_remaining == ttl_remaining_abs and visitor.lc_post_value_trial_revision == event.details.trial_revision and copy_supported == true -%}true{%- else -%}false{%- endif -%}{%- endcapture -%}{%- if lifecycle_response_ok == 'true' -%}{%- if visitor.lc_post_value_product == 'ota' and visitor.lc_post_value_setup_complete == 'false' -%}Don’t send every web fix back through the stores{%- elsif visitor.lc_post_value_product == 'ota' and visitor.lc_post_value_setup_complete == 'true' -%}Don’t make your next web fix wait for the stores{%- elsif visitor.lc_post_value_product == 'builder' and visitor.lc_post_value_setup_complete == 'false' -%}Don’t let signing derail your next release{%- elsif visitor.lc_post_value_product == 'builder' and visitor.lc_post_value_setup_complete == 'true' -%}Keep signing surprises out of your next release{%- endif -%}{%- endif -%}",
+    "inbox_snippet": "{%- capture lifecycle_response_ok -%}{%- assign response_email = visitor.lc_post_value_recipient_email | downcase -%}{%- assign member_email = visitor.email | downcase -%}{%- assign expires_s = visitor.lc_post_value_expires_at | date: '%s' | plus: 0 -%}{%- assign now_s = 'now' | date: '%s' | plus: 0 -%}{%- assign ttl_s = expires_s | minus: now_s -%}{%- assign ttl_abs = ttl_s | abs -%}{%- assign ttl_remaining = 3600 | minus: ttl_s -%}{%- assign ttl_remaining_abs = ttl_remaining | abs -%}{%- assign copy_supported = false -%}{%- if visitor.lc_post_value_product == 'ota' and visitor.lc_post_value_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_post_value_product == 'ota' and visitor.lc_post_value_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_post_value_product == 'builder' and visitor.lc_post_value_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_post_value_product == 'builder' and visitor.lc_post_value_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_post_value_response_version == 'capgo-connected-email-v1' and visitor.lc_post_value_eligible == 'true' and visitor.lc_post_value_org_id == event.details.org_id and visitor.lc_post_value_user_id == event.details.user_id and visitor.lc_post_value_journey_id == event.details.journey_id and visitor.lc_post_value_purpose == 'post_value' and response_email == member_email and member_email != blank and ttl_s != 0 and ttl_s == ttl_abs and ttl_remaining == ttl_remaining_abs and visitor.lc_post_value_trial_revision == event.details.trial_revision and copy_supported == true -%}true{%- else -%}false{%- endif -%}{%- endcapture -%}{%- if lifecycle_response_ok == 'true' -%}{%- if visitor.lc_post_value_product == 'ota' and visitor.lc_post_value_setup_complete == 'false' -%}Prepare your faster recovery path before a fix becomes urgent.{%- elsif visitor.lc_post_value_product == 'ota' and visitor.lc_post_value_setup_complete == 'true' -%}Keep a faster update path ready for the moment you need it.{%- elsif visitor.lc_post_value_product == 'builder' and visitor.lc_post_value_setup_complete == 'false' -%}Get the cloud-build path ready before release day.{%- elsif visitor.lc_post_value_product == 'builder' and visitor.lc_post_value_setup_complete == 'true' -%}Keep a cloud-build workflow ready without your own build machine.{%- endif -%}{%- endif -%}"
+  },
+  {
+    "id": 121213,
+    "workflow": "Capgo organization lifecycle",
+    "file": "121213_truefalsewhat_got_in_the_way_of_your_first_live_up.html",
+    "subject": "{%- capture lifecycle_response_ok -%}{%- assign response_email = visitor.lc_post_feedback_recipient_email | downcase -%}{%- assign member_email = visitor.email | downcase -%}{%- assign expires_s = visitor.lc_post_feedback_expires_at | date: '%s' | plus: 0 -%}{%- assign now_s = 'now' | date: '%s' | plus: 0 -%}{%- assign ttl_s = expires_s | minus: now_s -%}{%- assign ttl_abs = ttl_s | abs -%}{%- assign ttl_remaining = 3600 | minus: ttl_s -%}{%- assign ttl_remaining_abs = ttl_remaining | abs -%}{%- assign copy_supported = false -%}{%- if visitor.lc_post_feedback_product == 'ota' and visitor.lc_post_feedback_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_post_feedback_product == 'ota' and visitor.lc_post_feedback_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_post_feedback_product == 'builder' and visitor.lc_post_feedback_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_post_feedback_product == 'builder' and visitor.lc_post_feedback_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_post_feedback_response_version == 'capgo-connected-email-v1' and visitor.lc_post_feedback_eligible == 'true' and visitor.lc_post_feedback_org_id == event.details.org_id and visitor.lc_post_feedback_user_id == event.details.user_id and visitor.lc_post_feedback_journey_id == event.details.journey_id and visitor.lc_post_feedback_purpose == 'post_feedback' and response_email == member_email and member_email != blank and ttl_s != 0 and ttl_s == ttl_abs and ttl_remaining == ttl_remaining_abs and visitor.lc_post_feedback_trial_revision == event.details.trial_revision and copy_supported == true -%}true{%- else -%}false{%- endif -%}{%- endcapture -%}{%- if lifecycle_response_ok == 'true' -%}{%- if visitor.lc_post_feedback_product == 'ota' and visitor.lc_post_feedback_setup_complete == 'false' -%}What got in the way of your first live update?{%- elsif visitor.lc_post_feedback_product == 'ota' and visitor.lc_post_feedback_setup_complete == 'true' -%}What’s holding you back from subscribing?{%- elsif visitor.lc_post_feedback_product == 'builder' and visitor.lc_post_feedback_setup_complete == 'false' -%}What got in the way of your first cloud build?{%- elsif visitor.lc_post_feedback_product == 'builder' and visitor.lc_post_feedback_setup_complete == 'true' -%}What’s holding you back from a Builder subscription?{%- endif -%}{%- endif -%}",
+    "inbox_snippet": "{%- capture lifecycle_response_ok -%}{%- assign response_email = visitor.lc_post_feedback_recipient_email | downcase -%}{%- assign member_email = visitor.email | downcase -%}{%- assign expires_s = visitor.lc_post_feedback_expires_at | date: '%s' | plus: 0 -%}{%- assign now_s = 'now' | date: '%s' | plus: 0 -%}{%- assign ttl_s = expires_s | minus: now_s -%}{%- assign ttl_abs = ttl_s | abs -%}{%- assign ttl_remaining = 3600 | minus: ttl_s -%}{%- assign ttl_remaining_abs = ttl_remaining | abs -%}{%- assign copy_supported = false -%}{%- if visitor.lc_post_feedback_product == 'ota' and visitor.lc_post_feedback_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_post_feedback_product == 'ota' and visitor.lc_post_feedback_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_post_feedback_product == 'builder' and visitor.lc_post_feedback_setup_complete == 'false' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_post_feedback_product == 'builder' and visitor.lc_post_feedback_setup_complete == 'true' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_post_feedback_response_version == 'capgo-connected-email-v1' and visitor.lc_post_feedback_eligible == 'true' and visitor.lc_post_feedback_org_id == event.details.org_id and visitor.lc_post_feedback_user_id == event.details.user_id and visitor.lc_post_feedback_journey_id == event.details.journey_id and visitor.lc_post_feedback_purpose == 'post_feedback' and response_email == member_email and member_email != blank and ttl_s != 0 and ttl_s == ttl_abs and ttl_remaining == ttl_remaining_abs and visitor.lc_post_feedback_trial_revision == event.details.trial_revision and copy_supported == true -%}true{%- else -%}false{%- endif -%}{%- endcapture -%}{%- if lifecycle_response_ok == 'true' -%}{%- if visitor.lc_post_feedback_product == 'ota' and visitor.lc_post_feedback_setup_complete == 'false' -%}Setup, timing, or something missing? We’d like the honest answer.{%- elsif visitor.lc_post_feedback_product == 'ota' and visitor.lc_post_feedback_setup_complete == 'true' -%}Price, timing, or fit? We’d like the honest answer.{%- elsif visitor.lc_post_feedback_product == 'builder' and visitor.lc_post_feedback_setup_complete == 'false' -%}Signing, the guide, or timing? We’d like the honest answer.{%- elsif visitor.lc_post_feedback_product == 'builder' and visitor.lc_post_feedback_setup_complete == 'true' -%}Price, build allowance, or timing? We’d like the honest answer.{%- endif -%}{%- endif -%}"
+  },
+  {
+    "id": 121214,
+    "workflow": "Capgo organization lifecycle",
+    "file": "121214_truefalse.html",
+    "subject": "{%- capture lifecycle_response_ok -%}{%- assign response_email = visitor.lc_first_result_recipient_email | downcase -%}{%- assign member_email = visitor.email | downcase -%}{%- assign expires_s = visitor.lc_first_result_expires_at | date: '%s' | plus: 0 -%}{%- assign now_s = 'now' | date: '%s' | plus: 0 -%}{%- assign ttl_s = expires_s | minus: now_s -%}{%- assign ttl_abs = ttl_s | abs -%}{%- assign ttl_remaining = 3600 | minus: ttl_s -%}{%- assign ttl_remaining_abs = ttl_remaining | abs -%}{%- assign copy_supported = false -%}{%- if visitor.lc_first_result_product == 'ota' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_first_result_product == 'builder' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_first_result_response_version == 'capgo-connected-email-v1' and visitor.lc_first_result_eligible == 'true' and visitor.lc_first_result_org_id == event.details.org_id and visitor.lc_first_result_user_id == event.details.user_id and visitor.lc_first_result_journey_id == event.details.journey_id and visitor.lc_first_result_purpose == 'first_result' and response_email == member_email and member_email != blank and ttl_s != 0 and ttl_s == ttl_abs and ttl_remaining == ttl_remaining_abs and visitor.lc_first_result_fact_id == event.details.fact_id and copy_supported == true -%}true{%- else -%}false{%- endif -%}{%- endcapture -%}{%- if lifecycle_response_ok == 'true' -%}{%- if visitor.lc_first_result_product == 'ota' -%}{{ visitor.lc_first_result_email_subject }}{%- elsif visitor.lc_first_result_product == 'builder' -%}{{ visitor.lc_first_result_email_subject }}{%- endif -%}{%- endif -%}",
+    "inbox_snippet": "{%- capture lifecycle_response_ok -%}{%- assign response_email = visitor.lc_first_result_recipient_email | downcase -%}{%- assign member_email = visitor.email | downcase -%}{%- assign expires_s = visitor.lc_first_result_expires_at | date: '%s' | plus: 0 -%}{%- assign now_s = 'now' | date: '%s' | plus: 0 -%}{%- assign ttl_s = expires_s | minus: now_s -%}{%- assign ttl_abs = ttl_s | abs -%}{%- assign ttl_remaining = 3600 | minus: ttl_s -%}{%- assign ttl_remaining_abs = ttl_remaining | abs -%}{%- assign copy_supported = false -%}{%- if visitor.lc_first_result_product == 'ota' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_first_result_product == 'builder' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_first_result_response_version == 'capgo-connected-email-v1' and visitor.lc_first_result_eligible == 'true' and visitor.lc_first_result_org_id == event.details.org_id and visitor.lc_first_result_user_id == event.details.user_id and visitor.lc_first_result_journey_id == event.details.journey_id and visitor.lc_first_result_purpose == 'first_result' and response_email == member_email and member_email != blank and ttl_s != 0 and ttl_s == ttl_abs and ttl_remaining == ttl_remaining_abs and visitor.lc_first_result_fact_id == event.details.fact_id and copy_supported == true -%}true{%- else -%}false{%- endif -%}{%- endcapture -%}{%- if lifecycle_response_ok == 'true' -%}{%- if visitor.lc_first_result_product == 'ota' -%}{{ visitor.lc_first_result_email_snippet }}{%- elsif visitor.lc_first_result_product == 'builder' -%}{{ visitor.lc_first_result_email_snippet }}{%- endif -%}{%- endif -%}"
+  },
+  {
+    "id": 121215,
+    "workflow": "Capgo organization lifecycle",
+    "file": "121215_truefalse.html",
+    "subject": "{%- capture lifecycle_response_ok -%}{%- assign response_email = visitor.lc_funding_blocked_recipient_email | downcase -%}{%- assign member_email = visitor.email | downcase -%}{%- assign expires_s = visitor.lc_funding_blocked_expires_at | date: '%s' | plus: 0 -%}{%- assign now_s = 'now' | date: '%s' | plus: 0 -%}{%- assign ttl_s = expires_s | minus: now_s -%}{%- assign ttl_abs = ttl_s | abs -%}{%- assign ttl_remaining = 3600 | minus: ttl_s -%}{%- assign ttl_remaining_abs = ttl_remaining | abs -%}{%- assign copy_supported = false -%}{%- if visitor.lc_funding_blocked_product == 'builder' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_funding_blocked_response_version == 'capgo-connected-email-v1' and visitor.lc_funding_blocked_eligible == 'true' and visitor.lc_funding_blocked_org_id == event.details.org_id and visitor.lc_funding_blocked_user_id == event.details.user_id and visitor.lc_funding_blocked_journey_id == event.details.journey_id and visitor.lc_funding_blocked_purpose == 'funding_blocked' and response_email == member_email and member_email != blank and ttl_s != 0 and ttl_s == ttl_abs and ttl_remaining == ttl_remaining_abs and visitor.lc_funding_blocked_fact_id == event.details.fact_id and copy_supported == true -%}true{%- else -%}false{%- endif -%}{%- endcapture -%}{%- if lifecycle_response_ok == 'true' -%}{%- if visitor.lc_funding_blocked_product == 'builder' -%}{{ visitor.lc_funding_blocked_email_subject }}{%- endif -%}{%- endif -%}",
+    "inbox_snippet": "{%- capture lifecycle_response_ok -%}{%- assign response_email = visitor.lc_funding_blocked_recipient_email | downcase -%}{%- assign member_email = visitor.email | downcase -%}{%- assign expires_s = visitor.lc_funding_blocked_expires_at | date: '%s' | plus: 0 -%}{%- assign now_s = 'now' | date: '%s' | plus: 0 -%}{%- assign ttl_s = expires_s | minus: now_s -%}{%- assign ttl_abs = ttl_s | abs -%}{%- assign ttl_remaining = 3600 | minus: ttl_s -%}{%- assign ttl_remaining_abs = ttl_remaining | abs -%}{%- assign copy_supported = false -%}{%- if visitor.lc_funding_blocked_product == 'builder' -%}{%- assign copy_supported = true -%}{%- endif -%}{%- if visitor.lc_funding_blocked_response_version == 'capgo-connected-email-v1' and visitor.lc_funding_blocked_eligible == 'true' and visitor.lc_funding_blocked_org_id == event.details.org_id and visitor.lc_funding_blocked_user_id == event.details.user_id and visitor.lc_funding_blocked_journey_id == event.details.journey_id and visitor.lc_funding_blocked_purpose == 'funding_blocked' and response_email == member_email and member_email != blank and ttl_s != 0 and ttl_s == ttl_abs and ttl_remaining == ttl_remaining_abs and visitor.lc_funding_blocked_fact_id == event.details.fact_id and copy_supported == true -%}true{%- else -%}false{%- endif -%}{%- endcapture -%}{%- if lifecycle_response_ok == 'true' -%}{%- if visitor.lc_funding_blocked_product == 'builder' -%}{{ visitor.lc_funding_blocked_email_snippet }}{%- endif -%}{%- endif -%}"
+  },
+  {
+    "id": 121700,
+    "workflow": "Onboarding",
+    "file": "121700_skip_the_certificate_setup_for_ios_builds.html",
+    "subject": "Skip the certificate setup for iOS builds",
+    "inbox_snippet": "Capgo creates the signing files and builds your app in the cloud with one command."
+  },
+  {
+    "id": 121701,
+    "workflow": "Onboarding",
+    "file": "121701_let_your_coding_agent_set_up_capgo_build.html",
+    "subject": "Let your coding agent set up Capgo Build",
+    "inbox_snippet": "Paste one prompt into Cursor, Claude Code or Codex and it sets up the build."
+  },
+  {
+    "id": 121702,
+    "workflow": "Onboarding",
+    "file": "121702_want_help_with_your_first_build_reply_build.html",
+    "subject": "Want help with your first build? Reply BUILD",
+    "inbox_snippet": "Reply with one word and I will help you get your first signed build out."
+  },
+  {
+    "id": 121704,
+    "workflow": "Onboarding",
+    "file": "121704_capgo_creates_your_ios_signing_files_for_you.html",
+    "subject": "Capgo creates your iOS signing files for you",
+    "inbox_snippet": "One command signs and builds your iOS app in the cloud. No Xcode setup."
+  },
+  {
+    "id": 121705,
+    "workflow": "Onboarding",
+    "file": "121705_no_mac_you_can_still_ship_to_the_app_store.html",
+    "subject": "No Mac? You can still ship to the App Store",
+    "inbox_snippet": "Capgo signs and builds your iOS app in the cloud with one command."
+  },
+  {
+    "id": 122500,
+    "workflow": "Support",
+    "file": "122500_upgrade_the_capgo_cli_before.html",
+    "subject": "Upgrade the Capgo CLI before {{ event.details.cutoff_date | date: \"%B %-d, %Y\" }}",
+    "inbox_snippet": "Old CLI versions stop working soon. Upgrading takes one command."
+  },
+  {
+    "id": 125287,
+    "workflow": "Compatibility",
+    "file": "125287_only_reaches_the_matching_store_build.html",
+    "subject": "{{ event.details.app_name | default: 'Your app' }} {{ event.details.version_new_name }} only reaches the matching store build",
+    "inbox_snippet": "Older native builds keep the previous bundle. Here is who gets the new one."
+  },
+  {
+    "id": 126087,
+    "workflow": "Payment confirmation in Capgo",
+    "file": "126087_confirm_your_capgo_payment_in_the_console.html",
+    "subject": "Confirm your Capgo payment in the console",
+    "inbox_snippet": "Your bank needs you to confirm the payment. It takes a minute in billing."
+  },
+  {
+    "id": 127978,
+    "workflow": "US billing move — 30-day advance notice",
+    "file": "127978_your_capgo_billing_is_moving_to_our_us_company.html",
+    "subject": "Your Capgo billing is moving to our US company",
+    "inbox_snippet": "Same plan, same price. Only the billing company changes at your next renewal."
+  }
+]

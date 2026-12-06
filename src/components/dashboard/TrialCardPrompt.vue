@@ -35,6 +35,7 @@ import { checkPermissions } from '~/services/permissions'
 import { pushEvent } from '~/services/posthog'
 import { formatStripeAmount, getTrialPlan, scheduleTrialPlan } from '~/services/stripe'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
+import { isAuthFlowPath } from '~/utils/authFlowRoutes'
 import { readTrialCardDeepLink, TRIAL_CARD_PARAM } from '~/utils/billingDeepLinks'
 import {
   getReachedTrialCardMilestones,
@@ -80,8 +81,10 @@ const isTrial = computed(() => {
   return !!org && !org.paying && (org.trial_left ?? 0) > 0
 })
 const reachedMilestones = computed(() => orgId.value ? getReachedTrialCardMilestones(organizationStore.getAppsByOrgId(orgId.value)) : [])
-// Onboarding pages run their own success flow; ask once the user lands on the dashboard.
-const isOnboardingRoute = computed(() => route.path === '/onboarding'
+// Onboarding pages run their own success flow, and sign-in or authorization pages (CLI login,
+// MCP connect) must stay uninterrupted; ask once the user lands on the dashboard.
+const isOnboardingRoute = computed(() => isAuthFlowPath(route.path)
+  || route.path === '/onboarding'
   || route.path.startsWith('/onboarding/')
   || /^\/app\/new\/?$/.test(route.path)
   || /^\/app\/[^/]+\/getting-started\/?$/.test(route.path))

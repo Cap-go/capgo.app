@@ -11,7 +11,8 @@ import { ensureBuildPermission, getBuildOwnerOrg } from './request.ts'
  * The API worker authenticates the caller, checks app.build_native on the app and derives the
  * org from the app; the terminal worker (cloudflare_workers/terminal) is reached only through
  * the TERMINAL service binding to its TerminalInternal entrypoint, which reserves the billed
- * session and runs tools in the sandbox container.
+ * session and runs tools in the session's Boat VM. The starting caller's API key is passed
+ * once, so the Capgo CLI in the sandbox is logged in as that caller.
  */
 
 /** Decoded file content accepted by write (same as the terminal worker). */
@@ -42,6 +43,7 @@ const TERMINAL_ERRORS: Record<string, { status: number, message: string }> = {
   terminal_time_exceeded: { status: 402, message: 'This organization used all the cloud terminal minutes included in its plan for this billing cycle and has no usage credits left. Buy credits (Settings > Organization > Credits) or upgrade the plan to start a new terminal.' },
   concurrency_limit: { status: 429, message: 'This organization already has the maximum number of cloud terminals running. Stop one with POST /build/terminal/:id/stop (or capgo_stop_terminal) and try again.' },
   session_ended: { status: 410, message: 'This terminal session has ended (stopped, idle for 10 minutes, or past the longest session of the plan). Its files are gone; start a new session.' },
+  session_forbidden: { status: 403, message: 'This terminal session was started with another API key. Use that key, or start your own session with POST /build/terminal (or capgo_start_terminal).' },
   invalid_app: { status: 404, message: 'App not found in this organization.' },
   command_denied: { status: 400, message: 'This command is blocked in the cloud terminal: sudo, su, mount, chroot and other privilege changes are not allowed.' },
   command_too_long: { status: 400, message: 'The command is longer than 8 KiB. Write a script with write_file and run it instead.' },
@@ -129,11 +131,37 @@ export async function resolveTerminalApp(c: Context, body: TerminalBody, userId:
   return { appId, orgId }
 }
 
+/**
+ * The caller's own API key, given to the session so `npx @capgo/cli` in the sandbox runs with
+ * exactly the caller's access (CAPGO_TOKEN). Hashed keys have no stored value, so the raw key
+ * of this request (capgkey) is used.
+ */
+function callerApikey(c: Context, principal: RlsPrincipal): string | undefined {
+  const raw = principal.kind === 'apikey' ? principal.apikey : c.get('capgkey')
+  return typeof raw === 'string' && raw ? raw : undefined
+}
+
+/**
+ * Id of the API key making this request. The session is bound to the key that started it,
+ * since its sandbox holds that key: another key, even of the same user, may have less access.
+ */
+export function callerApikeyId(c: Context): number | undefined {
+  const id = Number((c.get('apikey') as { id?: unknown } | undefined)?.id)
+  return Number.isSafeInteger(id) && id > 0 ? id : undefined
+}
+
 /** POST /build/terminal: start a cloud terminal session for an app. */
 export async function startTerminal(c: Context, body: TerminalBody, userId: string, apikeyId: number, principal: RlsPrincipal) {
   const { appId, orgId } = await resolveTerminalApp(c, body, userId, principal)
   const sessionId = crypto.randomUUID()
-  const data = await callTerminal(c, '/internal/sessions', { org_id: orgId, app_id: appId, session_id: sessionId, apikey_id: apikeyId })
+  const capgoApikey = callerApikey(c, principal)
+  const data = await callTerminal(c, '/internal/sessions', {
+    org_id: orgId,
+    app_id: appId,
+    session_id: sessionId,
+    apikey_id: apikeyId,
+    ...(capgoApikey ? { capgo_apikey: capgoApikey } : {}),
+  })
   return c.json({ data: { ...data, session_id: sessionId, app_id: appId, workspace: '/workspace/project' } })
 }
 
@@ -156,7 +184,8 @@ export async function runTerminalTool(c: Context, tool: TerminalTool, rawSession
       quickError(413, 'body_too_large', TERMINAL_ERRORS.body_too_large!.message, {}, undefined, { alert: false })
     args = tool === 'write_file' ? { path: body.path, content: body.content! } : { path: body.path }
   }
-  const data = await callTerminal(c, '/internal/tool', { org_id: orgId, app_id: appId, session_id: sessionId, tool, arguments: args })
+  // apikey_id lets the session refuse any key other than the one it holds.
+  const data = await callTerminal(c, '/internal/tool', { org_id: orgId, app_id: appId, session_id: sessionId, apikey_id: callerApikeyId(c), tool, arguments: args })
   return c.json({ data: { session_id: sessionId, tool, ...data } })
 }
 
@@ -165,7 +194,8 @@ export async function stopTerminal(c: Context, rawSessionId: string | undefined,
   const sessionId = requireSessionId(rawSessionId)
   const { appId, orgId } = await resolveTerminalApp(c, body, userId, principal)
   try {
-    await callTerminal(c, '/internal/end', { org_id: orgId, app_id: appId, session_id: sessionId })
+    // Only the key that started the session may stop it.
+    await callTerminal(c, '/internal/end', { org_id: orgId, app_id: appId, session_id: sessionId, apikey_id: callerApikeyId(c) })
   }
   catch (error) {
     // Stopping a session that already ended is a success for the caller.
