@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import type { SimulatorRow } from './SimulatorSessionTable.vue'
 import type { SimulatorSummary } from '../../services/simulatorSessions'
+import type { SimulatorRow } from './SimulatorSessionTable.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import IconSmartphone from '~icons/lucide/smartphone'
-import SimulatorSessionTable from './SimulatorSessionTable.vue'
 import { getConsoleApiHost, useConsole } from '../../services/console'
 import { applySimulatorList, forgetSimulator, noteSimulatorStartError, rememberSimulator, runningSimulators, sessionRemainsAfterLookup, simulatorConfigured, simulatorEpoch } from '../../services/simulatorSessions'
+import SimulatorSessionTable from './SimulatorSessionTable.vue'
 
 const props = defineProps<{ appId: string }>()
 const { t } = useI18n()
