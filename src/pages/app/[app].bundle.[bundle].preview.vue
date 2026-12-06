@@ -157,7 +157,7 @@ watchEffect(async () => {
     </EmptyState>
 
     <!-- Ready State - Show Preview -->
-    <div v-else-if="previewState === 'ready'" class="h-full min-h-0 w-full overflow-y-auto">
+    <div v-else-if="previewState === 'ready'" data-native-scroll class="h-full min-h-0 w-full overflow-y-auto">
       <BundlePreviewFrame
         :app-id="packageId"
         :version-id="id"
