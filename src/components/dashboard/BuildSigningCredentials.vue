@@ -4,7 +4,6 @@ import { computed, h, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import IconTrash from '~icons/heroicons/trash'
-import IconX from '~icons/lucide/x'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { formatDate } from '~/services/date'
 import { checkPermissions } from '~/services/permissions'
@@ -56,7 +55,8 @@ const loading = ref(true)
 const canManage = ref(false)
 const search = ref('')
 const currentPage = ref(1)
-const showForm = ref(false)
+const ADD_DIALOG_ID = 'signing-add'
+const addForm = ref<HTMLFormElement>()
 
 const platform = ref<Platform>('ios')
 const busy = ref(false)
@@ -283,12 +283,24 @@ function openForm() {
       platform.value = empty
   }
   feedback.value = ''
-  showForm.value = true
-}
-
-function closeForm() {
-  showForm.value = false
-  feedback.value = ''
+  // Same pattern as "Add channel": the form lives in DialogV2, never inline under the table.
+  dialogStore.openDialog({
+    id: ADD_DIALOG_ID,
+    title: t('signing-add-title'),
+    description: t('signing-add-hint'),
+    size: 'lg',
+    buttons: [
+      { text: t('button-cancel'), role: 'cancel' },
+      {
+        text: t('save'),
+        id: 'signing-save',
+        role: 'primary',
+        // Keep the dialog open on failure so the error shows and the fields can be fixed.
+        handler: () => save(),
+      },
+    ],
+  })
+  return dialogStore.onDialogDismiss()
 }
 
 async function encodeFile(file: File) {
@@ -341,10 +353,10 @@ async function buildCredentialsPayload(values: FormData, currentPlatform: keyof 
   return credentials
 }
 
-async function save(event: SubmitEvent) {
-  if (busy.value)
-    return
-  const form = event.currentTarget as HTMLFormElement
+async function save(): Promise<boolean> {
+  const form = addForm.value
+  if (busy.value || !form)
+    return false
   const values = new FormData(form)
   busy.value = true
   feedback.value = ''
@@ -362,13 +374,13 @@ async function save(event: SubmitEvent) {
     rows.value = [...rows.value.filter(row => row.platform !== saved.platform), saved]
       .sort((a, b) => PLATFORM_ORDER.indexOf(a.platform) - PLATFORM_ORDER.indexOf(b.platform))
     afterWrite()
-    form.reset()
-    closeForm()
     toast.success(t('signing-saved'))
+    return true
   }
   catch (error) {
     const message = error instanceof Error ? error.message : ''
     feedback.value = SAVE_ERROR_FEEDBACK[message] ?? 'signing-save-failed'
+    return false
   }
   finally {
     busy.value = false
@@ -376,7 +388,6 @@ async function save(event: SubmitEvent) {
 }
 
 async function init() {
-  showForm.value = false
   const allowed = await checkPermissions('app.update_settings', { appId: props.appId })
   if (unmounted)
     return
@@ -416,7 +427,7 @@ watch(() => props.appId, init)
         :auto-reload="false"
         :total="visibleRows.length"
         :offset="10"
-        :show-add="canManage && !showForm"
+        :show-add="canManage"
         add-button-test-id="signing-add"
         :search-placeholder="t('search-signing-credentials')"
         :empty-description="loadFailed ? t('signing-load-failed') : t('signing-empty-state')"
@@ -426,53 +437,29 @@ watch(() => props.appId, init)
       />
     </div>
 
-    <div
-      v-if="showForm"
-      class="mt-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6 dark:border-white/10 dark:bg-slate-800/60"
-      data-test="signing-add-form"
-    >
-      <div class="flex items-start justify-between gap-4">
-        <div>
-          <h3 class="text-base font-semibold">
-            {{ t('signing-add-title') }}
-          </h3>
-          <p class="mt-1 text-sm text-slate-600 dark:text-slate-300">
-            {{ t('signing-add-hint') }}
-          </p>
-        </div>
-        <button type="button" class="d-btn d-btn-ghost d-btn-sm d-btn-square" :aria-label="t('close')" :disabled="busy" @click="closeForm">
-          <IconX class="w-4 h-4" />
-        </button>
+    <Teleport v-if="dialogStore.showDialog && dialogStore.dialogOptions?.id === ADD_DIALOG_ID" defer to="#dialog-v2-content">
+      <div class="space-y-4" data-test="signing-add-form">
+        <label class="block">
+          {{ t('platform') }}
+          <select v-model="platform" class="d-select d-select-bordered w-full" :disabled="busy" @change="feedback = ''">
+            <option value="ios">iOS</option>
+            <option value="android">Android</option>
+          </select>
+        </label>
+        <form ref="addForm" :key="platform" autocomplete="off" @submit.prevent>
+          <fieldset :disabled="busy" class="grid gap-3">
+            <label v-for="[key, type, label] in fields[platform]" :key="key" class="grid gap-1">
+              {{ t(label) }}
+              <input v-if="type.startsWith('.')" :name="key" type="file" :accept="type" class="d-file-input d-file-input-bordered w-full">
+              <input v-else :name="key" :type="type" class="d-input d-input-bordered w-full">
+              <span v-if="key === 'P12_PASSWORD'" class="text-xs text-gray-500 dark:text-gray-400">{{ t('signing-certificate-password-hint') }}</span>
+            </label>
+          </fieldset>
+        </form>
+        <output v-if="feedback" role="alert" class="block text-sm text-rose-700 dark:text-rose-300">
+          {{ t(feedback) }}
+        </output>
       </div>
-      <label class="mt-4 block">
-        {{ t('platform') }}
-        <select v-model="platform" class="d-select d-select-bordered" :disabled="busy" @change="feedback = ''">
-          <option value="ios">iOS</option>
-          <option value="android">Android</option>
-        </select>
-      </label>
-      <form :key="platform" autocomplete="off" @submit.prevent="save">
-        <fieldset :disabled="busy" class="grid gap-3 py-4">
-          <label v-for="[key, type, label] in fields[platform]" :key="key" class="grid gap-1">
-            {{ t(label) }}
-            <input v-if="type.startsWith('.')" :name="key" type="file" :accept="type" class="d-file-input d-file-input-bordered">
-            <input v-else :name="key" :type="type" class="d-input d-input-bordered">
-            <span v-if="key === 'P12_PASSWORD'" class="text-xs text-gray-500 dark:text-gray-400">{{ t('signing-certificate-password-hint') }}</span>
-          </label>
-          <div class="flex gap-2">
-            <button type="submit" class="d-btn d-btn-primary" :aria-busy="busy ? 'true' : 'false'">
-              <span v-if="busy" class="d-loading d-loading-spinner d-loading-xs" aria-hidden="true" />
-              {{ t('save') }}
-            </button>
-            <button type="button" class="d-btn d-btn-ghost" @click="closeForm">
-              {{ t('cancel') }}
-            </button>
-          </div>
-        </fieldset>
-      </form>
-      <output v-if="feedback" role="alert" class="mt-2 block text-sm text-rose-700 dark:text-rose-300">
-        {{ t(feedback) }}
-      </output>
-    </div>
+    </Teleport>
   </section>
 </template>
