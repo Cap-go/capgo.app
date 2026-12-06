@@ -136,7 +136,7 @@ function handleDeliveryVersionChange() {
     @click="handleBackdropClick"
     @keydown.esc.stop.prevent="handleClose"
   >
-    <div class="flex flex-col w-full max-w-lg modal-overlay-panel sm:max-h-[90dvh] overflow-hidden bg-white rounded-lg shadow-xl dark:bg-gray-800">
+    <div class="flex flex-col w-full max-w-lg modal-overlay-panel sm:[--modal-panel-cap:90dvh] overflow-hidden bg-white rounded-lg shadow-xl dark:bg-gray-800">
       <!-- Header -->
       <div class="flex items-center justify-between p-4 border-b border-gray-200 shrink-0 dark:border-gray-700">
         <h3 :id="modalTitleId" class="text-lg font-semibold text-gray-900 dark:text-white">

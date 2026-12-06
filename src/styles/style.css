@@ -22,7 +22,8 @@
 
 /* Fixed full-screen modal wrappers: keep the panel between the native bars
    and above the keyboard. Their panels take .modal-overlay-panel and scroll.
-   Layered so utilities such as sm:max-h-[90vh] still override them. */
+   A panel can add a tighter cap with --modal-panel-cap (sm:[--modal-panel-cap:90vh]);
+   the smaller of the two applies, so the insets still hold on wide native screens. */
 @layer components {
   .modal-overlay-insets {
     padding-top: calc(var(--overlay-inset-top) + 1rem);
@@ -30,7 +31,7 @@
   }
 
   .modal-overlay-panel {
-    max-height: calc(100dvh - var(--overlay-inset-top) - var(--overlay-inset-bottom) - 2rem);
+    max-height: min(var(--modal-panel-cap, 100dvh), calc(100dvh - var(--overlay-inset-top) - var(--overlay-inset-bottom) - 2rem));
   }
 }
 

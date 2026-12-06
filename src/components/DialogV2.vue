@@ -224,7 +224,7 @@ onUnmounted(() => {
         tabindex="-1"
         aria-modal="true"
         :aria-labelledby="dialogStore.dialogOptions?.title ? titleId : undefined"
-        class="dialog-v2-panel relative m-0 flex w-full flex-col overflow-hidden rounded-xl border border-slate-200 bg-base-100 p-0 text-base-content shadow-2xl outline-none modal-overlay-panel sm:max-h-[90vh] dark:border-slate-700"
+        class="dialog-v2-panel relative m-0 flex w-full flex-col overflow-hidden rounded-xl border border-slate-200 bg-base-100 p-0 text-base-content shadow-2xl outline-none modal-overlay-panel sm:[--modal-panel-cap:90vh] dark:border-slate-700"
         :class="[
           sizeClasses[dialogStore.dialogOptions?.size || 'md'],
         ]"

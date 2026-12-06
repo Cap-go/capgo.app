@@ -144,7 +144,7 @@ function formatJson(data: any): string {
     @click="handleBackdropClick"
     @keydown.esc.stop.prevent="handleClose"
   >
-    <div class="w-full max-w-4xl mx-4 overflow-hidden bg-white rounded-lg shadow-xl dark:bg-gray-800 modal-overlay-panel sm:max-h-[90dvh] flex flex-col">
+    <div class="w-full max-w-4xl mx-4 overflow-hidden bg-white rounded-lg shadow-xl dark:bg-gray-800 modal-overlay-panel sm:[--modal-panel-cap:90dvh] flex flex-col">
       <!-- Header -->
       <div class="flex items-center justify-between p-4 border-b border-gray-200 dark:border-gray-700 shrink-0">
         <div>
