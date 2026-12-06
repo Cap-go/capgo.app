@@ -500,12 +500,21 @@ html {
   margin-bottom: 0;
 }
 
+/* Sized from --overlay-inset-bottom: under the iOS Liquid Glass tabbar
+   --cap-native-navigation-bottom is 0px (the bar lives in the safe-area inset),
+   so it cannot be used alone or the last rows stay under the tabbar. */
 .native-chrome-content [data-native-scroll]::after,
 .native-chrome-content .native-route-scroll:not(:has([data-native-scroll]))::after {
   content: '';
   display: block;
   flex-shrink: 0;
-  height: calc(max(var(--cap-native-navigation-bottom, var(--safe-area-bottom)), var(--keyboard-inset, 0px)) + 1rem);
+  height: calc(var(--overlay-inset-bottom) + 1rem);
+}
+
+/* A marked scroller that wraps another one (a layout around a full-height page)
+   leaves the spacer to the inner one, so the outer area does not scroll on its own. */
+.native-chrome-content [data-native-scroll]:has([data-native-scroll])::after {
+  display: none;
 }
 
 /* Mobile table pagination bars are fixed to the viewport bottom. In the
@@ -564,7 +573,7 @@ html {
   /* Leave room for the floating islands in addition to the tabbar. */
   .native-chrome-content:has(.native-bottom-offset) [data-native-scroll]::after,
   .native-chrome-content:has(.native-bottom-offset) .native-route-scroll:not(:has([data-native-scroll]))::after {
-    height: calc(max(var(--cap-native-navigation-bottom, var(--safe-area-bottom)), var(--keyboard-inset, 0px)) + 5rem);
+    height: calc(var(--overlay-inset-bottom) + 5rem);
   }
 }
 

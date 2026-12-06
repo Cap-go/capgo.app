@@ -52,7 +52,12 @@ async function refreshPendingOnboardingApp() {
   if (/^\/app\/new\/?$/.test(route.path) || /^\/app\/[^/]+\/getting-started\/?$/.test(route.path) || /^\/app\/[^/]+\/ci-cd\/?$/.test(route.path) || route.path === '/onboarding' || route.path.startsWith('/onboarding/'))
     return
 
-  await organizationStore.awaitInitialLoad()
+  try {
+    await organizationStore.awaitInitialLoad()
+  }
+  catch {
+    return
+  }
   // A newer lookup (route change) started while this one waited.
   if (lookupRun !== onboardingLookupRun)
     return
@@ -110,6 +115,7 @@ async function refreshPendingOnboardingApp() {
 watch([
   () => route.path,
   selectableOrganizationIds,
+  () => organizationStore.appsCatalogVersion,
   () => main.user?.id ?? main.auth?.id,
   // Onboarding state the store refreshed (getting started, CLI progress).
   () => {

@@ -1,0 +1,383 @@
+// @vitest-environment happy-dom
+import type { App } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, defineComponent, nextTick, reactive, ref } from 'vue'
+import { createI18n } from 'vue-i18n'
+import messages from '../messages/en.json'
+
+const mocks = vi.hoisted(() => ({
+  from: vi.fn(),
+  rpc: vi.fn(),
+  checkPermissions: vi.fn(),
+  fetchSsoManagedAccess: vi.fn(),
+  awaitInitialLoad: vi.fn(),
+  dedupFetchOrganizations: vi.fn(),
+  invokeCapgoApi: vi.fn(),
+  routerPush: vi.fn(),
+  routerReplace: vi.fn(),
+  openDialog: vi.fn(),
+  onDialogDismiss: vi.fn(),
+  closeDialog: vi.fn(),
+  toastSuccess: vi.fn(),
+  toastError: vi.fn(),
+  toastWarning: vi.fn(),
+}))
+
+const currentOrganization = ref<{ gid: string } | null>({ gid: 'org-1' })
+const route = reactive<{ params: Record<string, string> }>({
+  params: { id: '11111111-1111-1111-1111-111111111111' },
+})
+const dialogState = reactive({
+  showDialog: false,
+  dialogOptions: null as { id?: string } | null,
+  lastButtonRole: 'danger' as string | undefined,
+})
+
+vi.mock('vue-router', () => ({
+  useRoute: () => route,
+  useRouter: () => ({
+    push: mocks.routerPush,
+    replace: mocks.routerReplace,
+  }),
+}))
+
+vi.mock('vue-sonner', () => ({
+  toast: {
+    success: mocks.toastSuccess,
+    error: mocks.toastError,
+    warning: mocks.toastWarning,
+  },
+}))
+
+vi.mock('~/services/console', () => ({
+  useConsole: () => ({
+    from: mocks.from,
+    rpc: mocks.rpc,
+  }),
+}))
+
+vi.mock('~/services/capgoApi', () => ({
+  getCapgoApiErrorCode: vi.fn().mockResolvedValue(null),
+  invokeCapgoApi: mocks.invokeCapgoApi,
+}))
+
+vi.mock('~/services/permissions', () => ({
+  checkPermissions: mocks.checkPermissions,
+}))
+
+vi.mock('~/services/ssoManaged', () => ({
+  fetchSsoManagedAccess: mocks.fetchSsoManagedAccess,
+}))
+
+vi.mock('~/stores/display', () => ({
+  useDisplayStore: () => ({ NavTitle: '' }),
+}))
+
+vi.mock('~/stores/main', () => ({
+  useMainStore: () => ({ user: { id: 'user-1' } }),
+}))
+
+vi.mock('~/stores/organization', () => ({
+  getRbacRoleI18nKey: () => null,
+  useOrganizationStore: () => ({
+    currentOrganization,
+    awaitInitialLoad: mocks.awaitInitialLoad,
+    dedupFetchOrganizations: mocks.dedupFetchOrganizations,
+  }),
+}))
+
+vi.mock('~/stores/dialogv2', () => ({
+  useDialogV2Store: () => ({
+    get showDialog() {
+      return dialogState.showDialog
+    },
+    get dialogOptions() {
+      return dialogState.dialogOptions
+    },
+    get lastButtonRole() {
+      return dialogState.lastButtonRole
+    },
+    openDialog: mocks.openDialog,
+    onDialogDismiss: mocks.onDialogDismiss,
+    closeDialog: mocks.closeDialog,
+  }),
+}))
+
+const DataTableStub = defineComponent({
+  name: 'DataTable',
+  props: ['elementList', 'columns', 'isLoading'],
+  template: `
+    <div data-test="groups-table" :data-loading="String(isLoading)">
+      <div v-for="item in elementList" :key="item.id" :data-group-id="item.id">
+        <span>{{ item.name }}</span>
+        <button
+          v-for="action in (columns.find(c => c.key === 'actions')?.actions || [])"
+          :key="action.title"
+          type="button"
+          :data-action="action.title"
+          @click="action.onClick(item)"
+        >
+          {{ action.title }}
+        </button>
+      </div>
+    </div>
+  `,
+})
+
+vi.mock('~/components/DataTable.vue', () => ({ default: DataTableStub }))
+vi.mock('~/components/forms/RoleCapabilitiesHint.vue', () => ({ default: defineComponent({ template: '<span />' }) }))
+vi.mock('~/components/forms/SearchInput.vue', () => ({ default: defineComponent({ template: '<input />' }) }))
+
+const { default: GroupDetailPage } = await import('../src/pages/settings/organization/Groups.[id].vue')
+const { default: GroupsRbacManager } = await import('../src/components/organization/GroupsRbacManager.vue')
+
+let app: App | undefined
+
+async function settle() {
+  for (let i = 0; i < 12; i++) {
+    await Promise.resolve()
+    await nextTick()
+  }
+}
+
+function makeChain(resolver: (ctx: { filters: Record<string, unknown>, op: string, payload?: unknown }) => Promise<{ data: unknown, error: unknown }>) {
+  const ctx: { filters: Record<string, unknown>, op: string, payload?: unknown } = { filters: {}, op: 'select' }
+  const chain: any = {
+    select: () => chain,
+    insert: (payload: unknown) => {
+      ctx.op = 'insert'
+      ctx.payload = payload
+      return chain
+    },
+    update: (payload: unknown) => {
+      ctx.op = 'update'
+      ctx.payload = payload
+      return chain
+    },
+    delete: () => {
+      ctx.op = 'delete'
+      return chain
+    },
+    eq: (col: string, val: unknown) => {
+      ctx.filters[col] = val
+      return chain
+    },
+    in: () => chain,
+    order: () => resolver(ctx),
+    single: () => resolver(ctx),
+    then: (onFulfilled: any, onRejected: any) => resolver(ctx).then(onFulfilled, onRejected),
+  }
+  return chain
+}
+
+describe('groups detail page and rbac manager race and submit guards', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    currentOrganization.value = { gid: 'org-1' }
+    route.params = { id: '11111111-1111-1111-1111-111111111111' }
+    dialogState.lastButtonRole = 'danger'
+    mocks.awaitInitialLoad.mockResolvedValue(true)
+    mocks.dedupFetchOrganizations.mockResolvedValue(undefined)
+    mocks.checkPermissions.mockResolvedValue(true)
+    mocks.fetchSsoManagedAccess.mockResolvedValue(new Map())
+    mocks.rpc.mockResolvedValue({ data: [], error: null })
+    mocks.invokeCapgoApi.mockResolvedValue({ error: null })
+    mocks.onDialogDismiss.mockResolvedValue(false)
+  })
+
+  afterEach(() => {
+    app?.unmount()
+    app = undefined
+    document.body.innerHTML = ''
+  })
+
+  it('fetches group before org-scoped queries using explicit group.org_id and drops stale loads in Groups.[id].vue', async () => {
+    const groupAId = '11111111-1111-1111-1111-111111111111'
+    const groupBId = '22222222-2222-2222-2222-222222222222'
+    route.params = { id: groupAId }
+    currentOrganization.value = { gid: 'org-current' }
+
+    const events: string[] = []
+    let resolveGroupA!: (value: { data: unknown, error: unknown }) => void
+
+    mocks.from.mockImplementation((table: string) => makeChain(async ({ filters }) => {
+      if (table === 'groups' && filters.id === groupAId) {
+        events.push('groups:A')
+        return await new Promise((resolve) => {
+          resolveGroupA = resolve
+        })
+      }
+      if (table === 'groups' && filters.id === groupBId) {
+        events.push('groups:B')
+        return {
+          data: { id: groupBId, org_id: 'org-from-group-b', name: 'Group B', description: null, created_at: '2026-06-01T00:00:00Z' },
+          error: null,
+        }
+      }
+      if (table === 'role_bindings') {
+        events.push(`role_bindings:${String(filters.org_id)}:${String(filters.principal_id)}`)
+        return { data: [], error: null }
+      }
+      if (table === 'apps') {
+        events.push(`apps:${String(filters.owner_org)}`)
+        return { data: [], error: null }
+      }
+      if (table === 'roles')
+        return { data: [], error: null }
+      if (table === 'group_members')
+        return { data: [], error: null }
+      return { data: [], error: null }
+    }))
+
+    document.body.innerHTML = '<div id="app"></div>'
+    app = createApp(GroupDetailPage)
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
+    app.component('RouterLink', defineComponent({ props: ['to'], template: '<a><slot /></a>' }))
+    app.mount('#app')
+    await nextTick()
+
+    // Switch to Group B while Group A is still awaiting groups query.
+    route.params = { id: groupBId }
+    await settle()
+
+    // Group B's org-scoped queries must run AFTER groups:B and use group B's org_id.
+    expect(events.indexOf('groups:B')).toBeGreaterThan(-1)
+    expect(events).toContain(`role_bindings:org-from-group-b:${groupBId}`)
+    expect(events).toContain('apps:org-from-group-b')
+    expect(events.indexOf(`role_bindings:org-from-group-b:${groupBId}`)).toBeGreaterThan(events.indexOf('groups:B'))
+    expect(mocks.fetchSsoManagedAccess).toHaveBeenCalledWith('org-from-group-b')
+    expect(document.body.textContent).toContain('Group B')
+
+    // Late Group A resolution must be dropped.
+    resolveGroupA({
+      data: { id: groupAId, org_id: 'org-from-group-a', name: 'Stale Group A', description: null, created_at: '2026-06-01T00:00:00Z' },
+      error: null,
+    })
+    await settle()
+    expect(document.body.textContent).toContain('Group B')
+    expect(document.body.textContent).not.toContain('Stale Group A')
+  })
+
+  it('guards GroupsRbacManager against stale org fetches and concurrent deleteGroup clicks', async () => {
+    let resolveOrg1Groups!: (value: { data: unknown, error: unknown }) => void
+    mocks.from.mockImplementation((table: string) => makeChain(async ({ filters }) => {
+      if (table === 'groups' && filters.org_id === 'org-1') {
+        return await new Promise((resolve) => {
+          resolveOrg1Groups = resolve
+        })
+      }
+      if (table === 'groups' && filters.org_id === 'org-2') {
+        return {
+          data: [{ id: 'g-2', org_id: 'org-2', name: 'Org 2 Group', description: null, created_at: '2026-06-01T00:00:00Z', is_system: false }],
+          error: null,
+        }
+      }
+      return { data: [], error: null }
+    }))
+
+    const orgIdRef = ref('org-1')
+    document.body.innerHTML = '<div id="app"></div>'
+    app = createApp({
+      components: { GroupsRbacManager },
+      setup: () => ({ orgId: orgIdRef }),
+      template: '<GroupsRbacManager :org-id="orgId" :can-manage="true" />',
+    })
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
+    app.mount('#app')
+    await nextTick()
+
+    // Switch to org-2 before org-1 completes.
+    orgIdRef.value = 'org-2'
+    await settle()
+    expect(document.body.textContent).toContain('Org 2 Group')
+
+    // Late org-1 response must not overwrite org-2 groups.
+    resolveOrg1Groups({
+      data: [{ id: 'g-1', org_id: 'org-1', name: 'Stale Org 1 Group', description: null, created_at: '2026-06-01T00:00:00Z', is_system: false }],
+      error: null,
+    })
+    await settle()
+    expect(document.body.textContent).toContain('Org 2 Group')
+    expect(document.body.textContent).not.toContain('Stale Org 1 Group')
+
+    // Double-clicking delete triggers only one confirmation / DELETE call while in flight.
+    let resolveDelete!: (value: unknown) => void
+    mocks.invokeCapgoApi.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveDelete = resolve
+    }))
+    const deleteBtn = document.querySelector<HTMLButtonElement>('[data-action="Remove"]')!
+    deleteBtn.click()
+    deleteBtn.click()
+    await settle()
+
+    expect(mocks.openDialog).toHaveBeenCalledTimes(1)
+    expect(mocks.invokeCapgoApi).toHaveBeenCalledTimes(1)
+
+    resolveDelete({ error: null })
+    await settle()
+
+    // Switching to org-3 whose query fails immediately clears org-2 rows instead of leaving stale groups visible.
+    mocks.from.mockImplementation((table: string) => makeChain(async () => {
+      if (table === 'roles')
+        return { data: null, error: new Error('org-3 roles failed') }
+      return { data: [], error: null }
+    }))
+    orgIdRef.value = 'org-3'
+    await settle()
+    expect(document.body.textContent).not.toContain('Org 2 Group')
+  })
+
+  it('fetches organizations when currentOrganization is missing in new mode, clears loading on error, and blocks double submit on createGroup and saveGroup', async () => {
+    route.params = { id: 'new' }
+    currentOrganization.value = null
+    mocks.dedupFetchOrganizations.mockImplementationOnce(async () => {
+      currentOrganization.value = { gid: 'org-1' }
+    })
+    mocks.from.mockImplementation((table: string) => makeChain(async ({ op }) => {
+      if (table === 'roles')
+        return { data: null, error: new Error('roles failed') }
+      if (table === 'groups' && op === 'insert')
+        return { data: { id: '33333333-3333-3333-3333-333333333333', org_id: 'org-1', name: 'New Group', description: null, created_at: '2026-06-01T00:00:00Z' }, error: null }
+      return { data: [], error: null }
+    }))
+
+    document.body.innerHTML = '<div id="app"></div>'
+    app = createApp(GroupDetailPage)
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
+    app.component('RouterLink', defineComponent({ props: ['to'], template: '<a><slot /></a>' }))
+    app.mount('#app')
+    await settle()
+
+    expect(mocks.dedupFetchOrganizations).toHaveBeenCalledTimes(1)
+    expect(mocks.awaitInitialLoad).not.toHaveBeenCalled()
+    expect(mocks.toastError).toHaveBeenCalledWith(messages['error-loading-group-data'])
+    expect(document.querySelector('.d-loading-spinner')).toBeNull()
+
+    // Now test double submit guard on createGroup.
+    let resolveInsert!: (value: { data: unknown, error: unknown }) => void
+    let insertCount = 0
+    mocks.from.mockImplementation((table: string) => makeChain(async ({ op }) => {
+      if (table === 'groups' && op === 'insert') {
+        insertCount += 1
+        return await new Promise((resolve) => {
+          resolveInsert = resolve
+        })
+      }
+      return { data: [], error: null }
+    }))
+
+    const nameInput = document.querySelector<HTMLInputElement>('#group-edit-name')!
+    nameInput.value = 'QA Team'
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+
+    const submitBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent?.trim() === messages.create)!
+    submitBtn.click()
+    submitBtn.click()
+    await nextTick()
+    expect(insertCount).toBe(1)
+
+    resolveInsert({ data: { id: '33333333-3333-3333-3333-333333333333', org_id: 'org-1', name: 'QA Team', description: null, created_at: '2026-06-01T00:00:00Z' }, error: null })
+    await settle()
+  })
+})

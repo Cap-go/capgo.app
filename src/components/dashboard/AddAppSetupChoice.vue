@@ -132,7 +132,7 @@ onBeforeUnmount(stopPolling)
 </script>
 
 <template>
-  <section class="h-full overflow-y-auto bg-slate-50 px-4 py-6 sm:px-6 lg:px-8 dark:bg-slate-950">
+  <section data-native-scroll class="h-full overflow-y-auto bg-slate-50 px-4 py-6 sm:px-6 lg:px-8 dark:bg-slate-950">
     <div class="mx-auto w-full max-w-3xl">
       <div v-if="screen === 'choice'" class="space-y-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 dark:border-white/15 dark:bg-slate-900/95" data-test="add-app-setup-mode">
         <div>

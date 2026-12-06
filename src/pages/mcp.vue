@@ -32,7 +32,7 @@ async function copyLocalCommand() {
 </script>
 
 <template>
-  <div class="h-full overflow-y-auto px-4 pt-6 pb-8 sm:px-6 md:pt-8 lg:px-8">
+  <div data-native-scroll class="h-full overflow-y-auto px-4 pt-6 pb-8 sm:px-6 md:pt-8 lg:px-8">
     <div class="mx-auto flex max-w-9xl flex-col gap-4">
       <McpConnectCard />
 

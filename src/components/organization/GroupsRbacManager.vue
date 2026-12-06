@@ -60,6 +60,9 @@ const isSubmitting = ref(false)
 const groups = ref<Group[]>([])
 const roles = ref<Role[]>([])
 const roleBindings = ref<RoleBinding[]>([])
+let loadGeneration = 0
+let loadedOrgId: string | null = null
+let isDeleteFlowActive = false
 
 const search = ref('')
 const currentPage = ref(1)
@@ -141,8 +144,17 @@ watch(dynamicColumns, (newColumns: TableColumn[]) => {
 
 watch(() => props.orgId, async (orgId: string) => {
   if (!orgId) {
+    loadGeneration += 1
+    loadedOrgId = null
     groups.value = []
+    roleBindings.value = []
+    isLoading.value = false
     return
+  }
+  if (loadedOrgId !== orgId) {
+    loadedOrgId = null
+    groups.value = []
+    roleBindings.value = []
   }
   search.value = ''
   currentPage.value = 1
@@ -150,43 +162,60 @@ watch(() => props.orgId, async (orgId: string) => {
 }, { immediate: true })
 
 async function refreshData() {
-  if (!props.orgId)
+  const targetOrgId = props.orgId
+  if (!targetOrgId)
     return
 
+  if (loadedOrgId !== targetOrgId) {
+    loadedOrgId = null
+    groups.value = []
+    roleBindings.value = []
+  }
+
+  const generation = ++loadGeneration
   isLoading.value = true
   try {
-    await Promise.all([
-      fetchGroups(),
+    const [loadedGroups, loadedRoles, loadedRoleBindings] = await Promise.all([
+      fetchGroups(targetOrgId),
       fetchRoles(),
-      fetchRoleBindings(),
+      fetchRoleBindings(targetOrgId),
     ])
+    if (generation !== loadGeneration || props.orgId !== targetOrgId)
+      return
+    loadedOrgId = targetOrgId
+    groups.value = loadedGroups
+    roles.value = loadedRoles
+    roleBindings.value = loadedRoleBindings
   }
   catch (error) {
+    if (generation !== loadGeneration || props.orgId !== targetOrgId)
+      return
     console.error('Error loading groups:', error)
     toast.error(t('error-fetching-groups'))
   }
   finally {
-    isLoading.value = false
+    if (generation === loadGeneration)
+      isLoading.value = false
   }
 }
 
-async function fetchGroups() {
+async function fetchGroups(targetOrgId = props.orgId): Promise<Group[]> {
   const { data, error } = await capgo
     .from('groups')
     .select('id, org_id, name, description, created_at, is_system')
-    .eq('org_id', props.orgId)
+    .eq('org_id', targetOrgId)
     .order('name', { ascending: true })
 
   if (error)
     throw error
 
-  groups.value = (Array.isArray(data) ? data : []).map(group => ({
+  return (Array.isArray(data) ? data : []).map(group => ({
     ...group,
     is_system: group.is_system === true,
   })) as Group[]
 }
 
-async function fetchRoles() {
+async function fetchRoles(): Promise<Role[]> {
   const { data, error } = await capgo
     .from('roles')
     .select('id, name, scope_type, description, priority_rank')
@@ -197,20 +226,20 @@ async function fetchRoles() {
   if (error)
     throw error
 
-  roles.value = (data || []) as Role[]
+  return (data || []) as Role[]
 }
 
-async function fetchRoleBindings() {
+async function fetchRoleBindings(targetOrgId = props.orgId): Promise<RoleBinding[]> {
   const { data, error } = await capgo
     .from('role_bindings')
     .select('id, principal_type, principal_id, scope_type, app_id, role_id, roles(name)')
-    .eq('org_id', props.orgId)
+    .eq('org_id', targetOrgId)
     .eq('principal_type', 'group')
 
   if (error)
     throw error
 
-  roleBindings.value = ((data || []) as any[]).map(row => ({
+  return ((data || []) as any[]).map(row => ({
     id: row.id,
     principal_type: row.principal_type,
     principal_id: row.principal_id,
@@ -258,7 +287,7 @@ async function toastForGroupDeleteError(error: unknown) {
 }
 
 async function deleteGroup(group: GroupRow) {
-  if (!props.canManage)
+  if (!props.canManage || isSubmitting.value || isDeleteFlowActive)
     return
 
   if (group.is_system) {
@@ -266,48 +295,54 @@ async function deleteGroup(group: GroupRow) {
     return
   }
 
-  dialogStore.openDialog({
-    id: 'delete-group-confirmation',
-    title: t('remove-group'),
-    description: t('remove-group-confirmation'),
-    buttons: [
-      {
-        text: t('button-cancel'),
-        role: 'cancel',
-      },
-      {
-        text: t('remove'),
-        role: 'danger',
-      },
-    ],
-  })
-
-  const wasCanceled = await dialogStore.onDialogDismiss()
-  if (wasCanceled || dialogStore.lastButtonRole !== 'danger')
-    return
-
-  isSubmitting.value = true
+  isDeleteFlowActive = true
   try {
-    // Direct PostgREST delete / delete_group_with_bindings hit GROUP_DELETE_FORBIDDEN
-    // for JWT callers; private API deletes as an internal request role.
-    const { error } = await invokeCapgoApi(`private/groups/${group.id}`, {
-      method: 'DELETE',
+    dialogStore.openDialog({
+      id: 'delete-group-confirmation',
+      title: t('remove-group'),
+      description: t('remove-group-confirmation'),
+      buttons: [
+        {
+          text: t('button-cancel'),
+          role: 'cancel',
+        },
+        {
+          text: t('remove'),
+          role: 'danger',
+        },
+      ],
     })
 
-    if (error) {
-      await toastForGroupDeleteError(error)
+    const wasCanceled = await dialogStore.onDialogDismiss()
+    if (wasCanceled || dialogStore.lastButtonRole !== 'danger')
       return
-    }
 
-    toast.success(t('group-removed'))
-    await refreshData()
-  }
-  catch (error) {
-    console.error('Error deleting group:', error)
-    toast.error(t('error-removing-group'))
+    isSubmitting.value = true
+    try {
+      // Direct PostgREST delete / delete_group_with_bindings hit GROUP_DELETE_FORBIDDEN
+      // for JWT callers; private API deletes as an internal request role.
+      const { error } = await invokeCapgoApi(`private/groups/${group.id}`, {
+        method: 'DELETE',
+      })
+
+      if (error) {
+        await toastForGroupDeleteError(error)
+        return
+      }
+
+      toast.success(t('group-removed'))
+      await refreshData()
+    }
+    catch (error) {
+      console.error('Error deleting group:', error)
+      toast.error(t('error-removing-group'))
+    }
+    finally {
+      isSubmitting.value = false
+    }
   }
   finally {
-    isSubmitting.value = false
+    isDeleteFlowActive = false
   }
 }
 
