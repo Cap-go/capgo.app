@@ -80,4 +80,15 @@ jobs:
           if [ "$SUBMIT_TO_STORE_REVIEW" = "true" ]; then
             submit_args=(--submit-to-store-review --ios-automatic-release --store-release-notes "Bug fixes and performance improvements.")
           fi
-          bunx @capgo/cli@latest build request --platform ios --path . --sync-ios-version --xcode-version 27 --ai-analytics "${submit_args[@]}"
+          # GitHub stops collecting a job log at 4 MB and Gradle/Xcode output is
+          # larger, so the real error can be cut off. Keep the full log in a file.
+          set -o pipefail
+          bunx @capgo/cli@latest build request --platform ios --path . --sync-ios-version --xcode-version 27 --ai-analytics "${submit_args[@]}" 2>&1 | tee capgo-build.log
+      - name: Upload full build log
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: capgo-build-log-ios
+          path: capgo-build.log
+          if-no-files-found: ignore
+          retention-days: 7

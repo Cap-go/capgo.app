@@ -2913,6 +2913,7 @@ defineExpose({
   <section
     v-else
     class="onboarding-flow-shell"
+    :data-native-scroll="props.setupAppId ? undefined : ''"
     :class="{
       'h-full min-h-0 overflow-y-auto bg-slate-50 px-4 py-6 sm:px-6 lg:px-8 dark:bg-slate-950': !props.setupAppId,
       'px-4 pb-6 sm:px-0': props.setupAppId,

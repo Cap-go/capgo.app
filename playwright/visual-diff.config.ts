@@ -454,11 +454,18 @@ const BUILD_FIXTURES = [
 ]
 
 // The build history table moved from the Builds overview to Builds > History.
+// Builds > History holds the build table since the Builds overview shipped (#4425);
+// /builds now lands on the overview. A base older than that (explicit --base or
+// VISUAL_DIFF_BASE_REF) has no History route: it renders the catch-all 404 page
+// there and keeps the table on /builds. Wait for either outcome instead of timing
+// out, so a slow table on a newer revision never sends us to the overview.
 async function openBuildHistory(page: Page) {
-  if (process.env.VISUAL_DIFF_PHASE === 'after')
-    await page.goto('/app/com.demo.app/builds/history')
-  else
-    await page.reload()
+  await page.goto('/app/com.demo.app/builds/history')
+  const table = page.locator('tr', { hasText: 'succeeded' }).first()
+  const notFound = page.locator('img[alt="404"]')
+  await table.or(notFound).first().waitFor({ state: 'visible', timeout: 120_000 })
+  if (await notFound.isVisible())
+    await page.goto('/app/com.demo.app/builds')
 }
 
 async function prepareBuildsWithResults(page: Page, open: 'table' | 'detail' | 'next-steps', width = 1440) {
