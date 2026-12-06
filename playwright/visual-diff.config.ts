@@ -454,10 +454,16 @@ const BUILD_FIXTURES = [
 ]
 
 // The build history table moved from the Builds overview to Builds > History.
-// Builds > History holds the build table on both revisions now that the Builds
-// overview shipped (#4425); reloading /builds would land on the overview instead.
+// Builds > History holds the build table since the Builds overview shipped (#4425);
+// /builds now lands on the overview. A base older than that (explicit --base or
+// VISUAL_DIFF_BASE_REF) has no History route and keeps the table on /builds.
 async function openBuildHistory(page: Page) {
   await page.goto('/app/com.demo.app/builds/history')
+  const hasTable = await page.locator('tr', { hasText: 'succeeded' }).first()
+    .waitFor({ state: 'visible', timeout: 15_000 })
+    .then(() => true, () => false)
+  if (!hasTable)
+    await page.goto('/app/com.demo.app/builds')
 }
 
 async function prepareBuildsWithResults(page: Page, open: 'table' | 'detail' | 'next-steps', width = 1440) {
