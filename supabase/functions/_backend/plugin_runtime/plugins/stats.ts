@@ -1,13 +1,15 @@
 import { enforceServingPolicy } from '../utils/servingPolicy.ts'
 import type { Context } from 'hono'
+import type { DeviceComparable } from '../utils/deviceComparison.ts'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { Database } from '../utils/supabase.types.ts'
-import type { AppStats, StatsActions } from '../utils/types.ts'
+import type { AppStats, DeviceWithoutCreatedAt, StatsActions } from '../utils/types.ts'
 import { greaterOrEqual, parse, tryParse } from '@std/semver'
 import { Hono } from 'hono/tiny'
-import { getAppStatus, setAppStatus } from '../utils/appStatus.ts'
+import { defaultAppStatusMiss, getAppStatus, setAppStatus } from '../utils/appStatus.ts'
 import { shouldReadChannelSelfOverrideForPluginVersion } from '../utils/channelSelfStore.ts'
-import { mauPlatformForCollection, mauVersionBuildForCollection, parseDeviceDataCollection } from '../utils/deviceDataCollection.ts'
+import { hasComparableDeviceChanged, toComparableDevice } from '../utils/deviceComparison.ts'
+import { applyDeviceDataCollectionToDevice, mauPlatformForCollection, mauVersionBuildForCollection, parseDeviceDataCollection } from '../utils/deviceDataCollection.ts'
 import { BRES, simpleError, simpleError200, simpleRateLimit } from '../utils/hono.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { sendNotifOrgCached } from '../utils/notifications.ts'
@@ -53,10 +55,37 @@ interface StatsBatchReads {
   owners: Map<string, Promise<AppOwner>>
   versions: Map<string, Promise<AppVersionLookup>>
   channels: Map<string, Promise<EffectiveChannel>>
+  mauKeys: Set<string>
+  deviceStates: Map<string, DeviceComparable>
 }
 
 function createStatsBatchReads(): StatsBatchReads {
-  return { owners: new Map(), versions: new Map(), channels: new Map() }
+  return { owners: new Map(), versions: new Map(), channels: new Map(), mauKeys: new Set(), deviceStates: new Map() }
+}
+
+function shouldScheduleBatchMau(reads: StatsBatchReads, appId: string, deviceId: string, ownerOrg: string, platform: string, versionBuild?: string | null) {
+  const key = JSON.stringify([appId, deviceId, ownerOrg, platform, versionBuild ?? ''])
+  if (reads.mauKeys.has(key))
+    return false
+  reads.mauKeys.add(key)
+  return true
+}
+
+function shouldSkipBatchDeviceInfo(
+  reads: StatsBatchReads,
+  device: DeviceWithoutCreatedAt,
+  isRunningAction: boolean,
+  collection: ReturnType<typeof parseDeviceDataCollection>,
+) {
+  if (!isRunningAction)
+    return true
+  const storedDevice = applyDeviceDataCollectionToDevice(device, collection) as DeviceWithoutCreatedAt
+  const key = JSON.stringify([device.app_id, device.device_id])
+  const previous = reads.deviceStates.get(key)
+  if (previous && !hasComparableDeviceChanged(previous, storedDevice))
+    return true
+  reads.deviceStates.set(key, toComparableDevice(storedDevice))
+  return false
 }
 
 function memoizeRead<T>(cache: Map<string, Promise<T>>, key: string, read: () => Promise<T>, keep: (value: T) => boolean = () => true): Promise<T> {
@@ -169,6 +198,19 @@ function shouldRecordStatsAction(action: string, pluginVersion: string) {
     || (pluginVersion.startsWith('6.') && greaterOrEqual(parsedPluginVersion, DOWNLOAD_FAIL_FIXED_PLUGIN_VERSION_V6))
 }
 
+function needsVersionUsageLookup(body: AppStats, shouldRecordAction: boolean, colonIndex: number, countsAsVersionFailure: boolean) {
+  if (body.is_emulator || !body.is_prod)
+    return false
+  const versionOnly = colonIndex > 0 ? body.version_name.substring(0, colonIndex) : body.version_name
+  if (isInternalVersionName(versionOnly))
+    return false
+  if (body.action === 'set')
+    return true
+  return body.action.endsWith('_fail') && shouldRecordAction && colonIndex <= 0 && countsAsVersionFailure
+}
+
+type PreParsedStatsEvent = { ok: true, value: AppStats } | { ok: false, error: unknown }
+
 async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClient>, body: AppStats, appStatus: AppStatusResult | undefined, edgeCache: boolean, reads: StatsBatchReads): Promise<PostResult> {
   const { app_id, action, version_name, old_version_name, plugin_version, metadata } = body
 
@@ -213,12 +255,12 @@ async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClien
   c.set('deviceDataCollection', deviceDataCollection)
 
   if (!appOwner) {
-    await setAppStatus(c, app_id, 'onprem', true, cachedAppStatus.block_provider_infra_requests, deviceDataCollection)
+    await setAppStatus(c, app_id, 'onprem', true, cachedAppStatus.block_provider_infra_requests, deviceDataCollection, cachedAppStatus)
     await onPremStats(c, app_id, action, device, metadata)
     return { success: true, isOnprem: true }
   }
   if (!appOwner.plan_valid) {
-    await setAppStatus(c, app_id, 'cancelled', appOwner.allow_device_custom_id, appOwner.block_provider_infra_requests, deviceDataCollection)
+    await setAppStatus(c, app_id, 'cancelled', appOwner.allow_device_custom_id, appOwner.block_provider_infra_requests, deviceDataCollection, cachedAppStatus)
     cloudlog({ requestId: c.get('requestId'), message: 'Cannot update, upgrade plan to continue to update', id: app_id })
     const upgradeActions: StatsActions[] = [{ action: 'needPlanUpgrade' }]
     if (allowDeviceCustomId === false && typeof body.custom_id === 'string' && body.custom_id.trim() !== '') {
@@ -233,7 +275,7 @@ async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClien
     }, appOwner.owner_org, app_id, '0 0 * * 1', appOwner.orgs.management_email, drizzleClient)) // Weekly on Monday
     return { success: false, error: 'need_plan_upgrade', message: 'Cannot update, upgrade plan to continue to update' }
   }
-  await setAppStatus(c, app_id, 'cloud', appOwner.allow_device_custom_id, appOwner.block_provider_infra_requests, deviceDataCollection)
+  await setAppStatus(c, app_id, 'cloud', appOwner.allow_device_custom_id, appOwner.block_provider_infra_requests, deviceDataCollection, cachedAppStatus)
   const statsActions: StatsActions[] = []
   if (allowDeviceCustomId === false && typeof body.custom_id === 'string' && body.custom_id.trim() !== '') {
     statsActions.push({ action: 'customIdBlocked' })
@@ -246,8 +288,12 @@ async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClien
   if (!shouldRecordAction) {
     // Legacy plugins can report download_fail for a non-existent target version
     // when there was no update to download, so skip version validation too.
-    await backgroundTask(c, createStatsMau(c, device.device_id, app_id, appOwner.owner_org, mauPlatformForCollection(device.platform, deviceDataCollection), mauVersionBuildForCollection(device.version_build, deviceDataCollection)))
-    await sendStatsAndDevice(c, device, statsActions, !isRunningVersionAction(action), deviceDataCollection)
+    const mauPlatform = mauPlatformForCollection(device.platform, deviceDataCollection)
+    const mauVersionBuild = mauVersionBuildForCollection(device.version_build, deviceDataCollection)
+    if (shouldScheduleBatchMau(reads, app_id, device.device_id, appOwner.owner_org, mauPlatform, mauVersionBuild))
+      await backgroundTask(c, createStatsMau(c, device.device_id, app_id, appOwner.owner_org, mauPlatform, mauVersionBuild))
+    const skipDeviceInfo = shouldSkipBatchDeviceInfo(reads, device, isRunningVersionAction(action), deviceDataCollection)
+    await sendStatsAndDevice(c, device, statsActions, skipDeviceInfo, deviceDataCollection)
     return { success: true, snippetFill: { planValidUntil: planValidUntilMs(appOwner) } }
   }
 
@@ -281,17 +327,17 @@ async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClien
   const colonIndex = version_name.indexOf(':')
   const versionOnly = colonIndex > 0 ? version_name.substring(0, colonIndex) : version_name
 
-  // Devices keep running bundles after they are deleted, and builtin is reported as
-  // the native version_build (see plugin_parser), which usually has no bundle row.
-  // Resolve deleted and live bundles alike, and still record the log, device and MAU
-  // when no bundle matches; only version_usage needs a known bundle.
-  const appVersion = isInternalVersionName(versionOnly)
-    ? null
-    : await getVersionByName(versionOnly)
-  if (!appVersion) {
+  // Only `set` and bundle-level failures on prod physical devices write
+  // `version_usage`. Skipping bundle lookups for lifecycle/telemetry/replay
+  // events avoids hundreds of millions of unused Cache API / KV / R2 reads.
+  const shouldLookupVersion = needsVersionUsageLookup(body, shouldRecordAction, colonIndex, countsAsVersionFailure)
+  const appVersion = shouldLookupVersion
+    ? await getVersionByName(versionOnly)
+    : null
+  if (shouldLookupVersion && !appVersion) {
     cloudlog({ requestId: c.get('requestId'), message: 'Stats version not found, skipping version usage', app_id, version_name, action })
   }
-  else if (action === 'set' && !device.is_emulator && device.is_prod) {
+  else if (appVersion && action === 'set' && !device.is_emulator && device.is_prod) {
     // Use versionOnly from the request body and resolve channel overrides only when configured.
     await createStatsVersion(c, versionOnly, app_id, 'install', await getEffectiveStatsChannel())
     if (old_version_name) {
@@ -304,7 +350,7 @@ async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClien
   }
   // File-level failures ("1.2.3:main.js") are followed by a bundle-level failure for
   // the same update; count only the latter so one failed update is one version fail.
-  else if (action.endsWith('_fail') && shouldRecordAction && colonIndex <= 0 && countsAsVersionFailure) {
+  else if (appVersion && action.endsWith('_fail') && shouldRecordAction && colonIndex <= 0 && countsAsVersionFailure) {
     if (!device.is_emulator && device.is_prod) {
       // Keep version_usage fail and install cohorts aligned for rollout auto-pause.
       failureChannel = await getEffectiveStatsChannel()
@@ -320,8 +366,12 @@ async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClien
     statsActions.push({ action: action as Database['public']['Enums']['stats_action'], metadata, channel: failureChannel, ...(countsAsVersionFailure ? {} : { uncountedFailure: true }) })
   }
 
-  await backgroundTask(c, createStatsMau(c, device.device_id, app_id, appOwner.owner_org, mauPlatformForCollection(device.platform, deviceDataCollection), mauVersionBuildForCollection(device.version_build, deviceDataCollection)))
-  await sendStatsAndDevice(c, device, statsActions, !isRunningVersionAction(action), deviceDataCollection)
+  const mauPlatform = mauPlatformForCollection(device.platform, deviceDataCollection)
+  const mauVersionBuild = mauVersionBuildForCollection(device.version_build, deviceDataCollection)
+  if (shouldScheduleBatchMau(reads, app_id, device.device_id, appOwner.owner_org, mauPlatform, mauVersionBuild))
+    await backgroundTask(c, createStatsMau(c, device.device_id, app_id, appOwner.owner_org, mauPlatform, mauVersionBuild))
+  const skipDeviceInfo = shouldSkipBatchDeviceInfo(reads, device, isRunningVersionAction(action), deviceDataCollection)
+  await sendStatsAndDevice(c, device, statsActions, skipDeviceInfo, deviceDataCollection)
   return { success: true, snippetFill: { planValidUntil: planValidUntilMs(appOwner) } }
 }
 
@@ -406,8 +456,6 @@ app.post('/', async (c) => {
   }
 
   await enforceServingPolicy(c, firstAppId)
-  const appStatus = await getAppStatus(c, firstAppId)
-  const appStatusByAppId = new Map<string, AppStatusResult>([[firstAppId, appStatus]])
   // One decision per request: a batch follows its first event's device. A
   // request without a device id keeps the live path (no per-device bucket).
   const firstDeviceId = (firstEvent as AppStats).device_id
@@ -415,10 +463,13 @@ app.post('/', async (c) => {
     ? await startPluginStateRequest(c, firstAppId, firstDeviceId)
     : null
   if (pluginState) {
-    const stateResponse = await statsWithPluginState(c, pluginState, events, isBatch, appStatus, appStatusByAppId)
+    const stateAppStatus = defaultAppStatusMiss()
+    const stateResponse = await statsWithPluginState(c, pluginState, events, isBatch, stateAppStatus, new Map([[firstAppId, stateAppStatus]]))
     if (stateResponse)
       return stateResponse
   }
+  const appStatus = await getAppStatus(c, firstAppId)
+  const appStatusByAppId = new Map<string, AppStatusResult>([[firstAppId, appStatus]])
   // A replay has no device waiting on it: it always takes the cached reads,
   // so most replayed events open no database connection.
   if ((getSnippetEdgeReplay(c) && isUpdatesEdgeCacheEnabled(c))
@@ -431,7 +482,7 @@ app.post('/', async (c) => {
   const drizzleClient = getDrizzleClient(pgClient!, { logger: false })
 
   try {
-    return await processStatsEvents(c, drizzleClient, events, isBatch, appStatus, appStatusByAppId, false)
+    return await processStatsEvents(c, drizzleClient, events, { isBatch, appStatus, appStatusByAppId, edgeCache: false })
   }
   finally {
     if (pgClient)
@@ -456,21 +507,30 @@ async function statsWithPluginState(
   try {
     // Resolve all network-dependent reads before recording any event. Retrying
     // a partially recorded batch via the replica would otherwise count it twice.
+    // Reuse the parsed events in processStatsEvents so each event is Zod+semver
+    // parsed once instead of twice.
+    const parsedEvents: PreParsedStatsEvent[] = []
     const versions = new Set<string>()
     const devices = new Set<string>()
     for (const event of events) {
       let parsed: AppStats
       try {
         parsed = parsePluginBody<AppStats>(c, event, statsRequestSchema)
+        parsedEvents.push({ ok: true, value: parsed })
       }
-      catch {
+      catch (error) {
         // processStatsEvents preserves the existing per-event validation response.
+        parsedEvents.push({ ok: false, error })
         continue
       }
-      const version = parsed.version_name.split(':', 1)[0]
-      if (!isInternalVersionName(version))
-        versions.add(version)
-      if (parsed.old_version_name)
+      const colonIndex = parsed.version_name.indexOf(':')
+      const shouldRecordAction = shouldRecordStatsAction(parsed.action, parsed.plugin_version)
+      const countsAsVersionFailure = countsAsBundleFailure(parsed.action, parsed.plugin_version)
+      if (!needsVersionUsageLookup(parsed, shouldRecordAction, colonIndex, countsAsVersionFailure))
+        continue
+      const version = colonIndex > 0 ? parsed.version_name.substring(0, colonIndex) : parsed.version_name
+      versions.add(version)
+      if (parsed.action === 'set' && parsed.old_version_name)
         versions.add(parsed.old_version_name)
       if (parsed.device_id && Number(pluginState.doc.owner?.channel_device_count) > 0)
         devices.add(parsed.device_id)
@@ -478,11 +538,13 @@ async function statsWithPluginState(
     const deviceDocuments = pluginState.doc.overrides === null ? devices.size : 0
     if (versions.size + deviceDocuments + 1 > MAX_PLUGIN_STATE_DOCUMENTS)
       throw new PluginStateMiss('stats batch exceeds document budget')
-    await Promise.all([
-      ...[...versions].map(name => pluginState.versionByName(name)),
-      ...[...devices].map(id => pluginState.overrideChannelId(id)),
-    ])
-    const response = await processStatsEvents(c, drizzle, events, isBatch, appStatus, appStatusByAppId, false)
+    if (versions.size > 0 || devices.size > 0) {
+      await Promise.all([
+        ...[...versions].map(name => pluginState.versionByName(name)),
+        ...[...devices].map(id => pluginState.overrideChannelId(id)),
+      ])
+    }
+    const response = await processStatsEvents(c, drizzle, events, { isBatch, appStatus, appStatusByAppId, edgeCache: false, parsedEvents })
     markPluginStateResponse(response, lazy.isConnected() ? 'kv-escaped' : 'kv')
     return response
   }
@@ -514,7 +576,7 @@ async function statsWithEdgeCache(
   const lazyClient = createLazyPgClient(c, true)
   try {
     const drizzleClient = getDrizzleClient(lazyClient.client, { logger: false })
-    const response = await processStatsEvents(c, drizzleClient, events, isBatch, appStatus, appStatusByAppId, true)
+    const response = await processStatsEvents(c, drizzleClient, events, { isBatch, appStatus, appStatusByAppId, edgeCache: true })
     const dbQueries = getLazyPgQueryCount(c)
     try {
       response.headers.set('X-Updates-Cache', dbQueries === 0 ? 'hit' : 'miss')
@@ -542,19 +604,33 @@ async function statsWithEdgeCache(
   }
 }
 
+function resolveParsedStatsEvent(c: Context, event: AppStats, preParsed: PreParsedStatsEvent | undefined): AppStats {
+  if (!preParsed)
+    return parsePluginBody<AppStats>(c, event, statsRequestSchema)
+  if (!preParsed.ok)
+    throw preParsed.error
+  return preParsed.value
+}
+
+interface ProcessStatsEventsOptions {
+  isBatch: boolean
+  appStatus: AppStatusResult
+  appStatusByAppId: Map<string, AppStatusResult>
+  edgeCache: boolean
+  parsedEvents?: PreParsedStatsEvent[]
+}
+
 async function processStatsEvents(
   c: Context,
   drizzleClient: ReturnType<typeof getDrizzleClient>,
   events: AppStats[],
-  isBatch: boolean,
-  appStatus: AppStatusResult,
-  appStatusByAppId: Map<string, AppStatusResult>,
-  edgeCache: boolean,
+  options: ProcessStatsEventsOptions,
 ): Promise<Response> {
+  const { isBatch, appStatus, appStatusByAppId, edgeCache, parsedEvents } = options
   const reads = createStatsBatchReads()
   // For single event, process directly and let errors propagate for proper status codes
   if (!isBatch) {
-    const bodyParsed = parsePluginBody<AppStats>(c, events[0], statsRequestSchema)
+    const bodyParsed = resolveParsedStatsEvent(c, events[0], parsedEvents?.[0])
     const result = await post(c, drizzleClient, bodyParsed, appStatus, edgeCache, reads)
     if (result.response) {
       return result.response
@@ -580,7 +656,7 @@ async function processStatsEvents(
   for (let i = 0; i < events.length; i++) {
     const event = events[i]
     try {
-      const bodyParsed = parsePluginBody<AppStats>(c, event, statsRequestSchema)
+      const bodyParsed = resolveParsedStatsEvent(c, event, parsedEvents?.[i])
       let eventAppStatus = appStatusByAppId.get(bodyParsed.app_id)
       if (!eventAppStatus) {
         eventAppStatus = await getAppStatus(c, bodyParsed.app_id)

@@ -615,10 +615,12 @@ const {
     box-shadow 160ms ease;
 }
 
-.cr-replay:hover {
-  border-color: #98bffc;
-  box-shadow: 0 0.55rem 1.5rem rgb(37 99 235 / 12%);
-  transform: translateY(-1px);
+@media (hover: hover) and (pointer: fine) {
+  .cr-replay:hover {
+    border-color: #98bffc;
+    box-shadow: 0 0.55rem 1.5rem rgb(37 99 235 / 12%);
+    transform: translateY(-1px);
+  }
 }
 
 .cr-replay:focus-visible {

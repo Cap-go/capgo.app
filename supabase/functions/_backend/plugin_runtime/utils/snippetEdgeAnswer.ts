@@ -62,7 +62,7 @@ export const SNIPPET_EDGE_FILL_HEADER = 'X-Capgo-Edge-Fill'
 export const SNIPPET_EDGE_IP_LIMIT_HEADER = 'X-Capgo-Edge-Ip-Limit'
 /** On a /updates `semver_error` 400 the snippet may repeat: `{ v: 1, ttl, tags }`. */
 export const SNIPPET_EDGE_INVALID_HEADER = 'X-Capgo-Edge-Invalid'
-export const SNIPPET_EDGE_ANSWER_DEFAULT_TTL_SECONDS = 900
+export const SNIPPET_EDGE_ANSWER_DEFAULT_TTL_SECONDS = 3600
 /** Share of devices answered by the snippet when the secret is unset. */
 export const SNIPPET_EDGE_ANSWER_DEFAULT_SHARE = '10%'
 const SNIPPET_EDGE_ANSWER_MIN_TTL_SECONDS = 10
@@ -196,7 +196,7 @@ export interface SnippetUpdatesFill extends SnippetFillBase {
 }
 
 /** Stats actions of the auto-update strategy blocks the snippet may repeat. */
-export const SNIPPET_EDGE_BLOCKED_ACTIONS = ['disableAutoUpdateToMajor', 'disableAutoUpdateToMinor', 'disableAutoUpdateToPatch', 'disableAutoUpdateMetadata'] as const
+export const SNIPPET_EDGE_BLOCKED_ACTIONS = ['disableAutoUpdateToMajor', 'disableAutoUpdateToMinor', 'disableAutoUpdateToPatch', 'disableAutoUpdateMetadata', 'disableAutoUpdateUnderNative'] as const
 export type SnippetBlockedAction = typeof SNIPPET_EDGE_BLOCKED_ACTIONS[number]
 
 export function isSnippetBlockedAction(value: unknown): value is SnippetBlockedAction {
@@ -468,7 +468,7 @@ export async function setSnippetChannelSelfFill(c: Context, appId: string, opts:
 }
 
 /** Replayed answers older than this skip device state: a newer live write may exist. */
-const SNIPPET_EDGE_REPLAY_DEVICE_MAX_AGE_MS = 10 * 60 * 1000
+export const SNIPPET_EDGE_REPLAY_DEVICE_MAX_AGE_MS = 10 * 60 * 1000
 
 /**
  * Analytics Engine stamps rows at write time, so a replayed device row looks

@@ -17,6 +17,7 @@ declare global {
   const WEBHOOK_EVENT_TYPES: typeof import('./stores/webhooks').WEBHOOK_EVENT_TYPES
   const asyncComputed: typeof import('@vueuse/core').asyncComputed
   const autoResetRef: typeof import('@vueuse/core').autoResetRef
+  const buildCardProps: typeof import('./composables/useBuildCardStats').buildCardProps
   const buildDemoBundleInstallStats: typeof import('./composables/useBundleInstallStats').buildDemoBundleInstallStats
   const buildDemoReleaseLive: typeof import('./composables/useReleaseLive').buildDemoReleaseLive
   const buildDemoUpdateDeliveryStats: typeof import('./composables/useUpdateDeliveryStats').buildDemoUpdateDeliveryStats
@@ -268,6 +269,7 @@ declare global {
   const useObjectUrl: typeof import('@vueuse/core').useObjectUrl
   const useOffsetPagination: typeof import('@vueuse/core').useOffsetPagination
   const useOnboardingChannelAnimation: typeof import('./composables/useOnboardingChannelAnimation').useOnboardingChannelAnimation
+  const useOnboardingStepApiKey: typeof import('./composables/useOnboardingStepApiKey').useOnboardingStepApiKey
   const useOnline: typeof import('@vueuse/core').useOnline
   const useOrgBillingCycleChart: typeof import('./composables/useOrgBillingCycleChart').useOrgBillingCycleChart
   const useOrgPlanUsage: typeof import('./composables/useOrgPlanUsage').useOrgPlanUsage
@@ -378,6 +380,9 @@ declare global {
   export type { UseAnchorPopoverOptions } from './composables/useAnchorPopover'
   import('./composables/useAnchorPopover')
   // @ts-ignore
+  export type { BuildRequestRow, BuildCardLoadContext } from './composables/useBuildCardStats'
+  import('./composables/useBuildCardStats')
+  // @ts-ignore
   export type { BundleInstallStatsItem, BundleInstallStatsResponse } from './composables/useBundleInstallStats'
   import('./composables/useBundleInstallStats')
   // @ts-ignore
@@ -425,6 +430,7 @@ declare module 'vue' {
     readonly WEBHOOK_EVENT_TYPES: UnwrapRef<typeof import('./stores/webhooks')['WEBHOOK_EVENT_TYPES']>
     readonly asyncComputed: UnwrapRef<typeof import('@vueuse/core')['asyncComputed']>
     readonly autoResetRef: UnwrapRef<typeof import('@vueuse/core')['autoResetRef']>
+    readonly buildCardProps: UnwrapRef<typeof import('./composables/useBuildCardStats')['buildCardProps']>
     readonly buildDemoBundleInstallStats: UnwrapRef<typeof import('./composables/useBundleInstallStats')['buildDemoBundleInstallStats']>
     readonly buildDemoReleaseLive: UnwrapRef<typeof import('./composables/useReleaseLive')['buildDemoReleaseLive']>
     readonly buildDemoUpdateDeliveryStats: UnwrapRef<typeof import('./composables/useUpdateDeliveryStats')['buildDemoUpdateDeliveryStats']>
@@ -673,6 +679,7 @@ declare module 'vue' {
     readonly useObjectUrl: UnwrapRef<typeof import('@vueuse/core')['useObjectUrl']>
     readonly useOffsetPagination: UnwrapRef<typeof import('@vueuse/core')['useOffsetPagination']>
     readonly useOnboardingChannelAnimation: UnwrapRef<typeof import('./composables/useOnboardingChannelAnimation')['useOnboardingChannelAnimation']>
+    readonly useOnboardingStepApiKey: UnwrapRef<typeof import('./composables/useOnboardingStepApiKey')['useOnboardingStepApiKey']>
     readonly useOnline: UnwrapRef<typeof import('@vueuse/core')['useOnline']>
     readonly useOrgBillingCycleChart: UnwrapRef<typeof import('./composables/useOrgBillingCycleChart')['useOrgBillingCycleChart']>
     readonly useOrgPlanUsage: UnwrapRef<typeof import('./composables/useOrgPlanUsage')['useOrgPlanUsage']>

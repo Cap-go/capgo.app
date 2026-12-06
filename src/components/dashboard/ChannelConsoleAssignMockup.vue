@@ -963,8 +963,10 @@ const { continueOnboarding, goBack, replay } = useOnboardingChannelAnimation({
   cursor: default;
 }
 
-.csa-console-data-row:hover {
-  background: #f8fbff;
+@media (hover: hover) and (pointer: fine) {
+  .csa-console-data-row:hover {
+    background: #f8fbff;
+  }
 }
 
 .csa-app-row,
@@ -1179,10 +1181,16 @@ const { continueOnboarding, goBack, replay } = useOnboardingChannelAnimation({
   border-radius: 0.25rem;
 }
 
-.csa-console-channel-menu > div:hover,
 .csa-channel-dev {
   color: #1d4ed8;
   background: #eff6ff;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .csa-console-channel-menu > div:hover {
+    color: #1d4ed8;
+    background: #eff6ff;
+  }
 }
 
 .csa-console-success-toast {

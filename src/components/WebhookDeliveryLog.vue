@@ -139,12 +139,12 @@ function formatJson(data: any): string {
 <template>
   <dialog
     open
-    class="fixed inset-0 z-50 flex items-center justify-center w-full h-full max-w-none max-h-none p-0 m-0 border-0 bg-black/50"
+    class="modal-overlay-insets fixed inset-0 z-50 flex items-center justify-center w-full h-full max-w-none max-h-none px-0 m-0 border-0 bg-black/50"
     :aria-labelledby="modalTitleId"
     @click="handleBackdropClick"
     @keydown.esc.stop.prevent="handleClose"
   >
-    <div class="w-full max-w-4xl mx-4 overflow-hidden bg-white rounded-lg shadow-xl dark:bg-gray-800 max-h-[90dvh] flex flex-col">
+    <div class="w-full max-w-4xl mx-4 overflow-hidden bg-white rounded-lg shadow-xl dark:bg-gray-800 modal-overlay-panel sm:[--modal-panel-cap:90dvh] flex flex-col">
       <!-- Header -->
       <div class="flex items-center justify-between p-4 border-b border-gray-200 dark:border-gray-700 shrink-0">
         <div>

@@ -11,7 +11,7 @@ import { apikeyRbacId, handleCapgoListEventSubscriptions, mcpSubscribeInputFromT
 import { MCP_OUTPUT_SCHEMAS } from './output_schemas.ts'
 import type { McpToolName } from './output_schemas.ts'
 import { guidanceForError } from './error_guidance.ts'
-import { getSkill, listSkills, readSkillResource } from './skills.ts'
+import { getSkill, listLibrarySkills, listSkills, readSkillResource } from './skills.ts'
 import { buildChecklist, buildPlan, checkReadiness, latestCapacitorRelease, recommendPlugins } from './mobile_app.ts'
 import type { PlanInput, ReadinessInput } from './mobile_app.ts'
 import { mobileChecklistInputSchema, mobileReadinessInputSchema, planMobileAppInputSchema, recommendPluginsInputSchema } from './mobile_app_schemas.ts'
@@ -1181,17 +1181,19 @@ const requestBuildTool: McpTool = {
     build_mode: z.enum(['release', 'debug']).optional().describe('Native compilation mode; omitted uses release.'),
     build_options: z.record(z.string(), z.unknown()).optional().describe('build_options printed by build zip --json, optionally overridden, e.g. {"iosDistribution":"ad_hoc","submitToStoreReview":true,"storeReleaseNotes":"..."}'),
     ios_dependency_manager: z.enum(['cocoapods', 'spm']).optional().describe('Dependency manager used by the iOS project, from ios_dependency_manager in the CLI build zip output.'),
+    playstore_upload: z.boolean().optional().describe('Android only: set false to skip Play Store upload even when PLAY_CONFIG_JSON is stored (for example to build an installable APK with outputUploadEnabled: true without publishing to Play).'),
     cache: z.boolean().optional().describe('Use the compilation cache for this build. Omit or set true to keep caching enabled; false skips cache restore.'),
     cache_key: z.string().min(1).optional().describe('Extra cache fingerprint used to separate compilation caches; change it to invalidate a previous cache.'),
   }) as unknown as z.ZodObject<z.ZodRawShape>,
   annotations: { title: 'Request native build', ...WRITE },
   run: async (input, ctx) => {
-    const { appId: id, platform: target, build_mode, build_options, ios_dependency_manager, cache, cache_key } = input as {
+    const { appId: id, platform: target, build_mode, build_options, ios_dependency_manager, playstore_upload, cache, cache_key } = input as {
       appId: string
       platform: 'ios' | 'android'
       build_mode?: 'release' | 'debug'
       build_options?: Record<string, unknown>
       ios_dependency_manager?: 'cocoapods' | 'spm'
+      playstore_upload?: boolean
       cache?: boolean
       cache_key?: string
     }
@@ -1205,6 +1207,7 @@ const requestBuildTool: McpTool = {
         build_options: { ...build_options, platform: target, buildMode: build_mode ?? 'release' },
         use_stored_credentials: true,
         ios_dependency_manager,
+        playstore_upload,
         cache_enabled: cache === false ? false : undefined,
         cache_key,
         cache_fingerprint_extra: cache_key,
@@ -1420,11 +1423,94 @@ function terminalTool(spec: {
   }
 }
 
+const jobId = z.string().min(1).describe('Cloud build job_id from capgo_request_build; the build must have succeeded.')
+
+/** Zero-computer installs: code sync, iOS signing from an App Store Connect key, iPhone registration, install links. */
+const phoneInstallTools: McpTool[] = [
+  apiTool({
+    name: 'capgo_get_code_sync',
+    outputSchema: MCP_OUTPUT_SCHEMAS.capgo_get_code_sync,
+    title: 'Code sync status',
+    description: 'Show the GitHub repository and branch the app\'s cloud terminal pushes to and restores from (never the token). '
+      + 'Returns configured, repository, repository_url, branch, account_login and setup_url. When configured is false, give the user setup_url: they open it in any browser (a phone works), signed in to Capgo, and save the repository and a GitHub personal access token under Code sync. Never ask for the token in chat.',
+    input: { appId },
+    annotations: READ,
+    request: input => ({ method: 'GET', path: '/build/code-sync', query: { app_id: input.appId } }),
+  }),
+  apiTool({
+    name: 'capgo_setup_ios_signing',
+    outputSchema: MCP_OUTPUT_SCHEMAS.capgo_setup_ios_signing,
+    title: 'Set up iOS signing without a Mac',
+    description: 'Create the iOS signing files on Capgo\'s servers from the App Store Connect API key saved for the app, so iOS builds need no Mac: reuses the stored distribution certificate or creates one, registers the iPhones enrolled with capgo_get_ios_device_registration_link, registers the bundle id, and creates the Ad Hoc (install from a link on registered iPhones) or App Store (TestFlight / store) provisioning profiles, then saves them as the app\'s stored iOS credentials. '
+      + 'Requires app admin rights (app.update_settings) and APPLE_KEY_ID, APPLE_ISSUER_ID and APPLE_KEY_CONTENT stored for iOS: an Apple account admin creates a team API key with the Admin role in App Store Connect (Users and Access > Integrations) and saves the .p8 in the Capgo console (app > Builds > Credentials); never ask for it in chat. '
+      + 'Ad Hoc needs at least one registered iPhone (error no_registered_devices). Run it again after new iPhones register. Creating a certificate uses one of the team\'s limited distribution certificates. '
+      + 'Returns distribution, team_id, certificate, profiles, registered_devices and failed_devices. Then build with use_stored_credentials: for ad_hoc use build_options {"iosDistribution":"ad_hoc","outputUploadEnabled":true} and share capgo_get_build_install_link; for app_store keep the App Store distribution (omit iosDistribution or pass "app_store").',
+    input: {
+      appId,
+      distribution: z.enum(['ad_hoc', 'app_store']).optional().describe('ad_hoc: install from a link on registered iPhones, no TestFlight. app_store: TestFlight and App Store. Omit to keep the stored mode (ad_hoc when none).'),
+      bundle_id: z.string().min(1).max(155).optional().describe('iOS bundle identifier when it differs from appId; omit to use the stored profiles\' bundle ids, or appId.'),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    request: input => ({ method: 'POST', path: '/build/ios/signing', body: compact({ app_id: input.appId, distribution: input.distribution, bundle_id: input.bundle_id }) }),
+  }),
+  apiTool({
+    name: 'capgo_setup_android_signing',
+    outputSchema: MCP_OUTPUT_SCHEMAS.capgo_setup_android_signing,
+    title: 'Create Android keystore',
+    description: 'Create the Android signing keystore on Capgo\'s servers when the app has none, so Android cloud builds (debug and release) need no computer: an RSA 2048 PKCS#12 keystore valid 30 years, saved encrypted as the app\'s stored Android credentials (it is never shown or downloadable). Keeps an existing keystore untouched (created false). '
+      + 'Requires app admin rights (app.update_settings). Apps signed with this key update each other; for Google Play publishing it can serve as the upload key (Play App Signing). '
+      + 'Returns created, alias and the certificate sha256 fingerprint (for Firebase, Google sign-in or App Links). Then build with build_options {"outputUploadEnabled":true} and give capgo_get_build_install_link.',
+    input: { appId },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    request: input => ({ method: 'POST', path: '/build/android/signing', body: { app_id: input.appId } }),
+  }),
+  apiTool({
+    name: 'capgo_get_ios_device_registration_link',
+    outputSchema: MCP_OUTPUT_SCHEMAS.capgo_get_ios_device_registration_link,
+    title: 'iPhone registration link',
+    description: 'Create a link that registers an iPhone for Ad Hoc installs of the app, from the iPhone itself (no computer, no cable): the person opens it in Safari, installs a small registration profile in Settings, and Capgo receives the device UDID and registers it with Apple through the saved App Store Connect key. '
+      + 'Requires app admin rights (app.update_settings). The link works for 7 days and for several iPhones (at most 100 per app); share it only with people who should install the app. '
+      + 'Returns url, expires_at, apple_key_saved and steps. After iPhones register, run capgo_setup_ios_signing (ad_hoc), check failed_devices (resolve any failures for the intended iPhones and rerun setup), then build again and give the install link from capgo_get_build_install_link.',
+    input: { appId },
+    annotations: WRITE,
+    request: input => ({ method: 'POST', path: '/build/ios/devices/link', body: { app_id: input.appId } }),
+  }),
+  apiTool({
+    name: 'capgo_list_ios_devices',
+    outputSchema: MCP_OUTPUT_SCHEMAS.capgo_list_ios_devices,
+    title: 'List registered iPhones',
+    description: 'List the iPhones registered for the app\'s Ad Hoc installs, with name, model, iOS version and status (pending, registered with Apple, or failed with last_error). Returns devices and max_devices.',
+    input: { appId },
+    annotations: READ,
+    request: input => ({ method: 'GET', path: '/build/ios/devices', query: { app_id: input.appId } }),
+  }),
+  apiTool({
+    name: 'capgo_remove_ios_device',
+    outputSchema: MCP_OUTPUT_SCHEMAS.capgo_remove_ios_device,
+    title: 'Remove registered iPhone',
+    description: 'Remove an enrolled iPhone (by UDID from capgo_list_ios_devices) from the app\'s Ad Hoc device list. Requires app admin rights (app.update_settings). Confirm with the user first. Run capgo_setup_ios_signing (ad_hoc) afterwards to regenerate the Ad Hoc profile without it.',
+    input: { appId, udid: z.string().min(1).max(64).describe('iPhone UDID from capgo_list_ios_devices.') },
+    annotations: DESTRUCTIVE,
+    request: input => ({ method: 'DELETE', path: '/build/ios/devices', body: { app_id: input.appId, udid: input.udid } }),
+  }),
+  apiTool({
+    name: 'capgo_get_build_install_link',
+    outputSchema: MCP_OUTPUT_SCHEMAS.capgo_get_build_install_link,
+    title: 'Build install link',
+    description: 'Create a link that installs a finished native build directly on a phone, with no TestFlight, store, cable or computer: on iPhone it opens a page with an Install button (Ad Hoc builds, on registered iPhones), on Android it downloads the APK. '
+      + 'The build needs a saved app: build_options {"outputUploadEnabled":true} (plus optional outputRetentionSeconds up to 604800 for 7 days; default 3600s = 1h), plus {"iosDistribution":"ad_hoc"} on iOS (signing: capgo_setup_ios_signing; Android keystore: capgo_setup_android_signing). '
+      + 'Returns url, platform, expires_at (the build\'s output retention) and instructions to relay to the user. Errors no_saved_app and not_installable explain how to build again.',
+    input: { appId, job_id: jobId },
+    annotations: WRITE,
+    request: input => ({ method: 'POST', path: '/build/install/link', body: { app_id: input.appId, job_id: input.job_id } }),
+  }),
+]
+
 const terminalTools: McpTool[] = [
   terminalTool({
     name: 'capgo_start_terminal',
     title: 'Start cloud terminal',
-    description: `Start a cloud terminal: a sandboxed Linux workspace (Node 24, npm and git) for an app, so you can create, install, edit and build a web or Capacitor project without the user's computer. Requires app.build_native on the app and an organization with a plan, a running trial or usage credits. Each plan includes terminal minutes; later minutes are paid from usage credits. ${TERMINAL_LIMITS} Returns data.session_id; pass it to capgo_terminal_run_command, capgo_terminal_read_file and capgo_terminal_write_file, and stop the session with capgo_stop_terminal when done. Network access is limited to the npm registry, GitHub and the signed Capgo upload URLs. To ship from it: run npx @capgo/cli@latest bundle zip <appId> --for-upload --json in the terminal, pass its JSON to capgo_prepare_bundle_upload, PUT the zip to the returned URL with curl from the terminal, then call capgo_complete_bundle_upload. Native builds work the same way with build zip, capgo_request_build, capgo_get_build_upload_url and capgo_start_build.`,
+    description: `Start a cloud terminal: a sandboxed Linux workspace (Node 24, npm and git) for an app, so you can create, install, edit and build a web or Capacitor project without the user's computer. Requires app.build_native on the app and an organization with a plan, a running trial or usage credits. Each plan includes terminal minutes; later minutes are paid from usage credits. ${TERMINAL_LIMITS} Returns data.session_id; pass it to capgo_terminal_run_command, capgo_terminal_read_file and capgo_terminal_write_file, and stop the session with capgo_stop_terminal when done. The terminal has internet access and the Capgo CLI there is already logged in as the user who started it (CAPGO_TOKEN holds that user's API key, with the same access), so npx @capgo/cli@latest commands such as bundle upload, channel set or build request work directly. Only calls made with the API key that started the session can use it.`,
     input: { appId },
     annotations: WRITE,
     path: () => '/build/terminal',
@@ -1469,6 +1555,28 @@ const terminalTools: McpTool[] = [
     annotations: DESTRUCTIVE,
     path: input => `/build/terminal/${enc(String(input.session_id))}/write`,
     body: input => ({ app_id: input.appId, path: input.path, content: input.content }),
+  }),
+  terminalTool({
+    name: 'capgo_terminal_git_push',
+    title: 'Push terminal code to GitHub',
+    description: `Save the cloud terminal workspace to the app's GitHub repository: commit every change in /workspace/project (applies local Git exclude rules for node_modules/ and .DS_Store when the workspace has no .gitignore, without creating or committing a .gitignore file) and push it to the saved repository and branch. Call it after each meaningful change and before capgo_stop_terminal, since sandbox files are deleted when the session ends. Uses the GitHub token the user saved in the Capgo console; the token never appears in chat, arguments or the sandbox. Requires app admin rights (app.update_settings). If no repository is saved (error code_sync_not_configured), give the user the setup_url from capgo_get_code_sync and ask them to save a repository and token there. Returns data.status pushed, push_rejected (run capgo_terminal_git_pull first) or failed, data.commit and data.repository_url. ${TERMINAL_LIMITS}`,
+    input: {
+      appId,
+      session_id: terminalSessionId,
+      message: z.string().max(2000).optional().describe('Commit message describing the change, for example "Add login screen". Omit for a generic message.'),
+    },
+    annotations: WRITE,
+    path: input => `/build/terminal/${enc(String(input.session_id))}/git/push`,
+    body: input => compact({ app_id: input.appId, message: input.message }),
+  }),
+  terminalTool({
+    name: 'capgo_terminal_git_pull',
+    title: 'Restore terminal code from GitHub',
+    description: `Restore the app's code from its saved GitHub repository into the cloud terminal: in a new session it checks out the saved branch in /workspace/project; in a session that already has commits it merges the repository's new commits. Call it right after capgo_start_terminal to continue earlier work, then run npm install. Requires app admin rights (app.update_settings) and a repository saved in the Capgo console (see capgo_get_code_sync). Returns data.status pulled, remote_empty (nothing pushed yet), branch_missing, merge_conflict, pending_merge or failed (also when the repository cannot be read), and data.commit. ${TERMINAL_LIMITS}`,
+    input: { appId, session_id: terminalSessionId },
+    annotations: WRITE,
+    path: input => `/build/terminal/${enc(String(input.session_id))}/git/pull`,
+    body: input => ({ app_id: input.appId }),
   }),
   terminalTool({
     name: 'capgo_stop_terminal',
@@ -1911,12 +2019,15 @@ const docsTools: McpTool[] = [
   {
     name: 'capgo_list_skills',
     title: 'List Capgo skills',
-    description: 'Discover public Capgo workflow guides for releases, update health, native builds, organizations and CLI usage. Returns skill URIs, frontmatter and file manifests with SHA-256 digests; does not load the instructions. Read the relevant guide with capgo_get_skill before using its workflow. Some guides require a local CLI or project filesystem.',
-    inputSchema: z.object({}),
+    description: 'Discover public Capgo skills without loading their instructions. skills lists the core workflow guides for releases, update health, native builds, organizations and CLI usage, with file manifests and SHA-256 digests. library lists the full Capacitor and Capgo skill library (plugins, Capacitor upgrades, migrations, live updates across native plugin changes, UI, debugging, security and more); pass query to filter it. Read the relevant guide with capgo_get_skill before using its workflow. Some guides require a local CLI or project filesystem.',
+    inputSchema: z.object({
+      query: z.string().trim().max(200).optional().describe('Optional words to filter the skill library by name and description, such as "live update plugin" or "ios upgrade". Omit to list every library skill with a short summary.'),
+    }),
     outputSchema: MCP_OUTPUT_SCHEMAS.capgo_list_skills,
     annotations: { title: 'List Capgo skills', ...READ },
-    run: async () => {
-      const result = { skills: listSkills() }
+    run: async (input) => {
+      const { query } = input as { query?: string }
+      const result = { skills: listSkills(), library: listLibrarySkills(query) }
       return { ...textResult(result), structuredContent: result }
     },
   },
@@ -2047,6 +2158,7 @@ export const MCP_TOOLS: readonly McpTool[] = [
   ...buildTools,
   ...simulatorTools,
   ...terminalTools,
+  ...phoneInstallTools,
   ...webhookTools,
   ...mcpEventTools,
   ...notificationTools,

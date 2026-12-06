@@ -36,6 +36,9 @@ const props = withDefaults(defineProps<{
   appId: string
   initialOnboarding?: unknown
   command: string
+  commandError?: boolean
+  commandCopied?: boolean
+  aiCopied?: boolean
   hiding: boolean
   leaving: boolean
   active?: boolean
@@ -49,6 +52,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   copyCommand: []
+  retryCommand: []
   methodSelected: [method: BuilderSetupMethod]
   copyAi: [placement: 'checklist']
   hide: []
@@ -177,26 +181,37 @@ watch([viewedPlatform, () => currentStep.value?.id], ([platform, id], [previousP
     selectedId.value = id ?? null
 }, { immediate: true })
 
+function applyRefreshedOnboarding(rawOnboarding: unknown) {
+  onboarding.value = parseBuilderOnboarding(rawOnboarding)
+  if (props.preserveSelection && !hasLoadedPlatform) {
+    if (!hasInteractedWithPlatform)
+      viewedPlatform.value = resolveDualChecklistResume(rawOnboarding, { platform: props.initialPlatform ?? undefined }).platform
+    if (viewedPlatform.value)
+      emit('platformChanged', viewedPlatform.value)
+  }
+  hasLoadedPlatform = true
+  viewedPlatform.value ??= onboarding.value.selectedPlatform
+  emit('snapshot', rawOnboarding)
+}
+
 async function refreshOnboarding() {
   if (props.active === false)
     return
   const appId = props.appId
   const generation = refreshGeneration
-  const { data, error } = await capgo.from('apps').select('onboarding').eq('app_id', appId).maybeSingle()
-  if (appId !== props.appId || generation !== refreshGeneration)
-    return
-  refreshError.value = !!error
-  if (!error && data) {
-    onboarding.value = parseBuilderOnboarding(data.onboarding)
-    if (props.preserveSelection && !hasLoadedPlatform) {
-      if (!hasInteractedWithPlatform)
-        viewedPlatform.value = resolveDualChecklistResume(data.onboarding, { platform: props.initialPlatform ?? undefined }).platform
-      if (viewedPlatform.value)
-        emit('platformChanged', viewedPlatform.value)
-    }
-    hasLoadedPlatform = true
-    viewedPlatform.value ??= onboarding.value.selectedPlatform
-    emit('snapshot', data.onboarding)
+  try {
+    const { data, error } = await capgo.from('apps').select('onboarding').eq('app_id', appId).maybeSingle()
+    if (appId !== props.appId || generation !== refreshGeneration)
+      return
+    refreshError.value = !!error
+    if (!error && data)
+      applyRefreshedOnboarding(data.onboarding)
+  }
+  catch (error) {
+    if (appId !== props.appId || generation !== refreshGeneration)
+      return
+    console.error('Cannot refresh builder onboarding progress', error)
+    refreshError.value = true
   }
 }
 
@@ -375,7 +390,7 @@ function statusLabel(status: BuilderStepStatus) {
           </button>
         </div>
 
-        <AppOnboardingBuilderAiSetup v-if="method === 'ai'" @copy="emit('copyAi', 'checklist')" />
+        <AppOnboardingBuilderAiSetup v-if="method === 'ai'" :copied="aiCopied" @copy="emit('copyAi', 'checklist')" />
 
         <section v-else class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-white/15 dark:bg-slate-900" :aria-labelledby="`${panelId}-terminal-title`" data-test="builder-checklist-terminal">
           <h2 :id="`${panelId}-terminal-title`" class="flex items-center gap-3 text-base font-semibold text-slate-950 dark:text-white">
@@ -390,8 +405,15 @@ function statusLabel(status: BuilderStepStatus) {
               {{ showApiKey ? t('builder-checklist-hide-key') : t('builder-checklist-show-key') }}
             </button>
             <button type="button" class="d-btn d-btn-ghost h-auto min-h-11 gap-2 px-3 py-2 text-xs text-slate-200 hover:bg-white/10" data-test="builder-checklist-command-copy" @click="emit('copyCommand')">
-              <IconCopy class="h-4 w-4 shrink-0" aria-hidden="true" />
-              {{ t('builder-checklist-copy-command') }}
+              <IconCheck v-if="commandCopied" class="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+              <IconCopy v-else class="h-4 w-4 shrink-0" aria-hidden="true" />
+              {{ commandCopied ? t('setup-checklist-command-copied') : t('builder-checklist-copy-command') }}
+            </button>
+          </div>
+          <div v-else-if="commandError" role="alert" class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-400/40 dark:bg-amber-500/10 dark:text-amber-200" data-test="builder-checklist-command-error">
+            <span>{{ t('app-onboarding-command-apikey-error') }}</span>
+            <button type="button" class="d-btn d-btn-sm min-h-9 border-amber-400 bg-white text-amber-900 hover:bg-amber-100 dark:border-amber-400/40 dark:bg-slate-900 dark:text-amber-200" data-test="builder-checklist-command-retry" @click="emit('retryCommand')">
+              {{ t('retry') }}
             </button>
           </div>
           <output v-else class="mt-4 block rounded-xl bg-slate-950 p-4 text-sm text-slate-300">{{ t('app-onboarding-command-apikey-loading') }}</output>
@@ -576,10 +598,12 @@ function statusLabel(status: BuilderStepStatus) {
       </template>
 
       <output v-else class="flex items-start gap-3 rounded-xl border border-dashed border-slate-300 px-5 py-4 dark:border-white/15" aria-live="polite" data-test="builder-checklist-waiting">
-        <span class="mt-2 h-2 w-2 shrink-0 rounded-full bg-azure-500 motion-safe:animate-pulse" aria-hidden="true" />
-        <span>
-          <span class="block text-sm font-semibold text-slate-800 dark:text-slate-200">{{ t(method === 'ai' ? 'builder-checklist-waiting-ai' : 'builder-checklist-waiting-terminal') }}</span>
-          <span class="mt-0.5 block text-sm leading-6 text-slate-500 dark:text-slate-400">{{ t('builder-checklist-waiting-description') }}</span>
+        <IconInfo v-if="refreshError" class="mt-0.5 h-5 w-5 shrink-0 text-amber-600" aria-hidden="true" />
+        <span v-else class="mt-2 h-2 w-2 shrink-0 rounded-full bg-azure-500 motion-safe:animate-pulse" aria-hidden="true" />
+        <span class="min-w-0 flex-1">
+          <span class="block text-sm font-semibold text-slate-800 dark:text-slate-200">{{ refreshError ? t('setup-checklist-refresh-error') : t(method === 'ai' ? 'builder-checklist-waiting-ai' : 'builder-checklist-waiting-terminal') }}</span>
+          <span v-if="!refreshError" class="mt-0.5 block text-sm leading-6 text-slate-500 dark:text-slate-400">{{ t('builder-checklist-waiting-description') }}</span>
+          <button v-if="refreshError" type="button" class="d-btn d-btn-ghost mt-2 min-h-11 px-2 text-sky-700 dark:text-azure-300" data-test="builder-checklist-waiting-retry" @click="refreshOnboarding">{{ t('setup-checklist-retry') }}</button>
         </span>
       </output>
     </section>

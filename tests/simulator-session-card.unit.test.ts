@@ -1,12 +1,26 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp } from 'vue'
+import { createApp, defineComponent, h } from 'vue'
 import SimulatorSessionCard from '../src/components/dashboard/SimulatorSessionCard.vue'
 import { clearSimulatorSessions, rememberSimulator, runningSimulators, simulatorConfigured } from '../src/services/simulatorSessions'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('~icons/lucide/smartphone', () => ({ default: { name: 'IconSmartphone', setup: () => () => null } }))
 vi.mock('~/services/date', () => ({ formatLocalDateTime: (value: string | null) => value ?? '' }))
+// The DataTable is covered elsewhere: this stub shows each row the card hands it, and a stop button for running ones.
+vi.mock('../src/components/dashboard/SimulatorSessionTable.vue', () => ({
+  default: defineComponent({
+    props: { rows: { type: Array, default: () => [] }, isLoading: Boolean, busy: Boolean, stoppingId: { type: String, default: '' }, search: { type: String, default: '' } },
+    emits: ['stop', 'reload', 'update:search'],
+    setup(props, { emit }) {
+      return () => h('div', (props.rows as Array<{ id: string, running: boolean, build_time_seconds: number | null }>).map(row => h('div', { 'data-row': row.id }, [
+        `row:${row.id}`,
+        row.build_time_seconds != null ? ` ran:${row.build_time_seconds}` : '',
+        row.running ? h('button', { onClick: () => emit('stop', row.id) }, 'stop-simulator') : null,
+      ])))
+    },
+  }),
+}))
 vi.mock('~/services/console', () => ({
   getConsoleApiHost: () => 'https://api.example.test',
   useConsole: () => ({
@@ -53,7 +67,7 @@ describe('simulator card refresh', () => {
     app.unmount()
   })
 
-  it('lists recent simulators with the build time they counted and drops one that stopped by itself', async () => {
+  it('lists simulators in the table with the build time they counted and drops one that stopped by itself', async () => {
     const idle = 'ae413062-5f83-42ce-b077-4fb2916e5508'
     rememberSimulator(appId, { id: idle, url: 'https://ios-emulator.capgo.app/s/idle/' })
     const fetchMock = vi.fn(async (url: string) => {
@@ -70,7 +84,7 @@ describe('simulator card refresh', () => {
     const app = createApp(SimulatorSessionCard, { appId })
     app.mount(container)
     await vi.waitFor(() => {
-      expect(container.textContent).toContain('simulator-recent')
+      expect(container.textContent).toContain(`row:${idle} ran:420`)
     })
     expect(runningSimulators(appId)).toHaveLength(0)
     expect(container.textContent).toContain('simulator-auto-stop')
@@ -163,9 +177,9 @@ describe('simulator card refresh', () => {
     stop?.click()
     await vi.waitFor(() => expect(lists).toBe(2))
     expect(runningSimulators(appId)).toHaveLength(0)
-    expect(container.textContent).not.toContain('simulator-ran-for')
+    expect(container.textContent).not.toContain('ran:420')
     vi.advanceTimersByTime(30_000)
-    await vi.waitFor(() => expect(container.textContent).toContain('simulator-ran-for'))
+    await vi.waitFor(() => expect(container.textContent).toContain('ran:420'))
     expect(runningSimulators(appId)).toHaveLength(0)
     app.unmount()
   })
@@ -190,11 +204,11 @@ describe('simulator card refresh', () => {
     await vi.waitFor(() => expect(answers).toHaveLength(2))
     // The newer request answers first: the session stopped. The older one still says running.
     answers[1]!(new Response(JSON.stringify({ data: [settled] }), { status: 200 }))
-    await vi.waitFor(() => expect(container.textContent).toContain('simulator-ran-for'))
+    await vi.waitFor(() => expect(container.textContent).toContain('ran:420'))
     answers[0]!(new Response(JSON.stringify({ data: [running] }), { status: 200 }))
     await new Promise(resolve => setTimeout(resolve, 20))
     expect(runningSimulators(appId)).toHaveLength(0)
-    expect(container.textContent).toContain('simulator-ran-for')
+    expect(container.textContent).toContain('ran:420')
     app.unmount()
   })
 })

@@ -1,9 +1,13 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import IconCopy from '~icons/ion/copy-outline'
+import IconCheck from '~icons/lucide/check'
 import { onboardingPrimaryButtonClass } from '~/utils/onboardingButtonClasses'
 
-defineProps<{ prominent?: boolean }>()
+defineProps<{
+  prominent?: boolean
+  copied?: boolean
+}>()
 
 const emit = defineEmits<{
   copy: []
@@ -20,7 +24,11 @@ const { t } = useI18n()
     data-test="setup-checklist-copy-ai"
     @click="emit('copy')"
   >
-    <IconCopy class="h-4 w-4 shrink-0" aria-hidden="true" />
-    <slot>{{ t('setup-checklist-ai-action') }}</slot>
+    <IconCheck v-if="copied" class="h-4 w-4 shrink-0 text-emerald-500" aria-hidden="true" />
+    <IconCopy v-else class="h-4 w-4 shrink-0" aria-hidden="true" />
+    <span v-if="copied">{{ t('setup-checklist-ai-copied') }}</span>
+    <slot v-else>
+      {{ t('setup-checklist-ai-action') }}
+    </slot>
   </button>
 </template>

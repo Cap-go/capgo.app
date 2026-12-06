@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatBuildDuration, summarizeBuilds } from '../src/services/buildCharts'
+import { aggregateBuildOutcomes, computeSuccessRateSeries, emptyBuildSeries, formatBuildDuration, overallSuccessRate, successAndFinishedPerDay, successRateAxisMin, summarizeBuilds } from '../src/services/buildCharts'
 
 function row(overrides: Partial<Parameters<typeof summarizeBuilds>[0][number]> = {}) {
   return {
@@ -51,5 +51,58 @@ describe('formatBuildDuration', () => {
     expect(formatBuildDuration(45.4)).toBe('45s')
     expect(formatBuildDuration(200)).toBe('3m 20s')
     expect(formatBuildDuration(3900)).toBe('1h 05m')
+  })
+})
+
+describe('build success rate', () => {
+  it('rates each day from its finished builds and skips days without any', () => {
+    const { rates, counts } = computeSuccessRateSeries([1, 0, 3, 0], [2, 0, 3, 1], false, 5, 3)
+    expect(rates).toEqual([50, null, 100, 0, null])
+    expect(counts).toEqual([2, null, 3, 1, null])
+  })
+
+  it('accumulates succeeded and finished builds in cumulative mode', () => {
+    const { rates, counts } = computeSuccessRateSeries([1, 0, 3], [2, 0, 4], true, 3, 2)
+    expect(rates).toEqual([50, 50, (4 / 6) * 100])
+    expect(counts).toEqual([2, 2, 6])
+  })
+
+  it('adds platforms and outcomes into succeeded and finished counts', () => {
+    const series = emptyBuildSeries(2)
+    series.ios_succeeded = [1, 0]
+    series.android_succeeded = [2, 1]
+    series.ios_failed = [1, 0]
+    series.android_failed = [0, 1]
+    expect(successAndFinishedPerDay(series)).toEqual({
+      ios: { succeeded: [1, 0], finished: [2, 0] },
+      android: { succeeded: [2, 1], finished: [2, 2] },
+      succeeded: [3, 1],
+      finished: [4, 2],
+    })
+  })
+
+  it('zooms the axis to the lowest rate on a 10% step', () => {
+    expect(successRateAxisMin([null, 56, 90, null])).toBe(50)
+    expect(successRateAxisMin([100, 100])).toBe(90)
+    expect(successRateAxisMin([3])).toBe(0)
+    expect(successRateAxisMin([null])).toBe(0)
+  })
+
+  it('has no overall rate until a build finished', () => {
+    expect(overallSuccessRate([0, 0], [0, 0])).toBeNull()
+    expect(overallSuccessRate([3, 1], [4, 2])).toBeCloseTo((4 / 6) * 100)
+  })
+
+  it('counts terminal builds per platform and every triggered build', () => {
+    const window = { windowStart: new Date('2026-12-01T00:00:00.000Z'), startISO: '', endISO: '', dayCount: 2 }
+    const { series, dailyTriggered } = aggregateBuildOutcomes([
+      { created_at: '2026-12-01T10:00:00.000Z', platform: 'ios', status: 'succeeded' },
+      { created_at: '2026-12-01T11:00:00.000Z', platform: 'android', status: 'failed' },
+      { created_at: '2026-12-02T09:00:00.000Z', platform: 'ios', status: 'running' },
+      { created_at: '2026-11-20T09:00:00.000Z', platform: 'ios', status: 'succeeded' },
+    ], window)
+    expect(dailyTriggered).toEqual([2, 1])
+    expect(series.ios_succeeded).toEqual([1, 0])
+    expect(series.android_failed).toEqual([1, 0])
   })
 })

@@ -2,7 +2,7 @@
 import { useDocumentVisibility, useIntervalFn } from '@vueuse/core'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import ChangelogDigestCard from '~/components/changelog/ChangelogDigestCard.vue'
 import {
@@ -13,6 +13,7 @@ import {
   setLastSeenConsoleVersion,
 } from '~/services/changelog'
 import { useDialogV2Store } from '~/stores/dialogv2'
+import { isAuthFlowPath } from '~/utils/authFlowRoutes'
 
 // Two moments, one source of truth (the console GitHub releases):
 // 1. a newer console is deployed while this tab runs → modal with an AI summary and "Reload".
@@ -23,6 +24,7 @@ const DIALOG_ID = 'console-update-available'
 
 const { t } = useI18n()
 const router = useRouter()
+const route = useRoute()
 const dialogStore = useDialogV2Store()
 const visibility = useDocumentVisibility()
 const runningVersion = cleanVersion(import.meta.env.VITE_APP_VERSION as string | undefined)
@@ -61,6 +63,11 @@ async function fetchDeployedVersion(): Promise<string | null> {
 const pendingVersion = ref<string | null>(null)
 
 async function openUpdateDialog(version: string) {
+  // Sign-in and authorization pages (CLI login, MCP connect) stay uninterrupted: ask once the user leaves.
+  if (isAuthFlowPath(route.path)) {
+    pendingVersion.value = version
+    return
+  }
   // DialogV2 is a single shared dialog: never replace one the user is answering; show ours once it closes.
   if (dialogStore.showDialog) {
     // Our own dialog is already up (e.g. a check on tab focus): nothing to queue.
@@ -86,6 +93,11 @@ async function openUpdateDialog(version: string) {
   const choice = dialogStore.lastButtonRole
   if (choice === 'console-update-reload') {
     globalThis.location.reload()
+    return
+  }
+  // Entering a sign-in or authorization page closes this dialog without an answer: keep the update for later.
+  if (isAuthFlowPath(route.path)) {
+    pendingVersion.value = version
     return
   }
   rememberDismissed(version)
@@ -133,6 +145,15 @@ watch(() => dialogStore.showDialog, (open) => {
     if (dismissedVersion() !== version)
       void openUpdateDialog(version)
   }, 400)
+})
+
+watch(() => route.path, (path) => {
+  const version = pendingVersion.value
+  if (!version || isAuthFlowPath(path) || dialogStore.showDialog)
+    return
+  pendingVersion.value = null
+  if (dismissedVersion() !== version)
+    void openUpdateDialog(version)
 })
 
 onBeforeUnmount(() => clearTimeout(queuedTimer))

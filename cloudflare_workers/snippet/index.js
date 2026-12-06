@@ -128,7 +128,7 @@ const SEMVER_BUILD_ID_RE = /^[\da-zA-Z-]+$/
 const MAX_SEMVER_LENGTH = 256
 const DEVICE_PLATFORMS = new Set(['ios', 'android', 'electron'])
 // v7 fills: the worker's auto-update strategy blocks (SNIPPET_EDGE_BLOCKED_ACTIONS).
-const BLOCKED_ACTIONS = new Set(['disableAutoUpdateToMajor', 'disableAutoUpdateToMinor', 'disableAutoUpdateToPatch', 'disableAutoUpdateMetadata'])
+const BLOCKED_ACTIONS = new Set(['disableAutoUpdateToMajor', 'disableAutoUpdateToMinor', 'disableAutoUpdateToPatch', 'disableAutoUpdateMetadata', 'disableAutoUpdateUnderNative'])
 
 function createBudget() {
   return { used: 0 }
@@ -920,10 +920,15 @@ function isSemver(version) {
 
 /**
  * The stats request schema and an answerable action, never an install or a
- * failure: the replay rejects any action it does not know.
+ * bundle-level failure: the replay rejects any action it does not know.
+ * File-level failures (`version_name` containing `:` after index 0, such as
+ * `1.2.3:main.js`) never count toward `version_usage` or rollout auto-pause
+ * (`stats.ts`), so they can be answered at the edge and replayed.
  */
-function isAnswerableStatsAction(action) {
-  if (typeof action !== 'string' || action === 'set' || action.endsWith('_fail'))
+function isAnswerableStatsAction(action, versionName) {
+  if (typeof action !== 'string' || action === 'set')
+    return false
+  if (action.endsWith('_fail') && !(typeof versionName === 'string' && versionName.indexOf(':') > 0))
     return false
   return STATS_ACTION_RE.test(action)
 }
@@ -936,7 +941,7 @@ function isAnswerableStatsEvent(event, appId) {
     && typeof event.version_name === 'string'
     && typeof event.version_os === 'string'
     && typeof event.is_emulator === 'boolean' && typeof event.is_prod === 'boolean'
-    && isAnswerableStatsAction(event.action)
+    && isAnswerableStatsAction(event.action, event.version_name)
     && ['defaultChannel', 'channel', 'old_version_name', 'version_code', 'plugin_version'].every(key => isOptionalString(event[key]))
     && isAnswerableStatsVersionBuild(event.version_build)
     && isOptionalString(event.install_source, 64)
@@ -1149,13 +1154,91 @@ function parseInvalidHint(value) {
 }
 
 /**
- * Worker answer: learn the edge fill / IP limit / invalid version 400 it
- * carries, without exposing them to the client. `invalidKey`: edgeKey is a
- * native version's (invalidVersionVariant), where only that 400 is stored.
- * `blocked`: { key, body } of a request that may carry a v7 fill, stored at
- * `key` only, and only when it was taught for this request's values.
+ * True when the existing cached fill already matches the incoming fill and has
+ * more than half its TTL remaining, so rewriting the Cache API entry would be
+ * redundant (stops ~150M/mo wasted PUTs on hot apps whose `set`/`*_fail` stats
+ * hit the worker while a live `/stats` fill is already cached).
  */
-async function handleEdgeHints(budget, response, request, hostname, edgeKey, appId, endpoint, canCache, kvCanary = false, invalidKey = false, blocked = null) {
+function sameOptionalList(a, b) {
+  if (a === undefined && b === undefined)
+    return true
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length)
+    return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i])
+      return false
+  }
+  return true
+}
+
+function isRedundantEdgeFillWrite(existing, fill, endpoint) {
+  if (!isPlainObject(existing) || typeof existing.exp !== 'number')
+    return false
+  if (existing.exp - Date.now() <= fill.ttl * 500)
+    return false
+  return existing.v === fill.v
+    && existing.e === endpoint
+    && existing.bps === fill.bps
+    && existing.ks === fill.ks
+    && existing.kv === fill.kv
+    && existing.tags === fill.tags
+    && existing.n === fill.n
+    && existing.k === fill.k
+    && existing.cs === fill.cs
+    && existing.sb === fill.sb
+    && sameOptionalList(existing.pa, fill.pa)
+    && sameOptionalList(existing.xd, fill.xd)
+    && (endpoint !== 'updates' || typeof existing.r === 'string')
+    && (endpoint !== 'stats' || sameOptionalList(existing.actions, fill.actions))
+    && JSON.stringify(existing.b) === JSON.stringify(fill.b)
+    && JSON.stringify(existing.bl) === JSON.stringify(fill.bl)
+}
+
+async function maybeStoreInvalidHint(budget, response, headers, invalidHeader, ctx) {
+  if (!EDGE_ANSWERS_ENABLED || !ctx.invalidKey || !invalidHeader || !ctx.edgeKey || !ctx.canCache || ctx.kvCanary || response.status !== 400)
+    return null
+  const hint = parseInvalidHint(invalidHeader)
+  if (!hint || !canSpend(budget))
+    return null
+  const text = await response.text()
+  const stored = new Headers(headers)
+  stored.set('Cache-Control', `public, max-age=${hint.ttl}`)
+  stored.set('Cache-Tag', hint.tags)
+  stored.set(EDGE_KIND_HEADER, 'invalid')
+  if (await cachePut(budget, ctx.edgeKey, new Response(text, { status: 400, headers: stored })))
+    console.log(`Invalid version answer SET for ${ctx.appId}`)
+  return new Response(text, { status: response.status, statusText: response.statusText, headers })
+}
+
+async function maybeStoreEdgeFillHint(budget, response, headers, fillHeader, ctx) {
+  if (!EDGE_ANSWERS_ENABLED || !fillHeader || !ctx.edgeKey || ctx.invalidKey || !ctx.canCache || response.status !== 200 || !canSpend(budget))
+    return null
+  const fill = parseEdgeFill(fillHeader, ctx.endpoint)
+  // v7 answers live under the device values they were taught for, never at edgeKey.
+  const fillKey = fill?.v === 7
+    ? (ctx.blocked?.key && isBlockedDevice(ctx.blocked.body, fill) ? ctx.blocked.key : null)
+    : ctx.edgeKey
+  // A KV canary answer may only fill the cohort's own slot, and only it may.
+  if (!fill || !fillKey || (fill.kv === true) !== ctx.kvCanary)
+    return null
+  const matchedExisting = fill.v === 7 ? ctx.blocked?.existingFill : ctx.existingFill
+  if (isRedundantEdgeFillWrite(matchedExisting, fill, ctx.endpoint))
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
+  const text = await response.text()
+  await storeEdgeFill(budget, fillKey, ctx.appId, ctx.endpoint, fill, text)
+  return new Response(text, { status: response.status, statusText: response.statusText, headers })
+}
+
+/**
+ * Worker answer: learn the edge fill / IP limit / invalid version 400 it
+ * carries, without exposing them to the client. `ctx.invalidKey`: edgeKey is a
+ * native version's (invalidVersionVariant), where only that 400 is stored.
+ * `ctx.blocked`: { key, body, existingFill } of a request that may carry a v7
+ * fill, stored at `key` only, and only when it was taught for this request's
+ * values. `ctx.existingFill`: already-read fill for `edgeKey` so unchanged
+ * fresh entries skip redundant Cache API puts.
+ */
+async function handleEdgeHints(budget, response, request, ctx) {
   const fillHeader = response.headers.get(EDGE_FILL_HEADER)
   const ipLimitHeader = response.headers.get(EDGE_IP_LIMIT_HEADER)
   const invalidHeader = response.headers.get(EDGE_INVALID_HEADER)
@@ -1168,31 +1251,15 @@ async function handleEdgeHints(budget, response, request, hostname, edgeKey, app
   headers.delete(EDGE_INVALID_HEADER)
 
   if (ipLimitHeader && canSpend(budget))
-    await storeIpLimit(budget, hostname, request.headers.get('cf-connecting-ip'), Number.parseInt(ipLimitHeader, 10))
+    await storeIpLimit(budget, ctx.hostname, request.headers.get('cf-connecting-ip'), Number.parseInt(ipLimitHeader, 10))
 
-  const hint = EDGE_ANSWERS_ENABLED && invalidKey && invalidHeader && edgeKey && canCache && !kvCanary && response.status === 400 ? parseInvalidHint(invalidHeader) : null
-  if (hint && canSpend(budget)) {
-    const text = await response.text()
-    const stored = new Headers(headers)
-    stored.set('Cache-Control', `public, max-age=${hint.ttl}`)
-    stored.set('Cache-Tag', hint.tags)
-    stored.set(EDGE_KIND_HEADER, 'invalid')
-    if (await cachePut(budget, edgeKey, new Response(text, { status: 400, headers: stored })))
-      console.log(`Invalid version answer SET for ${appId}`)
-    return new Response(text, { status: response.status, statusText: response.statusText, headers })
-  }
+  const invalidResponse = await maybeStoreInvalidHint(budget, response, headers, invalidHeader, ctx)
+  if (invalidResponse)
+    return invalidResponse
 
-  if (EDGE_ANSWERS_ENABLED && fillHeader && edgeKey && !invalidKey && canCache && response.status === 200 && canSpend(budget)) {
-    const fill = parseEdgeFill(fillHeader, endpoint)
-    // v7 answers live under the device values they were taught for, never at edgeKey.
-    const fillKey = fill?.v === 7 ? (blocked?.key && isBlockedDevice(blocked.body, fill) ? blocked.key : null) : edgeKey
-    // A KV canary answer may only fill the cohort's own slot, and only it may.
-    if (fill && fillKey && (fill.kv === true) === kvCanary) {
-      const text = await response.text()
-      await storeEdgeFill(budget, fillKey, appId, endpoint, fill, text)
-      return new Response(text, { status: response.status, statusText: response.statusText, headers })
-    }
-  }
+  const fillResponse = await maybeStoreEdgeFillHint(budget, response, headers, fillHeader, ctx)
+  if (fillResponse)
+    return fillResponse
 
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
 }
@@ -1226,6 +1293,9 @@ export default {
     let invalidVariant = null
     // Entry of this device's v7 answer (blockedEdgeCacheKey), or null.
     let blockedKey = null
+    let existingMainFill = null
+    let existingKvFill = null
+    let existingBlockedFill = null
     if (isCacheableEndpoint(url.pathname) || /\/(?:plugin\/)?updates\/manifest_size$/.test(url.pathname)) {
       endpoint = getEndpointName(url.pathname)
       body = parseJsonBody(requestBody)
@@ -1265,6 +1335,8 @@ export default {
         const kvRead = answerPath && isPlainObject(mainFill) && isKvCohort(mainFill, appId, deviceId)
         const kvEntry = kvRead ? await readEdgeCache(budget, kvEdgeCacheKey(edgeKey)) : {}
         const kvDoc = isPlainObject(kvEntry.document) ? kvEntry.document : null
+        existingMainFill = mainFill
+        existingKvFill = kvDoc?.fill ?? null
         const edgeDoc = isPlainObject(entry.document) || kvDoc
           ? { fill: entry.document?.fill, kvFill: kvDoc?.fill, kvRead }
           : null
@@ -1285,6 +1357,7 @@ export default {
           if (blockedKey && answerPath && !kvRead && isBlockedLookup(request, appId, mainFill, body) && canSpend(budget, 1, 2)) {
             const blockedEntry = await readEdgeCache(budget, blockedKey)
             const blockedFill = isPlainObject(blockedEntry.document) ? blockedEntry.document.fill : null
+            existingBlockedFill = blockedFill
             const blockedAnswer = isPlainObject(blockedFill) && blockedFill.bl !== undefined
               ? await tryEdgeAnswer(budget, request, url, endpoint, appId, body, rawBody, { fill: blockedFill })
               : null
@@ -1482,7 +1555,17 @@ export default {
           catch {
             // Response is not JSON or parsing failed - skip on-prem cache check and return original response
           }
-          return await handleEdgeHints(budget, response, request, hostname, edgeKey, appId, endpoint, !fallbackFailure && !response.headers.has(SERVING_REGIONS_HEADER), kvCanary, invalidVariant !== null, blockedKey ? { key: blockedKey, body } : null)
+          return await handleEdgeHints(budget, response, request, {
+            hostname,
+            edgeKey,
+            appId,
+            endpoint,
+            canCache: !fallbackFailure && !response.headers.has(SERVING_REGIONS_HEADER),
+            kvCanary,
+            invalidKey: invalidVariant !== null,
+            blocked: blockedKey ? { key: blockedKey, body, existingFill: existingBlockedFill } : null,
+            existingFill: kvCanary ? existingKvFill : existingMainFill,
+          })
         }
 
         return response

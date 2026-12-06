@@ -9,7 +9,7 @@ import { Hono } from 'hono/tiny'
 import { recordCancelAttempt, recordCancelAttemptCanceled, recordFounderCallClick, showsFounderCall } from '../utils/cancel_attempt.ts'
 import { acceptCancelSaveOffer, completeCreditsOfferAfterCancel, declineCancelSaveOffer, parseOfferId, prepareCancelSaveOffer } from '../utils/cancel_save_offer.ts'
 import { getInvoiceDocument } from '../utils/invoice_document.ts'
-import { parseBody, simpleError, useCors } from '../utils/hono.ts'
+import { parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
 import { cloudlogErr } from '../utils/logging.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { checkPermission } from '../utils/rbac.ts'
@@ -32,6 +32,7 @@ import {
 } from '../utils/stripe_in_app.ts'
 import { addBillingTaxId, getBillingProfile, removeBillingTaxId, updateBillingDetails } from '../utils/stripe_billing_profile.ts'
 import { getBillingDiscounts } from '../utils/stripe_billing_discounts.ts'
+import { ensureOrgStripeCustomerId } from '../utils/stripe_org.ts'
 import { cancelTrialPlan, getTrialPlanSummary, listSchedulableTrialPlans, scheduleTrialPlan, startTrialPlanNow } from '../utils/stripe_trial_plan.ts'
 import { authPrincipal, queryJsonOne, withRlsContext } from '../utils/pg_rls.ts'
 
@@ -101,7 +102,11 @@ async function resolveBillingContext(c: AppContext, orgId: string | undefined, p
   if (!org.customer_id)
     throw simpleError('no_customer', 'No customer')
 
-  return await getInAppBillingContext(c, org.customer_id)
+  const customerId = await ensureOrgStripeCustomerId(c, orgId, org.customer_id)
+  if (!customerId)
+    throw quickError(503, 'customer_provisioning', 'Billing account setup is still in progress. Please try again in a moment.', { retryAfterSeconds: 5 })
+
+  return await getInAppBillingContext(c, customerId)
 }
 
 export const app = new Hono<MiddlewareKeyVariables>()

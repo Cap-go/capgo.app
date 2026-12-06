@@ -30,7 +30,7 @@ import type { PostAnalyzeResult } from '../ai/analyze'
 import type { BuildCredentials, BuildOptionsPayload, BuildRequestOptions, BuildRequestResult } from '../schemas/build'
 import { readFileSync } from 'node:fs'
 import { mkdir, rm, stat } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import process, { cwd, exit } from 'node:process'
 import { isCancel as clackIsCancel, log as clackLog, select as clackSelect, confirm, select, spinner as spinnerC } from '@clack/prompts'
@@ -69,13 +69,15 @@ import { isDirectOfferApp } from '../api/direct-offer'
 import { isAgentInvocation } from '../shared/agent-notices'
 import { DIRECT_OFFER_PLAN_MESSAGE, formatPlanRequiredMessage } from '../shared/direct-offer'
 import { normalizePlansUrl } from '../shared/plan-url'
-import { assertCliPermission, canPromptInteractively, createCapgoClient, defaultHostWeb, findSavedKey, getConfig, getOrganizationId, getRemoteConfig, sendEvent, trimTrailingSlashes, TUS_UPLOAD_RETRY_DELAYS } from '../utils'
+import { assertCliPermission, canPromptInteractively, createCapgoClient, defaultHostWeb, fetchCliPermissions, findSavedKey, getConfig, getOrganizationId, getRemoteConfig, sendEvent, trimTrailingSlashes, TUS_UPLOAD_RETRY_DELAYS } from '../utils'
 import { getBuilderAppId } from './app-id'
 import { parseBuildEnv } from './build-env'
 import { detectIosDependencyManager, nativeProjectDirCredentials, syncLocalNativeVersion, zipDirectory } from './archive'
 import { createBuildCancellationSignalHandler, requestBuildCancellation } from './cancellation'
-import { mergeCredentials, MIN_OUTPUT_RETENTION_SECONDS, parseAndroidPlayStoreReleaseStatus, parseAndroidPlayStoreTrack, parseInAppUpdatePriority, parseOptionalBoolean, parseOutputRetentionSeconds } from './credentials'
+import { loadCredentialsFromEnv, loadSavedPlatformCredentialsWithPath, MIN_OUTPUT_RETENTION_SECONDS, parseAndroidPlayStoreReleaseStatus, parseAndroidPlayStoreTrack, parseInAppUpdatePriority, parseOptionalBoolean, parseOutputRetentionSeconds } from './credentials'
 import { buildProvisioningMap } from './credentials-command'
+import { fetchRemoteCredentialsStatus } from './credentials-remote'
+import { applyStoredLookup, decideCredentialsMode, formatCredentialSources, hasProvidedSigningCredentials, lookupStoredCredentials, prescanChecksSplitWithStored, resolveCredentialLayers, splitStoredFallback, STORED_CREDENTIALS_LOOKUP_TIMEOUT_MS } from './credentials-source'
 import { withCwd } from './cwd'
 import { parseDebugSymbolsUrl, writeBuildOutputRecord } from './output-record'
 import { promptXcodeVersion } from './variants'
@@ -1029,6 +1031,12 @@ export function splitPayload(
   return { buildOptions, buildCredentials }
 }
 
+/** Shows a path under the home directory as ~/... (display only). */
+function displayHomePath(path: string): string {
+  const home = homedir()
+  return home && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path
+}
+
 export async function requestBuildInternal(appId: string, options: BuildRequestOptions, silent = false, logger?: BuildLogger): Promise<BuildRequestResult> {
   // Start the verbose internal log so API errors + the support flow's bundle have
   // content (no-op if already started by a wrapping onboarding run).
@@ -1105,14 +1113,6 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
     log.info(`Requesting native build for ${appId}`)
     log.info(`Platform: ${platform}`)
     log.info(`Project: ${projectDir}`)
-    if (options.useStoredCredentials) {
-      log.info(`\n🔒 Security: using the credentials stored encrypted on Capgo for this app`)
-    }
-    else {
-      log.info(`\n🔒 Security: Credentials are never stored on Capgo servers`)
-      log.info(`   They are used only during build and deleted after`)
-    }
-    log.info(`   Build outputs can optionally be uploaded for time-limited download links\n`)
     if (verbose) {
       log.info(`API host: ${host}`)
     }
@@ -1224,16 +1224,55 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
       cliCredentials.CAPGO_IOS_AUTOMATIC_RELEASE = parseOptionalBoolean(options.iosAutomaticRelease) ? 'true' : 'false'
     }
 
-    // Merge credentials from all three sources:
-    // 1. CLI args (highest priority)
-    // 2. Environment variables (middle priority)
-    // 3. Saved credentials file (lowest priority)
-    const useStoredCredentials = options.useStoredCredentials === true
-    const mergedCredentials = (await mergeCredentials(
-      appId,
+    // Credential precedence, per key (see ./credentials-source.ts):
+    //   command flags > env vars > Capgo stored > local saved file.
+    // Stored credentials are used automatically when the command gives no signing credential;
+    // --use-stored-credentials requires them, --use-local-credentials never uses them.
+    if (options.useStoredCredentials === true && options.useLocalCredentials === true)
+      throw new CliUserError('Use either --use-stored-credentials or --use-local-credentials, not both')
+    const envCredentials = loadCredentialsFromEnv()
+    const savedCredentials = await loadSavedPlatformCredentialsWithPath(appId, platform)
+    let credentialsDecision = decideCredentialsMode({
+      useStoredCredentials: options.useLocalCredentials === true ? false : options.useStoredCredentials,
+      providedSigning: hasProvidedSigningCredentials(platform, cliCredentials, envCredentials),
+    })
+    let storedKeys: string[] | null = null
+    if (credentialsDecision.needsLookup) {
+      const lookup = await lookupStoredCredentials(platform, {
+        canUseStored: async () => {
+          const permissions = await fetchCliPermissions(client, ['app.update_settings'], { appId })
+          return permissions['app.update_settings'] === true
+        },
+        // Abort the request (fetch + body) at the lookup deadline so it never outlives the fallback.
+        getStatus: () => fetchRemoteCredentialsStatus(appId, { apikey: options.apikey, apiHost: options.apiHost }, AbortSignal.timeout(STORED_CREDENTIALS_LOOKUP_TIMEOUT_MS)),
+      })
+      if (lookup.status === 'available')
+        storedKeys = lookup.keys
+      if (verbose)
+        log.info(`Stored credentials lookup (${platform}): ${lookup.status}`)
+      credentialsDecision = applyStoredLookup(credentialsDecision, lookup)
+    }
+    const useStoredCredentials = credentialsDecision.mode === 'stored'
+    const resolvedCredentials = resolveCredentialLayers({
       platform,
-      Object.keys(cliCredentials).length > 0 ? cliCredentials : undefined,
-    )) ?? (useStoredCredentials ? {} : undefined)
+      mode: credentialsDecision.mode,
+      cli: cliCredentials,
+      env: envCredentials,
+      saved: savedCredentials?.credentials,
+      storedKeys,
+    })
+    const mergedCredentials: BuildCredentials | undefined = Object.keys(resolvedCredentials.credentials).length > 0
+      ? resolvedCredentials.credentials as BuildCredentials
+      : (useStoredCredentials ? {} as BuildCredentials : undefined)
+
+    if (useStoredCredentials) {
+      log.info(`\n🔒 Security: using the credentials stored encrypted on Capgo for this app`)
+    }
+    else {
+      log.info(`\n🔒 Security: Credentials are never stored on Capgo servers`)
+      log.info(`   They are used only during build and deleted after`)
+    }
+    log.info(`   Build outputs can optionally be uploaded for time-limited download links\n`)
     // Without stored credentials the CLI is the only source of the distribution default;
     // with them, Capgo applies it after merging the stored values.
     if (mergedCredentials && platform === 'ios' && !useStoredCredentials && !mergedCredentials.CAPGO_IOS_DISTRIBUTION)
@@ -1251,17 +1290,33 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
     const buildEnv = parseBuildEnv(options.buildEnv)
     if (mergedCredentials && Object.keys(buildEnv).length > 0) {
       Object.assign(mergedCredentials, buildEnv)
+      for (const key of Object.keys(buildEnv))
+        resolvedCredentials.sources[key] = 'flag'
       log.info(`ℹ️  Build env: ${Object.keys(buildEnv).join(', ')}`)
     }
     // --no-playstore-upload: null out PLAY_CONFIG_JSON so it never reaches the builder
     if (options.playstoreUpload === false && mergedCredentials) {
       delete mergedCredentials.PLAY_CONFIG_JSON
+      if (resolvedCredentials.sources.PLAY_CONFIG_JSON !== 'stored')
+        delete resolvedCredentials.sources.PLAY_CONFIG_JSON
       log.info('ℹ️  --no-playstore-upload specified, Play Store upload disabled for this build')
     }
+    const credentialSourceLines = formatCredentialSources({
+      platform,
+      mode: credentialsDecision.mode,
+      sources: resolvedCredentials.sources,
+      reason: credentialsDecision.reason,
+      savedFilePath: savedCredentials ? displayHomePath(savedCredentials.path) : undefined,
+    })
 
     const nativeProjectDir = getPlatformDirFromCapacitorConfig(config?.config, platform)
-    if (mergedCredentials && nativeProjectDir)
-      Object.assign(mergedCredentials, nativeProjectDirCredentials(platform, nativeProjectDir))
+    if (mergedCredentials && nativeProjectDir) {
+      const projectDirCredentials = nativeProjectDirCredentials(platform, nativeProjectDir)
+      Object.assign(mergedCredentials, projectDirCredentials)
+      // Derived from the project, not the saved file: never a lower-priority fallback.
+      for (const key of Object.keys(projectDirCredentials))
+        delete resolvedCredentials.sources[key]
+    }
 
     // No Xcode pinned (flag, env or saved credentials): in a terminal, offer the variants the
     // builder has right now. Stored credentials may carry their own pin, so leave those alone.
@@ -1507,8 +1562,13 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
       log.info('ℹ️  --skip-marketing-version-bump not specified, marketing version will be auto-bumped when already released (default)')
     }
 
+    // Stored mode: local saved file values go in fallback_credentials, which Capgo merges UNDER
+    // the stored set. A key stored after the lookup above therefore still wins over the file.
+    const { sent: sentCredentials, fallback: fallbackCredentials } = useStoredCredentials
+      ? splitStoredFallback(mergedCredentials, resolvedCredentials.sources)
+      : { sent: mergedCredentials, fallback: {} }
     const { buildOptions: buildOptionsPayload, buildCredentials: buildCredentialsPayload } = splitPayload(
-      mergedCredentials,
+      sentCredentials,
       platform,
       options.buildMode || 'release',
       pack.version,
@@ -1523,9 +1583,10 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
       app_id: appId,
       platform,
       build_mode: options.buildMode || 'release',
-      build_options: useStoredCredentials ? explicitBuildOptions(buildOptionsPayload, mergedCredentials) : buildOptionsPayload,
+      build_options: useStoredCredentials ? explicitBuildOptions(buildOptionsPayload, sentCredentials) : buildOptionsPayload,
       build_credentials: buildCredentialsPayload,
       ...(useStoredCredentials ? { use_stored_credentials: true } : {}),
+      ...(useStoredCredentials && Object.keys(fallbackCredentials).length > 0 ? { fallback_credentials: fallbackCredentials } : {}),
       ...(useStoredCredentials && options.playstoreUpload === false ? { playstore_upload: false } : {}),
       ...(iosDependencyManager ? { ios_dependency_manager: iosDependencyManager } : {}),
       ...buildJobCachePayload({ cache: options.cache, cacheKey: options.cacheKey }),
@@ -1538,7 +1599,8 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
       log.info(`ℹ️  --cache-key "${options.cacheKey.trim()}" specified for this ${platform} build`)
     }
 
-    log.info('✓ Using credentials (merged from CLI args, env vars, and saved file)')
+    for (const line of credentialSourceLines)
+      log.info(line)
     if (verbose) {
       const credentialKeys = Object.keys(buildCredentialsPayload)
       log.info(`Credentials provided: ${credentialKeys.join(', ')}`)
@@ -1586,8 +1648,9 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
           iosDist: options.iosDistribution,
           // Stored credentials live on Capgo and are validated there with the merged set,
           // so the local "credentials saved" check would fail on an empty local file.
+          // Checks whose secret pair is split between the CLI and Capgo are left to Capgo too.
           skip: useStoredCredentials
-            ? [...[options.prescanSkip ?? []].flat(), 'shared/credentials-saved']
+            ? [...[options.prescanSkip ?? []].flat(), 'shared/credentials-saved', ...prescanChecksSplitWithStored(resolvedCredentials.sources)]
             : options.prescanSkip,
           warn: options.prescanWarn,
           apiHost: options.apiHost,

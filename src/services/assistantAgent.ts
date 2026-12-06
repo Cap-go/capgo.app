@@ -97,7 +97,7 @@ const CONSOLE_ROUTES = `
 /app/{appId}/channels - channel list
 /app/{appId}/channel/{channelId} - one channel (numeric id); suffixes /devices, /history, /statistics, /preview
 /app/{appId}/devices - device list; /app/{appId}/device/{deviceId} - one device; suffixes /logs, /deployments
-/app/{appId}/builds - native builds; /app/{appId}/builds/credentials - build signing credentials and OTA key vault
+/app/{appId}/builds - native builds; /app/{appId}/builds/credentials - build signing credentials, OTA key vault, and code sync
 /app/{appId}/notifications - push notifications
 /app/{appId}/observe/errors, /observe/logs, /observe/native, /observe/compatibility - Observe health data
 /app/{appId}/settings - app settings; /settings/access - app access; /settings/usage - app usage

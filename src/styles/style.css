@@ -12,6 +12,37 @@
   --safe-area-right: env(safe-area-inset-right, 0px);
   --safe-area-bottom: env(safe-area-inset-bottom, 0px);
   --safe-area-left: env(safe-area-inset-left, 0px);
+  /* What modals must stay clear of: the native navbar and tabbar in the app
+     shell (drawn over the WebView), the notch and home indicator, and the
+     on-screen keyboard, which covers the WebView instead of resizing it
+     (--keyboard-inset, set by modules/keyboard-inset.ts). */
+  --overlay-inset-top: max(var(--cap-native-navigation-top, 0px), var(--safe-area-top));
+  --overlay-inset-bottom: max(var(--cap-native-navigation-bottom, 0px), var(--safe-area-bottom), var(--keyboard-inset, 0px));
+}
+
+/* Fixed full-screen modal wrappers: keep the panel between the native bars
+   and above the keyboard. Their panels take .modal-overlay-panel and scroll.
+   A panel can add a tighter cap with --modal-panel-cap (sm:[--modal-panel-cap:90vh]);
+   the smaller of the two applies, so the insets still hold on wide native screens. */
+@layer components {
+  .modal-overlay-insets {
+    padding-top: calc(var(--overlay-inset-top) + 1rem);
+    padding-bottom: calc(var(--overlay-inset-bottom) + 1rem);
+  }
+
+  .modal-overlay-panel {
+    max-height: min(var(--modal-panel-cap, 100dvh), calc(100dvh - var(--overlay-inset-top) - var(--overlay-inset-bottom) - 2rem));
+  }
+}
+
+/* daisyUI modals: unlayered on purpose, to win over daisyUI's own sizing. */
+.d-modal {
+  padding-top: calc(var(--overlay-inset-top) + 1rem);
+  padding-bottom: calc(var(--overlay-inset-bottom) + 1rem);
+}
+
+.d-modal > .d-modal-box {
+  max-height: calc(100dvh - var(--overlay-inset-top) - var(--overlay-inset-bottom) - 2rem);
 }
 
 .safe-areas {
@@ -45,6 +76,18 @@ html {
   text-size-adjust: 100%;
 }
 
+/* The document never scrolls (#app and inner containers do), so the root must
+   not bounce or trigger the browser's pull-to-refresh. Inner scrollers keep
+   their own platform bounce. */
+html,
+body {
+  overscroll-behavior: none;
+}
+
+img {
+  -webkit-user-drag: none;
+}
+
 @layer base {
   button,
   a,
@@ -54,9 +97,11 @@ html {
     touch-action: manipulation;
   }
 
-  button {
+  button,
+  [role="button"] {
     -webkit-user-select: none;
     user-select: none;
+    -webkit-touch-callout: none;
   }
 }
 
@@ -345,6 +390,7 @@ html {
   left: 0;
   right: 0;
   overflow: auto;
+  overscroll-behavior: contain;
 }
 
 #confirm-button {
@@ -459,7 +505,7 @@ html {
   content: '';
   display: block;
   flex-shrink: 0;
-  height: calc(var(--cap-native-navigation-bottom, var(--safe-area-bottom)) + 1rem);
+  height: calc(max(var(--cap-native-navigation-bottom, var(--safe-area-bottom)), var(--keyboard-inset, 0px)) + 1rem);
 }
 
 /* Mobile table pagination bars are fixed to the viewport bottom. In the
@@ -518,7 +564,7 @@ html {
   /* Leave room for the floating islands in addition to the tabbar. */
   .native-chrome-content:has(.native-bottom-offset) [data-native-scroll]::after,
   .native-chrome-content:has(.native-bottom-offset) .native-route-scroll:not(:has([data-native-scroll]))::after {
-    height: calc(var(--cap-native-navigation-bottom, var(--safe-area-bottom)) + 5rem);
+    height: calc(max(var(--cap-native-navigation-bottom, var(--safe-area-bottom)), var(--keyboard-inset, 0px)) + 5rem);
   }
 }
 

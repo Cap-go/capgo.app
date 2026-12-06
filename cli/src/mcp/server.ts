@@ -1030,7 +1030,8 @@ function createMcpServer(era: ProtocolEra): McpServer {
         useStoredCredentials,
         cache,
         cacheKey,
-        // Credentials come from the locally saved file and, with useStoredCredentials, from Capgo
+        // Credentials: Capgo stored ones when available and permitted (useStoredCredentials unset),
+        // else the locally saved file; true requires stored, false forces the local file.
       })
       if (!result.success) {
         return formatMcpError(result)

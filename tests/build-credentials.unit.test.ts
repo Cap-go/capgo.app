@@ -300,6 +300,32 @@ describe('mergeStoredCredentialsForBuild', () => {
     expect(result.buildCredentials).not.toHaveProperty('BUILD_OUTPUT_UPLOAD_ENABLED')
   })
 
+  it.concurrent('strips TestFlight upload auth on iOS ad_hoc builds so stored ASC keys never trigger TestFlight upload', () => {
+    const result = mergeStoredCredentialsForBuild({
+      platform: 'ios',
+      stored: {
+        ...completeIos,
+        CAPGO_IOS_DISTRIBUTION: 'ad_hoc',
+        BUILD_OUTPUT_UPLOAD_ENABLED: 'true',
+        FASTLANE_USER: 'dev@example.com',
+        FASTLANE_APPLE_APPLICATION_SPECIFIC_PASSWORD: 'app-pass',
+        APPLE_APP_ID: '123456',
+      },
+      requestCredentials: {},
+      requestBuildOptions: { iosDistribution: 'ad_hoc', outputUploadEnabled: true },
+    })
+    expect(result.buildOptions.iosDistribution).toBe('ad_hoc')
+    expect(result.buildCredentials.BUILD_CERTIFICATE_BASE64).toBe('cert')
+    expect(result.buildCredentials.CAPGO_IOS_PROVISIONING_MAP).toBe(provisioningMap)
+    expect(result.buildCredentials.APP_STORE_CONNECT_TEAM_ID).toBe('TEAM123')
+    expect(result.buildCredentials).not.toHaveProperty('APPLE_KEY_ID')
+    expect(result.buildCredentials).not.toHaveProperty('APPLE_ISSUER_ID')
+    expect(result.buildCredentials).not.toHaveProperty('APPLE_KEY_CONTENT')
+    expect(result.buildCredentials).not.toHaveProperty('FASTLANE_USER')
+    expect(result.buildCredentials).not.toHaveProperty('FASTLANE_APPLE_APPLICATION_SPECIFIC_PASSWORD')
+    expect(result.buildCredentials).not.toHaveProperty('APPLE_APP_ID')
+  })
+
   it.concurrent('keeps symbols upload off by default and maps the stored opt-in to build_options', () => {
     const base = { platform: 'ios', requestCredentials: {}, requestBuildOptions: {} } as const
     expect(mergeStoredCredentialsForBuild({ ...base, stored: completeIos }).buildOptions.symbolsUploadEnabled).toBe(false)
@@ -323,6 +349,21 @@ describe('mergeStoredCredentialsForBuild', () => {
   it.concurrent('throws the CLI missing-credentials message', () => {
     expect(() => mergeStoredCredentialsForBuild({ platform: 'android', stored: { KEYSTORE_KEY_ALIAS: 'a' }, requestCredentials: {}, requestBuildOptions: {} }))
       .toThrow(/^Missing required credentials for android: ANDROID_KEYSTORE_FILE \(or --android-keystore-file\)/)
+  })
+
+  it.concurrent('puts fallback credentials (CLI local file) under stored ones', () => {
+    const result = mergeStoredCredentialsForBuild({
+      platform: 'android',
+      // The CLI sent a local PLAY_CONFIG_JSON as a fallback before the stored set gained one.
+      fallbackCredentials: { PLAY_CONFIG_JSON: 'local-play', CAPGO_ANDROID_FLAVOR: 'local-flavor', NODE_OPTIONS: '--require /tmp/evil.js' },
+      stored: { ...completeAndroid, PLAY_CONFIG_JSON: 'stored-play' },
+      requestCredentials: { KEYSTORE_KEY_ALIAS: 'request-alias' },
+      requestBuildOptions: {},
+    })
+    expect(result.buildCredentials.PLAY_CONFIG_JSON).toBe('stored-play')
+    expect(result.buildCredentials.KEYSTORE_KEY_ALIAS).toBe('request-alias')
+    expect(result.buildOptions.androidFlavor).toBe('local-flavor')
+    expect(result.buildCredentials).not.toHaveProperty('NODE_OPTIONS')
   })
 
   it.concurrent('drops PLAY_CONFIG_JSON with playstoreUpload=false (--no-playstore-upload)', () => {

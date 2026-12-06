@@ -156,13 +156,13 @@ describe('send_email queue handler', () => {
     expect(sendMock).toHaveBeenCalledWith(expect.objectContaining({
       to: 'invitee@example.com',
       from: 'noreply@capgo.app',
-      subject: '[Capgo]: Join Example & Team org & create account',
+      subject: 'Join Example & Team on Capgo',
     }))
     const content = sendMock.mock.calls[0]![0] as { html: string, text: string }
     expect(content.html).toContain('Example &amp; Team')
     expect(content.html).toContain('/invitation?invite_magic_string=secret-invite-token')
     expect(content.text).toContain('Pat Admin')
-    expect(content.text).toContain('valid for seven days')
+    expect(content.text).toContain('valid for 7 days')
     expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('SET sent_at'), [orgInvitationId, 'message-id'])
     expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('pg_advisory_xact_lock'), ['invitee@example.com'])
     expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('r.bento_email = $1'), ['invitee@example.com', orgInvitationId])
@@ -223,7 +223,7 @@ describe('send_email queue handler', () => {
     const response = await postSendEmail({ org_invitation_id: orgInvitationId })
     expect(response.status).toBe(200)
     expect(sendMock).toHaveBeenCalledWith(expect.objectContaining({
-      subject: '[Capgo]: Join Example & Team with your account',
+      subject: 'Join Example & Team on Capgo',
     }))
     const content = sendMock.mock.calls[0]![0] as { html: string, text: string }
     expect(content.html).toContain(`/dashboard?invite_org=${orgId}`)

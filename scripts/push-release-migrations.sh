@@ -5,8 +5,8 @@ set -euo pipefail
 # Keep the default order check for every migration except the five that
 # landed after production had applied 20261117115240, and drop_pg_net, which
 # landed after production had applied 20261126121720.
-if plan=$(supabase db push --db-url "$DATABASE_URL" --dry-run 2>&1); then
-  exec supabase db push --db-url "$DATABASE_URL"
+if plan=$(supabase db push --remote="$DATABASE_URL" --dry-run 2>&1); then
+  exec supabase db push --remote="$DATABASE_URL" --yes
 fi
 printf '%s\n' "$plan" >&2
 
@@ -15,7 +15,7 @@ marker='Rerun the command with --include-all flag to apply these migrations:'
 found=false
 while read -r migration; do
   case "$migration" in
-    '') continue ;;
+    ''|'A new version of Supabase CLI is available:'*|'We recommend updating regularly'*|'Try rerunning the command with --debug'*) continue ;;
     supabase/migrations/20261117014348_console_request_fanout.sql|\
     supabase/migrations/20261117014945_stats_rollout_cron_load.sql|\
     supabase/migrations/20261117030227_app_storage_cleanup_passes.sql|\
@@ -27,4 +27,4 @@ while read -r migration; do
   esac
 done <<< "${plan#*"$marker"}"
 [[ "$found" == true ]] || exit 1
-exec supabase db push --db-url "$DATABASE_URL" --include-all
+exec supabase db push --remote="$DATABASE_URL" --include-all --yes

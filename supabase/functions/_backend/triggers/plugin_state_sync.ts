@@ -599,32 +599,79 @@ function manifestFallback(version: { id: string | number, app_id: string }, reas
 }
 
 async function buildManifestDocSnapshot(db: Db, versionId: number): Promise<PluginStateManifestDoc | PluginStateManifestFallbackDoc | null> {
-  const [version] = await rows<{ id: string | number, app_id: string, deleted: boolean | null }>(db, sql`
-    SELECT av.id, av.app_id, av.deleted FROM public.app_versions av WHERE av.id = ${versionId}::bigint`)
+  const [version] = await rows<{ id: string | number, app_id: string, deleted: boolean | null, has_version_files?: boolean }>(db, sql`
+    SELECT av.id, av.app_id, av.deleted, vf.app_version_id IS NOT NULL AS has_version_files
+    FROM public.app_versions av
+    LEFT JOIN public.version_files vf ON vf.app_version_id = av.id
+    WHERE av.id = ${versionId}::bigint`)
   if (!version)
     return null
-  // Aggregate in Postgres before buffering rows in the Worker. A valid
-  // 10k-entry manifest with long paths can exceed both KV's 25MiB value cap
-  // and the Worker memory budget when several builders run concurrently.
-  // This conservative estimate includes JSON string escaping and duplicate
-  // hashes in the sizes list; an oversize result never transfers the rows.
-  const [size] = await rows<{ estimated_bytes: string | number }>(db, sql`
-    SELECT COALESCE(SUM(
-      pg_catalog.octet_length(pg_catalog.to_json(manifest.file_name)::text)
-      + pg_catalog.octet_length(pg_catalog.to_json(manifest.s3_path)::text)
-      + 2 * pg_catalog.octet_length(pg_catalog.to_json(manifest.file_hash)::text)
-      + COALESCE(pg_catalog.octet_length(pg_catalog.to_json(manifest.file_size)::text), 4)
-      + 128
-    ), 0) + 4096 AS estimated_bytes
-    FROM (${versionManifestRowsWithSizeSql(sql`${versionId}::bigint`)}) AS manifest`)
-  const estimatedBytes = Number(size?.estimated_bytes ?? 0)
+  if (version.has_version_files === false) {
+    return {
+      f: PLUGIN_STATE_FORMAT,
+      built_at: Date.now(),
+      version_id: Number(version.id),
+      app_id: version.app_id,
+      deleted: version.deleted,
+      entries: [],
+      sizes: [],
+    }
+  }
+  // Aggregate the conservative byte estimate and fetch rows in a single query
+  // so Postgres only joins version_files -> delta_files once. When the
+  // estimate exceeds the Worker or KV cap, the LEFT JOIN condition returns
+  // only the header row with NULL manifest columns so oversize rows never
+  // transfer over the wire or buffer in Worker memory.
+  const limitBytes = Math.min(KV_MAX_VALUE_BYTES, MANIFEST_MEMORY_LIMIT_BYTES)
+  const manifestRows = await rows<{
+    estimated_bytes: string | number
+    file_name?: string | null
+    file_hash?: string | null
+    s3_path?: string | null
+    file_size?: number | string | null
+    expected?: number | string | null
+  }>(db, sql`
+    WITH manifest AS MATERIALIZED (
+      SELECT
+        row_number() OVER () AS ord,
+        m.*
+      FROM (${versionManifestRowsWithSizeSql(sql`${versionId}::bigint`)}) AS m
+    ),
+    est AS (
+      SELECT COALESCE(SUM(
+        pg_catalog.octet_length(pg_catalog.to_json(manifest.file_name)::text)
+        + pg_catalog.octet_length(pg_catalog.to_json(manifest.s3_path)::text)
+        + 2 * pg_catalog.octet_length(pg_catalog.to_json(manifest.file_hash)::text)
+        + COALESCE(pg_catalog.octet_length(pg_catalog.to_json(manifest.file_size)::text), 4)
+        + 128
+      ), 0) + 4096 AS estimated_bytes
+      FROM manifest
+    )
+    SELECT
+      est.estimated_bytes,
+      manifest.file_name,
+      manifest.file_hash,
+      manifest.s3_path,
+      manifest.file_size,
+      manifest.expected
+    FROM est
+    LEFT JOIN manifest
+      ON est.estimated_bytes <= ${limitBytes}
+    ORDER BY manifest.ord`)
+  const estimatedBytes = Number(manifestRows[0]?.estimated_bytes ?? 0)
   if (estimatedBytes > KV_MAX_VALUE_BYTES)
     return manifestFallback(version)
   if (estimatedBytes > MANIFEST_MEMORY_LIMIT_BYTES)
     return manifestFallback(version, 'worker_memory_limit')
-  const files = await rows<{ file_name: string, file_hash: string, s3_path: string, file_size: number | string | null, expected: number | string }>(
-    db,
-    versionManifestRowsWithSizeSql(sql`${versionId}::bigint`),
+  const files = manifestRows.filter(
+    (row): row is {
+      estimated_bytes: string | number
+      file_name: string
+      file_hash: string
+      s3_path: string
+      file_size: number | string | null
+      expected: number | string
+    } => row.expected != null && row.file_name != null && row.file_hash != null && row.s3_path != null,
   )
   const complete = files.length > 0 && files.length === Number(files[0].expected)
   return {
@@ -634,7 +681,7 @@ async function buildManifestDocSnapshot(db: Db, versionId: number): Promise<Plug
     app_id: version.app_id,
     deleted: version.deleted,
     entries: complete ? files.map(file => ({ file_name: file.file_name, file_hash: file.file_hash, s3_path: file.s3_path })) : [],
-    sizes: complete ? files.map(file => [file.file_hash, file.file_size === null ? null : String(file.file_size)] as [string, string | null]) : [],
+    sizes: complete ? files.map(file => [file.file_hash, file.file_size == null ? null : String(file.file_size)] as [string, string | null]) : [],
   }
 }
 

@@ -1,0 +1,29 @@
+{
+  "version": "1.0.0",
+  "organization": "Capgo",
+  "date": "December 2026",
+  "abstract": "Use @capgo/capacitor-native-navigation to replace HTML headers and tab bars in a Capacitor app with real native chrome: UIKit UINavigationBar / UITabBarController (system Liquid Glass on iOS 26+, sidebar placement on iOS 18+, iPhone Duo vertical rail on iOS 27.1+) and an AppCompat Toolbar plus native tab surface on Android. The web router keeps ownership of routes; the plugin emits intent events (navbarBack, navbarItemTap, navbarSearch, navbarSegmentSelect, tabSelect, pullToRefresh, safeAreaChanged, verticalBarChanged, hingeChanged, transitionStart/End), writes --cap-native-navigation-* CSS inset variables that already include the status bar and home indicator, and runs WebView snapshot push/back/root/tab/zoom transitions. Covers install, router wiring, full-state updates, overlays, scroll-driven chrome, search, segment rows, pull-to-refresh, icons, web components, the web fallback and common traps.",
+  "triggers": [
+    "native tab bar capacitor",
+    "native navbar capacitor",
+    "liquid glass tab bar",
+    "capacitor-native-navigation",
+    "@capgo/capacitor-native-navigation",
+    "NativeNavigation.setTabbar",
+    "NativeNavigation.setNavbar",
+    "tabSelect",
+    "navbarBack",
+    "--cap-native-navigation-top",
+    "UITabBarController capacitor",
+    "native large title capacitor",
+    "native pull to refresh capacitor",
+    "iphone duo rail"
+  ],
+  "references": [
+    "https://capgo.app/docs/plugins/native-navigation/",
+    "https://github.com/Cap-go/capacitor-native-navigation",
+    "https://www.npmjs.com/package/@capgo/capacitor-native-navigation",
+    "https://capacitorjs.com/docs/apis/app",
+    "https://capacitorjs.com/docs/updating/9-0"
+  ]
+}

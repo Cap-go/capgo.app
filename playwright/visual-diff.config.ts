@@ -69,6 +69,11 @@ export interface VisualDiffRoute {
   auth?: boolean
   /** Override default visual-diff login credentials. */
   authCredentials?: { email: string, password: string }
+  /**
+   * Keep the support usernames prompt eligible after login and never auto-dismiss it, for
+   * routes that assert no popup opens on top of them.
+   */
+  keepSupportPrompt?: boolean
   /** Install deterministic fixtures before login or route navigation starts. */
   beforeNavigate?: (page: Page) => Promise<void>
   /** Optional deterministic UI setup before the screenshot is captured. */
@@ -448,6 +453,14 @@ const BUILD_FIXTURES = [
   { id: '7c0d1b1e-0000-4000-8000-000000000001', app_id: 'com.demo.app', platform: 'android', build_mode: 'debug', status: 'failed', builder_job_id: 'job_failed', last_error: 'Gradle task assembleRelease failed: missing keystore password', created_at: '2026-11-16T15:00:00Z', updated_at: '2026-11-16T15:04:00Z', started_at: '2026-11-16T15:00:20Z', completed_at: '2026-11-16T15:04:00Z' },
 ]
 
+// The build history table moved from the Builds overview to Builds > History.
+async function openBuildHistory(page: Page) {
+  if (process.env.VISUAL_DIFF_PHASE === 'after')
+    await page.goto('/app/com.demo.app/builds/history')
+  else
+    await page.reload()
+}
+
 async function prepareBuildsWithResults(page: Page, open: 'table' | 'detail' | 'next-steps', width = 1440) {
   await page.setViewportSize({ width, height: width < 500 ? 844 : 1000 })
   await routeConsoleQuery(page, 'build_requests', async (route, query) => {
@@ -461,7 +474,7 @@ async function prepareBuildsWithResults(page: Page, open: 'table' | 'detail' | '
   await page.route('**/private/simulator/outputs**', route => route.fulfill({ json: { outputs: { job_succeeded: { url: 'https://example.com/app.ipa', kind: 'ios_ipa', expires_at: '2999-01-01T00:00:00Z' } } } }))
   await page.route('**/private/simulator/?app_id=**', route => route.fulfill({ json: { data: [], idle_minutes: 5, max_minutes: 40, configured: true } }))
   await page.route('**/build/logs_token/**', route => route.fulfill({ status: 404, json: { error: 'not_found' } }))
-  await page.reload()
+  await openBuildHistory(page)
   await dismissRemindMeLater(page)
   const succeededRow = page.locator('tr', { hasText: 'succeeded' }).first()
   await succeededRow.waitFor({ state: 'visible', timeout: 120_000 })
@@ -478,6 +491,36 @@ async function prepareBuildsWithResults(page: Page, open: 'table' | 'detail' | '
   await target.scrollIntoViewIfNeeded()
 }
 
+async function mockCodeSyncConfigured(page: Page) {
+  await page.route('**/build/code-sync?app_id=**', route => route.fulfill({ json: {
+    app_id: 'com.demo.app',
+    configured: true,
+    provider: 'github',
+    repository: 'demo-org/demo-app',
+    repository_url: 'https://github.com/demo-org/demo-app',
+    branch: 'main',
+    account_login: 'demo-user',
+    updated_at: '2026-12-01T00:00:00.000Z',
+    setup_url: 'https://console.capgo.app/app/com.demo.app/builds/credentials#code-sync',
+  } }))
+}
+
+async function prepareBuildsCodeSync(page: Page, width = 1440) {
+  await page.setViewportSize({ width, height: 900 })
+  await mockCodeSyncConfigured(page)
+  await page.route('**/app/com.demo.app/ota-key-vault*', route => route.fulfill({
+    json: { app_id: 'com.demo.app', configured: false, revision: 0, public_key_sha256: null, updated_at: null, envelope_access: true },
+  }))
+  await page.reload()
+  await page.locator('[data-test="signing-credentials"]').waitFor({ state: 'visible', timeout: 120_000 })
+  const section = page.locator('#code-sync')
+  if (process.env.VISUAL_DIFF_PHASE === 'after') {
+    await section.waitFor({ state: 'visible', timeout: 120_000 })
+    await section.locator('[data-test="code-sync-status"]').waitFor({ state: 'visible', timeout: 120_000 })
+    await section.scrollIntoViewIfNeeded()
+  }
+}
+
 async function mockAvailableServingRegions(page: Page) {
   await page.route('**/serving_policy/**', route => route.fulfill({
     json: {
@@ -488,20 +531,48 @@ async function mockAvailableServingRegions(page: Page) {
   }))
 }
 
+// Sign-in and authorization pages must stay free of popups. The seeded user has no
+// support usernames, which used to open the "support usernames" prompt over these pages.
+async function prepareAuthFlowWithoutPopups(page: Page, ready: (page: Page) => Promise<void>) {
+  await ready(page)
+  // The support usernames prompt opens 2.5 s after the page settles: wait past it.
+  await page.waitForTimeout(4_000)
+  if (process.env.VISUAL_DIFF_PHASE === 'after') {
+    const popups = page.locator('[data-test="support-usernames-prompt"], [data-test="legacy-channel-self-modal"], dialog[open]')
+    if (await popups.count() > 0)
+      throw new Error('A popup opened on top of a sign-in or authorization page')
+  }
+}
+
+async function withoutSupportUsernames(page: Page) {
+  await routeConsoleQuery(page, 'users', async (route, query) => {
+    if (consoleQueryMethod(query) !== 'GET')
+      return route.fallback()
+    await forwardConsoleQuery(route, (row: any) => ({ ...row, discord_username: null, github_username: null }))
+  })
+}
+
+const MCP_OAUTH_VISUAL_REQUEST = '5b1f6c2e-8f0a-4d2b-9c41-6a7e3d2f1b90'
+
 export const visualDiffRoutes: VisualDiffRoute[] = [
   { slug: 'serving-regions-desktop', path: '/app/com.demo.app/settings', auth: true, beforeNavigate: mockAvailableServingRegions, prepare: page => prepareServingRegions(page, 1280) },
   { slug: 'serving-regions-mobile', path: '/app/com.demo.app/settings', auth: true, beforeNavigate: mockAvailableServingRegions, prepare: page => prepareServingRegions(page, 390) },
-  { slug: 'builds-table', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'table') },
-  { slug: 'builds-detail', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'detail') },
-  { slug: 'builds-next-steps', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'next-steps') },
-  { slug: 'builds-table-mobile', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'table', 390) },
-  { slug: 'builds-detail-mobile', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'detail', 390) },
-  { slug: 'builds-next-steps-mobile', path: '/app/com.demo.app/builds', auth: true, prepare: page => prepareBuildsWithResults(page, 'next-steps', 390) },
+  { slug: 'builds-table', path: '/app/com.demo.app/builds', auth: true, rendersPaths: ['/app/com.demo.app/builds/history'], prepare: page => prepareBuildsWithResults(page, 'table') },
+  { slug: 'builds-detail', path: '/app/com.demo.app/builds', auth: true, rendersPaths: ['/app/com.demo.app/builds/history'], prepare: page => prepareBuildsWithResults(page, 'detail') },
+  { slug: 'builds-next-steps', path: '/app/com.demo.app/builds', auth: true, rendersPaths: ['/app/com.demo.app/builds/history'], prepare: page => prepareBuildsWithResults(page, 'next-steps') },
+  { slug: 'builds-table-mobile', path: '/app/com.demo.app/builds', auth: true, rendersPaths: ['/app/com.demo.app/builds/history'], prepare: page => prepareBuildsWithResults(page, 'table', 390) },
+  // Code sync (GitHub) section on Builds > Credentials (#code-sync).
+  { slug: 'builds-code-sync', path: '/app/com.demo.app/builds/credentials#code-sync', auth: true, prepare: page => prepareBuildsCodeSync(page) },
+  { slug: 'builds-code-sync-mobile', path: '/app/com.demo.app/builds/credentials#code-sync', auth: true, prepare: page => prepareBuildsCodeSync(page, 390) },
+  { slug: 'builds-detail-mobile', path: '/app/com.demo.app/builds', auth: true, rendersPaths: ['/app/com.demo.app/builds/history'], prepare: page => prepareBuildsWithResults(page, 'detail', 390) },
+  { slug: 'builds-next-steps-mobile', path: '/app/com.demo.app/builds', auth: true, rendersPaths: ['/app/com.demo.app/builds/history'], prepare: page => prepareBuildsWithResults(page, 'next-steps', 390) },
   {
-    // A saved iOS build opened in the simulator: the page stays on the build history.
+    // A saved iOS build opened in the simulator: the base stays on the build history,
+    // the head opens Builds > Simulators with the running session.
     slug: 'builds-open-saved-simulator',
     path: '/app/com.demo.app/builds',
     auth: true,
+    rendersPaths: ['/app/com.demo.app/builds/history', '/app/com.demo.app/builds/simulators'],
     prepare: async (page) => {
       // Fixed times keep the captured dates identical between runs; expiries stay far in the future.
       const now = Date.parse('2026-11-24T12:00:00.000Z')
@@ -532,17 +603,19 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
           return route.fulfill({ json: { data: { status: 'in-progress' } } })
         return route.fulfill({ json: { data: started ? [{ id: 'sim-visual', platform: 'ios', status: 'in-progress', started_at: iso(0), build_time_seconds: null, billable_seconds: null }] : [], idle_minutes: 5, max_minutes: 40 } })
       })
-      await page.reload()
+      await openBuildHistory(page)
       const open = page.getByRole('button', { name: 'Open in simulator' }).first()
       await open.waitFor({ state: 'visible' })
       // The base opened a blank tab; close it so only the build history is captured.
       page.context().on('page', popup => void popup.close().catch(() => {}))
       await open.click()
-      const link = page.getByRole('link', { name: 'Open simulator' }).first()
-      if (process.env.VISUAL_DIFF_PHASE === 'after')
-        await link.waitFor({ state: 'visible' })
-      else
-        await link.waitFor({ state: 'visible' }).catch(() => {})
+      if (process.env.VISUAL_DIFF_PHASE === 'after') {
+        await page.waitForURL('**/app/com.demo.app/builds/simulators**')
+        await page.getByRole('button', { name: 'Open simulator' }).first().waitFor({ state: 'visible' })
+      }
+      else {
+        await page.getByRole('link', { name: 'Open simulator' }).first().waitFor({ state: 'visible' }).catch(() => {})
+      }
       await page.waitForTimeout(800)
     },
   },
@@ -572,6 +645,7 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
     auth: true,
     rendersPaths: ['/app/com.demo.app/builds/credentials'],
     prepare: async (page) => {
+      await mockCodeSyncConfigured(page)
       await routeConsoleQuery(page, 'build_requests', route => route.fulfill(consoleQueryJson([], 0)))
       await page.route('**/app/com.demo.app/onboarding/builder', route => route.fulfill({ json: { canEnable: true } }))
       await page.route('**/app/com.demo.app/ota-key-vault*', route => route.fulfill({
@@ -594,6 +668,8 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
       }
       await page.getByLabel('Distribution certificate (.p12)').waitFor({ state: 'visible' })
       await page.locator('[data-test="ota-key-vault"]').getByText('Stored (revision 42)').waitFor({ state: 'visible' })
+      if (process.env.VISUAL_DIFF_PHASE === 'after')
+        await page.locator('[data-test="code-sync-status"]').waitFor({ state: 'visible' })
     },
   },
   ...[
@@ -1695,6 +1771,37 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
     prepare: async (page) => {
       await page.locator('#set-password').waitFor({ state: 'visible', timeout: 30_000 })
     },
+  },
+  {
+    slug: 'mcp-oauth-authorize-no-popups',
+    keepSupportPrompt: true,
+    path: `/oauth/authorize?request=${MCP_OAUTH_VISUAL_REQUEST}`,
+    auth: true,
+    beforeNavigate: async (page) => {
+      await withoutSupportUsernames(page)
+      await page.route('**/private/mcp_oauth?**', route => route.fulfill({
+        json: {
+          request: MCP_OAUTH_VISUAL_REQUEST,
+          client_id: 'visual-client',
+          client_name: 'Claude',
+          redirect_host: 'claude.ai',
+          expires_at: '2999-01-01T00:00:00Z',
+        },
+      }))
+    },
+    prepare: page => prepareAuthFlowWithoutPopups(page, async (page) => {
+      await page.getByText('Claude').first().waitFor({ state: 'visible', timeout: 30_000 })
+    }),
+  },
+  {
+    slug: 'connect-no-popups',
+    keepSupportPrompt: true,
+    path: '/connect',
+    auth: true,
+    beforeNavigate: withoutSupportUsernames,
+    prepare: page => prepareAuthFlowWithoutPopups(page, async (page) => {
+      await page.waitForLoadState('networkidle', { timeout: 30_000 }).catch(() => {})
+    }),
   },
 ]
 

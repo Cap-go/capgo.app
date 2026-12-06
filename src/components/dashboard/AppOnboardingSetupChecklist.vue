@@ -29,6 +29,9 @@ const props = withDefaults(defineProps<{
   appId: string
   initialOnboarding?: unknown
   command: string
+  commandError?: boolean
+  commandCopied?: boolean
+  aiCopied?: boolean
   hiding: boolean
   leaving: boolean
   active?: boolean
@@ -40,6 +43,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   copyCommand: []
+  retryCommand: []
   copyAi: [placement?: 'checklist']
   hide: []
   explore: []
@@ -74,6 +78,10 @@ const isSelectedCurrent = computed(() => selectedStep.value.id === currentStep.v
 const canSkipSelected = computed(() => hasSupportedOtaTodoList(onboarding.value) && isOpenOnboardingStepStatus(selectedStep.value.status))
 const skipping = ref(false)
 const isFirstStep = computed(() => selectedStep.value.index === 0)
+const showTestUpdateHelp = computed(() => selectedStep.value.id === 'test_update' && isOpenOnboardingStepStatus(selectedStep.value.status))
+const deviceAlreadyConnected = computed(() => onboarding.value.steps.run_device?.status === 'done')
+const bundlesPath = computed(() => `/app/${encodeURIComponent(props.appId)}/bundles`)
+const channelsPath = computed(() => `/app/${encodeURIComponent(props.appId)}/channels`)
 const guideHref = computed(() => APP_ONBOARDING_STEP_GUIDES[selectedStep.value.id])
 const cicdGuidePath = computed(() => `/app/${encodeURIComponent(props.appId)}/ci-cd?product=ota`)
 const guideLabel = computed(() => isFirstStep.value ? t('setup-checklist-manual-guide') : t('setup-checklist-task-guide', { task: selectedStep.value.title }))
@@ -283,15 +291,23 @@ function statusLabel(status: string | undefined) {
               @click="emit('copyCommand')"
             >
               <code class="block whitespace-pre-wrap break-all text-sm leading-6 text-sky-200">{{ command }}</code>
-              <IconCopy class="absolute right-3 top-3 h-4 w-4 text-slate-400 group-hover:text-white" aria-hidden="true" />
+              <IconCheck v-if="commandCopied" class="absolute right-3 top-3 h-4 w-4 text-emerald-400" aria-hidden="true" />
+              <IconCopy v-else class="absolute right-3 top-3 h-4 w-4 text-slate-400 group-hover:text-white" aria-hidden="true" />
             </button>
+            <div v-else-if="commandError" role="alert" class="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-400/40 dark:bg-amber-500/10 dark:text-amber-200" data-test="setup-checklist-command-error">
+              <span>{{ t('app-onboarding-command-apikey-error') }}</span>
+              <button type="button" class="d-btn d-btn-sm min-h-9 border-amber-400 bg-white text-amber-900 hover:bg-amber-100 dark:border-amber-400/40 dark:bg-slate-900 dark:text-amber-200" data-test="setup-checklist-command-retry" @click="emit('retryCommand')">
+                {{ t('retry') }}
+              </button>
+            </div>
             <output v-else class="mt-3 block rounded-xl bg-slate-950 p-3 text-sm text-slate-300">
               {{ t('app-onboarding-command-apikey-loading') }}
             </output>
             <div class="mt-3 flex flex-wrap gap-2" data-test="setup-checklist-start-actions">
               <button type="button" class="d-btn h-auto min-h-11 d-btn-primary px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2" data-test="setup-checklist-copy-command" :disabled="!command" @click="emit('copyCommand')">
-                <IconCopy class="h-4 w-4 shrink-0" aria-hidden="true" />
-                {{ t('setup-checklist-copy-command') }}
+                <IconCheck v-if="commandCopied" class="h-4 w-4 shrink-0" aria-hidden="true" />
+                <IconCopy v-else class="h-4 w-4 shrink-0" aria-hidden="true" />
+                {{ commandCopied ? t('setup-checklist-command-copied') : t('setup-checklist-copy-command') }}
               </button>
             </div>
           </template>
@@ -321,10 +337,29 @@ function statusLabel(status: string | undefined) {
             {{ t('setup-checklist-retry') }}
           </button>
 
+          <details v-if="showTestUpdateHelp" :open="deviceAlreadyConnected" class="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700 dark:border-white/10 dark:bg-slate-950/60 dark:text-slate-300" data-test="setup-checklist-test-update-help">
+            <summary class="cursor-pointer font-medium text-slate-900 dark:text-white">
+              {{ t('setup-checklist-test-update-help-title') }}
+            </summary>
+            <ul class="mt-2 list-disc space-y-1.5 pl-5 leading-6">
+              <li>{{ t('setup-checklist-test-update-help-channel') }}</li>
+              <li>{{ t('setup-checklist-test-update-help-version') }}</li>
+              <li>{{ t('setup-checklist-test-update-help-ready') }}</li>
+            </ul>
+            <div class="mt-3 flex flex-wrap gap-3">
+              <RouterLink :to="bundlesPath" class="text-sm font-medium text-sky-700 underline-offset-4 hover:underline dark:text-azure-300" data-test="setup-checklist-open-bundles">
+                {{ t('setup-checklist-test-update-open-bundles') }}
+              </RouterLink>
+              <RouterLink :to="channelsPath" class="text-sm font-medium text-sky-700 underline-offset-4 hover:underline dark:text-azure-300" data-test="setup-checklist-open-channels">
+                {{ t('setup-checklist-test-update-open-channels') }}
+              </RouterLink>
+            </div>
+          </details>
+
           <AppOnboardingSkipStep v-if="canSkipSelected" :key="selectedStep.id" test-id="setup-checklist" :skipping="skipping" @skip="skipSelectedStep" />
 
           <div class="mt-3 flex flex-wrap items-stretch gap-2" data-test="setup-checklist-task-actions">
-            <AppOnboardingAiButton @copy="emit('copyAi', isFirstStep ? undefined : 'checklist')" />
+            <AppOnboardingAiButton :copied="aiCopied" @copy="emit('copyAi', isFirstStep ? undefined : 'checklist')" />
             <button v-if="!isSelectedCurrent && currentStep" type="button" class="d-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg border-slate-200 bg-transparent px-3 py-2 text-sm font-medium text-slate-600 shadow-none hover:border-slate-300 hover:bg-slate-100 hover:text-slate-950 focus-visible:ring-2 focus-visible:ring-azure-500 focus-visible:ring-offset-2 dark:border-white/15 dark:text-slate-300 dark:hover:border-white/25 dark:hover:bg-white/5 dark:hover:text-white dark:focus-visible:ring-offset-slate-900 min-w-0 max-w-full shrink whitespace-normal" @click="selectStep(currentStep.id)">
               {{ t('setup-checklist-return-current') }}
             </button>

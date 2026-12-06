@@ -712,7 +712,7 @@ export async function listSimulators(c: Context, body: SimulatorBody, userId: st
     LEFT JOIN public.build_logs l ON l.build_id = s.id::varchar AND l.org_id = s.owner_org
     WHERE s.owner_org = $1 AND s.app_id = $2
     ORDER BY s.created_at DESC
-    LIMIT 10
+    LIMIT 50
   `, [orgId, appId])
   return c.json({
     data: rows.map(simulatorListItem),

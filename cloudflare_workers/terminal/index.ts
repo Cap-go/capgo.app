@@ -2,7 +2,6 @@ import { getAgentByName } from './lib/agent_routing.ts'
 import { TERMINAL_DEFAULT_SESSION_MINUTES, TERMINAL_IDLE_MS, TERMINAL_INTERNAL_BODY_MAX_BYTES, TERMINAL_MAX_CONCURRENCY_PER_ORG, TERMINAL_MAX_SESSION_MINUTES } from './lib/constants.ts'
 import { allowedTerminalCorsOrigin, terminalPreflightResponse, withTerminalCors } from './lib/cors.ts'
 import { authErrorResponse } from './lib/errors.ts'
-import { handleTerminalEgress } from './lib/egress_proxy.ts'
 import {
   extractApiKey,
   normalizeTerminalPath,
@@ -100,7 +99,7 @@ function reserveStatus(error: string | undefined): number {
 async function ensureReserved(
   hyperdrive: TerminalEnv['HYPERDRIVE_CAPGO_DIRECT_EU'],
   input: Parameters<typeof reserveTerminalSession>[1],
-): Promise<Response | { reused: boolean, created: boolean, startedAtMs?: number, maxDurationMinutes?: number }> {
+): Promise<Response | { reused: boolean, created: boolean, startedAtMs?: number, maxDurationMinutes?: number, reservedKeyId?: string }> {
   const reserved = await reserveTerminalSession(hyperdrive, input)
   if (!reserved.ok)
     return Response.json({ error: reserved.error ?? 'reserve_failed' }, { status: reserveStatus(reserved.error) })
@@ -109,7 +108,16 @@ async function ensureReserved(
     created: reserved.created === true,
     startedAtMs: reserved.startedAtMs,
     maxDurationMinutes: reserved.maxDurationMinutes,
+    reservedKeyId: reserved.reservedKeyId,
   }
+}
+
+/**
+ * Whether a start may record its key as the session's creator: the request that created the
+ * reservation, or a retry by the key the reservation was made with (its first arm was lost).
+ */
+function mayCreateSession(reserved: { created: boolean, reservedKeyId?: string }, keyId: string): boolean {
+  return reserved.created || reserved.reservedKeyId === keyId
 }
 
 function mintWsConnectToken(): string {
@@ -122,6 +130,22 @@ function mintWsConnectToken(): string {
 }
 
 const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** Id of the API key making an internal call (the API worker sends it on every call). */
+function callerKeyId(raw: Record<string, unknown>): string | undefined {
+  const id = Number(raw.apikey_id)
+  return Number.isSafeInteger(id) && id > 0 ? String(id) : undefined
+}
+
+/** `apikey_id` and `capgo_apikey` the API worker sends with a start (the caller's own key). */
+export function parseSessionCreator(raw: Record<string, unknown>): SessionCreator | undefined {
+  const keyId = callerKeyId(raw)
+  if (!keyId)
+    return undefined
+  // The key id alone still binds the session; without the key the CLI is just not logged in.
+  const capgoApikey = typeof raw.capgo_apikey === 'string' ? raw.capgo_apikey.trim() : ''
+  return capgoApikey && capgoApikey.length <= 512 ? { keyId, capgoApikey } : { keyId }
+}
 
 type InternalSessionBody = { orgId: string, appId: string, sessionId: string, raw: Record<string, unknown> }
 
@@ -160,15 +184,32 @@ function sessionTimes(startedAtMs: number | undefined, maxDurationMinutes: numbe
  */
 type ArmProps = { sessionKey: string, orgId: string, appId: string, startedAtMs?: number, maxDurationMinutes?: number }
 
-async function armSessionAlarm(env: TerminalEnv, props: ArmProps): Promise<boolean> {
+/**
+ * The starting caller's API key (id and value), given to the session once so its sandbox
+ * commands act as that key. The session then only serves calls made with that same key.
+ */
+export type SessionCreator = { keyId: string, capgoApikey?: string }
+
+/** `forbidden`: the session was started with another API key and refuses this one. */
+type ArmResult = 'ok' | 'forbidden' | 'failed'
+
+async function armSessionAlarm(env: TerminalEnv, props: ArmProps, creator?: SessionCreator, options: { reuse?: boolean } = {}): Promise<ArmResult> {
   try {
     const agent = await getAgentByName(env.TERMINAL_SESSION, await terminalDurableObjectName(props.sessionKey), { props })
-    const response = await agent.fetch(new Request('https://do/terminal/arm', { method: 'POST', body: JSON.stringify(props) }))
+    // The key travels only in this request body; it is never part of the stored props.
+    const body = {
+      ...props,
+      ...(creator ? { creatorKeyId: creator.keyId, ...(creator.capgoApikey ? { capgoApikey: creator.capgoApikey } : {}) } : {}),
+      ...(options.reuse ? { reuse: true } : {}),
+    }
+    const response = await agent.fetch(new Request('https://do/terminal/arm', { method: 'POST', body: JSON.stringify(body) }))
     await response.body?.cancel()
     if (response.ok)
-      return true
+      return 'ok'
+    if (response.status === 403)
+      return 'forbidden'
     console.error(JSON.stringify({ event: 'terminal_arm_failed', session_key: props.sessionKey, status: response.status }))
-    return false
+    return 'failed'
   }
   catch (error) {
     console.error(JSON.stringify({
@@ -176,7 +217,7 @@ async function armSessionAlarm(env: TerminalEnv, props: ArmProps): Promise<boole
       session_key: props.sessionKey,
       message: error instanceof Error ? error.message : String(error),
     }))
-    return false
+    return 'failed'
   }
 }
 
@@ -194,26 +235,60 @@ async function releaseRefusedMcpSession(env: TerminalEnv, sessionKey: string) {
 }
 
 const ARM_ATTEMPTS = 2
+
+/** Asks the session whether this key created it. Any failure counts as no. */
+async function isSessionOwner(env: TerminalEnv, props: ArmProps, keyId: string): Promise<boolean> {
+  try {
+    const agent = await getAgentByName(env.TERMINAL_SESSION, await terminalDurableObjectName(props.sessionKey), { props })
+    const response = await agent.fetch(new Request('https://do/terminal/owner', { method: 'POST', body: JSON.stringify({ caller_key_id: keyId }) }))
+    await response.body?.cancel()
+    return response.ok
+  }
+  catch {
+    return false
+  }
+}
+
+/** Arms a reused session with the caller's key and answers null only on an explicit ok. */
+async function confirmSessionOwner(env: TerminalEnv, props: ArmProps, creator: SessionCreator, mayCreate: boolean): Promise<Response | null> {
+  for (let attempt = 1; attempt <= ARM_ATTEMPTS; attempt++) {
+    const armed = await armSessionAlarm(env, props, creator, { reuse: !mayCreate })
+    if (armed === 'ok')
+      return null
+    if (armed === 'forbidden')
+      return Response.json({ error: 'session_forbidden' }, { status: 403 })
+  }
+  return Response.json({ error: 'terminal_unavailable' }, { status: 503 })
+}
 const ARM_RELEASE_ATTEMPTS = 3
 
 /**
  * Arms a session after a start. When the arm fails for a session this request created, the
  * reservation is finished unbilled (the same zero-bill reason as a failed connect token) and
- * the start fails, so an unarmed session never holds a concurrency slot. A reused session was
- * armed by the start that created it and is returned as is.
+ * the start fails, so an unarmed session never holds a concurrency slot. A reused session is
+ * refused (503) unless it confirms the caller is its creator; it is never released here.
  */
 async function armOrReleaseNewSession(
   env: TerminalEnv,
   props: ArmProps,
   created: boolean,
+  creator?: SessionCreator,
+  mayCreate: boolean = created,
 ): Promise<Response | null> {
   // The wake is idempotent, so a transient failure gets one more try.
   for (let attempt = 1; attempt <= ARM_ATTEMPTS; attempt++) {
-    if (await armSessionAlarm(env, props))
+    // A reused reservation may only confirm the creator, unless this is the reserving key
+    // retrying after its first arm was lost.
+    const armed = await armSessionAlarm(env, props, creator, { reuse: !mayCreate })
+    if (armed === 'ok')
       return null
+    // Only a reused session has a recorded creator, so there is nothing to release here.
+    if (armed === 'forbidden')
+      return Response.json({ error: 'session_forbidden' }, { status: 403 })
   }
+  // A reused session that could not confirm its owner is not handed out either.
   if (!created)
-    return null
+    return Response.json({ error: 'terminal_unavailable' }, { status: 503 })
   // If every release fails, the row stops counting against the org limit at its max duration.
   // A session whose wake did arm its alarm (only the answer was lost) is then finished by that
   // alarm and billed for its idle time, like any session that was started and not used.
@@ -265,7 +340,8 @@ export async function handleTerminalInternalFetch(request: Request, env: Termina
       })
       if (reserved instanceof Response)
         return reserved
-      const armFailed = await armOrReleaseNewSession(env, { ...props, startedAtMs: reserved.startedAtMs, maxDurationMinutes: reserved.maxDurationMinutes }, reserved.created)
+      const creator = parseSessionCreator(body.raw)
+      const armFailed = await armOrReleaseNewSession(env, { ...props, startedAtMs: reserved.startedAtMs, maxDurationMinutes: reserved.maxDurationMinutes }, reserved.created, creator, creator ? mayCreateSession(reserved, creator.keyId) : reserved.created)
       if (armFailed)
         return armFailed
       return Response.json({ session_id: sessionId, status: 'active', ...sessionTimes(reserved.startedAtMs, reserved.maxDurationMinutes) })
@@ -281,13 +357,28 @@ export async function handleTerminalInternalFetch(request: Request, env: Termina
       return await agent.fetch(new Request('https://do/terminal/tool', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tool: body.raw.tool, arguments: body.raw.arguments }),
+        body: JSON.stringify({ tool: body.raw.tool, arguments: body.raw.arguments, caller_key_id: callerKeyId(body.raw) }),
+      }))
+    }
+
+    if (path === '/internal/git') {
+      const active = await activeTerminalSession(env.HYPERDRIVE_CAPGO_DIRECT_EU, sessionKey)
+      if (active === null)
+        return Response.json({ error: 'session_ended' }, { status: 410 })
+      const agent = await getAgentByName(env.TERMINAL_SESSION, await terminalDurableObjectName(sessionKey), {
+        props: { ...props, ...active },
+      })
+      const { org_id: _org, app_id: _app, session_id: _session, apikey_id: _key, ...git } = body.raw
+      return await agent.fetch(new Request('https://do/terminal/git', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...git, caller_key_id: callerKeyId(body.raw) }),
       }))
     }
 
     if (path === '/internal/end') {
       const agent = await getAgentByName(env.TERMINAL_SESSION, await terminalDurableObjectName(sessionKey), { props })
-      const ended = await agent.fetch(new Request('https://do/terminal/end', { method: 'POST' }))
+      const ended = await agent.fetch(new Request('https://do/terminal/end', { method: 'POST', body: JSON.stringify({ caller_key_id: callerKeyId(body.raw) }) }))
       if (!ended.ok)
         return ended
       return Response.json({ session_id: sessionId, status: 'ended' })
@@ -337,6 +428,16 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
         return reserved
       const sessionOwnedThisRequest = reserved.created
 
+      const creator: SessionCreator = { keyId: String(key.apikeyId), capgoApikey: apiKey }
+      const armProps = { sessionKey, orgId, appId, startedAtMs: reserved.startedAtMs, maxDurationMinutes: reserved.maxDurationMinutes }
+      // A reused session must confirm it belongs to this key before it gets an output stream
+      // token; when that cannot be confirmed, no token is issued.
+      if (!sessionOwnedThisRequest) {
+        const refused = await confirmSessionOwner(env, armProps, creator, mayCreateSession(reserved, creator.keyId))
+        if (refused)
+          return refused
+      }
+
       const wsToken = mintWsConnectToken()
       const wsTokenHash = await sha256Hex(wsToken)
       let tokenStored = false
@@ -367,9 +468,11 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
         return Response.json({ error: 'ws_token_failed' }, { status: 500 })
       }
 
-      const armFailed = await armOrReleaseNewSession(env, { sessionKey, orgId, appId, startedAtMs: reserved.startedAtMs, maxDurationMinutes: reserved.maxDurationMinutes }, sessionOwnedThisRequest)
-      if (armFailed)
-        return armFailed
+      if (sessionOwnedThisRequest) {
+        const armFailed = await armOrReleaseNewSession(env, armProps, true, creator)
+        if (armFailed)
+          return armFailed
+      }
       const mcpQuery = `session_key=${encodeURIComponent(sessionKey)}`
       const wsQuery = `ws_token=${encodeURIComponent(wsToken)}`
       return Response.json({
@@ -398,8 +501,9 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
     const parts = parseSessionKeyParts(sessionKey)
     if (!parts)
       return Response.json({ error: 'invalid_session_key' }, { status: 400 })
+    let endKeyId: string
     try {
-      await validateApiKeyForApp(env.HYPERDRIVE_CAPGO_DIRECT_EU, apiKey, parts.orgId, parts.appId)
+      endKeyId = String((await validateApiKeyForApp(env.HYPERDRIVE_CAPGO_DIRECT_EU, apiKey, parts.orgId, parts.appId)).apikeyId)
     }
     catch (error) {
       return authErrorResponse(error)
@@ -409,7 +513,7 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
       const agent = await getAgentByName(env.TERMINAL_SESSION, agentName, {
         props: { sessionKey, orgId: parts.orgId, appId: parts.appId },
       })
-      return await agent.fetch(new Request('https://do/terminal/end', { method: 'POST' }))
+      return await agent.fetch(new Request('https://do/terminal/end', { method: 'POST', body: JSON.stringify({ caller_key_id: endKeyId }) }))
     }
     catch (error) {
       // An evicted Durable Object of an ended session refuses to start (its tombstone throws
@@ -493,7 +597,10 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
         const active = await activeTerminalSession(env.HYPERDRIVE_CAPGO_DIRECT_EU, sessionKey)
         if (active === null)
           return Response.json({ error: 'session_not_found' }, { status: 404 })
-        return await handleTerminalMcpRequest(request, env, { sessionKey, orgId, appId, ...active }, ctx, precheckedPost)
+        // Ending a session is for its creating key only, like every tool call.
+        if (request.method === 'DELETE' && !await isSessionOwner(env, { sessionKey, orgId, appId, ...active }, String(key.apikeyId)))
+          return Response.json({ error: 'session_forbidden' }, { status: 403 })
+        return await handleTerminalMcpRequest(request, env, { sessionKey, orgId, appId, callerKeyId: String(key.apikeyId), ...active }, ctx, precheckedPost)
       }
 
       const reserved = await ensureReserved(env.HYPERDRIVE_CAPGO_DIRECT_EU, {
@@ -507,12 +614,28 @@ async function handleTerminalFetch(request: Request, env: TerminalEnv, ctx: Exec
       if (reserved instanceof Response)
         return reserved
       sessionOwnedThisRequest = reserved.created
+      const mcpCreator: SessionCreator = { keyId: String(key.apikeyId), capgoApikey: apiKey }
+      const mcpArmProps = { sessionKey, orgId, appId, startedAtMs: reserved.startedAtMs, maxDurationMinutes: reserved.maxDurationMinutes }
+      // A new session records its creator and credential before the first tool call can run.
+      if (sessionOwnedThisRequest && await armSessionAlarm(env, mcpArmProps, mcpCreator) !== 'ok') {
+        sessionOwnedThisRequest = false
+        await releaseRefusedMcpSession(env, sessionKey)
+        return Response.json({ error: 'terminal_unavailable' }, { status: 503 })
+      }
+      // The reserving key retrying after its first initialize lost the arm: let it record
+      // itself now. The reservation is not this request's, so it is never released here.
+      if (!sessionOwnedThisRequest && mayCreateSession(reserved, mcpCreator.keyId)) {
+        const refused = await confirmSessionOwner(env, mcpArmProps, mcpCreator, true)
+        if (refused)
+          return refused
+      }
       // The reservation is a write, so it already proves the session is live; no cached
       // status read runs here.
       const response = await handleTerminalMcpRequest(request, env, {
         sessionKey,
         orgId,
         appId,
+        callerKeyId: String(key.apikeyId),
         startedAtMs: reserved.startedAtMs,
         maxDurationMinutes: reserved.maxDurationMinutes,
       }, ctx, precheckedPost)
@@ -563,7 +686,3 @@ export { TerminalSession }
 export const TerminalInternal = {
   fetch: handleTerminalInternalFetch,
 } satisfies ExportedHandler<TerminalEnv>
-
-export const TerminalEgress = {
-  fetch: handleTerminalEgress,
-} satisfies ExportedHandler

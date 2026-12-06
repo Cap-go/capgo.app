@@ -33,6 +33,18 @@ function isLocalhostHostname(hostname: string): boolean {
   return hostname === 'localhost' || hostname.endsWith(LOCALHOST_SUFFIX)
 }
 
+function isLoopbackIp(hostname: string): boolean {
+  return hostname === '127.0.0.1' || hostname === '[::1]' || hostname === '::1'
+}
+
+function isAllowedLocalUrl(url: URL, options: PublicUrlValidationOptions): boolean {
+  if (!options.allowLocalUrls)
+    return false
+  if (url.protocol !== 'http:' && url.protocol !== 'https:')
+    return false
+  return isLoopbackIp(normalizePublicHostname(url.hostname))
+}
+
 function isIpLiteral(hostname: string): boolean {
   return IPV4_REGEX.test(hostname) || hostname.includes(':')
 }
@@ -118,7 +130,7 @@ export function getPublicUrlSyntaxValidationError(urlString: string, options: Pu
     return options.messages.invalidUrl
   }
 
-  if (options.allowLocalUrls)
+  if (isAllowedLocalUrl(url, options))
     return null
 
   const hostname = normalizePublicHostname(url.hostname)
@@ -139,7 +151,7 @@ export function getPublicUrlSyntaxValidationError(urlString: string, options: Pu
 
 export async function getPublicHostnameValidationError(urlString: string, options: PublicUrlValidationOptions): Promise<string | null> {
   const syntaxError = getPublicUrlSyntaxValidationError(urlString, options)
-  if (syntaxError || options.allowLocalUrls)
+  if (syntaxError)
     return syntaxError
 
   let url: URL
@@ -149,6 +161,9 @@ export async function getPublicHostnameValidationError(urlString: string, option
   catch {
     return options.messages.invalidUrl
   }
+
+  if (isAllowedLocalUrl(url, options))
+    return null
 
   const [ipv4Answers, ipv6Answers] = await Promise.all([
     resolveHostnameIps(url.hostname, 'A'),

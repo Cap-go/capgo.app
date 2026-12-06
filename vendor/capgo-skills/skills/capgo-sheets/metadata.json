@@ -1,0 +1,30 @@
+{
+  "version": "1.0.0",
+  "organization": "Capgo",
+  "date": "December 2026",
+  "abstract": "Build swipeable bottom sheets, drawers, top sheets, centered dialogs, toasts, persistent mini players and stacked sheets in Capacitor apps with @capgo/capacitor-sheets: web-only custom elements (cap-sheet, cap-sheet-view, cap-sheet-content, cap-sheet-trigger, cap-scroll, cap-sheet-outlet) with React, Vue, Angular, Svelte and Solid setup helpers, CSS-length detents, momentum gestures, focus trap, inert outside, safe-area and keyboard offsets, stacking depth and outlet travel animations.",
+  "triggers": [
+    "bottom sheet",
+    "drawer",
+    "side drawer",
+    "sidebar sheet",
+    "modal dialog",
+    "detents",
+    "snap points",
+    "swipe to dismiss",
+    "stacked sheets",
+    "nested sheets",
+    "cap-sheet",
+    "@capgo/capacitor-sheets",
+    "capacitor sheets",
+    "sheet with keyboard",
+    "persistent mini player sheet"
+  ],
+  "references": [
+    "https://capgo.app/docs/plugins/sheets/",
+    "https://github.com/Cap-go/capacitor-sheets",
+    "https://www.npmjs.com/package/@capgo/capacitor-sheets",
+    "https://capacitorjs.com/docs/apis/keyboard",
+    "https://capacitorjs.com/docs/apis/system-bars"
+  ]
+}

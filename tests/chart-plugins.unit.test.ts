@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { inlineAnnotationPlugin } from '../src/services/chartAnnotations'
-import { todayLinePlugin, verticalLinePlugin } from '../src/services/chartTooltip'
+import { formatTooltipValue, todayLinePlugin, verticalLinePlugin } from '../src/services/chartTooltip'
 
 const y = { top: 10, bottom: 90 }
 
@@ -37,5 +37,23 @@ describe('chart plugins', () => {
 
     expect(() => draws[name]({ ctx, canvas: { isConnected: false } })).not.toThrow()
     expect(ctx.save).not.toHaveBeenCalled()
+  })
+})
+
+describe('formatTooltipValue', () => {
+  it('renders whole counts without a decimal', () => {
+    expect(formatTooltipValue(4)).toBe('4')
+    expect(formatTooltipValue(15)).toBe('15')
+    expect(formatTooltipValue(0)).toBe('0')
+  })
+
+  it('keeps one decimal for fractional values', () => {
+    expect(formatTooltipValue(45.25)).toBe('45.3')
+    expect(formatTooltipValue(2.04)).toBe('2')
+  })
+
+  it('falls back to 0 for non-numbers', () => {
+    expect(formatTooltipValue(undefined)).toBe('0')
+    expect(formatTooltipValue(Number.NaN)).toBe('0')
   })
 })

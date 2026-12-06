@@ -6,7 +6,7 @@ import { parseBody, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { checkPermission } from '../utils/rbac.ts'
-import { createBankTransferSubscription, createCheckout, EXTRA_MAU_UNIT, MAX_EXTRA_MAU } from '../utils/stripe.ts'
+import { createBankTransferSubscription, createCheckout, EXTRA_MAU_UNIT, isStripeProductId, MAX_EXTRA_MAU } from '../utils/stripe.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { authPrincipal, queryJsonOne, withRlsContext } from '../utils/pg_rls.ts'
 import { getEnv } from '../utils/utils.ts'
@@ -42,6 +42,12 @@ function parseExtraMau(value: unknown) {
   return value
 }
 
+function parsePlanId(value: unknown): string {
+  if (!isStripeProductId(value))
+    throw simpleError('invalid_stripe_product_id', 'Invalid Stripe product ID')
+  return value
+}
+
 // Only Enterprise sells extra MAU.
 async function getExtraMauCheckout(c: Context, planId: string, extraMau: number) {
   if (extraMau <= 0)
@@ -67,9 +73,11 @@ app.use('/', useCors)
 app.post('/', middlewareAuth, async (c) => {
   const body = await parseBody<CheckoutData>(c)
   cloudlog({ requestId: c.get('requestId'), message: 'post stripe checkout body', body })
+  if (!body || typeof body !== 'object' || Array.isArray(body))
+    throw simpleError('invalid_json_body', 'Invalid JSON body')
   const extraMau = parseExtraMau(body.extraMau)
 
-  if (!body.orgId)
+  if (typeof body.orgId !== 'string' || !body.orgId)
     throw simpleError('no_org_id_provided', 'No org_id provided')
 
   const authorization = c.get('authorization')
@@ -101,7 +109,7 @@ app.post('/', middlewareAuth, async (c) => {
     throw simpleError('not_authorize', 'Not authorize')
 
   cloudlog({ requestId: c.get('requestId'), message: 'user', org })
-  const planId = body.priceId ?? 'price_1KkINoGH46eYKnWwwEi97h1B'
+  const planId = parsePlanId(body.priceId)
   const extraMauCheckout = await getExtraMauCheckout(c, planId, extraMau)
   scheduleAffonsoSignup(c, body.affonsoReferral)
   const checkoutOptions = {

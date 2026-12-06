@@ -10,6 +10,7 @@ import {
 } from '../supabase/functions/_backend/mcp/protocol.ts'
 import {
   getSkill,
+  listLibrarySkills,
   listSkills,
   readSkillResource,
 } from '../supabase/functions/_backend/mcp/skills.ts'
@@ -424,7 +425,7 @@ const payloads = {
     data: [{ id: 'example-campaign', app_id: appId, owner_org: orgId, name: null, kind: 'alert', status: 'queued', audience: { broadcast: true }, payload: { title: 'Example alert' }, counters: {}, created_at: stamp, updated_at: stamp, scheduled_at: null, queued_at: stamp, completed_at: null }],
   },
   capgo_get_notification_stats: { data: [{ event: 'delivered', count: 1 }] },
-  capgo_list_skills: { skills: listSkills() },
+  capgo_list_skills: { skills: listSkills(), library: listLibrarySkills() },
   capgo_get_skill: { skill: getSkill(uri), contents: [readSkillResource(uri)] },
   capgo_search_docs: { results: [docsPage] },
   capgo_start_simulator: {
@@ -479,6 +480,64 @@ const payloads = {
   },
   capgo_stop_terminal: {
     data: { session_id: '22222222-2222-4222-8222-222222222222', status: 'ended' },
+  },
+  capgo_terminal_git_push: {
+    data: { session_id: '22222222-2222-4222-8222-222222222222', action: 'push', ok: true, status: 'pushed', repository: 'octo/app', repository_url: 'https://github.com/octo/app', branch: 'main', commit: 'abc1234', output: '' },
+  },
+  capgo_terminal_git_pull: {
+    data: { session_id: '22222222-2222-4222-8222-222222222222', action: 'pull', ok: true, status: 'remote_empty', repository: 'octo/app', repository_url: 'https://github.com/octo/app', branch: 'main', commit: null, output: '' },
+  },
+  capgo_get_code_sync: {
+    app_id: appId,
+    configured: true,
+    provider: 'github',
+    repository: 'octo/app',
+    repository_url: 'https://github.com/octo/app',
+    branch: 'main',
+    account_login: 'octo',
+    updated_at: stamp,
+    setup_url: `https://console.capgo.app/app/${appId}/builds/credentials#code-sync`,
+  },
+  capgo_setup_ios_signing: {
+    app_id: appId,
+    distribution: 'ad_hoc',
+    team_id: 'ABCDE12345',
+    certificate: { id: 'CERT1', created: true, expires_at: stamp },
+    profiles: [{ bundle_id: appId, name: `Capgo ${appId} AdHoc`, type: 'IOS_APP_ADHOC', expires_at: stamp, device_count: 1 }],
+    registered_devices: 1,
+    failed_devices: [],
+  },
+  capgo_setup_android_signing: {
+    app_id: appId,
+    created: true,
+    alias: 'capgo',
+    sha256: 'AB:CD',
+  },
+  capgo_get_ios_device_registration_link: {
+    app_id: appId,
+    url: 'https://api.capgo.app/build/ios/register/token',
+    expires_at: stamp,
+    apple_key_saved: true,
+    max_devices: 100,
+    steps: ['Open the link on the iPhone, in Safari.'],
+  },
+  capgo_list_ios_devices: {
+    app_id: appId,
+    devices: [{ udid: '00008110-000A1B2C3D4E5F60', name: 'iPhone', product: 'iPhone16,1', os_version: '18.1', status: 'registered', last_error: null, created_at: stamp }],
+    max_devices: 100,
+  },
+  capgo_remove_ios_device: {
+    app_id: appId,
+    udid: '00008110-000A1B2C3D4E5F60',
+    deleted: true,
+  },
+  capgo_get_build_install_link: {
+    app_id: appId,
+    job_id: 'job_1',
+    platform: 'ios',
+    url: 'https://api.capgo.app/build/install/token',
+    expires_at: stamp,
+    instructions: 'Open the link on a registered iPhone in Safari and tap Install.',
   },
   // Guidance tools answer without the API; the payload is unused.
   capgo_plan_mobile_app: null,

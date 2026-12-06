@@ -23,10 +23,15 @@ if (process.env.SUPABASE_ANON_KEY)
 else
   delete env.SUPA_ANON
 
-console.log(`Building Playwright frontend for ${supabaseUrl}`)
-const build = spawnSync('bun', ['run', 'build'], { env, stdio: 'inherit' })
-if ((build.status ?? 1) !== 0)
-  process.exit(build.status ?? 1)
+if (process.env.SKIP_FRONTEND_BUILD !== 'true') {
+  console.log(`Building Playwright frontend for ${supabaseUrl}`)
+  const build = spawnSync('bun', ['run', 'build'], { env, stdio: 'inherit' })
+  if ((build.status ?? 1) !== 0)
+    process.exit(build.status ?? 1)
+}
+else {
+  console.log('Skipping Playwright frontend build (reusing prebuilt dist/)')
+}
 
 const preview = spawnSync('bunx', ['vite', 'preview', '--host', '127.0.0.1', '--port', '5173'], {
   env,

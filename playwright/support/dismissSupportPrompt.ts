@@ -17,6 +17,13 @@ function isTimeoutError(error: unknown) {
 
 export async function dismissSupportPrompt(page: Page) {
   const prompt = page.locator('[data-test="support-usernames-prompt"]')
+  // page.login(DEMO_USER_EMAIL) already suppresses the prompt via localStorage.
+  // Skip the 4s wait when suppression is active and the modal is not rendered.
+  const suppressed = await page.evaluate((id) => {
+    return Boolean(localStorage.getItem(`capgo.supportUsernames.lastShown.${id}`))
+  }, DEMO_USER_ID).catch(() => false)
+  if (suppressed && !(await prompt.isVisible()))
+    return
   try {
     await prompt.waitFor({ state: 'visible', timeout: 4000 })
   }

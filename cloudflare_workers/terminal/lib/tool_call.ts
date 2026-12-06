@@ -50,7 +50,7 @@ const FILE_ERROR_MESSAGES: Record<string, string> = {
   ENAMETOOLONG: 'The path is too long.',
 }
 
-/** Same check as `SandboxFileError.is` (also matches errors that crossed JSRPC), without importing the SDK runtime. */
+/** File errors raised by the session's read/write scripts (see `sandboxFileError`), also after crossing JSRPC. */
 function sandboxFileErrorCode(error: unknown): { code: string, operation?: string } | null {
   if (!(error instanceof Error) || error.name !== 'SandboxFileError')
     return null
@@ -62,6 +62,7 @@ function sandboxFileErrorCode(error: unknown): { code: string, operation?: strin
 
 const TOOL_ERROR_STATUS: Record<string, number> = {
   session_ended: 410,
+  session_forbidden: 403,
   empty_command: 400,
   command_too_long: 400,
   command_denied: 400,
@@ -74,6 +75,11 @@ export function terminalToolErrorResponse(error: unknown): Response {
   const status = TOOL_ERROR_STATUS[message]
   if (status)
     return Response.json({ error: message }, { status })
+  // Boat API or VM failures (create, readiness, command transport) are transient for the caller.
+  if (message.startsWith('boat_') || (error instanceof Error && error.name === 'BoatApiError')) {
+    console.error(JSON.stringify({ event: 'terminal_sandbox_unavailable', message }))
+    return Response.json({ error: 'terminal_unavailable' }, { status: 503 })
+  }
   // Recognized sandbox filesystem errors map to fixed messages; the raw text stays in logs.
   const fileError = sandboxFileErrorCode(error)
   if (fileError) {

@@ -492,7 +492,13 @@ export const requestBuildOptionsSchema = z.object({
   nodeModules: z.string().optional(),
   platform: z.enum(['ios', 'android']),
   credentials: buildCredentialsSchema.optional(),
-  /** Use the signing credentials stored on Capgo for this app (needs app admin rights); `credentials` still take precedence. */
+  /**
+   * Signing credentials stored on Capgo (`build credentials push`, needs app admin rights).
+   * Unset: used automatically when neither `credentials` nor env vars give a signing credential,
+   * falling back to the local saved file when none are stored or the key lacks the right.
+   * true: require them. false: never use them (local saved file only).
+   * Precedence per key: `credentials` > env vars > stored > local saved file.
+   */
   useStoredCredentials: z.boolean().optional(),
   /** iOS: build on a machine with this Xcode version (e.g. 26, 26.0.1). */
   xcodeVersion: z.string().min(1).optional(),
