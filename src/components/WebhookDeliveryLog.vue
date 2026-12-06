@@ -366,7 +366,7 @@ function formatJson(data: any): string {
         class="flex items-center justify-between p-4 border-t border-gray-200 dark:border-gray-700 shrink-0"
       >
         <span class="text-sm text-gray-500 dark:text-gray-400">
-          {{ t('showing-deliveries', { count: formatNumberValue(deliveries.length), total: formatNumberValue(deliveryPagination.total) }) }}
+          {{ t('showing-deliveries', { count: formatNumberValue(deliveries.length), total: deliveryPagination.total_is_estimated ? `${formatNumberValue(deliveryPagination.total)}+` : formatNumberValue(deliveryPagination.total) }) }}
         </span>
         <div class="flex gap-2">
           <button

@@ -221,12 +221,13 @@ describe('webhooks store and delivery log', () => {
 
     // Clicking Retry inside the error alert reloads deliveries.
     mocks.invokeCapgoApi.mockResolvedValueOnce({
-      data: { deliveries: [makeDelivery('del-recovered', 'success')], pagination: { page: 0, per_page: 50, total: 1, has_more: false } },
+      data: { deliveries: [makeDelivery('del-recovered', 'success')], pagination: { page: 0, per_page: 50, total: 51, total_is_estimated: true, has_more: true } },
       error: null,
     })
     document.querySelector<HTMLButtonElement>('[data-test="webhook-deliveries-retry"]')!.click()
     await settle()
     expect(document.querySelector('[data-test="webhook-deliveries-error"]')).toBeNull()
     expect(document.body.textContent).toContain('apps.UPDATE')
+    expect(document.body.textContent).toContain('51+')
   })
 })

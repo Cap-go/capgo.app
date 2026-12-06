@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   checkPermissions: vi.fn(),
   fetchSsoManagedAccess: vi.fn(),
   awaitInitialLoad: vi.fn(),
+  dedupFetchOrganizations: vi.fn(),
   invokeCapgoApi: vi.fn(),
   routerPush: vi.fn(),
   routerReplace: vi.fn(),
@@ -81,6 +82,7 @@ vi.mock('~/stores/organization', () => ({
   useOrganizationStore: () => ({
     currentOrganization,
     awaitInitialLoad: mocks.awaitInitialLoad,
+    dedupFetchOrganizations: mocks.dedupFetchOrganizations,
   }),
 }))
 
@@ -175,6 +177,7 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     route.params = { id: '11111111-1111-1111-1111-111111111111' }
     dialogState.lastButtonRole = 'danger'
     mocks.awaitInitialLoad.mockResolvedValue(true)
+    mocks.dedupFetchOrganizations.mockResolvedValue(undefined)
     mocks.checkPermissions.mockResolvedValue(true)
     mocks.fetchSsoManagedAccess.mockResolvedValue(new Map())
     mocks.rpc.mockResolvedValue({ data: [], error: null })
@@ -312,10 +315,24 @@ describe('groups detail page and rbac manager race and submit guards', () => {
 
     resolveDelete({ error: null })
     await settle()
+
+    // Switching to org-3 whose query fails immediately clears org-2 rows instead of leaving stale groups visible.
+    mocks.from.mockImplementation((table: string) => makeChain(async () => {
+      if (table === 'roles')
+        return { data: null, error: new Error('org-3 roles failed') }
+      return { data: [], error: null }
+    }))
+    orgIdRef.value = 'org-3'
+    await settle()
+    expect(document.body.textContent).not.toContain('Org 2 Group')
   })
 
-  it('awaits initial load in new mode, clears loading on error, and blocks double submit on createGroup and saveGroup', async () => {
+  it('fetches organizations when currentOrganization is missing in new mode, clears loading on error, and blocks double submit on createGroup and saveGroup', async () => {
     route.params = { id: 'new' }
+    currentOrganization.value = null
+    mocks.dedupFetchOrganizations.mockImplementationOnce(async () => {
+      currentOrganization.value = { gid: 'org-1' }
+    })
     mocks.from.mockImplementation((table: string) => makeChain(async ({ op }) => {
       if (table === 'roles')
         return { data: null, error: new Error('roles failed') }
@@ -331,7 +348,8 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     app.mount('#app')
     await settle()
 
-    expect(mocks.awaitInitialLoad).toHaveBeenCalled()
+    expect(mocks.dedupFetchOrganizations).toHaveBeenCalledTimes(1)
+    expect(mocks.awaitInitialLoad).not.toHaveBeenCalled()
     expect(mocks.toastError).toHaveBeenCalledWith(messages['error-loading-group-data'])
     expect(document.querySelector('.d-loading-spinner')).toBeNull()
 

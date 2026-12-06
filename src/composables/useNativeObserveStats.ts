@@ -64,6 +64,8 @@ export function useNativeObserveStats<T>(
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}))
+        if (requestId !== latestRequest)
+          return
         console.error(`Failed to fetch ${logContext}:`, errorData)
         const message = t('failed-to-fetch-native-observe-stats')
         statsError.value = message

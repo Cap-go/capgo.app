@@ -105,6 +105,7 @@ describe('webhook deliveries backend handlers', () => {
       page: 1,
       per_page: 50,
       total: 101,
+      total_is_estimated: true,
       has_more: true,
     })
   })
@@ -126,6 +127,7 @@ describe('webhook deliveries backend handlers', () => {
       page: 1,
       per_page: 50,
       total: 62,
+      total_is_estimated: false,
       has_more: false,
     })
   })
@@ -147,6 +149,7 @@ describe('webhook deliveries backend handlers', () => {
       page: 0,
       per_page: 50,
       total: 120,
+      total_is_estimated: false,
       has_more: true,
     })
   })

@@ -10,7 +10,7 @@ import { invalidatePermissionCache } from '~/services/permissions'
 import { clearSimulatorSessions } from '~/services/simulatorSessions'
 import { createSignedImageUrl, getImmediateImageUrl, resolveImagePath } from '~/services/storage'
 import { clearWebsitePaidUserCookie, syncWebsitePaidUserCookieFromOrganizations } from '~/services/websiteAuthCookie'
-import { createDeferredPromise } from '../utils/promise'
+import { createResettableDeferred } from '../utils/promise'
 import { useDashboardAppsStore } from './dashboardApps'
 import { useDisplayStore } from './display'
 import { useMainStore } from './main'
@@ -148,7 +148,7 @@ export const useOrganizationStore = defineStore('organization', () => {
   const _organizationsByAppId: Ref<Map<string, Organization>> = ref(new Map())
   const _appsByOrgId: Ref<Map<string, OrganizationApp[]>> = ref(new Map())
   const _appsByAppId: Ref<Map<string, OrganizationApp>> = ref(new Map())
-  const _initialLoadPromise = ref(createDeferredPromise<boolean>())
+  const initialLoad = createResettableDeferred<boolean>()
   // When the app catalog (_appsByOrgId) was last loaded from the API; 0 = never.
   const _appsCatalogLoadedAt = ref(0)
   // Each organization's app_count (from the organization list) when the catalog
@@ -445,10 +445,12 @@ export const useOrganizationStore = defineStore('organization', () => {
   const loadOrganizationApps = async (selectableOrganizations: Organization[], loadImages: boolean) => {
     const orgIds = selectableOrganizations.map(org => org.gid)
 
+    initialLoad.resetIfRejected()
+
     if (orgIds.length === 0) {
       _appsByOrgId.value = new Map()
       _appsByAppId.value = new Map()
-      _initialLoadPromise.value.resolve(true)
+      initialLoad.resolve(true)
       return
     }
 
@@ -471,6 +473,8 @@ export const useOrganizationStore = defineStore('organization', () => {
 
     if (error) {
       console.error('Cannot get app apps for org store', error)
+      if (catalogLoadRun === organizationAppCatalogLoadRun)
+        initialLoad.reject(error)
       return
     }
 
@@ -491,7 +495,7 @@ export const useOrganizationStore = defineStore('organization', () => {
       // This is needed for the "banner"
       if (!requestedOrganizationsById.has(app.owner_org)) {
         console.error(`Cannot find organization for app`, app)
-        _initialLoadPromise.value.reject(`Cannot find organization for app ${app}`)
+        initialLoad.reject(`Cannot find organization for app ${app}`)
         return
       }
       const org = activeOrganizationsById.get(app.owner_org)
@@ -518,7 +522,7 @@ export const useOrganizationStore = defineStore('organization', () => {
     _appsCatalogLoadedAt.value = activeOrganizations.length > 0 ? Date.now() : 0
     if (loadImages)
       void loadOrganizationAppIcons(Array.from(appsByAppId.values()), appIconLoadRun)
-    _initialLoadPromise.value.resolve(true)
+    initialLoad.resolve(true)
   }
 
   /**
@@ -563,7 +567,7 @@ export const useOrganizationStore = defineStore('organization', () => {
   }
 
   const awaitInitialLoad = () => {
-    return _initialLoadPromise.value.promise
+    return initialLoad.awaitCurrent()
   }
 
   // Index an app created in this session so app-scoped UI (Getting started
@@ -789,7 +793,7 @@ export const useOrganizationStore = defineStore('organization', () => {
       organizationAppCatalogLoadRun += 1
       organizationInvalidationVersion += 1
       lastAppliedOrganizationListFetchRun = organizationListFetchRun
-      _initialLoadPromise.value = createDeferredPromise<boolean>()
+      initialLoad.reset()
       currentOrganization.value = undefined
       currentRole.value = null
       lastSelectedOrgId.value = null
@@ -895,7 +899,7 @@ export const useOrganizationStore = defineStore('organization', () => {
       _organizationsByAppId.value = new Map()
       _appsByOrgId.value = new Map()
       _appsByAppId.value = new Map()
-      _initialLoadPromise.value.resolve(true)
+      initialLoad.resolve(true)
       return
     }
 

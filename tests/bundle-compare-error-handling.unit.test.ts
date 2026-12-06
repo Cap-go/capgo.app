@@ -241,6 +241,7 @@ describe('bundle dependencies and manifest compare error handling', () => {
 
     let manifest10Calls = 0
     let manifest20Calls = 0
+    let resolveManifest10Retry!: (value: { data: unknown, error: unknown }) => void
 
     mocks.from.mockImplementation((table: string) => createQueryChain(async (filters) => {
       if (table === 'app_versions') {
@@ -250,6 +251,11 @@ describe('bundle dependencies and manifest compare error handling', () => {
         manifest10Calls += 1
         if (manifest10Calls === 1)
           return { data: null, error: new Error('manifest query failed') }
+        if (manifest10Calls === 2) {
+          return await new Promise((resolve) => {
+            resolveManifest10Retry = resolve
+          })
+        }
         return {
           data: [
             { id: 1, file_name: 'index.html', file_hash: 'hash-a', file_size: 100, s3_path: 'a', app_version_id: 10 },
@@ -279,9 +285,20 @@ describe('bundle dependencies and manifest compare error handling', () => {
     expect(manifestAlert?.getAttribute('role')).toBe('alert')
     expect(document.body.textContent).not.toContain('No delta files')
 
-    // Retry loads manifest cleanly and clears tableLoading.
+    // Clicking Retry shows a pending loading state instead of flashing "No delta files".
     document.querySelector<HTMLButtonElement>('[data-test="manifest-load-retry"]')!.click()
+    await nextTick()
+    expect(document.querySelector('[data-test="manifest-loading"]')).not.toBeNull()
+    expect(document.body.textContent).not.toContain('No delta files')
+
+    resolveManifest10Retry({
+      data: [
+        { id: 1, file_name: 'index.html', file_hash: 'hash-a', file_size: 100, s3_path: 'a', app_version_id: 10 },
+      ],
+      error: null,
+    })
     await settle()
+    expect(document.querySelector('[data-test="manifest-loading"]')).toBeNull()
     expect(document.querySelector('[data-test="manifest-load-error"]')).toBeNull()
     expect(document.querySelector('[data-test="manifest-table"]')?.getAttribute('data-count')).toBe('1')
     expect(document.querySelector('[data-test="manifest-table"]')?.getAttribute('data-loading')).toBe('false')

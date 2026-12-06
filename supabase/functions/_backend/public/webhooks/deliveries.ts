@@ -89,6 +89,7 @@ export async function getDeliveries(c: Context<MiddlewareKeyVariables>, bodyRaw:
 
     const nextPageStart = (page + 1) * DELIVERIES_PER_PAGE
     const fallbackTotal = from + deliveries.length + (hasMoreFromQuery ? 1 : 0)
+    const totalIsEstimated = count === null && hasMoreFromQuery
     const totalCount = count ?? fallbackTotal
     const hasMore = count === null ? hasMoreFromQuery : nextPageStart < totalCount
 
@@ -98,6 +99,7 @@ export async function getDeliveries(c: Context<MiddlewareKeyVariables>, bodyRaw:
         page,
         per_page: DELIVERIES_PER_PAGE,
         total: totalCount,
+        total_is_estimated: totalIsEstimated,
         has_more: hasMore,
       },
     })

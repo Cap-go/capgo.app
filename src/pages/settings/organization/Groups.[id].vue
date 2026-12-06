@@ -239,7 +239,8 @@ watch(groupId, async (id: string) => {
     displayStore.NavTitle = t('create-group')
     isLoading.value = true
     try {
-      await organizationStore.awaitInitialLoad()
+      if (!currentOrganization.value)
+        await organizationStore.dedupFetchOrganizations()
       if (generation !== loadGeneration)
         return
       const orgId = currentOrganization.value?.gid
@@ -279,7 +280,8 @@ async function loadAll(targetGroupId = groupId.value) {
   const generation = ++loadGeneration
   isLoading.value = true
   try {
-    await organizationStore.awaitInitialLoad()
+    if (!currentOrganization.value)
+      await organizationStore.dedupFetchOrganizations()
     if (generation !== loadGeneration)
       return
 

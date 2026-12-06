@@ -10,6 +10,7 @@ export interface DeliveryPagination {
   page: number
   per_page: number
   total: number
+  total_is_estimated?: boolean
   has_more: boolean
 }
 

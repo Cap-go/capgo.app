@@ -131,4 +131,17 @@ describe('main store initial load lifecycle', () => {
     await expect(store.updateDashboard('org-2')).rejects.toThrow('later refresh failed')
     await expect(store.awaitInitialLoad()).resolves.toBe(true)
   })
+
+  it('still resolves pending awaitInitialLoad waiters created before an auth identity change', async () => {
+    const { useMainStore } = await import('../src/stores/main.ts')
+    const store = useMainStore()
+
+    // Caller awaits initial load before auth is populated.
+    const earlyWait = store.awaitInitialLoad()
+    store.auth = { id: 'user-late' } as any
+    await store.updateDashboard('org-late')
+
+    await expect(earlyWait).resolves.toBe(true)
+    await expect(store.awaitInitialLoad()).resolves.toBe(true)
+  })
 })

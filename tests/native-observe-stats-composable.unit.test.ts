@@ -164,6 +164,36 @@ describe('useNativeObserveStats and native observe page error state', () => {
     mocks.getSession.mockResolvedValueOnce({ data: { session: null } })
     await composable.fetchStats()
     expect(composable.statsError.value).toBe(messages['not-authenticated'])
+
+    // A stale error response whose response.json() resolves after a newer request succeeds must be dropped.
+    let resolveStaleErrorBody!: (value: unknown) => void
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      json: () => new Promise((resolve) => {
+        resolveStaleErrorBody = resolve
+      }),
+    })
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ total: 99 }),
+    })
+    mocks.toastError.mockClear()
+
+    const staleRequest = composable.fetchStats()
+    await Promise.resolve()
+    await Promise.resolve()
+    const newerRequest = composable.fetchStats()
+    await newerRequest
+
+    expect(composable.stats.value).toEqual({ total: 99 })
+    expect(composable.statsError.value).toBeNull()
+
+    resolveStaleErrorBody({ error: 'late failure body' })
+    await staleRequest
+
+    expect(composable.stats.value).toEqual({ total: 99 })
+    expect(composable.statsError.value).toBeNull()
+    expect(mocks.toastError).not.toHaveBeenCalled()
   })
 
   it('renders inline error alert with Retry instead of fake no-data empty state in [app].observe.native.vue', async () => {

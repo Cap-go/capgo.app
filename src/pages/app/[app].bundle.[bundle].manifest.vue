@@ -315,21 +315,31 @@ async function getVersion() {
   }
 }
 
-async function loadManifest(requestId?: number) {
-  if (!id.value)
+const isLoadingManifest = ref(false)
+const manifestRequestId = ref(0)
+
+async function loadManifest(requestId = pageLoadRequestId.value) {
+  const targetVersionId = id.value
+  if (!targetVersionId)
     return
+  const loadId = ++manifestRequestId.value
   manifestLoadError.value = null
+  isLoadingManifest.value = true
   try {
-    const entries = await fetchManifestEntries(id.value)
-    if (requestId !== undefined && requestId !== pageLoadRequestId.value)
+    const entries = await fetchManifestEntries(targetVersionId)
+    if (loadId !== manifestRequestId.value || requestId !== pageLoadRequestId.value || id.value !== targetVersionId)
       return
     manifestEntries.value = entries
   }
   catch {
-    if (requestId !== undefined && requestId !== pageLoadRequestId.value)
+    if (loadId !== manifestRequestId.value || requestId !== pageLoadRequestId.value || id.value !== targetVersionId)
       return
     manifestEntries.value = []
     manifestLoadError.value = t('error-loading-data')
+  }
+  finally {
+    if (loadId === manifestRequestId.value && requestId === pageLoadRequestId.value && id.value === targetVersionId)
+      isLoadingManifest.value = false
   }
 }
 
@@ -377,34 +387,23 @@ async function retryCompareManifest() {
 }
 
 async function reloadManifest() {
-  if (!id.value)
+  const targetVersionId = id.value
+  if (!targetVersionId)
     return
+  const pageReqId = pageLoadRequestId.value
+  const reloadToken = ++compareRequestId.value
   tableLoading.value = true
   try {
-    await loadManifest()
+    await loadManifest(pageReqId)
+    if (reloadToken !== compareRequestId.value || pageReqId !== pageLoadRequestId.value || id.value !== targetVersionId)
+      return
     if (compareVersionId.value) {
-      const compareId = compareVersionId.value
-      const requestId = ++compareRequestId.value
-      delete compareManifestCache.value[compareId]
-      compareLoadError.value = null
-      compareManifestEntries.value = []
-      try {
-        const entries = await fetchManifestEntries(compareId)
-        if (requestId !== compareRequestId.value)
-          return
-        compareManifestCache.value[compareId] = entries
-        compareManifestEntries.value = entries
-      }
-      catch {
-        if (requestId !== compareRequestId.value)
-          return
-        compareManifestEntries.value = []
-        compareLoadError.value = t('error-loading-data')
-      }
+      await loadCompareManifest(compareVersionId.value, { bypassCache: true })
     }
   }
   finally {
-    tableLoading.value = false
+    if (reloadToken === compareRequestId.value && pageReqId === pageLoadRequestId.value)
+      tableLoading.value = false
   }
 }
 
@@ -476,6 +475,7 @@ watch(
     version.value = undefined
     manifestEntries.value = []
     manifestLoadError.value = null
+    isLoadingManifest.value = false
     compareManifestCache.value = {}
     resetCompareSelection()
     await Promise.all([getVersion(), loadManifest(requestId)])
@@ -519,6 +519,10 @@ watch(
             >
               {{ t('retry') }}
             </button>
+          </div>
+
+          <div v-else-if="isLoadingManifest && manifestEntries.length === 0" data-test="manifest-loading" class="flex items-center justify-center px-4 py-12">
+            <Spinner />
           </div>
 
           <div v-else-if="manifestEntries.length === 0" class="flex flex-col items-center justify-center px-4 py-12">

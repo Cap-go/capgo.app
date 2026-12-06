@@ -61,6 +61,7 @@ const groups = ref<Group[]>([])
 const roles = ref<Role[]>([])
 const roleBindings = ref<RoleBinding[]>([])
 let loadGeneration = 0
+let loadedOrgId: string | null = null
 let isDeleteFlowActive = false
 
 const search = ref('')
@@ -144,10 +145,16 @@ watch(dynamicColumns, (newColumns: TableColumn[]) => {
 watch(() => props.orgId, async (orgId: string) => {
   if (!orgId) {
     loadGeneration += 1
+    loadedOrgId = null
     groups.value = []
     roleBindings.value = []
     isLoading.value = false
     return
+  }
+  if (loadedOrgId !== orgId) {
+    loadedOrgId = null
+    groups.value = []
+    roleBindings.value = []
   }
   search.value = ''
   currentPage.value = 1
@@ -159,6 +166,12 @@ async function refreshData() {
   if (!targetOrgId)
     return
 
+  if (loadedOrgId !== targetOrgId) {
+    loadedOrgId = null
+    groups.value = []
+    roleBindings.value = []
+  }
+
   const generation = ++loadGeneration
   isLoading.value = true
   try {
@@ -169,6 +182,7 @@ async function refreshData() {
     ])
     if (generation !== loadGeneration || props.orgId !== targetOrgId)
       return
+    loadedOrgId = targetOrgId
     groups.value = loadedGroups
     roles.value = loadedRoles
     roleBindings.value = loadedRoleBindings
