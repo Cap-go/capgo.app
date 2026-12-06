@@ -21,14 +21,25 @@
 }
 
 /* Fixed full-screen modal wrappers: keep the panel between the native bars
-   and above the keyboard. Their panels take .modal-overlay-panel and scroll. */
-.modal-overlay-insets,
+   and above the keyboard. Their panels take .modal-overlay-panel and scroll.
+   Layered so utilities such as sm:max-h-[90vh] still override them. */
+@layer components {
+  .modal-overlay-insets {
+    padding-top: calc(var(--overlay-inset-top) + 1rem);
+    padding-bottom: calc(var(--overlay-inset-bottom) + 1rem);
+  }
+
+  .modal-overlay-panel {
+    max-height: calc(100dvh - var(--overlay-inset-top) - var(--overlay-inset-bottom) - 2rem);
+  }
+}
+
+/* daisyUI modals: unlayered on purpose, to win over daisyUI's own sizing. */
 .d-modal {
   padding-top: calc(var(--overlay-inset-top) + 1rem);
   padding-bottom: calc(var(--overlay-inset-bottom) + 1rem);
 }
 
-.modal-overlay-panel,
 .d-modal > .d-modal-box {
   max-height: calc(100dvh - var(--overlay-inset-top) - var(--overlay-inset-bottom) - 2rem);
 }
