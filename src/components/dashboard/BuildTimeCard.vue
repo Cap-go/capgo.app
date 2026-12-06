@@ -3,18 +3,11 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BuildTimeChart from '~/components/dashboard/BuildTimeChart.vue'
 import ChartCard from '~/components/dashboard/ChartCard.vue'
-import { useBuildCardStats } from '~/composables/useBuildCardStats'
+import { buildCardProps, useBuildCardStats } from '~/composables/useBuildCardStats'
 import { computeLastDayEvolution, dayIndexInWindow, fetchAllRows } from '~/services/buildCharts'
 import { useConsole } from '~/services/console'
 
-const props = defineProps({
-  appId: { type: String, default: '' },
-  // When set, aggregate build time across every app of the organization instead of one app.
-  orgId: { type: String, default: '' },
-  useBillingPeriod: { type: Boolean, default: false },
-  accumulated: { type: Boolean, default: false },
-  reloadTrigger: { type: Number, default: 0 },
-})
+const props = defineProps(buildCardProps)
 
 const emit = defineEmits<{ 'update:loading': [value: boolean] }>()
 

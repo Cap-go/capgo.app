@@ -17,6 +17,7 @@ declare global {
   const WEBHOOK_EVENT_TYPES: typeof import('./stores/webhooks').WEBHOOK_EVENT_TYPES
   const asyncComputed: typeof import('@vueuse/core').asyncComputed
   const autoResetRef: typeof import('@vueuse/core').autoResetRef
+  const buildCardProps: typeof import('./composables/useBuildCardStats').buildCardProps
   const buildDemoBundleInstallStats: typeof import('./composables/useBundleInstallStats').buildDemoBundleInstallStats
   const buildDemoReleaseLive: typeof import('./composables/useReleaseLive').buildDemoReleaseLive
   const buildDemoUpdateDeliveryStats: typeof import('./composables/useUpdateDeliveryStats').buildDemoUpdateDeliveryStats
@@ -49,6 +50,7 @@ declare global {
   const eagerComputed: typeof import('@vueuse/core').eagerComputed
   const effectScope: typeof import('vue').effectScope
   const extendRef: typeof import('@vueuse/core').extendRef
+  const fetchBuildRequestRows: typeof import('./composables/useBuildCardStats').fetchBuildRequestRows
   const formatLegacyPluginVersions: typeof import('./composables/useReleaseLive').formatLegacyPluginVersions
   const getCurrentInstance: typeof import('vue').getCurrentInstance
   const getCurrentScope: typeof import('vue').getCurrentScope
@@ -378,6 +380,9 @@ declare global {
   export type { UseAnchorPopoverOptions } from './composables/useAnchorPopover'
   import('./composables/useAnchorPopover')
   // @ts-ignore
+  export type { BuildRequestRow } from './composables/useBuildCardStats'
+  import('./composables/useBuildCardStats')
+  // @ts-ignore
   export type { BundleInstallStatsItem, BundleInstallStatsResponse } from './composables/useBundleInstallStats'
   import('./composables/useBundleInstallStats')
   // @ts-ignore
@@ -425,6 +430,7 @@ declare module 'vue' {
     readonly WEBHOOK_EVENT_TYPES: UnwrapRef<typeof import('./stores/webhooks')['WEBHOOK_EVENT_TYPES']>
     readonly asyncComputed: UnwrapRef<typeof import('@vueuse/core')['asyncComputed']>
     readonly autoResetRef: UnwrapRef<typeof import('@vueuse/core')['autoResetRef']>
+    readonly buildCardProps: UnwrapRef<typeof import('./composables/useBuildCardStats')['buildCardProps']>
     readonly buildDemoBundleInstallStats: UnwrapRef<typeof import('./composables/useBundleInstallStats')['buildDemoBundleInstallStats']>
     readonly buildDemoReleaseLive: UnwrapRef<typeof import('./composables/useReleaseLive')['buildDemoReleaseLive']>
     readonly buildDemoUpdateDeliveryStats: UnwrapRef<typeof import('./composables/useUpdateDeliveryStats')['buildDemoUpdateDeliveryStats']>
@@ -457,6 +463,7 @@ declare module 'vue' {
     readonly eagerComputed: UnwrapRef<typeof import('@vueuse/core')['eagerComputed']>
     readonly effectScope: UnwrapRef<typeof import('vue')['effectScope']>
     readonly extendRef: UnwrapRef<typeof import('@vueuse/core')['extendRef']>
+    readonly fetchBuildRequestRows: UnwrapRef<typeof import('./composables/useBuildCardStats')['fetchBuildRequestRows']>
     readonly formatLegacyPluginVersions: UnwrapRef<typeof import('./composables/useReleaseLive')['formatLegacyPluginVersions']>
     readonly getCurrentInstance: UnwrapRef<typeof import('vue')['getCurrentInstance']>
     readonly getCurrentScope: UnwrapRef<typeof import('vue')['getCurrentScope']>
