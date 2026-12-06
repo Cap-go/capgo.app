@@ -4,7 +4,7 @@ import type { Database } from '~/types/database.types'
 import { VueDatePicker } from '@vuepic/vue-datepicker'
 import { useDark, useNow } from '@vueuse/core'
 import dayjs from 'dayjs'
-import { computed, h, nextTick, ref, watch } from 'vue'
+import { computed, h, nextTick, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import IconArrowPath from '~icons/heroicons/arrow-path'
@@ -20,6 +20,7 @@ import ApiKeyHiddenScopeNotice from '~/components/ApiKeyHiddenScopeNotice.vue'
 import FormField from '~/components/forms/FormField.vue'
 import RoleCapabilitiesHint from '~/components/forms/RoleCapabilitiesHint.vue'
 import ChannelPermissionOverridesPanel from '~/components/permissions/ChannelPermissionOverridesPanel.vue'
+import { useAnchorPopover } from '~/composables/useAnchorPopover'
 import {
   clearApiKeyScopeFilters,
   confirmApiKeyDeletion,
@@ -72,8 +73,6 @@ interface ScopeBadgeItem {
 interface ScopePickerState {
   title: string
   items: ScopeBadgeItem[]
-  x: number
-  y: number
   width: number
 }
 
@@ -110,6 +109,17 @@ const hasUserChangedScopeFilters = ref(false)
 const hasInitialScopeFilterInUrl = new URLSearchParams(window.location.search).has('filter')
 const defaultScopeFilterKey = ref<string | null>(null)
 const scopePicker = ref<ScopePickerState | null>(null)
+const scopePickerPanel = shallowRef<HTMLElement | null>(null)
+const scopePickerTrigger = shallowRef<HTMLButtonElement | null>(null)
+// Shared anchored-panel behavior: placement between the native bars and keyboard,
+// outside click, Escape, and repositioning on scroll, resize and keyboard changes.
+const {
+  isOpen: scopePickerOpen,
+  popoverStyle: scopePickerStyle,
+  openPanel: openScopePanel,
+  closePanel: closeScopePanel,
+  updatePopoverPosition: placeScopePicker,
+} = useAnchorPopover({ triggerRef: scopePickerTrigger, popoverRef: scopePickerPanel, defaultWidth: 340 })
 const scopePickerQuery = ref('')
 const capgo = useConsole()
 const keys = ref<ApiKeyRow[]>([])
@@ -368,6 +378,7 @@ function isScopeItemActive(item: ScopeBadgeItem) {
 }
 
 function closeScopePicker() {
+  closeScopePanel()
   scopePicker.value = null
   scopePickerQuery.value = ''
 }
@@ -381,25 +392,23 @@ function selectScopeItem(item: ScopeBadgeItem) {
 }
 
 function openScopePicker(event: MouseEvent, label: string, items: ScopeBadgeItem[]) {
-  const trigger = event.currentTarget as HTMLElement
-  const rect = trigger.getBoundingClientRect()
-  const width = Math.min(340, window.innerWidth - 32)
-  const estimatedHeight = Math.min(384, 76 + items.length * 44)
-  const x = Math.min(Math.max(16, rect.left), window.innerWidth - width - 16)
-  const belowY = rect.bottom + 8
-  const y = belowY + estimatedHeight <= window.innerHeight
-    ? belowY
-    : Math.max(16, rect.top - estimatedHeight - 8)
-
+  scopePickerTrigger.value = event.currentTarget as HTMLButtonElement
   scopePicker.value = {
     title: `${capitalizeLabel(label)} (${items.length})`,
     items,
-    x,
-    y,
-    width,
+    width: Math.min(340, window.innerWidth - 32),
   }
   scopePickerQuery.value = ''
+  void openScopePanel()
 }
+
+// Outside click or Escape closed the panel: drop the picker state too.
+watch(scopePickerOpen, (open) => {
+  if (!open) {
+    scopePicker.value = null
+    scopePickerQuery.value = ''
+  }
+})
 
 const filteredScopePickerItems = computed(() => {
   if (!scopePicker.value)
@@ -410,6 +419,12 @@ const filteredScopePickerItems = computed(() => {
     return scopePicker.value.items
 
   return scopePicker.value.items.filter(item => item.label.toLowerCase().includes(query))
+})
+
+// A search changes the list height: re-place once it renders.
+watch(filteredScopePickerItems, () => {
+  if (scopePicker.value)
+    void nextTick(placeScopePicker)
 })
 
 function renderScopeBadges(items: ScopeBadgeItem[], visibleCount: number, overflowLabel: string) {
@@ -1855,18 +1870,19 @@ getKeys()
 
       <Teleport to="body">
         <div
-          v-if="scopePicker"
+          v-if="scopePicker && scopePickerOpen"
           class="fixed inset-0 z-40"
           @click="closeScopePicker"
         />
         <div
-          v-if="scopePicker"
-          class="fixed z-50 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-800"
-          :style="{ left: `${scopePicker.x}px`, top: `${scopePicker.y}px`, width: `${scopePicker.width}px` }"
+          v-if="scopePicker && scopePickerOpen"
+          ref="scopePickerPanel"
+          class="fixed z-50 flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-800"
+          :style="{ ...scopePickerStyle, width: `${scopePicker.width}px` }"
           role="dialog"
           :aria-label="scopePicker.title"
         >
-          <div class="flex items-center justify-between gap-3 border-b border-slate-200 px-3 py-2 dark:border-slate-700">
+          <div class="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 px-3 py-2 dark:border-slate-700">
             <h2 class="min-w-0 truncate text-sm font-semibold text-slate-800 dark:text-slate-100">
               {{ scopePicker.title }}
             </h2>
@@ -1879,7 +1895,7 @@ getKeys()
               <IconXMark class="size-4" />
             </button>
           </div>
-          <div v-if="scopePicker.items.length > 8" class="border-b border-slate-200 p-2 dark:border-slate-700">
+          <div v-if="scopePicker.items.length > 8" class="shrink-0 border-b border-slate-200 p-2 dark:border-slate-700">
             <label for="scope-picker-search" class="sr-only">{{ t('search-scope-items') }}</label>
             <input
               id="scope-picker-search"
@@ -1890,7 +1906,7 @@ getKeys()
               :aria-label="t('search-scope-items')"
             >
           </div>
-          <ul class="max-h-80 overflow-y-auto p-2">
+          <ul class="max-h-80 min-h-0 overflow-y-auto p-2">
             <li v-for="item in filteredScopePickerItems" :key="`${item.type ?? 'item'}-${item.id}`">
               <button
                 type="button"

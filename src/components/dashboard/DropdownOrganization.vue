@@ -9,6 +9,7 @@ import IconPlus from '~icons/lucide/plus'
 import IconSearch from '~icons/lucide/search'
 import IconSettings from '~icons/lucide/settings'
 import IconDown from '~icons/material-symbols/keyboard-arrow-down-rounded'
+import { useAnchorPlacement } from '~/composables/useAnchorPopover'
 import { useConsole } from '~/services/console'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { resolveImagePath } from '~/services/storage'
@@ -37,7 +38,6 @@ const menu = useTemplateRef<HTMLElement>('orgSwitcherMenu')
 const menuOpen = ref(false)
 const compactMenuOpen = ref(false)
 const organizationSearch = ref('')
-const compactMenuStyle = ref<Record<string, string>>({})
 const hasVisibleOrganizations = computed(() => organizationStore.organizations.length > 0)
 const currentLabel = computed(() => currentOrganization.value?.name ?? t('select-organization'))
 const currentAppId = computed(() => {
@@ -94,62 +94,46 @@ function refreshOnVisibilityChange() {
 
 onClickOutside(dropdown, () => closeDropdown({ restoreFocus: false }), { ignore: [menu] })
 
-let compactMenuListenersBound = false
 let compactMenuResizeObserver: ResizeObserver | undefined
 
-function placeCompactMenu() {
+function compactMenuTrigger() {
   const trigger = dropdown.value?.querySelector('summary')
-  if (!(trigger instanceof HTMLElement))
-    return
-
-  const rail = trigger.closest('#sidebar')
-  const rect = (rail instanceof HTMLElement ? rail : trigger).getBoundingClientRect()
-  const menuWidth = Math.max(menu.value?.offsetWidth || 288, 288)
-  const menuHeight = menu.value?.offsetHeight || 0
-  const left = Math.max(8, Math.min(rect.right + 8, window.innerWidth - menuWidth - 8))
-  let top = trigger.getBoundingClientRect().top
-  if (menuHeight && top + menuHeight > window.innerHeight - 8) {
-    top = Math.max(8, window.innerHeight - menuHeight - 8)
-  }
-  compactMenuStyle.value = {
-    top: `${Math.round(top)}px`,
-    left: `${Math.round(left)}px`,
-  }
+  return trigger instanceof HTMLElement ? trigger : null
 }
 
-function onCompactMenuReposition() {
-  if (compactMenuOpen.value)
-    placeCompactMenu()
-}
-
-function onCompactMenuScroll(event: Event) {
-  const target = event.target
-  if (target instanceof Node && menu.value?.contains(target))
-    return
-  onCompactMenuReposition()
-}
+// Shared placement (useAnchorPlacement): beside the sidebar rail, top-aligned with
+// the trigger, kept between the native bars and keyboard with its height capped.
+const { style: compactMenuStyle, update: placeCompactMenu } = useAnchorPlacement({
+  anchor: compactMenuTrigger,
+  sideAnchor: () => {
+    const rail = compactMenuTrigger()?.closest('#sidebar')
+    return rail instanceof HTMLElement ? rail : null
+  },
+  panelRef: menu,
+  active: () => compactMenuOpen.value,
+  defaultWidth: 288,
+  side: 'end',
+  margin: 8,
+  // Design cap: min(34rem, 70vh), as on the class.
+  maxHeight: () => Math.min(544, window.innerHeight * 0.7),
+})
 
 function bindCompactMenuListeners() {
-  if (compactMenuListenersBound)
+  if (compactMenuResizeObserver)
     return
-  window.addEventListener('resize', onCompactMenuReposition)
-  window.addEventListener('scroll', onCompactMenuScroll, true)
   const rail = dropdown.value?.closest('#sidebar')
   if (rail instanceof HTMLElement) {
-    compactMenuResizeObserver = new ResizeObserver(onCompactMenuReposition)
+    compactMenuResizeObserver = new ResizeObserver(() => {
+      if (compactMenuOpen.value)
+        placeCompactMenu()
+    })
     compactMenuResizeObserver.observe(rail)
   }
-  compactMenuListenersBound = true
 }
 
 function unbindCompactMenuListeners() {
-  if (!compactMenuListenersBound)
-    return
-  window.removeEventListener('resize', onCompactMenuReposition)
-  window.removeEventListener('scroll', onCompactMenuScroll, true)
   compactMenuResizeObserver?.disconnect()
   compactMenuResizeObserver = undefined
-  compactMenuListenersBound = false
 }
 
 async function onDropdownToggle() {

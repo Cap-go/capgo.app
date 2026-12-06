@@ -35,6 +35,16 @@
   }
 }
 
+/* Native <dialog> opened with showModal(): it sits in the browser top layer,
+   centered on the whole viewport, so it would run under the native navbar and
+   tabbar. Center it in the band between them instead. Unlayered to win over
+   Tailwind's max-h utilities; 90dvh keeps the web cap. */
+dialog:modal {
+  top: calc(var(--overlay-inset-top) + 1rem);
+  bottom: calc(var(--overlay-inset-bottom) + 1rem);
+  max-height: min(90dvh, calc(100dvh - var(--overlay-inset-top) - var(--overlay-inset-bottom) - 2rem));
+}
+
 /* daisyUI modals: unlayered on purpose, to win over daisyUI's own sizing. */
 .d-modal {
   padding-top: calc(var(--overlay-inset-top) + 1rem);

@@ -6,6 +6,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'v
 import { useI18n } from 'vue-i18n'
 import CalendarDaysIcon from '~icons/heroicons/calendar-days'
 import ChevronDownIcon from '~icons/heroicons/chevron-down'
+import { useAnchorPlacement } from '~/composables/useAnchorPopover'
 import { formatLocalDateTime } from '~/services/date'
 import {
   clampDateRange,
@@ -102,7 +103,6 @@ const returnFocusTarget = ref<HTMLElement | null>(null)
 const positionAnchor = ref<HTMLElement | null>(null)
 const draftMode = ref<DateRangePreset>(props.mode)
 const pickerRange = ref<Date[] | null>(null)
-const popoverStyle = ref<Record<string, string>>({})
 
 const boundFields = computed(() => [
   { id: 'start', label: t('start'), value: pickerRange.value?.[0] },
@@ -142,24 +142,16 @@ const effectiveMaxDate = computed(() => {
   return isOpen.value ? new Date() : undefined
 })
 
-function updatePopoverPosition() {
-  const anchor = positionAnchor.value?.isConnected ? positionAnchor.value : triggerRef.value
-  if (!anchor)
-    return
-  const rect = anchor.getBoundingClientRect()
-  const margin = 12
-  const width = popoverRef.value?.offsetWidth || Math.min(552, window.innerWidth - margin * 2)
-  const height = popoverRef.value?.offsetHeight || 0
-  // Right-align with the trigger, but never spill past either viewport edge.
-  const left = Math.min(Math.max(margin, rect.right - width), window.innerWidth - width - margin)
-  let top = rect.bottom + 8
-  if (height && top + height > window.innerHeight - margin)
-    top = Math.max(margin, Math.min(rect.top - height - 8, window.innerHeight - height - margin))
-  popoverStyle.value = {
-    top: `${Math.round(top)}px`,
-    left: `${Math.round(Math.max(margin, left))}px`,
-  }
-}
+// Shared placement (useAnchorPlacement): right-aligned under the invoker, kept
+// between the native bars and keyboard, height capped to that band so the
+// footer (Apply) stays reachable, repositioned on scroll/resize/keyboard.
+const { style: placementStyle, update: updatePopoverPosition } = useAnchorPlacement({
+  anchor: () => positionAnchor.value?.isConnected ? positionAnchor.value : triggerRef.value,
+  panelRef: popoverRef,
+  active: () => isOpen.value,
+  defaultWidth: Math.min(552, window.innerWidth - 24),
+  align: 'end',
+})
 
 function closePicker() {
   if (!isOpen.value)
@@ -198,22 +190,13 @@ onKeyStroke('Escape', (e) => {
   closePicker()
 })
 
-function onViewportChange() {
-  if (isOpen.value)
-    updatePopoverPosition()
-}
-
 onMounted(() => {
   syncThemeFromHtml()
   prefersDarkQuery?.addEventListener('change', syncThemeFromHtml)
-  window.addEventListener('resize', onViewportChange)
-  window.addEventListener('scroll', onViewportChange, true)
 })
 
 onUnmounted(() => {
   prefersDarkQuery?.removeEventListener('change', syncThemeFromHtml)
-  window.removeEventListener('resize', onViewportChange)
-  window.removeEventListener('scroll', onViewportChange, true)
 })
 
 function syncDraftFromProps() {
@@ -348,7 +331,7 @@ function presetButtonClass(active: boolean, disabled: boolean) {
         :aria-label="`${t('date-range')}: ${triggerLabel}`"
         class="date-range-popover fixed z-[100] m-0 w-[min(34.5rem,calc(100vw-1.5rem))] overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl border p-0"
         :data-capgo-surface="isDark ? 'dark' : 'light'"
-        :style="popoverStyle"
+        :style="placementStyle"
       >
         <div class="flex flex-col md:flex-row">
           <div class="date-range-sidebar flex w-full shrink-0 flex-col border-b md:w-36 md:border-b-0 md:border-r">
