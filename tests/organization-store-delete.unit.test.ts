@@ -879,16 +879,23 @@ describe('organization store eviction and fallback selection', () => {
 
     const { useOrganizationStore } = await import('../src/stores/organization.ts')
     const store = useOrganizationStore(createPinia())
-    const initialWait = store.awaitInitialLoad()
+    let initialWaitSettled = false
+    const initialWait = store.awaitInitialLoad().then(() => {
+      initialWaitSettled = true
+    })
     await store.fetchOrganizations()
 
-    await expect(initialWait).rejects.toThrow('catalog timeout')
+    await Promise.resolve()
+    expect(initialWaitSettled).toBe(false)
     expect(store.appsCatalogError).toBe('catalog timeout')
+    expect(store.appsCatalogLoading).toBe(false)
     expect(store.appsCatalogVersion).toBe(0)
 
     await store.retryAppsCatalogLoad()
-    await expect(store.awaitInitialLoad()).resolves.toBe(true)
+    await initialWait
+    expect(initialWaitSettled).toBe(true)
     expect(store.appsCatalogError).toBeNull()
+    expect(store.appsCatalogLoading).toBe(false)
     expect(store.appsCatalogVersion).toBe(1)
     expect(store.getOrgByAppId('com.retry.app')?.gid).toBe('org-retry')
   })

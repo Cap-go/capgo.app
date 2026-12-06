@@ -52,12 +52,36 @@ async function resolveAppOrganization(targetAppId: string) {
     return
   }
 
+  if (organizationStore.appsCatalogError) {
+    resolvedAppId.value = ''
+    appOrganizationError.value = t('error-loading-data')
+    isResolvingAppOrganization.value = false
+    return
+  }
+
+  if (organizationStore.appsCatalogLoading) {
+    resolvedAppId.value = ''
+    appOrganizationError.value = null
+    isResolvingAppOrganization.value = true
+    return
+  }
+
   isResolvingAppOrganization.value = true
   appOrganizationError.value = null
   try {
     await organizationStore.awaitInitialLoad()
     if (run !== appOrganizationResolveRun || appId.value !== targetAppId)
       return
+
+    if (organizationStore.appsCatalogError) {
+      resolvedAppId.value = ''
+      appOrganizationError.value = t('error-loading-data')
+      return
+    }
+    if (organizationStore.appsCatalogLoading) {
+      resolvedAppId.value = ''
+      return
+    }
 
     const appOrganization = organizationStore.getOrgByAppId(targetAppId)
     if (appOrganization && organizationStore.currentOrganization?.gid !== appOrganization.gid)
@@ -71,14 +95,14 @@ async function resolveAppOrganization(targetAppId: string) {
     appOrganizationError.value = t('error-loading-data')
   }
   finally {
-    if (run === appOrganizationResolveRun && appId.value === targetAppId)
+    if (run === appOrganizationResolveRun && appId.value === targetAppId && !organizationStore.appsCatalogLoading)
       isResolvingAppOrganization.value = false
   }
 }
 
 async function retryAppOrganizationResolution() {
   const targetAppId = appId.value
-  if (!targetAppId || isResolvingAppOrganization.value)
+  if (!targetAppId || isResolvingAppOrganization.value || organizationStore.appsCatalogLoading)
     return
   appOrganizationError.value = null
   isResolvingAppOrganization.value = true
@@ -86,16 +110,30 @@ async function retryAppOrganizationResolution() {
     await organizationStore.retryAppsCatalogLoad()
   }
   catch {
-    // resolveAppOrganization inspects awaitInitialLoad() and sets appOrganizationError.
+    if (appId.value === targetAppId) {
+      resolvedAppId.value = ''
+      appOrganizationError.value = t('error-loading-data')
+      isResolvingAppOrganization.value = false
+    }
+    return
   }
   if (appId.value !== targetAppId)
     return
   await resolveAppOrganization(targetAppId)
 }
 
-watch([appId, () => organizationStore.appsCatalogVersion], ([targetAppId]) => {
-  void resolveAppOrganization(targetAppId)
-}, { immediate: true })
+watch(
+  [
+    appId,
+    () => organizationStore.appsCatalogVersion,
+    () => organizationStore.appsCatalogError,
+    () => organizationStore.appsCatalogLoading,
+  ],
+  ([targetAppId]) => {
+    void resolveAppOrganization(targetAppId)
+  },
+  { immediate: true },
+)
 
 const appTabs = computed<Tab[]>(() => baseAppTabs)
 
@@ -120,7 +158,11 @@ const isUnpaidStateRoute = computed(() => {
 // Replace the page with the unpaid state when the org is unpaid and the route
 // supports it. The RouterView is not rendered, so the page loads no data.
 const canEvaluatePaymentGate = computed(() => {
-  return !isResolvingAppOrganization.value && !appOrganizationError.value && (!appId.value || resolvedAppId.value === appId.value)
+  return !isResolvingAppOrganization.value
+    && !organizationStore.appsCatalogLoading
+    && !organizationStore.appsCatalogError
+    && !appOrganizationError.value
+    && (!appId.value || resolvedAppId.value === appId.value)
 })
 
 const showUnpaidState = computed(() => {

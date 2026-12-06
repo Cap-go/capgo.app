@@ -25,6 +25,8 @@ const orgState = reactive({
   currentOrganization: { gid: 'org-unpaid' } as { gid: string } | undefined,
   currentOrganizationFailed: true,
   appsCatalogVersion: 0,
+  appsCatalogError: null as string | null,
+  appsCatalogLoading: false,
 })
 
 vi.mock('vue-router', () => ({
@@ -45,6 +47,12 @@ vi.mock('~/stores/organization', () => ({
     },
     get appsCatalogVersion() {
       return orgState.appsCatalogVersion
+    },
+    get appsCatalogError() {
+      return orgState.appsCatalogError
+    },
+    get appsCatalogLoading() {
+      return orgState.appsCatalogLoading
     },
     awaitInitialLoad: mocks.awaitInitialLoad,
     retryAppsCatalogLoad: mocks.retryAppsCatalogLoad,
@@ -102,6 +110,8 @@ describe('app layout and getting-started recovery after catalog load error', () 
     orgState.currentOrganization = { gid: 'org-unpaid' }
     orgState.currentOrganizationFailed = true
     orgState.appsCatalogVersion = 0
+    orgState.appsCatalogError = null
+    orgState.appsCatalogLoading = false
     mocks.getOrgByAppId.mockReturnValue({ gid: 'org-paid' })
     mocks.setCurrentOrganization.mockImplementation((gid: string) => {
       orgState.currentOrganization = { gid }
@@ -115,8 +125,11 @@ describe('app layout and getting-started recovery after catalog load error', () 
     document.body.innerHTML = ''
   })
 
-  it('blocks false unpaid gating when catalog fails and resolves the app org on Retry in app.vue', async () => {
-    mocks.awaitInitialLoad.mockRejectedValueOnce(new Error('catalog down'))
+  it('blocks false unpaid gating on both initial and later catalog failures and resolves the app org on Retry in app.vue', async () => {
+    // Even if awaitInitialLoad() already resolved from an earlier load, a failed refresh sets appsCatalogError
+    // and must keep payment gating closed until Retry succeeds.
+    mocks.awaitInitialLoad.mockResolvedValue(true)
+    orgState.appsCatalogError = 'catalog refresh failed'
 
     document.body.innerHTML = '<div id="app"></div>'
     app = createApp(AppLayout)
@@ -131,9 +144,9 @@ describe('app layout and getting-started recovery after catalog load error', () 
     const errorEl = document.querySelector('[data-test="app-org-resolve-error"]')
     expect(errorEl?.getAttribute('role')).toBe('alert')
 
-    // Clicking Retry reloads catalog and switches to org-paid cleanly.
-    mocks.awaitInitialLoad.mockResolvedValue(true)
+    // Clicking Retry reloads catalog, clears appsCatalogError, and switches to org-paid cleanly.
     mocks.retryAppsCatalogLoad.mockImplementationOnce(async () => {
+      orgState.appsCatalogError = null
       orgState.appsCatalogVersion += 1
     })
 

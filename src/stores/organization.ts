@@ -150,6 +150,7 @@ export const useOrganizationStore = defineStore('organization', () => {
   const _appsByAppId: Ref<Map<string, OrganizationApp>> = ref(new Map())
   const initialLoad = createResettableDeferred<boolean>()
   const appsCatalogError = ref<string | null>(null)
+  const appsCatalogLoading = ref(false)
   const appsCatalogVersion = ref(0)
   // When the app catalog (_appsByOrgId) was last loaded from the API; 0 = never.
   const _appsCatalogLoadedAt = ref(0)
@@ -458,12 +459,14 @@ export const useOrganizationStore = defineStore('organization', () => {
       _organizationsByAppId.value = new Map()
       _appsByOrgId.value = new Map()
       _appsByAppId.value = new Map()
+      appsCatalogLoading.value = false
       appsCatalogVersion.value += 1
       initialLoad.resolve(true)
       return
     }
 
     const catalogLoadRun = ++organizationAppCatalogLoadRun
+    appsCatalogLoading.value = true
     // Paged: the API caps one request at CONSOLE_PAGE_ROWS rows.
     const { error, data } = await readAllConsoleRows<{
       app_id: string
@@ -484,7 +487,7 @@ export const useOrganizationStore = defineStore('organization', () => {
       console.error('Cannot get app apps for org store', error)
       if (catalogLoadRun === organizationAppCatalogLoadRun) {
         appsCatalogError.value = error instanceof Error ? error.message : 'Failed to load organization apps'
-        initialLoad.reject(error)
+        appsCatalogLoading.value = false
       }
       return
     }
@@ -507,6 +510,7 @@ export const useOrganizationStore = defineStore('organization', () => {
       if (!requestedOrganizationsById.has(app.owner_org)) {
         console.error(`Cannot find organization for app`, app)
         appsCatalogError.value = `Cannot find organization for app ${app.app_id}`
+        appsCatalogLoading.value = false
         initialLoad.reject(`Cannot find organization for app ${app}`)
         return
       }
@@ -533,6 +537,7 @@ export const useOrganizationStore = defineStore('organization', () => {
     appsCatalogOrgAppCounts = new Map(activeOrganizations.map(org => [org.gid, org.app_count ?? 0]))
     _appsCatalogLoadedAt.value = activeOrganizations.length > 0 ? Date.now() : 0
     appsCatalogError.value = null
+    appsCatalogLoading.value = false
     appsCatalogVersion.value += 1
     if (loadImages)
       void loadOrganizationAppIcons(Array.from(appsByAppId.values()), appIconLoadRun)
@@ -804,6 +809,7 @@ export const useOrganizationStore = defineStore('organization', () => {
       _appsByAppId.value = new Map()
       _appsCatalogLoadedAt.value = 0
       appsCatalogError.value = null
+      appsCatalogLoading.value = false
       appsCatalogVersion.value = 0
       appsCatalogOrgAppCounts = new Map()
       organizationAppCatalogLoadRun += 1
@@ -1138,6 +1144,7 @@ export const useOrganizationStore = defineStore('organization', () => {
     upsertOrganizationApp,
     awaitInitialLoad,
     appsCatalogError,
+    appsCatalogLoading,
     appsCatalogVersion,
     retryAppsCatalogLoad,
     updateAppOnboarding,
