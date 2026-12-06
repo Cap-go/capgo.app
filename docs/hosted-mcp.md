@@ -79,7 +79,7 @@ After editing a published skill, run `bun run generate:mcp-skills` and commit `c
    - The API key is stored encrypted with AES-GCM, using a key derived from the code, so a database dump alone cannot recover it.
 8. The client exchanges the code and its `code_verifier` at `/mcp/oauth/token`. The `access_token` it receives is that API key, with `expires_in` and a `refresh_token`. `expires_in` is about 5 minutes shorter than the key's real expiry, so clients refresh while the key still works.
 9. `grant_type=refresh_token` returns the same API key with its expiry pushed out by the lifetime the user picked at consent (at most 90 days, and never past the strictest max key lifetime of the orgs the key is bound to). Each refresh rotates the refresh token: the old one stops working. A refresh token expires 30 days after its access token, and stops working as soon as the key is deleted.
-10. To revoke access, delete the key on the API keys page or call `/mcp/oauth/revoke` (RFC 7009) with the access token or the refresh token. Revoking either deletes the key.
+10. To revoke access, delete the key on the API keys page or call `/mcp/oauth/revoke` (RFC 7009) with the access token, the refresh token, or the refresh token that the last refresh replaced (so a revoke racing a refresh still works). Revoking deletes the key, unless the key was regenerated since the grant: the replacement key belongs to the user and is kept.
 
 ## MCP Events
 

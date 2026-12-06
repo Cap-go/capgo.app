@@ -376,13 +376,14 @@ async function issueRefreshToken(c: McpContext, requestId: string, accessToken: 
   try {
     const refreshHash = await sha256Hex(refreshToken)
     const encrypted = await encryptWithCode(accessToken, refreshToken)
+    const grantedKeyHash = await sha256Hex(accessToken)
     const updated = await withPg(c, async (pg) => {
       const { rowCount } = await pg.query(
         `UPDATE public.mcp_oauth_requests
          SET refresh_token_hash = $2, encrypted_refresh_token = $3, apikey_lifetime_seconds = $4,
-             refresh_expires_at = $5::timestamptz + make_interval(secs => $6)
+             refresh_expires_at = $5::timestamptz + make_interval(secs => $6), granted_key_hash = $7
          WHERE id = $1 AND status = 'exchanged'`,
-        [requestId, refreshHash, encrypted, lifetimeSeconds, apikeyExpiresAt, REFRESH_TOKEN_GRACE_SECONDS],
+        [requestId, refreshHash, encrypted, lifetimeSeconds, apikeyExpiresAt, REFRESH_TOKEN_GRACE_SECONDS, grantedKeyHash],
       )
       return (rowCount ?? 0) > 0
     })
@@ -399,6 +400,13 @@ async function tokenIsCurrentKey(key: string | null, keyHash: string | null, tok
   if (key !== null && timingSafeEqual(key, token))
     return true
   return keyHash !== null && timingSafeEqual(keyHash, await sha256Hex(token))
+}
+
+/** True when the key's current value hashes to `expectedHash` (SHA-256 hex). */
+async function keyHasHash(key: string | null, keyHash: string | null, expectedHash: string): Promise<boolean> {
+  if (keyHash !== null && timingSafeEqual(keyHash, expectedHash))
+    return true
+  return key !== null && timingSafeEqual(await sha256Hex(key), expectedHash)
 }
 
 interface RefreshedGrant {
@@ -478,9 +486,9 @@ async function handleRefreshGrant(c: McpContext, params: Record<string, string>)
     await tx.query(
       `UPDATE public.mcp_oauth_requests
        SET refresh_token_hash = $2, encrypted_refresh_token = $3, refreshed_at = now(),
-           refresh_expires_at = $4::timestamptz + make_interval(secs => $5)
+           refresh_expires_at = $4::timestamptz + make_interval(secs => $5), previous_refresh_token_hash = $6
        WHERE id = $1`,
-      [row.id, nextRefreshHash, encrypted, apikeyExpiresAt, REFRESH_TOKEN_GRACE_SECONDS],
+      [row.id, nextRefreshHash, encrypted, apikeyExpiresAt, REFRESH_TOKEN_GRACE_SECONDS, refreshHash],
     )
     if (!isClientIdMetadataUrl(row.client_id))
       await tx.query(`UPDATE public.mcp_oauth_clients SET last_used_at = now() WHERE client_id = $1`, [row.client_id])
@@ -584,21 +592,22 @@ app.post(`${MCP_OAUTH_PATH}/revoke`, async (c) => {
     await withPg(c, pg => withPgTransaction(pg, async (tx) => {
       // Lock the grant and key rows before deleting the key, like the refresh grant does, so a concurrent refresh,
       // expiry edit or regeneration waits instead of deadlocking or slipping in between the check and the delete.
-      const { rows: refreshRows } = await tx.query<{ apikey_id: number, encrypted_refresh_token: string | null, key: string | null, key_hash: string | null }>(
-        `SELECT r.apikey_id, r.encrypted_refresh_token, a.key, a.key_hash
+      // The current refresh token, or the one a concurrent refresh just rotated out, revokes the whole grant.
+      const { rows: refreshRows } = await tx.query<{ apikey_id: number, granted_key_hash: string | null, key: string | null, key_hash: string | null }>(
+        `SELECT r.apikey_id, r.granted_key_hash, a.key, a.key_hash
          FROM public.mcp_oauth_requests r
          JOIN public.apikeys a ON a.id = r.apikey_id
-         WHERE r.refresh_token_hash = $1
+         WHERE r.refresh_token_hash = $1 OR r.previous_refresh_token_hash = $1
          FOR UPDATE OF r, a`,
         [tokenHash],
       )
-      const refreshGrant = refreshRows[0]
-      if (refreshGrant) {
-        // A refresh token revokes its whole grant, but only while the key still holds the value it re-issues:
-        // after a regeneration the replacement key belongs to the user, not to this grant.
-        const accessToken = refreshGrant.encrypted_refresh_token ? await decryptWithCode(refreshGrant.encrypted_refresh_token, token) : null
-        if (accessToken && await tokenIsCurrentKey(refreshGrant.key, refreshGrant.key_hash, accessToken))
-          await tx.query(`DELETE FROM public.apikeys WHERE id = $1`, [refreshGrant.apikey_id])
+      if (refreshRows.length > 0) {
+        for (const grant of refreshRows) {
+          // Delete the key only while it still has the value this grant re-issues: after a regeneration the
+          // replacement key belongs to the user, not to this grant.
+          if (grant.granted_key_hash && await keyHasHash(grant.key, grant.key_hash, grant.granted_key_hash))
+            await tx.query(`DELETE FROM public.apikeys WHERE id = $1`, [grant.apikey_id])
+        }
         return
       }
       await tx.query(

@@ -208,6 +208,20 @@ describe.skipIf(!USE_CLOUDFLARE)('hosted MCP OAuth flow', () => {
     await expect(refreshed.json()).resolves.toMatchObject({ error: 'invalid_grant' })
   })
 
+  it('revokes the grant with a refresh token that a refresh just rotated out', async () => {
+    const { clientId, key, refreshToken } = await completeGrant()
+    const refreshed = await tokenRequest({ grant_type: 'refresh_token', refresh_token: refreshToken, client_id: clientId })
+    expect(refreshed.status, await refreshed.clone().text()).toBe(200)
+    const { refresh_token: rotated } = await refreshed.json() as { refresh_token: string }
+
+    const revoke = await revokeRequest(refreshToken)
+    expect(revoke.status).toBe(200)
+    const afterRevoke = await mcp(key, { jsonrpc: '2.0', id: 1, method: 'tools/list' })
+    expect(afterRevoke.status).toBe(401)
+    const refreshAfterRevoke = await tokenRequest({ grant_type: 'refresh_token', refresh_token: rotated, client_id: clientId })
+    expect(refreshAfterRevoke.status).toBe(400)
+  })
+
   it('ends the refresh grant when the API key is regenerated', async () => {
     const { clientId, id, refreshToken } = await completeGrant()
 
