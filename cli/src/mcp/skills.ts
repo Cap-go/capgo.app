@@ -1,8 +1,8 @@
 import type { McpServer, ProtocolEra } from '@modelcontextprotocol/server'
 import { INVALID_PARAMS, ProtocolError, ResourceNotFoundError } from '@modelcontextprotocol/server'
 import { z } from 'zod'
-import { getSkillInputSchema, getSkillParamsSchema, listSkillsInputSchema, listSkillsParamsSchema, skillContentSchema, skillSchema } from '../schemas/skills'
-import { getSkill, listSkillResources, listSkills, PUBLIC_CATALOG_CACHE, readSkillResource, SKILLS_EXTENSION } from './skill-catalog'
+import { getSkillInputSchema, getSkillParamsSchema, listSkillsInputSchema, listSkillsOutputSchema, listSkillsParamsSchema, skillContentSchema, skillSchema } from '../schemas/skills'
+import { getSkill, listLibrarySkills, listSkillResources, listSkills, PUBLIC_CATALOG_CACHE, readSkillResource, SKILLS_EXTENSION } from './skill-catalog'
 
 const readAnnotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
 
@@ -39,11 +39,11 @@ export function registerSkillTools(server: McpServer, era: ProtocolEra): void {
 
   server.registerTool('capgo_list_skills', {
     title: 'List Capgo skills',
-    description: 'Discover public Capgo workflow guides for releases, update health, native builds, organizations and CLI usage. Returns skill URIs, frontmatter and file manifests with SHA-256 digests. Read a guide with capgo_get_skill before using its workflow. Works offline without login or a selected project.',
+    description: 'Discover public Capgo skills. skills lists the core workflow guides for releases, update health, native builds, organizations and CLI usage, with file manifests and SHA-256 digests. library lists the full Capacitor and Capgo skill library (plugins, Capacitor upgrades, migrations, live updates across native plugin changes, UI, debugging, security and more); pass query to filter it. Read a guide with capgo_get_skill before using its workflow. Works offline without login or a selected project.',
     inputSchema: listSkillsInputSchema,
-    outputSchema: z.object({ skills: z.array(skillSchema) }),
+    outputSchema: listSkillsOutputSchema,
     annotations: readAnnotations,
-  }, () => toolResult({ skills: listSkills() }))
+  }, ({ query }) => toolResult({ skills: listSkills(), library: listLibrarySkills(query) }))
 
   server.registerTool('capgo_get_skill', {
     title: 'Read Capgo skill',

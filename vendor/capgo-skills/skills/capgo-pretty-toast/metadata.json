@@ -1,0 +1,26 @@
+{
+  "version": "1.0.0",
+  "organization": "Capgo",
+  "date": "December 2026",
+  "abstract": "In-app toast feedback for Capacitor apps with @capgo/capacitor-pretty-toast: native iOS (Dynamic Island morph, SF Symbols, haptics, VoiceOver) and Android (cutout morph, haptics, TalkBack) overlays plus a web DOM renderer. Covers the toast.* API (show, success, error, info, warning, loading, update, promise, dismiss, dismissAll), queueing and force, action buttons, icons, colors, callbacks, accessibility, and patterns for save confirmation, retry, loading-to-result, and optimistic undo.",
+  "triggers": [
+    "toast",
+    "pretty toast",
+    "@capgo/capacitor-pretty-toast",
+    "snackbar",
+    "success message",
+    "error toast",
+    "loading toast",
+    "toast.promise",
+    "undo toast",
+    "in-app notification banner",
+    "replace @capacitor/toast",
+    "dynamic island toast"
+  ],
+  "references": [
+    "https://capgo.app/docs/plugins/pretty-toast/",
+    "https://github.com/Cap-go/capacitor-pretty-toast",
+    "https://www.npmjs.com/package/@capgo/capacitor-pretty-toast",
+    "https://developer.apple.com/sf-symbols/"
+  ]
+}

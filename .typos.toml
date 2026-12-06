@@ -26,6 +26,9 @@ extend-exclude = [
   "*.lock",
   "bun.lockb",
 
+  # Vendored verbatim from Cap-go/capgo-skills (checked upstream; bytes must match the MCP catalog)
+  "vendor/capgo-skills/",
+
   # Generated files
   "*.gen.ts",
   "*.generated.ts",

@@ -12,5 +12,11 @@ export const skillContentSchema = z.object({
   blob: z.string().optional().describe('Base64 file bytes for a binary resource; decode before checking its digest.'),
 })
 
+export const librarySkillSchema = z.object({
+  uri: z.string().describe('Skill URI to pass unchanged to capgo_get_skill.'),
+  name: z.string().describe('Unique skill name.'),
+  description: z.string().describe('When this skill is useful: a short summary without a query, the full description when a query is given.'),
+}).describe('Library skill entry; read it with capgo_get_skill to get its instructions and file manifest.')
+
 // The CLI and hosted MCP publish the same build-time catalog.
-export { getSkill, listSkillResources, listSkills, PUBLIC_CATALOG_CACHE, readSkillResource, SKILLS_EXTENSION } from '../../../../cli/src/mcp/skill-catalog.ts'
+export { getSkill, listLibrarySkills, listSkillResources, listSkills, PUBLIC_CATALOG_CACHE, readSkillResource, SKILLS_EXTENSION } from '../../../../cli/src/mcp/skill-catalog.ts'
