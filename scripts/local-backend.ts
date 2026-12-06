@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
-// `bun run backend` after `supabase:start`: the Supabase edge functions and the
-// Cloudflare Workers side by side; the workers include the QueueDispatcher that
-// drains the queue wakeup outbox, like prod. Stops both when either one exits or on Ctrl+C.
+// `bun run backend` after `supabase:start`: the Cloudflare Workers, plus the one
+// Supabase Edge Function left (`triggers`), where the workers' QueueDispatcher
+// wakes the queue consumers, like prod. Stops both when either one exits or on Ctrl+C.
 import type { ChildProcess } from 'node:child_process'
 import { spawn } from 'node:child_process'
 import { dirname, resolve } from 'node:path'

@@ -95,6 +95,8 @@ fi
 CLOUDFLARE_API_PORT=$((8787 + WORKER_PORT_OFFSET))
 CLOUDFLARE_PLUGIN_PORT=$((8788 + WORKER_PORT_OFFSET))
 CLOUDFLARE_FILES_PORT=$((8789 + WORKER_PORT_OFFSET))
+# S3-compatible front for the files worker's local R2 bucket (scripts/local-s3-r2.ts).
+CLOUDFLARE_S3_PORT=$((8790 + WORKER_PORT_OFFSET))
 CLOUDFLARE_FUNCTION_URL="${CLOUDFLARE_FUNCTION_URL:-http://127.0.0.1:${CLOUDFLARE_API_PORT}}"
 STRIPE_WEBHOOK_SECRET="${STRIPE_WEBHOOK_SECRET:-testsecret}"
 API_INSPECTOR_PORT="${API_INSPECTOR_PORT:-$((9230 + WORKER_PORT_OFFSET))}"
@@ -113,12 +115,13 @@ else
 fi
 mkdir -p "${PERSIST_DIR}"
 
-# Route worker S3 calls through the selected isolated Supabase API endpoint.
-S3_ENDPOINT_TO_USE="${S3_ENDPOINT:-${SUPABASE_URL%/}/storage/v1/s3}"
-# Sign them with that Storage instance's S3 keys, not the MinIO defaults in .env.local.
-S3_ACCESS_KEY_ID_TO_USE="${S3_ACCESS_KEY_ID:-$(get_supabase_status_var 'S3_PROTOCOL_ACCESS_KEY_ID')}"
-S3_SECRET_ACCESS_KEY_TO_USE="${S3_SECRET_ACCESS_KEY:-$(get_supabase_status_var 'S3_PROTOCOL_ACCESS_KEY_SECRET')}"
-S3_REGION_TO_USE="${S3_REGION:-$(get_supabase_status_var 'S3_PROTOCOL_REGION')}"
+# Like prod, S3 calls (presigned uploads, size lookups, deletes) and the files
+# worker's ATTACHMENT_BUCKET binding use the same R2 bucket: the local S3 front
+# serves that bucket. Signatures are not checked there (loopback only).
+S3_ENDPOINT_TO_USE="${S3_ENDPOINT:-http://127.0.0.1:${CLOUDFLARE_S3_PORT}}"
+S3_ACCESS_KEY_ID_TO_USE="${S3_ACCESS_KEY_ID:-local}"
+S3_SECRET_ACCESS_KEY_TO_USE="${S3_SECRET_ACCESS_KEY:-local}"
+S3_REGION_TO_USE="${S3_REGION:-auto}"
 
 WORKERS_PID=''
 QUEUE_DISPATCHER_PID=''
@@ -150,6 +153,8 @@ CLOUDFLARE_FUNCTION_URL=${CLOUDFLARE_FUNCTION_URL}
 FILES_PUBLIC_URL=http://127.0.0.1:${CLOUDFLARE_FILES_PORT}
 STRIPE_WEBHOOK_SECRET=${STRIPE_WEBHOOK_SECRET}
 S3_ENDPOINT=${S3_ENDPOINT_TO_USE}
+S3_SSL=false
+S3_BUCKET=capgo
 # Worker requests must keep the isolated Storage API host instead of their own host.
 S3_REWRITE_LOCAL_ENDPOINT=false
 RATE_LIMIT_API_KEY=999999
@@ -168,6 +173,16 @@ for plugin_state_var in PLUGIN_STATE_KV PLUGIN_STATE_KV_AUTHORITATIVE PLUGIN_STA
   fi
 done
 
+# Callers (E2E: scripts/serve-backend-playwright.ts) can add or override
+# worker variables; appended values win over the ones above.
+if [[ -n "${CLOUDFLARE_WORKERS_EXTRA_ENV_FILE:-}" ]]; then
+  if [[ ! -f "${CLOUDFLARE_WORKERS_EXTRA_ENV_FILE}" ]]; then
+    echo "CLOUDFLARE_WORKERS_EXTRA_ENV_FILE does not exist: ${CLOUDFLARE_WORKERS_EXTRA_ENV_FILE}" >&2
+    exit 1
+  fi
+  cat "${CLOUDFLARE_WORKERS_EXTRA_ENV_FILE}" >> "${RUNTIME_ENV_FILE}"
+fi
+
 for s3_var in S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY S3_REGION; do
   s3_value_var="${s3_var}_TO_USE"
   if [[ -n "${!s3_value_var}" ]]; then
@@ -178,7 +193,7 @@ done
 # One Wrangler multi-config runtime owns the shared local SQLite storage. Two
 # loopback proxies retain the plugin/files ports without opening that storage.
 echo -e "${GREEN}Starting API, Plugin and Files workers in one local runtime...${NC}"
-bun "${ROOT_DIR}/scripts/local-cloudflare-workers.ts" "${ROOT_DIR}" "${RUNTIME_ENV_FILE}" "${PERSIST_DIR}" "${CLOUDFLARE_API_PORT}" "${CLOUDFLARE_PLUGIN_PORT}" "${CLOUDFLARE_FILES_PORT}" "${API_INSPECTOR_PORT}" &
+bun "${ROOT_DIR}/scripts/local-cloudflare-workers.ts" "${ROOT_DIR}" "${RUNTIME_ENV_FILE}" "${PERSIST_DIR}" "${CLOUDFLARE_API_PORT}" "${CLOUDFLARE_PLUGIN_PORT}" "${CLOUDFLARE_FILES_PORT}" "${API_INSPECTOR_PORT}" "${CLOUDFLARE_S3_PORT}" &
 WORKERS_PID=$!
 
 # The QueueDispatcher Durable Object is the only thing that drains the queue
