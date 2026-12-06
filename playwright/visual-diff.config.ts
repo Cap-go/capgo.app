@@ -453,12 +453,10 @@ const BUILD_FIXTURES = [
   { id: '7c0d1b1e-0000-4000-8000-000000000001', app_id: 'com.demo.app', platform: 'android', build_mode: 'debug', status: 'failed', builder_job_id: 'job_failed', last_error: 'Gradle task assembleRelease failed: missing keystore password', created_at: '2026-11-16T15:00:00Z', updated_at: '2026-11-16T15:04:00Z', started_at: '2026-11-16T15:00:20Z', completed_at: '2026-11-16T15:04:00Z' },
 ]
 
-// The build history table moved from the Builds overview to Builds > History.
+// The build history table lives on Builds > History, on main too since #4425, so
+// both phases open it (the before phase reloading the overview never finds a row).
 async function openBuildHistory(page: Page) {
-  if (process.env.VISUAL_DIFF_PHASE === 'after')
-    await page.goto('/app/com.demo.app/builds/history')
-  else
-    await page.reload()
+  await page.goto('/app/com.demo.app/builds/history')
 }
 
 async function prepareBuildsWithResults(page: Page, open: 'table' | 'detail' | 'next-steps', width = 1440) {
