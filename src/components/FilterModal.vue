@@ -80,7 +80,7 @@ onUnmounted(() => {
   <Teleport to="body">
     <div
       v-if="open"
-      class="fixed inset-0 z-[999] flex items-end justify-center p-4 sm:items-center"
+      class="modal-overlay-insets fixed inset-0 z-[999] flex items-end justify-center px-4 sm:items-center"
       role="dialog"
       aria-modal="true"
       :aria-labelledby="titleId"
@@ -96,7 +96,7 @@ onUnmounted(() => {
       <div
         ref="modalBoxRef"
         tabindex="-1"
-        class="dialog-v2-panel relative flex w-full max-w-md flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl outline-none max-h-[calc(100dvh-2rem)] dark:border-slate-700 dark:bg-slate-800"
+        class="dialog-v2-panel relative flex w-full max-w-md flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl outline-none modal-overlay-panel dark:border-slate-700 dark:bg-slate-800"
       >
         <div class="flex items-start gap-4 px-5 pt-5 pb-4">
           <div class="min-w-0 flex-1">
