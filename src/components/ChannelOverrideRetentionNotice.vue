@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { onClickOutside, onKeyStroke } from '@vueuse/core'
-import { nextTick, onUnmounted, ref, useId, useTemplateRef, watch } from 'vue'
+import { useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import IconExternalLink from '~icons/heroicons/arrow-top-right-on-square'
 import IconInformationCircle from '~icons/heroicons/information-circle'
-import { overlayBounds } from '~/utils/overlayBounds'
+import { useAnchorPopover } from '~/composables/useAnchorPopover'
 
 withDefaults(defineProps<{
   /** Optional visible label next to the icon. */
@@ -24,107 +23,44 @@ const CHANNEL_OVERRIDE_RETENTION_DAYS = 90
 
 const docsUrl = 'https://capgo.app/docs/live-updates/channels/'
 const panelId = `channel-override-retention-${useId()}`
-const root = useTemplateRef<HTMLElement>('root')
 const trigger = useTemplateRef<HTMLButtonElement>('trigger')
 const panel = useTemplateRef<HTMLElement>('panel')
-const panelPos = ref({ top: 0, left: 0 })
 
-function close(options?: { restoreFocus?: boolean }) {
-  if (!open.value)
-    return
-  open.value = false
-  if (options?.restoreFocus)
-    nextTick(() => trigger.value?.focus())
-}
-
-onClickOutside(root, (event) => {
-  if (!open.value)
-    return
-  const target = event.target as Node | null
-  if (target && panel.value?.contains(target))
-    return
-  close()
+// Shared anchored-panel behavior: placement between the native bars, outside
+// click, Escape (focus back on the trigger) and reposition on scroll/resize/keyboard.
+const { isOpen, popoverStyle, openPanel, closePanel, togglePanel } = useAnchorPopover({
+  triggerRef: trigger,
+  popoverRef: panel,
+  defaultWidth: 352,
+  align: 'end',
+  // Design cap: min(70vh, 24rem).
+  maxHeight: () => Math.min(window.innerHeight * 0.7, 384),
 })
 
-onKeyStroke('Escape', (event) => {
-  if (!open.value)
-    return
-  event.preventDefault()
-  close({ restoreFocus: true })
+watch(isOpen, (value) => {
+  open.value = value
 })
-
-function placePanel() {
-  const el = root.value
-  if (!el)
+watch(open, (value) => {
+  if (value === isOpen.value)
     return
-
-  const rect = el.getBoundingClientRect()
-  const width = Math.min(window.innerWidth - 16, 352)
-  let left = rect.right - width
-  left = Math.max(8, Math.min(left, window.innerWidth - width - 8))
-
-  const gap = 8
-  const bounds = overlayBounds()
-  // Hard cap: the band between the native bars, set before measuring; the panel scrolls.
-  const maxHeight = Math.max(0, bounds.bottom - bounds.top - 16)
-  if (panel.value)
-    panel.value.style.maxHeight = `min(70vh, 24rem, ${Math.round(maxHeight)}px)`
-  const panelHeight = Math.min(panel.value?.offsetHeight || 220, maxHeight)
-  const spaceBelow = bounds.bottom - rect.bottom - gap
-  const spaceAbove = rect.top - bounds.top - gap
-  const placeAbove = spaceBelow < panelHeight && spaceAbove > spaceBelow
-
-  let top = placeAbove
-    ? Math.round(rect.top - gap - panelHeight)
-    : Math.round(rect.bottom + gap)
-
-  const minTop = bounds.top + 8
-  const maxTop = Math.max(minTop, bounds.bottom - panelHeight - 8)
-  top = Math.max(minTop, Math.min(top, maxTop))
-
-  panelPos.value = { top, left }
-}
-
-function onReposition() {
-  if (open.value)
-    placePanel()
-}
-
-function toggle() {
-  open.value = !open.value
-}
-
-watch(open, async (isOpen) => {
-  window.removeEventListener('scroll', onReposition, true)
-  window.removeEventListener('resize', onReposition)
-  if (!isOpen)
-    return
-
-  await nextTick()
-  placePanel()
-  await nextTick()
-  placePanel()
-  window.addEventListener('scroll', onReposition, true)
-  window.addEventListener('resize', onReposition)
-})
-
-onUnmounted(() => {
-  window.removeEventListener('scroll', onReposition, true)
-  window.removeEventListener('resize', onReposition)
+  if (value)
+    void openPanel()
+  else
+    closePanel()
 })
 </script>
 
 <template>
-  <div ref="root" class="relative inline-flex items-center">
+  <div class="relative inline-flex items-center">
     <button
       ref="trigger"
       type="button"
       class="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md px-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-100 hover:text-gray-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500 focus-visible:ring-offset-2 dark:text-gray-200 dark:hover:bg-gray-700 dark:hover:text-white dark:focus-visible:ring-offset-gray-900"
       :class="showLabel ? 'justify-start' : ''"
-      :aria-expanded="open"
+      :aria-expanded="isOpen"
       :aria-controls="panelId"
       :aria-label="t('channel-override-retention-help')"
-      @click="toggle"
+      @click="togglePanel()"
     >
       <IconInformationCircle class="size-5 shrink-0 text-azure-600 dark:text-azure-300" aria-hidden="true" />
       <span v-if="showLabel">{{ t('channel-override-retention-help') }}</span>
@@ -132,13 +68,13 @@ onUnmounted(() => {
 
     <Teleport to="body">
       <div
-        v-if="open"
+        v-if="isOpen"
         :id="panelId"
         ref="panel"
         role="dialog"
         :aria-label="t('channel-override-retention-title', { days: CHANNEL_OVERRIDE_RETENTION_DAYS })"
-        class="fixed z-[100] max-h-[min(70vh,24rem)] w-[min(100vw-2rem,22rem)] overflow-y-auto rounded-lg border border-gray-200 bg-white p-4 text-left shadow-xl dark:border-gray-600 dark:bg-gray-800"
-        :style="{ top: `${panelPos.top}px`, left: `${panelPos.left}px` }"
+        class="fixed z-[100] w-[min(100vw-2rem,22rem)] overflow-y-auto rounded-lg border border-gray-200 bg-white p-4 text-left shadow-xl dark:border-gray-600 dark:bg-gray-800"
+        :style="popoverStyle"
       >
         <p class="text-sm font-semibold text-gray-900 dark:text-white">
           {{ t('channel-override-retention-title', { days: CHANNEL_OVERRIDE_RETENTION_DAYS }) }}

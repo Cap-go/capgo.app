@@ -10,6 +10,8 @@ export interface UseAnchorPopoverOptions {
   defaultWidth?: number
   /** Horizontal alignment of the panel relative to the trigger. */
   align?: 'start' | 'end'
+  /** Extra height cap in px (e.g. a design max); the band between the native bars always applies. */
+  maxHeight?: () => number
 }
 
 /**
@@ -39,7 +41,7 @@ export function useAnchorPopover(options: UseAnchorPopoverOptions) {
     const maxBottom = bounds.bottom - margin
     // Hard cap: the band between the native bars. Set it on the element before
     // measuring so a cap that just grew (keyboard closed) is the one measured.
-    const maxHeight = Math.max(0, maxBottom - minTop)
+    const maxHeight = Math.max(0, Math.min(maxBottom - minTop, options.maxHeight?.() ?? Number.POSITIVE_INFINITY))
     const panel = popoverRef.value
     if (panel)
       panel.style.maxHeight = `${Math.round(maxHeight)}px`
