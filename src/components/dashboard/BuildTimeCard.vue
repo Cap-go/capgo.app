@@ -5,21 +5,19 @@ import BuildTimeChart from '~/components/dashboard/BuildTimeChart.vue'
 import ChartCard from '~/components/dashboard/ChartCard.vue'
 import { buildCardProps, useBuildCardStats } from '~/composables/useBuildCardStats'
 import { computeLastDayEvolution, dayIndexInWindow, fetchAllRows } from '~/services/buildCharts'
-import { useConsole } from '~/services/console'
 
 const props = defineProps(buildCardProps)
 
 const emit = defineEmits<{ 'update:loading': [value: boolean] }>()
 
 const { t } = useI18n()
-const capgo = useConsole()
 
 interface BuildLogRow { created_at: string | null, billable_seconds: number | null }
 interface BuildTimeResult { minutesPerDay: number[], total: number, evolution: number }
 
 const { isLoading, result } = useBuildCardStats<BuildTimeResult>(props, emit, {
   empty: () => ({ minutesPerDay: [], total: 0, evolution: 0 }),
-  load: async (window) => {
+  load: async (window, { capgo }) => {
     const rows = await fetchAllRows<BuildLogRow>((from, to) => capgo
       .from('build_logs')
       .select('created_at, billable_seconds')

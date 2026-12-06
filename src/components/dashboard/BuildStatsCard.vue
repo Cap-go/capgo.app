@@ -4,27 +4,25 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BuildStatsChart from '~/components/dashboard/BuildStatsChart.vue'
 import ChartCard from '~/components/dashboard/ChartCard.vue'
-import { buildCardProps, fetchBuildRequestRows, useBuildCardStats } from '~/composables/useBuildCardStats'
+import { buildCardProps, useBuildCardStats } from '~/composables/useBuildCardStats'
 import {
   aggregateBuildOutcomes,
   computeLastDayEvolution,
   emptyBuildSeries,
 } from '~/services/buildCharts'
-import { useConsole } from '~/services/console'
 
 const props = defineProps(buildCardProps)
 
 const emit = defineEmits<{ 'update:loading': [value: boolean] }>()
 
 const { t } = useI18n()
-const capgo = useConsole()
 
 interface BuildStatsResult { dataBySeries: BuildSeriesData, total: number, evolution: number }
 
 const { isLoading, result } = useBuildCardStats<BuildStatsResult>(props, emit, {
   empty: () => ({ dataBySeries: emptyBuildSeries(), total: 0, evolution: 0 }),
-  load: async (window) => {
-    const rows = await fetchBuildRequestRows(capgo, props, window)
+  load: async (window, { fetchBuildRequests }) => {
+    const rows = await fetchBuildRequests()
 
     const { series, dailyTriggered } = aggregateBuildOutcomes(rows, window)
 

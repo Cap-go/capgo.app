@@ -1,8 +1,8 @@
 import type { Ref } from 'vue'
 import type { BuildChartWindow } from '~/services/buildCharts'
-import type { useConsole } from '~/services/console'
 import { onMounted, ref, watch } from 'vue'
 import { fetchAllRows, getBuildChartWindow } from '~/services/buildCharts'
+import { useConsole } from '~/services/console'
 import { useOrganizationStore } from '~/stores/organization'
 
 // Props every build chart card takes.
@@ -17,16 +17,11 @@ export const buildCardProps = {
 
 export interface BuildRequestRow { created_at: string | null, platform: string | null, status: string | null }
 
-// Every build request of the app (or org) created inside the chart window.
-export function fetchBuildRequestRows(capgo: ReturnType<typeof useConsole>, props: { appId: string, orgId?: string }, window: BuildChartWindow) {
-  return fetchAllRows<BuildRequestRow>((from, to) => capgo
-    .from('build_requests')
-    .select('created_at, platform, status')
-    .eq(props.orgId ? 'owner_org' : 'app_id', props.orgId || props.appId)
-    .gte('created_at', window.startISO)
-    .lte('created_at', window.endISO)
-    .order('created_at')
-    .range(from, to))
+// What a card's load() gets besides the window: the console client and the
+// build requests of the app (or org) created inside that window.
+export interface BuildCardLoadContext {
+  capgo: ReturnType<typeof useConsole>
+  fetchBuildRequests: () => Promise<BuildRequestRow[]>
 }
 
 interface BuildCardProps {
@@ -43,9 +38,10 @@ interface BuildCardProps {
 export function useBuildCardStats<R>(
   props: BuildCardProps,
   emit: (event: 'update:loading', value: boolean) => void,
-  options: { empty: () => R, load: (window: BuildChartWindow) => Promise<R> },
+  options: { empty: () => R, load: (window: BuildChartWindow, context: BuildCardLoadContext) => Promise<R> },
 ) {
   const organizationStore = useOrganizationStore()
+  const capgo = useConsole()
   let latestRequestToken = 0
   const isLoading = ref(true)
   const result = ref(options.empty()) as Ref<R>
@@ -64,7 +60,17 @@ export function useBuildCardStats<R>(
       const targetOrg = (props.orgId ? organizationStore.organizations.find(org => org.gid === props.orgId) : organizationStore.getOrgByAppId(props.appId))
         ?? organizationStore.currentOrganization
       const window = getBuildChartWindow(props.useBillingPeriod, targetOrg?.subscription_start)
-      const loaded = await options.load(window)
+      const loaded = await options.load(window, {
+        capgo,
+        fetchBuildRequests: () => fetchAllRows<BuildRequestRow>((from, to) => capgo
+          .from('build_requests')
+          .select('created_at, platform, status')
+          .eq(props.orgId ? 'owner_org' : 'app_id', props.orgId || props.appId)
+          .gte('created_at', window.startISO)
+          .lte('created_at', window.endISO)
+          .order('created_at')
+          .range(from, to)),
+      })
 
       if (requestToken !== latestRequestToken)
         return
