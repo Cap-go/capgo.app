@@ -46,6 +46,10 @@ async function startAuthorization(clientId: string, challenge: string, state: st
 }
 
 async function createUserKey(): Promise<string> {
+  return (await createUserKeyWithId()).key
+}
+
+async function createUserKeyWithId(): Promise<{ id: number, key: string }> {
   const response = await fetchTestRequest(getEndpointUrl('/apikey'), {
     method: 'POST',
     headers: jwtHeaders,
@@ -57,8 +61,7 @@ async function createUserKey(): Promise<string> {
     }),
   })
   expect(response.status, await response.clone().text()).toBe(200)
-  const body = await response.json() as { key: string }
-  return body.key
+  return await response.json() as { id: number, key: string }
 }
 
 async function mcp(token: string, body: unknown): Promise<Response> {
@@ -173,6 +176,45 @@ describe.skipIf(!USE_CLOUDFLARE)('hosted MCP OAuth flow', () => {
     const afterRevoke = await mcp(tokenJson.access_token, { jsonrpc: '2.0', id: 4, method: 'tools/list' })
     expect(afterRevoke.status).toBe(401)
     expect(afterRevoke.headers.get('www-authenticate')).toContain('invalid_token')
+  })
+
+  it('ends the refresh grant when the API key is regenerated', async () => {
+    const clientId = await registerClient()
+    const { verifier, challenge } = pkcePair()
+    const requestId = await startAuthorization(clientId, challenge, randomUUID())
+    const { id, key } = await createUserKeyWithId()
+    const approve = await fetchTestRequest(getEndpointUrl('/private/mcp_oauth/approve'), {
+      method: 'POST',
+      headers: jwtHeaders,
+      body: JSON.stringify({ request: requestId, apikey: key }),
+    })
+    expect(approve.status, await approve.clone().text()).toBe(200)
+    const code = new URL((await approve.json() as { redirect_to: string }).redirect_to).searchParams.get('code')!
+    const token = await fetchTestRequest(getEndpointUrl('/mcp/oauth/token'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'authorization_code', code, code_verifier: verifier, client_id: clientId, redirect_uri: REDIRECT_URI }).toString(),
+    })
+    expect(token.status, await token.clone().text()).toBe(200)
+    const { refresh_token: refreshToken } = await token.json() as { refresh_token: string }
+    expect(refreshToken).toBeTruthy()
+
+    const regenerate = await fetchTestRequest(getEndpointUrl(`/apikey/${id}`), {
+      method: 'PUT',
+      headers: jwtHeaders,
+      body: JSON.stringify({ regenerate: true }),
+    })
+    expect(regenerate.status, await regenerate.clone().text()).toBe(200)
+
+    const refreshed = await fetchTestRequest(getEndpointUrl('/mcp/oauth/token'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken, client_id: clientId }).toString(),
+    })
+    expect(refreshed.status).toBe(400)
+    await expect(refreshed.json()).resolves.toMatchObject({ error: 'invalid_grant' })
+
+    await fetchTestRequest(getEndpointUrl(`/apikey/${id}`), { method: 'DELETE', headers: jwtHeaders })
   })
 
   it('returns access_denied to the client when the user denies', async () => {

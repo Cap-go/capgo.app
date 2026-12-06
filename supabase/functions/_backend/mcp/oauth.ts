@@ -23,6 +23,7 @@ import {
   redirectUriMatches,
   sanitizeClientName,
   sha256Hex,
+  timingSafeEqual,
   verifyPkceS256,
 } from './oauth_utils.ts'
 
@@ -425,8 +426,10 @@ async function handleRefreshGrant(c: McpContext, params: Record<string, string>)
       apikey_id: number
       encrypted_refresh_token: string
       apikey_lifetime_seconds: number
+      key: string | null
+      key_hash: string | null
     }>(
-      `SELECT r.id, r.client_id, r.scope, r.apikey_id, r.encrypted_refresh_token, r.apikey_lifetime_seconds
+      `SELECT r.id, r.client_id, r.scope, r.apikey_id, r.encrypted_refresh_token, r.apikey_lifetime_seconds, a.key, a.key_hash
        FROM public.mcp_oauth_requests r
        JOIN public.apikeys a ON a.id = r.apikey_id
        WHERE r.refresh_token_hash = $1 AND r.refresh_expires_at > now() AND r.encrypted_refresh_token IS NOT NULL
@@ -442,6 +445,10 @@ async function handleRefreshGrant(c: McpContext, params: Record<string, string>)
     }
     const accessToken = await decryptWithCode(row.encrypted_refresh_token, refreshToken)
     if (!accessToken)
+      return null
+    // A regenerated key keeps its row id but no longer accepts the old value: end the grant.
+    const accessTokenHash = await sha256Hex(accessToken)
+    if (!(row.key !== null && timingSafeEqual(row.key, accessToken)) && !(row.key_hash !== null && timingSafeEqual(row.key_hash, accessTokenHash)))
       return null
     const encrypted = await encryptWithCode(accessToken, nextRefreshToken)
     // Stay within the strictest max key lifetime of the orgs this key is bound to (enforced by a trigger too).
