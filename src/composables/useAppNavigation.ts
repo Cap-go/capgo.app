@@ -24,6 +24,7 @@ import { logAsUser } from '~/services/logAs'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
+import { isNavigationPathActive } from '~/utils/navigationPath'
 import {
   allowOnboardingDashboardExploration,
   getAppGettingStartedPath,
@@ -37,34 +38,6 @@ import {
 const spoofed = ref(isSpoofed())
 const spoofLoading = ref(false)
 const logAsInput = ref('')
-
-export function normalizeNavigationPath(path: string) {
-  let normalizedPath = path
-
-  while (normalizedPath.length > 1 && normalizedPath.endsWith('/'))
-    normalizedPath = normalizedPath.slice(0, -1)
-
-  return normalizedPath || '/'
-}
-
-const SETTINGS_KEYS = new Set(['/settings/organization', '/settings/account'])
-
-export function isNavigationPathActive(tabKey: string, path: string) {
-  if (tabKey === '#' || tabKey.startsWith('#'))
-    return false
-
-  const currentPath = normalizeNavigationPath(path)
-  const activePaths = tabKey === '/apps'
-    ? ['/apps', '/app']
-    // The single Settings entry covers organization, account and billing pages.
-    : SETTINGS_KEYS.has(tabKey) ? ['/settings', '/billing'] : [tabKey]
-
-  return activePaths.some((activePath) => {
-    const tabPath = normalizeNavigationPath(activePath)
-
-    return currentPath === tabPath || currentPath.startsWith(`${tabPath}/`)
-  })
-}
 
 // Capacitor WebViews do not reliably hand window.open to the system browser.
 function openExternalUrl(url: string) {

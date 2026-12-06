@@ -1,14 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
-
-vi.mock('@capacitor/browser', () => ({ Browser: { open: vi.fn() } }))
-vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => false, getPlatform: () => 'web' } }))
-vi.mock('~/services/console', () => ({ isSpoofed: () => false, unspoofUser: vi.fn() }))
-vi.mock('~/services/logAs', () => ({ logAsUser: vi.fn() }))
-vi.mock('~/stores/dialogv2', () => ({ useDialogV2Store: vi.fn() }))
-vi.mock('~/stores/main', () => ({ useMainStore: vi.fn() }))
-vi.mock('~/stores/organization', () => ({ useOrganizationStore: vi.fn() }))
-
-const { isNavigationPathActive } = await import('../src/composables/useAppNavigation')
+import { describe, expect, it } from 'vitest'
+import { isNavigationPathActive } from '../src/utils/navigationPath'
 
 describe('isNavigationPathActive', () => {
   it('keeps Apps active inside an app', () => {

@@ -11,9 +11,10 @@ import { useMediaQuery } from '@vueuse/core'
 import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { isNavigationPathActive, useAppNavigation } from '~/composables/useAppNavigation'
+import { useAppNavigation } from '~/composables/useAppNavigation'
 import { useDisplayStore } from '~/stores/display'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
+import { isNavigationPathActive } from '~/utils/navigationPath'
 
 // Tabbar destinations, picked from the shared navigation model by PostHog usage
 // in the native app: Preview is its most used screen. Everything else opens
