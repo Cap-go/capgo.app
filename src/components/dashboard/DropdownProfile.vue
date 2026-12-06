@@ -1,11 +1,15 @@
 <script setup lang="ts">
+import type { Tab } from '~/components/comp_def'
 import { onClickOutside, onKeyStroke, useEventListener } from '@vueuse/core'
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
+import IconChevronsUpDown from '~icons/lucide/chevrons-up-down'
+import IconExternal from '~icons/lucide/external-link'
 import IconLogout from '~icons/lucide/log-out'
 import IconUser from '~icons/lucide/user-round-cog'
+import { useAppNavigation } from '~/composables/useAppNavigation'
 import { useMainStore } from '~/stores/main'
 import { allowOnboardingDashboardExploration } from '~/utils/onboardingRedirect'
 
@@ -15,10 +19,17 @@ const props = withDefaults(defineProps<{
   compact: false,
 })
 
+const emit = defineEmits<{ navigate: [] }>()
+
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const main = useMainStore()
+// Help, community and staff links: rarely used, so they sit here instead of the sidebar.
+const { menuTabs, openTab, tabLabel } = useAppNavigation({ onNavigate: () => emit('navigate') })
+const menuSections = computed(() => ['help', 'admin']
+  .map(group => menuTabs.value.filter(tab => tab.group === group))
+  .filter(section => section.length > 0))
 const trigger = useTemplateRef<HTMLButtonElement>('trigger')
 const menu = useTemplateRef<HTMLElement>('menu')
 const open = ref(false)
@@ -113,6 +124,12 @@ async function openAccountSettings() {
   allowPendingOnboardingDashboardExploration()
   close()
   await router.push('/settings/account')
+  emit('navigate')
+}
+
+async function openMenuTab(tab: Tab) {
+  close()
+  await openTab(tab)
 }
 
 async function logOut() {
@@ -163,6 +180,7 @@ async function logOut() {
           {{ main.user?.email }}
         </span>
       </span>
+      <IconChevronsUpDown class="mr-3 size-4 shrink-0 text-slate-400" aria-hidden="true" />
     </button>
     <Teleport to="body" :disabled="!props.compact">
       <div
@@ -186,6 +204,23 @@ async function logOut() {
           <IconUser class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
           {{ t('account-settings') }}
         </button>
+        <template v-for="section in menuSections" :key="section[0]?.group">
+          <div class="my-1.5 h-px bg-slate-700" role="separator" />
+          <button
+            v-for="tab in section"
+            :key="tab.key"
+            type="button"
+            role="menuitem"
+            :data-test="`sidebar-menu-${tab.key.replace(/^[#/]/, '')}`"
+            :aria-label="tabLabel(tab)"
+            class="flex items-center gap-2.5 w-full px-2.5 py-2 text-sm rounded-lg cursor-pointer hover:bg-slate-700 focus:outline-none focus-visible:bg-slate-700"
+            @click="openMenuTab(tab)"
+          >
+            <component :is="tab.icon" class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
+            <span class="flex-1 text-left first-letter:uppercase">{{ tabLabel(tab) }}</span>
+            <IconExternal v-if="tab.redirect" class="size-3.5 shrink-0 text-slate-500" aria-hidden="true" />
+          </button>
+        </template>
         <div class="my-1.5 h-px bg-slate-700" role="separator" />
         <button
           type="button"

@@ -197,7 +197,6 @@ declare module 'vue' {
     SupportUsernamesPrompt: typeof import('./components/dashboard/SupportUsernamesPrompt.vue')['default']
     TableLog: typeof import('./components/TableLog.vue')['default']
     Tabs: typeof import('./components/Tabs.vue')['default']
-    TabSidebar: typeof import('./components/TabSidebar.vue')['default']
     TechnicalTeammateInviteCard: typeof import('./components/dashboard/TechnicalTeammateInviteCard.vue')['default']
     Toast: typeof import('./components/Toast.vue')['default']
     Toggle: typeof import('./components/Toggle.vue')['default']

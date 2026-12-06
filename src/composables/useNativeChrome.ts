@@ -15,42 +15,35 @@ import { isNavigationPathActive, useAppNavigation } from '~/composables/useAppNa
 import { useDisplayStore } from '~/stores/display'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
 
-type PrimaryTabId = 'dashboard' | 'apps' | 'preview' | 'apikeys'
-type NativeTabId = PrimaryTabId | 'more'
-
-const PRIMARY_TABS: Record<PrimaryTabId, Tab> = {
-  dashboard: { label: 'dashboard', key: '/dashboard' },
-  apps: { label: 'apps', key: '/apps' },
-  preview: { label: 'test-preview', key: '/scan' },
-  apikeys: { label: 'api-keys', key: '/apikeys' },
-}
+// Tabbar destinations, picked from the shared navigation model by PostHog usage
+// in the native app: Preview is its most used screen. Everything else opens
+// from "More".
+const TABBAR_KEYS = ['/apps', '/dashboard', '/scan'] as const
+type TabbarKey = typeof TABBAR_KEYS[number]
+const MORE_ID = 'more'
 
 // iOS uses SF Symbols. The plugin prefers any SVG over the SF Symbol, so the
 // Lucide SVGs live under android only.
-const TAB_ICONS: Record<NativeTabId, NativeNavigationTab['icon']> = {
-  dashboard: {
+const TAB_ICONS: Record<TabbarKey | typeof MORE_ID, NativeNavigationTab['icon']> = {
+  '/dashboard': {
     android: { svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>' },
     ios: { sfSymbol: 'chart.bar' },
   },
-  apps: {
+  '/apps': {
     android: { svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>' },
     ios: { sfSymbol: 'square.grid.2x2' },
   },
-  preview: {
+  '/scan': {
     android: { svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><rect x="7" y="7" width="10" height="10" rx="1"/></svg>' },
     ios: { sfSymbol: 'qrcode.viewfinder' },
   },
-  apikeys: {
-    android: { svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>' },
-    ios: { sfSymbol: 'key' },
-  },
-  more: {
+  [MORE_ID]: {
     android: { svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>' },
     ios: { sfSymbol: 'ellipsis.circle' },
   },
 }
 
-const ROOT_PATHS = ['/dashboard', '/apps', '/apikeys']
+const ROOT_PATHS: readonly string[] = TABBAR_KEYS
 
 const BRAND_TINT = '#119EFF'
 const DARK_COLORS = { background: '#0F172A', foreground: '#F8FAFC', inactiveTint: '#94A3B8' }
@@ -134,7 +127,7 @@ export function useNativeChrome() {
   const displayStore = useDisplayStore()
   const organizationStore = useOrganizationStore()
   const isDark = useMediaQuery('(prefers-color-scheme: dark)')
-  const { tabs, openTab, tabLabel } = useAppNavigation()
+  const { tabs, menuTabs, openTab, tabLabel } = useAppNavigation()
   const listeners: PluginListenerHandle[] = []
   let active = false
   let moreMenuOpen = false
@@ -150,17 +143,11 @@ export function useNativeChrome() {
     return name.charAt(0).toUpperCase() + name.slice(1)
   })
 
-  const selectedTabId = computed<NativeTabId>(() => {
-    if (isNavigationPathActive('/apikeys', route.path))
-      return 'apikeys'
-    if (isNavigationPathActive('/dashboard', route.path))
-      return 'dashboard'
-    if (isNavigationPathActive('/apps', route.path))
-      return 'apps'
-    if (isNavigationPathActive('/scan', route.path))
-      return 'preview'
-    return 'more'
-  })
+  const tabbarTabs = computed(() => TABBAR_KEYS
+    .map(key => tabs.value.find(tab => tab.key === key))
+    .filter((tab): tab is Tab => !!tab))
+
+  const selectedTabId = computed(() => tabbarTabs.value.find(tab => isNavigationPathActive(tab.key, route.path))?.key ?? MORE_ID)
 
   const showBack = computed(() => !ROOT_PATHS.includes(route.path.replace(/\/+$/, '')) && !!router.options.history.state.back)
 
@@ -185,9 +172,10 @@ export function useNativeChrome() {
     await renderNavbar()
   }
 
+  // Same destinations as the web sidebar and account menu, minus the tabbar ones.
   const moreTabs = computed<Tab[]>(() => [
-    { label: 'settings', key: '/settings/account' },
-    ...tabs.value.filter(tab => !Object.values(PRIMARY_TABS).some(primary => primary.key === tab.key)),
+    ...tabs.value.filter(tab => !tabbarTabs.value.includes(tab)),
+    ...menuTabs.value,
   ])
   const selectableOrganizations = computed(() => organizationStore.organizations.filter(org => !isPendingOrganizationInvite(org)))
 
@@ -213,16 +201,14 @@ export function useNativeChrome() {
     if (!active)
       return
     const colors = palette()
-    const ids: NativeTabId[] = ['dashboard', 'apps', 'preview', 'apikeys', 'more']
     await NativeNavigation.setTabbar({
       selectedId: selectedTabId.value,
       labelVisibilityMode: 'labeled',
       colors: { ...colors, tint: BRAND_TINT },
-      tabs: ids.map(id => ({
-        id,
-        title: id === 'more' ? t('more-menu') : t(PRIMARY_TABS[id].label),
-        icon: TAB_ICONS[id],
-      })),
+      tabs: [
+        ...tabbarTabs.value.map(tab => ({ id: tab.key, title: tabLabel(tab), icon: TAB_ICONS[tab.key as TabbarKey] })),
+        { id: MORE_ID, title: t('more-menu'), icon: TAB_ICONS[MORE_ID] },
+      ],
     })
   }
 
@@ -312,11 +298,11 @@ export function useNativeChrome() {
       return
     await Promise.all([
       register(NativeNavigation.addListener('tabSelect', ({ id }) => {
-        if (id === 'more') {
+        if (id === MORE_ID) {
           void openMoreMenu()
           return
         }
-        const tab = PRIMARY_TABS[id as PrimaryTabId]
+        const tab = tabbarTabs.value.find(item => item.key === id)
         if (tab)
           void openTab(tab).finally(() => renderTabbar())
       })),
@@ -339,7 +325,7 @@ export function useNativeChrome() {
   watch([title, showBack, organizationLabel, isDark, segments, nativeNavbarSegmentsSupported], () => {
     void renderNavbar()
   })
-  watch([selectedTabId, isDark, () => t('more-menu')], () => {
+  watch([selectedTabId, tabbarTabs, isDark, () => t('more-menu')], () => {
     void renderTabbar()
   })
   watch(isDark, () => {

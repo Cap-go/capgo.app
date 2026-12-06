@@ -57,21 +57,25 @@ test.describe('Desktop sidebar collapse', () => {
     await expect.poll(() => shellPadding(page)).toBe('12px 12px 12px 12px')
     await expect.poll(() => sidebarWidth(page)).toBeGreaterThan(200)
 
-    const organization = page.locator('#sidebar').getByRole('button', { name: 'Organization', exact: true })
-    await expect(organization).toBeVisible()
-    await organization.click()
+    const settings = page.locator('#sidebar').getByRole('button', { name: 'Settings', exact: true })
+    await expect(settings).toBeVisible()
+    await settings.click()
     await expect(page).toHaveURL(/\/settings\/organization\/?$/)
-    await expect(organization).toHaveAttribute('aria-current', 'page')
+    await expect(settings).toHaveAttribute('aria-current', 'page')
+    // One entry covers organization and account settings.
+    await page.locator('[data-test="settings-navigation"] [data-test="settings-switch-section"]').click()
+    await expect(page).toHaveURL(/\/settings\/account\/?$/)
+    await expect(settings).toHaveAttribute('aria-current', 'page')
 
     await page.locator('[data-test="sidebar-collapse-toggle"]').click()
-    await expect(organization).toHaveAttribute('title', 'Organization')
+    await expect(settings).toHaveAttribute('title', 'Settings')
 
     await expect(page.locator('#sidebar')).toBeVisible()
     await expect.poll(() => sidebarWidth(page)).toBeGreaterThan(40)
     await expect.poll(() => sidebarWidth(page)).toBeLessThan(56)
     await expect(page.locator('#sidebar [data-test="org-switcher"]')).toBeVisible()
     await expect(page.locator('#sidebar').getByRole('button', { name: 'Dashboard' })).toBeVisible()
-    await expect(page.locator('#sidebar').getByRole('button', { name: /refer & earn/i })).toBeVisible()
+    await expect(page.locator('#sidebar').getByRole('button', { name: 'Apps', exact: true })).toBeVisible()
     await expect.poll(() => shellPadding(page)).toBe('0px 0px 0px 0px')
 
     await page.locator('#sidebar [data-test="org-switcher"] summary').click()
@@ -105,9 +109,9 @@ test.describe('Desktop sidebar collapse', () => {
 
     await page.locator('[data-test="sidebar-mobile-toggle"]').click()
     await expect(page.locator('#sidebar')).toBeInViewport()
-    await expect(page.locator('#sidebar')).toContainText(/workspace/i)
+    await expect(page.locator('#sidebar [data-test="sidebar-nav"]')).toBeVisible()
     await expect(page.locator('#sidebar [data-test="org-switcher"]')).toBeVisible()
-    await page.locator('#sidebar').getByRole('button', { name: 'Organization', exact: true }).click()
+    await page.locator('#sidebar').getByRole('button', { name: 'Settings', exact: true }).click()
     await expect(page).toHaveURL(/\/settings\/organization\/?$/)
     await expect(page.locator('#sidebar')).not.toBeInViewport()
   })
@@ -122,9 +126,8 @@ test.describe('Desktop sidebar collapse', () => {
     expect(await orgSwitcherMenuIsOnTop(page)).toBe(true)
   })
 
-  test('opens the affiliate program from Refer & Earn', async ({ page }) => {
-    const refer = page.locator('#sidebar').getByRole('button', { name: /refer & earn/i })
-    await expect(refer).toBeVisible()
+  test('keeps help and community links in the account menu', async ({ page }) => {
+    await expect(page.locator('#sidebar').getByRole('button', { name: /refer & earn/i })).toHaveCount(0)
 
     await page.context().route(/https:\/\/capgo\.affonso\.io/, async (route) => {
       await route.fulfill({
@@ -134,15 +137,21 @@ test.describe('Desktop sidebar collapse', () => {
       })
     })
 
+    await page.locator('[data-test="sidebar-account"]').click()
+    const menu = page.locator('[data-test="sidebar-account-menu"]')
+    await expect(menu.getByRole('menuitem', { name: /documentation/i })).toBeVisible()
+    await expect(menu.getByRole('menuitem', { name: /what's new/i })).toBeVisible()
     const [popup] = await Promise.all([
       page.waitForEvent('popup'),
-      refer.click(),
+      menu.getByRole('menuitem', { name: /refer & earn/i }).click(),
     ])
     await expect(popup).toHaveURL(/https:\/\/capgo\.affonso\.io\/?/)
     await popup.close()
 
+    // The rail opens the same menu beside the sidebar.
     await page.locator('[data-test="sidebar-collapse-toggle"]').click()
     await expect.poll(() => sidebarWidth(page)).toBeLessThan(56)
-    await expect(refer).toHaveAttribute('title', /refer & earn/i)
+    await page.locator('[data-test="sidebar-account"]').click()
+    await expect(page.locator('[data-test="sidebar-account-menu"]').getByRole('menuitem', { name: /refer & earn/i })).toBeVisible()
   })
 })
