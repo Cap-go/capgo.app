@@ -16,6 +16,7 @@ import {
 } from '~/services/console'
 import { getDaysBetweenDates } from '~/services/conversion'
 import { normalizeToUtcStartOfDay } from '~/services/date'
+import { getOrgExtraMau } from '~/services/enterpriseScale'
 import { reset } from '~/services/posthog'
 import { clearSimulatorSessions } from '~/services/simulatorSessions'
 import { billableStorageBytes } from '~/services/storageUsage'
@@ -168,15 +169,19 @@ export const useMainStore = defineStore('main', () => {
     return (getDaysBetweenDates(startDate, currentDate) % daysInMonth || daysInMonth) - 1
   }
 
-  /** MAU and build time limits of the org's current plan; none when they cannot be loaded (usage is then not projected). */
+  /**
+   * MAU (with extra MAU, like the backend) and build time limits of the org's
+   * current plan; none when they cannot be loaded (usage is then not projected).
+   */
   const currentPlanLimits = async (orgId: string) => {
     try {
-      const [planName, allPlans] = await Promise.all([
+      const [planName, allPlans, extraMau] = await Promise.all([
         getCurrentPlanNameOrg(orgId),
         plans.value.length ? plans.value : getPlans(),
+        getOrgExtraMau(orgId),
       ])
       const plan = allPlans.find(candidate => candidate.name === planName)
-      return plan ? { mau: plan.mau, build_time_unit: plan.build_time_unit } : undefined
+      return plan ? { mau: plan.mau + extraMau, build_time_unit: plan.build_time_unit } : undefined
     }
     catch {
       return undefined

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mockFindBestPlan = vi.fn()
 const mockGetCurrentPlanNameOrg = vi.fn()
 const mockGetPlans = vi.fn()
+const mockGetOrgExtraMau = vi.fn()
 const mockGetAllDashboard = vi.fn()
 const mockIsPlatformAdmin = vi.fn()
 const mockNormalizeDashboardDateRange = vi.fn()
@@ -34,6 +35,10 @@ vi.mock('~/services/console', () => ({
       signOut: vi.fn(),
     },
   }),
+}))
+
+vi.mock('~/services/enterpriseScale', () => ({
+  getOrgExtraMau: mockGetOrgExtraMau,
 }))
 
 vi.mock('~/services/websiteAuthCookie', () => ({
@@ -81,6 +86,7 @@ describe('main store dashboard range normalization', () => {
       global,
     })
     mockFindBestPlan.mockResolvedValue('team')
+    mockGetOrgExtraMau.mockResolvedValue(0)
     mockIsPlatformAdmin.mockResolvedValue(false)
   })
 
@@ -140,6 +146,23 @@ describe('main store dashboard range normalization', () => {
 
     expect(mockGetCurrentPlanNameOrg).toHaveBeenCalledWith('org-trial-pace')
     expect(mockFindBestPlan).toHaveBeenCalledWith({ mau: 500 * 4, storage: 0, build_time_unit: 3000 })
+  })
+
+  it('counts extra MAU in the plan limit, like the backend', async () => {
+    mockGetAllDashboard.mockResolvedValueOnce({
+      byApp: [],
+      global: [{ bandwidth: 0, build_time_seconds: 0, date: '2026-04-20', get: 0, mau: 1600, storage: 0, storage_byte_hours: 0 }],
+    })
+    const { useMainStore } = await import('../src/stores/main.ts')
+    const store = useMainStore()
+    // 1,600 MAU is 80% of the 2,000 MAU plan but only 16% of 2,000 + 8,000 extra MAU.
+    mockGetCurrentPlanNameOrg.mockResolvedValueOnce('Solo')
+    mockGetPlans.mockResolvedValueOnce([{ name: 'Solo', mau: 2000, build_time_unit: 10_000 }])
+    mockGetOrgExtraMau.mockResolvedValueOnce(8000)
+
+    await store.updateDashboard('org-trial-extra-mau', undefined, undefined, { cycleStart: null, paceFactor: 4 })
+
+    expect(mockFindBestPlan).toHaveBeenCalledWith(expect.objectContaining({ mau: 1600 }))
   })
 
   it('does not project usage when the current plan limits cannot be loaded', async () => {

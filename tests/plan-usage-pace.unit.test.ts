@@ -19,8 +19,19 @@ describe('cycleUsagePaceFactor', () => {
     expect(cycleUsagePaceFactor(CYCLE_START, CYCLE_END, Date.parse('2026-12-04T08:00:00Z'))).toBe(7.5)
   })
 
-  it('keeps usage as is when the cycle is not longer than the floor', () => {
-    expect(cycleUsagePaceFactor('2026-12-01T00:00:00Z', '2026-12-03T00:00:00Z', Date.parse('2026-12-01T08:00:00Z'))).toBe(1)
+  it('projects a period shorter than a month (a trial period) to a 30-day month', () => {
+    // A 15-day trial period on day 7: a monthly plan needs 30 days at this pace, not 15.
+    expect(cycleUsagePaceFactor('2026-12-01T00:00:00Z', '2026-12-16T00:00:00Z', Date.parse('2026-12-07T12:00:00Z'))).toBeCloseTo(30 / 7)
+    // Its last day still doubles the usage.
+    expect(cycleUsagePaceFactor('2026-12-01T00:00:00Z', '2026-12-16T00:00:00Z', Date.parse('2026-12-15T12:00:00Z'))).toBe(2)
+  })
+
+  it('keeps the real length of a monthly cycle, February included', () => {
+    expect(cycleUsagePaceFactor('2027-02-01T00:00:00Z', '2027-03-01T00:00:00Z', Date.parse('2027-02-07T12:00:00Z'))).toBe(4)
+  })
+
+  it('keeps usage as is once a short trial period is over', () => {
+    expect(cycleUsagePaceFactor('2026-12-01T00:00:00Z', '2026-12-16T00:00:00Z', Date.parse('2026-12-20T12:00:00Z'))).toBe(1)
   })
 
   it('keeps usage as is on the last day or once the cycle is over', () => {
