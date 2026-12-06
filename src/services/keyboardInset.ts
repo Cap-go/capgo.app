@@ -6,6 +6,8 @@
 // We publish the covered height as --keyboard-inset and scroll the focused
 // field above the keyboard.
 
+import { OVERLAY_INSETS_CHANGE } from '../utils/overlayBounds'
+
 const FIELD_SELECTOR = 'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]), textarea, select, [contenteditable=""], [contenteditable="true"]'
 // Gap kept between a revealed field and the keyboard.
 const REVEAL_MARGIN = 16
@@ -75,8 +77,11 @@ export function trackKeyboardInset(events: KeyboardInsetEvents) {
   }
 
   function apply() {
+    const previous = overlap
     overlap = keyboardOverlap(keyboardHeight, baselineHeight, window.innerHeight)
     root.style.setProperty('--keyboard-inset', `${overlap}px`)
+    if (overlap !== previous)
+      window.dispatchEvent(new Event(OVERLAY_INSETS_CHANGE))
   }
 
   events.onShow((height) => {

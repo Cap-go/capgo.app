@@ -1,7 +1,7 @@
 import type { Ref, ShallowRef } from 'vue'
 import { onClickOutside, onKeyStroke } from '@vueuse/core'
 import { nextTick, onMounted, onUnmounted, ref } from 'vue'
-import { overlayBounds } from '~/utils/overlayBounds'
+import { OVERLAY_INSETS_CHANGE, overlayBounds } from '~/utils/overlayBounds'
 
 export interface UseAnchorPopoverOptions {
   triggerRef: Readonly<ShallowRef<HTMLButtonElement | null>>
@@ -123,12 +123,14 @@ export function useAnchorPopover(options: UseAnchorPopoverOptions) {
   onMounted(() => {
     finePointer.value = window.matchMedia('(hover: hover) and (pointer: fine)').matches
     window.addEventListener('resize', onViewportChange)
+    window.addEventListener(OVERLAY_INSETS_CHANGE, onViewportChange)
     window.addEventListener('scroll', onViewportChange, true)
   })
 
   onUnmounted(() => {
     cancelClose()
     window.removeEventListener('resize', onViewportChange)
+    window.removeEventListener(OVERLAY_INSETS_CHANGE, onViewportChange)
     window.removeEventListener('scroll', onViewportChange, true)
   })
 

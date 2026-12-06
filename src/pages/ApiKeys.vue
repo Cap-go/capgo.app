@@ -2,7 +2,7 @@
 import type { TableColumn } from '~/components/comp_def'
 import type { Database } from '~/types/database.types'
 import { VueDatePicker } from '@vuepic/vue-datepicker'
-import { useDark, useNow } from '@vueuse/core'
+import { useDark, useEventListener, useNow } from '@vueuse/core'
 import dayjs from 'dayjs'
 import { computed, h, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -42,7 +42,7 @@ import { useMainStore } from '~/stores/main'
 import { getRbacRoleI18nKey, useOrganizationStore } from '~/stores/organization'
 import { rules, validateField } from '~/utils/formValidation'
 import { buildLoginCliCommand } from '~/utils/onboardingSetupMode'
-import { overlayBounds } from '~/utils/overlayBounds'
+import { OVERLAY_INSETS_CHANGE, overlayBounds } from '~/utils/overlayBounds'
 import '@vuepic/vue-datepicker/dist/main.css'
 
 interface Role {
@@ -112,6 +112,8 @@ const hasUserChangedScopeFilters = ref(false)
 const hasInitialScopeFilterInUrl = new URLSearchParams(window.location.search).has('filter')
 const defaultScopeFilterKey = ref<string | null>(null)
 const scopePicker = ref<ScopePickerState | null>(null)
+const scopePickerPanel = ref<HTMLElement | null>(null)
+let scopePickerTrigger: HTMLElement | null = null
 const scopePickerQuery = ref('')
 const capgo = useConsole()
 const keys = ref<ApiKeyRow[]>([])
@@ -370,6 +372,7 @@ function isScopeItemActive(item: ScopeBadgeItem) {
 }
 
 function closeScopePicker() {
+  scopePickerTrigger = null
   scopePicker.value = null
   scopePickerQuery.value = ''
 }
@@ -382,32 +385,55 @@ function selectScopeItem(item: ScopeBadgeItem) {
   closeScopePicker()
 }
 
-function openScopePicker(event: MouseEvent, label: string, items: ScopeBadgeItem[]) {
-  const trigger = event.currentTarget as HTMLElement
-  const rect = trigger.getBoundingClientRect()
-  const width = Math.min(340, window.innerWidth - 32)
-  const x = Math.min(Math.max(16, rect.left), window.innerWidth - width - 16)
-  // Hard cap: the band between the native bars (and keyboard); the item list shrinks and scrolls.
+// Fit the picker in the band between the native bars and the keyboard. The cap is
+// set on the rendered panel before measuring it, so its real height drives placement.
+function placeScopePicker() {
+  const picker = scopePicker.value
+  if (!picker || !scopePickerTrigger?.isConnected)
+    return
+  const rect = scopePickerTrigger.getBoundingClientRect()
   const bounds = overlayBounds()
   const minY = bounds.top + 16
   const maxBottom = bounds.bottom - 16
   const maxHeight = Math.max(0, maxBottom - minY)
-  const estimatedHeight = Math.min(384, 76 + items.length * 44, maxHeight)
+  const panel = scopePickerPanel.value
+  if (panel)
+    panel.style.maxHeight = `${Math.round(maxHeight)}px`
+  const estimate = 76 + picker.items.length * 44
+  const height = Math.min(panel?.offsetHeight || estimate, maxHeight)
   const belowY = rect.bottom + 8
-  const y = belowY + estimatedHeight <= maxBottom
+  picker.y = belowY + height <= maxBottom
     ? belowY
-    : Math.max(minY, Math.min(rect.top - estimatedHeight - 8, maxBottom - estimatedHeight))
+    : Math.max(minY, Math.min(rect.top - height - 8, maxBottom - height))
+  picker.maxHeight = maxHeight
+}
+
+function openScopePicker(event: MouseEvent, label: string, items: ScopeBadgeItem[]) {
+  scopePickerTrigger = event.currentTarget as HTMLElement
+  const rect = scopePickerTrigger.getBoundingClientRect()
+  const width = Math.min(340, window.innerWidth - 32)
+  const x = Math.min(Math.max(16, rect.left), window.innerWidth - width - 16)
 
   scopePicker.value = {
     title: `${capitalizeLabel(label)} (${items.length})`,
     items,
     x,
-    y,
+    y: rect.bottom + 8,
     width,
-    maxHeight,
+    maxHeight: 0,
   }
   scopePickerQuery.value = ''
+  placeScopePicker()
+  void nextTick(placeScopePicker)
 }
+
+function onScopePickerViewportChange() {
+  if (scopePicker.value)
+    placeScopePicker()
+}
+
+useEventListener(window, 'resize', onScopePickerViewportChange)
+useEventListener(window, OVERLAY_INSETS_CHANGE, onScopePickerViewportChange)
 
 const filteredScopePickerItems = computed(() => {
   if (!scopePicker.value)
@@ -418,6 +444,12 @@ const filteredScopePickerItems = computed(() => {
     return scopePicker.value.items
 
   return scopePicker.value.items.filter(item => item.label.toLowerCase().includes(query))
+})
+
+// A search changes the list height: re-place once it renders.
+watch(filteredScopePickerItems, () => {
+  if (scopePicker.value)
+    void nextTick(placeScopePicker)
 })
 
 function renderScopeBadges(items: ScopeBadgeItem[], visibleCount: number, overflowLabel: string) {
@@ -1869,8 +1901,9 @@ getKeys()
         />
         <div
           v-if="scopePicker"
+          ref="scopePickerPanel"
           class="fixed z-50 flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-800"
-          :style="{ left: `${scopePicker.x}px`, top: `${scopePicker.y}px`, width: `${scopePicker.width}px`, maxHeight: `${Math.round(scopePicker.maxHeight)}px` }"
+          :style="{ left: `${scopePicker.x}px`, top: `${scopePicker.y}px`, width: `${scopePicker.width}px`, maxHeight: scopePicker.maxHeight ? `${Math.round(scopePicker.maxHeight)}px` : undefined }"
           role="dialog"
           :aria-label="scopePicker.title"
         >

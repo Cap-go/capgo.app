@@ -1,5 +1,8 @@
 let probe: HTMLDivElement | null = null
 
+/** Fired on window when --keyboard-inset changes, so open panels can re-fit the band. */
+export const OVERLAY_INSETS_CHANGE = 'capgo:overlay-insets-change'
+
 /**
  * Vertical band a floating panel may use: the viewport minus the native
  * navbar/tabbar, notch, home indicator and keyboard (--overlay-inset-top and
