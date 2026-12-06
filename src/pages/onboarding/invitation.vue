@@ -292,8 +292,8 @@ onMounted(async () => {
 </script>
 
 <template>
-  <section class="min-h-screen overflow-y-auto bg-slate-950 text-slate-100">
-    <div class="mx-auto flex min-h-screen w-full max-w-5xl flex-col px-5 py-8 sm:px-8 lg:px-10">
+  <section class="min-h-dvh overflow-y-auto bg-slate-950 text-slate-100">
+    <div class="mx-auto flex min-h-dvh w-full max-w-5xl flex-col px-5 py-8 sm:px-8 lg:px-10">
       <div class="flex flex-1 items-center justify-center py-8">
         <div class="w-full max-w-5xl">
           <div class="mb-8 inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-4 py-2 text-sm font-semibold text-slate-200">
