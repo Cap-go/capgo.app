@@ -42,8 +42,8 @@ import { useMainStore } from '~/stores/main'
 import { getRbacRoleI18nKey, useOrganizationStore } from '~/stores/organization'
 import { rules, validateField } from '~/utils/formValidation'
 import { buildLoginCliCommand } from '~/utils/onboardingSetupMode'
-import '@vuepic/vue-datepicker/dist/main.css'
 import { overlayBounds } from '~/utils/overlayBounds'
+import '@vuepic/vue-datepicker/dist/main.css'
 
 interface Role {
   id: string

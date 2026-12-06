@@ -14,8 +14,8 @@ import {
   DEFAULT_DATE_RANGE_PRESET,
   getDateRangeForPreset,
 } from '~/services/dateRange'
-import '@vuepic/vue-datepicker/dist/main.css'
 import { overlayBounds } from '~/utils/overlayBounds'
+import '@vuepic/vue-datepicker/dist/main.css'
 
 const props = withDefaults(defineProps<{
   modelValue?: [Date, Date] | null
