@@ -17,7 +17,7 @@ const props = defineProps({
 
 const { t } = useI18n()
 
-const { monthdays, todayLimit, chartOptions } = useBuildChartConfig(props, { stacked: true, hasLegend: true })
+const { monthdays, todayLimit, chartOptions } = useBuildChartConfig(props, { stacked: true, hasLegend: true, integerTicks: true })
 
 // Semantic, fixed colors: greens for succeeded (iOS deeper, Android lighter),
 // red / orange for failed (iOS red, Android orange).
