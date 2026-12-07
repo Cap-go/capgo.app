@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import IconLoader from '~icons/lucide/loader-2'
 import IconLogOut from '~icons/lucide/log-out'
@@ -7,10 +8,31 @@ import IconX from '~icons/lucide/x'
 const props = defineProps<{ canCancel?: boolean, isLoggingOut?: boolean, disabled?: boolean }>()
 const emit = defineEmits<{ cancel: [], logout: [] }>()
 const { t } = useI18n()
+const root = ref<HTMLElement | null>(null)
+
+// The on-screen keyboard shrinks only the visual viewport, so the sticky Continue button
+// (phones only, see styles) is lifted by the part of the layout the keyboard covers.
+function updateKeyboardInset() {
+  const viewport = window.visualViewport
+  if (!viewport || !root.value)
+    return
+  const inset = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop)
+  root.value.style.setProperty('--onboarding-keyboard-inset', `${Math.round(inset)}px`)
+}
+
+onMounted(() => {
+  window.visualViewport?.addEventListener('resize', updateKeyboardInset)
+  window.visualViewport?.addEventListener('scroll', updateKeyboardInset)
+})
+
+onBeforeUnmount(() => {
+  window.visualViewport?.removeEventListener('resize', updateKeyboardInset)
+  window.visualViewport?.removeEventListener('scroll', updateKeyboardInset)
+})
 </script>
 
 <template>
-  <div class="relative flex h-full min-h-0 flex-col overflow-hidden bg-slate-50 dark:bg-slate-950" data-test="onboarding-page">
+  <div ref="root" class="relative flex h-full min-h-0 flex-col overflow-hidden bg-slate-50 dark:bg-slate-950" data-test="onboarding-page">
     <header class="onboarding-page-actions absolute right-0 top-0 z-20 flex shrink-0 items-center justify-end gap-2 px-2 py-2 sm:px-6 sm:py-3 lg:px-10">
       <slot name="actions" />
       <button
@@ -47,6 +69,15 @@ const { t } = useI18n()
 @media (max-width: 639px) {
   :deep(.onboarding-flow-app-creation) {
     padding-block: 0.75rem;
+  }
+
+  /* Keep Continue visible above the on-screen keyboard instead of below the fold. */
+  :deep(.onboarding-flow-app-creation .onboarding-details-actions) {
+    position: sticky;
+    bottom: var(--onboarding-keyboard-inset, 0px);
+    z-index: 10;
+    margin-inline: -0.75rem;
+    padding: 0.75rem 0.75rem 0.5rem;
   }
 
   :deep(.onboarding-flow-app-creation .onboarding-flow-badge) {

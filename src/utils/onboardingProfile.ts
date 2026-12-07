@@ -85,3 +85,9 @@ export function initialProfileOnboardingProgressSteps(onboarding: unknown): Arra
     { id: 'setup', labelKey: 'unified-onboarding-step-setup' },
   ]
 }
+
+// Phones get their own onboarding path: the CLI setup needs a computer. Tablets keep the
+// normal flow. A narrow touch screen also counts, for browsers that hide the device.
+export function isPhoneOnboarding(userAgent: string, narrowTouchScreen: boolean): boolean {
+  return /iPhone|iPod|Android.+Mobile|Windows Phone/i.test(userAgent) || narrowTouchScreen
+}

@@ -3292,7 +3292,7 @@ defineExpose({
                   <span class="text-red-500" aria-hidden="true">*</span> {{ t('onboarding-required-legend') }}
                 </p>
 
-                <div class="flex flex-col-reverse gap-3 border-t border-slate-200 pt-6 sm:flex-row sm:items-center sm:justify-between onboarding-details-actions dark:border-white/15">
+                <div class="flex flex-col-reverse gap-3 border-t border-slate-200 pt-6 sm:flex-row sm:items-center sm:justify-between onboarding-details-actions dark:border-white/15 max-sm:bg-white max-sm:dark:bg-slate-900">
                   <button
                     type="button"
                     class="d-btn min-h-12"
