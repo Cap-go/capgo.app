@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Json } from '~/types/database.types'
-import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, toRaw, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import { getLocalConfig, useConsole } from '~/services/console'
@@ -106,7 +106,11 @@ watch(() => [main.user, main.authGeneration] as const, ([user, authGeneration]) 
     draftUserId = user?.id
     draftAuthGeneration = authGeneration
   }
-  else if (fastProfileMode.value && user?.onboarding === lastReconciledOnboarding) {
+  else if (
+    fastProfileMode.value
+    && lastReconciledOnboarding !== undefined
+    && toRaw(user?.onboarding) === toRaw(lastReconciledOnboarding)
+  ) {
     lastReconciledOnboarding = undefined
     return
   }
@@ -247,7 +251,7 @@ async function persistResolvedDraft(
       const keepFirst = firstName.value
       const keepLast = lastName.value
       const keepCompany = companyName.value
-      lastReconciledOnboarding = result.onboarding
+      lastReconciledOnboarding = toRaw(result.onboarding)
       main.user = { ...main.user!, onboarding: result.onboarding }
       firstName.value = keepFirst
       lastName.value = keepLast
