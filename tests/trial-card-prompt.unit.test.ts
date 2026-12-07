@@ -32,7 +32,7 @@ describe('trial card prompt milestones', () => {
       app({ ota: { succeeded_at: '2026-10-02T00:00:00Z' }, builder: { succeeded_at: '2026-10-04T00:00:00Z' } }),
     ])
     expect(reached).toEqual([
-      { milestone: 'ota', reachedAt: '2026-10-02T00:00:00Z' },
+      { milestone: 'ota', reachedAt: '2026-10-02T00:00:00Z', otaSource: 'device' },
       { milestone: 'builder', reachedAt: '2026-10-04T00:00:00Z' },
     ])
   })
@@ -56,5 +56,41 @@ describe('trial card prompt milestones', () => {
     expect(readHandledTrialCardMilestones('org-c')).toEqual([])
     localStorage.setItem('capgo-trial-card-prompt:org-d', '["ota","unknown"]')
     expect(readHandledTrialCardMilestones('org-d')).toEqual(['ota'])
+  })
+
+  it('detects completed upload_bundle / test_update steps immediately when includeBundleUpload is enabled', () => {
+    const uploadedApp = {
+      onboarding: {
+        setup: {
+          todo_list_version: 4,
+          steps: {
+            ota: {
+              upload_bundle: { status: 'done', at: '2026-12-08T10:00:00.000Z' },
+            },
+          },
+        },
+      },
+    }
+    expect(getReachedTrialCardMilestones([uploadedApp])).toEqual([])
+    expect(getReachedTrialCardMilestones([uploadedApp], { includeBundleUpload: true })).toEqual([
+      { milestone: 'ota', reachedAt: '2026-12-08T10:00:00.000Z', otaSource: 'bundle' },
+    ])
+
+    const deliveredApp = {
+      onboarding: {
+        setup: {
+          todo_list_version: 4,
+          steps: {
+            ota: {
+              upload_bundle: { status: 'done', at: '2026-12-08T10:00:00.000Z' },
+              test_update: { status: 'done', at: '2026-12-08T10:05:00.000Z' },
+            },
+          },
+        },
+      },
+    }
+    expect(getReachedTrialCardMilestones([deliveredApp], { includeBundleUpload: true })).toEqual([
+      { milestone: 'ota', reachedAt: '2026-12-08T10:00:00.000Z', otaSource: 'device' },
+    ])
   })
 })

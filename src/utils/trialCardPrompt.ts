@@ -4,29 +4,82 @@ import { parseAppOnboardingLedger } from '~/utils/appOnboardingProgress'
 // ota = first device installed an update, builder = first successful native build.
 export const TRIAL_CARD_MILESTONES = ['ota', 'builder'] as const
 export type TrialCardMilestone = typeof TRIAL_CARD_MILESTONES[number]
+export type TrialCardOtaSource = 'device' | 'bundle'
 
 export interface ReachedTrialCardMilestone {
   milestone: TrialCardMilestone
   reachedAt: string
+  otaSource?: TrialCardOtaSource
 }
 
 const STORAGE_PREFIX = 'capgo-trial-card-prompt:'
 
+export interface TrialCardMilestoneOptions {
+  /** Also treat a completed OTA upload_bundle / test_update setup step as reaching the OTA milestone immediately (before the daily UTC summary writes features.ota.succeeded_at). */
+  includeBundleUpload?: boolean
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function readCompletedOtaStepAt(
+  onboarding: unknown,
+  stepKeys: readonly ('upload_bundle' | 'test_update')[] = ['upload_bundle', 'test_update'],
+): string | null {
+  if (!isRecord(onboarding))
+    return null
+  const setup = isRecord(onboarding.setup) ? onboarding.setup : onboarding
+  const stepsRoot = isRecord(setup.steps) ? setup.steps : null
+  const otaSteps = stepsRoot && isRecord(stepsRoot.ota) ? stepsRoot.ota : stepsRoot
+  if (!otaSteps)
+    return null
+
+  let earliest: string | null = null
+  for (const stepKey of stepKeys) {
+    const step = otaSteps[stepKey]
+    if (!isRecord(step) || step.status !== 'done' || typeof step.at !== 'string' || !Number.isFinite(Date.parse(step.at)))
+      continue
+    if (!earliest || Date.parse(step.at) < Date.parse(earliest))
+      earliest = step.at
+  }
+  return earliest
+}
+
+function recordEarlierMilestone(
+  reached: Map<TrialCardMilestone, string>,
+  milestone: TrialCardMilestone,
+  candidateAt: string | null | undefined,
+): void {
+  if (!candidateAt || !Number.isFinite(Date.parse(candidateAt)))
+    return
+  const current = reached.get(milestone)
+  if (!current || Date.parse(candidateAt) < Date.parse(current))
+    reached.set(milestone, candidateAt)
+}
+
 // Earliest success per milestone across the org's apps.
-export function getReachedTrialCardMilestones(apps: ReadonlyArray<{ onboarding?: unknown }>): ReachedTrialCardMilestone[] {
+export function getReachedTrialCardMilestones(
+  apps: ReadonlyArray<{ onboarding?: unknown }>,
+  options: TrialCardMilestoneOptions = {},
+): ReachedTrialCardMilestone[] {
   const reached = new Map<TrialCardMilestone, string>()
+  let hasDeviceDeliveredOta = false
   for (const app of apps) {
     const features = parseAppOnboardingLedger(app.onboarding).features ?? {}
-    for (const milestone of TRIAL_CARD_MILESTONES) {
-      const succeededAt = features[milestone]?.succeeded_at
-      if (!succeededAt || !Number.isFinite(Date.parse(succeededAt)))
-        continue
-      const current = reached.get(milestone)
-      if (!current || Date.parse(succeededAt) < Date.parse(current))
-        reached.set(milestone, succeededAt)
+    for (const milestone of TRIAL_CARD_MILESTONES)
+      recordEarlierMilestone(reached, milestone, features[milestone]?.succeeded_at)
+    if (features.ota?.succeeded_at && Number.isFinite(Date.parse(features.ota.succeeded_at)))
+      hasDeviceDeliveredOta = true
+    if (options.includeBundleUpload) {
+      if (readCompletedOtaStepAt(app.onboarding, ['test_update']) !== null)
+        hasDeviceDeliveredOta = true
+      recordEarlierMilestone(reached, 'ota', readCompletedOtaStepAt(app.onboarding))
     }
   }
-  return [...reached].map(([milestone, reachedAt]) => ({ milestone, reachedAt }))
+  return [...reached].map(([milestone, reachedAt]) => milestone === 'ota'
+    ? { milestone, reachedAt, otaSource: hasDeviceDeliveredOta ? 'device' : 'bundle' }
+    : { milestone, reachedAt })
 }
 
 // The most recent milestone the user was not asked about yet. Milestones reached
