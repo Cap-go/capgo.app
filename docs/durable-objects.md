@@ -96,6 +96,12 @@ You MUST NOT:
   `QueueConsumer` path (it is never reset), unless you clear or close it before
   the call returns. `QueueDispatcher` already uses `AbortSignal.timeout`; that is
   harmless only because its single object is awake every second anyway.
+- Add a caller-side timeout or `AbortSignal` to `QueueDispatcher.runQueueDo()`
+  calling `QueueConsumer`. Outbox `timeout_ms` (8 s for most queues) is for the
+  HTTP `/sync` 202 handshake, whereas `QueueConsumer` awaits the full batch;
+  aborting `stub.fetch()` does not stop `QueueConsumer` and only creates
+  spurious DO disconnect errors. Per-message timeouts + `ctx.abort()` resets in
+  `queue_do.ts` already bound the work.
 - Open a database connection in a DO outside the `pg.ts` helpers. They are the
   only code that registers clients with `DoRequestScope`.
 - Add a DO class without reading this page and adding it to the table above.
