@@ -4466,6 +4466,7 @@
   "unified-onboarding-company-helper": "Choose a user tier for your company to continue.",
   "onboarding-name-description": "Tell us about yourself and your company before we set up your workspace.",
   "onboarding-required-legend": "Required",
+  "onboarding-company-name-min-length": "Use at least 3 characters.",
   "onboarding-goal-decision-hint": "Not sure? Already in the App Store or Google Play: start with live updates. Not published yet, or no Mac with Xcode for iOS: start with Builder.",
   "billing-page-title": "Invoices & subscription",
   "billing-page-desc": "Manage your subscription, payment method and invoices without leaving Capgo.",

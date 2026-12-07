@@ -70,6 +70,20 @@ describe('profile onboarding', () => {
     expect(profile.isValid).toBe(false)
   })
 
+  it('explains why a too-short company name keeps Continue disabled', async () => {
+    const { container, profile } = mount(true)
+    await enter(container, 'first-name', 'Example')
+    await enter(container, 'last-name', 'User')
+    expect(container.querySelector('[data-test="onboarding-company-name-hint"]')).toBeNull()
+    await enter(container, 'company-name', 'Ab')
+    expect(profile.isValid).toBe(false)
+    expect(container.querySelector('[data-test="onboarding-company-name-hint"]')?.textContent?.trim()).toBe('onboarding-company-name-min-length')
+    expect(container.querySelector('[data-test="onboarding-company-name"]')?.getAttribute('aria-invalid')).toBe('true')
+    await enter(container, 'company-name', 'Abc')
+    expect(profile.isValid).toBe(true)
+    expect(container.querySelector('[data-test="onboarding-company-name-hint"]')).toBeNull()
+  })
+
   it('autosaves both draft fields after 500 ms and restores them after remounting', async () => {
     vi.useFakeTimers()
     state.user.onboarding = { version: 6, intent: 'ota', abtests: { new_channel: { branch: 'A', assigned_at: '2026-10-19T11:00:00.000Z' }, retained: true } }
