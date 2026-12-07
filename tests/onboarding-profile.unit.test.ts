@@ -5,6 +5,7 @@ import { createApp, nextTick, shallowReactive } from 'vue'
 import OnboardingProfile from '../src/components/OnboardingProfile.vue'
 import { mergeUserOnboardingProgress, serializeUserOnboardingWrite } from '../src/services/userOnboardingWriteQueue'
 import { resolveOnboardingAnalyticsVersion } from '../src/utils/onboardingABTests'
+import { isPhoneOnboarding } from '../src/utils/onboardingProfile'
 import { createOnboardingDetailsFieldDebouncer } from '../src/utils/onboardingProgressAnalytics'
 
 const mocks = vi.hoisted(() => ({ single: vi.fn(), update: vi.fn(), draftWrite: vi.fn(), latest: vi.fn(), setUser: vi.fn(), toast: vi.fn() }))
@@ -342,4 +343,15 @@ it('restores company drafts after refresh and preserves a deliberately cleared c
   const cleared = mount(true)
   expect(cleared.container.querySelector<HTMLInputElement>('[data-test="onboarding-company-name"]')?.value).toBe('')
   expect(cleared.profile.isValid).toBe(false)
+})
+
+describe('isPhoneOnboarding', () => {
+  it('detects phones by user agent or a narrow touch screen, not tablets or desktops', () => {
+    expect(isPhoneOnboarding('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148', false)).toBe(true)
+    expect(isPhoneOnboarding('Mozilla/5.0 (Linux; Android 15; Pixel 9) Chrome/131.0 Mobile Safari/537.36', false)).toBe(true)
+    expect(isPhoneOnboarding('Mozilla/5.0 (Linux; Android 15; SM-X910) Chrome/131.0 Safari/537.36', false)).toBe(false)
+    expect(isPhoneOnboarding('Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)', false)).toBe(false)
+    expect(isPhoneOnboarding('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0', false)).toBe(false)
+    expect(isPhoneOnboarding('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', true)).toBe(true)
+  })
 })

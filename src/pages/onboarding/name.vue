@@ -266,7 +266,7 @@ onBeforeUnmount(() => {
             <p class="text-xs leading-5 text-slate-500 dark:text-slate-400" data-test="onboarding-required-legend">
               <span class="text-red-500" aria-hidden="true">*</span> {{ t('onboarding-required-legend') }}
             </p>
-            <div class="onboarding-details-actions flex flex-col-reverse gap-3 border-t border-slate-200 pt-6 sm:flex-row sm:items-center sm:justify-end dark:border-white/15">
+            <div class="onboarding-details-actions flex flex-col-reverse gap-3 border-t max-sm:bg-white max-sm:dark:bg-slate-900 border-slate-200 pt-6 sm:flex-row sm:items-center sm:justify-end dark:border-white/15">
               <button type="submit" class="d-btn min-h-12" :class="onboardingPrimaryButtonClass" :disabled="!profileForm?.isValid || isSaving" data-test="onboarding-name-continue">
                 <IconLoader v-if="isSaving" class="h-4 w-4 animate-spin" />
                 {{ t('continue') }}

@@ -5,10 +5,12 @@ import { toast } from 'vue-sonner'
 import Banner from '~/components/Banner.vue'
 import AppOnboardingFlow from '~/components/dashboard/AppOnboardingFlow.vue'
 import AppOnboardingPageFrame from '~/components/dashboard/AppOnboardingPageFrame.vue'
+import OnboardingMobilePathChoice from '~/components/dashboard/OnboardingMobilePathChoice.vue'
 import OnboardingSetupModeChoice from '~/components/dashboard/OnboardingSetupModeChoice.vue'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
 import { clearOnboardingAppDraft } from '~/utils/onboardingAppDraft'
+import { isPhoneOnboarding } from '~/utils/onboardingProfile'
 import { initialOnboardingSetupScreen } from '~/utils/onboardingSetupMode'
 
 const router = useRouter()
@@ -28,6 +30,9 @@ const setupScreen = ref(initialOnboardingSetupScreen({
   newOrganization: isNewOrganization,
   resuming: typeof route.query.resume === 'string' || typeof route.query.step === 'string',
 }))
+// First-time users on a phone pick between finishing on a computer and the phone-only path.
+const showMobilePath = ref(!isNewOrganization && setupScreen.value === 'choice'
+  && isPhoneOnboarding(navigator.userAgent, window.matchMedia('(pointer: coarse) and (max-width: 639px)').matches))
 
 async function logoutFromOnboarding() {
   if (isLoggingOut.value)
@@ -70,6 +75,7 @@ onMounted(async () => {
       </div>
     </template>
     <PageLoader v-if="!isReady" class="min-h-0 flex-1" />
+    <OnboardingMobilePathChoice v-else-if="showMobilePath" class="min-h-0 flex-1" @continue-here="showMobilePath = false" />
     <OnboardingSetupModeChoice
       v-else-if="setupScreen !== 'manual'"
       class="min-h-0 flex-1"
