@@ -101,7 +101,17 @@ function database(
   account: BillingAccount,
   linked = true,
   storedAccount: BillingAccount = account,
-  payment?: { status: string, subscription_id: string, paid_at: string | null, past_due_at?: string | null, last_stripe_event_at?: string | null, dunning_emails?: string[], cached_dunning_emails?: string[] },
+  payment?: {
+    status: string
+    subscription_id: string
+    paid_at: string | null
+    past_due_at?: string | null
+    last_stripe_event_at?: string | null
+    dunning_emails?: string[]
+    cached_dunning_emails?: string[]
+    cached_status?: string
+    cached_past_due_at?: string | null
+  },
 ) {
   mocks.query.mockImplementation(async (text: string, values: unknown[] = []) => {
     const table = /(?:FROM|UPDATE|INTO)\s+public\.(\w+)/.exec(text)?.[1]
@@ -125,10 +135,28 @@ function database(
         billing_account: storedAccount,
         ...payment,
         ...(payment?.cached_dunning_emails !== undefined ? { dunning_emails: payment.cached_dunning_emails } : {}),
+        ...(payment?.cached_status !== undefined ? { status: payment.cached_status } : {}),
+        ...(payment?.cached_past_due_at !== undefined ? { past_due_at: payment.cached_past_due_at } : {}),
       }]
     }
     else if (table === 'stripe_info' && text.includes('FOR UPDATE')) {
       rows = payment ? [{ ...payment }] : []
+    }
+    else if (table === 'stripe_info' && text.includes('SET past_due_at = CASE') && payment) {
+      const subscriptionId = String(values[1])
+      const eventOccurredAtMs = new Date(String(values[2])).getTime()
+      const pastDueMs = payment.past_due_at ? new Date(payment.past_due_at).getTime() : null
+      const eligible = payment.subscription_id === subscriptionId
+        && payment.status === 'succeeded'
+        && (pastDueMs === null || pastDueMs <= eventOccurredAtMs)
+      if (eligible) {
+        if (pastDueMs !== null && pastDueMs <= eventOccurredAtMs)
+          payment.past_due_at = null
+        rows = [{ dunning_emails: [...(payment.dunning_emails ?? [])] }]
+      }
+      else {
+        rows = []
+      }
     }
     else if (table === 'stripe_info' && text.includes('RETURNING dunning_emails') && payment) {
       rows = (payment.dunning_emails?.length ?? 0) > 0 ? [{ dunning_emails: [...payment.dunning_emails!] }] : []
@@ -148,9 +176,6 @@ function database(
       payment.paid_at ??= String(values[1])
       if (text.includes('past_due_at = NULL'))
         payment.past_due_at = null
-    }
-    else if (table === 'stripe_info' && text.includes('SET past_due_at = NULL') && payment) {
-      payment.past_due_at = null
     }
     return { rows: text.includes('to_json(q.*)') ? rows.map(row => ({ row })) : rows }
   })
@@ -669,6 +694,47 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     expect(mocks.fetch).not.toHaveBeenCalled()
     expect(payment.dunning_emails).toEqual(['active-dunning@example.com'])
     expect(payment.past_due_at).toBe(state.past_due_at)
+  })
+
+  it.each([
+    ['live status moved to failed', { status: 'failed', past_due_at: null }],
+    ['live row has newer past_due_at', { status: 'succeeded', past_due_at: '2026-01-01T00:00:00.000Z' }],
+  ])('does not exit dunning on renewal fast path when cached SELECT * is stale and %s', async (_label, liveState) => {
+    const payment = {
+      ...liveState,
+      cached_status: 'succeeded',
+      cached_past_due_at: null as string | null,
+      subscription_id: 'sub_synthetic_cached_stale',
+      paid_at: '2025-01-01T00:00:00.000Z' as string | null,
+      dunning_emails: ['live-dunning@example.com'],
+    }
+    database(account, true, account, payment)
+    const event = {
+      id: 'evt_synthetic_cached_stale_paid',
+      object: 'event',
+      type: 'invoice.paid',
+      created: 1_760_000_000, // 2025-10-09, older than live failure
+      data: {
+        object: {
+          id: 'in_synthetic_cached_stale',
+          object: 'invoice',
+          customer: org.customer_id,
+          number: 'EXAMPLE-09',
+          status: 'paid',
+          total: 9900,
+          amount_paid: 0,
+          amount_paid_off_stripe: 0,
+          collection_method: 'charge_automatically',
+          billing_reason: 'subscription_cycle',
+          parent: { type: 'subscription_details', subscription_details: { subscription: payment.subscription_id } },
+        },
+      },
+    }
+
+    expect((await deliver(account, event)).status).toBe(200)
+    expect(mocks.fetch).not.toHaveBeenCalled()
+    expect(payment.dunning_emails).toEqual(['live-dunning@example.com'])
+    expect(payment.past_due_at).toBe(liveState.past_due_at)
   })
 
   it.each(['void', 'uncollectible'] as const)('skips failed-payment dunning when the invoice is already %s', async (invoiceStatus) => {
