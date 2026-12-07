@@ -24,6 +24,7 @@ const firstName = ref(main.user?.first_name ?? '')
 const lastName = ref(main.user?.last_name ?? '')
 const companyName = ref(readOnboardingCompanyName(main.user?.onboarding))
 const needsProfileName = computed(() => props.initial || !main.user?.first_name?.trim() || !main.user?.last_name?.trim())
+const companyNameTooShort = computed(() => props.initial && companyName.value.trim().length > 0 && companyName.value.trim().length < 3)
 const isValid = computed(() => !!main.user?.id
   && (!needsProfileName.value || (!!firstName.value.trim() && !!lastName.value.trim()))
   && (!props.initial || (companyName.value.trim().length >= 3 && companyName.value.trim().length <= 80)))
@@ -250,9 +251,14 @@ defineExpose({ isValid, resetDraft, save })
         required
         :disabled="disabled"
         data-test="onboarding-company-name"
+        :aria-invalid="companyNameTooShort || undefined"
+        :aria-describedby="companyNameTooShort ? `${inputId}-company-name-hint` : undefined"
         class="d-input mt-2 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-base text-slate-950 dark:border-white/20 dark:bg-slate-950/90 dark:text-white"
         @input="fieldInput('company_name', ($event.target as HTMLInputElement).value)"
       >
+      <p v-if="companyNameTooShort" :id="`${inputId}-company-name-hint`" class="mt-1 text-xs text-red-600 dark:text-red-400" data-test="onboarding-company-name-hint">
+        {{ t('onboarding-company-name-min-length') }}
+      </p>
     </div>
   </div>
 </template>
