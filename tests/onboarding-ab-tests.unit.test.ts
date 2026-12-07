@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { buildInitialSignupABTestOnboarding } from '../supabase/functions/_backend/utils/ab_tests.ts'
 import {
   CONVERSION_EXPERIMENTS_ENROLL_AFTER,
-  deterministicABTestFraction,
   FAST_FIRST_APP_ONBOARDING_AB_TEST,
   GETTING_STARTED_MILESTONE_LOCKIN_AB_TEST,
   hasFastFirstAppOnboardingTreatment,
@@ -176,13 +176,54 @@ describe('paid conversion prospective A/B experiments (P1, P2, P3)', () => {
     expect(hasPlansAnnualPaygClarityTreatment(onboardingA)).toBe(true)
   })
 
-  it.concurrent('excludes pre-cutoff and invited accounts when unpersisted, and matches backend FNV-1a after cutoff', () => {
-    const userId = '550e8400-e29b-41d4-a716-446655440000'
-    expect(resolveProspectiveSelfSignupBranch({ id: userId, created_at: '2026-11-01T00:00:00.000Z', created_via_invite: false, onboarding: {} }, FAST_FIRST_APP_ONBOARDING_AB_TEST)).toBeNull()
-    expect(resolveProspectiveSelfSignupBranch({ id: userId, created_at: CONVERSION_EXPERIMENTS_ENROLL_AFTER, created_via_invite: true, onboarding: {} }, FAST_FIRST_APP_ONBOARDING_AB_TEST)).toBeNull()
+  it.concurrent('withholds unpersisted treatment without enrollment and matches backend-derived FNV-1a vectors once enrolled', () => {
+    const enrolledAll = [
+      FAST_FIRST_APP_ONBOARDING_AB_TEST,
+      GETTING_STARTED_MILESTONE_LOCKIN_AB_TEST,
+      PLANS_ANNUAL_PAYG_CLARITY_AB_TEST,
+    ] as const
+    const vectors = [
+      {
+        userId: '550e8400-e29b-41d4-a716-446655440000',
+        expected: {
+          [FAST_FIRST_APP_ONBOARDING_AB_TEST]: 'A',
+          [GETTING_STARTED_MILESTONE_LOCKIN_AB_TEST]: 'B',
+          [PLANS_ANNUAL_PAYG_CLARITY_AB_TEST]: 'B',
+        },
+      },
+      {
+        userId: '6ba7b810-9dad-11d1-80b4-00c04fd430c8',
+        expected: {
+          [FAST_FIRST_APP_ONBOARDING_AB_TEST]: 'B',
+          [GETTING_STARTED_MILESTONE_LOCKIN_AB_TEST]: 'A',
+          [PLANS_ANNUAL_PAYG_CLARITY_AB_TEST]: 'A',
+        },
+      },
+    ] as const
 
-    const expectedBranch = deterministicABTestFraction(userId, FAST_FIRST_APP_ONBOARDING_AB_TEST) < 0.5 ? 'A' : 'B'
-    expect(resolveProspectiveSelfSignupBranch({ id: userId, created_at: '2026-12-08T00:00:00.000Z', created_via_invite: false, onboarding: {} }, FAST_FIRST_APP_ONBOARDING_AB_TEST)).toBe(expectedBranch)
+    for (const { userId, expected } of vectors) {
+      expect(resolveProspectiveSelfSignupBranch({ id: userId, created_at: '2026-11-01T00:00:00.000Z', created_via_invite: false, onboarding: { abtests_enrolled: enrolledAll } }, FAST_FIRST_APP_ONBOARDING_AB_TEST)).toBeNull()
+      expect(resolveProspectiveSelfSignupBranch({ id: userId, created_at: CONVERSION_EXPERIMENTS_ENROLL_AFTER, created_via_invite: true, onboarding: { abtests_enrolled: enrolledAll } }, FAST_FIRST_APP_ONBOARDING_AB_TEST)).toBeNull()
+      expect(resolveProspectiveSelfSignupBranch({ id: userId, created_at: '2026-12-08T00:00:00.000Z', created_via_invite: false, onboarding: {} }, FAST_FIRST_APP_ONBOARDING_AB_TEST)).toBeNull()
+      expect(resolveProspectiveSelfSignupBranch({ id: userId, created_at: '2026-12-08T00:00:00.000Z', created_via_invite: false, onboarding: { abtests_enrolled: [] } }, FAST_FIRST_APP_ONBOARDING_AB_TEST)).toBeNull()
+
+      const provisioned = buildInitialSignupABTestOnboarding({
+        id: userId,
+        email: 'signup@example.com',
+        createdAt: '2026-12-08T00:00:00.000Z',
+      })
+      for (const testName of enrolledAll) {
+        expect(provisioned.abtests_enrolled).toContain(testName)
+        expect(provisioned.abtests[testName]?.branch).toBe(expected[testName])
+        expect(resolveProspectiveSelfSignupBranch({
+          id: userId,
+          created_at: '2026-12-08T00:00:00.000Z',
+          created_via_invite: false,
+          onboarding: { abtests_enrolled: enrolledAll },
+        }, testName)).toBe(expected[testName])
+      }
+      expect(provisioned.abtests_bento_sync.pending).toBe(true)
+    }
   })
 
   it.concurrent('allows single-word names without redirecting back to About You in fast_first_app_onboarding treatment', () => {

@@ -64,13 +64,22 @@ const annualPaygTreatment = computed(() => hasPlansAnnualPaygClarityTreatment(ma
 // orgs default to yearly (matching capgo.app/pricing) while keeping 1-click monthly switch.
 const segmentVal = ref<'m' | 'y'>('m')
 const isYearly = computed(() => segmentVal.value === 'y')
-watch(() => [currentOrganization.value?.gid, currentOrganization.value?.is_yearly, currentOrganization.value?.paying, annualPaygTreatment.value] as const, () => {
-  if (currentOrganization.value?.paying) {
-    segmentVal.value = currentOrganization.value.is_yearly ? 'y' : 'm'
-    return
-  }
-  segmentVal.value = (currentOrganization.value?.is_yearly || annualPaygTreatment.value) ? 'y' : 'm'
-}, { immediate: true })
+watch(
+  [
+    () => currentOrganization.value?.gid,
+    () => currentOrganization.value?.is_yearly,
+    () => currentOrganization.value?.paying,
+    () => annualPaygTreatment.value,
+  ],
+  () => {
+    if (currentOrganization.value?.paying) {
+      segmentVal.value = currentOrganization.value.is_yearly ? 'y' : 'm'
+      return
+    }
+    segmentVal.value = (currentOrganization.value?.is_yearly || annualPaygTreatment.value) ? 'y' : 'm'
+  },
+  { immediate: true },
+)
 
 function trackPaygStripClick() {
   const orgId = currentOrganization.value?.gid

@@ -1,5 +1,6 @@
 import type { Context } from 'hono'
 import type { PgClient } from './pg.ts'
+import { buildInitialSignupABTestOnboarding } from './ab_tests.ts'
 import { closeClient, getPgClient } from './pg.ts'
 import { getRequestCountry } from './request_country.ts'
 import { getEnv } from './utils.ts'
@@ -70,16 +71,20 @@ export interface ProfileInput {
 // Insert the real profile so on_user_create runs exactly once.
 export function provisionUserProfile(c: Context, profile: ProfileInput) {
   return adminQuery(c, async (pg) => {
+    const onboarding = JSON.stringify(buildInitialSignupABTestOnboarding({
+      id: profile.id,
+      email: profile.email,
+    }))
     await pg.query(
-      `INSERT INTO public.users (id, email, first_name, last_name, enable_notifications, opt_for_newsletters, country)
-       VALUES ($1, $2, $3, $4, true, $5, $6)
+      `INSERT INTO public.users (id, email, first_name, last_name, enable_notifications, opt_for_newsletters, country, onboarding)
+       VALUES ($1, $2, $3, $4, true, $5, $6, $7::jsonb)
        ON CONFLICT (id) DO UPDATE SET
          email = EXCLUDED.email,
          first_name = EXCLUDED.first_name,
          last_name = EXCLUDED.last_name,
          enable_notifications = EXCLUDED.enable_notifications,
          opt_for_newsletters = EXCLUDED.opt_for_newsletters`,
-      [profile.id, profile.email, profile.first_name, profile.last_name, profile.opt_for_newsletters ?? false, getRequestCountry(c)],
+      [profile.id, profile.email, profile.first_name, profile.last_name, profile.opt_for_newsletters ?? false, getRequestCountry(c), onboarding],
     )
   })
 }

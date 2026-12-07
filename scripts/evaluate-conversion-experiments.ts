@@ -155,7 +155,7 @@ export function evaluateTwoProportionExperiment(input: {
 
 async function runLiveEvaluation() {
   const envFile = process.env.CAPGO_PROD_ENV_FILE || '/Users/martindonadieu/Projects/capgo_all/capgo/internal/cloudflare/.env.prod'
-  const env = process.env.MAIN_SUPABASE_DB_URL
+  const env = (process.env.MAIN_SUPABASE_DB_URL || process.env.SUPABASE_DB_URL)
     ? process.env
     : parse(readFileSync(envFile, 'utf8'))
   const rawDbUrl = env.MAIN_SUPABASE_DB_URL || env.SUPABASE_DB_URL || ''
@@ -246,7 +246,7 @@ async function runLiveEvaluation() {
     }>(`
       WITH tagged AS (
         SELECT a.id, a.created_at, a.raw_user_meta_data->>'utm_term' AS term
-        FROM auth.users a
+        FROM auth_cf.users a
         JOIN public.users u ON u.id = a.id
         WHERE NOT u.created_via_invite
           AND a.created_at >= '2026-12-07T00:00:00Z'::timestamptz

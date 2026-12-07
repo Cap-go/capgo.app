@@ -216,14 +216,15 @@ test.describe('Registration', () => {
       const response = await route.fetch()
       const rawBody = await response.text()
       if (response.ok()) {
+        let parsed: { user?: { id?: string } } | null = null
         try {
-          const parsed = JSON.parse(rawBody) as { user?: { id?: string } }
-          if (typeof parsed?.user?.id === 'string')
-            await pinFastOnboardingBranch(parsed.user.id, fastOnboardingBranch)
+          parsed = JSON.parse(rawBody) as { user?: { id?: string } }
         }
         catch {
           // Ignore non-JSON bodies
         }
+        if (typeof parsed?.user?.id === 'string')
+          await pinFastOnboardingBranch(parsed.user.id, fastOnboardingBranch)
       }
       await route.fulfill({ response, body: rawBody })
     })

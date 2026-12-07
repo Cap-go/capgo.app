@@ -18,7 +18,7 @@
  */
 
 import type { TrialPlan, TrialPlanOption } from '~/services/stripe'
-import type { TrialCardMilestone } from '~/utils/trialCardPrompt'
+import type { TrialCardMilestone, TrialCardOtaSource } from '~/utils/trialCardPrompt'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -60,6 +60,7 @@ interface ActivePrompt {
   orgId: string
   // null when opened from the deep link rather than a milestone.
   milestone: TrialCardMilestone | null
+  otaSource?: TrialCardOtaSource
   reached: TrialCardMilestone[]
   trialDaysLeft: number
   plan: TrialPlan
@@ -134,7 +135,11 @@ const planDate = computed(() => prompt.value ? formatLocalDate(prompt.value.plan
 const title = computed(() => {
   if (prompt.value && !prompt.value.milestone)
     return t('trial-plan-offer-title', { plan: selectedPlanName.value })
-  return prompt.value?.milestone === 'builder' ? t('trial-card-prompt-title-builder') : t('trial-card-prompt-title-ota')
+  if (prompt.value?.milestone === 'builder')
+    return t('trial-card-prompt-title-builder')
+  if (prompt.value?.milestone === 'ota' && prompt.value.otaSource === 'bundle')
+    return t('trial-card-prompt-title-bundle')
+  return t('trial-card-prompt-title-ota')
 })
 const showPicker = computed(() => (prompt.value?.plans.length ?? 0) > 1)
 
@@ -171,6 +176,7 @@ watch([orgId, pendingMilestone, isDeepLinked, () => !!stripeEnabled.value], asyn
     return
   // Every milestone reached so far counts as asked: one prompt per new milestone, not a backlog.
   const reached = reachedMilestones.value.map(entry => entry.milestone)
+  const otaSource = reachedMilestones.value.find(entry => entry.milestone === 'ota')?.otaSource
   if (!trial.plan || trial.plan.scheduled) {
     markTrialCardMilestonesHandled(id, reached)
     return
@@ -179,6 +185,7 @@ watch([orgId, pendingMilestone, isDeepLinked, () => !!stripeEnabled.value], asyn
   prompt.value = {
     orgId: id,
     milestone: deepLinked ? null : pending,
+    otaSource: !deepLinked && pending === 'ota' ? otaSource : undefined,
     reached,
     trialDaysLeft: currentOrg.value?.trial_left ?? 0,
     plan: trial.plan,
