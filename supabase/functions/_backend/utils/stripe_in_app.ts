@@ -465,30 +465,68 @@ function isScheduleCancellationUpdateError(error: unknown) {
 }
 
 // Stripe rejects cancel_at_period_end on any subscription controlled by a schedule.
-// Currency replacement discount schedules are updated in place first (so their
-// indefinite replacement coupons stay bounded); any other active schedule (trial
-// plans, scheduled downgrades/plan changes) is released because canceling at period
-// end drops all future phases anyway.
-async function releaseScheduleForCancel(c: Context, stripe: Stripe, subscriptionId: string, assertHeld: () => Promise<void>) {
+// Currency replacement discount schedules are updated first (to preserve discount
+// expiry boundaries) and trial plan schedules are released (they have no future
+// phases). Any other active schedule (such as a scheduled downgrade/plan change)
+// is updated in-place in a single atomic Stripe write so cancellation at period end
+// is never lost if a later lock assertion or feedback write fails.
+async function cancelManagedSchedule(c: Context, stripe: Stripe, subscriptionId: string, assertHeld: () => Promise<void>): Promise<boolean> {
   const subscription = await stripe.subscriptions.retrieve(subscriptionId, {}, billingRequestOptions)
   const scheduleId = typeof subscription.schedule === 'string' ? subscription.schedule : subscription.schedule?.id
   if (!scheduleId)
-    return
+    return false
   const schedule = await stripe.subscriptionSchedules.retrieve(scheduleId, {}, billingRequestOptions)
-  if (schedule.metadata?.[CURRENCY_REPLACES_KEY] || (schedule.status !== 'active' && schedule.status !== 'not_started'))
-    return
+  if (schedule.metadata?.[CURRENCY_REPLACES_KEY] || schedule.status !== 'active' || !schedule.current_phase)
+    return false
+  const periodEnd = Math.max(0, ...subscription.items.data.map(item => item.current_period_end ?? 0))
+  const endDate = periodEnd > schedule.current_phase.start_date ? periodEnd : schedule.current_phase.end_date
+  const currentPhase = schedule.phases?.find(phase => phase.start_date === schedule.current_phase!.start_date)
+  const now = Math.floor(Date.now() / 1000)
+  const trialEnd = currentPhase?.trial_end ?? subscription.trial_end
+  const trialParams = trialEnd && trialEnd > now
+    ? (trialEnd < endDate ? { trial_end: trialEnd } : { trial: true })
+    : {}
+  const defaultPaymentMethod = currentPhase?.default_payment_method
+    ? (typeof currentPhase.default_payment_method === 'string' ? currentPhase.default_payment_method : currentPhase.default_payment_method.id)
+    : undefined
+  const phase: Stripe.SubscriptionScheduleUpdateParams.Phase = {
+    start_date: schedule.current_phase.start_date,
+    end_date: endDate,
+    currency: subscription.currency,
+    billing_cycle_anchor: 'automatic',
+    proration_behavior: 'none',
+    metadata: { ...subscription.metadata, ...clearCurrencyTransition },
+    ...(subscription.default_tax_rates ? { default_tax_rates: subscription.default_tax_rates.map(rate => rate.id) } : {}),
+    discounts: (subscription.discounts ?? []).map(discount => ({ discount: typeof discount === 'string' ? discount : discount.id })),
+    items: subscription.items.data.map(item => ({
+      price: item.price.id,
+      ...(item.quantity == null ? {} : { quantity: item.quantity }),
+      ...(item.tax_rates?.length ? { tax_rates: item.tax_rates.map(rate => rate.id) } : {}),
+      ...(item.discounts?.length ? { discounts: item.discounts.map(discount => ({ discount: typeof discount === 'string' ? discount : discount.id })) } : {}),
+    })),
+    ...(currentPhase?.collection_method ? { collection_method: currentPhase.collection_method } : {}),
+    ...(defaultPaymentMethod ? { default_payment_method: defaultPaymentMethod } : {}),
+    ...(currentPhase?.description ? { description: currentPhase.description } : {}),
+    ...(currentPhase?.automatic_tax ? { automatic_tax: { enabled: currentPhase.automatic_tax.enabled } } : {}),
+    ...trialParams,
+  }
   await assertHeld()
   try {
-    await stripe.subscriptionSchedules.release(scheduleId, {}, billingRequestOptions)
+    await stripe.subscriptionSchedules.update(scheduleId, {
+      end_behavior: 'cancel',
+      proration_behavior: 'none',
+      phases: [phase],
+    }, billingRequestOptions)
   }
   catch (error) {
-    // A concurrent caller (webhook settlement or parallel cancel) may have released it first.
+    // A concurrent caller may have released or completed the schedule first.
     const latest = await stripe.subscriptionSchedules.retrieve(scheduleId, {}, billingRequestOptions)
     if (latest.status === 'active' || latest.status === 'not_started')
       throw error
-    return
+    return false
   }
-  cloudlog({ requestId: c.get('requestId'), message: 'subscription schedule released for cancel', subscriptionId, scheduleId })
+  cloudlog({ requestId: c.get('requestId'), message: 'subscription schedule canceled at period end', subscriptionId, scheduleId })
+  return true
 }
 
 // Resume a non-currency, non-trial subscription schedule without dropping its future phases.
@@ -526,9 +564,11 @@ export async function scheduleSubscriptionCancel(c: Context, ctx: InAppBillingCo
     await assertHeld()
     if (expectedSubscriptionId && (subscriptionId !== expectedSubscriptionId || await requireActiveSubscriptionId(c, ctx) !== expectedSubscriptionId))
       throw simpleError('subscription_changed', 'The subscription changed; nothing was canceled')
-    const scheduled = await updateCurrencyDiscountSchedule(ctx.stripe, subscriptionId, true, assertHeld, { metadata: clearCurrencyTransition })
-    if (!scheduled)
-      await releaseScheduleForCancel(c, ctx.stripe, subscriptionId, assertHeld)
+    let scheduled = await updateCurrencyDiscountSchedule(ctx.stripe, subscriptionId, true, assertHeld, { metadata: clearCurrencyTransition })
+    if (!scheduled) {
+      await releaseTrialPlanSchedule(c, ctx.stripe, subscriptionId)
+      scheduled = await cancelManagedSchedule(c, ctx.stripe, subscriptionId, assertHeld)
+    }
     await assertHeld()
     try {
       await ctx.stripe.subscriptions.update(subscriptionId, {
@@ -540,7 +580,7 @@ export async function scheduleSubscriptionCancel(c: Context, ctx: InAppBillingCo
     catch (error) {
       if (!scheduled || !isScheduleCancellationUpdateError(error))
         throw error
-      // The currency replacement schedule already set end_behavior=cancel and cleared transition metadata.
+      // The schedule update already set end_behavior=cancel and cleared transition metadata.
       cloudlog({ requestId: c.get('requestId'), message: 'subscription cancellation details skipped for scheduled subscription', customerId: ctx.customerId, subscriptionId })
     }
   })

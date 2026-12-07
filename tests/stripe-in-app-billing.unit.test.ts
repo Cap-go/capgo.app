@@ -723,18 +723,32 @@ it.each([
 })
 
 describe('schedule-managed subscription cancel and resume', () => {
-  it('releases a non-currency active schedule before canceling at period end', async () => {
+  it('updates a non-currency active schedule atomically to cancel at period end without releasing it', async () => {
     const periodEnd = Math.floor(Date.now() / 1000) + 30 * 86400
-    let released = false
+    const phaseStart = periodEnd - 30 * 86400
+    const schedule = {
+      id: 'sub_sched_example',
+      status: 'active',
+      end_behavior: 'release',
+      metadata: {},
+      current_phase: { start_date: phaseStart, end_date: periodEnd },
+      phases: [
+        { start_date: phaseStart, end_date: periodEnd, items: [{ price: 'price_pro', quantity: 1 }] },
+        { start_date: periodEnd, end_date: periodEnd + 30 * 86400, items: [{ price: 'price_starter', quantity: 1 }] },
+      ],
+    }
+    let cancelAt: number | null = null
     const stripe = {
       ...createStripe(),
       subscriptionSchedules: {
-        retrieve: vi.fn(async () => ({ id: 'sub_sched_example', status: released ? 'released' : 'active', end_behavior: 'release', metadata: {} })),
-        release: vi.fn(async () => {
-          released = true
-          return { id: 'sub_sched_example', status: 'released' }
+        retrieve: vi.fn(async () => schedule),
+        release: vi.fn(),
+        update: vi.fn(async (_id, params) => {
+          Object.assign(schedule, params)
+          if (params.end_behavior === 'cancel')
+            cancelAt = params.phases[0].end_date
+          return schedule
         }),
-        update: vi.fn(),
       },
     }
     mockActiveSubscription('sub_123')
@@ -742,44 +756,113 @@ describe('schedule-managed subscription cancel and resume', () => {
       id: 'sub_123',
       status: 'active',
       currency: 'usd',
-      schedule: released ? null : 'sub_sched_example',
-      cancel_at_period_end: released,
-      cancel_at: released ? periodEnd : null,
-      metadata: {},
-      discounts: [],
-      items: { data: [{ price: { id: 'price_example' }, current_period_end: periodEnd, discounts: [] }] },
+      schedule: 'sub_sched_example',
+      cancel_at_period_end: false,
+      cancel_at: cancelAt,
+      metadata: { capgo_currency_transition: 'eur', capgo_currency_transition_end: String(periodEnd) },
+      discounts: [{ id: 'di_active' }],
+      items: { data: [{ price: { id: 'price_pro' }, quantity: 1, current_period_end: periodEnd, discounts: [] }] },
     }))
     stripe.subscriptions.update.mockImplementation(async (_id, params) => {
-      if (!released && params.cancel_at_period_end)
+      if (params.cancel_at_period_end)
         throw Object.assign(new Error('The subscription is managed by the subscription schedule `sub_sched_example`, and updating any cancelation behavior directly is not allowed. Please update the schedule instead.'), { type: 'StripeInvalidRequestError' })
       return { id: 'sub_123', status: 'active', currency: 'usd', ...params }
     })
 
     const summary = await scheduleSubscriptionCancel(createContext(), createBillingContext(stripe), 'too_expensive', 'Moving off plan')
 
-    expect(stripe.subscriptionSchedules.release).toHaveBeenCalledWith('sub_sched_example', {}, expect.anything())
-    expect(stripe.subscriptionSchedules.update).not.toHaveBeenCalled()
+    expect(stripe.subscriptionSchedules.release).not.toHaveBeenCalled()
+    expect(stripe.subscriptionSchedules.update).toHaveBeenCalledWith('sub_sched_example', expect.objectContaining({
+      end_behavior: 'cancel',
+      proration_behavior: 'none',
+      phases: [expect.objectContaining({
+        start_date: phaseStart,
+        end_date: periodEnd,
+        currency: 'usd',
+        metadata: { capgo_currency_transition: '', capgo_currency_transition_end: '' },
+        discounts: [{ discount: 'di_active' }],
+        items: [{ price: 'price_pro', quantity: 1 }],
+      })],
+    }), expect.anything())
     expect(stripe.subscriptions.update).toHaveBeenCalledWith('sub_123', {
-      cancel_at_period_end: true,
       metadata: { capgo_currency_transition: '', capgo_currency_transition_end: '' },
       cancellation_details: { feedback: 'too_expensive', comment: 'Moving off plan' },
     })
     expect(mocks.syncSubscriptionData).toHaveBeenCalledWith(expect.anything(), 'cus_123', 'sub_123')
-    expect(summary).toMatchObject({ cancelAtPeriodEnd: true, cancelAt: new Date(periodEnd * 1000).toISOString() })
+    expect(summary).toMatchObject({ cancelAt: new Date(periodEnd * 1000).toISOString() })
   })
 
-  it('continues canceling when the schedule was released concurrently', async () => {
+  it('keeps cancellation committed on the schedule if the subsequent feedback write fails', async () => {
     const periodEnd = Math.floor(Date.now() / 1000) + 30 * 86400
+    const phaseStart = periodEnd - 30 * 86400
+    const schedule = {
+      id: 'sub_sched_example',
+      status: 'active',
+      end_behavior: 'release',
+      metadata: {},
+      current_phase: { start_date: phaseStart, end_date: periodEnd },
+      phases: [
+        { start_date: phaseStart, end_date: periodEnd, items: [{ price: 'price_pro', quantity: 1 }] },
+        { start_date: periodEnd, end_date: periodEnd + 30 * 86400, items: [{ price: 'price_starter', quantity: 1 }] },
+      ],
+    }
+    let cancelAt: number | null = null
+    const stripe = {
+      ...createStripe(),
+      subscriptionSchedules: {
+        retrieve: vi.fn(async () => schedule),
+        release: vi.fn(),
+        update: vi.fn(async (_id, params) => {
+          Object.assign(schedule, params)
+          cancelAt = params.phases[0].end_date
+          return schedule
+        }),
+      },
+    }
+    mockActiveSubscription('sub_123')
+    stripe.subscriptions.retrieve.mockImplementation(async () => ({
+      id: 'sub_123',
+      status: 'active',
+      currency: 'usd',
+      schedule: 'sub_sched_example',
+      cancel_at_period_end: false,
+      cancel_at: cancelAt,
+      metadata: {},
+      discounts: [],
+      items: { data: [{ price: { id: 'price_pro' }, quantity: 1, current_period_end: periodEnd, discounts: [] }] },
+    }))
+    stripe.subscriptions.update.mockRejectedValue(new Error('feedback write unavailable'))
+
+    await expect(scheduleSubscriptionCancel(createContext(), createBillingContext(stripe), 'too_expensive')).rejects.toThrow('feedback write unavailable')
+
+    expect(stripe.subscriptionSchedules.release).not.toHaveBeenCalled()
+    expect(schedule.end_behavior).toBe('cancel')
+    expect(schedule.phases).toHaveLength(1)
+    expect(await getSubscriptionSummary(createContext(), createBillingContext(stripe))).toMatchObject({
+      cancelAt: new Date(periodEnd * 1000).toISOString(),
+    })
+  })
+
+  it('continues canceling when the schedule was released concurrently before update', async () => {
+    const periodEnd = Math.floor(Date.now() / 1000) + 30 * 86400
+    const phaseStart = periodEnd - 30 * 86400
     let released = false
     const stripe = {
       ...createStripe(),
       subscriptionSchedules: {
-        retrieve: vi.fn(async () => ({ id: 'sub_sched_example', status: released ? 'released' : 'active', end_behavior: 'release', metadata: {} })),
-        release: vi.fn(async () => {
+        retrieve: vi.fn(async () => ({
+          id: 'sub_sched_example',
+          status: released ? 'released' : 'active',
+          end_behavior: 'release',
+          metadata: {},
+          current_phase: { start_date: phaseStart, end_date: periodEnd },
+          phases: [{ start_date: phaseStart, end_date: periodEnd }],
+        })),
+        release: vi.fn(),
+        update: vi.fn(async () => {
           released = true
           throw new Error('This subscription schedule has already been released.')
         }),
-        update: vi.fn(),
       },
     }
     mockActiveSubscription('sub_123')
@@ -797,18 +880,29 @@ describe('schedule-managed subscription cancel and resume', () => {
 
     await scheduleSubscriptionCancel(createContext(), createBillingContext(stripe), 'unused')
 
-    expect(stripe.subscriptionSchedules.release).toHaveBeenCalledWith('sub_sched_example', {}, expect.anything())
+    expect(stripe.subscriptionSchedules.update).toHaveBeenCalledWith('sub_sched_example', expect.objectContaining({ end_behavior: 'cancel' }), expect.anything())
     expect(stripe.subscriptions.update).toHaveBeenCalledWith('sub_123', expect.objectContaining({ cancel_at_period_end: true }))
   })
 
-  it('still fails cancel when releasing an active schedule fails', async () => {
+  it('leaves the schedule intact and fails cancel when updating the active schedule fails', async () => {
     const periodEnd = Math.floor(Date.now() / 1000) + 30 * 86400
+    const phaseStart = periodEnd - 30 * 86400
     const stripe = {
       ...createStripe(),
       subscriptionSchedules: {
-        retrieve: vi.fn(async () => ({ id: 'sub_sched_example', status: 'active', end_behavior: 'release', metadata: {} })),
-        release: vi.fn(async () => { throw new Error('stripe unavailable') }),
-        update: vi.fn(),
+        retrieve: vi.fn(async () => ({
+          id: 'sub_sched_example',
+          status: 'active',
+          end_behavior: 'release',
+          metadata: {},
+          current_phase: { start_date: phaseStart, end_date: periodEnd },
+          phases: [
+            { start_date: phaseStart, end_date: periodEnd },
+            { start_date: periodEnd, end_date: periodEnd + 30 * 86400 },
+          ],
+        })),
+        release: vi.fn(),
+        update: vi.fn(async () => { throw new Error('stripe unavailable') }),
       },
     }
     mockActiveSubscription('sub_123')
@@ -825,6 +919,7 @@ describe('schedule-managed subscription cancel and resume', () => {
     })
 
     await expect(scheduleSubscriptionCancel(createContext(), createBillingContext(stripe), 'unused')).rejects.toThrow('stripe unavailable')
+    expect(stripe.subscriptionSchedules.release).not.toHaveBeenCalled()
     expect(stripe.subscriptions.update).not.toHaveBeenCalled()
   })
 
