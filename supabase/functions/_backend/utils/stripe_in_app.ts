@@ -495,6 +495,65 @@ function phaseDiscountParam(discount: Stripe.SubscriptionSchedule.Phase.Discount
   return null
 }
 
+function toAddInvoiceItemParam(item: Stripe.SubscriptionSchedule.Phase.AddInvoiceItem): Stripe.SubscriptionScheduleUpdateParams.Phase.AddInvoiceItem | null {
+  const price = scheduleIdRef(item.price)
+  if (!price)
+    return null
+  const discounts = (item.discounts ?? [])
+    .map(phaseDiscountParam)
+    .filter((discount): discount is Stripe.SubscriptionScheduleUpdateParams.Phase.Discount => discount !== null)
+  const taxRates = item.tax_rates?.map(rate => scheduleIdRef(rate)).filter((id): id is string => !!id)
+  const period = item.period
+    ? {
+        start: {
+          type: item.period.start.type,
+          ...(item.period.start.timestamp != null ? { timestamp: item.period.start.timestamp } : {}),
+        },
+        end: {
+          type: item.period.end.type,
+          ...(item.period.end.timestamp != null ? { timestamp: item.period.end.timestamp } : {}),
+        },
+      }
+    : undefined
+  return {
+    price,
+    ...(item.quantity == null ? {} : { quantity: item.quantity }),
+    ...(item.discountable == null ? {} : { discountable: item.discountable }),
+    ...(discounts.length ? { discounts } : {}),
+    ...(taxRates?.length ? { tax_rates: taxRates } : {}),
+    ...(item.metadata ? { metadata: item.metadata } : {}),
+    ...(period ? { period } : {}),
+  }
+}
+
+function toPhaseInvoiceSettingsParam(settings: Stripe.SubscriptionSchedule.Phase.InvoiceSettings | null | undefined): Stripe.SubscriptionScheduleUpdateParams.Phase.InvoiceSettings | undefined {
+  if (!settings)
+    return undefined
+  const accountTaxIds = settings.account_tax_ids?.map(id => scheduleIdRef(id)).filter((id): id is string => !!id)
+  const issuer = settings.issuer
+    ? {
+        type: settings.issuer.type,
+        ...(settings.issuer.account ? { account: scheduleIdRef(settings.issuer.account) } : {}),
+      }
+    : undefined
+  const result: Stripe.SubscriptionScheduleUpdateParams.Phase.InvoiceSettings = {
+    ...(settings.days_until_due != null ? { days_until_due: settings.days_until_due } : {}),
+    ...(accountTaxIds?.length ? { account_tax_ids: accountTaxIds } : {}),
+    ...(issuer ? { issuer } : {}),
+  }
+  return Object.keys(result).length ? result : undefined
+}
+
+function toPhaseBillingThresholdsParam(thresholds: Stripe.SubscriptionSchedule.Phase.BillingThresholds | null | undefined): Stripe.SubscriptionScheduleUpdateParams.Phase.BillingThresholds | undefined {
+  if (!thresholds)
+    return undefined
+  const result: Stripe.SubscriptionScheduleUpdateParams.Phase.BillingThresholds = {
+    ...(thresholds.amount_gte != null ? { amount_gte: thresholds.amount_gte } : {}),
+    ...(thresholds.reset_billing_cycle_anchor != null ? { reset_billing_cycle_anchor: thresholds.reset_billing_cycle_anchor } : {}),
+  }
+  return Object.keys(result).length ? result : undefined
+}
+
 function toScheduleCancelPhase(
   sourcePhase: Stripe.SubscriptionSchedule.Phase,
   endDate: number,
@@ -512,6 +571,26 @@ function toScheduleCancelPhase(
   const discounts = (sourcePhase.discounts ?? [])
     .map(phaseDiscountParam)
     .filter((discount): discount is Stripe.SubscriptionScheduleUpdateParams.Phase.Discount => discount !== null)
+  const addInvoiceItems = (sourcePhase.add_invoice_items ?? [])
+    .map(toAddInvoiceItemParam)
+    .filter((item): item is Stripe.SubscriptionScheduleUpdateParams.Phase.AddInvoiceItem => item !== null)
+  const billingThresholds = toPhaseBillingThresholdsParam(sourcePhase.billing_thresholds)
+  const invoiceSettings = toPhaseInvoiceSettingsParam(sourcePhase.invoice_settings)
+  const onBehalfOf = scheduleIdRef(sourcePhase.on_behalf_of)
+  const transferDestination = scheduleIdRef(sourcePhase.transfer_data?.destination)
+  const automaticTax = sourcePhase.automatic_tax
+    ? {
+        enabled: sourcePhase.automatic_tax.enabled,
+        ...(sourcePhase.automatic_tax.liability
+          ? {
+              liability: {
+                type: sourcePhase.automatic_tax.liability.type,
+                ...(sourcePhase.automatic_tax.liability.account ? { account: scheduleIdRef(sourcePhase.automatic_tax.liability.account) } : {}),
+              },
+            }
+          : {}),
+      }
+    : undefined
   const items: Stripe.SubscriptionScheduleUpdateParams.Phase.Item[] = sourcePhase.items.map((item) => {
     const price = scheduleIdRef(item.price)
     const itemDiscounts = (item.discounts ?? [])
@@ -537,11 +616,23 @@ function toScheduleCancelPhase(
     ...(defaultTaxRates ? { default_tax_rates: defaultTaxRates } : {}),
     discounts,
     items,
+    ...(addInvoiceItems.length ? { add_invoice_items: addInvoiceItems } : {}),
+    ...(sourcePhase.application_fee_percent != null ? { application_fee_percent: sourcePhase.application_fee_percent } : {}),
+    ...(billingThresholds ? { billing_thresholds: billingThresholds } : {}),
     ...(sourcePhase.collection_method ? { collection_method: sourcePhase.collection_method } : {}),
     ...(defaultPaymentMethod ? { default_payment_method: defaultPaymentMethod } : {}),
     ...(sourcePhase.description ? { description: sourcePhase.description } : {}),
-    ...(sourcePhase.automatic_tax ? { automatic_tax: { enabled: sourcePhase.automatic_tax.enabled } } : {}),
-    ...(sourcePhase.invoice_settings?.days_until_due != null ? { invoice_settings: { days_until_due: sourcePhase.invoice_settings.days_until_due } } : {}),
+    ...(automaticTax ? { automatic_tax: automaticTax } : {}),
+    ...(invoiceSettings ? { invoice_settings: invoiceSettings } : {}),
+    ...(onBehalfOf ? { on_behalf_of: onBehalfOf } : {}),
+    ...(transferDestination
+      ? {
+          transfer_data: {
+            destination: transferDestination,
+            ...(sourcePhase.transfer_data?.amount_percent != null ? { amount_percent: sourcePhase.transfer_data.amount_percent } : {}),
+          },
+        }
+      : {}),
     ...trialParams,
   }
 }
