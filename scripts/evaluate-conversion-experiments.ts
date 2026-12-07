@@ -161,17 +161,15 @@ export function buildOrgAppCreatedWithinWindowSql(
   const windowUpper = windowDaysExpr
     ? ` + make_interval(days => ${windowDaysExpr})`
     : null
-  const upperBound = (col: string, allowNull = false) => {
+  const upperBound = (col: string) => {
     if (!windowUpper)
       return ''
-    return allowNull
-      ? ` AND (${col} IS NULL OR ${col} <= ${userCreatedExpr}${windowUpper})`
-      : ` AND ${col} >= ${userCreatedExpr} AND ${col} <= ${userCreatedExpr}${windowUpper}`
+    return ` AND ${col} >= ${userCreatedExpr} AND ${col} <= ${userCreatedExpr}${windowUpper}`
   }
   return `(
     EXISTS (
       SELECT 1 FROM public.apps ap
-      WHERE ap.owner_org = ${orgAlias}.id${upperBound('ap.created_at', true)}
+      WHERE ap.owner_org = ${orgAlias}.id${upperBound('ap.created_at')}
     )
     OR EXISTS (
       SELECT 1 FROM public.deleted_apps da
