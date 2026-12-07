@@ -558,6 +558,7 @@ function debouncedReload() {
 
 onUnmounted(() => {
   cancelScheduledReload()
+  activeLoadId.value += 1
 })
 
 async function fetchDevicesPage(cursor: string | undefined | null, pageOffset = 0) {

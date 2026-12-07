@@ -2,7 +2,7 @@
 import type { Ref } from 'vue'
 import type { TableColumn } from '../comp_def'
 import dayjs from 'dayjs'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -220,6 +220,9 @@ const activeOrderSignature = computed(() => JSON.stringify(getActiveOrder(column
 
 onMounted(async () => {
   await refreshData()
+})
+onUnmounted(() => {
+  latestDataRequest += 1
 })
 watch(() => [props.appId, props.deviceId], async () => {
   await refreshData()

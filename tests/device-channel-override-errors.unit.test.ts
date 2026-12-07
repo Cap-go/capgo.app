@@ -312,7 +312,16 @@ describe('device channel override error handling', () => {
     expect(sendDiscordAlert500Mock).not.toHaveBeenCalled()
   })
 
-  it('normalizes uppercase and padded device_id in POST /device before DB and KV writes', async () => {
+  it('normalizes uppercase and padded device_id in POST /device and reconciles legacy rows', async () => {
+    const queryMock = vi.fn(async (sql: string) => (
+      sql.includes('FROM public.channels')
+        ? { rows: [{ row: { id: 42, app_id: 'com.example.app', owner_org: '22222222-2222-4222-8222-222222222222', public: false } }] }
+        : { rowCount: 1, rows: [] }
+    ))
+    withRlsContextMock.mockImplementation(async (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run({
+      query: queryMock,
+    }))
+
     const { post } = await import('../supabase/functions/_backend/public/device/post.ts')
     const c = createContext()
     const rawDeviceId = '  A1B2C3D4-1111-4111-8111-ABCDEF123456  '
@@ -334,6 +343,10 @@ describe('device channel override error handling', () => {
         is_self_set: false,
       }),
     )
+    expect(queryMock).toHaveBeenCalledWith(
+      'DELETE FROM public.channel_devices WHERE app_id = $1 AND device_id <> $2 AND LOWER(TRIM(device_id)) = $2',
+      ['com.example.app', normalized],
+    )
     expect(syncLegacyChannelSelfOverrideForDeviceMock).toHaveBeenCalledWith(
       c,
       expect.anything(),
@@ -345,7 +358,7 @@ describe('device channel override error handling', () => {
     )
   })
 
-  it('normalizes uppercase device_id in DELETE /device and deletes both normalized and legacy uppercase rows', async () => {
+  it('normalizes uppercase and padded device_id in DELETE /device and removes legacy variants', async () => {
     const queryMock = vi.fn(async () => ({ rowCount: 1, rows: [] }))
     withRlsContextMock.mockImplementationOnce(async (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run({
       query: queryMock,
@@ -365,8 +378,8 @@ describe('device channel override error handling', () => {
 
     expect(response.status).toBe(200)
     expect(queryMock).toHaveBeenCalledWith(
-      'DELETE FROM public.channel_devices WHERE app_id = $1 AND device_id IN ($2, $3)',
-      ['com.example.app', normalized, trimmed],
+      'DELETE FROM public.channel_devices WHERE app_id = $1 AND (device_id = ANY($2::text[]) OR LOWER(TRIM(device_id)) = $3)',
+      ['com.example.app', [normalized, trimmed, rawDeviceId], normalized],
     )
     expect(syncLegacyChannelSelfOverrideDeleteForDeviceMock).toHaveBeenCalledWith(
       c,

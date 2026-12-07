@@ -381,49 +381,66 @@ function applyNotificationData(data: Awaited<ReturnType<typeof loadNotifications
 }
 
 let activeLookupId = 0
+let activeRefreshAppId = ''
+let activeRefreshPromise: Promise<boolean> | null = null
 
-async function reloadNotifications() {
-  const appId = id.value
+async function reloadNotifications(appId = id.value): Promise<boolean> {
   const refreshId = activeRefreshId
   const data = await loadNotifications(appId)
-  if (refreshId !== activeRefreshId || id.value !== appId)
-    return
+  if (id.value !== appId)
+    return false
+  if (refreshId !== activeRefreshId) {
+    if (activeRefreshAppId === appId && activeRefreshPromise) {
+      const applied = await activeRefreshPromise
+      return applied && id.value === appId
+    }
+    return false
+  }
   applyNotificationData(data)
+  return true
 }
 
-async function refreshData(appId = id.value, refreshId = ++activeRefreshId) {
-  isLoading.value = true
-  try {
-    const appData = await loadAppInfo(appId)
-    if (refreshId !== activeRefreshId)
-      return
-    app.value = appData
-    if (!appData)
-      return
-
+function refreshData(appId = id.value, refreshId = ++activeRefreshId): Promise<boolean> {
+  activeRefreshAppId = appId
+  const promise = (async () => {
+    isLoading.value = true
     try {
-      const notificationData = await loadNotifications(appId)
+      const appData = await loadAppInfo(appId)
       if (refreshId !== activeRefreshId)
-        return
-      applyNotificationData(notificationData)
+        return false
+      app.value = appData
+      if (!appData)
+        return false
+
+      try {
+        const notificationData = await loadNotifications(appId)
+        if (refreshId !== activeRefreshId)
+          return false
+        applyNotificationData(notificationData)
+        return true
+      }
+      catch (error) {
+        if (refreshId !== activeRefreshId)
+          return false
+        console.error(error)
+        toast.error(t('notification-load-error'))
+        return false
+      }
     }
     catch (error) {
       if (refreshId !== activeRefreshId)
-        return
+        return false
       console.error(error)
       toast.error(t('notification-load-error'))
+      return false
     }
-  }
-  catch (error) {
-    if (refreshId !== activeRefreshId)
-      return
-    console.error(error)
-    toast.error(t('notification-load-error'))
-  }
-  finally {
-    if (refreshId === activeRefreshId)
-      isLoading.value = false
-  }
+    finally {
+      if (refreshId === activeRefreshId)
+        isLoading.value = false
+    }
+  })()
+  activeRefreshPromise = promise
+  return promise
 }
 
 async function saveProvider() {
@@ -468,6 +485,7 @@ async function selectCampaignById(campaignId?: string) {
 async function createBroadcast() {
   if (!campaignForm.value.name.trim() || (!campaignForm.value.title.trim() && !campaignForm.value.body.trim()))
     return
+  const requestAppId = id.value
   isSaving.value = true
   try {
     const payload = {
@@ -477,7 +495,7 @@ async function createBroadcast() {
     const response = await notificationFetch<NotificationQueueResponse>('/send', {
       method: 'POST',
       body: JSON.stringify({
-        appId: id.value,
+        appId: requestAppId,
         name: campaignForm.value.name.trim(),
         kind: campaignForm.value.kind,
         target: { broadcast: true },
@@ -490,8 +508,9 @@ async function createBroadcast() {
     campaignForm.value.title = ''
     campaignForm.value.body = ''
     toast.success(t('notification-broadcast-queued'))
-    await reloadNotifications()
-    await selectCampaignById(response.campaignId)
+    const reloaded = await reloadNotifications(requestAppId)
+    if (reloaded && id.value === requestAppId)
+      await selectCampaignById(response.campaignId)
   }
   catch (error) {
     console.error(error)
@@ -584,12 +603,13 @@ async function saveNotificationSettings() {
 }
 
 async function pushUpdateNow() {
+  const requestAppId = id.value
   isSaving.value = true
   try {
     const response = await notificationFetch<NotificationQueueResponse>('/update-check', {
       method: 'POST',
       body: JSON.stringify({
-        appId: id.value,
+        appId: requestAppId,
         target: { broadcast: true },
         installMode: settings.value.pushUpdateInstallMode,
         channel: pushUpdateChannel.value.trim() || null,
@@ -598,8 +618,9 @@ async function pushUpdateNow() {
     if (!response.queued)
       throw new Error(t('notification-queue-unavailable'))
     toast.success(t('notification-update-push-success'))
-    await reloadNotifications()
-    await selectCampaignById(response.campaignId)
+    const reloaded = await reloadNotifications(requestAppId)
+    if (reloaded && id.value === requestAppId)
+      await selectCampaignById(response.campaignId)
   }
   catch (error) {
     console.error(error)
@@ -613,12 +634,13 @@ async function pushUpdateNow() {
 async function sendTest() {
   if (!sendExternalId.value.trim())
     return
+  const requestAppId = id.value
   isSaving.value = true
   try {
     const response = await notificationFetch<NotificationQueueResponse>('/send', {
       method: 'POST',
       body: JSON.stringify({
-        appId: id.value,
+        appId: requestAppId,
         name: sendTitle.value.trim() || t('notification-quick-send'),
         kind: 'alert',
         target: { externalId: sendExternalId.value.trim() },
@@ -629,8 +651,9 @@ async function sendTest() {
     if (!response.queued)
       throw new Error(t('notification-queue-unavailable'))
     toast.success(t('notification-send-success'))
-    await reloadNotifications()
-    await selectCampaignById(response.campaignId)
+    const reloaded = await reloadNotifications(requestAppId)
+    if (reloaded && id.value === requestAppId)
+      await selectCampaignById(response.campaignId)
   }
   catch (error) {
     console.error(error)

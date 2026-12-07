@@ -465,7 +465,7 @@ async function fetchBundleHistory(
   }))
 
   const removals = await buildBundleRemovals(requestedAppId, bundleId, auditData, isCurrentRequest)
-  if (!removals)
+  if (!removals || !isCurrentRequest())
     return
 
   const allHistory = [...assignments, ...removals].sort((a, b) => {

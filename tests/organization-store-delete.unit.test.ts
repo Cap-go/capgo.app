@@ -926,6 +926,7 @@ describe('organization store eviction and fallback selection', () => {
       password_policy_config: null,
     }
 
+    vi.stubGlobal('localStorage', { getItem: vi.fn(), setItem: vi.fn(), removeItem: vi.fn() })
     const { useOrganizationStore } = await import('../src/stores/organization.ts')
     const store = useOrganizationStore(createPinia())
     try {
@@ -942,6 +943,7 @@ describe('organization store eviction and fallback selection', () => {
     }
     finally {
       store.$dispose()
+      vi.unstubAllGlobals()
     }
   })
 })

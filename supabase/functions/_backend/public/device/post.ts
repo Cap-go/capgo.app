@@ -78,6 +78,15 @@ export async function post(c: Context<MiddlewareKeyVariables, any, object>, body
         throw quickError(404, 'channel_not_found', 'Cannot find channel')
       throw quickError(500, 'channel_device_error', 'Error setting channel override', {}, channelDeviceError)
     }
+    try {
+      await withRlsContext(c, principal, client => client.query(
+        'DELETE FROM public.channel_devices WHERE app_id = $1 AND device_id <> $2 AND LOWER(TRIM(device_id)) = $2',
+        [body.app_id, normalizedDeviceId],
+      ))
+    }
+    catch (error) {
+      throw quickError(500, 'channel_device_error', 'Error reconciling legacy channel override', {}, error)
+    }
     if (!(await syncLegacyChannelSelfOverrideForDevice(c, principal, {
       device_id: normalizedDeviceId,
       channel_id: dataChannel.id,
