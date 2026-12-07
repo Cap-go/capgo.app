@@ -108,7 +108,11 @@ function createContext(url = 'https://api.capgo.app/device') {
 
 function mockChannelLookup(channel = { id: 42, app_id: 'com.example.app', owner_org: '22222222-2222-4222-8222-222222222222', public: false }) {
   withRlsContextMock.mockImplementation(async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run({
-    query: vi.fn(async () => ({ rows: [{ row: channel }] })),
+    query: vi.fn(async (sql: string) => (
+      sql.includes('FROM public.channels')
+        ? { rows: [{ row: channel }] }
+        : { rowCount: 0, rows: [] }
+    )),
   }))
 }
 
@@ -312,7 +316,7 @@ describe('device channel override error handling', () => {
     expect(sendDiscordAlert500Mock).not.toHaveBeenCalled()
   })
 
-  it('normalizes uppercase and padded device_id in POST /device and reconciles legacy rows', async () => {
+  it('normalizes uppercase and padded device_id in POST /device and reconciles legacy rows including tab-padded IDs', async () => {
     const queryMock = vi.fn(async (sql: string) => (
       sql.includes('FROM public.channels')
         ? { rows: [{ row: { id: 42, app_id: 'com.example.app', owner_org: '22222222-2222-4222-8222-222222222222', public: false } }] }
@@ -324,7 +328,7 @@ describe('device channel override error handling', () => {
 
     const { post } = await import('../supabase/functions/_backend/public/device/post.ts')
     const c = createContext()
-    const rawDeviceId = '  A1B2C3D4-1111-4111-8111-ABCDEF123456  '
+    const rawDeviceId = '\tA1B2C3D4-1111-4111-8111-ABCDEF123456\t'
     const normalized = 'a1b2c3d4-1111-4111-8111-abcdef123456'
 
     const response = await post(
@@ -344,8 +348,12 @@ describe('device channel override error handling', () => {
       }),
     )
     expect(queryMock).toHaveBeenCalledWith(
-      'DELETE FROM public.channel_devices WHERE app_id = $1 AND device_id <> $2 AND LOWER(TRIM(device_id)) = $2',
-      ['com.example.app', normalized],
+      `DELETE FROM public.channel_devices WHERE app_id = $1 AND device_id <> $2 AND (device_id = $3 OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $2)`,
+      ['com.example.app', normalized, rawDeviceId],
+    )
+    expect(queryMock).toHaveBeenCalledWith(
+      `SELECT 1 FROM public.channel_devices WHERE app_id = $1 AND device_id <> $2 AND (device_id = $3 OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $2) LIMIT 1`,
+      ['com.example.app', normalized, rawDeviceId],
     )
     expect(syncLegacyChannelSelfOverrideForDeviceMock).toHaveBeenCalledWith(
       c,
@@ -356,6 +364,76 @@ describe('device channel override error handling', () => {
         device_id: normalized,
       }),
     )
+  })
+
+  it('rejects POST /device before writing when a legacy row exists in another channel the caller cannot manage', async () => {
+    const queryMock = vi.fn(async (sql: string) => {
+      if (sql.includes('FROM public.channels'))
+        return { rows: [{ row: { id: 42, app_id: 'com.example.app', owner_org: '22222222-2222-4222-8222-222222222222', public: false } }] }
+      if (sql.includes('SELECT DISTINCT channel_id'))
+        return { rows: [{ row: { channel_id: 99 } }] }
+      return { rowCount: 0, rows: [] }
+    })
+    withRlsContextMock.mockImplementation(async (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run({
+      query: queryMock,
+    }))
+    checkPermissionMock.mockImplementation(async (_c: unknown, _perm: string, scope?: { channelId?: number }) => scope?.channelId === 42)
+
+    const { post } = await import('../supabase/functions/_backend/public/device/post.ts')
+    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const c = createContext()
+
+    let thrown: unknown
+    try {
+      await post(
+        c,
+        { app_id: 'com.example.app', channel: 'beta', device_id: 'A1B2C3D4-1111-4111-8111-ABCDEF123456' },
+        { key: 'capg-key' } as any,
+      )
+    }
+    catch (error) {
+      thrown = error
+    }
+
+    const response = await onError('api')(thrown, c)
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ error: 'cannot_access_channel' })
+    expect(updateOrCreateChannelDeviceMock).not.toHaveBeenCalled()
+    expect(syncLegacyChannelSelfOverrideForDeviceMock).not.toHaveBeenCalled()
+  })
+
+  it('fails POST /device with 403 when a legacy row still remains after RLS-scoped DELETE', async () => {
+    const queryMock = vi.fn(async (sql: string) => {
+      if (sql.includes('FROM public.channels'))
+        return { rows: [{ row: { id: 42, app_id: 'com.example.app', owner_org: '22222222-2222-4222-8222-222222222222', public: false } }] }
+      if (sql.includes('SELECT 1 FROM public.channel_devices'))
+        return { rows: [{ '?column?': 1 }] }
+      return { rowCount: 0, rows: [] }
+    })
+    withRlsContextMock.mockImplementation(async (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run({
+      query: queryMock,
+    }))
+
+    const { post } = await import('../supabase/functions/_backend/public/device/post.ts')
+    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const c = createContext()
+
+    let thrown: unknown
+    try {
+      await post(
+        c,
+        { app_id: 'com.example.app', channel: 'beta', device_id: 'A1B2C3D4-1111-4111-8111-ABCDEF123456' },
+        { key: 'capg-key' } as any,
+      )
+    }
+    catch (error) {
+      thrown = error
+    }
+
+    const response = await onError('api')(thrown, c)
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ error: 'cannot_access_channel' })
+    expect(syncLegacyChannelSelfOverrideForDeviceMock).not.toHaveBeenCalled()
   })
 
   it('normalizes uppercase and padded device_id in DELETE /device and removes legacy variants', async () => {
@@ -378,7 +456,7 @@ describe('device channel override error handling', () => {
 
     expect(response.status).toBe(200)
     expect(queryMock).toHaveBeenCalledWith(
-      'DELETE FROM public.channel_devices WHERE app_id = $1 AND (device_id = ANY($2::text[]) OR LOWER(TRIM(device_id)) = $3)',
+      `DELETE FROM public.channel_devices WHERE app_id = $1 AND (device_id = ANY($2::text[]) OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $3)`,
       ['com.example.app', [normalized, trimmed, rawDeviceId], normalized],
     )
     expect(syncLegacyChannelSelfOverrideDeleteForDeviceMock).toHaveBeenCalledWith(

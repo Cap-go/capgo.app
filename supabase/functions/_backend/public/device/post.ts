@@ -1,5 +1,6 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
+import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import type { Database } from '../../utils/supabase.types.ts'
 import type { DeviceLink } from './delete.ts'
 import { syncLegacyChannelSelfOverrideForDevice } from '../../utils/channelSelfStore.ts'
@@ -9,6 +10,68 @@ import { apikeyPrincipal, queryJson, withRlsContext } from '../../utils/pg_rls.t
 import { checkPermission } from '../../utils/rbac.ts'
 import { updateOrCreateChannelDevice } from '../../utils/supabase.ts'
 import { isValidAppId } from '../../utils/utils.ts'
+
+const LEGACY_CHANNEL_DEVICE_WHERE = `app_id = $1 AND device_id <> $2 AND (device_id = $3 OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $2)`
+
+async function ensureCanReconcileLegacyOverrides(
+  c: Context<MiddlewareKeyVariables, any, object>,
+  principal: RlsPrincipal,
+  params: { appId: string, targetChannelId: number, targetChannelName: string, rawDeviceId: string, normalizedDeviceId: string },
+) {
+  let legacyChannelIds: number[] = []
+  try {
+    const legacyRows = await withRlsContext(c, principal, client => queryJson<{ channel_id: number }>(
+      client,
+      `SELECT DISTINCT channel_id FROM public.channel_devices WHERE ${LEGACY_CHANNEL_DEVICE_WHERE}`,
+      [params.appId, params.normalizedDeviceId, params.rawDeviceId],
+    ))
+    legacyChannelIds = legacyRows
+      .map(row => row.channel_id)
+      .filter(channelId => typeof channelId === 'number' && channelId !== params.targetChannelId)
+  }
+  catch (error) {
+    throw quickError(500, 'channel_device_error', 'Error checking legacy channel override', {}, error)
+  }
+
+  for (const legacyChannelId of legacyChannelIds) {
+    if (!(await checkPermission(c, 'channel.manage_forced_devices', { appId: params.appId, channelId: legacyChannelId }))) {
+      throw quickError(403, 'cannot_access_channel', 'You can\'t manage forced devices for the device\'s existing channel', {
+        app_id: params.appId,
+        channel: params.targetChannelName,
+      })
+    }
+  }
+}
+
+async function reconcileLegacyOverrides(
+  c: Context<MiddlewareKeyVariables, any, object>,
+  principal: RlsPrincipal,
+  params: { appId: string, targetChannelName: string, rawDeviceId: string, normalizedDeviceId: string },
+) {
+  let hasRemainingLegacyRows = false
+  try {
+    hasRemainingLegacyRows = await withRlsContext(c, principal, async (client) => {
+      await client.query(
+        `DELETE FROM public.channel_devices WHERE ${LEGACY_CHANNEL_DEVICE_WHERE}`,
+        [params.appId, params.normalizedDeviceId, params.rawDeviceId],
+      )
+      const remaining = await client.query(
+        `SELECT 1 FROM public.channel_devices WHERE ${LEGACY_CHANNEL_DEVICE_WHERE} LIMIT 1`,
+        [params.appId, params.normalizedDeviceId, params.rawDeviceId],
+      )
+      return (remaining.rows?.length ?? 0) > 0
+    })
+  }
+  catch (error) {
+    throw quickError(500, 'channel_device_error', 'Error reconciling legacy channel override', {}, error)
+  }
+  if (hasRemainingLegacyRows) {
+    throw quickError(403, 'cannot_access_channel', 'You can\'t manage forced devices for the device\'s existing channel', {
+      app_id: params.appId,
+      channel: params.targetChannelName,
+    })
+  }
+}
 
 export async function post(c: Context<MiddlewareKeyVariables, any, object>, body: DeviceLink, apikey: Database['public']['Tables']['apikeys']['Row']) {
   if (!body.device_id || !body.app_id) {
@@ -65,6 +128,13 @@ export async function post(c: Context<MiddlewareKeyVariables, any, object>, body
     if (dataChannel.public) {
       throw simpleError('public_channel_override', 'Cannot set channel override for public channel')
     }
+    await ensureCanReconcileLegacyOverrides(c, principal, {
+      appId: body.app_id,
+      targetChannelId: dataChannel.id,
+      targetChannelName: body.channel,
+      rawDeviceId: body.device_id,
+      normalizedDeviceId,
+    })
     const { error: channelDeviceError } = await updateOrCreateChannelDevice(c, {
       device_id: normalizedDeviceId,
       channel_id: dataChannel.id,
@@ -78,15 +148,12 @@ export async function post(c: Context<MiddlewareKeyVariables, any, object>, body
         throw quickError(404, 'channel_not_found', 'Cannot find channel')
       throw quickError(500, 'channel_device_error', 'Error setting channel override', {}, channelDeviceError)
     }
-    try {
-      await withRlsContext(c, principal, client => client.query(
-        'DELETE FROM public.channel_devices WHERE app_id = $1 AND device_id <> $2 AND LOWER(TRIM(device_id)) = $2',
-        [body.app_id, normalizedDeviceId],
-      ))
-    }
-    catch (error) {
-      throw quickError(500, 'channel_device_error', 'Error reconciling legacy channel override', {}, error)
-    }
+    await reconcileLegacyOverrides(c, principal, {
+      appId: body.app_id,
+      targetChannelName: body.channel,
+      rawDeviceId: body.device_id,
+      normalizedDeviceId,
+    })
     if (!(await syncLegacyChannelSelfOverrideForDevice(c, principal, {
       device_id: normalizedDeviceId,
       channel_id: dataChannel.id,

@@ -384,20 +384,25 @@ let activeLookupId = 0
 let activeRefreshAppId = ''
 let activeRefreshPromise: Promise<boolean> | null = null
 
-async function reloadNotifications(appId = id.value): Promise<boolean> {
+async function reloadNotifications(appId = id.value, canRetryAfterFailedRefresh = true): Promise<boolean> {
   const refreshId = activeRefreshId
   const data = await loadNotifications(appId)
   if (id.value !== appId)
     return false
-  if (refreshId !== activeRefreshId) {
-    if (activeRefreshAppId === appId && activeRefreshPromise) {
-      const applied = await activeRefreshPromise
-      return applied && id.value === appId
-    }
-    return false
+  if (refreshId === activeRefreshId) {
+    applyNotificationData(data)
+    return true
   }
-  applyNotificationData(data)
-  return true
+  if (activeRefreshAppId !== appId || !activeRefreshPromise)
+    return false
+  const applied = await activeRefreshPromise
+  if (id.value !== appId)
+    return false
+  if (applied)
+    return true
+  if (!canRetryAfterFailedRefresh || activeRefreshAppId !== appId || !app.value)
+    return false
+  return reloadNotifications(appId, false)
 }
 
 function refreshData(appId = id.value, refreshId = ++activeRefreshId): Promise<boolean> {

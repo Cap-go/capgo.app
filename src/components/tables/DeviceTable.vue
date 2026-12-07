@@ -732,7 +732,7 @@ onMounted(async () => {
 watch(() => props.appId, async (appId) => {
   cancelScheduledReload()
   // Invalidate in-flight reloads from the previous app before awaiting.
-  activeLoadId.value += 1
+  const loadId = ++activeLoadId.value
   total.value = 0
   unfilteredTotal.value = null
   skipFilterReload.value = true
@@ -743,7 +743,7 @@ watch(() => props.appId, async (appId) => {
   osVersionOp.value = 'gte'
   osVersionValue.value = ''
   await Promise.all([loadBundleNames(), loadChannelNames()])
-  if (appId !== props.appId)
+  if (appId !== props.appId || loadId !== activeLoadId.value)
     return
   skipFilterReload.value = false
   await refreshData()

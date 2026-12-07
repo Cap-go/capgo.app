@@ -36,7 +36,7 @@ export async function deleteOverride(c: Context, body: DeviceLink, apikey: Datab
   const candidateDeviceIds = [...new Set([normalizedDeviceId, trimmedDeviceId, body.device_id])]
   try {
     await withRlsContext(c, principal, client => client.query(
-      'DELETE FROM public.channel_devices WHERE app_id = $1 AND (device_id = ANY($2::text[]) OR LOWER(TRIM(device_id)) = $3)',
+      `DELETE FROM public.channel_devices WHERE app_id = $1 AND (device_id = ANY($2::text[]) OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $3)`,
       [body.app_id, candidateDeviceIds, normalizedDeviceId],
     ))
   }

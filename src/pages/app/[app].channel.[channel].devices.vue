@@ -227,15 +227,28 @@ async function getChannel(force = false) {
   await loadChannel(id.value, force)
 }
 
+const retryingCount = ref(false)
+let activeCountRequest = 0
+
 async function reload() {
+  if (retryingCount.value)
+    return
   // A refresh after an edit: keep it on this channel without cancelling the
   // page load, and drop it (count and error toast included) once the page is gone.
   const channelId = id.value
-  const isCurrent = () => isMounted() && id.value === channelId
+  const requestId = ++activeCountRequest
+  const isCurrent = () => isMounted() && id.value === channelId && activeCountRequest === requestId
   if (!isCurrent())
     return
-  await getChannel()
-  await getDeviceIds(isCurrent)
+  retryingCount.value = true
+  try {
+    await getChannel()
+    await getDeviceIds(isCurrent)
+  }
+  finally {
+    if (activeCountRequest === requestId)
+      retryingCount.value = false
+  }
 }
 
 // Load on navigation only: a watchEffect would also track the cached store
@@ -243,6 +256,8 @@ async function reload() {
 watch(() => route.path, async () => {
   if (route.path.includes('/channel/') && route.path.includes('/devices')) {
     const isCurrent = beginNavigation()
+    activeCountRequest += 1
+    retryingCount.value = false
     loading.value = true
     hasDevices.value = false
     deviceCountError.value = false
@@ -281,7 +296,7 @@ watch(() => route.path, async () => {
             :description="t('something-went-wrong-try-again-later')"
           >
             <template #action>
-              <button type="button" class="mt-4 text-white d-btn d-btn-primary" @click="reload">
+              <button type="button" class="mt-4 text-white d-btn d-btn-primary" :disabled="retryingCount" @click="reload">
                 {{ t('retry') }}
               </button>
             </template>
