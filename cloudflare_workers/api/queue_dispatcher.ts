@@ -6,6 +6,15 @@ const TICK_MS = 1000
 const CLAIM_TIMEOUT_MS = 10_000
 const CLAIM_URL = 'https://api-self.capgo.internal/triggers/http_dispatch/claim'
 const QUEUE_CONSUMER_RUN_URL = 'https://queue-consumer.capgo.internal/run'
+/**
+ * Cap on one Queue DO run, as seen by the dispatcher. Not the outbox
+ * timeout_ms: that was the /sync HTTP timeout, and /sync answered as soon as
+ * the batch started, while the Queue DO answers only once the whole batch is
+ * done. Hanging up earlier does not stop the run (the Durable Object finishes
+ * it), it only hides the result and logs the run as canceled. 15 min is the
+ * longest pgmq visibility timeout, after which the messages are read again.
+ */
+export const QUEUE_DO_RUN_TIMEOUT_MS = 15 * 60_000
 export const QUEUE_DISPATCHER_NAME = 'global'
 
 interface Env {
@@ -175,11 +184,12 @@ export class QueueDispatcher {
   }
 
   // Not through the HTTP slots: a Durable Object call does not use the six
-  // connections. Not awaited and no timeout, like pg_net: the Queue DO bounds
-  // its own run with the per-message timeouts.
+  // connections. Not awaited by the alarm, like pg_net, so a long batch never
+  // holds back a tick. The timer is cleared in finally: this object is awake
+  // every second anyway, so it adds no billed time (docs/durable-objects.md).
   private async runQueueDo(run: QueueDoRun) {
     const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), run.timeoutMs)
+    const timeoutId = setTimeout(() => controller.abort(), QUEUE_DO_RUN_TIMEOUT_MS)
     try {
       const namespace = this.env.QUEUE_CONSUMER!
       const stub = namespace.get(namespace.idFromName(run.queueName))

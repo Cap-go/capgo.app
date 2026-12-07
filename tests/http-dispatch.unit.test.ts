@@ -1,6 +1,6 @@
 import type { HttpDispatchRow } from '../supabase/functions/_backend/utils/http_dispatch.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { QueueDispatcher } from '../cloudflare_workers/api/queue_dispatcher.ts'
+import { QUEUE_DO_RUN_TIMEOUT_MS, QueueDispatcher } from '../cloudflare_workers/api/queue_dispatcher.ts'
 import {
   buildHttpDispatchRequests,
   dispatchAllowedOrigins,
@@ -334,46 +334,15 @@ describe('QueueDispatcher queue Durable Object routing', () => {
     expect(calls).toEqual([])
   })
 
-  it('aborts a pending Queue DO fetch when outbox timeout_ms elapses', async () => {
+  it('keeps a Queue DO run open past the outbox timeout_ms and aborts it at the run cap', async () => {
     vi.useFakeTimers()
-    const queueDoTimeoutMs = 100
     const { namespace, calls } = pendingQueueDoStub()
+    // timeout_ms is the old /sync HTTP timeout: /sync answered before the batch ran, the Queue DO answers after it.
     const routed = row({
       target: 'cron_email',
       body: { queue_name: 'cron_email' },
       queue_do: true,
-      timeout_ms: queueDoTimeoutMs,
-      calls: 1,
-    })
-    const { dispatcher } = createDispatcher(
-      async () => Response.json({ rows: [routed] }),
-      { QUEUE_CONSUMER: namespace, QUEUE_DO_ROUTING: 'on' },
-    )
-
-    const alarmPromise = dispatcher.alarm()
-    await alarmPromise
-    expect(calls).toHaveLength(1)
-
-    const signal = calls[0]!.init.signal as AbortSignal
-    expect(signal.aborted).toBe(false)
-
-    await vi.advanceTimersByTimeAsync(queueDoTimeoutMs - 1)
-    expect(signal.aborted).toBe(false)
-
-    await vi.advanceTimersByTimeAsync(1)
-    expect(signal.aborted).toBe(true)
-    await vi.runAllTimersAsync()
-  })
-
-  it('clears the Queue DO abort timer when the stub responds before timeout_ms', async () => {
-    vi.useFakeTimers()
-    const queueDoTimeoutMs = 200
-    const { namespace, calls } = queueConsumerNamespace()
-    const routed = row({
-      target: 'cron_email',
-      body: { queue_name: 'cron_email' },
-      queue_do: true,
-      timeout_ms: queueDoTimeoutMs,
+      timeout_ms: 8000,
       calls: 1,
     })
     const { dispatcher } = createDispatcher(
@@ -385,9 +354,36 @@ describe('QueueDispatcher queue Durable Object routing', () => {
     expect(calls).toHaveLength(1)
 
     const signal = calls[0]!.init.signal as AbortSignal
+    await vi.advanceTimersByTimeAsync(8000)
     expect(signal.aborted).toBe(false)
 
-    await vi.advanceTimersByTimeAsync(queueDoTimeoutMs + 50)
+    await vi.advanceTimersByTimeAsync(QUEUE_DO_RUN_TIMEOUT_MS - 8000 - 1)
+    expect(signal.aborted).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(signal.aborted).toBe(true)
+    await vi.runAllTimersAsync()
+  })
+
+  it('clears the Queue DO abort timer when the run answers before the cap', async () => {
+    vi.useFakeTimers()
+    const { namespace, calls } = queueConsumerNamespace()
+    const routed = row({
+      target: 'cron_email',
+      body: { queue_name: 'cron_email' },
+      queue_do: true,
+      calls: 1,
+    })
+    const { dispatcher } = createDispatcher(
+      async () => Response.json({ rows: [routed] }),
+      { QUEUE_CONSUMER: namespace, QUEUE_DO_ROUTING: 'on' },
+    )
+
+    await dispatcher.alarm()
+    expect(calls).toHaveLength(1)
+
+    const signal = calls[0]!.init.signal as AbortSignal
+    await vi.advanceTimersByTimeAsync(QUEUE_DO_RUN_TIMEOUT_MS + 1)
     expect(signal.aborted).toBe(false)
   })
 
