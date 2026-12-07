@@ -19,6 +19,11 @@ export async function deleteOverride(c: Context, body: DeviceLink, apikey: Datab
   if (!body.device_id) {
     throw simpleError('missing_device_id', 'Missing device_id', { body })
   }
+  if (typeof body.device_id !== 'string' || !body.device_id.trim() || body.device_id.includes('\0')) {
+    throw simpleError('invalid_device_id', 'Invalid device_id')
+  }
+  const trimmedDeviceId = body.device_id.trim()
+  const normalizedDeviceId = trimmedDeviceId.toLowerCase()
   if (!isValidAppId(body.app_id)) {
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: body.app_id })
   }
@@ -29,16 +34,23 @@ export async function deleteOverride(c: Context, body: DeviceLink, apikey: Datab
 
   const principal = apikeyPrincipal(c, apikey.key)
   try {
-    await withRlsContext(c, principal, client => client.query(
-      'DELETE FROM public.channel_devices WHERE app_id = $1 AND device_id = $2',
-      [body.app_id, body.device_id],
+    await withRlsContext(c, principal, client => (
+      trimmedDeviceId === normalizedDeviceId
+        ? client.query(
+            'DELETE FROM public.channel_devices WHERE app_id = $1 AND device_id = $2',
+            [body.app_id, normalizedDeviceId],
+          )
+        : client.query(
+            'DELETE FROM public.channel_devices WHERE app_id = $1 AND device_id IN ($2, $3)',
+            [body.app_id, normalizedDeviceId, trimmedDeviceId],
+          )
     ))
   }
   catch {
     throw simpleError('invalid_app_id', 'You can\'t access this app', { app_id: body.app_id })
   }
-  if (!(await syncLegacyChannelSelfOverrideDeleteForDevice(c, principal, body.app_id, body.device_id))) {
-    throw quickError(500, 'channel_self_store_error', 'Error syncing channel override store', { app_id: body.app_id, device_id: body.device_id })
+  if (!(await syncLegacyChannelSelfOverrideDeleteForDevice(c, principal, body.app_id, normalizedDeviceId))) {
+    throw quickError(500, 'channel_self_store_error', 'Error syncing channel override store', { app_id: body.app_id, device_id: normalizedDeviceId })
   }
   return c.json(BRES)
 }

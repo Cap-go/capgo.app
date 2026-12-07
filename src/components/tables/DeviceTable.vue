@@ -656,6 +656,7 @@ async function getData(loadId: number) {
       elements.value = []
       hasMore.value = false
       nextCursor.value = undefined
+      toast.error(t('something-went-wrong-try-again-later'))
     }
   }
 }

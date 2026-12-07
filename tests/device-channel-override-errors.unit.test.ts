@@ -311,4 +311,89 @@ describe('device channel override error handling', () => {
     expect(await res2.json()).toMatchObject({ error: 'channel_not_found' })
     expect(sendDiscordAlert500Mock).not.toHaveBeenCalled()
   })
+
+  it('normalizes uppercase and padded device_id in POST /device before DB and KV writes', async () => {
+    const { post } = await import('../supabase/functions/_backend/public/device/post.ts')
+    const c = createContext()
+    const rawDeviceId = '  A1B2C3D4-1111-4111-8111-ABCDEF123456  '
+    const normalized = 'a1b2c3d4-1111-4111-8111-abcdef123456'
+
+    const response = await post(
+      c,
+      { app_id: 'com.example.app', channel: 'beta', device_id: rawDeviceId },
+      { key: 'capg-key' } as any,
+    )
+
+    expect(response.status).toBe(200)
+    expect(updateOrCreateChannelDeviceMock).toHaveBeenCalledWith(
+      c,
+      expect.objectContaining({
+        app_id: 'com.example.app',
+        channel_id: 42,
+        device_id: normalized,
+        is_self_set: false,
+      }),
+    )
+    expect(syncLegacyChannelSelfOverrideForDeviceMock).toHaveBeenCalledWith(
+      c,
+      expect.anything(),
+      expect.objectContaining({
+        app_id: 'com.example.app',
+        channel_id: 42,
+        device_id: normalized,
+      }),
+    )
+  })
+
+  it('normalizes uppercase device_id in DELETE /device and deletes both normalized and legacy uppercase rows', async () => {
+    const queryMock = vi.fn(async () => ({ rowCount: 1, rows: [] }))
+    withRlsContextMock.mockImplementationOnce(async (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run({
+      query: queryMock,
+    }))
+
+    const { deleteOverride } = await import('../supabase/functions/_backend/public/device/delete.ts')
+    const c = createContext()
+    const rawDeviceId = '  A1B2C3D4-1111-4111-8111-ABCDEF123456  '
+    const trimmed = 'A1B2C3D4-1111-4111-8111-ABCDEF123456'
+    const normalized = 'a1b2c3d4-1111-4111-8111-abcdef123456'
+
+    const response = await deleteOverride(
+      c,
+      { app_id: 'com.example.app', device_id: rawDeviceId },
+      { key: 'capg-key' } as any,
+    )
+
+    expect(response.status).toBe(200)
+    expect(queryMock).toHaveBeenCalledWith(
+      'DELETE FROM public.channel_devices WHERE app_id = $1 AND device_id IN ($2, $3)',
+      ['com.example.app', normalized, trimmed],
+    )
+    expect(syncLegacyChannelSelfOverrideDeleteForDeviceMock).toHaveBeenCalledWith(
+      c,
+      expect.anything(),
+      'com.example.app',
+      normalized,
+    )
+  })
+
+  it.each([
+    ['whitespace-only device_id', '   '],
+    ['device_id containing NUL byte', 'device\u0000id'],
+  ])('rejects %s in DELETE /device with 400 invalid_device_id', async (_label, deviceId) => {
+    const { deleteOverride } = await import('../supabase/functions/_backend/public/device/delete.ts')
+    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const c = createContext()
+
+    let thrown: unknown
+    try {
+      await deleteOverride(c, { app_id: 'com.example.app', device_id: deviceId }, { key: 'capg-key' } as any)
+    }
+    catch (error) {
+      thrown = error
+    }
+
+    const response = await onError('api')(thrown, c)
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ error: 'invalid_device_id' })
+  })
 })

@@ -55,10 +55,11 @@ const channelDropdown = ref<HTMLDetailsElement>()
 // Device update format composable
 const { transformDeviceToUpdateRequest } = useDeviceUpdateFormat()
 const showDebugSection = ref(false)
+let activeLoadGeneration = 0
 
 onClickOutside(channelDropdown, () => closeChannelDropdown())
 
-async function getChannels() {
+async function getChannels(appId = packageId.value, loadGen = activeLoadGeneration) {
   try {
     const { data } = await capgo
       .from('channels')
@@ -69,17 +70,21 @@ async function getChannels() {
         updated_at,
         public
       `)
-      .eq('app_id', packageId.value)
+      .eq('app_id', appId)
       .throwOnError()
+    if (loadGen !== activeLoadGeneration || packageId.value !== appId)
+      return
     channels.value = (data ?? []) as (Database['public']['Tables']['channels']['Row'] & Channel)[]
   }
   catch (error) {
+    if (loadGen !== activeLoadGeneration || packageId.value !== appId)
+      return
     console.error(error)
     channels.value = []
   }
 }
 
-async function getChannelOverride() {
+async function getChannelOverride(appId = packageId.value, deviceId = id.value, loadGen = activeLoadGeneration) {
   try {
     const { data, error } = await capgo
       .from('channel_devices')
@@ -97,10 +102,12 @@ async function getChannelOverride() {
         created_at,
         updated_at
       `)
-      .eq('app_id', packageId.value)
-      .eq('device_id', id.value as string)
+      .eq('app_id', appId)
+      .eq('device_id', deviceId as string)
       .single()
       .throwOnError()
+    if (loadGen !== activeLoadGeneration || packageId.value !== appId || id.value !== deviceId)
+      return
     if (error) {
       console.error('getChannelOverride', error)
       return
@@ -108,42 +115,57 @@ async function getChannelOverride() {
     channelDevice.value = data.channel_id as any as Database['public']['Tables']['channels']['Row']
   }
   catch {
+    if (loadGen !== activeLoadGeneration || packageId.value !== appId || id.value !== deviceId)
+      return
     channelDevice.value = undefined
   }
 }
 
-async function getVersionInfo() {
-  if (device.value?.version && !device.value?.version_name) {
+async function getVersionInfo(appId = packageId.value, deviceId = id.value, loadGen = activeLoadGeneration) {
+  const currentDevice = device.value
+  if (!currentDevice)
+    return
+  if (currentDevice.version && !currentDevice.version_name) {
     const { data: dataVersion } = await capgo
       .from('app_versions')
       .select(`
           name
       `)
-      .eq('id', device.value!.version)
+      .eq('app_id', appId)
+      .eq('id', currentDevice.version)
       .single()
 
+    if (loadGen !== activeLoadGeneration || packageId.value !== appId || id.value !== deviceId || !device.value)
+      return
     if (dataVersion)
       device.value.version_name = dataVersion.name
   }
-  if (!device.value?.version && device.value?.version_name) {
+  if (!currentDevice.version && currentDevice.version_name) {
     const { data: dataVersion } = await capgo
       .from('app_versions')
       .select(`
           id
       `)
-      .eq('name', device.value!.version_name)
+      .eq('app_id', appId)
+      .eq('name', currentDevice.version_name)
       .single()
 
+    if (loadGen !== activeLoadGeneration || packageId.value !== appId || id.value !== deviceId || !device.value)
+      return
     if (dataVersion)
       device.value.version = dataVersion.id
   }
 }
-async function getDevice() {
-  if (!id.value)
+async function getDevice(appId = packageId.value, deviceId = id.value, loadGen = activeLoadGeneration) {
+  if (!deviceId)
     return
 
-  // Check if we already have this device in the store
-  if (appDetailStore.currentDeviceId === id.value && appDetailStore.currentDevice) {
+  // Check if we already have this device in the store for the same app
+  if (
+    appDetailStore.currentDeviceId === deviceId
+    && appDetailStore.currentDevice
+    && appDetailStore.currentDevice.app_id === appId
+  ) {
     device.value = appDetailStore.currentDevice
     if (device.value) {
       const pretty = device.value.device_id
@@ -156,6 +178,8 @@ async function getDevice() {
 
   try {
     const { data: currentSession } = await capgo.auth.getSession()!
+    if (loadGen !== activeLoadGeneration || packageId.value !== appId || id.value !== deviceId)
+      return
     if (!currentSession.session)
       return
     const currentJwt = currentSession.session.access_token
@@ -168,38 +192,50 @@ async function getDevice() {
           'authorization': `Bearer ${currentJwt ?? ''}`,
         },
         body: JSON.stringify({
-          appId: packageId.value,
-          deviceIds: [id.value],
+          appId,
+          deviceIds: [deviceId],
           limit: 1,
         }),
       })
 
+      if (loadGen !== activeLoadGeneration || packageId.value !== appId || id.value !== deviceId)
+        return
+
       if (!response.ok) {
         console.log('Cannot get device', response.status)
+        toast.error(t('something-went-wrong-try-again-later'))
         return
       }
 
       const dataD = await response.json() as { data: Database['public']['Tables']['devices']['Row'][], nextCursor?: string, hasMore: boolean }
+      if (loadGen !== activeLoadGeneration || packageId.value !== appId || id.value !== deviceId)
+        return
       const data = dataD.data?.[0]
       device.value = data
 
-      // Store in appDetailStore
+      // Store in appDetailStore under the requested deviceId
       if (device.value) {
-        appDetailStore.setDevice(id.value, device.value)
+        appDetailStore.setDevice(deviceId, device.value)
 
         const pretty = device.value.device_id
         if (pretty)
           displayStore.setDeviceName(device.value.device_id, pretty)
         displayStore.NavTitle = pretty || t('device')
       }
-      await getVersionInfo()
+      await getVersionInfo(appId, deviceId, loadGen)
     }
     catch (err) {
+      if (loadGen !== activeLoadGeneration || packageId.value !== appId || id.value !== deviceId)
+        return
       console.log('Cannot get device', err)
+      toast.error(t('something-went-wrong-try-again-later'))
     }
   }
   catch (error) {
+    if (loadGen !== activeLoadGeneration || packageId.value !== appId || id.value !== deviceId)
+      return
     console.error('no devices', error)
+    toast.error(t('something-went-wrong-try-again-later'))
   }
 }
 
@@ -214,15 +250,24 @@ function minVersion(val: string, min = '4.6.99') {
   }
 }
 
-async function loadData() {
+async function loadData(resetDevice = false) {
+  const loadGen = ++activeLoadGeneration
+  const appId = packageId.value
+  const deviceId = id.value
   isLoading.value = true
+  if (resetDevice) {
+    device.value = undefined
+    channelDevice.value = undefined
+  }
   // Independent loads: one failure must not leave the page on its loader forever.
   try {
     const results = await Promise.allSettled([
-      getDevice(),
-      getChannelOverride(),
-      getChannels(),
+      getDevice(appId, deviceId, loadGen),
+      getChannelOverride(appId, deviceId, loadGen),
+      getChannels(appId, loadGen),
     ])
+    if (loadGen !== activeLoadGeneration)
+      return
     for (const result of results) {
       if (result.status === 'rejected')
         console.error('Failed to load part of the device page', result.reason)
@@ -230,7 +275,8 @@ async function loadData() {
     reloadCount.value += 1
   }
   finally {
-    isLoading.value = false
+    if (loadGen === activeLoadGeneration)
+      isLoading.value = false
   }
 }
 
@@ -366,13 +412,17 @@ async function onSelectChannel(value: string) {
 
 watchEffect(async () => {
   if (route.path.includes('/device/') && !route.path.includes('/deployments') && !route.path.includes('/logs')) {
-    packageId.value = route.params.app as string
-    id.value = route.params.device as string
-    id.value = id.value!.toLowerCase()
-    await loadData()
+    const nextAppId = route.params.app as string
+    const nextDeviceId = (route.params.device as string).toLowerCase()
+    const changedTarget = packageId.value !== nextAppId || id.value !== nextDeviceId
+    packageId.value = nextAppId
+    id.value = nextDeviceId
+    await loadData(changedTarget)
+    if (packageId.value !== nextAppId || id.value !== nextDeviceId)
+      return
     if (!displayStore.NavTitle)
       displayStore.NavTitle = t('device')
-    displayStore.defaultBack = `/app/${route.params.app}/devices`
+    displayStore.defaultBack = `/app/${nextAppId}/devices`
   }
 })
 

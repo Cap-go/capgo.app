@@ -169,19 +169,6 @@ export const useOrganizationStore = defineStore('organization', () => {
   )
   const hasOrganizations = computed(() => organizations.value.some(org => isSelectableOrganization(org)))
 
-  const getCurrentRole = async (appOwner: string, appId?: string, channelId?: number): Promise<OrganizationRole> => {
-    if (_organizations.value.size === 0) {
-      // eslint-disable-next-line ts/no-use-before-define
-      await fetchOrganizations()
-    }
-    for (const org of _organizations.value.values()) {
-      if (org.created_by === appOwner)
-        return org.role as OrganizationRole
-    }
-
-    throw new Error(`Cannot find role for (${appOwner}, ${appId}, ${channelId}))`)
-  }
-
   // WARNING: currentOrganization does not guarantee correctness when used in an app-based URL
   // For example if you try to use this value when fetching app channels it COULD BE incorrect
   // When trying to fetch an organization in an app based component the following should be used
@@ -393,13 +380,13 @@ export const useOrganizationStore = defineStore('organization', () => {
   // Derived state only (no requests): the current organization object is
   // replaced on every refetch or logo load, so recompute the role and the
   // failed state from it each time.
-  watch([currentOrganization, stripeEnabled], async ([currentOrganizationRaw, stripeEnabledValue]) => {
+  watch([currentOrganization, stripeEnabled], ([currentOrganizationRaw, stripeEnabledValue]) => {
     if (!currentOrganizationRaw) {
       currentRole.value = null
       return
     }
 
-    currentRole.value = await getCurrentRole(currentOrganizationRaw.created_by)
+    currentRole.value = (currentOrganizationRaw.role as OrganizationRole) ?? null
     // Don't mark as failed if user lacks 2FA or password access - the data is redacted and unreliable
     const lacks2FAAccess = currentOrganizationRaw.enforcing_2fa === true && currentOrganizationRaw['2fa_has_access'] === false
     const lacksPasswordAccess = currentOrganizationRaw.password_policy_config?.enabled && currentOrganizationRaw.password_has_access === false

@@ -380,8 +380,15 @@ function applyNotificationData(data: Awaited<ReturnType<typeof loadNotifications
   pushUpdateChannel.value = data.settings.pushUpdateChannel || ''
 }
 
+let activeLookupId = 0
+
 async function reloadNotifications() {
-  applyNotificationData(await loadNotifications())
+  const appId = id.value
+  const refreshId = activeRefreshId
+  const data = await loadNotifications(appId)
+  if (refreshId !== activeRefreshId || id.value !== appId)
+    return
+  applyNotificationData(data)
 }
 
 async function refreshData(appId = id.value, refreshId = ++activeRefreshId) {
@@ -395,7 +402,10 @@ async function refreshData(appId = id.value, refreshId = ++activeRefreshId) {
       return
 
     try {
-      applyNotificationData(await loadNotifications(appId))
+      const notificationData = await loadNotifications(appId)
+      if (refreshId !== activeRefreshId)
+        return
+      applyNotificationData(notificationData)
     }
     catch (error) {
       if (refreshId !== activeRefreshId)
@@ -520,24 +530,32 @@ async function selectCampaign(campaign: NotificationCampaign) {
 }
 
 async function lookupRecipient() {
-  if (!lookupExternalId.value.trim())
+  const externalId = lookupExternalId.value.trim()
+  if (!externalId)
     return
+  const appId = id.value
+  const lookupId = ++activeLookupId
   isSaving.value = true
   try {
     const response = await notificationFetch<{ devices: NotificationDevice[] }>('/recipients/lookup', {
       method: 'POST',
-      body: JSON.stringify({ appId: id.value, externalId: lookupExternalId.value.trim() }),
+      body: JSON.stringify({ appId, externalId }),
     })
+    if (lookupId !== activeLookupId || id.value !== appId)
+      return
     devices.value = response.devices || []
     hasRecipientLookup.value = true
     toast.success(t('notification-lookup-success'))
   }
   catch (error) {
+    if (lookupId !== activeLookupId || id.value !== appId)
+      return
     console.error(error)
     toast.error(error instanceof Error ? error.message : t('notification-action-error'))
   }
   finally {
-    isSaving.value = false
+    if (lookupId === activeLookupId)
+      isSaving.value = false
   }
 }
 

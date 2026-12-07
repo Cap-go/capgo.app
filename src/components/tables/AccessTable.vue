@@ -133,26 +133,29 @@ function resetAssignScopeDefaults(scopeType: 'app' | 'channel') {
   assignAccessForm.value.channel_id = scopeType === 'channel' ? (channels.value[0]?.id?.toString() ?? '') : ''
 }
 
-async function loadAppInfo() {
-  try {
-    const { data: dataApp } = await capgo
-      .from('apps')
-      .select()
-      .eq('app_id', props.appId)
-      .single()
-    app.value = dataApp ?? undefined
-    canUpdateUserRoles.value = false
+let activeRefreshGeneration = 0
 
-    // Check app.update_user_roles permission
-    if (app.value?.app_id) {
-      canUpdateUserRoles.value = await checkPermissions('app.update_user_roles', { appId: app.value.app_id })
-    }
+async function loadAppInfo(appId = props.appId, isCurrent: () => boolean = () => true) {
+  const { data: dataApp, error } = await capgo
+    .from('apps')
+    .select()
+    .eq('app_id', appId)
+    .single()
+  if (!isCurrent())
+    return false
+  if (error)
+    throw error
+  app.value = dataApp ?? undefined
+  canUpdateUserRoles.value = false
+
+  // Check app.update_user_roles permission
+  if (app.value?.app_id) {
+    const canUpdate = await checkPermissions('app.update_user_roles', { appId: app.value.app_id })
+    if (!isCurrent())
+      return false
+    canUpdateUserRoles.value = canUpdate
   }
-  catch (error) {
-    console.error('Error loading app info:', error)
-    app.value = undefined
-    canUpdateUserRoles.value = false
-  }
+  return true
 }
 
 function getRoleDisplayName(roleName: string): string {
@@ -164,8 +167,9 @@ function getPrincipalName(principalType: 'user' | 'group', principalId: string) 
   return principalOptions.value.find(option => option.type === principalType && option.id === principalId)?.label ?? principalId
 }
 
-async function loadAccessReferenceData() {
-  if (!app.value?.owner_org || !app.value?.app_id)
+async function loadAccessReferenceData(isCurrent: () => boolean = () => true) {
+  const currentApp = app.value
+  if (!currentApp?.owner_org || !currentApp?.app_id)
     return
 
   const [rolesResult, channelsResult] = await Promise.all([
@@ -178,10 +182,12 @@ async function loadAccessReferenceData() {
     capgo
       .from('channels')
       .select('id, rbac_id, name')
-      .eq('app_id', app.value.app_id)
+      .eq('app_id', currentApp.app_id)
       .order('name', { ascending: true }),
   ])
 
+  if (!isCurrent())
+    return
   if (rolesResult.error)
     throw rolesResult.error
   if (channelsResult.error)
@@ -193,8 +199,13 @@ async function loadAccessReferenceData() {
 
   const nextPrincipalOptions: PrincipalOption[] = []
   if (canUpdateUserRoles.value) {
-    ssoManaged.value = await fetchSsoManagedAccess(app.value.owner_org, app.value.app_id)
-    const { data: principals, error: principalsError } = await invokeCapgoApi(`private/role_bindings/app/${app.value.id}/principals`, { method: 'GET' })
+    const managed = await fetchSsoManagedAccess(currentApp.owner_org, currentApp.app_id)
+    if (!isCurrent())
+      return
+    ssoManaged.value = managed
+    const { data: principals, error: principalsError } = await invokeCapgoApi(`private/role_bindings/app/${currentApp.id}/principals`, { method: 'GET' })
+    if (!isCurrent())
+      return
 
     if (principalsError) {
       console.error('Error loading assignable principals for app access:', principalsError)
@@ -259,8 +270,9 @@ function normalizeChannelBindings(data: any[]): Element[] {
   })
 }
 
-async function fetchData() {
-  if (!props.appId || !app.value?.owner_org || !app.value?.id)
+async function fetchData(isCurrent: () => boolean = () => true) {
+  const currentApp = app.value
+  if (!props.appId || !currentApp?.owner_org || !currentApp?.id)
     return
 
   isLoading.value = true
@@ -268,14 +280,18 @@ async function fetchData() {
     // Use the secure RPC to fetch access
     const { data, error } = await capgo
       .rpc('get_app_access_rbac', {
-        p_app_id: app.value.id,
+        p_app_id: currentApp.id,
       })
 
+    if (!isCurrent())
+      return
     if (error)
       throw error
 
-    const { data: channelBindings, error: channelBindingsError } = await invokeCapgoApi(`private/role_bindings/app/${app.value.id}/channel`, { method: 'GET' })
+    const { data: channelBindings, error: channelBindingsError } = await invokeCapgoApi(`private/role_bindings/app/${currentApp.id}/channel`, { method: 'GET' })
 
+    if (!isCurrent())
+      return
     if (channelBindingsError)
       throw channelBindingsError
 
@@ -288,11 +304,14 @@ async function fetchData() {
     total.value = nextElements.length
   }
   catch (error: unknown) {
+    if (!isCurrent())
+      return
     console.error('Error fetching role bindings:', error)
     toast.error(t('error-fetching-role-bindings'))
   }
   finally {
-    isLoading.value = false
+    if (isCurrent())
+      isLoading.value = false
   }
 }
 
@@ -529,40 +548,93 @@ async function reload() {
   await refreshData()
 }
 
-async function refreshData() {
+async function refreshData(resetState = false) {
+  const generation = ++activeRefreshGeneration
+  const requestedAppId = props.appId
+  const isCurrent = () => generation === activeRefreshGeneration && props.appId === requestedAppId
+  if (resetState) {
+    app.value = undefined
+    canUpdateUserRoles.value = false
+    roles.value = []
+    channels.value = []
+    principalOptions.value = []
+    elements.value = []
+    total.value = 0
+  }
   isLoading.value = true
   try {
-    await loadAppInfo()
+    const loaded = await loadAppInfo(requestedAppId, isCurrent)
+    if (!loaded || !isCurrent())
+      return
     if (app.value?.owner_org) {
-      await loadAccessReferenceData()
-      await fetchData()
+      await loadAccessReferenceData(isCurrent)
+      if (!isCurrent())
+        return
+      await fetchData(isCurrent)
     }
   }
   catch (error) {
+    if (!isCurrent())
+      return
     console.error('Error in refreshData:', error)
+    toast.error(t('error-fetching-role-bindings'))
   }
   finally {
-    isLoading.value = false
+    if (isCurrent())
+      isLoading.value = false
   }
 }
 
-watch(() => props.appId, async () => {
-  await refreshData()
+watch(() => props.appId, async (nextAppId, prevAppId) => {
+  await refreshData(nextAppId !== prevAppId)
 }, { immediate: true })
 
-// Filter items based on the search query
+// Filter and sort items based on the search query and active sort column
 const filteredElements = computed(() => {
-  if (!search.value)
-    return elements.value
+  let result = elements.value
+  if (search.value) {
+    const searchLower = search.value.toLowerCase()
+    result = elements.value.filter((element) => {
+      return element.principal_name?.toLowerCase().includes(searchLower)
+        || element.user_email?.toLowerCase().includes(searchLower)
+        || element.channel_name?.toLowerCase().includes(searchLower)
+        || element.scope_type?.toLowerCase().includes(searchLower)
+        || element.role_name?.toLowerCase().includes(searchLower)
+        || getRoleDisplayName(element.role_name)?.toLowerCase().includes(searchLower)
+    })
+  }
 
-  const searchLower = search.value.toLowerCase()
-  return elements.value.filter((element) => {
-    return element.principal_name?.toLowerCase().includes(searchLower)
-      || element.user_email?.toLowerCase().includes(searchLower)
-      || element.channel_name?.toLowerCase().includes(searchLower)
-      || element.scope_type?.toLowerCase().includes(searchLower)
-      || element.role_name?.toLowerCase().includes(searchLower)
-      || getRoleDisplayName(element.role_name)?.toLowerCase().includes(searchLower)
+  const activeSort = columns.value.find(col => col.sortable === 'asc' || col.sortable === 'desc')
+  if (!activeSort)
+    return result
+
+  const direction = activeSort.sortable === 'asc' ? 1 : -1
+  const sortKey = activeSort.key
+  const readSortValue = (row: Element): string | number => {
+    switch (sortKey) {
+      case 'principal_name':
+        return (row.principal_name || '').toLowerCase()
+      case 'principal_type':
+        return (row.principal_type === 'group' ? t('group') : t('user')).toLowerCase()
+      case 'role_name':
+        return getRoleDisplayName(row.role_name).toLowerCase()
+      case 'scope_type':
+        return (row.scope_type === 'channel'
+          ? `${t('channel')} - ${row.channel_name || row.channel_id || '-'}`
+          : t('app')).toLowerCase()
+      case 'granted_at':
+        return new Date(row.granted_at || 0).getTime() || 0
+      default:
+        return String((row as unknown as Record<string, unknown>)[sortKey] ?? '').toLowerCase()
+    }
+  }
+
+  return [...result].sort((a, b) => {
+    const left = readSortValue(a)
+    const right = readSortValue(b)
+    if (typeof left === 'number' && typeof right === 'number')
+      return (left - right) * direction
+    return String(left).localeCompare(String(right)) * direction
   })
 })
 
@@ -633,9 +705,18 @@ const dynamicColumns = computed<TableColumn[]>(() => {
   return baseColumns
 })
 
-// Sync dynamic columns with the columns ref
+// Sync dynamic columns with the columns ref while preserving active sort direction
 watch(dynamicColumns, (newCols) => {
-  columns.value = newCols
+  const prevSortByKey = new Map(
+    columns.value
+      .filter(col => col.sortable === 'asc' || col.sortable === 'desc')
+      .map(col => [col.key, col.sortable] as const),
+  )
+  columns.value = newCols.map(col => (
+    col.sortable && prevSortByKey.has(col.key)
+      ? { ...col, sortable: prevSortByKey.get(col.key) }
+      : col
+  ))
 }, { immediate: true })
 
 watch(

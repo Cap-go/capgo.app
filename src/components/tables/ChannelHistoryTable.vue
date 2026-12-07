@@ -2,6 +2,7 @@
 import type { TableColumn, TableSort } from '~/components/comp_def'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { confirmAndRollbackChannel, readChannelRollbackContext } from '~/services/channelRollback'
 import { useConsole } from '~/services/console'
@@ -59,6 +60,7 @@ const MEANINGFUL_CHANNEL_AUDIT_ROWS = 'operation.eq.INSERT,and(operation.eq.UPDA
 const SEARCH_WINDOW_ROWS = 1000
 const total = ref(0)
 const currentVersionId = ref<number | null>(null)
+let latestHistoryRequestId = 0
 
 // Selected entry for details modal
 const selectedEntry = ref<HistoryEntry | null>(null)
@@ -165,7 +167,7 @@ const columns = computed<TableColumn[]>(() => {
       label: t('date'),
       key: 'date',
       mobile: true,
-      sortable: true,
+      sortable: sort.value.date ?? true,
       displayFunction: (item: HistoryEntry) => formatDate(item.date),
     },
     {
@@ -221,26 +223,37 @@ const historyContext = createHistoryContextLoader({
 })
 
 async function fetchHistory(options: { refreshCurrentVersion?: boolean } = {}) {
+  const requestId = ++latestHistoryRequestId
+  const requestedAppId = props.appId
+  const requestedChannelId = props.channelId
+  const requestedSearch = search.value
+  const requestedPage = page.value
+  const sortDir = Object.values(sort.value)[0]
   loading.value = true
   try {
     historyEntries.value = []
     await historyContext.load(options)
+    if (requestId !== latestHistoryRequestId || props.appId !== requestedAppId || props.channelId !== requestedChannelId)
+      return
 
     // Without a search, page audit rows in the database: each meaningful row maps to
     // one or two entries. Searching matches derived text (bundle names, labels,
     // emails), so it scans a bounded window of the newest rows instead.
-    const serverPaged = !search.value
-    const ascending = serverPaged && Object.values(sort.value)[0] === 'asc'
+    const serverPaged = !requestedSearch
+    const ascending = serverPaged && sortDir === 'asc'
     const auditQuery = capgo
       .from('audit_logs')
       .select('id, operation, changed_fields, old_record, new_record, user_id, created_at', serverPaged ? { count: 'exact' } : undefined)
       .eq('table_name', 'channels')
-      .eq('record_id', String(props.channelId))
+      .eq('record_id', String(requestedChannelId))
       .or(MEANINGFUL_CHANNEL_AUDIT_ROWS)
       .order('created_at', { ascending })
     const { data: auditData, error: auditError, count: auditCount } = serverPaged
-      ? await auditQuery.range((page.value - 1) * pageSize.value, page.value * pageSize.value - 1)
+      ? await auditQuery.range((requestedPage - 1) * pageSize.value, requestedPage * pageSize.value - 1)
       : await auditQuery.limit(SEARCH_WINDOW_ROWS)
+
+    if (requestId !== latestHistoryRequestId || props.appId !== requestedAppId || props.channelId !== requestedChannelId)
+      return
 
     if (auditError) {
       console.error('Error fetching audit logs:', auditError)
@@ -265,6 +278,9 @@ async function fetchHistory(options: { refreshCurrentVersion?: boolean } = {}) {
         .from('app_versions')
         .select('id, name, deleted')
         .in('id', Array.from(versionIds))
+
+      if (requestId !== latestHistoryRequestId || props.appId !== requestedAppId || props.channelId !== requestedChannelId)
+        return
 
       if (versionsData) {
         for (const v of versionsData) {
@@ -343,8 +359,8 @@ async function fetchHistory(options: { refreshCurrentVersion?: boolean } = {}) {
 
     // Apply search filter
     let filteredEntries = entries
-    if (search.value) {
-      const searchLower = search.value.toLowerCase()
+    if (requestedSearch) {
+      const searchLower = requestedSearch.toLowerCase()
       filteredEntries = entries.filter((entry) => {
         if (entry.bundle?.name.toLowerCase().includes(searchLower))
           return true
@@ -357,7 +373,6 @@ async function fetchHistory(options: { refreshCurrentVersion?: boolean } = {}) {
     }
 
     // Sort by date
-    const sortDir = Object.values(sort.value)[0]
     filteredEntries.sort((a, b) => {
       const aDate = new Date(a.date).getTime()
       const bDate = new Date(b.date).getTime()
@@ -371,16 +386,19 @@ async function fetchHistory(options: { refreshCurrentVersion?: boolean } = {}) {
     }
     // Search results are paged locally within the window.
     total.value = filteredEntries.length
-    const startIdx = (page.value - 1) * pageSize.value
+    const startIdx = (requestedPage - 1) * pageSize.value
     const endIdx = startIdx + pageSize.value
     historyEntries.value = filteredEntries.slice(startIdx, endIdx)
   }
   catch (error) {
+    if (requestId !== latestHistoryRequestId)
+      return
     console.error('Error fetching history:', error)
     toast.error(t('error-fetching-history'))
   }
   finally {
-    loading.value = false
+    if (requestId === latestHistoryRequestId)
+      loading.value = false
   }
 }
 
@@ -419,11 +437,38 @@ async function handleRollback(item: HistoryEntry) {
   fetchHistory()
 }
 
+function handleColumnsUpdate(nextColumns: TableColumn[]) {
+  const activeCol = nextColumns.find(col => col.sortable === 'asc' || col.sortable === 'desc')
+  const nextSort: TableSort = activeCol
+    ? { [activeCol.key]: activeCol.sortable as 'asc' | 'desc' }
+    : { date: 'desc' }
+  if (JSON.stringify(nextSort) === JSON.stringify(sort.value))
+    return
+  sort.value = nextSort
+  if (page.value !== 1) {
+    page.value = 1
+    return
+  }
+  fetchHistory()
+}
+
 watch([() => props.channelId, () => props.appId], () => {
+  if (page.value !== 1) {
+    page.value = 1
+    return
+  }
   fetchHistory()
 }, { immediate: true })
 
-watch([search, page], () => {
+watch(search, () => {
+  if (page.value !== 1) {
+    page.value = 1
+    return
+  }
+  fetchHistory()
+})
+
+watch(page, () => {
   fetchHistory()
 })
 </script>
@@ -440,7 +485,7 @@ watch([search, page], () => {
     :element-list="historyEntries"
     @update:search="search = $event"
     @update:current-page="page = $event"
-    @update:columns="columns = $event"
+    @update:columns="handleColumnsUpdate"
     @reload="fetchHistory({ refreshCurrentVersion: true })"
   />
 

@@ -41,7 +41,7 @@ const { channel, load: loadChannel, beginNavigation, isMounted } = useChannelRec
   normalize: row => withBuiltinChannelVersion(row) as any,
 })
 const deviceIdInput = ref('')
-const deviceIdErrors = computed(() => validateField(deviceIdInput.value, [
+const deviceIdErrors = computed(() => validateField(deviceIdInput.value.trim(), [
   rules.required(t('device-id')),
   rules.uuid(t('device-id')),
 ]))
@@ -75,7 +75,7 @@ async function AddDevice() {
         text: t('continue'),
         role: 'primary',
         handler: async () => {
-          await customDeviceOverwritePart3()
+          return await customDeviceOverwritePart3()
         },
       },
     ],
@@ -84,7 +84,7 @@ async function AddDevice() {
 }
 
 async function customDeviceOverwritePart3() {
-  const input = deviceIdInput.value
+  const input = deviceIdInput.value.trim()
   const deviceId = input
 
   if (!deviceIdRegex.test(input)) {
@@ -235,6 +235,7 @@ watch(() => route.path, async () => {
   if (route.path.includes('/channel/') && route.path.includes('/devices')) {
     const isCurrent = beginNavigation()
     loading.value = true
+    hasDevices.value = false
     packageId.value = route.params.app as string
     id.value = Number(route.params.channel as string)
     await getChannel()

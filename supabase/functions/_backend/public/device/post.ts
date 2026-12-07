@@ -18,6 +18,7 @@ export async function post(c: Context<MiddlewareKeyVariables, any, object>, body
   if (typeof body.device_id !== 'string' || !body.device_id.trim() || body.device_id.includes('\0')) {
     throw simpleError('invalid_device_id', 'Invalid device_id')
   }
+  const normalizedDeviceId = body.device_id.trim().toLowerCase()
 
   if (typeof body.app_id !== 'string' || !isValidAppId(body.app_id)) {
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: body.app_id })
@@ -65,7 +66,7 @@ export async function post(c: Context<MiddlewareKeyVariables, any, object>, body
       throw simpleError('public_channel_override', 'Cannot set channel override for public channel')
     }
     const { error: channelDeviceError } = await updateOrCreateChannelDevice(c, {
-      device_id: body.device_id,
+      device_id: normalizedDeviceId,
       channel_id: dataChannel.id,
       app_id: body.app_id,
       owner_org: dataChannel.owner_org,
@@ -78,7 +79,7 @@ export async function post(c: Context<MiddlewareKeyVariables, any, object>, body
       throw quickError(500, 'channel_device_error', 'Error setting channel override', {}, channelDeviceError)
     }
     if (!(await syncLegacyChannelSelfOverrideForDevice(c, principal, {
-      device_id: body.device_id,
+      device_id: normalizedDeviceId,
       channel_id: dataChannel.id,
       app_id: body.app_id,
     }))) {
