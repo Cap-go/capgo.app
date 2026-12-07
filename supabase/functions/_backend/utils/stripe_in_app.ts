@@ -532,7 +532,7 @@ function toScheduleCancelPhase(
     end_date: endDate,
     currency: sourcePhase.currency ?? fallbackCurrency,
     billing_cycle_anchor: isFirst || hasTrial ? 'automatic' : (sourcePhase.billing_cycle_anchor ?? 'automatic'),
-    proration_behavior: 'none',
+    proration_behavior: isFirst ? 'none' : (sourcePhase.proration_behavior ?? 'none'),
     metadata: { ...(sourcePhase.metadata ?? {}), ...clearCurrencyTransition },
     ...(defaultTaxRates ? { default_tax_rates: defaultTaxRates } : {}),
     discounts,
@@ -541,6 +541,7 @@ function toScheduleCancelPhase(
     ...(defaultPaymentMethod ? { default_payment_method: defaultPaymentMethod } : {}),
     ...(sourcePhase.description ? { description: sourcePhase.description } : {}),
     ...(sourcePhase.automatic_tax ? { automatic_tax: { enabled: sourcePhase.automatic_tax.enabled } } : {}),
+    ...(sourcePhase.invoice_settings?.days_until_due != null ? { invoice_settings: { days_until_due: sourcePhase.invoice_settings.days_until_due } } : {}),
     ...trialParams,
   }
 }
