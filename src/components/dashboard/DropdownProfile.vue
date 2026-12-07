@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Tab } from '~/components/comp_def'
-import { onClickOutside, onKeyStroke } from '@vueuse/core'
+import { onClickOutside, onKeyStroke, useMediaQuery } from '@vueuse/core'
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -91,6 +91,9 @@ onKeyStroke('Escape', () => {
 watch(() => route.fullPath, () => close())
 // Rail and expanded layouts place the menu differently, so close it when the layout switches.
 watch(() => props.compact, () => close())
+// Below lg the sidebar becomes an offscreen drawer; the teleported menu would stay behind.
+const isDesktop = useMediaQuery('(min-width: 1024px)')
+watch(isDesktop, () => close())
 
 // Tab out of the menu closes it, like an outside click.
 function onMenuFocusout(event: FocusEvent) {

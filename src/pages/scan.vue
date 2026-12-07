@@ -428,16 +428,26 @@ async function cancelPreviewLoad() {
 // The scanner waits for it before measuring its frame: signing in changes the header and
 // bottom padding, and the native camera preview keeps the coordinates it started with.
 let sessionReady: Promise<void> = Promise.resolve()
+// A stalled token refresh must not hold the camera back: after this wait the page keeps
+// the guest layout (a late answer is ignored so the frame does not move under the camera).
+const SESSION_WAIT_MS = 3000
 async function resolveSession() {
   if (signedIn.value)
     return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timedOut = new Promise<null>((resolve) => {
+    timer = setTimeout(resolve, SESSION_WAIT_MS, null)
+  })
   try {
-    const { data } = await useConsole().auth.getSession()
-    signedIn.value = !!data.session
+    const result = await Promise.race([useConsole().auth.getSession(), timedOut])
+    signedIn.value = !!result?.data.session
     if (signedIn.value)
       displayStore.defaultBack = '/apps'
   }
   catch {}
+  finally {
+    clearTimeout(timer)
+  }
   await nextTick()
 }
 
