@@ -199,7 +199,7 @@ backfill code, design for this scale:
   (`cloudflare_workers/api/queue_dispatcher.ts`) claims it every second via
   `POST /triggers/http_dispatch/claim` and sends the calls, so every install
   (prod, self-host, local, CI) needs the API worker. The pg_net extension was
-  removed in Capgo 25 (`20261206170000_drop_pg_net_major`); do not add it back.
+  removed in Capgo 25 (`20261207120000_drop_pg_net_major`); do not add it back.
   The dispatcher still calls the consumers at `<db_url>/functions/v1/triggers/...`,
   so `triggers` is the one Supabase Edge Function left (Capgo Cloud deploys only
   it; the compose stack's proxy sends that path to the Workers). Locally and in

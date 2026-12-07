@@ -2,10 +2,10 @@ import { createPgliteEngine, Database } from 'tinbase'
 import { loadSupabaseProject } from 'tinbase/node'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-// 20261206170000_drop_pg_net_major (Capgo 25) removes the pg_net path for good:
+// 20261207120000_drop_pg_net_major (Capgo 25) removes the pg_net path for good:
 // every wakeup goes to the outbox, whatever 20261130151526_restore_pg_net and
 // 20261201160600_restore_edge_queue_wakeups left in http_dispatch_targets.
-const DROP_VERSION = '20261206170000'
+const DROP_VERSION = '20261207120000'
 
 describe('drop_pg_net_major migration', () => {
   let database: Database

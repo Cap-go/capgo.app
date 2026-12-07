@@ -5,7 +5,7 @@ SELECT plan(1);
 
 SELECT pgmq.purge_queue('sync_trial_plan_schedule');
 
--- Wakeups only go through the outbox (20261206170000_drop_pg_net_major); each
+-- Wakeups only go through the outbox (20261207120000_drop_pg_net_major); each
 -- row carries how many consumer calls it stands for.
 CREATE TEMP VIEW test_sync_trial_dispatch AS
 SELECT COALESCE(sum(calls), 0)::bigint AS calls
