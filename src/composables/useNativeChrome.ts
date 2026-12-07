@@ -1,4 +1,5 @@
 import type { PluginListenerHandle } from '@capacitor/core'
+import type { Ref } from 'vue'
 import type { NativeNavigationNavbarSegmentGroup, NativeNavigationTab } from '@capgo/capacitor-native-navigation'
 import type { Tab } from '~/components/comp_def'
 import { ActionSheet, ActionSheetButtonStyle } from '@capacitor/action-sheet'
@@ -12,16 +13,18 @@ import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppNavigation } from '~/composables/useAppNavigation'
+import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
 import { isNavigationPathActive } from '~/utils/navigationPath'
 
 // Tabbar destinations, picked from the shared navigation model by PostHog usage
 // in the native app: Preview is its most used screen. Everything else opens
-// from "More".
-const TABBAR_KEYS = ['/apps', '/dashboard', '/scan'] as const
+// from the "More" tab (src/pages/more.vue).
+export const TABBAR_KEYS = ['/apps', '/dashboard', '/scan'] as const
 type TabbarKey = typeof TABBAR_KEYS[number]
 const MORE_ID = 'more'
+const MORE_PATH = '/more'
 
 // iOS uses SF Symbols. The plugin prefers any SVG over the SF Symbol, so the
 // Lucide SVGs live under android only.
@@ -44,7 +47,15 @@ const TAB_ICONS: Record<TabbarKey | typeof MORE_ID, NativeNavigationTab['icon']>
   },
 }
 
-const ROOT_PATHS: readonly string[] = TABBAR_KEYS
+// Tab roots: no back button, and Android back leaves them for Apps, then the app.
+const ROOT_PATHS: readonly string[] = [...TABBAR_KEYS, MORE_PATH]
+
+// Where back goes when a screen was opened without history (deep link, cold start).
+function fallbackParent(path: string) {
+  if (path.startsWith('/app/'))
+    return '/apps'
+  return MORE_PATH
+}
 
 const BRAND_TINT = '#119EFF'
 const DARK_COLORS = { background: '#0F172A', foreground: '#F8FAFC', inactiveTint: '#94A3B8' }
@@ -121,17 +132,22 @@ function nextNavigation(router: ReturnType<typeof useRouter>) {
  * dashboard shell uses platform chrome instead of the web header/sidebar.
  * Active only while the dashboard layout is mounted.
  */
-export function useNativeChrome() {
+export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<Ref<boolean>>, darkSurface?: boolean } = {}) {
+  // A full-screen page (the Preview scanner) keeps the tabbar but draws its own header.
+  const showNavbar = options.navbar ?? true
+  // The Preview scanner is also a guest page: it shows the chrome only once a session is known.
+  const enabled = () => options.enabled?.value ?? true
   const router = useRouter()
   const route = useRoute()
   const { t } = useI18n()
   const displayStore = useDisplayStore()
   const organizationStore = useOrganizationStore()
+  const dialogStore = useDialogV2Store()
   const isDark = useMediaQuery('(prefers-color-scheme: dark)')
-  const { tabs, menuTabs, openTab, tabLabel } = useAppNavigation()
+  const { tabs, openTab, tabLabel } = useAppNavigation()
   const listeners: PluginListenerHandle[] = []
   let active = false
-  let moreMenuOpen = false
+  let mounted = false
 
   const title = computed(() => {
     if (displayStore.NavTitle)
@@ -150,7 +166,9 @@ export function useNativeChrome() {
 
   const selectedTabId = computed(() => tabbarTabs.value.find(tab => isNavigationPathActive(tab.key, route.path))?.key ?? MORE_ID)
 
-  const showBack = computed(() => !ROOT_PATHS.includes(route.path.replace(/\/+$/, '')) && !!router.options.history.state.back)
+  // Every screen below a tab root gets a back button, even when opened from a deep link
+  // without history: back then goes to its parent (see fallbackParent).
+  const showBack = computed(() => !ROOT_PATHS.includes(route.path.replace(/\/+$/, '') || '/'))
 
   // The navbar's trailing button shows the current organization and opens the switcher.
   const organizationLabel = computed(() => {
@@ -173,11 +191,6 @@ export function useNativeChrome() {
     await renderNavbar()
   }
 
-  // Same destinations as the web sidebar and account menu, minus the tabbar ones.
-  const moreTabs = computed<Tab[]>(() => [
-    ...tabs.value.filter(tab => !tabbarTabs.value.includes(tab)),
-    ...menuTabs.value,
-  ])
   const selectableOrganizations = computed(() => organizationStore.organizations.filter(org => !isPendingOrganizationInvite(org)))
 
   function palette() {
@@ -187,6 +200,10 @@ export function useNativeChrome() {
   async function renderNavbar() {
     if (!active)
       return
+    if (!showNavbar) {
+      await NativeNavigation.setNavbar({ hidden: true })
+      return
+    }
     const colors = palette()
     await NativeNavigation.setNavbar({
       title: title.value,
@@ -222,19 +239,28 @@ export function useNativeChrome() {
   async function renderStatusBar() {
     if (!active)
       return
-    await StatusBar.setStyle({ style: isDark.value ? Style.Dark : Style.Light }).catch(() => {})
+    // A dark page (the Preview scanner) needs light status bar text in light mode too.
+    await StatusBar.setStyle({ style: options.darkSurface || isDark.value ? Style.Dark : Style.Light }).catch(() => {})
   }
 
   async function chooseOrganization() {
     const orgs = selectableOrganizations.value
-    const { index } = await ActionSheet.showActions({
-      title: t('switch-organization'),
-      options: [
-        ...orgs.map(org => ({ title: org.gid === organizationStore.currentOrganization?.gid ? `✓ ${org.name}` : org.name })),
-        { title: t('organization') },
-        { title: t('button-cancel'), style: ActionSheetButtonStyle.Cancel },
-      ],
-    })
+    let index: number
+    try {
+      ({ index } = await ActionSheet.showActions({
+        title: t('switch-organization'),
+        // Android otherwise ignores the back button and taps outside the sheet.
+        cancelable: true,
+        options: [
+          ...orgs.map(org => ({ title: org.gid === organizationStore.currentOrganization?.gid ? `✓ ${org.name}` : org.name })),
+          { title: t('organization') },
+          { title: t('button-cancel'), style: ActionSheetButtonStyle.Cancel },
+        ],
+      }))
+    }
+    catch {
+      return
+    }
     if (index === orgs.length) {
       await router.push('/settings/organization')
       return
@@ -243,44 +269,77 @@ export function useNativeChrome() {
     if (!org || org.gid === organizationStore.currentOrganization?.gid)
       return
     organizationStore.setCurrentOrganization(org.gid)
-    if (route.path !== '/dashboard')
-      await router.push('/dashboard')
+    // Tab roots reload for the new organization; deeper pages belong to the old one.
+    if (!ROOT_PATHS.includes(route.path))
+      await router.replace('/apps')
   }
 
-  async function openMoreMenu() {
-    if (moreMenuOpen)
-      return
-    moreMenuOpen = true
+  // Tabs switch roots in place, so back never walks through previously visited tabs.
+  async function openRoot(path: string, tab?: Tab) {
     try {
-      const entries = moreTabs.value
-      const { index } = await ActionSheet.showActions({
-        title: organizationStore.currentOrganization?.name,
-        options: [
-          ...entries.map(tab => ({ title: tabLabel(tab) })),
-          { title: t('button-cancel'), style: ActionSheetButtonStyle.Cancel },
-        ],
-      })
-      const tab = entries[index]
+      if (route.path === path)
+        return
       if (tab)
-        await openTab(tab)
+        await openTab(tab, { replace: true })
+      else
+        await router.replace(path)
     }
     finally {
-      moreMenuOpen = false
-      // Tapping "More" selects it natively; restore the tab for the real route.
+      // Tapping a tab selects it natively; restore the tab for the real route.
       await renderTabbar()
     }
   }
 
   async function goBack() {
-    if (!router.options.history.state.back)
+    if (!showBack.value)
       return
+    if (!router.options.history.state.back) {
+      await router.replace(fallbackParent(route.path))
+      return
+    }
     const navigated = nextNavigation(router)
     router.back()
     await navigated
   }
 
-  onMounted(async () => {
-    if (!isNativeChromeEnabled)
+  // Closes the topmost open modal the way a user would: its backdrop, or Escape
+  // (DialogV2 listens for it and keeps dialogs that must not close by accident).
+  function dismissOpenModal() {
+    if (dialogStore.showDialog) {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      return true
+    }
+    const modals = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"], dialog[open]'))
+      .filter(modal => modal.getClientRects().length > 0)
+    // Index access instead of .at(): older native WebViews lack Array.prototype.at.
+    const top = modals[modals.length - 1]
+    if (!top)
+      return false
+    const backdrop = top.querySelector<HTMLElement>('.d-modal-backdrop')
+    if (backdrop)
+      backdrop.click()
+    else
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    return true
+  }
+
+  // Android system back: close a modal, then go up, then return to Apps, then leave the app.
+  function onHardwareBack() {
+    if (dismissOpenModal())
+      return
+    if (showBack.value) {
+      void goBack()
+      return
+    }
+    if (route.path !== '/apps') {
+      void router.replace('/apps')
+      return
+    }
+    void App.minimizeApp()
+  }
+
+  async function start() {
+    if (!isNativeChromeEnabled || active || !mounted || !enabled())
       return
     active = true
     // The layout can unmount while these awaits are pending: drop late handles.
@@ -294,18 +353,19 @@ export function useNativeChrome() {
     await NativeNavigation.configure({ enabled: true, contentInsetMode: 'css' })
     if (!active)
       return
-    await probeNavbarSegments()
+    if (showNavbar)
+      await probeNavbarSegments()
     if (!active)
       return
     await Promise.all([
       register(NativeNavigation.addListener('tabSelect', ({ id }) => {
         if (id === MORE_ID) {
-          void openMoreMenu()
+          void openRoot(MORE_PATH)
           return
         }
         const tab = tabbarTabs.value.find(item => item.key === id)
         if (tab)
-          void openTab(tab).finally(() => renderTabbar())
+          void openRoot(tab.key, tab)
       })),
       register(NativeNavigation.addListener('navbarBack', () => {
         void goBack()
@@ -319,9 +379,17 @@ export function useNativeChrome() {
       })),
       // Android shows the system bars again when the app comes back to the foreground.
       ...(hideSystemNavigationBar ? [register(App.addListener('resume', () => void hideNavigationBar()))] : []),
+      // A backButton listener replaces Capacitor's default history.back() on Android.
+      ...(Capacitor.getPlatform() === 'android' ? [register(App.addListener('backButton', onHardwareBack))] : []),
     ])
     await Promise.all([renderNavbar(), renderTabbar(), renderStatusBar(), hideNavigationBar()])
+  }
+
+  onMounted(() => {
+    mounted = true
+    void start()
   })
+  watch(enabled, () => void start())
 
   watch([title, showBack, organizationLabel, isDark, segments, nativeNavbarSegmentsSupported], () => {
     void renderNavbar()
@@ -334,6 +402,7 @@ export function useNativeChrome() {
   })
 
   onBeforeUnmount(() => {
+    mounted = false
     if (!active)
       return
     active = false

@@ -11,7 +11,7 @@ import IconBilling from '~icons/mingcute/bill-fill'
 import FailedCard from '~/components/FailedCard.vue'
 import RbacPermissionOnlyModal from '~/components/RbacPermissionOnlyModal.vue'
 import Tabs from '~/components/Tabs.vue'
-import { nativeNavbarSegmentsSupported } from '~/composables/useNativeChrome'
+import { isNativeChromeEnabled, nativeNavbarSegmentsSupported } from '~/composables/useNativeChrome'
 import { accountTabs } from '~/constants/accountTabs'
 import { organizationTabs as baseOrgTabs } from '~/constants/organizationTabs'
 import { stripeEnabled } from '~/services/console'
@@ -209,7 +209,8 @@ function activateTab(tab: Tab | undefined) {
     tab.onClick(tab.key)
     return
   }
-  router.push(tab.key)
+  // Native back goes up a level, not through each sibling tab visited.
+  void (isNativeChromeEnabled ? router.replace(tab.key) : router.push(tab.key))
 }
 
 function handlePrimary(val: string) {
@@ -244,7 +245,8 @@ function handleSecondary(val: string) {
         @update:active-tab="handlePrimary"
         @update:secondary-active-tab="handleSecondary"
       >
-        <template #primary-end>
+        <!-- The native app reaches Account and Organization from the More tab, so no stray web row under the native segments. -->
+        <template v-if="!nativeNavbarSegmentsSupported" #primary-end>
           <RouterLink
             :to="isOrganizationSettings ? '/settings/account' : '/settings/organization'"
             class="inline-flex shrink-0 items-center justify-center gap-2 min-h-11 min-w-11 sm:min-h-[38px] px-2 sm:px-3 mt-1 mr-1 text-sm font-medium rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 active:bg-slate-200 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
@@ -252,8 +254,8 @@ function handleSecondary(val: string) {
             data-test="settings-switch-section"
           >
             <component :is="isOrganizationSettings ? IconUser : IconBuilding" class="w-5 h-5" aria-hidden="true" />
-            <!-- Phones keep the tab row readable with an icon-only switch; the native navbar row has room for the label. -->
-            <span :class="nativeNavbarSegmentsSupported ? 'inline' : 'hidden sm:inline'">{{ t(isOrganizationSettings ? 'account' : 'organization') }}</span>
+            <!-- Phones keep the tab row readable with an icon-only switch. -->
+            <span class="hidden sm:inline">{{ t(isOrganizationSettings ? 'account' : 'organization') }}</span>
           </RouterLink>
         </template>
       </Tabs>

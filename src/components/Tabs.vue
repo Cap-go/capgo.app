@@ -27,9 +27,14 @@ function segmentItems(tabs: Tab[] | undefined) {
   })
 }
 
+// Equal-width segments cut long labels ("Time to deli…"): scroll the row instead when it is crowded.
+function primarySegmentStyle(items: { title: string }[]) {
+  return items.length >= 4 || items.some(item => item.title.length > 12) ? 'scroll' as const : 'segmented' as const
+}
+
 useNativeNavbarSegments({
   groups: () => [
-    { id: 'primary', items: segmentItems(props.tabs), selectedId: props.activeTab },
+    { id: 'primary', style: primarySegmentStyle(segmentItems(props.tabs)), items: segmentItems(props.tabs), selectedId: props.activeTab },
     { id: 'secondary', style: 'scroll' as const, items: segmentItems(props.secondaryTabs), selectedId: props.secondaryActiveTab },
     { id: 'tertiary', style: 'scroll' as const, items: segmentItems(props.tertiaryTabs), selectedId: props.tertiaryActiveTab },
   ].filter(group => group.items.length > 0),

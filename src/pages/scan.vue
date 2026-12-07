@@ -23,13 +23,23 @@ import IconQrCode from '~icons/heroicons/qr-code-20-solid'
 import IconRectangleStack from '~icons/heroicons/rectangle-stack-20-solid'
 import IconTrash from '~icons/heroicons/trash-20-solid'
 import { buildChannelPreviewLatestOptions, normalizeScannedPreviewValue, parsePreviewDeepLink } from '~/services/previewLinks'
+import { useNativeChrome } from '~/composables/useNativeChrome'
+import { useConsole } from '~/services/console'
 import { useDisplayStore } from '~/stores/display'
+import { useMainStore } from '~/stores/main'
 import { buildChannelPreviewSubdomain, buildPreviewSubdomain, parsePreviewHostname } from '../../shared/preview-subdomain.ts'
 
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const displayStore = useDisplayStore()
+const main = useMainStore()
+// Preview is a tab of the native app: signed-in users keep the tabbar here (this page draws
+// its own header, so no native navbar). Guests, e.g. a preview link opened before sign-in,
+// get the standalone page with its back button.
+const signedIn = ref(!!main.auth)
+const showTabbar = computed(() => Capacitor.isNativePlatform() && signedIn.value)
+useNativeChrome({ navbar: false, enabled: showTabbar, darkSurface: true })
 
 const isNativePlatform = Capacitor.isNativePlatform()
 const isScanning = ref(false)
@@ -414,7 +424,17 @@ async function cancelPreviewLoad() {
 
 onMounted(async () => {
   displayStore.NavTitle = t('2fa-step-scan-qr')
-  displayStore.defaultBack = '/login'
+  displayStore.defaultBack = main.auth ? '/apps' : '/login'
+  // Guest routes skip the auth guard, so a cold deep link has not loaded the session yet.
+  if (!signedIn.value) {
+    void useConsole().auth.getSession()
+      .then(({ data }) => {
+        signedIn.value = !!data.session
+        if (signedIn.value)
+          displayStore.defaultBack = '/apps'
+      })
+      .catch(() => {})
+  }
   debugLog('scan page mounted', { isNativePlatform, previewQuery: route.query.preview })
 
   const previewLink = Array.isArray(route.query.preview) ? route.query.preview[0] : route.query.preview
@@ -1319,12 +1339,12 @@ async function retryScanning() {
 }
 
 async function goBack() {
-  if (window.history.length > 1) {
+  if (router.options.history.state.back) {
     await router.back()
     return
   }
 
-  await router.push('/login')
+  await router.replace(signedIn.value ? '/apps' : '/login')
 }
 </script>
 
@@ -1339,9 +1359,15 @@ async function goBack() {
       class="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_center,transparent_42%,rgba(2,6,23,0.72)_100%)]"
     />
 
-    <div class="relative z-10 mx-auto flex h-dvh w-full max-w-md flex-col px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-[max(0.75rem,env(safe-area-inset-top))]">
+    <div
+      class="relative z-10 mx-auto flex h-dvh w-full max-w-md flex-col px-4 pt-[max(0.75rem,env(safe-area-inset-top))]"
+      :class="showTabbar ? 'pb-[calc(var(--overlay-inset-bottom)+1rem)]' : 'pb-[max(1rem,env(safe-area-inset-bottom))]'"
+    >
       <header class="grid shrink-0 grid-cols-[2.75rem_1fr_2.75rem] items-center">
+        <!-- With the tabbar the other tabs are one tap away, so no back button. -->
+        <span v-if="showTabbar" aria-hidden="true" />
         <button
+          v-else
           type="button"
           class="inline-flex h-11 w-11 items-center justify-center rounded-full bg-black/35 text-white backdrop-blur-sm transition-opacity active:opacity-70"
           :aria-label="t('go-back')"
@@ -1350,7 +1376,7 @@ async function goBack() {
           <IconArrowLeft class="h-5 w-5" />
         </button>
         <h1 class="truncate text-center text-base font-semibold text-white">
-          {{ t('2fa-step-scan-qr') }}
+          {{ showTabbar ? t('test-preview') : t('2fa-step-scan-qr') }}
         </h1>
       </header>
 

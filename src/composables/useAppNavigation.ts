@@ -141,7 +141,8 @@ export function useAppNavigation(options: { onNavigate?: () => void } = {}) {
     return isNavigationPathActive(tab, route.path)
   }
 
-  async function openTab(tab: Tab) {
+  // `replace` is for native tab roots, which switch in place instead of stacking history.
+  async function openTab(tab: Tab, navigation: { replace?: boolean } = {}) {
     if (isSpoofTab(tab) && spoofLoading.value)
       return
 
@@ -188,6 +189,8 @@ export function useAppNavigation(options: { onNavigate?: () => void } = {}) {
 
     if (tab.onClick)
       tab.onClick(tab.key)
+    else if (navigation.replace)
+      await router.replace(tab.key)
     else
       await router.push(tab.key)
     options.onNavigate?.()

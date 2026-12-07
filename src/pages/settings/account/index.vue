@@ -641,7 +641,7 @@ onMounted(async () => {
                   :errors="firstNameErrors"
                   :submitted="accountSubmitted"
                   enterkeyhint="next"
-                  autofocus
+                  :autofocus="!isNativeApp"
                   :label="t('first-name')"
                 />
               </div>

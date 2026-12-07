@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import type { RouteLocationRaw } from 'vue-router'
 import type { Tab } from '~/components/comp_def'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import PaymentRequiredModal from '~/components/PaymentRequiredModal.vue'
 import Tabs from '~/components/Tabs.vue'
+import { isNativeChromeEnabled } from '~/composables/useNativeChrome'
 import UnpaidState from '~/components/UnpaidState.vue'
 import { appSettingsTabs } from '~/constants/appSettingsTabs'
 import { appTabs as baseAppTabs } from '~/constants/appTabs'
@@ -318,8 +320,13 @@ const activeSecondaryTab = computed(() => {
   return tab?.key ?? secondaryTabBasePath.value
 })
 
+// Native back goes up a level (to Apps), not through each sibling tab visited.
+function navigateSibling(location: RouteLocationRaw) {
+  void (isNativeChromeEnabled ? router.replace(location) : router.push(location))
+}
+
 function handleTab(key: string) {
-  router.push(key)
+  navigateSibling(key)
 }
 
 // Third row: views inside an Observe page (?view=), e.g. Native > Actions.
@@ -343,9 +350,9 @@ function handleTertiaryTab(key: string) {
 // Keep the selected period when moving between Observe tabs.
 function handleSecondaryTab(key: string) {
   if (appSectionType.value === 'observe' && route.query.days)
-    router.push({ path: key, query: { days: route.query.days } })
+    navigateSibling({ path: key, query: { days: route.query.days } })
   else
-    router.push(key)
+    navigateSibling(key)
 }
 </script>
 
