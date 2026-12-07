@@ -1182,9 +1182,39 @@ async function writePaidAtAtomically(c: Context, customerId: string, eventOccurr
 }
 
 interface InvoicePaymentResult {
-  status: 'applied' | 'skipped' | 'missing'
+  status: 'applied' | 'already_succeeded' | 'skipped' | 'missing'
   /** Set only when this write moved paid_at from null: the org's first payment. */
   firstPaidAt: string | null
+}
+
+function isStalePaidInvoiceRecovery(
+  current: Pick<StripeInfoRow, 'last_stripe_event_at' | 'past_due_at'>,
+  eventOccurredAtIso: string,
+) {
+  if (isStaleStripeEvent(current, eventOccurredAtIso))
+    return true
+  if (current.past_due_at && new Date(current.past_due_at).getTime() > new Date(eventOccurredAtIso).getTime())
+    return true
+  return false
+}
+
+async function clearPastDueOnPaidInvoice(
+  c: Context,
+  customerId: string,
+  subscriptionId: string,
+  eventOccurredAtIso: string,
+) {
+  await withAdminPg(c, pg => pg.query(`
+    UPDATE public.stripe_info
+    SET past_due_at = NULL,
+      last_stripe_event_at = GREATEST(COALESCE(last_stripe_event_at, $3::timestamptz), $3::timestamptz)
+    WHERE customer_id = $1
+      AND subscription_id = $2
+      AND status = 'succeeded'
+      AND past_due_at IS NOT NULL
+      AND past_due_at <= $3::timestamptz
+      AND (last_stripe_event_at IS NULL OR last_stripe_event_at <= $3::timestamptz)
+  `, [customerId, subscriptionId, eventOccurredAtIso]))
 }
 
 /**
@@ -1208,8 +1238,8 @@ async function persistInvoicePayment(
   try {
     pgClient = await checkoutPgClient(pg)
     await beginWriteTransaction(pgClient)
-    const stripeInfoRow = await pgClient.query<Pick<StripeInfoRow, 'last_stripe_event_at' | 'status' | 'subscription_id' | 'price_id'> & { paid_at: string | Date | null }>(
-      'SELECT last_stripe_event_at, status, subscription_id, price_id, paid_at FROM public.stripe_info WHERE customer_id = $1 FOR UPDATE',
+    const stripeInfoRow = await pgClient.query<Pick<StripeInfoRow, 'last_stripe_event_at' | 'past_due_at' | 'status' | 'subscription_id' | 'price_id'> & { paid_at: string | Date | null }>(
+      'SELECT last_stripe_event_at, past_due_at, status, subscription_id, price_id, paid_at FROM public.stripe_info WHERE customer_id = $1 FOR UPDATE',
       [customerId],
     )
     const lockedStripeInfo = stripeInfoRow.rows[0]
@@ -1223,8 +1253,21 @@ async function persistInvoicePayment(
       return { status: 'skipped', firstPaidAt: null }
     }
     if (decideInvoicePayment(lockedStripeInfo, invoiceSubscriptionId, eventOccurredAtIso) === 'skip') {
+      const canRecoverAlreadySucceeded = lockedStripeInfo.subscription_id === invoiceSubscriptionId
+        && lockedStripeInfo.status === 'succeeded'
+        && !isStalePaidInvoiceRecovery(lockedStripeInfo, eventOccurredAtIso)
+      if (canRecoverAlreadySucceeded && lockedStripeInfo.past_due_at) {
+        await pgClient.query(`
+          UPDATE public.stripe_info
+          SET past_due_at = NULL,
+            last_stripe_event_at = GREATEST(COALESCE(last_stripe_event_at, $2::timestamptz), $2::timestamptz)
+          WHERE customer_id = $1
+        `, [customerId, eventOccurredAtIso])
+        await pgClient.query('COMMIT')
+        return { status: 'already_succeeded', firstPaidAt: null }
+      }
       await pgClient.query('ROLLBACK')
-      return { status: 'skipped', firstPaidAt: null }
+      return { status: canRecoverAlreadySucceeded ? 'already_succeeded' : 'skipped', firstPaidAt: null }
     }
 
     const firstPaidAt = resolveFirstPaidAt(lockedStripeInfo.paid_at, eventOccurredAtIso)
@@ -2294,20 +2337,24 @@ async function invoicePaid(
   stripeEvent: Stripe.Event,
   stripeData: StripeData,
   customer: StripeInfoRow,
-) {
+): Promise<{ response: Response, canRecoverDunning: boolean }> {
   const subscriptionId = stripeData.data.subscription_id
   // Credit purchases and other one-off invoices say nothing about the plan.
   if (stripeData.data.status !== 'succeeded' || !subscriptionId)
-    return c.json(BRES)
+    return { response: c.json(BRES), canRecoverDunning: false }
+
+  const eventOccurredAtIso = new Date(stripeEvent.created * 1000).toISOString()
   // Renewals of a paid subscription: nothing to change, skip the row lock.
   // A bank-transfer plan change kept the previous plan until this invoice was paid.
   if (isPaidSubscriptionUpdate(customer, subscriptionId)) {
     if (stripeEvent.type === 'invoice.paid' || stripeEvent.type === 'invoice.payment_succeeded')
-      await applyBankTransferPlanAfterPayment(c, org, customer, subscriptionId, new Date(stripeEvent.created * 1000).toISOString(), stripeEvent.data.object)
-    return c.json(BRES)
+      await applyBankTransferPlanAfterPayment(c, org, customer, subscriptionId, eventOccurredAtIso, stripeEvent.data.object)
+    const staleRecovery = isStalePaidInvoiceRecovery(customer, eventOccurredAtIso)
+    if (!staleRecovery && customer.past_due_at)
+      await clearPastDueOnPaidInvoice(c, stripeData.data.customer_id, subscriptionId, eventOccurredAtIso)
+    return { response: c.json(BRES), canRecoverDunning: !staleRecovery }
   }
 
-  const eventOccurredAtIso = new Date(stripeEvent.created * 1000).toISOString()
   let invoicePlanPriceIds: string[] | undefined
   let invoiceExtraMau: number | undefined
   if ((stripeEvent.type === 'invoice.paid' || stripeEvent.type === 'invoice.payment_succeeded') && invoiceRecordsSelfServeBankTransfer(stripeEvent.data.object)) {
@@ -2318,18 +2365,20 @@ async function invoicePaid(
     const positivePriceIds = lines.filter(line => line.amount > 0).map(line => line.priceId)
     if (!isSelfServeBankTransfer(subscription.metadata) || (planPriceId && !positivePriceIds.includes(planPriceId))) {
       cloudlog({ requestId: c.get('requestId'), message: 'Paid bank-transfer invoice does not match the current subscription', orgId: org.id, subscriptionId })
-      return c.json(BRES)
+      return { response: c.json(BRES), canRecoverDunning: false }
     }
     invoicePlanPriceIds = positivePriceIds
     invoiceExtraMau = paidInvoiceExtraMau(lines, planPriceId)
   }
   const { status, firstPaidAt } = await persistInvoicePayment(c, stripeData.data.customer_id, subscriptionId, eventOccurredAtIso, invoicePlanPriceIds, invoiceExtraMau)
   if (status === 'missing')
-    return quickError(404, 'succeeded_customer_id_not_found', 'succeeded: customer_id not found', { stripeData })
+    return { response: quickError(404, 'succeeded_customer_id_not_found', 'succeeded: customer_id not found', { stripeData }), canRecoverDunning: false }
   if (status === 'skipped') {
     cloudlog({ requestId: c.get('requestId'), message: 'Paid invoice does not change the stored subscription', orgId: org.id, subscriptionId, storedSubscriptionId: customer.subscription_id, storedStatus: customer.status })
-    return c.json(BRES)
+    return { response: c.json(BRES), canRecoverDunning: false }
   }
+  if (status === 'already_succeeded')
+    return { response: c.json(BRES), canRecoverDunning: true }
 
   // Sync can zero extra MAU while the first invoice is unpaid. Restore it once that invoice is paid.
   if (stripeEvent.type === 'invoice.paid' || stripeEvent.type === 'invoice.payment_succeeded')
@@ -2347,7 +2396,7 @@ async function invoicePaid(
     purgePlanCacheForOrg(c, org.id),
     purgeOnPremCacheForOrg(c, org.id),
   ]))
-  return c.json(BRES)
+  return { response: c.json(BRES), canRecoverDunning: true }
 }
 
 type PaidInvoiceRecoveryShape = Pick<
@@ -2369,21 +2418,26 @@ function invoiceSettledWithoutCardCharge(invoice: PaidInvoiceRecoveryShape) {
 function shouldEmitDunningRecoveryForPaidInvoice(
   customer: Pick<StripeInfoRow, 'status' | 'past_due_at' | 'subscription_id' | 'dunning_emails'>,
   stripeEvent: Stripe.Event,
+  canRecoverDunning: boolean,
 ) {
+  if (!canRecoverDunning)
+    return false
   if (stripeEvent.type !== 'invoice.paid' && stripeEvent.type !== 'invoice.payment_succeeded')
     return false
   const invoice = stripeEvent.data.object
   if (invoice.status !== 'paid' || !isSubscriptionInvoice(invoice))
     return false
+  // Card-paid invoices exit dunning once through the canonical charge.succeeded handler.
+  if (!invoiceSettledWithoutCardCharge(invoice))
+    return false
   const invoiceSubscriptionId = getInvoiceSubscriptionId(invoice)
   if (customer.subscription_id && invoiceSubscriptionId && customer.subscription_id !== invoiceSubscriptionId)
     return false
-  const hasActiveDunning = Boolean(customer.past_due_at)
+  if (stripeEvent.type === 'invoice.paid')
+    return true
+  return Boolean(customer.past_due_at)
     || customer.status === 'failed'
     || (customer.dunning_emails?.length ?? 0) > 0
-  if (hasActiveDunning)
-    return true
-  return stripeEvent.type === 'invoice.paid' && invoiceSettledWithoutCardCharge(invoice)
 }
 
 async function emitDunningRecovery(
@@ -2421,10 +2475,10 @@ async function handleInvoiceStripeEvent(
   }
   await recoverOpenAIFirstPaymentFromInvoice(c, org, stripeEvent, customer)
   if (stripeEvent.type === 'invoice.paid' || stripeEvent.type === 'invoice.payment_succeeded') {
-    const response = await invoicePaid(c, org, stripeEvent, stripeData, customer)
+    const { response, canRecoverDunning } = await invoicePaid(c, org, stripeEvent, stripeData, customer)
     // Commit paid access first. An outbox failure still retries the email via Stripe.
     await queueInvoiceEmail(c, org.id, getWebhookBillingAccount(c), stripeEvent)
-    if (response.status < 400 && shouldEmitDunningRecoveryForPaidInvoice(customer, stripeEvent)) {
+    if (response.status < 400 && shouldEmitDunningRecoveryForPaidInvoice(customer, stripeEvent, canRecoverDunning)) {
       await emitDunningRecovery(c, org, stripeData.data.customer_id, customer, stripeEvent.data.object.customer_email)
     }
     return response
@@ -2495,6 +2549,26 @@ export function getBackupRecoveryChargeId(stripeEvent: Stripe.Event): string {
   return 'unknown'
 }
 
+async function findInvoiceForFailedPayment(
+  stripe: ReturnType<typeof getStripe>,
+  stripeEvent: Stripe.Event,
+  chargeLookup?: Pick<Stripe.Charge, 'payment_intent'>,
+) {
+  if (stripeEvent.type === 'charge.failed')
+    return await findInvoiceForCharge(stripe, stripeEvent.data.object)
+  if (stripeEvent.type === 'payment_intent.payment_failed')
+    return await findInvoiceForCharge(stripe, chargeLookup ?? { payment_intent: stripeEvent.data.object.id })
+  return null
+}
+
+function getFailedPaymentMethodId(stripeEvent: Stripe.Event): string | null {
+  if (stripeEvent.type === 'charge.failed')
+    return typeof stripeEvent.data.object.payment_method === 'string' ? stripeEvent.data.object.payment_method : null
+  if (stripeEvent.type === 'payment_intent.payment_failed')
+    return typeof stripeEvent.data.object.payment_method === 'string' ? stripeEvent.data.object.payment_method : null
+  return null
+}
+
 // Stripe only retries the default card; charge the backup before the org is marked failed.
 // Stripe errors propagate so the webhook is retried; the backup charge is idempotent per failed charge.
 async function chargeBackupCard(
@@ -2505,13 +2579,7 @@ async function chargeBackupCard(
 ): Promise<BackupRecovery> {
   const stripe = getStripe(c, getWebhookBillingAccount(c))
   // Retry the invoice this charge was for, not whichever invoice is newest.
-  const invoice = stripeEvent.type === 'charge.failed'
-    ? await findInvoiceForCharge(stripe, stripeEvent.data.object)
-    : stripeEvent.type === 'payment_intent.payment_failed'
-      ? await findInvoiceForCharge(stripe, opts?.chargeLookup ?? { payment_intent: stripeEvent.data.object.id })
-      : null
-  if (!invoice)
-    return 'not_recovered'
+  const invoice = await findInvoiceForFailedPayment(stripe, stripeEvent, opts?.chargeLookup)
   if (!invoice?.id || !isSubscriptionInvoice(invoice))
     return 'not_recovered'
   // Already settled (for example Pay now charged the backup first): nothing failed anymore.
@@ -2522,18 +2590,9 @@ async function chargeBackupCard(
     return 'invoice_closed'
   if (invoice.status !== 'open')
     return 'not_recovered'
-  const failedCharge = stripeEvent.type === 'charge.failed' ? stripeEvent.data.object : null
-  const failedPaymentIntent = stripeEvent.type === 'payment_intent.payment_failed'
-    ? stripeEvent.data.object
-    : null
-  const failedChargeId = getBackupRecoveryChargeId(stripeEvent)
   const result = await payInvoiceWithBackupCard(c, stripe, customerId, invoice.id, {
-    chargeId: failedChargeId,
-    paymentMethodId: failedCharge && typeof failedCharge.payment_method === 'string'
-      ? failedCharge.payment_method
-      : typeof failedPaymentIntent?.payment_method === 'string'
-        ? failedPaymentIntent.payment_method
-        : null,
+    chargeId: getBackupRecoveryChargeId(stripeEvent),
+    paymentMethodId: getFailedPaymentMethodId(stripeEvent),
   })
   if (result === 'paid')
     return 'recovered'

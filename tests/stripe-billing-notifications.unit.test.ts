@@ -101,7 +101,7 @@ function database(
   account: BillingAccount,
   linked = true,
   storedAccount: BillingAccount = account,
-  payment?: { status: string, subscription_id: string, paid_at: string | null, past_due_at?: string | null, dunning_emails?: string[] },
+  payment?: { status: string, subscription_id: string, paid_at: string | null, past_due_at?: string | null, last_stripe_event_at?: string | null, dunning_emails?: string[] },
 ) {
   mocks.query.mockImplementation(async (text: string, values: unknown[] = []) => {
     const table = /(?:FROM|UPDATE|INTO)\s+public\.(\w+)/.exec(text)?.[1]
@@ -140,6 +140,9 @@ function database(
       payment.paid_at ??= String(values[1])
       if (text.includes('past_due_at = NULL'))
         payment.past_due_at = null
+    }
+    else if (table === 'stripe_info' && text.includes('SET past_due_at = NULL') && payment) {
+      payment.past_due_at = null
     }
     return { rows: text.includes('to_json(q.*)') ? rows.map(row => ({ row })) : rows }
   })
@@ -476,6 +479,131 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     mocks.fetch.mockClear()
     expect((await deliver(account, { ...event, id: 'evt_synthetic_invoice_non_card_2', type: 'invoice.payment_succeeded' })).status).toBe(200)
     expect(mocks.fetch).not.toHaveBeenCalled()
+  })
+
+  it('clears past_due_at and exits dunning on non-card invoice.paid when renewal is in past_due grace period (status=succeeded)', async () => {
+    const payment = {
+      status: 'succeeded',
+      subscription_id: 'sub_synthetic_grace',
+      paid_at: '2026-01-01T00:00:00.000Z' as string | null,
+      past_due_at: '2025-10-01T00:00:00.000Z' as string | null,
+      last_stripe_event_at: '2025-10-01T00:00:00.000Z' as string | null,
+      dunning_emails: ['old-grace@example.com'],
+    }
+    database(account, true, account, payment)
+    const event = {
+      id: 'evt_synthetic_grace_paid',
+      object: 'event',
+      type: 'invoice.paid',
+      created: 1_760_000_000,
+      data: {
+        object: {
+          id: 'in_synthetic_grace',
+          object: 'invoice',
+          customer: org.customer_id,
+          customer_email: 'old-grace@example.com',
+          number: 'EXAMPLE-05',
+          status: 'paid',
+          total: 9900,
+          amount_paid: 0,
+          amount_paid_off_stripe: 0,
+          collection_method: 'charge_automatically',
+          billing_reason: 'subscription_cycle',
+          parent: { type: 'subscription_details', subscription_details: { subscription: payment.subscription_id } },
+        },
+      },
+    }
+
+    expect((await deliver(account, event)).status).toBe(200)
+    expect(payment.past_due_at).toBeNull()
+    expect(payment.dunning_emails).toEqual([])
+    const sentEvents = mocks.fetch.mock.calls.flatMap(([, init]) => JSON.parse(init.body).events)
+    expect(sentEvents.every(e => e.type === 'org:charge_succeeded')).toBe(true)
+    expect(sentEvents.map(e => e.email)).toContain('old-grace@example.com')
+
+    // Subsequent invoice.payment_succeeded sees no active dunning left and does not duplicate.
+    mocks.fetch.mockClear()
+    expect((await deliver(account, { ...event, id: 'evt_synthetic_grace_paid_2', type: 'invoice.payment_succeeded' })).status).toBe(200)
+    expect(mocks.fetch).not.toHaveBeenCalled()
+  })
+
+  it('does not emit duplicate org:charge_succeeded from invoice.paid for a card payment during active dunning', async () => {
+    const payment = {
+      status: 'succeeded',
+      subscription_id: 'sub_synthetic_card_dunning',
+      paid_at: '2026-01-01T00:00:00.000Z' as string | null,
+      past_due_at: '2025-10-01T00:00:00.000Z' as string | null,
+      last_stripe_event_at: '2025-10-01T00:00:00.000Z' as string | null,
+      dunning_emails: ['old-card@example.com'],
+    }
+    database(account, true, account, payment)
+    const event = {
+      id: 'evt_synthetic_card_invoice_paid',
+      object: 'event',
+      type: 'invoice.paid',
+      created: 1_760_000_000,
+      data: {
+        object: {
+          id: 'in_synthetic_card',
+          object: 'invoice',
+          customer: org.customer_id,
+          number: 'EXAMPLE-06',
+          status: 'paid',
+          total: 9900,
+          amount_paid: 9900,
+          amount_paid_off_stripe: 0,
+          collection_method: 'charge_automatically',
+          billing_reason: 'subscription_cycle',
+          parent: { type: 'subscription_details', subscription_details: { subscription: payment.subscription_id } },
+        },
+      },
+    }
+
+    // invoice.paid clears past_due_at but leaves Bento org:charge_succeeded to charge.succeeded.
+    expect((await deliver(account, event)).status).toBe(200)
+    expect(payment.past_due_at).toBeNull()
+    expect(payment.dunning_emails).toEqual(['old-card@example.com'])
+    expect(mocks.fetch).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['failed subscription with newer last_stripe_event_at', { status: 'failed', past_due_at: null, last_stripe_event_at: '2026-01-01T00:00:00.000Z' }],
+    ['past_due grace period with newer past_due_at', { status: 'succeeded', past_due_at: '2026-01-01T00:00:00.000Z', last_stripe_event_at: '2026-01-01T00:00:00.000Z' }],
+    ['canceled subscription', { status: 'canceled', past_due_at: null, last_stripe_event_at: '2025-01-01T00:00:00.000Z' }],
+  ])('does not exit dunning when a stale or churned invoice.paid arrives for %s', async (_label, state) => {
+    const payment = {
+      ...state,
+      subscription_id: 'sub_synthetic_stale',
+      paid_at: '2025-01-01T00:00:00.000Z' as string | null,
+      dunning_emails: ['active-dunning@example.com'],
+    }
+    database(account, true, account, payment)
+    const event = {
+      id: 'evt_synthetic_stale_invoice_paid',
+      object: 'event',
+      type: 'invoice.paid',
+      created: 1_760_000_000, // 2025-10-09, older than 2026-01-01
+      data: {
+        object: {
+          id: 'in_synthetic_stale',
+          object: 'invoice',
+          customer: org.customer_id,
+          number: 'EXAMPLE-07',
+          status: 'paid',
+          total: 9900,
+          amount_paid: 0,
+          amount_paid_off_stripe: 0,
+          collection_method: 'charge_automatically',
+          billing_reason: 'subscription_cycle',
+          parent: { type: 'subscription_details', subscription_details: { subscription: payment.subscription_id } },
+        },
+      },
+    }
+
+    expect((await deliver(account, event)).status).toBe(200)
+    expect(mocks.fetch).not.toHaveBeenCalled()
+    expect(payment.dunning_emails).toEqual(['active-dunning@example.com'])
+    expect(payment.past_due_at).toBe(state.past_due_at)
   })
 
   it.each(['void', 'uncollectible'] as const)('skips failed-payment dunning when the invoice is already %s', async (invoiceStatus) => {
