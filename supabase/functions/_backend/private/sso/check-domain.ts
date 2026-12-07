@@ -47,6 +47,14 @@ async function callAsAnon<T>(c: Context, text: string, domain: string): Promise<
   return querySsoRpcWithRetry<T>(c, { kind: 'anon' }, text, [domain], 'check_domain')
 }
 
+function selectPrimaryQueryError(enforcementError: Error | null, legacyError: Error | null): Error | null {
+  if (enforcementError && !isTransientDatabaseError(enforcementError))
+    return enforcementError
+  if (legacyError && !isTransientDatabaseError(legacyError))
+    return legacyError
+  return enforcementError ?? legacyError
+}
+
 const bodySchema = z.object({
   email: z.email(),
 })
@@ -95,11 +103,7 @@ app.post('/', async (c) => {
         enforcementError: enforcementError?.message,
         legacyError: legacyError?.message,
       })
-      const queryCause = (enforcementError && !isTransientDatabaseError(enforcementError))
-        ? enforcementError
-        : (legacyError && !isTransientDatabaseError(legacyError))
-            ? legacyError
-            : (enforcementError ?? legacyError)
+      const queryCause = selectPrimaryQueryError(enforcementError, legacyError)
       return quickError(500, 'query_error', 'Failed to check domain', {}, queryCause)
     }
 
