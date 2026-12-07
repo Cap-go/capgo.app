@@ -158,7 +158,7 @@ async function logOut() {
     <button
       ref="trigger"
       type="button"
-      class="flex items-center w-full min-h-11 rounded-lg cursor-pointer text-left text-gray-300 hover:bg-slate-700/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
+      class="d-btn d-btn-ghost h-auto min-h-11 w-full justify-start gap-0 rounded-lg border-none p-0 text-left font-normal text-gray-300 shadow-none hover:bg-slate-700/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
       :class="{ 'bg-slate-700/50': open }"
       :title="props.compact ? displayName || main.user?.email : undefined"
       :aria-label="triggerLabel"
@@ -201,7 +201,7 @@ async function logOut() {
           type="button"
           role="menuitem"
           data-test="sidebar-account-settings"
-          class="flex items-center gap-2.5 w-full px-2.5 py-2 text-sm rounded-lg cursor-pointer hover:bg-slate-700 focus:outline-none focus-visible:bg-slate-700"
+          class="d-btn d-btn-ghost h-auto min-h-0 w-full justify-start gap-2.5 rounded-lg border-none px-2.5 py-2 text-sm font-normal text-slate-200 shadow-none hover:bg-slate-700 focus:outline-none focus-visible:bg-slate-700"
           @click="openAccountSettings"
         >
           <IconUser class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
@@ -216,7 +216,7 @@ async function logOut() {
             role="menuitem"
             :data-test="`sidebar-menu-${tab.key.replace(/^[#/]/, '')}`"
             :aria-label="tabLabel(tab)"
-            class="flex items-center gap-2.5 w-full px-2.5 py-2 text-sm rounded-lg cursor-pointer hover:bg-slate-700 focus:outline-none focus-visible:bg-slate-700"
+            class="d-btn d-btn-ghost h-auto min-h-0 w-full justify-start gap-2.5 rounded-lg border-none px-2.5 py-2 text-sm font-normal text-slate-200 shadow-none hover:bg-slate-700 focus:outline-none focus-visible:bg-slate-700"
             @click="openMenuTab(tab)"
           >
             <component :is="tab.icon" class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
@@ -229,7 +229,7 @@ async function logOut() {
           type="button"
           role="menuitem"
           data-test="sidebar-sign-out"
-          class="flex items-center gap-2.5 w-full px-2.5 py-2 text-sm rounded-lg cursor-pointer hover:bg-slate-700 focus:outline-none focus-visible:bg-slate-700 disabled:opacity-50"
+          class="d-btn d-btn-ghost h-auto min-h-0 w-full justify-start gap-2.5 rounded-lg border-none px-2.5 py-2 text-sm font-normal text-slate-200 shadow-none hover:bg-slate-700 focus:outline-none focus-visible:bg-slate-700 disabled:opacity-50"
           :disabled="isLoggingOut"
           @click="logOut"
         >
