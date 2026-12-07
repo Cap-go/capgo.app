@@ -13,31 +13,21 @@
     },
     "api": {
       "success": {
-        "tag": "capgo-24.25.5",
-        "sha": "e829692bfae41053c6292844cfb7fb978c6322e9",
-        "runId": "47757590829",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-24.26.0",
         "sha": "eef45b3eb30989d84c204e1b61aa9bf9aefe1d2b",
         "runId": "47808505622",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "files": {
       "success": {
-        "tag": "capgo-24.25.5",
-        "sha": "e829692bfae41053c6292844cfb7fb978c6322e9",
-        "runId": "47757590829",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-24.26.0",
         "sha": "eef45b3eb30989d84c204e1b61aa9bf9aefe1d2b",
         "runId": "47808505622",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "translation": {
       "success": {
