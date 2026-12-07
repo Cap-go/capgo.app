@@ -1,4 +1,5 @@
 import { Hono } from 'hono'
+import { HTTPException } from 'hono/http-exception'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { sendDiscordAlert as sendPluginDiscordAlert, sendDiscordAlert500 as sendPluginDiscordAlert500 } from '../supabase/functions/_backend/plugin_runtime/utils/discord.ts'
 import { sendDiscordAlert, sendDiscordAlert500 } from '../supabase/functions/_backend/utils/discord.ts'
@@ -329,5 +330,39 @@ describe('generic alert field sanitization for agent webhook', () => {
     expect(agentPayload.stack).toContain('at updatePlanStatus')
     expect(agentPayload.fingerprint).toContain('stripe_info:pg:25006')
     expect(agentPayload.fingerprint).toContain('cannot execute UPDATE in a read-only transaction')
+  })
+
+  it('includes quickError originalCause details on non-transient 500 alerts', async () => {
+    const agentUrl = 'https://t3-agent.test/webhook'
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubEnv('DISCORD_ALERT', WEBHOOK_URL)
+    vi.stubEnv('ALERT_AGENT_WEBHOOK_URL', agentUrl)
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+
+    const pgCause = Object.assign(new Error('permission denied for table apps'), { code: '42501' })
+    const wrappedErr = new HTTPException(500, {
+      message: 'Cannot get app statistics',
+      cause: {
+        error: 'cannot_get_app_statistics',
+        message: 'Cannot get app statistics',
+        moreInfo: {},
+        originalCause: pgCause,
+        suppressDiscordAlert: false,
+      },
+    })
+
+    const app = new Hono()
+    app.get('/statistics/app/com.demo.app/bundle_usage', async (c) => {
+      await sendDiscordAlert500(c, 'api', 'N/A', wrappedErr)
+      return c.text('ok')
+    })
+
+    await app.request('https://api.capgo.app/statistics/app/com.demo.app/bundle_usage')
+
+    const agentCall = fetchMock.mock.calls.find(call => call[0] === agentUrl)
+    const agentPayload = JSON.parse(String(agentCall![1].body))
+    expect(agentPayload.errorMessage).toContain('Cannot get app statistics')
+    expect(agentPayload.errorMessage).toContain('Cause: [pg:42501] permission denied for table apps')
   })
 })
