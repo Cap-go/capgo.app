@@ -198,8 +198,8 @@ export class QueueConsumer {
       return Response.json({ error: 'not_found' }, { status: 404 })
     const scope = new DoRequestScope()
     try {
-      // A fresh Request on purpose: the caller's abort signal must not reach the
-      // batch, or a hang-up would skip the QueueMessage resets (docs/durable-objects.md).
+      // A fresh Request on purpose: if batch code ever read the caller's abort
+      // signal, a hang-up could skip the QueueMessage resets (docs/durable-objects.md).
       const response = await consumerApp.fetch(new Request(CONSUMER_RUN_URL, { method: 'POST', body: await request.text() }), this.env, scope)
       return await bufferResponse(response)
     }

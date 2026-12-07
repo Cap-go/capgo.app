@@ -1,6 +1,6 @@
 import type { HttpDispatchRow } from '../supabase/functions/_backend/utils/http_dispatch.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { QUEUE_DO_RUN_TIMEOUT_MS, QueueDispatcher } from '../cloudflare_workers/api/queue_dispatcher.ts'
+import { QueueDispatcher } from '../cloudflare_workers/api/queue_dispatcher.ts'
 import {
   buildHttpDispatchRequests,
   dispatchAllowedOrigins,
@@ -336,6 +336,7 @@ describe('QueueDispatcher queue Durable Object routing', () => {
 
   it('keeps a Queue DO run open past the outbox timeout_ms and aborts it at the run cap', async () => {
     vi.useFakeTimers()
+    const runCapMs = 15 * 60_000
     const { namespace, calls } = pendingQueueDoStub()
     // timeout_ms is the old /sync HTTP timeout: /sync answered before the batch ran, the Queue DO answers after it.
     const routed = row({
@@ -357,7 +358,7 @@ describe('QueueDispatcher queue Durable Object routing', () => {
     await vi.advanceTimersByTimeAsync(8000)
     expect(signal.aborted).toBe(false)
 
-    await vi.advanceTimersByTimeAsync(QUEUE_DO_RUN_TIMEOUT_MS - 8000 - 1)
+    await vi.advanceTimersByTimeAsync(runCapMs - 8000 - 1)
     expect(signal.aborted).toBe(false)
 
     await vi.advanceTimersByTimeAsync(1)
@@ -383,7 +384,7 @@ describe('QueueDispatcher queue Durable Object routing', () => {
     expect(calls).toHaveLength(1)
 
     const signal = calls[0]!.init.signal as AbortSignal
-    await vi.advanceTimersByTimeAsync(QUEUE_DO_RUN_TIMEOUT_MS + 1)
+    await vi.advanceTimersByTimeAsync(15 * 60_000 + 1)
     expect(signal.aborted).toBe(false)
   })
 

@@ -7,14 +7,15 @@ const CLAIM_TIMEOUT_MS = 10_000
 const CLAIM_URL = 'https://api-self.capgo.internal/triggers/http_dispatch/claim'
 const QUEUE_CONSUMER_RUN_URL = 'https://queue-consumer.capgo.internal/run'
 /**
- * Cap on one Queue DO run, as seen by the dispatcher. Not the outbox
- * timeout_ms: that was the /sync HTTP timeout, and /sync answered as soon as
- * the batch started, while the Queue DO answers only once the whole batch is
- * done. Hanging up earlier does not stop the run (the Durable Object finishes
- * it), it only hides the result and logs the run as canceled. 15 min is the
- * longest pgmq visibility timeout, after which the messages are read again.
+ * How long the dispatcher waits for one Queue DO run. Not the outbox
+ * timeout_ms: that was the /sync HTTP timeout, and /sync usually answered as
+ * soon as the batch started (on_manifest_create and onboarding waited, with
+ * 60 s and 100 s), while the Queue DO answers only once the whole batch is
+ * done. Hanging up does not stop the run (the Durable Object finishes it), it
+ * only hides the result and logs the run as canceled. 15 min is the longest
+ * pgmq visibility timeout; it is a wait cap, not a bound on the run.
  */
-export const QUEUE_DO_RUN_TIMEOUT_MS = 15 * 60_000
+const QUEUE_DO_RUN_TIMEOUT_MS = 15 * 60_000
 export const QUEUE_DISPATCHER_NAME = 'global'
 
 interface Env {

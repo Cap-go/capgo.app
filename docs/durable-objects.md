@@ -82,12 +82,13 @@ inside its `QueueConsumer`.
    errors beyond one per message, and the `queue_message_reset_failed` log.
 7. **A `QueueConsumer` run must finish even if its caller hangs up.** The
    `QueueMessage` resets happen inside the run, so a run stopped halfway leaves
-   those objects billed until their timers fire. Two things keep the run going:
-   Cloudflare lets a DO finish after its caller disconnects (compatibility date
-   2026-10-01 or later), and `QueueConsumer.fetch` passes a fresh request,
-   without the caller's abort signal, into the batch code. The dispatcher also
-   waits up to `QUEUE_DO_RUN_TIMEOUT_MS` (15 min), longer than any run, so it
-   normally does not hang up at all.
+   those objects billed until their timers fire. The run keeps going because
+   Cloudflare lets a DO finish its pending work after the caller disconnects
+   (compatibility date 2026-10-01 or later). `QueueConsumer.fetch` also passes a
+   fresh request, without the caller's abort signal, into the batch code, so a
+   future change that reads that signal cannot stop the run either. The
+   dispatcher waits up to `QUEUE_DO_RUN_TIMEOUT_MS` (15 min, the longest pgmq
+   visibility timeout), so it rarely hangs up at all.
 
 ## Rules
 
@@ -105,8 +106,9 @@ You MUST NOT:
   the call returns. `QueueDispatcher` already uses `AbortSignal.timeout`; that is
   harmless only because its single object is awake every second anyway.
 - Pass the incoming request or its `signal` into the `QueueConsumer` batch
-  code, or cap the dispatcher's Queue DO call below the longest run. The outbox
-  `timeout_ms` is the old `/sync` HTTP timeout (8 s), not a run length.
+  code, or bring back the outbox `timeout_ms` as the dispatcher's Queue DO
+  timeout. It is the old `/sync` HTTP timeout (8 s for most queues, which
+  answered before running the batch), not a run length.
 - Open a database connection in a DO outside the `pg.ts` helpers. They are the
   only code that registers clients with `DoRequestScope`.
 - Add a DO class without reading this page and adding it to the table above.
