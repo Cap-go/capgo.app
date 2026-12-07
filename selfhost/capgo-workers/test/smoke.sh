@@ -79,6 +79,10 @@ DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:$DB_PORT/postgres" \
 psql_db() { PGPASSWORD=postgres psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$DB_PORT" -U postgres -d postgres "$@"; }
 psql_db --single-transaction -f "$ROOT/supabase/seed.sql" >/dev/null
 psql_db -f "$HERE/smoke.sql"
+# seed.sql's inserts queue a backlog across many queues. The Queue DOs would start working it
+# the moment the image boots, and with direct connections (no Hyperdrive) that burst fills
+# Postgres' connection slots while the checks below run. This test is not about that backlog.
+psql_db -c "SELECT pgmq.purge_queue(queue_name) FROM pgmq.list_queues(); DELETE FROM public.http_dispatch_outbox;" >/dev/null
 
 echo "Storing a bundle in S3"
 head -c 1048576 /dev/urandom > "$WORK/bundle.zip"

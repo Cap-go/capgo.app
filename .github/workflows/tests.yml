@@ -854,7 +854,7 @@ jobs:
         run: bun scripts/supabase-worktree.ts start -x imgproxy,studio,mailpit,realtime,postgres-meta,supavisor,logflare,vector
       - name: Export isolated Supabase endpoints
         run: |
-          bun scripts/supabase-worktree.ts with-env bun -e 'const apiUrl = new URL(process.env.SUPABASE_URL ?? ""); const dbUrl = process.env.SUPABASE_DB_URL ?? ""; if (!apiUrl.host || !dbUrl) throw new Error("Isolated Supabase status is missing API_URL or DB_URL."); console.log(`SUPABASE_FUNCTIONS_HEALTH_URL=http-get://${apiUrl.host}/functions/v1/triggers/queue_consumer/health`); console.log(`MAIN_SUPABASE_DB_URL=${dbUrl}`)' >> "$GITHUB_ENV"
+          bun scripts/supabase-worktree.ts with-env bun -e 'const apiUrl = new URL(process.env.SUPABASE_URL ?? ""); const dbUrl = process.env.SUPABASE_DB_URL ?? ""; if (!apiUrl.host || !dbUrl) throw new Error("Isolated Supabase status is missing API_URL or DB_URL."); console.log(`SUPABASE_FUNCTIONS_HEALTH_URL=http-get://${apiUrl.host}/functions/v1/triggers/health`); console.log(`MAIN_SUPABASE_DB_URL=${dbUrl}`)' >> "$GITHUB_ENV"
       - name: Quiesce test scheduler
         run: bun scripts/supabase-worktree.ts with-env bun scripts/quiesce-test-scheduler.ts
       - id: bootstrap_edge_server
@@ -873,8 +873,8 @@ jobs:
         run: |
           health_url="http://${SUPABASE_FUNCTIONS_HEALTH_URL#http-get://}"
           test "$(curl -fsS "${health_url}")" = OK
-          # The queue consumer refuses calls without the API secret (the route exists and runs).
-          status="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${health_url%/health}/sync")"
+          # The outbox claim refuses calls without the API secret (the route exists and runs).
+          status="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${health_url%/health}/http_dispatch/claim")"
           test "${status}" = 400 || test "${status}" = 401 || { echo "unexpected status ${status}"; exit 1; }
       - name: Show Edge server logs after failure
         if: failure() && steps.bootstrap_edge_server.outputs.log_path != ''

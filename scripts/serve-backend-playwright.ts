@@ -133,7 +133,7 @@ async function waitForBackendReady(timeoutMs: number) {
   const targetUrls = [
     `${apiWorkerUrl}/ok`,
     `${apiWorkerUrl}/private/config`,
-    `${supabaseApiUrl.replace(/\/$/, '')}/functions/v1/triggers/queue_consumer/health`,
+    `${supabaseApiUrl.replace(/\/$/, '')}/functions/v1/triggers/health`,
   ]
   const startedAt = Date.now()
 

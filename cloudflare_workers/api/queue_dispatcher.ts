@@ -20,14 +20,11 @@ interface Env {
   API_SELF?: { fetch: (input: string, init?: RequestInit) => Promise<Response> }
   // The object sees the Worker's bindings: without its own binding the
   // environment no longer runs a dispatcher, so an alarm armed earlier stops.
+  // Only environments that own their database bind it: alpha uses the prod
+  // database, so a dispatcher there would run prod queues on alpha code.
   QUEUE_DISPATCHER?: unknown
-  // Queue Durable Objects (queue_do.ts). Rows switched on in
-  // public.queue_do_targets run there instead of /triggers/queue_consumer/sync,
-  // but only where QUEUE_DO_ROUTING is "on" (prod, local): alpha uses the prod
-  // database, so its dispatcher also claims prod wakeups and must not run them
-  // on alpha code.
+  // Queue Durable Objects (queue_do.ts): every pgmq queue wakeup runs there.
   QUEUE_CONSUMER?: DurableObjectNamespace
-  QUEUE_DO_ROUTING?: string
 }
 
 function log(event: string, fields: Record<string, unknown> = {}) {
@@ -61,8 +58,9 @@ function isSlow(request: HttpDispatchRequest) {
 // Never create more than one, and never copy this alarm loop into another DO.
 
 /**
- * Replaces pg_net for routed targets: every second, claim the wakeups the
- * database wrote to public.http_dispatch_outbox and send them.
+ * Every second, claim the wakeups the database wrote to
+ * public.http_dispatch_outbox: pgmq queue wakeups run on their QueueConsumer
+ * Durable Object, the other targets are sent as HTTP calls.
  *
  * Requests are not awaited by the alarm, matching pg_net's fire-and-forget
  * behavior: one slow consumer (onboarding waits up to 100s) must not hold back
@@ -87,9 +85,8 @@ export class QueueDispatcher {
   }
 
   async alarm(): Promise<void> {
-    // Routing itself is switched in SQL (public.http_dispatch_targets), so an
-    // enabled dispatcher with nothing routed just claims nothing. Removing the
-    // binding is what stops the loop.
+    // An enabled dispatcher with an empty outbox just claims nothing. Removing
+    // the binding is what stops the loop.
     if (!this.enabled()) {
       await this.ctx.storage.deleteAlarm()
       return
@@ -132,9 +129,8 @@ export class QueueDispatcher {
   }
 
   private dispatch(rows: HttpDispatchRow[]) {
-    const { runs, http } = this.queueDoRouting() ? splitQueueDoRows(rows) : { runs: [], http: rows }
-    for (const run of runs)
-      void this.runQueueDo(run)
+    const { runs, http } = splitQueueDoRows(rows)
+    this.runQueueDos(runs)
     const { requests, rejected } = buildHttpDispatchRequests(
       http,
       this.env.API_SECRET!,
@@ -170,18 +166,26 @@ export class QueueDispatcher {
     }
   }
 
-  private queueDoRouting() {
-    return this.env.QUEUE_DO_ROUTING === 'on' && Boolean(this.env.QUEUE_CONSUMER)
+  private runQueueDos(runs: QueueDoRun[]) {
+    const namespace = this.env.QUEUE_CONSUMER
+    if (!namespace) {
+      // Queues have no other consumer: the messages wait in pgmq until a
+      // Worker with the binding runs them.
+      for (const queueName of new Set(runs.map(run => run.queueName)))
+        logError('queue_dispatcher_queue_do_unavailable', new Error('QUEUE_CONSUMER binding is missing'), { target: queueName })
+      return
+    }
+    for (const run of runs)
+      void this.runQueueDo(namespace, run)
   }
 
   // Not through the HTTP slots: a Durable Object call does not use the six
-  // connections. Not awaited and no timeout, like pg_net: the Queue DO bounds
-  // its own run with the per-message timeouts.
-  private async runQueueDo(run: QueueDoRun) {
+  // connections. Not awaited by the tick, like pg_net: the Queue DO bounds its
+  // own run with the per-message timeouts.
+  private async runQueueDo(namespace: DurableObjectNamespace, run: QueueDoRun) {
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), run.timeoutMs)
     try {
-      const namespace = this.env.QUEUE_CONSUMER!
       const stub = namespace.get(namespace.idFromName(run.queueName))
       const init: CfRequestInit = {
         method: 'POST',

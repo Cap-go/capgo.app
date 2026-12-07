@@ -13,11 +13,12 @@ import { version } from '../../supabase/functions/_backend/utils/version.ts'
 // in one keeps it billed: one leftover 60 s timer = 60 s billed per message.
 // Never remove the reset or the settle() calls below.
 //
-// Queue processing on Cloudflare Durable Objects, replacing the `/sync` call
-// and its fetch() per message (which only gets six connections at a time).
+// Queue processing on Cloudflare Durable Objects: the only consumer of the pgmq
+// queues (the old `/sync` call, with its fetch() per message limited to six
+// connections at a time, is gone).
 //
-// - QueueConsumer: one per pgmq queue. Runs the `/sync` batch logic in-process
-//   and sends each message to its own QueueMessage.
+// - QueueConsumer: one per pgmq queue. Runs the batch logic (runQueueBatch)
+//   in-process and sends each message to its own QueueMessage.
 // - QueueMessage: one per message run. Runs `/triggers/<fn>` in-process.
 //
 // A Durable Object is billed while anything is pending: background work, an

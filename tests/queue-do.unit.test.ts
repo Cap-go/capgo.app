@@ -213,15 +213,18 @@ describe('queue Durable Object wrangler config', () => {
 
   it('binds them in every env that runs the queue dispatcher', () => {
     const envs = Object.entries(config.env).filter(([, env]) => env.durable_objects?.bindings.some(binding => binding.name === 'QUEUE_DISPATCHER'))
-    expect(envs.map(([name]) => name).sort()).toEqual(['alpha', 'local', 'preprod', 'prod', 'selfhost'])
+    expect(envs.map(([name]) => name).sort()).toEqual(['local', 'preprod', 'prod', 'selfhost'])
     for (const [, env] of envs) {
       expect(env.durable_objects?.bindings).toContainEqual({ name: 'QUEUE_CONSUMER', class_name: 'QueueConsumer' })
       expect(env.durable_objects?.bindings).toContainEqual({ name: 'QUEUE_MESSAGE', class_name: 'QueueMessage' })
     }
   })
 
-  it('lets only prod and local route to them: alpha shares the prod database, so it claims prod wakeups', () => {
-    const routing = Object.entries(config.env).filter(([, env]) => env.vars?.QUEUE_DO_ROUTING !== undefined)
-    expect(routing.map(([name, env]) => [name, env.vars?.QUEUE_DO_ROUTING]).sort()).toEqual([['local', 'on'], ['prod', 'on']])
+  it('runs no queue dispatcher in alpha: it shares the prod database, so it would run prod queues on alpha code', () => {
+    expect(config.env.alpha?.durable_objects?.bindings.map(binding => binding.name)).not.toContain('QUEUE_DISPATCHER')
+  })
+
+  it('has no per-env routing switch left: every queue runs on the Queue DOs', () => {
+    expect(Object.entries(config.env).filter(([, env]) => env.vars && 'QUEUE_DO_ROUTING' in env.vars)).toEqual([])
   })
 })

@@ -6,10 +6,10 @@ This guide explains how the tests run against the local Cloudflare Workers.
 
 Every endpoint is a Cloudflare Worker, in production and locally (wrangler).
 All integration tests call the local workers; Supabase provides the database,
-auth and storage. The one Supabase Edge Function left is `triggers`: the
-workers' `QueueDispatcher` wakes the queue consumers there
-(`/functions/v1/triggers/queue_consumer/sync`) while the Queue DO rollout
-finishes. `bun backend` serves it with `supabase functions serve`.
+auth and storage. pgmq queues run on the API worker's Queue Durable Objects.
+The one Supabase Edge Function left is `triggers`: the workers'
+`QueueDispatcher` still sends the `plugin_state_sync` and `updates_cache_purge`
+wakeups there. `bun backend` serves it with `supabase functions serve`.
 
 ## Architecture
 
