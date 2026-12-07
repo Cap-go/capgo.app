@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
+  classifyStaleConflicts,
   connectionConfig,
   ID_BUCKET_SIZE,
   idBucketForValue,
   idRangeForBucket,
   isIntegerRangePk,
   mergeIdBucketRanges,
+  orderRepairTables,
   parseSinceIdArgs,
 } from '../read_replicate/replicate_repair.ts'
 
@@ -106,5 +108,36 @@ describe('parseSinceIdArgs', () => {
     expect(() => parseSinceIdArgs('21500000', ['delta_files', 'version_files'])).toThrow(/requires table=id pairs/)
     expect(() => parseSinceIdArgs('delta_files=abc', [])).toThrow(/invalid --since-id/)
     expect(() => parseSinceIdArgs('=123', [])).toThrow(/invalid --since-id/)
+  })
+})
+
+describe('classifyStaleConflicts', () => {
+  it.concurrent('splits replica-present candidates into stale deletes vs differing rows and skips source-only inserts', () => {
+    const candidates = [['100'], ['101'], ['102'], ['103']]
+    const sourceHashes = new Map([
+      ['["101"]', 'new-insert-hash'],
+      ['["102"]', 'updated-hash'],
+      ['["103"]', 'same-hash'],
+    ])
+    const replicaHashes = new Map([
+      ['["100"]', 'stale-deleted-hash'],
+      ['["102"]', 'old-hash'],
+      ['["103"]', 'same-hash'],
+    ])
+    expect(classifyStaleConflicts(candidates, sourceHashes, replicaHashes)).toEqual({
+      staleRemove: [['100']],
+      staleChanged: [['102']],
+    })
+  })
+})
+
+describe('orderRepairTables', () => {
+  it.concurrent('runs smaller tables ahead of delta_files while preserving relative order', () => {
+    expect(orderRepairTables(['apps', 'delta_files', 'channel_devices', 'channels'])).toEqual([
+      'apps',
+      'channel_devices',
+      'channels',
+      'delta_files',
+    ])
   })
 })

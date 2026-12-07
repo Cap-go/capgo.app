@@ -37,6 +37,8 @@ const ROW_PAGE_SIZE = 50_000
 const SUM_BUCKET_BATCH = 200
 const MAX_DIRECT_ID_BUCKETS = 50_000n
 const CATCH_UP_TIMEOUT_MS = 120_000
+const STALL_DETECT_MS = 12_000
+const UNBLOCK_WAIT_MS = 15_000
 const HASH_BUCKETS = 4096
 export const ID_BUCKET_SIZE = 10_000n
 const INT64_MIN = -(1n << 63n)
@@ -67,6 +69,35 @@ export function idRangeForBucket(bucket: bigint, bucketSize = ID_BUCKET_SIZE): I
 }
 
 const INT_RE = /^-?\d+$/
+
+export function classifyStaleConflicts(
+  candidates: Key[],
+  sourceHashes: Map<string, string>,
+  replicaHashes: Map<string, string>,
+): { staleRemove: Key[], staleChanged: Key[] } {
+  const staleRemove: Key[] = []
+  const staleChanged: Key[] = []
+  for (const key of candidates) {
+    const text = JSON.stringify(key)
+    const replicaHash = replicaHashes.get(text)
+    if (replicaHash === undefined)
+      continue
+    const sourceHash = sourceHashes.get(text)
+    if (sourceHash === undefined)
+      staleRemove.push(key)
+    else if (sourceHash !== replicaHash)
+      staleChanged.push(key)
+  }
+  return { staleRemove, staleChanged }
+}
+
+// Run smaller tables (including tables with secondary unique constraints such as
+// channel_devices, channels, apps, app_versions) ahead of multi-million-row
+// delta_files so any stale-row conflict blocking the apply worker is cleared first.
+export function orderRepairTables(tables: string[]): string[] {
+  const slow = new Set(['delta_files'])
+  return [...tables.filter(t => !slow.has(t)), ...tables.filter(t => slow.has(t))]
+}
 
 export function parseSinceIdArgs(value: string | undefined, requestedTables: string[]): Map<string, bigint> {
   const result = new Map<string, bigint>()
@@ -458,6 +489,39 @@ async function differingKeys(source: Client, replica: Client, info: TableInfo, s
   return compare(sourceRows, replicaRows)
 }
 
+class SubscriberStallError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'SubscriberStallError'
+  }
+}
+
+async function activeSubscriptionSlot(replica: Client): Promise<string> {
+  const subscription = await replica.query<{ slot: string }>('SELECT subslotname AS slot FROM pg_catalog.pg_subscription WHERE subenabled LIMIT 1')
+  const slot = subscription.rows[0]?.slot
+  if (!slot)
+    throw new Error('no enabled subscription on the replica')
+  return slot
+}
+
+async function subscriptionApplyErrorCount(replica: Client, slot: string): Promise<bigint> {
+  const stats = await replica.query<{ apply_error_count: string }>(
+    `SELECT apply_error_count::text
+     FROM pg_catalog.pg_stat_subscription_stats
+     WHERE subname = (SELECT subname FROM pg_catalog.pg_subscription WHERE subslotname = $1 LIMIT 1)`,
+    [slot],
+  ).catch(() => ({ rows: [] as Array<{ apply_error_count: string }> }))
+  return BigInt(stats.rows[0]?.apply_error_count ?? '0')
+}
+
+async function confirmedFlushLsn(source: Client, slot: string): Promise<string | null> {
+  const state = await source.query<{ lsn: string | null }>(
+    'SELECT confirmed_flush_lsn::text AS lsn FROM pg_catalog.pg_replication_slots WHERE slot_name = $1',
+    [slot],
+  )
+  return state.rows[0]?.lsn ?? null
+}
+
 async function subscriberCaughtUp(source: Client, slot: string, lsn: string) {
   const state = await source.query<{ caught_up: boolean | null }>(
     'SELECT confirmed_flush_lsn >= $1::pg_lsn AS caught_up FROM pg_catalog.pg_replication_slots WHERE slot_name = $2',
@@ -466,37 +530,135 @@ async function subscriberCaughtUp(source: Client, slot: string, lsn: string) {
   return state.rows[0]?.caught_up === true
 }
 
-async function waitForSubscriber(source: Client, replica: Client, lsn: string) {
-  const subscription = await replica.query<{ slot: string }>('SELECT subslotname AS slot FROM pg_catalog.pg_subscription WHERE subenabled LIMIT 1')
-  const slot = subscription.rows[0]?.slot
-  if (!slot)
-    throw new Error('no enabled subscription on the replica')
-  const deadline = Date.now() + CATCH_UP_TIMEOUT_MS
+async function waitForSubscriberWindow(source: Client, slot: string, lsn: string, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
   while (!(await subscriberCaughtUp(source, slot, lsn))) {
-    if (Date.now() > deadline) {
-      const stats = await replica.query<{ apply_error_count: string }>(
-        `SELECT apply_error_count::text
-         FROM pg_catalog.pg_stat_subscription_stats
-         WHERE subname = (SELECT subname FROM pg_catalog.pg_subscription WHERE subslotname = $1 LIMIT 1)`,
-        [slot],
-      ).catch(() => ({ rows: [] as Array<{ apply_error_count: string }> }))
-      const errors = stats.rows[0]?.apply_error_count
-      const hint = errors && errors !== '0'
-        ? ` (subscription has ${errors} apply errors; check replica logs for duplicate-key conflicts)`
-        : ''
-      throw new Error(`subscriber did not apply ${lsn} within ${CATCH_UP_TIMEOUT_MS / 1000} s${hint}`)
-    }
+    if (Date.now() > deadline)
+      return false
     await new Promise(resolve => setTimeout(resolve, 1000))
   }
+  return true
+}
+
+async function deleteReplicaKeys(replica: Client, info: TableInfo, keys: Key[]) {
+  if (!keys.length)
+    return
+  const target = tableSql(replica, info)
+  await replica.query('BEGIN')
+  try {
+    for (const batch of batches(keys))
+      await replica.query(`DELETE FROM ${target} AS t WHERE ${keyJoin(replica, info, 't')}`, [keysJson(info, batch)])
+    await replica.query('COMMIT')
+  }
+  catch (error) {
+    await replica.query('ROLLBACK')
+    throw error
+  }
+}
+
+// Wait for the subscriber to apply `lsn`. When `apply` is enabled and the
+// subscriber is stalled with apply errors (for example a stale replica row
+// whose DELETE was missed during an upgrade now blocks a streamed INSERT on a
+// unique constraint), clear stale rows in two stages so the apply worker can
+// advance:
+//   1) Pass 1: delete rows absent on source (zero reader disruption).
+//   2) Pass 2 (`allowClearChanged`): if still stalled after every table cleared
+//      absent rows, delete differing replica rows so blocked WAL can apply;
+//      lostChanges() + writeFixes() restores them right after catch-up.
+async function waitForSubscriber(
+  source: Client,
+  replica: Client,
+  info: TableInfo,
+  candidates: Key[],
+  sourceHashes: Map<string, string>,
+  lsn: string,
+  apply: boolean,
+  allowClearChanged: boolean,
+) {
+  const slot = await activeSubscriptionSlot(replica)
+  const [initialErrors, initialFlush] = await Promise.all([
+    subscriptionApplyErrorCount(replica, slot),
+    confirmedFlushLsn(source, slot),
+  ])
+  if (await waitForSubscriberWindow(source, slot, lsn, apply ? STALL_DETECT_MS : CATCH_UP_TIMEOUT_MS))
+    return
+
+  let [currentErrors, currentFlush] = await Promise.all([
+    subscriptionApplyErrorCount(replica, slot),
+    confirmedFlushLsn(source, slot),
+  ])
+  if (!apply) {
+    const hint = currentErrors > 0n
+      ? ` (subscription has ${currentErrors} apply errors; check replica logs for duplicate-key conflicts)`
+      : ''
+    throw new Error(`subscriber did not apply ${lsn} within ${CATCH_UP_TIMEOUT_MS / 1000} s${hint}`)
+  }
+
+  const isStalled = () => currentErrors > initialErrors || (currentErrors > 0n && currentFlush === initialFlush)
+
+  if (isStalled()) {
+    const replicaBefore = await rowsFor(replica, info, candidates)
+    const { staleRemove, staleChanged } = classifyStaleConflicts(candidates, sourceHashes, replicaBefore)
+
+    if (staleRemove.length) {
+      const stillPresent = await rowsFor(source, info, staleRemove)
+      const gone = staleRemove.filter(key => !stillPresent.has(JSON.stringify(key)))
+      if (gone.length) {
+        console.log(`[${info.table}] subscriber stalled (apply_error_count=${currentErrors}); deleting ${gone.length} stale replica rows to clear conflicts`)
+        await deleteReplicaKeys(replica, info, gone)
+      }
+    }
+
+    if (await waitForSubscriberWindow(source, slot, lsn, UNBLOCK_WAIT_MS))
+      return
+
+    ;[currentErrors, currentFlush] = await Promise.all([
+      subscriptionApplyErrorCount(replica, slot),
+      confirmedFlushLsn(source, slot),
+    ])
+    if (allowClearChanged && isStalled() && staleChanged.length) {
+      console.log(`[${info.table}] subscriber still stalled (apply_error_count=${currentErrors}); clearing ${staleChanged.length} differing replica rows so blocked WAL can apply`)
+      await deleteReplicaKeys(replica, info, staleChanged)
+      if (await waitForSubscriberWindow(source, slot, lsn, UNBLOCK_WAIT_MS))
+        return
+      ;[currentErrors, currentFlush] = await Promise.all([
+        subscriptionApplyErrorCount(replica, slot),
+        confirmedFlushLsn(source, slot),
+      ])
+    }
+
+    if (isStalled()) {
+      throw new SubscriberStallError(
+        `subscriber still stalled at ${lsn} (apply_error_count=${currentErrors}); another table may hold a conflicting stale row`,
+      )
+    }
+  }
+
+  const remainingMs = Math.max(1000, CATCH_UP_TIMEOUT_MS - STALL_DETECT_MS)
+  if (await waitForSubscriberWindow(source, slot, lsn, remainingMs))
+    return
+
+  currentErrors = await subscriptionApplyErrorCount(replica, slot)
+  const hint = currentErrors > 0n
+    ? ` (subscription has ${currentErrors} apply errors; check replica logs for duplicate-key conflicts)`
+    : ''
+  throw new Error(`subscriber did not apply ${lsn} within ${CATCH_UP_TIMEOUT_MS / 1000} s${hint}`)
 }
 
 // Classify candidates after the subscriber has applied everything the source
 // had committed when it was read: what still differs is what the stream lost.
-async function lostChanges(source: Client, replica: Client, info: TableInfo, candidates: Key[]) {
+async function lostChanges(
+  source: Client,
+  replica: Client,
+  info: TableInfo,
+  candidates: Key[],
+  apply: boolean,
+  allowClearChanged: boolean,
+) {
   const sourceHashes = await rowsFor(source, info, candidates)
   if (!unsubscribed) {
     const position = await source.query<{ lsn: string }>('SELECT pg_catalog.pg_current_wal_lsn()::text AS lsn')
-    await waitForSubscriber(source, replica, position.rows[0].lsn)
+    await waitForSubscriber(source, replica, info, candidates, sourceHashes, position.rows[0].lsn, apply, allowClearChanged)
   }
   const replicaHashes = await rowsFor(replica, info, candidates)
   const replace: Key[] = []
@@ -555,14 +717,21 @@ async function writeFixes(source: Client, replica: Client, info: TableInfo, repl
   }
 }
 
-async function repair(source: Client, replica: Client, table: string, apply: boolean, sinceId?: bigint) {
+async function repair(
+  source: Client,
+  replica: Client,
+  table: string,
+  apply: boolean,
+  sinceId?: bigint,
+  allowClearChanged = false,
+) {
   const info = await tableInfo(source, replica, table)
   const candidates = await differingKeys(source, replica, info, sinceId)
   if (!candidates.length) {
     console.log(`[${table}] in sync`)
     return
   }
-  const { replace, remove } = await lostChanges(source, replica, info, candidates)
+  const { replace, remove } = await lostChanges(source, replica, info, candidates, apply, allowClearChanged)
   const mode = apply ? '' : ' (dry run)'
   console.log(`[${table}] ${replace.length} rows to insert or overwrite, ${remove.length} rows to delete${mode}`)
   if (!apply || (!replace.length && !remove.length))
@@ -578,14 +747,14 @@ async function repair(source: Client, replica: Client, table: string, apply: boo
 const CONCURRENCY = 6
 
 // Each table gets its own pair of connections so tables repair in parallel.
-async function repairTable(table: string, apply: boolean, sinceId?: bigint) {
+async function repairTable(table: string, apply: boolean, sinceId?: bigint, allowClearChanged = false) {
   const started = Date.now()
   let source: Client | undefined
   let replica: Client | undefined
   try {
     source = await connect(process.env.SOURCE_DB_URL, 'SOURCE_DB_URL')
     replica = await connect(process.env.REPLICA_TARGET_DB_URL, 'REPLICA_TARGET_DB_URL', true)
-    await repair(source, replica, table, apply, sinceId)
+    await repair(source, replica, table, apply, sinceId, allowClearChanged)
     console.log(`[${table}] done in ${((Date.now() - started) / 1000).toFixed(1)} s`)
   }
   finally {
@@ -610,22 +779,37 @@ async function main() {
     )
     const readyTables = ready.rows.map(row => row.relname)
     const tables = (requested.length ? requested : readyTables).filter(table => !skip.has(table))
-    const queue = tables.filter((table) => {
+    const queue = orderRepairTables(tables.filter((table) => {
       if (unsubscribed || readyTables.includes(table))
         return true
       console.log(`[${table}] skipped: not a subscribed table in state r`)
       return false
-    })
+    }))
     const started = Date.now()
     const failures: string[] = []
-    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
-      for (let table = queue.shift(); table; table = queue.shift()) {
-        await repairTable(table, apply, sinceIds.get(table)).catch((error: unknown) => {
-          failures.push(table)
-          console.error(`[${table}] failed: ${error instanceof Error ? error.message : String(error)}`)
-        })
-      }
-    }))
+    let pending = queue
+    // Pass 1 clears stale replica rows absent on source if the subscriber is stalled.
+    // Pass 2 retries deferred tables and allows clearing differing rows if still stalled.
+    // Pass 3 finishes any tables deferred while another table cleared its conflict in pass 2.
+    for (let pass = 1; pass <= 3 && pending.length; pass++) {
+      const stalled: string[] = []
+      const work = [...pending]
+      const allowClearChanged = pass >= 2
+      await Promise.all(Array.from({ length: Math.min(CONCURRENCY, work.length) }, async () => {
+        for (let table = work.shift(); table; table = work.shift()) {
+          await repairTable(table, apply, sinceIds.get(table), allowClearChanged).catch((error: unknown) => {
+            if (pass < 3 && error instanceof SubscriberStallError) {
+              stalled.push(table)
+              console.warn(`[${table}] deferred on pass ${pass} after subscriber stall; retrying once conflicts clear`)
+              return
+            }
+            failures.push(table)
+            console.error(`[${table}] failed: ${error instanceof Error ? error.message : String(error)}`)
+          })
+        }
+      }))
+      pending = stalled
+    }
     const failed = failures.length ? `; failed: ${failures.join(', ')}` : ''
     console.log(`All tables in ${((Date.now() - started) / 1000).toFixed(1)} s${failed}`)
     if (failures.length)
