@@ -69,6 +69,8 @@ onBeforeUnmount(() => {
 @media (max-width: 639px) {
   :deep(.onboarding-flow-app-creation) {
     padding-block: 0.75rem;
+    /* A focused field scrolls into view above the sticky Continue bar. */
+    scroll-padding-bottom: 6rem;
   }
 
   /* Keep Continue visible above the on-screen keyboard instead of below the fold. */

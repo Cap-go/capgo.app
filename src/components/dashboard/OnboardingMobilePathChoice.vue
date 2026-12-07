@@ -94,7 +94,7 @@ async function copyPrompt() {
                 <IconSparkles class="h-5 w-5 text-primary-500" aria-hidden="true" />
                 {{ t('onboarding-mobile-vibe-label') }}
               </span>
-              <span class="mt-1 block text-sm leading-6 text-slate-600 dark:text-slate-300">
+              <span class="mt-1 block text-sm font-normal leading-6 text-slate-600 dark:text-slate-300">
                 {{ t('onboarding-mobile-vibe-desc') }}
               </span>
             </button>
@@ -104,7 +104,7 @@ async function copyPrompt() {
                 <IconLaptop v-else class="h-5 w-5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
                 {{ t('onboarding-mobile-desktop-label') }}
               </span>
-              <span class="mt-1 block text-sm leading-6 text-slate-600 dark:text-slate-300">
+              <span class="mt-1 block text-sm font-normal leading-6 text-slate-600 dark:text-slate-300">
                 {{ t('onboarding-mobile-desktop-desc') }}
               </span>
             </button>
