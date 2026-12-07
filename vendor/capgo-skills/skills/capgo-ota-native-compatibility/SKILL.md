@@ -94,7 +94,7 @@ export function hasNativeMethod(plugin: string, method: string): boolean {
 
 ### Step 4: Gate on native plugin version when behavior changed
 
-Most Capgo plugins expose `getPluginVersion()`, which returns the **native** version compiled into the binary, not the npm version bundled in JS:
+Capgo plugins (`@capgo/*`) expose `getPluginVersion()`, which returns the **native** version compiled into the binary, not the npm version bundled in JS. A few plugins only gain it in their first release after December 2026, so check that the installed version declares it in its typings (`node_modules/<package>/dist/esm/definitions.d.ts`); binaries built with older versions of those plugins do not have it:
 
 ```ts
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
@@ -110,7 +110,7 @@ if (await nativePluginAtLeast(updaterVersion, '7.10.0')) {
 }
 ```
 
-Treat a missing `getPluginVersion` (older plugin builds) as "older than required". Cache the result once per launch. For non-Capgo plugins without such a method, gate on the binary version (`CapacitorUpdater.getBuiltinVersion()` returns the version of the bundle shipped inside the binary; `App.getInfo()` from `@capacitor/app` returns store version and build) and record in a comment which binary first shipped the plugin version.
+Treat a missing `getPluginVersion` (older plugin builds) as "older than required". Cache the result once per launch. For plugins without such a method (in their typings or in the binary you must support), gate on the binary version (`CapacitorUpdater.getBuiltinVersion()` returns the version of the bundle shipped inside the binary; `App.getInfo()` from `@capacitor/app` returns store version and build) and record in a comment which binary first shipped the plugin version.
 
 ### Step 5: Degrade in the UI, not in a catch block
 
