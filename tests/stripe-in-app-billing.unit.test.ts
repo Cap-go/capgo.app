@@ -883,6 +883,7 @@ describe('schedule-managed subscription cancel and resume', () => {
           start_date: discountEnd,
           end_date: periodEnd + 30 * 86400,
           currency: 'usd',
+          billing_cycle_anchor: 'phase_start',
           discounts: [],
           items: [{ price: 'price_pro', quantity: 1, discounts: [] }],
         },
@@ -927,11 +928,13 @@ describe('schedule-managed subscription cancel and resume', () => {
         expect.objectContaining({
           start_date: phaseStart,
           end_date: discountEnd,
+          billing_cycle_anchor: 'automatic',
           discounts: [{ discount: 'di_promo' }],
           items: [{ price: 'price_pro', quantity: 1 }],
         }),
         expect.objectContaining({
           end_date: periodEnd,
+          billing_cycle_anchor: 'phase_start',
           discounts: [],
           items: [{ price: 'price_pro', quantity: 1 }],
         }),
@@ -939,6 +942,10 @@ describe('schedule-managed subscription cancel and resume', () => {
     }), expect.anything())
     expect(stripe.subscriptionSchedules.update.mock.calls[0][1].phases[1]).not.toHaveProperty('start_date')
     expect(summary).toMatchObject({ cancelAt: new Date(periodEnd * 1000).toISOString() })
+    // Summary retrieves the schedule only once (not twice across separate cancelAt helpers).
+    stripe.subscriptionSchedules.retrieve.mockClear()
+    expect(await getSubscriptionSummary(createContext(), createBillingContext(stripe))).toMatchObject({ cancelAt: new Date(periodEnd * 1000).toISOString() })
+    expect(stripe.subscriptionSchedules.retrieve).toHaveBeenCalledTimes(1)
   })
 
   it('keeps cancellation committed on the schedule if the subsequent feedback write fails', async () => {

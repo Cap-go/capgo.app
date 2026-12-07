@@ -1,4 +1,4 @@
-import { currencyScheduleCancelAt, updateCurrencyDiscountSchedule } from './billing_currency_discounts.ts'
+import { updateCurrencyDiscountSchedule } from './billing_currency_discounts.ts'
 import { billingRequestOptions, withBillingProfileLock } from './billing_profile_lock.ts'
 import { clearCurrencyTransition, CURRENCY_REPLACES_KEY, CURRENCY_TRANSITION_KEY } from './billing_currency_transition.ts'
 import { BILLING_CURRENCY_KEY } from './billing_currency.ts'
@@ -226,9 +226,7 @@ export async function getSubscriptionSummary(c: Context, ctx: InAppBillingContex
   try {
     const subscription = await ctx.stripe.subscriptions.retrieve(subscriptionId)
     const periodEnd = Math.max(0, ...subscription.items.data.map(item => item.current_period_end ?? 0))
-    const cancelAt = subscription.cancel_at
-      ?? await currencyScheduleCancelAt(ctx.stripe, subscription)
-      ?? await activeScheduleCancelAt(ctx.stripe, subscription)
+    const cancelAt = subscription.cancel_at ?? await activeScheduleCancelAt(ctx.stripe, subscription)
     return {
       ...((subscription.cancel_at_period_end || cancelAt) && subscription.metadata?.[CURRENCY_TRANSITION_KEY] ? { pendingCurrency: subscription.metadata[CURRENCY_TRANSITION_KEY] } : {}),
       status: subscription.status,
@@ -508,6 +506,7 @@ function toScheduleCancelPhase(
   const trialParams = trialEnd && trialEnd > now
     ? (trialEnd < endDate ? { trial_end: trialEnd } : { trial: true })
     : {}
+  const hasTrial = 'trial' in trialParams || 'trial_end' in trialParams
   const defaultPaymentMethod = scheduleIdRef(sourcePhase.default_payment_method)
   const defaultTaxRates = sourcePhase.default_tax_rates?.map(rate => scheduleIdRef(rate)).filter((id): id is string => !!id)
   const discounts = (sourcePhase.discounts ?? [])
@@ -532,7 +531,7 @@ function toScheduleCancelPhase(
     ...(isFirst ? { start_date: sourcePhase.start_date } : {}),
     end_date: endDate,
     currency: sourcePhase.currency ?? fallbackCurrency,
-    billing_cycle_anchor: 'automatic',
+    billing_cycle_anchor: isFirst || hasTrial ? 'automatic' : (sourcePhase.billing_cycle_anchor ?? 'automatic'),
     proration_behavior: 'none',
     metadata: { ...(sourcePhase.metadata ?? {}), ...clearCurrencyTransition },
     ...(defaultTaxRates ? { default_tax_rates: defaultTaxRates } : {}),
