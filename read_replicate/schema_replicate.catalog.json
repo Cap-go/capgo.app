@@ -2682,6 +2682,13 @@
       "valid": true
     },
     {
+      "constraintOwned": false,
+      "definition": "CREATE INDEX idx_channel_devices_owner_org ON public.channel_devices USING btree (owner_org)",
+      "name": "idx_channel_devices_owner_org",
+      "table": "channel_devices",
+      "valid": true
+    },
+    {
       "constraintOwned": true,
       "definition": "CREATE UNIQUE INDEX channel_pkey ON public.channels USING btree (id)",
       "name": "channel_pkey",
@@ -2812,6 +2819,13 @@
       "definition": "CREATE INDEX notifications_uniq_id_idx ON public.notifications USING btree (uniq_id)",
       "name": "notifications_uniq_id_idx",
       "table": "notifications",
+      "valid": true
+    },
+    {
+      "constraintOwned": false,
+      "definition": "CREATE INDEX idx_onboarding_demo_data_owner_org ON public.onboarding_demo_data USING btree (owner_org)",
+      "name": "idx_onboarding_demo_data_owner_org",
+      "table": "onboarding_demo_data",
       "valid": true
     },
     {
