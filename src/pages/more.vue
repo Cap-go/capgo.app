@@ -70,7 +70,7 @@ async function signOut() {
         v-if="unspoofTab"
         type="button"
         data-test="more-unspoof"
-        class="flex min-h-12 w-full items-center gap-3 rounded-xl border border-red-200 bg-red-50 px-4 text-left text-sm font-medium text-red-700 active:opacity-70 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
+        class="d-btn d-btn-error d-btn-outline h-auto min-h-12 w-full justify-start gap-3 rounded-xl px-4 text-left text-sm font-medium"
         @click="openTab(unspoofTab)"
       >
         <component :is="unspoofTab.icon" class="size-5 shrink-0" aria-hidden="true" />
@@ -80,7 +80,7 @@ async function signOut() {
       <RouterLink
         to="/settings/account"
         data-test="more-account"
-        class="flex min-h-16 items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm active:opacity-70 dark:border-white/10 dark:bg-slate-800/60"
+        class="d-btn d-btn-ghost h-auto min-h-16 w-full justify-start gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-left font-normal shadow-sm dark:border-white/10 dark:bg-slate-800/60"
       >
         <img v-if="main.user?.image_url" :src="main.user.image_url" alt="" class="size-10 shrink-0 rounded-full object-cover">
         <span v-else class="flex size-10 shrink-0 items-center justify-center rounded-full bg-slate-700 text-sm font-semibold text-white" aria-hidden="true">{{ initials }}</span>
@@ -100,7 +100,7 @@ async function signOut() {
           <button
             type="button"
             :data-test="`more-item-${tab.key.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '')}`"
-            class="flex min-h-12 w-full items-center gap-3 px-4 text-left text-sm text-slate-800 active:bg-slate-100 dark:text-slate-100 dark:active:bg-white/5"
+            class="d-btn d-btn-ghost h-auto min-h-12 w-full justify-start gap-3 rounded-none border-none px-4 text-left text-sm font-normal text-slate-800 dark:text-slate-100"
             @click="openTab(tab)"
           >
             <component :is="tab.icon" class="size-5 shrink-0 text-slate-500 dark:text-slate-400" aria-hidden="true" />
@@ -114,7 +114,7 @@ async function signOut() {
       <button
         type="button"
         data-test="more-sign-out"
-        class="flex min-h-12 w-full items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 text-left text-sm font-medium text-red-600 shadow-sm active:opacity-70 dark:border-white/10 dark:bg-slate-800/60 dark:text-red-400"
+        class="d-btn d-btn-ghost h-auto min-h-12 w-full justify-start gap-3 rounded-xl border border-slate-200 bg-white px-4 text-left text-sm font-medium text-red-600 shadow-sm dark:border-white/10 dark:bg-slate-800/60 dark:text-red-400"
         @click="signOut"
       >
         <IconLogout class="size-5 shrink-0" aria-hidden="true" />
