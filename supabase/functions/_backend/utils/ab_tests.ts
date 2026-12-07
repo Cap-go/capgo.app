@@ -77,9 +77,13 @@ export function buildInitialSignupABTestOnboarding(
   random = Math.random,
   now = () => new Date(),
 ) {
-  const createdAt = options.createdAt instanceof Date
-    ? options.createdAt.toISOString()
-    : (typeof options.createdAt === 'string' ? options.createdAt : now().toISOString())
+  let createdAt: string
+  if (options.createdAt instanceof Date)
+    createdAt = options.createdAt.toISOString()
+  else if (typeof options.createdAt === 'string')
+    createdAt = options.createdAt
+  else
+    createdAt = now().toISOString()
   const abtestsEnrolled = enrollmentsForSignup({
     id: options.id,
     created_at: createdAt,

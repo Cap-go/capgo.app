@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildOrgAppCreatedWithinWindowSql,
+  buildOrgPaidWithinWindowSql,
   evaluateTwoProportionExperiment,
   normalTwoSidedPValue,
   PAID_OBSERVATION_WINDOW_DAYS,
@@ -95,5 +97,24 @@ describe('evaluate-conversion-experiments', () => {
       minSamplePerArm: 250,
     })
     expect(res.decision).toBe('KILL')
+  })
+
+  it('preserves historical app creation and payment checks across deleted/archived apps and credit top-ups', () => {
+    const bounded = buildOrgAppCreatedWithinWindowSql('o', 'u.created_at', 'specs.window_days')
+    expect(bounded).toContain('public.apps')
+    expect(bounded).toContain('public.deleted_apps')
+    expect(bounded).toContain('public.old_apps')
+    expect(bounded).toContain('public.audit_logs')
+    expect(bounded).toContain('al.table_name = \'apps\'')
+    expect(bounded).toContain('al.operation = \'INSERT\'')
+    expect(bounded).toContain('specs.window_days')
+
+    const unbounded = buildOrgAppCreatedWithinWindowSql('o', 'expanded.created_at')
+    expect(unbounded).toContain('public.deleted_apps')
+    expect(unbounded).not.toContain('make_interval')
+
+    const paidSql = buildOrgPaidWithinWindowSql('expanded.id', 'expanded.created_at', '16')
+    expect(paidSql).toContain('public.stripe_info')
+    expect(paidSql).toContain('public.usage_credit_grants')
   })
 })

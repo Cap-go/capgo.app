@@ -153,6 +153,69 @@ export function evaluateTwoProportionExperiment(input: {
   }
 }
 
+export function buildOrgAppCreatedWithinWindowSql(
+  orgAlias: string,
+  userCreatedExpr: string,
+  windowDaysExpr?: string,
+): string {
+  const windowUpper = windowDaysExpr
+    ? ` + make_interval(days => ${windowDaysExpr})`
+    : null
+  const upperBound = (col: string, allowNull = false) => {
+    if (!windowUpper)
+      return ''
+    return allowNull
+      ? ` AND (${col} IS NULL OR ${col} <= ${userCreatedExpr}${windowUpper})`
+      : ` AND ${col} >= ${userCreatedExpr} AND ${col} <= ${userCreatedExpr}${windowUpper}`
+  }
+  return `(
+    EXISTS (
+      SELECT 1 FROM public.apps ap
+      WHERE ap.owner_org = ${orgAlias}.id${upperBound('ap.created_at', true)}
+    )
+    OR EXISTS (
+      SELECT 1 FROM public.deleted_apps da
+      WHERE da.owner_org = ${orgAlias}.id${upperBound('da.created_at')}
+    )
+    OR EXISTS (
+      SELECT 1 FROM public.old_apps oa
+      WHERE oa.owner_org = ${orgAlias}.id${upperBound('oa.app_created_at')}
+    )
+    OR EXISTS (
+      SELECT 1 FROM public.audit_logs al
+      WHERE al.org_id = ${orgAlias}.id${upperBound('al.created_at')}
+        AND al.table_name = 'apps'
+        AND al.operation = 'INSERT'
+    )
+  )`
+}
+
+export function buildOrgPaidWithinWindowSql(
+  ownerExpr: string,
+  userCreatedExpr: string,
+  windowDaysExpr: string,
+): string {
+  const upper = `${userCreatedExpr} + make_interval(days => ${windowDaysExpr})`
+  return `(
+    EXISTS (
+      SELECT 1 FROM public.orgs o
+      JOIN public.stripe_info si ON si.customer_id = o.customer_id
+      WHERE o.created_by = ${ownerExpr}
+        AND si.paid_at >= ${userCreatedExpr}
+        AND si.paid_at <= ${upper}
+    )
+    OR EXISTS (
+      SELECT 1 FROM public.orgs o
+      JOIN public.usage_credit_grants g ON g.org_id = o.id
+      WHERE o.created_by = ${ownerExpr}
+        AND g.source = 'stripe_top_up'
+        AND g.credits_total > 0
+        AND g.granted_at >= ${userCreatedExpr}
+        AND g.granted_at <= ${upper}
+    )
+  )`
+}
+
 async function runLiveEvaluation() {
   const envFile = process.env.CAPGO_PROD_ENV_FILE || '/Users/martindonadieu/Projects/capgo_all/capgo/internal/cloudflare/.env.prod'
   const env = (process.env.MAIN_SUPABASE_DB_URL || process.env.SUPABASE_DB_URL)
@@ -193,31 +256,13 @@ async function runLiveEvaluation() {
           WHERE u.created_at <= now() - make_interval(days => specs.window_days)
             AND EXISTS (
               SELECT 1 FROM public.orgs o
-              JOIN public.apps ap ON ap.owner_org = o.id
               WHERE o.created_by = u.id
-                AND (ap.created_at IS NULL OR ap.created_at <= u.created_at + make_interval(days => specs.window_days))
+                AND ${buildOrgAppCreatedWithinWindowSql('o', 'u.created_at', 'specs.window_days')}
             )
         )::int AS matured_app_created,
         count(*) FILTER (
           WHERE u.created_at <= now() - make_interval(days => specs.window_days)
-            AND (
-              EXISTS (
-                SELECT 1 FROM public.orgs o
-                JOIN public.stripe_info si ON si.customer_id = o.customer_id
-                WHERE o.created_by = u.id
-                  AND si.paid_at >= u.created_at
-                  AND si.paid_at <= u.created_at + make_interval(days => specs.window_days)
-              )
-              OR EXISTS (
-                SELECT 1 FROM public.orgs o
-                JOIN public.usage_credit_grants g ON g.org_id = o.id
-                WHERE o.created_by = u.id
-                  AND g.source = 'stripe_top_up'
-                  AND g.credits_total > 0
-                  AND g.granted_at >= u.created_at
-                  AND g.granted_at <= u.created_at + make_interval(days => specs.window_days)
-              )
-            )
+            AND ${buildOrgPaidWithinWindowSql('u.id', 'u.created_at', 'specs.window_days')}
         )::int AS matured_paid_sub
       FROM public.users u
       CROSS JOIN LATERAL jsonb_each(
@@ -262,16 +307,10 @@ async function runLiveEvaluation() {
       SELECT code, variant,
              count(*)::int AS signups,
              count(*) FILTER (WHERE expanded.created_at <= now() - make_interval(days => ${PAID_OBSERVATION_WINDOW_DAYS}))::int AS matured_16d_signups,
-             count(*) FILTER (WHERE EXISTS (SELECT 1 FROM public.orgs o JOIN public.apps ap ON ap.owner_org = o.id WHERE o.created_by = expanded.id))::int AS app_created,
+             count(*) FILTER (WHERE EXISTS (SELECT 1 FROM public.orgs o WHERE o.created_by = expanded.id AND ${buildOrgAppCreatedWithinWindowSql('o', 'expanded.created_at')}))::int AS app_created,
              count(*) FILTER (
                WHERE expanded.created_at <= now() - make_interval(days => ${PAID_OBSERVATION_WINDOW_DAYS})
-                 AND EXISTS (
-                   SELECT 1 FROM public.orgs o
-                   JOIN public.stripe_info si ON si.customer_id = o.customer_id
-                   WHERE o.created_by = expanded.id
-                     AND si.paid_at >= expanded.created_at
-                     AND si.paid_at <= expanded.created_at + make_interval(days => ${PAID_OBSERVATION_WINDOW_DAYS})
-                 )
+                 AND ${buildOrgPaidWithinWindowSql('expanded.id', 'expanded.created_at', String(PAID_OBSERVATION_WINDOW_DAYS))}
              )::int AS matured_16d_paid
       FROM expanded
       WHERE code IN ('r1', 'r2', 'r3') AND variant IN ('T', 'C')

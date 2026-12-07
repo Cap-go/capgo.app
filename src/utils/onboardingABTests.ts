@@ -165,7 +165,7 @@ export function resolveProspectiveSelfSignupBranch(
   const enrolled = isRecord(onboarding) && Array.isArray(onboarding.abtests_enrolled)
     ? onboarding.abtests_enrolled
     : null
-  if (!enrolled || !enrolled.includes(testName))
+  if (!enrolled?.includes(testName))
     return null
   const userId = typeof userObj.id === 'string' ? userObj.id.trim() : ''
   const createdAtMs = typeof userObj.created_at === 'string' ? Date.parse(userObj.created_at) : Number.NaN
