@@ -82,19 +82,50 @@ function onboardingObject(value: Json): { [key: string]: Json | undefined } {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
 }
 
+function resolveFastDraftFullName(
+  draftFirst: string | undefined,
+  draftLast: string | undefined,
+  fallbackFirst: string,
+): string {
+  if (draftFirst === undefined)
+    return fallbackFirst
+  const trimmedLast = draftLast?.trim() ?? ''
+  if (trimmedLast)
+    return `${draftFirst.trim()} ${trimmedLast}`.trim()
+  return draftFirst
+}
+
+let lastReconciledOnboarding: Json | undefined
+
 watch(() => [main.user, main.authGeneration] as const, ([user, authGeneration]) => {
   if (draftUserId !== user?.id || draftAuthGeneration !== authGeneration) {
     clearTimeout(draftTimer)
     draftTimer = undefined
     edited.first_name = edited.last_name = edited.company_name = false
+    lastReconciledOnboarding = undefined
     draftUserId = user?.id
     draftAuthGeneration = authGeneration
   }
+  else if (fastProfileMode.value && user?.onboarding === lastReconciledOnboarding) {
+    lastReconciledOnboarding = undefined
+    return
+  }
+  lastReconciledOnboarding = undefined
   const draft = onboardingObject(onboardingObject(user?.onboarding ?? {}).profile_draft ?? {})
-  if (!edited.first_name)
-    firstName.value = typeof draft.first_name === 'string' ? draft.first_name : user?.first_name ?? ''
-  if (!edited.last_name)
-    lastName.value = typeof draft.last_name === 'string' ? draft.last_name : user?.last_name ?? ''
+  const draftFirst = typeof draft.first_name === 'string' ? draft.first_name : undefined
+  const draftLast = typeof draft.last_name === 'string' ? draft.last_name : undefined
+  if (fastProfileMode.value) {
+    if (!edited.first_name)
+      firstName.value = resolveFastDraftFullName(draftFirst, draftLast, user?.first_name ?? '')
+    if (!edited.last_name)
+      lastName.value = ''
+  }
+  else {
+    if (!edited.first_name)
+      firstName.value = draftFirst ?? user?.first_name ?? ''
+    if (!edited.last_name)
+      lastName.value = draftLast ?? user?.last_name ?? ''
+  }
   if (!edited.company_name)
     companyName.value = typeof draft.company_name === 'string' ? draft.company_name : readOnboardingCompanyName(user?.onboarding)
 }, { immediate: true })
@@ -159,6 +190,7 @@ onBeforeUnmount(() => {
 
 async function resetDraft(savedCompanyName?: string) {
   draftGeneration++
+  lastReconciledOnboarding = undefined
   clearTimeout(draftTimer)
   draftTimer = undefined
   edited.first_name = edited.last_name = edited.company_name = false
@@ -212,8 +244,14 @@ async function persistResolvedDraft(
       )
       if (result.status !== 'persisted' || !isCurrentUser())
         return false
-      edited.first_name = edited.last_name = edited.company_name = false
+      const keepFirst = firstName.value
+      const keepLast = lastName.value
+      const keepCompany = companyName.value
+      lastReconciledOnboarding = result.onboarding
       main.user = { ...main.user!, onboarding: result.onboarding }
+      firstName.value = keepFirst
+      lastName.value = keepLast
+      companyName.value = keepCompany
       return true
     })
   }
@@ -234,7 +272,7 @@ async function save() {
     const authGeneration = main.authGeneration
     const wasFastProfile = fastProfileMode.value
     let resolvedFirst = firstName.value.trim()
-    let resolvedLast = lastName.value.trim()
+    let resolvedLast = wasFastProfile ? '' : lastName.value.trim()
     if (wasFastProfile && !resolvedLast) {
       const parts = resolvedFirst.split(/\s+/).filter(Boolean)
       if (parts.length > 1) {

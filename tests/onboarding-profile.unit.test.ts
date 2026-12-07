@@ -393,3 +393,45 @@ it('reconciles resolved fast-profile draft before user update so retry succeeds 
   expect(state.user.onboarding).not.toHaveProperty('profile_draft')
   expect(state.user.onboarding).toMatchObject({ org_name: 'Ada\'s Workspace' })
 })
+
+it('preserves full-name fast-mode editing state when user update fails after draft reconciliation', async () => {
+  state.user = {
+    id: 'profile-user',
+    email: 'ada@gmail.com',
+    first_name: '',
+    last_name: '',
+    onboarding: {
+      abtests_enrolled: ['fast_first_app_onboarding'],
+      abtests: {
+        fast_first_app_onboarding: { branch: 'A', assigned_at: '2026-12-07T00:00:00.000Z' },
+      },
+      version: 6,
+    } as Json,
+    image_url: null,
+  }
+  const { container, profile } = mount(true)
+  await enter(container, 'first-name', 'Ada Lovelace')
+
+  mocks.single
+    .mockResolvedValueOnce({ data: null, error: new Error('users update offline') })
+    .mockResolvedValueOnce({
+      data: { id: 'profile-user', first_name: 'Grace', last_name: 'Hopper' },
+      error: null,
+    })
+
+  expect(await profile.save()).toBe(false)
+  expect(state.user.last_name).toBe('')
+  expect(container.querySelector<HTMLInputElement>('[data-test="onboarding-first-name"]')?.value).toBe('Ada Lovelace')
+  expect(container.querySelector('[data-test="onboarding-last-name"]')).toBeNull()
+  expect(container.querySelector<HTMLInputElement>('[data-test="onboarding-company-name"]')?.value).toBe('')
+
+  app?.unmount()
+  const remounted = mount(true)
+  expect(remounted.container.querySelector<HTMLInputElement>('[data-test="onboarding-first-name"]')?.value).toBe('Ada Lovelace')
+  expect(remounted.container.querySelector('[data-test="onboarding-last-name"]')).toBeNull()
+
+  await enter(remounted.container, 'first-name', 'Grace Hopper')
+  expect(await remounted.profile.save()).toBe(true)
+  expect(mocks.update).toHaveBeenCalledWith({ first_name: 'Grace', last_name: 'Hopper' })
+  expect(state.user.onboarding).not.toHaveProperty('profile_draft')
+})

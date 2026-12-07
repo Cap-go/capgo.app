@@ -951,20 +951,20 @@ function buttonStyle(p: Plan) {
       <div
         v-if="annualPaygTreatment && !currentOrganization?.paying && !isCreditsOnly && !isMobile"
         data-test="plans-payg-fast-strip"
-        class="mb-4 flex flex-col gap-3 rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-3 sm:flex-row sm:items-center sm:justify-between dark:border-blue-500/30 dark:bg-blue-950/30 shrink-0"
+        class="mb-4 flex shrink-0 flex-col gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm dark:border-white/10 dark:bg-white/[0.03] sm:flex-row sm:items-center sm:justify-between"
       >
-        <div class="min-w-0">
-          <p class="text-sm font-semibold text-gray-900 dark:text-white">
+        <div class="min-w-0 flex-1">
+          <p class="text-sm font-semibold text-slate-900 dark:text-white">
             {{ t('plans-payg-fast-strip-title') }}
           </p>
-          <p class="mt-0.5 text-xs text-gray-600 dark:text-gray-300">
+          <p class="mt-0.5 text-xs leading-5 text-slate-600 dark:text-slate-300">
             {{ t('plans-payg-fast-strip-desc') }}
           </p>
         </div>
         <router-link
           to="/settings/organization/credits"
           data-test="plans-payg-fast-strip-cta"
-          class="d-btn d-btn-sm shrink-0 rounded-lg border border-blue-600 bg-white px-3.5 text-xs font-semibold text-blue-700 hover:bg-blue-50 dark:border-blue-400 dark:bg-slate-900 dark:text-blue-300 dark:hover:bg-slate-800"
+          class="d-btn d-btn-sm d-btn-primary h-auto min-h-9 w-full shrink-0 justify-center gap-2 whitespace-nowrap rounded-lg px-4 text-xs font-semibold sm:w-auto"
           @click="trackPaygStripClick"
         >
           {{ t('plans-payg-fast-strip-cta') }}
