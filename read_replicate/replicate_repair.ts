@@ -33,7 +33,7 @@ import { connectionConfig } from './postgres_connection_config.ts'
 
 const DEFAULT_SKIP: string[] = []
 const BATCH = 1000
-const RANGE_BATCH = 100
+const ROW_PAGE_SIZE = 50_000
 const SUM_BUCKET_BATCH = 200
 const MAX_DIRECT_ID_BUCKETS = 50_000n
 const CATCH_UP_TIMEOUT_MS = 120_000
@@ -122,8 +122,14 @@ export function mergeIdBucketRanges(buckets: string[], bucketSize = ID_BUCKET_SI
 }
 
 function arg(name: string): string | undefined {
-  const index = process.argv.indexOf(name)
-  return index >= 0 ? process.argv[index + 1] : undefined
+  const prefix = `${name}=`
+  for (let i = 0; i < process.argv.length; i++) {
+    if (process.argv[i] === name)
+      return process.argv[i + 1]
+    if (process.argv[i].startsWith(prefix))
+      return process.argv[i].slice(prefix.length)
+  }
+  return undefined
 }
 
 function list(value: string | undefined): string[] {
@@ -356,18 +362,27 @@ async function bucketRows(client: Client, info: TableInfo, buckets: string[], us
     const ranges = mergeIdBucketRanges(buckets)
     const pkCol = id(client, info.pk[0].name)
     const rows: Row[] = []
-    for (const group of batches(ranges, RANGE_BATCH)) {
-      const result = await client.query<Row>(
-        `SELECT rows.k, rows.h
-         FROM unnest($1::bigint[], $2::bigint[]) AS r(_range_lo, _range_hi)
-         CROSS JOIN LATERAL (
-           SELECT ${selectList(client, info)}
+    for (const range of ranges) {
+      let cursor = BigInt(range.lo)
+      const hi = BigInt(range.hi)
+      while (cursor <= hi) {
+        const result = await client.query<Row>(
+          `SELECT ${selectList(client, info)}
            FROM ${tableSql(client, info)} AS t
-           WHERE t.${pkCol} >= r._range_lo AND t.${pkCol} <= r._range_hi
-         ) AS rows`,
-        [group.map(range => range.lo), group.map(range => range.hi)],
-      )
-      rows.push(...result.rows)
+           WHERE t.${pkCol} >= $1::bigint AND t.${pkCol} <= $2::bigint
+           ORDER BY t.${pkCol}
+           LIMIT $3`,
+          [cursor.toString(), hi.toString(), ROW_PAGE_SIZE],
+        )
+        for (const row of result.rows)
+          rows.push(row)
+        if (result.rows.length < ROW_PAGE_SIZE)
+          break
+        const lastId = BigInt(result.rows[result.rows.length - 1].k[0])
+        if (lastId >= hi)
+          break
+        cursor = lastId + 1n
+      }
     }
     return rows
   }

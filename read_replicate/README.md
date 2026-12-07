@@ -27,9 +27,16 @@ bun run readreplicate:status
 `upgrade:teardown` records a `delta_files` high-water mark (`max(id) - 50000`)
 before dropping the slot. `upgrade:reconnect` keeps existing Cloud SQL data and
 indexes intact, recreates the logical slot and subscription with
-`copy_data = false`, and runs `readreplicate:repair -- --apply` across every
-subscribed table (passing `--since-id` automatically for `delta_files` unless
-`--full-hash` is given) to patch only the rows changed during the upgrade window.
+`copy_data = false`, and runs full-row `readreplicate:repair -- --apply` across
+every subscribed table to patch only the rows changed during the upgrade window.
+
+When no historical `delta_files` backfill/compaction or older `file_size`
+updates ran during the upgrade window, you can opt into the faster key-only
+Index Only Scan below the saved watermark:
+
+```bash
+bun run readreplicate:upgrade:reconnect:fast
+```
 
 If you ever need a full dump-and-reload (for example on a brand-new or wiped
 Cloud SQL target), use the fallback:

@@ -61,26 +61,32 @@ echo "==> Step 1/2: Recreating slot + subscription without wiping replica data..
 READ_REPLICA_SUBSCRIPTION_ONLY=1 bash "${SCRIPT_DIR}/replicate_to_replica.sh"
 
 UPGRADE_STATE_FILE="${READ_REPLICA_UPGRADE_STATE_FILE:-${TMPDIR:-/tmp}/capgo-readreplicate-upgrade-since-ids.txt}"
-FULL_HASH=false
+USE_FAST_WATERMARK=false
 HAS_EXPLICIT_SINCE_ID=false
 REPAIR_ARGS=()
 for arg in "$@"; do
-  if [[ "$arg" == "--full-hash" ]]; then
-    FULL_HASH=true
+  if [[ "$arg" == "--fast" ]]; then
+    USE_FAST_WATERMARK=true
     continue
   fi
-  if [[ "$arg" == "--since-id" ]]; then
+  if [[ "$arg" == "--since-id" || "$arg" == --since-id=* ]]; then
     HAS_EXPLICIT_SINCE_ID=true
   fi
   REPAIR_ARGS+=("$arg")
 done
 
-if [[ "$FULL_HASH" != "true" && "$HAS_EXPLICIT_SINCE_ID" != "true" && -s "$UPGRADE_STATE_FILE" ]]; then
-  SAVED_SINCE_IDS="$(tr -d '[:space:]' < "$UPGRADE_STATE_FILE")"
-  if [[ -n "$SAVED_SINCE_IDS" ]]; then
-    echo "==> Using teardown watermark from ${UPGRADE_STATE_FILE}: --since-id ${SAVED_SINCE_IDS}"
-    REPAIR_ARGS+=("--since-id" "$SAVED_SINCE_IDS")
+if [[ "$USE_FAST_WATERMARK" == "true" && "$HAS_EXPLICIT_SINCE_ID" != "true" ]]; then
+  if [[ -s "$UPGRADE_STATE_FILE" ]]; then
+    SAVED_SINCE_IDS="$(tr -d '[:space:]' < "$UPGRADE_STATE_FILE")"
+    if [[ -n "$SAVED_SINCE_IDS" ]]; then
+      echo "==> --fast enabled: using teardown watermark from ${UPGRADE_STATE_FILE}: --since-id ${SAVED_SINCE_IDS}"
+      REPAIR_ARGS+=("--since-id" "$SAVED_SINCE_IDS")
+    fi
+  else
+    echo "==> WARNING: --fast requested but no teardown watermark found at ${UPGRADE_STATE_FILE}; running full row verification."
   fi
+elif [[ "$HAS_EXPLICIT_SINCE_ID" != "true" && -s "$UPGRADE_STATE_FILE" ]]; then
+  echo "==> Running full row verification by default (pass --fast to use saved watermark in ${UPGRADE_STATE_FILE})."
 fi
 
 echo ""

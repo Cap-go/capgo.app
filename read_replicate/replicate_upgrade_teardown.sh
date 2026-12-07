@@ -28,7 +28,7 @@ DELTA_FILES_SINCE_ID=$(psql-17 "$SOURCE_DB_URL" -t -A -v ON_ERROR_STOP=1 -c "
 " 2>/dev/null || true)
 if [[ "$DELTA_FILES_SINCE_ID" =~ ^[0-9]+$ ]]; then
   printf 'delta_files=%s\n' "$DELTA_FILES_SINCE_ID" > "$UPGRADE_STATE_FILE"
-  echo "    Saved delta_files=${DELTA_FILES_SINCE_ID} to ${UPGRADE_STATE_FILE}"
+  echo "    Saved delta_files=${DELTA_FILES_SINCE_ID} to ${UPGRADE_STATE_FILE} (opt-in via readreplicate:upgrade:reconnect:fast)"
 else
   rm -f "$UPGRADE_STATE_FILE"
   echo "    Skipped watermark (delta_files not present or unreadable)"
