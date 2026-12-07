@@ -13,6 +13,7 @@ REPLICA_ENV_FILE="${READ_REPLICA_ENV_FILE:-${REPLICA_ENV_FILE:-${REPLICA_SCRIPT_
 # Slot name is discovered from the live subscription when present (fallback: <sub>_slot).
 : "${READ_REPLICA_PUBLICATION_NAME:=capgo_google_eu_2_pub}"
 : "${READ_REPLICA_SUBSCRIPTION_NAME:=capgo_google_eu_2_sub}"
+: "${READ_REPLICA_SLOT_NAME:=capgo_google_eu_2_slot}"
 : "${READ_REPLICA_REGION:=eu_2}"
 
 REPLICA_TABLES=(
@@ -162,7 +163,8 @@ libpq_escape_value() {
 
 sql_literal_escape() {
   local value="$1"
-  printf "%s" "${value//\'/''}"
+  local sq="'"
+  printf "%s" "${value//$sq/$sq$sq}"
 }
 
 validate_public_identifier() {
@@ -360,10 +362,12 @@ drop_source_slot_with_retry() {
   psql-17 "$source_url" -v ON_ERROR_STOP=1 \
     -v slot_name="$slot_name" \
     -v max_attempts="$max_attempts" <<'SQL'
+SELECT set_config('capgo.drop_slot_name', :'slot_name', false);
+SELECT set_config('capgo.drop_slot_max_attempts', :'max_attempts', false);
 DO $$
 DECLARE
-  target_slot text := :'slot_name';
-  max_attempts int := :'max_attempts'::int;
+  target_slot text := current_setting('capgo.drop_slot_name');
+  max_attempts int := current_setting('capgo.drop_slot_max_attempts')::int;
   slot record;
   attempt int := 0;
 BEGIN
