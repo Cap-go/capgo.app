@@ -12,23 +12,33 @@ exists. Use the premade bun commands (they load
 `internal/cloudflare/.env.prod`; no exports needed):
 
 ```bash
-# 1) Drop Google subscription + Supabase slot (unblocks dashboard upgrade)
+# 1) Drop Google subscription + Supabase slot right before upgrading
 bun run readreplicate:upgrade:teardown
 
 # 2) Run the Supabase Postgres upgrade in the Capgo-EU dashboard, wait healthy
 
-# 3) Rebuild subscriber data + recreate slot/subscription (WAL was wiped)
+# 3) Recreate slot/subscription without truncating + repair only missed rows live
 bun run readreplicate:upgrade:reconnect
 
 # 4) Verify lag / active slot
 bun run readreplicate:status
 ```
 
-`upgrade:reconnect` runs a full reset (`READ_REPLICA_FULL_RESET=1`) because a
-Postgres upgrade invalidates WAL continuity. Table copy is **resumable**:
-already-synced tables (matching row counts) are skipped, complete dump files
-are reused, and schema is not wiped if replica tables already exist. Do not
-use subscription-only reconnect after an upgrade.
+`upgrade:reconnect` keeps existing Cloud SQL data and indexes intact, recreates
+the logical slot and subscription with `copy_data = false`, and runs
+`readreplicate:repair -- --apply` across every subscribed table to patch only
+the rows changed during the upgrade window.
+
+If you ever need a full dump-and-reload (for example on a brand-new or wiped
+Cloud SQL target), use the fallback:
+
+```bash
+bun run readreplicate:upgrade:reconnect:full
+```
+
+`upgrade:reconnect:full` runs `READ_REPLICA_FULL_RESET=1`: table copy is
+resumable (already-synced tables with matching row counts are skipped, complete
+dump files are reused, and schema is not wiped if replica tables already exist).
 
 Both commands read `internal/cloudflare/.env.prod` for DB URLs and use the
 baked-in Capgo EU2 publication/subscription/slot names (`capgo_google_eu_2_pub` /
@@ -53,14 +63,16 @@ bun run readreplicate:repair
 bun run readreplicate:repair -- --apply
 ```
 
-It compares every row by primary key and an md5 of its columns, then inserts,
-overwrites or deletes only the rows that differ, one transaction per table,
-while the subscription keeps streaming. Readers never see an empty table, and
-row-count matches do not hide updated rows. It only touches subscribed tables
-in state `r`, and skips `delta_files` and `version_files` by default (large,
-and copied fresh by `REFRESH PUBLICATION`); pass `--tables a,b` or `--skip`
-to change that. Rows that changed during the repair are reported; run it again
-to settle them.
+It compares every row by primary key and an md5 of its columns using server-side
+bucket checksums (contiguous 10,000-ID range blocks with primary-key index scans
+for single-column integer PK tables such as `delta_files`, `version_files`,
+`channel_devices`, and `app_versions`; 4,096 hash buckets otherwise), then
+inserts, overwrites or deletes only the rows that differ, one transaction per
+table, while the subscription keeps streaming. Readers never see an empty table,
+and row-count matches do not hide updated rows. It touches every subscribed
+table in state `r` by default; pass `--tables a,b` or `--skip a,b` to limit the
+set. Rows that changed during the repair are reported; run it again to settle
+them.
 
 ## Release reconciliation
 

@@ -8,9 +8,11 @@
 // - different: overwritten with the source row (updates the stream missed);
 // - only on the replica: deleted (deletes the stream missed).
 //
-// Each server returns one checksum per bucket of rows (4,096 buckets by md5 of
-// the key) from one sequential scan; only rows of differing buckets are then
-// compared, so memory and transfer stay proportional to the differences. Differences are
+// Each server returns one checksum per bucket of rows from one sequential scan
+// (contiguous 10,000-ID blocks for single-column integer primary keys, or
+// 4,096 buckets by md5 of the key otherwise); only rows of differing buckets
+// are then compared (using the primary key index for ID-range tables), so
+// memory and transfer stay proportional to the differences. Differences are
 // then re-read on the source, the source WAL position is recorded, and the
 // repair waits until the subscriber has applied that position before
 // re-reading the replica. A row still missing after that was committed before
@@ -26,15 +28,70 @@ import { Client } from 'pg'
 import { googleReplicaPgClientConfig } from './google_replica_connection.ts'
 import { connectionConfig } from './postgres_connection_config.ts'
 
-const DEFAULT_SKIP = ['delta_files', 'version_files']
+const DEFAULT_SKIP: string[] = []
 const BATCH = 1000
+const RANGE_BATCH = 100
+const SUM_BUCKET_BATCH = 200
+const MAX_DIRECT_ID_BUCKETS = 50_000n
 const CATCH_UP_TIMEOUT_MS = 120_000
+const HASH_BUCKETS = 4096
+export const ID_BUCKET_SIZE = 10_000n
+const INT64_MIN = -(1n << 63n)
+const INT64_MAX = (1n << 63n) - 1n
+const INTEGER_PK_TYPES = new Set(['smallint', 'integer', 'bigint'])
 
-interface KeyColumn { name: string, type: string }
+export interface KeyColumn { name: string, type: string }
 interface TableInfo { table: string, columns: string[], pk: KeyColumn[] }
+export interface IdRange { lo: string, hi: string }
 // Primary-key values as text, in key order.
 type Key = string[]
 interface Row { k: Key, h: string }
+
+export function isIntegerRangePk(pk: KeyColumn[]): boolean {
+  return pk.length === 1 && INTEGER_PK_TYPES.has(pk[0].type)
+}
+
+export function idBucketForValue(value: bigint, bucketSize = ID_BUCKET_SIZE): bigint {
+  return value >= 0n ? value / bucketSize : -(((-1n - value) / bucketSize) + 1n)
+}
+
+export function idRangeForBucket(bucket: bigint, bucketSize = ID_BUCKET_SIZE): IdRange {
+  const rawLo = bucket * bucketSize
+  const rawHi = (bucket + 1n) * bucketSize - 1n
+  const lo = rawLo < INT64_MIN ? INT64_MIN : rawLo
+  const hi = rawHi > INT64_MAX ? INT64_MAX : rawHi
+  return { lo: lo.toString(), hi: hi.toString() }
+}
+
+// Merge contiguous integer bucket indices into inclusive [lo, hi] bigint ranges
+// so differing blocks can be fetched through the primary key B-tree index.
+export function mergeIdBucketRanges(buckets: string[], bucketSize = ID_BUCKET_SIZE): IdRange[] {
+  if (!buckets.length)
+    return []
+  const sorted = [...new Set(buckets.map(b => BigInt(b)))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  const ranges: IdRange[] = []
+  let start = sorted[0]
+  let end = sorted[0]
+  const push = () => {
+    const rawLo = start * bucketSize
+    const rawHi = (end + 1n) * bucketSize - 1n
+    const lo = rawLo < INT64_MIN ? INT64_MIN : rawLo
+    const hi = rawHi > INT64_MAX ? INT64_MAX : rawHi
+    ranges.push({ lo: lo.toString(), hi: hi.toString() })
+  }
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i] === end + 1n) {
+      end = sorted[i]
+    }
+    else {
+      push()
+      start = sorted[i]
+      end = sorted[i]
+    }
+  }
+  push()
+  return ranges
+}
 
 function arg(name: string): string | undefined {
   const index = process.argv.indexOf(name)
@@ -114,8 +171,8 @@ function tableSql(client: Client, info: TableInfo) {
   return `public.${id(client, info.table)}`
 }
 
-function rowTextSql(client: Client, names: string[]) {
-  return `ROW(${ids(client, names)})::text`
+function rowTextSql(client: Client, names: string[], prefix = '') {
+  return `ROW(${ids(client, names, prefix)})::text`
 }
 
 function selectList(client: Client, info: TableInfo) {
@@ -135,10 +192,10 @@ function keysJson(info: TableInfo, keys: Key[]) {
   return JSON.stringify(keys.map(key => Object.fromEntries(info.pk.map((column, index) => [column.name, key[index]]))))
 }
 
-function batches<T>(items: T[]): T[][] {
+function batches<T>(items: T[], size = BATCH): T[][] {
   const result: T[][] = []
-  for (let offset = 0; offset < items.length; offset += BATCH)
-    result.push(items.slice(offset, offset + BATCH))
+  for (let offset = 0; offset < items.length; offset += size)
+    result.push(items.slice(offset, offset + size))
   return result
 }
 
@@ -169,29 +226,83 @@ function compare(source: Row[], replica: Row[]): Key[] {
   return differing
 }
 
-const BUCKETS = 4096
-
-// Same bucket for a key on both servers: derived from md5 of its text.
-function bucketSql(client: Client, info: TableInfo) {
+// Same hash bucket for a key on both servers: derived from md5 of its text.
+function hashBucketSql(client: Client, info: TableInfo) {
   const keyHash = `md5(${rowTextSql(client, pkNames(info))})`
-  return `(('x' || substr(${keyHash}, 1, 8))::bit(32)::bigint % ${BUCKETS})::int`
+  return `(('x' || substr(${keyHash}, 1, 8))::bit(32)::bigint % ${HASH_BUCKETS})::int`
 }
 
-// One sequential scan: row count and an order-independent checksum per bucket.
-async function bucketSums(client: Client, info: TableInfo): Promise<Map<number, string>> {
+async function idExtents(client: Client, info: TableInfo): Promise<{ min: bigint, max: bigint } | null> {
+  const pkCol = id(client, info.pk[0].name)
+  const result = await client.query<{ min: string | null, max: string | null }>(
+    `SELECT min(${pkCol})::bigint::text AS min, max(${pkCol})::bigint::text AS max FROM ${tableSql(client, info)}`,
+  )
+  const row = result.rows[0]
+  if (!row?.min || !row.max)
+    return null
+  return { min: BigInt(row.min), max: BigInt(row.max) }
+}
+
+// Compute checksums per contiguous ID bucket using LATERAL Index Scan + Aggregate
+// (no GROUP BY / HashAggregate, so Postgres never spills to base/pgsql_tmp).
+async function idBucketSums(client: Client, info: TableInfo, bucketIds: bigint[]): Promise<Map<string, string>> {
+  const pkCol = id(client, info.pk[0].name)
+  const rowHash = `md5(${rowTextSql(client, info.columns, 't.')})`
+  const sums = new Map<string, string>()
+  for (const group of batches(bucketIds, SUM_BUCKET_BATCH)) {
+    const bs = group.map(b => b.toString())
+    const ranges = group.map(b => idRangeForBucket(b))
+    const result = await client.query<{ b: string, n: string, s: string }>(
+      `SELECT r._bucket_id::text AS b, s.n, s.s
+       FROM unnest($1::bigint[], $2::bigint[], $3::bigint[]) AS r(_bucket_id, _range_lo, _range_hi)
+       CROSS JOIN LATERAL (
+         SELECT count(*)::text AS n, sum(('x' || substr(${rowHash}, 1, 15))::bit(60)::bigint::numeric)::text AS s
+         FROM ${tableSql(client, info)} AS t
+         WHERE t.${pkCol} >= r._range_lo AND t.${pkCol} <= r._range_hi
+       ) AS s
+       WHERE s.n <> '0'`,
+      [bs, ranges.map(r => r.lo), ranges.map(r => r.hi)],
+    )
+    for (const r of result.rows)
+      sums.set(r.b, `${r.n}:${r.s}`)
+  }
+  return sums
+}
+
+// One sequential scan: row count and an order-independent checksum per hash bucket.
+async function hashBucketSums(client: Client, info: TableInfo): Promise<Map<string, string>> {
   const rowHash = `md5(${rowTextSql(client, info.columns)})`
-  const result = await client.query<{ b: number, n: string, s: string }>(
-    `SELECT b, count(*)::text AS n, sum(('x' || substr(h, 1, 15))::bit(60)::bigint::numeric)::text AS s
-     FROM (SELECT ${bucketSql(client, info)} AS b, ${rowHash} AS h FROM ${tableSql(client, info)}) AS rows
+  const result = await client.query<{ b: string, n: string, s: string }>(
+    `SELECT b::text AS b, count(*)::text AS n, sum(('x' || substr(h, 1, 15))::bit(60)::bigint::numeric)::text AS s
+     FROM (SELECT ${hashBucketSql(client, info)} AS b, ${rowHash} AS h FROM ${tableSql(client, info)}) AS rows
      GROUP BY b`,
   )
   return new Map(result.rows.map(r => [r.b, `${r.n}:${r.s}`]))
 }
 
-async function bucketRows(client: Client, info: TableInfo, buckets: number[]): Promise<Row[]> {
+async function bucketRows(client: Client, info: TableInfo, buckets: string[], useIdBuckets: boolean): Promise<Row[]> {
+  if (useIdBuckets) {
+    const ranges = mergeIdBucketRanges(buckets)
+    const pkCol = id(client, info.pk[0].name)
+    const rows: Row[] = []
+    for (const group of batches(ranges, RANGE_BATCH)) {
+      const result = await client.query<Row>(
+        `SELECT rows.k, rows.h
+         FROM unnest($1::bigint[], $2::bigint[]) AS r(_range_lo, _range_hi)
+         CROSS JOIN LATERAL (
+           SELECT ${selectList(client, info)}
+           FROM ${tableSql(client, info)} AS t
+           WHERE t.${pkCol} >= r._range_lo AND t.${pkCol} <= r._range_hi
+         ) AS rows`,
+        [group.map(range => range.lo), group.map(range => range.hi)],
+      )
+      rows.push(...result.rows)
+    }
+    return rows
+  }
   const result = await client.query<Row>(
-    `SELECT ${selectList(client, info)} FROM ${tableSql(client, info)} WHERE ${bucketSql(client, info)} = ANY ($1::int[])`,
-    [buckets],
+    `SELECT ${selectList(client, info)} FROM ${tableSql(client, info)} WHERE ${hashBucketSql(client, info)} = ANY ($1::int[])`,
+    [buckets.map(Number)],
   )
   return result.rows
 }
@@ -199,8 +310,29 @@ async function bucketRows(client: Client, info: TableInfo, buckets: number[]): P
 // Every key whose row differs or exists on one side only: compare bucket
 // checksums from both servers in parallel, then rows of differing buckets only.
 async function differingKeys(source: Client, replica: Client, info: TableInfo): Promise<Key[]> {
-  const [sourceSums, replicaSums] = await Promise.all([bucketSums(source, info), bucketSums(replica, info)])
-  const buckets = new Set<number>()
+  let useIdBuckets = false
+  let idBucketList: bigint[] = []
+  if (isIntegerRangePk(info.pk)) {
+    const [sourceExt, replicaExt] = await Promise.all([idExtents(source, info), idExtents(replica, info)])
+    if (!sourceExt && !replicaExt) {
+      console.log(`[${info.table}] 0 of 0 ID buckets differ`)
+      return []
+    }
+    const minId = sourceExt && replicaExt ? (sourceExt.min < replicaExt.min ? sourceExt.min : replicaExt.min) : (sourceExt ?? replicaExt)!.min
+    const maxId = sourceExt && replicaExt ? (sourceExt.max > replicaExt.max ? sourceExt.max : replicaExt.max) : (sourceExt ?? replicaExt)!.max
+    const minBucket = idBucketForValue(minId)
+    const maxBucket = idBucketForValue(maxId)
+    if (maxBucket - minBucket <= MAX_DIRECT_ID_BUCKETS) {
+      useIdBuckets = true
+      for (let b = minBucket; b <= maxBucket; b++)
+        idBucketList.push(b)
+    }
+  }
+
+  const [sourceSums, replicaSums] = useIdBuckets
+    ? await Promise.all([idBucketSums(source, info, idBucketList), idBucketSums(replica, info, idBucketList)])
+    : await Promise.all([hashBucketSums(source, info), hashBucketSums(replica, info)])
+  const buckets = new Set<string>()
   for (const [bucket, sum] of sourceSums) {
     if (replicaSums.get(bucket) !== sum)
       buckets.add(bucket)
@@ -209,11 +341,15 @@ async function differingKeys(source: Client, replica: Client, info: TableInfo): 
     if (!sourceSums.has(bucket))
       buckets.add(bucket)
   }
-  console.log(`[${info.table}] ${buckets.size} of ${BUCKETS} buckets differ`)
+  const totalBuckets = useIdBuckets ? new Set([...sourceSums.keys(), ...replicaSums.keys()]).size : HASH_BUCKETS
+  console.log(`[${info.table}] ${buckets.size} of ${totalBuckets} ${useIdBuckets ? 'ID' : 'hash'} buckets differ`)
   if (!buckets.size)
     return []
   const list = [...buckets]
-  const [sourceRows, replicaRows] = await Promise.all([bucketRows(source, info, list), bucketRows(replica, info, list)])
+  const [sourceRows, replicaRows] = await Promise.all([
+    bucketRows(source, info, list, useIdBuckets),
+    bucketRows(replica, info, list, useIdBuckets),
+  ])
   return compare(sourceRows, replicaRows)
 }
 
@@ -232,8 +368,19 @@ async function waitForSubscriber(source: Client, replica: Client, lsn: string) {
     throw new Error('no enabled subscription on the replica')
   const deadline = Date.now() + CATCH_UP_TIMEOUT_MS
   while (!(await subscriberCaughtUp(source, slot, lsn))) {
-    if (Date.now() > deadline)
-      throw new Error(`subscriber did not apply ${lsn} within ${CATCH_UP_TIMEOUT_MS / 1000} s`)
+    if (Date.now() > deadline) {
+      const stats = await replica.query<{ apply_error_count: string }>(
+        `SELECT apply_error_count::text
+         FROM pg_catalog.pg_stat_subscription_stats
+         WHERE subname = (SELECT subname FROM pg_catalog.pg_subscription WHERE subslotname = $1 LIMIT 1)`,
+        [slot],
+      ).catch(() => ({ rows: [] as Array<{ apply_error_count: string }> }))
+      const errors = stats.rows[0]?.apply_error_count
+      const hint = errors && errors !== '0'
+        ? ` (subscription has ${errors} apply errors; check replica logs for duplicate-key conflicts)`
+        : ''
+      throw new Error(`subscriber did not apply ${lsn} within ${CATCH_UP_TIMEOUT_MS / 1000} s${hint}`)
+    }
     await new Promise(resolve => setTimeout(resolve, 1000))
   }
 }
