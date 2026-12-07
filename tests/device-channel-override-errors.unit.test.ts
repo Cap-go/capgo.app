@@ -6,7 +6,6 @@ const {
   checkPermissionMock,
   cloudlogErrMock,
   cloudlogMock,
-  listLegacyChannelDeviceChannelIdsMock,
   sendDiscordAlert500Mock,
   syncLegacyChannelSelfOverrideDeleteForDeviceMock,
   syncLegacyChannelSelfOverrideForDeviceMock,
@@ -18,7 +17,6 @@ const {
   checkPermissionMock: vi.fn(),
   cloudlogErrMock: vi.fn(),
   cloudlogMock: vi.fn(),
-  listLegacyChannelDeviceChannelIdsMock: vi.fn(),
   sendDiscordAlert500Mock: vi.fn(),
   syncLegacyChannelSelfOverrideDeleteForDeviceMock: vi.fn(),
   syncLegacyChannelSelfOverrideForDeviceMock: vi.fn(),
@@ -56,7 +54,6 @@ vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
 
 vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
   LEGACY_CHANNEL_DEVICE_WHERE: `app_id = $1 AND device_id <> $2 AND (device_id = $3 OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $2)`,
-  listLegacyChannelDeviceChannelIds: listLegacyChannelDeviceChannelIdsMock,
   updateOrCreateChannelDevice: updateOrCreateChannelDeviceMock,
 }))
 
@@ -129,8 +126,7 @@ describe('device channel override error handling', () => {
     checkPermissionMock.mockResolvedValue(true)
     syncLegacyChannelSelfOverrideForDeviceMock.mockResolvedValue(true)
     syncLegacyChannelSelfOverrideDeleteForDeviceMock.mockResolvedValue(true)
-    listLegacyChannelDeviceChannelIdsMock.mockResolvedValue({ channelIds: [], error: null })
-    updateOrCreateChannelDeviceMock.mockResolvedValue({ error: null })
+    updateOrCreateChannelDeviceMock.mockResolvedValue({ error: null, hasLegacyConflict: false })
     mockChannelLookup()
   })
 
@@ -343,6 +339,10 @@ describe('device channel override error handling', () => {
     )
 
     expect(response.status).toBe(200)
+    expect(queryMock).toHaveBeenCalledWith(
+      `DELETE FROM public.channel_devices WHERE app_id = $1 AND device_id <> $2 AND (device_id = $3 OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $2)`,
+      ['com.example.app', normalized, rawDeviceId],
+    )
     expect(updateOrCreateChannelDeviceMock).toHaveBeenCalledWith(
       c,
       expect.objectContaining({
@@ -351,18 +351,7 @@ describe('device channel override error handling', () => {
         device_id: normalized,
         is_self_set: false,
       }),
-    )
-    expect(queryMock).toHaveBeenCalledWith(
-      `DELETE FROM public.channel_devices WHERE app_id = $1 AND device_id <> $2 AND (device_id = $3 OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $2)`,
-      ['com.example.app', normalized, rawDeviceId],
-    )
-    expect(listLegacyChannelDeviceChannelIdsMock).toHaveBeenCalledWith(
-      c,
-      {
-        appId: 'com.example.app',
-        normalizedDeviceId: normalized,
-        rawDeviceId,
-      },
+      { rawDeviceId },
     )
     expect(syncLegacyChannelSelfOverrideForDeviceMock).toHaveBeenCalledWith(
       c,
@@ -375,37 +364,8 @@ describe('device channel override error handling', () => {
     )
   })
 
-  it('rejects POST /device before writing when a legacy row exists in another channel the caller cannot manage', async () => {
-    listLegacyChannelDeviceChannelIdsMock.mockResolvedValueOnce({ channelIds: [99], error: null })
-    checkPermissionMock.mockImplementation(async (_c: unknown, _perm: string, scope?: { channelId?: number }) => scope?.channelId === 42)
-
-    const { post } = await import('../supabase/functions/_backend/public/device/post.ts')
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
-    const c = createContext()
-
-    let thrown: unknown
-    try {
-      await post(
-        c,
-        { app_id: 'com.example.app', channel: 'beta', device_id: 'A1B2C3D4-1111-4111-8111-ABCDEF123456' },
-        { key: 'capg-key' } as any,
-      )
-    }
-    catch (error) {
-      thrown = error
-    }
-
-    const response = await onError('api')(thrown, c)
-    expect(response.status).toBe(403)
-    expect(await response.json()).toMatchObject({ error: 'cannot_access_channel' })
-    expect(updateOrCreateChannelDeviceMock).not.toHaveBeenCalled()
-    expect(syncLegacyChannelSelfOverrideForDeviceMock).not.toHaveBeenCalled()
-  })
-
-  it('fails POST /device with 403 when a legacy row still remains after RLS-scoped DELETE', async () => {
-    listLegacyChannelDeviceChannelIdsMock
-      .mockResolvedValueOnce({ channelIds: [], error: null })
-      .mockResolvedValueOnce({ channelIds: [99], error: null })
+  it('rejects POST /device with 403 when the atomic upsert reports a remaining unmanageable legacy row', async () => {
+    updateOrCreateChannelDeviceMock.mockResolvedValueOnce({ error: null, hasLegacyConflict: true })
 
     const { post } = await import('../supabase/functions/_backend/public/device/post.ts')
     const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')

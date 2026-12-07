@@ -155,4 +155,23 @@ describe('updateOrCreateChannelDevice', () => {
     expect(result).toEqual({ error: null })
     expect(client.query).toHaveBeenCalledTimes(1)
   })
+
+  it('uses an uncached data-modifying CTE when rawDeviceId is provided and reports legacy conflicts', async () => {
+    const client = {
+      query: vi.fn(async (sql: string) => {
+        expect(sql).toContain('WITH remaining_legacy AS')
+        expect(sql).toContain('INSERT INTO public.channel_devices')
+        return { rows: [{ has_legacy_conflict: true }] }
+      }),
+    }
+    getPgClientMock.mockResolvedValueOnce(client)
+
+    const { updateOrCreateChannelDevice } = await import('../supabase/functions/_backend/utils/supabase.ts')
+    const result = await updateOrCreateChannelDevice(createContext(), sampleOverride, {
+      rawDeviceId: '\t11111111-1111-4111-8111-111111111111\t',
+    })
+
+    expect(result).toEqual({ error: null, hasLegacyConflict: true })
+    expect(client.query).toHaveBeenCalledTimes(1)
+  })
 })

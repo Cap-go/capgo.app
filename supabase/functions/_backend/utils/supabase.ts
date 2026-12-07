@@ -436,37 +436,11 @@ export async function updateOrCreateChannel(
 
 export const LEGACY_CHANNEL_DEVICE_WHERE = `app_id = $1 AND device_id <> $2 AND (device_id = $3 OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $2)`
 
-export async function listLegacyChannelDeviceChannelIds(
+export async function updateOrCreateChannelDevice(
   c: Context,
-  params: { appId: string, normalizedDeviceId: string, rawDeviceId: string },
-): Promise<{ channelIds: number[], error: unknown }> {
-  let lastError: unknown
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const rows = await withAdminPg(c, pg => queryJson<{ channel_id: number }>(
-        pg,
-        `SELECT DISTINCT channel_id FROM public.channel_devices WHERE ${LEGACY_CHANNEL_DEVICE_WHERE}`,
-        [params.appId, params.normalizedDeviceId, params.rawDeviceId],
-      ))
-      return {
-        channelIds: rows.map(row => row.channel_id).filter((id): id is number => typeof id === 'number'),
-        error: null,
-      }
-    }
-    catch (error) {
-      lastError = error
-      if (attempt === 0 && isFreshPgClientRetryError(error)) {
-        cloudlogErr({ requestId: c.get('requestId'), message: 'listLegacyChannelDeviceChannelIds retrying on fresh pg client', error })
-        continue
-      }
-      cloudlogErr({ requestId: c.get('requestId'), message: 'listLegacyChannelDeviceChannelIds error', error })
-      return { channelIds: [], error }
-    }
-  }
-  return { channelIds: [], error: lastError }
-}
-
-export async function updateOrCreateChannelDevice(c: Context, update: Database['public']['Tables']['channel_devices']['Insert']) {
+  update: Database['public']['Tables']['channel_devices']['Insert'],
+  options?: { rawDeviceId?: string },
+): Promise<{ error: unknown, hasLegacyConflict?: boolean }> {
   cloudlog({ requestId: c.get('requestId'), message: 'updateOrCreateChannelDevice', update })
   if (!update.device_id || !update.channel_id || !update.app_id) {
     cloudlog({ requestId: c.get('requestId'), message: 'missing device_id, channel_id, or app_id' })
@@ -477,6 +451,38 @@ export async function updateOrCreateChannelDevice(c: Context, update: Database['
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       return await withAdminPg(c, async (pg) => {
+        if (options?.rawDeviceId !== undefined) {
+          // Single data-modifying CTE (never cached by Hyperdrive): atomically verifies no
+          // unmanageable legacy row remains before writing the canonical override row.
+          const result = await pg.query<{ has_legacy_conflict: boolean }>(
+            `WITH remaining_legacy AS (
+              SELECT 1
+              FROM public.channel_devices
+              WHERE app_id = $1::varchar
+                AND device_id <> $3::text
+                AND (device_id = $6::text OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $3::text)
+              LIMIT 1
+            ),
+            upserted AS (
+              INSERT INTO public.channel_devices (app_id, channel_id, device_id, owner_org, is_self_set)
+              SELECT $1::varchar, $2::bigint, $3::text, $4::uuid, $5::boolean
+              WHERE NOT EXISTS (SELECT 1 FROM remaining_legacy)
+              ON CONFLICT (app_id, device_id) DO UPDATE SET
+                channel_id = EXCLUDED.channel_id,
+                owner_org = EXCLUDED.owner_org,
+                is_self_set = EXCLUDED.is_self_set
+              WHERE channel_devices.channel_id IS DISTINCT FROM EXCLUDED.channel_id
+                OR channel_devices.owner_org IS DISTINCT FROM EXCLUDED.owner_org
+                OR channel_devices.is_self_set IS DISTINCT FROM EXCLUDED.is_self_set
+              RETURNING device_id
+            )
+            SELECT EXISTS (SELECT 1 FROM remaining_legacy) AS has_legacy_conflict`,
+            [app_id, channel_id, device_id, update.owner_org, update.is_self_set ?? false, options.rawDeviceId],
+          )
+          const hasLegacyConflict = Boolean(result.rows?.[0]?.has_legacy_conflict)
+          return { error: null, hasLegacyConflict }
+        }
+
         const rows = await queryJson<Database['public']['Tables']['channel_devices']['Row']>(
           pg,
           'SELECT * FROM public.channel_devices WHERE device_id = $1 AND channel_id = $2 AND app_id = $3',
