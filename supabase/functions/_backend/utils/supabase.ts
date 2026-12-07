@@ -434,6 +434,38 @@ export async function updateOrCreateChannel(
   return { data: null, error: null }
 }
 
+export const LEGACY_CHANNEL_DEVICE_WHERE = `app_id = $1 AND device_id <> $2 AND (device_id = $3 OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $2)`
+
+export async function listLegacyChannelDeviceChannelIds(
+  c: Context,
+  params: { appId: string, normalizedDeviceId: string, rawDeviceId: string },
+): Promise<{ channelIds: number[], error: unknown }> {
+  let lastError: unknown
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const rows = await withAdminPg(c, pg => queryJson<{ channel_id: number }>(
+        pg,
+        `SELECT DISTINCT channel_id FROM public.channel_devices WHERE ${LEGACY_CHANNEL_DEVICE_WHERE}`,
+        [params.appId, params.normalizedDeviceId, params.rawDeviceId],
+      ))
+      return {
+        channelIds: rows.map(row => row.channel_id).filter((id): id is number => typeof id === 'number'),
+        error: null,
+      }
+    }
+    catch (error) {
+      lastError = error
+      if (attempt === 0 && isFreshPgClientRetryError(error)) {
+        cloudlogErr({ requestId: c.get('requestId'), message: 'listLegacyChannelDeviceChannelIds retrying on fresh pg client', error })
+        continue
+      }
+      cloudlogErr({ requestId: c.get('requestId'), message: 'listLegacyChannelDeviceChannelIds error', error })
+      return { channelIds: [], error }
+    }
+  }
+  return { channelIds: [], error: lastError }
+}
+
 export async function updateOrCreateChannelDevice(c: Context, update: Database['public']['Tables']['channel_devices']['Insert']) {
   cloudlog({ requestId: c.get('requestId'), message: 'updateOrCreateChannelDevice', update })
   if (!update.device_id || !update.channel_id || !update.app_id) {

@@ -6,6 +6,7 @@ const {
   checkPermissionMock,
   cloudlogErrMock,
   cloudlogMock,
+  listLegacyChannelDeviceChannelIdsMock,
   sendDiscordAlert500Mock,
   syncLegacyChannelSelfOverrideDeleteForDeviceMock,
   syncLegacyChannelSelfOverrideForDeviceMock,
@@ -17,6 +18,7 @@ const {
   checkPermissionMock: vi.fn(),
   cloudlogErrMock: vi.fn(),
   cloudlogMock: vi.fn(),
+  listLegacyChannelDeviceChannelIdsMock: vi.fn(),
   sendDiscordAlert500Mock: vi.fn(),
   syncLegacyChannelSelfOverrideDeleteForDeviceMock: vi.fn(),
   syncLegacyChannelSelfOverrideForDeviceMock: vi.fn(),
@@ -53,6 +55,8 @@ vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
+  LEGACY_CHANNEL_DEVICE_WHERE: `app_id = $1 AND device_id <> $2 AND (device_id = $3 OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $2)`,
+  listLegacyChannelDeviceChannelIds: listLegacyChannelDeviceChannelIdsMock,
   updateOrCreateChannelDevice: updateOrCreateChannelDeviceMock,
 }))
 
@@ -125,6 +129,7 @@ describe('device channel override error handling', () => {
     checkPermissionMock.mockResolvedValue(true)
     syncLegacyChannelSelfOverrideForDeviceMock.mockResolvedValue(true)
     syncLegacyChannelSelfOverrideDeleteForDeviceMock.mockResolvedValue(true)
+    listLegacyChannelDeviceChannelIdsMock.mockResolvedValue({ channelIds: [], error: null })
     updateOrCreateChannelDeviceMock.mockResolvedValue({ error: null })
     mockChannelLookup()
   })
@@ -351,9 +356,13 @@ describe('device channel override error handling', () => {
       `DELETE FROM public.channel_devices WHERE app_id = $1 AND device_id <> $2 AND (device_id = $3 OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $2)`,
       ['com.example.app', normalized, rawDeviceId],
     )
-    expect(queryMock).toHaveBeenCalledWith(
-      `SELECT 1 FROM public.channel_devices WHERE app_id = $1 AND device_id <> $2 AND (device_id = $3 OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $2) LIMIT 1`,
-      ['com.example.app', normalized, rawDeviceId],
+    expect(listLegacyChannelDeviceChannelIdsMock).toHaveBeenCalledWith(
+      c,
+      {
+        appId: 'com.example.app',
+        normalizedDeviceId: normalized,
+        rawDeviceId,
+      },
     )
     expect(syncLegacyChannelSelfOverrideForDeviceMock).toHaveBeenCalledWith(
       c,
@@ -367,16 +376,7 @@ describe('device channel override error handling', () => {
   })
 
   it('rejects POST /device before writing when a legacy row exists in another channel the caller cannot manage', async () => {
-    const queryMock = vi.fn(async (sql: string) => {
-      if (sql.includes('FROM public.channels'))
-        return { rows: [{ row: { id: 42, app_id: 'com.example.app', owner_org: '22222222-2222-4222-8222-222222222222', public: false } }] }
-      if (sql.includes('SELECT DISTINCT channel_id'))
-        return { rows: [{ row: { channel_id: 99 } }] }
-      return { rowCount: 0, rows: [] }
-    })
-    withRlsContextMock.mockImplementation(async (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run({
-      query: queryMock,
-    }))
+    listLegacyChannelDeviceChannelIdsMock.mockResolvedValueOnce({ channelIds: [99], error: null })
     checkPermissionMock.mockImplementation(async (_c: unknown, _perm: string, scope?: { channelId?: number }) => scope?.channelId === 42)
 
     const { post } = await import('../supabase/functions/_backend/public/device/post.ts')
@@ -403,16 +403,9 @@ describe('device channel override error handling', () => {
   })
 
   it('fails POST /device with 403 when a legacy row still remains after RLS-scoped DELETE', async () => {
-    const queryMock = vi.fn(async (sql: string) => {
-      if (sql.includes('FROM public.channels'))
-        return { rows: [{ row: { id: 42, app_id: 'com.example.app', owner_org: '22222222-2222-4222-8222-222222222222', public: false } }] }
-      if (sql.includes('SELECT 1 FROM public.channel_devices'))
-        return { rows: [{ '?column?': 1 }] }
-      return { rowCount: 0, rows: [] }
-    })
-    withRlsContextMock.mockImplementation(async (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run({
-      query: queryMock,
-    }))
+    listLegacyChannelDeviceChannelIdsMock
+      .mockResolvedValueOnce({ channelIds: [], error: null })
+      .mockResolvedValueOnce({ channelIds: [99], error: null })
 
     const { post } = await import('../supabase/functions/_backend/public/device/post.ts')
     const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')

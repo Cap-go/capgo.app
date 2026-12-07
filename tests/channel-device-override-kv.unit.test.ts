@@ -6,6 +6,7 @@ const supabaseApikeyMock = vi.fn()
 const supabaseWithAuthMock = vi.fn()
 const syncLegacyChannelSelfOverrideDeleteForDeviceMock = vi.fn()
 const syncLegacyChannelSelfOverrideForDeviceMock = vi.fn()
+const listLegacyChannelDeviceChannelIdsMock = vi.fn()
 const updateOrCreateChannelDeviceMock = vi.fn()
 const withRlsContextMock = vi.fn()
 
@@ -39,6 +40,8 @@ vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
+  LEGACY_CHANNEL_DEVICE_WHERE: `app_id = $1 AND device_id <> $2 AND (device_id = $3 OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $2)`,
+  listLegacyChannelDeviceChannelIds: listLegacyChannelDeviceChannelIdsMock,
   supabaseApikey: supabaseApikeyMock,
   supabaseWithAuth: supabaseWithAuthMock,
   updateOrCreateChannelDevice: updateOrCreateChannelDeviceMock,
@@ -164,6 +167,7 @@ describe('channel device override KV sync', () => {
     supabaseApikeyMock.mockReturnValue(createPublicApiSupabase())
     syncLegacyChannelSelfOverrideForDeviceMock.mockResolvedValue(true)
     syncLegacyChannelSelfOverrideDeleteForDeviceMock.mockResolvedValue(true)
+    listLegacyChannelDeviceChannelIdsMock.mockResolvedValue({ channelIds: [], error: null })
     updateOrCreateChannelDeviceMock.mockResolvedValue({ error: null })
     createPrivateDb()
   })
