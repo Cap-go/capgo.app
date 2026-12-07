@@ -10,6 +10,8 @@ const windows = new Map<string, { start: number, sent: number, suppressed: numbe
 /**
  * Returns null when the exception must be dropped, otherwise the number of
  * events suppressed for this key in the previous window (to attach to the event).
+ * When the map is full, expired windows are reclaimed first; live windows are never
+ * evicted, so a new key is dropped while MAX_KEYS distinct errors are still live.
  */
 export function takePosthogExceptionSlot(key: string, now = Date.now()): number | null {
   const entry = windows.get(key)
@@ -21,8 +23,14 @@ export function takePosthogExceptionSlot(key: string, now = Date.now()): number 
     entry.sent++
     return 0
   }
-  if (!entry && windows.size >= MAX_KEYS)
-    windows.clear()
+  if (!entry && windows.size >= MAX_KEYS) {
+    for (const [k, w] of windows) {
+      if (now - w.start >= WINDOW_MS)
+        windows.delete(k)
+    }
+    if (windows.size >= MAX_KEYS)
+      return null
+  }
   windows.set(key, { start: now, sent: 1, suppressed: 0 })
   return entry?.suppressed ?? 0
 }
