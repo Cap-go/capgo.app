@@ -7,6 +7,7 @@ import { Clipboard } from '@capacitor/clipboard'
 import { Capacitor, CapacitorHttp } from '@capacitor/core'
 import { CameraPreview } from '@capgo/camera-preview'
 import { CapacitorUpdater } from '@capgo/capacitor-updater'
+import { useEventListener } from '@vueuse/core'
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -422,16 +423,27 @@ async function cancelPreviewLoad() {
     await startScanner()
 }
 
+// Escape (and Android Back, which sends it) answers "No" on the preview confirmation.
+useEventListener(window, 'keydown', (event: KeyboardEvent) => {
+  if (event.key === 'Escape' && pendingPreviewLoad.value)
+    void cancelPreviewLoad()
+})
+
 onMounted(async () => {
   displayStore.NavTitle = t('2fa-step-scan-qr')
   displayStore.defaultBack = main.auth ? '/apps' : '/login'
   // Guest routes skip the auth guard, so a cold deep link has not loaded the session yet.
+  // Resolve it before the scanner measures its frame: signing in changes the header and
+  // bottom padding, and the native camera preview keeps the coordinates it started with.
   if (!signedIn.value) {
-    void useConsole().auth.getSession().then(({ data }) => {
+    try {
+      const { data } = await useConsole().auth.getSession()
       signedIn.value = !!data.session
       if (signedIn.value)
         displayStore.defaultBack = '/apps'
-    }).catch(() => {})
+    }
+    catch {}
+    await nextTick()
   }
   debugLog('scan page mounted', { isNativePlatform, previewQuery: route.query.preview })
 
