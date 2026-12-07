@@ -229,7 +229,7 @@ describe('queue Durable Object rows', () => {
   it.concurrent('turns a switched queue wakeup into one run per call', () => {
     const { runs, http } = splitQueueDoRows([row({ queue_do: true, calls: 3 })])
     expect(http).toEqual([])
-    expect(runs).toEqual(Array.from({ length: 3 }, () => ({ queueName: 'on_app_update', batchSize: 100, timeoutMs: 8000 })))
+    expect(runs).toEqual(Array.from({ length: 3 }, () => ({ queueName: 'on_app_update', batchSize: 100 })))
   })
 
   it.concurrent('caps runs per row and coalesces identical wakeups like HTTP calls', () => {
@@ -239,7 +239,7 @@ describe('queue Durable Object rows', () => {
 
   it.concurrent('leaves batch size to the Queue DO when the wakeup has none', () => {
     const { runs } = splitQueueDoRows([row({ queue_do: true, body: { queue_name: 'on_app_update' } })])
-    expect(runs).toEqual([{ queueName: 'on_app_update', timeoutMs: 8000 }])
+    expect(runs).toEqual([{ queueName: 'on_app_update' }])
   })
 
   it.concurrent('keeps every other row an HTTP wakeup', () => {
@@ -268,25 +268,21 @@ function queueConsumerNamespace(respond: (name: string) => Promise<Response> = a
   return { namespace, calls }
 }
 
-function pendingQueueDoStub() {
+function deferredQueueDoNamespace() {
   const calls: { name: string, url: string, init: RequestInit }[] = []
+  const resolvers: (() => void)[] = []
   const namespace = {
     idFromName: vi.fn((name: string) => ({ name })),
     get: vi.fn((id: { name: string }) => ({
       fetch: vi.fn((url: string, init: RequestInit) => {
         calls.push({ name: id.name, url, init })
-        const signal = init.signal
-        if (!signal)
-          return Promise.reject(new Error('missing AbortSignal'))
-        return new Promise<Response>((_resolve, reject) => {
-          signal.addEventListener('abort', () => {
-            reject(signal.reason ?? new Error('aborted'))
-          }, { once: true })
+        return new Promise<Response>((resolve) => {
+          resolvers.push(() => resolve(Response.json({ ok: true })))
         })
       }),
     })),
   }
-  return { namespace, calls }
+  return { namespace, calls, resolvers }
 }
 
 describe('QueueDispatcher queue Durable Object routing', () => {
@@ -310,7 +306,8 @@ describe('QueueDispatcher queue Durable Object routing', () => {
       expect(call.name).toBe('cron_email')
       expect(new URL(call.url).pathname).toBe('/run')
       expect(call.init.method).toBe('POST')
-      expect(JSON.parse(call.init.body as string)).toEqual({ queueName: 'cron_email', batchSize: 50, timeoutMs: 8000 })
+      expect(JSON.parse(call.init.body as string)).toEqual({ queueName: 'cron_email', batchSize: 50 })
+      expect(call.init.signal).toBeUndefined()
     }
     // Only the queue that is not switched goes over HTTP.
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
@@ -334,46 +331,16 @@ describe('QueueDispatcher queue Durable Object routing', () => {
     expect(calls).toEqual([])
   })
 
-  it('aborts a pending Queue DO fetch when outbox timeout_ms elapses', async () => {
+  it('does not attach an AbortSignal or abort a slow Queue DO batch when outbox timeout_ms elapses', async () => {
     vi.useFakeTimers()
-    const queueDoTimeoutMs = 100
-    const { namespace, calls } = pendingQueueDoStub()
+    const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { namespace, calls, resolvers } = deferredQueueDoNamespace()
     const routed = row({
       target: 'cron_email',
       body: { queue_name: 'cron_email' },
       queue_do: true,
-      timeout_ms: queueDoTimeoutMs,
-      calls: 1,
-    })
-    const { dispatcher } = createDispatcher(
-      async () => Response.json({ rows: [routed] }),
-      { QUEUE_CONSUMER: namespace, QUEUE_DO_ROUTING: 'on' },
-    )
-
-    const alarmPromise = dispatcher.alarm()
-    await alarmPromise
-    expect(calls).toHaveLength(1)
-
-    const signal = calls[0]!.init.signal as AbortSignal
-    expect(signal.aborted).toBe(false)
-
-    await vi.advanceTimersByTimeAsync(queueDoTimeoutMs - 1)
-    expect(signal.aborted).toBe(false)
-
-    await vi.advanceTimersByTimeAsync(1)
-    expect(signal.aborted).toBe(true)
-    await vi.runAllTimersAsync()
-  })
-
-  it('clears the Queue DO abort timer when the stub responds before timeout_ms', async () => {
-    vi.useFakeTimers()
-    const queueDoTimeoutMs = 200
-    const { namespace, calls } = queueConsumerNamespace()
-    const routed = row({
-      target: 'cron_email',
-      body: { queue_name: 'cron_email' },
-      queue_do: true,
-      timeout_ms: queueDoTimeoutMs,
+      timeout_ms: 8000,
       calls: 1,
     })
     const { dispatcher } = createDispatcher(
@@ -383,12 +350,17 @@ describe('QueueDispatcher queue Durable Object routing', () => {
 
     await dispatcher.alarm()
     expect(calls).toHaveLength(1)
+    expect(calls[0]!.init.signal).toBeUndefined()
 
-    const signal = calls[0]!.init.signal as AbortSignal
-    expect(signal.aborted).toBe(false)
+    // QueueConsumer runs batches awaited and bounds messages itself; advancing
+    // far past the 8s HTTP /sync handshake timeout must not disconnect it.
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(consoleError).not.toHaveBeenCalled()
 
-    await vi.advanceTimersByTimeAsync(queueDoTimeoutMs + 50)
-    expect(signal.aborted).toBe(false)
+    resolvers[0]!()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(consoleLog).not.toHaveBeenCalled()
+    expect(consoleError).not.toHaveBeenCalled()
   })
 
   it('logs a failed or rejected Queue DO run and keeps ticking', async () => {

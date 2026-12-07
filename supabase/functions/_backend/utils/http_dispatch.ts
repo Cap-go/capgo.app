@@ -83,11 +83,15 @@ function dispatchCallCount(row: HttpDispatchRow): number {
   return Math.min(Math.max(Math.trunc(row.calls), 1), HTTP_DISPATCH_MAX_CALLS_PER_ROW)
 }
 
-/** One batch for a QueueConsumer Durable Object: its POST /run body. */
+/**
+ * One batch for a QueueConsumer Durable Object: its POST /run body.
+ * Intentionally omits outbox `timeout_ms`: that value is the 8 s HTTP `/sync`
+ * 202-handshake timeout, not a QueueConsumer batch duration limit (see
+ * `QueueDispatcher.runQueueDo`).
+ */
 export interface QueueDoRun {
   queueName: string
   batchSize?: number
-  timeoutMs: number
 }
 
 /**
@@ -105,11 +109,8 @@ export function splitQueueDoRows(rows: readonly HttpDispatchRow[]): { runs: Queu
       continue
     }
     const batchSize = typeof body.batch_size === 'number' && body.batch_size > 0 ? body.batch_size : undefined
-    for (let i = 0; i < dispatchCallCount(row); i++) {
-      runs.push(batchSize === undefined
-        ? { queueName: row.target, timeoutMs: row.timeout_ms }
-        : { queueName: row.target, batchSize, timeoutMs: row.timeout_ms })
-    }
+    for (let i = 0; i < dispatchCallCount(row); i++)
+      runs.push(batchSize === undefined ? { queueName: row.target } : { queueName: row.target, batchSize })
   }
   return { runs, http }
 }
