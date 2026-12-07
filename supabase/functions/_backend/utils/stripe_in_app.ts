@@ -464,6 +464,23 @@ function isScheduleCancellationUpdateError(error: unknown) {
   return /managed by the subscription schedule/i.test(message) && /cancel(?:l)?ation/i.test(message)
 }
 
+function scheduleIdRef(value: string | { id: string } | null | undefined) {
+  return typeof value === 'string' ? value : value?.id
+}
+
+function phaseDiscountParam(discount: Stripe.SubscriptionSchedule.Phase.Discount): Stripe.SubscriptionScheduleUpdateParams.Phase.Discount | null {
+  const discountId = scheduleIdRef(discount.discount)
+  if (discountId)
+    return { discount: discountId }
+  const couponId = scheduleIdRef(discount.coupon)
+  if (couponId)
+    return { coupon: couponId }
+  const promoId = scheduleIdRef(discount.promotion_code)
+  if (promoId)
+    return { promotion_code: promoId }
+  return null
+}
+
 // Stripe rejects cancel_at_period_end on any subscription controlled by a schedule.
 // Currency replacement discount schedules are updated first (to preserve discount
 // expiry boundaries) and trial plan schedules are released (they have no future
@@ -472,42 +489,65 @@ function isScheduleCancellationUpdateError(error: unknown) {
 // is never lost if a later lock assertion or feedback write fails.
 async function cancelManagedSchedule(c: Context, stripe: Stripe, subscriptionId: string, assertHeld: () => Promise<void>): Promise<boolean> {
   const subscription = await stripe.subscriptions.retrieve(subscriptionId, {}, billingRequestOptions)
-  const scheduleId = typeof subscription.schedule === 'string' ? subscription.schedule : subscription.schedule?.id
+  const scheduleId = scheduleIdRef(subscription.schedule)
   if (!scheduleId)
     return false
   const schedule = await stripe.subscriptionSchedules.retrieve(scheduleId, {}, billingRequestOptions)
   if (schedule.metadata?.[CURRENCY_REPLACES_KEY] || schedule.status !== 'active' || !schedule.current_phase)
     return false
-  const periodEnd = Math.max(0, ...subscription.items.data.map(item => item.current_period_end ?? 0))
-  const endDate = periodEnd > schedule.current_phase.start_date ? periodEnd : schedule.current_phase.end_date
   const currentPhase = schedule.phases?.find(phase => phase.start_date === schedule.current_phase!.start_date)
+  if (!currentPhase?.items?.length || currentPhase.items.some(item => !scheduleIdRef(item.price)))
+    return false
+  // Build the replacement phase from the same schedule snapshot that identifies
+  // `current_phase` so a phase transition between reading `subscription` and
+  // `schedule` can never pair the new phase dates with obsolete prices.
+  let periodEnd = Math.max(0, ...subscription.items.data.map(item => item.current_period_end ?? 0))
+  if (periodEnd <= currentPhase.start_date) {
+    const freshSubscription = await stripe.subscriptions.retrieve(subscriptionId, {}, billingRequestOptions)
+    periodEnd = Math.max(0, ...freshSubscription.items.data.map(item => item.current_period_end ?? 0))
+  }
+  const endDate = periodEnd > currentPhase.start_date && periodEnd <= currentPhase.end_date
+    ? periodEnd
+    : currentPhase.end_date
   const now = Math.floor(Date.now() / 1000)
-  const trialEnd = currentPhase?.trial_end ?? subscription.trial_end
+  const trialEnd = currentPhase.trial_end
   const trialParams = trialEnd && trialEnd > now
     ? (trialEnd < endDate ? { trial_end: trialEnd } : { trial: true })
     : {}
-  const defaultPaymentMethod = currentPhase?.default_payment_method
-    ? (typeof currentPhase.default_payment_method === 'string' ? currentPhase.default_payment_method : currentPhase.default_payment_method.id)
-    : undefined
+  const defaultPaymentMethod = scheduleIdRef(currentPhase.default_payment_method)
+  const defaultTaxRates = currentPhase.default_tax_rates?.map(rate => scheduleIdRef(rate)).filter((id): id is string => !!id)
+  const discounts = (currentPhase.discounts ?? [])
+    .map(phaseDiscountParam)
+    .filter((discount): discount is Stripe.SubscriptionScheduleUpdateParams.Phase.Discount => discount !== null)
+  const items: Stripe.SubscriptionScheduleUpdateParams.Phase.Item[] = currentPhase.items.map((item) => {
+    const price = scheduleIdRef(item.price)
+    const itemDiscounts = (item.discounts ?? [])
+      .map(phaseDiscountParam)
+      .filter((discount): discount is Stripe.SubscriptionScheduleUpdateParams.Phase.Discount => discount !== null)
+    const taxRates = item.tax_rates?.map(rate => scheduleIdRef(rate)).filter((id): id is string => !!id)
+    return {
+      price: price!,
+      ...(item.quantity == null ? {} : { quantity: item.quantity }),
+      ...(taxRates?.length ? { tax_rates: taxRates } : {}),
+      ...(itemDiscounts.length ? { discounts: itemDiscounts } : {}),
+      ...(item.metadata ? { metadata: item.metadata } : {}),
+      ...(item.billing_thresholds?.usage_gte != null ? { billing_thresholds: { usage_gte: item.billing_thresholds.usage_gte } } : {}),
+    }
+  })
   const phase: Stripe.SubscriptionScheduleUpdateParams.Phase = {
-    start_date: schedule.current_phase.start_date,
+    start_date: currentPhase.start_date,
     end_date: endDate,
-    currency: subscription.currency,
+    currency: currentPhase.currency ?? subscription.currency,
     billing_cycle_anchor: 'automatic',
     proration_behavior: 'none',
-    metadata: { ...subscription.metadata, ...clearCurrencyTransition },
-    ...(subscription.default_tax_rates ? { default_tax_rates: subscription.default_tax_rates.map(rate => rate.id) } : {}),
-    discounts: (subscription.discounts ?? []).map(discount => ({ discount: typeof discount === 'string' ? discount : discount.id })),
-    items: subscription.items.data.map(item => ({
-      price: item.price.id,
-      ...(item.quantity == null ? {} : { quantity: item.quantity }),
-      ...(item.tax_rates?.length ? { tax_rates: item.tax_rates.map(rate => rate.id) } : {}),
-      ...(item.discounts?.length ? { discounts: item.discounts.map(discount => ({ discount: typeof discount === 'string' ? discount : discount.id })) } : {}),
-    })),
-    ...(currentPhase?.collection_method ? { collection_method: currentPhase.collection_method } : {}),
+    metadata: { ...(currentPhase.metadata ?? {}), ...clearCurrencyTransition },
+    ...(defaultTaxRates ? { default_tax_rates: defaultTaxRates } : {}),
+    discounts,
+    items,
+    ...(currentPhase.collection_method ? { collection_method: currentPhase.collection_method } : {}),
     ...(defaultPaymentMethod ? { default_payment_method: defaultPaymentMethod } : {}),
-    ...(currentPhase?.description ? { description: currentPhase.description } : {}),
-    ...(currentPhase?.automatic_tax ? { automatic_tax: { enabled: currentPhase.automatic_tax.enabled } } : {}),
+    ...(currentPhase.description ? { description: currentPhase.description } : {}),
+    ...(currentPhase.automatic_tax ? { automatic_tax: { enabled: currentPhase.automatic_tax.enabled } } : {}),
     ...trialParams,
   }
   await assertHeld()

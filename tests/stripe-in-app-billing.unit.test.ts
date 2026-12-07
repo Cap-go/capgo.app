@@ -733,8 +733,15 @@ describe('schedule-managed subscription cancel and resume', () => {
       metadata: {},
       current_phase: { start_date: phaseStart, end_date: periodEnd },
       phases: [
-        { start_date: phaseStart, end_date: periodEnd, items: [{ price: 'price_pro', quantity: 1 }] },
-        { start_date: periodEnd, end_date: periodEnd + 30 * 86400, items: [{ price: 'price_starter', quantity: 1 }] },
+        {
+          start_date: phaseStart,
+          end_date: periodEnd,
+          currency: 'usd',
+          discounts: [{ discount: 'di_active', coupon: null, promotion_code: null }],
+          metadata: { capgo_currency_transition: 'eur', capgo_currency_transition_end: String(periodEnd) },
+          items: [{ price: 'price_pro', quantity: 1, discounts: [] }],
+        },
+        { start_date: periodEnd, end_date: periodEnd + 30 * 86400, currency: 'usd', items: [{ price: 'price_starter', quantity: 1, discounts: [] }] },
       ],
     }
     let cancelAt: number | null = null
@@ -792,6 +799,67 @@ describe('schedule-managed subscription cancel and resume', () => {
     expect(summary).toMatchObject({ cancelAt: new Date(periodEnd * 1000).toISOString() })
   })
 
+  it('uses the schedule active phase prices and dates when Stripe advances phases between reads', async () => {
+    const phase0End = Math.floor(Date.now() / 1000) - 5
+    const phase0Start = phase0End - 30 * 86400
+    const phase1End = phase0End + 30 * 86400
+    const schedule = {
+      id: 'sub_sched_example',
+      status: 'active',
+      end_behavior: 'release',
+      metadata: {},
+      current_phase: { start_date: phase0End, end_date: phase1End },
+      phases: [
+        { start_date: phase0Start, end_date: phase0End, currency: 'usd', discounts: [], items: [{ price: 'price_pro', quantity: 1, discounts: [] }] },
+        { start_date: phase0End, end_date: phase1End, currency: 'usd', discounts: [], items: [{ price: 'price_starter', quantity: 1, discounts: [] }] },
+      ],
+    }
+    let cancelAt: number | null = null
+    const stripe = {
+      ...createStripe(),
+      subscriptionSchedules: {
+        retrieve: vi.fn(async () => schedule),
+        release: vi.fn(),
+        update: vi.fn(async (_id, params) => {
+          Object.assign(schedule, params)
+          cancelAt = params.phases[0].end_date
+          return schedule
+        }),
+      },
+    }
+    mockActiveSubscription('sub_123')
+    // Earlier subscription reads still reflect phase 0 (price_pro), while schedule has advanced to phase 1 (price_starter).
+    let retrieveCount = 0
+    stripe.subscriptions.retrieve.mockImplementation(async () => {
+      retrieveCount += 1
+      const transitioned = retrieveCount >= 4
+      return {
+        id: 'sub_123',
+        status: 'active',
+        currency: 'usd',
+        schedule: 'sub_sched_example',
+        cancel_at_period_end: false,
+        cancel_at: cancelAt,
+        metadata: {},
+        discounts: [],
+        items: { data: [{ price: { id: transitioned ? 'price_starter' : 'price_pro' }, quantity: 1, current_period_end: transitioned ? phase1End : phase0End, discounts: [] }] },
+      }
+    })
+    stripe.subscriptions.update.mockResolvedValue({ id: 'sub_123', status: 'active', currency: 'usd' })
+
+    const summary = await scheduleSubscriptionCancel(createContext(), createBillingContext(stripe), 'too_expensive')
+
+    expect(stripe.subscriptionSchedules.update).toHaveBeenCalledWith('sub_sched_example', expect.objectContaining({
+      end_behavior: 'cancel',
+      phases: [expect.objectContaining({
+        start_date: phase0End,
+        end_date: phase1End,
+        items: [{ price: 'price_starter', quantity: 1 }],
+      })],
+    }), expect.anything())
+    expect(summary).toMatchObject({ cancelAt: new Date(phase1End * 1000).toISOString() })
+  })
+
   it('keeps cancellation committed on the schedule if the subsequent feedback write fails', async () => {
     const periodEnd = Math.floor(Date.now() / 1000) + 30 * 86400
     const phaseStart = periodEnd - 30 * 86400
@@ -802,8 +870,8 @@ describe('schedule-managed subscription cancel and resume', () => {
       metadata: {},
       current_phase: { start_date: phaseStart, end_date: periodEnd },
       phases: [
-        { start_date: phaseStart, end_date: periodEnd, items: [{ price: 'price_pro', quantity: 1 }] },
-        { start_date: periodEnd, end_date: periodEnd + 30 * 86400, items: [{ price: 'price_starter', quantity: 1 }] },
+        { start_date: phaseStart, end_date: periodEnd, currency: 'usd', discounts: [], items: [{ price: 'price_pro', quantity: 1, discounts: [] }] },
+        { start_date: periodEnd, end_date: periodEnd + 30 * 86400, currency: 'usd', discounts: [], items: [{ price: 'price_starter', quantity: 1, discounts: [] }] },
       ],
     }
     let cancelAt: number | null = null
@@ -856,7 +924,7 @@ describe('schedule-managed subscription cancel and resume', () => {
           end_behavior: 'release',
           metadata: {},
           current_phase: { start_date: phaseStart, end_date: periodEnd },
-          phases: [{ start_date: phaseStart, end_date: periodEnd }],
+          phases: [{ start_date: phaseStart, end_date: periodEnd, currency: 'usd', discounts: [], items: [{ price: 'price_example', quantity: 1, discounts: [] }] }],
         })),
         release: vi.fn(),
         update: vi.fn(async () => {
@@ -897,8 +965,8 @@ describe('schedule-managed subscription cancel and resume', () => {
           metadata: {},
           current_phase: { start_date: phaseStart, end_date: periodEnd },
           phases: [
-            { start_date: phaseStart, end_date: periodEnd },
-            { start_date: periodEnd, end_date: periodEnd + 30 * 86400 },
+            { start_date: phaseStart, end_date: periodEnd, currency: 'usd', discounts: [], items: [{ price: 'price_example', quantity: 1, discounts: [] }] },
+            { start_date: periodEnd, end_date: periodEnd + 30 * 86400, currency: 'usd', discounts: [], items: [{ price: 'price_starter', quantity: 1, discounts: [] }] },
           ],
         })),
         release: vi.fn(),
