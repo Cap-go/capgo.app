@@ -194,6 +194,35 @@ async function resetDraft(savedCompanyName?: string) {
   }
 }
 
+async function persistResolvedDraft(
+  userId: string,
+  authGeneration: number,
+  profileDraft: { first_name: string, last_name: string, company_name?: string },
+): Promise<boolean> {
+  try {
+    return await serializeUserOnboardingWrite(userId, async () => {
+      const isCurrentUser = () => main.user?.id === userId && main.authGeneration === authGeneration
+      if (!isCurrentUser())
+        return false
+      const result = await replaceUserOnboardingWithRetry(
+        userId,
+        main.user!.onboarding,
+        current => ({ ...onboardingObject(current), profile_draft: profileDraft }),
+        isCurrentUser,
+      )
+      if (result.status !== 'persisted' || !isCurrentUser())
+        return false
+      edited.first_name = edited.last_name = edited.company_name = false
+      main.user = { ...main.user!, onboarding: result.onboarding }
+      return true
+    })
+  }
+  catch (error) {
+    console.warn('Cannot reconcile onboarding profile draft', error)
+    return false
+  }
+}
+
 async function save() {
   if (!isValid.value || !main.user)
     return false
@@ -203,9 +232,10 @@ async function save() {
   try {
     const userId = main.user.id
     const authGeneration = main.authGeneration
+    const wasFastProfile = fastProfileMode.value
     let resolvedFirst = firstName.value.trim()
     let resolvedLast = lastName.value.trim()
-    if (fastProfileMode.value && !resolvedLast) {
+    if (wasFastProfile && !resolvedLast) {
       const parts = resolvedFirst.split(/\s+/).filter(Boolean)
       if (parts.length > 1) {
         resolvedFirst = parts[0]!
@@ -214,8 +244,25 @@ async function save() {
     }
     let resolvedCompany: string | undefined
     if (props.initial) {
-      const fallbackCompany = fastProfileMode.value ? deriveWorkspaceName(resolvedFirst) : ''
+      const fallbackCompany = wasFastProfile ? deriveWorkspaceName(resolvedFirst) : ''
       resolvedCompany = companyName.value.trim() || fallbackCompany
+    }
+    const needsDraftReconcile = wasFastProfile && (
+      resolvedFirst !== firstName.value.trim()
+      || resolvedLast !== lastName.value.trim()
+      || (props.initial && (resolvedCompany ?? '') !== companyName.value.trim())
+    )
+    if (needsDraftReconcile) {
+      clearTimeout(draftTimer)
+      draftTimer = undefined
+      draftGeneration++
+      const reconciled = await persistResolvedDraft(userId, authGeneration, {
+        first_name: resolvedFirst,
+        last_name: resolvedLast,
+        ...(props.initial ? { company_name: resolvedCompany ?? '' } : {}),
+      })
+      if (!reconciled)
+        throw new Error('onboarding_profile_draft_reconcile_failed')
     }
     const { data, error } = await capgo
       .from('users')

@@ -343,3 +343,53 @@ it('restores company drafts after refresh and preserves a deliberately cleared c
   expect(cleared.container.querySelector<HTMLInputElement>('[data-test="onboarding-company-name"]')?.value).toBe('')
   expect(cleared.profile.isValid).toBe(false)
 })
+
+it('reconciles resolved fast-profile draft before user update so retry succeeds after reload when draft reset fails', async () => {
+  vi.useFakeTimers()
+  state.user = {
+    id: 'profile-user',
+    email: 'ada@gmail.com',
+    first_name: '',
+    last_name: '',
+    onboarding: {
+      abtests_enrolled: ['fast_first_app_onboarding'],
+      abtests: {
+        fast_first_app_onboarding: { branch: 'A', assigned_at: '2026-12-07T00:00:00.000Z' },
+      },
+      version: 6,
+    } as Json,
+    image_url: null,
+  }
+  const { container, profile } = mount(true)
+  await enter(container, 'first-name', 'Ada Lovelace')
+  await vi.advanceTimersByTimeAsync(500)
+  expect(state.user.onboarding).toMatchObject({
+    profile_draft: { first_name: 'Ada Lovelace', last_name: '', company_name: '' },
+  })
+
+  mocks.single.mockResolvedValueOnce({
+    data: { id: 'profile-user', first_name: 'Ada', last_name: 'Lovelace' },
+    error: null,
+  })
+  mocks.draftWrite
+    .mockImplementationOnce(async (onboarding: Json) => ({ data: { onboarding }, error: null }))
+    .mockResolvedValueOnce({ data: null, error: new Error('draft reset offline') })
+
+  expect(await profile.save()).toBe(false)
+  expect(state.user.first_name).toBe('Ada')
+  expect(state.user.last_name).toBe('Lovelace')
+  expect(state.user.onboarding).toMatchObject({
+    profile_draft: { first_name: 'Ada', last_name: 'Lovelace', company_name: 'Ada\'s Workspace' },
+  })
+
+  app?.unmount()
+  const remounted = mount(true)
+  expect(remounted.container.querySelector<HTMLInputElement>('[data-test="onboarding-first-name"]')?.value).toBe('Ada')
+  expect(remounted.container.querySelector<HTMLInputElement>('[data-test="onboarding-last-name"]')?.value).toBe('Lovelace')
+  expect(remounted.container.querySelector<HTMLInputElement>('[data-test="onboarding-company-name"]')?.value).toBe('Ada\'s Workspace')
+  expect(remounted.profile.isValid).toBe(true)
+
+  expect(await remounted.profile.save()).toBe(true)
+  expect(state.user.onboarding).not.toHaveProperty('profile_draft')
+  expect(state.user.onboarding).toMatchObject({ org_name: 'Ada\'s Workspace' })
+})
