@@ -146,7 +146,7 @@ export function deterministicABTestFraction(userId: string, testName: string): n
 }
 
 export function resolveProspectiveSelfSignupBranch(
-  userOrOnboarding: ProspectiveABTestUser | unknown,
+  userOrOnboarding: unknown,
   testName: string,
   enrollAfter = CONVERSION_EXPERIMENTS_ENROLL_AFTER,
   treatmentPercentage = 50,
@@ -170,14 +170,14 @@ export function resolveProspectiveSelfSignupBranch(
   return deterministicABTestFraction(userId, testName) * 100 < treatmentPercentage ? 'A' : 'B'
 }
 
-export function hasFastFirstAppOnboardingTreatment(userOrOnboarding: ProspectiveABTestUser | unknown): boolean {
+export function hasFastFirstAppOnboardingTreatment(userOrOnboarding: unknown): boolean {
   return resolveProspectiveSelfSignupBranch(userOrOnboarding, FAST_FIRST_APP_ONBOARDING_AB_TEST) === 'A'
 }
 
-export function hasGettingStartedMilestoneLockinTreatment(userOrOnboarding: ProspectiveABTestUser | unknown): boolean {
+export function hasGettingStartedMilestoneLockinTreatment(userOrOnboarding: unknown): boolean {
   return resolveProspectiveSelfSignupBranch(userOrOnboarding, GETTING_STARTED_MILESTONE_LOCKIN_AB_TEST) === 'A'
 }
 
-export function hasPlansAnnualPaygClarityTreatment(userOrOnboarding: ProspectiveABTestUser | unknown): boolean {
+export function hasPlansAnnualPaygClarityTreatment(userOrOnboarding: unknown): boolean {
   return resolveProspectiveSelfSignupBranch(userOrOnboarding, PLANS_ANNUAL_PAYG_CLARITY_AB_TEST) === 'A'
 }

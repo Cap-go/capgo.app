@@ -41,6 +41,18 @@ function readCompletedOtaStepAt(onboarding: unknown): string | null {
   return earliest
 }
 
+function recordEarlierMilestone(
+  reached: Map<TrialCardMilestone, string>,
+  milestone: TrialCardMilestone,
+  candidateAt: string | null | undefined,
+): void {
+  if (!candidateAt || !Number.isFinite(Date.parse(candidateAt)))
+    return
+  const current = reached.get(milestone)
+  if (!current || Date.parse(candidateAt) < Date.parse(current))
+    reached.set(milestone, candidateAt)
+}
+
 // Earliest success per milestone across the org's apps.
 export function getReachedTrialCardMilestones(
   apps: ReadonlyArray<{ onboarding?: unknown }>,
@@ -49,22 +61,10 @@ export function getReachedTrialCardMilestones(
   const reached = new Map<TrialCardMilestone, string>()
   for (const app of apps) {
     const features = parseAppOnboardingLedger(app.onboarding).features ?? {}
-    for (const milestone of TRIAL_CARD_MILESTONES) {
-      const succeededAt = features[milestone]?.succeeded_at
-      if (!succeededAt || !Number.isFinite(Date.parse(succeededAt)))
-        continue
-      const current = reached.get(milestone)
-      if (!current || Date.parse(succeededAt) < Date.parse(current))
-        reached.set(milestone, succeededAt)
-    }
-    if (options.includeBundleUpload) {
-      const stepAt = readCompletedOtaStepAt(app.onboarding)
-      if (stepAt) {
-        const current = reached.get('ota')
-        if (!current || Date.parse(stepAt) < Date.parse(current))
-          reached.set('ota', stepAt)
-      }
-    }
+    for (const milestone of TRIAL_CARD_MILESTONES)
+      recordEarlierMilestone(reached, milestone, features[milestone]?.succeeded_at)
+    if (options.includeBundleUpload)
+      recordEarlierMilestone(reached, 'ota', readCompletedOtaStepAt(app.onboarding))
   }
   return [...reached].map(([milestone, reachedAt]) => ({ milestone, reachedAt }))
 }

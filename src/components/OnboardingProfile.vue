@@ -211,9 +211,11 @@ async function save() {
         resolvedLast = parts.slice(1).join(' ')
       }
     }
-    const resolvedCompany = props.initial
-      ? (companyName.value.trim() || (fastProfileMode.value ? deriveWorkspaceName(resolvedFirst) : ''))
-      : undefined
+    let resolvedCompany: string | undefined
+    if (props.initial) {
+      const fallbackCompany = fastProfileMode.value ? deriveWorkspaceName(resolvedFirst) : ''
+      resolvedCompany = companyName.value.trim() || fallbackCompany
+    }
     const { data, error } = await capgo
       .from('users')
       .update({ first_name: resolvedFirst, last_name: resolvedLast })

@@ -76,7 +76,7 @@ function trackPaygStripClick() {
   const orgId = currentOrganization.value?.gid
   if (!orgId)
     return
-  sendEvent({
+  void sendEvent({
     channel: 'usage',
     event: 'plans_payg_strip_clicked',
     org_id: orgId,
