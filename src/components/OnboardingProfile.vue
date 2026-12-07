@@ -41,7 +41,7 @@ const FREE_EMAIL_DOMAINS = new Set([
   '126.com',
 ])
 
-const fastProfileMode = computed(() => Boolean(props.initial && hasFastFirstAppOnboardingTreatment(main.user)))
+const fastProfileMode = computed(() => Boolean(props.initial && hasFastFirstAppOnboardingTreatment(main.user) && !main.user?.last_name?.trim()))
 const needsProfileName = computed(() => props.initial || !main.user?.first_name?.trim() || (!fastProfileMode.value && !main.user?.last_name?.trim()))
 const isValid = computed(() => {
   if (!main.user?.id)
@@ -294,11 +294,12 @@ defineExpose({ isValid, resetDraft, save })
       >
     </div>
     <div v-if="initial" class="sm:col-span-2">
-      <label :for="`${inputId}-company-name`" class="text-sm font-medium text-slate-800 dark:text-slate-200">
-        {{ t('company-name') }}
-        <span v-if="!fastProfileMode" class="text-red-500" aria-hidden="true">*</span>
-        <span v-else class="ml-1 text-xs font-normal text-slate-500 dark:text-slate-400">{{ t('optional-field-hint') }}</span>
-      </label>
+      <div class="flex flex-wrap items-baseline justify-between gap-2">
+        <label :for="`${inputId}-company-name`" class="text-sm font-medium text-slate-800 dark:text-slate-200">
+          {{ t('company-name') }} <span v-if="!fastProfileMode" class="text-red-500" aria-hidden="true">*</span>
+        </label>
+        <span v-if="fastProfileMode" class="text-xs font-normal text-slate-500 dark:text-slate-400">{{ t('optional-field-hint') }}</span>
+      </div>
       <input
         :id="`${inputId}-company-name`"
         :value="companyName"

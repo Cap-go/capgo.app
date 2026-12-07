@@ -34,8 +34,14 @@ async function registerAndName(page: Page, email: string) {
   await expect(welcome.or(name)).toBeVisible()
   if (await welcome.isVisible())
     await welcome.click()
-  await page.fill('[data-test="onboarding-first-name"]', 'Example')
-  await page.fill('[data-test="onboarding-last-name"]', 'User')
+  const lastName = page.locator('[data-test="onboarding-last-name"]')
+  if (await lastName.isVisible()) {
+    await page.fill('[data-test="onboarding-first-name"]', 'Example')
+    await lastName.fill('User')
+  }
+  else {
+    await page.fill('[data-test="onboarding-first-name"]', 'Example User')
+  }
   await page.getByRole('textbox', { name: 'Company name', exact: true }).fill('Example Company')
   await page.click('[data-test="onboarding-name-continue"]')
   await page.waitForURL(/\/onboarding\/app/)
