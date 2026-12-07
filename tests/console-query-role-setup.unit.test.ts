@@ -57,6 +57,47 @@ describe('console role setup', () => {
     expect(statements).not.toContain('COMMIT')
     expect(statements.at(-1)).toBe('release')
   })
+
+  it('marks the checked-out client broken on connection errors or rollback failures', async () => {
+    const releaseArgs: unknown[] = []
+    const connError = Object.assign(new Error('Connection terminated unexpectedly'), { code: '57P01' })
+    const client = {
+      async query(text: string) {
+        if (text === 'ROLLBACK')
+          throw new Error('Client has encountered a connection error and is not queryable')
+        if (text.startsWith('BEGIN'))
+          return {}
+        throw connError
+      },
+      release(error?: unknown) {
+        releaseArgs.push(error)
+      },
+    }
+    const pool = { connect: async () => client }
+    await expect(withPgTransaction(pool as never, async (tx) => {
+      await tx.query('SELECT 1')
+    })).rejects.toThrow('Connection terminated unexpectedly')
+    expect(releaseArgs).toEqual([connError])
+  })
+
+  it('releases the checked-out client cleanly after a rolled-back non-connection error', async () => {
+    const releaseArgs: unknown[] = []
+    const client = {
+      async query(text: string) {
+        if (text.startsWith('BEGIN') || text === 'ROLLBACK')
+          return {}
+        throw Object.assign(new Error('permission denied for table apps'), { code: '42501' })
+      },
+      release(error?: unknown) {
+        releaseArgs.push(error)
+      },
+    }
+    const pool = { connect: async () => client }
+    await expect(withPgTransaction(pool as never, async (tx) => {
+      await tx.query('SELECT 1')
+    })).rejects.toThrow('permission denied for table apps')
+    expect(releaseArgs).toEqual([undefined])
+  })
 })
 
 describe('console catalog payload', () => {

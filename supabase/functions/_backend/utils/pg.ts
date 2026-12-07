@@ -18,6 +18,7 @@ import { getDoRequestScope } from './do_request_scope.ts'
 import { CapgoDrizzleQueryLogger } from './drizzle_query_logger.ts'
 import { getClientDbRegionSB } from './geolocation.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
+import { isFreshPgClientRetryError } from './pg_errors.ts'
 import * as schema from './postgres_schema.ts'
 import { withOptionalManifestSelect } from './queryHelpers.ts'
 import { resolveRolloutDecision } from './rollout.ts'
@@ -725,6 +726,7 @@ export function transactionBeginSql(accessMode: 'read only' | 'read write', appe
 
 export async function withPgTransaction<T>(pgPool: PgClient, run: (client: PgQueryClient) => Promise<T>, options?: { appendSql?: string }): Promise<T> {
   const client = await checkoutPgClient(pgPool)
+  let releaseError: Error | boolean | undefined
   try {
     // Bound the transaction on the same round trip as BEGIN so an abandoned
     // request cannot pin the Hyperdrive origin connection with no timeout.
@@ -738,12 +740,16 @@ export async function withPgTransaction<T>(pgPool: PgClient, run: (client: PgQue
       return result
     }
     catch (error) {
-      await client.query('ROLLBACK').catch(() => {})
+      if (isFreshPgClientRetryError(error))
+        releaseError = error instanceof Error ? error : true
+      await client.query('ROLLBACK').catch((rollbackError) => {
+        releaseError ??= rollbackError instanceof Error ? rollbackError : true
+      })
       throw error
     }
   }
   finally {
-    releasePgClient(pgPool, client)
+    releasePgClient(pgPool, client, releaseError)
   }
 }
 

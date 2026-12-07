@@ -1,7 +1,7 @@
 import type { RESTPostAPIWebhookWithTokenJSONBody } from 'discord-api-types/v10'
 import type { Context } from 'hono'
 import { cloudlogErr } from './logging.ts'
-import { drizzleErrorFingerprintSegment, readPgErrorCauseMessage, readPgErrorCode } from './pg_errors.ts'
+import { drizzleErrorFingerprintSegment, readPgErrorCauseMessage, readPgErrorCode, readQuickErrorOriginalCause } from './pg_errors.ts'
 import { getEnv } from './utils.ts'
 
 export interface AlertAgentPayload {
@@ -159,8 +159,11 @@ function stripDrizzleQueryParamsFromStack(stack: string): string {
 }
 
 function buildErrorCauseSummary(error: unknown): { code?: string, causeMessage?: string, summary?: string } {
-  const code = readPgErrorCode(error)
-  const causeMessage = readPgErrorCauseMessage(error)
+  const root = readQuickErrorOriginalCause(error) ?? error
+  const code = readPgErrorCode(root)
+  const causeMessage = typeof root === 'string'
+    ? root.replace(/\s+/g, ' ').slice(0, 500)
+    : readPgErrorCauseMessage(root)
   if (code && causeMessage)
     return { code, causeMessage, summary: `[pg:${code}] ${causeMessage}` }
   if (code)
