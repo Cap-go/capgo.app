@@ -6,6 +6,7 @@ import {
   idRangeForBucket,
   isIntegerRangePk,
   mergeIdBucketRanges,
+  parseSinceIdArgs,
 } from '../read_replicate/replicate_repair.ts'
 
 describe('connectionConfig', () => {
@@ -87,5 +88,23 @@ describe('idBucketForValue / idRangeForBucket', () => {
       const range = idRangeForBucket(bucket)
       expect(value >= BigInt(range.lo) && value <= BigInt(range.hi)).toBe(true)
     }
+  })
+})
+
+describe('parseSinceIdArgs', () => {
+  it.concurrent('parses table=id pairs and bare single-table shorthand', () => {
+    expect(parseSinceIdArgs(undefined, [])).toEqual(new Map())
+    expect(parseSinceIdArgs('delta_files=21500000,version_files=1800000', [])).toEqual(new Map([
+      ['delta_files', 21_500_000n],
+      ['version_files', 1_800_000n],
+    ]))
+    expect(parseSinceIdArgs('21500000', ['delta_files'])).toEqual(new Map([['delta_files', 21_500_000n]]))
+  })
+
+  it.concurrent('rejects bare IDs without a single --tables target or non-integer values', () => {
+    expect(() => parseSinceIdArgs('21500000', [])).toThrow(/requires table=id pairs/)
+    expect(() => parseSinceIdArgs('21500000', ['delta_files', 'version_files'])).toThrow(/requires table=id pairs/)
+    expect(() => parseSinceIdArgs('delta_files=abc', [])).toThrow(/invalid --since-id/)
+    expect(() => parseSinceIdArgs('=123', [])).toThrow(/invalid --since-id/)
   })
 })

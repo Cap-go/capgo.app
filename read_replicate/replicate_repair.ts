@@ -21,7 +21,10 @@
 // one transaction; readers never see an empty table.
 //
 // Dry run by default. Usage (via read_replicate/replicate_repair.sh):
-//   bun run readreplicate:repair [--apply] [--tables a,b] [--skip a,b]
+//   bun run readreplicate:repair [--apply] [--tables a,b] [--skip a,b] [--since-id table=id,...]
+// --since-id uses a fast Index Only Scan (count + sum + xor of PK) for integer
+// buckets strictly below the cutoff and full row md5 hashing from the cutoff
+// onward, cutting multi-million-row append-mostly tables from minutes to seconds.
 // --unsubscribed skips the subscription checks (local tests only).
 import process from 'node:process'
 import { Client } from 'pg'
@@ -61,6 +64,31 @@ export function idRangeForBucket(bucket: bigint, bucketSize = ID_BUCKET_SIZE): I
   const lo = rawLo < INT64_MIN ? INT64_MIN : rawLo
   const hi = rawHi > INT64_MAX ? INT64_MAX : rawHi
   return { lo: lo.toString(), hi: hi.toString() }
+}
+
+const INT_RE = /^-?\d+$/
+
+export function parseSinceIdArgs(value: string | undefined, requestedTables: string[]): Map<string, bigint> {
+  const result = new Map<string, bigint>()
+  if (!value)
+    return result
+  for (const rawEntry of list(value)) {
+    const eq = rawEntry.indexOf('=')
+    if (eq < 0) {
+      if (requestedTables.length !== 1)
+        throw new Error(`--since-id "${rawEntry}" requires table=id pairs unless --tables names a single table`)
+      if (!INT_RE.test(rawEntry))
+        throw new Error(`invalid --since-id value: ${rawEntry}`)
+      result.set(requestedTables[0], BigInt(rawEntry))
+      continue
+    }
+    const table = rawEntry.slice(0, eq).trim()
+    const idText = rawEntry.slice(eq + 1).trim()
+    if (!table || !INT_RE.test(idText))
+      throw new Error(`invalid --since-id entry: ${rawEntry}`)
+    result.set(table, BigInt(idText))
+  }
+  return result
 }
 
 // Merge contiguous integer bucket indices into inclusive [lo, hi] bigint ranges
@@ -243,6 +271,34 @@ async function idExtents(client: Client, info: TableInfo): Promise<{ min: bigint
   return { min: BigInt(row.min), max: BigInt(row.max) }
 }
 
+// Fast PK-only checksum per contiguous ID bucket via Index Only Scan (zero
+// heap reads, zero md5): detects any inserted or deleted keys below --since-id.
+async function idKeyOnlyBucketSums(client: Client, info: TableInfo, bucketIds: bigint[]): Promise<Map<string, string>> {
+  const pkCol = id(client, info.pk[0].name)
+  const sums = new Map<string, string>()
+  for (const group of batches(bucketIds, SUM_BUCKET_BATCH)) {
+    const bs = group.map(b => b.toString())
+    const ranges = group.map(b => idRangeForBucket(b))
+    const result = await client.query<{ b: string, n: string, s: string, x: string }>(
+      `SELECT r._bucket_id::text AS b, s.n, s.s, s.x
+       FROM unnest($1::bigint[], $2::bigint[], $3::bigint[]) AS r(_bucket_id, _range_lo, _range_hi)
+       CROSS JOIN LATERAL (
+         SELECT
+           count(*)::text AS n,
+           sum(t.${pkCol}::numeric)::text AS s,
+           COALESCE(bit_xor(t.${pkCol}::bigint), 0)::text AS x
+         FROM ${tableSql(client, info)} AS t
+         WHERE t.${pkCol} >= r._range_lo AND t.${pkCol} <= r._range_hi
+       ) AS s
+       WHERE s.n <> '0'`,
+      [bs, ranges.map(r => r.lo), ranges.map(r => r.hi)],
+    )
+    for (const r of result.rows)
+      sums.set(r.b, `k:${r.n}:${r.s}:${r.x}`)
+  }
+  return sums
+}
+
 // Compute checksums per contiguous ID bucket using LATERAL Index Scan + Aggregate
 // (no GROUP BY / HashAggregate, so Postgres never spills to base/pgsql_tmp).
 async function idBucketSums(client: Client, info: TableInfo, bucketIds: bigint[]): Promise<Map<string, string>> {
@@ -267,6 +323,21 @@ async function idBucketSums(client: Client, info: TableInfo, bucketIds: bigint[]
       sums.set(r.b, `${r.n}:${r.s}`)
   }
   return sums
+}
+
+async function combinedIdBucketSums(
+  client: Client,
+  info: TableInfo,
+  olderBuckets: bigint[],
+  recentBuckets: bigint[],
+): Promise<Map<string, string>> {
+  const [older, recent] = await Promise.all([
+    olderBuckets.length ? idKeyOnlyBucketSums(client, info, olderBuckets) : Promise.resolve(new Map<string, string>()),
+    recentBuckets.length ? idBucketSums(client, info, recentBuckets) : Promise.resolve(new Map<string, string>()),
+  ])
+  for (const [k, v] of recent)
+    older.set(k, v)
+  return older
 }
 
 // One sequential scan: row count and an order-independent checksum per hash bucket.
@@ -309,9 +380,9 @@ async function bucketRows(client: Client, info: TableInfo, buckets: string[], us
 
 // Every key whose row differs or exists on one side only: compare bucket
 // checksums from both servers in parallel, then rows of differing buckets only.
-async function differingKeys(source: Client, replica: Client, info: TableInfo): Promise<Key[]> {
+async function differingKeys(source: Client, replica: Client, info: TableInfo, sinceId?: bigint): Promise<Key[]> {
   let useIdBuckets = false
-  let idBucketList: bigint[] = []
+  const idBucketList: bigint[] = []
   if (isIntegerRangePk(info.pk)) {
     const [sourceExt, replicaExt] = await Promise.all([idExtents(source, info), idExtents(replica, info)])
     if (!sourceExt && !replicaExt) {
@@ -329,9 +400,28 @@ async function differingKeys(source: Client, replica: Client, info: TableInfo): 
     }
   }
 
-  const [sourceSums, replicaSums] = useIdBuckets
-    ? await Promise.all([idBucketSums(source, info, idBucketList), idBucketSums(replica, info, idBucketList)])
-    : await Promise.all([hashBucketSums(source, info), hashBucketSums(replica, info)])
+  let sourceSums: Map<string, string>
+  let replicaSums: Map<string, string>
+  let summarySuffix = ''
+
+  if (useIdBuckets && sinceId !== undefined) {
+    const cutoffBucket = idBucketForValue(sinceId)
+    const olderBuckets = idBucketList.filter(b => b < cutoffBucket)
+    const recentBuckets = idBucketList.filter(b => b >= cutoffBucket)
+    ;[sourceSums, replicaSums] = await Promise.all([
+      combinedIdBucketSums(source, info, olderBuckets, recentBuckets),
+      combinedIdBucketSums(replica, info, olderBuckets, recentBuckets),
+    ])
+    summarySuffix = ` (${olderBuckets.length} key-only + ${recentBuckets.length} full-hash from id >= ${sinceId})`
+  }
+  else {
+    if (sinceId !== undefined)
+      console.log(`[${info.table}] ignoring --since-id=${sinceId}: requires contiguous integer-PK buckets`)
+    ;[sourceSums, replicaSums] = useIdBuckets
+      ? await Promise.all([idBucketSums(source, info, idBucketList), idBucketSums(replica, info, idBucketList)])
+      : await Promise.all([hashBucketSums(source, info), hashBucketSums(replica, info)])
+  }
+
   const buckets = new Set<string>()
   for (const [bucket, sum] of sourceSums) {
     if (replicaSums.get(bucket) !== sum)
@@ -342,7 +432,7 @@ async function differingKeys(source: Client, replica: Client, info: TableInfo): 
       buckets.add(bucket)
   }
   const totalBuckets = useIdBuckets ? new Set([...sourceSums.keys(), ...replicaSums.keys()]).size : HASH_BUCKETS
-  console.log(`[${info.table}] ${buckets.size} of ${totalBuckets} ${useIdBuckets ? 'ID' : 'hash'} buckets differ`)
+  console.log(`[${info.table}] ${buckets.size} of ${totalBuckets} ${useIdBuckets ? 'ID' : 'hash'} buckets differ${summarySuffix}`)
   if (!buckets.size)
     return []
   const list = [...buckets]
@@ -450,9 +540,9 @@ async function writeFixes(source: Client, replica: Client, info: TableInfo, repl
   }
 }
 
-async function repair(source: Client, replica: Client, table: string, apply: boolean) {
+async function repair(source: Client, replica: Client, table: string, apply: boolean, sinceId?: bigint) {
   const info = await tableInfo(source, replica, table)
-  const candidates = await differingKeys(source, replica, info)
+  const candidates = await differingKeys(source, replica, info, sinceId)
   if (!candidates.length) {
     console.log(`[${table}] in sync`)
     return
@@ -473,14 +563,14 @@ async function repair(source: Client, replica: Client, table: string, apply: boo
 const CONCURRENCY = 6
 
 // Each table gets its own pair of connections so tables repair in parallel.
-async function repairTable(table: string, apply: boolean) {
+async function repairTable(table: string, apply: boolean, sinceId?: bigint) {
   const started = Date.now()
   let source: Client | undefined
   let replica: Client | undefined
   try {
     source = await connect(process.env.SOURCE_DB_URL, 'SOURCE_DB_URL')
     replica = await connect(process.env.REPLICA_TARGET_DB_URL, 'REPLICA_TARGET_DB_URL', true)
-    await repair(source, replica, table, apply)
+    await repair(source, replica, table, apply, sinceId)
     console.log(`[${table}] done in ${((Date.now() - started) / 1000).toFixed(1)} s`)
   }
   finally {
@@ -490,9 +580,10 @@ async function repairTable(table: string, apply: boolean) {
 
 async function main() {
   const apply = process.argv.includes('--apply')
+  const requested = list(arg('--tables'))
+  const sinceIds = parseSinceIdArgs(arg('--since-id'), requested)
   const replica = await connect(process.env.REPLICA_TARGET_DB_URL, 'REPLICA_TARGET_DB_URL', true)
   try {
-    const requested = list(arg('--tables'))
     const skip = new Set(arg('--skip') === undefined ? DEFAULT_SKIP : list(arg('--skip')))
     // Only tables the subscription has finished copying: a table still in its
     // initial sync is filled by the sync worker.
@@ -514,7 +605,7 @@ async function main() {
     const failures: string[] = []
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
       for (let table = queue.shift(); table; table = queue.shift()) {
-        await repairTable(table, apply).catch((error: unknown) => {
+        await repairTable(table, apply, sinceIds.get(table)).catch((error: unknown) => {
           failures.push(table)
           console.error(`[${table}] failed: ${error instanceof Error ? error.message : String(error)}`)
         })

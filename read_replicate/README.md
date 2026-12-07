@@ -24,10 +24,12 @@ bun run readreplicate:upgrade:reconnect
 bun run readreplicate:status
 ```
 
-`upgrade:reconnect` keeps existing Cloud SQL data and indexes intact, recreates
-the logical slot and subscription with `copy_data = false`, and runs
-`readreplicate:repair -- --apply` across every subscribed table to patch only
-the rows changed during the upgrade window.
+`upgrade:teardown` records a `delta_files` high-water mark (`max(id) - 50000`)
+before dropping the slot. `upgrade:reconnect` keeps existing Cloud SQL data and
+indexes intact, recreates the logical slot and subscription with
+`copy_data = false`, and runs `readreplicate:repair -- --apply` across every
+subscribed table (passing `--since-id` automatically for `delta_files` unless
+`--full-hash` is given) to patch only the rows changed during the upgrade window.
 
 If you ever need a full dump-and-reload (for example on a brand-new or wiped
 Cloud SQL target), use the fallback:
@@ -70,8 +72,10 @@ for single-column integer PK tables such as `delta_files`, `version_files`,
 inserts, overwrites or deletes only the rows that differ, one transaction per
 table, while the subscription keeps streaming. Readers never see an empty table,
 and row-count matches do not hide updated rows. It touches every subscribed
-table in state `r` by default; pass `--tables a,b` or `--skip a,b` to limit the
-set. Rows that changed during the repair are reported; run it again to settle
+table in state `r` by default; pass `--tables a,b`, `--skip a,b`, or
+`--since-id table=id,...` to limit the set or use fast key-only `Index Only Scan`
+checksums below an ID cutoff (while keeping full row md5 hashing at and above the
+cutoff). Rows that changed during the repair are reported; run it again to settle
 them.
 
 ## Release reconciliation

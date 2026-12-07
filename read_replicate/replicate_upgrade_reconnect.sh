@@ -60,9 +60,33 @@ fi
 echo "==> Step 1/2: Recreating slot + subscription without wiping replica data..."
 READ_REPLICA_SUBSCRIPTION_ONLY=1 bash "${SCRIPT_DIR}/replicate_to_replica.sh"
 
+UPGRADE_STATE_FILE="${READ_REPLICA_UPGRADE_STATE_FILE:-${TMPDIR:-/tmp}/capgo-readreplicate-upgrade-since-ids.txt}"
+FULL_HASH=false
+HAS_EXPLICIT_SINCE_ID=false
+REPAIR_ARGS=()
+for arg in "$@"; do
+  if [[ "$arg" == "--full-hash" ]]; then
+    FULL_HASH=true
+    continue
+  fi
+  if [[ "$arg" == "--since-id" ]]; then
+    HAS_EXPLICIT_SINCE_ID=true
+  fi
+  REPAIR_ARGS+=("$arg")
+done
+
+if [[ "$FULL_HASH" != "true" && "$HAS_EXPLICIT_SINCE_ID" != "true" && -s "$UPGRADE_STATE_FILE" ]]; then
+  SAVED_SINCE_IDS="$(tr -d '[:space:]' < "$UPGRADE_STATE_FILE")"
+  if [[ -n "$SAVED_SINCE_IDS" ]]; then
+    echo "==> Using teardown watermark from ${UPGRADE_STATE_FILE}: --since-id ${SAVED_SINCE_IDS}"
+    REPAIR_ARGS+=("--since-id" "$SAVED_SINCE_IDS")
+  fi
+fi
+
 echo ""
 echo "==> Step 2/2: Repairing rows missed during the upgrade window..."
-bash "${SCRIPT_DIR}/replicate_repair.sh" --apply "$@"
+bash "${SCRIPT_DIR}/replicate_repair.sh" --apply ${REPAIR_ARGS[@]+"${REPAIR_ARGS[@]}"}
+rm -f "$UPGRADE_STATE_FILE"
 
 echo ""
 echo "Fast reconnect complete. Verify lag / active slot with:"
