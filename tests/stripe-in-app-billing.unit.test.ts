@@ -721,3 +721,238 @@ it.each([
   for (const phase of phases)
     expect(phase.metadata).toMatchObject({ capgo_currency_transition: '', capgo_currency_transition_end: '', capgo_currency_replaces: 'sub_previous' })
 })
+
+describe('schedule-managed subscription cancel and resume', () => {
+  it('releases a non-currency active schedule before canceling at period end', async () => {
+    const periodEnd = Math.floor(Date.now() / 1000) + 30 * 86400
+    let released = false
+    const stripe = {
+      ...createStripe(),
+      subscriptionSchedules: {
+        retrieve: vi.fn(async () => ({ id: 'sub_sched_example', status: released ? 'released' : 'active', end_behavior: 'release', metadata: {} })),
+        release: vi.fn(async () => {
+          released = true
+          return { id: 'sub_sched_example', status: 'released' }
+        }),
+        update: vi.fn(),
+      },
+    }
+    mockActiveSubscription('sub_123')
+    stripe.subscriptions.retrieve.mockImplementation(async () => ({
+      id: 'sub_123',
+      status: 'active',
+      currency: 'usd',
+      schedule: released ? null : 'sub_sched_example',
+      cancel_at_period_end: released,
+      cancel_at: released ? periodEnd : null,
+      metadata: {},
+      discounts: [],
+      items: { data: [{ price: { id: 'price_example' }, current_period_end: periodEnd, discounts: [] }] },
+    }))
+    stripe.subscriptions.update.mockImplementation(async (_id, params) => {
+      if (!released && params.cancel_at_period_end)
+        throw Object.assign(new Error('The subscription is managed by the subscription schedule `sub_sched_example`, and updating any cancelation behavior directly is not allowed. Please update the schedule instead.'), { type: 'StripeInvalidRequestError' })
+      return { id: 'sub_123', status: 'active', currency: 'usd', ...params }
+    })
+
+    const summary = await scheduleSubscriptionCancel(createContext(), createBillingContext(stripe), 'too_expensive', 'Moving off plan')
+
+    expect(stripe.subscriptionSchedules.release).toHaveBeenCalledWith('sub_sched_example', {}, expect.anything())
+    expect(stripe.subscriptionSchedules.update).not.toHaveBeenCalled()
+    expect(stripe.subscriptions.update).toHaveBeenCalledWith('sub_123', {
+      cancel_at_period_end: true,
+      metadata: { capgo_currency_transition: '', capgo_currency_transition_end: '' },
+      cancellation_details: { feedback: 'too_expensive', comment: 'Moving off plan' },
+    })
+    expect(mocks.syncSubscriptionData).toHaveBeenCalledWith(expect.anything(), 'cus_123', 'sub_123')
+    expect(summary).toMatchObject({ cancelAtPeriodEnd: true, cancelAt: new Date(periodEnd * 1000).toISOString() })
+  })
+
+  it('continues canceling when the schedule was released concurrently', async () => {
+    const periodEnd = Math.floor(Date.now() / 1000) + 30 * 86400
+    let released = false
+    const stripe = {
+      ...createStripe(),
+      subscriptionSchedules: {
+        retrieve: vi.fn(async () => ({ id: 'sub_sched_example', status: released ? 'released' : 'active', end_behavior: 'release', metadata: {} })),
+        release: vi.fn(async () => {
+          released = true
+          throw new Error('This subscription schedule has already been released.')
+        }),
+        update: vi.fn(),
+      },
+    }
+    mockActiveSubscription('sub_123')
+    stripe.subscriptions.retrieve.mockResolvedValue({
+      id: 'sub_123',
+      status: 'active',
+      currency: 'usd',
+      schedule: 'sub_sched_example',
+      cancel_at_period_end: true,
+      cancel_at: periodEnd,
+      metadata: {},
+      discounts: [],
+      items: { data: [{ price: { id: 'price_example' }, current_period_end: periodEnd, discounts: [] }] },
+    })
+
+    await scheduleSubscriptionCancel(createContext(), createBillingContext(stripe), 'unused')
+
+    expect(stripe.subscriptionSchedules.release).toHaveBeenCalledWith('sub_sched_example', {}, expect.anything())
+    expect(stripe.subscriptions.update).toHaveBeenCalledWith('sub_123', expect.objectContaining({ cancel_at_period_end: true }))
+  })
+
+  it('still fails cancel when releasing an active schedule fails', async () => {
+    const periodEnd = Math.floor(Date.now() / 1000) + 30 * 86400
+    const stripe = {
+      ...createStripe(),
+      subscriptionSchedules: {
+        retrieve: vi.fn(async () => ({ id: 'sub_sched_example', status: 'active', end_behavior: 'release', metadata: {} })),
+        release: vi.fn(async () => { throw new Error('stripe unavailable') }),
+        update: vi.fn(),
+      },
+    }
+    mockActiveSubscription('sub_123')
+    stripe.subscriptions.retrieve.mockResolvedValue({
+      id: 'sub_123',
+      status: 'active',
+      currency: 'usd',
+      schedule: 'sub_sched_example',
+      cancel_at_period_end: false,
+      cancel_at: null,
+      metadata: {},
+      discounts: [],
+      items: { data: [{ price: { id: 'price_example' }, current_period_end: periodEnd, discounts: [] }] },
+    })
+
+    await expect(scheduleSubscriptionCancel(createContext(), createBillingContext(stripe), 'unused')).rejects.toThrow('stripe unavailable')
+    expect(stripe.subscriptions.update).not.toHaveBeenCalled()
+  })
+
+  it('completes currency-schedule cancel when Stripe rejects direct cancellation_details updates', async () => {
+    const periodEnd = Math.floor(Date.now() / 1000) + 30 * 86400
+    const discountEnd = periodEnd - 15 * 86400
+    const schedule = {
+      id: 'sub_sched_currency',
+      status: 'active',
+      subscription: 'sub_123',
+      end_behavior: 'release',
+      metadata: { capgo_currency_replaces: 'sub_previous' },
+      current_phase: { start_date: periodEnd - 30 * 86400 },
+      phases: [{ end_date: discountEnd }, { end_date: periodEnd }],
+    }
+    const stripe = {
+      ...createStripe(),
+      subscriptionSchedules: {
+        retrieve: vi.fn(async () => schedule),
+        update: vi.fn(async (_id, params) => Object.assign(schedule, params)),
+        release: vi.fn(),
+      },
+    }
+    mockActiveSubscription('sub_123')
+    stripe.subscriptions.retrieve.mockResolvedValue({
+      id: 'sub_123',
+      status: 'active',
+      currency: 'eur',
+      schedule: 'sub_sched_currency',
+      cancel_at_period_end: false,
+      cancel_at: null,
+      metadata: { capgo_currency_replaces: 'sub_previous' },
+      discounts: [{ id: 'di_example', end: discountEnd, source: { coupon: { metadata: {} } } }],
+      items: { data: [{ price: { id: 'price_example' }, current_period_end: periodEnd }] },
+    })
+    stripe.subscriptions.update.mockRejectedValue(Object.assign(
+      new Error('The subscription is managed by the subscription schedule `sub_sched_currency`, and updating any cancelation behavior directly is not allowed. Please update the schedule instead.'),
+      { type: 'StripeInvalidRequestError' },
+    ))
+
+    const summary = await scheduleSubscriptionCancel(createContext(), createBillingContext(stripe), 'too_expensive')
+
+    expect(stripe.subscriptionSchedules.release).not.toHaveBeenCalled()
+    expect(stripe.subscriptionSchedules.update).toHaveBeenCalledWith('sub_sched_currency', expect.objectContaining({ end_behavior: 'cancel' }), expect.anything())
+    expect(mocks.syncSubscriptionData).toHaveBeenCalledWith(expect.anything(), 'cus_123', 'sub_123')
+    expect(summary).toMatchObject({ cancelAt: new Date(periodEnd * 1000).toISOString() })
+  })
+
+  it('resumes a non-currency active schedule by updating end_behavior without dropping future phases', async () => {
+    const periodEnd = Math.floor(Date.now() / 1000) + 30 * 86400
+    const schedule = { id: 'sub_sched_example', status: 'active', end_behavior: 'cancel', metadata: {} }
+    const stripe = {
+      ...createStripe(),
+      subscriptionSchedules: {
+        retrieve: vi.fn(async () => schedule),
+        update: vi.fn(async (_id, params) => Object.assign(schedule, params)),
+        release: vi.fn(),
+      },
+    }
+    mockActiveSubscription('sub_123')
+    stripe.subscriptions.retrieve.mockResolvedValue({
+      id: 'sub_123',
+      status: 'active',
+      currency: 'usd',
+      schedule: 'sub_sched_example',
+      cancel_at_period_end: false,
+      cancel_at: null,
+      metadata: {},
+      discounts: [],
+      items: { data: [{ price: { id: 'price_example' }, current_period_end: periodEnd, discounts: [] }] },
+    })
+    stripe.subscriptions.update
+      .mockRejectedValueOnce(Object.assign(
+        new Error('The subscription is managed by the subscription schedule `sub_sched_example`, and updating any cancelation behavior directly is not allowed. Please update the schedule instead.'),
+        { type: 'StripeInvalidRequestError' },
+      ))
+      .mockResolvedValueOnce({ id: 'sub_123', status: 'active', currency: 'usd' })
+
+    const summary = await resumeSubscription(createContext(), createBillingContext(stripe))
+
+    expect(stripe.subscriptionSchedules.release).not.toHaveBeenCalled()
+    expect(stripe.subscriptionSchedules.update).toHaveBeenCalledWith('sub_sched_example', { end_behavior: 'release' }, expect.anything())
+    expect(stripe.subscriptions.update).toHaveBeenNthCalledWith(1, 'sub_123', {
+      metadata: { capgo_currency_transition: '', capgo_currency_transition_end: '' },
+      cancellation_details: { feedback: '', comment: '' },
+    }, expect.anything())
+    expect(stripe.subscriptions.update).toHaveBeenNthCalledWith(2, 'sub_123', {
+      metadata: { capgo_currency_transition: '', capgo_currency_transition_end: '' },
+    }, expect.anything())
+    expect(stripe.customers.update).toHaveBeenCalledWith('cus_123', { metadata: { capgo_billing_currency: 'usd' } }, expect.anything())
+    expect(summary).toMatchObject({ status: 'active', cancelAt: null })
+  })
+
+  it('falls back to clearing subscription cancel fields on resume if the schedule was concurrently released', async () => {
+    const periodEnd = Math.floor(Date.now() / 1000) + 30 * 86400
+    let released = false
+    const stripe = {
+      ...createStripe(),
+      subscriptionSchedules: {
+        retrieve: vi.fn(async () => ({ id: 'sub_sched_example', status: released ? 'released' : 'active', end_behavior: 'cancel', metadata: {} })),
+        update: vi.fn(async () => {
+          released = true
+          throw new Error('Cannot update a released schedule')
+        }),
+        release: vi.fn(),
+      },
+    }
+    mockActiveSubscription('sub_123')
+    stripe.subscriptions.retrieve.mockResolvedValue({
+      id: 'sub_123',
+      status: 'active',
+      currency: 'usd',
+      schedule: 'sub_sched_example',
+      cancel_at_period_end: false,
+      cancel_at: null,
+      metadata: {},
+      discounts: [],
+      items: { data: [{ price: { id: 'price_example' }, current_period_end: periodEnd, discounts: [] }] },
+    })
+    stripe.subscriptions.update.mockResolvedValue({ id: 'sub_123', status: 'active', currency: 'usd' })
+
+    await resumeSubscription(createContext(), createBillingContext(stripe))
+
+    expect(stripe.subscriptions.update).toHaveBeenCalledWith('sub_123', {
+      cancel_at: '',
+      cancel_at_period_end: false,
+      metadata: { capgo_currency_transition: '', capgo_currency_transition_end: '' },
+      cancellation_details: { feedback: '', comment: '' },
+    }, expect.anything())
+  })
+})
