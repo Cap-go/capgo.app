@@ -75,6 +75,7 @@ describe('onboarding setup mode', () => {
     expect(shouldRedirectToAiOnboarding({ ...base, path: AI_ONBOARDING_PATH })).toBe(false)
     expect(shouldRedirectToAiOnboarding({ ...base, path: '/app/new' })).toBe(false)
     expect(shouldRedirectToAiOnboarding({ ...base, path: '/settings/organization/plans' })).toBe(false)
+    expect(shouldRedirectToAiOnboarding({ ...base, path: '/more' })).toBe(false)
   })
 
   it.concurrent('pre-fills a valid organization name', () => {

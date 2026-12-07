@@ -233,6 +233,10 @@ export function getOnboardingResumeRedirect(options: {
   // reachable without requiring them to dismiss onboarding first.
   if (/^\/settings\/organization\/(?:plans|billing|credits)(?:\/|$)/.test(options.path))
     return null
+  // The native More page holds help and log out. Its links go through openTab(),
+  // which still asks before leaving setup, so the page itself stays reachable.
+  if (options.path === '/more')
+    return null
   // The pending app already exists. Let the user open it, its devices, bundles,
   // and settings without bouncing back to Getting started.
   if (matchesAppPath(options.path, options.appId))
