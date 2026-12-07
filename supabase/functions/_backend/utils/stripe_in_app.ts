@@ -455,13 +455,13 @@ async function requireActiveSubscriptionId(c: Context, ctx: InAppBillingContext)
   return subscriptionId
 }
 
-function isScheduleCancelationUpdateError(error: unknown) {
+function isScheduleCancellationUpdateError(error: unknown) {
   if (!error || typeof error !== 'object')
     return false
   if ('type' in error && typeof error.type === 'string' && error.type !== 'StripeInvalidRequestError')
     return false
   const message = 'message' in error && typeof error.message === 'string' ? error.message : ''
-  return /managed by the subscription schedule/i.test(message) && /cancell?ation/i.test(message)
+  return /managed by the subscription schedule/i.test(message) && /cancel(?:l)?ation/i.test(message)
 }
 
 // Stripe rejects cancel_at_period_end on any subscription controlled by a schedule.
@@ -538,7 +538,7 @@ export async function scheduleSubscriptionCancel(c: Context, ctx: InAppBillingCo
       })
     }
     catch (error) {
-      if (!scheduled || !isScheduleCancelationUpdateError(error))
+      if (!scheduled || !isScheduleCancellationUpdateError(error))
         throw error
       // The currency replacement schedule already set end_behavior=cancel and cleared transition metadata.
       cloudlog({ requestId: c.get('requestId'), message: 'subscription cancellation details skipped for scheduled subscription', customerId: ctx.customerId, subscriptionId })
@@ -566,7 +566,7 @@ export async function resumeSubscription(c: Context, ctx: InAppBillingContext) {
       }, billingRequestOptions)
     }
     catch (error) {
-      if (!scheduled || !isScheduleCancelationUpdateError(error))
+      if (!scheduled || !isScheduleCancellationUpdateError(error))
         throw error
       // Schedule-managed subscriptions may reject direct cancellation_details updates; still clear transition metadata.
       cloudlog({ requestId: c.get('requestId'), message: 'subscription cancellation details reset skipped for scheduled subscription', customerId: ctx.customerId, subscriptionId })
