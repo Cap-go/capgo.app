@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Tab } from '~/components/comp_def'
-import { onClickOutside, onKeyStroke, useEventListener } from '@vueuse/core'
+import { onClickOutside, onKeyStroke } from '@vueuse/core'
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -9,6 +9,7 @@ import IconChevronsUpDown from '~icons/lucide/chevrons-up-down'
 import IconExternal from '~icons/lucide/external-link'
 import IconLogout from '~icons/lucide/log-out'
 import IconUser from '~icons/lucide/user-round-cog'
+import { useAnchorPlacement } from '~/composables/useAnchorPopover'
 import { useAppNavigation } from '~/composables/useAppNavigation'
 import { useMainStore } from '~/stores/main'
 import { allowOnboardingDashboardExploration } from '~/utils/onboardingRedirect'
@@ -34,7 +35,7 @@ const trigger = useTemplateRef<HTMLButtonElement>('trigger')
 const menu = useTemplateRef<HTMLElement>('menu')
 const open = ref(false)
 const isLoggingOut = ref(false)
-const menuStyle = ref<Record<string, string>>({})
+const menuWidth = ref('')
 const displayName = computed(() => `${main.user?.first_name ?? ''} ${main.user?.last_name ?? ''}`.trim())
 const triggerLabel = computed(() => [displayName.value, main.user?.email].filter(Boolean).join(', '))
 const acronym = computed(() => {
@@ -54,35 +55,31 @@ function close(restoreFocus = false) {
     trigger.value?.focus()
 }
 
-// The menu grows upward from the trigger, so cap it to the space above and scroll inside it on short screens.
-// The rail is too narrow for the menu, so in compact mode it opens beside the sidebar instead of above the trigger.
-function placeMenu() {
-  const rect = trigger.value?.getBoundingClientRect()
-  if (!rect)
-    return
-  const viewportMargin = 8
-  const sidebarRect = trigger.value?.closest('#sidebar')?.getBoundingClientRect()
-  if (!props.compact) {
-    // The sidebar clips overflow, so the expanded menu must fit between its top and the trigger.
-    const top = Math.max(sidebarRect?.top ?? 0, 0)
-    menuStyle.value = { maxHeight: `${Math.max(0, Math.round(rect.top - top - 6 - viewportMargin))}px` }
-    return
-  }
-  // The trigger is wider than the visible rail, so align on the sidebar edge.
-  const railRight = sidebarRect?.right ?? rect.right
-  menuStyle.value = {
-    left: `${Math.round(railRight + 8)}px`,
-    bottom: `${Math.round(window.innerHeight - rect.bottom)}px`,
-    maxHeight: `${Math.max(0, Math.round(rect.bottom - viewportMargin))}px`,
-  }
-}
+// Shared placement (useAnchorPlacement), teleported so the sidebar never clips it, with its height
+// capped to the viewport and an internal scroll on short screens. Expanded: above the trigger
+// (`below` flips up because the trigger sits at the bottom). Rail: beside the sidebar edge.
+const { style: menuStyle, update: placeMenu } = useAnchorPlacement({
+  anchor: () => trigger.value,
+  sideAnchor: () => {
+    const rail = trigger.value?.closest('#sidebar')
+    return rail instanceof HTMLElement ? rail : null
+  },
+  panelRef: menu,
+  active: () => open.value,
+  defaultWidth: 240,
+  side: () => props.compact ? 'end' : 'below',
+  margin: 8,
+})
 
 async function toggle() {
   open.value = !open.value
   if (!open.value)
     return
+  // Expanded mode matches the trigger width, as when the menu sat inside the sidebar.
+  menuWidth.value = props.compact ? '' : `${trigger.value?.offsetWidth ?? 240}px`
   placeMenu()
   await nextTick()
+  placeMenu()
   menu.value?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
 }
 
@@ -90,11 +87,6 @@ onClickOutside(menu, () => close(), { ignore: [trigger] })
 onKeyStroke('Escape', () => {
   if (open.value)
     close(true)
-})
-// Mobile browsers fire resize when the URL bar moves, so only reposition instead of closing.
-useEventListener(window, 'resize', () => {
-  if (open.value)
-    placeMenu()
 })
 watch(() => route.fullPath, () => close())
 // Rail and expanded layouts place the menu differently, so close it when the layout switches.
@@ -193,15 +185,15 @@ async function logOut() {
       </span>
       <IconChevronsUpDown class="mr-3 size-4 shrink-0 text-slate-400" aria-hidden="true" />
     </button>
-    <Teleport to="body" :disabled="!props.compact">
+    <Teleport to="body">
       <div
         v-if="open"
         ref="menu"
         role="menu"
         data-test="sidebar-account-menu"
-        class="p-1.5 overflow-y-auto overscroll-contain rounded-xl border border-slate-600/70 bg-slate-800 text-slate-200 shadow-2xl shadow-black/40"
-        :class="props.compact ? 'fixed z-[100] w-60' : 'absolute inset-x-0 bottom-full mb-1.5 z-50'"
-        :style="menuStyle"
+        class="fixed z-[100] p-1.5 overflow-y-auto overscroll-contain rounded-xl border border-slate-600/70 bg-slate-800 text-slate-200 shadow-2xl shadow-black/40"
+        :class="{ 'w-60': props.compact }"
+        :style="[menuStyle, menuWidth ? { width: menuWidth } : {}]"
         @keydown="onMenuKeydown"
         @focusout="onMenuFocusout"
       >

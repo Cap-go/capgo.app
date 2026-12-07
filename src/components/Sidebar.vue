@@ -27,7 +27,8 @@ const {
   spoofLoading,
 } = useAppNavigation({ onNavigate: () => emit('closeSidebar') })
 
-onClickOutside(sidebar, () => emit('closeSidebar'))
+// The account menu is teleported to the body, so clicks inside it are not outside the drawer.
+onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="sidebar-account-menu"]'] })
 </script>
 
 <template>

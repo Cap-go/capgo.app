@@ -154,4 +154,30 @@ test.describe('Desktop sidebar collapse', () => {
     await page.locator('[data-test="sidebar-account"]').click()
     await expect(page.locator('[data-test="sidebar-account-menu"]').getByRole('menuitem', { name: /refer & earn/i })).toBeVisible()
   })
+
+  test('keeps every account menu item reachable on a short landscape phone', async ({ page }) => {
+    await page.setViewportSize({ width: 667, height: 375 })
+    await dismissSupportPrompt(page)
+    await page.locator('[data-test="sidebar-mobile-toggle"]').click()
+    await expect(page.locator('#sidebar')).toBeInViewport()
+
+    await page.locator('[data-test="sidebar-account"]').click()
+    const menu = page.locator('[data-test="sidebar-account-menu"]')
+    await expect(menu).toBeVisible()
+    const menuBox = await menu.boundingBox()
+    expect(menuBox).toBeTruthy()
+    expect(menuBox!.y).toBeGreaterThanOrEqual(0)
+    expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(375)
+
+    // The menu scrolls inside itself, so its first and last items can both be reached.
+    for (const item of [menu.locator('[data-test="sidebar-account-settings"]'), menu.locator('[data-test="sidebar-sign-out"]')]) {
+      await item.scrollIntoViewIfNeeded()
+      await expect(item).toBeInViewport()
+    }
+
+    // The menu is teleported out of the drawer; clicking it must not count as an outside click.
+    await menu.getByRole('menuitem', { name: /what's new/i }).click()
+    await expect(page).toHaveURL(/\/changelog\/?$/)
+    await expect(page.locator('#sidebar')).not.toBeInViewport()
+  })
 })
