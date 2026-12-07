@@ -43,6 +43,53 @@ async function createPrivateChannel(channelName: string) {
   return channel!
 }
 
+async function createChannelAdminApiKey(channelRbacIds: string[], label: string) {
+  const supabase = getSupabaseClient()
+  const { data: app, error: appError } = await supabase
+    .from('apps')
+    .select('id')
+    .eq('app_id', APPNAME)
+    .single()
+  expect(appError).toBeNull()
+  expect(app?.id).toBeTruthy()
+
+  const { data: channelAdminRole, error: roleError } = await supabase
+    .from('roles')
+    .select('id')
+    .eq('name', 'channel_admin')
+    .eq('scope_type', 'channel')
+    .single()
+  expect(roleError).toBeNull()
+  expect(channelAdminRole?.id).toBeTruthy()
+
+  const key = `public-legacy-${label}-${randomUUID()}`
+  const apiKey = await createDirectApiKeyWithBindings({
+    key,
+    name: `Public legacy ${label}`,
+    orgId: ORG_ID,
+    roleName: 'org_member',
+  })
+  const resolvedKey = apiKey.key ?? key
+
+  const { error: bindingError } = await supabase
+    .from('role_bindings')
+    .insert(channelRbacIds.map(channelRbacId => ({
+      principal_type: 'apikey',
+      principal_id: apiKey.rbac_id,
+      role_id: channelAdminRole!.id,
+      scope_type: 'channel',
+      org_id: ORG_ID,
+      app_id: app!.id,
+      channel_id: channelRbacId,
+      granted_by: apiKey.user_id,
+      reason: `Public device API legacy reconciliation (${label})`,
+      is_direct: true,
+    })))
+  expect(bindingError).toBeNull()
+
+  return { apiKey, resolvedKey }
+}
+
 beforeAll(async () => {
   await resetAndSeedAppData(APPNAME)
 })
@@ -237,6 +284,135 @@ describe('[POST] /private/channel_device RBAC', () => {
       })
     }
     finally {
+      await supabase.from('role_bindings').delete().eq('principal_id', apiKey.rbac_id)
+      await supabase.from('apikeys').delete().eq('id', apiKey.id)
+    }
+  })
+
+  it('rejects POST /device when a hidden legacy override exists in another channel the API key cannot read or manage', async () => {
+    const supabase = getSupabaseClient()
+    const targetChannelName = `public-target-${randomUUID().slice(0, 8)}`
+    const otherChannelName = `public-other-${randomUUID().slice(0, 8)}`
+    const targetChannel = await createPrivateChannel(targetChannelName)
+    const otherChannel = await createPrivateChannel(otherChannelName)
+    const deviceId = randomUUID().toLowerCase()
+    const legacyDeviceId = deviceId.toUpperCase()
+    const { apiKey, resolvedKey } = await createChannelAdminApiKey([targetChannel.rbac_id], 'denied')
+
+    try {
+      const { error: seedLegacyError } = await supabase
+        .from('channel_devices')
+        .insert({
+          app_id: APPNAME,
+          channel_id: otherChannel.id,
+          device_id: legacyDeviceId,
+          owner_org: ORG_ID,
+          is_self_set: false,
+        })
+      expect(seedLegacyError).toBeNull()
+
+      const { data: canReadOther } = await supabase.rpc('rbac_check_permission_direct' as any, {
+        p_permission_key: 'channel.read_forced_devices',
+        p_user_id: apiKey.user_id,
+        p_org_id: ORG_ID,
+        p_app_id: APPNAME,
+        p_channel_id: otherChannel.id,
+        p_apikey: resolvedKey,
+      })
+      const { data: canManageOther } = await supabase.rpc('rbac_check_permission_direct' as any, {
+        p_permission_key: 'channel.manage_forced_devices',
+        p_user_id: apiKey.user_id,
+        p_org_id: ORG_ID,
+        p_app_id: APPNAME,
+        p_channel_id: otherChannel.id,
+        p_apikey: resolvedKey,
+      })
+      expect(canReadOther).toBe(false)
+      expect(canManageOther).toBe(false)
+
+      const response = await fetch(getEndpointUrl('/device'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': resolvedKey,
+        },
+        body: JSON.stringify({
+          app_id: APPNAME,
+          device_id: legacyDeviceId,
+          channel: targetChannelName,
+        }),
+      })
+      const responseBody = await response.json().catch(() => null)
+      expect(response.status, JSON.stringify(responseBody)).toBe(403)
+      expect(responseBody).toMatchObject({ error: 'cannot_access_channel' })
+
+      const { data: rows, error: rowsError } = await supabase
+        .from('channel_devices')
+        .select('device_id, channel_id')
+        .eq('app_id', APPNAME)
+        .in('device_id', [deviceId, legacyDeviceId])
+      expect(rowsError).toBeNull()
+      expect(rows).toEqual([
+        { device_id: legacyDeviceId, channel_id: otherChannel.id },
+      ])
+    }
+    finally {
+      await supabase.from('channel_devices').delete().eq('app_id', APPNAME).in('device_id', [deviceId, legacyDeviceId])
+      await supabase.from('role_bindings').delete().eq('principal_id', apiKey.rbac_id)
+      await supabase.from('apikeys').delete().eq('id', apiKey.id)
+    }
+  })
+
+  it('reconciles a legacy uppercase override via POST /device when the API key can manage both channels', async () => {
+    const supabase = getSupabaseClient()
+    const targetChannelName = `public-reconcile-target-${randomUUID().slice(0, 8)}`
+    const otherChannelName = `public-reconcile-other-${randomUUID().slice(0, 8)}`
+    const targetChannel = await createPrivateChannel(targetChannelName)
+    const otherChannel = await createPrivateChannel(otherChannelName)
+    const deviceId = randomUUID().toLowerCase()
+    const legacyDeviceId = deviceId.toUpperCase()
+    const { apiKey, resolvedKey } = await createChannelAdminApiKey([targetChannel.rbac_id, otherChannel.rbac_id], 'allowed')
+
+    try {
+      const { error: seedLegacyError } = await supabase
+        .from('channel_devices')
+        .insert({
+          app_id: APPNAME,
+          channel_id: otherChannel.id,
+          device_id: legacyDeviceId,
+          owner_org: ORG_ID,
+          is_self_set: false,
+        })
+      expect(seedLegacyError).toBeNull()
+
+      const response = await fetch(getEndpointUrl('/device'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': resolvedKey,
+        },
+        body: JSON.stringify({
+          app_id: APPNAME,
+          device_id: legacyDeviceId,
+          channel: targetChannelName,
+        }),
+      })
+      const responseBody = await response.json().catch(() => null)
+      expect(response.status, JSON.stringify(responseBody)).toBe(200)
+      expect(responseBody).toEqual({ status: 'ok' })
+
+      const { data: rows, error: rowsError } = await supabase
+        .from('channel_devices')
+        .select('device_id, channel_id')
+        .eq('app_id', APPNAME)
+        .in('device_id', [deviceId, legacyDeviceId])
+      expect(rowsError).toBeNull()
+      expect(rows).toEqual([
+        { device_id: deviceId, channel_id: targetChannel.id },
+      ])
+    }
+    finally {
+      await supabase.from('channel_devices').delete().eq('app_id', APPNAME).in('device_id', [deviceId, legacyDeviceId])
       await supabase.from('role_bindings').delete().eq('principal_id', apiKey.rbac_id)
       await supabase.from('apikeys').delete().eq('id', apiKey.id)
     }
