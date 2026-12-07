@@ -385,12 +385,15 @@ describe('HistoryTable & ChannelHistoryTable product rules', () => {
     actionCol.onClick(latestRows[0])
     expect(mocks.toastError).toHaveBeenCalledWith(messages['version-deleted-cannot-rollback'])
 
-    // Sorting by version.name maps cleanly to version_id and triggers a refetch.
+    // Embedded bundle names cannot be server-ordered cleanly; only deploy date is sortable.
+    expect(latestColumns.find(col => col.key === 'version.name')?.sortable).toBe(false)
+
+    // Sorting by deployed_at updates sort state without mutating computed and triggers a refetch.
     triggerColumnsUpdate?.(latestColumns.map(col => (
-      col.key === 'version.name' ? { ...col, sortable: 'asc' } : (col.key === 'deployed_at' ? { ...col, sortable: true } : col)
+      col.key === 'deployed_at' ? { ...col, sortable: 'asc' } : col
     )))
     await flushPromises()
-    expect(orders.at(-1)).toEqual(['version_id', true])
+    expect(orders.at(-1)).toEqual(['deployed_at', true])
   })
 
   it('ChannelHistoryTable updates sort via handleColumnsUpdate and resets page to 1 when searching', async () => {

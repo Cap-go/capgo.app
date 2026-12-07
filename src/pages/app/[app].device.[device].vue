@@ -2,7 +2,7 @@
 import type { Database } from '~/types/database.types'
 import { greaterThan, parse } from '@std/semver'
 import { computedAsync, onClickOutside } from '@vueuse/core'
-import { computed, ref, watchEffect } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -180,6 +180,7 @@ async function getDevice(appId = packageId.value, deviceId = id.value, loadGen =
     && appDetailStore.currentDevice.app_id === appId
   ) {
     applyDeviceDisplay(appDetailStore.currentDevice, deviceId, false)
+    await getVersionInfo(appId, deviceId, loadGen)
     return
   }
 
@@ -393,21 +394,25 @@ async function onSelectChannel(value: string) {
   }
 }
 
-watchEffect(async () => {
-  if (route.path.includes('/device/') && !route.path.includes('/deployments') && !route.path.includes('/logs')) {
-    const nextAppId = route.params.app as string
-    const nextDeviceId = (route.params.device as string).toLowerCase()
-    const changedTarget = packageId.value !== nextAppId || id.value !== nextDeviceId
-    packageId.value = nextAppId
-    id.value = nextDeviceId
-    await loadData(changedTarget)
-    if (packageId.value !== nextAppId || id.value !== nextDeviceId)
-      return
-    if (!displayStore.NavTitle)
-      displayStore.NavTitle = t('device')
-    displayStore.defaultBack = `/app/${nextAppId}/devices`
-  }
-})
+watch(
+  () => [route.path, route.params.app, route.params.device] as const,
+  async ([path, appParam, deviceParam]) => {
+    if (path.includes('/device/') && !path.includes('/deployments') && !path.includes('/logs')) {
+      const nextAppId = appParam as string
+      const nextDeviceId = (deviceParam as string).toLowerCase()
+      const changedTarget = packageId.value !== nextAppId || id.value !== nextDeviceId
+      packageId.value = nextAppId
+      id.value = nextDeviceId
+      await loadData(changedTarget)
+      if (packageId.value !== nextAppId || id.value !== nextDeviceId)
+        return
+      if (!displayStore.NavTitle)
+        displayStore.NavTitle = t('device')
+      displayStore.defaultBack = `/app/${nextAppId}/devices`
+    }
+  },
+  { immediate: true },
+)
 
 function openChannel() {
   if (packageId.value && channelDevice.value?.id)

@@ -152,7 +152,7 @@ const columns = computed<TableColumn[]>(() => {
       label: t('bundle-number'),
       key: 'version.name',
       mobile: true,
-      sortable: sort.value['version.name'] ?? true,
+      sortable: false,
       displayFunction: item => item.version.name,
       onClick: (item: DeployHistory) => openOneVersion(item),
     },
@@ -271,15 +271,13 @@ async function fetchChannelHistory(
     )
   `
 
-  const sortKey = Object.keys(sort.value)[0]
-  const orderColumn = sortKey === 'version.name' ? 'version_id' : 'deployed_at'
-  const ascending = Object.values(sort.value)[0] === 'asc'
+  const ascending = sort.value.deployed_at === 'asc'
 
   let query = capgo
     .from('deploy_history')
     .select(selectFields, { count: 'exact' })
     .eq('app_id', requestedAppId)
-    .order(orderColumn, { ascending })
+    .order('deployed_at', { ascending })
 
   if (requestedChannelId) {
     query = query.eq('channel_id', requestedChannelId)
