@@ -53,7 +53,8 @@ const DRIZZLE_ERROR_NAMES = new Set(['DrizzleError', 'DrizzleQueryError', 'Trans
 const DATABASE_MESSAGE_RE = /Failed query:|(?:FROM|INTO|UPDATE|SELECT|INSERT|DELETE)\s+(?:[\w"$]+\.)?[\w"$]+|relation\s+"[^"]+"\s+does not exist|Connection terminated unexpectedly|timeout exceeded when trying to connect|too many clients already|canceling statement due to/i
 
 const PG_CONNECTION_MESSAGE_PATTERNS = [
-  /postgres(?:ql)?(?:[.:@/\s]|$|-)|hyperdrive|pgbouncer|db\.[\w.-]+\.supabase\.(?:co|com)|neon\.tech|\.pooler\.|aws-.*-pooler|encountered a connection error|not queryable/i,
+  /postgres(?:ql)?(?:[.:@/\s]|$|-)|hyperdrive|pgbouncer|encountered a connection error|not queryable/i,
+  /db\.[\w.-]+\.supabase\.(?:co|com)|neon\.tech|\.pooler\.|aws-.*-pooler/i,
   /server login has been failing, cached error:|server_login_retry/i,
   SERVER_CLOSED_UNEXPECTEDLY_RE,
   PG_BACKEND_UNAVAILABLE_RE,
