@@ -22,9 +22,9 @@ import IconPlay from '~icons/heroicons/play-20-solid'
 import IconQrCode from '~icons/heroicons/qr-code-20-solid'
 import IconRectangleStack from '~icons/heroicons/rectangle-stack-20-solid'
 import IconTrash from '~icons/heroicons/trash-20-solid'
-import { buildChannelPreviewLatestOptions, normalizeScannedPreviewValue, parsePreviewDeepLink } from '~/services/previewLinks'
 import { useNativeChrome } from '~/composables/useNativeChrome'
 import { useConsole } from '~/services/console'
+import { buildChannelPreviewLatestOptions, normalizeScannedPreviewValue, parsePreviewDeepLink } from '~/services/previewLinks'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
 import { buildChannelPreviewSubdomain, buildPreviewSubdomain, parsePreviewHostname } from '../../shared/preview-subdomain.ts'
@@ -427,13 +427,11 @@ onMounted(async () => {
   displayStore.defaultBack = main.auth ? '/apps' : '/login'
   // Guest routes skip the auth guard, so a cold deep link has not loaded the session yet.
   if (!signedIn.value) {
-    void useConsole().auth.getSession()
-      .then(({ data }) => {
-        signedIn.value = !!data.session
-        if (signedIn.value)
-          displayStore.defaultBack = '/apps'
-      })
-      .catch(() => {})
+    void useConsole().auth.getSession().then(({ data }) => {
+      signedIn.value = !!data.session
+      if (signedIn.value)
+        displayStore.defaultBack = '/apps'
+    }).catch(() => {})
   }
   debugLog('scan page mounted', { isNativePlatform, previewQuery: route.query.preview })
 

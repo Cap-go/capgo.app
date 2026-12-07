@@ -1,6 +1,6 @@
 import type { PluginListenerHandle } from '@capacitor/core'
-import type { Ref } from 'vue'
 import type { NativeNavigationNavbarSegmentGroup, NativeNavigationTab } from '@capgo/capacitor-native-navigation'
+import type { Ref } from 'vue'
 import type { Tab } from '~/components/comp_def'
 import { ActionSheet, ActionSheetButtonStyle } from '@capacitor/action-sheet'
 import { App } from '@capacitor/app'
