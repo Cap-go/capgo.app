@@ -319,7 +319,7 @@ function displayValueKey(elem: ExtendedAuditLog, col: TableColumn): string {
   }
 }
 
-const activeSort = computed(() => {
+const activeSort = computed<{ key: 'created_at' | 'table_name' | 'operation', ascending: boolean }>(() => {
   const activeColumn = columns.value.find(col => col.sortable === 'asc' || col.sortable === 'desc')
   if (activeColumn && (activeColumn.key === 'created_at' || activeColumn.key === 'table_name' || activeColumn.key === 'operation')) {
     return {
@@ -328,7 +328,7 @@ const activeSort = computed(() => {
     }
   }
   return {
-    key: 'created_at' as const,
+    key: 'created_at',
     ascending: false,
   }
 })
@@ -349,42 +349,69 @@ async function loadMembers(expectedOrgId: string) {
   }
 }
 
+function buildAuditLogsQuery(requestedOrgId: string, sort: { key: 'created_at' | 'table_name' | 'operation', ascending: boolean }) {
+  // Estimated: exact up to PostgREST's row cap, planner estimate beyond it, so a
+  // large organization's audit trail is never counted row by row per page.
+  let query = capgo
+    .from('audit_logs')
+    .select('*', { count: 'estimated' })
+    .eq('org_id', requestedOrgId)
+    .order(sort.key, { ascending: sort.ascending })
+  if (sort.key !== 'created_at')
+    query = query.order('created_at', { ascending: false })
+
+  if (activeFilters.value && activeFilters.value.length > 0) {
+    const filterConditions = activeFilters.value.map(f => `and(table_name.eq.${f.table},operation.eq.${f.operation})`)
+    query = query.or(filterConditions.join(','))
+  }
+
+  if (search.value)
+    query = query.ilike('record_id', `%${search.value}%`)
+
+  return query
+}
+
+function attachAuditLogMembers(rows: ExtendedAuditLog[]) {
+  for (const item of rows) {
+    if (item.actor_type !== 'user')
+      continue
+    const memberId = item.actor_user_id || item.user_id
+    const member = memberId ? membersMap.value.get(memberId) : undefined
+    if (member)
+      item.user = member
+  }
+}
+
+function applyAuditLogPage(rows: ExtendedAuditLog[], count: number | null, append: boolean) {
+  if (append) {
+    const seenIds = new Set(auditLogs.value.map(item => item.id))
+    const nextRows = rows.filter(item => !seenIds.has(item.id))
+    auditLogs.value = [...auditLogs.value, ...nextRows]
+  }
+  else {
+    auditLogs.value = rows
+  }
+  total.value = count ?? auditLogs.value.length
+  hasMore.value = rows.length === pageSize && (total.value === 0 || auditLogs.value.length < total.value)
+}
+
 async function fetchAuditLogs({ append = false } = {}) {
   const requestId = ++latestFetchId
   const requestedOrgId = props.orgId
   const requestedPage = currentPage.value
   const sort = activeSort.value
+  const isCurrent = () => requestId === latestFetchId && props.orgId === requestedOrgId
   isLoading.value = true
   try {
     await loadMembers(requestedOrgId)
-    if (requestId !== latestFetchId || props.orgId !== requestedOrgId)
+    if (!isCurrent())
       return
 
-    // Estimated: exact up to PostgREST's row cap, planner estimate beyond it, so a
-    // large organization's audit trail is never counted row by row per page.
-    let query = capgo
-      .from('audit_logs')
-      .select('*', { count: 'estimated' })
-      .eq('org_id', requestedOrgId)
-      .order(sort.key, { ascending: sort.ascending })
-    if (sort.key !== 'created_at')
-      query = query.order('created_at', { ascending: false })
-
-    // Apply filters if any are active
-    if (activeFilters.value && activeFilters.value.length > 0) {
-      // Build OR conditions for the filters
-      const filterConditions = activeFilters.value.map(f => `and(table_name.eq.${f.table},operation.eq.${f.operation})`)
-      query = query.or(filterConditions.join(','))
-    }
-
-    if (search.value) {
-      query = query.ilike('record_id', `%${search.value}%`)
-    }
-
+    const query = buildAuditLogsQuery(requestedOrgId, sort)
     const { data, error, count } = await query
       .range((requestedPage - 1) * pageSize, requestedPage * pageSize - 1)
 
-    if (requestId !== latestFetchId || props.orgId !== requestedOrgId)
+    if (!isCurrent())
       return
 
     if (error) {
@@ -396,32 +423,11 @@ async function fetchAuditLogs({ append = false } = {}) {
     }
 
     const rows = (data ?? []) as ExtendedAuditLog[]
-
-    for (const item of rows) {
-      const memberId = item.actor_type === 'user'
-        ? (item.actor_user_id || item.user_id)
-        : null
-      if (memberId) {
-        const member = membersMap.value.get(memberId)
-        if (member) {
-          item.user = member
-        }
-      }
-    }
-
-    if (append) {
-      const seenIds = new Set(auditLogs.value.map(item => item.id))
-      const nextRows = rows.filter(item => !seenIds.has(item.id))
-      auditLogs.value = [...auditLogs.value, ...nextRows]
-    }
-    else {
-      auditLogs.value = rows
-    }
-    total.value = count ?? auditLogs.value.length
-    hasMore.value = rows.length === pageSize && (total.value === 0 || auditLogs.value.length < total.value)
+    attachAuditLogMembers(rows)
+    applyAuditLogPage(rows, count, append)
   }
   catch (error) {
-    if (requestId !== latestFetchId || props.orgId !== requestedOrgId)
+    if (!isCurrent())
       return
     console.error('Error fetching audit logs:', error)
     toast.error(t('error-fetching-audit-logs'))
@@ -458,14 +464,14 @@ function loadMore() {
   if (isLoading.value || !hasMore.value)
     return
   currentPage.value++
-  fetchAuditLogs({ append: true })
+  void fetchAuditLogs({ append: true })
 }
 
 function refreshData() {
   currentPage.value = 1
   auditLogs.value = []
   hasMore.value = false
-  fetchAuditLogs({ append: false })
+  void fetchAuditLogs({ append: false })
 }
 
 function formatJson(data: unknown): string {

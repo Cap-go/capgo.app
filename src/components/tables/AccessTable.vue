@@ -167,6 +167,37 @@ function getPrincipalName(principalType: 'user' | 'group', principalId: string) 
   return principalOptions.value.find(option => option.type === principalType && option.id === principalId)?.label ?? principalId
 }
 
+async function loadAssignablePrincipals(
+  currentApp: NonNullable<typeof app.value>,
+  isCurrent: () => boolean,
+): Promise<PrincipalOption[] | null> {
+  if (!canUpdateUserRoles.value)
+    return []
+
+  const managed = await fetchSsoManagedAccess(currentApp.owner_org, currentApp.app_id)
+  if (!isCurrent())
+    return null
+  ssoManaged.value = managed
+
+  const { data: principals, error: principalsError } = await invokeCapgoApi(`private/role_bindings/app/${currentApp.id}/principals`, { method: 'GET' })
+  if (!isCurrent())
+    return null
+
+  if (principalsError) {
+    console.error('Error loading assignable principals for app access:', principalsError)
+    return []
+  }
+
+  return ((principals || []) as PrincipalOption[])
+    .filter(principal => principal.type === 'user' || principal.type === 'group')
+    .map(principal => ({
+      type: principal.type,
+      id: principal.id,
+      label: principal.label || principal.id,
+      detail: principal.detail || (principal.type === 'user' ? t('user') : t('group')),
+    }))
+}
+
 async function loadAccessReferenceData(isCurrent: () => boolean = () => true) {
   const currentApp = app.value
   if (!currentApp?.owner_org || !currentApp?.app_id)
@@ -197,33 +228,9 @@ async function loadAccessReferenceData(isCurrent: () => boolean = () => true) {
     .filter(role => role.scope_type === 'app' || role.scope_type === 'channel')
   channels.value = (channelsResult.data || []) as ChannelSummary[]
 
-  const nextPrincipalOptions: PrincipalOption[] = []
-  if (canUpdateUserRoles.value) {
-    const managed = await fetchSsoManagedAccess(currentApp.owner_org, currentApp.app_id)
-    if (!isCurrent())
-      return
-    ssoManaged.value = managed
-    const { data: principals, error: principalsError } = await invokeCapgoApi(`private/role_bindings/app/${currentApp.id}/principals`, { method: 'GET' })
-    if (!isCurrent())
-      return
-
-    if (principalsError) {
-      console.error('Error loading assignable principals for app access:', principalsError)
-    }
-    else {
-      for (const principal of (principals || []) as PrincipalOption[]) {
-        if (principal.type !== 'user' && principal.type !== 'group')
-          continue
-
-        nextPrincipalOptions.push({
-          type: principal.type,
-          id: principal.id,
-          label: principal.label || principal.id,
-          detail: principal.detail || (principal.type === 'user' ? t('user') : t('group')),
-        })
-      }
-    }
-  }
+  const nextPrincipalOptions = await loadAssignablePrincipals(currentApp, isCurrent)
+  if (!nextPrincipalOptions)
+    return
 
   principalOptions.value = nextPrincipalOptions.sort((a, b) => a.label.localeCompare(b.label))
 }
@@ -624,8 +631,12 @@ const filteredElements = computed(() => {
           : t('app')).toLowerCase()
       case 'granted_at':
         return new Date(row.granted_at || 0).getTime() || 0
-      default:
-        return String((row as unknown as Record<string, unknown>)[sortKey] ?? '').toLowerCase()
+      default: {
+        const raw = (row as unknown as Record<string, unknown>)[sortKey]
+        if (typeof raw === 'string' || typeof raw === 'number' || typeof raw === 'boolean')
+          return String(raw).toLowerCase()
+        return ''
+      }
     }
   }
 

@@ -316,46 +316,93 @@ async function fetchChannelHistory(
   total.value = count ?? 0
 }
 
+async function resolveMatchingChannelIds(
+  requestedAppId: string,
+  isCurrentRequest: () => boolean,
+): Promise<{ ok: true, channelIds: string[] | null } | { ok: false }> {
+  if (!search.value)
+    return { ok: true, channelIds: null }
+  const { data: matchingChannels, error: channelsError } = await capgo
+    .from('channels')
+    .select('id')
+    .eq('app_id', requestedAppId)
+    .ilike('name', `%${escapeIlike(search.value)}%`)
+    .limit(1000)
+  if (!isCurrentRequest())
+    return { ok: false }
+  if (channelsError) {
+    console.error('Error fetching channels:', channelsError)
+    toast.error(t('error-fetching-deploy-history'))
+    return { ok: false }
+  }
+  return { ok: true, channelIds: (matchingChannels ?? []).map(channel => String(channel.id)) }
+}
+
+async function buildBundleRemovals(
+  requestedAppId: string,
+  bundleId: number,
+  auditData: Array<{ id: number, record_id: string, user_id: string | null, created_at: string }>,
+  isCurrentRequest: () => boolean,
+): Promise<DeployHistory[] | null> {
+  if (!auditData.length)
+    return []
+
+  const removedChannelIds = [...new Set(auditData.map(audit => Number(audit.record_id)))]
+  const channelMap = new Map<number, { id: number, name: string }>()
+  const { data: channelsData } = await capgo
+    .from('channels')
+    .select('id, name')
+    .in('id', removedChannelIds)
+
+  if (!isCurrentRequest())
+    return null
+
+  for (const ch of channelsData ?? [])
+    channelMap.set(ch.id, { id: ch.id, name: ch.name })
+
+  return auditData.map((audit) => {
+    const channelId = Number(audit.record_id)
+    const channel = channelMap.get(channelId)
+    const member = members.value.find(m => m.uid === audit.user_id)
+    return {
+      id: Number(audit.id),
+      version_id: bundleId,
+      app_id: requestedAppId,
+      channel_id: channelId,
+      deployed_at: audit.created_at,
+      version: {
+        id: bundleId,
+        name: '',
+        app_id: requestedAppId,
+        created_at: '',
+      },
+      channel: channel || { id: channelId, name: `Channel #${channelId}` },
+      created_by: audit.user_id || '',
+      user: member || null,
+      event_type: 'removed' as const,
+    }
+  })
+}
+
 async function fetchBundleHistory(
   requestedAppId: string,
   bundleId: number,
   isCurrentRequest: () => boolean,
 ) {
-  // In bundle mode, we need to fetch both:
-  // 1. Assignments from deploy_history (when this bundle was assigned to channels)
-  // 2. Removals from audit_logs (when this bundle was replaced by another bundle)
-  // Both are paged in the database: the first page * pageSize rows of each, in the
-  // table's sort order, always contain the rows of the merged page.
-
   const ascending = Object.values(sort.value)[0] === 'asc'
   const requestedPage = page.value
   const mergedRows = requestedPage * pageSize.value
 
-  // A channel-name search narrows both sources to the matching channels.
-  let channelIds: string[] | null = null
-  if (search.value) {
-    const { data: matchingChannels, error: channelsError } = await capgo
-      .from('channels')
-      .select('id')
-      .eq('app_id', requestedAppId)
-      .ilike('name', `%${escapeIlike(search.value)}%`)
-      .limit(1000)
-    if (!isCurrentRequest())
-      return
-    if (channelsError) {
-      console.error('Error fetching channels:', channelsError)
-      toast.error(t('error-fetching-deploy-history'))
-      return
-    }
-    channelIds = (matchingChannels ?? []).map(channel => String(channel.id))
-    if (!channelIds.length) {
-      deployHistory.value = []
-      total.value = 0
-      return
-    }
+  const channelSearch = await resolveMatchingChannelIds(requestedAppId, isCurrentRequest)
+  if (!channelSearch.ok)
+    return
+  const channelIds = channelSearch.channelIds
+  if (channelIds && !channelIds.length) {
+    deployHistory.value = []
+    total.value = 0
+    return
   }
 
-  // Fetch assignments from deploy_history; the inner join skips deleted channels.
   const assignmentSelectFields = `
     *,
     version:version_id (
@@ -379,8 +426,6 @@ async function fetchBundleHistory(
   if (channelIds)
     assignmentQuery = assignmentQuery.in('channel_id', channelIds.map(Number))
 
-  // When a channel's version changes FROM this bundle TO another bundle, that's a removal.
-  // The RPC applies audit visibility once and uses the app/bundle JSON index.
   const removalQuery = capgo.rpc('get_bundle_channel_removals', {
     p_app_id: requestedAppId,
     p_version_id: bundleId,
@@ -410,85 +455,29 @@ async function fetchBundleHistory(
     return
   }
 
-  if (auditError) {
+  if (auditError)
     console.error('Error fetching audit logs:', auditError)
-    // Don't fail completely, just show assignments
-  }
-  else if (!parsedRemovals.success) {
+  else if (!parsedRemovals.success)
     console.error('Invalid bundle removals response:', parsedRemovals.error)
-  }
 
-  // Process assignments
-  const assignments: DeployHistory[] = ((assignmentData ?? []) as unknown as DeployHistory[])
-    .map((item) => {
-      const member = members.value.find(m => m.uid === item.created_by)
-      return {
-        ...item,
-        event_type: 'assigned' as const,
-        user: member || null,
-      }
-    })
+  const assignments: DeployHistory[] = ((assignmentData ?? []) as unknown as DeployHistory[]).map(item => ({
+    ...item,
+    event_type: 'assigned' as const,
+    user: members.value.find(m => m.uid === item.created_by) || null,
+  }))
 
-  // Process removals from audit_logs
-  const removals: DeployHistory[] = []
-  if (auditData?.length) {
-    // We need to fetch channel names for the removals
-    const removedChannelIds = [...new Set(auditData.map(audit => Number(audit.record_id)))]
-    const channelMap = new Map<number, { id: number, name: string }>()
-    const { data: channelsData } = await capgo
-      .from('channels')
-      .select('id, name')
-      .in('id', removedChannelIds)
+  const removals = await buildBundleRemovals(requestedAppId, bundleId, auditData, isCurrentRequest)
+  if (!removals)
+    return
 
-    if (!isCurrentRequest())
-      return
-
-    if (channelsData) {
-      for (const ch of channelsData) {
-        channelMap.set(ch.id, { id: ch.id, name: ch.name })
-      }
-    }
-
-    // Build removal entries
-    for (const audit of auditData) {
-      const channelId = Number(audit.record_id)
-      const channel = channelMap.get(channelId)
-      const member = members.value.find(m => m.uid === audit.user_id)
-
-      removals.push({
-        id: Number(audit.id),
-        version_id: bundleId,
-        app_id: requestedAppId,
-        channel_id: channelId,
-        deployed_at: audit.created_at,
-        version: {
-          id: bundleId,
-          name: '',
-          app_id: requestedAppId,
-          created_at: '',
-        },
-        channel: channel || { id: channelId, name: `Channel #${channelId}` },
-        created_by: audit.user_id || '',
-        user: member || null,
-        event_type: 'removed' as const,
-      })
-    }
-  }
-
-  // Merge and sort by date
-  const allHistory = [...assignments, ...removals]
-
-  allHistory.sort((a, b) => {
+  const allHistory = [...assignments, ...removals].sort((a, b) => {
     const aDate = new Date(a.deployed_at).getTime()
     const bDate = new Date(b.deployed_at).getTime()
     return ascending ? aDate - bDate : bDate - aDate
   })
 
-  // Apply pagination
   const startIdx = (requestedPage - 1) * pageSize.value
-  const endIdx = startIdx + pageSize.value
-
-  deployHistory.value = allHistory.slice(startIdx, endIdx)
+  deployHistory.value = allHistory.slice(startIdx, startIdx + pageSize.value)
   total.value = (assignmentCount ?? 0) + (auditError ? 0 : removalCount ?? 0)
 }
 
@@ -538,12 +527,12 @@ function handleColumnsUpdate(nextColumns: TableColumn[]) {
     return
   sort.value = nextSort
   page.value = 1
-  fetchDeployHistory()
+  void fetchDeployHistory()
 }
 
 watch([() => props.channelId, () => props.bundleId, () => props.appId], () => {
   page.value = 1
-  fetchDeployHistory()
+  void fetchDeployHistory()
 })
 
 watch(search, () => {

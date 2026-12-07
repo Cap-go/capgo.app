@@ -156,9 +156,22 @@ async function getVersionInfo(appId = packageId.value, deviceId = id.value, load
       device.value.version = dataVersion.id
   }
 }
+function applyDeviceDisplay(resolved: Database['public']['Tables']['devices']['Row'] | undefined, deviceId: string, persistCache: boolean) {
+  device.value = resolved
+  if (!resolved)
+    return
+  if (persistCache)
+    appDetailStore.setDevice(deviceId, resolved)
+  const pretty = resolved.device_id
+  if (pretty)
+    displayStore.setDeviceName(resolved.device_id, pretty)
+  displayStore.NavTitle = pretty || t('device')
+}
+
 async function getDevice(appId = packageId.value, deviceId = id.value, loadGen = activeLoadGeneration) {
   if (!deviceId)
     return
+  const isCurrent = () => loadGen === activeLoadGeneration && packageId.value === appId && id.value === deviceId
 
   // Check if we already have this device in the store for the same app
   if (
@@ -166,73 +179,43 @@ async function getDevice(appId = packageId.value, deviceId = id.value, loadGen =
     && appDetailStore.currentDevice
     && appDetailStore.currentDevice.app_id === appId
   ) {
-    device.value = appDetailStore.currentDevice
-    if (device.value) {
-      const pretty = device.value.device_id
-      if (pretty)
-        displayStore.setDeviceName(device.value.device_id, pretty)
-      displayStore.NavTitle = pretty || t('device')
-    }
+    applyDeviceDisplay(appDetailStore.currentDevice, deviceId, false)
     return
   }
 
   try {
     const { data: currentSession } = await capgo.auth.getSession()!
-    if (loadGen !== activeLoadGeneration || packageId.value !== appId || id.value !== deviceId)
+    if (!isCurrent() || !currentSession.session)
       return
-    if (!currentSession.session)
+
+    const response = await fetch(`${getConsoleApiHost()}/private/devices`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'authorization': `Bearer ${currentSession.session.access_token ?? ''}`,
+      },
+      body: JSON.stringify({
+        appId,
+        deviceIds: [deviceId],
+        limit: 1,
+      }),
+    })
+    if (!isCurrent())
       return
-    const currentJwt = currentSession.session.access_token
-
-    try {
-      const response = await fetch(`${getConsoleApiHost()}/private/devices`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'authorization': `Bearer ${currentJwt ?? ''}`,
-        },
-        body: JSON.stringify({
-          appId,
-          deviceIds: [deviceId],
-          limit: 1,
-        }),
-      })
-
-      if (loadGen !== activeLoadGeneration || packageId.value !== appId || id.value !== deviceId)
-        return
-
-      if (!response.ok) {
-        console.log('Cannot get device', response.status)
-        toast.error(t('something-went-wrong-try-again-later'))
-        return
-      }
-
-      const dataD = await response.json() as { data: Database['public']['Tables']['devices']['Row'][], nextCursor?: string, hasMore: boolean }
-      if (loadGen !== activeLoadGeneration || packageId.value !== appId || id.value !== deviceId)
-        return
-      const data = dataD.data?.[0]
-      device.value = data
-
-      // Store in appDetailStore under the requested deviceId
-      if (device.value) {
-        appDetailStore.setDevice(deviceId, device.value)
-
-        const pretty = device.value.device_id
-        if (pretty)
-          displayStore.setDeviceName(device.value.device_id, pretty)
-        displayStore.NavTitle = pretty || t('device')
-      }
-      await getVersionInfo(appId, deviceId, loadGen)
-    }
-    catch (err) {
-      if (loadGen !== activeLoadGeneration || packageId.value !== appId || id.value !== deviceId)
-        return
-      console.log('Cannot get device', err)
+    if (!response.ok) {
+      console.log('Cannot get device', response.status)
       toast.error(t('something-went-wrong-try-again-later'))
+      return
     }
+
+    const dataD = await response.json() as { data: Database['public']['Tables']['devices']['Row'][], nextCursor?: string, hasMore: boolean }
+    if (!isCurrent())
+      return
+    applyDeviceDisplay(dataD.data?.[0], deviceId, true)
+    await getVersionInfo(appId, deviceId, loadGen)
   }
   catch (error) {
-    if (loadGen !== activeLoadGeneration || packageId.value !== appId || id.value !== deviceId)
+    if (!isCurrent())
       return
     console.error('no devices', error)
     toast.error(t('something-went-wrong-try-again-later'))

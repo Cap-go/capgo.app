@@ -449,7 +449,7 @@ function handleColumnsUpdate(nextColumns: TableColumn[]) {
     page.value = 1
     return
   }
-  fetchHistory()
+  void fetchHistory()
 }
 
 watch([() => props.channelId, () => props.appId], () => {
@@ -457,7 +457,7 @@ watch([() => props.channelId, () => props.appId], () => {
     page.value = 1
     return
   }
-  fetchHistory()
+  void fetchHistory()
 }, { immediate: true })
 
 watch(search, () => {
@@ -465,11 +465,11 @@ watch(search, () => {
     page.value = 1
     return
   }
-  fetchHistory()
+  void fetchHistory()
 })
 
 watch(page, () => {
-  fetchHistory()
+  void fetchHistory()
 })
 </script>
 
