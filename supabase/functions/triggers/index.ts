@@ -44,6 +44,8 @@ import { version } from '../_backend/utils/version.ts'
 const functionName = 'triggers'
 const appGlobal = createHono(functionName, version)
 
+// Readiness probe for local stacks and CI (the queue consumer that used to answer it is gone).
+appGlobal.get('/health', c => c.text('OK', 200))
 appGlobal.route('/cron_email', cron_email)
 appGlobal.route('/on_channel_update', on_channel_update)
 appGlobal.route('/on_user_create', on_user_create)
