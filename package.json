@@ -145,7 +145,7 @@
     "lint:ox": "oxlint-vize -c .oxlintrc.frontend.json src",
     "lint:ox:backend": "oxlint supabase",
     "fmt": "bun run lint:fix && bun run lint:sql",
-    "lint:fix": "oxlint-vize -c .oxlintrc.frontend.json --fix src; oxlint-vize -c .oxlintrc.frontend.json --fix src; eslint \"src/**/*.vue\" --fix; stylelint \"src/**/*.{css,vue}\" --fix",
+    "lint:fix": "oxlint-vize -c .oxlintrc.frontend.json --fix src; oxlint-vize -c .oxlintrc.frontend.json --fix src; eslint \"src/**/*.vue\" --fix && stylelint \"src/**/*.{css,vue}\" --fix",
     "lint:backend": "bun run lint:ox:backend && bun run check:wrangler-compat-date",
     "lint:deadcode": "knip --exports --reporter compact",
     "r2-shim:build": "bun build selfhost/r2-shim/src/index.ts --target=browser --format=esm --outfile selfhost/r2-shim/dist/s3blobs.js",
