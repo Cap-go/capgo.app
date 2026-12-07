@@ -7,7 +7,7 @@ import { BRES, quickError, simpleError } from '../../utils/hono.ts'
 import { isTransientDatabaseError, readPgErrorCode } from '../../utils/pg_errors.ts'
 import { apikeyPrincipal, queryJson, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
-import { LEGACY_CHANNEL_DEVICE_WHERE, updateOrCreateChannelDevice } from '../../utils/supabase.ts'
+import { updateOrCreateChannelDevice } from '../../utils/supabase.ts'
 import { isValidAppId } from '../../utils/utils.ts'
 
 export async function post(c: Context<MiddlewareKeyVariables, any, object>, body: DeviceLink, apikey: Database['public']['Tables']['apikeys']['Row']) {
@@ -65,17 +65,6 @@ export async function post(c: Context<MiddlewareKeyVariables, any, object>, body
     if (dataChannel.public) {
       throw simpleError('public_channel_override', 'Cannot set channel override for public channel')
     }
-    // Remove only legacy non-canonical rows the caller is authorized to manage under RLS.
-    // Rows in channels the caller cannot manage stay untouched and block the atomic upsert below.
-    try {
-      await withRlsContext(c, principal, client => client.query(
-        `DELETE FROM public.channel_devices WHERE ${LEGACY_CHANNEL_DEVICE_WHERE}`,
-        [body.app_id, normalizedDeviceId, body.device_id],
-      ))
-    }
-    catch (error) {
-      throw quickError(500, 'channel_device_error', 'Error reconciling legacy channel override', {}, error)
-    }
     const { error: channelDeviceError, hasLegacyConflict } = await updateOrCreateChannelDevice(c, {
       device_id: normalizedDeviceId,
       channel_id: dataChannel.id,
@@ -83,7 +72,7 @@ export async function post(c: Context<MiddlewareKeyVariables, any, object>, body
       owner_org: dataChannel.owner_org,
       // Public API override: never expires (only /channel_self rows are self-set).
       is_self_set: false,
-    }, { rawDeviceId: body.device_id })
+    }, { principal, rawDeviceId: body.device_id })
     if (channelDeviceError) {
       if (readPgErrorCode(channelDeviceError) === '23503')
         throw quickError(404, 'channel_not_found', 'Cannot find channel')

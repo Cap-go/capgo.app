@@ -5,11 +5,13 @@ const {
   cloudlogErrMock,
   cloudlogMock,
   getPgClientMock,
+  withPgTransactionMock,
 } = vi.hoisted(() => ({
   closeClientMock: vi.fn(),
   cloudlogErrMock: vi.fn(),
   cloudlogMock: vi.fn(),
   getPgClientMock: vi.fn(),
+  withPgTransactionMock: vi.fn(),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
@@ -23,7 +25,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: closeClientMock,
   getPgClient: getPgClientMock,
   releasePgClient: vi.fn(),
-  withPgTransaction: vi.fn(),
+  withPgTransaction: withPgTransactionMock,
 }))
 
 function createContext() {
@@ -156,22 +158,70 @@ describe('updateOrCreateChannelDevice', () => {
     expect(client.query).toHaveBeenCalledTimes(1)
   })
 
-  it('uses an uncached data-modifying CTE when rawDeviceId is provided and reports legacy conflicts', async () => {
-    const client = {
+  it('runs caller-RLS DELETE and atomic conditional upsert in one transaction and rolls back on legacy conflict', async () => {
+    const queries: string[] = []
+    const txClient = {
       query: vi.fn(async (sql: string) => {
-        expect(sql).toContain('WITH remaining_legacy AS')
-        expect(sql).toContain('INSERT INTO public.channel_devices')
-        return { rows: [{ has_legacy_conflict: true }] }
+        queries.push(sql)
+        if (sql.includes('WITH remaining_legacy AS'))
+          return { rows: [{ has_legacy_conflict: true }] }
+        return { rows: [] }
       }),
     }
-    getPgClientMock.mockResolvedValueOnce(client)
+    let rolledBack = false
+    withPgTransactionMock.mockImplementationOnce(async (_pg: unknown, run: (client: unknown) => Promise<unknown>, options?: { appendSql?: string }) => {
+      expect(options?.appendSql).toContain('request.headers')
+      try {
+        return await run(txClient)
+      }
+      catch (error) {
+        rolledBack = true
+        throw error
+      }
+    })
+    getPgClientMock.mockResolvedValueOnce({ query: vi.fn() })
 
     const { updateOrCreateChannelDevice } = await import('../supabase/functions/_backend/utils/supabase.ts')
     const result = await updateOrCreateChannelDevice(createContext(), sampleOverride, {
+      principal: { apikey: 'capg-key', kind: 'apikey' },
       rawDeviceId: '\t11111111-1111-4111-8111-111111111111\t',
     })
 
     expect(result).toEqual({ error: null, hasLegacyConflict: true })
-    expect(client.query).toHaveBeenCalledTimes(1)
+    expect(rolledBack).toBe(true)
+    expect(queries[0]).toContain('DELETE FROM public.channel_devices')
+    expect(queries[1]).toBe('RESET ROLE')
+    expect(queries[2]).toContain('WITH remaining_legacy AS')
+  })
+
+  it('rolls back legacy DELETE when the canonical upsert fails inside the shared transaction', async () => {
+    const fkError = Object.assign(new Error('violates foreign key constraint'), { code: '23503' })
+    const txClient = {
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes('WITH remaining_legacy AS'))
+          throw fkError
+        return { rows: [] }
+      }),
+    }
+    let rolledBack = false
+    withPgTransactionMock.mockImplementationOnce(async (_pg: unknown, run: (client: unknown) => Promise<unknown>) => {
+      try {
+        return await run(txClient)
+      }
+      catch (error) {
+        rolledBack = true
+        throw error
+      }
+    })
+    getPgClientMock.mockResolvedValueOnce({ query: vi.fn() })
+
+    const { updateOrCreateChannelDevice } = await import('../supabase/functions/_backend/utils/supabase.ts')
+    const result = await updateOrCreateChannelDevice(createContext(), sampleOverride, {
+      principal: { apikey: 'capg-key', kind: 'apikey' },
+      rawDeviceId: '11111111-1111-4111-8111-111111111111',
+    })
+
+    expect(result).toEqual({ error: fkError })
+    expect(rolledBack).toBe(true)
   })
 })

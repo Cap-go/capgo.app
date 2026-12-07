@@ -729,12 +729,17 @@ onMounted(async () => {
   await Promise.all([loadBundleNames(), loadChannelNames()])
 })
 
+let appSwitchToken = 0
+
 watch(() => props.appId, async (appId) => {
   cancelScheduledReload()
-  // Invalidate in-flight reloads from the previous app before awaiting.
+  // Invalidate in-flight reloads, cached counts, and query signature before awaiting.
+  const switchToken = ++appSwitchToken
   const loadId = ++activeLoadId.value
   total.value = 0
   unfilteredTotal.value = null
+  lastQuerySignature.value = ''
+  unfilteredCountCache.clear()
   skipFilterReload.value = true
   selectedPlatform.value = ''
   selectedDefaultChannel.value = ''
@@ -742,10 +747,16 @@ watch(() => props.appId, async (appId) => {
   bundleCompareOp.value = 'in'
   osVersionOp.value = 'gte'
   osVersionValue.value = ''
-  await Promise.all([loadBundleNames(), loadChannelNames()])
+  try {
+    await Promise.all([loadBundleNames(), loadChannelNames()])
+  }
+  finally {
+    // Release filter suppression only if this watcher still owns the app switch.
+    if (switchToken === appSwitchToken)
+      skipFilterReload.value = false
+  }
   if (appId !== props.appId || loadId !== activeLoadId.value)
     return
-  skipFilterReload.value = false
   await refreshData()
 })
 

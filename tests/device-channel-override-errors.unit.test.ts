@@ -339,10 +339,6 @@ describe('device channel override error handling', () => {
     )
 
     expect(response.status).toBe(200)
-    expect(queryMock).toHaveBeenCalledWith(
-      `DELETE FROM public.channel_devices WHERE app_id = $1 AND device_id <> $2 AND (device_id = $3 OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $2)`,
-      ['com.example.app', normalized, rawDeviceId],
-    )
     expect(updateOrCreateChannelDeviceMock).toHaveBeenCalledWith(
       c,
       expect.objectContaining({
@@ -351,7 +347,10 @@ describe('device channel override error handling', () => {
         device_id: normalized,
         is_self_set: false,
       }),
-      { rawDeviceId },
+      expect.objectContaining({
+        principal: expect.anything(),
+        rawDeviceId,
+      }),
     )
     expect(syncLegacyChannelSelfOverrideForDeviceMock).toHaveBeenCalledWith(
       c,
