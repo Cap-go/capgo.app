@@ -11,17 +11,21 @@ function normalizeNavigationPath(path: string) {
 
 const SETTINGS_KEYS = new Set(['/settings/organization', '/settings/account'])
 
+function activePathsFor(tabKey: string) {
+  if (tabKey === '/apps')
+    return ['/apps', '/app']
+  // The single Settings entry covers organization, account and billing pages.
+  if (SETTINGS_KEYS.has(tabKey))
+    return ['/settings', '/billing']
+  return [tabKey]
+}
+
 export function isNavigationPathActive(tabKey: string, path: string) {
   if (tabKey === '#' || tabKey.startsWith('#'))
     return false
 
   const currentPath = normalizeNavigationPath(path)
-  const activePaths = tabKey === '/apps'
-    ? ['/apps', '/app']
-    // The single Settings entry covers organization, account and billing pages.
-    : SETTINGS_KEYS.has(tabKey) ? ['/settings', '/billing'] : [tabKey]
-
-  return activePaths.some((activePath) => {
+  return activePathsFor(tabKey).some((activePath) => {
     const tabPath = normalizeNavigationPath(activePath)
 
     return currentPath === tabPath || currentPath.startsWith(`${tabPath}/`)

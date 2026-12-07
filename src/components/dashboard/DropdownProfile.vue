@@ -205,7 +205,7 @@ async function logOut() {
           {{ t('account-settings') }}
         </button>
         <template v-for="section in menuSections" :key="section[0]?.group">
-          <div class="my-1.5 h-px bg-slate-700" role="separator" />
+          <hr class="my-1.5 h-px border-0 bg-slate-700">
           <button
             v-for="tab in section"
             :key="tab.key"
@@ -221,7 +221,7 @@ async function logOut() {
             <IconExternal v-if="tab.redirect" class="size-3.5 shrink-0 text-slate-500" aria-hidden="true" />
           </button>
         </template>
-        <div class="my-1.5 h-px bg-slate-700" role="separator" />
+        <hr class="my-1.5 h-px border-0 bg-slate-700">
         <button
           type="button"
           role="menuitem"
