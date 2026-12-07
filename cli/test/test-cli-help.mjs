@@ -14,6 +14,16 @@ function getHelp(...command) {
   return result.stdout
 }
 
+const rootHelp = getHelp()
+assert.match(rootHelp, /^Usage: capgo \[options\] \[command\]/)
+assert.match(rootHelp, /init\|i \[options\] \[apikey\] \[appId\]\s+🚀 Initialize a new app in Capgo Cloud/)
+assert.doesNotMatch(rootHelp, /Capgo bundles are web assets/)
+assert.ok(rootHelp.trimEnd().split('\n').length < 80, 'top-level help should stay a short overview')
+
+const initHelp = getHelp('init')
+assert.match(initHelp, /^Usage: capgo init\|i \[options\] \[apikey\] \[appId\]/)
+assert.match(initHelp, /Capgo bundles are web assets/)
+
 const buildHelp = getHelp('build')
 assert.match(buildHelp, /Build native iOS and Android apps with Capgo Cloud\./)
 assert.match(buildHelp, /generally available for production iOS and Android releases/)

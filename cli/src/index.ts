@@ -107,10 +107,18 @@ function collect(value: string, previous: string[]): string[] {
 }
 
 program
-  .name(pack.name)
+  .name('capgo')
   .description(`📦 Manage packages and bundle versions in Capgo Cloud`)
   .version(pack.version, '-v, --version', `output the current version`)
   .option('--capacitor-config <path>', optionDescriptions.capacitorConfig)
+  // Keep the top-level command list short: show only the first line of each
+  // command description. `capgo <cmd> --help` still prints the full text.
+  .configureHelp({
+    subcommandDescription: (cmd: Command) => {
+      const text = cmd.summary() || cmd.description()
+      return cmd.parent === program ? text.split('\n')[0].trim() : text
+    },
+  })
 
 // Turn on client-side API perf tracking for the CLI. (Off by default so
 // the SDK bundle, which transitively imports invokeCapgoCliApi, stays clean.)
