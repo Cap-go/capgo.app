@@ -423,6 +423,23 @@ async function cancelPreviewLoad() {
     await startScanner()
 }
 
+// Guest routes skip the auth guard, so a cold deep link has not loaded the session yet.
+// The scanner waits for it before measuring its frame: signing in changes the header and
+// bottom padding, and the native camera preview keeps the coordinates it started with.
+let sessionReady: Promise<void> = Promise.resolve()
+async function resolveSession() {
+  if (signedIn.value)
+    return
+  try {
+    const { data } = await useConsole().auth.getSession()
+    signedIn.value = !!data.session
+    if (signedIn.value)
+      displayStore.defaultBack = '/apps'
+  }
+  catch {}
+  await nextTick()
+}
+
 // Escape (and Android Back, which sends it) answers "No" on the preview confirmation.
 useEventListener(window, 'keydown', (event: KeyboardEvent) => {
   if (event.key === 'Escape' && pendingPreviewLoad.value)
@@ -432,19 +449,8 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 onMounted(async () => {
   displayStore.NavTitle = t('2fa-step-scan-qr')
   displayStore.defaultBack = main.auth ? '/apps' : '/login'
-  // Guest routes skip the auth guard, so a cold deep link has not loaded the session yet.
-  // Resolve it before the scanner measures its frame: signing in changes the header and
-  // bottom padding, and the native camera preview keeps the coordinates it started with.
-  if (!signedIn.value) {
-    try {
-      const { data } = await useConsole().auth.getSession()
-      signedIn.value = !!data.session
-      if (signedIn.value)
-        displayStore.defaultBack = '/apps'
-    }
-    catch {}
-    await nextTick()
-  }
+  sessionReady = resolveSession()
+  await sessionReady
   debugLog('scan page mounted', { isNativePlatform, previewQuery: route.query.preview })
 
   const previewLink = Array.isArray(route.query.preview) ? route.query.preview[0] : route.query.preview
@@ -750,6 +756,7 @@ async function startScanner() {
     statusMessage.value = scanMessage('scan-web-camera-unavailable')
     return
   }
+  await sessionReady
 
   if (isScanning.value || isLoading.value) {
     debugLog('startScanner ignored because scanner is busy', { isScanning: isScanning.value, isLoading: isLoading.value })
