@@ -3,12 +3,13 @@ import type { HttpResponse, PluginListenerHandle } from '@capacitor/core'
 import type { BarcodeScanErrorEvent, BarcodeScannedEvent, BarcodeScannerOptions } from '@capgo/camera-preview'
 import type { BundleInfo, DownloadEvent, DownloadOptions, StartPreviewSessionOptions } from '@capgo/capacitor-updater'
 import type { PreviewDeepLink } from '~/services/previewLinks'
+import { App } from '@capacitor/app'
 import { Clipboard } from '@capacitor/clipboard'
 import { Capacitor, CapacitorHttp } from '@capacitor/core'
 import { CameraPreview } from '@capgo/camera-preview'
 import { CapacitorUpdater } from '@capgo/capacitor-updater'
 import { useEventListener } from '@vueuse/core'
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -440,11 +441,34 @@ async function resolveSession() {
   await nextTick()
 }
 
-// Escape (and Android Back, which sends it) answers "No" on the preview confirmation.
+// Escape answers "No" on the preview confirmation. Signed in, the native chrome turns
+// Android Back into Escape; guests have no chrome, so Back gets its own listener while
+// the confirmation is open (any listener replaces Capacitor's default history.back()).
 useEventListener(window, 'keydown', (event: KeyboardEvent) => {
   if (event.key === 'Escape' && pendingPreviewLoad.value)
     void cancelPreviewLoad()
 })
+
+let guestBackHandle: PluginListenerHandle | null = null
+let guestBackToken = 0
+function releaseGuestBack() {
+  guestBackToken++
+  void guestBackHandle?.remove()
+  guestBackHandle = null
+}
+watch(() => Capacitor.getPlatform() === 'android' && !showTabbar.value && !!pendingPreviewLoad.value, async (needed) => {
+  releaseGuestBack()
+  if (!needed)
+    return
+  const token = guestBackToken
+  const handle = await App.addListener('backButton', () => void cancelPreviewLoad())
+  // The confirmation can close while the listener is being added.
+  if (token === guestBackToken)
+    guestBackHandle = handle
+  else
+    void handle.remove()
+})
+onUnmounted(releaseGuestBack)
 
 onMounted(async () => {
   displayStore.NavTitle = t('2fa-step-scan-qr')
