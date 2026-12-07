@@ -34,7 +34,7 @@ const trigger = useTemplateRef<HTMLButtonElement>('trigger')
 const menu = useTemplateRef<HTMLElement>('menu')
 const open = ref(false)
 const isLoggingOut = ref(false)
-const compactMenuStyle = ref<Record<string, string>>({})
+const menuStyle = ref<Record<string, string>>({})
 const displayName = computed(() => `${main.user?.first_name ?? ''} ${main.user?.last_name ?? ''}`.trim())
 const triggerLabel = computed(() => [displayName.value, main.user?.email].filter(Boolean).join(', '))
 const acronym = computed(() => {
@@ -54,16 +54,26 @@ function close(restoreFocus = false) {
     trigger.value?.focus()
 }
 
-// The rail is too narrow for the menu, so it opens beside the sidebar instead of above the trigger.
-function placeCompactMenu() {
+// The menu grows upward from the trigger, so cap it to the space above and scroll inside it on short screens.
+// The rail is too narrow for the menu, so in compact mode it opens beside the sidebar instead of above the trigger.
+function placeMenu() {
   const rect = trigger.value?.getBoundingClientRect()
   if (!rect)
     return
+  const viewportMargin = 8
+  const sidebarRect = trigger.value?.closest('#sidebar')?.getBoundingClientRect()
+  if (!props.compact) {
+    // The sidebar clips overflow, so the expanded menu must fit between its top and the trigger.
+    const top = Math.max(sidebarRect?.top ?? 0, 0)
+    menuStyle.value = { maxHeight: `${Math.max(0, Math.round(rect.top - top - 6 - viewportMargin))}px` }
+    return
+  }
   // The trigger is wider than the visible rail, so align on the sidebar edge.
-  const railRight = trigger.value?.closest('#sidebar')?.getBoundingClientRect().right ?? rect.right
-  compactMenuStyle.value = {
+  const railRight = sidebarRect?.right ?? rect.right
+  menuStyle.value = {
     left: `${Math.round(railRight + 8)}px`,
     bottom: `${Math.round(window.innerHeight - rect.bottom)}px`,
+    maxHeight: `${Math.max(0, Math.round(rect.bottom - viewportMargin))}px`,
   }
 }
 
@@ -71,8 +81,7 @@ async function toggle() {
   open.value = !open.value
   if (!open.value)
     return
-  if (props.compact)
-    placeCompactMenu()
+  placeMenu()
   await nextTick()
   menu.value?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
 }
@@ -84,8 +93,8 @@ onKeyStroke('Escape', () => {
 })
 // Mobile browsers fire resize when the URL bar moves, so only reposition instead of closing.
 useEventListener(window, 'resize', () => {
-  if (open.value && props.compact)
-    placeCompactMenu()
+  if (open.value)
+    placeMenu()
 })
 watch(() => route.fullPath, () => close())
 
@@ -188,9 +197,9 @@ async function logOut() {
         ref="menu"
         role="menu"
         data-test="sidebar-account-menu"
-        class="p-1.5 rounded-xl border border-slate-600/70 bg-slate-800 text-slate-200 shadow-2xl shadow-black/40"
+        class="p-1.5 overflow-y-auto overscroll-contain rounded-xl border border-slate-600/70 bg-slate-800 text-slate-200 shadow-2xl shadow-black/40"
         :class="props.compact ? 'fixed z-[100] w-60' : 'absolute inset-x-0 bottom-full mb-1.5 z-50'"
-        :style="props.compact ? compactMenuStyle : undefined"
+        :style="menuStyle"
         @keydown="onMenuKeydown"
         @focusout="onMenuFocusout"
       >
