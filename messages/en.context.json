@@ -3214,6 +3214,7 @@
   "onboarding-cli-guide-link": "Used in Capgo web console. Role: UI label about \"onboarding cli guide link\". Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "onboarding-cli-guide-prefix": "Used in Capgo web console. Role: UI label about \"onboarding cli guide prefix\". Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "onboarding-cli-where-why": "Used in Capgo web console. Role: UI sentence about \"onboarding cli where why\". Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "onboarding-company-name-min-length": "Inline hint under the company name field on the About you onboarding step, shown when fewer than 3 characters are entered. Short, friendly instruction.",
   "onboarding-demo-error-create": "Used in Capgo web console. Role: toast or status message about \"onboarding demo error create\". Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "onboarding-demo-error-no-org": "Used in Capgo web console. Role: toast or status message about \"onboarding demo error no org\". Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "onboarding-demo-loading": "Used in Capgo web console. Role: UI label about \"onboarding demo loading\". Translate for UI; keep Capgo product names, code, and placeholders unchanged.",

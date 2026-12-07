@@ -558,6 +558,7 @@ function debouncedReload() {
 
 onUnmounted(() => {
   cancelScheduledReload()
+  activeLoadId.value += 1
 })
 
 async function fetchDevicesPage(cursor: string | undefined | null, pageOffset = 0) {
@@ -656,6 +657,7 @@ async function getData(loadId: number) {
       elements.value = []
       hasMore.value = false
       nextCursor.value = undefined
+      toast.error(t('something-went-wrong-try-again-later'))
     }
   }
 }
@@ -727,12 +729,17 @@ onMounted(async () => {
   await Promise.all([loadBundleNames(), loadChannelNames()])
 })
 
+let appSwitchToken = 0
+
 watch(() => props.appId, async (appId) => {
   cancelScheduledReload()
-  // Invalidate in-flight reloads from the previous app before awaiting.
-  activeLoadId.value += 1
+  // Invalidate in-flight reloads, cached counts, and query signature before awaiting.
+  const switchToken = ++appSwitchToken
+  const loadId = ++activeLoadId.value
   total.value = 0
   unfilteredTotal.value = null
+  lastQuerySignature.value = ''
+  unfilteredCountCache.clear()
   skipFilterReload.value = true
   selectedPlatform.value = ''
   selectedDefaultChannel.value = ''
@@ -740,10 +747,20 @@ watch(() => props.appId, async (appId) => {
   bundleCompareOp.value = 'in'
   osVersionOp.value = 'gte'
   osVersionValue.value = ''
-  await Promise.all([loadBundleNames(), loadChannelNames()])
-  if (appId !== props.appId)
+  const namesPromise = Promise.all([loadBundleNames(), loadChannelNames()])
+  try {
+    // Limit suppression to the reset flush so user filter changes made while
+    // name queries are in flight still schedule a reload.
+    await nextTick()
+  }
+  finally {
+    // Release filter suppression only if this watcher still owns the app switch.
+    if (switchToken === appSwitchToken)
+      skipFilterReload.value = false
+  }
+  await namesPromise
+  if (appId !== props.appId || loadId !== activeLoadId.value)
     return
-  skipFilterReload.value = false
   await refreshData()
 })
 

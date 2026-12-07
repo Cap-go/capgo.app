@@ -1,7 +1,7 @@
 {
   "name": "capgo-app",
   "type": "module",
-  "version": "24.25.4",
+  "version": "24.26.1",
   "private": true,
   "workspaces": [
     "cli",

@@ -899,4 +899,51 @@ describe('organization store eviction and fallback selection', () => {
     expect(store.appsCatalogVersion).toBe(1)
     expect(store.getOrgByAppId('com.retry.app')?.gid).toBe('org-retry')
   })
+
+  it('derives currentRole from the selected organization even when two orgs share created_by', async () => {
+    const orgA: any = {
+      gid: 'org-shared-creator-a',
+      name: 'Org A',
+      created_by: 'same-creator-uid',
+      role: 'org_member',
+      is_invite: false,
+      paying: true,
+      trial_left: 0,
+      can_use_more: true,
+      enforcing_2fa: false,
+      password_policy_config: null,
+    }
+    const orgB: any = {
+      gid: 'org-shared-creator-b',
+      name: 'Org B',
+      created_by: 'same-creator-uid',
+      role: 'org_admin',
+      is_invite: false,
+      paying: true,
+      trial_left: 0,
+      can_use_more: true,
+      enforcing_2fa: false,
+      password_policy_config: null,
+    }
+
+    vi.stubGlobal('localStorage', { getItem: vi.fn(), setItem: vi.fn(), removeItem: vi.fn() })
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(createPinia())
+    try {
+      store.getAllOrgs().set(orgA.gid, orgA)
+      store.getAllOrgs().set(orgB.gid, orgB)
+
+      store.currentOrganization = orgA
+      await nextTick()
+      expect(store.currentRole).toBe('org_member')
+
+      store.currentOrganization = orgB
+      await nextTick()
+      expect(store.currentRole).toBe('org_admin')
+    }
+    finally {
+      store.$dispose()
+      vi.unstubAllGlobals()
+    }
+  })
 })
