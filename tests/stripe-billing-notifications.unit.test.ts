@@ -566,6 +566,45 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     expect(mocks.fetch).not.toHaveBeenCalled()
   })
 
+  it('still exits dunning on delayed non-card invoice.paid after an active subscription.updated advanced last_stripe_event_at', async () => {
+    const payment = {
+      status: 'succeeded',
+      subscription_id: 'sub_synthetic_delayed_non_card',
+      paid_at: '2025-01-01T00:00:00.000Z' as string | null,
+      past_due_at: null as string | null,
+      last_stripe_event_at: '2026-01-01T00:00:00.000Z' as string | null,
+      dunning_emails: ['delayed-dunning@example.com'],
+    }
+    database(account, true, account, payment)
+    const event = {
+      id: 'evt_synthetic_delayed_non_card_paid',
+      object: 'event',
+      type: 'invoice.paid',
+      created: 1_760_000_000, // older than last_stripe_event_at, but no newer failure (past_due_at is null)
+      data: {
+        object: {
+          id: 'in_synthetic_delayed_non_card',
+          object: 'invoice',
+          customer: org.customer_id,
+          number: 'EXAMPLE-08',
+          status: 'paid',
+          total: 9900,
+          amount_paid: 0,
+          amount_paid_off_stripe: 0,
+          collection_method: 'charge_automatically',
+          billing_reason: 'subscription_cycle',
+          parent: { type: 'subscription_details', subscription_details: { subscription: payment.subscription_id } },
+        },
+      },
+    }
+
+    expect((await deliver(account, event)).status).toBe(200)
+    const sentEvents = mocks.fetch.mock.calls.flatMap(([, init]) => JSON.parse(init.body).events)
+    expect(sentEvents.every(e => e.type === 'org:charge_succeeded')).toBe(true)
+    expect(sentEvents.map(e => e.email)).toContain('delayed-dunning@example.com')
+    expect(payment.dunning_emails).toEqual([])
+  })
+
   it.each([
     ['failed subscription with newer last_stripe_event_at', { status: 'failed', past_due_at: null, last_stripe_event_at: '2026-01-01T00:00:00.000Z' }],
     ['past_due grace period with newer past_due_at', { status: 'succeeded', past_due_at: '2026-01-01T00:00:00.000Z', last_stripe_event_at: '2026-01-01T00:00:00.000Z' }],

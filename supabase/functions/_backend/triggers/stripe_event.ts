@@ -1187,15 +1187,11 @@ interface InvoicePaymentResult {
   firstPaidAt: string | null
 }
 
-function isStalePaidInvoiceRecovery(
-  current: Pick<StripeInfoRow, 'last_stripe_event_at' | 'past_due_at'>,
+function hasNewerPastDueFailure(
+  current: Pick<StripeInfoRow, 'past_due_at'>,
   eventOccurredAtIso: string,
 ) {
-  if (isStaleStripeEvent(current, eventOccurredAtIso))
-    return true
-  if (current.past_due_at && new Date(current.past_due_at).getTime() > new Date(eventOccurredAtIso).getTime())
-    return true
-  return false
+  return Boolean(current.past_due_at && new Date(current.past_due_at).getTime() > new Date(eventOccurredAtIso).getTime())
 }
 
 async function clearPastDueOnPaidInvoice(
@@ -1213,7 +1209,6 @@ async function clearPastDueOnPaidInvoice(
       AND status = 'succeeded'
       AND past_due_at IS NOT NULL
       AND past_due_at <= $3::timestamptz
-      AND (last_stripe_event_at IS NULL OR last_stripe_event_at <= $3::timestamptz)
   `, [customerId, subscriptionId, eventOccurredAtIso]))
 }
 
@@ -1255,7 +1250,7 @@ async function persistInvoicePayment(
     if (decideInvoicePayment(lockedStripeInfo, invoiceSubscriptionId, eventOccurredAtIso) === 'skip') {
       const canRecoverAlreadySucceeded = lockedStripeInfo.subscription_id === invoiceSubscriptionId
         && lockedStripeInfo.status === 'succeeded'
-        && !isStalePaidInvoiceRecovery(lockedStripeInfo, eventOccurredAtIso)
+        && !hasNewerPastDueFailure(lockedStripeInfo, eventOccurredAtIso)
       if (canRecoverAlreadySucceeded && lockedStripeInfo.past_due_at) {
         await pgClient.query(`
           UPDATE public.stripe_info
@@ -2349,10 +2344,10 @@ async function invoicePaid(
   if (isPaidSubscriptionUpdate(customer, subscriptionId)) {
     if (stripeEvent.type === 'invoice.paid' || stripeEvent.type === 'invoice.payment_succeeded')
       await applyBankTransferPlanAfterPayment(c, org, customer, subscriptionId, eventOccurredAtIso, stripeEvent.data.object)
-    const staleRecovery = isStalePaidInvoiceRecovery(customer, eventOccurredAtIso)
-    if (!staleRecovery && customer.past_due_at)
+    const newerFailure = hasNewerPastDueFailure(customer, eventOccurredAtIso)
+    if (!newerFailure && customer.past_due_at)
       await clearPastDueOnPaidInvoice(c, stripeData.data.customer_id, subscriptionId, eventOccurredAtIso)
-    return { response: c.json(BRES), canRecoverDunning: !staleRecovery }
+    return { response: c.json(BRES), canRecoverDunning: !newerFailure }
   }
 
   let invoicePlanPriceIds: string[] | undefined
