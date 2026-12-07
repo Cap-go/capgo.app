@@ -34,7 +34,7 @@ import { bankTransferAfterPaymentAction, bankTransferInvoiceSettlesUpgrade, bank
 import { getPriceAmount, getRegionalPriceTier, queryPlanByProductId, singleRowOrNull } from '../utils/stripe_billing.ts'
 import { payInvoiceWithBackupCard } from '../utils/stripe_in_app.ts'
 import { syncBillingProfile } from '../utils/stripe_billing_profile_sync.ts'
-import { buildTransferInvoiceFooter, getStripeCustomerEmailFromEvent, getTransferInvoiceFooterUpdate, isTransferInvoice, normalizeBillingEmail, shouldStampTransferInvoiceFooter, TRANSFER_INVOICE_FOOTER, TRANSFER_INVOICE_FOOTER_MAX_LENGTH } from '../utils/stripe_event.ts'
+import { buildTransferInvoiceFooter, getInvoiceSubscriptionId, getStripeCustomerEmailFromEvent, getTransferInvoiceFooterUpdate, isTransferInvoice, normalizeBillingEmail, shouldStampTransferInvoiceFooter, TRANSFER_INVOICE_FOOTER, TRANSFER_INVOICE_FOOTER_MAX_LENGTH } from '../utils/stripe_event.ts'
 import { invoiceRecordsSelfServeBankTransfer, invoicedSubscriptionGrantsAccessBeforePayment, isSelfServeBankTransfer } from '../utils/transfer_invoice.ts'
 import type { TrialPlanFirstInvoiceState } from '../utils/stripe_trial_plan.ts'
 import { cancelTrialPlanScheduleForSubscription, isTrialPlanFirstInvoiceUnpaid, isTrialPlanSubscription, settleTrialPlanFirstInvoice } from '../utils/stripe_trial_plan.ts'
@@ -108,7 +108,9 @@ interface Org {
   signup_plugin?: string | null
 }
 
-type StripeInfoRow = Database['public']['Tables']['stripe_info']['Row']
+type StripeInfoRow = Database['public']['Tables']['stripe_info']['Row'] & {
+  dunning_emails?: string[] | null
+}
 type StripeInfoUpdate = Database['public']['Tables']['stripe_info']['Update']
 type PlanRow = Database['public']['Tables']['plans']['Row']
 type StripeInfoRevenueState = {
@@ -726,17 +728,56 @@ function getConsoleBillingUrl(c: Context, orgId: string) {
   return baseUrl ? `${baseUrl}/settings/organization/billing?oid=${encodeURIComponent(orgId)}` : null
 }
 
+async function recordDunningEmails(c: Context, customerId: string, emails: readonly string[]) {
+  if (!customerId || emails.length === 0)
+    return
+  await withAdminPg(c, pg => pg.query(`
+    UPDATE public.stripe_info
+    SET dunning_emails = ARRAY(
+      SELECT DISTINCT e
+      FROM unnest(COALESCE(dunning_emails, '{}'::text[]) || $2::text[]) AS e
+      WHERE e IS NOT NULL AND e <> ''
+      ORDER BY e
+    )
+    WHERE customer_id = $1
+  `, [customerId, [...emails]]))
+}
+
+async function clearDunningEmails(c: Context, customerId: string, sentEmails: readonly string[]) {
+  if (!customerId || sentEmails.length === 0)
+    return
+  try {
+    await withAdminPg(c, pg => pg.query(`
+      UPDATE public.stripe_info
+      SET dunning_emails = ARRAY(
+        SELECT e
+        FROM unnest(COALESCE(dunning_emails, '{}'::text[])) AS e
+        WHERE NOT (e = ANY($2::text[]))
+      )
+      WHERE customer_id = $1
+        AND cardinality(COALESCE(dunning_emails, '{}'::text[])) > 0
+    `, [customerId, [...sentEmails]]))
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'clearDunningEmails error', customerId, error })
+  }
+}
+
 async function trackBillingBentoEvent(
   c: Context,
   org: Org,
   customerId: string,
   event: string,
   data: Record<string, unknown> = {},
-) {
+  extraEmails: ReadonlyArray<string | null | undefined> = [],
+): Promise<string[]> {
   if (!isBentoConfigured(c))
-    return
+    return []
 
-  const emails = uniqueBillingEmails(await getBillingBentoEmails(c, org, customerId, BENTO_DUNNING_EVENT_AUDIENCE))
+  const emails = uniqueBillingEmails([
+    ...await getBillingBentoEmails(c, org, customerId, BENTO_DUNNING_EVENT_AUDIENCE),
+    ...extraEmails,
+  ])
   if (emails.length === 0) {
     cloudlog({
       requestId: c.get('requestId'),
@@ -745,8 +786,13 @@ async function trackBillingBentoEvent(
       customerId,
       event,
     })
-    return
+    return []
   }
+
+  // Record enrolled recipients before calling Bento so a partial acceptance followed by
+  // payment still sends org:charge_succeeded to every address that may have entered dunning.
+  if (event === BENTO_FAILED_PAYMENT_EVENT)
+    await recordDunningEmails(c, customerId, emails)
 
   const billingUrl = getConsoleBillingUrl(c, org.id)
   const payload = {
@@ -780,6 +826,7 @@ async function trackBillingBentoEvent(
     billingAccount: getWebhookBillingAccount(c),
     stripeEventId: c.get('stripeEvent')?.id,
   })
+  return emails
 }
 
 export async function syncBillingBentoTagsFromStoredStripeInfo(c: Context, org: Org, customerId: string) {
@@ -1186,6 +1233,7 @@ async function persistInvoicePayment(
       UPDATE public.stripe_info
       SET status = 'succeeded',
         paid_at = COALESCE(paid_at, $2::timestamptz),
+        past_due_at = NULL,
         churn_reason = NULL,
         extra_mau = CASE WHEN $3::integer IS NULL THEN extra_mau ELSE $3::integer END,
         last_stripe_event_at = GREATEST(COALESCE(last_stripe_event_at, $2::timestamptz), $2::timestamptz)
@@ -2302,6 +2350,64 @@ async function invoicePaid(
   return c.json(BRES)
 }
 
+type PaidInvoiceRecoveryShape = Pick<
+  Stripe.Invoice,
+  'amount_paid' | 'amount_paid_off_stripe' | 'collection_method' | 'metadata' | 'parent' | 'payment_settings' | 'total'
+>
+
+function invoiceSettledWithoutCardCharge(invoice: PaidInvoiceRecoveryShape) {
+  if (invoiceRecordsSelfServeBankTransfer(invoice) || isTransferInvoice(invoice))
+    return true
+  if ((invoice.amount_paid_off_stripe ?? 0) > 0)
+    return true
+  // Settled by customer credit balance or credit note rather than a card charge.
+  if ((invoice.total ?? 0) > 0 && invoice.amount_paid === 0)
+    return true
+  return false
+}
+
+function shouldEmitDunningRecoveryForPaidInvoice(
+  customer: Pick<StripeInfoRow, 'status' | 'past_due_at' | 'subscription_id' | 'dunning_emails'>,
+  stripeEvent: Stripe.Event,
+) {
+  if (stripeEvent.type !== 'invoice.paid' && stripeEvent.type !== 'invoice.payment_succeeded')
+    return false
+  const invoice = stripeEvent.data.object
+  if (invoice.status !== 'paid' || !isSubscriptionInvoice(invoice))
+    return false
+  const invoiceSubscriptionId = getInvoiceSubscriptionId(invoice)
+  if (customer.subscription_id && invoiceSubscriptionId && customer.subscription_id !== invoiceSubscriptionId)
+    return false
+  const hasActiveDunning = Boolean(customer.past_due_at)
+    || customer.status === 'failed'
+    || (customer.dunning_emails?.length ?? 0) > 0
+  if (hasActiveDunning)
+    return true
+  return stripeEvent.type === 'invoice.paid' && invoiceSettledWithoutCardCharge(invoice)
+}
+
+async function emitDunningRecovery(
+  c: Context<MiddlewareKeyVariablesStripe>,
+  org: Org,
+  customerId: string,
+  customer: Pick<StripeInfoRow, 'dunning_emails'>,
+  invoiceCustomerEmail?: string | null,
+) {
+  const extraEmails = [
+    ...(customer.dunning_emails ?? []),
+    invoiceCustomerEmail,
+  ]
+  const sentEmails = await trackBillingBentoEvent(
+    c,
+    org,
+    customerId,
+    BENTO_CHARGE_SUCCEEDED_EVENT,
+    {},
+    extraEmails,
+  )
+  await clearDunningEmails(c, customerId, sentEmails)
+}
+
 async function handleInvoiceStripeEvent(
   c: Context<MiddlewareKeyVariablesStripe>,
   org: Org,
@@ -2318,6 +2424,9 @@ async function handleInvoiceStripeEvent(
     const response = await invoicePaid(c, org, stripeEvent, stripeData, customer)
     // Commit paid access first. An outbox failure still retries the email via Stripe.
     await queueInvoiceEmail(c, org.id, getWebhookBillingAccount(c), stripeEvent)
+    if (response.status < 400 && shouldEmitDunningRecoveryForPaidInvoice(customer, stripeEvent)) {
+      await emitDunningRecovery(c, org, stripeData.data.customer_id, customer, stripeEvent.data.object.customer_email)
+    }
     return response
   }
   if (stripeEvent.type === 'invoice.upcoming')
@@ -2333,10 +2442,12 @@ async function handleChargeSucceededStripeEvent(
   c: Context<MiddlewareKeyVariablesStripe>,
   org: Org,
   stripeData: StripeData,
+  customer: StripeInfoRow,
+  invoiceCustomerEmail?: string | null,
 ) {
   // Canonical dunning exit. Do not also emit this from subscription.updated:
   // Stripe sends both, and a plan change is not proof of payment recovery.
-  await trackBillingBentoEvent(c, org, stripeData.data.customer_id, BENTO_CHARGE_SUCCEEDED_EVENT)
+  await emitDunningRecovery(c, org, stripeData.data.customer_id, customer, invoiceCustomerEmail)
   return c.json(BRES)
 }
 
@@ -2368,7 +2479,7 @@ async function handleActiveSubscriptionUpdate(
   return null
 }
 
-type BackupRecovery = 'recovered' | 'backup_attempt_failed' | 'not_recovered'
+type BackupRecovery = 'recovered' | 'invoice_closed' | 'backup_attempt_failed' | 'not_recovered'
 
 /** Stable idempotency anchor for backup charges (latest charge when present, else the PaymentIntent id). */
 export function getBackupRecoveryChargeId(stripeEvent: Stripe.Event): string {
@@ -2406,6 +2517,9 @@ async function chargeBackupCard(
   // Already settled (for example Pay now charged the backup first): nothing failed anymore.
   if (invoice.status === 'paid')
     return 'recovered'
+  // Voided or uncollectible invoices cannot be paid; do not re-enroll dunning on delayed webhooks.
+  if (invoice.status === 'void' || invoice.status === 'uncollectible')
+    return 'invoice_closed'
   if (invoice.status !== 'open')
     return 'not_recovered'
   const failedCharge = stripeEvent.type === 'charge.failed' ? stripeEvent.data.object : null
@@ -2754,10 +2868,14 @@ async function stripeEventHandler(c: Context<MiddlewareKeyVariablesStripe>) {
   if (stripeEvent.type === 'charge.succeeded') {
     if (getWebhookBillingAccount(c) === 'us')
       await backgroundTask(c, trackUsChargeSucceeded(c, stripeEvent.data.object))
+    const stripe = getStripe(c, getWebhookBillingAccount(c))
     // A credit purchase must not stop reminders for an unpaid subscription.
-    if (!await isSubscriptionCharge(getStripe(c, getWebhookBillingAccount(c)), stripeEvent.data.object))
+    if (!await isSubscriptionCharge(stripe, stripeEvent.data.object))
       return c.json(BRES)
-    return handleChargeSucceededStripeEvent(c, org, stripeData)
+    const chargeInvoice = stripeEvent.data.object.payment_intent
+      ? await findInvoiceForCharge(stripe, stripeEvent.data.object)
+      : null
+    return handleChargeSucceededStripeEvent(c, org, stripeData, customer, chargeInvoice?.customer_email)
   }
 
   if (stripeEvent.type === 'charge.failed' && !await isSubscriptionCharge(getStripe(c, getWebhookBillingAccount(c)), stripeEvent.data.object)) {
@@ -2832,4 +2950,6 @@ export const stripeEventTestUtils = {
   buildTransferInvoiceFooter,
   getTransferInvoiceFooterUpdate,
   getBackupRecoveryChargeId,
+  invoiceSettledWithoutCardCharge,
+  shouldEmitDunningRecoveryForPaidInvoice,
 }
