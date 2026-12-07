@@ -9,7 +9,7 @@ import { createSchema, makeIssue, safeParseSchema } from '../../utils/schema_val
 import { honoFactory, quickError, simpleError, useCors } from '../../utils/hono.ts'
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../../utils/logging.ts'
-import { closeClient, getPgClient, releasePgClient } from '../../utils/pg.ts'
+import { closeClient, getPgClient, isBrokenPgConnectionError, isPgClientBroken, releasePgClient } from '../../utils/pg.ts'
 import { isFreshPgClientRetryError, isTransientDatabaseError } from '../../utils/pg_errors.ts'
 import { apikeyPrincipal, authPrincipal, queryJson, withRlsTransaction } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
@@ -235,7 +235,7 @@ function createStatsDb(c: Context, principal: RlsPrincipal) {
           return await withRlsTransaction(pg, principal, client => queryJson<T>(client, text, values))
         }
         catch (error) {
-          if (isFreshPgClientRetryError(error)) {
+          if (isBrokenPgConnectionError(error) || isPgClientBroken(pg)) {
             releasePgClient(pg, pg, error instanceof Error ? error : true)
             dropLane(target)
           }

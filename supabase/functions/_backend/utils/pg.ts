@@ -18,7 +18,7 @@ import { getDoRequestScope } from './do_request_scope.ts'
 import { CapgoDrizzleQueryLogger } from './drizzle_query_logger.ts'
 import { getClientDbRegionSB } from './geolocation.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
-import { isFreshPgClientRetryError } from './pg_errors.ts'
+import { isFreshPgClientRetryError, readPgErrorCauseMessage, readPgErrorCode } from './pg_errors.ts'
 import * as schema from './postgres_schema.ts'
 import { withOptionalManifestSelect } from './queryHelpers.ts'
 import { resolveRolloutDecision } from './rollout.ts'
@@ -205,6 +205,29 @@ export async function checkoutPgClient(pg: PgClient): Promise<PgQueryClient> {
   const client = await (pg as Pool).connect()
   inheritPgAccessMode(pg, client)
   return client
+}
+
+export function isPgClientBroken(pg: PgClient | null | undefined): boolean {
+  if (!pg)
+    return false
+  const lease = hyperdriveLeases.get(pg)
+  return Boolean(lease && brokenHyperdriveClients.has(lease.client))
+}
+
+const ROLLBACKABLE_TRANSIENT_PG_SQLSTATES = new Set(['57014', '40P01'])
+const ROLLBACKABLE_TRANSIENT_PG_MESSAGE_RE = /canceling statement due to (?:(?:statement|lock) timeout|conflict with recovery)|deadlock detected/i
+
+function isRollbackableQueryTransientError(error: unknown): boolean {
+  const code = readPgErrorCode(error)
+  if (code && ROLLBACKABLE_TRANSIENT_PG_SQLSTATES.has(code))
+    return true
+  const message = readPgErrorCauseMessage(error)
+  return Boolean(message && ROLLBACKABLE_TRANSIENT_PG_MESSAGE_RE.test(message))
+}
+
+/** True when a transient pg error indicates the underlying connection/session is broken rather than a cleanly rollbackable statement timeout or deadlock. */
+export function isBrokenPgConnectionError(error: unknown): boolean {
+  return isFreshPgClientRetryError(error) && !isRollbackableQueryTransientError(error)
 }
 
 export function releasePgClient(pg: PgClient | null | undefined, client: object | null | undefined, error?: boolean | Error): void {
@@ -740,7 +763,7 @@ export async function withPgTransaction<T>(pgPool: PgClient, run: (client: PgQue
       return result
     }
     catch (error) {
-      if (isFreshPgClientRetryError(error))
+      if (isBrokenPgConnectionError(error))
         releaseError = error instanceof Error ? error : true
       await client.query('ROLLBACK').catch((rollbackError) => {
         releaseError ??= rollbackError instanceof Error ? rollbackError : true

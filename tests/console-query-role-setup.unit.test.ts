@@ -98,6 +98,25 @@ describe('console role setup', () => {
     })).rejects.toThrow('permission denied for table apps')
     expect(releaseArgs).toEqual([undefined])
   })
+
+  it('keeps the checked-out client reusable after a cleanly rolled-back 57014 statement timeout', async () => {
+    const releaseArgs: unknown[] = []
+    const client = {
+      async query(text: string) {
+        if (text.startsWith('BEGIN') || text === 'ROLLBACK')
+          return {}
+        throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' })
+      },
+      release(error?: unknown) {
+        releaseArgs.push(error)
+      },
+    }
+    const pool = { connect: async () => client }
+    await expect(withPgTransaction(pool as never, async (tx) => {
+      await tx.query('SELECT pg_sleep(11)')
+    })).rejects.toThrow('canceling statement due to statement timeout')
+    expect(releaseArgs).toEqual([undefined])
+  })
 })
 
 describe('console catalog payload', () => {

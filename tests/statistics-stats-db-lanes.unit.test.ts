@@ -125,4 +125,24 @@ describe('statistics db lanes', () => {
     expect(releasePgClientMock).not.toHaveBeenCalled()
     expect(closeClientMock).toHaveBeenCalledTimes(1)
   })
+
+  it('keeps a healthy lane reusable when retrying a 57014 statement timeout', async () => {
+    const timeoutError = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' })
+    queryJsonMock
+      .mockRejectedValueOnce(timeoutError)
+      .mockResolvedValueOnce([{ owner_org: '00000000-0000-4000-8000-000000000001' }])
+    const c = { get: () => undefined } as any
+
+    const owner = await statisticsTestUtils.withStatsDb(c, { kind: 'service' }, db =>
+      statisticsTestUtils.resolveAppOwnerOrg(c, 'com.demo.app', db))
+
+    expect(owner).toEqual({
+      ownerOrg: '00000000-0000-4000-8000-000000000001',
+      error: null,
+      notFound: false,
+    })
+    expect(clients).toHaveLength(1)
+    expect(releasePgClientMock).not.toHaveBeenCalled()
+    expect(closeClientMock).toHaveBeenCalledTimes(1)
+  })
 })
