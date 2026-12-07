@@ -101,7 +101,7 @@ function database(
   account: BillingAccount,
   linked = true,
   storedAccount: BillingAccount = account,
-  payment?: { status: string, subscription_id: string, paid_at: string | null, past_due_at?: string | null, last_stripe_event_at?: string | null, dunning_emails?: string[] },
+  payment?: { status: string, subscription_id: string, paid_at: string | null, past_due_at?: string | null, last_stripe_event_at?: string | null, dunning_emails?: string[], cached_dunning_emails?: string[] },
 ) {
   mocks.query.mockImplementation(async (text: string, values: unknown[] = []) => {
     const table = /(?:FROM|UPDATE|INTO)\s+public\.(\w+)/.exec(text)?.[1]
@@ -120,10 +120,18 @@ function database(
       rows = [{ billing_account: storedAccount }]
     }
     else if (table === 'stripe_info' && text.includes('SELECT *')) {
-      rows = [{ customer_id: org.customer_id, billing_account: storedAccount, ...payment }]
+      rows = [{
+        customer_id: org.customer_id,
+        billing_account: storedAccount,
+        ...payment,
+        ...(payment?.cached_dunning_emails !== undefined ? { dunning_emails: payment.cached_dunning_emails } : {}),
+      }]
     }
     else if (table === 'stripe_info' && text.includes('FOR UPDATE')) {
       rows = payment ? [{ ...payment }] : []
+    }
+    else if (table === 'stripe_info' && text.includes('RETURNING dunning_emails') && payment) {
+      rows = (payment.dunning_emails?.length ?? 0) > 0 ? [{ dunning_emails: [...payment.dunning_emails!] }] : []
     }
     else if (table === 'stripe_info' && text.includes('SET dunning_emails =') && payment) {
       const next = Array.isArray(values[1]) ? (values[1] as string[]) : []
@@ -327,6 +335,24 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
       'old-invoice@example.com',
       'owner@example.com',
     ])
+    expect(payment.dunning_emails).toEqual([])
+  })
+
+  it('reads live dunning_emails via write-returning query even when SELECT * returned a stale cached snapshot', async () => {
+    const payment = {
+      status: 'succeeded',
+      subscription_id: 'sub_synthetic_hyperdrive_cache',
+      paid_at: '2026-01-01T00:00:00.000Z' as string | null,
+      past_due_at: null as string | null,
+      dunning_emails: ['removed-admin@example.com'],
+      cached_dunning_emails: [] as string[],
+    }
+    database(account, true, account, payment)
+
+    expect((await deliver(account, chargeEvent('charge.succeeded'))).status).toBe(200)
+    const sentEvents = mocks.fetch.mock.calls.flatMap(([, init]) => JSON.parse(init.body).events)
+    expect(sentEvents.every(event => event.type === 'org:charge_succeeded')).toBe(true)
+    expect(sentEvents.map(event => event.email)).toContain('removed-admin@example.com')
     expect(payment.dunning_emails).toEqual([])
   })
 

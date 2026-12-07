@@ -743,6 +743,22 @@ async function recordDunningEmails(c: Context, customerId: string, emails: reado
   `, [customerId, [...emails]]))
 }
 
+// Reads live dunning_emails via a write-returning statement so Hyperdrive never serves
+// a stale cached SELECT * snapshot after a recent org:failed_payment write.
+// When dunning_emails is empty (normal renewals), the WHERE clause updates 0 rows.
+async function readLiveDunningEmailsForRecovery(c: Context, customerId: string): Promise<string[]> {
+  if (!customerId)
+    return []
+  const result = await withAdminPg(c, pg => pg.query<{ dunning_emails: string[] | null }>(`
+    UPDATE public.stripe_info
+    SET dunning_emails = dunning_emails
+    WHERE customer_id = $1
+      AND cardinality(COALESCE(dunning_emails, '{}'::text[])) > 0
+    RETURNING dunning_emails
+  `, [customerId]))
+  return result.rows[0]?.dunning_emails ?? []
+}
+
 async function clearDunningEmails(c: Context, customerId: string, sentEmails: readonly string[]) {
   if (!customerId || sentEmails.length === 0)
     return
@@ -2324,6 +2340,24 @@ async function applyBankTransferPlanAfterPayment(
   ]))
 }
 
+async function resolvePaidBankTransferInvoicePlan(
+  c: Context<MiddlewareKeyVariablesStripe>,
+  org: Org,
+  invoice: Stripe.Invoice,
+  subscriptionId: string,
+): Promise<{ matched: true, invoicePlanPriceIds: string[], invoiceExtraMau: number | undefined } | { matched: false }> {
+  const stripe = getStripe(c, getWebhookBillingAccount(c))
+  const subscription = await stripe.subscriptions.retrieve(subscriptionId)
+  const lines = invoiceBillLines(await paidInvoiceSubscriptionLines(stripe, invoice))
+  const planPriceId = subscriptionItemPriceQuantities(subscription.items.data).find(item => !item.extra)?.priceId
+  const positivePriceIds = lines.filter(line => line.amount > 0).map(line => line.priceId)
+  if (!isSelfServeBankTransfer(subscription.metadata) || (planPriceId && !positivePriceIds.includes(planPriceId))) {
+    cloudlog({ requestId: c.get('requestId'), message: 'Paid bank-transfer invoice does not match the current subscription', orgId: org.id, subscriptionId })
+    return { matched: false }
+  }
+  return { matched: true, invoicePlanPriceIds: positivePriceIds, invoiceExtraMau: paidInvoiceExtraMau(lines, planPriceId) }
+}
+
 // A paid subscription invoice is what grants paid access to a subscription that
 // was waiting for its payment (ACH debit settled, checkout paid late).
 async function invoicePaid(
@@ -2339,11 +2373,15 @@ async function invoicePaid(
     return { response: c.json(BRES), canRecoverDunning: false }
 
   const eventOccurredAtIso = new Date(stripeEvent.created * 1000).toISOString()
+  const paidInvoice = stripeEvent.type === 'invoice.paid' || stripeEvent.type === 'invoice.payment_succeeded'
+    ? stripeEvent.data.object
+    : null
+
   // Renewals of a paid subscription: nothing to change, skip the row lock.
   // A bank-transfer plan change kept the previous plan until this invoice was paid.
   if (isPaidSubscriptionUpdate(customer, subscriptionId)) {
-    if (stripeEvent.type === 'invoice.paid' || stripeEvent.type === 'invoice.payment_succeeded')
-      await applyBankTransferPlanAfterPayment(c, org, customer, subscriptionId, eventOccurredAtIso, stripeEvent.data.object)
+    if (paidInvoice)
+      await applyBankTransferPlanAfterPayment(c, org, customer, subscriptionId, eventOccurredAtIso, paidInvoice)
     const newerFailure = hasNewerPastDueFailure(customer, eventOccurredAtIso)
     if (!newerFailure && customer.past_due_at)
       await clearPastDueOnPaidInvoice(c, stripeData.data.customer_id, subscriptionId, eventOccurredAtIso)
@@ -2352,18 +2390,12 @@ async function invoicePaid(
 
   let invoicePlanPriceIds: string[] | undefined
   let invoiceExtraMau: number | undefined
-  if ((stripeEvent.type === 'invoice.paid' || stripeEvent.type === 'invoice.payment_succeeded') && invoiceRecordsSelfServeBankTransfer(stripeEvent.data.object)) {
-    const stripe = getStripe(c, getWebhookBillingAccount(c))
-    const subscription = await stripe.subscriptions.retrieve(subscriptionId)
-    const lines = invoiceBillLines(await paidInvoiceSubscriptionLines(stripe, stripeEvent.data.object))
-    const planPriceId = subscriptionItemPriceQuantities(subscription.items.data).find(item => !item.extra)?.priceId
-    const positivePriceIds = lines.filter(line => line.amount > 0).map(line => line.priceId)
-    if (!isSelfServeBankTransfer(subscription.metadata) || (planPriceId && !positivePriceIds.includes(planPriceId))) {
-      cloudlog({ requestId: c.get('requestId'), message: 'Paid bank-transfer invoice does not match the current subscription', orgId: org.id, subscriptionId })
+  if (paidInvoice && invoiceRecordsSelfServeBankTransfer(paidInvoice)) {
+    const resolved = await resolvePaidBankTransferInvoicePlan(c, org, paidInvoice, subscriptionId)
+    if (!resolved.matched)
       return { response: c.json(BRES), canRecoverDunning: false }
-    }
-    invoicePlanPriceIds = positivePriceIds
-    invoiceExtraMau = paidInvoiceExtraMau(lines, planPriceId)
+    invoicePlanPriceIds = resolved.invoicePlanPriceIds
+    invoiceExtraMau = resolved.invoiceExtraMau
   }
   const { status, firstPaidAt } = await persistInvoicePayment(c, stripeData.data.customer_id, subscriptionId, eventOccurredAtIso, invoicePlanPriceIds, invoiceExtraMau)
   if (status === 'missing')
@@ -2376,8 +2408,8 @@ async function invoicePaid(
     return { response: c.json(BRES), canRecoverDunning: true }
 
   // Sync can zero extra MAU while the first invoice is unpaid. Restore it once that invoice is paid.
-  if (stripeEvent.type === 'invoice.paid' || stripeEvent.type === 'invoice.payment_succeeded')
-    await applyBankTransferPlanAfterPayment(c, org, customer, subscriptionId, eventOccurredAtIso, stripeEvent.data.object)
+  if (paidInvoice)
+    await applyBankTransferPlanAfterPayment(c, org, customer, subscriptionId, eventOccurredAtIso, paidInvoice)
 
   cloudlog({ requestId: c.get('requestId'), message: 'Paid subscription invoice granted paid access', orgId: org.id, subscriptionId })
   const plans = await getBillingPlans(c)
@@ -2442,8 +2474,12 @@ async function emitDunningRecovery(
   customer: Pick<StripeInfoRow, 'dunning_emails'>,
   invoiceCustomerEmail?: string | null,
 ) {
+  if (!isBentoConfigured(c))
+    return
+  const liveDunningEmails = await readLiveDunningEmailsForRecovery(c, customerId)
   const extraEmails = [
     ...(customer.dunning_emails ?? []),
+    ...liveDunningEmails,
     invoiceCustomerEmail,
   ]
   const sentEmails = await trackBillingBentoEvent(
