@@ -120,7 +120,6 @@ import { app as on_version_create } from '../../supabase/functions/_backend/trig
 import { app as on_version_delete } from '../../supabase/functions/_backend/triggers/on_version_delete.ts'
 import { app as on_version_update } from '../../supabase/functions/_backend/triggers/on_version_update.ts'
 import { app as pluginNotifications } from '../../supabase/functions/_backend/triggers/plugin_notifications.ts'
-import { app as queue_consumer } from '../../supabase/functions/_backend/triggers/queue_consumer.ts'
 import { app as stripe_event } from '../../supabase/functions/_backend/triggers/stripe_event.ts'
 import { app as stripe_event_us } from '../../supabase/functions/_backend/triggers/stripe_event_us.ts'
 import { app as sync_trial_plan_schedule } from '../../supabase/functions/_backend/triggers/sync_trial_plan_schedule.ts'
@@ -133,6 +132,7 @@ import { flushQueuedPluginNotifications } from '../../supabase/functions/_backen
 import { version } from '../../supabase/functions/_backend/utils/version.ts'
 import { chinaBuildLogsDirectProxy } from './china_build_logs_direct_proxy.ts'
 import { processApiQueueBatch } from './queue.ts'
+import { app as queue_consumer_run } from './queue_consumer_run.ts'
 import { QUEUE_DISPATCHER_NAME } from './queue_dispatcher.ts'
 import { createQueueMessage } from './queue_do.ts'
 import { app as send_email } from './triggers/send_email.ts'
@@ -288,7 +288,8 @@ appTriggers.route('/cron_sync_sub', cron_sync_sub)
 appTriggers.route('/cron_rollout_auto_pause', cron_rollout_auto_pause)
 // The queue dispatcher sends onboarding refresh batches to this Cloudflare route.
 appTriggers.route('/cron_onboarding_refresh_apps', cron_onboarding_refresh_apps)
-appTriggers.route('/queue_consumer', queue_consumer)
+// One awaited batch on a queue's QueueConsumer Durable Object (tests, manual drains).
+appTriggers.route('/queue_consumer', queue_consumer_run)
 // Claimed by the QueueDispatcher Durable Object (replaces pg_net for routed targets).
 appTriggers.route('/http_dispatch', http_dispatch)
 appTriggers.route('/send_email', send_email)

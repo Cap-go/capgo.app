@@ -1,5 +1,6 @@
-// HTTP wakeups the database writes to public.http_dispatch_outbox when a target
-// is routed away from pg_net (see 20261027220420_durable_object_http_dispatch).
+// Wakeups the database writes to public.http_dispatch_outbox (see
+// 20261027220420_durable_object_http_dispatch). The QueueDispatcher claims them:
+// pgmq queue wakeups run on their Queue Durable Object, the rest are HTTP calls.
 
 export interface HttpDispatchRow {
   id: string
@@ -8,9 +9,6 @@ export interface HttpDispatchRow {
   body: unknown
   timeout_ms: number
   calls: number
-  // The target is listed in public.queue_do_targets: send it to its Queue
-  // Durable Object instead of the URL.
-  queue_do?: boolean
 }
 
 export interface HttpDispatchRequest {
@@ -28,8 +26,7 @@ export const HTTP_DISPATCH_CLAIM_LIMIT = 5000
 export const HTTP_DISPATCH_MAX_CALLS_PER_ROW = 10
 
 // A top-level DELETE is never served from the Hyperdrive query cache, and
-// SKIP LOCKED lets an overlapping claim take the remaining rows. queue_do reads
-// the per-queue switch (public.queue_do_targets) at claim time.
+// SKIP LOCKED lets an overlapping claim take the remaining rows.
 export const HTTP_DISPATCH_CLAIM_SQL = `
 DELETE FROM public.http_dispatch_outbox AS o
 WHERE o.id IN (
@@ -38,8 +35,7 @@ WHERE o.id IN (
   LIMIT $1
   FOR UPDATE SKIP LOCKED
 )
-RETURNING o.id::text, o.target, o.url, o.body, o.timeout_ms, o.calls,
-  EXISTS (SELECT 1 FROM public.queue_do_targets q WHERE q.queue_name = o.target) AS queue_do`
+RETURNING o.id::text, o.target, o.url, o.body, o.timeout_ms, o.calls`
 
 /**
  * Identical wakeups add nothing over one: keep one row per request with the
@@ -92,15 +88,16 @@ export interface QueueDoRun {
 
 /**
  * Split claimed rows into Queue Durable Object runs (one per call) and the
- * wakeups that stay HTTP calls. A row is a run only when the switch is on for
- * its target and its body is a queue_consumer wakeup for that same queue.
+ * wakeups that stay HTTP calls. Every pgmq queue wakeup (a body naming its own
+ * target as queue_name) is a run: queues have no other consumer. Other targets
+ * (plugin_state_sync, updates_cache_purge) stay HTTP calls to their URL.
  */
 export function splitQueueDoRows(rows: readonly HttpDispatchRow[]): { runs: QueueDoRun[], http: HttpDispatchRow[] } {
   const runs: QueueDoRun[] = []
   const http: HttpDispatchRow[] = []
   for (const row of coalesceHttpDispatchRows(rows)) {
     const body = row.body as { queue_name?: unknown, batch_size?: unknown } | null
-    if (row.queue_do !== true || typeof body !== 'object' || body === null || body.queue_name !== row.target) {
+    if (typeof body !== 'object' || body === null || body.queue_name !== row.target) {
       http.push(row)
       continue
     }

@@ -1,17 +1,15 @@
 import type { Context } from 'hono'
-import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { Database } from '../utils/supabase.types.ts'
-import { Hono } from 'hono/tiny'
 import { z } from 'zod'
 import { ONBOARDING_MESSAGES_PER_MINUTE } from '../utils/app_onboarding_refresh.ts'
 import { buildAlertFingerprint } from '../plugin_runtime/utils/alert_webhook.ts'
 import { sendDiscordAlert } from '../utils/discord.ts'
-import { BRES, middlewareAPISecret, parseBody, simpleError } from '../utils/hono.ts'
+import { simpleError } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 // --- Worker logic imports ---
 import { integerLikeSchema, safeParseSchema } from '../utils/schema_validation.ts'
-import { backgroundTask, getEnv, WAIT_FOR_COMPLETION_HEADER } from '../utils/utils.ts'
+import { getEnv } from '../utils/utils.ts'
 import { perMessageManifestSizeLookupBudget } from '../utils/manifest_size_lookup_budget.ts'
 import { ZONE_BANDWIDTH_BUDGET_ERROR, ZONE_BANDWIDTH_BUDGET_RETRY_SECONDS } from '../utils/zoneBandwidth.ts'
 import { skipLegacyManifestSize, updateDeltaFileSize } from './on_manifest_create.ts'
@@ -73,9 +71,8 @@ export interface QueueTriggerRequest {
 }
 
 /**
- * Sends a queue message to its trigger instead of the HTTP fetch to
- * CLOUDFLARE_FUNCTION_URL. Throws on transport failure or timeout, like
- * `http_post_helper`.
+ * Sends a queue message to its trigger (the QueueMessage Durable Object in the
+ * API worker). Throws on transport failure or timeout.
  */
 export type QueueMessageDispatcher = (request: QueueTriggerRequest) => Promise<Response>
 
@@ -308,24 +305,6 @@ function getQueueMaxReads(_queueName: string): number {
   return MAX_QUEUE_READS
 }
 
-function resolveFunctionUrl(c: Context, function_name: string, function_type: string | null | undefined): string {
-  const cfPpUrl = getEnv(c, 'CLOUDFLARE_PP_FUNCTION_URL')
-  const cfUrl = getEnv(c, 'CLOUDFLARE_FUNCTION_URL')
-  const normalizedType = normalizeQueueFunctionType(function_type)
-
-  if (normalizedType === 'cloudflare_pp' && cfPpUrl)
-    return `${cfPpUrl}/triggers/${function_name}`
-
-  if (normalizedType === 'cloudflare' && cfUrl)
-    return `${cfUrl}/triggers/${function_name}`
-
-  // Prefer Cloudflare whenever it is configured; Supabase is the local/dev fallback.
-  if (cfUrl)
-    return `${cfUrl}/triggers/${function_name}`
-
-  return `${getEnv(c, 'SUPABASE_URL')}/functions/v1/triggers/${function_name}`
-}
-
 function queueFailureResponse(errorCode: string, message: string, moreInfo: Record<string, unknown> = {}, status = 599): Response {
   return new Response(JSON.stringify({
     error: errorCode,
@@ -401,13 +380,11 @@ function getManifestRecordFromQueueBody(body: Record<string, unknown>): Manifest
 async function dispatchQueueMessage(
   c: Context,
   function_name: string,
-  function_type: string | null | undefined,
   body: Record<string, unknown>,
   cfId: string,
   metadata: QueueMessageMetadata,
   targetUrl: string,
-  waitForCompletion = false,
-  dispatcher?: QueueMessageDispatcher,
+  dispatcher: QueueMessageDispatcher,
 ): Promise<{ response: Response, targetUrl: string }> {
   if (function_name === 'on_manifest_create') {
     const { table, record } = getManifestRecordFromQueueBody(body)
@@ -423,30 +400,23 @@ async function dispatchQueueMessage(
     return { response, targetUrl }
   }
 
-  if (dispatcher) {
-    const response = await dispatcher({
-      functionName: function_name,
-      body,
-      headers: queueTriggerHeaders(getEnv(c, 'API_SECRET'), cfId, metadata, waitForCompletion),
-      metadata,
-      timeoutMs: getQueueHttpTimeoutMs(function_name),
-    })
-    return { response, targetUrl }
-  }
-
-  const response = await http_post_helper(c, function_name, function_type, body, cfId, metadata, targetUrl, waitForCompletion)
+  const response = await dispatcher({
+    functionName: function_name,
+    body,
+    headers: queueTriggerHeaders(getEnv(c, 'API_SECRET'), cfId, metadata),
+    metadata,
+    timeoutMs: getQueueHttpTimeoutMs(function_name),
+  })
   return { response, targetUrl }
 }
 
-function getQueueTargetUrl(c: Context, function_name: string, function_type: string, dispatcher?: QueueMessageDispatcher): string {
+function getQueueTargetUrl(function_name: string): string {
   if (function_name === 'on_manifest_create')
     return 'direct:on_manifest_create'
-  if (dispatcher)
-    return `durable_object:/triggers/${function_name}`
-  return resolveFunctionUrl(c, function_name, function_type)
+  return `durable_object:/triggers/${function_name}`
 }
 
-async function processQueueMessage(c: Context, queueName: string, message: Message, waitForCompletion = false, dispatcher?: QueueMessageDispatcher): Promise<ProcessedQueueMessage> {
+async function processQueueMessage(c: Context, queueName: string, message: Message, dispatcher: QueueMessageDispatcher): Promise<ProcessedQueueMessage> {
   const function_name = message.message?.function_name ?? 'unknown'
   const function_type = normalizeQueueFunctionType(message.message?.function_type)
   const body = extractMessageBody(message)
@@ -462,9 +432,7 @@ async function processQueueMessage(c: Context, queueName: string, message: Messa
   const dispatchBody = prepareQueueHttpBody(function_name, body)
   const payloadSize = JSON.stringify(dispatchBody).length
   const start = Date.now()
-  // cloudflare_pp messages keep their HTTP target (CLOUDFLARE_PP_FUNCTION_URL).
-  const messageDispatcher = function_type === 'cloudflare_pp' ? undefined : dispatcher
-  const targetUrl = getQueueTargetUrl(c, function_name, function_type, messageDispatcher)
+  const targetUrl = getQueueTargetUrl(function_name)
   const trace = getQueueMessageTrace(function_name, body)
 
   try {
@@ -480,11 +448,11 @@ async function processQueueMessage(c: Context, queueName: string, message: Messa
       readCount: message.read_ct,
       targetUrl,
     })
-    const result = await dispatchQueueMessage(c, function_name, function_type, dispatchBody, cfId, {
+    const result = await dispatchQueueMessage(c, function_name, dispatchBody, cfId, {
       msgId: message.msg_id,
       queueName,
       readCount: message.read_ct,
-    }, targetUrl, waitForCompletion, messageDispatcher)
+    }, targetUrl, dispatcher)
     const errorDetails = await extractErrorDetails(result.response)
     const durationMs = Date.now() - start
 
@@ -702,15 +670,14 @@ async function processQueueMessageChunks(
   queueName: string,
   messagesToProcess: Message[],
   processConcurrency: number,
-  waitForCompletion: boolean,
-  dispatcher?: QueueMessageDispatcher,
+  dispatcher: QueueMessageDispatcher,
 ): Promise<ProcessedQueueMessage[]> {
   const ackChunkSize = getQueueAckChunkSize(queueName)
   const processChunks = ackChunkSize ? chunkArray(messagesToProcess, ackChunkSize) : [messagesToProcess]
   const results: ProcessedQueueMessage[] = []
 
   for (const chunk of processChunks) {
-    const chunkResults = await mapWithConcurrency(chunk, processConcurrency, async message => processQueueMessage(c, queueName, message, waitForCompletion, dispatcher))
+    const chunkResults = await mapWithConcurrency(chunk, processConcurrency, async message => processQueueMessage(c, queueName, message, dispatcher))
     results.push(...chunkResults)
 
     if (ackChunkSize) {
@@ -915,7 +882,7 @@ async function reportQueueFailures(c: Context, queueName: string, messagesFailed
   return actionableFailures.length
 }
 
-async function processQueue(c: Context, db: Awaited<ReturnType<typeof getPgClient>>, queueName: string, batchSize: number = DEFAULT_BATCH_SIZE, waitForCompletion = false, dispatcher?: QueueMessageDispatcher): Promise<QueueProcessResult> {
+async function processQueue(c: Context, db: Awaited<ReturnType<typeof getPgClient>>, queueName: string, batchSize: number, dispatcher: QueueMessageDispatcher): Promise<QueueProcessResult> {
   const messages = await readQueue(c, db, queueName, batchSize)
 
   if (messages === null) {
@@ -972,7 +939,7 @@ async function processQueue(c: Context, db: Awaited<ReturnType<typeof getPgClien
     )
   }
 
-  const results = await processQueueMessageChunks(c, db, queueName, messagesToProcess, processConcurrency, waitForCompletion, dispatcher)
+  const results = await processQueueMessageChunks(c, db, queueName, messagesToProcess, processConcurrency, dispatcher)
 
   const { failed: messagesFailed, successful: successMessages } = partitionQueueResultsForAck(results)
 
@@ -1103,8 +1070,8 @@ async function readQueue(c: Context, db: Awaited<ReturnType<typeof getPgClient>>
   return null
 }
 
-/** Headers every queue trigger call carries, whichever way it is sent. */
-export function queueTriggerHeaders(apiSecret: string, cfId: string, metadata?: QueueMessageMetadata, waitForCompletion = false): Record<string, string> {
+/** Headers every queue trigger call carries. */
+export function queueTriggerHeaders(apiSecret: string, cfId: string, metadata?: QueueMessageMetadata): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'apisecret': apiSecret,
@@ -1116,51 +1083,7 @@ export function queueTriggerHeaders(apiSecret: string, cfId: string, metadata?: 
     headers['x-capgo-queue-read-count'] = String(metadata.readCount)
     headers['x-capgo-queue-max-reads'] = String(getQueueMaxReads(metadata.queueName))
   }
-  if (waitForCompletion)
-    headers[WAIT_FOR_COMPLETION_HEADER] = 'true'
   return headers
-}
-
-// The main HTTP POST helper function
-export async function http_post_helper(
-  c: Context,
-  function_name: string,
-  function_type: string | null | undefined,
-  body: any,
-  cfId: string,
-  metadata?: QueueMessageMetadata,
-  targetUrl = resolveFunctionUrl(c, function_name, function_type),
-  waitForCompletion = false,
-): Promise<Response> {
-  const headers = queueTriggerHeaders(getEnv(c, 'API_SECRET'), cfId, metadata, waitForCompletion)
-  const timeoutMs = getQueueHttpTimeoutMs(function_name)
-  const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
-
-  try {
-    const response = await fetch(targetUrl, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    })
-    return response
-  }
-  catch (error) {
-    const serializedError = serializeError(error)
-    throw simpleError('queue_http_post_failed', 'Queue HTTP POST failed', {
-      cfId,
-      error: serializedError,
-      function_name,
-      function_type: function_type ?? null,
-      metadata: metadata ?? null,
-      targetUrl,
-      timeoutMs,
-    }, error)
-  }
-  finally {
-    clearTimeout(timeoutId)
-  }
 }
 
 // Helper function to delete multiple messages from the queue in a single batch
@@ -1237,11 +1160,6 @@ async function mass_edit_queue_messages_cf_ids(
   }
 }
 
-// --- Hono app setup ---
-function shouldRunQueueSyncInBackground(queueName: string): boolean {
-  return queueName !== 'on_manifest_create' && !isOnboardingQueue(queueName)
-}
-
 function isOnboardingQueue(queueName: string): boolean {
   return queueName === 'cron_onboarding_refresh_apps'
 }
@@ -1250,21 +1168,18 @@ async function runQueueSync(
   c: Context,
   queueName: string,
   finalBatchSize: number,
-  executionMode: 'background' | 'awaited',
-  waitForCompletion = false,
-  dispatcher?: QueueMessageDispatcher,
+  dispatcher: QueueMessageDispatcher,
 ): Promise<QueueProcessResult> {
-  cloudlog({ requestId: c.get('requestId'), message: `[Queue Sync] Starting ${executionMode} execution for queue: ${queueName} with batch size: ${finalBatchSize}` })
+  cloudlog({ requestId: c.get('requestId'), message: `[Queue Sync] Starting execution for queue: ${queueName} with batch size: ${finalBatchSize}` })
   let db: Awaited<ReturnType<typeof getPgClient>> | null = null
   try {
     db = await getPgClient(c)
-    const result = await processQueue(c, db, queueName, finalBatchSize, waitForCompletion, dispatcher)
+    const result = await processQueue(c, db, queueName, finalBatchSize, dispatcher)
     cloudlog({
       requestId: c.get('requestId'),
       message: result.success
-        ? `[Queue Sync] ${executionMode} execution finished successfully.`
-        : `[Queue Sync] ${executionMode} execution finished with queue failures.`,
-      executionMode,
+        ? `[Queue Sync] Execution finished successfully.`
+        : `[Queue Sync] Execution finished with queue failures.`,
       result,
     })
     return result
@@ -1272,7 +1187,7 @@ async function runQueueSync(
   finally {
     if (db)
       await closeClient(c, db)
-    cloudlog({ requestId: c.get('requestId'), message: `[Queue Sync] ${executionMode} PostgreSQL connection closed.` })
+    cloudlog({ requestId: c.get('requestId'), message: `[Queue Sync] PostgreSQL connection closed.` })
   }
 }
 
@@ -1281,67 +1196,22 @@ function requestedQueueBatchSize(batchSize: number | undefined): number {
 }
 
 /**
- * One `/sync` batch for the Queue Durable Object: same read, delete, archive
- * and alerts, with every message sent through `dispatcher`.
+ * One batch of a pgmq queue for its QueueConsumer Durable Object: read, send
+ * every message through `dispatcher`, then delete, archive and alert.
  */
 export function runQueueBatch(c: Context, queueName: string, batchSize: number | undefined, dispatcher: QueueMessageDispatcher): Promise<QueueProcessResult> {
-  const finalBatchSize = getQueueBatchSize(queueName, requestedQueueBatchSize(batchSize))
-  return runQueueSync(c, queueName, finalBatchSize, 'awaited', false, dispatcher)
-}
-
-export const app = new Hono<MiddlewareKeyVariables>()
-
-// /health endpoint
-app.get('/health', (c) => {
-  return c.text('OK', 200)
-})
-
-app.use('/sync', middlewareAPISecret)
-
-// /sync endpoint
-app.post('/sync', async (c) => {
-  const handlerStart = Date.now()
-  cloudlog({ requestId: c.get('requestId'), message: `[Sync Request] Received trigger to process queue.` })
-
-  // Require JSON body with queue_name and optional batch_size
-  const body = await parseBody<{ queue_name: string, batch_size?: number, wait_for_completion?: boolean }>(c)
-  const queueName = body?.queue_name
-  const batchSize = body?.batch_size
-  const waitForCompletion = body?.wait_for_completion === true
-
-  if (!queueName || typeof queueName !== 'string') {
-    throw simpleError('missing_or_invalid_queue_name', 'Missing or invalid queue_name in body', { body })
-  }
-
-  // Only validate when batchSize is explicitly provided
-  if (batchSize !== undefined) {
-    if (typeof batchSize !== 'number' || batchSize <= 0) {
-      throw simpleError('invalid_batch_size', 'batch_size must be a positive number', { batchSize })
-    }
-  }
-
-  // Compute finalBatchSize: use provided batchSize capped with DEFAULT_BATCH_SIZE, or fall back to DEFAULT_BATCH_SIZE.
   const requestedBatchSize = requestedQueueBatchSize(batchSize)
   const finalBatchSize = getQueueBatchSize(queueName, requestedBatchSize)
   if (finalBatchSize !== requestedBatchSize) {
     cloudlog({
       requestId: c.get('requestId'),
-      message: `[Sync Request] Queue batch size capped for ${queueName}.`,
+      message: `[Queue Sync] Queue batch size capped for ${queueName}.`,
       requestedBatchSize,
       finalBatchSize,
     })
   }
-
-  if (shouldRunQueueSyncInBackground(queueName) && !waitForCompletion) {
-    await backgroundTask(c, runQueueSync(c, queueName, finalBatchSize, 'background'))
-    cloudlog({ requestId: c.get('requestId'), message: `[Sync Request] Responding 202 Accepted. Time: ${Date.now() - handlerStart}ms` })
-    return c.json(BRES, 202)
-  }
-
-  await runQueueSync(c, queueName, finalBatchSize, 'awaited', waitForCompletion)
-  cloudlog({ requestId: c.get('requestId'), message: `[Sync Request] Responding 202 Accepted after awaited queue processing. Time: ${Date.now() - handlerStart}ms` })
-  return c.json(BRES, 202)
-})
+  return runQueueSync(c, queueName, finalBatchSize, dispatcher)
+}
 
 export const __queueConsumerTestUtils__ = {
   archiveQueueMessages: archive_queue_messages,
@@ -1366,9 +1236,7 @@ export const __queueConsumerTestUtils__ = {
   normalizeQueueFunctionType,
   partitionQueueResultsForAck,
   prepareQueueHttpBody,
-  shouldRunQueueSyncInBackground,
   queueFailureResponse,
-  resolveFunctionUrl,
   sanitizeDiscordResponseBody,
   stripAppVersionManifestFromQueueBody,
 }

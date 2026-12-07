@@ -21,18 +21,16 @@ beforeEach(async () => {
   await pool.query(`DELETE FROM pgmq.a_${queueName}`)
 })
 
-async function fetchQueueSync(queueName: string) {
-  const response = await fetchTestRequest(`${BASE_URL_TRIGGER}/queue_consumer/sync`, {
+// One awaited batch on the queue's QueueConsumer Durable Object.
+async function fetchQueueRun(queueName: string) {
+  const response = await fetchTestRequest(`${BASE_URL_TRIGGER}/queue_consumer/run`, {
     method: 'POST',
     headers: headersInternal,
-    body: JSON.stringify({
-      queue_name: queueName,
-      wait_for_completion: true,
-    }),
+    body: JSON.stringify({ queue_name: queueName }),
   })
 
-  expect(response.status).toBe(202)
-  expect(await response.json()).toEqual({ status: 'ok' })
+  expect(response.status).toBe(200)
+  expect(await response.json()).toMatchObject({ readSucceeded: true })
 }
 
 describe('queue Load Test', () => {
@@ -43,22 +41,23 @@ describe('queue Load Test', () => {
     // Close postgres connection
     await pool.end()
   })
-  it.concurrent('should handle queue consumer health check', async () => {
-    const healthResponse = await fetch(`${BASE_URL_TRIGGER}/queue_consumer/health`, {
-      headers: headersInternal,
+  it('should process queue run requests correctly', async () => {
+    await fetchQueueRun(queueName)
+  })
+
+  it.concurrent('should require the API secret', async () => {
+    const response = await fetch(`${BASE_URL_TRIGGER}/queue_consumer/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ queue_name: queueName }),
     })
 
-    expect(healthResponse.status).toBe(200)
-    expect(await healthResponse.text()).toBe('OK')
+    expect(response.ok).toBe(false)
   })
 
-  it('should process queue sync requests correctly', async () => {
-    await fetchQueueSync(queueName)
-  })
-
-  it.concurrent('should reject invalid queue sync requests', async () => {
+  it.concurrent('should reject invalid queue run requests', async () => {
     // Test missing queue_name
-    const invalidResponse1 = await fetch(`${BASE_URL_TRIGGER}/queue_consumer/sync`, {
+    const invalidResponse1 = await fetch(`${BASE_URL_TRIGGER}/queue_consumer/run`, {
       method: 'POST',
       headers: headersInternal,
       body: JSON.stringify({}),
@@ -69,7 +68,7 @@ describe('queue Load Test', () => {
     expect(json.error).toEqual('missing_or_invalid_queue_name')
 
     // Test invalid JSON
-    const invalidResponse2 = await fetch(`${BASE_URL_TRIGGER}/queue_consumer/sync`, {
+    const invalidResponse2 = await fetch(`${BASE_URL_TRIGGER}/queue_consumer/run`, {
       method: 'POST',
       headers: headersInternal,
       body: 'invalid json',
@@ -80,7 +79,7 @@ describe('queue Load Test', () => {
     expect(json2.error).toEqual('invalid_json_parse_body')
 
     // Test invalid queue_name type
-    const invalidResponse3 = await fetch(`${BASE_URL_TRIGGER}/queue_consumer/sync`, {
+    const invalidResponse3 = await fetch(`${BASE_URL_TRIGGER}/queue_consumer/run`, {
       method: 'POST',
       headers: headersInternal,
       body: JSON.stringify({ queue_name: 123 }),
@@ -111,15 +110,15 @@ describe('queue Load Test', () => {
     const { rows: initialRows } = await pool.query(`SELECT count(*) as count FROM pgmq.q_${queueName}`)
     expect(initialRows[0].count).toBe('10')
 
-    await fetchQueueSync(queueName)
+    await fetchQueueRun(queueName)
     // One concurrent POST to /triggers/ok can abort; the leftover stays
-    // invisible until VT (120s). Make it visible and sync again.
+    // invisible until VT (120s). Make it visible and run again.
     for (let attempt = 1; attempt <= 3; attempt++) {
       const { rows } = await pool.query(`SELECT count(*) as count FROM pgmq.q_${queueName}`)
       if (rows[0].count === '0')
         return
       await pool.query(`UPDATE pgmq.q_${queueName} SET vt = clock_timestamp() - interval '1 second'`)
-      await fetchQueueSync(queueName)
+      await fetchQueueRun(queueName)
     }
     const { rows: leftover } = await pool.query(`SELECT count(*) as count FROM pgmq.q_${queueName}`)
     expect(leftover[0].count).toBe('0')

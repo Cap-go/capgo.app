@@ -30,18 +30,16 @@ let createdWebhookId: string | null = null
 let webhookServer: ReturnType<typeof createServer> | null = null
 let webhookUrl = ''
 
+// One awaited batch on the queue's QueueConsumer Durable Object.
 async function fetchQueueSync(queueName: string) {
-  const response = await fetch(`${BASE_URL_TRIGGER}/queue_consumer/sync`, {
+  const response = await fetch(`${BASE_URL_TRIGGER}/queue_consumer/run`, {
     method: 'POST',
     headers: headersInternal,
-    body: JSON.stringify({
-      queue_name: queueName,
-      wait_for_completion: true,
-    }),
+    body: JSON.stringify({ queue_name: queueName }),
   })
 
-  expect(response.status).toBe(202)
-  expect(await response.json()).toEqual({ status: 'ok' })
+  expect(response.status).toBe(200)
+  expect(await response.json()).toMatchObject({ readSucceeded: true })
 }
 
 async function getDeliveryRecord(webhookId: string, recordId: string) {
