@@ -197,14 +197,16 @@ describe('dunning invoice helpers', () => {
     expect(toOpenSubscriptionInvoiceSummary(makeDunningInvoice({ next_payment_attempt: null, hosted_invoice_url: undefined })).next_payment_attempt).toBeNull()
   })
 
-  it.concurrent('adds retry info but never the Stripe hosted invoice link to the failed payment event, or nothing without an invoice', () => {
+  it.concurrent('adds retry info and the Stripe hosted invoice link to the failed payment event, or nothing without an invoice', () => {
     const summary = toOpenSubscriptionInvoiceSummary(makeDunningInvoice())
     expect(stripeEventTestUtils.buildDunningInvoiceBentoData(summary)).toEqual({
+      pay_url: 'https://invoice.stripe.com/i/test_dunning',
       attempt_count: 2,
       next_payment_attempt: summary.next_payment_attempt,
       amount: 14,
       currency: 'usd',
     })
+    expect(stripeEventTestUtils.buildDunningInvoiceBentoData(toOpenSubscriptionInvoiceSummary(makeDunningInvoice({ hosted_invoice_url: null })))).not.toHaveProperty('pay_url')
     expect(stripeEventTestUtils.buildDunningInvoiceBentoData(null)).toEqual({})
   })
 

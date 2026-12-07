@@ -97,7 +97,9 @@ function customerEvent(type: 'customer.created' | 'customer.updated' = 'customer
   }
 }
 
-function database(account: BillingAccount, linked = true, storedAccount: BillingAccount = account, payment?: { status: string, subscription_id: string, paid_at: string | null }) {
+const ENTERPRISE_PRODUCT_ID = 'prod_synthetic_enterprise'
+
+function database(account: BillingAccount, linked = true, storedAccount: BillingAccount = account, payment?: { status: string, subscription_id: string, paid_at: string | null, product_id?: string }) {
   mocks.query.mockImplementation(async (text: string, values: unknown[] = []) => {
     const table = /(?:FROM|UPDATE|INTO)\s+public\.(\w+)/.exec(text)?.[1]
     if (!table)
@@ -119,6 +121,9 @@ function database(account: BillingAccount, linked = true, storedAccount: Billing
     }
     else if (table === 'stripe_info' && text.includes('FOR UPDATE')) {
       rows = payment ? [{ ...payment }] : []
+    }
+    else if (table === 'plans' && values[0] === ENTERPRISE_PRODUCT_ID) {
+      rows = [{ name: 'Enterprise', stripe_id: ENTERPRISE_PRODUCT_ID }]
     }
     else if (table === 'stripe_info' && text.includes("SET status = 'succeeded'") && payment) {
       payment.status = 'succeeded'
@@ -156,7 +161,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', mocks.fetch)
   mocks.retrieve.mockResolvedValue({ id: org.customer_id, object: 'customer', email: org.management_email })
   mocks.invoicePayments.mockResolvedValue({ data: [{ invoice: { id: 'in_synthetic', billing_reason: 'subscription_cycle', status: 'draft' } }] })
-  mocks.openInvoice.mockResolvedValue({ amount_due: 9900, currency: 'usd', attempt_count: 1, next_payment_attempt: null })
+  mocks.openInvoice.mockResolvedValue({ hosted_invoice_url: 'https://invoice.stripe.com/i/synthetic', amount_due: 9900, currency: 'usd', attempt_count: 1, next_payment_attempt: null })
   mocks.getStripe.mockReturnValue({ webhooks: stripe.webhooks, customers: { retrieve: mocks.retrieve }, invoicePayments: { list: mocks.invoicePayments } })
   database('ee')
 })
@@ -213,6 +218,7 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     expect(events.map(event => event.email).sort()).toEqual(['admin@example.com', 'billing@example.com', 'owner@example.com'])
     expect(events.every(event => event.type === 'org:failed_payment')).toBe(true)
     expect(events[0].details).toMatchObject({
+      pay_url: 'https://invoice.stripe.com/i/synthetic',
       billing_url: `https://console.example.com/settings/organization/billing?oid=${org.id}`,
       org_id: org.id,
       billing_account: account,
@@ -222,6 +228,13 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     })
     expect(mocks.openInvoice).toHaveBeenCalledWith(expect.anything(), org.customer_id, account)
     expect(mocks.getStripe.mock.calls.every(([, selected]) => selected === account)).toBe(true)
+  })
+
+  it('sends no dunning email to an Enterprise plan', async () => {
+    database(account, true, account, { status: 'succeeded', subscription_id: 'sub_synthetic_enterprise', paid_at: null, product_id: ENTERPRISE_PRODUCT_ID })
+    expect((await deliver(account, chargeEvent())).status).toBe(200)
+    expect(mocks.fetch).not.toHaveBeenCalled()
+    expect(mocks.log).toHaveBeenCalledWith(expect.objectContaining({ message: 'Skipping dunning email for Enterprise plan' }))
   })
 
   it.each([

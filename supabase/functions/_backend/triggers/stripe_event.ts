@@ -12,6 +12,7 @@ import { eq, sql } from 'drizzle-orm'
 import { Hono } from 'hono/tiny'
 import { stripeAmountToMajorUnits } from '../../shared/stripe-amount.ts'
 import { isBentoConfigured, syncBentoSubscriberTags, trackBentoEvent } from '../utils/bento.ts'
+import { isEnterpriseProduct } from '../utils/card_expiry.ts'
 import { purgeOnPremCacheForOrg, purgePlanCacheForOrg } from '../utils/cloudflare_cache_purge.ts'
 import { handleAutoTopUpInvoicePaid, handleAutoTopUpPaymentIntent } from '../utils/credit_auto_top_up.ts'
 import { getFallbackCreditProductId } from '../utils/credits.ts'
@@ -1404,12 +1405,14 @@ async function handleCheckoutSessionCompleted(
   return c.json(BRES)
 }
 
-// Bento email payload for the open invoice. The pay link is billing_url (added by
-// trackBillingBentoEvent), not Stripe's hosted invoice page.
+// Bento email payload for the open invoice. pay_url is Stripe's hosted invoice page
+// (pay or change card without logging in); billing_url (added by trackBillingBentoEvent)
+// stays the fallback for templates.
 function buildDunningInvoiceBentoData(invoice: OpenSubscriptionInvoiceSummary | null) {
   if (!invoice)
     return {}
   return {
+    ...(invoice.hosted_invoice_url ? { pay_url: invoice.hosted_invoice_url } : {}),
     attempt_count: invoice.attempt_count,
     next_payment_attempt: invoice.next_payment_attempt,
     amount: stripeAmountToMajorUnits(invoice.amount_due, invoice.currency),
@@ -1452,25 +1455,6 @@ async function customerSourceCreated(c: Context, org: Org, stripeEvent: Stripe.C
     },
     channel: 'usage',
     event: 'Credit Card Added',
-    sentToBento: true,
-    user_id: org.id,
-    groups: { organization: org.id },
-  })
-  return c.json(BRES)
-}
-
-async function customerSourceExpiring(c: Context, org: Org) {
-  await sendEventToTracking(c, {
-    bento: {
-      cron: '* * * * *',
-      data: {},
-      event: 'org:card_expiring',
-      preferenceKey: 'credit_usage',
-      uniqId: 'org:card_expiring',
-      audience: 'billing',
-    },
-    channel: 'usage',
-    event: 'Credit Card Expiring',
     sentToBento: true,
     user_id: org.id,
     groups: { organization: org.id },
@@ -2108,8 +2092,6 @@ async function handleCustomerSourceStripeEvent(
   org: Org,
   stripeEvent: Stripe.Event,
 ) {
-  if (stripeEvent.type === 'customer.source.expiring')
-    return customerSourceExpiring(c, org)
   if (stripeEvent.type === 'customer.source.created')
     return customerSourceCreated(c, org, stripeEvent)
   return null
@@ -2432,6 +2414,7 @@ async function handleFailedSubscriptionPayment(
   stripeEvent: Stripe.Event,
   stripeData: StripeData,
   org: Org,
+  storedProductId: string | null | undefined,
 ) {
   const paymentIntentLookup = stripeEvent.type === 'payment_intent.payment_failed'
     ? { payment_intent: stripeEvent.data.object.id }
@@ -2450,6 +2433,11 @@ async function handleFailedSubscriptionPayment(
   }
   // Keep billing state visible in the console even if email delivery must retry.
   await updateStripeInfo(c, stripeData)
+  // Enterprise billing is handled by the account team, not the automated dunning emails.
+  if (await isEnterpriseProduct(c, stripeData.data.product_id ?? storedProductId)) {
+    cloudlog({ requestId: c.get('requestId'), message: 'Skipping dunning email for Enterprise plan', orgId: org.id })
+    return null
+  }
   // Usage credits cover overages, not an unpaid subscription invoice.
   const openInvoice = await getLatestOpenSubscriptionInvoice(c, stripeData.data.customer_id, getWebhookBillingAccount(c))
   await trackBillingBentoEvent(c, org, stripeData.data.customer_id, BENTO_FAILED_PAYMENT_EVENT, buildDunningInvoiceBentoData(openInvoice))
@@ -2690,7 +2678,7 @@ async function handleSubscriptionStripeEvent(
       return response
   }
   else if (stripeData.data.status === 'failed') {
-    await handleFailedSubscriptionPayment(c, stripeEvent, stripeData, org)
+    await handleFailedSubscriptionPayment(c, stripeEvent, stripeData, org, customer.product_id)
   }
   else if (isSubscriptionUpdateStatus(stripeData.data.status) && (!stripeData.data.price_id || !stripeData.data.product_id)) {
     handleSubscriptionMissingPriceData(c, stripeData)

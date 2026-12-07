@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import type { PlanUsage } from './supabase.ts'
 import type { Database } from './supabase.types.ts'
 import { sql } from 'drizzle-orm'
+import { notifyCardExpiringSafe } from './card_expiry.ts'
 import { maybeAutoTopUpCredits } from './credit_auto_top_up.ts'
 import { closeClient, getDrizzleClient, getPgClient } from './pg.ts'
 import { quickError } from './hono.ts'
@@ -923,6 +924,9 @@ export async function syncSubscriptionAndEvents(c: Context, orgId: string, drizz
   await syncOrgSubscriptionData(c, staleOrg)
   // Reload so trial and plan-entitlement checks see the freshly synced stripe_info.
   const org = await getOrgWithCustomerInfo(c, orgId)
+  // Paid subscriptions only: a card that is not charged needs no expiry warning.
+  if (isActivePlanStatus(org.stripe_info?.status) && org.stripe_info?.subscription_id)
+    await notifyCardExpiringSafe(c, orgId, org)
 
   // Fresh calculation (same as cron_stat_org) because this path persists is_good_plan.
   const { is_good_plan, percentUsage } = await calculatePlanStatusFresh(c, orgId)
