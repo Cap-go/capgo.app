@@ -97,6 +97,8 @@ useEventListener(window, 'resize', () => {
     placeMenu()
 })
 watch(() => route.fullPath, () => close())
+// Rail and expanded layouts place the menu differently, so close it when the layout switches.
+watch(() => props.compact, () => close())
 
 // Tab out of the menu closes it, like an outside click.
 function onMenuFocusout(event: FocusEvent) {
