@@ -7,6 +7,7 @@ import { getLocalConfig, useConsole } from '~/services/console'
 import { setUser } from '~/services/posthog'
 import { replaceUserOnboardingWithRetry, serializeUserOnboardingWrite } from '~/services/userOnboardingWriteQueue'
 import { useMainStore } from '~/stores/main'
+import { hasFastFirstAppOnboardingTreatment } from '~/utils/onboardingABTests'
 import { readOnboardingCompanyName } from '~/utils/onboardingProfile'
 
 const props = defineProps<{ disabled?: boolean, initial?: boolean }>()
@@ -23,10 +24,41 @@ const inputId = useId()
 const firstName = ref(main.user?.first_name ?? '')
 const lastName = ref(main.user?.last_name ?? '')
 const companyName = ref(readOnboardingCompanyName(main.user?.onboarding))
-const needsProfileName = computed(() => props.initial || !main.user?.first_name?.trim() || !main.user?.last_name?.trim())
-const isValid = computed(() => !!main.user?.id
-  && (!needsProfileName.value || (!!firstName.value.trim() && !!lastName.value.trim()))
-  && (!props.initial || (companyName.value.trim().length >= 3 && companyName.value.trim().length <= 80)))
+const FREE_EMAIL_DOMAINS = new Set([
+  'gmail.com', 'googlemail.com', 'yahoo.com', 'outlook.com', 'hotmail.com', 'live.com',
+  'icloud.com', 'me.com', 'mac.com', 'proton.me', 'protonmail.com', 'qq.com', '163.com', '126.com',
+])
+
+const fastProfileMode = computed(() => Boolean(props.initial && hasFastFirstAppOnboardingTreatment(main.user)))
+const needsProfileName = computed(() => props.initial || !main.user?.first_name?.trim() || (!fastProfileMode.value && !main.user?.last_name?.trim()))
+const isValid = computed(() => {
+  if (!main.user?.id)
+    return false
+  if (fastProfileMode.value) {
+    const trimmedCompany = companyName.value.trim()
+    return !!firstName.value.trim() && (trimmedCompany.length === 0 || (trimmedCompany.length >= 3 && trimmedCompany.length <= 80))
+  }
+  return (!needsProfileName.value || (!!firstName.value.trim() && !!lastName.value.trim()))
+    && (!props.initial || (companyName.value.trim().length >= 3 && companyName.value.trim().length <= 80))
+})
+
+function deriveWorkspaceName(resolvedFirst: string): string {
+  const email = main.user?.email?.trim().toLowerCase() ?? ''
+  const atIndex = email.indexOf('@')
+  if (atIndex > 0) {
+    const domain = email.slice(atIndex + 1)
+    if (domain && !FREE_EMAIL_DOMAINS.has(domain)) {
+      const stem = domain.split('.')[0]?.replace(/[-_]+/g, ' ').trim() ?? ''
+      if (stem.length >= 3) {
+        const titled = stem.replace(/\b\w/g, ch => ch.toUpperCase())
+        return titled.slice(0, 80)
+      }
+    }
+  }
+  const base = resolvedFirst.trim() || 'My'
+  const candidate = `${base}'s Workspace`
+  return candidate.length >= 3 ? candidate.slice(0, 80) : 'My Workspace'
+}
 let draftGeneration = 0
 let draftTimer: ReturnType<typeof setTimeout> | undefined
 let draftUserId = main.user?.id
@@ -158,9 +190,21 @@ async function save() {
   try {
     const userId = main.user.id
     const authGeneration = main.authGeneration
+    let resolvedFirst = firstName.value.trim()
+    let resolvedLast = lastName.value.trim()
+    if (fastProfileMode.value && !resolvedLast) {
+      const parts = resolvedFirst.split(/\s+/).filter(Boolean)
+      if (parts.length > 1) {
+        resolvedFirst = parts[0]!
+        resolvedLast = parts.slice(1).join(' ')
+      }
+    }
+    const resolvedCompany = props.initial
+      ? (companyName.value.trim() || (fastProfileMode.value ? deriveWorkspaceName(resolvedFirst) : ''))
+      : undefined
     const { data, error } = await capgo
       .from('users')
-      .update({ first_name: firstName.value.trim(), last_name: lastName.value.trim() })
+      .update({ first_name: resolvedFirst, last_name: resolvedLast })
       .eq('id', userId)
       .select('id, first_name, last_name')
       .single()
@@ -173,7 +217,7 @@ async function save() {
     draftGeneration++
     main.user = { ...main.user, ...data }
     // A saved profile has no unfinished draft. Use the same queue as wizard writes.
-    if (!await resetDraft(props.initial ? companyName.value.trim() : undefined))
+    if (!await resetDraft(resolvedCompany))
       throw new Error('onboarding_profile_draft_reset_failed')
     try {
       setUser(userId, {
@@ -203,15 +247,15 @@ defineExpose({ isValid, resetDraft, save })
 
 <template>
   <div v-if="needsProfileName" class="grid gap-4 sm:grid-cols-2">
-    <div>
+    <div :class="{ 'sm:col-span-2': fastProfileMode }">
       <label :for="`${inputId}-first-name`" class="text-sm font-medium text-slate-800 dark:text-slate-200">
-        {{ t('first-name') }} <span class="text-red-500" aria-hidden="true">*</span>
+        {{ fastProfileMode ? t('your-name') : t('first-name') }} <span class="text-red-500" aria-hidden="true">*</span>
       </label>
       <input
         :id="`${inputId}-first-name`"
         :value="firstName"
         type="text"
-        autocomplete="given-name"
+        :autocomplete="fastProfileMode ? 'name' : 'given-name'"
         required
         :disabled="disabled"
         data-test="onboarding-first-name"
@@ -219,7 +263,7 @@ defineExpose({ isValid, resetDraft, save })
         @input="fieldInput('first_name', ($event.target as HTMLInputElement).value)"
       >
     </div>
-    <div>
+    <div v-if="!fastProfileMode">
       <label :for="`${inputId}-last-name`" class="text-sm font-medium text-slate-800 dark:text-slate-200">
         {{ t('last-name') }} <span class="text-red-500" aria-hidden="true">*</span>
       </label>
@@ -237,7 +281,9 @@ defineExpose({ isValid, resetDraft, save })
     </div>
     <div v-if="initial" class="sm:col-span-2">
       <label :for="`${inputId}-company-name`" class="text-sm font-medium text-slate-800 dark:text-slate-200">
-        {{ t('company-name') }} <span class="text-red-500" aria-hidden="true">*</span>
+        {{ t('company-name') }}
+        <span v-if="!fastProfileMode" class="text-red-500" aria-hidden="true">*</span>
+        <span v-else class="ml-1 text-xs font-normal text-slate-500 dark:text-slate-400">{{ t('optional-field-hint') }}</span>
       </label>
       <input
         :id="`${inputId}-company-name`"
@@ -245,9 +291,10 @@ defineExpose({ isValid, resetDraft, save })
         name="organization"
         type="text"
         autocomplete="organization"
-        minlength="3"
+        :minlength="fastProfileMode ? undefined : 3"
         maxlength="80"
-        required
+        :required="!fastProfileMode"
+        :placeholder="fastProfileMode ? t('company-name-auto-placeholder') : undefined"
         :disabled="disabled"
         data-test="onboarding-company-name"
         class="d-input mt-2 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-base text-slate-950 dark:border-white/20 dark:bg-slate-950/90 dark:text-white"

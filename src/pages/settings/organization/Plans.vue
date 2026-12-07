@@ -32,6 +32,7 @@ import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
 import { PLAN_CHECKOUT_PARAM, readPlanCheckoutParam } from '~/utils/billingDeepLinks'
+import { hasPlansAnnualPaygClarityTreatment } from '~/utils/onboardingABTests'
 import { isCreditsOnlyOrg } from '~/utils/organizationBilling'
 
 const { t } = useI18n()
@@ -57,13 +58,34 @@ const showCancelModal = ref(false)
 const embeddedCheckout = ref<{ clientSecret: string, publishableKey: string, planName: string } | null>(null)
 
 const { currentOrganization } = storeToRefs(organizationStore)
+const annualPaygTreatment = computed(() => hasPlansAnnualPaygClarityTreatment(main.user))
 // The org can already be loaded before this page mounts. Honor its interval on
-// entry as well as on org switches; new accounts start with monthly billing.
+// entry as well as on org switches; in the annual/PAYG clarity treatment, non-paying
+// orgs default to yearly (matching capgo.app/pricing) while keeping 1-click monthly switch.
 const segmentVal = ref<'m' | 'y'>('m')
 const isYearly = computed(() => segmentVal.value === 'y')
-watch(() => [currentOrganization.value?.gid, currentOrganization.value?.is_yearly] as const, () => {
-  segmentVal.value = currentOrganization.value?.is_yearly ? 'y' : 'm'
+watch(() => [currentOrganization.value?.gid, currentOrganization.value?.is_yearly, currentOrganization.value?.paying, annualPaygTreatment.value] as const, () => {
+  if (currentOrganization.value?.paying) {
+    segmentVal.value = currentOrganization.value.is_yearly ? 'y' : 'm'
+    return
+  }
+  segmentVal.value = (currentOrganization.value?.is_yearly || annualPaygTreatment.value) ? 'y' : 'm'
 }, { immediate: true })
+
+function trackPaygStripClick() {
+  const orgId = currentOrganization.value?.gid
+  if (!orgId)
+    return
+  sendEvent({
+    channel: 'usage',
+    event: 'plans_payg_strip_clicked',
+    org_id: orgId,
+    tracking_version: 2,
+    tags: {
+      ab_plans_annual_payg_clarity: annualPaygTreatment.value ? 'A' : 'B',
+    },
+  })
+}
 const billingOrgId = computed(() => currentOrganization.value?.gid)
 const { paidAt, billingLookupFailed, trialSkipped } = useBillingPaidAt(billingOrgId, isMobile)
 const showExpiredTrialState = computed(() => {
@@ -328,6 +350,7 @@ function trackPlanCheckoutStarted(plan: Plan, isYear: boolean, checkoutSource: s
       product_id: plan.stripe_id,
       plan_name: plan.name,
       recurrence: isYear ? 'year' : 'month',
+      ab_plans_annual_payg_clarity: annualPaygTreatment.value ? 'A' : 'B',
       checkout_source: checkoutSource,
       current_plan_name: currentPlan.value?.name ?? '',
       plan_price: isYear ? plan.price_y : plan.price_m,
@@ -913,6 +936,31 @@ function buttonStyle(p: Plan) {
       <!-- Error Message -->
       <div v-if="showPlanFailureBanner" class="px-4 py-2 mb-4 font-medium text-center text-white bg-red-500 rounded-lg shrink-0">
         {{ t('plan-failed') }}
+      </div>
+
+      <!-- Exp P3: Above-the-fold Pay-As-You-Go escape hatch for hesitant non-paying visitors -->
+      <div
+        v-if="annualPaygTreatment && !currentOrganization?.paying && !isCreditsOnly && !isMobile"
+        data-test="plans-payg-fast-strip"
+        class="mb-4 flex flex-col gap-3 rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-3 sm:flex-row sm:items-center sm:justify-between dark:border-blue-500/30 dark:bg-blue-950/30 shrink-0"
+      >
+        <div class="min-w-0">
+          <p class="text-sm font-semibold text-gray-900 dark:text-white">
+            {{ t('plans-payg-fast-strip-title') }}
+          </p>
+          <p class="mt-0.5 text-xs text-gray-600 dark:text-gray-300">
+            {{ t('plans-payg-fast-strip-desc') }}
+          </p>
+        </div>
+        <router-link
+          to="/settings/organization/credits"
+          data-test="plans-payg-fast-strip-cta"
+          class="d-btn d-btn-sm shrink-0 rounded-lg border border-blue-600 bg-white px-3.5 text-xs font-semibold text-blue-700 hover:bg-blue-50 dark:border-blue-400 dark:bg-slate-900 dark:text-blue-300 dark:hover:bg-slate-800"
+          @click="trackPaygStripClick"
+        >
+          {{ t('plans-payg-fast-strip-cta') }}
+          <IconArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
+        </router-link>
       </div>
 
       <!-- Plans Grid -->

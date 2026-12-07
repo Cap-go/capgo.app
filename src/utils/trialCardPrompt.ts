@@ -12,8 +12,40 @@ export interface ReachedTrialCardMilestone {
 
 const STORAGE_PREFIX = 'capgo-trial-card-prompt:'
 
+export interface TrialCardMilestoneOptions {
+  /** Also treat a completed OTA upload_bundle / test_update setup step as reaching the OTA milestone immediately (before the daily UTC summary writes features.ota.succeeded_at). */
+  includeBundleUpload?: boolean
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function readCompletedOtaStepAt(onboarding: unknown): string | null {
+  if (!isRecord(onboarding))
+    return null
+  const setup = isRecord(onboarding.setup) ? onboarding.setup : onboarding
+  const stepsRoot = isRecord(setup.steps) ? setup.steps : null
+  const otaSteps = stepsRoot && isRecord(stepsRoot.ota) ? stepsRoot.ota : stepsRoot
+  if (!otaSteps)
+    return null
+
+  let earliest: string | null = null
+  for (const stepKey of ['upload_bundle', 'test_update'] as const) {
+    const step = otaSteps[stepKey]
+    if (!isRecord(step) || step.status !== 'done' || typeof step.at !== 'string' || !Number.isFinite(Date.parse(step.at)))
+      continue
+    if (!earliest || Date.parse(step.at) < Date.parse(earliest))
+      earliest = step.at
+  }
+  return earliest
+}
+
 // Earliest success per milestone across the org's apps.
-export function getReachedTrialCardMilestones(apps: ReadonlyArray<{ onboarding?: unknown }>): ReachedTrialCardMilestone[] {
+export function getReachedTrialCardMilestones(
+  apps: ReadonlyArray<{ onboarding?: unknown }>,
+  options: TrialCardMilestoneOptions = {},
+): ReachedTrialCardMilestone[] {
   const reached = new Map<TrialCardMilestone, string>()
   for (const app of apps) {
     const features = parseAppOnboardingLedger(app.onboarding).features ?? {}
@@ -24,6 +56,14 @@ export function getReachedTrialCardMilestones(apps: ReadonlyArray<{ onboarding?:
       const current = reached.get(milestone)
       if (!current || Date.parse(succeededAt) < Date.parse(current))
         reached.set(milestone, succeededAt)
+    }
+    if (options.includeBundleUpload) {
+      const stepAt = readCompletedOtaStepAt(app.onboarding)
+      if (stepAt) {
+        const current = reached.get('ota')
+        if (!current || Date.parse(stepAt) < Date.parse(current))
+          reached.set('ota', stepAt)
+      }
     }
   }
   return [...reached].map(([milestone, reachedAt]) => ({ milestone, reachedAt }))
