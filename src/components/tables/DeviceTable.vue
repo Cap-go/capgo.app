@@ -747,14 +747,18 @@ watch(() => props.appId, async (appId) => {
   bundleCompareOp.value = 'in'
   osVersionOp.value = 'gte'
   osVersionValue.value = ''
+  const namesPromise = Promise.all([loadBundleNames(), loadChannelNames()])
   try {
-    await Promise.all([loadBundleNames(), loadChannelNames()])
+    // Limit suppression to the reset flush so user filter changes made while
+    // name queries are in flight still schedule a reload.
+    await nextTick()
   }
   finally {
     // Release filter suppression only if this watcher still owns the app switch.
     if (switchToken === appSwitchToken)
       skipFilterReload.value = false
   }
+  await namesPromise
   if (appId !== props.appId || loadId !== activeLoadId.value)
     return
   await refreshData()
