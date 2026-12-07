@@ -4902,6 +4902,7 @@ export type Database = {
           app_id: string
           channel_id: number | null
           channel_name: string | null
+          id: number
           timestamp: string
           version_id: number | null
           version_name: string | null
@@ -4912,6 +4913,7 @@ export type Database = {
           app_id: string
           channel_id?: number | null
           channel_name?: string | null
+          id?: number
           timestamp?: string
           version_id?: number | null
           version_name?: string | null
@@ -4921,6 +4923,7 @@ export type Database = {
           app_id?: string
           channel_id?: number | null
           channel_name?: string | null
+          id?: number
           timestamp?: string
           version_id?: number | null
           version_name?: string | null
