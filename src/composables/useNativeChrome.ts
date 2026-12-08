@@ -316,10 +316,15 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
     if (!top)
       return false
     const backdrop = top.querySelector<HTMLElement>('.d-modal-backdrop')
-    if (backdrop)
+    if (backdrop) {
       backdrop.click()
-    else
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      return true
+    }
+    // Send Escape from inside the modal so handlers bound on the dialog
+    // element (webhook form, delivery log) see it; it still bubbles to window.
+    const focused = document.activeElement
+    const target = focused instanceof HTMLElement && top.contains(focused) ? focused : top
+    target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     return true
   }
 
