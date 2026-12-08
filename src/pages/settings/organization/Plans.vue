@@ -992,15 +992,17 @@ function buttonStyle(p: Plan) {
 
           <!-- Plan Header -->
           <div class="mb-4 shrink-0">
-            <h3 class="flex flex-wrap items-center gap-2 text-lg font-bold text-gray-900 dark:text-white">
-              <span>{{ p.name }}</span>
+            <div class="flex flex-wrap items-center gap-2">
+              <h3 class="text-lg font-bold text-gray-900 dark:text-white">
+                {{ p.name }}
+              </h3>
               <span v-if="isRecommended(p)" class="inline-flex items-center py-0.5 px-2.5 text-xs font-medium text-blue-800 bg-blue-100 rounded-full dark:text-blue-200 dark:bg-blue-900/50">
                 {{ t('recommended') }}
               </span>
               <span v-if="isTrial && currentPlanSuggest?.name === p.name" class="py-0.5 px-2 text-xs font-medium text-white bg-blue-600 rounded-full">
                 {{ t('free-trial') }}
               </span>
-            </h3>
+            </div>
             <p class="h-8 mt-1 text-xs text-gray-500 dark:text-gray-400 line-clamp-2">
               {{ t(convertKey(p.description)) }}
             </p>
