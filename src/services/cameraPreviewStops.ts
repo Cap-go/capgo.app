@@ -13,3 +13,18 @@ export function queueCameraStop(task: () => Promise<void>): Promise<void> {
 export function cameraStopsSettled(): Promise<void> {
   return pendingStops
 }
+
+// `camera-preview-active` makes the app shell transparent over the native
+// preview. Several page instances can overlap during a remount, so the class
+// stays while any of them holds the camera.
+const previewOwners = new Set<symbol>()
+
+export function setCameraPreviewOwner(owner: symbol, active: boolean) {
+  if (active)
+    previewOwners.add(owner)
+  else
+    previewOwners.delete(owner)
+  const on = previewOwners.size > 0
+  document.documentElement.classList.toggle('camera-preview-active', on)
+  document.body.classList.toggle('camera-preview-active', on)
+}

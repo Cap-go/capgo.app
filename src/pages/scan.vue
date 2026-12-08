@@ -25,7 +25,7 @@ import IconQrCode from '~icons/heroicons/qr-code-20-solid'
 import IconRectangleStack from '~icons/heroicons/rectangle-stack-20-solid'
 import IconTrash from '~icons/heroicons/trash-20-solid'
 import { useNativeChrome } from '~/composables/useNativeChrome'
-import { cameraStopsSettled, queueCameraStop } from '~/services/cameraPreviewStops'
+import { cameraStopsSettled, queueCameraStop, setCameraPreviewOwner } from '~/services/cameraPreviewStops'
 import { useConsole } from '~/services/console'
 import { buildChannelPreviewLatestOptions, normalizeScannedPreviewValue, parsePreviewDeepLink } from '~/services/previewLinks'
 import { useDisplayStore } from '~/stores/display'
@@ -726,9 +726,9 @@ function getScannerDiagnostics() {
   }
 }
 
+const cameraPreviewOwner = Symbol('scan-page')
 function setCameraPreviewActive(active: boolean) {
-  document.documentElement.classList.toggle('camera-preview-active', active)
-  document.body.classList.toggle('camera-preview-active', active)
+  setCameraPreviewOwner(cameraPreviewOwner, active)
 }
 
 function waitForPaint() {

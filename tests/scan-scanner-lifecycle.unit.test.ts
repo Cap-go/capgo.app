@@ -156,6 +156,9 @@ describe('scan page scanner lifecycle', () => {
     const lastStop = Math.max(...camera.stop.mock.invocationCallOrder)
     const lastStart = Math.max(...camera.start.mock.invocationCallOrder)
     expect(lastStop).toBeLessThan(lastStart)
+    // The old page's cleanup must not hide the new page's preview.
+    expect(document.documentElement.classList.contains('camera-preview-active')).toBe(true)
+    expect(document.body.classList.contains('camera-preview-active')).toBe(true)
   })
 
   it('waits for a pending start, then re-places the preview where the frame moved', async () => {
