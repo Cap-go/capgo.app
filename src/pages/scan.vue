@@ -430,6 +430,10 @@ async function cancelPreviewLoad() {
 let sessionReady: Promise<void> = Promise.resolve()
 // Set on unmount so a late mount handler never drives the shared native camera.
 let disposed = false
+// Each start gets a token; stopping or a newer start invalidates it, so an
+// outdated start never touches the camera once it resumes.
+let scannerRun = 0
+let scannerStarting = false
 // A stalled token refresh must not hold the camera back: after this wait the page keeps
 // the guest layout (a late answer is ignored so the frame does not move under the camera).
 const SESSION_WAIT_MS = 3000
@@ -756,7 +760,8 @@ let relayoutTimer: ReturnType<typeof setTimeout> | undefined
 function checkPreviewFrame() {
   clearTimeout(relayoutTimer)
   relayoutTimer = setTimeout(async () => {
-    if (disposed || !cameraPreviewStarted || !previewFrame || isHandlingBarcode)
+    // A start still waiting on permission or its first frame re-checks when it ends.
+    if (disposed || scannerStarting || !cameraPreviewStarted || !previewFrame || isHandlingBarcode)
       return
     let current: ReturnType<typeof getScannerFrame>
     try {
@@ -783,6 +788,8 @@ onUnmounted(() => clearTimeout(relayoutTimer))
 async function stopScanner(force = false, options: { keepHandlingBarcode?: boolean } = {}) {
   const keepHandlingBarcode = options.keepHandlingBarcode ?? false
   debugLog('stopScanner called', { cameraPreviewStarted, force, isScanning: isScanning.value, keepHandlingBarcode })
+  scannerRun++
+  scannerStarting = false
   clearBarcodeWatchdog()
 
   if (!cameraPreviewStarted && !force) {
@@ -836,6 +843,9 @@ async function startScanner() {
     return
   }
 
+  const run = ++scannerRun
+  const stale = () => disposed || run !== scannerRun
+  scannerStarting = true
   try {
     debugLog('starting scanner')
     isScanning.value = true
@@ -847,7 +857,7 @@ async function startScanner() {
     window.scrollTo(0, 0)
 
     await nextTick()
-    if (disposed)
+    if (stale())
       return
     const frame = getScannerFrame()
     debugLog('scanner frame measured', frame)
@@ -893,11 +903,17 @@ async function startScanner() {
       debugWarn('barcode scan error event', message)
     })
     debugLog('barcode listeners attached')
+    if (stale()) {
+      await removeScannerListeners()
+      return
+    }
 
     cameraPreviewStarted = true
     setCameraPreviewActive(true)
     debugLog('camera preview transparency enabled')
     await waitForPaint()
+    if (stale())
+      return
 
     // Measure again right before starting: the native chrome may have changed the
     // bottom inset while listeners were attached.
@@ -911,6 +927,9 @@ async function startScanner() {
       position: 'rear',
       toBack: true,
     })
+    // A stop or a newer start during the wait owns the camera now.
+    if (stale())
+      return
     debugLog('camera preview started', {
       diagnostics: getScannerDiagnostics(),
       startResult,
@@ -920,10 +939,17 @@ async function startScanner() {
     debugLog('starting native barcode scanner', barcodeScannerOptions)
     await CameraPreview.startBarcodeScanner(barcodeScannerOptions)
     debugLog('native barcode scanner started')
+    if (stale())
+      return
     startBarcodeWatchdog(startResult)
+    scannerStarting = false
+    // The frame may have moved while the camera was starting.
+    checkPreviewFrame()
   }
   catch (error) {
     debugWarn('failed to start scanner', error)
+    if (stale())
+      return
     errorMessage.value = scanMessage('scan-camera-start-failed')
     await stopScanner(true)
   }
