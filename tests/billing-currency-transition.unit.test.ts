@@ -234,3 +234,89 @@ it.each([
   else
     expect(mocks.fullPrice).not.toHaveBeenCalled()
 })
+
+it('omits customer on invoice preview and forwards customer_details and coupon discounts to avoid Stripe currency lock', async () => {
+  sub.currency = 'usd'
+  sub.discounts = [{ id: 'di_customer', subscription: null, subscription_item: null, end: null, source: { coupon: { id: 'coupon_customer', duration: 'forever', percent_off: 15 } } }]
+  stripe.customers.retrieve.mockResolvedValue({
+    id: ctx.customerId,
+    address: { line1: '10 Rue de Rivoli', line2: null, city: 'Paris', state: null, postal_code: '75004', country: 'FR' },
+    shipping: { name: 'Acme SAS', phone: null, address: { line1: '10 Rue de Rivoli', country: 'FR', postal_code: '75004' } },
+    tax: { ip_address: '198.51.100.10', location: { country: 'FR', state: null, source: 'billing_address' } },
+    tax_exempt: 'reverse',
+    tax_ids: {
+      data: [
+        { type: 'eu_vat', value: 'FR12345678901' },
+        { type: 'unknown', value: 'IGNORED' },
+      ],
+    },
+    invoice_settings: {},
+  })
+  await previewCurrencyTransition({} as any, ctx, sub, 'eur')
+  const previewArgs = stripe.invoices.createPreview.mock.calls[0][0]
+  expect(previewArgs.customer).toBeUndefined()
+  expect(previewArgs.currency).toBe('eur')
+  expect(previewArgs.discounts).toEqual([{ coupon: 'coupon_customer' }])
+  expect(previewArgs.customer_details).toEqual({
+    address: { line1: '10 Rue de Rivoli', city: 'Paris', postal_code: '75004', country: 'FR' },
+    shipping: { name: 'Acme SAS', address: { line1: '10 Rue de Rivoli', country: 'FR', postal_code: '75004' } },
+    tax: { ip_address: '198.51.100.10' },
+    tax_exempt: 'reverse',
+    tax_ids: [{ type: 'eu_vat', value: 'FR12345678901' }],
+  })
+})
+
+it('forwards inherited customer-level discounts as coupon IDs on preview and rejects incompatible fixed-amount ones', async () => {
+  sub.discounts = []
+  stripe.customers.retrieve.mockResolvedValue({
+    id: ctx.customerId,
+    address: { country: 'DE' },
+    discount: { id: 'di_inherited', subscription: null, subscription_item: null, end: null, source: { coupon: { id: 'coupon_inherited', duration: 'forever', percent_off: 10 } } },
+    invoice_settings: {},
+  })
+  await previewCurrencyTransition({} as any, ctx, sub, 'eur')
+  expect(stripe.invoices.createPreview).toHaveBeenCalledWith(expect.objectContaining({
+    discounts: [{ coupon: 'coupon_inherited' }],
+  }))
+
+  stripe.customers.retrieve.mockResolvedValue({
+    id: ctx.customerId,
+    address: { country: 'DE' },
+    discount: { id: 'di_fixed_usd', subscription: null, subscription_item: null, end: null, source: { coupon: { id: 'coupon_fixed_usd', duration: 'forever', amount_off: 1000, currency: 'usd', currency_options: {} } } },
+    invoice_settings: {},
+  })
+  await expect(previewCurrencyTransition({} as any, ctx, sub, 'eur')).rejects.toMatchObject({ cause: { error: 'billing_discount_currency' } })
+})
+
+it('uses payment method address or inferred non-US location for automatic tax preview and handles missing/invalid tax locations cleanly', async () => {
+  stripe.customers.retrieve.mockResolvedValue({ id: ctx.customerId, address: null, tax: { ip_address: null, location: null }, invoice_settings: {} })
+  stripe.paymentMethods.retrieve.mockResolvedValue({ billing_details: { address: { country: 'US', postal_code: '94107' } } })
+  await previewCurrencyTransition({} as any, ctx, sub, 'usd')
+  expect(stripe.invoices.createPreview.mock.calls[0][0].customer_details).toEqual({
+    address: { country: 'US', postal_code: '94107' },
+  })
+
+  stripe.invoices.createPreview.mockClear()
+  stripe.customers.retrieve.mockResolvedValue({ id: ctx.customerId, address: null, tax: { ip_address: '198.51.100.1', location: { country: 'US', state: 'CA', source: 'ip_address' } }, invoice_settings: {} })
+  stripe.paymentMethods.retrieve.mockResolvedValue({ billing_details: { address: { country: 'US', postal_code: null } } })
+  await previewCurrencyTransition({} as any, ctx, sub, 'usd')
+  expect(stripe.invoices.createPreview.mock.calls[0][0].customer_details).toEqual({
+    tax: { ip_address: '198.51.100.1' },
+  })
+
+  stripe.invoices.createPreview.mockClear()
+  stripe.customers.retrieve.mockResolvedValue({ id: ctx.customerId, address: null, tax: { ip_address: null, location: null }, invoice_settings: {} })
+  stripe.paymentMethods.retrieve.mockResolvedValue({ billing_details: { address: null } })
+  await expect(previewCurrencyTransition({} as any, ctx, sub, 'usd')).rejects.toMatchObject({ cause: { error: 'billing_currency_tax_location_invalid' } })
+  expect(stripe.invoices.createPreview).not.toHaveBeenCalled()
+
+  sub.automatic_tax = { enabled: false }
+  await previewCurrencyTransition({} as any, ctx, sub, 'usd')
+  expect(stripe.invoices.createPreview).toHaveBeenCalledTimes(1)
+  expect(stripe.invoices.createPreview.mock.calls[0][0].customer_details).toBeUndefined()
+
+  sub.automatic_tax = { enabled: true }
+  stripe.customers.retrieve.mockResolvedValue({ id: ctx.customerId, address: { country: 'US' }, invoice_settings: {} })
+  stripe.invoices.createPreview.mockRejectedValueOnce(Object.assign(new Error('Invalid tax location'), { code: 'customer_tax_location_invalid' }))
+  await expect(previewCurrencyTransition({} as any, ctx, sub, 'usd')).rejects.toMatchObject({ cause: { error: 'billing_currency_tax_location_invalid' } })
+})

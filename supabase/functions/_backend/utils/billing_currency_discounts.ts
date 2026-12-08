@@ -4,6 +4,7 @@ import { simpleError } from './hono.ts'
 
 export interface ReplacementDiscount {
   params: { discount: string } | { coupon: string }
+  previewParams: { coupon: string } | null
   end: number | null
 }
 
@@ -16,8 +17,18 @@ export async function replacementDiscounts(stripe: Stripe, discounts: Array<stri
     if (typeof discount === 'string')
       throw simpleError('billing_discount_unavailable', 'Could not load the current discount. Please retry.')
     if (!discount.subscription && !discount.subscription_item) {
-      if (!discount.end || discount.end > startsAt)
-        result.push({ params: { discount: discount.id }, end: discount.end })
+      if (!discount.end || discount.end > startsAt) {
+        const source = discount.source?.coupon
+        if (source && typeof source !== 'string') {
+          if (source.duration === 'once' && !wasTrial)
+            continue
+          const amount = source.currency === currency ? source.amount_off : source.currency_options?.[currency]?.amount_off
+          if (!source.percent_off && !amount)
+            throw simpleError('billing_discount_currency', 'This discount is not available in the selected currency.')
+        }
+        const couponId = typeof source === 'string' ? source : source?.id
+        result.push({ params: { discount: discount.id }, previewParams: couponId ? { coupon: couponId } : null, end: discount.end })
+      }
       continue
     }
     const source = discount.source.coupon
@@ -57,7 +68,7 @@ export async function replacementDiscounts(stripe: Stripe, discounts: Array<stri
         metadata: { capgo_source_discount: discount.id, ...(end ? { capgo_discount_end: String(end) } : {}) },
       }, { ...billingRequestOptions, idempotencyKey: couponId })
     }
-    result.push({ params: { coupon: copied.id }, end })
+    result.push({ params: { coupon: copied.id }, previewParams: { coupon: copied.id }, end })
   }
   return result
 }

@@ -18,8 +18,58 @@ export const clearCurrencyTransition = { [CURRENCY_TRANSITION_KEY]: '', [CURRENC
 
 const id = (value: { id: string } | string | null | undefined) => typeof value === 'string' ? value : value?.id
 
+function cleanAddress(address?: Stripe.Address | null): Stripe.AddressParam | undefined {
+  if (!address)
+    return undefined
+  const cleaned: Stripe.AddressParam = {
+    ...(address.line1 ? { line1: address.line1 } : {}),
+    ...(address.line2 ? { line2: address.line2 } : {}),
+    ...(address.city ? { city: address.city } : {}),
+    ...(address.state ? { state: address.state } : {}),
+    ...(address.postal_code ? { postal_code: address.postal_code } : {}),
+    ...(address.country ? { country: address.country } : {}),
+  }
+  return Object.keys(cleaned).length ? cleaned : undefined
+}
+
+function previewCustomerDetails(customer: Stripe.Customer, paymentMethod: Stripe.PaymentMethod | null): { details?: Stripe.InvoiceCreatePreviewParams.CustomerDetails, hasTaxLocation: boolean } {
+  const billingAddress = cleanAddress(customer.address)
+  const paymentAddress = cleanAddress(paymentMethod?.billing_details?.address)
+  // For US addresses, Stripe Tax requires a postal code and rejects a country-only fallback over ip_address.
+  const usablePaymentAddress = paymentAddress?.country && (paymentAddress.country !== 'US' || paymentAddress.postal_code)
+    ? paymentAddress
+    : undefined
+  const inferredLocation = !customer.tax?.ip_address && customer.tax?.location?.country && customer.tax.location.country !== 'US'
+    ? { country: customer.tax.location.country, ...(customer.tax.location.state ? { state: customer.tax.location.state } : {}) }
+    : undefined
+  const address = (billingAddress?.country ? billingAddress : undefined) ?? usablePaymentAddress ?? inferredLocation
+  const shippingAddress = cleanAddress(customer.shipping?.address)
+  const shipping = customer.shipping?.name && shippingAddress?.country
+    ? { name: customer.shipping.name, address: shippingAddress, ...(customer.shipping.phone ? { phone: customer.shipping.phone } : {}) }
+    : undefined
+  const tax = customer.tax?.ip_address ? { ip_address: customer.tax.ip_address } : undefined
+  const taxIds = (customer.tax_ids?.data ?? [])
+    .filter((taxId): taxId is Stripe.TaxId & { type: Stripe.InvoiceCreatePreviewParams.CustomerDetails.TaxId.Type } =>
+      taxId.type !== 'unknown' && !!taxId.value)
+    .slice(0, 5)
+    .map(taxId => ({ type: taxId.type, value: taxId.value }))
+  const details: Stripe.InvoiceCreatePreviewParams.CustomerDetails = {
+    ...(address ? { address } : {}),
+    ...(shipping ? { shipping } : {}),
+    ...(tax ? { tax } : {}),
+    ...(customer.tax_exempt ? { tax_exempt: customer.tax_exempt } : {}),
+    ...(taxIds.length ? { tax_ids: taxIds } : {}),
+  }
+  return {
+    details: Object.keys(details).length ? details : undefined,
+    hasTaxLocation: Boolean(address?.country || shipping?.address?.country || tax?.ip_address),
+  }
+}
+
 async function replacementParams(c: Context, ctx: InAppBillingContext, subscription: Stripe.Subscription, currency: string, now?: number) {
-  const customer = await ctx.stripe.customers.retrieve(ctx.customerId, { expand: ['invoice_settings.default_payment_method'] })
+  const customer = await ctx.stripe.customers.retrieve(ctx.customerId, {
+    expand: ['invoice_settings.default_payment_method', 'tax', 'tax_ids', 'discount.source.coupon.currency_options'],
+  })
   if (customer.deleted)
     throw simpleError('no_customer', 'No customer')
   const paymentMethodId = id(subscription.default_payment_method) ?? (subscription.default_source ? undefined : id(customer.invoice_settings.default_payment_method))
@@ -31,6 +81,9 @@ async function replacementParams(c: Context, ctx: InAppBillingContext, subscript
   const startsAt = Math.max(periodEnd, now ?? 0)
   const wasTrial = !!subscription.trial_end && subscription.trial_end >= periodEnd
   const discounts = await replacementDiscounts(ctx.stripe, subscription.discounts, currency, startsAt, wasTrial)
+  const inheritedCustomerDiscounts = !discounts.length && customer.discount
+    ? await replacementDiscounts(ctx.stripe, [customer.discount], currency, startsAt, wasTrial)
+    : []
   const itemDiscounts = await Promise.all(subscription.items.data.map(item => replacementDiscounts(ctx.stripe, item.discounts ?? [], currency, startsAt, wasTrial)))
   const items = await Promise.all(subscription.items.data.map(async (item, index) => {
     let price: Stripe.Price = await ctx.stripe.prices.retrieve(item.price.id, { expand: ['currency_options'] })
@@ -77,18 +130,47 @@ async function replacementParams(c: Context, ctx: InAppBillingContext, subscript
       default_tax_rates: params.default_tax_rates,
     }
   })
-  return { params, phases: ends.length ? phases : null }
-
+  const previewDiscounts = [...discounts, ...inheritedCustomerDiscounts]
+    .map(discount => discount.previewParams)
+    .filter((discount): discount is { coupon: string } => discount !== null)
+  const previewItems = items.map((item, index) => ({
+    ...item,
+    discounts: itemDiscounts[index]
+      .map(discount => discount.previewParams)
+      .filter((discount): discount is { coupon: string } => discount !== null),
+  }))
+  return {
+    params,
+    phases: ends.length ? phases : null,
+    previewCustomer: previewCustomerDetails(customer, paymentMethod),
+    previewDiscounts,
+    previewItems,
+  }
 }
 
 // Use the caller's expanded snapshot so the quote and saved renewal date agree.
 export async function previewCurrencyTransition(c: Context, ctx: InAppBillingContext, subscription: Stripe.Subscription, currency: string): Promise<BillingCurrencyPreview> {
-  const { params, phases } = await replacementParams(c, ctx, subscription, currency)
+  const { params, phases, previewCustomer, previewDiscounts, previewItems } = await replacementParams(c, ctx, subscription, currency)
+  if (params.automatic_tax?.enabled && !previewCustomer.hasTaxLocation)
+    throw simpleError('billing_currency_tax_location_invalid', 'Update your billing address before changing currency.')
   const endsAt = Math.max(...subscription.items.data.map(item => item.current_period_end))
-  const invoice = await ctx.stripe.invoices.createPreview({
-    customer: ctx.customerId, currency, automatic_tax: params.automatic_tax, discounts: params.discounts,
-    subscription_details: { start_date: endsAt, items: params.items, default_tax_rates: params.default_tax_rates, proration_behavior: 'none' },
-  })
+  // Omit `customer` so Stripe does not reject the preview against the active subscription's
+  // existing currency; pass `customer_details` instead to preserve tax and exemption calculation.
+  let invoice: Stripe.Invoice
+  try {
+    invoice = await ctx.stripe.invoices.createPreview({
+      ...(previewCustomer.details ? { customer_details: previewCustomer.details } : {}),
+      currency,
+      automatic_tax: params.automatic_tax,
+      discounts: previewDiscounts,
+      subscription_details: { start_date: endsAt, items: previewItems, default_tax_rates: params.default_tax_rates, proration_behavior: 'none' },
+    })
+  }
+  catch (error) {
+    if ((error as { code?: string }).code === 'customer_tax_location_invalid')
+      throw simpleError('billing_currency_tax_location_invalid', 'Update your billing address before changing currency.')
+    throw error
+  }
   const payload = JSON.stringify({ subscription: subscription.id, params, phases, amount: invoice.total, endsAt })
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload))
   return {
