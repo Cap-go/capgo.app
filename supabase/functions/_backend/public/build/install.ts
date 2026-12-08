@@ -6,7 +6,7 @@ import { createSignedLinkToken, signedLinkSecret, verifySignedLinkToken } from '
 import { getEnv } from '../../utils/utils.ts'
 import { loadStoredBuildCredentials, requireAppPermission, withAdminPg } from './credentials.ts'
 import { pickSavedOutput, type SavedBuildOutput } from './outputs.ts'
-import { escapeXml, phonePageResponse } from './phone_page.ts'
+import { escapeXml, formatPhoneTimestamp, formatTimeRemaining, phonePageResponse, resolveAppIconUrl, servePhoneAppIcon, type PhonePageDetail } from './phone_page.ts'
 
 /**
  * Install page for a finished native build, opened on the phone from a link the assistant
@@ -27,6 +27,16 @@ interface InstallClaims extends Record<string, unknown> {
   platform: 'ios' | 'android'
   bundle_id: string
   title: string
+  owner_org?: string
+}
+
+interface InstallPageMeta {
+  name: string | null
+  iconUrl: string | null
+  ownerOrg: string | null
+  buildMode: string | null
+  iosDistribution: string | null
+  builtAt: string | null
 }
 
 const JOB_ID_RE = /^[\w.:-]{1,80}$/
@@ -98,8 +108,8 @@ export async function createInstallLink(c: Context, body: { app_id?: unknown, jo
   if (!appId || !jobId || !JOB_ID_RE.test(jobId))
     quickError(400, 'missing_parameter', 'app_id and job_id are required', {}, undefined, { alert: false })
   await requireAppPermission(c, 'app.build_native', appId)
-  const build = await withAdminPg(c, async pg => (await pg.query<{ platform: string, status: string, name: string | null }>(
-    `SELECT br.platform, br.status, a.name
+  const build = await withAdminPg(c, async pg => (await pg.query<{ platform: string, status: string, name: string | null, owner_org?: string | null }>(
+    `SELECT br.platform, br.status, a.name, a.owner_org
      FROM public.build_requests AS br
      JOIN public.apps AS a ON a.app_id = br.app_id
      WHERE br.app_id = $1 AND br.builder_job_id = $2
@@ -132,6 +142,7 @@ export async function createInstallLink(c: Context, body: { app_id?: unknown, jo
     platform,
     bundle_id: platform === 'ios' ? await iosBundleId(c, appId) : appId,
     title: (build.name?.trim() || appId).slice(0, 100),
+    ...(build.owner_org ? { owner_org: build.owner_org } : {}),
   }, exp)
   cloudlog({ requestId: c.get('requestId'), message: 'Build install link created', app_id: appId, job_id: jobId, platform })
   const url = installBase(c, token)
@@ -154,13 +165,98 @@ async function verifyInstallToken(c: Context, token: string) {
 function unavailablePage(reason: 'invalid' | 'expired' | 'gone'): Response {
   return phonePageResponse({
     title: 'Install link',
+    badge: reason === 'invalid' ? 'Invalid Link' : 'Unavailable',
     heading: reason === 'invalid' ? 'This install link is not valid' : 'This build is no longer available',
     intro: 'Ask your assistant for a new build and install link.',
     tone: 'error',
+    footer: 'Delivered via Capgo',
   }, reason === 'invalid' ? 404 : 410)
 }
 
-export function buildInstallManifest(input: { ipaUrl: string, bundleId: string, title: string, version?: string }): string {
+function readIosDistribution(buildConfig: unknown): string | null {
+  if (!buildConfig || typeof buildConfig !== 'object' || Array.isArray(buildConfig))
+    return null
+  const dist = (buildConfig as Record<string, unknown>).iosDistribution
+  return typeof dist === 'string' && dist.trim() ? dist.trim() : null
+}
+
+async function loadInstallPageMeta(c: Context, appId: string, jobId: string): Promise<InstallPageMeta | null> {
+  try {
+    const row = await withAdminPg(c, async pg => (await pg.query<{
+      name: string | null
+      icon_url: string | null
+      owner_org: string | null
+      build_mode: string | null
+      build_config: unknown
+      created_at: string | null
+      completed_at: string | null
+    }>(
+      `SELECT a.name, a.icon_url, a.owner_org, br.build_mode, br.build_config, br.created_at, br.completed_at
+       FROM public.apps AS a
+       LEFT JOIN public.build_requests AS br
+         ON br.app_id = a.app_id AND br.builder_job_id = $2
+       WHERE a.app_id = $1
+       ORDER BY br.created_at DESC NULLS LAST
+       LIMIT 1`,
+      [appId, jobId],
+    )).rows[0])
+    if (!row)
+      return null
+    return {
+      name: row.name?.trim() || null,
+      iconUrl: row.icon_url?.trim() || null,
+      ownerOrg: row.owner_org ?? null,
+      buildMode: row.build_mode?.trim() || null,
+      iosDistribution: readIosDistribution(row.build_config),
+      builtAt: row.completed_at ?? row.created_at ?? null,
+    }
+  }
+  catch {
+    return null
+  }
+}
+
+function formatBuildMode(mode: string | null | undefined): string | null {
+  if (!mode)
+    return null
+  const lower = mode.toLowerCase()
+  if (lower === 'release')
+    return 'Release'
+  if (lower === 'debug')
+    return 'Debug'
+  return null
+}
+
+function formatIosDistribution(dist: string | null | undefined): string {
+  switch (dist?.toLowerCase()) {
+    case 'development':
+      return 'Development'
+    case 'enterprise':
+      return 'Enterprise'
+    case 'app_store':
+      return 'App Store'
+    case 'ad_hoc':
+    default:
+      return 'Ad Hoc'
+  }
+}
+
+export function buildInstallManifest(input: { ipaUrl: string, bundleId: string, title: string, version?: string, iconUrl?: string | null }): string {
+  const iconAssets = input.iconUrl
+    ? `
+        <dict>
+          <key>kind</key>
+          <string>display-image</string>
+          <key>url</key>
+          <string>${escapeXml(input.iconUrl)}</string>
+        </dict>
+        <dict>
+          <key>kind</key>
+          <string>full-size-image</string>
+          <key>url</key>
+          <string>${escapeXml(input.iconUrl)}</string>
+        </dict>`
+    : ''
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -175,7 +271,7 @@ export function buildInstallManifest(input: { ipaUrl: string, bundleId: string, 
           <string>software-package</string>
           <key>url</key>
           <string>${escapeXml(input.ipaUrl)}</string>
-        </dict>
+        </dict>${iconAssets}
       </array>
       <key>metadata</key>
       <dict>
@@ -200,29 +296,93 @@ export async function installPage(c: Context, token: string): Promise<Response> 
   if (!verified.ok)
     return unavailablePage(verified.reason)
   const { claims } = verified
+  const meta = await loadInstallPageMeta(c, claims.app_id, claims.job_id)
+  if (claims.owner_org && meta?.ownerOrg && meta.ownerOrg !== claims.owner_org)
+    return unavailablePage('gone')
+
   const base = installBase(c, token)
+  const displayName = meta?.name || claims.title || claims.app_id
+  const iconUrl = resolveAppIconUrl(c, meta?.iconUrl, { orgId: meta?.ownerOrg ?? null, appId: claims.app_id }, `/build/install/${encodeURIComponent(token)}/icon`)
+  const modeLabel = formatBuildMode(meta?.buildMode)
+  const builtLabel = meta?.builtAt ? formatPhoneTimestamp(meta.builtAt) : null
+  const expiresAt = formatPhoneTimestamp(claims.exp * 1000)
+  const remaining = formatTimeRemaining(claims.exp)
+  const expiresValue = expiresAt
+    ? (remaining && claims.exp - Date.now() / 1000 >= 48 * 3600
+        ? `${expiresAt.split(' · ')[0]} (${remaining})`
+        : `${expiresAt}${remaining ? ` (${remaining})` : ''}`)
+    : new Date(claims.exp * 1000).toUTCString()
+
   if (claims.platform === 'ios') {
     const manifestUrl = `${base}/manifest.plist`
+    const distLabel = formatIosDistribution(meta?.iosDistribution)
+    const badges = [`iOS · ${distLabel}`, ...(modeLabel ? [modeLabel] : [])]
+    const details: PhonePageDetail[] = [
+      { label: 'Platform', value: 'iOS (.ipa)' },
+      { label: 'Distribution', value: modeLabel ? `${distLabel} · ${modeLabel}` : distLabel },
+      ...(builtLabel ? [{ label: 'Built', value: builtLabel }] : []),
+      { label: 'Expires', value: expiresValue },
+      { label: 'Build ID', value: claims.job_id, mono: true },
+    ]
     return phonePageResponse({
-      title: `Install ${claims.title}`,
-      heading: `Install ${claims.title}`,
-      intro: 'Tap Install, then Install again in the dialog. The app appears on the home screen.',
-      actions: [{ label: 'Install', href: `itms-services://?action=download-manifest&url=${encodeURIComponent(manifestUrl)}` }],
+      title: `Install ${displayName}`,
+      badge: 'Direct Install',
+      app: {
+        name: displayName,
+        subtitle: claims.bundle_id,
+        iconUrl,
+        badges,
+      },
+      heading: 'Ready to install',
+      intro: 'Tap Install below, then confirm in the iOS prompt. The app will appear directly on your Home Screen.',
+      details,
+      actions: [{ label: 'Install on this iPhone', href: `itms-services://?action=download-manifest&url=${encodeURIComponent(manifestUrl)}`, icon: 'download' }],
+      stepsTitle: 'Before you install',
       steps: [
-        'Open this page in Safari on the iPhone.',
-        'If nothing happens or the app does not open ("Unable to install"), this iPhone is not registered in this build: register it with the link from your assistant, then build again.',
-        'iOS 16 and later: when the app first opens, turn on Settings > Privacy & Security > Developer Mode and restart.',
+        'Open this page in Safari on your registered iPhone.',
+        'If nothing happens or iOS says "Unable to install", register this iPhone with the link from your assistant and run a new Ad Hoc build.',
+        'iOS 16 and later: the first time you open the app, enable Settings > Privacy & Security > Developer Mode and restart.',
       ],
-      note: `Expires ${new Date(claims.exp * 1000).toUTCString()}.`,
+      footer: 'Delivered via Capgo · Install link expires automatically',
     })
   }
+
+  const badges = ['Android · APK', ...(modeLabel ? [modeLabel] : [])]
+  const details: PhonePageDetail[] = [
+    { label: 'Platform', value: 'Android (.apk)' },
+    { label: 'Distribution', value: modeLabel ? `Direct APK · ${modeLabel}` : 'Direct APK' },
+    ...(builtLabel ? [{ label: 'Built', value: builtLabel }] : []),
+    { label: 'Expires', value: expiresValue },
+    { label: 'Build ID', value: claims.job_id, mono: true },
+  ]
   return phonePageResponse({
-    title: `Install ${claims.title}`,
-    heading: `Install ${claims.title}`,
-    intro: 'Tap Download, open the downloaded file, and allow installing apps from this browser when Android asks.',
-    actions: [{ label: 'Download', href: `${base}/file` }],
-    note: `Expires ${new Date(claims.exp * 1000).toUTCString()}.`,
+    title: `Install ${displayName}`,
+    badge: 'Direct Download',
+    app: {
+      name: displayName,
+      subtitle: claims.bundle_id,
+      iconUrl,
+      badges,
+    },
+    heading: 'Ready to download',
+    intro: 'Download the APK directly to your Android phone to install this build without Google Play.',
+    details,
+    actions: [{ label: 'Download APK', href: `${base}/file`, icon: 'download' }],
+    stepsTitle: 'How to install',
+    steps: [
+      'Tap "Download APK" and wait for the file to finish downloading.',
+      'Open the downloaded .apk file from your browser notifications or Downloads folder.',
+      'If Android asks, allow installing unknown apps from this browser and tap Install.',
+    ],
+    footer: 'Delivered via Capgo · Download link expires automatically',
   })
+}
+
+export async function installIcon(c: Context, token: string): Promise<Response> {
+  const verified = await verifyInstallToken(c, token)
+  if (!verified.ok)
+    return new Response('not found', { status: 404, headers: { 'Cache-Control': 'no-store' } })
+  return servePhoneAppIcon(c, verified.claims.app_id, verified.claims.owner_org)
 }
 
 export async function installManifest(c: Context, token: string): Promise<Response> {
@@ -232,7 +392,17 @@ export async function installManifest(c: Context, token: string): Promise<Respon
   const output = await fetchSavedOutput(c, verified.claims.job_id, 'ios')
   if (!output)
     return new Response('gone', { status: output === null ? 503 : 410 })
-  return new Response(buildInstallManifest({ ipaUrl: output.url, bundleId: verified.claims.bundle_id, title: verified.claims.title }), {
+  const meta = await loadInstallPageMeta(c, verified.claims.app_id, verified.claims.job_id)
+  if (verified.claims.owner_org && meta?.ownerOrg && meta.ownerOrg !== verified.claims.owner_org)
+    return new Response('gone', { status: 410 })
+  const base = installBase(c, token)
+  const iconUrl = resolveAppIconUrl(c, meta?.iconUrl, { orgId: meta?.ownerOrg ?? null, appId: verified.claims.app_id }, `${base}/icon`)
+  return new Response(buildInstallManifest({
+    ipaUrl: output.url,
+    bundleId: verified.claims.bundle_id,
+    title: meta?.name || verified.claims.title,
+    iconUrl,
+  }), {
     headers: { 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'no-store' },
   })
 }
