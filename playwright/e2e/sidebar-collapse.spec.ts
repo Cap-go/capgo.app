@@ -125,6 +125,18 @@ test.describe('Desktop sidebar collapse', () => {
     await settingsMenu.getByRole('button', { name: 'Members', exact: true }).click()
     await expect(page).toHaveURL(/\/settings\/organization\/members\/?$/)
     await expect(settingsPicker).toContainText('Members')
+
+    // Keyboard users can open the teleported picker with Enter, Tab to the next item, and Escape back to the trigger.
+    await settingsPicker.focus()
+    await page.keyboard.press('Enter')
+    await expect(settingsMenu).toBeVisible()
+    await expect(settingsMenu.getByRole('button', { name: 'Members', exact: true })).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(settingsMenu).toBeVisible()
+    await expect(settingsMenu.getByRole('button', { name: 'Groups', exact: true })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(settingsMenu).toBeHidden()
+    await expect(settingsPicker).toBeFocused()
   })
 
   test('keeps the collapsed org switcher above app dashboard tabs', async ({ page }) => {
