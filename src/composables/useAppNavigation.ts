@@ -260,7 +260,6 @@ export function useAppNavigation(options: { onNavigate?: () => void } = {}) {
       return
 
     const requestId = ++navigationRequestId
-    const initialRouteKey = route.fullPath ?? route.path
     const onboardingUserId = main.user?.id ?? main.auth?.id
     const gettingStartedAppId = route.name === '/app/[app].getting-started' && typeof route.params.app === 'string'
       ? route.params.app
@@ -274,7 +273,7 @@ export function useAppNavigation(options: { onNavigate?: () => void } = {}) {
     // destinations independent of the app catalog lookup.
     if (!onboardingResumeAppId && tab.key === '/dashboard' && !canExploreOnboardingDashboard(onboardingUserId)) {
       onboardingResumeAppId = await resolvePendingSetupAppId()
-      if (requestId !== navigationRequestId || (route.fullPath ?? route.path) !== initialRouteKey)
+      if (requestId !== navigationRequestId)
         return
     }
     const requiresOnboardingExplorationConfirmation = shouldConfirmOnboardingDashboardExploration({

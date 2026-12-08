@@ -216,6 +216,39 @@ describe('openTab during app setup', () => {
     expect(mocks.push).toHaveBeenLastCalledWith('/apikeys')
   })
 
+  it('keeps Dashboard active when an earlier navigation finishes during the Dashboard catalog wait', async () => {
+    apps.splice(0, apps.length)
+    orgState.appsCatalogLoading = true
+    let resolveApiKeysPush!: () => void
+    mocks.push.mockImplementationOnce(() => new Promise<void>((resolve) => {
+      resolveApiKeysPush = () => {
+        route.path = '/apikeys'
+        route.name = '/apikeys'
+        resolve()
+      }
+    }))
+    const nav = setup()
+
+    // Select API keys first, then Dashboard before API keys commits its route change.
+    const earlierApiKeys = nav.openTab({ label: 'api-keys', key: '/apikeys' })
+    const pendingDashboard = nav.openTab({ label: 'dashboard', key: '/dashboard' })
+    await Promise.resolve()
+
+    // Earlier API keys navigation completes while Dashboard is still awaiting the catalog.
+    resolveApiKeysPush()
+    await earlierApiKeys
+
+    // Catalog resolves with a pending onboarding app; Dashboard is still the latest intent.
+    apps.push({ app_id: 'com.example.app', need_onboarding: true })
+    orgState.appsCatalogLoading = false
+    orgState.appsCatalogVersion += 1
+    await pendingDashboard
+
+    expect(mocks.openDialog).toHaveBeenCalledTimes(1)
+    expect(mocks.push).toHaveBeenLastCalledWith('/app/com.example.app/getting-started')
+    expect(canExploreOnboardingDashboard(main.auth!.id)).toBe(false)
+  })
+
   it('does not hang when a cold catalog failure leaves awaitInitialLoad unsettled, and falls back to querying apps', async () => {
     apps.splice(0, apps.length)
     orgState.appsCatalogLoading = true
