@@ -319,6 +319,18 @@ it('uses payment method address or inferred non-US location for automatic tax pr
   stripe.customers.retrieve.mockResolvedValue({ id: ctx.customerId, address: { country: 'US' }, invoice_settings: {} })
   stripe.invoices.createPreview.mockRejectedValueOnce(Object.assign(new Error('Invalid tax location'), { code: 'customer_tax_location_invalid' }))
   await expect(previewCurrencyTransition({} as any, ctx, sub, 'usd')).rejects.toMatchObject({ cause: { error: 'billing_currency_tax_location_invalid' } })
+
+  // Stripe can also return a preview invoice with automatic_tax.status === 'requires_location_inputs'
+  // instead of throwing when customer_details lacks required tax location inputs.
+  stripe.invoices.createPreview.mockResolvedValueOnce({ total: 1000, automatic_tax: { enabled: true, status: 'requires_location_inputs' } })
+  await expect(previewCurrencyTransition({} as any, ctx, sub, 'usd')).rejects.toMatchObject({ cause: { error: 'billing_currency_tax_location_invalid' } })
+
+  stripe.invoices.createPreview.mockResolvedValueOnce({ total: 1200, automatic_tax: { enabled: true, status: 'complete' } })
+  await expect(previewCurrencyTransition({} as any, ctx, sub, 'usd')).resolves.toMatchObject({ amount: 1200 })
+
+  sub.automatic_tax = { enabled: false }
+  stripe.invoices.createPreview.mockResolvedValueOnce({ total: 1000, automatic_tax: { enabled: false, status: 'requires_location_inputs' } })
+  await expect(previewCurrencyTransition({} as any, ctx, sub, 'usd')).resolves.toMatchObject({ amount: 1000 })
 })
 
 it('preserves Stripe card-country and billing postal_code fallback for automatic tax preview when billing country is absent', async () => {

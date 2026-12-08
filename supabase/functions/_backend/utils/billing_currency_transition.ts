@@ -249,6 +249,8 @@ export async function previewCurrencyTransition(c: Context, ctx: InAppBillingCon
       throw simpleError('billing_currency_tax_location_invalid', 'Update your billing address before changing currency.')
     throw error
   }
+  if (params.automatic_tax?.enabled && invoice.automatic_tax?.status === 'requires_location_inputs')
+    throw simpleError('billing_currency_tax_location_invalid', 'Update your billing address before changing currency.')
   const payload = JSON.stringify({ subscription: subscription.id, params, phases, amount: invoice.total, endsAt })
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload))
   return {
