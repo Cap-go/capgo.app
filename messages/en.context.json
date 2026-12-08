@@ -5256,5 +5256,15 @@
   "simulator-search": "Used in Capgo web console areas: components/dashboard. Role: search field placeholder in the simulator sessions table. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "build-overview-tab": "Sub-tab label under Builds for the page with build charts (statistics, success rate, build time).",
   "build-history-tab": "Sub-tab label under Builds for the page listing every native build (build history table).",
-  "build-finished-builds": "Used in Capgo web console areas: components/dashboard. Role: tooltip label: number of finished (succeeded or failed) builds behind a success rate. Translate for UI; keep Capgo product names, code, and placeholders unchanged."
+  "build-finished-builds": "Used in Capgo web console areas: components/dashboard. Role: tooltip label: number of finished (succeeded or failed) builds behind a success rate. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "your-name": "Used in Capgo web console areas: components. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "optional-field-hint": "Used in Capgo web console areas: components. Role: short UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "company-name-auto-placeholder": "Used in Capgo web console areas: components. Role: input placeholder. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "ai-onboarding-no-agent-title": "Used in Capgo web console areas: pages/onboarding. Role: section or dialog title. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "ai-onboarding-no-agent-desc": "Used in Capgo web console areas: pages/onboarding. Role: helper or description text. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "ai-onboarding-fast-manual-cta": "Used in Capgo web console areas: pages/onboarding. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "trial-card-prompt-title-bundle": "Used in Capgo web console areas: components/dashboard. Role: dialog title when an OTA update bundle is uploaded. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "plans-payg-fast-strip-title": "Used in Capgo web console areas: pages/settings/organization. Role: section or dialog title. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "plans-payg-fast-strip-desc": "Used in Capgo web console areas: pages/settings/organization. Role: helper or description text. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "plans-payg-fast-strip-cta": "Used in Capgo web console areas: pages/settings/organization. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged."
 }
