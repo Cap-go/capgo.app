@@ -6,6 +6,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import IconAlertCircle from '~icons/lucide/alert-circle'
 import IconSettings from '~icons/lucide/settings'
+import AppPageNotFound from '~/components/dashboard/AppPageNotFound.vue'
 import EmptyState from '~/components/EmptyState.vue'
 import { fetchAppById, fetchBundleSummaryById, parsePositiveIntParam } from '~/services/appResourceFetch'
 import { useConsole } from '~/services/console'
@@ -27,7 +28,7 @@ onBeforeUnmount(() => {
   loadGeneration++
 })
 
-type PreviewState = 'loading' | 'preview-disabled' | 'ready'
+type PreviewState = 'loading' | 'no-app' | 'preview-disabled' | 'ready'
 const previewState = ref<PreviewState>('loading')
 const browserPreviewUnavailableReason = computed<'missing-manifest' | 'encrypted' | null>(() => {
   const currentVersion = version.value
@@ -46,8 +47,13 @@ const browserPreviewAvailable = computed(() => {
 })
 
 function determinePreviewState() {
-  if (!version.value || !app.value) {
+  if (!version.value) {
     previewState.value = 'loading'
+    return
+  }
+
+  if (!app.value) {
+    previewState.value = 'no-app'
     return
   }
 
@@ -114,11 +120,14 @@ watchEffect(async () => {
       :description="t('bundle-not-found-description')"
     >
       <template #action>
-        <button type="button" class="mt-4 text-white d-btn d-btn-primary" @click="router.push(`/app/${packageId}/bundles`)">
+        <button type="button" class="mt-4 text-white d-btn d-btn-primary" @click="router.push(`/app/${encodeURIComponent(packageId)}/bundles`)">
           {{ t('back-to-bundles') }}
         </button>
       </template>
     </EmptyState>
+
+    <!-- App Not Found -->
+    <AppPageNotFound v-else-if="previewState === 'no-app'" />
 
     <!-- Preview Disabled State -->
     <EmptyState

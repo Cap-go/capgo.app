@@ -155,6 +155,7 @@ const { default: BundlesNewPage } = await import('../src/pages/app/[app].bundles
 const { default: AppNewPage } = await import('../src/pages/app/new.vue')
 const { default: ObserveSecurityPage } = await import('../src/pages/app/[app].observe.security.vue')
 const { default: SecurityUpdatesFeedPanel } = await import('../src/components/security/SecurityUpdatesFeedPanel.vue')
+const { useChannelSubpage } = await import('../src/composables/useChannelRecord')
 
 let mountedApps: Array<{ app: App, container: HTMLElement }> = []
 
@@ -450,5 +451,86 @@ describe('product rules round 6 frontend guards', () => {
     finally {
       errorSpy.mockRestore()
     }
+  })
+
+  it('renders AppPageNotFound on [app].bundle.[bundle].preview when app lookup fails', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      mocks.from.mockImplementation((table: string) => {
+        if (table === 'apps') {
+          return {
+            select: () => ({
+              eq: () => ({
+                single: async () => ({ data: null, error: { code: 'PGRST116' } }),
+              }),
+            }),
+          }
+        }
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                single: async () => ({ data: { id: 2, app_id: 'com.example.app', name: '2.0.0', manifest_count: 5, session_key: null }, error: null }),
+              }),
+            }),
+          }),
+        }
+      })
+
+      routeState.name = '/app/[app].bundle.[bundle].preview'
+      routeState.path = '/app/com.example.app/bundle/2/preview'
+      routeState.params = { app: 'com.example.app', bundle: '2' }
+
+      const { container } = mountComponent(BundlePreviewPage)
+      await vi.waitFor(() => {
+        expect(container.querySelector('[data-test="app-not-found"]')).not.toBeNull()
+      })
+    }
+    finally {
+      errorSpy.mockRestore()
+    }
+  })
+
+  it('clears stale channel and invalidates in-flight reads when navigating to an invalid channel id', async () => {
+    const channel10 = deferred<{ data: Record<string, unknown> | null, error: unknown }>()
+    mocks.from.mockImplementation(() => ({
+      select: () => ({
+        eq: () => ({
+          single: () => channel10.promise,
+        }),
+      }),
+    }))
+
+    routeState.name = '/app/[app].channel.[channel].history'
+    routeState.path = '/app/com.example.app/channel/10/history'
+    routeState.params = { app: 'com.example.app', channel: '10' }
+
+    const Harness = defineComponent({
+      setup() {
+        const state = useChannelSubpage<{ id: number, name: string }>(routeState, '/history')
+        return () => h('div', {
+          'data-test': 'channel-subpage',
+          'data-loading': String(state.loading.value),
+          'data-channel': state.channel.value ? String(state.channel.value.id) : 'none',
+        })
+      },
+    })
+
+    const { container } = mountComponent(Harness)
+    await nextTick()
+
+    // Navigate to invalid channel id while channel 10 read is still in flight.
+    routeState.path = '/app/com.example.app/channel/-1/history'
+    routeState.params = { app: 'com.example.app', channel: '-1' }
+    await vi.waitFor(() => {
+      const el = container.querySelector('[data-test="channel-subpage"]')
+      expect(el?.getAttribute('data-loading')).toBe('false')
+      expect(el?.getAttribute('data-channel')).toBe('none')
+    })
+
+    // Late resolution of channel 10 must not restore stale channel state.
+    channel10.resolve({ data: { id: 10, name: 'prod' }, error: null })
+    await nextTick()
+    expect(container.querySelector('[data-test="channel-subpage"]')?.getAttribute('data-channel')).toBe('none')
   })
 })
