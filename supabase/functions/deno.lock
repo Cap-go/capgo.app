@@ -4,7 +4,7 @@
     "jsr:@bradenmacdonald/s3-lite-client@0.9.6": "0.9.6",
     "jsr:@std/semver@1.0.8": "1.0.8",
     "npm:@cloudflare/workers-types@4.20260526.1": "4.20260526.1",
-    "npm:@hono/standard-validator@~0.2.2": "0.2.2_@standard-schema+spec@1.1.0_hono@4.12.23",
+    "npm:@hono/standard-validator@~0.2.2": "0.2.2_@standard-schema+spec@1.1.0_hono@5.0.0",
     "npm:@standard-schema/spec@^1.1.0": "1.1.0",
     "npm:@types/pg@*": "8.20.0",
     "npm:@types/pg@8.20.0": "8.20.0",
@@ -13,7 +13,9 @@
     "npm:dayjs@1.11.21": "1.11.21",
     "npm:discord-api-types@~0.38.48": "0.38.48",
     "npm:drizzle-orm@1.0.0-rc.3": "1.0.0-rc.3_@cloudflare+workers-types@4.20260526.1_@types+pg@8.20.0_pg@8.21.0_zod@4.5.4",
-    "npm:hono@4.12.23": "4.12.23",
+    "npm:hono@5.0.0": "5.0.0",
+    "npm:jose@6.2.4": "6.2.4",
+    "npm:node-forge@1.4.0": "1.4.0",
     "npm:pg@8.21.0": "8.21.0",
     "npm:stripe@22.1.1": "22.1.1",
     "npm:zod@^4.5.4": "4.5.4"
@@ -30,7 +32,7 @@
     "@cloudflare/workers-types@4.20260526.1": {
       "integrity": "sha512-pQZBjD7p6C5R1ZPkSywA2yiZnL/LVfqdPKLQLdbEItro4ekmMuGXQv72vHkHIT3GeZmEgZktMA0JoWn2fBKmXw=="
     },
-    "@hono/standard-validator@0.2.2_@standard-schema+spec@1.1.0_hono@4.12.23": {
+    "@hono/standard-validator@0.2.2_@standard-schema+spec@1.1.0_hono@5.0.0": {
       "integrity": "sha512-mJ7W84Bt/rSvoIl63Ynew+UZOHAzzRAoAXb3JaWuxAkM/Lzg+ZHTCUiz77KOtn2e623WNN8LkD57Dk0szqUrIw==",
       "dependencies": [
         "@standard-schema/spec",
@@ -81,8 +83,14 @@
         "zod"
       ]
     },
-    "hono@4.12.23": {
-      "integrity": "sha512-eIaZ9qDgu7XV0pxOCrg7/WhnQ6Ivm22UcxhXx/A3dcbqbbYgBEkc6e/J/s7j2tS96zoB0S9VBdLwQNCWwUo4LA=="
+    "hono@5.0.0": {
+      "integrity": "sha512-+EP4+PFiq78pifh+iQKBQFkavoP37i+ZAPaV1cVdU+fpBRe25Sp1M2pwZb01Ixt5d3GL5Hndtv9V9pGHgw7hxw=="
+    },
+    "jose@6.2.4": {
+      "integrity": "sha512-N8acGzVsQy6M/fjFcxtysNc4Q379TcM5dM/qKkNtsHFji88yANnXTr7BLeP75iPnFwBfQzM/jg2BZ9+HZrHCZA=="
+    },
+    "node-forge@1.4.0": {
+      "integrity": "sha512-LarFH0+6VfriEhqMMcLX2F7SwSXeWwnEAJEsYm5QKWchiVYVvJyV9v7UDvUv+w5HO23ZpQTXDv/GxdDdMyOuoQ=="
     },
     "pg-cloudflare@1.4.0": {
       "integrity": "sha512-Vo7z/6rrQYxpNRylp4Tlob2elzbh+N/MOQbxFVWCxS7oEx6jF53GTJFxK2WWpKuBRkmiin4Mt+xofFDjx09R0A=="
@@ -175,7 +183,9 @@
       "npm:dayjs@1.11.21",
       "npm:discord-api-types@~0.38.48",
       "npm:drizzle-orm@1.0.0-rc.3",
-      "npm:hono@4.12.23",
+      "npm:hono@5.0.0",
+      "npm:jose@6.2.4",
+      "npm:node-forge@1.4.0",
       "npm:pg@8.21.0",
       "npm:stripe@22.1.1",
       "npm:zod@^4.5.4"
