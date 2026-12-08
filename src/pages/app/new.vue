@@ -94,7 +94,9 @@ async function init() {
 
 // Only rerun when the organization or its access gates change, not when the
 // store swaps in a refreshed copy of the same organization (logo, settings).
-watch(() => organizationAccessKey(currentOrganization.value), () => { void init() })
+watch(() => organizationAccessKey(currentOrganization.value), () => {
+  void init()
+})
 
 onMounted(() => {
   displayStore.NavTitle = ''
