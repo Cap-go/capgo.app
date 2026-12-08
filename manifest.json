@@ -4,45 +4,30 @@
   "entries": {
     "supabase": {
       "success": {
-        "tag": "capgo-25.0.2",
-        "sha": "90ff9f75e305ddc405cb5cd5fb81c116637ee1e5",
-        "runId": "48089691664",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-25.0.3",
         "sha": "fccd7e41bd65a98f875eb52fb80b4be3054c7114",
         "runId": "48120083337",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "api": {
       "success": {
-        "tag": "capgo-25.0.2",
-        "sha": "90ff9f75e305ddc405cb5cd5fb81c116637ee1e5",
-        "runId": "48089691664",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-25.0.3",
         "sha": "fccd7e41bd65a98f875eb52fb80b4be3054c7114",
         "runId": "48120083337",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "files": {
       "success": {
-        "tag": "capgo-25.0.1",
-        "sha": "f5b16b98cf95de6b98ae18dde7f22b7e66309130",
-        "runId": "48082870422",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-25.0.3",
         "sha": "fccd7e41bd65a98f875eb52fb80b4be3054c7114",
         "runId": "48120083337",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "translation": {
       "success": {
