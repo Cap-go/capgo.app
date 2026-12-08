@@ -19,6 +19,7 @@ import NativeReleaseStatsPanel from '~/components/dashboard/NativeReleaseStatsPa
 import PeriodDaySelector from '~/components/dashboard/PeriodDaySelector.vue'
 import VersionGroupSelector from '~/components/dashboard/VersionGroupSelector.vue'
 import InfoPopover from '~/components/InfoPopover.vue'
+import ObserveViewSwitch from '~/components/observe/ObserveViewSwitch.vue'
 import { useDeviceDataCollection } from '~/composables/useDeviceDataCollection'
 import { useNativeObserveStats } from '~/composables/useNativeObserveStats'
 import { usePeriodDaysQuery } from '~/composables/usePeriodDaysQuery'
@@ -116,7 +117,7 @@ const nativeUsage = ref<NativeUsageState>({ data: null, isLoading: true })
 const nativeDevicesStats = useTemplateRef<{ reload: () => Promise<void> }>('nativeDevicesStats')
 
 type NativeDetailTab = 'versions' | 'actions' | 'releases'
-// Picked from the third-level tabs in the layout (?view=).
+// Picked with the view switch in the page toolbar (?view=).
 const detailTab = computed<NativeDetailTab>(() => {
   const view = route.query.view
   return view === 'actions' || view === 'releases' ? view : 'versions'
@@ -423,6 +424,7 @@ watch([packageId, days, versionGroup], async () => {
           </InfoPopover>
         </div>
         <div class="flex flex-wrap items-center gap-2">
+          <ObserveViewSwitch v-if="hasData" page="native" :model-value="activeDetailTab" />
           <!-- Grouping only applies to the Version breakdown table. -->
           <VersionGroupSelector v-if="activeDetailTab === 'versions'" :title="versionHealthHelp" :model-value="versionGroup" @update:model-value="selectVersionGroup" />
           <PeriodDaySelector v-model="days" />

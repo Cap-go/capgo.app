@@ -12,6 +12,7 @@ import IconCheckCircle from '~icons/lucide/check-circle'
 import IconChevronRight from '~icons/lucide/chevron-right'
 import IconExternalLink from '~icons/lucide/external-link'
 import AppPageNotFound from '~/components/dashboard/AppPageNotFound.vue'
+import ObserveViewSwitch from '~/components/observe/ObserveViewSwitch.vue'
 import PluginAdoptionPanel from '~/components/observe/PluginAdoptionPanel.vue'
 import { comparePackages, hasPlatformChecksumMetadataDrift } from '~/services/bundleCompatibility'
 import { dependencyDiffPath, expectedEventIds, groupCompatibilityEvents, loadStrategyGateContext, platformLabel } from '~/services/compatibilityEvents'
@@ -670,8 +671,9 @@ watchEffect(async () => {
       <div>
         <div class="w-full h-full px-4 pt-4 mx-auto mb-8 overflow-y-auto sm:px-6 lg:px-8 max-w-9xl max-h-fit">
           <div class="flex flex-col gap-4">
-            <div v-if="compatibilityView === 'events'" class="flex flex-wrap items-center justify-end gap-3">
-              <label class="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <ObserveViewSwitch v-if="app" page="compatibility" :model-value="compatibilityView" />
+              <label v-if="compatibilityView === 'events'" class="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
                 <input
                   v-model="showUnresolvedOnly"
                   data-test="compatibility-filter-unresolved"

@@ -10,12 +10,10 @@ const props = defineProps<{
   activeTab: string
   secondaryTabs?: Tab[]
   secondaryActiveTab?: string
-  tertiaryTabs?: Tab[]
-  tertiaryActiveTab?: string
   noWrap?: boolean
 }>()
 
-const emit = defineEmits(['update:activeTab', 'update:secondaryActiveTab', 'update:tertiaryActiveTab'])
+const emit = defineEmits(['update:activeTab', 'update:secondaryActiveTab'])
 
 const { t } = useI18n()
 
@@ -36,15 +34,12 @@ useNativeNavbarSegments({
   groups: () => [
     { id: 'primary', style: primarySegmentStyle(segmentItems(props.tabs)), items: segmentItems(props.tabs), selectedId: props.activeTab },
     { id: 'secondary', style: 'scroll' as const, items: segmentItems(props.secondaryTabs), selectedId: props.secondaryActiveTab },
-    { id: 'tertiary', style: 'scroll' as const, items: segmentItems(props.tertiaryTabs), selectedId: props.tertiaryActiveTab },
   ].filter(group => group.items.length > 0),
   select: (groupId, id) => {
     if (groupId === 'primary')
       emit('update:activeTab', id)
-    else if (groupId === 'secondary')
-      emit('update:secondaryActiveTab', id)
     else
-      emit('update:tertiaryActiveTab', id)
+      emit('update:secondaryActiveTab', id)
   },
 })
 
@@ -89,18 +84,10 @@ function tabTitle(tab: Tab) {
   return tab.description ? `${t(tab.label)} — ${t(tab.description)}` : undefined
 }
 
-function activeTabColor(tab: string, row: 'primary' | 'secondary' | 'tertiary' = 'primary') {
-  const isActive = row === 'tertiary'
-    ? props.tertiaryActiveTab === tab
-    : row === 'secondary'
-      ? props.secondaryActiveTab === tab
-      : props.activeTab === tab
-
-  if (row === 'tertiary') {
-    return isActive
-      ? 'border-b-2 border-blue-700 text-blue-700 dark:border-blue-400 dark:text-blue-400'
-      : 'border-b-2 border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 active:text-slate-900 dark:hover:text-slate-200'
-  }
+function activeTabColor(tab: string, row: 'primary' | 'secondary' = 'primary') {
+  const isActive = row === 'secondary'
+    ? props.secondaryActiveTab === tab
+    : props.activeTab === tab
 
   if (row === 'secondary') {
     return isActive
@@ -115,11 +102,9 @@ function activeTabColor(tab: string, row: 'primary' | 'secondary' | 'tertiary' =
 
 const ulPrimaryClass = 'flex text-sm font-medium text-center text-slate-600 dark:text-slate-300 gap-1 pt-1 px-1'
 const ulSecondaryClass = 'flex text-sm font-medium text-center text-slate-600 dark:text-slate-200 gap-2 py-2'
-const ulTertiaryClass = 'flex text-sm font-medium text-center text-slate-600 dark:text-slate-200 gap-1 px-1'
 const noWrapClass = 'flex-nowrap max-w-full overflow-x-auto overflow-y-hidden overscroll-x-contain touch-pan-x no-scrollbar px-1 pb-px'
 const buttonPrimaryClass = 'inline-flex items-center gap-2 px-3 py-2 min-w-[42px] min-h-[38px] rounded-t-md cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-50 dark:focus-visible:ring-offset-slate-900 transition-colors duration-150 ease-out group relative'
 const buttonSecondaryClass = 'inline-flex items-center gap-2 px-3 py-1.5 rounded-md cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-50 dark:focus-visible:ring-offset-slate-900 transition-colors duration-150 ease-out group'
-const buttonTertiaryClass = 'inline-flex items-center gap-2 px-3 py-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-50 dark:focus-visible:ring-offset-slate-900 transition-colors duration-150 ease-out group'
 const iconClass = 'w-5 h-5 shrink-0'
 // Primary tabs always show their label: icon-only tabs are guesswork on mobile.
 // Secondary rows keep icons on small screens but always label the active tab.
@@ -162,22 +147,6 @@ const labelClass = 'md:block text-xs md:text-sm font-medium whitespace-nowrap tr
           >
             <component :is="tab.icon" :class="iconClass" />
             <span :class="[labelClass, secondaryActiveTab === tab.key || !tab.icon ? 'block' : 'hidden']">{{ t(tab.label) }}</span>
-            <span v-if="tab.badge" class="hidden px-2 text-xs font-medium rounded-full md:inline bg-slate-200 text-slate-700 dark:bg-white/10 dark:text-slate-200">{{ t(tab.badge) }}</span>
-          </button>
-        </li>
-      </ul>
-      <ul v-if="tertiaryTabs?.length" :class="[ulTertiaryClass, noWrap ? noWrapClass : 'flex-wrap']">
-        <li v-for="(tab, i) in tertiaryTabs" :key="i" class="mr-1">
-          <button
-            type="button"
-            :aria-current="tertiaryActiveTab === tab.key ? 'page' : undefined"
-            :aria-label="t(tab.label)"
-            :title="tabTitle(tab)"
-            :class="[buttonTertiaryClass, activeTabColor(tab.key, 'tertiary')]"
-            @click="emit('update:tertiaryActiveTab', tab.key)"
-          >
-            <component :is="tab.icon" :class="iconClass" />
-            <span :class="[labelClass, tertiaryActiveTab === tab.key || !tab.icon ? 'block' : 'hidden']">{{ t(tab.label) }}</span>
             <span v-if="tab.badge" class="hidden px-2 text-xs font-medium rounded-full md:inline bg-slate-200 text-slate-700 dark:bg-white/10 dark:text-slate-200">{{ t(tab.badge) }}</span>
           </button>
         </li>

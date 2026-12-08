@@ -18,15 +18,7 @@ import { stripeEnabled } from '~/services/console'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { checkPermissions } from '~/services/permissions'
 import { useOrganizationStore } from '~/stores/organization'
-import {
-  BILLING_TAB_KEY,
-  cloneTabs,
-  defaultChild,
-  findActiveChildKey,
-  findActiveTabKey,
-  pathMatchesTab,
-  TEAM_TAB_KEY,
-} from '~/utils/organizationTabs'
+import { findActiveTabKey } from '~/utils/organizationTabs'
 
 const { t } = useI18n()
 const organizationStore = useOrganizationStore()
@@ -55,22 +47,10 @@ const shouldBlockContent = computed(() => {
 })
 
 function withoutRestrictedPurchaseTabs(tabs: Tab[]): Tab[] {
-  if (!hideExternalPurchaseFlows)
-    return tabs
-
-  return tabs
-    .map((tab) => {
-      if (!tab.children?.length)
-        return restrictedPurchaseKeys.has(tab.key) ? null : tab
-      const children = tab.children.filter(child => !restrictedPurchaseKeys.has(child.key))
-      if (!children.length)
-        return null
-      return { ...tab, children }
-    })
-    .filter((tab): tab is Tab => tab !== null)
+  return hideExternalPurchaseFlows ? tabs.filter(tab => !restrictedPurchaseKeys.has(tab.key)) : tabs
 }
 
-const organizationTabs = ref<Tab[]>(withoutRestrictedPurchaseTabs(cloneTabs(baseOrgTabs))) as Ref<Tab[]>
+const organizationTabs = ref<Tab[]>(withoutRestrictedPurchaseTabs([...baseOrgTabs])) as Ref<Tab[]>
 
 const canReadBilling = computedAsync(async () => {
   const orgId = organizationStore.currentOrganization?.gid
@@ -131,49 +111,27 @@ watchEffect(() => {
 })
 
 watchEffect(() => {
-  const billingEnabled = stripeEnabled.value
-  const tabs = withoutRestrictedPurchaseTabs(cloneTabs(baseOrgTabs))
-
-  const teamTab = tabs.find(tab => tab.key === TEAM_TAB_KEY)
-  if (teamTab?.children) {
-    if (!organizationStore.currentOrganization?.gid)
-      teamTab.children = teamTab.children.filter(child => child.key !== '/settings/organization/groups')
-    if (!canManageSecurity.value)
-      teamTab.children = teamTab.children.filter(child => child.key !== '/settings/organization/security')
+  const canSeeBilling = stripeEnabled.value && canReadBilling.value
+  const hidden = new Set<string>()
+  if (!organizationStore.currentOrganization?.gid)
+    hidden.add('/settings/organization/groups')
+  if (!canManageSecurity.value)
+    hidden.add('/settings/organization/security')
+  if (!canSeeBilling) {
+    hidden.add('/settings/organization/plans')
+    hidden.add('/settings/organization/credits')
+    hidden.add('/settings/organization/usage')
   }
+  if (!canReadAuditLogs.value)
+    hidden.add('/settings/organization/auditlogs')
 
-  const billingTab = tabs.find(tab => tab.key === BILLING_TAB_KEY)
-  const needsBillingGroup = billingEnabled && canReadBilling.value
-  if (!needsBillingGroup) {
-    const billingIndex = tabs.findIndex(tab => tab.key === BILLING_TAB_KEY)
-    if (billingIndex >= 0)
-      tabs.splice(billingIndex, 1)
+  const tabs = withoutRestrictedPurchaseTabs(baseOrgTabs.filter(tab => !hidden.has(tab.key)))
+  // The Stripe portal sits right after Credits, with the other billing pages.
+  if (canSeeBilling && !hideExternalPurchaseFlows) {
+    const creditsIndex = tabs.findIndex(tab => tab.key === '/settings/organization/credits')
+    tabs.splice(creditsIndex + 1, 0, { label: 'billing-portal-tab', icon: IconBilling, key: '/settings/organization/billing', group: 'billing' })
   }
-  else if (billingTab && !hideExternalPurchaseFlows) {
-    billingTab.children = [
-      ...(billingTab.children ?? []),
-      {
-        label: 'billing-portal-tab',
-        icon: IconBilling,
-        key: '/settings/organization/billing',
-      },
-    ]
-  }
-
-  const needsUsage = billingEnabled && canReadBilling.value
-  if (!needsUsage) {
-    const usageIndex = tabs.findIndex(tab => tab.key === '/settings/organization/usage')
-    if (usageIndex >= 0)
-      tabs.splice(usageIndex, 1)
-  }
-
-  if (!canReadAuditLogs.value) {
-    const auditIndex = tabs.findIndex(tab => tab.key === '/settings/organization/auditlogs')
-    if (auditIndex >= 0)
-      tabs.splice(auditIndex, 1)
-  }
-
-  organizationTabs.value = tabs.filter(tab => !tab.children || tab.children.length > 0)
+  organizationTabs.value = tabs
 })
 
 const isOrganizationSettings = computed(() => {
@@ -189,19 +147,6 @@ const activePrimary = computed(() => {
   return findActiveTabKey(primaryTabs.value, route.path) ?? primaryTabs.value[0]?.key
 })
 
-const activePrimaryTab = computed(() => {
-  return primaryTabs.value.find(tab => tab.key === activePrimary.value)
-})
-
-const secondaryTabs = computed(() => {
-  const children = activePrimaryTab.value?.children ?? []
-  return children.length > 1 ? children : []
-})
-
-const activeSecondary = computed(() => {
-  return findActiveChildKey(activePrimaryTab.value, route.path)
-})
-
 function activateTab(tab: Tab | undefined) {
   if (!tab)
     return
@@ -214,21 +159,7 @@ function activateTab(tab: Tab | undefined) {
 }
 
 function handlePrimary(val: string) {
-  const tab = primaryTabs.value.find(t => t.key === val)
-  if (!tab)
-    return
-  if (tab.children?.length) {
-    if (pathMatchesTab(tab, route.path))
-      return
-    activateTab(defaultChild(tab))
-    return
-  }
-  activateTab(tab)
-}
-
-function handleSecondary(val: string) {
-  const tab = secondaryTabs.value.find(t => t.key === val)
-  activateTab(tab)
+  activateTab(primaryTabs.value.find(t => t.key === val))
 }
 </script>
 
@@ -239,11 +170,8 @@ function handleSecondary(val: string) {
         class="flex-1 !w-auto !shrink min-w-0"
         :tabs="shouldBlockContent ? [] : primaryTabs"
         :active-tab="activePrimary"
-        :secondary-tabs="shouldBlockContent ? [] : secondaryTabs"
-        :secondary-active-tab="activeSecondary"
         no-wrap
         @update:active-tab="handlePrimary"
-        @update:secondary-active-tab="handleSecondary"
       >
         <!-- The native app reaches Account and Organization from the More tab, so no stray web row under the native segments. -->
         <template v-if="!nativeNavbarSegmentsSupported" #primary-end>
