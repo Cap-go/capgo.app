@@ -498,6 +498,10 @@ async function prepareBuildsWithResults(page: Page, open: 'table' | 'detail' | '
   await target.scrollIntoViewIfNeeded()
 }
 
+async function mockNoLegacyChannelSelf(page: Page) {
+  await page.route('**/private/legacy_channel_self', route => route.fulfill({ json: { apps: [] } }))
+}
+
 async function mockCodeSyncConfigured(page: Page) {
   await page.route('**/build/code-sync?app_id=**', route => route.fulfill({ json: {
     app_id: 'com.demo.app',
@@ -610,13 +614,13 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
   { slug: 'builds-next-steps', path: '/app/com.demo.app/builds', auth: true, rendersPaths: ['/app/com.demo.app/builds/history'], prepare: page => prepareBuildsWithResults(page, 'next-steps') },
   { slug: 'builds-table-mobile', path: '/app/com.demo.app/builds', auth: true, rendersPaths: ['/app/com.demo.app/builds/history'], prepare: page => prepareBuildsWithResults(page, 'table', 390) },
   // Code sync (GitHub) section on Builds > Credentials (#code-sync).
-  { slug: 'builds-code-sync', path: '/app/com.demo.app/builds/credentials#code-sync', auth: true, prepare: page => prepareBuildsCodeSync(page) },
-  { slug: 'builds-code-sync-mobile', path: '/app/com.demo.app/builds/credentials#code-sync', auth: true, prepare: page => prepareBuildsCodeSync(page, 390) },
+  { slug: 'builds-code-sync', path: '/app/com.demo.app/builds/credentials#code-sync', auth: true, beforeNavigate: mockNoLegacyChannelSelf, prepare: page => prepareBuildsCodeSync(page) },
+  { slug: 'builds-code-sync-mobile', path: '/app/com.demo.app/builds/credentials#code-sync', auth: true, beforeNavigate: mockNoLegacyChannelSelf, prepare: page => prepareBuildsCodeSync(page, 390) },
   // Build signing credentials guide and modal on Builds > Credentials (#signing-credentials).
-  { slug: 'builds-signing-credentials', path: '/app/com.demo.app/builds/credentials#signing-credentials', auth: true, prepare: page => prepareBuildsSigningCredentials(page) },
-  { slug: 'builds-signing-credentials-modal-ios', path: '/app/com.demo.app/builds/credentials#signing-credentials', auth: true, prepare: page => prepareBuildsSigningCredentials(page, { openModal: 'ios' }) },
-  { slug: 'builds-signing-credentials-modal-ios-mobile', path: '/app/com.demo.app/builds/credentials#signing-credentials', auth: true, prepare: page => prepareBuildsSigningCredentials(page, { width: 390, openModal: 'ios' }) },
-  { slug: 'builds-signing-credentials-modal-android', path: '/app/com.demo.app/builds/credentials#signing-credentials', auth: true, prepare: page => prepareBuildsSigningCredentials(page, { openModal: 'android' }) },
+  { slug: 'builds-signing-credentials', path: '/app/com.demo.app/builds/credentials#signing-credentials', auth: true, beforeNavigate: mockNoLegacyChannelSelf, prepare: page => prepareBuildsSigningCredentials(page) },
+  { slug: 'builds-signing-credentials-modal-ios', path: '/app/com.demo.app/builds/credentials#signing-credentials', auth: true, beforeNavigate: mockNoLegacyChannelSelf, prepare: page => prepareBuildsSigningCredentials(page, { openModal: 'ios' }) },
+  { slug: 'builds-signing-credentials-modal-ios-mobile', path: '/app/com.demo.app/builds/credentials#signing-credentials', auth: true, beforeNavigate: mockNoLegacyChannelSelf, prepare: page => prepareBuildsSigningCredentials(page, { width: 390, openModal: 'ios' }) },
+  { slug: 'builds-signing-credentials-modal-android', path: '/app/com.demo.app/builds/credentials#signing-credentials', auth: true, beforeNavigate: mockNoLegacyChannelSelf, prepare: page => prepareBuildsSigningCredentials(page, { openModal: 'android' }) },
   { slug: 'builds-detail-mobile', path: '/app/com.demo.app/builds', auth: true, rendersPaths: ['/app/com.demo.app/builds/history'], prepare: page => prepareBuildsWithResults(page, 'detail', 390) },
   { slug: 'builds-next-steps-mobile', path: '/app/com.demo.app/builds', auth: true, rendersPaths: ['/app/com.demo.app/builds/history'], prepare: page => prepareBuildsWithResults(page, 'next-steps', 390) },
   {
@@ -696,6 +700,7 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
     slug: 'builds-credentials',
     path: '/app/com.demo.app/builds',
     auth: true,
+    beforeNavigate: mockNoLegacyChannelSelf,
     rendersPaths: ['/app/com.demo.app/builds/credentials'],
     prepare: async (page) => {
       await mockCodeSyncConfigured(page)
