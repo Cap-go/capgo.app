@@ -1491,6 +1491,28 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
   { slug: 'app-settings-access', path: '/app/com.demo.app/settings/access', auth: true },
   { slug: 'org-settings', path: '/settings/organization', auth: true },
   { slug: 'org-settings-team', path: '/settings/organization/members', auth: true },
+  {
+    slug: 'org-settings-team-mobile',
+    path: '/settings/organization/members',
+    auth: true,
+    prepare: async (page) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+    },
+  },
+  {
+    slug: 'org-settings-team-mobile-open',
+    path: '/settings/organization/members',
+    auth: true,
+    prepare: async (page) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+      if (process.env.VISUAL_DIFF_PHASE === 'after') {
+        const trigger = page.locator('[data-test="settings-navigation"] [data-test="section-subnav-trigger"]')
+        await trigger.waitFor({ state: 'visible' })
+        await trigger.click()
+        await page.locator('[data-test="settings-navigation"] [data-test="section-subnav-menu"]').waitFor({ state: 'visible' })
+      }
+    },
+  },
   { slug: 'org-settings-billing', path: '/settings/organization/plans', auth: true },
   {
     slug: 'org-settings-plans-terminal',
@@ -1664,6 +1686,14 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
     },
   },
   { slug: 'observe-compatibility', path: '/app/com.demo.app/observe/compatibility', auth: true },
+  {
+    slug: 'observe-compatibility-mobile',
+    path: '/app/com.demo.app/observe/compatibility',
+    auth: true,
+    prepare: async (page) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+    },
+  },
   { slug: 'observe-plugins', path: '/app/com.demo.app/observe/plugins', auth: true },
   {
     slug: 'channel-statistics',

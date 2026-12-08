@@ -65,6 +65,7 @@ async function revealActiveTab() {
 
 onMounted(revealActiveTab)
 watch(() => props.activeTab, revealActiveTab)
+watch(() => props.tabs.map(tab => tab.key).join('|'), revealActiveTab)
 
 // Fade the trailing edge while more tabs sit off-screen, so the row reads as scrollable.
 const { arrivedState } = useScroll(primaryList)
@@ -90,16 +91,8 @@ function tabTitle(tab: Tab) {
   return tab.description ? `${t(tab.label)} — ${t(tab.description)}` : undefined
 }
 
-function activeTabColor(tab: string, row: 'primary' | 'secondary' = 'primary') {
-  const isActive = row === 'secondary'
-    ? props.secondaryActiveTab === tab
-    : props.activeTab === tab
-
-  if (row === 'secondary') {
-    return isActive
-      ? 'text-blue-700 dark:text-blue-400 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-sm'
-      : 'border border-transparent text-slate-600 dark:text-slate-400 hover:bg-white dark:hover:bg-slate-900 hover:text-slate-900 dark:hover:text-slate-200 active:bg-slate-200/70 dark:active:bg-slate-900'
-  }
+function activeTabColor(tab: string) {
+  const isActive = props.activeTab === tab
 
   return isActive
     ? 'text-blue-700 dark:text-blue-300 bg-slate-50 dark:bg-slate-800/40 border-t border-l border-r border-slate-200 dark:border-slate-700 border-b-0 before:content-[\'\'] before:absolute before:bottom-[-1px] before:left-0 before:right-0 before:h-[3px] before:bg-slate-50 dark:before:bg-[#141e33] before:z-[11]'
@@ -107,15 +100,11 @@ function activeTabColor(tab: string, row: 'primary' | 'secondary' = 'primary') {
 }
 
 const ulPrimaryClass = 'flex text-sm font-medium text-center text-slate-600 dark:text-slate-300 gap-1 pt-1 px-1'
-const ulSecondaryClass = 'flex text-sm font-medium text-center text-slate-600 dark:text-slate-200 gap-2 py-2'
 const noWrapClass = 'flex-nowrap max-w-full overflow-x-auto overflow-y-hidden overscroll-x-contain touch-pan-x no-scrollbar px-1 pb-px'
 const buttonPrimaryClass = 'inline-flex items-center gap-2 px-3 py-2 min-w-[42px] min-h-[38px] rounded-t-md cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-50 dark:focus-visible:ring-offset-slate-900 transition-colors duration-150 ease-out group relative'
-const buttonSecondaryClass = 'inline-flex items-center gap-2 px-3 py-1.5 rounded-md cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-50 dark:focus-visible:ring-offset-slate-900 transition-colors duration-150 ease-out group'
 const iconClass = 'w-5 h-5 shrink-0'
 // Primary tabs always show their label: icon-only tabs are guesswork on mobile.
-// Secondary rows keep icons on small screens but always label the active tab.
 const primaryLabelClass = 'block text-sm font-medium whitespace-nowrap transition-colors first-letter:uppercase'
-const labelClass = 'md:block text-xs md:text-sm font-medium whitespace-nowrap transition-colors first-letter:uppercase'
 </script>
 
 <template>
@@ -164,24 +153,7 @@ const labelClass = 'md:block text-xs md:text-sm font-medium whitespace-nowrap tr
       </ul>
       <slot name="primary-end" />
     </div>
-    <div class="relative -mt-px border-t bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700" :class="secondaryTabs?.length ? 'z-10' : 'z-0'">
-      <ul v-if="secondaryTabs?.length" :class="[ulSecondaryClass, noWrap ? noWrapClass : 'flex-wrap']">
-        <li v-for="(tab, i) in secondaryTabs" :key="i" class="mr-2">
-          <button
-            type="button"
-            :aria-current="secondaryActiveTab === tab.key ? 'page' : undefined"
-            :aria-label="t(tab.label)"
-            :title="tabTitle(tab)"
-            :class="[buttonSecondaryClass, activeTabColor(tab.key, 'secondary')]"
-            @click="emit('update:secondaryActiveTab', tab.key)"
-          >
-            <component :is="tab.icon" :class="iconClass" />
-            <span :class="[labelClass, secondaryActiveTab === tab.key || !tab.icon ? 'block' : 'hidden']">{{ t(tab.label) }}</span>
-            <span v-if="tab.badge" class="hidden px-2 text-xs font-medium rounded-full md:inline bg-slate-200 text-slate-700 dark:bg-white/10 dark:text-slate-200">{{ t(tab.badge) }}</span>
-          </button>
-        </li>
-      </ul>
-    </div>
+    <div class="relative z-0 -mt-px border-t bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700" />
   </div>
   <div v-else-if="$slots['primary-end']" class="flex justify-end">
     <slot name="primary-end" />

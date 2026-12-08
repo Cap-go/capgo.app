@@ -114,6 +114,17 @@ test.describe('Desktop sidebar collapse', () => {
     await page.locator('#sidebar').getByRole('button', { name: 'Settings', exact: true }).click()
     await expect(page).toHaveURL(/\/settings\/organization\/?$/)
     await expect(page.locator('#sidebar')).not.toBeInViewport()
+
+    // Mobile settings uses a grouped section picker instead of an overflowing tab strip.
+    const settingsPicker = page.locator('[data-test="settings-navigation"] [data-test="section-subnav-trigger"]')
+    await expect(settingsPicker).toBeVisible()
+    await expect(settingsPicker).toContainText('General')
+    await settingsPicker.click()
+    const settingsMenu = page.locator('[data-test="settings-navigation"] [data-test="section-subnav-menu"]')
+    await expect(settingsMenu.getByRole('button', { name: 'Members', exact: true })).toBeVisible()
+    await settingsMenu.getByRole('button', { name: 'Members', exact: true }).click()
+    await expect(page).toHaveURL(/\/settings\/organization\/members\/?$/)
+    await expect(settingsPicker).toContainText('Members')
   })
 
   test('keeps the collapsed org switcher above app dashboard tabs', async ({ page }) => {

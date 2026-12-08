@@ -1,17 +1,16 @@
 <script setup lang="ts">
 import type { Ref } from 'vue'
 import type { Tab } from '~/components/comp_def'
+import type { SectionSubNavGroup, SectionSubNavItem } from '~/utils/sectionSubNav'
 import { computedAsync } from '@vueuse/core'
 import { computed, ref, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import IconBuilding from '~icons/heroicons/building-office'
-import IconUser from '~icons/heroicons/user'
 import IconBilling from '~icons/mingcute/bill-fill'
 import FailedCard from '~/components/FailedCard.vue'
 import RbacPermissionOnlyModal from '~/components/RbacPermissionOnlyModal.vue'
-import Tabs from '~/components/Tabs.vue'
-import { isNativeChromeEnabled, nativeNavbarSegmentsSupported } from '~/composables/useNativeChrome'
+import SectionSubNav from '~/components/SectionSubNav.vue'
+import { isNativeChromeEnabled, nativeNavbarSegmentsSupported, useNativeNavbarSegments } from '~/composables/useNativeChrome'
 import { accountTabs } from '~/constants/accountTabs'
 import { organizationTabs as baseOrgTabs } from '~/constants/organizationTabs'
 import { stripeEnabled } from '~/services/console'
@@ -19,6 +18,7 @@ import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { checkPermissions } from '~/services/permissions'
 import { useOrganizationStore } from '~/stores/organization'
 import { findActiveTabKey } from '~/utils/organizationTabs'
+import { groupTabsBySection } from '~/utils/sectionSubNav'
 
 const { t } = useI18n()
 const organizationStore = useOrganizationStore()
@@ -139,12 +139,72 @@ const isOrganizationSettings = computed(() => {
   return path.startsWith('/settings/organization') || path === '/billing' || path.startsWith('/billing/')
 })
 
-const primaryTabs = computed(() => {
-  return isOrganizationSettings.value ? organizationTabs.value : accountTabs
+const canShowOrgSettingsNav = computed(() => !shouldBlockContent.value && !!organizationStore.currentOrganization)
+
+// Standard DevTools settings nav: all Organization groups and Account pages
+// live together in one grouped vertical sidebar (and a grouped section picker
+// on mobile), so every setting is visible and one click away.
+const settingsGroups = computed<SectionSubNavGroup[]>(() => {
+  const groups: SectionSubNavGroup[] = []
+
+  if (canShowOrgSettingsNav.value) {
+    const orgItems: SectionSubNavItem[] = organizationTabs.value.map(tab => ({
+      ...tab,
+      testId: !isOrganizationSettings.value && tab.key === '/settings/organization' ? 'settings-switch-section' : undefined,
+    }))
+    groups.push(...groupTabsBySection(orgItems, { fallbackGroupId: 'organization', fallbackLabel: 'organization' }))
+  }
+
+  const accountItems: SectionSubNavItem[] = accountTabs.map(tab => ({
+    ...tab,
+    testId: isOrganizationSettings.value && tab.key === '/settings/account' ? 'settings-switch-section' : undefined,
+  }))
+  groups.push({
+    id: 'account',
+    label: 'account',
+    dividerBefore: groups.length > 0,
+    items: accountItems,
+  })
+
+  return groups
 })
 
-const activePrimary = computed(() => {
-  return findActiveTabKey(primaryTabs.value, route.path) ?? primaryTabs.value[0]?.key
+const allVisibleSettingsTabs = computed(() => settingsGroups.value.flatMap(group => group.items))
+
+const activeSettingsKey = computed(() => {
+  return findActiveTabKey(allVisibleSettingsTabs.value, route.path) ?? allVisibleSettingsTabs.value[0]?.key ?? ''
+})
+
+// Native Capacitor chrome reaches Account and Organization from More, so the
+// native navbar only needs the current scope's tabs as one scrollable row.
+const nativeScopeTabs = computed(() => {
+  if (isOrganizationSettings.value)
+    return shouldBlockContent.value ? [] : organizationTabs.value
+  return accountTabs
+})
+
+const activeNativeTab = computed(() => {
+  return findActiveTabKey(nativeScopeTabs.value, route.path) ?? nativeScopeTabs.value[0]?.key ?? ''
+})
+
+function segmentItems(tabs: Tab[]) {
+  return tabs.map((tab) => {
+    const label = t(tab.label)
+    return { id: tab.key, title: label.charAt(0).toUpperCase() + label.slice(1) }
+  })
+}
+
+useNativeNavbarSegments({
+  groups: () => {
+    const items = segmentItems(nativeScopeTabs.value)
+    if (items.length === 0)
+      return []
+    const style = items.length >= 4 || items.some(item => item.title.length > 12) ? 'scroll' as const : 'segmented' as const
+    return [{ id: 'primary', style, items, selectedId: activeNativeTab.value }]
+  },
+  select: (_groupId, id) => {
+    handleSelect(id)
+  },
 })
 
 function activateTab(tab: Tab | undefined) {
@@ -158,52 +218,43 @@ function activateTab(tab: Tab | undefined) {
   void (isNativeChromeEnabled ? router.replace(tab.key) : router.push(tab.key))
 }
 
-function handlePrimary(val: string) {
-  activateTab(primaryTabs.value.find(t => t.key === val))
+function handleSelect(val: string) {
+  activateTab(allVisibleSettingsTabs.value.find(t => t.key === val) ?? nativeScopeTabs.value.find(t => t.key === val))
 }
 </script>
 
 <template>
   <div class="flex flex-col flex-1 h-full min-h-0 overflow-hidden">
-    <div class="flex items-start gap-2" data-test="settings-navigation">
-      <Tabs
-        class="flex-1 !w-auto !shrink min-w-0"
-        :tabs="shouldBlockContent ? [] : primaryTabs"
-        :active-tab="activePrimary"
-        no-wrap
-        @update:active-tab="handlePrimary"
-      >
-        <!-- The native app reaches Account and Organization from the More tab, so no stray web row under the native segments. -->
-        <template v-if="!nativeNavbarSegmentsSupported" #primary-end>
-          <RouterLink
-            :to="isOrganizationSettings ? '/settings/account' : '/settings/organization'"
-            class="inline-flex shrink-0 items-center justify-center gap-2 min-h-11 min-w-11 sm:min-h-[38px] px-2 sm:px-3 mt-1 mr-1 text-sm font-medium rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 active:bg-slate-200 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-            :aria-label="t(isOrganizationSettings ? 'account' : 'organization')"
-            data-test="settings-switch-section"
-          >
-            <component :is="isOrganizationSettings ? IconUser : IconBuilding" class="w-5 h-5" aria-hidden="true" />
-            <!-- Phones keep the tab row readable with an icon-only switch. -->
-            <span class="hidden sm:inline">{{ t(isOrganizationSettings ? 'account' : 'organization') }}</span>
-          </RouterLink>
-        </template>
-      </Tabs>
-    </div>
-    <main class="flex relative flex-1 w-full min-h-0 mt-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40">
-      <div
-        data-native-scroll
-        class="flex-1 w-full min-h-0 px-0 pt-0 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-16 lg:px-8 max-w-9xl"
-        :class="{ 'blur-sm pointer-events-none select-none': showAdminOnlyModal }"
-      >
-        <!-- Show FailedCard instead of normal content when security compliance is required -->
-        <FailedCard v-if="shouldBlockContent" />
-        <RouterView v-else class="w-full" />
-      </div>
-      <!-- Permission modal for security-sensitive org routes reached without access -->
-      <RbacPermissionOnlyModal
-        v-if="showAdminOnlyModal && adminOnlyRouteGate"
-        :title="adminOnlyRouteGate.title"
-        :permission="adminOnlyRouteGate.permission"
+    <div
+      class="flex flex-1 flex-col md:flex-row w-full min-h-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40"
+      :class="{ 'border-t border-slate-200 dark:border-slate-700/80': !nativeNavbarSegmentsSupported }"
+    >
+      <SectionSubNav
+        v-if="!nativeNavbarSegmentsSupported"
+        :groups="settingsGroups"
+        :active-key="activeSettingsKey"
+        :label="t('settings')"
+        width-class="md:w-56"
+        data-test="settings-navigation"
+        @select="handleSelect"
       />
-    </main>
+      <main class="flex relative flex-1 min-w-0 min-h-0 mt-0 overflow-hidden">
+        <div
+          data-native-scroll
+          class="flex-1 w-full min-h-0 px-0 pt-2 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-8 lg:px-8 max-w-9xl"
+          :class="{ 'blur-sm pointer-events-none select-none': showAdminOnlyModal }"
+        >
+          <!-- Show FailedCard instead of normal content when security compliance is required -->
+          <FailedCard v-if="shouldBlockContent" />
+          <RouterView v-else class="w-full" />
+        </div>
+        <!-- Permission modal for security-sensitive org routes reached without access -->
+        <RbacPermissionOnlyModal
+          v-if="showAdminOnlyModal && adminOnlyRouteGate"
+          :title="adminOnlyRouteGate.title"
+          :permission="adminOnlyRouteGate.permission"
+        />
+      </main>
+    </div>
   </div>
 </template>

@@ -34,7 +34,8 @@ Before creating a new `.vue` component in `src/components/`:
 | --- | --- | --- |
 | Section or panel header with title, optional description, badges, and right-aligned actions | `src/components/PageHeader.vue` | Uses `title`, `description`, `#badges`, `#actions`, and default slot. Extend slots rather than hand-coding responsive `flex-col sm:flex-row sm:justify-between` headers. |
 | Dismissible educational intro banner with docs link & pipeline steps for top-level/app sections | `src/components/SectionIntro.vue` | Persists dismissal in `localStorage` and collapses to a "What is ...?" pill; supports `#actions`. |
-| Primary / secondary / tertiary tab bar (with native Capacitor navbar segment support) | `src/components/Tabs.vue` | Supports `tabs`, `secondaryTabs`, `tertiaryTabs`, `noWrap`, tab `group` dividers, and `#primary-end`. Do not build ad-hoc `d-tabs` bars for page navigation. |
+| Single-row horizontal tab bar or in-page segmented toggle (with native Capacitor navbar segment support) | `src/components/Tabs.vue` | Supports `tabs`, `noWrap`, tab `group` dividers, `#primary-end`, `inline` (segmented pill switch for sibling views inside a page), and native-only `secondaryTabs` for Capacitor navbar segments. Never stack two horizontal tab rows on web; use `SectionSubNav.vue` for sub-pages. |
+| Contextual left sub-navigation (desktop) and grouped section picker (mobile) | `src/components/SectionSubNav.vue` + `src/utils/sectionSubNav.ts` | Standard DevTools pattern for Settings (Organization + Account groups) and App sub-sections (`Observe`, `Builds`, `Settings`, resource details). Shows all items with full labels and group headings on desktop, and a compact labeled dropdown picker on mobile. |
 
 ### Modals & Dialogs
 

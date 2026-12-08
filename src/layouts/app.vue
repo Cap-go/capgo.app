@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import type { RouteLocationRaw } from 'vue-router'
 import type { Tab } from '~/components/comp_def'
+import type { SectionSubNavGroup } from '~/utils/sectionSubNav'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import PaymentRequiredModal from '~/components/PaymentRequiredModal.vue'
+import SectionSubNav from '~/components/SectionSubNav.vue'
 import Tabs from '~/components/Tabs.vue'
 import UnpaidState from '~/components/UnpaidState.vue'
-import { isNativeChromeEnabled } from '~/composables/useNativeChrome'
+import { isNativeChromeEnabled, nativeNavbarSegmentsSupported } from '~/composables/useNativeChrome'
 import { appSettingsTabs } from '~/constants/appSettingsTabs'
 import { appTabs as baseAppTabs } from '~/constants/appTabs'
 import { buildTabs } from '~/constants/buildTabs'
@@ -320,6 +322,16 @@ const activeSecondaryTab = computed(() => {
   return tab?.key ?? secondaryTabBasePath.value
 })
 
+const secondaryGroups = computed<SectionSubNavGroup[]>(() => {
+  if (secondaryTabs.value.length === 0 || !secondaryTabType.value)
+    return []
+  return [{
+    id: secondaryTabType.value,
+    label: secondaryTabType.value,
+    items: secondaryTabs.value,
+  }]
+})
+
 // Native back goes up a level (to Apps), not through each sibling tab visited.
 function navigateSibling(location: RouteLocationRaw) {
   void (isNativeChromeEnabled ? router.replace(location) : router.push(location))
@@ -349,33 +361,44 @@ function handleSecondaryTab(key: string) {
       @update:active-tab="handleTab"
       @update:secondary-active-tab="handleSecondaryTab"
     />
-    <main class="relative flex flex-1 w-full min-h-0 mt-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40">
-      <div v-if="appOrganizationError" data-test="app-org-resolve-error" role="alert" class="flex flex-col items-center justify-center flex-1 gap-3 px-6 py-12 text-center">
-        <p class="text-sm text-rose-700 dark:text-rose-300">
-          {{ appOrganizationError }}
-        </p>
-        <button
-          type="button"
-          data-test="app-org-resolve-retry"
-          class="px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-md hover:bg-indigo-700"
-          @click="retryAppOrganizationResolution"
-        >
-          {{ t('retry') }}
-        </button>
-      </div>
-      <div v-else-if="showUnpaidState" data-native-scroll class="flex-1 w-full min-h-0 mx-auto overflow-y-auto">
-        <UnpaidState />
-      </div>
-      <template v-else>
-        <div
-          data-native-scroll
-          class="flex-1 w-full min-h-0 mx-auto"
-          :class="showPaymentOverlay ? 'overflow-hidden blur-sm pointer-events-none select-none' : 'overflow-y-auto'"
-        >
-          <RouterView class="w-full" />
+    <div class="flex flex-1 flex-col md:flex-row w-full min-h-0 mt-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40">
+      <SectionSubNav
+        v-if="secondaryGroups.length > 0 && !nativeNavbarSegmentsSupported && !appOrganizationError && !showUnpaidState"
+        :groups="secondaryGroups"
+        :active-key="activeSecondaryTab"
+        :label="secondaryTabType ? t(secondaryTabType) : t('pages')"
+        width-class="md:w-52"
+        data-test="app-section-subnav"
+        @select="handleSecondaryTab"
+      />
+      <main class="relative flex flex-1 min-w-0 min-h-0 overflow-hidden">
+        <div v-if="appOrganizationError" data-test="app-org-resolve-error" role="alert" class="flex flex-col items-center justify-center flex-1 gap-3 px-6 py-12 text-center">
+          <p class="text-sm text-rose-700 dark:text-rose-300">
+            {{ appOrganizationError }}
+          </p>
+          <button
+            type="button"
+            data-test="app-org-resolve-retry"
+            class="px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-md hover:bg-indigo-700"
+            @click="retryAppOrganizationResolution"
+          >
+            {{ t('retry') }}
+          </button>
         </div>
-        <PaymentRequiredModal v-if="showPaymentOverlay" />
-      </template>
-    </main>
+        <div v-else-if="showUnpaidState" data-native-scroll class="flex-1 w-full min-h-0 mx-auto overflow-y-auto">
+          <UnpaidState />
+        </div>
+        <template v-else>
+          <div
+            data-native-scroll
+            class="flex-1 w-full min-h-0 mx-auto"
+            :class="showPaymentOverlay ? 'overflow-hidden blur-sm pointer-events-none select-none' : 'overflow-y-auto'"
+          >
+            <RouterView class="w-full" />
+          </div>
+          <PaymentRequiredModal v-if="showPaymentOverlay" />
+        </template>
+      </main>
+    </div>
   </div>
 </template>
