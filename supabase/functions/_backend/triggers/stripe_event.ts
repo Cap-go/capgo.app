@@ -1085,9 +1085,11 @@ async function isBankTransferInvoiceRecoveryEligible(
   settles: boolean,
   writeStatus?: PersistRevenueMovementStatus,
 ): Promise<boolean> {
-  if (writeStatus !== undefined)
-    return writeStatus === 'applied' || writeStatus === 'duplicate'
-  if (settles)
+  if (writeStatus === 'applied' || writeStatus === 'duplicate')
+    return true
+  if (writeStatus === 'missing')
+    return false
+  if (writeStatus === undefined && settles)
     return true
   return wasBankTransferInvoiceCommitted(c, customerId, invoiceId)
 }

@@ -112,6 +112,7 @@ function database(
     cached_status?: string
     cached_past_due_at?: string | null
     cached_subscription_id?: string
+    cached_extra_mau?: number
     product_id?: string
     price_id?: string
     extra_mau?: number
@@ -143,6 +144,7 @@ function database(
         ...(payment?.cached_status !== undefined ? { status: payment.cached_status } : {}),
         ...(payment?.cached_past_due_at !== undefined ? { past_due_at: payment.cached_past_due_at } : {}),
         ...(payment?.cached_subscription_id !== undefined ? { subscription_id: payment.cached_subscription_id } : {}),
+        ...(payment?.cached_extra_mau !== undefined ? { extra_mau: payment.cached_extra_mau } : {}),
       }]
     }
     else if (table === 'stripe_info' && text.includes('FOR UPDATE')) {
@@ -968,6 +970,107 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     expect(payment.dunning_emails).toEqual(['unpaid-renewal@example.com'])
     const sentEvents = mocks.fetch.mock.calls.flatMap(([, init]) => JSON.parse(init.body).events ?? [])
     expect(sentEvents.some(e => e.type === 'org:charge_succeeded')).toBe(false)
+  })
+
+  it('recovers dunning on paired invoice.paid even when a newer subscription update makes the stale-cache plan write return stale', async () => {
+    const payment = {
+      status: 'succeeded',
+      subscription_id: 'sub_synthetic_paired_stale_write',
+      product_id: 'prod_year',
+      price_id: 'price_year',
+      extra_mau: 0,
+      cached_extra_mau: undefined as number | undefined,
+      paid_at: '2025-01-01T00:00:00.000Z' as string | null,
+      past_due_at: '2025-10-01T00:00:00.000Z' as string | null,
+      last_stripe_event_at: '2025-10-01T00:00:00.000Z' as string | null,
+      dunning_emails: ['paired-stale-write@example.com'],
+    }
+    database(account, true, account, payment)
+    const extraLine = {
+      amount: 6000,
+      quantity: 2,
+      pricing: { price_details: { price: 'price_extra' } },
+      parent: { subscription_item_details: { proration: true } },
+    }
+    mocks.getStripe.mockReturnValue({
+      webhooks: stripe.webhooks,
+      customers: { retrieve: mocks.retrieve },
+      invoicePayments: { list: mocks.invoicePayments },
+      subscriptions: {
+        retrieve: vi.fn(async () => ({
+          id: payment.subscription_id,
+          metadata: { capgo_bank_transfer: '1' },
+          items: {
+            data: [
+              {
+                quantity: 1,
+                plan: { id: 'price_year', product: 'prod_year', usage_type: 'licensed' },
+                price: { id: 'price_year', product: 'prod_year', metadata: {} },
+              },
+              {
+                quantity: 2,
+                plan: { id: 'price_extra', product: 'prod_extra', usage_type: 'licensed' },
+                price: { id: 'price_extra', product: 'prod_extra', metadata: { capgo_kind: 'extra_mau' } },
+              },
+            ],
+          },
+        })),
+      },
+      invoices: {
+        listLineItems: vi.fn(async () => ({
+          data: [extraLine],
+          has_more: false,
+        })),
+      },
+    })
+    const invoiceObject = {
+      id: 'in_synthetic_paired_stale_write',
+      object: 'invoice',
+      customer: org.customer_id,
+      number: 'EXAMPLE-04H',
+      status: 'paid',
+      total: 6000,
+      amount_paid: 6000,
+      amount_paid_off_stripe: 0,
+      collection_method: 'send_invoice',
+      billing_reason: 'subscription_update',
+      metadata: { capgo_bank_transfer: '1' },
+      parent: { type: 'subscription_details', subscription_details: { subscription: payment.subscription_id } },
+      lines: {
+        data: [extraLine],
+        has_more: false,
+      },
+    }
+
+    // 1. invoice.payment_succeeded arrives first and commits extra_mau + committed-invoice ledger marker.
+    expect((await deliver(account, {
+      id: 'evt_synthetic_paired_ps',
+      object: 'event',
+      type: 'invoice.payment_succeeded',
+      created: 1_760_000_000,
+      data: { object: invoiceObject },
+    })).status).toBe(200)
+    expect(payment.extra_mau).toBe(2000)
+    expect(payment.dunning_emails).toEqual(['paired-stale-write@example.com'])
+
+    // 2. A newer active subscription.updated advances last_stripe_event_at while Hyperdrive still serves cached extra_mau = 0.
+    payment.last_stripe_event_at = '2026-01-01T00:00:00.000Z'
+    payment.cached_extra_mau = 0
+    mocks.fetch.mockClear()
+
+    // 3. Paired invoice.paid arrives: write returns 'stale', but committed-invoice marker authorizes recovery.
+    expect((await deliver(account, {
+      id: 'evt_synthetic_paired_paid',
+      object: 'event',
+      type: 'invoice.paid',
+      created: 1_760_000_000,
+      data: { object: invoiceObject },
+    })).status).toBe(200)
+    expect(payment.past_due_at).toBeNull()
+    expect(payment.dunning_emails).toEqual([])
+    const sentEvents = mocks.fetch.mock.calls.flatMap(([, init]) => JSON.parse(init.body).events ?? [])
+    const recoveryEmails = sentEvents.filter(e => e.type === 'org:charge_succeeded').map(e => e.email)
+    expect(recoveryEmails).toContain('paired-stale-write@example.com')
   })
 
   it('keeps non-card invoice.paid recovery retryable after past_due_at was cleared on a Bento 503', async () => {
