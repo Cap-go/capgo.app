@@ -7,7 +7,7 @@ import { useRoute, useRouter } from 'vue-router'
 import IconAlertCircle from '~icons/lucide/alert-circle'
 import IconSettings from '~icons/lucide/settings'
 import EmptyState from '~/components/EmptyState.vue'
-import { BUNDLE_SUMMARY_COLUMNS } from '~/services/bundleColumns'
+import { fetchAppById, fetchBundleSummaryById, parsePositiveIntParam } from '~/services/appResourceFetch'
 import { useConsole } from '~/services/console'
 import { useDisplayStore } from '~/stores/display'
 
@@ -45,71 +45,6 @@ const browserPreviewAvailable = computed(() => {
   return !browserPreviewUnavailableReason.value && !!currentVersion
 })
 
-async function getVersion(appId: string, bundleId: number, generation: number) {
-  if (!Number.isSafeInteger(bundleId) || bundleId <= 0)
-    return
-
-  try {
-    const { data, error } = await capgo
-      .from('app_versions')
-      .select(BUNDLE_SUMMARY_COLUMNS)
-      .eq('app_id', appId)
-      .eq('id', bundleId)
-      .single()
-
-    if (generation !== loadGeneration)
-      return
-
-    if (error || !data) {
-      console.error('no version', error)
-      version.value = undefined
-      return
-    }
-
-    version.value = data
-
-    if (version.value?.name)
-      displayStore.setBundleName(String(version.value.id), version.value.name)
-    displayStore.NavTitle = version.value?.name ?? t('bundle')
-  }
-  catch (error) {
-    if (generation !== loadGeneration)
-      return
-    version.value = undefined
-    console.error(error)
-  }
-}
-
-async function getApp(appId: string, generation: number) {
-  if (!appId)
-    return
-
-  try {
-    const { data, error } = await capgo
-      .from('apps')
-      .select()
-      .eq('app_id', appId)
-      .single()
-
-    if (generation !== loadGeneration)
-      return
-
-    if (error || !data) {
-      console.error('no app', error)
-      app.value = undefined
-      return
-    }
-
-    app.value = data
-  }
-  catch (error) {
-    if (generation !== loadGeneration)
-      return
-    app.value = undefined
-    console.error(error)
-  }
-}
-
 function determinePreviewState() {
   if (!version.value || !app.value) {
     previewState.value = 'loading'
@@ -138,14 +73,22 @@ watchEffect(async () => {
     version.value = undefined
     app.value = undefined
     const nextAppId = String(route.params.app ?? '')
-    const nextBundleId = Number(route.params.bundle)
+    const nextBundleId = parsePositiveIntParam(route.params.bundle)
     packageId.value = nextAppId
-    id.value = Number.isSafeInteger(nextBundleId) && nextBundleId > 0 ? nextBundleId : 0
+    id.value = nextBundleId
     displayStore.NavTitle = t('bundle')
     try {
-      await Promise.all([getVersion(nextAppId, id.value, generation), getApp(nextAppId, generation)])
+      const [loadedVersion, loadedApp] = await Promise.all([
+        fetchBundleSummaryById(capgo, nextAppId, nextBundleId),
+        fetchAppById(capgo, nextAppId),
+      ])
       if (generation !== loadGeneration)
         return
+      version.value = loadedVersion
+      app.value = loadedApp
+      if (loadedVersion?.name)
+        displayStore.setBundleName(String(loadedVersion.id), loadedVersion.name)
+      displayStore.NavTitle = loadedVersion?.name ?? t('bundle')
       determinePreviewState()
       displayStore.defaultBack = `/app/${encodeURIComponent(nextAppId)}/bundles`
     }

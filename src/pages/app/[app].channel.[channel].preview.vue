@@ -7,6 +7,7 @@ import IconAlertCircle from '~icons/lucide/alert-circle'
 import IconSettings from '~icons/lucide/settings'
 import AppPageNotFound from '~/components/dashboard/AppPageNotFound.vue'
 import EmptyState from '~/components/EmptyState.vue'
+import { fetchAppById, parsePositiveIntParam } from '~/services/appResourceFetch'
 import { useConsole } from '~/services/console'
 import { useDisplayStore } from '~/stores/display'
 
@@ -62,7 +63,7 @@ const frameBrowserPreviewUnavailableReason = computed(() => {
 })
 
 async function getChannel(appId: string, channelId: number, generation: number) {
-  if (!Number.isSafeInteger(channelId) || channelId <= 0)
+  if (channelId <= 0)
     return
 
   try {
@@ -108,36 +109,6 @@ async function getChannel(appId: string, channelId: number, generation: number) 
   }
 }
 
-async function getApp(appId: string, generation: number) {
-  if (!appId)
-    return
-
-  try {
-    const { data, error } = await capgo
-      .from('apps')
-      .select()
-      .eq('app_id', appId)
-      .single()
-
-    if (generation !== loadGeneration)
-      return
-
-    if (error || !data) {
-      console.error('no app', error)
-      app.value = undefined
-      return
-    }
-
-    app.value = data
-  }
-  catch (error) {
-    if (generation !== loadGeneration)
-      return
-    app.value = undefined
-    console.error(error)
-  }
-}
-
 function determinePreviewState() {
   if (!channel.value) {
     previewState.value = 'loading'
@@ -171,15 +142,19 @@ watchEffect(async () => {
   app.value = undefined
   displayStore.NavTitle = t('channel')
   const nextAppId = String(route.params.app ?? '')
-  const nextChannelId = Number(route.params.channel)
+  const nextChannelId = parsePositiveIntParam(route.params.channel)
   packageId.value = nextAppId
-  id.value = Number.isSafeInteger(nextChannelId) && nextChannelId > 0 ? nextChannelId : 0
+  id.value = nextChannelId
   try {
-    await Promise.all([getChannel(nextAppId, id.value, generation), getApp(nextAppId, generation)])
+    const [, loadedApp] = await Promise.all([
+      getChannel(nextAppId, nextChannelId, generation),
+      fetchAppById(capgo, nextAppId),
+    ])
     if (generation !== loadGeneration)
       return
+    app.value = loadedApp
     determinePreviewState()
-    displayStore.defaultBack = `/app/${encodeURIComponent(nextAppId)}/channel/${id.value}`
+    displayStore.defaultBack = `/app/${encodeURIComponent(nextAppId)}/channel/${nextChannelId}`
   }
   finally {
     if (generation === loadGeneration)

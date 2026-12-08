@@ -11,18 +11,98 @@ import { getEnv } from '../../utils/utils.ts'
 
 const BUILDER_CANCEL_TIMEOUT_MS = 30_000
 
+function normalizeRequiredParam(value: string, field: string): string {
+  const normalized = typeof value === 'string' ? value.trim() : ''
+  if (!normalized)
+    throw simpleError('invalid_request', `Missing ${field}`)
+  return normalized
+}
+
+async function requestBuilderCancel(
+  c: Context,
+  jobId: string,
+): Promise<{ status: string, message: string }> {
+  let builderResponse: Response
+  try {
+    builderResponse = await fetch(`${getEnv(c, 'BUILDER_URL')}/jobs/${encodeURIComponent(jobId)}/cancel`, {
+      method: 'POST',
+      headers: {
+        'x-api-key': getEnv(c, 'BUILDER_API_KEY'),
+      },
+      signal: AbortSignal.timeout(BUILDER_CANCEL_TIMEOUT_MS),
+    })
+  }
+  catch (fetchError) {
+    const reason = fetchError instanceof Error ? fetchError.message : String(fetchError)
+    cloudlogErr({
+      requestId: c.get('requestId'),
+      message: 'Builder cancel request failed',
+      job_id: jobId,
+      error: reason,
+    })
+    throw simpleError('builder_error', `Failed to reach builder to cancel build: ${reason}`)
+  }
+
+  if (!builderResponse.ok) {
+    const errorText = await builderResponse.text().catch(() => '')
+    const detail = errorText || `HTTP ${builderResponse.status}`
+    cloudlogErr({
+      requestId: c.get('requestId'),
+      message: 'Builder cancel failed',
+      job_id: jobId,
+      status: builderResponse.status,
+      error: errorText,
+    })
+    throw simpleError('builder_error', `Failed to cancel build: ${detail}`)
+  }
+
+  const parsedResult = await builderResponse.json().catch(() => null) as { jobId?: string, status?: string, message?: string } | null
+  const status = typeof parsedResult?.status === 'string' && parsedResult.status.trim()
+    ? parsedResult.status
+    : 'cancelled'
+  const message = typeof parsedResult?.message === 'string' && parsedResult.message.trim()
+    ? parsedResult.message
+    : 'Build cancelled'
+  return { status, message }
+}
+
+async function markBuildRequestCancelled(c: Context, jobId: string, appId: string): Promise<void> {
+  // Update build_requests status to cancelled so the concurrency slot is freed immediately.
+  // Use admin client: access was already verified above (RLS SELECT + checkPermission).
+  // build_requests has no UPDATE policy for anon/authenticated, so the API-key client
+  // would silently update 0 rows. Only non-terminal rows are moved to cancelled.
+  let pg: PgClient | null = null
+  try {
+    pg = await getPgClient(c)
+    await pg.query(
+      `UPDATE public.build_requests
+      SET status = 'cancelled', updated_at = $3
+      WHERE builder_job_id = $1 AND app_id = $2 AND NOT (status = ANY($4::text[]))`,
+      [jobId, appId, new Date().toISOString(), [...TERMINAL_BUILD_STATUSES]],
+    )
+  }
+  catch (updateError) {
+    cloudlogErr({
+      requestId: c.get('requestId'),
+      message: 'Failed to update build_requests status to cancelled',
+      job_id: jobId,
+      error: updateError instanceof Error ? updateError.message : String(updateError),
+    })
+  }
+  finally {
+    if (pg)
+      closeClient(c, pg)
+  }
+}
+
 export async function cancelBuild(
   c: Context,
   jobId: string,
   appId: string,
   apikey: Database['public']['Tables']['apikeys']['Row'],
 ): Promise<Response> {
-  const normalizedJobId = typeof jobId === 'string' ? jobId.trim() : ''
-  const normalizedAppId = typeof appId === 'string' ? appId.trim() : ''
-  if (!normalizedJobId)
-    throw simpleError('invalid_request', 'Missing job_id')
-  if (!normalizedAppId)
-    throw simpleError('invalid_request', 'Missing app_id')
+  const normalizedJobId = normalizeRequiredParam(jobId, 'job_id')
+  const normalizedAppId = normalizeRequiredParam(appId, 'app_id')
 
   if (!(await checkPermission(c, 'app.build_native', { appId: normalizedAppId }))) {
     const errorMsg = 'You do not have permission to cancel builds for this app'
@@ -80,85 +160,20 @@ export async function cancelBuild(
     user_id: apikey.user_id,
   })
 
-  // Call builder to cancel the job with a bounded timeout.
-  let builderResponse: Response
-  try {
-    builderResponse = await fetch(`${getEnv(c, 'BUILDER_URL')}/jobs/${encodeURIComponent(normalizedJobId)}/cancel`, {
-      method: 'POST',
-      headers: {
-        'x-api-key': getEnv(c, 'BUILDER_API_KEY'),
-      },
-      signal: AbortSignal.timeout(BUILDER_CANCEL_TIMEOUT_MS),
-    })
-  }
-  catch (fetchError) {
-    const reason = fetchError instanceof Error ? fetchError.message : String(fetchError)
-    cloudlogErr({
-      requestId: c.get('requestId'),
-      message: 'Builder cancel request failed',
-      job_id: normalizedJobId,
-      error: reason,
-    })
-    throw simpleError('builder_error', `Failed to reach builder to cancel build: ${reason}`)
-  }
-
-  if (!builderResponse.ok) {
-    const errorText = await builderResponse.text().catch(() => '')
-    cloudlogErr({
-      requestId: c.get('requestId'),
-      message: 'Builder cancel failed',
-      job_id: normalizedJobId,
-      status: builderResponse.status,
-      error: errorText,
-    })
-    throw simpleError('builder_error', `Failed to cancel build: ${errorText || `HTTP ${builderResponse.status}`}`)
-  }
-
-  const parsedResult = await builderResponse.json().catch(() => null) as { jobId?: string, status?: string, message?: string } | null
-  const builderStatus = typeof parsedResult?.status === 'string' && parsedResult.status.trim()
-    ? parsedResult.status
-    : 'cancelled'
-  const builderMessage = typeof parsedResult?.message === 'string' && parsedResult.message.trim()
-    ? parsedResult.message
-    : 'Build cancelled'
+  const builderResult = await requestBuilderCancel(c, normalizedJobId)
 
   cloudlog({
     requestId: c.get('requestId'),
     message: 'Build cancelled',
     job_id: normalizedJobId,
-    status: builderStatus,
+    status: builderResult.status,
   })
 
-  // Update build_requests status to cancelled so the concurrency slot is freed immediately.
-  // Use admin client: access was already verified above (RLS SELECT + checkPermission).
-  // build_requests has no UPDATE policy for anon/authenticated, so the API-key client
-  // would silently update 0 rows. Only non-terminal rows are moved to cancelled.
-  let pg: PgClient | null = null
-  try {
-    pg = await getPgClient(c)
-    await pg.query(
-      `UPDATE public.build_requests
-      SET status = 'cancelled', updated_at = $3
-      WHERE builder_job_id = $1 AND app_id = $2 AND NOT (status = ANY($4::text[]))`,
-      [normalizedJobId, normalizedAppId, new Date().toISOString(), [...TERMINAL_BUILD_STATUSES]],
-    )
-  }
-  catch (updateError) {
-    cloudlogErr({
-      requestId: c.get('requestId'),
-      message: 'Failed to update build_requests status to cancelled',
-      job_id: normalizedJobId,
-      error: updateError instanceof Error ? updateError.message : String(updateError),
-    })
-  }
-  finally {
-    if (pg)
-      closeClient(c, pg)
-  }
+  await markBuildRequestCancelled(c, normalizedJobId, normalizedAppId)
 
   return c.json({
     job_id: normalizedJobId,
-    status: builderStatus,
-    message: builderMessage,
+    status: builderResult.status,
+    message: builderResult.message,
   }, 200)
 }

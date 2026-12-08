@@ -1,5 +1,6 @@
-import { onBeforeUnmount, ref } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { parsePositiveIntParam } from '~/services/appResourceFetch'
 import { useConsole } from '~/services/console'
 import { useAppDetailStore } from '~/stores/appDetail'
 import { useDisplayStore } from '~/stores/display'
@@ -153,4 +154,45 @@ export function useChannelRecord<T extends { id: number, name?: string | null }>
   }
 
   return { channel, load, beginNavigation, isMounted }
+}
+
+/**
+ * Shared loader for channel sub-pages (statistics, history) that read the same
+ * route params, guard against stale navigations, and clear `loading` in `finally`.
+ */
+export function useChannelSubpage<T extends { id: number, name?: string | null }>(
+  route: { path: string, params: Record<string, unknown> },
+  subPath: string,
+) {
+  const { t } = useI18n()
+  const displayStore = useDisplayStore()
+  const packageId = ref('')
+  const id = ref(0)
+  const loading = ref(true)
+  const { channel, load, beginNavigation } = useChannelRecord<T>()
+
+  watch(() => route.path, async () => {
+    if (!route.path.includes('/channel/') || !route.path.includes(subPath))
+      return
+    const isCurrent = beginNavigation()
+    loading.value = true
+    const nextAppId = String(route.params.app ?? '')
+    const nextChannelId = parsePositiveIntParam(route.params.channel)
+    packageId.value = nextAppId
+    id.value = nextChannelId
+    try {
+      await load(nextChannelId)
+      if (!isCurrent())
+        return
+      if (!channel.value?.name)
+        displayStore.NavTitle = t('channel')
+      displayStore.defaultBack = `/app/${encodeURIComponent(nextAppId)}/channels`
+    }
+    finally {
+      if (isCurrent())
+        loading.value = false
+    }
+  }, { immediate: true })
+
+  return { packageId, id, loading, channel }
 }
