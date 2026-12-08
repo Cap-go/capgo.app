@@ -65,6 +65,7 @@ export interface PhonePageDetail {
   label: string
   value: string
   mono?: boolean
+  full?: boolean
 }
 
 export interface PhonePageInput {
@@ -223,56 +224,57 @@ export async function servePhoneAppIcon(
 }
 
 const STYLE = `
-:root{color-scheme:light dark;--bg:#f1f5f9;--bg-accent:#e2e8f0;--card:#ffffff;--surface:#f8fafc;--text:#0f172a;--muted:#475569;--subtle:#64748b;--accent:#119eff;--accent-hover:#0284c7;--accent-text:#ffffff;--border:#e2e8f0;--border-strong:#cbd5e1;--pill-bg:#e0f2fe;--pill-text:#0369a1;--pill-muted-bg:#f1f5f9;--pill-muted-text:#334155;--error:#b91c1c;--error-bg:#fef2f2;--error-border:#fecaca;--success:#047857;--success-bg:#ecfdf5;--success-border:#a7f3d0;--shadow:0 10px 30px -12px rgba(15,23,42,.12),0 2px 6px rgba(15,23,42,.04)}
-@media (prefers-color-scheme:dark){:root{--bg:#0b1120;--bg-accent:#111827;--card:#151c2c;--surface:#1c2538;--text:#f8fafc;--muted:#94a3b8;--subtle:#64748b;--accent:#119eff;--accent-hover:#38bdf8;--accent-text:#ffffff;--border:#243047;--border-strong:#334155;--pill-bg:rgba(17,158,255,.16);--pill-text:#7dd3fc;--pill-muted-bg:#243047;--pill-muted-text:#cbd5e1;--error:#f87171;--error-bg:rgba(248,113,113,.12);--error-border:rgba(248,113,113,.3);--success:#34d399;--success-bg:rgba(52,211,153,.12);--success-border:rgba(52,211,153,.3);--shadow:0 16px 36px -14px rgba(0,0,0,.55)}}
+:root{color-scheme:light dark;--bg:#f1f5f9;--bg-accent:#e2e8f0;--card:#ffffff;--surface:#f8fafc;--text:#0f172a;--muted:#475569;--subtle:#64748b;--accent:#119eff;--accent-hover:#0284c7;--accent-text:#ffffff;--border:#e2e8f0;--border-strong:#cbd5e1;--pill-bg:#e0f2fe;--pill-text:#0369a1;--pill-muted-bg:#f1f5f9;--pill-muted-text:#334155;--error:#b91c1c;--error-bg:#fef2f2;--error-border:#fecaca;--success:#047857;--success-bg:#ecfdf5;--success-border:#a7f3d0;--shadow:0 10px 28px -12px rgba(15,23,42,.12),0 2px 6px rgba(15,23,42,.04)}
+@media (prefers-color-scheme:dark){:root{--bg:#0b1120;--bg-accent:#111827;--card:#151c2c;--surface:#1c2538;--text:#f8fafc;--muted:#94a3b8;--subtle:#64748b;--accent:#119eff;--accent-hover:#38bdf8;--accent-text:#ffffff;--border:#243047;--border-strong:#334155;--pill-bg:rgba(17,158,255,.16);--pill-text:#7dd3fc;--pill-muted-bg:#243047;--pill-muted-text:#cbd5e1;--error:#f87171;--error-bg:rgba(248,113,113,.12);--error-border:rgba(248,113,113,.3);--success:#34d399;--success-bg:rgba(52,211,153,.12);--success-border:rgba(52,211,153,.3);--shadow:0 16px 34px -14px rgba(0,0,0,.55)}}
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;min-height:100%}
-body{background:radial-gradient(120% 55% at 50% 0%,var(--bg-accent) 0%,var(--bg) 52%);color:var(--text);font:15px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
-main{max-width:440px;margin:0 auto;padding:20px 16px 72px}
-.topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 2px 14px}
-.brand{display:inline-flex;align-items:center;gap:9px;font-weight:700;font-size:15px;letter-spacing:-.01em;color:var(--text);margin:0}
-.brand-mark{width:26px;height:26px;border-radius:7px;flex-shrink:0;box-shadow:0 1px 3px rgba(0,0,0,.16)}
-.top-badge{display:inline-flex;align-items:center;font-size:12px;font-weight:600;padding:4px 10px;border-radius:999px;background:var(--pill-bg);color:var(--pill-text)}
-.card{background:var(--card);border:1px solid var(--border);border-radius:20px;padding:22px;box-shadow:var(--shadow)}
-.app-header{display:flex;align-items:center;gap:14px;padding-bottom:18px;margin-bottom:18px;border-bottom:1px solid var(--border)}
-.app-icon{width:64px;height:64px;border-radius:16px;flex-shrink:0;overflow:hidden;border:1px solid var(--border);background:linear-gradient(135deg,#001827 0%,#119eff 100%);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:22px;letter-spacing:-.02em;box-shadow:0 4px 12px rgba(15,23,42,.12)}
+body{background:radial-gradient(120% 55% at 50% 0%,var(--bg-accent) 0%,var(--bg) 52%);color:var(--text);font:14px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+main{max-width:440px;margin:0 auto;padding:10px 14px 18px}
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 2px 8px}
+.brand{display:inline-flex;align-items:center;gap:8px;font-weight:700;font-size:14.5px;letter-spacing:-.01em;color:var(--text);margin:0}
+.brand-mark{width:22px;height:22px;border-radius:6px;flex-shrink:0;box-shadow:0 1px 2px rgba(0,0,0,.16)}
+.top-badge{display:inline-flex;align-items:center;font-size:11.5px;font-weight:600;padding:3px 9px;border-radius:999px;background:var(--pill-bg);color:var(--pill-text)}
+.card{background:var(--card);border:1px solid var(--border);border-radius:18px;padding:16px;box-shadow:var(--shadow)}
+.app-header{display:flex;align-items:center;gap:12px;padding-bottom:12px;margin-bottom:12px;border-bottom:1px solid var(--border)}
+.app-icon{width:52px;height:52px;border-radius:13px;flex-shrink:0;overflow:hidden;border:1px solid var(--border);background:linear-gradient(135deg,#001827 0%,#119eff 100%);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:18px;letter-spacing:-.02em;box-shadow:0 3px 10px rgba(15,23,42,.12)}
 .app-icon img{width:100%;height:100%;object-fit:cover;display:block;background:var(--card)}
 .app-meta{min-width:0;flex:1}
-.app-name{font-size:18px;font-weight:700;line-height:1.25;letter-spacing:-.015em;color:var(--text);margin:0;overflow-wrap:anywhere}
-.app-id{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12.5px;color:var(--muted);margin:3px 0 0;overflow-wrap:anywhere}
-.badges{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
-.badge{display:inline-flex;align-items:center;font-size:11.5px;font-weight:600;line-height:1;padding:5px 8px;border-radius:7px;background:var(--pill-muted-bg);color:var(--pill-muted-text)}
+.app-name{font-size:17px;font-weight:700;line-height:1.2;letter-spacing:-.015em;color:var(--text);margin:0;overflow-wrap:anywhere}
+.app-id{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:11.5px;color:var(--muted);margin:2px 0 0;overflow-wrap:anywhere}
+.badges{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.badge{display:inline-flex;align-items:center;font-size:11px;font-weight:600;line-height:1;padding:4px 7px;border-radius:6px;background:var(--pill-muted-bg);color:var(--pill-muted-text)}
 .badge.primary{background:var(--pill-bg);color:var(--pill-text)}
-.tone-row{display:flex;align-items:center;gap:10px;margin:0 0 8px}
-.tone-pill{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:10px;flex-shrink:0}
+.tone-row{display:flex;align-items:center;gap:8px;margin:0 0 6px}
+.tone-pill{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:8px;flex-shrink:0}
 .error .tone-pill{background:var(--error-bg);color:var(--error);border:1px solid var(--error-border)}
 .success .tone-pill{background:var(--success-bg);color:var(--success);border:1px solid var(--success-border)}
-.tone-icon{width:18px;height:18px}
-h1{font-size:21px;font-weight:700;line-height:1.28;letter-spacing:-.02em;margin:0 0 8px;color:var(--text)}
+.tone-icon{width:16px;height:16px}
+h1{font-size:18px;font-weight:700;line-height:1.25;letter-spacing:-.02em;margin:0 0 4px;color:var(--text)}
 .tone-row h1{margin:0}
 .error h1{color:var(--error)}
 .success h1{color:var(--success)}
-.intro{margin:0 0 18px;color:var(--muted);font-size:14.5px;line-height:1.55}
-.details{margin:0 0 18px;padding:4px 14px;background:var(--surface);border:1px solid var(--border);border-radius:14px}
-.detail-row{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:9px 0;font-size:13.5px}
-.detail-row+.detail-row{border-top:1px solid var(--border)}
-.detail-label{color:var(--muted);flex-shrink:0}
-.detail-value{color:var(--text);font-weight:500;text-align:right;overflow-wrap:anywhere}
-.detail-value.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12.5px}
-.actions{display:flex;flex-direction:column;gap:10px;margin:0 0 18px}
-.btn{display:flex;align-items:center;justify-content:center;gap:8px;text-align:center;text-decoration:none;font-weight:600;font-size:16px;padding:15px 18px;border-radius:13px;background:var(--accent);color:var(--accent-text);box-shadow:0 6px 16px -6px rgba(17,158,255,.55);transition:background-color .15s ease,transform .1s ease}
+.intro{margin:0 0 12px;color:var(--muted);font-size:13.5px;line-height:1.45}
+.details{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;background:var(--border);border:1px solid var(--border);border-radius:12px;overflow:hidden;margin:0 0 12px}
+.detail-cell{background:var(--surface);padding:7px 10px;display:flex;flex-direction:column;gap:1px;min-width:0}
+.detail-cell.full{grid-column:1 / -1;flex-direction:row;align-items:baseline;justify-content:space-between;gap:10px;padding:7px 10px}
+.detail-label{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.03em;color:var(--subtle);flex-shrink:0}
+.detail-value{font-size:13px;color:var(--text);font-weight:600;overflow-wrap:anywhere}
+.detail-cell.full .detail-value{text-align:right}
+.detail-value.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12px;font-weight:500}
+.actions{display:flex;flex-direction:column;gap:8px;margin:0 0 12px}
+.btn{display:flex;align-items:center;justify-content:center;gap:8px;text-align:center;text-decoration:none;font-weight:600;font-size:15px;padding:13px 16px;border-radius:12px;background:var(--accent);color:var(--accent-text);box-shadow:0 5px 14px -6px rgba(17,158,255,.55);transition:background-color .15s ease,transform .1s ease}
 .btn:hover{background:var(--accent-hover)}
 .btn:active{transform:scale(.99)}
 .btn.secondary{background:transparent;color:var(--accent);border:1px solid var(--border-strong);box-shadow:none}
-.btn-icon{width:18px;height:18px;flex-shrink:0}
-.steps-box{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:14px 16px;margin:0}
-.steps-title{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--subtle);margin:0 0 12px}
+.btn-icon{width:17px;height:17px;flex-shrink:0}
+.steps-box{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:10px 12px;margin:0}
+.steps-title{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--subtle);margin:0 0 8px}
 .steps{list-style:none;padding:0;margin:0;counter-reset:step}
-.steps li{counter-increment:step;display:flex;align-items:flex-start;gap:10px;font-size:13.5px;line-height:1.5;color:var(--text)}
-.steps li+li{margin-top:10px}
-.steps li::before{content:counter(step);width:22px;height:22px;border-radius:999px;background:var(--pill-bg);color:var(--pill-text);font-size:12px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:1px}
-.note{font-size:13px;line-height:1.5;color:var(--muted);margin:14px 0 0;padding-top:14px;border-top:1px solid var(--border)}
-.footer{text-align:center;font-size:12.5px;color:var(--subtle);margin:16px 0 0}
+.steps li{counter-increment:step;display:flex;align-items:flex-start;gap:8px;font-size:12.5px;line-height:1.4;color:var(--text)}
+.steps li+li{margin-top:6px}
+.steps li::before{content:counter(step);width:19px;height:19px;border-radius:999px;background:var(--pill-bg);color:var(--pill-text);font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:0}
+.note{font-size:12px;line-height:1.4;color:var(--muted);margin:10px 0 0;padding-top:10px;border-top:1px solid var(--border)}
+.footer{text-align:center;font-size:11.5px;color:var(--subtle);margin:10px 0 0}
 `
 
 function renderAppBadges(badges: string[] | undefined): string {
@@ -295,11 +297,19 @@ function renderAppHeader(app: PhonePageAppInfo): string {
 }
 
 function renderDetails(details: PhonePageDetail[]): string {
-  const rows = details.map((detail) => {
+  const halfIndices: number[] = []
+  for (let i = 0; i < details.length; i++) {
+    if (!details[i]!.full)
+      halfIndices.push(i)
+  }
+  const orphanHalfIndex = halfIndices.length % 2 === 1 ? halfIndices.at(-1) : undefined
+  const cells = details.map((detail, index) => {
+    const isFull = Boolean(detail.full) || index === orphanHalfIndex
+    const cellClass = isFull ? 'detail-cell full' : 'detail-cell'
     const valueClass = detail.mono ? 'detail-value mono' : 'detail-value'
-    return `<div class="detail-row"><span class="detail-label">${escapeHtml(detail.label)}</span><span class="${valueClass}">${escapeHtml(detail.value)}</span></div>`
+    return `<div class="${cellClass}"><span class="detail-label">${escapeHtml(detail.label)}</span><span class="${valueClass}">${escapeHtml(detail.value)}</span></div>`
   }).join('')
-  return `<div class="details">${rows}</div>`
+  return `<div class="details">${cells}</div>`
 }
 
 function renderActions(actions: PhonePageAction[] | undefined): string {

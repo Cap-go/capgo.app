@@ -305,6 +305,13 @@ export function buildInstallManifest(input: { ipaUrl: string, bundleId: string, 
 `
 }
 
+function formatCompactTimestamp(input: Date | string | number): string | null {
+  const full = formatPhoneTimestamp(input)
+  if (!full)
+    return null
+  return full.replace(/,\s*\d{4}\s*·/, ',')
+}
+
 function formatInstallExpiry(expSeconds: number): string {
   const expiresAt = formatPhoneTimestamp(expSeconds * 1000)
   if (!expiresAt)
@@ -313,10 +320,10 @@ function formatInstallExpiry(expSeconds: number): string {
   if (!remaining)
     return expiresAt
   if (expSeconds - Date.now() / 1000 >= 48 * 3600) {
-    const dateOnly = expiresAt.split(' · ')[0] ?? expiresAt
-    return `${dateOnly} (${remaining})`
+    const shortDate = (expiresAt.split(' · ')[0] ?? expiresAt).replace(/,\s*\d{4}$/, '')
+    return `${shortDate} (${remaining})`
   }
-  return `${expiresAt} (${remaining})`
+  return `${expiresAt.replace(/,\s*\d{4}\s*·/, ',')} (${remaining})`
 }
 
 function buildInstallDetails(input: {
@@ -338,7 +345,7 @@ function buildInstallDetails(input: {
     details.push({ label: 'Built', value: input.builtLabel })
   details.push(
     { label: 'Expires', value: input.expiresValue },
-    { label: 'Build ID', value: input.jobId, mono: true },
+    { label: 'Build ID', value: input.jobId, mono: true, full: true },
   )
   return details
 }
@@ -362,7 +369,7 @@ export async function installPage(c: Context, token: string): Promise<Response> 
   const displayName = meta?.name || claims.title || claims.app_id
   const iconUrl = resolveAppIconUrl(c, meta?.iconUrl, { orgId: meta?.ownerOrg ?? null, appId: claims.app_id }, `/build/install/${encodeURIComponent(token)}/icon`)
   const modeLabel = formatBuildMode(meta?.buildMode)
-  const builtLabel = meta?.builtAt ? formatPhoneTimestamp(meta.builtAt) : null
+  const builtLabel = meta?.builtAt ? formatCompactTimestamp(meta.builtAt) : null
   const expiresValue = formatInstallExpiry(claims.exp)
   const isIos = claims.platform === 'ios'
   const distribution = isIos ? formatIosDistribution(meta?.iosDistribution) : null
@@ -386,16 +393,16 @@ export async function installPage(c: Context, token: string): Promise<Response> 
       badge: 'Direct Install',
       app,
       heading: 'Ready to install',
-      intro: 'Tap Install below, then confirm in the iOS prompt. The app will appear directly on your Home Screen.',
+      intro: 'Tap Install, then confirm in the iOS prompt. The app appears on your Home Screen.',
       details,
       actions: [{ label: 'Install on this iPhone', href: `itms-services://?action=download-manifest&url=${encodeURIComponent(manifestUrl)}`, icon: 'download' }],
-      stepsTitle: 'Before you install',
+      stepsTitle: 'Quick notes',
       steps: [
-        'Open this page in Safari on your registered iPhone.',
-        'If nothing happens or iOS says "Unable to install", register this iPhone with the link from your assistant and run a new Ad Hoc build.',
-        'iOS 16 and later: the first time you open the app, enable Settings > Privacy & Security > Developer Mode and restart.',
+        'Open this link in Safari on a registered iPhone.',
+        'If iOS says "Unable to install", register this iPhone and rebuild.',
+        'iOS 16+: enable Settings > Privacy & Security > Developer Mode.',
       ],
-      footer: 'Delivered via Capgo · Install link expires automatically',
+      footer: 'Delivered via Capgo · Link expires automatically',
     })
   }
 
@@ -404,16 +411,16 @@ export async function installPage(c: Context, token: string): Promise<Response> 
     badge: 'Direct Download',
     app,
     heading: 'Ready to download',
-    intro: 'Download the APK directly to your Android phone to install this build without Google Play.',
+    intro: 'Download and open the APK to install this build directly on Android.',
     details,
     actions: [{ label: 'Download APK', href: `${base}/file`, icon: 'download' }],
     stepsTitle: 'How to install',
     steps: [
-      'Tap "Download APK" and wait for the file to finish downloading.',
-      'Open the downloaded .apk file from your browser notifications or Downloads folder.',
-      'If Android asks, allow installing unknown apps from this browser and tap Install.',
+      'Tap "Download APK" and wait for the download to finish.',
+      'Open the downloaded .apk from notifications or Downloads.',
+      'Allow installs from this browser when asked, then tap Install.',
     ],
-    footer: 'Delivered via Capgo · Download link expires automatically',
+    footer: 'Delivered via Capgo · Link expires automatically',
   })
 }
 

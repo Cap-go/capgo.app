@@ -135,9 +135,19 @@ describe('install page', () => {
       title: 'Fallback',
       app: { name: 'Acme Field', subtitle: 'com.example.acmefield', iconUrl: null },
       heading: 'Ready',
+      details: [
+        { label: 'Platform', value: 'iOS (.ipa)' },
+        { label: 'Build Mode', value: 'Release' },
+        { label: 'Expires', value: 'Dec 15 (in 7 days)' },
+        { label: 'Build ID', value: 'job_1', mono: true, full: true },
+      ],
     })
     expect(monogramHtml).toContain('>AF</div>')
     expect(monogramHtml).not.toContain('<img ')
+    // 3 half-width items + 1 explicit full item -> the odd 3rd item spans full width too.
+    expect(monogramHtml).toContain('<div class="detail-cell"><span class="detail-label">Platform</span>')
+    expect(monogramHtml).toContain('<div class="detail-cell full"><span class="detail-label">Expires</span>')
+    expect(monogramHtml).toContain('<div class="detail-cell full"><span class="detail-label">Build ID</span>')
 
     const response = phonePageResponse({ title: 'Test', heading: 'Test' })
     expect(response.headers.get('content-security-policy')).toBe(PHONE_PAGE_CONTENT_SECURITY_POLICY)
