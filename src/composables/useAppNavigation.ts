@@ -163,8 +163,9 @@ export function useAppNavigation(options: { onNavigate?: () => void } = {}) {
 
     // Setup needs an API key, so API keys stays open mid-onboarding from
     // Getting started and from the native More page that now hosts the link.
-    if (tab.key === '/apikeys' && isPendingOnboardingResume)
+    if (tab.key === '/apikeys' && isPendingOnboardingResume) {
       allowOnboardingDashboardExploration(onboardingUserId, onboardingResumeAppId)
+    }
     else if (tab.key === '/apikeys' && route.path === '/more') {
       const orgId = organizationStore.currentOrganization?.gid
       const pendingApps = orgId ? organizationStore.getAppsByOrgId(orgId).filter(app => app.need_onboarding) : []
