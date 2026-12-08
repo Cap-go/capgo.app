@@ -23,12 +23,14 @@ import { isSpoofed, unspoofUser } from '~/services/console'
 import { logAsUser } from '~/services/logAs'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
-import { useOrganizationStore } from '~/stores/organization'
+import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
 import { isNavigationPathActive } from '~/utils/navigationPath'
 import {
   allowOnboardingDashboardExploration,
   getAppGettingStartedPath,
+  getOnboardingExploreBannerAppId,
   getOnboardingResumeAppId,
+  isNewOnboardingUser,
   ONBOARDING_DASHBOARD_EXPLORED_EVENT,
   shouldConfirmOnboardingDashboardExploration,
 } from '~/utils/onboardingRedirect'
@@ -141,6 +143,19 @@ export function useAppNavigation(options: { onNavigate?: () => void } = {}) {
     return isNavigationPathActive(tab, route.path)
   }
 
+  // The app still in setup, under the same conditions as the setup redirect (new
+  // user, one organization, one app). Used only to ask before leaving setup, never
+  // to grant dashboard exploration.
+  function pendingSetupAppId() {
+    if (!isNewOnboardingUser(main.auth?.created_at ?? main.user?.created_at))
+      return null
+    const orgs = organizationStore.organizations.filter(org => !isPendingOrganizationInvite(org))
+    if (orgs.length !== 1)
+      return null
+    const apps = organizationStore.getAppsByOrgId(orgs[0].gid)
+    return getOnboardingExploreBannerAppId({ app: apps[0] ?? null, organizationAppCount: apps.length, organizationCount: orgs.length })
+  }
+
   // `replace` is for native tab roots, which switch in place instead of stacking history.
   async function openTab(tab: Tab, navigation: { replace?: boolean } = {}) {
     if (isSpoofTab(tab) && spoofLoading.value)
@@ -154,7 +169,7 @@ export function useAppNavigation(options: { onNavigate?: () => void } = {}) {
       && organizationStore.getAppByAppId(gettingStartedAppId)?.need_onboarding === true
     const onboardingResumeAppId = isPendingOnboardingResume
       ? gettingStartedAppId
-      : getOnboardingResumeAppId(onboardingUserId)
+      : getOnboardingResumeAppId(onboardingUserId) ?? pendingSetupAppId()
     const requiresOnboardingExplorationConfirmation = shouldConfirmOnboardingDashboardExploration({
       destination: tab.key,
       resumeAppId: onboardingResumeAppId,

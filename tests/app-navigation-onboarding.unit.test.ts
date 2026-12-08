@@ -1,0 +1,133 @@
+// @vitest-environment happy-dom
+import type { App } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, defineComponent, reactive } from 'vue'
+import { createI18n } from 'vue-i18n'
+import messages from '../messages/en.json'
+
+const mocks = vi.hoisted(() => ({
+  push: vi.fn(),
+  replace: vi.fn(),
+  openDialog: vi.fn(),
+  onDialogDismiss: vi.fn(),
+  lastButtonRole: '' as string,
+}))
+
+const route = reactive<{ path: string, name: string, params: Record<string, string> }>({ path: '/more', name: '/more', params: {} })
+const main = reactive<{ user: { id: string, created_at: string } | undefined, auth: { id: string, created_at: string } | undefined }>({ user: undefined, auth: undefined })
+const org = { gid: 'org-1', role: 'super_admin', is_invite: false }
+const apps: { app_id: string, need_onboarding: boolean, onboarding?: unknown }[] = []
+
+vi.mock('vue-router', () => ({
+  useRoute: () => route,
+  useRouter: () => ({ push: mocks.push, replace: mocks.replace }),
+}))
+vi.mock('vue-sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
+vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => true, getPlatform: () => 'ios' } }))
+vi.mock('@capacitor/browser', () => ({ Browser: { open: vi.fn() } }))
+vi.mock('~/services/console', () => ({ isSpoofed: () => false, unspoofUser: vi.fn() }))
+vi.mock('~/services/logAs', () => ({ logAsUser: vi.fn() }))
+vi.mock('~/stores/main', () => ({ useMainStore: () => main }))
+vi.mock('~/stores/dialogv2', () => ({
+  useDialogV2Store: () => ({
+    openDialog: mocks.openDialog,
+    onDialogDismiss: mocks.onDialogDismiss,
+    get lastButtonRole() {
+      return mocks.lastButtonRole
+    },
+  }),
+}))
+vi.mock('~/stores/organization', () => ({
+  isPendingOrganizationInvite: (o: { is_invite?: boolean }) => !!o.is_invite,
+  useOrganizationStore: () => ({
+    organizations: [org],
+    currentOrganization: org,
+    getAppByAppId: (id: string) => apps.find(app => app.app_id === id),
+    getAppsByOrgId: () => apps,
+  }),
+}))
+
+interface AppNavigation {
+  openTab: (tab: { label: string, key: string }) => Promise<unknown>
+}
+// The composable imports `~icons/*`, which the backend typecheck (it covers tests/) cannot resolve.
+const appNavigationModule = '../src/composables/useAppNavigation.ts'
+const { useAppNavigation } = await import(/* @vite-ignore */ appNavigationModule) as { useAppNavigation: () => AppNavigation }
+const { canExploreOnboardingDashboard } = await import('../src/utils/onboardingRedirect.ts')
+
+let app: App | undefined
+function setup() {
+  let nav!: AppNavigation
+  app = createApp(defineComponent({
+    setup() {
+      nav = useAppNavigation()
+      return () => null
+    },
+  }))
+  app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
+  app.mount(document.createElement('div'))
+  return nav
+}
+
+describe('openTab during app setup', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+    sessionStorage.clear()
+    route.path = '/more'
+    route.name = '/more'
+    route.params = {}
+    const newUser = { id: `user-${Math.random()}`, created_at: '2026-11-01T00:00:00.000Z' }
+    main.user = newUser
+    main.auth = newUser
+    apps.splice(0, apps.length, { app_id: 'com.example.app', need_onboarding: true })
+    mocks.onDialogDismiss.mockResolvedValue(false)
+    mocks.lastButtonRole = 'secondary'
+  })
+
+  afterEach(() => {
+    app?.unmount()
+    app = undefined
+  })
+
+  it('opens API keys from More without granting dashboard exploration', async () => {
+    const nav = setup()
+    await nav.openTab({ label: 'api-keys', key: '/apikeys' })
+    expect(mocks.push).toHaveBeenCalledWith('/apikeys')
+    expect(mocks.openDialog).not.toHaveBeenCalled()
+    expect(canExploreOnboardingDashboard(main.auth!.id)).toBe(false)
+  })
+
+  it('asks before leaving setup for Dashboard from API keys, and resumes setup on "Continue setup"', async () => {
+    const nav = setup()
+    await nav.openTab({ label: 'api-keys', key: '/apikeys' })
+    route.path = '/apikeys'
+    route.name = '/apikeys'
+
+    await nav.openTab({ label: 'dashboard', key: '/dashboard' })
+
+    expect(mocks.openDialog).toHaveBeenCalledTimes(1)
+    expect(mocks.push).toHaveBeenLastCalledWith('/app/com.example.app/getting-started')
+    expect(canExploreOnboardingDashboard(main.auth!.id)).toBe(false)
+  })
+
+  it('grants exploration only when the user picks "Explore dashboard"', async () => {
+    mocks.lastButtonRole = 'primary'
+    const nav = setup()
+    await nav.openTab({ label: 'dashboard', key: '/dashboard' })
+
+    expect(mocks.openDialog).toHaveBeenCalledTimes(1)
+    expect(mocks.push).toHaveBeenLastCalledWith('/dashboard')
+    expect(canExploreOnboardingDashboard(main.auth!.id)).toBe(true)
+  })
+
+  it('does not ask users the setup redirect does not apply to', async () => {
+    main.user = { id: 'old-user', created_at: '2024-01-01T00:00:00.000Z' }
+    main.auth = main.user
+    const nav = setup()
+    await nav.openTab({ label: 'dashboard', key: '/dashboard' })
+
+    expect(mocks.openDialog).not.toHaveBeenCalled()
+    expect(mocks.push).toHaveBeenLastCalledWith('/dashboard')
+  })
+})
