@@ -113,7 +113,7 @@ test.describe('Observe sections', () => {
     await expect(mobileTrigger).toContainText('Update health')
 
     await mobileTrigger.click()
-    const mobileMenu = page.locator('[data-test="app-section-subnav"] [data-test="section-subnav-menu"]')
+    const mobileMenu = page.locator('[data-test="section-subnav-menu"]')
     await expect(mobileMenu).toBeVisible()
     await expect(liveReleaseTab).toBeVisible()
     await expect(logsTab).toBeVisible()

@@ -120,7 +120,7 @@ test.describe('Desktop sidebar collapse', () => {
     await expect(settingsPicker).toBeVisible()
     await expect(settingsPicker).toContainText('General')
     await settingsPicker.click()
-    const settingsMenu = page.locator('[data-test="settings-navigation"] [data-test="section-subnav-menu"]')
+    const settingsMenu = page.locator('[data-test="section-subnav-menu"]')
     await expect(settingsMenu.getByRole('button', { name: 'Members', exact: true })).toBeVisible()
     await settingsMenu.getByRole('button', { name: 'Members', exact: true }).click()
     await expect(page).toHaveURL(/\/settings\/organization\/members\/?$/)

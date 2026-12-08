@@ -213,21 +213,32 @@ export function useAppNavigation(options: { onNavigate?: () => void } = {}) {
 
     // Never treat an unresolved/failed/timed-out catalog as an empty app list:
     // fall back to a bounded 2-row query (matching default.vue) so Dashboard
-    // still asks before leaving setup.
+    // still asks before leaving setup without hanging if the request stalls.
     if (apps === undefined) {
+      let fallbackTimer: ReturnType<typeof setTimeout> | undefined
       try {
         const consoleClient = useConsole()
-        const result = await consoleClient
+        const query = consoleClient
           .from('apps')
           .select('app_id, need_onboarding, onboarding')
           .eq('owner_org', orgId)
           .limit(2)
-        if (result.error || !result.data)
+        const result = await Promise.race([
+          query,
+          new Promise<null>((resolve) => {
+            fallbackTimer = setTimeout(() => resolve(null), 5000)
+          }),
+        ])
+        if (!result || result.error || !result.data)
           return null
         apps = result.data
       }
       catch {
         return null
+      }
+      finally {
+        if (fallbackTimer !== undefined)
+          clearTimeout(fallbackTimer)
       }
     }
 

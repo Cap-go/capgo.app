@@ -144,49 +144,54 @@ describe('SectionSubNav component', () => {
     expect(trigger?.hasAttribute('aria-haspopup')).toBe(false)
     expect(trigger?.textContent).toContain('Team')
     expect(trigger?.textContent).toContain('Members')
-    expect(wrapper?.querySelector('[data-test="section-subnav-menu"]')).toBeNull()
+    expect(document.body.querySelector('[data-test="section-subnav-menu"]')).toBeNull()
 
     trigger?.click()
     await nextTick()
+    await nextTick()
 
-    const menu = wrapper?.querySelector<HTMLElement>('[data-test="section-subnav-menu"]')
+    const menu = document.body.querySelector<HTMLElement>('[data-test="section-subnav-menu"]')
     expect(menu).not.toBeNull()
+    expect(menu?.style.maxHeight).toMatch(/^\d+px$/)
     expect(menu?.querySelector('[aria-current="page"]')?.getAttribute('aria-label')).toBe('Members')
 
     // Escape closes the mobile menu.
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await nextTick()
-    expect(wrapper?.querySelector('[data-test="section-subnav-menu"]')).toBeNull()
+    expect(document.body.querySelector('[data-test="section-subnav-menu"]')).toBeNull()
 
     // Backdrop click closes the menu and restores focus to the trigger.
     trigger?.click()
     await nextTick()
-    const backdrop = wrapper?.querySelector<HTMLButtonElement>('button[tabindex="-1"]')
+    await nextTick()
+    const backdrop = document.body.querySelector<HTMLButtonElement>('[data-test="section-subnav-backdrop"]')
     expect(backdrop).not.toBeNull()
     backdrop?.click()
     await nextTick()
-    expect(wrapper?.querySelector('[data-test="section-subnav-menu"]')).toBeNull()
+    expect(document.body.querySelector('[data-test="section-subnav-menu"]')).toBeNull()
     expect(document.activeElement).toBe(trigger)
 
     // Tabbing focus outside the mobile picker closes the menu.
     trigger?.click()
     await nextTick()
+    await nextTick()
     const outside = document.createElement('button')
     document.body.appendChild(outside)
-    wrapper?.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: outside }))
+    document.body.querySelector('[data-test="section-subnav-menu"]')?.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: outside }))
     await nextTick()
-    expect(wrapper?.querySelector('[data-test="section-subnav-menu"]')).toBeNull()
+    expect(document.body.querySelector('[data-test="section-subnav-menu"]')).toBeNull()
 
     // Reopen and pick another item across groups.
     trigger?.click()
     await nextTick()
-    const plansBtn = wrapper?.querySelector<HTMLButtonElement>('[data-test="section-subnav-menu"] button[aria-label="Plans"]')
+    await nextTick()
+    const plansBtn = document.body.querySelector<HTMLButtonElement>('[data-test="section-subnav-menu"] button[aria-label="Plans"]')
     expect(plansBtn).not.toBeNull()
     plansBtn?.click()
     await nextTick()
 
     expect(onSelect).toHaveBeenCalledWith('/settings/organization/plans')
-    expect(wrapper?.querySelector('[data-test="section-subnav-menu"]')).toBeNull()
+    expect(document.body.querySelector('[data-test="section-subnav-menu"]')).toBeNull()
     expect(trigger?.textContent).toContain('Billing')
     expect(trigger?.textContent).toContain('Plans')
   })

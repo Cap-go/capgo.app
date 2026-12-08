@@ -214,4 +214,26 @@ describe('openTab during app setup', () => {
     expect(mocks.push).toHaveBeenLastCalledWith('/app/com.example.app/getting-started')
     expect(canExploreOnboardingDashboard(main.auth!.id)).toBe(false)
   })
+
+  it('bounds a stalled fallback apps query so Dashboard navigation never hangs indefinitely', async () => {
+    vi.useFakeTimers()
+    try {
+      apps.splice(0, apps.length)
+      orgState.appsCatalogLoading = false
+      orgState.appsCatalogError = 'Failed to load organization apps'
+      mocks.fallbackAppsQuery.mockReturnValue(new Promise(() => {}))
+      const nav = setup()
+
+      const pendingDashboard = nav.openTab({ label: 'dashboard', key: '/dashboard' })
+      await vi.advanceTimersByTimeAsync(5000)
+      await pendingDashboard
+
+      expect(mocks.fallbackAppsQuery).toHaveBeenCalledTimes(1)
+      expect(mocks.openDialog).not.toHaveBeenCalled()
+      expect(mocks.push).toHaveBeenLastCalledWith('/dashboard')
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
 })

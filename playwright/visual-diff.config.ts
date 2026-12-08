@@ -1509,7 +1509,7 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
         const trigger = page.locator('[data-test="settings-navigation"] [data-test="section-subnav-trigger"]')
         await trigger.waitFor({ state: 'visible' })
         await trigger.click()
-        await page.locator('[data-test="settings-navigation"] [data-test="section-subnav-menu"]').waitFor({ state: 'visible' })
+        await page.locator('[data-test="section-subnav-menu"]').waitFor({ state: 'visible' })
       }
     },
   },
