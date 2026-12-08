@@ -1032,6 +1032,66 @@ function buildStripeInfoUpdateStatement(customerId: string, updateData: StripeIn
   }
 }
 
+function bankTransferCommittedInvoiceKey(invoiceId: string) {
+  return `bank_transfer_invoice:${invoiceId}`
+}
+
+async function recordCommittedBankTransferInvoice(
+  pgClient: PgQueryClient,
+  customerId: string,
+  invoiceId: string | undefined,
+  eventOccurredAtIso: string,
+) {
+  if (!invoiceId)
+    return
+  await pgClient.query(`
+    INSERT INTO public.processed_stripe_events (
+      event_id,
+      customer_id,
+      date_id
+    )
+    VALUES ($1, $2, $3)
+    ON CONFLICT (event_id) DO NOTHING
+  `, [
+    bankTransferCommittedInvoiceKey(invoiceId),
+    customerId,
+    getEventDateId(eventOccurredAtIso),
+  ])
+}
+
+// Uncached write-returning lookup so Hyperdrive cannot hide a bank-transfer upgrade
+// invoice committed moments earlier before a Bento 503 retry or paired invoice.paid.
+async function wasBankTransferInvoiceCommitted(
+  c: Context,
+  customerId: string,
+  invoiceId: string | null | undefined,
+): Promise<boolean> {
+  if (!invoiceId)
+    return false
+  const result = await withAdminPg(c, pg => pg.query<{ event_id: string }>(`
+    UPDATE public.processed_stripe_events
+    SET customer_id = customer_id
+    WHERE event_id = $1
+      AND customer_id = $2
+    RETURNING event_id
+  `, [bankTransferCommittedInvoiceKey(invoiceId), customerId]))
+  return result.rows.length > 0
+}
+
+async function isBankTransferInvoiceRecoveryEligible(
+  c: Context,
+  customerId: string,
+  invoiceId: string | null | undefined,
+  settles: boolean,
+  writeStatus?: PersistRevenueMovementStatus,
+): Promise<boolean> {
+  if (writeStatus !== undefined)
+    return writeStatus === 'applied' || writeStatus === 'duplicate'
+  if (settles)
+    return true
+  return wasBankTransferInvoiceCommitted(c, customerId, invoiceId)
+}
+
 async function releaseProcessedStripeEventLedger(c: Context, stripeEventId: string) {
   await withAdminPg(c, pg => pg.query(
     'DELETE FROM public.processed_stripe_events WHERE event_id = $1',
@@ -1046,7 +1106,7 @@ async function persistStripeInfoAndRevenueMovement(
   updateData: StripeInfoUpdate,
   eventOccurredAtIso: string,
   movement: RevenueMovement,
-  options?: { preserveLaterPaidThrough?: boolean, subscriptionId?: string },
+  options?: { preserveLaterPaidThrough?: boolean, subscriptionId?: string, committedInvoiceId?: string },
 ): Promise<PersistRevenueMovementResult> {
   const transactionUpdateData: StripeInfoUpdate = {
     ...updateData,
@@ -1153,6 +1213,8 @@ async function persistStripeInfoAndRevenueMovement(
         return { status: 'missing', firstPaidAt: null }
       }
     }
+
+    await recordCommittedBankTransferInvoice(pgClient, customerId, options?.committedInvoiceId, eventOccurredAtIso)
 
     await pgClient.query('COMMIT')
     return { status: 'applied', firstPaidAt }
@@ -2317,6 +2379,7 @@ async function applyBankTransferPlanAfterPayment(
   const action = bankTransferAfterPaymentAction(settles, planAlreadyStored, !!period)
   if (action === 'ignore')
     return false
+  let writeStatus: PersistRevenueMovementStatus | undefined
   if (action === 'write') {
     const updateData: StripeInfoUpdate = {
       product_id: productId ?? customer.product_id ?? undefined,
@@ -2331,7 +2394,12 @@ async function applyBankTransferPlanAfterPayment(
     const stripeEventId = c.get('stripeEvent')?.id
     if (!stripeEventId)
       return false
-    const { status: didPersist } = await persistStripeInfoAndRevenueMovement(c, customer.customer_id, stripeEventId, updateData, eventOccurredAtIso, movement, { preserveLaterPaidThrough: true, subscriptionId })
+    const { status: didPersist } = await persistStripeInfoAndRevenueMovement(c, customer.customer_id, stripeEventId, updateData, eventOccurredAtIso, movement, {
+      preserveLaterPaidThrough: true,
+      subscriptionId,
+      committedInvoiceId: invoice.id,
+    })
+    writeStatus = didPersist
     const extraChanged = extraMau !== (customer.extra_mau ?? 0)
     const planProductId = productId ?? customer.product_id
     if (planProductId) {
@@ -2357,7 +2425,7 @@ async function applyBankTransferPlanAfterPayment(
     purgePlanCacheForOrg(c, org.id),
     purgeOnPremCacheForOrg(c, org.id),
   ]))
-  return settles
+  return isBankTransferInvoiceRecoveryEligible(c, customer.customer_id, invoice.id, settles, writeStatus)
 }
 
 async function resolvePaidBankTransferInvoicePlan(

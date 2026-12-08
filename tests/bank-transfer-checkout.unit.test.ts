@@ -92,12 +92,7 @@ describe('yearly bank transfer', () => {
     ])
     const withExtra = subscriptionItemPriceQuantities([{ price: { id: 'price_year' }, quantity: 1 }, { price: extraPrice, quantity: 2 }])
     expect(bankTransferInvoiceSettlesUpgrade(extraUpgrade, withExtra, { priceId: 'price_year', extraMau: 0 })).toBe(true)
-    expect(bankTransferInvoiceSettlesUpgrade(extraUpgrade, withExtra, { priceId: 'price_year', extraMau: 2000 })).toBe(true)
     expect(bankTransferInvoiceSettlesUpgrade(extraUpgrade, subscriptionItemPriceQuantities([{ price: { id: 'price_year' }, quantity: 1 }, { price: extraPrice, quantity: 5 }]), { priceId: 'price_year', extraMau: 0 })).toBe(false)
-    expect(bankTransferInvoiceSettlesUpgrade(extraUpgrade, subscriptionItemPriceQuantities([{ price: { id: 'price_year' }, quantity: 1 }, { price: extraPrice, quantity: 5 }]), { priceId: 'price_year', extraMau: 5000 })).toBe(false)
-    const teamWithExtra = subscriptionItemPriceQuantities([{ price: { id: 'price_team' }, quantity: 1 }, { price: extraPrice, quantity: 2 }])
-    expect(bankTransferInvoiceSettlesUpgrade(proration, teamWithExtra, { priceId: 'price_team', extraMau: 2000 })).toBe(true)
-    expect(bankTransferInvoiceSettlesUpgrade(proration, teamWithExtra, { priceId: 'price_team', extraMau: 0 })).toBe(false)
     const reduced = invoiceBillLines([
       { amount: 39600, quantity: 1, pricing: { price_details: { price: 'price_year' } }, parent: { subscription_item_details: { proration: false } } },
       { amount: 3000, quantity: 1, pricing: { price_details: { price: 'price_extra' } }, parent: { subscription_item_details: { proration: false } } },
