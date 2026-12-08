@@ -4,6 +4,8 @@ import { computed, h, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import IconTrash from '~icons/heroicons/trash'
+import IconChevronDown from '~icons/lucide/chevron-down'
+import IconExternalLink from '~icons/lucide/external-link'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { formatDate } from '~/services/date'
 import { checkPermissions } from '~/services/permissions'
@@ -66,29 +68,52 @@ function ownsDialog(id: string, seq: number) {
 }
 const addForm = ref<HTMLFormElement>()
 
+interface CredentialFieldSpec {
+  key: string
+  type: string
+  label: string
+  hint?: string
+  placeholder?: string
+}
+
+const IOS_CERT_GENERATOR_URL = 'https://capgo.app/tools/ios-certificate-generator/'
+const CREDENTIALS_DOCS_URL = 'https://capgo.app/docs/cli/cloud-build/credentials/'
+
 const platform = ref<Platform>('ios')
+const manualIosOpen = ref(false)
 const busy = ref(false)
 const loadFailed = ref(false)
 const feedback = ref('')
-const fields = {
-  ios: [
-    ['BUILD_CERTIFICATE_BASE64', '.p12', 'signing-certificate'],
-    ['P12_PASSWORD', 'password', 'signing-certificate-password'],
-    ['profile', '.mobileprovision', 'signing-provision-profile'],
-    ['profileBundleId', 'text', 'signing-profile-bundle-id'],
-    ['profileName', 'text', 'signing-profile-name'],
-    ['APP_STORE_CONNECT_TEAM_ID', 'text', 'signing-team-id'],
-    ['APPLE_KEY_ID', 'text', 'signing-apple-key-id'],
-    ['APPLE_ISSUER_ID', 'text', 'signing-apple-issuer-id'],
-    ['APPLE_KEY_CONTENT', '.p8,text/plain,application/octet-stream', 'signing-apple-upload-key'],
-  ],
-  android: [
-    ['ANDROID_KEYSTORE_FILE', '.jks,.keystore', 'signing-keystore'],
-    ['KEYSTORE_KEY_ALIAS', 'text', 'signing-key-alias'],
-    ['KEYSTORE_KEY_PASSWORD', 'password', 'signing-key-password'],
-    ['KEYSTORE_STORE_PASSWORD', 'password', 'signing-store-password'],
-    ['PLAY_CONFIG_JSON', '.json', 'signing-play-account'],
-  ],
+
+const iosAscFields: readonly CredentialFieldSpec[] = [
+  { key: 'APPLE_KEY_ID', type: 'text', label: 'signing-apple-key-id', placeholder: 'AB12CD34EF' },
+  { key: 'APPLE_ISSUER_ID', type: 'text', label: 'signing-apple-issuer-id', placeholder: '00000000-0000-0000-0000-000000000000' },
+  { key: 'APPLE_KEY_CONTENT', type: '.p8,text/plain,application/octet-stream', label: 'signing-apple-upload-key' },
+]
+
+const iosManualFields: readonly CredentialFieldSpec[] = [
+  { key: 'BUILD_CERTIFICATE_BASE64', type: '.p12', label: 'signing-certificate' },
+  { key: 'P12_PASSWORD', type: 'password', label: 'signing-certificate-password', hint: 'signing-certificate-password-hint' },
+  { key: 'profile', type: '.mobileprovision', label: 'signing-provision-profile' },
+  { key: 'profileBundleId', type: 'text', label: 'signing-profile-bundle-id', placeholder: 'com.example.app' },
+  { key: 'profileName', type: 'text', label: 'signing-profile-name' },
+  { key: 'APP_STORE_CONNECT_TEAM_ID', type: 'text', label: 'signing-team-id' },
+]
+
+const androidKeystoreFields: readonly CredentialFieldSpec[] = [
+  { key: 'ANDROID_KEYSTORE_FILE', type: '.jks,.keystore', label: 'signing-keystore' },
+  { key: 'KEYSTORE_KEY_ALIAS', type: 'text', label: 'signing-key-alias' },
+  { key: 'KEYSTORE_KEY_PASSWORD', type: 'password', label: 'signing-key-password' },
+  { key: 'KEYSTORE_STORE_PASSWORD', type: 'password', label: 'signing-store-password', hint: 'signing-keystore-password-hint' },
+]
+
+const androidPlayFields: readonly CredentialFieldSpec[] = [
+  { key: 'PLAY_CONFIG_JSON', type: '.json', label: 'signing-play-account' },
+]
+
+const fields: Record<Platform, readonly CredentialFieldSpec[]> = {
+  ios: [...iosAscFields, ...iosManualFields],
+  android: [...androidKeystoreFields, ...androidPlayFields],
 }
 
 const visibleRows = computed(() => {
@@ -341,13 +366,14 @@ function openForm() {
       platform.value = empty
   }
   feedback.value = ''
+  manualIosOpen.value = false
   // Same pattern as "Add channel": the form lives in DialogV2, never inline under the table.
   const seq = ++dialogSeq
   dialogStore.openDialog({
     id: ADD_DIALOG_ID,
     title: t('signing-add-title'),
     description: t('signing-add-hint'),
-    size: 'lg',
+    size: 'xl',
     buttons: [
       { text: t('button-cancel'), role: 'cancel' },
       {
@@ -391,7 +417,7 @@ const SAVE_ERROR_FEEDBACK: Record<string, string> = {
 
 async function buildCredentialsPayload(values: FormData, currentPlatform: keyof typeof fields) {
   const credentials: Record<string, string> = {}
-  await Promise.all(fields[currentPlatform].map(async ([key, type]) => {
+  await Promise.all(fields[currentPlatform].map(async ({ key, type }) => {
     const value = values.get(key)
     if (value instanceof File && value.size) {
       credentials[key] = await encodeFile(value)
@@ -452,12 +478,23 @@ async function save(): Promise<boolean> {
   }
   catch (error) {
     const message = error instanceof Error ? error.message : ''
+    if (message === 'incomplete-profile')
+      manualIosOpen.value = true
     feedback.value = SAVE_ERROR_FEEDBACK[message] ?? 'signing-save-failed'
     return false
   }
   finally {
     busy.value = false
   }
+}
+
+function onPlatformChange() {
+  feedback.value = ''
+  manualIosOpen.value = false
+}
+
+function onManualIosToggle(event: Event) {
+  manualIosOpen.value = (event.target as HTMLDetailsElement).open
 }
 
 async function init() {
@@ -512,23 +549,224 @@ watch(() => props.appId, init)
       />
     </div>
 
+    <div class="mt-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-white/10 dark:bg-slate-800/40" data-test="signing-credentials-guide">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h3 class="text-sm font-semibold text-slate-900 dark:text-white">
+          {{ t('signing-guide-title') }}
+        </h3>
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+          <a
+            :href="IOS_CERT_GENERATOR_URL"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="inline-flex items-center gap-1 font-medium text-azure-600 hover:underline dark:text-azure-400"
+            data-test="signing-cert-generator-link"
+          >
+            {{ t('signing-ios-cert-generator-link') }}
+            <IconExternalLink class="h-3.5 w-3.5" aria-hidden="true" />
+          </a>
+          <a
+            :href="CREDENTIALS_DOCS_URL"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="inline-flex items-center gap-1 font-medium text-azure-600 hover:underline dark:text-azure-400"
+            data-test="signing-docs-link"
+          >
+            {{ t('signing-guide-docs-link') }}
+            <IconExternalLink class="h-3.5 w-3.5" aria-hidden="true" />
+          </a>
+        </div>
+      </div>
+
+      <dl class="mt-3 grid gap-3 text-xs leading-5 text-slate-600 md:grid-cols-3 dark:text-slate-300">
+        <div class="space-y-1">
+          <dt class="font-semibold text-slate-800 dark:text-slate-100">
+            {{ t('signing-guide-stored-title') }}
+          </dt>
+          <dd>
+            <i18n-t keypath="signing-guide-stored-body" tag="span">
+              <template #pushCommand>
+                <code class="rounded bg-slate-200/70 px-1 py-0.5 text-[11px] text-slate-800 dark:bg-white/10 dark:text-slate-100">npx @capgo/cli build credentials push</code>
+              </template>
+            </i18n-t>
+          </dd>
+        </div>
+
+        <div class="space-y-1">
+          <dt class="font-semibold text-slate-800 dark:text-slate-100">
+            {{ t('signing-guide-env-title') }}
+          </dt>
+          <dd>
+            <i18n-t keypath="signing-guide-env-body" tag="span">
+              <template #envVars>
+                <code class="rounded bg-slate-200/70 px-1 py-0.5 text-[11px] text-slate-800 dark:bg-white/10 dark:text-slate-100">BUILD_CERTIFICATE_BASE64</code>,
+                <code class="rounded bg-slate-200/70 px-1 py-0.5 text-[11px] text-slate-800 dark:bg-white/10 dark:text-slate-100">CAPGO_IOS_PROVISIONING_MAP</code>,
+                <code class="rounded bg-slate-200/70 px-1 py-0.5 text-[11px] text-slate-800 dark:bg-white/10 dark:text-slate-100">APPLE_KEY_CONTENT</code>,
+                <code class="rounded bg-slate-200/70 px-1 py-0.5 text-[11px] text-slate-800 dark:bg-white/10 dark:text-slate-100">ANDROID_KEYSTORE_FILE</code>
+              </template>
+              <template #requestCommand>
+                <code class="rounded bg-slate-200/70 px-1 py-0.5 text-[11px] text-slate-800 dark:bg-white/10 dark:text-slate-100">npx @capgo/cli build request</code>
+              </template>
+              <template #initCommand>
+                <code class="rounded bg-slate-200/70 px-1 py-0.5 text-[11px] text-slate-800 dark:bg-white/10 dark:text-slate-100">npx @capgo/cli build init</code>
+              </template>
+            </i18n-t>
+          </dd>
+        </div>
+
+        <div class="space-y-1">
+          <dt class="font-semibold text-slate-800 dark:text-slate-100">
+            {{ t('signing-guide-accounts-title') }}
+          </dt>
+          <dd>
+            {{ t('signing-guide-accounts-body') }}
+          </dd>
+        </div>
+      </dl>
+    </div>
+
     <Teleport v-if="dialogStore.showDialog && dialogStore.dialogOptions?.id === ADD_DIALOG_ID" defer to="#dialog-v2-content">
       <div class="space-y-4" data-test="signing-add-form">
-        <label class="block">
+        <label class="grid gap-1 text-sm font-medium text-slate-800 dark:text-slate-100">
           {{ t('platform') }}
-          <select v-model="platform" class="d-select d-select-bordered w-full" :disabled="busy" @change="feedback = ''">
+          <select v-model="platform" class="d-select d-select-bordered w-full" :disabled="busy" @change="onPlatformChange">
             <option value="ios">iOS</option>
             <option value="android">Android</option>
           </select>
         </label>
         <form ref="addForm" :key="platform" autocomplete="off" @submit.prevent="submitAddForm">
-          <fieldset :disabled="busy" class="grid gap-3">
-            <label v-for="[key, type, label] in fields[platform]" :key="key" class="grid gap-1">
-              {{ t(label) }}
-              <input v-if="type.startsWith('.')" :name="key" type="file" :accept="type" class="d-file-input d-file-input-bordered w-full">
-              <input v-else :name="key" :type="type" class="d-input d-input-bordered w-full">
-              <span v-if="key === 'P12_PASSWORD'" class="text-xs text-gray-500 dark:text-gray-400">{{ t('signing-certificate-password-hint') }}</span>
-            </label>
+          <fieldset v-if="platform === 'ios'" :disabled="busy" class="space-y-4">
+            <div class="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-3 text-xs leading-5 text-slate-600 dark:border-white/10 dark:bg-slate-800/70 dark:text-slate-300" data-test="signing-ios-notice">
+              <i18n-t keypath="signing-ios-account-note" tag="p">
+                <template #tool>
+                  <code class="rounded bg-slate-200/70 px-1 py-0.5 text-[11px] text-slate-800 dark:bg-white/10 dark:text-slate-100">capgo_setup_ios_signing</code>
+                </template>
+              </i18n-t>
+            </div>
+
+            <div class="space-y-3 rounded-lg border border-slate-200 p-3.5 dark:border-white/10" data-test="signing-ios-asc-section">
+              <div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <h3 class="text-sm font-semibold text-slate-900 dark:text-white">
+                    {{ t('signing-ios-asc-title') }}
+                  </h3>
+                  <span class="rounded border border-azure-500/40 bg-azure-500/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-azure-700 dark:text-azure-200">
+                    {{ t('signing-recommended-badge') }}
+                  </span>
+                </div>
+                <p class="mt-1 text-xs leading-5 text-slate-600 dark:text-slate-300">
+                  {{ t('signing-ios-asc-hint') }}
+                </p>
+              </div>
+              <div class="grid gap-3">
+                <label v-for="field in iosAscFields" :key="field.key" class="grid gap-1 text-sm font-medium text-slate-800 dark:text-slate-100">
+                  {{ t(field.label) }}
+                  <input v-if="field.type.startsWith('.')" :name="field.key" type="file" :accept="field.type" class="d-file-input d-file-input-bordered w-full">
+                  <input v-else :name="field.key" :type="field.type" :placeholder="field.placeholder" class="d-input d-input-bordered w-full">
+                  <span v-if="field.hint" class="text-xs font-normal text-slate-500 dark:text-slate-400">{{ t(field.hint) }}</span>
+                </label>
+              </div>
+            </div>
+
+            <details
+              :open="manualIosOpen"
+              class="rounded-lg border border-slate-200 dark:border-white/10"
+              data-test="signing-ios-manual-section"
+              @toggle="onManualIosToggle"
+            >
+              <summary class="flex cursor-pointer list-none items-start justify-between gap-3 p-3.5 select-none [&::-webkit-details-marker]:hidden">
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-sm font-semibold text-slate-900 dark:text-white">
+                      {{ t('signing-ios-manual-title') }}
+                    </span>
+                    <span class="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-600 dark:border-white/15 dark:bg-white/10 dark:text-slate-300">
+                      {{ t('signing-optional-with-mcp-badge') }}
+                    </span>
+                  </div>
+                  <p class="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">
+                    {{ t('signing-ios-manual-subtitle') }}
+                  </p>
+                </div>
+                <IconChevronDown
+                  class="mt-0.5 h-4 w-4 shrink-0 text-slate-500 transition-transform duration-150 dark:text-slate-400"
+                  :class="manualIosOpen ? 'rotate-180' : ''"
+                  aria-hidden="true"
+                />
+              </summary>
+              <div class="space-y-3 border-t border-slate-200 p-3.5 dark:border-white/10">
+                <i18n-t keypath="signing-ios-manual-hint" tag="p" class="text-xs leading-5 text-slate-600 dark:text-slate-300">
+                  <template #generator>
+                    <a
+                      :href="IOS_CERT_GENERATOR_URL"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="inline-flex items-center gap-0.5 font-medium text-azure-600 hover:underline dark:text-azure-400"
+                      data-test="signing-modal-cert-generator-link"
+                    >
+                      {{ t('signing-ios-cert-generator-link') }}
+                      <IconExternalLink class="h-3 w-3" aria-hidden="true" />
+                    </a>
+                  </template>
+                </i18n-t>
+                <div class="grid gap-3">
+                  <label v-for="field in iosManualFields" :key="field.key" class="grid gap-1 text-sm font-medium text-slate-800 dark:text-slate-100">
+                    {{ t(field.label) }}
+                    <input v-if="field.type.startsWith('.')" :name="field.key" type="file" :accept="field.type" class="d-file-input d-file-input-bordered w-full">
+                    <input v-else :name="field.key" :type="field.type" :placeholder="field.placeholder" class="d-input d-input-bordered w-full">
+                    <span v-if="field.hint" class="text-xs font-normal text-slate-500 dark:text-slate-400">{{ t(field.hint) }}</span>
+                  </label>
+                </div>
+              </div>
+            </details>
+          </fieldset>
+
+          <fieldset v-else :disabled="busy" class="space-y-4">
+            <div class="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-3 text-xs leading-5 text-slate-600 dark:border-white/10 dark:bg-slate-800/70 dark:text-slate-300" data-test="signing-android-notice">
+              <i18n-t keypath="signing-android-account-note" tag="p">
+                <template #tool>
+                  <code class="rounded bg-slate-200/70 px-1 py-0.5 text-[11px] text-slate-800 dark:bg-white/10 dark:text-slate-100">capgo_setup_android_signing</code>
+                </template>
+              </i18n-t>
+            </div>
+
+            <div class="space-y-3 rounded-lg border border-slate-200 p-3.5 dark:border-white/10" data-test="signing-android-keystore-section">
+              <h3 class="text-sm font-semibold text-slate-900 dark:text-white">
+                {{ t('signing-android-keystore-title') }}
+              </h3>
+              <div class="grid gap-3">
+                <label v-for="field in androidKeystoreFields" :key="field.key" class="grid gap-1 text-sm font-medium text-slate-800 dark:text-slate-100">
+                  {{ t(field.label) }}
+                  <input v-if="field.type.startsWith('.')" :name="field.key" type="file" :accept="field.type" class="d-file-input d-file-input-bordered w-full">
+                  <input v-else :name="field.key" :type="field.type" :placeholder="field.placeholder" class="d-input d-input-bordered w-full">
+                  <span v-if="field.hint" class="text-xs font-normal text-slate-500 dark:text-slate-400">{{ t(field.hint) }}</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="space-y-3 rounded-lg border border-slate-200 p-3.5 dark:border-white/10" data-test="signing-android-play-section">
+              <div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <h3 class="text-sm font-semibold text-slate-900 dark:text-white">
+                    {{ t('signing-android-play-title') }}
+                  </h3>
+                  <span class="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-600 dark:border-white/15 dark:bg-white/10 dark:text-slate-300">
+                    {{ t('signing-optional-badge') }}
+                  </span>
+                </div>
+                <p class="mt-1 text-xs leading-5 text-slate-600 dark:text-slate-300">
+                  {{ t('signing-android-play-hint') }}
+                </p>
+              </div>
+              <div class="grid gap-3">
+                <label v-for="field in androidPlayFields" :key="field.key" class="grid gap-1 text-sm font-medium text-slate-800 dark:text-slate-100">
+                  {{ t(field.label) }}
+                  <input v-if="field.type.startsWith('.')" :name="field.key" type="file" :accept="field.type" class="d-file-input d-file-input-bordered w-full">
+                  <input v-else :name="field.key" :type="field.type" :placeholder="field.placeholder" class="d-input d-input-bordered w-full">
+                  <span v-if="field.hint" class="text-xs font-normal text-slate-500 dark:text-slate-400">{{ t(field.hint) }}</span>
+                </label>
+              </div>
+            </div>
           </fieldset>
           <!-- Enables Enter-to-submit; the visible Save lives in the dialog footer. -->
           <button type="submit" class="sr-only" tabindex="-1" aria-hidden="true" />

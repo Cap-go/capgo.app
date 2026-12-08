@@ -528,6 +528,47 @@ async function prepareBuildsCodeSync(page: Page, width = 1440) {
   }
 }
 
+async function prepareBuildsSigningCredentials(
+  page: Page,
+  options: { width?: number, openModal?: 'ios' | 'android' } = {},
+) {
+  await page.setViewportSize({ width: options.width ?? 1440, height: 900 })
+  await page.route('**/build/credentials/session?app_id=**', route => route.fulfill({
+    json: {
+      platforms: [
+        { platform: 'ios', configured: false },
+        { platform: 'android', configured: false },
+      ],
+    },
+  }))
+  await mockCodeSyncConfigured(page)
+  await page.route('**/app/com.demo.app/ota-key-vault*', route => route.fulfill({
+    json: { app_id: 'com.demo.app', configured: false, revision: 0, public_key_sha256: null, updated_at: null, envelope_access: true },
+  }))
+  await page.reload()
+  const section = page.locator('[data-test="signing-credentials"]')
+  await section.waitFor({ state: 'visible', timeout: 120_000 })
+  if (process.env.VISUAL_DIFF_PHASE === 'after')
+    await section.locator('[data-test="signing-credentials-guide"]').waitFor({ state: 'visible', timeout: 120_000 })
+  if (!options.openModal) {
+    await section.scrollIntoViewIfNeeded()
+    return
+  }
+  const addButton = section.locator('[data-test="signing-add"]')
+  await addButton.waitFor({ state: 'visible', timeout: 120_000 })
+  await addButton.click()
+  const modalForm = page.locator('[data-test="signing-add-form"]')
+  await modalForm.waitFor({ state: 'visible', timeout: 120_000 })
+  if (options.openModal === 'android') {
+    await modalForm.locator('select').selectOption('android')
+    if (process.env.VISUAL_DIFF_PHASE === 'after')
+      await modalForm.locator('[data-test="signing-android-notice"]').waitFor({ state: 'visible', timeout: 120_000 })
+  }
+  else if (process.env.VISUAL_DIFF_PHASE === 'after') {
+    await modalForm.locator('[data-test="signing-ios-notice"]').waitFor({ state: 'visible', timeout: 120_000 })
+  }
+}
+
 async function mockAvailableServingRegions(page: Page) {
   await page.route('**/serving_policy/**', route => route.fulfill({
     json: {
@@ -571,6 +612,11 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
   // Code sync (GitHub) section on Builds > Credentials (#code-sync).
   { slug: 'builds-code-sync', path: '/app/com.demo.app/builds/credentials#code-sync', auth: true, prepare: page => prepareBuildsCodeSync(page) },
   { slug: 'builds-code-sync-mobile', path: '/app/com.demo.app/builds/credentials#code-sync', auth: true, prepare: page => prepareBuildsCodeSync(page, 390) },
+  // Build signing credentials guide and modal on Builds > Credentials (#signing-credentials).
+  { slug: 'builds-signing-credentials', path: '/app/com.demo.app/builds/credentials#signing-credentials', auth: true, prepare: page => prepareBuildsSigningCredentials(page) },
+  { slug: 'builds-signing-credentials-modal-ios', path: '/app/com.demo.app/builds/credentials#signing-credentials', auth: true, prepare: page => prepareBuildsSigningCredentials(page, { openModal: 'ios' }) },
+  { slug: 'builds-signing-credentials-modal-ios-mobile', path: '/app/com.demo.app/builds/credentials#signing-credentials', auth: true, prepare: page => prepareBuildsSigningCredentials(page, { width: 390, openModal: 'ios' }) },
+  { slug: 'builds-signing-credentials-modal-android', path: '/app/com.demo.app/builds/credentials#signing-credentials', auth: true, prepare: page => prepareBuildsSigningCredentials(page, { openModal: 'android' }) },
   { slug: 'builds-detail-mobile', path: '/app/com.demo.app/builds', auth: true, rendersPaths: ['/app/com.demo.app/builds/history'], prepare: page => prepareBuildsWithResults(page, 'detail', 390) },
   { slug: 'builds-next-steps-mobile', path: '/app/com.demo.app/builds', auth: true, rendersPaths: ['/app/com.demo.app/builds/history'], prepare: page => prepareBuildsWithResults(page, 'next-steps', 390) },
   {
