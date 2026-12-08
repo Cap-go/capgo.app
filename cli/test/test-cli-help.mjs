@@ -25,6 +25,10 @@ const rootCommandEntries = rootCommands.split('\n').filter(line => /^ {2}\S/.tes
 assert.ok(rootCommandEntries.length > 10, 'top-level help should list the commands')
 assert.doesNotMatch(rootCommands, /\n\s*\n/, 'top-level command descriptions should not span paragraphs')
 assert.ok(rootCommands.split('\n').length <= rootCommandEntries.length * 4, 'top-level command descriptions should stay one short line each')
+for (const entry of rootCommandEntries) {
+  // Usage term, then at least two spaces, then a non-empty first description line.
+  assert.match(entry, /^ {2}\S.*?\s{2,}\S/, `top-level command should show a description: ${entry.trim()}`)
+}
 
 const initHelp = getHelp('init')
 assert.match(initHelp, /^Usage: capgo init\|i \[options\] \[apikey\] \[appId\]/)
