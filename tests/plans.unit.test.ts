@@ -789,7 +789,8 @@ describe('userAbovePlan overage billing cycle', () => {
     ['keeps the plan allowance in the cycle the trial ended in', Date.now() - 2 * day, 1000],
     ['bills from zero in a later cycle', Date.now() - 40 * day, 0],
     ['bills from zero when trial_at is later on the cycle start day', cycleStart + 12 * 60 * 60 * 1000, 0],
-  ])('credit-only org after its trial %s', async (_label, trialAt, included) => {
+    ['bills from zero for a zero-length trial created after the cycle start', cycleStart + 5 * day + 3_600_000, 0, cycleStart + 5 * day + 3_600_000],
+  ])('credit-only org after its trial %s', async (_label, trialAt, included, createdAt?: number) => {
     getTotalStatsMock.mockResolvedValue({ mau: 0, storage: 0, bandwidth: 0, build_time_unit: 8815, get: 0, fail: 0, install: 0, uninstall: 0 })
     rpcMock.mockImplementation((name: string) => ({
       single: vi.fn(async () => ({ data: name === 'get_cycle_info_org'
@@ -801,7 +802,7 @@ describe('userAbovePlan overage billing cycle', () => {
       customer_id: 'cus_credit_only_after_trial',
       has_usage_credits: true,
       name: 'Credit Only Org',
-      stripe_info: { status: 'canceled', subscription_id: null, trial_at: new Date(trialAt).toISOString() },
+      stripe_info: { status: 'canceled', subscription_id: null, trial_at: new Date(trialAt).toISOString(), created_at: createdAt ? new Date(createdAt).toISOString() : null },
     }, `org-credit-only-trial-${trialAt}`, false, ZERO_USAGE, replayDrizzle as any)
 
     expect(rpcMock).toHaveBeenCalledWith('apply_usage_overage', expect.objectContaining({

@@ -45,6 +45,7 @@ interface StripeInfoForPlanCheck {
   subscription_anchor_end?: string | null
   status?: Database['public']['Enums']['stripe_status'] | null
   trial_at?: string | null
+  created_at?: string | null
   product_id?: string | null
   price_id?: string | null
 }
@@ -223,9 +224,14 @@ function isCreditOnlyBillingOrg(org: Pick<OrgWithCustomerInfo, 'has_usage_credit
  * it includes usage the trial plan already covered: billing it from zero would charge for that.
  * The trial ends at 00:00 UTC on its trial_at day, the same cutoff as trialDaysLeft.
  */
-function trialEndsInCycle(stripeInfo: Pick<StripeInfoForPlanCheck, 'trial_at'> | null, cycle: BillingCycleRange | null): boolean {
+function trialEndsInCycle(stripeInfo: Pick<StripeInfoForPlanCheck, 'trial_at' | 'created_at'> | null, cycle: BillingCycleRange | null): boolean {
   const trialAt = Date.parse(stripeInfo?.trial_at ?? '')
-  return cycle !== null && Number.isFinite(trialAt) && Math.floor(trialAt / DAY_MS) * DAY_MS > Date.parse(cycle.subscription_anchor_start)
+  if (cycle === null || !Number.isFinite(trialAt))
+    return false
+  // A zero-length trial (direct offer: trial_at is the creation time) covered no usage.
+  const createdAt = Date.parse(stripeInfo?.created_at ?? '')
+  const trialStart = Math.max(Date.parse(cycle.subscription_anchor_start), Number.isFinite(createdAt) ? createdAt : Number.NEGATIVE_INFINITY)
+  return Math.floor(trialAt / DAY_MS) * DAY_MS > trialStart
 }
 
 /** A running trial gets at most one hour of terminal, the same cap as terminal_org_limits. */
@@ -480,6 +486,7 @@ async function userAbovePlan(c: Context, org: {
     subscription_id: string | null
     status?: Database['public']['Enums']['stripe_status'] | null
     trial_at?: string | null
+    created_at?: string | null
     subscription_anchor_end?: string | null
   } | null
 }, orgId: string, is_good_plan: boolean, drizzleClient: ReturnType<typeof getDrizzleClient>, forceCreditMode = false): Promise<UserAbovePlanResult> {
@@ -658,6 +665,7 @@ export async function getOrgWithCustomerInfo(c: Context, orgId: string) {
             'subscription_anchor_start', si.subscription_anchor_start,
             'subscription_anchor_end', si.subscription_anchor_end,
             'trial_at', si.trial_at,
+            'created_at', si.created_at,
             'product_id', si.product_id,
             'price_id', si.price_id
           )
