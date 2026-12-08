@@ -398,7 +398,7 @@ function startBuild() {
     buildTimer = null
     close()
     router.push(dest)
-  }, 1000)
+  }, 320)
 }
 
 function onKey(e: KeyboardEvent) {
@@ -1776,7 +1776,7 @@ onUnmounted(() => {
 
 /* launch (CSS) */
 .bp-deck.launch .bp-rocketbob {
-  animation: bp-launch 1.25s cubic-bezier(0.4, 0, 0.85, 0.25) forwards;
+  animation: bp-launch 0.3s cubic-bezier(0.4, 0, 0.85, 0.25) forwards;
 }
 @keyframes bp-launch {
   0% {
@@ -1794,7 +1794,7 @@ onUnmounted(() => {
   transform: rotate(45deg);
 }
 .bp-deck.launch .bp-flame {
-  animation: bp-rkbig 0.55s ease-in forwards;
+  animation: bp-rkbig 0.25s ease-in forwards;
 }
 @keyframes bp-rkbig {
   0% {
@@ -1806,7 +1806,7 @@ onUnmounted(() => {
   }
 }
 .bp-deck.launch .bp-rk-blast {
-  animation: bp-rkblast 1.3s ease-out forwards;
+  animation: bp-rkblast 0.3s ease-out forwards;
 }
 @keyframes bp-rkblast {
   0% {
