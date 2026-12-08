@@ -143,6 +143,15 @@ export async function deleteIosDevice(c: Context, appIdInput: unknown, udidInput
   return c.json({ app_id: appId, udid: deleted.udid, deleted: true })
 }
 
+function formatRegistrationExpiryFooter(expSeconds: number): string {
+  const expiresAt = formatPhoneTimestamp(expSeconds * 1000)
+  if (!expiresAt)
+    return 'Delivered via Capgo'
+  const remaining = formatTimeRemaining(expSeconds)
+  const suffix = remaining ? ` (${remaining})` : ''
+  return `Delivered via Capgo · Link expires ${expiresAt}${suffix}`
+}
+
 export async function iosRegistrationPage(c: Context, token: string): Promise<Response> {
   const verified = await verifyRegistrationToken(c, token)
   if (!verified.ok)
@@ -153,11 +162,7 @@ export async function iosRegistrationPage(c: Context, token: string): Promise<Re
     return expiredPage('expired')
   const base = registrationBase(c, token)
   const iconUrl = resolveAppIconUrl(c, app.iconUrl, { orgId: app.ownerOrg, appId: claims.app_id }, `/build/ios/register/${encodeURIComponent(token)}/icon`)
-  const expiresAt = formatPhoneTimestamp(claims.exp * 1000)
-  const remaining = formatTimeRemaining(claims.exp)
-  const expiryFooter = expiresAt
-    ? `Delivered via Capgo · Link expires ${expiresAt}${remaining ? ` (${remaining})` : ''}`
-    : 'Delivered via Capgo'
+  const expiryFooter = formatRegistrationExpiryFooter(claims.exp)
   return phonePageResponse({
     title: `Register this iPhone for ${app.name}`,
     badge: 'iPhone Setup',

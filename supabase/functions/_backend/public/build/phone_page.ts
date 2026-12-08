@@ -275,22 +275,50 @@ h1{font-size:21px;font-weight:700;line-height:1.28;letter-spacing:-.02em;margin:
 .footer{text-align:center;font-size:12.5px;color:var(--subtle);margin:16px 0 0}
 `
 
+function renderAppBadges(badges: string[] | undefined): string {
+  if (!badges?.length)
+    return ''
+  const items = badges.map((badge, index) => {
+    const cls = index === 0 ? 'badge primary' : 'badge'
+    return `<span class="${cls}">${escapeHtml(badge)}</span>`
+  }).join('')
+  return `<div class="badges">${items}</div>`
+}
+
 function renderAppHeader(app: PhonePageAppInfo): string {
   const icon = app.iconUrl
     ? `<div class="app-icon"><img src="${escapeHtml(app.iconUrl)}" alt="${escapeHtml(app.name)} icon"></div>`
     : `<div class="app-icon" aria-hidden="true">${escapeHtml(appMonogram(app.name))}</div>`
   const subtitle = app.subtitle ? `<p class="app-id">${escapeHtml(app.subtitle)}</p>` : ''
-  const badges = app.badges?.length
-    ? `<div class="badges">${app.badges.map((badge, index) => `<span class="badge${index === 0 ? ' primary' : ''}">${escapeHtml(badge)}</span>`).join('')}</div>`
-    : ''
+  const badges = renderAppBadges(app.badges)
   return `<div class="app-header">${icon}<div class="app-meta"><p class="app-name">${escapeHtml(app.name)}</p>${subtitle}${badges}</div></div>`
 }
 
 function renderDetails(details: PhonePageDetail[]): string {
-  const rows = details
-    .map(detail => `<div class="detail-row"><span class="detail-label">${escapeHtml(detail.label)}</span><span class="detail-value${detail.mono ? ' mono' : ''}">${escapeHtml(detail.value)}</span></div>`)
-    .join('')
+  const rows = details.map((detail) => {
+    const valueClass = detail.mono ? 'detail-value mono' : 'detail-value'
+    return `<div class="detail-row"><span class="detail-label">${escapeHtml(detail.label)}</span><span class="${valueClass}">${escapeHtml(detail.value)}</span></div>`
+  }).join('')
   return `<div class="details">${rows}</div>`
+}
+
+function renderActions(actions: PhonePageAction[] | undefined): string {
+  if (!actions?.length)
+    return ''
+  const buttons = actions.map((action) => {
+    const cls = action.secondary ? 'btn secondary' : 'btn'
+    const icon = action.icon ? ACTION_ICONS[action.icon] : ''
+    return `<a class="${cls}" href="${escapeHtml(action.href)}">${icon}<span>${escapeHtml(action.label)}</span></a>`
+  }).join('')
+  return `<div class="actions">${buttons}</div>`
+}
+
+function renderSteps(steps: string[] | undefined, title: string | undefined): string {
+  if (!steps?.length)
+    return ''
+  const heading = title ? `<p class="steps-title">${escapeHtml(title)}</p>` : ''
+  const items = steps.map(step => `<li><span>${escapeHtml(step)}</span></li>`).join('')
+  return `<div class="steps-box">${heading}<ol class="steps">${items}</ol></div>`
 }
 
 export function renderPhonePage(input: PhonePageInput): string {
@@ -301,15 +329,8 @@ export function renderPhonePage(input: PhonePageInput): string {
     ? `<div class="tone-row"><span class="tone-pill">${TONE_ICONS[tone]}</span><h1>${escapeHtml(input.heading)}</h1></div>`
     : `<h1>${escapeHtml(input.heading)}</h1>`
   const details = input.details?.length ? renderDetails(input.details) : ''
-  const actions = input.actions?.length
-    ? `<div class="actions">${input.actions.map((action) => {
-      const icon = action.icon ? ACTION_ICONS[action.icon] : ''
-      return `<a class="btn${action.secondary ? ' secondary' : ''}" href="${escapeHtml(action.href)}">${icon}<span>${escapeHtml(action.label)}</span></a>`
-    }).join('')}</div>`
-    : ''
-  const steps = input.steps?.length
-    ? `<div class="steps-box">${input.stepsTitle ? `<p class="steps-title">${escapeHtml(input.stepsTitle)}</p>` : ''}<ol class="steps">${input.steps.map(step => `<li><span>${escapeHtml(step)}</span></li>`).join('')}</ol></div>`
-    : ''
+  const actions = renderActions(input.actions)
+  const steps = renderSteps(input.steps, input.stepsTitle)
   const note = input.note ? `<p class="note">${escapeHtml(input.note)}</p>` : ''
   const footer = input.footer ? `<p class="footer">${escapeHtml(input.footer)}</p>` : ''
 

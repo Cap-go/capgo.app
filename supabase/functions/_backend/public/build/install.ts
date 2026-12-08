@@ -102,6 +102,23 @@ async function iosBundleId(c: Context, appId: string): Promise<string> {
   }
 }
 
+function requireInstallableOutput(
+  output: SavedBuildOutput | undefined,
+  platform: 'ios' | 'android',
+  appId: string,
+  jobId: string,
+): SavedBuildOutput {
+  if (!output) {
+    const message = platform === 'ios'
+      ? 'This build kept no installable app, or its file expired. Build again with build_options {"iosDistribution":"ad_hoc","outputUploadEnabled":true} (iPhones must be registered first: capgo_get_ios_device_registration_link).'
+      : 'This build kept no installable app, or its file expired. Build again with build_options {"outputUploadEnabled":true} (no keystore yet? capgo_setup_android_signing creates one).'
+    quickError(404, 'no_saved_app', message, { app_id: appId, job_id: jobId }, undefined, { alert: false })
+  }
+  if (platform === 'android' && output.kind !== 'android_apk')
+    quickError(409, 'not_installable', 'This Android build saved only an App Bundle (.aab), which phones cannot install. Build again with build_options {"outputUploadEnabled":true}: Capgo builds keep the APK next to the AAB.', { app_id: appId, job_id: jobId }, undefined, { alert: false })
+  return output
+}
+
 export async function createInstallLink(c: Context, body: { app_id?: unknown, job_id?: unknown }): Promise<Response> {
   const appId = typeof body.app_id === 'string' ? body.app_id.trim() : ''
   const jobId = typeof body.job_id === 'string' ? body.job_id.trim() : ''
@@ -127,34 +144,30 @@ export async function createInstallLink(c: Context, body: { app_id?: unknown, jo
   const liveStatus = lookup?.status ?? build.status
   if (!FINISHED_BUILD_STATUSES.has(build.status) && !FINISHED_BUILD_STATUSES.has(liveStatus))
     quickError(409, 'build_not_finished', `This build is ${liveStatus}; an install link exists once it succeeded. Check it with capgo_get_build_status.`, { app_id: appId, job_id: jobId, status: liveStatus }, undefined, { alert: false })
-  const output = lookup?.output
-  if (!output) {
-    quickError(404, 'no_saved_app', platform === 'ios'
-      ? 'This build kept no installable app, or its file expired. Build again with build_options {"iosDistribution":"ad_hoc","outputUploadEnabled":true} (iPhones must be registered first: capgo_get_ios_device_registration_link).'
-      : 'This build kept no installable app, or its file expired. Build again with build_options {"outputUploadEnabled":true} (no keystore yet? capgo_setup_android_signing creates one).', { app_id: appId, job_id: jobId }, undefined, { alert: false })
-  }
-  if (platform === 'android' && output.kind !== 'android_apk')
-    quickError(409, 'not_installable', 'This Android build saved only an App Bundle (.aab), which phones cannot install. Build again with build_options {"outputUploadEnabled":true}: Capgo builds keep the APK next to the AAB.', { app_id: appId, job_id: jobId }, undefined, { alert: false })
+  const output = requireInstallableOutput(lookup?.output, platform, appId, jobId)
   const exp = Math.floor(new Date(output.expires_at).getTime() / 1000)
-  const token = await createSignedLinkToken<InstallClaims>(signedLinkSecret(c), 'build_install', {
+  const claims: InstallClaims = {
     app_id: appId,
     job_id: jobId,
     platform,
     bundle_id: platform === 'ios' ? await iosBundleId(c, appId) : appId,
     title: (build.name?.trim() || appId).slice(0, 100),
-    ...(build.owner_org ? { owner_org: build.owner_org } : {}),
-  }, exp)
+  }
+  if (build.owner_org)
+    claims.owner_org = build.owner_org
+  const token = await createSignedLinkToken<InstallClaims>(signedLinkSecret(c), 'build_install', claims, exp)
   cloudlog({ requestId: c.get('requestId'), message: 'Build install link created', app_id: appId, job_id: jobId, platform })
   const url = installBase(c, token)
+  const instructions = platform === 'ios'
+    ? 'Open the link on a registered iPhone in Safari and tap Install. On iOS 16+, enable Settings > Privacy & Security > Developer Mode the first time.'
+    : 'Open the link on the Android phone and tap Download, then open the APK and allow installs from this browser when asked.'
   return c.json({
     app_id: appId,
     job_id: jobId,
     platform,
     url,
     expires_at: output.expires_at,
-    instructions: platform === 'ios'
-      ? 'Open the link on a registered iPhone in Safari and tap Install. On iOS 16+, enable Settings > Privacy & Security > Developer Mode the first time.'
-      : 'Open the link on the Android phone and tap Download, then open the APK and allow installs from this browser when asked.',
+    instructions,
   })
 }
 
@@ -291,6 +304,42 @@ export function buildInstallManifest(input: { ipaUrl: string, bundleId: string, 
 `
 }
 
+function formatInstallExpiry(expSeconds: number): string {
+  const expiresAt = formatPhoneTimestamp(expSeconds * 1000)
+  if (!expiresAt)
+    return new Date(expSeconds * 1000).toUTCString()
+  const remaining = formatTimeRemaining(expSeconds)
+  if (!remaining)
+    return expiresAt
+  if (expSeconds - Date.now() / 1000 >= 48 * 3600) {
+    const dateOnly = expiresAt.split(' · ')[0] ?? expiresAt
+    return `${dateOnly} (${remaining})`
+  }
+  return `${expiresAt} (${remaining})`
+}
+
+function buildInstallDetails(input: {
+  platform: 'ios' | 'android'
+  distribution: string
+  modeLabel: string | null
+  builtLabel: string | null
+  expiresValue: string
+  jobId: string
+}): PhonePageDetail[] {
+  const distributionValue = input.modeLabel ? `${input.distribution} · ${input.modeLabel}` : input.distribution
+  const details: PhonePageDetail[] = [
+    { label: 'Platform', value: input.platform === 'ios' ? 'iOS (.ipa)' : 'Android (.apk)' },
+    { label: 'Distribution', value: distributionValue },
+  ]
+  if (input.builtLabel)
+    details.push({ label: 'Built', value: input.builtLabel })
+  details.push(
+    { label: 'Expires', value: input.expiresValue },
+    { label: 'Build ID', value: input.jobId, mono: true },
+  )
+  return details
+}
+
 export async function installPage(c: Context, token: string): Promise<Response> {
   const verified = await verifyInstallToken(c, token)
   if (!verified.ok)
@@ -305,34 +354,28 @@ export async function installPage(c: Context, token: string): Promise<Response> 
   const iconUrl = resolveAppIconUrl(c, meta?.iconUrl, { orgId: meta?.ownerOrg ?? null, appId: claims.app_id }, `/build/install/${encodeURIComponent(token)}/icon`)
   const modeLabel = formatBuildMode(meta?.buildMode)
   const builtLabel = meta?.builtAt ? formatPhoneTimestamp(meta.builtAt) : null
-  const expiresAt = formatPhoneTimestamp(claims.exp * 1000)
-  const remaining = formatTimeRemaining(claims.exp)
-  const expiresValue = expiresAt
-    ? (remaining && claims.exp - Date.now() / 1000 >= 48 * 3600
-        ? `${expiresAt.split(' · ')[0]} (${remaining})`
-        : `${expiresAt}${remaining ? ` (${remaining})` : ''}`)
-    : new Date(claims.exp * 1000).toUTCString()
+  const expiresValue = formatInstallExpiry(claims.exp)
+  const isIos = claims.platform === 'ios'
+  const distribution = isIos ? formatIosDistribution(meta?.iosDistribution) : 'Direct APK'
+  const badges = [isIos ? `iOS · ${distribution}` : 'Android · APK']
+  if (modeLabel)
+    badges.push(modeLabel)
+  const details = buildInstallDetails({
+    platform: claims.platform,
+    distribution,
+    modeLabel,
+    builtLabel,
+    expiresValue,
+    jobId: claims.job_id,
+  })
+  const app = { name: displayName, subtitle: claims.bundle_id, iconUrl, badges }
 
-  if (claims.platform === 'ios') {
+  if (isIos) {
     const manifestUrl = `${base}/manifest.plist`
-    const distLabel = formatIosDistribution(meta?.iosDistribution)
-    const badges = [`iOS · ${distLabel}`, ...(modeLabel ? [modeLabel] : [])]
-    const details: PhonePageDetail[] = [
-      { label: 'Platform', value: 'iOS (.ipa)' },
-      { label: 'Distribution', value: modeLabel ? `${distLabel} · ${modeLabel}` : distLabel },
-      ...(builtLabel ? [{ label: 'Built', value: builtLabel }] : []),
-      { label: 'Expires', value: expiresValue },
-      { label: 'Build ID', value: claims.job_id, mono: true },
-    ]
     return phonePageResponse({
       title: `Install ${displayName}`,
       badge: 'Direct Install',
-      app: {
-        name: displayName,
-        subtitle: claims.bundle_id,
-        iconUrl,
-        badges,
-      },
+      app,
       heading: 'Ready to install',
       intro: 'Tap Install below, then confirm in the iOS prompt. The app will appear directly on your Home Screen.',
       details,
@@ -347,23 +390,10 @@ export async function installPage(c: Context, token: string): Promise<Response> 
     })
   }
 
-  const badges = ['Android · APK', ...(modeLabel ? [modeLabel] : [])]
-  const details: PhonePageDetail[] = [
-    { label: 'Platform', value: 'Android (.apk)' },
-    { label: 'Distribution', value: modeLabel ? `Direct APK · ${modeLabel}` : 'Direct APK' },
-    ...(builtLabel ? [{ label: 'Built', value: builtLabel }] : []),
-    { label: 'Expires', value: expiresValue },
-    { label: 'Build ID', value: claims.job_id, mono: true },
-  ]
   return phonePageResponse({
     title: `Install ${displayName}`,
     badge: 'Direct Download',
-    app: {
-      name: displayName,
-      subtitle: claims.bundle_id,
-      iconUrl,
-      badges,
-    },
+    app,
     heading: 'Ready to download',
     intro: 'Download the APK directly to your Android phone to install this build without Google Play.',
     details,
