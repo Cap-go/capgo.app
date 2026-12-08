@@ -82,14 +82,14 @@ it.each([
     source: { coupon: sourceForm === 'id' ? original.id : sourceForm === 'unexpanded' ? withoutExpandedFields(original) : original },
   } as Stripe.Discount
   const [first] = await replacementDiscounts(stripe as any, [discount], 'eur', startsAt, false)
-  expect(first).toEqual({ params: { coupon: 'currency_di_original_eur' }, end })
+  expect(first).toEqual({ params: { coupon: 'currency_di_original_eur' }, previewParams: { coupon: 'currency_di_original_eur' }, end })
   const copied = coupons.get('currency_di_original_eur')!
   const nextDiscount = {
     ...discount, id: 'di_replacement', end: null,
     source: { coupon: withoutExpandedFields(copied) },
   } as Stripe.Discount
   const [second] = await replacementDiscounts(stripe as any, [nextDiscount], 'usd', startsAt + 86400, false)
-  expect(second).toEqual({ params: { coupon: 'currency_di_replacement_usd' }, end })
+  expect(second).toEqual({ params: { coupon: 'currency_di_replacement_usd' }, previewParams: { coupon: 'currency_di_replacement_usd' }, end })
   for (const coupon of [copied, coupons.get('currency_di_replacement_usd')!]) {
     expect(coupon).toMatchObject({ currency: 'usd', amount_off: 1000, currency_options: original.currency_options, applies_to: original.applies_to })
     expect(coupon.metadata?.capgo_discount_end ?? null).toBe(end ? String(end) : null)

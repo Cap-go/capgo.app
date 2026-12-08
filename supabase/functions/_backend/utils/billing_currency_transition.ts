@@ -32,27 +32,36 @@ function cleanAddress(address?: Stripe.Address | null): Stripe.AddressParam | un
   return Object.keys(cleaned).length ? cleaned : undefined
 }
 
-function previewCustomerDetails(customer: Stripe.Customer, paymentMethod: Stripe.PaymentMethod | null): { details?: Stripe.InvoiceCreatePreviewParams.CustomerDetails, hasTaxLocation: boolean } {
+function previewAddress(customer: Stripe.Customer, paymentMethod: Stripe.PaymentMethod | null): Stripe.AddressParam | undefined {
   const billingAddress = cleanAddress(customer.address)
+  if (billingAddress?.country)
+    return billingAddress
   const paymentAddress = cleanAddress(paymentMethod?.billing_details?.address)
   // For US addresses, Stripe Tax requires a postal code and rejects a country-only fallback over ip_address.
-  const usablePaymentAddress = paymentAddress?.country && (paymentAddress.country !== 'US' || paymentAddress.postal_code)
-    ? paymentAddress
-    : undefined
-  const inferredLocation = !customer.tax?.ip_address && customer.tax?.location?.country && customer.tax.location.country !== 'US'
-    ? { country: customer.tax.location.country, ...(customer.tax.location.state ? { state: customer.tax.location.state } : {}) }
-    : undefined
-  const address = (billingAddress?.country ? billingAddress : undefined) ?? usablePaymentAddress ?? inferredLocation
+  if (paymentAddress?.country && (paymentAddress.country !== 'US' || paymentAddress.postal_code))
+    return paymentAddress
+  const location = customer.tax?.location
+  if (!customer.tax?.ip_address && location?.country && location.country !== 'US')
+    return { country: location.country, ...(location.state ? { state: location.state } : {}) }
+  return undefined
+}
+
+function previewTaxIds(customer: Stripe.Customer): Stripe.InvoiceCreatePreviewParams.CustomerDetails.TaxId[] {
+  return (customer.tax_ids?.data ?? [])
+    .filter((taxId): taxId is Stripe.TaxId & { type: Stripe.InvoiceCreatePreviewParams.CustomerDetails.TaxId.Type } =>
+      taxId.type !== 'unknown' && !!taxId.value)
+    .slice(0, 5)
+    .map(taxId => ({ type: taxId.type, value: taxId.value }))
+}
+
+function previewCustomerDetails(customer: Stripe.Customer, paymentMethod: Stripe.PaymentMethod | null): { details?: Stripe.InvoiceCreatePreviewParams.CustomerDetails, hasTaxLocation: boolean } {
+  const address = previewAddress(customer, paymentMethod)
   const shippingAddress = cleanAddress(customer.shipping?.address)
   const shipping = customer.shipping?.name && shippingAddress?.country
     ? { name: customer.shipping.name, address: shippingAddress, ...(customer.shipping.phone ? { phone: customer.shipping.phone } : {}) }
     : undefined
   const tax = customer.tax?.ip_address ? { ip_address: customer.tax.ip_address } : undefined
-  const taxIds = (customer.tax_ids?.data ?? [])
-    .filter((taxId): taxId is Stripe.TaxId & { type: Stripe.InvoiceCreatePreviewParams.CustomerDetails.TaxId.Type } =>
-      taxId.type !== 'unknown' && !!taxId.value)
-    .slice(0, 5)
-    .map(taxId => ({ type: taxId.type, value: taxId.value }))
+  const taxIds = previewTaxIds(customer)
   const details: Stripe.InvoiceCreatePreviewParams.CustomerDetails = {
     ...(address ? { address } : {}),
     ...(shipping ? { shipping } : {}),
@@ -64,6 +73,36 @@ function previewCustomerDetails(customer: Stripe.Customer, paymentMethod: Stripe
     details: Object.keys(details).length ? details : undefined,
     hasTaxLocation: Boolean(address?.country || shipping?.address?.country || tax?.ip_address),
   }
+}
+
+function previewCouponParams(discounts: Array<{ previewParams: { coupon: string } | null }>): Array<{ coupon: string }> {
+  return discounts
+    .map(discount => discount.previewParams)
+    .filter((discount): discount is { coupon: string } => discount !== null)
+}
+
+function buildDiscountPhases(
+  currency: string,
+  startsAt: number,
+  ends: number[],
+  items: Stripe.SubscriptionCreateParams.Item[],
+  discounts: Array<{ params: { discount: string } | { coupon: string }, end: number | null }>,
+  itemDiscounts: Array<Array<{ params: { discount: string } | { coupon: string }, end: number | null }>>,
+  metadata: Record<string, string>,
+  defaultTaxRates: Stripe.SubscriptionCreateParams['default_tax_rates'],
+): Stripe.SubscriptionScheduleCreateParams.Phase[] {
+  return [...ends, null].map((end, index) => {
+    const start = index ? ends[index - 1] : startsAt
+    const active = (discount: { end: number | null }) => !discount.end || discount.end > start
+    return {
+      currency,
+      items: items.map((item, itemIndex) => ({ ...item, discounts: itemDiscounts[itemIndex].filter(active).map(discount => discount.params) })),
+      discounts: discounts.filter(active).map(discount => discount.params),
+      ...(end ? { end_date: end } : { duration: { interval: 'month', interval_count: 1 } }),
+      proration_behavior: 'none', billing_cycle_anchor: 'automatic', metadata,
+      default_tax_rates: defaultTaxRates,
+    }
+  })
 }
 
 async function replacementParams(c: Context, ctx: InAppBillingContext, subscription: Stripe.Subscription, currency: string, now?: number) {
@@ -99,6 +138,7 @@ async function replacementParams(c: Context, ctx: InAppBillingContext, subscript
     return { price: price.id, ...(item.quantity == null ? {} : { quantity: item.quantity }), ...(item.tax_rates?.length ? { tax_rates: item.tax_rates.map(rate => rate.id) } : {}), discounts: itemDiscounts[index].map(discount => discount.params) }
   }))
   const metadata = Object.fromEntries(Object.entries(subscription.metadata).filter(([key]) => !key.startsWith('capgo_currency_') && !key.startsWith('capgo_trial_')))
+  const replacementMetadata = { ...metadata, [CURRENCY_REPLACES_KEY]: subscription.id }
   const params: Stripe.SubscriptionCreateParams = {
     customer: ctx.customerId, currency, items,
     collection_method: subscription.collection_method,
@@ -109,7 +149,7 @@ async function replacementParams(c: Context, ctx: InAppBillingContext, subscript
     ...(subscription.default_tax_rates?.length ? { default_tax_rates: subscription.default_tax_rates.map(rate => rate.id) } : {}),
     discounts: discounts.map(discount => discount.params),
     proration_behavior: 'none',
-    metadata: { ...metadata, [CURRENCY_REPLACES_KEY]: subscription.id },
+    metadata: replacementMetadata,
   }
   const ends = [...new Set([...discounts, ...itemDiscounts.flat()].flatMap(discount => discount.end ? [discount.end] : []))].sort((a, b) => a - b)
   // Schedules cannot pin a legacy default_source. Refuse in the preview before
@@ -118,30 +158,17 @@ async function replacementParams(c: Context, ctx: InAppBillingContext, subscript
     throw simpleError('billing_currency_payment_method_required', 'Update your saved card in Payment method before changing currency.')
   if (ends.length > 9)
     throw simpleError('billing_discount_unavailable', 'Too many discount expiration dates to schedule this change.')
-  const phases: Stripe.SubscriptionScheduleCreateParams.Phase[] = [...ends, null].map((end, index) => {
-    const start = index ? ends[index - 1] : startsAt
-    const active = (discount: { end: number | null }) => !discount.end || discount.end > start
-    return {
-      currency,
-      items: items.map((item, itemIndex) => ({ ...item, discounts: itemDiscounts[itemIndex].filter(active).map(discount => discount.params) })),
-      discounts: discounts.filter(active).map(discount => discount.params),
-      ...(end ? { end_date: end } : { duration: { interval: 'month', interval_count: 1 } }),
-      proration_behavior: 'none', billing_cycle_anchor: 'automatic', metadata: { ...metadata, [CURRENCY_REPLACES_KEY]: subscription.id },
-      default_tax_rates: params.default_tax_rates,
-    }
-  })
-  const previewDiscounts = [...discounts, ...inheritedCustomerDiscounts]
-    .map(discount => discount.previewParams)
-    .filter((discount): discount is { coupon: string } => discount !== null)
+  const phases = ends.length
+    ? buildDiscountPhases(currency, startsAt, ends, items, discounts, itemDiscounts, replacementMetadata, params.default_tax_rates)
+    : null
+  const previewDiscounts = previewCouponParams([...discounts, ...inheritedCustomerDiscounts])
   const previewItems = items.map((item, index) => ({
     ...item,
-    discounts: itemDiscounts[index]
-      .map(discount => discount.previewParams)
-      .filter((discount): discount is { coupon: string } => discount !== null),
+    discounts: previewCouponParams(itemDiscounts[index]),
   }))
   return {
     params,
-    phases: ends.length ? phases : null,
+    phases,
     previewCustomer: previewCustomerDetails(customer, paymentMethod),
     previewDiscounts,
     previewItems,
