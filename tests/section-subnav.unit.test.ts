@@ -146,6 +146,7 @@ describe('SectionSubNav component', () => {
     expect(trigger?.textContent).toContain('Members')
     expect(document.body.querySelector('[data-test="section-subnav-menu"]')).toBeNull()
 
+    trigger?.focus()
     trigger?.click()
     await nextTick()
     await nextTick()
@@ -153,19 +154,36 @@ describe('SectionSubNav component', () => {
     const menu = document.body.querySelector<HTMLElement>('[data-test="section-subnav-menu"]')
     expect(menu).not.toBeNull()
     expect(menu?.style.maxHeight).toMatch(/^\d+px$/)
-    expect(menu?.querySelector('[aria-current="page"]')?.getAttribute('aria-label')).toBe('Members')
+    const activeMenuButton = menu?.querySelector<HTMLButtonElement>('[aria-current="page"]')
+    expect(activeMenuButton?.getAttribute('aria-label')).toBe('Members')
+    // Opening the teleported menu moves focus directly to the active item so Tab walks menu items first.
+    expect(document.activeElement).toBe(activeMenuButton)
 
-    // Escape closes the mobile menu.
+    // Moving focus to another item inside the teleported menu keeps the picker open.
+    const groupsButton = menu?.querySelector<HTMLButtonElement>('button[aria-label="Groups"]')
+    expect(groupsButton).not.toBeNull()
+    activeMenuButton?.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: groupsButton }))
+    groupsButton?.focus()
+    await nextTick()
+    expect(document.body.querySelector('[data-test="section-subnav-menu"]')).not.toBeNull()
+    expect(document.activeElement).toBe(groupsButton)
+
+    // Escape closes the mobile menu and restores focus to the trigger.
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await nextTick()
     expect(document.body.querySelector('[data-test="section-subnav-menu"]')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
 
-    // Backdrop click closes the menu and restores focus to the trigger.
+    // Backdrop pointer-down prevents focus loss so click closes the menu and restores focus to the trigger.
     trigger?.click()
     await nextTick()
     await nextTick()
     const backdrop = document.body.querySelector<HTMLButtonElement>('[data-test="section-subnav-backdrop"]')
     expect(backdrop).not.toBeNull()
+    const mousedownEvent = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    backdrop?.dispatchEvent(mousedownEvent)
+    expect(mousedownEvent.defaultPrevented).toBe(true)
+    expect(document.body.querySelector('[data-test="section-subnav-menu"]')).not.toBeNull()
     backdrop?.click()
     await nextTick()
     expect(document.body.querySelector('[data-test="section-subnav-menu"]')).toBeNull()

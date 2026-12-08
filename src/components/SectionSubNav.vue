@@ -59,8 +59,13 @@ async function toggleMobile() {
   mobileOpen.value = true
   placeMobileMenu()
   await nextTick()
+  if (!mobileOpen.value)
+    return
   syncMobileMenuWidth()
   placeMobileMenu()
+  const focusTarget = mobileMenu.value?.querySelector<HTMLButtonElement>('button[aria-current="page"]')
+    ?? mobileMenu.value?.querySelector<HTMLButtonElement>('button')
+  focusTarget?.focus()
 }
 
 async function revealActiveDesktopItem() {
@@ -274,6 +279,7 @@ onBeforeUnmount(() => {
         data-test="section-subnav-backdrop"
         class="fixed inset-0 z-40 border-0 bg-slate-900/25 p-0 dark:bg-slate-950/45"
         aria-hidden="true"
+        @mousedown.prevent
         @click="closeMobile(true)"
       />
 

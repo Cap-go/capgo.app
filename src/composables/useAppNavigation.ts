@@ -41,6 +41,13 @@ import {
 const spoofed = ref(isSpoofed())
 const spoofLoading = ref(false)
 const logAsInput = ref('')
+// Monotonic token shared across navigation surfaces so an older async
+// Dashboard catalog check cannot open a dialog after a newer selection.
+let navigationRequestId = 0
+
+function cancelPendingNavigation() {
+  navigationRequestId += 1
+}
 
 // Capacitor WebViews do not reliably hand window.open to the system browser.
 function openExternalUrl(url: string) {
@@ -252,6 +259,8 @@ export function useAppNavigation(options: { onNavigate?: () => void } = {}) {
     if (isSpoofTab(tab) && spoofLoading.value)
       return
 
+    const requestId = ++navigationRequestId
+    const initialRouteKey = route.fullPath ?? route.path
     const onboardingUserId = main.user?.id ?? main.auth?.id
     const gettingStartedAppId = route.name === '/app/[app].getting-started' && typeof route.params.app === 'string'
       ? route.params.app
@@ -263,8 +272,11 @@ export function useAppNavigation(options: { onNavigate?: () => void } = {}) {
       : getOnboardingResumeAppId(onboardingUserId)
     // Only Dashboard triggers the setup confirmation; keep API keys and other
     // destinations independent of the app catalog lookup.
-    if (!onboardingResumeAppId && tab.key === '/dashboard' && !canExploreOnboardingDashboard(onboardingUserId))
+    if (!onboardingResumeAppId && tab.key === '/dashboard' && !canExploreOnboardingDashboard(onboardingUserId)) {
       onboardingResumeAppId = await resolvePendingSetupAppId()
+      if (requestId !== navigationRequestId || (route.fullPath ?? route.path) !== initialRouteKey)
+        return
+    }
     const requiresOnboardingExplorationConfirmation = shouldConfirmOnboardingDashboardExploration({
       destination: tab.key,
       resumeAppId: onboardingResumeAppId,
@@ -356,6 +368,7 @@ export function useAppNavigation(options: { onNavigate?: () => void } = {}) {
     tabs,
     menuTabs,
     openTab,
+    cancelPendingNavigation,
     isTabActive,
     tabLabel,
     spoofLoading,

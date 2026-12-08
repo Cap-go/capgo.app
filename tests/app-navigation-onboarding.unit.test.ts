@@ -192,6 +192,30 @@ describe('openTab during app setup', () => {
     expect(canExploreOnboardingDashboard(main.auth!.id)).toBe(false)
   })
 
+  it('discards a pending Dashboard confirmation when another destination is selected before the catalog resolves', async () => {
+    apps.splice(0, apps.length)
+    orgState.appsCatalogLoading = true
+    const nav = setup()
+
+    const pendingDashboard = nav.openTab({ label: 'dashboard', key: '/dashboard' })
+    await Promise.resolve()
+
+    // User switches to API keys while Dashboard is still waiting for the app catalog.
+    await nav.openTab({ label: 'api-keys', key: '/apikeys' })
+    expect(mocks.push).toHaveBeenCalledTimes(1)
+    expect(mocks.push).toHaveBeenLastCalledWith('/apikeys')
+
+    // Catalog later resolves with a pending onboarding app; stale Dashboard must not open its dialog or navigate.
+    apps.push({ app_id: 'com.example.app', need_onboarding: true })
+    orgState.appsCatalogLoading = false
+    orgState.appsCatalogVersion += 1
+    await pendingDashboard
+
+    expect(mocks.openDialog).not.toHaveBeenCalled()
+    expect(mocks.push).toHaveBeenCalledTimes(1)
+    expect(mocks.push).toHaveBeenLastCalledWith('/apikeys')
+  })
+
   it('does not hang when a cold catalog failure leaves awaitInitialLoad unsettled, and falls back to querying apps', async () => {
     apps.splice(0, apps.length)
     orgState.appsCatalogLoading = true

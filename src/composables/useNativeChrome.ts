@@ -144,7 +144,7 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
   const organizationStore = useOrganizationStore()
   const dialogStore = useDialogV2Store()
   const isDark = useMediaQuery('(prefers-color-scheme: dark)')
-  const { tabs, openTab, tabLabel } = useAppNavigation()
+  const { tabs, openTab, cancelPendingNavigation, tabLabel } = useAppNavigation()
   const listeners: PluginListenerHandle[] = []
   let active = false
   let mounted = false
@@ -277,12 +277,17 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
   // Tabs switch roots in place, so back never walks through previously visited tabs.
   async function openRoot(path: string, tab?: Tab) {
     try {
-      if (route.path === path)
+      if (route.path === path) {
+        cancelPendingNavigation()
         return
-      if (tab)
+      }
+      if (tab) {
         await openTab(tab, { replace: true })
-      else
+      }
+      else {
+        cancelPendingNavigation()
         await router.replace(path)
+      }
     }
     finally {
       // Tapping a tab selects it natively; restore the tab for the real route.
