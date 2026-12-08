@@ -1464,8 +1464,12 @@ async function submitManualUrl() {
   }
 
   if (!isNativePlatform) {
-    toast.success(t('scan-opening', { name: new URL(submittedUrl).host }))
-    window.location.assign(submittedUrl)
+    // Only ever navigate to an http(s) URL, re-checked here at the redirect itself.
+    const target = parseSafeUrl(submittedUrl)
+    if (target?.protocol !== 'https:' && target?.protocol !== 'http:')
+      return
+    toast.success(t('scan-opening', { name: target.host }))
+    window.location.assign(target.href)
     return
   }
 
