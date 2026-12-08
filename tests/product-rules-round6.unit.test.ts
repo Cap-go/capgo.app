@@ -187,6 +187,11 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
+async function flushAsync() {
+  await new Promise(resolve => setTimeout(resolve, 0))
+  await nextTick()
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   orgState.currentOrganization = { gid: 'org-1' }
@@ -286,7 +291,7 @@ describe('product rules round 6 frontend guards', () => {
 
     // Late resolution of bundle 1 must not clobber bundle 2.
     firstBundle.resolve({ data: { id: 1, app_id: 'com.example.app', name: '1.0.0', manifest_count: 10, session_key: null }, error: null })
-    await nextTick()
+    await flushAsync()
     expect(container.querySelector('[data-test="preview-frame"]')?.getAttribute('data-version')).toBe('2')
 
     // Navigating to an invalid bundle id must clear stale bundle and show not-found.
@@ -339,7 +344,7 @@ describe('product rules round 6 frontend guards', () => {
     })
 
     firstChannel.resolve({ data: { id: 10, app_id: 'com.example.app', name: 'prod', version: { id: 1, name: '1.0.0', manifest_count: 5, session_key: null } }, error: null })
-    await nextTick()
+    await flushAsync()
     expect(container.querySelector('[data-test="preview-frame"]')?.getAttribute('data-channel')).toBe('20')
   })
 
@@ -530,7 +535,7 @@ describe('product rules round 6 frontend guards', () => {
 
     // Late resolution of channel 10 must not restore stale channel state.
     channel10.resolve({ data: { id: 10, name: 'prod' }, error: null })
-    await nextTick()
+    await flushAsync()
     expect(container.querySelector('[data-test="channel-subpage"]')?.getAttribute('data-channel')).toBe('none')
   })
 })
