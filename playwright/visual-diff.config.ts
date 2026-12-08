@@ -27,6 +27,11 @@ async function prepareSecurityUpdatesNotificationsSection(page: Page, viewport: 
 async function prepareSecurityUpdatesObserveTab(page: Page, viewport: { width: number, height: number }) {
   await page.setViewportSize(viewport)
   await dismissRemindMeLater(page)
+  const mobileSubNavTrigger = page.locator('[data-test="app-section-subnav"] [data-test="section-subnav-trigger"]')
+  if (await mobileSubNavTrigger.isVisible().catch(() => false)) {
+    await mobileSubNavTrigger.click()
+    await page.locator('[data-test="section-subnav-menu"]').waitFor({ state: 'visible', timeout: 15_000 })
+  }
   const securityTab = page.getByRole('button', { name: /security updates/i })
   if (await securityTab.isVisible().catch(() => false)) {
     await securityTab.scrollIntoViewIfNeeded()

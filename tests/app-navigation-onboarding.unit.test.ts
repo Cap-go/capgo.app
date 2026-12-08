@@ -79,6 +79,7 @@ vi.mock('~/stores/organization', () => ({
 
 interface AppNavigation {
   openTab: (tab: { label: string, key: string }) => Promise<unknown>
+  cancelPendingNavigation: () => void
 }
 // The composable imports `~icons/*`, which the backend typecheck (it covers tests/) cannot resolve.
 const appNavigationModule = '../src/composables/useAppNavigation.ts'
@@ -214,6 +215,25 @@ describe('openTab during app setup', () => {
     expect(mocks.openDialog).not.toHaveBeenCalled()
     expect(mocks.push).toHaveBeenCalledTimes(1)
     expect(mocks.push).toHaveBeenLastCalledWith('/apikeys')
+  })
+
+  it('discards a pending Dashboard confirmation when cancelPendingNavigation is called (e.g. native Back)', async () => {
+    apps.splice(0, apps.length)
+    orgState.appsCatalogLoading = true
+    const nav = setup()
+
+    const pendingDashboard = nav.openTab({ label: 'dashboard', key: '/dashboard' })
+    await Promise.resolve()
+
+    nav.cancelPendingNavigation()
+
+    apps.push({ app_id: 'com.example.app', need_onboarding: true })
+    orgState.appsCatalogLoading = false
+    orgState.appsCatalogVersion += 1
+    await pendingDashboard
+
+    expect(mocks.openDialog).not.toHaveBeenCalled()
+    expect(mocks.push).not.toHaveBeenCalled()
   })
 
   it('keeps Dashboard active when an earlier navigation finishes during the Dashboard catalog wait', async () => {

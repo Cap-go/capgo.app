@@ -184,6 +184,7 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
     const entry = segmentSources.value.find(item => groupId.startsWith(item.prefix))
     if (!entry)
       return
+    cancelPendingNavigation()
     const navigated = nextNavigation(router)
     entry.source.select(groupId.slice(entry.prefix.length), id)
     await navigated
@@ -262,6 +263,7 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
       return
     }
     if (index === orgs.length) {
+      cancelPendingNavigation()
       await router.push('/settings/organization')
       return
     }
@@ -270,8 +272,10 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
       return
     organizationStore.setCurrentOrganization(org.gid)
     // Tab roots reload for the new organization; deeper pages belong to the old one.
-    if (!ROOT_PATHS.includes(route.path))
+    if (!ROOT_PATHS.includes(route.path)) {
+      cancelPendingNavigation()
       await router.replace('/apps')
+    }
   }
 
   // Tabs switch roots in place, so back never walks through previously visited tabs.
@@ -298,6 +302,7 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
   async function goBack() {
     if (!showBack.value)
       return
+    cancelPendingNavigation()
     if (!router.options.history.state.back) {
       await router.replace(fallbackParent(route.path))
       return
@@ -353,6 +358,7 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
       return
     }
     if (route.path !== '/apps') {
+      cancelPendingNavigation()
       void router.replace('/apps')
       return
     }
