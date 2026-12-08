@@ -134,6 +134,30 @@ describe('scan page scanner lifecycle', () => {
     expect(camera.start).toHaveBeenCalledTimes(1)
   })
 
+  it('starts a new page\'s camera only after the old page has finished stopping it', async () => {
+    const first = mountScan()
+    await settle()
+    expect(camera.start).toHaveBeenCalledTimes(1)
+
+    // The old page's cleanup hangs on stopping the barcode scanner.
+    const slowBarcodeStop = deferred<undefined>()
+    camera.stopBarcodeScanner.mockImplementationOnce(() => slowBarcodeStop.promise)
+    first.unmount()
+    apps.splice(apps.indexOf(first), 1)
+
+    mountScan()
+    await settle()
+    expect(camera.start).toHaveBeenCalledTimes(1)
+
+    slowBarcodeStop.resolve(undefined)
+    await settle()
+
+    expect(camera.start).toHaveBeenCalledTimes(2)
+    const lastStop = Math.max(...camera.stop.mock.invocationCallOrder)
+    const lastStart = Math.max(...camera.start.mock.invocationCallOrder)
+    expect(lastStop).toBeLessThan(lastStart)
+  })
+
   it('waits for a pending start, then re-places the preview where the frame moved', async () => {
     const firstStart = deferred<object>()
     camera.start.mockImplementationOnce(() => firstStart.promise)

@@ -25,6 +25,7 @@ import IconQrCode from '~icons/heroicons/qr-code-20-solid'
 import IconRectangleStack from '~icons/heroicons/rectangle-stack-20-solid'
 import IconTrash from '~icons/heroicons/trash-20-solid'
 import { useNativeChrome } from '~/composables/useNativeChrome'
+import { cameraStopsSettled, queueCameraStop } from '~/services/cameraPreviewStops'
 import { useConsole } from '~/services/console'
 import { buildChannelPreviewLatestOptions, normalizeScannedPreviewValue, parsePreviewDeepLink } from '~/services/previewLinks'
 import { useDisplayStore } from '~/stores/display'
@@ -802,21 +803,23 @@ async function stopScanner(force = false, options: { keepHandlingBarcode?: boole
     return
   }
 
-  try {
-    await CameraPreview.stopBarcodeScanner()
-    debugLog('native barcode scanner stopped')
-  }
-  catch (error) {
-    debugWarn('failed to stop barcode scanner', error)
-  }
+  await queueCameraStop(async () => {
+    try {
+      await CameraPreview.stopBarcodeScanner()
+      debugLog('native barcode scanner stopped')
+    }
+    catch (error) {
+      debugWarn('failed to stop barcode scanner', error)
+    }
 
-  try {
-    await CameraPreview.stop({ force: true })
-    debugLog('camera preview stopped')
-  }
-  catch (error) {
-    debugWarn('failed to stop camera preview', error)
-  }
+    try {
+      await CameraPreview.stop({ force: true })
+      debugLog('camera preview stopped')
+    }
+    catch (error) {
+      debugWarn('failed to stop camera preview', error)
+    }
+  })
 
   cameraPreviewStarted = false
   previewFrame = null
@@ -912,6 +915,8 @@ async function startScanner() {
     setCameraPreviewActive(true)
     debugLog('camera preview transparency enabled')
     await waitForPaint()
+    // Another page may still be stopping the shared camera.
+    await cameraStopsSettled()
     if (stale())
       return
 
