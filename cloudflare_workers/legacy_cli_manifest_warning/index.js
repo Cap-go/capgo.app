@@ -21,7 +21,8 @@ function usesLegacyManifestUpload(cliVersion) {
 }
 
 // Old CLIs (up to 8.32.7) call Supabase Edge Functions on sb.capgo.app. Serve those calls
-// from the Cloudflare Workers, which run the same backend routes.
+// from the Cloudflare Workers, which run the same backend routes. Every route of the old
+// `private` function has a Worker route: download_link on files, the rest on the API.
 const LEGACY_FUNCTIONS_PREFIX = '/functions/v1'
 const LEGACY_UPLOAD_LINK_PATH = `${LEGACY_FUNCTIONS_PREFIX}/private/upload_link`
 const LEGACY_CLI_UNSUPPORTED = {
@@ -33,10 +34,10 @@ function legacyFunctionTarget(url) {
   if (url.hostname !== 'sb.capgo.app' || !url.pathname.startsWith(`${LEGACY_FUNCTIONS_PREFIX}/`))
     return null
   const path = url.pathname.slice(LEGACY_FUNCTIONS_PREFIX.length)
-  if (path === '/bundle' || path.startsWith('/bundle/') || path === '/private/set_manifest')
-    return `https://api.capgo.app${path}${url.search}`
-  if (path.startsWith('/files/'))
+  if (path.startsWith('/files/') || path === '/private/download_link')
     return `https://files.capgo.app${path}${url.search}`
+  if (path === '/bundle' || path.startsWith('/bundle/') || path.startsWith('/private/'))
+    return `https://api.capgo.app${path}${url.search}`
   return null
 }
 

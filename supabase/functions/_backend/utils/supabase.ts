@@ -18,7 +18,7 @@ import { beginWriteTransaction, checkoutPgClient, closeClient, getPgClient, rele
 import { throwDatabaseUnavailable } from './pg_auth_lookup.ts'
 import { waitAuthPgRetryJitter } from './pg_auth_retry.ts'
 import { isFreshPgClientRetryError } from './pg_errors.ts'
-import { authPrincipal, queryJson, withRlsContext } from './pg_rls.ts'
+import { authPrincipal, queryJson, rlsContextSql, withRlsContext } from './pg_rls.ts'
 import { getPlanPriceInterval } from './plan_price_interval.ts'
 import { devicesOffsetClause } from './devicesPageOffset.ts'
 import { emptyStatsInsights, normalizeStatsInsightsResult } from './statsInsights.ts'
@@ -434,7 +434,71 @@ export async function updateOrCreateChannel(
   return { data: null, error: null }
 }
 
-export async function updateOrCreateChannelDevice(c: Context, update: Database['public']['Tables']['channel_devices']['Insert']) {
+export const LEGACY_CHANNEL_DEVICE_WHERE = `app_id = $1 AND device_id <> $2 AND (device_id = $3 OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $2)`
+
+class LegacyChannelDeviceConflictError extends Error {
+  constructor() {
+    super('legacy_channel_device_conflict')
+    this.name = 'LegacyChannelDeviceConflictError'
+  }
+}
+
+async function reconcileAndUpsertChannelDeviceInTx(
+  pg: PgClient,
+  update: Database['public']['Tables']['channel_devices']['Insert'],
+  options: { principal: RlsPrincipal, rawDeviceId: string },
+): Promise<{ error: null, hasLegacyConflict: boolean }> {
+  const { app_id, channel_id, device_id } = update
+  try {
+    // Single transaction: caller-RLS DELETE and atomic canonical upsert commit or roll back together.
+    await withPgTransaction(pg, async (client) => {
+      await client.query(
+        `DELETE FROM public.channel_devices WHERE ${LEGACY_CHANNEL_DEVICE_WHERE}`,
+        [app_id, device_id, options.rawDeviceId],
+      )
+      await client.query('RESET ROLE')
+      const result = await client.query<{ has_legacy_conflict: boolean }>(
+        `WITH remaining_legacy AS (
+          SELECT 1
+          FROM public.channel_devices
+          WHERE app_id = $1::varchar
+            AND device_id <> $3::text
+            AND (device_id = $6::text OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $3::text)
+          LIMIT 1
+        ),
+        upserted AS (
+          INSERT INTO public.channel_devices (app_id, channel_id, device_id, owner_org, is_self_set)
+          SELECT $1::varchar, $2::bigint, $3::text, $4::uuid, $5::boolean
+          WHERE NOT EXISTS (SELECT 1 FROM remaining_legacy)
+          ON CONFLICT (app_id, device_id) DO UPDATE SET
+            channel_id = EXCLUDED.channel_id,
+            owner_org = EXCLUDED.owner_org,
+            is_self_set = EXCLUDED.is_self_set
+          WHERE channel_devices.channel_id IS DISTINCT FROM EXCLUDED.channel_id
+            OR channel_devices.owner_org IS DISTINCT FROM EXCLUDED.owner_org
+            OR channel_devices.is_self_set IS DISTINCT FROM EXCLUDED.is_self_set
+          RETURNING device_id
+        )
+        SELECT EXISTS (SELECT 1 FROM remaining_legacy) AS has_legacy_conflict`,
+        [app_id, channel_id, device_id, update.owner_org, update.is_self_set ?? false, options.rawDeviceId],
+      )
+      if (result.rows?.[0]?.has_legacy_conflict)
+        throw new LegacyChannelDeviceConflictError()
+    }, { appendSql: rlsContextSql(options.principal) })
+    return { error: null, hasLegacyConflict: false }
+  }
+  catch (error) {
+    if (error instanceof LegacyChannelDeviceConflictError)
+      return { error: null, hasLegacyConflict: true }
+    throw error
+  }
+}
+
+export async function updateOrCreateChannelDevice(
+  c: Context,
+  update: Database['public']['Tables']['channel_devices']['Insert'],
+  options?: { principal: RlsPrincipal, rawDeviceId: string },
+): Promise<{ error: unknown, hasLegacyConflict?: boolean }> {
   cloudlog({ requestId: c.get('requestId'), message: 'updateOrCreateChannelDevice', update })
   if (!update.device_id || !update.channel_id || !update.app_id) {
     cloudlog({ requestId: c.get('requestId'), message: 'missing device_id, channel_id, or app_id' })
@@ -445,6 +509,9 @@ export async function updateOrCreateChannelDevice(c: Context, update: Database['
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       return await withAdminPg(c, async (pg) => {
+        if (options)
+          return reconcileAndUpsertChannelDeviceInTx(pg, update, options)
+
         const rows = await queryJson<Database['public']['Tables']['channel_devices']['Row']>(
           pg,
           'SELECT * FROM public.channel_devices WHERE device_id = $1 AND channel_id = $2 AND app_id = $3',

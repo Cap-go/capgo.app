@@ -4466,6 +4466,7 @@
   "unified-onboarding-company-helper": "Choose a user tier for your company to continue.",
   "onboarding-name-description": "Tell us about yourself and your company before we set up your workspace.",
   "onboarding-required-legend": "Required",
+  "onboarding-company-name-min-length": "Use at least 3 characters.",
   "onboarding-goal-decision-hint": "Not sure? Already in the App Store or Google Play: start with live updates. Not published yet, or no Mac with Xcode for iOS: start with Builder.",
   "billing-page-title": "Invoices & subscription",
   "billing-page-desc": "Manage your subscription, payment method and invoices without leaving Capgo.",
@@ -5001,5 +5002,15 @@
   "simulator-search": "Search simulators",
   "build-overview-tab": "Overview",
   "build-history-tab": "History",
-  "build-finished-builds": "Finished builds"
+  "build-finished-builds": "Finished builds",
+  "your-name": "Your name",
+  "optional-field-hint": "(optional)",
+  "company-name-auto-placeholder": "Leave blank to auto-name your workspace",
+  "ai-onboarding-no-agent-title": "Don't have an AI coding agent open right now?",
+  "ai-onboarding-no-agent-desc": "Create your app shell in 30 seconds with the guided setup and run the CLI whenever you're ready.",
+  "ai-onboarding-fast-manual-cta": "Create app manually in 30s",
+  "trial-card-prompt-title-bundle": "Your live update bundle is ready!",
+  "plans-payg-fast-strip-title": "Shipping infrequently or still in development?",
+  "plans-payg-fast-strip-desc": "Start with Pay-As-You-Go credits from $10 — usage-based billing across active devices, storage, builds, and terminal time, valid for 12 months.",
+  "plans-payg-fast-strip-cta": "Use Pay-As-You-Go credits"
 }

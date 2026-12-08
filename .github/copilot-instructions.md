@@ -15,7 +15,7 @@ Never ping a human while the PR is draft, CI is red/pending, AI review is unfini
 
 Capgo is a live update platform for Capacitor apps, consisting of:
 - **Frontend**: Vue 3 SPA built with Vite, Tailwind CSS, and DaisyUI
-- **Backend**: Multi-platform edge functions (Cloudflare Workers primary, Supabase backup)
+- **Backend**: Cloudflare Workers (API, plugin, files); Supabase provides Postgres, Auth and Storage, plus the `triggers` Edge Function where the QueueDispatcher wakes the queue consumers
 - **Database**: PostgreSQL via Supabase, with Cloudflare read path
 - **Mobile**: Capacitor iOS/Android apps with OTA update capabilities
 
@@ -23,11 +23,11 @@ Capgo is a live update platform for Capacitor apps, consisting of:
 
 ### Multi-Platform Backend Deployment
 
-The backend runs on **three platforms** with identical code:
-1. **Cloudflare Workers** (99% of production traffic, ports 8787/8788/8789 locally)
-2. **Supabase Edge Functions** (internal tasks, CRON jobs, local development)
+The backend runs on:
+1. **Cloudflare Workers** (every endpoint, ports 8787/8788/8789 locally)
+2. **Supabase Edge Functions**: only `triggers`, where the QueueDispatcher wakes the queue consumers while the Queue DO rollout finishes
 
-Code lives in `supabase/functions/_backend/` and is deployed to all three platforms. Workers are split:
+Code lives in `supabase/functions/_backend/`. Workers are split:
 - **API Worker** (8787): `/bundle`, `/app`, `/device`, `/channel`, `/private/*`, `/triggers`
 - **Plugin Worker** (8788): `/updates`, `/channel_self`, `/stats` 
 - **Files Worker** (8789): File upload/download operations
@@ -80,11 +80,8 @@ bun run supabase:db:reset
 bun serve:local  # Uses local env
 bun serve:dev    # Uses development branch env
 
-# Start backend edge functions
-bun backend  # Supabase functions on :54321
-
-# Start Cloudflare Workers (optional, for testing CF deployment)
-./scripts/start-cloudflare-workers.sh
+# Start the backend: Supabase (DB/Auth/Storage) + local Cloudflare Workers
+bun backend  # API :8787, plugin :8788, files :8789, plus the `triggers` Edge Function
 ```
 
 Test accounts (after `bun run supabase:db:reset`):
@@ -95,18 +92,14 @@ Test accounts (after `bun run supabase:db:reset`):
 
 **Backend tests** (`tests/` directory, Vitest):
 ```bash
-bun test:all          # All tests against Supabase
-bun test:backend      # Exclude CLI tests
-bun test:cli          # Only CLI tests (requires LOCAL_CLI_PATH=true)
-
-# Cloudflare Workers testing
-bun test:cloudflare:all      # All tests against CF Workers
-bun test:cloudflare:backend  # Backend tests on CF Workers
+bun test:cloudflare:all      # All tests against the local Workers
+bun test:cloudflare:backend  # Backend tests (no CLI)
+bun test:cli                 # Only CLI tests (requires LOCAL_CLI_PATH=true)
 ```
 
 Tests use `tests/test-utils.ts` helpers:
 - `getEndpointUrl(path)` routes to correct worker based on endpoint
-- `USE_CLOUDFLARE_WORKERS=true` env var switches backend target
+- Integration tests always target the local Workers (`bun run backend:workers`)
 - Tests modify local database; always reset before test runs
 
 **Frontend tests** (Playwright):

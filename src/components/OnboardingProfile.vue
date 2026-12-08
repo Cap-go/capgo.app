@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import type { Json } from '~/types/database.types'
-import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, toRaw, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import { getLocalConfig, useConsole } from '~/services/console'
 import { setUser } from '~/services/posthog'
 import { replaceUserOnboardingWithRetry, serializeUserOnboardingWrite } from '~/services/userOnboardingWriteQueue'
 import { useMainStore } from '~/stores/main'
+import { hasFastFirstAppOnboardingTreatment } from '~/utils/onboardingABTests'
 import { readOnboardingCompanyName } from '~/utils/onboardingProfile'
 
 const props = defineProps<{ disabled?: boolean, initial?: boolean }>()
@@ -23,10 +24,54 @@ const inputId = useId()
 const firstName = ref(main.user?.first_name ?? '')
 const lastName = ref(main.user?.last_name ?? '')
 const companyName = ref(readOnboardingCompanyName(main.user?.onboarding))
-const needsProfileName = computed(() => props.initial || !main.user?.first_name?.trim() || !main.user?.last_name?.trim())
-const isValid = computed(() => !!main.user?.id
-  && (!needsProfileName.value || (!!firstName.value.trim() && !!lastName.value.trim()))
-  && (!props.initial || (companyName.value.trim().length >= 3 && companyName.value.trim().length <= 80)))
+const FREE_EMAIL_DOMAINS = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'yahoo.com',
+  'outlook.com',
+  'hotmail.com',
+  'live.com',
+  'icloud.com',
+  'me.com',
+  'mac.com',
+  'proton.me',
+  'protonmail.com',
+  'qq.com',
+  '163.com',
+  '126.com',
+])
+
+const fastProfileMode = computed(() => Boolean(props.initial && hasFastFirstAppOnboardingTreatment(main.user) && !main.user?.last_name?.trim()))
+const needsProfileName = computed(() => props.initial || !main.user?.first_name?.trim() || (!fastProfileMode.value && !main.user?.last_name?.trim()))
+const companyNameTooShort = computed(() => props.initial && companyName.value.trim().length > 0 && companyName.value.trim().length < 3)
+const isValid = computed(() => {
+  if (!main.user?.id)
+    return false
+  if (fastProfileMode.value) {
+    const trimmedCompany = companyName.value.trim()
+    return !!firstName.value.trim() && (trimmedCompany.length === 0 || (trimmedCompany.length >= 3 && trimmedCompany.length <= 80))
+  }
+  return (!needsProfileName.value || (!!firstName.value.trim() && !!lastName.value.trim()))
+    && (!props.initial || (companyName.value.trim().length >= 3 && companyName.value.trim().length <= 80))
+})
+
+function deriveWorkspaceName(resolvedFirst: string): string {
+  const email = main.user?.email?.trim().toLowerCase() ?? ''
+  const atIndex = email.indexOf('@')
+  if (atIndex > 0) {
+    const domain = email.slice(atIndex + 1)
+    if (domain && !FREE_EMAIL_DOMAINS.has(domain)) {
+      const stem = domain.split('.')[0]?.replace(/[-_]+/g, ' ').trim() ?? ''
+      if (stem.length >= 3) {
+        const titled = stem.replace(/\b\w/g, ch => ch.toUpperCase())
+        return titled.slice(0, 80)
+      }
+    }
+  }
+  const base = resolvedFirst.trim() || 'My'
+  const candidate = `${base}'s Workspace`
+  return candidate.length >= 3 ? candidate.slice(0, 80) : 'My Workspace'
+}
 let draftGeneration = 0
 let draftTimer: ReturnType<typeof setTimeout> | undefined
 let draftUserId = main.user?.id
@@ -37,19 +82,54 @@ function onboardingObject(value: Json): { [key: string]: Json | undefined } {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
 }
 
+function resolveFastDraftFullName(
+  draftFirst: string | undefined,
+  draftLast: string | undefined,
+  fallbackFirst: string,
+): string {
+  if (draftFirst === undefined)
+    return fallbackFirst
+  const trimmedLast = draftLast?.trim() ?? ''
+  if (trimmedLast)
+    return `${draftFirst.trim()} ${trimmedLast}`.trim()
+  return draftFirst
+}
+
+let lastReconciledOnboarding: Json | undefined
+
 watch(() => [main.user, main.authGeneration] as const, ([user, authGeneration]) => {
   if (draftUserId !== user?.id || draftAuthGeneration !== authGeneration) {
     clearTimeout(draftTimer)
     draftTimer = undefined
     edited.first_name = edited.last_name = edited.company_name = false
+    lastReconciledOnboarding = undefined
     draftUserId = user?.id
     draftAuthGeneration = authGeneration
   }
+  else if (
+    fastProfileMode.value
+    && lastReconciledOnboarding !== undefined
+    && toRaw(user?.onboarding) === toRaw(lastReconciledOnboarding)
+  ) {
+    lastReconciledOnboarding = undefined
+    return
+  }
+  lastReconciledOnboarding = undefined
   const draft = onboardingObject(onboardingObject(user?.onboarding ?? {}).profile_draft ?? {})
-  if (!edited.first_name)
-    firstName.value = typeof draft.first_name === 'string' ? draft.first_name : user?.first_name ?? ''
-  if (!edited.last_name)
-    lastName.value = typeof draft.last_name === 'string' ? draft.last_name : user?.last_name ?? ''
+  const draftFirst = typeof draft.first_name === 'string' ? draft.first_name : undefined
+  const draftLast = typeof draft.last_name === 'string' ? draft.last_name : undefined
+  if (fastProfileMode.value) {
+    if (!edited.first_name)
+      firstName.value = resolveFastDraftFullName(draftFirst, draftLast, user?.first_name ?? '')
+    if (!edited.last_name)
+      lastName.value = ''
+  }
+  else {
+    if (!edited.first_name)
+      firstName.value = draftFirst ?? user?.first_name ?? ''
+    if (!edited.last_name)
+      lastName.value = draftLast ?? user?.last_name ?? ''
+  }
   if (!edited.company_name)
     companyName.value = typeof draft.company_name === 'string' ? draft.company_name : readOnboardingCompanyName(user?.onboarding)
 }, { immediate: true })
@@ -114,6 +194,7 @@ onBeforeUnmount(() => {
 
 async function resetDraft(savedCompanyName?: string) {
   draftGeneration++
+  lastReconciledOnboarding = undefined
   clearTimeout(draftTimer)
   draftTimer = undefined
   edited.first_name = edited.last_name = edited.company_name = false
@@ -149,6 +230,41 @@ async function resetDraft(savedCompanyName?: string) {
   }
 }
 
+async function persistResolvedDraft(
+  userId: string,
+  authGeneration: number,
+  profileDraft: { first_name: string, last_name: string, company_name?: string },
+): Promise<boolean> {
+  try {
+    return await serializeUserOnboardingWrite(userId, async () => {
+      const isCurrentUser = () => main.user?.id === userId && main.authGeneration === authGeneration
+      if (!isCurrentUser())
+        return false
+      const result = await replaceUserOnboardingWithRetry(
+        userId,
+        main.user!.onboarding,
+        current => ({ ...onboardingObject(current), profile_draft: profileDraft }),
+        isCurrentUser,
+      )
+      if (result.status !== 'persisted' || !isCurrentUser())
+        return false
+      const keepFirst = firstName.value
+      const keepLast = lastName.value
+      const keepCompany = companyName.value
+      lastReconciledOnboarding = toRaw(result.onboarding)
+      main.user = { ...main.user!, onboarding: result.onboarding }
+      firstName.value = keepFirst
+      lastName.value = keepLast
+      companyName.value = keepCompany
+      return true
+    })
+  }
+  catch (error) {
+    console.warn('Cannot reconcile onboarding profile draft', error)
+    return false
+  }
+}
+
 async function save() {
   if (!isValid.value || !main.user)
     return false
@@ -158,9 +274,41 @@ async function save() {
   try {
     const userId = main.user.id
     const authGeneration = main.authGeneration
+    const wasFastProfile = fastProfileMode.value
+    let resolvedFirst = firstName.value.trim()
+    let resolvedLast = wasFastProfile ? '' : lastName.value.trim()
+    if (wasFastProfile && !resolvedLast) {
+      const parts = resolvedFirst.split(/\s+/).filter(Boolean)
+      if (parts.length > 1) {
+        resolvedFirst = parts[0]!
+        resolvedLast = parts.slice(1).join(' ')
+      }
+    }
+    let resolvedCompany: string | undefined
+    if (props.initial) {
+      const fallbackCompany = wasFastProfile ? deriveWorkspaceName(resolvedFirst) : ''
+      resolvedCompany = companyName.value.trim() || fallbackCompany
+    }
+    const needsDraftReconcile = wasFastProfile && (
+      resolvedFirst !== firstName.value.trim()
+      || resolvedLast !== lastName.value.trim()
+      || (props.initial && (resolvedCompany ?? '') !== companyName.value.trim())
+    )
+    if (needsDraftReconcile) {
+      clearTimeout(draftTimer)
+      draftTimer = undefined
+      draftGeneration++
+      const reconciled = await persistResolvedDraft(userId, authGeneration, {
+        first_name: resolvedFirst,
+        last_name: resolvedLast,
+        ...(props.initial ? { company_name: resolvedCompany ?? '' } : {}),
+      })
+      if (!reconciled)
+        throw new Error('onboarding_profile_draft_reconcile_failed')
+    }
     const { data, error } = await capgo
       .from('users')
-      .update({ first_name: firstName.value.trim(), last_name: lastName.value.trim() })
+      .update({ first_name: resolvedFirst, last_name: resolvedLast })
       .eq('id', userId)
       .select('id, first_name, last_name')
       .single()
@@ -173,7 +321,7 @@ async function save() {
     draftGeneration++
     main.user = { ...main.user, ...data }
     // A saved profile has no unfinished draft. Use the same queue as wizard writes.
-    if (!await resetDraft(props.initial ? companyName.value.trim() : undefined))
+    if (!await resetDraft(resolvedCompany))
       throw new Error('onboarding_profile_draft_reset_failed')
     try {
       setUser(userId, {
@@ -203,15 +351,15 @@ defineExpose({ isValid, resetDraft, save })
 
 <template>
   <div v-if="needsProfileName" class="grid gap-4 sm:grid-cols-2">
-    <div>
+    <div :class="{ 'sm:col-span-2': fastProfileMode }">
       <label :for="`${inputId}-first-name`" class="text-sm font-medium text-slate-800 dark:text-slate-200">
-        {{ t('first-name') }} <span class="text-red-500" aria-hidden="true">*</span>
+        {{ fastProfileMode ? t('your-name') : t('first-name') }} <span class="text-red-500" aria-hidden="true">*</span>
       </label>
       <input
         :id="`${inputId}-first-name`"
         :value="firstName"
         type="text"
-        autocomplete="given-name"
+        :autocomplete="fastProfileMode ? 'name' : 'given-name'"
         required
         :disabled="disabled"
         data-test="onboarding-first-name"
@@ -219,7 +367,7 @@ defineExpose({ isValid, resetDraft, save })
         @input="fieldInput('first_name', ($event.target as HTMLInputElement).value)"
       >
     </div>
-    <div>
+    <div v-if="!fastProfileMode">
       <label :for="`${inputId}-last-name`" class="text-sm font-medium text-slate-800 dark:text-slate-200">
         {{ t('last-name') }} <span class="text-red-500" aria-hidden="true">*</span>
       </label>
@@ -236,23 +384,32 @@ defineExpose({ isValid, resetDraft, save })
       >
     </div>
     <div v-if="initial" class="sm:col-span-2">
-      <label :for="`${inputId}-company-name`" class="text-sm font-medium text-slate-800 dark:text-slate-200">
-        {{ t('company-name') }} <span class="text-red-500" aria-hidden="true">*</span>
-      </label>
+      <div class="flex flex-wrap items-baseline justify-between gap-2">
+        <label :for="`${inputId}-company-name`" class="text-sm font-medium text-slate-800 dark:text-slate-200">
+          {{ t('company-name') }} <span v-if="!fastProfileMode" class="text-red-500" aria-hidden="true">*</span>
+        </label>
+        <span v-if="fastProfileMode" class="text-xs font-normal text-slate-500 dark:text-slate-400">{{ t('optional-field-hint') }}</span>
+      </div>
       <input
         :id="`${inputId}-company-name`"
         :value="companyName"
         name="organization"
         type="text"
         autocomplete="organization"
-        minlength="3"
+        :minlength="fastProfileMode ? undefined : 3"
         maxlength="80"
-        required
+        :required="!fastProfileMode"
+        :placeholder="fastProfileMode ? t('company-name-auto-placeholder') : undefined"
         :disabled="disabled"
         data-test="onboarding-company-name"
+        :aria-invalid="companyNameTooShort || undefined"
+        :aria-describedby="companyNameTooShort ? `${inputId}-company-name-hint` : undefined"
         class="d-input mt-2 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-base text-slate-950 dark:border-white/20 dark:bg-slate-950/90 dark:text-white"
         @input="fieldInput('company_name', ($event.target as HTMLInputElement).value)"
       >
+      <p v-if="companyNameTooShort" :id="`${inputId}-company-name-hint`" class="mt-1 text-xs text-red-600 dark:text-red-400" data-test="onboarding-company-name-hint">
+        {{ t('onboarding-company-name-min-length') }}
+      </p>
     </div>
   </div>
 </template>

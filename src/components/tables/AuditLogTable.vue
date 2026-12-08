@@ -62,7 +62,9 @@ const isLoading = ref(true)
 const search = ref('')
 const currentPage = ref(1)
 const total = ref(0)
+const hasMore = ref(false)
 const pageSize = 20
+let latestFetchId = 0
 
 // Modal state
 const selectedLog = ref<ExtendedAuditLog | null>(null)
@@ -317,12 +319,28 @@ function displayValueKey(elem: ExtendedAuditLog, col: TableColumn): string {
   }
 }
 
-async function loadMembers() {
+const activeSort = computed<{ key: 'created_at' | 'table_name' | 'operation', ascending: boolean }>(() => {
+  const activeColumn = columns.value.find(col => col.sortable === 'asc' || col.sortable === 'desc')
+  if (activeColumn && (activeColumn.key === 'created_at' || activeColumn.key === 'table_name' || activeColumn.key === 'operation')) {
+    return {
+      key: activeColumn.key,
+      ascending: activeColumn.sortable === 'asc',
+    }
+  }
+  return {
+    key: 'created_at',
+    ascending: false,
+  }
+})
+
+async function loadMembers(expectedOrgId: string) {
   if (membersLoaded.value)
     return
 
   try {
     const membersList = await organizationStore.getMembers()
+    if (props.orgId !== expectedOrgId)
+      return
     membersMap.value = new Map(membersList.map(m => [m.uid, m]))
     membersLoaded.value = true
   }
@@ -331,62 +349,94 @@ async function loadMembers() {
   }
 }
 
-async function fetchAuditLogs() {
+function buildAuditLogsQuery(requestedOrgId: string, sort: { key: 'created_at' | 'table_name' | 'operation', ascending: boolean }) {
+  // Estimated: exact up to PostgREST's row cap, planner estimate beyond it, so a
+  // large organization's audit trail is never counted row by row per page.
+  let query = capgo
+    .from('audit_logs')
+    .select('*', { count: 'estimated' })
+    .eq('org_id', requestedOrgId)
+    .order(sort.key, { ascending: sort.ascending })
+  if (sort.key !== 'created_at')
+    query = query.order('created_at', { ascending: false })
+
+  if (activeFilters.value && activeFilters.value.length > 0) {
+    const filterConditions = activeFilters.value.map(f => `and(table_name.eq.${f.table},operation.eq.${f.operation})`)
+    query = query.or(filterConditions.join(','))
+  }
+
+  if (search.value)
+    query = query.ilike('record_id', `%${search.value}%`)
+
+  return query
+}
+
+function attachAuditLogMembers(rows: ExtendedAuditLog[]) {
+  for (const item of rows) {
+    if (item.actor_type !== 'user')
+      continue
+    const memberId = item.actor_user_id || item.user_id
+    const member = memberId ? membersMap.value.get(memberId) : undefined
+    if (member)
+      item.user = member
+  }
+}
+
+function applyAuditLogPage(rows: ExtendedAuditLog[], count: number | null, append: boolean) {
+  if (append) {
+    const seenIds = new Set(auditLogs.value.map(item => item.id))
+    const nextRows = rows.filter(item => !seenIds.has(item.id))
+    auditLogs.value = [...auditLogs.value, ...nextRows]
+  }
+  else {
+    auditLogs.value = rows
+  }
+  total.value = count ?? auditLogs.value.length
+  hasMore.value = rows.length === pageSize && (total.value === 0 || auditLogs.value.length < total.value)
+}
+
+async function fetchAuditLogs({ append = false } = {}) {
+  const requestId = ++latestFetchId
+  const requestedOrgId = props.orgId
+  const requestedPage = currentPage.value
+  const sort = activeSort.value
+  const isCurrent = () => requestId === latestFetchId && props.orgId === requestedOrgId
   isLoading.value = true
   try {
-    await loadMembers()
+    await loadMembers(requestedOrgId)
+    if (!isCurrent())
+      return
 
-    // Estimated: exact up to PostgREST's row cap, planner estimate beyond it, so a
-    // large organization's audit trail is never counted row by row per page.
-    let query = capgo
-      .from('audit_logs')
-      .select('*', { count: 'estimated' })
-      .eq('org_id', props.orgId)
-      .order('created_at', { ascending: false })
-
-    // Apply filters if any are active
-    if (activeFilters.value && activeFilters.value.length > 0) {
-      // Build OR conditions for the filters
-      const filterConditions = activeFilters.value.map(f => `and(table_name.eq.${f.table},operation.eq.${f.operation})`)
-      query = query.or(filterConditions.join(','))
-    }
-
-    if (search.value) {
-      query = query.ilike('record_id', `%${search.value}%`)
-    }
-
+    const query = buildAuditLogsQuery(requestedOrgId, sort)
     const { data, error, count } = await query
-      .range((currentPage.value - 1) * pageSize, currentPage.value * pageSize - 1)
+      .range((requestedPage - 1) * pageSize, requestedPage * pageSize - 1)
+
+    if (!isCurrent())
+      return
 
     if (error) {
       console.error('Error fetching audit logs:', error)
       toast.error(t('error-fetching-audit-logs'))
+      if (append && currentPage.value > 1)
+        currentPage.value -= 1
       return
     }
 
     const rows = (data ?? []) as ExtendedAuditLog[]
-
-    for (const item of rows) {
-      const memberId = item.actor_type === 'user'
-        ? (item.actor_user_id || item.user_id)
-        : null
-      if (memberId) {
-        const member = membersMap.value.get(memberId)
-        if (member) {
-          item.user = member
-        }
-      }
-    }
-
-    auditLogs.value = rows
-    total.value = count ?? 0
+    attachAuditLogMembers(rows)
+    applyAuditLogPage(rows, count, append)
   }
   catch (error) {
+    if (!isCurrent())
+      return
     console.error('Error fetching audit logs:', error)
     toast.error(t('error-fetching-audit-logs'))
+    if (append && currentPage.value > 1)
+      currentPage.value -= 1
   }
   finally {
-    isLoading.value = false
+    if (requestId === latestFetchId)
+      isLoading.value = false
   }
 }
 
@@ -400,18 +450,28 @@ function sortClick(key: number) {
     sortable = true
   else
     sortable = 'asc'
-  columns.value[key].sortable = sortable
+  columns.value = columns.value.map((col, index) => {
+    if (index === key)
+      return { ...col, sortable }
+    if (typeof col.sortable === 'string')
+      return { ...col, sortable: true }
+    return col
+  })
+  refreshData()
 }
 
 function loadMore() {
+  if (isLoading.value || !hasMore.value)
+    return
   currentPage.value++
-  fetchAuditLogs()
+  void fetchAuditLogs({ append: true })
 }
 
 function refreshData() {
   currentPage.value = 1
   auditLogs.value = []
-  fetchAuditLogs()
+  hasMore.value = false
+  void fetchAuditLogs({ append: false })
 }
 
 function formatJson(data: unknown): string {
@@ -455,6 +515,12 @@ const debouncedSearch = useDebounceFn(() => {
   currentPage.value = 1
   fetchAuditLogs()
 }, 500)
+
+watch(() => props.orgId, () => {
+  membersLoaded.value = false
+  membersMap.value = new Map()
+  refreshData()
+})
 
 watch(search, () => {
   debouncedSearch()
@@ -609,8 +675,9 @@ onUnmounted(() => {
 
     <nav class="native-bottom-offset fixed bottom-0 left-0 z-40 flex items-center justify-between w-full p-4 bg-white md:relative md:pt-4 md:bg-transparent dark:bg-gray-900 dark:md:bg-transparent" aria-label="Table navigation">
       <button
-        v-if="auditLogs.length < total"
+        v-if="hasMore"
         type="button"
+        :disabled="isLoading"
         class="d-btn d-btn-outline whitespace-nowrap font-medium"
         @click="loadMore"
       >

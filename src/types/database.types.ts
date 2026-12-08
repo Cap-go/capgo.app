@@ -2414,22 +2414,6 @@ export type Database = {
         }
         Relationships: []
       }
-      http_dispatch_targets: {
-        Row: {
-          created_at: string
-          target: string
-        }
-        ComputedFields: never
-        Insert: {
-          created_at?: string
-          target: string
-        }
-        Update: {
-          created_at?: string
-          target?: string
-        }
-        Relationships: []
-      }
       invoice_email_deliveries: {
         Row: {
           accepted_recipients: string[]
@@ -5669,10 +5653,6 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: undefined
       }
-      cleanup_net_http_response: {
-        Args: Record<PropertyKey, never>
-        Returns: undefined
-      }
       cleanup_old_audit_logs: {
         Args: {
           batch_size?: number
@@ -5799,7 +5779,6 @@ export type Database = {
         Args: { group_id: string }
         Returns: undefined
       }
-      delete_http_response: { Args: { request_id: number }; Returns: undefined }
       delete_non_compliant_bundles: {
         Args: { org_id: string; required_key?: string }
         Returns: number
