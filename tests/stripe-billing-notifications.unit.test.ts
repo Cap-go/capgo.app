@@ -111,6 +111,7 @@ function database(
     cached_dunning_emails?: string[]
     cached_status?: string
     cached_past_due_at?: string | null
+    cached_subscription_id?: string
     product_id?: string
     price_id?: string
     extra_mau?: number
@@ -140,6 +141,7 @@ function database(
         ...(payment?.cached_dunning_emails !== undefined ? { dunning_emails: payment.cached_dunning_emails } : {}),
         ...(payment?.cached_status !== undefined ? { status: payment.cached_status } : {}),
         ...(payment?.cached_past_due_at !== undefined ? { past_due_at: payment.cached_past_due_at } : {}),
+        ...(payment?.cached_subscription_id !== undefined ? { subscription_id: payment.cached_subscription_id } : {}),
       }]
     }
     else if (table === 'stripe_info' && text.includes('FOR UPDATE')) {
@@ -1043,6 +1045,48 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     const sentEvents = mocks.fetch.mock.calls.flatMap(([, init]) => JSON.parse(init.body).events)
     expect(sentEvents.every(e => e.type === 'org:charge_succeeded')).toBe(true)
     expect(sentEvents.map(e => e.email)).toContain('recovered-after-cache@example.com')
+  })
+
+  it('still emits dunning recovery when cached SELECT * has a previous subscription_id but the live row matches the paid replacement subscription', async () => {
+    const payment = {
+      status: 'failed',
+      subscription_id: 'sub_synthetic_replacement',
+      cached_subscription_id: 'sub_synthetic_previous',
+      paid_at: '2025-01-01T00:00:00.000Z' as string | null,
+      past_due_at: '2025-10-01T00:00:00.000Z' as string | null,
+      last_stripe_event_at: '2025-10-01T00:00:00.000Z' as string | null,
+      dunning_emails: ['replacement-sub@example.com'],
+    }
+    database(account, true, account, payment)
+    const event = {
+      id: 'evt_synthetic_replacement_sub_paid',
+      object: 'event',
+      type: 'invoice.paid',
+      created: 1_760_000_000,
+      data: {
+        object: {
+          id: 'in_synthetic_replacement_sub',
+          object: 'invoice',
+          customer: org.customer_id,
+          number: 'EXAMPLE-11',
+          status: 'paid',
+          total: 9900,
+          amount_paid: 0,
+          amount_paid_off_stripe: 0,
+          collection_method: 'charge_automatically',
+          billing_reason: 'subscription_cycle',
+          parent: { type: 'subscription_details', subscription_details: { subscription: payment.subscription_id } },
+        },
+      },
+    }
+
+    expect((await deliver(account, event)).status).toBe(200)
+    expect(payment.status).toBe('succeeded')
+    expect(payment.past_due_at).toBeNull()
+    expect(payment.dunning_emails).toEqual([])
+    const sentEvents = mocks.fetch.mock.calls.flatMap(([, init]) => JSON.parse(init.body).events)
+    expect(sentEvents.every(e => e.type === 'org:charge_succeeded')).toBe(true)
+    expect(sentEvents.map(e => e.email)).toContain('replacement-sub@example.com')
   })
 
   it.each(['void', 'uncollectible'] as const)('skips failed-payment dunning when the invoice is already %s', async (invoiceStatus) => {

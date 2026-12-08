@@ -34,7 +34,7 @@ import { bankTransferAfterPaymentAction, bankTransferInvoiceSettlesUpgrade, bank
 import { getPriceAmount, getRegionalPriceTier, queryPlanByProductId, singleRowOrNull } from '../utils/stripe_billing.ts'
 import { payInvoiceWithBackupCard } from '../utils/stripe_in_app.ts'
 import { syncBillingProfile } from '../utils/stripe_billing_profile_sync.ts'
-import { buildTransferInvoiceFooter, getInvoiceSubscriptionId, getStripeCustomerEmailFromEvent, getTransferInvoiceFooterUpdate, isTransferInvoice, normalizeBillingEmail, shouldStampTransferInvoiceFooter, TRANSFER_INVOICE_FOOTER, TRANSFER_INVOICE_FOOTER_MAX_LENGTH } from '../utils/stripe_event.ts'
+import { buildTransferInvoiceFooter, getStripeCustomerEmailFromEvent, getTransferInvoiceFooterUpdate, isTransferInvoice, normalizeBillingEmail, shouldStampTransferInvoiceFooter, TRANSFER_INVOICE_FOOTER, TRANSFER_INVOICE_FOOTER_MAX_LENGTH } from '../utils/stripe_event.ts'
 import { invoiceRecordsSelfServeBankTransfer, invoicedSubscriptionGrantsAccessBeforePayment, isSelfServeBankTransfer } from '../utils/transfer_invoice.ts'
 import type { TrialPlanFirstInvoiceState } from '../utils/stripe_trial_plan.ts'
 import { cancelTrialPlanScheduleForSubscription, isTrialPlanFirstInvoiceUnpaid, isTrialPlanSubscription, settleTrialPlanFirstInvoice } from '../utils/stripe_trial_plan.ts'
@@ -2525,24 +2525,20 @@ function invoiceSettledWithoutCardCharge(invoice: PaidInvoiceRecoveryShape) {
 }
 
 function shouldEmitDunningRecoveryForPaidInvoice(
-  customer: Pick<StripeInfoRow, 'subscription_id'>,
   stripeEvent: Stripe.Event,
   canRecoverDunning: boolean,
 ) {
   // Emit non-card recovery only on invoice.paid (never invoice.payment_succeeded) so
   // paired webhooks cannot duplicate recovery or depend on mutable dunning markers across retries.
+  // Live subscription ownership was already validated by invoicePaid() (via validateAndClearPastDueOnPaidInvoice
+  // or the row-locked persistInvoicePayment check), so do not re-check the cached Hyperdrive customer snapshot.
   if (!canRecoverDunning || stripeEvent.type !== 'invoice.paid')
     return false
   const invoice = stripeEvent.data.object
   if (invoice.status !== 'paid' || !isSubscriptionInvoice(invoice))
     return false
   // Card-paid invoices exit dunning once through the canonical charge.succeeded handler.
-  if (!invoiceSettledWithoutCardCharge(invoice))
-    return false
-  const invoiceSubscriptionId = getInvoiceSubscriptionId(invoice)
-  if (customer.subscription_id && invoiceSubscriptionId && customer.subscription_id !== invoiceSubscriptionId)
-    return false
-  return true
+  return invoiceSettledWithoutCardCharge(invoice)
 }
 
 async function emitDunningRecovery(
@@ -2585,7 +2581,7 @@ async function handleInvoiceStripeEvent(
     const { response, canRecoverDunning } = await invoicePaid(c, org, stripeEvent, stripeData, customer)
     // Commit paid access first. An outbox failure still retries the email via Stripe.
     await queueInvoiceEmail(c, org.id, getWebhookBillingAccount(c), stripeEvent)
-    if (response.status < 400 && shouldEmitDunningRecoveryForPaidInvoice(customer, stripeEvent, canRecoverDunning)) {
+    if (response.status < 400 && shouldEmitDunningRecoveryForPaidInvoice(stripeEvent, canRecoverDunning)) {
       await emitDunningRecovery(c, org, stripeData.data.customer_id, stripeEvent.data.object.customer_email)
     }
     return response
