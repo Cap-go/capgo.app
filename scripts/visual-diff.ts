@@ -588,6 +588,7 @@ async function captureRouteScreenshot(
     await page.route('**/serving_policy/**', route => route.fulfill({
       json: { app_id: decodeURIComponent(new URL(route.request().url()).pathname.split('/').pop() ?? ''), active: false },
     }))
+    await page.route('**/private/legacy_channel_self', route => route.fulfill({ json: { apps: [] } }))
     await route.beforeNavigate?.(page)
 
     if (route.auth) {

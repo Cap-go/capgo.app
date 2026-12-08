@@ -17,6 +17,11 @@ const route = reactive<{ path: string, name: string, params: Record<string, stri
 const main = reactive<{ user: { id: string, created_at: string } | undefined, auth: { id: string, created_at: string } | undefined }>({ user: undefined, auth: undefined })
 const org = { gid: 'org-1', role: 'super_admin', is_invite: false }
 const apps: { app_id: string, need_onboarding: boolean, onboarding?: unknown }[] = []
+const orgState = reactive({
+  appsCatalogLoading: false,
+  appsCatalogError: null as string | null,
+  appsCatalogVersion: 1,
+})
 
 vi.mock('vue-router', () => ({
   useRoute: () => route,
@@ -42,6 +47,17 @@ vi.mock('~/stores/organization', () => ({
   useOrganizationStore: () => ({
     organizations: [org],
     currentOrganization: org,
+    get appsCatalogLoading() {
+      return orgState.appsCatalogLoading
+    },
+    get appsCatalogError() {
+      return orgState.appsCatalogError
+    },
+    get appsCatalogVersion() {
+      return orgState.appsCatalogVersion
+    },
+    awaitInitialLoad: () => Promise.resolve(true),
+    getFreshOrgApps: () => (orgState.appsCatalogLoading ? undefined : apps),
     getAppByAppId: (id: string) => apps.find(app => app.app_id === id),
     getAppsByOrgId: () => apps,
   }),
@@ -81,6 +97,9 @@ describe('openTab during app setup', () => {
     main.user = newUser
     main.auth = newUser
     apps.splice(0, apps.length, { app_id: 'com.example.app', need_onboarding: true })
+    orgState.appsCatalogLoading = false
+    orgState.appsCatalogError = null
+    orgState.appsCatalogVersion = 1
     mocks.onDialogDismiss.mockResolvedValue(false)
     mocks.lastButtonRole = 'secondary'
   })
@@ -129,5 +148,31 @@ describe('openTab during app setup', () => {
 
     expect(mocks.openDialog).not.toHaveBeenCalled()
     expect(mocks.push).toHaveBeenLastCalledWith('/dashboard')
+  })
+
+  it('waits for an in-flight app catalog before deciding Dashboard confirmation, while API keys does not wait', async () => {
+    apps.splice(0, apps.length)
+    orgState.appsCatalogLoading = true
+    const nav = setup()
+
+    // API keys navigates immediately without waiting for the app catalog.
+    await nav.openTab({ label: 'api-keys', key: '/apikeys' })
+    expect(mocks.push).toHaveBeenCalledWith('/apikeys')
+    expect(mocks.openDialog).not.toHaveBeenCalled()
+
+    // Dashboard waits for the catalog to finish loading before deciding confirmation.
+    const pendingDashboard = nav.openTab({ label: 'dashboard', key: '/dashboard' })
+    await Promise.resolve()
+    expect(mocks.openDialog).not.toHaveBeenCalled()
+    expect(mocks.push).toHaveBeenCalledTimes(1)
+
+    apps.push({ app_id: 'com.example.app', need_onboarding: true })
+    orgState.appsCatalogLoading = false
+    orgState.appsCatalogVersion += 1
+    await pendingDashboard
+
+    expect(mocks.openDialog).toHaveBeenCalledTimes(1)
+    expect(mocks.push).toHaveBeenLastCalledWith('/app/com.example.app/getting-started')
+    expect(canExploreOnboardingDashboard(main.auth!.id)).toBe(false)
   })
 })

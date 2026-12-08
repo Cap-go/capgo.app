@@ -27,6 +27,7 @@ import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/orga
 import { isNavigationPathActive } from '~/utils/navigationPath'
 import {
   allowOnboardingDashboardExploration,
+  canExploreOnboardingDashboard,
   getAppGettingStartedPath,
   getOnboardingExploreBannerAppId,
   getOnboardingResumeAppId,
@@ -143,16 +144,57 @@ export function useAppNavigation(options: { onNavigate?: () => void } = {}) {
     return isNavigationPathActive(tab, route.path)
   }
 
+  // Wait for an in-flight apps catalog load to settle so a cold /more tap on
+  // Dashboard never treats an unloaded catalog as "no pending setup app".
+  function waitForAppsCatalog(timeoutMs = 5000) {
+    if (!organizationStore.appsCatalogLoading)
+      return Promise.resolve()
+    return new Promise<void>((resolve) => {
+      let settled = false
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let stop: (() => void) | undefined
+      const finish = () => {
+        if (settled)
+          return
+        settled = true
+        if (timer !== undefined)
+          clearTimeout(timer)
+        stop?.()
+        resolve()
+      }
+      stop = watch(
+        () => [organizationStore.appsCatalogLoading, organizationStore.appsCatalogError, organizationStore.appsCatalogVersion] as const,
+        ([loading]) => {
+          if (!loading)
+            finish()
+        },
+        { immediate: true },
+      )
+      if (!settled)
+        timer = setTimeout(finish, timeoutMs)
+    })
+  }
+
   // The app still in setup, under the same conditions as the setup redirect (new
   // user, one organization, one app). Used only to ask before leaving setup, never
   // to grant dashboard exploration.
-  function pendingSetupAppId() {
+  async function resolvePendingSetupAppId() {
     if (!isNewOnboardingUser(main.auth?.created_at ?? main.user?.created_at))
       return null
+    try {
+      await organizationStore.awaitInitialLoad?.()
+    }
+    catch {
+      return null
+    }
     const orgs = organizationStore.organizations.filter(org => !isPendingOrganizationInvite(org))
     if (orgs.length !== 1)
       return null
-    const apps = organizationStore.getAppsByOrgId(orgs[0].gid)
+    if (organizationStore.appsCatalogLoading)
+      await waitForAppsCatalog()
+    if (organizationStore.appsCatalogError)
+      return null
+    const apps = organizationStore.getFreshOrgApps?.(orgs[0].gid) ?? organizationStore.getAppsByOrgId(orgs[0].gid)
     return getOnboardingExploreBannerAppId({ app: apps[0] ?? null, organizationAppCount: apps.length, organizationCount: orgs.length })
   }
 
@@ -167,9 +209,13 @@ export function useAppNavigation(options: { onNavigate?: () => void } = {}) {
       : null
     const isPendingOnboardingResume = !!gettingStartedAppId
       && organizationStore.getAppByAppId(gettingStartedAppId)?.need_onboarding === true
-    const onboardingResumeAppId = isPendingOnboardingResume
+    let onboardingResumeAppId = isPendingOnboardingResume
       ? gettingStartedAppId
-      : getOnboardingResumeAppId(onboardingUserId) ?? pendingSetupAppId()
+      : getOnboardingResumeAppId(onboardingUserId)
+    // Only Dashboard triggers the setup confirmation; keep API keys and other
+    // destinations independent of the app catalog lookup.
+    if (!onboardingResumeAppId && tab.key === '/dashboard' && !canExploreOnboardingDashboard(onboardingUserId))
+      onboardingResumeAppId = await resolvePendingSetupAppId()
     const requiresOnboardingExplorationConfirmation = shouldConfirmOnboardingDashboardExploration({
       destination: tab.key,
       resumeAppId: onboardingResumeAppId,

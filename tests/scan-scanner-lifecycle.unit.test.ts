@@ -211,4 +211,24 @@ describe('scan page scanner lifecycle', () => {
     expect(camera.start).toHaveBeenCalledTimes(2)
     expect(camera.start.mock.calls[1][0]).toMatchObject({ y: 160 })
   })
+
+  it('preserves an unsubmitted manual URL draft when a frame relayout restarts the preview', async () => {
+    mountScan()
+    await settle()
+    expect(camera.start).toHaveBeenCalledTimes(1)
+
+    const input = document.querySelector<HTMLInputElement>('#manual-url')
+    expect(input).not.toBeNull()
+    input!.value = 'capgo://preview/channel?appId=com.example.app&channel=beta'
+    input!.dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+
+    frameTop = 180
+    window.dispatchEvent(new Event('resize'))
+    await new Promise(resolve => setTimeout(resolve, 200))
+    await settle()
+
+    expect(camera.start).toHaveBeenCalledTimes(2)
+    expect(input!.value).toBe('capgo://preview/channel?appId=com.example.app&channel=beta')
+  })
 })

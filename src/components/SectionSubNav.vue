@@ -29,6 +29,7 @@ const navId = useId()
 // see duplicate navigation landmarks or duplicate button names.
 const isDesktop = useMediaQuery('(min-width: 768px)')
 const mobileOpen = ref(false)
+const mobileWrapper = useTemplateRef<HTMLDivElement>('mobileWrapper')
 const triggerButton = useTemplateRef<HTMLButtonElement>('triggerButton')
 
 const visibleGroups = computed(() => props.groups.filter(group => group.items.length > 0))
@@ -56,6 +57,14 @@ function closeMobile(restoreFocus = false) {
   mobileOpen.value = false
   if (restoreFocus)
     triggerButton.value?.focus()
+}
+
+function handleMobileFocusOut(event: FocusEvent) {
+  if (!mobileOpen.value)
+    return
+  const nextTarget = event.relatedTarget as Node | null
+  if (nextTarget && !mobileWrapper.value?.contains(nextTarget))
+    mobileOpen.value = false
 }
 
 function handleKeydown(event: KeyboardEvent) {
@@ -155,9 +164,11 @@ onBeforeUnmount(() => {
   <!-- Mobile: compact grouped section picker (always shows full current label, zero hidden overflow tabs). -->
   <div
     v-else-if="visibleGroups.length > 0 && activeEntry"
+    ref="mobileWrapper"
     data-test="section-subnav-mobile"
     v-bind="$attrs"
     class="relative z-30 shrink-0 border-b border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-700 dark:bg-slate-800/60"
+    @focusout="handleMobileFocusOut"
   >
     <button
       ref="triggerButton"
@@ -165,7 +176,6 @@ onBeforeUnmount(() => {
       data-test="section-subnav-trigger"
       :aria-expanded="mobileOpen"
       :aria-controls="`${navId}-mobile-menu`"
-      aria-haspopup="true"
       class="d-btn d-btn-ghost relative z-30 flex h-auto min-h-11 w-full justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-left font-normal shadow-xs transition-colors duration-150 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700/70"
       @click="mobileOpen = !mobileOpen"
     >
@@ -212,7 +222,7 @@ onBeforeUnmount(() => {
       tabindex="-1"
       class="fixed inset-0 z-20 border-0 bg-slate-900/25 p-0 dark:bg-slate-950/45"
       aria-hidden="true"
-      @click="closeMobile()"
+      @click="closeMobile(true)"
     />
 
     <nav

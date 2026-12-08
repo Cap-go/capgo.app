@@ -788,7 +788,7 @@ function checkPreviewFrame() {
     await stopScanner(true)
     if (disposed || restart !== relayoutRestart)
       return
-    await startScanner()
+    await startScanner({ preserveManualUrl: true })
   }, 150)
 }
 if (isNativePlatform) {
@@ -843,7 +843,7 @@ async function stopScanner(force = false, options: { keepHandlingBarcode?: boole
   debugLog('scanner state cleared')
 }
 
-async function startScanner() {
+async function startScanner(options: { preserveManualUrl?: boolean } = {}) {
   if (!isNativePlatform) {
     debugLog('startScanner ignored on web platform')
     statusMessage.value = scanMessage('scan-web-camera-unavailable')
@@ -868,7 +868,8 @@ async function startScanner() {
     errorMessage.value = null
     statusMessage.value = null
     scannedUrl.value = ''
-    manualUrl.value = ''
+    if (!options.preserveManualUrl)
+      manualUrl.value = ''
     window.scrollTo(0, 0)
 
     await nextTick()

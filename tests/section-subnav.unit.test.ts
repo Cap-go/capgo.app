@@ -141,6 +141,7 @@ describe('SectionSubNav component', () => {
     expect(wrapper).not.toBeNull()
 
     const trigger = wrapper?.querySelector<HTMLButtonElement>('[data-test="section-subnav-trigger"]')
+    expect(trigger?.hasAttribute('aria-haspopup')).toBe(false)
     expect(trigger?.textContent).toContain('Team')
     expect(trigger?.textContent).toContain('Members')
     expect(wrapper?.querySelector('[data-test="section-subnav-menu"]')).toBeNull()
@@ -154,6 +155,25 @@ describe('SectionSubNav component', () => {
 
     // Escape closes the mobile menu.
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await nextTick()
+    expect(wrapper?.querySelector('[data-test="section-subnav-menu"]')).toBeNull()
+
+    // Backdrop click closes the menu and restores focus to the trigger.
+    trigger?.click()
+    await nextTick()
+    const backdrop = wrapper?.querySelector<HTMLButtonElement>('button[tabindex="-1"]')
+    expect(backdrop).not.toBeNull()
+    backdrop?.click()
+    await nextTick()
+    expect(wrapper?.querySelector('[data-test="section-subnav-menu"]')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+
+    // Tabbing focus outside the mobile picker closes the menu.
+    trigger?.click()
+    await nextTick()
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    wrapper?.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: outside }))
     await nextTick()
     expect(wrapper?.querySelector('[data-test="section-subnav-menu"]')).toBeNull()
 
