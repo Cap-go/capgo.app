@@ -531,6 +531,12 @@ async function userAbovePlan(c: Context, org: {
     const planLimit = Number(metric.limit ?? 0)
     const overage = metric.usage - planLimit
     if (overage > 0) {
+      if (!noAllowance && !currentPlan) {
+        // An unknown plan reads as a zero allowance and would debit usage the plan covers.
+        // Nothing was applied yet: throwing lets the queue retry once the plan loads.
+        cloudlogErr({ requestId: c.get('requestId'), message: 'userAbovePlan skipped overage: plan unavailable', orgId, metric: metric.key, overage })
+        throw new Error(`plan_unavailable for org ${orgId}`)
+      }
       if (!billingCycle) {
         // Skip this run instead of applying overage under a guessed cycle key
         // (a different key re-debits credits). Nothing was applied yet: every

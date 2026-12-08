@@ -812,6 +812,27 @@ describe('userAbovePlan overage billing cycle', () => {
     }))
   })
 
+  it('does not bill usage against a zero allowance when the plan cannot load', async () => {
+    const orgId = 'org-plan-unavailable'
+    getCurrentPlanNameOrgMock.mockImplementation(async (_c?: unknown, id?: string) => id === orgId ? 'No such plan' : 'Solo')
+    getTotalStatsMock.mockResolvedValue({ mau: 0, storage: 0, bandwidth: 0, build_time_unit: 8815, get: 0, fail: 0, install: 0, uninstall: 0 })
+    rpcMock.mockImplementation((name: string) => ({
+      single: vi.fn(async () => ({ data: name === 'get_cycle_info_org'
+        ? { subscription_anchor_start: '2026-10-01T00:00:00Z', subscription_anchor_end: '2026-11-01T00:00:00Z' }
+        : { overage_unpaid: 0 }, error: null })),
+    }))
+    try {
+      const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+      await expect(handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayDrizzle as any))
+        .rejects
+        .toThrow('plan_unavailable')
+      expect(rpcNames()).not.toContain('apply_usage_overage')
+    }
+    finally {
+      getCurrentPlanNameOrgMock.mockImplementation(async () => 'Solo')
+    }
+  })
+
   it('never bills, flags or upgrades for bandwidth far above the plan', async () => {
     getTotalStatsMock.mockResolvedValue({
       mau: 500,
