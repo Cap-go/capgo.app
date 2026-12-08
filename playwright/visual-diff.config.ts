@@ -70,8 +70,9 @@ export interface VisualDiffRoute {
   /** Override default visual-diff login credentials. */
   authCredentials?: { email: string, password: string }
   /**
-   * Keep the support usernames prompt eligible after login and never auto-dismiss it, for
-   * routes that assert no popup opens on top of them.
+   * Keep global console popups (the support usernames prompt and legacy channel_self notice)
+   * eligible after login and never auto-dismiss them, for routes that assert no popup opens
+   * on top of them.
    */
   keepSupportPrompt?: boolean
   /** Install deterministic fixtures before login or route navigation starts. */

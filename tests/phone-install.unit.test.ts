@@ -15,9 +15,9 @@ import {
   teamIdFromCertificate,
 } from '../supabase/functions/_backend/public/build/apple_connect.ts'
 import { parseBranch, parseRepository, verifyGithubAccess } from '../supabase/functions/_backend/public/build/code_sync.ts'
-import { buildInstallManifest } from '../supabase/functions/_backend/public/build/install.ts'
+import { buildInstallManifest, formatIosDistribution } from '../supabase/functions/_backend/public/build/install.ts'
 import { buildRegistrationMobileconfig, parseDeviceAttributes } from '../supabase/functions/_backend/public/build/ios_devices.ts'
-import { renderPhonePage } from '../supabase/functions/_backend/public/build/phone_page.ts'
+import { appMonogram, formatPhoneTimestamp, formatTimeRemaining, isSafeExternalIconUrl, PHONE_PAGE_CONTENT_SECURITY_POLICY, phonePageResponse, renderPhonePage, resolveAppIconUrl } from '../supabase/functions/_backend/public/build/phone_page.ts'
 import { isSecretBodyRoute, redactSensitiveUrl } from '../supabase/functions/_backend/utils/sensitive_url.ts'
 import { createSignedLinkToken, verifySignedLinkToken } from '../supabase/functions/_backend/utils/signed_link.ts'
 
@@ -71,19 +71,115 @@ describe('iPhone registration profile', () => {
 })
 
 describe('install page', () => {
-  it('builds an over-the-air manifest with escaped values', () => {
+  it('builds an over-the-air manifest with escaped values and optional icon assets', () => {
     const xml = buildInstallManifest({ ipaUrl: 'https://builder.capgo.app/builder_download_direct_artefact/t?x=1&y=2', bundleId: 'com.example.app', title: 'A & B' })
     expect(xml).toContain('<string>software-package</string>')
     expect(xml).toContain('t?x=1&amp;y=2')
     expect(xml).toContain('<string>A &amp; B</string>')
+    expect(xml).not.toContain('<string>display-image</string>')
+
+    const withIcon = buildInstallManifest({
+      ipaUrl: 'https://builder.capgo.app/builder_download_direct_artefact/t',
+      bundleId: 'com.example.app',
+      title: 'Demo',
+      iconUrl: 'https://api.capgo.app/build/install/tok/icon?v=1&s=2',
+    })
+    expect(withIcon).toContain('<string>display-image</string>')
+    expect(withIcon).toContain('<string>full-size-image</string>')
+    expect(withIcon).toContain('https://api.capgo.app/build/install/tok/icon?v=1&amp;s=2')
   })
 
-  it('escapes page content', () => {
-    const html = renderPhonePage({ title: '<x>', heading: '"h"', actions: [{ label: 'Install', href: 'itms-services://?action=download-manifest&url=https%3A%2F%2Fa' }] })
+  it('does not fabricate an iOS distribution when none was stored on the build', () => {
+    expect(formatIosDistribution('ad_hoc')).toBe('Ad Hoc')
+    expect(formatIosDistribution('development')).toBe('Development')
+    expect(formatIosDistribution('enterprise')).toBe('Enterprise')
+    expect(formatIosDistribution('app_store')).toBe('App Store')
+    expect(formatIosDistribution(null)).toBeNull()
+    expect(formatIosDistribution(undefined)).toBeNull()
+    expect(formatIosDistribution('unknown')).toBeNull()
+  })
+
+  it('escapes page content across app header, details, actions, and steps', () => {
+    const html = renderPhonePage({
+      title: '<x>',
+      badge: '<badge>',
+      app: {
+        name: 'Acme <App>',
+        subtitle: 'com.example.<app>',
+        iconUrl: 'https://api.capgo.app/build/install/tok/icon?a=1&b=2',
+        badges: ['iOS · <AdHoc>'],
+      },
+      heading: '"h"',
+      intro: 'Install <b>now</b>',
+      details: [{ label: 'Build <ID>', value: 'job_<1>', mono: true }],
+      actions: [{ label: 'Install', href: 'itms-services://?action=download-manifest&url=https%3A%2F%2Fa', icon: 'download' }],
+      stepsTitle: 'Steps <1>',
+      steps: ['Open in <Safari>'],
+      note: 'Note & info',
+      footer: 'Footer <end>',
+    })
     expect(html).toContain('&lt;x&gt;')
+    expect(html).toContain('&lt;badge&gt;')
+    expect(html).toContain('Acme &lt;App&gt;')
+    expect(html).toContain('com.example.&lt;app&gt;')
+    expect(html).toContain('src="https://api.capgo.app/build/install/tok/icon?a=1&amp;b=2"')
+    expect(html).toContain('iOS · &lt;AdHoc&gt;')
     expect(html).toContain('&quot;h&quot;')
+    expect(html).toContain('job_&lt;1&gt;')
     expect(html).toContain('href="itms-services://?action=download-manifest&amp;url=https%3A%2F%2Fa"')
+    expect(html).toContain('Open in &lt;Safari&gt;')
+    expect(html).toContain('Note &amp; info')
     expect(html).not.toContain('<script')
+
+    const monogramHtml = renderPhonePage({
+      title: 'Fallback',
+      app: { name: 'Acme Field', subtitle: 'com.example.acmefield', iconUrl: null },
+      heading: 'Ready',
+      details: [
+        { label: 'Platform', value: 'iOS (.ipa)' },
+        { label: 'Build Mode', value: 'Release' },
+        { label: 'Expires', value: 'Dec 15 (in 7 days)' },
+        { label: 'Build ID', value: 'job_1', mono: true, full: true },
+      ],
+    })
+    expect(monogramHtml).toContain('>AF</div>')
+    expect(monogramHtml).not.toContain('<img ')
+    // 3 half-width items + 1 explicit full item -> the odd 3rd item spans full width too.
+    expect(monogramHtml).toContain('<div class="detail-cell"><span class="detail-label">Platform</span>')
+    expect(monogramHtml).toContain('<div class="detail-cell full"><span class="detail-label">Expires</span>')
+    expect(monogramHtml).toContain('<div class="detail-cell full"><span class="detail-label">Build ID</span>')
+
+    const response = phonePageResponse({ title: 'Test', heading: 'Test' })
+    expect(response.headers.get('content-security-policy')).toBe(PHONE_PAGE_CONTENT_SECURITY_POLICY)
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff')
+  })
+
+  it('formats monograms, timestamps, remaining time, and resolves safe app icon URLs', () => {
+    expect(appMonogram('Acme Field')).toBe('AF')
+    expect(appMonogram('com.example.acmefield')).toBe('AC')
+    expect(appMonogram('Capgo')).toBe('CA')
+    expect(formatPhoneTimestamp('2026-12-08T01:24:00Z')).toBe('Dec 8, 2026 · 01:24 UTC')
+    expect(formatPhoneTimestamp('not-a-date')).toBeNull()
+    expect(formatTimeRemaining(1_800_000_000 + 7 * 86400, 1_800_000_000_000)).toBe('in 7 days')
+    expect(formatTimeRemaining(1_800_000_000 + 3 * 3600, 1_800_000_000_000)).toBe('in 3 hours')
+    expect(formatTimeRemaining(1_800_000_000 + 15 * 60, 1_800_000_000_000)).toBe('in 15 min')
+    expect(formatTimeRemaining(1_800_000_000 - 10, 1_800_000_000_000)).toBeNull()
+
+    expect(isSafeExternalIconUrl('https://is1-ssl.mzstatic.com/image/icon.png')).toBe(true)
+    expect(isSafeExternalIconUrl('http://example.com/icon.png')).toBe(false)
+    expect(isSafeExternalIconUrl('javascript:alert(1)')).toBe(false)
+    expect(isSafeExternalIconUrl('https://user:pass@example.com/icon.png')).toBe(false)
+    expect(isSafeExternalIconUrl('https://evil.example/storage/v1/object/public/images/org/o/a/icon.png')).toBe(false)
+
+    const mockCtx = { env: { SUPABASE_URL: 'https://sb.example.test' } } as never
+    expect(resolveAppIconUrl(mockCtx, 'org/org-1/com.example.app/icon.png', { orgId: 'org-1', appId: 'com.example.app' }, 'https://api.capgo.app/build/install/tok/icon'))
+      .toBe('https://api.capgo.app/build/install/tok/icon')
+    expect(resolveAppIconUrl(mockCtx, 'org/other-org/com.example.app/icon.png', { orgId: 'org-1', appId: 'com.example.app' }, 'https://api.capgo.app/build/install/tok/icon'))
+      .toBeNull()
+    expect(resolveAppIconUrl(mockCtx, 'https://is1-ssl.mzstatic.com/image/icon.png', { orgId: 'org-1', appId: 'com.example.app' }, 'https://api.capgo.app/build/install/tok/icon'))
+      .toBe('https://is1-ssl.mzstatic.com/image/icon.png')
+    expect(resolveAppIconUrl(mockCtx, 'https://evil.example/storage/v1/object/public/images/org/org-1/com.example.app/icon.png', { orgId: 'org-1', appId: 'com.example.app' }, 'https://api.capgo.app/build/install/tok/icon'))
+      .toBeNull()
   })
 })
 
@@ -108,7 +204,9 @@ describe('code sync repository', () => {
 
   it('redacts signed phone link tokens in URLs and treats code-sync as a secret body route', () => {
     expect(redactSensitiveUrl('https://api.capgo.app/build/ios/register/secret.sig/callback')).toBe('https://api.capgo.app/build/ios/register/[redacted]/callback')
+    expect(redactSensitiveUrl('https://api.capgo.app/build/ios/register/secret.sig/icon')).toBe('https://api.capgo.app/build/ios/register/[redacted]/icon')
     expect(redactSensitiveUrl('https://api.capgo.app/build/install/secret.sig/manifest.plist')).toBe('https://api.capgo.app/build/install/[redacted]/manifest.plist')
+    expect(redactSensitiveUrl('https://api.capgo.app/build/install/secret.sig/icon')).toBe('https://api.capgo.app/build/install/[redacted]/icon')
     expect(isSecretBodyRoute('https://api.capgo.app/build/code-sync/session')).toBe(true)
   })
 
