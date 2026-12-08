@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { storeToRefs } from 'pinia'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import AddAppSetupChoice from '~/components/dashboard/AddAppSetupChoice.vue'
 import AppOnboardingFlow from '~/components/dashboard/AppOnboardingFlow.vue'
@@ -27,6 +27,10 @@ const canUseAiAgent = ref(false)
 // Each init() supersedes the previous one (organization switch): only the latest may apply.
 let initGeneration = 0
 
+onBeforeUnmount(() => {
+  initGeneration++
+})
+
 const lacksSecurityAccess = computed(() => {
   const org = organizationStore.currentOrganization
   const lacks2FA = org?.enforcing_2fa === true && org?.['2fa_has_access'] === false
@@ -34,21 +38,26 @@ const lacksSecurityAccess = computed(() => {
   return lacks2FA || lacksPassword
 })
 
-const isOnboarding = computed(() => (appsCount.value ?? 0) === 0)
+// Only treat an org as first-time onboarding when the app count query succeeded with 0.
+const isOnboarding = computed(() => appsCount.value === 0)
 
-async function fetchAppsCount() {
+async function fetchAppsCount(generation: number) {
   const orgId = organizationStore.currentOrganization?.gid
   if (!orgId) {
-    appsCount.value = 0
+    if (generation === initGeneration)
+      appsCount.value = null
     return
   }
 
-  const { count } = await capgo
+  const { count, error } = await capgo
     .from('apps')
     .select('id', { count: 'exact', head: true })
     .eq('owner_org', orgId)
 
-  appsCount.value = count ?? 0
+  if (generation !== initGeneration)
+    return
+
+  appsCount.value = error ? null : (count ?? 0)
 }
 
 async function init() {
@@ -59,14 +68,23 @@ async function init() {
       return
 
     await organizationStore.awaitInitialLoad()
+    if (generation !== initGeneration)
+      return
     const orgId = organizationStore.currentOrganization?.gid
     const userId = main.user?.id ?? main.auth?.id
     const [, canManageKeys] = await Promise.all([
-      fetchAppsCount(),
+      fetchAppsCount(generation),
       orgId && userId ? canPrepareAgentKey(capgo, { userId, orgId, appId: null, task: 'add-app' }) : Promise.resolve(false),
     ])
     if (generation === initGeneration)
       canUseAiAgent.value = canManageKeys
+  }
+  catch (error) {
+    if (generation === initGeneration) {
+      console.error(error)
+      appsCount.value = null
+      canUseAiAgent.value = false
+    }
   }
   finally {
     if (generation === initGeneration)
@@ -76,12 +94,12 @@ async function init() {
 
 // Only rerun when the organization or its access gates change, not when the
 // store swaps in a refreshed copy of the same organization (logo, settings).
-watch(() => organizationAccessKey(currentOrganization.value), () => init())
+watch(() => organizationAccessKey(currentOrganization.value), () => { void init() })
 
 onMounted(() => {
   displayStore.NavTitle = ''
   displayStore.defaultBack = '/apps'
-  init()
+  void init()
 })
 </script>
 

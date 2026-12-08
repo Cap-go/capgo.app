@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { BundleSummaryRow } from '~/services/bundleColumns'
-import { ref, watchEffect } from 'vue'
+import { onBeforeUnmount, ref, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import IconAlertCircle from '~icons/lucide/alert-circle'
@@ -18,21 +18,30 @@ const packageId = ref<string>('')
 const id = ref<number>(0)
 const loading = ref(true)
 const version = ref<BundleSummaryRow>()
+let loadGeneration = 0
 
-async function getVersion() {
-  if (!id.value)
+onBeforeUnmount(() => {
+  loadGeneration++
+})
+
+async function getVersion(appId: string, bundleId: number, generation: number) {
+  if (!Number.isSafeInteger(bundleId) || bundleId <= 0)
     return
 
   try {
     const { data, error } = await capgo
       .from('app_versions')
       .select(BUNDLE_SUMMARY_COLUMNS)
-      .eq('app_id', packageId.value)
-      .eq('id', id.value)
+      .eq('app_id', appId)
+      .eq('id', bundleId)
       .single()
 
-    if (error) {
+    if (generation !== loadGeneration)
+      return
+
+    if (error || !data) {
       console.error('no version', error)
+      version.value = undefined
       return
     }
 
@@ -43,20 +52,33 @@ async function getVersion() {
     displayStore.NavTitle = version.value?.name ?? t('bundle')
   }
   catch (error) {
+    if (generation !== loadGeneration)
+      return
+    version.value = undefined
     console.error(error)
   }
 }
 
 watchEffect(async () => {
   if (route.path.includes('/bundle/') && route.path.includes('/history')) {
+    const generation = ++loadGeneration
     loading.value = true
-    packageId.value = route.params.app as string
-    id.value = Number(route.params.bundle as string)
-    await getVersion()
-    loading.value = false
-    if (!version.value?.name)
-      displayStore.NavTitle = t('bundle')
-    displayStore.defaultBack = `/app/${route.params.app}/bundles`
+    version.value = undefined
+    const nextAppId = String(route.params.app ?? '')
+    const nextBundleId = Number(route.params.bundle)
+    packageId.value = nextAppId
+    id.value = Number.isSafeInteger(nextBundleId) && nextBundleId > 0 ? nextBundleId : 0
+    displayStore.NavTitle = t('bundle')
+    try {
+      await getVersion(nextAppId, id.value, generation)
+      if (generation !== loadGeneration)
+        return
+      displayStore.defaultBack = `/app/${encodeURIComponent(nextAppId)}/bundles`
+    }
+    finally {
+      if (generation === loadGeneration)
+        loading.value = false
+    }
   }
 })
 </script>

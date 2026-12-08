@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Database } from '~/types/database.types'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import AppPageFrame from '~/components/dashboard/AppPageFrame.vue'
@@ -20,8 +20,14 @@ const appRouteId = computed(() => {
 const id = ref('')
 const isLoading = ref(true)
 const app = ref<Database['public']['Tables']['apps']['Row']>()
+let loadGeneration = 0
+
+onBeforeUnmount(() => {
+  loadGeneration++
+})
 
 watch(appRouteId, async (nextId) => {
+  const generation = ++loadGeneration
   if (!nextId) {
     id.value = ''
     app.value = undefined
@@ -30,18 +36,25 @@ watch(appRouteId, async (nextId) => {
   }
 
   id.value = nextId
+  app.value = undefined
   isLoading.value = true
   displayStore.NavTitle = t('security-updates-title')
-  const { data, error } = await capgo.from('apps').select().eq('app_id', nextId).single()
-  if (nextId !== appRouteId.value)
-    return
-  if (error) {
+  try {
+    const { data, error } = await capgo.from('apps').select().eq('app_id', nextId).single()
+    if (generation !== loadGeneration || nextId !== appRouteId.value)
+      return
+    app.value = error ? undefined : (data ?? undefined)
+  }
+  catch (error) {
+    if (generation !== loadGeneration || nextId !== appRouteId.value)
+      return
+    console.error(error)
     app.value = undefined
   }
-  else {
-    app.value = data ?? undefined
+  finally {
+    if (generation === loadGeneration)
+      isLoading.value = false
   }
-  isLoading.value = false
 }, { immediate: true })
 </script>
 

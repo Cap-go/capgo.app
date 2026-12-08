@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { storeToRefs } from 'pinia'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import StepsBundle from '~/components/dashboard/StepsBundle.vue'
 import { useConsole } from '~/services/console'
@@ -18,6 +18,11 @@ const { currentOrganization } = storeToRefs(organizationStore)
 const appId = computed(() => String(route.params.app || ''))
 const isLoading = ref(true)
 const bundlesCount = ref<number | null>(null)
+let initGeneration = 0
+
+onBeforeUnmount(() => {
+  initGeneration++
+})
 
 const lacksSecurityAccess = computed(() => {
   const org = organizationStore.currentOrganization
@@ -26,23 +31,28 @@ const lacksSecurityAccess = computed(() => {
   return lacks2FA || lacksPassword
 })
 
-const isOnboarding = computed(() => (bundlesCount.value ?? 0) === 0)
+// Only treat an app as first-time onboarding when the bundle count query succeeded with 0.
+const isOnboarding = computed(() => bundlesCount.value === 0)
 
-async function fetchBundlesCount() {
+async function fetchBundlesCount(generation: number, requestedAppId: string) {
   const orgId = organizationStore.currentOrganization?.gid
-  if (!orgId || !appId.value) {
-    bundlesCount.value = 0
+  if (!orgId || !requestedAppId) {
+    if (generation === initGeneration)
+      bundlesCount.value = null
     return
   }
-  const { count } = await capgo
+  const { count, error } = await capgo
     .from('app_versions')
     .select('id', { count: 'exact', head: true })
     .eq('owner_org', orgId)
-    .eq('app_id', appId.value)
+    .eq('app_id', requestedAppId)
     .eq('deleted', false)
     .neq('storage_provider', 'revert_to_builtin')
 
-  bundlesCount.value = count ?? 0
+  if (generation !== initGeneration)
+    return
+
+  bundlesCount.value = error ? null : (count ?? 0)
 }
 
 function onClose() {
@@ -54,28 +64,40 @@ function onDone() {
 }
 
 async function init() {
+  const generation = ++initGeneration
+  const requestedAppId = appId.value
   isLoading.value = true
+  displayStore.defaultBack = `/app/${encodeURIComponent(requestedAppId)}/bundles`
   try {
     if (lacksSecurityAccess.value)
       return
 
     await organizationStore.awaitInitialLoad()
-    await fetchBundlesCount()
+    if (generation !== initGeneration)
+      return
+    await fetchBundlesCount(generation, requestedAppId)
+  }
+  catch (error) {
+    if (generation === initGeneration) {
+      console.error(error)
+      bundlesCount.value = null
+    }
   }
   finally {
-    isLoading.value = false
+    if (generation === initGeneration)
+      isLoading.value = false
   }
 }
 
 // Only rerun when the organization or its access gates change, not when the
 // store swaps in a refreshed copy of the same organization (logo, settings).
-watch(() => organizationAccessKey(currentOrganization.value), () => init())
-watch(() => appId.value, () => init())
+watch(() => organizationAccessKey(currentOrganization.value), () => { void init() })
+watch(() => appId.value, () => { void init() })
 
 onMounted(() => {
   displayStore.NavTitle = ''
   displayStore.defaultBack = `/app/${encodeURIComponent(appId.value)}/bundles`
-  init()
+  void init()
 })
 </script>
 

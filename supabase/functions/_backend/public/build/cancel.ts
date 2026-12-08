@@ -9,19 +9,28 @@ import { apikeyPrincipal, queryJson, withRlsContext } from '../../utils/pg_rls.t
 import { checkPermission } from '../../utils/rbac.ts'
 import { getEnv } from '../../utils/utils.ts'
 
+const BUILDER_CANCEL_TIMEOUT_MS = 30_000
+
 export async function cancelBuild(
   c: Context,
   jobId: string,
   appId: string,
   apikey: Database['public']['Tables']['apikeys']['Row'],
 ): Promise<Response> {
-  if (!(await checkPermission(c, 'app.build_native', { appId }))) {
+  const normalizedJobId = typeof jobId === 'string' ? jobId.trim() : ''
+  const normalizedAppId = typeof appId === 'string' ? appId.trim() : ''
+  if (!normalizedJobId)
+    throw simpleError('invalid_request', 'Missing job_id')
+  if (!normalizedAppId)
+    throw simpleError('invalid_request', 'Missing app_id')
+
+  if (!(await checkPermission(c, 'app.build_native', { appId: normalizedAppId }))) {
     const errorMsg = 'You do not have permission to cancel builds for this app'
     cloudlogErr({
       requestId: c.get('requestId'),
       message: 'Unauthorized cancel build',
-      job_id: jobId,
-      app_id: appId,
+      job_id: normalizedJobId,
+      app_id: normalizedAppId,
       user_id: apikey.user_id,
     })
     throw simpleError('unauthorized', errorMsg)
@@ -34,7 +43,7 @@ export async function cancelBuild(
     const rows = await withRlsContext(c, principal, client => queryJson<{ app_id: string }>(
       client,
       'SELECT app_id FROM public.build_requests WHERE builder_job_id = $1 AND app_id = $2 LIMIT 2',
-      [jobId, appId],
+      [normalizedJobId, normalizedAppId],
     ))
     // maybeSingle(): more than one row was an error under PostgREST
     if (rows.length > 1)
@@ -45,7 +54,7 @@ export async function cancelBuild(
     cloudlogErr({
       requestId: c.get('requestId'),
       message: 'Failed to fetch build_request for cancel build',
-      job_id: jobId,
+      job_id: normalizedJobId,
       error: buildRequestError instanceof Error ? buildRequestError.message : String(buildRequestError),
     })
     throw simpleError('internal_error', 'Failed to fetch build request')
@@ -56,8 +65,8 @@ export async function cancelBuild(
     cloudlogErr({
       requestId: c.get('requestId'),
       message: 'Unauthorized cancel build (job/app mismatch or missing)',
-      job_id: jobId,
-      app_id: appId,
+      job_id: normalizedJobId,
+      app_id: normalizedAppId,
       user_id: apikey.user_id,
     })
     throw simpleError('unauthorized', errorMsg)
@@ -66,38 +75,58 @@ export async function cancelBuild(
   cloudlog({
     requestId: c.get('requestId'),
     message: 'Cancel build request',
-    job_id: jobId,
-    app_id: appId,
+    job_id: normalizedJobId,
+    app_id: normalizedAppId,
     user_id: apikey.user_id,
   })
 
-  // Call builder to cancel the job
-  const builderResponse = await fetch(`${getEnv(c, 'BUILDER_URL')}/jobs/${jobId}/cancel`, {
-    method: 'POST',
-    headers: {
-      'x-api-key': getEnv(c, 'BUILDER_API_KEY'),
-    },
-  })
+  // Call builder to cancel the job with a bounded timeout.
+  let builderResponse: Response
+  try {
+    builderResponse = await fetch(`${getEnv(c, 'BUILDER_URL')}/jobs/${encodeURIComponent(normalizedJobId)}/cancel`, {
+      method: 'POST',
+      headers: {
+        'x-api-key': getEnv(c, 'BUILDER_API_KEY'),
+      },
+      signal: AbortSignal.timeout(BUILDER_CANCEL_TIMEOUT_MS),
+    })
+  }
+  catch (fetchError) {
+    const reason = fetchError instanceof Error ? fetchError.message : String(fetchError)
+    cloudlogErr({
+      requestId: c.get('requestId'),
+      message: 'Builder cancel request failed',
+      job_id: normalizedJobId,
+      error: reason,
+    })
+    throw simpleError('builder_error', `Failed to reach builder to cancel build: ${reason}`)
+  }
 
   if (!builderResponse.ok) {
-    const errorText = await builderResponse.text()
+    const errorText = await builderResponse.text().catch(() => '')
     cloudlogErr({
       requestId: c.get('requestId'),
       message: 'Builder cancel failed',
-      job_id: jobId,
+      job_id: normalizedJobId,
       status: builderResponse.status,
       error: errorText,
     })
-    throw simpleError('builder_error', `Failed to cancel build: ${errorText}`)
+    throw simpleError('builder_error', `Failed to cancel build: ${errorText || `HTTP ${builderResponse.status}`}`)
   }
 
-  const builderResult = await builderResponse.json() as { jobId: string, status: string, message?: string }
+  const parsedResult = await builderResponse.json().catch(() => null) as { jobId?: string, status?: string, message?: string } | null
+  const builderStatus = typeof parsedResult?.status === 'string' && parsedResult.status.trim()
+    ? parsedResult.status
+    : 'cancelled'
+  const builderMessage = typeof parsedResult?.message === 'string' && parsedResult.message.trim()
+    ? parsedResult.message
+    : 'Build cancelled'
 
   cloudlog({
     requestId: c.get('requestId'),
     message: 'Build cancelled',
-    job_id: jobId,
-    status: builderResult.status,
+    job_id: normalizedJobId,
+    status: builderStatus,
   })
 
   // Update build_requests status to cancelled so the concurrency slot is freed immediately.
@@ -111,14 +140,14 @@ export async function cancelBuild(
       `UPDATE public.build_requests
       SET status = 'cancelled', updated_at = $3
       WHERE builder_job_id = $1 AND app_id = $2 AND NOT (status = ANY($4::text[]))`,
-      [jobId, appId, new Date().toISOString(), [...TERMINAL_BUILD_STATUSES]],
+      [normalizedJobId, normalizedAppId, new Date().toISOString(), [...TERMINAL_BUILD_STATUSES]],
     )
   }
   catch (updateError) {
     cloudlogErr({
       requestId: c.get('requestId'),
       message: 'Failed to update build_requests status to cancelled',
-      job_id: jobId,
+      job_id: normalizedJobId,
       error: updateError instanceof Error ? updateError.message : String(updateError),
     })
   }
@@ -128,8 +157,8 @@ export async function cancelBuild(
   }
 
   return c.json({
-    job_id: jobId,
-    status: builderResult.status,
-    message: builderResult.message || 'Build cancelled',
+    job_id: normalizedJobId,
+    status: builderStatus,
+    message: builderMessage,
   }, 200)
 }

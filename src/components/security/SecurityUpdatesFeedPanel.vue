@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { AppAdvisoryFeedResponse } from '~/services/securityUpdates'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import IconMail from '~icons/lucide/mail'
 import IconShieldAlert from '~icons/lucide/shield-alert'
@@ -23,6 +23,10 @@ const hasItems = computed(() => items.value.length > 0)
 
 let loadGeneration = 0
 
+onBeforeUnmount(() => {
+  loadGeneration++
+})
+
 const feedGeneratedLabel = computed(() => {
   const raw = feed.value?.feed.generated_at
   if (!raw)
@@ -34,23 +38,35 @@ async function loadFeed() {
   const generation = ++loadGeneration
   if (!props.appId) {
     feed.value = null
+    loadError.value = null
     isLoading.value = false
     return
   }
 
   isLoading.value = true
   loadError.value = null
-  const { data, error } = await fetchSecurityUpdatesFeed(props.appId)
-  if (generation !== loadGeneration)
-    return
-  if (error) {
+  try {
+    const { data, error } = await fetchSecurityUpdatesFeed(props.appId)
+    if (generation !== loadGeneration)
+      return
+    if (error) {
+      loadError.value = t('security-updates-load-error')
+      feed.value = null
+    }
+    else {
+      feed.value = data ?? null
+    }
+  }
+  catch {
+    if (generation !== loadGeneration)
+      return
     loadError.value = t('security-updates-load-error')
     feed.value = null
   }
-  else {
-    feed.value = data ?? null
+  finally {
+    if (generation === loadGeneration)
+      isLoading.value = false
   }
-  isLoading.value = false
 }
 
 watch(() => props.appId, () => {

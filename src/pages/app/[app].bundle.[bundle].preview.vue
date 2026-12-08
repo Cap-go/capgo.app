@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { BundleSummaryRow } from '~/services/bundleColumns'
 import type { Database } from '~/types/database.types'
-import { computed, ref, watchEffect } from 'vue'
+import { computed, onBeforeUnmount, ref, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import IconAlertCircle from '~icons/lucide/alert-circle'
@@ -21,6 +21,11 @@ const id = ref<number>(0)
 const loading = ref(true)
 const version = ref<BundleSummaryRow>()
 const app = ref<Database['public']['Tables']['apps']['Row']>()
+let loadGeneration = 0
+
+onBeforeUnmount(() => {
+  loadGeneration++
+})
 
 type PreviewState = 'loading' | 'preview-disabled' | 'ready'
 const previewState = ref<PreviewState>('loading')
@@ -40,20 +45,24 @@ const browserPreviewAvailable = computed(() => {
   return !browserPreviewUnavailableReason.value && !!currentVersion
 })
 
-async function getVersion() {
-  if (!id.value)
+async function getVersion(appId: string, bundleId: number, generation: number) {
+  if (!Number.isSafeInteger(bundleId) || bundleId <= 0)
     return
 
   try {
     const { data, error } = await capgo
       .from('app_versions')
       .select(BUNDLE_SUMMARY_COLUMNS)
-      .eq('app_id', packageId.value)
-      .eq('id', id.value)
+      .eq('app_id', appId)
+      .eq('id', bundleId)
       .single()
 
-    if (error) {
+    if (generation !== loadGeneration)
+      return
+
+    if (error || !data) {
       console.error('no version', error)
+      version.value = undefined
       return
     }
 
@@ -64,26 +73,39 @@ async function getVersion() {
     displayStore.NavTitle = version.value?.name ?? t('bundle')
   }
   catch (error) {
+    if (generation !== loadGeneration)
+      return
+    version.value = undefined
     console.error(error)
   }
 }
 
-async function getApp() {
+async function getApp(appId: string, generation: number) {
+  if (!appId)
+    return
+
   try {
     const { data, error } = await capgo
       .from('apps')
       .select()
-      .eq('app_id', packageId.value)
+      .eq('app_id', appId)
       .single()
 
-    if (error) {
+    if (generation !== loadGeneration)
+      return
+
+    if (error || !data) {
       console.error('no app', error)
+      app.value = undefined
       return
     }
 
     app.value = data
   }
   catch (error) {
+    if (generation !== loadGeneration)
+      return
+    app.value = undefined
     console.error(error)
   }
 }
@@ -104,20 +126,33 @@ function determinePreviewState() {
 }
 
 function goToAppSettings() {
-  router.push(`/app/${packageId.value}/settings`)
+  router.push(`/app/${encodeURIComponent(packageId.value)}/settings`)
 }
 
 watchEffect(async () => {
   // Use route.name for more specific matching instead of path.includes()
   if (route.name === '/app/[app].bundle.[bundle].preview') {
+    const generation = ++loadGeneration
     loading.value = true
     previewState.value = 'loading'
-    packageId.value = route.params.app as string
-    id.value = Number(route.params.bundle)
-    await Promise.all([getVersion(), getApp()])
-    determinePreviewState()
-    loading.value = false
-    displayStore.defaultBack = `/app/${packageId.value}/bundles`
+    version.value = undefined
+    app.value = undefined
+    const nextAppId = String(route.params.app ?? '')
+    const nextBundleId = Number(route.params.bundle)
+    packageId.value = nextAppId
+    id.value = Number.isSafeInteger(nextBundleId) && nextBundleId > 0 ? nextBundleId : 0
+    displayStore.NavTitle = t('bundle')
+    try {
+      await Promise.all([getVersion(nextAppId, id.value, generation), getApp(nextAppId, generation)])
+      if (generation !== loadGeneration)
+        return
+      determinePreviewState()
+      displayStore.defaultBack = `/app/${encodeURIComponent(nextAppId)}/bundles`
+    }
+    finally {
+      if (generation === loadGeneration)
+        loading.value = false
+    }
   }
 })
 </script>

@@ -32,15 +32,22 @@ watch(() => route.path, async () => {
   if (route.path.includes('/channel/') && route.path.includes('/history')) {
     const isCurrent = beginNavigation()
     loading.value = true
-    packageId.value = route.params.app as string
-    id.value = Number(route.params.channel as string)
-    await getChannel()
-    if (!isCurrent())
-      return
-    loading.value = false
-    if (!channel.value?.name)
-      displayStore.NavTitle = t('channel')
-    displayStore.defaultBack = `/app/${route.params.app}/channels`
+    const nextAppId = String(route.params.app ?? '')
+    const nextChannelId = Number(route.params.channel)
+    packageId.value = nextAppId
+    id.value = Number.isSafeInteger(nextChannelId) && nextChannelId > 0 ? nextChannelId : 0
+    try {
+      await getChannel()
+      if (!isCurrent())
+        return
+      if (!channel.value?.name)
+        displayStore.NavTitle = t('channel')
+      displayStore.defaultBack = `/app/${encodeURIComponent(nextAppId)}/channels`
+    }
+    finally {
+      if (isCurrent())
+        loading.value = false
+    }
   }
 }, { immediate: true })
 </script>

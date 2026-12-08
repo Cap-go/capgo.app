@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Database } from '~/types/database.types'
-import { computed, ref, watchEffect } from 'vue'
+import { computed, onBeforeUnmount, ref, watchEffect } from 'vue'
 import { useRoute } from 'vue-router'
 import AppPageNotFound from '~/components/dashboard/AppPageNotFound.vue'
 import BuildChartControls from '~/components/dashboard/BuildChartControls.vue'
@@ -17,6 +17,11 @@ const isLoading = ref(false)
 const capgo = useConsole()
 const displayStore = useDisplayStore()
 const app = ref<Database['public']['Tables']['apps']['Row']>()
+let loadGeneration = 0
+
+onBeforeUnmount(() => {
+  loadGeneration++
+})
 
 // Build chart controls + window state
 const useBillingPeriod = ref(route.query.billingPeriod === 'true')
@@ -30,17 +35,22 @@ const successLoading = ref(false)
 const timeLoading = ref(false)
 const chartsRefreshing = computed(() => statsLoading.value || successLoading.value || timeLoading.value)
 
-async function loadAppInfo() {
+async function loadAppInfo(appId: string, generation: number) {
   try {
-    const { data: dataApp } = await capgo
+    const { data: dataApp, error } = await capgo
       .from('apps')
       .select()
-      .eq('app_id', id.value)
+      .eq('app_id', appId)
       .single()
-    app.value = dataApp || app.value
+    if (generation !== loadGeneration || appId !== id.value)
+      return
+    app.value = error ? undefined : (dataApp ?? undefined)
   }
   catch (error) {
+    if (generation !== loadGeneration || appId !== id.value)
+      return
     console.error(error)
+    app.value = undefined
   }
 }
 
@@ -48,35 +58,51 @@ async function loadAppInfo() {
 // BuildTable) instead of empty charts; the history table has its own sub-tab.
 const hasBuilds = ref<boolean | null>(null)
 
-async function loadHasBuilds() {
-  const appId = id.value
-  const { count, error } = await capgo
-    .from('build_requests')
-    .select('id', { count: 'exact', head: true })
-    .eq('app_id', appId)
-  if (appId !== id.value)
-    return
-  // On a lookup error keep the charts: they show their own empty state.
-  hasBuilds.value = error ? true : (count ?? 0) > 0
-}
-
-async function refreshData() {
-  isLoading.value = true
-  hasBuilds.value = null
+async function loadHasBuilds(appId: string, generation: number) {
   try {
-    await Promise.all([loadAppInfo(), loadHasBuilds()])
+    const { count, error } = await capgo
+      .from('build_requests')
+      .select('id', { count: 'exact', head: true })
+      .eq('app_id', appId)
+    if (generation !== loadGeneration || appId !== id.value)
+      return
+    // On a lookup error keep the charts: they show their own empty state.
+    hasBuilds.value = error ? true : (count ?? 0) > 0
   }
   catch (error) {
+    if (generation !== loadGeneration || appId !== id.value)
+      return
     console.error(error)
+    hasBuilds.value = true
   }
-  isLoading.value = false
+}
+
+async function refreshData(appId: string, generation: number) {
+  isLoading.value = true
+  app.value = undefined
+  hasBuilds.value = null
+  try {
+    await Promise.all([loadAppInfo(appId, generation), loadHasBuilds(appId, generation)])
+  }
+  catch (error) {
+    if (generation === loadGeneration)
+      console.error(error)
+  }
+  finally {
+    if (generation === loadGeneration)
+      isLoading.value = false
+  }
 }
 
 watchEffect(async () => {
   if (route.params.app && lastPath.value !== route.path) {
     lastPath.value = route.path
-    id.value = route.params.app as string
-    await refreshData()
+    const appId = route.params.app as string
+    id.value = appId
+    const generation = ++loadGeneration
+    await refreshData(appId, generation)
+    if (generation !== loadGeneration)
+      return
     displayStore.NavTitle = ''
     displayStore.defaultBack = '/apps'
   }
