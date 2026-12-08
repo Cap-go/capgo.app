@@ -265,7 +265,8 @@ describe('BuildSigningCredentials UI guidance and form layout', () => {
     const { rootEl: container, dialogTargetEl: modal } = await mountComponent()
     await openAddModal(container)
 
-    const select = modal.querySelector<HTMLSelectElement>('select')!
+    const select = modal.querySelector('select') as HTMLSelectElement
+    expect(select).not.toBeNull()
     select.value = 'android'
     select.dispatchEvent(new Event('change'))
     await nextTick()
