@@ -3,7 +3,6 @@
 // Run by `bun lint` with `--max-warnings 0`, so warnings fail CI too.
 // It lives in `src/` so that changing it re-runs the frontend CI lint job.
 // Globs in `overrides` are relative to this folder.
-const BASELINE_MOCKUPS = 'components/dashboard/*Mockup.vue'
 
 export default {
   extends: ['systomic/configs/stylelint.mjs'],
@@ -24,15 +23,27 @@ export default {
     },
     // Baseline: findings that existed when systomic was added. Fixing them changes
     // how these screens look, so they need their own PR with screenshots.
+    // Illustrated onboarding mockups, drawn at a smaller scale than the real UI.
+    // Each file only turns off the rules it breaks today.
     {
-      // Illustrated onboarding mockups, drawn at a smaller scale than the real UI.
-      files: [BASELINE_MOCKUPS],
+      files: ['components/dashboard/ChannelConsoleAssignMockup.vue'],
       rules: {
         'systomic/concentric-radius': null,
         'systomic/hit-slop': null,
         'systomic/letter-spacing': null,
+      },
+    },
+    {
+      files: ['components/dashboard/ChannelDefaultRoutingMockup.vue'],
+      rules: {
+        'systomic/concentric-radius': null,
+        'systomic/letter-spacing': null,
         'systomic/prefer-dvh': null,
       },
+    },
+    {
+      files: ['components/dashboard/ChannelSelfAssignMockup.vue'],
+      rules: { 'systomic/letter-spacing': null },
     },
     {
       // Launch animation of the builder presentation, longer on purpose.

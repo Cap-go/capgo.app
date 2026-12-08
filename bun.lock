@@ -254,7 +254,7 @@
     },
     "cli": {
       "name": "@capgo/cli",
-      "version": "8.123.2",
+      "version": "8.122.1",
       "bin": {
         "capgo": "dist/index.js",
       },

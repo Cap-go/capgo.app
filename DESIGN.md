@@ -228,3 +228,11 @@ For the full mapping of which Vue component in `src/components/` to use for each
 - **Don't** use large side-stripe borders, gradient text, nested cards, or 32px-plus card radii.
 - **Don't** hide operational state behind vague wizard copy.
 - **Don't** introduce a new color family when slate, dusk, azure, teal, warning, and status colors already cover the role.
+
+## 7. Lint Coverage
+
+`bun lint` checks parts of this system with [systomic](https://systomic.dev) through Stylelint (`src/stylelint.config.mjs`): focus rings on `:focus-visible`, animation limits, letter spacing, hit areas and related CSS rules.
+
+- **Covered:** CSS files (`src/styles/style.css`) and the `<style>` blocks of Vue files.
+- **Not covered:** Vue templates and Tailwind or DaisyUI classes. systomic's Oxlint rules only read JSX, and Oxlint plugins only see the `<script>` block of a `.vue` file, so a class like `focus:ring-2` in a template is not checked.
+- **Baseline:** files with findings from before systomic are listed in `src/stylelint.config.mjs`, each turning off only the rules it breaks.
