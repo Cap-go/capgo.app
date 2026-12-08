@@ -19,7 +19,7 @@ import IconVenetianMask from '~icons/lucide/venetian-mask'
 import IconApiKey from '~icons/mdi/shield-key'
 import IconAppStore from '~icons/simple-icons/appstore'
 import { ADMIN_DASHBOARD_URL } from '~/constants/adminDashboard'
-import { isSpoofed, unspoofUser } from '~/services/console'
+import { isSpoofed, unspoofUser, useConsole } from '~/services/console'
 import { logAsUser } from '~/services/logAs'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
@@ -144,34 +144,53 @@ export function useAppNavigation(options: { onNavigate?: () => void } = {}) {
     return isNavigationPathActive(tab, route.path)
   }
 
-  // Wait for an in-flight apps catalog load to settle so a cold /more tap on
-  // Dashboard never treats an unloaded catalog as "no pending setup app".
-  function waitForAppsCatalog(timeoutMs = 5000) {
-    if (!organizationStore.appsCatalogLoading)
-      return Promise.resolve()
-    return new Promise<void>((resolve) => {
+  // Wait for an in-flight initial load or apps catalog refresh to settle, bounded
+  // by timeoutMs and also ending immediately if appsCatalogError is set (since a
+  // failed catalog query leaves organizationStore.awaitInitialLoad() unsettled).
+  function awaitBoundedCatalogReady(timeoutMs = 5000) {
+    return new Promise<boolean>((resolve) => {
       let settled = false
       let timer: ReturnType<typeof setTimeout> | undefined
       let stop: (() => void) | undefined
-      const finish = () => {
+      const finish = (ready: boolean) => {
         if (settled)
           return
         settled = true
         if (timer !== undefined)
           clearTimeout(timer)
         stop?.()
-        resolve()
+        resolve(ready)
       }
+
+      const initialPromise = organizationStore.awaitInitialLoad?.()
+      let initialDone = !initialPromise
+      const maybeFinish = () => {
+        if (organizationStore.appsCatalogError) {
+          finish(false)
+          return
+        }
+        if (initialDone && !organizationStore.appsCatalogLoading)
+          finish(true)
+      }
+
       stop = watch(
         () => [organizationStore.appsCatalogLoading, organizationStore.appsCatalogError, organizationStore.appsCatalogVersion] as const,
-        ([loading]) => {
-          if (!loading)
-            finish()
-        },
+        () => maybeFinish(),
         { immediate: true },
       )
+
+      if (initialPromise && !settled) {
+        void initialPromise.then(
+          () => {
+            initialDone = true
+            maybeFinish()
+          },
+          () => finish(false),
+        )
+      }
+
       if (!settled)
-        timer = setTimeout(finish, timeoutMs)
+        timer = setTimeout(() => finish(false), timeoutMs)
     })
   }
 
@@ -181,20 +200,39 @@ export function useAppNavigation(options: { onNavigate?: () => void } = {}) {
   async function resolvePendingSetupAppId() {
     if (!isNewOnboardingUser(main.auth?.created_at ?? main.user?.created_at))
       return null
-    try {
-      await organizationStore.awaitInitialLoad?.()
-    }
-    catch {
-      return null
-    }
+
+    const catalogReady = await awaitBoundedCatalogReady()
     const orgs = organizationStore.organizations.filter(org => !isPendingOrganizationInvite(org))
     if (orgs.length !== 1)
       return null
-    if (organizationStore.appsCatalogLoading)
-      await waitForAppsCatalog()
-    if (organizationStore.appsCatalogError)
+
+    const orgId = orgs[0].gid
+    let apps: Array<{ app_id: string, need_onboarding: boolean, onboarding?: unknown }> | undefined = catalogReady && !organizationStore.appsCatalogError
+      ? (organizationStore.getFreshOrgApps ? organizationStore.getFreshOrgApps(orgId) : organizationStore.getAppsByOrgId(orgId))
+      : undefined
+
+    // Never treat an unresolved/failed/timed-out catalog as an empty app list:
+    // fall back to a bounded 2-row query (matching default.vue) so Dashboard
+    // still asks before leaving setup.
+    if (apps === undefined) {
+      try {
+        const consoleClient = useConsole()
+        const result = await consoleClient
+          .from('apps')
+          .select('app_id, need_onboarding, onboarding')
+          .eq('owner_org', orgId)
+          .limit(2)
+        if (result.error || !result.data)
+          return null
+        apps = result.data
+      }
+      catch {
+        return null
+      }
+    }
+
+    if (!apps)
       return null
-    const apps = organizationStore.getFreshOrgApps?.(orgs[0].gid) ?? organizationStore.getAppsByOrgId(orgs[0].gid)
     return getOnboardingExploreBannerAppId({ app: apps[0] ?? null, organizationAppCount: apps.length, organizationCount: orgs.length })
   }
 

@@ -234,7 +234,7 @@ function handleSelect(val: string) {
         :groups="settingsGroups"
         :active-key="activeSettingsKey"
         :label="t('settings')"
-        width-class="md:w-56"
+        width-class="md:w-48 lg:w-52"
         data-test="settings-navigation"
         @select="handleSelect"
       />

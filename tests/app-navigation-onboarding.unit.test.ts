@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   openDialog: vi.fn(),
   onDialogDismiss: vi.fn(),
   lastButtonRole: '' as string,
+  fallbackAppsQuery: vi.fn(),
 }))
 
 const route = reactive<{ path: string, name: string, params: Record<string, string> }>({ path: '/more', name: '/more', params: {} })
@@ -21,6 +22,7 @@ const orgState = reactive({
   appsCatalogLoading: false,
   appsCatalogError: null as string | null,
   appsCatalogVersion: 1,
+  initialLoadPromise: Promise.resolve(true) as Promise<boolean>,
 })
 
 vi.mock('vue-router', () => ({
@@ -30,7 +32,19 @@ vi.mock('vue-router', () => ({
 vi.mock('vue-sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => true, getPlatform: () => 'ios' } }))
 vi.mock('@capacitor/browser', () => ({ Browser: { open: vi.fn() } }))
-vi.mock('~/services/console', () => ({ isSpoofed: () => false, unspoofUser: vi.fn() }))
+vi.mock('~/services/console', () => ({
+  isSpoofed: () => false,
+  unspoofUser: vi.fn(),
+  useConsole: () => ({
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          limit: () => mocks.fallbackAppsQuery(),
+        }),
+      }),
+    }),
+  }),
+}))
 vi.mock('~/services/logAs', () => ({ logAsUser: vi.fn() }))
 vi.mock('~/stores/main', () => ({ useMainStore: () => main }))
 vi.mock('~/stores/dialogv2', () => ({
@@ -56,7 +70,7 @@ vi.mock('~/stores/organization', () => ({
     get appsCatalogVersion() {
       return orgState.appsCatalogVersion
     },
-    awaitInitialLoad: () => Promise.resolve(true),
+    awaitInitialLoad: () => orgState.initialLoadPromise,
     getFreshOrgApps: () => (orgState.appsCatalogLoading ? undefined : apps),
     getAppByAppId: (id: string) => apps.find(app => app.app_id === id),
     getAppsByOrgId: () => apps,
@@ -100,6 +114,8 @@ describe('openTab during app setup', () => {
     orgState.appsCatalogLoading = false
     orgState.appsCatalogError = null
     orgState.appsCatalogVersion = 1
+    orgState.initialLoadPromise = Promise.resolve(true)
+    mocks.fallbackAppsQuery.mockResolvedValue({ data: [], error: null })
     mocks.onDialogDismiss.mockResolvedValue(false)
     mocks.lastButtonRole = 'secondary'
   })
@@ -171,6 +187,29 @@ describe('openTab during app setup', () => {
     orgState.appsCatalogVersion += 1
     await pendingDashboard
 
+    expect(mocks.openDialog).toHaveBeenCalledTimes(1)
+    expect(mocks.push).toHaveBeenLastCalledWith('/app/com.example.app/getting-started')
+    expect(canExploreOnboardingDashboard(main.auth!.id)).toBe(false)
+  })
+
+  it('does not hang when a cold catalog failure leaves awaitInitialLoad unsettled, and falls back to querying apps', async () => {
+    apps.splice(0, apps.length)
+    orgState.appsCatalogLoading = true
+    orgState.initialLoadPromise = new Promise<boolean>(() => {})
+    mocks.fallbackAppsQuery.mockResolvedValue({
+      data: [{ app_id: 'com.example.app', need_onboarding: true, onboarding: null }],
+      error: null,
+    })
+    const nav = setup()
+
+    const pendingDashboard = nav.openTab({ label: 'dashboard', key: '/dashboard' })
+    await Promise.resolve()
+    // Simulate a failed cold catalog load that sets appsCatalogError without settling initialLoad.
+    orgState.appsCatalogError = 'Failed to load organization apps'
+    orgState.appsCatalogLoading = false
+    await pendingDashboard
+
+    expect(mocks.fallbackAppsQuery).toHaveBeenCalledTimes(1)
     expect(mocks.openDialog).toHaveBeenCalledTimes(1)
     expect(mocks.push).toHaveBeenLastCalledWith('/app/com.example.app/getting-started')
     expect(canExploreOnboardingDashboard(main.auth!.id)).toBe(false)

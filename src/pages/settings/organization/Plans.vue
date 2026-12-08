@@ -987,18 +987,16 @@ function buttonStyle(p: Plan) {
             isRecommended(p) ? 'shadow-lg shadow-blue-500/10' : 'shadow-sm',
           ]"
         >
-          <!-- Recommended Badge -->
+          <!-- Recommended Accent -->
           <div v-if="isRecommended(p)" class="absolute inset-x-0 top-0 h-1 from-blue-500 to-indigo-500 bg-linear-to-r" />
-          <div v-if="isRecommended(p)" class="absolute top-3 right-3">
-            <span class="inline-flex items-center py-0.5 px-2.5 text-xs font-medium text-blue-800 bg-blue-100 rounded-full dark:text-blue-200 dark:bg-blue-900/50">
-              {{ t('recommended') }}
-            </span>
-          </div>
 
           <!-- Plan Header -->
           <div class="mb-4 shrink-0">
-            <h3 class="flex items-center gap-2 text-lg font-bold text-gray-900 dark:text-white">
-              {{ p.name }}
+            <h3 class="flex flex-wrap items-center gap-2 text-lg font-bold text-gray-900 dark:text-white">
+              <span>{{ p.name }}</span>
+              <span v-if="isRecommended(p)" class="inline-flex items-center py-0.5 px-2.5 text-xs font-medium text-blue-800 bg-blue-100 rounded-full dark:text-blue-200 dark:bg-blue-900/50">
+                {{ t('recommended') }}
+              </span>
               <span v-if="isTrial && currentPlanSuggest?.name === p.name" class="py-0.5 px-2 text-xs font-medium text-white bg-blue-600 rounded-full">
                 {{ t('free-trial') }}
               </span>

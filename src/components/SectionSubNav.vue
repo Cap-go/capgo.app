@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { SectionSubNavGroup, SectionSubNavItem } from '~/utils/sectionSubNav'
 import { useMediaQuery } from '@vueuse/core'
-import { computed, onBeforeUnmount, onMounted, ref, useId, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import IconCheck from '~icons/lucide/check'
 import IconChevronDown from '~icons/lucide/chevron-down'
@@ -29,8 +29,16 @@ const navId = useId()
 // see duplicate navigation landmarks or duplicate button names.
 const isDesktop = useMediaQuery('(min-width: 768px)')
 const mobileOpen = ref(false)
+const desktopNav = useTemplateRef<HTMLElement>('desktopNav')
 const mobileWrapper = useTemplateRef<HTMLDivElement>('mobileWrapper')
 const triggerButton = useTemplateRef<HTMLButtonElement>('triggerButton')
+
+async function revealActiveDesktopItem() {
+  if (!isDesktop.value)
+    return
+  await nextTick()
+  desktopNav.value?.querySelector<HTMLElement>('[aria-current="page"]')?.scrollIntoView({ block: 'nearest' })
+}
 
 const visibleGroups = computed(() => props.groups.filter(group => group.items.length > 0))
 const activeEntry = computed(() => findActiveSubNavItem(visibleGroups.value, props.activeKey))
@@ -76,15 +84,19 @@ function handleKeydown(event: KeyboardEvent) {
 
 watch(() => props.activeKey, () => {
   mobileOpen.value = false
+  void revealActiveDesktopItem()
 })
 
 watch(isDesktop, (desktop) => {
-  if (desktop)
+  if (desktop) {
     mobileOpen.value = false
+    void revealActiveDesktopItem()
+  }
 })
 
 onMounted(() => {
   window.addEventListener('keydown', handleKeydown)
+  void revealActiveDesktopItem()
 })
 
 onBeforeUnmount(() => {
@@ -96,26 +108,27 @@ onBeforeUnmount(() => {
   <!-- Desktop: contextual vertical left sub-navigation (standard DevTools pattern). -->
   <nav
     v-if="isDesktop && visibleGroups.length > 0"
+    ref="desktopNav"
     data-test="section-subnav-desktop"
     v-bind="$attrs"
     :aria-label="label"
-    class="shrink-0 overflow-y-auto border-r border-slate-200 bg-slate-50/70 px-2.5 py-4 dark:border-slate-700/80 dark:bg-slate-900/30"
+    class="shrink-0 overflow-y-auto border-r border-slate-200 bg-slate-50/70 px-2.5 py-3 dark:border-slate-700/80 dark:bg-slate-900/30"
     :class="widthClass"
   >
     <div v-for="(group, groupIndex) in visibleGroups" :key="group.id">
       <div
         v-if="group.dividerBefore && groupIndex > 0"
-        class="my-3 border-t border-slate-200 dark:border-slate-700/80"
+        class="my-2 border-t border-slate-200 dark:border-slate-700/80"
         aria-hidden="true"
       />
       <section
         :aria-labelledby="group.label ? `${navId}-group-${group.id}` : undefined"
-        :class="groupIndex > 0 && !group.dividerBefore ? 'mt-4' : ''"
+        :class="groupIndex > 0 && !group.dividerBefore ? 'mt-3' : ''"
       >
         <div
           v-if="group.label"
           :id="`${navId}-group-${group.id}`"
-          class="select-none px-2.5 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400"
+          class="select-none px-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400"
         >
           {{ t(group.label) }}
         </div>
@@ -127,7 +140,7 @@ onBeforeUnmount(() => {
               :aria-label="t(item.label)"
               :title="itemTitle(item)"
               :data-test="item.testId"
-              class="d-btn d-btn-ghost group relative flex h-auto min-h-9 w-full justify-start gap-2.5 rounded-lg border-none px-2.5 py-1.5 text-left text-sm shadow-none transition-colors duration-150 ease-out motion-reduce:!transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              class="d-btn d-btn-ghost group relative flex h-auto min-h-8 w-full justify-start gap-2.5 rounded-lg border-none px-2.5 py-1 text-left text-sm shadow-none transition-colors duration-150 ease-out motion-reduce:!transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
               :class="item.key === activeKey
                 ? 'bg-white font-medium text-blue-700 shadow-xs ring-1 ring-slate-200/90 hover:bg-white dark:bg-slate-800 dark:text-blue-300 dark:ring-slate-700 dark:hover:bg-slate-800'
                 : 'font-normal text-slate-600 hover:bg-slate-200/60 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'"
