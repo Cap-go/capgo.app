@@ -2389,16 +2389,21 @@ function getPaidInvoiceObject(stripeEvent: Stripe.Event): Stripe.Invoice | null 
     : null
 }
 
+interface PaidSubscriptionRenewalContext {
+  paidInvoice: Stripe.Invoice | null
+  customerId: string
+  subscriptionId: string
+  eventOccurredAtIso: string
+}
+
 async function handlePaidSubscriptionRenewal(
   c: Context<MiddlewareKeyVariablesStripe>,
   org: Org,
   stripeEvent: Stripe.Event,
-  paidInvoice: Stripe.Invoice | null,
   customer: StripeInfoRow,
-  customerId: string,
-  subscriptionId: string,
-  eventOccurredAtIso: string,
+  renewal: PaidSubscriptionRenewalContext,
 ): Promise<InvoicePaidOutcome | null> {
+  const { paidInvoice, customerId, subscriptionId, eventOccurredAtIso } = renewal
   if (!isPaidSubscriptionUpdate(customer, subscriptionId))
     return null
   if (paidInvoice) {
@@ -2443,16 +2448,12 @@ async function invoicePaid(
 
   // Renewals of a paid subscription: validate live state and skip the row lock unless live status is failed.
   // A bank-transfer plan change kept the previous plan until this invoice was paid.
-  const renewalOutcome = await handlePaidSubscriptionRenewal(
-    c,
-    org,
-    stripeEvent,
+  const renewalOutcome = await handlePaidSubscriptionRenewal(c, org, stripeEvent, customer, {
     paidInvoice,
-    customer,
-    stripeData.data.customer_id,
+    customerId: stripeData.data.customer_id,
     subscriptionId,
     eventOccurredAtIso,
-  )
+  })
   if (renewalOutcome)
     return renewalOutcome
 
