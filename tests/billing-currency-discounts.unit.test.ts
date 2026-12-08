@@ -161,7 +161,7 @@ it('refuses to rebuild a discount schedule if its paid period renewed after conf
 it.each([
   { reason: 'max_redemptions reached', coupon: { id: 'coupon_capped', duration: 'forever', percent_off: 20, valid: false, max_redemptions: 1, times_redeemed: 1 }, deletedInStripe: false },
   { reason: 'redeem_by passed', coupon: { id: 'coupon_expired', duration: 'forever', percent_off: 20, valid: false, redeem_by: 1700000000 }, deletedInStripe: false },
-  { reason: 'coupon deleted', coupon: { id: 'coupon_deleted', duration: 'forever', percent_off: 20, valid: false }, deletedInStripe: true },
+  { reason: 'coupon deleted', coupon: { id: 'coupon_deleted', duration: 'forever', percent_off: 20, valid: false, applies_to: { products: ['prod_plan'] } }, deletedInStripe: true },
 ])('clones non-redeemable customer-level coupons for preview while keeping existing discount reuse ($reason)', async ({ coupon, deletedInStripe }) => {
   const stripe = {
     coupons: {
@@ -187,6 +187,6 @@ it.each([
     id: 'currency_di_customer_legacy_eur',
     duration: 'forever',
     percent_off: 20,
-    ...(deletedInStripe ? {} : { applies_to: { products: ['prod_plan'] } }),
+    applies_to: { products: ['prod_plan'] },
   }), expect.objectContaining({ idempotencyKey: 'currency_di_customer_legacy_eur' }))
 })

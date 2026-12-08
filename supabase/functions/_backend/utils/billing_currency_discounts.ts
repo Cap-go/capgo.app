@@ -85,34 +85,31 @@ async function customerReplacementDiscount(stripe: Stripe, discount: Stripe.Disc
   return { params: { discount: discount.id }, previewParams: { coupon: coupon.id }, end: discount.end }
 }
 
+async function replaceSingleDiscount(stripe: Stripe, discount: string | Stripe.Discount, currency: string, startsAt: number, wasTrial: boolean): Promise<ReplacementDiscount | null> {
+  if (typeof discount === 'string')
+    throw simpleError('billing_discount_unavailable', 'Could not load the current discount. Please retry.')
+  if (!discount.subscription && !discount.subscription_item)
+    return customerReplacementDiscount(stripe, discount, currency, startsAt, wasTrial)
+  const source = discount.source.coupon
+  if (!source)
+    throw simpleError('billing_discount_unavailable', 'Could not load the current discount. Please retry.')
+  const coupon = typeof source === 'string' ? await stripe.coupons.retrieve(source, { expand: ['currency_options', 'applies_to'] }, billingRequestOptions) : source
+  const end = Number(coupon.metadata?.capgo_discount_end) || discount.end
+  if (end && end <= startsAt)
+    return null
+  // A once-only offer already paid on the old subscription must not renew.
+  if (coupon.duration === 'once' && !wasTrial)
+    return null
+  const copied = await cloneDiscountCoupon({ stripe, discountId: discount.id, source, coupon, currency, end })
+  return { params: { coupon: copied.id }, previewParams: { coupon: copied.id }, end }
+}
+
 // Old subscription/item discounts cannot be attached to a sibling. Copy their
 // economic terms to an internal coupon; schedule phases retain the original end.
 // Preparing a preview can create this idempotent coupon, but never a charge.
 export async function replacementDiscounts(stripe: Stripe, discounts: Array<string | Stripe.Discount>, currency: string, startsAt: number, wasTrial: boolean): Promise<ReplacementDiscount[]> {
-  const result: ReplacementDiscount[] = []
-  for (const discount of discounts) {
-    if (typeof discount === 'string')
-      throw simpleError('billing_discount_unavailable', 'Could not load the current discount. Please retry.')
-    if (!discount.subscription && !discount.subscription_item) {
-      const replacement = await customerReplacementDiscount(stripe, discount, currency, startsAt, wasTrial)
-      if (replacement)
-        result.push(replacement)
-      continue
-    }
-    const source = discount.source.coupon
-    if (!source)
-      throw simpleError('billing_discount_unavailable', 'Could not load the current discount. Please retry.')
-    const coupon = typeof source === 'string' ? await stripe.coupons.retrieve(source, { expand: ['currency_options', 'applies_to'] }, billingRequestOptions) : source
-    const end = Number(coupon.metadata?.capgo_discount_end) || discount.end
-    if (end && end <= startsAt)
-      continue
-    // A once-only offer already paid on the old subscription must not renew.
-    if (coupon.duration === 'once' && !wasTrial)
-      continue
-    const copied = await cloneDiscountCoupon({ stripe, discountId: discount.id, source, coupon, currency, end })
-    result.push({ params: { coupon: copied.id }, previewParams: { coupon: copied.id }, end })
-  }
-  return result
+  const entries = await Promise.all(discounts.map(discount => replaceSingleDiscount(stripe, discount, currency, startsAt, wasTrial)))
+  return entries.filter((entry): entry is ReplacementDiscount => entry !== null)
 }
 
 // Keep cancellation/resume self-service while an automatic replacement's discount

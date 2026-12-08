@@ -33,8 +33,27 @@ function cleanAddress(address?: Stripe.Address | null): Stripe.AddressParam | un
 }
 
 function isUsableTaxAddress(address?: Stripe.AddressParam): address is Stripe.AddressParam & { country: string } {
-  // For US addresses, Stripe Tax requires a postal code and rejects a country-only fallback over ip_address.
-  return Boolean(address?.country && (address.country !== 'US' || address.postal_code))
+  if (!address?.country)
+    return false
+  // Stripe Tax requires a postal code for US, and a state/province or postal code for CA and IN.
+  if (address.country === 'US')
+    return Boolean(address.postal_code)
+  if (address.country === 'CA' || address.country === 'IN')
+    return Boolean(address.postal_code || address.state)
+  return true
+}
+
+function inferredTaxAddress(customer: Stripe.Customer, issuerCountry: string | null): Stripe.AddressParam | undefined {
+  if (customer.tax?.ip_address)
+    return undefined
+  const location = customer.tax?.location
+  const locationAddress = location?.country
+    ? { country: location.country, ...(location.state ? { state: location.state } : {}) }
+    : undefined
+  if (isUsableTaxAddress(locationAddress))
+    return locationAddress
+  const bareIssuerAddress = issuerCountry ? { country: issuerCountry } : undefined
+  return isUsableTaxAddress(bareIssuerAddress) ? bareIssuerAddress : undefined
 }
 
 function previewAddress(customer: Stripe.Customer, paymentMethod: Stripe.PaymentMethod | null): Stripe.AddressParam | undefined {
@@ -44,18 +63,14 @@ function previewAddress(customer: Stripe.Customer, paymentMethod: Stripe.Payment
   const paymentAddress = cleanAddress(paymentMethod?.billing_details?.address)
   if (isUsableTaxAddress(paymentAddress))
     return paymentAddress
-  const issuerCountry = paymentMethodCountry(paymentMethod)
-  const issuerAddress = !paymentAddress?.country && issuerCountry && paymentAddress?.postal_code
+  // Only fall back to the payment method issuer country when no explicit billing country was provided.
+  const issuerCountry = !paymentAddress?.country ? paymentMethodCountry(paymentMethod) : null
+  const issuerAddress = issuerCountry && (paymentAddress?.postal_code || paymentAddress?.state)
     ? { ...paymentAddress, country: issuerCountry }
     : undefined
   if (isUsableTaxAddress(issuerAddress))
     return issuerAddress
-  if (customer.tax?.ip_address)
-    return undefined
-  const location = customer.tax?.location
-  if (location?.country && location.country !== 'US')
-    return { country: location.country, ...(location.state ? { state: location.state } : {}) }
-  return issuerCountry && issuerCountry !== 'US' ? { country: issuerCountry } : undefined
+  return inferredTaxAddress(customer, issuerCountry)
 }
 
 function previewTaxIds(customer: Stripe.Customer): Stripe.InvoiceCreatePreviewParams.CustomerDetails.TaxId[] {
@@ -146,7 +161,7 @@ function buildSubscriptionParams(options: {
 
 async function replacementParams(c: Context, ctx: InAppBillingContext, subscription: Stripe.Subscription, currency: string, now?: number) {
   const customer = await ctx.stripe.customers.retrieve(ctx.customerId, {
-    expand: ['invoice_settings.default_payment_method', 'tax', 'tax_ids', 'discount.source.coupon.currency_options'],
+    expand: ['invoice_settings.default_payment_method', 'tax', 'tax_ids', 'discount.source.coupon.currency_options', 'discount.source.coupon.applies_to'],
   })
   if (customer.deleted)
     throw simpleError('no_customer', 'No customer')
@@ -249,7 +264,7 @@ export async function completeCurrencyTransition(c: Context, ctx: InAppBillingCo
   if (!eventSubscription.metadata?.[CURRENCY_TRANSITION_KEY])
     return false
   return withBillingProfileLock(c, ctx.billingAccount, ctx.customerId, async (assertHeld) => {
-    const subscription = await ctx.stripe.subscriptions.retrieve(eventSubscription.id, { expand: ['discounts.source.coupon.currency_options', 'items.data.discounts'] }, billingRequestOptions)
+    const subscription = await ctx.stripe.subscriptions.retrieve(eventSubscription.id, { expand: ['discounts.source.coupon.currency_options', 'discounts.source.coupon.applies_to', 'items.data.discounts'] }, billingRequestOptions)
     const currency = subscription.metadata[CURRENCY_TRANSITION_KEY]
     const end = Number(subscription.metadata[CURRENCY_TRANSITION_END_KEY])
     if (id(subscription.customer) !== ctx.customerId || subscription.status !== 'canceled' || !/^[a-z]{3}$/.test(currency ?? '') || !end || !subscription.ended_at || subscription.ended_at < end || ['payment_failed', 'payment_disputed'].includes(subscription.cancellation_details?.reason ?? ''))

@@ -328,16 +328,36 @@ it('preserves Stripe card-country and billing postal_code fallback for automatic
   expect(stripe.invoices.createPreview.mock.calls[0][0].customer_details).toEqual({
     address: { country: 'US', postal_code: '94107' },
   })
+  expect(stripe.customers.retrieve).toHaveBeenCalledWith(ctx.customerId, expect.objectContaining({
+    expand: expect.arrayContaining(['discount.source.coupon.currency_options', 'discount.source.coupon.applies_to']),
+  }))
 
   stripe.invoices.createPreview.mockClear()
-  stripe.paymentMethods.retrieve.mockResolvedValue({ card: { country: 'US' }, billing_details: { address: { country: 'CA' } } })
+  stripe.paymentMethods.retrieve.mockResolvedValue({ card: { country: 'US' }, billing_details: { address: { country: 'CA', state: 'ON' } } })
   await previewCurrencyTransition({} as any, ctx, sub, 'usd')
   expect(stripe.invoices.createPreview.mock.calls[0][0].customer_details).toEqual({
-    address: { country: 'CA' },
+    address: { country: 'CA', state: 'ON' },
   })
 
   stripe.invoices.createPreview.mockClear()
   stripe.paymentMethods.retrieve.mockResolvedValue({ card: { country: 'US' }, billing_details: { address: null } })
   await expect(previewCurrencyTransition({} as any, ctx, sub, 'usd')).rejects.toMatchObject({ cause: { error: 'billing_currency_tax_location_invalid' } })
   expect(stripe.invoices.createPreview).not.toHaveBeenCalled()
+
+  // Never replace an explicit billing country with a different card issuer country.
+  stripe.invoices.createPreview.mockClear()
+  stripe.paymentMethods.retrieve.mockResolvedValue({ card: { country: 'GB' }, billing_details: { address: { country: 'US' } } })
+  await expect(previewCurrencyTransition({} as any, ctx, sub, 'usd')).rejects.toMatchObject({ cause: { error: 'billing_currency_tax_location_invalid' } })
+  expect(stripe.invoices.createPreview).not.toHaveBeenCalled()
+
+  // Incomplete CA/IN payment addresses must not override a usable tax IP address.
+  for (const country of ['CA', 'IN']) {
+    stripe.invoices.createPreview.mockClear()
+    stripe.customers.retrieve.mockResolvedValue({ id: ctx.customerId, address: null, tax: { ip_address: '198.51.100.1', location: null }, invoice_settings: {} })
+    stripe.paymentMethods.retrieve.mockResolvedValue({ billing_details: { address: { country } } })
+    await previewCurrencyTransition({} as any, ctx, sub, 'usd')
+    expect(stripe.invoices.createPreview.mock.calls[0][0].customer_details).toEqual({
+      tax: { ip_address: '198.51.100.1' },
+    })
+  }
 })
