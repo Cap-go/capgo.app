@@ -367,7 +367,7 @@ function handleSecondaryTab(key: string) {
         :groups="secondaryGroups"
         :active-key="activeSecondaryTab"
         :label="secondaryTabType ? t(secondaryTabType) : t('pages')"
-        width-class="md:w-52"
+        width-class="md:w-44 lg:w-48"
         data-test="app-section-subnav"
         @select="handleSecondaryTab"
       />

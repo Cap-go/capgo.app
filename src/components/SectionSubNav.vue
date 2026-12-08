@@ -99,8 +99,7 @@ onBeforeUnmount(() => {
         class="my-3 border-t border-slate-200 dark:border-slate-700/80"
         aria-hidden="true"
       />
-      <div
-        role="group"
+      <section
         :aria-labelledby="group.label ? `${navId}-group-${group.id}` : undefined"
         :class="groupIndex > 0 && !group.dividerBefore ? 'mt-4' : ''"
       >
@@ -119,9 +118,9 @@ onBeforeUnmount(() => {
               :aria-label="t(item.label)"
               :title="itemTitle(item)"
               :data-test="item.testId"
-              class="group relative flex w-full min-h-9 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors duration-150 ease-out motion-reduce:!transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              class="d-btn d-btn-ghost group relative flex h-auto min-h-9 w-full justify-start gap-2.5 rounded-lg border-none px-2.5 py-1.5 text-left text-sm shadow-none transition-colors duration-150 ease-out motion-reduce:!transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
               :class="item.key === activeKey
-                ? 'bg-white font-medium text-blue-700 shadow-xs ring-1 ring-slate-200/90 dark:bg-slate-800 dark:text-blue-300 dark:ring-slate-700'
+                ? 'bg-white font-medium text-blue-700 shadow-xs ring-1 ring-slate-200/90 hover:bg-white dark:bg-slate-800 dark:text-blue-300 dark:ring-slate-700 dark:hover:bg-slate-800'
                 : 'font-normal text-slate-600 hover:bg-slate-200/60 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'"
               @click="selectItem(item.key)"
             >
@@ -149,7 +148,7 @@ onBeforeUnmount(() => {
             </button>
           </li>
         </ul>
-      </div>
+      </section>
     </div>
   </nav>
 
@@ -167,7 +166,7 @@ onBeforeUnmount(() => {
       :aria-expanded="mobileOpen"
       :aria-controls="`${navId}-mobile-menu`"
       aria-haspopup="true"
-      class="relative z-30 flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-left shadow-xs transition-colors duration-150 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700/70"
+      class="d-btn d-btn-ghost relative z-30 flex h-auto min-h-11 w-full justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-left font-normal shadow-xs transition-colors duration-150 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700/70"
       @click="mobileOpen = !mobileOpen"
     >
       <span class="flex min-w-0 items-center gap-2">
@@ -207,9 +206,11 @@ onBeforeUnmount(() => {
       />
     </button>
 
-    <div
+    <button
       v-if="mobileOpen"
-      class="fixed inset-0 z-20 bg-slate-900/25 dark:bg-slate-950/45"
+      type="button"
+      tabindex="-1"
+      class="fixed inset-0 z-20 border-0 bg-slate-900/25 p-0 dark:bg-slate-950/45"
       aria-hidden="true"
       @click="closeMobile()"
     />
@@ -227,8 +228,7 @@ onBeforeUnmount(() => {
           class="my-2 border-t border-slate-200 dark:border-slate-700"
           aria-hidden="true"
         />
-        <div
-          role="group"
+        <section
           :aria-labelledby="group.label ? `${navId}-m-group-${group.id}` : undefined"
           :class="groupIndex > 0 && !group.dividerBefore ? 'mt-2.5' : ''"
         >
@@ -246,9 +246,9 @@ onBeforeUnmount(() => {
                 :aria-current="item.key === activeKey ? 'page' : undefined"
                 :aria-label="t(item.label)"
                 :data-test="item.testId"
-                class="flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                class="d-btn d-btn-ghost flex h-auto min-h-11 w-full justify-start gap-2.5 rounded-lg border-none px-2.5 py-2 text-left text-sm shadow-none transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                 :class="item.key === activeKey
-                  ? 'bg-slate-100 font-semibold text-blue-700 dark:bg-slate-700/80 dark:text-blue-300'
+                  ? 'bg-slate-100 font-semibold text-blue-700 hover:bg-slate-100 dark:bg-slate-700/80 dark:text-blue-300 dark:hover:bg-slate-700/80'
                   : 'font-normal text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-700/50'"
                 @click="selectItem(item.key)"
               >
@@ -274,7 +274,7 @@ onBeforeUnmount(() => {
               </button>
             </li>
           </ul>
-        </div>
+        </section>
       </div>
     </nav>
   </div>

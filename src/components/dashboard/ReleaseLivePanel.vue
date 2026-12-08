@@ -570,33 +570,33 @@ watch(() => props.appId, () => {
             </template>
           </p>
         </div>
-        <dl v-if="dense" class="flex flex-wrap items-center gap-x-6 gap-y-2" data-testid="release-live-dense-stats">
-          <div :title="reachStat.help" data-testid="release-live-reach">
-            <dt class="text-xs text-slate-500 dark:text-slate-400">
+        <dl v-if="dense" class="flex flex-wrap items-center gap-x-4 gap-y-2 xl:gap-x-5" data-testid="release-live-dense-stats">
+          <div class="shrink-0" :title="reachStat.help" data-testid="release-live-reach">
+            <dt class="text-xs whitespace-nowrap text-slate-500 dark:text-slate-400">
               {{ reachStat.label }}
             </dt>
             <dd class="text-lg font-semibold text-slate-900 dark:text-white">
               {{ reachStat.value }}
             </dd>
           </div>
-          <div :title="t('release-live-served', { count: formatCount(totals.get) })">
-            <dt class="text-xs text-slate-500 dark:text-slate-400">
+          <div class="shrink-0" :title="t('release-live-served', { count: formatCount(totals.get) })">
+            <dt class="text-xs whitespace-nowrap text-slate-500 dark:text-slate-400">
               {{ t('release-live-installs') }}
             </dt>
             <dd class="text-lg font-semibold text-slate-900 dark:text-white">
               {{ formatCount(totals.install) }}
             </dd>
           </div>
-          <div :title="failureRate !== null ? t('release-live-failure-rate', { rate: formatPercent(failureRate) }) : ''">
-            <dt class="text-xs text-slate-500 dark:text-slate-400">
+          <div class="shrink-0" :title="failureRate !== null ? t('release-live-failure-rate', { rate: formatPercent(failureRate) }) : ''">
+            <dt class="text-xs whitespace-nowrap text-slate-500 dark:text-slate-400">
               {{ t('release-live-failures') }}
             </dt>
             <dd class="text-lg font-semibold" :class="failureCountClass" data-testid="release-live-failure-count">
               {{ formatCount(totals.fail) }}
             </dd>
           </div>
-          <div>
-            <dt class="text-xs text-slate-500 dark:text-slate-400">
+          <div class="shrink-0">
+            <dt class="text-xs whitespace-nowrap text-slate-500 dark:text-slate-400">
               {{ t('bundle-install-success-rate') }}
             </dt>
             <dd class="text-lg font-semibold" :class="successRateClass(totals.success_rate)">
@@ -607,7 +607,7 @@ watch(() => props.appId, () => {
             </dd>
           </div>
         </dl>
-        <div class="flex flex-wrap gap-2">
+        <div class="flex flex-wrap gap-2 shrink-0">
           <RouterLink
             v-if="release.bundle_id && !forceDemo"
             :to="`/app/${appId}/bundle/${release.bundle_id}`"
