@@ -231,7 +231,7 @@ For the full mapping of which Vue component in `src/components/` to use for each
 
 ## 7. Lint Coverage
 
-`bun lint` checks parts of this system with [systomic](https://systomic.dev) through Stylelint (`src/stylelint.config.mjs`): `:focus` selectors and `focus:` variants must use `:focus-visible` instead, plus animation limits, letter spacing, hit areas and related CSS rules. The focus rule only checks which selector styles focus. It does not check that a visible focus ring exists, so `:focus-visible { outline: none; }` still passes.
+`bun lint` checks parts of this system with [systomic](https://systomic.dev) through Stylelint (`src/stylelint.config.mjs`): `:focus` selectors and `focus:` variants must use `:focus-visible` instead, plus animation limits, letter spacing, hit areas and related CSS rules. The focus rule only checks which selector styles focus. It does not check that a visible focus ring exists, so `:focus-visible { outline: none; }` still passes. Field selectors (`input:focus`, `textarea:focus`, `select:focus`) are allowed by the rule's defaults on purpose, because text fields show focus for mouse and keyboard alike.
 
 - **Covered:** CSS files (`src/styles/style.css`) and the `<style>` blocks of Vue files.
 - **Not covered:** Vue templates and Tailwind or DaisyUI classes. systomic's Oxlint rules only read JSX, and Oxlint plugins only see the `<script>` block of a `.vue` file, so a class like `focus:ring-2` in a template is not checked.
