@@ -11,6 +11,10 @@ const props = defineProps<{
   secondaryTabs?: Tab[]
   secondaryActiveTab?: string
   noWrap?: boolean
+  /** One in-page segmented row (e.g. views inside a page) instead of the navigation rows; never moves to the native navbar. */
+  inline?: boolean
+  /** Accessible name for the inline group. */
+  label?: string
 }>()
 
 const emit = defineEmits(['update:activeTab', 'update:secondaryActiveTab'])
@@ -30,18 +34,20 @@ function primarySegmentStyle(items: { title: string }[]) {
   return items.length >= 4 || items.some(item => item.title.length > 12) ? 'scroll' as const : 'segmented' as const
 }
 
-useNativeNavbarSegments({
-  groups: () => [
-    { id: 'primary', style: primarySegmentStyle(segmentItems(props.tabs)), items: segmentItems(props.tabs), selectedId: props.activeTab },
-    { id: 'secondary', style: 'scroll' as const, items: segmentItems(props.secondaryTabs), selectedId: props.secondaryActiveTab },
-  ].filter(group => group.items.length > 0),
-  select: (groupId, id) => {
-    if (groupId === 'primary')
-      emit('update:activeTab', id)
-    else
-      emit('update:secondaryActiveTab', id)
-  },
-})
+if (!props.inline) {
+  useNativeNavbarSegments({
+    groups: () => [
+      { id: 'primary', style: primarySegmentStyle(segmentItems(props.tabs)), items: segmentItems(props.tabs), selectedId: props.activeTab },
+      { id: 'secondary', style: 'scroll' as const, items: segmentItems(props.secondaryTabs), selectedId: props.secondaryActiveTab },
+    ].filter(group => group.items.length > 0),
+    select: (groupId, id) => {
+      if (groupId === 'primary')
+        emit('update:activeTab', id)
+      else
+        emit('update:secondaryActiveTab', id)
+    },
+  })
+}
 
 const primaryList = useTemplateRef<HTMLUListElement>('primaryList')
 
@@ -113,7 +119,31 @@ const labelClass = 'md:block text-xs md:text-sm font-medium whitespace-nowrap tr
 </script>
 
 <template>
-  <div v-if="!nativeNavbarSegmentsSupported" class="w-full min-w-0 shrink-0">
+  <fieldset
+    v-if="inline"
+    class="flex gap-1 p-1 min-w-0 max-w-full overflow-x-auto no-scrollbar bg-gray-200 rounded-lg sm:shrink-0 dark:bg-gray-800"
+    data-test="inline-tabs"
+  >
+    <legend v-if="label" class="sr-only">
+      {{ label }}
+    </legend>
+    <button
+      v-for="tab in tabs"
+      :key="tab.key"
+      type="button"
+      :aria-pressed="activeTab === tab.key"
+      :data-tab="tab.key"
+      class="d-btn d-btn-sm h-auto min-h-9 shrink-0 gap-1.5 rounded-md border-none px-3 text-xs font-medium shadow-none first-letter:uppercase"
+      :class="activeTab === tab.key
+        ? 'bg-white text-gray-900 shadow-sm hover:bg-white dark:bg-gray-700 dark:text-white dark:hover:bg-gray-700'
+        : 'bg-transparent text-gray-600 hover:bg-gray-300/60 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-700/60 dark:hover:text-white'"
+      @click="activeTab !== tab.key && emit('update:activeTab', tab.key)"
+    >
+      <component :is="tab.icon" v-if="tab.icon" class="w-4 h-4 shrink-0" aria-hidden="true" />
+      <span class="whitespace-nowrap">{{ t(tab.label) }}</span>
+    </button>
+  </fieldset>
+  <div v-else-if="!nativeNavbarSegmentsSupported" class="w-full min-w-0 shrink-0">
     <div class="flex items-start min-w-0 pb-0">
       <ul ref="primaryList" class="flex-1 min-w-0" :class="[ulPrimaryClass, noWrap ? noWrapClass : 'flex-wrap', primaryOverflowClass]">
         <li v-for="(tab, i) in tabs" :key="i" class="relative flex items-end mr-1 md:mr-2" :class="{ 'z-20': activeTab === tab.key }" :data-tab-group="tab.group">

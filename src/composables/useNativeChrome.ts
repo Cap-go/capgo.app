@@ -317,7 +317,9 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
       return false
     const backdrop = top.querySelector<HTMLElement>('.d-modal-backdrop')
     if (backdrop) {
-      backdrop.click()
+      // Some backdrops are a <form> wrapping the button that owns the close handler.
+      const action = backdrop.matches('button, a') ? backdrop : backdrop.querySelector<HTMLElement>('button, a') ?? backdrop
+      action.click()
       return true
     }
     // Send Escape from inside the modal so handlers bound on the dialog
