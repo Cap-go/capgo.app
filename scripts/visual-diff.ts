@@ -14,6 +14,7 @@ import { DEMO_USER_ID, dismissSupportPrompt } from '../playwright/support/dismis
 import { getSupabaseStatus } from './supabase-worktree-status'
 import { getPlaywrightStripeApiBaseUrl, getStripeEmulatorPort } from './playwright-stripe'
 import { getSupabaseWorktreeConfig } from './supabase-worktree-config'
+import { installDefaultVisualDiffRoutes } from './visual-diff-routes'
 import { parseShard, shardRoutes } from './visual-diff-shards'
 import { signInWithPassword } from './gotrue_password_sign_in'
 
@@ -585,9 +586,7 @@ async function captureRouteScreenshot(
     page.setDefaultTimeout(visualDiffActionTimeoutMs)
     page.setDefaultNavigationTimeout(visualDiffActionTimeoutMs)
 
-    await page.route('**/serving_policy/**', route => route.fulfill({
-      json: { app_id: decodeURIComponent(new URL(route.request().url()).pathname.split('/').pop() ?? ''), active: false },
-    }))
+    await installDefaultVisualDiffRoutes(page, route)
     await route.beforeNavigate?.(page)
 
     if (route.auth) {
