@@ -144,15 +144,26 @@ function database(
     }
     else if (table === 'stripe_info' && text.includes('SET past_due_at = CASE') && payment) {
       const subscriptionId = String(values[1])
-      const eventOccurredAtMs = new Date(String(values[2])).getTime()
+      const eventOccurredAtIso = String(values[2])
+      const eventOccurredAtMs = new Date(eventOccurredAtIso).getTime()
+      const needsRecoveryValidation = Boolean(values[3])
       const pastDueMs = payment.past_due_at ? new Date(payment.past_due_at).getTime() : null
-      const eligible = payment.subscription_id === subscriptionId
+      if (payment.subscription_id === subscriptionId && payment.status === 'failed') {
+        rows = [{ status: 'failed' }]
+      }
+      else if (
+        payment.subscription_id === subscriptionId
         && payment.status === 'succeeded'
         && (pastDueMs === null || pastDueMs <= eventOccurredAtMs)
-      if (eligible) {
-        if (pastDueMs !== null && pastDueMs <= eventOccurredAtMs)
+        && (needsRecoveryValidation || pastDueMs !== null)
+      ) {
+        if (pastDueMs !== null && pastDueMs <= eventOccurredAtMs) {
           payment.past_due_at = null
-        rows = [{ dunning_emails: [...(payment.dunning_emails ?? [])] }]
+          const storedMs = payment.last_stripe_event_at ? new Date(payment.last_stripe_event_at).getTime() : -Infinity
+          if (eventOccurredAtMs > storedMs)
+            payment.last_stripe_event_at = eventOccurredAtIso
+        }
+        rows = [{ status: 'succeeded' }]
       }
       else {
         rows = []
@@ -381,6 +392,42 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     expect(payment.dunning_emails).toEqual([])
   })
 
+  it('does not re-send to stale cached dunning_emails that were already cleared in the live row', async () => {
+    const payment = {
+      status: 'succeeded',
+      subscription_id: 'sub_synthetic_cleared_cache',
+      paid_at: '2026-01-01T00:00:00.000Z' as string | null,
+      past_due_at: null as string | null,
+      dunning_emails: [] as string[],
+      cached_dunning_emails: ['already-cleared@example.com'],
+    }
+    database(account, true, account, payment)
+
+    expect((await deliver(account, chargeEvent('charge.succeeded'))).status).toBe(200)
+    const sentEmails = mocks.fetch.mock.calls.flatMap(([, init]) => JSON.parse(init.body).events).map(event => event.email)
+    expect(sentEmails).not.toContain('already-cleared@example.com')
+  })
+
+  it('fails the webhook so Stripe retries if clearing dunning_emails fails after Bento acceptance', async () => {
+    const payment = {
+      status: 'succeeded',
+      subscription_id: 'sub_synthetic_clear_err',
+      paid_at: '2026-01-01T00:00:00.000Z' as string | null,
+      past_due_at: null as string | null,
+      dunning_emails: ['former-email@example.com'],
+    }
+    database(account, true, account, payment)
+    const baseImpl = mocks.query.getMockImplementation()!
+    mocks.query.mockImplementation(async (text: string, values?: unknown[]) => {
+      if (text.includes('NOT (e = ANY($2::text[]))'))
+        throw new Error('temporary db error during cleanup')
+      return baseImpl(text, values)
+    })
+
+    expect((await deliver(account, chargeEvent('charge.succeeded'))).status).toBeGreaterThanOrEqual(500)
+    expect(payment.dunning_emails).toEqual(['former-email@example.com'])
+  })
+
   it('keeps dunning_emails when Bento rejects org:charge_succeeded so a retry still clears them', async () => {
     const payment = {
       status: 'succeeded',
@@ -486,7 +533,7 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
 
   it.each([
     ['out-of-band payment', { total: 9900, amount_paid: 9900, amount_paid_off_stripe: 9900, collection_method: 'charge_automatically' }],
-    ['bank transfer', { total: 9900, amount_paid: 9900, amount_paid_off_stripe: 0, collection_method: 'send_invoice' }],
+    ['transfer-only bank invoice', { total: 9900, amount_paid: 9900, amount_paid_off_stripe: 0, collection_method: 'send_invoice', payment_settings: { payment_method_types: ['customer_balance'] } }],
   ])('emits org:charge_succeeded once on invoice.paid for %s even after past_due_at was cleared', async (_label, invoiceOverrides) => {
     const payment = {
       status: 'succeeded',
@@ -526,10 +573,140 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
       'owner@example.com',
     ])
 
-    // invoice.payment_succeeded for the same settled invoice must not duplicate the Bento call.
+    // invoice.payment_succeeded before or after invoice.paid must not duplicate recovery.
     mocks.fetch.mockClear()
     expect((await deliver(account, { ...event, id: 'evt_synthetic_invoice_non_card_2', type: 'invoice.payment_succeeded' })).status).toBe(200)
     expect(mocks.fetch).not.toHaveBeenCalled()
+  })
+
+  it('does not emit org:charge_succeeded on invoice.paid for a card-eligible send_invoice invoice', async () => {
+    const payment = {
+      status: 'succeeded',
+      subscription_id: 'sub_synthetic_send_invoice_card',
+      paid_at: '2026-01-01T00:00:00.000Z' as string | null,
+      past_due_at: null as string | null,
+      dunning_emails: [] as string[],
+    }
+    database(account, true, account, payment)
+    const event = {
+      id: 'evt_synthetic_send_invoice_card',
+      object: 'event',
+      type: 'invoice.paid',
+      created: 1_760_000_000,
+      data: {
+        object: {
+          id: 'in_synthetic_send_invoice_card',
+          object: 'invoice',
+          customer: org.customer_id,
+          number: 'EXAMPLE-04B',
+          status: 'paid',
+          total: 9900,
+          amount_paid: 9900,
+          amount_paid_off_stripe: 0,
+          collection_method: 'send_invoice',
+          billing_reason: 'subscription_cycle',
+          parent: { type: 'subscription_details', subscription_details: { subscription: payment.subscription_id } },
+        },
+      },
+    }
+
+    expect((await deliver(account, event)).status).toBe(200)
+    expect(mocks.fetch).not.toHaveBeenCalled()
+  })
+
+  it('does not clear past_due_at or exit dunning when an ignored self-serve bank-transfer invoice settles on a non-bank-transfer subscription', async () => {
+    const payment = {
+      status: 'succeeded',
+      subscription_id: 'sub_synthetic_ignored_bank_transfer',
+      paid_at: '2025-01-01T00:00:00.000Z' as string | null,
+      past_due_at: '2025-10-01T00:00:00.000Z' as string | null,
+      last_stripe_event_at: '2025-10-01T00:00:00.000Z' as string | null,
+      dunning_emails: ['still-dunning@example.com'],
+    }
+    database(account, true, account, payment)
+    mocks.getStripe.mockReturnValue({
+      webhooks: stripe.webhooks,
+      customers: { retrieve: mocks.retrieve },
+      invoicePayments: { list: mocks.invoicePayments },
+      subscriptions: {
+        retrieve: vi.fn(async () => ({
+          id: payment.subscription_id,
+          metadata: {},
+          items: { data: [] },
+        })),
+      },
+    })
+    const event = {
+      id: 'evt_synthetic_ignored_bank_transfer',
+      object: 'event',
+      type: 'invoice.paid',
+      created: 1_760_000_000,
+      data: {
+        object: {
+          id: 'in_synthetic_ignored_bank_transfer',
+          object: 'invoice',
+          customer: org.customer_id,
+          number: 'EXAMPLE-04D',
+          status: 'paid',
+          total: 9900,
+          amount_paid: 9900,
+          amount_paid_off_stripe: 0,
+          collection_method: 'send_invoice',
+          billing_reason: 'subscription_cycle',
+          metadata: { capgo_bank_transfer: '1' },
+          parent: { type: 'subscription_details', subscription_details: { subscription: payment.subscription_id } },
+        },
+      },
+    }
+
+    expect((await deliver(account, event)).status).toBe(200)
+    expect(payment.past_due_at).toBe('2025-10-01T00:00:00.000Z')
+    expect(payment.dunning_emails).toEqual(['still-dunning@example.com'])
+    expect(mocks.fetch).not.toHaveBeenCalled()
+  })
+
+  it('keeps non-card invoice.paid recovery retryable after past_due_at was cleared on a Bento 503', async () => {
+    const payment = {
+      status: 'succeeded',
+      subscription_id: 'sub_synthetic_marker_retry',
+      paid_at: '2025-01-01T00:00:00.000Z' as string | null,
+      past_due_at: '2025-10-01T00:00:00.000Z' as string | null,
+      last_stripe_event_at: '2025-10-01T00:00:00.000Z' as string | null,
+      dunning_emails: [] as string[],
+    }
+    database(account, true, account, payment)
+    const event = {
+      id: 'evt_synthetic_marker_retry',
+      object: 'event',
+      type: 'invoice.paid',
+      created: 1_760_000_000,
+      data: {
+        object: {
+          id: 'in_synthetic_marker_retry',
+          object: 'invoice',
+          customer: org.customer_id,
+          number: 'EXAMPLE-04C',
+          status: 'paid',
+          total: 9900,
+          amount_paid: 0,
+          amount_paid_off_stripe: 0,
+          collection_method: 'charge_automatically',
+          billing_reason: 'subscription_cycle',
+          parent: { type: 'subscription_details', subscription_details: { subscription: payment.subscription_id } },
+        },
+      },
+    }
+
+    mocks.fetch.mockResolvedValueOnce(Response.json({ results: 0, failed: 1 }))
+    expect((await deliver(account, event)).status).toBe(503)
+    expect(payment.past_due_at).toBeNull()
+
+    mocks.fetch.mockClear()
+    mocks.fetch.mockImplementation(async () => Response.json({ results: 1, failed: 0 }))
+    expect((await deliver(account, event)).status).toBe(200)
+    const sentEvents = mocks.fetch.mock.calls.flatMap(([, init]) => JSON.parse(init.body).events)
+    expect(sentEvents.length).toBe(3)
+    expect(sentEvents.every(e => e.type === 'org:charge_succeeded')).toBe(true)
   })
 
   it('clears past_due_at and exits dunning on non-card invoice.paid when renewal is in past_due grace period (status=succeeded)', async () => {
@@ -578,13 +755,14 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     expect(mocks.fetch).not.toHaveBeenCalled()
   })
 
-  it('does not emit duplicate org:charge_succeeded from invoice.paid for a card payment during active dunning', async () => {
+  it('clears a live past_due_at marker on a card invoice.paid even when cached SELECT * had past_due_at null, preserving a newer last_stripe_event_at watermark', async () => {
     const payment = {
       status: 'succeeded',
       subscription_id: 'sub_synthetic_card_dunning',
-      paid_at: '2026-01-01T00:00:00.000Z' as string | null,
+      paid_at: '2025-01-01T00:00:00.000Z' as string | null,
       past_due_at: '2025-10-01T00:00:00.000Z' as string | null,
-      last_stripe_event_at: '2025-10-01T00:00:00.000Z' as string | null,
+      cached_past_due_at: null as string | null,
+      last_stripe_event_at: '2026-01-01T00:00:00.000Z' as string | null,
       dunning_emails: ['old-card@example.com'],
     }
     database(account, true, account, payment)
@@ -592,7 +770,7 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
       id: 'evt_synthetic_card_invoice_paid',
       object: 'event',
       type: 'invoice.paid',
-      created: 1_760_000_000,
+      created: 1_760_000_000, // 2025-10-09: newer than past_due_at (2025-10-01), older than last_stripe_event_at (2026-01-01)
       data: {
         object: {
           id: 'in_synthetic_card',
@@ -610,9 +788,11 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
       },
     }
 
-    // invoice.paid clears past_due_at but leaves Bento org:charge_succeeded to charge.succeeded.
+    // invoice.paid clears live past_due_at via GREATEST watermark while leaving Bento org:charge_succeeded to charge.succeeded.
     expect((await deliver(account, event)).status).toBe(200)
     expect(payment.past_due_at).toBeNull()
+    expect(payment.last_stripe_event_at).toBe('2026-01-01T00:00:00.000Z')
+    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('GREATEST(COALESCE(last_stripe_event_at'))).toBe(true)
     expect(payment.dunning_emails).toEqual(['old-card@example.com'])
     expect(mocks.fetch).not.toHaveBeenCalled()
   })
@@ -697,8 +877,8 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
   })
 
   it.each([
-    ['live status moved to failed', { status: 'failed', past_due_at: null }],
-    ['live row has newer past_due_at', { status: 'succeeded', past_due_at: '2026-01-01T00:00:00.000Z' }],
+    ['live status moved to failed after invoice.paid', { status: 'failed', past_due_at: null, last_stripe_event_at: '2026-01-01T00:00:00.000Z' }],
+    ['live row has newer past_due_at', { status: 'succeeded', past_due_at: '2026-01-01T00:00:00.000Z', last_stripe_event_at: '2026-01-01T00:00:00.000Z' }],
   ])('does not exit dunning on renewal fast path when cached SELECT * is stale and %s', async (_label, liveState) => {
     const payment = {
       ...liveState,
@@ -713,7 +893,7 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
       id: 'evt_synthetic_cached_stale_paid',
       object: 'event',
       type: 'invoice.paid',
-      created: 1_760_000_000, // 2025-10-09, older than live failure
+      created: 1_760_000_000, // 2025-10-09, older than 2026-01-01 failure
       data: {
         object: {
           id: 'in_synthetic_cached_stale',
@@ -733,8 +913,52 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
 
     expect((await deliver(account, event)).status).toBe(200)
     expect(mocks.fetch).not.toHaveBeenCalled()
+    expect(payment.status).toBe(liveState.status)
     expect(payment.dunning_emails).toEqual(['live-dunning@example.com'])
     expect(payment.past_due_at).toBe(liveState.past_due_at)
+  })
+
+  it('falls back to persistInvoicePayment and exits dunning when cached SELECT * says succeeded but live row is an earlier failed status', async () => {
+    const payment = {
+      status: 'failed',
+      cached_status: 'succeeded',
+      cached_past_due_at: null as string | null,
+      subscription_id: 'sub_synthetic_cached_failed_recover',
+      paid_at: '2025-01-01T00:00:00.000Z' as string | null,
+      past_due_at: '2025-10-01T00:00:00.000Z' as string | null,
+      last_stripe_event_at: '2025-10-01T00:00:00.000Z' as string | null,
+      dunning_emails: ['recovered-after-cache@example.com'],
+    }
+    database(account, true, account, payment)
+    const event = {
+      id: 'evt_synthetic_cached_failed_recover',
+      object: 'event',
+      type: 'invoice.paid',
+      created: 1_760_000_000, // 2025-10-09, newer than 2025-10-01 failure
+      data: {
+        object: {
+          id: 'in_synthetic_cached_failed_recover',
+          object: 'invoice',
+          customer: org.customer_id,
+          number: 'EXAMPLE-10',
+          status: 'paid',
+          total: 9900,
+          amount_paid: 0,
+          amount_paid_off_stripe: 0,
+          collection_method: 'charge_automatically',
+          billing_reason: 'subscription_cycle',
+          parent: { type: 'subscription_details', subscription_details: { subscription: payment.subscription_id } },
+        },
+      },
+    }
+
+    expect((await deliver(account, event)).status).toBe(200)
+    expect(payment.status).toBe('succeeded')
+    expect(payment.past_due_at).toBeNull()
+    expect(payment.dunning_emails).toEqual([])
+    const sentEvents = mocks.fetch.mock.calls.flatMap(([, init]) => JSON.parse(init.body).events)
+    expect(sentEvents.every(e => e.type === 'org:charge_succeeded')).toBe(true)
+    expect(sentEvents.map(e => e.email)).toContain('recovered-after-cache@example.com')
   })
 
   it.each(['void', 'uncollectible'] as const)('skips failed-payment dunning when the invoice is already %s', async (invoiceStatus) => {
