@@ -1,0 +1,31 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "app.capgo/cli",
+  "title": "Capgo CLI",
+  "description": "Start the Capgo MCP (Model Context Protocol) server for AI agent integration.",
+  "websiteUrl": "https://capgo.app/docs/cli/reference/mcp/",
+  "repository": {
+    "url": "https://github.com/Cap-go/capgo.app",
+    "source": "github",
+    "subfolder": "cli"
+  },
+  "version": "8.123.4",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@capgo/cli",
+      "version": "8.123.4",
+      "runtimeHint": "npx",
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ],
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
