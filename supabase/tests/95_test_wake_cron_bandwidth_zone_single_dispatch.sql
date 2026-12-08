@@ -5,7 +5,7 @@ SELECT plan(2);
 
 SELECT pgmq.purge_queue('cron_bandwidth_zone');
 
--- Wakeups only go through the outbox (20261207120000_drop_pg_net_major); each
+-- Wakeups only go through the outbox (20261208100000_drop_pg_net_major); each
 -- row carries how many consumer calls it stands for.
 CREATE TEMP VIEW test_cron_bandwidth_zone_dispatch AS
 SELECT COALESCE(sum(calls), 0)::bigint AS calls
