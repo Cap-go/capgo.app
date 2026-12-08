@@ -337,7 +337,9 @@ export function createHono(functionName: string, _version: string) {
     // Apply the strict API CSP after the handler only when the route did not set its own
     // (for example standalone phone HTML pages). Setting it before next() lets Hono copy it
     // over a route's custom CSP whenever DB or middleware helpers materialize c.res first.
-    if (!isPreviewHost(hostname) && c.res.status !== 101 && !c.res.headers.has('Content-Security-Policy'))
+    const isWebSocketResponse = c.res.status === 101
+      || Boolean((c.res as Response & { webSocket?: unknown }).webSocket)
+    if (!isPreviewHost(hostname) && !isWebSocketResponse && !c.res.headers.has('Content-Security-Policy'))
       c.header('Content-Security-Policy', API_CONTENT_SECURITY_POLICY)
   })
 
