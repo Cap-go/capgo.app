@@ -412,6 +412,12 @@ async function waitForOnboardingABTests(options: { force?: boolean } = {}) {
   }
 }
 
+function publishChecklistSnapshot(value: unknown) {
+  const appId = createdApp.value?.app_id
+  if (appId)
+    organizationStore.updateAppOnboarding(appId, value as Json)
+}
+
 async function markOnboardingFeatureStarted(featureKey: 'cli_install' | 'ota' | 'builder') {
   const appId = createdApp.value?.app_id
   if (!appId)
@@ -3610,7 +3616,7 @@ defineExpose({
               :hiding="isHidingSplash"
               :leaving="isHandingOff"
               hide-footer
-              @snapshot="panel.snapshot"
+              @snapshot="(value, hasChannel) => { panel.snapshot(value, hasChannel); publishChecklistSnapshot(value) }"
               @copy-command="copyCliCommand"
               @retry-command="startApiKeyLoading"
               @copy-ai="copyAiInstructions"
@@ -3636,7 +3642,7 @@ defineExpose({
               :hiding="isHidingSplash"
               :leaving="isHandingOff"
               hide-footer
-              @snapshot="panel.snapshot"
+              @snapshot="(value) => { panel.snapshot(value); publishChecklistSnapshot(value) }"
               @platform-changed="panel.selectPlatform"
               @copy-command="copyBuilderCliCommand"
               @retry-command="startApiKeyLoading"
@@ -3667,6 +3673,7 @@ defineExpose({
           @hide="skipOnboardingSplash"
           @explore="openDashboard"
           @complete="openDashboard"
+          @snapshot="publishChecklistSnapshot"
         />
 
         <AppOnboardingSetupChecklist
@@ -3691,6 +3698,7 @@ defineExpose({
           @invite-opened="onTechnicalInviteOpened"
           @invite-succeeded="onTechnicalInviteSucceeded"
           @channel-analytics="trackChannelEvent"
+          @snapshot="publishChecklistSnapshot"
         />
 
         <div v-else-if="flowStep === 'channel' && newChannelTreatment && createdApp">

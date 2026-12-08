@@ -178,6 +178,33 @@ describe.each([
     expect(first.fingerprint).toContain('/private/orgs/:uuid/items')
   })
 
+  it('normalizes Cloudflare internal error reference IDs in alert fingerprints', async () => {
+    const agentUrl = 'https://t3-agent.test/webhook'
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubEnv('DISCORD_ALERT', WEBHOOK_URL)
+    vi.stubEnv('ALERT_AGENT_WEBHOOK_URL', agentUrl)
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+
+    const app = new Hono()
+    app.get('/private/demo', async (c) => {
+      const ref = c.req.query('ref') ?? 'ref1'
+      await send500(c, 'api', 'N/A', new Error(`internal error; reference = ${ref}`))
+      return c.text('ok')
+    })
+
+    await app.request('/private/demo?ref=abc123def456ghi789jkl012')
+    await app.request('/private/demo?ref=zzz999yyy888xxx777www666')
+
+    const agentCalls = fetchMock.mock.calls.filter(call => call[0] === agentUrl)
+    expect(agentCalls).toHaveLength(2)
+    const first = JSON.parse(String(agentCalls[0][1].body))
+    const second = JSON.parse(String(agentCalls[1][1].body))
+    expect(first.fingerprint).toBe(second.fingerprint)
+    expect(first.fingerprint).toContain('internal error; reference')
+    expect(first.fingerprint).not.toContain('abc123def456ghi789jkl012')
+  })
+
   it('redacts secret URL path segments and query tokens before sending Discord and agent alerts', async () => {
     const agentUrl = 'https://t3-agent.test/webhook'
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))

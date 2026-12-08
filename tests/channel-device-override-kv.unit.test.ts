@@ -39,6 +39,7 @@ vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
+  LEGACY_CHANNEL_DEVICE_WHERE: `app_id = $1 AND device_id <> $2 AND (device_id = $3 OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $2)`,
   supabaseApikey: supabaseApikeyMock,
   supabaseWithAuth: supabaseWithAuthMock,
   updateOrCreateChannelDevice: updateOrCreateChannelDeviceMock,
@@ -164,7 +165,7 @@ describe('channel device override KV sync', () => {
     supabaseApikeyMock.mockReturnValue(createPublicApiSupabase())
     syncLegacyChannelSelfOverrideForDeviceMock.mockResolvedValue(true)
     syncLegacyChannelSelfOverrideDeleteForDeviceMock.mockResolvedValue(true)
-    updateOrCreateChannelDeviceMock.mockResolvedValue({ error: null })
+    updateOrCreateChannelDeviceMock.mockResolvedValue({ error: null, hasLegacyConflict: false })
     createPrivateDb()
   })
 
@@ -183,6 +184,9 @@ describe('channel device override KV sync', () => {
       channel_id: 42,
       device_id: '11111111-1111-4111-8111-111111111111',
       owner_org: 'org-test',
+    }), expect.objectContaining({
+      principal: expect.anything(),
+      rawDeviceId: '11111111-1111-4111-8111-111111111111',
     }))
     expect(syncLegacyChannelSelfOverrideForDeviceMock).toHaveBeenCalledWith(expect.anything(), expect.anything(), {
       app_id: 'com.test.app',

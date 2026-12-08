@@ -1,9 +1,11 @@
 import type { Json } from '~/types/database.types'
 import type { OnboardingAnalyticsStep, OnboardingDevelopmentEnvironment } from '~/utils/onboardingProgressAnalytics'
-import { hasNewChannelTreatment, hasWebNativeDevelopmentEnvironmentTreatment } from '~/utils/onboardingABTests'
+import { hasFastFirstAppOnboardingTreatment, hasNewChannelTreatment, hasWebNativeDevelopmentEnvironmentTreatment } from '~/utils/onboardingABTests'
 import { USER_ONBOARDING_DEVELOPMENT_ENVIRONMENTS } from '~/utils/userOnboardingProgress'
 
 interface OnboardingProfileUser {
+  id?: string | null
+  created_at?: string | null
   first_name?: string | null
   last_name?: string | null
   created_via_invite?: boolean
@@ -35,7 +37,8 @@ export function needsInitialOnboardingName(user: OnboardingProfileUser | null | 
     return false
   const onboarding = user.onboarding && typeof user.onboarding === 'object' && !Array.isArray(user.onboarding) ? user.onboarding : {}
   const confirmedAt = onboarding.profile_completed_at
-  return !user.first_name?.trim() || !user.last_name?.trim()
+  const requiresLastName = !hasFastFirstAppOnboardingTreatment(user)
+  return !user.first_name?.trim() || (requiresLastName && !user.last_name?.trim())
     || typeof confirmedAt !== 'string' || !Number.isFinite(Date.parse(confirmedAt))
 }
 

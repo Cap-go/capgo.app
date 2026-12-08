@@ -35,7 +35,7 @@ onMounted(async () => {
       <div v-if="isLoading" class="flex items-center justify-center h-64">
         <Spinner size="w-6 h-6" class="text-blue-500" />
       </div>
-      <AuditLogTable v-else-if="currentOrganization" :org-id="currentOrganization.gid" />
+      <AuditLogTable v-else-if="currentOrganization" :key="currentOrganization.gid" :org-id="currentOrganization.gid" />
     </div>
     <div v-else class="flex flex-col justify-center items-center min-h-[50vh]">
       <IconAlertCircle class="w-16 h-16 mb-4 text-red-500" />

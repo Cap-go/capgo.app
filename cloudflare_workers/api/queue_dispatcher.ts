@@ -1,4 +1,4 @@
-import type { DurableObjectNamespace, DurableObjectState, RequestInit as CfRequestInit } from '@cloudflare/workers-types'
+import type { DurableObjectNamespace, DurableObjectState } from '@cloudflare/workers-types'
 import type { HttpDispatchRequest, HttpDispatchRow, QueueDoRun } from '../../supabase/functions/_backend/utils/http_dispatch.ts'
 import { buildHttpDispatchRequests, dispatchAllowedOrigins, splitQueueDoRows } from '../../supabase/functions/_backend/utils/http_dispatch.ts'
 
@@ -174,21 +174,27 @@ export class QueueDispatcher {
     return this.env.QUEUE_DO_ROUTING === 'on' && Boolean(this.env.QUEUE_CONSUMER)
   }
 
-  // Not through the HTTP slots: a Durable Object call does not use the six
-  // connections. Not awaited and no timeout, like pg_net: the Queue DO bounds
-  // its own run with the per-message timeouts.
+  // DO NOT add a timeout or AbortSignal to this stub.fetch() call (reverted
+  // from PR #4396). Reasons:
+  // 1. Outbox `timeout_ms` (8 s for most queues) is the HTTP `/triggers/queue_consumer/sync`
+  //    wakeup handshake timeout, where `/sync` returns 202 immediately via
+  //    backgroundTask(). QueueConsumer runs `runQueueBatch()` in `awaited` mode
+  //    and only responds after the entire batch finishes (minutes for slow or
+  //    version queues), so 8 s aborts healthy batches.
+  // 2. Aborting stub.fetch() from QueueDispatcher does NOT cancel QueueConsumer:
+  //    the DO keeps processing in the background while Cloudflare records client-
+  //    disconnect DO errors (masking real failures) and logs
+  //    `queue_dispatcher_queue_do_error`.
+  // 3. This call is fire-and-forget (`void`) and does not consume any of the 6
+  //    HTTP connection slots; work is already bounded inside the Queue DO layer
+  //    by per-message `withTimeout(timeoutMs + 30 s)` + `ctx.abort()` resets on
+  //    QueueMessage (see `cloudflare_workers/api/queue_do.ts` and
+  //    `docs/durable-objects.md`).
   private async runQueueDo(run: QueueDoRun) {
-    const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), run.timeoutMs)
     try {
       const namespace = this.env.QUEUE_CONSUMER!
       const stub = namespace.get(namespace.idFromName(run.queueName))
-      const init: CfRequestInit = {
-        method: 'POST',
-        body: JSON.stringify(run),
-        signal: controller.signal as CfRequestInit['signal'],
-      }
-      const response = await stub.fetch(QUEUE_CONSUMER_RUN_URL, init)
+      const response = await stub.fetch(QUEUE_CONSUMER_RUN_URL, { method: 'POST', body: JSON.stringify(run) })
       await response.arrayBuffer()
       if (!response.ok)
         log('queue_dispatcher_queue_do_failed', { target: run.queueName, status: response.status })
@@ -196,9 +202,6 @@ export class QueueDispatcher {
     catch (error) {
       // Unprocessed messages become readable again in pgmq, as after a lost HTTP call.
       logError('queue_dispatcher_queue_do_error', error, { target: run.queueName })
-    }
-    finally {
-      clearTimeout(timeoutId)
     }
   }
 

@@ -169,6 +169,8 @@ function displayValueKey(elem: any, col: TableColumn | undefined) {
 }
 
 async function fastBackward() {
+  if (props.isLoading)
+    return
   emit('fastBackward')
   emit('update:currentPage', props.currentPage - 1)
   emit('reload')
@@ -270,7 +272,7 @@ function loadFromUrlParams() {
   }))
   props.columns.forEach((col, index) => {
     const sortParam = params.get(`sort_${col.key}`)
-    if (sortParam && typeof col.sortable === 'string' && (sortParam === 'asc' || sortParam === 'desc')) {
+    if (sortParam && Boolean(col.sortable) && (sortParam === 'asc' || sortParam === 'desc')) {
       newColumns[index].sortable = sortParam
     }
   })
