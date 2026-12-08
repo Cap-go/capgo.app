@@ -142,13 +142,13 @@ export async function iosRegistrationPage(c: Context, token: string): Promise<Re
   return phonePageResponse({
     title: `Register this iPhone for ${name}`,
     heading: `Register this iPhone for ${name}`,
-    intro: 'This lets the app be installed on this iPhone without the App Store or TestFlight. Capgo reads only the device identifier (UDID), model, iOS version and name.',
+    intro: 'Install test builds of this app on this iPhone, without the App Store or TestFlight. Capgo only reads:',
+    facts: ['Device ID (UDID)', 'Model', 'iOS version', 'Device name'],
     actions: [{ label: 'Register this iPhone', href: `${registrationBase(c, token)}/profile` }],
     steps: [
-      'Open this page in Safari on the iPhone to register.',
-      'Tap "Register this iPhone", then Allow.',
-      'Open Settings: tap "Profile Downloaded" near the top, then Install and enter your passcode.',
-      'You come back to a confirmation page. The registration profile removes itself.',
+      'Make sure this page is open in Safari, then tap "Register this iPhone" and Allow.',
+      'Open Settings, tap "Profile Downloaded" at the top, then Install and enter your passcode.',
+      'Safari brings you back to a confirmation. The profile removes itself, nothing stays installed.',
     ],
     note: 'Apple allows 100 iPhones per developer account per year.',
   })
@@ -372,10 +372,17 @@ export async function iosRegistrationDone(c: Context, token: string): Promise<Re
   return phonePageResponse({
     title: 'iPhone registered',
     heading: 'This iPhone is registered',
-    intro: hasAppleKey
-      ? 'Go back to your assistant, run iOS signing setup (Ad Hoc), and ask for a new iOS build: the install link it gives will work on this iPhone.'
-      : 'This iPhone is saved for the app. Before an Ad Hoc build can include it, the app owner must save an App Store Connect API key in Capgo (Builds > Credentials) and run iOS signing setup.',
+    intro: 'You can close this page. The registration profile removed itself.',
     tone: 'success',
+    steps: hasAppleKey
+      ? [
+          'Go back to your assistant, run iOS signing setup (Ad Hoc), then ask for a new iOS build.',
+          'Open the install link it gives you on this iPhone: the app installs directly.',
+        ]
+      : [
+          'The app owner saves an App Store Connect API key in Capgo (Builds > Credentials) and runs iOS signing setup.',
+          'Then ask your assistant for a new iOS build (Ad Hoc) and open its install link on this iPhone.',
+        ],
     note: 'iOS 16 and later: the first time you open the app, turn on Settings > Privacy & Security > Developer Mode, then restart the iPhone when asked.',
   })
 }
