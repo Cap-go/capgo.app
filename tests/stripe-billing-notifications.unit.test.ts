@@ -111,6 +111,9 @@ function database(
     cached_dunning_emails?: string[]
     cached_status?: string
     cached_past_due_at?: string | null
+    product_id?: string
+    price_id?: string
+    extra_mau?: number
   },
 ) {
   mocks.query.mockImplementation(async (text: string, values: unknown[] = []) => {
@@ -663,6 +666,87 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     expect(payment.past_due_at).toBe('2025-10-01T00:00:00.000Z')
     expect(payment.dunning_emails).toEqual(['still-dunning@example.com'])
     expect(mocks.fetch).not.toHaveBeenCalled()
+  })
+
+  it('does not clear past_due_at or exit dunning when an old self-serve bank-transfer invoice for a previous plan hits sync-only', async () => {
+    const payment = {
+      status: 'succeeded',
+      subscription_id: 'sub_synthetic_old_plan_bank_transfer',
+      product_id: 'prod_plan_b',
+      price_id: 'price_plan_b',
+      extra_mau: 0,
+      paid_at: '2025-01-01T00:00:00.000Z' as string | null,
+      past_due_at: '2025-10-01T00:00:00.000Z' as string | null,
+      last_stripe_event_at: '2025-10-01T00:00:00.000Z' as string | null,
+      dunning_emails: ['still-dunning-plan-b@example.com'],
+    }
+    database(account, true, account, payment)
+    mocks.getStripe.mockReturnValue({
+      webhooks: stripe.webhooks,
+      customers: { retrieve: mocks.retrieve },
+      invoicePayments: { list: mocks.invoicePayments },
+      subscriptions: {
+        retrieve: vi.fn(async () => ({
+          id: payment.subscription_id,
+          metadata: { capgo_bank_transfer: '1' },
+          items: {
+            data: [{
+              quantity: 1,
+              plan: { id: 'price_plan_b', product: 'prod_plan_b', usage_type: 'licensed' },
+              price: { id: 'price_plan_b', product: 'prod_plan_b', metadata: {} },
+            }],
+          },
+        })),
+      },
+      invoices: {
+        listLineItems: vi.fn(async () => ({
+          data: [{
+            amount: 9900,
+            quantity: 1,
+            pricing: { price_details: { price: 'price_plan_a' } },
+          }],
+          has_more: false,
+        })),
+      },
+    })
+    const event = {
+      id: 'evt_synthetic_old_plan_bank_transfer',
+      object: 'event',
+      type: 'invoice.paid',
+      created: 1_760_000_000,
+      data: {
+        object: {
+          id: 'in_synthetic_old_plan_bank_transfer',
+          object: 'invoice',
+          customer: org.customer_id,
+          number: 'EXAMPLE-04E',
+          status: 'paid',
+          total: 9900,
+          amount_paid: 9900,
+          amount_paid_off_stripe: 0,
+          collection_method: 'send_invoice',
+          billing_reason: 'subscription_cycle',
+          metadata: { capgo_bank_transfer: '1' },
+          parent: { type: 'subscription_details', subscription_details: { subscription: payment.subscription_id } },
+          lines: {
+            data: [{
+              amount: 9900,
+              quantity: 1,
+              pricing: { price_details: { price: 'price_plan_a' } },
+            }],
+            has_more: false,
+          },
+        },
+      },
+    }
+
+    expect((await deliver(account, event)).status).toBe(200)
+    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('SELECT price_id, product_id FROM public.stripe_info'))).toBe(true)
+    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('SET past_due_at = CASE'))).toBe(false)
+    expect(payment.past_due_at).toBe('2025-10-01T00:00:00.000Z')
+    expect(payment.dunning_emails).toEqual(['still-dunning-plan-b@example.com'])
+    const sentEvents = mocks.fetch.mock.calls.flatMap(([, init]) => JSON.parse(init.body).events ?? [])
+    expect(sentEvents.some(e => e.type === 'org:charge_succeeded')).toBe(false)
   })
 
   it('keeps non-card invoice.paid recovery retryable after past_due_at was cleared on a Bento 503', async () => {

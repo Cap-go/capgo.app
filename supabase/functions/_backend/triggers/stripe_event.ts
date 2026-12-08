@@ -2357,7 +2357,7 @@ async function applyBankTransferPlanAfterPayment(
     purgePlanCacheForOrg(c, org.id),
     purgeOnPremCacheForOrg(c, org.id),
   ]))
-  return true
+  return settles
 }
 
 async function resolvePaidBankTransferInvoicePlan(
