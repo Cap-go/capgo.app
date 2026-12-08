@@ -18,7 +18,13 @@ const rootHelp = getHelp()
 assert.match(rootHelp, /^Usage: capgo \[options\] \[command\]/)
 assert.match(rootHelp, /init\|i \[options\] \[apikey\] \[appId\]\s+🚀 Initialize a new app in Capgo Cloud/)
 assert.doesNotMatch(rootHelp, /Capgo bundles are web assets/)
-assert.ok(rootHelp.trimEnd().split('\n').length < 80, 'top-level help should stay a short overview')
+// Each top-level command shows only the first line of its description, so the
+// list scales with the number of commands instead of a fixed line budget.
+const rootCommands = rootHelp.split('\nCommands:\n')[1]?.trimEnd() ?? ''
+const rootCommandEntries = rootCommands.split('\n').filter(line => /^ {2}\S/.test(line))
+assert.ok(rootCommandEntries.length > 10, 'top-level help should list the commands')
+assert.doesNotMatch(rootCommands, /\n\s*\n/, 'top-level command descriptions should not span paragraphs')
+assert.ok(rootCommands.split('\n').length <= rootCommandEntries.length * 4, 'top-level command descriptions should stay one short line each')
 
 const initHelp = getHelp('init')
 assert.match(initHelp, /^Usage: capgo init\|i \[options\] \[apikey\] \[appId\]/)
