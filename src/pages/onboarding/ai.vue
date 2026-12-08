@@ -20,6 +20,7 @@ import { sendOnboardingEvent } from '~/services/onboardingTracking'
 import { replaceUserOnboardingWithRetry, serializeUserOnboardingWrite } from '~/services/userOnboardingWriteQueue'
 import { useMainStore } from '~/stores/main'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
+import { hasFastFirstAppOnboardingTreatment } from '~/utils/onboardingABTests'
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
 import { allowOnboardingDashboardExploration, getAppGettingStartedPath, ONBOARDING_DASHBOARD_EXPLORED_EVENT } from '~/utils/onboardingRedirect'
 import { aiIntentEventProperties, readAiAgentProgress, readAiOnboardingGoal, withOnboardingSetupMode } from '~/utils/onboardingSetupMode'
@@ -30,6 +31,7 @@ const APP_POLL_INTERVAL_MS = 3000
 // Long enough to read the confirmation, short enough to feel automatic.
 const AUTO_OPEN_DELAY_MS = 2500
 const STALLED_CONNECTION_MS = 120_000
+const FAST_STALLED_CONNECTION_MS = 30_000
 const MASKED_KEY = 'capgo_••••••••••••••••'
 
 const { t } = useI18n()
@@ -53,6 +55,8 @@ const detectedApp = ref<{ app_id: string, name: string | null } | null>(null)
 const agentProgress = ref(readAiAgentProgress(main.user?.onboarding))
 const goal = readAiOnboardingGoal(main.user?.onboarding)
 const organization = computed(() => organizationStore.currentOrganization)
+const fastFirstAppTreatment = computed(() => hasFastFirstAppOnboardingTreatment(main.user))
+const stalledDelayMs = computed(() => fastFirstAppTreatment.value ? FAST_STALLED_CONNECTION_MS : STALLED_CONNECTION_MS)
 const assistantIcons = developmentEnvironmentOptions.find(option => option.value === 'ai_assistant')?.icons ?? []
 let pollTimer: ReturnType<typeof setInterval> | undefined
 let autoOpenTimer: ReturnType<typeof setTimeout> | undefined
@@ -153,7 +157,7 @@ async function copyPrompt() {
       stalledTimer = setTimeout(() => {
         if (!disposed && !agentProgress.value.agentConnected && !detectedApp.value)
           stalledConnection.value = true
-      }, STALLED_CONNECTION_MS)
+      }, stalledDelayMs.value)
     }
     toast.success(t('copied-to-clipboard'))
     sendOnboardingEvent('onboarding_ai_setup_prompt_copied', { org_id: organization.value?.gid ?? '', ...aiIntentEventProperties(goal) })
@@ -480,6 +484,32 @@ onBeforeUnmount(() => {
                 </button>
               </div>
             </div>
+          </div>
+
+          <div
+            v-if="fastFirstAppTreatment && !detectedApp && !agentProgress.agentConnected"
+            class="flex flex-col gap-4 rounded-2xl border border-sky-200 bg-sky-50/70 p-5 sm:flex-row sm:items-center sm:justify-between dark:border-azure-400/30 dark:bg-azure-500/10"
+            data-test="onboarding-ai-fast-manual-card"
+          >
+            <div class="min-w-0">
+              <p class="text-sm font-semibold text-slate-950 dark:text-white">
+                {{ t('ai-onboarding-no-agent-title') }}
+              </p>
+              <p class="mt-1 text-xs leading-5 text-slate-600 dark:text-slate-300">
+                {{ t('ai-onboarding-no-agent-desc') }}
+              </p>
+            </div>
+            <button
+              type="button"
+              class="d-btn shrink-0 min-h-11"
+              :class="onboardingSecondaryButtonClass"
+              :disabled="isLeaving"
+              data-test="onboarding-ai-fast-manual"
+              @click="switchToManual"
+            >
+              {{ t('ai-onboarding-fast-manual-cta') }}
+              <IconArrowRight class="h-4 w-4" aria-hidden="true" />
+            </button>
           </div>
 
           <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 dark:border-white/15 dark:bg-slate-900/95">

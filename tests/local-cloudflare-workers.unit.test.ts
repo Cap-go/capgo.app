@@ -20,7 +20,7 @@ function fixture() {
       name: `synthetic-${kind}`, main: './index.ts', compatibility_flags: ['nodejs_compat'],
       env: { local: { name: `synthetic-${kind}-local`, vars: { EXISTING: 'kept' },
         kv_namespaces: [{ binding: 'STATE', id: 'synthetic-state' }],
-        r2_buckets: [{ binding: 'POINTERS', bucket_name: 'synthetic-pointers' }] } },
+        r2_buckets: [{ binding: 'POINTERS', bucket_name: 'synthetic-pointers' }, { binding: 'ATTACHMENT_BUCKET', bucket_name: 'synthetic-attachments' }] } },
     }))
   }
   return folder
@@ -52,7 +52,7 @@ describe('single-owner local Workers launcher', () => {
       expect((config as Record<string, unknown>).compatibility_flags).toEqual(['nodejs_compat'])
       expect(config.env.local).toEqual({ name: 'synthetic-api-local', vars: { EXISTING: 'kept' },
         kv_namespaces: [{ binding: 'STATE', id: 'synthetic-state' }],
-        r2_buckets: [{ binding: 'POINTERS', bucket_name: 'synthetic-pointers' }] })
+        r2_buckets: [{ binding: 'POINTERS', bucket_name: 'synthetic-pointers' }, { binding: 'ATTACHMENT_BUCKET', bucket_name: 'synthetic-attachments' }] })
       expect(readFileSync(path, 'utf8')).toBe(original)
     }
     finally { rmSync(folder, { recursive: true, force: true }) }
@@ -124,7 +124,7 @@ describe('single-owner local Workers launcher', () => {
       const bunx = join(bin, 'bunx')
       writeFileSync(bunx, '#!/usr/bin/env bash\nexec bun "$SYNTHETIC_INSPECT_SCRIPT" "$@"\n')
       chmodSync(bunx, 0o755)
-      const result = spawnSync('bun', [join(ROOT, 'scripts/local-cloudflare-workers.ts'), folder, runtimeEnv, persist, '18731', '18732', '18733', '18734'], {
+      const result = spawnSync('bun', [join(ROOT, 'scripts/local-cloudflare-workers.ts'), folder, runtimeEnv, persist, '18731', '18732', '18733', '18734', '18735'], {
         cwd: ROOT, encoding: 'utf8', timeout: 10000,
         env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, SYNTHETIC_INSPECT_SCRIPT: stub },
       })

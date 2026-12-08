@@ -109,7 +109,9 @@ interface Org {
   signup_plugin?: string | null
 }
 
-type StripeInfoRow = Database['public']['Tables']['stripe_info']['Row']
+type StripeInfoRow = Database['public']['Tables']['stripe_info']['Row'] & {
+  dunning_emails?: string[] | null
+}
 type StripeInfoUpdate = Database['public']['Tables']['stripe_info']['Update']
 type PlanRow = Database['public']['Tables']['plans']['Row']
 type StripeInfoRevenueState = {
@@ -727,17 +729,67 @@ function getConsoleBillingUrl(c: Context, orgId: string) {
   return baseUrl ? `${baseUrl}/settings/organization/billing?oid=${encodeURIComponent(orgId)}` : null
 }
 
+async function recordDunningEmails(c: Context, customerId: string, emails: readonly string[]) {
+  if (!customerId || emails.length === 0)
+    return
+  await withAdminPg(c, pg => pg.query(`
+    UPDATE public.stripe_info
+    SET dunning_emails = ARRAY(
+      SELECT DISTINCT e
+      FROM unnest(COALESCE(dunning_emails, '{}'::text[]) || $2::text[]) AS e
+      WHERE e IS NOT NULL AND e <> ''
+      ORDER BY e
+    )
+    WHERE customer_id = $1
+  `, [customerId, [...emails]]))
+}
+
+// Reads live dunning_emails via a write-returning statement so Hyperdrive never serves
+// a stale cached SELECT * snapshot after a recent org:failed_payment write.
+// When dunning_emails is empty (normal renewals), the WHERE clause updates 0 rows.
+async function readLiveDunningEmailsForRecovery(c: Context, customerId: string): Promise<string[]> {
+  if (!customerId)
+    return []
+  const result = await withAdminPg(c, pg => pg.query<{ dunning_emails: string[] | null }>(`
+    UPDATE public.stripe_info
+    SET dunning_emails = dunning_emails
+    WHERE customer_id = $1
+      AND cardinality(COALESCE(dunning_emails, '{}'::text[])) > 0
+    RETURNING dunning_emails
+  `, [customerId]))
+  return result.rows[0]?.dunning_emails ?? []
+}
+
+async function clearDunningEmails(c: Context, customerId: string, sentEmails: readonly string[]) {
+  if (!customerId || sentEmails.length === 0)
+    return
+  await withAdminPg(c, pg => pg.query(`
+    UPDATE public.stripe_info
+    SET dunning_emails = ARRAY(
+      SELECT e
+      FROM unnest(COALESCE(dunning_emails, '{}'::text[])) AS e
+      WHERE NOT (e = ANY($2::text[]))
+    )
+    WHERE customer_id = $1
+      AND cardinality(COALESCE(dunning_emails, '{}'::text[])) > 0
+  `, [customerId, [...sentEmails]]))
+}
+
 async function trackBillingBentoEvent(
   c: Context,
   org: Org,
   customerId: string,
   event: string,
   data: Record<string, unknown> = {},
-) {
+  extraEmails: ReadonlyArray<string | null | undefined> = [],
+): Promise<string[]> {
   if (!isBentoConfigured(c))
-    return
+    return []
 
-  const emails = uniqueBillingEmails(await getBillingBentoEmails(c, org, customerId, BENTO_DUNNING_EVENT_AUDIENCE))
+  const emails = uniqueBillingEmails([
+    ...await getBillingBentoEmails(c, org, customerId, BENTO_DUNNING_EVENT_AUDIENCE),
+    ...extraEmails,
+  ])
   if (emails.length === 0) {
     cloudlog({
       requestId: c.get('requestId'),
@@ -746,8 +798,13 @@ async function trackBillingBentoEvent(
       customerId,
       event,
     })
-    return
+    return []
   }
+
+  // Record enrolled recipients before calling Bento so a partial acceptance followed by
+  // payment still sends org:charge_succeeded to every address that may have entered dunning.
+  if (event === BENTO_FAILED_PAYMENT_EVENT)
+    await recordDunningEmails(c, customerId, emails)
 
   const billingUrl = getConsoleBillingUrl(c, org.id)
   const payload = {
@@ -781,6 +838,7 @@ async function trackBillingBentoEvent(
     billingAccount: getWebhookBillingAccount(c),
     stripeEventId: c.get('stripeEvent')?.id,
   })
+  return emails
 }
 
 export async function syncBillingBentoTagsFromStoredStripeInfo(c: Context, org: Org, customerId: string) {
@@ -975,6 +1033,68 @@ function buildStripeInfoUpdateStatement(customerId: string, updateData: StripeIn
   }
 }
 
+function bankTransferCommittedInvoiceKey(invoiceId: string) {
+  return `bank_transfer_invoice:${invoiceId}`
+}
+
+async function recordCommittedBankTransferInvoice(
+  pgClient: PgQueryClient,
+  customerId: string,
+  invoiceId: string | undefined,
+  eventOccurredAtIso: string,
+) {
+  if (!invoiceId)
+    return
+  await pgClient.query(`
+    INSERT INTO public.processed_stripe_events (
+      event_id,
+      customer_id,
+      date_id
+    )
+    VALUES ($1, $2, $3)
+    ON CONFLICT (event_id) DO NOTHING
+  `, [
+    bankTransferCommittedInvoiceKey(invoiceId),
+    customerId,
+    getEventDateId(eventOccurredAtIso),
+  ])
+}
+
+// Uncached write-returning lookup so Hyperdrive cannot hide a bank-transfer upgrade
+// invoice committed moments earlier before a Bento 503 retry or paired invoice.paid.
+async function wasBankTransferInvoiceCommitted(
+  c: Context,
+  customerId: string,
+  invoiceId: string | null | undefined,
+): Promise<boolean> {
+  if (!invoiceId)
+    return false
+  const result = await withAdminPg(c, pg => pg.query<{ event_id: string }>(`
+    UPDATE public.processed_stripe_events
+    SET customer_id = customer_id
+    WHERE event_id = $1
+      AND customer_id = $2
+    RETURNING event_id
+  `, [bankTransferCommittedInvoiceKey(invoiceId), customerId]))
+  return result.rows.length > 0
+}
+
+async function isBankTransferInvoiceRecoveryEligible(
+  c: Context,
+  customerId: string,
+  invoiceId: string | null | undefined,
+  settles: boolean,
+  writeStatus?: PersistRevenueMovementStatus,
+): Promise<boolean> {
+  if (writeStatus === 'applied' || writeStatus === 'duplicate')
+    return true
+  if (writeStatus === 'missing')
+    return false
+  if (writeStatus === undefined && settles)
+    return true
+  return wasBankTransferInvoiceCommitted(c, customerId, invoiceId)
+}
+
 async function releaseProcessedStripeEventLedger(c: Context, stripeEventId: string) {
   await withAdminPg(c, pg => pg.query(
     'DELETE FROM public.processed_stripe_events WHERE event_id = $1',
@@ -989,7 +1109,7 @@ async function persistStripeInfoAndRevenueMovement(
   updateData: StripeInfoUpdate,
   eventOccurredAtIso: string,
   movement: RevenueMovement,
-  options?: { preserveLaterPaidThrough?: boolean, subscriptionId?: string },
+  options?: { preserveLaterPaidThrough?: boolean, subscriptionId?: string, committedInvoiceId?: string },
 ): Promise<PersistRevenueMovementResult> {
   const transactionUpdateData: StripeInfoUpdate = {
     ...updateData,
@@ -1097,6 +1217,8 @@ async function persistStripeInfoAndRevenueMovement(
       }
     }
 
+    await recordCommittedBankTransferInvoice(pgClient, customerId, options?.committedInvoiceId, eventOccurredAtIso)
+
     await pgClient.query('COMMIT')
     return { status: 'applied', firstPaidAt }
   }
@@ -1136,9 +1258,58 @@ async function writePaidAtAtomically(c: Context, customerId: string, eventOccurr
 }
 
 interface InvoicePaymentResult {
-  status: 'applied' | 'skipped' | 'missing'
+  status: 'applied' | 'already_succeeded' | 'skipped' | 'missing'
   /** Set only when this write moved paid_at from null: the org's first payment. */
   firstPaidAt: string | null
+}
+
+function hasNewerPastDueFailure(
+  current: Pick<StripeInfoRow, 'past_due_at'>,
+  eventOccurredAtIso: string,
+) {
+  return Boolean(current.past_due_at && new Date(current.past_due_at).getTime() > new Date(eventOccurredAtIso).getTime())
+}
+
+type LivePaidRenewalCheck = 'eligible' | 'fallback_to_persist' | 'ineligible'
+
+// Validates live subscription/status/failure-timestamp on the renewal fast path and
+// clears past_due_at when eligible, via an uncached write-returning query so a stale
+// Hyperdrive SELECT * snapshot cannot authorize recovery after a newer failure, hide
+// a live past_due_at marker on a card renewal, or swallow a live failed row.
+// On normal on-time card renewals (needsRecoveryValidation = false, live status = succeeded,
+// live past_due_at IS NULL), the WHERE clause matches 0 rows (zero heap writes).
+async function validateAndClearPastDueOnPaidInvoice(
+  c: Context,
+  customerId: string,
+  subscriptionId: string,
+  eventOccurredAtIso: string,
+  needsRecoveryValidation: boolean,
+): Promise<LivePaidRenewalCheck> {
+  const result = await withAdminPg(c, pg => pg.query<{ status: string | null }>(`
+    UPDATE public.stripe_info
+    SET past_due_at = CASE
+        WHEN status = 'succeeded' AND past_due_at IS NOT NULL AND past_due_at <= $3::timestamptz THEN NULL
+        ELSE past_due_at
+      END,
+      last_stripe_event_at = CASE
+        WHEN status = 'succeeded' AND past_due_at IS NOT NULL AND past_due_at <= $3::timestamptz
+          THEN GREATEST(COALESCE(last_stripe_event_at, $3::timestamptz), $3::timestamptz)
+        ELSE last_stripe_event_at
+      END
+    WHERE customer_id = $1
+      AND subscription_id = $2
+      AND (
+        (status = 'succeeded' AND (past_due_at IS NULL OR past_due_at <= $3::timestamptz) AND ($4::boolean OR past_due_at IS NOT NULL))
+        OR status = 'failed'
+      )
+    RETURNING status
+  `, [customerId, subscriptionId, eventOccurredAtIso, needsRecoveryValidation]))
+  const row = result.rows[0]
+  if (!row)
+    return 'ineligible'
+  if (row.status === 'failed')
+    return 'fallback_to_persist'
+  return 'eligible'
 }
 
 /**
@@ -1162,8 +1333,8 @@ async function persistInvoicePayment(
   try {
     pgClient = await checkoutPgClient(pg)
     await beginWriteTransaction(pgClient)
-    const stripeInfoRow = await pgClient.query<Pick<StripeInfoRow, 'last_stripe_event_at' | 'status' | 'subscription_id' | 'price_id'> & { paid_at: string | Date | null }>(
-      'SELECT last_stripe_event_at, status, subscription_id, price_id, paid_at FROM public.stripe_info WHERE customer_id = $1 FOR UPDATE',
+    const stripeInfoRow = await pgClient.query<Pick<StripeInfoRow, 'last_stripe_event_at' | 'past_due_at' | 'status' | 'subscription_id' | 'price_id'> & { paid_at: string | Date | null }>(
+      'SELECT last_stripe_event_at, past_due_at, status, subscription_id, price_id, paid_at FROM public.stripe_info WHERE customer_id = $1 FOR UPDATE',
       [customerId],
     )
     const lockedStripeInfo = stripeInfoRow.rows[0]
@@ -1177,8 +1348,21 @@ async function persistInvoicePayment(
       return { status: 'skipped', firstPaidAt: null }
     }
     if (decideInvoicePayment(lockedStripeInfo, invoiceSubscriptionId, eventOccurredAtIso) === 'skip') {
+      const canRecoverAlreadySucceeded = lockedStripeInfo.subscription_id === invoiceSubscriptionId
+        && lockedStripeInfo.status === 'succeeded'
+        && !hasNewerPastDueFailure(lockedStripeInfo, eventOccurredAtIso)
+      if (canRecoverAlreadySucceeded && lockedStripeInfo.past_due_at) {
+        await pgClient.query(`
+          UPDATE public.stripe_info
+          SET past_due_at = NULL,
+            last_stripe_event_at = GREATEST(COALESCE(last_stripe_event_at, $2::timestamptz), $2::timestamptz)
+          WHERE customer_id = $1
+        `, [customerId, eventOccurredAtIso])
+        await pgClient.query('COMMIT')
+        return { status: 'already_succeeded', firstPaidAt: null }
+      }
       await pgClient.query('ROLLBACK')
-      return { status: 'skipped', firstPaidAt: null }
+      return { status: canRecoverAlreadySucceeded ? 'already_succeeded' : 'skipped', firstPaidAt: null }
     }
 
     const firstPaidAt = resolveFirstPaidAt(lockedStripeInfo.paid_at, eventOccurredAtIso)
@@ -1187,6 +1371,7 @@ async function persistInvoicePayment(
       UPDATE public.stripe_info
       SET status = 'succeeded',
         paid_at = COALESCE(paid_at, $2::timestamptz),
+        past_due_at = NULL,
         churn_reason = NULL,
         extra_mau = CASE WHEN $3::integer IS NULL THEN extra_mau ELSE $3::integer END,
         last_stripe_event_at = GREATEST(COALESCE(last_stripe_event_at, $2::timestamptz), $2::timestamptz)
@@ -1405,14 +1590,12 @@ async function handleCheckoutSessionCompleted(
   return c.json(BRES)
 }
 
-// Bento email payload for the open invoice. pay_url is Stripe's hosted invoice page
-// (pay or change card without logging in); billing_url (added by trackBillingBentoEvent)
-// stays the fallback for templates.
+// Bento email payload for the open invoice. The pay link is billing_url (added by
+// trackBillingBentoEvent), not Stripe's hosted invoice page.
 function buildDunningInvoiceBentoData(invoice: OpenSubscriptionInvoiceSummary | null) {
   if (!invoice)
     return {}
   return {
-    ...(invoice.hosted_invoice_url ? { pay_url: invoice.hosted_invoice_url } : {}),
     attempt_count: invoice.attempt_count,
     next_payment_attempt: invoice.next_payment_attempt,
     amount: stripeAmountToMajorUnits(invoice.amount_due, invoice.currency),
@@ -2157,13 +2340,13 @@ async function applyBankTransferPlanAfterPayment(
   subscriptionId: string,
   eventOccurredAtIso: string,
   invoice: Stripe.Invoice,
-) {
+): Promise<boolean> {
   if (!invoiceRecordsSelfServeBankTransfer(invoice))
-    return
+    return true
   const stripe = getStripe(c, getWebhookBillingAccount(c))
   const subscription = await stripe.subscriptions.retrieve(subscriptionId)
   if (!isSelfServeBankTransfer(subscription.metadata))
-    return
+    return false
   const rawLines = await paidInvoiceSubscriptionLines(stripe, invoice)
   const lines = invoiceBillLines(rawLines)
   const { priceId, productId } = parsePriceIds(c, subscription.items.data)
@@ -2177,7 +2360,8 @@ async function applyBankTransferPlanAfterPayment(
   const settles = bankTransferInvoiceSettlesUpgrade(lines, subscriptionItemPriceQuantities(subscription.items.data), { priceId: customer.price_id, extraMau: customer.extra_mau })
   const action = bankTransferAfterPaymentAction(settles, planAlreadyStored, !!period)
   if (action === 'ignore')
-    return
+    return false
+  let writeStatus: PersistRevenueMovementStatus | undefined
   if (action === 'write') {
     const updateData: StripeInfoUpdate = {
       product_id: productId ?? customer.product_id ?? undefined,
@@ -2191,8 +2375,13 @@ async function applyBankTransferPlanAfterPayment(
     const movement = classifyRevenueMovement(customer, updateData, revenuePlans)
     const stripeEventId = c.get('stripeEvent')?.id
     if (!stripeEventId)
-      return
-    const { status: didPersist } = await persistStripeInfoAndRevenueMovement(c, customer.customer_id, stripeEventId, updateData, eventOccurredAtIso, movement, { preserveLaterPaidThrough: true, subscriptionId })
+      return false
+    const { status: didPersist } = await persistStripeInfoAndRevenueMovement(c, customer.customer_id, stripeEventId, updateData, eventOccurredAtIso, movement, {
+      preserveLaterPaidThrough: true,
+      subscriptionId,
+      committedInvoiceId: invoice.id,
+    })
+    writeStatus = didPersist
     const extraChanged = extraMau !== (customer.extra_mau ?? 0)
     const planProductId = productId ?? customer.product_id
     if (planProductId) {
@@ -2218,6 +2407,76 @@ async function applyBankTransferPlanAfterPayment(
     purgePlanCacheForOrg(c, org.id),
     purgeOnPremCacheForOrg(c, org.id),
   ]))
+  return isBankTransferInvoiceRecoveryEligible(c, customer.customer_id, invoice.id, settles, writeStatus)
+}
+
+async function resolvePaidBankTransferInvoicePlan(
+  c: Context<MiddlewareKeyVariablesStripe>,
+  org: Org,
+  invoice: Stripe.Invoice,
+  subscriptionId: string,
+): Promise<{ matched: true, invoicePlanPriceIds: string[], invoiceExtraMau: number | undefined } | { matched: false }> {
+  const stripe = getStripe(c, getWebhookBillingAccount(c))
+  const subscription = await stripe.subscriptions.retrieve(subscriptionId)
+  const lines = invoiceBillLines(await paidInvoiceSubscriptionLines(stripe, invoice))
+  const planPriceId = subscriptionItemPriceQuantities(subscription.items.data).find(item => !item.extra)?.priceId
+  const positivePriceIds = lines.filter(line => line.amount > 0).map(line => line.priceId)
+  if (!isSelfServeBankTransfer(subscription.metadata) || (planPriceId && !positivePriceIds.includes(planPriceId))) {
+    cloudlog({ requestId: c.get('requestId'), message: 'Paid bank-transfer invoice does not match the current subscription', orgId: org.id, subscriptionId })
+    return { matched: false }
+  }
+  return { matched: true, invoicePlanPriceIds: positivePriceIds, invoiceExtraMau: paidInvoiceExtraMau(lines, planPriceId) }
+}
+
+interface InvoicePaidOutcome {
+  response: Response
+  canRecoverDunning: boolean
+}
+
+function getPaidInvoiceObject(stripeEvent: Stripe.Event): Stripe.Invoice | null {
+  return stripeEvent.type === 'invoice.paid' || stripeEvent.type === 'invoice.payment_succeeded'
+    ? stripeEvent.data.object
+    : null
+}
+
+interface PaidSubscriptionRenewalContext {
+  paidInvoice: Stripe.Invoice | null
+  customerId: string
+  subscriptionId: string
+  eventOccurredAtIso: string
+}
+
+async function handlePaidSubscriptionRenewal(
+  c: Context<MiddlewareKeyVariablesStripe>,
+  org: Org,
+  stripeEvent: Stripe.Event,
+  customer: StripeInfoRow,
+  renewal: PaidSubscriptionRenewalContext,
+): Promise<InvoicePaidOutcome | null> {
+  const { paidInvoice, customerId, subscriptionId, eventOccurredAtIso } = renewal
+  if (!isPaidSubscriptionUpdate(customer, subscriptionId))
+    return null
+  if (paidInvoice) {
+    const settledCurrentPlan = await applyBankTransferPlanAfterPayment(c, org, customer, subscriptionId, eventOccurredAtIso, paidInvoice)
+    if (!settledCurrentPlan)
+      return { response: c.json(BRES), canRecoverDunning: false }
+  }
+  const needsRecoveryValidation = stripeEvent.type === 'invoice.paid'
+    && Boolean(paidInvoice && invoiceSettledWithoutCardCharge(paidInvoice))
+  const liveCheck = await validateAndClearPastDueOnPaidInvoice(
+    c,
+    customerId,
+    subscriptionId,
+    eventOccurredAtIso,
+    needsRecoveryValidation,
+  )
+  // Live row moved to failed since the cached SELECT *: run the locked persistInvoicePayment path.
+  if (liveCheck === 'fallback_to_persist')
+    return null
+  return {
+    response: c.json(BRES),
+    canRecoverDunning: needsRecoveryValidation && liveCheck === 'eligible',
+  }
 }
 
 // A paid subscription invoice is what grants paid access to a subscription that
@@ -2228,46 +2487,48 @@ async function invoicePaid(
   stripeEvent: Stripe.Event,
   stripeData: StripeData,
   customer: StripeInfoRow,
-) {
+): Promise<InvoicePaidOutcome> {
   const subscriptionId = stripeData.data.subscription_id
   // Credit purchases and other one-off invoices say nothing about the plan.
   if (stripeData.data.status !== 'succeeded' || !subscriptionId)
-    return c.json(BRES)
-  // Renewals of a paid subscription: nothing to change, skip the row lock.
-  // A bank-transfer plan change kept the previous plan until this invoice was paid.
-  if (isPaidSubscriptionUpdate(customer, subscriptionId)) {
-    if (stripeEvent.type === 'invoice.paid' || stripeEvent.type === 'invoice.payment_succeeded')
-      await applyBankTransferPlanAfterPayment(c, org, customer, subscriptionId, new Date(stripeEvent.created * 1000).toISOString(), stripeEvent.data.object)
-    return c.json(BRES)
-  }
+    return { response: c.json(BRES), canRecoverDunning: false }
 
   const eventOccurredAtIso = new Date(stripeEvent.created * 1000).toISOString()
+  const paidInvoice = getPaidInvoiceObject(stripeEvent)
+
+  // Renewals of a paid subscription: validate live state and skip the row lock unless live status is failed.
+  // A bank-transfer plan change kept the previous plan until this invoice was paid.
+  const renewalOutcome = await handlePaidSubscriptionRenewal(c, org, stripeEvent, customer, {
+    paidInvoice,
+    customerId: stripeData.data.customer_id,
+    subscriptionId,
+    eventOccurredAtIso,
+  })
+  if (renewalOutcome)
+    return renewalOutcome
+
   let invoicePlanPriceIds: string[] | undefined
   let invoiceExtraMau: number | undefined
-  if ((stripeEvent.type === 'invoice.paid' || stripeEvent.type === 'invoice.payment_succeeded') && invoiceRecordsSelfServeBankTransfer(stripeEvent.data.object)) {
-    const stripe = getStripe(c, getWebhookBillingAccount(c))
-    const subscription = await stripe.subscriptions.retrieve(subscriptionId)
-    const lines = invoiceBillLines(await paidInvoiceSubscriptionLines(stripe, stripeEvent.data.object))
-    const planPriceId = subscriptionItemPriceQuantities(subscription.items.data).find(item => !item.extra)?.priceId
-    const positivePriceIds = lines.filter(line => line.amount > 0).map(line => line.priceId)
-    if (!isSelfServeBankTransfer(subscription.metadata) || (planPriceId && !positivePriceIds.includes(planPriceId))) {
-      cloudlog({ requestId: c.get('requestId'), message: 'Paid bank-transfer invoice does not match the current subscription', orgId: org.id, subscriptionId })
-      return c.json(BRES)
-    }
-    invoicePlanPriceIds = positivePriceIds
-    invoiceExtraMau = paidInvoiceExtraMau(lines, planPriceId)
+  if (paidInvoice && invoiceRecordsSelfServeBankTransfer(paidInvoice)) {
+    const resolved = await resolvePaidBankTransferInvoicePlan(c, org, paidInvoice, subscriptionId)
+    if (!resolved.matched)
+      return { response: c.json(BRES), canRecoverDunning: false }
+    invoicePlanPriceIds = resolved.invoicePlanPriceIds
+    invoiceExtraMau = resolved.invoiceExtraMau
   }
   const { status, firstPaidAt } = await persistInvoicePayment(c, stripeData.data.customer_id, subscriptionId, eventOccurredAtIso, invoicePlanPriceIds, invoiceExtraMau)
   if (status === 'missing')
-    return quickError(404, 'succeeded_customer_id_not_found', 'succeeded: customer_id not found', { stripeData })
+    return { response: quickError(404, 'succeeded_customer_id_not_found', 'succeeded: customer_id not found', { stripeData }), canRecoverDunning: false }
   if (status === 'skipped') {
     cloudlog({ requestId: c.get('requestId'), message: 'Paid invoice does not change the stored subscription', orgId: org.id, subscriptionId, storedSubscriptionId: customer.subscription_id, storedStatus: customer.status })
-    return c.json(BRES)
+    return { response: c.json(BRES), canRecoverDunning: false }
   }
+  if (status === 'already_succeeded')
+    return { response: c.json(BRES), canRecoverDunning: true }
 
   // Sync can zero extra MAU while the first invoice is unpaid. Restore it once that invoice is paid.
-  if (stripeEvent.type === 'invoice.paid' || stripeEvent.type === 'invoice.payment_succeeded')
-    await applyBankTransferPlanAfterPayment(c, org, customer, subscriptionId, eventOccurredAtIso, stripeEvent.data.object)
+  if (paidInvoice)
+    await applyBankTransferPlanAfterPayment(c, org, customer, subscriptionId, eventOccurredAtIso, paidInvoice)
 
   cloudlog({ requestId: c.get('requestId'), message: 'Paid subscription invoice granted paid access', orgId: org.id, subscriptionId })
   const plans = await getBillingPlans(c)
@@ -2281,7 +2542,78 @@ async function invoicePaid(
     purgePlanCacheForOrg(c, org.id),
     purgeOnPremCacheForOrg(c, org.id),
   ]))
-  return c.json(BRES)
+  return { response: c.json(BRES), canRecoverDunning: true }
+}
+
+const NON_CARD_INVOICE_PAYMENT_METHOD_TYPES = new Set([
+  'customer_balance',
+  'ach_credit_transfer',
+])
+
+type PaidInvoiceRecoveryShape = Pick<
+  Stripe.Invoice,
+  'amount_paid' | 'amount_paid_off_stripe' | 'metadata' | 'parent' | 'payment_settings' | 'payments' | 'total'
+>
+
+function invoiceSettledWithoutCardCharge(invoice: PaidInvoiceRecoveryShape) {
+  // If Stripe recorded a paid charge or PaymentIntent on the invoice, charge.succeeded is the canonical exit.
+  const hasPaidStripeCharge = invoice.payments?.data?.some(
+    payment => payment.status === 'paid' && (payment.payment?.type === 'charge' || payment.payment?.type === 'payment_intent'),
+  )
+  if (hasPaidStripeCharge)
+    return false
+  if ((invoice.amount_paid_off_stripe ?? 0) > 0)
+    return true
+  // Settled by customer credit balance or credit note rather than a card charge.
+  if ((invoice.total ?? 0) > 0 && invoice.amount_paid === 0)
+    return true
+  // Capgo self-serve yearly bank transfer invoices allow customer_balance only.
+  if (invoiceRecordsSelfServeBankTransfer(invoice))
+    return true
+  // Explicitly restricted to non-card transfer methods (not card-eligible send_invoice pages).
+  const methodTypes = invoice.payment_settings?.payment_method_types ?? []
+  return methodTypes.length > 0 && methodTypes.every(type => NON_CARD_INVOICE_PAYMENT_METHOD_TYPES.has(type))
+}
+
+function shouldEmitDunningRecoveryForPaidInvoice(
+  stripeEvent: Stripe.Event,
+  canRecoverDunning: boolean,
+) {
+  // Emit non-card recovery only on invoice.paid (never invoice.payment_succeeded) so
+  // paired webhooks cannot duplicate recovery or depend on mutable dunning markers across retries.
+  // Live subscription ownership was already validated by invoicePaid() (via validateAndClearPastDueOnPaidInvoice
+  // or the row-locked persistInvoicePayment check), so do not re-check the cached Hyperdrive customer snapshot.
+  if (!canRecoverDunning || stripeEvent.type !== 'invoice.paid')
+    return false
+  const invoice = stripeEvent.data.object
+  if (invoice.status !== 'paid' || !isSubscriptionInvoice(invoice))
+    return false
+  // Card-paid invoices exit dunning once through the canonical charge.succeeded handler.
+  return invoiceSettledWithoutCardCharge(invoice)
+}
+
+async function emitDunningRecovery(
+  c: Context<MiddlewareKeyVariablesStripe>,
+  org: Org,
+  customerId: string,
+  invoiceCustomerEmail?: string | null,
+) {
+  if (!isBentoConfigured(c))
+    return
+  const liveDunningEmails = await readLiveDunningEmailsForRecovery(c, customerId)
+  const extraEmails = [
+    ...liveDunningEmails,
+    invoiceCustomerEmail,
+  ]
+  const sentEmails = await trackBillingBentoEvent(
+    c,
+    org,
+    customerId,
+    BENTO_CHARGE_SUCCEEDED_EVENT,
+    {},
+    extraEmails,
+  )
+  await clearDunningEmails(c, customerId, sentEmails)
 }
 
 async function handleInvoiceStripeEvent(
@@ -2297,9 +2629,12 @@ async function handleInvoiceStripeEvent(
   }
   await recoverOpenAIFirstPaymentFromInvoice(c, org, stripeEvent, customer)
   if (stripeEvent.type === 'invoice.paid' || stripeEvent.type === 'invoice.payment_succeeded') {
-    const response = await invoicePaid(c, org, stripeEvent, stripeData, customer)
+    const { response, canRecoverDunning } = await invoicePaid(c, org, stripeEvent, stripeData, customer)
     // Commit paid access first. An outbox failure still retries the email via Stripe.
     await queueInvoiceEmail(c, org.id, getWebhookBillingAccount(c), stripeEvent)
+    if (response.status < 400 && shouldEmitDunningRecoveryForPaidInvoice(stripeEvent, canRecoverDunning)) {
+      await emitDunningRecovery(c, org, stripeData.data.customer_id, stripeEvent.data.object.customer_email)
+    }
     return response
   }
   if (stripeEvent.type === 'invoice.upcoming')
@@ -2315,10 +2650,11 @@ async function handleChargeSucceededStripeEvent(
   c: Context<MiddlewareKeyVariablesStripe>,
   org: Org,
   stripeData: StripeData,
+  invoiceCustomerEmail?: string | null,
 ) {
   // Canonical dunning exit. Do not also emit this from subscription.updated:
   // Stripe sends both, and a plan change is not proof of payment recovery.
-  await trackBillingBentoEvent(c, org, stripeData.data.customer_id, BENTO_CHARGE_SUCCEEDED_EVENT)
+  await emitDunningRecovery(c, org, stripeData.data.customer_id, invoiceCustomerEmail)
   return c.json(BRES)
 }
 
@@ -2350,7 +2686,7 @@ async function handleActiveSubscriptionUpdate(
   return null
 }
 
-type BackupRecovery = 'recovered' | 'backup_attempt_failed' | 'not_recovered'
+type BackupRecovery = 'recovered' | 'invoice_closed' | 'backup_attempt_failed' | 'not_recovered'
 
 /** Stable idempotency anchor for backup charges (latest charge when present, else the PaymentIntent id). */
 export function getBackupRecoveryChargeId(stripeEvent: Stripe.Event): string {
@@ -2366,6 +2702,26 @@ export function getBackupRecoveryChargeId(stripeEvent: Stripe.Event): string {
   return 'unknown'
 }
 
+async function findInvoiceForFailedPayment(
+  stripe: ReturnType<typeof getStripe>,
+  stripeEvent: Stripe.Event,
+  chargeLookup?: Pick<Stripe.Charge, 'payment_intent'>,
+) {
+  if (stripeEvent.type === 'charge.failed')
+    return await findInvoiceForCharge(stripe, stripeEvent.data.object)
+  if (stripeEvent.type === 'payment_intent.payment_failed')
+    return await findInvoiceForCharge(stripe, chargeLookup ?? { payment_intent: stripeEvent.data.object.id })
+  return null
+}
+
+function getFailedPaymentMethodId(stripeEvent: Stripe.Event): string | null {
+  if (stripeEvent.type === 'charge.failed')
+    return typeof stripeEvent.data.object.payment_method === 'string' ? stripeEvent.data.object.payment_method : null
+  if (stripeEvent.type === 'payment_intent.payment_failed')
+    return typeof stripeEvent.data.object.payment_method === 'string' ? stripeEvent.data.object.payment_method : null
+  return null
+}
+
 // Stripe only retries the default card; charge the backup before the org is marked failed.
 // Stripe errors propagate so the webhook is retried; the backup charge is idempotent per failed charge.
 async function chargeBackupCard(
@@ -2376,32 +2732,20 @@ async function chargeBackupCard(
 ): Promise<BackupRecovery> {
   const stripe = getStripe(c, getWebhookBillingAccount(c))
   // Retry the invoice this charge was for, not whichever invoice is newest.
-  const invoice = stripeEvent.type === 'charge.failed'
-    ? await findInvoiceForCharge(stripe, stripeEvent.data.object)
-    : stripeEvent.type === 'payment_intent.payment_failed'
-      ? await findInvoiceForCharge(stripe, opts?.chargeLookup ?? { payment_intent: stripeEvent.data.object.id })
-      : null
-  if (!invoice)
-    return 'not_recovered'
+  const invoice = await findInvoiceForFailedPayment(stripe, stripeEvent, opts?.chargeLookup)
   if (!invoice?.id || !isSubscriptionInvoice(invoice))
     return 'not_recovered'
   // Already settled (for example Pay now charged the backup first): nothing failed anymore.
   if (invoice.status === 'paid')
     return 'recovered'
+  // Voided or uncollectible invoices cannot be paid; do not re-enroll dunning on delayed webhooks.
+  if (invoice.status === 'void' || invoice.status === 'uncollectible')
+    return 'invoice_closed'
   if (invoice.status !== 'open')
     return 'not_recovered'
-  const failedCharge = stripeEvent.type === 'charge.failed' ? stripeEvent.data.object : null
-  const failedPaymentIntent = stripeEvent.type === 'payment_intent.payment_failed'
-    ? stripeEvent.data.object
-    : null
-  const failedChargeId = getBackupRecoveryChargeId(stripeEvent)
   const result = await payInvoiceWithBackupCard(c, stripe, customerId, invoice.id, {
-    chargeId: failedChargeId,
-    paymentMethodId: failedCharge && typeof failedCharge.payment_method === 'string'
-      ? failedCharge.payment_method
-      : typeof failedPaymentIntent?.payment_method === 'string'
-        ? failedPaymentIntent.payment_method
-        : null,
+    chargeId: getBackupRecoveryChargeId(stripeEvent),
+    paymentMethodId: getFailedPaymentMethodId(stripeEvent),
   })
   if (result === 'paid')
     return 'recovered'
@@ -2742,10 +3086,14 @@ async function stripeEventHandler(c: Context<MiddlewareKeyVariablesStripe>) {
   if (stripeEvent.type === 'charge.succeeded') {
     if (getWebhookBillingAccount(c) === 'us')
       await backgroundTask(c, trackUsChargeSucceeded(c, stripeEvent.data.object))
+    const stripe = getStripe(c, getWebhookBillingAccount(c))
     // A credit purchase must not stop reminders for an unpaid subscription.
-    if (!await isSubscriptionCharge(getStripe(c, getWebhookBillingAccount(c)), stripeEvent.data.object))
+    if (!await isSubscriptionCharge(stripe, stripeEvent.data.object))
       return c.json(BRES)
-    return handleChargeSucceededStripeEvent(c, org, stripeData)
+    const chargeInvoice = stripeEvent.data.object.payment_intent
+      ? await findInvoiceForCharge(stripe, stripeEvent.data.object)
+      : null
+    return handleChargeSucceededStripeEvent(c, org, stripeData, chargeInvoice?.customer_email)
   }
 
   if (stripeEvent.type === 'charge.failed' && !await isSubscriptionCharge(getStripe(c, getWebhookBillingAccount(c)), stripeEvent.data.object)) {
@@ -2820,4 +3168,6 @@ export const stripeEventTestUtils = {
   buildTransferInvoiceFooter,
   getTransferInvoiceFooterUpdate,
   getBackupRecoveryChargeId,
+  invoiceSettledWithoutCardCharge,
+  shouldEmitDunningRecoveryForPaidInvoice,
 }

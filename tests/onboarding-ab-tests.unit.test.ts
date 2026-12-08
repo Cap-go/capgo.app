@@ -1,18 +1,28 @@
 import { describe, expect, it } from 'vitest'
+import { buildInitialSignupABTestOnboarding } from '../supabase/functions/_backend/utils/ab_tests.ts'
 import {
+  CONVERSION_EXPERIMENTS_ENROLL_AFTER,
+  FAST_FIRST_APP_ONBOARDING_AB_TEST,
+  GETTING_STARTED_MILESTONE_LOCKIN_AB_TEST,
+  hasFastFirstAppOnboardingTreatment,
+  hasGettingStartedMilestoneLockinTreatment,
   hasNewChannelTreatment,
+  hasPlansAnnualPaygClarityTreatment,
   hasWebNativeDevelopmentEnvironmentTreatment,
   hasWebNativePublishIntentTreatment,
   NEW_CHANNEL_AB_TEST,
   OTA_TODO_LIST_V3_AB_TEST,
   parseOnboardingABTestAssignments,
+  PLANS_ANNUAL_PAYG_CLARITY_AB_TEST,
   reconcileOnboardingABTestAssignments,
   resolveOnboardingAnalyticsVersion,
+  resolveProspectiveSelfSignupBranch,
   shouldShowWebNativePublishIntent,
   shouldShowWebNativeRecommendation,
   WEBNATIVE_DEVELOPMENT_ENVIRONMENT_AB_TEST,
   WEBNATIVE_PUBLISH_INTENT_AB_TEST,
 } from '../src/utils/onboardingABTests'
+import { needsInitialOnboardingName } from '../src/utils/onboardingProfile'
 
 function onboardingFor(publishBranch: 'A' | 'B', environmentBranch: 'C' | 'D') {
   return {
@@ -149,5 +159,96 @@ describe('channel and checklist experiment interaction', () => {
 
       expect(resolveOnboardingAnalyticsVersion(combinedTreatment, 'ota')).toBe(expected)
     }
+  })
+})
+
+describe('paid conversion prospective A/B experiments (P1, P2, P3)', () => {
+  it.concurrent('honors persisted backend assignments over prospective hash', () => {
+    const onboardingA = {
+      abtests: {
+        [FAST_FIRST_APP_ONBOARDING_AB_TEST]: { branch: 'A', assigned_at: '2026-12-08T00:00:00.000Z' },
+        [GETTING_STARTED_MILESTONE_LOCKIN_AB_TEST]: { branch: 'B', assigned_at: '2026-12-08T00:00:00.000Z' },
+        [PLANS_ANNUAL_PAYG_CLARITY_AB_TEST]: { branch: 'A', assigned_at: '2026-12-08T00:00:00.000Z' },
+      },
+    }
+    expect(hasFastFirstAppOnboardingTreatment(onboardingA)).toBe(true)
+    expect(hasGettingStartedMilestoneLockinTreatment(onboardingA)).toBe(false)
+    expect(hasPlansAnnualPaygClarityTreatment(onboardingA)).toBe(true)
+  })
+
+  it.concurrent('withholds unpersisted treatment without enrollment and matches backend-derived FNV-1a vectors once enrolled', () => {
+    const enrolledAll = [
+      FAST_FIRST_APP_ONBOARDING_AB_TEST,
+      GETTING_STARTED_MILESTONE_LOCKIN_AB_TEST,
+      PLANS_ANNUAL_PAYG_CLARITY_AB_TEST,
+    ] as const
+    const vectors = [
+      {
+        userId: '550e8400-e29b-41d4-a716-446655440000',
+        expected: {
+          [FAST_FIRST_APP_ONBOARDING_AB_TEST]: 'A',
+          [GETTING_STARTED_MILESTONE_LOCKIN_AB_TEST]: 'B',
+          [PLANS_ANNUAL_PAYG_CLARITY_AB_TEST]: 'B',
+        },
+      },
+      {
+        userId: '6ba7b810-9dad-11d1-80b4-00c04fd430c8',
+        expected: {
+          [FAST_FIRST_APP_ONBOARDING_AB_TEST]: 'B',
+          [GETTING_STARTED_MILESTONE_LOCKIN_AB_TEST]: 'A',
+          [PLANS_ANNUAL_PAYG_CLARITY_AB_TEST]: 'A',
+        },
+      },
+    ] as const
+
+    for (const { userId, expected } of vectors) {
+      expect(resolveProspectiveSelfSignupBranch({ id: userId, created_at: '2026-11-01T00:00:00.000Z', created_via_invite: false, onboarding: { abtests_enrolled: enrolledAll } }, FAST_FIRST_APP_ONBOARDING_AB_TEST)).toBeNull()
+      expect(resolveProspectiveSelfSignupBranch({ id: userId, created_at: CONVERSION_EXPERIMENTS_ENROLL_AFTER, created_via_invite: true, onboarding: { abtests_enrolled: enrolledAll } }, FAST_FIRST_APP_ONBOARDING_AB_TEST)).toBeNull()
+      expect(resolveProspectiveSelfSignupBranch({ id: userId, created_at: '2026-12-08T00:00:00.000Z', created_via_invite: false, onboarding: {} }, FAST_FIRST_APP_ONBOARDING_AB_TEST)).toBeNull()
+      expect(resolveProspectiveSelfSignupBranch({ id: userId, created_at: '2026-12-08T00:00:00.000Z', created_via_invite: false, onboarding: { abtests_enrolled: [] } }, FAST_FIRST_APP_ONBOARDING_AB_TEST)).toBeNull()
+
+      const provisioned = buildInitialSignupABTestOnboarding({
+        id: userId,
+        email: 'signup@example.com',
+        createdAt: '2026-12-08T00:00:00.000Z',
+      })
+      for (const testName of enrolledAll) {
+        expect(provisioned.abtests_enrolled).toContain(testName)
+        expect(provisioned.abtests[testName]?.branch).toBe(expected[testName])
+        expect(resolveProspectiveSelfSignupBranch({
+          id: userId,
+          created_at: '2026-12-08T00:00:00.000Z',
+          created_via_invite: false,
+          onboarding: { abtests_enrolled: enrolledAll },
+        }, testName)).toBe(expected[testName])
+      }
+      expect(provisioned.abtests_bento_sync.pending).toBe(true)
+    }
+  })
+
+  it.concurrent('allows single-word names without redirecting back to About You in fast_first_app_onboarding treatment', () => {
+    const completedAt = '2026-12-08T01:00:00.000Z'
+    const treatmentUser = {
+      first_name: 'Alex',
+      last_name: '',
+      created_via_invite: false,
+      onboarding: {
+        profile_completed_at: completedAt,
+        abtests: {
+          [FAST_FIRST_APP_ONBOARDING_AB_TEST]: { branch: 'A', assigned_at: completedAt },
+        },
+      },
+    }
+    const controlUser = {
+      ...treatmentUser,
+      onboarding: {
+        profile_completed_at: completedAt,
+        abtests: {
+          [FAST_FIRST_APP_ONBOARDING_AB_TEST]: { branch: 'B', assigned_at: completedAt },
+        },
+      },
+    }
+    expect(needsInitialOnboardingName(treatmentUser, false)).toBe(false)
+    expect(needsInitialOnboardingName(controlUser, false)).toBe(true)
   })
 })

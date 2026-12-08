@@ -1,14 +1,15 @@
 import type { Json } from '../src/types/database.types'
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, shallowReactive } from 'vue'
+import { createApp, isProxy, nextTick, reactive } from 'vue'
 import OnboardingProfile from '../src/components/OnboardingProfile.vue'
 import { mergeUserOnboardingProgress, serializeUserOnboardingWrite } from '../src/services/userOnboardingWriteQueue'
 import { resolveOnboardingAnalyticsVersion } from '../src/utils/onboardingABTests'
 import { createOnboardingDetailsFieldDebouncer } from '../src/utils/onboardingProgressAnalytics'
 
 const mocks = vi.hoisted(() => ({ single: vi.fn(), update: vi.fn(), draftWrite: vi.fn(), latest: vi.fn(), setUser: vi.fn(), toast: vi.fn() }))
-const state = shallowReactive({ authGeneration: 0, user: { id: 'profile-user', email: 'profile@example.com', first_name: '', last_name: '', onboarding: { abtests: { new_channel: { branch: 'A', assigned_at: '2026-10-19T11:00:00.000Z' } }, version: 6 } as Json, image_url: null } })
+const createDeepState = reactive as <T extends object>(value: T) => T
+const state = createDeepState({ authGeneration: 0, user: { id: 'profile-user', email: 'profile@example.com', first_name: '', last_name: '', onboarding: { abtests: { new_channel: { branch: 'A', assigned_at: '2026-10-19T11:00:00.000Z' } }, version: 6 } as Json, image_url: null } })
 vi.mock('~/stores/main', () => ({ useMainStore: () => state }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('vue-sonner', () => ({ toast: { error: mocks.toast } }))
@@ -342,4 +343,105 @@ it('restores company drafts after refresh and preserves a deliberately cleared c
   const cleared = mount(true)
   expect(cleared.container.querySelector<HTMLInputElement>('[data-test="onboarding-company-name"]')?.value).toBe('')
   expect(cleared.profile.isValid).toBe(false)
+})
+
+it('reconciles resolved fast-profile draft before user update so retry succeeds after reload when draft reset fails', async () => {
+  vi.useFakeTimers()
+  state.user = {
+    id: 'profile-user',
+    email: 'ada@gmail.com',
+    first_name: '',
+    last_name: '',
+    onboarding: {
+      abtests_enrolled: ['fast_first_app_onboarding'],
+      abtests: {
+        fast_first_app_onboarding: { branch: 'A', assigned_at: '2026-12-07T00:00:00.000Z' },
+      },
+      version: 6,
+    } as Json,
+    image_url: null,
+  }
+  const { container, profile } = mount(true)
+  await enter(container, 'first-name', 'Ada Lovelace')
+  await vi.advanceTimersByTimeAsync(500)
+  expect(state.user.onboarding).toMatchObject({
+    profile_draft: { first_name: 'Ada Lovelace', last_name: '', company_name: '' },
+  })
+
+  mocks.single.mockResolvedValueOnce({
+    data: { id: 'profile-user', first_name: 'Ada', last_name: 'Lovelace' },
+    error: null,
+  })
+  mocks.draftWrite
+    .mockImplementationOnce(async (onboarding: Json) => ({ data: { onboarding }, error: null }))
+    .mockResolvedValueOnce({ data: null, error: new Error('draft reset offline') })
+
+  expect(await profile.save()).toBe(false)
+  expect(state.user.first_name).toBe('Ada')
+  expect(state.user.last_name).toBe('Lovelace')
+  expect(state.user.onboarding).toMatchObject({
+    profile_draft: { first_name: 'Ada', last_name: 'Lovelace', company_name: 'Ada\'s Workspace' },
+  })
+
+  app?.unmount()
+  const remounted = mount(true)
+  expect(remounted.container.querySelector<HTMLInputElement>('[data-test="onboarding-first-name"]')?.value).toBe('Ada')
+  expect(remounted.container.querySelector<HTMLInputElement>('[data-test="onboarding-last-name"]')?.value).toBe('Lovelace')
+  expect(remounted.container.querySelector<HTMLInputElement>('[data-test="onboarding-company-name"]')?.value).toBe('Ada\'s Workspace')
+  expect(remounted.profile.isValid).toBe(true)
+
+  expect(await remounted.profile.save()).toBe(true)
+  expect(state.user.onboarding).not.toHaveProperty('profile_draft')
+  expect(state.user.onboarding).toMatchObject({ org_name: 'Ada\'s Workspace' })
+})
+
+it('preserves full-name fast-mode editing state when user update fails after draft reconciliation', async () => {
+  state.user = {
+    id: 'profile-user',
+    email: 'ada@gmail.com',
+    first_name: '',
+    last_name: '',
+    onboarding: {
+      abtests_enrolled: ['fast_first_app_onboarding'],
+      abtests: {
+        fast_first_app_onboarding: { branch: 'A', assigned_at: '2026-12-07T00:00:00.000Z' },
+      },
+      version: 6,
+    } as Json,
+    image_url: null,
+  }
+  const { container, profile } = mount(true)
+  await enter(container, 'first-name', 'Ada Lovelace')
+
+  mocks.single
+    .mockResolvedValueOnce({ data: null, error: new Error('users update offline') })
+    .mockResolvedValueOnce({
+      data: { id: 'profile-user', first_name: 'Grace', last_name: 'Hopper' },
+      error: null,
+    })
+
+  expect(await profile.save()).toBe(false)
+  await nextTick()
+  expect(isProxy(state.user.onboarding)).toBe(true)
+  expect(state.user.last_name).toBe('')
+  expect(container.querySelector<HTMLInputElement>('[data-test="onboarding-first-name"]')?.value).toBe('Ada Lovelace')
+  expect(container.querySelector('[data-test="onboarding-last-name"]')).toBeNull()
+  expect(container.querySelector<HTMLInputElement>('[data-test="onboarding-company-name"]')?.value).toBe('')
+
+  const reloadContainer = document.createElement('div')
+  const reloadApp = createApp(OnboardingProfile, { initial: true })
+  try {
+    reloadApp.mount(reloadContainer)
+    expect(reloadContainer.querySelector<HTMLInputElement>('[data-test="onboarding-first-name"]')?.value).toBe('Ada Lovelace')
+    expect(reloadContainer.querySelector('[data-test="onboarding-last-name"]')).toBeNull()
+  }
+  finally {
+    reloadApp.unmount()
+  }
+
+  await enter(container, 'first-name', 'Grace Hopper')
+  expect(await profile.save()).toBe(true)
+  expect(mocks.update).toHaveBeenCalledWith({ first_name: 'Grace', last_name: 'Hopper' })
+  expect(state.user.onboarding).toMatchObject({ org_name: 'Grace\'s Workspace' })
+  expect(state.user.onboarding).not.toHaveProperty('profile_draft')
 })

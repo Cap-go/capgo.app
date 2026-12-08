@@ -782,6 +782,58 @@ describe('userAbovePlan overage billing cycle', () => {
     }))
   })
 
+  const day = 24 * 60 * 60 * 1000
+  // A cycle that started at 00:00 UTC 15 days ago.
+  const cycleStart = Math.floor(Date.now() / day) * day - 15 * day
+  it.each([
+    ['keeps the plan allowance in the cycle the trial ended in', Date.now() - 2 * day, 1000],
+    ['bills from zero in a later cycle', Date.now() - 40 * day, 0],
+    ['bills from zero when trial_at is later on the cycle start day', cycleStart + 12 * 60 * 60 * 1000, 0],
+    ['bills from zero for a zero-length trial created after the cycle start', cycleStart + 5 * day + 3_600_000, 0, cycleStart + 5 * day + 3_600_000],
+  ])('credit-only org after its trial %s', async (_label, trialAt, included, createdAt?: number) => {
+    getTotalStatsMock.mockResolvedValue({ mau: 0, storage: 0, bandwidth: 0, build_time_unit: 8815, get: 0, fail: 0, install: 0, uninstall: 0 })
+    rpcMock.mockImplementation((name: string) => ({
+      single: vi.fn(async () => ({ data: name === 'get_cycle_info_org'
+        ? { subscription_anchor_start: new Date(cycleStart).toISOString(), subscription_anchor_end: new Date(cycleStart + 30 * day).toISOString() }
+        : { overage_unpaid: 0 }, error: null })),
+    }))
+    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    await handleOrgNotificationsAndEvents(createContext(), {
+      customer_id: 'cus_credit_only_after_trial',
+      has_usage_credits: true,
+      name: 'Credit Only Org',
+      stripe_info: { status: 'canceled', subscription_id: null, trial_at: new Date(trialAt).toISOString(), created_at: createdAt ? new Date(createdAt).toISOString() : null },
+    }, `org-credit-only-trial-${trialAt}`, false, ZERO_USAGE, replayDrizzle as any)
+
+    expect(rpcMock).toHaveBeenCalledWith('apply_usage_overage', expect.objectContaining({
+      p_metric: 'build_time',
+      p_overage_amount: 8815 - included,
+      p_included_amount: included,
+      p_details: { usage: 8815, limit: included },
+    }))
+  })
+
+  it('does not bill usage against a zero allowance when the plan cannot load', async () => {
+    const orgId = 'org-plan-unavailable'
+    getCurrentPlanNameOrgMock.mockImplementation(async (_c?: unknown, id?: string) => id === orgId ? 'No such plan' : 'Solo')
+    getTotalStatsMock.mockResolvedValue({ mau: 0, storage: 0, bandwidth: 0, build_time_unit: 8815, get: 0, fail: 0, install: 0, uninstall: 0 })
+    rpcMock.mockImplementation((name: string) => ({
+      single: vi.fn(async () => ({ data: name === 'get_cycle_info_org'
+        ? { subscription_anchor_start: '2026-10-01T00:00:00Z', subscription_anchor_end: '2026-11-01T00:00:00Z' }
+        : { overage_unpaid: 0 }, error: null })),
+    }))
+    try {
+      const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+      await expect(handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayDrizzle as any))
+        .rejects
+        .toThrow('plan_unavailable')
+      expect(rpcNames()).not.toContain('apply_usage_overage')
+    }
+    finally {
+      getCurrentPlanNameOrgMock.mockImplementation(async () => 'Solo')
+    }
+  })
+
   it('never bills, flags or upgrades for bandwidth far above the plan', async () => {
     getTotalStatsMock.mockResolvedValue({
       mau: 500,

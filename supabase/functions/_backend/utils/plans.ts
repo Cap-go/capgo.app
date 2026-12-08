@@ -46,6 +46,7 @@ interface StripeInfoForPlanCheck {
   subscription_anchor_end?: string | null
   status?: Database['public']['Enums']['stripe_status'] | null
   trial_at?: string | null
+  created_at?: string | null
   product_id?: string | null
   price_id?: string | null
 }
@@ -219,16 +220,32 @@ function isCreditOnlyBillingOrg(org: Pick<OrgWithCustomerInfo, 'has_usage_credit
   return org.has_usage_credits === true && !hasActivePlanEntitlement(org)
 }
 
+/**
+ * Whether the trial ended inside this billing cycle. The cycle's usage counts from its start, so
+ * it includes usage the trial plan already covered: billing it from zero would charge for that.
+ * The trial ends at 00:00 UTC on its trial_at day, the same cutoff as trialDaysLeft.
+ */
+function trialEndsInCycle(stripeInfo: Pick<StripeInfoForPlanCheck, 'trial_at' | 'created_at'> | null, cycle: BillingCycleRange | null): boolean {
+  const trialAt = Date.parse(stripeInfo?.trial_at ?? '')
+  if (cycle === null || !Number.isFinite(trialAt))
+    return false
+  // A zero-length trial (direct offer: trial_at is the creation time) covered no usage.
+  const createdAt = Date.parse(stripeInfo?.created_at ?? '')
+  const trialStart = Math.max(Date.parse(cycle.subscription_anchor_start), Number.isFinite(createdAt) ? createdAt : Number.NEGATIVE_INFINITY)
+  return Math.floor(trialAt / DAY_MS) * DAY_MS > trialStart
+}
+
 /** A running trial gets at most one hour of terminal, the same cap as terminal_org_limits. */
 const TRIAL_TERMINAL_TIME_SECONDS = 60 * 60
 
 function terminalTimeIncluded(
   org: { stripe_info: Pick<StripeInfoForPlanCheck, 'status' | 'trial_at'> | null },
   plan: Pick<Database['public']['Tables']['plans']['Row'], 'terminal_time_unit'> | null,
+  trialCycle = false,
 ): number {
   const planSeconds = Number(plan?.terminal_time_unit ?? 0)
   const stripeInfo = org.stripe_info
-  if (stripeInfo && stripeInfo.status !== 'succeeded' && trialDaysLeft(stripeInfo.trial_at) > 0)
+  if (stripeInfo && stripeInfo.status !== 'succeeded' && (trialCycle || trialDaysLeft(stripeInfo.trial_at) > 0))
     return Math.min(planSeconds, TRIAL_TERMINAL_TIME_SECONDS)
   return planSeconds
 }
@@ -282,12 +299,15 @@ async function applyTerminalTimeOverage(c: Context, org: Pick<OrgWithCustomerInf
     return false
 
   const creditOnlyMode = isCreditOnlyBillingOrg(org)
-  const currentPlan = creditOnlyMode ? null : await loadPlanByName(c, await getCurrentPlanNameOrg(c, orgId), drizzleClient)
-  if (!creditOnlyMode && !currentPlan) {
+  // A credit-only org has no allowance, except in the cycle its trial ended in.
+  const trialCycle = creditOnlyMode && trialEndsInCycle(org.stripe_info, billingCycle)
+  const noAllowance = creditOnlyMode && !trialCycle
+  const currentPlan = noAllowance ? null : await loadPlanByName(c, await getCurrentPlanNameOrg(c, orgId), drizzleClient)
+  if (!noAllowance && !currentPlan) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'applyTerminalTimeOverage skipped: plan unavailable', orgId })
     return null
   }
-  const limit = creditOnlyMode ? 0 : terminalTimeIncluded(org, currentPlan)
+  const limit = noAllowance ? 0 : terminalTimeIncluded(org, currentPlan, trialCycle)
   const overage = usage - limit
   if (overage <= 0)
     return false
@@ -467,6 +487,7 @@ async function userAbovePlan(c: Context, org: {
     subscription_id: string | null
     status?: Database['public']['Enums']['stripe_status'] | null
     trial_at?: string | null
+    created_at?: string | null
     subscription_anchor_end?: string | null
   } | null
 }, orgId: string, is_good_plan: boolean, drizzleClient: ReturnType<typeof getDrizzleClient>, forceCreditMode = false): Promise<UserAbovePlanResult> {
@@ -483,19 +504,22 @@ async function userAbovePlan(c: Context, org: {
 
   const billingCycle = await getBillingCycleRange(c, orgId, drizzleClient)
   const planId = currentPlan?.id
-  const extraMau = creditOnlyMode ? 0 : await getOrgExtraMau(c, orgId)
+  // A credit-only org has no allowance, except in the cycle its trial ended in.
+  const trialCycle = creditOnlyMode && trialEndsInCycle(org.stripe_info, billingCycle)
+  const noAllowance = creditOnlyMode && !trialCycle
+  const extraMau = noAllowance ? 0 : await getOrgExtraMau(c, orgId)
   // Terminal usage is only known with the cycle, and its allowance only with the plan (a
   // credit-only org has none). Otherwise skip the metric and keep the stored flag.
-  const terminalTimeKnown = billingCycle !== null && (creditOnlyMode || currentPlan !== null)
+  const terminalTimeKnown = billingCycle !== null && (noAllowance || currentPlan !== null)
   const terminalTimeUsage = terminalTimeKnown && billingCycle ? await getOrgTerminalTimeUnit(c, orgId, billingCycle, drizzleClient) : 0
 
   // Bandwidth is unlimited on every plan: it never creates an overage, debits
   // credits or sets bandwidth_exceeded.
   const metrics: Array<{ key: CreditMetric, usage: number, limit: number | null | undefined }> = [
-    { key: 'mau', usage: Number(totalStats.mau ?? 0), limit: creditOnlyMode ? 0 : (currentPlan?.mau == null ? currentPlan?.mau : currentPlan.mau + extraMau) },
-    { key: 'storage', usage: Number(totalStats.storage ?? 0), limit: creditOnlyMode ? 0 : currentPlan?.storage },
-    { key: 'build_time', usage: Number(totalStats.build_time_unit ?? 0), limit: creditOnlyMode ? 0 : currentPlan?.build_time_unit },
-    { key: 'terminal_time', usage: terminalTimeUsage, limit: creditOnlyMode ? 0 : terminalTimeIncluded(org, currentPlan) },
+    { key: 'mau', usage: Number(totalStats.mau ?? 0), limit: noAllowance ? 0 : (currentPlan?.mau == null ? currentPlan?.mau : currentPlan.mau + extraMau) },
+    { key: 'storage', usage: Number(totalStats.storage ?? 0), limit: noAllowance ? 0 : currentPlan?.storage },
+    { key: 'build_time', usage: Number(totalStats.build_time_unit ?? 0), limit: noAllowance ? 0 : currentPlan?.build_time_unit },
+    { key: 'terminal_time', usage: terminalTimeUsage, limit: noAllowance ? 0 : terminalTimeIncluded(org, currentPlan, trialCycle) },
   ]
 
   const creditResults: Record<CreditMetric, CreditApplicationResult | null> = {
@@ -515,6 +539,12 @@ async function userAbovePlan(c: Context, org: {
     const planLimit = Number(metric.limit ?? 0)
     const overage = metric.usage - planLimit
     if (overage > 0) {
+      if (!noAllowance && !currentPlan) {
+        // An unknown plan reads as a zero allowance and would debit usage the plan covers.
+        // Nothing was applied yet: throwing lets the queue retry once the plan loads.
+        cloudlogErr({ requestId: c.get('requestId'), message: 'userAbovePlan skipped overage: plan unavailable', orgId, metric: metric.key, overage })
+        throw new Error(`plan_unavailable for org ${orgId}`)
+      }
       if (!billingCycle) {
         // Skip this run instead of applying overage under a guessed cycle key
         // (a different key re-debits credits). Nothing was applied yet: every
@@ -636,6 +666,7 @@ export async function getOrgWithCustomerInfo(c: Context, orgId: string) {
             'subscription_anchor_start', si.subscription_anchor_start,
             'subscription_anchor_end', si.subscription_anchor_end,
             'trial_at', si.trial_at,
+            'created_at', si.created_at,
             'product_id', si.product_id,
             'price_id', si.price_id
           )
