@@ -82,14 +82,14 @@ it.each([
     source: { coupon: sourceForm === 'id' ? original.id : sourceForm === 'unexpanded' ? withoutExpandedFields(original) : original },
   } as Stripe.Discount
   const [first] = await replacementDiscounts(stripe as any, [discount], 'eur', startsAt, false)
-  expect(first).toEqual({ params: { coupon: 'currency_di_original_eur' }, end })
+  expect(first).toEqual({ params: { coupon: 'currency_di_original_eur' }, previewParams: { coupon: 'currency_di_original_eur' }, end })
   const copied = coupons.get('currency_di_original_eur')!
   const nextDiscount = {
     ...discount, id: 'di_replacement', end: null,
     source: { coupon: withoutExpandedFields(copied) },
   } as Stripe.Discount
   const [second] = await replacementDiscounts(stripe as any, [nextDiscount], 'usd', startsAt + 86400, false)
-  expect(second).toEqual({ params: { coupon: 'currency_di_replacement_usd' }, end })
+  expect(second).toEqual({ params: { coupon: 'currency_di_replacement_usd' }, previewParams: { coupon: 'currency_di_replacement_usd' }, end })
   for (const coupon of [copied, coupons.get('currency_di_replacement_usd')!]) {
     expect(coupon).toMatchObject({ currency: 'usd', amount_off: 1000, currency_options: original.currency_options, applies_to: original.applies_to })
     expect(coupon.metadata?.capgo_discount_end ?? null).toBe(end ? String(end) : null)
@@ -156,4 +156,37 @@ it('refuses to rebuild a discount schedule if its paid period renewed after conf
   }
   await expect(updateCurrencyDiscountSchedule(stripe as any, 'sub_example', true, async () => {}, { expectedPeriodEnd: 1893456000 })).rejects.toThrow('updated renewal date')
   expect(stripe.subscriptionSchedules.update).not.toHaveBeenCalled()
+})
+
+it.each([
+  { reason: 'max_redemptions reached', coupon: { id: 'coupon_capped', duration: 'forever', percent_off: 20, valid: false, max_redemptions: 1, times_redeemed: 1 }, deletedInStripe: false },
+  { reason: 'redeem_by passed', coupon: { id: 'coupon_expired', duration: 'forever', percent_off: 20, valid: false, redeem_by: 1700000000 }, deletedInStripe: false },
+  { reason: 'coupon deleted', coupon: { id: 'coupon_deleted', duration: 'forever', percent_off: 20, valid: false, applies_to: { products: ['prod_plan'] } }, deletedInStripe: true },
+])('clones non-redeemable customer-level coupons for preview while keeping existing discount reuse ($reason)', async ({ coupon, deletedInStripe }) => {
+  const stripe = {
+    coupons: {
+      retrieve: vi.fn(async (id: string, params: Stripe.CouponRetrieveParams = {}) => {
+        if (!deletedInStripe && id === coupon.id)
+          return { ...coupon, ...(params.expand?.includes('applies_to') ? { applies_to: { products: ['prod_plan'] } } : {}) }
+        throw Object.assign(new Error('No such coupon'), { code: 'resource_missing' })
+      }),
+      create: vi.fn(async (params: Stripe.CouponCreateParams) => params),
+    },
+  }
+  const discount = {
+    id: 'di_customer_legacy', end: null, subscription: null, subscription_item: null,
+    source: { coupon },
+  } as unknown as Stripe.Discount
+  const [replacement] = await replacementDiscounts(stripe as any, [discount], 'eur', 1893456000, false)
+  expect(replacement).toEqual({
+    params: { discount: 'di_customer_legacy' },
+    previewParams: { coupon: 'currency_di_customer_legacy_eur' },
+    end: null,
+  })
+  expect(stripe.coupons.create).toHaveBeenCalledWith(expect.objectContaining({
+    id: 'currency_di_customer_legacy_eur',
+    duration: 'forever',
+    percent_off: 20,
+    applies_to: { products: ['prod_plan'] },
+  }), expect.objectContaining({ idempotencyKey: 'currency_di_customer_legacy_eur' }))
 })
