@@ -221,10 +221,11 @@ function isCreditOnlyBillingOrg(org: Pick<OrgWithCustomerInfo, 'has_usage_credit
 /**
  * Whether the trial ended inside this billing cycle. The cycle's usage counts from its start, so
  * it includes usage the trial plan already covered: billing it from zero would charge for that.
+ * The trial ends at 00:00 UTC on its trial_at day, the same cutoff as trialDaysLeft.
  */
 function trialEndsInCycle(stripeInfo: Pick<StripeInfoForPlanCheck, 'trial_at'> | null, cycle: BillingCycleRange | null): boolean {
   const trialAt = Date.parse(stripeInfo?.trial_at ?? '')
-  return cycle !== null && Number.isFinite(trialAt) && trialAt > Date.parse(cycle.subscription_anchor_start)
+  return cycle !== null && Number.isFinite(trialAt) && Math.floor(trialAt / DAY_MS) * DAY_MS > Date.parse(cycle.subscription_anchor_start)
 }
 
 /** A running trial gets at most one hour of terminal, the same cap as terminal_org_limits. */
