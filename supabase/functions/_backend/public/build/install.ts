@@ -240,7 +240,7 @@ function formatBuildMode(mode: string | null | undefined): string | null {
   return null
 }
 
-function formatIosDistribution(dist: string | null | undefined): string {
+export function formatIosDistribution(dist: string | null | undefined): string | null {
   switch (dist?.toLowerCase()) {
     case 'development':
       return 'Development'
@@ -249,8 +249,9 @@ function formatIosDistribution(dist: string | null | undefined): string {
     case 'app_store':
       return 'App Store'
     case 'ad_hoc':
-    default:
       return 'Ad Hoc'
+    default:
+      return null
   }
 }
 
@@ -320,17 +321,19 @@ function formatInstallExpiry(expSeconds: number): string {
 
 function buildInstallDetails(input: {
   platform: 'ios' | 'android'
-  distribution: string
+  distribution: string | null
   modeLabel: string | null
   builtLabel: string | null
   expiresValue: string
   jobId: string
 }): PhonePageDetail[] {
-  const distributionValue = input.modeLabel ? `${input.distribution} · ${input.modeLabel}` : input.distribution
   const details: PhonePageDetail[] = [
     { label: 'Platform', value: input.platform === 'ios' ? 'iOS (.ipa)' : 'Android (.apk)' },
-    { label: 'Distribution', value: distributionValue },
   ]
+  if (input.distribution)
+    details.push({ label: 'Distribution', value: input.distribution })
+  if (input.modeLabel)
+    details.push({ label: 'Build Mode', value: input.modeLabel })
   if (input.builtLabel)
     details.push({ label: 'Built', value: input.builtLabel })
   details.push(
@@ -338,6 +341,12 @@ function buildInstallDetails(input: {
     { label: 'Build ID', value: input.jobId, mono: true },
   )
   return details
+}
+
+function installPrimaryBadge(isIos: boolean, distribution: string | null): string {
+  if (!isIos)
+    return 'Android · APK'
+  return distribution ? `iOS · ${distribution}` : 'iOS · IPA'
 }
 
 export async function installPage(c: Context, token: string): Promise<Response> {
@@ -356,8 +365,8 @@ export async function installPage(c: Context, token: string): Promise<Response> 
   const builtLabel = meta?.builtAt ? formatPhoneTimestamp(meta.builtAt) : null
   const expiresValue = formatInstallExpiry(claims.exp)
   const isIos = claims.platform === 'ios'
-  const distribution = isIos ? formatIosDistribution(meta?.iosDistribution) : 'Direct APK'
-  const badges = [isIos ? `iOS · ${distribution}` : 'Android · APK']
+  const distribution = isIos ? formatIosDistribution(meta?.iosDistribution) : null
+  const badges = [installPrimaryBadge(isIos, distribution)]
   if (modeLabel)
     badges.push(modeLabel)
   const details = buildInstallDetails({

@@ -15,7 +15,7 @@ import {
   teamIdFromCertificate,
 } from '../supabase/functions/_backend/public/build/apple_connect.ts'
 import { parseBranch, parseRepository, verifyGithubAccess } from '../supabase/functions/_backend/public/build/code_sync.ts'
-import { buildInstallManifest } from '../supabase/functions/_backend/public/build/install.ts'
+import { buildInstallManifest, formatIosDistribution } from '../supabase/functions/_backend/public/build/install.ts'
 import { buildRegistrationMobileconfig, parseDeviceAttributes } from '../supabase/functions/_backend/public/build/ios_devices.ts'
 import { appMonogram, formatPhoneTimestamp, formatTimeRemaining, isSafeExternalIconUrl, PHONE_PAGE_CONTENT_SECURITY_POLICY, phonePageResponse, renderPhonePage, resolveAppIconUrl } from '../supabase/functions/_backend/public/build/phone_page.ts'
 import { isSecretBodyRoute, redactSensitiveUrl } from '../supabase/functions/_backend/utils/sensitive_url.ts'
@@ -87,6 +87,16 @@ describe('install page', () => {
     expect(withIcon).toContain('<string>display-image</string>')
     expect(withIcon).toContain('<string>full-size-image</string>')
     expect(withIcon).toContain('https://api.capgo.app/build/install/tok/icon?v=1&amp;s=2')
+  })
+
+  it('does not fabricate an iOS distribution when none was stored on the build', () => {
+    expect(formatIosDistribution('ad_hoc')).toBe('Ad Hoc')
+    expect(formatIosDistribution('development')).toBe('Development')
+    expect(formatIosDistribution('enterprise')).toBe('Enterprise')
+    expect(formatIosDistribution('app_store')).toBe('App Store')
+    expect(formatIosDistribution(null)).toBeNull()
+    expect(formatIosDistribution(undefined)).toBeNull()
+    expect(formatIosDistribution('unknown')).toBeNull()
   })
 
   it('escapes page content across app header, details, actions, and steps', () => {
