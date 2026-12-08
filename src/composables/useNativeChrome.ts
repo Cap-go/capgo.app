@@ -270,12 +270,11 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
     const org = orgs[index]
     if (!org || org.gid === organizationStore.currentOrganization?.gid)
       return
+    cancelPendingNavigation()
     organizationStore.setCurrentOrganization(org.gid)
     // Tab roots reload for the new organization; deeper pages belong to the old one.
-    if (!ROOT_PATHS.includes(route.path)) {
-      cancelPendingNavigation()
+    if (!ROOT_PATHS.includes(route.path))
       await router.replace('/apps')
-    }
   }
 
   // Tabs switch roots in place, so back never walks through previously visited tabs.
@@ -353,12 +352,12 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
   function onHardwareBack() {
     if (dismissOpenModal())
       return
+    cancelPendingNavigation()
     if (showBack.value) {
       void goBack()
       return
     }
     if (route.path !== '/apps') {
-      cancelPendingNavigation()
       void router.replace('/apps')
       return
     }
