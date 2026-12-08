@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 import { expect, test } from '../support/commands'
-import { deleteAuthUser, localSqlClient, localSupabaseUrl } from '../support/localSupabase'
+import { deleteAuthUser, localApiUrl, localSqlClient } from '../support/localSupabase'
 
 // Every test signs up a fresh user; remove it and everything it created afterwards.
 const createdEmails: string[] = []
@@ -109,7 +109,7 @@ test.describe('AI onboarding', () => {
     const { data: org } = await admin.from('orgs').select('id').eq('created_by', user!.id).single()
     const { data: promptKey } = await admin.from('apikeys').select('key').eq('user_id', user!.id).eq('name', 'ai-onboarding').single()
     const appId = `com.example.ai${Date.now()}`
-    const created = await fetch(`${localSupabaseUrl}/functions/v1/app`, {
+    const created = await fetch(`${localApiUrl}/app`, {
       method: 'POST',
       headers: { 'authorization': promptKey!.key!, 'content-type': 'application/json' },
       body: JSON.stringify({ app_id: appId, name: 'Agent App', owner_org: org!.id, onboarding: { source: 'mcp' } }),

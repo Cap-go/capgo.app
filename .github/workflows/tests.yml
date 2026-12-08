@@ -796,14 +796,14 @@ jobs:
             bun scripts/supabase-worktree.ts stop --no-backup || true
           fi
 
-  # Lightweight smoke test for legacy Supabase Edge Functions (Deno) while self-hosters
-  # finish migrating to capgo-workers. Full integration parity runs on Cloudflare Workers.
+  # The only Supabase Edge Function left is `triggers` (the QueueDispatcher still wakes
+  # queue consumers there). Boot it under Deno and hit its health route.
   test_deno_smoke:
     needs: changes
     if: needs.changes.outputs.run_deno_smoke == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 8
-    name: Smoke test legacy Supabase Edge Functions (Deno)
+    name: Smoke test the triggers Edge Function (Deno)
     permissions:
       contents: read
     concurrency:
@@ -854,7 +854,7 @@ jobs:
         run: bun scripts/supabase-worktree.ts start -x imgproxy,studio,mailpit,realtime,postgres-meta,supavisor,logflare,vector
       - name: Export isolated Supabase endpoints
         run: |
-          bun scripts/supabase-worktree.ts with-env bun -e 'const apiUrl = new URL(process.env.SUPABASE_URL ?? ""); const dbUrl = process.env.SUPABASE_DB_URL ?? ""; if (!apiUrl.host || !dbUrl) throw new Error("Isolated Supabase status is missing API_URL or DB_URL."); console.log(`SUPABASE_FUNCTIONS_HEALTH_URL=http-get://${apiUrl.host}/functions/v1/ok`); console.log(`MAIN_SUPABASE_DB_URL=${dbUrl}`)' >> "$GITHUB_ENV"
+          bun scripts/supabase-worktree.ts with-env bun -e 'const apiUrl = new URL(process.env.SUPABASE_URL ?? ""); const dbUrl = process.env.SUPABASE_DB_URL ?? ""; if (!apiUrl.host || !dbUrl) throw new Error("Isolated Supabase status is missing API_URL or DB_URL."); console.log(`SUPABASE_FUNCTIONS_HEALTH_URL=http-get://${apiUrl.host}/functions/v1/triggers/queue_consumer/health`); console.log(`MAIN_SUPABASE_DB_URL=${dbUrl}`)' >> "$GITHUB_ENV"
       - name: Quiesce test scheduler
         run: bun scripts/supabase-worktree.ts with-env bun scripts/quiesce-test-scheduler.ts
       - id: bootstrap_edge_server
@@ -871,11 +871,11 @@ jobs:
           bash .github/scripts/start-background-service.sh
       - name: Run Deno smoke checks
         run: |
-          health_url="${SUPABASE_FUNCTIONS_HEALTH_URL#http-get://}"
-          base_url="http://${health_url%/ok}"
-          curl -fsS "${base_url}/ok" >/dev/null
-          curl -fsS "${base_url}/private/config" >/dev/null
-          bun run supabase:with-env -- bunx vitest run tests/ok.test.ts --no-file-parallelism --maxWorkers=1
+          health_url="http://${SUPABASE_FUNCTIONS_HEALTH_URL#http-get://}"
+          test "$(curl -fsS "${health_url}")" = OK
+          # The queue consumer refuses calls without the API secret (the route exists and runs).
+          status="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${health_url%/health}/sync")"
+          test "${status}" = 400 || test "${status}" = 401 || { echo "unexpected status ${status}"; exit 1; }
       - name: Show Edge server logs after failure
         if: failure() && steps.bootstrap_edge_server.outputs.log_path != ''
         run: |
@@ -1061,7 +1061,7 @@ jobs:
             PLAYWRIGHT_SUPABASE_EXCLUDE=imgproxy,studio,mailpit,realtime,postgres-meta,supavisor,logflare,vector \
             ENV=local \
             STRIPE_SECRET_KEY=sk_test_emulator \
-            STRIPE_API_BASE_URL=http://host.docker.internal:${stripe_port} \
+            STRIPE_API_BASE_URL=http://127.0.0.1:${stripe_port} \
             STRIPE_WEBHOOK_SECRET=testsecret \
             WEBAPP_URL=http://localhost:5173 \
             bun run backend:playwright" \
@@ -1345,18 +1345,13 @@ jobs:
     env:
       SUPABASE_WORKTREE_INSTANCE: cli-${{ github.run_id }}-${{ github.run_attempt }}
       SUPABASE_WORKTREE_PORT_OFFSET: 6000
+      CLOUDFLARE_WORKER_PORT_OFFSET: 6000
+      CLOUDFLARE_PERSIST_DIR: .context/cloudflare-workers-${{ github.run_id }}-${{ github.run_attempt }}-cli-6000
     steps:
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
           node-version: 24.x
-      - name: Cache Deno dependencies
-        uses: actions/cache@v5
-        with:
-          path: ${{ env.DENO_DIR }}
-          key: deno-${{ runner.os }}-${{ hashFiles('supabase/functions/deno.lock') }}
-          restore-keys: |
-            deno-${{ runner.os }}-
       - name: Checkout repository
         uses: actions/checkout@v6 # v6
         with:
@@ -1371,7 +1366,7 @@ jobs:
         continue-on-error: true
         run: |
           supabase services --workdir . -o json \
-            | jq -r '.[] | select(.name | test("/(postgres|gotrue|postgrest|storage-api|edge-runtime)$")) | "\(.name):\(.local)"' \
+            | jq -r '.[] | select(.name | test("/(postgres|gotrue|postgrest|storage-api)$")) | "\(.name):\(.local)"' \
             | xargs -P 5 -n 1 docker pull -q
       - name: Fetch published CLI tags
         run: git fetch --no-tags --depth=1 --filter=blob:none origin '+refs/tags/cli-*:refs/tags/cli-*'
@@ -1395,19 +1390,27 @@ jobs:
         env:
           SUPABASE_CLI_BIN: supabase
         run: bun scripts/supabase-worktree.ts start -x imgproxy,studio,mailpit,realtime,postgres-meta,supavisor,logflare,vector
-      - name: Export isolated Supabase endpoints
+      - name: Export isolated test endpoints
         run: |
-          bun scripts/supabase-worktree.ts with-env bun -e 'const apiUrl = new URL(process.env.SUPABASE_URL ?? ""); const dbUrl = process.env.SUPABASE_DB_URL ?? ""; if (!apiUrl.host || !dbUrl) throw new Error("Isolated Supabase status is missing API_URL or DB_URL."); console.log(`SUPABASE_FUNCTIONS_HEALTH_URL=http-get://${apiUrl.host}/functions/v1/ok`); console.log(`MAIN_SUPABASE_DB_URL=${dbUrl}`)' >> "$GITHUB_ENV"
-      - id: bootstrap_cli_edge_server
-        name: Bootstrap Edge server
+          {
+            bun scripts/supabase-worktree.ts with-env bun -e 'const apiUrl = new URL(process.env.SUPABASE_URL ?? ""); const dbUrl = process.env.SUPABASE_DB_URL ?? ""; if (!apiUrl.host || !dbUrl) throw new Error("Isolated Supabase status is missing API_URL or DB_URL."); console.log(`MAIN_SUPABASE_DB_URL=${dbUrl}`)'
+            printf 'CLOUDFLARE_FUNCTION_URL=http://127.0.0.1:%s\n' "$((8787 + CLOUDFLARE_WORKER_PORT_OFFSET))"
+          } >> "$GITHUB_ENV"
+      - id: start_cloudflare_workers
+        name: Start Cloudflare Workers for testing
         env:
-          BACKGROUND_SERVICE_NAME: Bootstrap Edge server
-          BACKGROUND_RUN_COMMAND: exec bun scripts/supabase-worktree.ts functions serve
-          BACKGROUND_LOG_PATH: ${{ runner.temp }}/bootstrap-cli-edge-server.log
-          BACKGROUND_READY_LOG_TEXT: Serving functions on http
-          BACKGROUND_WAIT_TIMEOUT_MS: 60000
+          BACKGROUND_SERVICE_NAME: Cloudflare Workers
+          BACKGROUND_RUN_COMMAND: |
+            chmod +x scripts/start-cloudflare-workers.sh
+            exec ./scripts/start-cloudflare-workers.sh
+          BACKGROUND_LOG_PATH: ${{ runner.temp }}/cli-workers.log
+          BACKGROUND_WAIT_TIMEOUT_MS: 120000
+          BACKGROUND_TAIL_LINES: 400
         run: |
-          export BACKGROUND_WAIT_ON="${SUPABASE_FUNCTIONS_HEALTH_URL:?Missing isolated Supabase health URL}"
+          worker_port_offset="${CLOUDFLARE_WORKER_PORT_OFFSET:-0}"
+          export BACKGROUND_WAIT_ON="http-get://127.0.0.1:$((8787 + worker_port_offset))/ok
+          http-get://127.0.0.1:$((8788 + worker_port_offset))/ok
+          http-get://127.0.0.1:$((8789 + worker_port_offset))/ok"
           bash .github/scripts/start-background-service.sh
       - name: Quiesce test scheduler
         run: bun scripts/supabase-worktree.ts with-env bun scripts/quiesce-test-scheduler.ts
@@ -1418,24 +1421,24 @@ jobs:
         run: bun run supabase:with-env -- bunx vitest run tests/published-cli-rpc-contract.test.ts --no-file-parallelism --maxWorkers=1
       - name: Run Capgo CLI integration tests
         run: bun run supabase:with-env -- bunx vitest run tests/cli*.test.ts --exclude=tests/*.unit.test.ts
-      - name: Show CLI Edge server logs after failure
-        if: failure() && steps.bootstrap_cli_edge_server.outputs.log_path != ''
+      - name: Show Cloudflare Worker logs after failure
+        if: failure() && steps.start_cloudflare_workers.outputs.log_path != ''
         run: |
-          echo "::group::CLI Bootstrap Edge server log"
-          tail -n 200 "${{ steps.bootstrap_cli_edge_server.outputs.log_path }}" || true
+          echo "::group::Cloudflare Worker log"
+          tail -n 400 "${{ steps.start_cloudflare_workers.outputs.log_path }}" || true
           echo "::endgroup::"
       - name: Upload CLI background service logs
-        if: failure() && steps.bootstrap_cli_edge_server.outputs.log_path != ''
+        if: failure() && steps.start_cloudflare_workers.outputs.log_path != ''
         uses: actions/upload-artifact@v6 # v6
         with:
           name: cli-background-service-logs
-          path: ${{ steps.bootstrap_cli_edge_server.outputs.log_path }}
+          path: ${{ steps.start_cloudflare_workers.outputs.log_path }}
           if-no-files-found: ignore
           retention-days: 7
       - name: Stop CLI background services
         if: always()
         run: |
-          for pid in "${{ steps.bootstrap_cli_edge_server.outputs.pid }}"; do
+          for pid in "${{ steps.start_cloudflare_workers.outputs.pid }}"; do
             if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
               kill "${pid}" 2>/dev/null || true
             fi

@@ -12,6 +12,10 @@ export const test = base.extend({
   // Add custom commands here
   page: async ({ page }, use, testInfo) => {
     const forceUiLogin = testInfo.file.endsWith('auth.spec.ts')
+    // The API worker flags the seeded demo org for the legacy channel_self
+    // notice, so its dialog would open on top of every spec. No spec covers that
+    // dialog; keep it closed like the support prompt.
+    await page.route('**/private/legacy_channel_self', route => route.fulfill({ json: { apps: [] } }))
 
     // Add custom commands to page
     page.login = async (email: string, password: string, targetUrl = /\/(apps|dashboard)(\/|$)/) => {
