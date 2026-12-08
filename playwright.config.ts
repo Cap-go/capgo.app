@@ -16,14 +16,16 @@ const headless = true
 const isCi = !!env.CI
 const reuseExistingServer = !isCi
 const webServerTimeout = isCi ? 360_000 : 300_000
-// The local Supabase edge runtime becomes unstable under parallel Chromium workers.
-// Keep Playwright serial by default and allow an explicit override for debugging.
+// The specs share one seeded database. Keep Playwright serial by default and
+// allow an explicit override for debugging.
 const configuredWorkers = Number(env.PLAYWRIGHT_WORKERS || '1')
 
 const webServer: PlaywrightTestConfig['webServer'] = []
 const { ports: supabasePorts } = getSupabaseWorktreeConfig()
 const localSupabaseUrl = `http://127.0.0.1:${supabasePorts.api}`
-const localApiDomain = `127.0.0.1:${supabasePorts.api}/functions/v1`
+// `bun run backend:playwright` serves the API from the local Cloudflare Workers.
+const localApiWorkerUrl = `http://127.0.0.1:${8787 + Number(env.CLOUDFLARE_WORKER_PORT_OFFSET || '0')}`
+const localApiDomain = localApiWorkerUrl.replace(/^http:\/\//, '')
 const localSupabaseAnonKey
   = env.SUPABASE_ANON_KEY || 'sb_publishable_ACJWlzQHlZjBrEguHvfOxg_3BJgxAaH'
 const localStripeEmulatorPort = getStripeEmulatorPort(env)
@@ -45,7 +47,7 @@ else {
 if (!env.SKIP_BACKEND_START) {
   webServer.push({
     command: `ENV=local STRIPE_SECRET_KEY=sk_test_emulator STRIPE_API_BASE_URL=${localStripeApiBaseUrl} STRIPE_WEBHOOK_SECRET=testsecret WEBAPP_URL=http://localhost:5173 bun run backend:playwright`,
-    url: `${localSupabaseUrl}/functions/v1/ok`,
+    url: `${localApiWorkerUrl}/ok`,
     timeout: webServerTimeout,
     reuseExistingServer,
   })

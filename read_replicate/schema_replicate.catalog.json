@@ -2081,6 +2081,16 @@
       "type": "boolean"
     },
     {
+      "default": "'{}'::text[]",
+      "generated": "",
+      "identity": "",
+      "name": "dunning_emails",
+      "notNull": true,
+      "position": 32,
+      "table": "stripe_info",
+      "type": "text[]"
+    },
+    {
       "default": null,
       "generated": "",
       "identity": "",

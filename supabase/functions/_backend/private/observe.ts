@@ -308,38 +308,46 @@ app.post('/', middlewareAuth(), async (c) => {
   if (view === 'device' && !deviceId)
     throw simpleError('missing_params', 'deviceId is required for view=device')
 
-  if ((view === 'summary' || view === 'versions') && versionName) {
-    throw simpleError(
-      'invalid_params',
-      'versionName is not supported for summary or versions. Use events, metrics, device, or routes.',
-    )
-  }
-
+  // Agents often send every optional field on every view. Drop the ones this view does not use
+  // instead of failing the call, and say so in ignored_params so the agent can correct itself.
+  const ignored: string[] = []
+  if ((view === 'summary' || view === 'versions') && versionName)
+    ignored.push('versionName')
   if (view !== 'release' && body.channelId !== undefined)
-    throw simpleError('invalid_params', 'channelId is only supported for release')
+    ignored.push('channelId')
   if (body.source && !['logs', 'errors', 'device'].includes(view))
-    throw simpleError('invalid_params', 'source is only supported for logs, errors, or device')
+    ignored.push('source')
+  if (view === 'release' && body.days !== undefined)
+    ignored.push('days')
+  if (['release', 'summary', 'versions'].includes(view) && body.action !== undefined)
+    ignored.push('action')
+  if (['release', 'summary', 'versions', 'events'].includes(view) && deviceId !== undefined)
+    ignored.push('deviceId')
+  const source = ignored.includes('source') ? undefined : body.source
+  const withIgnored = async (res: Response) => ignored.length
+    ? c.json({ ...(await res.json() as Record<string, unknown>), ignored_params: ignored })
+    : res
 
   if (!(await checkPermission(c, 'app.read', { appId })))
     throw simpleError('app_access_denied', 'You can\'t access this app', { app_id: appId })
 
-  cloudlog({ requestId: c.get('requestId'), message: 'post private/observe body', body: { appId, view, days, action, deviceId, versionName, sort, limit } })
+  cloudlog({ requestId: c.get('requestId'), message: 'post private/observe body', body: { appId, view, days, action, deviceId, versionName, sort, limit, ignored } })
 
   if (!['summary', 'events', 'versions', 'release'].includes(view) && !(await checkPermission(c, 'app.read_logs', { appId })))
     throw simpleError('app_access_denied', 'You cannot read logs for this app')
 
   if (view === 'release') {
     const release = await readReleaseLive(c, appId, body.channelId, versionName)
-    return c.json({ view, app_id: appId, ...release, poll_after_seconds: 60,
+    return withIgnored(c.json({ view, app_id: appId, ...release, poll_after_seconds: 60,
       agent_instructions: 'Activity can lag by about a minute; adoption is cached for five minutes. Null rates mean no data, not success. Compare rollout reach with its target and fallback before suggesting a rollback.',
       diagnostics: 'failures' in release ? release.failures.map(row => ({ ...row, ...explainDiagnostic(row.action) })) : [],
-    })
+    }))
   }
 
   const period = periodForDays(days)
   if (view === 'summary' || view === 'versions')
-    return respondSummaryOrVersions(c, { appId, days, view })
+    return withIgnored(await respondSummaryOrVersions(c, { appId, days, view }))
   if (view === 'events')
-    return respondEvents(c, { appId, period, action, versionName })
-  return respondSampleView(c, { appId, view, period, action, deviceId, versionName, sort: body.sort ? sort : (view === 'logs' || view === 'errors') ? 'newest' : sort, limit, source: body.source })
+    return withIgnored(await respondEvents(c, { appId, period, action, versionName }))
+  return withIgnored(await respondSampleView(c, { appId, view, period, action, deviceId, versionName, sort: body.sort ? sort : (view === 'logs' || view === 'errors') ? 'newest' : sort, limit, source }))
 })

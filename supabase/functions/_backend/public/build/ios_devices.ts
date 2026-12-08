@@ -9,7 +9,7 @@ import { backgroundTask } from '../../utils/utils.ts'
 import { ascClient, ascToken, registerDevice } from './apple_connect.ts'
 import { actorFromApikey, getAppOwnerOrg, loadStoredBuildCredentials, requireAppPermission, withAdminPg } from './credentials.ts'
 import { MAX_IOS_DEVICES_PER_APP, setupIosSigning, storedAscKey } from './ios_signing.ts'
-import { escapeXml, phonePageResponse } from './phone_page.ts'
+import { escapeXml, formatPhoneTimestamp, formatTimeRemaining, phonePageResponse, resolveAppIconUrl, servePhoneAppIcon, type LoadedPhoneApp } from './phone_page.ts'
 
 /**
  * iPhone registration from the phone, for Ad Hoc installs without a computer.
@@ -55,19 +55,28 @@ async function verifyRegistrationToken(c: Context, token: string) {
 function expiredPage(reason: 'invalid' | 'expired'): Response {
   return phonePageResponse({
     title: 'Registration link',
+    badge: reason === 'expired' ? 'Expired' : 'Invalid Link',
     heading: reason === 'expired' ? 'This registration link has expired' : 'This registration link is not valid',
     intro: 'Ask your assistant (or the person who sent it) for a new iPhone registration link.',
     tone: 'error',
+    footer: 'Delivered via Capgo',
   }, reason === 'expired' ? 410 : 404)
 }
 
-async function appName(c: Context, appId: string): Promise<string> {
+async function loadRegistrationApp(c: Context, appId: string): Promise<LoadedPhoneApp> {
   try {
-    const row = await withAdminPg(c, async pg => (await pg.query<{ name: string | null }>('SELECT name FROM public.apps WHERE app_id = $1', [appId])).rows[0])
-    return row?.name?.trim() || appId
+    const row = await withAdminPg(c, async pg => (await pg.query<{ name: string | null, icon_url: string | null, owner_org: string | null }>(
+      'SELECT name, icon_url, owner_org FROM public.apps WHERE app_id = $1',
+      [appId],
+    )).rows[0])
+    return {
+      name: row?.name?.trim() || appId,
+      iconUrl: row?.icon_url?.trim() || null,
+      ownerOrg: row?.owner_org ?? null,
+    }
   }
   catch {
-    return appId
+    return { name: appId, iconUrl: null, ownerOrg: null }
   }
 }
 
@@ -134,24 +143,58 @@ export async function deleteIosDevice(c: Context, appIdInput: unknown, udidInput
   return c.json({ app_id: appId, udid: deleted.udid, deleted: true })
 }
 
+function formatRegistrationExpiryFooter(expSeconds: number): string {
+  const expiresAt = formatPhoneTimestamp(expSeconds * 1000)
+  if (!expiresAt)
+    return 'Delivered via Capgo'
+  const remaining = formatTimeRemaining(expSeconds)
+  const suffix = remaining ? ` (${remaining})` : ''
+  return `Delivered via Capgo · Link expires ${expiresAt}${suffix}`
+}
+
 export async function iosRegistrationPage(c: Context, token: string): Promise<Response> {
   const verified = await verifyRegistrationToken(c, token)
   if (!verified.ok)
     return expiredPage(verified.reason)
-  const name = await appName(c, verified.claims.app_id)
+  const { claims } = verified
+  const app = await loadRegistrationApp(c, claims.app_id)
+  if (claims.owner_org && app.ownerOrg && app.ownerOrg !== claims.owner_org)
+    return expiredPage('expired')
+  const base = registrationBase(c, token)
+  const verifiedIconOrg = claims.owner_org && app.ownerOrg === claims.owner_org ? app.ownerOrg : null
+  const iconUrl = verifiedIconOrg
+    ? resolveAppIconUrl(c, app.iconUrl, { orgId: verifiedIconOrg, appId: claims.app_id }, `${base}/icon`)
+    : null
+  const expiryFooter = formatRegistrationExpiryFooter(claims.exp)
   return phonePageResponse({
-    title: `Register this iPhone for ${name}`,
-    heading: `Register this iPhone for ${name}`,
-    intro: 'This lets the app be installed on this iPhone without the App Store or TestFlight. Capgo reads only the device identifier (UDID), model, iOS version and name.',
-    actions: [{ label: 'Register this iPhone', href: `${registrationBase(c, token)}/profile` }],
+    title: `Register this iPhone for ${app.name}`,
+    badge: 'iPhone Setup',
+    app: {
+      name: app.name,
+      subtitle: claims.app_id,
+      iconUrl,
+      badges: ['iOS · Ad Hoc'],
+    },
+    heading: 'Register this iPhone',
+    intro: 'Reads only your UDID, model, iOS version, and name so this app can be installed without TestFlight.',
+    actions: [{ label: 'Register this iPhone', href: `${base}/profile`, icon: 'iphone' }],
+    stepsTitle: 'How it works',
     steps: [
-      'Open this page in Safari on the iPhone to register.',
+      'Open this link in Safari on your iPhone.',
       'Tap "Register this iPhone", then Allow.',
-      'Open Settings: tap "Profile Downloaded" near the top, then Install and enter your passcode.',
-      'You come back to a confirmation page. The registration profile removes itself.',
+      'Open Settings > Profile Downloaded > Install.',
+      'Confirm on the return page (profile removes itself).',
     ],
-    note: 'Apple allows 100 iPhones per developer account per year.',
+    note: 'Apple allows up to 100 iPhones per developer account per year.',
+    footer: expiryFooter,
   })
+}
+
+export async function iosRegistrationIcon(c: Context, token: string): Promise<Response> {
+  const verified = await verifyRegistrationToken(c, token)
+  if (!verified.ok)
+    return new Response('not found', { status: 404, headers: { 'Cache-Control': 'no-store' } })
+  return servePhoneAppIcon(c, verified.claims.app_id, verified.claims.owner_org)
 }
 
 export function buildRegistrationMobileconfig(input: { callbackUrl: string, appName: string, payloadUuid: string }): string {
@@ -194,9 +237,12 @@ export async function iosRegistrationProfile(c: Context, token: string): Promise
   const verified = await verifyRegistrationToken(c, token)
   if (!verified.ok)
     return expiredPage(verified.reason)
+  const app = await loadRegistrationApp(c, verified.claims.app_id)
+  if (verified.claims.owner_org && app.ownerOrg && app.ownerOrg !== verified.claims.owner_org)
+    return expiredPage('expired')
   const body = buildRegistrationMobileconfig({
     callbackUrl: `${registrationBase(c, token)}/callback`,
-    appName: await appName(c, verified.claims.app_id),
+    appName: app.name,
     payloadUuid: crypto.randomUUID().toUpperCase(),
   })
   return new Response(body, {
@@ -354,28 +400,48 @@ export async function iosRegistrationDone(c: Context, token: string): Promise<Re
   const verified = await verifyRegistrationToken(c, token)
   if (!verified.ok)
     return expiredPage(verified.reason)
+  const { claims } = verified
+  const app = await loadRegistrationApp(c, claims.app_id)
+  if (claims.owner_org && app.ownerOrg && app.ownerOrg !== claims.owner_org)
+    return expiredPage('expired')
+  const verifiedIconOrg = claims.owner_org && app.ownerOrg === claims.owner_org ? app.ownerOrg : null
+  const iconUrl = verifiedIconOrg
+    ? resolveAppIconUrl(c, app.iconUrl, { orgId: verifiedIconOrg, appId: claims.app_id }, `${registrationBase(c, token)}/icon`)
+    : null
+  const appCard = {
+    name: app.name,
+    subtitle: claims.app_id,
+    iconUrl,
+    badges: ['iOS · Ad Hoc'],
+  }
   if (c.req.query('status') === 'full') {
     return phonePageResponse({
       title: 'iPhone not registered',
-      heading: 'This app already has the maximum number of iPhones',
-      intro: `Capgo registers at most ${MAX_IOS_DEVICES_PER_APP} iPhones per app, like Apple's yearly limit per developer account.`,
+      badge: 'Limit Reached',
+      app: appCard,
+      heading: 'Device limit reached',
+      intro: `Capgo registers at most ${MAX_IOS_DEVICES_PER_APP} iPhones per app, matching Apple's yearly limit per developer account.`,
       tone: 'error',
+      footer: 'Delivered via Capgo',
     })
   }
   let hasAppleKey = false
   try {
-    hasAppleKey = storedAscKey(await loadStoredBuildCredentials(c, verified.claims.app_id, 'ios')) !== null
+    hasAppleKey = storedAscKey(await loadStoredBuildCredentials(c, claims.app_id, 'ios')) !== null
   }
   catch {
     hasAppleKey = false
   }
   return phonePageResponse({
     title: 'iPhone registered',
+    badge: 'Registered',
+    app: appCard,
     heading: 'This iPhone is registered',
     intro: hasAppleKey
       ? 'Go back to your assistant, run iOS signing setup (Ad Hoc), and ask for a new iOS build: the install link it gives will work on this iPhone.'
       : 'This iPhone is saved for the app. Before an Ad Hoc build can include it, the app owner must save an App Store Connect API key in Capgo (Builds > Credentials) and run iOS signing setup.',
     tone: 'success',
     note: 'iOS 16 and later: the first time you open the app, turn on Settings > Privacy & Security > Developer Mode, then restart the iPhone when asked.',
+    footer: 'Delivered via Capgo',
   })
 }

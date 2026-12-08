@@ -1,7 +1,7 @@
 {
   "name": "@capgo/cli",
   "type": "module",
-  "version": "8.123.2",
+  "version": "8.123.3",
   "description": "A CLI to upload to capgo servers",
   "author": "Martin martin@capgo.app",
   "license": "AGPL-3.0-only",
@@ -274,7 +274,7 @@
   "dependencies": {
     "@inkjs/ui": "^2.0.0",
     "@manypkg/tools": "^2.1.2",
-    "@rrweb/types": "^2.1.1",
+    "@rrweb/types": "^2.4.0",
     "@standard-schema/spec": "^1.1.0",
     "@xmldom/xmldom": "^0.9.10",
     "@xterm/addon-serialize": "^0.14.0",
@@ -287,7 +287,7 @@
     "node-forge": "^1.4.0",
     "qrcode": "^1.5.4",
     "react": "^19.2.8",
-    "rrweb-snapshot": "^2.1.1",
+    "rrweb-snapshot": "^2.4.0",
     "string-width": "^8.2.2",
     "typescript": "6.0.3",
     "zod": "^4.5.4"
@@ -303,8 +303,8 @@
     "@capacitor/cli": "^9.1.0",
     "@capgo/find-package-manager": "^0.0.18",
     "@clack/prompts": "^1.7.0",
-    "@modelcontextprotocol/client": "^2.0.0-beta.5",
-    "@modelcontextprotocol/server": "^2.0.0-beta.5",
+    "@modelcontextprotocol/client": "^2.5.0",
+    "@modelcontextprotocol/server": "^2.5.0",
     "@sauber/table": "npm:@jsr/sauber__table",
     "@sinonjs/fake-timers": "15.4.0",
     "@std/semver": "npm:@jsr/std__semver@1.0.8",
