@@ -356,14 +356,14 @@ onUnmounted(() => {
   }
 }
 
-.cta-button:focus {
+.cta-button:focus-visible {
   outline: none;
   box-shadow:
     0 0 0 2px #60a5fa,
     0 0 0 4px white;
 }
 
-.dark .cta-button:focus {
+.dark .cta-button:focus-visible {
   box-shadow:
     0 0 0 2px #60a5fa,
     0 0 0 4px #112244;

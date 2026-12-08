@@ -973,7 +973,7 @@ const { continueOnboarding, goBack, replay } = useOnboardingChannelAnimation({
   color: var(--csa-success-text);
   font-size: 0.43rem;
   font-weight: 800;
-  letter-spacing: 0.07em;
+  letter-spacing: 0;
   text-transform: uppercase;
 }
 
@@ -1023,7 +1023,7 @@ const { continueOnboarding, goBack, replay } = useOnboardingChannelAnimation({
   color: var(--csa-muted-text);
   font-size: 0.5rem;
   font-weight: 800;
-  letter-spacing: 0.09em;
+  letter-spacing: 0;
   text-transform: uppercase;
 }
 
@@ -1176,7 +1176,7 @@ const { continueOnboarding, goBack, replay } = useOnboardingChannelAnimation({
   color: var(--csa-muted-text);
   font-size: 0.58rem;
   font-weight: 850;
-  letter-spacing: 0.14em;
+  letter-spacing: 0;
   text-transform: uppercase;
   transform: translateX(-50%);
 }
@@ -1307,7 +1307,7 @@ const { continueOnboarding, goBack, replay } = useOnboardingChannelAnimation({
   background: rgb(36 171 129 / 11%);
   font-size: 0.4rem;
   font-weight: 850;
-  letter-spacing: 0.06em;
+  letter-spacing: 0;
   text-transform: uppercase;
 }
 

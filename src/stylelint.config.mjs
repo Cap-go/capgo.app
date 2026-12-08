@@ -21,45 +21,5 @@ export default {
       files: ['**/*.vue'],
       customSyntax: 'postcss-html',
     },
-    // Baseline: findings that existed when systomic was added. Fixing them changes
-    // how these screens look, so they need their own PR with screenshots.
-    // Illustrated onboarding mockups, drawn at a smaller scale than the real UI.
-    // Each file only turns off the rules it breaks today.
-    {
-      files: ['components/dashboard/ChannelConsoleAssignMockup.vue'],
-      rules: {
-        'systomic/concentric-radius': null,
-        'systomic/hit-slop': null,
-        'systomic/letter-spacing': null,
-      },
-    },
-    {
-      files: ['components/dashboard/ChannelDefaultRoutingMockup.vue'],
-      rules: {
-        'systomic/concentric-radius': null,
-        'systomic/letter-spacing': null,
-        'systomic/prefer-dvh': null,
-      },
-    },
-    {
-      files: ['components/dashboard/ChannelSelfAssignMockup.vue'],
-      rules: { 'systomic/letter-spacing': null },
-    },
-    {
-      // Launch animation of the builder presentation, longer on purpose.
-      files: ['components/dashboard/BuilderPresentationModal.vue'],
-      rules: { 'systomic/animation-duration': null },
-    },
-    {
-      // Uppercase calendar header labels.
-      files: ['components/DateRangePicker.vue'],
-      rules: { 'systomic/letter-spacing': null },
-    },
-    {
-      // Trial CTA draws its ring on `:focus`. Moving it to `:focus-visible`
-      // changes what mouse users see, so it needs screenshots of its own.
-      files: ['components/dashboard/TrialBanner.vue'],
-      rules: { 'systomic/focus-visible': null },
-    },
   ],
 }

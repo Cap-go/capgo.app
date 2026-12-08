@@ -235,4 +235,4 @@ For the full mapping of which Vue component in `src/components/` to use for each
 
 - **Covered:** CSS files (`src/styles/style.css`) and the `<style>` blocks of Vue files.
 - **Not covered:** Vue templates and Tailwind or DaisyUI classes. systomic's Oxlint rules only read JSX, and Oxlint plugins only see the `<script>` block of a `.vue` file, so a class like `focus:ring-2` in a template is not checked.
-- **Baseline:** files with findings from before systomic are listed in `src/stylelint.config.mjs`, each turning off only the rules it breaks.
+- **No baseline:** every file passes these rules, with no per-file exceptions in `src/stylelint.config.mjs`.
