@@ -782,6 +782,34 @@ describe('userAbovePlan overage billing cycle', () => {
     }))
   })
 
+  it.each([
+    ['keeps the plan allowance in the cycle the trial ended in', -2, 1000],
+    ['bills from zero in a later cycle', -40, 0],
+  ])('credit-only org after its trial %s', async (_label, trialDaysAgo, included) => {
+    const day = 24 * 60 * 60 * 1000
+    const cycleStart = Date.now() - 15 * day
+    getTotalStatsMock.mockResolvedValue({ mau: 0, storage: 0, bandwidth: 0, build_time_unit: 8815, get: 0, fail: 0, install: 0, uninstall: 0 })
+    rpcMock.mockImplementation((name: string) => ({
+      single: vi.fn(async () => ({ data: name === 'get_cycle_info_org'
+        ? { subscription_anchor_start: new Date(cycleStart).toISOString(), subscription_anchor_end: new Date(cycleStart + 30 * day).toISOString() }
+        : { overage_unpaid: 0 }, error: null })),
+    }))
+    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    await handleOrgNotificationsAndEvents(createContext(), {
+      customer_id: 'cus_credit_only_after_trial',
+      has_usage_credits: true,
+      name: 'Credit Only Org',
+      stripe_info: { status: 'canceled', subscription_id: null, trial_at: new Date(Date.now() + trialDaysAgo * day).toISOString() },
+    }, `org-credit-only-trial-${trialDaysAgo}`, false, ZERO_USAGE, replayDrizzle as any)
+
+    expect(rpcMock).toHaveBeenCalledWith('apply_usage_overage', expect.objectContaining({
+      p_metric: 'build_time',
+      p_overage_amount: 8815 - included,
+      p_included_amount: included,
+      p_details: { usage: 8815, limit: included },
+    }))
+  })
+
   it('never bills, flags or upgrades for bandwidth far above the plan', async () => {
     getTotalStatsMock.mockResolvedValue({
       mau: 500,
