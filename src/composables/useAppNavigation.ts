@@ -161,19 +161,10 @@ export function useAppNavigation(options: { onNavigate?: () => void } = {}) {
       userId: onboardingUserId,
     })
 
-    // Setup needs an API key, so API keys stays open mid-onboarding from
-    // Getting started and from the native More page that now hosts the link.
-    if (tab.key === '/apikeys' && isPendingOnboardingResume) {
+    // API keys is always reachable during setup (see the onboarding redirect
+    // exemptions). Getting started's own shortcut also records the resume app.
+    if (tab.key === '/apikeys' && isPendingOnboardingResume)
       allowOnboardingDashboardExploration(onboardingUserId, onboardingResumeAppId)
-    }
-    else if (tab.key === '/apikeys' && route.path === '/more') {
-      // Access must not depend on the app catalog having loaded, and a user still
-      // in AI onboarding may have no app yet: grant it, and remember the setup
-      // app only when it is known, for the resume prompt.
-      const orgId = organizationStore.currentOrganization?.gid
-      const pendingApps = orgId ? organizationStore.getAppsByOrgId(orgId).filter(app => app.need_onboarding) : []
-      allowOnboardingDashboardExploration(onboardingUserId, onboardingResumeAppId ?? (pendingApps.length === 1 ? pendingApps[0].app_id : null))
-    }
 
     if (requiresOnboardingExplorationConfirmation) {
       options.onNavigate?.()

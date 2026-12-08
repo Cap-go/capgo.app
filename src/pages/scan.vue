@@ -492,6 +492,8 @@ onMounted(async () => {
   displayStore.defaultBack = main.auth ? '/apps' : '/login'
   sessionReady = resolveSession()
   await sessionReady
+  if (disposed)
+    return
   debugLog('scan page mounted', { isNativePlatform, previewQuery: route.query.preview })
 
   const previewLink = Array.isArray(route.query.preview) ? route.query.preview[0] : route.query.preview
@@ -758,6 +760,13 @@ function getScannerFrame() {
 // later (native tabbar inset applied, rotation), restart it at the new place.
 let previewFrame: ReturnType<typeof getScannerFrame> | null = null
 let relayoutTimer: ReturnType<typeof setTimeout> | undefined
+// Bumped by any action that takes over the scanner (e.g. a manual URL), so a
+// relayout restart still waiting on its stop gives up instead of restarting.
+let relayoutRestart = 0
+function cancelRelayoutRestart() {
+  clearTimeout(relayoutTimer)
+  relayoutRestart++
+}
 function checkPreviewFrame() {
   clearTimeout(relayoutTimer)
   relayoutTimer = setTimeout(async () => {
@@ -775,7 +784,10 @@ function checkPreviewFrame() {
     if (!moved)
       return
     debugLog('scanner frame moved, restarting preview', { from: previewFrame, to: current })
+    const restart = ++relayoutRestart
     await stopScanner(true)
+    if (disposed || restart !== relayoutRestart)
+      return
     await startScanner()
   }, 150)
 }
@@ -1428,30 +1440,36 @@ async function submitManualUrl() {
     return
   }
 
+  // Take the scanner over and keep what was submitted: a pending relayout
+  // restart would otherwise clear the field while the stop below runs.
+  cancelRelayoutRestart()
+  const submittedUrl = normalizedManualUrl.value
+  const previewLink = manualPreviewLink.value
+  const previewPayloadUrl = manualPreviewPayloadUrl.value
   errorMessage.value = null
   statusMessage.value = null
-  scannedUrl.value = normalizedManualUrl.value
+  scannedUrl.value = submittedUrl
 
   if (isScanning.value || cameraPreviewStarted)
     await stopScanner(true)
 
-  if (manualPreviewLink.value) {
-    await startPreviewLink(manualPreviewLink.value)
+  if (previewLink) {
+    await startPreviewLink(previewLink)
     return
   }
 
-  if (manualPreviewPayloadUrl.value) {
-    await startPreviewPayload(manualPreviewPayloadUrl.value)
+  if (previewPayloadUrl) {
+    await startPreviewPayload(previewPayloadUrl)
     return
   }
 
   if (!isNativePlatform) {
-    toast.success(t('scan-opening', { name: new URL(normalizedManualUrl.value).host }))
-    window.location.assign(normalizedManualUrl.value)
+    toast.success(t('scan-opening', { name: new URL(submittedUrl).host }))
+    window.location.assign(submittedUrl)
     return
   }
 
-  await downloadUpdate(normalizedManualUrl.value)
+  await downloadUpdate(submittedUrl)
 }
 
 async function retryScanning() {

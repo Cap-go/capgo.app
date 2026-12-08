@@ -82,6 +82,7 @@ describe('onboarding dashboard redirect', () => {
 
   it('keeps the native More page reachable during app onboarding', async () => {
     await expect(getRedirect({ appId: 'com.example.app', appCount: 1, createdAt: eligibleUser, organizationCount: 1, path: '/more', userId: 'user-more' })).resolves.toBeNull()
+    await expect(getRedirect({ appId: 'com.example.app', appCount: 1, createdAt: eligibleUser, organizationCount: 1, path: '/apikeys', userId: 'user-keys' })).resolves.toBeNull()
   })
 
   it('lets an onboarding user open their existing app, devices, and settings without a redirect', async () => {

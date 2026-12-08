@@ -235,7 +235,9 @@ export function getOnboardingResumeRedirect(options: {
     return null
   // The native More page holds help and log out. Its links go through openTab(),
   // which still asks before leaving setup, so the page itself stays reachable.
-  if (options.path === '/more')
+  // Setup needs an API key, so API keys stays reachable too, without counting
+  // as choosing to explore the dashboard.
+  if (options.path === '/more' || options.path === '/apikeys')
     return null
   // The pending app already exists. Let the user open it, its devices, bundles,
   // and settings without bouncing back to Getting started.

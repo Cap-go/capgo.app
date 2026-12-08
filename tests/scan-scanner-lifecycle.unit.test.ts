@@ -26,6 +26,15 @@ const camera = vi.hoisted(() => ({
   stopBarcodeScanner: vi.fn(),
   getPreviewSize: vi.fn(),
 }))
+const session = vi.hoisted(() => ({ getSession: vi.fn() }))
+const updater = vi.hoisted(() => ({
+  listPreviews: vi.fn(async () => ({ previews: [] })),
+  addListener: vi.fn(async () => ({ remove: vi.fn() })),
+  getLatest: vi.fn(),
+  download: vi.fn(),
+  set: vi.fn(),
+  startPreviewSession: vi.fn(),
+}))
 
 const route = reactive<{ path: string, query: Record<string, string | undefined> }>({ path: '/scan', query: {} })
 
@@ -41,15 +50,10 @@ vi.mock('@capacitor/core', () => ({
 vi.mock('@capacitor/app', () => ({ App: { addListener: vi.fn(async () => ({ remove: vi.fn() })) } }))
 vi.mock('@capacitor/clipboard', () => ({ Clipboard: { write: vi.fn() } }))
 vi.mock('@capgo/camera-preview', () => ({ CameraPreview: camera }))
-vi.mock('@capgo/capacitor-updater', () => ({
-  CapacitorUpdater: {
-    listPreviews: vi.fn(async () => ({ previews: [] })),
-    addListener: vi.fn(async () => ({ remove: vi.fn() })),
-  },
-}))
+vi.mock('@capgo/capacitor-updater', () => ({ CapacitorUpdater: updater }))
 vi.mock('~/composables/useNativeChrome', () => ({ useNativeChrome: vi.fn() }))
 vi.mock('~/services/console', () => ({
-  useConsole: () => ({ auth: { getSession: vi.fn(async () => ({ data: { session: null } })) } }),
+  useConsole: () => ({ auth: { getSession: session.getSession } }),
 }))
 vi.mock('~/stores/display', () => ({ useDisplayStore: () => ({ NavTitle: '', defaultBack: '' }) }))
 vi.mock('~/stores/main', () => ({ useMainStore: () => ({ auth: undefined, user: undefined }) }))
@@ -81,6 +85,8 @@ describe('scan page scanner lifecycle', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     frameTop = 100
+    route.query = {}
+    session.getSession.mockResolvedValue({ data: { session: null } })
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => setTimeout(() => cb(0), 0))
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => ({
       x: 0,
@@ -159,6 +165,25 @@ describe('scan page scanner lifecycle', () => {
     // The old page's cleanup must not hide the new page's preview.
     expect(document.documentElement.classList.contains('camera-preview-active')).toBe(true)
     expect(document.body.classList.contains('camera-preview-active')).toBe(true)
+  })
+
+  it('does nothing once left while the session lookup is still pending', async () => {
+    const lookup = deferred<{ data: { session: null } }>()
+    session.getSession.mockImplementationOnce(() => lookup.promise)
+    route.query = { preview: 'capgo://preview/channel?appId=com.example.app&channel=beta', nativeConfirmedPreview: '1' }
+
+    const page = mountScan()
+    await settle()
+    page.unmount()
+    apps.splice(apps.indexOf(page), 1)
+
+    lookup.resolve({ data: { session: null } })
+    await settle()
+
+    expect(camera.start).not.toHaveBeenCalled()
+    expect(updater.getLatest).not.toHaveBeenCalled()
+    expect(updater.download).not.toHaveBeenCalled()
+    expect(updater.startPreviewSession).not.toHaveBeenCalled()
   })
 
   it('waits for a pending start, then re-places the preview where the frame moved', async () => {
