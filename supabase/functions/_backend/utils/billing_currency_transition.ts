@@ -32,18 +32,30 @@ function cleanAddress(address?: Stripe.Address | null): Stripe.AddressParam | un
   return Object.keys(cleaned).length ? cleaned : undefined
 }
 
+function isUsableTaxAddress(address?: Stripe.AddressParam): address is Stripe.AddressParam & { country: string } {
+  // For US addresses, Stripe Tax requires a postal code and rejects a country-only fallback over ip_address.
+  return Boolean(address?.country && (address.country !== 'US' || address.postal_code))
+}
+
 function previewAddress(customer: Stripe.Customer, paymentMethod: Stripe.PaymentMethod | null): Stripe.AddressParam | undefined {
   const billingAddress = cleanAddress(customer.address)
   if (billingAddress?.country)
     return billingAddress
   const paymentAddress = cleanAddress(paymentMethod?.billing_details?.address)
-  // For US addresses, Stripe Tax requires a postal code and rejects a country-only fallback over ip_address.
-  if (paymentAddress?.country && (paymentAddress.country !== 'US' || paymentAddress.postal_code))
+  if (isUsableTaxAddress(paymentAddress))
     return paymentAddress
+  const issuerCountry = paymentMethodCountry(paymentMethod)
+  const issuerAddress = !paymentAddress?.country && issuerCountry && paymentAddress?.postal_code
+    ? { ...paymentAddress, country: issuerCountry }
+    : undefined
+  if (isUsableTaxAddress(issuerAddress))
+    return issuerAddress
+  if (customer.tax?.ip_address)
+    return undefined
   const location = customer.tax?.location
-  if (!customer.tax?.ip_address && location?.country && location.country !== 'US')
+  if (location?.country && location.country !== 'US')
     return { country: location.country, ...(location.state ? { state: location.state } : {}) }
-  return undefined
+  return issuerCountry && issuerCountry !== 'US' ? { country: issuerCountry } : undefined
 }
 
 function previewTaxIds(customer: Stripe.Customer): Stripe.InvoiceCreatePreviewParams.CustomerDetails.TaxId[] {

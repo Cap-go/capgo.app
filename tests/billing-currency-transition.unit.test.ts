@@ -320,3 +320,24 @@ it('uses payment method address or inferred non-US location for automatic tax pr
   stripe.invoices.createPreview.mockRejectedValueOnce(Object.assign(new Error('Invalid tax location'), { code: 'customer_tax_location_invalid' }))
   await expect(previewCurrencyTransition({} as any, ctx, sub, 'usd')).rejects.toMatchObject({ cause: { error: 'billing_currency_tax_location_invalid' } })
 })
+
+it('preserves Stripe card-country and billing postal_code fallback for automatic tax preview when billing country is absent', async () => {
+  stripe.customers.retrieve.mockResolvedValue({ id: ctx.customerId, address: null, tax: { ip_address: null, location: null }, invoice_settings: {} })
+  stripe.paymentMethods.retrieve.mockResolvedValue({ card: { country: 'US' }, billing_details: { address: { postal_code: '94107' } } })
+  await previewCurrencyTransition({} as any, ctx, sub, 'usd')
+  expect(stripe.invoices.createPreview.mock.calls[0][0].customer_details).toEqual({
+    address: { country: 'US', postal_code: '94107' },
+  })
+
+  stripe.invoices.createPreview.mockClear()
+  stripe.paymentMethods.retrieve.mockResolvedValue({ card: { country: 'US' }, billing_details: { address: { country: 'CA' } } })
+  await previewCurrencyTransition({} as any, ctx, sub, 'usd')
+  expect(stripe.invoices.createPreview.mock.calls[0][0].customer_details).toEqual({
+    address: { country: 'CA' },
+  })
+
+  stripe.invoices.createPreview.mockClear()
+  stripe.paymentMethods.retrieve.mockResolvedValue({ card: { country: 'US' }, billing_details: { address: null } })
+  await expect(previewCurrencyTransition({} as any, ctx, sub, 'usd')).rejects.toMatchObject({ cause: { error: 'billing_currency_tax_location_invalid' } })
+  expect(stripe.invoices.createPreview).not.toHaveBeenCalled()
+})
