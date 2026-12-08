@@ -81,16 +81,17 @@ function previewCouponParams(discounts: Array<{ previewParams: { coupon: string 
     .filter((discount): discount is { coupon: string } => discount !== null)
 }
 
-function buildDiscountPhases(
-  currency: string,
-  startsAt: number,
-  ends: number[],
-  items: Stripe.SubscriptionCreateParams.Item[],
-  discounts: Array<{ params: { discount: string } | { coupon: string }, end: number | null }>,
-  itemDiscounts: Array<Array<{ params: { discount: string } | { coupon: string }, end: number | null }>>,
-  metadata: Record<string, string>,
-  defaultTaxRates: Stripe.SubscriptionCreateParams['default_tax_rates'],
-): Stripe.SubscriptionScheduleCreateParams.Phase[] {
+function buildDiscountPhases(options: {
+  currency: string
+  startsAt: number
+  ends: number[]
+  items: Stripe.SubscriptionCreateParams.Item[]
+  discounts: Array<{ params: { discount: string } | { coupon: string }, end: number | null }>
+  itemDiscounts: Array<Array<{ params: { discount: string } | { coupon: string }, end: number | null }>>
+  metadata: Record<string, string>
+  defaultTaxRates: Stripe.SubscriptionCreateParams['default_tax_rates']
+}): Stripe.SubscriptionScheduleCreateParams.Phase[] {
+  const { currency, startsAt, ends, items, discounts, itemDiscounts, metadata, defaultTaxRates } = options
   return [...ends, null].map((end, index) => {
     const start = index ? ends[index - 1] : startsAt
     const active = (discount: { end: number | null }) => !discount.end || discount.end > start
@@ -103,6 +104,32 @@ function buildDiscountPhases(
       default_tax_rates: defaultTaxRates,
     }
   })
+}
+
+function buildSubscriptionParams(options: {
+  customerId: string
+  currency: string
+  items: Stripe.SubscriptionCreateParams.Item[]
+  subscription: Stripe.Subscription
+  paymentMethodId?: string
+  discounts: Array<{ params: { discount: string } | { coupon: string } }>
+  metadata: Record<string, string>
+}): Stripe.SubscriptionCreateParams {
+  const { customerId, currency, items, subscription, paymentMethodId, discounts, metadata } = options
+  return {
+    customer: customerId,
+    currency,
+    items,
+    collection_method: subscription.collection_method,
+    ...(subscription.collection_method === 'send_invoice' ? { days_until_due: subscription.days_until_due ?? 30 } : { payment_behavior: 'allow_incomplete', off_session: true }),
+    ...(paymentMethodId ? { default_payment_method: paymentMethodId } : {}),
+    ...(subscription.default_source ? { default_source: id(subscription.default_source) } : {}),
+    automatic_tax: { enabled: subscription.automatic_tax.enabled },
+    ...(subscription.default_tax_rates?.length ? { default_tax_rates: subscription.default_tax_rates.map(rate => rate.id) } : {}),
+    discounts: discounts.map(discount => discount.params),
+    proration_behavior: 'none',
+    metadata,
+  }
 }
 
 async function replacementParams(c: Context, ctx: InAppBillingContext, subscription: Stripe.Subscription, currency: string, now?: number) {
@@ -139,18 +166,15 @@ async function replacementParams(c: Context, ctx: InAppBillingContext, subscript
   }))
   const metadata = Object.fromEntries(Object.entries(subscription.metadata).filter(([key]) => !key.startsWith('capgo_currency_') && !key.startsWith('capgo_trial_')))
   const replacementMetadata = { ...metadata, [CURRENCY_REPLACES_KEY]: subscription.id }
-  const params: Stripe.SubscriptionCreateParams = {
-    customer: ctx.customerId, currency, items,
-    collection_method: subscription.collection_method,
-    ...(subscription.collection_method === 'send_invoice' ? { days_until_due: subscription.days_until_due ?? 30 } : { payment_behavior: 'allow_incomplete', off_session: true }),
-    ...(paymentMethodId ? { default_payment_method: paymentMethodId } : {}),
-    ...(subscription.default_source ? { default_source: id(subscription.default_source) } : {}),
-    automatic_tax: { enabled: subscription.automatic_tax.enabled },
-    ...(subscription.default_tax_rates?.length ? { default_tax_rates: subscription.default_tax_rates.map(rate => rate.id) } : {}),
-    discounts: discounts.map(discount => discount.params),
-    proration_behavior: 'none',
+  const params = buildSubscriptionParams({
+    customerId: ctx.customerId,
+    currency,
+    items,
+    subscription,
+    paymentMethodId,
+    discounts,
     metadata: replacementMetadata,
-  }
+  })
   const ends = [...new Set([...discounts, ...itemDiscounts.flat()].flatMap(discount => discount.end ? [discount.end] : []))].sort((a, b) => a - b)
   // Schedules cannot pin a legacy default_source. Refuse in the preview before
   // canceling the current plan, rather than silently charging another saved card.
@@ -159,7 +183,7 @@ async function replacementParams(c: Context, ctx: InAppBillingContext, subscript
   if (ends.length > 9)
     throw simpleError('billing_discount_unavailable', 'Too many discount expiration dates to schedule this change.')
   const phases = ends.length
-    ? buildDiscountPhases(currency, startsAt, ends, items, discounts, itemDiscounts, replacementMetadata, params.default_tax_rates)
+    ? buildDiscountPhases({ currency, startsAt, ends, items, discounts, itemDiscounts, metadata: replacementMetadata, defaultTaxRates: params.default_tax_rates })
     : null
   const previewDiscounts = previewCouponParams([...discounts, ...inheritedCustomerDiscounts])
   const previewItems = items.map((item, index) => ({
