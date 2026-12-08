@@ -1588,6 +1588,31 @@ export function bankTransferInvoiceCoversSubscription(invoiceLines: BilledPriceQ
   return invoiceKeys.every((key, index) => key === subscriptionKeys[index])
 }
 
+// A committed mid-cycle proration retry (extra-only upgrade or plan switch with unchanged extra MAU)
+// only bills the prorated item(s), not every item on the subscription.
+function paidInvoiceMatchesCommittedProration(
+  lines: InvoiceBillLine[],
+  plan: BilledPriceQuantity,
+  extraItems: BilledPriceQuantity[],
+) {
+  const positive = lines.filter(line => line.amount > 0)
+  if (positive.length === 0 || !positive.every(line => line.proration))
+    return false
+  const debitKeys = new Set(positive.map(line => billedKey(line.priceId, line.quantity)))
+  const extraKeys = new Set(extraItems.map(item => billedKey(item.priceId, item.quantity)))
+  if (
+    extraItems.length > 0
+    && positive.every(line => extraKeys.has(billedKey(line.priceId, line.quantity)))
+    && extraItems.every(item => debitKeys.has(billedKey(item.priceId, item.quantity)))
+  ) {
+    return true
+  }
+  const extraPriceIds = new Set(extraItems.map(item => item.priceId))
+  const planKey = billedKey(plan.priceId, plan.quantity)
+  return positive.every(line => billedKey(line.priceId, line.quantity) === planKey)
+    && lines.some(line => line.amount < 0 && line.proration && !extraPriceIds.has(line.priceId) && line.priceId !== plan.priceId)
+}
+
 // A paid mid-cycle upgrade is a proration invoice: a credit for the old item and a debit
 // for the new one. Debit quantity is the subscription quantity being purchased.
 export function bankTransferInvoiceSettlesUpgrade(
@@ -1606,7 +1631,7 @@ export function bankTransferInvoiceSettlesUpgrade(
   const extraChanged = nextExtra !== storedExtra
   // Same prices are not proof this invoice covers them. An older invoice must not settle the renewal.
   if (!priceChanged && !extraChanged)
-    return paidInvoiceMatchesSubscription(lines, subscriptionItems)
+    return paidInvoiceMatchesSubscription(lines, subscriptionItems) || paidInvoiceMatchesCommittedProration(lines, plan, extraItems)
   if (priceChanged && !debits.has(billedKey(plan.priceId, plan.quantity)))
     return false
   if (extraChanged && nextExtra > 0 && extraItems.some(item => !debits.has(billedKey(item.priceId, item.quantity))))

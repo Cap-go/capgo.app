@@ -193,6 +193,28 @@ function database(
       if (text.includes('past_due_at = NULL'))
         payment.past_due_at = null
     }
+    else if (table === 'processed_stripe_events' && text.includes('INSERT INTO')) {
+      return { rows: [], rowCount: 1 }
+    }
+    else if (table === 'stripe_info' && text.includes('UPDATE public.stripe_info') && text.includes('"extra_mau"') && payment) {
+      const setClause = text.split('SET ')[1]?.split(' WHERE ')[0] ?? ''
+      for (const assignment of setClause.split(',')) {
+        const match = /"(\w+)"\s*=\s*\$(\d+)/.exec(assignment)
+        if (!match)
+          continue
+        const [, column, indexText] = match
+        const value = values[Number(indexText) - 1]
+        if (column === 'extra_mau')
+          payment.extra_mau = Number(value)
+        else if (column === 'past_due_at')
+          payment.past_due_at = value === null ? null : String(value)
+        else if (column === 'last_stripe_event_at')
+          payment.last_stripe_event_at = String(value)
+        else if (column === 'status')
+          payment.status = String(value)
+      }
+      return { rows: [], rowCount: 1 }
+    }
     return { rows: text.includes('to_json(q.*)') ? rows.map(row => ({ row })) : rows }
   })
 }
@@ -706,6 +728,7 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
             amount: 9900,
             quantity: 1,
             pricing: { price_details: { price: 'price_plan_a' } },
+            parent: { subscription_item_details: { proration: false } },
           }],
           has_more: false,
         })),
@@ -735,6 +758,7 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
               amount: 9900,
               quantity: 1,
               pricing: { price_details: { price: 'price_plan_a' } },
+              parent: { subscription_item_details: { proration: false } },
             }],
             has_more: false,
           },
@@ -749,6 +773,105 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     expect(payment.dunning_emails).toEqual(['still-dunning-plan-b@example.com'])
     const sentEvents = mocks.fetch.mock.calls.flatMap(([, init]) => JSON.parse(init.body).events ?? [])
     expect(sentEvents.some(e => e.type === 'org:charge_succeeded')).toBe(false)
+  })
+
+  it('keeps committed extra-MAU bank-transfer upgrades eligible for dunning recovery retries after a Bento 503', async () => {
+    const payment = {
+      status: 'succeeded',
+      subscription_id: 'sub_synthetic_extra_mau_retry',
+      product_id: 'prod_year',
+      price_id: 'price_year',
+      extra_mau: 0,
+      paid_at: '2025-01-01T00:00:00.000Z' as string | null,
+      past_due_at: '2025-10-01T00:00:00.000Z' as string | null,
+      last_stripe_event_at: '2025-10-01T00:00:00.000Z' as string | null,
+      dunning_emails: ['extra-mau-retry@example.com'],
+    }
+    database(account, true, account, payment)
+    const extraLine = {
+      amount: 6000,
+      quantity: 2,
+      pricing: { price_details: { price: 'price_extra' } },
+      parent: { subscription_item_details: { proration: true } },
+    }
+    mocks.getStripe.mockReturnValue({
+      webhooks: stripe.webhooks,
+      customers: { retrieve: mocks.retrieve },
+      invoicePayments: { list: mocks.invoicePayments },
+      subscriptions: {
+        retrieve: vi.fn(async () => ({
+          id: payment.subscription_id,
+          metadata: { capgo_bank_transfer: '1' },
+          items: {
+            data: [
+              {
+                quantity: 1,
+                plan: { id: 'price_year', product: 'prod_year', usage_type: 'licensed' },
+                price: { id: 'price_year', product: 'prod_year', metadata: {} },
+              },
+              {
+                quantity: 2,
+                plan: { id: 'price_extra', product: 'prod_extra', usage_type: 'licensed' },
+                price: { id: 'price_extra', product: 'prod_extra', metadata: { capgo_kind: 'extra_mau' } },
+              },
+            ],
+          },
+        })),
+      },
+      invoices: {
+        listLineItems: vi.fn(async () => ({
+          data: [extraLine],
+          has_more: false,
+        })),
+      },
+    })
+    const event = {
+      id: 'evt_synthetic_extra_mau_retry',
+      object: 'event',
+      type: 'invoice.paid',
+      created: 1_760_000_000,
+      data: {
+        object: {
+          id: 'in_synthetic_extra_mau_retry',
+          object: 'invoice',
+          customer: org.customer_id,
+          number: 'EXAMPLE-04F',
+          status: 'paid',
+          total: 6000,
+          amount_paid: 6000,
+          amount_paid_off_stripe: 0,
+          collection_method: 'send_invoice',
+          billing_reason: 'subscription_update',
+          metadata: { capgo_bank_transfer: '1' },
+          parent: { type: 'subscription_details', subscription_details: { subscription: payment.subscription_id } },
+          lines: {
+            data: [extraLine],
+            has_more: false,
+          },
+        },
+      },
+    }
+
+    // First delivery commits extra_mau = 2000 and fails when Bento rejects org:charge_succeeded.
+    mocks.fetch.mockImplementation(async (_url, init) => {
+      const payload = JSON.parse(String(init?.body ?? '{}'))
+      if (payload.events?.some((e: { type?: string }) => e.type === 'org:charge_succeeded'))
+        return Response.json({ results: 0, failed: 1 })
+      return Response.json({ results: 1, failed: 0 })
+    })
+    expect((await deliver(account, event)).status).toBe(503)
+    expect(payment.extra_mau).toBe(2000)
+    expect(payment.dunning_emails).toEqual(['extra-mau-retry@example.com'])
+
+    // Stripe retries after the write committed (extra_mau is now 2000 on the fresh snapshot).
+    mocks.fetch.mockClear()
+    mocks.fetch.mockImplementation(async () => Response.json({ results: 1, failed: 0 }))
+    expect((await deliver(account, event)).status).toBe(200)
+    expect(payment.past_due_at).toBeNull()
+    expect(payment.dunning_emails).toEqual([])
+    const sentEvents = mocks.fetch.mock.calls.flatMap(([, init]) => JSON.parse(init.body).events ?? [])
+    const recoveryEmails = sentEvents.filter(e => e.type === 'org:charge_succeeded').map(e => e.email)
+    expect(recoveryEmails).toContain('extra-mau-retry@example.com')
   })
 
   it('keeps non-card invoice.paid recovery retryable after past_due_at was cleared on a Bento 503', async () => {
