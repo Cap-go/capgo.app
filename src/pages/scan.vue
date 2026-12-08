@@ -8,7 +8,7 @@ import { Clipboard } from '@capacitor/clipboard'
 import { Capacitor, CapacitorHttp } from '@capacitor/core'
 import { CameraPreview } from '@capgo/camera-preview'
 import { CapacitorUpdater } from '@capgo/capacitor-updater'
-import { useEventListener } from '@vueuse/core'
+import { useEventListener, useMutationObserver, useResizeObserver } from '@vueuse/core'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -428,6 +428,8 @@ async function cancelPreviewLoad() {
 // The scanner waits for it before measuring its frame: signing in changes the header and
 // bottom padding, and the native camera preview keeps the coordinates it started with.
 let sessionReady: Promise<void> = Promise.resolve()
+// Set on unmount so a late mount handler never drives the shared native camera.
+let disposed = false
 // A stalled token refresh must not hold the camera back: after this wait the page keeps
 // the guest layout (a late answer is ignored so the frame does not move under the camera).
 const SESSION_WAIT_MS = 3000
@@ -503,10 +505,13 @@ onMounted(async () => {
     return
   }
   await refreshSavedPreviews(true)
+  if (disposed)
+    return
   await startScanner()
 })
 
 onUnmounted(async () => {
+  disposed = true
   debugLog('scan page unmounting')
   await stopScanner(true)
   await removeDownloadListener()
@@ -744,6 +749,37 @@ function getScannerFrame() {
   }
 }
 
+// The camera preview keeps the coordinates it started with. If the frame moves
+// later (native tabbar inset applied, rotation), restart it at the new place.
+let previewFrame: ReturnType<typeof getScannerFrame> | null = null
+let relayoutTimer: ReturnType<typeof setTimeout> | undefined
+function checkPreviewFrame() {
+  clearTimeout(relayoutTimer)
+  relayoutTimer = setTimeout(async () => {
+    if (disposed || !cameraPreviewStarted || !previewFrame || isHandlingBarcode)
+      return
+    let current: ReturnType<typeof getScannerFrame>
+    try {
+      current = getScannerFrame()
+    }
+    catch {
+      return
+    }
+    const moved = (['x', 'y', 'width', 'height'] as const).some(key => Math.abs(current[key] - previewFrame![key]) > 2)
+    if (!moved)
+      return
+    debugLog('scanner frame moved, restarting preview', { from: previewFrame, to: current })
+    await stopScanner(true)
+    await startScanner()
+  }, 150)
+}
+if (isNativePlatform) {
+  useResizeObserver(scannerFrameRef, checkPreviewFrame)
+  useEventListener(window, 'resize', checkPreviewFrame)
+  useMutationObserver(document.documentElement, checkPreviewFrame, { attributes: true, attributeFilter: ['style', 'class'] })
+}
+onUnmounted(() => clearTimeout(relayoutTimer))
+
 async function stopScanner(force = false, options: { keepHandlingBarcode?: boolean } = {}) {
   const keepHandlingBarcode = options.keepHandlingBarcode ?? false
   debugLog('stopScanner called', { cameraPreviewStarted, force, isScanning: isScanning.value, keepHandlingBarcode })
@@ -776,6 +812,7 @@ async function stopScanner(force = false, options: { keepHandlingBarcode?: boole
   }
 
   cameraPreviewStarted = false
+  previewFrame = null
   isScanning.value = false
   setCameraPreviewActive(false)
   await removeScannerListeners()
@@ -791,6 +828,8 @@ async function startScanner() {
     return
   }
   await sessionReady
+  if (disposed)
+    return
 
   if (isScanning.value || isLoading.value) {
     debugLog('startScanner ignored because scanner is busy', { isScanning: isScanning.value, isLoading: isLoading.value })
@@ -808,6 +847,8 @@ async function startScanner() {
     window.scrollTo(0, 0)
 
     await nextTick()
+    if (disposed)
+      return
     const frame = getScannerFrame()
     debugLog('scanner frame measured', frame)
 
@@ -858,6 +899,10 @@ async function startScanner() {
     debugLog('camera preview transparency enabled')
     await waitForPaint()
 
+    // Measure again right before starting: the native chrome may have changed the
+    // bottom inset while listeners were attached.
+    Object.assign(frame, getScannerFrame())
+    previewFrame = { ...frame }
     const startResult = await CameraPreview.start({
       ...frame,
       aspectMode: 'cover',

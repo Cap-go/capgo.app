@@ -167,11 +167,12 @@ export function useAppNavigation(options: { onNavigate?: () => void } = {}) {
       allowOnboardingDashboardExploration(onboardingUserId, onboardingResumeAppId)
     }
     else if (tab.key === '/apikeys' && route.path === '/more') {
+      // Access must not depend on the app catalog having loaded, and a user still
+      // in AI onboarding may have no app yet: grant it, and remember the setup
+      // app only when it is known, for the resume prompt.
       const orgId = organizationStore.currentOrganization?.gid
       const pendingApps = orgId ? organizationStore.getAppsByOrgId(orgId).filter(app => app.need_onboarding) : []
-      const setupAppId = onboardingResumeAppId ?? (pendingApps.length === 1 ? pendingApps[0].app_id : null)
-      if (setupAppId)
-        allowOnboardingDashboardExploration(onboardingUserId, setupAppId)
+      allowOnboardingDashboardExploration(onboardingUserId, onboardingResumeAppId ?? (pendingApps.length === 1 ? pendingApps[0].app_id : null))
     }
 
     if (requiresOnboardingExplorationConfirmation) {
