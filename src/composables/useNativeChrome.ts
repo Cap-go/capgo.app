@@ -324,7 +324,16 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
     // element (webhook form, delivery log) see it; it still bubbles to window.
     const focused = document.activeElement
     const target = focused instanceof HTMLElement && top.contains(focused) ? focused : top
-    target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    target.dispatchEvent(escape)
+    // A synthetic Escape does not trigger native <dialog> cancellation, so
+    // mirror it: fire `cancel` (dialogs guard it with @cancel.prevent) and close
+    // only when nothing handled either event.
+    if (!escape.defaultPrevented && top instanceof HTMLDialogElement && top.open) {
+      const cancel = new Event('cancel', { cancelable: true })
+      if (top.dispatchEvent(cancel))
+        top.close()
+    }
     return true
   }
 
