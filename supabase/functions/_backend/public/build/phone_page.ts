@@ -170,8 +170,11 @@ export function resolveAppIconUrl(
 export async function servePhoneAppIcon(
   c: Context,
   appId: string,
-  expectedOwnerOrg?: string | null,
+  expectedOwnerOrg: string | null | undefined,
 ): Promise<Response> {
+  if (!expectedOwnerOrg)
+    return new Response('not found', { status: 404, headers: { 'Cache-Control': 'no-store' } })
+
   let row: { icon_url: string | null, owner_org: string } | undefined
   try {
     row = await withAdminPg(c, async pg => (await pg.query<{ icon_url: string | null, owner_org: string }>(
@@ -182,9 +185,7 @@ export async function servePhoneAppIcon(
   catch {
     return new Response('not found', { status: 404, headers: { 'Cache-Control': 'no-store' } })
   }
-  if (!row?.icon_url)
-    return new Response('not found', { status: 404, headers: { 'Cache-Control': 'no-store' } })
-  if (expectedOwnerOrg && row.owner_org !== expectedOwnerOrg)
+  if (!row?.icon_url || row.owner_org !== expectedOwnerOrg)
     return new Response('not found', { status: 404, headers: { 'Cache-Control': 'no-store' } })
 
   const normalized = assertAllowedImagePath(

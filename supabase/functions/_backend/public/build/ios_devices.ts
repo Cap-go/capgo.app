@@ -161,7 +161,10 @@ export async function iosRegistrationPage(c: Context, token: string): Promise<Re
   if (claims.owner_org && app.ownerOrg && app.ownerOrg !== claims.owner_org)
     return expiredPage('expired')
   const base = registrationBase(c, token)
-  const iconUrl = resolveAppIconUrl(c, app.iconUrl, { orgId: app.ownerOrg, appId: claims.app_id }, `/build/ios/register/${encodeURIComponent(token)}/icon`)
+  const verifiedIconOrg = claims.owner_org && app.ownerOrg === claims.owner_org ? app.ownerOrg : null
+  const iconUrl = verifiedIconOrg
+    ? resolveAppIconUrl(c, app.iconUrl, { orgId: verifiedIconOrg, appId: claims.app_id }, `${base}/icon`)
+    : null
   const expiryFooter = formatRegistrationExpiryFooter(claims.exp)
   return phonePageResponse({
     title: `Register this iPhone for ${app.name}`,
@@ -401,7 +404,10 @@ export async function iosRegistrationDone(c: Context, token: string): Promise<Re
   const app = await loadRegistrationApp(c, claims.app_id)
   if (claims.owner_org && app.ownerOrg && app.ownerOrg !== claims.owner_org)
     return expiredPage('expired')
-  const iconUrl = resolveAppIconUrl(c, app.iconUrl, { orgId: app.ownerOrg, appId: claims.app_id }, `/build/ios/register/${encodeURIComponent(token)}/icon`)
+  const verifiedIconOrg = claims.owner_org && app.ownerOrg === claims.owner_org ? app.ownerOrg : null
+  const iconUrl = verifiedIconOrg
+    ? resolveAppIconUrl(c, app.iconUrl, { orgId: verifiedIconOrg, appId: claims.app_id }, `${registrationBase(c, token)}/icon`)
+    : null
   const appCard = {
     name: app.name,
     subtitle: claims.app_id,

@@ -34,6 +34,7 @@ interface InstallPageMeta {
   name: string | null
   iconUrl: string | null
   ownerOrg: string | null
+  buildOwnerOrg: string | null
   buildMode: string | null
   iosDistribution: string | null
   builtAt: string | null
@@ -199,12 +200,13 @@ async function loadInstallPageMeta(c: Context, appId: string, jobId: string): Pr
       name: string | null
       icon_url: string | null
       owner_org: string | null
+      build_owner_org: string | null
       build_mode: string | null
       build_config: unknown
       created_at: string | null
       completed_at: string | null
     }>(
-      `SELECT a.name, a.icon_url, a.owner_org, br.build_mode, br.build_config, br.created_at, br.completed_at
+      `SELECT a.name, a.icon_url, a.owner_org, br.owner_org AS build_owner_org, br.build_mode, br.build_config, br.created_at, br.completed_at
        FROM public.apps AS a
        LEFT JOIN public.build_requests AS br
          ON br.app_id = a.app_id AND br.builder_job_id = $2
@@ -219,10 +221,28 @@ async function loadInstallPageMeta(c: Context, appId: string, jobId: string): Pr
       name: row.name?.trim() || null,
       iconUrl: row.icon_url?.trim() || null,
       ownerOrg: row.owner_org ?? null,
+      buildOwnerOrg: row.build_owner_org ?? null,
       buildMode: row.build_mode?.trim() || null,
       iosDistribution: readIosDistribution(row.build_config),
       builtAt: row.completed_at ?? row.created_at ?? null,
     }
+  }
+  catch {
+    return null
+  }
+}
+
+async function loadBuildOwnerOrg(c: Context, appId: string, jobId: string): Promise<string | null> {
+  try {
+    const row = await withAdminPg(c, async pg => (await pg.query<{ owner_org: string | null }>(
+      `SELECT owner_org
+       FROM public.build_requests
+       WHERE app_id = $1 AND builder_job_id = $2
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [appId, jobId],
+    )).rows[0])
+    return row?.owner_org ?? null
   }
   catch {
     return null
@@ -356,18 +376,31 @@ function installPrimaryBadge(isIos: boolean, distribution: string | null): strin
   return distribution ? `iOS · ${distribution}` : 'iOS · IPA'
 }
 
+function resolveVerifiedInstallIcon(
+  c: Context,
+  meta: InstallPageMeta | null,
+  expectedOwnerOrg: string | null,
+  appId: string,
+  iconEndpointUrl: string,
+): string | null {
+  if (!expectedOwnerOrg || !meta?.ownerOrg || meta.ownerOrg !== expectedOwnerOrg)
+    return null
+  return resolveAppIconUrl(c, meta.iconUrl, { orgId: meta.ownerOrg, appId }, iconEndpointUrl)
+}
+
 export async function installPage(c: Context, token: string): Promise<Response> {
   const verified = await verifyInstallToken(c, token)
   if (!verified.ok)
     return unavailablePage(verified.reason)
   const { claims } = verified
   const meta = await loadInstallPageMeta(c, claims.app_id, claims.job_id)
-  if (claims.owner_org && meta?.ownerOrg && meta.ownerOrg !== claims.owner_org)
+  const expectedOwnerOrg = claims.owner_org ?? meta?.buildOwnerOrg ?? null
+  if (expectedOwnerOrg && meta?.ownerOrg && meta.ownerOrg !== expectedOwnerOrg)
     return unavailablePage('gone')
 
   const base = installBase(c, token)
   const displayName = meta?.name || claims.title || claims.app_id
-  const iconUrl = resolveAppIconUrl(c, meta?.iconUrl, { orgId: meta?.ownerOrg ?? null, appId: claims.app_id }, `/build/install/${encodeURIComponent(token)}/icon`)
+  const iconUrl = resolveVerifiedInstallIcon(c, meta, expectedOwnerOrg, claims.app_id, `${base}/icon`)
   const modeLabel = formatBuildMode(meta?.buildMode)
   const builtLabel = meta?.builtAt ? formatCompactTimestamp(meta.builtAt) : null
   const expiresValue = formatInstallExpiry(claims.exp)
@@ -428,7 +461,8 @@ export async function installIcon(c: Context, token: string): Promise<Response> 
   const verified = await verifyInstallToken(c, token)
   if (!verified.ok)
     return new Response('not found', { status: 404, headers: { 'Cache-Control': 'no-store' } })
-  return servePhoneAppIcon(c, verified.claims.app_id, verified.claims.owner_org)
+  const expectedOwnerOrg = verified.claims.owner_org ?? await loadBuildOwnerOrg(c, verified.claims.app_id, verified.claims.job_id)
+  return servePhoneAppIcon(c, verified.claims.app_id, expectedOwnerOrg)
 }
 
 export async function installManifest(c: Context, token: string): Promise<Response> {
@@ -439,10 +473,11 @@ export async function installManifest(c: Context, token: string): Promise<Respon
   if (!output)
     return new Response('gone', { status: output === null ? 503 : 410 })
   const meta = await loadInstallPageMeta(c, verified.claims.app_id, verified.claims.job_id)
-  if (verified.claims.owner_org && meta?.ownerOrg && meta.ownerOrg !== verified.claims.owner_org)
+  const expectedOwnerOrg = verified.claims.owner_org ?? meta?.buildOwnerOrg ?? null
+  if (expectedOwnerOrg && meta?.ownerOrg && meta.ownerOrg !== expectedOwnerOrg)
     return new Response('gone', { status: 410 })
   const base = installBase(c, token)
-  const iconUrl = resolveAppIconUrl(c, meta?.iconUrl, { orgId: meta?.ownerOrg ?? null, appId: verified.claims.app_id }, `${base}/icon`)
+  const iconUrl = resolveVerifiedInstallIcon(c, meta, expectedOwnerOrg, verified.claims.app_id, `${base}/icon`)
   return new Response(buildInstallManifest({
     ipaUrl: output.url,
     bundleId: verified.claims.bundle_id,

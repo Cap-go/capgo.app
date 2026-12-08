@@ -71,4 +71,17 @@ describe('servePhoneAppIcon', () => {
     expect(wrongPrefix.status).toBe(404)
     expect(state.downloadedPath).toBeNull()
   })
+
+  it('rejects ownerless icon requests (e.g. legacy tokens with no verifiable owner_org)', async () => {
+    state.appRow = { icon_url: 'org/org-1/com.example.app/icon.png', owner_org: 'org-1' }
+    state.downloaded = new Response(new Uint8Array([137, 80, 78, 71]), {
+      status: 200,
+      headers: { 'Content-Type': 'image/png' },
+    })
+
+    expect((await servePhoneAppIcon(ctx, 'com.example.app', undefined)).status).toBe(404)
+    expect((await servePhoneAppIcon(ctx, 'com.example.app', null)).status).toBe(404)
+    expect((await servePhoneAppIcon(ctx, 'com.example.app', '')).status).toBe(404)
+    expect(state.downloadedPath).toBeNull()
+  })
 })
