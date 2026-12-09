@@ -489,347 +489,341 @@ watch(bundleRouteKey, async (key) => {
   <div>
     <PageLoader v-if="loading" />
     <div v-else-if="version">
-      <div class="w-full h-full px-0 pt-0 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-8 lg:px-8 max-w-9xl max-h-fit">
-        <div class="flex flex-col overflow-hidden overflow-y-auto bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
-          <!-- Header -->
-          <div class="px-4 py-5 border-b border-slate-200 dark:border-slate-700 sm:px-6">
-            <h3 class="text-lg font-medium leading-6 text-gray-900 dark:text-gray-100">
-              {{ t('native-dependencies') }}
-            </h3>
-            <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-              {{ t('native-dependencies-description') }}
-            </p>
-          </div>
+      <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 overflow-y-auto sm:px-6 md:pt-6 lg:px-8 max-w-9xl max-h-fit">
+        <PageHeader
+          size="lg"
+          :title="t('native-dependencies')"
+          :description="t('native-dependencies-description')"
+        />
 
-          <template v-if="nativePackages.length > 0">
-            <div class="px-4 pt-4 pb-3 border-b border-slate-200 dark:border-slate-700">
-              <div class="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-                <BundleCompareSelect
-                  v-model="selectedCompareVersion"
-                  :app-id="packageId"
-                  :current-version-id="id"
-                  compare-mode="dependencies"
-                  :label="t('dependencies-compare-label')"
-                  :none-label="t('dependencies-compare-none')"
-                  :latest-label="t('dependencies-compare-latest')"
-                  :results-label="t('dependencies-compare-results')"
-                  :search-placeholder="t('search-by-name-or-bundle-id')"
-                  :no-results-label="t('no-versions-found')"
-                  :disabled="loading"
-                  :show-spinner="tableLoading"
-                />
+        <template v-if="nativePackages.length > 0">
+          <div class="space-y-3">
+            <div class="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+              <BundleCompareSelect
+                v-model="selectedCompareVersion"
+                :app-id="packageId"
+                :current-version-id="id"
+                compare-mode="dependencies"
+                :label="t('dependencies-compare-label')"
+                :none-label="t('dependencies-compare-none')"
+                :latest-label="t('dependencies-compare-latest')"
+                :results-label="t('dependencies-compare-results')"
+                :search-placeholder="t('search-by-name-or-bundle-id')"
+                :no-results-label="t('no-versions-found')"
+                :disabled="loading"
+                :show-spinner="tableLoading"
+              />
 
-                <div v-if="!compareVersionId" class="grid w-full grid-cols-2 gap-4 text-right md:w-auto md:text-left">
-                  <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-300">
-                    <div class="uppercase tracking-wide">
-                      {{ t('dependencies-summary-packages') }}
-                    </div>
-                    <div class="text-lg font-semibold text-slate-900 dark:text-white">
-                      {{ nativePackages.length }}
-                    </div>
+              <div v-if="!compareVersionId" class="grid w-full grid-cols-2 gap-3 text-right md:w-auto md:text-left">
+                <div class="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600 shadow-xs dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-300">
+                  <div class="uppercase tracking-wide">
+                    {{ t('dependencies-summary-packages') }}
                   </div>
-                  <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-300">
-                    <div class="uppercase tracking-wide">
-                      {{ t('dependencies-summary-versions') }}
-                    </div>
-                    <div class="text-lg font-semibold text-slate-900 dark:text-white">
-                      {{ uniqueVersionsCount }}
-                    </div>
+                  <div class="text-lg font-semibold text-slate-900 dark:text-white">
+                    {{ nativePackages.length }}
                   </div>
                 </div>
-
-                <div v-else-if="!tableLoading && !compareLoadError" class="grid w-full grid-cols-2 gap-3 text-right md:w-auto md:grid-cols-4 md:text-left">
-                  <div class="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-700 dark:border-blue-800 dark:bg-blue-950 dark:text-blue-300">
-                    <div class="uppercase tracking-wide">
-                      {{ t('dependencies-changed-packages') }}
-                    </div>
-                    <div class="text-lg font-semibold text-blue-900 dark:text-blue-100">
-                      {{ statusCounts.changed }}
-                    </div>
+                <div class="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600 shadow-xs dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-300">
+                  <div class="uppercase tracking-wide">
+                    {{ t('dependencies-summary-versions') }}
                   </div>
-                  <div class="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                    <div class="uppercase tracking-wide">
-                      {{ t('dependencies-added-packages') }}
-                    </div>
-                    <div class="text-lg font-semibold text-emerald-900 dark:text-emerald-100">
-                      {{ statusCounts.added }}
-                    </div>
-                  </div>
-                  <div class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-800 dark:bg-red-950 dark:text-red-300">
-                    <div class="uppercase tracking-wide">
-                      {{ t('dependencies-removed-packages') }}
-                    </div>
-                    <div class="text-lg font-semibold text-red-900 dark:text-red-100">
-                      {{ statusCounts.removed }}
-                    </div>
-                  </div>
-                  <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-300">
-                    <div class="uppercase tracking-wide">
-                      {{ t('dependencies-unchanged-packages') }}
-                    </div>
-                    <div class="text-lg font-semibold text-slate-900 dark:text-white">
-                      {{ statusCounts.unchanged }}
-                    </div>
+                  <div class="text-lg font-semibold text-slate-900 dark:text-white">
+                    {{ uniqueVersionsCount }}
                   </div>
                 </div>
               </div>
 
-              <!-- Compare load error -->
-              <div
-                v-if="compareVersionId && !tableLoading && compareLoadError"
-                role="alert"
-                data-test="dependencies-compare-error"
-                class="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200"
-              >
-                <span>{{ compareLoadError }}</span>
-                <button
-                  type="button"
-                  class="d-btn d-btn-sm d-btn-outline"
-                  data-test="dependencies-compare-retry"
-                  @click="retryCompareLoad"
-                >
-                  {{ t('retry') }}
-                </button>
-              </div>
-
-              <!-- Compatibility verdict (only meaningful with a baseline selected) -->
-              <div
-                v-if="compareVersionId && !tableLoading && !compareLoadError && comparisons.length > 0"
-                class="mt-3 rounded-lg border px-4 py-3"
-                :class="compatibilitySummary.compatible
-                  ? 'border-emerald-300 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950'
-                  : 'border-red-300 bg-red-50 dark:border-red-800 dark:bg-red-950'"
-              >
-                <div class="flex items-center gap-2">
-                  <IconCheckCircle v-if="compatibilitySummary.compatible" class="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-                  <IconAlertCircle v-else class="w-5 h-5 text-red-600 dark:text-red-400" />
-                  <span
-                    class="text-sm font-semibold"
-                    :class="compatibilitySummary.compatible
-                      ? 'text-emerald-900 dark:text-emerald-100'
-                      : 'text-red-900 dark:text-red-100'"
-                  >
-                    {{ compatibilitySummary.compatible
-                      ? t('compat-verdict-compatible')
-                      : t('compat-verdict-incompatible', { count: compatibilitySummary.incompatibleCount }) }}
-                  </span>
+              <div v-else-if="!tableLoading && !compareLoadError" class="grid w-full grid-cols-2 gap-3 text-right md:w-auto md:grid-cols-4 md:text-left">
+                <div class="rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-700 dark:border-blue-800 dark:bg-blue-950 dark:text-blue-300">
+                  <div class="uppercase tracking-wide">
+                    {{ t('dependencies-changed-packages') }}
+                  </div>
+                  <div class="text-lg font-semibold text-blue-900 dark:text-blue-100">
+                    {{ statusCounts.changed }}
+                  </div>
                 </div>
-                <p
-                  class="mt-1 text-xs"
-                  :class="compatibilitySummary.compatible
-                    ? 'text-emerald-700 dark:text-emerald-300'
-                    : 'text-red-700 dark:text-red-300'"
-                >
-                  {{ compatibilitySummary.compatible
-                    ? t('compat-verdict-compatible-detail', { bundle: selectedCompareVersion?.name ?? t('unknown') })
-                    : t('compat-verdict-incompatible-detail') }}
-                </p>
-              </div>
-
-              <p v-if="compareStatusMessage" class="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                {{ compareStatusMessage }}
-              </p>
-              <p
-                v-if="cliChecksumHint"
-                data-test="dependencies-cli-checksum-hint"
-                class="mt-1 text-xs text-amber-700 dark:text-amber-300"
-              >
-                {{ cliChecksumHint }}
-              </p>
-
-              <div class="px-2 pb-2 relative">
-                <div class="px-2 py-3">
-                  <FormField
-                    v-model="search"
-                    :prefix-icon="IconSearch"
-                    :placeholder="t('search-by-name')"
-                    :aria-label="t('search-by-name')"
-                    :disabled="tableLoading"
-                    outer-class="mb-0! w-full md:w-96"
-                  />
+                <div class="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                  <div class="uppercase tracking-wide">
+                    {{ t('dependencies-added-packages') }}
+                  </div>
+                  <div class="text-lg font-semibold text-emerald-900 dark:text-emerald-100">
+                    {{ statusCounts.added }}
+                  </div>
                 </div>
-
-                <div
-                  v-if="searchLower && ((compareVersionId && comparisons.length > 0 && displayComparisons.length === 0) || (!compareVersionId && nativePackages.length > 0 && displayNativePackages.length === 0))"
-                  class="px-6 py-8 text-sm text-center text-slate-500 dark:text-slate-400"
-                >
-                  {{ t('try-a-different-search-term') }}
+                <div class="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:border-red-800 dark:bg-red-950 dark:text-red-300">
+                  <div class="uppercase tracking-wide">
+                    {{ t('dependencies-removed-packages') }}
+                  </div>
+                  <div class="text-lg font-semibold text-red-900 dark:text-red-100">
+                    {{ statusCounts.removed }}
+                  </div>
                 </div>
-
-                <!-- Comparison view: status-aware rows with the candidate→baseline diff -->
-                <div v-else-if="compareVersionId && comparisons.length > 0 && displayComparisons.length > 0" class="overflow-x-auto">
-                  <table class="min-w-full">
-                    <thead class="text-[11px] font-semibold tracking-wider uppercase border-y border-slate-200 text-slate-500 bg-slate-50 dark:border-white/10 dark:text-slate-400 dark:bg-white/[0.03]">
-                      <tr>
-                        <th scope="col" class="px-6 py-3 text-xs font-medium tracking-wider text-left text-gray-500 uppercase dark:text-gray-400">
-                          {{ t('package-name') }}
-                        </th>
-                        <th scope="col" class="px-6 py-3 text-xs font-medium tracking-wider text-left text-gray-500 uppercase dark:text-gray-400">
-                          {{ t('status') }}
-                        </th>
-                        <th scope="col" class="px-6 py-3 text-xs font-medium tracking-wider text-left text-gray-500 uppercase dark:text-gray-400">
-                          {{ t('version') }}
-                        </th>
-                        <th scope="col" class="px-6 py-3 text-xs font-medium tracking-wider text-left text-gray-500 uppercase dark:text-gray-400">
-                          {{ t('changelog-whats-new') }}
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody class="divide-y divide-slate-100 dark:divide-white/5">
-                      <tr
-                        v-for="entry in displayComparisons"
-                        :key="entry.name"
-                        class="hover:bg-gray-50 dark:hover:bg-gray-700"
-                        :class="STATUS_STYLES[entry.status].accent"
-                      >
-                        <td class="px-6 py-4 text-sm font-medium text-gray-900 whitespace-nowrap dark:text-gray-100">
-                          <div class="flex items-center gap-2">
-                            <IconPuzzle class="w-4 h-4 text-gray-400" />
-                            {{ entry.name }}
-                            <button
-                              type="button"
-                              class="p-1 transition-colors rounded-md hover:bg-gray-100 dark:hover:bg-gray-600"
-                              :title="t('view-on-npm')"
-                              @click="openNpmPackage(entry.name)"
-                            >
-                              <IconExternalLink class="w-4 h-4 text-gray-400 cursor-pointer hover:text-blue-500 dark:hover:text-blue-400" />
-                            </button>
-                          </div>
-                          <div v-if="!entry.compatible" class="mt-1 space-y-1 text-xs text-red-600 dark:text-red-400">
-                            <p v-if="versionMismatchReason(entry)">
-                              {{ versionMismatchReason(entry) }}
-                            </p>
-                            <p v-else-if="sameVersionReason(entry)" class="text-slate-600 dark:text-slate-300">
-                              {{ sameVersionReason(entry) }}
-                            </p>
-
-                            <p v-if="requestedRangeReason(entry)" class="text-slate-600 dark:text-slate-300">
-                              {{ requestedRangeReason(entry) }}
-                            </p>
-
-                            <p v-if="isSameVersion(entry) && platformChecksumDiffs(entry).length > 0" class="text-slate-600 dark:text-slate-300">
-                              {{ t('dependencies-checksum-same-version-warning') }}
-                            </p>
-
-                            <p v-for="diff in platformChecksumDiffs(entry)" :key="`checksum-${diff.platform}`" class="text-slate-600 dark:text-slate-300">
-                              <span v-if="diff.platform === 'iOS'" :title="`${diff.baseline} → ${diff.candidate}`">
-                                {{ t('dependencies-checksum-diff-ios', { before: hideHash(diff.baseline), after: hideHash(diff.candidate) }) }}
-                              </span>
-                              <span v-else :title="`${diff.baseline} → ${diff.candidate}`">
-                                {{ t('dependencies-checksum-diff-android', { before: hideHash(diff.baseline), after: hideHash(diff.candidate) }) }}
-                              </span>
-                            </p>
-
-                            <p v-if="entry.platformChecksumMetadataChanged" class="text-amber-700 dark:text-amber-300">
-                              {{ t('compat-reason-platform-checksum-metadata') }}
-                            </p>
-                            <p
-                              v-if="entry.platformChecksumMetadataChanged"
-                              data-test="dependencies-cli-checksum-row-hint"
-                              class="text-amber-700 dark:text-amber-300"
-                            >
-                              {{ t('dependencies-cli-checksum-row-hint') }}
-                            </p>
-
-                            <p v-if="filteredReasons(entry).length > 0">
-                              {{ filteredReasons(entry).join(', ') }}
-                            </p>
-                          </div>
-                        </td>
-                        <td class="px-6 py-4 text-sm whitespace-nowrap">
-                          <span class="px-2 py-1 text-xs font-medium rounded-full" :class="STATUS_STYLES[entry.status].pill">
-                            {{ t(`dependencies-status-${entry.status}`) }}
-                          </span>
-                        </td>
-                        <td class="px-6 py-4 text-sm text-gray-500 whitespace-nowrap dark:text-gray-400">
-                          <!-- changed: old → new; added: new only; removed: old only; unchanged: single version -->
-                          <span v-if="entry.status === 'changed'" class="inline-flex items-center gap-2">
-                            <span class="px-2 py-1 text-xs font-medium rounded-full text-slate-600 bg-slate-100 line-through dark:text-slate-300 dark:bg-slate-700">{{ entry.baselineVersion }}</span>
-                            <span class="text-slate-400">→</span>
-                            <span class="px-2 py-1 text-xs font-medium rounded-full text-blue-800 bg-blue-100 dark:text-blue-200 dark:bg-blue-900">{{ entry.candidateVersion }}</span>
-                          </span>
-                          <span v-else-if="entry.status === 'added'" class="px-2 py-1 text-xs font-medium rounded-full text-emerald-800 bg-emerald-100 dark:text-emerald-200 dark:bg-emerald-900">
-                            {{ entry.candidateVersion }}
-                          </span>
-                          <span v-else-if="entry.status === 'removed'" class="px-2 py-1 text-xs font-medium rounded-full text-red-800 bg-red-100 line-through dark:text-red-200 dark:bg-red-900">
-                            {{ entry.baselineVersion }}
-                          </span>
-                          <span v-else class="px-2 py-1 text-xs font-medium rounded-full text-slate-600 bg-slate-100 dark:text-slate-300 dark:bg-slate-700">
-                            {{ entry.candidateVersion }}
-                          </span>
-                        </td>
-                        <td class="px-6 py-4 text-sm whitespace-nowrap">
-                          <PackageChangelogLink v-if="entry.candidateVersion" :name="entry.name" :version="entry.candidateVersion" :from-version="entry.baselineVersion" :plugins="capgoPlugins" />
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-
-                <!-- No baseline selected: plain list of this bundle's packages -->
-                <div v-else-if="!compareVersionId && nativePackages.length > 0 && displayNativePackages.length > 0" class="overflow-x-auto">
-                  <table class="min-w-full">
-                    <thead class="text-[11px] font-semibold tracking-wider uppercase border-y border-slate-200 text-slate-500 bg-slate-50 dark:border-white/10 dark:text-slate-400 dark:bg-white/[0.03]">
-                      <tr>
-                        <th scope="col" class="px-6 py-3 text-xs font-medium tracking-wider text-left text-gray-500 uppercase dark:text-gray-400">
-                          {{ t('package-name') }}
-                        </th>
-                        <th scope="col" class="px-6 py-3 text-xs font-medium tracking-wider text-left text-gray-500 uppercase dark:text-gray-400">
-                          {{ t('version') }}
-                        </th>
-                        <th scope="col" class="px-6 py-3 text-xs font-medium tracking-wider text-left text-gray-500 uppercase dark:text-gray-400">
-                          {{ t('changelog-whats-new') }}
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody class="divide-y divide-slate-100 dark:divide-white/5">
-                      <tr v-for="pkg in displayNativePackages" :key="`${pkg.name}@${pkg.version}`" class="hover:bg-gray-50 dark:hover:bg-gray-700">
-                        <td class="px-6 py-4 text-sm font-medium text-gray-900 whitespace-nowrap dark:text-gray-100">
-                          <div class="flex items-center gap-2">
-                            <IconPuzzle class="w-4 h-4 text-gray-400" />
-                            {{ pkg.name }}
-                            <button
-                              type="button"
-                              class="p-1 transition-colors rounded-md hover:bg-gray-100 dark:hover:bg-gray-600"
-                              :title="t('view-on-npm')"
-                              @click="openNpmPackage(pkg.name)"
-                            >
-                              <IconExternalLink class="w-4 h-4 text-gray-400 cursor-pointer hover:text-blue-500 dark:hover:text-blue-400" />
-                            </button>
-                          </div>
-                        </td>
-                        <td class="px-6 py-4 text-sm text-gray-500 whitespace-nowrap dark:text-gray-400">
-                          <span class="px-2 py-1 text-xs font-medium text-blue-800 bg-blue-100 rounded-full dark:text-blue-200 dark:bg-blue-900">
-                            {{ pkg.version }}
-                          </span>
-                        </td>
-                        <td class="px-6 py-4 text-sm whitespace-nowrap">
-                          <PackageChangelogLink :name="pkg.name" :version="pkg.version" :plugins="capgoPlugins" />
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-
-                <div
-                  v-if="tableLoading"
-                  class="absolute inset-0 flex items-center justify-center bg-white/70 dark:bg-slate-900/70"
-                >
-                  <Spinner size="w-10 h-10" />
+                <div class="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-600 shadow-xs dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-300">
+                  <div class="uppercase tracking-wide">
+                    {{ t('dependencies-unchanged-packages') }}
+                  </div>
+                  <div class="text-lg font-semibold text-slate-900 dark:text-white">
+                    {{ statusCounts.unchanged }}
+                  </div>
                 </div>
               </div>
             </div>
-          </template>
 
-          <div v-else class="flex flex-col items-center justify-center px-4 py-12">
-            <IconPuzzle class="w-16 h-16 mb-4 text-gray-400 dark:text-gray-500" />
-            <h4 class="text-lg font-medium text-gray-900 dark:text-gray-100">
-              {{ t('no-native-dependencies') }}
-            </h4>
-            <p class="mt-1 text-sm text-center text-gray-500 dark:text-gray-400">
-              {{ t('no-native-dependencies-description') }}
+            <!-- Compare load error -->
+            <div
+              v-if="compareVersionId && !tableLoading && compareLoadError"
+              role="alert"
+              data-test="dependencies-compare-error"
+              class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200"
+            >
+              <span>{{ compareLoadError }}</span>
+              <button
+                type="button"
+                class="d-btn d-btn-sm d-btn-outline"
+                data-test="dependencies-compare-retry"
+                @click="retryCompareLoad"
+              >
+                {{ t('retry') }}
+              </button>
+            </div>
+
+            <!-- Compatibility verdict (only meaningful with a baseline selected) -->
+            <div
+              v-if="compareVersionId && !tableLoading && !compareLoadError && comparisons.length > 0"
+              class="rounded-xl border px-4 py-3"
+              :class="compatibilitySummary.compatible
+                ? 'border-emerald-300 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950'
+                : 'border-red-300 bg-red-50 dark:border-red-800 dark:bg-red-950'"
+            >
+              <div class="flex items-center gap-2">
+                <IconCheckCircle v-if="compatibilitySummary.compatible" class="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+                <IconAlertCircle v-else class="w-5 h-5 text-red-600 dark:text-red-400" />
+                <span
+                  class="text-sm font-semibold"
+                  :class="compatibilitySummary.compatible
+                    ? 'text-emerald-900 dark:text-emerald-100'
+                    : 'text-red-900 dark:text-red-100'"
+                >
+                  {{ compatibilitySummary.compatible
+                    ? t('compat-verdict-compatible')
+                    : t('compat-verdict-incompatible', { count: compatibilitySummary.incompatibleCount }) }}
+                </span>
+              </div>
+              <p
+                class="mt-1 text-xs"
+                :class="compatibilitySummary.compatible
+                  ? 'text-emerald-700 dark:text-emerald-300'
+                  : 'text-red-700 dark:text-red-300'"
+              >
+                {{ compatibilitySummary.compatible
+                  ? t('compat-verdict-compatible-detail', { bundle: selectedCompareVersion?.name ?? t('unknown') })
+                  : t('compat-verdict-incompatible-detail') }}
+              </p>
+            </div>
+
+            <p v-if="compareStatusMessage" class="text-xs text-slate-500 dark:text-slate-400">
+              {{ compareStatusMessage }}
+            </p>
+            <p
+              v-if="cliChecksumHint"
+              data-test="dependencies-cli-checksum-hint"
+              class="text-xs text-amber-700 dark:text-amber-300"
+            >
+              {{ cliChecksumHint }}
             </p>
           </div>
+
+          <div class="relative overflow-hidden bg-white border shadow-sm rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+            <div class="px-4 py-3">
+              <FormField
+                v-model="search"
+                :prefix-icon="IconSearch"
+                :placeholder="t('search-by-name')"
+                :aria-label="t('search-by-name')"
+                :disabled="tableLoading"
+                outer-class="mb-0! w-full md:w-96"
+              />
+            </div>
+
+            <div
+              v-if="searchLower && ((compareVersionId && comparisons.length > 0 && displayComparisons.length === 0) || (!compareVersionId && nativePackages.length > 0 && displayNativePackages.length === 0))"
+              class="px-6 py-8 text-sm text-center text-slate-500 dark:text-slate-400"
+            >
+              {{ t('try-a-different-search-term') }}
+            </div>
+
+            <!-- Comparison view: status-aware rows with the candidate→baseline diff -->
+            <div v-else-if="compareVersionId && comparisons.length > 0 && displayComparisons.length > 0" class="overflow-x-auto">
+              <table class="min-w-full">
+                <thead class="text-[11px] font-semibold tracking-wider uppercase border-y border-slate-200 text-slate-500 bg-slate-50 dark:border-white/10 dark:text-slate-400 dark:bg-white/[0.03]">
+                  <tr>
+                    <th scope="col" class="px-6 py-3 text-xs font-medium tracking-wider text-left text-gray-500 uppercase dark:text-gray-400">
+                      {{ t('package-name') }}
+                    </th>
+                    <th scope="col" class="px-6 py-3 text-xs font-medium tracking-wider text-left text-gray-500 uppercase dark:text-gray-400">
+                      {{ t('status') }}
+                    </th>
+                    <th scope="col" class="px-6 py-3 text-xs font-medium tracking-wider text-left text-gray-500 uppercase dark:text-gray-400">
+                      {{ t('version') }}
+                    </th>
+                    <th scope="col" class="px-6 py-3 text-xs font-medium tracking-wider text-left text-gray-500 uppercase dark:text-gray-400">
+                      {{ t('changelog-whats-new') }}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100 dark:divide-white/5">
+                  <tr
+                    v-for="entry in displayComparisons"
+                    :key="entry.name"
+                    class="hover:bg-gray-50 dark:hover:bg-gray-700"
+                    :class="STATUS_STYLES[entry.status].accent"
+                  >
+                    <td class="px-6 py-4 text-sm font-medium text-gray-900 whitespace-nowrap dark:text-gray-100">
+                      <div class="flex items-center gap-2">
+                        <IconPuzzle class="w-4 h-4 text-gray-400" />
+                        {{ entry.name }}
+                        <button
+                          type="button"
+                          class="p-1 transition-colors rounded-md hover:bg-gray-100 dark:hover:bg-gray-600"
+                          :title="t('view-on-npm')"
+                          @click="openNpmPackage(entry.name)"
+                        >
+                          <IconExternalLink class="w-4 h-4 text-gray-400 cursor-pointer hover:text-blue-500 dark:hover:text-blue-400" />
+                        </button>
+                      </div>
+                      <div v-if="!entry.compatible" class="mt-1 space-y-1 text-xs text-red-600 dark:text-red-400">
+                        <p v-if="versionMismatchReason(entry)">
+                          {{ versionMismatchReason(entry) }}
+                        </p>
+                        <p v-else-if="sameVersionReason(entry)" class="text-slate-600 dark:text-slate-300">
+                          {{ sameVersionReason(entry) }}
+                        </p>
+
+                        <p v-if="requestedRangeReason(entry)" class="text-slate-600 dark:text-slate-300">
+                          {{ requestedRangeReason(entry) }}
+                        </p>
+
+                        <p v-if="isSameVersion(entry) && platformChecksumDiffs(entry).length > 0" class="text-slate-600 dark:text-slate-300">
+                          {{ t('dependencies-checksum-same-version-warning') }}
+                        </p>
+
+                        <p v-for="diff in platformChecksumDiffs(entry)" :key="`checksum-${diff.platform}`" class="text-slate-600 dark:text-slate-300">
+                          <span v-if="diff.platform === 'iOS'" :title="`${diff.baseline} → ${diff.candidate}`">
+                            {{ t('dependencies-checksum-diff-ios', { before: hideHash(diff.baseline), after: hideHash(diff.candidate) }) }}
+                          </span>
+                          <span v-else :title="`${diff.baseline} → ${diff.candidate}`">
+                            {{ t('dependencies-checksum-diff-android', { before: hideHash(diff.baseline), after: hideHash(diff.candidate) }) }}
+                          </span>
+                        </p>
+
+                        <p v-if="entry.platformChecksumMetadataChanged" class="text-amber-700 dark:text-amber-300">
+                          {{ t('compat-reason-platform-checksum-metadata') }}
+                        </p>
+                        <p
+                          v-if="entry.platformChecksumMetadataChanged"
+                          data-test="dependencies-cli-checksum-row-hint"
+                          class="text-amber-700 dark:text-amber-300"
+                        >
+                          {{ t('dependencies-cli-checksum-row-hint') }}
+                        </p>
+
+                        <p v-if="filteredReasons(entry).length > 0">
+                          {{ filteredReasons(entry).join(', ') }}
+                        </p>
+                      </div>
+                    </td>
+                    <td class="px-6 py-4 text-sm whitespace-nowrap">
+                      <span class="px-2 py-1 text-xs font-medium rounded-full" :class="STATUS_STYLES[entry.status].pill">
+                        {{ t(`dependencies-status-${entry.status}`) }}
+                      </span>
+                    </td>
+                    <td class="px-6 py-4 text-sm text-gray-500 whitespace-nowrap dark:text-gray-400">
+                      <!-- changed: old → new; added: new only; removed: old only; unchanged: single version -->
+                      <span v-if="entry.status === 'changed'" class="inline-flex items-center gap-2">
+                        <span class="px-2 py-1 text-xs font-medium rounded-full text-slate-600 bg-slate-100 line-through dark:text-slate-300 dark:bg-slate-700">{{ entry.baselineVersion }}</span>
+                        <span class="text-slate-400">→</span>
+                        <span class="px-2 py-1 text-xs font-medium rounded-full text-blue-800 bg-blue-100 dark:text-blue-200 dark:bg-blue-900">{{ entry.candidateVersion }}</span>
+                      </span>
+                      <span v-else-if="entry.status === 'added'" class="px-2 py-1 text-xs font-medium rounded-full text-emerald-800 bg-emerald-100 dark:text-emerald-200 dark:bg-emerald-900">
+                        {{ entry.candidateVersion }}
+                      </span>
+                      <span v-else-if="entry.status === 'removed'" class="px-2 py-1 text-xs font-medium rounded-full text-red-800 bg-red-100 line-through dark:text-red-200 dark:bg-red-900">
+                        {{ entry.baselineVersion }}
+                      </span>
+                      <span v-else class="px-2 py-1 text-xs font-medium rounded-full text-slate-600 bg-slate-100 dark:text-slate-300 dark:bg-slate-700">
+                        {{ entry.candidateVersion }}
+                      </span>
+                    </td>
+                    <td class="px-6 py-4 text-sm whitespace-nowrap">
+                      <PackageChangelogLink v-if="entry.candidateVersion" :name="entry.name" :version="entry.candidateVersion" :from-version="entry.baselineVersion" :plugins="capgoPlugins" />
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- No baseline selected: plain list of this bundle's packages -->
+            <div v-else-if="!compareVersionId && nativePackages.length > 0 && displayNativePackages.length > 0" class="overflow-x-auto">
+              <table class="min-w-full">
+                <thead class="text-[11px] font-semibold tracking-wider uppercase border-y border-slate-200 text-slate-500 bg-slate-50 dark:border-white/10 dark:text-slate-400 dark:bg-white/[0.03]">
+                  <tr>
+                    <th scope="col" class="px-6 py-3 text-xs font-medium tracking-wider text-left text-gray-500 uppercase dark:text-gray-400">
+                      {{ t('package-name') }}
+                    </th>
+                    <th scope="col" class="px-6 py-3 text-xs font-medium tracking-wider text-left text-gray-500 uppercase dark:text-gray-400">
+                      {{ t('version') }}
+                    </th>
+                    <th scope="col" class="px-6 py-3 text-xs font-medium tracking-wider text-left text-gray-500 uppercase dark:text-gray-400">
+                      {{ t('changelog-whats-new') }}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100 dark:divide-white/5">
+                  <tr v-for="pkg in displayNativePackages" :key="`${pkg.name}@${pkg.version}`" class="hover:bg-gray-50 dark:hover:bg-gray-700">
+                    <td class="px-6 py-4 text-sm font-medium text-gray-900 whitespace-nowrap dark:text-gray-100">
+                      <div class="flex items-center gap-2">
+                        <IconPuzzle class="w-4 h-4 text-gray-400" />
+                        {{ pkg.name }}
+                        <button
+                          type="button"
+                          class="p-1 transition-colors rounded-md hover:bg-gray-100 dark:hover:bg-gray-600"
+                          :title="t('view-on-npm')"
+                          @click="openNpmPackage(pkg.name)"
+                        >
+                          <IconExternalLink class="w-4 h-4 text-gray-400 cursor-pointer hover:text-blue-500 dark:hover:text-blue-400" />
+                        </button>
+                      </div>
+                    </td>
+                    <td class="px-6 py-4 text-sm text-gray-500 whitespace-nowrap dark:text-gray-400">
+                      <span class="px-2 py-1 text-xs font-medium text-blue-800 bg-blue-100 rounded-full dark:text-blue-200 dark:bg-blue-900">
+                        {{ pkg.version }}
+                      </span>
+                    </td>
+                    <td class="px-6 py-4 text-sm whitespace-nowrap">
+                      <PackageChangelogLink :name="pkg.name" :version="pkg.version" :plugins="capgoPlugins" />
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div
+              v-if="tableLoading"
+              class="absolute inset-0 flex items-center justify-center bg-white/70 dark:bg-slate-900/70"
+            >
+              <Spinner size="w-10 h-10" />
+            </div>
+          </div>
+        </template>
+
+        <div v-else class="flex flex-col items-center justify-center px-4 py-12 bg-white border shadow-sm rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+          <IconPuzzle class="w-16 h-16 mb-4 text-gray-400 dark:text-gray-500" />
+          <h4 class="text-lg font-medium text-gray-900 dark:text-gray-100">
+            {{ t('no-native-dependencies') }}
+          </h4>
+          <p class="mt-1 text-sm text-center text-gray-500 dark:text-gray-400">
+            {{ t('no-native-dependencies-description') }}
+          </p>
         </div>
       </div>
     </div>

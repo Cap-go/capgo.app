@@ -493,185 +493,180 @@ watch(
   <div>
     <PageLoader v-if="loading" />
     <div v-else-if="version">
-      <div class="w-full h-full px-0 pt-0 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-8 lg:px-8 max-w-9xl max-h-fit">
-        <div class="flex flex-col overflow-hidden overflow-y-auto bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
-          <div class="px-4 py-5 border-b border-slate-200 dark:border-slate-700 sm:px-6">
-            <h3 class="text-lg font-medium leading-6 text-gray-900 dark:text-gray-100">
-              {{ t('manifest') }}
-            </h3>
-            <p class="mt-1 text-sm text-slate-600 dark:text-slate-300">
-              {{ t('manifest-description') }}
-            </p>
-          </div>
+      <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 overflow-y-auto sm:px-6 md:pt-6 lg:px-8 max-w-9xl max-h-fit">
+        <PageHeader
+          size="lg"
+          :title="t('manifest')"
+          :description="t('manifest-description')"
+        />
 
-          <div
-            v-if="manifestLoadError"
-            role="alert"
-            data-test="manifest-load-error"
-            class="m-4 flex flex-col items-center justify-center gap-3 rounded-lg border border-red-200 bg-red-50 p-6 text-center text-sm text-red-800 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200"
+        <div
+          v-if="manifestLoadError"
+          role="alert"
+          data-test="manifest-load-error"
+          class="flex flex-col items-center justify-center gap-3 rounded-xl border border-red-200 bg-red-50 p-6 text-center text-sm text-red-800 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200"
+        >
+          <p>{{ manifestLoadError }}</p>
+          <button
+            type="button"
+            class="d-btn d-btn-sm d-btn-outline"
+            data-test="manifest-load-retry"
+            @click="reloadManifest"
           >
-            <p>{{ manifestLoadError }}</p>
-            <button
-              type="button"
-              class="d-btn d-btn-sm d-btn-outline"
-              data-test="manifest-load-retry"
-              @click="reloadManifest"
-            >
-              {{ t('retry') }}
-            </button>
-          </div>
-
-          <div v-else-if="isLoadingManifest && manifestEntries.length === 0" data-test="manifest-loading" class="flex items-center justify-center px-4 py-12">
-            <Spinner />
-          </div>
-
-          <div v-else-if="manifestEntries.length === 0" class="flex flex-col items-center justify-center px-4 py-12">
-            <IconAlertCircle class="w-16 h-16 mb-4 text-amber-500" />
-            <h4 class="text-lg font-medium text-gray-900 dark:text-gray-100">
-              {{ t('no-manifest-bundle') }}
-            </h4>
-            <p class="mt-2 max-w-xl text-center text-sm text-slate-600 dark:text-slate-300">
-              {{ t('manifest-no-manifest-body') }}
-            </p>
-            <div class="mt-6 w-full max-w-xl rounded-lg border border-slate-200 bg-slate-50 p-4 text-left text-sm text-slate-700 dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-200">
-              <div class="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                {{ t('manifest-delta-command-label') }}
-              </div>
-              <div class="mt-2 rounded-md bg-white px-3 py-2 font-mono text-xs text-slate-800 shadow-sm dark:bg-slate-950 dark:text-slate-100">
-                {{ deltaUploadCommand }}
-              </div>
-              <div class="mt-4 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                {{ t('manifest-direct-update-config') }}
-              </div>
-              <pre class="mt-2 overflow-x-auto rounded-md bg-white px-3 py-2 text-xs font-mono text-slate-800 shadow-sm dark:bg-slate-950 dark:text-slate-100">{{ directUpdateConfigSnippet }}</pre>
-            </div>
-            <a
-              class="mt-4 text-sm font-medium text-emerald-600 hover:underline dark:text-emerald-400"
-              :href="differentialsDocUrl"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {{ t('manifest-docs-link') }}
-            </a>
-          </div>
-
-          <template v-else>
-            <div class="px-4 pt-4 pb-3 border-b border-slate-200 dark:border-slate-700">
-              <div class="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-                <BundleCompareSelect
-                  v-model="selectedCompareVersion"
-                  :app-id="packageId"
-                  :current-version-id="id"
-                  :label="t('manifest-compare-label')"
-                  :none-label="t('manifest-compare-none')"
-                  :latest-label="t('manifest-compare-latest')"
-                  :results-label="t('manifest-compare-results')"
-                  :search-placeholder="t('search-by-name-or-bundle-id')"
-                  :no-results-label="t('no-versions-found')"
-                  :disabled="loading"
-                  :show-spinner="tableLoading"
-                />
-
-                <!-- Summary cards: show different layout when comparing vs not -->
-                <div v-if="!compareVersionId" class="grid w-full grid-cols-2 gap-4 text-right md:w-auto md:text-left">
-                  <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-300">
-                    <div class="uppercase tracking-wide">
-                      {{ t('manifest-summary-files') }}
-                    </div>
-                    <div class="text-lg font-semibold text-slate-900 dark:text-white">
-                      {{ manifestEntries.length }}
-                    </div>
-                  </div>
-                  <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-300">
-                    <div class="uppercase tracking-wide">
-                      {{ t('size') }}
-                    </div>
-                    <div class="text-lg font-semibold text-slate-900 dark:text-white">
-                      {{ totalBundleSizeLabel }}
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Comparison mode: show download vs unchanged stats -->
-                <div v-else-if="!compareLoadError" class="grid w-full grid-cols-2 gap-3 text-right md:w-auto md:grid-cols-4 md:text-left">
-                  <!-- To download -->
-                  <div class="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                    <div class="uppercase tracking-wide">
-                      {{ t('manifest-to-download') }}
-                    </div>
-                    <div class="text-lg font-semibold text-emerald-900 dark:text-emerald-100">
-                      {{ diffEntries.length }} {{ t('manifest-files-short') }}
-                    </div>
-                    <div class="text-sm font-medium">
-                      {{ downloadSizeLabel }}
-                    </div>
-                  </div>
-                  <!-- Already cached / unchanged -->
-                  <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-300">
-                    <div class="uppercase tracking-wide">
-                      {{ t('manifest-already-cached') }}
-                    </div>
-                    <div class="text-lg font-semibold text-slate-900 dark:text-white">
-                      {{ unchangedEntries.length }} {{ t('manifest-files-short') }}
-                    </div>
-                    <div class="text-sm font-medium">
-                      {{ unchangedSizeLabel }}
-                    </div>
-                  </div>
-                  <!-- Total bundle -->
-                  <div class="col-span-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-500 dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-400 md:col-span-2">
-                    <div class="uppercase tracking-wide">
-                      {{ t('manifest-total-bundle') }}
-                    </div>
-                    <div class="text-base font-semibold text-slate-700 dark:text-slate-200">
-                      {{ manifestEntries.length }} {{ t('manifest-files-short') }} · {{ totalBundleSizeLabel }}
-                    </div>
-                  </div>
-                </div>
-              </div>
-              <div
-                v-if="compareVersionId && !tableLoading && compareLoadError"
-                role="alert"
-                data-test="manifest-compare-error"
-                class="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200"
-              >
-                <span>{{ compareLoadError }}</span>
-                <button
-                  type="button"
-                  class="d-btn d-btn-sm d-btn-outline"
-                  data-test="manifest-compare-retry"
-                  @click="retryCompareManifest"
-                >
-                  {{ t('retry') }}
-                </button>
-              </div>
-              <p v-if="compareStatusMessage" class="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                {{ compareStatusMessage }}
-              </p>
-              <p v-if="selectedCompareVersion && !compareLoadError" class="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                {{ t('manifest-download-estimate-note') }}
-              </p>
-            </div>
-
-            <div v-if="!compareLoadError" class="px-2 pb-2 relative">
-              <DataTable
-                v-model:search="search" v-model:current-page="currentPage" v-model:columns="columns"
-                :total="total" :element-list="sortedEntries"
-                :is-loading="tableLoading"
-                :auto-reload="false"
-                :search-placeholder="t('search-by-name')"
-                @reload="reloadManifest"
-                @reset="reloadManifest"
-              />
-              <div
-                v-if="tableLoading"
-                class="absolute inset-0 flex items-center justify-center bg-white/70 dark:bg-slate-900/70"
-              >
-                <Spinner size="w-10 h-10" />
-              </div>
-            </div>
-          </template>
+            {{ t('retry') }}
+          </button>
         </div>
+
+        <div v-else-if="isLoadingManifest && manifestEntries.length === 0" data-test="manifest-loading" class="flex items-center justify-center px-4 py-12 bg-white border shadow-sm rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+          <Spinner />
+        </div>
+
+        <div v-else-if="manifestEntries.length === 0" class="flex flex-col items-center justify-center px-4 py-12 bg-white border shadow-sm rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+          <IconAlertCircle class="w-16 h-16 mb-4 text-amber-500" />
+          <h4 class="text-lg font-medium text-gray-900 dark:text-gray-100">
+            {{ t('no-manifest-bundle') }}
+          </h4>
+          <p class="mt-2 max-w-xl text-center text-sm text-slate-600 dark:text-slate-300">
+            {{ t('manifest-no-manifest-body') }}
+          </p>
+          <div class="mt-6 w-full max-w-xl rounded-lg border border-slate-200 bg-slate-50 p-4 text-left text-sm text-slate-700 dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-200">
+            <div class="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              {{ t('manifest-delta-command-label') }}
+            </div>
+            <div class="mt-2 rounded-md bg-white px-3 py-2 font-mono text-xs text-slate-800 shadow-sm dark:bg-slate-950 dark:text-slate-100">
+              {{ deltaUploadCommand }}
+            </div>
+            <div class="mt-4 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              {{ t('manifest-direct-update-config') }}
+            </div>
+            <pre class="mt-2 overflow-x-auto rounded-md bg-white px-3 py-2 text-xs font-mono text-slate-800 shadow-sm dark:bg-slate-950 dark:text-slate-100">{{ directUpdateConfigSnippet }}</pre>
+          </div>
+          <a
+            class="mt-4 text-sm font-medium text-emerald-600 hover:underline dark:text-emerald-400"
+            :href="differentialsDocUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {{ t('manifest-docs-link') }}
+          </a>
+        </div>
+
+        <template v-else>
+          <div class="space-y-3">
+            <div class="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+              <BundleCompareSelect
+                v-model="selectedCompareVersion"
+                :app-id="packageId"
+                :current-version-id="id"
+                :label="t('manifest-compare-label')"
+                :none-label="t('manifest-compare-none')"
+                :latest-label="t('manifest-compare-latest')"
+                :results-label="t('manifest-compare-results')"
+                :search-placeholder="t('search-by-name-or-bundle-id')"
+                :no-results-label="t('no-versions-found')"
+                :disabled="loading"
+                :show-spinner="tableLoading"
+              />
+
+              <!-- Summary cards: show different layout when comparing vs not -->
+              <div v-if="!compareVersionId" class="grid w-full grid-cols-2 gap-3 text-right md:w-auto md:text-left">
+                <div class="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600 shadow-xs dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-300">
+                  <div class="uppercase tracking-wide">
+                    {{ t('manifest-summary-files') }}
+                  </div>
+                  <div class="text-lg font-semibold text-slate-900 dark:text-white">
+                    {{ manifestEntries.length }}
+                  </div>
+                </div>
+                <div class="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600 shadow-xs dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-300">
+                  <div class="uppercase tracking-wide">
+                    {{ t('size') }}
+                  </div>
+                  <div class="text-lg font-semibold text-slate-900 dark:text-white">
+                    {{ totalBundleSizeLabel }}
+                  </div>
+                </div>
+              </div>
+
+              <!-- Comparison mode: show download vs unchanged stats -->
+              <div v-else-if="!compareLoadError" class="grid w-full grid-cols-2 gap-3 text-right md:w-auto md:grid-cols-4 md:text-left">
+                <!-- To download -->
+                <div class="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                  <div class="uppercase tracking-wide">
+                    {{ t('manifest-to-download') }}
+                  </div>
+                  <div class="text-lg font-semibold text-emerald-900 dark:text-emerald-100">
+                    {{ diffEntries.length }} {{ t('manifest-files-short') }}
+                  </div>
+                  <div class="text-sm font-medium">
+                    {{ downloadSizeLabel }}
+                  </div>
+                </div>
+                <!-- Already cached / unchanged -->
+                <div class="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-600 shadow-xs dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-300">
+                  <div class="uppercase tracking-wide">
+                    {{ t('manifest-already-cached') }}
+                  </div>
+                  <div class="text-lg font-semibold text-slate-900 dark:text-white">
+                    {{ unchangedEntries.length }} {{ t('manifest-files-short') }}
+                  </div>
+                  <div class="text-sm font-medium">
+                    {{ unchangedSizeLabel }}
+                  </div>
+                </div>
+                <!-- Total bundle -->
+                <div class="col-span-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-500 shadow-xs dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-400 md:col-span-2">
+                  <div class="uppercase tracking-wide">
+                    {{ t('manifest-total-bundle') }}
+                  </div>
+                  <div class="text-base font-semibold text-slate-700 dark:text-slate-200">
+                    {{ manifestEntries.length }} {{ t('manifest-files-short') }} · {{ totalBundleSizeLabel }}
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div
+              v-if="compareVersionId && !tableLoading && compareLoadError"
+              role="alert"
+              data-test="manifest-compare-error"
+              class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200"
+            >
+              <span>{{ compareLoadError }}</span>
+              <button
+                type="button"
+                class="d-btn d-btn-sm d-btn-outline"
+                data-test="manifest-compare-retry"
+                @click="retryCompareManifest"
+              >
+                {{ t('retry') }}
+              </button>
+            </div>
+            <p v-if="compareStatusMessage" class="text-xs text-slate-500 dark:text-slate-400">
+              {{ compareStatusMessage }}
+            </p>
+            <p v-if="selectedCompareVersion && !compareLoadError" class="text-xs text-slate-500 dark:text-slate-400">
+              {{ t('manifest-download-estimate-note') }}
+            </p>
+          </div>
+
+          <div v-if="!compareLoadError" class="relative overflow-hidden bg-white border shadow-sm rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+            <DataTable
+              v-model:search="search" v-model:current-page="currentPage" v-model:columns="columns"
+              :total="total" :element-list="sortedEntries"
+              :is-loading="tableLoading"
+              :auto-reload="false"
+              :search-placeholder="t('search-by-name')"
+              @reload="reloadManifest"
+              @reset="reloadManifest"
+            />
+            <div
+              v-if="tableLoading"
+              class="absolute inset-0 flex items-center justify-center bg-white/70 dark:bg-slate-900/70"
+            >
+              <Spinner size="w-10 h-10" />
+            </div>
+          </div>
+        </template>
       </div>
     </div>
     <EmptyState
