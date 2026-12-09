@@ -12,8 +12,8 @@ import IconSortDown from '~icons/lucide/chevron-down'
 import IconSortUp from '~icons/lucide/chevron-up'
 import IconSort from '~icons/lucide/chevrons-up-down'
 import IconFilter from '~icons/system-uicons/filtering'
-import IconReload from '~icons/tabler/reload'
 import FormField from '~/components/forms/FormField.vue'
+import RefreshButton from '~/components/RefreshButton.vue'
 import { useConsole } from '~/services/console'
 import { formatDate } from '~/services/date'
 import { useDialogV2Store } from '~/stores/dialogv2'
@@ -543,12 +543,15 @@ onUnmounted(() => {
 <template>
   <div class="pb-4 md:pb-0">
     <div class="flex items-start justify-between p-3 pb-4 overflow-visible md:items-center">
-      <div class="flex h-10 md:mb-0">
-        <button class="d-btn d-btn-outline mr-2 px-3 font-medium" type="button" :aria-label="t('reload')" @click="refreshData">
-          <IconReload v-if="!isLoading" class="m-1 md:mr-2" />
-          <Spinner v-else size="w-[16.8px] h-[16.8px] m-1 mr-2" />
-          <span class="hidden text-sm md:block">{{ t('reload') }}</span>
-        </button>
+      <div class="flex h-10 items-center md:mb-0">
+        <RefreshButton
+          size="sm"
+          hide-label-on-mobile
+          class="mr-2"
+          :label="t('reload')"
+          :loading="isLoading"
+          @click="refreshData"
+        />
       </div>
 
       <!-- Filter Dropdown - same design as LogTable -->

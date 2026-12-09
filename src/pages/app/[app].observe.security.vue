@@ -46,7 +46,7 @@ watch(appRouteId, async (nextId) => {
 </script>
 
 <template>
-  <AppPageFrame card :found="!!app" :loading="isLoading">
+  <AppPageFrame :found="!!app" :loading="isLoading">
     <SecurityUpdatesFeedPanel :app-id="id" />
   </AppPageFrame>
 </template>

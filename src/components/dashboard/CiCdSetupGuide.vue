@@ -1303,10 +1303,14 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
           <template v-else-if="statusError">{{ t('cicd-guide-status-error') }}</template>
           <template v-else>{{ t(product === 'ota' ? 'cicd-guide-waiting-ota' : 'cicd-guide-waiting-builder') }}</template>
         </span>
-        <button v-if="!detectedAt" type="button" class="d-btn d-btn-ghost d-btn-sm min-h-9 text-sky-700 dark:text-azure-300" :disabled="statusLoading" data-test="cicd-detection-refresh" @click="refreshStatus">
-          <IconRefresh class="h-4 w-4" :class="{ 'motion-safe:animate-spin': statusLoading }" aria-hidden="true" />
-          {{ t('cicd-guide-refresh') }}
-        </button>
+        <RefreshButton
+          v-if="!detectedAt"
+          size="sm"
+          :label="t('cicd-guide-refresh')"
+          :loading="statusLoading"
+          data-test="cicd-detection-refresh"
+          @click="refreshStatus"
+        />
       </output>
       <div class="mt-3 flex flex-wrap gap-2">
         <RouterLink :to="`/app/${encodeURIComponent(appId)}/${product === 'ota' ? 'bundles' : 'builds'}`" :class="secondaryLinkClass">

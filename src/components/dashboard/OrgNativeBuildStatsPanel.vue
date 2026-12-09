@@ -209,9 +209,10 @@ const kpis = computed(() => [
         class="flex flex-col items-center justify-center h-40 gap-3 text-slate-500 dark:text-slate-400"
       >
         <p>{{ t('native-build-stats-load-error') }}</p>
-        <button type="button" class="d-btn d-btn-sm d-btn-primary" @click="reloadTrigger++">
-          {{ t('refresh') }}
-        </button>
+        <RefreshButton
+          :loading="summaryLoading"
+          @click="reloadTrigger++"
+        />
       </div>
       <div
         v-else-if="appSummaries.length === 0"

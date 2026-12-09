@@ -13,7 +13,10 @@ const { id, app, isLoading } = useAppPage({
 
 <template>
   <AppPageFrame :found="!!app" :loading="isLoading">
-    <AccessTable :app-id="id" />
+    <div class="space-y-5">
+      <PageHeader size="lg" :title="t('app-access-control')" class="px-4 pt-4 sm:px-0 md:pt-0" />
+      <AccessTable :app-id="id" />
+    </div>
   </AppPageFrame>
 </template>
 

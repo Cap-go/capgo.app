@@ -14,7 +14,10 @@ const { id, app, isLoading } = useAppPage({
 
 <template>
   <AppPageFrame :found="!!app" :loading="isLoading">
-    <BuildTable v-if="app && id" :key="`history-${id}`" :app-id="id" />
+    <div v-if="app && id" class="space-y-5">
+      <PageHeader size="lg" :title="t('build-history-tab')" class="px-4 pt-4 sm:px-0 md:pt-0" />
+      <BuildTable :key="`history-${id}`" :app-id="id" />
+    </div>
   </AppPageFrame>
 </template>
 

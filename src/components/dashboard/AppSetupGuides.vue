@@ -46,7 +46,7 @@ const linkClass = 'inline-flex min-h-11 items-center gap-2 rounded-lg px-3 py-2 
 </script>
 
 <template>
-  <section class="rounded-xl border border-slate-200 p-4 dark:border-slate-700" data-test="app-setup-guides" :aria-label="t('app-setup-guides-title')">
+  <section class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs dark:border-white/10 dark:bg-slate-800/60" data-test="app-setup-guides" :aria-label="t('app-setup-guides-title')">
     <h3 class="text-lg font-semibold text-slate-900 dark:text-white">
       {{ t('app-setup-guides-title') }}
     </h3>

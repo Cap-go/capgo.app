@@ -234,6 +234,20 @@ declare module 'vue-router/auto-routes' {
       { app: ParamValue<false> },
       | never
     >,
+    '/app/[app].notifications.api': RouteRecordInfo<
+      '/app/[app].notifications.api',
+      '/app/:app/notifications/api',
+      { app: ParamValue<true> },
+      { app: ParamValue<false> },
+      | never
+    >,
+    '/app/[app].notifications.broadcasts': RouteRecordInfo<
+      '/app/[app].notifications.broadcasts',
+      '/app/:app/notifications/broadcasts',
+      { app: ParamValue<true> },
+      { app: ParamValue<false> },
+      | never
+    >,
     '/app/[app].observe.compatibility': RouteRecordInfo<
       '/app/[app].observe.compatibility',
       '/app/:app/observe/compatibility',
@@ -900,6 +914,22 @@ declare module 'vue-router/auto-routes' {
     'src/pages/app/[app].notifications.vue': {
       routes:
         | '/app/[app].notifications'
+      views:
+        | never
+      pathParamNames:
+        | 'app'
+    }
+    'src/pages/app/[app].notifications.api.vue': {
+      routes:
+        | '/app/[app].notifications.api'
+      views:
+        | never
+      pathParamNames:
+        | 'app'
+    }
+    'src/pages/app/[app].notifications.broadcasts.vue': {
+      routes:
+        | '/app/[app].notifications.broadcasts'
       views:
         | never
       pathParamNames:

@@ -669,8 +669,9 @@ watchEffect(async () => {
   <div>
     <div v-if="app || isLoading || eventsLoadFailed">
       <div>
-        <div class="w-full h-full px-4 pt-4 mx-auto mb-8 overflow-y-auto sm:px-6 lg:px-8 max-w-9xl max-h-fit">
-          <div class="flex flex-col gap-4">
+        <div class="w-full h-full px-4 pt-4 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-6 lg:px-8 max-w-9xl max-h-fit">
+          <div class="flex flex-col gap-5">
+            <PageHeader size="lg" :title="t('compatibility')" />
             <div class="flex flex-wrap items-center justify-between gap-3">
               <ObserveViewSwitch v-if="app" page="compatibility" :model-value="compatibilityView" />
               <label v-if="compatibilityView === 'events'" class="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">

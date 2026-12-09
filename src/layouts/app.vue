@@ -16,6 +16,7 @@ import { buildTabs } from '~/constants/buildTabs'
 import { bundleTabs } from '~/constants/bundleTabs'
 import { channelTabs } from '~/constants/channelTabs'
 import { deviceTabs } from '~/constants/deviceTabs'
+import { notificationTabs } from '~/constants/notificationTabs'
 import { observeTabs } from '~/constants/observeTabs'
 import { useOrganizationStore } from '~/stores/organization'
 
@@ -156,7 +157,7 @@ const isOnSettingsPage = computed(() => {
 // the org is unpaid, which never explains why. On those routes the layout shows
 // a clear unpaid state instead: it names the reason and links to the plans page.
 const isUnpaidStateRoute = computed(() => {
-  return /^\/app\/[^/]+\/(?:bundles|channels|devices|builds|notifications)\/?$/.test(route.path)
+  return /^\/app\/[^/]+\/(?:bundles|channels|devices|builds|notifications(?:\/(?:broadcasts|api))?)\/?$/.test(route.path)
 })
 
 // Replace the page with the unpaid state when the org is unpaid and the route
@@ -227,6 +228,8 @@ const appSectionType = computed(() => {
     return 'settings'
   if (/^\/app\/[^/]+\/builds(?:\/|$)/.test(route.path))
     return 'builds'
+  if (/^\/app\/[^/]+\/notifications(?:\/|$)/.test(route.path))
+    return 'notifications'
   return null
 })
 
@@ -243,6 +246,8 @@ const secondaryTabBasePath = computed(() => {
     return `/app/${appRouteSegment.value}/settings`
   if (secondaryTabType.value === 'builds')
     return `/app/${appRouteSegment.value}/builds`
+  if (secondaryTabType.value === 'notifications')
+    return `/app/${appRouteSegment.value}/notifications`
   return ''
 })
 
@@ -254,6 +259,7 @@ const tabsConfig: Record<string, Tab[]> = {
   observe: observeTabs,
   settings: appSettingsTabs,
   builds: buildTabs,
+  notifications: notificationTabs,
 }
 
 // Generate secondary tabs with full paths for the current resource or app section

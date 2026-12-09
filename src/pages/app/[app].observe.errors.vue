@@ -422,8 +422,9 @@ watch(() => [
 <template>
   <div>
     <PageLoader v-if="isLoading" />
-    <div v-else-if="app" class="w-full h-full px-4 pt-4 mx-auto mb-8 sm:px-6 lg:px-8 max-w-9xl max-h-fit">
-      <div class="flex flex-col gap-4">
+    <div v-else-if="app" class="w-full h-full px-4 pt-4 mx-auto mb-8 sm:px-6 md:pt-6 lg:px-8 max-w-9xl max-h-fit">
+      <div class="flex flex-col gap-5">
+        <PageHeader size="lg" :title="t('observe-tab-errors')" />
         <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div class="flex flex-wrap items-center min-w-0 gap-x-3 gap-y-2">
             <label :for="versionFilterId" class="sr-only">{{ t('version') }}</label>

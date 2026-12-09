@@ -59,7 +59,7 @@ watch(() => props.appId, () => {
 </script>
 
 <template>
-  <section class="space-y-6 p-4 sm:p-6" data-testid="security-updates-feed">
+  <section class="space-y-6 px-4 py-4 sm:px-0 md:py-0" data-testid="security-updates-feed">
     <header class="space-y-2">
       <div class="flex items-center gap-2 text-slate-900 dark:text-white">
         <IconShieldAlert class="h-6 w-6 text-azure-500" aria-hidden="true" />
@@ -101,7 +101,7 @@ watch(() => props.appId, () => {
 
     <div
       v-else
-      class="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center dark:border-white/15 dark:bg-slate-900/40"
+      class="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center shadow-xs dark:border-white/15 dark:bg-slate-800/60"
       data-testid="security-updates-empty"
     >
       <p class="text-sm text-slate-700 dark:text-slate-200">

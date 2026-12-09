@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import ArrowPathIconSolid from '~icons/heroicons/arrow-path-solid'
 import BanknotesIcon from '~icons/heroicons/banknotes'
 import CalendarDaysIcon from '~icons/heroicons/calendar-days'
 import ChartBarIcon from '~icons/heroicons/chart-bar'
+import RefreshButton from '~/components/RefreshButton.vue'
 
 const props = defineProps({
   useBillingPeriod: { type: Boolean, default: false },
@@ -91,15 +91,13 @@ function setLast30Days() {
     </div>
 
     <!-- Reload -->
-    <button
-      type="button"
-      class="flex items-center justify-center w-8 h-8 text-gray-700 transition-colors bg-white rounded-md shadow-sm cursor-pointer sm:w-9 sm:h-9 dark:text-gray-200 dark:bg-gray-700 hover:text-gray-900 hover:bg-gray-50 focus:ring-2 focus:ring-blue-500 focus:outline-none dark:hover:bg-gray-600 dark:hover:text-white dark:focus:ring-blue-400"
-      :aria-label="t('reload')"
-      :class="{ 'opacity-60 cursor-not-allowed': props.isRefreshing }"
-      :disabled="props.isRefreshing"
+    <RefreshButton
+      size="sm"
+      variant="embedded"
+      icon-only
+      :label="t('reload')"
+      :loading="props.isRefreshing"
       @click="emit('reload')"
-    >
-      <ArrowPathIconSolid class="w-4 h-4" :class="{ 'animate-spin': props.isRefreshing }" />
-    </button>
+    />
   </div>
 </template>

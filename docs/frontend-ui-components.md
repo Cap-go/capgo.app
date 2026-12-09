@@ -92,6 +92,7 @@ Before creating a new `.vue` component in `src/components/`:
 | Lazy-loaded Chart.js components | `src/components/dashboard/lazyCharts.ts` | Always import `Bar`, `Line`, etc. from `lazyCharts.ts` to keep initial bundles small. |
 | Scrollable horizontal chart legend | `src/components/dashboard/ChartLegend.vue` + `chartLegend.ts` | Use with multi-series app/channel charts. |
 | Day-window segmented control (`1d` / `3d` / `7d` / `30d`) | `src/components/dashboard/PeriodDaySelector.vue` + `src/composables/usePeriodDaysQuery.ts` | Reuse instead of writing a custom period pill bar. |
+| Refresh / reload toolbar button | `src/components/RefreshButton.vue` | Unified quiet-surface refresh control (`size`: `'md'` matches `PeriodDaySelector` height, `'sm'` matches compact/table toolbars; `variant`: `'surface'` \| `'embedded'`; `iconOnly`, `hideLabelOnMobile`, `loading`, `label`). Reuse instead of hand-coding `d-btn-outline` refresh buttons. |
 | Billing-period vs 30-day & daily vs cumulative chart controls | `src/components/dashboard/BuildChartControls.vue` | Reuse/extend for billing-cycle analytics toolbars. |
 | Single KPI summary tile (title, formatted number, delta badge, subtitle, loading state) | `src/components/dashboard/NativeDeviceMetricCard.vue` | Extend (e.g., string values/slots) rather than hand-coding another `p-4 bg-white border rounded-xl` KPI tile. |
 | Scoped async request loading/refreshing/error state | `src/composables/useDashboardRequestState.ts` | Prevents stale response races across org/app/period switches. |

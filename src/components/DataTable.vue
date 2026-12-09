@@ -24,9 +24,9 @@ import IconSortUp from '~icons/lucide/chevron-up'
 import IconSort from '~icons/lucide/chevrons-up-down'
 import IconDownload from '~icons/lucide/download'
 import IconFilter from '~icons/system-uicons/filtering'
-import IconReload from '~icons/tabler/reload'
 import FilterModal from '~/components/FilterModal.vue'
 import FormField from '~/components/forms/FormField.vue'
+import RefreshButton from '~/components/RefreshButton.vue'
 import { RenderCell } from '~/components/RenderCell'
 import { createClearedFilters } from '~/composables/useFilterModal'
 
@@ -557,17 +557,13 @@ const paginationClass = computed(() => props.mobileFixedPagination
   <div class="native-table-pad pb-4 overflow-x-auto md:pb-0">
     <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-3 overflow-visible md:flex-nowrap">
       <div class="flex h-10 shrink-0 items-center gap-2">
-        <button
-          class="d-btn d-btn-outline h-9 min-h-9 gap-2 px-3 text-sm font-medium rounded-lg"
-          type="button"
-          :aria-label="t('reload')"
-          :title="t('reload')"
+        <RefreshButton
+          size="sm"
+          hide-label-on-mobile
+          :label="t('reload')"
+          :loading="isReloading"
           @click="handleResetClick"
-        >
-          <IconReload v-if="!isReloading" class="w-4 h-4" />
-          <Spinner v-else size="w-4 h-4" />
-          <span class="hidden text-sm md:block">{{ t("reload") }}</span>
-        </button>
+        />
         <div
           v-if="exportable"
           class="d-dropdown"

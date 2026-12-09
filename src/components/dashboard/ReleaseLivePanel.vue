@@ -8,8 +8,8 @@ import { useRoute, useRouter } from 'vue-router'
 import IconAlertCircle from '~icons/lucide/alert-circle'
 import IconChevronDown from '~icons/lucide/chevron-down'
 import IconInfo from '~icons/lucide/info'
-import IconRefresh from '~icons/lucide/refresh-cw'
 import { Bar } from '~/components/dashboard/lazyCharts'
+import RefreshButton from '~/components/RefreshButton.vue'
 import Spinner from '~/components/Spinner.vue'
 import { buildDemoReleaseLive, formatLegacyPluginVersions, RELEASE_LIVE_POLL_INTERVAL_MS, useReleaseLive } from '~/composables/useReleaseLive'
 import { changelogLocation } from '~/services/changelog'
@@ -481,16 +481,14 @@ watch(() => props.appId, () => {
             </select>
             <IconChevronDown class="absolute w-3.5 h-3.5 -translate-y-1/2 pointer-events-none right-2 top-1/2 text-gray-400" aria-hidden="true" />
           </label>
-          <button
-            type="button"
-            class="flex items-center justify-center w-9 h-9 transition-colors rounded-md cursor-pointer shrink-0 text-gray-600 hover:bg-white hover:text-gray-900 hover:shadow-sm disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-white"
-            :disabled="loading || forceDemo"
-            :aria-label="t('refresh')"
-            :title="t('refresh')"
+          <RefreshButton
+            size="sm"
+            variant="embedded"
+            icon-only
+            :loading="loading"
+            :disabled="forceDemo"
             @click="refresh"
-          >
-            <IconRefresh class="w-4 h-4" :class="{ 'animate-spin': loading }" />
-          </button>
+          />
         </div>
       </div>
     </div>
