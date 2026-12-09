@@ -1,8 +1,9 @@
-import type { BreadcrumbOption, BreadcrumbSegment } from '~/components/comp_def'
+import type { BreadcrumbFooterAction, BreadcrumbOption, BreadcrumbSegment } from '~/components/comp_def'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import IconLayoutGrid from '~icons/lucide/layout-grid'
+import IconPlus from '~icons/lucide/plus'
 import IconSettings from '~icons/lucide/settings'
 import { useAppSectionNav } from '~/composables/useAppSectionNav'
 import { useSettingsNav } from '~/composables/useSettingsNav'
@@ -11,8 +12,9 @@ import { dashboardTabLocation, dashboardTabs, getDashboardTabFromRoute } from '~
 import { isChangelogProduct } from '~/services/changelog'
 import { useDisplayStore } from '~/stores/display'
 import { useOrganizationStore } from '~/stores/organization'
+import { useSettingsPermissionsStore } from '~/stores/settingsPermissions'
 
-export type { BreadcrumbOption, BreadcrumbSegment }
+export type { BreadcrumbFooterAction, BreadcrumbOption, BreadcrumbSegment }
 
 function formatLabel(raw: string): string {
   if (!raw)
@@ -56,8 +58,14 @@ export function useBreadcrumbs() {
   const router = useRouter()
   const displayStore = useDisplayStore()
   const organizationStore = useOrganizationStore()
+  const settingsPermissionsStore = useSettingsPermissionsStore()
   const appSectionNav = useAppSectionNav()
   const settingsNav = useSettingsNav()
+
+  const canCreateApp = computed(() => {
+    const orgId = organizationStore.currentOrganization?.gid
+    return Boolean(orgId && settingsPermissionsStore.resolvedOrgId === orgId && settingsPermissionsStore.canCreateApp)
+  })
 
   const currentOrgApps = computed(() => {
     const orgId = organizationStore.currentOrganization?.gid
@@ -102,6 +110,30 @@ export function useBreadcrumbs() {
         }
       })
 
+      const appFooterActions: BreadcrumbFooterAction[] = [
+        {
+          id: 'all-apps',
+          label: t('view-all-apps'),
+          count: orgApps.length,
+          icon: IconLayoutGrid,
+          testId: 'breadcrumb-all-apps',
+          onSelect: () => {
+            void router.push('/apps')
+          },
+        },
+      ]
+      if (canCreateApp.value) {
+        appFooterActions.push({
+          id: 'add-app',
+          label: t('add-app'),
+          icon: IconPlus,
+          testId: 'breadcrumb-add-app',
+          onSelect: () => {
+            void router.push('/app/new')
+          },
+        })
+      }
+
       crumbs.push({
         id: `app:${appSectionNav.appId.value}`,
         label: currentAppDisplayName,
@@ -111,14 +143,7 @@ export function useBreadcrumbs() {
         to: `/app/${appSectionNav.appRouteSegment.value}`,
         options: appOptions,
         searchable: appOptions.length > 1,
-        footerAction: {
-          label: t('view-all-apps'),
-          icon: IconLayoutGrid,
-          testId: 'breadcrumb-all-apps',
-          onSelect: () => {
-            void router.push('/apps')
-          },
-        },
+        footerActions: appFooterActions,
         testId: 'breadcrumb-app',
       })
 

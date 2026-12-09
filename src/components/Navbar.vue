@@ -138,7 +138,7 @@ const mobileTitle = computed(() => {
                   aria-hidden="true"
                 />
                 <BreadcrumbDropdown
-                  v-if="(segment.options && segment.options.length > 1) || segment.footerAction"
+                  v-if="(segment.options && segment.options.length > 1) || segment.footerActions?.length"
                   :segment="segment"
                   :is-last="i === segments.length - 1"
                 />

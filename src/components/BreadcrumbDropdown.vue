@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { BreadcrumbOption, BreadcrumbSegment } from '~/composables/useBreadcrumbs'
+import type { BreadcrumbFooterAction, BreadcrumbOption, BreadcrumbSegment } from '~/composables/useBreadcrumbs'
 import { computed, ref, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
@@ -73,9 +73,9 @@ function handleAction(option: BreadcrumbOption) {
   option.action?.onClick()
 }
 
-function handleFooterAction() {
+function handleFooterAction(action: BreadcrumbFooterAction) {
   close()
-  props.segment.footerAction?.onSelect()
+  action.onSelect()
 }
 
 watch(() => route.fullPath, () => {
@@ -249,21 +249,34 @@ watch(() => route.fullPath, () => {
           </div>
         </template>
       </div>
-      <div v-if="props.segment.footerAction" class="shrink-0 border-t border-slate-200 p-1.5 dark:border-slate-700">
+      <div
+        v-if="props.segment.footerActions?.length"
+        class="shrink-0 space-y-0.5 border-t border-slate-200 p-1.5 dark:border-slate-700"
+      >
         <button
+          v-for="footerAction in props.segment.footerActions"
+          :key="footerAction.id"
           type="button"
           role="menuitem"
-          :data-test="props.segment.footerAction.testId"
-          class="d-btn d-btn-ghost d-btn-sm flex h-auto min-h-9 w-full items-center justify-start gap-2 rounded-lg border-none px-2.5 py-1.5 text-left text-sm font-normal text-slate-600 shadow-none hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-slate-300 dark:hover:bg-slate-700/50 dark:hover:text-white"
-          @click="handleFooterAction"
+          :data-test="footerAction.testId"
+          class="d-btn d-btn-ghost d-btn-sm flex h-auto min-h-9 w-full items-center justify-between gap-2 rounded-lg border-none px-2.5 py-1.5 text-left text-sm font-normal text-slate-600 shadow-none hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-slate-300 dark:hover:bg-slate-700/50 dark:hover:text-white"
+          @click="handleFooterAction(footerAction)"
         >
-          <component
-            :is="props.segment.footerAction.icon"
-            v-if="props.segment.footerAction.icon"
-            class="size-4 shrink-0 text-slate-400"
-            aria-hidden="true"
-          />
-          <span class="truncate">{{ props.segment.footerAction.label }}</span>
+          <span class="flex min-w-0 items-center gap-2">
+            <component
+              :is="footerAction.icon"
+              v-if="footerAction.icon"
+              class="size-4 shrink-0 text-slate-400"
+              aria-hidden="true"
+            />
+            <span class="truncate">{{ footerAction.label }}</span>
+          </span>
+          <span
+            v-if="footerAction.count !== undefined"
+            class="d-badge d-badge-xs shrink-0 border-0 bg-slate-200/90 text-[10px] font-medium tabular-nums text-slate-600 dark:bg-slate-700 dark:text-slate-300"
+          >
+            {{ footerAction.count }}
+          </span>
         </button>
       </div>
     </div>

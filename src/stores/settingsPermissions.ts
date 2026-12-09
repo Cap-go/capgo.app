@@ -11,6 +11,7 @@ export const useSettingsPermissionsStore = defineStore('settingsPermissions', ()
   const canReadBilling = ref(false)
   const canReadAuditLogs = ref(false)
   const canManageSecurity = ref(false)
+  const canCreateApp = ref(false)
   const evaluating = ref(false)
   let runSeq = 0
 
@@ -21,6 +22,7 @@ export const useSettingsPermissionsStore = defineStore('settingsPermissions', ()
       canReadBilling.value = false
       canReadAuditLogs.value = false
       canManageSecurity.value = false
+      canCreateApp.value = false
       evaluating.value = false
       return
     }
@@ -33,20 +35,23 @@ export const useSettingsPermissionsStore = defineStore('settingsPermissions', ()
       canReadBilling.value = false
       canReadAuditLogs.value = false
       canManageSecurity.value = false
+      canCreateApp.value = false
     }
 
     evaluating.value = true
     try {
-      const [billing, audit, security] = await Promise.all([
+      const [billing, audit, security, createApp] = await Promise.all([
         checkPermissions('org.read_billing', { orgId }).catch(() => false),
         checkPermissions('org.read_audit', { orgId }).catch(() => false),
         checkPermissions('org.update_settings', { orgId }).catch(() => false),
+        checkPermissions('org.create_app', { orgId }).catch(() => false),
       ])
       if (seq !== runSeq)
         return
       canReadBilling.value = billing
       canReadAuditLogs.value = audit
       canManageSecurity.value = security
+      canCreateApp.value = createApp
       resolvedOrgId.value = orgId
     }
     finally {
@@ -73,6 +78,7 @@ export const useSettingsPermissionsStore = defineStore('settingsPermissions', ()
     canReadBilling,
     canReadAuditLogs,
     canManageSecurity,
+    canCreateApp,
     evaluating,
     refreshForOrg,
   }

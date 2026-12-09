@@ -174,8 +174,9 @@ describe('BreadcrumbDropdown', () => {
     expect(document.body.querySelector('[data-test="breadcrumb-dropdown-menu"]')).toBeNull()
   })
 
-  it('renders and invokes footerAction and closes the menu', async () => {
+  it('renders and invokes footerActions with optional counts and closes the menu', async () => {
     const onAllApps = vi.fn()
+    const onAddApp = vi.fn()
     const root = mountDropdown({
       id: 'app:demo',
       label: 'Demo App',
@@ -183,11 +184,21 @@ describe('BreadcrumbDropdown', () => {
       options: [
         { id: 'com.demo.app', label: 'Demo App', active: true, onSelect: vi.fn() },
       ],
-      footerAction: {
-        label: 'View all apps',
-        testId: 'breadcrumb-all-apps',
-        onSelect: onAllApps,
-      },
+      footerActions: [
+        {
+          id: 'all-apps',
+          label: 'View all apps',
+          count: 6,
+          testId: 'breadcrumb-all-apps',
+          onSelect: onAllApps,
+        },
+        {
+          id: 'add-app',
+          label: 'Add app',
+          testId: 'breadcrumb-add-app',
+          onSelect: onAddApp,
+        },
+      ],
     })
 
     root.querySelector<HTMLButtonElement>('[data-test="breadcrumb-app"]')?.click()
@@ -195,10 +206,14 @@ describe('BreadcrumbDropdown', () => {
 
     const footerBtn = document.body.querySelector<HTMLButtonElement>('[data-test="breadcrumb-all-apps"]')
     expect(footerBtn?.textContent).toContain('View all apps')
+    expect(footerBtn?.textContent).toContain('6')
+    const addBtn = document.body.querySelector<HTMLButtonElement>('[data-test="breadcrumb-add-app"]')
+    expect(addBtn?.textContent).toContain('Add app')
     footerBtn?.click()
     await nextTick()
 
     expect(onAllApps).toHaveBeenCalledTimes(1)
+    expect(onAddApp).not.toHaveBeenCalled()
     expect(document.body.querySelector('[data-test="breadcrumb-dropdown-menu"]')).toBeNull()
   })
 })
