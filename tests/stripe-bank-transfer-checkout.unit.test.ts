@@ -37,7 +37,11 @@ vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
 
 // stripe.ts / stripe_billing.ts now query Postgres directly; replay those reads on the
 // supabase-js style mockedSupabaseAdmin so each case keeps its fixture.
+let lockLost = false
+
 async function replayOnSupabaseAdmin(text: string, values: unknown[] = []) {
+  if (text === 'SELECT 1' && lockLost)
+    throw new Error('billing lock lost')
   if (text.includes('pg_advisory') || text === 'SELECT 1')
     return []
   const admin = mockedSupabaseAdmin()
@@ -299,6 +303,7 @@ describe('bank transfer currencies', () => {
 
 describe('card checkout after a bank-transfer subscription', () => {
   beforeEach(() => {
+    lockLost = false
     mockBillingAccountLookup()
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2026-12-01T10:00:00.000Z'))
@@ -403,6 +408,51 @@ describe('card checkout after a bank-transfer subscription', () => {
     expect(bankSubscription!.status).toBe('canceled')
     expect(payableSubscriptions(fake)).toEqual([])
     expect(fake.sessions).toHaveLength(1)
+  })
+
+  it('keeps the subscription when finalizing the leftover draft settles it from credit', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    fake.client.invoices.finalizeInvoice.mockRejectedValueOnce(new Error('stripe unavailable'))
+    await expect(createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })).rejects.toThrow('stripe unavailable')
+    const [bankSubscription] = fake.subscriptions
+    const draftId = bankSubscription!.latest_invoice!
+    // The customer's credit balance covers the whole invoice when it is finalized.
+    fake.client.invoices.finalizeInvoice.mockImplementationOnce(async () => {
+      const invoice = fake.invoices.get(draftId)!
+      invoice.status = 'paid'
+      return { ...invoice }
+    })
+
+    await createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' })
+
+    expect(fake.client.invoices.voidInvoice).not.toHaveBeenCalled()
+    expect(fake.client.subscriptions.cancel).not.toHaveBeenCalled()
+    expect(bankSubscription!.status).toBe('active')
+    expect(fake.invoices.get(draftId)?.status).toBe('paid')
+  })
+
+  it('stops the cleanup when the billing lock is lost, before any Stripe mutation', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
+    const [bankSubscription] = fake.subscriptions
+    const bankInvoiceId = bankSubscription!.latest_invoice!
+    // The lock is lost while the cleanup reads the bank-transfer invoice.
+    const retrieve = fake.client.invoices.retrieve.getMockImplementation()!
+    fake.client.invoices.retrieve.mockImplementationOnce(async (id: string) => {
+      lockLost = true
+      return retrieve(id)
+    })
+
+    await expect(createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' })).rejects.toThrow('billing lock lost')
+
+    expect(fake.client.invoices.voidInvoice).not.toHaveBeenCalled()
+    expect(fake.client.subscriptions.cancel).not.toHaveBeenCalled()
+    expect(fake.sessions).toHaveLength(0)
+    expect(fake.invoices.get(bankInvoiceId)?.status).toBe('open')
   })
 
   it('keeps a paid bank-transfer subscription when checkout opens', async () => {
