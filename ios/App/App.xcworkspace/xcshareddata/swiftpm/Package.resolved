@@ -1,22 +1,13 @@
 {
-  "originHash" : "77c2b88d1db6fae8f0823f387b6c57ff18e45a6e38ce55e6a8cef57d282309e7",
+  "originHash" : "4a9e307ccf89a8dfb353a354b1e0dceb0c89e9da2826a6c741a41bbac051cb02",
   "pins" : [
     {
-      "identity" : "alamofire",
+      "identity" : "cocoaasyncsocket",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/Alamofire/Alamofire.git",
+      "location" : "https://github.com/robbiehanson/CocoaAsyncSocket.git",
       "state" : {
-        "revision" : "7595cbcf59809f9977c5f6378500de2ad73b7ddb",
-        "version" : "5.12.0"
-      }
-    },
-    {
-      "identity" : "capacitor-swift-pm",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/ionic-team/capacitor-swift-pm.git",
-      "state" : {
-        "revision" : "0b6882e9a3288342aacf36348e5a94e4f1dd7b13",
-        "version" : "8.5.2"
+        "revision" : "dbdc00669c1ced63b27c3c5f052ee4d28f10150c",
+        "version" : "7.6.5"
       }
     },
     {
@@ -33,8 +24,17 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/crisp-im/crisp-sdk-ios.git",
       "state" : {
-        "revision" : "61e11393f22812e3b3fc6ab98a2d22a4eaef0102",
-        "version" : "2.13.0"
+        "revision" : "8b485de402ab065b2445dd5a0c86271a0c0b4241",
+        "version" : "3.2.0"
+      }
+    },
+    {
+      "identity" : "crisp-utils-ios",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/crisp-im/crisp-utils-ios.git",
+      "state" : {
+        "revision" : "55458c3bddc00b4d6dccf87ff933afb8d36b7a25",
+        "version" : "1.0.1"
       }
     },
     {
@@ -51,8 +51,17 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/SRGSSR/google-cast-sdk.git",
       "state" : {
-        "revision" : "516f7111116bc412230309636842d3bbf77efdd8",
-        "version" : "4.8.4"
+        "revision" : "887df6bfbae15e2887556a7268806649ead37fe9",
+        "version" : "4.8.6"
+      }
+    },
+    {
+      "identity" : "httpparserc",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/Building42/HTTPParserC.git",
+      "state" : {
+        "revision" : "a32b391977a17c30fceec0f38933a359dfdaf112",
+        "version" : "9.2.0"
       }
     },
     {
@@ -87,8 +96,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ionic-team/ion-ios-filesystem.git",
       "state" : {
-        "revision" : "0d81e26e828ff9582807e2339112cedf2e0fab85",
-        "version" : "1.1.2"
+        "revision" : "549c18ad9d9bb70d05df37cc3f6f7aa7f5d0ee52",
+        "version" : "2.0.1"
       }
     },
     {
@@ -96,8 +105,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ionic-team/ion-ios-geolocation.git",
       "state" : {
-        "revision" : "db363927d3a954e3ea24d2e72b6e9814769a84be",
-        "version" : "2.1.1"
+        "revision" : "37e808a624268af58bbd5a804c92fee487449de8",
+        "version" : "3.0.0"
       }
     },
     {
@@ -105,8 +114,17 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/jwplayer/JWPlayerKit-package.git",
       "state" : {
-        "revision" : "d7790b1009d92b9af0aa4be5926cf36a82a04d97",
-        "version" : "4.28.0"
+        "revision" : "3538de3584079c250f5c347e05b196c75dcd885c",
+        "version" : "4.28.3"
+      }
+    },
+    {
+      "identity" : "lottie-spm",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/airbnb/lottie-spm.git",
+      "state" : {
+        "revision" : "0aff16288f8dc1e3dab35cbf5cf45979673fd3df",
+        "version" : "4.6.1"
       }
     },
     {
@@ -179,6 +197,15 @@
       "state" : {
         "revision" : "aba0b57a2fb75e154848b30ad8ec07283b520b75",
         "version" : "5.11.0"
+      }
+    },
+    {
+      "identity" : "telegraph",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/Building42/Telegraph.git",
+      "state" : {
+        "revision" : "f56b6726195e271fea397b7dd11c4adc36d5a32d",
+        "version" : "0.40.0"
       }
     },
     {
