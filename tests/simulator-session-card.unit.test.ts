@@ -5,19 +5,22 @@ import SimulatorSessionCard from '../src/components/dashboard/SimulatorSessionCa
 import { clearSimulatorSessions, rememberSimulator, runningSimulators, simulatorConfigured } from '../src/services/simulatorSessions'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
-vi.mock('~icons/lucide/smartphone', () => ({ default: { name: 'IconSmartphone', setup: () => () => null } }))
+vi.mock('~icons/lucide/play', () => ({ default: { name: 'IconPlay', setup: () => () => null } }))
 vi.mock('~/services/date', () => ({ formatLocalDateTime: (value: string | null) => value ?? '' }))
-// The DataTable is covered elsewhere: this stub shows each row the card hands it, and a stop button for running ones.
+// The DataTable is covered elsewhere: this stub shows toolbar actions and each row the card hands it, plus a stop button for running ones.
 vi.mock('../src/components/dashboard/SimulatorSessionTable.vue', () => ({
   default: defineComponent({
     props: { rows: { type: Array, default: () => [] }, isLoading: Boolean, busy: Boolean, stoppingId: { type: String, default: '' }, search: { type: String, default: '' } },
     emits: ['stop', 'reload', 'update:search'],
-    setup(props, { emit }) {
-      return () => h('div', (props.rows as Array<{ id: string, running: boolean, build_time_seconds: number | null }>).map(row => h('div', { 'data-row': row.id }, [
-        `row:${row.id}`,
-        row.build_time_seconds != null ? ` ran:${row.build_time_seconds}` : '',
-        row.running ? h('button', { onClick: () => emit('stop', row.id) }, 'stop-simulator') : null,
-      ])))
+    setup(props, { emit, slots }) {
+      return () => h('div', [
+        slots['toolbar-actions'] ? h('div', { 'data-toolbar-actions': true }, slots['toolbar-actions']()) : null,
+        ...(props.rows as Array<{ id: string, running: boolean, build_time_seconds: number | null }>).map(row => h('div', { 'data-row': row.id }, [
+          `row:${row.id}`,
+          row.build_time_seconds != null ? ` ran:${row.build_time_seconds}` : '',
+          row.running ? h('button', { onClick: () => emit('stop', row.id) }, 'stop-simulator') : null,
+        ])),
+      ])
     },
   }),
 }))

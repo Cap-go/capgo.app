@@ -631,6 +631,7 @@ const paginationClass = computed(() => props.mobileFixedPagination
           </button>
           <span v-if="addDisabled && addTooltip" :id="addTooltipId" class="sr-only">{{ addTooltip }}</span>
         </div>
+        <slot name="toolbar-actions" />
         <div v-if="showFilterMenu" class="relative">
           <button
             ref="filterOpenButtonRef"
