@@ -1,5 +1,5 @@
 import { test as base, expect } from '@playwright/test'
-import { DEMO_USER_EMAIL, DEMO_USER_ID, markSupportPromptShown } from './dismissSupportPrompt'
+import { DEMO_USER_EMAIL, DEMO_USER_ID, markSupportPromptShown, suppressLegacyChannelSelfNotice } from './dismissSupportPrompt'
 
 const CONSOLE_AUTH_STORAGE_KEY = 'capgo.console.auth'
 // Cache the seeded demo user's console auth localStorage entry per Playwright worker
@@ -12,6 +12,10 @@ export const test = base.extend({
   // Add custom commands here
   page: async ({ page }, use, testInfo) => {
     const forceUiLogin = testInfo.file.endsWith('auth.spec.ts')
+    // The API worker flags the seeded demo org for the legacy channel_self
+    // notice, so its dialog would open on top of every spec. No spec covers that
+    // dialog; keep it closed like the support prompt.
+    await suppressLegacyChannelSelfNotice(page)
 
     // Add custom commands to page
     page.login = async (email: string, password: string, targetUrl = /\/(apps|dashboard)(\/|$)/) => {

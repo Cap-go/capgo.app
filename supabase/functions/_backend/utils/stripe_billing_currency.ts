@@ -78,7 +78,7 @@ export async function changeBillingCurrency(c: Context, ctx: InAppBillingContext
     if (latest.length !== subscriptions.length || latest.some((item, index) => item.id !== subscriptions[index].id || item.currency !== subscriptions[index].currency))
       throw simpleError('billing_currency_quote_changed', 'A checkout completed. Review your current subscription and try again.')
     if (subscription && subscription.currency !== value) {
-      const current = await ctx.stripe.subscriptions.retrieve(subscription.id, { expand: ['discounts.source.coupon.currency_options', 'items.data.discounts'] }, billingRequestOptions)
+      const current = await ctx.stripe.subscriptions.retrieve(subscription.id, { expand: ['discounts.source.coupon.currency_options', 'discounts.source.coupon.applies_to', 'items.data.discounts'] }, billingRequestOptions)
       if (!['active', 'trialing'].includes(current.status) || current.currency !== subscription.currency)
         throw simpleError('billing_currency_quote_changed', 'Review your current subscription and try again.')
       const preview = await previewCurrencyTransition(c, ctx, current, value)
@@ -108,6 +108,6 @@ export async function getCurrencyTransitionPreview(c: Context, ctx: InAppBilling
   const subscriptions = await liveSubscriptions(ctx.stripe, ctx.customerId)
   if (subscriptions.length !== 1)
     throw simpleError('billing_currency_subscription', 'Refresh your billing settings and try again')
-  const subscription = await ctx.stripe.subscriptions.retrieve(subscriptions[0].id, { expand: ['discounts.source.coupon.currency_options', 'items.data.discounts'] }, billingRequestOptions)
+  const subscription = await ctx.stripe.subscriptions.retrieve(subscriptions[0].id, { expand: ['discounts.source.coupon.currency_options', 'discounts.source.coupon.applies_to', 'items.data.discounts'] }, billingRequestOptions)
   return previewCurrencyTransition(c, ctx, subscription, currency)
 }

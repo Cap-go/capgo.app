@@ -658,6 +658,7 @@ const { continueOnboarding, goBack, replay } = useOnboardingChannelAnimation({
 }
 
 .csa-console-usage-controls > button {
+  position: relative;
   display: grid;
   width: 1.35rem;
   height: 1.35rem;
@@ -772,7 +773,7 @@ const { continueOnboarding, goBack, replay } = useOnboardingChannelAnimation({
   color: #3b82f6;
   font-size: 0.42rem;
   font-weight: 800;
-  letter-spacing: 0.12em;
+  letter-spacing: 0;
   text-transform: uppercase;
 }
 
@@ -953,7 +954,7 @@ const { continueOnboarding, goBack, replay } = useOnboardingChannelAnimation({
   background: #f8fafc;
   font-size: 0.42rem;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0;
   text-transform: uppercase;
 }
 
@@ -1132,6 +1133,7 @@ const { continueOnboarding, goBack, replay } = useOnboardingChannelAnimation({
 }
 
 .csa-channel-trigger {
+  position: relative;
   display: flex;
   gap: 0.26rem;
   align-items: center;
@@ -1144,6 +1146,14 @@ const { continueOnboarding, goBack, replay } = useOnboardingChannelAnimation({
   border-radius: 0.3rem;
   background: #fff;
   font-size: 0.46rem;
+}
+
+/* Keep the 24px hit area for these small controls without changing how they look. */
+.csa-console-usage-controls > button::after,
+.csa-channel-trigger::after {
+  position: absolute;
+  inset: -2px;
+  content: '';
 }
 
 .csa-channel-trigger > strong {
@@ -1178,7 +1188,7 @@ const { continueOnboarding, goBack, replay } = useOnboardingChannelAnimation({
 
 .csa-console-channel-menu > div {
   padding: 0.34rem 0.45rem;
-  border-radius: 0.25rem;
+  border-radius: 2px;
 }
 
 .csa-channel-dev {
