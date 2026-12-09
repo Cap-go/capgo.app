@@ -598,6 +598,24 @@ describe('card checkout after a bank-transfer subscription', () => {
     expect(fake.sessions).toHaveLength(0)
   })
 
+  it('voids the bill of an unpaid bank-transfer subscription before card checkout', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
+    const [bankSubscription] = fake.subscriptions
+    const invoiceId = bankSubscription!.latest_invoice!
+    // Stripe marks a send_invoice subscription unpaid while its bill stays payable.
+    bankSubscription!.status = 'unpaid' as typeof bankSubscription.status
+    fake.invoices.get(invoiceId)!.status = 'uncollectible'
+
+    await createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' })
+
+    expect(fake.invoices.get(invoiceId)?.status).toBe('void')
+    expect(bankSubscription!.status).toBe('canceled')
+    expect(fake.sessions).toHaveLength(1)
+  })
+
   it('rechecks the billing lock between finalizing and voiding a leftover draft', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)

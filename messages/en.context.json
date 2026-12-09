@@ -722,6 +722,7 @@
   "billing-bank-transfer-note": "Used in Capgo web console areas: pages/settings/organization. Role: UI sentence. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "billing-bank-transfer-renewal": "Used in Capgo web console areas: pages/settings/organization. Role: UI sentence. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "billing-bank-transfer-schedule": "Used in Capgo web console areas: pages/settings/organization. Role: UI sentence. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "billing-bank-transfer-already-paid": "Used in Capgo web console areas: pages/settings/organization. Role: UI sentence. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "billing-bank-transfer-confirm-title": "Used in Capgo web console areas: pages/settings/organization. Role: UI dialog title. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "billing-bank-transfer-confirm-description": "Used in Capgo web console areas: pages/settings/organization. Role: UI sentence. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "billing-bank-transfer-confirm": "Used in Capgo web console areas: pages/settings/organization. Role: UI button label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",

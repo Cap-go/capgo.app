@@ -447,7 +447,11 @@ async function openChangePlan(plan: Plan, index: number) {
     handlePlanCheckoutSession(plan, checkoutIsYearly, session)
   }
   catch (error) {
-    if (!(error instanceof CheckoutAmountLimitError)) {
+    // Card checkout refuses when an unpaid bank-transfer plan was just settled from account credit.
+    if (error instanceof BankTransferCheckoutError) {
+      toast.error(bankTransferErrorMessage(error.code))
+    }
+    else if (!(error instanceof CheckoutAmountLimitError)) {
       console.error('Failed to start plan checkout', error)
       toast.error(t('billing-checkout-error'))
     }
@@ -484,6 +488,8 @@ function bankTransferErrorMessage(code: string) {
       return t('billing-bank-transfer-yearly-only')
     case 'bank_transfer_schedule':
       return t('billing-bank-transfer-schedule')
+    case 'bank_transfer_already_paid':
+      return t('billing-bank-transfer-already-paid')
     default:
       return t('billing-checkout-error')
   }

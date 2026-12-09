@@ -1867,7 +1867,8 @@ async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId
   // Another subscription may still need cleanup, so a refusal is raised only after the loop.
   let settledByCredit = false
   for (const subscription of subscriptions) {
-    if (!OPEN_SUBSCRIPTION_STATUSES.has(subscription.status) || subscription.status === 'trialing')
+    // An unpaid subscription still has a payable bill, so it is cleaned up like a past-due one.
+    if ((!OPEN_SUBSCRIPTION_STATUSES.has(subscription.status) && subscription.status !== 'unpaid') || subscription.status === 'trialing')
       continue
     if (subscription.collection_method !== 'send_invoice' || !isSelfServeBankTransfer(subscription.metadata))
       continue
