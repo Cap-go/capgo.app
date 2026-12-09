@@ -2,6 +2,7 @@ import { onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { parsePositiveIntParam } from '~/services/appResourceFetch'
 import { useConsole } from '~/services/console'
+import { useAppAlertsStore } from '~/stores/appAlerts'
 import { useAppDetailStore } from '~/stores/appDetail'
 import { useDisplayStore } from '~/stores/display'
 
@@ -87,15 +88,18 @@ export function useChannelRecord<T extends { id: number, name?: string | null }>
   normalize?: (row: any) => T
 } = {}) {
   const { t } = useI18n()
+  const appAlertsStore = useAppAlertsStore()
   const appDetailStore = useAppDetailStore()
   const displayStore = useDisplayStore()
   const channel = ref<T>()
   const normalize = options.normalize ?? ((row: any) => row as T)
+  let activeChannelId = 0
   let readGeneration = 0
   let navigationGeneration = 0
   let unmounted = false
   onBeforeUnmount(() => {
     unmounted = true
+    activeChannelId = 0
     readGeneration++
     navigationGeneration++
   })
@@ -113,10 +117,12 @@ export function useChannelRecord<T extends { id: number, name?: string | null }>
     if (unmounted)
       return
     if (!Number.isSafeInteger(channelId) || channelId <= 0) {
+      activeChannelId = 0
       readGeneration++
       channel.value = undefined
       return
     }
+    activeChannelId = channelId
     const generation = ++readGeneration
     if (!force && appDetailStore.currentChannelId === channelId && appDetailStore.currentChannel) {
       show(normalize(appDetailStore.currentChannel))
@@ -157,6 +163,16 @@ export function useChannelRecord<T extends { id: number, name?: string | null }>
   function isMounted() {
     return !unmounted
   }
+
+  watch(() => appAlertsStore.deployedVersion, () => {
+    if (unmounted || activeChannelId <= 0)
+      return
+    const deployedAppId = appAlertsStore.lastDeployedAppId
+    const loadedAppId = (channel.value as { app_id?: string | null } | undefined)?.app_id
+    if (deployedAppId && loadedAppId && deployedAppId !== loadedAppId)
+      return
+    void load(activeChannelId, true)
+  })
 
   return { channel, load, beginNavigation, isMounted }
 }
