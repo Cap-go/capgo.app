@@ -84,7 +84,7 @@ pub fn read_bundle_metadata(path: &Path) -> Result<AppBundleMetadata, String> {
 pub fn package_app_as_ipa(app_dir: &Path, output_ipa: &Path) -> Result<(), String> {
     let app_name = app_dir
         .file_name()
-        .and_then(|n| n.to_str())
+        .and_then(std::ffi::OsStr::to_str)
         .ok_or_else(|| format!("Invalid app bundle directory '{}'", app_dir.display()))?;
     if !app_name.ends_with(".app") {
         return Err(format!(

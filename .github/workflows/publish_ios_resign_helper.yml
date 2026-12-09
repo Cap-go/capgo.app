@@ -146,7 +146,7 @@ jobs:
           echo "$out"
           echo "$out" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if (!d.ok || d.protocolVersion !== 1) process.exit(1);'
       - name: Stage npm package
-        run: node cli-ios-resign/scripts/prepare-publish.mjs "${{ needs.resolve_version.outputs.version }}" "${{ matrix.pkg }}" "cli-ios-resign/target/${{ matrix.rust_target }}/release/capgo-ios-resign${{ matrix.ext }}"
+        run: node cli-ios-resign/scripts/prepare-publish.mjs "${{ needs.resolve_version.outputs.version }}" "${{ matrix.pkg }}"
       - name: Publish to npm
         working-directory: cli-ios-resign/npm/${{ matrix.pkg }}
         env:

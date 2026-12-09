@@ -1,5 +1,5 @@
 use crate::devices::select_device;
-use crate::ipa::{package_app_as_ipa, read_bundle_metadata};
+use crate::ipa::{AppBundleMetadata, package_app_as_ipa, read_bundle_metadata};
 use crate::protocol::{
     ErrorResponse, InstallResponse, ResignResponse, classify_error, emit_progress,
     emit_two_factor_prompt, parse_two_factor_line,
@@ -9,8 +9,10 @@ use isideload::{
     anisette::remote_v3::RemoteV3AnisetteProvider,
     auth::apple_account::{AppleAccount, TwoFactorCallbackParams, TwoFactorCallbackResponse},
     dev::{
-        certificates::DevelopmentCertificate, developer_session::DeveloperSession,
-        devices::DevicesApi, teams::{DeveloperTeam, TeamsApi},
+        certificates::DevelopmentCertificate,
+        developer_session::DeveloperSession,
+        devices::DevicesApi,
+        teams::{DeveloperTeam, TeamsApi},
     },
     sideload::{
         SideloaderBuilder, TeamSelection,
@@ -37,6 +39,13 @@ pub struct AuthOptions {
     pub team_id: Option<String>,
     pub revoke_oldest_cert: bool,
     pub machine_name: String,
+}
+
+struct SignedBundle {
+    signed_app_path: PathBuf,
+    original_meta: AppBundleMetadata,
+    signed_meta: AppBundleMetadata,
+    team: DeveloperTeam,
 }
 
 fn build_storage(storage_dir: Option<&PathBuf>) -> Box<dyn SideloadingStorage> {
@@ -141,7 +150,9 @@ async fn resolve_team(
     Ok(teams.into_iter().next().unwrap())
 }
 
-async fn revoke_oldest_cert(certs: Vec<DevelopmentCertificate>) -> Result<Option<Vec<String>>, Report> {
+async fn revoke_oldest_cert(
+    certs: Vec<DevelopmentCertificate>,
+) -> Result<Option<Vec<String>>, Report> {
     let serials: Vec<String> = certs
         .into_iter()
         .filter_map(|c| c.serial_number)
@@ -154,46 +165,42 @@ async fn revoke_oldest_cert(certs: Vec<DevelopmentCertificate>) -> Result<Option
     }
 }
 
-pub async fn run_install(
-    ipa_path: PathBuf,
-    udid: Option<String>,
-    auth: AuthOptions,
-) -> Result<InstallResponse, ErrorResponse> {
-    let secrets = [auth.password.as_str()];
-
-    let original_meta = read_bundle_metadata(&ipa_path).map_err(|msg| ErrorResponse {
-        ok: false,
-        error_code: "INVALID_IPA".to_string(),
-        message: msg,
-        hint: Some("Provide a valid iOS .ipa archive or .app bundle.".to_string()),
-        devices: None,
-    })?;
-
-    emit_progress("device", 2, "Looking for connected iOS device");
-    let resolved_device = select_device(udid.as_deref()).await.map_err(|(code, msg, devices)| ErrorResponse {
-        ok: false,
-        error_code: code,
-        message: msg,
-        hint: Some("Connect your iPhone over USB (or Wi-Fi sync), unlock it, and tap Trust.".to_string()),
-        devices,
-    })?;
-
-    let device_info = IdeviceInfo::from_device(&resolved_device.provider)
+async fn read_metadata_async(path: PathBuf) -> Result<AppBundleMetadata, String> {
+    tokio::task::spawn_blocking(move || read_bundle_metadata(&path))
         .await
-        .map_err(|e| classify_error(&format!("{e}"), &secrets))?;
+        .map_err(|e| format!("Failed to inspect IPA metadata: {e}"))?
+}
 
-    let mut dev_session = login_developer_session(&auth).await?;
+async fn sign_ipa_bundle(
+    ipa_path: PathBuf,
+    auth: &AuthOptions,
+    register_device: Option<(&str, &str)>,
+    progress_span: f32,
+) -> Result<SignedBundle, ErrorResponse> {
+    let secrets = [auth.password.as_str()];
+    let original_meta = read_metadata_async(ipa_path.clone())
+        .await
+        .map_err(|msg| ErrorResponse {
+            ok: false,
+            error_code: "INVALID_IPA".to_string(),
+            message: msg,
+            hint: Some("Provide a valid iOS .ipa archive or .app bundle.".to_string()),
+            devices: None,
+        })?;
+
+    let mut dev_session = login_developer_session(auth).await?;
     let team = resolve_team(&mut dev_session, auth.team_id.as_deref(), &secrets).await?;
 
-    emit_progress(
-        "signing",
-        22,
-        format!("Registering device {} with Apple", device_info.name),
-    );
-    dev_session
-        .ensure_device_registered(&team, &device_info.name, &device_info.udid, None)
-        .await
-        .map_err(|e| classify_error(&format!("{e}"), &secrets))?;
+    let target_udid = if let Some((name, udid)) = register_device {
+        emit_progress("signing", 22, format!("Registering device {name} with Apple"));
+        dev_session
+            .ensure_device_registered(&team, name, udid, None)
+            .await
+            .map_err(|e| classify_error(&format!("{e}"), &secrets))?;
+        Some(udid)
+    } else {
+        None
+    };
 
     let max_certs = if auth.revoke_oldest_cert {
         MaxCertsBehavior::Prompt(revoke_oldest_cert)
@@ -220,28 +227,72 @@ pub async fn run_install(
             ipa_path,
             Some(team.clone()),
             false,
-            Some(|pct: f32| async move {
-                let scaled = (25.0 + pct.clamp(0.0, 1.0) * 35.0) as u8;
+            Some(move |pct: f32| async move {
+                let scaled = (25.0 + pct.clamp(0.0, 1.0) * progress_span) as u8;
                 emit_progress("signing", scaled, "Re-signing app bundle locally");
             }),
             None,
-            Some(&device_info.udid),
+            target_udid,
         )
         .await
         .map_err(|e| classify_error(&format!("{e}"), &secrets))?;
 
-    let signed_meta = read_bundle_metadata(&signed_app_path).unwrap_or_else(|_| original_meta.clone());
+    let signed_meta = read_metadata_async(signed_app_path.clone())
+        .await
+        .unwrap_or_else(|_| original_meta.clone());
+
+    Ok(SignedBundle {
+        signed_app_path,
+        original_meta,
+        signed_meta,
+        team,
+    })
+}
+
+pub async fn run_install(
+    ipa_path: PathBuf,
+    udid: Option<String>,
+    auth: AuthOptions,
+) -> Result<InstallResponse, ErrorResponse> {
+    let secrets = [auth.password.as_str()];
+
+    emit_progress("device", 2, "Looking for connected iOS device");
+    let resolved_device =
+        select_device(udid.as_deref())
+            .await
+            .map_err(|(code, msg, devices)| ErrorResponse {
+                ok: false,
+                error_code: code,
+                message: msg,
+                hint: Some(
+                    "Connect your iPhone over USB (or Wi-Fi sync), unlock it, and tap Trust."
+                        .to_string(),
+                ),
+                devices,
+            })?;
+
+    let device_info = IdeviceInfo::from_device(&resolved_device.provider)
+        .await
+        .map_err(|e| classify_error(&format!("{e}"), &secrets))?;
+
+    let signed = sign_ipa_bundle(
+        ipa_path,
+        &auth,
+        Some((&device_info.name, &device_info.udid)),
+        35.0,
+    )
+    .await?;
 
     emit_progress(
         "uploading",
         60,
-        format!("Transferring {} to {}", signed_meta.app_name, device_info.name),
+        format!("Transferring {} to {}", signed.signed_meta.app_name, device_info.name),
     );
 
     let last_emitted = Arc::new(Mutex::new(60u8));
     let install_result = isideload::sideload::install::install_app(
         &resolved_device.provider,
-        &signed_app_path,
+        &signed.signed_app_path,
         |pct| {
             let mapped = (60.0 + (pct.min(100) as f64) * 0.38) as u8;
             let mut guard = last_emitted.lock().unwrap();
@@ -259,20 +310,18 @@ pub async fn run_install(
     )
     .await;
 
-    let _ = std::fs::remove_dir_all(&signed_app_path);
-
+    let _ = tokio::fs::remove_dir_all(&signed.signed_app_path).await;
     install_result.map_err(|e| classify_error(&format!("{e}"), &secrets))?;
 
     emit_progress("installing", 100, "Installed on iPhone");
-
     let expires_at = (Utc::now() + Duration::days(7)).to_rfc3339();
     Ok(InstallResponse {
         ok: true,
-        bundle_id: original_meta.bundle_id,
-        signed_bundle_id: signed_meta.bundle_id,
-        app_name: signed_meta.app_name,
-        team_id: team.team_id,
-        team_name: team.name,
+        bundle_id: signed.original_meta.bundle_id,
+        signed_bundle_id: signed.signed_meta.bundle_id,
+        app_name: signed.signed_meta.app_name,
+        team_id: signed.team.team_id,
+        team_name: signed.team.name,
         device_udid: device_info.udid,
         device_name: device_info.name,
         connection: resolved_device.summary.connection,
@@ -287,67 +336,24 @@ pub async fn run_resign(
     device_name: Option<String>,
     auth: AuthOptions,
 ) -> Result<ResignResponse, ErrorResponse> {
-    let secrets = [auth.password.as_str()];
+    let device_reg = udid
+        .as_deref()
+        .map(|u| (device_name.as_deref().unwrap_or("iPhone"), u));
+    let signed = sign_ipa_bundle(ipa_path, &auth, device_reg, 60.0).await?;
 
-    let original_meta = read_bundle_metadata(&ipa_path).map_err(|msg| ErrorResponse {
-        ok: false,
-        error_code: "INVALID_IPA".to_string(),
-        message: msg,
-        hint: Some("Provide a valid iOS .ipa archive or .app bundle.".to_string()),
-        devices: None,
-    })?;
-
-    let mut dev_session = login_developer_session(&auth).await?;
-    let team = resolve_team(&mut dev_session, auth.team_id.as_deref(), &secrets).await?;
-
-    if let Some(ref target_udid) = udid {
-        let name = device_name.as_deref().unwrap_or("iPhone");
-        emit_progress("signing", 20, format!("Registering device {name} with Apple"));
-        dev_session
-            .ensure_device_registered(&team, name, target_udid, None)
-            .await
-            .map_err(|e| classify_error(&format!("{e}"), &secrets))?;
-    }
-
-    let max_certs = if auth.revoke_oldest_cert {
-        MaxCertsBehavior::Prompt(revoke_oldest_cert)
-    } else {
-        MaxCertsBehavior::Error
-    };
-
-    let mut sideloader = SideloaderBuilder::<_, ExtensionsBehaviorCallbackBox>::new(
-        dev_session,
-        auth.apple_id.clone(),
-    )
-    .team_selection(TeamSelection::First)
-    .max_certs_behavior(max_certs)
-    .extensions_behavior(ExtensionsBehaviorSelection::Fixed(
-        ExtensionsBehavior::RegisterAll,
-    ))
-    .storage(build_storage(auth.storage_dir.as_ref()))
-    .machine_name(auth.machine_name.clone())
-    .delete_app_after_install(false)
-    .build();
-
-    let (signed_app_path, _special) = sideloader
-        .sign_app(
-            ipa_path,
-            Some(team.clone()),
-            false,
-            Some(|pct: f32| async move {
-                let scaled = (25.0 + pct.clamp(0.0, 1.0) * 60.0) as u8;
-                emit_progress("signing", scaled, "Re-signing app bundle locally");
-            }),
-            None,
-            udid.as_deref(),
-        )
-        .await
-        .map_err(|e| classify_error(&format!("{e}"), &secrets))?;
-
-    let signed_meta = read_bundle_metadata(&signed_app_path).unwrap_or_else(|_| original_meta.clone());
     emit_progress("signing", 90, "Packaging re-signed IPA");
-    let pack_result = package_app_as_ipa(&signed_app_path, &output_path);
-    let _ = std::fs::remove_dir_all(&signed_app_path);
+    let app_dir = signed.signed_app_path.clone();
+    let out_copy = output_path.clone();
+    let pack_result = tokio::task::spawn_blocking(move || package_app_as_ipa(&app_dir, &out_copy))
+        .await
+        .map_err(|e| ErrorResponse {
+            ok: false,
+            error_code: "PACKAGE_FAILED".to_string(),
+            message: format!("Failed to join IPA packaging task: {e}"),
+            hint: None,
+            devices: None,
+        })?;
+    let _ = tokio::fs::remove_dir_all(&signed.signed_app_path).await;
     pack_result.map_err(|msg| ErrorResponse {
         ok: false,
         error_code: "PACKAGE_FAILED".to_string(),
@@ -361,11 +367,11 @@ pub async fn run_resign(
     Ok(ResignResponse {
         ok: true,
         output_path: output_path.to_string_lossy().into_owned(),
-        bundle_id: original_meta.bundle_id,
-        signed_bundle_id: signed_meta.bundle_id,
-        app_name: signed_meta.app_name,
-        team_id: team.team_id,
-        team_name: team.name,
+        bundle_id: signed.original_meta.bundle_id,
+        signed_bundle_id: signed.signed_meta.bundle_id,
+        app_name: signed.signed_meta.app_name,
+        team_id: signed.team.team_id,
+        team_name: signed.team.name,
         expires_at,
     })
 }
