@@ -105,16 +105,27 @@ test.describe('Observe sections', () => {
     await expect(page).toHaveURL(/\/app\/com\.demo\.app\/observe\/errors(?:\?|$)/)
 
     await page.setViewportSize({ width: 375, height: 667 })
+    // Dismiss support prompt so mobile clicks are not intercepted.
+    await dismissSupportPrompt(page)
+
+    const mobileTrigger = page.locator('[data-test="app-section-subnav"] [data-test="section-subnav-trigger"]')
+    await expect(mobileTrigger).toBeVisible()
+    await expect(mobileTrigger).toContainText('Update health')
+
+    await mobileTrigger.click()
+    const mobileMenu = page.locator('[data-test="section-subnav-menu"]')
+    await expect(mobileMenu).toBeVisible()
     await expect(liveReleaseTab).toBeVisible()
     await expect(logsTab).toBeVisible()
 
     const releasesBox = await liveReleaseTab.boundingBox()
     expect(releasesBox?.x).toBeGreaterThanOrEqual(0)
 
-    // Dismiss support prompt so mobile tab clicks are not intercepted.
-    await dismissSupportPrompt(page)
     await nativeTab.click()
     await expect(page).toHaveURL(/\/app\/com\.demo\.app\/observe\/native(?:\?|$)/)
+    await expect(mobileMenu).toBeHidden()
+    await expect(mobileTrigger).toContainText('Native')
+    await mobileTrigger.click()
     await expect(nativeTab).toHaveAttribute('aria-current', 'page')
   })
 

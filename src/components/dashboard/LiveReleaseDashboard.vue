@@ -201,6 +201,7 @@ const healthTiles = computed(() => {
       :app-id="appId"
       :channel-id="channelId"
       :force-demo="forceDemo"
+      :title="isChannelView ? t('statistics') : t('overview')"
       dense
       @live="live = $event"
     >

@@ -16,16 +16,15 @@ afterEach(() => {
   localStorage.removeItem('capgo-section-intro-dismissed')
 })
 
-async function mountIntro(hideExplanation: boolean) {
-  localStorage.removeItem('capgo-section-intro-dismissed')
+async function mountIntro(section: 'bundles' | 'channels' | 'devices' = 'channels') {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/:pathMatch(.*)*', component: { render: () => null } }],
   })
-  app = createApp(SectionIntro, { section: 'channels', hideExplanation })
+  app = createApp(SectionIntro, { section })
   app.use(router)
   app.use(createI18n({ legacy: false, locale: 'en', messages: { en } }))
-  await router.push('/app/com.example.channels/channels')
+  await router.push(`/app/com.example.channels/${section}`)
   const container = document.createElement('div')
   document.body.appendChild(container)
   app.mount(container)
@@ -33,24 +32,19 @@ async function mountIntro(hideExplanation: boolean) {
   return container
 }
 
-describe('section introduction navigation', () => {
-  it('retains the bundle/channel/device flow when the explanation is hidden', async () => {
-    const container = await mountIntro(true)
+describe('section introduction header', () => {
+  it('starts collapsed by default without pipeline tabs and expands the explanation with docs link on click', async () => {
+    const container = await mountIntro('channels')
     expect(container.textContent).not.toContain(en['channels-description'])
-    expect(container.querySelector('[data-test="section-intro-toggle"]')).toBeNull()
-    expect(container.querySelector('[data-test="section-intro-dismiss"]')).toBeNull()
-    expect(container.querySelector('[data-test="section-intro-docs-link"]')?.getAttribute('href')).toBe('https://capgo.app/docs/live-updates/channels/#channels-in-action')
-    expect(container.querySelector('a[href="/app/com.example.channels/bundles"]')).not.toBeNull()
-    expect(container.querySelector('a[href="/app/com.example.channels/devices"]')).not.toBeNull()
-    expect(container.querySelector('[aria-current="step"]')?.textContent).toContain('Channel')
-  })
-
-  it('preserves the normal dismissible explanation for other callers', async () => {
-    const container = await mountIntro(false)
+    expect(container.querySelector('a[href="/app/com.example.channels/bundles"]')).toBeNull()
+    const toggle = container.querySelector<HTMLButtonElement>('[data-test="section-intro-toggle"]')
+    expect(toggle?.textContent).toContain(en['section-intro-question-channels'])
+    toggle!.click()
+    await nextTick()
     expect(container.textContent).toContain(en['channels-description'])
+    expect(container.querySelector('a[href="https://capgo.app/docs/live-updates/channels/#channels-in-action"]')).not.toBeNull()
     container.querySelector<HTMLButtonElement>('[data-test="section-intro-dismiss"]')!.click()
     await nextTick()
     expect(container.textContent).not.toContain(en['channels-description'])
-    expect(container.querySelector('[data-test="section-intro-toggle"]')).not.toBeNull()
   })
 })

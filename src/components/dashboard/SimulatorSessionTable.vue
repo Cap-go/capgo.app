@@ -138,5 +138,9 @@ const columns = ref<TableColumn<SimulatorRow>[]>([
     :empty-description="t('simulator-empty')"
     @reload="emit('reload')"
     @reset="emit('reload')"
-  />
+  >
+    <template #toolbar-actions>
+      <slot name="toolbar-actions" />
+    </template>
+  </DataTable>
 </template>

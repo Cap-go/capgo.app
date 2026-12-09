@@ -19,6 +19,7 @@ import IconExternalLink from '~icons/lucide/external-link'
 import IconDown from '~icons/material-symbols/keyboard-arrow-down-rounded'
 import EmptyState from '~/components/EmptyState.vue'
 import FormField from '~/components/forms/FormField.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import { confirmChannelChange } from '~/composables/useChannelChangeConfirm'
 import { useChannelRecord } from '~/composables/useChannelRecord'
 import { BUNDLE_PICKER_COLUMNS } from '~/services/bundleColumns'
@@ -1551,746 +1552,751 @@ async function copyCurlCommand() {
 <template>
   <div>
     <PageLoader v-if="loading" />
-    <div v-else-if="channel" class="mt-0 md:mt-8">
-      <div class="w-full h-full px-0 pt-0 mx-auto mb-8 sm:px-6 md:pt-8 lg:px-8 max-w-9xl max-h-fit">
-        <div class="flex flex-col bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
-          <div class="px-4 py-4 border-b sm:px-6 border-slate-200 dark:border-slate-500" data-test="channel-summary">
+    <div v-else-if="channel">
+      <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 sm:px-6 lg:px-8 max-w-9xl max-h-fit">
+        <PageHeader
+          :title="channel.name"
+          :help="t('channels-description')"
+          :help-label="t('section-intro-question-channels')"
+          docs-url="https://capgo.app/docs/live-updates/channels/#channels-in-action"
+        >
+          <template #badges>
+            <span class="px-2 py-0.5 text-xs font-medium rounded-full border border-slate-200 bg-white/80 text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300">
+              {{ channelAudience }}
+            </span>
+            <span
+              v-if="isDefaultUploadChannel"
+              class="px-2 py-0.5 text-xs font-medium rounded-full border border-slate-200 bg-white/80 text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300"
+              :title="t('channel-default-upload-badge-hint')"
+            >
+              {{ t('channel-summary-default-upload') }}
+            </span>
+            <span
+              class="px-2 py-0.5 text-xs font-medium rounded-full"
+              :class="channelPlatforms.length ? 'border border-slate-200 bg-white/80 text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300' : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200'"
+            >
+              {{ channelPlatforms.length ? channelPlatforms.join(' · ') : t('channel-summary-no-platform') }}
+            </span>
+          </template>
+          <div v-if="channelPaused || !rolloutIsActive" class="mt-1" data-test="channel-summary">
             <p v-if="channelPaused" class="text-sm font-medium text-amber-800 dark:text-amber-200" data-test="channel-summary-paused">
               {{ t('channel-summary-paused') }}
             </p>
-            <p v-else-if="channelOnBuiltin && !rolloutIsActive" class="text-sm text-slate-700 dark:text-slate-200">
+            <p v-else-if="channelOnBuiltin" class="text-sm text-slate-500 dark:text-slate-400">
               {{ t('channel-summary-builtin') }}
             </p>
-            <p v-else-if="!rolloutIsActive" class="text-sm text-slate-700 dark:text-slate-200">
+            <p v-else class="text-sm text-slate-500 dark:text-slate-400">
               {{ t('channel-summary-serves', { bundle: channel.version.name }) }}
             </p>
-            <div class="flex flex-wrap gap-2 text-xs font-medium" :class="{ 'mt-2': !rolloutIsActive }">
-              <span class="px-2 py-1 rounded-md bg-slate-100 text-slate-700 dark:bg-slate-900 dark:text-slate-200">
-                {{ channelAudience }}
-              </span>
-              <span
-                v-if="isDefaultUploadChannel"
-                class="px-2 py-1 rounded-md bg-slate-100 text-slate-700 dark:bg-slate-900 dark:text-slate-200"
-                :title="t('channel-default-upload-badge-hint')"
-              >
-                {{ t('channel-summary-default-upload') }}
-              </span>
-              <span
-                class="px-2 py-1 rounded-md"
-                :class="channelPlatforms.length ? 'bg-slate-100 text-slate-700 dark:bg-slate-900 dark:text-slate-200' : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200'"
-              >
-                {{ channelPlatforms.length ? channelPlatforms.join(' · ') : t('channel-summary-no-platform') }}
-              </span>
+          </div>
+        </PageHeader>
+        <dl class="-mx-4 sm:-mx-6 divide-y divide-slate-200 dark:divide-white/10">
+          <InfoRow :label="t('name')">
+            {{ channel.name }}
+          </InfoRow>
+          <div v-if="channelPaused" class="px-4 py-4 sm:px-6" data-test="channel-paused-banner">
+            <div class="flex gap-3 rounded-md border px-4 py-3 border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-100">
+              <IconWarning class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <div class="min-w-0 space-y-1">
+                <p class="text-sm font-semibold">
+                  {{ t('channel-paused-banner-title') }}
+                </p>
+                <p class="text-xs opacity-90">
+                  {{ t('channel-paused-banner-hint') }}
+                </p>
+              </div>
             </div>
           </div>
-          <dl class="divide-y divide-slate-200 dark:divide-slate-500">
-            <InfoRow :label="t('name')">
-              {{ channel.name }}
-            </InfoRow>
-            <div v-if="channelPaused" class="px-4 py-4 sm:px-6" data-test="channel-paused-banner">
-              <div class="flex gap-3 rounded-md border px-4 py-3 border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-100">
-                <IconWarning class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                <div class="min-w-0 space-y-1">
-                  <p class="text-sm font-semibold">
-                    {{ t('channel-paused-banner-title') }}
-                  </p>
-                  <p class="text-xs opacity-90">
-                    {{ t('channel-paused-banner-hint') }}
-                  </p>
-                </div>
+          <div v-else-if="rolloutIsActive" class="px-4 py-4 sm:px-6">
+            <div class="flex gap-3 rounded-md border px-4 py-3" :class="rolloutDeliveryBannerClass">
+              <IconWarning class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <div class="min-w-0 space-y-1">
+                <p class="text-sm font-semibold">
+                  {{ rolloutDeliveryTitle }}
+                </p>
+                <p class="text-xs opacity-90">
+                  {{ rolloutDeliveryHint }}
+                </p>
               </div>
             </div>
-            <div v-else-if="rolloutIsActive" class="px-4 py-4 sm:px-6">
-              <div class="flex gap-3 rounded-md border px-4 py-3" :class="rolloutDeliveryBannerClass">
-                <IconWarning class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                <div class="min-w-0 space-y-1">
-                  <p class="text-sm font-semibold">
-                    {{ rolloutDeliveryTitle }}
-                  </p>
-                  <p class="text-xs opacity-90">
-                    {{ rolloutDeliveryHint }}
-                  </p>
-                </div>
-              </div>
-            </div>
-            <!-- Bundle assigned to this channel + channel-wide actions -->
-            <div class="flex flex-col gap-3 px-4 py-4 sm:px-6 sm:py-5 lg:flex-row lg:items-center lg:justify-between" data-test="channel-bundle-row">
-              <dt class="text-base font-bold leading-5 text-gray-700 dark:text-gray-200 lg:whitespace-nowrap">
-                {{ rolloutIsActive ? t('stable-fallback') : t('bundle-assigned-to-this-channel') }}
-              </dt>
-              <dd class="flex flex-wrap items-center gap-2 lg:justify-end">
-                <button
-                  v-if="!isInternalVersionName(channel.version.name)"
-                  type="button"
-                  class="mr-1 text-base font-bold leading-5 text-blue-600 underline underline-offset-4 dark:text-blue-500"
-                  @click="openBundle()"
-                >
-                  {{ channel.version.name }}
-                </button>
-                <span v-else class="mr-1 text-base leading-5 text-slate-700 dark:text-slate-200">{{ t('builtin-bundle') }}</span>
-                <span
-                  v-if="channelPaused"
-                  class="inline-flex items-center px-2 py-1 mr-1 text-xs font-semibold rounded-md bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200"
-                >
-                  {{ t('channel-paused-badge') }}
-                </span>
-                <button
-                  v-if="showPromoteToChannel"
-                  type="button"
-                  class="d-btn d-btn-primary d-btn-sm"
-                  data-test="promote-to-channel"
-                  @pointerenter="warmChannelImpact"
-                  @focus="warmChannelImpact"
-                  @click="openPromoteToChannel()"
-                >
-                  {{ t('promote-to-channel-button') }}
-                </button>
-                <button
-                  type="button"
-                  class="d-btn d-btn-outline d-btn-sm"
-                  data-test="channel-change-bundle"
-                  :disabled="!canPromoteBundle"
-                  @pointerenter="warmChannelImpact"
-                  @focus="warmChannelImpact"
-                  @click="openSelectStableVersion(channelOnBuiltin)"
-                >
-                  {{ t('edit') }}
-                </button>
-                <button
-                  type="button"
-                  class="d-btn d-btn-outline d-btn-sm"
-                  data-test="channel-pause-toggle"
-                  :disabled="!canUpdateChannelSettings"
-                  @click="toggleChannelPause()"
-                >
-                  {{ channelPaused ? t('resume') : t('pause') }}
-                </button>
-                <button
-                  type="button"
-                  class="d-btn d-btn-outline d-btn-error d-btn-sm"
-                  data-test="channel-revert-builtin"
-                  :disabled="!canPromoteBundle || (channelOnBuiltin && !rolloutConfigured)"
-                  @pointerenter="warmChannelImpact"
-                  @focus="warmChannelImpact"
-                  @click="handleRevert()"
-                >
-                  {{ t('revert') }}
-                </button>
-              </dd>
-            </div>
-            <InfoRow v-if="channel.disable_auto_update === 'version_number'" :label="t('min-update-version')">
-              {{ channel.version.min_update_version ?? t('undefined-fail') }}
-            </InfoRow>
-            <!-- Created At -->
-            <InfoRow :label="t('created-at')">
-              {{ formatDate(channel.created_at) }}
-            </InfoRow>
-            <!-- Last Update -->
-            <InfoRow :label="t('last-update')">
-              {{ formatDate(channel.updated_at) }}
-            </InfoRow>
-            <!-- Bundle Link -->
-            <InfoRow
-              v-if="channel.version.link"
-              :label="t('bundle-link')"
-              :is-link="channel.version.link ? true : false"
-              @click="channel.version.link ? openLink(channel.version.link) : null"
-            >
-              {{ channel.version.link }}
-            </InfoRow>
-            <!-- Bundle Comment -->
-            <InfoRow v-if="channel.version.comment" :label="t('bundle-comment')">
-              {{ channel.version.comment }}
-            </InfoRow>
-            <InfoRow v-if="showRolloutEnableRow" :label="t('progressive-rollout')" :value="t('disabled')">
-              <button type="button" class="d-btn d-btn-sm d-btn-outline" data-test="rollout-enable" :disabled="rolloutEnableDisabled" @pointerenter="warmChannelImpact" @focus="warmChannelImpact" @click="enableRollout()">
-                {{ t('enable') }}
+          </div>
+          <!-- Bundle assigned to this channel + channel-wide actions -->
+          <div class="flex flex-col gap-3 px-4 py-4 sm:px-6 sm:py-5 lg:flex-row lg:items-center lg:justify-between" data-test="channel-bundle-row">
+            <dt class="text-base font-bold leading-5 text-gray-700 dark:text-gray-200 lg:whitespace-nowrap">
+              {{ rolloutIsActive ? t('stable-fallback') : t('bundle-assigned-to-this-channel') }}
+            </dt>
+            <dd class="flex flex-wrap items-center gap-2 lg:justify-end">
+              <button
+                v-if="!isInternalVersionName(channel.version.name)"
+                type="button"
+                class="mr-1 text-base font-bold leading-5 text-blue-600 underline underline-offset-4 dark:text-blue-500"
+                @click="openBundle()"
+              >
+                {{ channel.version.name }}
               </button>
-            </InfoRow>
-            <div v-if="showRolloutSettings" class="px-4 py-5 sm:px-6">
-              <section class="space-y-6" aria-labelledby="rollout-settings-title">
-                <div class="space-y-2">
-                  <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-                    <div class="flex min-w-0 items-center gap-1.5">
-                      <h2 id="rollout-settings-title" class="text-base font-semibold text-slate-950 dark:text-white">
-                        {{ t('progressive-rollout') }}
-                      </h2>
-                      <button
-                        type="button"
-                        class="inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-                        data-test="rollout-settings-info"
-                        :aria-label="t('rollout-settings-info')"
-                        @click="openRolloutSettingsInfo()"
-                      >
-                        <IconInformation class="h-4 w-4" aria-hidden="true" />
-                      </button>
-                    </div>
-                    <div class="flex min-w-0 flex-wrap items-center justify-end gap-2">
-                      <p class="mr-1 text-sm text-slate-600 dark:text-slate-300">
-                        <span>{{ t('rollout-target') }}:</span>
-                        <span class="ml-1 font-semibold text-slate-900 dark:text-white">{{ channel?.rollout_version_info?.name ?? t('not-configured') }}</span>
-                      </p>
-                      <button type="button" class="d-btn d-btn-outline d-btn-sm" data-test="rollout-change-target" :disabled="!canPromoteBundle" @pointerenter="warmChannelImpact" @focus="warmChannelImpact" @click="openSelectRolloutVersion()">
-                        {{ t('edit') }}
-                      </button>
-                      <button type="button" class="d-btn d-btn-outline d-btn-sm" :disabled="rolloutPauseDisabled" @click="toggleRolloutPause()">
-                        {{ channel.rollout_paused_at ? t('resume') : t('pause') }}
-                      </button>
-                      <button type="button" class="d-btn d-btn-primary d-btn-sm" :disabled="rolloutTargetActionsDisabled" @click="promoteRollout()">
-                        {{ t('promote') }}
-                      </button>
-                      <button type="button" class="d-btn d-btn-outline d-btn-error d-btn-sm" data-test="rollout-revert" :disabled="rolloutTargetActionsDisabled" @click="rollbackRollout()">
-                        {{ t('revert') }}
-                      </button>
-                    </div>
+              <span v-else class="mr-1 text-base leading-5 text-slate-700 dark:text-slate-200">{{ t('builtin-bundle') }}</span>
+              <span
+                v-if="channelPaused"
+                class="inline-flex items-center px-2 py-1 mr-1 text-xs font-semibold rounded-md bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200"
+              >
+                {{ t('channel-paused-badge') }}
+              </span>
+              <button
+                v-if="showPromoteToChannel"
+                type="button"
+                class="d-btn d-btn-primary d-btn-sm"
+                data-test="promote-to-channel"
+                @pointerenter="warmChannelImpact"
+                @focus="warmChannelImpact"
+                @click="openPromoteToChannel()"
+              >
+                {{ t('promote-to-channel-button') }}
+              </button>
+              <button
+                type="button"
+                class="d-btn d-btn-outline d-btn-sm"
+                data-test="channel-change-bundle"
+                :disabled="!canPromoteBundle"
+                @pointerenter="warmChannelImpact"
+                @focus="warmChannelImpact"
+                @click="openSelectStableVersion(channelOnBuiltin)"
+              >
+                {{ t('edit') }}
+              </button>
+              <button
+                type="button"
+                class="d-btn d-btn-outline d-btn-sm"
+                data-test="channel-pause-toggle"
+                :disabled="!canUpdateChannelSettings"
+                @click="toggleChannelPause()"
+              >
+                {{ channelPaused ? t('resume') : t('pause') }}
+              </button>
+              <button
+                type="button"
+                class="d-btn d-btn-outline d-btn-error d-btn-sm"
+                data-test="channel-revert-builtin"
+                :disabled="!canPromoteBundle || (channelOnBuiltin && !rolloutConfigured)"
+                @pointerenter="warmChannelImpact"
+                @focus="warmChannelImpact"
+                @click="handleRevert()"
+              >
+                {{ t('revert') }}
+              </button>
+            </dd>
+          </div>
+          <InfoRow v-if="channel.disable_auto_update === 'version_number'" :label="t('min-update-version')">
+            {{ channel.version.min_update_version ?? t('undefined-fail') }}
+          </InfoRow>
+          <!-- Created At -->
+          <InfoRow :label="t('created-at')">
+            {{ formatDate(channel.created_at) }}
+          </InfoRow>
+          <!-- Last Update -->
+          <InfoRow :label="t('last-update')">
+            {{ formatDate(channel.updated_at) }}
+          </InfoRow>
+          <!-- Bundle Link -->
+          <InfoRow
+            v-if="channel.version.link"
+            :label="t('bundle-link')"
+            :is-link="channel.version.link ? true : false"
+            @click="channel.version.link ? openLink(channel.version.link) : null"
+          >
+            {{ channel.version.link }}
+          </InfoRow>
+          <!-- Bundle Comment -->
+          <InfoRow v-if="channel.version.comment" :label="t('bundle-comment')">
+            {{ channel.version.comment }}
+          </InfoRow>
+          <InfoRow v-if="showRolloutEnableRow" :label="t('progressive-rollout')" :value="t('disabled')">
+            <button type="button" class="d-btn d-btn-sm d-btn-outline" data-test="rollout-enable" :disabled="rolloutEnableDisabled" @pointerenter="warmChannelImpact" @focus="warmChannelImpact" @click="enableRollout()">
+              {{ t('enable') }}
+            </button>
+          </InfoRow>
+          <div v-if="showRolloutSettings" class="px-4 py-5 sm:px-6">
+            <section class="space-y-6" aria-labelledby="rollout-settings-title">
+              <div class="space-y-2">
+                <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                  <div class="flex min-w-0 items-center gap-1.5">
+                    <h2 id="rollout-settings-title" class="text-base font-semibold text-slate-950 dark:text-white">
+                      {{ t('progressive-rollout') }}
+                    </h2>
+                    <button
+                      type="button"
+                      class="inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                      data-test="rollout-settings-info"
+                      :aria-label="t('rollout-settings-info')"
+                      @click="openRolloutSettingsInfo()"
+                    >
+                      <IconInformation class="h-4 w-4" aria-hidden="true" />
+                    </button>
                   </div>
-                  <p v-if="channel.rollout_pause_reason" class="text-xs text-amber-700 dark:text-amber-300">
-                    {{ channel.rollout_pause_reason }}
-                  </p>
+                  <div class="flex min-w-0 flex-wrap items-center justify-end gap-2">
+                    <p class="mr-1 text-sm text-slate-600 dark:text-slate-300">
+                      <span>{{ t('rollout-target') }}:</span>
+                      <span class="ml-1 font-semibold text-slate-900 dark:text-white">{{ channel?.rollout_version_info?.name ?? t('not-configured') }}</span>
+                    </p>
+                    <button type="button" class="d-btn d-btn-outline d-btn-sm" data-test="rollout-change-target" :disabled="!canPromoteBundle" @pointerenter="warmChannelImpact" @focus="warmChannelImpact" @click="openSelectRolloutVersion()">
+                      {{ t('edit') }}
+                    </button>
+                    <button type="button" class="d-btn d-btn-outline d-btn-sm" :disabled="rolloutPauseDisabled" @click="toggleRolloutPause()">
+                      {{ channel.rollout_paused_at ? t('resume') : t('pause') }}
+                    </button>
+                    <button type="button" class="d-btn d-btn-primary d-btn-sm" :disabled="rolloutTargetActionsDisabled" @click="promoteRollout()">
+                      {{ t('promote') }}
+                    </button>
+                    <button type="button" class="d-btn d-btn-outline d-btn-error d-btn-sm" data-test="rollout-revert" :disabled="rolloutTargetActionsDisabled" @click="rollbackRollout()">
+                      {{ t('revert') }}
+                    </button>
+                  </div>
+                </div>
+                <p v-if="channel.rollout_pause_reason" class="text-xs text-amber-700 dark:text-amber-300">
+                  {{ channel.rollout_pause_reason }}
+                </p>
+              </div>
+
+              <div class="space-y-3">
+                <div class="h-1.5 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-900">
+                  <div class="h-full rounded-full transition-[width] duration-200" :class="rolloutProgressClass" :style="rolloutProgressStyle" />
                 </div>
 
-                <div class="space-y-3">
-                  <div class="h-1.5 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-900">
-                    <div class="h-full rounded-full transition-[width] duration-200" :class="rolloutProgressClass" :style="rolloutProgressStyle" />
+                <div class="grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+                  <div class="space-y-1.5">
+                    <label for="rollout-percentage-input" class="block text-xs font-medium text-slate-500 dark:text-slate-400">{{ t('rollout-percentage') }}</label>
+                    <p class="text-xs text-slate-500 dark:text-slate-400">
+                      {{ t('rollout-percentage-placeholder') }}
+                    </p>
+                    <div v-if="!editingRolloutSettings" class="min-h-11 font-semibold text-slate-900 dark:text-white">
+                      {{ rolloutPercentageText }}
+                    </div>
+                    <div v-else class="flex min-h-11 items-center rounded-md border border-slate-200 bg-white px-3 focus-within:border-sky-400 focus-within:ring-2 focus-within:ring-sky-100 dark:border-slate-700 dark:bg-slate-900 dark:focus-within:border-sky-700 dark:focus-within:ring-sky-950">
+                      <input
+                        id="rollout-percentage-input"
+                        ref="rolloutPercentageInput"
+                        v-model="rolloutPercentageDraft"
+                        class="w-full bg-transparent text-sm font-medium text-slate-900 outline-none disabled:cursor-not-allowed disabled:opacity-40 dark:text-white"
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="0.01"
+                        :placeholder="t('rollout-percentage-placeholder')"
+                        :aria-label="t('rollout-percentage')"
+                        :disabled="rolloutControlsDisabled"
+                        @keydown.enter.prevent="applyRolloutSettings()"
+                        @keydown.escape.prevent="cancelEditRolloutSettings()"
+                      >
+                      <span class="text-sm text-slate-400 dark:text-slate-500">%</span>
+                    </div>
                   </div>
+                  <div class="space-y-1.5">
+                    <label for="rollout-cache-ttl-input" class="block text-xs font-medium text-slate-500 dark:text-slate-400">{{ t('cache-ttl-seconds') }}</label>
+                    <p class="text-xs text-slate-500 dark:text-slate-400">
+                      {{ t('cache-ttl-placeholder') }}
+                    </p>
+                    <div v-if="!editingRolloutSettings" class="min-h-11 font-semibold text-slate-900 dark:text-white">
+                      {{ rolloutCacheTtlText }}
+                    </div>
+                    <div v-else class="flex min-h-11 items-center rounded-md border border-slate-200 bg-white px-3 focus-within:border-sky-400 focus-within:ring-2 focus-within:ring-sky-100 dark:border-slate-700 dark:bg-slate-900 dark:focus-within:border-sky-700 dark:focus-within:ring-sky-950">
+                      <input
+                        id="rollout-cache-ttl-input"
+                        v-model="rolloutCacheTtlDraft"
+                        class="w-full bg-transparent text-sm font-medium text-slate-900 outline-none disabled:cursor-not-allowed disabled:opacity-40 dark:text-white"
+                        type="number"
+                        min="60"
+                        max="31536000"
+                        step="60"
+                        :placeholder="t('cache-ttl-placeholder')"
+                        :aria-label="t('cache-ttl-seconds')"
+                        :disabled="rolloutControlsDisabled"
+                        @keydown.enter.prevent="applyRolloutSettings()"
+                        @keydown.escape.prevent="cancelEditRolloutSettings()"
+                      >
+                      <span v-if="rolloutCacheTtlDraftHuman" class="shrink-0 pl-2 text-sm text-slate-400 dark:text-slate-500">{{ rolloutCacheTtlDraftHuman }}</span>
+                    </div>
+                  </div>
+                  <div class="flex flex-wrap justify-end gap-2">
+                    <button
+                      v-if="editingRolloutSettings"
+                      type="button"
+                      class="d-btn d-btn-ghost d-btn-sm"
+                      @click="cancelEditRolloutSettings()"
+                    >
+                      {{ t('button-cancel') }}
+                    </button>
+                    <button
+                      type="button"
+                      class="d-btn d-btn-outline d-btn-sm"
+                      data-test="rollout-settings-edit"
+                      :disabled="rolloutControlsDisabled || (editingRolloutSettings && !rolloutSettingsDraftChanged)"
+                      @click="editingRolloutSettings ? applyRolloutSettings() : startEditRolloutSettings()"
+                    >
+                      {{ editingRolloutSettings ? t('apply') : t('edit') }}
+                    </button>
+                  </div>
+                </div>
+              </div>
 
-                  <div class="grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
-                    <div class="space-y-1.5">
-                      <label for="rollout-percentage-input" class="block text-xs font-medium text-slate-500 dark:text-slate-400">{{ t('rollout-percentage') }}</label>
-                      <p class="text-xs text-slate-500 dark:text-slate-400">
-                        {{ t('rollout-percentage-placeholder') }}
-                      </p>
-                      <div v-if="!editingRolloutSettings" class="min-h-11 font-semibold text-slate-900 dark:text-white">
-                        {{ rolloutPercentageText }}
-                      </div>
-                      <div v-else class="flex min-h-11 items-center rounded-md border border-slate-200 bg-white px-3 focus-within:border-sky-400 focus-within:ring-2 focus-within:ring-sky-100 dark:border-slate-700 dark:bg-slate-900 dark:focus-within:border-sky-700 dark:focus-within:ring-sky-950">
-                        <input
-                          id="rollout-percentage-input"
-                          ref="rolloutPercentageInput"
-                          v-model="rolloutPercentageDraft"
-                          class="w-full bg-transparent text-sm font-medium text-slate-900 outline-none disabled:cursor-not-allowed disabled:opacity-40 dark:text-white"
-                          type="number"
-                          min="0"
-                          max="100"
-                          step="0.01"
-                          :placeholder="t('rollout-percentage-placeholder')"
-                          :aria-label="t('rollout-percentage')"
-                          :disabled="rolloutControlsDisabled"
-                          @keydown.enter.prevent="applyRolloutSettings()"
-                          @keydown.escape.prevent="cancelEditRolloutSettings()"
-                        >
-                        <span class="text-sm text-slate-400 dark:text-slate-500">%</span>
-                      </div>
-                    </div>
-                    <div class="space-y-1.5">
-                      <label for="rollout-cache-ttl-input" class="block text-xs font-medium text-slate-500 dark:text-slate-400">{{ t('cache-ttl-seconds') }}</label>
-                      <p class="text-xs text-slate-500 dark:text-slate-400">
-                        {{ t('cache-ttl-placeholder') }}
-                      </p>
-                      <div v-if="!editingRolloutSettings" class="min-h-11 font-semibold text-slate-900 dark:text-white">
-                        {{ rolloutCacheTtlText }}
-                      </div>
-                      <div v-else class="flex min-h-11 items-center rounded-md border border-slate-200 bg-white px-3 focus-within:border-sky-400 focus-within:ring-2 focus-within:ring-sky-100 dark:border-slate-700 dark:bg-slate-900 dark:focus-within:border-sky-700 dark:focus-within:ring-sky-950">
-                        <input
-                          id="rollout-cache-ttl-input"
-                          v-model="rolloutCacheTtlDraft"
-                          class="w-full bg-transparent text-sm font-medium text-slate-900 outline-none disabled:cursor-not-allowed disabled:opacity-40 dark:text-white"
-                          type="number"
-                          min="60"
-                          max="31536000"
-                          step="60"
-                          :placeholder="t('cache-ttl-placeholder')"
-                          :aria-label="t('cache-ttl-seconds')"
-                          :disabled="rolloutControlsDisabled"
-                          @keydown.enter.prevent="applyRolloutSettings()"
-                          @keydown.escape.prevent="cancelEditRolloutSettings()"
-                        >
-                        <span v-if="rolloutCacheTtlDraftHuman" class="shrink-0 pl-2 text-sm text-slate-400 dark:text-slate-500">{{ rolloutCacheTtlDraftHuman }}</span>
-                      </div>
-                    </div>
-                    <div class="flex flex-wrap justify-end gap-2">
+              <div class="border-t border-slate-200 pt-5 dark:border-slate-700/80">
+                <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div class="flex items-center gap-1.5">
+                    <h3 class="text-sm font-semibold text-slate-900 dark:text-white">
+                      {{ t('auto-pause') }}
+                    </h3>
+                    <button
+                      type="button"
+                      class="inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                      data-test="auto-pause-info"
+                      :aria-label="t('auto-pause-info')"
+                      @click="openAutoPauseInfo()"
+                    >
+                      <IconInformation class="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <label class="inline-flex min-h-11 items-center gap-3 text-sm font-medium text-slate-700 dark:text-slate-200">
+                      <input
+                        class="d-toggle d-toggle-sm"
+                        type="checkbox"
+                        :checked="channel.auto_pause_enabled"
+                        :disabled="rolloutControlsDisabled"
+                        @change="saveChannelToggle('auto_pause_enabled', !channel.auto_pause_enabled)"
+                      >
+                      <span>{{ channel.auto_pause_enabled ? t('enabled') : t('disabled') }}</span>
+                    </label>
+                    <template v-if="channel.auto_pause_enabled">
                       <button
-                        v-if="editingRolloutSettings"
+                        v-if="editingAutoPause"
                         type="button"
                         class="d-btn d-btn-ghost d-btn-sm"
-                        @click="cancelEditRolloutSettings()"
+                        @click="cancelEditAutoPause()"
                       >
                         {{ t('button-cancel') }}
                       </button>
                       <button
                         type="button"
                         class="d-btn d-btn-outline d-btn-sm"
-                        data-test="rollout-settings-edit"
-                        :disabled="rolloutControlsDisabled || (editingRolloutSettings && !rolloutSettingsDraftChanged)"
-                        @click="editingRolloutSettings ? applyRolloutSettings() : startEditRolloutSettings()"
+                        data-test="auto-pause-edit"
+                        :disabled="rolloutControlsDisabled"
+                        @click="editingAutoPause ? applyAutoPauseSettings() : startEditAutoPause()"
                       >
-                        {{ editingRolloutSettings ? t('apply') : t('edit') }}
+                        {{ editingAutoPause ? t('apply') : t('edit') }}
                       </button>
-                    </div>
+                    </template>
                   </div>
                 </div>
 
-                <div class="border-t border-slate-200 pt-5 dark:border-slate-700/80">
-                  <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div class="flex items-center gap-1.5">
-                      <h3 class="text-sm font-semibold text-slate-900 dark:text-white">
-                        {{ t('auto-pause') }}
-                      </h3>
-                      <button
-                        type="button"
-                        class="inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-                        data-test="auto-pause-info"
-                        :aria-label="t('auto-pause-info')"
-                        @click="openAutoPauseInfo()"
-                      >
-                        <IconInformation class="h-4 w-4" aria-hidden="true" />
-                      </button>
+                <div v-if="channel.auto_pause_enabled" class="grid w-full gap-3 text-left sm:grid-cols-2 xl:grid-cols-4">
+                  <div class="space-y-1.5">
+                    <label for="auto-pause-failure-rate" class="block text-xs font-medium text-slate-500 dark:text-slate-400">{{ t('failure-rate-bps') }}</label>
+                    <p class="text-xs text-slate-500 dark:text-slate-400">
+                      {{ t('failure-rate-placeholder') }}
+                    </p>
+                    <div v-if="!editingAutoPause" class="min-h-11 font-semibold text-slate-900 dark:text-white">
+                      {{ displayOptionalNumber(channel.auto_pause_failure_rate_bps) }}
                     </div>
-                    <div class="flex flex-wrap items-center gap-2">
-                      <label class="inline-flex min-h-11 items-center gap-3 text-sm font-medium text-slate-700 dark:text-slate-200">
-                        <input
-                          class="d-toggle d-toggle-sm"
-                          type="checkbox"
-                          :checked="channel.auto_pause_enabled"
-                          :disabled="rolloutControlsDisabled"
-                          @change="saveChannelToggle('auto_pause_enabled', !channel.auto_pause_enabled)"
-                        >
-                        <span>{{ channel.auto_pause_enabled ? t('enabled') : t('disabled') }}</span>
-                      </label>
-                      <template v-if="channel.auto_pause_enabled">
-                        <button
-                          v-if="editingAutoPause"
-                          type="button"
-                          class="d-btn d-btn-ghost d-btn-sm"
-                          @click="cancelEditAutoPause()"
-                        >
-                          {{ t('button-cancel') }}
-                        </button>
-                        <button
-                          type="button"
-                          class="d-btn d-btn-outline d-btn-sm"
-                          data-test="auto-pause-edit"
-                          :disabled="rolloutControlsDisabled"
-                          @click="editingAutoPause ? applyAutoPauseSettings() : startEditAutoPause()"
-                        >
-                          {{ editingAutoPause ? t('apply') : t('edit') }}
-                        </button>
-                      </template>
-                    </div>
-                  </div>
-
-                  <div v-if="channel.auto_pause_enabled" class="grid w-full gap-3 text-left sm:grid-cols-2 xl:grid-cols-4">
-                    <div class="space-y-1.5">
-                      <label for="auto-pause-failure-rate" class="block text-xs font-medium text-slate-500 dark:text-slate-400">{{ t('failure-rate-bps') }}</label>
-                      <p class="text-xs text-slate-500 dark:text-slate-400">
-                        {{ t('failure-rate-placeholder') }}
-                      </p>
-                      <div v-if="!editingAutoPause" class="min-h-11 font-semibold text-slate-900 dark:text-white">
-                        {{ displayOptionalNumber(channel.auto_pause_failure_rate_bps) }}
-                      </div>
-                      <input
-                        v-else
-                        id="auto-pause-failure-rate"
-                        v-model="autoPauseDraft.failureRateBps"
-                        :class="fieldInputClass"
-                        type="number"
-                        min="0"
-                        max="10000"
-                        :placeholder="t('failure-rate-placeholder')"
-                        :aria-label="t('failure-rate-bps')"
-                        :disabled="rolloutControlsDisabled"
-                      >
-                    </div>
-                    <div class="space-y-1.5">
-                      <label for="auto-pause-action" class="block text-xs font-medium text-slate-500 dark:text-slate-400">{{ t('auto-pause-action') }}</label>
-                      <p class="text-xs text-slate-500 dark:text-slate-400">
-                        {{ t('auto-pause-action-placeholder') }}
-                      </p>
-                      <div v-if="!editingAutoPause" class="min-h-11 font-semibold text-slate-900 dark:text-white">
-                        {{ autoPauseActionLabel(channel.auto_pause_action) }}
-                      </div>
-                      <select
-                        v-else
-                        id="auto-pause-action"
-                        v-model="autoPauseDraft.action"
-                        :class="fieldInputClass"
-                        :aria-label="t('auto-pause-action')"
-                        :disabled="rolloutControlsDisabled"
-                      >
-                        <option value="pause">
-                          {{ t('pause') }}
-                        </option>
-                        <option value="rollback">
-                          {{ t('rollback') }}
-                        </option>
-                        <option value="notify">
-                          {{ t('notify') }}
-                        </option>
-                      </select>
-                    </div>
-                    <div class="space-y-1.5">
-                      <label for="auto-pause-window" class="block text-xs font-medium text-slate-500 dark:text-slate-400">{{ t('window-minutes') }}</label>
-                      <p class="text-xs text-slate-500 dark:text-slate-400">
-                        {{ t('window-minutes-placeholder') }}
-                      </p>
-                      <div v-if="!editingAutoPause" class="min-h-11 font-semibold text-slate-900 dark:text-white">
-                        {{ channel.auto_pause_window_minutes }}
-                      </div>
-                      <input
-                        v-else
-                        id="auto-pause-window"
-                        v-model="autoPauseDraft.windowMinutes"
-                        :class="fieldInputClass"
-                        type="number"
-                        min="1"
-                        max="10080"
-                        :placeholder="t('window-minutes-placeholder')"
-                        :aria-label="t('window-minutes')"
-                        :disabled="rolloutControlsDisabled"
-                      >
-                    </div>
-                    <div class="space-y-1.5">
-                      <label for="auto-pause-confidence" class="block text-xs font-medium text-slate-500 dark:text-slate-400">{{ t('confidence') }}</label>
-                      <p class="text-xs text-slate-500 dark:text-slate-400">
-                        {{ t('confidence-placeholder') }}
-                      </p>
-                      <div v-if="!editingAutoPause" class="min-h-11 font-semibold text-slate-900 dark:text-white">
-                        {{ channel.auto_pause_confidence }}
-                      </div>
-                      <input
-                        v-else
-                        id="auto-pause-confidence"
-                        v-model="autoPauseDraft.confidence"
-                        :class="fieldInputClass"
-                        type="number"
-                        min="0.0001"
-                        max="0.9999"
-                        step="0.0001"
-                        :placeholder="t('confidence-placeholder')"
-                        :aria-label="t('confidence')"
-                        :disabled="rolloutControlsDisabled"
-                      >
-                    </div>
-                    <div class="space-y-1.5">
-                      <label for="auto-pause-min-attempts" class="block text-xs font-medium text-slate-500 dark:text-slate-400">{{ t('min-attempts') }}</label>
-                      <p class="text-xs text-slate-500 dark:text-slate-400">
-                        {{ t('min-attempts-placeholder') }}
-                      </p>
-                      <div v-if="!editingAutoPause" class="min-h-11 font-semibold text-slate-900 dark:text-white">
-                        {{ displayOptionalNumber(channel.auto_pause_min_attempts) }}
-                      </div>
-                      <input
-                        v-else
-                        id="auto-pause-min-attempts"
-                        v-model="autoPauseDraft.minAttempts"
-                        :class="fieldInputClass"
-                        type="number"
-                        min="0"
-                        :placeholder="t('min-attempts-placeholder')"
-                        :aria-label="t('min-attempts')"
-                        :disabled="rolloutControlsDisabled"
-                      >
-                    </div>
-                    <div class="space-y-1.5">
-                      <label for="auto-pause-min-failures" class="block text-xs font-medium text-slate-500 dark:text-slate-400">{{ t('min-failures') }}</label>
-                      <p class="text-xs text-slate-500 dark:text-slate-400">
-                        {{ t('min-failures-placeholder') }}
-                      </p>
-                      <div v-if="!editingAutoPause" class="min-h-11 font-semibold text-slate-900 dark:text-white">
-                        {{ displayOptionalNumber(channel.auto_pause_min_failures) }}
-                      </div>
-                      <input
-                        v-else
-                        id="auto-pause-min-failures"
-                        v-model="autoPauseDraft.minFailures"
-                        :class="fieldInputClass"
-                        type="number"
-                        min="0"
-                        :placeholder="t('min-failures-placeholder')"
-                        :aria-label="t('min-failures')"
-                        :disabled="rolloutControlsDisabled"
-                      >
-                    </div>
-                    <div class="space-y-1.5">
-                      <label for="auto-pause-cooldown" class="block text-xs font-medium text-slate-500 dark:text-slate-400">{{ t('cooldown-minutes') }}</label>
-                      <p class="text-xs text-slate-500 dark:text-slate-400">
-                        {{ t('cooldown-minutes-placeholder') }}
-                      </p>
-                      <div v-if="!editingAutoPause" class="min-h-11 font-semibold text-slate-900 dark:text-white">
-                        {{ channel.auto_pause_cooldown_minutes }}
-                      </div>
-                      <input
-                        v-else
-                        id="auto-pause-cooldown"
-                        v-model="autoPauseDraft.cooldownMinutes"
-                        :class="fieldInputClass"
-                        type="number"
-                        min="0"
-                        max="10080"
-                        :placeholder="t('cooldown-minutes-placeholder')"
-                        :aria-label="t('cooldown-minutes')"
-                        :disabled="rolloutControlsDisabled"
-                      >
-                    </div>
-                  </div>
-                </div>
-              </section>
-            </div>
-            <InfoRow :label="t('channel-is-public')">
-              <div class="flex items-center justify-end w-full gap-3 text-right">
-                <span
-                  class="inline-flex items-center px-2 py-1 text-xs font-semibold rounded-md"
-                  :class="channel?.public
-                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200'
-                    : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200'"
-                >
-                  {{ channel?.public ? t('channel-default-active') : t('channel-default-inactive') }}
-                </span>
-                <button
-                  type="button"
-                  class="text-sm font-medium text-blue-600 underline dark:text-blue-400 hover:text-blue-500 decoration-dotted dark:hover:text-blue-300"
-                  @click="goToDefaultChannelSettings"
-                >
-                  {{ t('manage-default-channel') }}
-                </button>
-                <div class="relative inline-flex group">
-                  <IconInformation class="w-4 h-4 transition-colors text-slate-400 cursor-help dark:text-slate-400 dark:group-hover:text-slate-200 group-hover:text-slate-600" />
-                  <div class="absolute right-0 w-56 px-3 py-2 mb-2 text-xs text-white transition-opacity duration-150 bg-gray-800 rounded-lg shadow-lg opacity-0 pointer-events-none bottom-full group-hover:opacity-100">
-                    {{ t('channel-default-moved-info') }}
-                    <div class="absolute w-2 h-2 rotate-45 bg-gray-800 -bottom-1 right-2" />
-                  </div>
-                </div>
-              </div>
-            </InfoRow>
-            <InfoRow :label="t('default-upload-channel')">
-              <div class="flex items-center justify-end w-full gap-3 text-right">
-                <span
-                  class="inline-flex items-center px-2 py-1 text-xs font-semibold rounded-md"
-                  :class="isDefaultUploadChannel
-                    ? 'bg-azure-500/10 text-blue-700 ring-1 ring-azure-500/30 dark:text-azure-300'
-                    : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200'"
-                >
-                  {{ isDefaultUploadChannel ? t('channel-default-upload-active') : t('channel-default-upload-inactive') }}
-                </span>
-                <button
-                  type="button"
-                  class="text-sm font-medium text-blue-600 underline dark:text-blue-400 hover:text-blue-500 decoration-dotted dark:hover:text-blue-300"
-                  @click="goToDefaultChannelSettings"
-                >
-                  {{ t('manage-default-channel') }}
-                </button>
-              </div>
-            </InfoRow>
-            <InfoRow
-              v-for="platform in ['ios', 'android', 'electron'] as const"
-              :key="platform"
-              :label="t(`platform-${platform}`)"
-            >
-              <Toggle
-                :value="channel?.[platform]"
-                @change="saveChannelToggle(platform, !channel?.[platform])"
-              />
-            </InfoRow>
-            <InfoRow :label="t('bundle-incompatible-alert')">
-              <select
-                :aria-label="t('bundle-incompatible-alert')"
-                :disabled="!canUpdateChannelSettings"
-                :value="String(channel.bundle_alert_enabled ?? 'inherit')"
-                class="d-select d-select-bordered d-select-sm"
-                @change="onChangeBundleAlert"
-              >
-                <option value="inherit">
-                  {{ t('bundle-alert-inherit') }}
-                </option>
-                <option value="true">
-                  {{ t('enabled') }}
-                </option>
-                <option value="false">
-                  {{ t('disabled') }}
-                </option>
-              </select>
-            </InfoRow>
-            <InfoRow :label="t('disable-auto-downgra')">
-              <Toggle
-                :value="channel?.disable_auto_update_under_native"
-                @change="saveChannelToggle('disable_auto_update_under_native', !channel?.disable_auto_update_under_native)"
-              />
-            </InfoRow>
-            <InfoRow :label="t('disableAutoUpdateToMajor')">
-              <div class="flex flex-col items-end gap-2">
-                <details ref="autoUpdateDropdown" class="d-dropdown d-dropdown-end">
-                  <summary class="d-btn d-btn-outline d-btn-sm">
-                    <span>{{ getAutoUpdateLabel(channel.disable_auto_update) }}</span>
-                    <IconDown class="w-4 h-4 ml-1 fill-current" />
-                  </summary>
-                  <ul class="w-48 p-2 bg-white shadow d-dropdown-content dark:bg-base-200 rounded-box z-1">
-                    <li class="block px-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-600">
-                      <a
-                        class="block px-3 py-2 text-gray-900 dark:text-white"
-                        @click="onSelectAutoUpdate('major')"
-                      >
-                        {{ t('major') }}
-                      </a>
-                    </li>
-                    <li class="block px-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-600">
-                      <a
-                        class="block px-3 py-2 text-gray-900 dark:text-white"
-                        @click="onSelectAutoUpdate('minor')"
-                      >
-                        {{ t('minor') }}
-                      </a>
-                    </li>
-                    <li class="block px-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-600">
-                      <a
-                        class="block px-3 py-2 text-gray-900 dark:text-white"
-                        @click="onSelectAutoUpdate('patch')"
-                      >
-                        {{ t('patch') }}
-                      </a>
-                    </li>
-                    <li class="block px-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-600">
-                      <a
-                        class="block px-3 py-2 text-gray-900 dark:text-white"
-                        @click="onSelectAutoUpdate('version_number')"
-                      >
-                        {{ t('metadata') }}
-                      </a>
-                    </li>
-                    <li class="block px-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-600">
-                      <a
-                        class="block px-3 py-2 text-gray-900 dark:text-white"
-                        @click="onSelectAutoUpdate('none')"
-                      >
-                        {{ t('none') }}
-                      </a>
-                    </li>
-                  </ul>
-                </details>
-                <a
-                  href="https://capgo.app/semver_tester/"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="inline-flex items-center gap-1 text-xs font-medium text-blue-600 transition-colors dark:text-blue-400 hover:text-blue-500 dark:hover:text-blue-300"
-                  :aria-label="t('version-rules-tester-description')"
-                  :title="t('version-rules-tester-description')"
-                >
-                  {{ t('version-rules-tester') }}
-                  <IconExternalLink class="w-3.5 h-3.5" />
-                </a>
-              </div>
-            </InfoRow>
-            <InfoRow :label="t('update-package')">
-              <div class="flex items-center justify-end w-full gap-2">
-                <details ref="updatePackageDropdown" class="d-dropdown d-dropdown-end">
-                  <summary class="d-btn d-btn-outline d-btn-sm">
-                    <span>{{ getUpdatePackageLabel(channel.update_package) }}</span>
-                    <IconDown class="w-4 h-4 ml-1 fill-current" />
-                  </summary>
-                  <ul class="w-80 max-h-96 overflow-y-auto p-2 bg-white shadow d-dropdown-content dark:bg-base-200 rounded-box z-50">
-                    <li
-                      v-for="option in updatePackageOptions"
-                      :key="option"
-                      class="block px-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-600"
+                    <input
+                      v-else
+                      id="auto-pause-failure-rate"
+                      v-model="autoPauseDraft.failureRateBps"
+                      :class="fieldInputClass"
+                      type="number"
+                      min="0"
+                      max="10000"
+                      :placeholder="t('failure-rate-placeholder')"
+                      :aria-label="t('failure-rate-bps')"
+                      :disabled="rolloutControlsDisabled"
                     >
-                      <button
-                        type="button"
-                        class="block w-full px-3 py-2 text-left text-gray-900 dark:text-white"
-                        :class="{ 'bg-sky-50 dark:bg-sky-950/40': channel.update_package === option }"
-                        @click="onSelectUpdatePackage(option)"
-                      >
-                        <span class="block text-sm font-medium">{{ getUpdatePackageLabel(option) }}</span>
-                        <span class="mt-0.5 block text-xs leading-snug text-slate-500 dark:text-slate-400">{{ getUpdatePackageDescription(option) }}</span>
-                      </button>
-                    </li>
-                  </ul>
-                </details>
-                <button
-                  type="button"
-                  class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-                  data-test="update-package-info"
-                  :aria-label="t('update-package-info')"
-                  @click="openUpdatePackageInfo()"
-                >
-                  <IconInformation class="h-4 w-4" aria-hidden="true" />
-                </button>
+                  </div>
+                  <div class="space-y-1.5">
+                    <label for="auto-pause-action" class="block text-xs font-medium text-slate-500 dark:text-slate-400">{{ t('auto-pause-action') }}</label>
+                    <p class="text-xs text-slate-500 dark:text-slate-400">
+                      {{ t('auto-pause-action-placeholder') }}
+                    </p>
+                    <div v-if="!editingAutoPause" class="min-h-11 font-semibold text-slate-900 dark:text-white">
+                      {{ autoPauseActionLabel(channel.auto_pause_action) }}
+                    </div>
+                    <select
+                      v-else
+                      id="auto-pause-action"
+                      v-model="autoPauseDraft.action"
+                      :class="fieldInputClass"
+                      :aria-label="t('auto-pause-action')"
+                      :disabled="rolloutControlsDisabled"
+                    >
+                      <option value="pause">
+                        {{ t('pause') }}
+                      </option>
+                      <option value="rollback">
+                        {{ t('rollback') }}
+                      </option>
+                      <option value="notify">
+                        {{ t('notify') }}
+                      </option>
+                    </select>
+                  </div>
+                  <div class="space-y-1.5">
+                    <label for="auto-pause-window" class="block text-xs font-medium text-slate-500 dark:text-slate-400">{{ t('window-minutes') }}</label>
+                    <p class="text-xs text-slate-500 dark:text-slate-400">
+                      {{ t('window-minutes-placeholder') }}
+                    </p>
+                    <div v-if="!editingAutoPause" class="min-h-11 font-semibold text-slate-900 dark:text-white">
+                      {{ channel.auto_pause_window_minutes }}
+                    </div>
+                    <input
+                      v-else
+                      id="auto-pause-window"
+                      v-model="autoPauseDraft.windowMinutes"
+                      :class="fieldInputClass"
+                      type="number"
+                      min="1"
+                      max="10080"
+                      :placeholder="t('window-minutes-placeholder')"
+                      :aria-label="t('window-minutes')"
+                      :disabled="rolloutControlsDisabled"
+                    >
+                  </div>
+                  <div class="space-y-1.5">
+                    <label for="auto-pause-confidence" class="block text-xs font-medium text-slate-500 dark:text-slate-400">{{ t('confidence') }}</label>
+                    <p class="text-xs text-slate-500 dark:text-slate-400">
+                      {{ t('confidence-placeholder') }}
+                    </p>
+                    <div v-if="!editingAutoPause" class="min-h-11 font-semibold text-slate-900 dark:text-white">
+                      {{ channel.auto_pause_confidence }}
+                    </div>
+                    <input
+                      v-else
+                      id="auto-pause-confidence"
+                      v-model="autoPauseDraft.confidence"
+                      :class="fieldInputClass"
+                      type="number"
+                      min="0.0001"
+                      max="0.9999"
+                      step="0.0001"
+                      :placeholder="t('confidence-placeholder')"
+                      :aria-label="t('confidence')"
+                      :disabled="rolloutControlsDisabled"
+                    >
+                  </div>
+                  <div class="space-y-1.5">
+                    <label for="auto-pause-min-attempts" class="block text-xs font-medium text-slate-500 dark:text-slate-400">{{ t('min-attempts') }}</label>
+                    <p class="text-xs text-slate-500 dark:text-slate-400">
+                      {{ t('min-attempts-placeholder') }}
+                    </p>
+                    <div v-if="!editingAutoPause" class="min-h-11 font-semibold text-slate-900 dark:text-white">
+                      {{ displayOptionalNumber(channel.auto_pause_min_attempts) }}
+                    </div>
+                    <input
+                      v-else
+                      id="auto-pause-min-attempts"
+                      v-model="autoPauseDraft.minAttempts"
+                      :class="fieldInputClass"
+                      type="number"
+                      min="0"
+                      :placeholder="t('min-attempts-placeholder')"
+                      :aria-label="t('min-attempts')"
+                      :disabled="rolloutControlsDisabled"
+                    >
+                  </div>
+                  <div class="space-y-1.5">
+                    <label for="auto-pause-min-failures" class="block text-xs font-medium text-slate-500 dark:text-slate-400">{{ t('min-failures') }}</label>
+                    <p class="text-xs text-slate-500 dark:text-slate-400">
+                      {{ t('min-failures-placeholder') }}
+                    </p>
+                    <div v-if="!editingAutoPause" class="min-h-11 font-semibold text-slate-900 dark:text-white">
+                      {{ displayOptionalNumber(channel.auto_pause_min_failures) }}
+                    </div>
+                    <input
+                      v-else
+                      id="auto-pause-min-failures"
+                      v-model="autoPauseDraft.minFailures"
+                      :class="fieldInputClass"
+                      type="number"
+                      min="0"
+                      :placeholder="t('min-failures-placeholder')"
+                      :aria-label="t('min-failures')"
+                      :disabled="rolloutControlsDisabled"
+                    >
+                  </div>
+                  <div class="space-y-1.5">
+                    <label for="auto-pause-cooldown" class="block text-xs font-medium text-slate-500 dark:text-slate-400">{{ t('cooldown-minutes') }}</label>
+                    <p class="text-xs text-slate-500 dark:text-slate-400">
+                      {{ t('cooldown-minutes-placeholder') }}
+                    </p>
+                    <div v-if="!editingAutoPause" class="min-h-11 font-semibold text-slate-900 dark:text-white">
+                      {{ channel.auto_pause_cooldown_minutes }}
+                    </div>
+                    <input
+                      v-else
+                      id="auto-pause-cooldown"
+                      v-model="autoPauseDraft.cooldownMinutes"
+                      :class="fieldInputClass"
+                      type="number"
+                      min="0"
+                      max="10080"
+                      :placeholder="t('cooldown-minutes-placeholder')"
+                      :aria-label="t('cooldown-minutes')"
+                      :disabled="rolloutControlsDisabled"
+                    >
+                  </div>
+                </div>
               </div>
-            </InfoRow>
-            <InfoRow :label="t('allow-dev-build')">
-              <Toggle
-                :value="channel?.allow_dev"
-                @change="saveChannelToggle('allow_dev', !channel?.allow_dev)"
-              />
-            </InfoRow>
-            <InfoRow :label="t('allow-prod-build')">
-              <Toggle
-                :value="channel?.allow_prod"
-                @change="saveChannelToggle('allow_prod', !channel?.allow_prod)"
-              />
-            </InfoRow>
-            <InfoRow :label="t('allow-emulator')">
-              <Toggle
-                :value="channel?.allow_emulator"
-                @change="saveChannelToggle('allow_emulator', !channel?.allow_emulator)"
-              />
-            </InfoRow>
-            <InfoRow :label="t('allow-physical-device')">
-              <Toggle
-                :value="channel?.allow_device"
-                @change="saveChannelToggle('allow_device', !channel?.allow_device)"
-              />
-            </InfoRow>
-            <InfoRow :label="t('allow-device-to-self')">
-              <Toggle
-                :value="channel?.allow_device_self_set"
-                @change="saveChannelToggle('allow_device_self_set', !channel?.allow_device_self_set)"
-              />
-            </InfoRow>
-          </dl>
-
-          <!-- Debug API Section -->
-          <div class="border-t border-slate-300 dark:border-slate-700">
-            <button
-              type="button"
-              class="flex items-center justify-between w-full px-6 py-4 transition-colors dark:hover:bg-slate-700/50 hover:bg-slate-50"
-              @click="showDebugSection = !showDebugSection"
+            </section>
+          </div>
+          <InfoRow :label="t('channel-is-public')">
+            <div class="flex items-center justify-end w-full gap-3 text-right">
+              <span
+                class="inline-flex items-center px-2 py-1 text-xs font-semibold rounded-md"
+                :class="channel?.public
+                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200'
+                  : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200'"
+              >
+                {{ channel?.public ? t('channel-default-active') : t('channel-default-inactive') }}
+              </span>
+              <button
+                type="button"
+                class="text-sm font-medium text-blue-600 underline dark:text-blue-400 hover:text-blue-500 decoration-dotted dark:hover:text-blue-300"
+                @click="goToDefaultChannelSettings"
+              >
+                {{ t('manage-default-channel') }}
+              </button>
+              <div class="relative inline-flex group">
+                <IconInformation class="w-4 h-4 transition-colors text-slate-400 cursor-help dark:text-slate-400 dark:group-hover:text-slate-200 group-hover:text-slate-600" />
+                <div class="absolute right-0 w-56 px-3 py-2 mb-2 text-xs text-white transition-opacity duration-150 bg-gray-800 rounded-lg shadow-lg opacity-0 pointer-events-none bottom-full group-hover:opacity-100">
+                  {{ t('channel-default-moved-info') }}
+                  <div class="absolute w-2 h-2 rotate-45 bg-gray-800 -bottom-1 right-2" />
+                </div>
+              </div>
+            </div>
+          </InfoRow>
+          <InfoRow :label="t('default-upload-channel')">
+            <div class="flex items-center justify-end w-full gap-3 text-right">
+              <span
+                class="inline-flex items-center px-2 py-1 text-xs font-semibold rounded-md"
+                :class="isDefaultUploadChannel
+                  ? 'bg-azure-500/10 text-blue-700 ring-1 ring-azure-500/30 dark:text-azure-300'
+                  : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200'"
+              >
+                {{ isDefaultUploadChannel ? t('channel-default-upload-active') : t('channel-default-upload-inactive') }}
+              </span>
+              <button
+                type="button"
+                class="text-sm font-medium text-blue-600 underline dark:text-blue-400 hover:text-blue-500 decoration-dotted dark:hover:text-blue-300"
+                @click="goToDefaultChannelSettings"
+              >
+                {{ t('manage-default-channel') }}
+              </button>
+            </div>
+          </InfoRow>
+          <InfoRow
+            v-for="platform in ['ios', 'android', 'electron'] as const"
+            :key="platform"
+            :label="t(`platform-${platform}`)"
+          >
+            <Toggle
+              :value="channel?.[platform]"
+              @change="saveChannelToggle(platform, !channel?.[platform])"
+            />
+          </InfoRow>
+          <InfoRow :label="t('bundle-incompatible-alert')">
+            <select
+              :aria-label="t('bundle-incompatible-alert')"
+              :disabled="!canUpdateChannelSettings"
+              :value="String(channel.bundle_alert_enabled ?? 'inherit')"
+              class="d-select d-select-bordered d-select-sm"
+              @change="onChangeBundleAlert"
             >
-              <div class="flex items-center gap-2">
-                <IconCode class="w-5 h-5 text-slate-600 dark:text-slate-300" />
-                <span class="font-medium text-slate-700 dark:text-slate-200">{{ t('debug-channel-api-request') }}</span>
-              </div>
-              <IconDown
-                class="w-5 h-5 transition-transform text-slate-600 dark:text-slate-300"
-                :class="{ 'rotate-180': showDebugSection }"
-              />
-            </button>
+              <option value="inherit">
+                {{ t('bundle-alert-inherit') }}
+              </option>
+              <option value="true">
+                {{ t('enabled') }}
+              </option>
+              <option value="false">
+                {{ t('disabled') }}
+              </option>
+            </select>
+          </InfoRow>
+          <InfoRow :label="t('disable-auto-downgra')">
+            <Toggle
+              :value="channel?.disable_auto_update_under_native"
+              @change="saveChannelToggle('disable_auto_update_under_native', !channel?.disable_auto_update_under_native)"
+            />
+          </InfoRow>
+          <InfoRow :label="t('disableAutoUpdateToMajor')">
+            <div class="flex flex-col items-end gap-2">
+              <details ref="autoUpdateDropdown" class="d-dropdown d-dropdown-end">
+                <summary class="d-btn d-btn-outline d-btn-sm">
+                  <span>{{ getAutoUpdateLabel(channel.disable_auto_update) }}</span>
+                  <IconDown class="w-4 h-4 ml-1 fill-current" />
+                </summary>
+                <ul class="w-48 p-2 bg-white shadow d-dropdown-content dark:bg-base-200 rounded-box z-1">
+                  <li class="block px-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-600">
+                    <a
+                      class="block px-3 py-2 text-gray-900 dark:text-white"
+                      @click="onSelectAutoUpdate('major')"
+                    >
+                      {{ t('major') }}
+                    </a>
+                  </li>
+                  <li class="block px-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-600">
+                    <a
+                      class="block px-3 py-2 text-gray-900 dark:text-white"
+                      @click="onSelectAutoUpdate('minor')"
+                    >
+                      {{ t('minor') }}
+                    </a>
+                  </li>
+                  <li class="block px-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-600">
+                    <a
+                      class="block px-3 py-2 text-gray-900 dark:text-white"
+                      @click="onSelectAutoUpdate('patch')"
+                    >
+                      {{ t('patch') }}
+                    </a>
+                  </li>
+                  <li class="block px-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-600">
+                    <a
+                      class="block px-3 py-2 text-gray-900 dark:text-white"
+                      @click="onSelectAutoUpdate('version_number')"
+                    >
+                      {{ t('metadata') }}
+                    </a>
+                  </li>
+                  <li class="block px-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-600">
+                    <a
+                      class="block px-3 py-2 text-gray-900 dark:text-white"
+                      @click="onSelectAutoUpdate('none')"
+                    >
+                      {{ t('none') }}
+                    </a>
+                  </li>
+                </ul>
+              </details>
+              <a
+                href="https://capgo.app/semver_tester/"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex items-center gap-1 text-xs font-medium text-blue-600 transition-colors dark:text-blue-400 hover:text-blue-500 dark:hover:text-blue-300"
+                :aria-label="t('version-rules-tester-description')"
+                :title="t('version-rules-tester-description')"
+              >
+                {{ t('version-rules-tester') }}
+                <IconExternalLink class="w-3.5 h-3.5" />
+              </a>
+            </div>
+          </InfoRow>
+          <InfoRow :label="t('update-package')">
+            <div class="flex items-center justify-end w-full gap-2">
+              <details ref="updatePackageDropdown" class="d-dropdown d-dropdown-end">
+                <summary class="d-btn d-btn-outline d-btn-sm">
+                  <span>{{ getUpdatePackageLabel(channel.update_package) }}</span>
+                  <IconDown class="w-4 h-4 ml-1 fill-current" />
+                </summary>
+                <ul class="w-80 max-h-96 overflow-y-auto p-2 bg-white shadow d-dropdown-content dark:bg-base-200 rounded-box z-50">
+                  <li
+                    v-for="option in updatePackageOptions"
+                    :key="option"
+                    class="block px-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-600"
+                  >
+                    <button
+                      type="button"
+                      class="block w-full px-3 py-2 text-left text-gray-900 dark:text-white"
+                      :class="{ 'bg-sky-50 dark:bg-sky-950/40': channel.update_package === option }"
+                      @click="onSelectUpdatePackage(option)"
+                    >
+                      <span class="block text-sm font-medium">{{ getUpdatePackageLabel(option) }}</span>
+                      <span class="mt-0.5 block text-xs leading-snug text-slate-500 dark:text-slate-400">{{ getUpdatePackageDescription(option) }}</span>
+                    </button>
+                  </li>
+                </ul>
+              </details>
+              <button
+                type="button"
+                class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                data-test="update-package-info"
+                :aria-label="t('update-package-info')"
+                @click="openUpdatePackageInfo()"
+              >
+                <IconInformation class="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          </InfoRow>
+          <InfoRow :label="t('allow-dev-build')">
+            <Toggle
+              :value="channel?.allow_dev"
+              @change="saveChannelToggle('allow_dev', !channel?.allow_dev)"
+            />
+          </InfoRow>
+          <InfoRow :label="t('allow-prod-build')">
+            <Toggle
+              :value="channel?.allow_prod"
+              @change="saveChannelToggle('allow_prod', !channel?.allow_prod)"
+            />
+          </InfoRow>
+          <InfoRow :label="t('allow-emulator')">
+            <Toggle
+              :value="channel?.allow_emulator"
+              @change="saveChannelToggle('allow_emulator', !channel?.allow_emulator)"
+            />
+          </InfoRow>
+          <InfoRow :label="t('allow-physical-device')">
+            <Toggle
+              :value="channel?.allow_device"
+              @change="saveChannelToggle('allow_device', !channel?.allow_device)"
+            />
+          </InfoRow>
+          <InfoRow :label="t('allow-device-to-self')">
+            <Toggle
+              :value="channel?.allow_device_self_set"
+              @change="saveChannelToggle('allow_device_self_set', !channel?.allow_device_self_set)"
+            />
+          </InfoRow>
+        </dl>
 
-            <div v-if="showDebugSection" class="px-6 pb-4">
-              <!-- Warning if channel cannot be tested -->
-              <div v-if="!canTestChannel" class="flex items-start gap-3 p-3 mb-4 rounded-lg bg-amber-50 dark:bg-amber-900/20">
-                <IconWarning class="flex-shrink-0 w-5 h-5 mt-0.5 text-amber-600 dark:text-amber-400" />
-                <p class="text-sm text-amber-800 dark:text-amber-200">
-                  {{ t('debug-channel-api-warning') }}
-                </p>
-              </div>
+        <!-- Debug API Section -->
+        <div class="overflow-hidden bg-white border shadow-xs rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+          <button
+            type="button"
+            class="flex items-center justify-between w-full px-6 py-4 transition-colors dark:hover:bg-slate-700/50 hover:bg-slate-50"
+            @click="showDebugSection = !showDebugSection"
+          >
+            <div class="flex items-center gap-2">
+              <IconCode class="w-5 h-5 text-slate-600 dark:text-slate-300" />
+              <span class="font-medium text-slate-700 dark:text-slate-200">{{ t('debug-channel-api-request') }}</span>
+            </div>
+            <IconDown
+              class="w-5 h-5 transition-transform text-slate-600 dark:text-slate-300"
+              :class="{ 'rotate-180': showDebugSection }"
+            />
+          </button>
 
-              <div class="relative">
-                <pre class="p-4 overflow-x-auto text-sm rounded-lg bg-slate-900 text-slate-100"><code>{{ getChannelCurlCommand() }}</code></pre>
-                <button
-                  type="button"
-                  class="absolute p-2 transition-colors rounded top-2 right-2 hover:bg-slate-700"
-                  :title="t('copy-curl')"
-                  @click="copyCurlCommand"
-                >
-                  <IconCopy class="w-4 h-4 text-slate-300" />
-                </button>
-              </div>
-              <p class="mt-2 text-sm text-slate-600 dark:text-slate-400">
-                {{ t('debug-channel-api-description') }}
-              </p>
-              <p class="mt-1 text-xs text-slate-500 dark:text-slate-500 italic">
-                {{ t('debug-channel-api-tip') }}
+          <div v-if="showDebugSection" class="px-6 pb-4">
+            <!-- Warning if channel cannot be tested -->
+            <div v-if="!canTestChannel" class="flex items-start gap-3 p-3 mb-4 rounded-lg bg-amber-50 dark:bg-amber-900/20">
+              <IconWarning class="flex-shrink-0 w-5 h-5 mt-0.5 text-amber-600 dark:text-amber-400" />
+              <p class="text-sm text-amber-800 dark:text-amber-200">
+                {{ t('debug-channel-api-warning') }}
               </p>
             </div>
+
+            <div class="relative">
+              <pre class="p-4 overflow-x-auto text-sm rounded-lg bg-slate-900 text-slate-100"><code>{{ getChannelCurlCommand() }}</code></pre>
+              <button
+                type="button"
+                class="absolute p-2 transition-colors rounded top-2 right-2 hover:bg-slate-700"
+                :title="t('copy-curl')"
+                @click="copyCurlCommand"
+              >
+                <IconCopy class="w-4 h-4 text-slate-300" />
+              </button>
+            </div>
+            <p class="mt-2 text-sm text-slate-600 dark:text-slate-400">
+              {{ t('debug-channel-api-description') }}
+            </p>
+            <p class="mt-1 text-xs text-slate-500 dark:text-slate-500 italic">
+              {{ t('debug-channel-api-tip') }}
+            </p>
           </div>
         </div>
       </div>

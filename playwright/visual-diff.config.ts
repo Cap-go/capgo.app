@@ -27,6 +27,11 @@ async function prepareSecurityUpdatesNotificationsSection(page: Page, viewport: 
 async function prepareSecurityUpdatesObserveTab(page: Page, viewport: { width: number, height: number }) {
   await page.setViewportSize(viewport)
   await dismissRemindMeLater(page)
+  const mobileSubNavTrigger = page.locator('[data-test="app-section-subnav"] [data-test="section-subnav-trigger"]')
+  if (await mobileSubNavTrigger.isVisible().catch(() => false)) {
+    await mobileSubNavTrigger.click()
+    await page.locator('[data-test="section-subnav-menu"]').waitFor({ state: 'visible', timeout: 15_000 })
+  }
   const securityTab = page.getByRole('button', { name: /security updates/i })
   if (await securityTab.isVisible().catch(() => false)) {
     await securityTab.scrollIntoViewIfNeeded()
@@ -100,7 +105,7 @@ async function prepareOrgWebhooksMcpScreenshot(
     }, iphone.userAgent)
   }
   await page.goto('/settings/organization/webhooks/')
-  await page.getByRole('heading', { level: 2, name: 'Webhooks' }).waitFor({ timeout: 120_000 })
+  await page.getByRole('heading', { name: 'Webhooks', exact: true }).waitFor({ timeout: 120_000 })
   await page.locator('.py-12 .w-8.h-8').waitFor({ state: 'detached', timeout: 120_000 }).catch(() => {})
   await page.waitForLoadState('networkidle', { timeout: 30_000 }).catch(() => {})
   if (process.env.VISUAL_DIFF_PHASE === 'after') {
@@ -415,7 +420,7 @@ async function prepareOrganizationCredits(page: Page) {
   await page.reload()
   if (process.env.VISUAL_DIFF_PHASE === 'after')
     await page.getByText('Billed in EUR', { exact: false }).waitFor()
-  await page.locator('[data-test="credits-top-up-submit"]').waitFor()
+  await page.locator('[data-test="credits-add-button"], [data-test="credits-top-up-submit"]').first().waitFor()
 }
 
 /**
@@ -1543,6 +1548,28 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
   { slug: 'app-settings-access', path: '/app/com.demo.app/settings/access', auth: true },
   { slug: 'org-settings', path: '/settings/organization', auth: true },
   { slug: 'org-settings-team', path: '/settings/organization/members', auth: true },
+  {
+    slug: 'org-settings-team-mobile',
+    path: '/settings/organization/members',
+    auth: true,
+    prepare: async (page) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+    },
+  },
+  {
+    slug: 'org-settings-team-mobile-open',
+    path: '/settings/organization/members',
+    auth: true,
+    prepare: async (page) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+      if (process.env.VISUAL_DIFF_PHASE === 'after') {
+        const trigger = page.locator('[data-test="settings-navigation"] [data-test="section-subnav-trigger"]')
+        await trigger.waitFor({ state: 'visible' })
+        await trigger.click()
+        await page.locator('[data-test="section-subnav-menu"]').waitFor({ state: 'visible' })
+      }
+    },
+  },
   { slug: 'org-settings-billing', path: '/settings/organization/plans', auth: true },
   {
     slug: 'org-settings-plans-terminal',
@@ -1716,6 +1743,14 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
     },
   },
   { slug: 'observe-compatibility', path: '/app/com.demo.app/observe/compatibility', auth: true },
+  {
+    slug: 'observe-compatibility-mobile',
+    path: '/app/com.demo.app/observe/compatibility',
+    auth: true,
+    prepare: async (page) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+    },
+  },
   { slug: 'observe-plugins', path: '/app/com.demo.app/observe/plugins', auth: true },
   {
     slug: 'channel-statistics',

@@ -1,32 +1,24 @@
 <script setup lang="ts">
 import type { Ref } from 'vue'
 import type { Tab } from '~/components/comp_def'
+import type { SectionSubNavGroup, SectionSubNavItem } from '~/utils/sectionSubNav'
 import { computedAsync } from '@vueuse/core'
 import { computed, ref, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import IconBuilding from '~icons/heroicons/building-office'
-import IconUser from '~icons/heroicons/user'
 import IconBilling from '~icons/mingcute/bill-fill'
 import FailedCard from '~/components/FailedCard.vue'
 import RbacPermissionOnlyModal from '~/components/RbacPermissionOnlyModal.vue'
-import Tabs from '~/components/Tabs.vue'
-import { isNativeChromeEnabled } from '~/composables/useNativeChrome'
+import SectionSubNav from '~/components/SectionSubNav.vue'
+import { isNativeChromeEnabled, nativeNavbarSegmentsSupported, useNativeNavbarSegments } from '~/composables/useNativeChrome'
 import { accountTabs } from '~/constants/accountTabs'
 import { organizationTabs as baseOrgTabs } from '~/constants/organizationTabs'
 import { stripeEnabled } from '~/services/console'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { checkPermissions } from '~/services/permissions'
 import { useOrganizationStore } from '~/stores/organization'
-import {
-  BILLING_TAB_KEY,
-  cloneTabs,
-  defaultChild,
-  findActiveChildKey,
-  findActiveTabKey,
-  pathMatchesTab,
-  TEAM_TAB_KEY,
-} from '~/utils/organizationTabs'
+import { findActiveTabKey } from '~/utils/organizationTabs'
+import { groupTabsBySection } from '~/utils/sectionSubNav'
 
 const { t } = useI18n()
 const organizationStore = useOrganizationStore()
@@ -55,22 +47,10 @@ const shouldBlockContent = computed(() => {
 })
 
 function withoutRestrictedPurchaseTabs(tabs: Tab[]): Tab[] {
-  if (!hideExternalPurchaseFlows)
-    return tabs
-
-  return tabs
-    .map((tab) => {
-      if (!tab.children?.length)
-        return restrictedPurchaseKeys.has(tab.key) ? null : tab
-      const children = tab.children.filter(child => !restrictedPurchaseKeys.has(child.key))
-      if (!children.length)
-        return null
-      return { ...tab, children }
-    })
-    .filter((tab): tab is Tab => tab !== null)
+  return hideExternalPurchaseFlows ? tabs.filter(tab => !restrictedPurchaseKeys.has(tab.key)) : tabs
 }
 
-const organizationTabs = ref<Tab[]>(withoutRestrictedPurchaseTabs(cloneTabs(baseOrgTabs))) as Ref<Tab[]>
+const organizationTabs = ref<Tab[]>(withoutRestrictedPurchaseTabs([...baseOrgTabs])) as Ref<Tab[]>
 
 const canReadBilling = computedAsync(async () => {
   const orgId = organizationStore.currentOrganization?.gid
@@ -131,49 +111,27 @@ watchEffect(() => {
 })
 
 watchEffect(() => {
-  const billingEnabled = stripeEnabled.value
-  const tabs = withoutRestrictedPurchaseTabs(cloneTabs(baseOrgTabs))
-
-  const teamTab = tabs.find(tab => tab.key === TEAM_TAB_KEY)
-  if (teamTab?.children) {
-    if (!organizationStore.currentOrganization?.gid)
-      teamTab.children = teamTab.children.filter(child => child.key !== '/settings/organization/groups')
-    if (!canManageSecurity.value)
-      teamTab.children = teamTab.children.filter(child => child.key !== '/settings/organization/security')
+  const canSeeBilling = stripeEnabled.value && canReadBilling.value
+  const hidden = new Set<string>()
+  if (!organizationStore.currentOrganization?.gid)
+    hidden.add('/settings/organization/groups')
+  if (!canManageSecurity.value)
+    hidden.add('/settings/organization/security')
+  if (!canSeeBilling) {
+    hidden.add('/settings/organization/plans')
+    hidden.add('/settings/organization/credits')
+    hidden.add('/settings/organization/usage')
   }
+  if (!canReadAuditLogs.value)
+    hidden.add('/settings/organization/auditlogs')
 
-  const billingTab = tabs.find(tab => tab.key === BILLING_TAB_KEY)
-  const needsBillingGroup = billingEnabled && canReadBilling.value
-  if (!needsBillingGroup) {
-    const billingIndex = tabs.findIndex(tab => tab.key === BILLING_TAB_KEY)
-    if (billingIndex >= 0)
-      tabs.splice(billingIndex, 1)
+  const tabs = withoutRestrictedPurchaseTabs(baseOrgTabs.filter(tab => !hidden.has(tab.key)))
+  // The Stripe portal sits right after Credits, with the other billing pages.
+  if (canSeeBilling && !hideExternalPurchaseFlows) {
+    const creditsIndex = tabs.findIndex(tab => tab.key === '/settings/organization/credits')
+    tabs.splice(creditsIndex + 1, 0, { label: 'billing-portal-tab', icon: IconBilling, key: '/settings/organization/billing', group: 'billing' })
   }
-  else if (billingTab && !hideExternalPurchaseFlows) {
-    billingTab.children = [
-      ...(billingTab.children ?? []),
-      {
-        label: 'billing-portal-tab',
-        icon: IconBilling,
-        key: '/settings/organization/billing',
-      },
-    ]
-  }
-
-  const needsUsage = billingEnabled && canReadBilling.value
-  if (!needsUsage) {
-    const usageIndex = tabs.findIndex(tab => tab.key === '/settings/organization/usage')
-    if (usageIndex >= 0)
-      tabs.splice(usageIndex, 1)
-  }
-
-  if (!canReadAuditLogs.value) {
-    const auditIndex = tabs.findIndex(tab => tab.key === '/settings/organization/auditlogs')
-    if (auditIndex >= 0)
-      tabs.splice(auditIndex, 1)
-  }
-
-  organizationTabs.value = tabs.filter(tab => !tab.children || tab.children.length > 0)
+  organizationTabs.value = tabs
 })
 
 const isOrganizationSettings = computed(() => {
@@ -181,25 +139,72 @@ const isOrganizationSettings = computed(() => {
   return path.startsWith('/settings/organization') || path === '/billing' || path.startsWith('/billing/')
 })
 
-const primaryTabs = computed(() => {
-  return isOrganizationSettings.value ? organizationTabs.value : accountTabs
+const canShowOrgSettingsNav = computed(() => !shouldBlockContent.value && !!organizationStore.currentOrganization)
+
+// Standard DevTools settings nav: all Organization groups and Account pages
+// live together in one grouped vertical sidebar (and a grouped section picker
+// on mobile), so every setting is visible and one click away.
+const settingsGroups = computed<SectionSubNavGroup[]>(() => {
+  const groups: SectionSubNavGroup[] = []
+
+  if (canShowOrgSettingsNav.value) {
+    const orgItems: SectionSubNavItem[] = organizationTabs.value.map(tab => ({
+      ...tab,
+      testId: !isOrganizationSettings.value && tab.key === '/settings/organization' ? 'settings-switch-section' : undefined,
+    }))
+    groups.push(...groupTabsBySection(orgItems, { fallbackGroupId: 'organization', fallbackLabel: 'organization' }))
+  }
+
+  const accountItems: SectionSubNavItem[] = accountTabs.map(tab => ({
+    ...tab,
+    testId: isOrganizationSettings.value && tab.key === '/settings/account' ? 'settings-switch-section' : undefined,
+  }))
+  groups.push({
+    id: 'account',
+    label: 'account',
+    dividerBefore: groups.length > 0,
+    items: accountItems,
+  })
+
+  return groups
 })
 
-const activePrimary = computed(() => {
-  return findActiveTabKey(primaryTabs.value, route.path) ?? primaryTabs.value[0]?.key
+const allVisibleSettingsTabs = computed(() => settingsGroups.value.flatMap(group => group.items))
+
+const activeSettingsKey = computed(() => {
+  return findActiveTabKey(allVisibleSettingsTabs.value, route.path) ?? allVisibleSettingsTabs.value[0]?.key ?? ''
 })
 
-const activePrimaryTab = computed(() => {
-  return primaryTabs.value.find(tab => tab.key === activePrimary.value)
+// Native Capacitor chrome reaches Account and Organization from More, so the
+// native navbar only needs the current scope's tabs as one scrollable row.
+const nativeScopeTabs = computed(() => {
+  if (isOrganizationSettings.value)
+    return shouldBlockContent.value ? [] : organizationTabs.value
+  return accountTabs
 })
 
-const secondaryTabs = computed(() => {
-  const children = activePrimaryTab.value?.children ?? []
-  return children.length > 1 ? children : []
+const activeNativeTab = computed(() => {
+  return findActiveTabKey(nativeScopeTabs.value, route.path) ?? nativeScopeTabs.value[0]?.key ?? ''
 })
 
-const activeSecondary = computed(() => {
-  return findActiveChildKey(activePrimaryTab.value, route.path)
+function segmentItems(tabs: Tab[]) {
+  return tabs.map((tab) => {
+    const label = t(tab.label)
+    return { id: tab.key, title: label.charAt(0).toUpperCase() + label.slice(1) }
+  })
+}
+
+useNativeNavbarSegments({
+  groups: () => {
+    const items = segmentItems(nativeScopeTabs.value)
+    if (items.length === 0)
+      return []
+    const style = items.length >= 4 || items.some(item => item.title.length > 12) ? 'scroll' as const : 'segmented' as const
+    return [{ id: 'primary', style, items, selectedId: activeNativeTab.value }]
+  },
+  select: (_groupId, id) => {
+    handleSelect(id)
+  },
 })
 
 function activateTab(tab: Tab | undefined) {
@@ -209,70 +214,47 @@ function activateTab(tab: Tab | undefined) {
     tab.onClick(tab.key)
     return
   }
-  router.push(tab.key)
+  // Native back goes up a level, not through each sibling tab visited.
+  void (isNativeChromeEnabled ? router.replace(tab.key) : router.push(tab.key))
 }
 
-function handlePrimary(val: string) {
-  const tab = primaryTabs.value.find(t => t.key === val)
-  if (!tab)
-    return
-  if (tab.children?.length) {
-    if (pathMatchesTab(tab, route.path))
-      return
-    activateTab(defaultChild(tab))
-    return
-  }
-  activateTab(tab)
-}
-
-function handleSecondary(val: string) {
-  const tab = secondaryTabs.value.find(t => t.key === val)
-  activateTab(tab)
+function handleSelect(val: string) {
+  activateTab(allVisibleSettingsTabs.value.find(t => t.key === val) ?? nativeScopeTabs.value.find(t => t.key === val))
 }
 </script>
 
 <template>
   <div class="flex flex-col flex-1 h-full min-h-0 overflow-hidden">
-    <div class="flex items-start gap-2" data-test="settings-navigation">
-      <Tabs
-        class="flex-1 !w-auto !shrink min-w-0"
-        :tabs="shouldBlockContent ? [] : primaryTabs"
-        :active-tab="activePrimary"
-        :secondary-tabs="shouldBlockContent ? [] : secondaryTabs"
-        :secondary-active-tab="activeSecondary"
-        no-wrap
-        @update:active-tab="handlePrimary"
-        @update:secondary-active-tab="handleSecondary"
-      >
-        <template #primary-end>
-          <RouterLink
-            :to="isOrganizationSettings ? '/settings/account' : '/settings/organization'"
-            class="shrink-0 items-center gap-2 min-h-[38px] px-3 mt-1 mr-1 text-sm font-medium rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 active:bg-slate-200 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-            :class="isNativeChromeEnabled ? 'inline-flex' : 'hidden lg:inline-flex'"
-            data-test="settings-switch-section"
-          >
-            <component :is="isOrganizationSettings ? IconUser : IconBuilding" class="w-5 h-5" aria-hidden="true" />
-            {{ t(isOrganizationSettings ? 'account' : 'organization') }}
-          </RouterLink>
-        </template>
-      </Tabs>
-    </div>
-    <main class="flex relative flex-1 w-full min-h-0 mt-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40">
-      <div
-        data-native-scroll
-        class="flex-1 w-full min-h-0 px-0 pt-0 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-16 lg:px-8 max-w-9xl"
-        :class="{ 'blur-sm pointer-events-none select-none': showAdminOnlyModal }"
-      >
-        <!-- Show FailedCard instead of normal content when security compliance is required -->
-        <FailedCard v-if="shouldBlockContent" />
-        <RouterView v-else class="w-full" />
-      </div>
-      <!-- Permission modal for security-sensitive org routes reached without access -->
-      <RbacPermissionOnlyModal
-        v-if="showAdminOnlyModal && adminOnlyRouteGate"
-        :title="adminOnlyRouteGate.title"
-        :permission="adminOnlyRouteGate.permission"
+    <div
+      class="flex flex-1 flex-col md:flex-row w-full min-h-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40"
+      :class="{ 'border-t border-slate-200 dark:border-slate-700/80': !nativeNavbarSegmentsSupported }"
+    >
+      <SectionSubNav
+        v-if="!nativeNavbarSegmentsSupported"
+        :groups="settingsGroups"
+        :active-key="activeSettingsKey"
+        :label="t('settings')"
+        width-class="md:w-48 lg:w-52"
+        data-test="settings-navigation"
+        @select="handleSelect"
       />
-    </main>
+      <main class="flex relative flex-1 min-w-0 min-h-0 mt-0 overflow-hidden">
+        <div
+          data-native-scroll
+          class="flex-1 w-full min-h-0 px-0 pt-2 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-4 lg:px-8 max-w-9xl"
+          :class="{ 'blur-sm pointer-events-none select-none': showAdminOnlyModal }"
+        >
+          <!-- Show FailedCard instead of normal content when security compliance is required -->
+          <FailedCard v-if="shouldBlockContent" />
+          <RouterView v-else class="w-full" />
+        </div>
+        <!-- Permission modal for security-sensitive org routes reached without access -->
+        <RbacPermissionOnlyModal
+          v-if="showAdminOnlyModal && adminOnlyRouteGate"
+          :title="adminOnlyRouteGate.title"
+          :permission="adminOnlyRouteGate.permission"
+        />
+      </main>
+    </div>
   </div>
 </template>

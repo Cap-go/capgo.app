@@ -228,7 +228,7 @@ watch(
 
 <template>
   <section class="flex flex-col gap-4" data-testid="update-delivery-latency">
-    <PageHeader v-if="!dense" :title="t('update-delivery-latency')" :description="t('update-delivery-latency-help')">
+    <PageHeader v-if="!dense" :title="t('update-delivery-latency')" :help="t('update-delivery-latency-help')" docs-url="https://capgo.app/docs/webapp/observe/">
       <template #badges>
         <span class="px-2 py-0.5 text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>
         <span

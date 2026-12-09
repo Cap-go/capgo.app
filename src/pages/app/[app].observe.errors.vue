@@ -18,6 +18,7 @@ import AppPageNotFound from '~/components/dashboard/AppPageNotFound.vue'
 import { Bar } from '~/components/dashboard/lazyCharts'
 import PeriodDaySelector from '~/components/dashboard/PeriodDaySelector.vue'
 import InfoPopover from '~/components/InfoPopover.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import { usePeriodDaysQuery } from '~/composables/usePeriodDaysQuery'
 import { getConsoleApiHost, useConsole } from '~/services/console'
 import { formatLocalDateShort, formatLocalDateTime } from '~/services/date'
@@ -423,89 +424,93 @@ watch(() => [
   <div>
     <PageLoader v-if="isLoading" />
     <div v-else-if="app" class="w-full h-full px-4 pt-4 mx-auto mb-8 sm:px-6 lg:px-8 max-w-9xl max-h-fit">
-      <div class="flex flex-col gap-4">
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div class="flex flex-wrap items-center min-w-0 gap-x-3 gap-y-2">
-            <label :for="versionFilterId" class="sr-only">{{ t('version') }}</label>
-            <select
-              :id="versionFilterId"
-              class="w-full py-0 text-sm d-select d-select-bordered h-9 min-h-9 sm:w-56"
-              :value="selectedVersionName"
-              data-test="observe-updater-version-filter"
-              @change="onVersionSelectChange"
+      <div class="flex flex-col gap-5">
+        <PageHeader :title="t('observe-tab-errors')" :help="t('updater-failure-types-help')" docs-url="https://capgo.app/docs/webapp/log-insights/">
+          <p
+            class="mt-1 text-sm text-slate-500 dark:text-slate-400"
+            data-testid="observe-period-labels"
+            :data-count="insights?.period.labels.length ?? 0"
+            :title="t('log-insights-period-help')"
+          >
+            {{ selectedPeriodLabel }} · {{ periodRangeLabel }}
+          </p>
+          <template #actions>
+            <div class="min-w-0">
+              <label :for="versionFilterId" class="sr-only">{{ t('version') }}</label>
+              <select
+                :id="versionFilterId"
+                class="d-select d-select-bordered [--size:2.75rem] h-11 min-h-11 w-full max-w-44 [field-sizing:content] rounded-lg py-0 text-xs font-medium sm:w-auto"
+                :value="selectedVersionName"
+                data-test="observe-updater-version-filter"
+                @change="onVersionSelectChange"
+              >
+                <option value="">
+                  {{ t('all-versions') }}
+                </option>
+                <option v-for="name in bundleNames" :key="name" :value="name">
+                  {{ name }}
+                </option>
+              </select>
+            </div>
+            <PeriodDaySelector v-model="selectedDays" />
+            <button
+              type="button"
+              class="d-btn d-btn-ghost [--size:2.75rem] h-11 min-h-11 gap-2 rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-medium text-slate-700 shadow-xs hover:bg-slate-50 hover:text-slate-900 dark:border-white/10 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700 dark:hover:text-white shrink-0"
+              @click="openLogs(topAction?.action)"
             >
-              <option value="">
-                {{ t('all-versions') }}
-              </option>
-              <option v-for="name in bundleNames" :key="name" :value="name">
-                {{ name }}
-              </option>
-            </select>
-            <p
-              class="text-sm text-slate-500 dark:text-slate-400"
-              data-testid="observe-period-labels"
-              :data-count="insights?.period.labels.length ?? 0"
-              :title="t('log-insights-period-help')"
-            >
-              {{ selectedPeriodLabel }} · {{ periodRangeLabel }}
-            </p>
-          </div>
-          <div class="flex flex-wrap items-center gap-3">
-            <button type="button" class="gap-2 d-btn d-btn-sm d-btn-outline shrink-0" @click="openLogs(topAction?.action)">
               <IconExternalLink class="w-4 h-4" />
               {{ topAction ? t('view-action-logs') : t('view-logs') }}
             </button>
-            <PeriodDaySelector v-model="selectedDays" />
-          </div>
-        </div>
+          </template>
+        </PageHeader>
 
-        <div class="grid grid-cols-2 gap-3 xl:grid-cols-4" data-testid="observe-updater-summary">
-          <div class="px-4 py-3 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-            <div class="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
-              <IconDownload class="w-4 h-4" />
+        <div class="grid grid-cols-2 gap-4 xl:grid-cols-4" data-testid="observe-updater-summary">
+          <div class="p-4 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
+            <div class="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400">
+              <IconDownload class="w-4 h-4 shrink-0" />
               {{ t('errors-in-period') }}
             </div>
             <div
-              class="mt-1 text-xl font-semibold"
+              class="mt-2 text-2xl font-semibold"
               :class="insightsFailed ? 'text-slate-400 dark:text-slate-500' : totalErrors > 0 ? 'text-slate-900 dark:text-white' : 'text-emerald-600 dark:text-emerald-400'"
             >
               {{ insightsFailed ? '-' : formatCount(totalErrors) }}
             </div>
           </div>
-          <div class="px-4 py-3 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-            <div class="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
-              <IconSmartphone class="w-4 h-4" />
+          <div class="p-4 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
+            <div class="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400">
+              <IconSmartphone class="w-4 h-4 shrink-0" />
               {{ t('affected-devices') }}
             </div>
             <div
-              class="mt-1 text-xl font-semibold"
+              class="mt-2 text-2xl font-semibold"
               :class="insightsFailed ? 'text-slate-400 dark:text-slate-500' : 'text-slate-900 dark:text-white'"
             >
               {{ insightsFailed ? '-' : formatCount(insights?.summary.device_count) }}
             </div>
           </div>
-          <div class="px-4 py-3 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-            <div class="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
-              <IconLayers class="w-4 h-4" />
+          <div class="p-4 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
+            <div class="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400">
+              <IconLayers class="w-4 h-4 shrink-0" />
               {{ t('action-count') }}
             </div>
             <div
-              class="mt-1 text-xl font-semibold"
+              class="mt-2 text-2xl font-semibold"
               :class="insightsFailed ? 'text-slate-400 dark:text-slate-500' : 'text-slate-900 dark:text-white'"
             >
               {{ insightsFailed ? '-' : formatCount(insights?.summary.action_count) }}
             </div>
           </div>
-          <div class="px-4 py-3 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10" :title="topPriorityMessage">
-            <div class="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
-              <IconAlertTriangle v-if="topAction" class="w-4 h-4 text-amber-500" />
-              <IconActivity v-else class="w-4 h-4" />
+          <div class="p-4 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10" :title="topPriorityMessage">
+            <div class="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400">
+              <IconAlertTriangle v-if="topAction" class="w-4 h-4 text-amber-500 shrink-0" />
+              <IconActivity v-else class="w-4 h-4 shrink-0" />
               {{ t('top-priority') }}
             </div>
-            <div class="mt-1 text-xl font-semibold truncate text-slate-900 dark:text-white">
+            <div class="mt-2 text-2xl font-semibold truncate text-slate-900 dark:text-white">
               {{ topAction ? formatAction(topAction.action) : '-' }}
             </div>
-            <div v-if="topAction" class="text-xs text-slate-500 dark:text-slate-400">
+            <div v-if="topAction" class="mt-1 text-xs text-slate-500 dark:text-slate-400">
               {{ t('error-share', { share: formatPercent(topActionShare) }) }}
             </div>
           </div>
@@ -535,39 +540,38 @@ watch(() => [
 
         <template v-else>
           <div class="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
-            <section class="p-4 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-              <div class="flex items-center gap-1 mb-3">
-                <h3 class="text-base font-semibold text-slate-900 dark:text-white">
-                  {{ t('error-categories') }}
-                </h3>
-                <InfoPopover :label="t('updater-failures-note-title')">
-                  <div data-testid="observe-updater-failures-note">
-                    <div class="font-semibold text-slate-900 dark:text-slate-100">
-                      {{ t('updater-failures-note-title') }}
+            <section class="p-5 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
+              <PageHeader size="section" :title="t('error-categories')" class="mb-4">
+                <template #badges>
+                  <InfoPopover :label="t('updater-failures-note-title')">
+                    <div data-testid="observe-updater-failures-note">
+                      <div class="font-semibold text-slate-900 dark:text-slate-100">
+                        {{ t('updater-failures-note-title') }}
+                      </div>
+                      <p class="mt-1 text-slate-600 dark:text-slate-300">
+                        {{ t('updater-failures-note-body') }}
+                      </p>
+                      <ul class="flex flex-col gap-2 mt-3">
+                        <li v-for="category in failureCategories" :key="category" class="flex items-center gap-2">
+                          <span class="px-1.5 py-0.5 text-[11px] font-medium rounded border shrink-0" :class="failureBadgeClass[category]">{{ t(`updater-failure-${category}`) }}</span>
+                          <span class="text-xs text-slate-600 dark:text-slate-400">{{ t(`updater-failures-note-${category}`) }}</span>
+                        </li>
+                      </ul>
+                      <p class="mt-3 text-xs text-slate-600 dark:text-slate-400">
+                        {{ t('updater-failures-note-native') }}
+                        <button
+                          type="button"
+                          class="ml-1 underline text-sky-700 underline-offset-2 hover:text-sky-800 dark:text-sky-300 dark:hover:text-sky-200"
+                          data-testid="observe-updater-open-native"
+                          @click="openNative"
+                        >
+                          {{ t('updater-failures-note-native-link') }}
+                        </button>
+                      </p>
                     </div>
-                    <p class="mt-1 text-slate-600 dark:text-slate-300">
-                      {{ t('updater-failures-note-body') }}
-                    </p>
-                    <ul class="flex flex-col gap-2 mt-3">
-                      <li v-for="category in failureCategories" :key="category" class="flex items-center gap-2">
-                        <span class="px-1.5 py-0.5 text-[11px] font-medium rounded border shrink-0" :class="failureBadgeClass[category]">{{ t(`updater-failure-${category}`) }}</span>
-                        <span class="text-xs text-slate-600 dark:text-slate-400">{{ t(`updater-failures-note-${category}`) }}</span>
-                      </li>
-                    </ul>
-                    <p class="mt-3 text-xs text-slate-600 dark:text-slate-400">
-                      {{ t('updater-failures-note-native') }}
-                      <button
-                        type="button"
-                        class="ml-1 underline text-sky-700 underline-offset-2 hover:text-sky-800 dark:text-sky-300 dark:hover:text-sky-200"
-                        data-testid="observe-updater-open-native"
-                        @click="openNative"
-                      >
-                        {{ t('updater-failures-note-native-link') }}
-                      </button>
-                    </p>
-                  </div>
-                </InfoPopover>
-              </div>
+                  </InfoPopover>
+                </template>
+              </PageHeader>
               <div class="space-y-3">
                 <button
                   v-for="action in visibleActions"
@@ -604,10 +608,8 @@ watch(() => [
               </button>
             </section>
 
-            <section class="flex flex-col p-4 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-              <h3 class="mb-3 text-base font-semibold text-slate-900 dark:text-white">
-                {{ t('daily-error-trend') }}
-              </h3>
+            <section class="flex flex-col p-5 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
+              <PageHeader size="section" :title="t('daily-error-trend')" class="mb-4" />
               <div class="relative flex-1 min-h-56" data-testid="observe-daily-failures-chart">
                 <Bar :data="dailyChartData" :options="dailyChartOptions" />
               </div>
@@ -615,10 +617,8 @@ watch(() => [
           </div>
 
           <div class="grid grid-cols-1 gap-4 xl:grid-cols-2">
-            <section class="p-4 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-              <h3 class="mb-3 text-base font-semibold text-slate-900 dark:text-white">
-                {{ t('top-error-versions') }}
-              </h3>
+            <section class="p-5 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
+              <PageHeader size="section" :title="t('top-error-versions')" class="mb-4" />
               <div class="overflow-x-auto">
                 <table class="min-w-full text-sm">
                   <thead class="text-[11px] font-semibold tracking-wider uppercase border-y border-slate-200 text-slate-500 bg-slate-50 dark:border-white/10 dark:text-slate-400 dark:bg-white/[0.03]">
@@ -676,10 +676,8 @@ watch(() => [
               </button>
             </section>
 
-            <section class="p-4 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-              <h3 class="mb-3 text-base font-semibold text-slate-900 dark:text-white">
-                {{ t('top-error-devices') }}
-              </h3>
+            <section class="p-5 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
+              <PageHeader size="section" :title="t('top-error-devices')" class="mb-4" />
               <div class="space-y-2">
                 <button
                   v-for="device in visibleDevices"

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useLocalStorage } from '@vueuse/core'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
@@ -24,17 +25,20 @@ const organizationStore = useOrganizationStore()
 const orgId = computed(() => organizationStore.currentOrganization?.gid ?? '')
 const apps = ref<LegacyChannelSelfApp[]>([])
 const dismissedOrgId = ref('')
+const permanentlyDismissedOrgIds = useLocalStorage<string[]>('capgo-legacy-channel-self-dismissed-orgs', [])
 const copied = ref(false)
 const dialogEl = ref<HTMLDialogElement | null>(null)
 let requestId = 0
 
+const isPermanentlyDismissed = computed(() => Boolean(orgId.value) && permanentlyDismissedOrgIds.value.includes(orgId.value))
+
 // Never on top of a sign-in or authorization page (CLI login, MCP connect).
-const open = computed(() => apps.value.length > 0 && dismissedOrgId.value !== orgId.value && orgId.value !== '' && !isAuthFlowPath(route.path))
+const open = computed(() => apps.value.length > 0 && dismissedOrgId.value !== orgId.value && !isPermanentlyDismissed.value && orgId.value !== '' && !isAuthFlowPath(route.path))
 
 watch(orgId, (next) => {
   apps.value = []
   copied.value = false
-  if (!next)
+  if (!next || permanentlyDismissedOrgIds.value.includes(next))
     return
   void load(next)
 }, { immediate: true })
@@ -68,6 +72,12 @@ async function load(targetOrgId: string) {
 }
 
 function close() {
+  dismissedOrgId.value = orgId.value
+}
+
+function dismissForever() {
+  if (orgId.value && !permanentlyDismissedOrgIds.value.includes(orgId.value))
+    permanentlyDismissedOrgIds.value = [...permanentlyDismissedOrgIds.value, orgId.value]
   dismissedOrgId.value = orgId.value
 }
 
@@ -146,14 +156,24 @@ onBeforeUnmount(() => {
         </li>
       </ul>
 
-      <div class="mt-6 flex flex-wrap justify-end gap-2">
-        <button type="button" class="d-btn d-btn-ghost" @click="close">
-          {{ t('legacy-channel-self-close') }}
+      <div class="mt-6 flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          class="d-btn d-btn-ghost d-btn-sm text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+          data-test="legacy-channel-self-dismiss-forever"
+          @click="dismissForever"
+        >
+          {{ t('legacy-channel-self-dont-show-again') }}
         </button>
-        <button type="button" class="d-btn d-btn-primary" @click="copyCommand">
-          <IconCopy class="h-4 w-4" />
-          {{ t(copied ? 'legacy-channel-self-copied' : 'legacy-channel-self-copy') }}
-        </button>
+        <div class="flex flex-wrap justify-end gap-2">
+          <button type="button" class="d-btn d-btn-ghost" @click="close">
+            {{ t('legacy-channel-self-close') }}
+          </button>
+          <button type="button" class="d-btn d-btn-primary" @click="copyCommand">
+            <IconCopy class="h-4 w-4" />
+            {{ t(copied ? 'legacy-channel-self-copied' : 'legacy-channel-self-copy') }}
+          </button>
+        </div>
       </div>
     </dialog>
   </Teleport>

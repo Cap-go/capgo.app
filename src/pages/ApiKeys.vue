@@ -1765,7 +1765,7 @@ getKeys()
 <template>
   <div>
     <div class="h-full pb-4 overflow-hidden">
-      <div class="w-full h-full px-0 pt-6 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-8 lg:px-8 max-w-9xl max-h-fit">
+      <div class="w-full h-full px-0 pt-2 mx-auto mb-8 overflow-y-auto sm:px-6 lg:px-8 max-w-9xl max-h-fit">
         <div class="flex flex-col">
           <SectionIntro section="apikeys" />
           <section
@@ -1816,7 +1816,6 @@ getKeys()
 
           <div
             class="flex flex-col overflow-hidden overflow-y-auto bg-white md:rounded-xl md:border md:shadow-sm border-slate-200 dark:border-white/10 dark:bg-slate-800/60"
-            :class="{ 'md:mt-5': !showCliLoginGuidance }"
           >
             <DataTable
               v-model:current-page="currentPage"

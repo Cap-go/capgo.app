@@ -1,11 +1,16 @@
 <script setup lang="ts">
-import { onClickOutside, onKeyStroke, useEventListener } from '@vueuse/core'
+import type { Tab } from '~/components/comp_def'
+import { onClickOutside, onKeyStroke, useMediaQuery } from '@vueuse/core'
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
+import IconChevronsUpDown from '~icons/lucide/chevrons-up-down'
+import IconExternal from '~icons/lucide/external-link'
 import IconLogout from '~icons/lucide/log-out'
 import IconUser from '~icons/lucide/user-round-cog'
+import { useAnchorPlacement } from '~/composables/useAnchorPopover'
+import { useAppNavigation } from '~/composables/useAppNavigation'
 import { useMainStore } from '~/stores/main'
 import { allowOnboardingDashboardExploration } from '~/utils/onboardingRedirect'
 
@@ -15,15 +20,22 @@ const props = withDefaults(defineProps<{
   compact: false,
 })
 
+const emit = defineEmits<{ navigate: [] }>()
+
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const main = useMainStore()
+// Help, community and staff links: rarely used, so they sit here instead of the sidebar.
+const { menuTabs, openTab, tabLabel } = useAppNavigation({ onNavigate: () => emit('navigate') })
+const menuSections = computed(() => ['help', 'admin']
+  .map(group => menuTabs.value.filter(tab => tab.group === group))
+  .filter(section => section.length > 0))
 const trigger = useTemplateRef<HTMLButtonElement>('trigger')
 const menu = useTemplateRef<HTMLElement>('menu')
 const open = ref(false)
 const isLoggingOut = ref(false)
-const compactMenuStyle = ref<Record<string, string>>({})
+const menuWidth = ref('')
 const displayName = computed(() => `${main.user?.first_name ?? ''} ${main.user?.last_name ?? ''}`.trim())
 const triggerLabel = computed(() => [displayName.value, main.user?.email].filter(Boolean).join(', '))
 const acronym = computed(() => {
@@ -43,26 +55,31 @@ function close(restoreFocus = false) {
     trigger.value?.focus()
 }
 
-// The rail is too narrow for the menu, so it opens beside the sidebar instead of above the trigger.
-function placeCompactMenu() {
-  const rect = trigger.value?.getBoundingClientRect()
-  if (!rect)
-    return
-  // The trigger is wider than the visible rail, so align on the sidebar edge.
-  const railRight = trigger.value?.closest('#sidebar')?.getBoundingClientRect().right ?? rect.right
-  compactMenuStyle.value = {
-    left: `${Math.round(railRight + 8)}px`,
-    bottom: `${Math.round(window.innerHeight - rect.bottom)}px`,
-  }
-}
+// Shared placement (useAnchorPlacement), teleported so the sidebar never clips it, with its height
+// capped to the viewport and an internal scroll on short screens. Expanded: above the trigger
+// (`below` flips up because the trigger sits at the bottom). Rail: beside the sidebar edge.
+const { style: menuStyle, update: placeMenu } = useAnchorPlacement({
+  anchor: () => trigger.value,
+  sideAnchor: () => {
+    const rail = trigger.value?.closest('#sidebar')
+    return rail instanceof HTMLElement ? rail : null
+  },
+  panelRef: menu,
+  active: () => open.value,
+  defaultWidth: 240,
+  side: () => props.compact ? 'end' : 'below',
+  margin: 8,
+})
 
 async function toggle() {
   open.value = !open.value
   if (!open.value)
     return
-  if (props.compact)
-    placeCompactMenu()
+  // Expanded mode matches the trigger width, as when the menu sat inside the sidebar.
+  menuWidth.value = props.compact ? '' : `${trigger.value?.offsetWidth ?? 240}px`
+  placeMenu()
   await nextTick()
+  placeMenu()
   menu.value?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
 }
 
@@ -71,12 +88,12 @@ onKeyStroke('Escape', () => {
   if (open.value)
     close(true)
 })
-// Mobile browsers fire resize when the URL bar moves, so only reposition instead of closing.
-useEventListener(window, 'resize', () => {
-  if (open.value && props.compact)
-    placeCompactMenu()
-})
 watch(() => route.fullPath, () => close())
+// Rail and expanded layouts place the menu differently, so close it when the layout switches.
+watch(() => props.compact, () => close())
+// Below lg the sidebar becomes an offscreen drawer; the teleported menu would stay behind.
+const isDesktop = useMediaQuery('(min-width: 1024px)')
+watch(isDesktop, () => close())
 
 // Tab out of the menu closes it, like an outside click.
 function onMenuFocusout(event: FocusEvent) {
@@ -113,6 +130,12 @@ async function openAccountSettings() {
   allowPendingOnboardingDashboardExploration()
   close()
   await router.push('/settings/account')
+  emit('navigate')
+}
+
+async function openMenuTab(tab: Tab) {
+  close()
+  await openTab(tab)
 }
 
 async function logOut() {
@@ -138,7 +161,7 @@ async function logOut() {
     <button
       ref="trigger"
       type="button"
-      class="flex items-center w-full min-h-11 rounded-lg cursor-pointer text-left text-gray-300 hover:bg-slate-700/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
+      class="d-btn d-btn-ghost h-auto min-h-11 w-full justify-start gap-0 rounded-lg border-none p-0 text-left font-normal text-gray-300 shadow-none hover:bg-slate-700/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
       :class="{ 'bg-slate-700/50': open }"
       :title="props.compact ? displayName || main.user?.email : undefined"
       :aria-label="triggerLabel"
@@ -163,16 +186,17 @@ async function logOut() {
           {{ main.user?.email }}
         </span>
       </span>
+      <IconChevronsUpDown class="mr-3 size-4 shrink-0 text-slate-400" aria-hidden="true" />
     </button>
-    <Teleport to="body" :disabled="!props.compact">
+    <Teleport to="body">
       <div
         v-if="open"
         ref="menu"
         role="menu"
         data-test="sidebar-account-menu"
-        class="p-1.5 rounded-xl border border-slate-600/70 bg-slate-800 text-slate-200 shadow-2xl shadow-black/40"
-        :class="props.compact ? 'fixed z-[100] w-60' : 'absolute inset-x-0 bottom-full mb-1.5 z-50'"
-        :style="props.compact ? compactMenuStyle : undefined"
+        class="fixed z-[100] p-1.5 overflow-y-auto overscroll-contain rounded-xl border border-slate-600/70 bg-slate-800 text-slate-200 shadow-2xl shadow-black/40"
+        :class="{ 'w-60': props.compact }"
+        :style="[menuStyle, menuWidth ? { width: menuWidth } : {}]"
         @keydown="onMenuKeydown"
         @focusout="onMenuFocusout"
       >
@@ -180,18 +204,35 @@ async function logOut() {
           type="button"
           role="menuitem"
           data-test="sidebar-account-settings"
-          class="flex items-center gap-2.5 w-full px-2.5 py-2 text-sm rounded-lg cursor-pointer hover:bg-slate-700 focus:outline-none focus-visible:bg-slate-700"
+          class="d-btn d-btn-ghost h-auto min-h-0 w-full justify-start gap-2.5 rounded-lg border-none px-2.5 py-2 text-sm font-normal text-slate-200 shadow-none hover:bg-slate-700 focus:outline-none focus-visible:bg-slate-700"
           @click="openAccountSettings"
         >
           <IconUser class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
           {{ t('account-settings') }}
         </button>
-        <div class="my-1.5 h-px bg-slate-700" role="separator" />
+        <template v-for="section in menuSections" :key="section[0]?.group">
+          <hr class="my-1.5 h-px border-0 bg-slate-700">
+          <button
+            v-for="tab in section"
+            :key="tab.key"
+            type="button"
+            role="menuitem"
+            :data-test="`sidebar-menu-${tab.key.replace(/^[#/]/, '')}`"
+            :aria-label="tabLabel(tab)"
+            class="d-btn d-btn-ghost h-auto min-h-0 w-full justify-start gap-2.5 rounded-lg border-none px-2.5 py-2 text-sm font-normal text-slate-200 shadow-none hover:bg-slate-700 focus:outline-none focus-visible:bg-slate-700"
+            @click="openMenuTab(tab)"
+          >
+            <component :is="tab.icon" class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
+            <span class="flex-1 text-left first-letter:uppercase">{{ tabLabel(tab) }}</span>
+            <IconExternal v-if="tab.redirect" class="size-3.5 shrink-0 text-slate-500" aria-hidden="true" />
+          </button>
+        </template>
+        <hr class="my-1.5 h-px border-0 bg-slate-700">
         <button
           type="button"
           role="menuitem"
           data-test="sidebar-sign-out"
-          class="flex items-center gap-2.5 w-full px-2.5 py-2 text-sm rounded-lg cursor-pointer hover:bg-slate-700 focus:outline-none focus-visible:bg-slate-700 disabled:opacity-50"
+          class="d-btn d-btn-ghost h-auto min-h-0 w-full justify-start gap-2.5 rounded-lg border-none px-2.5 py-2 text-sm font-normal text-slate-200 shadow-none hover:bg-slate-700 focus:outline-none focus-visible:bg-slate-700 disabled:opacity-50"
           :disabled="isLoggingOut"
           @click="logOut"
         >
