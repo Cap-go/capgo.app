@@ -28,6 +28,7 @@ import { sanitizeCredentialsExportTerminalText, writeCredentialsExportStderr } f
 import { manageCredentialsCommand } from './build/credentials-manage'
 import { deleteKeyVaultCommand, keyVaultStatusCommand, pullKeyVaultCommand, pushKeyVaultCommand } from './key/vault'
 import { deleteRemoteCredentialsCommand, pushRemoteCredentialsCommand, remoteCredentialsStatusCommand } from './build/credentials-remote'
+import { iosDevicesCommand, iosInstallCommand, iosRefreshCommand, iosResignCommand } from './build/ios-install'
 import { syncIosMarketingVersionCommand } from './build/ios-marketing-version'
 import { iosProvisioningCommand } from './build/ios-provisioning-command'
 import { lastOutputCommand } from './build/last-output-command'
@@ -1215,7 +1216,7 @@ const build = program
   .description(`Build native iOS and Android apps with Capgo Cloud.
 
 Capgo Build is generally available for production iOS and Android releases.
-Build, sign, and submit Capacitor apps from Windows, Linux, macOS, CI, or an AI coding agent. No local Mac or Xcode required.
+Build, sign, and submit Capacitor apps from any OS or CI — no Mac needed.
 
 One CLI covers 2 native platforms, guided signing setup, live build logs, and optional App Store Connect and Google Play submission.
 For AI-assisted setup, configure your agent's MCP client to launch npx @capgo/cli@latest mcp, then ask it to call start_capgo_builder_onboarding.
@@ -1329,7 +1330,9 @@ Examples:
   .option('--ios-scheme <scheme>', 'iOS: Xcode scheme to build (default: App)')
   .option('--ios-target <target>', 'iOS: Xcode target for reading build settings (default: same as scheme)')
   .option('--xcode-version <version>', 'iOS: build on a machine with this Xcode version (e.g. 26, 26.0.1, 27). A major version accepts any minor. Default: any machine. Precedence: CLI > env (CAPGO_IOS_XCODE_VERSION) > saved credentials')
-  .addOption(new Option('--ios-distribution <mode>', 'iOS: Distribution mode. app_store (default) uploads to TestFlight/App Store; ad_hoc skips store upload and builds an Ad Hoc IPA for device install. Use ad_hoc with --output-upload when the App Store app does not exist yet or you only need an IPA download.').choices(['app_store', 'ad_hoc']))
+  .addOption(new Option('--ios-distribution <mode>', 'iOS: Distribution mode. app_store (default) uploads to TestFlight/App Store; ad_hoc skips store upload and builds an Ad Hoc IPA for device install; unsigned compiles an unsigned IPA with no Apple Developer account so you can re-sign and install locally with a free Apple ID (`build ios install`).').choices(['app_store', 'ad_hoc', 'unsigned']))
+  .option('--install', 'iOS (--ios-distribution unsigned): after the cloud build finishes, download the unsigned IPA, re-sign locally with a free or paid Apple ID, and install onto a connected iPhone over USB or Wi-Fi')
+  .option('--udid <udid>', 'iOS (with --install): target iPhone UDID when multiple devices are connected')
   .option('--use-stored-credentials', 'Require the signing credentials stored on Capgo for this app (see "build credentials push"); fails if none are stored or you lack app admin rights (app settings permission). Without this flag they are already used automatically when the command gives no signing credential by flag or env var. Precedence per key: flags > env vars > Capgo stored > local saved file.')
   .option('--use-local-credentials', 'Never use the credentials stored on Capgo: sign with flags, env vars and the local saved file only (the behavior before stored credentials became the default)')
   .option('--ios-provisioning-profile <mapping>', 'iOS: Provisioning profile path or bundleId=path mapping (repeatable)', collect, [])
@@ -1402,6 +1405,106 @@ Example: npx @capgo/cli@latest build zip com.example.app --platform ios --json`)
   .option('--sync-android-version', 'Android: sync versionName in android/app/build.gradle from package.json before uploading the project. Fails unless versionName is a standalone quoted string literal.')
   .option('--output <file>', `Path of the zip file to write (default: <appId>_<platform>_native.zip)`)
   .option('-j, --json', `Output in JSON`)
+
+const buildIos = build
+  .command('ios')
+  .summary('Local iOS re-sign and USB/Wi-Fi install')
+  .description(`Local iOS IPA re-signing and USB/Wi-Fi device installation using a free or paid Apple ID.
+
+Your Apple ID password and 2FA code stay strictly on this machine and are never sent to Capgo servers.
+Free Apple ID signatures last 7 days (up to 3 active sideloaded apps per iPhone); renew anytime with \`build ios refresh\`.
+
+Examples:
+  npx @capgo/cli@latest build ios devices
+  npx @capgo/cli@latest build ios install --job <jobId> --app-id com.example.app
+  npx @capgo/cli@latest build ios resign ./unsigned.ipa --output ./signed.ipa
+  npx @capgo/cli@latest build ios refresh --list`)
+
+buildIos
+  .command('devices')
+  .summary('List connected iOS devices over USB and Wi-Fi')
+  .description(`List iOS devices visible to this machine over USB or Wi-Fi syncing (usbmuxd).
+
+Example:
+  npx @capgo/cli@latest build ios devices`)
+  .option('-j, --json', 'Output JSON')
+  .action(iosDevicesCommand)
+
+buildIos
+  .command('install [ipaPath]')
+  .summary('Re-sign an iOS IPA locally with a free or paid Apple ID and install it onto an iPhone')
+  .description(`Re-sign an unsigned or existing iOS .ipa locally using your Apple ID (free Personal Team or paid Apple Developer account) and install it onto a connected iPhone over USB or Wi-Fi.
+
+Your Apple ID password and 2FA code stay strictly on this machine and are never sent to Capgo servers.
+Free Apple ID signatures last 7 days (up to 3 active sideloaded apps per iPhone); renew anytime with \`build ios refresh\`.
+
+Examples:
+  Install from a Capgo unsigned cloud build:
+    npx @capgo/cli@latest build ios install --job <jobId> --app-id com.example.app
+
+  Install a local .ipa file:
+    npx @capgo/cli@latest build ios install ./App.ipa --apple-id you@icloud.com`)
+  .option('--job <jobId>', 'Download the unsigned IPA from a finished Capgo cloud build job')
+  .option('--app-id <appId>', 'Capgo app ID (used with --job; defaults to capacitor.config)')
+  .option('--apple-id <email>', 'Apple ID email (free or paid; stays strictly local, never sent to Capgo)')
+  .option('--udid <udid>', 'Target iPhone UDID (optional when one device is connected)')
+  .option('--team-id <teamId>', 'Apple team ID when the Apple ID belongs to multiple teams')
+  .option('--anisette-url <url>', 'Custom Anisette v3 server URL')
+  .option('--storage-dir <dir>', 'Store generated development certificate state in a directory instead of the OS keyring')
+  .option('--revoke-oldest-cert', 'Automatically revoke the oldest development certificate if Apple\'s certificate limit is reached')
+  .option('--no-cache-ipa', 'Do not keep a local copy of the downloaded unsigned IPA for 7-day refresh')
+  .option('-a, --apikey <apikey>', optionDescriptions.apikey)
+  .option('--api-host <apiHost>', optionDescriptions.apiHost)
+  .option('-j, --json', 'Output JSON')
+  .action(iosInstallCommand)
+
+buildIos
+  .command('resign <ipaPath>')
+  .summary('Re-sign an iOS IPA locally with a free or paid Apple ID')
+  .description(`Re-sign an unsigned or existing iOS .ipa locally using your Apple ID and write the signed .ipa to disk without installing.
+
+Your Apple ID credentials stay strictly on this machine and are never sent to Capgo servers.
+
+Example:
+  npx @capgo/cli@latest build ios resign ./unsigned.ipa --output ./signed.ipa --apple-id you@icloud.com`)
+  .requiredOption('-o, --output <file>', 'Destination path for the re-signed .ipa archive')
+  .option('--apple-id <email>', 'Apple ID email (free or paid; stays strictly local, never sent to Capgo)')
+  .option('--udid <udid>', 'Optional device UDID to register on the provisioning profile')
+  .option('--device-name <name>', 'Optional device name used when registering --udid')
+  .option('--team-id <teamId>', 'Apple team ID when the Apple ID belongs to multiple teams')
+  .option('--anisette-url <url>', 'Custom Anisette v3 server URL')
+  .option('--storage-dir <dir>', 'Store generated development certificate state in a directory instead of the OS keyring')
+  .option('--revoke-oldest-cert', 'Automatically revoke the oldest development certificate if Apple\'s certificate limit is reached')
+  .option('-j, --json', 'Output JSON')
+  .action(iosResignCommand)
+
+buildIos
+  .command('refresh')
+  .summary('Check and renew 7-day free-Apple-ID iOS installs over USB or Wi-Fi')
+  .description(`List tracked free-Apple-ID iOS installs on this machine and re-sign + re-install apps expiring within 48 hours (or all tracked apps with --all) over USB or Wi-Fi.
+
+Examples:
+  Inspect expiration dates:
+    npx @capgo/cli@latest build ios refresh --list
+
+  Refresh apps expiring within 48 hours:
+    npx @capgo/cli@latest build ios refresh
+
+  Refresh a specific app:
+    npx @capgo/cli@latest build ios refresh --bundle-id com.example.app`)
+  .option('--list', 'List tracked free-Apple-ID installs and their remaining validity without re-signing')
+  .option('--all', 'Re-sign and re-install all tracked apps regardless of remaining validity')
+  .option('--bundle-id <bundleId>', 'Refresh only the app matching this bundle ID')
+  .option('--udid <udid>', 'Refresh only apps installed on this iPhone UDID')
+  .option('--apple-id <email>', 'Override the Apple ID email used for renewal')
+  .option('--team-id <teamId>', 'Override the Apple team ID')
+  .option('--anisette-url <url>', 'Custom Anisette v3 server URL')
+  .option('--storage-dir <dir>', 'Store generated development certificate state in a directory instead of the OS keyring')
+  .option('--revoke-oldest-cert', 'Automatically revoke the oldest development certificate if Apple\'s certificate limit is reached')
+  .option('-a, --apikey <apikey>', optionDescriptions.apikey)
+  .option('--api-host <apiHost>', optionDescriptions.apiHost)
+  .option('-j, --json', 'Output JSON')
+  .action(iosRefreshCommand)
 
 build
   .command('sync-ios-version')

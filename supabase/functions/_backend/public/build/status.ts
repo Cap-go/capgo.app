@@ -27,6 +27,7 @@ import {
   computeNativeBuildEffectiveQueuePriority,
   nativeBuildQueueTierFromPriority,
 } from '../../utils/native_build_queue_priority.ts'
+import { pickSavedOutput } from './outputs.ts'
 
 export interface BuildStatusParams {
   job_id: string
@@ -54,6 +55,7 @@ interface BuilderStatusResponse {
   }
   machine: Record<string, unknown> | null
   uploadUrl?: string
+  outputs?: { kind?: string, downloadUrl?: string, expiresAt?: number }[]
 }
 
 /** Ask the builder to cancel a job that exceeded the build timeout window. */
@@ -305,6 +307,7 @@ export async function getBuildStatus(
         : null,
     error: effectiveError,
     upload_url: builderJob.uploadUrl || null,
+    saved_output: pickSavedOutput(builderJob.outputs, resolvedPlatform) ?? null,
     queue_priority: baseQueuePriority,
     effective_queue_priority: effectiveQueuePriority,
     queue_priority_tier: baseQueuePriority !== null

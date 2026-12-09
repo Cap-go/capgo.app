@@ -1,0 +1,154 @@
+name: Build and publish iOS resign helper
+
+# Builds cross-platform capgo-ios-resign binaries (macOS arm64/x64, Linux x64/arm64,
+# Windows x64), Developer ID signs & notarizes macOS binaries, smoke-tests each binary,
+# and publishes @capgo/cli-ios-resign-<platform>-<arch> packages with npm provenance.
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Helper version to publish, e.g. 0.1.0 (no 'cli-ios-resign-' prefix)"
+        required: true
+  push:
+    tags:
+      - "cli-ios-resign-[0-9]*"
+
+permissions: {}
+
+jobs:
+  resolve_version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      npm_tag: ${{ steps.version.outputs.npm_tag }}
+    steps:
+      - name: Resolve and validate version
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            v="${{ github.event.inputs.version }}"
+          else
+            v="${GITHUB_REF_NAME#cli-ios-resign-}"
+          fi
+          if ! echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "::error::version '$v' is not semver (e.g. 0.1.0)"; exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if printf '%s' "$v" | grep -q '-'; then
+            echo "npm_tag=rc" >> "$GITHUB_OUTPUT"
+          else
+            echo "npm_tag=latest" >> "$GITHUB_OUTPUT"
+          fi
+
+  build_and_publish:
+    needs: resolve_version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pkg: darwin-arm64
+            os: macos-15
+            rust_target: aarch64-apple-darwin
+            ext: ""
+          - pkg: darwin-x64
+            os: macos-15
+            rust_target: x86_64-apple-darwin
+            ext: ""
+          - pkg: linux-x64
+            os: ubuntu-24.04
+            rust_target: x86_64-unknown-linux-gnu
+            ext: ""
+          - pkg: linux-arm64
+            os: ubuntu-24.04-arm
+            rust_target: aarch64-unknown-linux-gnu
+            ext: ""
+          - pkg: win32-x64
+            os: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            ext: ".exe"
+    runs-on: ${{ matrix.os }}
+    name: Build & publish (${{ matrix.pkg }})
+    timeout-minutes: 45
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24.x
+          registry-url: https://registry.npmjs.org
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libdbus-1-dev
+      - name: Run unit tests (native targets)
+        if: matrix.pkg != 'darwin-x64'
+        working-directory: cli-ios-resign
+        run: cargo test --locked
+      - name: Build release binary
+        working-directory: cli-ios-resign
+        run: cargo build --release --locked --target ${{ matrix.rust_target }}
+      - name: Sign and notarize macOS binary
+        if: runner.os == 'macOS'
+        env:
+          DEVELOPER_ID_CERT_BASE64: ${{ secrets.DEVELOPER_ID_CERT_BASE64 }}
+          DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
+          APPLE_KEY_ID: ${{ secrets.APPLE_KEY_ID }}
+          APPLE_ISSUER_ID: ${{ secrets.APPLE_ISSUER_ID }}
+          APPLE_KEY_CONTENT: ${{ secrets.APPLE_KEY_CONTENT }}
+        run: |
+          set -euo pipefail
+          BIN="cli-ios-resign/target/${{ matrix.rust_target }}/release/capgo-ios-resign"
+          KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
+          KEYCHAIN_PWD="$(uuidgen)"
+          security create-keychain -p "$KEYCHAIN_PWD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PWD" "$KEYCHAIN_PATH"
+          echo "$DEVELOPER_ID_CERT_BASE64" | base64 -d > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN_PATH" -P "$DEVELOPER_ID_CERT_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PWD" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain
+          IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk -F'"' '/Developer ID Application/ {print $2; exit}')
+          [ -n "$IDENTITY" ] || { echo "::error::No Developer ID Application identity found"; exit 1; }
+          if printf '%s' "$APPLE_KEY_CONTENT" | grep -q "BEGIN PRIVATE KEY"; then
+            printf '%s' "$APPLE_KEY_CONTENT" > "$RUNNER_TEMP/AuthKey.p8"
+          else
+            printf '%s' "$APPLE_KEY_CONTENT" | base64 -d > "$RUNNER_TEMP/AuthKey.p8"
+          fi
+          codesign --force --options runtime --timestamp --identifier "app.capgo.cli.ios-resign" --sign "$IDENTITY" "$BIN"
+          ditto -c -k "$BIN" "$RUNNER_TEMP/capgo-ios-resign.zip"
+          out=$(xcrun notarytool submit "$RUNNER_TEMP/capgo-ios-resign.zip" \
+            --key "$RUNNER_TEMP/AuthKey.p8" --key-id "$APPLE_KEY_ID" --issuer "$APPLE_ISSUER_ID" \
+            --wait --timeout 30m --output-format json) || true
+          status=$(echo "$out" | jq -r '.status // empty')
+          [ "$status" = "Accepted" ] || { echo "::error::Notarization failed: $out"; exit 1; }
+          codesign --verify --strict "$BIN"
+      - name: Smoke test binary
+        if: matrix.pkg != 'darwin-x64'
+        shell: bash
+        run: |
+          BIN="cli-ios-resign/target/${{ matrix.rust_target }}/release/capgo-ios-resign${{ matrix.ext }}"
+          out=$("$BIN" version)
+          echo "$out"
+          echo "$out" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if (!d.ok || d.protocolVersion !== 1) process.exit(1);'
+      - name: Stage npm package
+        run: node cli-ios-resign/scripts/prepare-publish.mjs "${{ needs.resolve_version.outputs.version }}" "${{ matrix.pkg }}" "cli-ios-resign/target/${{ matrix.rust_target }}/release/capgo-ios-resign${{ matrix.ext }}"
+      - name: Publish to npm
+        working-directory: cli-ios-resign/npm/${{ matrix.pkg }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --provenance --access public --tag ${{ needs.resolve_version.outputs.npm_tag }}

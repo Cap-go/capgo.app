@@ -94,6 +94,7 @@ describe('install page', () => {
     expect(formatIosDistribution('development')).toBe('Development')
     expect(formatIosDistribution('enterprise')).toBe('Enterprise')
     expect(formatIosDistribution('app_store')).toBe('App Store')
+    expect(formatIosDistribution('unsigned')).toBe('Unsigned')
     expect(formatIosDistribution(null)).toBeNull()
     expect(formatIosDistribution(undefined)).toBeNull()
     expect(formatIosDistribution('unknown')).toBeNull()

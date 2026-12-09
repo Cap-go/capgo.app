@@ -147,8 +147,8 @@ const CREDENTIAL_KNOWLEDGE: Record<string, FieldKnowledge> = {
     scope: 'ios',
     type: 'enum',
     category: 'configuration',
-    enumValues: ['app_store', 'ad_hoc'],
-    explain: 'iOS distribution mode. `app_store` (default) exports for TestFlight/App Store and validates the App Store Connect API key. `ad_hoc` exports for direct device distribution and skips the API-key validation — useful for QA, internal builds, and device-specific testing.',
+    enumValues: ['app_store', 'ad_hoc', 'unsigned'],
+    explain: 'iOS distribution mode. `app_store` (default) exports for TestFlight/App Store and validates the App Store Connect API key. `ad_hoc` exports for direct device distribution and skips the API-key validation. `unsigned` builds an unsigned IPA with no Apple Developer account so you can re-sign and install it locally with a free Apple ID (`build ios install`).',
   },
   CAPGO_IOS_SCHEME: {
     scope: 'ios',
