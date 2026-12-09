@@ -9,6 +9,15 @@ const BROADCAST_CHANNEL_NAME = 'capgo.image-cache'
 interface CachedImageEntry {
   blobUrl: string
   cachedAt: number
+  /** Latest signed URL used for background revalidation (updated after a 401 token renewal). */
+  fetchUrl?: string
+}
+
+type ImageUrlRefresher = (expiredUrl: string) => Promise<string>
+let imageUrlRefresher: ImageUrlRefresher | null = null
+
+export function registerImageUrlRefresher(refresher: ImageUrlRefresher | null) {
+  imageUrlRefresher = refresher
 }
 
 // Maps console image relay URL -> in-memory blob: ObjectURL + timestamp.
@@ -105,12 +114,25 @@ export function preloadImage(url?: string | null, options: { revalidate?: boolea
   const normalizedPath = normalizeImageKey(extractConsoleImagePath(url))
   const startClearGen = clearGeneration
   const startPathGen = getPathGeneration(normalizedPath)
+  const initialFetchUrl = existing?.fetchUrl ?? url
 
   const promise = (async () => {
     try {
-      const response = await fetch(url)
+      let activeFetchUrl = initialFetchUrl
+      let response = await fetch(activeFetchUrl)
       if (clearGeneration !== startClearGen || getPathGeneration(normalizedPath) !== startPathGen)
         return
+      if (response.status === 401 && imageUrlRefresher) {
+        const refreshedUrl = await imageUrlRefresher(activeFetchUrl).catch(() => '')
+        if (clearGeneration !== startClearGen || getPathGeneration(normalizedPath) !== startPathGen)
+          return
+        if (refreshedUrl && refreshedUrl !== activeFetchUrl && isConsoleImageReadUrl(refreshedUrl)) {
+          activeFetchUrl = refreshedUrl
+          response = await fetch(activeFetchUrl)
+          if (clearGeneration !== startClearGen || getPathGeneration(normalizedPath) !== startPathGen)
+            return
+        }
+      }
       if (!response.ok) {
         failedUrls.set(url, Date.now())
         return
@@ -126,7 +148,11 @@ export function preloadImage(url?: string | null, options: { revalidate?: boolea
       if (!prev && blobUrlCache.size >= MAX_CACHED_IMAGES)
         return
       const objectUrl = URL.createObjectURL(blob)
-      blobUrlCache.set(url, { blobUrl: objectUrl, cachedAt: Date.now() })
+      blobUrlCache.set(url, {
+        blobUrl: objectUrl,
+        cachedAt: Date.now(),
+        fetchUrl: activeFetchUrl !== url ? activeFetchUrl : undefined,
+      })
       if (prev)
         URL.revokeObjectURL(prev.blobUrl)
     }

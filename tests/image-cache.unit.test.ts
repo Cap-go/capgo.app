@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { clearImageCache, getCachedImageSrc, invalidateImageCache, preloadImage } from '../src/services/imageCache'
+import { clearImageCache, getCachedImageSrc, invalidateImageCache, preloadImage, registerImageUrlRefresher } from '../src/services/imageCache'
 
 const CONSOLE_IMAGE_URL = 'https://api.example.com/private/console/images/read?path=org-1%2Flogo.png&t=test-token'
 const EXTERNAL_IMAGE_URL = 'https://cdn.example.com/avatar.png'
@@ -28,9 +28,11 @@ describe('imageCache', () => {
     vi.spyOn(URL, 'createObjectURL').mockImplementation(createObjectURLMock)
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(revokeObjectURLMock)
     clearImageCache()
+    registerImageUrlRefresher(null)
   })
 
   afterEach(() => {
+    registerImageUrlRefresher(null)
     clearImageCache()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
@@ -171,5 +173,68 @@ describe('imageCache', () => {
       expect(getCachedImageSrc(CONSOLE_IMAGE_URL)).toBe('blob:cached-1')
     })
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('renews expired image tokens on 401 during background revalidation without dropping the cached blob', async () => {
+    let now = 2_000_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const renewedUrl = 'https://api.example.com/private/console/images/read?path=org-1%2Flogo.png&t=renewed-token'
+    let resolveRenewal!: (url: string) => void
+    const refresher = vi.fn(() => new Promise<string>((resolve) => {
+      resolveRenewal = resolve
+    }))
+    registerImageUrlRefresher(refresher)
+
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        blob: async () => new Blob(['initial-bytes'], { type: 'image/png' }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        blob: async () => new Blob(['refreshed-bytes'], { type: 'image/png' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        blob: async () => new Blob(['third-bytes'], { type: 'image/png' }),
+      })
+
+    // Initial load caches blob:cached-1.
+    preloadImage(CONSOLE_IMAGE_URL)
+    await vi.waitFor(() => {
+      expect(getCachedImageSrc(CONSOLE_IMAGE_URL)).toBe('blob:cached-1')
+    })
+
+    // Advance past TTL: revalidation hits 401 and requests a renewed URL while keeping blob:cached-1 live.
+    now += 6 * 60 * 1000
+    expect(getCachedImageSrc(CONSOLE_IMAGE_URL)).toBe('blob:cached-1')
+    await vi.waitFor(() => {
+      expect(refresher).toHaveBeenCalledWith(CONSOLE_IMAGE_URL)
+    })
+    expect(getCachedImageSrc(CONSOLE_IMAGE_URL)).toBe('blob:cached-1')
+
+    // Complete token renewal -> fetches renewedUrl and swaps in blob:cached-2 while revoking blob:cached-1.
+    resolveRenewal(renewedUrl)
+    await vi.waitFor(() => {
+      expect(getCachedImageSrc(CONSOLE_IMAGE_URL)).toBe('blob:cached-2')
+    })
+    expect(fetchMock).toHaveBeenNthCalledWith(3, renewedUrl)
+    expect(revokeObjectURLMock).toHaveBeenCalledWith('blob:cached-1')
+
+    // Subsequent TTL revalidation uses the renewed URL directly instead of hitting 401 again.
+    now += 6 * 60 * 1000
+    expect(getCachedImageSrc(CONSOLE_IMAGE_URL)).toBe('blob:cached-2')
+    await vi.waitFor(() => {
+      expect(getCachedImageSrc(CONSOLE_IMAGE_URL)).toBe('blob:cached-3')
+    })
+    expect(fetchMock).toHaveBeenNthCalledWith(4, renewedUrl)
+    expect(refresher).toHaveBeenCalledTimes(1)
   })
 })

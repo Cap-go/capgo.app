@@ -42,6 +42,11 @@ const localValue = computed({
   set: (value: string) => emit('update:modelValue', value),
 })
 
+function clearValue() {
+  localValue.value = ''
+  inputEl.value?.focus()
+}
+
 defineExpose({
   focus: () => inputEl.value?.focus(),
 })
@@ -76,7 +81,7 @@ defineExpose({
       type="button"
       class="d-btn d-btn-ghost d-btn-xs absolute right-1 top-1/2 -translate-y-1/2 h-5 w-5 min-h-0 border-none p-0 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
       :aria-label="clearLabel"
-      @click="localValue = ''"
+      @click="clearValue"
     >
       <IconX class="h-3.5 w-3.5" aria-hidden="true" />
     </button>

@@ -203,4 +203,25 @@ describe('organization breadcrumb switcher', () => {
     expect(mocks.push).toHaveBeenCalledWith('/settings/organization')
     expect(document.querySelector('[data-test="org-switcher-menu"]')).toBeNull()
   })
+
+  it('returns focus to the search input after clearing the filter', async () => {
+    const { trigger } = await mountSwitcher()
+    trigger.click()
+    await nextTick()
+    await nextTick()
+
+    const search = document.querySelector<HTMLInputElement>('[data-test="org-switcher-search"]')!
+    search.value = 'Target'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+
+    const clearBtn = document.querySelector<HTMLButtonElement>('[data-org-switcher-search] button')!
+    expect(clearBtn).not.toBeNull()
+    clearBtn.focus()
+    clearBtn.click()
+    await nextTick()
+
+    expect(search.value).toBe('')
+    expect(document.activeElement).toBe(search)
+  })
 })
