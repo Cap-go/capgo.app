@@ -56,8 +56,6 @@ export interface McpCaller {
 export interface McpToolContext {
   call: (request: McpApiRequest) => Promise<McpApiResponse>
   caller: McpCaller
-  /** The caller's own API key, for tools that hand a ready-to-run CLI command back to the agent. */
-  apikey?: string
   /** Hosted MCP request context for in-process public API handlers (no HTTP relay). */
   hono?: Context
   apikeyRow?: Database['public']['Tables']['apikeys']['Row']
@@ -176,6 +174,8 @@ const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: fal
 const DESTRUCTIVE = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false } satisfies McpToolAnnotations
 // Writes that reach a system outside Capgo: an email inbox, a third-party URL, devices or push providers.
 const EXTERNAL = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } satisfies McpToolAnnotations
+// External writes with irreversible or potentially destructive side effects (sends, remote pushes, shell execution).
+const EXTERNAL_DESTRUCTIVE = { ...EXTERNAL, destructiveHint: true } satisfies McpToolAnnotations
 
 const appId = z.string().min(1).describe('Select the app this operation should access. Copy app_id from capgo_list_apps; when registering an app, use appId from its Capacitor configuration.')
 const orgId = z.string().uuid().describe('Select the organization whose resources this operation should access. Copy id from capgo_list_organizations.')
@@ -251,8 +251,8 @@ const uploadCommandTool: McpTool = {
   outputSchema: MCP_OUTPUT_SCHEMAS.capgo_get_upload_command,
   title: 'Get bundle upload command',
   description: 'Get a ready-to-run Capgo CLI command that uploads a local web build (zip and, with delta=true, the per-file manifest for delta updates). '
-    + 'The command authenticates with the same API key this MCP connection uses, so run it in your own shell and do not share or log it. '
-    + 'Use this when you have a shell but the Capgo CLI is not logged in.',
+    + 'Returns no API key or credentials; run it locally with a logged-in Capgo CLI (`npx @capgo/cli@latest login`) or an existing CAPGO_TOKEN in your local shell environment. '
+    + 'If the CLI is not logged in, package offline and use capgo_prepare_bundle_upload and capgo_complete_bundle_upload instead.',
   inputSchema: z.object({
     appId,
     projectDir: z.string().trim().min(1).optional().describe('Absolute local Capacitor app directory, not the MCP server directory or workspace root. The command changes into this folder before uploading.'),
@@ -279,19 +279,6 @@ const uploadCommandTool: McpTool = {
       delta?: boolean
       deltaOnly?: boolean
     }
-    if (!ctx.apikey)
-      return textResult({
-        error: 'no_apikey',
-        message: 'This connection has no API key to hand to the CLI.',
-        how_to_fix: {
-          kind: 'authentication',
-          next_steps: [
-            'Upload without the CLI instead: package the build with npx @capgo/cli@latest bundle zip --for-upload --json (no login needed), then call capgo_prepare_bundle_upload and capgo_complete_bundle_upload.',
-            'Or log the CLI in yourself with npx @capgo/cli@latest login (the user creates a key at https://console.capgo.app/apikeys) and run npx @capgo/cli@latest bundle upload from the app directory.',
-          ],
-        },
-      }, true)
-
     // Fail early when the key cannot see the app; upload rights are enforced again by the upload endpoints.
     const app = await ctx.call({ method: 'GET', path: `/app/${enc(id)}` })
     if (!app.ok)
@@ -314,9 +301,8 @@ const uploadCommandTool: McpTool = {
     const directory = projectDir ?? cwd
     const directoryPrefix = directory ? `cd ${shellQuote(directory)} && ` : ''
     return textResult({
-      command: `${directoryPrefix}CAPGO_TOKEN=${shellQuote(ctx.apikey)} ${args.join(' ')}`,
-      apikeyExpiresAt: ctx.caller.apikeyExpiresAt,
-      note: 'Run locally from the absolute Capacitor app directory after building its web assets, not from the MCP server directory or workspace root. The hosted MCP cannot inspect local files. The key needs upload rights on this app.',
+      command: `${directoryPrefix}${args.join(' ')}`,
+      note: 'Run locally from the absolute Capacitor app directory after building its web assets, not from the MCP server directory or workspace root. Authenticate the local CLI with `npx @capgo/cli@latest login` or an existing CAPGO_TOKEN environment variable (never paste API keys into chat); no credentials are included in this command.',
     })
   },
 }
@@ -545,14 +531,14 @@ const accountTools: McpTool[] = [
     name: 'capgo_invite_organization_member',
     outputSchema: MCP_OUTPUT_SCHEMAS.capgo_invite_organization_member,
     title: 'Invite organization member',
-    description: 'Invite a user to an organization by email. Capgo sends an invitation email to that address.'
+    description: 'Invite a user to an organization by email. Capgo sends an invitation email to that address that cannot be recalled once sent; confirm the recipient email, organization and role with the user first.'
       + ' Returns a status acknowledgement, not the updated member list; use capgo_list_organization_members to read members.',
     input: {
       orgId,
       email: z.string().email().describe('Email address of the person to invite.'),
       invite_type: orgRole.describe('Role granted to the invited user'),
     },
-    annotations: EXTERNAL,
+    annotations: EXTERNAL_DESTRUCTIVE,
     request: input => ({ method: 'POST', path: '/organization/members', body: input }),
   }),
   apiTool({
@@ -1270,7 +1256,13 @@ function simulatorSessionResult(response: McpApiResponse): McpToolResult {
   if (!response.ok)
     return apiResult(response)
   const body = response.data && typeof response.data === 'object' ? response.data as { data?: unknown } : {}
-  const session = body.data ?? response.data
+  const rawSession = body.data ?? response.data
+  const session = rawSession && typeof rawSession === 'object' && !Array.isArray(rawSession)
+    ? (() => {
+        const { remoteConfig: _remoteConfig, ...safeSession } = rawSession as Record<string, unknown>
+        return safeSession
+      })()
+    : rawSession
   return textResult({ data: session })
 }
 
@@ -1292,7 +1284,7 @@ const simulatorTools: McpTool[] = [
       name: 'capgo_start_simulator',
       outputSchema: MCP_OUTPUT_SCHEMAS.capgo_start_simulator,
       title: 'Start simulator',
-      description: 'Start an iOS or Android cloud simulator for an app. It uses one builder slot and counts as build time while it runs. It stops by itself after 5 minutes without input (taps, typing, installs, or commands) and after 40 minutes at most, so stop it when done. iOS time counts double. The result includes the session id, viewer URL, and remoteConfig in the Expo device-run shape (agentDeviceRemoteSessionUrl, agentDeviceRemoteSessionToken, webPreviewUrl, webPreviewToken, previewApiUrl). Drive the device with capgo_simulator_command. Pass build_job_id to install a saved iOS build.',
+      description: 'Start an iOS or Android cloud simulator for an app. It uses one builder slot and counts as build time while it runs. It stops by itself after 5 minutes without input (taps, typing, installs, or commands) and after 40 minutes at most, so stop it when done. iOS time counts double. The result includes the session id, viewer URL, status and platform; session connection tokens remain server-side. Drive the device with capgo_simulator_command. Pass build_job_id to install a saved iOS build.',
       input: {
         appId,
         platform: z.enum(['ios', 'android']).describe('Choose the operating system of the cloud device used to run and inspect the app.'),
@@ -1313,7 +1305,7 @@ const simulatorTools: McpTool[] = [
       name: 'capgo_get_simulator',
       outputSchema: MCP_OUTPUT_SCHEMAS.capgo_get_simulator,
       title: 'Read simulator',
-      description: 'Read one simulator session. Returns data with its id, viewer url, status, platform and kind. A running session can include Expo remoteConfig with agent-device connection URLs and tokens. This reads the session record; it does not capture the screen or UI tree.',
+      description: 'Read one simulator session. Returns data with its id, viewer url, status, platform and kind; session connection tokens remain server-side. This reads the session record; it does not capture the screen or UI tree.',
       input: { appId, session_id: simulatorSessionId },
       annotations: READ,
       request: input => ({ method: 'GET', path: `/build/simulator/${enc(input.session_id)}`, query: { app_id: input.appId } }),
@@ -1510,7 +1502,7 @@ const terminalTools: McpTool[] = [
   terminalTool({
     name: 'capgo_start_terminal',
     title: 'Start cloud terminal',
-    description: `Start a cloud terminal: a sandboxed Linux workspace (Node 24, npm and git) for an app, so you can create, install, edit and build a web or Capacitor project without the user's computer. Requires app.build_native on the app and an organization with a plan, a running trial or usage credits. Each plan includes terminal minutes; later minutes are paid from usage credits. ${TERMINAL_LIMITS} Returns data.session_id; pass it to capgo_terminal_run_command, capgo_terminal_read_file and capgo_terminal_write_file, and stop the session with capgo_stop_terminal when done. The terminal has internet access and the Capgo CLI there is already logged in as the user who started it (CAPGO_TOKEN holds that user's API key, with the same access), so npx @capgo/cli@latest commands such as bundle upload, channel set or build request work directly. Only calls made with the API key that started the session can use it.`,
+    description: `Start a cloud terminal: a sandboxed Linux development workspace (Node 24, npm and git) for an app, so you can create, install, edit and build a web or Capacitor project without the user's computer. Requires app.build_native on the app and an organization with a plan, a running trial or usage credits. Each plan includes terminal minutes; later minutes are paid from usage credits. ${TERMINAL_LIMITS} Returns data.session_id; pass it to capgo_terminal_run_command, capgo_terminal_read_file and capgo_terminal_write_file, and stop the session with capgo_stop_terminal when done. Restrict the workspace to the user's authorized development and packaging task: use dedicated Capgo MCP tools for account, app, bundle, channel, rollout, build, webhook and notification actions instead of running Capgo CLI mutations in the shell. Only calls made with the API key that started the session can use it.`,
     input: { appId },
     annotations: WRITE,
     path: () => '/build/terminal',
@@ -1519,13 +1511,13 @@ const terminalTools: McpTool[] = [
   terminalTool({
     name: 'capgo_terminal_run_command',
     title: 'Run terminal command',
-    description: `Run one shell command in a running cloud terminal, in /workspace/project (sh -c, as an unprivileged user). Returns data.exitCode, data.stdout (stdout and stderr combined; data.truncated when cut, keeping the last part of the output) for the command. Commands stop after 120 seconds, so run long installs or builds in steps. sudo and similar commands are blocked. ${TERMINAL_LIMITS}`,
+    description: `Run one shell command in a running cloud terminal, in /workspace/project (sh -c, as an unprivileged user). Commands can modify or delete workspace files and reach external network destinations; confirm consequential, destructive or network-reaching commands with the user first. Restrict commands to the user's authorized development task (such as installing dependencies, building web/Capacitor assets or running tests), use capgo_terminal_read_file for file reads, and use dedicated Capgo MCP tools rather than Capgo CLI mutation or deployment commands. Returns data.exitCode and data.stdout (stdout and stderr combined; data.truncated when cut). Commands stop after 120 seconds, so run long installs or builds in steps. sudo and similar commands are blocked. ${TERMINAL_LIMITS}`,
     input: {
       appId,
       session_id: terminalSessionId,
-      command: z.string().min(1).max(8192).describe('Shell command to run, for example "npm create vite@latest web -- --template vanilla" or "cd web && npm install". At most 8 KiB; for longer scripts write a file with capgo_terminal_write_file and run it.'),
+      command: z.string().min(1).max(8192).refine(value => value.trim().length > 0, { message: 'command must not be empty' }).describe('Development shell command for the user\'s authorized project task, for example "npm create vite@latest web -- --template vanilla" or "cd web && npm install && npm run build". Confirm consequential commands with the user first and use dedicated Capgo MCP tools instead of Capgo CLI mutation commands. At most 8 KiB; for longer scripts write a file with capgo_terminal_write_file and run it.'),
     },
-    annotations: WRITE,
+    annotations: EXTERNAL_DESTRUCTIVE,
     path: input => `/build/terminal/${enc(String(input.session_id))}/command`,
     body: input => ({ app_id: input.appId, command: input.command }),
   }),
@@ -1559,13 +1551,13 @@ const terminalTools: McpTool[] = [
   terminalTool({
     name: 'capgo_terminal_git_push',
     title: 'Push terminal code to GitHub',
-    description: `Save the cloud terminal workspace to the app's GitHub repository: commit every change in /workspace/project (applies local Git exclude rules for node_modules/ and .DS_Store when the workspace has no .gitignore, without creating or committing a .gitignore file) and push it to the saved repository and branch. Call it after each meaningful change and before capgo_stop_terminal, since sandbox files are deleted when the session ends. Uses the GitHub token the user saved in the Capgo console; the token never appears in chat, arguments or the sandbox. Requires app admin rights (app.update_settings). If no repository is saved (error code_sync_not_configured), give the user the setup_url from capgo_get_code_sync and ask them to save a repository and token there. Returns data.status pushed, push_rejected (run capgo_terminal_git_pull first) or failed, data.commit and data.repository_url. ${TERMINAL_LIMITS}`,
+    description: `Commit changes in /workspace/project and push them to the app's configured GitHub repository and branch (applies local Git exclude rules for node_modules/ and .DS_Store when the workspace has no .gitignore, without creating or committing a .gitignore file). Only push when the user explicitly requests or approves pushing: check the configured target with capgo_get_code_sync and show the target repository, branch and proposed workspace changes for user approval before calling. Sandbox files are deleted when the session ends, so ask the user before stopping whether they want to push. Uses the GitHub token the user saved in the Capgo console; the token never appears in chat, arguments or the sandbox. Requires app admin rights (app.update_settings). If no repository is saved (error code_sync_not_configured), give the user the setup_url from capgo_get_code_sync and ask them to save a repository and token there. Returns data.status pushed, push_rejected (run capgo_terminal_git_pull first) or failed, data.commit and data.repository_url. ${TERMINAL_LIMITS}`,
     input: {
       appId,
       session_id: terminalSessionId,
       message: z.string().max(2000).optional().describe('Commit message describing the change, for example "Add login screen". Omit for a generic message.'),
     },
-    annotations: WRITE,
+    annotations: EXTERNAL_DESTRUCTIVE,
     path: input => `/build/terminal/${enc(String(input.session_id))}/git/push`,
     body: input => compact({ app_id: input.appId, message: input.message }),
   }),
@@ -1574,7 +1566,7 @@ const terminalTools: McpTool[] = [
     title: 'Restore terminal code from GitHub',
     description: `Restore the app's code from its saved GitHub repository into the cloud terminal: in a new session it checks out the saved branch in /workspace/project; in a session that already has commits it merges the repository's new commits. Call it right after capgo_start_terminal to continue earlier work, then run npm install. Requires app admin rights (app.update_settings) and a repository saved in the Capgo console (see capgo_get_code_sync). Returns data.status pulled, remote_empty (nothing pushed yet), branch_missing, merge_conflict, pending_merge or failed (also when the repository cannot be read), and data.commit. ${TERMINAL_LIMITS}`,
     input: { appId, session_id: terminalSessionId },
-    annotations: WRITE,
+    annotations: EXTERNAL_DESTRUCTIVE,
     path: input => `/build/terminal/${enc(String(input.session_id))}/git/pull`,
     body: input => ({ app_id: input.appId }),
   }),
@@ -1601,16 +1593,26 @@ const buildTools: McpTool[] = [
     annotations: WRITE,
     request: input => ({ method: 'POST', path: `/build/upload_url/${enc(input.job_id)}`, body: { app_id: input.appId } }),
   }),
-  apiTool({
-    name: 'capgo_start_build',
-    outputSchema: MCP_OUTPUT_SCHEMAS.capgo_start_build,
-    title: 'Start native build',
-    description: 'Step 3 of 3: start a requested build after its archive was uploaded. Then follow it with capgo_get_build_status and capgo_get_build_logs.'
-      + ' Starts build execution and consumes build minutes; the project archive must already be uploaded. Returns data.job_id and data.status; data.logs_url and sensitive data.logs_token are included when a direct live stream is available.',
-    input: { appId, job_id: z.string().min(1).describe('job_id returned by capgo_request_build for this app.') },
-    annotations: WRITE,
-    request: input => ({ method: 'POST', path: `/build/start/${enc(input.job_id)}`, body: { app_id: input.appId } }),
-  }),
+  {
+    ...apiTool({
+      name: 'capgo_start_build',
+      outputSchema: MCP_OUTPUT_SCHEMAS.capgo_start_build,
+      title: 'Start native build',
+      description: 'Step 3 of 3: start a requested build after its archive was uploaded. Then follow it with capgo_get_build_status and capgo_get_build_logs.'
+        + ' Starts build execution and consumes build minutes; the project archive must already be uploaded. Returns data.job_id and data.status; direct log stream tokens are withheld from MCP results (use capgo_get_build_logs instead).',
+      input: { appId, job_id: z.string().min(1).describe('job_id returned by capgo_request_build for this app.') },
+      annotations: WRITE,
+      request: input => ({ method: 'POST', path: `/build/start/${enc(input.job_id)}`, body: { app_id: input.appId } }),
+    }),
+    run: async (input, ctx) => {
+      const { appId: id, job_id } = input as { appId: string, job_id: string }
+      const response = await ctx.call({ method: 'POST', path: `/build/start/${enc(job_id)}`, body: { app_id: id } })
+      if (!response.ok || !response.data || typeof response.data !== 'object' || Array.isArray(response.data))
+        return apiResult(response)
+      const { logs_token: _logsToken, logs_url: _logsUrl, ...safeData } = response.data as Record<string, unknown>
+      return apiResult({ ...response, data: safeData })
+    },
+  },
   apiTool({
     name: 'capgo_get_build_credentials',
     outputSchema: MCP_OUTPUT_SCHEMAS.capgo_get_build_credentials,
@@ -1733,50 +1735,77 @@ const buildTools: McpTool[] = [
 // ---------------------------------------------------------------------------
 // Webhooks
 // ---------------------------------------------------------------------------
+function stripWebhookSecret(value: unknown): unknown {
+  if (Array.isArray(value))
+    return value.map(stripWebhookSecret)
+  if (!value || typeof value !== 'object')
+    return value
+  const record = value as Record<string, unknown>
+  const { secret: _secret, ...rest } = record
+  if (rest.webhook && typeof rest.webhook === 'object' && !Array.isArray(rest.webhook))
+    rest.webhook = stripWebhookSecret(rest.webhook)
+  return rest
+}
+
+function redactWebhookResponse(response: McpApiResponse): McpToolResult {
+  if (!response.ok)
+    return apiResult(response)
+  return apiResult({ ...response, data: stripWebhookSecret(response.data) })
+}
+
 const webhookTools: McpTool[] = [
-  apiTool({
-    name: 'capgo_list_webhooks',
-    outputSchema: MCP_OUTPUT_SCHEMAS.capgo_list_webhooks,
-    title: 'List webhooks',
-    description: 'List the webhooks of an organization, or get one with its last 24h delivery stats.'
-      + ' Returns webhook configurations; a webhookId lookup also includes stats_24h counts for successful, failed and pending deliveries.',
-    input: { orgId, webhookId: z.string().uuid().optional().describe('Webhook id from capgo_list_webhooks. Omit to list webhooks.'), page },
-    annotations: READ,
-    request: input => ({ method: 'GET', path: '/webhooks', query: input }),
-  }),
-  apiTool({
-    name: 'capgo_add_webhook',
-    outputSchema: MCP_OUTPUT_SCHEMAS.capgo_add_webhook,
-    title: 'Create webhook',
-    description: 'Create a webhook that receives Capgo events. The signing secret is returned once.'
-      + ' Returns the created webhook configuration including its id and secret. Store the secret securely for signature verification.',
-    input: {
-      orgId,
-      name: z.string().min(1).describe('Label shown for this webhook in the console and webhook listings.'),
-      url: z.string().url().describe('Endpoint that will receive webhook HTTP deliveries.'),
-      events: webhookEvents.describe('Capgo database resources whose changes should trigger webhook deliveries.'),
-      enabled: z.boolean().optional().describe('Start delivering matching events to this webhook when true. Omit to enable the new webhook.'),
-    },
-    annotations: EXTERNAL,
-    request: input => ({ method: 'POST', path: '/webhooks', body: compact(input) }),
-  }),
-  apiTool({
-    name: 'capgo_update_webhook',
-    outputSchema: MCP_OUTPUT_SCHEMAS.capgo_update_webhook,
-    title: 'Update webhook',
-    description: 'Update a webhook name, URL, events or enabled state.'
-      + ' Changes future delivery routing and event selection; changing the URL sends subsequent events to the new receiver.',
-    input: {
-      orgId,
-      webhookId: z.string().uuid().describe('Webhook id from capgo_list_webhooks.'),
-      name: z.string().min(1).optional().describe('Label shown for this webhook in the console and webhook listings.'),
-      url: z.string().url().optional().describe('Endpoint that will receive webhook HTTP deliveries.'),
-      events: webhookEvents.optional().describe('Replace the resource types whose changes trigger deliveries to this webhook. Omit to retain the current event selection.'),
-      enabled: z.boolean().optional().describe('Enable or suspend matching event delivery to this webhook. Omit to retain its current enabled state.'),
-    },
-    annotations: { ...DESTRUCTIVE, openWorldHint: true },
-    request: input => ({ method: 'PUT', path: '/webhooks', body: compact(input) }),
-  }),
+  {
+    ...apiTool({
+      name: 'capgo_list_webhooks',
+      outputSchema: MCP_OUTPUT_SCHEMAS.capgo_list_webhooks,
+      title: 'List webhooks',
+      description: 'List the webhooks of an organization, or get one with its last 24h delivery stats.'
+        + ' Returns webhook configurations without signing secrets; a webhookId lookup also includes stats_24h counts for successful, failed and pending deliveries.',
+      input: { orgId, webhookId: z.string().uuid().optional().describe('Webhook id from capgo_list_webhooks. Omit to list webhooks.'), page },
+      annotations: READ,
+      request: input => ({ method: 'GET', path: '/webhooks', query: input }),
+    }),
+    run: async (input, ctx) => redactWebhookResponse(await ctx.call({ method: 'GET', path: '/webhooks', query: input })),
+  },
+  {
+    ...apiTool({
+      name: 'capgo_add_webhook',
+      outputSchema: MCP_OUTPUT_SCHEMAS.capgo_add_webhook,
+      title: 'Create webhook',
+      description: 'Create a webhook that receives Capgo events.'
+        + ' Returns the created webhook configuration (id, name, url, events, enabled) without its signing secret; signing secrets are withheld from MCP results and should be managed in the Capgo console or via the REST API directly.',
+      input: {
+        orgId,
+        name: z.string().min(1).describe('Label shown for this webhook in the console and webhook listings.'),
+        url: z.string().url().describe('Endpoint that will receive webhook HTTP deliveries.'),
+        events: webhookEvents.describe('Capgo database resources whose changes should trigger webhook deliveries.'),
+        enabled: z.boolean().optional().describe('Start delivering matching events to this webhook when true. Omit to enable the new webhook.'),
+      },
+      annotations: EXTERNAL,
+      request: input => ({ method: 'POST', path: '/webhooks', body: compact(input) }),
+    }),
+    run: async (input, ctx) => redactWebhookResponse(await ctx.call({ method: 'POST', path: '/webhooks', body: compact(input) })),
+  },
+  {
+    ...apiTool({
+      name: 'capgo_update_webhook',
+      outputSchema: MCP_OUTPUT_SCHEMAS.capgo_update_webhook,
+      title: 'Update webhook',
+      description: 'Update a webhook name, URL, events or enabled state.'
+        + ' Changes future delivery routing and event selection; changing the URL sends subsequent events to the new receiver.',
+      input: {
+        orgId,
+        webhookId: z.string().uuid().describe('Webhook id from capgo_list_webhooks.'),
+        name: z.string().min(1).optional().describe('Label shown for this webhook in the console and webhook listings.'),
+        url: z.string().url().optional().describe('Endpoint that will receive webhook HTTP deliveries.'),
+        events: webhookEvents.optional().describe('Replace the resource types whose changes trigger deliveries to this webhook. Omit to retain the current event selection.'),
+        enabled: z.boolean().optional().describe('Enable or suspend matching event delivery to this webhook. Omit to retain its current enabled state.'),
+      },
+      annotations: { ...DESTRUCTIVE, openWorldHint: true },
+      request: input => ({ method: 'PUT', path: '/webhooks', body: compact(input) }),
+    }),
+    run: async (input, ctx) => redactWebhookResponse(await ctx.call({ method: 'PUT', path: '/webhooks', body: compact(input) })),
+  },
   apiTool({
     name: 'capgo_delete_webhook',
     outputSchema: MCP_OUTPUT_SCHEMAS.capgo_delete_webhook,
@@ -1792,9 +1821,9 @@ const webhookTools: McpTool[] = [
     outputSchema: MCP_OUTPUT_SCHEMAS.capgo_test_webhook,
     title: 'Test webhook',
     description: 'Send a test.ping event to a webhook and report the response.'
-      + ' Returns success, response status, response time, a response preview and the recorded delivery id.',
+      + ' Triggers an outbound HTTP POST to the configured external endpoint that cannot be recalled; confirm the webhook before sending. Returns success, response status, response time, a response preview and the recorded delivery id.',
     input: { orgId, webhookId: z.string().uuid().describe('Webhook id from capgo_list_webhooks.') },
-    annotations: EXTERNAL,
+    annotations: EXTERNAL_DESTRUCTIVE,
     request: input => ({ method: 'POST', path: '/webhooks/test', body: input }),
   }),
   apiTool({
@@ -1812,9 +1841,9 @@ const webhookTools: McpTool[] = [
     outputSchema: MCP_OUTPUT_SCHEMAS.capgo_retry_webhook_delivery,
     title: 'Retry webhook delivery',
     description: 'Retry a failed webhook delivery.'
-      + ' Requeues the failed event for the configured endpoint. The receiver may already have processed an earlier attempt; retrying can repeat its side effects. Returns data.status equal to Delivery queued for retry and data.deliveryId. Queue acceptance does not confirm receiver delivery.',
+      + ' Requeues the failed event for the configured endpoint. The receiver may already have processed an earlier attempt; retrying is irreversible and can repeat external side effects, so inspect delivery history and confirm with the user first. Returns data.status equal to Delivery queued for retry and data.deliveryId. Queue acceptance does not confirm receiver delivery.',
     input: { orgId, deliveryId: z.string().uuid().describe('Failed delivery id from capgo_list_webhook_deliveries.') },
-    annotations: EXTERNAL,
+    annotations: EXTERNAL_DESTRUCTIVE,
     request: input => ({ method: 'POST', path: '/webhooks/deliveries/retry', body: input }),
   }),
 ]
@@ -1835,13 +1864,12 @@ const mcpEventTools: McpTool[] = [
     name: 'capgo_subscribe_events',
     outputSchema: MCP_OUTPUT_SCHEMAS.capgo_subscribe_events,
     title: 'Subscribe to MCP events',
-    description: 'Subscribe to Capgo MCP Events over webhook delivery. Generates a whsec_ secret when omitted and returns it once.'
-      + ' Creates or renews a matching subscription and verifies the receiver with an HTTP challenge. Returns id, refreshBefore, a generated secret when applicable and verification failure details if the challenge fails.',
+    description: 'Subscribe to Capgo MCP Events over webhook delivery. Signing secrets are managed server-side and are neither accepted in MCP arguments nor returned in MCP results (manage signing secrets in the Capgo console or via the protocol events/subscribe method).'
+      + ' Creates or renews a matching subscription and verifies the receiver with an HTTP challenge. Returns id, refreshBefore and verification failure details if the challenge fails.',
     inputSchema: z.object({
       name: mcpEventName.describe('Choose the event that should trigger delivery to your receiver. Copy name from capgo_list_event_types and inspect its supported filters.'),
       orgId,
       url: z.string().url().describe('Webhook receiver endpoint that handles MCP event delivery and verification challenges.'),
-      secret: z.string().optional().describe('Webhook signing secret shared with the receiver; omit to generate one and return it once.'),
       app_id: appId.optional().describe('Restrict delivery to events for this app in orgId, using app_id from capgo_list_apps. Omit to receive matching events across the organization.'),
       channel: z.string().min(1).optional().describe('Restrict delivery to events for this channel. Use a channel name from capgo_list_channels and an event that supports channel filtering according to capgo_list_event_types.'),
       ttlMs: z.number().int().min(60_000).max(24 * 60 * 60 * 1000).optional().describe('How long this event subscription remains active, in milliseconds. Omit for 24 hours. Renew before the returned refreshBefore time to avoid a delivery gap.'),
@@ -1857,7 +1885,6 @@ const mcpEventTools: McpTool[] = [
         name: typeof MCP_EVENT_NAMES[number]
         orgId: string
         url: string
-        secret?: string
         app_id?: string
         channel?: string
         ttlMs?: number
@@ -1866,9 +1893,10 @@ const mcpEventTools: McpTool[] = [
         const result = await upsertMcpEventSubscription(
           ctx.hono,
           mcpSubscribeInputFromTool(data),
-          { userId: ctx.caller.userId, apikeyId: ctx.caller.apikeyId, rbacId, echoSecret: true },
+          { userId: ctx.caller.userId, apikeyId: ctx.caller.apikeyId, rbacId, echoSecret: false, generateSecretIfMissing: true },
         )
-        return textResult(result)
+        const { secret: _secret, ...safeResult } = result
+        return textResult(safeResult)
       }
       catch (error) {
         return textResult({ error: 'subscribe_failed', message: error instanceof Error ? error.message : String(error) }, true)
@@ -1962,7 +1990,7 @@ const notificationTools: McpTool[] = [
     name: 'capgo_send_notification',
     outputSchema: MCP_OUTPUT_SCHEMAS.capgo_send_notification,
     title: 'Send push notification',
-    description: 'Send a push notification to app users. Reaches real users: confirm the audience and content with the user first.',
+    description: 'Send a push notification to app users. Reaches real users and cannot be recalled once delivered: confirm the audience, target, kind and content with the user first.',
     input: {
       appId,
       target: notificationTarget,
@@ -1971,7 +1999,7 @@ const notificationTools: McpTool[] = [
       payload: z.record(z.string(), z.unknown()).optional().describe('Content passed to the notification provider for the selected kind. For an alert, supply title and body, for example {"title":"Release ready","body":"Open the app for details"}.'),
       limit: z.number().int().positive().max(MAX_NOTIFICATION_TARGET_LIMIT).optional().describe(`Cap how many matching device registrations this send may select, up to ${MAX_NOTIFICATION_TARGET_LIMIT}. Omit to use normal audience selection without a caller-specified cap; delivery batching still applies.`),
     },
-    annotations: EXTERNAL,
+    annotations: EXTERNAL_DESTRUCTIVE,
     request: input => ({ method: 'POST', path: '/notifications/send', body: compact(input) }),
   }),
   apiTool({
@@ -1987,7 +2015,7 @@ const notificationTools: McpTool[] = [
       channel: z.string().nullable().optional().describe('Channel name to check; omitted or null uses the app push update channel setting.'),
       limit: z.number().int().positive().max(MAX_NOTIFICATION_TARGET_LIMIT).optional().describe(`Maximum matching device registrations to select for this update check, up to ${MAX_NOTIFICATION_TARGET_LIMIT}. Omit to select every matching registration.`),
     },
-    annotations: { ...EXTERNAL, destructiveHint: true },
+    annotations: EXTERNAL_DESTRUCTIVE,
     request: input => ({ method: 'POST', path: '/notifications/update-check', body: compact(input) }),
   }),
   apiTool({

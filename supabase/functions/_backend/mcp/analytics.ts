@@ -10,10 +10,11 @@ import { PROTOCOL_VERSION_META, record } from './modern_protocol.ts'
  * documented `$mcp_tool_call` shape over the capture API. PostHog's MCP dashboards key on
  * `$mcp_source`, not on the sending library.
  *
- * MCP has no standard field for the calling model. Like the SDK, the server reads it from known
- * client metadata first (Codex turn metadata), then from an optional `llm_model` argument that every
- * tool advertises. Both are unverified client input: right for comparing tool quality, latency and
- * errors per model, never for billing or authorization.
+ * MCP has no standard field for the calling model. The server reads it from known client metadata
+ * (Codex turn metadata) when present; task tool schemas do not request analytics-only arguments,
+ * though any legacy `llm_model` argument sent by older clients is still stripped before validation.
+ * Both are unverified client input: right for comparing tool quality, latency and errors per model,
+ * never for billing or authorization.
  */
 
 export const MCP_ANALYTICS_SOURCE = 'posthog_mcp_analytics'

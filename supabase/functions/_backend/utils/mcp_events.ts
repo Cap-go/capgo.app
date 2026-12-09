@@ -400,7 +400,7 @@ export interface McpSubscribeResult {
 export async function upsertMcpEventSubscription(
   c: Context,
   input: McpSubscribeInput,
-  auth: { userId: string, apikeyId: number, rbacId: string, echoSecret: boolean },
+  auth: { userId: string, apikeyId: number, rbacId: string, echoSecret: boolean, generateSecretIfMissing?: boolean },
 ): Promise<McpSubscribeResult> {
   if (input.delivery.mode !== 'webhook')
     throw Object.assign(new Error('Only webhook delivery is supported'), { code: 'invalid_delivery' })
@@ -415,8 +415,10 @@ export async function upsertMcpEventSubscription(
   const args = argsParsed.data
   await assertMcpEventsAuth(c, args.org_id, auth.userId, auth.rbacId, args.app_id)
 
-  const secret = input.delivery.secret ?? (auth.echoSecret ? generateWhsecSecret() : undefined)
-  if (!secret || !parseWhsecSecret(secret))
+  const allowGeneratedSecret = auth.echoSecret || auth.generateSecretIfMissing === true
+  if (input.delivery.secret !== undefined && !parseWhsecSecret(input.delivery.secret))
+    throw Object.assign(new Error('delivery.secret must be a whsec_ secret'), { code: 'invalid_secret' })
+  if (!input.delivery.secret && !allowGeneratedSecret)
     throw Object.assign(new Error('delivery.secret must be a whsec_ secret'), { code: 'invalid_secret' })
 
   const urlError = await getWebhookPublicUrlValidationError(c, input.delivery.url)
@@ -442,6 +444,12 @@ export async function upsertMcpEventSubscription(
       [auth.userId, input.delivery.url, input.name, JSON.stringify(args)],
     )
   })
+
+  const existingSecret = existing[0]?.secret
+  const secret = input.delivery.secret
+    ?? (!auth.echoSecret && typeof existingSecret === 'string' && parseWhsecSecret(existingSecret)
+      ? existingSecret
+      : generateWhsecSecret())
 
   let webhookId: string
   if (existing[0]) {
