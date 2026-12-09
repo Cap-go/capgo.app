@@ -1885,9 +1885,16 @@ async function markedInvoicePaid(stripe: Stripe, markedIds: string[], latest: St
 // Returns true when a leftover draft settled as paid from the customer's credit balance: that
 // plan is already paid, so its subscription stays and no card plan should be bought on top.
 async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId: string, assertHeld: () => Promise<void>) {
-  const listed = await stripe.subscriptions.list({ customer: customerId, status: 'all', limit: 100 }, billingRequestOptions)
+  // Read every page: an eligible subscription behind 100 newer ended ones must still be cleaned up.
+  const subscriptions: Stripe.Subscription[] = []
+  let cursor: string | undefined
+  do {
+    const page = await stripe.subscriptions.list({ customer: customerId, status: 'all', limit: 100, ...(cursor ? { starting_after: cursor } : {}) }, billingRequestOptions)
+    subscriptions.push(...page.data)
+    cursor = page.has_more ? page.data.at(-1)?.id : undefined
+  } while (cursor)
   let settledByCredit = false
-  for (const subscription of listed.data) {
+  for (const subscription of subscriptions) {
     if (!OPEN_SUBSCRIPTION_STATUSES.has(subscription.status) || subscription.status === 'trialing')
       continue
     if (subscription.collection_method !== 'send_invoice' || !isSelfServeBankTransfer(subscription.metadata))
@@ -1901,13 +1908,6 @@ async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId
     // later renewal is a new bill, and an older settled id is dropped when new intent is saved.
     const marked = (subscription.metadata?.[CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY] ?? '').split(',')
       .filter(id => id && (id === invoice.id || (invoice.status === 'void' && id === replacedId)))
-    if (marked.length > 0 && await markedInvoicePaid(stripe, marked, invoice)) {
-      settledByCredit = true
-      continue
-    }
-    // A void latest bill means an earlier cleanup voided it and then stopped: finish that one.
-    if (!(invoiceAwaitingPayment(invoice.status) || invoice.status === 'void'))
-      continue
     const rememberIntent = async (draft: Stripe.Invoice) => {
       if (marked.includes(draft.id))
         return
@@ -1915,6 +1915,16 @@ async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId
       await assertHeld()
       await stripe.subscriptions.update(subscription.id, { metadata: { [CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY]: marked.join(',') } }, billingRequestOptions)
     }
+    if (marked.length > 0 && await markedInvoicePaid(stripe, marked, invoice)) {
+      // The subscription stays, but an unpaid replaced bill must not stay payable next to it.
+      if (replacedId && replacedId !== invoice.id)
+        await discardInvoiceById(stripe, replacedId, assertHeld, rememberIntent)
+      settledByCredit = true
+      continue
+    }
+    // A void latest bill means an earlier cleanup voided it and then stopped: finish that one.
+    if (!(invoiceAwaitingPayment(invoice.status) || invoice.status === 'void'))
+      continue
     const latestStatus = await discardUnpaidInvoice(stripe, invoice, assertHeld, rememberIntent)
     const replacedStatus = replacedId && replacedId !== invoice.id ? await discardInvoiceById(stripe, replacedId, assertHeld, rememberIntent) : null
     if (latestStatus === 'paid' || replacedStatus === 'paid') {

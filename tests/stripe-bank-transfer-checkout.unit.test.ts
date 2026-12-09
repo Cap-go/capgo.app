@@ -170,7 +170,12 @@ function createFakeStripe(customerCurrency: string | null) {
       }),
     },
     subscriptions: {
-      list: vi.fn(async () => ({ data: subscriptions.map(subscription => ({ ...subscription })), has_more: false })),
+      list: vi.fn(async (params: { limit?: number, starting_after?: string } = {}) => {
+        const all = subscriptions.map(subscription => ({ ...subscription }))
+        const start = params.starting_after ? all.findIndex(item => item.id === params.starting_after) + 1 : 0
+        const limit = params.limit ?? 10
+        return { data: all.slice(start, start + limit), has_more: start + limit < all.length }
+      }),
       create: vi.fn(async (params: any) => {
         const subscription: FakeSubscription = {
           id: `sub_synthetic_${subscriptions.length + 1}`,
@@ -516,6 +521,58 @@ describe('card checkout after a bank-transfer subscription', () => {
     // Only the replaced draft was finalized: no full-price bill consumed credit on top of it.
     expect(fake.client.invoices.finalizeInvoice).toHaveBeenCalledTimes(1)
     expect(bankSubscription!.metadata.capgo_bank_transfer_replaces).toBe(replaced.id)
+  })
+
+  it('finds an unpaid bank-transfer subscription behind a full page of newer ended ones', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
+    const [bankSubscription] = fake.subscriptions
+    const bankInvoiceId = bankSubscription!.latest_invoice!
+    const ended = Array.from({ length: 100 }, (_, index) => ({
+      ...bankSubscription!,
+      id: `sub_synthetic_ended_${index}`,
+      status: 'canceled' as const,
+      collection_method: 'charge_automatically' as const,
+      metadata: {},
+      latest_invoice: null,
+    }))
+    fake.subscriptions.unshift(...ended)
+
+    await createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' })
+
+    expect(fake.invoices.get(bankInvoiceId)?.status).toBe('void')
+    expect(bankSubscription!.status).toBe('canceled')
+    expect(fake.sessions).toHaveLength(1)
+  })
+
+  it('still voids the replaced invoice on a retry after the leftover draft settled from credit', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    fake.client.invoices.finalizeInvoice.mockRejectedValueOnce(new Error('stripe unavailable'))
+    await expect(createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })).rejects.toThrow('stripe unavailable')
+    const [bankSubscription] = fake.subscriptions
+    const draftId = bankSubscription!.latest_invoice!
+    const replaced = { ...fake.invoices.get(draftId)!, id: 'in_synthetic_replaced', status: 'open' as const }
+    fake.invoices.set(replaced.id, replaced)
+    bankSubscription!.metadata.capgo_bank_transfer_replaces = replaced.id
+    fake.client.invoices.finalizeInvoice.mockImplementationOnce(async (id: string) => {
+      const invoice = fake.invoices.get(id)!
+      invoice.status = 'paid'
+      return { ...invoice }
+    })
+    fake.client.invoices.voidInvoice.mockRejectedValueOnce(new Error('stripe unavailable'))
+    const attempt = () => createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' })
+
+    await expect(attempt()).rejects.toThrow('stripe unavailable')
+    expect(fake.invoices.get(replaced.id)?.status).toBe('open')
+
+    await expect(attempt()).rejects.toMatchObject({ cause: { error: 'bank_transfer_already_paid' } })
+    expect(fake.invoices.get(replaced.id)?.status).toBe('void')
+    expect(bankSubscription!.status).toBe('active')
+    expect(fake.sessions).toHaveLength(0)
   })
 
   it('saves the cleanup intent before finalizing: a failed save finalizes nothing and the retry still cleans up', async () => {
