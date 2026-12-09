@@ -210,6 +210,7 @@ useEdgeSwipeBack(contentShell, {
         </div>
       </div>
     </div>
+    <LogAsDialogField v-if="isWebTabbarActive" />
     <AssistantChat />
     <TrialCardPrompt />
     <LegacyChannelSelfModal />

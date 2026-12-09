@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick } from 'vue'
+import { createApp, nextTick, ref } from 'vue'
 import DashboardLayout from '../src/layouts/default.vue'
 
 const state = vi.hoisted(() => ({
@@ -29,7 +29,7 @@ vi.mock('~/stores/organization', () => ({
 }))
 vi.mock('~/composables/useNativeChrome', () => ({
   isNativeChromeEnabled: false,
-  useNativeChrome: () => ({ goBack: vi.fn(), canGoBack: false }),
+  useNativeChrome: () => ({ goBack: vi.fn(), canGoBack: false, isWebTabbarActive: ref(false) }),
 }))
 vi.mock('~/composables/useEdgeSwipeBack', () => ({ useEdgeSwipeBack: vi.fn() }))
 vi.mock('~/composables/useRealtimeCLIFeed', () => ({ useRealtimeCLIFeed: vi.fn() }))
