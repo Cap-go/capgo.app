@@ -424,9 +424,21 @@ watch(() => [
     <PageLoader v-if="isLoading" />
     <div v-else-if="app" class="w-full h-full px-4 pt-4 mx-auto mb-8 sm:px-6 md:pt-6 lg:px-8 max-w-9xl max-h-fit">
       <div class="flex flex-col gap-5">
-        <PageHeader size="lg" :title="t('observe-tab-errors')" />
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div class="flex flex-wrap items-center min-w-0 gap-x-3 gap-y-2">
+        <PageHeader size="lg" :title="t('observe-tab-errors')">
+          <p
+            class="mt-1 text-sm text-slate-500 dark:text-slate-400"
+            data-testid="observe-period-labels"
+            :data-count="insights?.period.labels.length ?? 0"
+            :title="t('log-insights-period-help')"
+          >
+            {{ selectedPeriodLabel }} · {{ periodRangeLabel }}
+          </p>
+          <template #actions>
+            <PeriodDaySelector v-model="selectedDays" />
+          </template>
+        </PageHeader>
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="min-w-0">
             <label :for="versionFilterId" class="sr-only">{{ t('version') }}</label>
             <select
               :id="versionFilterId"
@@ -442,22 +454,15 @@ watch(() => [
                 {{ name }}
               </option>
             </select>
-            <p
-              class="text-sm text-slate-500 dark:text-slate-400"
-              data-testid="observe-period-labels"
-              :data-count="insights?.period.labels.length ?? 0"
-              :title="t('log-insights-period-help')"
-            >
-              {{ selectedPeriodLabel }} · {{ periodRangeLabel }}
-            </p>
           </div>
-          <div class="flex flex-wrap items-center gap-3">
-            <button type="button" class="gap-2 d-btn d-btn-sm d-btn-outline shrink-0" @click="openLogs(topAction?.action)">
-              <IconExternalLink class="w-4 h-4" />
-              {{ topAction ? t('view-action-logs') : t('view-logs') }}
-            </button>
-            <PeriodDaySelector v-model="selectedDays" />
-          </div>
+          <button
+            type="button"
+            class="d-btn d-btn-ghost d-btn-sm h-9 min-h-9 gap-2 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 shadow-xs hover:bg-slate-50 hover:text-slate-900 dark:border-white/10 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700 dark:hover:text-white shrink-0"
+            @click="openLogs(topAction?.action)"
+          >
+            <IconExternalLink class="w-4 h-4" />
+            {{ topAction ? t('view-action-logs') : t('view-logs') }}
+          </button>
         </div>
 
         <div class="grid grid-cols-2 gap-3 xl:grid-cols-4" data-testid="observe-updater-summary">

@@ -392,9 +392,7 @@ watch([packageId, days, versionGroup], async () => {
         <template #badges>
           <span class="px-2 py-0.5 text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>
         </template>
-      </PageHeader>
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="flex items-center min-w-0 gap-1">
+        <div class="flex items-center min-w-0 gap-1 mt-1">
           <p
             class="text-sm truncate text-slate-500 dark:text-slate-400"
             data-testid="observe-period-labels"
@@ -428,13 +426,10 @@ watch([packageId, days, versionGroup], async () => {
             </div>
           </InfoPopover>
         </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <ObserveViewSwitch v-if="hasData" page="native" :model-value="activeDetailTab" />
-          <!-- Grouping only applies to the Version breakdown table. -->
-          <VersionGroupSelector v-if="activeDetailTab === 'versions'" :title="versionHealthHelp" :model-value="versionGroup" @update:model-value="selectVersionGroup" />
+        <template #actions>
           <PeriodDaySelector v-model="days" />
-        </div>
-      </div>
+        </template>
+      </PageHeader>
 
       <div v-if="statsLoading && !stats" class="flex items-center justify-center h-80">
         <Spinner size="w-12 h-12" />
@@ -515,6 +510,9 @@ watch([packageId, days, versionGroup], async () => {
         </div>
 
         <!-- One detail table at a time (third-level tabs) keeps the page on one screen. -->
+        <div v-if="hasData" class="flex items-center">
+          <ObserveViewSwitch page="native" :model-value="activeDetailTab" />
+        </div>
 
         <DeviceDataCollectionGate
           v-if="activeDetailTab === 'versions'"
@@ -522,7 +520,13 @@ watch([packageId, days, versionGroup], async () => {
           :collection="collection"
           :requires="versionTableRequirements"
         >
-          <div class="p-4 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
+          <div class="p-4 space-y-4 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <h2 class="text-base font-semibold text-slate-950 dark:text-white">
+                {{ t('native-observe-version-health') }}
+              </h2>
+              <VersionGroupSelector :title="versionHealthHelp" :model-value="versionGroup" @update:model-value="selectVersionGroup" />
+            </div>
             <div class="overflow-x-auto">
               <table class="d-table d-table-sm w-full" :class="versionTableMinWidth">
                 <thead class="text-[11px] font-semibold tracking-wider uppercase border-y border-slate-200 text-slate-500 bg-slate-50 dark:border-white/10 dark:text-slate-400 dark:bg-white/[0.03]">
