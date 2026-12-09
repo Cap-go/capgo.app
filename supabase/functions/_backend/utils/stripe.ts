@@ -1881,10 +1881,14 @@ async function latestSubscriptionInvoice(stripe: Stripe, subscription: Stripe.Su
 }
 
 // Drop the unpaid bill before the plan changes, so Stripe cannot credit time that was never paid.
+// Stripe only deletes one-off drafts: a subscription draft is finalized without sending, then voided.
 async function discardUnpaidInvoice(stripe: Stripe, invoice: Stripe.Invoice) {
   if (invoice.status === 'draft') {
-    await stripe.invoices.del(invoice.id, {}, billingRequestOptions)
-    return
+    if (!invoice.parent?.subscription_details?.subscription) {
+      await stripe.invoices.del(invoice.id, {}, billingRequestOptions)
+      return
+    }
+    invoice = await stripe.invoices.finalizeInvoice(invoice.id, { auto_advance: false }, billingRequestOptions)
   }
   if (invoice.status === 'open' || invoice.status === 'uncollectible')
     await stripe.invoices.voidInvoice(invoice.id, {}, billingRequestOptions)

@@ -102,6 +102,7 @@ interface FakeInvoice {
   subscription: string
   footer: string | null
   payment_settings: { payment_method_types: string[] }
+  parent: { subscription_details: { subscription: string } }
 }
 
 interface FakeSubscription {
@@ -143,6 +144,7 @@ function createFakeStripe(customerCurrency: string | null) {
       subscription: subscription.id,
       footer: null,
       payment_settings: { payment_method_types: collection === 'send_invoice' ? ['customer_balance'] : ['card'] },
+      parent: { subscription_details: { subscription: subscription.id } },
     }
     invoices.set(invoice.id, invoice)
     return invoice
@@ -216,6 +218,9 @@ function createFakeStripe(customerCurrency: string | null) {
         return { ...invoice }
       }),
       del: vi.fn(async (id: string) => {
+        // Like Stripe: only one-off drafts can be deleted, subscription invoices must be voided.
+        if (invoices.get(id)?.parent.subscription_details.subscription)
+          throw new Error('subscription invoices cannot be deleted')
         invoices.delete(id)
         return { id, deleted: true }
       }),
@@ -377,6 +382,27 @@ describe('card checkout after a bank-transfer subscription', () => {
     expect(fake.invoices.get(replaced.id)?.status).toBe('void')
     expect(fake.invoices.get(bankSubscription!.latest_invoice!)?.status).toBe('void')
     expect(bankSubscription!.status).toBe('canceled')
+  })
+
+  it('voids a bank-transfer draft left behind when finalizing failed', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    fake.client.invoices.finalizeInvoice.mockRejectedValueOnce(new Error('stripe unavailable'))
+
+    await expect(createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })).rejects.toThrow('stripe unavailable')
+    const [bankSubscription] = fake.subscriptions
+    const draftId = bankSubscription!.latest_invoice!
+    expect(fake.invoices.get(draftId)?.status).toBe('draft')
+
+    await createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' })
+
+    expect(fake.client.invoices.del).not.toHaveBeenCalled()
+    expect(fake.client.invoices.finalizeInvoice).toHaveBeenLastCalledWith(draftId, { auto_advance: false }, expect.anything())
+    expect(fake.invoices.get(draftId)?.status).toBe('void')
+    expect(bankSubscription!.status).toBe('canceled')
+    expect(payableSubscriptions(fake)).toEqual([])
+    expect(fake.sessions).toHaveLength(1)
   })
 
   it('keeps a paid bank-transfer subscription when checkout opens', async () => {
