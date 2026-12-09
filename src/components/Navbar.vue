@@ -25,6 +25,14 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  showMobileMenu: {
+    type: Boolean,
+    default: true,
+  },
+  stickyMobile: {
+    type: Boolean,
+    default: false,
+  },
 })
 
 defineEmits(['toggleSidebar', 'toggleSidebarCollapse'])
@@ -70,7 +78,8 @@ const mobileTitle = computed(() => {
 
 <template>
   <header
-    class="relative z-40 w-full shrink-0 border-b border-slate-200/90 bg-slate-100 dark:border-slate-800 dark:bg-slate-900 lg:border-slate-700/80 lg:bg-slate-800 lg:dark:border-slate-700/80 lg:dark:bg-slate-800"
+    class="z-40 w-full shrink-0 border-b border-slate-200/90 bg-slate-100 dark:border-slate-800 dark:bg-slate-900 lg:border-slate-700/80 lg:bg-slate-800 lg:dark:border-slate-700/80 lg:dark:bg-slate-800"
+    :class="props.stickyMobile ? 'sticky top-0 pt-safe lg:relative lg:pt-0' : 'relative'"
   >
     <div
       class="px-2 sm:px-4 transition-[padding-inline] duration-500 ease-in-out motion-reduce:!transition-none"
@@ -105,8 +114,9 @@ const mobileTitle = computed(() => {
               aria-hidden="true"
             />
           </div>
-          <!-- Hamburger button -->
+          <!-- Hamburger button (hidden on mobile web when the floating bottom tabbar replaces the drawer) -->
           <button
+            v-if="props.showMobileMenu"
             type="button"
             class="shrink-0 p-1 rounded-md lg:hidden dark:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 text-slate-500 dark:hover:text-slate-50 hover:text-slate-600"
             data-test="sidebar-mobile-toggle"
