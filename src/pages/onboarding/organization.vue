@@ -28,6 +28,7 @@ import { uploadOrgLogoFile } from '~/services/photos'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
+import { decodeImageDataUrlToBlob } from '~/utils/imageDataUrl'
 import { clearOnboardingAppDraft, loadOnboardingAppDraft } from '~/utils/onboardingAppDraft'
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
 import { readOnboardingCompanyName, readProfileDevelopmentEnvironment } from '~/utils/onboardingProfile'
@@ -534,16 +535,11 @@ async function useImportedLogo() {
 
   try {
     if (importedLogoUrl.value.startsWith('data:')) {
-      const [header, payload = ''] = importedLogoUrl.value.split(',', 2)
-      const contentType = header.match(/^data:([^;]+)/)?.[1] ?? ''
-      if (!contentType.startsWith('image/') || !payload) {
+      const blob = decodeImageDataUrlToBlob(importedLogoUrl.value)
+      if (!blob) {
         toast.error(t('organization-onboarding-imported-logo-failed'))
         return false
       }
-
-      const binary = atob(payload)
-      const bytes = Uint8Array.from(binary, char => char.codePointAt(0) ?? 0)
-      const blob = new Blob([bytes], { type: contentType })
       return await uploadLogoBlob(blob, `${websiteHostname.value || 'website-logo'}.png`)
     }
 

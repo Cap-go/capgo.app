@@ -30,6 +30,8 @@ import { createSignedImageUrl, getImmediateImageUrl } from '~/services/storage'
 import { useDashboardAppsStore } from '~/stores/dashboardApps'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { getAppDeletionTrackingProperties, isAppDeletionConfirmationValid } from '~/utils/appDeletionFeedback'
+import { decodeImageDataUrlToBlob } from '~/utils/imageDataUrl'
+import { isSafeImageFetchUrl } from '~/utils/urlSafety'
 
 const props = defineProps<{ appId: string }>()
 const DOWNLOAD_PLATFORMS = ['ios', 'android', 'electron'] as const
@@ -565,11 +567,30 @@ async function uploadIconFromSource(iconSourceUrl: string) {
   if (!appRef.value)
     throw new Error('App not loaded')
 
-  const response = await fetch(iconSourceUrl)
-  if (!response.ok)
-    throw new Error('Unable to download the store icon')
+  let blob: Blob
+  if (iconSourceUrl.startsWith('data:')) {
+    const decoded = decodeImageDataUrlToBlob(iconSourceUrl)
+    if (!decoded)
+      throw new Error('Unable to download the store icon')
+    blob = decoded
+  }
+  else {
+    if (!isSafeImageFetchUrl(iconSourceUrl))
+      throw new Error('Unable to download the store icon')
 
-  const blob = await response.blob()
+    const response = await fetch(iconSourceUrl)
+    if (!response.ok)
+      throw new Error('Unable to download the store icon')
+
+    const headerType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? ''
+    const fetchedBlob = await response.blob()
+    const resolvedType = (headerType || fetchedBlob.type).toLowerCase()
+    if (!resolvedType.startsWith('image/'))
+      throw new Error('Unable to download the store icon')
+
+    blob = fetchedBlob.type ? fetchedBlob : new Blob([fetchedBlob], { type: resolvedType })
+  }
+
   const contentType = blob.type || 'image/png'
   const iconPath = `org/${appRef.value.owner_org.id}/${props.appId}/icon`
 

@@ -109,6 +109,20 @@ export interface OnboardingStepCompletionProperties {
   storeImportUsed?: boolean
 }
 
+export interface CaptureStandaloneOnboardingEventOptions {
+  apiHost: string
+  capture?: CaptureEvent
+  details?: OnboardingDetailsEventProperties | OnboardingInteractionProperties
+  flow: OnboardingAnalyticsFlow
+  name: OnboardingDetailsEvent | OnboardingInteractionEvent
+  onboardingAttemptId: string
+  onboardingRunId: string
+  onboardingVersion?: OnboardingAnalyticsVersion
+  resumed?: boolean
+  step: OnboardingAnalyticsStep
+  steps?: readonly OnboardingAnalyticsStep[]
+}
+
 export interface OnboardingDetailsEventProperties {
   app_id_source?: 'generated' | 'manual' | 'store'
   failure_reason?: 'conflict' | 'all_conflicts' | 'request_error'
@@ -218,6 +232,48 @@ export function createOnboardingDetailsFieldDebouncer(
   }
 
   return { dispose, schedule }
+}
+
+function copyDefinedProperties(
+  target: AnalyticsProperties,
+  details: OnboardingDetailsEventProperties | OnboardingInteractionProperties | undefined,
+) {
+  if (!details)
+    return
+  for (const [key, value] of Object.entries(details)) {
+    if (value !== undefined)
+      target[key] = value
+  }
+}
+
+/**
+ * Emits an onboarding event even when funnel progression tracking is disabled
+ * (e.g. `?showChecklist=1` or already-completed onboarding revisits).
+ */
+export function captureStandaloneOnboardingEvent(options: CaptureStandaloneOnboardingEventOptions): AnalyticsProperties {
+  const capture = options.capture ?? captureOnboardingEvent
+  const stepIndex = options.steps ? options.steps.indexOf(options.step) : -1
+  const properties: AnalyticsProperties = {
+    flow: options.flow,
+    onboarding_attempt_id: options.onboardingAttemptId,
+    onboarding_run_id: options.onboardingRunId,
+    onboarding_version: options.onboardingVersion ?? ONBOARDING_ANALYTICS_VERSION,
+    resumed: options.resumed ?? false,
+    step: options.step,
+  }
+  if (options.steps && stepIndex >= 0) {
+    properties.step_index = stepIndex
+    properties.total_steps = options.steps.length
+  }
+  copyDefinedProperties(properties, options.details)
+
+  try {
+    capture(options.name, options.apiHost, properties)
+  }
+  catch {
+    // Analytics must never interrupt onboarding.
+  }
+  return properties
 }
 
 export function createOnboardingTelemetryIdentity(options: CreateOnboardingTelemetryIdentityOptions) {

@@ -16,6 +16,8 @@ interface AppleLookupResult {
 }
 
 const APPLE_LOOKUP_TIMEOUT_MS = 5_000
+const STORE_ICON_FETCH_TIMEOUT_MS = 5_000
+const MAX_STORE_ICON_BYTES = 5 * 1024 * 1024
 const ALLOWED_STORE_HOSTS = new Set([
   'apps.apple.com',
   'itunes.apple.com',
@@ -23,6 +25,24 @@ const ALLOWED_STORE_HOSTS = new Set([
   'play-lh.googleusercontent.com',
   'play.googleusercontent.com',
 ])
+const ALLOWED_STORE_ICON_HOSTS = new Set([
+  'play-lh.googleusercontent.com',
+  'play.googleusercontent.com',
+])
+const APPLE_STORE_ICON_HOST_PATTERN = /^[a-z0-9-]+\.mzstatic\.com$/
+
+export function isAllowedStoreIconUrl(rawUrl: string): boolean {
+  try {
+    const parsedUrl = new URL(rawUrl)
+    if (parsedUrl.protocol !== 'https:' || parsedUrl.username || parsedUrl.password || parsedUrl.port)
+      return false
+    const host = parsedUrl.hostname.replace(/\.$/, '').toLowerCase()
+    return ALLOWED_STORE_ICON_HOSTS.has(host) || APPLE_STORE_ICON_HOST_PATTERN.test(host)
+  }
+  catch {
+    return false
+  }
+}
 
 function uint8ArrayToBase64(bytes: Uint8Array) {
   let binary = ''
@@ -37,27 +57,43 @@ function uint8ArrayToBase64(bytes: Uint8Array) {
 }
 
 async function fetchIconDataUrl(iconUrl: string | null) {
-  if (!iconUrl)
+  if (!iconUrl || !isAllowedStoreIconUrl(iconUrl))
     return null
 
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), STORE_ICON_FETCH_TIMEOUT_MS)
   try {
-    assertAllowedStoreUrl(iconUrl)
     const response = await fetch(iconUrl, {
       headers: {
         'user-agent': 'Mozilla/5.0 (compatible; CapgoOnboardingBot/1.0)',
         'accept-language': 'en-US,en;q=0.9',
       },
+      redirect: 'error',
+      signal: controller.signal,
     })
 
     if (!response.ok)
       return null
 
-    const contentType = response.headers.get('content-type')?.split(';')[0]?.trim() || 'image/png'
+    const contentType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? ''
+    if (!contentType.startsWith('image/'))
+      return null
+
+    const declaredLength = Number(response.headers.get('content-length'))
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_STORE_ICON_BYTES)
+      return null
+
     const bytes = new Uint8Array(await response.arrayBuffer())
+    if (bytes.byteLength === 0 || bytes.byteLength > MAX_STORE_ICON_BYTES)
+      return null
+
     return `data:${contentType};base64,${uint8ArrayToBase64(bytes)}`
   }
   catch {
     return null
+  }
+  finally {
+    clearTimeout(timeoutId)
   }
 }
 
