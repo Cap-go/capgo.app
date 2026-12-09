@@ -191,7 +191,7 @@ const showPaymentOverlay = computed(() => {
             class="flex-1 w-full min-h-0 mx-auto"
             :class="showPaymentOverlay ? 'overflow-hidden blur-sm pointer-events-none select-none' : 'overflow-y-auto'"
           >
-            <RouterView class="w-full" />
+            <RouterView :key="appId" class="w-full" />
           </div>
           <PaymentRequiredModal v-if="showPaymentOverlay" />
         </template>
