@@ -53,6 +53,8 @@ export function useAnchorPlacement(options: UseAnchorPlacementOptions) {
     const panelWidth = Math.min(panel?.offsetWidth || defaultWidth, viewportW - margin * 2)
     const panelHeight = Math.min(panel?.offsetHeight || 0, maxHeight)
 
+    let effectiveMaxHeight = maxHeight
+    let effectivePanelHeight = panelHeight
     let left: number
     let top: number
     if ((toValue(options.side) ?? 'below') === 'end') {
@@ -62,17 +64,38 @@ export function useAnchorPlacement(options: UseAnchorPlacementOptions) {
     }
     else {
       left = align === 'end' ? rect.right - panelWidth : rect.left
-      top = rect.bottom + gap
-      if (panelHeight && top + panelHeight > maxBottom)
+      const spaceBelow = Math.max(0, maxBottom - (rect.bottom + gap))
+      const spaceAbove = Math.max(0, (rect.top - gap) - minTop)
+      if (!panelHeight || panelHeight <= spaceBelow) {
+        top = rect.bottom + gap
+      }
+      else if (panelHeight <= spaceAbove) {
         top = rect.top - panelHeight - gap
+      }
+      else {
+        // Neither side fits at full height: clamp to the roomier side so the
+        // panel scrolls inside itself instead of covering its own trigger.
+        const placeBelow = spaceBelow >= spaceAbove
+        const availableSpace = placeBelow ? spaceBelow : spaceAbove
+        if (availableSpace >= 180) {
+          effectiveMaxHeight = Math.min(maxHeight, availableSpace)
+          effectivePanelHeight = Math.min(panelHeight, effectiveMaxHeight)
+          top = placeBelow ? rect.bottom + gap : rect.top - effectivePanelHeight - gap
+        }
+        else {
+          top = rect.top - panelHeight - gap
+        }
+      }
     }
     left = Math.max(margin, Math.min(left, viewportW - margin - panelWidth))
-    top = Math.max(minTop, Math.min(top, maxBottom - (panelHeight || 0)))
+    top = Math.max(minTop, Math.min(top, maxBottom - (effectivePanelHeight || 0)))
+    if (panel)
+      panel.style.maxHeight = `${Math.round(effectiveMaxHeight)}px`
 
     style.value = {
       top: `${Math.round(top)}px`,
       left: `${Math.round(left)}px`,
-      maxHeight: `${Math.round(maxHeight)}px`,
+      maxHeight: `${Math.round(effectiveMaxHeight)}px`,
     }
   }
 
