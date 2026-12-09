@@ -1165,7 +1165,7 @@ const requestBuildTool: McpTool = {
     appId,
     platform,
     build_mode: z.enum(['release', 'debug']).optional().describe('Native compilation mode; omitted uses release.'),
-    build_options: z.record(z.string(), z.unknown()).optional().describe('build_options printed by build zip --json, optionally overridden, e.g. {"iosDistribution":"ad_hoc","submitToStoreReview":true,"storeReleaseNotes":"..."}'),
+    build_options: z.record(z.string(), z.unknown()).optional().describe('build_options printed by build zip --json, optionally overridden, e.g. {"iosDistribution":"ad_hoc","submitToStoreReview":true,"storeReleaseNotes":"..."} or {"iosDistribution":"unsigned","outputUploadEnabled":true} to compile an unsigned iOS IPA with no Apple Developer account and re-sign locally via `@capgo/cli build ios install`'),
     ios_dependency_manager: z.enum(['cocoapods', 'spm']).optional().describe('Dependency manager used by the iOS project, from ios_dependency_manager in the CLI build zip output.'),
     playstore_upload: z.boolean().optional().describe('Android only: set false to skip Play Store upload even when PLAY_CONFIG_JSON is stored (for example to build an installable APK with outputUploadEnabled: true without publishing to Play).'),
     cache: z.boolean().optional().describe('Use the compilation cache for this build. Omit or set true to keep caching enabled; false skips cache restore.'),
