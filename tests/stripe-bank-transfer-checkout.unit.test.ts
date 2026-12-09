@@ -209,6 +209,13 @@ function createFakeStripe(customerCurrency: string | null) {
       cancel: vi.fn(),
     },
     invoices: {
+      list: vi.fn(async (params: { subscription?: string, status?: string, limit?: number } = {}) => ({
+        data: [...invoices.values()]
+          .filter(invoice => (!params.subscription || invoice.subscription === params.subscription) && (!params.status || invoice.status === params.status))
+          .slice(0, params.limit ?? 10)
+          .map(invoice => ({ ...invoice })),
+        has_more: false,
+      })),
       retrieve: vi.fn(async (id: string) => ({ ...invoices.get(id)! })),
       update: vi.fn(async (id: string, params: { footer?: string }) => {
         const invoice = invoices.get(id)!
@@ -653,6 +660,25 @@ describe('card checkout after a bank-transfer subscription', () => {
     expect(fake.invoices.get(oldInvoiceId)?.status).toBe('void')
     expect(oldSubscription!.status).toBe('canceled')
     expect(fresh.status).toBe('active')
+  })
+
+  it('keeps a paid plan whose upgrade bill is still unpaid', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
+    const [bankSubscription] = fake.subscriptions
+    fake.invoices.get(bankSubscription!.latest_invoice!)!.status = 'paid'
+    const upgrade = { ...fake.invoices.get(bankSubscription!.latest_invoice!)!, id: 'in_synthetic_upgrade', status: 'open' as const, billing_reason: 'subscription_update' as const }
+    fake.invoices.set(upgrade.id, upgrade)
+    bankSubscription!.latest_invoice = upgrade.id
+
+    await createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' })
+
+    expect(bankSubscription!.status).toBe('active')
+    expect(fake.invoices.get(upgrade.id)?.status).toBe('open')
+    expect(fake.client.subscriptions.cancel).not.toHaveBeenCalled()
+    expect(fake.sessions).toHaveLength(1)
   })
 
   it('saves the cleanup intent before finalizing: a failed save finalizes nothing and the retry still cleans up', async () => {

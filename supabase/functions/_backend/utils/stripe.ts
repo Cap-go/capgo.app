@@ -1902,6 +1902,10 @@ async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId
     const invoice = await latestSubscriptionInvoice(stripe, subscription)
     if (!invoice)
       continue
+    // An unpaid upgrade bill on a plan that was already paid is not a leftover first bill: the
+    // prepaid plan stays, whatever happens to the card checkout.
+    if (invoice.billing_reason === 'subscription_update' && (await stripe.invoices.list({ subscription: subscription.id, status: 'paid', limit: 1 }, billingRequestOptions)).data.length > 0)
+      continue
     // The replaced bill belongs to the first cycle only: a renewal never replaces anything.
     const replacedId = invoice.billing_reason === 'subscription_cycle' ? undefined : subscription.metadata?.[REPLACED_BANK_TRANSFER_INVOICE_METADATA_KEY]
     // Only ids of the current bill count (a void latest bill also covers the one it replaced): a
