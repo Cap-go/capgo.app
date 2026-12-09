@@ -32,10 +32,16 @@ const displayStore = useDisplayStore()
 const organizationStore = useOrganizationStore()
 const canCreateOrganization = !isNativeAppStoreContext()
 
+type OrganizationSortKey = 'name' | 'roleLabel' | 'appsCount'
+type SortDirection = 'asc' | 'desc'
+
 const isLoading = ref(false)
 const searchQuery = ref('')
 const currentPage = ref(1)
 const pageSize = 10
+const sortKey = ref<OrganizationSortKey | null>(null)
+const sortDirection = ref<SortDirection | null>(null)
+let hasMounted = false
 
 function acronym(name: string) {
   const trimmed = name.trim()
@@ -78,13 +84,62 @@ const filteredRows = computed(() => {
   )
 })
 
-const totalPages = computed(() => Math.max(1, Math.ceil(filteredRows.value.length / pageSize)))
+const sortedRows = computed(() => {
+  const rows = filteredRows.value
+  const key = sortKey.value
+  const direction = sortDirection.value
+  if (!key || !direction)
+    return rows
+
+  const multiplier = direction === 'asc' ? 1 : -1
+  return [...rows].sort((a, b) => {
+    const diff = key === 'appsCount'
+      ? a.appsCount - b.appsCount
+      : a[key].localeCompare(b[key], undefined, { sensitivity: 'base', numeric: true })
+    if (diff !== 0)
+      return diff * multiplier
+    const nameTie = a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true })
+    if (nameTie !== 0)
+      return nameTie
+    return a.gid.localeCompare(b.gid)
+  })
+})
+
+const totalPages = computed(() => Math.max(1, Math.ceil(sortedRows.value.length / pageSize)))
 
 const paginatedRows = computed(() => {
   const safePage = Math.min(currentPage.value, totalPages.value)
   const start = (safePage - 1) * pageSize
-  return filteredRows.value.slice(start, start + pageSize)
+  return sortedRows.value.slice(start, start + pageSize)
 })
+
+function isSortableKey(key: string): key is OrganizationSortKey {
+  return key === 'name' || key === 'roleLabel' || key === 'appsCount'
+}
+
+function getColumnSortable(key: OrganizationSortKey): TableColumn<OrganizationRow>['sortable'] {
+  return sortKey.value === key && sortDirection.value ? sortDirection.value : true
+}
+
+function handleColumnsUpdate(updatedColumns: TableColumn<OrganizationRow>[]) {
+  const activeColumn = updatedColumns.find(
+    col => isSortableKey(col.key) && (col.sortable === 'asc' || col.sortable === 'desc'),
+  )
+  const nextKey: OrganizationSortKey | null = activeColumn && isSortableKey(activeColumn.key)
+    ? activeColumn.key
+    : null
+  const nextDirection: SortDirection | null = activeColumn && (activeColumn.sortable === 'asc' || activeColumn.sortable === 'desc')
+    ? activeColumn.sortable
+    : null
+
+  if (nextKey === sortKey.value && nextDirection === sortDirection.value)
+    return
+
+  sortKey.value = nextKey
+  sortDirection.value = nextDirection
+  if (hasMounted)
+    currentPage.value = 1
+}
 
 function openOrganization(row: OrganizationRow) {
   if (row.isInvite) {
@@ -148,7 +203,7 @@ const columns = computed<TableColumn<OrganizationRow>[]>(() => [
     label: t('name'),
     key: 'name',
     mobile: true,
-    sortable: true,
+    sortable: getColumnSortable('name'),
     head: true,
     onClick: item => openOrganization(item),
     renderFunction: (item) => {
@@ -177,14 +232,14 @@ const columns = computed<TableColumn<OrganizationRow>[]>(() => [
   {
     label: t('role'),
     key: 'roleLabel',
-    sortable: true,
+    sortable: getColumnSortable('roleLabel'),
     mobile: true,
     onClick: item => openOrganization(item),
   },
   {
     label: t('apps'),
     key: 'appsCount',
-    sortable: true,
+    sortable: getColumnSortable('appsCount'),
     mobile: true,
     onClick: item => openOrganization(item),
     renderFunction: item => h('span', { class: 'tabular-nums text-slate-600 dark:text-slate-300' }, String(item.appsCount)),
@@ -205,6 +260,7 @@ const columns = computed<TableColumn<OrganizationRow>[]>(() => [
 ])
 
 onMounted(async () => {
+  hasMounted = true
   if (!organizationStore.organizations.length) {
     isLoading.value = true
     try {
@@ -236,7 +292,7 @@ displayStore.defaultBack = '/apps'
           <DataTable
             :columns="columns"
             :element-list="paginatedRows"
-            :total="filteredRows.length"
+            :total="sortedRows.length"
             :offset="pageSize"
             :current-page="currentPage"
             :search="searchQuery"
@@ -247,6 +303,7 @@ displayStore.defaultBack = '/apps'
             :search-placeholder="t('search-organizations')"
             @add="createOrganization"
             @reload="reloadOrganizations"
+            @update:columns="handleColumnsUpdate"
             @update:current-page="(page: number) => { currentPage = page }"
             @update:search="(query: string) => { searchQuery = query; currentPage = 1 }"
           />
