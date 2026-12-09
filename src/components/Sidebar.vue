@@ -304,7 +304,7 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                         <span class="min-w-0 flex-1 truncate first-letter:uppercase">{{ t(appTab.label) }}</span>
                         <span
                           v-if="appTab.badge"
-                          class="shrink-0 rounded-full bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-slate-300"
+                          class="d-badge d-badge-xs shrink-0 border-0 bg-white/10 text-[10px] font-medium text-slate-300"
                         >
                           {{ t(appTab.badge) }}
                         </span>
@@ -352,7 +352,7 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                           <span class="min-w-0 flex-1 truncate first-letter:uppercase">{{ t(subTab.label) }}</span>
                           <span
                             v-if="subTab.badge"
-                            class="shrink-0 rounded-full bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-slate-300"
+                            class="d-badge d-badge-xs shrink-0 border-0 bg-white/10 text-[10px] font-medium text-slate-300"
                           >
                             {{ t(subTab.badge) }}
                           </span>
@@ -395,7 +395,7 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                     <span class="min-w-0 flex-1 truncate first-letter:uppercase">{{ t(dashTab.label) }}</span>
                     <span
                       v-if="dashTab.badge"
-                      class="shrink-0 rounded-full bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-slate-300"
+                      class="d-badge d-badge-xs shrink-0 border-0 bg-white/10 text-[10px] font-medium text-slate-300"
                     >
                       {{ t(dashTab.badge) }}
                     </span>
@@ -449,7 +449,7 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                         <span class="min-w-0 flex-1 truncate first-letter:uppercase">{{ t(item.label) }}</span>
                         <span
                           v-if="item.badge"
-                          class="shrink-0 rounded-full bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-slate-300"
+                          class="d-badge d-badge-xs shrink-0 border-0 bg-white/10 text-[10px] font-medium text-slate-300"
                         >
                           {{ t(item.badge) }}
                         </span>

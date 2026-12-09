@@ -490,7 +490,7 @@ watch(
                   <span class="truncate">{{ org.name }}</span>
                   <span
                     v-if="isInvitation(org)"
-                    class="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-500/20 dark:text-amber-200"
+                    class="d-badge d-badge-xs d-badge-warning shrink-0 border-0 bg-amber-100 text-[10px] font-medium text-amber-800 dark:bg-amber-500/20 dark:text-amber-200"
                   >
                     {{ t('invitation') }}
                   </span>

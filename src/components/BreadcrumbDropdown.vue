@@ -220,7 +220,7 @@ watch(() => route.fullPath, () => {
                 </span>
                 <span
                   v-if="option.badge"
-                  class="shrink-0 rounded-full bg-slate-200 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-700 dark:text-slate-300"
+                  class="d-badge d-badge-xs shrink-0 border-0 bg-slate-200 text-[10px] font-medium text-slate-600 dark:bg-slate-700 dark:text-slate-300"
                 >
                   {{ option.badge }}
                 </span>
