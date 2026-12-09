@@ -275,9 +275,6 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                 data-test="app-sidebar-nav"
                 class="ml-5 mt-1 space-y-0.5 border-l border-slate-700/80 pl-2.5 pb-1"
               >
-                <div class="truncate px-2 py-1 text-[11px] font-semibold tracking-wide text-slate-400">
-                  {{ appSectionNav.appName.value }}
-                </div>
                 <ul class="space-y-0.5">
                   <li v-for="appTab in appSectionNav.tabs.value" :key="appTab.key">
                     <div class="flex items-center">

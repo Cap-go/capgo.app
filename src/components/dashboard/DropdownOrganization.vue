@@ -493,27 +493,51 @@ watch(
       >
         <div class="flex items-center min-w-0 w-full text-left">
           <span class="relative flex w-12 h-11 shrink-0 items-center justify-center">
-            <img
-              v-if="currentOrganization?.logo"
-              :src="currentOrganization.logo"
-              :alt="`${currentOrganization.name} logo`"
-              class="object-cover rounded-sm d-mask d-mask-squircle shrink-0 size-6"
-              @error="refreshBrokenOrganizationLogo(currentOrganization)"
-            >
-            <div
-              v-else-if="currentOrganization?.logo_is_loading"
-              class="flex items-center justify-center bg-gray-700 rounded-sm d-mask d-mask-squircle shrink-0 size-6"
-              :aria-label="t('loading')"
-            >
-              <span class="size-3.5 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" />
-              <span class="sr-only">{{ t('loading') }}</span>
-            </div>
-            <div
-              v-else
-              class="flex items-center justify-center text-xs font-semibold text-gray-300 bg-gray-700 rounded-sm d-mask d-mask-squircle shrink-0 size-6"
-            >
-              {{ acronym(currentLabel) }}
-            </div>
+            <template v-if="currentApp">
+              <img
+                v-if="currentApp.icon_url"
+                :src="currentApp.icon_url"
+                :alt="`${currentAppLabel} icon`"
+                class="object-cover rounded-sm d-mask d-mask-squircle shrink-0 size-6"
+              >
+              <div
+                v-else-if="currentApp.icon_url_loading"
+                class="flex items-center justify-center bg-gray-700 rounded-sm d-mask d-mask-squircle shrink-0 size-6"
+                :aria-label="t('loading')"
+              >
+                <span class="size-3.5 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" />
+                <span class="sr-only">{{ t('loading') }}</span>
+              </div>
+              <div
+                v-else
+                class="flex items-center justify-center text-xs font-semibold text-gray-300 bg-gray-700 rounded-sm d-mask d-mask-squircle shrink-0 size-6"
+              >
+                {{ acronym(currentAppLabel) }}
+              </div>
+            </template>
+            <template v-else>
+              <img
+                v-if="currentOrganization?.logo"
+                :src="currentOrganization.logo"
+                :alt="`${currentOrganization.name} logo`"
+                class="object-cover rounded-sm d-mask d-mask-squircle shrink-0 size-6"
+                @error="refreshBrokenOrganizationLogo(currentOrganization)"
+              >
+              <div
+                v-else-if="currentOrganization?.logo_is_loading"
+                class="flex items-center justify-center bg-gray-700 rounded-sm d-mask d-mask-squircle shrink-0 size-6"
+                :aria-label="t('loading')"
+              >
+                <span class="size-3.5 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" />
+                <span class="sr-only">{{ t('loading') }}</span>
+              </div>
+              <div
+                v-else
+                class="flex items-center justify-center text-xs font-semibold text-gray-300 bg-gray-700 rounded-sm d-mask d-mask-squircle shrink-0 size-6"
+              >
+                {{ acronym(currentLabel) }}
+              </div>
+            </template>
             <span
               v-if="props.compact && invitationCount > 0"
               class="absolute top-1.5 right-1.5 size-2 rounded-full bg-amber-300"
