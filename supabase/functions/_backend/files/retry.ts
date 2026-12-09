@@ -47,6 +47,24 @@ export function isR2MultipartDoesNotExistError(error: unknown): boolean {
   return isR2Error(error, msg => msg.includes('multipart upload does not exist') || msg.includes('10024'))
 }
 
+// Check if an error returned by an R2 operation is a transient Cloudflare storage error
+// that should be surfaced as a retryable 503 once RetryBucket exhausts its retries.
+export function isR2TransientError(error: unknown): boolean {
+  // Workers R2 bindings append numeric R2 error codes in parentheses:
+  // - 10001: InternalError ("put: We encountered an internal error. Please try again. (10001)")
+  // - 10043: ServiceUnavailable
+  // - 10058: TooManyRequests / concurrent request rate limit
+  return isR2Error(error, msg =>
+    msg.includes('(10001)')
+    || msg.includes('(10043)')
+    || msg.includes('(10058)')
+    || msg.includes('we encountered an internal error. please try again')
+    || msg.includes('internal error; reference')
+    || msg.includes('service unavailable')
+    || msg.includes('temporarily unavailable')
+    || msg.includes('reduce your concurrent request rate'))
+}
+
 function isR2Error(error: unknown, predicate: (msg: string) => boolean): boolean {
   // R2 bindings currently has no structured errors :( . We need to check for expected errors
   // by searching error messages. These usually contain a numeric error code, but not always

@@ -7,10 +7,12 @@ const {
   doFetchMock,
   isIPRateLimitedMock,
   recordFailedAuthMock,
+  sendDiscordAlert500Mock,
 } = vi.hoisted(() => ({
   doFetchMock: vi.fn(),
   isIPRateLimitedMock: vi.fn(),
   recordFailedAuthMock: vi.fn(),
+  sendDiscordAlert500Mock: vi.fn(async () => {}),
 }))
 
 vi.mock('cloudflare:workers', () => ({
@@ -31,7 +33,7 @@ vi.mock('hono/adapter', async importOriginal => ({
 
 vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({
   sendDiscordAlert: vi.fn(async () => {}),
-  sendDiscordAlert500: vi.fn(async () => {}),
+  sendDiscordAlert500: sendDiscordAlert500Mock,
 }))
 
 vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
@@ -1054,5 +1056,297 @@ describe('files_edge_cache snippet miss avoids duplicate caches.default entries'
     expect(directRes.status).toBe(200)
     expect(match).toHaveBeenCalledTimes(1)
     expect(put).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('transient R2 storage errors during TUS uploads', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.stubEnv('MANIFEST_UPLOAD_CAPABILITY_KEY_ID', KEY_ID)
+    vi.stubEnv('MANIFEST_UPLOAD_CAPABILITY_SECRET', CAPABILITY_SECRET)
+    vi.stubEnv('MANIFEST_SIZE_RECEIPT_SECRET', RECEIPT_SECRET)
+    vi.stubEnv('ENV_NAME', 'capgo_files-prod')
+    isIPRateLimitedMock.mockResolvedValue({ limited: false })
+    recordFailedAuthMock.mockResolvedValue(undefined)
+    doFetchMock.mockResolvedValue(new Response(null, { status: 201 }))
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+  })
+
+  async function createFilesWorkerApp() {
+    const { app: files } = await import('../supabase/functions/_backend/files/files.ts')
+    const { createAllCatch, createHono } = await import('../supabase/functions/_backend/utils/hono.ts')
+    const { version } = await import('../supabase/functions/_backend/utils/version.ts')
+    const app = createHono('files', version)
+    app.route('/files', files)
+    createAllCatch(app, 'files')
+    return app
+  }
+
+  function speedUpRetryTimers() {
+    const realSetTimeout = globalThis.setTimeout
+    return vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: (...args: any[]) => void, _ms?: number, ...args: any[]) => {
+      return realSetTimeout(fn, 0, ...args)
+    }) as typeof setTimeout)
+  }
+
+  it('returns retryable 503 without Discord 500 alert when stateless PATCH hits R2 put 10001 and object is absent', async () => {
+    speedUpRetryTimers()
+    const { TUS_VERSION } = await import('../supabase/functions/_backend/files/util.ts')
+    const bucket = createFakeBucket()
+    bucket.put.mockRejectedValue(new Error('put: We encountered an internal error. Please try again. (10001)'))
+    const env = buildEnv(bucket)
+    const app = await createFilesWorkerApp()
+    const payload = new TextEncoder().encode('delta-bundle-asset-body')
+    const capability = await createCapabilityToken(DELTA_PATH)
+
+    const createRes = await app.fetch(new Request('https://api.capgo.app/files/upload/attachments', {
+      method: 'POST',
+      headers: {
+        'Tus-Resumable': TUS_VERSION,
+        'Upload-Length': String(payload.byteLength),
+        'Upload-Metadata': encodeUploadMetadata(DELTA_PATH, 'application/javascript'),
+        'X-Capgo-Upload-Token': capability.token,
+      },
+    }), env, { waitUntil: () => {} } as any)
+    expect(createRes.status).toBe(201)
+    const location = createRes.headers.get('Location')!
+
+    const patchRes = await app.fetch(new Request(location, {
+      method: 'PATCH',
+      headers: {
+        'Tus-Resumable': TUS_VERSION,
+        'Content-Type': 'application/offset+octet-stream',
+        'Content-Length': String(payload.byteLength),
+        'Upload-Offset': '0',
+        'X-Capgo-Upload-Token': capability.token,
+      },
+      body: payload,
+    }), env, { waitUntil: () => {} } as any)
+
+    expect(patchRes.status).toBe(503)
+    expect(patchRes.headers.get('Retry-After')).toBe('1')
+    expect(await patchRes.json()).toMatchObject({ error: 'upstream_unavailable' })
+    expect(bucket.put).toHaveBeenCalledTimes(6)
+    expect(bucket.head).toHaveBeenCalledTimes(1)
+    expect(sendDiscordAlert500Mock).not.toHaveBeenCalled()
+  })
+
+  it('recovers a stateless delta PATCH from R2 put 10001 when identical content-addressed bytes already exist in R2', async () => {
+    speedUpRetryTimers()
+    const { TUS_VERSION } = await import('../supabase/functions/_backend/files/util.ts')
+    const bucket = createFakeBucket()
+    const payload = new TextEncoder().encode('concurrent-delta-asset-body')
+    // Simulate a concurrent upload that committed the exact same content-addressed object.
+    bucket.stored.set(DELTA_PATH, { bytes: payload, obj: makeR2Object(DELTA_PATH, payload) })
+    bucket.put.mockRejectedValue(new Error('put: We encountered an internal error. Please try again. (10001)'))
+    const env = buildEnv(bucket)
+    const app = await createFilesWorkerApp()
+    const capability = await createCapabilityToken(DELTA_PATH)
+
+    const createRes = await app.fetch(new Request('https://api.capgo.app/files/upload/attachments', {
+      method: 'POST',
+      headers: {
+        'Tus-Resumable': TUS_VERSION,
+        'Upload-Length': String(payload.byteLength),
+        'Upload-Metadata': encodeUploadMetadata(DELTA_PATH, 'application/javascript'),
+        'X-Capgo-Upload-Token': capability.token,
+      },
+    }), env, { waitUntil: () => {} } as any)
+    expect(createRes.status).toBe(201)
+    const location = createRes.headers.get('Location')!
+
+    const patchRes = await app.fetch(new Request(location, {
+      method: 'PATCH',
+      headers: {
+        'Tus-Resumable': TUS_VERSION,
+        'Content-Type': 'application/offset+octet-stream',
+        'Content-Length': String(payload.byteLength),
+        'Upload-Offset': '0',
+        'X-Capgo-Upload-Token': capability.token,
+      },
+      body: payload,
+    }), env, { waitUntil: () => {} } as any)
+
+    expect(patchRes.status).toBe(204)
+    expect(patchRes.headers.get('Upload-Offset')).toBe(String(payload.byteLength))
+    const receipt = patchRes.headers.get('X-Capgo-Manifest-Size-Receipt')
+    expect(receipt).toBeTruthy()
+    const facts = await verifyManifestSizeReceiptFacts(RECEIPT_SECRET, 'capgo', [{ path: DELTA_PATH, receipt: receipt! }])
+    expect(facts?.[0]?.size).toBe(payload.byteLength)
+    expect(sendDiscordAlert500Mock).not.toHaveBeenCalled()
+  })
+
+  it('rejects mismatched X-Checksum-Sha256 with 415 even when R2 put fails with 10001 and existing bytes match body', async () => {
+    speedUpRetryTimers()
+    const { TUS_VERSION, X_CHECKSUM_SHA256 } = await import('../supabase/functions/_backend/files/util.ts')
+    const bucket = createFakeBucket()
+    const payload = new TextEncoder().encode('delta-body-with-wrong-declared-checksum')
+    const wrongChecksum = createHash('sha256').update('different-content').digest('base64')
+    bucket.stored.set(DELTA_PATH, { bytes: payload, obj: makeR2Object(DELTA_PATH, payload) })
+    bucket.put.mockRejectedValue(new Error('put: We encountered an internal error. Please try again. (10001)'))
+    const env = buildEnv(bucket)
+    const app = await createFilesWorkerApp()
+    const capability = await createCapabilityToken(DELTA_PATH)
+
+    const createRes = await app.fetch(new Request('https://api.capgo.app/files/upload/attachments', {
+      method: 'POST',
+      headers: {
+        'Tus-Resumable': TUS_VERSION,
+        'Upload-Length': String(payload.byteLength),
+        'Upload-Metadata': encodeUploadMetadata(DELTA_PATH, 'application/javascript'),
+        'X-Capgo-Upload-Token': capability.token,
+        [X_CHECKSUM_SHA256]: wrongChecksum,
+      },
+    }), env, { waitUntil: () => {} } as any)
+    expect(createRes.status).toBe(201)
+    const location = createRes.headers.get('Location')!
+
+    const patchRes = await app.fetch(new Request(location, {
+      method: 'PATCH',
+      headers: {
+        'Tus-Resumable': TUS_VERSION,
+        'Content-Type': 'application/offset+octet-stream',
+        'Content-Length': String(payload.byteLength),
+        'Upload-Offset': '0',
+        'X-Capgo-Upload-Token': capability.token,
+      },
+      body: payload,
+    }), env, { waitUntil: () => {} } as any)
+
+    expect(patchRes.status).toBe(415)
+    expect(bucket.head).not.toHaveBeenCalled()
+  })
+
+  it('still surfaces non-transient R2 put errors as 500 with Discord alert', async () => {
+    speedUpRetryTimers()
+    const { TUS_VERSION } = await import('../supabase/functions/_backend/files/util.ts')
+    const bucket = createFakeBucket()
+    bucket.put.mockRejectedValue(new Error('unexpected non-transient r2 failure'))
+    const env = buildEnv(bucket)
+    const app = await createFilesWorkerApp()
+    const payload = new TextEncoder().encode('delta-body-non-transient')
+    const capability = await createCapabilityToken(DELTA_PATH)
+
+    const createRes = await app.fetch(new Request('https://api.capgo.app/files/upload/attachments', {
+      method: 'POST',
+      headers: {
+        'Tus-Resumable': TUS_VERSION,
+        'Upload-Length': String(payload.byteLength),
+        'Upload-Metadata': encodeUploadMetadata(DELTA_PATH, 'application/javascript'),
+        'X-Capgo-Upload-Token': capability.token,
+      },
+    }), env, { waitUntil: () => {} } as any)
+    expect(createRes.status).toBe(201)
+    const location = createRes.headers.get('Location')!
+
+    const patchRes = await app.fetch(new Request(location, {
+      method: 'PATCH',
+      headers: {
+        'Tus-Resumable': TUS_VERSION,
+        'Content-Type': 'application/offset+octet-stream',
+        'Content-Length': String(payload.byteLength),
+        'Upload-Offset': '0',
+        'X-Capgo-Upload-Token': capability.token,
+      },
+      body: payload,
+    }), env, { waitUntil: () => {} } as any)
+
+    expect(patchRes.status).toBe(500)
+    expect(sendDiscordAlert500Mock).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns retryable 503 without Discord alert when stateless completed HEAD hits R2 10001', async () => {
+    speedUpRetryTimers()
+    const { TUS_VERSION, X_CHECKSUM_SHA256 } = await import('../supabase/functions/_backend/files/util.ts')
+    const bucket = createFakeBucket()
+    const payload = new TextEncoder().encode('completed-head-transient-r2')
+    const checksum = createHash('sha256').update(payload).digest('base64')
+    const env = buildEnv(bucket)
+    const app = await createFilesWorkerApp()
+    const capability = await createCapabilityToken(DELTA_PATH)
+
+    const createRes = await app.fetch(new Request('https://api.capgo.app/files/upload/attachments', {
+      method: 'POST',
+      headers: {
+        'Tus-Resumable': TUS_VERSION,
+        'Upload-Length': String(payload.byteLength),
+        'Upload-Metadata': encodeUploadMetadata(DELTA_PATH, 'application/javascript'),
+        'X-Capgo-Upload-Token': capability.token,
+        [X_CHECKSUM_SHA256]: checksum,
+      },
+    }), env, { waitUntil: () => {} } as any)
+    expect(createRes.status).toBe(201)
+    const location = createRes.headers.get('Location')!
+
+    bucket.head.mockRejectedValue(new Error('head: We encountered an internal error. Please try again. (10001)'))
+    const headRes = await app.fetch(new Request(location, {
+      method: 'HEAD',
+      headers: {
+        'Tus-Resumable': TUS_VERSION,
+        'X-Capgo-Upload-Token': capability.token,
+      },
+    }), env, { waitUntil: () => {} } as any)
+
+    expect(headRes.status).toBe(503)
+    expect(headRes.headers.get('Retry-After')).toBe('1')
+    expect(await headRes.text()).toBe('')
+    expect(sendDiscordAlert500Mock).not.toHaveBeenCalled()
+  })
+
+  it('returns retryable 503 without X-Capgo-DO-Retryable or Discord alert when UploadHandler DO hits R2 10001', async () => {
+    speedUpRetryTimers()
+    const { AttachmentUploadHandler } = await import('../supabase/functions/_backend/files/uploadHandler.ts')
+    const { TUS_VERSION, X_UPLOAD_HANDLER_RETRYABLE } = await import('../supabase/functions/_backend/files/util.ts')
+    const bucket = createFakeBucket()
+    bucket.put.mockRejectedValue(new Error('put: We encountered an internal error. Please try again. (10001)'))
+    const storageMap = new Map<string, any>()
+    const state = {
+      id: { toString: () => 'do-r2-10001' },
+      storage: {
+        get: vi.fn(async (key: string) => storageMap.get(key)),
+        put: vi.fn(async (key: string, value: any) => { storageMap.set(key, value) }),
+        delete: vi.fn(async (key: string) => { storageMap.delete(key) }),
+        deleteAll: vi.fn(async () => { storageMap.clear() }),
+        getAlarm: vi.fn(async () => Date.now() + 86_400_000),
+        setAlarm: vi.fn(async () => {}),
+        deleteAlarm: vi.fn(async () => {}),
+      },
+    }
+    const handler = new AttachmentUploadHandler(state as any, {
+      ENV_NAME: 'capgo_files-prod',
+      ATTACHMENT_BUCKET: bucket,
+      MANIFEST_SIZE_RECEIPT_SECRET: RECEIPT_SECRET,
+    } as any)
+
+    const createRes = await handler.fetch(new Request('http://localhost/files/upload/attachments', {
+      method: 'POST',
+      headers: {
+        'Tus-Resumable': TUS_VERSION,
+        'Upload-Length': '5',
+        'Upload-Metadata': encodeUploadMetadata(ZIP_PATH, 'application/zip'),
+      },
+    }))
+    expect(createRes.status).toBe(201)
+
+    const patchRes = await handler.fetch(new Request(`http://localhost/files/upload/attachments/${ZIP_PATH}`, {
+      method: 'PATCH',
+      headers: {
+        'Tus-Resumable': TUS_VERSION,
+        'Content-Type': 'application/offset+octet-stream',
+        'Upload-Offset': '0',
+      },
+      body: new Uint8Array([1, 2, 3, 4, 5]),
+    }))
+
+    expect(patchRes.status).toBe(503)
+    expect(patchRes.headers.get('Retry-After')).toBe('1')
+    expect(patchRes.headers.get('Tus-Resumable')).toBe(TUS_VERSION)
+    expect(patchRes.headers.get(X_UPLOAD_HANDLER_RETRYABLE)).toBeNull()
+    expect(await patchRes.json()).toMatchObject({ error: 'upstream_unavailable' })
+    expect(sendDiscordAlert500Mock).not.toHaveBeenCalled()
   })
 })

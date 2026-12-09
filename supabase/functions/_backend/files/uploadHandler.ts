@@ -24,6 +24,7 @@ import {
   DEFAULT_RETRY_PARAMS,
   isR2ChecksumError,
   isR2MultipartDoesNotExistError,
+  isR2TransientError,
   RetryBucket,
 } from './retry.ts'
 import { STATELESS_TUS_SESSION_HEADER, STATELESS_TUS_SESSION_METADATA_KEY } from './statelessTusUpload.ts'
@@ -153,7 +154,7 @@ export class UploadHandler extends DurableObject {
           requestId: c.get('requestId'),
           message: 'TUS handler hit retryable durable object reset',
           error,
-          fileId: c.req.param('id') ?? parseUploadMetadata(c, c.req.raw.headers).filename,
+          fileId: this.safeRequestFileId(c),
         })
 
         const response = c.json({
@@ -164,8 +165,38 @@ export class UploadHandler extends DurableObject {
         return response
       }
 
+      if (isR2TransientError(error)) {
+        cloudlogErr({
+          requestId: c.get('requestId'),
+          message: 'TUS handler hit transient R2 storage error',
+          error,
+          fileId: this.safeRequestFileId(c),
+        })
+
+        const response = c.json({
+          error: 'upstream_unavailable',
+          message: 'File storage temporarily unavailable. Retry the upload request.',
+          moreInfo: { retryAfterSeconds: 1 },
+        }, 503)
+        response.headers.set('Retry-After', '1')
+        response.headers.set('Tus-Resumable', TUS_VERSION)
+        return response
+      }
+
       return await defaultOnError(error, c)
     })
+  }
+
+  private safeRequestFileId(c: Context): string | undefined {
+    const paramId = c.req.param('id')
+    if (paramId)
+      return paramId
+    try {
+      return parseUploadMetadata(c, c.req.raw.headers).filename
+    }
+    catch {
+      return undefined
+    }
   }
 
   // forbid concurrent requests while running clsMethod
