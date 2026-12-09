@@ -130,63 +130,63 @@ useNativeNavbarSegments({
           class="relative flex-1 w-full min-h-0 px-4 pt-2 mx-auto mb-8 sm:px-6 md:pt-4 lg:px-8 max-w-9xl"
           :class="shouldBlurContent ? 'overflow-hidden' : 'overflow-y-auto'"
         >
-        <FailedCard v-if="lacksSecurityAccess" />
+          <FailedCard v-if="lacksSecurityAccess" />
 
-        <TrialBanner v-if="!lacksSecurityAccess" />
+          <TrialBanner v-if="!lacksSecurityAccess" />
 
-        <div :class="{ 'blur-sm pointer-events-none select-none': shouldBlurContent }">
-          <Usage
-            v-if="!lacksSecurityAccess && activeTab === 'usage'"
-            :force-demo="paymentFailed"
-          />
-
-          <div v-else-if="!lacksSecurityAccess && activeTab === 'builds'" class="mb-6">
-            <OrgNativeBuildStatsPanel
-              :key="['org-builds', currentOrganization?.gid || ''].join(':')"
-              :org-id="currentOrganization?.gid || ''"
-              :apps="apps"
-            />
-          </div>
-
-          <div v-else-if="!lacksSecurityAccess && activeTab === 'delivery'" class="mb-6">
-            <DeliveryLatencyPanel
-              :key="['org', currentOrganization?.gid || ''].join(':')"
-              scope="org"
-              :org-id="currentOrganization?.gid || ''"
+          <div :class="{ 'blur-sm pointer-events-none select-none': shouldBlurContent }">
+            <Usage
+              v-if="!lacksSecurityAccess && activeTab === 'usage'"
               :force-demo="paymentFailed"
             />
+
+            <div v-else-if="!lacksSecurityAccess && activeTab === 'builds'" class="mb-6">
+              <OrgNativeBuildStatsPanel
+                :key="['org-builds', currentOrganization?.gid || ''].join(':')"
+                :org-id="currentOrganization?.gid || ''"
+                :apps="apps"
+              />
+            </div>
+
+            <div v-else-if="!lacksSecurityAccess && activeTab === 'delivery'" class="mb-6">
+              <DeliveryLatencyPanel
+                :key="['org', currentOrganization?.gid || ''].join(':')"
+                scope="org"
+                :org-id="currentOrganization?.gid || ''"
+                :force-demo="paymentFailed"
+              />
+            </div>
+
+            <div v-else-if="!lacksSecurityAccess && activeTab === 'notifications'" class="mb-6">
+              <OrgNotificationStatsPanel
+                :key="['org-notif', currentOrganization?.gid || ''].join(':')"
+                :org-id="currentOrganization?.gid || ''"
+                :force-demo="paymentFailed"
+              />
+            </div>
           </div>
 
-          <div v-else-if="!lacksSecurityAccess && activeTab === 'notifications'" class="mb-6">
-            <OrgNotificationStatsPanel
-              :key="['org-notif', currentOrganization?.gid || ''].join(':')"
-              :org-id="currentOrganization?.gid || ''"
-              :force-demo="paymentFailed"
-            />
+          <div
+            v-if="hasNoApps"
+            class="flex absolute inset-0 z-10 flex-col justify-center items-center px-4 bg-slate-50/80 dark:bg-slate-900/70"
+          >
+            <div class="max-w-md p-8 text-center bg-white rounded-xl border border-slate-200 shadow-sm dark:bg-slate-800 dark:border-white/10">
+              <h2 class="text-2xl font-semibold text-slate-900 dark:text-white">
+                {{ t('no-apps-yet') }}
+              </h2>
+              <p class="mt-2 text-slate-600 dark:text-slate-300">
+                {{ t('add-your-first-app-to-see-dashboard') }}
+              </p>
+              <router-link
+                to="/app/new"
+                class="mt-6 d-btn d-btn-primary"
+              >
+                {{ t('add-app') }}
+              </router-link>
+            </div>
           </div>
-        </div>
 
-        <div
-          v-if="hasNoApps"
-          class="flex absolute inset-0 z-10 flex-col justify-center items-center px-4 bg-slate-50/80 dark:bg-slate-900/70"
-        >
-          <div class="max-w-md p-8 text-center bg-white rounded-xl border border-slate-200 shadow-sm dark:bg-slate-800 dark:border-white/10">
-            <h2 class="text-2xl font-semibold text-slate-900 dark:text-white">
-              {{ t('no-apps-yet') }}
-            </h2>
-            <p class="mt-2 text-slate-600 dark:text-slate-300">
-              {{ t('add-your-first-app-to-see-dashboard') }}
-            </p>
-            <router-link
-              to="/app/new"
-              class="mt-6 d-btn d-btn-primary"
-            >
-              {{ t('add-app') }}
-            </router-link>
-          </div>
-        </div>
-
-        <PaymentRequiredModal v-if="paymentFailed" />
+          <PaymentRequiredModal v-if="paymentFailed" />
         </div>
       </main>
     </div>
