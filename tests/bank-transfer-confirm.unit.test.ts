@@ -107,4 +107,20 @@ describe('pay by bank transfer confirm step', () => {
 
     expect(startBankTransfer).not.toHaveBeenCalled()
   })
+
+  it('counts a confirm only for the dialog it belongs to', async () => {
+    await openConfirm()
+    const store = useDialogV2Store()
+    const copy = { title: 'Pay Maker by bank transfer?', description: 'Maker', confirmText: 'Email the invoice', cancelText: 'Cancel' }
+    const first = confirmBankTransfer(store, { ...copy, title: 'Pay Solo by bank transfer?' })
+    const second = confirmBankTransfer(store, copy)
+    await flush()
+    expect(document.body.textContent).toContain('Pay Maker by bank transfer?')
+
+    element(`[data-test="${BANK_TRANSFER_CONFIRM_BUTTON_ID}"]`).click()
+    await flush()
+
+    await expect(second).resolves.toBe(true)
+    await expect(first).resolves.toBe(false)
+  })
 })

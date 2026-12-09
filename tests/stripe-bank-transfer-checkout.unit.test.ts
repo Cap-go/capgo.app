@@ -339,6 +339,46 @@ describe('card checkout after a bank-transfer subscription', () => {
     expect(fake.client.invoices.voidInvoice.mock.invocationCallOrder[0]).toBeLessThan(fake.client.checkout.sessions.create.mock.invocationCallOrder[0]!)
   })
 
+  it('finishes the cleanup on retry when the cancel failed after the void', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+
+    await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
+    const [bankSubscription] = fake.subscriptions
+    const bankInvoiceId = bankSubscription!.latest_invoice!
+    fake.client.subscriptions.cancel.mockRejectedValueOnce(new Error('stripe unavailable'))
+
+    await expect(createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' })).rejects.toThrow('stripe unavailable')
+    expect(fake.invoices.get(bankInvoiceId)?.status).toBe('void')
+    expect(bankSubscription!.status).toBe('active')
+    expect(fake.sessions).toHaveLength(0)
+
+    await createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' })
+    expect(bankSubscription!.status).toBe('canceled')
+    expect(payableSubscriptions(fake)).toEqual([])
+    expect(fake.sessions).toHaveLength(1)
+  })
+
+  it('voids a replaced bank-transfer invoice left open by an earlier plan change', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+
+    await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
+    const [bankSubscription] = fake.subscriptions
+    // An older bill this subscription replaced, whose void had not finished.
+    const replaced = { ...fake.invoices.get(bankSubscription!.latest_invoice!)!, id: 'in_synthetic_replaced', status: 'open' as const }
+    fake.invoices.set(replaced.id, replaced)
+    bankSubscription!.metadata.capgo_bank_transfer_replaces = replaced.id
+
+    await createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' })
+
+    expect(fake.invoices.get(replaced.id)?.status).toBe('void')
+    expect(fake.invoices.get(bankSubscription!.latest_invoice!)?.status).toBe('void')
+    expect(bankSubscription!.status).toBe('canceled')
+  })
+
   it('keeps a paid bank-transfer subscription when checkout opens', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)

@@ -1860,7 +1860,8 @@ async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId
     if (subscription.collection_method !== 'send_invoice' || !isSelfServeBankTransfer(subscription.metadata))
       continue
     const invoice = await latestSubscriptionInvoice(stripe, subscription)
-    if (!invoice || !invoiceAwaitingPayment(invoice.status))
+    // A void latest bill means an earlier cleanup voided it and then stopped: finish that one.
+    if (!invoice || !(invoiceAwaitingPayment(invoice.status) || invoice.status === 'void'))
       continue
     await discardUnpaidInvoice(stripe, invoice)
     const replacedId = subscription.metadata?.[REPLACED_BANK_TRANSFER_INVOICE_METADATA_KEY]
