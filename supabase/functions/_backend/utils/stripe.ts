@@ -1864,6 +1864,8 @@ async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId
     subscriptions.push(...page.data)
     cursor = page.has_more ? page.data.at(-1)?.id : undefined
   } while (cursor)
+  // Another subscription may still need cleanup, so a refusal is raised only after the loop.
+  let settledByCredit = false
   for (const subscription of subscriptions) {
     if (!OPEN_SUBSCRIPTION_STATUSES.has(subscription.status) || subscription.status === 'trialing')
       continue
@@ -1875,7 +1877,8 @@ async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId
     // A first attempt that cleanup settled from the customer's credit stays refused on a retry.
     if (invoice.status === 'paid' && subscription.metadata?.[CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY] === invoice.id) {
       await voidReplacedBankTransferInvoice(stripe, subscription, assertHeld)
-      throw bankTransferAlreadyPaidError()
+      settledByCredit = true
+      continue
     }
     // An unpaid upgrade bill on a plan that was already paid for the current period must not cancel that plan.
     const periodStart = subscription.items?.data?.[0]?.current_period_start
@@ -1890,7 +1893,8 @@ async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId
         await assertHeld()
         await stripe.subscriptions.update(subscription.id, { metadata: { [CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY]: invoice.id } }, billingRequestOptions)
         await voidReplacedBankTransferInvoice(stripe, subscription, assertHeld)
-        throw bankTransferAlreadyPaidError()
+        settledByCredit = true
+        continue
       }
     }
     if (invoiceAwaitingPayment(invoice.status)) {
@@ -1905,6 +1909,8 @@ async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId
     await assertHeld()
     await cancelOpenSubscription(stripe, subscription)
   }
+  if (settledByCredit)
+    throw bankTransferAlreadyPaidError()
 }
 
 // Marks the invoice cleanup finalized and credit paid, so a retry is refused as well.

@@ -572,6 +572,32 @@ describe('card checkout after a bank-transfer subscription', () => {
     expect(fake.sessions).toHaveLength(0)
   })
 
+  it('still cleans up an older unpaid subscription when a newer draft settles from credit', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
+    const [older] = fake.subscriptions
+    const olderInvoiceId = older!.latest_invoice!
+    const newerDraft = { ...fake.invoices.get(olderInvoiceId)!, id: 'in_synthetic_newer', status: 'draft' as const }
+    fake.invoices.set(newerDraft.id, newerDraft)
+    const newer = { ...older!, id: 'sub_synthetic_newer', latest_invoice: newerDraft.id, metadata: { ...older!.metadata } }
+    fake.subscriptions.unshift(newer)
+    fake.client.invoices.finalizeInvoice.mockImplementationOnce(async (id: string) => {
+      const invoice = fake.invoices.get(id)!
+      invoice.status = 'paid'
+      return { ...invoice }
+    })
+
+    await expect(createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' }))
+      .rejects.toMatchObject({ cause: { error: 'bank_transfer_already_paid' } })
+
+    expect(fake.invoices.get(olderInvoiceId)?.status).toBe('void')
+    expect(older!.status).toBe('canceled')
+    expect(newer.status).toBe('active')
+    expect(fake.sessions).toHaveLength(0)
+  })
+
   it('rechecks the billing lock between finalizing and voiding a leftover draft', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)
