@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { HttpResponse, PluginListenerHandle } from '@capacitor/core'
 import type { BarcodeScanErrorEvent, BarcodeScannedEvent, BarcodeScannerOptions } from '@capgo/camera-preview'
-import type { BundleInfo, DownloadEvent, DownloadOptions, StartPreviewSessionOptions } from '@capgo/capacitor-updater'
+import type { BundleInfo, DownloadOptions, StartPreviewSessionOptions, UpdaterEvent } from '@capgo/capacitor-updater'
 import type { PreviewDeepLink } from '~/services/previewLinks'
 import { App } from '@capacitor/app'
 import { Clipboard } from '@capacitor/clipboard'
@@ -1246,9 +1246,11 @@ async function startPreviewPayload(payloadUrl: string, appId?: string) {
     downloadProgress.value = 0
 
     await removeDownloadListener()
-    downloadListener = await CapacitorUpdater.addListener('download', (state: DownloadEvent) => {
-      downloadProgress.value = state.percent || 0
-      debugLog('download progress', { percent: state.percent })
+    downloadListener = await CapacitorUpdater.addListener('updaterEvent', (event: UpdaterEvent) => {
+      if (event.type !== 'download')
+        return
+      downloadProgress.value = event.data.percent || 0
+      debugLog('download progress', { percent: event.data.percent })
     })
 
     toast.success(t('scan-starting-preview'))
@@ -1319,9 +1321,11 @@ async function startChannelPreview(previewLink: Extract<PreviewDeepLink, { type:
     downloadProgress.value = 0
 
     await removeDownloadListener()
-    downloadListener = await CapacitorUpdater.addListener('download', (state: DownloadEvent) => {
-      downloadProgress.value = state.percent || 0
-      debugLog('download progress', { percent: state.percent })
+    downloadListener = await CapacitorUpdater.addListener('updaterEvent', (event: UpdaterEvent) => {
+      if (event.type !== 'download')
+        return
+      downloadProgress.value = event.data.percent || 0
+      debugLog('download progress', { percent: event.data.percent })
     })
 
     toast.success(t('scan-starting-preview'))
@@ -1375,9 +1379,11 @@ async function startPreviewDownloadUrl(downloadUrl: string, version = `preview-$
     downloadProgress.value = 0
 
     await removeDownloadListener()
-    downloadListener = await CapacitorUpdater.addListener('download', (state: DownloadEvent) => {
-      downloadProgress.value = state.percent || 0
-      debugLog('download progress', { percent: state.percent })
+    downloadListener = await CapacitorUpdater.addListener('updaterEvent', (event: UpdaterEvent) => {
+      if (event.type !== 'download')
+        return
+      downloadProgress.value = event.data.percent || 0
+      debugLog('download progress', { percent: event.data.percent })
     })
 
     toast.success(t('scan-starting-preview-from', { host: new URL(downloadUrl).host }))
