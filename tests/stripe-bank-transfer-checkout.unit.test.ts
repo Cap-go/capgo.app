@@ -543,6 +543,35 @@ describe('card checkout after a bank-transfer subscription', () => {
     expect(fake.sessions).toHaveLength(1)
   })
 
+  it('voids the replaced invoice before refusing a credit-settled checkout, and again on retry', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    fake.client.invoices.finalizeInvoice.mockRejectedValueOnce(new Error('stripe unavailable'))
+    await expect(createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })).rejects.toThrow('stripe unavailable')
+    const [bankSubscription] = fake.subscriptions
+    const draftId = bankSubscription!.latest_invoice!
+    const replaced = { ...fake.invoices.get(draftId)!, id: 'in_synthetic_replaced', status: 'open' as const }
+    fake.invoices.set(replaced.id, replaced)
+    bankSubscription!.metadata.capgo_bank_transfer_replaces = replaced.id
+    fake.client.invoices.finalizeInvoice.mockImplementationOnce(async (id: string) => {
+      const invoice = fake.invoices.get(id)!
+      invoice.status = 'paid'
+      return { ...invoice }
+    })
+    // Voiding the replaced invoice fails once: the retry must finish it and still refuse.
+    fake.client.invoices.voidInvoice.mockRejectedValueOnce(new Error('stripe unavailable'))
+    const attempt = () => createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' })
+
+    await expect(attempt()).rejects.toThrow('stripe unavailable')
+    expect(fake.invoices.get(replaced.id)?.status).toBe('open')
+    await expect(attempt()).rejects.toMatchObject({ cause: { error: 'bank_transfer_already_paid' } })
+
+    expect(fake.invoices.get(replaced.id)?.status).toBe('void')
+    expect(bankSubscription!.status).toBe('active')
+    expect(fake.sessions).toHaveLength(0)
+  })
+
   it('rechecks the billing lock between finalizing and voiding a leftover draft', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)

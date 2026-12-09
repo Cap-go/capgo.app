@@ -1873,8 +1873,10 @@ async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId
     if (!invoice)
       continue
     // A first attempt that cleanup settled from the customer's credit stays refused on a retry.
-    if (invoice.status === 'paid' && subscription.metadata?.[CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY] === invoice.id)
+    if (invoice.status === 'paid' && subscription.metadata?.[CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY] === invoice.id) {
+      await voidReplacedBankTransferInvoice(stripe, subscription, assertHeld)
       throw bankTransferAlreadyPaidError()
+    }
     // An unpaid upgrade bill on a plan that was already paid for the current period must not cancel that plan.
     const periodStart = subscription.items?.data?.[0]?.current_period_start
     if (invoice.billing_reason === 'subscription_update' && (await stripe.invoices.list({ subscription: subscription.id, status: 'paid', ...(periodStart ? { created: { gte: periodStart } } : {}), limit: 1 }, billingRequestOptions)).data.length > 0)
@@ -1887,6 +1889,7 @@ async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId
       if (invoice.status === 'paid') {
         await assertHeld()
         await stripe.subscriptions.update(subscription.id, { metadata: { [CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY]: invoice.id } }, billingRequestOptions)
+        await voidReplacedBankTransferInvoice(stripe, subscription, assertHeld)
         throw bankTransferAlreadyPaidError()
       }
     }
