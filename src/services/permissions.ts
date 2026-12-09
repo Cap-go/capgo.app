@@ -20,6 +20,7 @@
  */
 
 import type { Database } from '~/types/database.types'
+import { ref } from 'vue'
 import { useConsole } from '~/services/console'
 import { useMainStore } from '~/stores/main'
 
@@ -120,6 +121,7 @@ interface PendingCheck {
 }
 
 const permissionCache = new Map<string, CacheEntry>()
+export const permissionCacheVersion = ref(0)
 let cacheOwnerId: string | null = null
 let pendingChecks = new Map<string, PendingCheck>()
 let flushScheduled = false
@@ -140,6 +142,7 @@ function atomicCheckKey(check: AtomicCheck) {
  */
 export function invalidatePermissionCache() {
   permissionCache.clear()
+  permissionCacheVersion.value += 1
 }
 
 function syncCacheOwner(ownerId: string) {

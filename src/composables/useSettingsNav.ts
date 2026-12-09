@@ -1,7 +1,6 @@
 import type { Tab } from '~/components/comp_def'
 import type { SectionSubNavGroup, SectionSubNavItem } from '~/utils/sectionSubNav'
-import { defineStore } from 'pinia'
-import { computed, ref, watch } from 'vue'
+import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import IconBilling from '~icons/mingcute/bill-fill'
@@ -10,8 +9,8 @@ import { accountTabs } from '~/constants/accountTabs'
 import { organizationTabs as baseOrgTabs } from '~/constants/organizationTabs'
 import { stripeEnabled } from '~/services/console'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
-import { checkPermissions } from '~/services/permissions'
 import { useOrganizationStore } from '~/stores/organization'
+import { useSettingsPermissionsStore } from '~/stores/settingsPermissions'
 import { findActiveTabKey } from '~/utils/organizationTabs'
 import { groupTabsBySection } from '~/utils/sectionSubNav'
 
@@ -25,67 +24,6 @@ const RESTRICTED_PURCHASE_KEYS = new Set([
 function withoutRestrictedPurchaseTabs(tabs: Tab[], hideExternalPurchaseFlows: boolean): Tab[] {
   return hideExternalPurchaseFlows ? tabs.filter(tab => !RESTRICTED_PURCHASE_KEYS.has(tab.key)) : tabs
 }
-
-// Shared across Sidebar, Navbar breadcrumbs, and settings.vue so RBAC checks
-// run once per organization instead of once per mounted navigation surface.
-export const useSettingsPermissionsStore = defineStore('settingsPermissions', () => {
-  const organizationStore = useOrganizationStore()
-  const loadedOrgId = ref<string | null>(null)
-  const canReadBilling = ref(false)
-  const canReadAuditLogs = ref(false)
-  const canManageSecurity = ref(false)
-  const evaluating = ref(false)
-  let runSeq = 0
-
-  async function refreshForOrg(orgId: string | undefined) {
-    const seq = ++runSeq
-    if (!orgId) {
-      loadedOrgId.value = null
-      canReadBilling.value = false
-      canReadAuditLogs.value = false
-      canManageSecurity.value = false
-      evaluating.value = false
-      return
-    }
-    if (loadedOrgId.value === orgId && !evaluating.value)
-      return
-
-    evaluating.value = true
-    try {
-      const [billing, audit, security] = await Promise.all([
-        checkPermissions('org.read_billing', { orgId }).catch(() => false),
-        checkPermissions('org.read_audit', { orgId }).catch(() => false),
-        checkPermissions('org.update_settings', { orgId }).catch(() => false),
-      ])
-      if (seq !== runSeq)
-        return
-      canReadBilling.value = billing
-      canReadAuditLogs.value = audit
-      canManageSecurity.value = security
-      loadedOrgId.value = orgId
-    }
-    finally {
-      if (seq === runSeq)
-        evaluating.value = false
-    }
-  }
-
-  watch(
-    () => organizationStore.currentOrganization?.gid,
-    (orgId) => {
-      void refreshForOrg(orgId)
-    },
-    { immediate: true },
-  )
-
-  return {
-    canReadBilling,
-    canReadAuditLogs,
-    canManageSecurity,
-    evaluating,
-    refreshForOrg,
-  }
-})
 
 /**
  * Shared navigation model for Organization & Account settings, consumed by
@@ -149,6 +87,11 @@ export function useSettingsNav() {
   })
 
   const isInSettings = computed(() => isOrganizationSettings.value || isAccountSettings.value)
+
+  watch(isInSettings, (inSettings, wasInSettings) => {
+    if (inSettings && !wasInSettings)
+      void permissionsStore.refreshForOrg(organizationStore.currentOrganization?.gid)
+  })
 
   const canShowOrgSettingsNav = computed(() => !shouldBlockContent.value && !!organizationStore.currentOrganization)
 
