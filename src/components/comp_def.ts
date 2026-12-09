@@ -76,6 +76,12 @@ export interface BreadcrumbOption {
   groupLabel?: string
   dividerBefore?: boolean
   onSelect: () => void
+  action?: {
+    label: string
+    title?: string
+    icon: Component
+    onClick: () => void
+  }
 }
 
 export interface BreadcrumbSegment {

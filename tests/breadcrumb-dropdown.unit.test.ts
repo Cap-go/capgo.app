@@ -132,4 +132,45 @@ describe('BreadcrumbDropdown', () => {
     expect(document.body.querySelector('[data-test="breadcrumb-dropdown-menu"]')).toBeNull()
     expect(document.activeElement).toBe(trigger)
   })
+
+  it('invokes an option action button without selecting the row', async () => {
+    const onSelect = vi.fn()
+    const onSettings = vi.fn()
+    const root = mountDropdown({
+      id: 'app:demo',
+      label: 'Demo App',
+      testId: 'breadcrumb-app',
+      options: [
+        {
+          id: 'com.demo.app',
+          label: 'Demo App',
+          active: true,
+          onSelect,
+          action: {
+            label: 'Demo App Settings',
+            icon: { template: '<svg />' },
+            onClick: onSettings,
+          },
+        },
+        {
+          id: 'com.other.app',
+          label: 'Other App',
+          active: false,
+          onSelect: vi.fn(),
+        },
+      ],
+    })
+
+    root.querySelector<HTMLButtonElement>('[data-test="breadcrumb-app"]')?.click()
+    await nextTick()
+
+    const settingsBtn = document.body.querySelector<HTMLButtonElement>('button[aria-label="Demo App Settings"]')
+    expect(settingsBtn).toBeTruthy()
+    settingsBtn?.click()
+    await nextTick()
+
+    expect(onSettings).toHaveBeenCalledTimes(1)
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(document.body.querySelector('[data-test="breadcrumb-dropdown-menu"]')).toBeNull()
+  })
 })

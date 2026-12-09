@@ -108,25 +108,28 @@ test.describe('Observe sections', () => {
     // Dismiss support prompt so mobile clicks are not intercepted.
     await dismissSupportPrompt(page)
 
-    const mobileTrigger = page.locator('[data-test="app-section-subnav"] [data-test="section-subnav-trigger"]')
+    const mobileTrigger = page.locator('[data-test="breadcrumb-app-subpage"]')
     await expect(mobileTrigger).toBeVisible()
     await expect(mobileTrigger).toContainText('Update health')
 
     await mobileTrigger.click()
-    const mobileMenu = page.locator('[data-test="section-subnav-menu"]')
+    const mobileMenu = page.locator('[data-test="breadcrumb-dropdown-menu"]')
     await expect(mobileMenu).toBeVisible()
-    await expect(liveReleaseTab).toBeVisible()
-    await expect(logsTab).toBeVisible()
+    const mobileLiveRelease = mobileMenu.getByRole('menuitem', { name: 'Live release', exact: true })
+    const mobileLogs = mobileMenu.getByRole('menuitem', { name: 'Logs', exact: true })
+    const mobileNative = mobileMenu.getByRole('menuitem', { name: 'Native', exact: true })
+    await expect(mobileLiveRelease).toBeVisible()
+    await expect(mobileLogs).toBeVisible()
 
-    const releasesBox = await liveReleaseTab.boundingBox()
+    const releasesBox = await mobileLiveRelease.boundingBox()
     expect(releasesBox?.x).toBeGreaterThanOrEqual(0)
 
-    await nativeTab.click()
+    await mobileNative.click()
     await expect(page).toHaveURL(/\/app\/com\.demo\.app\/observe\/native(?:\?|$)/)
     await expect(mobileMenu).toBeHidden()
     await expect(mobileTrigger).toContainText('Native')
     await mobileTrigger.click()
-    await expect(nativeTab).toHaveAttribute('aria-current', 'page')
+    await expect(mobileNative).toHaveAttribute('aria-current', 'page')
   })
 
   test('one Observe period defaults to 7 days and follows the user across tabs', async ({ page }) => {

@@ -15,7 +15,7 @@ export interface SectionSubNavGroup {
 
 /**
  * Groups flat tabs that carry a `group` key into ordered section groups for
- * `SectionSubNav`, preserving the order each group first appears.
+ * sidebar trees and settings breadcrumbs, preserving first-appearance order.
  */
 export function groupTabsBySection(
   tabs: SectionSubNavItem[],
@@ -39,24 +39,4 @@ export function groupTabsBySection(
   }
 
   return Array.from(byId.values())
-}
-
-/**
- * Finds the active item and its owning group for the mobile section picker.
- * Falls back to the first item when `activeKey` does not match any visible item.
- */
-export function findActiveSubNavItem(
-  groups: SectionSubNavGroup[],
-  activeKey: string,
-): { group: SectionSubNavGroup, item: SectionSubNavItem } | null {
-  for (const group of groups) {
-    const match = group.items.find(item => item.key === activeKey)
-    if (match)
-      return { group, item: match }
-  }
-  for (const group of groups) {
-    if (group.items.length > 0)
-      return { group, item: group.items[0] }
-  }
-  return null
 }

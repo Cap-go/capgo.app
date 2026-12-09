@@ -1,10 +1,8 @@
 <script setup lang="ts">
-import { useMediaQuery } from '@vueuse/core'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import PaymentRequiredModal from '~/components/PaymentRequiredModal.vue'
-import SectionSubNav from '~/components/SectionSubNav.vue'
 import Tabs from '~/components/Tabs.vue'
 import UnpaidState from '~/components/UnpaidState.vue'
 import { useAppSectionNav } from '~/composables/useAppSectionNav'
@@ -14,7 +12,6 @@ import { useOrganizationStore } from '~/stores/organization'
 const { t } = useI18n()
 const route = useRoute()
 const organizationStore = useOrganizationStore()
-const isDesktop = useMediaQuery('(min-width: 1024px)')
 const isResolvingAppOrganization = ref(false)
 const appOrganizationError = ref<string | null>(null)
 const resolvedAppId = ref('')
@@ -24,9 +21,7 @@ const {
   appId,
   isOrgUnpaid,
   tabs,
-  secondaryTabType,
   secondaryTabs,
-  secondaryGroups,
   activeTab,
   activeSecondaryTab,
   handleTab,
@@ -161,9 +156,9 @@ const showPaymentOverlay = computed(() => {
 
 <template>
   <div class="flex flex-col flex-1 h-full min-h-0 overflow-hidden">
-    <!-- Desktop web navigates app sections from Sidebar + Navbar breadcrumbs; keep Tabs on < lg and native Capacitor chrome. -->
+    <!-- Web navigates app sections via Navbar breadcrumbs + Sidebar on both desktop and mobile; keep Tabs for native Capacitor chrome. -->
     <Tabs
-      v-if="nativeNavbarSegmentsSupported || !isDesktop"
+      v-if="nativeNavbarSegmentsSupported"
       :tabs="tabs"
       :active-tab="activeTab"
       :secondary-tabs="secondaryTabs"
@@ -173,15 +168,6 @@ const showPaymentOverlay = computed(() => {
       @update:secondary-active-tab="handleSecondaryTab"
     />
     <div class="flex flex-1 flex-col md:flex-row w-full min-h-0 mt-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40">
-      <SectionSubNav
-        v-if="secondaryGroups.length > 0 && !isDesktop && !nativeNavbarSegmentsSupported && !appOrganizationError && !showUnpaidState"
-        :groups="secondaryGroups"
-        :active-key="activeSecondaryTab"
-        :label="secondaryTabType ? t(secondaryTabType) : t('pages')"
-        width-class="md:w-44"
-        data-test="app-section-subnav"
-        @select="handleSecondaryTab"
-      />
       <main class="relative flex flex-1 min-w-0 min-h-0 overflow-hidden">
         <div v-if="appOrganizationError" data-test="app-org-resolve-error" role="alert" class="flex flex-col items-center justify-center flex-1 gap-3 px-6 py-12 text-center">
           <p class="text-sm text-rose-700 dark:text-rose-300">

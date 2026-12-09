@@ -12,7 +12,6 @@ import { dashboardTabLocation, dashboardTabs, getDashboardTabFromRoute } from '~
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
 import CapgoWordtype from './CapgoWordtype.vue'
-import DropdownOrganization from './dashboard/DropdownOrganization.vue'
 import DropdownProfile from './dashboard/DropdownProfile.vue'
 import GettingStartedNav from './dashboard/GettingStartedNav.vue'
 import LogAsDialogField from './LogAsDialogField.vue'
@@ -30,7 +29,7 @@ const route = useRoute()
 const router = useRouter()
 const isRail = computed(() => !!props.sidebarCollapsed)
 const isDesktop = useMediaQuery('(min-width: 1024px)')
-const showInlineSections = computed(() => isDesktop.value && !isRail.value)
+const showInlineSections = computed(() => !isRail.value && (isDesktop.value || props.sidebarOpen))
 const { t } = useI18n()
 const sidebar = useTemplateRef('sidebar')
 // Help, community and staff links live in the account menu at the bottom.
@@ -198,14 +197,9 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
           </router-link>
         </div>
 
-        <!-- Organization dropdown -->
-        <div class="shrink-0 py-2">
-          <DropdownOrganization v-if="main.user" :compact="isRail" />
-        </div>
-
         <!-- Navigation: top-level destinations with inline expandable desktop sections -->
         <nav
-          class="flex-1 overflow-y-auto py-2"
+          class="flex-1 overflow-y-auto py-3"
           :aria-label="t('pages')"
         >
           <ul class="space-y-1" data-test="sidebar-nav">

@@ -14,6 +14,7 @@ import {
 } from '~/services/console'
 import { getDaysBetweenDates } from '~/services/conversion'
 import { normalizeToUtcStartOfDay } from '~/services/date'
+import { clearImageCache } from '~/services/imageCache'
 import { reset } from '~/services/posthog'
 import { clearSimulatorSessions } from '~/services/simulatorSessions'
 import { billableStorageBytes } from '~/services/storageUsage'
@@ -123,6 +124,7 @@ export const useMainStore = defineStore('main', () => {
     initialLoad.reset()
     reset(config.apiHost)
     clearSpoof()
+    clearImageCache()
     if (error)
       console.error('Failed to log out', error)
   }

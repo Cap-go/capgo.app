@@ -9,6 +9,7 @@ import IconChevronDown from '~icons/lucide/chevron-down'
 import IconSearch from '~icons/lucide/search'
 import IconX from '~icons/lucide/x'
 import { useAnchorPlacement } from '~/composables/useAnchorPopover'
+import { getCachedImageSrc, preloadImage } from '~/services/imageCache'
 
 const props = defineProps<{
   segment: BreadcrumbSegment
@@ -79,6 +80,13 @@ async function open() {
   }
 }
 
+function preloadOptionIcons() {
+  for (const option of options.value) {
+    if (option.iconUrl)
+      preloadImage(option.iconUrl)
+  }
+}
+
 function toggle() {
   if (isOpen.value)
     close()
@@ -89,6 +97,11 @@ function toggle() {
 function handleSelect(option: BreadcrumbOption) {
   close()
   option.onSelect()
+}
+
+function handleAction(option: BreadcrumbOption) {
+  close()
+  option.action?.onClick()
 }
 
 function onMenuKeydown(event: KeyboardEvent) {
@@ -140,10 +153,11 @@ watch(() => route.fullPath, () => {
     :aria-controls="menuId"
     aria-haspopup="menu"
     @click="toggle"
+    @pointerenter="preloadOptionIcons"
   >
     <img
       v-if="props.segment.iconUrl"
-      :src="props.segment.iconUrl"
+      :src="getCachedImageSrc(props.segment.iconUrl)"
       :alt="`${props.segment.label} icon`"
       class="size-4 shrink-0 rounded-[4px] object-cover ring-1 ring-slate-200 dark:ring-white/10"
     >
@@ -222,66 +236,83 @@ watch(() => route.fullPath, () => {
           >
             {{ option.groupLabel }}
           </div>
-          <button
-            type="button"
-            role="menuitem"
-            :aria-current="option.active ? 'page' : undefined"
-            class="d-btn d-btn-ghost d-btn-sm flex h-auto min-h-10 w-full items-center justify-between gap-2 rounded-lg border-none px-2.5 py-2 text-left text-sm font-normal shadow-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:min-h-8 sm:py-1.5"
+          <div
+            class="group/row flex items-center gap-0.5 rounded-lg transition-colors"
             :class="option.active
-              ? 'bg-slate-100 font-medium text-slate-900 hover:bg-slate-100 dark:bg-slate-700/80 dark:text-white dark:hover:bg-slate-700/80'
-              : 'text-slate-700 hover:bg-slate-100/80 hover:text-slate-900 dark:text-slate-200 dark:hover:bg-slate-700/50 dark:hover:text-white'"
-            @click="handleSelect(option)"
+              ? 'bg-slate-100 dark:bg-slate-700/80'
+              : 'hover:bg-slate-100/80 dark:hover:bg-slate-700/50'"
           >
-            <span class="flex min-w-0 items-center gap-2">
-              <img
-                v-if="option.iconUrl"
-                :src="option.iconUrl"
-                :alt="`${option.label} icon`"
-                class="size-5 shrink-0 rounded-md object-cover ring-1 ring-slate-200 dark:ring-white/10"
-              >
-              <span
-                v-else-if="option.iconLoading"
-                class="flex size-5 shrink-0 items-center justify-center rounded-md bg-slate-200 dark:bg-slate-700"
-                aria-hidden="true"
-              >
-                <span class="size-2.5 animate-spin rounded-full border-2 border-blue-500 border-t-transparent" />
-              </span>
-              <span
-                v-else-if="option.iconFallback"
-                class="flex size-5 shrink-0 items-center justify-center rounded-md bg-slate-200 text-[10px] font-semibold text-slate-700 dark:bg-slate-700 dark:text-slate-200"
-                aria-hidden="true"
-              >
-                {{ option.iconFallback }}
-              </span>
-              <component
-                :is="option.icon"
-                v-else-if="option.icon"
-                class="h-4 w-4 shrink-0"
-                :class="option.active ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400 dark:text-slate-500'"
-                aria-hidden="true"
-              />
-              <span class="flex min-w-0 flex-col">
-                <span class="truncate">{{ option.label }}</span>
-                <span
-                  v-if="option.subtitle"
-                  class="truncate font-mono text-[11px] text-slate-400 dark:text-slate-500"
+            <button
+              type="button"
+              role="menuitem"
+              :aria-current="option.active ? 'page' : undefined"
+              class="d-btn d-btn-ghost d-btn-sm flex h-auto min-h-10 flex-1 min-w-0 items-center justify-between gap-2 rounded-lg border-none bg-transparent px-2.5 py-2 text-left text-sm font-normal shadow-none transition-colors hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:min-h-8 sm:py-1.5"
+              :class="option.active
+                ? 'font-medium text-slate-900 dark:text-white'
+                : 'text-slate-700 group-hover/row:text-slate-900 dark:text-slate-200 dark:group-hover/row:text-white'"
+              @click="handleSelect(option)"
+            >
+              <span class="flex min-w-0 items-center gap-2">
+                <img
+                  v-if="option.iconUrl"
+                  :src="getCachedImageSrc(option.iconUrl)"
+                  :alt="`${option.label} icon`"
+                  class="size-5 shrink-0 rounded-md object-cover ring-1 ring-slate-200 dark:ring-white/10"
                 >
-                  {{ option.subtitle }}
+                <span
+                  v-else-if="option.iconLoading"
+                  class="flex size-5 shrink-0 items-center justify-center rounded-md bg-slate-200 dark:bg-slate-700"
+                  aria-hidden="true"
+                >
+                  <span class="size-2.5 animate-spin rounded-full border-2 border-blue-500 border-t-transparent" />
+                </span>
+                <span
+                  v-else-if="option.iconFallback"
+                  class="flex size-5 shrink-0 items-center justify-center rounded-md bg-slate-200 text-[10px] font-semibold text-slate-700 dark:bg-slate-700 dark:text-slate-200"
+                  aria-hidden="true"
+                >
+                  {{ option.iconFallback }}
+                </span>
+                <component
+                  :is="option.icon"
+                  v-else-if="option.icon"
+                  class="h-4 w-4 shrink-0"
+                  :class="option.active ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400 dark:text-slate-500'"
+                  aria-hidden="true"
+                />
+                <span class="flex min-w-0 flex-col">
+                  <span class="truncate">{{ option.label }}</span>
+                  <span
+                    v-if="option.subtitle"
+                    class="truncate font-mono text-[11px] text-slate-400 dark:text-slate-500"
+                  >
+                    {{ option.subtitle }}
+                  </span>
+                </span>
+                <span
+                  v-if="option.badge"
+                  class="shrink-0 rounded-full bg-slate-200 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-700 dark:text-slate-300"
+                >
+                  {{ option.badge }}
                 </span>
               </span>
-              <span
-                v-if="option.badge"
-                class="shrink-0 rounded-full bg-slate-200 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-700 dark:text-slate-300"
-              >
-                {{ option.badge }}
-              </span>
-            </span>
-            <IconCheck
-              v-if="option.active"
-              class="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400"
-              aria-hidden="true"
-            />
-          </button>
+              <IconCheck
+                v-if="option.active"
+                class="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400"
+                aria-hidden="true"
+              />
+            </button>
+            <button
+              v-if="option.action"
+              type="button"
+              class="d-btn d-btn-ghost d-btn-xs mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border-none p-0 text-slate-400 shadow-none transition-colors hover:bg-slate-200/80 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-slate-400 dark:hover:bg-slate-600/80 dark:hover:text-white"
+              :aria-label="option.action.label"
+              :title="option.action.title ?? option.action.label"
+              @click.stop="handleAction(option)"
+            >
+              <component :is="option.action.icon" class="size-3.5" aria-hidden="true" />
+            </button>
+          </div>
         </template>
       </div>
     </div>

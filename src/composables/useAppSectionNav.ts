@@ -1,6 +1,5 @@
 import type { RouteLocationRaw } from 'vue-router'
 import type { Tab } from '~/components/comp_def'
-import type { SectionSubNavGroup } from '~/utils/sectionSubNav'
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { isNativeChromeEnabled } from '~/composables/useNativeChrome'
@@ -232,16 +231,6 @@ export function useAppSectionNav() {
     return match?.key ?? secondaryTabBasePath.value
   })
 
-  const secondaryGroups = computed<SectionSubNavGroup[]>(() => {
-    if (secondaryTabs.value.length === 0 || !secondaryTabType.value)
-      return []
-    return [{
-      id: secondaryTabType.value,
-      label: secondaryTabType.value,
-      items: secondaryTabs.value,
-    }]
-  })
-
   function navigateSibling(location: RouteLocationRaw) {
     void (isNativeChromeEnabled ? router.replace(location) : router.push(location))
   }
@@ -284,7 +273,6 @@ export function useAppSectionNav() {
     secondaryTabType,
     secondaryTabBasePath,
     secondaryTabs,
-    secondaryGroups,
     activeTab,
     activeSecondaryTab,
     getSubTabsForSection,

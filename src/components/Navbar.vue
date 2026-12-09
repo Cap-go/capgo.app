@@ -6,9 +6,13 @@ import IconChevronRight from '~icons/lucide/chevron-right'
 import IconPanelLeft from '~icons/lucide/panel-left'
 import IconMenu from '~icons/material-symbols/menu-rounded'
 import { useBreadcrumbs } from '~/composables/useBreadcrumbs'
+import { getCachedImageSrc } from '~/services/imageCache'
 import { useDisplayStore } from '~/stores/display'
+import { useMainStore } from '~/stores/main'
+import { useOrganizationStore } from '~/stores/organization'
 import Banner from './Banner.vue'
 import BreadcrumbDropdown from './BreadcrumbDropdown.vue'
+import DropdownOrganization from './dashboard/DropdownOrganization.vue'
 
 const props = defineProps({
   sidebarOpen: {
@@ -23,10 +27,13 @@ const props = defineProps({
 
 defineEmits(['toggleSidebar', 'toggleSidebarCollapse'])
 const displayStore = useDisplayStore()
+const main = useMainStore()
+const organizationStore = useOrganizationStore()
 const { t } = useI18n()
 const { segments } = useBreadcrumbs()
 const isSmallAndUp = useMediaQuery('(min-width: 640px)')
 const breadcrumbNav = useTemplateRef<HTMLElement>('breadcrumbNav')
+const hasOrgCrumb = computed(() => Boolean(main.user) && organizationStore.organizations.length > 0)
 
 // On narrow phones (< sm), drop the static "Apps" root prefix when the searchable
 // app switcher follows it so the active app and section crumbs fit cleanly.
@@ -60,7 +67,7 @@ const mobileTitle = computed(() => {
 <template>
   <header
     class="relative z-40 shrink-0 bg-slate-100 dark:bg-slate-900"
-    :class="{ 'border-b border-slate-200/80 dark:border-slate-800': visibleSegments.length > 0 }"
+    :class="{ 'border-b border-slate-200/80 dark:border-slate-800': visibleSegments.length > 0 || hasOrgCrumb }"
   >
     <div class="px-2 sm:px-4 lg:px-6">
       <div class="relative flex h-14 items-center justify-between gap-2">
@@ -94,18 +101,21 @@ const mobileTitle = computed(() => {
             <IconMenu class="w-6 h-6 fill-current" />
           </button>
 
-          <!-- Interactive hierarchy breadcrumbs on desktop and mobile (hidden on flat top-level pages that render their own PageHeader) -->
+          <!-- Interactive hierarchy breadcrumbs (Org > App > Section > Sub-page) on desktop and mobile -->
           <nav
-            v-if="visibleSegments.length > 0"
+            v-if="main.user || visibleSegments.length > 0"
             ref="breadcrumbNav"
             class="min-w-0 flex-1 overflow-x-auto no-scrollbar"
             aria-label="Breadcrumb"
             data-test="navbar-breadcrumbs"
           >
             <ol class="inline-flex items-center gap-0.5 whitespace-nowrap text-sm">
+              <li v-if="main.user" class="flex shrink-0 items-center">
+                <DropdownOrganization :is-last="visibleSegments.length === 0" />
+              </li>
               <li v-for="(segment, i) in visibleSegments" :key="segment.id" class="flex shrink-0 items-center">
                 <IconChevronRight
-                  v-if="i > 0"
+                  v-if="i > 0 || hasOrgCrumb"
                   class="mx-0.5 h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-slate-500"
                   aria-hidden="true"
                 />
@@ -122,7 +132,7 @@ const mobileTitle = computed(() => {
                 >
                   <img
                     v-if="segment.iconUrl"
-                    :src="segment.iconUrl"
+                    :src="getCachedImageSrc(segment.iconUrl)"
                     :alt="`${segment.label} icon`"
                     class="size-4 shrink-0 rounded-[4px] object-cover ring-1 ring-slate-200 dark:ring-white/10"
                   >
@@ -155,8 +165,8 @@ const mobileTitle = computed(() => {
           </div>
         </div>
 
-        <!-- Right side: banner -->
-        <div class="flex shrink-0">
+        <!-- Right side: banner (on mobile/tablet, yield full width to deep breadcrumbs) -->
+        <div :class="visibleSegments.length > 1 ? 'hidden shrink-0 lg:flex' : 'flex shrink-0'">
           <Banner desktop />
         </div>
       </div>

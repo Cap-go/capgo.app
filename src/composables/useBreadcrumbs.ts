@@ -2,6 +2,7 @@ import type { BreadcrumbOption, BreadcrumbSegment } from '~/components/comp_def'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
+import IconSettings from '~icons/lucide/settings'
 import { useAppSectionNav } from '~/composables/useAppSectionNav'
 import { useSettingsNav } from '~/composables/useSettingsNav'
 import { changelogTabs } from '~/constants/changelogTabs'
@@ -86,6 +87,14 @@ export function useBreadcrumbs() {
           onSelect: () => {
             if (app.app_id !== appSectionNav.appId.value)
               appSectionNav.switchToApp(app.app_id)
+          },
+          action: {
+            label: `${displayName} ${t('settings')}`,
+            title: t('settings'),
+            icon: IconSettings,
+            onClick: () => {
+              void router.push(`/app/${encodeURIComponent(app.app_id)}/settings`)
+            },
           },
         }
       })

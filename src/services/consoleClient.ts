@@ -2,6 +2,7 @@ import type { ConsoleDataClient, ConsoleQuery, FunctionInvokeOptions, RealtimeCh
 import type { Database } from '~/types/database.types'
 import { getConsoleApiHost } from '~/services/consoleApiHost'
 import { createConsoleAuthClient, resolveConsoleApiBase } from '~/services/consoleAuth'
+import { invalidateImageCache } from '~/services/imageCache'
 
 export type { AuthChangeEvent, AuthError, Factor, RealtimeChannel, Session, User } from '../../supabase/functions/_backend/utils/console_contract'
 
@@ -277,11 +278,23 @@ export function createConsoleClient(options: { persistSession?: boolean } = {}) 
           throw new Error('Unsupported console storage bucket')
         return {
           createSignedUrl: (path: string, expiresIn: number) => storageResult<{ signedUrl: string }>('private/console/images/sign', { body: { path, expiresIn } }),
-          remove: (paths: string[]) => storageResult<unknown>('private/console/images/remove', { body: { paths } }),
-          upload: (path: string, file: Blob | ArrayBuffer, options?: { contentType?: string, upsert?: boolean }) => storageResult<{ path: string }>('private/console/images/upload', {
-            body: file,
-            headers: { 'x-image-path': path, 'x-image-upsert': String(options?.upsert ?? false), 'Content-Type': options?.contentType ?? 'application/octet-stream' },
-          }),
+          remove: async (paths: string[]) => {
+            const result = await storageResult<unknown>('private/console/images/remove', { body: { paths } })
+            if (!result.error) {
+              for (const path of paths)
+                invalidateImageCache(path)
+            }
+            return result
+          },
+          upload: async (path: string, file: Blob | ArrayBuffer, options?: { contentType?: string, upsert?: boolean }) => {
+            const result = await storageResult<{ path: string }>('private/console/images/upload', {
+              body: file,
+              headers: { 'x-image-path': path, 'x-image-upsert': String(options?.upsert ?? false), 'Content-Type': options?.contentType ?? 'application/octet-stream' },
+            })
+            if (!result.error)
+              invalidateImageCache(path)
+            return result
+          },
         }
       },
     },

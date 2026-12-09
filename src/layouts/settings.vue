@@ -1,26 +1,21 @@
 <script setup lang="ts">
 import type { Tab } from '~/components/comp_def'
-import { useMediaQuery } from '@vueuse/core'
 import { watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import FailedCard from '~/components/FailedCard.vue'
 import RbacPermissionOnlyModal from '~/components/RbacPermissionOnlyModal.vue'
-import SectionSubNav from '~/components/SectionSubNav.vue'
-import { nativeNavbarSegmentsSupported, useNativeNavbarSegments } from '~/composables/useNativeChrome'
+import { useNativeNavbarSegments } from '~/composables/useNativeChrome'
 import { useSettingsNav } from '~/composables/useSettingsNav'
 import { stripeEnabled } from '~/services/console'
 
 const { t } = useI18n()
 const router = useRouter()
 const route = useRoute()
-const isDesktop = useMediaQuery('(min-width: 1024px)')
 
 const {
   hideExternalPurchaseFlows,
   shouldBlockContent,
-  settingsGroups,
-  activeSettingsKey,
   nativeScopeTabs,
   activeNativeTab,
   adminOnlyRouteGate,
@@ -66,19 +61,7 @@ useNativeNavbarSegments({
 
 <template>
   <div class="flex flex-col flex-1 h-full min-h-0 overflow-hidden">
-    <div
-      class="flex flex-1 flex-col md:flex-row w-full min-h-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40"
-      :class="{ 'border-t border-slate-200 dark:border-slate-700/80 lg:border-t-0': !nativeNavbarSegmentsSupported }"
-    >
-      <SectionSubNav
-        v-if="!isDesktop && !nativeNavbarSegmentsSupported"
-        :groups="settingsGroups"
-        :active-key="activeSettingsKey"
-        :label="t('settings')"
-        width-class="md:w-48"
-        data-test="settings-navigation"
-        @select="handleSettingsSelect"
-      />
+    <div class="flex flex-1 flex-col md:flex-row w-full min-h-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40">
       <main class="flex relative flex-1 min-w-0 min-h-0 mt-0 overflow-hidden">
         <div
           data-native-scroll

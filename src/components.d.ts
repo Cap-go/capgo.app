@@ -183,7 +183,6 @@ declare module 'vue' {
     RouterView: typeof import('vue-router')['RouterView']
     SearchInput: typeof import('./components/forms/SearchInput.vue')['default']
     SectionIntro: typeof import('./components/SectionIntro.vue')['default']
-    SectionSubNav: typeof import('./components/SectionSubNav.vue')['default']
     SecurityAdvisoryFixSteps: typeof import('./components/security/SecurityAdvisoryFixSteps.vue')['default']
     SecurityAdvisoryInlineText: typeof import('./components/security/SecurityAdvisoryInlineText.vue')['default']
     SecurityAdvisoryMatchCard: typeof import('./components/security/SecurityAdvisoryMatchCard.vue')['default']

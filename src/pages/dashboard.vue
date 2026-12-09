@@ -1,7 +1,5 @@
 <script setup lang="ts">
 import type { DashboardTab } from '~/constants/dashboardTabs'
-import type { SectionSubNavGroup } from '~/utils/sectionSubNav'
-import { useMediaQuery } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -9,8 +7,7 @@ import { useRoute, useRouter } from 'vue-router'
 import DeliveryLatencyPanel from '~/components/dashboard/DeliveryLatencyPanel.vue'
 import OrgNativeBuildStatsPanel from '~/components/dashboard/OrgNativeBuildStatsPanel.vue'
 import OrgNotificationStatsPanel from '~/components/dashboard/OrgNotificationStatsPanel.vue'
-import SectionSubNav from '~/components/SectionSubNav.vue'
-import { nativeNavbarSegmentsSupported, useNativeNavbarSegments } from '~/composables/useNativeChrome'
+import { useNativeNavbarSegments } from '~/composables/useNativeChrome'
 import { dashboardTabLocation, dashboardTabs, getDashboardTabFromRoute, isDashboardTab } from '~/constants/dashboardTabs'
 import { useDashboardAppsStore } from '~/stores/dashboardApps'
 import { useDisplayStore } from '~/stores/display'
@@ -22,19 +19,10 @@ const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const displayStore = useDisplayStore()
-const isDesktop = useMediaQuery('(min-width: 1024px)')
 const scrollContainer = ref<HTMLElement | null>(null)
 const activeTab = ref<DashboardTab>(getDashboardTabFromRoute(route))
 
 const { currentOrganization } = storeToRefs(organizationStore)
-
-const dashboardNavGroups = computed<SectionSubNavGroup[]>(() => [
-  {
-    id: 'dashboard',
-    label: 'dashboard',
-    items: dashboardTabs,
-  },
-])
 
 const lacksSecurityAccess = computed(() => {
   const org = organizationStore.currentOrganization
@@ -109,20 +97,7 @@ useNativeNavbarSegments({
 
 <template>
   <div class="flex flex-col flex-1 h-full min-h-0 overflow-hidden">
-    <div
-      class="flex flex-1 flex-col md:flex-row w-full min-h-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40"
-      :class="{ 'border-t border-slate-200 dark:border-slate-700/80 lg:border-t-0': !nativeNavbarSegmentsSupported }"
-    >
-      <SectionSubNav
-        v-if="!lacksSecurityAccess && !isDesktop && !nativeNavbarSegmentsSupported"
-        :groups="dashboardNavGroups"
-        :active-key="activeTab"
-        :label="t('dashboard')"
-        width-class="md:w-48"
-        data-test="dashboard-navigation"
-        @select="handleTab"
-      />
-
+    <div class="flex flex-1 flex-col md:flex-row w-full min-h-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40">
       <main class="relative flex flex-1 min-w-0 min-h-0 mt-0 overflow-hidden">
         <div
           ref="scrollContainer"
