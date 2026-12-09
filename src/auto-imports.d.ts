@@ -6,6 +6,7 @@
 // biome-ignore lint: disable
 export {}
 declare global {
+  const APP_TAB_SECTION_ID: typeof import('./composables/useAppSectionNav').APP_TAB_SECTION_ID
   const CHANNEL_CHANGE_DIALOG_ID: typeof import('./composables/useChannelChangeConfirm').CHANNEL_CHANGE_DIALOG_ID
   const CLI_PROGRESS_POLL_BASE_MS: typeof import('./composables/useAppOnboardingCliProgress').CLI_PROGRESS_POLL_BASE_MS
   const CLI_PROGRESS_POLL_FAST_PHASE_MS: typeof import('./composables/useAppOnboardingCliProgress').CLI_PROGRESS_POLL_FAST_PHASE_MS
@@ -152,6 +153,7 @@ declare global {
   const useAppNavigation: typeof import('./composables/useAppNavigation').useAppNavigation
   const useAppOnboardingCliProgress: typeof import('./composables/useAppOnboardingCliProgress').useAppOnboardingCliProgress
   const useAppPage: typeof import('./composables/useAppPage').useAppPage
+  const useAppSectionNav: typeof import('./composables/useAppSectionNav').useAppSectionNav
   const useArrayDifference: typeof import('@vueuse/core').useArrayDifference
   const useArrayEvery: typeof import('@vueuse/core').useArrayEvery
   const useArrayFilter: typeof import('@vueuse/core').useArrayFilter
@@ -171,6 +173,7 @@ declare global {
   const useBattery: typeof import('@vueuse/core').useBattery
   const useBillingPaidAt: typeof import('./composables/useBillingPaidAt').useBillingPaidAt
   const useBluetooth: typeof import('@vueuse/core').useBluetooth
+  const useBreadcrumbs: typeof import('./composables/useBreadcrumbs').useBreadcrumbs
   const useBreakpoints: typeof import('@vueuse/core').useBreakpoints
   const useBroadcastChannel: typeof import('@vueuse/core').useBroadcastChannel
   const useBrowserLocation: typeof import('@vueuse/core').useBrowserLocation
@@ -308,6 +311,8 @@ declare global {
   const useScrollLock: typeof import('@vueuse/core').useScrollLock
   const useSeoMeta: typeof import('@vueuse/head').useSeoMeta
   const useSessionStorage: typeof import('@vueuse/core').useSessionStorage
+  const useSettingsNav: typeof import('./composables/useSettingsNav').useSettingsNav
+  const useSettingsPermissionsStore: typeof import('./composables/useSettingsNav').useSettingsPermissionsStore
   const useSetupMethodPreference: typeof import('./composables/useSetupMethodPreference').useSetupMethodPreference
   const useShare: typeof import('@vueuse/core').useShare
   const useSlots: typeof import('vue').useSlots
@@ -381,6 +386,9 @@ declare global {
   export type { UseAnchorPlacementOptions, UseAnchorPopoverOptions } from './composables/useAnchorPopover'
   import('./composables/useAnchorPopover')
   // @ts-ignore
+  export type { BreadcrumbOption, BreadcrumbSegment } from './composables/useBreadcrumbs'
+  import('./composables/useBreadcrumbs')
+  // @ts-ignore
   export type { BuildRequestRow, BuildCardLoadContext } from './composables/useBuildCardStats'
   import('./composables/useBuildCardStats')
   // @ts-ignore
@@ -420,6 +428,7 @@ import { UnwrapRef } from 'vue'
 declare module 'vue' {
   interface GlobalComponents {}
   interface ComponentCustomProperties {
+    readonly APP_TAB_SECTION_ID: UnwrapRef<typeof import('./composables/useAppSectionNav')['APP_TAB_SECTION_ID']>
     readonly CHANNEL_CHANGE_DIALOG_ID: UnwrapRef<typeof import('./composables/useChannelChangeConfirm')['CHANNEL_CHANGE_DIALOG_ID']>
     readonly CLI_PROGRESS_POLL_BASE_MS: UnwrapRef<typeof import('./composables/useAppOnboardingCliProgress')['CLI_PROGRESS_POLL_BASE_MS']>
     readonly CLI_PROGRESS_POLL_FAST_PHASE_MS: UnwrapRef<typeof import('./composables/useAppOnboardingCliProgress')['CLI_PROGRESS_POLL_FAST_PHASE_MS']>
@@ -561,6 +570,7 @@ declare module 'vue' {
     readonly useAppNavigation: UnwrapRef<typeof import('./composables/useAppNavigation')['useAppNavigation']>
     readonly useAppOnboardingCliProgress: UnwrapRef<typeof import('./composables/useAppOnboardingCliProgress')['useAppOnboardingCliProgress']>
     readonly useAppPage: UnwrapRef<typeof import('./composables/useAppPage')['useAppPage']>
+    readonly useAppSectionNav: UnwrapRef<typeof import('./composables/useAppSectionNav')['useAppSectionNav']>
     readonly useArrayDifference: UnwrapRef<typeof import('@vueuse/core')['useArrayDifference']>
     readonly useArrayEvery: UnwrapRef<typeof import('@vueuse/core')['useArrayEvery']>
     readonly useArrayFilter: UnwrapRef<typeof import('@vueuse/core')['useArrayFilter']>
@@ -580,6 +590,7 @@ declare module 'vue' {
     readonly useBattery: UnwrapRef<typeof import('@vueuse/core')['useBattery']>
     readonly useBillingPaidAt: UnwrapRef<typeof import('./composables/useBillingPaidAt')['useBillingPaidAt']>
     readonly useBluetooth: UnwrapRef<typeof import('@vueuse/core')['useBluetooth']>
+    readonly useBreadcrumbs: UnwrapRef<typeof import('./composables/useBreadcrumbs')['useBreadcrumbs']>
     readonly useBreakpoints: UnwrapRef<typeof import('@vueuse/core')['useBreakpoints']>
     readonly useBroadcastChannel: UnwrapRef<typeof import('@vueuse/core')['useBroadcastChannel']>
     readonly useBrowserLocation: UnwrapRef<typeof import('@vueuse/core')['useBrowserLocation']>
@@ -717,6 +728,8 @@ declare module 'vue' {
     readonly useScrollLock: UnwrapRef<typeof import('@vueuse/core')['useScrollLock']>
     readonly useSeoMeta: UnwrapRef<typeof import('@vueuse/head')['useSeoMeta']>
     readonly useSessionStorage: UnwrapRef<typeof import('@vueuse/core')['useSessionStorage']>
+    readonly useSettingsNav: UnwrapRef<typeof import('./composables/useSettingsNav')['useSettingsNav']>
+    readonly useSettingsPermissionsStore: UnwrapRef<typeof import('./composables/useSettingsNav')['useSettingsPermissionsStore']>
     readonly useSetupMethodPreference: UnwrapRef<typeof import('./composables/useSetupMethodPreference')['useSetupMethodPreference']>
     readonly useShare: UnwrapRef<typeof import('@vueuse/core')['useShare']>
     readonly useSlots: UnwrapRef<typeof import('vue')['useSlots']>

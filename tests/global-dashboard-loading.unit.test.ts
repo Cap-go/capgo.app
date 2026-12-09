@@ -3,11 +3,15 @@
 import type { App } from 'vue'
 import { createPinia, defineStore } from 'pinia'
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick } from 'vue'
+import { createApp, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import Dashboard from '../src/pages/dashboard.vue'
 import { useDashboardAppsStore } from '../src/stores/dashboardApps'
 import { useOrganizationStore } from '../src/stores/organization'
+
+vi.mock('@vueuse/core', () => ({
+  useMediaQuery: () => ref(false),
+}))
 
 const mocks = vi.hoisted(() => ({ fetchApps: vi.fn(), fullAppQuery: vi.fn() }))
 vi.mock('~/stores/organization', () => ({
@@ -26,7 +30,10 @@ vi.mock('~/stores/dashboardApps', () => ({
   }),
 }))
 vi.mock('~/stores/display', () => ({ useDisplayStore: () => ({}) }))
-vi.mock('vue-router', () => ({ useRoute: () => ({ path: '/dashboard' }) }))
+vi.mock('vue-router', () => ({
+  useRoute: () => ({ path: '/dashboard', query: {} }),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+}))
 vi.mock('~/services/console', () => ({
   useConsole: () => ({ from: () => ({ select: () => ({ eq: mocks.fullAppQuery }) }) }),
 }))

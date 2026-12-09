@@ -5,12 +5,7 @@ import { refDebounced } from '@vueuse/core'
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import IconLayoutDashboard from '~icons/lucide/layout-dashboard'
-import IconPackage from '~icons/lucide/package'
-import IconPuzzle from '~icons/lucide/puzzle'
-import IconRefreshCw from '~icons/lucide/refresh-cw'
 import IconSearch from '~icons/lucide/search'
-import IconTerminal from '~icons/lucide/terminal'
 import IconX from '~icons/lucide/x'
 import ChangelogDigestCard from '~/components/changelog/ChangelogDigestCard.vue'
 import ChangelogReleaseList from '~/components/changelog/ChangelogReleaseList.vue'
@@ -18,6 +13,7 @@ import ChangelogTypeBadge from '~/components/changelog/ChangelogTypeBadge.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import Spinner from '~/components/Spinner.vue'
 import Tabs from '~/components/Tabs.vue'
+import { changelogTabs } from '~/constants/changelogTabs'
 import {
   cleanVersion,
   fetchPlugins,
@@ -39,14 +35,7 @@ const displayStore = useDisplayStore()
 displayStore.NavTitle = t('changelog')
 displayStore.defaultBack = '/apps'
 
-const tabs = computed<Tab[]>(() => [
-  { label: 'changelog-product-console', icon: IconLayoutDashboard, key: 'console' },
-  { label: 'changelog-product-cli', icon: IconTerminal, key: 'cli' },
-  { label: 'changelog-product-updater', icon: IconRefreshCw, key: 'updater' },
-  { label: 'changelog-product-plugins', icon: IconPuzzle, key: 'plugin' },
-  { label: 'changelog-product-dependency', icon: IconPackage, key: 'dependency' },
-  { label: 'changelog-product-capacitor', icon: IconPackage, key: 'capacitor' },
-])
+const tabs = computed<Tab[]>(() => changelogTabs)
 
 function queryString(key: string) {
   const value = route.query[key]

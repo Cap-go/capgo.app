@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { useMediaQuery } from '@vueuse/core'
+import { computed, nextTick, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute } from 'vue-router'
+import IconChevronRight from '~icons/lucide/chevron-right'
 import IconPanelLeft from '~icons/lucide/panel-left'
 import IconMenu from '~icons/material-symbols/menu-rounded'
+import { useBreadcrumbs } from '~/composables/useBreadcrumbs'
 import { useDisplayStore } from '~/stores/display'
 import Banner from './Banner.vue'
+import BreadcrumbDropdown from './BreadcrumbDropdown.vue'
 
 const props = defineProps({
   sidebarOpen: {
@@ -21,25 +24,29 @@ const props = defineProps({
 defineEmits(['toggleSidebar', 'toggleSidebarCollapse'])
 const displayStore = useDisplayStore()
 const { t } = useI18n()
-const route = useRoute()
-// Settings sub-pages have a parent crumb ("Organization") plus their own title
-// ("Members"). Render that title as the current crumb instead of a dangling "/".
-// Scoped to settings, where every page sets NavTitle, so a stale title never leaks.
-const trailingTitle = computed(() => {
-  if (!route.path.startsWith('/settings/') || displayStore.pathTitle.length !== 1 || !displayStore.NavTitle)
-    return ''
-  const last = displayStore.pathTitle[0]
-  const lastName = last.translate === false ? last.name : t(last.name)
-  return displayStore.NavTitle !== lastName ? displayStore.NavTitle : ''
+const { segments } = useBreadcrumbs()
+const isSmallAndUp = useMediaQuery('(min-width: 640px)')
+const breadcrumbNav = useTemplateRef<HTMLElement>('breadcrumbNav')
+
+// On narrow phones (< sm), drop the static "Apps" root prefix when the searchable
+// app switcher follows it so the active app and section crumbs fit cleanly.
+const visibleSegments = computed(() => {
+  if (!isSmallAndUp.value && segments.value.length > 2 && segments.value[0]?.id === 'apps')
+    return segments.value.slice(1)
+  return segments.value
 })
-// Show desktop breadcrumbs only when there is an actual hierarchy trail (2+ crumbs).
-// Top-level pages render their own PageHeader title, so repeating it in the navbar is redundant.
-const hasBreadcrumbs = computed(() =>
-  displayStore.pathTitle.length > 1
-  || (displayStore.pathTitle.length === 1 && Boolean(trailingTitle.value)),
+
+watch(
+  () => visibleSegments.value.map(segment => `${segment.id}:${segment.label}`).join('|'),
+  async () => {
+    await nextTick()
+    if (breadcrumbNav.value)
+      breadcrumbNav.value.scrollLeft = breadcrumbNav.value.scrollWidth
+  },
+  { immediate: true },
 )
-// Mobile has no breadcrumbs, so fall back to the current crumb: without it,
-// app pages show an empty header and users lose track of where they are.
+
+// Flat top-level pages have no breadcrumbs; fall back to the page title on mobile.
 const mobileTitle = computed(() => {
   if (displayStore.NavTitle)
     return displayStore.NavTitle
@@ -51,12 +58,15 @@ const mobileTitle = computed(() => {
 </script>
 
 <template>
-  <header class="relative z-40 bg-slate-100 dark:bg-slate-900">
+  <header
+    class="relative z-40 shrink-0 bg-slate-100 dark:bg-slate-900"
+    :class="{ 'border-b border-slate-200/80 dark:border-slate-800': visibleSegments.length > 0 }"
+  >
     <div class="px-2 sm:px-4 lg:px-6">
-      <div class="relative flex items-center justify-between h-16 -mb-px">
+      <div class="relative flex h-14 items-center justify-between gap-2">
         <!-- Header: Left side -->
-        <div class="flex items-center space-x-4 lg:space-x-3">
-          <div class="hidden lg:block">
+        <div class="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2 lg:gap-2.5">
+          <div class="hidden shrink-0 lg:block">
             <button
               type="button"
               class="d-btn d-btn-ghost d-btn-square d-btn-sm dark:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 text-slate-500 dark:hover:text-slate-50 hover:text-slate-600"
@@ -73,7 +83,7 @@ const mobileTitle = computed(() => {
           <!-- Hamburger button -->
           <button
             type="button"
-            class="p-1 rounded-md lg:hidden dark:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 text-slate-500 dark:hover:text-slate-50 hover:text-slate-600"
+            class="shrink-0 p-1 rounded-md lg:hidden dark:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 text-slate-500 dark:hover:text-slate-50 hover:text-slate-600"
             data-test="sidebar-mobile-toggle"
             aria-controls="sidebar"
             :aria-expanded="props.sidebarOpen"
@@ -84,45 +94,51 @@ const mobileTitle = computed(() => {
             <IconMenu class="w-6 h-6 fill-current" />
           </button>
 
-          <!-- Breadcrumbs on desktop (hidden on top-level pages that render their own PageHeader) -->
-          <div v-if="hasBreadcrumbs" class="hidden lg:block">
-            <div class="flex items-center space-x-2 font-bold truncate md:text-2xl dark:text-white">
-              <nav class="text-sm font-normal text-slate-600 dark:text-slate-400" aria-label="Breadcrumb">
-                <ol class="inline-flex items-center space-x-1">
-                  <li v-for="(breadcrumb, i) in displayStore.pathTitle" :key="i" class="flex items-center h-16">
-                    <span v-if="i > 0" class="mx-1" aria-hidden="true"> / </span>
-                    <!-- Last crumb points at the current route, so render it as plain text rather than a dead link -->
-                    <span
-                      v-if="i === displayStore.pathTitle.length - 1 && !trailingTitle"
-                      class="flex items-center h-16 px-2 font-bold text-slate-600 dark:text-slate-100"
-                      aria-current="page"
-                    >
-                      {{ breadcrumb.translate === false ? breadcrumb.name : t(breadcrumb.name) }}
-                    </span>
-                    <router-link
-                      v-else
-                      :to="breadcrumb.path"
-                      class="flex items-center px-2 py-1 rounded-md underline underline-offset-2 decoration-slate-400/60 hover:bg-slate-200/70 hover:decoration-slate-600 hover:text-slate-800 active:bg-slate-200 dark:decoration-slate-500 dark:hover:bg-slate-800 dark:hover:decoration-slate-300 dark:hover:text-white dark:active:bg-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-                    >
-                      {{ breadcrumb.translate === false ? breadcrumb.name : t(breadcrumb.name) }}
-                    </router-link>
-                  </li>
-                  <li v-if="trailingTitle" class="flex items-center">
-                    <span class="mx-1" aria-hidden="true"> / </span>
-                    <span class="flex items-center h-16 px-2 font-bold capitalize text-slate-600 dark:text-slate-100" aria-current="page">
-                      {{ trailingTitle }}
-                    </span>
-                  </li>
-                </ol>
-              </nav>
-            </div>
-          </div>
-        </div>
+          <!-- Interactive hierarchy breadcrumbs on desktop and mobile (hidden on flat top-level pages that render their own PageHeader) -->
+          <nav
+            v-if="visibleSegments.length > 0"
+            ref="breadcrumbNav"
+            class="min-w-0 flex-1 overflow-x-auto no-scrollbar"
+            aria-label="Breadcrumb"
+            data-test="navbar-breadcrumbs"
+          >
+            <ol class="inline-flex items-center gap-0.5 whitespace-nowrap text-sm">
+              <li v-for="(segment, i) in visibleSegments" :key="segment.id" class="flex shrink-0 items-center">
+                <IconChevronRight
+                  v-if="i > 0"
+                  class="mx-0.5 h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-slate-500"
+                  aria-hidden="true"
+                />
+                <BreadcrumbDropdown
+                  v-if="segment.options && segment.options.length > 1"
+                  :segment="segment"
+                  :is-last="i === visibleSegments.length - 1"
+                />
+                <router-link
+                  v-else-if="segment.to && i < visibleSegments.length - 1"
+                  :to="segment.to"
+                  :data-test="segment.testId"
+                  class="inline-flex h-8 max-w-[10rem] items-center rounded-md px-1.5 text-sm text-slate-600 transition-colors hover:bg-slate-200/70 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:max-w-[14rem] sm:px-2 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                >
+                  <span class="truncate">{{ segment.label }}</span>
+                </router-link>
+                <span
+                  v-else
+                  :data-test="segment.testId"
+                  class="inline-flex h-8 max-w-[11rem] items-center px-1.5 text-sm font-medium text-slate-900 sm:max-w-[16rem] sm:px-2 dark:text-white"
+                  :aria-current="i === visibleSegments.length - 1 ? 'page' : undefined"
+                >
+                  <span class="truncate">{{ segment.label }}</span>
+                </span>
+              </li>
+            </ol>
+          </nav>
 
-        <!-- Centered title on mobile -->
-        <div class="min-w-0 flex-1 px-2 text-center lg:hidden">
-          <div class="font-bold truncate dark:text-white first-letter:uppercase">
-            {{ mobileTitle }}
+          <!-- Centered title on mobile for flat top-level pages (when there are no breadcrumbs) -->
+          <div v-else class="min-w-0 flex-1 px-2 text-center lg:hidden">
+            <div class="font-bold truncate dark:text-white first-letter:uppercase">
+              {{ mobileTitle }}
+            </div>
           </div>
         </div>
 

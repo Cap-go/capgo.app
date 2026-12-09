@@ -5,6 +5,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, useTemplate
 import { useI18n } from 'vue-i18n'
 import IconCheck from '~icons/lucide/check'
 import IconChevronDown from '~icons/lucide/chevron-down'
+import IconSearch from '~icons/lucide/search'
+import IconX from '~icons/lucide/x'
 import { useAnchorPlacement } from '~/composables/useAnchorPopover'
 import { findActiveSubNavItem } from '~/utils/sectionSubNav'
 
@@ -30,6 +32,7 @@ const navId = useId()
 // see duplicate navigation landmarks or duplicate button names.
 const isDesktop = useMediaQuery('(min-width: 768px)')
 const mobileOpen = ref(false)
+const mobileSearch = ref('')
 const mobileMenuWidth = ref('')
 const desktopNav = useTemplateRef<HTMLElement>('desktopNav')
 const mobileWrapper = useTemplateRef<HTMLDivElement>('mobileWrapper')
@@ -53,8 +56,10 @@ function syncMobileMenuWidth() {
 async function toggleMobile() {
   if (mobileOpen.value) {
     mobileOpen.value = false
+    mobileSearch.value = ''
     return
   }
+  mobileSearch.value = ''
   syncMobileMenuWidth()
   mobileOpen.value = true
   placeMobileMenu()
@@ -64,7 +69,7 @@ async function toggleMobile() {
   syncMobileMenuWidth()
   placeMobileMenu()
   const focusTarget = mobileMenu.value?.querySelector<HTMLButtonElement>('button[aria-current="page"]')
-    ?? mobileMenu.value?.querySelector<HTMLButtonElement>('button')
+    ?? mobileMenu.value?.querySelector<HTMLButtonElement>('button[data-subnav-item]')
   focusTarget?.focus()
 }
 
@@ -76,6 +81,22 @@ async function revealActiveDesktopItem() {
 }
 
 const visibleGroups = computed(() => props.groups.filter(group => group.items.length > 0))
+const totalVisibleItems = computed(() => visibleGroups.value.reduce((count, group) => count + group.items.length, 0))
+const showMobileSearch = computed(() => totalVisibleItems.value > 5)
+const filteredMobileGroups = computed(() => {
+  const query = mobileSearch.value.trim().toLowerCase()
+  if (!query)
+    return visibleGroups.value
+  return visibleGroups.value
+    .map((group) => {
+      const groupMatches = Boolean(group.label && t(group.label).toLowerCase().includes(query))
+      const items = groupMatches
+        ? group.items
+        : group.items.filter(item => t(item.label).toLowerCase().includes(query))
+      return { ...group, items }
+    })
+    .filter(group => group.items.length > 0)
+})
 const activeEntry = computed(() => findActiveSubNavItem(visibleGroups.value, props.activeKey))
 
 const showMobileGroupPrefix = computed(() => {
@@ -91,6 +112,7 @@ function itemTitle(item: SectionSubNavItem) {
 
 function selectItem(key: string) {
   mobileOpen.value = false
+  mobileSearch.value = ''
   emit('select', key)
 }
 
@@ -98,6 +120,7 @@ function closeMobile(restoreFocus = false) {
   if (!mobileOpen.value)
     return
   mobileOpen.value = false
+  mobileSearch.value = ''
   if (restoreFocus)
     triggerButton.value?.focus()
 }
@@ -106,8 +129,10 @@ function handleMobileFocusOut(event: FocusEvent) {
   if (!mobileOpen.value)
     return
   const nextTarget = event.relatedTarget as Node | null
-  if (nextTarget && !mobileWrapper.value?.contains(nextTarget) && !mobileMenu.value?.contains(nextTarget))
+  if (nextTarget && !mobileWrapper.value?.contains(nextTarget) && !mobileMenu.value?.contains(nextTarget)) {
     mobileOpen.value = false
+    mobileSearch.value = ''
+  }
 }
 
 function handleResize() {
@@ -290,62 +315,93 @@ onBeforeUnmount(() => {
         :aria-label="label"
         data-test="section-subnav-menu"
         :style="[mobileMenuStyle, mobileMenuWidth ? { width: mobileMenuWidth } : {}]"
-        class="fixed z-50 overflow-y-auto rounded-xl border border-slate-200 bg-white p-2 shadow-lg dark:border-slate-700 dark:bg-slate-800"
+        class="fixed z-50 flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-800"
         @focusout="handleMobileFocusOut"
       >
-        <div v-for="(group, groupIndex) in visibleGroups" :key="group.id">
-          <div
-            v-if="group.dividerBefore && groupIndex > 0"
-            class="my-2 border-t border-slate-200 dark:border-slate-700"
-            aria-hidden="true"
-          />
-          <section
-            :aria-labelledby="group.label ? `${navId}-m-group-${group.id}` : undefined"
-            :class="groupIndex > 0 && !group.dividerBefore ? 'mt-2.5' : ''"
-          >
-            <div
-              v-if="group.label"
-              :id="`${navId}-m-group-${group.id}`"
-              class="select-none px-2.5 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400"
+        <div v-if="showMobileSearch" class="shrink-0 border-b border-slate-200 p-2 dark:border-slate-700">
+          <label class="relative flex items-center">
+            <IconSearch class="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+            <input
+              v-model="mobileSearch"
+              type="text"
+              class="w-full rounded-md border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-7 text-xs text-slate-900 placeholder-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100 dark:placeholder-slate-500 dark:focus:bg-slate-900"
+              :placeholder="t('breadcrumb-filter-placeholder')"
+              data-test="section-subnav-search"
             >
-              {{ t(group.label) }}
-            </div>
-            <ul class="space-y-0.5">
-              <li v-for="item in group.items" :key="item.key">
-                <button
-                  type="button"
-                  :aria-current="item.key === activeKey ? 'page' : undefined"
-                  :aria-label="t(item.label)"
-                  :data-test="item.testId"
-                  class="d-btn d-btn-ghost flex h-auto min-h-11 w-full justify-start gap-2.5 rounded-lg border-none px-2.5 py-2 text-left text-sm shadow-none transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-                  :class="item.key === activeKey
-                    ? 'bg-slate-100 font-semibold text-blue-700 hover:bg-slate-100 dark:bg-slate-700/80 dark:text-blue-300 dark:hover:bg-slate-700/80'
-                    : 'font-normal text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-700/50'"
-                  @click="selectItem(item.key)"
-                >
-                  <component
-                    :is="item.icon"
-                    v-if="item.icon"
-                    class="size-4 shrink-0"
-                    :class="item.key === activeKey ? 'text-azure-500' : 'text-slate-400 dark:text-slate-500'"
-                    aria-hidden="true"
-                  />
-                  <span class="min-w-0 flex-1 truncate first-letter:uppercase">{{ t(item.label) }}</span>
-                  <span
-                    v-if="item.badge"
-                    class="shrink-0 rounded-full bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-700 dark:bg-white/10 dark:text-slate-200"
+            <button
+              v-if="mobileSearch"
+              type="button"
+              class="d-btn d-btn-ghost d-btn-xs absolute right-1 h-5 w-5 min-h-0 border-none p-0 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              :aria-label="t('clear-filters')"
+              @click="mobileSearch = ''"
+            >
+              <IconX class="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </label>
+        </div>
+
+        <div class="flex-1 overflow-y-auto p-2">
+          <p
+            v-if="filteredMobileGroups.length === 0"
+            class="px-2.5 py-2 text-xs text-slate-500 dark:text-slate-400"
+          >
+            {{ t('no-matching-results') }}
+          </p>
+          <div v-for="(group, groupIndex) in filteredMobileGroups" :key="group.id">
+            <div
+              v-if="group.dividerBefore && groupIndex > 0 && !mobileSearch.trim()"
+              class="my-2 border-t border-slate-200 dark:border-slate-700"
+              aria-hidden="true"
+            />
+            <section
+              :aria-labelledby="group.label ? `${navId}-m-group-${group.id}` : undefined"
+              :class="groupIndex > 0 && !group.dividerBefore ? 'mt-2.5' : ''"
+            >
+              <div
+                v-if="group.label"
+                :id="`${navId}-m-group-${group.id}`"
+                class="select-none px-2.5 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400"
+              >
+                {{ t(group.label) }}
+              </div>
+              <ul class="space-y-0.5">
+                <li v-for="item in group.items" :key="item.key">
+                  <button
+                    type="button"
+                    data-subnav-item
+                    :aria-current="item.key === activeKey ? 'page' : undefined"
+                    :aria-label="t(item.label)"
+                    :data-test="item.testId"
+                    class="d-btn d-btn-ghost flex h-auto min-h-11 w-full justify-start gap-2.5 rounded-lg border-none px-2.5 py-2 text-left text-sm shadow-none transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                    :class="item.key === activeKey
+                      ? 'bg-slate-100 font-semibold text-blue-700 hover:bg-slate-100 dark:bg-slate-700/80 dark:text-blue-300 dark:hover:bg-slate-700/80'
+                      : 'font-normal text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-700/50'"
+                    @click="selectItem(item.key)"
                   >
-                    {{ t(item.badge) }}
-                  </span>
-                  <IconCheck
-                    v-if="item.key === activeKey"
-                    class="size-4 shrink-0 text-azure-500"
-                    aria-hidden="true"
-                  />
-                </button>
-              </li>
-            </ul>
-          </section>
+                    <component
+                      :is="item.icon"
+                      v-if="item.icon"
+                      class="size-4 shrink-0"
+                      :class="item.key === activeKey ? 'text-azure-500' : 'text-slate-400 dark:text-slate-500'"
+                      aria-hidden="true"
+                    />
+                    <span class="min-w-0 flex-1 truncate first-letter:uppercase">{{ t(item.label) }}</span>
+                    <span
+                      v-if="item.badge"
+                      class="shrink-0 rounded-full bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-700 dark:bg-white/10 dark:text-slate-200"
+                    >
+                      {{ t(item.badge) }}
+                    </span>
+                    <IconCheck
+                      v-if="item.key === activeKey"
+                      class="size-4 shrink-0 text-azure-500"
+                      aria-hidden="true"
+                    />
+                  </button>
+                </li>
+              </ul>
+            </section>
+          </div>
         </div>
       </nav>
     </Teleport>

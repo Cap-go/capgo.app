@@ -4,7 +4,7 @@ import IconCog from '~icons/heroicons/cog-6-tooth'
 import IconShield from '~icons/heroicons/shield-check'
 
 export const appSettingsTabs: Tab[] = [
-  { label: 'settings', icon: IconCog, key: '' },
+  { label: 'general', icon: IconCog, key: '' },
   { label: 'usage', icon: IconChart, key: '/usage' },
   { label: 'access', icon: IconShield, key: '/access' },
 ]

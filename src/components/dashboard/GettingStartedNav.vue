@@ -198,8 +198,8 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div v-if="apps.length || cicdApps.length" data-test="getting-started-nav" class="pt-2">
-    <ul class="max-h-56 space-y-1 overflow-y-auto">
+  <div v-if="apps.length || cicdApps.length" data-test="getting-started-nav" class="border-t border-slate-700/80 py-2">
+    <ul class="max-h-44 space-y-1 overflow-y-auto">
       <li v-for="app in apps" :key="app.app_id">
         <div
           class="flex items-center rounded-lg transition-colors duration-150"

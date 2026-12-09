@@ -51,6 +51,7 @@ declare module 'vue' {
     BillingRegionChoice: typeof import('./components/dashboard/BillingRegionChoice.vue')['default']
     BillingSubscriptionDiscounts: typeof import('./components/billing/BillingSubscriptionDiscounts.vue')['default']
     BlurBg: typeof import('./components/BlurBg.vue')['default']
+    BreadcrumbDropdown: typeof import('./components/BreadcrumbDropdown.vue')['default']
     BuildChartControls: typeof import('./components/dashboard/BuildChartControls.vue')['default']
     BuilderIntroduction: typeof import('./components/dashboard/BuilderIntroduction.vue')['default']
     BuilderPresentationModal: typeof import('./components/dashboard/BuilderPresentationModal.vue')['default']

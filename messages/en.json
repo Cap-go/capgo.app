@@ -5057,5 +5057,10 @@
   "trial-card-prompt-title-bundle": "Your live update bundle is ready!",
   "plans-payg-fast-strip-title": "Shipping infrequently or still in development?",
   "plans-payg-fast-strip-desc": "Start with Pay-As-You-Go credits from $10 — usage-based billing across active devices, storage, builds, and terminal time, valid for 12 months.",
-  "plans-payg-fast-strip-cta": "Use Pay-As-You-Go credits"
+  "plans-payg-fast-strip-cta": "Use Pay-As-You-Go credits",
+  "nav-expand-section": "Expand {section}",
+  "nav-collapse-section": "Collapse {section}",
+  "breadcrumb-switch-label": "Switch {label}",
+  "breadcrumb-filter-placeholder": "Filter...",
+  "no-matching-results": "No matching results"
 }

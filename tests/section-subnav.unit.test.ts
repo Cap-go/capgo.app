@@ -213,4 +213,33 @@ describe('SectionSubNav component', () => {
     expect(trigger?.textContent).toContain('Billing')
     expect(trigger?.textContent).toContain('Plans')
   })
+
+  it('filters mobile picker items via the search input without stealing initial focus', async () => {
+    isDesktopRef.value = false
+    const onSelect = vi.fn()
+    const { el } = mountSubNav({ activeKey: '/settings/organization/members', onSelect })
+
+    const trigger = el.querySelector<HTMLButtonElement>('[data-test="section-subnav-trigger"]')
+    trigger?.click()
+    await nextTick()
+    await nextTick()
+
+    const menu = document.body.querySelector<HTMLElement>('[data-test="section-subnav-menu"]')
+    const activeMenuButton = menu?.querySelector<HTMLButtonElement>('[aria-current="page"]')
+    expect(document.activeElement).toBe(activeMenuButton)
+
+    const search = menu?.querySelector<HTMLInputElement>('[data-test="section-subnav-search"]')
+    expect(search).not.toBeNull()
+    search!.value = 'webh'
+    search!.dispatchEvent(new Event('input'))
+    await nextTick()
+
+    const visibleButtons = Array.from(menu!.querySelectorAll<HTMLButtonElement>('button[data-subnav-item]'))
+    expect(visibleButtons.map(btn => btn.getAttribute('aria-label'))).toEqual(['Webhooks'])
+    visibleButtons[0].click()
+    await nextTick()
+
+    expect(onSelect).toHaveBeenCalledWith('/settings/organization/webhooks')
+    expect(document.body.querySelector('[data-test="section-subnav-menu"]')).toBeNull()
+  })
 })
