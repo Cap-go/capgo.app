@@ -50,6 +50,8 @@ MCP endpoint), and the `@capgo/cli` workspace (including the local MCP server).
 
 ## Use with AI coding agents
 
+[![Cap-go/capgo.app MCP server](https://glama.ai/mcp/servers/Cap-go/capgo.app/badges/score.svg)](https://glama.ai/mcp/servers/Cap-go/capgo.app)
+
 Install the Capgo Capacitor skills in your agent (Claude Code, Codex, Cursor,
 Copilot, Gemini CLI):
 
