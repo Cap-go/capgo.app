@@ -409,9 +409,6 @@ const webhook = z
       .array(z.string())
       .optional()
       .describe('Event types or records associated with this result.'),
-    secret: text(
-      'Signing secret returned on creation; store securely and do not repeat in chat.',
-    ).optional(),
     created_at: timestamp
       .optional()
       .describe(
@@ -1246,7 +1243,6 @@ const simulatorSession = z.object({
   status: z.string().describe('Session status, such as in-progress or stopped.'),
   platform: z.string().describe('Simulator platform, ios or android.'),
   kind: z.string().describe('Resource kind. Simulator sessions use simulator.'),
-  remoteConfig: z.record(z.string(), z.unknown()).nullable().optional().describe('Expo device-run endpoints and tokens while the session is running.'),
   build_time_seconds: z.number().optional().describe('Billable seconds recorded when the session stops.'),
   install_error: z.string().nullable().optional().describe('Saved build install error, when installation was requested.'),
 }).passthrough()
@@ -1551,15 +1547,12 @@ export const MCP_OUTPUT_SCHEMAS = {
   ),
   capgo_get_upload_command: z.object({
     command: text(
-      'Ready-to-run local command containing the connection key. Never share or log it.',
-    ),
-    apikeyExpiresAt: timestamp.describe(
-      'When the command credential expires, as an ISO timestamp; null means no configured expiry.',
+      'Ready-to-run local Capgo CLI upload command without embedded credentials.',
     ),
     note: z
       .string()
       .describe(
-        'Context needed to use the generated command safely and correctly.',
+        'Context needed to run the generated command safely with local CLI authentication.',
       ),
   }),
   capgo_list_bundles: api(
@@ -1890,11 +1883,6 @@ export const MCP_OUTPUT_SCHEMAS = {
       status: z
         .string()
         .describe('Builder lifecycle state returned after starting or inspecting an already-started job. Poll capgo_get_build_status to determine its outcome.'),
-      logs_url: z
-        .string()
-        .optional()
-        .describe('Direct live log stream URL when available; authenticate with logs_token.'),
-      logs_token: text('Sensitive job-scoped stream token.').optional(),
     }),
     'Started or already-running build state.',
   ),
@@ -2127,7 +2115,7 @@ export const MCP_OUTPUT_SCHEMAS = {
   ),
   capgo_add_webhook: api(
     z.object({ status, webhook }),
-    'Created webhook. Store its one-time signing secret securely.',
+    'Created webhook configuration; signing secrets are excluded from MCP results.',
   ),
   capgo_update_webhook: api(
     z.object({ status, webhook }),
@@ -2279,9 +2267,6 @@ export const MCP_OUTPUT_SCHEMAS = {
       refreshBefore: text(
         'ISO timestamp before which the subscription must be renewed.',
       ),
-      secret: text(
-        'One-time signing secret, returned only when generated.',
-      ).optional(),
       verificationFailed: z
         .boolean()
         .optional()
@@ -2429,11 +2414,11 @@ export const MCP_OUTPUT_SCHEMAS = {
   }),
   capgo_start_simulator: api(
     simulatorSession,
-    'Started cloud simulator session, including Expo remoteConfig while it is running.',
+    'Started cloud simulator session without connection tokens.',
   ),
   capgo_get_simulator: api(
     simulatorSession,
-    'Cloud simulator session, including Expo remoteConfig while it is running.',
+    'Cloud simulator session without connection tokens.',
   ),
   capgo_stop_simulator: api(
     simulatorSession,
