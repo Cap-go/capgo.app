@@ -552,7 +552,7 @@ const accountTools: McpTool[] = [
       email: z.string().email().describe('Email address of the person to invite.'),
       invite_type: orgRole.describe('Role granted to the invited user'),
     },
-    annotations: EXTERNAL,
+    annotations: { ...EXTERNAL, destructiveHint: true },
     request: input => ({ method: 'POST', path: '/organization/members', body: input }),
   }),
   apiTool({
@@ -1299,7 +1299,7 @@ const simulatorTools: McpTool[] = [
         name: z.string().min(1).max(255).optional().describe('Label the session so people can distinguish it from other cloud devices.'),
         build_job_id: z.string().min(1).optional().describe('job_id returned by capgo_request_build or CI for a successful build of this app with an unexpired saved iOS IPA. Requests installation at startup on iOS; ignored on Android. Omit to start without installing a saved build. Check install_error in the result.'),
       },
-      annotations: WRITE,
+      annotations: { ...WRITE, destructiveHint: true },
       request: input => ({ method: 'POST', path: '/build/simulator', body: compact({ app_id: input.appId, platform: input.platform, name: input.name, build_job_id: input.build_job_id }) }),
     }),
     run: async (input, ctx) => simulatorSessionResult(await ctx.call({
@@ -1353,7 +1353,7 @@ const simulatorTools: McpTool[] = [
       y: z.number().min(0).max(2000).optional().describe('Tap y. 0 to 1 is a fraction of the screen. A number above 1 is a point.'),
       bundle_id: z.string().min(1).max(200).optional().describe('Native identifier of the app already installed on this simulator, used by open. Use its iOS bundle identifier or Android applicationId, such as com.example.app; this is not a Capgo bundle version id.'),
     }),
-    annotations: { title: 'Control simulator', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    annotations: { title: 'Control simulator', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     run: async (input, ctx) => {
       const { appId: id, session_id, command, x, y, bundle_id } = input as { appId: string, session_id: string, command: string, x?: number, y?: number, bundle_id?: string }
       const response = await ctx.call({
@@ -1472,7 +1472,7 @@ const phoneInstallTools: McpTool[] = [
       + 'Requires app admin rights (app.update_settings). The link works for 7 days and for several iPhones (at most 100 per app); share it only with people who should install the app. '
       + 'Returns url, expires_at, apple_key_saved and steps. After iPhones register, run capgo_setup_ios_signing (ad_hoc), check failed_devices (resolve any failures for the intended iPhones and rerun setup), then build again and give the install link from capgo_get_build_install_link.',
     input: { appId },
-    annotations: WRITE,
+    annotations: { ...WRITE, destructiveHint: true },
     request: input => ({ method: 'POST', path: '/build/ios/devices/link', body: { app_id: input.appId } }),
   }),
   apiTool({
@@ -1501,7 +1501,7 @@ const phoneInstallTools: McpTool[] = [
       + 'The build needs a saved app: build_options {"outputUploadEnabled":true} (plus optional outputRetentionSeconds up to 604800 for 7 days; default 3600s = 1h), plus {"iosDistribution":"ad_hoc"} on iOS (signing: capgo_setup_ios_signing; Android keystore: capgo_setup_android_signing). '
       + 'Returns url, platform, expires_at (the build\'s output retention) and instructions to relay to the user. Errors no_saved_app and not_installable explain how to build again.',
     input: { appId, job_id: jobId },
-    annotations: WRITE,
+    annotations: { ...WRITE, destructiveHint: true },
     request: input => ({ method: 'POST', path: '/build/install/link', body: { app_id: input.appId, job_id: input.job_id } }),
   }),
 ]
@@ -1512,7 +1512,7 @@ const terminalTools: McpTool[] = [
     title: 'Start cloud terminal',
     description: `Start a cloud terminal: a sandboxed Linux workspace (Node 24, npm and git) for an app, so you can create, install, edit and build a web or Capacitor project without the user's computer. Requires app.build_native on the app and an organization with a plan, a running trial or usage credits. Each plan includes terminal minutes; later minutes are paid from usage credits. ${TERMINAL_LIMITS} Returns data.session_id; pass it to capgo_terminal_run_command, capgo_terminal_read_file and capgo_terminal_write_file, and stop the session with capgo_stop_terminal when done. The terminal has internet access and the Capgo CLI there is already logged in as the user who started it (CAPGO_TOKEN holds that user's API key, with the same access), so npx @capgo/cli@latest commands such as bundle upload, channel set or build request work directly. Only calls made with the API key that started the session can use it.`,
     input: { appId },
-    annotations: WRITE,
+    annotations: { ...WRITE, destructiveHint: true },
     path: () => '/build/terminal',
     body: input => ({ app_id: input.appId }),
   }),
@@ -1525,7 +1525,7 @@ const terminalTools: McpTool[] = [
       session_id: terminalSessionId,
       command: z.string().min(1).max(8192).describe('Shell command to run, for example "npm create vite@latest web -- --template vanilla" or "cd web && npm install". At most 8 KiB; for longer scripts write a file with capgo_terminal_write_file and run it.'),
     },
-    annotations: WRITE,
+    annotations: { ...WRITE, destructiveHint: true },
     path: input => `/build/terminal/${enc(String(input.session_id))}/command`,
     body: input => ({ app_id: input.appId, command: input.command }),
   }),
@@ -1565,7 +1565,7 @@ const terminalTools: McpTool[] = [
       session_id: terminalSessionId,
       message: z.string().max(2000).optional().describe('Commit message describing the change, for example "Add login screen". Omit for a generic message.'),
     },
-    annotations: WRITE,
+    annotations: { ...WRITE, destructiveHint: true },
     path: input => `/build/terminal/${enc(String(input.session_id))}/git/push`,
     body: input => compact({ app_id: input.appId, message: input.message }),
   }),
@@ -1574,7 +1574,7 @@ const terminalTools: McpTool[] = [
     title: 'Restore terminal code from GitHub',
     description: `Restore the app's code from its saved GitHub repository into the cloud terminal: in a new session it checks out the saved branch in /workspace/project; in a session that already has commits it merges the repository's new commits. Call it right after capgo_start_terminal to continue earlier work, then run npm install. Requires app admin rights (app.update_settings) and a repository saved in the Capgo console (see capgo_get_code_sync). Returns data.status pulled, remote_empty (nothing pushed yet), branch_missing, merge_conflict, pending_merge or failed (also when the repository cannot be read), and data.commit. ${TERMINAL_LIMITS}`,
     input: { appId, session_id: terminalSessionId },
-    annotations: WRITE,
+    annotations: { ...WRITE, destructiveHint: true },
     path: input => `/build/terminal/${enc(String(input.session_id))}/git/pull`,
     body: input => ({ app_id: input.appId }),
   }),
@@ -1608,7 +1608,7 @@ const buildTools: McpTool[] = [
     description: 'Step 3 of 3: start a requested build after its archive was uploaded. Then follow it with capgo_get_build_status and capgo_get_build_logs.'
       + ' Starts build execution and consumes build minutes; the project archive must already be uploaded. Returns data.job_id and data.status; data.logs_url and sensitive data.logs_token are included when a direct live stream is available.',
     input: { appId, job_id: z.string().min(1).describe('job_id returned by capgo_request_build for this app.') },
-    annotations: WRITE,
+    annotations: { ...WRITE, destructiveHint: true },
     request: input => ({ method: 'POST', path: `/build/start/${enc(input.job_id)}`, body: { app_id: input.appId } }),
   }),
   apiTool({
@@ -1757,7 +1757,7 @@ const webhookTools: McpTool[] = [
       events: webhookEvents.describe('Capgo database resources whose changes should trigger webhook deliveries.'),
       enabled: z.boolean().optional().describe('Start delivering matching events to this webhook when true. Omit to enable the new webhook.'),
     },
-    annotations: EXTERNAL,
+    annotations: { ...EXTERNAL, destructiveHint: true },
     request: input => ({ method: 'POST', path: '/webhooks', body: compact(input) }),
   }),
   apiTool({
@@ -1794,7 +1794,7 @@ const webhookTools: McpTool[] = [
     description: 'Send a test.ping event to a webhook and report the response.'
       + ' Returns success, response status, response time, a response preview and the recorded delivery id.',
     input: { orgId, webhookId: z.string().uuid().describe('Webhook id from capgo_list_webhooks.') },
-    annotations: EXTERNAL,
+    annotations: { ...EXTERNAL, destructiveHint: true },
     request: input => ({ method: 'POST', path: '/webhooks/test', body: input }),
   }),
   apiTool({
@@ -1814,7 +1814,7 @@ const webhookTools: McpTool[] = [
     description: 'Retry a failed webhook delivery.'
       + ' Requeues the failed event for the configured endpoint. The receiver may already have processed an earlier attempt; retrying can repeat its side effects. Returns data.status equal to Delivery queued for retry and data.deliveryId. Queue acceptance does not confirm receiver delivery.',
     input: { orgId, deliveryId: z.string().uuid().describe('Failed delivery id from capgo_list_webhook_deliveries.') },
-    annotations: EXTERNAL,
+    annotations: { ...EXTERNAL, destructiveHint: true },
     request: input => ({ method: 'POST', path: '/webhooks/deliveries/retry', body: input }),
   }),
 ]
@@ -1846,7 +1846,7 @@ const mcpEventTools: McpTool[] = [
       channel: z.string().min(1).optional().describe('Restrict delivery to events for this channel. Use a channel name from capgo_list_channels and an event that supports channel filtering according to capgo_list_event_types.'),
       ttlMs: z.number().int().min(60_000).max(24 * 60 * 60 * 1000).optional().describe('How long this event subscription remains active, in milliseconds. Omit for 24 hours. Renew before the returned refreshBefore time to avoid a delivery gap.'),
     }) as unknown as z.ZodObject<z.ZodRawShape>,
-    annotations: { title: 'Subscribe to MCP events', ...EXTERNAL },
+    annotations: { title: 'Subscribe to MCP events', ...EXTERNAL, destructiveHint: true },
     run: async (input, ctx) => {
       if (!ctx.hono)
         return textResult({ error: 'missing_context', message: 'Server context unavailable' }, true)
@@ -1971,7 +1971,7 @@ const notificationTools: McpTool[] = [
       payload: z.record(z.string(), z.unknown()).optional().describe('Content passed to the notification provider for the selected kind. For an alert, supply title and body, for example {"title":"Release ready","body":"Open the app for details"}.'),
       limit: z.number().int().positive().max(MAX_NOTIFICATION_TARGET_LIMIT).optional().describe(`Cap how many matching device registrations this send may select, up to ${MAX_NOTIFICATION_TARGET_LIMIT}. Omit to use normal audience selection without a caller-specified cap; delivery batching still applies.`),
     },
-    annotations: EXTERNAL,
+    annotations: { ...EXTERNAL, destructiveHint: true },
     request: input => ({ method: 'POST', path: '/notifications/send', body: compact(input) }),
   }),
   apiTool({
