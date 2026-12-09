@@ -9,6 +9,7 @@ import IconAlertCircle from '~icons/lucide/alert-circle'
 import IconChevronDown from '~icons/lucide/chevron-down'
 import IconInfo from '~icons/lucide/info'
 import { Bar } from '~/components/dashboard/lazyCharts'
+import PageHeader from '~/components/PageHeader.vue'
 import RefreshButton from '~/components/RefreshButton.vue'
 import Spinner from '~/components/Spinner.vue'
 import { buildDemoReleaseLive, formatLegacyPluginVersions, RELEASE_LIVE_POLL_INTERVAL_MS, useReleaseLive } from '~/composables/useReleaseLive'
@@ -26,10 +27,13 @@ const props = withDefaults(defineProps<{
   // Locks the panel to one channel (channel statistics page): the channel
   // picker is hidden and only that channel's deployments are offered.
   channelId?: number
+  // Optional page-level title rendered via the canonical PageHeader h1.
+  title?: string
 }>(), {
   forceDemo: false,
   dense: false,
   channelId: undefined,
+  title: undefined,
 })
 
 const emit = defineEmits<{
@@ -43,8 +47,8 @@ const isDark = useDark()
 const visibility = useDocumentVisibility()
 const now = useNow({ interval: 1000 })
 // Toolbar segments: a muted label plus a borderless native select and our own chevron.
-const segmentClass = 'relative flex flex-1 sm:flex-none items-center min-w-0 h-9 gap-1.5 pl-3 pr-7 text-xs font-medium rounded-md bg-white shadow-sm cursor-pointer focus-within:ring-2 focus-within:ring-primary/40 dark:bg-gray-700'
-const segmentSelectClass = 'min-w-0 sm:max-w-48 flex-1 appearance-none truncate bg-transparent p-0 border-0 text-xs font-medium text-gray-900 cursor-pointer focus:outline-none focus:ring-0 disabled:cursor-not-allowed dark:text-white'
+const segmentClass = 'relative flex flex-1 sm:flex-none items-center min-w-0 h-9 gap-1 pl-2.5 pr-6 text-xs font-medium rounded-md bg-white shadow-sm cursor-pointer focus-within:ring-2 focus-within:ring-primary/40 dark:bg-gray-700'
+const segmentSelectClass = 'min-w-0 sm:max-w-36 flex-1 sm:flex-none [field-sizing:content] appearance-none truncate bg-transparent p-0 border-0 text-xs font-medium text-gray-900 cursor-pointer focus:outline-none focus:ring-0 disabled:cursor-not-allowed dark:text-white'
 
 const route = useRoute()
 const router = useRouter()
@@ -404,46 +408,43 @@ watch(() => props.appId, () => {
 
 <template>
   <section class="flex flex-col" :class="dense ? 'gap-3' : 'gap-4'" data-testid="release-live">
-    <div class="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-      <div class="min-w-0">
-        <div class="flex flex-wrap items-center gap-2">
-          <!-- Dense pages already name this view in their tab, so the title goes. -->
-          <h2 v-if="!dense" class="text-base font-semibold text-slate-950 dark:text-white sm:text-lg">
-            {{ t('release-live-title') }}
-          </h2>
-          <span
-            class="inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-semibold uppercase rounded-full"
-            :class="isPolling ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'"
-          >
-            <span class="relative flex w-2 h-2">
-              <span v-if="isPolling" class="absolute inline-flex w-full h-full rounded-full opacity-75 animate-ping bg-emerald-400" />
-              <span class="relative inline-flex w-2 h-2 rounded-full" :class="isPolling ? 'bg-emerald-500' : 'bg-slate-400'" />
-            </span>
-            {{ isPolling ? t('release-live-live') : t('release-live-paused') }}
+    <PageHeader
+      :title="title || t('release-live-title')"
+      :size="title ? 'page' : 'section'"
+    >
+      <template #badges>
+        <span
+          class="inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-semibold uppercase rounded-full"
+          :class="isPolling ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'"
+        >
+          <span class="relative flex w-2 h-2">
+            <span v-if="isPolling" class="absolute inline-flex w-full h-full rounded-full opacity-75 animate-ping bg-emerald-400" />
+            <span class="relative inline-flex w-2 h-2 rounded-full" :class="isPolling ? 'bg-emerald-500' : 'bg-slate-400'" />
           </span>
-          <span
-            v-if="forceDemo"
-            class="px-2 py-0.5 text-[10px] font-semibold uppercase rounded border border-slate-300 bg-slate-100 text-slate-600 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300"
-          >
-            {{ t('demo') }}
-          </span>
-          <span
-            v-if="dense && secondsSinceUpdate !== null"
-            class="text-xs tabular-nums whitespace-nowrap text-slate-500 dark:text-slate-400"
-            :title="t('release-live-help', { seconds: RELEASE_LIVE_POLL_INTERVAL_MS / 1000 })"
-          >
-            {{ t('release-live-updated-ago', { seconds: secondsSinceUpdate }) }}
-          </span>
-        </div>
-        <p
-          v-if="!dense && secondsSinceUpdate !== null"
-          class="mt-1 text-xs tabular-nums text-slate-500 dark:text-slate-400"
+          {{ isPolling ? t('release-live-live') : t('release-live-paused') }}
+        </span>
+        <span
+          v-if="forceDemo"
+          class="px-2 py-0.5 text-[10px] font-semibold uppercase rounded border border-slate-300 bg-slate-100 text-slate-600 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300"
+        >
+          {{ t('demo') }}
+        </span>
+        <span
+          v-if="dense && secondsSinceUpdate !== null"
+          class="text-xs tabular-nums whitespace-nowrap text-slate-500 dark:text-slate-400"
           :title="t('release-live-help', { seconds: RELEASE_LIVE_POLL_INTERVAL_MS / 1000 })"
         >
           {{ t('release-live-updated-ago', { seconds: secondsSinceUpdate }) }}
-        </p>
-      </div>
-      <div class="flex flex-wrap items-center justify-end gap-2">
+        </span>
+      </template>
+      <p
+        v-if="!dense && secondsSinceUpdate !== null"
+        class="mt-1 text-xs tabular-nums text-slate-500 dark:text-slate-400"
+        :title="t('release-live-help', { seconds: RELEASE_LIVE_POLL_INTERVAL_MS / 1000 })"
+      >
+        {{ t('release-live-updated-ago', { seconds: secondsSinceUpdate }) }}
+      </p>
+      <template #actions>
         <!-- Page-level controls (alerts, period) sit on the same row. -->
         <slot name="actions" />
         <!-- Same gray toolbar as PeriodDaySelector on the other dashboard tabs. -->
@@ -461,7 +462,7 @@ watch(() => props.appId, () => {
                 {{ option.label }}
               </option>
             </select>
-            <IconChevronDown class="absolute w-3.5 h-3.5 -translate-y-1/2 pointer-events-none right-2 top-1/2 text-gray-400" aria-hidden="true" />
+            <IconChevronDown class="absolute w-3.5 h-3.5 -translate-y-1/2 pointer-events-none right-1.5 top-1/2 text-gray-400" aria-hidden="true" />
           </label>
           <label v-if="deploymentOptions.length" :class="segmentClass" data-testid="release-live-release-segment">
             <span class="hidden text-gray-500 shrink-0 sm:inline dark:text-gray-400">{{ t('release-live-select-release') }}</span>
@@ -479,7 +480,7 @@ watch(() => props.appId, () => {
                 {{ option.label }}
               </option>
             </select>
-            <IconChevronDown class="absolute w-3.5 h-3.5 -translate-y-1/2 pointer-events-none right-2 top-1/2 text-gray-400" aria-hidden="true" />
+            <IconChevronDown class="absolute w-3.5 h-3.5 -translate-y-1/2 pointer-events-none right-1.5 top-1/2 text-gray-400" aria-hidden="true" />
           </label>
           <RefreshButton
             size="sm"
@@ -490,8 +491,8 @@ watch(() => props.appId, () => {
             @click="refresh"
           />
         </div>
-      </div>
-    </div>
+      </template>
+    </PageHeader>
     <div v-if="loading && !live && !error" class="flex items-center justify-center h-48 bg-white border rounded-lg shadow-sm dark:bg-slate-800 border-slate-200 dark:border-slate-700">
       <Spinner size="w-10 h-10" />
     </div>

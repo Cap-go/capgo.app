@@ -16,6 +16,7 @@ import CancelPlanModal from '~/components/billing/CancelPlanModal.vue'
 import CardFormModal from '~/components/billing/CardFormModal.vue'
 import TrialPlanOfferModal from '~/components/billing/TrialPlanOfferModal.vue'
 import TrialPlanStartNowModal from '~/components/billing/TrialPlanStartNowModal.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import RbacPermissionOnlyModal from '~/components/RbacPermissionOnlyModal.vue'
 import { formatLocalDate } from '~/services/date'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
@@ -401,14 +402,10 @@ onMounted(async () => {
 <template>
   <div class="relative pb-8">
     <div class="flex flex-col gap-6 px-4 md:px-0">
-      <header>
-        <h1 class="text-2xl font-semibold text-slate-900 dark:text-white">
-          {{ t('billing-page-title') }}
-        </h1>
-        <p class="mt-1 text-sm text-slate-600 dark:text-slate-300">
-          {{ t('billing-page-desc') }}
-        </p>
-      </header>
+      <PageHeader
+        :title="t('billing-page-title')"
+        :description="t('billing-page-desc')"
+      />
 
       <div v-if="isLoading" class="flex justify-center py-16">
         <span class="d-loading d-loading-spinner d-loading-lg text-blue-500" />

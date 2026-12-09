@@ -15,6 +15,7 @@ import IconX from '~icons/lucide/x'
 import ChangelogDigestCard from '~/components/changelog/ChangelogDigestCard.vue'
 import ChangelogReleaseList from '~/components/changelog/ChangelogReleaseList.vue'
 import ChangelogTypeBadge from '~/components/changelog/ChangelogTypeBadge.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import Spinner from '~/components/Spinner.vue'
 import Tabs from '~/components/Tabs.vue'
 import {
@@ -304,18 +305,16 @@ function clearFilters() {
           </aside>
 
           <div class="flex min-w-0 flex-1 flex-col gap-5">
-            <header class="flex flex-col gap-1">
-              <h1 class="flex flex-wrap items-center gap-2 text-2xl font-bold text-slate-900 dark:text-white">
-                <IconPackage v-if="product === 'plugin'" class="h-6 w-6 text-slate-400" aria-hidden="true" />
-                {{ productTitle }}
-                <span v-if="data?.latest" class="rounded-full bg-slate-200/70 px-2.5 py-0.5 font-mono text-sm font-medium text-slate-700 dark:bg-white/10 dark:text-slate-200">
+            <PageHeader
+              :title="productTitle"
+              :description="product === 'plugin' && selectedPlugin ? selectedPlugin.description : t(`changelog-product-${product}-description`)"
+            >
+              <template v-if="data?.latest" #badges>
+                <span class="rounded-full bg-slate-200/70 px-2.5 py-0.5 font-mono text-sm font-medium text-slate-700 dark:bg-white/10 dark:text-slate-200">
                   v{{ data.latest }}
                 </span>
-              </h1>
-              <p class="text-sm text-slate-500 dark:text-slate-400">
-                {{ product === 'plugin' && selectedPlugin ? selectedPlugin.description : t(`changelog-product-${product}-description`) }}
-              </p>
-            </header>
+              </template>
+            </PageHeader>
 
             <form v-if="product === 'dependency'" class="flex flex-col gap-2 sm:flex-row sm:items-end" @submit.prevent="setQuery({ repo: dependencyInput.trim(), since: null, to: null })">
               <div class="flex-1">

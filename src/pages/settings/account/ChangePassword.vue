@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import IconPassword from '~icons/heroicons/key'
 import FormField from '~/components/forms/FormField.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
@@ -471,9 +472,7 @@ async function submit(form: { current_password: string, password: string, passwo
       <form id="change-pass" novalidate @submit.prevent="onChangeSubmit">
         <!-- Panel body -->
         <div class="px-4 py-4 space-y-6 sm:px-0" :class="needsPasswordVerification ? 'md:pt-6' : 'md:py-0'">
-          <h2 class="mb-5 text-2xl font-bold dark:text-white text-slate-800">
-            {{ t('account-password-heading') }}
-          </h2>
+          <PageHeader :title="t('account-password-heading')" />
           <!-- Personal Info -->
           <section>
             <div class="mt-5 flex flex-col gap-4 sm:flex-row sm:flex-wrap">

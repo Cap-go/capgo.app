@@ -4,6 +4,7 @@ import { storeToRefs } from 'pinia'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import GroupsRbacManager from '~/components/organization/GroupsRbacManager.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import { checkPermissions } from '~/services/permissions'
 import { useDisplayStore } from '~/stores/display'
 import { useOrganizationStore } from '~/stores/organization'
@@ -38,12 +39,10 @@ const canShow = computed(() =>
       v-else-if="!isPermissionLoading"
       class="flex flex-col px-4 py-4 sm:px-0 md:py-0"
     >
-      <h2 class="text-2xl font-bold dark:text-white text-slate-800">
-        {{ t('groups') }}
-      </h2>
-      <p class="mt-2 text-sm text-slate-500">
-        {{ t('groups-unavailable') }}
-      </p>
+      <PageHeader
+        :title="t('groups')"
+        :description="t('groups-unavailable')"
+      />
     </div>
   </div>
 </template>

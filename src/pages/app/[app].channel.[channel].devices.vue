@@ -10,6 +10,7 @@ import IconAlertCircle from '~icons/lucide/alert-circle'
 import ChannelOverrideRetentionNotice from '~/components/ChannelOverrideRetentionNotice.vue'
 import EmptyState from '~/components/EmptyState.vue'
 import FormField from '~/components/forms/FormField.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import { useChannelRecord } from '~/composables/useChannelRecord'
 import { useDeviceDataCollection } from '~/composables/useDeviceDataCollection'
 import { invokeCapgoApi } from '~/services/capgoApi'
@@ -286,7 +287,7 @@ watch(() => route.path, async () => {
     <PageLoader v-if="loading" />
     <div v-else-if="channel">
       <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 overflow-y-auto sm:px-6 md:pt-6 lg:px-8 max-w-9xl max-h-fit">
-        <PageHeader size="lg" :title="t('devices')" />
+        <PageHeader :title="t('devices')" />
         <div class="flex flex-col overflow-hidden overflow-y-auto bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
           <DeviceTable v-if="hasDevices" :app-id="channel.version.app_id" :override-channel-id="channel.id" :channel="channel" :device-data-collection="deviceDataCollection" show-add-button @add-device="AddDevice" />
           <EmptyState

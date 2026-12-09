@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
+import PageHeader from '~/components/PageHeader.vue'
 import { useConsole } from '~/services/console'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
@@ -120,9 +121,7 @@ async function toggleEmailPref(key: EmailPreferenceKey) {
     <div class="flex flex-col pb-8 md:pb-0 grow">
       <!-- Panel body -->
       <div class="px-4 py-4 space-y-6 sm:px-0 md:py-0">
-        <h2 class="text-2xl font-bold dark:text-white text-slate-800">
-          {{ t('my-notifications') }}
-        </h2>
+        <PageHeader :title="t('my-notifications')" />
 
         <div class="w-full mx-auto dark:text-white">
           <!-- General Settings Section -->

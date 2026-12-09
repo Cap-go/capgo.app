@@ -14,6 +14,7 @@ import IconPencil from '~icons/heroicons/pencil'
 import IconPlus from '~icons/heroicons/plus'
 import IconTrash from '~icons/heroicons/trash'
 import IconX from '~icons/heroicons/x-circle'
+import PageHeader from '~/components/PageHeader.vue'
 import Spinner from '~/components/Spinner.vue'
 import WebhookDeliveryLog from '~/components/WebhookDeliveryLog.vue'
 import WebhookForm from '~/components/WebhookForm.vue'
@@ -319,25 +320,21 @@ function getWebhookDetailsId(webhookId: string) {
     <div class="flex flex-col h-full pb-8 md:pb-0 max-h-fit grow">
       <div class="px-4 py-4 space-y-6 sm:px-0 md:py-0">
         <!-- Header -->
-        <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h2 class="text-2xl font-bold dark:text-white text-slate-800">
-              {{ t('webhooks') }}
-            </h2>
-            <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-              {{ t('webhooks-description') }}
-            </p>
-          </div>
-          <button
-            v-if="canManageWebhooks"
-            type="button"
-            class="d-btn d-btn-primary gap-2"
-            @click="openCreateForm"
-          >
-            <IconPlus class="w-5 h-5" />
-            {{ t('add-webhook') }}
-          </button>
-        </div>
+        <PageHeader
+          :title="t('webhooks')"
+          :description="t('webhooks-description')"
+        >
+          <template v-if="canManageWebhooks" #actions>
+            <button
+              type="button"
+              class="d-btn d-btn-primary gap-2"
+              @click="openCreateForm"
+            >
+              <IconPlus class="w-5 h-5" />
+              {{ t('add-webhook') }}
+            </button>
+          </template>
+        </PageHeader>
 
         <!-- Loading State -->
         <div v-if="isLoading" class="flex items-center justify-center py-12">

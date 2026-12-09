@@ -4,6 +4,7 @@ import AppPageFrame from '~/components/dashboard/AppPageFrame.vue'
 import BuildSigningCredentials from '~/components/dashboard/BuildSigningCredentials.vue'
 import CodeSyncSettings from '~/components/dashboard/CodeSyncSettings.vue'
 import OtaKeyVault from '~/components/dashboard/OtaKeyVault.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import { useAppPage } from '~/composables/useAppPage'
 
 // Signing credentials and the OTA key vault live on their own Builds sub-tab
@@ -17,7 +18,8 @@ const { id, app, isLoading } = useAppPage({
 
 <template>
   <AppPageFrame :found="!!app" :loading="isLoading">
-    <div v-if="app && id" class="px-4 sm:px-0">
+    <div v-if="app && id" class="space-y-6 px-4 pt-4 sm:px-0 md:pt-0">
+      <PageHeader :title="t('build-credentials-tab')" />
       <BuildSigningCredentials :key="`credentials-${id}`" :app-id="id" />
       <OtaKeyVault :key="`ota-key-vault-${id}`" :app-id="id" />
       <CodeSyncSettings :key="`code-sync-${id}`" :app-id="id" />

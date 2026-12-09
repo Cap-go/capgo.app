@@ -3,6 +3,7 @@ import { storeToRefs } from 'pinia'
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import IconAlertCircle from '~icons/lucide/alert-circle'
+import PageHeader from '~/components/PageHeader.vue'
 import AuditLogTable from '~/components/tables/AuditLogTable.vue'
 import { useDisplayStore } from '~/stores/display'
 import { useOrganizationStore } from '~/stores/organization'
@@ -24,14 +25,11 @@ onMounted(async () => {
 <template>
   <div>
     <div v-if="currentOrganization || isLoading" class="flex flex-col h-full pb-8 md:pb-0 max-h-fit grow">
-      <div class="w-full px-4 pt-4 mb-5 sm:px-0 md:pt-0">
-        <h2 class="text-2xl font-bold dark:text-white text-slate-800">
-          {{ t('audit-logs') }}
-        </h2>
-        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-          {{ t('audit-logs-page-description') }}
-        </p>
-      </div>
+      <PageHeader
+        class="w-full px-4 pt-4 mb-5 sm:px-0 md:pt-0"
+        :title="t('audit-logs')"
+        :description="t('audit-logs-page-description')"
+      />
       <div class="overflow-hidden bg-white border shadow-sm md:rounded-xl border-slate-200 dark:border-white/10 dark:bg-slate-800/60">
         <div v-if="isLoading" class="flex items-center justify-center h-64">
           <Spinner size="w-6 h-6" class="text-blue-500" />

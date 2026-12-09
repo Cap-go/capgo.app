@@ -6,6 +6,7 @@ import { useRouter } from 'vue-router'
 import IconChevronRight from '~icons/lucide/chevron-right'
 import IconExternal from '~icons/lucide/external-link'
 import IconLogout from '~icons/lucide/log-out'
+import PageHeader from '~/components/PageHeader.vue'
 import { useAppNavigation } from '~/composables/useAppNavigation'
 import { TABBAR_KEYS } from '~/composables/useNativeChrome'
 import { useDialogV2Store } from '~/stores/dialogv2'
@@ -66,6 +67,7 @@ async function signOut() {
 <template>
   <div data-native-scroll data-test="more-page" class="h-full overflow-y-auto px-4 pt-4 pb-8 sm:px-6">
     <div class="mx-auto flex max-w-xl flex-col gap-4">
+      <PageHeader :title="t('more-menu')" />
       <button
         v-if="unspoofTab"
         type="button"

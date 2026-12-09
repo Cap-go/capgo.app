@@ -14,6 +14,7 @@ import IconExternalLink from '~icons/lucide/external-link'
 import AppPageNotFound from '~/components/dashboard/AppPageNotFound.vue'
 import ObserveViewSwitch from '~/components/observe/ObserveViewSwitch.vue'
 import PluginAdoptionPanel from '~/components/observe/PluginAdoptionPanel.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import { comparePackages, hasPlatformChecksumMetadataDrift } from '~/services/bundleCompatibility'
 import { dependencyDiffPath, expectedEventIds, groupCompatibilityEvents, loadStrategyGateContext, platformLabel } from '~/services/compatibilityEvents'
 import { getLocalConfig, useConsole } from '~/services/console'
@@ -671,7 +672,7 @@ watchEffect(async () => {
       <div>
         <div class="w-full h-full px-4 pt-4 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-6 lg:px-8 max-w-9xl max-h-fit">
           <div class="flex flex-col gap-5">
-            <PageHeader size="lg" :title="t('compatibility')" />
+            <PageHeader :title="t('compatibility')" :docs-url="compatDocsUrl" />
             <div class="flex flex-wrap items-center justify-between gap-3">
               <ObserveViewSwitch v-if="app" page="compatibility" :model-value="compatibilityView" />
               <label v-if="compatibilityView === 'events'" class="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">

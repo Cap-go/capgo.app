@@ -7,6 +7,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import IconAlertCircle from '~icons/lucide/alert-circle'
 import EmptyState from '~/components/EmptyState.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import { BUNDLE_SUMMARY_COLUMNS } from '~/services/bundleColumns'
 import { getConsoleApiHost, useConsole } from '~/services/console'
 import { formatBytes } from '~/services/conversion'
@@ -495,7 +496,6 @@ watch(
     <div v-else-if="version">
       <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 overflow-y-auto sm:px-6 md:pt-6 lg:px-8 max-w-9xl max-h-fit">
         <PageHeader
-          size="lg"
           :title="t('manifest')"
           :description="t('manifest-description')"
         />

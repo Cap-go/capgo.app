@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import AppPageFrame from '~/components/dashboard/AppPageFrame.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import { useAppPage } from '~/composables/useAppPage'
 
 // The build history table (with build details, the setup flow and next steps)
@@ -15,7 +16,7 @@ const { id, app, isLoading } = useAppPage({
 <template>
   <AppPageFrame :found="!!app" :loading="isLoading">
     <div v-if="app && id" class="space-y-5">
-      <PageHeader size="lg" :title="t('build-history-tab')" class="px-4 pt-4 sm:px-0 md:pt-0" />
+      <PageHeader :title="t('build-history-tab')" class="px-4 pt-4 sm:px-0 md:pt-0" />
       <BuildTable :key="`history-${id}`" :app-id="id" />
     </div>
   </AppPageFrame>

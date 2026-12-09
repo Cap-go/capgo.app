@@ -14,6 +14,7 @@ import IconAlertCircle from '~icons/lucide/alert-circle'
 import PackageChangelogLink from '~/components/changelog/PackageChangelogLink.vue'
 import EmptyState from '~/components/EmptyState.vue'
 import FormField from '~/components/forms/FormField.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import { BUNDLE_SUMMARY_COLUMNS } from '~/services/bundleColumns'
 import { comparePackages, hasPlatformChecksumMetadataDrift, summarizeCompatibility } from '~/services/bundleCompatibility'
 import { fetchPlugins } from '~/services/changelog'
@@ -491,7 +492,6 @@ watch(bundleRouteKey, async (key) => {
     <div v-else-if="version">
       <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 overflow-y-auto sm:px-6 md:pt-6 lg:px-8 max-w-9xl max-h-fit">
         <PageHeader
-          size="lg"
           :title="t('native-dependencies')"
           :description="t('native-dependencies-description')"
         />

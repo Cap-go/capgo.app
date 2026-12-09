@@ -18,10 +18,12 @@ import AppPageNotFound from '~/components/dashboard/AppPageNotFound.vue'
 import { Bar } from '~/components/dashboard/lazyCharts'
 import PeriodDaySelector from '~/components/dashboard/PeriodDaySelector.vue'
 import InfoPopover from '~/components/InfoPopover.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import { usePeriodDaysQuery } from '~/composables/usePeriodDaysQuery'
 import { getConsoleApiHost, useConsole } from '~/services/console'
 import { formatLocalDateShort, formatLocalDateTime } from '~/services/date'
 import { formatNumberValue } from '~/services/formatLocale'
+import { LOG_DEBUGGING_DOC_BASE } from '~/services/logDocLinks'
 import { actionToFilter, updaterFailureCategory, updaterFailureHelpKey, updaterInsightActions } from '~/services/statsActions'
 import { useDisplayStore } from '~/stores/display'
 
@@ -424,7 +426,7 @@ watch(() => [
     <PageLoader v-if="isLoading" />
     <div v-else-if="app" class="w-full h-full px-4 pt-4 mx-auto mb-8 sm:px-6 md:pt-6 lg:px-8 max-w-9xl max-h-fit">
       <div class="flex flex-col gap-5">
-        <PageHeader size="lg" :title="t('observe-tab-errors')">
+        <PageHeader :title="t('observe-tab-errors')" :docs-url="LOG_DEBUGGING_DOC_BASE">
           <p
             class="mt-1 text-sm text-slate-500 dark:text-slate-400"
             data-testid="observe-period-labels"

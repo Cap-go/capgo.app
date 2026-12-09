@@ -14,6 +14,7 @@ import IconLock from '~icons/heroicons/lock-closed'
 import IconShield from '~icons/heroicons/shield-check'
 import IconUser from '~icons/heroicons/user'
 import SsoConfiguration from '~/components/organizations/SsoConfiguration.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { getCurrentPlanNameOrg, useConsole } from '~/services/console'
 import { FunctionsHttpError } from '~/services/consoleClient'
@@ -1052,14 +1053,10 @@ onMounted(async () => {
   <div>
     <div class="flex flex-col h-full pb-8 md:pb-0 max-h-fit grow">
       <div class="px-4 py-4 space-y-6 sm:px-0 md:py-0">
-        <div>
-          <h2 class="text-2xl font-bold dark:text-white text-slate-800">
-            {{ t('security-settings') }}
-          </h2>
-          <p class="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            {{ t('security-settings-description') }}
-          </p>
-        </div>
+        <PageHeader
+          :title="t('security-settings')"
+          :description="t('security-settings-description')"
+        />
 
         <!-- Loading state -->
         <div v-if="isLoading" class="flex items-center justify-center py-12">

@@ -17,6 +17,7 @@ import EmbeddedCheckoutModal from '~/components/billing/EmbeddedCheckoutModal.vu
 import TrialPlanOfferModal from '~/components/billing/TrialPlanOfferModal.vue'
 import CreditsOnlyTip from '~/components/CreditsOnlyTip.vue'
 import FormField from '~/components/forms/FormField.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import RbacPermissionOnlyModal from '~/components/RbacPermissionOnlyModal.vue'
 import { getCreditPricingSteps, useConsole } from '~/services/console'
 import { creditPricedMetrics, creditPricingMetricOrder, formatCreditPricingPrice, formatCreditPricingTierLabel } from '~/services/creditPricing'
@@ -911,7 +912,8 @@ watch(() => currentOrganization.value?.gid, async (newOrgId: string | undefined,
 </script>
 
 <template>
-  <div class="relative space-y-8 px-4 pt-6 pb-6 mx-auto max-w-7xl lg:px-8 sm:px-6">
+  <div class="relative space-y-6 px-4 pt-4 pb-8 sm:px-0 md:pt-0">
+    <PageHeader :title="t('credits')" />
     <div
       v-if="hasReadBillingAccess"
       class="space-y-8"

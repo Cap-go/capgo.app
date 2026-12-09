@@ -14,6 +14,7 @@ import IconDown from '~icons/material-symbols/keyboard-arrow-down-rounded'
 import ChangelogUpdateBadge from '~/components/changelog/ChangelogUpdateBadge.vue'
 import ChannelOverrideRetentionNotice from '~/components/ChannelOverrideRetentionNotice.vue'
 import EmptyState from '~/components/EmptyState.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import { useDeviceDataCollection } from '~/composables/useDeviceDataCollection'
 import { useDeviceUpdateFormat } from '~/composables/useDeviceUpdateFormat'
 import { getConsoleApiHost, useConsole } from '~/services/console'
@@ -480,7 +481,7 @@ async function copyCurlCommand() {
           <br>
           {{ t('device-injected-2') }}
         </div>
-        <PageHeader size="lg" :title="device.custom_id || device.device_id">
+        <PageHeader :title="device.custom_id || device.device_id">
           <div class="mt-1" data-test="device-summary">
             <p class="text-sm text-slate-600 dark:text-slate-300">
               {{ deviceSummary }}

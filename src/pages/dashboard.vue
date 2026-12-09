@@ -10,6 +10,7 @@ import IconTimer from '~icons/lucide/timer'
 import DeliveryLatencyPanel from '~/components/dashboard/DeliveryLatencyPanel.vue'
 import OrgNativeBuildStatsPanel from '~/components/dashboard/OrgNativeBuildStatsPanel.vue'
 import OrgNotificationStatsPanel from '~/components/dashboard/OrgNotificationStatsPanel.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import Tabs from '~/components/Tabs.vue'
 import { useDashboardAppsStore } from '~/stores/dashboardApps'
 import { useDisplayStore } from '~/stores/display'
@@ -97,10 +98,10 @@ function handleTab(key: string) {
         <TrialBanner v-if="!lacksSecurityAccess" />
 
         <div :class="{ 'blur-sm pointer-events-none select-none': shouldBlurContent }">
-          <Usage
-            v-if="!lacksSecurityAccess && activeTab === 'usage'"
-            :force-demo="paymentFailed"
-          />
+          <div v-if="!lacksSecurityAccess && activeTab === 'usage'" class="space-y-4">
+            <PageHeader :title="t('dashboard-tab-usage')" />
+            <Usage :force-demo="paymentFailed" />
+          </div>
 
           <div v-else-if="!lacksSecurityAccess && activeTab === 'builds'" class="mb-6">
             <OrgNativeBuildStatsPanel

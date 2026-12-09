@@ -3,7 +3,7 @@ import type { AppAdvisoryFeedResponse } from '~/services/securityUpdates'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import IconMail from '~icons/lucide/mail'
-import IconShieldAlert from '~icons/lucide/shield-alert'
+import PageHeader from '~/components/PageHeader.vue'
 import SecurityAdvisoryMatchCard from '~/components/security/SecurityAdvisoryMatchCard.vue'
 import { formatLocalDateTime } from '~/services/date'
 import { fetchSecurityUpdatesFeed } from '~/services/securityUpdates'
@@ -60,17 +60,10 @@ watch(() => props.appId, () => {
 
 <template>
   <section class="space-y-6 px-4 py-4 sm:px-0 md:py-0" data-testid="security-updates-feed">
-    <header class="space-y-2">
-      <div class="flex items-center gap-2 text-slate-900 dark:text-white">
-        <IconShieldAlert class="h-6 w-6 text-azure-500" aria-hidden="true" />
-        <h2 class="text-2xl font-bold">
-          {{ t('security-updates-title') }}
-        </h2>
-      </div>
-      <p class="max-w-3xl text-sm text-slate-600 dark:text-slate-300">
-        {{ t('security-updates-intro') }}
-      </p>
-    </header>
+    <PageHeader
+      :title="t('security-updates-title')"
+      :description="t('security-updates-intro')"
+    />
 
     <div v-if="isLoading" class="d-skeleton h-40 w-full rounded-xl" role="status" :aria-label="t('loading')" />
 

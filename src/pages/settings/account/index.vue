@@ -12,6 +12,7 @@ import IconFlag from '~icons/heroicons/flag'
 import IconName from '~icons/heroicons/user'
 import GitHubProfileDialog from '~/components/dashboard/GitHubProfileDialog.vue'
 import FormField from '~/components/forms/FormField.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
 import { getCurrentPlanNameOrg, isPayingOrg, useConsole } from '~/services/console'
 import { getRecentEmailOtpVerification } from '~/services/emailOtp'
@@ -605,12 +606,10 @@ onMounted(async () => {
       <form id="update-account" novalidate @submit.prevent="onSubmit">
         <!-- Panel body -->
         <div class="px-4 py-4 space-y-6 sm:px-0 md:py-0">
-          <h2 class="mb-5 text-2xl font-bold dark:text-white text-slate-800">
-            {{ t('personal-information') }}
-          </h2>
-          <div class="dark:text-gray-100">
-            {{ t('you-can-change-your-') }}
-          </div>
+          <PageHeader
+            :title="t('personal-information')"
+            :description="t('you-can-change-your-')"
+          />
           <!-- Picture -->
           <section>
             <div class="flex items-center">

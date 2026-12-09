@@ -8,6 +8,7 @@ import { provideChartCardCompact } from '~/components/dashboard/chartCardDensity
 import DeploymentStatsCard from '~/components/dashboard/DeploymentStatsCard.vue'
 import UpdateStatsCard from '~/components/dashboard/UpdateStatsCard.vue'
 import Usage from '~/components/dashboard/Usage.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import { useAppPage } from '~/composables/useAppPage'
 import { fetchAppChartRefreshState } from '~/services/dashboardRefresh'
 
@@ -49,7 +50,7 @@ watch(id, async (appId) => {
 <template>
   <AppPageFrame :found="!!app" :loading="isLoading">
     <div v-if="id" class="px-4 pt-4 space-y-5 sm:px-0 md:pt-0">
-      <PageHeader size="lg" :title="t('usage')" />
+      <PageHeader :title="t('usage')" />
       <Usage
         ref="usageComponent"
         :app-id="id"

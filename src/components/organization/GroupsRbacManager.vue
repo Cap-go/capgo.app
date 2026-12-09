@@ -8,6 +8,7 @@ import { toast } from 'vue-sonner'
 import IconTrash from '~icons/heroicons/trash'
 import IconWrench from '~icons/heroicons/wrench'
 import DataTable from '~/components/DataTable.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import { getCapgoApiErrorCode, invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
 import { FunctionsHttpError } from '~/services/consoleClient'
@@ -354,11 +355,10 @@ async function reload() {
 <template>
   <div>
     <div class="flex flex-col h-full pb-8 md:pb-0 max-h-fit grow">
-      <div class="flex justify-between gap-3 w-full px-4 pt-4 mb-5 sm:px-0 md:pt-0">
-        <h2 class="text-2xl font-bold dark:text-white text-slate-800">
-          {{ t('groups') }}
-        </h2>
-      </div>
+      <PageHeader
+        class="w-full px-4 pt-4 mb-5 sm:px-0 md:pt-0"
+        :title="t('groups')"
+      />
       <div class="overflow-hidden bg-white border shadow-sm md:rounded-xl border-slate-200 dark:border-white/10 dark:bg-slate-800/60">
         <DataTable
           v-model:columns="columns"

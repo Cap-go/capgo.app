@@ -15,6 +15,7 @@ import IconWrench from '~icons/heroicons/wrench'
 import RoleCapabilitiesHint from '~/components/forms/RoleCapabilitiesHint.vue'
 import RoleSelect from '~/components/forms/RoleSelect.vue'
 import SearchInput from '~/components/forms/SearchInput.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { getConsoleApiHost, useConsole } from '~/services/console'
@@ -1556,14 +1557,11 @@ async function handleInviteNewUserSubmit() {
 <template>
   <div>
     <div class="flex flex-col h-full pb-8 md:pb-0 max-h-fit grow">
-      <div class="w-full px-4 pt-4 mb-5 sm:px-0 md:pt-0">
-        <h2 class="text-2xl font-bold dark:text-white text-slate-800">
-          {{ t('members') }}
-        </h2>
-        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-          {{ t('members-page-description') }}
-        </p>
-      </div>
+      <PageHeader
+        class="w-full px-4 pt-4 mb-5 sm:px-0 md:pt-0"
+        :title="t('members')"
+        :description="t('members-page-description')"
+      />
       <div class="overflow-hidden bg-white border shadow-sm md:rounded-xl border-slate-200 dark:border-white/10 dark:bg-slate-800/60">
         <DataTable
           v-model:columns="columns"

@@ -19,6 +19,7 @@ import IconExternalLink from '~icons/lucide/external-link'
 import IconDown from '~icons/material-symbols/keyboard-arrow-down-rounded'
 import EmptyState from '~/components/EmptyState.vue'
 import FormField from '~/components/forms/FormField.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import { confirmChannelChange } from '~/composables/useChannelChangeConfirm'
 import { useChannelRecord } from '~/composables/useChannelRecord'
 import { BUNDLE_PICKER_COLUMNS } from '~/services/bundleColumns'
@@ -1553,7 +1554,7 @@ async function copyCurlCommand() {
     <PageLoader v-if="loading" />
     <div v-else-if="channel">
       <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 sm:px-6 md:pt-6 lg:px-8 max-w-9xl max-h-fit">
-        <PageHeader size="lg" :title="channel.name">
+        <PageHeader :title="channel.name">
           <div class="mt-1" data-test="channel-summary">
             <p v-if="channelPaused" class="text-sm font-medium text-amber-800 dark:text-amber-200" data-test="channel-summary-paused">
               {{ t('channel-summary-paused') }}

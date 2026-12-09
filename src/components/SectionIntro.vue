@@ -6,6 +6,7 @@ import { useRoute } from 'vue-router'
 import IconExternal from '~icons/heroicons/arrow-top-right-on-square'
 import IconInfo from '~icons/heroicons/information-circle'
 import IconClose from '~icons/heroicons/x-mark'
+import PageHeader from '~/components/PageHeader.vue'
 
 type Section = 'apps' | 'bundles' | 'channels' | 'devices' | 'builds' | 'apikeys'
 
@@ -40,9 +41,6 @@ const flowSteps = [
 
 const appRouteSegment = computed(() => route.path.match(/^\/app\/([^/]+)/)?.[1] ?? '')
 const showFlow = computed(() => !!appRouteSegment.value && flowSteps.some(step => step.section === props.section))
-// Top-level pages already carry their title in the navbar; app pages only show
-// a breadcrumb there, so they get a real heading here.
-const showHeading = computed(() => !!appRouteSegment.value)
 
 // The explanation is for people learning the console, not for daily users.
 // It shows until dismissed once per section, then collapses to a
@@ -67,48 +65,46 @@ function dismiss() {
     :aria-label="t(config.title)"
     data-test="section-intro"
   >
-    <div class="flex flex-wrap items-center gap-x-3 gap-y-3">
-      <h1 v-if="showHeading" class="sr-only lg:not-sr-only text-xl font-semibold tracking-tight text-slate-900 first-letter:uppercase dark:text-white">
-        {{ t(config.title) }}
-      </h1>
-      <button
-        v-if="!hideExplanation && !open"
-        type="button"
-        class="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-full ring-1 ring-slate-300 text-slate-600 hover:bg-white hover:text-slate-900 dark:ring-white/15 dark:text-slate-300 dark:hover:bg-white/5 dark:hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500"
-        :aria-expanded="false"
-        :aria-controls="`section-intro-${section}`"
-        data-test="section-intro-toggle"
-        @click="open = true"
-      >
-        <IconInfo class="w-4 h-4" aria-hidden="true" />
-        {{ t(`section-intro-question-${section}`) }}
-      </button>
-      <!-- Hidden explanation (e.g. channels has its own empty-state intro): keep the question as a docs link. -->
-      <a
-        v-else-if="hideExplanation"
-        :href="config.docs"
-        target="_blank"
-        rel="noopener noreferrer"
-        class="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-full ring-1 ring-slate-300 text-slate-600 hover:bg-white hover:text-slate-900 dark:ring-white/15 dark:text-slate-300 dark:hover:bg-white/5 dark:hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500"
-        data-test="section-intro-docs-link"
-      >
-        <IconInfo class="w-4 h-4" aria-hidden="true" />
-        {{ t(`section-intro-question-${section}`) }}
-        <IconExternal class="w-3 h-3" aria-hidden="true" />
-        <span class="sr-only">({{ t('open-in-new-tab') }})</span>
-      </a>
-      <!-- Page-level controls share the title row instead of adding a row of their own. -->
-      <div v-if="$slots.actions" class="w-full sm:w-auto sm:ml-auto">
+    <PageHeader :title="t(config.title)">
+      <template #badges>
+        <button
+          v-if="!hideExplanation && !open"
+          type="button"
+          class="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-full ring-1 ring-slate-300 text-slate-600 hover:bg-white hover:text-slate-900 dark:ring-white/15 dark:text-slate-300 dark:hover:bg-white/5 dark:hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500"
+          :aria-expanded="false"
+          :aria-controls="`section-intro-${section}`"
+          data-test="section-intro-toggle"
+          @click="open = true"
+        >
+          <IconInfo class="w-4 h-4" aria-hidden="true" />
+          {{ t(`section-intro-question-${section}`) }}
+        </button>
+        <!-- Hidden explanation (e.g. channels has its own empty-state intro): keep the question as a docs link. -->
+        <a
+          v-else-if="hideExplanation"
+          :href="config.docs"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-full ring-1 ring-slate-300 text-slate-600 hover:bg-white hover:text-slate-900 dark:ring-white/15 dark:text-slate-300 dark:hover:bg-white/5 dark:hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500"
+          data-test="section-intro-docs-link"
+        >
+          <IconInfo class="w-4 h-4" aria-hidden="true" />
+          {{ t(`section-intro-question-${section}`) }}
+          <IconExternal class="w-3 h-3" aria-hidden="true" />
+          <span class="sr-only">({{ t('open-in-new-tab') }})</span>
+        </a>
+      </template>
+      <template v-if="$slots.actions" #actions>
         <slot name="actions" />
-      </div>
-    </div>
+      </template>
+    </PageHeader>
 
     <!-- Dismissible callout: the close button is the standard corner "×". -->
     <div
       v-if="(!hideExplanation && open) || (hideExplanation && showFlow)"
       :id="`section-intro-${section}`"
-      class="relative flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between"
-      :class="[hideExplanation ? 'mt-3' : 'p-4 pr-12 rounded-xl bg-white ring-1 ring-slate-200 dark:bg-white/[0.03] dark:ring-white/10', { 'lg:mt-3': showHeading }]"
+      class="relative mt-3 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between"
+      :class="hideExplanation ? '' : 'p-4 pr-12 rounded-xl bg-white ring-1 ring-slate-200 dark:bg-white/[0.03] dark:ring-white/10'"
     >
       <div v-if="!hideExplanation" class="min-w-0">
         <p class="text-xs font-semibold tracking-wide uppercase text-slate-500 dark:text-slate-400">

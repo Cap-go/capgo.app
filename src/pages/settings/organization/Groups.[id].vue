@@ -14,6 +14,7 @@ import IconUsers from '~icons/heroicons/users'
 import DataTable from '~/components/DataTable.vue'
 import RoleCapabilitiesHint from '~/components/forms/RoleCapabilitiesHint.vue'
 import SearchInput from '~/components/forms/SearchInput.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import { useConsole } from '~/services/console'
 import { checkPermissions } from '~/services/permissions'
 import { fetchSsoManagedAccess } from '~/services/ssoManaged'
@@ -798,12 +799,10 @@ async function removeMemberFromGroup(userId: string) {
       v-else-if="!canShow || !canManage"
       class="flex flex-col px-4 py-4 sm:px-0 md:py-0"
     >
-      <h2 class="text-2xl font-bold dark:text-white text-slate-800">
-        {{ t('groups') }}
-      </h2>
-      <p class="mt-2 text-sm text-slate-500">
-        {{ t('groups-unavailable') }}
-      </p>
+      <PageHeader
+        :title="t('groups')"
+        :description="t('groups-unavailable')"
+      />
     </div>
 
     <div v-else>
@@ -825,9 +824,10 @@ async function removeMemberFromGroup(userId: string) {
 
         <!-- Create / Edit mode -->
         <template v-else-if="isCreateMode || group">
-          <h1 class="mb-6 text-2xl font-bold dark:text-white text-slate-800">
-            {{ isCreateMode ? t('create-group') : group!.name }}
-          </h1>
+          <PageHeader
+            class="mb-6"
+            :title="isCreateMode ? t('create-group') : group!.name"
+          />
 
           <!-- Group information -->
           <section class="mb-8">

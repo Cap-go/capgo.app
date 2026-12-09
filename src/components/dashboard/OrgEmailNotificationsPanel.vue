@@ -4,6 +4,7 @@ import { storeToRefs } from 'pinia'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
+import PageHeader from '~/components/PageHeader.vue'
 import { useConsole } from '~/services/console'
 import { checkPermissions } from '~/services/permissions'
 import { useOrganizationStore } from '~/stores/organization'
@@ -109,13 +110,11 @@ async function toggleEmailPref(key: EmailPreferenceKey) {
 <template>
   <div class="flex flex-col pb-8 md:pb-0 grow">
     <div :class="embedded ? 'p-6 space-y-6' : 'px-4 py-4 space-y-6 sm:px-0 md:py-0'">
-      <h2 class="text-2xl font-bold dark:text-white text-slate-800">
-        {{ t('org-notifications-title') }}
-      </h2>
-
-      <p class="text-sm text-slate-600 dark:text-slate-400">
-        {{ t('org-notifications-description') }}
-      </p>
+      <PageHeader
+        :size="embedded ? 'section' : 'page'"
+        :title="t('org-notifications-title')"
+        :description="t('org-notifications-description')"
+      />
 
       <div class="w-full mx-auto dark:text-white">
         <h3 class="text-lg font-semibold mb-4 dark:text-white text-slate-700">

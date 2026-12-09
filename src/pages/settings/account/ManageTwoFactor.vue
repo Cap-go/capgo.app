@@ -4,6 +4,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
+import PageHeader from '~/components/PageHeader.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
 import { useConsole } from '~/services/console'
 import { formatLocalDate } from '~/services/date'
@@ -429,9 +430,7 @@ onBeforeUnmount(async () => {
   <div>
     <div class="flex flex-col h-full pb-8 md:pb-0 max-h-fit grow">
       <div class="px-4 py-4 space-y-6 sm:px-0 md:py-0">
-        <h2 class="mb-5 text-2xl font-bold dark:text-white text-slate-800">
-          {{ t('manage-2fa') }}
-        </h2>
+        <PageHeader :title="t('manage-2fa')" />
 
         <!-- Loading -->
         <div v-if="isLoading" class="flex items-center justify-center py-12">

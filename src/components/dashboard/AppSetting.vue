@@ -19,6 +19,7 @@ import AppServingRegions from '~/components/dashboard/AppServingRegions.vue'
 import AppSetupGuides from '~/components/dashboard/AppSetupGuides.vue'
 import FormCheckbox from '~/components/forms/FormCheckbox.vue'
 import FormField from '~/components/forms/FormField.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import Toggle from '~/components/Toggle.vue'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
@@ -1537,14 +1538,10 @@ async function transferAppOwnership() {
     <form id="update-app" novalidate @submit.prevent="onSubmit">
       <!-- Panel body -->
       <div class="px-4 py-4 space-y-6 sm:px-0 md:py-0">
-        <div class="space-y-1">
-          <h2 class="text-2xl font-bold dark:text-white text-slate-800">
-            {{ t('app-info') }}
-          </h2>
-          <p class="text-sm text-slate-600 dark:text-slate-400">
-            {{ t('app-info-desc') }}
-          </p>
-        </div>
+        <PageHeader
+          :title="t('app-info')"
+          :description="t('app-info-desc')"
+        />
         <!-- Picture -->
         <section>
           <div class="flex items-center">

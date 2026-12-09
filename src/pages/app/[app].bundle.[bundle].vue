@@ -20,6 +20,7 @@ import IconPencil from '~icons/lucide/pencil'
 import ChangelogUpdateBadge from '~/components/changelog/ChangelogUpdateBadge.vue'
 import EmptyState from '~/components/EmptyState.vue'
 import FormField from '~/components/forms/FormField.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import { confirmChannelChange } from '~/composables/useChannelChangeConfirm'
 import { BUNDLE_SUMMARY_COLUMNS } from '~/services/bundleColumns'
 import { fetchLinkedChannelsForVersion, formatLinkedChannel, unlinkLinkedChannels } from '~/services/bundleLinkedChannels'
@@ -912,7 +913,7 @@ async function deleteBundle() {
     <div v-else-if="version">
       <div id="devices">
         <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 overflow-y-auto sm:px-6 md:pt-6 lg:px-8 max-w-9xl max-h-fit">
-          <PageHeader size="lg" :title="version.name">
+          <PageHeader :title="version.name">
             <!-- Where this bundle is live, before the technical details. -->
             <div class="mt-1" data-test="bundle-summary">
               <p v-if="liveChannels.length" class="text-sm text-slate-600 dark:text-slate-300">

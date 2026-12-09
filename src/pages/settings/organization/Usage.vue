@@ -8,6 +8,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import CreditsCta from '~/components/CreditsCta.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import PageLoader from '~/components/PageLoader.vue'
 import { calculateCreditCost, getCreditPricingSteps, getCurrentPlanNameOrg, getOrgStorageUsage, getOrgTerminalTimeUnit, getPlans, getPlanUsagePercent, getUsageCreditDeductions } from '~/services/console'
 import { bytesToGb } from '~/services/conversion'
@@ -480,31 +481,27 @@ function nextRunDate() {
   <div class="flex flex-col px-4 pt-4 pb-8 sm:px-0 md:pt-0">
     <div v-if="!isLoading" class="flex flex-col w-full">
       <!-- Header -->
-      <div class="flex flex-col justify-between gap-4 mb-8 md:flex-row md:items-center shrink-0">
-        <div>
-          <h1 class="text-3xl font-bold text-gray-900 dark:text-white">
-            {{ t('usage') }}
-          </h1>
-          <div class="flex items-center gap-3 mt-1 text-sm text-gray-500 dark:text-gray-400">
-            <div class="flex gap-1.5 items-center">
-              <div class="w-1.5 h-1.5 bg-green-500 rounded-full" />
-              {{ lastRunDate() }}
-            </div>
-            <span class="text-gray-300 dark:text-gray-600">•</span>
-            <div class="flex gap-1.5 items-center">
-              <div class="w-1.5 h-1.5 bg-blue-500 rounded-full" />
-              {{ nextRunDate() }}
-            </div>
+      <PageHeader :title="t('usage')" class="mb-6 shrink-0">
+        <div class="flex flex-wrap items-center gap-3 mt-1 text-sm text-slate-500 dark:text-slate-400">
+          <div class="flex gap-1.5 items-center">
+            <div class="w-1.5 h-1.5 bg-green-500 rounded-full" />
+            {{ lastRunDate() }}
+          </div>
+          <span class="text-slate-300 dark:text-slate-600">•</span>
+          <div class="flex gap-1.5 items-center">
+            <div class="w-1.5 h-1.5 bg-blue-500 rounded-full" />
+            {{ nextRunDate() }}
           </div>
         </div>
-
-        <div class="flex gap-2 items-center py-1.5 px-3 text-sm bg-white rounded-lg border border-slate-200 shadow-sm dark:bg-slate-800/60 dark:border-white/10">
-          <span class="text-gray-500 dark:text-gray-400">{{ t('billing-cycle') }}:</span>
-          <span class="font-medium text-gray-900 dark:text-white">{{ planUsage?.cycle.subscription_anchor_start }}</span>
-          <span class="text-gray-400">→</span>
-          <span class="font-medium text-gray-900 dark:text-white">{{ planUsage?.cycle.subscription_anchor_end }}</span>
-        </div>
-      </div>
+        <template #actions>
+          <div class="flex gap-2 items-center py-1.5 px-3 text-sm bg-white rounded-lg border border-slate-200 shadow-sm dark:bg-slate-800/60 dark:border-white/10">
+            <span class="text-slate-500 dark:text-slate-400">{{ t('billing-cycle') }}:</span>
+            <span class="font-medium text-slate-900 dark:text-white">{{ planUsage?.cycle.subscription_anchor_start }}</span>
+            <span class="text-slate-400">→</span>
+            <span class="font-medium text-slate-900 dark:text-white">{{ planUsage?.cycle.subscription_anchor_end }}</span>
+          </div>
+        </template>
+      </PageHeader>
 
       <!-- Plan & Cost Overview -->
       <div class="grid grid-cols-1 gap-6 mb-8 lg:grid-cols-3 shrink-0">

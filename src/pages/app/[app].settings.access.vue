@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import AppPageFrame from '~/components/dashboard/AppPageFrame.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import AccessTable from '~/components/tables/AccessTable.vue'
 import { useAppPage } from '~/composables/useAppPage'
 
@@ -14,7 +15,7 @@ const { id, app, isLoading } = useAppPage({
 <template>
   <AppPageFrame :found="!!app" :loading="isLoading">
     <div class="space-y-5">
-      <PageHeader size="lg" :title="t('app-access-control')" class="px-4 pt-4 sm:px-0 md:pt-0" />
+      <PageHeader :title="t('app-access-control')" class="px-4 pt-4 sm:px-0 md:pt-0" />
       <AccessTable :app-id="id" />
     </div>
   </AppPageFrame>

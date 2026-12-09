@@ -718,7 +718,6 @@ watch(activeNotificationTab, () => {
     <div v-if="app || isLoading">
       <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-6 overflow-y-auto sm:px-6 md:pt-6 lg:px-8 max-w-9xl max-h-fit">
         <PageHeader
-          size="lg"
           :title="t('notification-title')"
           :description="t('notification-beta-description')"
         >
