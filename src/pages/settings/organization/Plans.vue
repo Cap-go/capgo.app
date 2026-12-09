@@ -15,6 +15,7 @@ import CreditsOnlyTip from '~/components/CreditsOnlyTip.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import RbacPermissionOnlyModal from '~/components/RbacPermissionOnlyModal.vue'
 import { useBillingPaidAt } from '~/composables/useBillingPaidAt'
+import { confirmBankTransfer } from '~/services/bankTransferConfirm'
 import { getCreditPricingSteps, getCurrentPlanNameOrg } from '~/services/console'
 import { ENTERPRISE_MAU_STOPS, formatMau, getOrgExtraMau, quoteEnterpriseScale } from '~/services/enterpriseScale'
 import { formatNumberValue, getFormatLocale } from '~/services/formatLocale'
@@ -35,6 +36,7 @@ import { useOrganizationStore } from '~/stores/organization'
 import { PLAN_CHECKOUT_PARAM, readPlanCheckoutParam } from '~/utils/billingDeepLinks'
 import { hasPlansAnnualPaygClarityTreatment } from '~/utils/onboardingABTests'
 import { isCreditsOnlyOrg } from '~/utils/organizationBilling'
+import { BANK_TRANSFER_DAYS_UNTIL_DUE, isBankTransferCurrency } from '../../../../supabase/functions/shared/bank-transfer'
 
 const { t } = useI18n()
 const mainStore = useMainStore()
@@ -459,10 +461,15 @@ function showBankTransfer(plan: Plan) {
   return isCheckoutYearly(plan) && !isMobile
 }
 
+// Same currency list as the server: Stripe only offers bank transfers in a few currencies.
+function bankTransferCurrencyUnavailable(plan: Plan) {
+  return pricesReady.value && !isBankTransferCurrency(planAmounts(plan).currency)
+}
+
 function isBankTransferDisabled(plan: Plan) {
   if (isEnterprisePlan(plan) && enterpriseMauIndex.value > 0 && !enterpriseQuote.value)
     return true
-  return !pricesReady.value || lockedCurrencyUnavailable.value || !hasPricesFor(plan.stripe_id)
+  return !pricesReady.value || lockedCurrencyUnavailable.value || !hasPricesFor(plan.stripe_id) || bankTransferCurrencyUnavailable(plan)
 }
 
 function bankTransferErrorMessage(code: string) {
@@ -497,6 +504,16 @@ async function openBankTransfer(plan: Plan, index: number) {
     }
     // The organization can change while the permission check runs.
     if (currentOrganization.value?.gid !== orgId)
+      return
+
+    const confirmed = await confirmBankTransfer(dialogStore, {
+      title: t('billing-bank-transfer-confirm-title', { plan: plan.name }),
+      description: t('billing-bank-transfer-confirm-description', { plan: plan.name, days: BANK_TRANSFER_DAYS_UNTIL_DUE }),
+      confirmText: t('billing-bank-transfer-confirm'),
+      cancelText: t('button-cancel'),
+    })
+    // The organization can also change while the dialog is open.
+    if (!confirmed || currentOrganization.value?.gid !== orgId || isBankTransferDisabled(plan))
       return
 
     const session = await startPlanCheckout(plan, true, 'bank_transfer')
@@ -1122,8 +1139,8 @@ function buttonStyle(p: Plan) {
           >
             {{ t('billing-bank-transfer') }}
           </button>
-          <p v-if="showBankTransfer(p)" class="mb-6 text-xs text-gray-500 dark:text-gray-400">
-            {{ t('billing-bank-transfer-note') }}
+          <p v-if="showBankTransfer(p)" data-test="plan-bank-transfer-note" class="mb-6 text-xs text-gray-500 dark:text-gray-400">
+            {{ bankTransferCurrencyUnavailable(p) ? t('billing-bank-transfer-currency-unavailable', { currency: planAmounts(p).currency.toUpperCase() }) : t('billing-bank-transfer-note') }}
           </p>
 
           <!-- Features -->

@@ -1732,7 +1732,9 @@ export async function createCheckout(c: Context, customerId: string, recurrence:
     const allowedCancelUrl = getAllowedRedirectUrl(c, cancelUrl, 'cancel_url')
     const publishableKey = getEmbeddedCheckoutPublishableKey(c, billingAccount, embedded)
     await assertHeld()
-    const session = await getStripe(c, billingAccount).checkout.sessions.create({
+    const stripe = getStripe(c, billingAccount)
+    await discardUnpaidBankTransferSubscriptions(stripe, customerId)
+    const session = await stripe.checkout.sessions.create({
       allow_promotion_codes: true,
       // A regional discount needs a billing address: the webhook checks it and the card against the region.
       billing_address_collection: getPriceTier(quote.planPrice) === FULL_PRICE_TIER ? 'auto' : 'required',
@@ -1814,17 +1816,57 @@ async function releaseTrialSchedule(stripe: Stripe, subscription: Stripe.Subscri
     await stripe.subscriptionSchedules.release(scheduleId, {}, billingRequestOptions)
 }
 
+// Only the invoice this checkout replaced is voided. Its id stays on the subscription
+// until the void succeeds, so a retry can finish that one invoice and leave older debts.
+const REPLACED_BANK_TRANSFER_INVOICE_METADATA_KEY = 'capgo_bank_transfer_replaces'
+
+async function cancelOpenSubscription(stripe: Stripe, subscription: Stripe.Subscription) {
+  const scheduleId = typeof subscription.schedule === 'string' ? subscription.schedule : subscription.schedule?.id
+  if (scheduleId) {
+    await stripe.subscriptionSchedules.cancel(scheduleId, { invoice_now: false, prorate: false }, billingRequestOptions)
+    return
+  }
+  await stripe.subscriptions.cancel(subscription.id, { invoice_now: false, prorate: false }, billingRequestOptions)
+}
+
 async function cancelOtherOpenSubscriptions(stripe: Stripe, customerId: string, keepId: string) {
   const listed = await stripe.subscriptions.list({ customer: customerId, status: 'all', limit: 100 }, billingRequestOptions)
   for (const subscription of listed.data) {
     if (subscription.id === keepId || !OPEN_SUBSCRIPTION_STATUSES.has(subscription.status))
       continue
-    const scheduleId = typeof subscription.schedule === 'string' ? subscription.schedule : subscription.schedule?.id
-    if (scheduleId) {
-      await stripe.subscriptionSchedules.cancel(scheduleId, { invoice_now: false, prorate: false }, billingRequestOptions)
+    await cancelOpenSubscription(stripe, subscription)
+  }
+}
+
+async function discardInvoiceById(stripe: Stripe, invoiceId: string) {
+  try {
+    const invoice = await stripe.invoices.retrieve(invoiceId, {}, billingRequestOptions)
+    if (invoiceAwaitingPayment(invoice.status))
+      await discardUnpaidInvoice(stripe, invoice)
+  }
+  catch (error) {
+    if (!(error instanceof Stripe.errors.StripeInvalidRequestError) || error.code !== 'resource_missing')
+      throw error
+  }
+}
+
+// Checkout adds a card subscription of its own. A bank-transfer subscription still waiting
+// for its transfer would keep its invoice payable next to it, so the plan could be paid twice.
+async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId: string) {
+  const listed = await stripe.subscriptions.list({ customer: customerId, status: 'all', limit: 100 }, billingRequestOptions)
+  for (const subscription of listed.data) {
+    if (!OPEN_SUBSCRIPTION_STATUSES.has(subscription.status) || subscription.status === 'trialing')
       continue
-    }
-    await stripe.subscriptions.cancel(subscription.id, { invoice_now: false, prorate: false }, billingRequestOptions)
+    if (subscription.collection_method !== 'send_invoice' || !isSelfServeBankTransfer(subscription.metadata))
+      continue
+    const invoice = await latestSubscriptionInvoice(stripe, subscription)
+    if (!invoice || !invoiceAwaitingPayment(invoice.status))
+      continue
+    await discardUnpaidInvoice(stripe, invoice)
+    const replacedId = subscription.metadata?.[REPLACED_BANK_TRANSFER_INVOICE_METADATA_KEY]
+    if (replacedId && replacedId !== invoice.id)
+      await discardInvoiceById(stripe, replacedId)
+    await cancelOpenSubscription(stripe, subscription)
   }
 }
 
@@ -1847,26 +1889,13 @@ async function discardUnpaidInvoice(stripe: Stripe, invoice: Stripe.Invoice) {
     await stripe.invoices.voidInvoice(invoice.id, {}, billingRequestOptions)
 }
 
-// Only the invoice this checkout replaced is voided. Its id stays on the subscription
-// until the void succeeds, so a retry can finish that one invoice and leave older debts.
-const REPLACED_BANK_TRANSFER_INVOICE_METADATA_KEY = 'capgo_bank_transfer_replaces'
-
 async function retireReplacedInvoice(stripe: Stripe, subscription: Stripe.Subscription) {
   const replacedId = subscription.metadata?.[REPLACED_BANK_TRANSFER_INVOICE_METADATA_KEY]
   if (!replacedId)
     return subscription
   const latestId = typeof subscription.latest_invoice === 'string' ? subscription.latest_invoice : subscription.latest_invoice?.id
-  if (replacedId !== latestId) {
-    try {
-      const invoice = await stripe.invoices.retrieve(replacedId, {}, billingRequestOptions)
-      if (invoiceAwaitingPayment(invoice.status))
-        await discardUnpaidInvoice(stripe, invoice)
-    }
-    catch (error) {
-      if (!(error instanceof Stripe.errors.StripeInvalidRequestError) || error.code !== 'resource_missing')
-        throw error
-    }
-  }
+  if (replacedId !== latestId)
+    await discardInvoiceById(stripe, replacedId)
   return await stripe.subscriptions.update(subscription.id, {
     metadata: { [REPLACED_BANK_TRANSFER_INVOICE_METADATA_KEY]: '' },
     proration_behavior: 'none',
