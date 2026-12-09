@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  allowAppLogDownloadStart,
   allowAppLogGet,
   resetAnalyticsWriteDedupForTests,
 } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsWriteDedup.ts'
@@ -17,6 +18,7 @@ import {
 } from '../supabase/functions/_backend/plugin_runtime/utils/appLogDebugLease.ts'
 import {
   APP_LOG_ACTION_SAMPLE_RATES,
+  APP_LOG_DOWNLOAD_START_ACTIONS,
   APP_LOG_DROPPED_ACTIONS,
   APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
   APP_LOG_TELEMETRY_SAMPLE_RATE,
@@ -43,18 +45,27 @@ function createLogContext(writeDataPoint: ReturnType<typeof vi.fn>, extraEnv: Re
 }
 
 function createMemoryR2Bucket() {
-  const store = new Map<string, string>()
+  const store = new Map<string, { value: string, etag: string }>()
+  let seq = 0
   const get = vi.fn(async (key: string) => {
-    const value = store.get(key)
-    if (value === undefined)
+    const entry = store.get(key)
+    if (!entry)
       return null
     return {
-      text: async () => value,
-      json: async () => JSON.parse(value),
+      etag: entry.etag,
+      text: async () => entry.value,
+      json: async () => JSON.parse(entry.value),
     }
   })
-  const put = vi.fn(async (key: string, value: string) => {
-    store.set(key, value)
+  const put = vi.fn(async (key: string, value: string, options?: { onlyIf?: { etagMatches?: string, etagDoesNotMatch?: string } }) => {
+    const current = store.get(key)
+    if (options?.onlyIf?.etagDoesNotMatch === '*' && current)
+      return null
+    if (options?.onlyIf?.etagMatches !== undefined && current?.etag !== options.onlyIf.etagMatches)
+      return null
+    const etag = `etag-${++seq}`
+    store.set(key, { value, etag })
+    return { etag }
   })
   return { store, bucket: { get, put } as any, get, put }
 }
@@ -94,9 +105,10 @@ describe('wave 5 app_log cost optimizations', () => {
     vi.restoreAllMocks()
   })
 
-  it('cohort-samples intermediate download/staging actions at 1-in-5 and ultra-volume telemetry at 1-in-50', () => {
-    for (const action of ['download_0', 'download_manifest_start', 'download_zip_start', 'set_next'] as const)
-      expect(APP_LOG_ACTION_SAMPLE_RATES[action]).toBe(APP_LOG_VOLUME_SAMPLE_RATE)
+  it('cohort-samples set_next at 1-in-5 and ultra-volume telemetry at 1-in-50 while keeping download-start actions out of cohort sampling', () => {
+    expect(APP_LOG_ACTION_SAMPLE_RATES.set_next).toBe(APP_LOG_VOLUME_SAMPLE_RATE)
+    for (const action of APP_LOG_DOWNLOAD_START_ACTIONS)
+      expect(action in APP_LOG_ACTION_SAMPLE_RATES).toBe(false)
 
     for (const action of [
       'app_launch_ready',
@@ -146,18 +158,18 @@ describe('wave 5 app_log cost optimizations', () => {
     expect(versionPoints[0]?.doubles).toBeUndefined()
   })
 
-  it('dedupes app_log get offers per (app_id, device_id, version_name, UTC day) across plugin and api paths', async () => {
-    const day1End = Date.UTC(2026, 11, 9, 23, 59, 50)
-    const day2Start = Date.UTC(2026, 11, 10, 0, 0, 10)
+  it('dedupes app_log get offers per (app_id, device_id, version_name, UTC hour) so hourly and daily metrics keep offer evidence', async () => {
+    const hour1End = Date.UTC(2026, 11, 9, 10, 59, 50)
+    const hour2Start = Date.UTC(2026, 11, 9, 11, 0, 10)
 
-    expect(allowAppLogGet('com.example.app', 'DEV-1', '1.2.3', day1End)).toBe(true)
-    // Same device (case-insensitive) + same bundle + same UTC day -> suppressed.
-    expect(allowAppLogGet('com.example.app', 'dev-1', '1.2.3', day1End + 5_000)).toBe(false)
-    // Different bundle on same UTC day -> kept.
-    expect(allowAppLogGet('com.example.app', 'dev-1', '1.2.4', day1End + 5_000)).toBe(true)
-    // Next UTC calendar day -> kept again for public_live_update_metrics daily offer attribution.
-    expect(allowAppLogGet('com.example.app', 'dev-1', '1.2.3', day2Start)).toBe(true)
-    expect(allowAppLogGet('com.example.app', 'dev-1', '1.2.3', day2Start + 5_000)).toBe(false)
+    expect(allowAppLogGet('com.example.app', 'DEV-1', '1.2.3', hour1End)).toBe(true)
+    // Same device (case-insensitive) + same bundle + same UTC hour -> suppressed.
+    expect(allowAppLogGet('com.example.app', 'dev-1', '1.2.3', hour1End + 5_000)).toBe(false)
+    // Different bundle in same UTC hour -> kept.
+    expect(allowAppLogGet('com.example.app', 'dev-1', '1.2.4', hour1End + 5_000)).toBe(true)
+    // Next UTC hour -> kept again so platformsHourly retains offer evidence.
+    expect(allowAppLogGet('com.example.app', 'dev-1', '1.2.3', hour2Start)).toBe(true)
+    expect(allowAppLogGet('com.example.app', 'dev-1', '1.2.3', hour2Start + 5_000)).toBe(false)
 
     resetAnalyticsWriteDedupForTests()
     const pluginWrite = vi.fn()
@@ -168,6 +180,31 @@ describe('wave 5 app_log cost optimizations', () => {
     await trackApiLogsCF(createLogContext(apiWrite), 'com.example.app', 'dev-a', 'get', '2.0.1')
     expect(pluginWrite).toHaveBeenCalledTimes(1)
     expect(apiWrite).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the first download-start marker per (app_id, device_id, version_name, UTC hour) unsampled for all devices and suppresses duplicate start events', async () => {
+    const beforeMidnight = Date.UTC(2026, 11, 9, 23, 59, 50)
+    const afterMidnight = Date.UTC(2026, 11, 10, 0, 0, 10)
+
+    expect(allowAppLogDownloadStart('com.example.app', 'DEV-1', '1.2.3', beforeMidnight)).toBe(true)
+    // Redundant second start event (e.g. download_manifest_start right after download_0) in the same hour -> suppressed.
+    expect(allowAppLogDownloadStart('com.example.app', 'dev-1', '1.2.3', beforeMidnight + 5_000)).toBe(false)
+    // After midnight (next UTC hour/day) -> kept so cross-midnight failures keep offer evidence.
+    expect(allowAppLogDownloadStart('com.example.app', 'dev-1', '1.2.3', afterMidnight)).toBe(true)
+
+    resetAnalyticsWriteDedupForTests()
+    const outOfCohortDevice = findDeviceOutsideCohort(APP_LOG_VOLUME_SAMPLE_RATE)
+    const pluginWrite = vi.fn()
+    const context = createLogContext(pluginWrite)
+
+    // Even for a device outside the 1-in-5 cohort, the first start action is kept unsampled (no double2),
+    // while redundant download_manifest_start / download_zip_start in the same hour are suppressed.
+    await trackPluginLogsCF(context, 'com.example.app', outOfCohortDevice, 'download_0', '2.0.0')
+    await trackPluginLogsCF(context, 'com.example.app', outOfCohortDevice, 'download_manifest_start', '2.0.0')
+    await trackPluginLogsCF(context, 'com.example.app', outOfCohortDevice, 'download_zip_start', '2.0.0')
+    expect(pluginWrite).toHaveBeenCalledTimes(1)
+    expect(pluginWrite.mock.calls[0]?.[0]?.blobs[1]).toBe('download_0')
+    expect(pluginWrite.mock.calls[0]?.[0]?.doubles).toBeUndefined()
   })
 })
 
@@ -227,6 +264,44 @@ describe('single-device 5-minute sliding unsampled debug lease', () => {
     expect(r2.get).toHaveBeenCalledTimes(4)
   })
 
+  it('retries conditional R2 writes on concurrent cross-isolate updates so both devices keep their leases', async () => {
+    const r2 = createMemoryR2Bucket()
+    const t0 = 1_700_000_000_000
+    const deviceA = '550e8400-e29b-41d4-a716-446655440001'
+    const deviceB = '550e8400-e29b-41d4-a716-446655440002'
+
+    // Seed initial object from Isolate A.
+    await markAppLogDebugDevice(createLogContext(vi.fn(), { PLUGIN_STATE_POINTERS: r2.bucket }), 'com.example.app', deviceA, t0)
+
+    // Simulate Isolate B reading the current ETag while another isolate concurrently writes a third device (deviceC) before Isolate B's put lands.
+    resetAppLogDebugLeaseForTests()
+    const deviceC = '550e8400-e29b-41d4-a716-446655440003'
+    let injectedRace = false
+    const racingBucket = {
+      get: r2.get,
+      put: vi.fn(async (key: string, value: string, options?: { onlyIf?: { etagMatches?: string, etagDoesNotMatch?: string } }) => {
+        if (!injectedRace) {
+          injectedRace = true
+          // Another API isolate commits deviceC first, advancing the ETag before Isolate B's conditional put runs.
+          const current = JSON.parse(r2.store.get(key)!.value) as { v: 1, leases: Record<string, number> }
+          current.leases[appLogDebugDeviceKey('com.example.app', deviceC)!] = t0 + APP_LOG_DEBUG_LEASE_TTL_MS
+          await r2.put(key, JSON.stringify(current), { onlyIf: { etagMatches: r2.store.get(key)!.etag } })
+        }
+        return r2.put(key, value, options)
+      }),
+    } as any
+
+    await markAppLogDebugDevice(createLogContext(vi.fn(), { PLUGIN_STATE_POINTERS: racingBucket }), 'com.example.app', deviceB, t0 + 1_000)
+
+    // Isolate B saw the ETag mismatch (null return), re-read the updated object, merged deviceB with deviceA + deviceC, and committed atomically.
+    expect(racingBucket.put).toHaveBeenCalledTimes(2)
+    resetAppLogDebugLeaseForTests()
+    const pluginContext = createLogContext(vi.fn(), { PLUGIN_STATE_POINTERS: r2.bucket })
+    expect(await isAppLogDebugDevice(pluginContext, 'com.example.app', deviceA, t0 + 2_000)).toBe(true)
+    expect(await isAppLogDebugDevice(pluginContext, 'com.example.app', deviceB, t0 + 2_000)).toBe(true)
+    expect(await isAppLogDebugDevice(pluginContext, 'com.example.app', deviceC, t0 + 2_000)).toBe(true)
+  })
+
   it('uses in-isolate memory when R2 is absent without reading or writing PLUGIN_STATE KV', async () => {
     const kv = createMemoryKvNamespace()
     const t0 = 1_700_000_000_000
@@ -262,18 +337,20 @@ describe('single-device 5-minute sliding unsampled debug lease', () => {
     // 1) Dropped actions (noNew, uninstall) are written with weight 1.0 (no double2).
     await createPluginStatsLogs(pluginContext, appId, debugDevice, 'noNew', '1.0.0')
     await createPluginStatsLogs(pluginContext, appId, debugDevice, 'uninstall', '1.0.0')
-    // 2) Cohort-sampled actions (1-in-5 download_0, 1-in-50 app_launch_ready) are written WITHOUT sample-rate inflation.
-    await createPluginStatsLogs(pluginContext, appId, debugDevice, 'download_0', '1.0.0')
+    // 2) Cohort-sampled actions (1-in-5 set_next, 1-in-50 app_launch_ready) are written WITHOUT sample-rate inflation.
+    await createPluginStatsLogs(pluginContext, appId, debugDevice, 'set_next', '1.0.0')
     await createPluginStatsLogs(pluginContext, appId, debugDevice, 'app_launch_ready', '1.0.0', { duration_ms: '320' })
     // 3) Intermediate download progress (1-in-1000) is written WITHOUT 1000x double2 inflation.
     await createPluginStatsLogs(pluginContext, appId, debugDevice, 'download_50', '1.0.0', { attempt_id: droppedAttempt })
-    // 4) Repeated daily `get` offers and 4th+ `download_manifest_file_fail` are NOT suppressed.
+    // 4) Duplicate download-start markers, repeated `get` offers, and 4th+ `download_manifest_file_fail` are NOT suppressed.
+    await createPluginStatsLogs(pluginContext, appId, debugDevice, 'download_0', '1.0.0')
+    await createPluginStatsLogs(pluginContext, appId, debugDevice, 'download_manifest_start', '1.0.0')
     await createPluginStatsLogs(pluginContext, appId, debugDevice, 'get', '1.0.0')
     await createPluginStatsLogs(pluginContext, appId, debugDevice, 'get', '1.0.0')
     for (let i = 0; i < 4; i++)
       await createPluginStatsLogs(pluginContext, appId, debugDevice, 'download_manifest_file_fail', `1.0.0:file-${i}.js`)
 
-    expect(writeDataPoint).toHaveBeenCalledTimes(11)
+    expect(writeDataPoint).toHaveBeenCalledTimes(13)
     for (const [point] of writeDataPoint.mock.calls) {
       // Every debug-bypassed row must keep weight 1.0 (no double2 sample rate).
       expect(point.doubles?.[1]).toBeUndefined()

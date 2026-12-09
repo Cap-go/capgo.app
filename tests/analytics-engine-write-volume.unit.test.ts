@@ -134,7 +134,7 @@ describe('analytics engine write volume', () => {
     expect(writeDataPoint).not.toHaveBeenCalled()
 
     // Skipped device drops 1-in-5, 1-in-10, 1-in-20, and 1-in-50 sampled actions.
-    for (const action of ['app_launch_ready', 'webview_unclean_restart', 'webview_resource_error', 'app_killed_low_memory', 'delete', 'download_0', 'setChannel', 'webview_page_loaded', 'disableAutoUpdateMetadata'] as const)
+    for (const action of ['app_launch_ready', 'webview_unclean_restart', 'webview_resource_error', 'app_killed_low_memory', 'delete', 'set_next', 'setChannel', 'webview_page_loaded', 'disableAutoUpdateMetadata'] as const)
       await trackLogsCF(c, 'com.example.app', skipped, action, '1.0.0', { duration_ms: '15' })
     expect(writeDataPoint).not.toHaveBeenCalled()
 
@@ -142,7 +142,7 @@ describe('analytics engine write volume', () => {
     await trackLogsCF(c, 'com.example.app', kept5Only, 'app_killed_low_memory', '1.0.0')
     await trackLogsCF(c, 'com.example.app', kept5Only, 'webview_javascript_error', '1.0.0')
     await trackLogsCF(c, 'com.example.app', kept5Only, 'delete', '1.0.0')
-    await trackLogsCF(c, 'com.example.app', kept5Only, 'download_0', '1.0.0')
+    await trackLogsCF(c, 'com.example.app', kept5Only, 'set_next', '1.0.0')
     await trackLogsCF(c, 'com.example.app', kept5Only, 'setChannel', '1.0.0')
     await trackLogsCF(c, 'com.example.app', kept5Only, 'app_launch_ready', '1.0.0', { duration_ms: '250' })
     await trackLogsCF(c, 'com.example.app', kept5Only, 'webview_page_loaded', '1.0.0', { duration_ms: '15' })
@@ -153,7 +153,7 @@ describe('analytics engine write volume', () => {
       doubles: [0, APP_LOG_VOLUME_SAMPLE_RATE],
     }))
     expect(writeDataPoint).toHaveBeenCalledWith(expect.objectContaining({
-      blobs: expect.arrayContaining([kept5Only, 'download_0']),
+      blobs: expect.arrayContaining([kept5Only, 'set_next']),
       doubles: [0, APP_LOG_VOLUME_SAMPLE_RATE],
     }))
 
@@ -208,7 +208,7 @@ describe('analytics engine write volume', () => {
         break
       }
     }
-    const unsampledActions = ['set', 'get', 'download_complete', 'download_fail', 'update_fail', 'app_crash', 'app_crash_native', 'app_anr', 'app_launch_timeout'] as const
+    const unsampledActions = ['set', 'get', 'download_0', 'download_complete', 'download_fail', 'update_fail', 'app_crash', 'app_crash_native', 'app_anr', 'app_launch_timeout'] as const
     for (const action of unsampledActions)
       await trackLogsCF(c, 'com.example.app', skipped, action, '1.0.0')
     expect(writeDataPoint).toHaveBeenCalledTimes(unsampledActions.length)

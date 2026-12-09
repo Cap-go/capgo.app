@@ -8,9 +8,11 @@
 // ⊂ 1-in-10 ⊂ 1-in-5) are strict subsets of lower-rate cohorts. Real crashes,
 // installs (`set`), rollbacks (`reset`), bundle completion outcomes
 // (`download_complete`, `download_zip_complete`, `download_manifest_complete`),
-// update offers (`get`, deduped once per device/bundle/UTC day), and
-// update/download failures stay 100% unsampled so public live update metrics
-// and release failure diagnostics remain exact.
+// update offers (`get`, deduped once per device/bundle/UTC hour), the first
+// download-start marker per device/bundle/UTC hour (`download_0`,
+// `download_manifest_start`, `download_zip_start`), and update/download
+// failures stay 100% unsampled so public daily/hourly live update metrics,
+// delivery/install timing, and release failure diagnostics remain exact.
 export const APP_LOG_VOLUME_SAMPLE_RATE = 5
 export const APP_LOG_TELEMETRY_SAMPLE_RATE = 10
 export const APP_LOG_HIGH_VOLUME_SAMPLE_RATE = 20
@@ -86,9 +88,6 @@ export const APP_LOG_ACTION_SAMPLE_RATES = {
   disablePlatformElectron: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
   disablePlatformIos: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
   disableProdBuild: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
-  download_0: APP_LOG_VOLUME_SAMPLE_RATE,
-  download_manifest_start: APP_LOG_VOLUME_SAMPLE_RATE,
-  download_zip_start: APP_LOG_VOLUME_SAMPLE_RATE,
   native_app_version_changed: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
   needPlanUpgrade: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
   os_version_changed: APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
@@ -250,6 +249,18 @@ export function keepAppLogVolumeSample(action: string, deviceId: string) {
   if (rate <= 1)
     return true
   return appLogDeviceKept(deviceId, rate)
+}
+
+export const APP_LOG_DOWNLOAD_START_ACTIONS = [
+  'download_0',
+  'download_manifest_start',
+  'download_zip_start',
+] as const
+
+const APP_LOG_DOWNLOAD_START_ACTION_SET: ReadonlySet<string> = new Set(APP_LOG_DOWNLOAD_START_ACTIONS)
+
+export function isAppLogDownloadStartAction(action: string): boolean {
+  return APP_LOG_DOWNLOAD_START_ACTION_SET.has(action)
 }
 
 export const DOWNLOAD_PROGRESS_SAMPLE_RATE = 1000

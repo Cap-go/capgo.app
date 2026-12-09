@@ -5,10 +5,11 @@ import type { StatsInsightRawAction, StatsInsightRawDaily, StatsInsightRawDevice
 import type { SnippetEdgeStatsEnv } from './snippetEdgeReplay.ts'
 import type { Database } from './supabase.types.ts'
 import type { ChannelDeviceOverrideIds, ChannelDevicePlatform, DeviceRes, DeviceWithoutCreatedAt, NativeVersionUsage, ReadDevicesParams, ReadStatsInsightsParams, ReadStatsParams, StatsInsightsResult, StatsMetadata, VersionUsage, VersionUsageChannel } from './types.ts'
-import { allowAppLogGet, allowManifestFileFailLog, ANALYTICS_CACHE_TIMEOUT_MS, dedupeDeviceInfoWrite, dedupeDeviceUsageWrite } from './analyticsWriteDedup.ts'
+import { allowAppLogDownloadStart, allowAppLogGet, allowManifestFileFailLog, ANALYTICS_CACHE_TIMEOUT_MS, dedupeDeviceInfoWrite, dedupeDeviceUsageWrite } from './analyticsWriteDedup.ts'
 import { isAppLogDebugDevice } from './appLogDebugLease.ts'
 import {
   buildStatsInsightsCFQueries,
+  isAppLogDownloadStartAction,
   keepAppLogVolumeSample,
   mergeStatsInsightsDeviceCounts,
   resolveAppLogSampleRate,
@@ -288,6 +289,18 @@ export {
   VERSION_USAGE_GET_SAMPLE_RATE,
 } from './appLogSampling.ts'
 
+function isAppLogSuppressed(action: string, appId: string, deviceId: string, versionName: string): boolean {
+  if (!keepAppLogVolumeSample(action, deviceId))
+    return true
+  if (action === 'download_manifest_file_fail')
+    return !allowManifestFileFailLog(appId, deviceId, versionName)
+  if (action === 'get')
+    return !allowAppLogGet(appId, deviceId, versionName)
+  if (isAppLogDownloadStartAction(action))
+    return !allowAppLogDownloadStart(appId, deviceId, versionName)
+  return false
+}
+
 export async function trackLogsCF(
   c: Context,
   app_id: string,
@@ -301,10 +314,7 @@ export async function trackLogsCF(
     return
 
   let bypassedForDebug = Boolean(dimensions?.force_unsampled)
-  const volumeSuppressed = !keepAppLogVolumeSample(action, device_id)
-  const manifestFailSuppressed = !volumeSuppressed && action === 'download_manifest_file_fail' && !allowManifestFileFailLog(app_id, device_id, version_name)
-  const getSuppressed = !volumeSuppressed && action === 'get' && !allowAppLogGet(app_id, device_id, version_name)
-  if (volumeSuppressed || manifestFailSuppressed || getSuppressed) {
+  if (isAppLogSuppressed(action, app_id, device_id, version_name)) {
     if (!bypassedForDebug && !(await isAppLogDebugDevice(c, app_id, device_id)))
       return
     bypassedForDebug = true

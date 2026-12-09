@@ -1,4 +1,4 @@
-import type { R2Bucket } from '@cloudflare/workers-types'
+import type { R2Bucket, R2Conditional } from '@cloudflare/workers-types'
 import type { Context } from 'hono'
 import { cloudlogErr, serializeError } from './logging.ts'
 
@@ -29,6 +29,7 @@ export const APP_LOG_DEBUG_STORAGE_KEY = 'app-log-debug/v1/active.json'
 
 const APP_LOG_DEBUG_STORE_TIMEOUT_MS = 100
 const APP_LOG_DEBUG_MAX_ENTRIES = 500
+const APP_LOG_DEBUG_CAS_MAX_ATTEMPTS = 4
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export interface AppLogDebugLeaseEnv {
@@ -141,27 +142,63 @@ function pruneLocalState(nowMs: number) {
   }
 }
 
-async function readRemoteLeases(bucket: R2Bucket, nowMs: number): Promise<Map<string, number>> {
+interface RemoteLeasesRead {
+  etag: string | null
+  leases: Map<string, number>
+}
+
+async function readRemoteLeasesWithEtag(bucket: R2Bucket, nowMs: number): Promise<RemoteLeasesRead> {
   const object = await withStoreTimeout(() => bucket.get(APP_LOG_DEBUG_STORAGE_KEY), 'app_log_debug R2 get')
   if (!object)
-    return new Map()
+    return { etag: null, leases: new Map() }
+  const etag = typeof object.etag === 'string' && object.etag ? object.etag : null
   const text = await withStoreTimeout(() => object.text(), 'app_log_debug R2 text')
   if (!text)
-    return new Map()
+    return { etag, leases: new Map() }
   try {
-    return parseStoredLeases(JSON.parse(text), nowMs)
+    return { etag, leases: parseStoredLeases(JSON.parse(text), nowMs) }
   }
   catch {
-    return new Map()
+    return { etag, leases: new Map() }
   }
 }
 
-async function writeRemoteLeases(bucket: R2Bucket, leases: Map<string, number>): Promise<void> {
+async function writeRemoteLeasesConditional(
+  bucket: R2Bucket,
+  leases: Map<string, number>,
+  previousEtag: string | null,
+): Promise<boolean> {
   const payload = JSON.stringify({ v: 1, leases: Object.fromEntries(leases) } satisfies StoredAppLogDebugLeases)
-  await withStoreTimeout(
-    () => bucket.put(APP_LOG_DEBUG_STORAGE_KEY, payload, { httpMetadata: { contentType: 'application/json' } }),
+  const onlyIf: R2Conditional = previousEtag !== null
+    ? { etagMatches: previousEtag }
+    : { etagDoesNotMatch: '*' }
+  const written = await withStoreTimeout(
+    () => bucket.put(APP_LOG_DEBUG_STORAGE_KEY, payload, { onlyIf, httpMetadata: { contentType: 'application/json' } }),
     'app_log_debug R2 put',
   )
+  return written !== null
+}
+
+async function commitRemoteLeaseUpdate(
+  bucket: R2Bucket,
+  key: string,
+  nextExpiry: number,
+  nowMs: number,
+): Promise<boolean> {
+  for (let attempt = 0; attempt < APP_LOG_DEBUG_CAS_MAX_ATTEMPTS; attempt++) {
+    const { etag, leases: existing } = await readRemoteLeasesWithEtag(bucket, nowMs)
+    for (const [localKey, localExp] of localDebugDevices) {
+      if (localExp > nowMs)
+        existing.set(localKey, Math.max(existing.get(localKey) ?? 0, localExp))
+    }
+    existing.set(key, Math.max(existing.get(key) ?? 0, nextExpiry))
+    const merged = pruneAndCapLeases(existing, nowMs)
+    if (await writeRemoteLeasesConditional(bucket, merged, etag)) {
+      remoteSnapshot = { fetchedAtMs: nowMs, leases: merged }
+      return true
+    }
+  }
+  return false
 }
 
 async function loadRemoteLeasesCached(env: AppLogDebugLeaseEnv | undefined, nowMs: number): Promise<Map<string, number>> {
@@ -178,7 +215,7 @@ async function loadRemoteLeasesCached(env: AppLogDebugLeaseEnv | undefined, nowM
   let fetchPromise!: Promise<Map<string, number>>
   fetchPromise = (async () => {
     try {
-      const fetched = await readRemoteLeases(bucket, nowMs)
+      const { leases: fetched } = await readRemoteLeasesWithEtag(bucket, nowMs)
       remoteSnapshot = { fetchedAtMs: nowMs, leases: fetched }
       return fetched
     }
@@ -233,15 +270,9 @@ export async function markAppLogDebugDevice(
 
   const writeOp = remoteWriteChain.catch(() => undefined).then(async () => {
     try {
-      const existing = await readRemoteLeases(bucket, nowMs)
-      for (const [localKey, localExp] of localDebugDevices) {
-        if (localExp > nowMs)
-          existing.set(localKey, Math.max(existing.get(localKey) ?? 0, localExp))
-      }
-      existing.set(key, Math.max(existing.get(key) ?? 0, nextExpiry))
-      const merged = pruneAndCapLeases(existing, nowMs)
-      await writeRemoteLeases(bucket, merged)
-      remoteSnapshot = { fetchedAtMs: nowMs, leases: merged }
+      const committed = await commitRemoteLeaseUpdate(bucket, key, nextExpiry, nowMs)
+      if (!committed && lastRemoteRefreshAt.get(key) === nowMs)
+        lastRemoteRefreshAt.delete(key)
     }
     catch (error) {
       if (lastRemoteRefreshAt.get(key) === nowMs)
