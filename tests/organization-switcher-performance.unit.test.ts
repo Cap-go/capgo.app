@@ -149,7 +149,7 @@ describe('organization breadcrumb switcher', () => {
 
     const menu = document.querySelector<HTMLElement>('[data-test="org-switcher-menu"]')
     expect(menu).not.toBeNull()
-    expect(menu?.querySelectorAll('button[role="menuitem"]')).toHaveLength(13) // 12 orgs + Add organization
+    expect(menu?.querySelectorAll('button[role="menuitem"]')).toHaveLength(14) // 12 orgs + View all organizations + Add organization
 
     const search = document.querySelector<HTMLInputElement>('[data-test="org-switcher-search"]')!
     search.value = 'Target'
@@ -266,5 +266,21 @@ describe('organization breadcrumb switcher', () => {
     finally {
       mocks.organizations[1].is_invite = false
     }
+  })
+
+  it('shows View all organizations with count and navigates to /organizations', async () => {
+    const { trigger } = await mountSwitcher()
+    trigger.click()
+    await nextTick()
+    await nextTick()
+
+    const viewAllBtn = document.querySelector<HTMLButtonElement>('[data-test="org-switcher-all"]')!
+    expect(viewAllBtn).not.toBeNull()
+    expect(viewAllBtn.textContent).toContain('12')
+    viewAllBtn.click()
+    await nextTick()
+
+    expect(mocks.push).toHaveBeenCalledWith('/organizations')
+    expect(document.querySelector('[data-test="org-switcher-menu"]')).toBeNull()
   })
 })

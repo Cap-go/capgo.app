@@ -6,6 +6,7 @@ import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import IconCheck from '~icons/lucide/check'
 import IconChevronDown from '~icons/lucide/chevron-down'
+import IconLayoutGrid from '~icons/lucide/layout-grid'
 import IconPlus from '~icons/lucide/plus'
 import IconSettings from '~icons/lucide/settings'
 import SearchInput from '~/components/forms/SearchInput.vue'
@@ -304,6 +305,11 @@ function onOrganizationClick(org: Organization) {
   }
 }
 
+async function openAllOrganizations() {
+  closeMenu()
+  await router.push('/organizations')
+}
+
 async function createNewOrg() {
   if (!canCreateOrganizationInContext)
     return
@@ -516,8 +522,24 @@ watch(
         </ul>
       </div>
 
-      <div v-if="canCreateOrganizationInContext" class="shrink-0 border-t border-slate-200 p-1.5 dark:border-slate-700">
+      <div class="shrink-0 space-y-0.5 border-t border-slate-200 p-1.5 dark:border-slate-700">
         <button
+          type="button"
+          role="menuitem"
+          data-test="org-switcher-all"
+          class="d-btn d-btn-ghost d-btn-sm flex h-auto min-h-9 w-full items-center justify-between gap-2 rounded-lg border-none px-2.5 py-1.5 text-left text-sm font-normal text-slate-600 shadow-none hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-slate-300 dark:hover:bg-slate-700/50 dark:hover:text-white"
+          @click="openAllOrganizations"
+        >
+          <span class="flex min-w-0 items-center gap-2">
+            <IconLayoutGrid class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
+            <span class="truncate">{{ t('view-all-organizations') }}</span>
+          </span>
+          <span class="d-badge d-badge-xs shrink-0 border-0 bg-slate-200/90 text-[10px] font-medium tabular-nums text-slate-600 dark:bg-slate-700 dark:text-slate-300">
+            {{ organizationStore.organizations.length }}
+          </span>
+        </button>
+        <button
+          v-if="canCreateOrganizationInContext"
           type="button"
           role="menuitem"
           data-test="org-switcher-add"

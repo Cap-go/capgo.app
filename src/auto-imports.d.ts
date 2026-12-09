@@ -388,7 +388,7 @@ declare global {
   export type { UseAnchorPlacementOptions, UseAnchorPopoverOptions } from './composables/useAnchorPopover'
   import('./composables/useAnchorPopover')
   // @ts-ignore
-  export type { BreadcrumbOption, BreadcrumbSegment } from './composables/useBreadcrumbs'
+  export type { BreadcrumbFooterAction, BreadcrumbOption, BreadcrumbSegment } from './composables/useBreadcrumbs'
   import('./composables/useBreadcrumbs')
   // @ts-ignore
   export type { BuildRequestRow, BuildCardLoadContext } from './composables/useBuildCardStats'
