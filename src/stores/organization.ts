@@ -587,16 +587,32 @@ export const useOrganizationStore = defineStore('organization', () => {
     const nextAppsByAppId = new Map(_appsByAppId.value)
     nextAppsByAppId.set(indexedApp.app_id, indexedApp)
     const nextOrganizationsByAppId = new Map(_organizationsByAppId.value)
-    nextOrganizationsByAppId.set(indexedApp.app_id, org)
     const nextAppsByOrgId = new Map(_appsByOrgId.value)
-    const orgApps = (nextAppsByOrgId.get(indexedApp.owner_org) ?? []).filter(orgApp => orgApp.app_id !== indexedApp.app_id)
+    const existingOrgApps = nextAppsByOrgId.get(indexedApp.owner_org) ?? []
+    const isNewApp = !existingOrgApps.some(orgApp => orgApp.app_id === indexedApp.app_id)
+    const orgApps = existingOrgApps.filter(orgApp => orgApp.app_id !== indexedApp.app_id)
     orgApps.push(indexedApp)
     orgApps.sort((a, b) => (a.name || a.app_id).localeCompare(b.name || b.app_id))
     nextAppsByOrgId.set(indexedApp.owner_org, orgApps)
 
+    let targetOrg = org
+    if (isNewApp) {
+      const nextAppCount = Math.max((org.app_count ?? 0) + 1, orgApps.length)
+      targetOrg = { ...org, app_count: nextAppCount }
+      const nextOrganizations = new Map(_organizations.value)
+      nextOrganizations.set(org.gid, targetOrg)
+      _organizations.value = nextOrganizations
+      if (currentOrganization.value?.gid === org.gid)
+        currentOrganization.value = targetOrg
+      if (appsCatalogOrgAppCounts.has(org.gid))
+        appsCatalogOrgAppCounts.set(org.gid, nextAppCount)
+    }
+    nextOrganizationsByAppId.set(indexedApp.app_id, targetOrg)
+
     _appsByAppId.value = nextAppsByAppId
     _organizationsByAppId.value = nextOrganizationsByAppId
     _appsByOrgId.value = nextAppsByOrgId
+    appsCatalogVersion.value += 1
   }
 
   const appOnboardingWriteGen = new Map<string, number>()

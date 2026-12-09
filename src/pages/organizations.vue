@@ -61,11 +61,11 @@ function formatRole(org: Organization) {
 }
 
 function resolveAppsCount(org: Organization): number | null {
+  if (!isPendingOrganizationInvite(org) && !organizationStore.appsCatalogError && !organizationStore.appsCatalogLoading)
+    return organizationStore.getAppsByOrgId(org.gid).length
   if (typeof org.app_count === 'number' && Number.isFinite(org.app_count))
     return org.app_count
-  if (organizationStore.appsCatalogError || organizationStore.appsCatalogLoading)
-    return null
-  return organizationStore.getAppsByOrgId(org.gid).length
+  return null
 }
 
 const allRows = computed<OrganizationRow[]>(() => {

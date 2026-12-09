@@ -180,7 +180,7 @@ onKeyStroke('Escape', (event) => {
         </div>
         <div ref="stack" class="flex flex-1 flex-col gap-2 overflow-y-auto p-2 [&>*]:mb-0!">
           <CompatibilityBanner ref="compatibilityBanner" :app-id="props.appId" />
-          <DeploymentBanner ref="deploymentBanner" :app-id="props.appId" @open-dialog="close(false)" @deployed="emit('deployed')" />
+          <DeploymentBanner ref="deploymentBanner" :app-id="props.appId" @open-dialog="close(true)" @deployed="emit('deployed')" />
           <ReleaseBanner :app-id="props.appId" :release="props.release" :adoption-percent="props.adoptionPercent" :rollout="props.rollout" />
         </div>
       </div>

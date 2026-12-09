@@ -130,8 +130,10 @@ describe('AlertsMenu refresh behavior', () => {
     expect(panel.style.display).not.toBe('none')
 
     const deployStub = document.body.querySelector<HTMLButtonElement>('[data-test="stub-deployment-banner"]')!
+    deployStub.focus()
     deployStub.click()
     await nextTick()
     expect(panel.style.display).toBe('none')
+    expect(document.activeElement).toBe(toggle)
   })
 })
