@@ -56,7 +56,10 @@ pub fn read_bundle_metadata(path: &Path) -> Result<AppBundleMetadata, String> {
         let mut entry = archive
             .by_index(idx)
             .map_err(|e| format!("Failed to read zip entry {idx}: {e}"))?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|e| format!("Invalid zip entry name at index {idx}: {e}"))?
+            .into_owned();
         let parts: Vec<&str> = name.split('/').collect();
         if parts.len() == 3
             && parts[0] == "Payload"
