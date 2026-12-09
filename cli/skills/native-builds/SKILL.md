@@ -148,8 +148,10 @@ interface BuildLogger {
 - `--ios-scheme <scheme>`
 - `--ios-target <target>`
 - `--xcode-version <version>`: build on a machine with this Xcode (e.g. `26`, `26.0.1`, `27`; a major accepts any minor). Env `CAPGO_IOS_XCODE_VERSION`. Fails fast with the available versions when no machine matches. List the versions with `build variants`. In an interactive terminal, an iOS `build request` with no Xcode version set (flag, env or saved credentials) and not using stored credentials offers that list; the first choice, "Any available machine", keeps the build unpinned. CI and non-TTY runs never prompt, and a failed lookup never blocks the build.
-- `--ios-distribution <mode>`: `app_store` (default, uploads to TestFlight) or `ad_hoc` (skips store upload; use with `--output-upload` for IPA-only when the App Store app does not exist yet)
+- `--ios-distribution <mode>`: `app_store` (default, uploads to TestFlight), `ad_hoc` (skips store upload; use with `--output-upload` for IPA-only when the App Store app does not exist yet), or `unsigned` (no paid Apple Developer account or signing credentials needed; auto-enables `--output-upload`, skips TestFlight, and produces an unsigned IPA for local free-Apple-ID re-signing and install via `build ios install` or `--install`)
 - `--ios-provisioning-profile <mapping>`: repeatable path or `bundleId=path`
+- `--install`: with `--ios-distribution unsigned`, automatically download the unsigned IPA after the build finishes, re-sign it locally with your free Apple ID, and install it onto a connected iPhone over USB or Wi-Fi
+- `--udid <udid>`: target iOS device UDID for `--install` (auto-selected when one device is connected)
 
 #### Android request options
 
@@ -164,7 +166,7 @@ interface BuildLogger {
 
 #### Output behavior options
 
-- `--output-upload`: upload the finished IPA/APK/AAB to Capgo storage and print a time-limited download link (and QR). Pair with `--no-playstore-upload` (Android) or `--ios-distribution ad_hoc` (iOS) for artifact-only builds
+- `--output-upload`: upload the finished IPA/APK/AAB to Capgo storage and print a time-limited download link (and QR). Pair with `--no-playstore-upload` (Android) or `--ios-distribution ad_hoc` / `unsigned` (iOS) for artifact-only builds (enabled automatically for `unsigned`)
 - `--no-output-upload`: skip Capgo storage upload (no download link); store upload can still happen when store credentials are set
 - `--symbols-upload`: keep the debug symbols (iOS dSYMs zip, Android `mapping.txt`) and print a time-limited download link for crash reporters (Crashlytics, Sentry). If output upload is enabled by a flag, environment variable, or saved credentials, also pass `--no-output-upload` to avoid keeping the IPA/APK/AAB. Use with store builds. Off by default: Capgo keeps nothing unless you opt in. TTL follows `--output-retention`
 - `--no-symbols-upload`: do not keep debug symbols unless output upload is enabled. `--output-upload` still includes debug symbols
@@ -197,6 +199,62 @@ interface BuildLogger {
 - Offline: no API key, no calls to Capgo.
 - JSON output: `app_id`, `platform`, `filename`, `size_bytes`, `sha256`, optional `ios_dependency_manager` (`cocoapods` or `spm`), and `build_options` (non-secret options derived from the project: `platform`, `iosSourceDir`/`iosAppDir`/`iosProjectDir` or `androidSourceDir`/`androidAppDir`/`androidProjectDir`).
 - Options: `--platform <platform>`, `--path <path>`, `--node-modules <nodeModules>`, `--sync-ios-version`, `--sync-android-version`, `--output <file>` (default `<appId>_<platform>_native.zip`), `-j, --json`.
+
+## Free Apple ID local iOS install (no paid Apple Developer account)
+
+Use `--ios-distribution unsigned` together with `build ios` when you want to test an iOS cloud build on your own iPhone with a standard free Apple ID — no paid Apple Developer Program membership, `.p12` certificate, provisioning profile, or local Mac/Xcode required.
+
+- **Privacy & security**: Apple ID authentication, 2FA, provisioning, re-signing, and USB/Wi-Fi device installation run strictly locally via the native `capgo-ios-resign` helper binary. Apple ID credentials are never sent to Capgo servers and never persisted on disk. Only non-secret refresh metadata (bundle ID, device UDID/name, local IPA path or job ID, Apple ID email, expiry timestamp) is stored in `~/.capgo-credentials/ios-free-installs.json` (mode `0600`).
+- **Helper binary installation**: install the prebuilt helper for your platform (e.g. `npm install -g @capgo/cli-ios-resign-darwin-arm64`, `@capgo/cli-ios-resign-darwin-x64`, `@capgo/cli-ios-resign-linux-x64`, `@capgo/cli-ios-resign-linux-arm64`, or `@capgo/cli-ios-resign-win32-x64`), or point `CAPGO_IOS_RESIGN_HELPER_PATH` at a locally compiled binary.
+- **Apple free-account limits**: signatures expire after **7 days** (re-run `build ios refresh` to renew), Apple allows up to **3 active apps** per device and **10 App IDs** per 7 days, and the iPhone must have **Developer Mode** enabled plus the signing profile trusted under **Settings → General → VPN & Device Management**.
+- **Unsigned build + immediate install**:
+
+```bash
+npx @capgo/cli@latest build request com.example.app \
+  --platform ios --ios-distribution unsigned --install
+```
+
+### `build ios devices`
+
+- Lists iPhones and iPads connected over USB or paired Wi-Fi (`usbmuxd` / iTunes / Apple Devices).
+- Example: `npx @capgo/cli@latest build ios devices` (supports `--json`).
+
+### `build ios install`
+
+- Re-signs an unsigned (or existing) IPA locally with a free or paid Apple ID and installs it directly onto a connected iOS device over USB or Wi-Fi.
+- Examples:
+
+```bash
+# Download from a finished unsigned Capgo cloud build job and install
+npx @capgo/cli@latest build ios install --job <jobId>
+
+# Re-sign and install a local IPA file
+npx @capgo/cli@latest build ios install --ipa ./App.ipa --udid <udid>
+```
+
+- Key options: `--job <jobId>`, `--ipa <path>`, `--udid <udid>`, `--apple-id <email>`, `--anisette-url <url>`, `--app-id <appId>`, `-a, --apikey <apikey>`, `--api-host <apiHost>`.
+
+### `build ios resign <ipa>`
+
+- Re-signs a local `.ipa` file locally using your Apple ID without installing it onto a device (useful for exporting a re-signed IPA).
+- Example: `npx @capgo/cli@latest build ios resign ./App.ipa --output ./App-signed.ipa`
+- Key options: `-o, --output <path>`, `--udid <udid>`, `--apple-id <email>`, `--anisette-url <url>`.
+
+### `build ios refresh`
+
+- Renews expiring 7-day free-Apple-ID installs tracked in `~/.capgo-credentials/ios-free-installs.json` using the cached IPA (or by re-downloading the saved job output).
+- Examples:
+
+```bash
+# Refresh all tracked installs expiring within 2 days
+npx @capgo/cli@latest build ios refresh
+
+# Force-refresh every tracked install or a specific app/device
+npx @capgo/cli@latest build ios refresh --all
+npx @capgo/cli@latest build ios refresh --bundle-id com.example.app --udid <udid>
+```
+
+- Key options: `--udid <udid>`, `--bundle-id <bundleId>`, `--apple-id <email>`, `--anisette-url <url>`, `--all`, `-a, --apikey <apikey>`, `--api-host <apiHost>`.
 
 ## Local credential management
 

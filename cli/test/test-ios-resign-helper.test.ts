@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
@@ -55,6 +55,53 @@ describe('ios-resign-helper', () => {
     const dir = makeTempDir('capgo-helper-resolve-')
     const bin = writeMockHelper(dir, 'console.log(JSON.stringify({ ok: true, version: "0.1.0", protocolVersion: 1 }))')
     expect(resolveIosResignHelperPath({ envPath: bin })).toBe(bin)
+  })
+
+  it('discovers globally installed helper package from global node_modules and PATH (npx compatibility)', () => {
+    const globalRoot = makeTempDir('capgo-helper-global-')
+    const pkgDir = join(globalRoot, '@capgo', 'cli-ios-resign-linux-x64')
+    const binDir = join(pkgDir, 'bin')
+    mkdirSync(binDir, { recursive: true })
+    const binPath = join(binDir, 'capgo-ios-resign')
+    writeFileSync(binPath, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+
+    expect(resolveIosResignHelperPath({
+      platform: 'linux',
+      arch: 'x64',
+      cwd: globalRoot,
+      globalNodeModulesDirs: [globalRoot],
+      pathEnv: '',
+      skipGlobalNpmLookup: true,
+    })).toBe(binPath)
+
+    // Also discovers native binary placed directly on PATH (e.g. npm bin symlink or cargo install).
+    const pathBinDir = makeTempDir('capgo-helper-path-')
+    const pathBin = join(pathBinDir, 'capgo-ios-resign')
+    writeFileSync(pathBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    expect(resolveIosResignHelperPath({
+      platform: 'linux',
+      arch: 'x64',
+      cwd: globalRoot,
+      globalNodeModulesDirs: [],
+      pathEnv: pathBinDir,
+      skipGlobalNpmLookup: true,
+    })).toBe(pathBin)
+
+    // Also discovers project-local helper package via cwd when invoked from an isolated npx cache.
+    const projectDir = makeTempDir('capgo-helper-cwd-')
+    const localPkgDir = join(projectDir, 'node_modules', '@capgo', 'cli-ios-resign-win32-x64')
+    mkdirSync(join(localPkgDir, 'bin'), { recursive: true })
+    writeFileSync(join(localPkgDir, 'package.json'), JSON.stringify({ name: '@capgo/cli-ios-resign-win32-x64', version: '0.1.0' }))
+    const winBin = join(localPkgDir, 'bin', 'capgo-ios-resign.exe')
+    writeFileSync(winBin, 'MZ')
+    expect(resolveIosResignHelperPath({
+      platform: 'win32',
+      arch: 'x64',
+      cwd: projectDir,
+      globalNodeModulesDirs: [],
+      pathEnv: '',
+      skipGlobalNpmLookup: true,
+    })).toBe(winBin)
   })
 
   it('lists USB and Wi-Fi devices via JSON protocol', async () => {

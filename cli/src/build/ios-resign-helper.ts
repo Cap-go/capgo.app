@@ -10,11 +10,11 @@
  *   passwords or session tokens.
  */
 
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 
@@ -134,10 +134,124 @@ export function platformHelperPackageName(
   }
 }
 
+function findHelperViaRequire(reqFrom: string | URL, pkgName: string, binName: string): string | null {
+  try {
+    const req = createRequire(reqFrom)
+    const pkgJsonPath = req.resolve(`${pkgName}/package.json`)
+    const binPath = join(dirname(pkgJsonPath), 'bin', binName)
+    return existsSync(binPath) ? binPath : null
+  }
+  catch {
+    return null
+  }
+}
+
+function collectGlobalNodeModulesDirs(
+  platform: NodeJS.Platform,
+  pathEnv: string | undefined,
+  extraDirs?: string[],
+): string[] {
+  const dirs = new Set<string>()
+  const add = (dir?: string | null) => {
+    const trimmed = dir?.trim()
+    if (trimmed)
+      dirs.add(resolve(trimmed))
+  }
+
+  for (const dir of extraDirs ?? [])
+    add(dir)
+
+  const nodePath = process.env.NODE_PATH
+  if (nodePath) {
+    for (const entry of nodePath.split(delimiter))
+      add(entry)
+  }
+
+  const npmPrefix = process.env.npm_config_prefix?.trim()
+  if (npmPrefix)
+    add(platform === 'win32' ? join(npmPrefix, 'node_modules') : join(npmPrefix, 'lib', 'node_modules'))
+
+  // Sibling global node_modules for the active Node runtime (nvm, fnm, mise, Volta, Homebrew, system).
+  const execDir = dirname(process.execPath)
+  add(platform === 'win32' ? join(execDir, 'node_modules') : join(execDir, '..', 'lib', 'node_modules'))
+
+  // Derive package roots from PATH entries (catches custom npm/pnpm/yarn prefixes on Windows & POSIX).
+  if (pathEnv) {
+    for (const entry of pathEnv.split(delimiter)) {
+      const trimmed = entry.trim()
+      if (!trimmed)
+        continue
+      add(platform === 'win32' ? join(trimmed, 'node_modules') : join(trimmed, '..', 'lib', 'node_modules'))
+    }
+  }
+
+  const home = homedir()
+  if (platform === 'win32') {
+    if (process.env.APPDATA)
+      add(join(process.env.APPDATA, 'npm', 'node_modules'))
+  }
+  else {
+    add(join(home, '.npm-global', 'lib', 'node_modules'))
+    add('/opt/homebrew/lib/node_modules')
+    add('/usr/local/lib/node_modules')
+  }
+
+  const bunInstall = process.env.BUN_INSTALL?.trim() || join(home, '.bun')
+  add(join(bunInstall, 'install', 'global', 'node_modules'))
+
+  return [...dirs]
+}
+
+function findHelperInPackageRoots(roots: string[], pkgName: string, binName: string): string | null {
+  const pkgSegments = pkgName.split('/')
+  for (const root of roots) {
+    const candidate = join(root, ...pkgSegments, 'bin', binName)
+    if (existsSync(candidate))
+      return candidate
+  }
+  return null
+}
+
+function findHelperOnPath(binName: string, pathEnv: string | undefined): string | null {
+  if (!pathEnv)
+    return null
+  for (const dir of pathEnv.split(delimiter)) {
+    const trimmed = dir.trim()
+    if (!trimmed)
+      continue
+    const candidate = join(trimmed, binName)
+    if (existsSync(candidate))
+      return candidate
+  }
+  return null
+}
+
+function findHelperViaNpmGlobalRoot(pkgName: string, binName: string, platform: NodeJS.Platform): string | null {
+  if (platform === 'win32')
+    return null
+  try {
+    const npmRoot = execFileSync('npm', ['root', '-g'], {
+      encoding: 'utf8',
+      timeout: 3000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+    if (!npmRoot)
+      return null
+    return findHelperInPackageRoots([npmRoot], pkgName, binName)
+  }
+  catch {
+    return null
+  }
+}
+
 export function resolveIosResignHelperPath(options?: {
   envPath?: string
   platform?: NodeJS.Platform
   arch?: string
+  cwd?: string
+  globalNodeModulesDirs?: string[]
+  pathEnv?: string
+  skipGlobalNpmLookup?: boolean
 }): string | null {
   const envOverride = (options?.envPath ?? process.env.CAPGO_IOS_RESIGN_HELPER_PATH)?.trim()
   if (envOverride) {
@@ -150,22 +264,41 @@ export function resolveIosResignHelperPath(options?: {
   const arch = options?.arch ?? process.arch
   const ext = platform === 'win32' ? '.exe' : ''
   const binName = `capgo-ios-resign${ext}`
+  const pathEnv = options?.pathEnv !== undefined ? options.pathEnv : process.env.PATH
 
   const pkgName = platformHelperPackageName(platform, arch)
   if (pkgName) {
-    try {
-      const req = createRequire(import.meta.url)
-      const pkgJsonPath = req.resolve(`${pkgName}/package.json`)
-      const binPath = join(dirname(pkgJsonPath), 'bin', binName)
-      if (existsSync(binPath))
-        return binPath
-    }
-    catch {
-      // Optional platform package is not installed; fall through to local dev paths.
-    }
+    // 1. CLI's own module hierarchy (bundled / optionalDependencies / same-prefix install).
+    const fromCli = findHelperViaRequire(import.meta.url, pkgName, binName)
+    if (fromCli)
+      return fromCli
+
+    // 2. Current project's node_modules (e.g. `npm install -D @capgo/cli-ios-resign-...` with `npx @capgo/cli`).
+    const cwd = options?.cwd ?? process.cwd()
+    const fromCwd = findHelperViaRequire(join(cwd, 'package.json'), pkgName, binName)
+    if (fromCwd)
+      return fromCwd
+
+    // 3. Global package manager node_modules directories (works with isolated `npx` caches).
+    const globalRoots = options?.globalNodeModulesDirs ?? collectGlobalNodeModulesDirs(platform, pathEnv)
+    const fromGlobal = findHelperInPackageRoots(globalRoots, pkgName, binName)
+    if (fromGlobal)
+      return fromGlobal
   }
 
-  // Monorepo / local dev checkout fallback (supports built release or debug helper).
+  // 4. Native binary directly on PATH (e.g. `npm install -g` bin shim on POSIX, Homebrew, or `cargo install`).
+  const fromPath = findHelperOnPath(binName, pathEnv)
+  if (fromPath)
+    return fromPath
+
+  // 5. Fallback to `npm root -g` for custom global npm prefixes not covered by standard paths.
+  if (pkgName && !options?.skipGlobalNpmLookup) {
+    const fromNpmRoot = findHelperViaNpmGlobalRoot(pkgName, binName, platform)
+    if (fromNpmRoot)
+      return fromNpmRoot
+  }
+
+  // 6. Monorepo / local dev checkout fallback (supports built release or debug helper).
   const currentDir = dirname(fileURLToPath(import.meta.url))
   const candidates = [
     resolve(currentDir, '../../../cli-ios-resign/target/release', binName),
@@ -184,7 +317,7 @@ export function resolveIosResignHelperPath(options?: {
 export function missingHelperErrorMessage(): string {
   const pkg = platformHelperPackageName()
   const installLine = pkg
-    ? `Install the helper package: npm install -g ${pkg}`
+    ? `Install the helper package globally (or in your project):\n  npm install -g ${pkg}`
     : `Your platform (${process.platform}-${process.arch}) does not have a prebuilt helper package.`
   return [
     'The local iOS re-sign helper binary (capgo-ios-resign) is not installed.',

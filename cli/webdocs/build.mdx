@@ -103,6 +103,10 @@ npx @capgo/cli@latest build request com.example.app \
 npx @capgo/cli@latest build request com.example.app \
   --platform ios --ios-distribution ad_hoc --output-upload
 
+# Unsigned iOS build + local free-Apple-ID re-sign & USB/Wi-Fi install
+npx @capgo/cli@latest build request com.example.app \
+  --platform ios --ios-distribution unsigned --install
+
 # Disable the Xcode compilation cache
 npx @capgo/cli@latest build request com.example.app \
   --platform ios --no-cache
@@ -132,7 +136,9 @@ npx @capgo/cli@latest build request com.example.app \
 | **--ios-scheme** | <code>string</code> | iOS: Xcode scheme to build (default: App) |
 | **--ios-target** | <code>string</code> | iOS: Xcode target for reading build settings (default: same as scheme) |
 | **--xcode-version** | <code>string</code> | iOS: build on a machine with this Xcode version (e.g. 26, 26.0.1, 27). A major version accepts any minor. Default: any machine. Precedence: CLI > env (CAPGO_IOS_XCODE_VERSION) > saved credentials |
-| **--ios-distribution** | <code>string</code> | iOS: Distribution mode. app_store (default) uploads to TestFlight/App Store; ad_hoc skips store upload and builds an Ad Hoc IPA for device install. Use ad_hoc with --output-upload when the App Store app does not exist yet or you only need an IPA download. |
+| **--ios-distribution** | <code>string</code> | iOS: Distribution mode. app_store (default) uploads to TestFlight/App Store; ad_hoc skips store upload and builds an Ad Hoc IPA for device install; unsigned requires no paid Apple Developer account or signing credentials, auto-enables --output-upload, skips TestFlight, and builds an unsigned IPA for local re-signing with a free Apple ID (`build ios install` or `--install`). |
+| **--install** | <code>boolean</code> | iOS (with --ios-distribution unsigned): after the cloud build finishes, download the unsigned IPA, re-sign it locally with your Apple ID, and install it onto a connected iPhone over USB or Wi-Fi. |
+| **--udid** | <code>string</code> | iOS: Target device UDID for `--install` (auto-selected when one device is connected). |
 | **--use-stored-credentials** | <code>boolean</code> | Require the signing credentials stored on Capgo for this app (see "build credentials push"); fails if none are stored or you lack app admin rights (app settings permission). Without this flag they are already used automatically when the command gives no signing credential by flag or env var. Precedence per key: flags > env vars > Capgo stored > local saved file. |
 | **--use-local-credentials** | <code>boolean</code> | Never use the credentials stored on Capgo: sign with flags, env vars and the local saved file only (the behavior before stored credentials became the default) |
 | **--ios-provisioning-profile** | <code>string</code> | iOS: Provisioning profile path or bundleId=path mapping (repeatable) |

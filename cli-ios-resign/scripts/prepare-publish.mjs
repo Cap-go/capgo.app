@@ -55,6 +55,9 @@ const manifest = {
   license: 'AGPL-3.0-only',
   os: spec.os,
   cpu: spec.cpu,
+  bin: {
+    'capgo-ios-resign': `bin/${binName}`,
+  },
   files: ['bin', 'LICENSE'],
   repository: {
     type: 'git',
