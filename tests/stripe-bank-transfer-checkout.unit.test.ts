@@ -105,6 +105,8 @@ interface FakeInvoice {
   collection_method: string
   subscription: string
   footer: string | null
+  created?: number
+  billing_reason?: string
   payment_settings: { payment_method_types: string[] }
   parent: { subscription_details: { subscription: string } }
 }
@@ -116,7 +118,7 @@ interface FakeSubscription {
   collection_method: string
   metadata: Record<string, string>
   schedule: null
-  items: { data: Array<{ id: string, quantity: number, price: { id: string, metadata: Record<string, string>, recurring: { usage_type: string } } }> }
+  items: { data: Array<{ id: string, quantity: number, price: { id: string, metadata: Record<string, string>, recurring: { usage_type: string } }, current_period_start?: number }> }
   latest_invoice: string | null
   cancel_at_period_end: boolean
   cancel_at: null
@@ -209,9 +211,9 @@ function createFakeStripe(customerCurrency: string | null) {
       cancel: vi.fn(),
     },
     invoices: {
-      list: vi.fn(async (params: { subscription?: string, status?: string, limit?: number } = {}) => ({
+      list: vi.fn(async (params: { subscription?: string, status?: string, created?: { gte?: number }, limit?: number } = {}) => ({
         data: [...invoices.values()]
-          .filter(invoice => (!params.subscription || invoice.subscription === params.subscription) && (!params.status || invoice.status === params.status))
+          .filter(invoice => (!params.subscription || invoice.subscription === params.subscription) && (!params.status || invoice.status === params.status) && (!params.created?.gte || (invoice.created ?? 0) >= params.created.gte))
           .slice(0, params.limit ?? 10)
           .map(invoice => ({ ...invoice })),
         has_more: false,
@@ -427,6 +429,13 @@ describe('card checkout after a bank-transfer subscription', () => {
     expect(fake.invoices.get(draftId)?.status).toBe('paid')
     // No card plan is bought on top of the one credit already paid for.
     expect(fake.sessions).toHaveLength(0)
+
+    // The same request again finds a plain paid invoice, but the settlement was recorded: still refused.
+    await expect(createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' }))
+      .rejects.toMatchObject({ cause: { error: 'bank_transfer_already_paid' } })
+    expect(bankSubscription!.status).toBe('active')
+    expect(fake.client.subscriptions.cancel).not.toHaveBeenCalled()
+    expect(fake.sessions).toHaveLength(0)
   })
 
   it('finds an unpaid bank-transfer subscription behind a full page of newer ended ones', async () => {
@@ -481,7 +490,8 @@ describe('card checkout after a bank-transfer subscription', () => {
     const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
     await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
     const [bankSubscription] = fake.subscriptions
-    fake.invoices.get(bankSubscription!.latest_invoice!)!.status = 'paid'
+    bankSubscription!.items.data[0]!.current_period_start = 1000
+    Object.assign(fake.invoices.get(bankSubscription!.latest_invoice!)!, { status: 'paid', created: 1000 })
     const upgrade = { ...fake.invoices.get(bankSubscription!.latest_invoice!)!, id: 'in_synthetic_upgrade', status: 'open' as const, billing_reason: 'subscription_update' as const }
     fake.invoices.set(upgrade.id, upgrade)
     bankSubscription!.latest_invoice = upgrade.id
@@ -491,6 +501,45 @@ describe('card checkout after a bank-transfer subscription', () => {
     expect(bankSubscription!.status).toBe('active')
     expect(fake.invoices.get(upgrade.id)?.status).toBe('open')
     expect(fake.client.subscriptions.cancel).not.toHaveBeenCalled()
+    expect(fake.sessions).toHaveLength(1)
+  })
+
+  it('cleans up an unpaid reset cycle even when an earlier period was paid', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
+    const [bankSubscription] = fake.subscriptions
+    // Last year's bill was paid; the plan change restarted the cycle and its full-price bill is unpaid.
+    Object.assign(fake.invoices.get(bankSubscription!.latest_invoice!)!, { status: 'paid', created: 100 })
+    const reset = { ...fake.invoices.get(bankSubscription!.latest_invoice!)!, id: 'in_synthetic_reset', status: 'open' as const, created: 1000, billing_reason: 'subscription_update' }
+    fake.invoices.set(reset.id, reset)
+    bankSubscription!.latest_invoice = reset.id
+    bankSubscription!.items.data[0]!.current_period_start = 1000
+
+    await createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' })
+
+    expect(fake.invoices.get(reset.id)?.status).toBe('void')
+    expect(bankSubscription!.status).toBe('canceled')
+    expect(fake.sessions).toHaveLength(1)
+  })
+
+  it('voids the invoice a failed plan change left open before canceling', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
+    const [bankSubscription] = fake.subscriptions
+    const latestId = bankSubscription!.latest_invoice!
+    const replaced = { ...fake.invoices.get(latestId)!, id: 'in_synthetic_replaced', status: 'open' as const }
+    fake.invoices.set(replaced.id, replaced)
+    bankSubscription!.metadata.capgo_bank_transfer_replaces = replaced.id
+
+    await createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' })
+
+    expect(fake.invoices.get(replaced.id)?.status).toBe('void')
+    expect(fake.invoices.get(latestId)?.status).toBe('void')
+    expect(bankSubscription!.status).toBe('canceled')
     expect(fake.sessions).toHaveLength(1)
   })
 

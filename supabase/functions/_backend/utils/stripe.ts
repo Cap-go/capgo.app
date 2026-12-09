@@ -1872,16 +1872,23 @@ async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId
     let invoice = await latestSubscriptionInvoice(stripe, subscription)
     if (!invoice)
       continue
-    // An unpaid upgrade bill on a plan that was already paid must not cancel that plan.
-    if (invoice.billing_reason === 'subscription_update' && (await stripe.invoices.list({ subscription: subscription.id, status: 'paid', limit: 1 }, billingRequestOptions)).data.length > 0)
+    // A first attempt that cleanup settled from the customer's credit stays refused on a retry.
+    if (invoice.status === 'paid' && subscription.metadata?.[CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY] === invoice.id)
+      throw bankTransferAlreadyPaidError()
+    // An unpaid upgrade bill on a plan that was already paid for the current period must not cancel that plan.
+    const periodStart = subscription.items?.data?.[0]?.current_period_start
+    if (invoice.billing_reason === 'subscription_update' && (await stripe.invoices.list({ subscription: subscription.id, status: 'paid', ...(periodStart ? { created: { gte: periodStart } } : {}), limit: 1 }, billingRequestOptions)).data.length > 0)
       continue
     // A draft left by a failed first attempt cannot be deleted: finalize it without sending, then void it.
     if (invoice.status === 'draft') {
       await assertHeld()
       invoice = await stripe.invoices.finalizeInvoice(invoice.id, { auto_advance: false }, billingRequestOptions)
       // Finalizing can settle it from the customer's credit balance: that plan is paid, so no card plan on top.
-      if (invoice.status === 'paid')
-        throw simpleError('bank_transfer_already_paid', 'Your bank transfer plan is already paid from your account credit. Check Billing before paying by card.')
+      if (invoice.status === 'paid') {
+        await assertHeld()
+        await stripe.subscriptions.update(subscription.id, { metadata: { [CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY]: invoice.id } }, billingRequestOptions)
+        throw bankTransferAlreadyPaidError()
+      }
     }
     if (invoiceAwaitingPayment(invoice.status)) {
       await assertHeld()
@@ -1891,8 +1898,34 @@ async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId
     else if (invoice.status !== 'void') {
       continue
     }
+    await voidReplacedBankTransferInvoice(stripe, subscription, assertHeld)
     await assertHeld()
     await cancelOpenSubscription(stripe, subscription)
+  }
+}
+
+// Marks the invoice cleanup finalized and credit paid, so a retry is refused as well.
+const CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY = 'capgo_bank_transfer_credit_settled'
+
+function bankTransferAlreadyPaidError() {
+  return simpleError('bank_transfer_already_paid', 'Your bank transfer plan is already paid from your account credit. Check Billing before paying by card.')
+}
+
+// A plan change that failed half way can leave the invoice it replaced open and payable.
+async function voidReplacedBankTransferInvoice(stripe: Stripe, subscription: Stripe.Subscription, assertHeld: () => Promise<void>) {
+  const replacedId = subscription.metadata?.[REPLACED_BANK_TRANSFER_INVOICE_METADATA_KEY]
+  if (!replacedId)
+    return
+  try {
+    const replaced = await stripe.invoices.retrieve(replacedId, {}, billingRequestOptions)
+    if (replaced.status === 'open' || replaced.status === 'uncollectible') {
+      await assertHeld()
+      await discardUnpaidInvoice(stripe, replaced)
+    }
+  }
+  catch (error) {
+    if (!(error instanceof Stripe.errors.StripeInvalidRequestError) || error.code !== 'resource_missing')
+      throw error
   }
 }
 
