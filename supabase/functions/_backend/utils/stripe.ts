@@ -1896,10 +1896,11 @@ async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId
     if (!invoice)
       continue
     const replacedId = subscription.metadata?.[REPLACED_BANK_TRANSFER_INVOICE_METADATA_KEY]
-    const marked = (subscription.metadata?.[CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY] ?? '').split(',').filter(Boolean)
-    // A marked invoice only counts while it is the current one: a later renewal is a new bill.
-    const markedInScope = marked.includes(invoice.id) || (invoice.status === 'void' && !!replacedId && marked.includes(replacedId))
-    if (markedInScope && await markedInvoicePaid(stripe, marked, invoice)) {
+    // Only ids of the current bill count (a void latest bill also covers the one it replaced): a
+    // later renewal is a new bill, and an older settled id is dropped when new intent is saved.
+    const marked = (subscription.metadata?.[CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY] ?? '').split(',')
+      .filter(id => id && (id === invoice.id || (invoice.status === 'void' && id === replacedId)))
+    if (marked.length > 0 && await markedInvoicePaid(stripe, marked, invoice)) {
       settledByCredit = true
       continue
     }

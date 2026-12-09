@@ -521,6 +521,36 @@ describe('card checkout after a bank-transfer subscription', () => {
     expect(fake.sessions).toHaveLength(1)
   })
 
+  it('retries a renewal draft after a failed finalize even though an earlier cycle settled from credit', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    fake.client.invoices.finalizeInvoice.mockRejectedValueOnce(new Error('stripe unavailable'))
+    await expect(createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })).rejects.toThrow('stripe unavailable')
+    const [bankSubscription] = fake.subscriptions
+    const draftId = bankSubscription!.latest_invoice!
+    fake.client.invoices.finalizeInvoice.mockImplementationOnce(async (id: string) => {
+      const invoice = fake.invoices.get(id)!
+      invoice.status = 'paid'
+      return { ...invoice }
+    })
+    const attempt = () => createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' })
+    await expect(attempt()).rejects.toMatchObject({ cause: { error: 'bank_transfer_already_paid' } })
+
+    // A year later a renewal draft appears and finalizing it fails once.
+    const renewal = { ...fake.invoices.get(draftId)!, id: 'in_synthetic_renewal', status: 'draft' as const }
+    fake.invoices.set(renewal.id, renewal)
+    bankSubscription!.latest_invoice = renewal.id
+    fake.client.invoices.finalizeInvoice.mockRejectedValueOnce(new Error('stripe unavailable'))
+    await expect(attempt()).rejects.toThrow('stripe unavailable')
+
+    // The retry must finish the renewal cleanup, not be refused because of the old paid bill.
+    await attempt()
+    expect(fake.invoices.get(renewal.id)?.status).toBe('void')
+    expect(bankSubscription!.status).toBe('canceled')
+    expect(fake.sessions).toHaveLength(1)
+  })
+
   it('rechecks the billing lock between finalizing and voiding a leftover draft', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)
