@@ -157,6 +157,49 @@ describe('hosted MCP protocol', () => {
     }
   })
 
+  it.concurrent('gives every non-read-only tool an explicit destructiveHint', () => {
+    for (const tool of MCP_TOOLS) {
+      if (tool.annotations.readOnlyHint === true)
+        continue
+      expect(Object.hasOwn(tool.annotations, 'destructiveHint'), tool.name).toBe(true)
+      expect(typeof tool.annotations.destructiveHint, tool.name).toBe('boolean')
+    }
+  })
+
+  it.concurrent('marks tools that run commands, push, send, start billable work or change access as destructive', () => {
+    const byName = new Map(MCP_TOOLS.map(tool => [tool.name, tool]))
+    const destructive = [
+      'capgo_invite_organization_member', // grants organization access and emails the invitee
+      'capgo_start_build', // starts billable build minutes and may submit to the stores
+      'capgo_start_simulator', // starts billable simulator time
+      'capgo_simulator_command', // taps and opens apps on a running device
+      'capgo_start_terminal', // starts billable terminal minutes with the caller's API key inside
+      'capgo_terminal_run_command', // runs arbitrary shell commands
+      'capgo_terminal_git_push', // commits and pushes to the saved GitHub repository
+      'capgo_terminal_git_pull', // checks out or merges remote commits over the workspace
+      'capgo_get_ios_device_registration_link', // lets a device register on the Apple developer account
+      'capgo_get_build_install_link', // shares a download link to a native build
+      'capgo_add_webhook', // starts sending organization events to an outside URL
+      'capgo_test_webhook', // sends a request to an outside URL
+      'capgo_retry_webhook_delivery', // re-sends an event payload to an outside URL
+      'capgo_subscribe_events', // starts sending MCP events to an outside URL
+      'capgo_send_notification', // sends a push notification to real users
+    ]
+    for (const name of destructive)
+      expect(byName.get(name)?.annotations, name).toMatchObject({ readOnlyHint: false, destructiveHint: true })
+    const additive = [
+      'capgo_add_organization',
+      'capgo_add_app',
+      'capgo_create_demo_app',
+      'capgo_create_bundle_from_url',
+      'capgo_request_build',
+      'capgo_get_build_upload_url',
+      'capgo_setup_android_signing',
+    ]
+    for (const name of additive)
+      expect(byName.get(name)?.annotations, name).toMatchObject({ readOnlyHint: false, destructiveHint: false })
+  })
+
   it.concurrent('keeps agent-facing metadata within the Claude Code UTF-8 byte limit', () => {
     const encoder = new TextEncoder()
     expect(encoder.encode(SERVER_INSTRUCTIONS).byteLength, 'server instructions').toBeLessThanOrEqual(2048)
