@@ -1252,18 +1252,18 @@ function buildUploadUrlGuidance(jobId: string, signed: McpApiResponse) {
 const simulatorSessionId = z.string().uuid().describe('Simulator session id returned by capgo_start_simulator.')
 const simulatorCommand = z.enum(['devices', 'screenshot', 'snapshot', 'home', 'lock', 'tap', 'open'])
 
+function stripSimulatorSecrets(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    return value
+  const { remoteConfig: _remoteConfig, ...safeSession } = value as Record<string, unknown>
+  return safeSession
+}
+
 function simulatorSessionResult(response: McpApiResponse): McpToolResult {
   if (!response.ok)
     return apiResult(response)
   const body = response.data && typeof response.data === 'object' ? response.data as { data?: unknown } : {}
-  const rawSession = body.data ?? response.data
-  const session = rawSession && typeof rawSession === 'object' && !Array.isArray(rawSession)
-    ? (() => {
-        const { remoteConfig: _remoteConfig, ...safeSession } = rawSession as Record<string, unknown>
-        return safeSession
-      })()
-    : rawSession
-  return textResult({ data: session })
+  return textResult({ data: stripSimulatorSecrets(body.data ?? response.data) })
 }
 
 function simulatorCommandResult(data: unknown): McpToolResult {
@@ -1772,19 +1772,27 @@ const webhookTools: McpTool[] = [
       name: 'capgo_add_webhook',
       outputSchema: MCP_OUTPUT_SCHEMAS.capgo_add_webhook,
       title: 'Create webhook',
-      description: 'Create a webhook that receives Capgo events.'
-        + ' Returns the created webhook configuration (id, name, url, events, enabled) without its signing secret; signing secrets are withheld from MCP results and should be managed in the Capgo console or via the REST API directly.',
+      description: 'Create a webhook that receives Capgo events without returning its signing secret.'
+        + ' Capgo issues a webhook signing secret only once at creation (later reads exclude it and updates cannot replace or rotate it), and MCP never returns signing secrets.'
+        + ' If the receiver needs HMAC signature verification, do not call this tool: direct the user to create the webhook in the Capgo console (https://console.capgo.app/settings/organization/webhooks) or via POST /webhooks directly so they receive the one-time signing secret out-of-band.'
+        + ' Only call this tool with confirm_no_signing_secret=true after the user confirms they do not need the signing secret.',
       input: {
         orgId,
         name: z.string().min(1).describe('Label shown for this webhook in the console and webhook listings.'),
         url: z.string().url().describe('Endpoint that will receive webhook HTTP deliveries.'),
         events: webhookEvents.describe('Capgo database resources whose changes should trigger webhook deliveries.'),
         enabled: z.boolean().optional().describe('Start delivering matching events to this webhook when true. Omit to enable the new webhook.'),
+        confirm_no_signing_secret: z.boolean().refine(value => value === true, {
+          message: 'Set confirm_no_signing_secret=true only after confirming the user does not need the one-time signing secret. Capgo returns a webhook signing secret only once at creation (later reads exclude it and updates cannot rotate it); if the receiver verifies signatures, create the webhook in the Capgo console at https://console.capgo.app/settings/organization/webhooks or via POST /webhooks directly.',
+        }).describe('Must be true to confirm the user does not need the one-time signing secret. If signature verification is required, do not call this tool; direct the user to https://console.capgo.app/settings/organization/webhooks or POST /webhooks directly.'),
       },
       annotations: EXTERNAL,
-      request: input => ({ method: 'POST', path: '/webhooks', body: compact(input) }),
+      request: ({ confirm_no_signing_secret: _confirmed, ...rest }) => ({ method: 'POST', path: '/webhooks', body: compact(rest) }),
     }),
-    run: async (input, ctx) => redactWebhookResponse(await ctx.call({ method: 'POST', path: '/webhooks', body: compact(input) })),
+    run: async (input, ctx) => {
+      const { confirm_no_signing_secret: _confirmed, ...rest } = input
+      return redactWebhookResponse(await ctx.call({ method: 'POST', path: '/webhooks', body: compact(rest) }))
+    },
   },
   {
     ...apiTool({
@@ -1863,18 +1871,19 @@ const mcpEventTools: McpTool[] = [
   {
     name: 'capgo_subscribe_events',
     outputSchema: MCP_OUTPUT_SCHEMAS.capgo_subscribe_events,
-    title: 'Subscribe to MCP events',
-    description: 'Subscribe to Capgo MCP Events over webhook delivery. Signing secrets are managed server-side and are neither accepted in MCP arguments nor returned in MCP results (manage signing secrets in the Capgo console or via the protocol events/subscribe method).'
-      + ' Creates or renews a matching subscription and verifies the receiver with an HTTP challenge. Returns id, refreshBefore and verification failure details if the challenge fails.',
+    title: 'Renew MCP event subscription',
+    description: 'Renew an existing Capgo MCP Events webhook subscription without passing or returning signing secrets in MCP arguments or results.'
+      + ' New subscriptions must be provisioned out-of-band via the protocol events/subscribe method (which supplies delivery.secret outside model-visible tool arguments) so the receiver has the signing secret before verification; calling this tool when no matching subscription exists returns secret_setup_required.'
+      + ' Re-verifies the receiver with an HTTP challenge using its stored secret and returns id, refreshBefore and verification failure details if the challenge fails.',
     inputSchema: z.object({
-      name: mcpEventName.describe('Choose the event that should trigger delivery to your receiver. Copy name from capgo_list_event_types and inspect its supported filters.'),
+      name: mcpEventName.describe('Choose the event of the existing subscription to renew. Copy name from capgo_list_event_subscriptions or capgo_list_event_types.'),
       orgId,
-      url: z.string().url().describe('Webhook receiver endpoint that handles MCP event delivery and verification challenges.'),
-      app_id: appId.optional().describe('Restrict delivery to events for this app in orgId, using app_id from capgo_list_apps. Omit to receive matching events across the organization.'),
-      channel: z.string().min(1).optional().describe('Restrict delivery to events for this channel. Use a channel name from capgo_list_channels and an event that supports channel filtering according to capgo_list_event_types.'),
-      ttlMs: z.number().int().min(60_000).max(24 * 60 * 60 * 1000).optional().describe('How long this event subscription remains active, in milliseconds. Omit for 24 hours. Renew before the returned refreshBefore time to avoid a delivery gap.'),
+      url: z.string().url().describe('Webhook receiver endpoint of the existing MCP event subscription to renew.'),
+      app_id: appId.optional().describe('Optional app filter matching the existing subscription, using app_id from capgo_list_apps.'),
+      channel: z.string().min(1).optional().describe('Optional channel filter matching the existing subscription, from capgo_list_channels.'),
+      ttlMs: z.number().int().min(60_000).max(24 * 60 * 60 * 1000).optional().describe('How long the renewed subscription remains active, in milliseconds. Omit for 24 hours. Renew before the returned refreshBefore time to avoid a delivery gap.'),
     }) as unknown as z.ZodObject<z.ZodRawShape>,
-    annotations: { title: 'Subscribe to MCP events', ...EXTERNAL },
+    annotations: { title: 'Renew MCP event subscription', ...EXTERNAL },
     run: async (input, ctx) => {
       if (!ctx.hono)
         return textResult({ error: 'missing_context', message: 'Server context unavailable' }, true)
@@ -1893,13 +1902,28 @@ const mcpEventTools: McpTool[] = [
         const result = await upsertMcpEventSubscription(
           ctx.hono,
           mcpSubscribeInputFromTool(data),
-          { userId: ctx.caller.userId, apikeyId: ctx.caller.apikeyId, rbacId, echoSecret: false, generateSecretIfMissing: true },
+          { userId: ctx.caller.userId, apikeyId: ctx.caller.apikeyId, rbacId, echoSecret: false, requireExistingSecret: true },
         )
         const { secret: _secret, ...safeResult } = result
         return textResult(safeResult)
       }
       catch (error) {
-        return textResult({ error: 'subscribe_failed', message: error instanceof Error ? error.message : String(error) }, true)
+        const code = (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') ? error.code : undefined
+        const message = error instanceof Error ? error.message : String(error)
+        if (code === 'secret_setup_required') {
+          return textResult({
+            error: 'secret_setup_required',
+            message,
+            how_to_fix: {
+              kind: 'fix_input',
+              next_steps: [
+                'Create the initial MCP event subscription out-of-band via the JSON-RPC events/subscribe method with delivery.secret so the receiver holds the signing secret before verification.',
+                'Or check existing subscriptions with capgo_list_event_subscriptions and pass the exact event name, url, and filters to renew one.',
+              ],
+            },
+          }, true)
+        }
+        return textResult({ error: 'subscribe_failed', message }, true)
       }
     },
   },

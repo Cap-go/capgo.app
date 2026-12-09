@@ -276,6 +276,25 @@ describe('hosted MCP protocol', () => {
   })
 
   it.concurrent('redacts credentials, signing secrets and session tokens from MCP tool outputs', async () => {
+    const unconfirmedWebhookCtx = fakeContext({})
+    const unconfirmedWebhookRes = await handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 600,
+      method: 'tools/call',
+      params: {
+        name: 'capgo_add_webhook',
+        arguments: {
+          orgId: '11111111-1111-4111-8111-111111111111',
+          name: 'Deploy hook',
+          url: 'https://example.com/hook',
+          events: ['apps'],
+        },
+      },
+    }, unconfirmedWebhookCtx.ctx)
+    expect(unconfirmedWebhookRes?.result).toMatchObject({ isError: true })
+    expect(JSON.stringify(unconfirmedWebhookRes)).toContain('confirm_no_signing_secret')
+    expect(unconfirmedWebhookCtx.calls).toHaveLength(0)
+
     const webhookCtx = fakeContext({
       status: 'Webhook created',
       webhook: {
@@ -296,9 +315,20 @@ describe('hosted MCP protocol', () => {
           name: 'Deploy hook',
           url: 'https://example.com/hook',
           events: ['apps'],
+          confirm_no_signing_secret: true,
         },
       },
     }, webhookCtx.ctx)
+    expect(webhookCtx.calls).toEqual([{
+      method: 'POST',
+      path: '/webhooks',
+      body: {
+        orgId: '11111111-1111-4111-8111-111111111111',
+        name: 'Deploy hook',
+        url: 'https://example.com/hook',
+        events: ['apps'],
+      },
+    }])
     expect(JSON.stringify(webhookRes)).not.toContain('whsec_secret_never_return')
     expect((webhookRes?.result as { structuredContent?: { data?: { webhook?: Record<string, unknown> } } }).structuredContent?.data?.webhook).not.toHaveProperty('secret')
 
