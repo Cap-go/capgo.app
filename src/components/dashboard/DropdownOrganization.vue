@@ -9,6 +9,7 @@ import IconChevronDown from '~icons/lucide/chevron-down'
 import IconPlus from '~icons/lucide/plus'
 import IconSettings from '~icons/lucide/settings'
 import SearchInput from '~/components/forms/SearchInput.vue'
+import Spinner from '~/components/Spinner.vue'
 import { useDropdownMenu } from '~/composables/useDropdownMenu'
 import { useConsole } from '~/services/console'
 import { getCachedImageSrc, preloadImage } from '~/services/imageCache'
@@ -386,9 +387,8 @@ watch(
     <span
       v-else-if="currentOrganization?.logo_is_loading"
       class="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-slate-200 dark:bg-slate-700"
-      aria-hidden="true"
     >
-      <span class="size-2.5 animate-spin rounded-full border-2 border-blue-500 border-t-transparent" />
+      <Spinner size="size-2.5" color="fill-blue-500 text-slate-300 dark:text-slate-600" />
     </span>
     <span
       v-else
@@ -474,9 +474,8 @@ watch(
                   <span
                     v-else-if="org.logo_is_loading"
                     class="flex size-5 shrink-0 items-center justify-center rounded-md bg-slate-200 dark:bg-slate-700"
-                    aria-hidden="true"
                   >
-                    <span class="size-2.5 animate-spin rounded-full border-2 border-blue-500 border-t-transparent" />
+                    <Spinner size="size-2.5" color="fill-blue-500 text-slate-300 dark:text-slate-600" />
                   </span>
                   <span
                     v-else

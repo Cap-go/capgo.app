@@ -6,6 +6,7 @@ import { useRoute } from 'vue-router'
 import IconCheck from '~icons/lucide/check'
 import IconChevronDown from '~icons/lucide/chevron-down'
 import SearchInput from '~/components/forms/SearchInput.vue'
+import Spinner from '~/components/Spinner.vue'
 import { useDropdownMenu } from '~/composables/useDropdownMenu'
 import { getCachedImageSrc, preloadImage } from '~/services/imageCache'
 
@@ -102,9 +103,8 @@ watch(() => route.fullPath, () => {
     <span
       v-else-if="props.segment.iconLoading"
       class="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-slate-200 dark:bg-slate-700"
-      aria-hidden="true"
     >
-      <span class="size-2.5 animate-spin rounded-full border-2 border-blue-500 border-t-transparent" />
+      <Spinner size="size-2.5" color="fill-blue-500 text-slate-300 dark:text-slate-600" />
     </span>
     <span
       v-else-if="props.segment.iconFallback"
@@ -192,9 +192,8 @@ watch(() => route.fullPath, () => {
                 <span
                   v-else-if="option.iconLoading"
                   class="flex size-5 shrink-0 items-center justify-center rounded-md bg-slate-200 dark:bg-slate-700"
-                  aria-hidden="true"
                 >
-                  <span class="size-2.5 animate-spin rounded-full border-2 border-blue-500 border-t-transparent" />
+                  <Spinner size="size-2.5" color="fill-blue-500 text-slate-300 dark:text-slate-600" />
                 </span>
                 <span
                   v-else-if="option.iconFallback"
