@@ -32,7 +32,7 @@ async function prepareSecurityUpdatesObserveTab(page: Page, viewport: { width: n
     await mobileSubNavTrigger.click()
     await page.locator('[data-test="section-subnav-menu"]').waitFor({ state: 'visible', timeout: 15_000 })
   }
-  const securityTab = page.getByRole('button', { name: /security updates/i })
+  const securityTab = page.getByRole('button', { name: 'Security updates', exact: true })
   if (await securityTab.isVisible().catch(() => false)) {
     await securityTab.scrollIntoViewIfNeeded()
     await securityTab.click()

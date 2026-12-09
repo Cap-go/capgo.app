@@ -16,7 +16,7 @@ test.describe('Observe sections', () => {
     const nativeTab = page.getByRole('button', { name: 'Native', exact: true })
     const compatibilityTab = page.getByRole('button', { name: 'Compatibility', exact: true })
     const logsTab = page.getByRole('button', { name: 'Logs', exact: true })
-    const securityTab = page.getByRole('button', { name: /security updates/i })
+    const securityTab = page.getByRole('button', { name: 'Security updates', exact: true })
 
     await expect(liveReleaseTab).toBeVisible()
     await expect(errorsTab).toBeVisible()
