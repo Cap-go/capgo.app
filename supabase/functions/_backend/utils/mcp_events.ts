@@ -431,6 +431,95 @@ export function resolveSubscriptionSecret(
   return generateWhsecSecret()
 }
 
+async function assertSubscriptionCap(pg: PgClient, orgId: string): Promise<void> {
+  const active = await countActiveMcpSubscriptionsOnPg(pg, orgId)
+  if (active >= MAX_ACTIVE_MCP_SUBSCRIPTIONS_PER_ORG) {
+    throw Object.assign(
+      new Error(`Active MCP subscription limit reached (${MAX_ACTIVE_MCP_SUBSCRIPTIONS_PER_ORG})`),
+      { code: 'subscription_cap' },
+    )
+  }
+}
+
+async function persistMcpEventSubscription(
+  pg: PgClient,
+  input: McpSubscribeInput,
+  args: z.infer<typeof mcpArgumentsSchema>,
+  auth: UpsertMcpSubscriptionAuth,
+  expiresAtIso: string,
+  subscriptionNameValue: string,
+): Promise<{ webhookId: string, secret: string }> {
+  const existingRows = await queryJson<WebhookRow>(
+    pg,
+    `
+    SELECT *
+    FROM public.webhooks
+    WHERE source = 'mcp'
+      AND created_by = $1::uuid
+      AND url = $2
+      AND mcp_event = $3
+      AND mcp_arguments = $4::jsonb
+    LIMIT 1
+    `,
+    [auth.userId, input.delivery.url, input.name, JSON.stringify(args)],
+  )
+  const existingRow = existingRows[0]
+  const resolvedSecret = resolveSubscriptionSecret(input.delivery.secret, existingRow, auth)
+
+  if (existingRow) {
+    if (!isMcpSubscriptionCurrentlyActive(existingRow))
+      await assertSubscriptionCap(pg, args.org_id)
+    // On secret-less renewals, preserve the locked row's current secret instead of writing an earlier snapshot.
+    const nextSecret = !input.delivery.secret && auth.requireExistingSecret ? null : resolvedSecret
+    const updated = await queryJsonOne<{ id: string, secret: string }>(
+      pg,
+      `
+      UPDATE public.webhooks
+      SET secret = COALESCE($2, secret),
+          expires_at = $3,
+          enabled = true,
+          name = $4,
+          events = ARRAY[$5]::text[],
+          delivery_version = 'standard',
+          updated_at = now()
+      WHERE id = $1
+      RETURNING id, secret
+      `,
+      [existingRow.id, nextSecret, expiresAtIso, subscriptionNameValue, input.name],
+    )
+    if (!updated?.id)
+      throw Object.assign(new Error('Failed to update MCP subscription row'), { code: 'internal' })
+    return { webhookId: updated.id, secret: updated.secret }
+  }
+
+  await assertSubscriptionCap(pg, args.org_id)
+  const inserted = await queryJsonOne<{ id: string }>(
+    pg,
+    `
+    INSERT INTO public.webhooks (
+      org_id, name, url, secret, enabled, events, delivery_version, created_by,
+      source, expires_at, mcp_event, mcp_arguments, mcp_verified_at
+    )
+    VALUES ($1, $2, $3, $4, true, ARRAY[$5]::text[], 'standard', $6, 'mcp', $7, $8, $9::jsonb, NULL)
+    RETURNING id
+    `,
+    [
+      args.org_id,
+      subscriptionNameValue,
+      input.delivery.url,
+      resolvedSecret,
+      input.name,
+      auth.userId,
+      expiresAtIso,
+      input.name,
+      JSON.stringify(args),
+    ],
+  )
+  if (!inserted?.id)
+    throw Object.assign(new Error('Failed to create MCP subscription row'), { code: 'internal' })
+  return { webhookId: inserted.id, secret: resolvedSecret }
+}
+
 export async function upsertMcpEventSubscription(
   c: Context,
   input: McpSubscribeInput,
@@ -454,104 +543,22 @@ export async function upsertMcpEventSubscription(
   if (urlError)
     throw Object.assign(new Error(urlError), { code: 'invalid_url' })
 
-  const expiresAt = computeExpiresAt(input.ttlMs)
+  const expiresAtIso = computeExpiresAt(input.ttlMs).toISOString()
   const subscriptionNameValue = subscriptionName(input.name, args)
 
-  const existing = await withAdminPg(c, async (pg) => {
-    return queryJson<WebhookRow>(
-      pg,
-      `
-      SELECT *
-      FROM public.webhooks
-      WHERE source = 'mcp'
-        AND created_by = $1::uuid
-        AND url = $2
-        AND mcp_event = $3
-        AND mcp_arguments = $4::jsonb
-      LIMIT 1
-      `,
-      [auth.userId, input.delivery.url, input.name, JSON.stringify(args)],
-    )
-  })
-
-  const secret = resolveSubscriptionSecret(input.delivery.secret, existing[0], auth)
-
-  let webhookId: string
-  if (existing[0]) {
-    webhookId = existing[0].id
-    const reactivating = !isMcpSubscriptionCurrentlyActive(existing[0])
-    await withMcpSubscriptionOrgLock(c, args.org_id, async (pg) => {
-      if (reactivating) {
-        const active = await countActiveMcpSubscriptionsOnPg(pg, args.org_id)
-        if (active >= MAX_ACTIVE_MCP_SUBSCRIPTIONS_PER_ORG) {
-          throw Object.assign(
-            new Error(`Active MCP subscription limit reached (${MAX_ACTIVE_MCP_SUBSCRIPTIONS_PER_ORG})`),
-            { code: 'subscription_cap' },
-          )
-        }
-      }
-      await pg.query(
-        `
-        UPDATE public.webhooks
-        SET secret = $2,
-            expires_at = $3,
-            enabled = true,
-            name = $4,
-            events = ARRAY[$5]::text[],
-            delivery_version = 'standard',
-            updated_at = now()
-        WHERE id = $1
-        `,
-        [webhookId, secret, expiresAt.toISOString(), subscriptionNameValue, input.name],
-      )
-    })
-  }
-  else {
-    const inserted = await withMcpSubscriptionOrgLock(c, args.org_id, async (pg) => {
-      const active = await countActiveMcpSubscriptionsOnPg(pg, args.org_id)
-      if (active >= MAX_ACTIVE_MCP_SUBSCRIPTIONS_PER_ORG) {
-        throw Object.assign(
-          new Error(`Active MCP subscription limit reached (${MAX_ACTIVE_MCP_SUBSCRIPTIONS_PER_ORG})`),
-          { code: 'subscription_cap' },
-        )
-      }
-      return await queryJsonOne<{ id: string }>(
-        pg,
-        `
-        INSERT INTO public.webhooks (
-          org_id, name, url, secret, enabled, events, delivery_version, created_by,
-          source, expires_at, mcp_event, mcp_arguments, mcp_verified_at
-        )
-        VALUES ($1, $2, $3, $4, true, ARRAY[$5]::text[], 'standard', $6, 'mcp', $7, $8, $9::jsonb, NULL)
-        RETURNING id
-        `,
-        [
-          args.org_id,
-          subscriptionNameValue,
-          input.delivery.url,
-          secret,
-          input.name,
-          auth.userId,
-          expiresAt.toISOString(),
-          input.name,
-          JSON.stringify(args),
-        ],
-      )
-    })
-    if (!inserted?.id)
-      throw Object.assign(new Error('Failed to create MCP subscription row'), { code: 'internal' })
-    webhookId = inserted.id
-  }
+  const { webhookId, secret } = await withMcpSubscriptionOrgLock(c, args.org_id, pg =>
+    persistMcpEventSubscription(pg, input, args, auth, expiresAtIso, subscriptionNameValue),
+  )
 
   const verification = await verifyMcpWebhookEndpoint(c, input.delivery.url, secret, webhookId)
   await withAdminPg(c, pg => pg.query(
-    'UPDATE public.webhooks SET mcp_verified_at = $2 WHERE id = $1',
-    [webhookId, verification.ok ? new Date().toISOString() : null],
+    'UPDATE public.webhooks SET mcp_verified_at = $2 WHERE id = $1 AND secret = $3',
+    [webhookId, verification.ok ? new Date().toISOString() : null, secret],
   ))
 
   return {
     id: webhookId,
-    refreshBefore: expiresAt.toISOString(),
+    refreshBefore: expiresAtIso,
     ...(auth.echoSecret && !input.delivery.secret ? { secret } : {}),
     ...(!verification.ok
       ? { verificationFailed: true, verificationReason: verification.reason ?? 'challenge_failed' }
