@@ -304,7 +304,7 @@ export {
   VERSION_USAGE_GET_SAMPLE_RATE,
 } from '../plugin_runtime/utils/appLogSampling.ts'
 
-function isAppLogSuppressed(action: string, appId: string, deviceId: string, versionName: string): boolean {
+function isAppLogSuppressed(action: string, appId: string, deviceId: string, versionName: string, attemptId?: string): boolean {
   if (!keepAppLogVolumeSample(action, deviceId))
     return true
   if (action === 'download_manifest_file_fail')
@@ -312,7 +312,7 @@ function isAppLogSuppressed(action: string, appId: string, deviceId: string, ver
   if (action === 'get')
     return !allowAppLogGet(appId, deviceId, versionName)
   if (isAppLogDownloadStartAction(action))
-    return !allowAppLogDownloadStart(appId, deviceId, versionName)
+    return !allowAppLogDownloadStart(appId, deviceId, versionName, attemptId)
   return false
 }
 
@@ -329,13 +329,16 @@ export async function trackLogsCF(
     return
 
   let bypassedForDebug = Boolean(dimensions?.force_unsampled)
-  if (isAppLogSuppressed(action, app_id, device_id, version_name)) {
+  if (isAppLogSuppressed(action, app_id, device_id, version_name, metadata?.attempt_id)) {
     if (!bypassedForDebug && !(await isAppLogDebugDevice(c, app_id, device_id)))
       return
     bypassedForDebug = true
   }
 
   const durationMs = parseStatsDurationMs(metadata)
+  // Only drop double2 scaling for rows that were bypassed by a debug lease:
+  // in-cohort devices keep their Horvitz-Thompson weight so APP_LOG_DEVICE_WEIGHT_SQL
+  // (min(double2) per device) does not undercount the cohort across the query window.
   const sampleRate = bypassedForDebug ? 0 : resolveAppLogSampleRate(action)
   let doubles: number[] | null = null
   if (sampleRate > 0)

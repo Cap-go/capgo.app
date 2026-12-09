@@ -183,22 +183,25 @@ export function allowAppLogGet(
 
 /**
  * Keep the first download-start marker (`download_0`, `download_manifest_start`,
- * or `download_zip_start`) per `(app_id, device_id, version_name, UTC hour)`
- * unsampled in `app_log`, and suppress redundant start markers emitted for the
- * same download attempt or same-hour retries. Preserves 100% of cross-midnight
- * and cross-hour offer/start evidence for `public_live_update_metrics`,
- * `update_delivery_stats`, and `bundle_install_stats`.
+ * or `download_zip_start`) per `(app_id, device_id, version_name, UTC hour, attempt_id)`
+ * unsampled in `app_log`, suppressing only redundant secondary start markers
+ * emitted for the same download attempt. Distinct retry attempts carry a new
+ * `attempt_id` (so retry start timestamps stay exact for `update_delivery_stats`
+ * and `bundle_install_stats`), and legacy events without an `attempt_id` are
+ * never suppressed.
  */
 export function allowAppLogDownloadStart(
   appId: string,
   deviceId: string,
   versionName: string,
+  attemptId?: string,
   nowMs = Date.now(),
 ): boolean {
-  if (!appId || !deviceId)
+  const normalizedAttemptId = attemptId?.trim()
+  if (!appId || !deviceId || !normalizedAttemptId)
     return true
   const utcHour = Math.floor(nowMs / UTC_HOUR_MS)
-  const key = `${appId}\0${deviceId.toLowerCase()}\0${versionName}\0${utcHour}`
+  const key = `${appId}\0${deviceId.toLowerCase()}\0${versionName}\0${utcHour}\0${normalizedAttemptId}`
   if (getLru(appLogDownloadStartMemory, key) === utcHour)
     return false
   setLru(appLogDownloadStartMemory, key, utcHour, APP_LOG_DOWNLOAD_START_MEMORY_MAX_ENTRIES)

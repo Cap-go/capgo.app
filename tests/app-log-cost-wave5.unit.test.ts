@@ -8,6 +8,7 @@ import {
   APP_LOG_DEBUG_LEASE_TTL_MS,
   APP_LOG_DEBUG_POLL_INTERVAL_MS,
   APP_LOG_DEBUG_REFRESH_INTERVAL_MS,
+  APP_LOG_DEBUG_REMOTE_LEASE_TTL_MS,
   APP_LOG_DEBUG_STORAGE_KEY,
   appLogDebugDeviceKey,
   getActiveAppLogDebugDeviceKeys,
@@ -79,10 +80,10 @@ function createMemoryKvNamespace() {
   return { store, kv: { get, put } as any, get, put }
 }
 
-function findDeviceOutsideCohort(sampleRate: number): string {
+function findDeviceOutsideCohort(sampleRate: number, exclude?: string): string {
   for (let i = 0; i < 10_000; i++) {
     const id = `11111111-2222-4333-8444-${String(i).padStart(12, '0')}`
-    if (!appLogDeviceKept(id, sampleRate))
+    if (id !== exclude && !appLogDeviceKept(id, sampleRate))
       return id
   }
   throw new Error('Could not find device outside cohort')
@@ -182,29 +183,37 @@ describe('wave 5 app_log cost optimizations', () => {
     expect(apiWrite).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps the first download-start marker per (app_id, device_id, version_name, UTC hour) unsampled for all devices and suppresses duplicate start events', async () => {
+  it('dedupes redundant download-start markers within the same attempt while preserving distinct retry attempts and legacy events without attempt_id', async () => {
     const beforeMidnight = Date.UTC(2026, 11, 9, 23, 59, 50)
     const afterMidnight = Date.UTC(2026, 11, 10, 0, 0, 10)
 
-    expect(allowAppLogDownloadStart('com.example.app', 'DEV-1', '1.2.3', beforeMidnight)).toBe(true)
-    // Redundant second start event (e.g. download_manifest_start right after download_0) in the same hour -> suppressed.
-    expect(allowAppLogDownloadStart('com.example.app', 'dev-1', '1.2.3', beforeMidnight + 5_000)).toBe(false)
-    // After midnight (next UTC hour/day) -> kept so cross-midnight failures keep offer evidence.
-    expect(allowAppLogDownloadStart('com.example.app', 'dev-1', '1.2.3', afterMidnight)).toBe(true)
+    expect(allowAppLogDownloadStart('com.example.app', 'DEV-1', '1.2.3', 'attempt-1', beforeMidnight)).toBe(true)
+    // Redundant second start event (e.g. download_manifest_start right after download_0) in the same attempt -> suppressed.
+    expect(allowAppLogDownloadStart('com.example.app', 'dev-1', '1.2.3', 'attempt-1', beforeMidnight + 5_000)).toBe(false)
+    // Distinct retry attempt in the same hour -> kept so update_delivery_stats / bundle_install_stats keep exact retry start time.
+    expect(allowAppLogDownloadStart('com.example.app', 'dev-1', '1.2.3', 'attempt-2', beforeMidnight + 5_000)).toBe(true)
+    // Same attempt crossing midnight (next UTC hour/day) -> kept so cross-midnight failures keep offer evidence.
+    expect(allowAppLogDownloadStart('com.example.app', 'dev-1', '1.2.3', 'attempt-1', afterMidnight)).toBe(true)
+    // Legacy plugin without attempt_id -> never suppressed.
+    expect(allowAppLogDownloadStart('com.example.app', 'dev-1', '1.2.3', undefined, beforeMidnight)).toBe(true)
+    expect(allowAppLogDownloadStart('com.example.app', 'dev-1', '1.2.3', undefined, beforeMidnight + 5_000)).toBe(true)
 
     resetAnalyticsWriteDedupForTests()
     const outOfCohortDevice = findDeviceOutsideCohort(APP_LOG_VOLUME_SAMPLE_RATE)
     const pluginWrite = vi.fn()
     const context = createLogContext(pluginWrite)
 
-    // Even for a device outside the 1-in-5 cohort, the first start action is kept unsampled (no double2),
-    // while redundant download_manifest_start / download_zip_start in the same hour are suppressed.
-    await trackPluginLogsCF(context, 'com.example.app', outOfCohortDevice, 'download_0', '2.0.0')
-    await trackPluginLogsCF(context, 'com.example.app', outOfCohortDevice, 'download_manifest_start', '2.0.0')
-    await trackPluginLogsCF(context, 'com.example.app', outOfCohortDevice, 'download_zip_start', '2.0.0')
-    expect(pluginWrite).toHaveBeenCalledTimes(1)
+    // Even for a device outside the 1-in-5 cohort, the first start action per attempt is kept unsampled (no double2),
+    // redundant start markers for the same attempt are suppressed, and retries with a new attempt_id are kept.
+    await trackPluginLogsCF(context, 'com.example.app', outOfCohortDevice, 'download_0', '2.0.0', { attempt_id: 'a-1' })
+    await trackPluginLogsCF(context, 'com.example.app', outOfCohortDevice, 'download_manifest_start', '2.0.0', { attempt_id: 'a-1' })
+    await trackPluginLogsCF(context, 'com.example.app', outOfCohortDevice, 'download_zip_start', '2.0.0', { attempt_id: 'a-1' })
+    await trackPluginLogsCF(context, 'com.example.app', outOfCohortDevice, 'download_0', '2.0.0', { attempt_id: 'a-2' })
+    expect(pluginWrite).toHaveBeenCalledTimes(2)
     expect(pluginWrite.mock.calls[0]?.[0]?.blobs[1]).toBe('download_0')
     expect(pluginWrite.mock.calls[0]?.[0]?.doubles).toBeUndefined()
+    expect(pluginWrite.mock.calls[1]?.[0]?.blobs[1]).toBe('download_0')
+    expect(pluginWrite.mock.calls[1]?.[0]?.doubles).toBeUndefined()
   })
 })
 
@@ -237,11 +246,14 @@ describe('single-device 5-minute sliding unsampled debug lease', () => {
     expect(r2.put).toHaveBeenCalledTimes(1)
     expect(r2.store.has(APP_LOG_DEBUG_STORAGE_KEY)).toBe(true)
 
-    // Repeated polls inside the 30s refresh throttle do not hammer R2.
-    await markAppLogDebugDevice(apiContext, 'com.example.app', deviceId, t0 + APP_LOG_DEBUG_REFRESH_INTERVAL_MS - 1_000)
+    // Repeated polls inside the 30s refresh throttle do not hammer R2, yet the remote lease headroom guarantees full 5m coverage from the throttled query.
+    const t29s = t0 + APP_LOG_DEBUG_REFRESH_INTERVAL_MS - 1_000
+    await markAppLogDebugDevice(apiContext, 'com.example.app', deviceId, t29s)
     expect(r2.put).toHaveBeenCalledTimes(1)
+    resetAppLogDebugLeaseForTests()
+    expect(await isAppLogDebugDevice(createLogContext(vi.fn(), { PLUGIN_STATE_POINTERS: r2.bucket }), 'com.example.app', deviceId, t29s + APP_LOG_DEBUG_LEASE_TTL_MS - 1_000)).toBe(true)
 
-    // Continuing to query at t + 4m slides the 5-minute window out to t + 9m.
+    // Continuing to query at t + 4m slides the window forward in R2.
     const t4m = t0 + 4 * 60 * 1000
     await markAppLogDebugDevice(apiContext, 'com.example.app', deviceId, t4m)
     expect(r2.put).toHaveBeenCalledTimes(2)
@@ -250,18 +262,18 @@ describe('single-device 5-minute sliding unsampled debug lease', () => {
     resetAppLogDebugLeaseForTests()
     const pluginContext = createLogContext(vi.fn(), { PLUGIN_STATE_POINTERS: r2.bucket })
 
-    // Still active at t + 8m59s (case-insensitive deviceId match).
-    expect(await isAppLogDebugDevice(pluginContext, 'com.example.app', deviceId.toUpperCase(), t4m + APP_LOG_DEBUG_LEASE_TTL_MS - 1_000)).toBe(true)
+    // Still active at t4m + remote TTL - 1s (case-insensitive deviceId match).
+    expect(await isAppLogDebugDevice(pluginContext, 'com.example.app', deviceId.toUpperCase(), t4m + APP_LOG_DEBUG_REMOTE_LEASE_TTL_MS - 1_000)).toBe(true)
     // Cached inside the 10s poll window — no extra R2 read on hot-path check.
-    expect(r2.get).toHaveBeenCalledTimes(3) // 2 reads during writes + 1 read in plugin isolate
-    expect(await isAppLogDebugDevice(pluginContext, 'com.example.app', deviceId, t4m + APP_LOG_DEBUG_LEASE_TTL_MS - 500)).toBe(true)
-    expect(r2.get).toHaveBeenCalledTimes(3)
-
-    // Once 5 minutes elapse after the last query, the lease expires cleanly.
-    expect(await isAppLogDebugDevice(pluginContext, 'com.example.app', deviceId, t4m + APP_LOG_DEBUG_LEASE_TTL_MS + 1)).toBe(false)
-    // After the poll window elapses, a fresh R2 check also returns false.
-    expect(await isAppLogDebugDevice(pluginContext, 'com.example.app', deviceId, t4m + APP_LOG_DEBUG_LEASE_TTL_MS + APP_LOG_DEBUG_POLL_INTERVAL_MS + 1)).toBe(false)
+    expect(r2.get).toHaveBeenCalledTimes(4) // 2 reads during writes + 1 read for t29s check + 1 read in plugin isolate
+    expect(await isAppLogDebugDevice(pluginContext, 'com.example.app', deviceId, t4m + APP_LOG_DEBUG_REMOTE_LEASE_TTL_MS - 500)).toBe(true)
     expect(r2.get).toHaveBeenCalledTimes(4)
+
+    // Once the remote lease TTL elapses after the last query, the lease expires cleanly.
+    expect(await isAppLogDebugDevice(pluginContext, 'com.example.app', deviceId, t4m + APP_LOG_DEBUG_REMOTE_LEASE_TTL_MS + 1)).toBe(false)
+    // After the poll window elapses, a fresh R2 check also returns false.
+    expect(await isAppLogDebugDevice(pluginContext, 'com.example.app', deviceId, t4m + APP_LOG_DEBUG_REMOTE_LEASE_TTL_MS + APP_LOG_DEBUG_POLL_INTERVAL_MS + 1)).toBe(false)
+    expect(r2.get).toHaveBeenCalledTimes(5)
   })
 
   it('retries conditional R2 writes on concurrent cross-isolate updates so both devices keep their leases', async () => {
@@ -323,7 +335,7 @@ describe('single-device 5-minute sliding unsampled debug lease', () => {
     const r2 = createMemoryR2Bucket()
     const appId = 'com.example.app'
     const debugDevice = findDeviceOutsideCohort(APP_LOG_VOLUME_SAMPLE_RATE)
-    const normalDevice = findDeviceOutsideCohort(APP_LOG_VOLUME_SAMPLE_RATE)
+    const normalDevice = findDeviceOutsideCohort(APP_LOG_VOLUME_SAMPLE_RATE, debugDevice)
     const droppedAttempt = findDroppedProgressAttempt(appId, debugDevice, '1.0.0')
 
     // API worker records the 5-minute lease on a single-device log query.
@@ -342,9 +354,9 @@ describe('single-device 5-minute sliding unsampled debug lease', () => {
     await createPluginStatsLogs(pluginContext, appId, debugDevice, 'app_launch_ready', '1.0.0', { duration_ms: '320' })
     // 3) Intermediate download progress (1-in-1000) is written WITHOUT 1000x double2 inflation.
     await createPluginStatsLogs(pluginContext, appId, debugDevice, 'download_50', '1.0.0', { attempt_id: droppedAttempt })
-    // 4) Duplicate download-start markers, repeated `get` offers, and 4th+ `download_manifest_file_fail` are NOT suppressed.
-    await createPluginStatsLogs(pluginContext, appId, debugDevice, 'download_0', '1.0.0')
-    await createPluginStatsLogs(pluginContext, appId, debugDevice, 'download_manifest_start', '1.0.0')
+    // 4) Duplicate download-start markers for the same attempt, repeated `get` offers, and 4th+ `download_manifest_file_fail` are NOT suppressed.
+    await createPluginStatsLogs(pluginContext, appId, debugDevice, 'download_0', '1.0.0', { attempt_id: 'debug-attempt-1' })
+    await createPluginStatsLogs(pluginContext, appId, debugDevice, 'download_manifest_start', '1.0.0', { attempt_id: 'debug-attempt-1' })
     await createPluginStatsLogs(pluginContext, appId, debugDevice, 'get', '1.0.0')
     await createPluginStatsLogs(pluginContext, appId, debugDevice, 'get', '1.0.0')
     for (let i = 0; i < 4; i++)
@@ -359,15 +371,14 @@ describe('single-device 5-minute sliding unsampled debug lease', () => {
     expect(launchPoint?.doubles).toEqual([320])
 
     // Non-debugged device outside the cohort remains suppressed on the exact same isolate.
-    if (normalDevice !== debugDevice) {
-      const before = writeDataPoint.mock.calls.length
-      await createPluginStatsLogs(pluginContext, appId, normalDevice, 'noNew', '1.0.0')
-      await createPluginStatsLogs(pluginContext, appId, normalDevice, 'app_launch_ready', '1.0.0')
-      expect(writeDataPoint.mock.calls.length).toBe(before)
-    }
+    expect(normalDevice).not.toBe(debugDevice)
+    const before = writeDataPoint.mock.calls.length
+    await createPluginStatsLogs(pluginContext, appId, normalDevice, 'noNew', '1.0.0')
+    await createPluginStatsLogs(pluginContext, appId, normalDevice, 'app_launch_ready', '1.0.0')
+    expect(writeDataPoint.mock.calls.length).toBe(before)
 
-    // Advance past the 5-minute lease TTL -> normal sampling/dropping automatically resumes.
-    vi.setSystemTime(new Date(baseTime.getTime() + APP_LOG_DEBUG_LEASE_TTL_MS + 1_000))
+    // Advance past the remote lease TTL -> normal sampling/dropping automatically resumes.
+    vi.setSystemTime(new Date(baseTime.getTime() + APP_LOG_DEBUG_REMOTE_LEASE_TTL_MS + 1_000))
     const beforeExpired = writeDataPoint.mock.calls.length
     await createPluginStatsLogs(pluginContext, appId, debugDevice, 'noNew', '1.0.0')
     await createPluginStatsLogs(pluginContext, appId, debugDevice, 'app_launch_ready', '1.0.0')

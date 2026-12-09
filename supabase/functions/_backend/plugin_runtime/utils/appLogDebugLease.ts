@@ -24,6 +24,13 @@ import { cloudlogErr, serializeError } from './logging.ts'
  */
 export const APP_LOG_DEBUG_LEASE_TTL_MS = 5 * 60 * 1000
 export const APP_LOG_DEBUG_REFRESH_INTERVAL_MS = 30 * 1000
+/**
+ * Remote R2 writes include one refresh-throttle interval of headroom so a final
+ * query inside the 30s throttle window (e.g. t=0 and t=29s) still guarantees at
+ * least a full 5-minute lease across all regional plugin workers without
+ * keeping background timers alive in Cloudflare Workers.
+ */
+export const APP_LOG_DEBUG_REMOTE_LEASE_TTL_MS = APP_LOG_DEBUG_LEASE_TTL_MS + APP_LOG_DEBUG_REFRESH_INTERVAL_MS
 export const APP_LOG_DEBUG_POLL_INTERVAL_MS = 10 * 1000
 export const APP_LOG_DEBUG_STORAGE_KEY = 'app-log-debug/v1/active.json'
 
@@ -251,14 +258,14 @@ export async function markAppLogDebugDevice(
   if (!key)
     return
 
+  const bucket = (c.env as AppLogDebugLeaseEnv | undefined)?.PLUGIN_STATE_POINTERS
   pruneLocalState(nowMs)
-  const expiresAtMs = nowMs + APP_LOG_DEBUG_LEASE_TTL_MS
+  const expiresAtMs = nowMs + (bucket ? APP_LOG_DEBUG_REMOTE_LEASE_TTL_MS : APP_LOG_DEBUG_LEASE_TTL_MS)
   const nextExpiry = Math.max(localDebugDevices.get(key) ?? 0, expiresAtMs)
   localDebugDevices.set(key, nextExpiry)
   if (remoteSnapshot)
     remoteSnapshot.leases.set(key, Math.max(remoteSnapshot.leases.get(key) ?? 0, nextExpiry))
 
-  const bucket = (c.env as AppLogDebugLeaseEnv | undefined)?.PLUGIN_STATE_POINTERS
   if (!bucket)
     return
 
