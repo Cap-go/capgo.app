@@ -309,9 +309,9 @@ async function copyOrganizationId() {
 
 <template>
   <div>
-    <div class="flex flex-col h-full pb-8 overflow-hidden overflow-y-auto bg-white border shadow-sm md:pb-0 max-h-fit grow md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
+    <div class="flex flex-col h-full pb-8 md:pb-0 max-h-fit grow">
       <form id="update-org" :key="currentOrganization?.gid ?? 'no-org'" novalidate @submit.prevent="onSubmit">
-        <div class="p-6 space-y-6">
+        <div class="px-4 py-4 space-y-6 sm:px-0 md:py-0">
           <h2 class="mb-5 text-2xl font-bold dark:text-white text-slate-800">
             {{ t('general-information') }}
           </h2>
@@ -404,7 +404,7 @@ async function copyOrganizationId() {
 
           <section
             v-if="supportChannelUrl && supportChannelType"
-            class="p-4 mt-6 border rounded-lg border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800/50"
+            class="p-4 mt-6 bg-white border rounded-xl shadow-xs border-slate-200 dark:border-white/10 dark:bg-slate-800/60"
           >
             <h3 class="text-base font-semibold text-slate-800 dark:text-white">
               {{ t('support-channel-title') }}

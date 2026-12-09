@@ -23,8 +23,8 @@ onMounted(async () => {
 
 <template>
   <div>
-    <div v-if="currentOrganization || isLoading" class="flex flex-col h-full pb-8 overflow-hidden overflow-y-auto bg-white border shadow-sm md:p-8 md:pb-0 max-h-fit grow md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-      <div class="w-full px-4 mb-5 md:px-0">
+    <div v-if="currentOrganization || isLoading" class="flex flex-col h-full pb-8 md:pb-0 max-h-fit grow">
+      <div class="w-full px-4 pt-4 mb-5 sm:px-0 md:pt-0">
         <h2 class="text-2xl font-bold dark:text-white text-slate-800">
           {{ t('audit-logs') }}
         </h2>
@@ -32,10 +32,12 @@ onMounted(async () => {
           {{ t('audit-logs-page-description') }}
         </p>
       </div>
-      <div v-if="isLoading" class="flex items-center justify-center h-64">
-        <Spinner size="w-6 h-6" class="text-blue-500" />
+      <div class="overflow-hidden bg-white border shadow-sm md:rounded-xl border-slate-200 dark:border-white/10 dark:bg-slate-800/60">
+        <div v-if="isLoading" class="flex items-center justify-center h-64">
+          <Spinner size="w-6 h-6" class="text-blue-500" />
+        </div>
+        <AuditLogTable v-else-if="currentOrganization" :key="currentOrganization.gid" :org-id="currentOrganization.gid" />
       </div>
-      <AuditLogTable v-else-if="currentOrganization" :key="currentOrganization.gid" :org-id="currentOrganization.gid" />
     </div>
     <div v-else class="flex flex-col justify-center items-center min-h-[50vh]">
       <IconAlertCircle class="w-16 h-16 mb-4 text-red-500" />

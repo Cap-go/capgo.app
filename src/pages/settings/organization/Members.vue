@@ -1555,8 +1555,8 @@ async function handleInviteNewUserSubmit() {
 
 <template>
   <div>
-    <div class="flex flex-col h-full pb-8 overflow-hidden overflow-y-auto bg-white border shadow-sm md:p-8 md:pb-0 max-h-fit grow md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-      <div class="w-full px-4 mb-5 md:px-0">
+    <div class="flex flex-col h-full pb-8 md:pb-0 max-h-fit grow">
+      <div class="w-full px-4 pt-4 mb-5 sm:px-0 md:pt-0">
         <h2 class="text-2xl font-bold dark:text-white text-slate-800">
           {{ t('members') }}
         </h2>
@@ -1564,21 +1564,23 @@ async function handleInviteNewUserSubmit() {
           {{ t('members-page-description') }}
         </p>
       </div>
-      <DataTable
-        v-model:columns="columns"
-        v-model:current-page="currentPage"
-        v-model:search="search"
-        show-add
-        :total="filteredMembers.length"
-        :element-list="filteredMembers"
-        :search-placeholder="t('search-by-name-or-email')"
-        :is-loading="isLoading"
-        @reload="reloadData"
-        @add="showInviteModal"
-        @update:search="search = $event"
-        @update:current-page="currentPage = $event"
-        @update:columns="columns = $event"
-      />
+      <div class="overflow-hidden bg-white border shadow-sm md:rounded-xl border-slate-200 dark:border-white/10 dark:bg-slate-800/60">
+        <DataTable
+          v-model:columns="columns"
+          v-model:current-page="currentPage"
+          v-model:search="search"
+          show-add
+          :total="filteredMembers.length"
+          :element-list="filteredMembers"
+          :search-placeholder="t('search-by-name-or-email')"
+          :is-loading="isLoading"
+          @reload="reloadData"
+          @add="showInviteModal"
+          @update:search="search = $event"
+          @update:current-page="currentPage = $event"
+          @update:columns="columns = $event"
+        />
+      </div>
     </div>
 
     <!-- Teleport for email input dialog -->

@@ -36,7 +36,7 @@ const canShow = computed(() =>
 
     <div
       v-else-if="!isPermissionLoading"
-      class="flex flex-col bg-white border shadow-sm md:p-6 md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10"
+      class="flex flex-col px-4 py-4 sm:px-0 md:py-0"
     >
       <h2 class="text-2xl font-bold dark:text-white text-slate-800">
         {{ t('groups') }}

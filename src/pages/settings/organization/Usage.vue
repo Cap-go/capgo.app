@@ -477,7 +477,7 @@ function nextRunDate() {
 </script>
 
 <template>
-  <div class="flex flex-col px-4 pt-4 pb-8 bg-white border shadow-sm md:p-8 md:pb-0 md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
+  <div class="flex flex-col px-4 pt-4 pb-8 sm:px-0 md:pt-0">
     <div v-if="!isLoading" class="flex flex-col w-full">
       <!-- Header -->
       <div class="flex flex-col justify-between gap-4 mb-8 md:flex-row md:items-center shrink-0">
@@ -498,7 +498,7 @@ function nextRunDate() {
           </div>
         </div>
 
-        <div class="flex gap-2 items-center py-1.5 px-3 text-sm bg-slate-50 rounded-lg border border-slate-200 shadow-sm dark:bg-white/[0.03] dark:border-white/10">
+        <div class="flex gap-2 items-center py-1.5 px-3 text-sm bg-white rounded-lg border border-slate-200 shadow-sm dark:bg-slate-800/60 dark:border-white/10">
           <span class="text-gray-500 dark:text-gray-400">{{ t('billing-cycle') }}:</span>
           <span class="font-medium text-gray-900 dark:text-white">{{ planUsage?.cycle.subscription_anchor_start }}</span>
           <span class="text-gray-400">→</span>
@@ -509,7 +509,7 @@ function nextRunDate() {
       <!-- Plan & Cost Overview -->
       <div class="grid grid-cols-1 gap-6 mb-8 lg:grid-cols-3 shrink-0">
         <!-- Current Plan -->
-        <div class="flex flex-col justify-between p-5 border border-slate-200 shadow-sm lg:col-span-2 bg-slate-50 rounded-xl dark:bg-white/[0.03] dark:border-white/10">
+        <div class="flex flex-col justify-between p-5 border border-slate-200 shadow-sm lg:col-span-2 bg-white rounded-xl dark:bg-slate-800/60 dark:border-white/10">
           <div class="grid grid-cols-2 gap-4 sm:flex sm:flex-row sm:justify-between">
             <div class="flex flex-col min-w-0">
               <div class="mb-1 text-sm text-gray-500 dark:text-gray-400">
@@ -579,7 +579,7 @@ function nextRunDate() {
             </button>
           </div>
         </div>
-        <div v-else class="flex items-center justify-center p-5 text-sm italic text-gray-400 border border-slate-200 bg-slate-50 rounded-xl dark:text-gray-500 dark:bg-white/[0.03] dark:border-white/10">
+        <div v-else class="flex items-center justify-center p-5 text-sm italic text-gray-400 border border-slate-200 bg-white rounded-xl dark:text-gray-500 dark:bg-slate-800/60 dark:border-white/10">
           {{ t('good') }}
         </div>
       </div>
@@ -593,7 +593,7 @@ function nextRunDate() {
       </h2>
       <div class="grid grid-cols-1 gap-6 mb-8 md:grid-cols-2 xl:grid-cols-4 shrink-0">
         <!-- MAU -->
-        <div class="p-5 transition-shadow border border-slate-200 shadow-sm bg-slate-50 rounded-xl dark:bg-white/[0.03] dark:border-white/10 hover:shadow-md">
+        <div class="p-5 transition-shadow border border-slate-200 shadow-sm bg-white rounded-xl dark:bg-slate-800/60 dark:border-white/10 hover:shadow-md">
           <div class="flex items-start justify-between mb-4">
             <div class="text-sm font-medium text-gray-500 dark:text-gray-400">
               {{ t('monthly-active-users') }}
@@ -618,7 +618,7 @@ function nextRunDate() {
         </div>
 
         <!-- Storage -->
-        <div class="p-5 transition-shadow border border-slate-200 shadow-sm bg-slate-50 rounded-xl dark:bg-white/[0.03] dark:border-white/10 hover:shadow-md">
+        <div class="p-5 transition-shadow border border-slate-200 shadow-sm bg-white rounded-xl dark:bg-slate-800/60 dark:border-white/10 hover:shadow-md">
           <div class="flex items-start justify-between mb-4">
             <div class="text-sm font-medium text-gray-500 dark:text-gray-400">
               {{ t('Storage') }}
@@ -643,7 +643,7 @@ function nextRunDate() {
         </div>
 
         <!-- Bandwidth: unlimited on every plan, usage stays visible -->
-        <div class="p-5 transition-shadow border border-slate-200 shadow-sm bg-slate-50 rounded-xl dark:bg-white/[0.03] dark:border-white/10 hover:shadow-md">
+        <div class="p-5 transition-shadow border border-slate-200 shadow-sm bg-white rounded-xl dark:bg-slate-800/60 dark:border-white/10 hover:shadow-md">
           <div class="flex items-start justify-between mb-4">
             <div class="text-sm font-medium text-gray-500 dark:text-gray-400">
               {{ t('Bandwidth') }}
@@ -666,7 +666,7 @@ function nextRunDate() {
         </div>
 
         <!-- Build Time -->
-        <div class="p-5 transition-shadow border border-slate-200 shadow-sm bg-slate-50 rounded-xl dark:bg-white/[0.03] dark:border-white/10 hover:shadow-md">
+        <div class="p-5 transition-shadow border border-slate-200 shadow-sm bg-white rounded-xl dark:bg-slate-800/60 dark:border-white/10 hover:shadow-md">
           <div class="flex items-start justify-between mb-4">
             <div class="text-sm font-medium text-gray-500 dark:text-gray-400">
               {{ t('build-time') }}
@@ -694,7 +694,7 @@ function nextRunDate() {
         </div>
 
         <!-- Cloud terminal -->
-        <div class="p-5 transition-shadow border border-slate-200 shadow-sm bg-slate-50 rounded-xl dark:bg-white/[0.03] dark:border-white/10 hover:shadow-md">
+        <div class="p-5 transition-shadow border border-slate-200 shadow-sm bg-white rounded-xl dark:bg-slate-800/60 dark:border-white/10 hover:shadow-md">
           <div class="flex items-start justify-between mb-4">
             <div class="text-sm font-medium text-gray-500 dark:text-gray-400">
               {{ t('terminal-time') }}
@@ -726,7 +726,7 @@ function nextRunDate() {
           </p>
         </div>
 
-        <div v-if="observeEventsIncluded > 0" class="p-5 transition-shadow border border-slate-200 shadow-sm bg-slate-50 rounded-xl dark:bg-white/[0.03] dark:border-white/10 hover:shadow-md">
+        <div v-if="observeEventsIncluded > 0" class="p-5 transition-shadow border border-slate-200 shadow-sm bg-white rounded-xl dark:bg-slate-800/60 dark:border-white/10 hover:shadow-md">
           <div class="text-sm font-medium text-gray-500 dark:text-gray-400">
             {{ t('observe-events') }}
           </div>

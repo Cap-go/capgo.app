@@ -117,9 +117,9 @@ async function toggleEmailPref(key: EmailPreferenceKey) {
 
 <template>
   <div>
-    <div class="flex flex-col overflow-hidden overflow-y-auto bg-white border shadow-sm grow md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
+    <div class="flex flex-col pb-8 md:pb-0 grow">
       <!-- Panel body -->
-      <div class="p-6 space-y-6">
+      <div class="px-4 py-4 space-y-6 sm:px-0 md:py-0">
         <h2 class="text-2xl font-bold dark:text-white text-slate-800">
           {{ t('my-notifications') }}
         </h2>

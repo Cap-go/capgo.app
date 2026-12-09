@@ -353,26 +353,28 @@ async function reload() {
 
 <template>
   <div>
-    <div class="flex flex-col h-full pb-8 overflow-hidden overflow-y-auto bg-white border shadow-sm md:p-8 md:pb-0 max-h-fit grow md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-      <div class="flex justify-between gap-3 w-full mb-5 px-2 md:px-0">
+    <div class="flex flex-col h-full pb-8 md:pb-0 max-h-fit grow">
+      <div class="flex justify-between gap-3 w-full px-4 pt-4 mb-5 sm:px-0 md:pt-0">
         <h2 class="text-2xl font-bold dark:text-white text-slate-800">
           {{ t('groups') }}
         </h2>
       </div>
-      <DataTable
-        v-model:columns="columns"
-        v-model:current-page="currentPage"
-        v-model:search="search"
-        :show-add="props.canManage"
-        :total="filteredGroups.length"
-        :element-list="filteredGroups"
-        :search-placeholder="t('search-groups')"
-        :is-loading="isLoading"
-        :auto-reload="false"
-        @reload="reload"
-        @reset="refreshData"
-        @add="navigateToCreate"
-      />
+      <div class="overflow-hidden bg-white border shadow-sm md:rounded-xl border-slate-200 dark:border-white/10 dark:bg-slate-800/60">
+        <DataTable
+          v-model:columns="columns"
+          v-model:current-page="currentPage"
+          v-model:search="search"
+          :show-add="props.canManage"
+          :total="filteredGroups.length"
+          :element-list="filteredGroups"
+          :search-placeholder="t('search-groups')"
+          :is-loading="isLoading"
+          :auto-reload="false"
+          @reload="reload"
+          @reset="refreshData"
+          @add="navigateToCreate"
+        />
+      </div>
     </div>
   </div>
 </template>

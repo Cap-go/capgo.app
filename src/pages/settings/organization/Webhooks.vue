@@ -316,8 +316,8 @@ function getWebhookDetailsId(webhookId: string) {
 
 <template>
   <div>
-    <div class="flex flex-col h-full pb-8 overflow-hidden overflow-y-auto bg-white border shadow-sm md:pb-0 max-h-fit grow md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-      <div class="p-6 space-y-6">
+    <div class="flex flex-col h-full pb-8 md:pb-0 max-h-fit grow">
+      <div class="px-4 py-4 space-y-6 sm:px-0 md:py-0">
         <!-- Header -->
         <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
@@ -375,7 +375,7 @@ function getWebhookDetailsId(webhookId: string) {
           <div
             v-for="webhook in webhooks"
             :key="webhook.id"
-            class="overflow-hidden border rounded-lg border-slate-200 dark:border-slate-700"
+            class="overflow-hidden bg-white border rounded-xl shadow-xs border-slate-200 dark:bg-slate-800/60 dark:border-white/10"
           >
             <!-- Webhook Header -->
             <button

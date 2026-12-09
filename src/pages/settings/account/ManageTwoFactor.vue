@@ -427,8 +427,8 @@ onBeforeUnmount(async () => {
 
 <template>
   <div>
-    <div class="flex flex-col h-full pb-8 overflow-hidden overflow-y-auto bg-white border shadow-sm md:pb-0 max-h-fit grow md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-      <div class="p-6 space-y-6">
+    <div class="flex flex-col h-full pb-8 md:pb-0 max-h-fit grow">
+      <div class="px-4 py-4 space-y-6 sm:px-0 md:py-0">
         <h2 class="mb-5 text-2xl font-bold dark:text-white text-slate-800">
           {{ t('manage-2fa') }}
         </h2>

@@ -837,7 +837,7 @@ function buttonStyle(p: Plan) {
 </script>
 
 <template>
-  <div class="flex flex-col px-4 pt-4 bg-white border shadow-sm md:p-8 md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10" :class="thankYouPage ? 'pb-0' : 'pb-8'">
+  <div class="flex flex-col px-4 pt-4 sm:px-0 md:pt-0" :class="thankYouPage ? 'pb-0' : 'pb-8'">
     <div v-if="!thankYouPage" class="flex flex-col w-full h-full">
       <!-- Header Section -->
       <div class="flex flex-col items-center justify-between gap-4 mb-6 sm:flex-row shrink-0">
@@ -979,7 +979,7 @@ function buttonStyle(p: Plan) {
           :key="p.price_m"
           data-test="plan-card"
           :data-plan-name="p.name"
-          class="relative flex flex-col p-5 overflow-hidden transition-colors duration-200 bg-gray-100 border rounded-2xl group dark:bg-base-200"
+          class="relative flex flex-col p-5 overflow-hidden transition-colors duration-200 bg-white border rounded-2xl group dark:bg-slate-800/60"
           :class="[
             // Don't highlight the plan card for credits-only orgs — they are not actually
             // on any plan, and highlighting Solo (the fallback) would be misleading.

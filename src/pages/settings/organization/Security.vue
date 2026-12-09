@@ -1050,13 +1050,15 @@ onMounted(async () => {
 
 <template>
   <div>
-    <div class="flex flex-col h-full pb-8 overflow-hidden overflow-y-auto bg-white border shadow-sm md:pb-0 max-h-fit grow md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-      <div class="p-6 space-y-6">
-        <h2 class="mb-5 text-2xl font-bold dark:text-white text-slate-800">
-          {{ t('security-settings') }}
-        </h2>
-        <div class="dark:text-gray-100">
-          {{ t('security-settings-description') }}
+    <div class="flex flex-col h-full pb-8 md:pb-0 max-h-fit grow">
+      <div class="px-4 py-4 space-y-6 sm:px-0 md:py-0">
+        <div>
+          <h2 class="text-2xl font-bold dark:text-white text-slate-800">
+            {{ t('security-settings') }}
+          </h2>
+          <p class="mt-1 text-sm text-slate-600 dark:text-slate-400">
+            {{ t('security-settings-description') }}
+          </p>
         </div>
 
         <!-- Loading state -->
@@ -1067,7 +1069,7 @@ onMounted(async () => {
         <!-- Content -->
         <template v-else>
           <!-- 2FA Enforcement Section (Combined Toggle + Members Status) -->
-          <section class="p-6 border rounded-lg border-slate-200 dark:border-slate-700">
+          <section class="p-6 bg-white border rounded-xl shadow-xs border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
             <!-- 2FA Enforcement Toggle -->
             <div class="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
               <div class="flex items-start gap-4">
@@ -1226,7 +1228,7 @@ onMounted(async () => {
           </section>
 
           <!-- Encrypted Bundles Enforcement Section -->
-          <section class="p-6 border rounded-lg border-slate-200 dark:border-slate-700">
+          <section class="p-6 bg-white border rounded-xl shadow-xs border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
             <div class="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
               <div class="flex items-start gap-4">
                 <div class="p-3 rounded-lg bg-purple-50 dark:bg-purple-900/30">
@@ -1308,7 +1310,7 @@ onMounted(async () => {
           </section>
 
           <!-- Password Policy Section -->
-          <section class="p-6 border rounded-lg border-slate-200 dark:border-slate-700">
+          <section class="p-6 bg-white border rounded-xl shadow-xs border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
             <div class="flex items-start gap-4 mb-4">
               <div class="p-3 rounded-lg bg-indigo-50 dark:bg-indigo-900/30">
                 <IconFingerprint class="w-6 h-6 text-indigo-600 dark:text-indigo-400" />
@@ -1411,7 +1413,7 @@ onMounted(async () => {
           </section>
 
           <!-- Password Policy Members Status Overview -->
-          <section v-if="hasOrgPerm && policyEnabled" class="p-6 border rounded-lg border-slate-200 dark:border-slate-700">
+          <section v-if="hasOrgPerm && policyEnabled" class="p-6 bg-white border rounded-xl shadow-xs border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
             <h3 class="mb-4 text-lg font-semibold dark:text-white text-slate-800">
               {{ t('password-policy-members-status') }}
             </h3>
@@ -1528,7 +1530,7 @@ onMounted(async () => {
           </section>
 
           <!-- API Key Policy Section -->
-          <section v-if="hasOrgPerm" class="p-6 border rounded-lg border-slate-200 dark:border-slate-700">
+          <section v-if="hasOrgPerm" class="p-6 bg-white border rounded-xl shadow-xs border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
             <div class="flex items-start gap-4 mb-4">
               <div class="p-3 rounded-lg bg-amber-50 dark:bg-amber-900/30">
                 <IconKey class="w-6 h-6 text-amber-600 dark:text-amber-400" />
@@ -1615,7 +1617,7 @@ onMounted(async () => {
           </section>
 
           <!-- SSO Configuration Section -->
-          <section v-if="hasOrgPerm && (isEnterprisePlan || !hideExternalPurchaseFlows)" class="p-6 border rounded-lg border-slate-200 dark:border-slate-700">
+          <section v-if="hasOrgPerm && (isEnterprisePlan || !hideExternalPurchaseFlows)" class="p-6 bg-white border rounded-xl shadow-xs border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
             <!-- Enterprise Plan: Show SSO Configuration -->
             <template v-if="isEnterprisePlan">
               <div class="flex items-start gap-4 mb-6">
