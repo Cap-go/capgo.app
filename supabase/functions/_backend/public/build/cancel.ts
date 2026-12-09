@@ -9,78 +9,43 @@ import { apikeyPrincipal, queryJson, withRlsContext } from '../../utils/pg_rls.t
 import { checkPermission } from '../../utils/rbac.ts'
 import { getEnv } from '../../utils/utils.ts'
 
-export async function cancelBuild(
+const BUILDER_CANCEL_TIMEOUT_MS = 30_000
+
+function normalizeRequiredParam(value: string, field: string): string {
+  const normalized = typeof value === 'string' ? value.trim() : ''
+  if (!normalized)
+    throw simpleError('invalid_request', `Missing ${field}`)
+  return normalized
+}
+
+async function requestBuilderCancel(
   c: Context,
   jobId: string,
-  appId: string,
-  apikey: Database['public']['Tables']['apikeys']['Row'],
-): Promise<Response> {
-  if (!(await checkPermission(c, 'app.build_native', { appId }))) {
-    const errorMsg = 'You do not have permission to cancel builds for this app'
-    cloudlogErr({
-      requestId: c.get('requestId'),
-      message: 'Unauthorized cancel build',
-      job_id: jobId,
-      app_id: appId,
-      user_id: apikey.user_id,
-    })
-    throw simpleError('unauthorized', errorMsg)
-  }
-
-  // Bind jobId to its request owner before calling the builder.
-  const principal = apikeyPrincipal(c, apikey.key)
-  let buildRequest: { app_id: string } | null
+): Promise<{ status: string, message: string }> {
+  let builderResponse: Response
   try {
-    const rows = await withRlsContext(c, principal, client => queryJson<{ app_id: string }>(
-      client,
-      'SELECT app_id FROM public.build_requests WHERE builder_job_id = $1 AND app_id = $2 LIMIT 2',
-      [jobId, appId],
-    ))
-    // maybeSingle(): more than one row was an error under PostgREST
-    if (rows.length > 1)
-      throw new Error('JSON object requested, multiple (or no) rows returned')
-    buildRequest = rows[0] ?? null
+    builderResponse = await fetch(`${getEnv(c, 'BUILDER_URL')}/jobs/${encodeURIComponent(jobId)}/cancel`, {
+      method: 'POST',
+      headers: {
+        'x-api-key': getEnv(c, 'BUILDER_API_KEY'),
+      },
+      signal: AbortSignal.timeout(BUILDER_CANCEL_TIMEOUT_MS),
+    })
   }
-  catch (buildRequestError) {
+  catch (fetchError) {
+    const reason = fetchError instanceof Error ? fetchError.message : String(fetchError)
     cloudlogErr({
       requestId: c.get('requestId'),
-      message: 'Failed to fetch build_request for cancel build',
+      message: 'Builder cancel request failed',
       job_id: jobId,
-      error: buildRequestError instanceof Error ? buildRequestError.message : String(buildRequestError),
+      error: reason,
     })
-    throw simpleError('internal_error', 'Failed to fetch build request')
+    throw simpleError('builder_error', `Failed to reach builder to cancel build: ${reason}`)
   }
-
-  if (!buildRequest) {
-    const errorMsg = 'You do not have permission to cancel builds for this app'
-    cloudlogErr({
-      requestId: c.get('requestId'),
-      message: 'Unauthorized cancel build (job/app mismatch or missing)',
-      job_id: jobId,
-      app_id: appId,
-      user_id: apikey.user_id,
-    })
-    throw simpleError('unauthorized', errorMsg)
-  }
-
-  cloudlog({
-    requestId: c.get('requestId'),
-    message: 'Cancel build request',
-    job_id: jobId,
-    app_id: appId,
-    user_id: apikey.user_id,
-  })
-
-  // Call builder to cancel the job
-  const builderResponse = await fetch(`${getEnv(c, 'BUILDER_URL')}/jobs/${jobId}/cancel`, {
-    method: 'POST',
-    headers: {
-      'x-api-key': getEnv(c, 'BUILDER_API_KEY'),
-    },
-  })
 
   if (!builderResponse.ok) {
-    const errorText = await builderResponse.text()
+    const errorText = await builderResponse.text().catch(() => '')
+    const detail = errorText || `HTTP ${builderResponse.status}`
     cloudlogErr({
       requestId: c.get('requestId'),
       message: 'Builder cancel failed',
@@ -88,18 +53,20 @@ export async function cancelBuild(
       status: builderResponse.status,
       error: errorText,
     })
-    throw simpleError('builder_error', `Failed to cancel build: ${errorText}`)
+    throw simpleError('builder_error', `Failed to cancel build: ${detail}`)
   }
 
-  const builderResult = await builderResponse.json() as { jobId: string, status: string, message?: string }
+  const parsedResult = await builderResponse.json().catch(() => null) as { jobId?: string, status?: string, message?: string } | null
+  const status = typeof parsedResult?.status === 'string' && parsedResult.status.trim()
+    ? parsedResult.status
+    : 'cancelled'
+  const message = typeof parsedResult?.message === 'string' && parsedResult.message.trim()
+    ? parsedResult.message
+    : 'Build cancelled'
+  return { status, message }
+}
 
-  cloudlog({
-    requestId: c.get('requestId'),
-    message: 'Build cancelled',
-    job_id: jobId,
-    status: builderResult.status,
-  })
-
+async function markBuildRequestCancelled(c: Context, jobId: string, appId: string): Promise<void> {
   // Update build_requests status to cancelled so the concurrency slot is freed immediately.
   // Use admin client: access was already verified above (RLS SELECT + checkPermission).
   // build_requests has no UPDATE policy for anon/authenticated, so the API-key client
@@ -126,10 +93,87 @@ export async function cancelBuild(
     if (pg)
       closeClient(c, pg)
   }
+}
+
+export async function cancelBuild(
+  c: Context,
+  jobId: string,
+  appId: string,
+  apikey: Database['public']['Tables']['apikeys']['Row'],
+): Promise<Response> {
+  const normalizedJobId = normalizeRequiredParam(jobId, 'job_id')
+  const normalizedAppId = normalizeRequiredParam(appId, 'app_id')
+
+  if (!(await checkPermission(c, 'app.build_native', { appId: normalizedAppId }))) {
+    const errorMsg = 'You do not have permission to cancel builds for this app'
+    cloudlogErr({
+      requestId: c.get('requestId'),
+      message: 'Unauthorized cancel build',
+      job_id: normalizedJobId,
+      app_id: normalizedAppId,
+      user_id: apikey.user_id,
+    })
+    throw simpleError('unauthorized', errorMsg)
+  }
+
+  // Bind jobId to its request owner before calling the builder.
+  const principal = apikeyPrincipal(c, apikey.key)
+  let buildRequest: { app_id: string } | null
+  try {
+    const rows = await withRlsContext(c, principal, client => queryJson<{ app_id: string }>(
+      client,
+      'SELECT app_id FROM public.build_requests WHERE builder_job_id = $1 AND app_id = $2 LIMIT 2',
+      [normalizedJobId, normalizedAppId],
+    ))
+    // maybeSingle(): more than one row was an error under PostgREST
+    if (rows.length > 1)
+      throw new Error('JSON object requested, multiple (or no) rows returned')
+    buildRequest = rows[0] ?? null
+  }
+  catch (buildRequestError) {
+    cloudlogErr({
+      requestId: c.get('requestId'),
+      message: 'Failed to fetch build_request for cancel build',
+      job_id: normalizedJobId,
+      error: buildRequestError instanceof Error ? buildRequestError.message : String(buildRequestError),
+    })
+    throw simpleError('internal_error', 'Failed to fetch build request')
+  }
+
+  if (!buildRequest) {
+    const errorMsg = 'You do not have permission to cancel builds for this app'
+    cloudlogErr({
+      requestId: c.get('requestId'),
+      message: 'Unauthorized cancel build (job/app mismatch or missing)',
+      job_id: normalizedJobId,
+      app_id: normalizedAppId,
+      user_id: apikey.user_id,
+    })
+    throw simpleError('unauthorized', errorMsg)
+  }
+
+  cloudlog({
+    requestId: c.get('requestId'),
+    message: 'Cancel build request',
+    job_id: normalizedJobId,
+    app_id: normalizedAppId,
+    user_id: apikey.user_id,
+  })
+
+  const builderResult = await requestBuilderCancel(c, normalizedJobId)
+
+  cloudlog({
+    requestId: c.get('requestId'),
+    message: 'Build cancelled',
+    job_id: normalizedJobId,
+    status: builderResult.status,
+  })
+
+  await markBuildRequestCancelled(c, normalizedJobId, normalizedAppId)
 
   return c.json({
-    job_id: jobId,
+    job_id: normalizedJobId,
     status: builderResult.status,
-    message: builderResult.message || 'Build cancelled',
+    message: builderResult.message,
   }, 200)
 }

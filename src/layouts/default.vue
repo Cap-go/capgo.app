@@ -131,7 +131,7 @@ useRealtimeCLIFeed()
 // sidebar, and the page content sits between them via the plugin CSS insets.
 const nativeChrome = isNativeChromeEnabled
 const contentShell = useTemplateRef<HTMLElement>('contentShell')
-const { goBack, canGoBack } = useNativeChrome()
+const { goBack, canGoBack, isWebTabbarActive } = useNativeChrome({ webTabbar: true })
 useEdgeSwipeBack(contentShell, {
   enabled: nativeChrome && Capacitor.getPlatform() === 'ios',
   canGoBack,
@@ -173,7 +173,10 @@ useEdgeSwipeBack(contentShell, {
     >
       <div
         class="flex flex-col h-full overflow-hidden lg:border border-gray-200 dark:border-gray-700 bg-slate-100 dark:bg-slate-900 transition-[border-radius,box-shadow,border-color] duration-500 ease-in-out motion-reduce:!transition-none"
-        :class="sidebarCollapsed ? 'lg:rounded-none lg:border-transparent lg:dark:border-transparent lg:shadow-none' : 'lg:rounded-xl lg:shadow-sm'"
+        :class="[
+          sidebarCollapsed ? 'lg:rounded-none lg:border-transparent lg:dark:border-transparent lg:shadow-none' : 'lg:rounded-xl lg:shadow-sm',
+          { 'web-tabbar-content': isWebTabbarActive },
+        ]"
       >
         <!-- Site header -->
         <Navbar
@@ -187,7 +190,7 @@ useEdgeSwipeBack(contentShell, {
         <OnboardingExploreBanner v-if="pendingOnboardingAppId" :app-id="pendingOnboardingAppId" />
         <OnboardingExploreReminder v-if="pendingOnboardingAppId" :app-id="pendingOnboardingAppId" />
         <main class="w-full h-full overflow-hidden">
-          <RouterView class="h-full overflow-y-auto grow" />
+          <RouterView class="native-route-scroll h-full overflow-y-auto grow" />
         </main>
       </div>
     </div>

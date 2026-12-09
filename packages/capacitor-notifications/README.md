@@ -83,4 +83,4 @@ Limits:
 
 ## Versioning
 
-The major version follows the Capacitor major it targets: `8.x.y` supports Capacitor 8.
+The major version follows the Capacitor major it targets: `9.x.y` supports Capacitor 9 (`8.x.y` supports Capacitor 8).

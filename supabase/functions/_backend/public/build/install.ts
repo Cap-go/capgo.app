@@ -126,8 +126,8 @@ export async function createInstallLink(c: Context, body: { app_id?: unknown, jo
   if (!appId || !jobId || !JOB_ID_RE.test(jobId))
     quickError(400, 'missing_parameter', 'app_id and job_id are required', {}, undefined, { alert: false })
   await requireAppPermission(c, 'app.build_native', appId)
-  const build = await withAdminPg(c, async pg => (await pg.query<{ platform: string, status: string, name: string | null, owner_org?: string | null }>(
-    `SELECT br.platform, br.status, a.name, a.owner_org
+  const build = await withAdminPg(c, async pg => (await pg.query<{ platform: string, status: string, name: string | null, owner_org?: string | null, build_config?: unknown }>(
+    `SELECT br.platform, br.status, a.name, a.owner_org, br.build_config
      FROM public.build_requests AS br
      JOIN public.apps AS a ON a.app_id = br.app_id
      WHERE br.app_id = $1 AND br.builder_job_id = $2
@@ -137,6 +137,8 @@ export async function createInstallLink(c: Context, body: { app_id?: unknown, jo
   if (!build)
     quickError(404, 'build_not_found', 'No build with this job_id for this app.', { app_id: appId, job_id: jobId }, undefined, { alert: false })
   const platform = build.platform === 'ios' ? 'ios' : 'android'
+  if (platform === 'ios' && readIosDistribution(build.build_config) === 'unsigned')
+    quickError(409, 'unsigned_ios_build', `This iOS build is unsigned and cannot be installed from a phone link directly. Download, re-sign locally with a free or paid Apple ID, and install over USB/Wi-Fi with: npx @capgo/cli build ios install --job ${jobId}`, { app_id: appId, job_id: jobId }, undefined, { alert: false })
   // Check live builder state as well as DB status: hosted MCP status polling is read-only, so
   // build_requests.status may still say "running" right after the build succeeded.
   const lookup = await fetchBuilderJobOutput(c, jobId, platform)
@@ -270,6 +272,8 @@ export function formatIosDistribution(dist: string | null | undefined): string |
       return 'App Store'
     case 'ad_hoc':
       return 'Ad Hoc'
+    case 'unsigned':
+      return 'Unsigned'
     default:
       return null
   }

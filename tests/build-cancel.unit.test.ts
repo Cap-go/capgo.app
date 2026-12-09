@@ -95,4 +95,45 @@ describe('cancelBuild', () => {
     expect(fetchMock).not.toHaveBeenCalled()
     expect(adminQueryMock).not.toHaveBeenCalled()
   })
+
+  it('rejects blank jobId or appId before checking permissions or calling builder', async () => {
+    await expect(cancelBuild(context() as any, '   ', 'com.test.app', apikey as any)).rejects.toThrow()
+    await expect(cancelBuild(context() as any, 'job-1', '   ', apikey as any)).rejects.toThrow()
+
+    expect(checkPermissionMock).not.toHaveBeenCalled()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('trims and URL-encodes jobId, passes an abort signal, and handles non-JSON 200 responses safely', async () => {
+    checkPermissionMock.mockResolvedValueOnce(true)
+    lookupReturns([{ app_id: 'com.test.app' }])
+    adminQueryMock.mockResolvedValue({ rows: [], rowCount: 1 })
+    fetchMock.mockResolvedValueOnce(new Response('ok', { status: 200 }))
+
+    const response = await cancelBuild(context() as any, ' job/1?x=2 ', ' com.test.app ', apikey as any)
+
+    expect(response.status).toBe(200)
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://builder.test/jobs/job%2F1%3Fx%3D2/cancel',
+      expect.objectContaining({
+        method: 'POST',
+        signal: expect.any(AbortSignal),
+      }),
+    )
+    const body = await response.json()
+    expect(body).toEqual({
+      job_id: 'job/1?x=2',
+      status: 'cancelled',
+      message: 'Build cancelled',
+    })
+  })
+
+  it('maps builder network errors to builder_error without touching build_requests', async () => {
+    checkPermissionMock.mockResolvedValueOnce(true)
+    lookupReturns([{ app_id: 'com.test.app' }])
+    fetchMock.mockRejectedValueOnce(new Error('builder timed out'))
+
+    await expect(cancelBuild(context() as any, 'job-1', 'com.test.app', apikey as any)).rejects.toThrow(/Failed to reach builder/)
+    expect(adminQueryMock).not.toHaveBeenCalled()
+  })
 })

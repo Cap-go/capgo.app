@@ -224,6 +224,26 @@ describe('api key create postgres round trips', () => {
     )
     expect(replaceApiKeyGlobalPermissionsMock).not.toHaveBeenCalled()
   })
+
+  it('rejects whitespace-only API key names before opening Postgres', async () => {
+    const { default: app } = await import('../supabase/functions/_backend/public/apikey/post.ts')
+
+    const response = await app.request(new Request('http://local/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: '   ',
+        bindings: [{
+          role_name: 'org_admin',
+          scope_type: 'org',
+          org_id: ORG_ID,
+        }],
+      }),
+    }))
+
+    expect(response.status).toBe(400)
+    expect(getPgClientMock).not.toHaveBeenCalled()
+  })
 })
 
 describe('api key update authorization recheck', () => {

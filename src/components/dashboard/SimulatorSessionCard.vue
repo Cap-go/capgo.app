@@ -25,6 +25,7 @@ const REFRESH_MS = 30_000
 let timer: ReturnType<typeof setInterval> | undefined
 // Only the latest list request may update the card: an older answer can still say running.
 let listRequest = 0
+let unmounted = false
 
 const listing = ref(true)
 const search = ref('')
@@ -59,7 +60,7 @@ async function loadSessions() {
     if (!response.ok)
       return false
     const payload = await response.json() as { data?: SimulatorSummary[], idle_minutes?: number, max_minutes?: number, configured?: boolean }
-    if (request !== listRequest || epoch !== simulatorEpoch() || appId !== props.appId || !Array.isArray(payload.data))
+    if (unmounted || request !== listRequest || epoch !== simulatorEpoch() || appId !== props.appId || !Array.isArray(payload.data))
       return false
     recent.value = payload.data
     if (typeof payload.configured === 'boolean')
@@ -125,11 +126,14 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
+  listRequest++
   clearInterval(timer)
   document.removeEventListener('visibilitychange', onVisible)
 })
 
 async function start(platform: 'ios' | 'android') {
+  const appId = props.appId
   const epoch = simulatorEpoch()
   error.value = ''
   pending.value = platform
@@ -140,7 +144,7 @@ async function start(platform: 'ios' | 'android') {
         'Content-Type': 'application/json',
         'authorization': `Bearer ${await sessionToken()}`,
       },
-      body: JSON.stringify({ app_id: props.appId, platform }),
+      body: JSON.stringify({ app_id: appId, platform }),
     })
     const payload = await response.json().catch(() => undefined) as { data?: { id?: string, url?: string }, message?: string, error?: string } | undefined
     if (!response.ok) {
@@ -154,18 +158,22 @@ async function start(platform: 'ios' | 'android') {
     }
     const id = payload?.data?.id
     if (id)
-      rememberSimulator(props.appId, { id, url: payload.data?.url || '' }, epoch)
-    void loadSessions()
+      rememberSimulator(appId, { id, url: payload.data?.url || '' }, epoch)
+    if (!unmounted && appId === props.appId)
+      void loadSessions()
   }
   catch (cause) {
-    error.value = cause instanceof Error ? cause.message : t('simulator-did-not-start')
+    if (!unmounted && appId === props.appId)
+      error.value = cause instanceof Error ? cause.message : t('simulator-did-not-start')
   }
   finally {
-    pending.value = ''
+    if (!unmounted)
+      pending.value = ''
   }
 }
 
 async function stop(id: string) {
+  const appId = props.appId
   error.value = ''
   stoppingId.value = id
   try {
@@ -175,20 +183,23 @@ async function stop(id: string) {
         'Content-Type': 'application/json',
         'authorization': `Bearer ${await sessionToken()}`,
       },
-      body: JSON.stringify({ app_id: props.appId }),
+      body: JSON.stringify({ app_id: appId }),
     })
     const payload = await response.json().catch(() => undefined) as { message?: string, error?: string } | undefined
     if (!response.ok)
       throw new Error(payload?.message || payload?.error || t('simulator-did-not-stop'))
     stoppedHere.add(id)
-    forgetSimulator(props.appId, id)
-    void loadSessions()
+    forgetSimulator(appId, id)
+    if (!unmounted && appId === props.appId)
+      void loadSessions()
   }
   catch (cause) {
-    error.value = cause instanceof Error ? cause.message : t('simulator-did-not-stop')
+    if (!unmounted && appId === props.appId)
+      error.value = cause instanceof Error ? cause.message : t('simulator-did-not-stop')
   }
   finally {
-    stoppingId.value = ''
+    if (!unmounted)
+      stoppingId.value = ''
   }
 }
 </script>

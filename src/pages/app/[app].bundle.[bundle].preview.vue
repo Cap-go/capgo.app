@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import type { BundleSummaryRow } from '~/services/bundleColumns'
 import type { Database } from '~/types/database.types'
-import { computed, ref, watchEffect } from 'vue'
+import { computed, onBeforeUnmount, ref, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import IconAlertCircle from '~icons/lucide/alert-circle'
 import IconSettings from '~icons/lucide/settings'
+import AppPageNotFound from '~/components/dashboard/AppPageNotFound.vue'
 import EmptyState from '~/components/EmptyState.vue'
-import { BUNDLE_SUMMARY_COLUMNS } from '~/services/bundleColumns'
+import { fetchAppById, fetchBundleSummaryById, parsePositiveIntParam } from '~/services/appResourceFetch'
 import { useConsole } from '~/services/console'
 import { useDisplayStore } from '~/stores/display'
 
@@ -21,8 +22,13 @@ const id = ref<number>(0)
 const loading = ref(true)
 const version = ref<BundleSummaryRow>()
 const app = ref<Database['public']['Tables']['apps']['Row']>()
+let loadGeneration = 0
 
-type PreviewState = 'loading' | 'preview-disabled' | 'ready'
+onBeforeUnmount(() => {
+  loadGeneration++
+})
+
+type PreviewState = 'loading' | 'no-app' | 'preview-disabled' | 'ready'
 const previewState = ref<PreviewState>('loading')
 const browserPreviewUnavailableReason = computed<'missing-manifest' | 'encrypted' | null>(() => {
   const currentVersion = version.value
@@ -40,57 +46,14 @@ const browserPreviewAvailable = computed(() => {
   return !browserPreviewUnavailableReason.value && !!currentVersion
 })
 
-async function getVersion() {
-  if (!id.value)
-    return
-
-  try {
-    const { data, error } = await capgo
-      .from('app_versions')
-      .select(BUNDLE_SUMMARY_COLUMNS)
-      .eq('app_id', packageId.value)
-      .eq('id', id.value)
-      .single()
-
-    if (error) {
-      console.error('no version', error)
-      return
-    }
-
-    version.value = data
-
-    if (version.value?.name)
-      displayStore.setBundleName(String(version.value.id), version.value.name)
-    displayStore.NavTitle = version.value?.name ?? t('bundle')
-  }
-  catch (error) {
-    console.error(error)
-  }
-}
-
-async function getApp() {
-  try {
-    const { data, error } = await capgo
-      .from('apps')
-      .select()
-      .eq('app_id', packageId.value)
-      .single()
-
-    if (error) {
-      console.error('no app', error)
-      return
-    }
-
-    app.value = data
-  }
-  catch (error) {
-    console.error(error)
-  }
-}
-
 function determinePreviewState() {
-  if (!version.value || !app.value) {
+  if (!version.value) {
     previewState.value = 'loading'
+    return
+  }
+
+  if (!app.value) {
+    previewState.value = 'no-app'
     return
   }
 
@@ -104,20 +67,41 @@ function determinePreviewState() {
 }
 
 function goToAppSettings() {
-  router.push(`/app/${packageId.value}/settings`)
+  router.push(`/app/${encodeURIComponent(packageId.value)}/settings`)
 }
 
 watchEffect(async () => {
   // Use route.name for more specific matching instead of path.includes()
   if (route.name === '/app/[app].bundle.[bundle].preview') {
+    const generation = ++loadGeneration
     loading.value = true
     previewState.value = 'loading'
-    packageId.value = route.params.app as string
-    id.value = Number(route.params.bundle)
-    await Promise.all([getVersion(), getApp()])
-    determinePreviewState()
-    loading.value = false
-    displayStore.defaultBack = `/app/${packageId.value}/bundles`
+    version.value = undefined
+    app.value = undefined
+    const nextAppId = String(route.params.app ?? '')
+    const nextBundleId = parsePositiveIntParam(route.params.bundle)
+    packageId.value = nextAppId
+    id.value = nextBundleId
+    displayStore.NavTitle = t('bundle')
+    try {
+      const [loadedVersion, loadedApp] = await Promise.all([
+        fetchBundleSummaryById(capgo, nextAppId, nextBundleId),
+        fetchAppById(capgo, nextAppId),
+      ])
+      if (generation !== loadGeneration)
+        return
+      version.value = loadedVersion
+      app.value = loadedApp
+      if (loadedVersion?.name)
+        displayStore.setBundleName(String(loadedVersion.id), loadedVersion.name)
+      displayStore.NavTitle = loadedVersion?.name ?? t('bundle')
+      determinePreviewState()
+      displayStore.defaultBack = `/app/${encodeURIComponent(nextAppId)}/bundles`
+    }
+    finally {
+      if (generation === loadGeneration)
+        loading.value = false
+    }
   }
 })
 </script>
@@ -136,11 +120,14 @@ watchEffect(async () => {
       :description="t('bundle-not-found-description')"
     >
       <template #action>
-        <button type="button" class="mt-4 text-white d-btn d-btn-primary" @click="router.push(`/app/${packageId}/bundles`)">
+        <button type="button" class="mt-4 text-white d-btn d-btn-primary" @click="router.push(`/app/${encodeURIComponent(packageId)}/bundles`)">
           {{ t('back-to-bundles') }}
         </button>
       </template>
     </EmptyState>
+
+    <!-- App Not Found -->
+    <AppPageNotFound v-else-if="previewState === 'no-app'" />
 
     <!-- Preview Disabled State -->
     <EmptyState

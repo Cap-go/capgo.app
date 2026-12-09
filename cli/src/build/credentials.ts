@@ -355,7 +355,7 @@ export function loadCredentialsFromEnv(): Partial<BuildCredentials> {
   if (capgoIosXcodeVersion?.trim())
     credentials.CAPGO_IOS_XCODE_VERSION = capgoIosXcodeVersion.trim()
   if (capgoIosDistribution)
-    credentials.CAPGO_IOS_DISTRIBUTION = capgoIosDistribution as 'app_store' | 'ad_hoc'
+    credentials.CAPGO_IOS_DISTRIBUTION = capgoIosDistribution as 'app_store' | 'ad_hoc' | 'unsigned'
   if (capgoIosProvisioningMap)
     credentials.CAPGO_IOS_PROVISIONING_MAP = capgoIosProvisioningMap
 
