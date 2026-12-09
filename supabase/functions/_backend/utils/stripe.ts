@@ -1974,7 +1974,9 @@ async function retireReplacedInvoice(stripe: Stripe, subscription: Stripe.Subscr
   const latestId = typeof subscription.latest_invoice === 'string' ? subscription.latest_invoice : subscription.latest_invoice?.id
   // Finalizing a replaced draft can settle it from the customer's credit balance. That plan is paid,
   // so stop here: the reference stays and the new full-price bill is never finalized on top of it.
-  if (replacedId !== latestId && await discardInvoiceById(stripe, replacedId) === 'paid')
+  // A renewal bill never replaces anything: the reference is stale once its cycle ended.
+  const renewal = typeof subscription.latest_invoice === 'object' && subscription.latest_invoice?.billing_reason === 'subscription_cycle'
+  if (replacedId !== latestId && await discardInvoiceById(stripe, replacedId) === 'paid' && !renewal)
     throw simpleError('bank_transfer_already_paid', 'Your previous bank transfer plan is already paid from your account credit. Check Billing before choosing another plan.')
   return await stripe.subscriptions.update(subscription.id, {
     metadata: { [REPLACED_BANK_TRANSFER_INVOICE_METADATA_KEY]: '' },
