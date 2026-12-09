@@ -30,7 +30,7 @@ export function decodeImageDataUrlToBlob(dataUrl: string): Blob | null {
 
   const bytes = new Uint8Array(binary.length)
   for (let index = 0; index < binary.length; index++)
-    bytes[index] = binary.charCodeAt(index)
+    bytes[index] = binary.codePointAt(index) ?? 0
 
   return new Blob([bytes], { type: mimeType.toLowerCase() })
 }
