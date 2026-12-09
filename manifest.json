@@ -130,17 +130,12 @@
     },
     "terminal": {
       "success": {
-        "tag": "capgo-25.2.1",
-        "sha": "3b24858d53fe8dbbdd61e4f8b66929577775d4ce",
-        "runId": "48220259962",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-25.3.1",
         "sha": "454158bcc060215b7632cb59bc809f4f2af0cea8",
         "runId": "48330908826",
         "attempt": 1
-      }
+      },
+      "pending": null
     }
   }
 }
