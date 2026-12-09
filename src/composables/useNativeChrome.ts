@@ -128,13 +128,15 @@ function nextNavigation(router: ReturnType<typeof useRouter>) {
 }
 
 /**
- * Drives the native Capacitor navbar and tabbar from the router so the
- * dashboard shell uses platform chrome instead of the web header/sidebar.
- * Active only while the dashboard layout is mounted.
+ * Drives the Capacitor navbar and tabbar from the router:
+ * - On native iOS/Android, drives both native navbar and native tabbar.
+ * - On mobile web (< 1024px) when `webTabbar` is opted in, renders the plugin's
+ *   floating web tabbar (`webChrome: { navbar: false, tabbar: true }`) while
+ *   keeping the web header and desktop sidebar intact.
  */
-export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<Ref<boolean>>, darkSurface?: boolean } = {}) {
+export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<Ref<boolean>>, darkSurface?: boolean, webTabbar?: boolean } = {}) {
   // A full-screen page (the Preview scanner) keeps the tabbar but draws its own header.
-  const showNavbar = options.navbar ?? true
+  const showNavbar = isNativeChromeEnabled && (options.navbar ?? true)
   // The Preview scanner is also a guest page: it shows the chrome only once a session is known.
   const enabled = () => options.enabled?.value ?? true
   const router = useRouter()
@@ -144,10 +146,14 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
   const organizationStore = useOrganizationStore()
   const dialogStore = useDialogV2Store()
   const isDark = useMediaQuery('(prefers-color-scheme: dark)')
+  const isWebTabbarViewport = useMediaQuery('(max-width: 1023px)')
+  const isWebTabbarActive = computed(() => !isNativeChromeEnabled && Boolean(options.webTabbar) && isWebTabbarViewport.value && enabled())
+  const isChromeActive = computed(() => (isNativeChromeEnabled ? enabled() : isWebTabbarActive.value))
   const { tabs, openTab, cancelPendingNavigation, tabLabel } = useAppNavigation()
   const listeners: PluginListenerHandle[] = []
   let active = false
   let mounted = false
+  let lifecycleRun = 0
 
   const title = computed(() => {
     if (displayStore.NavTitle)
@@ -199,7 +205,7 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
   }
 
   async function renderNavbar() {
-    if (!active)
+    if (!active || !isNativeChromeEnabled)
       return
     if (!showNavbar) {
       await NativeNavigation.setNavbar({ hidden: true })
@@ -238,7 +244,7 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
   }
 
   async function renderStatusBar() {
-    if (!active)
+    if (!active || !isNativeChromeEnabled)
       return
     // A dark page (the Preview scanner) needs light status bar text in light mode too.
     await StatusBar.setStyle({ style: options.darkSurface || isDark.value ? Style.Dark : Style.Light }).catch(() => {})
@@ -277,7 +283,8 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
       await router.replace('/apps')
   }
 
-  // Tabs switch roots in place, so back never walks through previously visited tabs.
+  // Native tabs switch roots in place so hardware back never walks through sibling tabs;
+  // web tabs push history entries so browser back works as expected.
   async function openRoot(path: string, tab?: Tab) {
     try {
       if (route.path === path) {
@@ -285,11 +292,11 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
         return
       }
       if (tab) {
-        await openTab(tab, { replace: true })
+        await openTab(tab, { replace: isNativeChromeEnabled })
       }
       else {
         cancelPendingNavigation()
-        await router.replace(path)
+        await (isNativeChromeEnabled ? router.replace(path) : router.push(path))
       }
     }
     finally {
@@ -365,23 +372,29 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
   }
 
   async function start() {
-    if (!isNativeChromeEnabled || active || !mounted || !enabled())
+    if (active || !mounted || !isChromeActive.value)
       return
     active = true
-    // The layout can unmount while these awaits are pending: drop late handles.
+    const run = ++lifecycleRun
+    const isCurrent = () => active && run === lifecycleRun
+    // The layout can unmount or resize to desktop while these awaits are pending: drop late handles.
     const register = async (pending: Promise<PluginListenerHandle>) => {
       const handle = await pending
-      if (active)
+      if (isCurrent())
         listeners.push(handle)
       else
         void handle.remove()
     }
-    await NativeNavigation.configure({ enabled: true, contentInsetMode: 'css' })
-    if (!active)
+    await NativeNavigation.configure(
+      isNativeChromeEnabled
+        ? { enabled: true, contentInsetMode: 'css' }
+        : { enabled: true, contentInsetMode: 'css', webChrome: { navbar: false, tabbar: true } },
+    )
+    if (!isCurrent())
       return
     if (showNavbar)
       await probeNavbarSegments()
-    if (!active)
+    if (!isCurrent())
       return
     await Promise.all([
       register(NativeNavigation.addListener('tabSelect', ({ id }) => {
@@ -393,29 +406,59 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
         if (tab)
           void openRoot(tab.key, tab)
       })),
-      register(NativeNavigation.addListener('navbarBack', () => {
-        void goBack()
-      })),
-      register(NativeNavigation.addListener('navbarSegmentSelect', ({ groupId, id }) => {
-        void selectSegment(groupId, id)
-      })),
-      register(NativeNavigation.addListener('navbarItemTap', ({ id }) => {
-        if (id === 'organization')
-          void chooseOrganization()
-      })),
+      ...(isNativeChromeEnabled
+        ? [
+            register(NativeNavigation.addListener('navbarBack', () => {
+              void goBack()
+            })),
+            register(NativeNavigation.addListener('navbarSegmentSelect', ({ groupId, id }) => {
+              void selectSegment(groupId, id)
+            })),
+            register(NativeNavigation.addListener('navbarItemTap', ({ id }) => {
+              if (id === 'organization')
+                void chooseOrganization()
+            })),
+          ]
+        : []),
       // Android shows the system bars again when the app comes back to the foreground.
       ...(hideSystemNavigationBar ? [register(App.addListener('resume', () => void hideNavigationBar()))] : []),
       // A backButton listener replaces Capacitor's default history.back() on Android.
       ...(Capacitor.getPlatform() === 'android' ? [register(App.addListener('backButton', onHardwareBack))] : []),
     ])
+    if (!isCurrent())
+      return
     await Promise.all([renderNavbar(), renderTabbar(), renderStatusBar(), hideNavigationBar()])
+  }
+
+  async function stop() {
+    if (!active)
+      return
+    active = false
+    const run = ++lifecycleRun
+    listeners.splice(0).forEach(listener => void listener.remove())
+    if (isNativeChromeEnabled) {
+      void NativeNavigation.setNavbar({ hidden: true })
+      void NativeNavigation.setTabbar({ hidden: true })
+      if (hideSystemNavigationBar)
+        void NavigationBar.show().catch(() => {})
+      return
+    }
+    await NativeNavigation.setTabbar({ hidden: true })
+    if (run !== lifecycleRun)
+      return
+    await NativeNavigation.configure({ enabled: false, webChrome: false })
   }
 
   onMounted(() => {
     mounted = true
     void start()
   })
-  watch(enabled, () => void start())
+  watch(isChromeActive, (next) => {
+    if (next)
+      void start()
+    else
+      void stop()
+  })
 
   watch([title, showBack, organizationLabel, isDark, segments, nativeNavbarSegmentsSupported], () => {
     void renderNavbar()
@@ -429,15 +472,8 @@ export function useNativeChrome(options: { navbar?: boolean, enabled?: Readonly<
 
   onBeforeUnmount(() => {
     mounted = false
-    if (!active)
-      return
-    active = false
-    listeners.splice(0).forEach(listener => void listener.remove())
-    void NativeNavigation.setNavbar({ hidden: true })
-    void NativeNavigation.setTabbar({ hidden: true })
-    if (hideSystemNavigationBar)
-      void NavigationBar.show().catch(() => {})
+    void stop()
   })
 
-  return { goBack, canGoBack: () => showBack.value }
+  return { goBack, canGoBack: () => showBack.value, isWebTabbarActive }
 }

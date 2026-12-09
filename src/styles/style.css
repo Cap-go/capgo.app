@@ -505,16 +505,16 @@ html {
   padding-left: var(--cap-native-navigation-left, var(--safe-area-left));
 }
 
-/* Scroll containers run to the screen bottom under the tabbar (some use mb-8 on web). */
-.native-chrome-content [data-native-scroll] {
+/* Scroll containers run to the screen bottom under the floating tabbar (some use mb-8 on web). */
+:is(.native-chrome-content, .web-tabbar-content) [data-native-scroll] {
   margin-bottom: 0;
 }
 
 /* Sized from --overlay-inset-bottom: under the iOS Liquid Glass tabbar
    --cap-native-navigation-bottom is 0px (the bar lives in the safe-area inset),
    so it cannot be used alone or the last rows stay under the tabbar. */
-.native-chrome-content [data-native-scroll]::after,
-.native-chrome-content .native-route-scroll:not(:has([data-native-scroll]))::after {
+:is(.native-chrome-content, .web-tabbar-content) [data-native-scroll]::after,
+:is(.native-chrome-content, .web-tabbar-content) .native-route-scroll:not(:has([data-native-scroll]))::after {
   content: '';
   display: block;
   flex-shrink: 0;
@@ -523,19 +523,19 @@ html {
 
 /* A marked scroller that wraps another one (a layout around a full-height page)
    leaves the spacer to the inner one, so the outer area does not scroll on its own. */
-.native-chrome-content [data-native-scroll]:has([data-native-scroll])::after {
+:is(.native-chrome-content, .web-tabbar-content) [data-native-scroll]:has([data-native-scroll])::after {
   display: none;
 }
 
-/* Mobile table pagination bars are fixed to the viewport bottom. In the
-   native shell they float above the native tabbar as rounded glass islands
-   (one per child: range label, page buttons) instead of a full-width strip,
-   matching the Liquid Glass tabbar. They become static from md up. */
+/* Mobile table pagination bars are fixed to the viewport bottom. When a
+   floating tabbar is active (native shell or mobile web tabbar), they float
+   above it as rounded glass islands (one per child: range label, page buttons)
+   instead of a full-width strip, matching the Liquid Glass tabbar. */
 @media (max-width: 767px) {
   /* --cap-native-navigation-bottom is 0px when iOS hosts the WebView inside
      the system Liquid Glass tab controller, while the WebView still runs under
      the bar; its safe-area inset then includes the bar, so take the larger. */
-  .native-chrome-content .native-bottom-offset {
+  :is(.native-chrome-content, .web-tabbar-content) .native-bottom-offset {
     bottom: calc(max(var(--cap-native-navigation-bottom, 0px), var(--safe-area-bottom)) + 0.5rem);
     padding: 0 1rem;
     gap: 0.5rem;
@@ -545,7 +545,7 @@ html {
     pointer-events: none;
   }
 
-  .native-chrome-content .native-bottom-offset > * {
+  :is(.native-chrome-content, .web-tabbar-content) .native-bottom-offset > * {
     pointer-events: auto;
     display: inline-flex;
     align-items: center;
@@ -559,43 +559,44 @@ html {
     -webkit-backdrop-filter: blur(20px) saturate(180%);
   }
 
-  .native-chrome-content .native-bottom-offset > ul {
+  :is(.native-chrome-content, .web-tabbar-content) .native-bottom-offset > ul {
     padding: 0.25rem;
   }
 
   /* Flex drops the whitespace between "1-10", "of" and "122": space them with gap. */
-  .native-chrome-content .native-bottom-offset > span {
+  :is(.native-chrome-content, .web-tabbar-content) .native-bottom-offset > span {
     gap: 0.3em;
     white-space: nowrap;
   }
 
-  .native-chrome-content .native-bottom-offset > ul button,
-  .native-chrome-content .native-bottom-offset > ul [aria-current] {
+  :is(.native-chrome-content, .web-tabbar-content) .native-bottom-offset > ul button,
+  :is(.native-chrome-content, .web-tabbar-content) .native-bottom-offset > ul [aria-current] {
     border-radius: 9999px;
     border-color: transparent;
     background: transparent;
   }
 
-  .native-chrome-content .native-bottom-offset > ul [aria-current] {
+  :is(.native-chrome-content, .web-tabbar-content) .native-bottom-offset > ul [aria-current] {
     background: rgb(17 158 255 / 0.15);
   }
 
   /* Leave room for the floating islands in addition to the tabbar. */
-  .native-chrome-content:has(.native-bottom-offset) [data-native-scroll]::after,
-  .native-chrome-content:has(.native-bottom-offset) .native-route-scroll:not(:has([data-native-scroll]))::after {
+  :is(.native-chrome-content, .web-tabbar-content):has(.native-bottom-offset) [data-native-scroll]::after,
+  :is(.native-chrome-content, .web-tabbar-content):has(.native-bottom-offset) .native-route-scroll:not(:has([data-native-scroll]))::after {
     height: calc(var(--overlay-inset-bottom) + 5rem);
   }
 }
 
-/* Native tables: the scroll spacer already clears the floating pagination, so
-   drop the bottom padding tables reserve for the old fixed strip, and render the
-   wrapping card flat so short lists don't end in a half-empty box. */
+/* Mobile tables with floating tabbar: the scroll spacer already clears the
+   floating pagination, so drop the bottom padding tables reserve for the old
+   fixed strip, and render the wrapping card flat so short lists don't end in
+   a half-empty box. */
 @media (max-width: 767px) {
-  .native-chrome-content .native-table-pad {
+  :is(.native-chrome-content, .web-tabbar-content) .native-table-pad {
     padding-bottom: 0;
   }
 
-  .native-chrome-content .shadow-sm:has(#custom_table) {
+  :is(.native-chrome-content, .web-tabbar-content) .shadow-sm:has(#custom_table) {
     border-color: transparent;
     background: transparent;
     box-shadow: none;
@@ -603,7 +604,7 @@ html {
 }
 
 @media (max-width: 767px) and (prefers-color-scheme: dark) {
-  .native-chrome-content .native-bottom-offset > * {
+  :is(.native-chrome-content, .web-tabbar-content) .native-bottom-offset > * {
     border-color: rgb(255 255 255 / 0.1);
     background: rgb(30 41 59 / 0.62);
     box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
