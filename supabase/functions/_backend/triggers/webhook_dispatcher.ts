@@ -32,10 +32,10 @@ export const app = new Hono<MiddlewareKeyVariables>()
  */
 app.post('/', middlewareAPISecret, async (c) => {
   try {
-    const body = await c.req.json()
+    const body = await c.req.json<AuditLogData & { payload?: AuditLogData }>()
 
     // Extract audit log data from the queue message
-    const auditLogData: AuditLogData = body.payload || body
+    const auditLogData: AuditLogData = body?.payload || body
 
     cloudlog({
       requestId: c.get('requestId'),

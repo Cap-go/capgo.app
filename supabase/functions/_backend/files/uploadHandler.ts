@@ -130,7 +130,8 @@ export class UploadHandler extends DurableObject {
     this.parts = []
     this.requestGate = new AsyncLock()
     this.retryBucket = new RetryBucket(bucket, DEFAULT_RETRY_PARAMS)
-    this.router = new Hono<MiddlewareKeyVariables>()
+    // Preserve Hono v4 hono/tiny trailing-slash-insensitive matching for TUS upload routes.
+    this.router = new Hono<MiddlewareKeyVariables>({ strict: false })
     // Extract requestId from X-Request-Id header passed by Worker
     this.router.use('*', requestId({ headerName: 'X-Request-Id' }))
     this.router.use('*', logger())
