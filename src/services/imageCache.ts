@@ -8,6 +8,8 @@ const CONSOLE_IMAGE_READ_PATH = '/private/console/images/read'
 // so replaced icons revalidate, which otherwise forces a 304 round-trip every time a
 // dropdown remounts its <img> elements. Caching blobs in memory makes reopening instant
 // while still letting uploads/removals invalidate the affected path immediately.
+// Once at MAX_CACHED_IMAGES we stop admitting new entries instead of evicting mounted
+// blob URLs (which would trigger reactive rerender/refetch loops on >250-item lists).
 const blobUrlCache = reactive(new Map<string, string>())
 const inFlight = new Map<string, Promise<void>>()
 const failedUrls = new Set<string>()
@@ -37,22 +39,12 @@ function normalizeImageKey(rawPath: string): string {
   return rawPath.trim().replace(/^\/+/, '').replace(/^images\//, '').replace(/^\/+/, '')
 }
 
-function evictIfNeeded() {
-  while (blobUrlCache.size >= MAX_CACHED_IMAGES) {
-    const oldestKey = blobUrlCache.keys().next().value
-    if (!oldestKey)
-      break
-    const oldestBlob = blobUrlCache.get(oldestKey)
-    blobUrlCache.delete(oldestKey)
-    if (oldestBlob)
-      URL.revokeObjectURL(oldestBlob)
-  }
-}
-
 export function preloadImage(url?: string | null) {
   if (!url || typeof window === 'undefined' || typeof fetch !== 'function' || typeof URL.createObjectURL !== 'function')
     return
   if (url.startsWith('blob:') || url.startsWith('data:'))
+    return
+  if (blobUrlCache.size + inFlight.size >= MAX_CACHED_IMAGES)
     return
   if (!isConsoleImageReadUrl(url) || blobUrlCache.has(url) || inFlight.has(url) || failedUrls.has(url))
     return
@@ -69,7 +61,8 @@ export function preloadImage(url?: string | null) {
         failedUrls.add(url)
         return
       }
-      evictIfNeeded()
+      if (blobUrlCache.size >= MAX_CACHED_IMAGES || blobUrlCache.has(url))
+        return
       const objectUrl = URL.createObjectURL(blob)
       blobUrlCache.set(url, objectUrl)
     }

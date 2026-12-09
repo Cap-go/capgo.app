@@ -93,9 +93,13 @@ const { style: menuStyle, update: placeMenu } = useAnchorPlacement({
 })
 
 function preloadOrganizationLogos() {
+  let preloaded = 0
   for (const org of organizationStore.organizations) {
-    if (org.logo)
-      preloadImage(org.logo)
+    if (!org.logo)
+      continue
+    preloadImage(org.logo)
+    if (++preloaded >= 20)
+      break
   }
 }
 
@@ -515,6 +519,7 @@ watch(
                     v-if="org.logo"
                     :src="getCachedImageSrc(org.logo)"
                     :alt="`${org.name} logo`"
+                    loading="lazy"
                     class="size-5 shrink-0 rounded-md object-cover ring-1 ring-slate-200 dark:ring-white/10"
                     @error="refreshBrokenOrganizationLogo(org)"
                   >

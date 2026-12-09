@@ -1,15 +1,13 @@
 <script setup lang="ts">
-import type { Tab } from '~/components/comp_def'
 import { watchEffect } from 'vue'
-import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import FailedCard from '~/components/FailedCard.vue'
 import RbacPermissionOnlyModal from '~/components/RbacPermissionOnlyModal.vue'
-import { useNativeNavbarSegments } from '~/composables/useNativeChrome'
+import Tabs from '~/components/Tabs.vue'
+import { isNativeChromeEnabled } from '~/composables/useNativeChrome'
 import { useSettingsNav } from '~/composables/useSettingsNav'
 import { stripeEnabled } from '~/services/console'
 
-const { t } = useI18n()
 const router = useRouter()
 const route = useRoute()
 
@@ -37,30 +35,18 @@ watchEffect(() => {
       void router.replace(hideExternalPurchaseFlows ? '/settings/organization/usage' : '/settings/organization')
   }
 })
-
-function segmentItems(tabs: Tab[]) {
-  return tabs.map((tab) => {
-    const label = t(tab.label)
-    return { id: tab.key, title: label.charAt(0).toUpperCase() + label.slice(1) }
-  })
-}
-
-useNativeNavbarSegments({
-  groups: () => {
-    const items = segmentItems(nativeScopeTabs.value)
-    if (items.length === 0)
-      return []
-    const style = items.length >= 4 || items.some(item => item.title.length > 12) ? 'scroll' as const : 'segmented' as const
-    return [{ id: 'primary', style, items, selectedId: activeNativeTab.value }]
-  },
-  select: (_groupId, id) => {
-    handleSettingsSelect(id)
-  },
-})
 </script>
 
 <template>
   <div class="flex flex-col flex-1 h-full min-h-0 overflow-hidden">
+    <!-- Native Capacitor chrome uses Tabs for both native navbar segments and older-binary fallbacks; web uses breadcrumbs + sidebar. -->
+    <Tabs
+      v-if="isNativeChromeEnabled && nativeScopeTabs.length > 0"
+      :tabs="nativeScopeTabs"
+      :active-tab="activeNativeTab"
+      no-wrap
+      @update:active-tab="handleSettingsSelect"
+    />
     <div class="flex flex-1 flex-col md:flex-row w-full min-h-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40">
       <main class="flex relative flex-1 min-w-0 min-h-0 mt-0 overflow-hidden">
         <div

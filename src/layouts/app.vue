@@ -6,7 +6,7 @@ import PaymentRequiredModal from '~/components/PaymentRequiredModal.vue'
 import Tabs from '~/components/Tabs.vue'
 import UnpaidState from '~/components/UnpaidState.vue'
 import { useAppSectionNav } from '~/composables/useAppSectionNav'
-import { nativeNavbarSegmentsSupported } from '~/composables/useNativeChrome'
+import { isNativeChromeEnabled } from '~/composables/useNativeChrome'
 import { useOrganizationStore } from '~/stores/organization'
 
 const { t } = useI18n()
@@ -156,9 +156,9 @@ const showPaymentOverlay = computed(() => {
 
 <template>
   <div class="flex flex-col flex-1 h-full min-h-0 overflow-hidden">
-    <!-- Web navigates app sections via Navbar breadcrumbs + Sidebar on both desktop and mobile; keep Tabs for native Capacitor chrome. -->
+    <!-- Web navigates app sections via Navbar breadcrumbs + Sidebar on both desktop and mobile; keep Tabs for native Capacitor (both native segments and older binary fallbacks). -->
     <Tabs
-      v-if="nativeNavbarSegmentsSupported"
+      v-if="isNativeChromeEnabled"
       :tabs="tabs"
       :active-tab="activeTab"
       :secondary-tabs="secondaryTabs"

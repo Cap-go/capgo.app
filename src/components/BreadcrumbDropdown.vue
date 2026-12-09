@@ -81,9 +81,13 @@ async function open() {
 }
 
 function preloadOptionIcons() {
+  let preloaded = 0
   for (const option of options.value) {
-    if (option.iconUrl)
-      preloadImage(option.iconUrl)
+    if (!option.iconUrl)
+      continue
+    preloadImage(option.iconUrl)
+    if (++preloaded >= 20)
+      break
   }
 }
 
@@ -258,6 +262,7 @@ watch(() => route.fullPath, () => {
                   v-if="option.iconUrl"
                   :src="getCachedImageSrc(option.iconUrl)"
                   :alt="`${option.label} icon`"
+                  loading="lazy"
                   class="size-5 shrink-0 rounded-md object-cover ring-1 ring-slate-200 dark:ring-white/10"
                 >
                 <span

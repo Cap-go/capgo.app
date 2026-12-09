@@ -7,7 +7,8 @@ import { useRoute, useRouter } from 'vue-router'
 import DeliveryLatencyPanel from '~/components/dashboard/DeliveryLatencyPanel.vue'
 import OrgNativeBuildStatsPanel from '~/components/dashboard/OrgNativeBuildStatsPanel.vue'
 import OrgNotificationStatsPanel from '~/components/dashboard/OrgNotificationStatsPanel.vue'
-import { useNativeNavbarSegments } from '~/composables/useNativeChrome'
+import Tabs from '~/components/Tabs.vue'
+import { isNativeChromeEnabled } from '~/composables/useNativeChrome'
 import { dashboardTabLocation, dashboardTabs, getDashboardTabFromRoute, isDashboardTab } from '~/constants/dashboardTabs'
 import { useDashboardAppsStore } from '~/stores/dashboardApps'
 import { useDisplayStore } from '~/stores/display'
@@ -78,25 +79,18 @@ function handleTab(key: string) {
   if (router && typeof router.replace === 'function')
     void router.replace(dashboardTabLocation(key))
 }
-
-useNativeNavbarSegments({
-  groups: () => {
-    if (lacksSecurityAccess.value)
-      return []
-    const items = dashboardTabs.map((tab) => {
-      const label = t(tab.label)
-      return { id: tab.key, title: label.charAt(0).toUpperCase() + label.slice(1) }
-    })
-    return [{ id: 'primary', style: 'scroll' as const, items, selectedId: activeTab.value }]
-  },
-  select: (_groupId, id) => {
-    handleTab(id)
-  },
-})
 </script>
 
 <template>
   <div class="flex flex-col flex-1 h-full min-h-0 overflow-hidden">
+    <!-- Native Capacitor chrome uses Tabs for both native navbar segments and older-binary fallbacks; web uses breadcrumbs + sidebar. -->
+    <Tabs
+      v-if="isNativeChromeEnabled && !lacksSecurityAccess"
+      :tabs="dashboardTabs"
+      :active-tab="activeTab"
+      no-wrap
+      @update:active-tab="handleTab"
+    />
     <div class="flex flex-1 flex-col md:flex-row w-full min-h-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40">
       <main class="relative flex flex-1 min-w-0 min-h-0 mt-0 overflow-hidden">
         <div

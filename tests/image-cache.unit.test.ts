@@ -80,4 +80,27 @@ describe('imageCache', () => {
     clearImageCache()
     expect(revokeObjectURLMock).toHaveBeenCalledWith('blob:cached-1')
   })
+
+  it('caps admitted entries at 250 without evicting mounted blobs or refetching in a loop', async () => {
+    const urls = Array.from({ length: 260 }, (_, index) =>
+      `https://api.example.com/private/console/images/read?path=app-${index}%2Ficon.png&t=test-token`)
+
+    for (const url of urls)
+      getCachedImageSrc(url)
+
+    await vi.waitFor(() => {
+      expect(getCachedImageSrc(urls[249])).toMatch(/^blob:cached-/)
+    })
+
+    // Re-reading all 260 URLs (simulating a reactive rerender) must not evict or trigger extra fetches.
+    const callsAfterInitialFill = fetchMock.mock.calls.length
+    for (const url of urls)
+      getCachedImageSrc(url)
+
+    expect(callsAfterInitialFill).toBe(250)
+    expect(fetchMock.mock.calls.length).toBe(250)
+    expect(revokeObjectURLMock).not.toHaveBeenCalled()
+    expect(getCachedImageSrc(urls[0])).toMatch(/^blob:cached-/)
+    expect(getCachedImageSrc(urls[255])).toBe(urls[255])
+  })
 })

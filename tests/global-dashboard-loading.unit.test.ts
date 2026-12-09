@@ -44,6 +44,7 @@ vi.mock('~/services/console', () => ({
   useConsole: () => ({ from: () => ({ select: () => ({ eq: mocks.fullAppQuery }) }) }),
 }))
 vi.mock('~/composables/useNativeChrome', () => ({
+  isNativeChromeEnabled: false,
   nativeNavbarSegmentsSupported: false,
   useNativeNavbarSegments: () => undefined,
 }))
