@@ -17,6 +17,8 @@ const mocks = vi.hoisted(() => ({
   track: vi.fn(),
   row: { onboarding: { setup: { todo_list_version: 3, steps: {} } }, created_at: '2026-09-16T00:00:00Z' } as any,
   channels: [] as any[],
+  // Server-side default-channel preset check (outside RLS); real rows carry only `preset`.
+  preset: [] as any[],
   billing: { created_at: '2026-10-01T09:00:00Z', has_usage_credits: false, stripe_info: { status: 'succeeded', trial_at: '2026-11-01T12:34:56Z' } } as any,
   billingRead: vi.fn(),
   versions: [] as any[],
@@ -54,7 +56,7 @@ async function answer(table: string, sql: string): Promise<any[]> {
   if (table === 'apps')
     return [mocks.row]
   if (table === 'channels')
-    return mocks.channels
+    return sql.includes('AS preset') ? mocks.preset : mocks.channels
   return sql.includes('app_versions_meta') ? mocks.archive : mocks.versions
 }
 function callerClient(principal: unknown) {
@@ -95,6 +97,7 @@ describe('onboarding progress endpoint', () => {
     mocks.billingRead.mockImplementation(async () => ({ data: mocks.billing, error: mocks.errors.orgs ? new Error('Unavailable') : null }))
     mocks.auth = { authType: 'jwt', userId: '11111111-1111-4111-8111-111111111111', jwt: 'fixture', apikey: null }
     mocks.channels = []
+    mocks.preset = []
     mocks.versions = []
     mocks.archive = []
     mocks.errors = {}
@@ -571,13 +574,24 @@ describe('onboarding progress endpoint', () => {
   })
   it('does not treat untouched default channels as a created channel', async () => {
     // Default channels (orgs.default_channels_enabled) exist from app creation without a bundle.
-    mocks.channels = [{ proof: false, preset: true }]
+    mocks.preset = [{ preset: true }]
+    mocks.channels = [{ proof: false }]
     mocks.row.onboarding = { setup: { todo_list_version: 3, steps: { add_channel: { status: 'done', at: 'old' } } } }
     const result = await (await request(0, true)).json()
     // Neither completes nor reopens the step: the saved status wins, and hasChannel is omitted.
     expect(result).toEqual({ onboarding: mocks.row.onboarding, defaultChannels: true, checkErrors: [] })
     expect(mocks.transaction).not.toHaveBeenCalled()
     expect(mocks.queries.find(q => q.table === 'channels' && q.principal.kind === 'jwt')).toMatchObject({ sql: expect.stringContaining('NOT $2::boolean OR ch.version IS NOT NULL'), values: ['com.test.onboarding', true] })
+  })
+  it('keeps the preset rule when the caller cannot read the production channel', async () => {
+    // The server sees the preset production channel; the caller only sees a bundle-less beta.
+    mocks.preset = [{ preset: true }]
+    mocks.channels = [{ proof: false }]
+    mocks.row.onboarding = { setup: { todo_list_version: 3, steps: {} } }
+    const result = await (await request(0, true)).json() as any
+    expect(result.defaultChannels).toBe(true)
+    expect(result).not.toHaveProperty('hasChannel')
+    expect(mocks.transaction).not.toHaveBeenCalled()
   })
   describe('select_channel', () => {
     const select = (body: unknown) => app.request('http://local/select_channel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
