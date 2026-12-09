@@ -24,6 +24,8 @@ import {
   DEFAULT_RETRY_PARAMS,
   isR2ChecksumError,
   isR2MultipartDoesNotExistError,
+  isR2OriginError,
+  isR2TransientError,
   RetryBucket,
 } from './retry.ts'
 import { STATELESS_TUS_SESSION_HEADER, STATELESS_TUS_SESSION_METADATA_KEY } from './statelessTusUpload.ts'
@@ -148,12 +150,19 @@ export class UploadHandler extends DurableObject {
     this.router.get('/private/files/upload/:bucket/:id{.+}', this.exclusive(this.head) as any)
     const defaultOnError = onError('TUS handler')
     this.router.onError(async (error, c) => {
+      // Storage-origin transient failures (including generic "internal error; reference"
+      // messages) have already exhausted RetryBucket retries and must return a direct 503
+      // with Retry-After rather than triggering Durable Object reset retries.
+      if (isR2OriginError(error) && isR2TransientError(error)) {
+        return this.transientR2UnavailableResponse(c, error)
+      }
+
       if (isRetryableDurableObjectResetError(error)) {
         cloudlogErr({
           requestId: c.get('requestId'),
           message: 'TUS handler hit retryable durable object reset',
           error,
-          fileId: c.req.param('id') ?? parseUploadMetadata(c, c.req.raw.headers).filename,
+          fileId: this.safeRequestFileId(c),
         })
 
         const response = c.json({
@@ -164,8 +173,42 @@ export class UploadHandler extends DurableObject {
         return response
       }
 
+      if (isR2TransientError(error)) {
+        return this.transientR2UnavailableResponse(c, error)
+      }
+
       return await defaultOnError(error, c)
     })
+  }
+
+  private transientR2UnavailableResponse(c: Context, error: unknown): Response {
+    cloudlogErr({
+      requestId: c.get('requestId'),
+      message: 'TUS handler hit transient R2 storage error',
+      error,
+      fileId: this.safeRequestFileId(c),
+    })
+
+    const response = c.json({
+      error: 'upstream_unavailable',
+      message: 'File storage temporarily unavailable. Retry the upload request.',
+      moreInfo: { retryAfterSeconds: 1 },
+    }, 503)
+    response.headers.set('Retry-After', '1')
+    response.headers.set('Tus-Resumable', TUS_VERSION)
+    return response
+  }
+
+  private safeRequestFileId(c: Context): string | undefined {
+    const paramId = c.req.param('id')
+    if (paramId)
+      return paramId
+    try {
+      return parseUploadMetadata(c, c.req.raw.headers).filename
+    }
+    catch {
+      return undefined
+    }
   }
 
   // forbid concurrent requests while running clsMethod
