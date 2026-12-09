@@ -597,14 +597,19 @@ export const useOrganizationStore = defineStore('organization', () => {
 
     let targetOrg = org
     if (isNewApp) {
-      const nextAppCount = Math.max((org.app_count ?? 0) + 1, orgApps.length)
+      const previousOrgCount = org.app_count ?? 0
+      const nextAppCount = Math.max(previousOrgCount + 1, orgApps.length)
       targetOrg = { ...org, app_count: nextAppCount }
       const nextOrganizations = new Map(_organizations.value)
       nextOrganizations.set(org.gid, targetOrg)
       _organizations.value = nextOrganizations
       if (currentOrganization.value?.gid === org.gid)
         currentOrganization.value = targetOrg
-      if (appsCatalogOrgAppCounts.has(org.gid))
+      const catalogWasInSync = _appsCatalogLoadedAt.value > 0
+        && !appsCatalogError.value
+        && !appsCatalogLoading.value
+        && appsCatalogOrgAppCounts.get(org.gid) === previousOrgCount
+      if (catalogWasInSync)
         appsCatalogOrgAppCounts.set(org.gid, nextAppCount)
     }
     nextOrganizationsByAppId.set(indexedApp.app_id, targetOrg)
