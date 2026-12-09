@@ -32,17 +32,17 @@ const resolvedLabel = computed(() => props.label || t('refresh'))
 const sizeClass = computed(() => {
   if (props.size === 'sm') {
     return props.iconOnly
-      ? 'h-9 min-h-9 w-9 rounded-md px-0'
-      : 'h-9 min-h-9 rounded-lg px-3 gap-1.5 text-xs'
+      ? 'd-btn-sm d-btn-square h-9 min-h-9 w-9 rounded-md px-0'
+      : 'd-btn-sm h-9 min-h-9 rounded-lg px-3 gap-1.5 text-xs'
   }
   return props.iconOnly
-    ? 'h-11 min-h-11 w-11 rounded-lg px-0'
+    ? 'd-btn-square h-11 min-h-11 w-11 rounded-lg px-0'
     : 'h-11 min-h-11 rounded-lg px-3.5 gap-2 text-xs'
 })
 
 const variantClass = computed(() => {
   if (props.variant === 'embedded') {
-    return 'bg-white text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600 dark:hover:text-white'
+    return 'border-none bg-white text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600 dark:hover:text-white'
   }
   return 'border border-slate-200 bg-white text-slate-700 shadow-xs hover:bg-slate-50 hover:text-slate-900 dark:border-white/10 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700 dark:hover:text-white'
 })
@@ -51,7 +51,7 @@ const variantClass = computed(() => {
 <template>
   <button
     type="button"
-    class="inline-flex shrink-0 items-center justify-center whitespace-nowrap font-medium transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-50 dark:focus-visible:ring-blue-400 dark:focus-visible:ring-offset-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
+    class="d-btn d-btn-ghost shrink-0 whitespace-nowrap font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-50 dark:focus-visible:ring-blue-400 dark:focus-visible:ring-offset-slate-900"
     :class="[sizeClass, variantClass]"
     :disabled="disabled || loading"
     :aria-busy="loading || undefined"
