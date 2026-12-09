@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, createApp, nextTick, useTemplateRef, watch } from 'vue'
 import { createI18n } from 'vue-i18n'
 import DropdownOrganization from '../src/components/dashboard/DropdownOrganization.vue'
+import { clearImageCache } from '../src/services/imageCache'
 
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
@@ -15,7 +16,7 @@ const mocks = vi.hoisted(() => ({
     name: index === 9 ? 'Target Org' : `Org ${index}`,
     role: 'org_super_admin',
     is_invite: false,
-    logo: `https://api.capgo.app/private/console/images/read?path=org-logo-${index}.png`,
+    logo: `https://api.capgo.app/private/console/images/read?path=org-logo-${index}.png&t=test-token`,
   })),
 }))
 
@@ -44,9 +45,18 @@ vi.mock('~/services/storage', () => ({
 
 let mountedApp: App | undefined
 let container: HTMLDivElement
+const fetchMock = vi.fn()
 
 beforeEach(() => {
   vi.clearAllMocks()
+  clearImageCache()
+  fetchMock.mockReset().mockResolvedValue({
+    ok: true,
+    blob: async () => new Blob(['png-bytes'], { type: 'image/png' }),
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:org-logo-${Math.random()}`)
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
   mocks.route.path = '/app/com.example.app'
   vi.stubGlobal('computed', computed)
   vi.stubGlobal('watch', watch)
@@ -64,6 +74,8 @@ afterEach(() => {
   mountedApp?.unmount()
   mountedApp = undefined
   container.remove()
+  clearImageCache()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
@@ -94,11 +106,24 @@ async function mountSwitcher() {
 }
 
 describe('organization breadcrumb switcher', () => {
-  it('does not mount the closed menu or other organization logos', async () => {
-    await mountSwitcher()
+  it('does not mount the closed menu or preload other organization logos until pointer entry', async () => {
+    const { trigger } = await mountSwitcher()
 
     expect(document.querySelector('[data-test="org-switcher-menu"]')).toBeNull()
     expect(document.querySelectorAll('img')).toHaveLength(1)
+    // Only the active organization's trigger logo is fetched on mount.
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledWith(mocks.organizations[0].logo)
+
+    // Hovering preloads the rest once, and repeated hovers reuse the cached blobs.
+    trigger.dispatchEvent(new Event('pointerenter'))
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(12)
+    })
+
+    trigger.dispatchEvent(new Event('pointerenter'))
+    await nextTick()
+    expect(fetchMock).toHaveBeenCalledTimes(12)
   })
 
   it('filters organizations via search and navigates to /apps when switching from an app route', async () => {
@@ -125,6 +150,20 @@ describe('organization breadcrumb switcher', () => {
     expect(pinia.state.value['switcher-test-organization'].currentOrganization.gid).toBe('org-9')
     expect(mocks.push).toHaveBeenCalledWith('/apps')
     expect(document.querySelector('[data-test="org-switcher-menu"]')).toBeNull()
+  })
+
+  it('leaves organization-owned detail routes when switching organizations', async () => {
+    mocks.route.path = '/settings/organization/groups/11111111-1111-4111-8111-111111111111'
+    const { trigger } = await mountSwitcher()
+    trigger.click()
+    await nextTick()
+    await nextTick()
+
+    const orgItems = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-test="org-switcher-menu"] ul button[role="menuitem"]'))
+    orgItems[1].click()
+    await nextTick()
+
+    expect(mocks.push).toHaveBeenCalledWith('/settings/organization/groups')
   })
 
   it('clears search when closed and reopened', async () => {

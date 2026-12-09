@@ -13,7 +13,7 @@ import ChangelogTypeBadge from '~/components/changelog/ChangelogTypeBadge.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import Spinner from '~/components/Spinner.vue'
 import Tabs from '~/components/Tabs.vue'
-import { changelogTabs } from '~/constants/changelogTabs'
+import { buildChangelogProductQuery, changelogTabs } from '~/constants/changelogTabs'
 import {
   cleanVersion,
   fetchPlugins,
@@ -96,7 +96,7 @@ function selectProduct(key: string) {
   if (!isChangelogProduct(key) || key === product.value)
     return
   // A version belongs to one product: never carry "since" across tabs.
-  setQuery({ product: key, repo: null, since: null, to: null, features: null, platforms: null })
+  void router.replace({ query: buildChangelogProductQuery(route.query, key) })
 }
 
 function selectPlugin(plugin: ChangelogPlugin) {

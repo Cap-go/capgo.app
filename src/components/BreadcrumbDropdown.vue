@@ -1,14 +1,12 @@
 <script setup lang="ts">
 import type { BreadcrumbOption, BreadcrumbSegment } from '~/composables/useBreadcrumbs'
-import { onClickOutside, onKeyStroke } from '@vueuse/core'
-import { computed, nextTick, ref, useId, useTemplateRef, watch } from 'vue'
+import { computed, ref, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import IconCheck from '~icons/lucide/check'
 import IconChevronDown from '~icons/lucide/chevron-down'
-import IconSearch from '~icons/lucide/search'
-import IconX from '~icons/lucide/x'
-import { useAnchorPlacement } from '~/composables/useAnchorPopover'
+import SearchInput from '~/components/forms/SearchInput.vue'
+import { useDropdownMenu } from '~/composables/useDropdownMenu'
 import { getCachedImageSrc, preloadImage } from '~/services/imageCache'
 
 const props = defineProps<{
@@ -19,12 +17,11 @@ const props = defineProps<{
 const { t } = useI18n()
 const route = useRoute()
 const menuId = useId()
-const isOpen = ref(false)
 const searchQuery = ref('')
 
 const triggerButton = useTemplateRef<HTMLButtonElement>('triggerButton')
 const menuPanel = useTemplateRef<HTMLDivElement>('menuPanel')
-const searchInput = useTemplateRef<HTMLInputElement>('searchInput')
+const searchInput = useTemplateRef<InstanceType<typeof SearchInput>>('searchInput')
 
 const options = computed(() => props.segment.options ?? [])
 const showSearch = computed(() => Boolean(props.segment.searchable) || options.value.length > 5)
@@ -40,45 +37,19 @@ const filteredOptions = computed(() => {
   )
 })
 
-const { style: menuStyle, update: updatePosition } = useAnchorPlacement({
-  anchor: () => triggerButton.value,
+const { isOpen, menuStyle, close, toggle, onMenuKeydown } = useDropdownMenu({
+  triggerRef: triggerButton,
   panelRef: menuPanel,
-  active: () => isOpen.value,
-  defaultWidth: 248,
-  margin: 12,
-  maxHeight: () => 400,
+  searchRef: searchInput,
+  showSearch: () => showSearch.value,
+  activeItemSelector: 'button[aria-current="page"]',
+  onOpen: () => {
+    searchQuery.value = ''
+  },
+  onClose: () => {
+    searchQuery.value = ''
+  },
 })
-
-function isCoarsePointer() {
-  return typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches === true
-}
-
-function close(restoreFocus = false) {
-  if (!isOpen.value)
-    return
-  isOpen.value = false
-  searchQuery.value = ''
-  if (restoreFocus)
-    triggerButton.value?.focus()
-}
-
-async function open() {
-  isOpen.value = true
-  searchQuery.value = ''
-  updatePosition()
-  await nextTick()
-  if (!isOpen.value)
-    return
-  updatePosition()
-  if (showSearch.value && !isCoarsePointer()) {
-    searchInput.value?.focus()
-  }
-  else {
-    const activeButton = menuPanel.value?.querySelector<HTMLButtonElement>('button[aria-current="page"]')
-      ?? menuPanel.value?.querySelector<HTMLButtonElement>('button[role="menuitem"]')
-    activeButton?.focus()
-  }
-}
 
 function preloadOptionIcons() {
   let preloaded = 0
@@ -91,13 +62,6 @@ function preloadOptionIcons() {
   }
 }
 
-function toggle() {
-  if (isOpen.value)
-    close()
-  else
-    void open()
-}
-
 function handleSelect(option: BreadcrumbOption) {
   close()
   option.onSelect()
@@ -107,36 +71,6 @@ function handleAction(option: BreadcrumbOption) {
   close()
   option.action?.onClick()
 }
-
-function onMenuKeydown(event: KeyboardEvent) {
-  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')
-    return
-  const buttons = Array.from(menuPanel.value?.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]') ?? [])
-  if (buttons.length === 0)
-    return
-  event.preventDefault()
-  const activeElement = document.activeElement as HTMLElement | null
-  const currentIndex = buttons.indexOf(activeElement as HTMLButtonElement)
-  const delta = event.key === 'ArrowDown' ? 1 : -1
-  const nextIndex = currentIndex === -1
-    ? (delta > 0 ? 0 : buttons.length - 1)
-    : (currentIndex + delta + buttons.length) % buttons.length
-  buttons[nextIndex]?.focus()
-}
-
-onClickOutside(menuPanel, (event) => {
-  const target = event.target as Node | null
-  if (target && triggerButton.value?.contains(target))
-    return
-  close()
-})
-
-onKeyStroke('Escape', (event) => {
-  if (!isOpen.value)
-    return
-  event.preventDefault()
-  close(true)
-})
 
 watch(() => route.fullPath, () => {
   close()
@@ -199,26 +133,16 @@ watch(() => route.fullPath, () => {
       @keydown="onMenuKeydown"
     >
       <div v-if="showSearch" class="shrink-0 border-b border-slate-200 p-2 dark:border-slate-700">
-        <label class="relative flex items-center">
-          <IconSearch class="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-          <input
-            ref="searchInput"
-            v-model="searchQuery"
-            type="text"
-            class="w-full rounded-md border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-7 text-xs text-slate-900 placeholder-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100 dark:placeholder-slate-500 dark:focus:bg-slate-900"
-            :placeholder="t('breadcrumb-filter-placeholder')"
-            data-test="breadcrumb-dropdown-search"
-          >
-          <button
-            v-if="searchQuery"
-            type="button"
-            class="d-btn d-btn-ghost d-btn-xs absolute right-1 h-5 w-5 min-h-0 border-none p-0 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-            :aria-label="t('clear-filters')"
-            @click="searchQuery = ''"
-          >
-            <IconX class="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-        </label>
+        <SearchInput
+          ref="searchInput"
+          v-model="searchQuery"
+          size="sm"
+          clearable
+          :placeholder="t('breadcrumb-filter-placeholder')"
+          :aria-label="t('breadcrumb-filter-placeholder')"
+          :clear-label="t('clear-filters')"
+          input-test-id="breadcrumb-dropdown-search"
+        />
       </div>
 
       <div class="flex-1 overflow-y-auto p-1.5">

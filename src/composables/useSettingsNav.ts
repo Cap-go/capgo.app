@@ -49,19 +49,26 @@ export function useSettingsNav() {
     return needsSecurityCompliance.value && route.path.startsWith('/settings/organization')
   })
 
+  const permissionsReadyForOrg = computed(() => {
+    const orgId = organizationStore.currentOrganization?.gid
+    return Boolean(orgId) && permissionsStore.resolvedOrgId === orgId
+  })
+
   const organizationTabs = computed<Tab[]>(() => {
-    const canSeeBilling = stripeEnabled.value && permissionsStore.canReadBilling
+    const canSeeBilling = stripeEnabled.value && permissionsReadyForOrg.value && permissionsStore.canReadBilling
+    const canManageSecurity = permissionsReadyForOrg.value && permissionsStore.canManageSecurity
+    const canReadAuditLogs = permissionsReadyForOrg.value && permissionsStore.canReadAuditLogs
     const hidden = new Set<string>()
     if (!organizationStore.currentOrganization?.gid)
       hidden.add('/settings/organization/groups')
-    if (!permissionsStore.canManageSecurity)
+    if (!canManageSecurity)
       hidden.add('/settings/organization/security')
     if (!canSeeBilling) {
       hidden.add('/settings/organization/plans')
       hidden.add('/settings/organization/credits')
       hidden.add('/settings/organization/usage')
     }
-    if (!permissionsStore.canReadAuditLogs)
+    if (!canReadAuditLogs)
       hidden.add('/settings/organization/auditlogs')
 
     const tabs = withoutRestrictedPurchaseTabs(
@@ -142,16 +149,16 @@ export function useSettingsNav() {
       return {
         permission: 'org.update_settings' as const,
         title: t('security-access-required'),
-        hasAccess: permissionsStore.canManageSecurity,
-        evaluating: permissionsStore.evaluating,
+        hasAccess: permissionsReadyForOrg.value && permissionsStore.canManageSecurity,
+        evaluating: permissionsStore.evaluating && !permissionsReadyForOrg.value,
       }
     }
     if (path === '/settings/organization/audit-logs' || path === '/settings/organization/auditlogs') {
       return {
         permission: 'org.read_audit' as const,
         title: t('audit-access-required'),
-        hasAccess: permissionsStore.canReadAuditLogs,
-        evaluating: permissionsStore.evaluating,
+        hasAccess: permissionsReadyForOrg.value && permissionsStore.canReadAuditLogs,
+        evaluating: permissionsStore.evaluating && !permissionsReadyForOrg.value,
       }
     }
     return null

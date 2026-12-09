@@ -1,18 +1,28 @@
 import { reactive } from 'vue'
 
 const MAX_CACHED_IMAGES = 250
+const CACHE_TTL_MS = 5 * 60 * 1000
+const FAILED_RETRY_COOLDOWN_MS = 30 * 1000
 const CONSOLE_IMAGE_READ_PATH = '/private/console/images/read'
+const BROADCAST_CHANNEL_NAME = 'capgo.image-cache'
 
-// Maps console image relay URL -> in-memory blob: ObjectURL.
+interface CachedImageEntry {
+  blobUrl: string
+  cachedAt: number
+}
+
+// Maps console image relay URL -> in-memory blob: ObjectURL + timestamp.
 // `/private/console/images/read` intentionally returns `Cache-Control: private, no-cache`
 // so replaced icons revalidate, which otherwise forces a 304 round-trip every time a
-// dropdown remounts its <img> elements. Caching blobs in memory makes reopening instant
-// while still letting uploads/removals invalidate the affected path immediately.
+// dropdown remounts its <img> elements. Caching blobs in memory makes reopening instant,
+// while TTL revalidation + BroadcastChannel cross-tab invalidation keep icons fresh.
 // Once at MAX_CACHED_IMAGES we stop admitting new entries instead of evicting mounted
 // blob URLs (which would trigger reactive rerender/refetch loops on >250-item lists).
-const blobUrlCache = reactive(new Map<string, string>())
+const blobUrlCache = reactive(new Map<string, CachedImageEntry>())
 const inFlight = new Map<string, Promise<void>>()
-const failedUrls = new Set<string>()
+const failedUrls = new Map<string, number>()
+const pathGenerations = new Map<string, number>()
+let clearGeneration = 0
 
 function isConsoleImageReadUrl(rawUrl: string): boolean {
   try {
@@ -39,77 +49,166 @@ function normalizeImageKey(rawPath: string): string {
   return rawPath.trim().replace(/^\/+/, '').replace(/^images\//, '').replace(/^\/+/, '')
 }
 
-export function preloadImage(url?: string | null) {
+function getPathGeneration(normalizedPath: string): number {
+  return normalizedPath ? (pathGenerations.get(normalizedPath) ?? 0) : 0
+}
+
+let channel: BroadcastChannel | null = null
+
+function getBroadcastChannel(): BroadcastChannel | null {
+  if (channel)
+    return channel
+  if (typeof BroadcastChannel === 'undefined')
+    return null
+  try {
+    channel = new BroadcastChannel(BROADCAST_CHANNEL_NAME)
+    channel.addEventListener('message', (event: MessageEvent) => {
+      const payload = event.data as { type?: string, path?: string } | null
+      if (payload?.type === 'invalidate' && typeof payload.path === 'string')
+        invalidateImageCacheLocal(payload.path)
+      else if (payload?.type === 'clear')
+        clearImageCacheLocal()
+    })
+  }
+  catch {
+    channel = null
+  }
+  return channel
+}
+
+// Initialize cross-tab listener in browser environments so uploads in another tab invalidate here.
+if (typeof window !== 'undefined')
+  getBroadcastChannel()
+
+export function preloadImage(url?: string | null, options: { revalidate?: boolean } = {}) {
   if (!url || typeof window === 'undefined' || typeof fetch !== 'function' || typeof URL.createObjectURL !== 'function')
     return
   if (url.startsWith('blob:') || url.startsWith('data:'))
     return
-  if (blobUrlCache.size + inFlight.size >= MAX_CACHED_IMAGES)
+  if (!isConsoleImageReadUrl(url) || inFlight.has(url))
     return
-  if (!isConsoleImageReadUrl(url) || blobUrlCache.has(url) || inFlight.has(url) || failedUrls.has(url))
+
+  const existing = blobUrlCache.get(url)
+  const isRevalidating = Boolean(existing && options.revalidate)
+  if (existing && !isRevalidating)
     return
+  if (!isRevalidating && blobUrlCache.size + inFlight.size >= MAX_CACHED_IMAGES)
+    return
+
+  const failedAt = failedUrls.get(url)
+  if (failedAt !== undefined) {
+    if (Date.now() - failedAt < FAILED_RETRY_COOLDOWN_MS)
+      return
+    failedUrls.delete(url)
+  }
+
+  const normalizedPath = normalizeImageKey(extractConsoleImagePath(url))
+  const startClearGen = clearGeneration
+  const startPathGen = getPathGeneration(normalizedPath)
 
   const promise = (async () => {
     try {
       const response = await fetch(url)
+      if (clearGeneration !== startClearGen || getPathGeneration(normalizedPath) !== startPathGen)
+        return
       if (!response.ok) {
-        failedUrls.add(url)
+        failedUrls.set(url, Date.now())
         return
       }
       const blob = await response.blob()
+      if (clearGeneration !== startClearGen || getPathGeneration(normalizedPath) !== startPathGen)
+        return
       if (!blob.size) {
-        failedUrls.add(url)
+        failedUrls.set(url, Date.now())
         return
       }
-      if (blobUrlCache.size >= MAX_CACHED_IMAGES || blobUrlCache.has(url))
+      const prev = blobUrlCache.get(url)
+      if (!prev && blobUrlCache.size >= MAX_CACHED_IMAGES)
         return
       const objectUrl = URL.createObjectURL(blob)
-      blobUrlCache.set(url, objectUrl)
+      blobUrlCache.set(url, { blobUrl: objectUrl, cachedAt: Date.now() })
+      if (prev)
+        URL.revokeObjectURL(prev.blobUrl)
     }
     catch {
-      failedUrls.add(url)
-    }
-    finally {
-      inFlight.delete(url)
+      if (clearGeneration === startClearGen && getPathGeneration(normalizedPath) === startPathGen)
+        failedUrls.set(url, Date.now())
     }
   })()
 
   inFlight.set(url, promise)
+  void promise.finally(() => {
+    if (inFlight.get(url) === promise)
+      inFlight.delete(url)
+  })
 }
 
 export function getCachedImageSrc(url?: string | null): string {
   if (!url)
     return ''
   const cached = blobUrlCache.get(url)
-  if (cached)
-    return cached
+  if (cached) {
+    if (Date.now() - cached.cachedAt >= CACHE_TTL_MS)
+      preloadImage(url, { revalidate: true })
+    return cached.blobUrl
+  }
   preloadImage(url)
   return url
 }
 
-export function invalidateImageCache(pathOrUrl?: string | null) {
+function invalidateImageCacheLocal(pathOrUrl?: string | null) {
   if (!pathOrUrl)
     return
   const normalizedTarget = normalizeImageKey(pathOrUrl)
   if (!normalizedTarget)
     return
 
-  for (const [key, blobUrl] of Array.from(blobUrlCache.entries())) {
+  pathGenerations.set(normalizedTarget, getPathGeneration(normalizedTarget) + 1)
+
+  for (const [key, entry] of Array.from(blobUrlCache.entries())) {
     if (key === pathOrUrl || normalizeImageKey(extractConsoleImagePath(key)) === normalizedTarget) {
       blobUrlCache.delete(key)
-      URL.revokeObjectURL(blobUrl)
+      URL.revokeObjectURL(entry.blobUrl)
     }
   }
-  for (const key of Array.from(failedUrls)) {
+  for (const key of Array.from(inFlight.keys())) {
+    if (key === pathOrUrl || normalizeImageKey(extractConsoleImagePath(key)) === normalizedTarget)
+      inFlight.delete(key)
+  }
+  for (const key of Array.from(failedUrls.keys())) {
     if (key === pathOrUrl || normalizeImageKey(extractConsoleImagePath(key)) === normalizedTarget)
       failedUrls.delete(key)
   }
 }
 
-export function clearImageCache() {
-  for (const blobUrl of blobUrlCache.values())
-    URL.revokeObjectURL(blobUrl)
+export function invalidateImageCache(pathOrUrl?: string | null) {
+  if (!pathOrUrl)
+    return
+  invalidateImageCacheLocal(pathOrUrl)
+  try {
+    getBroadcastChannel()?.postMessage({ type: 'invalidate', path: pathOrUrl })
+  }
+  catch {
+    // Ignore broadcast failures on closed/unsupported channels.
+  }
+}
+
+function clearImageCacheLocal() {
+  clearGeneration += 1
+  for (const entry of blobUrlCache.values())
+    URL.revokeObjectURL(entry.blobUrl)
   blobUrlCache.clear()
   inFlight.clear()
   failedUrls.clear()
+  pathGenerations.clear()
+}
+
+export function clearImageCache() {
+  clearImageCacheLocal()
+  try {
+    getBroadcastChannel()?.postMessage({ type: 'clear' })
+  }
+  catch {
+    // Ignore broadcast failures on closed/unsupported channels.
+  }
 }

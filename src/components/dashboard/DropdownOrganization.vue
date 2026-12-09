@@ -7,10 +7,9 @@ import { toast } from 'vue-sonner'
 import IconCheck from '~icons/lucide/check'
 import IconChevronDown from '~icons/lucide/chevron-down'
 import IconPlus from '~icons/lucide/plus'
-import IconSearch from '~icons/lucide/search'
 import IconSettings from '~icons/lucide/settings'
-import IconX from '~icons/lucide/x'
-import { useAnchorPlacement } from '~/composables/useAnchorPopover'
+import SearchInput from '~/components/forms/SearchInput.vue'
+import { useDropdownMenu } from '~/composables/useDropdownMenu'
 import { useConsole } from '~/services/console'
 import { getCachedImageSrc, preloadImage } from '~/services/imageCache'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
@@ -28,7 +27,7 @@ const props = withDefaults(defineProps<{
 })
 
 const triggerButton = useTemplateRef<HTMLButtonElement>('triggerButton')
-const searchInput = useTemplateRef<HTMLInputElement>('searchInput')
+const searchInput = useTemplateRef<InstanceType<typeof SearchInput>>('searchInput')
 const menuPanel = useTemplateRef<HTMLDivElement>('menuPanel')
 
 const router = useRouter()
@@ -39,7 +38,6 @@ const dialogStore = useDialogV2Store()
 const { t } = useI18n()
 const capgo = useConsole()
 const main = useMainStore()
-const menuOpen = ref(false)
 const organizationSearch = ref('')
 const hasVisibleOrganizations = computed(() => organizationStore.organizations.length > 0)
 const currentLabel = computed(() => currentOrganization.value?.name ?? t('select-organization'))
@@ -76,20 +74,18 @@ function refreshOnVisibilityChange() {
     void refreshOrganizationLogosIfNeeded()
 }
 
-onClickOutside(menuPanel, (event) => {
-  const target = event.target as Node | null
-  if (target && triggerButton.value?.contains(target))
-    return
-  closeDropdown({ restoreFocus: false })
-})
-
-const { style: menuStyle, update: placeMenu } = useAnchorPlacement({
-  anchor: () => triggerButton.value,
+const { isOpen: menuOpen, menuStyle, close: closeMenu, toggle: toggleMenu, onMenuKeydown } = useDropdownMenu({
+  triggerRef: triggerButton,
   panelRef: menuPanel,
-  active: () => menuOpen.value,
-  defaultWidth: 248,
-  margin: 12,
-  maxHeight: () => 400,
+  searchRef: searchInput,
+  showSearch: () => showOrganizationSearch.value,
+  activeItemSelector: 'button[aria-current="true"]',
+  onOpen: () => {
+    organizationSearch.value = ''
+  },
+  onClose: () => {
+    organizationSearch.value = ''
+  },
 })
 
 function preloadOrganizationLogos() {
@@ -101,41 +97,6 @@ function preloadOrganizationLogos() {
     if (++preloaded >= 20)
       break
   }
-}
-
-async function toggleMenu() {
-  if (menuOpen.value) {
-    closeDropdown({ restoreFocus: false })
-    return
-  }
-  organizationSearch.value = ''
-  menuOpen.value = true
-  placeMenu()
-  await nextTick()
-  if (!menuOpen.value)
-    return
-  placeMenu()
-  const isCoarse = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches === true
-  if (showOrganizationSearch.value && !isCoarse)
-    searchInput.value?.focus()
-  else
-    menuPanel.value?.querySelector<HTMLButtonElement>('button[aria-current="true"]')?.focus()
-}
-
-function onMenuKeydown(event: KeyboardEvent) {
-  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')
-    return
-  const buttons = Array.from(menuPanel.value?.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]') ?? [])
-  if (buttons.length === 0)
-    return
-  event.preventDefault()
-  const activeElement = document.activeElement as HTMLElement | null
-  const currentIndex = buttons.indexOf(activeElement as HTMLButtonElement)
-  const delta = event.key === 'ArrowDown' ? 1 : -1
-  const nextIndex = currentIndex === -1
-    ? (delta > 0 ? 0 : buttons.length - 1)
-    : (currentIndex + delta + buttons.length) % buttons.length
-  buttons[nextIndex]?.focus()
 }
 
 onMounted(async () => {
@@ -265,21 +226,6 @@ async function openInvitationFromRouteIfNeeded() {
     await handleOrganizationInvitation(inviteOrg)
 }
 
-function closeDropdown(options?: { restoreFocus?: boolean }) {
-  const wasOpen = menuOpen.value
-  organizationSearch.value = ''
-  menuOpen.value = false
-  if (wasOpen && options?.restoreFocus !== false)
-    triggerButton.value?.focus()
-}
-
-onKeyStroke('Escape', (event) => {
-  if (!menuOpen.value)
-    return
-  event.preventDefault()
-  closeDropdown({ restoreFocus: true })
-})
-
 function getLogoRefreshKey(org?: Organization | null) {
   if (!org)
     return ''
@@ -325,8 +271,18 @@ async function refreshOrganizationLogosIfNeeded(force = false) {
   }
 }
 
+function redirectPathAfterOrgSwitch(currentPath: string): string | null {
+  if (currentPath.startsWith('/app/'))
+    return '/apps'
+  if (/^\/settings\/organization\/groups\/[^/]+/.test(currentPath))
+    return '/settings/organization/groups'
+  if (/^\/settings\/organization\/apikeys\/[^/]+/.test(currentPath))
+    return '/settings/organization/apikeys'
+  return null
+}
+
 function onOrganizationClick(org: Organization) {
-  closeDropdown()
+  closeMenu(true)
 
   // Check if the user is invited to the organization
   if (isPendingOrganizationInvite(org)) {
@@ -336,16 +292,19 @@ function onOrganizationClick(org: Organization) {
 
   const switchedOrg = !isSelected(org)
   organizationStore.setCurrentOrganization(org.gid)
-  // Switching org from an app route leaves the old org's app and lands on the new org's apps list.
-  if (switchedOrg && router.currentRoute.value.path.startsWith('/app/'))
-    void router.push('/apps')
+  if (switchedOrg) {
+    // Leave organization-owned detail routes so forms/views never edit the previous org's resource.
+    const fallbackPath = redirectPathAfterOrgSwitch(router.currentRoute.value.path)
+    if (fallbackPath)
+      void router.push(fallbackPath)
+  }
 }
 
 async function createNewOrg() {
   if (!canCreateOrganizationInContext)
     return
 
-  closeDropdown()
+  closeMenu()
   // Same first-run flow as a user without an organization: goal, app,
   // organization, then Getting started for the new app.
   await router.push({ path: '/onboarding/app', query: { new_org: '1' } })
@@ -361,7 +320,7 @@ async function openOrganizationSettings(org: Organization, e: MouseEvent) {
   if (!isSelected(org))
     organizationStore.setCurrentOrganization(org.gid)
 
-  closeDropdown()
+  closeMenu()
   await router.push('/settings/organization')
 }
 
@@ -462,27 +421,16 @@ watch(
       @keydown="onMenuKeydown"
     >
       <div v-if="showOrganizationSearch" class="shrink-0 border-b border-slate-200 p-2 dark:border-slate-700" data-org-switcher-search>
-        <label class="relative flex items-center">
-          <IconSearch class="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-          <input
-            ref="searchInput"
-            v-model="organizationSearch"
-            type="text"
-            data-test="org-switcher-search"
-            class="w-full rounded-md border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-7 text-xs text-slate-900 placeholder-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100 dark:placeholder-slate-500 dark:focus:bg-slate-900"
-            :placeholder="t('search-organizations')"
-            :aria-label="t('search-organizations')"
-          >
-          <button
-            v-if="organizationSearch"
-            type="button"
-            class="d-btn d-btn-ghost d-btn-xs absolute right-1 h-5 w-5 min-h-0 border-none p-0 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-            :aria-label="t('clear-filters')"
-            @click="organizationSearch = ''"
-          >
-            <IconX class="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-        </label>
+        <SearchInput
+          ref="searchInput"
+          v-model="organizationSearch"
+          size="sm"
+          clearable
+          :placeholder="t('search-organizations')"
+          :aria-label="t('search-organizations')"
+          :clear-label="t('clear-filters')"
+          input-test-id="org-switcher-search"
+        />
       </div>
 
       <div class="flex-1 overflow-y-auto p-1.5">

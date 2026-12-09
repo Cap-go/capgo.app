@@ -57,14 +57,15 @@ test.describe('Desktop sidebar collapse', () => {
     await expect(settings).toBeVisible()
     await settings.click()
     await expect(page).toHaveURL(/\/settings\/organization\/?$/)
-    await expect(settings).toHaveAttribute('aria-current', 'page')
+    await expect(page.locator('#sidebar [data-test="settings-navigation"] [aria-current="page"]')).toHaveText('General')
     // One entry covers organization and account settings.
     await page.locator('[data-test="settings-navigation"] [data-test="settings-switch-section"]').click()
     await expect(page).toHaveURL(/\/settings\/account\/?$/)
-    await expect(settings).toHaveAttribute('aria-current', 'page')
+    await expect(page.locator('#sidebar [data-test="settings-navigation"] [aria-current="page"]')).toHaveText('General')
 
     await page.locator('[data-test="sidebar-collapse-toggle"]').click()
     await expect(settings).toHaveAttribute('title', 'Settings')
+    await expect(settings).toHaveAttribute('aria-current', 'page')
 
     await expect(page.locator('#sidebar')).toBeVisible()
     await expect.poll(() => sidebarWidth(page)).toBeGreaterThan(40)
@@ -128,6 +129,7 @@ test.describe('Desktop sidebar collapse', () => {
     await expect(settingsMenu).toBeVisible()
     await page.keyboard.press('ArrowDown')
     await expect(settingsMenu).toBeVisible()
+    await expect(settingsMenu.getByRole('menuitem').first()).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(settingsMenu).toBeHidden()
     await expect(settingsPicker).toBeFocused()

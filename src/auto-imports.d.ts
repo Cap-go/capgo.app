@@ -218,6 +218,7 @@ declare global {
   const useDocumentVisibility: typeof import('@vueuse/core').useDocumentVisibility
   const useDraggable: typeof import('@vueuse/core').useDraggable
   const useDropZone: typeof import('@vueuse/core').useDropZone
+  const useDropdownMenu: typeof import('./composables/useDropdownMenu').useDropdownMenu
   const useEdgeSwipeBack: typeof import('./composables/useEdgeSwipeBack').useEdgeSwipeBack
   const useElementBounding: typeof import('@vueuse/core').useElementBounding
   const useElementByPoint: typeof import('@vueuse/core').useElementByPoint
@@ -312,7 +313,7 @@ declare global {
   const useSeoMeta: typeof import('@vueuse/head').useSeoMeta
   const useSessionStorage: typeof import('@vueuse/core').useSessionStorage
   const useSettingsNav: typeof import('./composables/useSettingsNav').useSettingsNav
-  const useSettingsPermissionsStore: typeof import('./composables/useSettingsNav').useSettingsPermissionsStore
+  const useSettingsPermissionsStore: typeof import('./stores/settingsPermissions').useSettingsPermissionsStore
   const useSetupMethodPreference: typeof import('./composables/useSetupMethodPreference').useSetupMethodPreference
   const useShare: typeof import('@vueuse/core').useShare
   const useSlots: typeof import('vue').useSlots
@@ -400,6 +401,9 @@ declare global {
   // @ts-ignore
   export type { UpdateEndpointRequest } from './composables/useDeviceUpdateFormat'
   import('./composables/useDeviceUpdateFormat')
+  // @ts-ignore
+  export type { UseDropdownMenuOptions } from './composables/useDropdownMenu'
+  import('./composables/useDropdownMenu')
   // @ts-ignore
   export type { ReleaseLiveDeployment, ReleaseLiveChannel, ReleaseLiveBucket, ReleaseLiveRollout, LegacyCheckFailures, ReleaseLiveResponse } from './composables/useReleaseLive'
   import('./composables/useReleaseLive')
@@ -635,6 +639,7 @@ declare module 'vue' {
     readonly useDocumentVisibility: UnwrapRef<typeof import('@vueuse/core')['useDocumentVisibility']>
     readonly useDraggable: UnwrapRef<typeof import('@vueuse/core')['useDraggable']>
     readonly useDropZone: UnwrapRef<typeof import('@vueuse/core')['useDropZone']>
+    readonly useDropdownMenu: UnwrapRef<typeof import('./composables/useDropdownMenu')['useDropdownMenu']>
     readonly useEdgeSwipeBack: UnwrapRef<typeof import('./composables/useEdgeSwipeBack')['useEdgeSwipeBack']>
     readonly useElementBounding: UnwrapRef<typeof import('@vueuse/core')['useElementBounding']>
     readonly useElementByPoint: UnwrapRef<typeof import('@vueuse/core')['useElementByPoint']>
@@ -729,7 +734,7 @@ declare module 'vue' {
     readonly useSeoMeta: UnwrapRef<typeof import('@vueuse/head')['useSeoMeta']>
     readonly useSessionStorage: UnwrapRef<typeof import('@vueuse/core')['useSessionStorage']>
     readonly useSettingsNav: UnwrapRef<typeof import('./composables/useSettingsNav')['useSettingsNav']>
-    readonly useSettingsPermissionsStore: UnwrapRef<typeof import('./composables/useSettingsNav')['useSettingsPermissionsStore']>
+    readonly useSettingsPermissionsStore: UnwrapRef<typeof import('./stores/settingsPermissions')['useSettingsPermissionsStore']>
     readonly useSetupMethodPreference: UnwrapRef<typeof import('./composables/useSetupMethodPreference')['useSetupMethodPreference']>
     readonly useShare: UnwrapRef<typeof import('@vueuse/core')['useShare']>
     readonly useSlots: UnwrapRef<typeof import('vue')['useSlots']>

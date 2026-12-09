@@ -7,6 +7,7 @@ import { useOrganizationStore } from '~/stores/organization'
 // run once per organization / role invalidation instead of once per mounted nav surface.
 export const useSettingsPermissionsStore = defineStore('settingsPermissions', () => {
   const organizationStore = useOrganizationStore()
+  const resolvedOrgId = ref<string | null>(null)
   const canReadBilling = ref(false)
   const canReadAuditLogs = ref(false)
   const canManageSecurity = ref(false)
@@ -16,11 +17,22 @@ export const useSettingsPermissionsStore = defineStore('settingsPermissions', ()
   async function refreshForOrg(orgId: string | undefined) {
     const seq = ++runSeq
     if (!orgId) {
+      resolvedOrgId.value = null
       canReadBilling.value = false
       canReadAuditLogs.value = false
       canManageSecurity.value = false
       evaluating.value = false
       return
+    }
+
+    // Switching organizations drops the previous org's permission grants immediately
+    // so permission-gated links never bleed across orgs while checks are in flight.
+    // Refreshing the same org keeps settled grants/denials intact until the new result arrives.
+    if (resolvedOrgId.value !== orgId) {
+      resolvedOrgId.value = null
+      canReadBilling.value = false
+      canReadAuditLogs.value = false
+      canManageSecurity.value = false
     }
 
     evaluating.value = true
@@ -35,6 +47,7 @@ export const useSettingsPermissionsStore = defineStore('settingsPermissions', ()
       canReadBilling.value = billing
       canReadAuditLogs.value = audit
       canManageSecurity.value = security
+      resolvedOrgId.value = orgId
     }
     finally {
       if (seq === runSeq)
@@ -56,6 +69,7 @@ export const useSettingsPermissionsStore = defineStore('settingsPermissions', ()
   )
 
   return {
+    resolvedOrgId,
     canReadBilling,
     canReadAuditLogs,
     canManageSecurity,

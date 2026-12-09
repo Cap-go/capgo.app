@@ -342,6 +342,7 @@ async function fetchGroup(targetGroupId = groupId.value, generation?: number): P
   editName.value = loadedGroup.name
   editDescription.value = loadedGroup.description ?? ''
   displayStore.NavTitle = loadedGroup.name
+  displayStore.setGroupName(loadedGroup.id, loadedGroup.name)
   return loadedGroup
 }
 
@@ -592,6 +593,7 @@ async function saveGroup() {
     group.value.name = editName.value.trim()
     group.value.description = editDescription.value.trim() || null
     displayStore.NavTitle = group.value.name
+    displayStore.setGroupName(group.value.id, group.value.name)
     toast.success(t('group-updated'))
   }
   catch (error) {

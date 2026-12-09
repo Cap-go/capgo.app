@@ -121,6 +121,11 @@ function toggleAppSubSection(appTabKey: string) {
 }
 
 function selectDashboardTab(key: (typeof dashboardTabs)[number]['key']) {
+  const dashboardTab = tabs.value.find(tab => tab.key === '/dashboard')
+  if (dashboardTab) {
+    void openTab(dashboardTab, { target: dashboardTabLocation(key) })
+    return
+  }
   void router.push(dashboardTabLocation(key))
   emit('closeSidebar')
 }
@@ -225,7 +230,7 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                   :disabled="isSpoofTab(tab) && spoofLoading"
                   :title="isRail ? tabLabel(tab) : undefined"
                   :aria-label="tabLabel(tab)"
-                  :aria-current="isTabActive(tab.key) ? 'page' : undefined"
+                  :aria-current="isTabActive(tab.key) && !isTopRowExpandedActive(tab) ? 'page' : undefined"
                   @click="openTab(tab)"
                 >
                   <span class="flex w-12 h-10 shrink-0 items-center justify-center">
@@ -274,7 +279,7 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                     <div class="flex items-center">
                       <button
                         type="button"
-                        :aria-current="appSectionNav.activeTab.value === appTab.key ? 'page' : undefined"
+                        :aria-current="appSectionNav.activeTab.value === appTab.key && !(appSectionNav.getSubTabsForAppTab(appTab.key).length > 1 && isAppSubSectionExpanded(appTab.key)) ? 'page' : undefined"
                         :aria-label="t(appTab.label)"
                         class="d-btn d-btn-ghost group/item relative flex h-auto min-h-8 flex-1 min-w-0 items-center justify-start gap-2 rounded-md border-none px-2 py-1 text-left text-[13px] shadow-none transition-colors duration-150 focus-visible:outline-none focus-visible:bg-slate-700 focus-visible:ring-2 focus-visible:ring-azure-500"
                         :class="appSectionNav.activeTab.value === appTab.key && !(appSectionNav.getSubTabsForAppTab(appTab.key).length > 1 && isAppSubSectionExpanded(appTab.key))

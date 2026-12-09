@@ -32,11 +32,11 @@ async function flush() {
 
 describe('useSettingsPermissionsStore', () => {
   beforeEach(() => {
+    checkPermissionsMock.mockReset().mockResolvedValue(false)
     setActivePinia(createPinia())
     permissionCacheVersion.value = 0
     mockOrgState.value = { gid: 'org-1', role: 'org_member' }
     mockRoleState.value = 'org_member'
-    checkPermissionsMock.mockReset()
   })
 
   it('refreshes shared permissions for the same org when the permission cache is invalidated or role changes', async () => {
@@ -66,5 +66,30 @@ describe('useSettingsPermissionsStore', () => {
     expect(store.canReadBilling).toBe(false)
     expect(store.canReadAuditLogs).toBe(false)
     expect(store.canManageSecurity).toBe(false)
+    expect(store.resolvedOrgId).toBe('org-1')
+  })
+
+  it('clears previous organization grants immediately when switching to another organization', async () => {
+    checkPermissionsMock.mockResolvedValue(true)
+    const store = useSettingsPermissionsStore()
+    await flush()
+
+    expect(store.resolvedOrgId).toBe('org-1')
+    expect(store.canReadAuditLogs).toBe(true)
+
+    const resolvers: Array<(value: boolean) => void> = []
+    checkPermissionsMock.mockImplementation(() => new Promise<boolean>((resolve) => { resolvers.push(resolve) }))
+    mockOrgState.value = { gid: 'org-2', role: 'org_member' }
+    await nextTick()
+
+    expect(store.resolvedOrgId).toBeNull()
+    expect(store.canReadAuditLogs).toBe(false)
+    expect(store.canManageSecurity).toBe(false)
+    expect(store.canReadBilling).toBe(false)
+
+    for (const resolve of resolvers)
+      resolve(false)
+    await flush()
+    expect(store.resolvedOrgId).toBe('org-2')
   })
 })

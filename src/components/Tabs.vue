@@ -154,6 +154,28 @@ const primaryLabelClass = 'block text-sm font-medium whitespace-nowrap transitio
       <slot name="primary-end" />
     </div>
     <div class="relative z-0 -mt-px border-t bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700" />
+    <!-- Secondary fallback row for older native binaries that do not support native navbar segments. -->
+    <ul
+      v-if="secondaryTabs && secondaryTabs.length > 0"
+      class="flex flex-nowrap items-center gap-1 overflow-x-auto no-scrollbar border-b border-slate-200 bg-slate-50 px-2 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800/40"
+      data-test="tabs-secondary-fallback"
+    >
+      <li v-for="subTab in secondaryTabs" :key="subTab.key" class="shrink-0">
+        <button
+          type="button"
+          :aria-current="secondaryActiveTab === subTab.key ? 'page' : undefined"
+          :aria-label="t(subTab.label)"
+          class="d-btn d-btn-ghost d-btn-xs h-7 min-h-7 gap-1.5 rounded-md border-none px-2.5 font-medium shadow-none first-letter:uppercase"
+          :class="secondaryActiveTab === subTab.key
+            ? 'bg-blue-100 text-blue-700 hover:bg-blue-100 dark:bg-blue-500/20 dark:text-blue-300 dark:hover:bg-blue-500/20'
+            : 'text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-700/60 dark:hover:text-white'"
+          @click="emit('update:secondaryActiveTab', subTab.key)"
+        >
+          <component :is="subTab.icon" v-if="subTab.icon" class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span class="whitespace-nowrap">{{ t(subTab.label) }}</span>
+        </button>
+      </li>
+    </ul>
   </div>
   <div v-else-if="$slots['primary-end']" class="flex justify-end">
     <slot name="primary-end" />

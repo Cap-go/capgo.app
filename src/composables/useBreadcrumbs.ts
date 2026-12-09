@@ -5,7 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 import IconSettings from '~icons/lucide/settings'
 import { useAppSectionNav } from '~/composables/useAppSectionNav'
 import { useSettingsNav } from '~/composables/useSettingsNav'
-import { changelogTabs } from '~/constants/changelogTabs'
+import { buildChangelogProductQuery, changelogTabs } from '~/constants/changelogTabs'
 import { dashboardTabLocation, dashboardTabs, getDashboardTabFromRoute } from '~/constants/dashboardTabs'
 import { isChangelogProduct } from '~/services/changelog'
 import { useDisplayStore } from '~/stores/display'
@@ -23,6 +23,15 @@ function formatResourceFallback(id: string): string {
   if (id.length > 16 && /^[0-9a-f-]+$/i.test(id))
     return `${id.slice(0, 8)}…`
   return id
+}
+
+function safeDecodeSegment(raw: string): string {
+  try {
+    return decodeURIComponent(raw)
+  }
+  catch {
+    return raw
+  }
 }
 
 function appAcronym(name: string): string {
@@ -270,9 +279,10 @@ export function useBreadcrumbs() {
       // Nested group detail: /settings/organization/groups/:id
       const groupMatch = path.match(/^\/settings\/organization\/groups\/([^/]+)/)
       if (groupMatch) {
-        const groupLabel = displayStore.NavTitle && displayStore.NavTitle.toLowerCase() !== t('groups').toLowerCase()
-          ? displayStore.NavTitle
-          : decodeURIComponent(groupMatch[1])
+        const decodedGroupId = safeDecodeSegment(groupMatch[1])
+        const groupLabel = decodedGroupId === 'new'
+          ? t('create-group')
+          : (displayStore.groupNameCache.get(decodedGroupId) ?? formatResourceFallback(decodedGroupId))
         crumbs.push({
           id: `settings-group:${groupMatch[1]}`,
           label: groupLabel,
@@ -339,7 +349,9 @@ export function useBreadcrumbs() {
             icon: tab.icon,
             active: tab.key === activeProduct,
             onSelect: () => {
-              void router.replace({ path: '/changelog', query: { product: tab.key } })
+              if (tab.key === activeProduct)
+                return
+              void router.replace({ path: '/changelog', query: buildChangelogProductQuery(route.query, tab.key) })
             },
           })),
           testId: 'breadcrumb-changelog-product',
