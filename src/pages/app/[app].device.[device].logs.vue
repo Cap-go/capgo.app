@@ -105,8 +105,13 @@ watchEffect(async () => {
   <div>
     <PageLoader v-if="isLoading" />
     <div v-else-if="device" id="logs">
-      <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 overflow-y-auto sm:px-6 md:pt-6 lg:px-8 max-w-9xl max-h-fit">
-        <PageHeader :title="t('logs')" />
+      <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 overflow-y-auto sm:px-6 lg:px-8 max-w-9xl max-h-fit">
+        <PageHeader
+          :title="t('logs')"
+          :help="t('logs-page-description')"
+          :help-label="t('section-intro-question-logs')"
+          docs-url="https://capgo.app/docs/webapp/logs/"
+        />
         <div class="flex flex-col overflow-hidden overflow-y-auto bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
           <LogTable
             class="p-3"

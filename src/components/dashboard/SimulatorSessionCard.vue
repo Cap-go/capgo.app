@@ -222,7 +222,7 @@ async function stop(id: string) {
         <template v-if="simulatorConfigured !== false" #toolbar-actions>
           <button
             type="button"
-            class="d-btn d-btn-primary h-9 min-h-9 gap-2 px-3 text-sm font-semibold rounded-lg"
+            class="d-btn d-btn-primary [--size:2.25rem] h-9 min-h-9 gap-2 px-3 text-sm font-semibold rounded-lg"
             :disabled="pending !== '' || stoppingId !== ''"
             @click="start('ios')"
           >
@@ -232,7 +232,7 @@ async function stop(id: string) {
           </button>
           <button
             type="button"
-            class="d-btn d-btn-primary h-9 min-h-9 gap-2 px-3 text-sm font-semibold rounded-lg"
+            class="d-btn d-btn-primary [--size:2.25rem] h-9 min-h-9 gap-2 px-3 text-sm font-semibold rounded-lg"
             :disabled="pending !== '' || stoppingId !== ''"
             @click="start('android')"
           >

@@ -19,7 +19,16 @@ const { id, app, isLoading } = useAppPage({
 <template>
   <AppPageFrame :found="!!app" :loading="isLoading">
     <div v-if="app && id" class="space-y-6 px-4 pt-4 sm:px-0 md:pt-0">
-      <PageHeader :title="t('build-credentials-tab')" />
+      <PageHeader
+        :title="t('build-credentials-tab')"
+        :help="t('build-credentials-description')"
+        :help-label="t('section-intro-question-credentials')"
+        docs-url="https://capgo.app/docs/builder/credentials/"
+      >
+        <template #badges>
+          <span class="px-2 py-0.5 text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>
+        </template>
+      </PageHeader>
       <BuildSigningCredentials :key="`credentials-${id}`" :app-id="id" />
       <OtaKeyVault :key="`ota-key-vault-${id}`" :app-id="id" />
       <CodeSyncSettings :key="`code-sync-${id}`" :app-id="id" />

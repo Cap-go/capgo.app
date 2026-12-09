@@ -404,7 +404,8 @@ onMounted(async () => {
     <div class="flex flex-col gap-6 px-4 md:px-0">
       <PageHeader
         :title="t('billing-page-title')"
-        :description="t('billing-page-desc')"
+        :help="t('billing-page-desc')"
+        docs-url="https://capgo.app/docs/webapp/org-billing-profile/"
       />
 
       <div v-if="isLoading" class="flex justify-center py-16">

@@ -411,6 +411,8 @@ watch(() => props.appId, () => {
     <PageHeader
       :title="title || t('release-live-title')"
       :size="title ? 'page' : 'section'"
+      :help="t('release-live-help', { seconds: RELEASE_LIVE_POLL_INTERVAL_MS / 1000 })"
+      docs-url="https://capgo.app/docs/webapp/main-app-page/"
     >
       <template #badges>
         <span

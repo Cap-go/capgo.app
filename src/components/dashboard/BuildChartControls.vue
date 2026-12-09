@@ -92,8 +92,8 @@ function setLast30Days() {
 
     <!-- Reload -->
     <RefreshButton
-      size="sm"
-      variant="embedded"
+      size="md"
+      variant="surface"
       icon-only
       :label="t('reload')"
       :loading="props.isRefreshing"

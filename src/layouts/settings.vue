@@ -241,7 +241,7 @@ function handleSelect(val: string) {
       <main class="flex relative flex-1 min-w-0 min-h-0 mt-0 overflow-hidden">
         <div
           data-native-scroll
-          class="flex-1 w-full min-h-0 px-0 pt-2 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-8 lg:px-8 max-w-9xl"
+          class="flex-1 w-full min-h-0 px-0 pt-2 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-4 lg:px-8 max-w-9xl"
           :class="{ 'blur-sm pointer-events-none select-none': showAdminOnlyModal }"
         >
           <!-- Show FailedCard instead of normal content when security compliance is required -->

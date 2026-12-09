@@ -113,7 +113,8 @@ async function toggleEmailPref(key: EmailPreferenceKey) {
       <PageHeader
         :size="embedded ? 'section' : 'page'"
         :title="t('org-notifications-title')"
-        :description="t('org-notifications-description')"
+        :help="t('org-notifications-description')"
+        docs-url="https://capgo.app/docs/webapp/notifications-security-advisories/"
       />
 
       <div class="w-full mx-auto dark:text-white">

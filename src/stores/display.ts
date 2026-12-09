@@ -123,8 +123,8 @@ export const useDisplayStore = defineStore('display', () => {
     if (previousSegment === 'p' && previousTwoSegments === 'app' && index < totalLength - 1)
       return true
 
-    // Include organization when it's under settings and has sub-paths
-    if (segment === 'organization' && previousSegment === 'settings' && index < totalLength - 1)
+    // Include organization/account when under settings and followed by sub-paths
+    if ((segment === 'organization' || segment === 'account') && previousSegment === 'settings' && index < totalLength - 1)
       return true
 
     // Skip other route segments that shouldn't be clickable
@@ -270,9 +270,37 @@ export const useDisplayStore = defineStore('display', () => {
       return
     }
 
-    // Dashboard: rely on NavTitle (keep breadcrumb empty for consistent sizing)
+    // Dashboard has its own SectionSubNav submenu: keep a Dashboard / <section> breadcrumb
+    // (dashboard.vue keeps the second crumb synced with the active tab).
     if (splitPath[0] === 'dashboard') {
-      pathTitle.value = []
+      if (pathTitle.value[0]?.path !== '/dashboard') {
+        pathTitle.value = [
+          { path: '/dashboard', name: 'dashboard' },
+          { path: '/dashboard', name: 'dashboard-tab-usage' },
+        ]
+      }
+      return
+    }
+
+    // Changelog has product tabs: keep a Changelog / <product> breadcrumb
+    // (changelog.vue keeps the second crumb synced with the active product tab).
+    if (splitPath[0] === 'changelog') {
+      if (pathTitle.value[0]?.path !== '/changelog') {
+        pathTitle.value = [
+          { path: '/changelog', name: 'changelog' },
+          { path: '/changelog', name: 'changelog-product-console' },
+        ]
+      }
+      return
+    }
+
+    // Settings roots also have a SectionSubNav submenu: show Section / General.
+    if (splitPath.length === 2 && splitPath[0] === 'settings' && (splitPath[1] === 'organization' || splitPath[1] === 'account')) {
+      const scope = splitPath[1]
+      pathTitle.value = [
+        { path: `/settings/${scope}`, name: scope },
+        { path: `/settings/${scope}`, name: 'general' },
+      ]
       return
     }
 

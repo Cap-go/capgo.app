@@ -322,7 +322,8 @@ function getWebhookDetailsId(webhookId: string) {
         <!-- Header -->
         <PageHeader
           :title="t('webhooks')"
-          :description="t('webhooks-description')"
+          :help="t('webhooks-description')"
+          docs-url="https://capgo.app/docs/builder/webhooks/"
         >
           <template v-if="canManageWebhooks" #actions>
             <button

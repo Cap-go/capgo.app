@@ -65,7 +65,7 @@ async function signOut() {
 </script>
 
 <template>
-  <div data-native-scroll data-test="more-page" class="h-full overflow-y-auto px-4 pt-4 pb-8 sm:px-6">
+  <div data-native-scroll data-test="more-page" class="h-full overflow-y-auto px-4 pt-2 pb-8 sm:px-6">
     <div class="mx-auto flex max-w-xl flex-col gap-4">
       <PageHeader :title="t('more-menu')" />
       <button

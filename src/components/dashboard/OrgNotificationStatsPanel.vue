@@ -163,7 +163,7 @@ watch(
 
 <template>
   <section class="flex flex-col gap-4" data-testid="org-notification-stats">
-    <PageHeader :title="t('org-notification-stats-title')" :description="t('org-notification-stats-help')">
+    <PageHeader :title="t('org-notification-stats-title')" :help="t('org-notification-stats-help')" docs-url="https://capgo.app/docs/plugins/notifications/">
       <template #badges>
         <span class="px-2 py-0.5 text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>
         <span
@@ -180,6 +180,8 @@ watch(
             @update:model-value="selectPeriod"
           />
           <RefreshButton
+            size="md"
+            variant="surface"
             :loading="loading"
             :disabled="forceDemo"
             @click="fetchStats"

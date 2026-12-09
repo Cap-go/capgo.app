@@ -121,7 +121,11 @@ async function toggleEmailPref(key: EmailPreferenceKey) {
     <div class="flex flex-col pb-8 md:pb-0 grow">
       <!-- Panel body -->
       <div class="px-4 py-4 space-y-6 sm:px-0 md:py-0">
-        <PageHeader :title="t('my-notifications')" />
+        <PageHeader
+          :title="t('my-notifications')"
+          :help="t('activation-notification-desc')"
+          docs-url="https://capgo.app/docs/webapp/notifications-security-advisories/"
+        />
 
         <div class="w-full mx-auto dark:text-white">
           <!-- General Settings Section -->

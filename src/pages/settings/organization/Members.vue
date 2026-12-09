@@ -1560,7 +1560,8 @@ async function handleInviteNewUserSubmit() {
       <PageHeader
         class="w-full px-4 pt-4 mb-5 sm:px-0 md:pt-0"
         :title="t('members')"
-        :description="t('members-page-description')"
+        :help="t('members-page-description')"
+        docs-url="https://capgo.app/docs/webapp/organization-roles/"
       />
       <div class="overflow-hidden bg-white border shadow-sm md:rounded-xl border-slate-200 dark:border-white/10 dark:bg-slate-800/60">
         <DataTable

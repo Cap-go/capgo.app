@@ -430,7 +430,11 @@ onBeforeUnmount(async () => {
   <div>
     <div class="flex flex-col h-full pb-8 md:pb-0 max-h-fit grow">
       <div class="px-4 py-4 space-y-6 sm:px-0 md:py-0">
-        <PageHeader :title="t('manage-2fa')" />
+        <PageHeader
+          :title="t('manage-2fa')"
+          :help="t('2fa-is-not-enabled-description')"
+          docs-url="https://capgo.app/docs/webapp/mfa/"
+        />
 
         <!-- Loading -->
         <div v-if="isLoading" class="flex items-center justify-center py-12">

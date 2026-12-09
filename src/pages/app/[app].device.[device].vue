@@ -475,26 +475,29 @@ async function copyCurlCommand() {
   <div>
     <PageLoader v-if="isLoading" />
     <div v-else-if="device" id="devices">
-      <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 sm:px-6 md:pt-6 lg:px-8 max-w-9xl max-h-fit">
+      <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 sm:px-6 lg:px-8 max-w-9xl max-h-fit">
         <div v-if="collection.plugin_version && device.plugin_version === '0.0.0'" class="my-2 mr-auto ml-auto text-center text-white rounded-2xl border-8 bg-[#ef4444] w-fit border-[#ef4444]">
           {{ t('device-injected') }}
           <br>
           {{ t('device-injected-2') }}
         </div>
-        <PageHeader :title="device.custom_id || device.device_id">
-          <div class="mt-1" data-test="device-summary">
-            <p class="text-sm text-slate-600 dark:text-slate-300">
-              {{ deviceSummary }}
-            </p>
-            <div class="flex flex-wrap gap-2 mt-2 text-xs font-medium">
-              <span class="px-2 py-1 rounded-md bg-white border border-slate-200 text-slate-700 dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-200">
-                {{ deviceChannelName ? t('device-summary-channel', { channel: deviceChannelName }) : t('device-summary-no-channel') }}
-              </span>
-              <span v-if="device.updated_at" class="px-2 py-1 rounded-md bg-white border border-slate-200 text-slate-700 dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-200" :title="formatDate(device.updated_at)">
-                {{ t('device-summary-last-seen', { time: formatDistanceToNow(device.updated_at) }) }}
-              </span>
-            </div>
-          </div>
+        <PageHeader
+          :title="t('device')"
+          :help="t('devices-description')"
+          :help-label="t('section-intro-question-devices')"
+          docs-url="https://capgo.app/docs/webapp/devices/"
+        >
+          <template #badges>
+            <span class="px-2 py-0.5 text-xs font-medium rounded-full border border-slate-200 bg-white/80 text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300">
+              {{ deviceChannelName ? t('device-summary-channel', { channel: deviceChannelName }) : t('device-summary-no-channel') }}
+            </span>
+            <span v-if="device.updated_at" class="px-2 py-0.5 text-xs font-medium rounded-full border border-slate-200 bg-white/80 text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300" :title="formatDate(device.updated_at)">
+              {{ t('device-summary-last-seen', { time: formatDistanceToNow(device.updated_at) }) }}
+            </span>
+          </template>
+          <p class="mt-1 text-sm text-slate-500 dark:text-slate-400" data-test="device-summary">
+            {{ deviceSummary }}
+          </p>
         </PageHeader>
         <dl :key="reloadCount" class="-mx-4 sm:-mx-6 divide-y divide-slate-200 dark:divide-white/10">
           <InfoRow :label="t('device-id')">

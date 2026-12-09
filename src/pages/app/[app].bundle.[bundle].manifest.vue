@@ -494,11 +494,29 @@ watch(
   <div>
     <PageLoader v-if="loading" />
     <div v-else-if="version">
-      <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 overflow-y-auto sm:px-6 md:pt-6 lg:px-8 max-w-9xl max-h-fit">
+      <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 overflow-y-auto sm:px-6 lg:px-8 max-w-9xl max-h-fit">
         <PageHeader
           :title="t('manifest')"
-          :description="t('manifest-description')"
-        />
+          :help="t('manifest-description')"
+          :help-label="t('section-intro-question-manifest')"
+          docs-url="https://capgo.app/docs/webapp/bundles/"
+        >
+          <template v-if="!manifestLoadError && manifestEntries.length > 0" #actions>
+            <BundleCompareSelect
+              v-model="selectedCompareVersion"
+              :app-id="packageId"
+              :current-version-id="id"
+              :label="t('manifest-compare-label')"
+              :none-label="t('manifest-compare-none')"
+              :latest-label="t('manifest-compare-latest')"
+              :results-label="t('manifest-compare-results')"
+              :search-placeholder="t('search-by-name-or-bundle-id')"
+              :no-results-label="t('no-versions-found')"
+              :disabled="loading"
+              :show-spinner="tableLoading"
+            />
+          </template>
+        </PageHeader>
 
         <div
           v-if="manifestLoadError"
@@ -552,76 +570,60 @@ watch(
         </div>
 
         <template v-else>
-          <div class="space-y-3">
-            <div class="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-              <BundleCompareSelect
-                v-model="selectedCompareVersion"
-                :app-id="packageId"
-                :current-version-id="id"
-                :label="t('manifest-compare-label')"
-                :none-label="t('manifest-compare-none')"
-                :latest-label="t('manifest-compare-latest')"
-                :results-label="t('manifest-compare-results')"
-                :search-placeholder="t('search-by-name-or-bundle-id')"
-                :no-results-label="t('no-versions-found')"
-                :disabled="loading"
-                :show-spinner="tableLoading"
-              />
-
-              <!-- Summary cards: show different layout when comparing vs not -->
-              <div v-if="!compareVersionId" class="grid w-full grid-cols-2 gap-3 text-right md:w-auto md:text-left">
-                <div class="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600 shadow-xs dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-300">
-                  <div class="uppercase tracking-wide">
-                    {{ t('manifest-summary-files') }}
-                  </div>
-                  <div class="text-lg font-semibold text-slate-900 dark:text-white">
-                    {{ manifestEntries.length }}
-                  </div>
+          <div class="space-y-4">
+            <!-- Summary cards: show different layout when comparing vs not -->
+            <div v-if="!compareVersionId" class="grid grid-cols-2 gap-4">
+              <div class="p-4 bg-white border rounded-xl shadow-sm border-slate-200 dark:border-white/10 dark:bg-slate-800/60">
+                <div class="text-sm text-slate-600 dark:text-slate-400">
+                  {{ t('manifest-summary-files') }}
                 </div>
-                <div class="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600 shadow-xs dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-300">
-                  <div class="uppercase tracking-wide">
-                    {{ t('size') }}
-                  </div>
-                  <div class="text-lg font-semibold text-slate-900 dark:text-white">
-                    {{ totalBundleSizeLabel }}
-                  </div>
+                <div class="mt-2 text-2xl font-semibold text-slate-900 dark:text-white">
+                  {{ manifestEntries.length }}
                 </div>
               </div>
+              <div class="p-4 bg-white border rounded-xl shadow-sm border-slate-200 dark:border-white/10 dark:bg-slate-800/60">
+                <div class="text-sm text-slate-600 dark:text-slate-400">
+                  {{ t('size') }}
+                </div>
+                <div class="mt-2 text-2xl font-semibold text-slate-900 dark:text-white">
+                  {{ totalBundleSizeLabel }}
+                </div>
+              </div>
+            </div>
 
-              <!-- Comparison mode: show download vs unchanged stats -->
-              <div v-else-if="!compareLoadError" class="grid w-full grid-cols-2 gap-3 text-right md:w-auto md:grid-cols-4 md:text-left">
-                <!-- To download -->
-                <div class="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                  <div class="uppercase tracking-wide">
-                    {{ t('manifest-to-download') }}
-                  </div>
-                  <div class="text-lg font-semibold text-emerald-900 dark:text-emerald-100">
-                    {{ diffEntries.length }} {{ t('manifest-files-short') }}
-                  </div>
-                  <div class="text-sm font-medium">
-                    {{ downloadSizeLabel }}
-                  </div>
+            <!-- Comparison mode: show download vs unchanged stats -->
+            <div v-else-if="!compareLoadError" class="grid grid-cols-2 gap-4 lg:grid-cols-4">
+              <!-- To download -->
+              <div class="p-4 border rounded-xl border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                <div class="text-sm">
+                  {{ t('manifest-to-download') }}
                 </div>
-                <!-- Already cached / unchanged -->
-                <div class="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-600 shadow-xs dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-300">
-                  <div class="uppercase tracking-wide">
-                    {{ t('manifest-already-cached') }}
-                  </div>
-                  <div class="text-lg font-semibold text-slate-900 dark:text-white">
-                    {{ unchangedEntries.length }} {{ t('manifest-files-short') }}
-                  </div>
-                  <div class="text-sm font-medium">
-                    {{ unchangedSizeLabel }}
-                  </div>
+                <div class="mt-2 text-2xl font-semibold text-emerald-900 dark:text-emerald-100">
+                  {{ diffEntries.length }} {{ t('manifest-files-short') }}
                 </div>
-                <!-- Total bundle -->
-                <div class="col-span-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-500 shadow-xs dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-400 md:col-span-2">
-                  <div class="uppercase tracking-wide">
-                    {{ t('manifest-total-bundle') }}
-                  </div>
-                  <div class="text-base font-semibold text-slate-700 dark:text-slate-200">
-                    {{ manifestEntries.length }} {{ t('manifest-files-short') }} · {{ totalBundleSizeLabel }}
-                  </div>
+                <div class="mt-1 text-xs font-medium">
+                  {{ downloadSizeLabel }}
+                </div>
+              </div>
+              <!-- Already cached / unchanged -->
+              <div class="p-4 bg-white border rounded-xl shadow-sm border-slate-200 text-slate-600 dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-300">
+                <div class="text-sm text-slate-600 dark:text-slate-400">
+                  {{ t('manifest-already-cached') }}
+                </div>
+                <div class="mt-2 text-2xl font-semibold text-slate-900 dark:text-white">
+                  {{ unchangedEntries.length }} {{ t('manifest-files-short') }}
+                </div>
+                <div class="mt-1 text-xs font-medium">
+                  {{ unchangedSizeLabel }}
+                </div>
+              </div>
+              <!-- Total bundle -->
+              <div class="col-span-2 p-4 bg-white border rounded-xl shadow-sm border-slate-200 dark:border-white/10 dark:bg-slate-800/60">
+                <div class="text-sm text-slate-600 dark:text-slate-400">
+                  {{ t('manifest-total-bundle') }}
+                </div>
+                <div class="mt-2 text-2xl font-semibold text-slate-900 dark:text-white">
+                  {{ manifestEntries.length }} {{ t('manifest-files-short') }} · {{ totalBundleSizeLabel }}
                 </div>
               </div>
             </div>

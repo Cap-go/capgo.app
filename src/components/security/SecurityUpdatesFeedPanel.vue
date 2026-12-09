@@ -62,7 +62,9 @@ watch(() => props.appId, () => {
   <section class="space-y-6 px-4 py-4 sm:px-0 md:py-0" data-testid="security-updates-feed">
     <PageHeader
       :title="t('security-updates-title')"
-      :description="t('security-updates-intro')"
+      :help="t('security-updates-intro')"
+      :help-label="t('section-intro-question-security-updates')"
+      docs-url="https://capgo.app/docs/webapp/observe-security-updates/"
     />
 
     <div v-if="isLoading" class="d-skeleton h-40 w-full rounded-xl" role="status" :aria-label="t('loading')" />

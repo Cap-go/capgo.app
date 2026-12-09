@@ -116,6 +116,7 @@ test.describe('Credit Top-Up', () => {
 
     await page.goto('/settings/organization/credits')
     await expect(page.getByText('Billed in USD', { exact: false })).toBeVisible()
+    await page.locator('[data-test="credits-add-button"]').click()
     await page.getByRole('spinbutton', { name: 'Credits to purchase' }).fill('50')
     await expect(page.getByRole('spinbutton', { name: 'Credits to purchase' })).toHaveValue('50')
 

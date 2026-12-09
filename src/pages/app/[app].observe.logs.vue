@@ -4,7 +4,6 @@ import AppPageFrame from '~/components/dashboard/AppPageFrame.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import LogTable from '~/components/tables/LogTable.vue'
 import { useAppPage } from '~/composables/useAppPage'
-import { LOG_DEBUGGING_DOC_BASE } from '~/services/logDocLinks'
 
 const { t } = useI18n()
 const { id, app, isLoading } = useAppPage({ routeName: '/app/[app].observe.logs' })
@@ -15,7 +14,9 @@ const { id, app, isLoading } = useAppPage({ routeName: '/app/[app].observe.logs'
     <div class="space-y-5">
       <PageHeader
         :title="t('logs')"
-        :docs-url="LOG_DEBUGGING_DOC_BASE"
+        :help="t('logs-page-description')"
+        :help-label="t('section-intro-question-logs')"
+        docs-url="https://capgo.app/docs/webapp/logs/"
         class="px-4 pt-4 sm:px-0 md:pt-0"
       />
       <div class="flex flex-col overflow-hidden overflow-y-auto bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">

@@ -216,7 +216,7 @@ displayStore.defaultBack = '/apps'
     </div>
     <div v-else>
       <div class="relative h-full pb-4 overflow-hidden">
-        <div class="w-full h-full px-0 pt-6 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-8 lg:px-8 max-w-9xl max-h-fit">
+        <div class="w-full h-full px-0 pt-2 mx-auto mb-8 overflow-y-auto sm:px-6 lg:px-8 max-w-9xl max-h-fit">
           <SectionIntro v-if="!isLoading && (totalApps > 0 || searchQuery)" section="apps" />
           <!-- No apps yet: this card is the page. One heading, one sentence, one action. -->
           <div

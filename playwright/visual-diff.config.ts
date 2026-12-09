@@ -420,7 +420,7 @@ async function prepareOrganizationCredits(page: Page) {
   await page.reload()
   if (process.env.VISUAL_DIFF_PHASE === 'after')
     await page.getByText('Billed in EUR', { exact: false }).waitFor()
-  await page.locator('[data-test="credits-top-up-submit"]').waitFor()
+  await page.locator('[data-test="credits-add-button"], [data-test="credits-top-up-submit"]').first().waitFor()
 }
 
 /**

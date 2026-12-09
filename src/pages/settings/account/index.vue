@@ -608,7 +608,8 @@ onMounted(async () => {
         <div class="px-4 py-4 space-y-6 sm:px-0 md:py-0">
           <PageHeader
             :title="t('personal-information')"
-            :description="t('you-can-change-your-')"
+            :help="t('you-can-change-your-')"
+            docs-url="https://capgo.app/docs/webapp/settings/"
           />
           <!-- Picture -->
           <section>

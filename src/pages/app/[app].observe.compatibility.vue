@@ -670,21 +670,22 @@ watchEffect(async () => {
   <div>
     <div v-if="app || isLoading || eventsLoadFailed">
       <div>
-        <div class="w-full h-full px-4 pt-4 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-6 lg:px-8 max-w-9xl max-h-fit">
+        <div class="w-full h-full px-4 pt-4 mx-auto mb-8 overflow-y-auto sm:px-6 lg:px-8 max-w-9xl max-h-fit">
           <div class="flex flex-col gap-5">
-            <PageHeader :title="t('compatibility')" :docs-url="compatDocsUrl" />
-            <div class="flex flex-wrap items-center justify-between gap-3">
-              <ObserveViewSwitch v-if="app" page="compatibility" :model-value="compatibilityView" />
-              <label v-if="compatibilityView === 'events'" class="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
-                <input
-                  v-model="showUnresolvedOnly"
-                  data-test="compatibility-filter-unresolved"
-                  type="checkbox"
-                  class="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 dark:border-slate-600 dark:bg-slate-800"
-                >
-                {{ t('compatibility-filter-unresolved') }}
-              </label>
-            </div>
+            <PageHeader :title="t('compatibility')" :help="t('compat-fix-explanation')" :docs-url="compatDocsUrl">
+              <template #actions>
+                <label v-if="compatibilityView === 'events'" class="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
+                  <input
+                    v-model="showUnresolvedOnly"
+                    data-test="compatibility-filter-unresolved"
+                    type="checkbox"
+                    class="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 dark:border-slate-600 dark:bg-slate-800"
+                  >
+                  {{ t('compatibility-filter-unresolved') }}
+                </label>
+                <ObserveViewSwitch v-if="app" page="compatibility" :model-value="compatibilityView" />
+              </template>
+            </PageHeader>
 
             <!-- Fix guidance + Capgo Builder CTA, shown while the app has live incompatibilities -->
             <section
@@ -836,7 +837,7 @@ watchEffect(async () => {
             <!-- Events table -->
             <div
               v-else-if="compatibilityView === 'events'"
-              class="overflow-x-auto border rounded-lg border-slate-200 dark:border-slate-700"
+              class="overflow-x-auto bg-white border shadow-sm rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10"
             >
               <table class="w-full text-sm text-left">
                 <thead class="text-[11px] font-semibold tracking-wider uppercase border-y border-slate-200 text-slate-500 bg-slate-50 dark:border-white/10 dark:text-slate-400 dark:bg-white/[0.03]">

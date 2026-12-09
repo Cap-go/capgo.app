@@ -17,7 +17,12 @@ const { id, app, isLoading } = useAppPage({
 <template>
   <AppPageFrame :found="!!app" :loading="isLoading">
     <div v-if="app && id" class="px-4 pt-4 space-y-5 sm:px-0 md:pt-0">
-      <PageHeader :title="t('simulators-tab')" />
+      <PageHeader
+        :title="t('simulators-tab')"
+        :help="t('simulators-description')"
+        :help-label="t('section-intro-question-simulators')"
+        docs-url="https://capgo.app/docs/cli/cloud-build/"
+      />
       <SimulatorSessionCard :key="`simulators-${id}`" :app-id="id" />
     </div>
   </AppPageFrame>

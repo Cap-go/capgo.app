@@ -50,8 +50,13 @@ watch(() => route.path, async () => {
   <div>
     <PageLoader v-if="loading" />
     <div v-else-if="channel">
-      <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 overflow-y-auto sm:px-6 md:pt-6 lg:px-8 max-w-9xl max-h-fit">
-        <PageHeader :title="t('history')" />
+      <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 overflow-y-auto sm:px-6 lg:px-8 max-w-9xl max-h-fit">
+        <PageHeader
+          :title="t('history')"
+          :help="t('deployment-history-description')"
+          :help-label="t('section-intro-question-history')"
+          docs-url="https://capgo.app/docs/live-updates/channels/#channels-in-action"
+        />
         <div class="flex flex-col overflow-hidden overflow-y-auto bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
           <ChannelHistoryTable
             :channel-id="id"

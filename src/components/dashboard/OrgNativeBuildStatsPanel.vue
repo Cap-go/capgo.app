@@ -138,7 +138,7 @@ const kpis = computed(() => [
 
 <template>
   <section class="flex flex-col gap-4" data-testid="org-native-build-stats">
-    <PageHeader :title="t('native-build-stats-title')" :description="t('native-build-stats-help')">
+    <PageHeader :title="t('native-build-stats-title')" :help="t('native-build-stats-help')" docs-url="https://capgo.app/docs/builder/">
       <template #actions>
         <BuildChartControls
           v-model:use-billing-period="useBillingPeriod"

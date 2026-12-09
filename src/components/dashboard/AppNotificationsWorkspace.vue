@@ -93,6 +93,28 @@ const devices = ref<NotificationDevice[]>([])
 // Devices only exist as recipient lookup results; there is no app-wide device count here.
 const hasRecipientLookup = ref(false)
 const activeNotificationTab = computed<NotificationTab>(() => props.tab)
+const NOTIFICATIONS_DOCS_URL = 'https://capgo.app/docs/plugins/notifications/'
+const pageHeaderConfig = computed(() => {
+  if (activeNotificationTab.value === 'broadcasts') {
+    return {
+      title: t('notification-broadcasts'),
+      helpLabel: t('section-intro-question-broadcasts'),
+      help: t('notification-broadcasts-description'),
+    }
+  }
+  if (activeNotificationTab.value === 'api') {
+    return {
+      title: t('notification-api-sends'),
+      helpLabel: t('section-intro-question-api-sends'),
+      help: t('notification-api-sends-description'),
+    }
+  }
+  return {
+    title: t('notification-title'),
+    helpLabel: t('section-intro-question-notifications'),
+    help: t('notifications-description'),
+  }
+})
 const broadcastSearch = ref('')
 const apiSearch = ref('')
 const broadcastCurrentPage = ref(1)
@@ -716,10 +738,12 @@ watch(activeNotificationTab, () => {
 <template>
   <div>
     <div v-if="app || isLoading">
-      <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-6 overflow-y-auto sm:px-6 md:pt-6 lg:px-8 max-w-9xl max-h-fit">
+      <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-6 overflow-y-auto sm:px-6 lg:px-8 max-w-9xl max-h-fit">
         <PageHeader
-          :title="t('notification-title')"
-          :description="t('notification-beta-description')"
+          :title="pageHeaderConfig.title"
+          :help="pageHeaderConfig.help"
+          :help-label="pageHeaderConfig.helpLabel"
+          :docs-url="NOTIFICATIONS_DOCS_URL"
         >
           <template #badges>
             <span class="px-2 py-0.5 text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>

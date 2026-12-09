@@ -315,7 +315,8 @@ async function copyOrganizationId() {
         <div class="px-4 py-4 space-y-6 sm:px-0 md:py-0">
           <PageHeader
             :title="t('general-information')"
-            :description="t('modify-org-info')"
+            :help="t('modify-org-info')"
+            docs-url="https://capgo.app/docs/webapp/organization-system/"
           />
           <section>
             <div class="flex items-center">

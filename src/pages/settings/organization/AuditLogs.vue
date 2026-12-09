@@ -28,7 +28,8 @@ onMounted(async () => {
       <PageHeader
         class="w-full px-4 pt-4 mb-5 sm:px-0 md:pt-0"
         :title="t('audit-logs')"
-        :description="t('audit-logs-page-description')"
+        :help="t('audit-logs-page-description')"
+        docs-url="https://capgo.app/docs/webapp/organization-security/"
       />
       <div class="overflow-hidden bg-white border shadow-sm md:rounded-xl border-slate-200 dark:border-white/10 dark:bg-slate-800/60">
         <div v-if="isLoading" class="flex items-center justify-center h-64">

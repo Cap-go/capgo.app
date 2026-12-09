@@ -21,18 +21,23 @@ const props = defineProps({
 defineEmits(['toggleSidebar', 'toggleSidebarCollapse'])
 const displayStore = useDisplayStore()
 const { t } = useI18n()
-const showNavTitle = computed(() => displayStore.NavTitle && displayStore.pathTitle.length === 0)
 const route = useRoute()
 // Settings sub-pages have a parent crumb ("Organization") plus their own title
 // ("Members"). Render that title as the current crumb instead of a dangling "/".
 // Scoped to settings, where every page sets NavTitle, so a stale title never leaks.
 const trailingTitle = computed(() => {
-  const last = displayStore.pathTitle.at(-1)
-  if (!route.path.startsWith('/settings/') || !last || !displayStore.NavTitle)
+  if (!route.path.startsWith('/settings/') || displayStore.pathTitle.length !== 1 || !displayStore.NavTitle)
     return ''
+  const last = displayStore.pathTitle[0]
   const lastName = last.translate === false ? last.name : t(last.name)
   return displayStore.NavTitle !== lastName ? displayStore.NavTitle : ''
 })
+// Show desktop breadcrumbs only when there is an actual hierarchy trail (2+ crumbs).
+// Top-level pages render their own PageHeader title, so repeating it in the navbar is redundant.
+const hasBreadcrumbs = computed(() =>
+  displayStore.pathTitle.length > 1
+  || (displayStore.pathTitle.length === 1 && Boolean(trailingTitle.value)),
+)
 // Mobile has no breadcrumbs, so fall back to the current crumb: without it,
 // app pages show an empty header and users lose track of where they are.
 const mobileTitle = computed(() => {
@@ -79,8 +84,8 @@ const mobileTitle = computed(() => {
             <IconMenu class="w-6 h-6 fill-current" />
           </button>
 
-          <!-- Title on desktop -->
-          <div class="hidden lg:block">
+          <!-- Breadcrumbs on desktop (hidden on top-level pages that render their own PageHeader) -->
+          <div v-if="hasBreadcrumbs" class="hidden lg:block">
             <div class="flex items-center space-x-2 font-bold truncate md:text-2xl dark:text-white">
               <nav class="text-sm font-normal text-slate-600 dark:text-slate-400" aria-label="Breadcrumb">
                 <ol class="inline-flex items-center space-x-1">
@@ -107,9 +112,6 @@ const mobileTitle = computed(() => {
                     <span class="flex items-center h-16 px-2 font-bold capitalize text-slate-600 dark:text-slate-100" aria-current="page">
                       {{ trailingTitle }}
                     </span>
-                  </li>
-                  <li v-if="showNavTitle" class="flex items-center">
-                    <span class="mx-1 font-bold text-slate-600 dark:text-slate-100 md:text-2xl" aria-hidden="true">{{ displayStore.NavTitle }}</span>
                   </li>
                 </ol>
               </nav>

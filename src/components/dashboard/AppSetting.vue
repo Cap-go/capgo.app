@@ -1540,7 +1540,8 @@ async function transferAppOwnership() {
       <div class="px-4 py-4 space-y-6 sm:px-0 md:py-0">
         <PageHeader
           :title="t('app-info')"
-          :description="t('app-info-desc')"
+          :help="t('app-info-desc')"
+          docs-url="https://capgo.app/docs/webapp/settings/"
         />
         <!-- Picture -->
         <section>

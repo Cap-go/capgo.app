@@ -844,7 +844,9 @@ function buttonStyle(p: Plan) {
       <PageHeader
         class="mb-6 shrink-0"
         :title="t(showNoTrialState ? 'no-trial-choose-plan-title' : showExpiredTrialState ? 'trial-ended-title' : 'plan-pricing-plans')"
-        :description="t(showNoTrialState ? 'no-trial-choose-plan-description' : showExpiredTrialState ? 'trial-ended-plans-description' : isCreditsOnly ? 'credits-only-plan-page-desc' : 'plan-desc')"
+        :description="showNoTrialState ? t('no-trial-choose-plan-description') : showExpiredTrialState ? t('trial-ended-plans-description') : undefined"
+        :help="!showNoTrialState && !showExpiredTrialState ? t(isCreditsOnly ? 'credits-only-plan-page-desc' : 'plan-desc') : undefined"
+        :docs-url="!isMobile ? 'https://capgo.app/pricing/#compare-plans' : undefined"
       >
         <template #badges>
           <span

@@ -32,12 +32,12 @@ const resolvedLabel = computed(() => props.label || t('refresh'))
 const sizeClass = computed(() => {
   if (props.size === 'sm') {
     return props.iconOnly
-      ? 'd-btn-sm d-btn-square h-9 min-h-9 w-9 rounded-md px-0'
-      : 'd-btn-sm h-9 min-h-9 rounded-lg px-3 gap-1.5 text-xs'
+      ? 'd-btn-sm d-btn-square [--size:2.25rem] h-9 min-h-9 w-9 rounded-md px-0'
+      : 'd-btn-sm [--size:2.25rem] h-9 min-h-9 rounded-lg px-3 gap-1.5 text-xs'
   }
   return props.iconOnly
-    ? 'd-btn-square h-11 min-h-11 w-11 rounded-lg px-0'
-    : 'h-11 min-h-11 rounded-lg px-3.5 gap-2 text-xs'
+    ? 'd-btn-square [--size:2.75rem] h-11 min-h-11 w-11 rounded-lg px-0'
+    : '[--size:2.75rem] h-11 min-h-11 rounded-lg px-3.5 gap-2 text-xs'
 })
 
 const variantClass = computed(() => {

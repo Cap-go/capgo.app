@@ -912,8 +912,13 @@ async function deleteBundle() {
     <PageLoader v-if="loading" />
     <div v-else-if="version">
       <div id="devices">
-        <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 overflow-y-auto sm:px-6 md:pt-6 lg:px-8 max-w-9xl max-h-fit">
-          <PageHeader :title="version.name">
+        <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 overflow-y-auto sm:px-6 lg:px-8 max-w-9xl max-h-fit">
+          <PageHeader
+            :title="version.name"
+            :help="t('bundles-description')"
+            :help-label="t('section-intro-question-bundles')"
+            docs-url="https://capgo.app/docs/webapp/bundles/"
+          >
             <!-- Where this bundle is live, before the technical details. -->
             <div class="mt-1" data-test="bundle-summary">
               <p v-if="liveChannels.length" class="text-sm text-slate-600 dark:text-slate-300">

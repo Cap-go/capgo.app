@@ -59,6 +59,13 @@ const product = computed<ChangelogProduct>(() => {
   const value = queryString('product')
   return isChangelogProduct(value) ? value : 'console'
 })
+
+watch(product, (current) => {
+  const item = tabs.value.find(tab => tab.key === current)
+  displayStore.pathTitle = item
+    ? [{ path: '/changelog', name: 'changelog' }, { path: '/changelog', name: item.label }]
+    : [{ path: '/changelog', name: 'changelog' }]
+}, { immediate: true })
 const pluginRepo = computed(() => queryString('repo') || null)
 const dependencyInput = ref(queryString('repo'))
 watch(pluginRepo, (value) => {
@@ -254,7 +261,7 @@ function clearFilters() {
   <div class="flex flex-col flex-1 h-full min-h-0 overflow-hidden">
     <Tabs :tabs="tabs" :active-tab="product" no-wrap @update:active-tab="selectProduct" />
     <main class="relative flex flex-1 w-full min-h-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40">
-      <div data-native-scroll class="flex-1 w-full min-h-0 px-4 pt-4 pb-12 overflow-y-auto sm:px-6 md:pt-8 lg:px-8">
+      <div data-native-scroll class="flex-1 w-full min-h-0 px-4 pt-4 pb-12 overflow-y-auto sm:px-6 lg:px-8">
         <div
           class="mx-auto flex w-full max-w-6xl gap-6"
           :class="product === 'plugin' ? 'flex-col lg:flex-row' : 'flex-col'"
@@ -307,7 +314,7 @@ function clearFilters() {
           <div class="flex min-w-0 flex-1 flex-col gap-5">
             <PageHeader
               :title="productTitle"
-              :description="product === 'plugin' && selectedPlugin ? selectedPlugin.description : t(`changelog-product-${product}-description`)"
+              :help="product === 'plugin' && selectedPlugin ? selectedPlugin.description : t(`changelog-product-${product}-description`)"
             >
               <template v-if="data?.latest" #badges>
                 <span class="rounded-full bg-slate-200/70 px-2.5 py-0.5 font-mono text-sm font-medium text-slate-700 dark:bg-white/10 dark:text-slate-200">

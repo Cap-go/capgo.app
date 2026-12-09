@@ -33,9 +33,13 @@ async function copyLocalCommand() {
 </script>
 
 <template>
-  <div data-native-scroll class="h-full overflow-y-auto px-4 pt-6 pb-8 sm:px-6 md:pt-8 lg:px-8">
+  <div data-native-scroll class="h-full overflow-y-auto px-4 pt-2 pb-8 sm:px-6 lg:px-8">
     <div class="mx-auto flex max-w-9xl flex-col gap-6">
-      <PageHeader :title="t('ai-assistant')" />
+      <PageHeader
+        :title="t('ai-assistant')"
+        :help="t('mcp-connect-description')"
+        docs-url="https://capgo.app/docs/ai/mcp/"
+      />
       <McpConnectCard />
 
       <div class="grid gap-4 lg:grid-cols-2">

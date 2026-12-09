@@ -479,183 +479,187 @@ function nextRunDate() {
 
 <template>
   <div class="flex flex-col px-4 pt-4 pb-8 sm:px-0 md:pt-0">
-    <div v-if="!isLoading" class="flex flex-col w-full">
+    <div v-if="!isLoading" class="flex flex-col w-full space-y-6">
       <!-- Header -->
-      <PageHeader :title="t('usage')" class="mb-6 shrink-0">
-        <div class="flex flex-wrap items-center gap-3 mt-1 text-sm text-slate-500 dark:text-slate-400">
+      <PageHeader
+        :title="t('usage')"
+        :help="t('usage-page-description')"
+        :help-label="t('section-intro-question-usage')"
+        docs-url="https://capgo.app/docs/webapp/payment/"
+      >
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1 text-xs text-slate-500 dark:text-slate-400">
           <div class="flex gap-1.5 items-center">
-            <div class="w-1.5 h-1.5 bg-green-500 rounded-full" />
+            <span class="w-1.5 h-1.5 bg-emerald-500 rounded-full" aria-hidden="true" />
             {{ lastRunDate() }}
           </div>
-          <span class="text-slate-300 dark:text-slate-600">•</span>
+          <span class="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
           <div class="flex gap-1.5 items-center">
-            <div class="w-1.5 h-1.5 bg-blue-500 rounded-full" />
+            <span class="w-1.5 h-1.5 bg-azure-500 rounded-full" aria-hidden="true" />
             {{ nextRunDate() }}
           </div>
         </div>
         <template #actions>
-          <div class="flex gap-2 items-center py-1.5 px-3 text-sm bg-white rounded-lg border border-slate-200 shadow-sm dark:bg-slate-800/60 dark:border-white/10">
+          <div class="flex gap-2 items-center py-2 px-3 text-xs bg-white rounded-lg border border-slate-200 shadow-xs dark:bg-slate-800/60 dark:border-white/10">
             <span class="text-slate-500 dark:text-slate-400">{{ t('billing-cycle') }}:</span>
-            <span class="font-medium text-slate-900 dark:text-white">{{ planUsage?.cycle.subscription_anchor_start }}</span>
-            <span class="text-slate-400">→</span>
-            <span class="font-medium text-slate-900 dark:text-white">{{ planUsage?.cycle.subscription_anchor_end }}</span>
+            <span class="font-medium tabular-nums text-slate-900 dark:text-white">{{ planUsage?.cycle.subscription_anchor_start }}</span>
+            <span class="text-slate-400" aria-hidden="true">→</span>
+            <span class="font-medium tabular-nums text-slate-900 dark:text-white">{{ planUsage?.cycle.subscription_anchor_end }}</span>
           </div>
         </template>
       </PageHeader>
 
-      <!-- Plan & Cost Overview -->
-      <div class="grid grid-cols-1 gap-6 mb-8 lg:grid-cols-3 shrink-0">
-        <!-- Current Plan -->
-        <div class="flex flex-col justify-between p-5 border border-slate-200 shadow-sm lg:col-span-2 bg-white rounded-xl dark:bg-slate-800/60 dark:border-white/10">
-          <div class="grid grid-cols-2 gap-4 sm:flex sm:flex-row sm:justify-between">
-            <div class="flex flex-col min-w-0">
-              <div class="mb-1 text-sm text-gray-500 dark:text-gray-400">
-                {{ t('plan') }}
-              </div>
-              <div class="text-2xl font-bold text-gray-900 dark:text-white">
-                {{ currentPlanLabel }}
-              </div>
-              <div v-if="isCreditsOnly" class="mt-1 text-xs font-medium text-blue-600 dark:text-blue-400">
-                {{ t('credits-only-banner') }}
-              </div>
-            </div>
-            <div v-if="!hideExternalPurchaseFlows && !isCreditsOnly" class="flex flex-col">
-              <div class="mb-1 text-sm text-gray-500 dark:text-gray-400">
-                {{ t('base') }}
-              </div>
-              <div class="text-2xl font-bold text-gray-900 dark:text-white">
-                {{ formatMonthlyPrice(planUsage ? planUsage.basePrice : currentPlan?.price_m) }}
-              </div>
-            </div>
-            <div v-if="!hideExternalPurchaseFlows && isCreditsOnly" class="flex flex-col">
-              <div class="mb-1 text-sm text-gray-500 dark:text-gray-400">
-                {{ t('credits') }}
-              </div>
-              <div class="text-2xl font-bold text-gray-900 dark:text-white">
-                {{ formatNumberValue(Number(currentOrganization?.credit_available ?? 0), { maximumFractionDigits: 0 }) }}
-              </div>
-            </div>
-            <div v-if="!hideExternalPurchaseFlows" class="flex flex-col">
-              <div class="mb-1 text-sm text-gray-500 dark:text-gray-400">
-                {{ t('credits-used-in-period') }}
-              </div>
-              <div class="text-2xl font-bold text-gray-900 dark:text-white">
-                {{ formatCurrency(planUsage?.totalUsagePrice) }}
-              </div>
-            </div>
+      <!-- Plan & Cost KPI Row -->
+      <div
+        class="grid gap-4"
+        :class="hideExternalPurchaseFlows ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-2 xl:grid-cols-4'"
+      >
+        <div class="p-4 bg-white border rounded-xl shadow-sm border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+          <div class="text-sm text-slate-600 dark:text-slate-400">
+            {{ t('plan') }}
           </div>
-          <div v-if="!hideExternalPurchaseFlows" class="flex items-end justify-between pt-4 mt-4 border-t border-gray-100 dark:border-gray-700">
-            <div class="text-sm text-gray-500 dark:text-gray-400">
-              {{ t('total') }}
-            </div>
-            <div class="text-xl font-semibold text-gray-900 dark:text-white">
-              {{ formatCurrency(isCreditsOnly ? planUsage?.totalUsagePrice : planUsage?.totalPrice) }}
-            </div>
+          <div class="mt-2 text-2xl font-semibold text-slate-900 dark:text-white">
+            {{ currentPlanLabel }}
+          </div>
+          <p v-if="isCreditsOnly" class="mt-1 text-xs font-medium text-azure-600 dark:text-azure-400">
+            {{ t('credits-only-banner') }}
+          </p>
+        </div>
+
+        <div v-if="!hideExternalPurchaseFlows && !isCreditsOnly" class="p-4 bg-white border rounded-xl shadow-sm border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+          <div class="text-sm text-slate-600 dark:text-slate-400">
+            {{ t('base') }}
+          </div>
+          <div class="mt-2 text-2xl font-semibold tabular-nums text-slate-900 dark:text-white">
+            {{ formatMonthlyPrice(planUsage ? planUsage.basePrice : currentPlan?.price_m) }}
           </div>
         </div>
 
-        <!-- Upgrade / Best Plan -->
-        <div v-if="shouldShowUpgrade" class="relative p-5 overflow-hidden border border-blue-200 shadow-sm from-blue-50 to-indigo-50 rounded-xl dark:border-blue-800 bg-linear-to-br dark:from-blue-900/20 dark:to-indigo-900/20">
-          <div class="relative z-10">
-            <div class="flex items-start justify-between mb-2">
-              <div class="text-sm font-medium text-blue-800 dark:text-blue-200">
-                {{ t('recommended') }}
-              </div>
-              <div class="py-0.5 px-2 text-xs font-bold text-white bg-blue-600 rounded-full">
-                {{ t('upgrade') }}
-              </div>
-            </div>
-            <div class="mb-1 text-xl font-bold text-gray-900 dark:text-white">
-              {{ currentPlanSuggest?.name }}
-            </div>
-            <div class="mb-4 text-sm text-gray-600 dark:text-gray-300">
-              {{ formatMonthlyPrice(currentPlanSuggest?.price_m) }}
-            </div>
-            <button type="button" class="w-full d-btn d-btn-primary" @click="goToPlans">
-              {{ t('plan-upgrade-v2') }}
-            </button>
+        <div v-if="!hideExternalPurchaseFlows && isCreditsOnly" class="p-4 bg-white border rounded-xl shadow-sm border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+          <div class="text-sm text-slate-600 dark:text-slate-400">
+            {{ t('credits') }}
+          </div>
+          <div class="mt-2 text-2xl font-semibold tabular-nums text-slate-900 dark:text-white">
+            {{ formatNumberValue(Number(currentOrganization?.credit_available ?? 0), { maximumFractionDigits: 0 }) }}
           </div>
         </div>
-        <div v-else class="flex items-center justify-center p-5 text-sm italic text-gray-400 border border-slate-200 bg-white rounded-xl dark:text-gray-500 dark:bg-slate-800/60 dark:border-white/10">
-          {{ t('good') }}
+
+        <div v-if="!hideExternalPurchaseFlows" class="p-4 bg-white border rounded-xl shadow-sm border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+          <div class="text-sm text-slate-600 dark:text-slate-400">
+            {{ t('credits-used-in-period') }}
+          </div>
+          <div class="mt-2 text-2xl font-semibold tabular-nums text-slate-900 dark:text-white">
+            {{ formatCurrency(planUsage?.totalUsagePrice) }}
+          </div>
+        </div>
+
+        <div v-if="!hideExternalPurchaseFlows" class="p-4 bg-white border rounded-xl shadow-sm border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+          <div class="text-sm text-slate-600 dark:text-slate-400">
+            {{ t('total') }}
+          </div>
+          <div class="mt-2 text-2xl font-semibold tabular-nums text-slate-900 dark:text-white">
+            {{ formatCurrency(isCreditsOnly ? planUsage?.totalUsagePrice : planUsage?.totalPrice) }}
+          </div>
         </div>
       </div>
 
+      <!-- Recommended Upgrade Banner (only when needed) -->
+      <div
+        v-if="shouldShowUpgrade"
+        class="flex flex-col gap-4 p-4 border rounded-xl border-azure-500/30 bg-azure-500/5 sm:flex-row sm:items-center sm:justify-between dark:bg-azure-500/10"
+      >
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="px-2 py-0.5 text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">
+              {{ t('recommended') }}
+            </span>
+            <span class="text-base font-semibold text-slate-900 dark:text-white">
+              {{ currentPlanSuggest?.name }}
+            </span>
+            <span class="text-sm tabular-nums text-slate-600 dark:text-slate-300">
+              {{ formatMonthlyPrice(currentPlanSuggest?.price_m) }}
+            </span>
+          </div>
+        </div>
+        <button type="button" class="d-btn d-btn-primary d-btn-sm shrink-0" @click="goToPlans">
+          {{ t('plan-upgrade-v2') }}
+        </button>
+      </div>
+
       <!-- Credits CTA -->
-      <CreditsCta v-if="!hideExternalPurchaseFlows" class="mb-8 shrink-0" :credits-only="isCreditsOnly" />
+      <CreditsCta v-if="!hideExternalPurchaseFlows" :credits-only="isCreditsOnly" />
 
       <!-- Usage Metrics Grid -->
-      <h2 class="mb-4 text-lg font-semibold text-gray-900 dark:text-white shrink-0">
-        {{ t('usage') }}
-      </h2>
-      <div class="grid grid-cols-1 gap-6 mb-8 md:grid-cols-2 xl:grid-cols-4 shrink-0">
+      <div class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
         <!-- MAU -->
-        <div class="p-5 transition-shadow border border-slate-200 shadow-sm bg-white rounded-xl dark:bg-slate-800/60 dark:border-white/10 hover:shadow-md">
-          <div class="flex items-start justify-between mb-4">
-            <div class="text-sm font-medium text-gray-500 dark:text-gray-400">
-              {{ t('monthly-active-users') }}
+        <div class="flex flex-col justify-between p-5 bg-white border rounded-xl shadow-sm border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+          <div>
+            <div class="flex items-baseline justify-between gap-2">
+              <div class="text-sm font-medium text-slate-600 dark:text-slate-400">
+                {{ t('monthly-active-users') }}
+              </div>
+              <div class="text-lg font-semibold tabular-nums" :class="usageTextClass(planUsage?.detailPlanUsage?.mau_percent)">
+                {{ formatPercentValue(planUsage?.detailPlanUsage?.mau_percent) }}%
+              </div>
             </div>
-            <div class="text-lg font-bold" :class="usageTextClass(planUsage?.detailPlanUsage?.mau_percent)">
-              {{ formatPercentValue(planUsage?.detailPlanUsage?.mau_percent) }}%
+            <div class="w-full h-1.5 mt-3 overflow-hidden rounded-full bg-slate-100 dark:bg-white/10">
+              <div class="h-full transition-[width] duration-300 ease-out rounded-full" :class="usageBarClass(planUsage?.detailPlanUsage?.mau_percent, 'bg-azure-500')" :style="{ width: `${Math.min(planUsage?.detailPlanUsage?.mau_percent || 0, 100)}%` }" />
             </div>
           </div>
-          <div class="w-full h-2 mb-4 overflow-hidden bg-gray-100 rounded-full dark:bg-gray-700">
-            <div class="h-full transition-[width] duration-300 ease-out rounded-full" :class="usageBarClass(planUsage?.detailPlanUsage?.mau_percent, 'bg-blue-500')" :style="{ width: `${Math.min(planUsage?.detailPlanUsage?.mau_percent || 0, 100)}%` }" />
-          </div>
-          <div class="space-y-1 text-sm">
-            <div class="flex justify-between text-gray-600 dark:text-gray-400">
+          <div class="mt-4 pt-3 space-y-1.5 text-sm border-t border-slate-100 dark:border-white/5">
+            <div class="flex justify-between text-slate-600 dark:text-slate-400">
               <span>{{ t('used-in-period') }}</span>
-              <span class="font-medium text-gray-900 dark:text-white">{{ formatNumberValue(planUsage?.totalMau) }}</span>
+              <span class="font-medium tabular-nums text-slate-900 dark:text-white">{{ formatNumberValue(planUsage?.totalMau) }}</span>
             </div>
-            <div class="flex justify-between text-gray-600 dark:text-gray-400">
+            <div class="flex justify-between text-slate-600 dark:text-slate-400">
               <span>{{ t('included-in-plan') }}</span>
-              <span>{{ formatNumberValue(planUsage?.currentPlan?.mau) }}</span>
+              <span class="tabular-nums">{{ formatNumberValue(planUsage?.currentPlan?.mau) }}</span>
             </div>
           </div>
         </div>
 
         <!-- Storage -->
-        <div class="p-5 transition-shadow border border-slate-200 shadow-sm bg-white rounded-xl dark:bg-slate-800/60 dark:border-white/10 hover:shadow-md">
-          <div class="flex items-start justify-between mb-4">
-            <div class="text-sm font-medium text-gray-500 dark:text-gray-400">
-              {{ t('Storage') }}
+        <div class="flex flex-col justify-between p-5 bg-white border rounded-xl shadow-sm border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+          <div>
+            <div class="flex items-baseline justify-between gap-2">
+              <div class="text-sm font-medium text-slate-600 dark:text-slate-400">
+                {{ t('Storage') }}
+              </div>
+              <div class="text-lg font-semibold tabular-nums" :class="usageTextClass(planUsage?.detailPlanUsage?.storage_percent)">
+                {{ formatPercentValue(planUsage?.detailPlanUsage?.storage_percent) }}%
+              </div>
             </div>
-            <div class="text-lg font-bold" :class="usageTextClass(planUsage?.detailPlanUsage?.storage_percent)">
-              {{ formatPercentValue(planUsage?.detailPlanUsage?.storage_percent) }}%
+            <div class="w-full h-1.5 mt-3 overflow-hidden rounded-full bg-slate-100 dark:bg-white/10">
+              <div class="h-full transition-[width] duration-300 ease-out rounded-full" :class="usageBarClass(planUsage?.detailPlanUsage?.storage_percent, 'bg-purple-500')" :style="{ width: `${Math.min(planUsage?.detailPlanUsage?.storage_percent || 0, 100)}%` }" />
             </div>
           </div>
-          <div class="w-full h-2 mb-4 overflow-hidden bg-gray-100 rounded-full dark:bg-gray-700">
-            <div class="h-full transition-[width] duration-300 ease-out rounded-full" :class="usageBarClass(planUsage?.detailPlanUsage?.storage_percent, 'bg-purple-500')" :style="{ width: `${Math.min(planUsage?.detailPlanUsage?.storage_percent || 0, 100)}%` }" />
-          </div>
-          <div class="space-y-1 text-sm">
-            <div class="flex justify-between text-gray-600 dark:text-gray-400">
+          <div class="mt-4 pt-3 space-y-1.5 text-sm border-t border-slate-100 dark:border-white/5">
+            <div class="flex justify-between text-slate-600 dark:text-slate-400">
               <span>{{ t('used-in-period') }}</span>
-              <span class="font-medium text-gray-900 dark:text-white">{{ formatNumberValue(planUsage?.totalStorage) }} {{ t('units-gb-hours') }}</span>
+              <span class="font-medium tabular-nums text-slate-900 dark:text-white">{{ formatNumberValue(planUsage?.totalStorage) }} {{ t('units-gb-hours') }}</span>
             </div>
-            <div class="flex justify-between text-gray-600 dark:text-gray-400">
+            <div class="flex justify-between text-slate-600 dark:text-slate-400">
               <span>{{ t('included-in-plan') }}</span>
-              <span>{{ formatNumberValue(planUsage?.includedStorage, { maximumFractionDigits: 0 }) }} {{ t('units-gb-hours') }}</span>
+              <span class="tabular-nums">{{ formatNumberValue(planUsage?.includedStorage, { maximumFractionDigits: 0 }) }} {{ t('units-gb-hours') }}</span>
             </div>
           </div>
         </div>
 
         <!-- Bandwidth: unlimited on every plan, usage stays visible -->
-        <div class="p-5 transition-shadow border border-slate-200 shadow-sm bg-white rounded-xl dark:bg-slate-800/60 dark:border-white/10 hover:shadow-md">
-          <div class="flex items-start justify-between mb-4">
-            <div class="text-sm font-medium text-gray-500 dark:text-gray-400">
+        <div class="flex flex-col justify-between p-5 bg-white border rounded-xl shadow-sm border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+          <div class="flex items-baseline justify-between gap-2">
+            <div class="text-sm font-medium text-slate-600 dark:text-slate-400">
               {{ t('Bandwidth') }}
             </div>
-            <div class="text-lg font-bold text-gray-900 dark:text-white">
+            <div class="text-lg font-semibold text-slate-900 dark:text-white">
               {{ t('unlimited') }}
             </div>
           </div>
-          <div class="w-full h-2 mb-4 overflow-hidden bg-gray-100 rounded-full dark:bg-gray-700" />
-          <div class="space-y-1 text-sm">
-            <div class="flex justify-between text-gray-600 dark:text-gray-400">
+          <div class="mt-4 pt-3 space-y-1.5 text-sm border-t border-slate-100 dark:border-white/5">
+            <div class="flex justify-between text-slate-600 dark:text-slate-400">
               <span>{{ t('used-in-period') }}</span>
-              <span class="font-medium text-gray-900 dark:text-white">{{ formatNumberValue(planUsage?.totalBandwidth) }} GB</span>
+              <span class="font-medium tabular-nums text-slate-900 dark:text-white">{{ formatNumberValue(planUsage?.totalBandwidth) }} GB</span>
             </div>
-            <div class="flex justify-between text-gray-600 dark:text-gray-400">
+            <div class="flex justify-between text-slate-600 dark:text-slate-400">
               <span>{{ t('included-in-plan') }}</span>
               <span>{{ t('unlimited') }}</span>
             </div>
@@ -663,79 +667,89 @@ function nextRunDate() {
         </div>
 
         <!-- Build Time -->
-        <div class="p-5 transition-shadow border border-slate-200 shadow-sm bg-white rounded-xl dark:bg-slate-800/60 dark:border-white/10 hover:shadow-md">
-          <div class="flex items-start justify-between mb-4">
-            <div class="text-sm font-medium text-gray-500 dark:text-gray-400">
-              {{ t('build-time') }}
+        <div class="flex flex-col justify-between p-5 bg-white border rounded-xl shadow-sm border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+          <div>
+            <div class="flex items-baseline justify-between gap-2">
+              <div class="text-sm font-medium text-slate-600 dark:text-slate-400">
+                {{ t('build-time') }}
+              </div>
+              <div class="text-lg font-semibold tabular-nums" :class="usageTextClass(planUsage?.detailPlanUsage?.build_time_percent)">
+                {{ formatPercentValue(planUsage?.detailPlanUsage?.build_time_percent) }}%
+              </div>
             </div>
-            <div class="text-lg font-bold" :class="usageTextClass(planUsage?.detailPlanUsage?.build_time_percent)">
-              {{ formatPercentValue(planUsage?.detailPlanUsage?.build_time_percent) }}%
+            <div class="w-full h-1.5 mt-3 overflow-hidden rounded-full bg-slate-100 dark:bg-white/10">
+              <div class="h-full transition-[width] duration-300 ease-out rounded-full" :class="usageBarClass(planUsage?.detailPlanUsage?.build_time_percent, 'bg-orange-500')" :style="{ width: `${Math.min(planUsage?.detailPlanUsage?.build_time_percent || 0, 100)}%` }" />
             </div>
           </div>
-          <div class="w-full h-2 mb-4 overflow-hidden bg-gray-100 rounded-full dark:bg-gray-700">
-            <div class="h-full transition-[width] duration-300 ease-out rounded-full" :class="usageBarClass(planUsage?.detailPlanUsage?.build_time_percent, 'bg-orange-500')" :style="{ width: `${Math.min(planUsage?.detailPlanUsage?.build_time_percent || 0, 100)}%` }" />
-          </div>
-          <div class="space-y-1 text-sm">
-            <div class="flex justify-between text-gray-600 dark:text-gray-400">
+          <div class="mt-4 pt-3 space-y-1.5 text-sm border-t border-slate-100 dark:border-white/5">
+            <div class="flex justify-between text-slate-600 dark:text-slate-400">
               <span>{{ t('used-in-period') }}</span>
-              <span class="font-medium text-gray-900 dark:text-white">{{ formatBuildTime(planUsage?.totalBuildTime || 0) }}</span>
+              <span class="font-medium tabular-nums text-slate-900 dark:text-white">{{ formatBuildTime(planUsage?.totalBuildTime || 0) }}</span>
             </div>
-            <div class="flex justify-between text-gray-600 dark:text-gray-400">
+            <div class="flex justify-between text-slate-600 dark:text-slate-400">
               <span>{{ t('included-in-plan') }}</span>
-              <span>{{ formatBuildTime(planUsage?.currentPlan?.build_time_unit || 0) }}</span>
+              <span class="tabular-nums">{{ formatBuildTime(planUsage?.currentPlan?.build_time_unit || 0) }}</span>
             </div>
+            <p class="pt-1 text-xs text-slate-500 dark:text-slate-400">
+              {{ t('build-time-includes-simulators') }}
+            </p>
           </div>
-          <p class="mt-3 text-xs text-gray-500 dark:text-gray-400">
-            {{ t('build-time-includes-simulators') }}
-          </p>
         </div>
 
         <!-- Cloud terminal -->
-        <div class="p-5 transition-shadow border border-slate-200 shadow-sm bg-white rounded-xl dark:bg-slate-800/60 dark:border-white/10 hover:shadow-md">
-          <div class="flex items-start justify-between mb-4">
-            <div class="text-sm font-medium text-gray-500 dark:text-gray-400">
-              {{ t('terminal-time') }}
+        <div class="flex flex-col justify-between p-5 bg-white border rounded-xl shadow-sm border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+          <div>
+            <div class="flex items-baseline justify-between gap-2">
+              <div class="text-sm font-medium text-slate-600 dark:text-slate-400">
+                {{ t('terminal-time') }}
+              </div>
+              <div class="text-lg font-semibold tabular-nums" :class="usageTextClass(planUsage?.terminalTimePercent)">
+                <template v-if="planUsage?.totalTerminalTime === null">
+                  {{ t('unknown') }}
+                </template>
+                <template v-else>
+                  {{ formatPercentValue(planUsage?.terminalTimePercent) }}%
+                </template>
+              </div>
             </div>
-            <div class="text-lg font-bold" :class="usageTextClass(planUsage?.terminalTimePercent)">
-              <template v-if="planUsage?.totalTerminalTime === null">
-                {{ t('unknown') }}
-              </template>
-              <template v-else>
-                {{ formatPercentValue(planUsage?.terminalTimePercent) }}%
-              </template>
+            <div class="w-full h-1.5 mt-3 overflow-hidden rounded-full bg-slate-100 dark:bg-white/10">
+              <div class="h-full transition-[width] duration-300 ease-out rounded-full" :class="usageBarClass(planUsage?.terminalTimePercent, 'bg-teal-500')" :style="{ width: `${Math.min(planUsage?.terminalTimePercent || 0, 100)}%` }" />
             </div>
           </div>
-          <div class="w-full h-2 mb-4 overflow-hidden bg-gray-100 rounded-full dark:bg-gray-700">
-            <div class="h-full transition-[width] duration-300 ease-out rounded-full" :class="usageBarClass(planUsage?.terminalTimePercent, 'bg-teal-500')" :style="{ width: `${Math.min(planUsage?.terminalTimePercent || 0, 100)}%` }" />
-          </div>
-          <div class="space-y-1 text-sm">
-            <div class="flex justify-between text-gray-600 dark:text-gray-400">
+          <div class="mt-4 pt-3 space-y-1.5 text-sm border-t border-slate-100 dark:border-white/5">
+            <div class="flex justify-between text-slate-600 dark:text-slate-400">
               <span>{{ t('used-in-period') }}</span>
-              <span class="font-medium text-gray-900 dark:text-white">{{ planUsage?.totalTerminalTime === null ? t('unknown') : formatBuildTime(planUsage?.totalTerminalTime || 0) }}</span>
+              <span class="font-medium tabular-nums text-slate-900 dark:text-white">{{ planUsage?.totalTerminalTime === null ? t('unknown') : formatBuildTime(planUsage?.totalTerminalTime || 0) }}</span>
             </div>
-            <div class="flex justify-between text-gray-600 dark:text-gray-400">
+            <div class="flex justify-between text-slate-600 dark:text-slate-400">
               <span>{{ t('included-in-plan') }}</span>
-              <span>{{ formatBuildTime(planUsage?.terminalTimeIncluded || 0) }}</span>
+              <span class="tabular-nums">{{ formatBuildTime(planUsage?.terminalTimeIncluded || 0) }}</span>
             </div>
+            <p class="pt-1 text-xs text-slate-500 dark:text-slate-400">
+              {{ t('terminal-time-note') }}
+            </p>
           </div>
-          <p class="mt-3 text-xs text-gray-500 dark:text-gray-400">
-            {{ t('terminal-time-note') }}
-          </p>
         </div>
 
-        <div v-if="observeEventsIncluded > 0" class="p-5 transition-shadow border border-slate-200 shadow-sm bg-white rounded-xl dark:bg-slate-800/60 dark:border-white/10 hover:shadow-md">
-          <div class="text-sm font-medium text-gray-500 dark:text-gray-400">
-            {{ t('observe-events') }}
+        <!-- Observe events -->
+        <div v-if="observeEventsIncluded > 0" class="flex flex-col justify-between p-5 bg-white border rounded-xl shadow-sm border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+          <div class="flex items-baseline justify-between gap-2">
+            <div class="text-sm font-medium text-slate-600 dark:text-slate-400">
+              {{ t('observe-events') }}
+            </div>
+            <div class="text-lg font-semibold tabular-nums text-slate-900 dark:text-white">
+              {{ formatNumberValue(observeEventsIncluded) }}
+            </div>
           </div>
-          <div class="mt-3 text-lg font-bold text-gray-900 dark:text-white">
-            {{ formatNumberValue(observeEventsIncluded) }}
+          <div class="mt-4 pt-3 space-y-1.5 text-sm border-t border-slate-100 dark:border-white/5">
+            <div class="flex justify-between text-slate-600 dark:text-slate-400">
+              <span>{{ t('included-in-plan') }}</span>
+              <span class="tabular-nums">{{ formatNumberValue(observeEventsIncluded) }}</span>
+            </div>
+            <p class="pt-1 text-xs text-slate-500 dark:text-slate-400">
+              {{ t('observe-events-counted-daily') }}
+            </p>
           </div>
-          <div class="mt-1 text-sm text-gray-600 dark:text-gray-400">
-            {{ t('included-in-plan') }}
-          </div>
-          <p class="mt-3 text-xs text-gray-500 dark:text-gray-400">
-            {{ t('observe-events-counted-daily') }}
-          </p>
         </div>
       </div>
     </div>

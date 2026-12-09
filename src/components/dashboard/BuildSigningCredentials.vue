@@ -4,6 +4,7 @@ import { computed, h, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import IconTrash from '~icons/heroicons/trash'
+import PageHeader from '~/components/PageHeader.vue'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { formatDate } from '~/services/date'
 import { checkPermissions } from '~/services/permissions'
@@ -481,16 +482,13 @@ watch(() => props.appId, init)
 </script>
 
 <template>
-  <section id="signing-credentials" class="mb-6" data-test="signing-credentials">
-    <div class="mb-3">
-      <h2 class="text-lg font-semibold">
-        {{ t('signing-credentials') }}
-        <span class="ml-2 px-2 py-0.5 align-middle text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>
-      </h2>
-      <p class="mt-1 text-sm text-slate-600 dark:text-slate-300">
-        {{ t('signing-credentials-description') }}
-      </p>
-    </div>
+  <section id="signing-credentials" class="mb-6 space-y-3" data-test="signing-credentials">
+    <PageHeader
+      size="section"
+      :title="t('signing-credentials')"
+      :help="t('signing-credentials-description')"
+      docs-url="https://capgo.app/docs/builder/credentials/"
+    />
 
     <div class="flex flex-col overflow-hidden bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10" data-test="signing-credentials-table">
       <DataTable

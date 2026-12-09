@@ -387,9 +387,9 @@ watch([packageId, days, versionGroup], async () => {
 </script>
 
 <template>
-  <div class="w-full h-full px-4 pt-4 mx-auto mb-8 sm:px-6 md:pt-6 lg:px-8 max-w-9xl max-h-fit">
+  <div class="w-full h-full px-4 pt-4 mx-auto mb-8 sm:px-6 lg:px-8 max-w-9xl max-h-fit">
     <div class="flex flex-col gap-5">
-      <PageHeader :title="t('native')">
+      <PageHeader :title="t('native')" :help="t('native-release-stats-help')" docs-url="https://capgo.app/docs/webapp/observe/">
         <template #badges>
           <span class="px-2 py-0.5 text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>
         </template>

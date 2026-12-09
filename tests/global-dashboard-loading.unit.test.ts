@@ -30,14 +30,18 @@ vi.mock('vue-router', () => ({ useRoute: () => ({ path: '/dashboard' }) }))
 vi.mock('~/services/console', () => ({
   useConsole: () => ({ from: () => ({ select: () => ({ eq: mocks.fullAppQuery }) }) }),
 }))
-vi.mock('../src/components/Tabs.vue', async () => {
+vi.mock('~/composables/useNativeChrome', () => ({
+  nativeNavbarSegmentsSupported: false,
+  useNativeNavbarSegments: () => undefined,
+}))
+vi.mock('../src/components/SectionSubNav.vue', async () => {
   const { defineComponent, h } = await import('vue')
   return { default: defineComponent({
-    props: ['tabs', 'activeTab'],
-    emits: ['update:active-tab'],
-    setup: (props, { emit }) => () => h('nav', props.tabs.map((tab: any) => h('button', {
-      onClick: () => emit('update:active-tab', tab.key),
-    }, tab.key))),
+    props: ['groups', 'activeKey'],
+    emits: ['select'],
+    setup: (props, { emit }) => () => h('nav', props.groups.flatMap((group: any) => group.items).map((item: any) => h('button', {
+      onClick: () => emit('select', item.key),
+    }, item.key))),
   }) }
 })
 vi.mock('../src/components/dashboard/OrgNativeBuildStatsPanel.vue', () => ({ default: { template: '<div data-test="builds-panel" />' } }))

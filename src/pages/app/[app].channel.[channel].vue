@@ -1553,36 +1553,41 @@ async function copyCurlCommand() {
   <div>
     <PageLoader v-if="loading" />
     <div v-else-if="channel">
-      <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 sm:px-6 md:pt-6 lg:px-8 max-w-9xl max-h-fit">
-        <PageHeader :title="channel.name">
-          <div class="mt-1" data-test="channel-summary">
+      <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 sm:px-6 lg:px-8 max-w-9xl max-h-fit">
+        <PageHeader
+          :title="channel.name"
+          :help="t('channels-description')"
+          :help-label="t('section-intro-question-channels')"
+          docs-url="https://capgo.app/docs/live-updates/channels/#channels-in-action"
+        >
+          <template #badges>
+            <span class="px-2 py-0.5 text-xs font-medium rounded-full border border-slate-200 bg-white/80 text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300">
+              {{ channelAudience }}
+            </span>
+            <span
+              v-if="isDefaultUploadChannel"
+              class="px-2 py-0.5 text-xs font-medium rounded-full border border-slate-200 bg-white/80 text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300"
+              :title="t('channel-default-upload-badge-hint')"
+            >
+              {{ t('channel-summary-default-upload') }}
+            </span>
+            <span
+              class="px-2 py-0.5 text-xs font-medium rounded-full"
+              :class="channelPlatforms.length ? 'border border-slate-200 bg-white/80 text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300' : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200'"
+            >
+              {{ channelPlatforms.length ? channelPlatforms.join(' · ') : t('channel-summary-no-platform') }}
+            </span>
+          </template>
+          <div v-if="channelPaused || !rolloutIsActive" class="mt-1" data-test="channel-summary">
             <p v-if="channelPaused" class="text-sm font-medium text-amber-800 dark:text-amber-200" data-test="channel-summary-paused">
               {{ t('channel-summary-paused') }}
             </p>
-            <p v-else-if="channelOnBuiltin && !rolloutIsActive" class="text-sm text-slate-600 dark:text-slate-300">
+            <p v-else-if="channelOnBuiltin" class="text-sm text-slate-500 dark:text-slate-400">
               {{ t('channel-summary-builtin') }}
             </p>
-            <p v-else-if="!rolloutIsActive" class="text-sm text-slate-600 dark:text-slate-300">
+            <p v-else class="text-sm text-slate-500 dark:text-slate-400">
               {{ t('channel-summary-serves', { bundle: channel.version.name }) }}
             </p>
-            <div class="flex flex-wrap gap-2 text-xs font-medium" :class="{ 'mt-2': !rolloutIsActive }">
-              <span class="px-2 py-1 rounded-md bg-white border border-slate-200 text-slate-700 dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-200">
-                {{ channelAudience }}
-              </span>
-              <span
-                v-if="isDefaultUploadChannel"
-                class="px-2 py-1 rounded-md bg-white border border-slate-200 text-slate-700 dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-200"
-                :title="t('channel-default-upload-badge-hint')"
-              >
-                {{ t('channel-summary-default-upload') }}
-              </span>
-              <span
-                class="px-2 py-1 rounded-md"
-                :class="channelPlatforms.length ? 'bg-white border border-slate-200 text-slate-700 dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-200' : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200'"
-              >
-                {{ channelPlatforms.length ? channelPlatforms.join(' · ') : t('channel-summary-no-platform') }}
-              </span>
-            </div>
           </div>
         </PageHeader>
         <dl class="-mx-4 sm:-mx-6 divide-y divide-slate-200 dark:divide-white/10">

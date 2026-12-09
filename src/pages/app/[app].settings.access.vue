@@ -15,7 +15,12 @@ const { id, app, isLoading } = useAppPage({
 <template>
   <AppPageFrame :found="!!app" :loading="isLoading">
     <div class="space-y-5">
-      <PageHeader :title="t('app-access-control')" class="px-4 pt-4 sm:px-0 md:pt-0" />
+      <PageHeader
+        :title="t('app-access-control')"
+        :help="t('app-access-control-description')"
+        docs-url="https://capgo.app/docs/webapp/organization-roles/"
+        class="px-4 pt-4 sm:px-0 md:pt-0"
+      />
       <AccessTable :app-id="id" />
     </div>
   </AppPageFrame>
