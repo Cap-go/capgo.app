@@ -2,16 +2,17 @@
  * Local free-Apple-ID (and paid-Apple-ID) iOS IPA re-signing & USB/Wi-Fi device installation.
  *
  * Commands:
- * - `capgo build ios-devices`   — list USB & Wi-Fi paired iOS devices
- * - `capgo build ios-install`   — re-sign an IPA (local file or Capgo build job) and install onto an iPhone
- * - `capgo build ios-resign`    — re-sign an IPA locally and write the signed IPA to disk
- * - `capgo build ios-refresh`   — list / renew 7-day free-Apple-ID sideloaded apps over USB or Wi-Fi
+ * - `capgo build ios devices`   — list USB & Wi-Fi paired iOS devices
+ * - `capgo build ios install`   — re-sign an IPA (local file or Capgo build job) and install onto an iPhone
+ * - `capgo build ios resign`    — re-sign an IPA locally and write the signed IPA to disk
+ * - `capgo build ios refresh`   — list / renew 7-day free-Apple-ID sideloaded apps over USB or Wi-Fi
  *
  * Apple ID passwords & 2FA codes stay strictly on this machine and are never sent to Capgo.
  */
 
 import type {
   FreeIosInstallRecord,
+  IosInstallSuccessResult,
   IosTwoFactorAnswer,
   IosTwoFactorPrompt,
 } from './ios-resign-helper'
@@ -21,7 +22,7 @@ import { join, resolve } from 'node:path'
 import process from 'node:process'
 import { isCancel, log, password as promptPassword, select, spinner, text } from '@clack/prompts'
 import { buildCliRequestHeaders } from '../analytics/cli-headers'
-import { createCapgoClient, findSavedKey, getConfig } from '../utils'
+import { createCapgoClient, findSavedKeySilent, getConfig } from '../utils'
 import { getBuilderAppId } from './app-id'
 import {
   computeExpiryStatus,
@@ -56,6 +57,8 @@ export interface IosInstallCommandOptions {
   helperPath?: string
   /** Pre-resolved download URL when chained right after `build request --install`. */
   outputUrl?: string
+  /** Internal: suppress printing JSON when called from `iosRefreshCommand` so it emits one JSON envelope. */
+  suppressJsonOutput?: boolean
 }
 
 export interface IosResignCommandOptions {
@@ -218,7 +221,7 @@ async function fetchJobIpaDownloadUrl(params: {
     throw new Error('Could not determine app ID. Pass --app-id <appId> or run inside your Capacitor project.')
   }
 
-  const apikey = params.apikey ?? findSavedKey()
+  const apikey = params.apikey ?? findSavedKeySilent()
   if (!apikey) {
     throw new Error('Missing Capgo API key. Run `npx @capgo/cli login` or pass --apikey <key>.')
   }
@@ -316,7 +319,10 @@ export async function iosDevicesCommand(options: IosDevicesCommandOptions = {}):
   }
 }
 
-export async function iosInstallCommand(ipaArg: string | undefined, options: IosInstallCommandOptions = {}): Promise<void> {
+async function executeIosInstall(
+  ipaArg: string | undefined,
+  options: IosInstallCommandOptions = {},
+): Promise<IosInstallSuccessResult & { cachedIpaPath?: string }> {
   const helperPath = resolveIosResignHelperPath({ envPath: options.helperPath })
   if (!helperPath) {
     emitResultError(options.json, {
@@ -434,7 +440,7 @@ export async function iosInstallCommand(ipaArg: string | undefined, options: Ios
     }
 
     // Cache a local copy of the unsigned IPA (when downloaded from a build job) so
-    // `capgo build ios-refresh` can re-sign it 6 days later after the R2 URL expires.
+    // `capgo build ios refresh` can re-sign it 6 days later after the R2 URL expires.
     let persistedIpaPath: string | undefined = ipaArg?.trim() ? resolve(ipaArg.trim()) : undefined
     if (!persistedIpaPath && options.cacheIpa !== false) {
       try {
@@ -461,9 +467,11 @@ export async function iosInstallCommand(ipaArg: string | undefined, options: Ios
     }
     recordFreeIosInstall(record)
 
+    const summary = { ...result, cachedIpaPath: persistedIpaPath }
     if (options.json) {
-      console.log(JSON.stringify({ ...result, cachedIpaPath: persistedIpaPath }))
-      return
+      if (!options.suppressJsonOutput)
+        console.log(JSON.stringify(summary))
+      return summary
     }
 
     const expiry = computeExpiryStatus(result.expiresAt)
@@ -477,12 +485,17 @@ export async function iosInstallCommand(ipaArg: string | undefined, options: Ios
     log.info('  2. On iOS 16+, enable Settings → Privacy & Security → Developer Mode (reboot once).')
     log.info('  3. Free Apple ID signatures expire after 7 days. Re-sign over USB or Wi-Fi anytime with:')
     log.info(`     npx @capgo/cli build ios refresh --bundle-id ${result.bundleId}`)
+    return summary
   }
   finally {
     if (tempDir) {
       rmSync(tempDir, { recursive: true, force: true })
     }
   }
+}
+
+export async function iosInstallCommand(ipaArg: string | undefined, options: IosInstallCommandOptions = {}): Promise<void> {
+  await executeIosInstall(ipaArg, options)
 }
 
 export async function iosResignCommand(ipaArg: string, options: IosResignCommandOptions): Promise<void> {
@@ -615,6 +628,7 @@ export async function iosRefreshCommand(options: IosRefreshCommandOptions = {}):
     return
   }
 
+  const refreshed: Array<IosInstallSuccessResult & { cachedIpaPath?: string }> = []
   for (const entry of targets) {
     const hasLocalIpa = entry.ipaPath && existsSync(entry.ipaPath)
     if (!hasLocalIpa && !entry.jobId) {
@@ -625,7 +639,7 @@ export async function iosRefreshCommand(options: IosRefreshCommandOptions = {}):
       })
     }
 
-    await iosInstallCommand(hasLocalIpa ? entry.ipaPath : undefined, {
+    const installed = await executeIosInstall(hasLocalIpa ? entry.ipaPath : undefined, {
       job: hasLocalIpa ? undefined : entry.jobId,
       appId: entry.appId,
       appleId: options.appleId ?? entry.appleId,
@@ -637,7 +651,13 @@ export async function iosRefreshCommand(options: IosRefreshCommandOptions = {}):
       apikey: options.apikey,
       apiHost: options.apiHost,
       json: options.json,
+      suppressJsonOutput: options.json,
       helperPath: options.helperPath,
     })
+    refreshed.push(installed)
+  }
+
+  if (options.json) {
+    console.log(JSON.stringify({ ok: true, refreshed }))
   }
 }
