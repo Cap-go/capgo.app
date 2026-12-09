@@ -633,6 +633,28 @@ describe('card checkout after a bank-transfer subscription', () => {
     await expect(createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })).resolves.toBeDefined()
   })
 
+  it('starts a fresh bank-transfer subscription when a card checkout voided the old bill but failed to cancel it', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
+    const [oldSubscription] = fake.subscriptions
+    const oldInvoiceId = oldSubscription!.latest_invoice!
+    fake.client.subscriptions.cancel.mockRejectedValueOnce(new Error('stripe unavailable'))
+    await expect(createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' })).rejects.toThrow('stripe unavailable')
+    expect(fake.invoices.get(oldInvoiceId)?.status).toBe('void')
+    expect(oldSubscription!.status).toBe('active')
+
+    const result = await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
+
+    const fresh = fake.subscriptions.find(item => item.id !== oldSubscription!.id)!
+    expect(result.url).toBeTruthy()
+    expect(fake.invoices.get(fresh.latest_invoice!)?.status).toBe('open')
+    expect(fake.invoices.get(oldInvoiceId)?.status).toBe('void')
+    expect(oldSubscription!.status).toBe('canceled')
+    expect(fresh.status).toBe('active')
+  })
+
   it('saves the cleanup intent before finalizing: a failed save finalizes nothing and the retry still cleans up', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)

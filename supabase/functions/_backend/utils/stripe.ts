@@ -2028,7 +2028,14 @@ export async function createBankTransferSubscription(c: Context, customerId: str
       // Payment sessions, such as credit top-ups, stay open.
       await expireBillingCheckouts(stripe, customerId, assertHeld, 'subscription')
       const listed = await stripe.subscriptions.list({ customer: customerId, status: 'all', limit: 100 }, billingRequestOptions)
-      const open = listed.data.filter(subscription => OPEN_SUBSCRIPTION_STATUSES.has(subscription.status))
+      const open: Stripe.Subscription[] = []
+      for (const subscription of listed.data.filter(item => OPEN_SUBSCRIPTION_STATUSES.has(item.status))) {
+        // A card checkout may have voided this bill and failed before canceling the subscription.
+        // Nobody can pay a void bill, so start a fresh subscription; the leftover is canceled below.
+        if (subscription.collection_method === 'send_invoice' && isSelfServeBankTransfer(subscription.metadata) && (await latestSubscriptionInvoice(stripe, subscription))?.status === 'void')
+          continue
+        open.push(subscription)
+      }
       const reusable = pickBankTransferSubscription(open)
       const billing = {
         collection_method: 'send_invoice' as const,
