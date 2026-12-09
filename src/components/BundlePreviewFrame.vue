@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Capacitor } from '@capacitor/core'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useElementSize, useWindowSize } from '@vueuse/core'
+import { computed, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import IconExternalLink from '~icons/lucide/external-link'
@@ -68,6 +69,19 @@ function checkMobile() {
 }
 
 const currentDevice = computed(() => devices[selectedDevice.value])
+const phoneStageRef = useTemplateRef<HTMLDivElement>('phoneStageRef')
+const { width: stageWidth } = useElementSize(phoneStageRef)
+const { height: windowHeight } = useWindowSize()
+const FRAME_PADDING = 24
+const phoneFrameWidth = computed(() => currentDevice.value.width + FRAME_PADDING)
+const phoneFrameHeight = computed(() => currentDevice.value.height + FRAME_PADDING)
+const phoneScale = computed(() => {
+  const maxHeight = Math.max(460, Math.min(phoneFrameHeight.value, windowHeight.value - 220))
+  const maxWidth = stageWidth.value > 0 ? stageWidth.value : phoneFrameWidth.value
+  return Math.min(1, maxHeight / phoneFrameHeight.value, maxWidth / phoneFrameWidth.value)
+})
+const scaledPhoneWidth = computed(() => Math.round(phoneFrameWidth.value * phoneScale.value))
+const scaledPhoneHeight = computed(() => Math.round(phoneFrameHeight.value * phoneScale.value))
 const isEncryptedPreview = computed(() => props.browserPreviewUnavailableReason === 'encrypted')
 const showBrowserPreview = computed(() => props.browserPreview && !isEncryptedPreview.value)
 const showNativeStylePreview = computed(() => isNativePlatform || isMobile.value || props.nativeStylePreview)
@@ -252,78 +266,88 @@ async function startPreview() {
     </div>
   </div>
 
-  <div v-else class="relative min-h-[calc(100dvh-8rem)] w-full overflow-y-auto px-3 py-4 md:px-6 md:py-6">
-    <button
-      v-if="showBrowserPreview"
-      type="button"
-      class="absolute z-10 p-2 transition-colors bg-white rounded-lg shadow-lg top-4 right-4 dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700"
-      :title="t('open-in-external')"
-      :disabled="!previewUrl"
-      @click="openExternal"
-    >
-      <IconExternalLink class="w-5 h-5" />
-    </button>
-
+  <div v-else class="relative min-h-[calc(100dvh-8rem)] w-full overflow-y-auto px-4 py-4 md:px-6 md:py-6">
     <div
-      class="min-h-full gap-5"
+      class="mx-auto min-h-full max-w-6xl gap-6"
       :class="showBrowserPreview
-        ? 'grid items-start lg:grid-cols-[minmax(0,1fr)_16rem]'
+        ? 'grid items-start xl:grid-cols-[minmax(0,1fr)_16rem]'
         : 'flex items-center justify-center'"
     >
-      <div v-if="showBrowserPreview" class="flex min-w-0 flex-col items-center">
-        <div class="flex items-center gap-2 mb-4">
+      <div v-if="showBrowserPreview" ref="phoneStageRef" class="flex min-w-0 flex-col items-center">
+        <div class="mb-4 flex flex-wrap items-center justify-center gap-2">
+          <div class="flex items-center gap-1 rounded-lg bg-gray-200 p-1 dark:bg-gray-800">
+            <button
+              type="button"
+              class="d-btn d-btn-ghost d-btn-sm h-9 min-h-9 gap-1.5 rounded-md border-none px-3 text-xs font-medium shadow-none"
+              :class="selectedDevice === 'iphone'
+                ? 'bg-white text-gray-900 shadow-sm hover:bg-white dark:bg-gray-700 dark:text-white dark:hover:bg-gray-700'
+                : 'bg-transparent text-gray-600 hover:bg-gray-300/60 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-700/60 dark:hover:text-white'"
+              @click="selectedDevice = 'iphone'"
+            >
+              <IconSmartphone class="h-4 w-4" aria-hidden="true" />
+              {{ t('device-iphone') }}
+            </button>
+            <button
+              type="button"
+              class="d-btn d-btn-ghost d-btn-sm h-9 min-h-9 gap-1.5 rounded-md border-none px-3 text-xs font-medium shadow-none"
+              :class="selectedDevice === 'pixel'
+                ? 'bg-white text-gray-900 shadow-sm hover:bg-white dark:bg-gray-700 dark:text-white dark:hover:bg-gray-700'
+                : 'bg-transparent text-gray-600 hover:bg-gray-300/60 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-700/60 dark:hover:text-white'"
+              @click="selectedDevice = 'pixel'"
+            >
+              <IconSmartphone class="h-4 w-4" aria-hidden="true" />
+              {{ t('device-pixel') }}
+            </button>
+          </div>
           <button
             type="button"
-            class="flex items-center gap-2 px-3 py-2 text-sm transition-colors border rounded-lg"
-            :class="selectedDevice === 'iphone'
-              ? 'bg-blue-500 text-white border-blue-500'
-              : 'bg-white dark:bg-gray-800 border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700'"
-            @click="selectedDevice = 'iphone'"
+            class="d-btn d-btn-ghost d-btn-square h-11 min-h-11 w-11 rounded-lg border border-slate-200 bg-white text-slate-700 shadow-xs hover:bg-slate-50 hover:text-slate-900 dark:border-white/10 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700 dark:hover:text-white"
+            :title="t('open-in-external')"
+            :aria-label="t('open-in-external')"
+            :disabled="!previewUrl"
+            @click="openExternal"
           >
-            <IconSmartphone class="w-4 h-4" />
-            {{ t('device-iphone') }}
-          </button>
-          <button
-            type="button"
-            class="flex items-center gap-2 px-3 py-2 text-sm transition-colors border rounded-lg"
-            :class="selectedDevice === 'pixel'
-              ? 'bg-blue-500 text-white border-blue-500'
-              : 'bg-white dark:bg-gray-800 border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700'"
-            @click="selectedDevice = 'pixel'"
-          >
-            <IconSmartphone class="w-4 h-4" />
-            {{ t('device-pixel') }}
+            <IconExternalLink class="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
         <div
-          class="relative max-w-full p-3 bg-gray-900 shadow-2xl"
-          :class="currentDevice.frameClass"
+          class="relative shrink-0"
           :style="{
-            width: `${currentDevice.width + 24}px`,
-            height: `min(${Math.min(currentDevice.height + 24, 700)}px, calc(100dvh - 13rem))`,
+            width: `${scaledPhoneWidth}px`,
+            height: `${scaledPhoneHeight}px`,
           }"
         >
           <div
-            v-if="selectedDevice === 'iphone'"
-            class="absolute z-10 w-32 transform -translate-x-1/2 bg-gray-900 top-3 left-1/2 h-7 rounded-b-2xl"
-          />
-
-          <div
-            class="w-full h-full overflow-hidden bg-white"
-            :class="currentDevice.screenClass"
+            class="relative origin-top-left bg-gray-900 p-3 shadow-2xl ring-1 ring-white/10"
+            :class="currentDevice.frameClass"
+            :style="{
+              width: `${phoneFrameWidth}px`,
+              height: `${phoneFrameHeight}px`,
+              transform: `scale(${phoneScale})`,
+            }"
           >
-            <iframe
-              title="Preview App"
-              :src="previewUrl || 'about:blank'"
-              class="w-full h-full border-0"
-              :style="{
-                width: `${currentDevice.width}px`,
-                height: '100%',
-              }"
-              sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
-              allow="accelerometer; camera; encrypted-media; geolocation; gyroscope; microphone"
+            <div
+              v-if="selectedDevice === 'iphone'"
+              class="absolute top-3 left-1/2 z-10 h-7 w-32 -translate-x-1/2 rounded-b-2xl bg-gray-900"
             />
+
+            <div
+              class="h-full w-full overflow-hidden bg-white"
+              :class="currentDevice.screenClass"
+            >
+              <iframe
+                title="Preview App"
+                :src="previewUrl || 'about:blank'"
+                class="border-0"
+                :style="{
+                  width: `${currentDevice.width}px`,
+                  height: `${currentDevice.height}px`,
+                }"
+                sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+                allow="accelerometer; camera; encrypted-media; geolocation; gyroscope; microphone"
+              />
+            </div>
           </div>
         </div>
       </div>
