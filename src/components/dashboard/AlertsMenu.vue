@@ -14,14 +14,17 @@ import { getCachedImageSrc } from '~/services/imageCache'
 // The deploy, release and compatibility banners live behind one global top-bar
 // bell button with a count; the banners stay mounted so each keeps loading its
 // own state and the count stays accurate.
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   appId: string
   appName?: string
   appIconUrl?: string | null
   release: ReleaseLiveDeployment | null
   adoptionPercent: number | null
   rollout?: ReleaseLiveRollout | null
-}>()
+  variant?: 'topbar' | 'inline'
+}>(), {
+  variant: 'topbar',
+})
 
 const emit = defineEmits<{
   deployed: []
@@ -107,7 +110,10 @@ onKeyStroke('Escape', (event) => {
       v-show="alertCount > 0"
       ref="toggle"
       type="button"
-      class="d-btn d-btn-ghost d-btn-square d-btn-sm relative text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white lg:text-slate-300 lg:hover:bg-slate-700/70 lg:hover:text-white"
+      class="relative focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+      :class="props.variant === 'inline'
+        ? 'inline-flex items-center gap-2 px-3 text-sm font-medium transition-colors bg-white border rounded-lg h-11 border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+        : 'd-btn d-btn-ghost d-btn-square d-btn-sm text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white lg:text-slate-300 lg:hover:bg-slate-700/70 lg:hover:text-white'"
       :aria-expanded="open"
       :aria-controls="panelId"
       :aria-label="`${t('notifications')} (${alertCount}) — ${displayAppName}`"
@@ -115,9 +121,12 @@ onKeyStroke('Escape', (event) => {
       data-testid="alerts-menu-toggle"
       @click="toggleOpen"
     >
-      <IconBell class="size-4.5" aria-hidden="true" />
+      <IconBell :class="props.variant === 'inline' ? 'w-4 h-4' : 'size-4.5'" aria-hidden="true" />
       <span class="sr-only">{{ t('notifications') }}</span>
-      <span class="d-badge d-badge-xs pointer-events-none absolute -top-0.5 -right-0.5 min-w-4 border-0 bg-azure-500 px-1 text-[10px] font-semibold tabular-nums text-white">
+      <span
+        class="d-badge d-badge-xs pointer-events-none min-w-4 border-0 bg-azure-500 px-1 text-[10px] font-semibold tabular-nums text-white"
+        :class="props.variant === 'inline' ? '' : 'absolute -top-0.5 -right-0.5'"
+      >
         {{ alertCount }}
       </span>
     </button>
