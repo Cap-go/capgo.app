@@ -29,7 +29,6 @@ COPY packages/ packages/
 RUN bun install --frozen-lockfile --ignore-scripts
 COPY cloudflare_workers/ cloudflare_workers/
 COPY supabase/functions/ supabase/functions/
-COPY messages/ messages/
 COPY cli/src/ cli/src/
 COPY scripts/generate-plugin-route-hosts.ts scripts/
 COPY scripts/selfhost/ scripts/selfhost/
