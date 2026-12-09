@@ -842,7 +842,7 @@ export class CapgoSDK {
         iosScheme: creds?.CAPGO_IOS_SCHEME,
         iosTarget: creds?.CAPGO_IOS_TARGET,
         xcodeVersion: parsed.xcodeVersion ?? creds?.CAPGO_IOS_XCODE_VERSION,
-        iosDistribution: creds?.CAPGO_IOS_DISTRIBUTION as 'app_store' | 'ad_hoc' | undefined,
+        iosDistribution: creds?.CAPGO_IOS_DISTRIBUTION as 'app_store' | 'ad_hoc' | 'unsigned' | undefined,
         iosProvisioningMap: creds?.CAPGO_IOS_PROVISIONING_MAP,
         androidKeystoreFile: creds?.ANDROID_KEYSTORE_FILE,
         keystoreKeyAlias: creds?.KEYSTORE_KEY_ALIAS,

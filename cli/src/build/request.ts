@@ -59,6 +59,8 @@ import { renderMarkdown } from '../ai/render-markdown'
 import { createStreamingMarkdownRenderer } from '../ai/stream-markdown'
 import { aiAnalysisResultFromPostAnalyze, trackAiAnalysisChoice, trackAiAnalysisResult } from '../ai/telemetry'
 import { CliUserError } from '../shared/cli-user-error'
+import { iosInstallCommand } from './ios-install'
+import { stripUnsignedIosSigningKeys } from './ios-resign-helper'
 import { copyToClipboard, revealInFinder } from '../support/clipboard.js'
 import { contactSupport } from '../support/contact-support.js'
 import { appendInternalLog, getInternalLogPath, startInternalLog } from '../support/internal-log.js'
@@ -997,7 +999,7 @@ export function splitPayload(
     cliVersion,
     iosScheme: mergedCredentials.CAPGO_IOS_SCHEME,
     iosTarget: mergedCredentials.CAPGO_IOS_TARGET,
-    iosDistribution: mergedCredentials.CAPGO_IOS_DISTRIBUTION as 'app_store' | 'ad_hoc' | undefined,
+    iosDistribution: mergedCredentials.CAPGO_IOS_DISTRIBUTION as 'app_store' | 'ad_hoc' | 'unsigned' | undefined,
     iosXcodeVersion: platform === 'ios' ? mergedCredentials.CAPGO_IOS_XCODE_VERSION : undefined,
     iosSourceDir: mergedCredentials.CAPGO_IOS_SOURCE_DIR,
     iosAppDir: mergedCredentials.CAPGO_IOS_APP_DIR,
@@ -1232,10 +1234,16 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
       throw new CliUserError('Use either --use-stored-credentials or --use-local-credentials, not both')
     const envCredentials = loadCredentialsFromEnv()
     const savedCredentials = await loadSavedPlatformCredentialsWithPath(appId, platform)
-    let credentialsDecision = decideCredentialsMode({
-      useStoredCredentials: options.useLocalCredentials === true ? false : options.useStoredCredentials,
-      providedSigning: hasProvidedSigningCredentials(platform, cliCredentials, envCredentials),
-    })
+    const effectiveIosDistribution = cliCredentials.CAPGO_IOS_DISTRIBUTION
+      ?? envCredentials.CAPGO_IOS_DISTRIBUTION
+      ?? savedCredentials?.credentials?.CAPGO_IOS_DISTRIBUTION
+    const isUnsignedIosRequest = platform === 'ios' && effectiveIosDistribution === 'unsigned'
+    let credentialsDecision = isUnsignedIosRequest
+      ? decideCredentialsMode({ useStoredCredentials: false, providedSigning: false })
+      : decideCredentialsMode({
+          useStoredCredentials: options.useLocalCredentials === true ? false : options.useStoredCredentials,
+          providedSigning: hasProvidedSigningCredentials(platform, cliCredentials, envCredentials),
+        })
     let storedKeys: string[] | null = null
     if (credentialsDecision.needsLookup) {
       const lookup = await lookupStoredCredentials(platform, {
@@ -1301,6 +1309,11 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
         delete resolvedCredentials.sources.PLAY_CONFIG_JSON
       log.info('ℹ️  --no-playstore-upload specified, Play Store upload disabled for this build')
     }
+    // --ios-distribution unsigned: preserve saved non-signing options (scheme, target, Xcode version, etc.)
+    // while stripping Apple signing and store-upload keys before logging credential sources or validating.
+    if (isUnsignedIosRequest && mergedCredentials) {
+      stripUnsignedIosSigningKeys(mergedCredentials, resolvedCredentials.sources)
+    }
     const credentialSourceLines = formatCredentialSources({
       platform,
       mode: credentialsDecision.mode,
@@ -1356,7 +1369,7 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
     }
     else if (platform === 'ios') {
       const rawDistributionMode = mergedCredentials.CAPGO_IOS_DISTRIBUTION
-      const validModes = ['app_store', 'ad_hoc'] as const
+      const validModes = ['app_store', 'ad_hoc', 'unsigned'] as const
       if (rawDistributionMode && !validModes.includes(rawDistributionMode as any)) {
         missingCreds.push(`Invalid CAPGO_IOS_DISTRIBUTION value: '${rawDistributionMode}'. Must be one of: ${validModes.join(', ')}`)
       }
@@ -1368,6 +1381,13 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
       }
       // Write normalized value back so splitPayload picks it up
       mergedCredentials.CAPGO_IOS_DISTRIBUTION = distributionMode
+      if (distributionMode === 'unsigned') {
+        if (options.outputUpload === undefined && !mergedCredentials.BUILD_OUTPUT_UPLOAD_ENABLED) {
+          mergedCredentials.BUILD_OUTPUT_UPLOAD_ENABLED = 'true'
+          log.info('ℹ️  --ios-distribution unsigned: automatically enabling --output-upload so you can download and re-sign locally')
+        }
+        stripUnsignedIosSigningKeys(mergedCredentials, resolvedCredentials.sources)
+      }
       const rawXcodeVersion = mergedCredentials.CAPGO_IOS_XCODE_VERSION
       // An empty saved value means "any machine", same as unset.
       if (rawXcodeVersion !== undefined && !rawXcodeVersion.trim()) {
@@ -1387,18 +1407,26 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
         missingCreds.push('--submit-to-store-review on iOS requires --ios-distribution app_store')
       }
 
-      // iOS minimum requirements (all modes)
-      if (!mergedCredentials.BUILD_CERTIFICATE_BASE64)
+      if (distributionMode === 'unsigned') {
+        if (mergedCredentials.BUILD_OUTPUT_UPLOAD_ENABLED !== 'true') {
+          missingCreds.push('BUILD_OUTPUT_UPLOAD_ENABLED=true (or --output-upload) is required for --ios-distribution unsigned so you can download and locally re-sign the IPA')
+        }
+        log.info('📦 Unsigned iOS distribution mode: no Apple Developer account or signing credentials required')
+        log.info('   After the build finishes, re-sign and install locally with `npx @capgo/cli build ios install`')
+      }
+
+      // iOS minimum requirements (signed modes)
+      if (distributionMode !== 'unsigned' && !mergedCredentials.BUILD_CERTIFICATE_BASE64)
         missingCreds.push('BUILD_CERTIFICATE_BASE64 (or --build-certificate-base64)')
       // Note: P12_PASSWORD is optional - certificates can have no password
       // But we warn if it's missing in case the user forgot
-      if (!mergedCredentials.P12_PASSWORD) {
+      if (distributionMode !== 'unsigned' && !mergedCredentials.P12_PASSWORD) {
         log.warn('⚠️  P12_PASSWORD not provided - assuming certificate has no password')
         log.warn('   If your certificate requires a password, provide it with --p12-password')
       }
 
       // Legacy detection: old provisioning keys without new provisioning map
-      const hasLegacyProvisioning = !!(mergedCredentials.BUILD_PROVISION_PROFILE_BASE64 || mergedCredentials.APPLE_PROFILE_NAME)
+      const hasLegacyProvisioning = distributionMode !== 'unsigned' && !!(mergedCredentials.BUILD_PROVISION_PROFILE_BASE64 || mergedCredentials.APPLE_PROFILE_NAME)
       if (hasLegacyProvisioning && !mergedCredentials.CAPGO_IOS_PROVISIONING_MAP) {
         log.error('❌ Legacy provisioning profile format detected. Run:')
         log.error('     npx @capgo/cli build credentials migrate --platform ios')
@@ -1407,7 +1435,7 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
         throw new Error('Legacy provisioning profile format detected. Run: npx @capgo/cli build credentials migrate --platform ios')
       }
 
-      if (!mergedCredentials.CAPGO_IOS_PROVISIONING_MAP)
+      if (distributionMode !== 'unsigned' && !mergedCredentials.CAPGO_IOS_PROVISIONING_MAP)
         missingCreds.push('CAPGO_IOS_PROVISIONING_MAP (use --ios-provisioning-profile or save via "build credentials save")')
 
       // Upload auth: app_store mode needs either an App Store Connect API key OR
@@ -1493,7 +1521,7 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
         log.info('   Build number will use timestamp-based fallback')
       }
 
-      if (!mergedCredentials.APP_STORE_CONNECT_TEAM_ID)
+      if (distributionMode !== 'unsigned' && !mergedCredentials.APP_STORE_CONNECT_TEAM_ID)
         missingCreds.push('APP_STORE_CONNECT_TEAM_ID (or --app-store-connect-team-id)')
     }
     else if (platform === 'android') {
@@ -2070,7 +2098,7 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
           // wrapper that captures the artifact URL fires even in silent mode
           // without a user-supplied logger. Use captureWrappedLogger so AI log
           // capture still flows through.
-          silent && !logger && !options.outputRecord ? undefined : captureWrappedLogger,
+          silent && !logger && !options.outputRecord && !options.install ? undefined : captureWrappedLogger,
         )
       }
       finally {
@@ -2093,6 +2121,26 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
 
       if (finalStatus === 'succeeded') {
         log.success(`Build completed successfully!`)
+        if (platform === 'ios' && mergedCredentials.CAPGO_IOS_DISTRIBUTION === 'unsigned') {
+          if (options.install) {
+            log.info('')
+            log.info('📲 --install requested: re-signing locally with your Apple ID and installing onto your iPhone…')
+            await iosInstallCommand(undefined, {
+              job: buildRequest.job_id,
+              appId,
+              apikey: options.apikey,
+              apiHost: options.apiHost,
+              appleId: options.appleId,
+              udid: options.udid,
+              outputUrl: capturedOutputUrl ?? undefined,
+            })
+          }
+          else {
+            log.info('')
+            log.info('Next: re-sign locally with a free or paid Apple ID and install over USB or Wi-Fi:')
+            log.info(`  npx @capgo/cli build ios install --job ${buildRequest.job_id} --app-id ${appId}`)
+          }
+        }
       }
       else if (finalStatus === 'failed') {
         log.error(`Build failed`)

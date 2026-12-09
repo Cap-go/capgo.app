@@ -4,6 +4,7 @@ import type { Database } from '../../utils/supabase.types.ts'
 import { z } from 'zod'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
 import { simpleError } from '../../utils/hono.ts'
+import { cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
 import { queryJsonOne } from '../../utils/pg_rls.ts'
 import {
@@ -18,8 +19,8 @@ import {
 import { checkWebhookPermissionV2 } from './index.ts'
 
 const bodySchema = z.object({
-  orgId: z.string(),
-  webhookId: z.string(),
+  orgId: z.string().trim().min(1),
+  webhookId: z.string().trim().min(1),
 })
 
 async function getWebhookForTest(c: Context<MiddlewareKeyVariables>, webhookId: string) {
@@ -91,18 +92,23 @@ export async function test(c: Context<MiddlewareKeyVariables>, bodyRaw: unknown,
     result.duration || 0,
   )
 
-  // Update attempt count
-  const pg = await getPgClient(c)
+  // Update attempt count best-effort: the test delivery already ran and its outcome was recorded above.
+  let pg: Awaited<ReturnType<typeof getPgClient>> | null = null
   try {
+    pg = await getPgClient(c)
     await pg.query('UPDATE public.webhook_deliveries SET attempt_count = 1 WHERE id = $1', [delivery.id])
   }
-  catch {
-    throw simpleError('cannot_update_delivery', 'Cannot update delivery attempt count', {
-      deliveryId: delivery.id,
+  catch (updateError) {
+    cloudlogErr({
+      requestId: c.get('requestId'),
+      message: 'Failed to update test webhook delivery attempt count',
+      delivery_id: delivery.id,
+      error: updateError instanceof Error ? updateError.message : String(updateError),
     })
   }
   finally {
-    closeClient(c, pg)
+    if (pg)
+      closeClient(c, pg)
   }
 
   return c.json({

@@ -1,13 +1,11 @@
 <script setup lang="ts">
 import type { Database } from '~/types/database.types'
-import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import IconAlertCircle from '~icons/lucide/alert-circle'
 import LiveReleaseDashboard from '~/components/dashboard/LiveReleaseDashboard.vue'
 import EmptyState from '~/components/EmptyState.vue'
-import { useChannelRecord } from '~/composables/useChannelRecord'
-import { useDisplayStore } from '~/stores/display'
+import { useChannelSubpage } from '~/composables/useChannelRecord'
 
 // Same screen as Observe > Live release, locked to this channel.
 interface Channel {
@@ -16,37 +14,8 @@ interface Channel {
 
 const route = useRoute('/app/[app].channel.[channel].statistics')
 const router = useRouter()
-const displayStore = useDisplayStore()
 const { t } = useI18n()
-
-const packageId = ref<string>('')
-const id = ref<number>(0)
-const loading = ref(true)
-// Cached row first, then a background refresh; stale reads never apply (see useChannelRecord).
-const { channel, load: loadChannel, beginNavigation } = useChannelRecord<Database['public']['Tables']['channels']['Row'] & Channel>()
-
-async function getChannel(force = false) {
-  await loadChannel(id.value, force)
-}
-
-// Load on navigation only: a watchEffect would also track the cached store
-// channel read inside getChannel and refetch every time the refresh stores it.
-watch(() => route.path, async () => {
-  if (route.path.includes('/channel/') && route.path.includes('/statistics')) {
-    const isCurrent = beginNavigation()
-    loading.value = true
-    packageId.value = route.params.app as string
-    id.value = Number(route.params.channel as string)
-    await getChannel()
-    if (!isCurrent())
-      return
-    loading.value = false
-
-    if (!channel.value?.name)
-      displayStore.NavTitle = t('channel')
-    displayStore.defaultBack = `/app/${route.params.app}/channels`
-  }
-}, { immediate: true })
+const { packageId, id, loading, channel } = useChannelSubpage<Database['public']['Tables']['channels']['Row'] & Channel>(route, '/statistics')
 </script>
 
 <template>

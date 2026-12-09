@@ -45,7 +45,6 @@ export type McpSubscribeToolInput = {
   name: McpEventName
   orgId: string
   url: string
-  secret?: string
   app_id?: string
   channel?: string
   ttlMs?: number
@@ -59,7 +58,7 @@ export function mcpSubscribeInputFromTool(data: McpSubscribeToolInput): McpSubsc
       ...(data.app_id ? { app_id: data.app_id } : {}),
       ...(data.channel ? { channel: data.channel } : {}),
     },
-    delivery: { mode: 'webhook', url: data.url, secret: data.secret },
+    delivery: { mode: 'webhook', url: data.url },
     ttlMs: data.ttlMs,
   }
 }
