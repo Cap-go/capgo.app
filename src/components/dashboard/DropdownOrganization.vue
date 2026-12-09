@@ -153,6 +153,9 @@ async function handleOrganizationInvitation(org: OrganizationInvitationTarget) {
           if (data === 'OK') {
             invitationHandled = true
             organizationStore.setCurrentOrganization(org.gid)
+            const fallbackPath = redirectPathAfterOrgSwitch(router.currentRoute.value.path)
+            if (fallbackPath)
+              void router.push(fallbackPath)
             await organizationStore.fetchOrganizations()
             toast.success(t('invite-accepted'))
           }

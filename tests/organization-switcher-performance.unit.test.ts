@@ -10,6 +10,11 @@ import { clearImageCache } from '../src/services/imageCache'
 
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
+  replace: vi.fn(),
+  rpc: vi.fn(async () => ({ data: 'OK', error: null })),
+  openDialog: vi.fn(),
+  onDialogDismiss: vi.fn(async () => undefined),
+  fetchOrganizations: vi.fn(async () => undefined),
   route: { path: '/app/com.example.app', params: {}, query: {} },
   organizations: Array.from({ length: 12 }, (_, index) => ({
     gid: `org-${index}`,
@@ -29,6 +34,7 @@ vi.mock('~/stores/organization', () => ({
     }),
     actions: {
       dedupFetchOrganizations: vi.fn(async () => undefined),
+      fetchOrganizations: mocks.fetchOrganizations,
       setCurrentOrganization(orgId: string) {
         this.currentOrganization = mocks.organizations.find(org => org.gid === orgId)!
       },
@@ -36,8 +42,17 @@ vi.mock('~/stores/organization', () => ({
   }),
 }))
 vi.mock('~/stores/main', () => ({ useMainStore: () => ({}) }))
-vi.mock('~/stores/dialogv2', () => ({ useDialogV2Store: () => ({}) }))
-vi.mock('~/services/console', () => ({ useConsole: () => ({}) }))
+vi.mock('~/stores/dialogv2', () => ({
+  useDialogV2Store: () => ({
+    openDialog: mocks.openDialog,
+    onDialogDismiss: mocks.onDialogDismiss,
+  }),
+}))
+vi.mock('~/services/console', () => ({
+  useConsole: () => ({
+    rpc: mocks.rpc,
+  }),
+}))
 vi.mock('~/services/nativeCompliance', () => ({ isNativeAppStoreContext: () => false }))
 vi.mock('~/services/storage', () => ({
   resolveImagePath: () => ({ normalized: '' }),
@@ -63,7 +78,7 @@ beforeEach(() => {
   vi.stubGlobal('nextTick', nextTick)
   vi.stubGlobal('useTemplateRef', useTemplateRef)
   vi.stubGlobal('useRoute', () => mocks.route)
-  vi.stubGlobal('useRouter', () => ({ push: mocks.push, currentRoute: { value: mocks.route } }))
+  vi.stubGlobal('useRouter', () => ({ push: mocks.push, replace: mocks.replace, currentRoute: { value: mocks.route } }))
   vi.stubGlobal('onClickOutside', vi.fn())
   vi.stubGlobal('onKeyStroke', vi.fn())
   container = document.createElement('div')
@@ -223,5 +238,33 @@ describe('organization breadcrumb switcher', () => {
 
     expect(search.value).toBe('')
     expect(document.activeElement).toBe(search)
+  })
+
+  it('leaves organization-owned detail routes when accepting an organization invitation', async () => {
+    mocks.route.path = '/settings/organization/groups/11111111-1111-4111-8111-111111111111'
+    mocks.organizations[1].is_invite = true
+    try {
+      const { trigger } = await mountSwitcher()
+      trigger.click()
+      await nextTick()
+      await nextTick()
+
+      const orgItems = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-test="org-switcher-menu"] ul button[role="menuitem"]'))
+      orgItems[1].click()
+      await nextTick()
+
+      expect(mocks.openDialog).toHaveBeenCalledTimes(1)
+      const dialogConfig = mocks.openDialog.mock.calls[0][0] as {
+        buttons: Array<{ id: string, handler: () => Promise<void> }>
+      }
+      const confirmButton = dialogConfig.buttons.find(btn => btn.id === 'confirm-button')!
+      await confirmButton.handler()
+
+      expect(mocks.rpc).toHaveBeenCalledWith('accept_invitation_to_org', { org_id: 'org-1' })
+      expect(mocks.push).toHaveBeenCalledWith('/settings/organization/groups')
+    }
+    finally {
+      mocks.organizations[1].is_invite = false
+    }
   })
 })
