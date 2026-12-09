@@ -147,7 +147,7 @@ onKeyStroke('Escape', (event) => {
         v-show="open"
         :id="panelId"
         ref="panel"
-        class="fixed z-70 flex w-[min(calc(100vw-24px),35rem)] flex-col overflow-hidden bg-white border shadow-xl rounded-xl border-slate-200 dark:bg-slate-800 dark:border-slate-700"
+        class="fixed z-40 flex w-[min(calc(100vw-24px),35rem)] flex-col overflow-hidden bg-white border shadow-xl rounded-xl border-slate-200 dark:bg-slate-800 dark:border-slate-700"
         :style="panelStyle"
         data-testid="alerts-menu-panel"
       >
@@ -180,7 +180,7 @@ onKeyStroke('Escape', (event) => {
         </div>
         <div ref="stack" class="flex flex-1 flex-col gap-2 overflow-y-auto p-2 [&>*]:mb-0!">
           <CompatibilityBanner ref="compatibilityBanner" :app-id="props.appId" />
-          <DeploymentBanner ref="deploymentBanner" :app-id="props.appId" @deployed="emit('deployed')" />
+          <DeploymentBanner ref="deploymentBanner" :app-id="props.appId" @open-dialog="close(false)" @deployed="emit('deployed')" />
           <ReleaseBanner :app-id="props.appId" :release="props.release" :adoption-percent="props.adoptionPercent" :rollout="props.rollout" />
         </div>
       </div>

@@ -16,6 +16,8 @@ export interface AppLiveAlertState {
  */
 export const useAppAlertsStore = defineStore('app-alerts', () => {
   const liveState = ref<AppLiveAlertState | null>(null)
+  const deployedVersion = ref(0)
+  const lastDeployedAppId = ref<string | null>(null)
 
   function setLiveState(next: AppLiveAlertState) {
     liveState.value = next
@@ -27,12 +29,16 @@ export const useAppAlertsStore = defineStore('app-alerts', () => {
   }
 
   function notifyDeployed(appId: string) {
+    lastDeployedAppId.value = appId
+    deployedVersion.value += 1
     if (liveState.value?.appId === appId)
       liveState.value.onDeployed?.()
   }
 
   return {
     liveState,
+    deployedVersion,
+    lastDeployedAppId,
     setLiveState,
     clearLiveState,
     notifyDeployed,

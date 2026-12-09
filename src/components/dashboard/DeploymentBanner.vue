@@ -50,6 +50,7 @@ const props = defineProps<Props>()
  */
 const emit = defineEmits<{
   deployed: []
+  openDialog: []
 }>()
 
 // Initialize services and stores
@@ -84,6 +85,14 @@ interface DeployTarget {
   platforms: PlatformKey[]
   needsDeploy: boolean
 }
+
+interface PendingDeploymentConfirmation {
+  appId: string
+  bundle: BundlePickerRow
+  targets: DeployTarget[]
+}
+
+const pendingConfirmation = ref<PendingDeploymentConfirmation | null>(null)
 
 const deployTargets = computed<DeployTarget[]>(() => {
   const bundle = latestBundle.value
@@ -220,13 +229,16 @@ async function loadData(options?: { background?: boolean }) {
  * @async
  * @returns {Promise<void>}
  */
-async function executeDeployment() {
+async function executeDeployment(confirmed?: PendingDeploymentConfirmation) {
+  const appId = confirmed?.appId ?? props.appId
+  const bundle = confirmed?.bundle ?? latestBundle.value
+  const targets = confirmed?.targets ?? deployTargets.value
+
   // Safety check: validate required data is present
-  if (!latestBundle.value || selectedChannelIds.value.length === 0)
+  if (!appId || !bundle || selectedChannelIds.value.length === 0)
     return
 
-  const bundle = latestBundle.value
-  const allowedTargetIds = new Set(deployTargets.value.map(target => target.id))
+  const allowedTargetIds = new Set(targets.map(target => target.id))
   const targetIds = selectedChannelIds.value.filter(id => allowedTargetIds.has(id))
   if (targetIds.length === 0) {
     toast.error(t('no-permission'))
@@ -247,7 +259,7 @@ async function executeDeployment() {
       .from('channels')
       .update({ version: bundle.id })
       .in('id', targetIds)
-      .eq('app_id', props.appId) // Extra safety: ensure we're updating the right channels
+      .eq('app_id', appId) // Extra safety: ensure we're updating the right channels
       .select()
 
     console.log('[DeploymentBanner] Deployment result:', { data, error })
@@ -261,11 +273,13 @@ async function executeDeployment() {
 
     // Success! Update local state immediately (optimistic update)
     // This hides the banner instantly without waiting for data reload
-    defaultChannels.value = defaultChannels.value.map(channel =>
-      targetIds.includes(channel.id)
-        ? { ...channel, version: bundle.id }
-        : channel,
-    )
+    if (props.appId === appId) {
+      defaultChannels.value = defaultChannels.value.map(channel =>
+        targetIds.includes(channel.id)
+          ? { ...channel, version: bundle.id }
+          : channel,
+      )
+    }
 
     // Show success feedback to user
     toast.success(t('deployment-success', { bundle: bundle.name }))
@@ -275,7 +289,8 @@ async function executeDeployment() {
     emit('deployed')
 
     // Reload data in background to ensure banner stays hidden
-    await loadData()
+    if (props.appId === appId)
+      await loadData({ background: true })
   }
   catch (err) {
     console.error('[DeploymentBanner] Deploy error:', err)
@@ -335,10 +350,21 @@ async function handleDeploy() {
   if (!latestBundle.value || deployTargets.value.length === 0)
     return
 
-  const bundle = latestBundle.value
+  // Snapshot the confirmed app, bundle, and targets so a concurrent background
+  // refresh cannot silently swap what gets deployed when the user confirms.
+  const confirmed: PendingDeploymentConfirmation = {
+    appId: props.appId,
+    bundle: { ...latestBundle.value },
+    targets: deployTargets.value.map(target => ({
+      ...target,
+      platforms: [...target.platforms],
+    })),
+  }
+  pendingConfirmation.value = confirmed
   seedSelectedTargets()
+  emit('openDialog')
 
-  const bundleName = bundle.name
+  const bundleName = confirmed.bundle.name
 
   // Open confirmation dialog with deployment details
   // User must explicitly confirm before deployment proceeds
@@ -352,6 +378,9 @@ async function handleDeploy() {
       {
         text: t('button-cancel'),
         role: 'cancel',
+        handler: () => {
+          pendingConfirmation.value = null
+        },
       },
       {
         text: t('deploy-confirm'),
@@ -363,7 +392,8 @@ async function handleDeploy() {
             return
           }
           dialogStore.closeDialog({ text: t('deploy-confirm'), role: 'danger' })
-          await executeDeployment()
+          pendingConfirmation.value = null
+          await executeDeployment(confirmed)
         },
       },
     ],
@@ -520,7 +550,7 @@ defineExpose({
       </div>
       <div class="space-y-2">
         <label
-          v-for="target in deployTargets"
+          v-for="target in (pendingConfirmation?.targets ?? deployTargets)"
           :key="target.id"
           class="flex items-start gap-3 p-3 rounded-lg border border-slate-200 hover:border-slate-300 dark:border-slate-700 dark:hover:border-slate-600"
         >

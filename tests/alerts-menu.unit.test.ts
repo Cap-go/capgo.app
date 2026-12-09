@@ -22,9 +22,14 @@ vi.mock('~/components/dashboard/DeploymentBanner.vue', () => ({
   default: defineComponent({
     name: 'DeploymentBanner',
     props: { appId: { type: String, required: true } },
-    setup(_props, { expose }) {
+    emits: ['openDialog', 'deployed'],
+    setup(_props, { emit, expose }) {
       expose({ refresh: mocks.refreshDeployment })
-      return () => h('div', { 'data-test': 'stub-deployment-banner' }, 'Deploy alert')
+      return () => h('button', {
+        'type': 'button',
+        'data-test': 'stub-deployment-banner',
+        'onClick': () => emit('openDialog'),
+      }, 'Deploy alert')
     },
   }),
 }))
@@ -118,5 +123,15 @@ describe('AlertsMenu refresh behavior', () => {
 
     expect(mocks.refreshDeployment).toHaveBeenCalledTimes(2)
     expect(mocks.refreshCompatibility).toHaveBeenCalledTimes(2)
+
+    // Panel stays below DialogV2 (z-50) and closes when DeploymentBanner opens a dialog.
+    const panel = document.body.querySelector<HTMLElement>('[data-testid="alerts-menu-panel"]')!
+    expect(panel.className).toContain('z-40')
+    expect(panel.style.display).not.toBe('none')
+
+    const deployStub = document.body.querySelector<HTMLButtonElement>('[data-test="stub-deployment-banner"]')!
+    deployStub.click()
+    await nextTick()
+    expect(panel.style.display).toBe('none')
   })
 })

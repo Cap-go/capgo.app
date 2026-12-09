@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { TableColumn } from '~/components/comp_def'
 import type { Organization } from '~/stores/organization'
-import { computed, h, onMounted, ref, watchEffect } from 'vue'
+import { computed, h, onMounted, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import IconSettings from '~icons/lucide/settings'
@@ -19,7 +19,7 @@ interface OrganizationRow {
   name: string
   role: string
   roleLabel: string
-  appsCount: number
+  appsCount: number | null
   isInvite: boolean
   isActive: boolean
   org: Organization
@@ -60,6 +60,14 @@ function formatRole(org: Organization) {
   return i18nKey ? t(i18nKey) : (org.role || '-')
 }
 
+function resolveAppsCount(org: Organization): number | null {
+  if (typeof org.app_count === 'number' && Number.isFinite(org.app_count))
+    return org.app_count
+  if (organizationStore.appsCatalogError || organizationStore.appsCatalogLoading)
+    return null
+  return organizationStore.getAppsByOrgId(org.gid).length
+}
+
 const allRows = computed<OrganizationRow[]>(() => {
   const activeGid = organizationStore.currentOrganization?.gid
   return organizationStore.organizations.map(org => ({
@@ -68,7 +76,7 @@ const allRows = computed<OrganizationRow[]>(() => {
     name: org.name,
     role: org.role,
     roleLabel: formatRole(org),
-    appsCount: organizationStore.getAppsByOrgId(org.gid).length,
+    appsCount: resolveAppsCount(org),
     isInvite: isPendingOrganizationInvite(org),
     isActive: Boolean(activeGid && org.gid === activeGid),
     org,
@@ -93,9 +101,20 @@ const sortedRows = computed(() => {
 
   const multiplier = direction === 'asc' ? 1 : -1
   return [...rows].sort((a, b) => {
-    const diff = key === 'appsCount'
-      ? a.appsCount - b.appsCount
-      : a[key].localeCompare(b[key], undefined, { sensitivity: 'base', numeric: true })
+    let diff = 0
+    if (key === 'appsCount') {
+      if (a.appsCount === null && b.appsCount === null)
+        diff = 0
+      else if (a.appsCount === null)
+        return 1
+      else if (b.appsCount === null)
+        return -1
+      else
+        diff = a.appsCount - b.appsCount
+    }
+    else {
+      diff = a[key].localeCompare(b[key], undefined, { sensitivity: 'base', numeric: true })
+    }
     if (diff !== 0)
       return diff * multiplier
     const nameTie = a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true })
@@ -106,10 +125,15 @@ const sortedRows = computed(() => {
 })
 
 const totalPages = computed(() => Math.max(1, Math.ceil(sortedRows.value.length / pageSize)))
+const normalizedCurrentPage = computed(() => Math.min(Math.max(1, currentPage.value), totalPages.value))
+
+watch([totalPages, isLoading], ([maxPage, loading]) => {
+  if (!loading && currentPage.value > maxPage)
+    currentPage.value = maxPage
+})
 
 const paginatedRows = computed(() => {
-  const safePage = Math.min(currentPage.value, totalPages.value)
-  const start = (safePage - 1) * pageSize
+  const start = (normalizedCurrentPage.value - 1) * pageSize
   return sortedRows.value.slice(start, start + pageSize)
 })
 
@@ -242,7 +266,11 @@ const columns = computed<TableColumn<OrganizationRow>[]>(() => [
     sortable: getColumnSortable('appsCount'),
     mobile: true,
     onClick: item => openOrganization(item),
-    renderFunction: item => h('span', { class: 'tabular-nums text-slate-600 dark:text-slate-300' }, String(item.appsCount)),
+    renderFunction: item => h(
+      'span',
+      { class: 'tabular-nums text-slate-600 dark:text-slate-300' },
+      item.appsCount === null ? '—' : String(item.appsCount),
+    ),
   },
   {
     label: t('actions'),
@@ -294,7 +322,7 @@ displayStore.defaultBack = '/apps'
             :element-list="paginatedRows"
             :total="sortedRows.length"
             :offset="pageSize"
-            :current-page="currentPage"
+            :current-page="normalizedCurrentPage"
             :search="searchQuery"
             :is-loading="isLoading"
             :auto-reload="false"

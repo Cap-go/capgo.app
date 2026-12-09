@@ -1,11 +1,13 @@
 import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
 import { checkPermissions, permissionCacheVersion } from '~/services/permissions'
+import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
 
 // Shared across Sidebar, Navbar breadcrumbs, and settings.vue so RBAC checks
 // run once per organization / role invalidation instead of once per mounted nav surface.
 export const useSettingsPermissionsStore = defineStore('settingsPermissions', () => {
+  const mainStore = useMainStore()
   const organizationStore = useOrganizationStore()
   const resolvedOrgId = ref<string | null>(null)
   const canReadBilling = ref(false)
@@ -65,6 +67,7 @@ export const useSettingsPermissionsStore = defineStore('settingsPermissions', ()
       () => organizationStore.currentOrganization?.gid,
       () => organizationStore.currentOrganization?.role,
       () => organizationStore.currentRole,
+      () => mainStore.user?.id,
       () => permissionCacheVersion?.value,
     ],
     ([orgId]) => {

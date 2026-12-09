@@ -19,6 +19,7 @@ import { formatDate } from '~/services/date'
 import { formatNumberValue } from '~/services/formatLocale'
 import { checkPermissions, checkPermissionsBatch } from '~/services/permissions'
 import { refetchIfPageOutOfRange } from '~/services/tablePagination'
+import { useAppAlertsStore } from '~/stores/appAlerts'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
@@ -544,8 +545,14 @@ async function openOneVersion(one: Element) {
 async function openOne(one: Element) {
   router.push(`/app/${props.appId}/channel/${one.id}`)
 }
+const appAlertsStore = useAppAlertsStore()
+
 watch(props, async () => {
   await refreshData()
+})
+watch(() => appAlertsStore.deployedVersion, () => {
+  if (appAlertsStore.lastDeployedAppId === props.appId)
+    void refreshData(true)
 })
 </script>
 

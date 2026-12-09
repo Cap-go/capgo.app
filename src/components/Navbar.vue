@@ -186,7 +186,7 @@ const mobileTitle = computed(() => {
         <!-- Right side: billing banner + app notifications bell -->
         <div class="flex shrink-0 items-center gap-1.5">
           <div :class="segments.length > 1 ? 'hidden shrink-0 lg:flex' : 'flex shrink-0'">
-            <Banner desktop />
+            <Banner desktop dark-surface />
           </div>
           <AlertsMenu
             v-if="activeAlertAppId"

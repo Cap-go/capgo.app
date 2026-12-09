@@ -277,11 +277,11 @@ async function refreshOrganizationLogosIfNeeded(force = false) {
 }
 
 function redirectPathAfterOrgSwitch(currentPath: string): string | null {
-  if (currentPath.startsWith('/app/'))
+  if (/^\/app\//i.test(currentPath))
     return '/apps'
-  if (/^\/settings\/organization\/groups\/[^/]+/.test(currentPath))
+  if (/^\/settings\/organization\/groups\/[^/]+/i.test(currentPath))
     return '/settings/organization/groups'
-  if (/^\/settings\/organization\/apikeys\/[^/]+/.test(currentPath))
+  if (/^\/settings\/organization\/apikeys\/[^/]+/i.test(currentPath))
     return '/settings/organization/apikeys'
   return null
 }

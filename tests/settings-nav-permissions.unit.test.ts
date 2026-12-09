@@ -8,10 +8,17 @@ const permissionCacheVersion = ref(0)
 const checkPermissionsMock = vi.fn()
 const mockOrgState = ref<{ gid: string, role: string } | undefined>({ gid: 'org-1', role: 'org_member' })
 const mockRoleState = ref<string | null>('org_member')
+const mockUserState = ref<{ id: string } | null>({ id: 'user-1' })
 
 vi.mock('~/services/permissions', () => ({
   checkPermissions: (...args: unknown[]) => checkPermissionsMock(...args),
   permissionCacheVersion,
+}))
+
+vi.mock('~/stores/main', () => ({
+  useMainStore: defineStore('settings-nav-test-main', () => ({
+    user: mockUserState,
+  })),
 }))
 
 vi.mock('~/stores/organization', () => ({
@@ -37,6 +44,7 @@ describe('useSettingsPermissionsStore', () => {
     permissionCacheVersion.value = 0
     mockOrgState.value = { gid: 'org-1', role: 'org_member' }
     mockRoleState.value = 'org_member'
+    mockUserState.value = { id: 'user-1' }
   })
 
   it('refreshes shared permissions for the same org when the permission cache is invalidated or role changes', async () => {
@@ -91,5 +99,24 @@ describe('useSettingsPermissionsStore', () => {
       resolve(false)
     await flush()
     expect(store.resolvedOrgId).toBe('org-2')
+  })
+
+  it('rechecks permissions when main.user becomes available after organizations load', async () => {
+    mockUserState.value = null
+    checkPermissionsMock.mockImplementation(async () => Boolean(mockUserState.value?.id))
+    const store = useSettingsPermissionsStore()
+    await flush()
+
+    expect(store.canCreateApp).toBe(false)
+    expect(store.canReadBilling).toBe(false)
+
+    // User profile finishes loading after in-place sign-in.
+    mockUserState.value = { id: 'user-2' }
+    await flush()
+
+    expect(store.canCreateApp).toBe(true)
+    expect(store.canReadBilling).toBe(true)
+    expect(store.canReadAuditLogs).toBe(true)
+    expect(store.canManageSecurity).toBe(true)
   })
 })

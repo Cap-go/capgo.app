@@ -3,7 +3,7 @@
 import type { App } from 'vue'
 import { createPinia, defineStore } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick } from 'vue'
+import { createApp, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import Spinner from '../src/components/Spinner.vue'
 import OrganizationsPage from '../src/pages/organizations.vue'
@@ -13,6 +13,7 @@ interface TestOrg {
   name: string
   role: string
   is_invite: boolean
+  app_count?: number
 }
 
 const mocks = vi.hoisted(() => {
@@ -46,6 +47,11 @@ const mocks = vi.hoisted(() => {
   }
 })
 
+const orgListState = ref<TestOrg[]>([...mocks.organizations])
+const currentOrgState = ref<TestOrg | undefined>(mocks.organizations[0])
+const appsCatalogErrorState = ref<string | null>(null)
+const appsCatalogLoadingState = ref(false)
+
 vi.mock('vue-router', () => ({
   useRoute: () => mocks.route,
   useRouter: () => ({ push: mocks.push }),
@@ -54,22 +60,20 @@ vi.mock('vue-router', () => ({
 vi.mock('~/stores/organization', () => ({
   getRbacRoleI18nKey: (role: string) => (role === 'org_super_admin' ? 'admin' : 'member'),
   isPendingOrganizationInvite: (org: TestOrg) => org.is_invite,
-  useOrganizationStore: defineStore('organizations-page-test', {
-    state: () => ({
-      organizations: mocks.organizations,
-      currentOrganization: mocks.organizations[0],
-    }),
-    actions: {
-      awaitInitialLoad: vi.fn(async () => undefined),
-      fetchOrganizations: vi.fn(async () => undefined),
-      getAppsByOrgId(gid: string) {
-        return mocks.appsByOrg[gid] ?? []
-      },
-      setCurrentOrganization(gid: string) {
-        this.currentOrganization = mocks.organizations.find(org => org.gid === gid)!
-      },
+  useOrganizationStore: defineStore('organizations-page-test', () => ({
+    organizations: orgListState,
+    currentOrganization: currentOrgState,
+    appsCatalogError: appsCatalogErrorState,
+    appsCatalogLoading: appsCatalogLoadingState,
+    awaitInitialLoad: vi.fn(async () => undefined),
+    fetchOrganizations: vi.fn(async () => undefined),
+    getAppsByOrgId(gid: string) {
+      return mocks.appsByOrg[gid] ?? []
     },
-  }),
+    setCurrentOrganization(gid: string) {
+      currentOrgState.value = orgListState.value.find(org => org.gid === gid)
+    },
+  })),
 }))
 
 vi.mock('~/stores/display', () => ({
@@ -94,6 +98,10 @@ let container: HTMLDivElement
 
 beforeEach(() => {
   vi.clearAllMocks()
+  orgListState.value = [...mocks.organizations]
+  currentOrgState.value = mocks.organizations[0]
+  appsCatalogErrorState.value = null
+  appsCatalogLoadingState.value = false
   window.history.replaceState({}, '', '/organizations')
   container = document.createElement('div')
   document.body.appendChild(container)
@@ -215,5 +223,30 @@ describe('organizations page table sorting', () => {
     await nextTick()
     expect(visibleRowNames()).toHaveLength(10)
     expect(visibleRowNames()[0]).toBe('Aardvark Org')
+  })
+
+  it('clamps currentPage when total shrinks and renders unavailable app counts as em-dash instead of 0', async () => {
+    await mountPage()
+
+    // Navigate to page 2 (2 rows of 12).
+    const nextPageButton = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('nav[aria-label="Table navigation"] button'),
+    ).find(btn => btn.textContent?.trim().toLowerCase() === 'next')!
+    nextPageButton.click()
+    await nextTick()
+    expect(container.querySelector('nav[aria-label="Table navigation"] [aria-current="page"]')?.textContent?.trim()).toBe('2')
+
+    // Shrink organization list to 10 items so page 2 no longer exists.
+    orgListState.value = orgListState.value.slice(0, 10)
+    await nextTick()
+    await nextTick()
+    expect(container.querySelector('nav[aria-label="Table navigation"] [aria-current="page"]')?.textContent?.trim()).toBe('1')
+    expect(visibleRowNames()).toHaveLength(10)
+
+    // When catalog fails and org.app_count is unavailable, render "—" instead of 0.
+    appsCatalogErrorState.value = 'catalog failed'
+    await nextTick()
+    const firstRowCells = Array.from(container.querySelectorAll('tbody tr')[0]!.querySelectorAll('td'))
+    expect(firstRowCells[1]?.textContent?.trim()).toBe('—')
   })
 })
