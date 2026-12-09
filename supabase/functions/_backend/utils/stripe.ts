@@ -1895,7 +1895,8 @@ async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId
     const invoice = await latestSubscriptionInvoice(stripe, subscription)
     if (!invoice)
       continue
-    const replacedId = subscription.metadata?.[REPLACED_BANK_TRANSFER_INVOICE_METADATA_KEY]
+    // The replaced bill belongs to the first cycle only: a renewal never replaces anything.
+    const replacedId = invoice.billing_reason === 'subscription_cycle' ? undefined : subscription.metadata?.[REPLACED_BANK_TRANSFER_INVOICE_METADATA_KEY]
     // Only ids of the current bill count (a void latest bill also covers the one it replaced): a
     // later renewal is a new bill, and an older settled id is dropped when new intent is saved.
     const marked = (subscription.metadata?.[CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY] ?? '').split(',')

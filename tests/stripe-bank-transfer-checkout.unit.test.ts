@@ -472,6 +472,28 @@ describe('card checkout after a bank-transfer subscription', () => {
     expect(fake.sessions).toHaveLength(0)
   })
 
+  it('does not let a paid replaced invoice block cleanup of a later unpaid renewal', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
+    const [bankSubscription] = fake.subscriptions
+    const firstId = bankSubscription!.latest_invoice!
+    const replaced = { ...fake.invoices.get(firstId)!, id: 'in_synthetic_replaced', status: 'paid' as const }
+    fake.invoices.set(replaced.id, replaced)
+    bankSubscription!.metadata.capgo_bank_transfer_replaces = replaced.id
+
+    // The next cycle bills again and nobody has paid it.
+    const renewal = { ...fake.invoices.get(firstId)!, id: 'in_synthetic_renewal', status: 'open' as const, billing_reason: 'subscription_cycle' as const }
+    fake.invoices.set(renewal.id, renewal)
+    bankSubscription!.latest_invoice = renewal.id
+
+    await createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' })
+    expect(fake.invoices.get(renewal.id)?.status).toBe('void')
+    expect(bankSubscription!.status).toBe('canceled')
+    expect(fake.sessions).toHaveLength(1)
+  })
+
   it('saves the cleanup intent before finalizing: a failed save finalizes nothing and the retry still cleans up', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)
