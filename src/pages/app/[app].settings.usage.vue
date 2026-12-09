@@ -48,7 +48,7 @@ watch(id, async (appId) => {
 
 <template>
   <AppPageFrame :found="!!app" :loading="isLoading">
-    <div v-if="id" class="px-4 sm:px-0">
+    <div v-if="id" class="px-4 pt-4 space-y-5 sm:px-0 md:pt-0">
       <Usage
         ref="usageComponent"
         :app-id="id"

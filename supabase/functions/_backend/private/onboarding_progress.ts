@@ -73,19 +73,28 @@ async function hasRow(db: CallerDb, text: string, values: unknown[]) {
   return withRlsTransaction(db.pg, db.principal, async client => (await client.query(text, values)).rows.length > 0)
 }
 
-// Default channels (orgs.default_channels_enabled) exist from app creation, so
-// only a channel serving a bundle proves the step there; the dashboard marks it
-// done when the user picks a channel. `observed` undefined = no proof yet.
+// Default channels (orgs.default_channels_enabled) give apps a `production`
+// channel at creation, so there only a channel serving a bundle proves the step;
+// the dashboard marks it done when the user picks a channel. Apps created before
+// their org got the flag have no preset channel and keep the plain rule.
+// `observed` undefined = no proof yet.
 async function observeChannel(db: CallerDb, appId: string): Promise<{ observed: boolean | undefined, defaultChannels: boolean }> {
-  const row = await withRlsTransaction(db.pg, db.principal, async client => (await client.query<{ proof: boolean, preset: boolean }>(
-    `SELECT (o.default_channels_enabled IS NOT TRUE OR ch.version IS NOT NULL) AS proof, o.default_channels_enabled IS TRUE AS preset
-    FROM public.channels ch LEFT JOIN public.orgs o ON o.id = ch.owner_org
-    WHERE ch.app_id = $1 ORDER BY 1 DESC LIMIT 1`,
+  // Read outside RLS: per-channel read denials must not flip the app's rule.
+  // The route already authorized app.read, and this only exposes a boolean.
+  const preset = (await db.pg.query<{ preset: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM public.channels d JOIN public.orgs o ON o.id = d.owner_org
+      WHERE d.app_id = $1 AND d.name = 'production' AND o.default_channels_enabled) AS preset`,
     [appId],
+  )).rows[0]?.preset === true
+  const row = await withRlsTransaction(db.pg, db.principal, async client => (await client.query<{ proof: boolean }>(
+    `SELECT (NOT $2::boolean OR ch.version IS NOT NULL) AS proof
+    FROM public.channels ch
+    WHERE ch.app_id = $1 ORDER BY 1 DESC LIMIT 1`,
+    [appId, preset],
   )).rows[0])
   if (!row)
     return { observed: false, defaultChannels: false }
-  return { observed: row.proof === false ? undefined : true, defaultChannels: row.preset === true }
+  return { observed: row.proof === false ? undefined : true, defaultChannels: preset }
 }
 
 async function hasPublishedBundle(db: CallerDb, appId: string) {

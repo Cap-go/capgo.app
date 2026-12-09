@@ -20,7 +20,7 @@ export const observeTabs: Tab[] = [
   { label: 'security-updates-tab', icon: IconShield, key: '/observe/security' },
 ]
 
-// Third-level tabs inside an Observe page, selected with ?view=<key>. The
+// Views inside an Observe page, picked with ObserveViewSwitch (?view=<key>). The
 // first entry is the default view.
 export const observeViewTabs: Record<string, Tab[]> = {
   native: [

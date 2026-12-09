@@ -3,7 +3,8 @@ import type { SimulatorSummary } from '../../services/simulatorSessions'
 import type { SimulatorRow } from './SimulatorSessionTable.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconSmartphone from '~icons/lucide/smartphone'
+import IconPlay from '~icons/lucide/play'
+import Spinner from '~/components/Spinner.vue'
 import { getConsoleApiHost, useConsole } from '../../services/console'
 import { applySimulatorList, forgetSimulator, noteSimulatorStartError, rememberSimulator, runningSimulators, sessionRemainsAfterLookup, simulatorConfigured, simulatorEpoch } from '../../services/simulatorSessions'
 import SimulatorSessionTable from './SimulatorSessionTable.vue'
@@ -204,35 +205,21 @@ async function stop(id: string) {
 </script>
 
 <template>
-  <div data-simulator-card>
-    <section class="p-4 mb-6 bg-white rounded-xl border border-slate-200 dark:bg-slate-900 dark:border-slate-700">
-      <div class="flex flex-wrap gap-3 items-center">
-        <span class="inline-flex gap-1 items-center px-2 py-1 text-xs font-medium text-white bg-slate-900 rounded-full dark:bg-white dark:text-slate-900">
-          <IconSmartphone class="w-3.5 h-3.5" />
-          {{ t('simulator') }}
-        </span>
-        <p class="text-sm text-slate-600 dark:text-slate-300">
-          {{ t('simulator-slot-minutes') }}
-        </p>
-      </div>
-      <p class="mt-2 text-sm font-medium text-amber-700 dark:text-amber-300">
+  <div data-simulator-card class="space-y-4">
+    <div class="space-y-1 text-sm">
+      <p class="text-slate-600 dark:text-slate-300">
+        {{ t('simulator-slot-minutes') }}
+      </p>
+      <p class="font-medium text-amber-700 dark:text-amber-300">
         {{ t('simulator-auto-stop', { idle: limits.idle, max: limits.max }) }}
       </p>
-      <p v-if="simulatorConfigured === false" class="mt-4 text-sm text-slate-600 dark:text-slate-300" data-test="simulator-not-configured">
+      <p v-if="simulatorConfigured === false" class="pt-1 text-slate-600 dark:text-slate-300" data-test="simulator-not-configured">
         {{ t('simulator-not-configured-hint') }}
       </p>
-      <div v-else class="flex flex-wrap gap-2 mt-4">
-        <button type="button" class="text-white d-btn d-btn-primary" :disabled="pending !== '' || stoppingId !== ''" @click="start('ios')">
-          {{ pending === 'ios' ? t('simulator-starting') : t('start-ios-simulator') }}
-        </button>
-        <button type="button" class="d-btn" :disabled="pending !== '' || stoppingId !== ''" @click="start('android')">
-          {{ pending === 'android' ? t('simulator-starting') : t('start-android-simulator') }}
-        </button>
-      </div>
-      <p v-if="error" class="mt-3 text-sm text-red-600 dark:text-red-400">
+      <p v-if="error" class="pt-1 text-red-600 dark:text-red-400">
         {{ error }}
       </p>
-    </section>
+    </div>
     <div class="flex overflow-hidden flex-col bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10" data-test="simulator-table">
       <SimulatorSessionTable
         v-model:search="search"
@@ -242,7 +229,30 @@ async function stop(id: string) {
         :stopping-id="stoppingId"
         @stop="stop"
         @reload="refresh"
-      />
+      >
+        <template v-if="simulatorConfigured !== false" #toolbar-actions>
+          <button
+            type="button"
+            class="d-btn d-btn-primary [--size:2.25rem] h-9 min-h-9 gap-2 px-3 text-sm font-semibold rounded-lg"
+            :disabled="pending !== '' || stoppingId !== ''"
+            @click="start('ios')"
+          >
+            <Spinner v-if="pending === 'ios'" size="w-4 h-4" color="fill-white text-white/30" />
+            <IconPlay v-else class="w-4 h-4" aria-hidden="true" />
+            <span>{{ pending === 'ios' ? t('simulator-starting') : t('start-ios-simulator') }}</span>
+          </button>
+          <button
+            type="button"
+            class="d-btn d-btn-primary [--size:2.25rem] h-9 min-h-9 gap-2 px-3 text-sm font-semibold rounded-lg"
+            :disabled="pending !== '' || stoppingId !== ''"
+            @click="start('android')"
+          >
+            <Spinner v-if="pending === 'android'" size="w-4 h-4" color="fill-white text-white/30" />
+            <IconPlay v-else class="w-4 h-4" aria-hidden="true" />
+            <span>{{ pending === 'android' ? t('simulator-starting') : t('start-android-simulator') }}</span>
+          </button>
+        </template>
+      </SimulatorSessionTable>
     </div>
   </div>
 </template>

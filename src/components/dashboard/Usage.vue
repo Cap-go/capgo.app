@@ -5,11 +5,12 @@ import colors from 'tailwindcss/colors'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import ArrowPathIconSolid from '~icons/heroicons/arrow-path-solid'
 import BanknotesIcon from '~icons/heroicons/banknotes'
 import CalendarDaysIcon from '~icons/heroicons/calendar-days'
 import ChartBarIcon from '~icons/heroicons/chart-bar'
 import InformationInfo from '~icons/heroicons/information-circle'
+import PageHeader from '~/components/PageHeader.vue'
+import RefreshButton from '~/components/RefreshButton.vue'
 import { useDashboardRequestState } from '~/composables/useDashboardRequestState'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { getPlans } from '~/services/console'
@@ -947,9 +948,15 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <!-- View Mode Selectors -->
-  <div v-if="!noData" class="mb-4">
-    <div class="flex items-center justify-end gap-2 flex-nowrap sm:gap-4">
+  <!-- Header & View Mode Selectors -->
+  <PageHeader
+    class="mb-5"
+    :title="t('usage')"
+    :help="t('usage-page-description')"
+    :help-label="t('section-intro-question-usage')"
+    docs-url="https://capgo.app/docs/webapp/payment/"
+  >
+    <template v-if="!noData" #actions>
       <!-- Daily vs Cumulative Switch -->
       <div class="flex items-center p-1 space-x-1 bg-gray-200 rounded-lg dark:bg-gray-800">
         <button
@@ -1001,22 +1008,20 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- Reload Button -->
-      <button
-        type="button"
-        class="flex items-center justify-center w-8 h-8 text-gray-700 transition-colors bg-white rounded-md shadow-sm cursor-pointer sm:w-9 sm:h-9 dark:text-gray-200 dark:bg-gray-700 hover:text-gray-900 hover:bg-gray-50 focus:ring-2 focus:ring-blue-500 focus:outline-none dark:hover:bg-gray-600 dark:hover:text-white dark:focus:ring-blue-400"
-        :aria-label="t('reload')"
-        :class="{ 'opacity-60 cursor-not-allowed': isCurrentScopeRefreshing || isRefreshPolling }"
-        :disabled="isCurrentScopeRefreshing || isRefreshPolling"
+      <RefreshButton
+        size="md"
+        variant="surface"
+        icon-only
+        :label="t('reload')"
+        :loading="isCurrentScopeRefreshing || isRefreshPolling"
         @click="handleReloadClick"
-      >
-        <ArrowPathIconSolid class="w-4 h-4" :class="{ 'animate-spin': isCurrentScopeRefreshing || isRefreshPolling }" />
-      </button>
+      />
 
       <!-- Usage Info Tooltip -->
       <div class="relative flex items-center group">
         <button
           type="button"
-          class="flex items-center justify-center w-8 h-8 text-gray-700 transition-colors bg-white rounded-md shadow-sm cursor-pointer sm:w-9 sm:h-9 dark:text-gray-200 dark:bg-gray-700 hover:text-gray-900 hover:bg-gray-50 focus:ring-2 focus:ring-blue-500 focus:outline-none dark:hover:bg-gray-600 dark:hover:text-white dark:focus:ring-blue-400"
+          class="d-btn d-btn-ghost d-btn-square [--size:2.75rem] h-11 min-h-11 w-11 rounded-lg border border-slate-200 bg-white text-slate-700 shadow-xs hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-white/10 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700 dark:hover:text-white dark:focus-visible:ring-blue-400"
           :aria-label="t('info')"
         >
           <InformationInfo class="w-4 h-4" />
@@ -1061,8 +1066,8 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
-    </div>
-  </div>
+    </template>
+  </PageHeader>
 
   <div
     v-if="!noData || isLoading"

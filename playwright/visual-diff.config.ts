@@ -27,6 +27,11 @@ async function prepareSecurityUpdatesNotificationsSection(page: Page, viewport: 
 async function prepareSecurityUpdatesObserveTab(page: Page, viewport: { width: number, height: number }) {
   await page.setViewportSize(viewport)
   await dismissRemindMeLater(page)
+  const mobileSubNavTrigger = page.locator('[data-test="app-section-subnav"] [data-test="section-subnav-trigger"]')
+  if (await mobileSubNavTrigger.isVisible().catch(() => false)) {
+    await mobileSubNavTrigger.click()
+    await page.locator('[data-test="section-subnav-menu"]').waitFor({ state: 'visible', timeout: 15_000 })
+  }
   const securityTab = page.getByRole('button', { name: /security updates/i })
   if (await securityTab.isVisible().catch(() => false)) {
     await securityTab.scrollIntoViewIfNeeded()
@@ -70,8 +75,9 @@ export interface VisualDiffRoute {
   /** Override default visual-diff login credentials. */
   authCredentials?: { email: string, password: string }
   /**
-   * Keep the support usernames prompt eligible after login and never auto-dismiss it, for
-   * routes that assert no popup opens on top of them.
+   * Keep global console popups (the support usernames prompt and legacy channel_self notice)
+   * eligible after login and never auto-dismiss them, for routes that assert no popup opens
+   * on top of them.
    */
   keepSupportPrompt?: boolean
   /** Install deterministic fixtures before login or route navigation starts. */
@@ -99,7 +105,7 @@ async function prepareOrgWebhooksMcpScreenshot(
     }, iphone.userAgent)
   }
   await page.goto('/settings/organization/webhooks/')
-  await page.getByRole('heading', { level: 2, name: 'Webhooks' }).waitFor({ timeout: 120_000 })
+  await page.getByRole('heading', { name: 'Webhooks', exact: true }).waitFor({ timeout: 120_000 })
   await page.locator('.py-12 .w-8.h-8').waitFor({ state: 'detached', timeout: 120_000 }).catch(() => {})
   await page.waitForLoadState('networkidle', { timeout: 30_000 }).catch(() => {})
   if (process.env.VISUAL_DIFF_PHASE === 'after') {
@@ -414,7 +420,7 @@ async function prepareOrganizationCredits(page: Page) {
   await page.reload()
   if (process.env.VISUAL_DIFF_PHASE === 'after')
     await page.getByText('Billed in EUR', { exact: false }).waitFor()
-  await page.locator('[data-test="credits-top-up-submit"]').waitFor()
+  await page.locator('[data-test="credits-add-button"], [data-test="credits-top-up-submit"]').first().waitFor()
 }
 
 /**
@@ -498,6 +504,10 @@ async function prepareBuildsWithResults(page: Page, open: 'table' | 'detail' | '
   await target.scrollIntoViewIfNeeded()
 }
 
+async function mockNoLegacyChannelSelf(page: Page) {
+  await page.route('**/private/legacy_channel_self', route => route.fulfill({ json: { apps: [] } }))
+}
+
 async function mockCodeSyncConfigured(page: Page) {
   await page.route('**/build/code-sync?app_id=**', route => route.fulfill({ json: {
     app_id: 'com.demo.app',
@@ -525,6 +535,47 @@ async function prepareBuildsCodeSync(page: Page, width = 1440) {
     await section.waitFor({ state: 'visible', timeout: 120_000 })
     await section.locator('[data-test="code-sync-status"]').waitFor({ state: 'visible', timeout: 120_000 })
     await section.scrollIntoViewIfNeeded()
+  }
+}
+
+async function prepareBuildsSigningCredentials(
+  page: Page,
+  options: { width?: number, openModal?: 'ios' | 'android' } = {},
+) {
+  await page.setViewportSize({ width: options.width ?? 1440, height: 900 })
+  await page.route('**/build/credentials/session?app_id=**', route => route.fulfill({
+    json: {
+      platforms: [
+        { platform: 'ios', configured: false },
+        { platform: 'android', configured: false },
+      ],
+    },
+  }))
+  await mockCodeSyncConfigured(page)
+  await page.route('**/app/com.demo.app/ota-key-vault*', route => route.fulfill({
+    json: { app_id: 'com.demo.app', configured: false, revision: 0, public_key_sha256: null, updated_at: null, envelope_access: true },
+  }))
+  await page.reload()
+  const section = page.locator('[data-test="signing-credentials"]')
+  await section.waitFor({ state: 'visible', timeout: 120_000 })
+  if (process.env.VISUAL_DIFF_PHASE === 'after')
+    await section.locator('[data-test="signing-credentials-guide"]').waitFor({ state: 'visible', timeout: 120_000 })
+  if (!options.openModal) {
+    await section.scrollIntoViewIfNeeded()
+    return
+  }
+  const addButton = section.locator('[data-test="signing-add"]')
+  await addButton.waitFor({ state: 'visible', timeout: 120_000 })
+  await addButton.click()
+  const modalForm = page.locator('[data-test="signing-add-form"]')
+  await modalForm.waitFor({ state: 'visible', timeout: 120_000 })
+  if (options.openModal === 'android') {
+    await modalForm.locator('select').selectOption('android')
+    if (process.env.VISUAL_DIFF_PHASE === 'after')
+      await modalForm.locator('[data-test="signing-android-notice"]').waitFor({ state: 'visible', timeout: 120_000 })
+  }
+  else if (process.env.VISUAL_DIFF_PHASE === 'after') {
+    await modalForm.locator('[data-test="signing-ios-notice"]').waitFor({ state: 'visible', timeout: 120_000 })
   }
 }
 
@@ -569,8 +620,13 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
   { slug: 'builds-next-steps', path: '/app/com.demo.app/builds', auth: true, rendersPaths: ['/app/com.demo.app/builds/history'], prepare: page => prepareBuildsWithResults(page, 'next-steps') },
   { slug: 'builds-table-mobile', path: '/app/com.demo.app/builds', auth: true, rendersPaths: ['/app/com.demo.app/builds/history'], prepare: page => prepareBuildsWithResults(page, 'table', 390) },
   // Code sync (GitHub) section on Builds > Credentials (#code-sync).
-  { slug: 'builds-code-sync', path: '/app/com.demo.app/builds/credentials#code-sync', auth: true, prepare: page => prepareBuildsCodeSync(page) },
-  { slug: 'builds-code-sync-mobile', path: '/app/com.demo.app/builds/credentials#code-sync', auth: true, prepare: page => prepareBuildsCodeSync(page, 390) },
+  { slug: 'builds-code-sync', path: '/app/com.demo.app/builds/credentials#code-sync', auth: true, beforeNavigate: mockNoLegacyChannelSelf, prepare: page => prepareBuildsCodeSync(page) },
+  { slug: 'builds-code-sync-mobile', path: '/app/com.demo.app/builds/credentials#code-sync', auth: true, beforeNavigate: mockNoLegacyChannelSelf, prepare: page => prepareBuildsCodeSync(page, 390) },
+  // Build signing credentials guide and modal on Builds > Credentials (#signing-credentials).
+  { slug: 'builds-signing-credentials', path: '/app/com.demo.app/builds/credentials#signing-credentials', auth: true, beforeNavigate: mockNoLegacyChannelSelf, prepare: page => prepareBuildsSigningCredentials(page) },
+  { slug: 'builds-signing-credentials-modal-ios', path: '/app/com.demo.app/builds/credentials#signing-credentials', auth: true, beforeNavigate: mockNoLegacyChannelSelf, prepare: page => prepareBuildsSigningCredentials(page, { openModal: 'ios' }) },
+  { slug: 'builds-signing-credentials-modal-ios-mobile', path: '/app/com.demo.app/builds/credentials#signing-credentials', auth: true, beforeNavigate: mockNoLegacyChannelSelf, prepare: page => prepareBuildsSigningCredentials(page, { width: 390, openModal: 'ios' }) },
+  { slug: 'builds-signing-credentials-modal-android', path: '/app/com.demo.app/builds/credentials#signing-credentials', auth: true, beforeNavigate: mockNoLegacyChannelSelf, prepare: page => prepareBuildsSigningCredentials(page, { openModal: 'android' }) },
   { slug: 'builds-detail-mobile', path: '/app/com.demo.app/builds', auth: true, rendersPaths: ['/app/com.demo.app/builds/history'], prepare: page => prepareBuildsWithResults(page, 'detail', 390) },
   { slug: 'builds-next-steps-mobile', path: '/app/com.demo.app/builds', auth: true, rendersPaths: ['/app/com.demo.app/builds/history'], prepare: page => prepareBuildsWithResults(page, 'next-steps', 390) },
   {
@@ -650,6 +706,7 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
     slug: 'builds-credentials',
     path: '/app/com.demo.app/builds',
     auth: true,
+    beforeNavigate: mockNoLegacyChannelSelf,
     rendersPaths: ['/app/com.demo.app/builds/credentials'],
     prepare: async (page) => {
       await mockCodeSyncConfigured(page)
@@ -1491,6 +1548,28 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
   { slug: 'app-settings-access', path: '/app/com.demo.app/settings/access', auth: true },
   { slug: 'org-settings', path: '/settings/organization', auth: true },
   { slug: 'org-settings-team', path: '/settings/organization/members', auth: true },
+  {
+    slug: 'org-settings-team-mobile',
+    path: '/settings/organization/members',
+    auth: true,
+    prepare: async (page) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+    },
+  },
+  {
+    slug: 'org-settings-team-mobile-open',
+    path: '/settings/organization/members',
+    auth: true,
+    prepare: async (page) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+      if (process.env.VISUAL_DIFF_PHASE === 'after') {
+        const trigger = page.locator('[data-test="settings-navigation"] [data-test="section-subnav-trigger"]')
+        await trigger.waitFor({ state: 'visible' })
+        await trigger.click()
+        await page.locator('[data-test="section-subnav-menu"]').waitFor({ state: 'visible' })
+      }
+    },
+  },
   { slug: 'org-settings-billing', path: '/settings/organization/plans', auth: true },
   {
     slug: 'org-settings-plans-terminal',
@@ -1664,6 +1743,14 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
     },
   },
   { slug: 'observe-compatibility', path: '/app/com.demo.app/observe/compatibility', auth: true },
+  {
+    slug: 'observe-compatibility-mobile',
+    path: '/app/com.demo.app/observe/compatibility',
+    auth: true,
+    prepare: async (page) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+    },
+  },
   { slug: 'observe-plugins', path: '/app/com.demo.app/observe/plugins', auth: true },
   {
     slug: 'channel-statistics',

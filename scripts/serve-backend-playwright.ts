@@ -3,20 +3,35 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import process, { env } from 'node:process'
 import { getPlaywrightStripeApiBaseUrl } from './playwright-stripe'
-import { getSupabaseWorktreeConfig } from './supabase-worktree-config'
 import { getSupabaseStatus, type SupabaseStatus } from './supabase-worktree-status'
 
 const repoRoot = process.cwd()
-const sourceEnvPath = resolve(repoRoot, 'supabase/functions/.env')
-const generatedEnvPath = resolve(repoRoot, '.context/playwright/supabase-functions.playwright.env')
-const supabaseConfig = getSupabaseWorktreeConfig(repoRoot)
+// Extra worker env for E2E (Stripe emulator, web app URL), appended last by
+// scripts/start-cloudflare-workers.sh so it overrides cloudflare_workers/.env.local.
+const generatedEnvPath = resolve(repoRoot, '.context/playwright/cloudflare-workers.playwright.env')
+// Env of the one Supabase Edge Function left (`triggers`), where the workers'
+// QueueDispatcher wakes the queue consumers: supabase/functions/.env plus the same overrides.
+const sourceTriggersEnvPath = resolve(repoRoot, 'supabase/functions/.env')
+const generatedTriggersEnvPath = resolve(repoRoot, '.context/playwright/supabase-triggers.playwright.env')
+const workerPortOffset = Number(env.CLOUDFLARE_WORKER_PORT_OFFSET || '0')
+const apiWorkerUrl = `http://127.0.0.1:${8787 + workerPortOffset}`
 
 const stripeApiBaseUrl = getPlaywrightStripeApiBaseUrl(env)
 const webAppUrl = env.WEBAPP_URL || 'http://localhost:5173'
-const functionsReadyTimeoutMs = Number(env.PLAYWRIGHT_BACKEND_TIMEOUT_MS || '360000')
+const backendReadyTimeoutMs = Number(env.PLAYWRIGHT_BACKEND_TIMEOUT_MS || '360000')
 // Comma-separated Supabase services to skip (`supabase start -x`). CI skips the ones E2E
 // never touches so a cold runner pulls fewer images before the stack is healthy.
 const supabaseStartExclude = env.PLAYWRIGHT_SUPABASE_EXCLUDE?.trim()
+
+const overriddenEnv = [
+  ['ENV', env.ENV || 'local'],
+  ['STRIPE_SECRET_KEY', env.STRIPE_SECRET_KEY || 'sk_test_emulator'],
+  ['STRIPE_SECRET_KEY_US', env.STRIPE_SECRET_KEY_US || env.STRIPE_SECRET_KEY || 'sk_test_emulator'],
+  ['STRIPE_API_BASE_URL', stripeApiBaseUrl],
+  ['STRIPE_WEBHOOK_SECRET', env.STRIPE_WEBHOOK_SECRET || 'testsecret'],
+  ['STRIPE_WEBHOOK_SECRET_US', env.STRIPE_WEBHOOK_SECRET_US || env.STRIPE_WEBHOOK_SECRET || 'testsecret'],
+  ['WEBAPP_URL', webAppUrl],
+] as const
 
 function upsertEnvValue(content: string, key: string, value: string): string {
   const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -30,18 +45,6 @@ function upsertEnvValue(content: string, key: string, value: string): string {
     ? `${content}${line}\n`
     : `${content}\n${line}\n`
 }
-
-const baseEnv = existsSync(sourceEnvPath) ? readFileSync(sourceEnvPath, 'utf8') : ''
-const overriddenEnv = [
-  ['ENV', env.ENV || 'local'],
-  ['S3_ENDPOINT', `127.0.0.1:${supabaseConfig.ports.api}/storage/v1/s3`],
-  ['STRIPE_SECRET_KEY', env.STRIPE_SECRET_KEY || 'sk_test_emulator'],
-  ['STRIPE_SECRET_KEY_US', env.STRIPE_SECRET_KEY_US || env.STRIPE_SECRET_KEY || 'sk_test_emulator'],
-  ['STRIPE_API_BASE_URL', stripeApiBaseUrl],
-  ['STRIPE_WEBHOOK_SECRET', env.STRIPE_WEBHOOK_SECRET || 'testsecret'],
-  ['STRIPE_WEBHOOK_SECRET_US', env.STRIPE_WEBHOOK_SECRET_US || env.STRIPE_WEBHOOK_SECRET || 'testsecret'],
-  ['WEBAPP_URL', webAppUrl],
-] as const
 
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))
@@ -64,11 +67,13 @@ function stopSupabase() {
 }
 
 function stopExistingPlaywrightBackend() {
-  spawnSync('pkill', ['-f', 'supabase-functions.playwright.env'], {
-    cwd: repoRoot,
-    stdio: 'ignore',
-    env: process.env,
-  })
+  for (const marker of ['cloudflare-workers.playwright.env', 'supabase-triggers.playwright.env']) {
+    spawnSync('pkill', ['-f', marker], {
+      cwd: repoRoot,
+      stdio: 'ignore',
+      env: process.env,
+    })
+  }
 }
 
 async function resetSupabaseDb() {
@@ -119,11 +124,17 @@ async function ensureSupabaseStarted() {
   }
 }
 
-async function waitForFunctionsReady(timeoutMs: number) {
-  const apiUrl = getSupabaseStatus()?.API_URL || `http://127.0.0.1:${supabaseConfig.ports.api}`
-  // The console's first paint now goes through the `private` function
-  // (/private/console/query), so warm it too instead of only the `ok` probe.
-  const targetUrls = [`${apiUrl}/functions/v1/ok`, `${apiUrl}/functions/v1/private/config`]
+async function waitForBackendReady(timeoutMs: number) {
+  // The console's first paint goes through /private/config and the console
+  // query routes, so warm them too instead of only the `ok` probe.
+  const supabaseApiUrl = getSupabaseStatus()?.API_URL
+  if (!supabaseApiUrl)
+    throw new Error('Supabase API URL is unknown: cannot wait for the triggers function')
+  const targetUrls = [
+    `${apiWorkerUrl}/ok`,
+    `${apiWorkerUrl}/private/config`,
+    `${supabaseApiUrl.replace(/\/$/, '')}/functions/v1/triggers/queue_consumer/health`,
+  ]
   const startedAt = Date.now()
 
   for (const targetUrl of targetUrls) {
@@ -134,13 +145,13 @@ async function waitForFunctionsReady(timeoutMs: number) {
         ready = response.ok
       }
       catch {
-        // Keep polling until the edge runtime serves requests again.
+        // Keep polling until wrangler and the edge runtime serve requests.
       }
       if (!ready)
         await sleep(1000)
     }
     if (!ready)
-      throw new Error(`Timed out waiting for Supabase functions at ${targetUrl}`)
+      throw new Error(`Timed out waiting for the backend at ${targetUrl}`)
   }
 }
 
@@ -163,12 +174,20 @@ async function stopChildProcess(child: ReturnType<typeof spawn>, signal: NodeJS.
   ])
 }
 
-let envFileContent = baseEnv
-for (const [key, value] of overriddenEnv)
-  envFileContent = upsertEnvValue(envFileContent, key, value)
+const envFileContent = overriddenEnv.map(([key, value]) => `${key}=${value}\n`).join('')
+
+let triggersEnvContent = existsSync(sourceTriggersEnvPath) ? readFileSync(sourceTriggersEnvPath, 'utf8') : ''
+for (const [key, value] of overriddenEnv) {
+  // The edge runtime runs in Docker, where the host's loopback Stripe emulator is host.docker.internal.
+  const triggersValue = key === 'STRIPE_API_BASE_URL'
+    ? value.replace(/^http:\/\/(?:127\.0\.0\.1|localhost)(?=[:/]|$)/, 'http://host.docker.internal')
+    : value
+  triggersEnvContent = upsertEnvValue(triggersEnvContent, key, triggersValue)
+}
 
 mkdirSync(dirname(generatedEnvPath), { recursive: true })
 writeFileSync(generatedEnvPath, envFileContent)
+writeFileSync(generatedTriggersEnvPath, triggersEnvContent)
 
 stopExistingPlaywrightBackend()
 await ensureSupabaseStarted()
@@ -179,21 +198,28 @@ if (!env.SKIP_SUPABASE_DB_RESET) {
   await ensureSupabaseStarted()
 }
 
-const child = spawn('bun', ['scripts/supabase-worktree.ts', 'functions', 'serve', '--env-file', generatedEnvPath], {
-  cwd: repoRoot,
-  stdio: 'inherit',
-  env: process.env,
-})
+const children = [
+  spawn('./scripts/start-cloudflare-workers.sh', [], {
+    cwd: repoRoot,
+    stdio: 'inherit',
+    env: { ...process.env, CLOUDFLARE_WORKERS_EXTRA_ENV_FILE: generatedEnvPath },
+  }),
+  spawn('bun', ['scripts/supabase-worktree.ts', 'functions', 'serve', '--env-file', generatedTriggersEnvPath], {
+    cwd: repoRoot,
+    stdio: 'inherit',
+    env: process.env,
+  }),
+]
 
-let childStarted = false
+let childrenStarted = false
 
 try {
-  await waitForFunctionsReady(functionsReadyTimeoutMs)
-  childStarted = true
+  await waitForBackendReady(backendReadyTimeoutMs)
+  childrenStarted = true
 }
 finally {
-  if (!childStarted)
-    await stopChildProcess(child)
+  if (!childrenStarted)
+    await Promise.all(children.map(child => stopChildProcess(child)))
 }
 
 if (env.PLAYWRIGHT_READY_FILE) {
@@ -205,7 +231,8 @@ const signalHandlers = new Map<NodeJS.Signals, () => void>()
 
 function forwardSignal(signal: NodeJS.Signals) {
   const handler = () => {
-    child.kill(signal)
+    for (const child of children)
+      child.kill(signal)
   }
   signalHandlers.set(signal, handler)
   process.on(signal, handler)
@@ -214,12 +241,16 @@ function forwardSignal(signal: NodeJS.Signals) {
 forwardSignal('SIGINT')
 forwardSignal('SIGTERM')
 
-child.on('exit', (code, signal) => {
-  if (signal) {
-    for (const [registeredSignal, handler] of signalHandlers)
-      process.off(registeredSignal, handler)
-    process.kill(process.pid, signal)
-    return
-  }
-  process.exit(code ?? 0)
-})
+// Either process exiting ends the backend: stop the other one and exit the same way.
+for (const child of children) {
+  child.on('exit', async (code, signal) => {
+    await Promise.all(children.filter(other => other !== child).map(other => stopChildProcess(other)))
+    if (signal) {
+      for (const [registeredSignal, handler] of signalHandlers)
+        process.off(registeredSignal, handler)
+      process.kill(process.pid, signal)
+      return
+    }
+    process.exit(code ?? 0)
+  })
+}

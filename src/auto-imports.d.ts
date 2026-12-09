@@ -14,6 +14,7 @@ declare global {
   const EffectScope: typeof import('vue').EffectScope
   const RBAC_ORG_ROLE_I18N_KEYS: typeof import('./stores/organization').RBAC_ORG_ROLE_I18N_KEYS
   const RELEASE_LIVE_POLL_INTERVAL_MS: typeof import('./composables/useReleaseLive').RELEASE_LIVE_POLL_INTERVAL_MS
+  const TABBAR_KEYS: typeof import('./composables/useNativeChrome').TABBAR_KEYS
   const WEBHOOK_EVENT_TYPES: typeof import('./stores/webhooks').WEBHOOK_EVENT_TYPES
   const asyncComputed: typeof import('@vueuse/core').asyncComputed
   const autoResetRef: typeof import('@vueuse/core').autoResetRef
@@ -144,6 +145,7 @@ declare global {
   const unrefElement: typeof import('@vueuse/core').unrefElement
   const until: typeof import('@vueuse/core').until
   const useActiveElement: typeof import('@vueuse/core').useActiveElement
+  const useAnchorPlacement: typeof import('./composables/useAnchorPopover').useAnchorPlacement
   const useAnchorPopover: typeof import('./composables/useAnchorPopover').useAnchorPopover
   const useAnimate: typeof import('@vueuse/core').useAnimate
   const useAppDetailStore: typeof import('./stores/appDetail').useAppDetailStore
@@ -376,7 +378,7 @@ declare global {
   export type { Component, Slot, Slots, ComponentPublicInstance, ComputedRef, DirectiveBinding, ExtractDefaultPropTypes, ExtractPropTypes, ExtractPublicPropTypes, InjectionKey, PropType, Ref, ShallowRef, MaybeRef, MaybeRefOrGetter, VNode, WritableComputedRef } from 'vue'
   import('vue')
   // @ts-ignore
-  export type { UseAnchorPopoverOptions } from './composables/useAnchorPopover'
+  export type { UseAnchorPlacementOptions, UseAnchorPopoverOptions } from './composables/useAnchorPopover'
   import('./composables/useAnchorPopover')
   // @ts-ignore
   export type { BuildRequestRow, BuildCardLoadContext } from './composables/useBuildCardStats'
@@ -426,6 +428,7 @@ declare module 'vue' {
     readonly EffectScope: UnwrapRef<typeof import('vue')['EffectScope']>
     readonly RBAC_ORG_ROLE_I18N_KEYS: UnwrapRef<typeof import('./stores/organization')['RBAC_ORG_ROLE_I18N_KEYS']>
     readonly RELEASE_LIVE_POLL_INTERVAL_MS: UnwrapRef<typeof import('./composables/useReleaseLive')['RELEASE_LIVE_POLL_INTERVAL_MS']>
+    readonly TABBAR_KEYS: UnwrapRef<typeof import('./composables/useNativeChrome')['TABBAR_KEYS']>
     readonly WEBHOOK_EVENT_TYPES: UnwrapRef<typeof import('./stores/webhooks')['WEBHOOK_EVENT_TYPES']>
     readonly asyncComputed: UnwrapRef<typeof import('@vueuse/core')['asyncComputed']>
     readonly autoResetRef: UnwrapRef<typeof import('@vueuse/core')['autoResetRef']>
@@ -474,7 +477,6 @@ declare module 'vue' {
     readonly isAdminRole: UnwrapRef<typeof import('./stores/organization')['isAdminRole']>
     readonly isDefined: UnwrapRef<typeof import('@vueuse/core')['isDefined']>
     readonly isNativeChromeEnabled: UnwrapRef<typeof import('./composables/useNativeChrome')['isNativeChromeEnabled']>
-    readonly isNavigationPathActive: UnwrapRef<typeof import('./composables/useAppNavigation')['isNavigationPathActive']>
     readonly isPendingOrganizationInvite: UnwrapRef<typeof import('./stores/organization')['isPendingOrganizationInvite']>
     readonly isProxy: UnwrapRef<typeof import('vue')['isProxy']>
     readonly isReactive: UnwrapRef<typeof import('vue')['isReactive']>
@@ -487,7 +489,6 @@ declare module 'vue' {
     readonly markRaw: UnwrapRef<typeof import('vue')['markRaw']>
     readonly nativeNavbarSegmentsSupported: UnwrapRef<typeof import('./composables/useNativeChrome')['nativeNavbarSegmentsSupported']>
     readonly nextTick: UnwrapRef<typeof import('vue')['nextTick']>
-    readonly normalizeNavigationPath: UnwrapRef<typeof import('./composables/useAppNavigation')['normalizeNavigationPath']>
     readonly onActivated: UnwrapRef<typeof import('vue')['onActivated']>
     readonly onBeforeMount: UnwrapRef<typeof import('vue')['onBeforeMount']>
     readonly onBeforeRouteLeave: UnwrapRef<typeof import('vue-router')['onBeforeRouteLeave']>
@@ -553,6 +554,7 @@ declare module 'vue' {
     readonly unrefElement: UnwrapRef<typeof import('@vueuse/core')['unrefElement']>
     readonly until: UnwrapRef<typeof import('@vueuse/core')['until']>
     readonly useActiveElement: UnwrapRef<typeof import('@vueuse/core')['useActiveElement']>
+    readonly useAnchorPlacement: UnwrapRef<typeof import('./composables/useAnchorPopover')['useAnchorPlacement']>
     readonly useAnchorPopover: UnwrapRef<typeof import('./composables/useAnchorPopover')['useAnchorPopover']>
     readonly useAnimate: UnwrapRef<typeof import('@vueuse/core')['useAnimate']>
     readonly useAppDetailStore: UnwrapRef<typeof import('./stores/appDetail')['useAppDetailStore']>

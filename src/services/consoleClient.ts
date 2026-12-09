@@ -108,11 +108,7 @@ export function createConsoleClient(options: { persistSession?: boolean } = {}) 
   const baseURL = resolveBaseURL()
   // Dev only: VITE_AUTH_API_HOST sends auth to another API (e.g. a local relay to our GoTrue).
   const authBaseURL = resolveConsoleApiBase((import.meta.env.VITE_AUTH_API_HOST as string | undefined) || baseURL)
-  const auth = createConsoleAuthClient({
-    baseURL: authBaseURL,
-    persistSession: options.persistSession,
-    signingKeyId: import.meta.env.VITE_AUTH_SIGNING_KEY_ID as string | undefined,
-  })
+  const auth = createConsoleAuthClient({ baseURL: authBaseURL, persistSession: options.persistSession })
 
   async function bearer(): Promise<string | null> {
     const { data } = await auth.getSession()

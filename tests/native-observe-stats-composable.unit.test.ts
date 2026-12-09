@@ -62,6 +62,7 @@ vi.mock('~/components/dashboard/lazyCharts', () => ({
   Line: defineComponent({ template: '<div data-stub="Line" />' }),
 }))
 vi.mock('~/components/InfoPopover.vue', () => ({ default: defineComponent({ template: '<div />' }) }))
+vi.mock('~/components/observe/ObserveViewSwitch.vue', () => ({ default: defineComponent({ template: '<div />' }) }))
 
 const { useNativeObserveStats } = await import('../src/composables/useNativeObserveStats.ts')
 const { default: ObserveNativePage } = await import('../src/pages/app/[app].observe.native.vue')

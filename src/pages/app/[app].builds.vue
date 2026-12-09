@@ -113,7 +113,7 @@ watchEffect(async () => {
   <div>
     <div v-if="app || isLoading">
       <div class="mt-0">
-        <div class="w-full h-full px-0 pt-6 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-8 lg:px-8 max-w-9xl max-h-fit">
+        <div class="w-full h-full px-0 pt-4 mx-auto mb-8 overflow-y-auto sm:px-6 lg:px-8 max-w-9xl max-h-fit">
           <BuildTable v-if="hasBuilds === false" :app-id="id" />
           <template v-else>
             <SectionIntro section="builds">

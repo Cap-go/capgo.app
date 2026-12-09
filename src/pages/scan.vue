@@ -3,11 +3,13 @@ import type { HttpResponse, PluginListenerHandle } from '@capacitor/core'
 import type { BarcodeScanErrorEvent, BarcodeScannedEvent, BarcodeScannerOptions } from '@capgo/camera-preview'
 import type { BundleInfo, DownloadEvent, DownloadOptions, StartPreviewSessionOptions } from '@capgo/capacitor-updater'
 import type { PreviewDeepLink } from '~/services/previewLinks'
+import { App } from '@capacitor/app'
 import { Clipboard } from '@capacitor/clipboard'
 import { Capacitor, CapacitorHttp } from '@capacitor/core'
 import { CameraPreview } from '@capgo/camera-preview'
 import { CapacitorUpdater } from '@capgo/capacitor-updater'
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { useEventListener, useMutationObserver, useResizeObserver } from '@vueuse/core'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -22,14 +24,25 @@ import IconPlay from '~icons/heroicons/play-20-solid'
 import IconQrCode from '~icons/heroicons/qr-code-20-solid'
 import IconRectangleStack from '~icons/heroicons/rectangle-stack-20-solid'
 import IconTrash from '~icons/heroicons/trash-20-solid'
+import { useNativeChrome } from '~/composables/useNativeChrome'
+import { cameraStopsSettled, queueCameraStop, setCameraPreviewOwner } from '~/services/cameraPreviewStops'
+import { useConsole } from '~/services/console'
 import { buildChannelPreviewLatestOptions, normalizeScannedPreviewValue, parsePreviewDeepLink } from '~/services/previewLinks'
 import { useDisplayStore } from '~/stores/display'
+import { useMainStore } from '~/stores/main'
 import { buildChannelPreviewSubdomain, buildPreviewSubdomain, parsePreviewHostname } from '../../shared/preview-subdomain.ts'
 
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const displayStore = useDisplayStore()
+const main = useMainStore()
+// Preview is a tab of the native app: signed-in users keep the tabbar here (this page draws
+// its own header, so no native navbar). Guests, e.g. a preview link opened before sign-in,
+// get the standalone page with its back button.
+const signedIn = ref(!!main.auth)
+const showTabbar = computed(() => Capacitor.isNativePlatform() && signedIn.value)
+useNativeChrome({ navbar: false, enabled: showTabbar, darkSurface: true })
 
 const isNativePlatform = Capacitor.isNativePlatform()
 const isScanning = ref(false)
@@ -412,9 +425,75 @@ async function cancelPreviewLoad() {
     await startScanner()
 }
 
+// Guest routes skip the auth guard, so a cold deep link has not loaded the session yet.
+// The scanner waits for it before measuring its frame: signing in changes the header and
+// bottom padding, and the native camera preview keeps the coordinates it started with.
+let sessionReady: Promise<void> = Promise.resolve()
+// Set on unmount so a late mount handler never drives the shared native camera.
+let disposed = false
+// Each start gets a token; stopping or a newer start invalidates it, so an
+// outdated start never touches the camera once it resumes.
+let scannerRun = 0
+let scannerStarting = false
+// A stalled token refresh must not hold the camera back: after this wait the page keeps
+// the guest layout (a late answer is ignored so the frame does not move under the camera).
+const SESSION_WAIT_MS = 3000
+async function resolveSession() {
+  if (signedIn.value)
+    return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timedOut = new Promise<null>((resolve) => {
+    timer = setTimeout(resolve, SESSION_WAIT_MS, null)
+  })
+  try {
+    const result = await Promise.race([useConsole().auth.getSession(), timedOut])
+    signedIn.value = !!result?.data.session
+    if (signedIn.value)
+      displayStore.defaultBack = '/apps'
+  }
+  catch {}
+  finally {
+    clearTimeout(timer)
+  }
+  await nextTick()
+}
+
+// Escape answers "No" on the preview confirmation. Signed in, the native chrome turns
+// Android Back into Escape; guests have no chrome, so Back gets its own listener while
+// the confirmation is open (any listener replaces Capacitor's default history.back()).
+useEventListener(window, 'keydown', (event: KeyboardEvent) => {
+  if (event.key === 'Escape' && pendingPreviewLoad.value)
+    void cancelPreviewLoad()
+})
+
+let guestBackHandle: PluginListenerHandle | null = null
+let guestBackToken = 0
+function releaseGuestBack() {
+  guestBackToken++
+  void guestBackHandle?.remove()
+  guestBackHandle = null
+}
+watch(() => Capacitor.getPlatform() === 'android' && !showTabbar.value && !!pendingPreviewLoad.value, async (needed) => {
+  releaseGuestBack()
+  if (!needed)
+    return
+  const token = guestBackToken
+  const handle = await App.addListener('backButton', () => void cancelPreviewLoad())
+  // The confirmation can close while the listener is being added.
+  if (token === guestBackToken)
+    guestBackHandle = handle
+  else
+    void handle.remove()
+})
+onUnmounted(releaseGuestBack)
+
 onMounted(async () => {
   displayStore.NavTitle = t('2fa-step-scan-qr')
-  displayStore.defaultBack = '/login'
+  displayStore.defaultBack = main.auth ? '/apps' : '/login'
+  sessionReady = resolveSession()
+  await sessionReady
+  if (disposed)
+    return
   debugLog('scan page mounted', { isNativePlatform, previewQuery: route.query.preview })
 
   const previewLink = Array.isArray(route.query.preview) ? route.query.preview[0] : route.query.preview
@@ -433,10 +512,13 @@ onMounted(async () => {
     return
   }
   await refreshSavedPreviews(true)
+  if (disposed)
+    return
   await startScanner()
 })
 
 onUnmounted(async () => {
+  disposed = true
   debugLog('scan page unmounting')
   await stopScanner(true)
   await removeDownloadListener()
@@ -646,9 +728,9 @@ function getScannerDiagnostics() {
   }
 }
 
+const cameraPreviewOwner = Symbol('scan-page')
 function setCameraPreviewActive(active: boolean) {
-  document.documentElement.classList.toggle('camera-preview-active', active)
-  document.body.classList.toggle('camera-preview-active', active)
+  setCameraPreviewOwner(cameraPreviewOwner, active)
 }
 
 function waitForPaint() {
@@ -674,9 +756,53 @@ function getScannerFrame() {
   }
 }
 
+// The camera preview keeps the coordinates it started with. If the frame moves
+// later (native tabbar inset applied, rotation), restart it at the new place.
+let previewFrame: ReturnType<typeof getScannerFrame> | null = null
+let relayoutTimer: ReturnType<typeof setTimeout> | undefined
+// Bumped by any action that takes over the scanner (e.g. a manual URL), so a
+// relayout restart still waiting on its stop gives up instead of restarting.
+let relayoutRestart = 0
+function cancelRelayoutRestart() {
+  clearTimeout(relayoutTimer)
+  relayoutRestart++
+}
+function checkPreviewFrame() {
+  clearTimeout(relayoutTimer)
+  relayoutTimer = setTimeout(async () => {
+    // A start still waiting on permission or its first frame re-checks when it ends.
+    if (disposed || scannerStarting || !cameraPreviewStarted || !previewFrame || isHandlingBarcode)
+      return
+    let current: ReturnType<typeof getScannerFrame>
+    try {
+      current = getScannerFrame()
+    }
+    catch {
+      return
+    }
+    const moved = (['x', 'y', 'width', 'height'] as const).some(key => Math.abs(current[key] - previewFrame![key]) > 2)
+    if (!moved)
+      return
+    debugLog('scanner frame moved, restarting preview', { from: previewFrame, to: current })
+    const restart = ++relayoutRestart
+    await stopScanner(true)
+    if (disposed || restart !== relayoutRestart)
+      return
+    await startScanner({ preserveManualUrl: true })
+  }, 150)
+}
+if (isNativePlatform) {
+  useResizeObserver(scannerFrameRef, checkPreviewFrame)
+  useEventListener(window, 'resize', checkPreviewFrame)
+  useMutationObserver(document.documentElement, checkPreviewFrame, { attributes: true, attributeFilter: ['style', 'class'] })
+}
+onUnmounted(() => clearTimeout(relayoutTimer))
+
 async function stopScanner(force = false, options: { keepHandlingBarcode?: boolean } = {}) {
   const keepHandlingBarcode = options.keepHandlingBarcode ?? false
   debugLog('stopScanner called', { cameraPreviewStarted, force, isScanning: isScanning.value, keepHandlingBarcode })
+  scannerRun++
+  scannerStarting = false
   clearBarcodeWatchdog()
 
   if (!cameraPreviewStarted && !force) {
@@ -689,23 +815,26 @@ async function stopScanner(force = false, options: { keepHandlingBarcode?: boole
     return
   }
 
-  try {
-    await CameraPreview.stopBarcodeScanner()
-    debugLog('native barcode scanner stopped')
-  }
-  catch (error) {
-    debugWarn('failed to stop barcode scanner', error)
-  }
+  await queueCameraStop(async () => {
+    try {
+      await CameraPreview.stopBarcodeScanner()
+      debugLog('native barcode scanner stopped')
+    }
+    catch (error) {
+      debugWarn('failed to stop barcode scanner', error)
+    }
 
-  try {
-    await CameraPreview.stop({ force: true })
-    debugLog('camera preview stopped')
-  }
-  catch (error) {
-    debugWarn('failed to stop camera preview', error)
-  }
+    try {
+      await CameraPreview.stop({ force: true })
+      debugLog('camera preview stopped')
+    }
+    catch (error) {
+      debugWarn('failed to stop camera preview', error)
+    }
+  })
 
   cameraPreviewStarted = false
+  previewFrame = null
   isScanning.value = false
   setCameraPreviewActive(false)
   await removeScannerListeners()
@@ -714,18 +843,24 @@ async function stopScanner(force = false, options: { keepHandlingBarcode?: boole
   debugLog('scanner state cleared')
 }
 
-async function startScanner() {
+async function startScanner(options: { preserveManualUrl?: boolean } = {}) {
   if (!isNativePlatform) {
     debugLog('startScanner ignored on web platform')
     statusMessage.value = scanMessage('scan-web-camera-unavailable')
     return
   }
+  await sessionReady
+  if (disposed)
+    return
 
   if (isScanning.value || isLoading.value) {
     debugLog('startScanner ignored because scanner is busy', { isScanning: isScanning.value, isLoading: isLoading.value })
     return
   }
 
+  const run = ++scannerRun
+  const stale = () => disposed || run !== scannerRun
+  scannerStarting = true
   try {
     debugLog('starting scanner')
     isScanning.value = true
@@ -733,10 +868,13 @@ async function startScanner() {
     errorMessage.value = null
     statusMessage.value = null
     scannedUrl.value = ''
-    manualUrl.value = ''
+    if (!options.preserveManualUrl)
+      manualUrl.value = ''
     window.scrollTo(0, 0)
 
     await nextTick()
+    if (stale())
+      return
     const frame = getScannerFrame()
     debugLog('scanner frame measured', frame)
 
@@ -781,12 +919,24 @@ async function startScanner() {
       debugWarn('barcode scan error event', message)
     })
     debugLog('barcode listeners attached')
+    if (stale()) {
+      await removeScannerListeners()
+      return
+    }
 
     cameraPreviewStarted = true
     setCameraPreviewActive(true)
     debugLog('camera preview transparency enabled')
     await waitForPaint()
+    // Another page may still be stopping the shared camera.
+    await cameraStopsSettled()
+    if (stale())
+      return
 
+    // Measure again right before starting: the native chrome may have changed the
+    // bottom inset while listeners were attached.
+    Object.assign(frame, getScannerFrame())
+    previewFrame = { ...frame }
     const startResult = await CameraPreview.start({
       ...frame,
       aspectMode: 'cover',
@@ -795,6 +945,9 @@ async function startScanner() {
       position: 'rear',
       toBack: true,
     })
+    // A stop or a newer start during the wait owns the camera now.
+    if (stale())
+      return
     debugLog('camera preview started', {
       diagnostics: getScannerDiagnostics(),
       startResult,
@@ -804,10 +957,17 @@ async function startScanner() {
     debugLog('starting native barcode scanner', barcodeScannerOptions)
     await CameraPreview.startBarcodeScanner(barcodeScannerOptions)
     debugLog('native barcode scanner started')
+    if (stale())
+      return
     startBarcodeWatchdog(startResult)
+    scannerStarting = false
+    // The frame may have moved while the camera was starting.
+    checkPreviewFrame()
   }
   catch (error) {
     debugWarn('failed to start scanner', error)
+    if (stale())
+      return
     errorMessage.value = scanMessage('scan-camera-start-failed')
     await stopScanner(true)
   }
@@ -1281,30 +1441,40 @@ async function submitManualUrl() {
     return
   }
 
+  // Take the scanner over and keep what was submitted: a pending relayout
+  // restart would otherwise clear the field while the stop below runs.
+  cancelRelayoutRestart()
+  const submittedUrl = normalizedManualUrl.value
+  const previewLink = manualPreviewLink.value
+  const previewPayloadUrl = manualPreviewPayloadUrl.value
   errorMessage.value = null
   statusMessage.value = null
-  scannedUrl.value = normalizedManualUrl.value
+  scannedUrl.value = submittedUrl
 
   if (isScanning.value || cameraPreviewStarted)
     await stopScanner(true)
 
-  if (manualPreviewLink.value) {
-    await startPreviewLink(manualPreviewLink.value)
+  if (previewLink) {
+    await startPreviewLink(previewLink)
     return
   }
 
-  if (manualPreviewPayloadUrl.value) {
-    await startPreviewPayload(manualPreviewPayloadUrl.value)
+  if (previewPayloadUrl) {
+    await startPreviewPayload(previewPayloadUrl)
     return
   }
 
   if (!isNativePlatform) {
-    toast.success(t('scan-opening', { name: new URL(normalizedManualUrl.value).host }))
-    window.location.assign(normalizedManualUrl.value)
+    // Only ever navigate to an http(s) URL, re-checked here at the redirect itself.
+    const target = parseSafeUrl(submittedUrl)
+    if (target?.protocol !== 'https:' && target?.protocol !== 'http:')
+      return
+    toast.success(t('scan-opening', { name: target.host }))
+    window.location.assign(target.href)
     return
   }
 
-  await downloadUpdate(normalizedManualUrl.value)
+  await downloadUpdate(submittedUrl)
 }
 
 async function retryScanning() {
@@ -1319,12 +1489,12 @@ async function retryScanning() {
 }
 
 async function goBack() {
-  if (window.history.length > 1) {
+  if (router.options.history.state.back) {
     await router.back()
     return
   }
 
-  await router.push('/login')
+  await router.replace(signedIn.value ? '/apps' : '/login')
 }
 </script>
 
@@ -1339,9 +1509,15 @@ async function goBack() {
       class="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_center,transparent_42%,rgba(2,6,23,0.72)_100%)]"
     />
 
-    <div class="relative z-10 mx-auto flex h-dvh w-full max-w-md flex-col px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-[max(0.75rem,env(safe-area-inset-top))]">
+    <div
+      class="relative z-10 mx-auto flex h-dvh w-full max-w-md flex-col px-4 pt-[max(0.75rem,env(safe-area-inset-top))]"
+      :class="showTabbar ? 'pb-[calc(var(--overlay-inset-bottom)+1rem)]' : 'pb-[max(1rem,env(safe-area-inset-bottom))]'"
+    >
       <header class="grid shrink-0 grid-cols-[2.75rem_1fr_2.75rem] items-center">
+        <!-- With the tabbar the other tabs are one tap away, so no back button. -->
+        <span v-if="showTabbar" aria-hidden="true" />
         <button
+          v-else
           type="button"
           class="inline-flex h-11 w-11 items-center justify-center rounded-full bg-black/35 text-white backdrop-blur-sm transition-opacity active:opacity-70"
           :aria-label="t('go-back')"
@@ -1350,7 +1526,7 @@ async function goBack() {
           <IconArrowLeft class="h-5 w-5" />
         </button>
         <h1 class="truncate text-center text-base font-semibold text-white">
-          {{ t('2fa-step-scan-qr') }}
+          {{ showTabbar ? t('test-preview') : t('2fa-step-scan-qr') }}
         </h1>
       </header>
 

@@ -54,8 +54,8 @@ watchEffect(async () => {
   <div>
     <div v-if="app || isLoading">
       <div class="mt-0">
-        <div class="w-full h-full px-0 pt-6 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-8 lg:px-8 max-w-9xl max-h-fit">
-          <SectionIntro section="channels" hide-explanation />
+        <div class="w-full h-full px-0 pt-4 mx-auto mb-8 overflow-y-auto sm:px-6 lg:px-8 max-w-9xl max-h-fit">
+          <SectionIntro section="channels" />
           <div class="flex flex-col overflow-hidden overflow-y-auto bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
             <ChannelTable :app-id="id" />
           </div>

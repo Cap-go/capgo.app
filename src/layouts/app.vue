@@ -1,18 +1,23 @@
 <script setup lang="ts">
+import type { RouteLocationRaw } from 'vue-router'
 import type { Tab } from '~/components/comp_def'
+import type { SectionSubNavGroup } from '~/utils/sectionSubNav'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import PaymentRequiredModal from '~/components/PaymentRequiredModal.vue'
+import SectionSubNav from '~/components/SectionSubNav.vue'
 import Tabs from '~/components/Tabs.vue'
 import UnpaidState from '~/components/UnpaidState.vue'
+import { isNativeChromeEnabled, nativeNavbarSegmentsSupported } from '~/composables/useNativeChrome'
 import { appSettingsTabs } from '~/constants/appSettingsTabs'
 import { appTabs as baseAppTabs } from '~/constants/appTabs'
 import { buildTabs } from '~/constants/buildTabs'
 import { bundleTabs } from '~/constants/bundleTabs'
 import { channelTabs } from '~/constants/channelTabs'
 import { deviceTabs } from '~/constants/deviceTabs'
-import { observeTabs, observeViewTabs } from '~/constants/observeTabs'
+import { notificationTabs } from '~/constants/notificationTabs'
+import { observeTabs } from '~/constants/observeTabs'
 import { useOrganizationStore } from '~/stores/organization'
 
 const { t } = useI18n()
@@ -152,7 +157,7 @@ const isOnSettingsPage = computed(() => {
 // the org is unpaid, which never explains why. On those routes the layout shows
 // a clear unpaid state instead: it names the reason and links to the plans page.
 const isUnpaidStateRoute = computed(() => {
-  return /^\/app\/[^/]+\/(?:bundles|channels|devices|builds|notifications)\/?$/.test(route.path)
+  return /^\/app\/[^/]+\/(?:bundles|channels|devices|builds|notifications(?:\/(?:broadcasts|api))?)\/?$/.test(route.path)
 })
 
 // Replace the page with the unpaid state when the org is unpaid and the route
@@ -223,6 +228,8 @@ const appSectionType = computed(() => {
     return 'settings'
   if (/^\/app\/[^/]+\/builds(?:\/|$)/.test(route.path))
     return 'builds'
+  if (/^\/app\/[^/]+\/notifications(?:\/|$)/.test(route.path))
+    return 'notifications'
   return null
 })
 
@@ -239,6 +246,8 @@ const secondaryTabBasePath = computed(() => {
     return `/app/${appRouteSegment.value}/settings`
   if (secondaryTabType.value === 'builds')
     return `/app/${appRouteSegment.value}/builds`
+  if (secondaryTabType.value === 'notifications')
+    return `/app/${appRouteSegment.value}/notifications`
   return ''
 })
 
@@ -250,6 +259,7 @@ const tabsConfig: Record<string, Tab[]> = {
   observe: observeTabs,
   settings: appSettingsTabs,
   builds: buildTabs,
+  notifications: notificationTabs,
 }
 
 // Generate secondary tabs with full paths for the current resource or app section
@@ -318,34 +328,31 @@ const activeSecondaryTab = computed(() => {
   return tab?.key ?? secondaryTabBasePath.value
 })
 
-function handleTab(key: string) {
-  router.push(key)
-}
-
-// Third row: views inside an Observe page (?view=), e.g. Native > Actions.
-const observePage = computed(() => route.path.match(/^\/app\/[^/]+\/observe\/([^/]+)/)?.[1] ?? '')
-const tertiaryTabs = computed<Tab[]>(() => (observeViewTabs[observePage.value] ?? []).map(tab => ({
-  ...tab,
-  key: `${route.path}?view=${tab.key}`,
-})))
-const activeTertiaryTab = computed(() => {
-  const views = observeViewTabs[observePage.value] ?? []
-  const requested = typeof route.query.view === 'string' ? route.query.view : ''
-  const view = views.some(tab => tab.key === requested) ? requested : views[0]?.key
-  return view ? `${route.path}?view=${view}` : ''
+const secondaryGroups = computed<SectionSubNavGroup[]>(() => {
+  if (secondaryTabs.value.length === 0 || !secondaryTabType.value)
+    return []
+  return [{
+    id: secondaryTabType.value,
+    label: secondaryTabType.value,
+    items: secondaryTabs.value,
+  }]
 })
 
-function handleTertiaryTab(key: string) {
-  const view = new URLSearchParams(key.split('?')[1] ?? '').get('view') ?? undefined
-  void router.replace({ query: { ...route.query, view } })
+// Native back goes up a level (to Apps), not through each sibling tab visited.
+function navigateSibling(location: RouteLocationRaw) {
+  void (isNativeChromeEnabled ? router.replace(location) : router.push(location))
+}
+
+function handleTab(key: string) {
+  navigateSibling(key)
 }
 
 // Keep the selected period when moving between Observe tabs.
 function handleSecondaryTab(key: string) {
   if (appSectionType.value === 'observe' && route.query.days)
-    router.push({ path: key, query: { days: route.query.days } })
+    navigateSibling({ path: key, query: { days: route.query.days } })
   else
-    router.push(key)
+    navigateSibling(key)
 }
 </script>
 
@@ -357,39 +364,47 @@ function handleSecondaryTab(key: string) {
       :secondary-tabs="secondaryTabs"
       :secondary-active-tab="activeSecondaryTab"
       no-wrap
-      :tertiary-tabs="tertiaryTabs"
-      :tertiary-active-tab="activeTertiaryTab"
       @update:active-tab="handleTab"
       @update:secondary-active-tab="handleSecondaryTab"
-      @update:tertiary-active-tab="handleTertiaryTab"
     />
-    <main class="relative flex flex-1 w-full min-h-0 mt-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40">
-      <div v-if="appOrganizationError" data-test="app-org-resolve-error" role="alert" class="flex flex-col items-center justify-center flex-1 gap-3 px-6 py-12 text-center">
-        <p class="text-sm text-rose-700 dark:text-rose-300">
-          {{ appOrganizationError }}
-        </p>
-        <button
-          type="button"
-          data-test="app-org-resolve-retry"
-          class="px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-md hover:bg-indigo-700"
-          @click="retryAppOrganizationResolution"
-        >
-          {{ t('retry') }}
-        </button>
-      </div>
-      <div v-else-if="showUnpaidState" data-native-scroll class="flex-1 w-full min-h-0 mx-auto overflow-y-auto">
-        <UnpaidState />
-      </div>
-      <template v-else>
-        <div
-          data-native-scroll
-          class="flex-1 w-full min-h-0 mx-auto"
-          :class="showPaymentOverlay ? 'overflow-hidden blur-sm pointer-events-none select-none' : 'overflow-y-auto'"
-        >
-          <RouterView class="w-full" />
+    <div class="flex flex-1 flex-col md:flex-row w-full min-h-0 mt-0 overflow-hidden bg-slate-50 dark:bg-slate-800/40">
+      <SectionSubNav
+        v-if="secondaryGroups.length > 0 && !nativeNavbarSegmentsSupported && !appOrganizationError && !showUnpaidState"
+        :groups="secondaryGroups"
+        :active-key="activeSecondaryTab"
+        :label="secondaryTabType ? t(secondaryTabType) : t('pages')"
+        width-class="md:w-44 lg:w-48"
+        data-test="app-section-subnav"
+        @select="handleSecondaryTab"
+      />
+      <main class="relative flex flex-1 min-w-0 min-h-0 overflow-hidden">
+        <div v-if="appOrganizationError" data-test="app-org-resolve-error" role="alert" class="flex flex-col items-center justify-center flex-1 gap-3 px-6 py-12 text-center">
+          <p class="text-sm text-rose-700 dark:text-rose-300">
+            {{ appOrganizationError }}
+          </p>
+          <button
+            type="button"
+            data-test="app-org-resolve-retry"
+            class="px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-md hover:bg-indigo-700"
+            @click="retryAppOrganizationResolution"
+          >
+            {{ t('retry') }}
+          </button>
         </div>
-        <PaymentRequiredModal v-if="showPaymentOverlay" />
-      </template>
-    </main>
+        <div v-else-if="showUnpaidState" data-native-scroll class="flex-1 w-full min-h-0 mx-auto overflow-y-auto">
+          <UnpaidState />
+        </div>
+        <template v-else>
+          <div
+            data-native-scroll
+            class="flex-1 w-full min-h-0 mx-auto"
+            :class="showPaymentOverlay ? 'overflow-hidden blur-sm pointer-events-none select-none' : 'overflow-y-auto'"
+          >
+            <RouterView class="w-full" />
+          </div>
+          <PaymentRequiredModal v-if="showPaymentOverlay" />
+        </template>
+      </main>
+    </div>
   </div>
 </template>

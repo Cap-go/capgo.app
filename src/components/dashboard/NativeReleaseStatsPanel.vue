@@ -176,7 +176,7 @@ function formatDay(value: string | null) {
 
 <template>
   <section class="flex flex-col gap-4" data-testid="native-release-stats">
-    <PageHeader :title="t('native-release-stats-title')" :description="t('native-release-stats-help')">
+    <PageHeader size="section" :title="t('native-release-stats-title')" :help="t('native-release-stats-help')">
       <template #badges>
         <span
           v-if="forceDemo"

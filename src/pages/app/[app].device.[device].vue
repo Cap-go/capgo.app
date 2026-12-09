@@ -14,6 +14,7 @@ import IconDown from '~icons/material-symbols/keyboard-arrow-down-rounded'
 import ChangelogUpdateBadge from '~/components/changelog/ChangelogUpdateBadge.vue'
 import ChannelOverrideRetentionNotice from '~/components/ChannelOverrideRetentionNotice.vue'
 import EmptyState from '~/components/EmptyState.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import { useDeviceDataCollection } from '~/composables/useDeviceDataCollection'
 import { useDeviceUpdateFormat } from '~/composables/useDeviceUpdateFormat'
 import { getConsoleApiHost, useConsole } from '~/services/console'
@@ -473,145 +474,148 @@ async function copyCurlCommand() {
 <template>
   <div>
     <PageLoader v-if="isLoading" />
-    <div v-else-if="device" id="devices" class="mt-0 md:mt-8">
-      <div class="w-full h-full px-0 pt-0 mx-auto mb-8 sm:px-6 md:pt-8 lg:px-8 max-w-9xl max-h-fit">
+    <div v-else-if="device" id="devices">
+      <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 sm:px-6 lg:px-8 max-w-9xl max-h-fit">
         <div v-if="collection.plugin_version && device.plugin_version === '0.0.0'" class="my-2 mr-auto ml-auto text-center text-white rounded-2xl border-8 bg-[#ef4444] w-fit border-[#ef4444]">
           {{ t('device-injected') }}
           <br>
           {{ t('device-injected-2') }}
         </div>
-        <div class="flex flex-col bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
-          <div class="px-4 py-4 border-b sm:px-6 border-slate-200 dark:border-slate-500" data-test="device-summary">
-            <p class="text-sm text-slate-700 dark:text-slate-200">
-              {{ deviceSummary }}
+        <PageHeader
+          :title="t('device')"
+          :help="t('devices-description')"
+          :help-label="t('section-intro-question-devices')"
+          docs-url="https://capgo.app/docs/webapp/devices/"
+        >
+          <template #badges>
+            <span class="px-2 py-0.5 text-xs font-medium rounded-full border border-slate-200 bg-white/80 text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300">
+              {{ deviceChannelName ? t('device-summary-channel', { channel: deviceChannelName }) : t('device-summary-no-channel') }}
+            </span>
+            <span v-if="device.updated_at" class="px-2 py-0.5 text-xs font-medium rounded-full border border-slate-200 bg-white/80 text-slate-600 dark:border-white/10 dark:bg-white/5 dark:text-slate-300" :title="formatDate(device.updated_at)">
+              {{ t('device-summary-last-seen', { time: formatDistanceToNow(device.updated_at) }) }}
+            </span>
+          </template>
+          <p class="mt-1 text-sm text-slate-500 dark:text-slate-400" data-test="device-summary">
+            {{ deviceSummary }}
+          </p>
+        </PageHeader>
+        <dl :key="reloadCount" class="-mx-4 sm:-mx-6 divide-y divide-slate-200 dark:divide-white/10">
+          <InfoRow :label="t('device-id')">
+            {{ device.device_id }}
+          </InfoRow>
+          <InfoRow v-if="device.custom_id" :label="t('custom-id')">
+            {{ device.custom_id }}
+          </InfoRow>
+          <InfoRow v-if="device.updated_at" :label="t('last-seen')">
+            {{ formatDate(device.updated_at) }}
+          </InfoRow>
+          <InfoRow v-if="collection.platform && device.platform" :label="t('platform')">
+            {{ device.platform }}
+          </InfoRow>
+          <InfoRow v-if="collection.plugin_version && device.plugin_version" :label="t('plugin-version')">
+            <span class="inline-flex flex-wrap items-center justify-end gap-2">
+              {{ device.plugin_version }}
+              <ChangelogUpdateBadge v-if="device.plugin_version !== '0.0.0'" product="updater" :current="device.plugin_version" show-notes />
+            </span>
+          </InfoRow>
+          <InfoRow v-if="device.version_name" :label="t('version')" is-link @click="openBundle()">
+            {{ device.version_name }}
+          </InfoRow>
+          <InfoRow v-if="collection.version_build && device.version_build" :label="t('version-builtin')">
+            {{ device.version_build }}
+          </InfoRow>
+          <InfoRow v-if="collection.os_version && device.os_version" :label="t('os-version')">
+            {{ device.os_version }}
+          </InfoRow>
+          <InfoRow v-if="collection.is_emulator && minVersion(device.plugin_version) && device.is_emulator != null" :label="t('is-emulator')">
+            {{ device.is_emulator ? t('yes') : t('no') }}
+          </InfoRow>
+          <InfoRow v-if="collection.is_prod && minVersion(device.plugin_version) && device.is_prod != null" :label="t('is-production-app')">
+            {{ device.is_prod ? t('yes') : t('no') }}
+          </InfoRow>
+          <InfoRow v-if="device.key_id" :label="t('public-key-prefix')">
+            {{ device.key_id }}
+          </InfoRow>
+          <InfoRow v-if="collection.country && device.country_code" :label="t('country')">
+            {{ device.country_code }}
+          </InfoRow>
+          <InfoRow v-if="device.default_channel" :label="t('default-channel')">
+            <div class="flex items-center gap-2">
+              <span class="font-medium text-gray-900 dark:text-white">
+                {{ device.default_channel }}
+              </span>
+              <IconExternalLink class="w-4 h-4 text-blue-600 cursor-pointer dark:text-blue-400" @click="openDefaultChannel()" />
+            </div>
+          </InfoRow>
+          <InfoRow :label="t('channel-link')">
+            <div class="flex flex-col items-end gap-1">
+              <div class="flex items-center gap-2">
+                <ChannelOverrideRetentionNotice />
+                <details ref="channelDropdown" class="relative d-dropdown d-dropdown-end" @click.stop>
+                  <summary class="d-btn d-btn-outline d-btn-sm">
+                    <span>{{ channelDevice?.name ?? t('none') }}</span>
+                    <IconDown class="w-4 h-4 ml-1 fill-current" />
+                  </summary>
+                  <ul class="absolute right-0 z-50 w-48 p-2 mt-1 bg-white shadow-lg top-full d-dropdown-content dark:bg-base-200 rounded-box">
+                    <li class="block px-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-600">
+                      <a
+                        class="block px-3 py-2 text-gray-900 dark:text-white"
+                        @click="onSelectChannel('none')"
+                      >
+                        {{ t('none') }}
+                      </a>
+                    </li>
+                    <li v-for="ch in channels" :key="ch.id" class="block px-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-600">
+                      <a
+                        class="block px-3 py-2 text-gray-900 dark:text-white"
+                        @click="onSelectChannel(ch.id.toString())"
+                      >
+                        {{ ch.name }}
+                      </a>
+                    </li>
+                  </ul>
+                </details>
+                <IconExternalLink v-if="channelDevice" class="w-4 h-4 text-blue-600 cursor-pointer dark:text-blue-400" @click="openChannel()" />
+              </div>
+              <span v-if="channelDevice" class="text-xs text-gray-500 dark:text-gray-400">
+                {{ t('overriding-default-channel') }}
+              </span>
+            </div>
+          </InfoRow>
+        </dl>
+
+        <!-- Debug API Section -->
+        <div class="overflow-hidden bg-white border shadow-xs rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+          <button
+            type="button"
+            class="flex items-center justify-between w-full px-6 py-4 transition-colors dark:hover:bg-slate-700/50 hover:bg-slate-50"
+            @click="showDebugSection = !showDebugSection"
+          >
+            <div class="flex items-center gap-2">
+              <IconCode class="w-5 h-5 text-slate-600 dark:text-slate-300" />
+              <span class="font-medium text-slate-700 dark:text-slate-200">{{ t('debug-api-request') }}</span>
+            </div>
+            <IconDown
+              class="w-5 h-5 transition-transform text-slate-600 dark:text-slate-300"
+              :class="{ 'rotate-180': showDebugSection }"
+            />
+          </button>
+
+          <div v-if="showDebugSection" class="px-6 pb-4">
+            <div class="relative">
+              <pre class="p-4 overflow-x-auto text-sm rounded-lg bg-slate-900 text-slate-100"><code>{{ getCurlCommand() }}</code></pre>
+              <button
+                type="button"
+                class="absolute p-2 transition-colors rounded top-2 right-2 hover:bg-slate-700"
+                :title="t('copy-curl')"
+                @click="copyCurlCommand"
+              >
+                <IconCopy class="w-4 h-4 text-slate-300" />
+              </button>
+            </div>
+            <p class="mt-2 text-sm text-slate-600 dark:text-slate-400">
+              {{ t('debug-api-description') }}
             </p>
-            <div class="flex flex-wrap gap-2 mt-2 text-xs font-medium">
-              <span class="px-2 py-1 rounded-md bg-slate-100 text-slate-700 dark:bg-slate-900 dark:text-slate-200">
-                {{ deviceChannelName ? t('device-summary-channel', { channel: deviceChannelName }) : t('device-summary-no-channel') }}
-              </span>
-              <span v-if="device.updated_at" class="px-2 py-1 rounded-md bg-slate-100 text-slate-700 dark:bg-slate-900 dark:text-slate-200" :title="formatDate(device.updated_at)">
-                {{ t('device-summary-last-seen', { time: formatDistanceToNow(device.updated_at) }) }}
-              </span>
-            </div>
-          </div>
-          <dl :key="reloadCount" class="divide-y divide-slate-200 dark:divide-slate-500">
-            <InfoRow :label="t('device-id')">
-              {{ device.device_id }}
-            </InfoRow>
-            <InfoRow v-if="device.custom_id" :label="t('custom-id')">
-              {{ device.custom_id }}
-            </InfoRow>
-            <InfoRow v-if="device.updated_at" :label="t('last-seen')">
-              {{ formatDate(device.updated_at) }}
-            </InfoRow>
-            <InfoRow v-if="collection.platform && device.platform" :label="t('platform')">
-              {{ device.platform }}
-            </InfoRow>
-            <InfoRow v-if="collection.plugin_version && device.plugin_version" :label="t('plugin-version')">
-              <span class="inline-flex flex-wrap items-center justify-end gap-2">
-                {{ device.plugin_version }}
-                <ChangelogUpdateBadge v-if="device.plugin_version !== '0.0.0'" product="updater" :current="device.plugin_version" show-notes />
-              </span>
-            </InfoRow>
-            <InfoRow v-if="device.version_name" :label="t('version')" is-link @click="openBundle()">
-              {{ device.version_name }}
-            </InfoRow>
-            <InfoRow v-if="collection.version_build && device.version_build" :label="t('version-builtin')">
-              {{ device.version_build }}
-            </InfoRow>
-            <InfoRow v-if="collection.os_version && device.os_version" :label="t('os-version')">
-              {{ device.os_version }}
-            </InfoRow>
-            <InfoRow v-if="collection.is_emulator && minVersion(device.plugin_version) && device.is_emulator != null" :label="t('is-emulator')">
-              {{ device.is_emulator ? t('yes') : t('no') }}
-            </InfoRow>
-            <InfoRow v-if="collection.is_prod && minVersion(device.plugin_version) && device.is_prod != null" :label="t('is-production-app')">
-              {{ device.is_prod ? t('yes') : t('no') }}
-            </InfoRow>
-            <InfoRow v-if="device.key_id" :label="t('public-key-prefix')">
-              {{ device.key_id }}
-            </InfoRow>
-            <InfoRow v-if="collection.country && device.country_code" :label="t('country')">
-              {{ device.country_code }}
-            </InfoRow>
-            <InfoRow v-if="device.default_channel" :label="t('default-channel')">
-              <div class="flex items-center gap-2">
-                <span class="font-medium text-gray-900 dark:text-white">
-                  {{ device.default_channel }}
-                </span>
-                <IconExternalLink class="w-4 h-4 text-blue-600 cursor-pointer dark:text-blue-400" @click="openDefaultChannel()" />
-              </div>
-            </InfoRow>
-            <InfoRow :label="t('channel-link')">
-              <div class="flex flex-col items-end gap-1">
-                <div class="flex items-center gap-2">
-                  <ChannelOverrideRetentionNotice />
-                  <details ref="channelDropdown" class="relative d-dropdown d-dropdown-end" @click.stop>
-                    <summary class="d-btn d-btn-outline d-btn-sm">
-                      <span>{{ channelDevice?.name ?? t('none') }}</span>
-                      <IconDown class="w-4 h-4 ml-1 fill-current" />
-                    </summary>
-                    <ul class="absolute right-0 z-50 w-48 p-2 mt-1 bg-white shadow-lg top-full d-dropdown-content dark:bg-base-200 rounded-box">
-                      <li class="block px-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-600">
-                        <a
-                          class="block px-3 py-2 text-gray-900 dark:text-white"
-                          @click="onSelectChannel('none')"
-                        >
-                          {{ t('none') }}
-                        </a>
-                      </li>
-                      <li v-for="ch in channels" :key="ch.id" class="block px-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-600">
-                        <a
-                          class="block px-3 py-2 text-gray-900 dark:text-white"
-                          @click="onSelectChannel(ch.id.toString())"
-                        >
-                          {{ ch.name }}
-                        </a>
-                      </li>
-                    </ul>
-                  </details>
-                  <IconExternalLink v-if="channelDevice" class="w-4 h-4 text-blue-600 cursor-pointer dark:text-blue-400" @click="openChannel()" />
-                </div>
-                <span v-if="channelDevice" class="text-xs text-gray-500 dark:text-gray-400">
-                  {{ t('overriding-default-channel') }}
-                </span>
-              </div>
-            </InfoRow>
-          </dl>
-
-          <!-- Debug API Section -->
-          <div class="border-t border-slate-300 dark:border-slate-700">
-            <button
-              type="button"
-              class="flex items-center justify-between w-full px-6 py-4 transition-colors dark:hover:bg-slate-700/50 hover:bg-slate-50"
-              @click="showDebugSection = !showDebugSection"
-            >
-              <div class="flex items-center gap-2">
-                <IconCode class="w-5 h-5 text-slate-600 dark:text-slate-300" />
-                <span class="font-medium text-slate-700 dark:text-slate-200">{{ t('debug-api-request') }}</span>
-              </div>
-              <IconDown
-                class="w-5 h-5 transition-transform text-slate-600 dark:text-slate-300"
-                :class="{ 'rotate-180': showDebugSection }"
-              />
-            </button>
-
-            <div v-if="showDebugSection" class="px-6 pb-4">
-              <div class="relative">
-                <pre class="p-4 overflow-x-auto text-sm rounded-lg bg-slate-900 text-slate-100"><code>{{ getCurlCommand() }}</code></pre>
-                <button
-                  type="button"
-                  class="absolute p-2 transition-colors rounded top-2 right-2 hover:bg-slate-700"
-                  :title="t('copy-curl')"
-                  @click="copyCurlCommand"
-                >
-                  <IconCopy class="w-4 h-4 text-slate-300" />
-                </button>
-              </div>
-              <p class="mt-2 text-sm text-slate-600 dark:text-slate-400">
-                {{ t('debug-api-description') }}
-              </p>
-            </div>
           </div>
         </div>
       </div>

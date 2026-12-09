@@ -9,6 +9,7 @@ import IconEmail from '~icons/heroicons/envelope'
 import IconName from '~icons/heroicons/user'
 import FormField from '~/components/forms/FormField.vue'
 import OrgCustomDomain from '~/components/OrgCustomDomain.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
 import { FunctionsHttpError } from '~/services/consoleClient'
@@ -309,15 +310,14 @@ async function copyOrganizationId() {
 
 <template>
   <div>
-    <div class="flex flex-col h-full pb-8 overflow-hidden overflow-y-auto bg-white border shadow-sm md:pb-0 max-h-fit grow md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
+    <div class="flex flex-col h-full pb-8 md:pb-0 max-h-fit grow">
       <form id="update-org" :key="currentOrganization?.gid ?? 'no-org'" novalidate @submit.prevent="onSubmit">
-        <div class="p-6 space-y-6">
-          <h2 class="mb-5 text-2xl font-bold dark:text-white text-slate-800">
-            {{ t('general-information') }}
-          </h2>
-          <div class="dark:text-gray-100">
-            {{ t('modify-org-info') }}
-          </div>
+        <div class="px-4 py-4 space-y-6 sm:px-0 md:py-0">
+          <PageHeader
+            :title="t('general-information')"
+            :help="t('modify-org-info')"
+            docs-url="https://capgo.app/docs/webapp/organization-system/"
+          />
           <section>
             <div class="flex items-center">
               <div class="mr-4">
@@ -404,7 +404,7 @@ async function copyOrganizationId() {
 
           <section
             v-if="supportChannelUrl && supportChannelType"
-            class="p-4 mt-6 border rounded-lg border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800/50"
+            class="p-4 mt-6 bg-white border rounded-xl shadow-xs border-slate-200 dark:border-white/10 dark:bg-slate-800/60"
           >
             <h3 class="text-base font-semibold text-slate-800 dark:text-white">
               {{ t('support-channel-title') }}

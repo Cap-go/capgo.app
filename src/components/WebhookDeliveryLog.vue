@@ -210,15 +210,12 @@ function formatJson(data: any): string {
             {{ filter.label }}
           </button>
         </div>
-        <button
-          type="button"
-          class="d-btn d-btn-ghost d-btn-sm ml-auto font-medium"
-          :disabled="isLoadingDeliveries"
+        <RefreshButton
+          size="sm"
+          class="ml-auto"
+          :loading="isLoadingDeliveries"
           @click="loadDeliveries"
-        >
-          <IconRefresh class="w-4 h-4" :class="[isLoadingDeliveries ? 'animate-spin' : '']" />
-          {{ t('refresh') }}
-        </button>
+        />
       </div>
 
       <!-- Content -->

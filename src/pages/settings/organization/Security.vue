@@ -8,12 +8,8 @@ import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import IconCheck from '~icons/heroicons/check-circle'
 import IconWarning from '~icons/heroicons/exclamation-triangle'
-import IconFingerprint from '~icons/heroicons/finger-print'
-import IconKey from '~icons/heroicons/key'
-import IconLock from '~icons/heroicons/lock-closed'
-import IconShield from '~icons/heroicons/shield-check'
-import IconUser from '~icons/heroicons/user'
 import SsoConfiguration from '~/components/organizations/SsoConfiguration.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { getCurrentPlanNameOrg, useConsole } from '~/services/console'
 import { FunctionsHttpError } from '~/services/consoleClient'
@@ -1050,14 +1046,13 @@ onMounted(async () => {
 
 <template>
   <div>
-    <div class="flex flex-col h-full pb-8 overflow-hidden overflow-y-auto bg-white border shadow-sm md:pb-0 max-h-fit grow md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-      <div class="p-6 space-y-6">
-        <h2 class="mb-5 text-2xl font-bold dark:text-white text-slate-800">
-          {{ t('security-settings') }}
-        </h2>
-        <div class="dark:text-gray-100">
-          {{ t('security-settings-description') }}
-        </div>
+    <div class="flex flex-col h-full pb-8 md:pb-0 max-h-fit grow">
+      <div class="px-4 py-4 space-y-6 sm:px-0 md:py-0">
+        <PageHeader
+          :title="t('security-settings')"
+          :help="t('security-settings-description')"
+          docs-url="https://capgo.app/docs/webapp/organization-security/"
+        />
 
         <!-- Loading state -->
         <div v-if="isLoading" class="flex items-center justify-center py-12">
@@ -1066,221 +1061,125 @@ onMounted(async () => {
 
         <!-- Content -->
         <template v-else>
-          <!-- 2FA Enforcement Section (Combined Toggle + Members Status) -->
-          <section class="p-6 border rounded-lg border-slate-200 dark:border-slate-700">
-            <!-- 2FA Enforcement Toggle -->
-            <div class="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-              <div class="flex items-start gap-4">
-                <div class="p-3 rounded-lg bg-blue-50 dark:bg-blue-900/30">
-                  <IconShield class="w-6 h-6 text-blue-600 dark:text-blue-400" />
-                </div>
-                <div>
-                  <h3 class="text-lg font-semibold dark:text-white text-slate-800">
+          <!-- Permission notice for non-super-admins -->
+          <div v-if="!hasOrgPerm" class="flex items-center gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-200">
+            <IconWarning class="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <p>{{ t('security-settings-super-admin-only') }}</p>
+          </div>
+
+          <!-- Unified Security Policies Card -->
+          <section class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm divide-y divide-slate-200 dark:border-white/10 dark:bg-slate-800/60 dark:divide-white/10">
+            <!-- Two-Factor Authentication -->
+            <div class="p-5 space-y-4">
+              <div class="flex items-start justify-between gap-4">
+                <div class="min-w-0">
+                  <h2 class="text-sm font-semibold text-slate-900 dark:text-white">
                     {{ t('2fa-enforcement-title') }}
-                  </h3>
-                  <p class="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                  </h2>
+                  <p class="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
                     {{ t('2fa-enforcement-description') }}
                   </p>
                 </div>
-              </div>
-              <div class="flex items-center gap-4">
-                <button
-                  type="button"
+                <input
+                  id="enforce-2fa-toggle"
+                  type="checkbox"
+                  class="d-toggle shrink-0"
+                  :checked="enforcing2fa"
                   :disabled="!hasOrgPerm || isSaving"
-                  class="relative inline-flex items-center cursor-pointer"
-                  :class="{ 'opacity-50 cursor-not-allowed': !hasOrgPerm || isSaving }"
-                  @click="toggle2faEnforcement"
+                  :aria-label="t('2fa-enforcement-title')"
+                  @click.prevent="toggle2faEnforcement"
                 >
-                  <div
-                    class="w-11 h-6 rounded-full transition-colors duration-200 ease-in-out"
-                    :class="enforcing2fa ? 'bg-blue-600' : 'bg-gray-200 dark:bg-gray-700'"
-                  >
-                    <div
-                      class="absolute top-[2px] left-[2px] bg-white border-gray-300 border rounded-full h-5 w-5 transition-transform duration-200 ease-in-out"
-                      :class="enforcing2fa ? 'translate-x-full border-white' : ''"
-                    />
-                  </div>
-                </button>
-                <span v-if="enforcing2fa" class="px-3 py-1 text-sm font-medium text-green-700 bg-green-100 rounded-full dark:bg-green-900/30 dark:text-green-400">
-                  {{ t('enabled') }}
-                </span>
-                <span v-else class="px-3 py-1 text-sm font-medium text-gray-700 bg-gray-100 rounded-full dark:bg-gray-700 dark:text-gray-300">
-                  {{ t('disabled') }}
-                </span>
-              </div>
-            </div>
-
-            <!-- Members 2FA Status Overview -->
-            <div v-if="hasOrgPerm" class="mt-6 pt-6 border-t border-slate-200 dark:border-slate-700">
-              <h4 class="mb-4 text-base font-semibold dark:text-white text-slate-800">
-                {{ t('2fa-members-status') }}
-              </h4>
-
-              <!-- Stats cards -->
-              <div class="grid grid-cols-1 gap-4 mb-6 md:grid-cols-3">
-                <div class="p-4 rounded-lg bg-slate-50 dark:bg-slate-700/50">
-                  <div class="flex items-center gap-3">
-                    <IconUser class="w-5 h-5 text-slate-500" />
-                    <div>
-                      <p class="text-2xl font-bold dark:text-white text-slate-800">
-                        {{ totalMembersCount }}
-                      </p>
-                      <p class="text-sm text-slate-600 dark:text-slate-400">
-                        {{ t('total-members') }}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-                <div class="p-4 rounded-lg bg-green-50 dark:bg-green-900/20">
-                  <div class="flex items-center gap-3">
-                    <IconCheck class="w-5 h-5 text-green-600 dark:text-green-400" />
-                    <div>
-                      <p class="text-2xl font-bold text-green-700 dark:text-green-400">
-                        {{ compliantMembersCount }}
-                      </p>
-                      <p class="text-sm text-green-600 dark:text-green-500">
-                        {{ t('2fa-enabled') }}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-                <div class="p-4 rounded-lg bg-amber-50 dark:bg-amber-900/20">
-                  <div class="flex items-center gap-3">
-                    <IconWarning class="w-5 h-5 text-amber-600 dark:text-amber-400" />
-                    <div>
-                      <p class="text-2xl font-bold text-amber-700 dark:text-amber-400">
-                        {{ nonCompliantMembersCount }}
-                      </p>
-                      <p class="text-sm text-amber-600 dark:text-amber-500">
-                        {{ t('2fa-not-enabled') }}
-                      </p>
-                    </div>
-                  </div>
-                </div>
               </div>
 
-              <!-- Impacted Members List (shown if there are non-compliant members) -->
-              <div v-if="impactedMembers.length > 0" class="p-4 border rounded-lg border-amber-200 bg-amber-50 dark:border-amber-800 dark:bg-amber-900/20">
-                <div class="flex flex-col gap-4 mb-4 md:flex-row md:items-center md:justify-between">
-                  <div class="flex items-center gap-2">
-                    <IconWarning class="w-5 h-5 text-amber-600 dark:text-amber-400" />
-                    <h4 class="font-semibold text-amber-800 dark:text-amber-200">
-                      {{ t('2fa-impacted-members-title') }}
-                    </h4>
+              <!-- Compact 2FA Compliance Status -->
+              <div v-if="hasOrgPerm && totalMembersCount > 0" class="space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-600 dark:text-slate-300">
+                    <span class="inline-flex items-center gap-1.5 font-medium" :class="nonCompliantMembersCount === 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'">
+                      <IconCheck v-if="nonCompliantMembersCount === 0" class="h-4 w-4" aria-hidden="true" />
+                      <IconWarning v-else class="h-4 w-4" aria-hidden="true" />
+                      <span class="tabular-nums">{{ compliantMembersCount }} / {{ totalMembersCount }}</span>
+                      <span>{{ t('2fa-enabled') }}</span>
+                    </span>
+                    <span v-if="nonCompliantMembersCount > 0" class="text-slate-400" aria-hidden="true">·</span>
+                    <span v-if="nonCompliantMembersCount > 0" class="tabular-nums text-amber-600 dark:text-amber-400">
+                      {{ nonCompliantMembersCount }} {{ t('2fa-not-enabled') }}
+                    </span>
+                    <span v-else class="text-slate-500 dark:text-slate-400">
+                      {{ t('2fa-all-members-compliant') }}
+                    </span>
                   </div>
-                  <div class="flex items-center gap-2">
+                  <div v-if="impactedMembers.length > 0" class="flex items-center gap-2">
                     <button
                       type="button"
-                      class="px-3 py-2 text-xs font-medium text-center border rounded-lg cursor-pointer text-amber-700 dark:text-amber-300 hover:bg-amber-100 focus:ring-4 focus:ring-amber-300 border-amber-400 dark:border-amber-600 dark:hover:bg-amber-800/30 dark:focus:ring-amber-800 focus:outline-hidden"
+                      class="d-btn d-btn-xs d-btn-outline"
                       @click="goToMembersPage()"
                     >
                       {{ t('view-members') }}
                     </button>
                     <button
                       type="button"
-                      class="px-3 py-2 text-xs font-medium text-center border rounded-lg cursor-pointer text-amber-700 dark:text-amber-300 hover:bg-amber-100 focus:ring-4 focus:ring-amber-300 border-amber-400 dark:border-amber-600 dark:hover:bg-amber-800/30 dark:focus:ring-amber-800 focus:outline-hidden"
+                      class="d-btn d-btn-xs d-btn-outline"
                       @click="copyEmailList"
                     >
                       {{ t('copy-email-list') }}
                     </button>
                   </div>
                 </div>
-                <p class="mb-4 text-sm text-amber-700 dark:text-amber-300">
-                  {{ t('2fa-impacted-members-description') }}
-                </p>
-                <ul class="space-y-2">
-                  <li v-for="member in impactedMembers" :key="member.uid" class="flex items-center gap-3 p-2 rounded-lg bg-white/50 dark:bg-slate-800/50">
-                    <img
-                      v-if="member.image_url"
-                      :src="member.image_url"
-                      :alt="`Profile picture for ${member.email}`"
-                      class="w-8 h-8 rounded-full shrink-0"
-                    >
-                    <div v-else class="flex items-center justify-center w-8 h-8 text-sm bg-gray-700 rounded-full shrink-0">
-                      <span class="font-medium text-gray-300">
-                        {{ acronym(member.email) }}
-                      </span>
-                    </div>
-                    <div class="flex-1 min-w-0">
-                      <p class="text-sm font-medium truncate text-slate-800 dark:text-white">
-                        {{ member.email }}
-                      </p>
-                      <p class="text-xs text-slate-500 dark:text-slate-400">
-                        {{ member.role.replace('_', ' ') }}
-                      </p>
-                    </div>
-                  </li>
-                </ul>
-              </div>
 
-              <!-- All compliant message -->
-              <div v-else-if="totalMembersCount > 0" class="p-4 border rounded-lg border-green-200 bg-green-50 dark:border-green-800 dark:bg-green-900/20">
-                <div class="flex items-center gap-3">
-                  <IconCheck class="w-6 h-6 text-green-600 dark:text-green-400" />
-                  <p class="font-medium text-green-700 dark:text-green-300">
-                    {{ t('2fa-all-members-compliant') }}
+                <div v-if="impactedMembers.length > 0" class="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 space-y-2.5 dark:bg-amber-500/10">
+                  <p class="text-xs text-amber-800 dark:text-amber-200">
+                    {{ t('2fa-impacted-members-description') }}
                   </p>
+                  <ul class="divide-y divide-amber-500/15">
+                    <li v-for="member in impactedMembers" :key="member.uid" class="flex items-center gap-2.5 py-2 first:pt-0 last:pb-0">
+                      <img
+                        v-if="member.image_url"
+                        :src="member.image_url"
+                        :alt="`Profile picture for ${member.email}`"
+                        class="h-7 w-7 rounded-full shrink-0"
+                      >
+                      <div v-else class="flex h-7 w-7 items-center justify-center rounded-full bg-slate-700 text-xs font-medium text-slate-200 shrink-0">
+                        {{ acronym(member.email) }}
+                      </div>
+                      <span class="min-w-0 flex-1 truncate text-sm text-slate-900 dark:text-white">{{ member.email }}</span>
+                      <span class="shrink-0 text-xs text-slate-500 dark:text-slate-400">{{ member.role.replace('_', ' ') }}</span>
+                    </li>
+                  </ul>
                 </div>
               </div>
             </div>
-          </section>
 
-          <!-- Encrypted Bundles Enforcement Section -->
-          <section class="p-6 border rounded-lg border-slate-200 dark:border-slate-700">
-            <div class="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-              <div class="flex items-start gap-4">
-                <div class="p-3 rounded-lg bg-purple-50 dark:bg-purple-900/30">
-                  <IconLock class="w-6 h-6 text-purple-600 dark:text-purple-400" />
-                </div>
-                <div>
-                  <h3 class="text-lg font-semibold dark:text-white text-slate-800">
+            <!-- Encrypted Bundles -->
+            <div class="p-5 space-y-4">
+              <div class="flex items-start justify-between gap-4">
+                <div class="min-w-0">
+                  <h2 class="text-sm font-semibold text-slate-900 dark:text-white">
                     {{ t('enforce-encrypted-bundles') }}
-                  </h3>
-                  <p class="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                  </h2>
+                  <p class="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
                     {{ t('enforce-encrypted-bundles-description') }}
                   </p>
                 </div>
-              </div>
-              <div class="flex items-center gap-4">
-                <button
-                  type="button"
+                <input
+                  id="enforce-encrypted-bundles-toggle"
+                  type="checkbox"
+                  class="d-toggle shrink-0"
+                  :checked="enforceEncryptedBundles"
                   :disabled="!hasOrgPerm || isSaving"
-                  class="relative inline-flex items-center cursor-pointer"
-                  :class="{ 'opacity-50 cursor-not-allowed': !hasOrgPerm || isSaving }"
-                  @click="toggleEnforceEncryptedBundles"
+                  :aria-label="t('enforce-encrypted-bundles')"
+                  @click.prevent="toggleEnforceEncryptedBundles"
                 >
-                  <div
-                    class="w-11 h-6 rounded-full transition-colors duration-200 ease-in-out"
-                    :class="enforceEncryptedBundles ? 'bg-purple-600' : 'bg-gray-200 dark:bg-gray-700'"
-                  >
-                    <div
-                      class="absolute top-[2px] left-[2px] bg-white border-gray-300 border rounded-full h-5 w-5 transition-transform duration-200 ease-in-out"
-                      :class="enforceEncryptedBundles ? 'translate-x-full border-white' : ''"
-                    />
-                  </div>
-                </button>
-                <span v-if="enforceEncryptedBundles" class="px-3 py-1 text-sm font-medium text-purple-700 bg-purple-100 rounded-full dark:bg-purple-900/30 dark:text-purple-400">
-                  {{ t('enabled') }}
-                </span>
-                <span v-else class="px-3 py-1 text-sm font-medium text-gray-700 bg-gray-100 rounded-full dark:bg-gray-700 dark:text-gray-300">
-                  {{ t('disabled') }}
-                </span>
               </div>
-            </div>
 
-            <!-- Required Encryption Key (optional, shown when enforcement is enabled) -->
-            <div v-if="enforceEncryptedBundles && hasOrgPerm" class="mt-6 pt-6 border-t border-slate-200 dark:border-slate-700">
-              <div class="flex flex-col gap-4">
-                <div>
-                  <h4 class="mb-2 text-base font-semibold dark:text-white text-slate-800">
-                    {{ t('required-encryption-key') }}
-                  </h4>
-                  <p class="text-sm text-slate-600 dark:text-slate-400">
-                    {{ t('required-encryption-key-description') }}
-                  </p>
-                </div>
-                <div class="flex flex-col gap-2 md:flex-row md:items-center">
-                  <label for="required-encryption-key" class="sr-only">{{ t('required-encryption-key') }}</label>
+              <div v-if="enforceEncryptedBundles && hasOrgPerm" class="max-w-xl space-y-2 border-t border-slate-100 pt-4 dark:border-white/5">
+                <label for="required-encryption-key" class="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {{ t('required-encryption-key') }}
+                </label>
+                <p class="text-xs text-slate-500 dark:text-slate-400">
+                  {{ t('required-encryption-key-description') }}
+                </p>
+                <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
                   <input
                     id="required-encryption-key"
                     v-model="requiredEncryptionKey"
@@ -1289,12 +1188,12 @@ onMounted(async () => {
                     :placeholder="t('required-encryption-key-placeholder')"
                     :aria-label="t('required-encryption-key')"
                     :disabled="isSaving"
-                    class="flex-1 px-4 py-2 border rounded-lg font-mono text-sm dark:bg-gray-700 dark:border-gray-600 dark:text-white disabled:opacity-50"
+                    class="d-input d-input-sm flex-1 font-mono"
                   >
                   <button
                     type="button"
                     :disabled="isSaving"
-                    class="px-4 py-2 text-sm font-medium text-white bg-purple-600 rounded-lg hover:bg-purple-700 focus:ring-4 focus:ring-purple-300 dark:focus:ring-purple-800 disabled:opacity-50 disabled:cursor-not-allowed"
+                    class="d-btn d-btn-primary d-btn-sm shrink-0"
                     @click="updateRequiredEncryptionKey"
                   >
                     {{ t('save-encryption-key') }}
@@ -1305,295 +1204,200 @@ onMounted(async () => {
                 </p>
               </div>
             </div>
-          </section>
 
-          <!-- Password Policy Section -->
-          <section class="p-6 border rounded-lg border-slate-200 dark:border-slate-700">
-            <div class="flex items-start gap-4 mb-4">
-              <div class="p-3 rounded-lg bg-indigo-50 dark:bg-indigo-900/30">
-                <IconFingerprint class="w-6 h-6 text-indigo-600 dark:text-indigo-400" />
-              </div>
-              <div>
-                <h3 class="text-lg font-semibold dark:text-white text-slate-800">
-                  {{ t('password-policy') }}
-                </h3>
-                <p class="mt-1 text-sm text-gray-600 dark:text-gray-400">
-                  {{ t('password-policy-description') }}
-                </p>
-              </div>
-            </div>
-
-            <!-- Enable/Disable Toggle -->
-            <div class="flex items-center justify-between p-3 mb-4 rounded-lg bg-gray-50 dark:bg-gray-700/50">
-              <div>
-                <span class="font-medium dark:text-white text-slate-800">{{ t('enforce-password-policy') }}</span>
-                <p class="text-sm text-gray-500 dark:text-gray-400">
-                  {{ t('enforce-password-policy-description') }}
-                </p>
-              </div>
-              <label class="relative inline-flex items-center cursor-pointer">
+            <!-- Password Policy -->
+            <div class="p-5 space-y-4">
+              <div class="flex items-start justify-between gap-4">
+                <div class="min-w-0">
+                  <h2 class="text-sm font-semibold text-slate-900 dark:text-white">
+                    {{ t('password-policy') }}
+                  </h2>
+                  <p class="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+                    {{ t('password-policy-description') }}
+                  </p>
+                </div>
                 <input
                   id="password-policy-enabled"
                   v-model="policyEnabled"
                   type="checkbox"
+                  class="d-toggle shrink-0"
                   :aria-label="t('enforce-password-policy')"
                   :disabled="!hasOrgPerm || isSaving"
-                  class="sr-only peer"
                   @change="handlePolicyToggle"
                 >
-                <div class="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 dark:peer-focus:ring-blue-800 rounded-full peer dark:bg-gray-600 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 transition-colors after:transition-[translate,border-color] after:duration-150 after:ease-out dark:border-gray-500 peer-checked:bg-blue-600 peer-disabled:opacity-50 peer-disabled:cursor-not-allowed" />
-              </label>
-            </div>
-
-            <!-- Policy Configuration (shown when enabled) -->
-            <div v-if="policyEnabled" class="pl-4 space-y-4 border-l-2 border-blue-500">
-              <!-- Minimum Length -->
-              <div class="flex items-center justify-between">
-                <label for="password-policy-min-length" class="dark:text-white text-slate-800">{{ t('minimum-length') }}</label>
-                <div class="flex items-center space-x-2">
-                  <input
-                    id="password-policy-min-length"
-                    v-model.number="minLength"
-                    type="number"
-                    min="6"
-                    max="72"
-                    :aria-label="t('minimum-length')"
-                    :disabled="!hasOrgPerm || isSaving"
-                    class="w-20 px-3 py-2 border rounded-lg dark:bg-gray-700 dark:border-gray-600 dark:text-white disabled:opacity-50"
-                    @change="handleSettingChange"
-                  >
-                  <span class="text-sm text-gray-500 dark:text-gray-400">{{ t('characters') }}</span>
-                </div>
               </div>
 
-              <!-- Require Uppercase -->
-              <div class="flex items-center justify-between">
-                <label for="password-policy-require-uppercase" class="dark:text-white text-slate-800">{{ t('require-uppercase') }}</label>
-                <input
-                  id="password-policy-require-uppercase"
-                  v-model="requireUppercase"
-                  type="checkbox"
-                  :aria-label="t('require-uppercase')"
-                  :disabled="!hasOrgPerm || isSaving"
-                  class="w-5 h-5 text-blue-600 rounded focus:ring-blue-500 dark:focus:ring-blue-600 dark:ring-offset-gray-800 dark:bg-gray-700 dark:border-gray-600 disabled:opacity-50"
-                  @change="handleSettingChange"
-                >
-              </div>
-
-              <!-- Require Number -->
-              <div class="flex items-center justify-between">
-                <label for="password-policy-require-number" class="dark:text-white text-slate-800">{{ t('require-number') }}</label>
-                <input
-                  id="password-policy-require-number"
-                  v-model="requireNumber"
-                  type="checkbox"
-                  :aria-label="t('require-number')"
-                  :disabled="!hasOrgPerm || isSaving"
-                  class="w-5 h-5 text-blue-600 rounded focus:ring-blue-500 dark:focus:ring-blue-600 dark:ring-offset-gray-800 dark:bg-gray-700 dark:border-gray-600 disabled:opacity-50"
-                  @change="handleSettingChange"
-                >
-              </div>
-
-              <!-- Require Special Character -->
-              <div class="flex items-center justify-between">
-                <label for="password-policy-require-special" class="dark:text-white text-slate-800">{{ t('require-special-character') }}</label>
-                <input
-                  id="password-policy-require-special"
-                  v-model="requireSpecial"
-                  type="checkbox"
-                  :aria-label="t('require-special-character')"
-                  :disabled="!hasOrgPerm || isSaving"
-                  class="w-5 h-5 text-blue-600 rounded focus:ring-blue-500 dark:focus:ring-blue-600 dark:ring-offset-gray-800 dark:bg-gray-700 dark:border-gray-600 disabled:opacity-50"
-                  @change="handleSettingChange"
-                >
-              </div>
-            </div>
-          </section>
-
-          <!-- Password Policy Members Status Overview -->
-          <section v-if="hasOrgPerm && policyEnabled" class="p-6 border rounded-lg border-slate-200 dark:border-slate-700">
-            <h3 class="mb-4 text-lg font-semibold dark:text-white text-slate-800">
-              {{ t('password-policy-members-status') }}
-            </h3>
-
-            <!-- Stats cards -->
-            <div class="grid grid-cols-1 gap-4 mb-6 md:grid-cols-3">
-              <div class="p-4 rounded-lg bg-slate-50 dark:bg-slate-700/50">
-                <div class="flex items-center gap-3">
-                  <IconUser class="w-5 h-5 text-slate-500" />
-                  <div>
-                    <p class="text-2xl font-bold dark:text-white text-slate-800">
-                      {{ totalPasswordPolicyMembersCount }}
-                    </p>
-                    <p class="text-sm text-slate-600 dark:text-slate-400">
-                      {{ t('total-members') }}
-                    </p>
+              <div v-if="policyEnabled" class="space-y-4 border-t border-slate-100 pt-4 dark:border-white/5">
+                <div class="grid max-w-2xl grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div class="flex items-center justify-between gap-3 rounded-lg border border-slate-200/80 px-3 py-2 dark:border-white/10">
+                    <label for="password-policy-min-length" class="text-sm text-slate-700 dark:text-slate-200">{{ t('minimum-length') }}</label>
+                    <div class="flex items-center gap-1.5">
+                      <input
+                        id="password-policy-min-length"
+                        v-model.number="minLength"
+                        type="number"
+                        min="6"
+                        max="72"
+                        :aria-label="t('minimum-length')"
+                        :disabled="!hasOrgPerm || isSaving"
+                        class="d-input d-input-xs w-16 text-right tabular-nums"
+                        @change="handleSettingChange"
+                      >
+                      <span class="text-xs text-slate-500 dark:text-slate-400">{{ t('characters') }}</span>
+                    </div>
                   </div>
-                </div>
-              </div>
-              <div class="p-4 rounded-lg bg-green-50 dark:bg-green-900/20">
-                <div class="flex items-center gap-3">
-                  <IconCheck class="w-5 h-5 text-green-600 dark:text-green-400" />
-                  <div>
-                    <p class="text-2xl font-bold text-green-700 dark:text-green-400">
-                      {{ passwordCompliantMembersCount }}
-                    </p>
-                    <p class="text-sm text-green-600 dark:text-green-500">
-                      {{ t('password-policy-compliant') }}
-                    </p>
-                  </div>
-                </div>
-              </div>
-              <div class="p-4 rounded-lg bg-amber-50 dark:bg-amber-900/20">
-                <div class="flex items-center gap-3">
-                  <IconWarning class="w-5 h-5 text-amber-600 dark:text-amber-400" />
-                  <div>
-                    <p class="text-2xl font-bold text-amber-700 dark:text-amber-400">
-                      {{ passwordNonCompliantMembersCount }}
-                    </p>
-                    <p class="text-sm text-amber-600 dark:text-amber-500">
-                      {{ t('password-policy-non-compliant') }}
-                    </p>
-                  </div>
-                </div>
-              </div>
-            </div>
 
-            <!-- Non-compliant Members List (shown if there are non-compliant members) -->
-            <div v-if="nonCompliantPasswordMembers.length > 0" class="p-4 border rounded-lg border-amber-200 bg-amber-50 dark:border-amber-800 dark:bg-amber-900/20">
-              <div class="flex flex-col gap-4 mb-4 md:flex-row md:items-center md:justify-between">
-                <div class="flex items-center gap-2">
-                  <IconWarning class="w-5 h-5 text-amber-600 dark:text-amber-400" />
-                  <h4 class="font-semibold text-amber-800 dark:text-amber-200">
-                    {{ t('password-policy-impacted-members-title') }}
-                  </h4>
+                  <label for="password-policy-require-uppercase" class="flex items-center justify-between gap-3 rounded-lg border border-slate-200/80 px-3 py-2 text-sm text-slate-700 cursor-pointer dark:border-white/10 dark:text-slate-200">
+                    <span>{{ t('require-uppercase') }}</span>
+                    <input
+                      id="password-policy-require-uppercase"
+                      v-model="requireUppercase"
+                      type="checkbox"
+                      :aria-label="t('require-uppercase')"
+                      :disabled="!hasOrgPerm || isSaving"
+                      class="d-checkbox d-checkbox-sm d-checkbox-primary"
+                      @change="handleSettingChange"
+                    >
+                  </label>
+
+                  <label for="password-policy-require-number" class="flex items-center justify-between gap-3 rounded-lg border border-slate-200/80 px-3 py-2 text-sm text-slate-700 cursor-pointer dark:border-white/10 dark:text-slate-200">
+                    <span>{{ t('require-number') }}</span>
+                    <input
+                      id="password-policy-require-number"
+                      v-model="requireNumber"
+                      type="checkbox"
+                      :aria-label="t('require-number')"
+                      :disabled="!hasOrgPerm || isSaving"
+                      class="d-checkbox d-checkbox-sm d-checkbox-primary"
+                      @change="handleSettingChange"
+                    >
+                  </label>
+
+                  <label for="password-policy-require-special" class="flex items-center justify-between gap-3 rounded-lg border border-slate-200/80 px-3 py-2 text-sm text-slate-700 cursor-pointer dark:border-white/10 dark:text-slate-200">
+                    <span>{{ t('require-special-character') }}</span>
+                    <input
+                      id="password-policy-require-special"
+                      v-model="requireSpecial"
+                      type="checkbox"
+                      :aria-label="t('require-special-character')"
+                      :disabled="!hasOrgPerm || isSaving"
+                      class="d-checkbox d-checkbox-sm d-checkbox-primary"
+                      @change="handleSettingChange"
+                    >
+                  </label>
                 </div>
-                <div class="flex items-center gap-2">
-                  <button
-                    type="button"
-                    class="px-3 py-2 text-xs font-medium text-center border rounded-lg cursor-pointer text-amber-700 dark:text-amber-300 hover:bg-amber-100 focus:ring-4 focus:ring-amber-300 border-amber-400 dark:border-amber-600 dark:hover:bg-amber-800/30 dark:focus:ring-amber-800 focus:outline-hidden"
-                    @click="goToMembersPage()"
-                  >
-                    {{ t('view-members') }}
-                  </button>
-                  <button
-                    type="button"
-                    class="px-3 py-2 text-xs font-medium text-center border rounded-lg cursor-pointer text-amber-700 dark:text-amber-300 hover:bg-amber-100 focus:ring-4 focus:ring-amber-300 border-amber-400 dark:border-amber-600 dark:hover:bg-amber-800/30 dark:focus:ring-amber-800 focus:outline-hidden"
-                    @click="copyPasswordPolicyEmailList"
-                  >
-                    {{ t('copy-email-list') }}
-                  </button>
-                </div>
-              </div>
-              <p class="mb-4 text-sm text-amber-700 dark:text-amber-300">
-                {{ t('password-policy-impacted-members-description') }}
-              </p>
-              <ul class="space-y-2">
-                <li v-for="member in nonCompliantPasswordMembers" :key="member.uid" class="flex items-center gap-3 p-2 rounded-lg bg-white/50 dark:bg-slate-800/50">
-                  <img
-                    v-if="member.image_url"
-                    :src="member.image_url"
-                    :alt="`Profile picture for ${member.email}`"
-                    class="w-8 h-8 rounded-full shrink-0"
-                  >
-                  <div v-else class="flex items-center justify-center w-8 h-8 text-sm bg-gray-700 rounded-full shrink-0">
-                    <span class="font-medium text-gray-300">
-                      {{ acronym(member.email) }}
-                    </span>
-                  </div>
-                  <div class="flex-1 min-w-0">
-                    <p class="text-sm font-medium truncate text-slate-800 dark:text-white">
-                      <span v-if="member.first_name || member.last_name">
-                        {{ member.first_name }} {{ member.last_name }} -
+
+                <!-- Compact Password Policy Compliance Status -->
+                <div v-if="hasOrgPerm && totalPasswordPolicyMembersCount > 0" class="space-y-3">
+                  <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-600 dark:text-slate-300">
+                      <span class="inline-flex items-center gap-1.5 font-medium" :class="passwordNonCompliantMembersCount === 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'">
+                        <IconCheck v-if="passwordNonCompliantMembersCount === 0" class="h-4 w-4" aria-hidden="true" />
+                        <IconWarning v-else class="h-4 w-4" aria-hidden="true" />
+                        <span class="tabular-nums">{{ passwordCompliantMembersCount }} / {{ totalPasswordPolicyMembersCount }}</span>
+                        <span>{{ t('password-policy-compliant') }}</span>
                       </span>
-                      {{ member.email }}
+                      <span v-if="passwordNonCompliantMembersCount > 0" class="text-slate-400" aria-hidden="true">·</span>
+                      <span v-if="passwordNonCompliantMembersCount > 0" class="tabular-nums text-amber-600 dark:text-amber-400">
+                        {{ passwordNonCompliantMembersCount }} {{ t('password-policy-non-compliant') }}
+                      </span>
+                      <span v-else class="text-slate-500 dark:text-slate-400">
+                        {{ t('password-policy-all-members-compliant') }}
+                      </span>
+                    </div>
+                    <div v-if="nonCompliantPasswordMembers.length > 0" class="flex items-center gap-2">
+                      <button
+                        type="button"
+                        class="d-btn d-btn-xs d-btn-outline"
+                        @click="goToMembersPage()"
+                      >
+                        {{ t('view-members') }}
+                      </button>
+                      <button
+                        type="button"
+                        class="d-btn d-btn-xs d-btn-outline"
+                        @click="copyPasswordPolicyEmailList"
+                      >
+                        {{ t('copy-email-list') }}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div v-if="nonCompliantPasswordMembers.length > 0" class="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 space-y-2.5 dark:bg-amber-500/10">
+                    <p class="text-xs text-amber-800 dark:text-amber-200">
+                      {{ t('password-policy-impacted-members-description') }}
                     </p>
-                    <p class="text-xs text-slate-500 dark:text-slate-400">
-                      {{ member.role.replace('_', ' ') }}
+                    <ul class="divide-y divide-amber-500/15">
+                      <li v-for="member in nonCompliantPasswordMembers" :key="member.uid" class="flex items-center gap-2.5 py-2 first:pt-0 last:pb-0">
+                        <img
+                          v-if="member.image_url"
+                          :src="member.image_url"
+                          :alt="`Profile picture for ${member.email}`"
+                          class="h-7 w-7 rounded-full shrink-0"
+                        >
+                        <div v-else class="flex h-7 w-7 items-center justify-center rounded-full bg-slate-700 text-xs font-medium text-slate-200 shrink-0">
+                          {{ acronym(member.email) }}
+                        </div>
+                        <span class="min-w-0 flex-1 truncate text-sm text-slate-900 dark:text-white">
+                          <span v-if="member.first_name || member.last_name">{{ member.first_name }} {{ member.last_name }} — </span>{{ member.email }}
+                        </span>
+                        <span class="shrink-0 text-xs text-slate-500 dark:text-slate-400">{{ member.role.replace('_', ' ') }}</span>
+                      </li>
+                    </ul>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- API Key Policy -->
+            <template v-if="hasOrgPerm">
+              <div class="p-5">
+                <div class="flex items-start justify-between gap-4">
+                  <div class="min-w-0">
+                    <h2 class="text-sm font-semibold text-slate-900 dark:text-white">
+                      {{ t('enforce-hashed-api-keys') }}
+                    </h2>
+                    <p class="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+                      {{ t('enforce-hashed-api-keys-description') }}
                     </p>
                   </div>
-                </li>
-              </ul>
-            </div>
-
-            <!-- All compliant message -->
-            <div v-else-if="totalPasswordPolicyMembersCount > 0" class="p-4 border rounded-lg border-green-200 bg-green-50 dark:border-green-800 dark:bg-green-900/20">
-              <div class="flex items-center gap-3">
-                <IconCheck class="w-6 h-6 text-green-600 dark:text-green-400" />
-                <p class="font-medium text-green-700 dark:text-green-300">
-                  {{ t('password-policy-all-members-compliant') }}
-                </p>
-              </div>
-            </div>
-          </section>
-
-          <!-- API Key Policy Section -->
-          <section v-if="hasOrgPerm" class="p-6 border rounded-lg border-slate-200 dark:border-slate-700">
-            <div class="flex items-start gap-4 mb-4">
-              <div class="p-3 rounded-lg bg-amber-50 dark:bg-amber-900/30">
-                <IconKey class="w-6 h-6 text-amber-600 dark:text-amber-400" />
-              </div>
-              <div>
-                <h3 class="text-lg font-semibold dark:text-white text-slate-800">
-                  {{ t('api-key-policy') }}
-                </h3>
-                <p class="mt-1 text-sm text-gray-600 dark:text-gray-400">
-                  {{ t('api-key-policy-description') }}
-                </p>
-              </div>
-            </div>
-
-            <div class="space-y-4">
-              <!-- Enforce Secure API Keys toggle -->
-              <div class="flex items-center justify-between p-3 rounded-lg bg-gray-50 dark:bg-gray-700/50">
-                <div>
-                  <span class="font-medium dark:text-white text-slate-800">{{ t('enforce-hashed-api-keys') }}</span>
-                  <p class="text-sm text-gray-500 dark:text-gray-400">
-                    {{ t('enforce-hashed-api-keys-description') }}
-                  </p>
-                </div>
-                <label class="relative inline-flex items-center cursor-pointer">
                   <input
                     id="enforce-hashed-api-keys"
                     type="checkbox"
+                    class="d-toggle shrink-0"
                     :checked="enforceHashedApiKeys"
                     :aria-label="t('enforce-hashed-api-keys')"
                     :disabled="isSaving"
-                    class="sr-only peer"
-                    @change="toggleEnforceHashedApiKeys"
+                    @click.prevent="toggleEnforceHashedApiKeys"
                   >
-                  <div class="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-amber-300 dark:peer-focus:ring-amber-800 rounded-full peer dark:bg-gray-600 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 transition-colors after:transition-[translate,border-color] after:duration-150 after:ease-out dark:border-gray-500 peer-checked:bg-amber-600 peer-disabled:opacity-50 peer-disabled:cursor-not-allowed" />
-                </label>
+                </div>
               </div>
 
-              <!-- Require API key expiration toggle -->
-              <div class="flex items-center justify-between p-3 rounded-lg bg-gray-50 dark:bg-gray-700/50">
-                <div>
-                  <span class="font-medium dark:text-white text-slate-800">{{ t('require-apikey-expiration') }}</span>
-                  <p class="text-sm text-gray-500 dark:text-gray-400">
-                    {{ t('require-apikey-expiration-description') }}
-                  </p>
-                </div>
-                <label class="relative inline-flex items-center cursor-pointer">
+              <div class="p-5 space-y-4">
+                <div class="flex items-start justify-between gap-4">
+                  <div class="min-w-0">
+                    <h2 class="text-sm font-semibold text-slate-900 dark:text-white">
+                      {{ t('require-apikey-expiration') }}
+                    </h2>
+                    <p class="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+                      {{ t('require-apikey-expiration-description') }}
+                    </p>
+                  </div>
                   <input
                     id="require-apikey-expiration"
                     v-model="requireApikeyExpiration"
                     type="checkbox"
+                    class="d-toggle shrink-0"
                     :aria-label="t('require-apikey-expiration')"
                     :disabled="isSaving"
-                    class="sr-only peer"
                     @change="saveApikeyPolicy"
                   >
-                  <div class="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 dark:peer-focus:ring-blue-800 rounded-full peer dark:bg-gray-600 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 transition-colors after:transition-[translate,border-color] after:duration-150 after:ease-out dark:border-gray-500 peer-checked:bg-blue-600 peer-disabled:opacity-50 peer-disabled:cursor-not-allowed" />
-                </label>
-              </div>
+                </div>
 
-              <!-- Max expiration days (shown when require expiration is enabled) -->
-              <div v-if="requireApikeyExpiration" class="pl-4 border-l-2 border-blue-500">
-                <div class="flex items-center justify-between">
-                  <div>
-                    <label for="max-apikey-expiration-days" class="dark:text-white text-slate-800">{{ t('max-apikey-expiration-days') }}</label>
-                    <p class="text-sm text-gray-500 dark:text-gray-400">
+                <div v-if="requireApikeyExpiration" class="flex flex-wrap items-center justify-between gap-4 border-t border-slate-100 pt-4 dark:border-white/5">
+                  <div class="min-w-0">
+                    <label for="max-apikey-expiration-days" class="text-sm font-medium text-slate-900 dark:text-white">{{ t('max-apikey-expiration-days') }}</label>
+                    <p class="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                       {{ t('max-apikey-expiration-days-help') }}
                     </p>
                   </div>
@@ -1606,68 +1410,44 @@ onMounted(async () => {
                     :placeholder="t('max-apikey-expiration-days-placeholder')"
                     :aria-label="t('max-apikey-expiration-days')"
                     :disabled="isSaving"
-                    class="w-24 px-3 py-2 border rounded-lg dark:bg-gray-700 dark:border-gray-600 dark:text-white disabled:opacity-50"
+                    class="d-input d-input-sm w-24 text-right tabular-nums"
                     @change="saveApikeyPolicy"
                   >
                 </div>
               </div>
-            </div>
+            </template>
           </section>
 
           <!-- SSO Configuration Section -->
-          <section v-if="hasOrgPerm && (isEnterprisePlan || !hideExternalPurchaseFlows)" class="p-6 border rounded-lg border-slate-200 dark:border-slate-700">
-            <!-- Enterprise Plan: Show SSO Configuration -->
+          <section v-if="hasOrgPerm && (isEnterprisePlan || !hideExternalPurchaseFlows)" class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-white/10 dark:bg-slate-800/60">
             <template v-if="isEnterprisePlan">
-              <div class="flex items-start gap-4 mb-6">
-                <div class="p-3 rounded-lg bg-blue-50 dark:bg-blue-900/30">
-                  <IconShield class="w-6 h-6 text-blue-600 dark:text-blue-400" />
-                </div>
-                <div>
-                  <h3 class="text-lg font-semibold dark:text-white text-slate-800">
-                    {{ t('sso-configuration') }}
-                  </h3>
-                  <p class="mt-1 text-sm text-slate-600 dark:text-slate-400">
-                    {{ t('sso-configuration-description') }}
-                  </p>
-                </div>
+              <div class="mb-5">
+                <h2 class="text-sm font-semibold text-slate-900 dark:text-white">
+                  {{ t('sso-configuration') }}
+                </h2>
+                <p class="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+                  {{ t('sso-configuration-description') }}
+                </p>
               </div>
               <SsoConfiguration v-if="currentOrganization?.gid" :org-id="currentOrganization.gid" />
             </template>
 
-            <!-- Non-Enterprise Plan: Show Upgrade Prompt -->
-            <template v-else>
-              <div class="flex items-start gap-4">
-                <div class="p-3 rounded-lg bg-slate-100 dark:bg-slate-700/50">
-                  <IconShield class="w-6 h-6 text-slate-400 dark:text-slate-500" />
-                </div>
-                <div class="flex-1">
-                  <h3 class="text-lg font-semibold dark:text-white text-slate-800">
-                    {{ t('sso-configuration') }}
-                  </h3>
-                  <p class="mt-1 text-sm text-slate-600 dark:text-slate-400">
-                    {{ t('sso-enterprise-upgrade-description') }}
-                  </p>
-                  <div class="mt-4">
-                    <button
-                      type="button"
-                      class="d-btn d-btn-primary d-btn-sm"
-                      @click="router.push('/settings/organization/plans')"
-                    >
-                      {{ t('sso-upgrade-to-enterprise') }}
-                    </button>
-                  </div>
-                </div>
+            <div v-else class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div class="min-w-0">
+                <h2 class="text-sm font-semibold text-slate-900 dark:text-white">
+                  {{ t('sso-configuration') }}
+                </h2>
+                <p class="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+                  {{ t('sso-enterprise-upgrade-description') }}
+                </p>
               </div>
-            </template>
-          </section>
-
-          <!-- Permission notice for non-super-admins -->
-          <section v-if="!hasOrgPerm" class="p-4 border rounded-lg border-amber-200 bg-amber-50 dark:border-amber-800 dark:bg-amber-900/20">
-            <div class="flex items-center gap-3">
-              <IconWarning class="w-5 h-5 text-amber-600 dark:text-amber-400" />
-              <p class="text-sm text-amber-700 dark:text-amber-300">
-                {{ t('security-settings-super-admin-only') }}
-              </p>
+              <button
+                type="button"
+                class="d-btn d-btn-primary d-btn-sm shrink-0"
+                @click="router.push('/settings/organization/plans')"
+              >
+                {{ t('sso-upgrade-to-enterprise') }}
+              </button>
             </div>
           </section>
         </template>
@@ -1693,14 +1473,14 @@ onMounted(async () => {
         <div class="flex items-center gap-2">
           <button
             type="button"
-            class="px-3 py-2 text-xs font-medium text-center border rounded-lg cursor-pointer text-amber-700 dark:text-amber-300 hover:bg-amber-100 focus:ring-4 focus:ring-amber-300 border-amber-400 dark:border-amber-600 dark:hover:bg-amber-800/30 dark:focus:ring-amber-800 focus:outline-hidden"
+            class="d-btn d-btn-xs d-btn-outline"
             @click="goToMembersPage(true)"
           >
             {{ t('view-members') }}
           </button>
           <button
             type="button"
-            class="px-3 py-2 text-xs font-medium text-center border rounded-lg cursor-pointer text-amber-700 dark:text-amber-300 hover:bg-amber-100 focus:ring-4 focus:ring-amber-300 border-amber-400 dark:border-amber-600 dark:hover:bg-amber-800/30 dark:focus:ring-amber-800 focus:outline-hidden"
+            class="d-btn d-btn-xs d-btn-outline"
             @click="copyEmailList"
           >
             {{ t('copy-email-list') }}
@@ -1728,7 +1508,7 @@ onMounted(async () => {
         </ul>
         <button
           type="button"
-          class="px-3 py-2 mt-4 text-xs font-medium text-center border rounded-lg cursor-pointer text-red-700 dark:text-red-300 hover:bg-red-100 focus:ring-4 focus:ring-red-200 border-red-300 dark:border-red-600 dark:hover:bg-red-900/30 dark:focus:ring-red-900 focus:outline-hidden"
+          class="d-btn d-btn-xs d-btn-outline mt-4"
           @click="goToMembersPage(true)"
         >
           {{ t('view-members') }}

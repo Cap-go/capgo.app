@@ -26,4 +26,4 @@ ENV GOTRUE_DB_MIGRATIONS_PATH=/usr/local/etc/auth/migrations
 COPY supabase-ca.crt /etc/ssl/certs/supabase-ca.crt
 USER supabase
 CMD ["auth"]
-LABEL capgo.config-rev="2026-12-03 GOTRUE_DB_MAX_IDLE_POOL_SIZE: a new image restarts the container, which reads vars only at start"
+LABEL capgo.config-rev="2026-12-09 GOTRUE_JWT_KEYS without the hosted Auth key: a new image restarts the container, which reads vars only at start"

@@ -112,7 +112,7 @@ onScopeDispose(() => {
 </script>
 
 <template>
-  <fieldset v-if="available" class="p-4 space-y-4 border rounded-lg border-slate-200 dark:border-slate-700" :disabled="props.disabled" data-test="serving-regions">
+  <fieldset v-if="available" class="p-4 space-y-4 bg-white border rounded-xl shadow-xs border-slate-200 dark:bg-slate-800/60 dark:border-white/10" :disabled="props.disabled" data-test="serving-regions">
     <legend class="px-1 text-sm font-semibold">
       {{ t('serving-regions') }}
     </legend>

@@ -70,8 +70,9 @@ export function shouldRedirectToAiOnboarding(options: {
     return false
   if (options.organizationCount !== 1 || options.appCount !== 0 || options.canExploreDashboard)
     return false
-  // Account, organization and billing settings stay reachable; so does the manual wizard.
-  return options.path !== AI_ONBOARDING_PATH && options.path !== '/app/new' && !options.path.startsWith('/settings')
+  // Account, organization and billing settings stay reachable; so does the manual wizard,
+  // and the native More page (help and log out; its links keep their own guards).
+  return options.path !== AI_ONBOARDING_PATH && options.path !== '/app/new' && options.path !== '/more' && options.path !== '/apikeys' && !options.path.startsWith('/settings')
 }
 
 /** Default organization name, so AI setup needs no typing. Must be at least 3 characters. */

@@ -122,7 +122,9 @@ async function collectChannelEvidence(database: EvidenceDatabase, candidates: To
     LEFT JOIN public.orgs o ON o.id = ch.owner_org
     WHERE ch.app_id = ANY(${sql.param(candidates.map(candidate => candidate.appId))}::varchar[])
       -- Default channels exist from app creation: only one serving a bundle counts.
-      AND (o.default_channels_enabled IS NOT TRUE OR ch.version IS NOT NULL)
+      -- Apps created before their org got the flag have no preset channel.
+      AND (o.default_channels_enabled IS NOT TRUE OR ch.version IS NOT NULL
+        OR NOT EXISTS (SELECT 1 FROM public.channels d WHERE d.app_id = ch.app_id AND d.name = 'production'))
   `)
   for (const row of rows)
     result.channel.add(row.app_id)

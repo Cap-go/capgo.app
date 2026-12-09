@@ -55,8 +55,6 @@ export default defineConfig(({ mode }) => ({
     },
     env: {
       ...loadEnv(mode, cwd(), ''),
-      // Override to use Cloudflare Workers instead of Supabase Edge Functions
-      USE_CLOUDFLARE_WORKERS: 'true',
       CLOUDFLARE_API_URL: cloudflareWorkerUrl('CLOUDFLARE_API_URL', 8787),
       CLOUDFLARE_PLUGIN_URL: cloudflareWorkerUrl('CLOUDFLARE_PLUGIN_URL', 8788),
       CLOUDFLARE_FILES_URL: cloudflareWorkerUrl('CLOUDFLARE_FILES_URL', 8789),

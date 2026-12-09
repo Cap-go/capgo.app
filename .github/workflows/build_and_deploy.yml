@@ -162,8 +162,8 @@ jobs:
       - name: Update functions
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_TOKEN }}
-        # Capgo cloud publishes allowlisted functions only (pg_net + functions.invoke).
-        # Self-hosting keeps deploying all functions via `supabase functions deploy`.
+        # The only Supabase Edge Function left is `triggers`: the QueueDispatcher still wakes
+        # queue consumers there. Everything else runs on the Cloudflare Workers.
         # --use-api bundles server-side: Docker bundling pulled edge-runtime (~20s) and ran serially.
         run: |
           set -euo pipefail
@@ -350,8 +350,6 @@ jobs:
             env:
               VITE_VAPID_KEY: ${{ secrets.VITE_VAPID_KEY }}
               VITE_FIREBASE_CONFIG: ${{ secrets.VITE_FIREBASE_CONFIG }}
-              # Prod only, empty until the auth cutover (docs/gotrue-cloudflare.md).
-              VITE_AUTH_SIGNING_KEY_ID: ${{ env.ENV == 'prod' && vars.VITE_AUTH_SIGNING_KEY_ID || '' }}
       - name: Upload web build
         uses: actions/upload-artifact@v6
         with:

@@ -5,6 +5,8 @@ import apiWorker from '../cloudflare_workers/api/index.ts'
 import pluginWorker from '../cloudflare_workers/plugin/index.ts'
 import { API_CONTENT_SECURITY_POLICY, createAllCatch, createHono, getAllowedCorsOrigin, useCors } from '../supabase/functions/_backend/utils/hono.ts'
 import { createHono as createPluginHono, getAllowedCorsOrigin as getPluginAllowedCorsOrigin, useCors as usePluginCors } from '../supabase/functions/_backend/plugin_runtime/utils/hono.ts'
+import { PHONE_PAGE_CONTENT_SECURITY_POLICY, phonePageResponse } from '../supabase/functions/_backend/public/build/phone_page.ts'
+import { createSignedLinkToken } from '../supabase/functions/_backend/utils/signed_link.ts'
 
 const consoleHeaders = readFileSync(new URL('../public/_headers', import.meta.url), 'utf8')
 
@@ -50,6 +52,54 @@ describe('security response headers', () => {
 
     expect(response.status).toBe(200)
     expect(response.headers.get('content-security-policy')).toBeNull()
+  })
+
+  it.concurrent('preserves a route custom CSP even when middleware or DB helpers touch c.res first', async () => {
+    const app = createHono('api', 'test')
+    app.get('/phone-page', (c) => {
+      // Mirrors withAdminPg -> safeSetResponseHeader(c, 'X-Database-Source', ...),
+      // which materializes c.res before the handler returns a custom Response.
+      c.res.headers.set('X-Database-Source', 'direct')
+      return phonePageResponse({ title: 'Test', heading: 'Test' })
+    })
+
+    const response = await app.fetch(new Request('https://api.capgo.app/phone-page'))
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-security-policy')).toBe(PHONE_PAGE_CONTENT_SECURITY_POLICY)
+    expect(response.headers.get('x-database-source')).toBe('direct')
+  })
+
+  it('keeps inline style CSP on api worker phone registration and install pages', async () => {
+    const secret = 'test-secret-key-for-csp-regression-check-123456'
+    vi.stubEnv('BUILD_CREDENTIALS_UPLOAD_SECRET', secret)
+    try {
+      const exp = Math.floor(Date.now() / 1000) + 3600
+      const regToken = await createSignedLinkToken(secret, 'ios_device_registration', {
+        app_id: 'com.example.app',
+        owner_org: 'org-1',
+        user_id: 'user-1',
+        apikey_id: null,
+      }, exp)
+      const installToken = await createSignedLinkToken(secret, 'build_install', {
+        app_id: 'com.example.app',
+        job_id: 'job_123',
+        platform: 'ios',
+        bundle_id: 'com.example.app',
+        title: 'Demo App',
+      }, exp)
+
+      const regRes = await apiWorker.fetch(new Request(`https://api.capgo.app/build/ios/register/${regToken}`), { BUILD_CREDENTIALS_UPLOAD_SECRET: secret } as any)
+      expect(regRes.status).toBe(200)
+      expect(regRes.headers.get('content-security-policy')).toBe(PHONE_PAGE_CONTENT_SECURITY_POLICY)
+
+      const installRes = await apiWorker.fetch(new Request(`https://api.capgo.app/build/install/${installToken}`), { BUILD_CREDENTIALS_UPLOAD_SECRET: secret } as any)
+      expect(installRes.status).toBe(200)
+      expect(installRes.headers.get('content-security-policy')).toBe(PHONE_PAGE_CONTENT_SECURITY_POLICY)
+    }
+    finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it.concurrent('does not send upgrade-insecure-requests on API CSP', async () => {

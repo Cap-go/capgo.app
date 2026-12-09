@@ -1,12 +1,9 @@
 <script setup lang="ts">
-import type { Tab } from './comp_def'
 import { onClickOutside } from '@vueuse/core'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconBuilding from '~icons/lucide/building'
 import { isSpoofTab, useAppNavigation } from '~/composables/useAppNavigation'
 import { useMainStore } from '~/stores/main'
-import { useOrganizationStore } from '~/stores/organization'
 import DropdownProfile from '../components/dashboard/DropdownProfile.vue'
 import GettingStartedNav from '../components/dashboard/GettingStartedNav.vue'
 import LogAsDialogField from './LogAsDialogField.vue'
@@ -18,10 +15,10 @@ const props = defineProps<{
 
 const emit = defineEmits(['closeSidebar'])
 const main = useMainStore()
-const organizationStore = useOrganizationStore()
 const isRail = computed(() => !!props.sidebarCollapsed)
 const { t } = useI18n()
 const sidebar = useTemplateRef('sidebar')
+// Help, community and staff links live in the account menu at the bottom.
 const {
   tabs,
   openTab,
@@ -30,24 +27,8 @@ const {
   spoofLoading,
 } = useAppNavigation({ onNavigate: () => emit('closeSidebar') })
 
-onClickOutside(sidebar, () => emit('closeSidebar'))
-
-// Group destinations the way capgo.app groups products: where you work first,
-// then help and community links that open outside the console.
-// Settings of the organization currently selected in the switcher.
-const organizationSettingsTab: Tab = { label: 'organization', icon: IconBuilding, key: '/settings/organization' }
-
-const navGroups = computed(() => [
-  {
-    key: 'workspace',
-    label: 'section-group-workspace',
-    tabs: [
-      ...tabs.value.filter(tab => !tab.redirect && tab.group !== 'help'),
-      ...(main.user && organizationStore.currentOrganization ? [organizationSettingsTab] : []),
-    ],
-  },
-  { key: 'help', label: 'sidebar-group-help', tabs: tabs.value.filter(tab => tab.redirect || tab.group === 'help') },
-].filter(group => group.tabs.length))
+// The account menu is teleported to the body, so clicks inside it are not outside the drawer.
+onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="sidebar-account-menu"]'] })
 </script>
 
 <template>
@@ -105,77 +86,54 @@ const navGroups = computed(() => [
           <dropdown-organization v-if="main.user" :compact="isRail" />
         </div>
 
-        <!-- Navigation: product areas first, help and community links after -->
+        <!-- Navigation: the few destinations people use most, in usage order -->
         <nav
-          class="flex-1 overflow-y-auto py-2 transition-[row-gap] duration-500 ease-in-out motion-reduce:!transition-none flex flex-col"
-          :class="isRail ? 'gap-y-2' : 'gap-y-5'"
+          class="flex-1 overflow-y-auto py-2"
           :aria-label="t('pages')"
         >
-          <div v-for="group, groupIndex in navGroups" :key="group.key" :data-test="`sidebar-group-${group.key}`">
-            <!-- The rail hides group headings, so a short rule keeps the groups visually apart. -->
-            <div
-              v-if="groupIndex > 0"
-              class="mx-3 h-px bg-slate-700 transition-[opacity,margin] duration-300 ease-in-out motion-reduce:!transition-none"
-              :class="isRail ? 'mb-2 opacity-100' : 'mb-0 opacity-0'"
-              aria-hidden="true"
-            />
-            <!-- Collapse the heading's height in the rail so icons don't float under an invisible label. -->
-            <h3
-              class="overflow-hidden pl-12 pr-3 text-xs leading-4 font-semibold tracking-wide uppercase whitespace-nowrap text-slate-400 transition-[opacity,height,margin] duration-300 ease-in-out motion-reduce:!transition-none"
-              :class="isRail ? 'h-0 mb-0 opacity-0' : 'h-4 mb-2 opacity-100'"
-            >
-              {{ t(group.label) }}
-            </h3>
-            <ul class="space-y-1">
-              <li v-for="tab, i in group.tabs" :key="i">
-                <button
-                  type="button"
-                  class="group relative d-btn d-btn-ghost flex justify-start items-center w-full h-auto p-0 rounded-md border-none shadow-none transition-colors duration-150 ease-out cursor-pointer lg:rounded-lg active:bg-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-azure-500 text-slate-200 lg:text-slate-200 lg:hover:bg-slate-700/50 hover:bg-slate-700/50"
-                  :class="{
-                    'min-h-11': !tab.redirect,
-                    'min-h-10': tab.redirect,
-                    'hover:bg-slate-700/50 lg:hover:bg-slate-700/50': !isTabActive(tab.key),
-                    'bg-slate-700 text-white lg:bg-slate-700 lg:text-white': isTabActive(tab.key),
-                    'cursor-default': isTabActive(tab.key),
-                    'opacity-50 cursor-not-allowed': isSpoofTab(tab) && spoofLoading,
-                  }"
-                  :disabled="isSpoofTab(tab) && spoofLoading"
-                  :title="isRail ? tabLabel(tab) : undefined"
-                  :aria-label="tab.redirect ? `${tabLabel(tab)} (opens in new tab)` : tabLabel(tab)"
-                  :aria-current="isTabActive(tab.key) ? 'page' : undefined"
-                  @click="openTab(tab)"
+          <ul class="space-y-1" data-test="sidebar-nav">
+            <li v-for="tab in tabs" :key="tab.key">
+              <button
+                type="button"
+                class="group relative min-h-11 d-btn d-btn-ghost flex justify-start items-center w-full h-auto p-0 rounded-md border-none shadow-none transition-colors duration-150 ease-out cursor-pointer lg:rounded-lg active:bg-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-azure-500 text-slate-200 lg:text-slate-200 lg:hover:bg-slate-700/50 hover:bg-slate-700/50"
+                :class="{
+                  'hover:bg-slate-700/50 lg:hover:bg-slate-700/50': !isTabActive(tab.key),
+                  'bg-slate-700 text-white lg:bg-slate-700 lg:text-white': isTabActive(tab.key),
+                  'cursor-default': isTabActive(tab.key),
+                  'opacity-50 cursor-not-allowed': isSpoofTab(tab) && spoofLoading,
+                }"
+                :disabled="isSpoofTab(tab) && spoofLoading"
+                :title="isRail ? tabLabel(tab) : undefined"
+                :aria-label="tabLabel(tab)"
+                :aria-current="isTabActive(tab.key) ? 'page' : undefined"
+                @click="openTab(tab)"
+              >
+                <span
+                  v-if="isTabActive(tab.key)"
+                  class="absolute left-1 w-1 h-5 -translate-y-1/2 rounded-full top-1/2 bg-azure-500"
+                  aria-hidden="true"
+                />
+                <span class="flex w-12 h-10 shrink-0 items-center justify-center">
+                  <Spinner v-if="isSpoofTab(tab) && spoofLoading" size="w-5 h-5" />
+                  <component :is="tab.icon" v-else class="w-5 h-5 transition-colors duration-150 shrink-0" :class="{ 'text-azure-500': isTabActive(tab.key), 'text-slate-400 group-hover:text-slate-300 lg:text-slate-400 lg:group-hover:text-slate-300': !isTabActive(tab.key) }" />
+                </span>
+                <span
+                  class="flex items-center pr-3 font-medium capitalize whitespace-nowrap text-sm"
+                  :class="[
+                    isTabActive(tab.key) ? 'text-white' : 'text-slate-300 group-hover:text-white',
+                  ]"
                 >
-                  <span
-                    v-if="isTabActive(tab.key)"
-                    class="absolute left-1 w-1 h-5 -translate-y-1/2 rounded-full top-1/2 bg-azure-500"
-                    aria-hidden="true"
-                  />
-                  <span class="flex w-12 h-10 shrink-0 items-center justify-center">
-                    <Spinner v-if="isSpoofTab(tab) && spoofLoading" size="w-5 h-5" />
-                    <component :is="tab.icon" v-else class="w-5 h-5 transition-colors duration-150 shrink-0" :class="{ 'text-azure-500': isTabActive(tab.key), 'text-slate-400 group-hover:text-slate-300 lg:text-slate-400 lg:group-hover:text-slate-300': !isTabActive(tab.key) }" />
-                  </span>
-                  <span
-                    class="flex items-center pr-3 font-medium capitalize whitespace-nowrap text-sm"
-                    :class="[
-                      isTabActive(tab.key) ? 'text-white' : 'text-slate-300 group-hover:text-white',
-                    ]"
-                  >
-                    {{ isSpoofTab(tab) && spoofLoading ? t('loading') : tabLabel(tab) }}
-                    <svg v-if="tab.redirect" class="w-3 h-3 ml-1 opacity-60" fill="currentColor" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-                      <path fill-rule="evenodd" d="M4.25 5.5a.75.75 0 00-.75.75v8.5c0 .414.336.75.75.75h8.5a.75.75 0 00.75-.75v-4a.75.75 0 011.5 0v4A2.25 2.25 0 0112.75 17h-8.5A2.25 2.25 0 012 14.75v-8.5A2.25 2.25 0 014.25 4h5a.75.75 0 010 1.5h-5z" clip-rule="evenodd" />
-                      <path fill-rule="evenodd" d="M6.194 12.753a.75.75 0 001.06.053L16.5 4.44v2.81a.75.75 0 001.5 0v-4.5a.75.75 0 00-.75-.75h-4.5a.75.75 0 000 1.5h2.553l-9.056 8.194a.75.75 0 00-.053 1.06z" clip-rule="evenodd" />
-                    </svg>
-                  </span>
-                </button>
-              </li>
-            </ul>
-          </div>
+                  {{ isSpoofTab(tab) && spoofLoading ? t('loading') : tabLabel(tab) }}
+                </span>
+              </button>
+            </li>
+          </ul>
         </nav>
 
         <!-- User menu -->
         <div class="mt-auto shrink-0 pt-2 lg:border-t lg:border-slate-700 lg:mt-0">
           <div v-if="main.user" class="flex items-center">
-            <DropdownProfile class="w-full" :compact="isRail" />
+            <DropdownProfile class="w-full" :compact="isRail" @navigate="emit('closeSidebar')" />
           </div>
         </div>
       </div>

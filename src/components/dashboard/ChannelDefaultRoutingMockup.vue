@@ -478,7 +478,7 @@ const {
       color-mix(in srgb, var(--color-base-100) 92%, #dcfce7) 100%
     );
   --cr-production-name-active: color-mix(in srgb, var(--color-success) 62%, var(--color-base-content));
-  min-height: 100vh;
+  min-height: 100dvh;
   padding: clamp(1.25rem, 4vw, 3rem);
   color: var(--cr-page-text);
   background:
@@ -512,7 +512,7 @@ const {
   margin-bottom: 0.25rem;
   font-size: 0.65rem;
   font-weight: 600;
-  letter-spacing: 0.18em;
+  letter-spacing: 0;
 }
 
 .cr-page-embedded .cr-page-header h1 {
@@ -563,7 +563,7 @@ const {
   color: var(--color-secondary);
   font-size: 0.73rem;
   font-weight: 800;
-  letter-spacing: 0.12em;
+  letter-spacing: 0;
   text-transform: uppercase;
 }
 
@@ -582,7 +582,7 @@ const {
   font-size: clamp(2rem, 4vw, 3.5rem);
   font-weight: 750;
   line-height: 0.98;
-  letter-spacing: -0.052em;
+  letter-spacing: -0.02em;
   text-wrap: balance;
 }
 
@@ -815,7 +815,7 @@ const {
   width: 1.1rem;
   height: 1.1rem;
   color: #06271c;
-  border-radius: 999px;
+  border-radius: 12px;
   background: #4fe0ad;
   place-items: center;
 }
@@ -841,7 +841,7 @@ const {
   color: var(--cr-page-text);
   font-size: 0.78rem;
   font-weight: 780;
-  letter-spacing: 0.01em;
+  letter-spacing: 0;
 }
 
 .cr-device-meta code {
@@ -949,7 +949,7 @@ const {
   color: var(--cr-muted-text);
   font-size: 0.58rem;
   font-weight: 800;
-  letter-spacing: 0.09em;
+  letter-spacing: 0;
   text-transform: uppercase;
 }
 
@@ -1098,7 +1098,7 @@ const {
   color: var(--cr-muted-text);
   font-size: 0.62rem;
   font-weight: 850;
-  letter-spacing: 0.14em;
+  letter-spacing: 0;
   text-transform: uppercase;
   transform: translateX(-50%);
 }
@@ -1217,7 +1217,7 @@ const {
   background: rgb(36 171 129 / 11%);
   font-size: 0.46rem;
   font-weight: 850;
-  letter-spacing: 0.08em;
+  letter-spacing: 0;
   text-transform: uppercase;
   will-change: transform;
 }

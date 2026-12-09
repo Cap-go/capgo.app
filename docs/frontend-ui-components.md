@@ -32,9 +32,10 @@ Before creating a new `.vue` component in `src/components/`:
 
 | Need | Use | Notes / How to Compose |
 | --- | --- | --- |
-| Section or panel header with title, optional description, badges, and right-aligned actions | `src/components/PageHeader.vue` | Uses `title`, `description`, `#badges`, `#actions`, and default slot. Extend slots rather than hand-coding responsive `flex-col sm:flex-row sm:justify-between` headers. |
-| Dismissible educational intro banner with docs link & pipeline steps for top-level/app sections | `src/components/SectionIntro.vue` | Persists dismissal in `localStorage` and collapses to a "What is ...?" pill; supports `#actions`. |
-| Primary / secondary / tertiary tab bar (with native Capacitor navbar segment support) | `src/components/Tabs.vue` | Supports `tabs`, `secondaryTabs`, `tertiaryTabs`, `noWrap`, tab `group` dividers, and `#primary-end`. Do not build ad-hoc `d-tabs` bars for page navigation. |
+| Canonical console page or section header with title, collapsible "(i)" explanation pill, docs link, badges, and right-aligned actions | `src/components/PageHeader.vue` | Single source of truth for every page title (`size="page"` default: `text-2xl font-bold tracking-tight text-slate-900 dark:text-white`) and nested panel heading (`size="section"`). Pass `help` (+ optional `helpLabel`, `helpGroup`, `docsUrl`) for the standardized collapsed-by-default `(i)` explanation pill and expandable card. Use `description` only for urgent inline status/error context. Supports `#badges`, `#actions`, `#help-extra`, and default slot. Never hand-roll ad hoc `<h1>`/`<h2>` page headers. |
+| Educational intro wrapper with docs link for top-level/app sections | `src/components/SectionIntro.vue` | Composes `PageHeader` with `help` / `docsUrl` (collapsed by default behind the "What is ...?" pill); supports `#actions`. |
+| Single-row horizontal tab bar or in-page segmented toggle (with native Capacitor navbar segment support) | `src/components/Tabs.vue` | Supports `tabs`, `noWrap`, tab `group` dividers, `#primary-end`, `inline` (segmented pill switch for sibling views inside a page), and native-only `secondaryTabs` for Capacitor navbar segments. Never stack two horizontal tab rows on web; use `SectionSubNav.vue` for sub-pages. |
+| Contextual left sub-navigation (desktop) and grouped section picker (mobile) | `src/components/SectionSubNav.vue` + `src/utils/sectionSubNav.ts` | Standard DevTools pattern for Settings (Organization + Account groups) and App sub-sections (`Observe`, `Builds`, `Settings`, resource details). Shows all items with full labels and group headings on desktop, and a compact labeled dropdown picker on mobile. |
 
 ### Modals & Dialogs
 
@@ -91,6 +92,7 @@ Before creating a new `.vue` component in `src/components/`:
 | Lazy-loaded Chart.js components | `src/components/dashboard/lazyCharts.ts` | Always import `Bar`, `Line`, etc. from `lazyCharts.ts` to keep initial bundles small. |
 | Scrollable horizontal chart legend | `src/components/dashboard/ChartLegend.vue` + `chartLegend.ts` | Use with multi-series app/channel charts. |
 | Day-window segmented control (`1d` / `3d` / `7d` / `30d`) | `src/components/dashboard/PeriodDaySelector.vue` + `src/composables/usePeriodDaysQuery.ts` | Reuse instead of writing a custom period pill bar. |
+| Refresh / reload toolbar button | `src/components/RefreshButton.vue` | Unified quiet-surface refresh control (`size`: `'md'` matches `PeriodDaySelector` height, `'sm'` matches compact/table toolbars; `variant`: `'surface'` \| `'embedded'`; `iconOnly`, `hideLabelOnMobile`, `loading`, `label`). Reuse instead of hand-coding `d-btn-outline` refresh buttons. |
 | Billing-period vs 30-day & daily vs cumulative chart controls | `src/components/dashboard/BuildChartControls.vue` | Reuse/extend for billing-cycle analytics toolbars. |
 | Single KPI summary tile (title, formatted number, delta badge, subtitle, loading state) | `src/components/dashboard/NativeDeviceMetricCard.vue` | Extend (e.g., string values/slots) rather than hand-coding another `p-4 bg-white border rounded-xl` KPI tile. |
 | Scoped async request loading/refreshing/error state | `src/composables/useDashboardRequestState.ts` | Prevents stale response races across org/app/period switches. |

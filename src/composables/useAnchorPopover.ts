@@ -1,6 +1,6 @@
-import type { Ref, ShallowRef } from 'vue'
+import type { MaybeRefOrGetter, Ref, ShallowRef } from 'vue'
 import { onClickOutside, onKeyStroke } from '@vueuse/core'
-import { nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { nextTick, onMounted, onUnmounted, ref, toValue } from 'vue'
 import { OVERLAY_INSETS_CHANGE, overlayBounds } from '~/utils/overlayBounds'
 
 export interface UseAnchorPlacementOptions {
@@ -11,8 +11,8 @@ export interface UseAnchorPlacementOptions {
   active: () => boolean
   /** Fallback panel width before first layout measure. */
   defaultWidth?: number
-  /** `below`: under the anchor (flips above when it does not fit). `end`: beside its right edge. */
-  side?: 'below' | 'end'
+  /** `below`: under the anchor (flips above when it does not fit). `end`: beside its right edge. Read on every update. */
+  side?: MaybeRefOrGetter<'below' | 'end'>
   /** Horizontal alignment for `below` placement. */
   align?: 'start' | 'end'
   /** Element whose right edge `end` placement starts from (defaults to the anchor). */
@@ -30,7 +30,6 @@ export interface UseAnchorPlacementOptions {
  */
 export function useAnchorPlacement(options: UseAnchorPlacementOptions) {
   const defaultWidth = options.defaultWidth ?? 280
-  const side = options.side ?? 'below'
   const align = options.align ?? 'start'
   const margin = options.margin ?? 12
   const gap = 8
@@ -56,7 +55,7 @@ export function useAnchorPlacement(options: UseAnchorPlacementOptions) {
 
     let left: number
     let top: number
-    if (side === 'end') {
+    if ((toValue(options.side) ?? 'below') === 'end') {
       const sideRect = (options.sideAnchor?.() ?? anchor).getBoundingClientRect()
       left = sideRect.right + gap
       top = rect.top
