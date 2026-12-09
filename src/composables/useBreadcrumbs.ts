@@ -1,5 +1,4 @@
-import type { Component } from 'vue'
-import type { RouteLocationRaw } from 'vue-router'
+import type { BreadcrumbOption, BreadcrumbSegment } from '~/components/comp_def'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -11,26 +10,7 @@ import { isChangelogProduct } from '~/services/changelog'
 import { useDisplayStore } from '~/stores/display'
 import { useOrganizationStore } from '~/stores/organization'
 
-export interface BreadcrumbOption {
-  id: string
-  label: string
-  subtitle?: string
-  icon?: Component
-  badge?: string
-  active: boolean
-  groupLabel?: string
-  dividerBefore?: boolean
-  onSelect: () => void
-}
-
-export interface BreadcrumbSegment {
-  id: string
-  label: string
-  to?: RouteLocationRaw
-  options?: BreadcrumbOption[]
-  searchable?: boolean
-  testId?: string
-}
+export type { BreadcrumbOption, BreadcrumbSegment }
 
 function formatLabel(raw: string): string {
   if (!raw)

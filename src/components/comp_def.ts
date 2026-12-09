@@ -1,5 +1,6 @@
-import type { FunctionalComponent, Ref, ShallowRef, VNodeChild } from 'vue'
+import type { Component, FunctionalComponent, Ref, ShallowRef, VNodeChild } from 'vue'
 import type { ComposerTranslation } from 'vue-i18n'
+import type { RouteLocationRaw } from 'vue-router'
 
 /**
  * Default table row type stays permissive so existing unparameterized
@@ -60,4 +61,25 @@ export interface Tab<T = TableRow> {
   onClick?: (elem: T | undefined) => void
   redirect?: boolean
   children?: Tab<T>[]
+}
+
+export interface BreadcrumbOption {
+  id: string
+  label: string
+  subtitle?: string
+  icon?: Component
+  badge?: string
+  active: boolean
+  groupLabel?: string
+  dividerBefore?: boolean
+  onSelect: () => void
+}
+
+export interface BreadcrumbSegment {
+  id: string
+  label: string
+  to?: RouteLocationRaw
+  options?: BreadcrumbOption[]
+  searchable?: boolean
+  testId?: string
 }

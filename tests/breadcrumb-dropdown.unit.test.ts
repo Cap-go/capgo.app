@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import type { App } from 'vue'
-import type { BreadcrumbSegment } from '../src/composables/useBreadcrumbs'
+import type { BreadcrumbSegment } from '../src/components/comp_def'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
