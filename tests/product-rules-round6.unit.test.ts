@@ -156,6 +156,7 @@ const { default: AppNewPage } = await import('../src/pages/app/new.vue')
 const { default: ObserveSecurityPage } = await import('../src/pages/app/[app].observe.security.vue')
 const { default: SecurityUpdatesFeedPanel } = await import('../src/components/security/SecurityUpdatesFeedPanel.vue')
 const { useChannelSubpage } = await import('../src/composables/useChannelRecord')
+const { useDisplayStore } = await import('../src/stores/display')
 
 let mountedApps: Array<{ app: App, container: HTMLElement }> = []
 
@@ -163,18 +164,19 @@ function mountComponent(component: Parameters<typeof createApp>[0], props: Recor
   const container = document.createElement('div')
   document.body.appendChild(container)
   const app = createApp(component, props)
-  app.use(createPinia())
+  const pinia = createPinia()
+  app.use(pinia)
   app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
   app.component('PageLoader', defineComponent({ setup: () => () => h('div', { 'data-test': 'page-loader' }, 'loading') }))
   app.component('FailedCard', defineComponent({ setup: () => () => h('div', { 'data-test': 'failed-card' }) }))
   app.component('SectionIntro', defineComponent({ setup: (_, { slots }) => () => h('div', slots.actions?.()) }))
   app.component('BuildTable', defineComponent({ props: ['appId'], setup: props => () => h('div', { 'data-test': 'build-table', 'data-app': props.appId }) }))
-  app.component('BundlePreviewFrame', defineComponent({ props: ['appId', 'versionId', 'channelId'], setup: props => () => h('div', { 'data-test': 'preview-frame', 'data-app': props.appId, 'data-version': String(props.versionId ?? ''), 'data-channel': String(props.channelId ?? '') }) }))
+  app.component('BundlePreviewFrame', defineComponent({ props: ['appId', 'versionId', 'channelId', 'channelName'], setup: props => () => h('div', { 'data-test': 'preview-frame', 'data-app': props.appId, 'data-version': String(props.versionId ?? ''), 'data-channel': String(props.channelId ?? ''), 'data-channel-name': String(props.channelName ?? '') }) }))
   app.component('HistoryTable', defineComponent({ props: ['appId', 'bundleId'], setup: props => () => h('div', { 'data-test': 'history-table', 'data-app': props.appId, 'data-bundle': String(props.bundleId) }) }))
   app.component('RouterLink', defineComponent({ props: ['to'], setup: (p, { slots }) => () => h('a', { href: p.to }, slots.default?.()) }))
   app.mount(container)
   mountedApps.push({ app, container })
-  return { app, container }
+  return { app, container, pinia }
 }
 
 function deferred<T>() {
@@ -276,7 +278,8 @@ describe('product rules round 6 frontend guards', () => {
     routeState.path = '/app/com.example.app/bundle/1/preview'
     routeState.params = { app: 'com.example.app', bundle: '1' }
 
-    const { container } = mountComponent(BundlePreviewPage)
+    const { container, pinia } = mountComponent(BundlePreviewPage)
+    const displayStore = useDisplayStore(pinia)
     await nextTick()
 
     // Navigate to bundle 2 before bundle 1 resolves.
@@ -287,12 +290,14 @@ describe('product rules round 6 frontend guards', () => {
     secondBundle.resolve({ data: { id: 2, app_id: 'com.example.app', name: '2.0.0', manifest_count: 10, session_key: null }, error: null })
     await vi.waitFor(() => {
       expect(container.querySelector('[data-test="preview-frame"]')?.getAttribute('data-version')).toBe('2')
+      expect(displayStore.NavTitle).toBe('2.0.0')
     })
 
     // Late resolution of bundle 1 must not clobber bundle 2.
     firstBundle.resolve({ data: { id: 1, app_id: 'com.example.app', name: '1.0.0', manifest_count: 10, session_key: null }, error: null })
     await flushAsync()
     expect(container.querySelector('[data-test="preview-frame"]')?.getAttribute('data-version')).toBe('2')
+    expect(displayStore.NavTitle).toBe('2.0.0')
 
     // Navigating to an invalid bundle id must clear stale bundle and show not-found.
     routeState.path = '/app/com.example.app/bundle/not-a-number/preview'
@@ -331,7 +336,8 @@ describe('product rules round 6 frontend guards', () => {
     routeState.path = '/app/com.example.app/channel/10/preview'
     routeState.params = { app: 'com.example.app', channel: '10' }
 
-    const { container } = mountComponent(ChannelPreviewPage)
+    const { container, pinia } = mountComponent(ChannelPreviewPage)
+    const displayStore = useDisplayStore(pinia)
     await nextTick()
 
     routeState.path = '/app/com.example.app/channel/20/preview'
@@ -341,11 +347,15 @@ describe('product rules round 6 frontend guards', () => {
     secondChannel.resolve({ data: { id: 20, app_id: 'com.example.app', name: 'beta', version: { id: 2, name: '2.0.0', manifest_count: 5, session_key: null } }, error: null })
     await vi.waitFor(() => {
       expect(container.querySelector('[data-test="preview-frame"]')?.getAttribute('data-channel')).toBe('20')
+      expect(container.querySelector('[data-test="preview-frame"]')?.getAttribute('data-channel-name')).toBe('beta')
+      expect(displayStore.NavTitle).toBe('beta')
     })
 
     firstChannel.resolve({ data: { id: 10, app_id: 'com.example.app', name: 'prod', version: { id: 1, name: '1.0.0', manifest_count: 5, session_key: null } }, error: null })
     await flushAsync()
     expect(container.querySelector('[data-test="preview-frame"]')?.getAttribute('data-channel')).toBe('20')
+    expect(container.querySelector('[data-test="preview-frame"]')?.getAttribute('data-channel-name')).toBe('beta')
+    expect(displayStore.NavTitle).toBe('beta')
   })
 
   it('clears stale version on [app].bundle.[bundle].history when navigating to a missing bundle', async () => {
