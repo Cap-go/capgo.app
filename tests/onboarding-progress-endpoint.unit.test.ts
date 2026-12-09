@@ -576,7 +576,7 @@ describe('onboarding progress endpoint', () => {
     // Neither completes nor reopens the step: the saved status wins, and hasChannel is omitted.
     expect(result).toEqual({ onboarding: mocks.row.onboarding, defaultChannels: true, checkErrors: [] })
     expect(mocks.transaction).not.toHaveBeenCalled()
-    expect(mocks.queries.find(q => q.table === 'channels')?.sql).toContain('default_channels_enabled IS NOT TRUE OR ch.version IS NOT NULL')
+    expect(mocks.queries.find(q => q.table === 'channels')?.sql).toContain('NOT p.preset OR ch.version IS NOT NULL')
   })
   describe('select_channel', () => {
     const select = (body: unknown) => app.request('http://local/select_channel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
