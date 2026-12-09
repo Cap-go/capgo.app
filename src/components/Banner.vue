@@ -122,8 +122,8 @@ const badgeClass = computed(() => {
 })
 
 const detailColor = computed(() => status.value.tone === 'critical'
-  ? 'text-red-700 dark:text-red-300'
-  : 'text-amber-700 dark:text-amber-300')
+  ? 'text-red-700 dark:text-red-300 lg:text-red-300'
+  : 'text-amber-700 dark:text-amber-300 lg:text-amber-300')
 
 const bannerColor = computed(() => {
   if (status.value.tone === 'critical')

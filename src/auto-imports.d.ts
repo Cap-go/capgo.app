@@ -149,6 +149,7 @@ declare global {
   const useAnchorPlacement: typeof import('./composables/useAnchorPopover').useAnchorPlacement
   const useAnchorPopover: typeof import('./composables/useAnchorPopover').useAnchorPopover
   const useAnimate: typeof import('@vueuse/core').useAnimate
+  const useAppAlertsStore: typeof import('./stores/appAlerts').useAppAlertsStore
   const useAppDetailStore: typeof import('./stores/appDetail').useAppDetailStore
   const useAppNavigation: typeof import('./composables/useAppNavigation').useAppNavigation
   const useAppOnboardingCliProgress: typeof import('./composables/useAppOnboardingCliProgress').useAppOnboardingCliProgress
@@ -414,6 +415,9 @@ declare global {
   export type { UpdateDeliveryScope, UpdateDeliveryStatsResponse } from './composables/useUpdateDeliveryStats'
   import('./composables/useUpdateDeliveryStats')
   // @ts-ignore
+  export type { AppLiveAlertState } from './stores/appAlerts'
+  import('./stores/appAlerts')
+  // @ts-ignore
   export type { DialogV2Button, DialogV2Options } from './stores/dialogv2'
   import('./stores/dialogv2')
   // @ts-ignore
@@ -570,6 +574,7 @@ declare module 'vue' {
     readonly useAnchorPlacement: UnwrapRef<typeof import('./composables/useAnchorPopover')['useAnchorPlacement']>
     readonly useAnchorPopover: UnwrapRef<typeof import('./composables/useAnchorPopover')['useAnchorPopover']>
     readonly useAnimate: UnwrapRef<typeof import('@vueuse/core')['useAnimate']>
+    readonly useAppAlertsStore: UnwrapRef<typeof import('./stores/appAlerts')['useAppAlertsStore']>
     readonly useAppDetailStore: UnwrapRef<typeof import('./stores/appDetail')['useAppDetailStore']>
     readonly useAppNavigation: UnwrapRef<typeof import('./composables/useAppNavigation')['useAppNavigation']>
     readonly useAppOnboardingCliProgress: UnwrapRef<typeof import('./composables/useAppOnboardingCliProgress')['useAppOnboardingCliProgress']>

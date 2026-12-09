@@ -73,6 +73,11 @@ function handleAction(option: BreadcrumbOption) {
   option.action?.onClick()
 }
 
+function handleFooterAction() {
+  close()
+  props.segment.footerAction?.onSelect()
+}
+
 watch(() => route.fullPath, () => {
   close()
 })
@@ -82,10 +87,10 @@ watch(() => route.fullPath, () => {
   <button
     ref="triggerButton"
     type="button"
-    class="d-btn d-btn-ghost d-btn-sm h-8 min-h-8 max-w-[9.5rem] gap-1 rounded-md border-none px-1.5 font-normal shadow-none transition-colors hover:bg-slate-200/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:max-w-[14rem] sm:px-2 dark:hover:bg-slate-800"
+    class="d-btn d-btn-ghost d-btn-sm h-8 min-h-8 max-w-[9.5rem] gap-1 rounded-md border-none px-1.5 font-normal shadow-none transition-colors hover:bg-slate-200/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:max-w-[14rem] sm:px-2 dark:hover:bg-slate-800 lg:hover:bg-slate-700/70"
     :class="props.isLast
-      ? 'font-medium text-slate-900 dark:text-white'
-      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'"
+      ? 'font-medium text-slate-900 dark:text-white lg:text-white'
+      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 lg:text-slate-300 lg:hover:text-white'"
     :data-test="props.segment.testId"
     :aria-label="t('breadcrumb-switch-label', { label: props.segment.label })"
     :aria-expanded="isOpen"
@@ -98,24 +103,24 @@ watch(() => route.fullPath, () => {
       v-if="props.segment.iconUrl"
       :src="getCachedImageSrc(props.segment.iconUrl)"
       :alt="`${props.segment.label} icon`"
-      class="size-4 shrink-0 rounded-[4px] object-cover ring-1 ring-slate-200 dark:ring-white/10"
+      class="size-4 shrink-0 rounded-[4px] object-cover ring-1 ring-slate-200 dark:ring-white/10 lg:ring-white/15"
     >
     <span
       v-else-if="props.segment.iconLoading"
-      class="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-slate-200 dark:bg-slate-700"
+      class="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-slate-200 dark:bg-slate-700 lg:bg-slate-700"
     >
       <Spinner size="size-2.5" color="fill-blue-500 text-slate-300 dark:text-slate-600" />
     </span>
     <span
       v-else-if="props.segment.iconFallback"
-      class="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-slate-200 text-[9px] font-semibold text-slate-700 dark:bg-slate-700 dark:text-slate-200"
+      class="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-slate-200 text-[9px] font-semibold text-slate-700 dark:bg-slate-700 dark:text-slate-200 lg:bg-slate-700 lg:text-slate-200"
       aria-hidden="true"
     >
       {{ props.segment.iconFallback }}
     </span>
     <span class="truncate">{{ props.segment.label }}</span>
     <IconChevronDown
-      class="h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform duration-150 dark:text-slate-500"
+      class="h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform duration-150 dark:text-slate-500 lg:text-slate-400"
       :class="{ 'rotate-180': isOpen }"
       aria-hidden="true"
     />
@@ -243,6 +248,23 @@ watch(() => route.fullPath, () => {
             </button>
           </div>
         </template>
+      </div>
+      <div v-if="props.segment.footerAction" class="shrink-0 border-t border-slate-200 p-1.5 dark:border-slate-700">
+        <button
+          type="button"
+          role="menuitem"
+          :data-test="props.segment.footerAction.testId"
+          class="d-btn d-btn-ghost d-btn-sm flex h-auto min-h-9 w-full items-center justify-start gap-2 rounded-lg border-none px-2.5 py-1.5 text-left text-sm font-normal text-slate-600 shadow-none hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-slate-300 dark:hover:bg-slate-700/50 dark:hover:text-white"
+          @click="handleFooterAction"
+        >
+          <component
+            :is="props.segment.footerAction.icon"
+            v-if="props.segment.footerAction.icon"
+            class="size-4 shrink-0 text-slate-400"
+            aria-hidden="true"
+          />
+          <span class="truncate">{{ props.segment.footerAction.label }}</span>
+        </button>
       </div>
     </div>
   </Teleport>

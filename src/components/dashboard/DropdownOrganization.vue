@@ -370,10 +370,10 @@ watch(
     ref="triggerButton"
     type="button"
     data-test="org-switcher"
-    class="d-btn d-btn-ghost d-btn-sm h-8 min-h-8 max-w-[9.5rem] gap-1.5 rounded-md border-none px-1.5 font-normal shadow-none transition-colors hover:bg-slate-200/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:max-w-[14rem] sm:px-2 dark:hover:bg-slate-800"
+    class="d-btn d-btn-ghost d-btn-sm h-8 min-h-8 max-w-[9.5rem] gap-1.5 rounded-md border-none px-1.5 font-normal shadow-none transition-colors hover:bg-slate-200/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:max-w-[14rem] sm:px-2 dark:hover:bg-slate-800 lg:hover:bg-slate-700/70"
     :class="props.isLast
-      ? 'font-medium text-slate-900 dark:text-white'
-      : 'text-slate-700 hover:text-slate-900 dark:text-slate-200 dark:hover:text-white'"
+      ? 'font-medium text-slate-900 dark:text-white lg:text-white'
+      : 'text-slate-700 hover:text-slate-900 dark:text-slate-200 dark:hover:text-white lg:text-slate-200 lg:hover:text-white'"
     :aria-label="triggerAriaLabel"
     :aria-expanded="menuOpen"
     aria-haspopup="menu"
@@ -384,18 +384,18 @@ watch(
       v-if="currentOrganization?.logo"
       :src="getCachedImageSrc(currentOrganization.logo)"
       :alt="`${currentOrganization.name} logo`"
-      class="size-4 shrink-0 rounded-[4px] object-cover ring-1 ring-slate-200 dark:ring-white/10"
+      class="size-4 shrink-0 rounded-[4px] object-cover ring-1 ring-slate-200 dark:ring-white/10 lg:ring-white/15"
       @error="refreshBrokenOrganizationLogo(currentOrganization)"
     >
     <span
       v-else-if="currentOrganization?.logo_is_loading"
-      class="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-slate-200 dark:bg-slate-700"
+      class="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-slate-200 dark:bg-slate-700 lg:bg-slate-700"
     >
       <Spinner size="size-2.5" color="fill-blue-500 text-slate-300 dark:text-slate-600" />
     </span>
     <span
       v-else
-      class="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-slate-200 text-[9px] font-semibold text-slate-700 dark:bg-slate-700 dark:text-slate-200"
+      class="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-slate-200 text-[9px] font-semibold text-slate-700 dark:bg-slate-700 dark:text-slate-200 lg:bg-slate-700 lg:text-slate-200"
       aria-hidden="true"
     >
       {{ acronym(currentLabel) }}
@@ -407,7 +407,7 @@ watch(
       aria-hidden="true"
     />
     <IconChevronDown
-      class="h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform duration-150 dark:text-slate-500"
+      class="h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform duration-150 dark:text-slate-500 lg:text-slate-400"
       :class="{ 'rotate-180': menuOpen }"
       aria-hidden="true"
     />

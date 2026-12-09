@@ -2,6 +2,7 @@ import type { BreadcrumbOption, BreadcrumbSegment } from '~/components/comp_def'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
+import IconLayoutGrid from '~icons/lucide/layout-grid'
 import IconSettings from '~icons/lucide/settings'
 import { useAppSectionNav } from '~/composables/useAppSectionNav'
 import { useSettingsNav } from '~/composables/useSettingsNav'
@@ -68,16 +69,9 @@ export function useBreadcrumbs() {
   const segments = computed<BreadcrumbSegment[]>(() => {
     const path = route.path
 
-    // 1. App workspace routes: Apps > <App> ⌄ > <Section> ⌄ > [<Sub-page> ⌄ | <Resource> > <Resource Tab> ⌄]
+    // 1. App workspace routes: <App> ⌄ > <Section> ⌄ > [<Sub-page> ⌄ | <Resource> > <Resource Tab> ⌄]
     if (appSectionNav.isInApp.value) {
-      const crumbs: BreadcrumbSegment[] = [
-        {
-          id: 'apps',
-          label: formatLabel(t('apps')),
-          to: '/apps',
-          testId: 'breadcrumb-apps',
-        },
-      ]
+      const crumbs: BreadcrumbSegment[] = []
 
       const orgApps = currentOrgApps.value
       const currentApp = orgApps.find(app => app.app_id === appSectionNav.appId.value)
@@ -115,8 +109,16 @@ export function useBreadcrumbs() {
         iconLoading: Boolean(currentApp?.icon_url_loading),
         iconFallback: appAcronym(currentAppDisplayName),
         to: `/app/${appSectionNav.appRouteSegment.value}`,
-        options: appOptions.length > 1 ? appOptions : undefined,
+        options: appOptions,
         searchable: appOptions.length > 1,
+        footerAction: {
+          label: t('view-all-apps'),
+          icon: IconLayoutGrid,
+          testId: 'breadcrumb-all-apps',
+          onSelect: () => {
+            void router.push('/apps')
+          },
+        },
         testId: 'breadcrumb-app',
       })
 

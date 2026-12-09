@@ -93,5 +93,11 @@ export interface BreadcrumbSegment {
   to?: RouteLocationRaw
   options?: BreadcrumbOption[]
   searchable?: boolean
+  footerAction?: {
+    label: string
+    icon?: Component
+    testId?: string
+    onSelect: () => void
+  }
   testId?: string
 }

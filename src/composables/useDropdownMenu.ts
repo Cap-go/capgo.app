@@ -64,8 +64,8 @@ export function useDropdownMenu(options: UseDropdownMenuOptions) {
       options.searchRef?.value?.focus()
     }
     else {
-      const target = options.panelRef.value?.querySelector<HTMLButtonElement>(activeSelector)
-        ?? options.panelRef.value?.querySelector<HTMLButtonElement>('button[role="menuitem"]')
+      const target = options.panelRef.value?.querySelector<HTMLElement>(activeSelector)
+        ?? options.panelRef.value?.querySelector<HTMLElement>('[role="menuitem"]')
       target?.focus()
     }
   }
@@ -80,17 +80,17 @@ export function useDropdownMenu(options: UseDropdownMenuOptions) {
   function onMenuKeydown(event: KeyboardEvent) {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')
       return
-    const buttons = Array.from(options.panelRef.value?.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]') ?? [])
-    if (buttons.length === 0)
+    const items = Array.from(options.panelRef.value?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])
+    if (items.length === 0)
       return
     event.preventDefault()
     const activeElement = document.activeElement as HTMLElement | null
-    const currentIndex = buttons.indexOf(activeElement as HTMLButtonElement)
+    const currentIndex = items.indexOf(activeElement as HTMLElement)
     const delta = event.key === 'ArrowDown' ? 1 : -1
     const nextIndex = currentIndex === -1
-      ? (delta > 0 ? 0 : buttons.length - 1)
-      : (currentIndex + delta + buttons.length) % buttons.length
-    buttons[nextIndex]?.focus()
+      ? (delta > 0 ? 0 : items.length - 1)
+      : (currentIndex + delta + items.length) % items.length
+    items[nextIndex]?.focus()
   }
 
   onClickOutside(options.panelRef, (event) => {

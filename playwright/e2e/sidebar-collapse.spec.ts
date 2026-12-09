@@ -50,7 +50,7 @@ test.describe('Desktop sidebar collapse', () => {
   test('collapses to an icon rail that stays usable', async ({ page }) => {
     await expect(page.locator('[data-test="sidebar-collapse-toggle"]')).toBeVisible()
     await expect(page.locator('[data-test="sidebar-mobile-toggle"]')).toBeHidden()
-    await expect.poll(() => shellPadding(page)).toBe('12px 12px 12px 12px')
+    await expect.poll(() => shellPadding(page)).toBe('12px 12px 12px 0px')
     await expect.poll(() => sidebarWidth(page)).toBeGreaterThan(200)
 
     const settings = page.locator('#sidebar').getByRole('button', { name: 'Settings', exact: true })
@@ -90,7 +90,7 @@ test.describe('Desktop sidebar collapse', () => {
 
     await page.locator('[data-test="sidebar-collapse-toggle"]').click()
     await expect.poll(() => sidebarWidth(page)).toBeGreaterThan(200)
-    await expect.poll(() => shellPadding(page)).toBe('12px 12px 12px 12px')
+    await expect.poll(() => shellPadding(page)).toBe('12px 12px 12px 0px')
   })
 
   test('keeps the mobile overlay sidebar when the viewport is small', async ({ page }) => {

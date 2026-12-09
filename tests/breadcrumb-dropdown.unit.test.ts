@@ -173,4 +173,32 @@ describe('BreadcrumbDropdown', () => {
     expect(onSelect).not.toHaveBeenCalled()
     expect(document.body.querySelector('[data-test="breadcrumb-dropdown-menu"]')).toBeNull()
   })
+
+  it('renders and invokes footerAction and closes the menu', async () => {
+    const onAllApps = vi.fn()
+    const root = mountDropdown({
+      id: 'app:demo',
+      label: 'Demo App',
+      testId: 'breadcrumb-app',
+      options: [
+        { id: 'com.demo.app', label: 'Demo App', active: true, onSelect: vi.fn() },
+      ],
+      footerAction: {
+        label: 'View all apps',
+        testId: 'breadcrumb-all-apps',
+        onSelect: onAllApps,
+      },
+    })
+
+    root.querySelector<HTMLButtonElement>('[data-test="breadcrumb-app"]')?.click()
+    await nextTick()
+
+    const footerBtn = document.body.querySelector<HTMLButtonElement>('[data-test="breadcrumb-all-apps"]')
+    expect(footerBtn?.textContent).toContain('View all apps')
+    footerBtn?.click()
+    await nextTick()
+
+    expect(onAllApps).toHaveBeenCalledTimes(1)
+    expect(document.body.querySelector('[data-test="breadcrumb-dropdown-menu"]')).toBeNull()
+  })
 })

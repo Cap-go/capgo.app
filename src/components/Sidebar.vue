@@ -183,8 +183,8 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
         class="flex h-full w-64 min-w-64 flex-col transition-[padding-inline] duration-500 ease-in-out motion-reduce:!transition-none"
         :class="isRail ? 'px-0' : 'px-3'"
       >
-        <!-- Sidebar header -->
-        <div class="flex border-b shrink-0 border-slate-800 lg:border-slate-700 py-4">
+        <!-- Sidebar header (mobile drawer only; desktop shows Capgo brand in the global full-width top bar) -->
+        <div class="flex border-b shrink-0 border-slate-700 py-4 lg:hidden">
           <router-link
             class="group flex items-center rounded-lg cursor-pointer focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 focus:outline-none focus:ring-offset-slate-800"
             to="/apps"
