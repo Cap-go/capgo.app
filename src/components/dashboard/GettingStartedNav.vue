@@ -7,6 +7,7 @@ import { toast } from 'vue-sonner'
 import GettingStartedDismissButton from '~/components/dashboard/GettingStartedDismissButton.vue'
 import { setCiCdReminderDismissed } from '~/services/cicdReminder'
 import { useConsole } from '~/services/console'
+import { getCachedImageSrc } from '~/services/imageCache'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
 import {
@@ -198,8 +199,8 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div v-if="apps.length || cicdApps.length" data-test="getting-started-nav" class="pt-2">
-    <ul class="max-h-56 space-y-1 overflow-y-auto">
+  <div v-if="apps.length || cicdApps.length" data-test="getting-started-nav" class="border-t border-slate-700/80 py-2">
+    <ul class="max-h-44 space-y-1 overflow-y-auto">
       <li v-for="app in apps" :key="app.app_id">
         <div
           class="flex items-center rounded-lg transition-colors duration-150"
@@ -216,7 +217,7 @@ onUnmounted(() => {
             <span class="flex w-12 h-11 shrink-0 items-center justify-center">
               <img
                 v-if="app.icon_url"
-                :src="app.icon_url"
+                :src="getCachedImageSrc(app.icon_url)"
                 :alt="`${appLabel(app)} icon`"
                 class="size-6 shrink-0 rounded-sm object-cover d-mask d-mask-squircle"
                 width="24"
@@ -265,7 +266,7 @@ onUnmounted(() => {
             <span class="flex w-12 h-11 shrink-0 items-center justify-center">
               <img
                 v-if="app.icon_url"
-                :src="app.icon_url"
+                :src="getCachedImageSrc(app.icon_url)"
                 :alt="`${appLabel(app)} icon`"
                 class="size-6 shrink-0 rounded-sm object-cover d-mask d-mask-squircle"
                 width="24"

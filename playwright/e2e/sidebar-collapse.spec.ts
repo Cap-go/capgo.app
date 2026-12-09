@@ -17,7 +17,7 @@ async function sidebarWidth(page: Page) {
 }
 
 async function orgSwitcherMenuIsOnTop(page: Page) {
-  const trigger = page.locator('#sidebar [data-test="org-switcher"] summary')
+  const trigger = page.locator('[data-test="org-switcher"]')
   const menu = page.locator('[data-test="org-switcher-menu"]').filter({ visible: true })
   await expect(menu).toBeVisible()
   await expect.poll(async () => {
@@ -27,16 +27,12 @@ async function orgSwitcherMenuIsOnTop(page: Page) {
     })
   }).toMatch(/^(absolute|fixed):(?!none).+/)
   const triggerBox = await trigger.boundingBox()
-  const railBox = await page.locator('#sidebar').boundingBox()
   const menuBox = await menu.boundingBox()
   expect(triggerBox).toBeTruthy()
-  expect(railBox).toBeTruthy()
   expect(menuBox).toBeTruthy()
   expect(menuBox!.width).toBeGreaterThan(160)
   expect(menuBox!.height).toBeGreaterThan(40)
-  expect(menuBox!.x).toBeGreaterThanOrEqual(railBox!.x + railBox!.width + 4)
-  expect(menuBox!.x).toBeLessThanOrEqual(railBox!.x + railBox!.width + 16)
-  expect(Math.abs(menuBox!.y - triggerBox!.y)).toBeLessThan(24)
+  expect(menuBox!.y).toBeGreaterThanOrEqual(triggerBox!.y + triggerBox!.height - 2)
   return page.evaluate(({ x, y }) => {
     const el = document.elementFromPoint(x, y)
     return el?.closest('[data-test="org-switcher-menu"]') != null
@@ -54,31 +50,32 @@ test.describe('Desktop sidebar collapse', () => {
   test('collapses to an icon rail that stays usable', async ({ page }) => {
     await expect(page.locator('[data-test="sidebar-collapse-toggle"]')).toBeVisible()
     await expect(page.locator('[data-test="sidebar-mobile-toggle"]')).toBeHidden()
-    await expect.poll(() => shellPadding(page)).toBe('12px 12px 12px 12px')
+    await expect.poll(() => shellPadding(page)).toBe('12px 12px 12px 0px')
     await expect.poll(() => sidebarWidth(page)).toBeGreaterThan(200)
 
     const settings = page.locator('#sidebar').getByRole('button', { name: 'Settings', exact: true })
     await expect(settings).toBeVisible()
     await settings.click()
     await expect(page).toHaveURL(/\/settings\/organization\/?$/)
-    await expect(settings).toHaveAttribute('aria-current', 'page')
+    await expect(page.locator('#sidebar [data-test="settings-navigation"] [aria-current="page"]')).toHaveText('General')
     // One entry covers organization and account settings.
     await page.locator('[data-test="settings-navigation"] [data-test="settings-switch-section"]').click()
     await expect(page).toHaveURL(/\/settings\/account\/?$/)
-    await expect(settings).toHaveAttribute('aria-current', 'page')
+    await expect(page.locator('#sidebar [data-test="settings-navigation"] [aria-current="page"]')).toHaveText('General')
 
     await page.locator('[data-test="sidebar-collapse-toggle"]').click()
     await expect(settings).toHaveAttribute('title', 'Settings')
+    await expect(settings).toHaveAttribute('aria-current', 'page')
 
     await expect(page.locator('#sidebar')).toBeVisible()
     await expect.poll(() => sidebarWidth(page)).toBeGreaterThan(40)
     await expect.poll(() => sidebarWidth(page)).toBeLessThan(56)
-    await expect(page.locator('#sidebar [data-test="org-switcher"]')).toBeVisible()
+    await expect(page.locator('[data-test="org-switcher"]')).toBeVisible()
     await expect(page.locator('#sidebar').getByRole('button', { name: 'Dashboard' })).toBeVisible()
     await expect(page.locator('#sidebar').getByRole('button', { name: 'Apps', exact: true })).toBeVisible()
     await expect.poll(() => shellPadding(page)).toBe('0px 0px 0px 0px')
 
-    await page.locator('#sidebar [data-test="org-switcher"] summary').click()
+    await page.locator('[data-test="org-switcher"]').click()
     await expect(page.locator('[data-test="org-switcher-menu"]').filter({ visible: true })).toContainText(/add organization/i)
     expect(await orgSwitcherMenuIsOnTop(page)).toBe(true)
     await page.keyboard.press('Escape')
@@ -93,7 +90,7 @@ test.describe('Desktop sidebar collapse', () => {
 
     await page.locator('[data-test="sidebar-collapse-toggle"]').click()
     await expect.poll(() => sidebarWidth(page)).toBeGreaterThan(200)
-    await expect.poll(() => shellPadding(page)).toBe('12px 12px 12px 12px')
+    await expect.poll(() => shellPadding(page)).toBe('12px 12px 12px 0px')
   })
 
   test('keeps the mobile overlay sidebar when the viewport is small', async ({ page }) => {
@@ -110,41 +107,40 @@ test.describe('Desktop sidebar collapse', () => {
     await page.locator('[data-test="sidebar-mobile-toggle"]').click()
     await expect(page.locator('#sidebar')).toBeInViewport()
     await expect(page.locator('#sidebar [data-test="sidebar-nav"]')).toBeVisible()
-    await expect(page.locator('#sidebar [data-test="org-switcher"]')).toBeVisible()
     await page.locator('#sidebar').getByRole('button', { name: 'Settings', exact: true }).click()
     await expect(page).toHaveURL(/\/settings\/organization\/?$/)
     await expect(page.locator('#sidebar')).not.toBeInViewport()
 
-    // Mobile settings uses a grouped section picker instead of an overflowing tab strip.
-    const settingsPicker = page.locator('[data-test="settings-navigation"] [data-test="section-subnav-trigger"]')
+    // Mobile settings uses the interactive breadcrumb dropdown instead of an overflowing tab strip.
+    await expect(page.locator('[data-test="org-switcher"]')).toBeVisible()
+    const settingsPicker = page.locator('[data-test="breadcrumb-settings-page"]')
     await expect(settingsPicker).toBeVisible()
     await expect(settingsPicker).toContainText('General')
     await settingsPicker.click()
-    const settingsMenu = page.locator('[data-test="section-subnav-menu"]')
-    await expect(settingsMenu.getByRole('button', { name: 'Members', exact: true })).toBeVisible()
-    await settingsMenu.getByRole('button', { name: 'Members', exact: true }).click()
+    const settingsMenu = page.locator('[data-test="breadcrumb-dropdown-menu"]')
+    await expect(settingsMenu.getByRole('menuitem', { name: 'Members', exact: true })).toBeVisible()
+    await settingsMenu.getByRole('menuitem', { name: 'Members', exact: true }).click()
     await expect(page).toHaveURL(/\/settings\/organization\/members\/?$/)
     await expect(settingsPicker).toContainText('Members')
 
-    // Keyboard users can open the teleported picker with Enter, Tab to the next item, and Escape back to the trigger.
+    // Keyboard users can open the teleported breadcrumb picker with Enter, move through items, and Escape back to the trigger.
     await settingsPicker.focus()
     await page.keyboard.press('Enter')
     await expect(settingsMenu).toBeVisible()
-    await expect(settingsMenu.getByRole('button', { name: 'Members', exact: true })).toBeFocused()
-    await page.keyboard.press('Tab')
+    await page.keyboard.press('ArrowDown')
     await expect(settingsMenu).toBeVisible()
-    await expect(settingsMenu.getByRole('button', { name: 'Groups', exact: true })).toBeFocused()
+    await expect(settingsMenu.getByRole('menuitem').first()).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(settingsMenu).toBeHidden()
     await expect(settingsPicker).toBeFocused()
   })
 
-  test('keeps the collapsed org switcher above app dashboard tabs', async ({ page }) => {
+  test('keeps the breadcrumb org switcher above app dashboard content', async ({ page }) => {
     await page.locator('[data-test="sidebar-collapse-toggle"]').click()
     await page.goto('/app/com.demo.app')
     await dismissSupportPrompt(page)
-    await expect(page.locator('#sidebar [data-test="org-switcher"]')).toBeVisible()
-    await page.locator('#sidebar [data-test="org-switcher"] summary').click()
+    await expect(page.locator('[data-test="org-switcher"]')).toBeVisible()
+    await page.locator('[data-test="org-switcher"]').click()
     await expect(page.locator('[data-test="org-switcher-menu"]').filter({ visible: true })).toHaveCSS('position', 'fixed')
     expect(await orgSwitcherMenuIsOnTop(page)).toBe(true)
   })

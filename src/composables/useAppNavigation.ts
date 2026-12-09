@@ -1,3 +1,4 @@
+import type { RouteLocationRaw } from 'vue-router'
 import type { Tab } from '~/components/comp_def'
 import { Browser } from '@capacitor/browser'
 import { Capacitor } from '@capacitor/core'
@@ -255,7 +256,8 @@ export function useAppNavigation(options: { onNavigate?: () => void } = {}) {
   }
 
   // `replace` is for native tab roots, which switch in place instead of stacking history.
-  async function openTab(tab: Tab, navigation: { replace?: boolean } = {}) {
+  // `target` overrides the final destination while keeping `tab.key` for onboarding confirmation.
+  async function openTab(tab: Tab, navigation: { replace?: boolean, target?: RouteLocationRaw } = {}) {
     if (isSpoofTab(tab) && spoofLoading.value)
       return
 
@@ -310,12 +312,13 @@ export function useAppNavigation(options: { onNavigate?: () => void } = {}) {
       allowOnboardingDashboardExploration(onboardingUserId, onboardingResumeAppId)
     }
 
-    if (tab.onClick)
+    const destination = navigation.target ?? tab.key
+    if (tab.onClick && !navigation.target)
       tab.onClick(tab.key)
     else if (navigation.replace)
-      await router.replace(tab.key)
+      await router.replace(destination)
     else
-      await router.push(tab.key)
+      await router.push(destination)
     options.onNavigate?.()
   }
 

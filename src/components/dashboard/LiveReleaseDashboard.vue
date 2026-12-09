@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { ReleaseLiveResponse } from '~/composables/useReleaseLive'
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import IconArrowRight from '~icons/lucide/arrow-right'
 import AlertsMenu from '~/components/dashboard/AlertsMenu.vue'
@@ -13,12 +13,14 @@ import PeriodDaySelector from '~/components/dashboard/PeriodDaySelector.vue'
 import ReleaseLivePanel from '~/components/dashboard/ReleaseLivePanel.vue'
 import Spinner from '~/components/Spinner.vue'
 import { useDeviceDataCollection } from '~/composables/useDeviceDataCollection'
+import { isNativeChromeEnabled } from '~/composables/useNativeChrome'
 import { useNativeObserveStats } from '~/composables/useNativeObserveStats'
 import { usePeriodDaysQuery } from '~/composables/usePeriodDaysQuery'
 import { loadProblemOccurrences } from '~/services/compatibilityEvents'
 import { getConsoleApiHost, useConsole } from '~/services/console'
 import { formatNumberValue } from '~/services/formatLocale'
 import { actionToFilter, updaterInsightActions } from '~/services/statsActions'
+import { useAppAlertsStore } from '~/stores/appAlerts'
 
 // The app landing page (Observe > Live release) and the channel statistics
 // page share this one screen. On a channel page it is locked to that channel:
@@ -41,6 +43,7 @@ provideChartCardCompact('dense')
 
 const { t } = useI18n()
 const capgo = useConsole()
+const appAlertsStore = useAppAlertsStore()
 const { days } = usePeriodDaysQuery()
 const { collection: deviceDataCollection } = useDeviceDataCollection(() => props.appId)
 
@@ -193,6 +196,28 @@ const healthTiles = computed(() => {
     },
   ]
 })
+
+watch(
+  () => [props.appId, props.forceDemo, isChannelView.value, live.value] as const,
+  ([appId, forceDemo, channelView, currentLive]) => {
+    if (forceDemo || channelView || !appId) {
+      appAlertsStore.clearLiveState(appId)
+      return
+    }
+    appAlertsStore.setLiveState({
+      appId,
+      release: currentLive?.release ?? null,
+      adoptionPercent: currentLive?.adoption?.percent ?? null,
+      rollout: currentLive?.rollout ?? null,
+      onDeployed: () => emit('deployed'),
+    })
+  },
+  { immediate: true },
+)
+
+onUnmounted(() => {
+  appAlertsStore.clearLiveState(props.appId)
+})
 </script>
 
 <template>
@@ -207,7 +232,8 @@ const healthTiles = computed(() => {
     >
       <template #actions>
         <AlertsMenu
-          v-if="!forceDemo && !isChannelView"
+          v-if="isNativeChromeEnabled && !forceDemo && !isChannelView"
+          variant="inline"
           :app-id="appId"
           :release="live?.release ?? null"
           :adoption-percent="live?.adoption?.percent ?? null"

@@ -3,13 +3,23 @@
 import type { App } from 'vue'
 import { createPinia, defineStore } from 'pinia'
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick } from 'vue'
+import { createApp, nextTick, reactive, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import Dashboard from '../src/pages/dashboard.vue'
 import { useDashboardAppsStore } from '../src/stores/dashboardApps'
 import { useOrganizationStore } from '../src/stores/organization'
 
-const mocks = vi.hoisted(() => ({ fetchApps: vi.fn(), fullAppQuery: vi.fn() }))
+vi.mock('@vueuse/core', () => ({
+  useMediaQuery: () => ref(false),
+}))
+
+const mocks = vi.hoisted(() => ({
+  fetchApps: vi.fn(),
+  fullAppQuery: vi.fn(),
+  route: { path: '/dashboard', query: {} as Record<string, string> },
+}))
+const reactiveRoute = reactive(mocks.route)
+
 vi.mock('~/stores/organization', () => ({
   useOrganizationStore: defineStore('global-page-org', {
     state: () => ({
@@ -26,24 +36,18 @@ vi.mock('~/stores/dashboardApps', () => ({
   }),
 }))
 vi.mock('~/stores/display', () => ({ useDisplayStore: () => ({}) }))
-vi.mock('vue-router', () => ({ useRoute: () => ({ path: '/dashboard' }) }))
+vi.mock('vue-router', () => ({
+  useRoute: () => reactiveRoute,
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+}))
 vi.mock('~/services/console', () => ({
   useConsole: () => ({ from: () => ({ select: () => ({ eq: mocks.fullAppQuery }) }) }),
 }))
 vi.mock('~/composables/useNativeChrome', () => ({
+  isNativeChromeEnabled: false,
   nativeNavbarSegmentsSupported: false,
   useNativeNavbarSegments: () => undefined,
 }))
-vi.mock('../src/components/SectionSubNav.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-  return { default: defineComponent({
-    props: ['groups', 'activeKey'],
-    emits: ['select'],
-    setup: (props, { emit }) => () => h('nav', props.groups.flatMap((group: any) => group.items).map((item: any) => h('button', {
-      onClick: () => emit('select', item.key),
-    }, item.key))),
-  }) }
-})
 vi.mock('../src/components/dashboard/OrgNativeBuildStatsPanel.vue', () => ({ default: { template: '<div data-test="builds-panel" />' } }))
 vi.mock('../src/components/dashboard/DeliveryLatencyPanel.vue', () => ({ default: { template: '<div data-test="delivery-panel" />' } }))
 vi.mock('../src/components/dashboard/OrgNotificationStatsPanel.vue', () => ({ default: { template: '<div data-test="notifications-panel" />' } }))
@@ -60,6 +64,7 @@ async function flush() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  reactiveRoute.query = {}
   mocks.fetchApps.mockImplementation(() => new Promise(() => {}))
   mocks.fullAppQuery.mockResolvedValue({ data: null, error: { message: 'Temporary failure' } })
   container = document.createElement('div')
@@ -89,19 +94,18 @@ describe('global dashboard loading does not block the page', () => {
     expect(mocks.fullAppQuery).not.toHaveBeenCalled()
   })
 
-  it('keeps tabs and scrolling available while the catalog is pending or unavailable', async () => {
+  it('keeps tab switching and scrolling available while the catalog is pending or unavailable', async () => {
     mountDashboard()
     await flush()
     expect(container.querySelector('[data-native-scroll]')?.classList.contains('overflow-y-auto')).toBe(true)
     expect(container.querySelector('.pointer-events-none')).toBeNull()
     expect(container.textContent).not.toContain('add-your-first-app-to-see-dashboard')
 
-    const builds = Array.from(container.querySelectorAll('nav button')).find(button => button.textContent === 'builds') as HTMLButtonElement
-    builds.click()
+    reactiveRoute.query = { tab: 'builds' }
     await nextTick()
     expect(container.querySelector('[data-test="builds-panel"]')).not.toBeNull()
-    const notifications = Array.from(container.querySelectorAll('nav button')).find(button => button.textContent === 'notifications') as HTMLButtonElement
-    notifications.click()
+
+    reactiveRoute.query = { tab: 'notifications' }
     await nextTick()
     expect(container.querySelector('[data-test="notifications-panel"]')).not.toBeNull()
   })
@@ -131,6 +135,6 @@ describe('global dashboard loading does not block the page', () => {
 
     expect(container.querySelector('[data-test="FailedCard"]')).not.toBeNull()
     expect(container.querySelector('[data-test="Usage"]')).toBeNull()
-    expect(container.querySelector('nav')).toBeNull()
+    expect(container.querySelector('[data-test="builds-panel"]')).toBeNull()
   })
 })

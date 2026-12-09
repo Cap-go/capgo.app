@@ -158,40 +158,43 @@ useEdgeSwipeBack(contentShell, {
     <LegacyChannelSelfModal />
   </div>
   <!-- Below lg the sidebar is an overlay drawer, so the safe areas take the content color instead of the sidebar color. -->
-  <div v-else class="flex h-full overflow-hidden bg-slate-100 dark:bg-slate-900 lg:bg-slate-800 lg:dark:bg-slate-800 pt-safe safe-areas">
-    <!-- Sidebar -->
-    <Sidebar
+  <div v-else class="flex flex-col h-full overflow-hidden bg-slate-100 dark:bg-slate-900 lg:bg-slate-800 lg:dark:bg-slate-800 pt-safe safe-areas">
+    <!-- Global full-width header -->
+    <Navbar
       :sidebar-open="sidebarOpen"
       :sidebar-collapsed="sidebarCollapsed"
-      @close-sidebar="sidebarOpen = false"
+      @toggle-sidebar="sidebarOpen = !sidebarOpen"
+      @toggle-sidebar-collapse="toggleSidebarCollapse"
     />
-    <!-- Content area -->
-    <div
-      data-test="dashboard-shell"
-      class="flex flex-col flex-1 h-full overflow-hidden transition-[padding-inline,padding-block] duration-500 ease-in-out motion-reduce:!transition-none"
-      :class="sidebarCollapsed ? 'lg:px-0 lg:py-0' : 'lg:px-3 lg:py-3'"
-    >
+    <!-- Below header: Sidebar + rounded Content card -->
+    <div class="flex flex-1 min-h-0 overflow-hidden">
+      <!-- Sidebar -->
+      <Sidebar
+        :sidebar-open="sidebarOpen"
+        :sidebar-collapsed="sidebarCollapsed"
+        @close-sidebar="sidebarOpen = false"
+      />
+      <!-- Content area -->
       <div
-        class="flex flex-col h-full overflow-hidden lg:border border-gray-200 dark:border-gray-700 bg-slate-100 dark:bg-slate-900 transition-[border-radius,box-shadow,border-color] duration-500 ease-in-out motion-reduce:!transition-none"
-        :class="[
-          sidebarCollapsed ? 'lg:rounded-none lg:border-transparent lg:dark:border-transparent lg:shadow-none' : 'lg:rounded-xl lg:shadow-sm',
-          { 'web-tabbar-content': isWebTabbarActive },
-        ]"
+        data-test="dashboard-shell"
+        class="flex flex-col flex-1 min-w-0 h-full overflow-hidden transition-[padding-inline,padding-block] duration-500 ease-in-out motion-reduce:!transition-none"
+        :class="sidebarCollapsed ? 'lg:pt-0 lg:pr-0 lg:pb-0' : 'lg:pt-3 lg:pr-3 lg:pb-3'"
       >
-        <!-- Site header -->
-        <Navbar
-          :sidebar-open="sidebarOpen"
-          :sidebar-collapsed="sidebarCollapsed"
-          @toggle-sidebar="sidebarOpen = !sidebarOpen"
-          @toggle-sidebar-collapse="toggleSidebarCollapse"
-        />
-        <!-- App and settings layouts are nested inside this shared dashboard shell. -->
-        <PastDueBanner />
-        <OnboardingExploreBanner v-if="pendingOnboardingAppId" :app-id="pendingOnboardingAppId" />
-        <OnboardingExploreReminder v-if="pendingOnboardingAppId" :app-id="pendingOnboardingAppId" />
-        <main class="w-full h-full overflow-hidden">
-          <RouterView class="native-route-scroll h-full overflow-y-auto grow" />
-        </main>
+        <div
+          class="flex flex-col h-full overflow-hidden lg:border border-gray-200 dark:border-gray-700 bg-slate-100 dark:bg-slate-900 transition-[border-radius,box-shadow,border-color] duration-500 ease-in-out motion-reduce:!transition-none"
+          :class="[
+            sidebarCollapsed ? 'lg:rounded-none lg:border-transparent lg:dark:border-transparent lg:shadow-none' : 'lg:rounded-xl lg:shadow-sm',
+            { 'web-tabbar-content': isWebTabbarActive },
+          ]"
+        >
+          <!-- App and settings layouts are nested inside this shared dashboard shell. -->
+          <PastDueBanner />
+          <OnboardingExploreBanner v-if="pendingOnboardingAppId" :app-id="pendingOnboardingAppId" />
+          <OnboardingExploreReminder v-if="pendingOnboardingAppId" :app-id="pendingOnboardingAppId" />
+          <main class="w-full h-full overflow-hidden">
+            <RouterView class="native-route-scroll h-full overflow-y-auto grow" />
+          </main>
+        </div>
       </div>
     </div>
     <AssistantChat />

@@ -23,6 +23,7 @@ export const useDisplayStore = defineStore('display', () => {
   const channelNameCache = ref(new Map<string, string>())
   const bundleNameCache = ref(new Map<string, string>())
   const deviceNameCache = ref(new Map<string, string>())
+  const groupNameCache = ref(new Map<string, string>())
   const resolverReady = ref(false)
   const appNameCache = ref(new Map<string, string | null>())
   const pendingFetches = new Map<string, Promise<void>>()
@@ -40,6 +41,7 @@ export const useDisplayStore = defineStore('display', () => {
       channelNameCache.value.clear()
       bundleNameCache.value.clear()
       deviceNameCache.value.clear()
+      groupNameCache.value.clear()
       appNameCache.value.clear()
       pendingFetches.clear()
       currentCacheOrgId.value = newOrgId
@@ -62,6 +64,10 @@ export const useDisplayStore = defineStore('display', () => {
     deviceNameCache.value.set(id, name)
     if (lastPath.value)
       updatePathTitle(lastPath.value)
+  }
+
+  function setGroupName(id: string, name: string) {
+    groupNameCache.value.set(id, name)
   }
 
   function getPrettyName(segment: string, index: number, allSegments: string[]): string {
@@ -362,6 +368,8 @@ export const useDisplayStore = defineStore('display', () => {
     setChannelName,
     setBundleName,
     setDeviceName,
+    groupNameCache,
+    setGroupName,
     updatePathTitle,
     lastPath,
     clearCachesForOrg,

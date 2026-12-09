@@ -2,7 +2,7 @@
 import type { App } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, nextTick, reactive, ref } from 'vue'
+import { createApp, defineComponent, nextTick, onMounted, reactive, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import messages from '../messages/en.json'
 
@@ -178,5 +178,36 @@ describe('app layout and getting-started recovery after catalog load error', () 
     await settle()
 
     expect(mocks.setCurrentOrganization).toHaveBeenCalledWith('org-paid')
+  })
+
+  it('remounts RouterView when switching between apps in place', async () => {
+    mocks.awaitInitialLoad.mockResolvedValue(true)
+    orgState.currentOrganization = { gid: 'org-paid' }
+    orgState.currentOrganizationFailed = false
+    route.path = '/app/com.paid.app/settings'
+    route.params = { app: 'com.paid.app' }
+
+    const mountedApps: string[] = []
+    document.body.innerHTML = '<div id="app"></div>'
+    app = createApp(AppLayout)
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
+    app.component('RouterView', defineComponent({
+      setup() {
+        onMounted(() => {
+          mountedApps.push(String(route.params.app))
+        })
+        return () => null
+      },
+    }))
+    app.mount('#app')
+    await settle()
+
+    expect(mountedApps).toEqual(['com.paid.app'])
+
+    route.path = '/app/com.other.app/settings'
+    route.params = { app: 'com.other.app' }
+    await settle()
+
+    expect(mountedApps).toEqual(['com.paid.app', 'com.other.app'])
   })
 })
