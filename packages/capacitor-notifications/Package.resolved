@@ -1,0 +1,14 @@
+{
+  "pins" : [
+    {
+      "identity" : "capacitor",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/ionic-team/capacitor.git",
+      "state" : {
+        "revision" : "79d2543eb893de218e1625a248625957a8dee7ea",
+        "version" : "9.1.1"
+      }
+    }
+  ],
+  "version" : 2
+}
