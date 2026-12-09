@@ -39,7 +39,6 @@ vi.mock('~/stores/dialogv2', () => ({ useDialogV2Store: () => ({}) }))
 vi.mock('~/services/console', () => ({ useConsole: () => ({}) }))
 vi.mock('~/services/nativeCompliance', () => ({ isNativeAppStoreContext: () => false }))
 vi.mock('~/services/storage', () => ({
-  isConsoleImageUrl: () => false,
   resolveImagePath: () => ({ normalized: '' }),
 }))
 

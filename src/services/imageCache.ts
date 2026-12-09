@@ -1,7 +1,7 @@
 import { reactive } from 'vue'
-import { isConsoleImageUrl } from './storage'
 
 const MAX_CACHED_IMAGES = 250
+const CONSOLE_IMAGE_READ_PATH = '/private/console/images/read'
 
 // Maps console image relay URL -> in-memory blob: ObjectURL.
 // `/private/console/images/read` intentionally returns `Cache-Control: private, no-cache`
@@ -11,6 +11,18 @@ const MAX_CACHED_IMAGES = 250
 const blobUrlCache = reactive(new Map<string, string>())
 const inFlight = new Map<string, Promise<void>>()
 const failedUrls = new Set<string>()
+
+function isConsoleImageReadUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl)
+    return parsed.pathname.endsWith(CONSOLE_IMAGE_READ_PATH)
+      && Boolean(parsed.searchParams.get('path'))
+      && Boolean(parsed.searchParams.get('t') || parsed.searchParams.get('token'))
+  }
+  catch {
+    return false
+  }
+}
 
 function extractConsoleImagePath(rawUrl: string): string {
   try {
@@ -42,7 +54,7 @@ export function preloadImage(url?: string | null) {
     return
   if (url.startsWith('blob:') || url.startsWith('data:'))
     return
-  if (!isConsoleImageUrl(url) || blobUrlCache.has(url) || inFlight.has(url) || failedUrls.has(url))
+  if (!isConsoleImageReadUrl(url) || blobUrlCache.has(url) || inFlight.has(url) || failedUrls.has(url))
     return
 
   const promise = (async () => {

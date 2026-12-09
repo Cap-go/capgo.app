@@ -1,13 +1,7 @@
 // @vitest-environment happy-dom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-
-vi.mock('../src/services/console', () => ({
-  getConsoleApiHost: () => 'https://api.example.com',
-  useConsole: () => ({}),
-}))
-
-const { clearImageCache, getCachedImageSrc, invalidateImageCache, preloadImage } = await import('../src/services/imageCache')
+import { clearImageCache, getCachedImageSrc, invalidateImageCache, preloadImage } from '../src/services/imageCache'
 
 const CONSOLE_IMAGE_URL = 'https://api.example.com/private/console/images/read?path=org-1%2Flogo.png&t=test-token'
 const EXTERNAL_IMAGE_URL = 'https://cdn.example.com/avatar.png'
