@@ -593,6 +593,46 @@ describe('card checkout after a bank-transfer subscription', () => {
     expect(bankSubscription!.metadata.capgo_bank_transfer_replaces).toBe('')
   })
 
+  it('checks the replaced invoice before finalizing the latest draft', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    fake.client.invoices.finalizeInvoice.mockRejectedValueOnce(new Error('stripe unavailable'))
+    await expect(createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })).rejects.toThrow('stripe unavailable')
+    const [bankSubscription] = fake.subscriptions
+    const draftId = bankSubscription!.latest_invoice!
+    const replaced = { ...fake.invoices.get(draftId)!, id: 'in_synthetic_replaced', status: 'paid' as const }
+    fake.invoices.set(replaced.id, replaced)
+    bankSubscription!.metadata.capgo_bank_transfer_replaces = replaced.id
+    fake.client.invoices.finalizeInvoice.mockClear()
+
+    await expect(createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' }))
+      .rejects.toMatchObject({ cause: { error: 'bank_transfer_already_paid' } })
+
+    // The latest draft is left alone, so no second bill consumes credit for the same cycle.
+    expect(fake.client.invoices.finalizeInvoice).not.toHaveBeenCalled()
+    expect(fake.invoices.get(draftId)?.status).toBe('draft')
+    expect(fake.sessions).toHaveLength(0)
+  })
+
+  it('resolves the latest bill before treating a replaced reference as stale on a price change', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
+    const [bankSubscription] = fake.subscriptions
+    const firstId = bankSubscription!.latest_invoice!
+    const replaced = { ...fake.invoices.get(firstId)!, id: 'in_synthetic_replaced', status: 'paid' as const }
+    fake.invoices.set(replaced.id, replaced)
+    bankSubscription!.metadata.capgo_bank_transfer_replaces = replaced.id
+    const renewal = { ...fake.invoices.get(firstId)!, id: 'in_synthetic_renewal', status: 'open' as const, billing_reason: 'subscription_cycle' as const }
+    fake.invoices.set(renewal.id, renewal)
+    bankSubscription!.latest_invoice = renewal.id
+    bankSubscription!.items.data[0]!.price.id = 'price_synthetic_other'
+
+    await expect(createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })).resolves.toBeDefined()
+  })
+
   it('saves the cleanup intent before finalizing: a failed save finalizes nothing and the retry still cleans up', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)

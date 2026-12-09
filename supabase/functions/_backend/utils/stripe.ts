@@ -1915,19 +1915,17 @@ async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId
       await assertHeld()
       await stripe.subscriptions.update(subscription.id, { metadata: { [CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY]: marked.join(',') } }, billingRequestOptions)
     }
-    if (marked.length > 0 && await markedInvoicePaid(stripe, marked, invoice)) {
-      // The subscription stays, but an unpaid replaced bill must not stay payable next to it.
-      if (replacedId && replacedId !== invoice.id)
-        await discardInvoiceById(stripe, replacedId, assertHeld, rememberIntent)
+    // The replaced bill goes first: if it settles from credit that plan is paid, and no other bill
+    // for the same cycle may be finalized on top of it. An unpaid one must not stay payable either.
+    const replacedStatus = replacedId && replacedId !== invoice.id ? await discardInvoiceById(stripe, replacedId, assertHeld, rememberIntent) : null
+    if (replacedStatus === 'paid' || (marked.length > 0 && await markedInvoicePaid(stripe, marked, invoice))) {
       settledByCredit = true
       continue
     }
     // A void latest bill means an earlier cleanup voided it and then stopped: finish that one.
     if (!(invoiceAwaitingPayment(invoice.status) || invoice.status === 'void'))
       continue
-    const latestStatus = await discardUnpaidInvoice(stripe, invoice, assertHeld, rememberIntent)
-    const replacedStatus = replacedId && replacedId !== invoice.id ? await discardInvoiceById(stripe, replacedId, assertHeld, rememberIntent) : null
-    if (latestStatus === 'paid' || replacedStatus === 'paid') {
+    if (await discardUnpaidInvoice(stripe, invoice, assertHeld, rememberIntent) === 'paid') {
       settledByCredit = true
       continue
     }
@@ -1967,7 +1965,7 @@ async function discardUnpaidInvoice(stripe: Stripe, invoice: Stripe.Invoice, ass
   return invoice.status
 }
 
-async function retireReplacedInvoice(stripe: Stripe, subscription: Stripe.Subscription) {
+async function retireReplacedInvoice(stripe: Stripe, subscription: Stripe.Subscription, latestInvoice?: Stripe.Invoice | null) {
   const replacedId = subscription.metadata?.[REPLACED_BANK_TRANSFER_INVOICE_METADATA_KEY]
   if (!replacedId)
     return subscription
@@ -1975,7 +1973,8 @@ async function retireReplacedInvoice(stripe: Stripe, subscription: Stripe.Subscr
   // Finalizing a replaced draft can settle it from the customer's credit balance. That plan is paid,
   // so stop here: the reference stays and the new full-price bill is never finalized on top of it.
   // A renewal bill never replaces anything: the reference is stale once its cycle ended.
-  const renewal = typeof subscription.latest_invoice === 'object' && subscription.latest_invoice?.billing_reason === 'subscription_cycle'
+  const latest = typeof subscription.latest_invoice === 'object' ? subscription.latest_invoice : latestInvoice
+  const renewal = latest?.billing_reason === 'subscription_cycle'
   if (replacedId !== latestId && await discardInvoiceById(stripe, replacedId) === 'paid' && !renewal)
     throw simpleError('bank_transfer_already_paid', 'Your previous bank transfer plan is already paid from your account credit. Check Billing before choosing another plan.')
   return await stripe.subscriptions.update(subscription.id, {
@@ -2048,7 +2047,7 @@ export async function createBankTransferSubscription(c: Context, customerId: str
         const replaceUnpaidInvoice = bankTransferResetsUnpaidCycle(reusable.status, changed, unpaidInvoice) || reissueCardInvoice
         const pendingReplaceId = reusable.metadata?.[REPLACED_BANK_TRANSFER_INVOICE_METADATA_KEY]
         if (replaceUnpaidInvoice && openInvoice && pendingReplaceId && pendingReplaceId !== openInvoice.id)
-          await retireReplacedInvoice(stripe, reusable)
+          await retireReplacedInvoice(stripe, reusable, openInvoice)
         subscription = await stripe.subscriptions.update(reusable.id, {
           ...billing,
           metadata: {
