@@ -213,8 +213,10 @@ export async function createStatsLogs(c: Context, app_id: string, device_id: str
   const lowerDeviceId = device_id
   const finalVersionName = versionName && versionName !== '' ? versionName : 'unknown'
   const finalMetadata = normalizeStatsMetadata(metadata)
-  if (c.env?.APP_LOG)
-    return trackLogsCF(c, app_id, lowerDeviceId, action, finalVersionName, finalMetadata, dimensions, forceUnsampled ? { forceUnsampled: true } : undefined)
+  if (c.env?.APP_LOG) {
+    const logDimensions = forceUnsampled ? { ...dimensions, force_unsampled: true } : dimensions
+    return trackLogsCF(c, app_id, lowerDeviceId, action, finalVersionName, finalMetadata, logDimensions)
+  }
 
   if (!canUseSupabaseFallback(c)) {
     logSkippedSupabaseWrite(c, 'trackLogsSB')

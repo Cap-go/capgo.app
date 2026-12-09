@@ -261,6 +261,7 @@ export interface AppLogDimensions {
   country_code?: string | null
   plugin_version?: string | null
   channel?: VersionUsageChannel | null
+  force_unsampled?: boolean
 }
 
 function normalizeAppLogDimension(value: string | null | undefined, maxLength: number) {
@@ -310,12 +311,11 @@ export async function trackLogsCF(
   version_name: string,
   metadata?: StatsMetadata,
   dimensions?: AppLogDimensions,
-  options?: { forceUnsampled?: boolean },
 ) {
   if (!c.env.APP_LOG)
     return
 
-  let bypassedForDebug = Boolean(options?.forceUnsampled)
+  let bypassedForDebug = Boolean(dimensions?.force_unsampled)
   const volumeSuppressed = !keepAppLogVolumeSample(action, device_id)
   const manifestFailSuppressed = !volumeSuppressed && action === 'download_manifest_file_fail' && !allowManifestFileFailLog(app_id, device_id, version_name)
   const getSuppressed = !volumeSuppressed && action === 'get' && !allowAppLogGet(app_id, device_id, version_name)

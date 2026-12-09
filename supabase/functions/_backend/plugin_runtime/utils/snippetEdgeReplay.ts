@@ -542,6 +542,41 @@ function isRedundantCoalescableRecord(
     && seenDeviceMau.has(id.mauKey)
 }
 
+function allowManifestFailRecord(
+  record: SnippetEdgeStatRecord,
+  body: Record<string, unknown>,
+  manifestFailCounts: Map<string, number>,
+): boolean {
+  const failKey = manifestFileFailBudgetKey(record, body)
+  if (failKey === null)
+    return true
+  const count = manifestFailCounts.get(failKey) ?? 0
+  if (count >= MAX_MANIFEST_FILE_FAIL_PER_FILE)
+    return false
+  manifestFailCounts.set(failKey, count + 1)
+  return true
+}
+
+function shouldKeepCoalescableRecord(
+  record: SnippetEdgeStatRecord,
+  body: Record<string, unknown>,
+  id: { deviceKey: string, mauKey: string } | null,
+  lastDeviceState: Map<string, TrackedDeviceState>,
+  seenDeviceMau: Set<string>,
+  nowMs: number,
+): boolean {
+  if (!id || !isValidCoalescableBody(record, body)) {
+    if (id)
+      lastDeviceState.delete(id.deviceKey)
+    return true
+  }
+  const stateSig = persistedDeviceStateSignature(body, record.country)
+  if (isRedundantCoalescableRecord(record, id, stateSig, lastDeviceState, seenDeviceMau, nowMs))
+    return false
+  trackCoalescableState(record, body, id, lastDeviceState, seenDeviceMau, nowMs)
+  return true
+}
+
 /**
  * Stateful deterministic per-file filter used while chunking Logpush records:
  * - Coalesces validated duplicate `channel_self` and unblocked `updates`
@@ -574,25 +609,10 @@ function createSnippetEdgeRecordFilter(
       lastDeviceState.delete(id.deviceKey)
       return true
     }
-    if (isCoalescableRecord(record)) {
-      if (!id || !isValidCoalescableBody(record, body)) {
-        if (id)
-          lastDeviceState.delete(id.deviceKey)
-        return true
-      }
-      const stateSig = persistedDeviceStateSignature(body, record.country)
-      if (isRedundantCoalescableRecord(record, id, stateSig, lastDeviceState, seenDeviceMau, nowMs))
-        return false
-      trackCoalescableState(record, body, id, lastDeviceState, seenDeviceMau, nowMs)
-      return true
-    }
-    const failKey = manifestFileFailBudgetKey(record, body)
-    if (failKey !== null) {
-      const count = manifestFailCounts.get(failKey) ?? 0
-      if (count >= MAX_MANIFEST_FILE_FAIL_PER_FILE)
-        return false
-      manifestFailCounts.set(failKey, count + 1)
-    }
+    if (isCoalescableRecord(record))
+      return shouldKeepCoalescableRecord(record, body, id, lastDeviceState, seenDeviceMau, nowMs)
+    if (!allowManifestFailRecord(record, body, manifestFailCounts))
+      return false
     // Non-coalescable records (/stats, blocked /updates) never populate
     // suppression state (they may fail validation, skip DEVICE_INFO, or take
     // cancelled/on-prem paths) and invalidate cached DEVICE_INFO state.
