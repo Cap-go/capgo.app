@@ -60,6 +60,7 @@ import { createStreamingMarkdownRenderer } from '../ai/stream-markdown'
 import { aiAnalysisResultFromPostAnalyze, trackAiAnalysisChoice, trackAiAnalysisResult } from '../ai/telemetry'
 import { CliUserError } from '../shared/cli-user-error'
 import { iosInstallCommand } from './ios-install'
+import { stripUnsignedIosSigningKeys } from './ios-resign-helper'
 import { copyToClipboard, revealInFinder } from '../support/clipboard.js'
 import { contactSupport } from '../support/contact-support.js'
 import { appendInternalLog, getInternalLogPath, startInternalLog } from '../support/internal-log.js'
@@ -1232,10 +1233,11 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
     if (options.useStoredCredentials === true && options.useLocalCredentials === true)
       throw new CliUserError('Use either --use-stored-credentials or --use-local-credentials, not both')
     const envCredentials = loadCredentialsFromEnv()
-    const isUnsignedIosRequest = platform === 'ios'
-      && (cliCredentials.CAPGO_IOS_DISTRIBUTION === 'unsigned'
-        || (!cliCredentials.CAPGO_IOS_DISTRIBUTION && envCredentials.CAPGO_IOS_DISTRIBUTION === 'unsigned'))
-    const savedCredentials = isUnsignedIosRequest ? undefined : await loadSavedPlatformCredentialsWithPath(appId, platform)
+    const savedCredentials = await loadSavedPlatformCredentialsWithPath(appId, platform)
+    const effectiveIosDistribution = cliCredentials.CAPGO_IOS_DISTRIBUTION
+      ?? envCredentials.CAPGO_IOS_DISTRIBUTION
+      ?? savedCredentials?.credentials?.CAPGO_IOS_DISTRIBUTION
+    const isUnsignedIosRequest = platform === 'ios' && effectiveIosDistribution === 'unsigned'
     let credentialsDecision = isUnsignedIosRequest
       ? decideCredentialsMode({ useStoredCredentials: false, providedSigning: false })
       : decideCredentialsMode({
@@ -1306,6 +1308,11 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
       if (resolvedCredentials.sources.PLAY_CONFIG_JSON !== 'stored')
         delete resolvedCredentials.sources.PLAY_CONFIG_JSON
       log.info('ℹ️  --no-playstore-upload specified, Play Store upload disabled for this build')
+    }
+    // --ios-distribution unsigned: preserve saved non-signing options (scheme, target, Xcode version, etc.)
+    // while stripping Apple signing and store-upload keys before logging credential sources or validating.
+    if (isUnsignedIosRequest && mergedCredentials) {
+      stripUnsignedIosSigningKeys(mergedCredentials, resolvedCredentials.sources)
     }
     const credentialSourceLines = formatCredentialSources({
       platform,
@@ -1379,23 +1386,7 @@ export async function requestBuildInternal(appId: string, options: BuildRequestO
           mergedCredentials.BUILD_OUTPUT_UPLOAD_ENABLED = 'true'
           log.info('ℹ️  --ios-distribution unsigned: automatically enabling --output-upload so you can download and re-sign locally')
         }
-        // Strip any Apple signing or store-upload keys so unsigned builds never require or upload them.
-        for (const key of [
-          'BUILD_CERTIFICATE_BASE64',
-          'BUILD_PROVISION_PROFILE_BASE64',
-          'APPLE_PROFILE_NAME',
-          'P12_PASSWORD',
-          'APP_STORE_CONNECT_TEAM_ID',
-          'CAPGO_IOS_PROVISIONING_MAP',
-          'APPLE_KEY_ID',
-          'APPLE_ISSUER_ID',
-          'APPLE_KEY_CONTENT',
-          'FASTLANE_USER',
-          'FASTLANE_APPLE_APPLICATION_SPECIFIC_PASSWORD',
-          'APPLE_APP_ID',
-        ] as const) {
-          delete (mergedCredentials as Record<string, unknown>)[key]
-        }
+        stripUnsignedIosSigningKeys(mergedCredentials, resolvedCredentials.sources)
       }
       const rawXcodeVersion = mergedCredentials.CAPGO_IOS_XCODE_VERSION
       // An empty saved value means "any machine", same as unset.

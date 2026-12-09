@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import process from 'node:process'
 import { credentialsSaved } from '../src/build/prescan/checks/credentials'
 import { profileTypeVsMode } from '../src/build/prescan/checks/ios-profiles'
+import { resolveCredentialLayers } from '../src/build/credentials-source'
 import {
   computeExpiryStatus,
   loadFreeIosInstalls,
@@ -16,6 +17,7 @@ import {
   runHelperDevices,
   runHelperInstall,
   runHelperResign,
+  stripUnsignedIosSigningKeys,
 } from '../src/build/ios-resign-helper'
 
 const tempDirs: string[] = []
@@ -284,5 +286,41 @@ describe('ios-resign-helper', () => {
 
     const signedCtx = { ...unsignedCtx, distributionMode: 'app_store' as const }
     expect(credentialsSaved.appliesTo?.(signedCtx)).toBe(true)
+  })
+
+  it('preserves saved non-signing iOS options while stripping signing keys for unsigned builds', () => {
+    const resolved = resolveCredentialLayers({
+      platform: 'ios',
+      mode: 'local',
+      cli: { CAPGO_IOS_DISTRIBUTION: 'unsigned' },
+      env: {},
+      saved: {
+        IOS_SCHEME: 'CustomScheme',
+        IOS_TARGET: 'CustomTarget',
+        CAPGO_IOS_XCODE_VERSION: '26.2',
+        BUILD_OUTPUT_RETENTION_SECONDS: '7200',
+        BUILD_CERTIFICATE_BASE64: 'fake-cert',
+        P12_PASSWORD: 'secret',
+        CAPGO_IOS_PROVISIONING_MAP: '{"com.example.demo":"fake-profile"}',
+        APPLE_KEY_ID: 'KEY123',
+        APPLE_ISSUER_ID: 'issuer-uuid',
+        APPLE_KEY_CONTENT: 'fake-key',
+      },
+      storedKeys: null,
+    })
+
+    stripUnsignedIosSigningKeys(resolved.credentials, resolved.sources)
+
+    expect(resolved.credentials.CAPGO_IOS_DISTRIBUTION).toBe('unsigned')
+    expect(resolved.credentials.IOS_SCHEME).toBe('CustomScheme')
+    expect(resolved.credentials.IOS_TARGET).toBe('CustomTarget')
+    expect(resolved.credentials.CAPGO_IOS_XCODE_VERSION).toBe('26.2')
+    expect(resolved.credentials.BUILD_OUTPUT_RETENTION_SECONDS).toBe('7200')
+    expect(resolved.credentials.BUILD_CERTIFICATE_BASE64).toBeUndefined()
+    expect(resolved.credentials.P12_PASSWORD).toBeUndefined()
+    expect(resolved.credentials.CAPGO_IOS_PROVISIONING_MAP).toBeUndefined()
+    expect(resolved.credentials.APPLE_KEY_ID).toBeUndefined()
+    expect(resolved.sources.BUILD_CERTIFICATE_BASE64).toBeUndefined()
+    expect(resolved.sources.IOS_SCHEME).toBe('local-file')
   })
 })

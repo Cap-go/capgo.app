@@ -328,6 +328,32 @@ export function missingHelperErrorMessage(): string {
   ].join('\n')
 }
 
+export const UNSIGNED_IOS_STRIPPED_CREDENTIAL_KEYS = [
+  'BUILD_CERTIFICATE_BASE64',
+  'BUILD_PROVISION_PROFILE_BASE64',
+  'APPLE_PROFILE_NAME',
+  'P12_PASSWORD',
+  'APP_STORE_CONNECT_TEAM_ID',
+  'CAPGO_IOS_PROVISIONING_MAP',
+  'APPLE_KEY_ID',
+  'APPLE_ISSUER_ID',
+  'APPLE_KEY_CONTENT',
+  'FASTLANE_USER',
+  'FASTLANE_APPLE_APPLICATION_SPECIFIC_PASSWORD',
+  'APPLE_APP_ID',
+] as const
+
+export function stripUnsignedIosSigningKeys(
+  credentials: Record<string, unknown>,
+  sources?: Record<string, unknown>,
+): void {
+  for (const key of UNSIGNED_IOS_STRIPPED_CREDENTIAL_KEYS) {
+    delete credentials[key]
+    if (sources)
+      delete sources[key]
+  }
+}
+
 export function redactPassword(text: string, password?: string): string {
   if (!password)
     return text
