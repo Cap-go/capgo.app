@@ -118,8 +118,21 @@ const mobileTitle = computed(() => {
                   v-else-if="segment.to && i < visibleSegments.length - 1"
                   :to="segment.to"
                   :data-test="segment.testId"
-                  class="inline-flex h-8 max-w-[10rem] items-center rounded-md px-1.5 text-sm text-slate-600 transition-colors hover:bg-slate-200/70 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:max-w-[14rem] sm:px-2 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                  class="inline-flex h-8 max-w-[10rem] items-center gap-1.5 rounded-md px-1.5 text-sm text-slate-600 transition-colors hover:bg-slate-200/70 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:max-w-[14rem] sm:px-2 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
                 >
+                  <img
+                    v-if="segment.iconUrl"
+                    :src="segment.iconUrl"
+                    :alt="`${segment.label} icon`"
+                    class="size-4 shrink-0 rounded-[4px] object-cover ring-1 ring-slate-200 dark:ring-white/10"
+                  >
+                  <span
+                    v-else-if="segment.iconFallback"
+                    class="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-slate-200 text-[9px] font-semibold text-slate-700 dark:bg-slate-700 dark:text-slate-200"
+                    aria-hidden="true"
+                  >
+                    {{ segment.iconFallback }}
+                  </span>
                   <span class="truncate">{{ segment.label }}</span>
                 </router-link>
                 <span

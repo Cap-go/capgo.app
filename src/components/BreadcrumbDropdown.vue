@@ -141,6 +141,26 @@ watch(() => route.fullPath, () => {
     aria-haspopup="menu"
     @click="toggle"
   >
+    <img
+      v-if="props.segment.iconUrl"
+      :src="props.segment.iconUrl"
+      :alt="`${props.segment.label} icon`"
+      class="size-4 shrink-0 rounded-[4px] object-cover ring-1 ring-slate-200 dark:ring-white/10"
+    >
+    <span
+      v-else-if="props.segment.iconLoading"
+      class="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-slate-200 dark:bg-slate-700"
+      aria-hidden="true"
+    >
+      <span class="size-2.5 animate-spin rounded-full border-2 border-blue-500 border-t-transparent" />
+    </span>
+    <span
+      v-else-if="props.segment.iconFallback"
+      class="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-slate-200 text-[9px] font-semibold text-slate-700 dark:bg-slate-700 dark:text-slate-200"
+      aria-hidden="true"
+    >
+      {{ props.segment.iconFallback }}
+    </span>
     <span class="truncate">{{ props.segment.label }}</span>
     <IconChevronDown
       class="h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform duration-150 dark:text-slate-500"
@@ -213,9 +233,29 @@ watch(() => route.fullPath, () => {
             @click="handleSelect(option)"
           >
             <span class="flex min-w-0 items-center gap-2">
+              <img
+                v-if="option.iconUrl"
+                :src="option.iconUrl"
+                :alt="`${option.label} icon`"
+                class="size-5 shrink-0 rounded-md object-cover ring-1 ring-slate-200 dark:ring-white/10"
+              >
+              <span
+                v-else-if="option.iconLoading"
+                class="flex size-5 shrink-0 items-center justify-center rounded-md bg-slate-200 dark:bg-slate-700"
+                aria-hidden="true"
+              >
+                <span class="size-2.5 animate-spin rounded-full border-2 border-blue-500 border-t-transparent" />
+              </span>
+              <span
+                v-else-if="option.iconFallback"
+                class="flex size-5 shrink-0 items-center justify-center rounded-md bg-slate-200 text-[10px] font-semibold text-slate-700 dark:bg-slate-700 dark:text-slate-200"
+                aria-hidden="true"
+              >
+                {{ option.iconFallback }}
+              </span>
               <component
                 :is="option.icon"
-                v-if="option.icon"
+                v-else-if="option.icon"
                 class="h-4 w-4 shrink-0"
                 :class="option.active ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400 dark:text-slate-500'"
                 aria-hidden="true"

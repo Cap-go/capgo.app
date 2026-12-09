@@ -68,6 +68,9 @@ export interface BreadcrumbOption {
   label: string
   subtitle?: string
   icon?: Component
+  iconUrl?: string | null
+  iconLoading?: boolean
+  iconFallback?: string
   badge?: string
   active: boolean
   groupLabel?: string
@@ -78,6 +81,9 @@ export interface BreadcrumbOption {
 export interface BreadcrumbSegment {
   id: string
   label: string
+  iconUrl?: string | null
+  iconLoading?: boolean
+  iconFallback?: string
   to?: RouteLocationRaw
   options?: BreadcrumbOption[]
   searchable?: boolean

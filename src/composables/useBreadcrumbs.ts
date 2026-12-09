@@ -24,6 +24,16 @@ function formatResourceFallback(id: string): string {
   return id
 }
 
+function appAcronym(name: string): string {
+  const trimmed = name.trim()
+  if (!trimmed)
+    return '?'
+  const parts = trimmed.split(/\s+/)
+  const first = parts[0]?.[0] ?? ''
+  const second = parts.length > 1 ? (parts[1]?.[0] ?? '') : (parts[0]?.[1] ?? '')
+  return (first + second).toUpperCase()
+}
+
 /**
  * Builds PlanetScale-style interactive breadcrumb segments for Navbar.vue.
  * Every hierarchy level with siblings exposes a dropdown switcher (`options`).
@@ -60,12 +70,18 @@ export function useBreadcrumbs() {
       ]
 
       const orgApps = currentOrgApps.value
+      const currentApp = orgApps.find(app => app.app_id === appSectionNav.appId.value)
+        ?? organizationStore.getAppByAppId(appSectionNav.appId.value)
+      const currentAppDisplayName = appSectionNav.appName.value || appSectionNav.appId.value
       const appOptions: BreadcrumbOption[] = orgApps.map((app) => {
         const displayName = app.name?.trim() || app.app_id
         return {
           id: app.app_id,
           label: displayName,
           subtitle: app.name?.trim() && app.name.trim() !== app.app_id ? app.app_id : undefined,
+          iconUrl: app.icon_url ?? null,
+          iconLoading: Boolean(app.icon_url_loading),
+          iconFallback: appAcronym(displayName),
           active: app.app_id === appSectionNav.appId.value,
           onSelect: () => {
             if (app.app_id !== appSectionNav.appId.value)
@@ -76,7 +92,10 @@ export function useBreadcrumbs() {
 
       crumbs.push({
         id: `app:${appSectionNav.appId.value}`,
-        label: appSectionNav.appName.value || appSectionNav.appId.value,
+        label: currentAppDisplayName,
+        iconUrl: currentApp?.icon_url ?? null,
+        iconLoading: Boolean(currentApp?.icon_url_loading),
+        iconFallback: appAcronym(currentAppDisplayName),
         to: `/app/${appSectionNav.appRouteSegment.value}`,
         options: appOptions.length > 1 ? appOptions : undefined,
         searchable: appOptions.length > 1,
