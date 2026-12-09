@@ -75,6 +75,7 @@ const defaultChannels = ref<DefaultChannel[]>([])
 const selectedChannelIds = ref<number[]>([])
 
 const deployDialogId = 'deploy-default-channels'
+let loadSequence = 0
 
 type PlatformKey = 'ios' | 'android' | 'electron'
 interface DeployTarget {
@@ -137,33 +138,39 @@ const showBanner = computed(() => {
  * @async
  * @returns {Promise<void>}
  */
-async function loadData() {
-  if (!props.appId) {
+async function loadData(options?: { background?: boolean }) {
+  const appId = props.appId
+  const seq = ++loadSequence
+  if (!appId) {
+    defaultChannels.value = []
+    latestBundle.value = null
+    selectedChannelIds.value = []
     loading.value = false
     return
   }
-  loading.value = true
-  defaultChannels.value = []
-  latestBundle.value = null
-  selectedChannelIds.value = []
-  console.log('[DeploymentBanner] Loading data for app:', props.appId)
+  if (!options?.background) {
+    loading.value = true
+    defaultChannels.value = []
+    latestBundle.value = null
+    selectedChannelIds.value = []
+  }
+  console.log('[DeploymentBanner] Loading data for app:', appId)
 
   try {
     // Step 1: Get default channels configuration (public download channels)
     const { data: publicChannels } = await capgo
       .from('channels')
       .select('id, name, ios, android, electron, public, version')
-      .eq('app_id', props.appId)
+      .eq('app_id', appId)
       .eq('public', true)
 
     const platformChannels = publicChannels?.filter(channel => channel.ios || channel.android || channel.electron) ?? []
     const promotable = await checkPermissionsBatch(platformChannels.map(channel => ({
       permissions: 'channel.promote_bundle' as const,
-      scope: { appId: props.appId, channelId: channel.id },
+      scope: { appId, channelId: channel.id },
     })))
     const allowedChannels = platformChannels.map((channel, idx) => (promotable[idx] ? channel : null))
-
-    defaultChannels.value = allowedChannels.filter((channel): channel is DefaultChannel => channel !== null)
+    const nextDefaultChannels = allowedChannels.filter((channel): channel is DefaultChannel => channel !== null)
 
     // Step 2: Get latest bundle (excluding special bundle types)
     // We filter out 'unknown' and 'builtin' bundles as these are not deployable
@@ -171,13 +178,17 @@ async function loadData() {
     const { data: bundles } = await capgo
       .from('app_versions')
       .select(BUNDLE_PICKER_COLUMNS)
-      .eq('app_id', props.appId)
+      .eq('app_id', appId)
       .eq('deleted', false)
       .neq('name', 'unknown')
       .neq('name', 'builtin')
       .order('created_at', { ascending: false })
       .limit(1)
 
+    if (seq !== loadSequence)
+      return
+
+    defaultChannels.value = nextDefaultChannels
     latestBundle.value = bundles?.[0] ?? null
   }
   catch (error) {
@@ -187,7 +198,8 @@ async function loadData() {
   }
   finally {
     // Always reset loading state, even if errors occurred
-    loading.value = false
+    if (seq === loadSequence)
+      loading.value = false
   }
 }
 
@@ -449,7 +461,7 @@ watch(
  * if needed (e.g., after manual channel updates).
  */
 defineExpose({
-  refresh: loadData,
+  refresh: () => loadData({ background: true }),
 })
 </script>
 

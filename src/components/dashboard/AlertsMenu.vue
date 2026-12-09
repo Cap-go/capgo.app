@@ -38,6 +38,13 @@ const panelId = useId()
 const toggle = useTemplateRef<HTMLButtonElement>('toggle')
 const panel = useTemplateRef<HTMLElement>('panel')
 const stack = useTemplateRef<HTMLElement>('stack')
+const compatibilityBanner = useTemplateRef<InstanceType<typeof CompatibilityBanner>>('compatibilityBanner')
+const deploymentBanner = useTemplateRef<InstanceType<typeof DeploymentBanner>>('deploymentBanner')
+
+function refreshBanners() {
+  void compatibilityBanner.value?.refresh()
+  void deploymentBanner.value?.refresh()
+}
 
 const displayAppName = computed(() => props.appName?.trim() || props.appId)
 const displayAppSubtitle = computed(() => (props.appName?.trim() && props.appName.trim() !== props.appId ? props.appId : ''))
@@ -64,6 +71,7 @@ const { style: panelStyle, update: updatePanelPosition } = useAnchorPlacement({
 async function toggleOpen() {
   open.value = !open.value
   if (open.value) {
+    refreshBanners()
     updatePanelPosition()
     await nextTick()
     if (open.value)
@@ -89,6 +97,10 @@ function countAlerts() {
 
 watch(() => route.fullPath, () => {
   close(false)
+})
+
+watch(() => route.path, () => {
+  refreshBanners()
 })
 
 useMutationObserver(stack, countAlerts, { childList: true })
@@ -167,8 +179,8 @@ onKeyStroke('Escape', (event) => {
           </span>
         </div>
         <div ref="stack" class="flex flex-1 flex-col gap-2 overflow-y-auto p-2 [&>*]:mb-0!">
-          <CompatibilityBanner :app-id="props.appId" />
-          <DeploymentBanner :app-id="props.appId" @deployed="emit('deployed')" />
+          <CompatibilityBanner ref="compatibilityBanner" :app-id="props.appId" />
+          <DeploymentBanner ref="deploymentBanner" :app-id="props.appId" @deployed="emit('deployed')" />
           <ReleaseBanner :app-id="props.appId" :release="props.release" :adoption-percent="props.adoptionPercent" :rollout="props.rollout" />
         </div>
       </div>
