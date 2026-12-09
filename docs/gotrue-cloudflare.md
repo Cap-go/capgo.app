@@ -158,9 +158,9 @@ The cutover PR moves production onto this GoTrue in one release:
     in `private.settings`;
   - points the `public` foreign keys and the two Capgo auth triggers at `auth_cf`;
   - rewrites every `public` function that read `auth.*` tables to read `auth_cf`.
-  Where GoTrue never ran (local dev, CI, self-hosting), `auth_cf` gets views of `auth`
-  instead, so the same SQL works. Running our GoTrue against a local database therefore
-  needs those views dropped first.
+    Where GoTrue never ran (local dev, CI, self-hosting), `auth_cf` gets views of `auth`
+    instead, so the same SQL works. Running our GoTrue against a local database therefore
+    needs those views dropped first.
 - `capgo_api-prod` gets the `GOTRUE` binding: the console relay, admin calls, SSO provider
   management and JWT checks go to this GoTrue, and the API trusts only the keys in its
   JWKS: our signing key, plus hosted Auth's signing key as verify-only (see step 6).
