@@ -585,6 +585,25 @@ function getBuildUploadUrl(c: Context, builderJob: BuilderJobResponse) {
   return `${getPublicApiUrl(c)}/build/upload/${builderJob.jobId}`
 }
 
+export function buildConfigWithIosDistribution(
+  buildConfig: Json,
+  platform: 'ios' | 'android',
+  buildOptions: Record<string, unknown> | undefined,
+): Json {
+  if (platform !== 'ios')
+    return buildConfig
+  const dist = typeof buildOptions?.iosDistribution === 'string' ? buildOptions.iosDistribution.trim() : ''
+  if (!dist)
+    return buildConfig
+  const base = (buildConfig && typeof buildConfig === 'object' && !Array.isArray(buildConfig))
+    ? (buildConfig as Record<string, Json>)
+    : {}
+  return {
+    ...base,
+    iosDistribution: dist,
+  }
+}
+
 async function persistBuildRequest(c: Context, input: {
   app_id: string
   org_id: string
@@ -793,7 +812,7 @@ export async function requestBuild(
     requested_by: apikey.user_id,
     platform,
     build_mode,
-    build_config,
+    build_config: buildConfigWithIosDistribution(build_config, platform, build_options),
     ios_dependency_manager,
     builder_job_id: builderJob.jobId,
     upload_session_key,
