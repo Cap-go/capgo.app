@@ -494,6 +494,30 @@ describe('card checkout after a bank-transfer subscription', () => {
     expect(fake.sessions).toHaveLength(1)
   })
 
+  it('refuses to bill a replacement plan when the replaced draft settles from credit', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
+    const [bankSubscription] = fake.subscriptions
+    const replaced = { ...fake.invoices.get(bankSubscription!.latest_invoice!)!, id: 'in_synthetic_replaced', status: 'draft' as const }
+    fake.invoices.set(replaced.id, replaced)
+    bankSubscription!.metadata.capgo_bank_transfer_replaces = replaced.id
+    fake.client.invoices.finalizeInvoice.mockClear()
+    fake.client.invoices.finalizeInvoice.mockImplementationOnce(async (id: string) => {
+      const invoice = fake.invoices.get(id)!
+      invoice.status = 'paid'
+      return { ...invoice }
+    })
+
+    await expect(createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' }))
+      .rejects.toMatchObject({ cause: { error: 'bank_transfer_already_paid' } })
+
+    // Only the replaced draft was finalized: no full-price bill consumed credit on top of it.
+    expect(fake.client.invoices.finalizeInvoice).toHaveBeenCalledTimes(1)
+    expect(bankSubscription!.metadata.capgo_bank_transfer_replaces).toBe(replaced.id)
+  })
+
   it('saves the cleanup intent before finalizing: a failed save finalizes nothing and the retry still cleans up', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)
