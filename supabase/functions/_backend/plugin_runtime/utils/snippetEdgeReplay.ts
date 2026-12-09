@@ -1,4 +1,4 @@
-import type { Fetcher, KVNamespace, Queue, R2Bucket } from '@cloudflare/workers-types'
+import type { Fetcher, Queue, R2Bucket } from '@cloudflare/workers-types'
 import type { SnippetBlockedAction, SnippetEdgeReplay } from './snippetEdgeAnswer.ts'
 import { isRunningVersionAction } from '../plugins/stats_actions.ts'
 import { getActiveAppLogDebugDeviceKeys } from './appLogDebugLease.ts'
@@ -886,7 +886,6 @@ export interface SnippetEdgeStatsEnv {
   SNIPPET_EDGE_STATS_LOGS?: R2Bucket
   SNIPPET_EDGE_STATS_REPLAY?: Queue
   PLUGIN_STATE_POINTERS?: R2Bucket
-  PLUGIN_STATE?: KVNamespace
   /** Service binding to this same worker: its fetch handler runs placed (relaySnippetEdgeStatsMessage). */
   PLACED_SELF?: Fetcher
   API_SECRET?: string

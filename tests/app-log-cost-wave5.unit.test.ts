@@ -227,19 +227,17 @@ describe('single-device 5-minute sliding unsampled debug lease', () => {
     expect(r2.get).toHaveBeenCalledTimes(4)
   })
 
-  it('falls back to PLUGIN_STATE KV when PLUGIN_STATE_POINTERS R2 is unavailable', async () => {
+  it('uses in-isolate memory when R2 is absent without reading or writing PLUGIN_STATE KV', async () => {
     const kv = createMemoryKvNamespace()
     const t0 = 1_700_000_000_000
-    const apiContext = createLogContext(vi.fn(), { PLUGIN_STATE: kv.kv })
+    const context = createLogContext(vi.fn(), { PLUGIN_STATE: kv.kv })
 
-    await markAppLogDebugDevice(apiContext, 'com.example.app', 'dev-kv-1', t0)
-    expect(kv.put).toHaveBeenCalledTimes(1)
-    expect(kv.store.get(APP_LOG_DEBUG_STORAGE_KEY)?.expirationTtl).toBe(600)
-
-    resetAppLogDebugLeaseForTests()
-    const pluginContext = createLogContext(vi.fn(), { PLUGIN_STATE: kv.kv })
-    expect(await isAppLogDebugDevice(pluginContext, 'com.example.app', 'DEV-KV-1', t0 + 1_000)).toBe(true)
-    expect(await isAppLogDebugDevice(pluginContext, 'com.example.app', 'other-device', t0 + 1_000)).toBe(false)
+    await markAppLogDebugDevice(context, 'com.example.app', 'dev-local-1', t0)
+    expect(kv.get).not.toHaveBeenCalled()
+    expect(kv.put).not.toHaveBeenCalled()
+    expect(await isAppLogDebugDevice(context, 'com.example.app', 'DEV-LOCAL-1', t0 + 1_000)).toBe(true)
+    expect(await isAppLogDebugDevice(context, 'com.example.app', 'other-device', t0 + 1_000)).toBe(false)
+    expect(kv.get).not.toHaveBeenCalled()
   })
 
   it('bypasses all app_log sampling, drops, and dedup for a leased device without double2 inflation, and resumes sampling after expiry', async () => {

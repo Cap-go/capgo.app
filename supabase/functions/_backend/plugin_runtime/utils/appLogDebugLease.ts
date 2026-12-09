@@ -1,4 +1,4 @@
-import type { KVNamespace, R2Bucket } from '@cloudflare/workers-types'
+import type { R2Bucket } from '@cloudflare/workers-types'
 import type { Context } from 'hono'
 import { cloudlogErr, serializeError } from './logging.ts'
 
@@ -9,7 +9,8 @@ import { cloudlogErr, serializeError } from './logging.ts'
  * device view, API `/private/stats`, `/private/stats/export`, `/private/observe`,
  * or CLI `capgo app debug --device <id>`), `readStats` records a 5-minute lease
  * for `(app_id, device_id)` in the shared `PLUGIN_STATE_POINTERS` R2 bucket
- * (falling back to `PLUGIN_STATE` KV when R2 is absent).
+ * (strongly consistent across `capgo_api` and all regional `capgo_plugin`
+ * workers, without adding reads to `PLUGIN_STATE` KV).
  *
  * While the lease is active — and extended whenever single-device log queries
  * keep arriving — `app_log` drops, cohort sampling, intermediate progress
@@ -28,12 +29,10 @@ export const APP_LOG_DEBUG_STORAGE_KEY = 'app-log-debug/v1/active.json'
 
 const APP_LOG_DEBUG_STORE_TIMEOUT_MS = 100
 const APP_LOG_DEBUG_MAX_ENTRIES = 500
-const APP_LOG_DEBUG_KV_TTL_SECONDS = 600
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export interface AppLogDebugLeaseEnv {
   PLUGIN_STATE_POINTERS?: R2Bucket
-  PLUGIN_STATE?: KVNamespace
 }
 
 interface StoredAppLogDebugLeases {
@@ -142,58 +141,32 @@ function pruneLocalState(nowMs: number) {
   }
 }
 
-async function readRemoteLeases(env: AppLogDebugLeaseEnv | undefined, nowMs: number): Promise<Map<string, number>> {
-  if (env?.PLUGIN_STATE_POINTERS) {
-    const object = await withStoreTimeout(() => env.PLUGIN_STATE_POINTERS!.get(APP_LOG_DEBUG_STORAGE_KEY), 'app_log_debug R2 get')
-    if (!object)
-      return new Map()
-    const text = await withStoreTimeout(() => object.text(), 'app_log_debug R2 text')
-    if (!text)
-      return new Map()
-    try {
-      return parseStoredLeases(JSON.parse(text), nowMs)
-    }
-    catch {
-      return new Map()
-    }
+async function readRemoteLeases(bucket: R2Bucket, nowMs: number): Promise<Map<string, number>> {
+  const object = await withStoreTimeout(() => bucket.get(APP_LOG_DEBUG_STORAGE_KEY), 'app_log_debug R2 get')
+  if (!object)
+    return new Map()
+  const text = await withStoreTimeout(() => object.text(), 'app_log_debug R2 text')
+  if (!text)
+    return new Map()
+  try {
+    return parseStoredLeases(JSON.parse(text), nowMs)
   }
-  if (env?.PLUGIN_STATE) {
-    const text = await withStoreTimeout(() => env.PLUGIN_STATE!.get(APP_LOG_DEBUG_STORAGE_KEY), 'app_log_debug KV get')
-    if (!text)
-      return new Map()
-    try {
-      return parseStoredLeases(JSON.parse(text), nowMs)
-    }
-    catch {
-      return new Map()
-    }
+  catch {
+    return new Map()
   }
-  return new Map()
 }
 
-async function writeRemoteLeases(env: AppLogDebugLeaseEnv | undefined, leases: Map<string, number>): Promise<void> {
+async function writeRemoteLeases(bucket: R2Bucket, leases: Map<string, number>): Promise<void> {
   const payload = JSON.stringify({ v: 1, leases: Object.fromEntries(leases) } satisfies StoredAppLogDebugLeases)
-  if (env?.PLUGIN_STATE_POINTERS) {
-    await withStoreTimeout(
-      () => env.PLUGIN_STATE_POINTERS!.put(APP_LOG_DEBUG_STORAGE_KEY, payload, { httpMetadata: { contentType: 'application/json' } }),
-      'app_log_debug R2 put',
-    )
-    return
-  }
-  if (env?.PLUGIN_STATE) {
-    await withStoreTimeout(
-      () => env.PLUGIN_STATE!.put(APP_LOG_DEBUG_STORAGE_KEY, payload, { expirationTtl: APP_LOG_DEBUG_KV_TTL_SECONDS }),
-      'app_log_debug KV put',
-    )
-  }
-}
-
-function hasRemoteStore(env: AppLogDebugLeaseEnv | undefined): boolean {
-  return Boolean(env?.PLUGIN_STATE_POINTERS || env?.PLUGIN_STATE)
+  await withStoreTimeout(
+    () => bucket.put(APP_LOG_DEBUG_STORAGE_KEY, payload, { httpMetadata: { contentType: 'application/json' } }),
+    'app_log_debug R2 put',
+  )
 }
 
 async function loadRemoteLeasesCached(env: AppLogDebugLeaseEnv | undefined, nowMs: number): Promise<Map<string, number>> {
-  if (!hasRemoteStore(env))
+  const bucket = env?.PLUGIN_STATE_POINTERS
+  if (!bucket)
     return new Map()
 
   if (remoteSnapshot && nowMs >= remoteSnapshot.fetchedAtMs && nowMs - remoteSnapshot.fetchedAtMs < APP_LOG_DEBUG_POLL_INTERVAL_MS)
@@ -205,12 +178,12 @@ async function loadRemoteLeasesCached(env: AppLogDebugLeaseEnv | undefined, nowM
   let fetchPromise!: Promise<Map<string, number>>
   fetchPromise = (async () => {
     try {
-      const fetched = await readRemoteLeases(env, nowMs)
+      const fetched = await readRemoteLeases(bucket, nowMs)
       remoteSnapshot = { fetchedAtMs: nowMs, leases: fetched }
       return fetched
     }
     catch {
-      // Preserve any previously loaded non-expired leases during transient R2/KV
+      // Preserve any previously loaded non-expired leases during transient R2
       // errors, and still advance fetchedAtMs so errors never trigger hot-path read storms.
       const preserved = remoteSnapshot ? pruneAndCapLeases(remoteSnapshot.leases, nowMs) : new Map<string, number>()
       remoteSnapshot = { fetchedAtMs: nowMs, leases: preserved }
@@ -228,7 +201,7 @@ async function loadRemoteLeasesCached(env: AppLogDebugLeaseEnv | undefined, nowM
 
 /**
  * Starts or slides a 5-minute unsampled `app_log` debug lease for `(appId, deviceId)`.
- * Updates in-isolate state immediately and throttles remote R2/KV refreshes to at most
+ * Updates in-isolate state immediately and throttles remote R2 refreshes to at most
  * once per `APP_LOG_DEBUG_REFRESH_INTERVAL_MS` per device while polling continues.
  */
 export async function markAppLogDebugDevice(
@@ -248,8 +221,8 @@ export async function markAppLogDebugDevice(
   if (remoteSnapshot)
     remoteSnapshot.leases.set(key, Math.max(remoteSnapshot.leases.get(key) ?? 0, nextExpiry))
 
-  const env = c.env as AppLogDebugLeaseEnv | undefined
-  if (!hasRemoteStore(env))
+  const bucket = (c.env as AppLogDebugLeaseEnv | undefined)?.PLUGIN_STATE_POINTERS
+  if (!bucket)
     return
 
   const lastRefreshed = lastRemoteRefreshAt.get(key)
@@ -260,14 +233,14 @@ export async function markAppLogDebugDevice(
 
   const writeOp = remoteWriteChain.catch(() => undefined).then(async () => {
     try {
-      const existing = await readRemoteLeases(env, nowMs)
+      const existing = await readRemoteLeases(bucket, nowMs)
       for (const [localKey, localExp] of localDebugDevices) {
         if (localExp > nowMs)
           existing.set(localKey, Math.max(existing.get(localKey) ?? 0, localExp))
       }
       existing.set(key, Math.max(existing.get(key) ?? 0, nextExpiry))
       const merged = pruneAndCapLeases(existing, nowMs)
-      await writeRemoteLeases(env, merged)
+      await writeRemoteLeases(bucket, merged)
       remoteSnapshot = { fetchedAtMs: nowMs, leases: merged }
     }
     catch (error) {
@@ -283,7 +256,7 @@ export async function markAppLogDebugDevice(
 
 /**
  * Returns true if `(appId, deviceId)` currently has an active 5-minute unsampled
- * debug lease (checked locally first, then against the 10s-cached R2/KV snapshot).
+ * debug lease (checked locally first, then against the 10s-cached R2 snapshot).
  */
 export async function isAppLogDebugDevice(
   c: Context,
@@ -303,7 +276,7 @@ export async function isAppLogDebugDevice(
   }
 
   const env = c.env as AppLogDebugLeaseEnv | undefined
-  if (!hasRemoteStore(env))
+  if (!env?.PLUGIN_STATE_POINTERS)
     return false
 
   const remoteLeases = await loadRemoteLeasesCached(env, nowMs)
