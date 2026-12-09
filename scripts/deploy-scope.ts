@@ -44,7 +44,6 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
     /^supabase\/config\.toml$/,
     /^supabase\/functions\//,
     /^supabase\/migrations\//,
-    /^messages\/en\.json$/,
     /^supabase\/functions\/shared\/preview-subdomain\.ts$/,
     /^cloudflare_workers\/read-replica-schema-check\//,
     /^read_replicate\//,
@@ -63,12 +62,12 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
     /^supabase\/functions\/_backend\/private\//,
     /^supabase\/functions\/_backend\/public\//,
     /^supabase\/functions\/_backend\/triggers\//,
-    /^messages\/en\.json$/,
   ],
   translation: [
     ...workerDependencyMatchers,
     /^cloudflare_workers\/translation\//,
     /^messages\/en\.json$/,
+    /^messages\/en\.context\.json$/,
   ],
   files: [
     ...workerDependencyMatchers,

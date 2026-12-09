@@ -85,7 +85,6 @@ import { app as pluginRegions } from '../../supabase/functions/_backend/public/p
 import { app as queue_health } from '../../supabase/functions/_backend/public/queue_health.ts'
 import { app as replication } from '../../supabase/functions/_backend/public/replication.ts'
 import { app as statistics } from '../../supabase/functions/_backend/public/statistics/index.ts'
-import { app as translation } from '../../supabase/functions/_backend/public/translation.ts'
 import { app as user } from '../../supabase/functions/_backend/public/user/index.ts'
 import { app as webhooks } from '../../supabase/functions/_backend/public/webhooks/index.ts'
 import { app as canceled_org_retention_alerts } from '../../supabase/functions/_backend/triggers/canceled_org_retention_alerts.ts'
@@ -168,7 +167,6 @@ app.route('/build', build)
 app.route('/replication', replication)
 app.route('/queue_health', queue_health)
 app.route('/check_cpu_usage', check_cpu_usage)
-app.route('/translation', translation)
 app.route('/plugin_regions', pluginRegions)
 app.route('/auth/register', register)
 // Hosted MCP server (POST /mcp) + OAuth discovery/endpoints. Tools replay public API requests

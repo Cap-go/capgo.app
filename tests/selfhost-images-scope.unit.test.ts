@@ -58,8 +58,9 @@ describe('self-host images scope', () => {
     // The smoke test applies the migrations too.
     expect(keys(['supabase/migrations/20261203000000_example.sql'])).toEqual(['setup', 'workers'])
     expect(keys(['selfhost/capgo-proxy/Caddyfile'])).toEqual(['proxy'])
-    // The proxy image builds the console.
+    // The proxy image builds the console (and owns messages/*; api worker no longer bundles them).
     expect(keys(['src/pages/index.vue'])).toEqual(['proxy'])
+    expect(keys(['messages/en.json', 'messages/en.context.json'])).toEqual(['proxy'])
     expect(keys(['supabase/functions/_backend/utils/appOnboarding.ts'])).toEqual(['proxy', 'workers'])
     expect(keys(['README.md', 'docs/selfhost-workers.md'])).toEqual([])
     expect(keys([])).toEqual([])
