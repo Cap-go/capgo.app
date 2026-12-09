@@ -9,13 +9,13 @@
     "source": "github",
     "subfolder": "cli"
   },
-  "version": "8.123.4",
+  "version": "8.124.0",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@capgo/cli",
-      "version": "8.123.4",
+      "version": "8.124.0",
       "runtimeHint": "npx",
       "packageArguments": [
         {
