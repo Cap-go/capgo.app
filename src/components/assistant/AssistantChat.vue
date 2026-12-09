@@ -400,10 +400,10 @@ watch(open, (value) => {
 </script>
 
 <template>
-  <div class="pointer-events-none fixed inset-0 z-40 flex items-end justify-end p-3 sm:p-5" data-test="assistant-root">
+  <div class="pointer-events-none fixed inset-x-0 top-0 bottom-[var(--cap-native-navigation-bottom,0px)] z-40 flex items-end justify-end p-3 sm:p-5" data-test="assistant-root">
     <section
       v-if="open"
-      class="ph-no-capture pointer-events-auto mb-16 flex h-[min(640px,calc(100dvh-7rem))] w-full flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl sm:w-[420px] dark:border-slate-700 dark:bg-slate-800"
+      class="ph-no-capture pointer-events-auto mb-16 flex h-[min(640px,calc(100dvh-var(--cap-native-navigation-bottom,0px)-7rem))] w-full flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl sm:w-[420px] dark:border-slate-700 dark:bg-slate-800"
       role="dialog"
       :aria-label="t('assistant-title')"
       data-test="assistant-panel"
