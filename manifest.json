@@ -135,7 +135,12 @@
         "runId": "48220259962",
         "attempt": 1
       },
-      "pending": null
+      "pending": {
+        "tag": "capgo-25.3.1",
+        "sha": "454158bcc060215b7632cb59bc809f4f2af0cea8",
+        "runId": "48330908826",
+        "attempt": 1
+      }
     }
   }
 }
