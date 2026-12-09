@@ -1823,6 +1823,10 @@ async function releaseTrialSchedule(stripe: Stripe, subscription: Stripe.Subscri
 // until the void succeeds, so a retry can finish that one invoice and leave older debts.
 const REPLACED_BANK_TRANSFER_INVOICE_METADATA_KEY = 'capgo_bank_transfer_replaces'
 
+// Set when cleanup found the plan paid from the customer's credit: a retry must keep refusing
+// the card checkout, though the invoice is plain `paid` by then.
+const CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY = 'capgo_bank_transfer_credit_settled'
+
 async function cancelOpenSubscription(stripe: Stripe, subscription: Stripe.Subscription) {
   const scheduleId = typeof subscription.schedule === 'string' ? subscription.schedule : subscription.schedule?.id
   if (scheduleId) {
@@ -1868,6 +1872,10 @@ async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId
       continue
     if (subscription.collection_method !== 'send_invoice' || !isSelfServeBankTransfer(subscription.metadata))
       continue
+    if (subscription.metadata?.[CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY] === '1') {
+      settledByCredit = true
+      continue
+    }
     const invoice = await latestSubscriptionInvoice(stripe, subscription)
     // A void latest bill means an earlier cleanup voided it and then stopped: finish that one.
     if (!invoice || !(invoiceAwaitingPayment(invoice.status) || invoice.status === 'void'))
@@ -1876,6 +1884,8 @@ async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId
     const replacedId = subscription.metadata?.[REPLACED_BANK_TRANSFER_INVOICE_METADATA_KEY]
     const replacedStatus = replacedId && replacedId !== invoice.id ? await discardInvoiceById(stripe, replacedId, assertHeld) : null
     if (latestStatus === 'paid' || replacedStatus === 'paid') {
+      await assertHeld()
+      await stripe.subscriptions.update(subscription.id, { metadata: { [CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY]: '1' } }, billingRequestOptions)
       settledByCredit = true
       continue
     }
