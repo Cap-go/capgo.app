@@ -676,7 +676,7 @@ function presetButtonClass(active: boolean, disabled: boolean) {
   font-size: 0.7rem;
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0;
   color: var(--drp-cal-header) !important;
 }
 
