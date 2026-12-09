@@ -75,6 +75,27 @@ function isR2Error(error: unknown, predicate: (msg: string) => boolean): boolean
   return false
 }
 
+const r2OriginErrors = new WeakSet<object>()
+
+function markR2OriginError(error: unknown): unknown {
+  if (error != null && typeof error === 'object')
+    r2OriginErrors.add(error)
+  return error
+}
+
+export function isR2OriginError(error: unknown): boolean {
+  return error != null && typeof error === 'object' && r2OriginErrors.has(error)
+}
+
+async function retryR2<T>(retryableFunc: () => Promise<T>, options: RetryOptions): Promise<T> {
+  try {
+    return await retry(retryableFunc, options)
+  }
+  catch (e) {
+    throw markR2OriginError(e)
+  }
+}
+
 // Wraps R2Bucket operations with retries and exponential backoff
 export class RetryBucket {
   bucket: R2Bucket
@@ -86,15 +107,15 @@ export class RetryBucket {
   }
 
   async head(...parameters: Parameters<R2Bucket['head']>): ReturnType<R2Bucket['head']> {
-    return retry(() => this.bucket.head(...parameters), { params: this.params })
+    return retryR2(() => this.bucket.head(...parameters), { params: this.params })
   }
 
   async get(...parameters: Parameters<R2Bucket['get']>): ReturnType<R2Bucket['get']> {
-    return retry(() => this.bucket.get(...parameters), { params: this.params })
+    return retryR2(() => this.bucket.get(...parameters), { params: this.params })
   }
 
   async delete(...parameters: Parameters<R2Bucket['delete']>): ReturnType<R2Bucket['delete']> {
-    return retry(() => this.bucket.delete(...parameters), { params: this.params })
+    return retryR2(() => this.bucket.delete(...parameters), { params: this.params })
   }
 
   // don't allow streaming writes so the operation can be safely retried
@@ -105,7 +126,7 @@ export class RetryBucket {
     httpMetadata?: R2HTTPMetadata,
     customMetadata?: Record<string, string>,
   ): ReturnType<R2Bucket['put']> {
-    return retry(
+    return retryR2(
       () => this.bucket.put(key, value as any, { sha256: checksum, httpMetadata, customMetadata }),
       {
         params: this.params,
@@ -115,7 +136,7 @@ export class RetryBucket {
   }
 
   async createMultipartUpload(...parameters: Parameters<R2Bucket['createMultipartUpload']>): Promise<RetryMultipartUpload> {
-    return new RetryMultipartUpload(await retry(() => this.bucket.createMultipartUpload(...parameters), { params: this.params }), this.params)
+    return new RetryMultipartUpload(await retryR2(() => this.bucket.createMultipartUpload(...parameters), { params: this.params }), this.params)
   }
 
   resumeMultipartUpload(...parameters: Parameters<R2Bucket['resumeMultipartUpload']>): RetryMultipartUpload {
@@ -134,7 +155,7 @@ export class RetryMultipartUpload {
 
   // don't allow streaming writes so the operation can be safely retried
   async uploadPart(partNumber: number, value: (ArrayBuffer | ArrayBufferView) | string | Blob): Promise<R2UploadedPart> {
-    return retry(() => this.r2MultipartUpload.uploadPart(partNumber, value as any), this.retryOptions())
+    return retryR2(() => this.r2MultipartUpload.uploadPart(partNumber, value as any), this.retryOptions())
   }
 
   async abort(): ReturnType<R2MultipartUpload['abort']> {
@@ -143,7 +164,7 @@ export class RetryMultipartUpload {
   }
 
   async complete(...parameters: Parameters<R2MultipartUpload['complete']>): ReturnType<R2MultipartUpload['complete']> {
-    return retry(() => this.r2MultipartUpload.complete(...parameters), this.retryOptions())
+    return retryR2(() => this.r2MultipartUpload.complete(...parameters), this.retryOptions())
   }
 
   retryOptions(): RetryOptions {

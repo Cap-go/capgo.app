@@ -1349,4 +1349,71 @@ describe('transient R2 storage errors during TUS uploads', () => {
     expect(await patchRes.json()).toMatchObject({ error: 'upstream_unavailable' })
     expect(sendDiscordAlert500Mock).not.toHaveBeenCalled()
   })
+
+  it('routes R2-origin generic internal errors to 503 upstream_unavailable while keeping DO-origin resets retryable', async () => {
+    speedUpRetryTimers()
+    const { AttachmentUploadHandler } = await import('../supabase/functions/_backend/files/uploadHandler.ts')
+    const { TUS_VERSION, X_UPLOAD_HANDLER_RETRYABLE } = await import('../supabase/functions/_backend/files/util.ts')
+
+    // Case 1: R2-origin "internal error; reference" on HEAD goes to upstream_unavailable with Retry-After: 1.
+    const r2FailBucket = createFakeBucket()
+    r2FailBucket.head.mockRejectedValue(new Error('internal error; reference = r2ref123'))
+    const r2State = {
+      id: { toString: () => 'do-r2-generic-ref' },
+      storage: {
+        get: vi.fn(async () => undefined),
+        put: vi.fn(async () => {}),
+        delete: vi.fn(async () => {}),
+        deleteAll: vi.fn(async () => {}),
+        getAlarm: vi.fn(async () => null),
+        setAlarm: vi.fn(async () => {}),
+        deleteAlarm: vi.fn(async () => {}),
+      },
+    }
+    const r2Handler = new AttachmentUploadHandler(r2State as any, {
+      ENV_NAME: 'capgo_files-prod',
+      ATTACHMENT_BUCKET: r2FailBucket,
+      MANIFEST_SIZE_RECEIPT_SECRET: RECEIPT_SECRET,
+    } as any)
+
+    const r2HeadRes = await r2Handler.fetch(new Request(`http://localhost/files/upload/attachments/${ZIP_PATH}`, {
+      method: 'HEAD',
+      headers: { 'Tus-Resumable': TUS_VERSION },
+    }))
+    expect(r2HeadRes.status).toBe(503)
+    expect(r2HeadRes.headers.get('Retry-After')).toBe('1')
+    expect(r2HeadRes.headers.get('Tus-Resumable')).toBe(TUS_VERSION)
+    expect(r2HeadRes.headers.get(X_UPLOAD_HANDLER_RETRYABLE)).toBeNull()
+
+    // Case 2: DO storage-origin "internal error; reference" keeps the DO reset response + retry header.
+    const doFailBucket = createFakeBucket()
+    const doFailState = {
+      id: { toString: () => 'do-storage-generic-ref' },
+      storage: {
+        get: vi.fn(async () => {
+          throw new Error('internal error; reference = doref456')
+        }),
+        put: vi.fn(async () => {}),
+        delete: vi.fn(async () => {}),
+        deleteAll: vi.fn(async () => {}),
+        getAlarm: vi.fn(async () => null),
+        setAlarm: vi.fn(async () => {}),
+        deleteAlarm: vi.fn(async () => {}),
+      },
+    }
+    const doHandler = new AttachmentUploadHandler(doFailState as any, {
+      ENV_NAME: 'capgo_files-prod',
+      ATTACHMENT_BUCKET: doFailBucket,
+      MANIFEST_SIZE_RECEIPT_SECRET: RECEIPT_SECRET,
+    } as any)
+
+    const doHeadRes = await doHandler.fetch(new Request(`http://localhost/files/upload/attachments/${ZIP_PATH}`, {
+      method: 'HEAD',
+      headers: { 'Tus-Resumable': TUS_VERSION },
+    }))
+    expect(doHeadRes.status).toBe(503)
+    expect(doHeadRes.headers.get(X_UPLOAD_HANDLER_RETRYABLE)).toBe('1')
+    expect(doHeadRes.headers.get('Retry-After')).toBeNull()
+    expect(sendDiscordAlert500Mock).not.toHaveBeenCalled()
+  })
 })
