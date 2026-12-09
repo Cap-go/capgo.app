@@ -72,26 +72,15 @@ doesn't hold, so it must know the new key before the Worker signs with it:
    `kid` is in the hosted JWKS, or the API will refuse tokens GoTrue signs after step 2.
 2. Move `sign` to the new key (the old one becomes `verify`), push, and restart again.
 
+Existing console sessions need nothing: while the old key stays in `GOTRUE_JWT_KEYS`
+(and the hosted JWKS), their access tokens keep working, and their next refresh returns
+one signed with the new key. Once the old key leaves `GOTRUE_JWT_KEYS`, access tokens
+it signed are refused until the session refreshes or the user signs in again. Wait at
+least one access token lifetime after step 2 before removing it.
+
 Before GoTrue first connects, change the `gotrue_cf` password from the Supabase
 SQL editor with a SCRAM verifier, never the plaintext (statements are logged):
 `ALTER ROLE gotrue_cf PASSWORD 'SCRAM-SHA-256$...';`
-
-## Console sessions at the cutover
-
-The console refreshes a stored session once on load when its access token's `kid`
-differs from `VITE_AUTH_SIGNING_KEY_ID`, so sessions issued by hosted Auth move to
-our signing key early. If the refresh token is gone, the user is signed out.
-
-The value comes from the GitHub Actions repository variable `VITE_AUTH_SIGNING_KEY_ID`
-(Settings → Secrets and variables → Actions → Variables), passed to production web
-builds only by `.github/workflows/build_and_deploy.yml`.
-
-- Leave it unset until the cutover. Before it, every token carries hosted Auth's key,
-  so a value would refresh on every page load against hosted Auth.
-- At the cutover, set it to the `kid` of the `GOTRUE_JWT_KEYS` key with `sign`, then
-  release the console.
-- After a signing key rotation (above), update it to the new `kid`. A stale value makes
-  every load refresh once.
 
 ## Local run
 
