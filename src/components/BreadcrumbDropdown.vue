@@ -245,6 +245,7 @@ watch(() => route.fullPath, () => {
             <button
               type="button"
               role="menuitem"
+              :aria-label="option.label"
               :aria-current="option.active ? 'page' : undefined"
               class="d-btn d-btn-ghost d-btn-sm flex h-auto min-h-10 flex-1 min-w-0 items-center justify-between gap-2 rounded-lg border-none bg-transparent px-2.5 py-2 text-left text-sm font-normal shadow-none transition-colors hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:min-h-8 sm:py-1.5"
               :class="option.active
