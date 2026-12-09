@@ -425,12 +425,64 @@ describe('card checkout after a bank-transfer subscription', () => {
       return { ...invoice }
     })
 
-    await createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' })
+    await expect(createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' }))
+      .rejects.toMatchObject({ cause: { error: 'bank_transfer_already_paid' } })
 
     expect(fake.client.invoices.voidInvoice).not.toHaveBeenCalled()
     expect(fake.client.subscriptions.cancel).not.toHaveBeenCalled()
     expect(bankSubscription!.status).toBe('active')
     expect(fake.invoices.get(draftId)?.status).toBe('paid')
+    // No card plan is bought on top of the one credit already paid for.
+    expect(fake.sessions).toHaveLength(0)
+  })
+
+  it('keeps the subscription when a replaced draft settles from credit during cleanup', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
+    const [bankSubscription] = fake.subscriptions
+    const latestId = bankSubscription!.latest_invoice!
+    const replaced = { ...fake.invoices.get(latestId)!, id: 'in_synthetic_replaced', status: 'draft' as const }
+    fake.invoices.set(replaced.id, replaced)
+    bankSubscription!.metadata.capgo_bank_transfer_replaces = replaced.id
+    fake.client.invoices.finalizeInvoice.mockImplementationOnce(async (id: string) => {
+      const invoice = fake.invoices.get(id)!
+      invoice.status = 'paid'
+      return { ...invoice }
+    })
+
+    const attempt = () => createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' })
+    await expect(attempt()).rejects.toMatchObject({ cause: { error: 'bank_transfer_already_paid' } })
+    expect(bankSubscription!.status).toBe('active')
+    expect(fake.client.subscriptions.cancel).not.toHaveBeenCalled()
+    expect(fake.sessions).toHaveLength(0)
+
+    // The retry sees the replaced invoice as paid and still does not cancel or sell a second plan.
+    await expect(attempt()).rejects.toMatchObject({ cause: { error: 'bank_transfer_already_paid' } })
+    expect(bankSubscription!.status).toBe('active')
+    expect(fake.client.subscriptions.cancel).not.toHaveBeenCalled()
+    expect(fake.sessions).toHaveLength(0)
+  })
+
+  it('rechecks the billing lock between finalizing and voiding a leftover draft', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    fake.client.invoices.finalizeInvoice.mockRejectedValueOnce(new Error('stripe unavailable'))
+    await expect(createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })).rejects.toThrow('stripe unavailable')
+    const draftId = fake.subscriptions[0]!.latest_invoice!
+    const finalize = fake.client.invoices.finalizeInvoice.getMockImplementation()!
+    fake.client.invoices.finalizeInvoice.mockImplementationOnce(async (id: string) => {
+      lockLost = true
+      return finalize(id)
+    })
+
+    await expect(createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' })).rejects.toThrow('billing lock lost')
+
+    expect(fake.client.invoices.voidInvoice).not.toHaveBeenCalled()
+    expect(fake.invoices.get(draftId)?.status).toBe('open')
+    expect(fake.sessions).toHaveLength(0)
   })
 
   it('stops the cleanup when the billing lock is lost, before any Stripe mutation', async () => {

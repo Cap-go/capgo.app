@@ -1733,7 +1733,9 @@ export async function createCheckout(c: Context, customerId: string, recurrence:
     const publishableKey = getEmbeddedCheckoutPublishableKey(c, billingAccount, embedded)
     await assertHeld()
     const stripe = getStripe(c, billingAccount)
-    await discardUnpaidBankTransferSubscriptions(stripe, customerId, assertHeld)
+    const settledByCredit = await discardUnpaidBankTransferSubscriptions(stripe, customerId, assertHeld)
+    if (settledByCredit)
+      throw simpleError('bank_transfer_already_paid', 'Your bank transfer plan is already paid from your account credit. Check Billing before paying by card.')
     await assertHeld()
     const session = await stripe.checkout.sessions.create({
       allow_promotion_codes: true,
@@ -1839,22 +1841,28 @@ async function cancelOtherOpenSubscriptions(stripe: Stripe, customerId: string, 
   }
 }
 
-async function discardInvoiceById(stripe: Stripe, invoiceId: string) {
+// Final status of the invoice after the discard, or null when it no longer exists.
+async function discardInvoiceById(stripe: Stripe, invoiceId: string, assertHeld?: () => Promise<void>) {
   try {
     const invoice = await stripe.invoices.retrieve(invoiceId, {}, billingRequestOptions)
-    if (invoiceAwaitingPayment(invoice.status))
-      await discardUnpaidInvoice(stripe, invoice)
+    if (!invoiceAwaitingPayment(invoice.status))
+      return invoice.status
+    return await discardUnpaidInvoice(stripe, invoice, assertHeld)
   }
   catch (error) {
     if (!(error instanceof Stripe.errors.StripeInvalidRequestError) || error.code !== 'resource_missing')
       throw error
+    return null
   }
 }
 
 // Checkout adds a card subscription of its own. A bank-transfer subscription still waiting
 // for its transfer would keep its invoice payable next to it, so the plan could be paid twice.
+// Returns true when a leftover draft settled as paid from the customer's credit balance: that
+// plan is already paid, so its subscription stays and no card plan should be bought on top.
 async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId: string, assertHeld: () => Promise<void>) {
   const listed = await stripe.subscriptions.list({ customer: customerId, status: 'all', limit: 100 }, billingRequestOptions)
+  let settledByCredit = false
   for (const subscription of listed.data) {
     if (!OPEN_SUBSCRIPTION_STATUSES.has(subscription.status) || subscription.status === 'trialing')
       continue
@@ -1864,19 +1872,17 @@ async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId
     // A void latest bill means an earlier cleanup voided it and then stopped: finish that one.
     if (!invoice || !(invoiceAwaitingPayment(invoice.status) || invoice.status === 'void'))
       continue
-    await assertHeld()
-    const status = await discardUnpaidInvoice(stripe, invoice)
+    const latestStatus = await discardUnpaidInvoice(stripe, invoice, assertHeld)
     const replacedId = subscription.metadata?.[REPLACED_BANK_TRANSFER_INVOICE_METADATA_KEY]
-    if (replacedId && replacedId !== invoice.id) {
-      await assertHeld()
-      await discardInvoiceById(stripe, replacedId)
-    }
-    // Finalizing the draft can settle it from the customer's credit balance: that plan is paid, keep it.
-    if (status === 'paid')
+    const replacedStatus = replacedId && replacedId !== invoice.id ? await discardInvoiceById(stripe, replacedId, assertHeld) : null
+    if (latestStatus === 'paid' || replacedStatus === 'paid') {
+      settledByCredit = true
       continue
+    }
     await assertHeld()
     await cancelOpenSubscription(stripe, subscription)
   }
+  return settledByCredit
 }
 
 async function latestSubscriptionInvoice(stripe: Stripe, subscription: Stripe.Subscription) {
@@ -1891,16 +1897,19 @@ async function latestSubscriptionInvoice(stripe: Stripe, subscription: Stripe.Su
 // Drop the unpaid bill before the plan changes, so Stripe cannot credit time that was never paid.
 // Stripe only deletes one-off drafts: a subscription draft is finalized without sending, then voided.
 // Returns the invoice's final status: finalizing can settle it from the customer's credit balance ('paid').
-async function discardUnpaidInvoice(stripe: Stripe, invoice: Stripe.Invoice): Promise<Stripe.Invoice.Status | 'deleted' | null> {
+async function discardUnpaidInvoice(stripe: Stripe, invoice: Stripe.Invoice, assertHeld?: () => Promise<void>): Promise<Stripe.Invoice.Status | 'deleted' | null> {
   if (invoice.status === 'draft') {
+    await assertHeld?.()
     if (!invoice.parent?.subscription_details?.subscription) {
       await stripe.invoices.del(invoice.id, {}, billingRequestOptions)
       return 'deleted'
     }
     invoice = await stripe.invoices.finalizeInvoice(invoice.id, { auto_advance: false }, billingRequestOptions)
   }
-  if (invoice.status === 'open' || invoice.status === 'uncollectible')
+  if (invoice.status === 'open' || invoice.status === 'uncollectible') {
+    await assertHeld?.()
     invoice = await stripe.invoices.voidInvoice(invoice.id, {}, billingRequestOptions)
+  }
   return invoice.status
 }
 
