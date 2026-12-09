@@ -21,10 +21,13 @@ const DEVICE_USAGE_MEMORY_TTL_MS = 24 * 60 * 60 * 1000
 const MANIFEST_FILE_FAIL_MAX_PER_WINDOW = 3
 const MANIFEST_FILE_FAIL_WINDOW_MS = 30 * 60 * 1000
 const MANIFEST_FILE_FAIL_MEMORY_MAX_ENTRIES = 20_000
+const APP_LOG_GET_MEMORY_MAX_ENTRIES = 50_000
+const UTC_DAY_MS = 24 * 60 * 60 * 1000
 
 const deviceUsageMemory = new Map<string, number>()
 const deviceUsageInFlight = new Map<string, Promise<void>>()
 const manifestFileFailCounts = new Map<string, { count: number, windowStartMs: number }>()
+const appLogGetMemory = new Map<string, number>()
 
 // DEVICE_INFO intentionally coalesces only concurrent in-flight writes per
 // isolate (no long-lived isolate-local snapshot), so non-concurrent calls always
@@ -154,10 +157,33 @@ export function allowManifestFileFailLog(
   return true
 }
 
+/**
+ * Dedupe `get` update-offer writes to `app_log` in-isolate to once per
+ * `(app_id, device_id, version_name, UTC calendar day)`. Preserves the first
+ * daily offer per device/bundle so `public_live_update_metrics` (which groups
+ * by UTC day) stays exact while suppressing repeat foreground-poll spam.
+ */
+export function allowAppLogGet(
+  appId: string,
+  deviceId: string,
+  versionName: string,
+  nowMs = Date.now(),
+): boolean {
+  if (!appId || !deviceId)
+    return true
+  const utcDay = Math.floor(nowMs / UTC_DAY_MS)
+  const key = `${appId}\0${deviceId.toLowerCase()}\0${versionName}\0${utcDay}`
+  if (getLru(appLogGetMemory, key) === utcDay)
+    return false
+  setLru(appLogGetMemory, key, utcDay, APP_LOG_GET_MEMORY_MAX_ENTRIES)
+  return true
+}
+
 /** Clear in-isolate Analytics Engine dedup state (unit tests only). */
 export function resetAnalyticsWriteDedupForTests() {
   deviceUsageMemory.clear()
   deviceUsageInFlight.clear()
   deviceInfoInFlight.clear()
   manifestFileFailCounts.clear()
+  appLogGetMemory.clear()
 }

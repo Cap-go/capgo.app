@@ -8,6 +8,7 @@ import type { Database } from './supabase.types.ts'
 import type { ChannelDevicePopulation } from './channel_impact_population.ts'
 import type { ChannelDeviceOverrideIds, DeviceRes, DeviceWithoutCreatedAt, NativeActiveDevicesByPlatformRow, NativeVersionUsage, ReadDevicesParams, ReadDevicesResponse, ReadStatsInsightsParams, ReadStatsParams, StatsActions, StatsInsightAction, StatsInsightDaily, StatsInsightDevice, StatsInsightsResult, StatsInsightVersion, StatsMetadata, VersionCompareFilter, VersionUsage, VersionUsageChannel } from './types.ts'
 import { getRuntimeKey } from 'hono/adapter'
+import { isAppLogDebugDevice, markAppLogDebugDevice, resolveSingleDebugDeviceId } from '../plugin_runtime/utils/appLogDebugLease.ts'
 import { readChannelDevicePopulationCF, readChannelDevicePopulationSB } from './channel_impact_population.ts'
 import { countDevicesCF, countInstallSourcesCF, countUpdatesFromLogsCF, countUpdatesFromLogsExternalCF, getAppsFromCF, readBandwidthUsageCF, readDevicesCF, readDeviceUsageCF, readDeviceVersionCountsCF, readNativeActiveDevicesSummaryCF, readNativeDailyPlatformActiveCF, readNativeVersionUsageCF, readStatsCF, readStatsInsightsCF, readStatsVersionCF, trackDevicesCF } from './cloudflare.ts'
 import { isDemoApp } from './demo.ts'
@@ -90,18 +91,19 @@ export function createStatsLogsExternal(c: Context, app_id: string, device_id: s
   return backgroundTask(c, trackLogsSB(c, app_id, lowerDeviceId, action, finalVersionName, finalMetadata))
 }
 
-export function createStatsLogs(c: Context, app_id: string, device_id: string, action: Database['public']['Enums']['stats_action'], versionName?: string, metadata?: StatsMetadata, dimensions?: StatsLogDimensions) {
-  if (isDroppedStatsLogAction(action, app_id, device_id, versionName, metadata?.attempt_id))
-    return Promise.resolve()
+export async function createStatsLogs(c: Context, app_id: string, device_id: string, action: Database['public']['Enums']['stats_action'], versionName?: string, metadata?: StatsMetadata, dimensions?: StatsLogDimensions) {
   if (c.env.APP_LOG)
     return createStatsLogsCF(c, app_id, device_id, action, versionName, metadata, dimensions)
+
+  if (isDroppedStatsLogAction(action, app_id, device_id, versionName, metadata?.attempt_id) && !(await isAppLogDebugDevice(c, app_id, device_id)))
+    return
 
   const lowerDeviceId = device_id
   const finalVersionName = versionName && versionName !== '' ? versionName : 'unknown'
   const finalMetadata = normalizeStatsMetadata(metadata)
   if (shouldSkipSupabaseStatsFallback(c)) {
     logSkippedSupabaseWrite(c, 'trackLogsSB')
-    return Promise.resolve()
+    return
   }
   return backgroundTask(c, trackLogsSB(c, app_id, lowerDeviceId, action, finalVersionName, finalMetadata))
 }
@@ -432,6 +434,10 @@ export async function readStats(c: Context<MiddlewareKeyVariables>, params: Read
   if (includeDemoLogs && await isDemoApp(c, params.app_id)) {
     return generateDemoLogs(c, params)
   }
+
+  const debugDeviceId = resolveSingleDebugDeviceId(params)
+  if (debugDeviceId)
+    await backgroundTask(c, markAppLogDebugDevice(c, params.app_id, debugDeviceId))
 
   if (!c.env.APP_LOG)
     return readStatsSB(c, params)

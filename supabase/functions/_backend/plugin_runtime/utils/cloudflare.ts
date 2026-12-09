@@ -5,7 +5,8 @@ import type { StatsInsightRawAction, StatsInsightRawDaily, StatsInsightRawDevice
 import type { SnippetEdgeStatsEnv } from './snippetEdgeReplay.ts'
 import type { Database } from './supabase.types.ts'
 import type { ChannelDeviceOverrideIds, ChannelDevicePlatform, DeviceRes, DeviceWithoutCreatedAt, NativeVersionUsage, ReadDevicesParams, ReadStatsInsightsParams, ReadStatsParams, StatsInsightsResult, StatsMetadata, VersionUsage, VersionUsageChannel } from './types.ts'
-import { allowManifestFileFailLog, ANALYTICS_CACHE_TIMEOUT_MS, dedupeDeviceInfoWrite, dedupeDeviceUsageWrite } from './analyticsWriteDedup.ts'
+import { allowAppLogGet, allowManifestFileFailLog, ANALYTICS_CACHE_TIMEOUT_MS, dedupeDeviceInfoWrite, dedupeDeviceUsageWrite } from './analyticsWriteDedup.ts'
+import { isAppLogDebugDevice } from './appLogDebugLease.ts'
 import {
   buildStatsInsightsCFQueries,
   keepAppLogVolumeSample,
@@ -275,6 +276,7 @@ export {
   APP_LOG_DROPPED_ACTIONS,
   APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
   APP_LOG_TELEMETRY_SAMPLE_RATE,
+  APP_LOG_ULTRA_VOLUME_SAMPLE_RATE,
   APP_LOG_VOLUME_SAMPLE_RATE,
   APP_LOG_VOLUME_SAMPLED_ACTIONS,
   appLogDeviceKept,
@@ -285,16 +287,31 @@ export {
   VERSION_USAGE_GET_SAMPLE_RATE,
 } from './appLogSampling.ts'
 
-export function trackLogsCF(c: Context, app_id: string, device_id: string, action: string, version_name: string, metadata?: StatsMetadata, dimensions?: AppLogDimensions) {
+export async function trackLogsCF(
+  c: Context,
+  app_id: string,
+  device_id: string,
+  action: string,
+  version_name: string,
+  metadata?: StatsMetadata,
+  dimensions?: AppLogDimensions,
+  options?: { forceUnsampled?: boolean },
+) {
   if (!c.env.APP_LOG)
-    return Promise.resolve()
-  if (!keepAppLogVolumeSample(action, device_id))
-    return Promise.resolve()
-  if (action === 'download_manifest_file_fail' && !allowManifestFileFailLog(app_id, device_id, version_name))
-    return Promise.resolve()
+    return
+
+  let bypassedForDebug = Boolean(options?.forceUnsampled)
+  const volumeSuppressed = !keepAppLogVolumeSample(action, device_id)
+  const manifestFailSuppressed = !volumeSuppressed && action === 'download_manifest_file_fail' && !allowManifestFileFailLog(app_id, device_id, version_name)
+  const getSuppressed = !volumeSuppressed && action === 'get' && !allowAppLogGet(app_id, device_id, version_name)
+  if (volumeSuppressed || manifestFailSuppressed || getSuppressed) {
+    if (!bypassedForDebug && !(await isAppLogDebugDevice(c, app_id, device_id)))
+      return
+    bypassedForDebug = true
+  }
 
   const durationMs = parseStatsDurationMs(metadata)
-  const sampleRate = resolveAppLogSampleRate(action)
+  const sampleRate = bypassedForDebug ? 0 : resolveAppLogSampleRate(action)
   let doubles: number[] | null = null
   if (sampleRate > 0)
     doubles = [durationMs ?? 0, sampleRate]
@@ -305,8 +322,6 @@ export function trackLogsCF(c: Context, app_id: string, device_id: string, actio
     ...(doubles ? { doubles } : {}),
     indexes: [app_id],
   })
-
-  return Promise.resolve()
 }
 
 // app_log_external only feeds the global on-prem update total, so it is sampled

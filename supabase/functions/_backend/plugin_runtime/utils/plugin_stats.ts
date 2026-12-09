@@ -3,6 +3,7 @@ import type { DeviceDataCollection } from './deviceDataCollection.ts'
 import type { Database } from './supabase.types.ts'
 import type { DeviceWithoutCreatedAt, StatsActions, StatsMetadata, VersionUsageChannel } from './types.ts'
 import { getRuntimeKey } from 'hono/adapter'
+import { isAppLogDebugDevice } from './appLogDebugLease.ts'
 import { createIfNotExistStoreInfo, DOWNLOAD_PROGRESS_SAMPLE_RATE, isIntermediateDownloadProgress, trackBandwidthUsageCF, trackDevicesCF, trackDeviceUsageCF, trackLogsCF, trackLogsCFExternal, trackVersionUsageCF, updateStoreApp } from './cloudflare.ts'
 import { normalizeDeviceCountryCode } from './deviceComparison.ts'
 import { applyDeviceDataCollectionToDevice, applyDeviceDataCollectionToLogDimensions, DEFAULT_DEVICE_DATA_COLLECTION } from './deviceDataCollection.ts'
@@ -204,18 +205,22 @@ export function createStatsLogsExternal(c: Context, app_id: string, device_id: s
   return backgroundTask(c, Promise.resolve(supabaseFallbacks!.trackLogsSB(c, app_id, lowerDeviceId, action, finalVersionName, finalMetadata)))
 }
 
-export function createStatsLogs(c: Context, app_id: string, device_id: string, action: Database['public']['Enums']['stats_action'], versionName?: string, metadata?: StatsMetadata, dimensions?: StatsLogDimensions) {
-  if (isDroppedStatsLogAction(action, app_id, device_id, versionName, metadata?.attempt_id))
-    return Promise.resolve()
+export async function createStatsLogs(c: Context, app_id: string, device_id: string, action: Database['public']['Enums']['stats_action'], versionName?: string, metadata?: StatsMetadata, dimensions?: StatsLogDimensions) {
+  let forceUnsampled = false
+  if (isDroppedStatsLogAction(action, app_id, device_id, versionName, metadata?.attempt_id)) {
+    if (!(await isAppLogDebugDevice(c, app_id, device_id)))
+      return
+    forceUnsampled = true
+  }
   const lowerDeviceId = device_id
   const finalVersionName = versionName && versionName !== '' ? versionName : 'unknown'
   const finalMetadata = normalizeStatsMetadata(metadata)
   if (c.env?.APP_LOG)
-    return trackLogsCF(c, app_id, lowerDeviceId, action, finalVersionName, finalMetadata, dimensions)
+    return trackLogsCF(c, app_id, lowerDeviceId, action, finalVersionName, finalMetadata, dimensions, forceUnsampled ? { forceUnsampled: true } : undefined)
 
   if (!canUseSupabaseFallback(c)) {
     logSkippedSupabaseWrite(c, 'trackLogsSB')
-    return Promise.resolve()
+    return
   }
 
   return backgroundTask(c, Promise.resolve(supabaseFallbacks!.trackLogsSB(c, app_id, lowerDeviceId, action, finalVersionName, finalMetadata)))
