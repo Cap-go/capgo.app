@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import type { Database } from '~/types/database.types'
-import { computed, ref, watchEffect } from 'vue'
+import { computed, onBeforeUnmount, ref, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import IconAlertCircle from '~icons/lucide/alert-circle'
 import IconSettings from '~icons/lucide/settings'
 import AppPageNotFound from '~/components/dashboard/AppPageNotFound.vue'
 import EmptyState from '~/components/EmptyState.vue'
+import { fetchAppById, parsePositiveIntParam } from '~/services/appResourceFetch'
 import { useConsole } from '~/services/console'
 import { useDisplayStore } from '~/stores/display'
 
@@ -24,6 +25,11 @@ const id = ref<number>(0)
 const loading = ref(true)
 const channel = ref<Database['public']['Tables']['channels']['Row'] & ChannelPreview>()
 const app = ref<Database['public']['Tables']['apps']['Row']>()
+let loadGeneration = 0
+
+onBeforeUnmount(() => {
+  loadGeneration++
+})
 
 type PreviewState = 'loading' | 'no-app' | 'preview-disabled' | 'ready'
 const previewState = ref<PreviewState>('loading')
@@ -56,8 +62,8 @@ const frameBrowserPreviewUnavailableReason = computed(() => {
     : null
 })
 
-async function getChannel() {
-  if (!id.value)
+async function getChannel(appId: string, channelId: number, generation: number) {
+  if (channelId <= 0)
     return
 
   try {
@@ -74,11 +80,14 @@ async function getChannel() {
           session_key
         )
       `)
-      .eq('app_id', packageId.value)
-      .eq('id', id.value)
+      .eq('app_id', appId)
+      .eq('id', channelId)
       .single()
 
-    if (error) {
+    if (generation !== loadGeneration)
+      return
+
+    if (error || !data) {
       console.error('no channel', error)
       channel.value = undefined
       displayStore.NavTitle = t('channel')
@@ -92,30 +101,10 @@ async function getChannel() {
     displayStore.NavTitle = channel.value?.name ?? t('channel')
   }
   catch (error) {
+    if (generation !== loadGeneration)
+      return
     channel.value = undefined
     displayStore.NavTitle = t('channel')
-    console.error(error)
-  }
-}
-
-async function getApp() {
-  try {
-    const { data, error } = await capgo
-      .from('apps')
-      .select()
-      .eq('app_id', packageId.value)
-      .single()
-
-    if (error) {
-      console.error('no app', error)
-      app.value = undefined
-      return
-    }
-
-    app.value = data
-  }
-  catch (error) {
-    app.value = undefined
     console.error(error)
   }
 }
@@ -140,21 +129,37 @@ function determinePreviewState() {
 }
 
 function goToAppSettings() {
-  router.push(`/app/${packageId.value}/settings`)
+  router.push(`/app/${encodeURIComponent(packageId.value)}/settings`)
 }
 
 watchEffect(async () => {
+  if (route.name !== '/app/[app].channel.[channel].preview')
+    return
+  const generation = ++loadGeneration
   loading.value = true
   previewState.value = 'loading'
   channel.value = undefined
   app.value = undefined
   displayStore.NavTitle = t('channel')
-  packageId.value = route.params.app as string
-  id.value = Number(route.params.channel as string)
-  await Promise.all([getChannel(), getApp()])
-  determinePreviewState()
-  loading.value = false
-  displayStore.defaultBack = `/app/${packageId.value}/channel/${id.value}`
+  const nextAppId = String(route.params.app ?? '')
+  const nextChannelId = parsePositiveIntParam(route.params.channel)
+  packageId.value = nextAppId
+  id.value = nextChannelId
+  try {
+    const [, loadedApp] = await Promise.all([
+      getChannel(nextAppId, nextChannelId, generation),
+      fetchAppById(capgo, nextAppId),
+    ])
+    if (generation !== loadGeneration)
+      return
+    app.value = loadedApp
+    determinePreviewState()
+    displayStore.defaultBack = `/app/${encodeURIComponent(nextAppId)}/channel/${nextChannelId}`
+  }
+  finally {
+    if (generation === loadGeneration)
+      loading.value = false
+  }
 })
 </script>
 

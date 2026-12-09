@@ -1,5 +1,6 @@
-import { onBeforeUnmount, ref } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { parsePositiveIntParam } from '~/services/appResourceFetch'
 import { useConsole } from '~/services/console'
 import { useAppDetailStore } from '~/stores/appDetail'
 import { useDisplayStore } from '~/stores/display'
@@ -109,8 +110,13 @@ export function useChannelRecord<T extends { id: number, name?: string | null }>
   async function load(channelId: number, force = false): Promise<void> {
     // A refresh started after an edit can land once the page is gone: it must
     // not start a read that would then be the newest one and apply.
-    if (!channelId || unmounted)
+    if (unmounted)
       return
+    if (!Number.isSafeInteger(channelId) || channelId <= 0) {
+      readGeneration++
+      channel.value = undefined
+      return
+    }
     const generation = ++readGeneration
     if (!force && appDetailStore.currentChannelId === channelId && appDetailStore.currentChannel) {
       show(normalize(appDetailStore.currentChannel))
@@ -153,4 +159,50 @@ export function useChannelRecord<T extends { id: number, name?: string | null }>
   }
 
   return { channel, load, beginNavigation, isMounted }
+}
+
+/**
+ * Shared loader for channel sub-pages (statistics, history) that read the same
+ * route params, guard against stale navigations, and clear `loading` in `finally`.
+ */
+export function useChannelSubpage<T extends { id: number, name?: string | null }>(
+  route: { path: string, params: Record<string, unknown> },
+  subPath: string,
+) {
+  const { t } = useI18n()
+  const displayStore = useDisplayStore()
+  const packageId = ref('')
+  const id = ref(0)
+  const loading = ref(true)
+  const { channel, load, beginNavigation } = useChannelRecord<T>()
+
+  watch(() => route.path, async () => {
+    if (!route.path.includes('/channel/') || !route.path.includes(subPath))
+      return
+    const isCurrent = beginNavigation()
+    loading.value = true
+    const rawApp = route.params.app
+    const nextAppId = typeof rawApp === 'string'
+      ? rawApp
+      : Array.isArray(rawApp) && typeof rawApp[0] === 'string'
+        ? rawApp[0]
+        : ''
+    const nextChannelId = parsePositiveIntParam(route.params.channel)
+    packageId.value = nextAppId
+    id.value = nextChannelId
+    try {
+      await load(nextChannelId)
+      if (!isCurrent())
+        return
+      if (!channel.value?.name)
+        displayStore.NavTitle = t('channel')
+      displayStore.defaultBack = `/app/${encodeURIComponent(nextAppId)}/channels`
+    }
+    finally {
+      if (isCurrent())
+        loading.value = false
+    }
+  }, { immediate: true })
+
+  return { packageId, id, loading, channel }
 }
