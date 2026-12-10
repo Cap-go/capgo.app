@@ -277,3 +277,88 @@ export async function loadProblemOccurrences(client: ReturnType<typeof useConsol
   }
   return groupCompatibilityEvents(events.filter(event => !expected.has(event.id)))
 }
+
+export interface OrgCompatibilityAlert {
+  appId: string
+  count: number
+  latestAt: string
+}
+
+const ORG_COMPATIBILITY_QUERY_LIMIT = 200
+
+/**
+ * Bounded org-wide lookup of unresolved compatibility problem counts grouped by
+ * app. Runs at most 1 query when no open events exist and 3 queries total
+ * (events + batched channels + batched bundles) regardless of org app count.
+ */
+export async function loadOrgProblemOccurrences(
+  client: ReturnType<typeof useConsole>,
+  appIds: readonly string[],
+): Promise<OrgCompatibilityAlert[]> {
+  const uniqueAppIds = [...new Set(appIds.filter(Boolean))]
+  if (uniqueAppIds.length === 0)
+    return []
+
+  const { data, error } = await client
+    .from('compatibility_events')
+    .select('id, app_id, platform, channel_id, current_version_id, current_version_name, previous_version_id, previous_version_name, source, change_occurred_at, created_at, resolved_at')
+    .in('app_id', uniqueAppIds)
+    .is('resolved_at', null)
+    .order('created_at', { ascending: false })
+    .limit(ORG_COMPATIBILITY_QUERY_LIMIT)
+  if (error)
+    throw error
+
+  const events = data ?? []
+  if (events.length === 0)
+    return []
+
+  const channelIds = [...new Set(events.map(event => event.channel_id).filter((value): value is number => value !== null))]
+  const bundleIds = [...new Set(events.map(event => event.current_version_id).filter((value): value is number => value !== null))]
+  let expected = new Set<number>()
+  try {
+    const [channels, bundles] = await Promise.all([
+      channelIds.length
+        ? client.from('channels').select('id, disable_auto_update').in('id', channelIds)
+        : Promise.resolve({ data: [] as { id: number, disable_auto_update: string | null }[], error: null }),
+      bundleIds.length
+        ? client.from('app_versions').select('id, min_update_version').in('id', bundleIds)
+        : Promise.resolve({ data: [] as { id: number, min_update_version: string | null }[], error: null }),
+    ])
+    if (channels.error)
+      throw channels.error
+    if (bundles.error)
+      throw bundles.error
+    expected = expectedEventIds(events, {
+      strategyByChannel: new Map((channels.data ?? []).map(channel => [channel.id, channel.disable_auto_update])),
+      minUpdateVersionByBundle: new Map((bundles.data ?? []).map(bundle => [bundle.id, bundle.min_update_version])),
+    })
+  }
+  catch (lookupError) {
+    console.error('[compatibility] Cannot read org channel strategies, counting every open event', lookupError)
+  }
+
+  const byApp = new Map<string, typeof events>()
+  for (const event of events) {
+    if (expected.has(event.id) || !event.app_id)
+      continue
+    const list = byApp.get(event.app_id)
+    if (list)
+      list.push(event)
+    else
+      byApp.set(event.app_id, [event])
+  }
+
+  const alerts: OrgCompatibilityAlert[] = []
+  for (const [appId, appEvents] of byApp.entries()) {
+    const groups = groupCompatibilityEvents(appEvents)
+    if (groups.length > 0) {
+      alerts.push({
+        appId,
+        count: groups.length,
+        latestAt: groups[0].representative.created_at,
+      })
+    }
+  }
+  return alerts.sort((a, b) => Date.parse(b.latestAt) - Date.parse(a.latestAt))
+}

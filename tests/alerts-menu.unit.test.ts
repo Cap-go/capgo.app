@@ -9,6 +9,8 @@ import AlertsMenu from '../src/components/dashboard/AlertsMenu.vue'
 const mocks = vi.hoisted(() => ({
   refreshDeployment: vi.fn(),
   refreshCompatibility: vi.fn(),
+  loadOrgProblemOccurrences: vi.fn(async () => [] as { appId: string, count: number, latestAt: string }[]),
+  routerPush: vi.fn(),
   route: { path: '/app/com.example.app/bundles/new', fullPath: '/app/com.example.app/bundles/new' },
 }))
 
@@ -16,6 +18,15 @@ const reactiveRoute = reactive(mocks.route)
 
 vi.mock('vue-router', () => ({
   useRoute: () => reactiveRoute,
+  useRouter: () => ({ push: mocks.routerPush }),
+}))
+
+vi.mock('~/services/console', () => ({
+  useConsole: () => ({}),
+}))
+
+vi.mock('~/services/compatibilityEvents', () => ({
+  loadOrgProblemOccurrences: mocks.loadOrgProblemOccurrences,
 }))
 
 vi.mock('~/components/dashboard/DeploymentBanner.vue', () => ({
@@ -83,19 +94,27 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-async function mountAlertsMenu() {
+async function mountAlertsMenu(props: Record<string, unknown> = {}) {
   mountedApp = createApp(AlertsMenu, {
     appId: 'com.example.app',
     appName: 'Example App',
     release: null,
     adoptionPercent: null,
+    ...props,
   })
   mountedApp.use(createI18n({
     legacy: false,
     locale: 'en',
     missingWarn: false,
     fallbackWarn: false,
-    messages: { en: { notifications: 'Notifications' } },
+    messages: {
+      en: {
+        'notifications': 'Notifications',
+        'no-notifications': 'No notifications',
+        'compatibility-unresolved-banner': 'You have {count} unresolved compatibility event(s).',
+        'compatibility-view-details': 'View details',
+      },
+    },
   }))
   mountedApp.mount(container)
   await nextTick()
@@ -135,5 +154,70 @@ describe('AlertsMenu refresh behavior', () => {
     await nextTick()
     expect(panel.style.display).toBe('none')
     expect(document.activeElement).toBe(toggle)
+  })
+
+  it('stays visible on org-wide pages and renders org alerts or empty state', async () => {
+    reactiveRoute.path = '/apps'
+    reactiveRoute.fullPath = '/apps'
+    mocks.loadOrgProblemOccurrences.mockResolvedValueOnce([
+      { appId: 'com.example.alpha', count: 2, latestAt: '2026-12-10T10:00:00Z' },
+    ])
+
+    await mountAlertsMenu({
+      appId: '',
+      appName: '',
+      organizationName: 'Acme Studio',
+      organizationApps: [
+        { app_id: 'com.example.alpha', name: 'Alpha Wallet', icon_url: null },
+        { app_id: 'com.example.beta', name: 'Beta Maps', icon_url: null },
+      ],
+    })
+    await Promise.resolve()
+    await nextTick()
+
+    const toggle = container.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-toggle"]')!
+    expect(toggle).toBeTruthy()
+    expect(toggle.style.display).not.toBe('none')
+    expect(container.querySelector('[data-testid="alerts-menu-badge"]')?.textContent?.trim()).toBe('1')
+
+    mocks.loadOrgProblemOccurrences.mockResolvedValueOnce([
+      { appId: 'com.example.alpha', count: 2, latestAt: '2026-12-10T10:00:00Z' },
+    ])
+    toggle.click()
+    await Promise.resolve()
+    await nextTick()
+
+    const alertRow = document.body.querySelector<HTMLButtonElement>('[data-test="org-compatibility-alert"]')!
+    expect(alertRow).toBeTruthy()
+    expect(alertRow.textContent).toContain('Alpha Wallet')
+    alertRow.click()
+    await nextTick()
+    expect(mocks.routerPush).toHaveBeenCalledWith('/app/com.example.alpha/observe/compatibility')
+  })
+
+  it('shows empty state when there are no org-wide notifications', async () => {
+    reactiveRoute.path = '/apps'
+    reactiveRoute.fullPath = '/apps'
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([])
+
+    await mountAlertsMenu({
+      appId: '',
+      appName: '',
+      organizationName: 'Acme Studio',
+      organizationApps: [{ app_id: 'com.example.alpha', name: 'Alpha Wallet', icon_url: null }],
+    })
+    await Promise.resolve()
+    await nextTick()
+
+    const toggle = container.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-toggle"]')!
+    expect(toggle.style.display).not.toBe('none')
+    expect(container.querySelector('[data-testid="alerts-menu-badge"]')).toBeNull()
+
+    toggle.click()
+    await Promise.resolve()
+    await nextTick()
+
+    const empty = document.body.querySelector('[data-testid="alerts-menu-empty"]')
+    expect(empty?.textContent).toContain('No notifications')
   })
 })

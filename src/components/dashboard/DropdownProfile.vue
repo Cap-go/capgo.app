@@ -36,6 +36,8 @@ const menu = useTemplateRef<HTMLElement>('menu')
 const open = ref(false)
 const isLoggingOut = ref(false)
 const menuWidth = ref('')
+const rawAppVersion = String(import.meta.env.VITE_APP_VERSION ?? '').trim()
+const appVersionLabel = rawAppVersion ? (rawAppVersion.startsWith('v') ? rawAppVersion : `v${rawAppVersion}`) : ''
 const displayName = computed(() => `${main.user?.first_name ?? ''} ${main.user?.last_name ?? ''}`.trim())
 const triggerLabel = computed(() => [displayName.value, main.user?.email].filter(Boolean).join(', '))
 const acronym = computed(() => {
@@ -224,6 +226,13 @@ async function logOut() {
           >
             <component :is="tab.icon" class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
             <span class="flex-1 text-left first-letter:uppercase">{{ tabLabel(tab) }}</span>
+            <span
+              v-if="tab.key === '/changelog' && appVersionLabel"
+              data-test="sidebar-account-version"
+              class="shrink-0 font-mono text-xs tabular-nums text-slate-400"
+            >
+              {{ appVersionLabel }}
+            </span>
             <IconExternal v-if="tab.redirect" class="size-3.5 shrink-0 text-slate-500" aria-hidden="true" />
           </button>
         </template>
