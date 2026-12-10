@@ -103,7 +103,7 @@ jod = "jod" # ISO 4217 Jordanian dinar (three-decimal Stripe currency in stripe-
 
 # Cloudflare colo identifiers and a city name in the routing data are intentional.
 [type.cloudflare-colo-map]
-extend-glob = ["**/servingRegionIngress.ts"]
+extend-glob = ["**/servingRegionIngress.ts", "tests/snippet-colo-routing.unit.test.ts"]
 
 [type.cloudflare-colo-map.extend-words]
 ANC = "ANC"
