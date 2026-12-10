@@ -279,15 +279,24 @@ export function parsePreviewDeepLink(value: string): PreviewDeepLink | null {
   }
 }
 
-const BARE_HOST_URL_RE = /^(?:localhost|[a-z\d-]+(?:\.[a-z\d-]+)+)(?::\d+)?(?:[/?#][^\s"'<>`]*)?$/i
+const BARE_HOST_URL_RE = /^(?:localhost|[a-z\d-]+(?:\.[a-z\d-]+)+)(?::\d+)?(?:[/?#][^\r\n"'<>`]*)?$/i
+const EMBEDDED_SCHEME_AFTER_SPACE_RE = /\s\S*:\/\//
 
 function isStandaloneSupportedUrl(value: string) {
-  if (!value || /\s/.test(value))
+  if (!value || /[\r\n]/.test(value))
+    return false
+
+  // If whitespace is followed by another scheme (e.g. "See https://... then capgo://..."),
+  // treat the input as surrounding prose so the link extractor can pick the right URL.
+  if (EMBEDDED_SCHEME_AFTER_SPACE_RE.test(value))
     return false
 
   const parsed = parseUrl(value)
-  if (parsed && (parsed.protocol === 'capgo:' || parsed.protocol === 'capacitor:' || parsed.protocol === 'https:' || parsed.protocol === 'http:'))
-    return true
+  if (parsed && (parsed.protocol === 'capgo:' || parsed.protocol === 'capacitor:' || parsed.protocol === 'https:' || parsed.protocol === 'http:')) {
+    if (!/\s/.test(value))
+      return true
+    return (parsed.protocol === 'https:' || parsed.protocol === 'http:') && !/\s["'<>`([]/.test(value)
+  }
 
   if (BARE_HOST_URL_RE.test(value))
     return parseUrl(`https://${value}`) !== null

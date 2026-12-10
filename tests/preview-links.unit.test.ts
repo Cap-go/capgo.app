@@ -428,6 +428,15 @@ describe('scanned preview value edge cases', () => {
     expect(normalizeScannedPreviewValue(`  ${bareHostUrl}  `)).toBe(bareHostUrl)
   })
 
+  it.concurrent('preserves internal spaces inside standalone manual HTTP URLs', () => {
+    const httpWithSpace = 'https://downloads.example/my bundle.zip'
+    expect(normalizeScannedPreviewValue(httpWithSpace)).toBe(httpWithSpace)
+    expect(normalizeScannedPreviewValue(`  ${httpWithSpace}  `)).toBe(httpWithSpace)
+
+    const bareHostWithSpace = 'downloads.example/my bundle.zip'
+    expect(normalizeScannedPreviewValue(bareHostWithSpace)).toBe(bareHostWithSpace)
+  })
+
   it.concurrent('preserves non-production preview base domain from preprod/dev/staging console origins', () => {
     expect(parsePreviewDeepLink('https://console.preprod.capgo.app/preview/bundle?appId=com.example.app&versionId=42')).toEqual({
       type: 'bundle',

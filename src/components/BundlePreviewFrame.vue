@@ -107,11 +107,35 @@ const browserPreviewHelp = computed(() => {
   return null
 })
 
+const configuredAppUrl = computed(() => getRuntimeConfig().appUrl)
 const previewLinkOrigin = computed(() => resolvePreviewLinkOrigin({
-  configuredAppUrl: getRuntimeConfig().appUrl,
+  configuredAppUrl: configuredAppUrl.value,
   isNativePlatform,
   locationOrigin: globalThis.location.origin,
 }))
+
+function extractPreviewBaseDomain(hostname: string): string | null {
+  if (!hostname.includes('.') || hostname === '127.0.0.1')
+    return null
+  const hostParts = hostname.split('.')
+  // Check if hostname contains an env segment (dev, preprod, staging, etc.)
+  const envSegments = ['dev', 'preprod', 'staging']
+  const hasEnvSegment = hostParts.length > 2 && envSegments.some(env => hostParts.includes(env))
+  return hasEnvSegment ? hostParts.slice(-3).join('.') : hostParts.slice(-2).join('.')
+}
+
+const isSelfHostedOrigin = computed(() => !previewLinkOrigin.value && !!configuredAppUrl.value)
+
+const selfHostedPreviewBaseDomain = computed<string | null>(() => {
+  if (!isSelfHostedOrigin.value || !configuredAppUrl.value)
+    return null
+  try {
+    return extractPreviewBaseDomain(new URL(configuredAppUrl.value).hostname)
+  }
+  catch {
+    return null
+  }
+})
 
 // Build the preview URL using a reversible preview subdomain format.
 const previewUrl = computed<string | null>(() => {
@@ -129,6 +153,12 @@ const previewUrl = computed<string | null>(() => {
       : buildPreviewSubdomain(props.appId, props.versionId as number)
     // Extract base domain from canonical preview origin or current host, default to capgo.app for localhost
     // Preserve environment segments (e.g., 'dev' or 'preprod' in console.preprod.capgo.app)
+    if (isSelfHostedOrigin.value) {
+      if (!selfHostedPreviewBaseDomain.value)
+        return null
+      return `https://${subdomain}.preview.${selfHostedPreviewBaseDomain.value}/`
+    }
+
     let hostname = globalThis.location.hostname
     if (previewLinkOrigin.value) {
       try {
@@ -138,14 +168,7 @@ const previewUrl = computed<string | null>(() => {
         // Fall back to location.hostname when previewLinkOrigin is not a valid URL
       }
     }
-    let baseDomain = 'capgo.app'
-    if (hostname.includes('.') && hostname !== '127.0.0.1') {
-      const hostParts = hostname.split('.')
-      // Check if hostname contains an env segment (dev, preprod, staging, etc.)
-      const envSegments = ['dev', 'preprod', 'staging']
-      const hasEnvSegment = hostParts.length > 2 && envSegments.some(env => hostParts.includes(env))
-      baseDomain = hasEnvSegment ? hostParts.slice(-3).join('.') : hostParts.slice(-2).join('.')
-    }
+    const baseDomain = extractPreviewBaseDomain(hostname) ?? 'capgo.app'
     return `https://${subdomain}.preview.${baseDomain}/`
   }
   catch (error) {
@@ -158,12 +181,19 @@ const qrCodeUrl = computed<string | null>(() => {
   if (!previewUrl.value)
     return null
 
+  // On self-hosted builds, include the instance-specific payload URL so /scan
+  // fetches from the self-hosted preview domain rather than production capgo.app.
+  const selfHostedPayloadUrl = isSelfHostedOrigin.value
+    ? new URL('/.capgo/preview.json', previewUrl.value).toString()
+    : undefined
+
   if (typeof props.channelId === 'number' && props.channelName) {
     return buildChannelPreviewDeepLink({
       appId: props.appId,
       channelId: props.channelId,
       channelName: props.channelName,
       origin: previewLinkOrigin.value,
+      payloadUrl: selfHostedPayloadUrl,
     })
   }
 
@@ -171,6 +201,7 @@ const qrCodeUrl = computed<string | null>(() => {
     return buildBundlePreviewDeepLink({
       appId: props.appId,
       origin: previewLinkOrigin.value,
+      payloadUrl: selfHostedPayloadUrl,
       versionId: props.versionId,
     })
   }

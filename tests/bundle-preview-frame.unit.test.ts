@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
 import messages from '../messages/en.json'
+import { buildPreviewSubdomain } from '../shared/preview-subdomain.ts'
 
 const routerPush = vi.hoisted(() => vi.fn(async (_to: unknown) => {}))
 const qrEncodedUrls = vi.hoisted(() => [] as string[])
@@ -125,7 +126,7 @@ describe('BundlePreviewFrame on Capacitor native', () => {
     })
   })
 
-  it('falls back to capgo:// scheme on self-hosted native builds instead of capacitor://localhost', async () => {
+  it('includes the self-hosted payload URL on self-hosted native builds instead of targeting production', async () => {
     runtimeConfig.appUrl = 'https://console.selfhost.example'
     setLocationOrigin('capacitor://localhost')
     const el = await mountFrame({
@@ -133,7 +134,9 @@ describe('BundlePreviewFrame on Capacitor native', () => {
       versionId: 12345,
     })
 
-    const expectedUrl = 'capgo://preview/bundle?appId=com.example.app&versionId=12345'
+    const subdomain = buildPreviewSubdomain('com.example.app', 12345)
+    const expectedPayload = encodeURIComponent(`https://${subdomain}.preview.selfhost.example/.capgo/preview.json`)
+    const expectedUrl = `capgo://preview/bundle?url=${expectedPayload}&appId=com.example.app&versionId=12345`
     expect(qrEncodedUrls).toContain(expectedUrl)
 
     el.querySelector<HTMLButtonElement>('button')?.click()
@@ -143,6 +146,19 @@ describe('BundlePreviewFrame on Capacitor native', () => {
       path: '/scan',
       query: { preview: expectedUrl },
     })
+  })
+
+  it('disables Start preview and QR generation when a self-hosted appUrl has no resolvable preview domain', async () => {
+    runtimeConfig.appUrl = 'https://intranet'
+    setLocationOrigin('capacitor://localhost')
+    const el = await mountFrame({
+      appId: 'com.example.app',
+      versionId: 12345,
+    })
+
+    expect(qrEncodedUrls).toEqual([])
+    const startButton = el.querySelector<HTMLButtonElement>('button')
+    expect(startButton?.disabled).toBe(true)
   })
 
   it('uses the preprod preview origin on iOS preprod builds', async () => {
