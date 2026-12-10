@@ -48,6 +48,11 @@ export interface MfaVerifyResult {
   user: User
 }
 
+interface ConsoleAuthSettings {
+  external?: Record<string, boolean | undefined>
+  disable_signup?: boolean
+}
+
 interface TokenResponse {
   access_token: string
   token_type?: string
@@ -427,6 +432,9 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
   return {
     getSession,
     getUser,
+    async getSettings(): Promise<Result<ConsoleAuthSettings | null>> {
+      return request<ConsoleAuthSettings>('GET', 'settings')
+    },
     async getClaims() {
       const { data, error } = await getSession()
       if (error)

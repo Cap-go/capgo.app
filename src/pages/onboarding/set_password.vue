@@ -5,20 +5,16 @@ import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import IconPassword from '~icons/ph/key'
 import { authGhostButtonClass, authPanelClass, authPrimaryButtonClass } from '~/components/auth/pageStyles'
+import PasswordSetupTurnstile from '~/components/auth/PasswordSetupTurnstile.vue'
 import FormField from '~/components/forms/FormField.vue'
-import VueTurnstile from '~/components/VueTurnstile.vue'
-import { useConsoleTurnstileCaptcha } from '~/composables/useConsoleTurnstileCaptcha'
+import { usePasswordSetupRecovery } from '~/composables/usePasswordSetupRecovery'
 import { useConsole } from '~/services/console'
-import { getConsoleWebOrigin } from '~/services/consoleApiHost'
-import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
-import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { openSupport } from '~/services/support'
 import { useMainStore } from '~/stores/main'
 import { rules, validateField } from '~/utils/formValidation'
 import {
   applyPasswordSetMetadataToUser,
   buildPasswordSetMetadata,
-  isPasswordResetCaptchaError,
   PASSWORD_RULES_ATTR,
   requiresRecoveryForPasswordSetup,
   savePasswordToBrowserManager,
@@ -38,8 +34,6 @@ const passwordConfirm = ref('')
 const sessionEmail = ref('')
 const submitted = ref(false)
 const formErrors = ref<string[]>([])
-const requiresSetupEmail = ref(false)
-const setupLinkSent = ref(false)
 const userEmail = computed(() => sessionEmail.value || main.user?.email || main.auth?.email || '')
 // The previous `contain_*` rule names were never recognized by the validator, so only length is enforced.
 const passwordErrors = computed(() => validateField(password.value, [rules.required(t('password')), rules.length(t('password'), 6)]))
@@ -74,23 +68,21 @@ function hasRecoveryTokens(params: ReturnType<typeof getRecoveryParams>) {
 }
 
 const isRecoverySession = ref(hasRecoveryTokens(getRecoveryParams()))
-const captchaKey = ref(getRuntimeConfig().captchaKey)
-const setupCaptcha = useConsoleTurnstileCaptcha(captchaKey, {
-  enabled: () => !isRecoverySession.value || requiresSetupEmail.value,
+const recovery = usePasswordSetupRecovery({
+  redirectPath: '/onboarding/set_password',
+  captchaEnabled: needsEmail => !isRecoverySession.value || needsEmail,
+  onError: (message) => {
+    formErrors.value = [message]
+  },
 })
 const {
-  turnstileToken,
+  requiresSetupEmail,
+  setupLinkSent,
+  isSendingSetupLink,
   shouldBlockForCaptcha,
   useCaptchaFallback,
-  handleCaptchaUnavailable,
-  resetCaptchaWidget,
-} = setupCaptcha
-
-function formatResetEmailError(resetError: { code?: string, message?: string }) {
-  if (isPasswordResetCaptchaError(resetError))
-    return t('captcha-fail')
-  return resetError.message || t('account-password-error')
-}
+  sendPasswordSetupEmail,
+} = recovery
 
 async function restoreRecoverySession(params: ReturnType<typeof getRecoveryParams>) {
   if (params.accessToken && params.refreshToken) {
@@ -149,50 +141,6 @@ async function signInUser() {
   router.push('/login')
 }
 
-async function sendPasswordSetupEmail(email: string) {
-  if (!email) {
-    formErrors.value = [t('account-password-error')]
-    return
-  }
-  const redirectTo = `${getConsoleWebOrigin()}/onboarding/set_password`
-  setupLinkSent.value = false
-  if (useCaptchaFallback()) {
-    const { error: fallbackError } = await requestConsoleCaptchaFallbackEmail(email, 'recover', redirectTo)
-    if (fallbackError) {
-      formErrors.value = [t('account-password-error')]
-      return
-    }
-    setupLinkSent.value = true
-    toast.success(t('passwordless-setup-link-sent'))
-    return
-  }
-
-  if (shouldBlockForCaptcha())
-    return
-
-  const token = turnstileToken.value
-  let resetError: { code?: string, message?: string } | null = null
-  try {
-    const result = await capgo.auth.resetPasswordForEmail(email, {
-      redirectTo,
-      ...(token ? { captchaToken: token } : {}),
-    })
-    resetError = result.error
-  }
-  finally {
-    if (captchaKey.value)
-      resetCaptchaWidget()
-  }
-
-  if (resetError) {
-    formErrors.value = [formatResetEmailError(resetError)]
-    return
-  }
-
-  setupLinkSent.value = true
-  toast.success(t('passwordless-setup-link-sent'))
-}
-
 async function submit(form: { password: string }) {
   if (isLoading.value)
     return
@@ -238,22 +186,12 @@ async function submit(form: { password: string }) {
 }
 
 async function onSubmit() {
-  if (isLoading.value)
+  if (isLoading.value || isSendingSetupLink.value)
     return
   submitted.value = true
   formErrors.value = []
   if (requiresSetupEmail.value) {
-    isLoading.value = true
-    try {
-      await sendPasswordSetupEmail(userEmail.value)
-    }
-    catch (error) {
-      console.error('Failed to send password setup email', error)
-      formErrors.value = [t('account-password-error')]
-    }
-    finally {
-      isLoading.value = false
-    }
+    await sendPasswordSetupEmail(userEmail.value)
     return
   }
   if (passwordErrors.value.length || passwordConfirmErrors.value.length)
@@ -335,36 +273,25 @@ watch(
           {{ t('passwordless-setup-link-sent') }}
         </output>
 
-        <div v-if="captchaKey && !useCaptchaFallback() && (!isRecoverySession || requiresSetupEmail)" class="overflow-hidden">
-          <VueTurnstile
-            :ref="(el) => { setupCaptcha.captchaComponent.value = el as typeof setupCaptcha.captchaComponent.value }"
-            v-model="turnstileToken"
-            size="flexible"
-            :site-key="captchaKey"
-            @expired="resetCaptchaWidget()"
-            @error="handleCaptchaUnavailable('Turnstile error', $event)"
-            @unsupported="handleCaptchaUnavailable('Turnstile unsupported')"
-          />
-        </div>
+        <PasswordSetupTurnstile :recovery="recovery" :show="!isRecoverySession || requiresSetupEmail" />
 
-        <p
+        <output
           v-if="requiresSetupEmail && shouldBlockForCaptcha() && !useCaptchaFallback()"
-          role="status"
           data-test="password-setup-captcha-verifying"
-          class="text-xs text-slate-600 dark:text-slate-300"
+          class="block text-xs text-slate-600 dark:text-slate-300"
         >
           {{ t('login-captcha-verifying') }}
-        </p>
+        </output>
 
         <div>
           <button
             type="submit"
             data-test="set-password-submit"
-            :disabled="isLoading || (requiresSetupEmail && shouldBlockForCaptcha())"
-            :aria-busy="isLoading ? 'true' : 'false'"
+            :disabled="isLoading || isSendingSetupLink || (requiresSetupEmail && shouldBlockForCaptcha())"
+            :aria-busy="isLoading || isSendingSetupLink ? 'true' : 'false'"
             :class="authPrimaryButtonClass"
           >
-            <svg v-if="isLoading" class="inline-block mr-1 h-5 w-5 animate-spin align-middle text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+            <svg v-if="isLoading || isSendingSetupLink" class="inline-block mr-1 h-5 w-5 animate-spin align-middle text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
               <circle
                 class="opacity-25"
                 cx="12"

@@ -234,6 +234,13 @@ describe('console auth client', () => {
       provider: 'github',
       url: `${BASE}/private/console/auth/authorize?provider=github&redirect_to=https%3A%2F%2Fconsole.example%2Flogin%3Fto%3D%2Fdashboard`,
     })
+
+    fetchMock.mockResolvedValueOnce(json({ external: { email: true, github: false } }))
+    const settings = await auth.getSettings()
+    expect(settings.error).toBeNull()
+    expect(settings.data).toEqual({ external: { email: true, github: false } })
+    expect(lastCall().url).toBe(`${BASE}/private/console/auth/settings`)
+    expect(lastCall().init.method).toBe('GET')
     auth.dispose()
   })
 })

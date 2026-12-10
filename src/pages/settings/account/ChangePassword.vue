@@ -3,16 +3,13 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import IconPassword from '~icons/heroicons/key'
+import PasswordSetupTurnstile from '~/components/auth/PasswordSetupTurnstile.vue'
 import FormField from '~/components/forms/FormField.vue'
 import PageHeader from '~/components/PageHeader.vue'
-import VueTurnstile from '~/components/VueTurnstile.vue'
-import { useConsoleTurnstileCaptcha } from '~/composables/useConsoleTurnstileCaptcha'
+import { usePasswordSetupRecovery } from '~/composables/usePasswordSetupRecovery'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
-import { getConsoleWebOrigin } from '~/services/consoleApiHost'
-import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
 import { FunctionsHttpError } from '~/services/consoleClient'
-import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
@@ -20,7 +17,6 @@ import { useOrganizationStore } from '~/stores/organization'
 import { rules, validateField } from '~/utils/formValidation'
 import {
   buildPasswordSetMetadata,
-  isPasswordResetCaptchaError,
   needsPasswordSetup,
   PASSWORD_RULES_ATTR,
   requiresRecoveryForPasswordSetup,
@@ -30,31 +26,35 @@ import {
 
 const isLoading = ref(false)
 const isVerifying = ref(false)
-const isSendingSetupLink = ref(false)
-const setupLinkSent = ref(false)
-const requiresSetupEmail = ref(false)
 const dialogStore = useDialogV2Store()
 const displayStore = useDisplayStore()
 const capgo = useConsole()
 const organizationStore = useOrganizationStore()
 const mainStore = useMainStore()
 const mfaCode = ref('')
-const captchaKey = ref(getRuntimeConfig().captchaKey)
-const changeCaptcha = useConsoleTurnstileCaptcha(captchaKey)
-const {
-  turnstileToken,
-  shouldBlockForCaptcha,
-  useCaptchaFallback,
-  handleCaptchaUnavailable,
-  resetCaptchaWidget,
-} = changeCaptcha
 const { t } = useI18n()
 const AUTH_MAX_PASSWORD_LENGTH = 72
+displayStore.NavTitle = t('password')
+
+const recovery = usePasswordSetupRecovery({
+  redirectPath: '/forgot_password?step=2',
+  clearRequiredOnSent: true,
+  onError: reportPasswordUpdateError,
+})
+const {
+  turnstileToken,
+  requiresSetupEmail,
+  setupLinkSent,
+  isSendingSetupLink,
+  shouldBlockForCaptcha,
+  useCaptchaFallback,
+  resetCaptchaWidget,
+  sendPasswordSetupEmail: sendRecoverySetupEmail,
+} = recovery
 
 function resetCaptcha() {
   resetCaptchaWidget()
 }
-displayStore.NavTitle = t('password')
 
 // Check if user signed up passwordless or via GitHub OAuth (no user-chosen password yet)
 const isPasswordlessAccount = computed(() => needsPasswordSetup(mainStore.auth))
@@ -338,67 +338,11 @@ async function updatePasswordWithCurrent(password: string, currentPassword?: str
   })
 }
 
-async function sendSetupEmailWithCaptchaFallback(email: string, redirectTo: string) {
-  isSendingSetupLink.value = true
-  setupLinkSent.value = false
-  try {
-    const { error } = await requestConsoleCaptchaFallbackEmail(email, 'recover', redirectTo)
-    if (error) {
-      reportPasswordUpdateError(t('account-password-error'))
-      return
-    }
-    requiresSetupEmail.value = false
-    setupLinkSent.value = true
-    toast.success(t('passwordless-setup-link-sent'))
-  }
-  finally {
-    isSendingSetupLink.value = false
-  }
-}
-
 async function sendPasswordSetupEmail() {
   const email = mainStore.user?.email ?? mainStore.auth?.email
-  if (!email || isSendingSetupLink.value)
+  if (!email)
     return
-  const redirectTo = `${getConsoleWebOrigin()}/forgot_password?step=2`
-  if (useCaptchaFallback()) {
-    await sendSetupEmailWithCaptchaFallback(email, redirectTo)
-    return
-  }
-
-  if (shouldBlockForCaptcha()) {
-    requiresSetupEmail.value = true
-    return
-  }
-
-  isSendingSetupLink.value = true
-  setupLinkSent.value = false
-  const token = turnstileToken.value
-  let resetError: { code?: string, message?: string } | null = null
-  try {
-    const result = await capgo.auth.resetPasswordForEmail(email, {
-      redirectTo,
-      ...(token ? { captchaToken: token } : {}),
-    })
-    resetError = result.error
-  }
-  finally {
-    if (captchaKey.value)
-      resetCaptchaWidget()
-    isSendingSetupLink.value = false
-  }
-
-  if (resetError) {
-    reportPasswordUpdateError(
-      isPasswordResetCaptchaError(resetError)
-        ? t('captcha-fail')
-        : (resetError.message || t('account-password-error')),
-    )
-    return
-  }
-  requiresSetupEmail.value = false
-  setupLinkSent.value = true
-  toast.success(t('passwordless-setup-link-sent'))
+  await sendRecoverySetupEmail(email)
 }
 
 async function onChangeSubmit() {
@@ -607,14 +551,13 @@ async function submit(form: { current_password: string, password: string, passwo
                 {{ t('passwordless-setup-link-sent') }}
               </output>
             </div>
-            <p
+            <output
               v-if="shouldBlockForCaptcha() && !useCaptchaFallback()"
-              role="status"
               data-test="password-setup-captcha-verifying"
-              class="text-xs text-slate-600 dark:text-slate-300"
+              class="block text-xs text-slate-600 dark:text-slate-300"
             >
               {{ t('login-captcha-verifying') }}
-            </p>
+            </output>
           </div>
           <!-- Personal Info -->
           <section>
@@ -690,17 +633,7 @@ async function submit(form: { current_password: string, password: string, passwo
       </form>
     </div>
 
-    <div v-if="captchaKey && !useCaptchaFallback()" class="mt-4">
-      <VueTurnstile
-        :ref="(el) => { changeCaptcha.captchaComponent.value = el as typeof changeCaptcha.captchaComponent.value }"
-        v-model="turnstileToken"
-        size="flexible"
-        :site-key="captchaKey"
-        @expired="resetCaptchaWidget()"
-        @error="handleCaptchaUnavailable('Turnstile error', $event)"
-        @unsupported="handleCaptchaUnavailable('Turnstile unsupported')"
-      />
-    </div>
+    <PasswordSetupTurnstile :recovery="recovery" class="mt-4" />
 
     <!-- Teleport Content for 2FA Input -->
     <Teleport v-if="dialogStore.showDialog && dialogStore.dialogOptions?.title === t('alert-2fa-required')" defer to="#dialog-v2-content">

@@ -156,6 +156,12 @@ services:
       # Passkeys are bound to the RP ID (the domain) for good: changing DOMAIN later makes
       # every registered passkey unusable. They need a real domain, not an IP address.
       GOTRUE_PASSKEY_ENABLED: ${CAPGO_PASSKEYS_ENABLED:-true}
+      # GitHub OAuth: set GOTRUE_EXTERNAL_GITHUB_ENABLED=true with a GitHub OAuth App
+      # client ID and secret (GOTRUE_EXTERNAL_GITHUB_* or SUPABASE_AUTH_EXTERNAL_GITHUB_*).
+      GOTRUE_EXTERNAL_GITHUB_ENABLED: ${GOTRUE_EXTERNAL_GITHUB_ENABLED:-false}
+      GOTRUE_EXTERNAL_GITHUB_CLIENT_ID: ${GOTRUE_EXTERNAL_GITHUB_CLIENT_ID:-${SUPABASE_AUTH_EXTERNAL_GITHUB_CLIENT_ID:-}}
+      GOTRUE_EXTERNAL_GITHUB_SECRET: ${GOTRUE_EXTERNAL_GITHUB_SECRET:-${SUPABASE_AUTH_EXTERNAL_GITHUB_SECRET:-}}
+      GOTRUE_EXTERNAL_GITHUB_REDIRECT_URI: ${GOTRUE_EXTERNAL_GITHUB_REDIRECT_URI:-${CAPGO_PUBLIC_URL}/auth/v1/callback}
       # Turnstile: GoTrue is what verifies the token the console sends.
       GOTRUE_SECURITY_CAPTCHA_ENABLED: ${CAPGO_CAPTCHA_ENABLED:-false}
       GOTRUE_SECURITY_CAPTCHA_PROVIDER: turnstile
