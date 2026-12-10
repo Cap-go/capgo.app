@@ -203,7 +203,9 @@ async function onSubmit() {
       @submit.prevent="onSubmit"
     >
       <!-- Bound to the exact account email so browser & third-party password managers save the credential properly. -->
+      <label for="password-setup-prompt-username" class="sr-only">{{ t('email') }}</label>
       <input
+        id="password-setup-prompt-username"
         type="email"
         name="username"
         autocomplete="username"

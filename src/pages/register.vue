@@ -196,7 +196,7 @@ function onSubmit() {
           </p>
           <button
             type="button"
-            data-test="toggle-password-signup"
+            data-test="toggle-password-mode"
             :class="authInlineLinkClass"
             class="text-xs!"
             @click="togglePasswordMode"

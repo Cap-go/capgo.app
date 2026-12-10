@@ -200,6 +200,14 @@ async function continueFromAppNameToOrganization(page: Page) {
   await page.click('[data-test="app-onboarding-continue"]')
 }
 
+async function fillPasswordRegistration(page: Page, email: string, password: string) {
+  await page.fill('[data-test="email"]', email)
+  const passwordInput = page.locator('[data-test="password"]')
+  if (!(await passwordInput.isVisible()))
+    await page.click('[data-test="toggle-password-mode"]')
+  await passwordInput.fill(password)
+}
+
 async function returnFromOrganizationToAppName(page: Page) {
   await page.getByRole('button', { name: 'Back', exact: true }).click()
   await expect(page.locator('[data-test="app-onboarding-toggle-icon-store-import"]')).toBeVisible()
@@ -238,8 +246,7 @@ test.describe('Registration', () => {
   })
 
   test('returns from Your goal to saved names and retains the selected goal', async ({ page }) => {
-    await page.fill('[data-test="email"]', `profile-back-${Date.now()}@example.com`)
-    await page.fill('[data-test="password"]', 'Password123!')
+    await fillPasswordRegistration(page, `profile-back-${Date.now()}@example.com`, 'Password123!')
     await page.click('[data-test="submit"]')
     await page.waitForURL(/\/onboarding\/name/)
     await continuePastProfileWelcome(page)
@@ -277,8 +284,7 @@ test.describe('Registration', () => {
 
     await expect(page.locator('[data-test="first_name"]')).toHaveCount(0)
     await expect(page.locator('[data-test="last_name"]')).toHaveCount(0)
-    await page.fill('[data-test="email"]', email)
-    await page.fill('[data-test="password"]', 'Password123!')
+    await fillPasswordRegistration(page, email, 'Password123!')
     await page.route('**/private/console/auth/signup', route => route.abort())
     const registrationRequest = page.waitForRequest(request => request.url().endsWith('/auth/register') && request.method() === 'POST')
     await page.click('[data-test="submit"]')
@@ -406,8 +412,7 @@ test.describe('Registration', () => {
 
   test('should collect first and last names before the goal on the About you step on mobile', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.fill('[data-test="email"]', `mobile-profile-e2e-${Date.now()}@example.com`)
-    await page.fill('[data-test="password"]', 'Password123!')
+    await fillPasswordRegistration(page, `mobile-profile-e2e-${Date.now()}@example.com`, 'Password123!')
     await page.click('[data-test="submit"]')
     await page.waitForURL(/\/onboarding\/name/)
     await continuePastProfileWelcome(page)
@@ -439,8 +444,7 @@ test.describe('Registration', () => {
         await page.setViewportSize({ width: 390, height: 844 })
       const email = `draft-profile-e2e-${Date.now()}-${mobile}@example.com`
       const password = 'Password123!'
-      await page.fill('[data-test="email"]', email)
-      await page.fill('[data-test="password"]', password)
+      await fillPasswordRegistration(page, email, password)
       await page.click('[data-test="submit"]')
       await page.waitForURL(/\/onboarding\/name/)
       await continuePastProfileWelcome(page)
@@ -652,8 +656,7 @@ test.describe('Registration', () => {
     const appName = `Resume App ${uniqueSuffix}`
     const password = 'Password123!'
 
-    await page.fill('[data-test="email"]', email)
-    await page.fill('[data-test="password"]', password)
+    await fillPasswordRegistration(page, email, password)
     await page.click('[data-test="submit"]')
 
     await page.waitForURL(/\/onboarding\/name/)
@@ -704,8 +707,7 @@ test.describe('Registration', () => {
     const password = 'Password123!'
     const appName = `WebNative Treatment ${uniqueSuffix}`
 
-    await page.fill('[data-test="email"]', email)
-    await page.fill('[data-test="password"]', password)
+    await fillPasswordRegistration(page, email, password)
     await page.click('[data-test="submit"]')
 
     await page.waitForURL(/\/onboarding\/name/)
@@ -747,8 +749,7 @@ test.describe('Registration', () => {
     const email = `fast-profile-${uniqueSuffix}@acmelabs.io`
     const password = 'Password123!'
 
-    await page.fill('[data-test="email"]', email)
-    await page.fill('[data-test="password"]', password)
+    await fillPasswordRegistration(page, email, password)
     await page.click('[data-test="submit"]')
 
     await page.waitForURL(/\/onboarding\/name/)
@@ -778,8 +779,7 @@ test.describe('Registration', () => {
     const uniqueSuffix = Date.now()
     const email = `no-org-logout-e2e-${uniqueSuffix}@example.com`
 
-    await page.fill('[data-test="email"]', email)
-    await page.fill('[data-test="password"]', 'Password123!')
+    await fillPasswordRegistration(page, email, 'Password123!')
     await page.click('[data-test="submit"]')
 
     await page.waitForURL(/\/onboarding\/name/)
@@ -791,16 +791,36 @@ test.describe('Registration', () => {
     await expectProtectedRouteRedirect(page, '/apps', /\/login/, '[data-test="email"]')
   })
 
+  test('should support passwordless signup by default and toggle optional password mode', async ({ page }) => {
+    const email = `passwordless-e2e-${Date.now()}@example.com`
+
+    await expect(page.locator('[data-test="password"]')).toHaveCount(0)
+    await expect(page.locator('[data-test="register-passwordless-hint"]')).toBeVisible()
+    await expect(page.locator('[data-test="register-github"]')).toBeVisible()
+
+    await page.click('[data-test="toggle-password-mode"]')
+    await expect(page.locator('[data-test="password"]')).toBeVisible()
+    await page.click('[data-test="toggle-password-mode"]')
+    await expect(page.locator('[data-test="password"]')).toHaveCount(0)
+
+    await page.fill('[data-test="email"]', email)
+    const registrationRequest = page.waitForRequest(request => request.url().endsWith('/auth/register') && request.method() === 'POST')
+    await page.click('[data-test="submit"]')
+    const registrationPayload = (await registrationRequest).postDataJSON()
+    expect(registrationPayload).toMatchObject({ email, passwordless: true })
+    expect(registrationPayload).not.toHaveProperty('password')
+
+    await page.waitForURL(/\/onboarding\/name/)
+  })
+
   test('should show error for existing email', async ({ page }) => {
-    await page.fill('[data-test="email"]', 'test@capgo.app')
-    await page.fill('[data-test="password"]', 'Password123!')
+    await fillPasswordRegistration(page, 'test@capgo.app', 'Password123!')
     await page.click('[data-test="submit"]')
     await expect(page.locator('[data-test="form-error"]')).toContainText('An account already exists for this email. Log in or reset your password.')
   })
 
   test('should show error for deleted account email', async ({ page }) => {
-    await page.fill('[data-test="email"]', 'deleted@capgo.app')
-    await page.fill('[data-test="password"]', 'Password123!')
+    await fillPasswordRegistration(page, 'deleted@capgo.app', 'Password123!')
     await page.click('[data-test="submit"]')
     await expect(page.locator('[data-test="form-error"]')).toContainText('Account with this email used to exist, cannot recreate')
   })
@@ -811,8 +831,7 @@ test.describe('Registration', () => {
       if (request.url().endsWith('/auth/register') && request.method() === 'POST')
         requests++
     })
-    await page.fill('[data-test="email"]', 'password-policy@example.com')
-    await page.fill('[data-test="password"]', 'Password!')
+    await fillPasswordRegistration(page, 'password-policy@example.com', 'Password!')
     await page.click('[data-test="submit"]')
     await expect(page.locator('[data-message-type="validation"]')).toContainText(/number/i)
     expect(requests).toBe(0)

@@ -144,7 +144,9 @@ watchEffect(async () => {
   >
     <form id="set-password" method="post" autocomplete="on" novalidate @submit.prevent="onSubmit">
       <div class="space-y-5 text-slate-500 dark:text-slate-300">
+        <label for="set-password-username" class="sr-only">{{ t('email') }}</label>
         <input
+          id="set-password-username"
           type="email"
           name="username"
           autocomplete="username"

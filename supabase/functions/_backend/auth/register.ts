@@ -20,12 +20,12 @@ const DEFAULT_PASSWORD_POLICY = {
   require_special: true,
 }
 
-const PASSWORDLESS_LOWER = 'abcdefghijklmnopqrstuvwxyz'
-const PASSWORDLESS_UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
-const PASSWORDLESS_DIGITS = '0123456789'
-const PASSWORDLESS_SPECIAL = '!@#$%^&*-_=+?'
-const PASSWORDLESS_ALL = PASSWORDLESS_LOWER + PASSWORDLESS_UPPER + PASSWORDLESS_DIGITS + PASSWORDLESS_SPECIAL
-const PASSWORDLESS_LENGTH = 32
+const RANDOM_CHAR_LOWER = 'abcdefghijklmnopqrstuvwxyz'
+const RANDOM_CHAR_UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+const RANDOM_CHAR_DIGITS = '0123456789'
+const RANDOM_CHAR_SYMBOLS = '!@#$%^&*-_=+?'
+const RANDOM_CHAR_ALL = RANDOM_CHAR_LOWER + RANDOM_CHAR_UPPER + RANDOM_CHAR_DIGITS + RANDOM_CHAR_SYMBOLS
+const RANDOM_CHAR_LENGTH = 32
 
 function randomCharFrom(alphabet: string): string {
   const limit = 256 - (256 % alphabet.length)
@@ -44,13 +44,13 @@ function randomCharFrom(alphabet: string): string {
  */
 export function generatePasswordlessInternalPassword(): string {
   const chars: string[] = [
-    randomCharFrom(PASSWORDLESS_LOWER),
-    randomCharFrom(PASSWORDLESS_UPPER),
-    randomCharFrom(PASSWORDLESS_DIGITS),
-    randomCharFrom(PASSWORDLESS_SPECIAL),
+    randomCharFrom(RANDOM_CHAR_LOWER),
+    randomCharFrom(RANDOM_CHAR_UPPER),
+    randomCharFrom(RANDOM_CHAR_DIGITS),
+    randomCharFrom(RANDOM_CHAR_SYMBOLS),
   ]
-  while (chars.length < PASSWORDLESS_LENGTH) {
-    chars.push(randomCharFrom(PASSWORDLESS_ALL))
+  while (chars.length < RANDOM_CHAR_LENGTH) {
+    chars.push(randomCharFrom(RANDOM_CHAR_ALL))
   }
   const rand = new Uint32Array(chars.length)
   crypto.getRandomValues(rand)

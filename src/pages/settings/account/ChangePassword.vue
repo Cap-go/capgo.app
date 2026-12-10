@@ -359,6 +359,24 @@ async function onChangeSubmit() {
   await submit({ current_password: currentPasswordInput.value, password: newPassword.value, password_confirm: passwordConfirm.value })
 }
 
+async function handlePasswordUpdateError(updateError: { code?: string, message?: string }) {
+  if (isPasswordlessAccount.value && (updateError.code === 'current_password_required' || updateError.code === 'reauthentication_needed')) {
+    await sendPasswordSetupEmail()
+    return
+  }
+  // Auth error codes from GoTrue user update (do not match on message text —
+  // current_password_mismatch reuses the same message as current_password_required).
+  if (updateError.code === 'current_password_required') {
+    reportPasswordUpdateError(t('current-password-required'))
+    return
+  }
+  if (updateError.code === 'current_password_mismatch' || updateError.code === 'invalid_credentials') {
+    reportPasswordUpdateError(t('invalid-password'))
+    return
+  }
+  reportPasswordUpdateError(updateError.message || t('account-password-error'))
+}
+
 async function submit(form: { current_password: string, password: string, password_confirm: string }) {
   if (isLoading.value)
     return
@@ -382,24 +400,7 @@ async function submit(form: { current_password: string, password: string, passwo
     }
 
     if (updateError) {
-      if (isPasswordlessAccount.value && (updateError.code === 'current_password_required' || updateError.code === 'reauthentication_needed')) {
-        await sendPasswordSetupEmail()
-        return
-      }
-      // Auth error codes from GoTrue user update (do not match on message text —
-      // current_password_mismatch reuses the same message as current_password_required).
-      if (updateError.code === 'current_password_required') {
-        reportPasswordUpdateError(t('current-password-required'))
-        return
-      }
-      if (
-        updateError.code === 'current_password_mismatch'
-        || updateError.code === 'invalid_credentials'
-      ) {
-        reportPasswordUpdateError(t('invalid-password'))
-        return
-      }
-      reportPasswordUpdateError(updateError.message || t('account-password-error'))
+      await handlePasswordUpdateError(updateError)
       return
     }
 
@@ -545,9 +546,9 @@ async function submit(form: { current_password: string, password: string, passwo
                 <Spinner v-if="isSendingSetupLink" size="w-4 h-4" />
                 <span v-else>{{ t('passwordless-send-setup-link') }}</span>
               </button>
-              <span v-if="setupLinkSent" role="status" class="text-xs text-emerald-600 dark:text-emerald-400">
+              <output v-if="setupLinkSent" class="text-xs text-emerald-600 dark:text-emerald-400">
                 {{ t('passwordless-setup-link-sent') }}
-              </span>
+              </output>
             </div>
           </div>
           <!-- Personal Info -->

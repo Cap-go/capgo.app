@@ -26,7 +26,6 @@ async function registerAndName(page: Page, email: string) {
   createdEmails.push(email)
   await page.goto('/register/')
   await page.fill('[data-test="email"]', email)
-  await page.fill('[data-test="password"]', 'Password123!')
   await page.click('[data-test="submit"]')
   await page.waitForURL(/\/onboarding\/name/)
   const welcome = page.locator('[data-test="onboarding-welcome-continue"]')

@@ -228,6 +228,38 @@ async function sendMagicLinkFallback() {
   }
 }
 
+async function requestMagicLinkOtp(email: string, emailRedirectTo: string) {
+  const sendOnce = () => capgo.auth.signInWithOtp({
+    email,
+    options: {
+      shouldCreateUser: false,
+      emailRedirectTo,
+      captchaToken: turnstileToken.value,
+    },
+  })
+
+  const initial = await sendOnce()
+  if (initial.error?.code !== 'captcha_failed' || captchaLoginRetried.value)
+    return initial
+
+  captchaLoginRetried.value = true
+  resetCaptchaWidget()
+  try {
+    await waitForTurnstileToken(() => turnstileToken.value)
+    return await sendOnce()
+  }
+  catch {
+    return { data: null, error: { code: 'captcha_failed', message: t('captcha-fail') } }
+  }
+}
+
+function reportMagicLinkError(error: { code?: string, message?: string }) {
+  const isCaptcha = error.code === 'captcha_failed' || error.message?.includes('captcha')
+  const message = isCaptcha ? t('captcha-fail') : (error.message || t('email-otp-send-failed'))
+  toast.error(isCaptcha ? t('captcha-fail') : t('email-otp-send-failed'))
+  formErrors.value = [message]
+}
+
 async function sendMagicLink() {
   const email = emailForLogin.value.trim()
   if (magicLinkSending.value || isLoading.value)
@@ -269,40 +301,10 @@ async function sendMagicLink() {
       redirectUrl.searchParams.set('to', validateRedirectPath(route.query.to))
     }
 
-    const sendOnce = () => capgo.auth.signInWithOtp({
-      email,
-      options: {
-        shouldCreateUser: false,
-        emailRedirectTo: redirectUrl.toString(),
-        captchaToken: turnstileToken.value,
-      },
-    })
-
-    let { error } = await sendOnce()
-    if (error?.code === 'captcha_failed' && !captchaLoginRetried.value) {
-      captchaLoginRetried.value = true
-      resetCaptchaWidget()
-      try {
-        await waitForTurnstileToken(() => turnstileToken.value)
-        ;({ error } = await sendOnce())
-      }
-      catch {
-        toast.error(t('captcha-fail'))
-        formErrors.value = [t('captcha-fail')]
-        return
-      }
-    }
-
+    const { error } = await requestMagicLinkOtp(email, redirectUrl.toString())
     resetCaptchaWidget()
     if (error) {
-      if (error.code === 'captcha_failed' || error.message.includes('captcha')) {
-        toast.error(t('captcha-fail'))
-        formErrors.value = [t('captcha-fail')]
-      }
-      else {
-        toast.error(t('email-otp-send-failed'))
-        formErrors.value = [error.message || t('email-otp-send-failed')]
-      }
+      reportMagicLinkError(error)
       return
     }
 
@@ -1287,9 +1289,9 @@ onMounted(checkLogin)
                         >
                           {{ magicLinkSending ? t('login-captcha-verifying') : t('login-send-magic-link') }}
                         </button>
-                        <p v-if="magicLinkSent" role="status" data-test="login-magic-link-sent" class="text-center text-xs text-emerald-600 dark:text-emerald-400">
+                        <output v-if="magicLinkSent" data-test="login-magic-link-sent" class="block text-center text-xs text-emerald-600 dark:text-emerald-400">
                           {{ t('login-magic-link-sent') }}
-                        </p>
+                        </output>
                       </div>
                     </div>
 
