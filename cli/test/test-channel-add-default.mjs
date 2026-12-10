@@ -111,6 +111,19 @@ try {
   assert.equal(channelPosts.length, 1)
   assert.equal(channelPosts[0].create_only, true)
 
+  // --default --create-only on an existing private channel skips app.update_settings preflight and preserves it without mutation.
+  deniedPermissions.add('app.update_settings')
+  preflightPermissions.length = 0
+  channelPosts.length = 0
+  const createOnlyDefaultExisting = await addChannelInternal('beta', appId, { ...options, default: true, createOnly: true }, true)
+  assert.equal(createOnlyDefaultExisting.name, 'beta')
+  assert.equal(createOnlyDefaultExisting.outcome, 'exists')
+  assert.deepEqual(preflightPermissions, ['app.create_channel'])
+  assert.equal(channelPosts.length, 1)
+  assert.equal(channelPosts[0].create_only, true)
+  assert.equal(existingChannels.beta.public, false)
+  deniedPermissions.clear()
+
   // createOnly maps an authorized 409 channel_exists response to outcome: 'exists' even if follow-up read returns no row.
   delete existingChannels.beta
   hiddenExistingChannels.add('gamma')

@@ -1,5 +1,5 @@
 import type { CapgoClient } from '../utils'
-import type { ChannelAddInternalOptions, ChannelAddOptions } from '../schemas/channel'
+import type { ChannelAddOptions } from '../schemas/channel'
 import { intro, log, outro } from '@clack/prompts'
 import { trackEvent } from '../analytics/track'
 import { checkAppExistsAndHasPermissionOrgErr } from '../api/app'
@@ -80,7 +80,7 @@ export type ChannelAddOutcome = 'created' | 'exists'
 export async function addChannelInternal(
   channelId: string,
   appId: string,
-  options: ChannelAddInternalOptions,
+  options: ChannelAddOptions,
   silent = false,
 ): Promise<Record<string, unknown> & { name: string, outcome: ChannelAddOutcome }> {
   if (!silent)
@@ -183,7 +183,11 @@ export async function addChannelInternal(
       })
 
       if (!silent) {
-        log.success(`Channel ${channelId} already exists ✅`)
+        log.success(
+          options.createOnly
+            ? `Channel "${channelId}" already exists; preserved existing configuration`
+            : `Channel ${channelId} already exists ✅`,
+        )
         outro('Done ✅')
       }
 
@@ -226,5 +230,8 @@ export async function addChannelInternal(
 }
 
 export async function addChannel(channelId: string, appId: string, options: ChannelAddOptions) {
-  await addChannelInternal(channelId, appId, options, false)
+  await addChannelInternal(channelId, appId, {
+    ...options,
+    createOnly: Boolean(options.createOnly),
+  }, false)
 }

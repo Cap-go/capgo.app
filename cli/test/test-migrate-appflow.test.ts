@@ -192,7 +192,7 @@ export default config;
     expect(migration.plan.capgoAppId).toBe('com.example.actual')
     expect(migration.plan.suggestedUpdaterConfig.appId).toBeUndefined()
     expect(migration.plan.ciCommands.createChannels).toEqual([
-      'npx @capgo/cli@latest channel add production com.example.actual --default',
+      'npx @capgo/cli@latest channel add production com.example.actual --default --create-only',
     ])
     expect(migration.plan.ciCommands.bundleUpload).toContain('com.example.actual')
     expect(migration.plan.ciCommands.bundleUpload).not.toContain('com.example.old')
@@ -281,7 +281,7 @@ export default {
     expect(migration.plan.suggestedUpdaterConfig.appId).toBeUndefined()
     expect(migration.plan.configPatch.canAutoApply).toBe(true)
     expect(migration.plan.ciCommands.createChannels).toEqual([
-      'npx @capgo/cli@latest channel add Production com.example.actual --default',
+      'npx @capgo/cli@latest channel add Production com.example.actual --default --create-only',
     ])
     expect(migration.plan.ciCommands.bundleUpload).toContain('com.example.actual')
     expect(migration.plan.ciCommands.bundleUpload).not.toContain('com.example.unused')
@@ -882,8 +882,8 @@ export default config;
     expect(result.plan.channels).toEqual(['staging', 'production'])
     expect(result.plan.defaultChannel).toBe('production')
     expect(result.plan.ciCommands.createChannels).toEqual([
-      'npx @capgo/cli@latest channel add staging com.example.order',
-      'npx @capgo/cli@latest channel add production com.example.order --default',
+      'npx @capgo/cli@latest channel add staging com.example.order --create-only',
+      'npx @capgo/cli@latest channel add production com.example.order --default --create-only',
     ])
   })
 
@@ -1509,8 +1509,8 @@ export default config;
     expect(planResult.plan.channels).toEqual(['production', 'Production'])
     expect(planResult.plan.defaultChannel).toBe('production')
     expect(planResult.plan.ciCommands.createChannels).toEqual([
-      'npx @capgo/cli@latest channel add production com.example.caseapp --default',
-      'npx @capgo/cli@latest channel add Production com.example.caseapp',
+      'npx @capgo/cli@latest channel add production com.example.caseapp --default --create-only',
+      'npx @capgo/cli@latest channel add Production com.example.caseapp --create-only',
     ])
   })
 
@@ -1722,15 +1722,15 @@ export default config;
     expect(result.plan.channels).toEqual(['QA Testing', `Staging $1 'v2'`, 'Production'])
     expect(result.plan.defaultChannel).toBe('QA Testing')
     expect(result.plan.ciCommands.createChannels).toEqual([
-      `npx @capgo/cli@latest channel add 'QA Testing' com.example.app --default`,
-      `npx @capgo/cli@latest channel add 'Staging $1 '\\''v2'\\''' com.example.app`,
-      'npx @capgo/cli@latest channel add Production com.example.app',
+      `npx @capgo/cli@latest channel add 'QA Testing' com.example.app --default --create-only`,
+      `npx @capgo/cli@latest channel add 'Staging $1 '\\''v2'\\''' com.example.app --create-only`,
+      'npx @capgo/cli@latest channel add Production com.example.app --create-only',
     ])
     expect(result.plan.ciCommands.bundleUpload).toBe(`npx @capgo/cli@latest bundle upload com.example.app --channel 'QA Testing'`)
 
     const createChannelsStep = result.plan.checklist.find(step => step.id === 'create-channels')
     const updateCicdStep = result.plan.checklist.find(step => step.id === 'update-cicd')
-    expect(createChannelsStep?.command).toBe(`npx @capgo/cli@latest channel add 'QA Testing' com.example.app --default`)
+    expect(createChannelsStep?.command).toBe(`npx @capgo/cli@latest channel add 'QA Testing' com.example.app --default --create-only`)
     expect(updateCicdStep?.command).toBe(`npx @capgo/cli@latest bundle upload com.example.app --channel 'QA Testing'`)
 
     // Verify POSIX shell parses each generated command into the exact intended literal arguments
@@ -1749,6 +1749,7 @@ export default config;
       'QA Testing',
       'com.example.app',
       '--default',
+      '--create-only',
     ])
     expect(parsePosixArgs(result.plan.ciCommands.createChannels[1])).toEqual([
       'npx',
@@ -1757,6 +1758,7 @@ export default config;
       'add',
       `Staging $1 'v2'`,
       'com.example.app',
+      '--create-only',
     ])
     expect(parsePosixArgs(result.plan.ciCommands.bundleUpload)).toEqual([
       'npx',
@@ -1782,7 +1784,7 @@ export default config;
     }, null, 2))
     const cleanResult = await runMigrateAppflow({ dir: cleanDir })
     expect(cleanResult.plan.ciCommands.createChannels).toEqual([
-      'npx @capgo/cli@latest channel add Production com.example.clean --default',
+      'npx @capgo/cli@latest channel add Production com.example.clean --default --create-only',
     ])
     expect(cleanResult.plan.ciCommands.bundleUpload).toBe(
       'npx @capgo/cli@latest bundle upload com.example.clean --channel Production',
@@ -1794,7 +1796,7 @@ export default config;
       appId: 'com.example.my app',
     })
     expect(spacedAppIdResult.plan.ciCommands.createChannels).toEqual([
-      `npx @capgo/cli@latest channel add Production 'com.example.my app' --default`,
+      `npx @capgo/cli@latest channel add Production 'com.example.my app' --default --create-only`,
     ])
     expect(spacedAppIdResult.plan.ciCommands.bundleUpload).toBe(
       `npx @capgo/cli@latest bundle upload 'com.example.my app' --channel Production`,
@@ -1914,7 +1916,7 @@ export default {
     expect(migration.plan.capgoAppId).toBe('com.example.app')
     expect(migration.plan.suggestedUpdaterConfig.appId).toBeUndefined()
     expect(migration.plan.ciCommands.createChannels).toEqual([
-      'npx @capgo/cli@latest channel add Production com.example.app --default',
+      'npx @capgo/cli@latest channel add Production com.example.app --default --create-only',
     ])
     expect(migration.plan.ciCommands.bundleUpload).toBe(
       'npx @capgo/cli@latest bundle upload com.example.app --channel Production',
@@ -2596,7 +2598,7 @@ export default {
     expect(result.plan.capgoAppId).toBe('com.example.ota')
     expect(result.plan.ciCommands.bundleUpload).toBe('npx @capgo/cli@latest bundle upload com.example.ota --channel production')
     expect(result.plan.ciCommands.createChannels).toEqual([
-      'npx @capgo/cli@latest channel add production com.example.ota --default',
+      'npx @capgo/cli@latest channel add production com.example.ota --default --create-only',
     ])
   })
 
@@ -2791,5 +2793,135 @@ module.exports = {
     const normalCjsRes = await runMigrateAppflow({ dir: normalCjsDir, apply: true }, offlineDeps)
     expect(normalCjsRes.plan.configPatch.canAutoApply).toBe(true)
     expect(normalCjsRes.configWritten).toBe(true)
+  })
+
+  it('passes create_only: true from built CLI `channel add --create-only` and exits 0 preserving existing channels on 409 channel_exists', async () => {
+    const channelPosts: Array<Record<string, unknown>> = []
+    const existingChannels: Record<string, { name: string, public: boolean, version: string | null, allow_device_self_set: boolean }> = {
+      Production: {
+        name: 'Production',
+        public: false,
+        version: '2.1.0',
+        allow_device_self_set: true,
+      },
+    }
+
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url)
+        if (url.pathname.endsWith('/private/config'))
+          return Response.json({})
+        if (url.pathname.endsWith('/private/cli/preflight'))
+          return Response.json({ user_id: 'u1', org_id: 'org_123', app_id: 'com.example.app', trial_days_left: null, warnings: [] })
+        if (url.pathname.endsWith('/private/cli/channels')) {
+          const name = url.searchParams.get('name')
+          const row = name ? existingChannels[name] : undefined
+          return Response.json(row ? [row] : [])
+        }
+        if (url.pathname.endsWith('/channel') && req.method === 'POST') {
+          const body = await req.json() as Record<string, unknown>
+          channelPosts.push(body)
+          const channelName = String(body.channel ?? '')
+          if (body.create_only === true && existingChannels[channelName]) {
+            return Response.json(
+              {
+                error: 'channel_exists',
+                message: 'Channel already exists',
+                moreInfo: { app_id: body.app_id, channel: channelName, exists: true },
+              },
+              { status: 409 },
+            )
+          }
+          existingChannels[channelName] = {
+            name: channelName,
+            public: Boolean(body.public),
+            version: typeof body.version === 'string' ? body.version : null,
+            allow_device_self_set: Boolean(body.allow_device_self_set),
+          }
+          return Response.json({ status: 'ok' })
+        }
+        return Response.json({ status: 'ok' })
+      },
+    })
+
+    try {
+      const cliDir = join(import.meta.dirname, '..')
+      const baseEnv = { ...process.env, CAPGO_DISABLE_TELEMETRY: '1' }
+
+      // 1. Existing channel with --default --create-only sends create_only: true, exits 0, and preserves bundle/settings
+      const existingProc = Bun.spawn(
+        [
+          process.execPath,
+          'dist/index.js',
+          'channel',
+          'add',
+          'Production',
+          'com.example.app',
+          '--default',
+          '--create-only',
+          '--apikey',
+          'capg_test_key',
+          '--api-host',
+          server.url.origin,
+        ],
+        { cwd: cliDir, stdout: 'pipe', stderr: 'pipe', env: baseEnv },
+      )
+      const [existingExit, existingStdout, existingStderr] = await Promise.all([
+        existingProc.exited,
+        new Response(existingProc.stdout).text(),
+        new Response(existingProc.stderr).text(),
+      ])
+      expect(existingExit, existingStderr).toBe(0)
+      expect(existingStdout).toContain('Channel "Production" already exists; preserved existing configuration')
+      expect(channelPosts).toHaveLength(1)
+      expect(channelPosts[0]).toMatchObject({
+        channel: 'Production',
+        app_id: 'com.example.app',
+        public: true,
+        create_only: true,
+      })
+      expect(existingChannels.Production).toEqual({
+        name: 'Production',
+        public: false,
+        version: '2.1.0',
+        allow_device_self_set: true,
+      })
+
+      // 2. Non-existent channel with --create-only creates it with create_only: true
+      const newProc = Bun.spawn(
+        [
+          process.execPath,
+          'dist/index.js',
+          'channel',
+          'add',
+          'Staging',
+          'com.example.app',
+          '--create-only',
+          '--apikey',
+          'capg_test_key',
+          '--api-host',
+          server.url.origin,
+        ],
+        { cwd: cliDir, stdout: 'pipe', stderr: 'pipe', env: baseEnv },
+      )
+      const [newExit, newStdout, newStderr] = await Promise.all([
+        newProc.exited,
+        new Response(newProc.stdout).text(),
+        new Response(newProc.stderr).text(),
+      ])
+      expect(newExit, newStderr).toBe(0)
+      expect(newStdout).toContain('Channel created')
+      expect(channelPosts).toHaveLength(2)
+      expect(channelPosts[1]).toMatchObject({
+        channel: 'Staging',
+        app_id: 'com.example.app',
+        public: false,
+        create_only: true,
+      })
+    }
+    finally {
+      server.stop(true)
+    }
   })
 })

@@ -33,13 +33,10 @@ export type Channel = z.infer<typeof channelSchema>
 export const channelAddOptionsSchema = optionsBaseSchema.extend({
   default: z.boolean().optional(),
   selfAssign: z.boolean().optional(),
+  createOnly: z.boolean().optional(),
 })
 
 export type ChannelAddOptions = z.infer<typeof channelAddOptionsSchema>
-
-export type ChannelAddInternalOptions = ChannelAddOptions & {
-  createOnly?: boolean
-}
 
 export const channelDeleteOptionsSchema = optionsBaseSchema.extend({
   deleteBundle: z.boolean(),

@@ -707,6 +707,7 @@ Example: npx @capgo/cli@latest channel add production com.example.app --default`
   .action(addChannel)
   .option('-d, --default', `Set the channel as default`)
   .option('--self-assign', `Allow device to self-assign to this channel`)
+  .option('--create-only', `Only create the channel if it does not already exist; preserve existing channels`)
   .option('-a, --apikey <apikey>', optionDescriptions.apikey)
   .option('--api-host <apiHost>', optionDescriptions.apiHost)
   .option('--files-host <filesHost>', optionDescriptions.filesHost)
