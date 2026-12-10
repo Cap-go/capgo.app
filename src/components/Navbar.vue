@@ -57,6 +57,10 @@ const hasOrgCrumb = computed(() => Boolean(main.user) && organizationStore.organ
 
 const activeAlertAppId = computed(() => (main.user && appSectionNav.isInApp.value ? appSectionNav.appId.value : ''))
 const activeAlertApp = computed(() => (activeAlertAppId.value ? organizationStore.getAppByAppId(activeAlertAppId.value) : null))
+const currentOrgApps = computed(() => {
+  const orgId = organizationStore.currentOrganization?.gid
+  return orgId ? organizationStore.getAppsByOrgId(orgId) : []
+})
 const activeLiveAlerts = computed(() => {
   const current = appAlertsStore.liveState
   if (!current || current.appId !== activeAlertAppId.value)
@@ -153,11 +157,11 @@ const mobileTitle = computed(() => {
           <nav
             v-if="main.user || segments.length > 0"
             ref="breadcrumbNav"
-            class="min-w-0 flex-1 overflow-x-auto no-scrollbar"
+            class="flex min-w-0 flex-1 items-center overflow-x-auto overflow-y-hidden touch-pan-x overscroll-x-contain no-scrollbar"
             aria-label="Breadcrumb"
             data-test="navbar-breadcrumbs"
           >
-            <ol class="inline-flex items-center gap-0.5 whitespace-nowrap text-sm">
+            <ol class="flex shrink-0 items-center gap-0.5 whitespace-nowrap text-sm">
               <li v-if="main.user" class="flex shrink-0 items-center">
                 <DropdownOrganization :is-last="segments.length === 0" />
               </li>
@@ -219,15 +223,16 @@ const mobileTitle = computed(() => {
             <Banner desktop dark-surface />
           </div>
           <AlertsMenu
-            v-if="activeAlertAppId"
-            :key="activeAlertAppId"
+            v-if="main.user"
             :app-id="activeAlertAppId"
             :app-name="appSectionNav.appName.value"
             :app-icon-url="activeAlertApp?.icon_url ?? null"
+            :organization-name="organizationStore.currentOrganization?.name ?? ''"
+            :organization-apps="currentOrgApps"
             :release="activeLiveAlerts?.release ?? null"
             :adoption-percent="activeLiveAlerts?.adoptionPercent ?? null"
             :rollout="activeLiveAlerts?.rollout ?? null"
-            @deployed="appAlertsStore.notifyDeployed(activeAlertAppId)"
+            @deployed="activeAlertAppId && appAlertsStore.notifyDeployed(activeAlertAppId)"
           />
         </div>
       </div>
