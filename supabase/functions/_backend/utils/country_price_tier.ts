@@ -11,13 +11,15 @@ export const FULL_PRICE_TIER: PriceTier = 'p100'
 
 // World Bank 2025 price level (PPP factor / exchange rate), nearest tier, capped at the full price and
 // floored at half price.
+// Wealthy Tier-1 developed markets (Western/Northern Europe, UK, CA, AU, NZ, JP, KR, SG, HK, TW, Gulf states, etc.)
+// are intentionally excluded from TIER_COUNTRIES so they fall back to FULL_PRICE_TIER (p100).
 // Haiti and Iran are set to half price (exchange-rate distortions); territories without data follow the
 // country they share prices with. Moving a country needs no Stripe change.
 const TIER_COUNTRIES: Record<Exclude<PriceTier, 'p100'>, string[]> = {
-  p85: ['AT', 'AU', 'AX', 'BE', 'BV', 'CA', 'CC', 'CK', 'CX', 'DE', 'DK', 'FI', 'FK', 'GB', 'GG', 'GI', 'GS', 'HM', 'IE', 'IM', 'JE', 'NF', 'NL', 'NO', 'NU', 'NZ', 'PN', 'PR', 'PW', 'SE', 'SH', 'SJ', 'SM', 'TK', 'TV', 'VI', 'VU'],
-  p70: ['AD', 'AG', 'AI', 'AW', 'BL', 'CW', 'EE', 'FR', 'GF', 'GL', 'GP', 'HK', 'IT', 'KN', 'MC', 'MF', 'MQ', 'MS', 'MT', 'NC', 'PF', 'PM', 'RE', 'SB', 'SX', 'TF', 'TO', 'UY', 'VA', 'WF', 'YT'],
-  p60: ['AE', 'CR', 'CY', 'CZ', 'ES', 'GD', 'GR', 'JM', 'JP', 'KI', 'KR', 'KW', 'LT', 'LV', 'MO', 'PG', 'PT', 'QA', 'SG', 'SI', 'SK', 'ST', 'VC', 'WS', 'ZW'],
-  p50: ['AF', 'AL', 'AM', 'AO', 'AR', 'AZ', 'BA', 'BD', 'BF', 'BG', 'BH', 'BI', 'BJ', 'BN', 'BO', 'BR', 'BT', 'BW', 'BY', 'BZ', 'CD', 'CF', 'CG', 'CI', 'CL', 'CM', 'CN', 'CO', 'CU', 'CV', 'DJ', 'DM', 'DO', 'DZ', 'EC', 'EG', 'EH', 'ER', 'ET', 'FJ', 'GA', 'GE', 'GH', 'GM', 'GN', 'GQ', 'GT', 'GW', 'GY', 'HN', 'HR', 'HT', 'HU', 'ID', 'IN', 'IQ', 'IR', 'JO', 'KE', 'KG', 'KH', 'KM', 'KP', 'KZ', 'LA', 'LB', 'LC', 'LK', 'LR', 'LS', 'LY', 'MA', 'MD', 'ME', 'MG', 'MK', 'ML', 'MM', 'MN', 'MR', 'MU', 'MV', 'MW', 'MX', 'MY', 'MZ', 'NA', 'NE', 'NG', 'NI', 'NP', 'OM', 'PA', 'PE', 'PH', 'PK', 'PL', 'PS', 'PY', 'RO', 'RS', 'RU', 'RW', 'SA', 'SC', 'SD', 'SL', 'SN', 'SO', 'SR', 'SS', 'SV', 'SY', 'SZ', 'TD', 'TG', 'TH', 'TJ', 'TL', 'TM', 'TN', 'TR', 'TT', 'TW', 'TZ', 'UA', 'UG', 'UZ', 'VE', 'VN', 'XK', 'YE', 'ZA', 'ZM'],
+  p85: ['AX', 'BV', 'CC', 'CK', 'CX', 'FK', 'GS', 'HM', 'NF', 'NU', 'PN', 'PR', 'PW', 'SH', 'SJ', 'TK', 'TV', 'VI', 'VU'],
+  p70: ['AG', 'AI', 'AW', 'BL', 'CW', 'GF', 'GL', 'GP', 'KN', 'MF', 'MQ', 'MS', 'NC', 'PF', 'PM', 'RE', 'SB', 'SX', 'TF', 'TO', 'UY', 'WF', 'YT'],
+  p60: ['CR', 'CZ', 'GD', 'GR', 'JM', 'KI', 'LT', 'LV', 'MO', 'PG', 'SI', 'SK', 'ST', 'VC', 'WS', 'ZW'],
+  p50: ['AF', 'AL', 'AM', 'AO', 'AR', 'AZ', 'BA', 'BD', 'BF', 'BG', 'BI', 'BJ', 'BO', 'BR', 'BT', 'BW', 'BY', 'BZ', 'CD', 'CF', 'CG', 'CI', 'CL', 'CM', 'CN', 'CO', 'CU', 'CV', 'DJ', 'DM', 'DO', 'DZ', 'EC', 'EG', 'EH', 'ER', 'ET', 'FJ', 'GA', 'GE', 'GH', 'GM', 'GN', 'GQ', 'GT', 'GW', 'GY', 'HN', 'HR', 'HT', 'HU', 'ID', 'IN', 'IQ', 'IR', 'JO', 'KE', 'KG', 'KH', 'KM', 'KP', 'KZ', 'LA', 'LB', 'LC', 'LK', 'LR', 'LS', 'LY', 'MA', 'MD', 'ME', 'MG', 'MK', 'ML', 'MM', 'MN', 'MR', 'MU', 'MV', 'MW', 'MX', 'MY', 'MZ', 'NA', 'NE', 'NG', 'NI', 'NP', 'OM', 'PA', 'PE', 'PH', 'PK', 'PL', 'PS', 'PY', 'RO', 'RS', 'RU', 'RW', 'SC', 'SD', 'SL', 'SN', 'SO', 'SR', 'SS', 'SV', 'SY', 'SZ', 'TD', 'TG', 'TH', 'TJ', 'TL', 'TM', 'TN', 'TR', 'TT', 'TZ', 'UA', 'UG', 'UZ', 'VE', 'VN', 'XK', 'YE', 'ZA', 'ZM'],
 }
 
 const COUNTRY_TIER = new Map(

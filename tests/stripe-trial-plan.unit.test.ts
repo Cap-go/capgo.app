@@ -371,8 +371,9 @@ describe('schedulable trial plans', () => {
     }
     try {
       // No currency pinned yet: the schedule bills USD.
-      await expect(tierFor('FR', null)).resolves.toBe('p100')
-      await expect(tierFor('FR', 'eur')).resolves.toBe('p70')
+      await expect(tierFor('RE', null)).resolves.toBe('p100')
+      await expect(tierFor('RE', 'eur')).resolves.toBe('p70')
+      await expect(tierFor('FR', 'eur')).resolves.toBe('p100')
       await expect(tierFor('IN', 'usd')).resolves.toBe('p100')
       // Stripe does not sell GHS: USD keeps the discount.
       await expect(tierFor('GH', null)).resolves.toBe('p50')
