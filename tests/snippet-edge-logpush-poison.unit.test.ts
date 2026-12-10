@@ -2,9 +2,11 @@ import { Buffer } from 'node:buffer'
 import { gzipSync } from 'node:zlib'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  enqueueSnippetEdgeStatsFile,
   handleSnippetEdgeStatsMessage,
   isLogpushDecodePoisonError,
   isSnippetEdgeStatsLogKey,
+  isTransientSnippetEdgeIoError,
   logpushPayloadIsGzip,
   readLogpushRecords,
   reopenLogpushByteStream,
@@ -167,5 +169,105 @@ describe('snippet edge logpush poison handling', () => {
     expect(sent).toHaveLength(1)
     expect(await unpackSnippetEdgeChunk((sent[0] as any).snippetEdgeStatsPacked[0])).toHaveLength(1)
     expect(bucket.objects.has(logKey)).toBe(false)
+  })
+
+  it('classifies Cloudflare transient I/O errors without matching poison decode errors', () => {
+    expect(isTransientSnippetEdgeIoError(new Error('Network connection lost.'))).toBe(true)
+    expect(isTransientSnippetEdgeIoError(Object.assign(new Error('boom'), { retryable: true }))).toBe(true)
+    expect(isTransientSnippetEdgeIoError(new Error('wrapper', { cause: new Error('Network connection lost.') }))).toBe(true)
+    expect(isTransientSnippetEdgeIoError(new TypeError('Decompression failed.'))).toBe(false)
+  })
+
+  it('retries once when reading a Logpush object stream hits Network connection lost.', async () => {
+    const logKey = '20261128/retry-read.log.gz'
+    const invalidLine = JSON.stringify({ ResponseHeaders: { 'x-capgo-edge-stat': '!!!not-valid-base64!!!' } })
+    const validFile = gzipSync([invalidLine, logLine(stat)].join('\n'))
+    let getAttempts = 0
+    const sent: unknown[] = []
+    const env = {
+      SNIPPET_EDGE_STATS_LOGS: {
+        get: vi.fn(async (key: string) => {
+          if (key !== logKey)
+            return null
+          getAttempts += 1
+          if (getAttempts === 1) {
+            return {
+              body: new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.enqueue(new TextEncoder().encode(`${invalidLine}\n`))
+                },
+                pull(controller) {
+                  controller.error(new Error('Network connection lost.'))
+                },
+              }),
+              arrayBuffer: async () => new ArrayBuffer(0),
+              text: async () => '',
+              httpMetadata: {},
+              customMetadata: {},
+            }
+          }
+          return {
+            body: new Response(validFile).body,
+            arrayBuffer: async () => new Response(validFile).arrayBuffer(),
+            text: async () => new Response(validFile).text(),
+            httpMetadata: {},
+            customMetadata: {},
+          }
+        }),
+        head: vi.fn(),
+        put: vi.fn(),
+        delete: vi.fn(async () => undefined),
+      },
+      SNIPPET_EDGE_STATS_REPLAY: {
+        sendBatch: vi.fn(async (messages: { body: unknown }[]) => {
+          sent.push(...messages.map(message => message.body))
+        }),
+        send: vi.fn(),
+      },
+    }
+
+    const result = await enqueueSnippetEdgeStatsFile(env as any, logKey)
+    expect(getAttempts).toBe(2)
+    expect(result.records).toBe(1)
+    expect(result.invalid).toBe(1)
+    expect(sent).toHaveLength(1)
+    expect(env.SNIPPET_EDGE_STATS_LOGS.delete).toHaveBeenCalledWith(logKey)
+  })
+
+  it('retries once when re-enqueuing failed replay records hits Network connection lost.', async () => {
+    const send = vi.fn()
+      .mockRejectedValueOnce(new Error('Network connection lost.'))
+      .mockResolvedValueOnce(undefined)
+    const env = {
+      SNIPPET_EDGE_STATS_LOGS: memoryBucket(),
+      SNIPPET_EDGE_STATS_REPLAY: { sendBatch: vi.fn(), send },
+    }
+    const failingFetch = vi.fn(async () => new Response('boom', { status: 500 }))
+
+    await expect(handleSnippetEdgeStatsMessage(env as any, 'rq-replay', {
+      snippetEdgeStats: [stat],
+      attempt: 0,
+    }, failingFetch)).resolves.toBeUndefined()
+
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  it('rethrows when Network connection lost. persists past the in-process retry', async () => {
+    const logKey = '20261128/persistent-network-loss.log.gz'
+    const get = vi.fn(async () => {
+      throw new Error('Network connection lost.')
+    })
+    const env = {
+      SNIPPET_EDGE_STATS_LOGS: {
+        get,
+        head: vi.fn(),
+        put: vi.fn(),
+        delete: vi.fn(),
+      },
+      SNIPPET_EDGE_STATS_REPLAY: { sendBatch: vi.fn(), send: vi.fn() },
+    }
+
+    await expect(enqueueSnippetEdgeStatsFile(env as any, logKey)).rejects.toThrow('Network connection lost.')
+    expect(get).toHaveBeenCalledTimes(2)
   })
 })

@@ -14,7 +14,7 @@ import { cloudlog } from '../../supabase/functions/_backend/plugin_runtime/utils
 import { startPluginStateReadMetrics } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts'
 import { isPluginStateShared, parsePluginStateShareBps, pluginStateBucket } from '../../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
 import { pluginSkipsSupabaseStatsFallback } from '../../supabase/functions/_backend/plugin_runtime/utils/supabase_write_guard.ts'
-import { consumeSnippetEdgeStatsMessage, handleSnippetEdgeStatsMessage, relaySnippetEdgeStatsMessage, SNIPPET_EDGE_STATS_CONSUME_PATH } from '../../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+import { consumeSnippetEdgeStatsMessage, handleSnippetEdgeStatsMessage, relaySnippetEdgeStatsMessage, SNIPPET_EDGE_STATS_CONSUME_PATH, snippetEdgeQueueMaxAttempts } from '../../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 import { getEnv } from '../../supabase/functions/_backend/plugin_runtime/utils/utils.ts'
 import { version } from '../../supabase/functions/_backend/plugin_runtime/utils/version.ts'
 
@@ -144,11 +144,20 @@ createAllCatch(app, functionName)
  * stay small: one invocation may call at most 32 workers through bindings.
  */
 async function queue(batch: MessageBatch<unknown>, env: SnippetEdgeStatsEnv, ctx: ExecutionContext) {
+  const queueMaxAttempts = snippetEdgeQueueMaxAttempts(batch.queue)
   for (const message of batch.messages) {
+    const messageAttempt = typeof message.attempts === 'number' && Number.isInteger(message.attempts) && message.attempts > 0
+      ? message.attempts
+      : 1
     try {
       // A packed replay message is unpacked here: each chunk is relayed on its own.
-      await consumeSnippetEdgeStatsMessage(env, message.id, message.body, (id, body) => env.PLACED_SELF
-        ? relaySnippetEdgeStatsMessage(env, id, body)
+      await consumeSnippetEdgeStatsMessage(env, message.id, message.body, (id, body, retry) => env.PLACED_SELF
+        ? relaySnippetEdgeStatsMessage(env, id, body, {
+            queueName: batch.queue,
+            msgId: id,
+            readCount: retry ? Math.max(retry.attempt, messageAttempt) : messageAttempt,
+            maxReads: retry?.maxAttempts ?? queueMaxAttempts,
+          })
         : handleSnippetEdgeStatsMessage(env, id, body, request => app.fetch(request, env, ctx)))
       message.ack()
     }

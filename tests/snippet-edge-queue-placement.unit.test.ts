@@ -1,13 +1,31 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import pluginWorker from '../cloudflare_workers/plugin/index.ts'
-import { packSnippetEdgeChunk, relaySnippetEdgeStatsMessage, SNIPPET_EDGE_STATS_CONSUME_PATH } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+import {
+  MAX_REPLAY_ATTEMPTS,
+  packSnippetEdgeChunk,
+  relaySnippetEdgeStatsMessage,
+  SNIPPET_EDGE_FILES_QUEUE,
+  SNIPPET_EDGE_FILES_QUEUE_MAX_ATTEMPTS,
+  SNIPPET_EDGE_REPLAY_QUEUE,
+  SNIPPET_EDGE_REPLAY_QUEUE_MAX_ATTEMPTS,
+  SNIPPET_EDGE_STATS_CONSUME_PATH,
+  snippetEdgeQueueMaxAttempts,
+} from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 
 const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn() } as any
 const notification = (key: string) => ({ action: 'PutObject', object: { key } })
 
-function batchOf(bodies: unknown[]) {
-  const messages = bodies.map((body, index) => ({ id: `m${index}`, body, ack: vi.fn(), retry: vi.fn() }))
-  return { batch: { queue: 'capgo-snippet-edge-stats-files', messages } as any, messages }
+function batchOf(bodies: unknown[], options: { queue?: string, attempts?: number } = {}) {
+  const messages = bodies.map((body, index) => ({
+    id: `m${index}`,
+    body,
+    ...(options.attempts !== undefined ? { attempts: options.attempts } : {}),
+    ack: vi.fn(),
+    retry: vi.fn(),
+  }))
+  return { batch: { queue: options.queue ?? SNIPPET_EDGE_FILES_QUEUE, messages } as any, messages }
 }
 
 /** R2 and queue bindings for a files notification whose log object is already gone. */
@@ -16,20 +34,27 @@ function statsBindings(get = vi.fn(async (_key: string) => null)) {
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   vi.unstubAllEnvs()
+  vi.restoreAllMocks()
 })
 
 describe('snippet edge stats queue placement', () => {
-  it('relays each message to the placed fetch handler, with the API secret', async () => {
+  it('relays each message to the placed fetch handler, with the API secret and queue retry headers', async () => {
     const fetch = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ status: 'ok' }))
-    const { batch, messages } = batchOf([{ a: 1 }, notification('20261127/b.log')])
+    const { batch, messages } = batchOf([{ a: 1 }, notification('20261127/b.log')], { attempts: 2 })
     await pluginWorker.queue(batch, { PLACED_SELF: { fetch }, API_SECRET: 'relay-secret' } as any, ctx)
 
     expect(fetch).toHaveBeenCalledTimes(2)
     const [url, init] = fetch.mock.calls[1]!
     expect(url).toBe(`https://plugin.capgo.app${SNIPPET_EDGE_STATS_CONSUME_PATH}`)
     expect(init.method).toBe('POST')
-    expect(new Headers(init.headers).get('apisecret')).toBe('relay-secret')
+    const headers = new Headers(init.headers)
+    expect(headers.get('apisecret')).toBe('relay-secret')
+    expect(headers.get('x-capgo-queue-name')).toBe(SNIPPET_EDGE_FILES_QUEUE)
+    expect(headers.get('x-capgo-queue-msg-id')).toBe('m1')
+    expect(headers.get('x-capgo-queue-read-count')).toBe('2')
+    expect(headers.get('x-capgo-queue-max-reads')).toBe(String(SNIPPET_EDGE_FILES_QUEUE_MAX_ATTEMPTS))
     expect(JSON.parse(String(init.body))).toEqual({ id: 'm1', body: notification('20261127/b.log') })
     for (const message of messages) {
       expect(message.ack).toHaveBeenCalledOnce()
@@ -37,17 +62,42 @@ describe('snippet edge stats queue placement', () => {
     }
   })
 
-  it('relays each chunk of a packed message as its own JSON replay message', async () => {
+  it('relays each chunk of a packed message with its per-chunk attempt budget', async () => {
     const fetch = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ status: 'ok' }))
     const chunks = [[{ e: 'stats', b: '{}' }], [{ e: 'stats', b: '[]' }]]
-    const { batch, messages } = batchOf([{ snippetEdgeStatsPacked: await Promise.all(chunks.map(chunk => packSnippetEdgeChunk(chunk as any))) }])
+    const { batch, messages } = batchOf([{
+      snippetEdgeStatsPacked: await Promise.all(chunks.map(chunk => packSnippetEdgeChunk(chunk as any))),
+      attempts: [2, 0],
+    }], { queue: SNIPPET_EDGE_REPLAY_QUEUE, attempts: 1 })
     await pluginWorker.queue(batch, { PLACED_SELF: { fetch }, API_SECRET: 'relay-secret' } as any, ctx)
 
     expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init.body)))).toEqual([
       { id: 'm0:0', body: { snippetEdgeStats: chunks[0] } },
       { id: 'm0:1', body: { snippetEdgeStats: chunks[1] } },
     ])
+    const firstHeaders = new Headers(fetch.mock.calls[0]![1].headers)
+    expect(firstHeaders.get('x-capgo-queue-name')).toBe(SNIPPET_EDGE_REPLAY_QUEUE)
+    expect(firstHeaders.get('x-capgo-queue-msg-id')).toBe('m0:0')
+    expect(firstHeaders.get('x-capgo-queue-read-count')).toBe('3')
+    expect(firstHeaders.get('x-capgo-queue-max-reads')).toBe(String(MAX_REPLAY_ATTEMPTS))
+
+    const secondHeaders = new Headers(fetch.mock.calls[1]![1].headers)
+    expect(secondHeaders.get('x-capgo-queue-msg-id')).toBe('m0:1')
+    expect(secondHeaders.get('x-capgo-queue-read-count')).toBe('1')
+    expect(secondHeaders.get('x-capgo-queue-max-reads')).toBe(String(MAX_REPLAY_ATTEMPTS))
     expect(messages[0]!.ack).toHaveBeenCalledOnce()
+  })
+
+  it('matches queue max attempts with plugin wrangler.jsonc consumer max_retries', () => {
+    const wranglerText = readFileSync(resolve(process.cwd(), 'cloudflare_workers/plugin/wrangler.jsonc'), 'utf8')
+    const consumersSection = wranglerText.split('"consumers":')[1] ?? ''
+    const filesRetries = consumersSection.match(/\{[^{}]*"queue":\s*"capgo-snippet-edge-stats-files"[^{}]*"max_retries":\s*(\d+)/)?.[1]
+    const replayRetries = consumersSection.match(/\{[^{}]*"queue":\s*"capgo-snippet-edge-stats-replay"[^{}]*"max_retries":\s*(\d+)/)?.[1]
+    expect(Number(filesRetries) + 1).toBe(SNIPPET_EDGE_FILES_QUEUE_MAX_ATTEMPTS)
+    expect(Number(replayRetries) + 1).toBe(SNIPPET_EDGE_REPLAY_QUEUE_MAX_ATTEMPTS)
+    expect(snippetEdgeQueueMaxAttempts(SNIPPET_EDGE_FILES_QUEUE)).toBe(SNIPPET_EDGE_FILES_QUEUE_MAX_ATTEMPTS)
+    expect(snippetEdgeQueueMaxAttempts(SNIPPET_EDGE_REPLAY_QUEUE)).toBe(SNIPPET_EDGE_REPLAY_QUEUE_MAX_ATTEMPTS)
+    expect(snippetEdgeQueueMaxAttempts('unknown-queue')).toBe(1)
   })
 
   it('retries only the messages the placed handler failed', async () => {
@@ -81,12 +131,16 @@ describe('snippet edge stats queue placement', () => {
 })
 
 describe('snippet edge stats consume route', () => {
-  function consume(body: unknown, env: Record<string, unknown>, secret?: string) {
+  function consume(body: unknown, env: Record<string, unknown>, secret?: string, extraHeaders: Record<string, string> = {}, executionCtx = ctx) {
     return pluginWorker.fetch(new Request(`https://plugin.capgo.app${SNIPPET_EDGE_STATS_CONSUME_PATH}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', ...(secret ? { apisecret: secret } : {}) },
+      headers: {
+        'content-type': 'application/json',
+        ...(secret ? { apisecret: secret } : {}),
+        ...extraHeaders,
+      },
       body: JSON.stringify(body),
-    }), env as any, ctx)
+    }), env as any, executionCtx)
   }
 
   it('requires the API secret', async () => {
@@ -123,5 +177,53 @@ describe('snippet edge stats consume route', () => {
     }))
     const response = await consume({ id: 'm0', body: notification('20261127/a.log') }, env, 'relay-secret')
     expect(response.status).toBeGreaterThanOrEqual(500)
+  })
+
+  it('suppresses Discord alerts on intermediate relayed queue retries and alerts on the final attempt', async () => {
+    vi.stubEnv('API_SECRET', 'relay-secret')
+    vi.stubEnv('DISCORD_ALERT', 'https://discord.test/webhook')
+    vi.stubEnv('ENV_NAME', 'capgo_plugin-eu-prod')
+    vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const alertFetch = vi.fn(async () => new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', alertFetch)
+
+    const env = statsBindings(vi.fn(async () => {
+      throw new Error('Network connection lost.')
+    }))
+    const pending: Promise<unknown>[] = []
+    const localCtx = { waitUntil: (promise: Promise<unknown>) => pending.push(promise), passThroughOnException: vi.fn() } as any
+
+    const firstAttempt = await consume(
+      { id: 'm0', body: notification('20261127/a.log') },
+      env,
+      'relay-secret',
+      {
+        'x-capgo-queue-name': SNIPPET_EDGE_FILES_QUEUE,
+        'x-capgo-queue-msg-id': 'm0',
+        'x-capgo-queue-read-count': '1',
+        'x-capgo-queue-max-reads': String(SNIPPET_EDGE_FILES_QUEUE_MAX_ATTEMPTS),
+      },
+      localCtx,
+    )
+    await Promise.all(pending.splice(0))
+    expect(firstAttempt.status).toBe(500)
+    expect(alertFetch).not.toHaveBeenCalled()
+
+    const finalAttempt = await consume(
+      { id: 'm0', body: notification('20261127/a.log') },
+      env,
+      'relay-secret',
+      {
+        'x-capgo-queue-name': SNIPPET_EDGE_FILES_QUEUE,
+        'x-capgo-queue-msg-id': 'm0',
+        'x-capgo-queue-read-count': String(SNIPPET_EDGE_FILES_QUEUE_MAX_ATTEMPTS),
+        'x-capgo-queue-max-reads': String(SNIPPET_EDGE_FILES_QUEUE_MAX_ATTEMPTS),
+      },
+      localCtx,
+    )
+    await Promise.all(pending.splice(0))
+    expect(finalAttempt.status).toBe(500)
+    expect(alertFetch).toHaveBeenCalledOnce()
   })
 })

@@ -913,6 +913,60 @@ export interface SnippetEdgeStatsEnv {
 
 /** Route of the plugin worker that consumes a relayed queue message (relaySnippetEdgeStatsMessage). */
 export const SNIPPET_EDGE_STATS_CONSUME_PATH = '/snippet_edge_stats/consume'
+export const SNIPPET_EDGE_FILES_QUEUE = 'capgo-snippet-edge-stats-files'
+export const SNIPPET_EDGE_REPLAY_QUEUE = 'capgo-snippet-edge-stats-replay'
+/** Cloudflare Queues delivers 1 initial attempt + max_retries retries (wrangler.jsonc: files=3, replay=2). */
+export const SNIPPET_EDGE_FILES_QUEUE_MAX_ATTEMPTS = 4
+export const SNIPPET_EDGE_REPLAY_QUEUE_MAX_ATTEMPTS = 3
+
+const TRANSIENT_SNIPPET_EDGE_IO_FRAGMENTS = [
+  'network connection lost',
+  'internal error; reference',
+  'connection reset',
+  'socket hang up',
+]
+const TRANSIENT_IO_RETRY_DELAY_MS = 50
+
+export function snippetEdgeQueueMaxAttempts(queueName: string | undefined): number {
+  if (queueName === SNIPPET_EDGE_FILES_QUEUE)
+    return SNIPPET_EDGE_FILES_QUEUE_MAX_ATTEMPTS
+  if (queueName === SNIPPET_EDGE_REPLAY_QUEUE)
+    return SNIPPET_EDGE_REPLAY_QUEUE_MAX_ATTEMPTS
+  return 1
+}
+
+export function isTransientSnippetEdgeIoError(error: unknown, depth = 0): boolean {
+  if (!error || typeof error !== 'object' || depth > 4)
+    return false
+  const candidate = error as { retryable?: unknown, overloaded?: unknown, message?: unknown, cause?: unknown }
+  if (candidate.retryable === true || candidate.overloaded === true)
+    return true
+  if (typeof candidate.message === 'string') {
+    const normalized = candidate.message.toLowerCase()
+    if (TRANSIENT_SNIPPET_EDGE_IO_FRAGMENTS.some(fragment => normalized.includes(fragment)))
+      return true
+  }
+  return candidate.cause !== undefined && candidate.cause !== error && isTransientSnippetEdgeIoError(candidate.cause, depth + 1)
+}
+
+async function retryTransientSnippetEdgeIo<T>(operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation()
+  }
+  catch (error) {
+    if (!isTransientSnippetEdgeIoError(error))
+      throw error
+    await new Promise(resolve => setTimeout(resolve, TRANSIENT_IO_RETRY_DELAY_MS))
+    return operation()
+  }
+}
+
+export interface SnippetEdgeQueueRelayMetadata {
+  queueName: string
+  msgId: string
+  readCount: number
+  maxReads: number
+}
 
 /**
  * Hands one queue message to this worker's placed fetch handler and waits for
@@ -923,12 +977,27 @@ export const SNIPPET_EDGE_STATS_CONSUME_PATH = '/snippet_edge_stats/consume'
  * SNIPPET_EDGE_STATS_CONSUME_PATH runs handleSnippetEdgeStatsMessage. Throws
  * when the message must be retried.
  */
-export async function relaySnippetEdgeStatsMessage(env: SnippetEdgeStatsEnv, requestId: string, body: unknown) {
+export async function relaySnippetEdgeStatsMessage(
+  env: SnippetEdgeStatsEnv,
+  requestId: string,
+  body: unknown,
+  metadata?: SnippetEdgeQueueRelayMetadata,
+) {
   if (!env.PLACED_SELF || !env.API_SECRET)
     throw new Error('Relaying snippet edge stats needs PLACED_SELF and API_SECRET')
+  const headers: Record<string, string> = {
+    'apisecret': env.API_SECRET,
+    'content-type': 'application/json',
+  }
+  if (metadata) {
+    headers['x-capgo-queue-name'] = metadata.queueName
+    headers['x-capgo-queue-msg-id'] = metadata.msgId
+    headers['x-capgo-queue-read-count'] = String(metadata.readCount)
+    headers['x-capgo-queue-max-reads'] = String(metadata.maxReads)
+  }
   const response = await env.PLACED_SELF.fetch(`https://plugin.capgo.app${SNIPPET_EDGE_STATS_CONSUME_PATH}`, {
     method: 'POST',
-    headers: { 'apisecret': env.API_SECRET, 'content-type': 'application/json' },
+    headers,
     body: JSON.stringify({ id: requestId, body }),
   })
   await response.body?.cancel()
@@ -945,11 +1014,16 @@ function snippetEdgeFileProgressKey(logKey: string) {
 
 /** Records of the file already queued: `recordsSent`, or `groupsSent` written by earlier deploys. */
 async function readSnippetEdgeFileProgress(env: SnippetEdgeStatsEnv, logKey: string, records: SnippetEdgeStatRecord[]) {
-  const object = await env.SNIPPET_EDGE_STATS_LOGS!.get(snippetEdgeFileProgressKey(logKey))
-  if (!object)
+  const text = await retryTransientSnippetEdgeIo(async () => {
+    const object = await env.SNIPPET_EDGE_STATS_LOGS!.get(snippetEdgeFileProgressKey(logKey))
+    if (!object)
+      return null
+    return await object.text()
+  })
+  if (text === null)
     return { record: 0, found: false }
   try {
-    const parsed = JSON.parse(await object.text()) as { recordsSent?: number, groupsSent?: number }
+    const parsed = JSON.parse(text) as { recordsSent?: number, groupsSent?: number }
     if (typeof parsed.recordsSent === 'number' && parsed.recordsSent > 0)
       return { record: parsed.recordsSent, found: true }
     const record = typeof parsed.groupsSent === 'number' && parsed.groupsSent > 0 ? recordIndexOfLegacyGroup(records, parsed.groupsSent) : 0
@@ -995,15 +1069,23 @@ export interface SnippetEdgeEnqueueResult {
   error?: string
 }
 
-async function readSnippetEdgeLogpushRecords(env: SnippetEdgeStatsEnv, key: string, stats: LogpushReadStats) {
-  const object = await env.SNIPPET_EDGE_STATS_LOGS!.get(key)
-  if (!object)
-    return { object: null, records: [] as SnippetEdgeStatRecord[] }
-  const records: SnippetEdgeStatRecord[] = []
+async function readSnippetEdgeLogpushRecords(env: SnippetEdgeStatsEnv, key: string, stats: LogpushReadStats): Promise<
+  { missing: true, records: SnippetEdgeStatRecord[], poison?: false, error?: undefined }
+  | { missing: false, records: SnippetEdgeStatRecord[], poison?: false, error?: undefined }
+  | { missing: false, records: null, poison: true, error: string }
+> {
+  const initialInvalid = stats.invalid
   try {
-    for await (const record of readLogpushRecords(object.body as unknown as ReadableStream<Uint8Array>, stats))
-      records.push(record)
-    return { object, records }
+    return await retryTransientSnippetEdgeIo(async () => {
+      stats.invalid = initialInvalid
+      const object = await env.SNIPPET_EDGE_STATS_LOGS!.get(key)
+      if (!object)
+        return { missing: true as const, records: [] as SnippetEdgeStatRecord[] }
+      const records: SnippetEdgeStatRecord[] = []
+      for await (const record of readLogpushRecords(object.body as unknown as ReadableStream<Uint8Array>, stats))
+        records.push(record)
+      return { missing: false as const, records }
+    })
   }
   catch (error) {
     if (!isLogpushDecodePoisonError(error))
@@ -1011,7 +1093,7 @@ async function readSnippetEdgeLogpushRecords(env: SnippetEdgeStatsEnv, key: stri
     const reason = error instanceof Error ? error.message : String(error)
     cloudlog({ message: 'snippet edge stats logpush poison', key, error: reason })
     await moveSnippetEdgeLogToDeadLetter(env, key)
-    return { object, records: null, poison: true, error: reason }
+    return { missing: false, records: null, poison: true, error: reason }
   }
 }
 
@@ -1031,7 +1113,7 @@ export async function enqueueSnippetEdgeStatsFile(env: SnippetEdgeStatsEnv, key:
     return { skipped: true, records: 0, chunks: 0, invalid: 0 }
   const stats = { invalid: 0 }
   const read = await readSnippetEdgeLogpushRecords(env, key, stats)
-  if (!read.object)
+  if (read.missing)
     return { missing: true, records: 0, chunks: 0, invalid: 0 }
   if (read.records === null)
     return { poison: true, records: 0, chunks: 0, invalid: stats.invalid, error: read.error }
@@ -1068,7 +1150,7 @@ export async function enqueueSnippetEdgeStatsFile(env: SnippetEdgeStatsEnv, key:
     }
     catch (error) {
       const resumeMessage: SnippetEdgeFileResumeMessage = { snippetEdgeStatsFile: key, fromRecord: sentRecords() }
-      await env.SNIPPET_EDGE_STATS_REPLAY.send(resumeMessage, { delaySeconds: REPLAY_RETRY_DELAY_SECONDS })
+      await retryTransientSnippetEdgeIo(() => env.SNIPPET_EDGE_STATS_REPLAY!.send(resumeMessage, { delaySeconds: REPLAY_RETRY_DELAY_SECONDS }))
       return { missing: false, records: records.length, chunks: chunks.length, messages, invalid: stats.invalid, resumeFromRecord: sentRecords(), error: String(error) }
     }
   }
@@ -1112,7 +1194,7 @@ async function handleReplayMessage(env: SnippetEdgeStatsEnv, requestId: string, 
   // Only the failed records go back: a retry of the message would replay the others twice.
   if (retry) {
     const next: SnippetEdgeReplayMessage = { snippetEdgeStats: result.failed, attempt }
-    await env.SNIPPET_EDGE_STATS_REPLAY!.send(next, { delaySeconds: REPLAY_RETRY_DELAY_SECONDS })
+    await retryTransientSnippetEdgeIo(() => env.SNIPPET_EDGE_STATS_REPLAY!.send(next, { delaySeconds: REPLAY_RETRY_DELAY_SECONDS }))
   }
   if (result.failed.length > 0 || result.rejected > 0) {
     cloudlog({
@@ -1137,6 +1219,11 @@ function notificationLogMessage(result: SnippetEdgeEnqueueResult) {
   return 'snippet edge stats file queued'
 }
 
+export interface SnippetEdgeDeliveryRetryInfo {
+  attempt: number
+  maxAttempts: number
+}
+
 /**
  * Queue handler entry for one message of either queue. A packed message is
  * unpacked in the queue invocation and every chunk is delivered on its own
@@ -1150,7 +1237,7 @@ export async function consumeSnippetEdgeStatsMessage(
   env: SnippetEdgeStatsEnv,
   requestId: string,
   body: unknown,
-  deliver: (requestId: string, body: unknown) => Promise<void>,
+  deliver: (requestId: string, body: unknown, retry?: SnippetEdgeDeliveryRetryInfo) => Promise<void>,
 ) {
   if (!isSnippetEdgePackedReplayMessage(body)) {
     await deliver(requestId, body)
@@ -1167,13 +1254,13 @@ export async function consumeSnippetEdgeStatsMessage(
       cloudlog({ requestId, message: 'snippet edge stats packed chunk dropped', chunk: index, error })
       continue
     }
+    // Attempts are counted per chunk: only the chunk that failed spends one.
+    const attempt = (body.attempts?.[index] ?? 0) + 1
     try {
       const chunk: SnippetEdgeReplayMessage = { snippetEdgeStats: records }
-      await deliver(`${requestId}:${index}`, chunk)
+      await deliver(`${requestId}:${index}`, chunk, { attempt, maxAttempts: MAX_REPLAY_ATTEMPTS })
     }
     catch (error) {
-      // Attempts are counted per chunk: only the chunk that failed spends one.
-      const attempt = (body.attempts?.[index] ?? 0) + 1
       // Bounded like the record replays: a chunk that failed MAX_REPLAY_ATTEMPTS times is dropped (logged).
       if (attempt >= MAX_REPLAY_ATTEMPTS) {
         cloudlog({ requestId, message: 'snippet edge stats packed chunk dropped after relay failures', chunk: index, attempt, error })
@@ -1183,7 +1270,7 @@ export async function consumeSnippetEdgeStatsMessage(
       const attempts = [attempt, ...rest.slice(1).map((_, offset) => body.attempts?.[index + 1 + offset] ?? 0)]
       cloudlog({ requestId, message: 'snippet edge stats packed chunk failed, queued again', chunk: index, remaining: rest.length, attempt, error })
       const request = packedSendRequest(rest, attempts)
-      await env.SNIPPET_EDGE_STATS_REPLAY!.send(request.body, { contentType: request.contentType, delaySeconds: REPLAY_RETRY_DELAY_SECONDS })
+      await retryTransientSnippetEdgeIo(() => env.SNIPPET_EDGE_STATS_REPLAY!.send(request.body, { contentType: request.contentType, delaySeconds: REPLAY_RETRY_DELAY_SECONDS }))
       return
     }
   }
