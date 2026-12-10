@@ -50,8 +50,10 @@ function resolvePreviewBaseDomain(originOrHost?: string): string {
   const parsed = parseUrl(originOrHost)
   const hostname = (parsed ? parsed.hostname : originOrHost).toLowerCase()
   const match = hostname.match(PREVIEW_ENV_HOST_RE)
-  if (match)
-    return `${match[1]}.capgo.app`
+  if (match) {
+    const env = match[1].toLowerCase() === 'development' ? 'dev' : match[1].toLowerCase()
+    return `${env}.capgo.app`
+  }
 
   return 'capgo.app'
 }
@@ -291,9 +293,19 @@ function isStandaloneSupportedUrl(value: string) {
   if (EMBEDDED_SCHEME_AFTER_SPACE_RE.test(value))
     return false
 
+  const hasWhitespace = /\s/.test(value)
+  if (hasWhitespace) {
+    // If the leading token is already a structured preview deep link (e.g.
+    // "https://console.capgo.app/preview/bundle?... please open"), do not treat
+    // trailing prose as part of the URL.
+    const firstToken = value.split(/\s/, 1)[0]
+    if (parsePreviewDeepLink(firstToken))
+      return false
+  }
+
   const parsed = parseUrl(value)
   if (parsed && (parsed.protocol === 'capgo:' || parsed.protocol === 'capacitor:' || parsed.protocol === 'https:' || parsed.protocol === 'http:')) {
-    if (!/\s/.test(value))
+    if (!hasWhitespace)
       return true
     return (parsed.protocol === 'https:' || parsed.protocol === 'http:') && !/\s["'<>`([]/.test(value)
   }

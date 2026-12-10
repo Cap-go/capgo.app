@@ -428,21 +428,37 @@ describe('scanned preview value edge cases', () => {
     expect(normalizeScannedPreviewValue(`  ${bareHostUrl}  `)).toBe(bareHostUrl)
   })
 
-  it.concurrent('preserves internal spaces inside standalone manual HTTP URLs', () => {
+  it.concurrent('preserves internal spaces inside standalone manual HTTP URLs while stripping trailing prose from preview links', () => {
     const httpWithSpace = 'https://downloads.example/my bundle.zip'
     expect(normalizeScannedPreviewValue(httpWithSpace)).toBe(httpWithSpace)
     expect(normalizeScannedPreviewValue(`  ${httpWithSpace}  `)).toBe(httpWithSpace)
 
     const bareHostWithSpace = 'downloads.example/my bundle.zip'
     expect(normalizeScannedPreviewValue(bareHostWithSpace)).toBe(bareHostWithSpace)
+
+    const previewWithTrailingProse = 'https://console.capgo.app/preview/bundle?appId=com.example.app&versionId=123 please open'
+    expect(normalizeScannedPreviewValue(previewWithTrailingProse)).toBe('https://console.capgo.app/preview/bundle?appId=com.example.app&versionId=123')
+    expect(parsePreviewDeepLink(normalizeScannedPreviewValue(previewWithTrailingProse))).toEqual({
+      type: 'bundle',
+      appId: 'com.example.app',
+      payloadUrl: undefined,
+      versionId: 123,
+    })
   })
 
-  it.concurrent('preserves non-production preview base domain from preprod/dev/staging console origins', () => {
+  it.concurrent('preserves non-production preview base domain and maps console.development to dev.capgo.app', () => {
     expect(parsePreviewDeepLink('https://console.preprod.capgo.app/preview/bundle?appId=com.example.app&versionId=42')).toEqual({
       type: 'bundle',
       appId: 'com.example.app',
       payloadUrl: undefined,
       previewBaseDomain: 'preprod.capgo.app',
+      versionId: 42,
+    })
+    expect(parsePreviewDeepLink('https://console.development.capgo.app/preview/bundle?appId=com.example.app&versionId=42')).toEqual({
+      type: 'bundle',
+      appId: 'com.example.app',
+      payloadUrl: undefined,
+      previewBaseDomain: 'dev.capgo.app',
       versionId: 42,
     })
     expect(parsePreviewDeepLink('https://console.dev.capgo.app/preview/channel?appId=com.example.app&channel=beta&channelId=7')).toEqual({
