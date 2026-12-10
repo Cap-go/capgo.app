@@ -127,6 +127,57 @@ const SEMVER_PRERELEASE_ID_RE = /^(?:0|[1-9]\d*|\d*[a-zA-Z-][\da-zA-Z-]*)$/
 const SEMVER_BUILD_ID_RE = /^[\da-zA-Z-]+$/
 const MAX_SEMVER_LENGTH = 256
 const DEVICE_PLATFORMS = new Set(['ios', 'android', 'electron'])
+// Nearest-hub routing fallback for unknown/new Cloudflare colos (unrestricted
+// routing only — serving_regions enforcement still fails closed via
+// trustedIngressRegion). Uses free request.cf coordinates (0 subrequests).
+// Hub coordinates match the 9 GCP placement regions in cloudflare_workers/plugin/wrangler.jsonc.
+const WORKER_HUBS = [
+  ['EU', 45.46, 9.19], // gcp:europe-west8 (Milan)
+  ['NA', 39.96, -83], // gcp:us-east5 (Columbus)
+  ['SA', -23.55, -46.63], // gcp:southamerica-east1 (Sao Paulo)
+  ['OC', -33.87, 151.21], // gcp:australia-southeast1 (Sydney)
+  ['AS', 19.08, 72.88], // gcp:asia-south1 (Mumbai)
+  ['JP', 35.68, 139.65], // gcp:asia-northeast1 (Tokyo)
+  ['HK', 22.32, 114.17], // gcp:asia-east2 (Hong Kong)
+  ['AF', -26.2, 28.05], // gcp:africa-south1 (Johannesburg)
+  ['ME', 25.29, 51.53], // gcp:me-central1 (Doha)
+]
+const CONTINENT_FALLBACK_ZONE = {
+  EU: 'EU', NA: 'NA', SA: 'SA', OC: 'OC', AF: 'AF', AS: 'AS',
+}
+
+function parseCfCoord(value, maxAbs) {
+  if (typeof value !== 'number' && typeof value !== 'string')
+    return null
+  const trimmed = typeof value === 'string' ? value.trim() : value
+  if (trimmed === '')
+    return null
+  const num = Number(trimmed)
+  return Number.isFinite(num) && Math.abs(num) <= maxAbs ? num : null
+}
+
+function fallbackRoutingZone(cf) {
+  const lat = parseCfCoord(cf?.latitude, 90)
+  const lon = parseCfCoord(cf?.longitude, 180)
+  if (lat !== null && lon !== null && !(lat === 0 && lon === 0)) {
+    const rad = Math.PI / 180
+    const sLat = Math.sin(lat * rad)
+    const cLat = Math.cos(lat * rad)
+    let bestZone = 'EU'
+    let bestCos = -2
+    for (const [zone, hLat, hLon] of WORKER_HUBS) {
+      const cos = sLat * Math.sin(hLat * rad) + cLat * Math.cos(hLat * rad) * Math.cos((lon - hLon) * rad)
+      if (cos > bestCos) {
+        bestCos = cos
+        bestZone = zone
+      }
+    }
+    return bestZone
+  }
+  const continent = typeof cf?.continent === 'string' ? cf.continent.toUpperCase() : ''
+  return CONTINENT_FALLBACK_ZONE[continent] ?? 'EU'
+}
+
 // v7 fills: the worker's auto-update strategy blocks (SNIPPET_EDGE_BLOCKED_ACTIONS).
 const BLOCKED_ACTIONS = new Set(['disableAutoUpdateToMajor', 'disableAutoUpdateToMinor', 'disableAutoUpdateToPatch', 'disableAutoUpdateMetadata', 'disableAutoUpdateUnderNative'])
 
@@ -1418,12 +1469,12 @@ export default {
     // Use the cf object to obtain the colo of the request
     // colo: The three-letter IATA airport code of the data center that the request hit, for example, "DFW".
     // more on the cf object: https://developers.cloudflare.com/workers/runtime-apis/request#incomingrequestcfproperties
-    const colo = request.cf.colo
+    const colo = request.cf?.colo
     const regionToZone = {
       EU: ZONE.EUROPE, NA: ZONE.NORTH_AMERICA, SA: ZONE.SOUTH_AMERICA, OC: ZONE.OCEANIA,
       AS_INDIA: ZONE.ASIA, AS_JAPAN: ZONE.JAPAN, HK: ZONE.HONG_KONG, AF: ZONE.AFRICA, ME: ZONE.MIDDLE_EAST,
     }
-    const zone = regionToZone[trustedIngressRegion(colo)] ?? ZONE.EUROPE
+    const zone = regionToZone[trustedIngressRegion(colo)] ?? fallbackRoutingZone(request.cf)
     const pathWithQuery = url.pathname + url.search
 
     const regionByUrl = {

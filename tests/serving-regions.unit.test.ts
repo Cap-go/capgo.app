@@ -494,9 +494,9 @@ describe('serving policy', () => {
 describe('snippet serving policy from its edge entries', () => {
   const edgeKey = `https://plugin.capgo.app/__internal__/edge-v4/${encodeURIComponent(appId)}/updates/POST/ios/production`
   const updatesBody = { app_id: appId, device_id: '00000000-0000-4000-8000-000000000001', platform: 'ios', defaultChannel: 'production' }
-  function snippetRequest(url: string, colo: string, body: unknown = updatesBody) {
+  function snippetRequest(url: string, colo: string, body: unknown = updatesBody, extraCf: Record<string, unknown> = {}) {
     const req = new Request(url, { method: 'POST', headers: { 'cf-connecting-ip': '192.0.2.1' }, body: JSON.stringify(body) })
-    Object.defineProperty(req, 'cf', { value: { colo } })
+    Object.defineProperty(req, 'cf', { value: { colo, ...extraCf } })
     return req
   }
   function storedPolicy(regions: string[], epoch: string | null = rollout.epoch, generation = '1') {
@@ -637,7 +637,7 @@ describe('snippet serving policy from its edge entries', () => {
     vi.stubGlobal('caches', { default: cache })
     const fetcher = vi.fn()
     vi.stubGlobal('fetch', fetcher)
-    expect((await snippet.fetch(snippetRequest('https://plugin.capgo.app/updates', 'UNKNOWN'))).status).toBe(403)
+    expect((await snippet.fetch(snippetRequest('https://plugin.capgo.app/updates', 'UNKNOWN', updatesBody, { latitude: '48.85', longitude: '2.35', continent: 'EU' }))).status).toBe(403)
     expect(fetcher).not.toHaveBeenCalled()
   })
 
