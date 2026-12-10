@@ -111,7 +111,7 @@ describe('pay by bank transfer confirm step', () => {
   it('counts a confirm only for the dialog it belongs to', async () => {
     await openConfirm()
     const store = useDialogV2Store()
-    const copy = { title: 'Pay Maker by bank transfer?', description: 'Maker', confirmText: 'Email the invoice', cancelText: 'Cancel' }
+    const copy = { title: 'Pay Maker by bank transfer?', description: 'Maker', confirmText: 'Switch to bank transfer', cancelText: 'Cancel' }
     const first = confirmBankTransfer(store, { ...copy, title: 'Pay Solo by bank transfer?' })
     const second = confirmBankTransfer(store, copy)
     await flush()
