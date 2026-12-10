@@ -379,10 +379,11 @@ onKeyStroke('Escape', (event) => {
           </button>
         </div>
 
-        <!-- Loading state while initial org-wide lookup is pending -->
+        <!-- Loading state while org-wide lookup or retry is pending -->
         <div
-          v-else-if="!isAppScope && orgLoading && orgAlertsWithMeta.length === 0"
-          class="flex items-center justify-center gap-2 px-4 py-6 text-center text-sm text-slate-500 dark:text-slate-400"
+          v-else-if="!isAppScope && orgLoading"
+          class="flex items-center justify-center gap-2 px-4 text-center text-sm text-slate-500 dark:text-slate-400"
+          :class="orgAlertsWithMeta.length > 0 ? 'border-t border-slate-100 py-2.5 dark:border-slate-700/70' : 'py-6'"
           data-testid="alerts-menu-loading"
         >
           <Spinner size="size-4" />

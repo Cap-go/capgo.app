@@ -298,6 +298,8 @@ describe('AlertsMenu refresh behavior', () => {
     document.body.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-retry"]')!.click()
     await nextTick()
     expect(document.body.querySelector('[data-testid="alerts-menu-error"]')).toBeNull()
+    expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')).toBeTruthy()
+    expect(document.body.querySelector('[data-testid="alerts-menu-loading"]')).toBeTruthy()
 
     resolveRetry([])
     await Promise.resolve()
