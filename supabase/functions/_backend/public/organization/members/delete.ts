@@ -11,7 +11,7 @@ import { checkPermission, checkPermissionPg } from '../../../utils/rbac.ts'
 import { safeParseSchema } from '../../../utils/schema_validation.ts'
 
 const deleteBodySchema = z.object({
-  orgId: z.string(),
+  orgId: z.string().uuid(),
   email: z.email(),
 })
 
@@ -46,27 +46,30 @@ async function resolveMemberRemovalTargetUserId(
   canManageRoles: boolean,
 ): Promise<string> {
   if (canManageRoles) {
-    let userData: { id: string } | null = null
-    let userError: unknown = null
+    let rows: { id: string }[]
     try {
-      const rows = (await pgPool.query<{ id: string }>('SELECT id FROM public.users WHERE email = $1 LIMIT 2', [body.email])).rows
-      userData = rows.length === 1 ? rows[0] : null
+      rows = (await pgPool.query<{ id: string }>('SELECT id FROM public.users WHERE email = $1 LIMIT 2', [body.email])).rows
     }
     catch (error) {
-      userError = error
+      throw quickError(500, 'error_deleting_user_from_organization', 'Error finding user', { orgId: body.orgId }, error)
     }
 
-    if (userError || !userData)
-      throw quickError(404, 'user_not_found', 'User not found', { error: userError })
+    const userData = rows.length === 1 ? rows[0] : null
+    if (!userData)
+      throw quickError(404, 'user_not_found', 'User not found')
     return userData.id
   }
 
   if (auth.authType !== 'jwt')
     throw simpleError('cannot_access_organization', 'You can\'t access this organization', { orgId: body.orgId })
 
-  const callerData = await pgPool.query<{ id: string, email: string | null }>('SELECT id, email FROM public.users WHERE id = $1', [auth.userId])
-    .then(result => result.rows[0] ?? null)
-    .catch(() => null)
+  let callerData: { id: string, email: string | null } | null
+  try {
+    callerData = (await pgPool.query<{ id: string, email: string | null }>('SELECT id, email FROM public.users WHERE id = $1', [auth.userId])).rows[0] ?? null
+  }
+  catch (error) {
+    throw quickError(500, 'error_deleting_user_from_organization', 'Error verifying caller account', { orgId: body.orgId }, error)
+  }
 
   if (!callerData || callerData.email?.toLowerCase() !== body.email.toLowerCase())
     throw simpleError('cannot_access_organization', 'You can\'t access this organization', { orgId: body.orgId })
@@ -214,7 +217,7 @@ export async function deleteMember(c: Context<MiddlewareKeyVariables>, bodyRaw: 
       )).rows[0] ?? null
     }
     catch (membershipLookupError) {
-      throw simpleError('error_deleting_user_from_organization', 'Error finding user organization membership', { error: membershipLookupError })
+      throw quickError(500, 'error_deleting_user_from_organization', 'Error finding user organization membership', { orgId: body.orgId }, membershipLookupError)
     }
 
     if (!existingMembership) {
@@ -275,7 +278,7 @@ async function removeMember(c: Context<MiddlewareKeyVariables>, pgPool: PgClient
     if (error instanceof HTTPException) {
       throw error
     }
-    throw simpleError('error_deleting_user_from_organization', 'Error deleting user from organization', { error })
+    throw quickError(500, 'error_deleting_user_from_organization', 'Error deleting user from organization', { orgId: body.orgId }, error)
   }
   finally {
     releasePgClient(pgPool, dbClient)

@@ -48,6 +48,10 @@ const skippedOrganizations = ref<Array<{ id: string, name: string }>>([])
 const realtimeUnavailable = ref(false)
 const destination = ref('/dashboard')
 const channels: RealtimeChannel[] = []
+const subscribeTimers = new Set<ReturnType<typeof setTimeout>>()
+let prepareGeneration = 0
+let isUnmounted = false
+let isCompleting = false
 const aiPromptOrganizations = ref<CliAiPromptOrganization[]>([])
 const aiPromptSkippedOrganizations = ref<Array<{ id: string, name: string }>>([])
 const aiMode = computed(() => isCliAiQuery(route.query.ai))
@@ -73,6 +77,9 @@ function clearSecret(): void {
 }
 
 function clearChannels(): void {
+  for (const timer of subscribeTimers)
+    clearTimeout(timer)
+  subscribeTimers.clear()
   for (const channel of channels.splice(0))
     void capgo.removeChannel(channel)
 }
@@ -89,17 +96,30 @@ async function resolveDestination(): Promise<string> {
   return error ? '/dashboard' : getCliLoginDestination(accepted.length, data ?? [])
 }
 
-async function complete(): Promise<void> {
-  if (state.value === 'success')
+async function complete(gen = prepareGeneration): Promise<void> {
+  if (isUnmounted || isCompleting || state.value === 'success' || gen !== prepareGeneration)
     return
-  destination.value = await resolveDestination()
-  state.value = 'success'
-  clearSecret()
-  clearChannels()
+  isCompleting = true
+  try {
+    const nextDestination = await resolveDestination()
+    if (isUnmounted || gen !== prepareGeneration)
+      return
+    destination.value = nextDestination
+    state.value = 'success'
+    clearSecret()
+    clearChannels()
+  }
+  finally {
+    isCompleting = false
+  }
 }
 
-function subscribe(orgIds: string[], session: string): Promise<boolean[]> {
+function subscribe(orgIds: string[], session: string, gen: number): Promise<boolean[]> {
   return Promise.all(orgIds.map(orgId => new Promise<boolean>((resolve) => {
+    if (isUnmounted || gen !== prepareGeneration) {
+      resolve(false)
+      return
+    }
     let settled = false
     // The event stream may hang before reporting a status; never leave the page preparing forever.
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -107,16 +127,26 @@ function subscribe(orgIds: string[], session: string): Promise<boolean[]> {
       if (settled)
         return
       settled = true
-      clearTimeout(timer)
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        subscribeTimers.delete(timer)
+      }
       resolve(connected)
     }
     timer = setTimeout(() => finish(false), 15_000)
+    subscribeTimers.add(timer)
     const channel = capgo.channel(`cli-events:org:${orgId}`)
       .on('broadcast', { event: 'cli-activity' }, (message) => {
+        if (isUnmounted || gen !== prepareGeneration)
+          return
         if (isMatchingCliLoginEvent(message.payload, session))
-          void complete()
+          void complete(gen)
       })
       .subscribe((status) => {
+        if (isUnmounted || gen !== prepareGeneration) {
+          finish(false)
+          return
+        }
         if (status === 'SUBSCRIBED') {
           // A late subscribe after the fallback timeout must clear the banner.
           realtimeUnavailable.value = false
@@ -126,11 +156,21 @@ function subscribe(orgIds: string[], session: string): Promise<boolean[]> {
           finish(false)
         }
       })
+    if (isUnmounted || gen !== prepareGeneration) {
+      void capgo.removeChannel(channel)
+      finish(false)
+      return
+    }
     channels.push(channel)
   })))
 }
 
 async function prepare(): Promise<void> {
+  const gen = ++prepareGeneration
+  const isCurrent = () => !isUnmounted && gen === prepareGeneration
+  if (!isCurrent())
+    return
+  isCompleting = false
   clearChannels()
   clearSecret()
   state.value = 'preparing'
@@ -143,6 +183,8 @@ async function prepare(): Promise<void> {
 
   try {
     await organizationStore.awaitInitialLoad()
+    if (!isCurrent())
+      return
     const userId = main.user?.id ?? main.auth?.id
     if (!userId)
       throw new Error('Missing authenticated user')
@@ -150,6 +192,8 @@ async function prepare(): Promise<void> {
       organizationStore.organizations,
       createCliLoginKeyDependencies(capgo, userId),
     )
+    if (!isCurrent())
+      return
     skippedOrganizations.value = result.skippedOrganizations
     if (result.status === 'empty') {
       state.value = 'empty'
@@ -184,11 +228,18 @@ async function prepare(): Promise<void> {
     }
     if (!isValidCliLoginSession(session))
       throw new Error('Missing CLI login session')
-    const connections = await subscribe(result.eligibleOrgIds, session)
+    const connections = await subscribe(result.eligibleOrgIds, session, gen)
+    if (!isCurrent()) {
+      clearSecret()
+      clearChannels()
+      return
+    }
     realtimeUnavailable.value = !connections.some(Boolean)
     showReadyUnlessCompleted()
   }
   catch (error) {
+    if (!isCurrent())
+      return
     console.error('Cannot prepare CLI login key', error)
     state.value = 'error'
   }
@@ -298,6 +349,8 @@ watch(revealDialogOpen, async (open) => {
 
 onMounted(prepare)
 onBeforeUnmount(() => {
+  isUnmounted = true
+  prepareGeneration += 1
   window.removeEventListener('keydown', onRevealDialogKeydown)
   clearSecret()
   clearChannels()
