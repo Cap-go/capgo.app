@@ -2,6 +2,7 @@ import type { User } from '../src/services/consoleClient'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   applyPasswordSetMetadataToUser,
+  buildPasswordManagerRules,
   buildPasswordSetMetadata,
   dismissPasswordSetupPrompt,
   isPasswordResetCaptchaError,
@@ -133,5 +134,25 @@ describe('passwordSetup helpers', () => {
     expect(isPasswordResetCaptchaError({ code: 'captcha_failed' })).toBe(true)
     expect(isPasswordResetCaptchaError({ message: 'Captcha protection: request disallowed' })).toBe(true)
     expect(isPasswordResetCaptchaError({ code: 'rate_limit', message: 'Too many requests' })).toBe(false)
+  })
+
+  it('builds passwordrules attribute from effective organization password policies', () => {
+    expect(buildPasswordManagerRules()).toBe(PASSWORD_RULES_ATTR)
+    expect(buildPasswordManagerRules({
+      min_length: 24,
+      require_uppercase: true,
+      require_number: true,
+      require_special: true,
+    })).toBe('minlength: 24; required: lower; required: upper; required: digit; required: [-!@#$%^&*_+=?];')
+
+    expect(buildPasswordManagerRules({
+      min_length: 12,
+      require_uppercase: false,
+      require_number: false,
+      require_special: false,
+    })).toBe('minlength: 12; required: lower;')
+
+    expect(buildPasswordManagerRules({ min_length: 3 })).toContain('minlength: 6;')
+    expect(buildPasswordManagerRules({ min_length: 100 })).toContain('minlength: 72;')
   })
 })

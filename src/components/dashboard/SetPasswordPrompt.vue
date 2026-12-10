@@ -60,14 +60,26 @@ const {
   resetRecoveryState,
 } = recovery
 
-watch(userId, (id) => {
-  dismissed.value = isPasswordSetupPromptDismissed(id)
-  expanded.value = false
-  resetRecoveryState()
-  password.value = ''
-  passwordConfirm.value = ''
-  submitted.value = false
-  formErrors.value = []
+let activeSaveId = 0
+
+function isCurrentAuthSession(submittedUserId: string, submittedAuthGeneration: number) {
+  return main.authGeneration === submittedAuthGeneration
+    && main.auth?.id === submittedUserId
+    && userId.value === submittedUserId
+}
+
+watch([userId, () => main.authGeneration], ([id], [prevId]) => {
+  activeSaveId += 1
+  isSaving.value = false
+  if (id !== prevId) {
+    dismissed.value = isPasswordSetupPromptDismissed(id)
+    expanded.value = false
+    resetRecoveryState()
+    password.value = ''
+    passwordConfirm.value = ''
+    submitted.value = false
+    formErrors.value = []
+  }
 }, { immediate: true })
 
 watch(expanded, (isOpen) => {
@@ -106,7 +118,7 @@ const passwordConfirmErrors = computed(() => validateField(passwordConfirm.value
   rules.confirm(t('password-confirmatio'), () => password.value),
 ]))
 
-async function saveNewPassword() {
+async function saveNewPassword(submittedUserId: string, submittedAuthGeneration: number) {
   const newPassword = password.value
   const email = userEmail.value
   const passwordSetMetadata = buildPasswordSetMetadata()
@@ -114,6 +126,9 @@ async function saveNewPassword() {
     password: newPassword,
     data: passwordSetMetadata,
   })
+
+  if (!isCurrentAuthSession(submittedUserId, submittedAuthGeneration))
+    return
 
   if (error) {
     if (requiresRecoveryForPasswordSetup(error)) {
@@ -126,6 +141,9 @@ async function saveNewPassword() {
   }
 
   await savePasswordToBrowserManager(email, newPassword)
+
+  if (!isCurrentAuthSession(submittedUserId, submittedAuthGeneration))
+    return
 
   if (data?.user)
     main.auth = data.user
@@ -152,16 +170,21 @@ async function onSubmit() {
   if (passwordErrors.value.length || passwordConfirmErrors.value.length)
     return
 
+  const submittedUserId = userId.value
+  const submittedAuthGeneration = main.authGeneration
+  const saveId = ++activeSaveId
   isSaving.value = true
   try {
-    await saveNewPassword()
+    await saveNewPassword(submittedUserId, submittedAuthGeneration)
   }
   catch (err) {
     console.error('Failed to set password from prompt', err)
-    formErrors.value = [t('account-password-error')]
+    if (saveId === activeSaveId && isCurrentAuthSession(submittedUserId, submittedAuthGeneration))
+      formErrors.value = [t('account-password-error')]
   }
   finally {
-    isSaving.value = false
+    if (saveId === activeSaveId)
+      isSaving.value = false
   }
 }
 </script>

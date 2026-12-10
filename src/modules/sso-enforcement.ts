@@ -64,12 +64,16 @@ interface SsoCheck {
 let pendingCheck: SsoCheck | undefined
 const PENDING_CHECK_MAX_AGE = 30_000
 
+function isSsoProvider(provider: unknown): boolean {
+  return typeof provider === 'string' && (provider === 'sso' || provider.startsWith('sso:'))
+}
+
 async function currentSession() {
   const { data: { session } } = await useConsole().auth.getSession()
   if (!session)
     return null
   const provider = session.user.app_metadata?.provider
-  if (provider && provider !== 'email')
+  if (isSsoProvider(provider))
     return null
   return session.user.id ? session : null
 }

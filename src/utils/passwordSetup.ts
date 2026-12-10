@@ -1,6 +1,33 @@
 import type { User } from '~/services/consoleClient'
 
-export const PASSWORD_RULES_ATTR = 'minlength: 6; required: lower; required: upper; required: digit; required: [-!@#$%^&*_+=?];'
+export interface PasswordManagerPolicy {
+  min_length?: number
+  require_uppercase?: boolean
+  require_number?: boolean
+  require_special?: boolean
+}
+
+const AUTH_MIN_PASSWORD_LENGTH = 6
+const AUTH_MAX_PASSWORD_LENGTH = 72
+
+export function buildPasswordManagerRules(policy?: PasswordManagerPolicy | null): string {
+  const rawMinLength = policy?.min_length
+  const minLength = typeof rawMinLength === 'number' && Number.isFinite(rawMinLength)
+    ? Math.min(Math.max(Math.ceil(rawMinLength), AUTH_MIN_PASSWORD_LENGTH), AUTH_MAX_PASSWORD_LENGTH)
+    : AUTH_MIN_PASSWORD_LENGTH
+  const rules = [`minlength: ${minLength}`, 'required: lower']
+
+  if (policy?.require_uppercase ?? true)
+    rules.push('required: upper')
+  if (policy?.require_number ?? true)
+    rules.push('required: digit')
+  if (policy?.require_special ?? true)
+    rules.push('required: [-!@#$%^&*_+=?]')
+
+  return `${rules.join('; ')};`
+}
+
+export const PASSWORD_RULES_ATTR = buildPasswordManagerRules()
 
 const DISMISS_STORAGE_PREFIX = 'capgo.password-setup-dismissed.'
 

@@ -185,6 +185,11 @@ beforeEach(() => {
   mocks.route.hash = ''
   mocks.route.query = {}
   mocks.router.currentRoute.value.query = {}
+  mocks.organization.currentOrganization = {
+    gid: 'org-1',
+    password_policy_config: { enabled: false },
+    password_has_access: true,
+  }
   mocks.main.user = { id: 'user-1', email: 'passwordless-test@example.com' }
   mocks.main.auth = makePasswordlessAuthUser()
   mocks.auth.getSession.mockResolvedValue({
@@ -439,6 +444,78 @@ describe('onboarding/set_password.vue recovery fallback for signed-in users', ()
     await vi.waitFor(() => expect(mocks.router.replace).toHaveBeenCalledWith('/dashboard'))
     expect(needsPasswordSetup(mocks.main.auth as any)).toBe(false)
   })
+
+  it('blocks submission while PKCE ?code= exchange is pending and allows submission once exchange succeeds', async () => {
+    mocks.route.query = { code: 'pending-pkce-code' }
+    mocks.main.auth = null
+    mocks.main.user = null
+    let resolveExchange!: (value: { data: { user: Record<string, any>, session: { user: Record<string, any> } }, error: null }) => void
+    mocks.auth.exchangeCodeForSession.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveExchange = resolve
+    }))
+    mocks.auth.updateUser.mockResolvedValueOnce({ data: { user: null }, error: null })
+
+    const container = await mountComponent(OnboardingSetPasswordPage)
+    await vi.waitFor(() => expect(mocks.auth.exchangeCodeForSession).toHaveBeenCalledWith('pending-pkce-code'))
+
+    const submitBtn = container.querySelector<HTMLButtonElement>('[data-test="set-password-submit"]')!
+    expect(submitBtn.disabled).toBe(true)
+
+    await fillNewPasswordFields(container, 'StrongPass1!')
+    await submitForm(container, '#set-password')
+    expect(mocks.auth.updateUser).not.toHaveBeenCalled()
+
+    const recoveredUser = makePasswordlessAuthUser()
+    resolveExchange({ data: { user: recoveredUser, session: { user: recoveredUser } }, error: null })
+    await vi.waitFor(() => expect(submitBtn.disabled).toBe(false))
+
+    await submitForm(container, '#set-password')
+    await vi.waitFor(() => expect(mocks.auth.updateUser).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(mocks.router.replace).toHaveBeenCalledWith('/dashboard'))
+  })
+
+  it('keeps submission blocked when recovery-session restoration fails', async () => {
+    mocks.route.query = { code: 'expired-pkce-code' }
+    mocks.main.auth = null
+    mocks.main.user = null
+    mocks.auth.exchangeCodeForSession.mockResolvedValueOnce({
+      data: { user: null, session: null },
+      error: { message: 'Recovery link expired' },
+    })
+
+    const container = await mountComponent(OnboardingSetPasswordPage)
+    await vi.waitFor(() => expect(container.textContent).toContain('Recovery link expired'))
+
+    const submitBtn = container.querySelector<HTMLButtonElement>('[data-test="set-password-submit"]')!
+    expect(submitBtn.disabled).toBe(true)
+
+    await fillNewPasswordFields(container, 'StrongPass1!')
+    await submitForm(container, '#set-password')
+    expect(mocks.auth.updateUser).not.toHaveBeenCalled()
+    expect(submitBtn.disabled).toBe(true)
+  })
+
+  it('allows direct password setup for an already-initialized signed-in session', async () => {
+    mocks.auth.updateUser.mockResolvedValueOnce({
+      data: {
+        user: {
+          ...mocks.main.auth,
+          user_metadata: { signup_auth_method: 'password', password_set_at: '2026-12-10T21:00:00Z' },
+        },
+      },
+      error: null,
+    })
+
+    const container = await mountComponent(OnboardingSetPasswordPage)
+    const submitBtn = container.querySelector<HTMLButtonElement>('[data-test="set-password-submit"]')!
+    await vi.waitFor(() => expect(submitBtn.disabled).toBe(false))
+
+    await fillNewPasswordFields(container, 'StrongPass1!')
+    await submitForm(container, '#set-password')
+    await vi.waitFor(() => expect(mocks.router.replace).toHaveBeenCalledWith('/dashboard'))
+    expect(mocks.auth.updateUser).toHaveBeenCalledOnce()
+    expect(needsPasswordSetup(mocks.main.auth as any)).toBe(false)
+  })
 })
 
 describe('ChangePassword.vue CAPTCHA verification for passwordless setup-email fallback', () => {
@@ -509,5 +586,24 @@ describe('ChangePassword.vue CAPTCHA verification for passwordless setup-email f
     await vi.waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith(messages['captcha-fail']))
     expect(mocks.resetCaptcha).toHaveBeenCalledOnce()
     expect(container.textContent).toContain(messages['captcha-fail'])
+  })
+
+  it('derives passwordrules from the effective organization password policy (e.g. min_length: 24)', async () => {
+    mocks.route.path = '/settings/account/change-password'
+    mocks.organization.currentOrganization = {
+      gid: 'org-strict',
+      password_policy_config: {
+        enabled: true,
+        min_length: 24,
+        require_uppercase: true,
+        require_number: true,
+        require_special: false,
+      },
+      password_has_access: true,
+    }
+
+    const container = await mountComponent(ChangePasswordPage)
+    const passwordInput = container.querySelector<HTMLInputElement>('input[name="password"]')!
+    expect(passwordInput.getAttribute('passwordrules')).toBe('minlength: 24; required: lower; required: upper; required: digit;')
   })
 })

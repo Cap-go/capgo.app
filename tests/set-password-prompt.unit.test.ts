@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
       app_metadata: { provider: 'email', providers: ['email'] },
       user_metadata: { signup_auth_method: 'passwordless' },
     } as Record<string, any> | null,
+    authGeneration: 0,
   },
   updateUser: vi.fn(),
   resetPasswordForEmail: vi.fn(),
@@ -27,10 +28,12 @@ const mocks = vi.hoisted(() => ({
   toast: { success: vi.fn(), error: vi.fn() },
 }))
 
+const reactiveMain = reactive(mocks.main)
+
 vi.mock('vue-router', () => ({
   useRoute: () => mocks.route,
 }))
-vi.mock('~/stores/main', () => ({ useMainStore: () => mocks.main }))
+vi.mock('~/stores/main', () => ({ useMainStore: () => reactiveMain }))
 vi.mock('~/services/console', () => ({
   useConsole: () => ({
     auth: {
@@ -118,15 +121,16 @@ beforeEach(() => {
   localStorage.clear()
   vi.stubEnv('VITE_CAPTCHA_KEY', 'test-site-key')
   mocks.route.path = '/dashboard'
-  mocks.main.user = { id: 'user-1', email: 'passwordless-test@example.com' }
-  mocks.main.auth = reactive({
+  reactiveMain.user = { id: 'user-1', email: 'passwordless-test@example.com' }
+  reactiveMain.auth = {
     id: 'user-1',
     aud: 'authenticated',
     email: 'passwordless-test@example.com',
     created_at: '2026-01-01T00:00:00Z',
     app_metadata: { provider: 'email', providers: ['email'] },
     user_metadata: { signup_auth_method: 'passwordless' },
-  })
+  }
+  reactiveMain.authGeneration = 0
   mocks.updateUser.mockResolvedValue({
     data: { user: null },
     error: { code: 'current_password_required', message: 'Current password required' },
@@ -259,7 +263,7 @@ describe('SetPasswordPrompt CAPTCHA verification for setup-email fallback', () =
     mocks.updateUser.mockResolvedValueOnce({
       data: {
         user: {
-          ...mocks.main.auth,
+          ...reactiveMain.auth,
           user_metadata: { signup_auth_method: 'password', password_set_at: '2026-12-10T21:00:00Z' },
         },
       },
@@ -272,5 +276,107 @@ describe('SetPasswordPrompt CAPTCHA verification for setup-email fallback', () =
     await vi.waitFor(() => expect(mocks.toast.success).toHaveBeenCalledWith(messages['changed-password-suc']))
     expect(mocks.resetPasswordForEmail).not.toHaveBeenCalled()
     expect(mocks.captchaFallback).not.toHaveBeenCalled()
+  })
+
+  it('does not let an in-flight save from account A overwrite account B after logout and login', async () => {
+    let resolveUpdate!: (value: { data: { user: Record<string, any> }, error: null }) => void
+    mocks.updateUser.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveUpdate = resolve
+    }))
+
+    const container = await mountPrompt()
+    await openAndFillForm(container)
+    await submitForm(container)
+    await vi.waitFor(() => expect(mocks.updateUser).toHaveBeenCalledOnce())
+
+    // Simulate logout from account A and login as account B while A's save is still pending.
+    reactiveMain.auth = null
+    reactiveMain.user = null
+    reactiveMain.authGeneration += 1
+    await nextTick()
+
+    const userB = {
+      id: 'user-2',
+      aud: 'authenticated',
+      email: 'account-b@example.com',
+      created_at: '2026-01-02T00:00:00Z',
+      app_metadata: { provider: 'github', providers: ['github'] },
+      user_metadata: {},
+    }
+    reactiveMain.auth = userB
+    reactiveMain.user = { id: 'user-2', email: 'account-b@example.com' }
+    reactiveMain.authGeneration += 1
+    await nextTick()
+
+    // Account A's stale updateUser completion arrives now.
+    resolveUpdate({
+      data: {
+        user: {
+          id: 'user-1',
+          aud: 'authenticated',
+          email: 'passwordless-test@example.com',
+          created_at: '2026-01-01T00:00:00Z',
+          app_metadata: { provider: 'email', providers: ['email'] },
+          user_metadata: { signup_auth_method: 'password', password_set_at: '2026-12-10T21:00:00Z' },
+        },
+      },
+      error: null,
+    })
+    await Promise.resolve()
+    await nextTick()
+
+    expect(reactiveMain.auth?.id).toBe('user-2')
+    expect(reactiveMain.auth?.email).toBe('account-b@example.com')
+    expect(mocks.toast.success).not.toHaveBeenCalled()
+  })
+
+  it('does not overwrite account B when account switch happens while saving to browser password manager', async () => {
+    let resolveStore!: () => void
+    class FakePasswordCredential {
+      constructor(public data: { id: string, password: string }) {}
+    }
+    vi.stubGlobal('PasswordCredential', FakePasswordCredential)
+    vi.stubGlobal('navigator', {
+      credentials: {
+        store: vi.fn(() => new Promise<void>((resolve) => {
+          resolveStore = resolve
+        })),
+      },
+    })
+
+    const updatedUserA = {
+      id: 'user-1',
+      aud: 'authenticated',
+      email: 'passwordless-test@example.com',
+      created_at: '2026-01-01T00:00:00Z',
+      app_metadata: { provider: 'email', providers: ['email'] },
+      user_metadata: { signup_auth_method: 'password', password_set_at: '2026-12-10T21:00:00Z' },
+    }
+    mocks.updateUser.mockResolvedValueOnce({ data: { user: updatedUserA }, error: null })
+
+    const container = await mountPrompt()
+    await openAndFillForm(container)
+    await submitForm(container)
+    await vi.waitFor(() => expect(resolveStore).toBeTypeOf('function'))
+
+    // Switch to account B while browser password manager store is pending.
+    reactiveMain.auth = {
+      id: 'user-2',
+      aud: 'authenticated',
+      email: 'account-b@example.com',
+      created_at: '2026-01-02T00:00:00Z',
+      app_metadata: { provider: 'github', providers: ['github'] },
+      user_metadata: {},
+    }
+    reactiveMain.user = { id: 'user-2', email: 'account-b@example.com' }
+    reactiveMain.authGeneration += 1
+    await nextTick()
+
+    resolveStore()
+    await Promise.resolve()
+    await nextTick()
+
+    expect(reactiveMain.auth?.id).toBe('user-2')
+    expect(mocks.toast.success).not.toHaveBeenCalled()
   })
 })

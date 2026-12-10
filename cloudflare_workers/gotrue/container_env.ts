@@ -7,6 +7,10 @@ const WORKER_ONLY_ENV = new Set([
   'SUPABASE_AUTH_EXTERNAL_GITHUB_SECRET',
 ])
 
+// Go's strconv.ParseBool accepts 0/f/false and 1/t/true (case-insensitive for named forms).
+const GOTRUE_FALSE_VALUES = new Set(['0', 'f', 'false'])
+const GOTRUE_TRUE_VALUES = new Set(['1', 't', 'true'])
+
 function firstNonEmptyString(...values: unknown[]): string {
   for (const value of values) {
     if (typeof value === 'string') {
@@ -29,7 +33,7 @@ function normalizeGitHubOAuthEnv(env: Record<string, unknown>, containerEnv: Rec
   )
   const explicitEnabled = firstNonEmptyString(env.GOTRUE_EXTERNAL_GITHUB_ENABLED).toLowerCase()
 
-  if (explicitEnabled === 'false') {
+  if (GOTRUE_FALSE_VALUES.has(explicitEnabled)) {
     containerEnv.GOTRUE_EXTERNAL_GITHUB_ENABLED = 'false'
     return
   }
@@ -47,7 +51,7 @@ function normalizeGitHubOAuthEnv(env: Record<string, unknown>, containerEnv: Rec
   }
 
   // Never boot GoTrue with GitHub enabled when credentials are missing, or GoTrue aborts startup.
-  if (explicitEnabled === 'true')
+  if (GOTRUE_TRUE_VALUES.has(explicitEnabled))
     containerEnv.GOTRUE_EXTERNAL_GITHUB_ENABLED = 'false'
   if (!clientId)
     delete containerEnv.GOTRUE_EXTERNAL_GITHUB_CLIENT_ID

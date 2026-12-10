@@ -638,7 +638,7 @@ async function handleLoginSubmit(form: { email: string, password: string, code?:
 }
 
 function handleGitHubLogin() {
-  if (isLoading.value || isCheckingSavedSession.value || !isGitHubAuthEnabled.value)
+  if (isLoading.value || isCheckingSavedSession.value || enforceSso.value || !isGitHubAuthEnabled.value)
     return
   isLoading.value = true
   void capgo.auth.signInWithOAuth({

@@ -177,4 +177,67 @@ describe('sso enforcement redirect handling', () => {
       }),
     }))
   })
+
+  it('checks GitHub OAuth sessions against /private/sso/check-enforcement and blocks when SSO is enforced', async () => {
+    mockGetSession.mockResolvedValue({
+      data: {
+        session: {
+          access_token: 'gh-token-123',
+          user: {
+            id: 'gh-user-123',
+            email: 'member@sso-enforced.example.com',
+            app_metadata: {
+              provider: 'github',
+              providers: ['github'],
+            },
+          },
+        },
+      },
+    })
+    vi.mocked(fetch).mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({ allowed: false, reason: 'sso_enforced' }),
+    } as unknown as Response)
+
+    const guard = await getGuard()
+    const next = vi.fn()
+
+    await guard({ path: '/dashboard' }, { path: '/login' }, next)
+
+    expect(fetch).toHaveBeenCalledWith('https://api.capgo.test/private/sso/check-enforcement', expect.objectContaining({
+      method: 'POST',
+      headers: expect.objectContaining({
+        Authorization: 'Bearer gh-token-123',
+      }),
+    }))
+    expect(mockSignOut).toHaveBeenCalledOnce()
+    expect(next).toHaveBeenCalledWith('/login?sso_required=true')
+  })
+
+  it.each(['sso', 'sso:saml-provider-1'])('skips client enforcement check for %s sessions', async (provider) => {
+    mockGetSession.mockResolvedValue({
+      data: {
+        session: {
+          access_token: 'sso-token-123',
+          user: {
+            id: 'sso-user-123',
+            email: 'member@sso-enforced.example.com',
+            app_metadata: {
+              provider,
+              providers: [provider],
+            },
+          },
+        },
+      },
+    })
+
+    const guard = await getGuard()
+    const next = vi.fn()
+
+    await guard({ path: '/dashboard' }, { path: '/login' }, next)
+
+    expect(fetch).not.toHaveBeenCalled()
+    expect(mockSignOut).not.toHaveBeenCalled()
+    expect(next).toHaveBeenCalledWith()
+  })
 })

@@ -99,46 +99,77 @@ async function restoreRecoverySession(params: ReturnType<typeof getRecoveryParam
   return capgo.auth.exchangeCodeForSession(params.code)
 }
 
-async function signInUser() {
-  const params = getRecoveryParams()
-  if (params.error) {
-    isRecoverySession.value = false
-    formErrors.value = [params.errorDescription || params.error]
-    const { data: sessionData } = await capgo.auth.getSession()
-    if (sessionData?.session?.user) {
-      main.auth = sessionData.session.user
-      sessionEmail.value = sessionData.session.user.email ?? ''
-    }
-    return
-  }
+const isInitializingSession = ref(true)
+const isSessionReady = ref(false)
+let sessionInitSeq = 0
 
-  if (hasRecoveryTokens(params)) {
-    isRecoverySession.value = true
-    requiresSetupEmail.value = false
-    setupLinkSent.value = false
-    const { data: recovered, error: recoveryError } = await restoreRecoverySession(params)
-    if (recoveryError) {
-      console.error('Failed to establish password reset session', recoveryError)
-      formErrors.value = [recoveryError.message || t('account-password-error')]
+function applyAuthenticatedUser(user: NonNullable<typeof main.auth>) {
+  main.auth = user
+  sessionEmail.value = user.email ?? ''
+  isSessionReady.value = true
+}
+
+async function restoreExistingSession(isCurrentInit: () => boolean): Promise<boolean> {
+  const { data: sessionData } = await capgo.auth.getSession()
+  if (!isCurrentInit())
+    return true
+  if (sessionData?.session?.user) {
+    applyAuthenticatedUser(sessionData.session.user)
+    return true
+  }
+  return false
+}
+
+async function signInUser() {
+  const initSeq = ++sessionInitSeq
+  isInitializingSession.value = true
+  isSessionReady.value = false
+  formErrors.value = []
+  const isCurrentInit = () => initSeq === sessionInitSeq
+
+  try {
+    const params = getRecoveryParams()
+    if (params.error) {
+      isRecoverySession.value = false
+      formErrors.value = [params.errorDescription || params.error]
+      await restoreExistingSession(isCurrentInit)
       return
     }
-    if (recovered?.user) {
-      main.auth = recovered.user
-      sessionEmail.value = recovered.user.email ?? ''
+
+    if (hasRecoveryTokens(params)) {
+      isRecoverySession.value = true
+      requiresSetupEmail.value = false
+      setupLinkSent.value = false
+      const { data: recovered, error: recoveryError } = await restoreRecoverySession(params)
+      if (!isCurrentInit())
+        return
+      const recoveredUser = recoveryError ? null : (recovered?.user ?? recovered?.session?.user)
+      if (!recoveredUser) {
+        if (recoveryError)
+          console.error('Failed to establish password reset session', recoveryError)
+        formErrors.value = [recoveryError?.message || t('account-password-error')]
+        return
+      }
+      applyAuthenticatedUser(recoveredUser)
+      return
     }
-    return
-  }
 
-  // Also support already-signed-in users (e.g. passwordless or GitHub OAuth signups setting a password).
-  isRecoverySession.value = false
-  const { data: sessionData } = await capgo.auth.getSession()
-  if (sessionData?.session?.user) {
-    main.auth = sessionData.session.user
-    sessionEmail.value = sessionData.session.user.email ?? ''
-    return
+    // Also support already-signed-in users (e.g. passwordless or GitHub OAuth signups setting a password).
+    isRecoverySession.value = false
+    const hasSession = await restoreExistingSession(isCurrentInit)
+    if (!hasSession && isCurrentInit())
+      router.push('/login')
   }
-
-  router.push('/login')
+  catch (error) {
+    if (!isCurrentInit())
+      return
+    console.error('Failed to initialize password setup session', error)
+    formErrors.value = [error instanceof Error && error.message ? error.message : t('account-password-error')]
+  }
+  finally {
+    if (isCurrentInit())
+      isInitializingSession.value = false
+  }
 }
 
 async function submit(form: { password: string }) {
@@ -185,8 +216,16 @@ async function submit(form: { password: string }) {
   }
 }
 
+const isSubmitDisabled = computed(() =>
+  isLoading.value
+  || isSendingSetupLink.value
+  || isInitializingSession.value
+  || !isSessionReady.value
+  || (requiresSetupEmail.value && shouldBlockForCaptcha()),
+)
+
 async function onSubmit() {
-  if (isLoading.value || isSendingSetupLink.value)
+  if (isLoading.value || isSendingSetupLink.value || isInitializingSession.value || !isSessionReady.value)
     return
   submitted.value = true
   formErrors.value = []
@@ -287,11 +326,11 @@ watch(
           <button
             type="submit"
             data-test="set-password-submit"
-            :disabled="isLoading || isSendingSetupLink || (requiresSetupEmail && shouldBlockForCaptcha())"
-            :aria-busy="isLoading || isSendingSetupLink ? 'true' : 'false'"
+            :disabled="isSubmitDisabled"
+            :aria-busy="isLoading || isSendingSetupLink || isInitializingSession ? 'true' : 'false'"
             :class="authPrimaryButtonClass"
           >
-            <svg v-if="isLoading || isSendingSetupLink" class="inline-block mr-1 h-5 w-5 animate-spin align-middle text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+            <svg v-if="isLoading || isSendingSetupLink || isInitializingSession" class="inline-block mr-1 h-5 w-5 animate-spin align-middle text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
               <circle
                 class="opacity-25"
                 cx="12"

@@ -16,9 +16,9 @@ import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
 import { rules, validateField } from '~/utils/formValidation'
 import {
+  buildPasswordManagerRules,
   buildPasswordSetMetadata,
   needsPasswordSetup,
-  PASSWORD_RULES_ATTR,
   requiresRecoveryForPasswordSetup,
   savePasswordToBrowserManager,
 } from '~/utils/passwordSetup'
@@ -82,6 +82,8 @@ const passwordPolicy = computed(() => {
     require_special: true,
   }
 })
+
+const passwordManagerRules = computed(() => buildPasswordManagerRules(passwordPolicy.value))
 
 // Build dynamic validation rules based on org's password policy
 const passwordRules = computed(() => {
@@ -592,7 +594,7 @@ async function submit(form: { current_password: string, password: string, passwo
                 name="password"
                 :prefix-icon="IconPassword"
                 autocomplete="new-password"
-                :passwordrules="PASSWORD_RULES_ATTR"
+                :passwordrules="passwordManagerRules"
                 outer-class="sm:w-1/2"
                 :label="t('password')"
                 :help="helpText"
