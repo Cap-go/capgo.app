@@ -800,6 +800,7 @@ test.describe('Registration', () => {
 
     await page.click('[data-test="toggle-password-mode"]')
     await expect(page.locator('[data-test="password"]')).toBeVisible()
+    await expect(page.locator('[data-message-type="validation"]')).toHaveCount(0)
     await page.click('[data-test="toggle-password-mode"]')
     await expect(page.locator('[data-test="password"]')).toHaveCount(0)
 

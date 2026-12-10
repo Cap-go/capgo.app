@@ -167,6 +167,7 @@ function onSubmit() {
             inputmode="email"
             enterkeyhint="next"
             :errors="emailErrors"
+            validation-visibility="submit"
             :submitted="submitted"
             :label="t('email')"
             data-test="email"
